@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -142,6 +143,125 @@ func TestSettleBindingWrite_PendingCreateCannotCommitLater(t *testing.T) {
 	}
 	if len(listed) != 0 {
 		t.Fatalf("ListBindings = %d records, want none", len(listed))
+	}
+}
+
+// A project delete seals the binding slot right after placing its fence: a
+// create still pending from an abandoned bind can never apply after it.
+func TestSealBindingSlot_PendingCreateCannotCommitAfterTheSeal(t *testing.T) {
+	ctx := context.Background()
+	store, resolver := newSettleStore(t)
+	delayed, _ := pendingCreate(t, store, resolver)
+
+	bound, err := store.SealBindingSlot(ctx, testTenant, testProject)
+	if err != nil || bound {
+		t.Fatalf("SealBindingSlot = %v, %v; want false, nil", bound, err)
+	}
+	applied, err := delayed.commit(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied {
+		t.Fatal("a pending create applied over the delete's seal")
+	}
+	if _, err := store.GetBinding(ctx, testTenant, testProject); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetBinding = %v, want not found", err)
+	}
+}
+
+// A bound slot is reported, and left as it is.
+func TestSealBindingSlot_ReportsABinding(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newSettleStore(t)
+	binding := testBinding()
+	if _, err := store.PutBinding(ctx, testTenant, binding); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := store.SealBindingSlot(ctx, testTenant, testProject)
+	if err != nil || !bound {
+		t.Fatalf("SealBindingSlot = %v, %v; want true, nil", bound, err)
+	}
+	got, err := store.GetBinding(ctx, testTenant, testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.WriteToken != binding.WriteToken {
+		t.Fatalf("the seal rewrote the binding: token %q, want %q", got.WriteToken, binding.WriteToken)
+	}
+}
+
+// A void marker is replaced by a fresh one, so a write that read the old
+// marker cannot apply.
+func TestSealBindingSlot_ReplacesAVoidMarker(t *testing.T) {
+	ctx := context.Background()
+	store, resolver := newSettleStore(t)
+	if _, err := store.PutBinding(ctx, testTenant, testBinding()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteBinding(ctx, testTenant, testProject); err != nil {
+		t.Fatal(err)
+	}
+	before := voidToken(t, resolver)
+	bound, err := store.SealBindingSlot(ctx, testTenant, testProject)
+	if err != nil || bound {
+		t.Fatalf("SealBindingSlot = %v, %v; want false, nil", bound, err)
+	}
+	if after := voidToken(t, resolver); after == before {
+		t.Fatal("the seal left the void marker as it was")
+	}
+}
+
+// A binding write that reads a held delete fence (live, a tombstone, or
+// unsettled past the TTL) after loading the slot is refused unwritten.
+func TestPutBinding_RefusedUnderAHeldDeleteFence(t *testing.T) {
+	base := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	cases := map[string]func(t *testing.T, store *Store){
+		"live": func(t *testing.T, store *Store) {
+			if _, err := store.FenceProjectDelete(context.Background(), testTenant, testProject); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"tombstone": func(t *testing.T, store *Store) {
+			ctx := context.Background()
+			token, err := store.FenceProjectDelete(ctx, testTenant, testProject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.MarkProjectDeleted(ctx, testTenant, testProject, token); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"unsettled past the TTL": func(t *testing.T, store *Store) {
+			ctx := context.Background()
+			token, err := store.FenceProjectDelete(ctx, testTenant, testProject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.PendProjectDelete(ctx, testTenant, testProject, token); err != nil {
+				t.Fatal(err)
+			}
+			store.now = func() time.Time { return base.Add(3 * DeleteFenceTTL) }
+		},
+	}
+	for name, fence := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			store, _ := newSettleStore(t)
+			store.now = func() time.Time { return base }
+			fence(t, store)
+			binding := testBinding()
+			_, err := store.PutBinding(ctx, testTenant, binding)
+			var deleting *ProjectDeletingError
+			if !errors.As(err, &deleting) {
+				t.Fatalf("PutBinding under a held fence = %v, want *ProjectDeletingError", err)
+			}
+			if binding.WriteToken != "" {
+				t.Fatalf("a refused write left token %q", binding.WriteToken)
+			}
+			if _, err := store.GetBinding(ctx, testTenant, testProject); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("GetBinding = %v, want not found", err)
+			}
+		})
 	}
 }
 
