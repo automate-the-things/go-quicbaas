@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,18 +79,30 @@ func crossTransportRunners(t *testing.T) (mcpRunner, restRunner *TestRunner) {
 	return mcpRunner, restRunner
 }
 
-// runDataGet runs `data get` and decodes its JSON answer.
-func runDataGet(t *testing.T, runner *TestRunner, entityType, id string) cli.GetResponse {
+// requireDataMiss runs `data get` and requires a miss: an answer with found
+// false, or the NOT_FOUND error the CLI prints and exits non-zero on when the
+// transport reports the miss as an error. MCP's quicbaas_kv_get does
+// (pkg/api/mcp TestKVTools_GetNotFoundIsTheServiceNotFound), and its SDK
+// transport maps the code to NOT_FOUND. Any other failure fails the test.
+func requireDataMiss(t *testing.T, runner *TestRunner, entityType, id string) {
 	t.Helper()
-	stdout, stderr, err := runner.Run(crossTransportDataCommand("get", entityType, id))
+	get := crossTransportDataCommand("get", entityType, id)
+	get.ExpectSuccess = false
+	stdout, stderr, err := runner.Run(get)
 	if err != nil {
-		t.Fatalf("data get %s/%s: %v (stderr=%s)", entityType, id, err, stderr)
+		out := stdout + stderr
+		if !strings.Contains(out, "NOT_FOUND") {
+			t.Fatalf("data get %s/%s after delete failed with %v (stdout=%s stderr=%s), want a NOT_FOUND miss", entityType, id, err, stdout, stderr)
+		}
+		return
 	}
 	var got cli.GetResponse
 	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
 		t.Fatalf("data get %s/%s answered %q, not JSON: %v", entityType, id, stdout, err)
 	}
-	return got
+	if got.Found {
+		t.Fatalf("data get %s/%s after delete = found value %q, want a miss", entityType, id, got.Value)
+	}
 }
 
 // TestDataCrossTransport_MCPWriteRESTReadDelete writes an entity over MCP,
@@ -145,10 +158,7 @@ func TestDataCrossTransport_MCPWriteRESTReadDelete(t *testing.T) {
 
 			rest.delete(t, entityType, id)
 
-			miss := runDataGet(t, mcpRunner, entityType, id)
-			if miss.Found {
-				t.Fatalf("MCP get after REST delete = found value %q, want a miss", miss.Value)
-			}
+			requireDataMiss(t, mcpRunner, entityType, id)
 		})
 	}
 }
