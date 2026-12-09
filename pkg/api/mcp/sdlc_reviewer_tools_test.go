@@ -149,6 +149,7 @@ func profiledToolBinding(t *testing.T, forge *giteafake.Server) map[string]inter
 	advisory := false
 	binding := sdlc.ProjectBinding{
 		ProjectID: "p1",
+		OpenPRCap: 3,
 		Forge: sdlc.ForgeConfig{Type: sdlc.ForgeGitea, BaseURL: forge.APIURL(), Owner: "acme", Repo: "p1",
 			TriggerLabel: "task:ready", TokenSecretRef: "tok"},
 		Strategy: sdlc.GitHubFlowName,
