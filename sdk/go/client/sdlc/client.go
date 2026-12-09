@@ -376,6 +376,11 @@ type ProjectBinding struct {
 	// a bind replaces the whole record.
 	Profile string `json:"profile,omitempty" yaml:"profile,omitempty"`
 
+	// OpenPRCap is the repository's cap on open non-draft pull requests
+	// (SF-TR-02): at the cap a new pull request stays draft. Required and
+	// positive, with no default; carried for the reason Reviewers is.
+	OpenPRCap int `json:"open_pr_cap" yaml:"open_pr_cap"`
+
 	CreatedAt time.Time `json:"created_at,omitempty" yaml:"created_at,omitempty"`
 	UpdatedAt time.Time `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
 }
