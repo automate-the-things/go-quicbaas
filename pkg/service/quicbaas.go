@@ -1799,15 +1799,12 @@ func batchOpSize(op qrdbtransport.Op) int {
 // atomic batch API. Operations are split into size-bounded sub-batches so
 // that each Raft proposal stays under the QuicRaft entry limit; every
 // sub-batch is committed as one atomic consensus proposal, in input order.
-func (b *batchService) executeShardBatch(ctx context.Context, shardID uint64, ops []qrdbtransport.Op, op string) error {
+func (b *batchService) executeShardBatch(ctx context.Context, shardID uint64, ops []qrdbtransport.Op, op string) ([]qrdbtransport.OpResponse, error) {
 	client, err := b.svc.qrdbForShard(shardID)
 	if err != nil {
-		return &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   op,
-			Err:  err,
-		}
+		return nil, qrdbFailure(op, err)
 	}
+	responses := make([]qrdbtransport.OpResponse, 0, len(ops))
 	for start := 0; start < len(ops); {
 		size := batchOpSize(ops[start])
 		end := start + 1
@@ -1815,16 +1812,28 @@ func (b *batchService) executeShardBatch(ctx context.Context, shardID uint64, op
 			size += batchOpSize(ops[end])
 			end++
 		}
-		if _, err := client.Batch().ExecuteBatch(ctx, ops[start:end]); err != nil {
-			return &errors.QBError{
-				Code: errors.ErrRaft,
-				Op:   op,
-				Err:  err,
-			}
+		result, err := client.Batch().ExecuteBatch(ctx, ops[start:end])
+		if err != nil {
+			return nil, qrdbFailure(op, err)
+		}
+		if result != nil {
+			responses = append(responses, result.Responses...)
 		}
 		start = end
 	}
-	return nil
+	return responses, nil
+}
+
+// qrdbFailure wraps an error from a qrdb SDK verb. A qrdb authorization
+// refusal stays a permission error, so no caller can read it as absence or as
+// a transport fault; every other failure is a Raft error.
+func qrdbFailure(op string, err error) *errors.QBError {
+	code := errors.ErrRaft
+	var denied *qrdbsdk.PermissionDeniedError
+	if stderrors.As(err, &denied) {
+		code = errors.ErrForbidden
+	}
+	return &errors.QBError{Code: code, Op: op, Err: err}
 }
 
 // batchKeyError reports a batch item whose storage key could not be built.
@@ -1915,7 +1924,7 @@ func (b *batchService) BatchPut(ctx context.Context, req *BatchPutRequest) (*Bat
 	// Each size-bounded sub-batch is a single Raft consensus proposal
 	// instead of one proposal per operation.
 	for _, shardID := range shardOrder {
-		if err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchPut"); err != nil {
+		if _, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchPut"); err != nil {
 			if b.svc.metrics != nil {
 				b.svc.metrics.requestsTotal.With("BatchPut", "error").Inc()
 				b.svc.metrics.errorsByType.With("raft_error").Inc()
@@ -1969,19 +1978,62 @@ func (b *batchService) BatchGet(ctx context.Context, req *BatchGetRequest) (*Bat
 		}
 	}
 
-	// Process each get request
-	responses := make([]*GetResponse, 0, len(req.Requests))
-	for _, getReq := range req.Requests {
-		resp, err := b.svc.kvService.Get(ctx, getReq)
-		if err != nil {
-			// For batch operations, collect errors but continue
-			responses = append(responses, &GetResponse{
-				ID:    getReq.ID,
-				Found: false,
-			})
-			continue
+	// Read every key through the qrdb SDK atomic batch API, grouped by
+	// per-request ShardID. ExecuteBatch carries the entry point's declared
+	// batch:execute permission; a refusal is returned as an error, and only
+	// an absent key is reported as Found:false.
+	shardOrder := make([]uint64, 0, 1)
+	shardOps := make(map[uint64][]qrdbtransport.Op)
+	shardIndexes := make(map[uint64][]int)
+	for i, getReq := range req.Requests {
+		if getReq == nil {
+			if b.svc.metrics != nil {
+				b.svc.metrics.requestsTotal.With("BatchGet", "invalid").Inc()
+			}
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "service.BatchGet",
+				Err:  &api.NilInputError{Name: "get request"},
+			}
 		}
-		responses = append(responses, resp)
+		key, err := b.svc.keyspaceResolver.BuildKey(ctx, getReq.EntityType, getReq.ID)
+		if err != nil {
+			if b.svc.metrics != nil {
+				b.svc.metrics.requestsTotal.With("BatchGet", "invalid").Inc()
+			}
+			return nil, batchKeyError("service.BatchGet", getReq.EntityType, err)
+		}
+		shardID := getReq.ShardID
+		if shardID == 0 {
+			shardID = 1
+		}
+		if _, ok := shardOps[shardID]; !ok {
+			shardOrder = append(shardOrder, shardID)
+		}
+		shardOps[shardID] = append(shardOps[shardID], qrdbtransport.Op{Type: qrdbtransport.OpGet, Key: key})
+		shardIndexes[shardID] = append(shardIndexes[shardID], i)
+	}
+
+	timestamp := time.Now().UnixNano()
+	responses := make([]*GetResponse, len(req.Requests))
+	for _, shardID := range shardOrder {
+		results, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchGet")
+		if err == nil && len(results) != len(shardOps[shardID]) {
+			err = &errors.QBError{
+				Code: errors.ErrRaft,
+				Op:   "service.BatchGet",
+				Err:  &api.LengthMismatchError{FieldA: "gets", LenA: len(shardOps[shardID]), FieldB: "results", LenB: len(results)},
+			}
+		}
+		if err != nil {
+			if b.svc.metrics != nil {
+				b.svc.metrics.requestsTotal.With("BatchGet", "error").Inc()
+			}
+			return nil, err
+		}
+		for j, i := range shardIndexes[shardID] {
+			responses[i] = batchGetResponse(req.Requests[i].ID, results[j], timestamp)
+		}
 	}
 
 	resp := &BatchGetResponse{
@@ -1993,6 +2045,18 @@ func (b *batchService) BatchGet(ctx context.Context, req *BatchGetRequest) (*Bat
 	}
 
 	return resp, nil
+}
+
+// batchGetResponse maps one OpGet result. qrdb returns no key-value pair for
+// an absent key, which is the only case reported as Found:false.
+func batchGetResponse(id uint64, result qrdbtransport.OpResponse, timestamp int64) *GetResponse {
+	resp := &GetResponse{ID: id, Timestamp: timestamp}
+	if len(result.Kvs) > 0 {
+		resp.Data = result.Kvs[0].Value
+		resp.Version = 1
+		resp.Found = true
+	}
+	return resp
 }
 
 func (b *batchService) BatchDelete(ctx context.Context, req *BatchDeleteRequest) (*BatchDeleteResponse, error) {
@@ -2064,7 +2128,7 @@ func (b *batchService) BatchDelete(ctx context.Context, req *BatchDeleteRequest)
 	// Each size-bounded sub-batch is a single Raft consensus proposal
 	// instead of one proposal per operation.
 	for _, shardID := range shardOrder {
-		if err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchDelete"); err != nil {
+		if _, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchDelete"); err != nil {
 			if b.svc.metrics != nil {
 				b.svc.metrics.requestsTotal.With("BatchDelete", "error").Inc()
 				b.svc.metrics.errorsByType.With("raft_error").Inc()
