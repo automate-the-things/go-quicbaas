@@ -2,6 +2,7 @@
   PageHeader renders a page title, optional subtitle, optional icon, and an actions slot.
 -->
 <script lang="ts">
+  import type { Component, ComponentType, SvelteComponent } from 'svelte';
 
   let {
     title,
@@ -11,9 +12,9 @@
   }: {
     title: string;
     subtitle?: string;
-    // Lucide icons are SvelteComponentTyped classes; use a permissive type.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    icon?: new (...args: any[]) => any;
+    // Lucide icons are SvelteComponentTyped classes; local icons are Svelte 5
+    // function components. The prop takes either, as long as it accepts `class`.
+    icon?: ComponentType<SvelteComponent<{ class?: string }>> | Component<{ class?: string }>;
     children?: import('svelte').Snippet;
   } = $props();
 </script>
