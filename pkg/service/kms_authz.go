@@ -277,7 +277,7 @@ func (k *kmsServiceImpl) checkBaseKeyPolicy(ctx context.Context, subject interfa
 	if baseName == "" {
 		return nil
 	}
-	if _, err := k.kmsManager.GetKey(ctx, baseName); err != nil {
+	if _, err := k.kmsManager.GetKey(ctx, baseRef); err != nil {
 		if isKeyNotFoundError(err) {
 			return nil
 		}
