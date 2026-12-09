@@ -106,11 +106,15 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// legible at the embedding site.
 	qcfg.Auth.Enabled = qrdbsdk.BoolPtr(cfg.Security.RequireAuthz)
 
-	// The node's mTLS authenticator pins the same SPIFFE trust domain the
-	// first-boot admin certificate is issued under (iam.spiffe_trust_domain),
-	// and the node's built-in CA stamps it on the client certificates it
-	// mints. Left empty, the node keeps qrdb's default: no SPIFFE pin.
-	qcfg.Auth.SPIFFETrustDomain = cfg.IAM.SPIFFETrustDomain
+	// go-qrdb replaced auth.spiffe_trust_domain with cluster_trust_domain:
+	// the cluster's own trust domain, pinned on cluster-peer node identities
+	// and on certificates that name no tenant. The node uses the same trust
+	// domain the first-boot admin certificate is issued under
+	// (iam.spiffe_trust_domain). Left empty, the node keeps qrdb's default
+	// ("qrdb.cluster").
+	if v := cfg.IAM.SPIFFETrustDomain; v != "" {
+		qcfg.Auth.ClusterTrustDomain = v
+	}
 
 	// ------------------------------------------------------------------ //
 	// Data directory: quicbaas uses Storage.DataDir; qrdb uses Raft.DataDir
@@ -144,7 +148,7 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 		qrdbBackend = "memory"
 	}
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
-		{Name: "default", Engine: "mvcc", Backend: qrdbBackend},
+		{Name: "default", Backend: qrdbBackend},
 	}
 
 	// ------------------------------------------------------------------ //
@@ -199,7 +203,7 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	if dataDir != "" && len(qcfg.Storage.VolumePools) == 0 {
 		poolPath := filepath.Join(dataDir, defaultVolumePoolDirName)
 		qcfg.Storage.VolumePools = []qrdbsdk.DaemonVolumePoolConfig{
-			{Name: "default", Paths: []string{poolPath}, Strategy: "round_robin"},
+			{Name: "default", Path: poolPath},
 		}
 	}
 

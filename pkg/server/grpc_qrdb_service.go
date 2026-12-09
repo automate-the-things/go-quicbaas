@@ -73,7 +73,9 @@ func (s *Server) registerQRDBService(grpcServer *ggrpc.Server) {
 	// QRDBCluster clients call come online once the node is up; while it is
 	// absent the proxy answers as an unconfigured admin service did.
 	qrdbsdksrv.RegisterGRPCService(grpcServer, nil, newSealedAdminServicerProxy(s), opts...)
-	qrdbgrpc.RegisterAuditService(grpcServer, newQRDBAuditSinkProxy(s))
+	// No replicated audit logger is composed here, so GetReplicated and
+	// VerifyReplicatedChain answer Unimplemented (fail closed).
+	qrdbgrpc.RegisterAuditService(grpcServer, newQRDBAuditSinkProxy(s), nil)
 	s.logger.Info("Registered qrdb.v1.QRDBService (data/time-series/credential/barrier/ceremony/user/user-auth-factor/backup/cluster/rebalance surface) and qrdb.v1.AuditService (audit query) on gRPC server")
 }
 
@@ -210,7 +212,7 @@ func (r *qrdbTimeSeriesRegistry) LockService(string, string) (qrdbservice.LockSe
 	return nil, &qrdbgrpc.ServiceNotConfiguredError{Service: "lock"}
 }
 
-// qrdbSealSOPINInterceptor guards the qrdb.v1 BarrierSeal, BarrierRekey and
+// qrdbSealSOPINInterceptor guards the qrdb.v1 BarrierSeal, BarrierRekeyStart and
 // BarrierRecoveryGenerate registered by
 // registerQRDBService with the SO PIN backend the BarrierService facade
 // verifies against. The qrdb SDK's register options take no PIN backend,
