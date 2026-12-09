@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package server
+package iam
 
 import (
 	"bytes"
@@ -27,7 +27,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
 // newTestNodeAuditLogger builds a NodeAuditLogger over a real (in-memory)
@@ -39,13 +38,13 @@ func newTestNodeAuditLogger() *NodeAuditLogger {
 
 func TestNodeAuditLogger_Log_StampsIDAndTimestamp(t *testing.T) {
 	l := newTestNodeAuditLogger()
-	event := &iam.AuditEvent{
+	event := &AuditEvent{
 		TenantID:  "tenant-a",
-		EventType: iam.AuditEventAuthentication,
-		Category:  iam.AuditCategoryAuthentication,
+		EventType: AuditEventAuthentication,
+		Category:  AuditCategoryAuthentication,
 		Action:    "login",
-		Outcome:   iam.AuditOutcomeSuccess,
-		Actor:     &iam.AuditActor{UserID: "alice"},
+		Outcome:   AuditOutcomeSuccess,
+		Actor:     &AuditActor{UserID: "alice"},
 	}
 
 	require.NoError(t, l.Log(context.Background(), event))
@@ -84,7 +83,7 @@ func newFailingNodeAuditLogger() *NodeAuditLogger {
 // sink's write error instead of reporting an unrecorded event as recorded.
 func TestNodeAuditLogger_Log_SinkWriteErrorFailsClosed(t *testing.T) {
 	l := newFailingNodeAuditLogger()
-	err := l.Log(context.Background(), &iam.AuditEvent{TenantID: "t1", Action: "user.create"})
+	err := l.Log(context.Background(), &AuditEvent{TenantID: "t1", Action: "user.create"})
 	require.Error(t, err)
 	var writeErr *qrdbsdk.NodeAuditWriteError
 	require.ErrorAs(t, err, &writeErr)
@@ -100,7 +99,7 @@ func TestNodeAuditLogger_LogAsync_SinkWriteErrorIsLogged(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	l := newFailingNodeAuditLogger()
-	l.LogAsync(&iam.AuditEvent{TenantID: "t1", Action: "user.create"})
+	l.LogAsync(&AuditEvent{TenantID: "t1", Action: "user.create"})
 
 	out := buf.String()
 	assert.Contains(t, out, "audit event not recorded")
@@ -112,37 +111,37 @@ func TestNodeAuditLogger_LogAsync_SinkWriteErrorIsLogged(t *testing.T) {
 // into Attributes — P3 Option B) intact.
 func TestNodeAuditLogger_RoundTrip(t *testing.T) {
 	l := newTestNodeAuditLogger()
-	event := &iam.AuditEvent{
+	event := &AuditEvent{
 		TenantID:  "tenant-a",
-		EventType: iam.AuditEventUserManagement,
-		Category:  iam.AuditCategoryAdministration,
+		EventType: AuditEventUserManagement,
+		Category:  AuditCategoryAdministration,
 		Action:    "user.create",
-		Outcome:   iam.AuditOutcomeSuccess,
-		Actor: &iam.AuditActor{
+		Outcome:   AuditOutcomeSuccess,
+		Actor: &AuditActor{
 			UserID:   "admin-1",
 			Username: "admin",
 			Email:    "admin@example.com",
 			Roles:    []string{"admin", "operator"},
 			Scopes:   []string{"users:create"},
 		},
-		Resource:      &iam.AuditResource{Type: "user", ID: "u-42", Name: "bob"},
+		Resource:      &AuditResource{Type: "user", ID: "u-42", Name: "bob"},
 		IPAddress:     "10.0.0.5",
 		UserAgent:     "test-agent/1.0",
 		CorrelationID: "corr-123",
 	}
 	l.LogAsync(event)
 
-	events, total, err := l.Query(context.Background(), &iam.AuditFilter{TenantID: "tenant-a"})
+	events, total, err := l.Query(context.Background(), &AuditFilter{TenantID: "tenant-a"})
 	require.NoError(t, err)
 	require.Equal(t, 1, total)
 	require.Len(t, events, 1)
 
 	got := events[0]
 	assert.Equal(t, "tenant-a", got.TenantID)
-	assert.Equal(t, iam.AuditEventUserManagement, got.EventType)
-	assert.Equal(t, iam.AuditCategoryAdministration, got.Category)
+	assert.Equal(t, AuditEventUserManagement, got.EventType)
+	assert.Equal(t, AuditCategoryAdministration, got.Category)
 	assert.Equal(t, "user.create", got.Action)
-	assert.Equal(t, iam.AuditOutcomeSuccess, got.Outcome)
+	assert.Equal(t, AuditOutcomeSuccess, got.Outcome)
 	require.NotNil(t, got.Actor)
 	assert.Equal(t, "admin-1", got.Actor.UserID)
 	assert.Equal(t, "admin", got.Actor.Username)
@@ -164,33 +163,33 @@ func TestNodeAuditLogger_RoundTrip(t *testing.T) {
 // has no equivalent for these).
 func TestNodeAuditLogger_Query_FiltersByEveryCriterion(t *testing.T) {
 	l := newTestNodeAuditLogger()
-	seed := func(tenant, actor, resType, resID string, evType iam.AuditEventType, cat iam.AuditCategory, outcome iam.AuditOutcome) {
-		l.LogAsync(&iam.AuditEvent{
+	seed := func(tenant, actor, resType, resID string, evType AuditEventType, cat AuditCategory, outcome AuditOutcome) {
+		l.LogAsync(&AuditEvent{
 			TenantID:  tenant,
 			EventType: evType,
 			Category:  cat,
 			Action:    "x",
 			Outcome:   outcome,
-			Actor:     &iam.AuditActor{UserID: actor},
-			Resource:  &iam.AuditResource{Type: resType, ID: resID},
+			Actor:     &AuditActor{UserID: actor},
+			Resource:  &AuditResource{Type: resType, ID: resID},
 		})
 	}
-	seed("t1", "alice", "user", "u1", iam.AuditEventAuthentication, iam.AuditCategoryAuthentication, iam.AuditOutcomeSuccess)
-	seed("t1", "bob", "user", "u2", iam.AuditEventUserManagement, iam.AuditCategoryAdministration, iam.AuditOutcomeFailure)
-	seed("t2", "alice", "user", "u3", iam.AuditEventAuthentication, iam.AuditCategoryAuthentication, iam.AuditOutcomeSuccess)
+	seed("t1", "alice", "user", "u1", AuditEventAuthentication, AuditCategoryAuthentication, AuditOutcomeSuccess)
+	seed("t1", "bob", "user", "u2", AuditEventUserManagement, AuditCategoryAdministration, AuditOutcomeFailure)
+	seed("t2", "alice", "user", "u3", AuditEventAuthentication, AuditCategoryAuthentication, AuditOutcomeSuccess)
 
 	cases := []struct {
 		name   string
-		filter *iam.AuditFilter
+		filter *AuditFilter
 		want   int
 	}{
-		{"tenant only", &iam.AuditFilter{TenantID: "t1"}, 2},
-		{"event type", &iam.AuditFilter{TenantID: "t1", EventTypes: []iam.AuditEventType{iam.AuditEventUserManagement}}, 1},
-		{"category", &iam.AuditFilter{TenantID: "t1", Categories: []iam.AuditCategory{iam.AuditCategoryAdministration}}, 1},
-		{"outcome", &iam.AuditFilter{TenantID: "t1", Outcomes: []iam.AuditOutcome{iam.AuditOutcomeFailure}}, 1},
-		{"actor", &iam.AuditFilter{TenantID: "t1", ActorID: "alice"}, 1},
-		{"resource", &iam.AuditFilter{TenantID: "t1", ResourceID: "u2"}, 1},
-		{"other tenant isolated", &iam.AuditFilter{TenantID: "t2"}, 1},
+		{"tenant only", &AuditFilter{TenantID: "t1"}, 2},
+		{"event type", &AuditFilter{TenantID: "t1", EventTypes: []AuditEventType{AuditEventUserManagement}}, 1},
+		{"category", &AuditFilter{TenantID: "t1", Categories: []AuditCategory{AuditCategoryAdministration}}, 1},
+		{"outcome", &AuditFilter{TenantID: "t1", Outcomes: []AuditOutcome{AuditOutcomeFailure}}, 1},
+		{"actor", &AuditFilter{TenantID: "t1", ActorID: "alice"}, 1},
+		{"resource", &AuditFilter{TenantID: "t1", ResourceID: "u2"}, 1},
+		{"other tenant isolated", &AuditFilter{TenantID: "t2"}, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -207,28 +206,28 @@ func TestNodeAuditLogger_Query_FiltersByEveryCriterion(t *testing.T) {
 func TestNodeAuditLogger_Query_Pagination(t *testing.T) {
 	l := newTestNodeAuditLogger()
 	for i := 0; i < 5; i++ {
-		l.LogAsync(&iam.AuditEvent{
-			TenantID: "t1", Action: "x", Outcome: iam.AuditOutcomeSuccess,
-			Actor: &iam.AuditActor{UserID: "u"},
+		l.LogAsync(&AuditEvent{
+			TenantID: "t1", Action: "x", Outcome: AuditOutcomeSuccess,
+			Actor: &AuditActor{UserID: "u"},
 		})
 	}
 
-	page1, total, err := l.Query(context.Background(), &iam.AuditFilter{TenantID: "t1", Limit: 2, Offset: 0})
+	page1, total, err := l.Query(context.Background(), &AuditFilter{TenantID: "t1", Limit: 2, Offset: 0})
 	require.NoError(t, err)
 	assert.Equal(t, 5, total)
 	assert.Len(t, page1, 2)
 
-	page2, total, err := l.Query(context.Background(), &iam.AuditFilter{TenantID: "t1", Limit: 2, Offset: 2})
+	page2, total, err := l.Query(context.Background(), &AuditFilter{TenantID: "t1", Limit: 2, Offset: 2})
 	require.NoError(t, err)
 	assert.Equal(t, 5, total)
 	assert.Len(t, page2, 2)
 
-	page3, total, err := l.Query(context.Background(), &iam.AuditFilter{TenantID: "t1", Limit: 2, Offset: 4})
+	page3, total, err := l.Query(context.Background(), &AuditFilter{TenantID: "t1", Limit: 2, Offset: 4})
 	require.NoError(t, err)
 	assert.Equal(t, 5, total)
 	assert.Len(t, page3, 1)
 
-	beyond, total, err := l.Query(context.Background(), &iam.AuditFilter{TenantID: "t1", Limit: 2, Offset: 10})
+	beyond, total, err := l.Query(context.Background(), &AuditFilter{TenantID: "t1", Limit: 2, Offset: 10})
 	require.NoError(t, err)
 	assert.Equal(t, 5, total)
 	assert.Len(t, beyond, 0)
@@ -236,9 +235,9 @@ func TestNodeAuditLogger_Query_Pagination(t *testing.T) {
 
 func TestNodeAuditLogger_GetEvent_FoundAndNotFound(t *testing.T) {
 	l := newTestNodeAuditLogger()
-	event := &iam.AuditEvent{
-		TenantID: "t1", Action: "x", Outcome: iam.AuditOutcomeSuccess,
-		Actor: &iam.AuditActor{UserID: "u"},
+	event := &AuditEvent{
+		TenantID: "t1", Action: "x", Outcome: AuditOutcomeSuccess,
+		Actor: &AuditActor{UserID: "u"},
 	}
 	require.NoError(t, l.Log(context.Background(), event))
 
@@ -268,10 +267,10 @@ func TestNodeAuditLogger_SinkNativeEvent_HasStableID(t *testing.T) {
 		Outcome:   "success",
 	}))
 
-	first, total, err := l.Query(ctx, &iam.AuditFilter{TenantID: "t1"})
+	first, total, err := l.Query(ctx, &AuditFilter{TenantID: "t1"})
 	require.NoError(t, err)
 	require.Equal(t, 1, total)
-	second, _, err := l.Query(ctx, &iam.AuditFilter{TenantID: "t1"})
+	second, _, err := l.Query(ctx, &AuditFilter{TenantID: "t1"})
 	require.NoError(t, err)
 	require.Len(t, second, 1)
 	assert.NotEmpty(t, first[0].ID)
@@ -283,12 +282,12 @@ func TestNodeAuditLogger_SinkNativeEvent_HasStableID(t *testing.T) {
 }
 
 func TestNodeAuditLogger_AuditEventNotFound_MatchesIAMSentinel(t *testing.T) {
-	assert.True(t, errors.Is(&AuditEventNotFoundError{EventID: "x"}, iam.ErrAuditEventNotFound))
+	assert.True(t, errors.Is(&AuditEventNotFoundError{EventID: "x"}, ErrAuditEventNotFound))
 
 	l := newTestNodeAuditLogger()
 	_, err := l.GetEvent(context.Background(), "t1", "nonexistent")
 	require.Error(t, err)
-	assert.True(t, errors.Is(err, iam.ErrAuditEventNotFound))
+	assert.True(t, errors.Is(err, ErrAuditEventNotFound))
 }
 
 // TestAuditEventNotFoundError_ClassIsNotFound pins the error class a missing
@@ -319,11 +318,11 @@ func TestNodeAuditLogger_Close_DoesNotCloseSharedSink(t *testing.T) {
 	require.NoError(t, l.Close())
 
 	// The underlying sink must still accept emits/queries after Close.
-	require.NoError(t, l.Log(context.Background(), &iam.AuditEvent{
-		TenantID: "t1", Action: "x", Outcome: iam.AuditOutcomeSuccess,
-		Actor: &iam.AuditActor{UserID: "u"},
+	require.NoError(t, l.Log(context.Background(), &AuditEvent{
+		TenantID: "t1", Action: "x", Outcome: AuditOutcomeSuccess,
+		Actor: &AuditActor{UserID: "u"},
 	}))
-	_, total, err := l.Query(context.Background(), &iam.AuditFilter{TenantID: "t1"})
+	_, total, err := l.Query(context.Background(), &AuditFilter{TenantID: "t1"})
 	require.NoError(t, err)
 	assert.Equal(t, 1, total)
 }
