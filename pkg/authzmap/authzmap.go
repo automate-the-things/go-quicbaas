@@ -186,27 +186,35 @@ var operations = map[Operation]Permission{
 	ProviderList:   {"identity_providers", "list"},
 	ProviderUpdate: {"identity_providers", "update"},
 	ProviderDelete: {"identity_providers", "delete"},
-	LinkCreate:     {"users", "update"},
-	LinkList:       {"users", "read"},
-	LinkDelete:     {"users", "update"},
+	// Creating an account link keeps the tenant-admin grant (owner ruling
+	// 361c): a user-profile editor cannot attach a foreign credential.
+	LinkCreate: {"tenants", "create"},
+	LinkList:   {"users", "read"},
+	// REST's handler admits the verified account owner and asks
+	// tenants:delete for another user's link; gRPC UnlinkAccount has no
+	// verified-self exemption and stays in pkg/api/grpc's static table with
+	// tenants:delete, so it is not in grpcMethods.
+	LinkDelete: {"users", "update"},
 
-	ConsentGrant:    {"consents", "grant"},
-	ConsentWithdraw: {"consents", "withdraw"},
-	ConsentRead:     {"consents", "read"},
-	ConsentList:     {"consents", "read"},
-	DeletionRequest: {"gdpr", "request_deletion"},
-	DeletionRead:    {"gdpr", "read"},
-	DeletionCancel:  {"gdpr", "cancel_deletion"},
+	// Consent, deletion and MFA routes under .../users/{user_id}/ take the
+	// grants MCP's quicbaas_iam_user_* tools take (go-quicbaas#3130).
+	ConsentGrant:    {"users", "update"},
+	ConsentWithdraw: {"users", "update"},
+	ConsentRead:     {"users", "read"},
+	ConsentList:     {"users", "read"},
+	DeletionRequest: {"users", "delete"},
+	DeletionRead:    {"users", "read"},
+	DeletionCancel:  {"users", "delete"},
 	ExportRequest:   {"gdpr", "request_export"},
 	ExportRead:      {"gdpr", "read"},
 
-	MFAList:            {"authfactor", "list"},
-	MFAEnroll:          {"authfactor", "enroll"},
-	MFAVerify:          {"authfactor", "verify"},
-	MFAChallenge:       {"authfactor", "challenge"},
-	MFAVerifyChallenge: {"authfactor", "verify"},
-	MFARevoke:          {"authfactor", "revoke"},
-	MFABackupCodesRead: {"authfactor", "list"},
+	MFAList:            {"users", "read"},
+	MFAEnroll:          {"users", "update"},
+	MFAVerify:          {"users", "update"},
+	MFAChallenge:       {"users", "update"},
+	MFAVerifyChallenge: {"users", "update"},
+	MFARevoke:          {"users", "delete"},
+	MFABackupCodesRead: {"users", "read"},
 	MFABackupCodesNew:  {"authfactor", "enroll"},
 }
 
@@ -342,7 +350,6 @@ var grpcMethods = map[string]Operation{
 	federationSvc + "DeleteProvider": ProviderDelete,
 	federationSvc + "LinkAccount":    LinkCreate,
 	federationSvc + "GetUserLinks":   LinkList,
-	federationSvc + "UnlinkAccount":  LinkDelete,
 }
 
 // For returns the permission an operation requires.
