@@ -307,3 +307,174 @@ func TestSF_MR_01_MergeGateDoesNotModifyInput(t *testing.T) {
 		t.Fatalf("the review half wrote through to the candidate: %+v", c.Review)
 	}
 }
+
+// queueCandidate is a merge candidate told apart by its PR number and head.
+func queueCandidate(number int, head string) MergeCandidate {
+	c := greenMergeCandidate()
+	c.Pull.Number = number
+	c.Pull.HeadSHA = head
+	return c
+}
+
+// queueOrder is the PR number and head of each candidate, in order.
+func queueOrder(cs []MergeCandidate) []string {
+	if cs == nil {
+		return nil
+	}
+	out := make([]string, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, c.Pull.HeadSHA)
+	}
+	return out
+}
+
+// TestOrderForQueue covers SF-MR-04 (plan #2364 S2): the row issue's rank
+// first, then ascending PR number, stable on equal numbers.
+func TestOrderForQueue(t *testing.T) {
+	inputs := PriorityInputs{BlastRadius: 2, ProjectDefault: 100}
+	plain := &ForgeIssue{Number: 900, Title: "plain row"}
+	cases := []struct {
+		name       string
+		candidates []MergeCandidate
+		inputs     PriorityInputs
+		rowIssues  map[int]*ForgeIssue
+		want       []string
+	}{
+		{name: "nil input", candidates: nil, inputs: inputs, want: nil},
+		{name: "empty non-nil input", candidates: []MergeCandidate{}, inputs: inputs, want: nil},
+		{
+			name:       "one candidate",
+			candidates: []MergeCandidate{queueCandidate(5, "pr5")},
+			inputs:     inputs,
+			rowIssues:  map[int]*ForgeIssue{5: plain},
+			want:       []string{"pr5"},
+		},
+		{
+			name:       "release-blocker row before an unlabelled one with a lower PR number",
+			candidates: []MergeCandidate{queueCandidate(3, "pr3"), queueCandidate(9, "pr9")},
+			inputs:     inputs,
+			rowIssues: map[int]*ForgeIssue{
+				3: plain,
+				9: {Number: 901, Labels: []string{"release-blocker"}},
+			},
+			want: []string{"pr9", "pr3"},
+		},
+		{
+			name:       "priority:critical row before an unlabelled one",
+			candidates: []MergeCandidate{queueCandidate(2, "pr2"), queueCandidate(8, "pr8")},
+			inputs:     inputs,
+			rowIssues: map[int]*ForgeIssue{
+				2: plain,
+				8: {Number: 902, Labels: []string{"priority:critical"}},
+			},
+			want: []string{"pr8", "pr2"},
+		},
+		{
+			name:       "priority:low after unlabelled",
+			candidates: []MergeCandidate{queueCandidate(1, "pr1"), queueCandidate(4, "pr4")},
+			inputs:     inputs,
+			rowIssues: map[int]*ForgeIssue{
+				1: {Number: 903, Labels: []string{"priority:low"}},
+				4: plain,
+			},
+			want: []string{"pr4", "pr1"},
+		},
+		{
+			name:       "milestone row before an unlabelled one in the same tier",
+			candidates: []MergeCandidate{queueCandidate(1, "pr1"), queueCandidate(6, "pr6")},
+			inputs:     inputs,
+			rowIssues: map[int]*ForgeIssue{
+				1: plain,
+				6: {Number: 904, Milestone: "v1.0"},
+			},
+			want: []string{"pr6", "pr1"},
+		},
+		{
+			name: "equal ranks by ascending PR number",
+			candidates: []MergeCandidate{
+				queueCandidate(12, "pr12"), queueCandidate(3, "pr3"), queueCandidate(7, "pr7"),
+			},
+			inputs:    inputs,
+			rowIssues: map[int]*ForgeIssue{12: plain, 3: plain, 7: plain},
+			want:      []string{"pr3", "pr7", "pr12"},
+		},
+		{
+			name: "a candidate with no row issue ranks as unlabelled",
+			candidates: []MergeCandidate{
+				queueCandidate(10, "pr10"), queueCandidate(4, "pr4"), queueCandidate(2, "pr2"), queueCandidate(1, "pr1"),
+			},
+			inputs: inputs,
+			rowIssues: map[int]*ForgeIssue{
+				10: {Number: 905, Labels: []string{"priority:critical"}},
+				4:  plain,
+				2:  nil,
+				1:  {Number: 906, Labels: []string{"priority:low"}},
+			},
+			want: []string{"pr10", "pr2", "pr4", "pr1"},
+		},
+		{
+			name: "a nil map orders by PR number",
+			candidates: []MergeCandidate{
+				queueCandidate(30, "pr30"), queueCandidate(10, "pr10"), queueCandidate(20, "pr20"),
+			},
+			inputs:    inputs,
+			rowIssues: nil,
+			want:      []string{"pr10", "pr20", "pr30"},
+		},
+		{
+			name: "same number and rank keep input order",
+			candidates: []MergeCandidate{
+				queueCandidate(5, "second-head"), queueCandidate(5, "first-head"), queueCandidate(4, "pr4"),
+			},
+			inputs:    inputs,
+			rowIssues: map[int]*ForgeIssue{5: plain, 4: plain},
+			want:      []string{"pr4", "second-head", "first-head"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := queueOrder(OrderForQueue(tc.candidates, tc.inputs, tc.rowIssues))
+			if !slices.Equal(got, tc.want) || (got == nil) != (tc.want == nil) {
+				t.Fatalf("OrderForQueue order = %q, want %q", got, tc.want)
+			}
+			again := queueOrder(OrderForQueue(tc.candidates, tc.inputs, tc.rowIssues))
+			if !slices.Equal(got, again) {
+				t.Fatalf("OrderForQueue is not deterministic: %q then %q", got, again)
+			}
+		})
+	}
+}
+
+// TestOrderForQueueDoesNotModifyInput: OrderForQueue is pure (SF-MR-04).
+func TestOrderForQueueDoesNotModifyInput(t *testing.T) {
+	build := func() ([]MergeCandidate, map[int]*ForgeIssue) {
+		cs := []MergeCandidate{queueCandidate(9, "pr9"), queueCandidate(3, "pr3"), queueCandidate(5, "pr5")}
+		issues := map[int]*ForgeIssue{
+			9: {Number: 909, Labels: []string{"priority:low"}},
+			3: {Number: 903, Labels: []string{"release-blocker", "priority:high"}, Milestone: "v2"},
+			5: nil,
+		}
+		return cs, issues
+	}
+	cs, issues := build()
+	wantCs, wantIssues := build()
+	inputs := PriorityInputs{BlastRadius: 1, ProjectDefault: 50}
+
+	got := OrderForQueue(cs, inputs, issues)
+	if !reflect.DeepEqual(cs, wantCs) {
+		t.Fatalf("OrderForQueue modified its candidates:\n got %+v\nwant %+v", cs, wantCs)
+	}
+	if !reflect.DeepEqual(issues, wantIssues) {
+		t.Fatalf("OrderForQueue modified the row issues:\n got %+v\nwant %+v", issues, wantIssues)
+	}
+	if want := []string{"pr3", "pr5", "pr9"}; !slices.Equal(queueOrder(got), want) {
+		t.Fatalf("OrderForQueue order = %q, want %q", queueOrder(got), want)
+	}
+	if len(got) == 0 || &got[0] == &cs[0] {
+		t.Fatalf("OrderForQueue result aliases the input's backing array")
+	}
+	got[0].Pull.Number = 99
+	if !reflect.DeepEqual(cs, wantCs) {
+		t.Fatalf("a write to the result reached the input: %+v", cs)
+	}
+}
