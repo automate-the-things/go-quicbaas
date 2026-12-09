@@ -1,6 +1,14 @@
 # OpenCode agent container, from the official install script.
 
+# The pins: every version this image installs, never "latest", so the published
+# tag names one build. Each default is the pin in pkg/version/toolchain.mk; a
+# build with no build arguments (docker-compose.yml) installs them, and the
+# buildgate TestAgentImageDockerfilesPinned holds the defaults to the pins.
+ARG OPENCODE_VERSION=v2.4.4
+ARG SERENA_VERSION=v2.1.0
+
 FROM alpine:3.21 AS installer
+ARG OPENCODE_VERSION
 
 # Install dependencies for the install script and gopls build
 RUN apk add --no-cache \
@@ -11,14 +19,20 @@ RUN apk add --no-cache \
     bash \
     && go version
 
-# Install OpenCode via official install script (gets latest with ACP support)
-RUN curl -fsSL https://opencode.ai/install | bash \
-    && /root/.opencode/bin/opencode -v
+# Install OpenCode at its pin via the official install script, and refuse any
+# other version the script might have installed.
+RUN curl -fsSL https://opencode.ai/install | bash -s -- --version ${OPENCODE_VERSION#v} \
+    && installed="$(/root/.opencode/bin/opencode -v)" \
+    && if [ "${installed}" != "${OPENCODE_VERSION#v}" ]; then \
+        echo "opencode -v printed ${installed}, want ${OPENCODE_VERSION#v}" >&2; exit 1; \
+    fi
 
 # gopls installed separately if needed at runtime
 
 # Runtime stage - minimal Alpine
 FROM alpine:3.21
+ARG OPENCODE_VERSION
+ARG SERENA_VERSION
 
 # Install only runtime dependencies (includes Python 3 for Serena)
 RUN apk add --no-cache \
@@ -28,10 +42,11 @@ RUN apk add --no-cache \
     bash \
     python3 \
     py3-pip \
+    git \
     ripgrep
 
-# Install Serena MCP server for semantic code navigation via LSP
-RUN pip3 install --break-system-packages serena
+# Install Serena MCP server for semantic code navigation via LSP, at its pinned tag
+RUN pip3 install --break-system-packages "git+https://github.com/oraios/serena@${SERENA_VERSION}"
 
 # Copy compiled binaries from installer stage
 COPY --from=installer /root/.opencode/bin/opencode /usr/local/bin/opencode
@@ -77,4 +92,7 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 LABEL org.opencontainers.image.title="QuicBaaS OpenCode Agent" \
       org.opencontainers.image.description="OpenCode AI agent with ACP support for QuicBaaS orchestration" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${OPENCODE_VERSION}" \
+      io.quicbaas.agent.opencode.version="${OPENCODE_VERSION}" \
+      io.quicbaas.agent.serena.version="${SERENA_VERSION}"
