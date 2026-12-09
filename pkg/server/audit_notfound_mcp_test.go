@@ -23,6 +23,7 @@ import (
 
 	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
@@ -34,7 +35,7 @@ func TestAuditGetNotFound_MCPAnswersNotFoundWithEventID(t *testing.T) {
 	const eventID = "evt-1700"
 	err := &mcpapi.AuditEventGetError{
 		EventID: eventID,
-		Cause:   &AuditEventNotFoundError{EventID: eventID},
+		Cause:   &iam.AuditEventNotFoundError{EventID: eventID},
 	}
 
 	result := mcpapi.ToolErrorResult(nil, "quicbaas_iam_audit_get", err)
