@@ -18,15 +18,13 @@ import (
 	"strings"
 )
 
-// DefaultLaneLaunchOpenPRCap is the number of open, non-draft pull requests a
-// repository may carry before the factory launches no lane for new work
-// (SF-LN-03). The cap is per repository.
-const DefaultLaneLaunchOpenPRCap = 3
-
-// LaneLaunchPolicy configures GateLaneLaunch.
+// LaneLaunchPolicy configures GateLaneLaunch. Caps are configuration, never
+// constants (plan 2360, line 34): LaneLaunchPolicyFor reads it from the
+// project's binding.
 type LaneLaunchPolicy struct {
-	// OpenPRCap is the per-repository cap on open, non-draft pull requests.
-	// Zero means DefaultLaneLaunchOpenPRCap; a negative value is an error.
+	// OpenPRCap is the per-repository cap on open, non-draft pull requests
+	// (SF-LN-03, owner ruling F11). It has no default: zero or a negative
+	// value is refused and the gate fails closed.
 	OpenPRCap int
 
 	// MainFixLabel is the label that admits work onto a red base. Blank
@@ -86,17 +84,19 @@ type LaneLaunchDecision struct {
 //  2. an open pull request whose body closes c.Issue or c.Epic makes the
 //     lane run on that pull request's branch, the lowest number winning
 //     (SF-LN-02); the cap does not apply, as no new pull request follows;
-//  3. otherwise the open-PR cap over non-draft pulls refuses (SF-LN-03);
+//  3. otherwise the open-PR cap over non-draft pulls refuses (SF-LN-03),
+//     counted by HoldDraftAtOpenPRCap; a cap that is not positive is an
+//     *InvalidInputError (F11, no default);
 //  4. otherwise the lane is admitted on a branch of its own.
 //
 // It is pure: it reads only its arguments and modifies none of them.
 func GateLaneLaunch(policy LaneLaunchPolicy, base BaseState, pulls []LaneLaunchPull, c LaneLaunchCandidate) (LaneLaunchDecision, error) {
-	if policy.OpenPRCap < 0 {
-		return LaneLaunchDecision{}, fmt.Errorf("sdlc: lane launch open-PR cap %d is negative", policy.OpenPRCap)
-	}
-	limit := policy.OpenPRCap
-	if limit == 0 {
-		limit = DefaultLaneLaunchOpenPRCap
+	if policy.OpenPRCap <= 0 {
+		// F11: no built-in default; a cap that is not positive fails closed.
+		return LaneLaunchDecision{}, &InvalidInputError{
+			Field:   "open_pr_cap",
+			Message: fmt.Sprintf("lane launch open-PR cap must be positive, got %d", policy.OpenPRCap),
+		}
 	}
 	label := strings.TrimSpace(policy.MainFixLabel)
 	if label == "" {
@@ -124,16 +124,20 @@ func GateLaneLaunch(policy LaneLaunchPolicy, base BaseState, pulls []LaneLaunchP
 		return LaneLaunchDecision{Admit: true, Branch: found.HeadRef, PullRequest: found.Number}, nil
 	}
 
-	open := 0
+	// SF-LN-03: the gate counts nothing itself; the shared open-PR count
+	// (pr_cap.go) decides, so the launch cap and the draft hold agree.
+	prs := make([]ForgePullRequest, 0, len(pulls))
 	for _, pull := range pulls {
-		if !pull.Draft {
-			open++
-		}
+		prs = append(prs, ForgePullRequest{Number: pull.Number, State: "open", HeadRef: pull.HeadRef, Draft: pull.Draft})
 	}
-	if open >= limit {
+	atCap, err := HoldDraftAtOpenPRCap(OpenPRCapPolicy{Cap: policy.OpenPRCap}, prs, 0)
+	if err != nil {
+		return LaneLaunchDecision{}, err
+	}
+	if atCap {
 		return LaneLaunchDecision{
 			Reason: LaneLaunchOpenPRCap,
-			Detail: fmt.Sprintf("%d open non-draft pull requests reach the cap of %d", open, limit),
+			Detail: fmt.Sprintf("%d open non-draft pull requests reach the cap of %d", CountOpenNonDraftPRs(prs), policy.OpenPRCap),
 		}, nil
 	}
 	return LaneLaunchDecision{Admit: true}, nil
@@ -155,13 +159,18 @@ func laneLaunchPullCloses(pull LaneLaunchPull, c LaneLaunchCandidate) bool {
 
 // LaneLaunchPullsFrom reads the forge's open pull requests as the launch gate
 // sees them: number, head branch, draft state and the issues each body
-// closes (ClosingIssueNumbers over the body only). A nil slice gives nil.
+// closes (ClosingIssueNumbers over the body only). A merged pull request, or
+// one whose State is not open (compared case-insensitively), is dropped. A
+// nil slice gives nil.
 func LaneLaunchPullsFrom(prs []ForgePullRequest, repo RepoRef, repoURL string) []LaneLaunchPull {
 	if prs == nil {
 		return nil
 	}
 	pulls := make([]LaneLaunchPull, 0, len(prs))
 	for _, pr := range prs {
+		if pr.Merged || !strings.EqualFold(strings.TrimSpace(pr.State), "open") {
+			continue
+		}
 		pulls = append(pulls, LaneLaunchPull{
 			Number:  pr.Number,
 			HeadRef: pr.HeadRef,
@@ -170,4 +179,16 @@ func LaneLaunchPullsFrom(prs []ForgePullRequest, repo RepoRef, repoURL string) [
 		})
 	}
 	return pulls
+}
+
+// LaneLaunchPolicyFor is the launch policy of a bound project (SF-LN-03):
+// the cap is the binding's per-repository OpenPRCap (F11, no default; the
+// gate refuses one that is not positive), and the main-fix label is
+// DefaultMainFixLabel, as the issue source uses, since the binding names no
+// label of its own.
+func LaneLaunchPolicyFor(binding *ProjectBinding) (LaneLaunchPolicy, error) {
+	if binding == nil {
+		return LaneLaunchPolicy{}, &InvalidInputError{Field: "binding", Message: "must not be nil"}
+	}
+	return LaneLaunchPolicy{OpenPRCap: binding.OpenPRCap, MainFixLabel: DefaultMainFixLabel}, nil
 }
