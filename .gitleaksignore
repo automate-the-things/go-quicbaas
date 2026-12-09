@@ -1,0 +1,8 @@
+# gitleaks findings reviewed as false positives. One fingerprint per line:
+# <commit>:<file>:<rule>:<line>. Each entry covers only that commit's line.
+#
+# PR #3136 (row #1654): commit eb3e04e13 restored main's pkg/kms test table,
+# whose rows read {..., "my-key", "CHACHA20-POLY1305", ...}; generic-api-key
+# takes the key name followed by the cipher name for an API key. No secret.
+eb3e04e130c094e79cf0658775f6aea212a26bd2:pkg/kms/algorithms_test.go:generic-api-key:6921
+eb3e04e130c094e79cf0658775f6aea212a26bd2:pkg/kms/algorithms_test.go:generic-api-key:6922
