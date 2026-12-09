@@ -20,8 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cockroachdb/pebble/v2"
-	"github.com/cockroachdb/pebble/v2/vfs"
 	qrdbts "github.com/jeremyhahn/go-qrdb/sdk/go/timeseries"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,12 +33,9 @@ import (
 // machinery, keeping the test fast and hermetic.
 func newTSAdapter(t *testing.T) interfaces.TimeSeriesStorage {
 	t.Helper()
-	db, err := pebble.Open("ts-adapter", &pebble.Options{FS: vfs.NewMem()})
+	storage, err := qrdbts.NewTimeSeriesStorageWithDir(t.TempDir())
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-
-	storage, err := qrdbts.NewTimeSeriesStorage(db)
-	require.NoError(t, err)
+	t.Cleanup(func() { _ = storage.Close() })
 	return newTimeSeriesStorageAdapter(storage)
 }
 

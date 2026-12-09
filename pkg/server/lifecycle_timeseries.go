@@ -80,18 +80,23 @@ func (s *Server) stopTimeSeries() error {
 // quicbaas interfaces.TimeSeriesStorage interface. It converts between the
 // qrdb time series types and the quicbaas time series types.
 type timeSeriesStorageAdapter struct {
-	storage *qrdbts.TimeSeriesStorage
+	storage *qrdbts.TimeSeriesDirStorage
 }
 
 // newTimeSeriesStorageAdapter creates a new adapter around the qrdb storage.
-func newTimeSeriesStorageAdapter(storage *qrdbts.TimeSeriesStorage) interfaces.TimeSeriesStorage {
+func newTimeSeriesStorageAdapter(storage *qrdbts.TimeSeriesDirStorage) interfaces.TimeSeriesStorage {
 	return &timeSeriesStorageAdapter{storage: storage}
 }
 
 // WritePoint writes a single data point to the time series storage.
 func (a *timeSeriesStorageAdapter) WritePoint(ctx context.Context, point *interfaces.DataPoint) error {
 	qrdbPoint := convertToQRDBDataPoint(point)
-	return a.storage.WritePoint(ctx, qrdbPoint)
+	b := a.storage.Batch()
+	defer b.Close()
+	if err := a.storage.WritePoint(b, qrdbPoint); err != nil {
+		return err
+	}
+	return b.Commit()
 }
 
 // WriteBatch writes multiple data points atomically.
@@ -105,13 +110,18 @@ func (a *timeSeriesStorageAdapter) WriteBatch(points []interfaces.DataPoint) err
 			Tags:      points[i].Tags,
 		}
 	}
-	return a.storage.WriteBatch(qrdbPoints)
+	b := a.storage.Batch()
+	defer b.Close()
+	if err := a.storage.WriteBatch(b, qrdbPoints); err != nil {
+		return err
+	}
+	return b.Commit()
 }
 
 // QueryRich performs a time range query with optional filtering and aggregation.
 func (a *timeSeriesStorageAdapter) QueryRich(ctx context.Context, req *interfaces.QueryRequest) (*interfaces.QueryResult, error) {
 	qrdbReq := convertToQRDBQueryRequest(req)
-	result, err := a.storage.QueryRich(ctx, qrdbReq)
+	result, err := a.storage.QueryRich(qrdbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +136,12 @@ func (a *timeSeriesStorageAdapter) DeleteSeries(ctx context.Context, req *interf
 		StartTime: req.StartTime,
 		EndTime:   req.EndTime,
 	}
-	return a.storage.DeleteSeries(ctx, qrdbReq)
+	b := a.storage.Batch()
+	defer b.Close()
+	if err := a.storage.DeleteSeries(b, qrdbReq); err != nil {
+		return err
+	}
+	return b.Commit()
 }
 
 // GetRetentionPolicy retrieves the retention policy for a metric.
@@ -149,7 +164,12 @@ func (a *timeSeriesStorageAdapter) SetRetentionPolicy(metric string, policy *int
 		Resolution:  policy.Resolution,
 		Aggregation: qrdbts.TimeSeriesAggFunc(policy.Aggregation),
 	}
-	return a.storage.SetRetentionPolicy(metric, qrdbPolicy)
+	b := a.storage.Batch()
+	defer b.Close()
+	if err := a.storage.SetRetentionPolicy(b, metric, qrdbPolicy); err != nil {
+		return err
+	}
+	return b.Commit()
 }
 
 // ListMetrics returns metric names matching the optional prefix.
