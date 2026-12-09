@@ -2361,9 +2361,6 @@ func (s *Server) startService() error {
 		s.logger.Info("secret resolver registry wired into QuicBaaS facade")
 	}
 
-	// Update the ShardedClient's transport factory with the service reference
-	// for embedded transport mode (needed when creating embedded SDK clients).
-	s.qrdbClient.factory.kvService = svc
 	svc.SetQRDBClient(s.qrdbClient)
 	s.logger.Info("qrdb ShardedClient attached to service")
 
@@ -2524,7 +2521,7 @@ func (s *Server) grpcServerInterceptors() ([]ggrpc.UnaryServerInterceptor, []ggr
 	if unaryAuthz != nil {
 		unaryInterceptors = append(unaryInterceptors, unaryAuthz)
 		streamInterceptors = append(streamInterceptors, streamAuthz)
-		s.logger.Info("gRPC platform-token validator authorization installed (RequireAuthz=true)")
+		s.logger.Info("gRPC authorization installed: platform-token validator and go-qrdb authorizer (RequireAuthz=true)")
 	}
 
 	// go-qrdb reads an absent tenant as the system tenant; the registry-backed
