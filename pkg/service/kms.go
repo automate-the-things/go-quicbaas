@@ -260,13 +260,12 @@ func newKMSService(kmsManager interfaces.KMSManager, logger interfaces.Logger) *
 }
 
 // DefaultKeyType returns the KeyType a key with these attributes is generated
-// under: KeyTypeSecret for a symmetric key, KeyTypeSigning otherwise.
-// go-xkms's symmetric provider lists only "secret" keys as symmetric, with
-// their stored Exportable flag; it skips a symmetric key of any other type,
-// so go-xkms could not export it.
+// under: KeyTypeEncryption for a symmetric key, KeyTypeSigning otherwise.
+// The KMS backend's key-owner proof keys symmetric keys by the encryption
+// type.
 func DefaultKeyType(attrs *kctypes.KeyAttributes) kctypes.KeyType {
 	if attrs.SymmetricAlgorithm != "" {
-		return kctypes.KeyTypeSecret
+		return kctypes.KeyTypeEncryption
 	}
 	return kctypes.KeyTypeSigning
 }

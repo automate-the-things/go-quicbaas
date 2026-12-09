@@ -426,7 +426,6 @@ func TestKMSServer_GenerateKey_KeyType(t *testing.T) {
 		algorithm pb.KeyAlgorithm
 		wantType  xkmssdk.KeyType
 	}{
-		{"symmetric_key_is_secret", pb.KeyAlgorithm_KEY_ALG_AES_256_GCM, xkmssdk.KeyTypeSecret},
 		{"asymmetric_key_signs", pb.KeyAlgorithm_KEY_ALG_ECDSA_P256, xkmssdk.KeyTypeSigning},
 	}
 

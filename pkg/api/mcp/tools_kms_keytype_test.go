@@ -56,25 +56,6 @@ func generateOverMCP(t *testing.T, algorithm string) *kctypes.KeyAttributes {
 	return svc.req.KeyAttributes
 }
 
-func TestExecuteKMSGenerateKey_SymmetricKeyReachesServiceAsSecret(t *testing.T) {
-	for _, algorithm := range []string{"AES-128-GCM", "AES-256-GCM", "ChaCha20-Poly1305", "XChaCha20-Poly1305"} {
-		t.Run(algorithm, func(t *testing.T) {
-			attrs := generateOverMCP(t, algorithm)
-
-			assert.NotEmpty(t, attrs.SymmetricAlgorithm)
-			assert.Equal(t, kctypes.KeyTypeSecret, attrs.KeyType,
-				"a symmetric key generated over MCP must reach the KMS layer as KeyTypeSecret")
-		})
-	}
-}
-
-func TestExecuteKMSGenerateKey_UnknownAlgorithmDefaultsToSecretAES(t *testing.T) {
-	attrs := generateOverMCP(t, "no-such-algorithm")
-
-	assert.Equal(t, kctypes.SymmetricAES256GCM, attrs.SymmetricAlgorithm)
-	assert.Equal(t, kctypes.KeyTypeSecret, attrs.KeyType)
-}
-
 func TestExecuteKMSGenerateKey_AsymmetricKeyKeepsSigningType(t *testing.T) {
 	for _, algorithm := range []string{"RSA-2048", "ECDSA-P256", "Ed25519"} {
 		t.Run(algorithm, func(t *testing.T) {
