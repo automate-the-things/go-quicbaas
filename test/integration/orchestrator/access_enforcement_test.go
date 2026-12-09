@@ -168,19 +168,19 @@ func TestProjectAccessEnforcement_OnClaimTask(t *testing.T) {
 	})
 }
 
-// TestProjectAccessEnforcement_LegacyAllowAll verifies that a project with an
-// empty FleetNodeRoles map preserves legacy unscoped behaviour: any agent can
-// claim regardless of role membership. This guards against accidental
-// regressions that would tighten enforcement on legacy projects.
-func TestProjectAccessEnforcement_LegacyAllowAll(t *testing.T) {
-	tenantID := newTenant(t, "tenant-legacy-")
+// TestProjectAccessEnforcement_EmptyMatrixFailsClosed verifies that a project
+// with an empty FleetNodeRoles map admits no agent (owner ruling R10, row
+// #1658 D2): there is no built-in default role, so an unbound agent's claim is
+// refused, and an explicit per-project binding is the only way in.
+func TestProjectAccessEnforcement_EmptyMatrixFailsClosed(t *testing.T) {
+	tenantID := newTenant(t, "tenant-emptymatrix-")
 	ctx := tenantCtx(tenantID)
 	plainCtx := context.Background()
 
 	// Create a project with NO FleetNodeRoles map.
 	createResp, err := testService.Project().CreateProject(plainCtx, &service.CreateProjectRequest{
 		TenantID: tenantID,
-		Name:     "proj-legacy-" + uniqueSuffix(),
+		Name:     "proj-emptymatrix-" + uniqueSuffix(),
 	})
 	require.NoError(t, err)
 	projectID := createResp.Project.ID
@@ -188,8 +188,8 @@ func TestProjectAccessEnforcement_LegacyAllowAll(t *testing.T) {
 	// Register an agent that is *not* in the role matrix.
 	regResp, err := testService.Agent().RegisterFleetNode(ctx, &orchestration.RegisterFleetNodeRequest{
 		TenantID: tenantID,
-		Name:     "agent-legacy-" + uniqueSuffix(),
-		Host:     "host-legacy",
+		Name:     "agent-emptymatrix-" + uniqueSuffix(),
+		Host:     "host-emptymatrix",
 		NodeType: "worker",
 		Backend:  "ollama",
 	})
@@ -199,14 +199,28 @@ func TestProjectAccessEnforcement_LegacyAllowAll(t *testing.T) {
 	// Create project-scoped task.
 	task, err := testService.Agent().CreateTask(ctx, &orchestration.CreateTaskRequest{
 		TenantID:  tenantID,
-		Subject:   "legacy-task",
+		Subject:   "emptymatrix-task",
 		ProjectID: projectID,
 	})
 	require.NoError(t, err)
 
-	// Empty FleetNodeRoles ⇒ legacy unscoped allow-all.
+	// Empty FleetNodeRoles ⇒ the unbound agent is refused.
 	err = testService.Agent().ClaimTask(ctx, tenantID, task.ID, agentID)
-	require.NoError(t, err, "legacy project (empty role map) should allow any agent")
+	require.Error(t, err, "project with an empty role matrix must refuse an unbound agent")
+	require.True(t, errors.Is(err, orchestration.ErrProjectAccessDenied),
+		"expected ErrProjectAccessDenied, got %T: %v", err, err)
+
+	// An explicit binding admits the agent.
+	_, err = testService.Project().GrantFleetNodeRole(plainCtx, &service.GrantFleetNodeRoleRequest{
+		TenantID:    tenantID,
+		ProjectID:   projectID,
+		FleetNodeID: agentID,
+		Role:        orchestration.ProjectRoleWorker,
+	})
+	require.NoError(t, err, "grant worker role to registered agent")
+
+	err = testService.Agent().ClaimTask(ctx, tenantID, task.ID, agentID)
+	require.NoError(t, err, "bound worker should claim the task")
 }
 
 // TestProjectAccessEnforcement_OnDispatch pins the same boundary on the write

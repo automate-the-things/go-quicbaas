@@ -131,8 +131,9 @@ func NewProjectAuthz(store ProjectStore) *ProjectAuthz {
 //
 // Rules:
 //   - ProjectRoleDenied → always rejected with ProjectAccessDeniedError.
-//   - Project has a non-empty FleetNodeRoles map and agentID is absent → denied.
-//   - Project has an empty FleetNodeRoles map (legacy unscoped) → allowed.
+//   - agentID is absent from the project's FleetNodeRoles map → denied. An
+//     empty map admits no agent: an agent reaches a project only through an
+//     explicit per-project binding.
 //   - Actual role weight < required role weight → denied.
 //   - Project cannot be read → ProjectUnresolvedError. A check that cannot
 //     read the rule refuses; it never passes.
@@ -166,14 +167,11 @@ func (a *ProjectAuthz) AuthorizeFleetNode(ctx context.Context, projectID, agentI
 
 // resolveRole returns the effective ProjectRole for the given agent within a project.
 func (a *ProjectAuthz) resolveRole(project *Project, agentID string) ProjectRole {
-	roles := project.Permissions.FleetNodeRoles
-	if len(roles) == 0 {
-		// Legacy unscoped project: all agents allowed as lead.
-		return ProjectRoleLead
-	}
-	role, ok := roles[agentID]
+	// An agent reaches a project only through an explicit per-project
+	// binding (owner ruling R10, row #1658 D2). An empty or nil matrix
+	// binds no agent, so every agent is simply absent and denied.
+	role, ok := project.Permissions.FleetNodeRoles[agentID]
 	if !ok {
-		// Agent not in matrix for a scoped project → denied.
 		return ProjectRoleDenied
 	}
 	return role
@@ -201,7 +199,8 @@ func (a *ProjectAuthz) findProject(ctx context.Context, projectID string) (*Proj
 
 // AuthorizeFleetNodeForTenant is like AuthorizeFleetNode but uses a tenant-scoped
 // lookup which is more efficient when the tenantID is known. A project the
-// store cannot produce refuses with ProjectUnresolvedError.
+// store cannot produce refuses with ProjectUnresolvedError, and a project
+// with an empty FleetNodeRoles map admits no agent.
 func (a *ProjectAuthz) AuthorizeFleetNodeForTenant(ctx context.Context, tenantID, projectID, agentID string, requiredRole ProjectRole) error {
 	if projectID == "" || agentID == "" {
 		return nil
