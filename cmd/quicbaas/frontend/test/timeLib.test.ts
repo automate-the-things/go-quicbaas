@@ -9,7 +9,13 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { hasInstant } from '../src/lib/time.ts';
+import {
+  hasInstant,
+  toMillis,
+  formatDateTime,
+  formatTimeOnly,
+  formatRelative,
+} from '../src/lib/time.ts';
 
 describe('hasInstant', () => {
   it('rejects Go’s zero time, which reaches the browser as a real date', () => {
@@ -41,5 +47,41 @@ describe('hasInstant', () => {
   it('accepts a positive numeric timestamp in any unit', () => {
     expect(hasInstant(1_778_017_609)).toBe(true);
     expect(hasInstant(1_778_017_609_149_476_600)).toBe(true);
+  });
+});
+
+describe('formatters and Go zero time', () => {
+  // Go writes a time.Time that was never set as 0001-01-01T00:00:00Z; as a
+  // Unix value that is -62135596800 seconds, or -62135596800000 ms.
+  const zeroStrings = ['0001-01-01T00:00:00Z', '0001-01-01T00:00:00.000Z'];
+
+  it('toMillis returns null for the zero time as a string', () => {
+    expect(toMillis('0001-01-01T00:00:00Z')).toBeNull();
+  });
+
+  it('toMillis returns null for the zero time in Unix seconds', () => {
+    expect(toMillis(-62135596800)).toBeNull();
+  });
+
+  it('toMillis returns null for the zero time in Unix milliseconds', () => {
+    expect(toMillis(-62135596800000)).toBeNull();
+  });
+
+  for (const zero of zeroStrings) {
+    it(`formatDateTime renders ${zero} as an em-dash`, () => {
+      expect(formatDateTime(zero)).toBe('—');
+    });
+
+    it(`formatTimeOnly renders ${zero} as an em-dash`, () => {
+      expect(formatTimeOnly(zero)).toBe('—');
+    });
+
+    it(`formatRelative renders ${zero} as an em-dash`, () => {
+      expect(formatRelative(zero)).toBe('—');
+    });
+  }
+
+  it('formatDateTime still renders a real instant', () => {
+    expect(formatDateTime('2026-05-05T22:22:57Z')).not.toBe('—');
   });
 });
