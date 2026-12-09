@@ -76,7 +76,7 @@ func TestGRPC_UpdateUserRefusesAnEmailShapedNameAsInvalidArgument(t *testing.T) 
 func TestGRPC_UpdateUnknownUserWithAMalformedEmailIsInvalidArgument(t *testing.T) {
 	srv, _ := newRealIAMGRPCStack(t)
 
-	_, err := srv.UpdateUser(callerContext("acme"), &iampb.UpdateUserRequest{
+	_, err := srv.UpdateUser(authenticatedCallerContext("acme"), &iampb.UpdateUserRequest{
 		TenantId: "acme",
 		UserId:   "no-such-user",
 		Email:    "not-an-email",
