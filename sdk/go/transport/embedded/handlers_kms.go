@@ -581,38 +581,22 @@ func handleKMSUnwrapKey(ctx context.Context, svc service.QuicBaaS, req interface
 	if !ok {
 		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "UnwrapKey", "*service.UnwrapKeyRequest or *kms.UnwrapKeyRequest", typeNameOf(req))
 	}
-<<<<<<< HEAD
-	wrapping, known := sdkReq.WrappingAlgorithm.ServiceName()
-=======
 	wrappingAlg, known := kmsWrappingAlgToService[sdkReq.WrappingAlgorithm]
->>>>>>> origin/main
 	if !known {
 		return nil, errors.NewInvalidInput("embedded.kms.UnwrapKey", "unknown wrapping algorithm")
 	}
 	if sdkReq.SourceVersion < 0 {
-<<<<<<< HEAD
-		return nil, errors.NewInvalidInput("embedded.kms.UnwrapKey", "source version must not be negative")
-=======
 		return nil, errors.NewInvalidInput("embedded.kms.UnwrapKey", "source key version must not be negative")
->>>>>>> origin/main
 	}
 	return kms.UnwrapKey(ctx, &service.UnwrapKeyRequest{
 		KeyID:             sdkReq.KeyID,
 		WrappedKey:        sdkReq.WrappedMaterial,
 		WrappingKeyID:     sdkReq.WrappingKeyID,
-<<<<<<< HEAD
-		WrappingAlgorithm: wrapping,
-		Algorithm:         sdkReq.Algorithm.String(),
-		SourceKeyID:       sdkReq.SourceKeyID,
-		SourceVersion:     uint64(sdkReq.SourceVersion),
-		KeyAttributes:     &xkmssdk.KeyAttributes{Exportable: sdkReq.Exportable},
-		Name:              sdkReq.Name,
-	})
-=======
 		WrappingAlgorithm: wrappingAlg,
 		Algorithm:         sdkReq.Algorithm.String(),
 		SourceKeyID:       sdkReq.SourceKeyID,
 		SourceVersion:     uint64(sdkReq.SourceVersion),
+		KeyAttributes:     &xkmssdk.KeyAttributes{Exportable: sdkReq.Exportable},
 		Name:              sdkReq.Name,
 	})
 }
@@ -634,7 +618,6 @@ var kmsExportFormatToService = map[kmsclient.ExportFormat]string{
 	kmsclient.ExportFormatRaw: "raw",
 	kmsclient.ExportFormatJWK: "jwk",
 	kmsclient.ExportFormatPEM: "pem",
->>>>>>> origin/main
 }
 
 func handleKMSSetKeySafety(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {

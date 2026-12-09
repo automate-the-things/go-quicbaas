@@ -946,23 +946,11 @@ func (r *streamGetReader) Read(p []byte) (n int, err error) {
 	}
 
 	if r.ended {
-<<<<<<< HEAD
-		return 0, io.EOF
-	}
-
-	// Receive next chunk from stream.
-	resp, err := r.stream.Recv()
-	if stderrors.Is(err, io.EOF) {
-		r.ended = true
-		return 0, io.EOF
-	}
-=======
 		return 0, r.endOfStream()
 	}
 
 	// Receive next chunk from stream.
 	chunk, err := r.recvChunk("streamGetReader.Read")
->>>>>>> origin/main
 	if err != nil {
 		if stderrors.Is(err, io.EOF) {
 			// A transport EOF ends the stream; the end of stream is checked
@@ -987,11 +975,7 @@ func (r *streamGetReader) Read(p []byte) (n int, err error) {
 	if chunk.IsLast {
 		r.ended = true
 		if len(chunk.Data) == 0 {
-<<<<<<< HEAD
-			return 0, io.EOF
-=======
 			return 0, r.endOfStream()
->>>>>>> origin/main
 		}
 	}
 
