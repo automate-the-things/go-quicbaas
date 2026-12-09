@@ -176,6 +176,7 @@ func sdlcParityBinding(forgeURL string) sdlcclient.ProjectBinding {
 	advisory := false
 	return sdlcclient.ProjectBinding{
 		ProjectID: sdlcParityProject,
+		OpenPRCap: 3,
 		Forge: sdlcclient.ForgeConfig{Type: "gitea", BaseURL: forgeURL, Owner: "acme", Repo: sdlcParityProject,
 			TriggerLabel: "task:ready", TokenSecretRef: "tok"},
 		Strategy:     "github-flow",

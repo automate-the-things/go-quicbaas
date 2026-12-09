@@ -162,6 +162,7 @@ func putErr(_ *ProjectBinding, err error) error { return err }
 func testBinding() *ProjectBinding {
 	return &ProjectBinding{
 		ProjectID: testProject,
+		OpenPRCap: 3,
 		Forge: ForgeConfig{
 			Type: ForgeGitea, BaseURL: "http://forge.test", Owner: fixtureOwner, Repo: fixtureRepo,
 			Labels: map[string]string{
