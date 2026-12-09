@@ -725,6 +725,7 @@ describe('ProjectsView — SDLC binding section', () => {
       require_green_checks: true,
     },
     max_review_rounds: 3,
+    open_pr_cap: 3,
     ranking: {},
   };
 
