@@ -82,8 +82,14 @@ func TestEmbeddedKMS_UnwrapKey_CarriesExportable(t *testing.T) {
 		})
 		require.NoError(t, err)
 		got := kms.unwraps[len(kms.unwraps)-1]
-		require.NotNil(t, got.KeyAttributes)
-		assert.Equal(t, exportable, got.KeyAttributes.Exportable)
+		// A non-exportable unwrap sends no attributes: the service default
+		// is non-exportable.
+		if exportable {
+			require.NotNil(t, got.KeyAttributes)
+			assert.True(t, got.KeyAttributes.Exportable)
+		} else {
+			assert.Nil(t, got.KeyAttributes)
+		}
 		assert.Equal(t, "RSA-OAEP-SHA256", got.WrappingAlgorithm)
 		assert.Equal(t, kmsclient.AlgorithmAES256GCM.String(), got.Algorithm)
 		assert.Equal(t, []byte("wrapped"), got.WrappedKey)
