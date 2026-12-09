@@ -934,6 +934,37 @@ RUN set -eux; \
     rm -rf "/tmp/$tarball" "/tmp/$dir"; \
     gh --version | head -n 1 | grep -qF "gh version ${GH_VERSION#v} "
 
+# GITLEAKS, the credential scanner the ai-native diff guard runs on every pushed
+# diff inside this image (pkg/sdlc/diff_guard.go; a missing scanner parks the
+# task). FROM THE RELEASE TARBALL, as gh above: the version and each
+# architecture's SHA-256 are the repository's pins (pkg/version/toolchain.mk:
+# GITLEAKS_VERSION, GITLEAKS_SHA256_*), the version CI runs, taken from the
+# release's gitleaks_<version>_checksums.txt and passed in with no default
+# here. The digest is CHECKED.
+ARG GITLEAKS_VERSION
+ARG GITLEAKS_SHA256_X86_64
+ARG GITLEAKS_SHA256_AARCH64
+RUN set -eux; \
+    if [ -z "${GITLEAKS_VERSION:-}" ] || [ -z "${GITLEAKS_SHA256_X86_64:-}" ] || [ -z "${GITLEAKS_SHA256_AARCH64:-}" ]; then \
+        echo "GITLEAKS_VERSION, GITLEAKS_SHA256_X86_64 and GITLEAKS_SHA256_AARCH64 are required build arguments." >&2; \
+        echo "Build with 'make build-worker-image', which passes the repository's pins." >&2; \
+        exit 1; \
+    fi; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+        x86_64) platform="linux_x64"; sum="$GITLEAKS_SHA256_X86_64" ;; \
+        aarch64) platform="linux_arm64"; sum="$GITLEAKS_SHA256_AARCH64" ;; \
+        *) echo "no pinned gitleaks release for $arch" >&2; exit 1 ;; \
+    esac; \
+    tarball="gitleaks_${GITLEAKS_VERSION#v}_${platform}.tar.gz"; \
+    curl -fsSL -o "/tmp/$tarball" "https://github.com/gitleaks/gitleaks/releases/download/${GITLEAKS_VERSION}/$tarball"; \
+    mkdir -p /tmp/gitleaks; \
+    echo "$sum  /tmp/$tarball" | sha256sum -c -; \
+    tar -xzf "/tmp/$tarball" -C "/tmp/gitleaks" gitleaks; \
+    install -m 0755 /tmp/gitleaks/gitleaks /usr/local/bin/gitleaks; \
+    rm -rf "/tmp/$tarball" /tmp/gitleaks; \
+    test "$(gitleaks version | sed -e 's/^v//')" = "${GITLEAKS_VERSION#v}"
+
 # RUBY-LSP, Ruby's language server: a gem, installed against Debian's ruby at
 # its pin (toolchain.mk RUBY_LSP_VERSION), into /usr/local/bin where serena
 # finds it on the PATH. Offline and with an empty HOME it cannot compose a
@@ -1391,6 +1422,7 @@ ARG GOPLS_VERSION
 ARG ACTIONLINT_VERSION
 ARG OPENCODE_VERSION
 ARG GH_VERSION
+ARG GITLEAKS_VERSION
 ARG PROTOC_VERSION
 ARG PROTOC_GEN_GO_VERSION
 ARG PROTOC_GEN_GO_GRPC_VERSION
@@ -1415,6 +1447,7 @@ LABEL org.opencontainers.image.title="QuicBaaS Software Factory Worker" \
       io.quicbaas.worker.shellcheck.version="${SHELLCHECK_VERSION}" \
       io.quicbaas.worker.opencode.version="${OPENCODE_VERSION}" \
       io.quicbaas.worker.gh.version="${GH_VERSION}" \
+      io.quicbaas.worker.gitleaks.version="${GITLEAKS_VERSION}" \
       io.quicbaas.worker.protoc.version="${PROTOC_VERSION}" \
       io.quicbaas.worker.protoc-gen-go.version="${PROTOC_GEN_GO_VERSION}" \
       io.quicbaas.worker.protoc-gen-go-grpc.version="${PROTOC_GEN_GO_GRPC_VERSION}" \
