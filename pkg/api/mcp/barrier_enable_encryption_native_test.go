@@ -17,6 +17,7 @@ package mcp
 
 import (
 	"context"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -72,7 +73,7 @@ func TestBarrierEnableEncryptionNative_TenantMigrationOutlivesRequest(t *testing
 	releaseMigration := func() { releaseOnce.Do(func() { close(mig.release) }) }
 
 	native := qrdbapimcp.NewServer(nil, nil, "", qrdbapimcp.WithEncryptionMigrator(mig))
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(native.MCPServer())
+	httpSrv := httptest.NewServer(mcpserver.NewStreamableHTTPServer(native.MCPServer()))
 	tr, err := sdkmcp.New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
 	if err != nil {
 		httpSrv.Close()
