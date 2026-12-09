@@ -2092,12 +2092,14 @@ const (
 // payload: at this point the payload is attacker-controlled, and echoing it
 // into a log is an injection surface. An empty secret or signature is a
 // refusal, never a bypass — a misconfigured deployment must not silently accept
-// unsigned deliveries. In FIPS mode a secret shorter than 14 bytes is refused.
+// unsigned deliveries. A secret shorter than MinWebhookSecretBytes is refused.
 func (g *GiteaBackend) VerifyWebhook(payload []byte, signature string, secret []byte) error {
 	if len(secret) == 0 {
 		return &WebhookUnverifiedError{Type: ForgeGitea, Reason: "no signing secret is configured"}
 	}
-	if fipsEnabled() && len(secret) < minFIPSWebhookSecretBytes {
+	if len(secret) < MinWebhookSecretBytes {
+		// crypto/hmac panics on a sub-112-bit key under fips140=only: refuse
+		// it as unverifiable instead, in every mode.
 		return &WebhookUnverifiedError{Type: ForgeGitea, Reason: "signing secret is shorter than the 14 bytes FIPS 140-3 requires"}
 	}
 	if signature == "" {
