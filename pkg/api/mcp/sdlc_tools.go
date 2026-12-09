@@ -76,6 +76,11 @@ var sdlcBindingSchema = map[string]interface{}{
 			"type":        "string",
 			"description": "The SDLC profile the binding is held to: empty for the standard profile, or ai-native, which refuses a binding that leaves any link of the factory's artifact chain off",
 		},
+		"open_pr_cap": map[string]interface{}{
+			"type":        "integer",
+			"minimum":     1,
+			"description": "Required: the repository's cap on open non-draft pull requests; at the cap a new pull request stays draft. No default.",
+		},
 		"worker": agentRefSchema("The Agent or pool that writes the code; every Agent it names declares the coding role."),
 		"worker_prompt_append": map[string]interface{}{
 			"type":        "string",
