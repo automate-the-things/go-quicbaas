@@ -870,6 +870,16 @@ func (s *projectServiceImpl) deleteRecord(ctx context.Context, tenantID, project
 	return s.store.Delete(ctx, tenantID, projectID)
 }
 
+// markDeleting moves a managed project into the deleting state while it
+// still carries the version readAt, and returns the version it carries
+// after. A store that cannot mark a record keeps readAt, as before.
+func (s *projectServiceImpl) markDeleting(ctx context.Context, tenantID, projectID string, readAt time.Time) (time.Time, error) {
+	if marker, ok := s.store.(orchestration.ProjectDeletingMarker); ok {
+		return marker.MarkDeleting(ctx, tenantID, projectID, readAt)
+	}
+	return readAt, nil
+}
+
 // settleFailedDelete decides a failed delete's fence outcome from what the
 // store now holds, detached from the request. A store delete can fail after
 // removing the record (a failed name release, say), or with an unknown
@@ -1521,12 +1531,26 @@ func (s *projectServiceImpl) DeleteProject(ctx context.Context, req *DeleteProje
 	if err := check(); err != nil {
 		return nil, err
 	}
+	// The version every guarded write below is checked against: the one
+	// read before the fence, then the one the deleting mark stamped.
+	readAt := project.UpdatedAt
 	if project.Provisioning.Managed {
 		if s.provisioner == nil {
 			return nil, &ProjectProvisioningUnavailableError{
 				Reason: "cannot tear down managed workspace: workspace provisioning is not wired on this server",
 			}
 		}
+		// Marked deleting before the teardown, on the version read above:
+		// a project changed since is refused here with its workspace
+		// intact, and from here no update lands on it, so the record
+		// delete below cannot be refused by a change made during the
+		// teardown and leave a live project with no workspace
+		// (go-quicbaas#1679). A refused mark leaves the fence cleared.
+		marked, err := s.markDeleting(ctx, req.TenantID, req.ProjectID, readAt)
+		if err != nil {
+			return nil, s.convertStoreError(err)
+		}
+		readAt = marked
 		if tdErr := s.provisioner.Teardown(req.TenantID, req.ProjectID); tdErr != nil {
 			return nil, tdErr
 		}
@@ -1539,7 +1563,7 @@ func (s *projectServiceImpl) DeleteProject(ctx context.Context, req *DeleteProje
 	if err := pend(); err != nil {
 		return nil, err
 	}
-	if err := s.deleteRecord(ctx, req.TenantID, req.ProjectID, project.UpdatedAt); err != nil {
+	if err := s.deleteRecord(ctx, req.TenantID, req.ProjectID, readAt); err != nil {
 		// The delete may have removed the record before it failed: settle
 		// on what the store now holds, not on the error.
 		outcome = s.settleFailedDelete(ctx, req.TenantID, req.ProjectID)
@@ -1600,8 +1624,13 @@ func (s *projectServiceImpl) convertStoreError(err error) error {
 		notFound      *orchestration.ProjectNotFoundError
 		alreadyExists *orchestration.ProjectAlreadyExistsError
 		invalid       *orchestration.ProjectInvalidError
+		deleting      *orchestration.ProjectDeletingError
 	)
 	switch {
+	case stderrors.As(err, &deleting):
+		// A delete is tearing the project down: a version conflict the
+		// transports already answer as one (go-quicbaas#1679).
+		return &sdlc.DeleteInProgressError{TenantID: deleting.TenantID, ProjectID: deleting.ProjectID}
 	case stderrors.As(err, &storeNotFound):
 		return &ProjectNotFoundError{
 			TenantID:  storeNotFound.TenantID,
