@@ -29,6 +29,7 @@ import (
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 	"golang.org/x/crypto/chacha20poly1305"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -248,35 +249,18 @@ func (kb *XKMSBackend) ownsXKMSKey(ctx context.Context, name, identity string, s
 // ownsXKMSKeyAs is ownsXKMSKey for a key owned as parent's rotated version;
 // an empty parent means a standalone key. A record whose parent differs does
 // not vouch for the key, so a version never resolves as a key of its own and
-// a standalone key never serves as another key's version.
+// a standalone key never serves as another key's version. A literal
+// (undecodable) name is owned without a record only as a standalone key; as
+// a version it needs a record naming parent, like an encoded name, so an
+// independent literal key is never taken as another key's version.
 func (kb *XKMSBackend) ownsXKMSKeyAs(ctx context.Context, name, identity string, symmetric bool, parent string) (bool, error) {
-	if _, ok := decodeXKMSKeyName(name); !ok {
+	if _, ok := decodeXKMSKeyName(name); !ok && parent == "" {
 		return true, nil
 	}
 	record := xkmsKeyOwnerRecord(identity)
-	ok, err := kb.keyNames.Exists(ctx, record)
-	if err != nil {
-		return false, &XKMSKeyOwnershipError{Op: "read", Name: identity, Err: err}
-	}
-	if !ok {
-		return false, nil
-	}
-	raw, err := kb.keyNames.Get(ctx, record)
-	if err != nil {
-		if errors.Is(err, kctypes.ErrStorageNotFound) {
-			return false, nil
-		}
-		return false, &XKMSKeyOwnershipError{Op: "read", Name: identity, Err: err}
-	}
-	if len(raw) == 0 {
-		return false, nil
-	}
-	var proof xkmsKeyOwnerProof
-	if err := json.Unmarshal(raw, &proof); err != nil {
-		return false, nil
-	}
-	if proof.Parent != parent {
-		return false, nil
+	proof, found, err := kb.readXKMSKeyOwnerProof(ctx, identity, parent)
+	if err != nil || !found {
+		return false, err
 	}
 	if !symmetric {
 		if proof.PublicKeySHA256 == "" {
@@ -321,6 +305,94 @@ func (kb *XKMSBackend) ownsXKMSKeyAs(ctx context.Context, name, identity string,
 	return bytes.Equal(plaintext, xkmsKeyOwnerCheckPlaintext), nil
 }
 
+// readXKMSKeyOwnerProof reads the ownership record of identity and decodes
+// its proof. found is false when there is no record, the record is empty or
+// does not decode, or it names another parent; a storage failure other than
+// not-found is returned as an XKMSKeyOwnershipError.
+func (kb *XKMSBackend) readXKMSKeyOwnerProof(ctx context.Context, identity, parent string) (*xkmsKeyOwnerProof, bool, error) {
+	record := xkmsKeyOwnerRecord(identity)
+	ok, err := kb.keyNames.Exists(ctx, record)
+	if err != nil {
+		return nil, false, &XKMSKeyOwnershipError{Op: "read", Name: identity, Err: err}
+	}
+	if !ok {
+		return nil, false, nil
+	}
+	raw, err := kb.keyNames.Get(ctx, record)
+	if err != nil {
+		if errors.Is(err, kctypes.ErrStorageNotFound) {
+			return nil, false, nil
+		}
+		return nil, false, &XKMSKeyOwnershipError{Op: "read", Name: identity, Err: err}
+	}
+	if len(raw) == 0 {
+		return nil, false, nil
+	}
+	var proof xkmsKeyOwnerProof
+	if err := json.Unmarshal(raw, &proof); err != nil {
+		return nil, false, nil
+	}
+	if proof.Parent != parent {
+		return nil, false, nil
+	}
+	return &proof, true, nil
+}
+
+// ownedXKMSSigner returns the signer of an asymmetric key after proving,
+// with that same signer instance, that this backend owns its material. The
+// signer is fetched once, so material replaced after the proof cannot be
+// used. A key that is not owned or whose material is absent is
+// ErrKeyNotFound; a read error is returned unchanged.
+func (kb *XKMSBackend) ownedXKMSSigner(ctx context.Context, keyID, algorithm string) (crypto.Signer, error) {
+	return kb.ownedXKMSSignerAs(ctx, keyID, algorithm, "")
+}
+
+// ownedXKMSSignerAs is ownedXKMSSigner for key material claimed with a parent
+// key ID, such as a rotated version of that key. A literal (undecodable)
+// name skips the record only when parent is empty; a literal version must
+// carry a record naming parent whose fingerprint matches the material.
+func (kb *XKMSBackend) ownedXKMSSignerAs(ctx context.Context, keyID, algorithm, parent string) (crypto.Signer, error) {
+	attrs := kb.xkmsKeyAttributes(keyID, algorithm)
+	identity := kb.xkmsKeyIdentity(attrs)
+	if _, ok := decodeXKMSKeyName(attrs.CN); !ok && parent == "" {
+		signer, err := xkms.SignerByID(ctx, identity)
+		if err != nil {
+			return nil, api.NewSignerRetrievalError("XKMSBackend.SignPSS", err)
+		}
+		return signer, nil
+	}
+	proof, found, err := kb.readXKMSKeyOwnerProof(ctx, identity, parent)
+	if err != nil {
+		return nil, err
+	}
+	if !found || proof.PublicKeySHA256 == "" {
+		return nil, ErrKeyNotFound
+	}
+	signer, err := xkms.SignerByID(ctx, identity)
+	if err != nil {
+		if isXKMSMaterialAbsent(err) {
+			return nil, ErrKeyNotFound
+		}
+		return nil, api.NewSignerRetrievalError("XKMSBackend.SignPSS", err)
+	}
+	fp, err := xkmsPublicKeySHA256(signer)
+	if err != nil || fp != proof.PublicKeySHA256 {
+		return nil, ErrKeyNotFound
+	}
+	return signer, nil
+}
+
+// ownedXKMSVersionSigner returns the signer of version of keyID: version 1
+// is the base key, a later version is the "<id>_v<n>" material this backend
+// claimed as keyID's version during RotateKey. Ownership is proved with the
+// signer that is returned. A version that is not owned is ErrKeyNotFound.
+func (kb *XKMSBackend) ownedXKMSVersionSigner(ctx context.Context, keyID string, version int, algorithm string) (crypto.Signer, error) {
+	if version <= 1 {
+		return kb.ownedXKMSSigner(ctx, keyID, algorithm)
+	}
+	return kb.ownedXKMSSignerAs(ctx, kb.buildVersionedKeyID(keyID, version), algorithm, keyID)
+}
+
 // claimXKMSKey records that this backend wrote the key attrs describe, so it
 // resolves and lists as the service key ID its encoded name decodes to. The
 // record binds the full identity (backend, type, algorithm, name), not the
@@ -336,9 +408,10 @@ func (kb *XKMSBackend) claimXKMSKey(ctx context.Context, attrs *kctypes.KeyAttri
 // claimXKMSKeyAs is claimXKMSKey for a key written as parent's rotated
 // version; an empty parent claims a standalone key. The record names the
 // parent, so the version is owned only as that key's version (see
-// ownsXKMSKeyAs).
+// ownsXKMSKeyAs). A literal (undecodable) name writes no record only as a
+// standalone key; claimed as a version it gets a record naming parent.
 func (kb *XKMSBackend) claimXKMSKeyAs(ctx context.Context, attrs *kctypes.KeyAttributes, parent string) error {
-	if _, ok := decodeXKMSKeyName(attrs.CN); !ok {
+	if _, ok := decodeXKMSKeyName(attrs.CN); !ok && parent == "" {
 		return nil
 	}
 	identity := kb.xkmsKeyIdentity(attrs)
@@ -391,16 +464,14 @@ func (kb *XKMSBackend) rollbackUnclaimedXKMSKey(ctx context.Context, attrs *kcty
 // there to drop; a missing record is not an error, and a literal name has
 // none.
 func (kb *XKMSBackend) releaseXKMSKey(ctx context.Context, attrs *kctypes.KeyAttributes) (bool, error) {
-	return kb.releaseXKMSKeyIdentity(ctx, attrs.CN, kb.xkmsKeyIdentity(attrs))
+	return kb.releaseXKMSKeyIdentity(ctx, kb.xkmsKeyIdentity(attrs))
 }
 
 // releaseXKMSKeyIdentity drops the ownership record of identity, the full
-// go-xkms key ID of a key stored under name, and reports whether one was
-// there. A literal name has no record.
-func (kb *XKMSBackend) releaseXKMSKeyIdentity(ctx context.Context, name, identity string) (bool, error) {
-	if _, ok := decodeXKMSKeyName(name); !ok {
-		return false, nil
-	}
+// go-xkms key ID of a key, and reports whether one was there. A literal name
+// has a record only when it was claimed as a rotated version of a parent key;
+// a standalone literal key has none, so false is reported for it.
+func (kb *XKMSBackend) releaseXKMSKeyIdentity(ctx context.Context, identity string) (bool, error) {
 	record := xkmsKeyOwnerRecord(identity)
 	ok, err := kb.keyNames.Exists(ctx, record)
 	if err != nil {

@@ -126,7 +126,7 @@ func (m *mockUserStorage) DeleteUser(ctx context.Context, tenantID string, userI
 	}
 
 	delete(m.users, key)
-	delete(m.emails, user.Email)
+	delete(m.emails, tenantID+":"+user.Email)
 	return nil
 }
 
