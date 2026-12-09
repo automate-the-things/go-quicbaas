@@ -86,7 +86,7 @@ func enrollTenantOperator(ctx context.Context, baseURL string) (*enrolledPrincip
 	// the create request: the system tenant has no reach into the tenant's
 	// users or roles. The tenant is fresh, so its Operator role carries the
 	// identifier go-qrdb seeds it under.
-	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, adminBearer,
+	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantAdminPrincipal, adminBearer,
 		qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameOperator))
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
