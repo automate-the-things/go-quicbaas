@@ -377,6 +377,10 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// Mirror QRDBService GetUser/GetUserByUsername (users:read).
 	"/quicbaas.iam.v1.IAMService/GetUser":           {"users", "read"},
 	"/quicbaas.iam.v1.IAMService/GetUserByUsername": {"users", "read"},
+	// Listing a user's role bindings is a user read. AddUserRoleBinding and
+	// RemoveUserRoleBinding stay unmapped (default-denied), as AssignRole and
+	// RevokeRole do, until the owner rules on their grant.
+	"/quicbaas.iam.v1.IAMService/ListUserRoleBindings": {"users", "read"},
 	// Mirror QRDBService ListUsers (users:list).
 	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
 	// Mirror QRDBService DeleteUser (users:delete).
