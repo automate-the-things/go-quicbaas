@@ -127,17 +127,8 @@ uses the CLI's stored credentials and TLS material. See
   "id": 2,
   "method": "tools/call",
   "params": {
-<<<<<<< HEAD
-    "name": "quicbaas_kv_put",
-    "arguments": {
-      "entity_type": "user",
-      "id": "123",
-      "data": "eyJuYW1lIjoiSm9obiJ9"
-    }
-=======
     "name": "quicbaas_readiness",
     "arguments": {}
->>>>>>> origin/main
   }
 }
 ```
@@ -155,30 +146,9 @@ message in its text content, and a numeric code in its structured content:
   "jsonrpc": "2.0",
   "id": 2,
   "result": {
-<<<<<<< HEAD
-    "id": "123",
-    "version": "1",
-    "timestamp": 1700000000,
-    "leader_id": "1"
-  }
-}
-```
-
-### Error Format
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "error": {
-    "code": -32603,
-    "message": "Internal error",
-    "data": "entity not found"
-=======
     "isError": true,
     "content": [{"type": "text", "text": "..."}],
     "structuredContent": {"code": -32003}
->>>>>>> origin/main
   }
 }
 ```
@@ -198,14 +168,7 @@ The names below are the names a client calls. A name written `prefix_*` is a
 family: every served tool whose name starts with that prefix. Each tool's
 arguments are in its `inputSchema` from `tools/list`.
 
-<<<<<<< HEAD
-- `quicbaas_kv_put` - Store an entity through the KV service
-- `quicbaas_kv_get` - Read an entity; a missing entity answers `"found": false`
-- `quicbaas_kv_delete` - Delete an entity
-- `quicbaas_list` - List entities with pagination
-=======
 ### Health
->>>>>>> origin/main
 
 - `qrdb_health` — go-qrdb node health (public)
 - `quicbaas_liveness` — liveness probe (public)
@@ -342,229 +305,6 @@ Request:
 
 The reply's `capabilities` advertises `tools`.
 
-<<<<<<< HEAD
-Request:
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 2,
-  "method": "tools/call",
-  "params": {
-    "name": "quicbaas_kv_put",
-    "arguments": {
-      "entity_type": "user",
-      "id": "100",
-      "shard_id": "0",
-      "consistency": "2",
-      "data": "eyJuYW1lIjoiSm9obiBEb2UiLCJlbWFpbCI6ImpvaG5AZXhhbXBsZS5jb20ifQ=="
-    }
-  }
-}
-```
-
-The KV tools (`quicbaas_kv_put`, `quicbaas_kv_get`, `quicbaas_kv_delete`)
-call the same KV service as REST and gRPC, so the service builds the
-canonical key from the caller's tenant. Arguments:
-
-| Argument | Type | Required | Description |
-|----------|------|----------|-------------|
-| `entity_type` | string | yes | Entity type |
-| `id` | decimal string | yes | Entity ID (uint64) |
-| `shard_id` | decimal string | no | Target shard; `0` (default) lets the service route |
-| `consistency` | decimal string | no | `0` default, `1` eventual, `2` linearizable, `3` strong |
-| `data` | base64 string | put only | Entity bytes, standard base64 |
-
-Every uint64 in arguments and answers (`id`, `shard_id`, `version`,
-`leader_id`) is a decimal string: a JSON number loses precision above 2^53.
-
-Response:
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 2,
-  "result": {
-    "id": "100",
-    "version": "1",
-    "timestamp": 1700000000,
-    "leader_id": "1"
-  }
-}
-```
-
-### Retrieve Data
-
-Request:
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 3,
-  "method": "tools/call",
-  "params": {
-    "name": "quicbaas_kv_get",
-    "arguments": {
-      "entity_type": "user",
-      "id": "100"
-    }
-  }
-}
-```
-
-Response:
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 3,
-  "result": {
-    "id": "100",
-    "found": true,
-    "data": "eyJuYW1lIjoiSm9obiBEb2UiLCJlbWFpbCI6ImpvaG5AZXhhbXBsZS5jb20ifQ==",
-    "version": "1",
-    "timestamp": 1700000000
-  }
-}
-```
-
-A missing entity answers `"found": false` with no `data`; any other service
-failure is a tool error, never a miss. `quicbaas_kv_delete` takes the same
-arguments as `quicbaas_kv_get` and answers `{"deleted": true, "timestamp": ...}`.
-
-### Read Cluster Status Resource
-
-Request:
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 4,
-  "method": "resources/read",
-  "params": {
-    "uri": "quicbaas://cluster/status"
-  }
-}
-```
-
-Response:
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 4,
-  "result": {
-    "contents": [
-      {
-        "uri": "quicbaas://cluster/status",
-        "mimeType": "application/json",
-        "text": "{\"clusterID\":\"quicbaas-cluster-1\",\"nodes\":[...]}"
-      }
-    ]
-  }
-}
-```
-
-### Batch Operations
-
-Request:
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 5,
-  "method": "tools/call",
-  "params": {
-    "name": "quicbaas_batch_put",
-    "arguments": {
-      "operations": [
-        {
-          "entityType": "user",
-          "id": 101,
-          "data": "eyJuYW1lIjoiQWxpY2UifQ=="
-        },
-        {
-          "entityType": "user",
-          "id": 102,
-          "data": "eyJuYW1lIjoiQm9iIn0="
-        }
-      ]
-    }
-  }
-}
-```
-
-### Transaction
-
-Request:
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 6,
-  "method": "tools/call",
-  "params": {
-    "name": "quicbaas_transaction",
-    "arguments": {
-      "compare": [
-        {
-          "entityType": "counter",
-          "id": 1,
-          "target": 0,
-          "operator": 1,
-          "version": 5
-        }
-      ],
-      "success": [
-        {
-          "opType": 1,
-          "entityType": "counter",
-          "id": 1,
-          "data": "eyJ2YWx1ZSI6IDZ9"
-        }
-      ],
-      "failure": []
-    }
-  }
-}
-```
-
-## AI Assistant Integration
-
-### Claude Integration
-
-Claude can interact with QuicBaaS through MCP:
-
-**User:** "Create a new user with ID 100"
-
-**Claude's Process:**
-1. Encodes user data as base64 JSON
-2. Calls `quicbaas_kv_put` tool
-3. Returns confirmation
-
-**User:** "What's the cluster status?"
-
-**Claude's Process:**
-1. Reads `quicbaas://cluster/status` resource
-2. Parses JSON response
-3. Formats for human readability
-
-**Claude's Response:** "The cluster has 3 nodes (all healthy), 1 shard with leader on node 1, and total data size of 1.2 GB."
-
-### Example Workflows
-
-**Storing user data:**
-```
-User: Store a user named Alice with email alice@example.com
-Claude: [Calls quicbaas_kv_put]
-Claude: I've stored the user data successfully.
-```
-
-**Querying by index:**
-```
-User: Find the user with email john@example.com
-Claude: [Calls quicbaas_query with email index]
-Claude: Found user John Doe (ID: 100).
-```
-
-**Checking cluster health:**
-```
-User: Is the cluster healthy?
-Claude: [Reads quicbaas://cluster/status]
-Claude: Yes, all 3 nodes are healthy and operational.
-=======
 ### Readiness
 
 ```bash
@@ -580,7 +320,6 @@ Or through the CLI, which opens the session itself:
 
 ```bash
 quicbaas mcp call quicbaas_readiness
->>>>>>> origin/main
 ```
 
 ## Error Codes
@@ -615,77 +354,8 @@ A failed tool call carries one of these in `structuredContent.code`:
 | -32013 | AlreadyExists | The target already exists |
 | -32014 | Unimplemented | The operation is not implemented |
 
-<<<<<<< HEAD
-## Configuration
-
-### Go Server
-
-```go
-package main
-
-import (
-    "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
-    "github.com/jeremyhahn/go-quicbaas/pkg/logger"
-    "time"
-)
-
-func main() {
-    log, _ := logger.New(logger.LogConfig{
-        Level:  "info",
-        Format: "json",
-        Output: "stderr", // stderr for stdio transport
-    })
-
-    svc := initializeQuicBaaS(log)
-
-    config := &mcp.Config{
-        ServerName:            "QuicBaaS MCP Server",
-        ServerVersion:         "1.0.0",
-        Transport:             "stdio",
-        RequestTimeout:        30 * time.Second,
-        MaxConcurrentRequests: 100,
-    }
-
-    server := mcp.NewServer(svc, config, log)
-    server.Start()
-}
-```
-
-### Python Client
-
-```python
-import json
-import requests
-
-MCP_URL = "http://localhost:8888/mcp"
-
-def mcp_call(method, params=None):
-    payload = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": method,
-    }
-    if params:
-        payload["params"] = params
-
-    response = requests.post(MCP_URL, json=payload)
-    return response.json()
-
-# Store data
-result = mcp_call("tools/call", {
-    "name": "quicbaas_kv_put",
-    "arguments": {
-        "entity_type": "user",
-        "id": "100",
-        "data": "eyJuYW1lIjoiSm9obiJ9"
-    }
-})
-print(result)
-```
-=======
 A request with no valid credential is refused with HTTP `401` before any
 JSON-RPC processing (see [Authorization](#authorization)).
->>>>>>> origin/main
 
 ## Security
 
