@@ -574,7 +574,7 @@ describe('TasksView — row click', () => {
   });
 
   it('does not open the detail when an action button inside the row is clicked', async () => {
-    mockDecomposeTask.mockResolvedValue({ tasks: [] });
+    mockDecomposeTask.mockResolvedValue({ work_items: [], timestamp: 0 });
     storeTasks = [makeTask({ id: 'task-xyz' })];
     await renderTasks();
     await fireEvent.click(
@@ -582,6 +582,54 @@ describe('TasksView — row click', () => {
     );
     expect(mockRouteTaskDetail).not.toHaveBeenCalled();
     expect(mockDecomposeTask).toHaveBeenCalled();
+  });
+
+  // The server decomposes free text: it takes the task's words (and the
+  // projects to scope to) and answers with work items. It has no task id to
+  // look a stored task up by, so the view must send the text itself.
+  describe('Decompose', () => {
+    async function clickDecompose(): Promise<void> {
+      await renderTasks();
+      await fireEvent.click(
+        await waitFor(() => screen.getByRole('button', { name: 'Decompose task Test task' })),
+      );
+      await waitFor(() => expect(mockDecomposeTask).toHaveBeenCalledTimes(1));
+    }
+
+    it('sends the subject and description as the task, scoped to the task\'s project', async () => {
+      mockDecomposeTask.mockResolvedValue({ work_items: [], timestamp: 0 });
+      storeTasks = [makeTask({ description: 'Split the login work', project_id: 'p1' })];
+      await clickDecompose();
+      const req = mockDecomposeTask.mock.calls[0][0];
+      expect(req).toStrictEqual({
+        tenant_id: 'default',
+        task: 'Test task\n\nSplit the login work',
+        project_ids: ['p1'],
+      });
+      expect(req).not.toHaveProperty('task_id');
+    });
+
+    it('sends the subject alone and no project ids when the task has neither', async () => {
+      mockDecomposeTask.mockResolvedValue({ work_items: [], timestamp: 0 });
+      storeTasks = [makeTask({ description: '   ' })];
+      await clickDecompose();
+      const req = mockDecomposeTask.mock.calls[0][0];
+      expect(req).toStrictEqual({ tenant_id: 'default', task: 'Test task' });
+      expect(req).not.toHaveProperty('project_ids');
+      expect(req).not.toHaveProperty('task_id');
+    });
+
+    it('reports how many work items came back', async () => {
+      mockDecomposeTask.mockResolvedValue({
+        work_items: [{ id: 'w1' }, { id: 'w2' }],
+        timestamp: 0,
+      });
+      storeTasks = [makeTask()];
+      await clickDecompose();
+      await waitFor(() =>
+        expect(mockShowToast).toHaveBeenCalledWith('success', expect.stringContaining('2 work items')),
+      );
+    });
   });
 });
 

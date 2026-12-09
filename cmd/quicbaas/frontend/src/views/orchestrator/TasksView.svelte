@@ -266,18 +266,28 @@
     routeTaskDetail(task.id);
   }
 
-  async function handleDecompose(taskID: string, e: Event): Promise<void> {
+  /**
+   * handleDecompose asks the server to split a task into work items. The
+   * server decomposes free text — it has no task id to look a stored task up
+   * by — so the task's own words travel: the subject, then the description
+   * when there is one, scoped to the task's project when it has one. The
+   * answer is a list of work items; nothing is created, so the count is what
+   * the operator is told.
+   */
+  async function handleDecompose(task: Task, e: Event): Promise<void> {
     e.stopPropagation();
-    decomposingID = taskID;
+    decomposingID = task.id;
+    const description = task.description?.trim() ?? '';
     const req: DecomposeTaskRequest = {
       tenant_id: orchestratorStore.activeTenantID,
-      task_id: taskID,
+      task: description === '' ? task.subject : `${task.subject}\n\n${description}`,
+      ...(task.project_id ? { project_ids: [task.project_id] } : {}),
     };
     try {
       const client = await getSDKClient();
       const resp = await client.orchestrator.decomposeTask(req);
-      const count = resp.tasks?.length ?? 0;
-      showToast('success', `Task decomposed into ${count} sub-task${count === 1 ? '' : 's'}`);
+      const count = resp.work_items?.length ?? 0;
+      showToast('success', `Task split into ${count} work item${count === 1 ? '' : 's'}`);
       refreshTasks();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -549,7 +559,7 @@
               {/if}
               <button
                 class="btn btn-ghost btn-xs font-medium text-base-content/80"
-                onclick={(e) => { void handleDecompose(task.id, e); }}
+                onclick={(e) => { void handleDecompose(task, e); }}
                 disabled={decomposingID === task.id}
                 aria-label="Decompose task {task.subject}"
                 title="Decompose"
@@ -619,7 +629,7 @@
                 <div class="mt-2">
                   <button
                     class="btn btn-ghost btn-xs w-full"
-                    onclick={(e) => { void handleDecompose(task.id, e); }}
+                    onclick={(e) => { void handleDecompose(task, e); }}
                     disabled={decomposingID === task.id}
                   >
                     {#if decomposingID === task.id}
