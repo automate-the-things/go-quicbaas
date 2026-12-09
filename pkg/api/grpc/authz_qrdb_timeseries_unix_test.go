@@ -75,7 +75,7 @@ func (r *tsRecorder) GetRetentionPolicy(metric string) (*qrdbtimeseries.Retentio
 func startQRDBTimeSeriesUnixServer(t *testing.T, authorizer *fakeValidatorAuthorizer) (*tsRecorder, qrdbv1.QRDBServiceClient) {
 	t.Helper()
 	recorder := &tsRecorder{}
-	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(UnaryAuthorizationInterceptor(authorizer)))
+	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))))
 	qrdbgrpc.RegisterService(gs, nil, nil, qrdbgrpc.WithRegisterTimeSeries(recorder))
 
 	// A short directory keeps the socket path inside the sun_path limit.

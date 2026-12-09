@@ -57,9 +57,10 @@ var iamRESTParityGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/RequestDeletion": sharedGrant("/quicbaas.iam.v1.IAMService/RequestDeletion"),
 	// POST /api/v1/admin/impersonation/start
 	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},
-	// PUT .../users/{user_id}; a request naming roles or attributes also
-	// takes roles:assign, a lifecycle write users:enable or users:disable.
-	"/quicbaas.iam.v1.IAMService/UpdateUser": {"tenants", "create"},
+	// PUT .../users/{user_id}; a request naming roles also takes roles:assign
+	// and roles:unassign, attributes roles:assign, a lifecycle write
+	// users:enable or users:disable.
+	"/quicbaas.iam.v1.IAMService/UpdateUser": {"users", "update"},
 }
 
 func TestIAMRESTParityGRPCResourceAndAction(t *testing.T) {
@@ -99,7 +100,7 @@ func TestIAMGRPCRequestExportRefusedForTenantsCreate(t *testing.T) {
 		called = true
 		return "ok", nil
 	}
-	_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), nil,
+	_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("tok"), nil,
 		&grpc.UnaryServerInfo{FullMethod: method}, handler)
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
@@ -152,7 +153,7 @@ func TestIAMGRPCTenantUncheckedVerbsStayRefused(t *testing.T) {
 				called = true
 				return "ok", nil
 			}
-			_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), nil,
+			_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("tok"), nil,
 				&grpc.UnaryServerInfo{FullMethod: method}, handler)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))

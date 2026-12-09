@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -39,29 +40,38 @@ const rbacWireTenant = "tenant1"
 
 // newRBACWireClient serves the IAM routes for rbacWireTenant, seeds user 11
 // in it, and returns an RBAC client whose transport defaults to that tenant.
-func newRBACWireClient(t *testing.T) (rbac.Client, *iam.IdentityStore) {
+// The server carries the node's scope authorizer and every request an
+// authenticated rbacWireTenant caller, as production wires them; the
+// returned stub records each permission the role routes ask it to decide.
+func newRBACWireClient(t *testing.T) (rbac.Client, *iam.IdentityStore, *scopeAuthorizerStub) {
 	t.Helper()
 	server, mockService, memStorage, _, cleanup := setupIAMTestServer(t)
 	t.Cleanup(cleanup)
+	authz := &scopeAuthorizerStub{}
+	server.SetBarrierScopeAuthorizer(authz)
 
 	ctx := context.Background()
 	require.NoError(t, memStorage.CreateTenant(ctx, &iam.Tenant{ID: rbacWireTenant, Name: "Tenant 1"}))
 	require.NoError(t, memStorage.CreateUser(ctx, &iam.User{ID: 11, TenantID: rbacWireTenant, Email: "user1@example.com", Name: "User 1"}))
 
-	// Bind the tenant go-qrdb's AuthMiddleware binds for an authenticated
-	// caller; the tenant-scoped IAM routes refuse a foreign tenant.
+	// Bind the tenant and the identity go-qrdb's AuthMiddleware binds for
+	// an authenticated caller; the tenant-scoped IAM routes refuse a
+	// foreign tenant, and the role routes recheck the caller's grants.
+	caller := &qrdbsdk.Identity{Subject: "rbac-admin", TenantID: rbacWireTenant}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		server.router.ServeHTTP(w, r.WithContext(tenantctx.WithTenant(r.Context(), rbacWireTenant)))
+		rctx := tenantctx.WithTenant(r.Context(), rbacWireTenant)
+		rctx = qrdbsdk.WithIdentity(rctx, caller)
+		server.router.ServeHTTP(w, r.WithContext(rctx))
 	}))
 	t.Cleanup(srv.Close)
 	tr, err := resttransport.New(&sdktransport.Config{Address: srv.URL},
 		resttransport.WithDefaultTenant(rbacWireTenant))
 	require.NoError(t, err)
-	return rbac.NewClient(tr), mockService.identityStore
+	return rbac.NewClient(tr), mockService.identityStore, authz
 }
 
 func TestSDKRESTRBAC_RoleLifecycleReachesTheIdentityStore(t *testing.T) {
-	client, store := newRBACWireClient(t)
+	client, store, authz := newRBACWireClient(t)
 	ctx := context.Background()
 
 	created, err := client.CreateRole(ctx, &rbac.CreateRoleRequest{
@@ -98,6 +108,11 @@ func TestSDKRESTRBAC_RoleLifecycleReachesTheIdentityStore(t *testing.T) {
 	roles, err = store.GetUserRoles(ctx, rbacWireTenant, 11)
 	require.NoError(t, err)
 	require.Empty(t, roles)
+	decisions := authz.made()
+	require.Contains(t, decisions, scopeDecision{tenant: rbacWireTenant, resource: "roles", action: "assign"},
+		"assign must be rechecked against the caller's grants in the tenant")
+	require.Contains(t, decisions, scopeDecision{tenant: rbacWireTenant, resource: "roles", action: "unassign"},
+		"revoke must be rechecked against the caller's grants in the tenant")
 
 	deleted, err := client.DeleteRole(ctx, &rbac.DeleteRoleRequest{RoleName: "auditor"})
 	require.NoError(t, err)
@@ -107,7 +122,7 @@ func TestSDKRESTRBAC_RoleLifecycleReachesTheIdentityStore(t *testing.T) {
 }
 
 func TestSDKRESTRBAC_NonNumericUsernameIsInvalidInput(t *testing.T) {
-	client, _ := newRBACWireClient(t)
+	client, _, _ := newRBACWireClient(t)
 
 	_, err := client.AssignRole(context.Background(), &rbac.AssignRoleRequest{Username: "alice", RoleName: "auditor"})
 	require.Error(t, err)
