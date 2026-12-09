@@ -1450,6 +1450,74 @@ func (g *GiteaBackend) MergePullRequest(ctx context.Context, repo RepoRef, numbe
 	return nil
 }
 
+// ArmMerge schedules the merge for when the pull request's checks succeed
+// (Gitea's merge_when_checks_succeed), pinned to expectedHead by
+// head_commit_id (plan #2364 S3). Gitea has no merge queue. It never asks
+// Gitea to delete the source branch: the branch goes only after the
+// lost-work check.
+func (g *GiteaBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, spec MergeSpec, expectedHead string) error {
+	method, err := g.giteaMergeMethod(spec.Method)
+	if err != nil {
+		return err
+	}
+	if expectedHead == "" {
+		return &InvalidInputError{
+			Field:   "expected_head",
+			Message: "arming a merge must name the tree that was approved, or a later commit lands on an older review",
+		}
+	}
+	subject := repo.String() + "#" + strconv.Itoa(number)
+	pull, err := g.GetPullRequest(ctx, repo, number)
+	if err != nil {
+		return err
+	}
+	if mergeLanded(pull) {
+		return nil
+	}
+	if strings.EqualFold(pull.State, "closed") {
+		return &InvalidInputError{Field: "number", Message: subject + " is closed; a closed pull request is not armed"}
+	}
+	if pull.HeadSHA != expectedHead {
+		return &HeadMovedError{Subject: subject, Reviewed: shortSHA(expectedHead), Current: shortSHA(pull.HeadSHA)}
+	}
+	err = g.do(ctx, forgeRequest{
+		method: http.MethodPost,
+		path:   repoPath(repo) + "/pulls/" + strconv.Itoa(number) + "/merge",
+		body: map[string]any{
+			"do":                        method,
+			"merge_title_field":         spec.CommitTitle,
+			"merge_message_field":       spec.CommitMessage,
+			"merge_when_checks_succeed": true,
+			"delete_branch_after_merge": false,
+			"head_commit_id":            expectedHead,
+		},
+		operation: "ArmMerge",
+	})
+	var moved *HeadMovedError
+	if errors.As(err, &moved) || forgeStatusOf(err) == http.StatusConflict {
+		return g.headMoved(ctx, g, repo, number, expectedHead)
+	}
+	return err
+}
+
+// DisarmMerge cancels a scheduled merge (DELETE .../pulls/N/merge). A pull
+// request with nothing scheduled answers 404 once the pull request itself
+// has read back, which is already disarmed.
+func (g *GiteaBackend) DisarmMerge(ctx context.Context, repo RepoRef, number int) error {
+	if _, err := g.GetPullRequest(ctx, repo, number); err != nil {
+		return err
+	}
+	err := g.do(ctx, forgeRequest{
+		method:    http.MethodDelete,
+		path:      repoPath(repo) + "/pulls/" + strconv.Itoa(number) + "/merge",
+		operation: "DisarmMerge",
+	})
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
 // shortSHA renders a commit for a human-readable error.
 func shortSHA(sha string) string {
 	if len(sha) <= 12 {

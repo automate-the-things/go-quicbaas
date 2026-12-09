@@ -138,8 +138,9 @@ func TestGitHubBackend_IsRegistered(t *testing.T) {
 	}
 }
 
-// TestGitHubBackend_CapabilitiesAreHonest pins every flag. Only the merge
-// queue is false — REST v3 has no route to enqueue a pull request — and a new
+// TestGitHubBackend_CapabilitiesAreHonest pins every flag. All are true —
+// the merge queue too, reached through GraphQL by ArmMerge (plan #2364 S3,
+// plan line 29) — and a new
 // flag left at false would be a claim nobody checked, so this test fails until
 // the new flag is decided here.
 func TestGitHubBackend_CapabilitiesAreHonest(t *testing.T) {
@@ -150,7 +151,7 @@ func TestGitHubBackend_CapabilitiesAreHonest(t *testing.T) {
 	caps := reflect.ValueOf(backend.Capabilities())
 	for i := 0; i < caps.NumField(); i++ {
 		name := caps.Type().Field(i).Name
-		want := name != "NativeMergeQueue"
+		want := true
 		if got := caps.Field(i).Bool(); got != want {
 			t.Errorf("%s = %v, want %v", name, got, want)
 		}
