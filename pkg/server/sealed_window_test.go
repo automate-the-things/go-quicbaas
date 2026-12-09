@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
@@ -175,7 +176,7 @@ func TestConstantSealedProbe(t *testing.T) {
 func TestLiveSealedWindowProbe_RefusesAfterUnseal(t *testing.T) {
 	var unsealed atomic.Bool
 	probe := liveSealedWindowProbe{sealed: func() bool { return !unsealed.Load() }}
-	handler := qrdbsdk.NewSealedWindowHandler(nil, nil, nil, qrdbsdk.NewSealedWindowListenerProbe(probe, nil))
+	handler := qrdbsdksrv.NewSealedWindowHandler(nil, nil, nil, qrdbsdksrv.NewSealedWindowListenerProbe(probe, nil))
 
 	routes := []struct{ method, path string }{
 		{http.MethodGet, "/v1/barrier/status"},

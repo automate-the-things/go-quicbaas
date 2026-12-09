@@ -19,6 +19,7 @@ import (
 	"strconv"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 // ErrNilFactor is the cause carried by XKMSCryptoError when cfg.Factors
@@ -100,7 +101,7 @@ type XKMSCryptoConfig struct {
 //
 // The returned slice is independent of the input cfg and safe to pass
 // directly to a qrdbsdk-composed qrdb server.
-func XKMSCryptoOptions(cfg *XKMSCryptoConfig) ([]qrdbsdk.ServerOption, error) {
+func XKMSCryptoOptions(cfg *XKMSCryptoConfig) ([]qrdbsdksrv.ServerOption, error) {
 	if cfg == nil {
 		cfg = &XKMSCryptoConfig{}
 	}
@@ -141,13 +142,13 @@ func XKMSCryptoOptions(cfg *XKMSCryptoConfig) ([]qrdbsdk.ServerOption, error) {
 		slog.Int("registered_factors", len(factorReg.List())),
 	)
 
-	opts := []qrdbsdk.ServerOption{
-		qrdbsdk.WithStrategyRegistry(strategyReg),
-		qrdbsdk.WithPINBackend(pinBackend),
-		qrdbsdk.WithFactorRegistry(factorReg),
+	opts := []qrdbsdksrv.ServerOption{
+		qrdbsdksrv.WithStrategyRegistry(strategyReg),
+		qrdbsdksrv.WithPINBackend(pinBackend),
+		qrdbsdksrv.WithFactorRegistry(factorReg),
 	}
 	if cfg.CeremonyCA != nil {
-		opts = append(opts, qrdbsdk.WithCeremonyCA(cfg.CeremonyCA))
+		opts = append(opts, qrdbsdksrv.WithCeremonyCA(cfg.CeremonyCA))
 	}
 	return opts, nil
 }

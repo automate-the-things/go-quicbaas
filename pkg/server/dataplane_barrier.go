@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
@@ -124,7 +125,7 @@ func openPebbleSealStore(sealDir string) (sealStore, error) {
 	if err := os.MkdirAll(sealDir, 0o750); err != nil {
 		return nil, &DataPlaneBarrierError{Stage: "mkdir seal dir", Cause: err}
 	}
-	store, err := qrdbsdk.NewPebbleStorage(qrdbsdk.DefaultPebbleConfig(sealDir))
+	store, err := qrdbstorage.NewPebbleStorage(qrdbstorage.DefaultPebbleConfig(sealDir))
 	if err != nil {
 		return nil, &DataPlaneBarrierError{Stage: "open pebble seal store", Cause: err}
 	}
