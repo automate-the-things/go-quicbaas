@@ -1484,6 +1484,75 @@ func TestVerifyWebhook_NeverQuotesTheUnverifiedPayload(t *testing.T) {
 	}
 }
 
+// shortSecret is a 48-bit signing secret, below the 112-bit HMAC key floor.
+// shortSecretPayload is the delivery signed under it.
+const (
+	shortSecret        = "s3cret"
+	shortSecretPayload = `{"action":"opened"}`
+)
+
+// rawHMACSHA256 is HMAC-SHA256 (RFC 2104) built on crypto/sha256 alone, so a
+// test can sign under a key that crypto/hmac refuses in FIPS 140-only mode.
+func rawHMACSHA256(payload, key []byte) string {
+	const block = sha256.BlockSize
+	if len(key) > block {
+		sum := sha256.Sum256(key)
+		key = sum[:]
+	}
+	ipad := make([]byte, block)
+	opad := make([]byte, block)
+	copy(ipad, key)
+	copy(opad, key)
+	for i := range block {
+		ipad[i] ^= 0x36
+		opad[i] ^= 0x5c
+	}
+	inner := sha256.Sum256(append(ipad, payload...))
+	outer := sha256.Sum256(append(opad, inner[:]...))
+	return hex.EncodeToString(outer[:])
+}
+
+func TestRawHMACSHA256_MatchesCryptoHMAC(t *testing.T) {
+	payload := []byte(shortSecretPayload)
+	secret := []byte(strings.Repeat("k", MinWebhookSecretBytes))
+	if got, want := rawHMACSHA256(payload, secret), signGitea(t, payload, secret); got != want {
+		t.Fatalf("rawHMACSHA256 = %s, want %s", got, want)
+	}
+}
+
+// A secret below the HMAC key floor is refused, not used: under fips140=only
+// crypto/hmac panics on it, and a delivery must fail closed in every mode.
+func TestVerifyWebhook_RefusesASecretShorterThan112Bits(t *testing.T) {
+	backend, _ := newGiteaFixture(t)
+
+	payload, secret := []byte(shortSecretPayload), []byte(shortSecret)
+	err := backend.VerifyWebhook(payload, rawHMACSHA256(payload, secret), secret)
+	if !errors.Is(err, ErrWebhookUnverified) {
+		t.Fatalf("error = %v, want ErrWebhookUnverified", err)
+	}
+}
+
+func TestVerifyWebhook_AcceptsASecretAtTheFloor(t *testing.T) {
+	backend, _ := newGiteaFixture(t)
+	payload := []byte(shortSecretPayload)
+	secret := []byte(strings.Repeat("k", MinWebhookSecretBytes))
+
+	if err := backend.VerifyWebhook(payload, signGitea(t, payload, secret), secret); err != nil {
+		t.Fatalf("a secret of exactly %d bytes was rejected: %v", MinWebhookSecretBytes, err)
+	}
+}
+
+func TestEnsureWebhook_RefusesASecretShorterThan112Bits(t *testing.T) {
+	backend, _ := newGiteaFixture(t)
+
+	err := backend.EnsureWebhook(context.Background(), testRepo,
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte(shortSecret))
+	var invalid *InvalidInputError
+	if !errors.As(err, &invalid) || invalid.Field != "secret" {
+		t.Fatalf("error = %v, want InvalidInputError on secret", err)
+	}
+}
+
 // TestVerifyWebhook_FIPSRefusesAShortSecret: in FIPS mode a secret shorter
 // than 14 bytes is refused with the usual unverified error, never passed to
 // HMAC (which would panic the process).
@@ -1760,7 +1829,7 @@ func TestEnsureWebhook_CreatesThenVerifiesByReadBack(t *testing.T) {
 	}
 
 	if err := backend.EnsureWebhook(context.Background(), testRepo,
-		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret")); err != nil {
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret-hook-value")); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -1772,7 +1841,7 @@ func TestEnsureWebhook_ReportsADeliveryThatNeverAppeared(t *testing.T) {
 	fixture.respondJSON("POST /api/v1/repos/jeremyhahn/go-quicbaas/hooks", http.StatusCreated, nil)
 
 	err := backend.EnsureWebhook(context.Background(), testRepo,
-		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret"))
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret-hook-value"))
 	if !errors.Is(err, ErrForgeWriteNotApplied) {
 		t.Fatalf("error = %v, want ErrForgeWriteNotApplied", err)
 	}
@@ -1887,7 +1956,7 @@ func TestEnsureWebhook_UpdatesTheExistingDeliveryRatherThanAddingASecond(t *test
 	}
 
 	if err := backend.EnsureWebhook(context.Background(), testRepo,
-		WebhookSpec{URL: "http://module/hook", Events: []string{"issues", "pull_request"}}, []byte("s3cret")); err != nil {
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues", "pull_request"}}, []byte("s3cret-hook-value")); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	for _, req := range fixture.requests {
@@ -1910,7 +1979,7 @@ func TestEnsureWebhook_ReportsADeliveryLeftInactive(t *testing.T) {
 	fixture.respondJSON("PATCH /api/v1/repos/jeremyhahn/go-quicbaas/hooks/9", http.StatusOK, nil)
 
 	err := backend.EnsureWebhook(context.Background(), testRepo,
-		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret"))
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret-hook-value"))
 	if !errors.Is(err, ErrForgeWriteNotApplied) {
 		t.Fatalf("error = %v, want ErrForgeWriteNotApplied", err)
 	}
@@ -2133,7 +2202,7 @@ func TestEnsureWebhook_RejectsASubscriptionNobodyAskedFor(t *testing.T) {
 	fixture.respondJSON("PATCH /api/v1/repos/jeremyhahn/go-quicbaas/hooks/9", http.StatusOK, nil)
 
 	err := backend.EnsureWebhook(context.Background(), testRepo,
-		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret"))
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret-hook-value"))
 	if !errors.Is(err, ErrForgeWriteNotApplied) {
 		t.Fatalf("error = %v, want ErrForgeWriteNotApplied", err)
 	}
@@ -2158,7 +2227,7 @@ func TestEnsureWebhook_AcceptsGiteaSOwnFamilyExpansion(t *testing.T) {
 	fixture.respondJSON("PATCH /api/v1/repos/jeremyhahn/go-quicbaas/hooks/9", http.StatusOK, nil)
 
 	if err := backend.EnsureWebhook(context.Background(), testRepo,
-		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret")); err != nil {
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret-hook-value")); err != nil {
 		t.Fatalf("gitea's own expansion was reported as a failed write: %v", err)
 	}
 }

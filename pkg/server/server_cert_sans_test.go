@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -445,6 +446,55 @@ func TestInitializeCA_RestartWithCoveredSANs_KeepsCert(t *testing.T) {
 
 	assert.Equal(t, first.Raw, servedLeaf(t, srv.tlsConfig).Raw, "a covering cert is not re-issued")
 	assert.Equal(t, first.Raw, diskLeaf(t, cfg.Security.TLSCertFile).Raw)
+}
+
+// A restart that keeps a covering leaf still restores a deleted CA chain:
+// clients load the trust chain from TLSCAFile on every boot.
+func TestInitializeCA_RestartRestoresDeletedCAChain(t *testing.T) {
+	cfg := createTestConfig(t)
+	t.Cleanup(func() { cleanupTestData(t, cfg) })
+	cfg.Security.TLSEnabled = true
+	cfg.Server.AdditionalSANIPs = []string{"192.0.2.10"}
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+	require.NoError(t, srv.initializeCA())
+	first := servedLeaf(t, srv.tlsConfig)
+	caFile := cfg.Security.TLSCAFile
+	require.NotEmpty(t, caFile)
+	require.NoError(t, os.Remove(caFile))
+
+	restartCA(t, srv)
+
+	require.Equal(t, caFile, cfg.Security.TLSCAFile)
+	got, err := os.ReadFile(caFile)
+	require.NoError(t, err, "the CA chain is restored on a restart that keeps the leaf")
+	want, err := srv.xkmsCA.CABundle()
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+	assert.Equal(t, first.SerialNumber, servedLeaf(t, srv.tlsConfig).SerialNumber, "a covering cert is not re-issued")
+}
+
+// A CA chain path configured after first boot is written on the next boot,
+// even though the leaf is kept.
+func TestInitializeCA_RestartWritesNewlyConfiguredCAPath(t *testing.T) {
+	cfg := createTestConfig(t)
+	t.Cleanup(func() { cleanupTestData(t, cfg) })
+	cfg.Security.TLSEnabled = true
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+	require.NoError(t, srv.initializeCA())
+
+	newPath := filepath.Join(t.TempDir(), "ca-chain.crt")
+	srv.config.Security.TLSCertFile = ""
+	srv.config.Security.TLSKeyFile = ""
+	srv.config.Security.TLSCAFile = newPath
+	require.NoError(t, srv.initializeCA())
+
+	got, err := os.ReadFile(newPath)
+	require.NoError(t, err, "the newly configured CA chain path is written")
+	want, err := srv.xkmsCA.CABundle()
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
 func TestInitializeCA_RestartWithAddedIP_ServesReissuedCert(t *testing.T) {
