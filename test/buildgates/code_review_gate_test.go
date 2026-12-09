@@ -204,6 +204,8 @@ func runGate(t *testing.T, tc gateCase) gateResult {
 			route = "pull"
 		case p == "/pulls/7/reviews":
 			route = "reviews"
+		case p == "/pulls/7/files":
+			route = "files"
 		default:
 			http.NotFound(w, r)
 			return
@@ -248,11 +250,12 @@ func runGate(t *testing.T, tc gateCase) gateResult {
 				base = "main"
 			}
 			writeJSON(w, map[string]any{
-				"number": 7,
-				"user":   map[string]any{"login": "go-quicbaas-agent[bot]"},
-				"head":   map[string]any{"sha": gateHeadSHA, "ref": gateHeadRef, "repo": map[string]any{"full_name": "o/r"}},
-				"base":   map[string]any{"sha": gateBaseSHA, "ref": base, "repo": map[string]any{"full_name": "o/r"}},
-				"labels": []map[string]any{{"name": "code-review"}},
+				"number":        7,
+				"user":          map[string]any{"login": "go-quicbaas-agent[bot]"},
+				"head":          map[string]any{"sha": gateHeadSHA, "ref": gateHeadRef, "repo": map[string]any{"full_name": "o/r"}},
+				"base":          map[string]any{"sha": gateBaseSHA, "ref": base, "repo": map[string]any{"full_name": "o/r"}},
+				"labels":        []map[string]any{{"name": "code-review"}},
+				"changed_files": 1,
 			})
 		case "reviews":
 			reviews := []map[string]any{}
@@ -273,6 +276,15 @@ func runGate(t *testing.T, tc gateCase) gateResult {
 				}
 			}
 			writeJSON(w, reviews)
+		case "files":
+			// v5.19.0 reads every changed path from the live PR's file
+			// listing, counted against its changed_files: the compare's
+			// one file, on the first page.
+			files := []map[string]any{}
+			if q.Get("page") == "1" {
+				files = append(files, map[string]any{"filename": "pkg/x.go", "status": "modified"})
+			}
+			writeJSON(w, files)
 		}
 	}))
 	defer srv.Close()
@@ -312,6 +324,9 @@ func runGate(t *testing.T, tc gateCase) gateResult {
 		"EVENT_SHA="+gateHeadSHA,
 		"BASE_SHA="+gateBaseSHA,
 		"BASE_REF=main",
+		// v5.19.0: the repository's default branch, whose
+		// .github/sensitive-paths the step reads (the fake API has none: 404).
+		"CR_DEFAULT_BRANCH=main",
 		fmt.Sprintf("GITHUB_RUN_ID=%d", gateRunID),
 		"HEAD_REF="+gateHeadRef,
 		// The workflow's env above carries NON_CODE_PATHS, ROW_BRANCH,
