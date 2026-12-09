@@ -9,6 +9,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 import type { Project } from '@quicbaas/sdk';
+import { TransportNotSupportedError, GrpcWebNotImplementedError } from '@quicbaas/sdk';
 
 vi.mock('../src/stores/sdkClient.ts', () => ({
   getSDKClient: vi.fn(),
@@ -41,11 +42,21 @@ function apiError(status: number, message = 'refused'): Error & { status: number
 }
 
 /**
- * mockClient wires the SDK the view sees. `sdlc` defaults to a module that
- * answers 503 — "not running on this node" — which is the shape a build
- * without the SDLC module presents.
+ * refusedSdlc is the SDLC family as the SDK hands it out on a transport that
+ * does not carry it: every verb rejects with the typed refusal.
  */
-function mockClient(projects: Project[] = [], sdlc: unknown = undefined): void {
+function refusedSdlc(transport = 'wails'): Record<string, () => Promise<never>> {
+  const refuse = (method: string) => () =>
+    Promise.reject(new TransportNotSupportedError(transport, 'sdlc', 'no binding for this family', method));
+  const verbs = ['binding', 'forges', 'bind', 'unbind', 'collaborators', 'fileIssue', 'conformance', 'onboard'];
+  return Object.fromEntries(verbs.map((v) => [v, refuse(v)]));
+}
+
+/**
+ * mockClient wires the SDK the view sees. `sdlc` defaults to the family the
+ * SDK hands out on a transport that does not carry it: every verb refuses.
+ */
+function mockClient(projects: Project[] = [], sdlc: unknown = refusedSdlc()): void {
   mockListProjects.mockResolvedValue({ projects, total: projects.length });
   vi.mocked(getSDKClient).mockResolvedValue({
     projects: {
@@ -768,6 +779,39 @@ describe('ProjectsView — SDLC binding section', () => {
     await waitFor(() => expect(mockBinding).toHaveBeenCalled());
     expect(container.querySelector('#edit-proj-sdlc-enabled')).toBeNull();
     expect(mockForges).not.toHaveBeenCalled();
+  });
+
+  it('is absent when the transport refuses the SDLC family', async () => {
+    mockBinding.mockRejectedValue(
+      new TransportNotSupportedError('wails', 'sdlc', 'no Wails binding', 'binding'),
+    );
+    mockClient([project], sdlcModule());
+    const { container } = render(ProjectsView);
+    await openEditDialog(container);
+    await waitFor(() => expect(mockBinding).toHaveBeenCalled());
+    expect(container.querySelector('#edit-proj-sdlc-enabled')).toBeNull();
+    expect(screen.queryByText(/failed to read the sdlc binding/i)).toBeNull();
+    expect(mockForges).not.toHaveBeenCalled();
+  });
+
+  it('is absent over gRPC-Web, which refuses the SDLC family', async () => {
+    mockBinding.mockRejectedValue(new GrpcWebNotImplementedError('sdlc.binding'));
+    mockClient([project], sdlcModule());
+    const { container } = render(ProjectsView);
+    await openEditDialog(container);
+    await waitFor(() => expect(mockBinding).toHaveBeenCalled());
+    expect(container.querySelector('#edit-proj-sdlc-enabled')).toBeNull();
+    expect(screen.queryByText(/failed to read the sdlc binding/i)).toBeNull();
+  });
+
+  it('is absent when the client hands out the refusing SDLC family', async () => {
+    mockClient([project]);
+    const { container } = render(ProjectsView);
+    await openEditDialog(container);
+    await waitFor(() => expect(mockListProjects).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(container.querySelector('#edit-proj-sdlc-enabled')).toBeNull();
+    expect(screen.queryByText(/failed to read the sdlc binding/i)).toBeNull();
   });
 
   it('is present but unbound when the module answers 404 — this project has no binding', async () => {

@@ -84,6 +84,7 @@
     conformanceAvailabilityFor,
     type ConformanceState,
   } from '../../lib/sdlcConformance.ts';
+  import { isTransportRefusal } from '../../lib/transportRefusal.ts';
   import type {
     ConformanceReport,
     FileIssueRequest,
@@ -350,10 +351,6 @@
       return;
     }
     const sdlc = client.sdlc;
-    if (!sdlc) {
-      bindingAvailability = 'absent';
-      return;
-    }
     try {
       const binding = await sdlc.binding(orchestratorStore.activeTenantID, projectId);
       bindingForm = bindingFormFrom(binding);
@@ -392,14 +389,14 @@
     collaboratorsError = '';
     try {
       const client = await getSDKClient();
-      if (!client.sdlc) {
-        collaboratorsStatus = 'unbound';
-        return;
-      }
       const listed = await client.sdlc.collaborators(orchestratorStore.activeTenantID, projectId);
       collaborators = listed.users ?? [];
       collaboratorsStatus = 'ready';
     } catch (err: unknown) {
+      if (isTransportRefusal(err)) {
+        collaboratorsStatus = 'unbound';
+        return;
+      }
       collaboratorsStatus = 'error';
       collaboratorsError = `Failed to read the repository's collaborators: ${errorMessage(err)}`;
     }
@@ -411,9 +408,6 @@
    */
   async function fileIssue(projectId: string, req: FileIssueRequest): Promise<ForgeIssue> {
     const client = await getSDKClient();
-    if (!client.sdlc) {
-      throw new Error('The SDLC module is not running on this node.');
-    }
     const issue = await client.sdlc.fileIssue(orchestratorStore.activeTenantID, projectId, req);
     showToast('success', `Filed issue #${issue.number}`);
     return issue;
@@ -429,10 +423,6 @@
     conformanceError = '';
     try {
       const client = await getSDKClient();
-      if (!client.sdlc) {
-        conformanceState = 'absent';
-        return;
-      }
       conformanceReport = await client.sdlc.conformance(orchestratorStore.activeTenantID, projectId);
       conformanceState = 'ready';
     } catch (err: unknown) {
@@ -453,15 +443,15 @@
     conformanceError = '';
     try {
       const client = await getSDKClient();
-      if (!client.sdlc) {
-        conformanceState = 'absent';
-        return;
-      }
       const result = await client.sdlc.onboard(orchestratorStore.activeTenantID, projectId);
       conformanceReport = result.conformance ?? conformanceReport;
       conformanceState = 'ready';
       showToast('success', 'Repository provisioned');
     } catch (err: unknown) {
+      if (isTransportRefusal(err)) {
+        conformanceState = 'absent';
+        return;
+      }
       conformanceState = 'error';
       conformanceError = `Provisioning failed: ${errorMessage(err)}`;
     }

@@ -23,6 +23,7 @@
 
 import type { ForgeUser, ProjectBinding, ReviewerConfig } from '@quicbaas/sdk';
 import { formatAgentRef, parseAgentRef } from '@quicbaas/sdk';
+import { isTransportRefusal } from './transportRefusal.ts';
 
 /** SCM_TYPES are the forge platforms a binding may name. */
 export const SCM_TYPES = ['gitea', 'github', 'gitlab'] as const;
@@ -552,6 +553,9 @@ export type BindingAvailability = 'absent' | 'unbound' | 'bound' | 'error';
  * real error and is reported rather than swallowed.
  */
 export function bindingAvailabilityFor(err: unknown): BindingAvailability {
+  // A transport that does not carry the SDLC family refuses it with a typed
+  // error and no HTTP status: to the operator the module is simply absent.
+  if (isTransportRefusal(err)) return 'absent';
   const status = (err as { status?: unknown } | null)?.status;
   if (status === 503 || status === 501) return 'absent';
   if (status === 404) return 'unbound';

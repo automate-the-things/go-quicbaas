@@ -28,6 +28,7 @@
  */
 
 import type { ConformanceFinding, ConformanceReport } from '@quicbaas/sdk';
+import { isTransportRefusal } from './transportRefusal.ts';
 
 /** ConformanceState is what the dialog does about the report it has. */
 export type ConformanceState = 'absent' | 'loading' | 'ready' | 'error';
@@ -117,6 +118,7 @@ export function conformanceSummary(report: ConformanceReport | null): string {
  * silently failing one look identical and only one of them is fine.
  */
 export function conformanceAvailabilityFor(err: unknown): ConformanceState {
+  if (isTransportRefusal(err)) return 'absent';
   const status = (err as { status?: number } | null)?.status;
   if (status === 503 || status === 501) return 'absent';
   return 'error';
