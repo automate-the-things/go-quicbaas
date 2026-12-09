@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -651,6 +652,333 @@ func TestGitHubBackend_MergePullRequest_Refusals(t *testing.T) {
 		forgeRaw(http.StatusOK, stub.load("pull_open.json")), forgeJSON(http.StatusUnauthorized, nil))
 	if err := backend.MergePullRequest(ctx, githubRepo, 12, squash, githubHeadSHA); forgeStatusOf(err) != http.StatusUnauthorized {
 		t.Errorf("read-back err = %v, want the 401", err)
+	}
+}
+
+// =============================================================================
+// ArmMerge and DisarmMerge (plan #2364 S3)
+// =============================================================================
+
+// githubGraphQLKey is where the stub serves GitHub's GraphQL: the adapter's
+// base URL ends in /api/v3, so its GraphQL lives at the host's /api/graphql.
+const githubGraphQLKey = "POST /api/graphql"
+
+// githubGraphQLFake answers the adapter's GraphQL calls from a little state:
+// the pull request, the merge queue on its base, and what is armed on it.
+type githubGraphQLFake struct {
+	mu          sync.Mutex
+	state       string // OPEN, CLOSED or MERGED
+	head        string
+	queueMethod string // the base's queue merge method; empty is no queue
+	autoMerge   bool
+	queued      bool
+
+	// failMutations answers every mutation with a GraphQL error.
+	failMutations bool
+	// failReads answers every read with a GraphQL error.
+	failReads bool
+}
+
+// githubGraphQLRequest is a decoded GraphQL request body.
+type githubGraphQLRequest struct {
+	Query     string         `json:"query"`
+	Variables map[string]any `json:"variables"`
+}
+
+// serve answers from the body the stub recorded: the stub has already read
+// the request's own body by the time a handler runs.
+func (f *githubGraphQLFake) serve(t *testing.T, stub *forgeStub) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		calls := stub.requests(githubGraphQLKey)
+		var req githubGraphQLRequest
+		if len(calls) == 0 {
+			t.Errorf("graphql call not recorded")
+		} else if err := json.Unmarshal([]byte(calls[len(calls)-1].Body), &req); err != nil {
+			t.Errorf("graphql body: %v", err)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		failed := map[string]any{"data": nil, "errors": []map[string]string{{"message": "something went wrong"}}}
+		if strings.HasPrefix(strings.TrimSpace(req.Query), "mutation") {
+			if f.failMutations {
+				forgeJSON(http.StatusOK, failed)(w, r)
+				return
+			}
+			switch {
+			case strings.Contains(req.Query, "enqueuePullRequest("):
+				f.queued = true
+			case strings.Contains(req.Query, "enablePullRequestAutoMerge("):
+				f.autoMerge = true
+			case strings.Contains(req.Query, "dequeuePullRequest("):
+				f.queued = false
+			case strings.Contains(req.Query, "disablePullRequestAutoMerge("):
+				f.autoMerge = false
+			default:
+				t.Errorf("unexpected mutation %q", req.Query)
+			}
+			forgeJSON(http.StatusOK, map[string]any{"data": map[string]any{}})(w, r)
+			return
+		}
+		if f.failReads {
+			forgeJSON(http.StatusOK, map[string]any{"errors": []map[string]string{{"message": "Could not resolve to a PullRequest"}}})(w, r)
+			return
+		}
+		if strings.Contains(req.Query, "mergeQueue(") {
+			var queue any
+			if f.queueMethod != "" {
+				queue = map[string]any{"id": "MQ_1", "configuration": map[string]any{"mergeMethod": f.queueMethod}}
+			}
+			forgeJSON(http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"mergeQueue": queue}}})(w, r)
+			return
+		}
+		pull := map[string]any{
+			"id": "PR_12", "state": f.state, "headRefOid": f.head, "baseRefName": "main",
+			"autoMergeRequest": nil, "mergeQueueEntry": nil,
+		}
+		if f.autoMerge {
+			pull["autoMergeRequest"] = map[string]any{"enabledAt": "2026-12-09T00:00:00Z"}
+		}
+		if f.queued {
+			pull["mergeQueueEntry"] = map[string]any{"id": "MQE_1"}
+		}
+		forgeJSON(http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pull}}})(w, r)
+	}
+}
+
+// githubMutations returns the GraphQL requests that were mutations naming
+// the given field.
+func githubMutations(t *testing.T, stub *forgeStub, field string) []githubGraphQLRequest {
+	t.Helper()
+	var matched []githubGraphQLRequest
+	for _, call := range stub.requests(githubGraphQLKey) {
+		var req githubGraphQLRequest
+		if err := json.Unmarshal([]byte(call.Body), &req); err != nil {
+			t.Fatalf("graphql body %q: %v", call.Body, err)
+		}
+		if strings.HasPrefix(strings.TrimSpace(req.Query), "mutation") &&
+			(field == "" || strings.Contains(req.Query, field+"(")) {
+			matched = append(matched, req)
+		}
+	}
+	return matched
+}
+
+// githubMutationInput is the input object a mutation sent.
+func githubMutationInput(t *testing.T, req githubGraphQLRequest) map[string]any {
+	t.Helper()
+	input, ok := req.Variables["input"].(map[string]any)
+	if !ok {
+		t.Fatalf("mutation variables = %v, want an input object", req.Variables)
+	}
+	return input
+}
+
+// newGitHubArmStub is a GitHub stub whose GraphQL is served by fake.
+func newGitHubArmStub(t *testing.T, fake *githubGraphQLFake) (*GitHubBackend, *forgeStub) {
+	t.Helper()
+	backend, stub := newGitHubStub(t)
+	stub.handle(githubGraphQLKey, fake.serve(t, stub))
+	return backend, stub
+}
+
+// TestGitHubGraphQLEndpoint maps the REST root to GitHub's GraphQL route on
+// github.com and on GitHub Enterprise alike.
+func TestGitHubGraphQLEndpoint(t *testing.T) {
+	for base, want := range map[string]string{
+		"https://api.github.com":              "https://api.github.com/graphql",
+		"https://api.github.com/":             "https://api.github.com/graphql",
+		"https://ghe.example.com/api/v3":      "https://ghe.example.com/api/graphql",
+		"https://ghe.example.com/api/v3/":     "https://ghe.example.com/api/graphql",
+		"http://127.0.0.1:8080/prefix/api/v3": "http://127.0.0.1:8080/prefix/api/graphql",
+	} {
+		if got := githubGraphQLEndpoint(base); got != want {
+			t.Errorf("githubGraphQLEndpoint(%q) = %q, want %q", base, got, want)
+		}
+	}
+}
+
+// TestGitHubArmMerge_AutoMergeWhenNoQueue proves a base without a merge queue
+// has auto-merge enabled, pinned to the reviewed head with the squash method,
+// and that a merged pull arms nothing and a closed one is refused.
+func TestGitHubArmMerge_AutoMergeWhenNoQueue(t *testing.T) {
+	fake := &githubGraphQLFake{state: "OPEN", head: githubHeadSHA}
+	backend, stub := newGitHubArmStub(t, fake)
+
+	if err := backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA); err != nil {
+		t.Fatalf("ArmMerge: %v", err)
+	}
+	if n := len(githubMutations(t, stub, "enqueuePullRequest")); n != 0 {
+		t.Errorf("enqueues = %d, want none without a queue", n)
+	}
+	enabled := githubMutations(t, stub, "enablePullRequestAutoMerge")
+	if len(enabled) != 1 {
+		t.Fatalf("auto-merge enables = %d, want 1", len(enabled))
+	}
+	input := githubMutationInput(t, enabled[0])
+	if input["expectedHeadOid"] != githubHeadSHA || input["mergeMethod"] != "SQUASH" || input["pullRequestId"] != "PR_12" {
+		t.Errorf("input = %v, want the pinned head and SQUASH", input)
+	}
+	if input["commitHeadline"] != squash.CommitTitle {
+		t.Errorf("commitHeadline = %v, want %q", input["commitHeadline"], squash.CommitTitle)
+	}
+	if len(stub.requests("PUT "+githubPullPath+"/merge")) != 0 || len(stub.requests("DELETE "+githubHeadRef)) != 0 {
+		t.Error("ArmMerge merged or deleted the branch")
+	}
+
+	merged, mergedStub := newGitHubArmStub(t, &githubGraphQLFake{state: "MERGED", head: githubHeadSHA})
+	if err := merged.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA); err != nil {
+		t.Errorf("merged pull: %v, want nil", err)
+	}
+	if n := len(githubMutations(t, mergedStub, "")); n != 0 {
+		t.Errorf("merged pull mutations = %d, want none", n)
+	}
+	closed, closedStub := newGitHubArmStub(t, &githubGraphQLFake{state: "CLOSED", head: githubHeadSHA})
+	if err := closed.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA); !errors.Is(err, ErrInvalidInput) {
+		t.Errorf("closed pull err = %v, want ErrInvalidInput", err)
+	}
+	if n := len(githubMutations(t, closedStub, "")); n != 0 {
+		t.Errorf("closed pull mutations = %d, want none", n)
+	}
+}
+
+// TestGitHubArmMerge_EnqueueOnQueuedBase proves a base with a merge queue
+// has the pull request enqueued, pinned to the reviewed head.
+func TestGitHubArmMerge_EnqueueOnQueuedBase(t *testing.T) {
+	fake := &githubGraphQLFake{state: "OPEN", head: githubHeadSHA, queueMethod: "SQUASH"}
+	backend, stub := newGitHubArmStub(t, fake)
+
+	if err := backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA); err != nil {
+		t.Fatalf("ArmMerge: %v", err)
+	}
+	if n := len(githubMutations(t, stub, "enablePullRequestAutoMerge")); n != 0 {
+		t.Errorf("auto-merge enables = %d, want none on a queued base", n)
+	}
+	enqueued := githubMutations(t, stub, "enqueuePullRequest")
+	if len(enqueued) != 1 {
+		t.Fatalf("enqueues = %d, want 1", len(enqueued))
+	}
+	input := githubMutationInput(t, enqueued[0])
+	if input["expectedHeadOid"] != githubHeadSHA || input["pullRequestId"] != "PR_12" {
+		t.Errorf("input = %v, want the pinned head", input)
+	}
+}
+
+// TestGitHubArmMerge_QueueMethodMismatchUnsupported proves a queue that would
+// land the pull request by another method than the spec's is refused, not
+// joined.
+func TestGitHubArmMerge_QueueMethodMismatchUnsupported(t *testing.T) {
+	fake := &githubGraphQLFake{state: "OPEN", head: githubHeadSHA, queueMethod: "MERGE"}
+	backend, stub := newGitHubArmStub(t, fake)
+
+	err := backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA)
+	if !errors.Is(err, ErrForgeUnsupported) {
+		t.Fatalf("err = %v, want ErrForgeUnsupported", err)
+	}
+	if n := len(githubMutations(t, stub, "")); n != 0 {
+		t.Errorf("mutations = %d, want none", n)
+	}
+}
+
+// TestGitHubArmMerge_MovedHeadArmsNothing proves a head past the reviewed one
+// is HeadMovedError with no mutation sent, and that a mutation GitHub refuses
+// is HeadMovedError when the head has moved since the read.
+func TestGitHubArmMerge_MovedHeadArmsNothing(t *testing.T) {
+	fake := &githubGraphQLFake{state: "OPEN", head: githubMovedSHA}
+	backend, stub := newGitHubArmStub(t, fake)
+
+	err := backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA)
+	var moved *HeadMovedError
+	if !errors.As(err, &moved) || moved.Current != shortSHA(githubMovedSHA) || moved.Reviewed != shortSHA(githubHeadSHA) {
+		t.Fatalf("err = %v, want HeadMovedError naming both commits", err)
+	}
+	if n := len(githubMutations(t, stub, "")); n != 0 {
+		t.Errorf("mutations = %d, want none", n)
+	}
+
+	refused := &githubGraphQLFake{state: "OPEN", head: githubHeadSHA, failMutations: true}
+	backend, stub = newGitHubArmStub(t, refused)
+	stub.json("GET "+githubPullPath, http.StatusOK, githubPullAs(t, stub, "pull_open.json", map[string]any{
+		"head": map[string]any{"ref": "issue/41-retry-upload", "sha": githubMovedSHA},
+	}))
+	err = backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA)
+	if !errors.As(err, &moved) || moved.Current != shortSHA(githubMovedSHA) {
+		t.Errorf("refused mutation on a moved head err = %v, want HeadMovedError", err)
+	}
+}
+
+// TestGitHubArmMerge_RefusesBeforeAnyRequest proves an unknown merge method
+// and an empty head are refused before GitHub is asked anything.
+func TestGitHubArmMerge_RefusesBeforeAnyRequest(t *testing.T) {
+	backend, stub := newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA})
+	ctx := context.Background()
+	if err := backend.ArmMerge(ctx, githubRepo, 12, MergeSpec{Method: "fast-forward-only"}, githubHeadSHA); !errors.Is(err, ErrForgeUnsupported) {
+		t.Errorf("method err = %v, want ErrForgeUnsupported", err)
+	}
+	if err := backend.ArmMerge(ctx, githubRepo, 12, squash, ""); !errors.Is(err, ErrInvalidInput) {
+		t.Errorf("no head err = %v, want ErrInvalidInput", err)
+	}
+	if n := len(stub.requests(githubGraphQLKey)) + len(stub.writes()); n != 0 {
+		t.Errorf("requests = %d, want none", n)
+	}
+}
+
+// TestGitHubArmMerge_GraphQLErrorsAreErrors proves a 200 carrying GraphQL
+// errors is an error that names the messages and never the token, on a read
+// and on a mutation against an unmoved head.
+func TestGitHubArmMerge_GraphQLErrorsAreErrors(t *testing.T) {
+	backend, _ := newGitHubArmStub(t, &githubGraphQLFake{failReads: true})
+	err := backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA)
+	if err == nil || !strings.Contains(err.Error(), "Could not resolve to a PullRequest") {
+		t.Fatalf("read err = %v, want the GraphQL message", err)
+	}
+	if strings.Contains(err.Error(), githubTestToken) {
+		t.Errorf("err carries the token: %v", err)
+	}
+
+	backend, stub := newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA, failMutations: true})
+	stub.fixture("GET "+githubPullPath, http.StatusOK, "pull_open.json")
+	err = backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA)
+	var moved *HeadMovedError
+	if err == nil || errors.As(err, &moved) || !strings.Contains(err.Error(), "something went wrong") {
+		t.Errorf("mutation err = %v, want the GraphQL message", err)
+	}
+}
+
+// TestGitHubDisarmMerge_Idempotent proves disarming twice dequeues or
+// disables once, and that a pull with nothing armed is left alone.
+func TestGitHubDisarmMerge_Idempotent(t *testing.T) {
+	ctx := context.Background()
+	backend, stub := newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA, autoMerge: true})
+	for range 2 {
+		if err := backend.DisarmMerge(ctx, githubRepo, 12); err != nil {
+			t.Fatalf("DisarmMerge: %v", err)
+		}
+	}
+	disabled := githubMutations(t, stub, "disablePullRequestAutoMerge")
+	if len(disabled) != 1 || len(githubMutations(t, stub, "")) != 1 {
+		t.Fatalf("mutations = %d disables of %d, want one disable", len(disabled), len(githubMutations(t, stub, "")))
+	}
+	if input := githubMutationInput(t, disabled[0]); input["pullRequestId"] != "PR_12" {
+		t.Errorf("disable input = %v", input)
+	}
+
+	backend, stub = newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA, queued: true})
+	for range 2 {
+		if err := backend.DisarmMerge(ctx, githubRepo, 12); err != nil {
+			t.Fatalf("DisarmMerge queued: %v", err)
+		}
+	}
+	dequeued := githubMutations(t, stub, "dequeuePullRequest")
+	if len(dequeued) != 1 || len(githubMutations(t, stub, "")) != 1 {
+		t.Fatalf("dequeues = %d, want one mutation", len(dequeued))
+	}
+	if input := githubMutationInput(t, dequeued[0]); input["id"] != "PR_12" {
+		t.Errorf("dequeue input = %v", input)
+	}
+
+	backend, stub = newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA})
+	if err := backend.DisarmMerge(ctx, githubRepo, 12); err != nil || len(githubMutations(t, stub, "")) != 0 {
+		t.Errorf("nothing armed: %v with %d mutations", err, len(githubMutations(t, stub, "")))
 	}
 }
 
