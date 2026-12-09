@@ -434,7 +434,7 @@ Each follow-up names its row.
 9. **Projects, SDLC and accounts views: say the family is unavailable on gRPC-web, QUIC, Unix and Wails.** Callers: the views listed under Transports. Needs: capability gating (#2576); the server routes are served. Row: #2576.
 10. **SSH keys: role-gate the scope tabs and use the principal's uid as the `user` owner.** Callers: `SSHKeysView.svelte:69-73` (tabs), :104-109 (owner). Needs: an auth store that exposes the principal's roles and uid, and an owner decision on which roles gate which scope. Row: row not yet filed.
 11. **Desktop SPA: route the families the Wails binding does not carry to REST against the embedded server.** Callers: every view listed under [Wails](#wails-shipped-desktop-app). Needs: `sdkClient.ts` to build a REST client for those families in desktop mode; the server routes are served. Row: row not yet filed.
-12. **gRPC-web/MCP/QUIC/Unix: replace the remaining `null` family slots with `unsupportedClient`.** Callers: none in the UI (it does not ship these transports). Needs: the SDK change made here for Wails, per transport. Row: row not yet filed.
+12. **gRPC-web/MCP/QUIC/Unix: family slots refuse instead of holding `null`.** Callers: none in the UI (it does not ship these transports). Every verb of a family these transports do not carry rejects with a typed error: TransportNotSupportedError on MCP, QUIC and Unix; GrpcWebNotImplementedError on gRPC-Web. Row: #2575.
 
 ## Audit progress
 

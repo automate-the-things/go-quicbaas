@@ -266,6 +266,13 @@ func (a qrdbTenantTokenAuthorizer) Authorize(_ context.Context, token, requiredP
 // through the server's own gRPC interceptor chain with the authorization gate
 // installed and no tenant injected, creates the named prefix-isolated
 // tenants, and returns a qrdb SDK client connected to it.
+// qrdbUnixAllowRBAC: the test checks tenant isolation, so RBAC allows every call.
+type qrdbUnixAllowRBAC struct{}
+
+func (qrdbUnixAllowRBAC) Authorize(context.Context, *qrdbsdk.Identity, string, string) error {
+	return nil
+}
+
 func qrdbUnixAuthedDataServer(t *testing.T, tokens qrdbTenantTokenAuthorizer, tenants ...string) (context.Context, *qrdbsdk.Client) {
 	t.Helper()
 	srv := withTempServer(t)
@@ -290,8 +297,8 @@ func qrdbUnixAuthedDataServer(t *testing.T, tokens qrdbTenantTokenAuthorizer, te
 	// This is where grpcServerInterceptors installs the authorization gate
 	// when RequireAuthz is on: after the sealed-window and SO PIN gates,
 	// before the data-tenant guard and the database-scope interceptor.
-	u = slices.Insert(u, len(u)-2, grpcapi.UnaryAuthorizationInterceptor(tokens))
-	st = slices.Insert(st, len(st)-2, grpcapi.StreamAuthorizationInterceptor(tokens))
+	u = slices.Insert(u, len(u)-2, grpcapi.UnaryAuthorizationInterceptor(tokens, grpcapi.WithRBACAuthorizer(qrdbUnixAllowRBAC{})))
+	st = slices.Insert(st, len(st)-2, grpcapi.StreamAuthorizationInterceptor(tokens, grpcapi.WithRBACAuthorizer(qrdbUnixAllowRBAC{})))
 	gs := ggrpc.NewServer(ggrpc.ChainUnaryInterceptor(u...), ggrpc.ChainStreamInterceptor(st...))
 	srv.registerQRDBService(gs)
 	go func() { _ = gs.Serve(lis) }()
