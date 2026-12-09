@@ -240,8 +240,8 @@ func (failingTombstoneFence) MarkProjectDeleted(context.Context, string, string,
 
 // TestDeleteProject_UnsettledTombstoneIsReportedAndALateBindWithdraws: a
 // delete that removed the project but could not write its tombstone reports
-// it, and once the fence it left goes stale a bind that read the project
-// before the delete re-reads it after its write and withdraws.
+// it, its fence stays held past the TTL (it was marked unsettled before the
+// record delete), and a late bind is refused.
 func TestDeleteProject_UnsettledTombstoneIsReportedAndALateBindWithdraws(t *testing.T) {
 	rig := newBindDeleteRig(t)
 	rig.projects.(*projectServiceImpl).SetBindingReader(&failingTombstoneFence{Store: rig.sdlc.store})
@@ -258,8 +258,8 @@ func TestDeleteProject_UnsettledTombstoneIsReportedAndALateBindWithdraws(t *test
 	}
 
 	ageSDLCRecord(t, rig.sdlc, "sdlc_delete_fence", rig.projectID, sdlc.DeleteFenceTTL+time.Second)
-	if fenced, err := rig.sdlc.store.ProjectDeleteFenced(ctx, sdlcTestTenant, rig.projectID); err != nil || fenced {
-		t.Fatalf("after the fence went stale: fenced=%v err=%v, want no live fence", fenced, err)
+	if fenced, err := rig.sdlc.store.ProjectDeleteFenced(ctx, sdlcTestTenant, rig.projectID); err != nil || !fenced {
+		t.Fatalf("after the TTL: fenced=%v err=%v, want the unsettled fence held", fenced, err)
 	}
 
 	// The bind read the project before the delete (the SDLC fake still holds
@@ -746,5 +746,92 @@ func TestDeleteProject_FailedDeleteAndFailedReReadLeaveTheFenceHeld(t *testing.T
 	var inProgress *sdlc.DeleteInProgressError
 	if _, err := bindings.FenceProjectDelete(ctx, sdlcTestTenant, projectID); !errors.As(err, &inProgress) {
 		t.Fatalf("FenceProjectDelete after the failed delete = %v, want the live fence, not a tombstone", err)
+	}
+}
+
+// unsettleableStore is a project store whose SettleDelete always fails.
+type unsettleableStore struct {
+	orchestration.ProjectStore
+}
+
+func (*unsettleableStore) SettleDelete(context.Context, string, string) (bool, error) {
+	return false, errors.New("project store: unavailable")
+}
+
+// heldDeleteRig creates a project in a store whose record delete is held back
+// (it can be applied later with kv.commit) and fails one DeleteProject on it.
+func heldDeleteRig(t *testing.T, wrap func(orchestration.ProjectStore) orchestration.ProjectStore) (*heldDeleteKV, orchestration.ProjectStore, *sdlcServiceRig, string) {
+	t.Helper()
+	ctx := context.Background()
+	inner, ok := orchestration.NewMemoryTaskKV().(qrdbsdk.AtomicKVStore)
+	if !ok {
+		t.Fatal("the memory KV takes no guarded writes")
+	}
+	kv := &heldDeleteKV{AtomicKVStore: inner}
+	projects := orchestration.NewProjectStore(kv)
+	rig := newSDLCServiceRig(t)
+	svc := NewProjectService(wrap(projects))
+	svc.(*projectServiceImpl).SetBindingReader(rig.store)
+	resp, err := svc.CreateProject(ctx, &CreateProjectRequest{TenantID: sdlcTestTenant, Name: "held-delete"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	projectID := resp.Project.ID
+	if _, err := svc.DeleteProject(ctx, &DeleteProjectRequest{TenantID: sdlcTestTenant, ProjectID: projectID}); err == nil {
+		t.Fatal("DeleteProject succeeded with its record delete held back")
+	}
+	return kv, projects, rig, projectID
+}
+
+// TestDeleteProject_UnsettledDeleteStaysFencedPastTheTTL: a delete whose
+// outcome is unknown and whose settlement fails keeps its fence past the TTL,
+// so a bind is refused and the late delete cannot remove a bound project.
+func TestDeleteProject_UnsettledDeleteStaysFencedPastTheTTL(t *testing.T) {
+	ctx := context.Background()
+	kv, _, rig, projectID := heldDeleteRig(t, func(p orchestration.ProjectStore) orchestration.ProjectStore {
+		return &unsettleableStore{ProjectStore: p}
+	})
+
+	ageSDLCRecord(t, rig, "sdlc_delete_fence", projectID, sdlc.DeleteFenceTTL+time.Second)
+	if fenced, err := rig.store.ProjectDeleteFenced(ctx, sdlcTestTenant, projectID); err != nil || !fenced {
+		t.Errorf("an unsettled delete's fence went stale: fenced=%v err=%v", fenced, err)
+	}
+
+	record := sdlcTestProjectRecord()
+	record.ID = projectID
+	rig.projects.projects[projectID] = record
+	binding := rig.binding()
+	binding.ProjectID = projectID
+	_, err := rig.svc.Bind(ctx, sdlcTestTenant, binding, BindOptions{LeavePaused: true})
+	assertProjectDeleting(t, err)
+
+	if !kv.commit(t) {
+		t.Fatal("the held project delete did not apply late")
+	}
+	if _, err := rig.store.GetBinding(ctx, sdlcTestTenant, projectID); !errors.Is(err, sdlc.ErrNotFound) {
+		t.Fatalf("a binding stands on the project the late delete removed: %v", err)
+	}
+}
+
+// TestDeleteProject_RetriedDeleteSettlesAnUnsettledDelete: once the unsettled
+// fence's holder stopped renewing, a retried delete takes it over, deletes the
+// project and leaves a tombstone; the held delete then cannot apply.
+func TestDeleteProject_RetriedDeleteSettlesAnUnsettledDelete(t *testing.T) {
+	ctx := context.Background()
+	kv, projects, rig, projectID := heldDeleteRig(t, func(p orchestration.ProjectStore) orchestration.ProjectStore {
+		return &unsettleableStore{ProjectStore: p}
+	})
+
+	ageSDLCRecord(t, rig, "sdlc_delete_fence", projectID, sdlc.DeleteFenceTTL+time.Second)
+	svc2 := NewProjectService(projects)
+	svc2.(*projectServiceImpl).SetBindingReader(rig.store)
+	if _, err := svc2.DeleteProject(ctx, &DeleteProjectRequest{TenantID: sdlcTestTenant, ProjectID: projectID}); err != nil {
+		t.Fatalf("retried DeleteProject: %v", err)
+	}
+	if _, err := rig.store.FenceProjectDelete(ctx, sdlcTestTenant, projectID); !errors.Is(err, sdlc.ErrNotFound) {
+		t.Fatalf("FenceProjectDelete after the retried delete = %v, want a tombstone", err)
+	}
+	if kv.commit(t) {
+		t.Fatal("the held project delete applied after the retried delete")
 	}
 }
