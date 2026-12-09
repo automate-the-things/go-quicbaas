@@ -3,6 +3,7 @@ package githubitest
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
 	"crypto/sha1" // #nosec G505 -- git's object ids are SHA-1.
 	"encoding/base64"
 	"encoding/hex"
@@ -210,6 +211,9 @@ func signedObjectSHA(signed []byte) string {
 }
 
 func TestCommitFileSigned_BuildsTheSignedCommitThroughTheGitDataAPI(t *testing.T) {
+	if fips140.Enabled() {
+		t.Skip("git object ids are SHA-1, which FIPS 140-only mode refuses")
+	}
 	var payload []byte
 	sign := func(p []byte) ([]byte, []byte, error) {
 		payload = append([]byte(nil), p...)
