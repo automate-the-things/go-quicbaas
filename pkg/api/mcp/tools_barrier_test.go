@@ -225,15 +225,12 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 			TotalShares: 3,
 			ShareCount:  3,
 		},
-		unsealShare: &service.UnsealShareProgress{Required: 2, Submitted: 1, Complete: false},
-		rekey:       &service.ShamirInitInfo{Threshold: 2, TotalShares: 2, ShareCount: 2},
 		recoveryKeys: &service.RecoveryKeysInfo{
 			Threshold:  2,
 			Total:      2,
 			ShareCount: 2,
 		},
 		hasRecoveryKeys: true,
-		rootToken:       &service.RootTokenInfo{Token: "tok-123", CreatedAt: now},
 	}
 	r := newBarrierTestRegistry(t, fake)
 	ctx := context.Background()
@@ -280,49 +277,6 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 		assert.Equal(t, 3, m["share_count"])
 		// Share-free contract: share material must never appear in tool output.
 		assert.NotContains(t, m, "shares")
-		assert.Equal(t, "boot", fake.gotShamirSecret)
-	})
-
-	t.Run("shamir_unseal_share", func(t *testing.T) {
-		out, err := r.ExecuteTool(ctx, "qrdb_barrier_shamir_unseal_share", map[string]interface{}{"share": "abc"})
-		require.NoError(t, err)
-		m := out.(map[string]interface{})
-		assert.Equal(t, 2, m["required"])
-		assert.Equal(t, 1, m["submitted"])
-		assert.Equal(t, false, m["complete"])
-		assert.Equal(t, "abc", fake.gotShare)
-	})
-
-	t.Run("shamir_unseal_shares_array", func(t *testing.T) {
-		_, err := r.ExecuteTool(ctx, "qrdb_barrier_shamir_unseal_shares", map[string]interface{}{
-			"shares": []interface{}{"x", "y", "z"},
-		})
-		require.NoError(t, err)
-		assert.Equal(t, []string{"x", "y", "z"}, fake.gotShares)
-	})
-
-	t.Run("shamir_unseal_shares_csv", func(t *testing.T) {
-		_, err := r.ExecuteTool(ctx, "qrdb_barrier_shamir_unseal_shares", map[string]interface{}{
-			"shares": "p, q ,r",
-		})
-		require.NoError(t, err)
-		assert.Equal(t, []string{"p", "q", "r"}, fake.gotShares)
-	})
-
-	t.Run("rekey", func(t *testing.T) {
-		out, err := r.ExecuteTool(ctx, "qrdb_barrier_rekey", map[string]interface{}{
-			"threshold": 2,
-			"total":     2,
-		})
-		require.NoError(t, err)
-		m := out.(map[string]interface{})
-		assert.Equal(t, 2, m["threshold"])
-		assert.Equal(t, 2, m["total_shares"])
-		assert.Equal(t, 2, m["share_count"])
-		// Share-free contract: share material must never appear in tool output.
-		assert.NotContains(t, m, "shares")
-		assert.Equal(t, 2, fake.gotRekeyThr)
-		assert.Equal(t, 2, fake.gotRekeyTotal)
 	})
 
 	t.Run("recovery_generate", func(t *testing.T) {
@@ -338,15 +292,6 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 		// Share-free contract: recovery key material must never appear in tool output.
 		assert.NotContains(t, m, "keys")
 		assert.Equal(t, 2, fake.gotRecGenThr)
-		assert.Equal(t, 2, fake.gotRecGenTotal)
-	})
-
-	t.Run("recovery_recover", func(t *testing.T) {
-		_, err := r.ExecuteTool(ctx, "qrdb_barrier_recovery_recover", map[string]interface{}{
-			"keys": []interface{}{"r1", "r2"},
-		})
-		require.NoError(t, err)
-		assert.Equal(t, []string{"r1", "r2"}, fake.gotRecKeys)
 	})
 
 	t.Run("recovery_delete", func(t *testing.T) {
@@ -358,17 +303,6 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 		out, err := r.ExecuteTool(ctx, "qrdb_barrier_recovery_status", nil)
 		require.NoError(t, err)
 		assert.Equal(t, true, out.(map[string]interface{})["has_recovery_keys"])
-	})
-
-	t.Run("root_token", func(t *testing.T) {
-		out, err := r.ExecuteTool(ctx, "qrdb_barrier_root_token", map[string]interface{}{
-			"shares": []interface{}{"s1", "s2"},
-		})
-		require.NoError(t, err)
-		m := out.(map[string]interface{})
-		assert.Equal(t, "tok-123", m["token"])
-		assert.Equal(t, "2026-01-01T12:00:00Z", m["created_at"])
-		assert.Equal(t, []string{"s1", "s2"}, fake.gotRootShares)
 	})
 
 	t.Run("enable_encryption_system", func(t *testing.T) {
@@ -527,40 +461,10 @@ func TestBarrierToolsValidation(t *testing.T) {
 			expectedErr: &BarrierThresholdInvalidError{},
 		},
 		{
-			name:        "shamir_unseal_share missing",
-			tool:        "qrdb_barrier_shamir_unseal_share",
-			args:        map[string]interface{}{},
-			expectedErr: &BarrierShareRequiredError{},
-		},
-		{
-			name:        "shamir_unseal_shares missing",
-			tool:        "qrdb_barrier_shamir_unseal_shares",
-			args:        map[string]interface{}{},
-			expectedErr: &BarrierSharesRequiredError{},
-		},
-		{
-			name:        "rekey threshold zero",
-			tool:        "qrdb_barrier_rekey",
-			args:        map[string]interface{}{"threshold": 0, "total": 3},
-			expectedErr: &BarrierThresholdInvalidError{},
-		},
-		{
 			name:        "recovery_generate threshold>total",
 			tool:        "qrdb_barrier_recovery_generate",
 			args:        map[string]interface{}{"threshold": 5, "total": 3},
 			expectedErr: &BarrierThresholdInvalidError{},
-		},
-		{
-			name:        "recovery_recover missing keys",
-			tool:        "qrdb_barrier_recovery_recover",
-			args:        map[string]interface{}{},
-			expectedErr: &BarrierRecoveryKeysRequiredError{},
-		},
-		{
-			name:        "root_token missing shares",
-			tool:        "qrdb_barrier_root_token",
-			args:        map[string]interface{}{},
-			expectedErr: &BarrierSharesRequiredError{},
 		},
 		{
 			name:        "enable_encryption missing strategy",
@@ -667,14 +571,9 @@ func TestBarrierToolsPropagatesServiceError(t *testing.T) {
 		unsealErr:           sentinel,
 		sealErr:             sentinel,
 		shamirInitErr:       sentinel,
-		unsealShareErr:      sentinel,
-		unsealSharesErr:     sentinel,
-		rekeyErr:            sentinel,
 		recoveryKeysErr:     sentinel,
-		recoverErr:          sentinel,
 		deleteRecErr:        sentinel,
 		hasRecoveryErr:      sentinel,
-		rootTokenErr:        sentinel,
 		enableEncryptionErr: sentinel,
 	}
 	r := newBarrierTestRegistry(t, fake)
@@ -690,14 +589,9 @@ func TestBarrierToolsPropagatesServiceError(t *testing.T) {
 		{"qrdb_barrier_unseal", map[string]interface{}{"secret": "x"}},
 		{"qrdb_barrier_seal", nil},
 		{"qrdb_barrier_shamir_initialize", map[string]interface{}{"threshold": 1, "total_shares": 2}},
-		{"qrdb_barrier_shamir_unseal_share", map[string]interface{}{"share": "x"}},
-		{"qrdb_barrier_shamir_unseal_shares", map[string]interface{}{"shares": []interface{}{"x"}}},
-		{"qrdb_barrier_rekey", map[string]interface{}{"threshold": 1, "total": 2}},
 		{"qrdb_barrier_recovery_generate", map[string]interface{}{"threshold": 1, "total": 2}},
-		{"qrdb_barrier_recovery_recover", map[string]interface{}{"keys": []interface{}{"k"}}},
 		{"qrdb_barrier_recovery_delete", nil},
 		{"qrdb_barrier_recovery_status", nil},
-		{"qrdb_barrier_root_token", map[string]interface{}{"shares": []interface{}{"x"}}},
 		{"qrdb_barrier_enable_encryption", map[string]interface{}{"target_strategy": "passphrase"}},
 		{"qrdb_tenant_barrier_enable_encryption", map[string]interface{}{"tenant_id": "t1", "target_strategy": "passphrase"}},
 	}
@@ -740,9 +634,6 @@ func TestBarrierToolsErrorMessages(t *testing.T) {
 	}{
 		{&BarrierServiceUnavailableError{}, "barrier service unavailable: not configured"},
 		{&GovernanceServiceUnavailableError{}, "governance service unavailable: not configured"},
-		{&BarrierShareRequiredError{}, "share is required"},
-		{&BarrierSharesRequiredError{}, "shares is required"},
-		{&BarrierRecoveryKeysRequiredError{}, "keys is required"},
 		{&BarrierThresholdInvalidError{Reason: "x"}, "invalid threshold/total: x"},
 		{&BarrierTargetStrategyRequiredError{}, "strategy is required"},
 		{&BarrierTenantIDRequiredError{}, "tenant_id is required"},

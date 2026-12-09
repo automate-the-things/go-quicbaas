@@ -18,7 +18,6 @@ package mcp
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
