@@ -1075,6 +1075,182 @@ func (h *kmsRESTHandler) handleDecrypt(ctx context.Context, req interface{}) (in
 	}, nil
 }
 
+// isKMSBackendService reports whether service names the KMS backend service
+// ("quicbaas.Backend") the CLI's kms backend verbs call.
+func isKMSBackendService(service string) bool {
+	return trimRESTServicePrefix(service) == "Backend"
+}
+
+// isKMSSafetyService reports whether service names the KMS AEAD safety
+// service ("quicbaas.Safety") the CLI's kms safety verbs call.
+func isKMSSafetyService(service string) bool {
+	return trimRESTServicePrefix(service) == "Safety"
+}
+
+// kmsBackendTestWire is the REST reply of POST /api/v1/kms/backend/test.
+type kmsBackendTestWire struct {
+	Success    bool   `json:"success"`
+	DurationNs int64  `json:"duration_ns"`
+	Message    string `json:"message"`
+	Timestamp  int64  `json:"timestamp"`
+}
+
+// kmsSafetyItemWire is one key or DEK in the safety check and report replies.
+type kmsSafetyItemWire struct {
+	ID             string  `json:"id"`
+	Type           string  `json:"type"`
+	OperationCount uint64  `json:"operation_count"`
+	BytesProcessed uint64  `json:"bytes_processed"`
+	UsagePercent   float64 `json:"usage_percent"`
+	MaxOperations  uint64  `json:"max_operations"`
+	MaxBytes       uint64  `json:"max_bytes"`
+}
+
+// kmsSafetyCheckWire is the REST reply of GET /api/v1/kms/safety/check.
+type kmsSafetyCheckWire struct {
+	Items            []kmsSafetyItemWire `json:"items"`
+	ThresholdPercent float64             `json:"threshold_percent"`
+	TotalKeysChecked int                 `json:"total_keys_checked"`
+	TotalDEKsChecked int                 `json:"total_deks_checked"`
+	Timestamp        int64               `json:"timestamp"`
+}
+
+// kmsAEADServerConfigWire is the server-wide AEAD configuration in the
+// safety report reply.
+type kmsAEADServerConfigWire struct {
+	Enforce           bool   `json:"enforce"`
+	MaxOperations     uint64 `json:"max_operations"`
+	MaxBytes          uint64 `json:"max_bytes"`
+	WarningPercent    int    `json:"warning_percent"`
+	AutoRotatePercent int    `json:"auto_rotate_percent"`
+}
+
+// kmsSafetyReportWire is the REST reply of GET /api/v1/kms/safety/report.
+type kmsSafetyReportWire struct {
+	Items               []kmsSafetyItemWire     `json:"items"`
+	TotalOperations     uint64                  `json:"total_operations"`
+	TotalBytesProcessed uint64                  `json:"total_bytes_processed"`
+	ServerConfig        kmsAEADServerConfigWire `json:"server_config"`
+	Timestamp           int64                   `json:"timestamp"`
+}
+
+// handleBackendRequest dispatches the quicbaas.Backend service methods.
+func (h *kmsRESTHandler) handleBackendRequest(ctx context.Context, method string, req interface{}) (interface{}, error) {
+	switch method {
+	case "Status":
+		return h.handleBackendStatus(ctx, req)
+	case "Test":
+		return h.handleBackendTest(ctx, req)
+	default:
+		return nil, errors.NewInvalidInput("rest.kms.Backend", "unknown method: "+method)
+	}
+}
+
+// handleSafetyRequest dispatches the quicbaas.Safety service methods.
+func (h *kmsRESTHandler) handleSafetyRequest(ctx context.Context, method string, req interface{}) (interface{}, error) {
+	switch method {
+	case "Check":
+		return h.handleSafetyCheck(ctx, req)
+	case "Report":
+		return h.handleSafetyReport(ctx, req)
+	default:
+		return nil, errors.NewInvalidInput("rest.kms.Safety", "unknown method: "+method)
+	}
+}
+
+// handleBackendTest runs the backend self-test through POST
+// /api/v1/kms/backend/test.
+func (h *kmsRESTHandler) handleBackendTest(ctx context.Context, _ interface{}) (interface{}, error) {
+	var wire kmsBackendTestWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodPost, "/api/v1/kms/backend/test", nil, &wire); err != nil {
+		return nil, err
+	}
+	return &service.BackendTestResponse{
+		Success:   wire.Success,
+		Duration:  time.Duration(wire.DurationNs),
+		Message:   wire.Message,
+		Timestamp: time.Unix(wire.Timestamp, 0).UTC(),
+	}, nil
+}
+
+// handleSafetyCheck lists the keys and DEKs over a usage threshold through
+// GET /api/v1/kms/safety/check. A nil request or a zero threshold sends no
+// query, so the server applies its default.
+func (h *kmsRESTHandler) handleSafetyCheck(ctx context.Context, req interface{}) (interface{}, error) {
+	endpoint := "/api/v1/kms/safety/check"
+	switch r := req.(type) {
+	case nil:
+	case *service.SafetyCheckRequest:
+		if r != nil && r.ThresholdPercent != 0 {
+			q := url.Values{}
+			q.Set("threshold_percent", strconv.FormatFloat(r.ThresholdPercent, 'f', -1, 64))
+			endpoint += "?" + q.Encode()
+		}
+	default:
+		return nil, errors.NewInvalidInput("rest.kms.SafetyCheck", "expected *service.SafetyCheckRequest")
+	}
+	var wire kmsSafetyCheckWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodGet, endpoint, nil, &wire); err != nil {
+		return nil, err
+	}
+	return &service.SafetyCheckResponse{
+		Items:            kmsWireToSafetyItems(wire.Items),
+		ThresholdPercent: wire.ThresholdPercent,
+		TotalKeysChecked: wire.TotalKeysChecked,
+		TotalDEKsChecked: wire.TotalDEKsChecked,
+		Timestamp:        time.Unix(wire.Timestamp, 0).UTC(),
+	}, nil
+}
+
+// handleSafetyReport returns the usage of every key and DEK through GET
+// /api/v1/kms/safety/report.
+func (h *kmsRESTHandler) handleSafetyReport(ctx context.Context, req interface{}) (interface{}, error) {
+	endpoint := "/api/v1/kms/safety/report"
+	switch r := req.(type) {
+	case nil:
+	case *service.SafetyReportRequest:
+		if r != nil && r.IncludeDetails {
+			endpoint += "?include_details=true"
+		}
+	default:
+		return nil, errors.NewInvalidInput("rest.kms.SafetyReport", "expected *service.SafetyReportRequest")
+	}
+	var wire kmsSafetyReportWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodGet, endpoint, nil, &wire); err != nil {
+		return nil, err
+	}
+	return &service.SafetyReportResponse{
+		Items:               kmsWireToSafetyItems(wire.Items),
+		TotalOperations:     wire.TotalOperations,
+		TotalBytesProcessed: wire.TotalBytesProcessed,
+		ServerConfig: service.AEADServerConfig{
+			Enforce:           wire.ServerConfig.Enforce,
+			MaxOperations:     wire.ServerConfig.MaxOperations,
+			MaxBytes:          wire.ServerConfig.MaxBytes,
+			WarningPercent:    wire.ServerConfig.WarningPercent,
+			AutoRotatePercent: wire.ServerConfig.AutoRotatePercent,
+		},
+		Timestamp: time.Unix(wire.Timestamp, 0).UTC(),
+	}, nil
+}
+
+// kmsWireToSafetyItems converts the safety items of a check or report reply.
+func kmsWireToSafetyItems(wire []kmsSafetyItemWire) []service.SafetyCheckItem {
+	items := make([]service.SafetyCheckItem, 0, len(wire))
+	for _, w := range wire {
+		items = append(items, service.SafetyCheckItem{
+			ID:             w.ID,
+			Type:           w.Type,
+			OperationCount: w.OperationCount,
+			BytesProcessed: w.BytesProcessed,
+			UsagePercent:   w.UsagePercent,
+			MaxOperations:  w.MaxOperations,
+			MaxBytes:       w.MaxBytes,
+		})
+	}
+	return items
+}
+
 // =============================================================================
 // Conversion helpers
 // =============================================================================
