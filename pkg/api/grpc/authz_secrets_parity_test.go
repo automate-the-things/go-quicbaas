@@ -266,7 +266,7 @@ func TestUnaryAuthorizationInterceptor_SecretsVaultGrant(t *testing.T) {
 					Scopes:   []string{c.perm},
 				},
 			}
-			interceptor := UnaryAuthorizationInterceptor(authorizer)
+			interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 			resp, err := interceptor(ctxWithBearer("good"), nil,
 				&grpc.UnaryServerInfo{FullMethod: c.method},
@@ -282,7 +282,7 @@ func TestUnaryAuthorizationInterceptor_SecretsVaultGrant(t *testing.T) {
 				grantedPerm: c.staleGant,
 				authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "automatethethings"},
 			}
-			interceptor := UnaryAuthorizationInterceptor(authorizer)
+			interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 			_, err := interceptor(ctxWithBearer("good"), nil,
 				&grpc.UnaryServerInfo{FullMethod: c.method},
