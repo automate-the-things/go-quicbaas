@@ -116,21 +116,53 @@ func (s *Store) GetBinding(ctx context.Context, tenantID, projectID string) (*Pr
 	return binding, nil
 }
 
-// PutBinding creates or replaces the binding for its project.
-func (s *Store) PutBinding(ctx context.Context, tenantID string, binding *ProjectBinding) error {
+// PutBinding creates or replaces the binding for its project, stamping a
+// fresh WriteToken on it, and returns the record it replaced (nil when it
+// created one). The prior record is read in the same compare-and-swap round
+// that writes, so whether this put created or replaced is decided atomically
+// with the write.
+//
+// An error from the write itself may mean the write landed: the backend can
+// lose the response of a committed write. In that case PutBinding returns
+// the record that write would have replaced, and binding.WriteToken carries
+// the token stamped on the attempt, so the caller can withdraw exactly that
+// write. binding.WriteToken is left set only then: a write the backend
+// rejected (a compare-and-swap that did not apply) cannot land, so a context
+// error after that rejection, or a failed read on a retry round, returns with
+// an empty WriteToken and nothing to settle.
+//
+// The project's delete fence is read after the slot and before the swap, so
+// a write that read the slot after a delete sealed it (SealBindingSlot) is
+// refused with *ProjectDeletingError, the record it would have replaced and
+// no token: nothing was written. Every other error returns a nil record. A
+// caller whose write
+// returned an error must settle it with SettleBindingWrite before treating
+// the binding as absent, because the write may still commit later.
+func (s *Store) PutBinding(ctx context.Context, tenantID string, binding *ProjectBinding) (*ProjectBinding, error) {
 	if err := binding.Validate(); err != nil {
-		return err
+		return nil, err
 	}
 	store, err := s.guardedKV(ctx, "PutBinding", tenantID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	epoch, err := newNonce()
 	if err != nil {
-		return backendError("PutBinding.epoch", err)
+		return nil, backendError("PutBinding.epoch", err)
+	}
+	token, err := newNonce()
+	if err != nil {
+		return nil, backendError("PutBinding.write_token", err)
 	}
 	binding.ID = entityIDFor(binding.ProjectID)
-	return replaceRecord(ctx, "PutBinding", store, bindingKey(binding.ProjectID), func(held *ProjectBinding) any {
+	key := bindingKey(binding.ProjectID)
+	binding.WriteToken = ""
+	for {
+		held, raw, err := loadRecord[ProjectBinding](ctx, "PutBinding", store, key)
+		if err != nil {
+			return nil, err
+		}
+		var prior *ProjectBinding
 		now := s.now()
 		binding.UpdatedAt = now
 		binding.CreatedAt = now
@@ -138,9 +170,90 @@ func (s *Store) PutBinding(ctx context.Context, tenantID string, binding *Projec
 		if held != nil && held.ProjectID == binding.ProjectID {
 			binding.CreatedAt = held.CreatedAt
 			binding.Epoch = held.Epoch
+			prior = held
+			prior.ID = binding.ID
 		}
-		return binding
-	})
+		// The delete fence is read after the slot: a delete fences, then
+		// seals the slot, so a write whose slot read came after the seal
+		// sees the fence here, and one whose read came before it fails its
+		// swap.
+		fence, _, err := loadRecord[deleteFence](ctx, "PutBinding", store, deleteFenceKey(binding.ProjectID))
+		if err != nil {
+			return nil, err
+		}
+		if fenceHolds(fence, binding.ProjectID, s.now()) {
+			return prior, &ProjectDeletingError{TenantID: tenantID, ProjectID: binding.ProjectID}
+		}
+		binding.WriteToken = token
+		applied, err := storeRecord(ctx, "PutBinding", store, key, raw, binding)
+		if err != nil {
+			// The outcome is unknown: report what this write would have
+			// replaced so the caller can withdraw it by its token.
+			return prior, err
+		}
+		if applied {
+			return prior, nil
+		}
+		// The swap was rejected: this attempt cannot apply, so it leaves no
+		// token for the caller to settle.
+		binding.WriteToken = ""
+		if err := ctx.Err(); err != nil {
+			return nil, backendError("PutBinding", err)
+		}
+	}
+}
+
+// WithdrawBinding undoes the PutBinding that stamped writeToken: while the
+// stored record still carries that token, it is swapped back to prior (the
+// record that put replaced) or, when prior is nil, replaced by a fresh void
+// marker, so no create still pending can apply over it. A record carrying
+// another token (a later bind's, or none) is left alone and withdrawn is
+// false; so is an absent record. It undoes a write known to have landed: a
+// write whose outcome is unknown is first settled with SettleBindingWrite.
+func (s *Store) WithdrawBinding(ctx context.Context, tenantID, projectID, writeToken string, prior *ProjectBinding) (bool, error) {
+	if err := validateKeySegment("project_id", projectID); err != nil {
+		return false, err
+	}
+	if writeToken == "" {
+		return false, &InvalidInputError{Field: "write_token", Message: "a withdrawal needs the token of the write it undoes"}
+	}
+	store, err := s.guardedKV(ctx, "WithdrawBinding", tenantID)
+	if err != nil {
+		return false, err
+	}
+	key := bindingKey(projectID)
+	for attempt := 0; attempt < fenceWriteAttempts; attempt++ {
+		held, raw, err := loadRecord[ProjectBinding](ctx, "WithdrawBinding", store, key)
+		if err != nil {
+			return false, err
+		}
+		if held == nil || held.ProjectID != projectID || held.WriteToken != writeToken {
+			return false, nil
+		}
+		var applied bool
+		if prior == nil {
+			marker, err := newBindingVoid()
+			if err != nil {
+				return false, backendError("WithdrawBinding.void", err)
+			}
+			applied, err = storeRecord(ctx, "WithdrawBinding", store, key, raw, marker)
+			if err != nil {
+				return false, err
+			}
+		} else {
+			applied, err = storeRecord(ctx, "WithdrawBinding", store, key, raw, prior)
+			if err != nil {
+				return false, err
+			}
+		}
+		if applied {
+			return true, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return false, backendError("WithdrawBinding", err)
+		}
+	}
+	return false, &VersionConflictError{Entity: bindingEntityName, TenantID: tenantID, ID: projectID}
 }
 
 // UpdateBinding writes binding only if the stored record is still the one
@@ -198,7 +311,8 @@ func (s *Store) UpdateBinding(ctx context.Context, tenantID string, binding *Pro
 // DeleteBinding removes the binding for projectID. Deleting an absent
 // binding is not an error. The store removes only the exact record read, so
 // a binding updated after that read is kept and the delete is refused with a
-// VersionConflictError.
+// VersionConflictError. The binding is replaced by a fresh void marker, never
+// an empty slot, so no create still pending from an earlier bind can apply.
 func (s *Store) DeleteBinding(ctx context.Context, tenantID, projectID string) error {
 	if err := validateKeySegment("project_id", projectID); err != nil {
 		return err
@@ -207,13 +321,30 @@ func (s *Store) DeleteBinding(ctx context.Context, tenantID, projectID string) e
 	if err != nil {
 		return err
 	}
-	held, changed, err := removeRecord(ctx, "DeleteBinding", store, bindingKey(projectID), func(b *ProjectBinding) bool {
-		return b.ProjectID == projectID
-	})
+	key := bindingKey(projectID)
+	held, raw, err := loadRecord[ProjectBinding](ctx, "DeleteBinding", store, key)
 	if err != nil {
 		return err
 	}
-	if changed {
+	if held == nil || held.ProjectID != projectID {
+		// Absent, a void marker, or another project's record.
+		return nil
+	}
+	marker, err := newBindingVoid()
+	if err != nil {
+		return backendError("DeleteBinding.void", err)
+	}
+	applied, err := storeRecord(ctx, "DeleteBinding", store, key, raw, marker)
+	if err != nil || applied {
+		return err
+	}
+	// The slot changed after the read: a record of this project still there
+	// was updated underneath; anything else means the binding is gone.
+	current, _, err := loadRecord[ProjectBinding](ctx, "DeleteBinding", store, key)
+	if err != nil {
+		return err
+	}
+	if current != nil && current.ProjectID == projectID {
 		return &VersionConflictError{Entity: bindingEntityName, TenantID: tenantID, ID: projectID, Expected: held.UpdatedAt.UnixNano()}
 	}
 	return nil
@@ -229,10 +360,17 @@ func (s *Store) ListBindings(ctx context.Context, tenantID string) ([]*ProjectBi
 	if err != nil {
 		return nil, err
 	}
+	// A record with no ProjectID is a void marker SettleBindingWrite left in
+	// a slot a pending write might otherwise have filled: it binds nothing.
+	listed := bindings[:0]
 	for _, binding := range bindings {
+		if binding.ProjectID == "" {
+			continue
+		}
 		binding.ID = entityIDFor(binding.ProjectID)
+		listed = append(listed, binding)
 	}
-	return bindings, nil
+	return listed, nil
 }
 
 // listPageSize bounds one page of a listing.

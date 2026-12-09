@@ -562,7 +562,7 @@ func TestCreateSessionDeviceInfoVariationsFinal(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		// Will fail at session manager check, but validates JSON parsing
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -596,7 +596,7 @@ func TestCreateSessionDeviceInfoVariationsFinal(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -619,7 +619,7 @@ func TestCreateSessionDeviceInfoVariationsFinal(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		// Should continue with default expiration
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -643,7 +643,7 @@ func TestCreateSessionDeviceInfoVariationsFinal(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -668,7 +668,7 @@ func TestCreateSessionDeviceInfoVariationsFinal(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -694,7 +694,7 @@ func TestCreateSessionDeviceInfoVariationsFinal(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})

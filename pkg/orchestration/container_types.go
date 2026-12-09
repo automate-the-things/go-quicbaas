@@ -310,10 +310,10 @@ type ContainerSpec struct {
 	TrustLabel string `json:"trust_label,omitempty"`
 
 	// MeasurementPCR is the PCR index extended with the image and
-	// configuration digest at measured launch (Tier 2). PCR 16 — the TCG
-	// debug/application register — is the conventional choice for
-	// application-supplied measurements and is what MeasurementPCRDefault
-	// resolves to.
+	// configuration digest at measured launch (Tier 2). Zero resolves to
+	// MeasurementPCRDefault, PCR 23, the TCG application-support register,
+	// which provisioning leaves at its reset value. PCR 16 carries the
+	// provisioned platform measurement and is not a launch register.
 	MeasurementPCR int `json:"measurement_pcr,omitempty"`
 
 	// MeasurementBank names the PCR bank hash algorithm used for measured

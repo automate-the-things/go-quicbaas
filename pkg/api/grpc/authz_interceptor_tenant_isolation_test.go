@@ -77,7 +77,7 @@ func startLegacySchedulerListener(t *testing.T, callerTenant string) (pb.Schedul
 
 	listener := bufconn.Listen(1024 * 1024)
 	server := grpc.NewServer(grpc.UnaryInterceptor(
-		UnaryAuthorizationInterceptor(&tenantTokenAuthorizer{token: "good", tenantID: callerTenant})))
+		UnaryAuthorizationInterceptor(&tenantTokenAuthorizer{token: "good", tenantID: callerTenant}, WithRBACAuthorizer(allowRBAC{}))))
 	engine := scheduler.New(scheduler.DefaultConfig(), storage)
 	require.NoError(t, engine.RegisterHandler("h", func(context.Context, *scheduler.Job) (*scheduler.JobResult, error) {
 		return &scheduler.JobResult{}, nil
