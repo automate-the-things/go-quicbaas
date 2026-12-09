@@ -24,6 +24,7 @@ import (
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // errFakeKMSUnavailable is the coded error a transport returns when the KMS
@@ -88,7 +89,7 @@ func (f *fakeSDKEncryptionKMS) Encrypt(_ context.Context, req *quicbaas.EncryptR
 	if !ok {
 		return nil, sdkerrors.NewNotFound("Encrypt", "key "+req.KeyID+" not found")
 	}
-	sealed, err := gcm.Seal(key, req.Plaintext, req.Context)
+	sealed, err := xkms.AESGCMEncryptWithAAD(key, req.Plaintext, req.Context)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +101,7 @@ func (f *fakeSDKEncryptionKMS) Decrypt(_ context.Context, req *quicbaas.DecryptR
 	if !ok {
 		return nil, sdkerrors.NewNotFound("Decrypt", "key "+req.KeyID+" not found")
 	}
-	plaintext, err := gcm.Open(key, req.Ciphertext, req.Context)
+	plaintext, err := xkms.AESGCMDecryptWithAAD(key, req.Ciphertext, req.Context)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +119,7 @@ func (f *fakeSDKEncryptionKMS) GenerateDataKey(_ context.Context, req *quicbaas.
 	if _, err := rand.Read(plaintext); err != nil {
 		return nil, err
 	}
-	wrapped, err := gcm.Seal(key, plaintext, nil)
+	wrapped, err := xkms.AESGCMEncrypt(key, plaintext)
 	if err != nil {
 		return nil, err
 	}
