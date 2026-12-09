@@ -412,8 +412,7 @@ func TestIAMComponents_GetSessionStorage_NonNilIAMVariant(t *testing.T) {
 }
 
 func TestIAMComponents_GetAuditLogger_NonNilIAMVariant(t *testing.T) {
-	al, err := iam.NewAuditLogger()
-	require.NoError(t, err)
+	al := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 	c := &iamComponents{auditLogger: al}
 	assert.NotNil(t, c.GetAuditLogger())
 }
