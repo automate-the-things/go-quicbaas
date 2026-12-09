@@ -315,6 +315,7 @@ func TestCryptoService_Decrypt_Success(t *testing.T) {
 		KeyID:      "test-key-1",
 		Ciphertext: []byte("crypto:encrypted:secret data"),
 		Context:    []byte("additional context"),
+		KeyVersion: 1,
 	}
 
 	resp, err := svc.Decrypt(systemTenantCtx(), req)
@@ -387,6 +388,7 @@ func TestCryptoService_Decrypt_ManagerError(t *testing.T) {
 	req := &DecryptRequest{
 		KeyID:      "test-key-1",
 		Ciphertext: []byte("ciphertext"),
+		KeyVersion: 1,
 	}
 
 	resp, err := svc.Decrypt(systemTenantCtx(), req)
@@ -756,11 +758,11 @@ func TestCryptoService_EncryptBatch_SharedContextBindsEveryItem(t *testing.T) {
 	assert.Equal(t, 1, *batchCalls, "a shared context uses one batch call")
 
 	for i, result := range resp.Results {
-		plain, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: "test-key-1", Ciphertext: result.Ciphertext, Context: aad})
+		plain, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: "test-key-1", Ciphertext: result.Ciphertext, Context: aad, KeyVersion: 1})
 		require.NoError(t, err)
 		assert.Equal(t, []byte{'d', 'a', 't', 'a', byte('1' + i)}, plain.Plaintext)
 
-		_, err = svc.Decrypt(ctx, &DecryptRequest{KeyID: "test-key-1", Ciphertext: result.Ciphertext})
+		_, err = svc.Decrypt(ctx, &DecryptRequest{KeyID: "test-key-1", Ciphertext: result.Ciphertext, KeyVersion: 1})
 		assert.Error(t, err, "ciphertext bound to a context must not decrypt without it")
 	}
 }
@@ -782,7 +784,7 @@ func TestCryptoService_EncryptBatch_DifferingContextsBindEachItem(t *testing.T) 
 
 	for i, result := range resp.Results {
 		for j, c := range contexts {
-			_, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: "test-key-1", Ciphertext: result.Ciphertext, Context: c})
+			_, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: "test-key-1", Ciphertext: result.Ciphertext, Context: c, KeyVersion: 1})
 			if i == j {
 				assert.NoError(t, err, "item %d must decrypt with its own context", i)
 			} else {
@@ -941,14 +943,14 @@ func registerMockKey(t *testing.T, kmsMgr *mockKMSManager, keyID string, version
 // context it was generated with, and returns the unwrapped key.
 func assertBoundToContext(t *testing.T, svc *cryptoService, keyID string, wrapped []byte) []byte {
 	t.Helper()
-	opened, err := svc.Decrypt(systemTenantCtx(), &DecryptRequest{KeyID: keyID, Ciphertext: wrapped, Context: []byte("tenant=a")})
+	opened, err := svc.Decrypt(systemTenantCtx(), &DecryptRequest{KeyID: keyID, Ciphertext: wrapped, Context: []byte("tenant=a"), KeyVersion: 1})
 	require.NoError(t, err)
 	require.NotEmpty(t, opened.Plaintext)
 
-	_, err = svc.Decrypt(systemTenantCtx(), &DecryptRequest{KeyID: keyID, Ciphertext: wrapped, Context: []byte("tenant=b")})
+	_, err = svc.Decrypt(systemTenantCtx(), &DecryptRequest{KeyID: keyID, Ciphertext: wrapped, Context: []byte("tenant=b"), KeyVersion: 1})
 	assert.Error(t, err, "a different context must not open the wrapped key")
 
-	_, err = svc.Decrypt(systemTenantCtx(), &DecryptRequest{KeyID: keyID, Ciphertext: wrapped})
+	_, err = svc.Decrypt(systemTenantCtx(), &DecryptRequest{KeyID: keyID, Ciphertext: wrapped, KeyVersion: 1})
 	assert.Error(t, err, "no context must not open the wrapped key")
 	return opened.Plaintext
 }
@@ -2060,6 +2062,7 @@ func TestCryptoService_EncryptDecrypt_RoundTrip(t *testing.T) {
 	decReq := &DecryptRequest{
 		KeyID:      "test-key-1",
 		Ciphertext: encResp.Ciphertext,
+		KeyVersion: 1,
 	}
 	decResp, err := svc.Decrypt(systemTenantCtx(), decReq)
 	require.NoError(t, err)
@@ -2148,6 +2151,7 @@ func TestCryptoService_Decrypt_SafetyTracker_LimitExceeded(t *testing.T) {
 	req := &DecryptRequest{
 		KeyID:      "limited-decrypt-key",
 		Ciphertext: append([]byte("crypto:encrypted:"), []byte("data")...),
+		KeyVersion: 1,
 	}
 	_, _ = svc.Decrypt(systemTenantCtx(), req)
 
@@ -2155,6 +2159,7 @@ func TestCryptoService_Decrypt_SafetyTracker_LimitExceeded(t *testing.T) {
 	req2 := &DecryptRequest{
 		KeyID:      "limited-decrypt-key",
 		Ciphertext: append([]byte("crypto:encrypted:"), []byte("more data exceeds")...),
+		KeyVersion: 1,
 	}
 	resp, err := svc.Decrypt(systemTenantCtx(), req2)
 	if err != nil {

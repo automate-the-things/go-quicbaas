@@ -110,7 +110,7 @@ func cryptoScopeVerbs() map[string]cryptoScopeVerb {
 			return err
 		},
 		"Decrypt": func(svc *cryptoService, ctx context.Context, keyID string) error {
-			_, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: keyID, Ciphertext: data})
+			_, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: keyID, Ciphertext: data, KeyVersion: 1})
 			return err
 		},
 		"Rewrap": func(svc *cryptoService, ctx context.Context, keyID string) error {
