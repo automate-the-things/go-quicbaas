@@ -517,6 +517,9 @@ func (a *qrdbEmbeddingProvider) Models(_ context.Context) ([]qrdbservice.ModelIn
 
 // Close returns nil: the quicbaas embedding manager owns the provider's
 // lifetime and closes it in stopEmbedding.
+// DefaultModel implements qrdbservice.EmbeddingProvider.
+func (a *qrdbEmbeddingProvider) DefaultModel() string { return a.model }
+
 func (a *qrdbEmbeddingProvider) Close() error {
 	return nil
 }

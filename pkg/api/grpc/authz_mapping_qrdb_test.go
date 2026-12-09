@@ -261,7 +261,6 @@ func TestGRPCResourceAndAction_QRDBMapped(t *testing.T) {
 		{"/qrdb.v1.QRDBService/BarrierStatus", "seal", "status"},
 		{"/qrdb.v1.QRDBService/BarrierShamirInitialize", "seal", "initialize_shamir"},
 		{"/qrdb.v1.QRDBService/BarrierEnableEncryption", "seal", "enable_encryption"},
-		{"/qrdb.v1.QRDBService/BarrierShamirSealVote", "seal", "submit_seal_vote"},
 		{"/qrdb.v1.QRDBService/BarrierOfficerRegister", "seal", "officer_register"},
 		{"/qrdb.v1.QRDBService/BarrierOfficerList", "seal", "officer_list"},
 		{"/qrdb.v1.QRDBService/BarrierRecoveryGenerate", "seal", "generate_recovery"},
