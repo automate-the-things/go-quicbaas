@@ -75,10 +75,13 @@ type trainForge struct {
 	breaker string
 	// mergeSHA is the commit each merged pull request left its base at.
 	mergeSHA map[int]string
+	// prLabels is what AddPullRequestLabels put on each pull request; the
+	// embedded forge keeps labels for issues only.
+	prLabels map[int][]string
 }
 
 func newTrainForge(repo string) *trainForge {
-	f := &trainForge{e2eForge: newE2EForge(), published: map[string]map[string]sdlc.CheckStatus{}, mergeSHA: map[int]string{}}
+	f := &trainForge{e2eForge: newE2EForge(), published: map[string]map[string]sdlc.CheckStatus{}, mergeSHA: map[int]string{}, prLabels: map[int][]string{}}
 	f.reset(repo)
 	f.mu.Lock()
 	// A red queue head is read for its log: the failure is genuine, so the
@@ -86,6 +89,25 @@ func newTrainForge(repo string) *trainForge {
 	f.checkLogs = true
 	f.mu.Unlock()
 	return f
+}
+
+// AddPullRequestLabels records the labels the train puts on a pull request,
+// which the embedded forge would only keep on an issue of the same number.
+func (f *trainForge) AddPullRequestLabels(ctx context.Context, repo sdlc.RepoRef, number int, labels []string) error {
+	if err := f.e2eForge.AddPullRequestLabels(ctx, repo, number, labels); err != nil {
+		return err
+	}
+	f.tmu.Lock()
+	defer f.tmu.Unlock()
+	f.prLabels[number] = append(f.prLabels[number], labels...)
+	return nil
+}
+
+// pullRequestLabels returns the labels put on pull request number.
+func (f *trainForge) pullRequestLabels(number int) []string {
+	f.tmu.Lock()
+	defer f.tmu.Unlock()
+	return append([]string(nil), f.prLabels[number]...)
 }
 
 func registerTrainForge(t *testing.T, f *trainForge) {
@@ -576,4 +598,32 @@ func TestSDLCTrain_TwoApprovedCarsLandThroughOneQueuePullRequest(t *testing.T) {
 		require.True(t, rig.forge.onMain(trainCarFile(issue)), "main holds issue #%d's car", issue)
 	}
 	require.Equal(t, 2, rig.backend.workerSpawnCount(), "one worker per car; the train builder is not counted")
+}
+
+// TestSDLCTrain_ACarThatBreaksTheTrainIsEjectedAndTheRestLand: of two
+// approved cars, car B's change fails "ci" on every queue head that holds
+// it, with a genuine failure log. The train bisects, ejects car B with the
+// binding's ejected label, and car A lands alone.
+func TestSDLCTrain_ACarThatBreaksTheTrainIsEjectedAndTheRestLand(t *testing.T) {
+	rig := startTrainFactory(t, map[int]string{trainE2EIssueFirstCar: trainE2EIssueTitleFirst, trainE2EIssueSecondCar: "Train car B"})
+	rig.forge.setBreaker(trainCarFile(trainE2EIssueSecondCar))
+	cars := rig.awaitCars(t, 2)
+	carA, carB := cars[0], cars[1]
+	if strings.HasPrefix(carA.HeadRef, "issue/"+strconv.Itoa(trainE2EIssueSecondCar)+"-") {
+		carA, carB = carB, carA
+	}
+	require.True(t, strings.HasPrefix(carB.HeadRef, "issue/"+strconv.Itoa(trainE2EIssueSecondCar)+"-"), "car B is issue #%d's: %s", trainE2EIssueSecondCar, carB.HeadRef)
+	settled := rig.awaitSettled(t, cars)
+
+	ejected := settled[carB.Number]
+	require.Equal(t, sdlc.TrainEntryEjected, ejected.State, "the car that breaks the train is ejected")
+	require.NotNil(t, ejected.Ejection)
+	require.Equal(t, sdlc.TrainEjectChecksFailed, ejected.Ejection.Reason)
+	require.Contains(t, ejected.Ejection.Detail+ejected.Ejection.Findings, "ci", "the ejection names the failed check")
+	require.Contains(t, rig.forge.pullRequestLabels(carB.Number), trainE2EEjectedLabel, "car B carries the binding's ejected label")
+
+	require.Equal(t, sdlc.TrainEntryLanded, settled[carA.Number].State, "car A lands")
+	rig.awaitClosed(t, carA.Number)
+	require.True(t, rig.forge.onMain(trainCarFile(trainE2EIssueFirstCar)), "main holds car A's change")
+	require.False(t, rig.forge.onMain(trainCarFile(trainE2EIssueSecondCar)), "main does not hold car B's change")
 }
