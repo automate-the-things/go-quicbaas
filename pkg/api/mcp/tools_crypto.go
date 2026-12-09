@@ -135,6 +135,20 @@ func (r *ToolRegistry) registerCryptoTools() {
 					"type":        "boolean",
 					"description": "When true, message is already a hash digest and is signed directly without hashing again",
 				},
+				"padding": map[string]interface{}{
+					"type":        "string",
+					"description": "RSA signature padding; empty means PKCS1V15",
+					"enum":        []string{"PKCS1V15", "PSS"},
+				},
+				"pss_salt_length": map[string]interface{}{
+					"type":        "integer",
+					"description": "RSA-PSS salt length in bytes; 0 means the hash length, -1 automatic. Only with PSS",
+				},
+				"mgf1_hash": map[string]interface{}{
+					"type":        "string",
+					"description": "RSA-PSS MGF1 hash; empty or equal to hash_algorithm. Only with PSS",
+					"enum":        []string{"SHA256", "SHA384", "SHA512", "SHA3-256", "SHA3-384", "SHA3-512", "BLAKE2B-256", "BLAKE2B-512"},
+				},
 			},
 			"required": []string{"key_id", "message"},
 		},
@@ -528,11 +542,35 @@ func (r *ToolRegistry) executeCryptoSign(ctx context.Context, args map[string]in
 		return nil, api.NewInvalidBase64Error("message", err)
 	}
 
+	salt, err := getStrictInt(args, "pss_salt_length")
+	if err != nil {
+		return nil, err
+	}
+
+	hashAlg, err := getStrictString(args, "hash_algorithm")
+	if err != nil {
+		return nil, err
+	}
+	if !service.ValidSignHashAlgorithm(service.HashAlgorithm(hashAlg)) {
+		return nil, api.NewUnsupportedHashAlgorithmError("mcp.crypto_sign", hashAlg)
+	}
+	padding, err := getStrictString(args, "padding")
+	if err != nil {
+		return nil, err
+	}
+	mgf1Hash, err := getStrictString(args, "mgf1_hash")
+	if err != nil {
+		return nil, err
+	}
+
 	req := &service.SignRequest{
 		KeyID:         getString(args, "key_id"),
 		Message:       message,
-		HashAlgorithm: service.HashAlgorithm(getString(args, "hash_algorithm")),
+		HashAlgorithm: service.HashAlgorithm(hashAlg),
 		PreHashed:     getBool(args, "pre_hashed"),
+		Padding:       service.SignaturePadding(padding),
+		PSSSaltLength: salt,
+		MGF1Hash:      service.HashAlgorithm(mgf1Hash),
 	}
 
 	resp, err := cryptoSvc.Sign(ctx, req)

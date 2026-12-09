@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -50,11 +51,13 @@ import (
 // here reimplements a TPM primitive.
 
 // MeasurementPCRDefault is the PCR index used for measured launch when a spec
-// does not name one. PCR 16 is the TCG PC Client "debug" register: it is
-// resettable, is not consumed by firmware or the bootloader, and is the
-// conventional home for application-supplied measurements, so extending it
-// cannot disturb a platform's boot-integrity PCRs.
-const MeasurementPCRDefault = 16
+// does not name one. PCR 23 is the TCG PC Client application-support
+// register: it is resettable, is not consumed by firmware or the bootloader,
+// and is left at its reset value by provisioning. PCR 16, the "debug"
+// register, carries the provisioned platform measurement, so a launch log
+// anchored on it would start from a nonzero register and be refused
+// (ErrMeasurementRegisterNotReset).
+const MeasurementPCRDefault = 23
 
 // attestationNonceBytes is the size of the qualifying-data nonce sent with a
 // quote. Twenty bytes matches the smallest TPM digest size and is ample to
@@ -100,8 +103,11 @@ var _ HostTPM = (*xkmssdk.TPM2)(nil)
 // where.
 //
 // The interface is deliberately an EMBEDDING of ContainerRuntime rather than
-// three extra methods bolted onto it. A runtime either can attest or cannot,
-// and callers should be able to tell which by a type assertion:
+// three extra methods bolted onto it. Run and RunInteractive of an attesting
+// runtime refuse to start a container on a host the Verifier does not
+// verify; Attest produces the evidence for a remote verifier. A runtime
+// either can attest or cannot, and callers should be able to tell which by a
+// type assertion:
 //
 //	if attester, ok := runtime.(AttestingContainerRuntime); ok {
 //	        evidence, err := attester.Attest(ctx, spec, containerID)
@@ -194,28 +200,54 @@ type ContainerAttestation struct {
 	// value to confirm the measurement corresponds to this configuration.
 	LaunchMeasurement []byte `json:"launch_measurement,omitempty"`
 
+	// MeasurementLog is the node measurement log the Verifier replayed
+	// against the quoted MeasurementPCR. Empty below the measured tier.
+	MeasurementLog []MeasurementLogEntry `json:"measurement_log,omitempty"`
+
 	// AttestedAt is when the quote was taken.
 	AttestedAt time.Time `json:"attested_at"`
 }
 
 // LaunchMeasurement returns the byte string extended into the measurement PCR
 // for a spec. It binds the pinned image digest, the deterministic
-// configuration digest and the operator trust label into one newline-free,
+// configuration digest, the launch policy digest (LaunchPolicyDigest) and the
+// operator trust label into one newline-free,
 // field-separated record so a verifier can reconstruct it from the spec alone.
 func LaunchMeasurement(spec *ContainerSpec) ([]byte, error) {
+	policy, err := LaunchPolicyOf(spec)
+	if err != nil {
+		return nil, err
+	}
+	return LaunchMeasurementUnder(spec, policy)
+}
+
+// LaunchMeasurementUnder returns the launch measurement of spec run under
+// policy. LaunchMeasurement uses the spec's own policy; a launch an
+// allow-unsigned grant admitted runs under that policy plus the grant.
+func LaunchMeasurementUnder(spec *ContainerSpec, policy LaunchPolicy) ([]byte, error) {
 	configDigest, err := ContainerConfigDigest(spec)
 	if err != nil {
 		return nil, err
 	}
+	return launchMeasurementRecord(spec.ResolvedImageDigest(), configDigest, policy.Digest(), spec.TrustLabel), nil
+}
+
+// launchMeasurementRecord is the byte layout of a launch measurement: a
+// version tag and the image, configuration and policy digests and the
+// trust label, NUL-separated. LaunchMeasurementUnder builds it from a spec,
+// and ReplayMeasurementLog rebuilds it from a log entry's fields.
+func launchMeasurementRecord(imageDigest, configDigest, policyDigest, trustLabel string) []byte {
 	var buf bytes.Buffer
-	buf.WriteString("quicbaas-container-launch/v1")
+	buf.WriteString("quicbaas-container-launch/v2")
 	buf.WriteByte(0)
-	buf.WriteString(spec.ResolvedImageDigest())
+	buf.WriteString(imageDigest)
 	buf.WriteByte(0)
 	buf.WriteString(configDigest)
 	buf.WriteByte(0)
-	buf.WriteString(spec.TrustLabel)
-	return buf.Bytes(), nil
+	buf.WriteString(policyDigest)
+	buf.WriteByte(0)
+	buf.WriteString(trustLabel)
+	return buf.Bytes()
 }
 
 // TPMAttestingRuntime is the standalone Tier 1 / Tier 2 container runtime. It
@@ -226,13 +258,52 @@ func LaunchMeasurement(spec *ContainerSpec) ([]byte, error) {
 // It is the reference implementation of AttestingContainerRuntime and requires
 // nothing from go-trusted-platform.
 type TPMAttestingRuntime struct {
-	// ContainerRuntime is the embedded base runtime. Every verb except Run
-	// and RunInteractive is promoted from it unchanged.
+	// ContainerRuntime is the embedded base runtime. Every verb except Run,
+	// RunInteractive and Remove is promoted from it unchanged.
 	ContainerRuntime
 
 	tpm       HostTPM
 	appraiser HostAppraiser
 	logger    interfaces.Logger
+
+	// log is the node measurement log: one entry per measured launch,
+	// recorded in the same step as the PCR extend.
+	log *MeasurementLog
+
+	// images verifies a measured launch's image signature; unsigned may
+	// grant an unsigned image a measured launch. Either may be nil, which
+	// refuses the launches it would have admitted (default deny).
+	images   ImageVerifier
+	unsigned UnsignedImagePolicy
+	// provenance checks a signed image's software-factory provenance.
+	provenance ProvenanceVerifier
+	manifest   ClusterManifest
+	// minLevel is the node's trust floor (WithMinimumTrustLevel); a launch below it is refused.
+	minLevel TrustLevel
+
+	// logStore persists the node measurement log (WithMeasurementLogStore);
+	// nil keeps it in memory only. logRestore guards the one restore of the
+	// stored log; logSave orders the saves.
+	logStore   MeasurementLogStore
+	logRestore sync.Mutex
+	logLoaded  bool
+	logSave    sync.Mutex
+
+	// launched maps the ID of each container this runtime started with a
+	// measured launch to the hex Chain of its launch's log entry and the
+	// tenant that launched it, so Attest finds the launch though an attest
+	// request carries only the image and trust metadata, and attests it to
+	// that tenant only. With a logStore it is persisted with the log and
+	// restored with it on the same boot; Remove forgets an ID. bindSave
+	// orders the saves.
+	launchedMu sync.Mutex
+	launched   map[string]launchBinding
+	bindSave   sync.Mutex
+}
+
+// MeasurementLog returns the node measurement log of this runtime.
+func (r *TPMAttestingRuntime) MeasurementLog() *MeasurementLog {
+	return r.log
 }
 
 // Compile-time interface check.
@@ -246,7 +317,7 @@ var _ AttestingContainerRuntime = (*TPMAttestingRuntime)(nil)
 // with no TPM or no appraiser would silently degrade to Tier 0 while
 // advertising more, which is exactly the failure mode deny-by-default exists
 // to prevent.
-func NewTPMAttestingRuntime(base ContainerRuntime, tpm HostTPM, appraiser HostAppraiser, logger interfaces.Logger) (*TPMAttestingRuntime, error) {
+func NewTPMAttestingRuntime(base ContainerRuntime, tpm HostTPM, appraiser HostAppraiser, logger interfaces.Logger, opts ...TPMAttestingOption) (*TPMAttestingRuntime, error) {
 	if base == nil {
 		return nil, &InputValidationError{Field: "base", Message: "cannot be nil"}
 	}
@@ -259,7 +330,11 @@ func NewTPMAttestingRuntime(base ContainerRuntime, tpm HostTPM, appraiser HostAp
 	if logger == nil {
 		return nil, &InputValidationError{Field: "logger", Message: "cannot be nil"}
 	}
-	return &TPMAttestingRuntime{ContainerRuntime: base, tpm: tpm, appraiser: appraiser, logger: logger}, nil
+	r := &TPMAttestingRuntime{ContainerRuntime: base, tpm: tpm, appraiser: appraiser, logger: logger, log: NewMeasurementLog()}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r, nil
 }
 
 // TrustCapabilities reports the tiers this runtime can satisfy. Digest
@@ -273,59 +348,266 @@ func (r *TPMAttestingRuntime) TrustCapabilities() TrustCapabilities {
 	}
 }
 
-// Run performs a measured launch when the spec asks for one, then delegates
-// to the base runtime. The measurement is extended BEFORE the container
-// starts: a measurement taken afterwards would not be a measured launch, it
-// would be an assertion that something already running was approved.
+// Run performs a measured launch when the spec asks for one, appraises the
+// host when the spec requires a host TPM, then delegates to the base
+// runtime. The measurement is extended BEFORE the container starts: a
+// measurement taken afterwards would not be a measured launch, it would be
+// an assertion that something already running was approved.
+//
+// The order is admission, then the extend and its log entry, then the host
+// appraisal, then the start. The appraisal comes after the extend so the
+// quote covers this launch and the log replays to it. A container starts
+// only on a host the Verifier verifies; a launch refused at the appraisal
+// stays in the log and the PCR, because it was measured and refused, and
+// the log must keep matching the PCR.
 func (r *TPMAttestingRuntime) Run(ctx context.Context, spec *ContainerSpec) (string, error) {
-	if err := r.measureLaunch(spec); err != nil {
+	entry, err := r.prepareLaunch(ctx, spec)
+	if err != nil {
 		return "", err
 	}
-	return r.ContainerRuntime.Run(ctx, spec)
+	id, err := r.ContainerRuntime.Run(ctx, spec)
+	if err == nil {
+		r.rememberLaunch(ctx, id, entry)
+	}
+	return id, err
 }
 
-// RunInteractive performs a measured launch when the spec asks for one, then
-// delegates to the base runtime.
+// rememberLaunch binds a measured container, by its container ID, to the
+// Chain of the exact log entry its launch recorded. The entry fixes the
+// image signature and any allow-unsigned grant the launch ran under, which
+// the config digest does not. A nil entry (no measured launch) records
+// nothing.
+func (r *TPMAttestingRuntime) rememberLaunch(ctx context.Context, containerID string, entry *MeasurementLogEntry) {
+	if containerID == "" || entry == nil || entry.Chain == "" {
+		return
+	}
+	r.launchedMu.Lock()
+	if r.launched == nil {
+		r.launched = make(map[string]launchBinding)
+	}
+	r.launched[containerID] = launchBinding{Chain: entry.Chain, Tenant: launchTenant(ctx)}
+	r.launchedMu.Unlock()
+	// The container is running: a failed save does not stop it. It fails
+	// safe, as after a restart the container has no binding and its
+	// attestation is refused.
+	if err := r.saveLaunchBindings(ctx); err != nil {
+		r.logger.Warnf("measured launch: container %s: %v; after a restart its attestation is refused", containerID, err)
+	}
+}
+
+// launchedConfig returns the Chain of the log entry the container's
+// measured launch recorded, if this runtime launched it measured. A binding
+// restored from an older store holds a config digest, which matches no
+// Chain, so Attest refuses it.
+func (r *TPMAttestingRuntime) launchedConfig(containerID string) (launchBinding, bool) {
+	if containerID == "" {
+		return launchBinding{}, false
+	}
+	r.launchedMu.Lock()
+	defer r.launchedMu.Unlock()
+	binding, ok := r.launched[containerID]
+	return binding, ok
+}
+
+// Remove removes the container through the base runtime and, on success,
+// forgets the configuration it was launched with.
+func (r *TPMAttestingRuntime) Remove(ctx context.Context, containerID string) error {
+	// Restore first, so the stored bindings are not re-adopted after this
+	// container's is forgotten.
+	if err := r.restoreMeasurementLog(ctx); err != nil {
+		r.logger.Warnf("measured launch: remove %s: %v", containerID, err)
+	}
+	if err := r.ContainerRuntime.Remove(ctx, containerID); err != nil {
+		return err
+	}
+	r.forgetLaunch(ctx, containerID, "")
+	return nil
+}
+
+// forgetLaunch drops the launch binding of containerID and saves the
+// bindings when one was dropped. A nonempty chain forgets the binding only
+// while it is still that launch's, so the late exit of an earlier container
+// does not drop the binding of a later launch reusing its name.
+func (r *TPMAttestingRuntime) forgetLaunch(ctx context.Context, containerID, chain string) {
+	if containerID == "" {
+		return
+	}
+	r.launchedMu.Lock()
+	binding, bound := r.launched[containerID]
+	if bound && chain != "" && binding.Chain != chain {
+		bound = false
+	}
+	if bound {
+		delete(r.launched, containerID)
+	}
+	r.launchedMu.Unlock()
+	if bound {
+		if err := r.saveLaunchBindings(ctx); err != nil {
+			r.logger.Warnf("measured launch: forget %s: %v", containerID, err)
+		}
+	}
+}
+
+// RunInteractive performs a measured launch when the spec asks for one,
+// appraises the host when the spec requires a host TPM, then delegates to
+// the base runtime, in the same order as Run.
 func (r *TPMAttestingRuntime) RunInteractive(ctx context.Context, spec *ContainerSpec) (*InteractiveProcess, error) {
-	if err := r.measureLaunch(spec); err != nil {
+	entry, err := r.prepareLaunch(ctx, spec)
+	if err != nil {
 		return nil, err
 	}
-	return r.ContainerRuntime.RunInteractive(ctx, spec)
+	p, err := r.ContainerRuntime.RunInteractive(ctx, spec)
+	if err == nil && p != nil {
+		r.rememberLaunch(ctx, p.ContainerID, entry)
+		r.endBindingWithProcess(ctx, p, entry)
+	}
+	return p, err
+}
+
+// endBindingWithProcess forgets the launch binding of an interactive
+// container when it ends. An interactive container runs with --rm, so a
+// normal exit removes it without Remove; its name can then be reused by
+// another launch, which must not inherit this launch's measured identity.
+// Wait returning, or the owner's Cleanup at teardown, ends the binding.
+func (r *TPMAttestingRuntime) endBindingWithProcess(ctx context.Context, p *InteractiveProcess, entry *MeasurementLogEntry) {
+	if entry == nil || entry.Chain == "" || p.ContainerID == "" {
+		return
+	}
+	containerID, chain := p.ContainerID, entry.Chain
+	saveCtx := context.WithoutCancel(ctx)
+	var once sync.Once
+	forget := func() {
+		once.Do(func() { r.forgetLaunch(saveCtx, containerID, chain) })
+	}
+	if wait := p.Wait; wait != nil {
+		p.Wait = func(waitCtx context.Context) ContainerExit {
+			exit := wait(waitCtx)
+			forget()
+			return exit
+		}
+	}
+	cleanup := p.Cleanup
+	p.Cleanup = func() {
+		forget()
+		if cleanup != nil {
+			cleanup()
+		}
+	}
+}
+
+// prepareLaunch measures the launch and, for a spec that requires a host
+// TPM, refuses it unless the Verifier verifies the host.
+func (r *TPMAttestingRuntime) prepareLaunch(ctx context.Context, spec *ContainerSpec) (*MeasurementLogEntry, error) {
+	entry, err := r.measureLaunch(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	if !spec.TrustLevel.RequiresHostTPM() {
+		return entry, nil
+	}
+	if _, err := r.appraiseHostFor(ctx, spec); err != nil {
+		return nil, err
+	}
+	return entry, nil
 }
 
 // measureLaunch extends the launch measurement into the spec's measurement
-// PCR. It is a no-op below TrustLevelMeasured, so Tier 0 and Tier 1 launches
-// leave the TPM untouched.
-func (r *TPMAttestingRuntime) measureLaunch(spec *ContainerSpec) error {
+// PCR and records it in the node measurement log; a failed extend records
+// nothing and the launch is refused. A launch below the runtime's trust
+// floor (WithMinimumTrustLevel) is refused with a LaunchTrustFloorError
+// before the TPM is touched, never run unmeasured. Without a floor it is a
+// no-op below TrustLevelMeasured, so Tier 0 and Tier 1 launches leave the
+// TPM untouched. It returns the recorded log entry, or nil when the launch
+// is not measured.
+func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *ContainerSpec) (*MeasurementLogEntry, error) {
 	if spec == nil {
-		return &InputValidationError{Field: "spec", Message: "cannot be nil"}
+		return nil, &InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
 	if err := spec.Validate(); err != nil {
-		return err
+		return nil, err
+	}
+	if r.minLevel != TrustLevelDefault && spec.TrustLevel < r.minLevel {
+		return nil, &LaunchTrustFloorError{Requested: spec.TrustLevel, Floor: r.minLevel}
 	}
 	if !spec.TrustLevel.RequiresMeasuredLaunch() {
-		return nil
+		return nil, nil
 	}
 
-	measurement, err := LaunchMeasurement(spec)
+	policy, err := r.admitImage(ctx, spec)
 	if err != nil {
-		return err
+		return nil, err
 	}
-
+	measurement, err := LaunchMeasurementUnder(spec, policy)
+	if err != nil {
+		return nil, err
+	}
 	pcr := spec.EffectiveMeasurementPCR()
 	bank := spec.EffectiveMeasurementBank()
-	if err := r.tpm.ExtendPCR(pcr, bank, measurement); err != nil {
-		return &ContainerMeasurementError{
+	// The signed reference values approve the configuration before the
+	// extend: an extend cannot be undone, and a refused entry on the
+	// register would fail every later appraisal of it. For the same reason
+	// a measurement bank the attestation key does not quote is refused
+	// before the extend. The post-extend quote and replay appraisal still
+	// runs.
+	if spec.TrustLevel.RequiresHostTPM() {
+		quoteBank, quoteBankName, err := r.quoteBankNamed(spec.Image)
+		if err != nil {
+			return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
+		}
+		if quoteBankName != bank {
+			return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank,
+				Cause: &PCRBankUnavailableError{Requested: bank, Available: []string{quoteBankName}}}
+		}
+		if approver, ok := r.appraiser.(LaunchApprover); ok {
+			if err := approver.ApproveLaunch(ctx, spec.ReferenceValues, pcr, quoteBank, measurement); err != nil {
+				return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
+			}
+		}
+	}
+
+	configDigest, err := ContainerConfigDigest(spec)
+	if err != nil {
+		return nil, err
+	}
+	policyDigest := policy.Digest()
+
+	entry := MeasurementLogEntry{
+		Image:         spec.Image,
+		ImageDigest:   spec.ResolvedImageDigest(),
+		ConfigDigest:  configDigest,
+		PolicyDigest:  policyDigest,
+		TrustLabel:    spec.TrustLabel,
+		AllowUnsigned: policy.AllowUnsigned,
+		PCR:           pcr,
+		Bank:          bank,
+		Measurement:   measurement,
+	}
+	readBase := func() ([]byte, error) { return r.readRegister(pcr, bank) }
+	if err := r.restoreMeasurementLog(ctx); err != nil {
+		return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
+	}
+	recorded, err := r.log.record(entry, readBase, func() error {
+		return r.tpm.ExtendPCR(pcr, bank, measurement)
+	})
+	if err != nil {
+		return nil, &ContainerMeasurementError{
 			Image: spec.Image,
 			PCR:   pcr,
 			Bank:  bank,
 			Cause: err,
 		}
 	}
+	if err := r.saveMeasurementLog(ctx); err != nil {
+		// The PCR is extended and the in-memory log holds the entry, so
+		// the evidence still replays; the stored log is behind the PCR
+		// until the next save and is dropped by a restore that finds it
+		// no longer replays. The container is not started.
+		return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
+	}
 
 	r.logger.Infof("measured launch: extended PCR %d (%s) for %s",
 		pcr, bank, spec.PinnedImageReference())
-	return nil
+	return &recorded, nil
 }
 
 // EffectiveMeasurementPCR returns the PCR index the spec's launch measurement
@@ -359,6 +641,11 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
+	// A restarted node agent's evidence carries the log it measured before
+	// the restart.
+	if err := r.restoreMeasurementLog(ctx); err != nil {
+		return nil, err
+	}
 	if !spec.TrustLevel.RequiresHostTPM() {
 		return nil, &AttestationUnavailableError{
 			TrustLevel: spec.TrustLevel,
@@ -373,43 +660,66 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 	if err != nil {
 		return nil, err
 	}
+	// A container this runtime launched is attested with the exact log
+	// entry its launch recorded: an attest request carries only the image
+	// and trust metadata, not the command, environment, mounts or limits,
+	// and the config digest does not cover the image signature or an
+	// allow-unsigned grant. The image digest and trust label still come
+	// from the request, so a request naming another image or label finds
+	// no launch. With a log store the binding is restored with the log, so
+	// a container launched before a same-boot restart keeps it. A nonempty
+	// container ID with no binding (never launched measured by this
+	// runtime, removed, or its binding lost) is refused: the log is not
+	// searched on the request's configuration for it, so an invented ID
+	// cannot borrow another container's launch. An empty ID attests the
+	// request's own image and configuration against the log, naming no
+	// container.
+	// A binding is attested only to the tenant that launched the container
+	// (or the system tenant): another tenant naming the container ID is
+	// refused before any appraisal, so it learns nothing of the launch.
+	binding, hasBinding := r.launchedConfig(containerID)
+	chain := binding.Chain
+	if !hasBinding && containerID != "" && spec.TrustLevel.RequiresMeasuredLaunch() {
+		return nil, &AttestationUnavailableError{
+			TrustLevel: spec.TrustLevel,
+			Reason:     "container was not launched measured by this node",
+		}
+	}
+	if hasBinding {
+		if caller := launchTenant(ctx); caller != SystemTenantID && caller != binding.Tenant {
+			return nil, &AttestationUnavailableError{
+				TrustLevel: spec.TrustLevel,
+				Reason:     "container was not launched measured by this node",
+			}
+		}
+		// A binding names a container, not a launch: once that container
+		// has exited (an interactive one is removed on exit) the name can be
+		// reused, so a container that is not running is not attested.
+		if running, err := r.IsRunning(ctx, containerID); err != nil || !running {
+			return nil, &AttestationUnavailableError{
+				TrustLevel: spec.TrustLevel,
+				Reason:     "the measured container is not running",
+			}
+		}
+	}
 
-	bank, err := r.quoteBank(spec.Image)
+	host, err := r.appraiseHostFor(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
-	reference, err := r.appraiser.ReferencePCRs(ctx, spec.ReferenceValues, bank)
-	if err != nil {
-		return nil, err
-	}
+	measured := host.measured
+	nonce, quote, bound, launchLog := host.nonce, host.quote, host.bound, host.launchLog
 
-	measured := spec.TrustLevel.RequiresMeasuredLaunch()
-	pcrIndices := quotePCRIndices(reference, spec, measured)
-
-	nonce := make([]byte, attestationNonceBytes)
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, &ContainerQuoteError{Image: spec.Image, Cause: err}
-	}
-
-	quote, err := r.tpm.Quote(pcrIndices, nonce)
-	if err != nil {
-		return nil, &ContainerQuoteError{Image: spec.Image, Cause: err}
-	}
-
-	banks, err := r.tpm.ReadPCRs(pcrIndices)
-	if err != nil {
-		return nil, &ContainerQuoteError{Image: spec.Image, Cause: err}
-	}
-
-	// The PCR values come from an unsigned read; the quote signs only a
-	// digest over them. Bind the two before either is believed.
-	bound, err := bindQuotedPCRs(spec.Image, quote.Quoted, nonce, banks)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := r.appraise(ctx, spec, nonce, quote, bound); err != nil {
-		return nil, err
+	var recorded *MeasurementLogEntry
+	if hasBinding {
+		recorded = boundLaunch(launchLog, spec, chain)
+		if recorded == nil {
+			return nil, &AttestationUnavailableError{
+				TrustLevel: spec.TrustLevel,
+				Reason:     "the container's launch entry is not in the node measurement log or does not match the request",
+			}
+		}
+		configDigest = recorded.ConfigDigest
 	}
 
 	attestation := &ContainerAttestation{
@@ -431,15 +741,135 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 	}
 
 	if measured {
-		measurement, err := LaunchMeasurement(spec)
-		if err != nil {
-			return nil, err
+		// The reported measurement is the one this node recorded and
+		// extended, not one rebuilt from the spec: the spec does not carry
+		// the policy the launch was admitted under (an allow-unsigned
+		// grant), so a rebuilt measurement can differ from the log and PCR.
+		if recorded == nil {
+			recorded = recordedLaunch(launchLog, spec, configDigest)
+		}
+		if recorded == nil {
+			return nil, &AttestationUnavailableError{
+				TrustLevel: spec.TrustLevel,
+				Reason:     "no measured launch of this image and configuration is in the node measurement log",
+			}
 		}
 		attestation.MeasurementPCR = spec.EffectiveMeasurementPCR()
-		attestation.LaunchMeasurement = measurement
+		attestation.LaunchMeasurement = bytes.Clone(recorded.Measurement)
+		attestation.MeasurementLog = launchLog
 	}
 
 	return attestation, nil
+}
+
+// boundLaunch returns the launch entry in entries whose Chain is chain, or
+// nil when there is none or when its kind, register, image digest or trust
+// label differ from spec's.
+func boundLaunch(entries []MeasurementLogEntry, spec *ContainerSpec, chain string) *MeasurementLogEntry {
+	for i := range entries {
+		e := &entries[i]
+		if e.Chain != chain {
+			continue
+		}
+		if e.Kind != MeasurementLogLaunch || e.PCR != spec.EffectiveMeasurementPCR() ||
+			e.Bank != spec.EffectiveMeasurementBank() || e.ImageDigest != spec.ResolvedImageDigest() ||
+			e.TrustLabel != spec.TrustLabel {
+			return nil
+		}
+		return e
+	}
+	return nil
+}
+
+// recordedLaunch returns the newest launch entry in entries for spec's
+// measurement register whose image digest, configuration digest and trust
+// label are spec's, or nil when spec was not launched measured on this node.
+// It serves only an attest request naming no container; a named container
+// is attested with its bound entry (boundLaunch).
+func recordedLaunch(entries []MeasurementLogEntry, spec *ContainerSpec, configDigest string) *MeasurementLogEntry {
+	pcr := spec.EffectiveMeasurementPCR()
+	bank := spec.EffectiveMeasurementBank()
+	imageDigest := spec.ResolvedImageDigest()
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := &entries[i]
+		if e.Kind == MeasurementLogLaunch && e.PCR == pcr && e.Bank == bank &&
+			e.ImageDigest == imageDigest && e.ConfigDigest == configDigest && e.TrustLabel == spec.TrustLabel {
+			return e
+		}
+	}
+	return nil
+}
+
+// hostEvidence is a quote of the host's PCRs, bound to its PCR read and
+// verified by the Verifier.
+type hostEvidence struct {
+	measured  bool
+	nonce     []byte
+	quote     xkmssdk.Quote
+	bound     *boundPCRs
+	launchLog []MeasurementLogEntry
+}
+
+// appraiseHostFor quotes the PCRs spec's reference values cover (and the
+// measurement PCR for a measured launch), binds the PCR read to the signed
+// quote, and has the Verifier appraise the bound evidence with the node
+// measurement log. Anything short of a verified appraisal is an error.
+func (r *TPMAttestingRuntime) appraiseHostFor(ctx context.Context, spec *ContainerSpec) (*hostEvidence, error) {
+	bank, err := r.quoteBank(spec.Image)
+	if err != nil {
+		return nil, err
+	}
+	reference, err := r.appraiser.ReferencePCRs(ctx, spec.ReferenceValues, bank)
+	if err != nil {
+		return nil, err
+	}
+
+	measured := spec.TrustLevel.RequiresMeasuredLaunch()
+	pcrIndices := quotePCRIndices(reference, spec, measured)
+
+	nonce := make([]byte, attestationNonceBytes)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, &ContainerQuoteError{Image: spec.Image, Cause: err}
+	}
+
+	// The quote, the PCR read and the node measurement log are captured
+	// together under the log's lock, which a launch holds across its
+	// register read, extend and append: a concurrent launch lands wholly
+	// before or wholly after the capture, so an honest host's evidence
+	// always replays. Only a measured launch's evidence carries the log.
+	var (
+		quote     xkmssdk.Quote
+		banks     []xkmssdk.PCRBank
+		launchLog []MeasurementLogEntry
+	)
+	err = r.log.snapshot(func(entries []MeasurementLogEntry) error {
+		var err error
+		if quote, err = r.tpm.Quote(pcrIndices, nonce); err != nil {
+			return &ContainerQuoteError{Image: spec.Image, Cause: err}
+		}
+		if banks, err = r.tpm.ReadPCRs(pcrIndices); err != nil {
+			return &ContainerQuoteError{Image: spec.Image, Cause: err}
+		}
+		if measured {
+			launchLog = entries
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// The PCR values come from an unsigned read; the quote signs only a
+	// digest over them. Bind the two before either is believed.
+	bound, err := bindQuotedPCRs(spec.Image, quote.Quoted, nonce, banks)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := r.appraise(ctx, spec, nonce, quote, bound, launchLog); err != nil {
+		return nil, err
+	}
+	return &hostEvidence{measured: measured, nonce: nonce, quote: quote, bound: bound, launchLog: launchLog}, nil
 }
 
 // quotePCRIndices returns the sorted, de-duplicated set of PCR indices to
@@ -466,12 +896,14 @@ func quotePCRIndices(reference []uint32, spec *ContainerSpec, measured bool) []u
 
 // appraise hands the bound evidence to the Verifier and turns anything short
 // of a verified appraisal into a HostAppraisalError.
-func (r *TPMAttestingRuntime) appraise(ctx context.Context, spec *ContainerSpec, nonce []byte, quote xkmssdk.Quote, bound *boundPCRs) error {
+func (r *TPMAttestingRuntime) appraise(ctx context.Context, spec *ContainerSpec, nonce []byte, quote xkmssdk.Quote, bound *boundPCRs, launchLog []MeasurementLogEntry) error {
 	akCert, err := r.tpm.IAKCertificate()
 	if err != nil {
 		return &ContainerQuoteError{Image: spec.Image, Cause: err}
 	}
 	appraisal, err := r.appraiser.AppraiseHost(ctx, &HostEvidence{
+		PCRBank:         bound.bank,
+		LaunchLog:       launchLog,
 		ReferenceValues: spec.ReferenceValues,
 		AKCertificate:   akCert,
 		Nonce:           nonce,
@@ -631,22 +1063,29 @@ func pcrBankName(algID uint16) (string, error) {
 // reference values in the bank the quote names. SHA-1 is refused, as
 // everywhere else.
 func (r *TPMAttestingRuntime) quoteBank(image string) (crypto.Hash, error) {
+	hash, _, err := r.quoteBankNamed(image)
+	return hash, err
+}
+
+// quoteBankNamed returns the attestation key's quote bank as quoteBank does,
+// with the bank's name (pcrBankName) for comparing with a measurement bank.
+func (r *TPMAttestingRuntime) quoteBankNamed(image string) (crypto.Hash, string, error) {
 	attrs, err := r.tpm.IAKAttributes()
 	if err != nil {
-		return 0, &ContainerQuoteError{Image: image, Cause: err}
+		return 0, "", &ContainerQuoteError{Image: image, Cause: err}
 	}
 	if attrs == nil || attrs.TPMAttributes == nil {
-		return 0, &PCRBankUnavailableError{Requested: "the attestation key names no TPM hash algorithm"}
+		return 0, "", &PCRBankUnavailableError{Requested: "the attestation key names no TPM hash algorithm"}
 	}
 	name, err := pcrBankName(uint16(attrs.TPMAttributes.HashAlg))
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	hash, err := attrs.TPMAttributes.HashAlg.Hash()
 	if err != nil {
-		return 0, &PCRBankUnavailableError{Requested: name}
+		return 0, "", &PCRBankUnavailableError{Requested: name}
 	}
-	return hash, nil
+	return hash, name, nil
 }
 
 // flattenPCRBanks reduces the multi-bank PCR read to a single index->digest
@@ -840,6 +1279,19 @@ func (e *ContainerQuoteError) Unwrap() []error {
 		return []error{ErrQuoteFailed}
 	}
 	return []error{ErrQuoteFailed, e.Cause}
+}
+
+// LaunchTrustFloorError reports a launch whose requested trust level is
+// below the runtime's trust floor (WithMinimumTrustLevel). The launch is
+// refused before the TPM is extended or the base runtime is called.
+type LaunchTrustFloorError struct {
+	Requested TrustLevel
+	Floor     TrustLevel
+}
+
+// Error names the requested level and the floor it falls below.
+func (e *LaunchTrustFloorError) Error() string {
+	return "launch trust level " + e.Requested.String() + " is below the runtime's trust floor " + e.Floor.String()
 }
 
 // hexOrAbsent renders a PCR digest for an error message, distinguishing an

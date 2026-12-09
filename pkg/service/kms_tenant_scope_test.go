@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	quicbaasErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -424,45 +425,95 @@ func TestKMSService_ImportKey_RefusesReservedTenantNamespace(t *testing.T) {
 	require.Empty(t, mgr.keys, "a refused import must write nothing")
 }
 
+// TestKMSService_GenerateKey_RefusesReservedTenantNamespace proves a key
+// generated outside a tenant cannot take a name inside the "tenant/"
+// namespace, where it would collide with a tenant's own key.
+func TestKMSService_GenerateKey_RefusesReservedTenantNamespace(t *testing.T) {
+	mgr := newMockKMSManager()
+	generated := false
+	mgr.generateKeyFn = func(_ context.Context, _ *xkmssdk.KeyAttributes) (interface{}, error) {
+		generated = true
+		return nil, nil
+	}
+	svc := newKMSService(mgr, nil)
+
+	resp, err := svc.GenerateKey(context.Background(), &GenerateKeyRequest{
+		Name:          kmsTenantKeyPrefix + "t1/k",
+		KeyAttributes: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
+		Usage:         []KeyUsage{KeyUsageEncrypt, KeyUsageDecrypt},
+	})
+
+	require.Error(t, err)
+	require.Nil(t, resp)
+	require.True(t, IsInvalidInput(err), "the refusal must carry the invalid-input code, got %v", err)
+	require.Contains(t, err.Error(), "reserved tenant namespace")
+	require.False(t, generated, "a refused generate must never reach the manager")
+	require.Empty(t, mgr.keys, "a refused generate must write nothing")
+}
+
+// TestKMSService_GenerateKey_TenantNamePrefixInsideTenant checks that a
+// tenant may name a key "tenant/...": it is stored under the tenant's own
+// prefix and cannot reach another tenant's keys.
+func TestKMSService_GenerateKey_TenantNamePrefixInsideTenant(t *testing.T) {
+	mgr := newMockKMSManager()
+	svc := newKMSService(mgr, nil)
+	ownerCtx := tenantctx.WithTenant(context.Background(), scopeOwnerTenant)
+	name := kmsTenantKeyPrefix + "reports"
+
+	resp, err := svc.GenerateKey(ownerCtx, &GenerateKeyRequest{
+		Name:          name,
+		KeyAttributes: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
+		Usage:         []KeyUsage{KeyUsageEncrypt, KeyUsageDecrypt},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Contains(t, mgr.keys, tenantScopedKeyID(scopeOwnerTenant, name), "the key is stored under the tenant's own prefix")
+
+	got, err := svc.GetKey(ownerCtx, &GetKeyRequest{KeyID: name})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+}
+
 // startOwnerReencryption starts a re-encryption in the owner tenant. The
 // throttle holds the one-key run open, so the operation is still in progress
 // when the test inspects it; cleanup cancels it.
 func startOwnerReencryption(t *testing.T, svc *kmsServiceImpl) {
 	t.Helper()
-	_, err := svc.StartReencryption(tenantctx.WithTenant(context.Background(), scopeOwnerTenant), &StartReencryptionRequest{
-		FromVersion:  1,
-		ToVersion:    2,
-		ThrottleRate: 1,
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		svc.reencryptionState.mu.Lock()
-		defer svc.reencryptionState.mu.Unlock()
-		svc.reencryptionState.cancelFunc()
-	})
+	// StartReencryption refuses every request, so the owner's operation is
+	// placed in the state directly to exercise the tenant scoping of the
+	// progress and cancel verbs.
+	svc.reencryptionState.mu.Lock()
+	defer svc.reencryptionState.mu.Unlock()
+	svc.reencryptionState.tenantID = scopeOwnerTenant
+	svc.reencryptionState.operationID = "reencrypt-owner"
+	svc.reencryptionState.inProgress = true
+	svc.reencryptionState.status = "running"
+	svc.reencryptionState.cancelFunc = func() {}
 }
 
-func TestKMSService_StartReencryption_ListsOnlyTheCallersKeys(t *testing.T) {
+func TestKMSService_StartReencryption_RefusedForEveryTenant(t *testing.T) {
 	cases := []struct {
-		name       string
-		ctx        context.Context
-		wantPrefix string
+		name string
+		ctx  context.Context
 	}{
-		{name: "tenant lists its own keys", ctx: tenantctx.WithTenant(context.Background(), scopeOwnerTenant), wantPrefix: tenantListPrefix(scopeOwnerTenant)},
-		{name: "system scope keeps its reach", ctx: systemTenantCtx(), wantPrefix: ""},
+		{name: "tenant is refused", ctx: tenantctx.WithTenant(context.Background(), scopeOwnerTenant)},
+		{name: "system scope is refused", ctx: systemTenantCtx()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := newTenantScopeKMS(t)
 			mgr := svc.kmsManager.(*mockKMSManager)
-			var gotPrefix string
-			mgr.listKeysFn = func(_ context.Context, prefix string) ([]interface{}, error) {
-				gotPrefix = prefix
+			listCalled := false
+			mgr.listKeysFn = func(_ context.Context, _ string) ([]interface{}, error) {
+				listCalled = true
 				return nil, nil
 			}
-			_, err := svc.StartReencryption(tc.ctx, &StartReencryptionRequest{FromVersion: 1, ToVersion: 2})
-			require.NoError(t, err)
-			require.Equal(t, tc.wantPrefix, gotPrefix)
+			resp, err := svc.StartReencryption(tc.ctx, &StartReencryptionRequest{FromVersion: 1, ToVersion: 2})
+			require.Nil(t, resp)
+			var qbErr *quicbaasErrors.QBError
+			require.True(t, stderrors.As(err, &qbErr), "error %v is not a QBError", err)
+			require.Equal(t, quicbaasErrors.ErrNotImplemented, qbErr.Code)
+			require.False(t, listCalled, "StartReencryption must not list keys")
 		})
 	}
 
