@@ -41,6 +41,7 @@ import (
 
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -2140,7 +2141,7 @@ func (s *Server) startService() error {
 			}
 
 			// Issue from the platform xkms CA. Unlike the node-owned ceremony
-			// service (which receives the CA through qrdbsdk.WithCeremonyCA at
+			// service (which receives the CA through qrdbsdksrv.WithCeremonyCA at
 			// node construction), this stack is built here, after initializeCA,
 			// so the CA is attached directly to its core. Without it every
 			// CA-dependent ceremony verb fails closed.
@@ -2498,9 +2499,9 @@ func (s *Server) grpcServerInterceptors() ([]ggrpc.UnaryServerInterceptor, []ggr
 	sealedProbe := s.SealedWindowProbe()
 	sealedAllow := qbsealedwindow.GRPCFullMethodAllowlist()
 	unaryInterceptors = append(unaryInterceptors,
-		qrdbsdk.SealedWindowUnaryInterceptor(sealedProbe, sealedAllow))
+		qrdbsdksrv.SealedWindowUnaryInterceptor(sealedProbe, sealedAllow))
 	streamInterceptors = append(streamInterceptors,
-		qrdbsdk.SealedWindowStreamInterceptor(sealedProbe, sealedAllow))
+		qrdbsdksrv.SealedWindowStreamInterceptor(sealedProbe, sealedAllow))
 
 	// Gate the canonical qrdb.v1 BarrierSeal on the SO PIN, as the
 	// BarrierService facade gates REST, MCP and quicbaas.v1 seal (#946).
