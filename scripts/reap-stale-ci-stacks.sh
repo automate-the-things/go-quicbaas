@@ -243,7 +243,11 @@ for ref in $refs; do
   # Go prints the tag time as "2026-10-21 00:35:47.26 +0000 UTC"; date -d
   # takes it without the fraction and the zone name. A never-tagged image
   # reports the zero time, a large negative number.
-  tagged=$(dk image inspect -f '{{.Metadata.LastTagTime}}' "$ref" 2>/dev/null | sed -E 's/\.[0-9]+//; s/ [A-Z]+$//')
+  if ! tagged=$(dk image inspect -f '{{.Metadata.LastTagTime}}' "$ref" 2>/dev/null) || [ -z "$tagged" ]; then
+    echo "keep  image $ref (its tag time could not be read within ${cmd_timeout}s)"
+    continue
+  fi
+  tagged=$(printf '%s\n' "$tagged" | sed -E 's/\.[0-9]+//; s/ [A-Z]+$//')
   tagged=$(date -d "$tagged" +%s 2>/dev/null) || tagged=
   case $tagged in ''|*[!0-9]*) ;; *) [ "$tagged" -le "$t" ] || t=$tagged ;; esac
   if [ $((now - t)) -lt "$image_min_age" ]; then
