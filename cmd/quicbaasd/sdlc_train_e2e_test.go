@@ -78,6 +78,14 @@ type trainForge struct {
 	// prLabels is what AddPullRequestLabels put on each pull request; the
 	// embedded forge keeps labels for issues only.
 	prLabels map[int][]string
+
+	// gmu guards the approval gate approveTogether sets (see ListReviews).
+	gmu sync.Mutex
+	// held are the pull requests approved together whose approval is not
+	// shown until every one of them has asked for its reviews; asked are
+	// those that have; together is closed when the last one asks.
+	held, asked map[int]bool
+	together    chan struct{}
 }
 
 func newTrainForge(repo string) *trainForge {
@@ -290,6 +298,58 @@ func (f *trainForge) setBreaker(path string) {
 	f.tmu.Lock()
 	defer f.tmu.Unlock()
 	f.breaker = path
+}
+
+// approveTogether approves pull requests as one reviewer pass would, and
+// shows each approval only once every one of them has asked for its
+// reviews.
+//
+// WITHOUT THE GATE THE CARS RACE THE TRAIN. Each car's job reads its reviews
+// on its own timer (the 30s review poll), and the first car to see its
+// approval queues and wakes the train, which forms at once from whatever is
+// queued. A car whose read came just before the approval saw nothing and
+// slept a whole poll, so the train left with one car and the second rode a
+// train of its own: two queue pull requests, alone or in the full set.
+func (f *trainForge) approveTogether(numbers ...int) {
+	f.gmu.Lock()
+	defer f.gmu.Unlock()
+	f.together = make(chan struct{})
+	f.held, f.asked = map[int]bool{}, map[int]bool{}
+	for _, number := range numbers {
+		f.held[number] = true
+		f.approve(number)
+	}
+}
+
+// ListReviews is the loop forge's, held at approveTogether's gate: a car
+// approved with others waits here until the last of them asks, and then all
+// read their approvals at once.
+func (f *trainForge) ListReviews(ctx context.Context, repo sdlc.RepoRef, number int) ([]sdlc.ForgeReview, error) {
+	if gate := f.gateFor(number); gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return f.e2eForge.ListReviews(ctx, repo, number)
+}
+
+// gateFor records that number asked for its reviews and returns the gate it
+// waits on, or nil when it need not wait.
+func (f *trainForge) gateFor(number int) chan struct{} {
+	f.gmu.Lock()
+	defer f.gmu.Unlock()
+	if f.together == nil || !f.held[number] {
+		return nil
+	}
+	f.asked[number] = true
+	if len(f.asked) < len(f.held) {
+		return f.together
+	}
+	close(f.together)
+	f.together, f.held, f.asked = nil, nil, nil
+	return nil
 }
 
 // trainPullRequests lists the queue/ pull requests the forge was asked to open.
@@ -514,9 +574,11 @@ func (r *trainRig) awaitCars(t *testing.T, n int) []*sdlc.ForgePullRequest {
 		return true
 	}, trainE2EDeadline, trainE2EPoll, "the daemon never opened %d car pull requests", n)
 	require.Len(t, cars, n, "one pull request per car")
+	numbers := make([]int, 0, len(cars))
 	for _, car := range cars {
-		r.forge.approve(car.Number)
+		numbers = append(numbers, car.Number)
 	}
+	r.forge.approveTogether(numbers...)
 	return cars
 }
 
