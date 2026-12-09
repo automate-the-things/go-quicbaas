@@ -18,7 +18,6 @@ package server
 import (
 	"time"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"

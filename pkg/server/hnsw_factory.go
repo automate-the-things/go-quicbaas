@@ -16,7 +16,7 @@
 package server
 
 import (
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbvector "github.com/jeremyhahn/go-qrdb/sdk/go/vector"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
@@ -24,7 +24,7 @@ import (
 // hnswIndexAdapter wraps a go-qrdb HNSWIndex to satisfy the quicbaas
 // interfaces.HNSWIndex contract.
 type hnswIndexAdapter struct {
-	index *qrdbsdk.HNSWIndexImpl
+	index *qrdbvector.HNSWIndexImpl
 }
 
 // Insert adds a new vector to the index with the given ID.
@@ -76,28 +76,28 @@ func (a *hnswIndexAdapter) GetStats() *interfaces.HNSWStats {
 
 // distanceMetricMap provides O(1) lookup from string metric names to the
 // go-qrdb HNSWDistanceMetric enum.
-var distanceMetricMap = map[string]qrdbsdk.HNSWDistanceMetric{
-	"l2":          qrdbsdk.HNSWL2Distance,
-	"L2":          qrdbsdk.HNSWL2Distance,
-	"euclidean":   qrdbsdk.HNSWL2Distance,
-	"EUCLIDEAN":   qrdbsdk.HNSWL2Distance,
-	"cosine":      qrdbsdk.HNSWCosineDistance,
-	"COSINE":      qrdbsdk.HNSWCosineDistance,
-	"dot_product": qrdbsdk.HNSWDotProductDistance,
-	"DOT_PRODUCT": qrdbsdk.HNSWDotProductDistance,
-	"manhattan":   qrdbsdk.HNSWManhattanDistance,
-	"MANHATTAN":   qrdbsdk.HNSWManhattanDistance,
-	"hamming":     qrdbsdk.HNSWHammingDistance,
-	"HAMMING":     qrdbsdk.HNSWHammingDistance,
+var distanceMetricMap = map[string]qrdbvector.HNSWDistanceMetric{
+	"l2":          qrdbvector.HNSWL2Distance,
+	"L2":          qrdbvector.HNSWL2Distance,
+	"euclidean":   qrdbvector.HNSWL2Distance,
+	"EUCLIDEAN":   qrdbvector.HNSWL2Distance,
+	"cosine":      qrdbvector.HNSWCosineDistance,
+	"COSINE":      qrdbvector.HNSWCosineDistance,
+	"dot_product": qrdbvector.HNSWDotProductDistance,
+	"DOT_PRODUCT": qrdbvector.HNSWDotProductDistance,
+	"manhattan":   qrdbvector.HNSWManhattanDistance,
+	"MANHATTAN":   qrdbvector.HNSWManhattanDistance,
+	"hamming":     qrdbvector.HNSWHammingDistance,
+	"HAMMING":     qrdbvector.HNSWHammingDistance,
 }
 
 // parseDistanceMetric converts a string distance metric to the go-qrdb
 // HNSWDistanceMetric type, defaulting to L2 for unknown values.
-func parseDistanceMetric(metric string) qrdbsdk.HNSWDistanceMetric {
+func parseDistanceMetric(metric string) qrdbvector.HNSWDistanceMetric {
 	if dm, ok := distanceMetricMap[metric]; ok {
 		return dm
 	}
-	return qrdbsdk.HNSWL2Distance
+	return qrdbvector.HNSWL2Distance
 }
 
 // hnswIndexFactory implements interfaces.HNSWIndexFactory by creating go-qrdb
@@ -106,14 +106,14 @@ type hnswIndexFactory struct{}
 
 // CreateIndex creates a new HNSW index with the specified configuration.
 func (f *hnswIndexFactory) CreateIndex(config *interfaces.HNSWConfig) (interfaces.HNSWIndex, error) {
-	hnswConfig := &qrdbsdk.HNSWIndexConfig{
+	hnswConfig := &qrdbvector.HNSWIndexConfig{
 		M:              config.M,
 		MMax:           config.MMax,
 		EfConstruction: config.EfConstruction,
 		EfSearch:       config.EfSearch,
 		DistanceMetric: parseDistanceMetric(config.DistanceMetric),
 	}
-	index, err := qrdbsdk.NewHNSWIndexImpl(hnswConfig)
+	index, err := qrdbvector.NewHNSWIndexImpl(hnswConfig)
 	if err != nil {
 		return nil, err
 	}

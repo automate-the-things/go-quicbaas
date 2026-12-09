@@ -34,10 +34,11 @@ import (
 // (go-trusted-platform) mounts its own qrdb ServiceModule onto the same
 // unified node that already carries quicbaas's module and go-xkms's module.
 //
-// WHY the option lives on quicbaas.NewServer rather than a re-exported
-// qrdbsdk.NewServer: go-qrdb's SDK deliberately publishes only the server
-// *options* (ServerOption, WithModule, WithServerTLS, ...) and no NewServer,
-// because the node's construction is the composer's job — doc 00 L7,
+// WHY the option lives on quicbaas.NewServer rather than on go-qrdb's
+// standalone.NewServer (go-qrdb sdk/go/standalone): that constructor builds a
+// bare qrdb node from the server *options* (ServerOption, WithModule,
+// WithServerTLS, ...), but the unified node's construction is the composer's
+// job — doc 00 L7,
 // "composition happens in one place". quicbaas IS that composer: building the
 // node means assembling the ONE audit sink, the module shard router, the
 // late-binding REST/MCP resolvers, go-xkms's module with its four host

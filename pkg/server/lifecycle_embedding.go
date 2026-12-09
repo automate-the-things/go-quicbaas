@@ -22,7 +22,6 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"

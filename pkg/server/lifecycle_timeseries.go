@@ -18,7 +18,7 @@ package server
 import (
 	"context"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbts "github.com/jeremyhahn/go-qrdb/sdk/go/timeseries"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -80,11 +80,11 @@ func (s *Server) stopTimeSeries() error {
 // quicbaas interfaces.TimeSeriesStorage interface. It converts between the
 // qrdb time series types and the quicbaas time series types.
 type timeSeriesStorageAdapter struct {
-	storage *qrdbsdk.TimeSeriesStorage
+	storage *qrdbts.TimeSeriesStorage
 }
 
 // newTimeSeriesStorageAdapter creates a new adapter around the qrdb storage.
-func newTimeSeriesStorageAdapter(storage *qrdbsdk.TimeSeriesStorage) interfaces.TimeSeriesStorage {
+func newTimeSeriesStorageAdapter(storage *qrdbts.TimeSeriesStorage) interfaces.TimeSeriesStorage {
 	return &timeSeriesStorageAdapter{storage: storage}
 }
 
@@ -96,9 +96,9 @@ func (a *timeSeriesStorageAdapter) WritePoint(ctx context.Context, point *interf
 
 // WriteBatch writes multiple data points atomically.
 func (a *timeSeriesStorageAdapter) WriteBatch(points []interfaces.DataPoint) error {
-	qrdbPoints := make([]qrdbsdk.TimeSeriesDataPoint, len(points))
+	qrdbPoints := make([]qrdbts.TimeSeriesDataPoint, len(points))
 	for i := range points {
-		qrdbPoints[i] = qrdbsdk.TimeSeriesDataPoint{
+		qrdbPoints[i] = qrdbts.TimeSeriesDataPoint{
 			Metric:    points[i].Metric,
 			Value:     points[i].Value,
 			Timestamp: points[i].Timestamp,
@@ -120,7 +120,7 @@ func (a *timeSeriesStorageAdapter) QueryRich(ctx context.Context, req *interface
 
 // DeleteSeries deletes data points matching the request criteria.
 func (a *timeSeriesStorageAdapter) DeleteSeries(ctx context.Context, req *interfaces.DeleteRequest) error {
-	qrdbReq := &qrdbsdk.TimeSeriesDeleteRequest{
+	qrdbReq := &qrdbts.TimeSeriesDeleteRequest{
 		Metric:    req.Metric,
 		Tags:      req.Tags,
 		StartTime: req.StartTime,
@@ -144,10 +144,10 @@ func (a *timeSeriesStorageAdapter) GetRetentionPolicy(metric string) (*interface
 
 // SetRetentionPolicy sets the retention policy for a metric.
 func (a *timeSeriesStorageAdapter) SetRetentionPolicy(metric string, policy *interfaces.RetentionPolicy) error {
-	qrdbPolicy := &qrdbsdk.TimeSeriesRetentionPolicy{
+	qrdbPolicy := &qrdbts.TimeSeriesRetentionPolicy{
 		Duration:    policy.Duration,
 		Resolution:  policy.Resolution,
-		Aggregation: qrdbsdk.TimeSeriesAggFunc(policy.Aggregation),
+		Aggregation: qrdbts.TimeSeriesAggFunc(policy.Aggregation),
 	}
 	return a.storage.SetRetentionPolicy(metric, qrdbPolicy)
 }
@@ -158,8 +158,8 @@ func (a *timeSeriesStorageAdapter) ListMetrics(prefix string, limit int) ([]stri
 }
 
 // convertToQRDBDataPoint converts an interfaces.DataPoint to a qrdb DataPoint.
-func convertToQRDBDataPoint(point *interfaces.DataPoint) *qrdbsdk.TimeSeriesDataPoint {
-	return &qrdbsdk.TimeSeriesDataPoint{
+func convertToQRDBDataPoint(point *interfaces.DataPoint) *qrdbts.TimeSeriesDataPoint {
+	return &qrdbts.TimeSeriesDataPoint{
 		Metric:    point.Metric,
 		Value:     point.Value,
 		Timestamp: point.Timestamp,
@@ -168,13 +168,13 @@ func convertToQRDBDataPoint(point *interfaces.DataPoint) *qrdbsdk.TimeSeriesData
 }
 
 // convertToQRDBQueryRequest converts an interfaces.QueryRequest to a qrdb QueryRequest.
-func convertToQRDBQueryRequest(req *interfaces.QueryRequest) *qrdbsdk.TimeSeriesQueryRequest {
-	return &qrdbsdk.TimeSeriesQueryRequest{
+func convertToQRDBQueryRequest(req *interfaces.QueryRequest) *qrdbts.TimeSeriesQueryRequest {
+	return &qrdbts.TimeSeriesQueryRequest{
 		Metric:      req.Metric,
 		Tags:        req.Tags,
 		StartTime:   req.StartTime,
 		EndTime:     req.EndTime,
-		Aggregation: qrdbsdk.TimeSeriesAggFunc(req.Aggregation),
+		Aggregation: qrdbts.TimeSeriesAggFunc(req.Aggregation),
 		Interval:    req.Interval,
 		GroupBy:     req.GroupBy,
 		Limit:       req.Limit,
@@ -183,7 +183,7 @@ func convertToQRDBQueryRequest(req *interfaces.QueryRequest) *qrdbsdk.TimeSeries
 }
 
 // convertFromQRDBQueryResult converts a qrdb QueryResult to an interfaces.QueryResult.
-func convertFromQRDBQueryResult(result *qrdbsdk.TimeSeriesQueryResult) *interfaces.QueryResult {
+func convertFromQRDBQueryResult(result *qrdbts.TimeSeriesQueryResult) *interfaces.QueryResult {
 	ifResult := &interfaces.QueryResult{
 		Metric:          result.Metric,
 		Tags:            result.Tags,

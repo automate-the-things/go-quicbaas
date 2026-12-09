@@ -19,7 +19,7 @@ import (
 	"errors"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbvector "github.com/jeremyhahn/go-qrdb/sdk/go/vector"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
@@ -44,7 +44,7 @@ func TestGPUIndexFactory_CreateIndex_ReturnsStubError(t *testing.T) {
 	if idx != nil {
 		t.Error("expected nil VectorIndex from stub factory")
 	}
-	if !errors.Is(err, qrdbsdk.ErrGPUNotCompiled) {
+	if !errors.Is(err, qrdbvector.ErrGPUNotCompiled) {
 		t.Errorf("expected ErrGPUNotCompiled, got: %v", err)
 	}
 }
