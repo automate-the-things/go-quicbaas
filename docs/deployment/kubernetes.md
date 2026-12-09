@@ -17,6 +17,8 @@ no Helm chart.
 | `statefulset.yaml` | Three `quicbaasd node` replicas with a data volume each |
 | `poddisruptionbudget.yaml` | Keeps two of three nodes up during voluntary disruption |
 | `networkpolicy.yaml` | Raft from QuicBaaS pods only; REST and gRPC from any pod |
+| `renew-raft-cert.sh` | Renews one replica's Raft certificate on its existing key |
+| `rolling-upgrade.sh` | Moves the replicas to a new release one at a time through the PDB |
 
 ## Prerequisites
 
@@ -27,6 +29,18 @@ no Helm chart.
   claims 20Gi.
 - A CNI that enforces NetworkPolicy, if you rely on `networkpolicy.yaml`.
 - Access to `ghcr.io/jeremyhahn/quicbaasd`.
+- A container runtime that gives each container an `RLIMIT_MEMLOCK` of at
+  least 3 MiB. The daemon locks its secrets in memory and sizes that budget as
+  the limit minus 2 MiB of headroom (the full default budget when the limit is
+  unlimited), and refuses to start when less than a 1 MiB budget remains:
+  2 MiB of headroom plus the 1 MiB minimum is the 3 MiB floor. Many runtimes
+  default to 64 KiB, which puts every replica into `CrashLoopBackOff`, so set
+  the runtime's default memlock ulimit (for example containerd's or CRI-O's
+  default ulimits) on every node. Check it with
+  `kubectl -n quicbaas exec quicbaas-0 -- sh -c 'ulimit -l'`: the value is in
+  KiB, so it must be at least 3072, or `unlimited`. A pod below the floor
+  logs `RLIMIT_MEMLOCK of <n> bytes leaves less than the 1048576-byte minimum
+  budget after 2097152 bytes of headroom`.
 
 ## Ports
 
@@ -36,9 +50,10 @@ no Helm chart.
 | 50051 | TCP | gRPC (TLS) |
 | 63000 | UDP | Raft over QUIC, mutual TLS between the nodes |
 
-## Secrets
+## Secrets and trust domain
 
-Create the namespace and three Secrets before the first apply:
+Create the namespace, four Secrets and the `quicbaas-identity` ConfigMap
+before the first apply:
 
 ```bash
 kubectl create namespace quicbaas
@@ -50,13 +65,21 @@ spki() { openssl x509 -in "$1" -noout -pubkey |
 printf '1=spki:%s,2=spki:%s,3=spki:%s\n' "$(spki quicbaas-0.crt)" \
   "$(spki quicbaas-1.crt)" "$(spki quicbaas-2.crt)" > member-identities
 
-# Raft mTLS: one CA, one certificate per replica named for its ordinal, and
-# the member identities.
+# Raft mTLS, public material: the CA and the member identities. Every
+# daemon mounts it.
 kubectl -n quicbaas create secret generic quicbaas-raft-tls \
-  --from-file=ca.crt --from-file=member-identities \
+  --from-file=ca.crt --from-file=member-identities
+
+# Raft mTLS, private: one certificate and key per replica, named for its
+# ordinal. Only the raft-key init container reads it.
+kubectl -n quicbaas create secret generic quicbaas-raft-keys \
   --from-file=quicbaas-0.crt --from-file=quicbaas-0.key \
   --from-file=quicbaas-1.crt --from-file=quicbaas-1.key \
   --from-file=quicbaas-2.crt --from-file=quicbaas-2.key
+
+# The operator's SPIFFE trust domain.
+kubectl -n quicbaas create configmap quicbaas-identity \
+  --from-literal=spiffe-trust-domain=<your trust domain>
 
 # The certificate REST and gRPC serve.
 kubectl -n quicbaas create secret tls quicbaas-server-tls \
@@ -70,38 +93,53 @@ kubectl -n quicbaas create secret generic quicbaas-seal \
 Issue each Raft certificate for its replica's stable name,
 `quicbaas-<ordinal>.quicbaas-raft.quicbaas.svc.cluster.local`. Issue the server
 certificate for the names clients use, such as `quicbaas.quicbaas.svc`.
+The `cluster-domain` key of ConfigMap `quicbaas-identity` sets the cluster DNS
+domain (default `cluster.local`): on a cluster with another domain, set it, and
+use that domain in place of `cluster.local` in every Raft name and SAN in this
+guide.
 
 go-quicraft admits a founding member only by its identity. Without the
 `member-identities` key the cluster could not bootstrap, so the start command
 refuses to launch `quicbaasd` when the key is missing, malformed or lacks a
-peer. Regenerate the key, and restart the pods, whenever a replica certificate
-is reissued with a new key. The format matches `raft.member_identities` in
+peer. See [Renewing a Raft certificate](#renewing-a-raft-certificate). The
+format matches `raft.member_identities` in
 [cluster architecture](../cluster/architecture.md).
 Keep the seal passphrase outside the cluster as well. Without it, a node's
 data cannot be unsealed.
+
+The SPIFFE trust domain is stamped into every certificate the cluster issues,
+and login resolves the tenant from it. First boot refuses to start without it,
+and so does the start command. Choose it once: changing it later invalidates
+every issued certificate.
 
 ## Deploy
 
 ```bash
 kubectl apply -k deployments/kubernetes
-kubectl -n quicbaas rollout status statefulset/quicbaas
+kubectl -n quicbaas wait --for=jsonpath='{.status.readyReplicas}'=3 statefulset/quicbaas --timeout=10m
 ```
+
+`rollout status` does not support the OnDelete update strategy, so the check waits for three ready replicas, and the revision check lives in the upgrade procedure below.
 
 ## One release tag
 
 `kustomization.yaml` sets the image tag once, under `images:`. The containers
 in `statefulset.yaml` name the image without a tag, so every replica runs the
-same build. The tag is the repository's `VERSION`. The release workflow
-publishes `v<VERSION>` as `ghcr.io/jeremyhahn/quicbaasd:<VERSION>`.
-`test/buildgates/kubernetes_test.go` fails when the pin and `VERSION` drift
-apart, when the pin is `latest`, or when a container carries a tag of its own.
+same build.
 
-The image must serve REST, because the probes and clients use it. Releases
-build `Dockerfile` with its default `BUILD_TAGS`, which include `rest` from
-the first release after 0.16.0-alpha. 0.16.0-alpha itself was built with
-`gms_pure_go` alone and registers no REST routes, so its pods never pass a
-probe. `test/buildgates/image_tags_test.go` fails when a published
-Dockerfile's default tags exclude the probe routes.
+The shipped `newTag` is a placeholder that names no image. Before the first
+apply, set it to a release whose image serves REST, because the probes and
+clients use it: edit the `newTag` line, or run
+`kustomize edit set image ghcr.io/jeremyhahn/quicbaasd:<release>` in
+`deployments/kubernetes`. 0.16.0-alpha and 0.16.1-alpha were built with
+`gms_pure_go` alone. They register no REST routes and never pass a probe, so
+the build gate refuses them. Releases built from this Dockerfile's default
+`BUILD_TAGS` include `rest`.
+
+`test/buildgates/image_tags_test.go` fails when a published Dockerfile's
+default tags exclude the probe routes. `test/buildgates/kubernetes_test.go`
+refuses `latest`, the two releases above, a second pin, and a container that
+carries a tag of its own.
 
 ## How the cluster forms
 
@@ -119,8 +157,10 @@ Membership is static, the same shape as
   - `QUICBAAS_RAFT_MEMBER_IDENTITIES` holds the other two replicas' entries
     from the `member-identities` Secret key. The node derives its own
     identity from its certificate.
-  - `QUICBAAS_RAFT_TLS_CERT_FILE` and `QUICBAAS_RAFT_TLS_KEY_FILE` point at
-    the node's own certificate.
+- The `raft-key` init container copies the replica's own certificate and key
+  from `quicbaas-raft-keys` to `/etc/quicbaas/raft-node`, the paths the
+  ConfigMap names.
+- `QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN` comes from ConfigMap `quicbaas-identity`.
 - `podManagementPolicy: Parallel` starts all three pods at once. A Raft group
   needs a quorum of members before any of them is ready.
 - `quicbaas-raft` sets `publishNotReadyAddresses: true`. The peers can then
@@ -159,15 +199,102 @@ build. They run under Docker in CI.
 
 ## Upgrades
 
-Change `newTag` in `kustomization.yaml`, together with `VERSION`, and apply.
-The StatefulSet's `RollingUpdate` replaces one pod at a time, highest ordinal
-first, and waits for each to be ready. The PDB holds the quorum throughout.
+The StatefulSet uses `updateStrategy: OnDelete`, so applying a new tag
+changes no running pod. A StatefulSet `RollingUpdate` would delete the pods
+directly, which the PodDisruptionBudget does not gate, and with
+`podManagementPolicy: Parallel` it could replace a pod while another replica
+is down, leaving one Raft voter.
+
+To upgrade:
+
+1. Change `newTag` in `kustomization.yaml` to the new release and run
+   `kubectl apply -k deployments/kubernetes`.
+2. Run `sh deployments/kubernetes/rolling-upgrade.sh`.
+
+- It first waits until the StatefulSet controller has observed the applied
+  template (`status.observedGeneration` equals `metadata.generation`), so
+  the update revision it reads is the new release, not the previous one.
+- The script replaces the replicas one at a time, highest ordinal first.
+- Before each one it waits until all three replicas are ready, and stops if
+  they are not ready within 5 minutes.
+- It evicts the pod through the Eviction API, so the PodDisruptionBudget
+  (`minAvailable: 2`) is enforced. A refused eviction stops the script.
+- It waits for the replacement pod to be Ready and checks that it runs the
+  update revision before it moves on; a pod on any other revision stops the
+  script.
+- It skips a replica already on the new revision. After a stop, wait until
+  all three replicas are ready and run it again.
+
+Do not remove pods with `kubectl delete` during an upgrade: a direct
+deletion bypasses the PodDisruptionBudget.
+
+## Renewing a Raft certificate
+
+The first formation commits each replica's identity, its `spki:` value, into
+the Raft membership. On every restart go-quicraft refuses a replica whose
+certificate presents a different key, and refuses a `member-identities` entry
+that contradicts a committed one. A replica certificate can therefore be
+renewed, for expiry, a SAN change or a reissue from the same CA, but only for
+the replica's existing private key. A certificate reissued for the same key
+has the same SubjectPublicKeyInfo, so its `spki:` identity does not change.
+This section covers a reissue from the same CA.
+
+For replica *n*, keep the current files in `old/` and run:
+
+```bash
+# A CSR made with the replica's existing private key.
+openssl req -new -key quicbaas-<n>.key \
+  -subj "/CN=quicbaas-<n>.quicbaas-raft.quicbaas.svc.cluster.local" \
+  -out quicbaas-<n>.csr
+# Sign quicbaas-<n>.csr with the cluster CA into quicbaas-<n>.crt, with the
+# SAN quicbaas-<n>.quicbaas-raft.quicbaas.svc.cluster.local, as in Secrets.
+```
+
+Then run, from the directory that holds the six files and `old/`:
+
+```bash
+sh deployments/kubernetes/renew-raft-cert.sh <n>
+```
+
+Use the script's path from the repository root, or wherever your checkout is.
+
+- The script exits non-zero before it touches the cluster when the new
+  certificate presents a different key.
+- It updates Secret `quicbaas-raft-keys`.
+- It evicts the pod through the Eviction API, so the PodDisruptionBudget is
+  enforced. A refused eviction stops the script; wait until all three
+  replicas are ready and run it again.
+- It returns only when the replacement pod is Ready.
+
+Run it for each replica in turn.
+
+A new key is not a renewal. Do not generate a new key for a replica, rebuild
+`member-identities` and restart the pods: every restarted replica then
+refuses to start ("the committed identity for this replica is ... but this
+host presents ..."). Changing a member's key means removing that member and
+adding it back under its new identity while the other two hold the quorum.
+These manifests fix each node ID to its ordinal and do not do that. Treat a
+compromised replica key as an incident that needs that membership change, and
+keep the keys on the replicas they were issued for.
 
 ## Security
 
 - The pods run as uid/gid 1000, non-root, with a read-only root filesystem, all
-  capabilities dropped, and the `RuntimeDefault` seccomp profile.
-- The Secrets mount with mode `0440`, readable through `fsGroup: 1000`.
+  capabilities dropped, and the `RuntimeDefault` seccomp profile. The node's
+  Unix socket is therefore at `/var/run/quicbaas/quicbaas.sock`, on the
+  writable `run` emptyDir, the path the image's healthcheck uses.
+- Because the pods drop all capabilities and the namespace enforces the
+  restricted Pod Security level, `IPC_LOCK` cannot be granted. The memlock
+  limit comes from the node's container runtime; see the `RLIMIT_MEMLOCK`
+  floor in [Prerequisites](#prerequisites).
+- Only the `raft-key` init container mounts `quicbaas-raft-keys`. The daemon
+  gets its own key alone, mode `0400` and owned by uid 1000, on a
+  memory-backed emptyDir, with no service account token. The kubelet still
+  materializes the whole keys Secret for each pod's init container on that
+  pod's node, so treat a compromised Kubernetes node as exposing all three
+  keys.
+- `quicbaas-raft-tls` and `quicbaas-server-tls` mount with mode `0440`,
+  readable through `fsGroup: 1000`.
 - The data at rest is sealed, and auth is on (`seal.enabled`, `auth.enabled`).
 - Narrow the client ingress rule in `networkpolicy.yaml` to the namespaces
   that call QuicBaaS.

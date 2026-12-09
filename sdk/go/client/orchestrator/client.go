@@ -182,10 +182,10 @@ type Client interface {
 	// makes the tenant unmetered.
 	SetTenantSpendPolicy(ctx context.Context, req *SetTenantSpendPolicyRequest) (*TenantSpendPolicy, error)
 
-	// SubscribeSessionEvents returns a live stream of session events. When
-	// req.FromSequence > 0 the stream begins with a historical replay
-	// from that sequence, then transitions to live tail when Follow is
-	// true. The returned channel closes when the stream is done or the
+	// SubscribeSessionEvents returns a live stream of session events. The
+	// stream begins with a historical replay from req.FromSequence
+	// (inclusive; 0 replays from the first event), then transitions to
+	// live tail when Follow is true. The returned channel closes when the stream is done or the
 	// context is cancelled.
 	SubscribeSessionEvents(ctx context.Context, req *SubscribeSessionEventsRequest) (<-chan *SessionEventEnvelope, error)
 
@@ -240,6 +240,28 @@ type Client interface {
 	// SetCostSettings replaces a tenant's runtime cost settings; settings
 	// that override nothing restore the configuration.
 	SetCostSettings(ctx context.Context, req *SetCostSettingsRequest) (*CostSettings, error)
+
+	// DeclareFleetPlacementSpec creates or replaces a fleet placement spec:
+	// where a class of work may run across the fleet's hosts.
+	// go-quicbaas#1681.
+	DeclareFleetPlacementSpec(ctx context.Context, req *DeclareFleetPlacementSpecRequest) (*FleetPlacementSpec, error)
+
+	// GetFleetPlacementSpec returns one fleet placement spec.
+	GetFleetPlacementSpec(ctx context.Context, req *FleetPlacementSpecRequest) (*FleetPlacementSpec, error)
+
+	// ListFleetPlacementSpecs returns a tenant's fleet placement specs.
+	ListFleetPlacementSpecs(ctx context.Context, req *ListFleetPlacementSpecsRequest) (*ListFleetPlacementSpecsResponse, error)
+
+	// WithdrawFleetPlacementSpec removes a fleet placement spec.
+	WithdrawFleetPlacementSpec(ctx context.Context, req *FleetPlacementSpecRequest) (*WithdrawFleetPlacementSpecResponse, error)
+
+	// GetFleetPlacementDrift reports where a spec's role work runs against
+	// the hosts the spec admits. Read-only.
+	GetFleetPlacementDrift(ctx context.Context, req *FleetPlacementSpecRequest) (*FleetPlacementDrift, error)
+	// ListFleetPlacementConsents lists a tenant's per-move consent requests.
+	ListFleetPlacementConsents(ctx context.Context, req *ListFleetPlacementConsentsRequest) (*ListFleetPlacementConsentsResponse, error)
+	// AnswerFleetPlacementConsent grants or refuses a pending consent request.
+	AnswerFleetPlacementConsent(ctx context.Context, req *AnswerFleetPlacementConsentRequest) (*FleetPlacementConsentRequest, error)
 }
 
 // GetSessionHistoryRequest pages through historical session events.
@@ -655,7 +677,7 @@ type GetSpendReportResponse struct {
 type SubscribeSessionEventsRequest struct {
 	TenantID     string `json:"tenant_id,omitempty"`
 	SessionID    string `json:"session_id"`
-	FromSequence uint64 `json:"from_sequence,omitempty"` // 0 = only new events; 1+ = replay-then-tail
+	FromSequence uint64 `json:"from_sequence,omitempty"` // replay from this sequence, inclusive; 0 = from the first event
 	Follow       bool   `json:"follow"`                  // true = continue streaming after replay
 }
 

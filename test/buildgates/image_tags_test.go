@@ -71,6 +71,13 @@ func imageTagsProblems(tags []string, routes map[string]constraint.Expr) []strin
 	if !set["gms_pure_go"] {
 		problems = append(problems, "lacks gms_pure_go: the CGO_ENABLED=0 link fails")
 	}
+	// The Makefile pairs each feature tag with the go-qrdb engine tag; without
+	// it go-qrdb compiles the feature-disabled engine.
+	for _, pair := range [][2]string{{"timeseries", "qrdb_ts"}, {"vector", "qrdb_vector"}} {
+		if set[pair[0]] && !set[pair[1]] {
+			problems = append(problems, "has "+pair[0]+" without "+pair[1]+": go-qrdb compiles its feature-disabled engine")
+		}
+	}
 	for file, expr := range routes {
 		if expr != nil && !expr.Eval(func(tag string) bool { return set[tag] }) {
 			problems = append(problems, "excludes "+file+" (//go:build "+expr.String()+"): no probe route is served")
@@ -116,5 +123,19 @@ func TestImageTagsProblemsRejectsARestlessImage(t *testing.T) {
 	}
 	if p := imageTagsProblems([]string{"rest", "gms_pure_go"}, routes); len(p) != 0 {
 		t.Errorf("rest gms_pure_go: problems = %q, want none", p)
+	}
+}
+
+// TestImageTagsProblemsRejectsAnEnginelessFeature pins that an image tag set
+// naming a feature without its go-qrdb engine tag is rejected.
+func TestImageTagsProblemsRejectsAnEnginelessFeature(t *testing.T) {
+	routes := probeRouteConstraints(t)
+	const want = "has timeseries without qrdb_ts: go-qrdb compiles its feature-disabled engine"
+	p := imageTagsProblems([]string{"rest", "gms_pure_go", "timeseries"}, routes)
+	if len(p) != 1 || p[0] != want {
+		t.Errorf("rest gms_pure_go timeseries: problems = %q, want [%q]", p, want)
+	}
+	if p := imageTagsProblems([]string{"rest", "gms_pure_go", "timeseries", "qrdb_ts"}, routes); len(p) != 0 {
+		t.Errorf("rest gms_pure_go timeseries qrdb_ts: problems = %q, want none", p)
 	}
 }

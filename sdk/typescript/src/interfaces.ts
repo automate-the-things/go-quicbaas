@@ -27,6 +27,7 @@ import type { SchedulerClient } from './scheduler_sdk.js';
 import type { ProjectsClient } from './projects.js';
 import type { SdlcClient } from './sdlc.js';
 import type { AccountsClient } from './accounts.js';
+import type { PromptsClient } from './prompts.js';
 import type { AgentsClient } from './agents.js';
 import type { CAClient } from './ca.js';
 import type { TrustClient } from './trust.js';
@@ -182,6 +183,15 @@ import type {
   BootstrapBundleRequest,
   BootstrapBundleResponse,
   ClusterStatusResponse,
+  ListClusterNodesResponse,
+  BackupStatusResponse,
+  CreateBackupResponse,
+  DeleteBackupResponse,
+  ListBackupsOptions,
+  ListBackupsResponse,
+  RestoreBackupRequest,
+  RestoreBackupResponse,
+  VerifyBackupResponse,
   SessionEventEnvelope,
   SessionInfo,
   SpawnSessionRequest,
@@ -709,7 +719,48 @@ export interface TSPoint {
 // TSQueryResponse holds the results of a time-series query.
 export interface TSQueryResponse {
   points: TSPoint[];
+  // count is derived by the client as points.length; the server does not send it.
   count: number;
+  // aggregated_value is set when the query asked for an aggregation without an interval.
+  aggregated_value?: number;
+  // grouped_results is set when the query asked for group_by.
+  grouped_results?: TSGroupedResult[];
+}
+
+// TSQueryRequest is the body of POST /api/v1/timeseries/query.
+// start_time and end_time are RFC 3339 timestamps.
+export interface TSQueryRequest {
+  metric: string;
+  start_time: string;
+  end_time: string;
+  tags?: Record<string, string>;
+  aggregation?: string;
+  interval_seconds?: number;
+  group_by?: string[];
+  limit?: number;
+  // percentile is on a 0-100 scale (e.g. 95), used with aggregation "percentile".
+  percentile?: number;
+}
+
+// TSGroupedResult is one group of a group_by query.
+export interface TSGroupedResult {
+  tags: Record<string, string>;
+  points?: TSPoint[];
+  aggregated_value?: number;
+}
+
+// TSRetentionPolicy is a metric's retention policy.
+export interface TSRetentionPolicy {
+  duration_seconds: number;
+  resolution_seconds?: number;
+  aggregation?: string;
+}
+
+// TSDeleteSeriesOptions narrows a deleteSeries call to tags and a time range.
+export interface TSDeleteSeriesOptions {
+  tags?: Record<string, string>;
+  start_time?: string;
+  end_time?: string;
 }
 
 // TimeSeriesClient provides time-series write and query operations.
@@ -721,21 +772,23 @@ export interface TimeSeriesClient {
 
   // query queries time-series data for a metric over a time range.
   // Maps to POST /api/v1/timeseries/query
-  query(req: {
-    metric: string;
-    start?: string;
-    end?: string;
-    tags?: Record<string, string>;
-    limit?: number;
-  }): Promise<TSQueryResponse>;
+  query(req: TSQueryRequest): Promise<TSQueryResponse>;
 
   // listMetrics returns all known metric names.
   // Maps to GET /api/v1/timeseries/metrics
   listMetrics(): Promise<string[]>;
 
-  // deleteSeries deletes all data for a metric.
-  // Maps to DELETE /api/v1/timeseries/series
-  deleteSeries(metric: string): Promise<void>;
+  // deleteSeries deletes data for a metric, optionally narrowed by tags and time range.
+  // Maps to DELETE /api/v1/timeseries/series with a JSON body.
+  deleteSeries(metric: string, opts?: TSDeleteSeriesOptions): Promise<void>;
+
+  // getRetention returns the metric's retention policy, or null when none is set.
+  // Maps to GET /api/v1/timeseries/retention/{metric}
+  getRetention(metric: string): Promise<TSRetentionPolicy | null>;
+
+  // setRetention sets the metric's retention policy.
+  // Maps to PUT /api/v1/timeseries/retention/{metric} with body {"policy": {...}}.
+  setRetention(metric: string, policy: TSRetentionPolicy): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1199,6 +1252,28 @@ export interface ClusterClient {
   // health). In standalone (non-Raft) mode `shards` is empty and total_nodes
   // is 1. Maps to GET /api/v1/cluster/status.
   status(): Promise<ClusterStatusResponse>;
+  // listNodes returns the cluster's members with their address, Raft
+  // address, leadership, health, version and uptime. `nodes` is always an
+  // array (empty when the server reports none). Maps to
+  // GET /api/v1/cluster/nodes.
+  listNodes(): Promise<ListClusterNodesResponse>;
+}
+
+// BackupClient manages backups of the embedded node's live keyspace under /api/v1/backups.
+export interface BackupClient {
+  // list returns up to opts.limit backups (default 100) and total_count; there
+  // is no offset. Maps to GET /api/v1/backups.
+  list(opts?: ListBackupsOptions): Promise<ListBackupsResponse>;
+  // create takes a full backup now; the server takes no options. Maps to POST /api/v1/backups.
+  create(): Promise<CreateBackupResponse>;
+  // delete removes a backup. Maps to DELETE /api/v1/backups/{id}.
+  delete(id: string): Promise<DeleteBackupResponse>;
+  // restore writes a backup into the live keyspace. Maps to POST /api/v1/backups/{id}/restore.
+  restore(id: string, req?: RestoreBackupRequest): Promise<RestoreBackupResponse>;
+  // status reports a backup's integrity. Maps to GET /api/v1/backups/{id}/status.
+  status(id: string): Promise<BackupStatusResponse>;
+  // verify checks a backup's checksums. Maps to POST /api/v1/backups/{id}/verify.
+  verify(id: string): Promise<VerifyBackupResponse>;
 }
 
 // advertises a different verification mechanism. Paths: /api/v1/bootstrap.
@@ -1348,6 +1423,12 @@ export interface Client {
    */
   readonly accounts: AccountsClient;
   /**
+   * prompts reads and edits the layered prompt library (platform, tenant,
+   * project): listings, the effective body and its chain, diff, history,
+   * and the guarded put, rollback and reset.
+   */
+  readonly prompts: PromptsClient;
+  /**
    * agents manages the tenant's AI Agents — named runtime + model + provider
    * that role slots reference — and the pools slots fail over along.
    */
@@ -1405,6 +1486,8 @@ export interface Client {
    * and rebalance writes when a caller needs them). Path: /api/v1/cluster.
    */
   readonly cluster: ClusterClient;
+  /** Path: /api/v1/backups */
+  readonly backups: BackupClient;
   /**
    * @deprecated Use barrier. Kept for one release so existing callers
    * continue to compile. The seal accessor proxies to barrier.

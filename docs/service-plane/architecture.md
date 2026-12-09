@@ -14,12 +14,12 @@ Code that another layer owns today moves here with its history and tests,
 through a path-filtered history merge, and is wired here before the copy it
 replaces is removed. Code that belongs to a lower layer moves there and is
 consumed through `sdk/go`. Package names are this repo's:
-`pkg/containerruntime`, `pkg/ociregistry`, and the Verifier in `pkg/service`.
+`internal/containerruntime`, `pkg/ociregistry`, and the Verifier in `pkg/service`.
 
 ## Container runtime
 
 The row `container-runtime` provides one container runtime,
-`pkg/containerruntime`. It is moved in from go-trusted-platform
+`internal/containerruntime`, internal to this module and not a public API. It is moved in from go-trusted-platform
 `pkg/compute/podman`. The parts already built are described in
 [agent-fleet: Container runtime](../agent-fleet/architecture.md#container-runtime).
 
@@ -240,7 +240,7 @@ The raw-TPM evidence checks move to go-xkms, not here.
 **Measurement.** Before a container starts, the runtime builds its launch
 measurement with `LaunchMeasurement`, from the image digest, config hash and
 policy hash. It appends the measurement to the node measurement log and calls
-`HostTPM.ExtendPCR` on the application PCR, which is PCR 16 by default. If the
+`HostTPM.ExtendPCR` on the application PCR, which is PCR 23 by default. If the
 extend fails, the container does not start. The Verifier replays the log
 against the quoted PCR.
 
@@ -253,7 +253,15 @@ agent at startup.
 held in go-qrdb.
 
 **Provenance.** The software factory (`pkg/sdlc`) emits SLSA provenance. It is
-signed through go-xkms image signing and stored as a DSSE referrer.
+signed through go-xkms image signing and stored as a DSSE referrer
+(`pkg/provenance`, `sdlc.PublishImageProvenance`). A measured launch admits
+a signed image only when that referrer verifies against the `image-signer`
+endorsements (`service.NewProvenanceVerifier`). The factory's own image build,
+the worker-image refresher (`pkg/sdlc/workerimage`), publishes it for every
+image it pushes when the server is built with `server.WithFactoryProvenance`
+(the factory's signing key, chain, builder ID and the registry's referrers
+client); a failed publish fails the push, so no agent is bound to an image a
+measured launch would refuse.
 
 **Default deny.** A digest runs only if it is signed, carries provenance and is
 listed in the reference values. Each tenant or service may have an audited
@@ -263,12 +271,17 @@ it appears in the node's evidence.
 ## Service policy
 
 The row `service-policy` moves the Go-coded policies into one engine. The
-policies come from `pkg/orchestration` and `pkg/fleet/sandbox_policy.go`:
+policies come from `pkg/orchestration` and the fleet's sandbox resolver:
 admission, sandbox, sandbox-network, mount, trust tiers, communication, role,
 lifecycle and spend.
 
-The engine dispatches on the policy kind through a map. Each kind's evaluator
-is its existing Go code and tests, moved rather than rewritten.
+The engine (`pkg/policy`) dispatches on the policy kind through a map, one
+evaluator per kind, each in `pkg/policy/<kind>`. Each kind's evaluator is its
+existing Go code and tests, moved rather than rewritten. `Engine.Load` verifies
+a document's signature and validates its spec before anything in it is used.
+The sandbox kind (`pkg/policy/sandbox`) is the first moved: the daemon's
+resolver, and an evaluator whose document is the tenant's sandbox policy,
+which can only tighten the daemon's.
 
 - **Policy documents** are data. They are signed with the tenant key through
   go-xkms, stored in go-qrdb, and verified on load.

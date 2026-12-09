@@ -28,14 +28,14 @@ export { RestSSHKeysClient, RestKnownHostsClient, RestAuthorizedKeysClient } fro
 // Barrier / Ceremony / Bootstrap REST clients — exported so callers can
 // construct each sub-client directly without going through the full
 // RestClient. The convenience factory functions in factory.ts wrap these.
-export { RestBarrierClient, RestTenantBarrierClient, RestCeremonyClient, RestBootstrapClient, RestClusterClient, } from './rest.js';
+export { RestBarrierClient, RestTenantBarrierClient, RestCeremonyClient, RestBootstrapClient, RestClusterClient, RestBackupClient, } from './rest.js';
 // Certificate authority / trust / crypto REST clients — exported so callers
 // can construct each sub-client directly without going through the full
 // RestClient.
 export { RestCAClient, RestTrustClient, RestCryptoClient } from './rest.js';
 // Stub transport error types — exported so callers can catch them explicitly.
 export { GrpcWebNotImplementedError } from './grpc_web.js';
-export { McpNotImplementedError, McpAccountsClient, McpProjectsClient, McpSdlcClient } from './mcp.js';
+export { McpNotImplementedError, McpAccountsClient, McpProjectsClient, McpPromptsClient, McpSdlcClient } from './mcp.js';
 export { McpSession } from './mcp_rpc.js';
 export { QuicNotImplementedError } from './quic.js';
 //# sourceMappingURL=index.js.map

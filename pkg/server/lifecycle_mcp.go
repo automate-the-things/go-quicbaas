@@ -18,6 +18,9 @@ package server
 import (
 	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
 	qbsealedwindow "github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
+
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // newMCP is a seam injection point for unit testing buildMCPServer.
@@ -74,6 +77,27 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 	mcpServer.SetTenantBarrierService(s.buildTenantBarrierService())
 	s.logger.Info("Tenant barrier service wired into MCP server")
 
+	// Wire the embedded TrustedCA behind the xkms.ca.* tools through the
+	// same xkmsca adapter the REST CA routes use (go-quicbaas#1631).
+	if s.xkmsCA != nil {
+		mcpServer.SetCAService(xkmsca.New(s.xkmsCA, s.config.IAM.SPIFFETrustDomain,
+			xkmsca.RefuseServiceKind(),
+			// The MCP server is memoized, so it resolves the CA per call
+			// and follows UpdateCA's rotation instead of keeping the old CA.
+			xkmsca.WithCAResolver(func() xkmssdk.TrustedCA {
+				if s.caAdapter != nil {
+					if ca := s.caAdapter.getCA(); ca != nil {
+						return ca
+					}
+				}
+				return s.CA()
+			})))
+		s.logger.Info("CA service wired into MCP server")
+	}
+	// Further caller permissions (roles:assign for a linked provider delete)
+	// are decided by the same node authorizer REST uses.
+	mcpServer.SetCallerGrantAuthorizer(&mcpCallerGrantAuthorizer{server: s})
+
 	// Wire the qrdb user + user auth-factor lazy proxies into the MCP
 	// server so the qrdb_user_get* / qrdb_user_authfactor_* tools serve
 	// real responses. The proxies resolve the embedded node's servicers
@@ -82,6 +106,7 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 	// calls fail closed with the typed QRDBUserServiceUnavailableError.
 	mcpServer.SetUserService(newQRDBUserServicerProxy(s))
 	mcpServer.SetUserAuthFactorService(newQRDBUserAuthFactorServicerProxy(s))
+	mcpServer.SetRoleAssignmentAuthorizer(s.mcpRoleAssignmentAuthorizer)
 	s.logger.Info("User and UserAuthFactor services wired into MCP server")
 
 	return mcpServer, nil

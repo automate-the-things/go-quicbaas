@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
@@ -49,6 +51,78 @@ func newTestProject(id, tenantID, name string) *Project {
 
 // projectCountingKV counts the verbs a store issues so a test can prove the
 // store really talks to the KV instead of serving reads from private state.
+// fakeTransactionKV is a TEST DOUBLE standing in for go-qrdb's transaction:
+// go-qrdb's memory KV with every write and CommitIfCurrent serialized under
+// one mutex, so a commit is atomic against every other write in the test.
+// Production code never builds a transaction; it uses go-qrdb's.
+type fakeTransactionKV struct {
+	*qrdbsdk.MemoryKVStore
+	mu sync.Mutex
+}
+
+func newFakeTransactionKV() *fakeTransactionKV {
+	return &fakeTransactionKV{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+}
+
+func (m *fakeTransactionKV) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, want := range guards {
+		got, err := m.MemoryKVStore.Get(ctx, key)
+		if err != nil {
+			if qerrors.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		if string(got) != string(want) {
+			return false, nil
+		}
+	}
+	for key, value := range puts {
+		if err := m.MemoryKVStore.Put(ctx, key, value); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func (m *fakeTransactionKV) Put(ctx context.Context, key string, value []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.MemoryKVStore.Put(ctx, key, value)
+}
+
+func (m *fakeTransactionKV) Delete(ctx context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.MemoryKVStore.Delete(ctx, key)
+}
+
+func (m *fakeTransactionKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.MemoryKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (m *fakeTransactionKV) PutIfAllAbsent(ctx context.Context, key string, value []byte, fences ...string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.MemoryKVStore.PutIfAllAbsent(ctx, key, value, fences...)
+}
+
+func (m *fakeTransactionKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.MemoryKVStore.CompareAndDelete(ctx, key, expected)
+}
+
+func (m *fakeTransactionKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
 type projectCountingKV struct {
 	interfaces.KVStore
 	gets    atomic.Int64
@@ -69,6 +143,17 @@ func (k *projectCountingKV) PutIfAbsent(ctx context.Context, key string, value [
 func (k *projectCountingKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	k.deletes.Add(1)
 	return forwardCompareAndDelete(ctx, k.KVStore, key, expected)
+}
+
+// CompareAndSwap counts as a put: a guarded update IS the write.
+func (k *projectCountingKV) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
+	k.puts.Add(int64(len(puts)))
+	return forwardCommitIfCurrent(ctx, k.KVStore, guards, puts)
+}
+
+func (k *projectCountingKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	k.puts.Add(1)
+	return forwardCompareAndSwap(ctx, k.KVStore, key, expected, next)
 }
 
 func (k *projectCountingKV) Get(ctx context.Context, key string) ([]byte, error) {
@@ -161,6 +246,24 @@ func (k *projectFailingKV) CompareAndDelete(ctx context.Context, key string, exp
 		return false, errProjectKVFailure
 	}
 	return forwardCompareAndDelete(ctx, k.KVStore, key, expected)
+}
+
+// CompareAndSwap honours an injected put failure: it is the record write an
+// update makes, so a test that fails puts on a record key still fails it.
+func (k *projectFailingKV) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
+	for key := range puts {
+		if k.shouldFail(projectVerbPut, key) {
+			return false, errProjectKVFailure
+		}
+	}
+	return forwardCommitIfCurrent(ctx, k.KVStore, guards, puts)
+}
+
+func (k *projectFailingKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if k.shouldFail(projectVerbPut, key) {
+		return false, errProjectKVFailure
+	}
+	return forwardCompareAndSwap(ctx, k.KVStore, key, expected, next)
 }
 
 func (k *projectFailingKV) Put(ctx context.Context, key string, value []byte) error {
@@ -372,7 +475,7 @@ func TestProjectStore_CorruptRecord(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			kv := NewMemoryTaskKV()
+			kv := newFakeTransactionKV()
 			store := NewProjectStore(kv)
 
 			if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "named")); err != nil {
@@ -402,7 +505,7 @@ func TestProjectStore_CorruptRecord(t *testing.T) {
 // TestProjectStore_GetByName_DanglingIndex asserts a name reservation whose
 // record is gone reads as not-found rather than as an internal failure.
 func TestProjectStore_GetByName_DanglingIndex(t *testing.T) {
-	kv := NewMemoryTaskKV()
+	kv := newFakeTransactionKV()
 	store := NewProjectStore(kv)
 	ctx := context.Background()
 
@@ -549,10 +652,10 @@ type projectBackend struct {
 // counting binding additionally proves the store issues real KV reads.
 func projectBackends() []projectBackend {
 	return []projectBackend{
-		{name: "memory", kv: func() interfaces.KVStore { return NewMemoryTaskKV() }},
+		{name: "memory", kv: func() interfaces.KVStore { return newFakeTransactionKV() }},
 		{
 			name: "memory_counted",
-			kv:   func() interfaces.KVStore { return &projectCountingKV{KVStore: NewMemoryTaskKV()} },
+			kv:   func() interfaces.KVStore { return &projectCountingKV{KVStore: newFakeTransactionKV()} },
 		},
 	}
 }
@@ -683,7 +786,7 @@ func TestProjectStore_CRUDRoundTrip(t *testing.T) {
 // truth.
 func TestProjectStore_RestartDurability(t *testing.T) {
 	ctx := context.Background()
-	kv := NewMemoryTaskKV()
+	kv := newFakeTransactionKV()
 
 	seed := []*Project{
 		newTestProject("id-1", "tenant-1", "alpha"),
@@ -766,7 +869,7 @@ func TestProjectStore_TenantIsolation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			store := NewProjectStore(NewMemoryTaskKV())
+			store := NewProjectStore(newFakeTransactionKV())
 
 			ownA := newTestProject("a-1", tc.tenantA, "shared-name")
 			ownB := newTestProject("b-1", tc.tenantB, "b-name")
@@ -832,7 +935,7 @@ func TestProjectStore_TenantIsolation(t *testing.T) {
 // absent instead of being handed to A.
 func TestProjectStore_ForeignRecordUnderTenantKey(t *testing.T) {
 	ctx := context.Background()
-	kv := NewMemoryTaskKV()
+	kv := newFakeTransactionKV()
 	store := NewProjectStore(kv)
 
 	foreign := newTestProject("id-1", "tenant-b", "foreign")
@@ -985,7 +1088,7 @@ func TestProjectStore_KeySegmentRejection(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			store := NewProjectStore(NewMemoryTaskKV())
+			store := NewProjectStore(newFakeTransactionKV())
 			// Seed a project the rename cases can find.
 			if err := store.Create(ctx, newTestProject("id-1", "tenant-a", "seed")); err != nil {
 				t.Fatalf("seed: %v", err)
@@ -1048,7 +1151,7 @@ func TestProjectKeyError_PassThrough(t *testing.T) {
 func TestProjectStore_Audit_Mutations(t *testing.T) {
 	ctx := context.Background()
 	auditor := &projectAuditRecorder{}
-	store := NewProjectStore(NewMemoryTaskKV(), WithStoreAuditor(auditor))
+	store := NewProjectStore(newFakeTransactionKV(), WithStoreAuditor(auditor))
 
 	p := newTestProject("id-1", "tenant-1", "audited")
 	if err := store.Create(ctx, p); err != nil {
@@ -1083,7 +1186,7 @@ func TestProjectStore_Audit_Mutations(t *testing.T) {
 func TestProjectStore_Audit_ReadsAndFailures(t *testing.T) {
 	ctx := context.Background()
 	auditor := &projectAuditRecorder{}
-	store := NewProjectStore(NewMemoryTaskKV(), WithStoreAuditor(auditor))
+	store := NewProjectStore(newFakeTransactionKV(), WithStoreAuditor(auditor))
 
 	if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "audited")); err != nil {
 		t.Fatalf("create: %v", err)
@@ -1120,7 +1223,7 @@ func TestProjectStore_Audit_ReadsAndFailures(t *testing.T) {
 // TestProjectStore_Audit_NilAuditorIsInert asserts the default (unaudited)
 // construction stays usable.
 func TestProjectStore_Audit_NilAuditorIsInert(t *testing.T) {
-	store := NewProjectStore(NewMemoryTaskKV(), WithStoreAuditor(nil))
+	store := NewProjectStore(newFakeTransactionKV(), WithStoreAuditor(nil))
 	if err := store.Create(context.Background(), newTestProject("id-1", "tenant-1", "quiet")); err != nil {
 		t.Fatalf("create with nil auditor: %v", err)
 	}
@@ -1237,7 +1340,7 @@ func TestProjectStore_KVFailures(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			kv := NewMemoryTaskKV()
+			kv := newFakeTransactionKV()
 
 			// Seed through a healthy store so the failure is isolated to the
 			// call under test.
@@ -1265,7 +1368,7 @@ func TestProjectStore_KVFailures(t *testing.T) {
 // either way.
 func TestProjectStore_Create_RollsBackNameOnRecordFailure(t *testing.T) {
 	ctx := context.Background()
-	kv := NewMemoryTaskKV()
+	kv := newFakeTransactionKV()
 
 	failing := newProjectFailingKV(kv, projectVerbPut, projectKeyspace)
 	if err := NewProjectStore(failing).Create(ctx, newTestProject("id-1", "tenant-1", "doomed")); err == nil {
@@ -1360,7 +1463,7 @@ func TestProjectStore_CancelledContext(t *testing.T) {
 func TestProjectStore_Create_RollbackFailureIsReported(t *testing.T) {
 	ctx := context.Background()
 	failing := &projectFailingKV{
-		KVStore: NewMemoryTaskKV(),
+		KVStore: newFakeTransactionKV(),
 		failures: []projectKVFailure{
 			{verb: projectVerbPut, keyPrefix: projectNameKeyspace},
 			{verb: projectVerbDelete, keyPrefix: projectKeyspace},
@@ -1381,28 +1484,73 @@ func TestProjectStore_Create_RollbackFailureIsReported(t *testing.T) {
 // the one path that still rolls back a reservation: a rename that reserves the
 // new name, fails to write the record, and then cannot give the reservation
 // back.
-func TestProjectStore_Update_RenameRollbackFailureIsReported(t *testing.T) {
+func TestProjectStore_Update_FailedRenameTransactionWritesNothing(t *testing.T) {
 	ctx := context.Background()
-	kv := NewMemoryTaskKV()
+	kv := newFakeTransactionKV()
 	if err := NewProjectStore(kv).Create(ctx, newTestProject("id-1", "tenant-1", "seed")); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
-	failing := &projectFailingKV{
-		KVStore: kv,
-		failures: []projectKVFailure{
-			{verb: projectVerbPut, keyPrefix: projectKeyspace},
-			{verb: projectVerbDelete, keyPrefix: projectNameKeyspace},
-		},
-	}
-
+	failing := &commitFailingKV{fakeTransactionKV: kv}
 	err := NewProjectStore(failing).Update(ctx, newTestProject("id-1", "tenant-1", "renamed"))
 	var storeErr *ProjectStoreError
 	if !errors.As(err, &storeErr) {
 		t.Fatalf("want *ProjectStoreError, got %T: %v", err, err)
 	}
-	if !strings.Contains(storeErr.Message, "name reservation release failed") {
-		t.Errorf("message %q does not report the failed release", storeErr.Message)
+	if !strings.Contains(storeErr.Message, errProjectKVFailure.Error()) {
+		t.Errorf("message %q does not carry the transaction's error", storeErr.Message)
+	}
+	if failing.commits != 1 {
+		t.Errorf("CommitIfCurrent called %d times, want 1", failing.commits)
+	}
+
+	store := NewProjectStore(kv)
+	got, err := store.Get(ctx, "tenant-1", "id-1")
+	if err != nil || got.Name != "seed" {
+		t.Fatalf("record after the failed rename = %v, %v; want name seed", got, err)
+	}
+	if owner, err := store.GetByName(ctx, "tenant-1", "seed"); err != nil || owner.ID != "id-1" {
+		t.Fatalf("GetByName(seed) = %v, %v; want id-1", owner, err)
+	}
+	newNameKey, err := projectNameIndexKey("tenant-1", "renamed")
+	if err != nil {
+		t.Fatalf("projectNameIndexKey: %v", err)
+	}
+	// go-qrdb's memory store answers an absent key with (nil, nil); either
+	// form of absence means the hold was released, any value means it was not.
+	if raw, err := kv.Get(ctx, newNameKey); (err != nil && !qerrors.IsNotFound(err)) || raw != nil {
+		t.Fatalf("new name key after the failed rename = %q, %v; want absent (hold released)", raw, err)
+	}
+}
+
+// commitFailingKV is a test double whose go-qrdb transaction fails outright.
+type commitFailingKV struct {
+	*fakeTransactionKV
+	commits int
+}
+
+func (k *commitFailingKV) CommitIfCurrent(context.Context, map[string][]byte, map[string][]byte) (bool, error) {
+	k.commits++
+	return false, errProjectKVFailure
+}
+
+func TestProjectStore_RenameOnAStoreWithoutTransactionIsRefused(t *testing.T) {
+	ctx := context.Background()
+	store := NewProjectStore(NewMemoryTaskKV())
+	if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "seed")); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	err := store.Update(ctx, newTestProject("id-1", "tenant-1", "renamed"))
+	if !errors.Is(err, ErrNoTransaction) {
+		t.Fatalf("rename on a store without a transaction = %v; want ErrNoTransaction", err)
+	}
+	got, err := store.Get(ctx, "tenant-1", "id-1")
+	if err != nil || got.Name != "seed" {
+		t.Fatalf("record after the refused rename = %v, %v; want name seed", got, err)
+	}
+	if _, err := store.GetByName(ctx, "tenant-1", "renamed"); err == nil {
+		t.Fatal("the refused rename's new name resolves")
 	}
 }
 
@@ -1431,7 +1579,7 @@ func TestProjectStore_NilValueIsMissing(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := NewProjectStore(&projectNilValueKV{KVStore: NewMemoryTaskKV()})
+			store := NewProjectStore(&projectNilValueKV{KVStore: newFakeTransactionKV()})
 			if err := tt.read(context.Background(), store); !errors.Is(err, ErrProjectNotFound) {
 				t.Fatalf("want ErrProjectNotFound for a nil value, got %T: %v", err, err)
 			}
@@ -1443,7 +1591,7 @@ func TestProjectStore_NilValueIsMissing(t *testing.T) {
 // project in the tenant already holds is refused and changes nothing.
 func TestProjectStore_Update_RenameConflict(t *testing.T) {
 	ctx := context.Background()
-	store := NewInMemoryProjectStore()
+	store := NewProjectStore(newFakeTransactionKV())
 
 	if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "alpha")); err != nil {
 		t.Fatalf("create alpha: %v", err)
@@ -1478,7 +1626,7 @@ func TestProjectStore_Update_RenameConflict(t *testing.T) {
 // name a project already holds is not treated as a conflict.
 func TestProjectStore_Update_ReclaimsOwnDanglingName(t *testing.T) {
 	ctx := context.Background()
-	kv := NewMemoryTaskKV()
+	kv := newFakeTransactionKV()
 	store := NewProjectStore(kv)
 
 	if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "alpha")); err != nil {
@@ -1514,7 +1662,7 @@ func TestProjectStore_UnindexableStoredName(t *testing.T) {
 
 	seed := func(t *testing.T) (interfaces.KVStore, ProjectStore) {
 		t.Helper()
-		kv := NewMemoryTaskKV()
+		kv := newFakeTransactionKV()
 		corrupt := newTestProject("id-1", "tenant-1", "bad/name")
 		data, err := marshalProject(corrupt)
 		if err != nil {
@@ -1560,7 +1708,7 @@ func TestProjectStore_UnindexableStoredName(t *testing.T) {
 // that could address another tenant's subtree.
 func TestProjectStore_GetByName_UnsafeIndexValue(t *testing.T) {
 	ctx := context.Background()
-	kv := NewMemoryTaskKV()
+	kv := newFakeTransactionKV()
 	store := NewProjectStore(kv)
 
 	nameKey, err := projectNameIndexKey("tenant-a", "poisoned")
@@ -1581,7 +1729,7 @@ func TestProjectStore_GetByName_UnsafeIndexValue(t *testing.T) {
 // reachable under its original name.
 func TestProjectStore_Update_RenameRollsBackOnRecordFailure(t *testing.T) {
 	ctx := context.Background()
-	kv := NewMemoryTaskKV()
+	kv := newFakeTransactionKV()
 
 	if err := NewProjectStore(kv).Create(ctx, newTestProject("id-1", "tenant-1", "seed")); err != nil {
 		t.Fatalf("seed: %v", err)
@@ -1728,7 +1876,7 @@ func TestProjectStore_Create_NineNodesOneNameProduceOneProject(t *testing.T) {
 	const nodes = 9
 
 	ctx := context.Background()
-	shared := NewMemoryTaskKV()
+	shared := newFakeTransactionKV()
 
 	var (
 		wg    sync.WaitGroup
@@ -1789,7 +1937,7 @@ func TestProjectStore_Create_NineNodesOneNameProduceOneProject(t *testing.T) {
 // orphan this ordering is supposed to confine to a crash.
 func TestProjectStore_Create_SlowCreatorWithdrawsWhenItLosesTheName(t *testing.T) {
 	ctx := context.Background()
-	shared := NewMemoryTaskKV()
+	shared := newFakeTransactionKV()
 
 	slowRecordKey, err := projectRecordKey("tenant-1", "id-slow")
 	if err != nil {
@@ -1862,7 +2010,7 @@ func TestProjectStore_Create_SlowCreatorWithdrawsWhenItLosesTheName(t *testing.T
 // the test would notice if Delete ever stopped producing it.
 func TestProjectStore_Create_ReclaimsAReservationWhoseProjectIsGone(t *testing.T) {
 	ctx := context.Background()
-	kv := NewMemoryTaskKV()
+	kv := newFakeTransactionKV()
 	healthy := NewProjectStore(kv)
 
 	if err := healthy.Create(ctx, newTestProject("id-gone", "tenant-1", "taken")); err != nil {
@@ -1967,7 +2115,7 @@ func (k *projectHoldAfterReservation) CompareAndDelete(ctx context.Context, key 
 // fixture would add seconds and answer a question this test is not asking.
 func TestProjectStore_Create_LiveCreatorKeepsItsReservation(t *testing.T) {
 	ctx := context.Background()
-	shared := NewMemoryTaskKV()
+	shared := newFakeTransactionKV()
 
 	nameKey, err := projectNameIndexKey("tenant-1", "contested")
 	if err != nil {
@@ -2096,7 +2244,7 @@ func (k *projectHoldAfterHealProbe) CompareAndDelete(ctx context.Context, key st
 // has it.
 func TestProjectStore_Create_TwoNodesCannotBothWinOneName(t *testing.T) {
 	ctx := context.Background()
-	shared := NewMemoryTaskKV()
+	shared := newFakeTransactionKV()
 
 	nameKey, err := projectNameIndexKey("tenant-1", "contested")
 	if err != nil {
@@ -2191,7 +2339,7 @@ func TestProjectStore_Create_TwoNodesCannotBothWinOneName(t *testing.T) {
 // the point.
 func TestProjectStore_Create_DoesNotHealARenameInFlight(t *testing.T) {
 	ctx := context.Background()
-	shared := NewMemoryTaskKV()
+	shared := newFakeTransactionKV()
 	store := NewProjectStore(shared)
 
 	// A live project under its current name.
@@ -2265,7 +2413,17 @@ func (k *projectHoldAfterRecordDelete) PutIfAbsent(ctx context.Context, key stri
 }
 
 func (k *projectHoldAfterRecordDelete) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
-	return forwardCompareAndDelete(ctx, k.KVStore, key, expected)
+	deleted, err := forwardCompareAndDelete(ctx, k.KVStore, key, expected)
+	if key != k.recordKey || err != nil || !deleted {
+		return deleted, err
+	}
+	// The record delete is guarded, so it parks here as Delete does.
+	k.once.Do(func() { close(k.parked) })
+	select {
+	case <-k.release:
+	case <-time.After(barrierWait):
+	}
+	return true, nil
 }
 
 // TestProjectStore_Delete_DoesNotReleaseAReservationItNoLongerHolds drives the
@@ -2281,7 +2439,7 @@ func (k *projectHoldAfterRecordDelete) CompareAndDelete(ctx context.Context, key
 // Delete cannot resume until the create has returned.
 func TestProjectStore_Delete_DoesNotReleaseAReservationItNoLongerHolds(t *testing.T) {
 	ctx := context.Background()
-	shared := NewMemoryTaskKV()
+	shared := newFakeTransactionKV()
 
 	if err := NewProjectStore(shared).Create(ctx, newTestProject("id-A", "tenant-1", "contested")); err != nil {
 		t.Fatalf("seed Create() error = %v", err)

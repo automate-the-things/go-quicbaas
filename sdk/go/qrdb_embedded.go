@@ -15,8 +15,14 @@ package quicbaas
 
 import (
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbtimeseries "github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
+
+// QRDBBackupServicer is a re-export of the qrdb service.BackupServicer
+// interface. Required to enable Storage().QRDBBackup() (go-qrdb's
+// BackupClient) through the embedded transport.
+type QRDBBackupServicer = qrdbservice.BackupServicer
 
 // =============================================================================
 // QRDB Embedded Servicer Type Re-exports
@@ -46,6 +52,11 @@ type QRDBCeremonyServicer = qrdbsdk.ServiceCeremonyServicer
 // interface. Required to enable Security().Credentials() embedded dispatch.
 type QRDBCredentialServicer = qrdbsdk.ServiceCredentialServicer
 
+// QRDBDEKServicer is a re-export of the qrdb service.DEKServicer interface,
+// the per-tenant DEK keyring. Required to enable Security().TenantDEK()
+// embedded dispatch.
+type QRDBDEKServicer = qrdbservice.DEKServicer
+
 // QRDBTenantServicer is a re-export of the qrdb tenant.TenantServicer
 // interface. Required to enable per-tenant barrier operations through the
 // embedded transport.
@@ -61,6 +72,11 @@ type QRDBCustodianGroupServicer = qrdbsdk.CustodianGroupServicer
 // through the embedded transport.
 type QRDBShareServicer = qrdbsdk.ShareServicer
 
+// QRDBTimeSeriesServicer is a re-export of the qrdb
+// timeseries.TimeSeriesServicer interface. Required to serve
+// Search().QRDBTimeSeries() through the embedded transport.
+type QRDBTimeSeriesServicer = qrdbtimeseries.TimeSeriesServicer
+
 // QRDBUserAuthFactorServicer is a re-export of the qrdb
 // service.UserAuthFactorServicer interface. Required to enable per-user
 // multi-factor auth operations through the embedded transport.
@@ -74,6 +90,11 @@ type QRDBUserServicer = qrdbsdk.UserServicer
 // QRDBEmbeddingServicer is a re-export of the qrdb service.EmbeddingServicer
 // interface. It serves the embedded transport's text embedding calls.
 type QRDBEmbeddingServicer = qrdbservice.EmbeddingServicer
+
+// QRDBNodeAuditLogger is a re-export of qrdb's NodeAuditLogger, go-qrdb's
+// compliance-grade audit sink. It backs Security().QRDBAudit() on the
+// embedded transport.
+type QRDBNodeAuditLogger = qrdbsdk.NodeAuditLogger
 
 // QRDBAuthFactorServicer is a re-export of the qrdb service.AuthFactorServicer
 // interface. Required to enable authentication factor enrollment and
@@ -148,6 +169,11 @@ type QRDBEmbeddedServicers struct {
 	// Security().Credentials() calls to succeed against the embedded transport.
 	Credential QRDBCredentialServicer
 
+	// DEK exposes the qrdb per-tenant DEK keyring (status, rotate, retire,
+	// encrypt, decrypt, rewrap). Must be non-nil for Security().TenantDEK()
+	// calls to succeed against the embedded transport.
+	DEK QRDBDEKServicer
+
 	// Tenant exposes per-tenant lifecycle operations including the
 	// per-tenant barrier (init / unseal / seal / status). Optional.
 	Tenant QRDBTenantServicer
@@ -177,4 +203,27 @@ type QRDBEmbeddedServicers struct {
 	// nil, the embedded client's embedding calls fail as unavailable in
 	// go-qrdb.
 	Embedding QRDBEmbeddingServicer
+
+	// Backup exposes go-qrdb's backup service (create, list, get, delete,
+	// restore, verify). Must be non-nil for Storage().QRDBBackup() calls to
+	// succeed against the embedded transport. Optional otherwise.
+	Backup QRDBBackupServicer
+
+	// Data is the embedded node's data service, which QRDBData() returns:
+	// all six data services (KV, batch, transaction, MVCC, collection,
+	// index) reach the node. In the CLI's embedded wiring KV, batch,
+	// transaction, MVCC and index resolve through the server's data
+	// registry for the default database, the keyspace the network data
+	// RPCs use, and collections through the node's own client. Optional: when nil, QRDBData() returns this
+	// client's own go-qrdb client, whose embedded transport serves KV only.
+	Data QRDBDataService
+
+	// TimeSeries exposes the qrdb time-series service that backs
+	// Search().QRDBTimeSeries(). Optional: without it the time-series
+	// calls return an error.
+	TimeSeries QRDBTimeSeriesServicer
+	// Audit is the node's audit sink. When it is set, Security().QRDBAudit()
+	// emits to and queries this sink on the embedded transport. When it is
+	// nil, Security().QRDBAudit() answers Unavailable.
+	Audit QRDBNodeAuditLogger
 }

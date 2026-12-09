@@ -99,6 +99,14 @@ func (m *mockIAMService) GetUser(ctx context.Context, tenantID, userID string) (
 	return args.Get(0).(*iam.User), args.Error(1)
 }
 
+func (m *mockIAMService) GetUserByUsername(ctx context.Context, tenantID, username string) (*iam.User, error) {
+	args := m.Called(ctx, tenantID, username)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*iam.User), args.Error(1)
+}
+
 func (m *mockIAMService) UpdateUser(ctx context.Context, user *iam.User) (*iam.User, error) {
 	args := m.Called(ctx, user)
 	if args.Get(0) == nil {
@@ -423,6 +431,10 @@ func newTestIAMServer(t *testing.T) (*IAMServer, *mockIAMService) {
 	require.NoError(t, err)
 	svc := &mockIAMService{}
 	srv := NewIAMServer(svc, log)
+	// A subject named by its account id resolves to that account; the
+	// deletion RPCs record it as the actor.
+	srv.SetCallerAccounts(userIDCallerAccounts{})
+	allowArgumentWrites(srv)
 	return srv, svc
 }
 
@@ -549,7 +561,7 @@ func TestIAMServer_CreateUser_Success(t *testing.T) {
 	svc.On("CreateUser", mock.Anything, mock.AnythingOfType("*iam.User")).
 		Return(&iam.User{ID: 30001, TenantID: "t1", Email: "user@test.com"}, nil)
 
-	resp, err := srv.CreateUser(callerContext("t1"), &iampb.CreateUserRequest{
+	resp, err := srv.CreateUser(authenticatedCallerContext("t1"), &iampb.CreateUserRequest{
 		TenantId:   "t1",
 		Email:      "user@test.com",
 		Name:       "Test User",
@@ -575,13 +587,99 @@ func TestIAMServer_GetUser_Success(t *testing.T) {
 	svc.AssertExpectations(t)
 }
 
+// TestIAMServer_GetUser_ByEmail drives GetUser with an email as the id: the
+// server passes it through unchanged; the "@" routing is the adapter's.
+func TestIAMServer_GetUser_ByEmail(t *testing.T) {
+	srv, svc := newTestIAMServer(t)
+
+	svc.On("GetUser", mock.Anything, "t1", "user@test.com").
+		Return(&iam.User{ID: 30001, TenantID: "t1", Email: "user@test.com"}, nil)
+
+	resp, err := srv.GetUser(callerContext("t1"), &iampb.GetUserRequest{TenantId: "t1", UserId: "user@test.com"})
+
+	require.NoError(t, err)
+	assert.Equal(t, "user@test.com", resp.Email)
+	svc.AssertExpectations(t)
+}
+
+func TestIAMServer_GetUserByUsername_Success(t *testing.T) {
+	srv, svc := newTestIAMServer(t)
+
+	svc.On("GetUserByUsername", mock.Anything, "t1", "alice").
+		Return(&iam.User{ID: 30001, TenantID: "t1", Username: "alice", Email: "alice@test.com"}, nil)
+
+	resp, err := srv.GetUserByUsername(callerContext("t1"), &iampb.GetUserByUsernameRequest{TenantId: "t1", Username: "alice"})
+
+	require.NoError(t, err)
+	assert.Equal(t, "30001", resp.Id)
+	assert.Equal(t, "alice@test.com", resp.Email)
+	svc.AssertExpectations(t)
+}
+
+func TestIAMServer_GetUserByUsername_NotFound(t *testing.T) {
+	srv, svc := newTestIAMServer(t)
+
+	svc.On("GetUserByUsername", mock.Anything, "t1", "nobody").
+		Return(nil, &errors.QBError{Code: errors.ErrNotFound, Op: "GetUserByUsername", Err: stderrors.New("user not found")})
+
+	_, err := srv.GetUserByUsername(callerContext("t1"), &iampb.GetUserByUsernameRequest{TenantId: "t1", Username: "nobody"})
+
+	require.Error(t, err)
+	assert.Equal(t, codes.NotFound, status.Code(err))
+	svc.AssertExpectations(t)
+}
+
+func TestIAMServer_GetUserByUsername_EmptyTenantIsCallers(t *testing.T) {
+	srv, svc := newTestIAMServer(t)
+
+	svc.On("GetUserByUsername", mock.Anything, "t1", "alice").
+		Return(&iam.User{ID: 30001, TenantID: "t1", Username: "alice", Email: "alice@test.com"}, nil)
+
+	resp, err := srv.GetUserByUsername(callerContext("t1"), &iampb.GetUserByUsernameRequest{Username: "alice"})
+
+	require.NoError(t, err)
+	assert.Equal(t, "alice", resp.Username)
+	svc.AssertExpectations(t)
+}
+
+func TestIAMServer_GetUserByUsername_TenantlessCallerRefused(t *testing.T) {
+	srv, svc := newTestIAMServer(t)
+
+	_, err := srv.GetUserByUsername(context.Background(), &iampb.GetUserByUsernameRequest{Username: "alice"})
+
+	require.Error(t, err)
+	assert.NotEqual(t, codes.OK, status.Code(err))
+	svc.AssertNotCalled(t, "GetUserByUsername", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestIAMServer_GetUserByUsername_MissingUsername(t *testing.T) {
+	srv, svc := newTestIAMServer(t)
+
+	_, err := srv.GetUserByUsername(callerContext("t1"), &iampb.GetUserByUsernameRequest{TenantId: "t1"})
+
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	svc.AssertNotCalled(t, "GetUserByUsername", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestIAMServer_GetUserByUsername_ForeignTenant(t *testing.T) {
+	srv, svc := newTestIAMServer(t)
+
+	_, err := srv.GetUserByUsername(callerContext("t2"), &iampb.GetUserByUsernameRequest{TenantId: "t1", Username: "alice"})
+
+	require.Error(t, err)
+	assert.NotEqual(t, codes.OK, status.Code(err))
+	svc.AssertNotCalled(t, "GetUserByUsername", mock.Anything, mock.Anything, mock.Anything)
+}
+
 func TestIAMServer_UpdateUser_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
 
 	svc.On("UpdateUser", mock.Anything, mock.AnythingOfType("*iam.User")).
 		Return(&iam.User{ID: 30001, TenantID: "t1", Email: "updated@test.com"}, nil)
+	srv.SetRoleAuthorizer(allowAllRoleAuthorizer{})
 
-	resp, err := srv.UpdateUser(callerContext("t1"), &iampb.UpdateUserRequest{
+	resp, err := srv.UpdateUser(updateUserAuthzContext("t1"), &iampb.UpdateUserRequest{
 		TenantId:   "t1",
 		UserId:     "30001",
 		Email:      "updated@test.com",
@@ -1730,7 +1828,7 @@ func TestIAMServer_RequestDeletion_Success(t *testing.T) {
 	svc.On("RequestDeletion", mock.Anything, "t1", uint64(30001), uint64(30021), "gdpr", mock.Anything, mock.Anything, 30).
 		Return(&iam.DataDeletionRequest{ID: "d1", TenantID: "t1", UserID: 30001}, nil)
 
-	resp, err := srv.RequestDeletion(callerContext("t1"), &iampb.RequestDeletionRequest{
+	resp, err := srv.RequestDeletion(deletionCallerContext("t1", 30021), &iampb.RequestDeletionRequest{
 		TenantId:           "t1",
 		UserId:             "30001",
 		RequestedBy:        "30021",
@@ -1748,9 +1846,9 @@ func TestIAMServer_RequestDeletion_Success(t *testing.T) {
 func TestIAMServer_CancelDeletion_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
 
-	svc.On("CancelDeletion", mock.Anything, "d1", "admin1").Return(nil)
+	svc.On("CancelDeletion", mock.Anything, "d1", "30021").Return(nil)
 
-	resp, err := srv.CancelDeletion(callerContext("t1"), &iampb.CancelDeletionRequest{DeletionId: "d1", CancelledBy: "admin1"})
+	resp, err := srv.CancelDeletion(deletionCallerContext("t1", 30021), &iampb.CancelDeletionRequest{DeletionId: "d1", CancelledBy: "admin1"})
 
 	require.NoError(t, err)
 	assert.True(t, resp.Success)

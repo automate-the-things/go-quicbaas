@@ -21,10 +21,12 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -37,6 +39,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -2104,7 +2107,19 @@ func TestWrapKeyWithECDHES_NotInitialized(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
 
+// requireJWEGCMFIPSRefusal asserts that err is the FIPS 140-only refusal of
+// AES-GCM with an explicit IV. JWE content encryption (A128GCM, A192GCM,
+// A256GCM) seals with a caller-chosen IV, which FIPS 140-only mode refuses;
+// the refusal is correct and must not be loosened.
+func requireJWEGCMFIPSRefusal(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	require.ErrorContains(t, err, "not allowed in FIPS 140-only mode")
+}
+
 func TestWrapKeyWithECDHES_Success(t *testing.T) {
+	// FIPS 140-only mode refuses the explicit-IV AES-GCM that JWE content
+	// encryption uses, so there the encrypter must return that refusal.
 	setupFullTestXKMS(t)
 	attrs, _ := createTestECDSAKey(t, "ecdh-wrap-test")
 
@@ -2120,6 +2135,11 @@ func TestWrapKeyWithECDHES_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	jweStr, err := encrypter.Encrypt(keyMaterial)
+	if fips140.Enforced() {
+		requireJWEGCMFIPSRefusal(t, err)
+		require.Empty(t, jweStr)
+		return
+	}
 	require.NoError(t, err)
 	assert.NotEmpty(t, jweStr)
 }
@@ -2142,6 +2162,8 @@ func TestWrapKeyWithECDHES_NotECKey(t *testing.T) {
 }
 
 func TestWrapKeyWithECDHES_AlgorithmMapping(t *testing.T) {
+	// FIPS 140-only mode refuses the explicit-IV AES-GCM that JWE content
+	// encryption uses, so there each encrypter must return that refusal.
 	setupFullTestXKMS(t)
 	attrs, _ := createTestECDSAKey(t, "ecdh-algo-test")
 
@@ -2165,6 +2187,11 @@ func TestWrapKeyWithECDHES_AlgorithmMapping(t *testing.T) {
 			encrypter, err := xkmssdk.NewJWEEncrypter(tc.algorithm, tc.expectedEnc, ecPublicKey)
 			require.NoError(t, err)
 			jweStr, err := encrypter.Encrypt([]byte("test-material"))
+			if fips140.Enforced() {
+				requireJWEGCMFIPSRefusal(t, err)
+				require.Empty(t, jweStr)
+				return
+			}
 			require.NoError(t, err)
 			assert.NotEmpty(t, jweStr)
 		})
@@ -2179,6 +2206,8 @@ func TestUnwrapKeyWithECDHES_NotInitialized(t *testing.T) {
 }
 
 func TestUnwrapKeyWithECDHES_Success(t *testing.T) {
+	// FIPS 140-only mode refuses the explicit-IV AES-GCM that JWE content
+	// encryption uses, so there the wrap step must return that refusal.
 	// Use directly generated ECDSA keys for this test since the PKCS8 backend
 	// returns opaque keys that cannot be directly used with JWE decrypter
 	ecPrivateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -2191,6 +2220,11 @@ func TestUnwrapKeyWithECDHES_Success(t *testing.T) {
 	encrypter, err := xkmssdk.NewJWEEncrypter("ECDH-ES+A256KW", "A256GCM", ecPublicKey)
 	require.NoError(t, err)
 	jweStr, err := encrypter.Encrypt(keyMaterial)
+	if fips140.Enforced() {
+		requireJWEGCMFIPSRefusal(t, err)
+		require.Empty(t, jweStr)
+		return
+	}
 	require.NoError(t, err)
 
 	// Unwrap directly using JWE decrypter
@@ -2613,7 +2647,7 @@ func TestJWTVerifyHMAC_Success(t *testing.T) {
 func TestJWTVerifyHMAC_WrongSecret(t *testing.T) {
 	claims := JWTClaims{"sub": "user123"}
 	secret := []byte("correct-secret")
-	wrongSecret := []byte("wrong-secret")
+	wrongSecret := []byte("wrong-secret-hmac-key")
 
 	token, err := JWTSignHMAC(claims, secret)
 	require.NoError(t, err)
@@ -2625,7 +2659,7 @@ func TestJWTVerifyHMAC_WrongSecret(t *testing.T) {
 
 func TestJWTVerifyHMACWithAlgorithm_Success(t *testing.T) {
 	claims := JWTClaims{"sub": "user123"}
-	secret := []byte("my-secret-key")
+	secret := []byte("my-secret-key-for-hmac")
 
 	token, err := JWTSignHMACWithAlgorithm(claims, secret, "HS256")
 	require.NoError(t, err)
@@ -2637,7 +2671,7 @@ func TestJWTVerifyHMACWithAlgorithm_Success(t *testing.T) {
 
 func TestJWTVerifyHMACWithAlgorithm_WrongAlgorithm(t *testing.T) {
 	claims := JWTClaims{"sub": "user123"}
-	secret := []byte("my-secret-key")
+	secret := []byte("my-secret-key-for-hmac")
 
 	token, err := JWTSignHMACWithAlgorithm(claims, secret, "HS256")
 	require.NoError(t, err)
@@ -2664,7 +2698,7 @@ func TestJWTVerifyHMACWithAlgorithm_NotHMAC(t *testing.T) {
 
 func TestJWTVerifyHMACWithAlgorithm_EmptyAlgorithm(t *testing.T) {
 	claims := JWTClaims{"sub": "user123"}
-	secret := []byte("my-secret-key")
+	secret := []byte("my-secret-key-for-hmac")
 
 	token, err := JWTSignHMAC(claims, secret)
 	require.NoError(t, err)
@@ -2963,7 +2997,9 @@ func TestCanSeal_NonExistentBackend(t *testing.T) {
 
 // TestWrapKeyWithECDHES_FullAPISuccess calls WrapKeyWithECDHES through the
 // package API to exercise the actual function body (key lookup, EC type check,
-// algorithm mapping, encrypter creation, and encryption).
+// algorithm mapping, encrypter creation, and encryption). FIPS 140-only mode
+// refuses the explicit-IV AES-GCM that JWE content encryption uses, so there it
+// asserts the ErrEncryption refusal.
 func TestWrapKeyWithECDHES_FullAPISuccess(t *testing.T) {
 	setupFullTestXKMS(t)
 	_, fullKeyID := createTestECDSAKey(t, "ecdh-wrap-api-test")
@@ -2971,6 +3007,14 @@ func TestWrapKeyWithECDHES_FullAPISuccess(t *testing.T) {
 	keyMaterial := []byte("secret-key-material-32-bytes!!")
 
 	wrapped, err := WrapKeyWithECDHES(context.Background(), fullKeyID, keyMaterial, "ECDH-ES+A256KW")
+	if fips140.Enforced() {
+		requireJWEGCMFIPSRefusal(t, err)
+		require.Nil(t, wrapped)
+		var qbErr *dberrors.QBError
+		require.True(t, errors.As(err, &qbErr))
+		assert.Equal(t, dberrors.ErrEncryption, qbErr.Code)
+		return
+	}
 	require.NoError(t, err)
 	require.NotNil(t, wrapped)
 	assert.NotEmpty(t, wrapped.JWE)
@@ -2985,7 +3029,9 @@ func sanitizeKeyName(name string) string {
 }
 
 // TestWrapKeyWithECDHES_FullAPIAlgorithmVariants tests all algorithm mapping
-// paths through the actual WrapKeyWithECDHES function.
+// paths through the actual WrapKeyWithECDHES function. FIPS 140-only mode
+// refuses the explicit-IV AES-GCM that JWE content encryption uses, so there
+// each variant asserts the ErrEncryption refusal.
 func TestWrapKeyWithECDHES_FullAPIAlgorithmVariants(t *testing.T) {
 	setupFullTestXKMS(t)
 
@@ -3008,6 +3054,14 @@ func TestWrapKeyWithECDHES_FullAPIAlgorithmVariants(t *testing.T) {
 			keyMaterial := []byte("test-material-32-bytes-long!!!")
 
 			wrapped, err := WrapKeyWithECDHES(context.Background(), fullKeyID, keyMaterial, alg.algorithm)
+			if fips140.Enforced() {
+				requireJWEGCMFIPSRefusal(t, err)
+				require.Nil(t, wrapped)
+				var qbErr *dberrors.QBError
+				require.True(t, errors.As(err, &qbErr))
+				assert.Equal(t, dberrors.ErrEncryption, qbErr.Code)
+				return
+			}
 			require.NoError(t, err)
 			assert.Equal(t, alg.algorithm, wrapped.Algorithm)
 			assert.Equal(t, alg.expectedEnc, wrapped.ContentEncryption)
@@ -3017,7 +3071,9 @@ func TestWrapKeyWithECDHES_FullAPIAlgorithmVariants(t *testing.T) {
 
 // TestUnwrapKeyWithECDHES_FullAPISoftwareKeySuccess calls UnwrapKeyWithECDHES
 // through the package API using a software key, exercising the software key
-// fallback path (DecrypterByID fails, falls back to KeyByID).
+// fallback path (DecrypterByID fails, falls back to KeyByID). FIPS 140-only
+// mode refuses the explicit-IV AES-GCM that JWE content encryption uses, so
+// there the wrap step asserts that refusal.
 func TestUnwrapKeyWithECDHES_FullAPISoftwareKeySuccess(t *testing.T) {
 	setupFullTestXKMS(t)
 	attrs, fullKeyID := createTestECDSAKey(t, "ecdh-unwrap-api-test")
@@ -3033,6 +3089,11 @@ func TestUnwrapKeyWithECDHES_FullAPISoftwareKeySuccess(t *testing.T) {
 	encrypter, err := xkmssdk.NewJWEEncrypter("ECDH-ES+A256KW", "A256GCM", ecPublicKey)
 	require.NoError(t, err)
 	jweStr, err := encrypter.Encrypt(keyMaterial)
+	if fips140.Enforced() {
+		requireJWEGCMFIPSRefusal(t, err)
+		require.Empty(t, jweStr)
+		return
+	}
 	require.NoError(t, err)
 
 	// Unwrap through the package API
@@ -3052,7 +3113,9 @@ func TestUnwrapKeyWithECDHES_NotECKey(t *testing.T) {
 }
 
 // TestWrapUnwrapKeyWithECDHES_RoundTrip does a full round-trip wrap+unwrap
-// through the package API.
+// through the package API. FIPS 140-only mode refuses the explicit-IV AES-GCM
+// that JWE content encryption uses, so there the wrap asserts the ErrEncryption
+// refusal.
 func TestWrapUnwrapKeyWithECDHES_RoundTrip(t *testing.T) {
 	setupFullTestXKMS(t)
 	_, fullKeyID := createTestECDSAKey(t, "ecdh-roundtrip-test")
@@ -3061,6 +3124,14 @@ func TestWrapUnwrapKeyWithECDHES_RoundTrip(t *testing.T) {
 
 	// Wrap
 	wrapped, err := WrapKeyWithECDHES(context.Background(), fullKeyID, originalMaterial, "ECDH-ES+A256KW")
+	if fips140.Enforced() {
+		requireJWEGCMFIPSRefusal(t, err)
+		require.Nil(t, wrapped)
+		var qbErr *dberrors.QBError
+		require.True(t, errors.As(err, &qbErr))
+		assert.Equal(t, dberrors.ErrEncryption, qbErr.Code)
+		return
+	}
 	require.NoError(t, err)
 
 	// Unwrap

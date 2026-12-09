@@ -36,6 +36,7 @@ export type {
   CeremonyClient,
   BootstrapClient,
   ClusterClient,
+  BackupClient,
   /** @deprecated Use BarrierClient. */
   SealClient,
   SecretsClient,
@@ -66,6 +67,10 @@ export type {
   TimeSeriesClient,
   TSPoint,
   TSQueryResponse,
+  TSQueryRequest,
+  TSGroupedResult,
+  TSDeleteSeriesOptions,
+  TSRetentionPolicy,
   ObjectsClient,
   ObjectEntry,
   ObjectListResponse,
@@ -94,6 +99,10 @@ export type {
   ListProvidersRequest,
   ListProvidersResponse,
   SetProviderStatusResponse,
+  EmbeddingCacheStats,
+  ClearEmbeddingCacheRequest,
+  ClearEmbeddingCacheResponse,
+  EmbeddingProviderDetails,
 } from './embedding_sdk.js';
 export type {
   MessagingClient,
@@ -106,6 +115,14 @@ export type {
   DeleteChannelResponse,
   PublishRequest,
   PublishResponse,
+  SubscribeRequest,
+  MessagingSubscription,
+  SubscribeResponse,
+  UnsubscribeResponse,
+  MessagingStats,
+  MessagingChannelStats,
+  MessagingDedupEntry,
+  MessagingDedupStats,
 } from './messaging_sdk.js';
 export type {
   SchedulerClient,
@@ -204,6 +221,26 @@ export type {
   SpendHeadroom,
 } from './accounts.js';
 export type {
+  PromptsClient,
+  PromptAddress,
+  ListPromptsRequest,
+  GetPromptRequest,
+  PutPromptRequest,
+  RollbackPromptRequest,
+  ResetPromptRequest,
+  PromptVersionRef,
+  PromptRecord,
+  PromptListEntry,
+  ListPromptsResponse,
+  PromptLayer,
+  EffectivePrompt,
+  PromptDiffOp,
+  PromptDiffLine,
+  PromptDiff,
+  PromptRevisionSummary,
+  PromptHistory,
+} from './prompts.js';
+export type {
   AgentsClient,
   Agent,
   AgentRole,
@@ -251,6 +288,7 @@ export type {
 export type {
   CryptoClient,
   HashAlgorithm as CryptoHashAlgorithm,
+  SignaturePadding as CryptoSignaturePadding,
   CryptoEncryptRequest,
   CryptoEncryptResponse,
   CryptoDecryptRequest,
@@ -379,6 +417,7 @@ export {
   RestCeremonyClient,
   RestBootstrapClient,
   RestClusterClient,
+  RestBackupClient,
 } from './rest.js';
 
 // Certificate authority / trust / crypto REST clients — exported so callers
@@ -388,6 +427,6 @@ export { RestCAClient, RestTrustClient, RestCryptoClient } from './rest.js';
 
 // Stub transport error types — exported so callers can catch them explicitly.
 export { GrpcWebNotImplementedError } from './grpc_web.js';
-export { McpNotImplementedError, McpAccountsClient, McpProjectsClient, McpSdlcClient } from './mcp.js';
+export { McpNotImplementedError, McpAccountsClient, McpProjectsClient, McpPromptsClient, McpSdlcClient } from './mcp.js';
 export { McpSession } from './mcp_rpc.js';
 export { QuicNotImplementedError } from './quic.js';

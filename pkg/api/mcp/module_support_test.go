@@ -43,7 +43,7 @@ func newModuleSupportMCPServer(t *testing.T) *Server {
 
 // TestModuleTools_SurfaceGuard proves the enumeration mirrors the served
 // registry exactly, minus qrdbNativeDuplicateTools and the "xkms." family
-// (P6.1/item-C: both are deliberately excluded from the module surface --
+// other than its "xkms.ca." tools (P6.1/item-C: both are deliberately excluded from the module surface --
 // go-qrdb and go-xkms each register the identical capability natively when
 // composed alongside this module, see ModuleTools's doc comment): every
 // enumerated tool is still in the registry, every sanitized name is in the
@@ -60,7 +60,7 @@ func TestModuleTools_SurfaceGuard(t *testing.T) {
 			excluded++
 			continue
 		}
-		if strings.HasPrefix(def.Name, "xkms.") {
+		if strings.HasPrefix(def.Name, "xkms.") && !strings.HasPrefix(def.Name, "xkms.ca.") {
 			excluded++
 		}
 	}
@@ -186,6 +186,20 @@ func TestModuleTools_EntityKVToolsOnExistingKVPermissions(t *testing.T) {
 		}
 		if _, listed := specs["qrdb_"+verb]; listed {
 			t.Errorf("qrdb_%s must stay off the node (go-qrdb owns it)", verb)
+		}
+	}
+}
+
+// TestModuleTools_PasskeyToolsStayOffMCP pins that the node's MCP module
+// surface lists no passkey (FIDO2) tool: passkey enrolment and login are
+// refused over MCP.
+func TestModuleTools_PasskeyToolsStayOffMCP(t *testing.T) {
+	for _, spec := range ModuleTools() {
+		if strings.HasPrefix(spec.Name, "xkms.fido2.") {
+			t.Errorf("passkey tool %s must not be listed on the node's MCP surface", spec.Name)
+		}
+		if strings.HasPrefix(spec.Tool, "xkms_fido2_") {
+			t.Errorf("passkey tool %s must not be listed on the node's MCP surface", spec.Tool)
 		}
 	}
 }

@@ -139,7 +139,7 @@ raft:
 
 - [ ] Certificate Authority (CA) established or external CA selected
 - [ ] Private keys protected with restrictive permissions (`chmod 600`)
-- [ ] Certificate rotation procedure documented
+- [ ] Certificate rotation procedure documented (Raft replica certificates are renewed on their existing key; see [Kubernetes](kubernetes.md#renewing-a-raft-certificate))
 - [ ] Automated certificate renewal configured (Let's Encrypt, cert-manager)
 - [ ] Certificate expiration alerts configured (minimum 30 days before expiry)
 
@@ -337,6 +337,18 @@ list, in `id=host:port` form; each node names itself with `node_id` and the
 address it advertises with `raft_address`. Raft runs over QUIC (UDP) with
 mutual TLS, so every node carries its own certificate from one cluster CA.
 
+Every founder must also list the other two founders' Raft identities in
+`member_identities`, as `<node_id>=spki:<sha256>`: the SHA-256, in hex, of
+each founder certificate's SubjectPublicKeyInfo. The node derives its own
+identity from its certificate. Without the other founders' identities the
+cluster refuses to bootstrap. Derive them from the certificates; on node 1:
+
+```bash
+spki() { openssl x509 -in "$1" -noout -pubkey |
+  openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1; }
+printf '2=spki:%s\n3=spki:%s\n' "$(spki node2.crt)" "$(spki node3.crt)"
+```
+
 ```yaml
 raft:
   node_id: 1                     # 2 and 3 on the other nodes
@@ -346,6 +358,9 @@ raft:
     - "1=node1.example.com:63000"
     - "2=node2.example.com:63000"
     - "3=node3.example.com:63000"
+  member_identities:            # the other founders; node 2 lists 1 and 3
+    - "2=spki:<sha256 of node2.crt SubjectPublicKeyInfo>"
+    - "3=spki:<sha256 of node3.crt SubjectPublicKeyInfo>"
   mutual_tls: true
   tls_ca_file: /etc/quicbaas/raft-tls/ca.crt
   tls_cert_file: /etc/quicbaas/raft-tls/node1.crt
@@ -358,6 +373,7 @@ through the leader; it never bootstraps.
 - [ ] Every node runs the same go-quicbaas release tag
 - [ ] `deployment_id` identical, and `node_id` unique, on every node
 - [ ] `join_addresses` identical on every node and lists all three members
+- [ ] member_identities on every founder lists the other two founders' spki identities
 - [ ] UDP 63000 open between the nodes only
 - [ ] Per-node Raft certificates issued by one cluster CA
 
@@ -366,17 +382,18 @@ through the leader; it never bootstraps.
 `deployments/kubernetes` is the cluster as a kustomization
 ([kubernetes.md](kubernetes.md) is the guide):
 
-- [ ] `kustomization.yaml` pins `ghcr.io/jeremyhahn/quicbaasd` to the release tag
-- [ ] Secrets `quicbaas-raft-tls` (CA and one certificate per pod) and `quicbaas-seal` created first
+- [ ] `kustomization.yaml`'s `newTag` is set to a release that serves REST (not `0.16.0-alpha` or `0.16.1-alpha`)
+- [ ] Secrets `quicbaas-raft-tls` (CA and member identities), `quicbaas-raft-keys` (one certificate and key per pod), `quicbaas-server-tls` (the REST/gRPC serving certificate, a `kubernetes.io/tls` Secret with `tls.crt` and `tls.key`) and `quicbaas-seal`, and ConfigMap `quicbaas-identity` (the SPIFFE trust domain), created first
 - [ ] The three pods land on three distinct nodes (required anti-affinity)
 - [ ] The PodDisruptionBudget (`minAvailable: 2`) is in place before any node drain
+- [ ] Upgrades apply the new `newTag`, then run `deployments/kubernetes/rolling-upgrade.sh`; no pod is deleted by hand
 - [ ] The StorageClass behind the `data` claims is SSD-backed with `reclaimPolicy: Retain`
 - [ ] `kubectl -n quicbaas get pods` shows three ready pods before clients are pointed at the `quicbaas` Service
 
 ### 3.4 Load Balancer Setup
 
-- [ ] Layer 4 (TCP) load balancer configured for gRPC (`server.grpc.port`, 9091 by default)
-- [ ] Layer 7 (HTTP) load balancer configured for REST (`server.rest.port`, 8081 by default)
+- [ ] Layer 4 (TCP) load balancer configured for gRPC (`server.grpc.port`, 9443 by default; 9091 in the example cluster configuration `configs/raft-3-node/`)
+- [ ] Layer 7 (HTTP) load balancer configured for REST (`server.rest.port`, 8443 by default; 8081 in the example cluster configuration `configs/raft-3-node/`)
 - [ ] Health checks configured for each endpoint
 - [ ] Session affinity disabled (stateless protocols)
 - [ ] Connection draining enabled for graceful shutdown
@@ -907,6 +924,9 @@ raft:
     - "1=node1.example.com:63000"
     - "2=node2.example.com:63000"
     - "3=node3.example.com:63000"
+  member_identities:  # Change per node: the other two founders
+    - "2=spki:<sha256 of node2.crt SubjectPublicKeyInfo>"
+    - "3=spki:<sha256 of node3.crt SubjectPublicKeyInfo>"
   mutual_tls: true
   tls_ca_file: /etc/quicbaas/certs/ca.crt
   tls_cert_file: /etc/quicbaas/certs/node1.crt  # Change per node
