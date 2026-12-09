@@ -73,12 +73,12 @@ type trainForge struct {
 	published map[string]map[string]sdlc.CheckStatus
 	// breaker is a path; a queue head whose tree holds it fails "ci".
 	breaker string
-	// merges counts MergePullRequest calls that landed, by pull request.
-	merges map[int]int
+	// mergeSHA is the commit each merged pull request left its base at.
+	mergeSHA map[int]string
 }
 
 func newTrainForge(repo string) *trainForge {
-	f := &trainForge{e2eForge: newE2EForge(), published: map[string]map[string]sdlc.CheckStatus{}, merges: map[int]int{}}
+	f := &trainForge{e2eForge: newE2EForge(), published: map[string]map[string]sdlc.CheckStatus{}, mergeSHA: map[int]string{}}
 	f.reset(repo)
 	f.mu.Lock()
 	// A red queue head is read for its log: the failure is genuine, so the
@@ -96,6 +96,14 @@ func registerTrainForge(t *testing.T, f *trainForge) {
 			return trainForgeNow.Load(), nil
 		})
 	})
+}
+
+// Capabilities adds review submission to the loop forge's: the counting
+// seat reviews the queue pull request and posts its verdict.
+func (f *trainForge) Capabilities() sdlc.ForgeCapabilities {
+	caps := f.e2eForge.Capabilities()
+	caps.SubmitReviews = true
+	return caps
 }
 
 // git runs git against the bare repository the forge fronts.
@@ -146,9 +154,21 @@ func (f *trainForge) MergePullRequest(ctx context.Context, repo sdlc.RepoRef, nu
 		return err
 	}
 	f.tmu.Lock()
-	f.merges[number]++
+	f.mergeSHA[number] = head
 	f.tmu.Unlock()
 	return nil
+}
+
+// GetPullRequest is the loop forge's, with the merge commit of a merged one.
+func (f *trainForge) GetPullRequest(ctx context.Context, repo sdlc.RepoRef, number int) (*sdlc.ForgePullRequest, error) {
+	pr, err := f.e2eForge.GetPullRequest(ctx, repo, number)
+	if err != nil {
+		return nil, err
+	}
+	f.tmu.Lock()
+	pr.MergeSHA = f.mergeSHA[number]
+	f.tmu.Unlock()
+	return pr, nil
 }
 
 // SetCommitStatus records the status as the loop forge does and keeps it,
@@ -488,20 +508,72 @@ func (r *trainRig) awaitSettled(t *testing.T, cars []*sdlc.ForgePullRequest) map
 		numbers = append(numbers, car.Number)
 	}
 	var lastErr error
+	var entries []*sdlc.TrainEntry
+	deadline := time.Now().Add(trainE2EDeadline)
+	for time.Now().Before(deadline) {
+		var err error
+		entries, err = r.srv.SDLCService().Store().ListTrainEntries(factoryCtx(), loopE2ETenant, r.projectID)
+		if err == nil {
+			var done bool
+			done, err = settleTrainCars(settled, numbers, entries, func(pr int) (bool, error) {
+				got, err := r.forge.GetPullRequest(context.Background(), sdlc.RepoRef{}, pr)
+				return err == nil && got.State == "closed", err
+			})
+			if err == nil && done {
+				return settled
+			}
+		}
+		if err != nil {
+			lastErr = err
+		}
+		time.Sleep(trainE2EPoll)
+	}
+	for _, entry := range entries {
+		t.Logf("TRAIN ENTRY #%d state=%s train=%d ejection=%+v", entry.PullRequest, entry.State, entry.TrainPullRequest, entry.Ejection)
+	}
+	for _, pr := range r.forge.pullRequests() {
+		t.Logf("PULL REQUEST #%d %s head=%s state=%s merged=%v labels=%v", pr.Number, pr.HeadRef, pr.HeadSHA, pr.State, pr.Merged, r.forge.issueLabels(pr.Number))
+	}
+	r.forge.mu.Lock()
+	t.Logf("STATUSES %v APPROVED %v", r.forge.statuses, r.forge.approved)
+	r.forge.mu.Unlock()
+	t.Fatalf("the cars never settled within %s (last error: %v)", trainE2EDeadline, lastErr)
+	return nil
+}
+
+// awaitClosed waits until the car's own delivery closes its landed pull
+// request: the train lands it, and its job closes it on its next pass.
+func (r *trainRig) awaitClosed(t *testing.T, number int) {
+	t.Helper()
 	require.Eventually(t, func() bool {
-		entries, err := r.srv.SDLCService().Store().ListTrainEntries(factoryCtx(), loopE2ETenant, r.projectID)
-		if err != nil {
-			lastErr = err
-			return false
+		got, err := r.forge.GetPullRequest(context.Background(), sdlc.RepoRef{}, number)
+		return err == nil && got.State == "closed"
+	}, trainE2EDeadline, trainE2EPoll, "car #%d is closed once it lands", number)
+}
+
+// TestSDLCTrain_TwoApprovedCarsLandThroughOneQueuePullRequest: two triggered
+// issues are delivered by two workers and approved at their own heads; one
+// queue/<n> pull request carries both, the counting seat approves it, and
+// it lands, putting both cars on main.
+func TestSDLCTrain_TwoApprovedCarsLandThroughOneQueuePullRequest(t *testing.T) {
+	rig := startTrainFactory(t, map[int]string{trainE2EIssueFirstCar: trainE2EIssueTitleFirst, trainE2EIssueSecondCar: "Train car B"})
+	cars := rig.awaitCars(t, 2)
+	settled := rig.awaitSettled(t, cars)
+
+	trains := rig.forge.trainPullRequests()
+	require.Len(t, trains, 1, "one queue/<n> pull request carries both cars")
+	require.True(t, trains[0].Merged, "the queue pull request is merged")
+	for _, car := range cars {
+		entry := settled[car.Number]
+		require.Equal(t, sdlc.TrainEntryLanded, entry.State, "car #%d lands", car.Number)
+		if entry.TrainPullRequest != 0 {
+			require.Equal(t, trains[0].Number, entry.TrainPullRequest, "car #%d rode the one train", car.Number)
 		}
-		done, err := settleTrainCars(settled, numbers, entries, func(pr int) (bool, error) {
-			got, err := r.forge.GetPullRequest(context.Background(), sdlc.RepoRef{}, pr)
-			return err == nil && got.State == "closed", err
-		})
-		if err != nil {
-			lastErr = err
-		}
-		return done
-	}, trainE2EDeadline, trainE2EPoll, "the cars never settled (last error: %v)", lastErr)
-	return settled
+		rig.awaitClosed(t, car.Number)
+	}
+	require.True(t, rig.forge.onMain("WORK.md"), "main holds WORK.md")
+	for _, issue := range []int{trainE2EIssueFirstCar, trainE2EIssueSecondCar} {
+		require.True(t, rig.forge.onMain(trainCarFile(issue)), "main holds issue #%d's car", issue)
+	}
+	require.Equal(t, 2, rig.backend.workerSpawnCount(), "one worker per car; the train builder is not counted")
 }
