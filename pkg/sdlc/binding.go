@@ -481,6 +481,15 @@ type ProjectBinding struct {
 	// profile on a rebind.
 	Profile SDLCProfile `json:"profile,omitempty"`
 
+	// OpenPRCap is the repository's cap on open non-draft pull requests
+	// (SF-TR-02): at the cap a new pull request stays draft, and drafts do
+	// not count. It is a per-repository setting with no built-in number
+	// (owner ruling F11), so Validate refuses a binding without a positive
+	// value; there is no default and no path for a binding written before
+	// the field. A bind replaces the whole record, so every transport
+	// carries it.
+	OpenPRCap int `json:"open_pr_cap"`
+
 	// Epoch identifies this binding of the project: the store draws it at
 	// random when the project is bound, keeps it across updates, and draws a
 	// new one when the project is bound again after an unbind. A reviewer
@@ -580,6 +589,9 @@ func (b *ProjectBinding) Validate() error {
 	}
 	if err := validateRulerList("rulers", b.Rulers); err != nil {
 		return err
+	}
+	if b.OpenPRCap <= 0 {
+		return &InvalidInputError{Field: "open_pr_cap", Message: "is required and must be positive: the repository's cap on open non-draft pull requests has no default"}
 	}
 	if err := b.validateProfile(); err != nil {
 		return err
