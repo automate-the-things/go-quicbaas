@@ -1787,6 +1787,30 @@ test-fips-shard: ## Run shard SHARD of SHARDS of the full unit suite under GODEB
 	printf "$(BLUE)FIPS shard $(SHARD) of $(SHARDS): %s packages$(NC)\n" "$$(printf '%s\n' "$$pkgs" | wc -l)"; \
 	$(FIPS_ONLY_ENV) $(GOTEST) -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
 
+# FIPS_EXCLUDE is what test-fips-gate leaves out of FIPS_PKGS: a package that
+# refuses under fips140=only and has a remediation issue (#772, owner ruling
+# #114). It is empty: every package passes under fips140=only (the 11 that
+# the first #772 run excluded were fixed by #527, #2710 and #1660).
+# One `FIPS_EXCLUDE +=` line per package, with its remediation issue in the
+# comment. RULES: the list may only SHRINK. Remove an entry when its fix
+# lands. Adding one means a change made a compliant package refuse, so fix
+# the change instead. test-fips-gate fails on an entry that names no package,
+# and test/buildgates checks that every entry cites an issue.
+FIPS_EXCLUDE :=
+
+.PHONY: test-fips-gate
+test-fips-gate: ## Run the scoped FIPS gate (ci.yml): FIPS_PKGS minus FIPS_EXCLUDE under GODEBUG=fips140=only
+	@excl=""; \
+	if [ -n "$(strip $(FIPS_EXCLUDE))" ]; then \
+		excl=$$(go list $(FIPS_EXCLUDE)) || { echo "$(RED)$@: a FIPS_EXCLUDE entry names no package; remove or fix it$(NC)"; exit 1; }; \
+	fi; \
+	$(call go_packages,$(FIPS_PKGS),/proto$$); \
+	if [ -n "$$excl" ]; then pkgs=$$(printf '%s\n' "$$pkgs" | grep -vxF -e "$$excl"); fi; \
+	if [ -z "$$pkgs" ]; then echo "$(RED)$@: FIPS_EXCLUDE leaves no package to test$(NC)"; exit 1; fi; \
+	$(call shard_packages,); \
+	printf "$(BLUE)FIPS gate shard $(SHARD) of $(SHARDS): %s packages, %s excluded$(NC)\n" "$$(printf '%s\n' "$$pkgs" | wc -l)" "$$(printf '%s' "$$excl" | grep -c .)"; \
+	$(FIPS_ONLY_ENV) $(GOTEST) -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
+
 .PHONY: test-unit
 test-unit: test ## Alias for test (unit tests only)
 	@# This is now an alias for the test target which already excludes integration tests
@@ -3870,7 +3894,9 @@ coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: th
 # TEST_CHECKS validations) plus one leg per UNIT_PASSES target, each
 # `make <target>`. UNIT_PASSES is COVERAGE_PASSES with the minimal, standard
 # and lean tag passes replaced by the filtered unit-pass-<set> targets, in the
-# same order.
+# same order, plus test-fips-gate: the scoped fips140=only gate runs on every
+# push and pull request as a required unit-pass leg (#772, owner ruling #114),
+# and the full, unexcluded FIPS run stays in nightly.yml.
 # The race shards (coverage-shard) already test every COVER_PKGS package
 # under TEST_TAGS with -race, so a tag pass over a package whose test binary
 # compiles from the same files repeats that run exactly. A tag leg tests only
@@ -3881,7 +3907,7 @@ coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: th
 # pass: every package compiles as in the race run. The filter itself fails on
 # any go list error. make coverage and coverage-passes still run the
 # unfiltered passes; the coverage profile comes only from the race shards.
-UNIT_PASSES := test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker
+UNIT_PASSES := test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker test-fips-gate
 
 .PHONY: unit-pass-list
 unit-pass-list: ## Print UNIT_PASSES, the CI unit-pass matrix legs besides checks (make <target>)

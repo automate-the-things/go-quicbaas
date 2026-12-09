@@ -20,6 +20,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -1340,6 +1341,11 @@ func pssBackendSupported(bt config.BackendType) bool {
 // matches service.PSSSaltLengthAuto (pkg/kms does not import pkg/service).
 const pssSaltLengthAuto = -1
 
+// pssFIPSEnabled reports whether the FIPS 140-3 module is enforcing, where an
+// RSA-PSS salt longer than the hash is refused; tests override it to cover the
+// refusal on any host.
+var pssFIPSEnabled = fips140.Enabled
+
 // pssSaltLengthOption maps a wire salt length to the rsa.PSSOptions value:
 // 0 is rsa.PSSSaltLengthEqualsHash, pssSaltLengthAuto is
 // rsa.PSSSaltLengthAuto, a positive value is kept and any other negative
@@ -1434,6 +1440,11 @@ func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte,
 	// Caller errors are reported as such, not as signing failures.
 	if saltLength > 0 && saltLength > pub.Size()-hash.Size()-2 {
 		return nil, 0, fmt.Errorf("%w: %d is too long for a %d-bit key and %s", ErrPSSSaltLength, saltLength, pub.N.BitLen(), hash)
+	}
+	// FIPS 186-5 §5.4 caps the salt at the hash length, and crypto/rsa
+	// refuses a longer one under fips140=only: that is the caller's error.
+	if saltLength > hash.Size() && pssFIPSEnabled() {
+		return nil, 0, fmt.Errorf("%w: %d is longer than %s's %d bytes, which FIPS 186-5 allows", ErrPSSSaltLength, saltLength, hash, hash.Size())
 	}
 	if len(digest) != hash.Size() {
 		return nil, 0, fmt.Errorf("%w: got %d bytes, %s needs %d", ErrPSSDigestLength, len(digest), hash, hash.Size())
