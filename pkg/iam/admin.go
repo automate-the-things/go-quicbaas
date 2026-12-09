@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // AdminStorage defines the interface for admin assignment persistence operations.
@@ -152,6 +153,17 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 		return nil, api.NewRequiredFieldError("granted_by")
 	}
 
+	// A non-system caller grants only within its own tenant.
+	callerTenant, system, err := callerAssignmentTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !system {
+		if target, ok := tenantIDsWithinTenant(opts.TenantIDs, callerTenant); !ok {
+			return nil, crossTenantAssignmentError("iam.admin.assignment.create", callerTenant, target)
+		}
+	}
+
 	// Generate assignment ID
 	assignmentID, err := generateAdminAssignmentID()
 	if err != nil {
@@ -234,12 +246,20 @@ func (m *AdminManager) GetAssignment(ctx context.Context, id string) (*AdminAssi
 		return nil, api.NewRequiredFieldError("assignment ID")
 	}
 
+	callerTenant, system, err := callerAssignmentTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	assignment, err := m.adminStorage.GetAssignment(ctx, id)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return nil, ErrAdminAssignmentNotFound
 		}
 		return nil, api.NewOperationFailedError("get assignment", err)
+	}
+	if !system && !assignmentWithinTenant(assignment, callerTenant) {
+		return nil, ErrAdminAssignmentNotFound
 	}
 
 	return assignment, nil
@@ -254,6 +274,11 @@ func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts Upd
 		return nil, api.NewRequiredFieldError("assignment ID")
 	}
 
+	callerTenant, system, err := callerAssignmentTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	// Get existing assignment
 	assignment, err := m.adminStorage.GetAssignment(ctx, id)
 	if err != nil {
@@ -261,6 +286,16 @@ func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts Upd
 			return nil, ErrAdminAssignmentNotFound
 		}
 		return nil, api.NewOperationFailedError("get assignment", err)
+	}
+	if !system {
+		if !assignmentWithinTenant(assignment, callerTenant) {
+			return nil, ErrAdminAssignmentNotFound
+		}
+		if opts.TenantIDs != nil {
+			if target, ok := tenantIDsWithinTenant(opts.TenantIDs, callerTenant); !ok {
+				return nil, crossTenantAssignmentError("iam.admin.assignment.update", callerTenant, target)
+			}
+		}
 	}
 
 	// Snapshot before the updates change the assignment in place, so a
@@ -354,6 +389,11 @@ func (m *AdminManager) DeleteAssignment(ctx context.Context, id string) error {
 		return api.NewRequiredFieldError("assignment ID")
 	}
 
+	callerTenant, system, err := callerAssignmentTenant(ctx)
+	if err != nil {
+		return err
+	}
+
 	// Get assignment for audit logging
 	assignment, err := m.adminStorage.GetAssignment(ctx, id)
 	if err != nil {
@@ -361,6 +401,9 @@ func (m *AdminManager) DeleteAssignment(ctx context.Context, id string) error {
 			return ErrAdminAssignmentNotFound
 		}
 		return api.NewOperationFailedError("get assignment", err)
+	}
+	if !system && !assignmentWithinTenant(assignment, callerTenant) {
+		return ErrAdminAssignmentNotFound
 	}
 
 	auditID, err := generateAuditLogID()
@@ -416,6 +459,90 @@ func (m *AdminManager) ListAssignments(ctx context.Context, opts ListAdminAssign
 	}
 
 	return assignments, nil
+}
+
+// ListAssignmentsForCaller lists admin assignments bound to the caller's
+// tenant. A system-tenant caller lists as ListAssignments does; any other
+// caller lists only assignments scoped wholly to its own tenant, and a
+// TenantID filter naming another tenant is refused.
+func (m *AdminManager) ListAssignmentsForCaller(ctx context.Context, opts ListAdminAssignmentsOptions) ([]*AdminAssignment, error) {
+	callerTenant, system, err := callerAssignmentTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if system {
+		return m.ListAssignments(ctx, opts)
+	}
+
+	if opts.TenantID == "" {
+		opts.TenantID = callerTenant
+	} else if opts.TenantID != callerTenant {
+		return nil, crossTenantAssignmentError("iam.admin.assignment.list", callerTenant, opts.TenantID)
+	}
+
+	assignments, err := m.ListAssignments(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	within := make([]*AdminAssignment, 0, len(assignments))
+	for _, a := range assignments {
+		if assignmentWithinTenant(a, callerTenant) {
+			within = append(within, a)
+		}
+	}
+	return within, nil
+}
+
+// callerAssignmentTenant resolves the caller's tenant from the request
+// context and reports whether it is the system tenant. An unbound tenant
+// fails closed with the tenantctx forbidden error.
+func callerAssignmentTenant(ctx context.Context) (tenant string, system bool, err error) {
+	tenant, err = tenantctx.FromContext(ctx, "iam.admin.assignment")
+	if err != nil {
+		return "", false, err
+	}
+	return tenant, tenantctx.IsSystem(tenant), nil
+}
+
+// assignmentWithinTenant reports whether an assignment is scoped wholly to
+// tenantID: it names at least one tenant and every entry is tenantID. An
+// empty TenantIDs is system-tenant scope, never within a customer tenant.
+func assignmentWithinTenant(a *AdminAssignment, tenantID string) bool {
+	if a == nil {
+		return false
+	}
+	_, ok := tenantIDsWithinTenant(a.TenantIDs, tenantID)
+	return ok
+}
+
+// tenantIDsWithinTenant reports whether tenantIDs is non-empty and names
+// only tenantID. When it is not, it returns the first offending entry, or
+// the system tenant for an empty set.
+func tenantIDsWithinTenant(tenantIDs []string, tenantID string) (string, bool) {
+	if len(tenantIDs) == 0 {
+		return tenantctx.SystemTenantID, false
+	}
+	for _, t := range tenantIDs {
+		if t != tenantID {
+			return t, false
+		}
+	}
+	return "", true
+}
+
+// crossTenantAssignmentError is the forbidden error for a non-system caller
+// that names a tenant other than its own in an assignment operation.
+func crossTenantAssignmentError(op, caller, target string) error {
+	return &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   "iam.admin",
+		Err: &tenantctx.CrossTenantError{
+			Operation:    op,
+			CallerTenant: caller,
+			TargetTenant: target,
+		},
+	}
 }
 
 // CheckPermission checks if an admin user has the required permission.
