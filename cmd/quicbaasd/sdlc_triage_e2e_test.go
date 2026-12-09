@@ -233,3 +233,50 @@ func TestSDLCTriage_VerdictsLandAsLabelAndComment(t *testing.T) {
 	require.Contains(t, judged, askingTitle, "the triage agent never judged #82")
 	require.Positive(t, rig.triage.spawnCount(), "triage did not run on the binding's triage agent")
 }
+
+// judgedCount is how many times the triage agent was prompted about title.
+func (b *e2eTriageBackend) judgedCount(title string) int {
+	n := 0
+	for _, judged := range b.judgedTitles() {
+		if judged == title {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSDLCTriage_AReadyIssueIsDeliveredAndAnUndeclaredReplyIsNot(t *testing.T) {
+	const (
+		readyTitle      = "Fix the widget"
+		undeclaredTitle = "The gadget could be nicer"
+	)
+	rig := startTriageFactory(t, map[string]string{
+		readyTitle: "The objective is scoped and verifiable against the widget's tests.\n\n" +
+			sdlc.TriageDeclarationMarker + " " + "ready",
+		// No marker at all: the reply reads as a verdict to a person, and
+		// is none to the runner.
+		undeclaredTitle: "I looked at the gadget and this seems fine to start on.",
+	})
+	loopForge.setVerdictOnOpen("APPROVED")
+	putUnlabelledIssue(91, readyTitle)
+	putUnlabelledIssue(92, undeclaredTitle)
+
+	job := awaitJob(t, rig.srv, orchestration.JobStateCompleted)
+	delivery, err := rig.srv.SDLCService().Delivery(factoryCtx(), loopE2ETenant, taskOfJob(t, rig.srv, job))
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(delivery.Branch, "issue/91-"), "the delivered branch %q is not the ready issue's", delivery.Branch)
+	prs := loopForge.pullRequests()
+	require.Len(t, prs, 1, "expected exactly one pull request, for the ready issue")
+	require.True(t, prs[0].Merged, "the ready issue's pull request was not merged")
+
+	// The undeclared issue is judged again on every pass; two judgements
+	// show a pass after the first left it as it was.
+	require.Eventually(t, func() bool { return rig.triage.judgedCount(undeclaredTitle) >= 2 },
+		90*time.Second, 50*time.Millisecond, "the undeclared issue was not judged again")
+	requireNoFailedTriageJob(t, rig)
+
+	require.Empty(t, loopForge.issueLabels(92), "an undeclared reply labelled the issue")
+	require.Empty(t, loopForge.commentsOn(92), "an undeclared reply was written to the issue")
+	require.Len(t, loopForge.pullRequests(), 1, "an undeclared reply opened a pull request")
+	require.Equal(t, 1, rig.backend.workerSpawnCount(), "a worker was spawned for an issue no verdict admitted")
+}
