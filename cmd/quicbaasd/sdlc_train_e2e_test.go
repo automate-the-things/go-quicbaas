@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -86,6 +87,11 @@ type trainForge struct {
 	// those that have; together is closed when the last one asks.
 	held, asked map[int]bool
 	together    chan struct{}
+	// queuing are the cars the gate released and the queue does not yet
+	// hold; inQueue reports whether it holds them all (the rig reads the
+	// node's store). See awaitQueued.
+	queuing []int
+	inQueue func(numbers []int) bool
 }
 
 func newTrainForge(repo string) *trainForge {
@@ -123,7 +129,9 @@ func registerTrainForge(t *testing.T, f *trainForge) {
 	trainForgeNow.Store(f)
 	registerTrainForgeOnce.Do(func() {
 		sdlc.RegisterForgeFactory(trainE2EForge, func(sdlc.ForgeConfig, sdlc.ForgeCredentials, sdlc.ForgeTransport) (sdlc.ForgeBackend, error) {
-			return trainForgeNow.Load(), nil
+			f := trainForgeNow.Load()
+			f.awaitQueued()
+			return f, nil
 		})
 	})
 }
@@ -348,8 +356,65 @@ func (f *trainForge) gateFor(number int) chan struct{} {
 		return f.together
 	}
 	close(f.together)
+	f.queuing = f.queuing[:0]
+	for held := range f.held {
+		f.queuing = append(f.queuing, held)
+	}
 	f.together, f.held, f.asked = nil, nil, nil
 	return nil
+}
+
+// trainE2EQueueWait bounds awaitQueued: a forge handed out after it only
+// lets a train form with fewer cars, never stalls the daemon.
+const trainE2EQueueWait = 10 * time.Second
+
+// awaitQueued holds a forge being handed out until the queue holds every
+// car the gate released.
+//
+// THE GATE ALONE STILL RACES THE TRAIN. The cars leave the gate together,
+// but the first to queue wakes the train, and a train forms in tens of
+// milliseconds: the other car, a few store writes behind, rode a train of
+// its own in a full run. The train resolves its forge as it forms, before
+// it picks its cars, so it is held here until both are queued. Only the
+// train is held: a car's job asks for a forge between the gate and its queue
+// entry too, and holding it held the very entry the train waits on.
+func (f *trainForge) awaitQueued() {
+	if !trainResolving() {
+		return
+	}
+	deadline := time.Now().Add(trainE2EQueueWait)
+	for {
+		f.gmu.Lock()
+		queuing, inQueue := append([]int(nil), f.queuing...), f.inQueue
+		f.gmu.Unlock()
+		if len(queuing) == 0 || inQueue == nil || inQueue(queuing) || time.Now().After(deadline) {
+			f.gmu.Lock()
+			f.queuing = nil
+			f.gmu.Unlock()
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// trainSolveFrame is the train runner's frame that resolves its forge as a
+// train forms.
+const trainSolveFrame = "/pkg/sdlc.(*trainRun).resolve"
+
+// trainResolving reports whether the train runner is the one asking for a
+// forge: the factory is handed no caller, so the stack names it.
+func trainResolving() bool {
+	pcs := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, trainSolveFrame) {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 // trainPullRequests lists the queue/ pull requests the forge was asked to open.
@@ -453,6 +518,24 @@ func startTrainFactory(t *testing.T, issues map[int]string) *trainRig {
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 	backend := newE2EBackend()
 	projectID := registerTrainProject(t, srv, backend, repo)
+	forge.gmu.Lock()
+	forge.inQueue = func(numbers []int) bool {
+		entries, err := srv.SDLCService().Store().ListTrainEntries(factoryCtx(), loopE2ETenant, projectID)
+		if err != nil {
+			return false
+		}
+		held := map[int]bool{}
+		for _, entry := range entries {
+			held[entry.PullRequest] = true
+		}
+		for _, number := range numbers {
+			if !held[number] {
+				return false
+			}
+		}
+		return true
+	}
+	forge.gmu.Unlock()
 	return &trainRig{srv: srv, backend: backend, forge: forge, projectID: projectID, repo: repo}
 }
 
