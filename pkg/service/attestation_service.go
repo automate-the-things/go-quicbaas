@@ -95,6 +95,12 @@ type AttestationService interface {
 	// certificate, quote, optional event log — against stored, signed
 	// reference values and returns the attestation result.
 	AppraiseQuote(ctx context.Context, req *AppraiseQuoteRequest) (*AttestationResult, error)
+
+	// PutClusterManifest verifies a signed cluster manifest against the manifest-signer endorsements and stores it as the tenant's current manifest, refusing a version that does not advance.
+	PutClusterManifest(ctx context.Context, req *PutClusterManifestRequest) (*ClusterManifest, error)
+
+	// GetClusterManifest returns the tenant's current verified cluster manifest.
+	GetClusterManifest(ctx context.Context) (*ClusterManifest, error)
 }
 
 // ContainerAttestor is the application-supplied orchestration hook the

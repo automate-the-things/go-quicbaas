@@ -11,6 +11,7 @@ import (
 
 	"github.com/opencontainers/go-digest"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/provenance"
 )
@@ -100,6 +101,76 @@ var (
 	// manifest stored.
 	ErrNoClusterManifest = stderrors.New("no signed cluster manifest is stored")
 )
+
+// PutClusterManifestRequest carries a signed cluster manifest to store.
+type PutClusterManifestRequest struct {
+	// SignedManifest is the JSON of the DSSE-signed manifest
+	// SignClusterManifest returns.
+	SignedManifest []byte `json:"signed_manifest"`
+}
+
+// clusterManifests returns the tenant manifest store over the service's
+// attestation store, which must support conditional writes.
+func (s *attestationService) clusterManifests(op string) (*ClusterManifests, error) {
+	store, err := s.verifierStore(op)
+	if err != nil {
+		return nil, err
+	}
+	atomic, ok := store.(AtomicAttestationStore)
+	if !ok {
+		return nil, verifierError(op, errors.ErrUnavailable, ErrClusterManifestConfig)
+	}
+	return &ClusterManifests{svc: s, store: atomic}, nil
+}
+
+// PutClusterManifest verifies a signed cluster manifest against the
+// manifest-signer endorsements and stores it as the tenant's current
+// manifest. A version that does not advance the stored one is a conflict.
+func (s *attestationService) PutClusterManifest(ctx context.Context, req *PutClusterManifestRequest) (*ClusterManifest, error) {
+	const op = "AttestationService.PutClusterManifest"
+	if req == nil {
+		return nil, ErrAttestationNilRequest
+	}
+	if len(req.SignedManifest) == 0 {
+		return nil, verifierError(op, errors.ErrInvalidInput, stderrors.New("signed_manifest is required"))
+	}
+	var signed provenance.Signed
+	if err := json.Unmarshal(req.SignedManifest, &signed); err != nil {
+		return nil, verifierError(op, errors.ErrInvalidInput, fmt.Errorf("signed_manifest: %w", err))
+	}
+	manifests, err := s.clusterManifests(op)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := manifests.verify(ctx, &signed); err != nil {
+		return nil, verifierError(op, errors.ErrInvalidInput, err)
+	}
+	m, err := manifests.Put(ctx, &signed)
+	if err != nil {
+		if stderrors.Is(err, ErrClusterManifestRollback) {
+			return nil, verifierError(op, errors.ErrConflict, err)
+		}
+		return nil, verifierError(op, errors.ErrUnavailable, err)
+	}
+	return m, nil
+}
+
+// GetClusterManifest returns the tenant's current verified cluster manifest.
+func (s *attestationService) GetClusterManifest(ctx context.Context) (*ClusterManifest, error) {
+	const op = "AttestationService.GetClusterManifest"
+	manifests, err := s.clusterManifests(op)
+	if err != nil {
+		return nil, err
+	}
+	m, err := manifests.Current(ctx)
+	if err != nil {
+		if stderrors.Is(err, ErrNoClusterManifest) {
+			return nil, verifierError(op, errors.ErrNotFound, err)
+		}
+		return nil, verifierError(op, errors.ErrInternal, err)
+	}
+	return m, nil
+}
 
 // ClusterManifests stores the signed cluster manifest in the Verifier's
 // go-qrdb store, one current manifest per tenant, and is the
