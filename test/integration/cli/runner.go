@@ -17,7 +17,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -29,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	quicli "github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -291,34 +291,13 @@ func systemAdminSessionEnv() ([]string, error) {
 	}
 
 	tokenPath := filepath.Join(systemAdminSession.home, ".quicbaas", "token")
-	if err := writeSessionToken(tokenPath, bearer, expiresAt); err != nil {
+	// Concurrent tests share this HOME, so CLI processes may be reading the
+	// token while it is replaced; SaveToken renames a complete file over it.
+	if err := quicli.SaveToken(tokenPath, &quicli.TokenData{AccessToken: bearer, ExpiresAt: expiresAt, TokenType: "Bearer"}); err != nil {
 		return nil, err
 	}
 
 	return append(os.Environ(), "HOME="+systemAdminSession.home), nil
-}
-
-// writeSessionToken writes bearer at path in the session-envelope format the
-// CLI's token manager reads.
-func writeSessionToken(path, bearer string, expiresAt time.Time) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	payload := struct {
-		AccessToken  string    `json:"access_token"`
-		RefreshToken string    `json:"refresh_token"`
-		ExpiresAt    time.Time `json:"expires_at"`
-		TokenType    string    `json:"token_type"`
-	}{
-		AccessToken: bearer,
-		ExpiresAt:   expiresAt,
-		TokenType:   "Bearer",
-	}
-	data, err := json.Marshal(&payload)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0o600)
 }
 
 // ActAsDataPlane makes the runner act as the data-plane principal
@@ -345,7 +324,7 @@ func (r *TestRunner) dataPlaneSession() (args, env []string) {
 	bearer := helpers.AuthDataPlane(r.t, restEndpoints[0])
 	tenantID := helpers.DataPlaneTenantID(r.t, restEndpoints[0])
 	tokenPath := filepath.Join(r.dataPlaneHome, ".quicbaas", "token")
-	if err := writeSessionToken(tokenPath, bearer, time.Now().Add(5*time.Minute)); err != nil {
+	if err := quicli.SaveToken(tokenPath, &quicli.TokenData{AccessToken: bearer, ExpiresAt: time.Now().Add(5 * time.Minute), TokenType: "Bearer"}); err != nil {
 		r.t.Fatalf("[%s] data-plane session token: %v", r.transport, err)
 	}
 	return []string{"--tenant", tenantID}, append(os.Environ(), "HOME="+r.dataPlaneHome)

@@ -319,6 +319,12 @@ type User struct {
 	// (e.g. a renewed or additional PIV card). Empty unless the user has bound at
 	// least one certificate.
 	CertBindings []qrdbsdk.CertBinding `json:"cert_bindings,omitempty" yaml:"cert_bindings,omitempty"`
+
+	// RoleBindings holds go-qrdb's tenant-scoped role grants for this user.
+	// They are additive to Roles. Whether a binding may name a tenant other
+	// than the user's own is the store's rule (go-qrdb refuses it for a
+	// non-system user), not restated here.
+	RoleBindings []qrdbsdk.RoleBinding `json:"role_bindings,omitempty" yaml:"role_bindings,omitempty"`
 }
 
 // CanAuthenticate reports whether this account's state permits authentication.
