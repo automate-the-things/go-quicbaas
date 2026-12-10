@@ -227,8 +227,8 @@ pre-side-effect chokepoint and both deny-by-default:
 Planned, not yet implemented: the Tenant Agent row is `future` (see
 [SPEC.md](../SPEC.md)), and go-quicbaas keeps no identity, role or
 credential model of its own for it. The design below is what the
-successor PR to PR #2462 builds, after go-qrdb#1877 is pinned. See the
-[plan](../plans/1695.md).
+row's PR builds (branch `row/1695-tenant-agent-plan`), after go-qrdb#1877
+is pinned. See the [plan](../plans/1695.md).
 
 Each tenant will have exactly one Tenant Agent. It keeps the tenant's
 priorities and milestones and reports to the owner. Its appointment and
@@ -244,8 +244,8 @@ its plan are records in `pkg/orchestration`, one of each per tenant.
   only after that lands; until then go-quicbaas has no tenant-agent role,
   grant or Tenant Agent code.
 - Dependency: binding the first Admin at tenant creation, atomically, is
-  automate-the-things/go-qrdb#1876. Both go-qrdb issues land before
-  PR #2462.
+  automate-the-things/go-qrdb#1876. Both go-qrdb issues land, and the pin
+  moves to a release carrying them, before any Tenant Agent code merges.
 
 ## Rejected alternatives
 
