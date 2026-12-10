@@ -193,11 +193,11 @@ func TestDynamicSecretsCredentialLivesInStoreUntilRevoked(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), restTimeout)
 		status, _, err = retrieveCredential(ctx, bearer, name)
 		cancel()
-		if err == nil && (status < 200 || status >= 300) {
+		if err == nil && status == http.StatusNotFound {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("credential %s still retrievable 15s after its lease was revoked (status %d, err %v)",
+			t.Fatalf("credential %s not reported not-found 15s after its lease was revoked (last status %d, err %v)",
 				name, status, err)
 		}
 		time.Sleep(500 * time.Millisecond)
