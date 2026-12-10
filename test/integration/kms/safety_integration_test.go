@@ -609,6 +609,76 @@ func TestRESTExportKey(t *testing.T) {
 	})
 }
 
+// =============================================================================
+// REST API Tests - DEK Safety Operations (New)
+// =============================================================================
+
+// TestRESTDEKSafetyOperations tests DEK safety operations via REST API.
+func TestRESTDEKSafetyOperations(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	endpoints := helpers.GetRESTEndpoints()
+	client := NewRESTClient(endpoints[0])
+
+	dekPath := generateUniqueKeyName("rest-dek-safety-test")
+
+	// Create DEK first
+	createResp, err := client.CreateDEK(ctx, &service.CreateDEKRequest{
+		Path:        dekPath,
+		Description: "REST DEK safety test",
+	})
+	require.NoError(t, err, "CreateDEK should be available via REST")
+	require.NotNil(t, createResp)
+	defer func() {
+		client.DeleteDEK(ctx, &service.DeleteDEKRequest{Path: dekPath, Force: true})
+	}()
+
+	t.Run("set DEK safety via REST", func(t *testing.T) {
+		resp, err := client.SetDEKSafety(ctx, &service.SetDEKSafetyRequest{
+			Path:           dekPath,
+			MaxOperations:  100000,
+			MaxBytes:       50 * 1024 * 1024, // 50MB
+			WarningPercent: 70,
+		})
+		require.NoError(t, err, "SetDEKSafety should be available via REST")
+
+		require.NotNil(t, resp)
+		assert.Equal(t, dekPath, resp.Path)
+	})
+
+	t.Run("clear DEK safety via REST", func(t *testing.T) {
+		resp, err := client.ClearDEKSafety(ctx, &service.ClearDEKSafetyRequest{
+			Path: dekPath,
+		})
+		require.NoError(t, err, "ClearDEKSafety should be available via REST")
+
+		require.NotNil(t, resp)
+		assert.Equal(t, dekPath, resp.Path)
+	})
+
+	t.Run("get DEK status via REST", func(t *testing.T) {
+		resp, err := client.GetDEKStatus(ctx, &service.GetDEKStatusRequest{
+			Path: dekPath,
+		})
+		require.NoError(t, err, "GetDEKStatus should be available via REST")
+
+		require.NotNil(t, resp)
+		require.NotNil(t, resp.DEK)
+		assert.Equal(t, dekPath, resp.DEK.Path)
+	})
+
+	t.Run("set default DEK via REST", func(t *testing.T) {
+		resp, err := client.SetDefaultDEK(ctx, &service.SetDefaultDEKRequest{
+			Path: dekPath,
+		})
+		require.NoError(t, err, "SetDefaultDEK should be available via REST")
+
+		require.NotNil(t, resp)
+		assert.Equal(t, dekPath, resp.Path)
+	})
+}
+
 // TestRESTKeySafety tests key safety operations via REST API.
 func TestRESTKeySafety(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
