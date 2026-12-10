@@ -121,7 +121,7 @@ module owns besides the delivery.
 | `discovery` | `poll`, `webhook` or `both` (the default) | [architecture.md](architecture.md) |
 | `readiness` | What an issue must satisfy before it becomes a Task | [../software-factory/admission-and-readiness.md](../software-factory/admission-and-readiness.md) |
 | `onboarding` | What provisioning writes to the forge and what conformance checks | [Onboarding a repository](architecture.md#onboarding-a-repository) |
-| `merge_train` | Whether approved pull requests land through the train; on by default | [merge-train.md](merge-train.md) |
+| `merge_train` | Retired: accepted and validated, read by nothing; an epic's lanes land on its one pull request | [merge-train.md](merge-train.md) |
 | `clustering` | Whether triage adopts related ready issues as one task; on by default | [triage.md](triage.md#clustering--related-ready-issues-become-one-task) |
 | `rulers` | Forge logins with owner-ruling authority for this project | below |
 
@@ -329,7 +329,6 @@ sdlc:
   triage_sweep_interval: 15m        # re-triage every bound project
   review_sweep_interval: 5m         # review green, unjudged pull requests
   unblock_sweep_interval: 10m       # readmit blocked tasks whose condition cleared
-  train_sweep_interval: 5m          # start a merge train where a change waits
   worker_image:                     # the scheduled, gated refresh; see "The worker image"
     enabled: true
     repository: quicbaas-software-factory-worker

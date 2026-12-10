@@ -1482,8 +1482,7 @@ func (s *runnerRun) conversationToCarry(ctx context.Context) (carriedConversatio
 // a commit, so every later attempt would verify the same commits and refuse
 // identically — go-luks2 task 143c280a spent its attempts exactly that way on
 // PR #194's pre-rotation commits. The park carries FaultUntrustedSigner, an
-// operator fault, so the attempt is refunded; the merge train parks an
-// ejected car the same way (trainEjected).
+// operator fault, so the attempt is refunded.
 func (s *runnerRun) refusedPush(err error) (orchestration.JobState, error) {
 	var unsigned *UnsignedCommitError
 	if errors.As(err, &unsigned) {
