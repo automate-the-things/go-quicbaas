@@ -1944,7 +1944,7 @@ integration-test-orchestration-gpu: ## Run GPU-accelerated orchestration integra
 # or a path matches no tracked file. A change to a path no row owns runs
 # every feature.
 INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
-	cache-redis cli cluster containerruntime dataplane durability embedded \
+	cache-redis cli cluster containerruntime dataplane dek durability embedded \
 	fleet-enrollment fleet-runtime forge-gitea forge-github iam init kms lifecycle login mcp merge-result messaging \
 	multiprotocol observability orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
@@ -1964,6 +1964,7 @@ FEATURE_PATHS_cli               := test/integration/cli/
 FEATURE_PATHS_cluster           := test/integration/cluster/
 FEATURE_PATHS_containerruntime  := test/integration/containerruntime/ internal/containerruntime/
 FEATURE_PATHS_dataplane         := test/integration/dataplane/
+FEATURE_PATHS_dek               := test/integration/dek/
 FEATURE_PATHS_durability        := test/integration/durability/
 FEATURE_PATHS_embedded          := test/integration/embedded/
 FEATURE_PATHS_fleet-enrollment  := test/integration/fleet_enrollment/
