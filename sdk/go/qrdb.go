@@ -16,12 +16,14 @@ package quicbaas
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -815,15 +817,28 @@ func (c *client) buildQRDBClient() (*qrdbsdk.Client, error) {
 	// RPC. QuicBaaS does not export that RPC, so the health check fails
 	// even though the connection itself is healthy and other RPCs (like
 	// BarrierStatus) work. We swallow that one specific error so the SDK
-	// stays usable.
+	// stays usable. The pinned go-qrdb reports a server that refuses the
+	// connect-time Health probe as Unauthenticated with a typed
+	// *RequestError for the Health method rather than as a failed health
+	// check; that is the same answered probe and is swallowed the same way.
+	// The probe carries no data-call credential: every data call still
+	// carries its own bearer and the server still refuses one without it.
 	connectCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if connErr := t.Connect(connectCtx); connErr != nil {
-		if !strings.Contains(connErr.Error(), "health check failed") {
+		if !strings.Contains(connErr.Error(), "health check failed") && !qrdbHealthProbeRefused(connErr) {
 			return nil, connErr
 		}
 	}
 	return qrdbsdk.NewClient(t)
+}
+
+// qrdbHealthProbeRefused reports whether err is the pinned go-qrdb
+// transport's typed Unauthenticated refusal of the connect-time Health probe.
+func qrdbHealthProbeRefused(err error) bool {
+	var reqErr *qrdbtransport.RequestError
+	return errors.As(err, &reqErr) && reqErr.Method == "Health" &&
+		reqErr.StatusCode == int(codes.Unauthenticated)
 }
 
 // buildQRDBTransport constructs the go-qrdb transport that matches the active
