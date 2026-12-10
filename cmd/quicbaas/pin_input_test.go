@@ -64,8 +64,8 @@ func TestBarrierInit_PINsFromFiles(t *testing.T) {
 	fc, err := runBarrierInit(t, "USR123\n", "--so-pin-file", so, "--user-pin-file", "-")
 	require.NoError(t, err)
 	require.NotNil(t, fc.lastInitReq)
-	assert.Equal(t, "SO123", fc.lastInitReq.SOPin)
-	assert.Equal(t, "USR123", fc.lastInitReq.UserPin)
+	assert.Equal(t, "SO123", string(fc.lastInitReq.SOPin))
+	assert.Equal(t, "USR123", string(fc.lastInitReq.UserPin))
 }
 
 // TestBarrierInit_PINsFromEnv adopts the variables quicbaasd init reads.
@@ -172,16 +172,16 @@ func TestResolvePINs_NoGlobalHoldsAPIN(t *testing.T) {
 		"--so-pin-file", writePINFile(t, "so.pin", "SO123\n"), "--user-pin-file", "-")
 	require.NoError(t, err)
 	require.NotNil(t, fc.lastInitReq)
-	assert.Equal(t, "SO123", fc.lastInitReq.SOPin)
-	assert.Equal(t, "USR123", fc.lastInitReq.UserPin)
+	assert.Equal(t, "SO123", string(fc.lastInitReq.SOPin))
+	assert.Equal(t, "USR123", string(fc.lastInitReq.UserPin))
 	assert.Empty(t, barrierSOPin, "a package global still holds the SO PIN")
 	assert.Empty(t, barrierUserPin, "a package global still holds the user PIN")
 
 	fc, err = runBarrierInit(t, "", "--so-pin", "argvso", "--user-pin", "argvuser")
 	require.NoError(t, err)
 	require.NotNil(t, fc.lastInitReq)
-	assert.Equal(t, "argvso", fc.lastInitReq.SOPin)
-	assert.Equal(t, "argvuser", fc.lastInitReq.UserPin)
+	assert.Equal(t, "argvso", string(fc.lastInitReq.SOPin))
+	assert.Equal(t, "argvuser", string(fc.lastInitReq.UserPin))
 	assert.Empty(t, barrierSOPin, "the argv SO PIN is still held by its global")
 	assert.Empty(t, barrierUserPin, "the argv user PIN is still held by its global")
 }
