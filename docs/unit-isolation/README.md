@@ -13,4 +13,6 @@ A unit template names an isolation class, `node` by default; the `confidential-v
 
 The Confidential Containers runtime class names for SEV-SNP and TDX guests (`kata-qemu-snp`, `kata-qemu-tdx`) are accepted as aliases of the `confidential-vm` class
 
+The hardware a `confidential-vm` unit runs on is selected by attested platform class, a value from go-xkms's registry of evidence formats; a new platform needs a registered format and a sandbox provider, and no change to the manifest
+
 Seam: go-trusted-platform implements the sandbox provider

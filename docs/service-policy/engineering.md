@@ -28,7 +28,12 @@ schema follows the stability rule of SPEC row `public-surface-stability`: from
 the version 1 freeze a spec changes only by adding optional fields; an
 incompatible change is a new kind name.
 
-`SignedDocument` adds `key_id` and `signature`. The signed bytes are
+`SignedDocument` adds `key_id` and `signature`. No signature algorithm is
+fixed: the scheme is that of the key `key_id` names, an identified parameter
+negotiated per the cryptographic agility contract (go-xkms
+`docs/crypto-agility/engineering.md`); a verifier refuses a scheme outside the tenant's
+policy. When a scheme is retired, stored documents are re-signed through the
+tenant key's rotation. The signed bytes are
 `Document.Payload()`: the document as JSON with `spec` compacted. The tenant's
 key signs through go-xkms (`policy.Signer`) and go-xkms verifies
 (`policy.Verifier`). `Engine.Load` verifies the signature and validates the
@@ -78,7 +83,8 @@ Rules:
 - A selector never crosses tenants. A peer outside the tenant is named by
   CIDR only (§4).
 - An attested attribute (platform class, processor generation, TCB level) is
-  never a label. It is written by go-xkms's Verifier from appraised evidence
+  never a label. The platform class is a value from go-xkms's registry of
+  evidence formats, not a closed list. It is written by go-xkms's Verifier from appraised evidence
   and read from the attestation result.
 
 ## 4. The `workload-network` kind

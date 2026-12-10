@@ -65,10 +65,15 @@ document cannot name another.
 
 ### 1.3 Signature
 
-A descriptor is applied only as a signed document. The signature is a DSSE
-envelope over the document's bytes as submitted, made with the tenant's release
-signing key through go-xkms (row `release-signing-key`), the form in which the
-cluster manifest and image provenance are signed (`pkg/provenance`). The
+A descriptor is applied only as a signed document, signed over its bytes as
+submitted with the tenant's release signing key through go-xkms (row
+`release-signing-key`). No algorithm is fixed here: the signature scheme is an
+identified parameter inside what is signed, negotiated per the cryptographic agility contract (go-xkms
+`docs/crypto-agility/engineering.md`), and a
+verifier never accepts a scheme outside the tenant's policy. Default envelope:
+DSSE, the form in which the cluster manifest and image provenance are signed
+(`pkg/provenance`). The same rule holds for every digest in this schema: a
+digest string carries its algorithm identifier; default SHA-256. The
 service plane verifies the envelope before it parses `spec`, stores the
 envelope with the document, and refuses an unsigned document, a signature that
 does not verify, and a signer that is not the tenant's. A descriptor set is a
@@ -92,6 +97,7 @@ is built. This document names each kind by what it describes.
 | The policy kind | A policy document: `kind`, `version` and `spec` of the [policy model](../service-policy/engineering.md) | `service-policy` |
 | The volume kind | §6 | `orchestration-volumes` |
 | The exposure kind | §7 | `native-descriptor`; enforced by go-trusted-platform |
+| The static-unit manifest kind | §7a | `static-units`; read from the node package, never applied through the API |
 
 ## 3. Service `spec`
 
@@ -139,7 +145,8 @@ One sandbox: one address, one identity, one network namespace.
 |---|---|---|---|---|
 | `containers` | list (§4.1) | required | At least one container with role `main`; names unique | More than one container is refused until `unit-composition` |
 | `volumes` | list (§4.3) | empty | Names unique | served |
-| `isolationClass` | string | `node` | `node` or `confidential-vm`; the aliases of row `unit-isolation` resolve to `confidential-vm` | Any value but `node` is refused until `unit-isolation` |
+| `class` | string | `container` | `container` or `process` (§4.5) | `process` is refused until `unit-process-class` |
+| `isolationClass` | string | `node` | `node` or `confidential-vm`; the hardware a `confidential-vm` unit runs on is selected by attested platform class, a value from go-xkms's registry of evidence formats, never a list in this schema; the aliases of row `unit-isolation` resolve to `confidential-vm` | Any value but `node` is refused until `unit-isolation` |
 | `restartPolicy` | string | `Always` for a service, `OnFailure` for a job | `Always`, `OnFailure` or `Never`; a job refuses `Always` | A service refuses any value but `Always` until `unit-health` |
 | `privilegeClass` | string | empty | Empty or `broker`; `broker` is admitted only for an operator's own services | served |
 | `hostname` | string | the instance name | A DNS label | served |
@@ -206,6 +213,40 @@ and with the renewal the workload identity contract fixes (go-xkms
 `docs/attested-workload-identity/engineering.md`). The node agent delivers
 and renews them; a container never asks for them.
 
+### 4.5 Unit class `process`
+
+A unit of class `process` runs a signed binary as a host process under the
+node agent's supervisor (rows `unit-process-class`, `unit-supervision`). It
+has one container entry, whose fields change meaning as follows.
+
+| Field | In a `process` unit |
+|---|---|
+| `image` | Not set |
+| `binary.path` | Required: the absolute path of the binary in the node image or the node package |
+| `binary.digest` | Required: the digest of the binary, with its algorithm identifier; the launch is refused when the file does not match |
+| `command`, `args`, `env`, `workingDir`, `resources` | As for a container |
+| `securityContext` | The capabilities, seccomp profile, uid and gid come only from the unit's signed policy; a template that asks for more than the policy grants is refused at admission |
+| `volumeMounts`, probes | Not set; readiness and watchdog use the supervisor's notify socket |
+
+A `process` unit has no sandbox network of its own unless its policy grants
+one; its cgroup is one leaf under the agent's unit hierarchy. Its launch
+measurement is the binary digest, the configuration hash and the policy hash,
+recorded as a container's is. `isolationClass` must be `node`.
+
+### 4.6 Supervision
+
+Fields of the unit template read by the supervisor (row `unit-supervision`).
+
+| Field | Type | Default | Validation |
+|---|---|---|---|
+| `supervision.restartBackoffSeconds` | `{initial, max}` | set by the agent | `initial` 1 or more, `max` not below `initial` |
+| `supervision.restartBudget` | `{count, windowSeconds}` | set by the agent | A unit that restarts more than `count` times in the window is left down and reported |
+| `supervision.watchdogSeconds` | integer | absent | When set, a unit that does not report on the notify socket within the interval is restarted |
+| `supervision.after` | list of unit names | empty | Units of the same node that must be ready first; a cycle is refused |
+
+Stop, start and restart act on one unit and never on another unit or on the
+agent.
+
 ## 5. Job `spec`
 
 Refused whole until `service-jobs`.
@@ -244,6 +285,32 @@ Stored and served here; enforced by go-trusted-platform's `service-vip` and
 | `address` | string | `cluster` | `cluster` (a stable address in the tenant's network), `headless` (names resolve to ready instances) or `loadBalancer` |
 | `ports` | list of `{name, port, targetPort}` | every port of the service | `targetPort` names a port of the service |
 | `routes` | list of `{host, path, port}` | empty | HTTP routes by host and path prefix; `port` names a port of the service |
+
+## 7a. Static-unit manifest
+
+The units a node agent starts before the store is reachable (row
+`static-units`). It ships in the node package.
+
+| Field | Type | Rule |
+|---|---|---|
+| `apiVersion`, `kind` | string | The envelope of §1; the kind is the static-unit manifest kind |
+| `metadata.name` | string | The node role the manifest is for |
+| `spec.units` | list | Each entry is a `metadata.name` and a unit template (§4) of class `process` or `container`; a container unit's image must be present in the node image, since no registry is reachable |
+| `spec.order` | list of unit names | Start order; `supervision.after` also applies |
+
+Rules:
+
+- The manifest is signed as §1.3 says and verified against a public key
+  pinned in the node's measured configuration. A manifest that fails
+  verification starts nothing.
+- Each static unit is measured before it starts.
+- A static unit runs under the node's identity. It receives no tenant secret
+  and no service identity before the store and the Verifier are reachable.
+- Once the store is reachable the controller reconciles each static unit to
+  its stored manifest: an equal unit is adopted without a restart, a
+  different one is rolled out as any release is.
+- The last applied desired state of a static unit is kept on the node, so a
+  unit that the store's reachability depends on restarts without the store.
 
 ## 8. Release and instance records
 

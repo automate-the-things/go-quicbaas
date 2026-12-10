@@ -14,3 +14,5 @@ The node agent obtains a unit instance's x509-SVID and the secrets it references
 A native unit and a Pod receive the same identity at the same path in the unit
 
 Seam: the consuming side of go-xkms `attested-workload-identity` and `attested-key-release`
+
+Key types, the release wrap and the evidence-binding hash are identified parameters of those two contracts, negotiated per the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`); this row fixes none

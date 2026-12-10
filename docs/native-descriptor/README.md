@@ -14,3 +14,5 @@ A signed descriptor set (services, jobs, policies, volumes, exposure) is stored 
 The descriptor is the `services` manifest: its envelope, fields, defaults and validation are the unit and native descriptor schema ([native-descriptor/engineering.md](../native-descriptor/engineering.md)), written in Kubernetes' envelope and field names where the concepts are the same; a Kubernetes manifest is an input translated into it, never the stored form
 
 Seam: go-trusted-platform's `platformctl apply`, `diff` and `--prune` drive it (`descriptor-apply`)
+
+The signature scheme of a descriptor is an identified parameter inside what is signed, negotiated per the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`); default envelope: DSSE

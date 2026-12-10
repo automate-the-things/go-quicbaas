@@ -14,3 +14,5 @@ An image is encrypted per layer in the ocicrypt encrypted-layer format (`+encryp
 The node agent verifies the manifest's signature and provenance before it fetches a layer, obtains each layer key through go-xkms key release against the node's evidence, decrypts and checks every layer against the signed configuration in its own process, and unpacks onto encrypted storage; a node whose evidence does not match gets no key, and no plaintext layer and no layer key exist outside the node agent
 
 Seams: go-xkms `image-key-wrap`; `oci-registry` stores the layers opaque and holds no key; go-trusted-platform `confidential-node` for the in-guest pull
+
+The layer cipher and the key wrap are identified parameters carried with each layer and covered by the signed manifest, negotiated per the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`); defaults: the format's default layer cipher and that contract's default key-release wrap
