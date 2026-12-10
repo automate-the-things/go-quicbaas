@@ -179,3 +179,32 @@ func (s *Server) issueServerCert(ctx context.Context, ca xkmssdk.TrustedCA, requ
 	}).Info("Server TLS certificate re-issued to carry the configured SANs")
 	return issued, nil
 }
+
+// storeServerCertInKeyStore copies the node's TLS certificate and its chain
+// into the CA keystore's certificate storage, which ServerTLSConfig reads;
+// go-xkms keeps CA-issued certificates in its own entity store.
+func storeServerCertInKeyStore(ctx context.Context, ca xkmssdk.TrustedCA, cn string, issued *xkmssdk.TrustedCAIssuedCertificate) error {
+	var leaf *x509.Certificate
+	if issued != nil {
+		leaf = issued.Certificate
+	}
+	if leaf == nil {
+		existing, err := ca.CertStore().GetCertificate(cn)
+		if err != nil {
+			return api.NewOperationFailedError("load server TLS certificate", err)
+		}
+		leaf = existing
+	}
+	keyStore := ca.KeyStore()
+	if err := keyStore.SaveCert(ctx, cn, leaf); err != nil {
+		return api.NewOperationFailedError("store server TLS certificate in keystore", err)
+	}
+	caCert, err := ca.CACertificate()
+	if err != nil {
+		return api.NewOperationFailedError("load CA certificate for server TLS chain", err)
+	}
+	if err := keyStore.SaveCertChain(ctx, cn, []*x509.Certificate{leaf, caCert}); err != nil {
+		return api.NewOperationFailedError("store server TLS certificate chain in keystore", err)
+	}
+	return nil
+}

@@ -489,6 +489,9 @@ func (a *UserAdapter) GetUserByUsername(ctx context.Context, tenantID, username 
 	}
 	u, err := a.store.GetUserByUsername(ctx, tenantID, username)
 	if err != nil {
+		if errors.Is(err, iam.ErrUserNotFound) {
+			return nil, &qrdbsdk.UserNotFoundError{Lookup: tenantID + "/" + username}
+		}
 		return nil, err
 	}
 	return storedUser(u)
