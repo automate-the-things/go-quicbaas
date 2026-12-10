@@ -241,7 +241,6 @@ quicbaas completion fish > ~/.config/fish/completions/quicbaas.fish
 - [Security](../security-hardening/user.md) - Security features and best practices
 - [Vector Database](../vector/user.md) - Vector search capabilities
 - [Messaging](../messaging/architecture.md) - Real-time messaging system
-- [WebSocket](../websocket/architecture.md) - WebSocket server and subprotocols
 
 
 ---

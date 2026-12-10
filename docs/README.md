@@ -105,10 +105,9 @@ one specification, [SPEC.md](SPEC.md), which lists every feature.
 | [codec/](codec/) | Serialization |
 | [security-hardening/](security-hardening/) | FIPS mode, TLS posture, ingress binding, the hardening baseline |
 | [signal-bridge/](signal-bridge/) | The go-signal bridge (build-tag gated) |
-| [websocket/](websocket/) | The WebSocket server package — **see the note below** |
 | [errors/](errors/) | Error conventions: qrdb-coded sentinels, why `errors.Is` over-matches them, and the guard |
 
-## Three things a new reader should know before planning against these docs
+## Two things a new reader should know before planning against these docs
 
 These were found while verifying the documentation against the code during the
 2026-08-19 migration. They are recorded here because each one invalidates a
@@ -122,12 +121,7 @@ plan that the surrounding documentation would otherwise support.
    client that currently has nothing to dial.
    Detail: [multiprotocol-api/architecture.md](multiprotocol-api/architecture.md).
 
-2. **The WebSocket server is not mounted on any listener.**
-   `pkg/api/websocket` is imported by nothing outside itself. A running
-   `quicbaasd` does not accept WebSocket upgrades.
-   Detail: [websocket/api.md](websocket/api.md).
-
-3. **Environment variables work only where they are explicitly read.**
+2. **Environment variables work only where they are explicitly read.**
    `pkg/config/loader.go` honours one list of 47 variables in
    `applyEnvironmentOverrides`. It also calls `viper.AutomaticEnv()`, but the
    config struct is populated by `Unmarshal`, and viper's automatic binding does
