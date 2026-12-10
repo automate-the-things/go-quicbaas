@@ -324,6 +324,8 @@ func TestServer_StateFlagsIAMVariant(t *testing.T) {
 
 func TestKVWorkflowPersistor_LoadAllRoundTrip(t *testing.T) {
 	srv := withTempServer(t)
+	// Not an authorization test: these tests hold the persistor's KV contract, and the embedded transport authorizes every call when auth is on.
+	srv.config.Security.RequireAuthz = false
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 	client := srv.qrdbNode.Client()
