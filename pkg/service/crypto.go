@@ -564,10 +564,11 @@ func (t *cryptoService) Decrypt(ctx context.Context, req *DecryptRequest) (*Decr
 		}
 		keyVersion = v
 	}
+	// keyVersion is 0 only when the ciphertext did not decode and the request named no version.
 	if keyVersion == 0 {
 		t.metrics.decryptOperationsTotal.With(req.KeyID, "validation_error").Inc()
 		t.metrics.errorsByType.With("validation_error").Inc()
-		return nil, NewError(errors.ErrInvalidInput, "crypto.Decrypt", "ciphertext key version is invalid")
+		return nil, WrapError(verr, errors.ErrInvalidInput, "crypto.Decrypt", "ciphertext does not decode")
 	}
 
 	if err := t.checkVersionUsable(ctx, scopedKeyID, req.Ciphertext); err != nil {

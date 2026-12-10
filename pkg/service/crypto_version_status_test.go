@@ -189,6 +189,23 @@ func TestCryptoService_Decrypt_UnparsableCiphertextGoesToBackend(t *testing.T) {
 	require.False(t, stderrors.As(err, &disabled), "an unparsable ciphertext is not refused as key-disabled: %v", err)
 }
 
+// A ciphertext that is not an encoded EncryptedData and names no key version
+// is refused as invalid input that does not decode, before the crypto manager
+// is called.
+func TestCryptoService_Decrypt_UndecodableCiphertextIsReportedAsUndecodable(t *testing.T) {
+	f := newVersionedCryptoFixture(t)
+	before := f.decrypt.Load()
+
+	_, err := f.svc.Decrypt(systemTenantCtx(), &DecryptRequest{KeyID: versionStatusKeyID, Ciphertext: []byte("ct")})
+	require.Error(t, err)
+	var qbErr *errors.QBError
+	require.True(t, stderrors.As(err, &qbErr), "error is a QBError: %v", err)
+	require.Equal(t, errors.ErrInvalidInput, qbErr.Code)
+	require.ErrorContains(t, err, "ciphertext does not decode")
+	require.NotContains(t, err.Error(), "key version")
+	require.Equal(t, before, f.decrypt.Load(), "the crypto manager is not called")
+}
+
 func TestCryptoService_Decrypt_NonpositiveKeyVersionRefused(t *testing.T) {
 	f := newVersionedCryptoFixture(t)
 	blob, err := json.Marshal(kctypes.EncryptedData{
