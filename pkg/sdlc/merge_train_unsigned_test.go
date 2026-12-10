@@ -128,7 +128,87 @@ func TestTrainEjectedComment_AnUnsignedChangeIsHeldNotSentBack(t *testing.T) {
 	if !strings.Contains(comment, "held for a person") || strings.Contains(comment, "sends the change back to its worker") {
 		t.Fatalf("comment:\n%s", comment)
 	}
+	attributed := trainEjectedComment(TrainEjection{Reason: TrainEjectAttribution, Train: 2, Detail: "Commit `abc` ..."})
+	if !strings.Contains(attributed, "held for a person") || strings.Contains(attributed, "sends the change back to its worker") {
+		t.Fatalf("attribution comment:\n%s", attributed)
+	}
 	if got := trainEjectNextStep(TrainEjectConflict); !strings.Contains(got, "back to its worker") {
 		t.Fatalf("a conflict's next step = %q", got)
+	}
+}
+
+// carTrailerLogCommand is the log the builder reads a car's commit messages
+// with, for the attribution trailer check.
+const carTrailerLogCommand = "log " + verifyTrailersFormat + " HEAD..abc123"
+
+// TestTrainBuild_ACarWithAnAttributionTrailerIsEjectedBeforeItIsMerged: the
+// trailer is judged per car, so only the offending car leaves the train,
+// rather than the train-wide push refusing every car for ever.
+func TestTrainBuild_ACarWithAnAttributionTrailerIsEjectedBeforeItIsMerged(t *testing.T) {
+	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
+		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
+		carTrailerLogCommand:   {Stdout: "abc123\x1fFix the widget\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n\x1e"},
+	}}
+	_, ejection, err := newScriptedBuilder(git).Add(buildCar)
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if ejection == nil || ejection.Reason != TrainEjectAttribution {
+		t.Fatalf("ejection = %+v, want attribution", ejection)
+	}
+	for _, want := range []string{"abc123", "an AI attribution trailer"} {
+		if !strings.Contains(ejection.Detail, want) {
+			t.Errorf("detail %q does not name %q", ejection.Detail, want)
+		}
+	}
+	// The trailer line is never published: it can carry a name or an address.
+	if strings.Contains(ejection.Detail, "Co-Authored-By") {
+		t.Errorf("detail %q quotes the trailer line", ejection.Detail)
+	}
+	if git.ranLine("merge") {
+		t.Fatal("a car with an attribution trailer was merged onto the train")
+	}
+}
+
+func TestTrainBuild_ACleanCarRidesPastTheTrailerCheck(t *testing.T) {
+	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
+		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
+		carTrailerLogCommand:   {Stdout: "abc123\x1fFix the widget\n\nRefs #12\n\x1e"},
+		"rev-parse HEAD":       {Stdout: "merged1\n"},
+	}}
+	head, ejection, err := newScriptedBuilder(git).Add(buildCar)
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if ejection != nil || head != "merged1" {
+		t.Fatalf("Add = %q, %+v; want merged1 and no ejection", head, ejection)
+	}
+	if !git.ranLine("log " + verifyTrailersFormat) {
+		t.Fatal("the car's commit messages were not checked for an attribution trailer")
+	}
+}
+
+func attributeIt(entry *TrainEntry) {
+	entry.State = TrainEntryEjected
+	entry.Train = 1
+	entry.Ejection = &TrainEjection{Reason: TrainEjectAttribution, Train: 1,
+		Detail: "Commit `df8ae49` carries an AI attribution trailer in its message (\"Co-Authored-By: Claude\")."}
+}
+
+func TestTrainedDelivery_AnAttributionEjectionIsHeldForAPerson(t *testing.T) {
+	rig, _ := trainedRunnerRig(t, attributeIt)
+	job := rig.job(t)
+	err := rig.runner.Run(context.Background(), job)
+	var escalated *EscalatedError
+	if !errors.As(err, &escalated) {
+		t.Fatalf("err = %v, want the attempt parked", err)
+	}
+	parked := job.Parked()
+	if parked == nil || parked.Kind != orchestration.TaskBlockKindEscalated || parked.FaultClass != orchestration.FaultUntrustedSigner ||
+		!strings.Contains(parked.Message, "df8ae49") || !strings.Contains(parked.Message, "attribution") {
+		t.Fatalf("parked = %+v, want escalated naming the commit and the attribution", parked)
+	}
+	if ejections := rig.auditDetails(auditTrainEjected); len(ejections) != 1 || !strings.Contains(ejections[0], "attribution") {
+		t.Fatalf("ejection audits = %v", ejections)
 	}
 }

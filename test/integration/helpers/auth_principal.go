@@ -18,6 +18,7 @@ package helpers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -62,6 +63,9 @@ type enrolledPrincipal struct {
 	certPEM  []byte
 	keyPEM   []byte
 	token    pivCachedToken
+	// loginURL, when set, is where the principal logs in instead of at the
+	// registry key it is stored under.
+	loginURL string
 }
 
 // principalEnroller provisions a principal in the cluster at baseURL. A
@@ -124,7 +128,11 @@ func (r *principalRegistry) bearer(ctx context.Context, baseURL string) (string,
 		return principal.token.Bearer, nil
 	}
 
-	bearer, expiresIn, err := r.login(ctx, baseURL, principal.certPEM, principal.keyPEM)
+	loginURL := baseURL
+	if principal.loginURL != "" {
+		loginURL = principal.loginURL
+	}
+	bearer, expiresIn, err := r.login(ctx, loginURL, principal.certPEM, principal.keyPEM)
 	if err != nil {
 		return "", &PrincipalAuthError{Principal: r.name, Step: "PIV login", TenantID: principal.tenantID, Cause: err}
 	}
@@ -142,6 +150,32 @@ func (r *principalRegistry) tenantID(baseURL string) string {
 		return ""
 	}
 	return principal.tenantID
+}
+
+// export returns the tenant and the PIV certificate and key of the principal
+// enrolled for baseURL, so a later process can adopt it. It returns a
+// *PrincipalAuthError when no principal is enrolled for baseURL.
+func (r *principalRegistry) export(baseURL string) (tenantID string, certPEM, keyPEM []byte, err error) {
+	r.Lock()
+	defer r.Unlock()
+	principal, ok := r.principals[strings.TrimRight(baseURL, "/")]
+	if !ok {
+		return "", nil, nil, &PrincipalAuthError{Principal: r.name, Step: "export",
+			Cause: fmt.Errorf("no principal is enrolled for %s", baseURL)}
+	}
+	return principal.tenantID, principal.certPEM, principal.keyPEM, nil
+}
+
+// adopt stores one principal, enrolled earlier with tenantID, certPEM and
+// keyPEM, under every one of baseURLs, so bearer logs it in at loginURL and
+// never enrolls a new one for those URLs.
+func (r *principalRegistry) adopt(baseURLs []string, loginURL, tenantID string, certPEM, keyPEM []byte) {
+	r.Lock()
+	defer r.Unlock()
+	principal := &enrolledPrincipal{tenantID: tenantID, certPEM: certPEM, keyPEM: keyPEM, loginURL: loginURL}
+	for _, baseURL := range baseURLs {
+		r.principals[strings.TrimRight(baseURL, "/")] = principal
+	}
 }
 
 // release deletes the tenant of every enrolled principal and forgets each

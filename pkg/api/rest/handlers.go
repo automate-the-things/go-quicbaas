@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -145,6 +146,70 @@ func (s *Server) HandleBatchPut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondJSON(w, r, http.StatusOK, resp)
+}
+
+// batchExecuteOpTypes maps the wire operation type of a mixed batch to the
+// service operation type.
+var batchExecuteOpTypes = map[string]service.BatchExecuteOpType{
+	"PUT":    service.BatchExecutePut,
+	"DELETE": service.BatchExecuteDelete,
+}
+
+// HandleBatchExecute handles a mixed batch of puts and deletes that commits
+// atomically through one qrdb batch.
+func (s *Server) HandleBatchExecute(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+
+	var batchReq BatchExecuteRequest
+	if err := json.NewDecoder(r.Body).Decode(&batchReq); err != nil {
+		RespondError(w, r, http.StatusBadRequest, &ValidationError{
+			Message: "invalid JSON body",
+		})
+		return
+	}
+
+	if len(batchReq.Operations) == 0 {
+		RespondError(w, r, http.StatusBadRequest, &ValidationError{
+			Message: "batch operations cannot be empty",
+		})
+		return
+	}
+
+	serviceReq := &service.BatchExecuteRequest{
+		Operations: make([]*service.BatchExecuteOperation, len(batchReq.Operations)),
+	}
+	for i, op := range batchReq.Operations {
+		opType, ok := batchExecuteOpTypes[op.Type]
+		if !ok {
+			RespondError(w, r, http.StatusBadRequest, &ValidationError{
+				Field:   "type",
+				Message: "type must be PUT or DELETE for all operations",
+			})
+			return
+		}
+		serviceReq.Operations[i] = &service.BatchExecuteOperation{
+			Type:       opType,
+			EntityType: op.EntityType,
+			Key:        op.Key,
+			Value:      op.Value,
+		}
+	}
+
+	serviceResp, err := s.service.BatchExecute(r.Context(), serviceReq)
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return
+	}
+
+	results := make([]BatchExecuteResult, len(serviceResp.Results))
+	for i, result := range serviceResp.Results {
+		results[i] = BatchExecuteResult{Success: result.Succeeded}
+	}
+
+	RespondJSON(w, r, http.StatusOK, BatchExecuteResponse{
+		Success: true,
+		Results: results,
+	})
 }
 
 // HandleBatchGet handles batch get operations for retrieving multiple entities.
@@ -1325,16 +1390,118 @@ func (s *Server) logServiceFailure(r *http.Request, err error) {
 	if s.logger == nil {
 		return
 	}
-	s.logger.WithFields(map[string]interface{}{
+	s.logger.WithFields(serviceFailureFields(r, err)).Error("service error returned to caller as a sanitized response")
+}
+
+// serviceFailureFields builds the log fields of a service failure. An error
+// carrying operator-only detail (iam.OperatorDetails, e.g. why a rollback
+// failed) adds it as operator_detail; that detail never reaches a response.
+func serviceFailureFields(r *http.Request, err error) map[string]interface{} {
+	fields := map[string]interface{}{
 		"component":  "rest-service-error",
 		"request_id": GetRequestID(r.Context()),
-		"path":       r.URL.Path,
+		"path":       failureLogPath(r),
 		"error":      err.Error(),
-	}).Error("service error returned to caller as a sanitized response")
+	}
+	if details := iam.OperatorDetails(err); len(details) > 0 {
+		fields["operator_detail"] = strings.Join(details, "; ")
+	}
+	return fields
+}
+
+// failureLogPath returns the path a service failure log names: the matched
+// route pattern when chi routed the request, otherwise the request path with
+// the segment after "invites" replaced, so an unspent invite token never
+// reaches the log. Matching reads the original path, so a replaced segment
+// never hides the next "invites".
+func failureLogPath(r *http.Request) string {
+	if rctx := chi.RouteContext(r.Context()); rctx != nil {
+		if pattern := rctx.RoutePattern(); pattern != "" {
+			return pattern
+		}
+	}
+	orig := strings.Split(r.URL.Path, "/")
+	segments := append([]string(nil), orig...)
+	for i := 0; i+1 < len(orig); i++ {
+		if orig[i] == "invites" && orig[i+1] != "" {
+			segments[i+1] = "{token}"
+		}
+	}
+	return strings.Join(segments, "/")
+}
+
+// isLeaderLoss reports whether err carries a qrdb leader-loss error: the
+// embedded service's *service.NotLeaderError or the SDK's
+// *transport.NotLeaderError. They are distinct types, so both are matched;
+// the match is by type only, never by the error text.
+func isLeaderLoss(err error) bool {
+	// A failed rollback may leave the created record behind, so a replay
+	// would conflict: the error stays terminal even when leader loss caused
+	// it or the rollback itself. The same holds for any failure marked
+	// replay-unsafe, e.g. a creation whose rollback retired the ID.
+	if iam.IsReplayUnsafe(err) {
+		return false
+	}
+	return iam.IsLeaderLoss(err)
 }
 
 // handleServiceError handles service errors and responds appropriately.
 func (s *Server) handleServiceError(w http.ResponseWriter, r *http.Request, err error) {
+	// Transient Raft leadership transitions surface as a qrdb
+	// NotLeaderError (the embedded service's or the SDK transport's), often
+	// wrapped inside a server-class error such as internal or storage (for
+	// example tenant creation seeding its built-in roles during a shard
+	// leader election, go-quicbaas#3006). Classify them FIRST, before the
+	// outermost typed error decides the status, so a leader election maps to
+	// 503 + retryable instead of a terminal 500. A request-class error keeps
+	// its own mapping.
+	//
+	// A replay-unsafe failure is FINAL and is decided before that: a replay
+	// of the request cannot succeed, so it is never answered retryable,
+	// whatever code its cause carries. A request-class 4xx keeps its status
+	// and message through the typed mapping below; anything else answers a
+	// terminal 500 with the stable sentence. The operator gets the cause.
+	if iam.IsReplayUnsafe(err) {
+		s.logServiceFailure(r, err)
+		var unsafeErr *errors.QBError
+		if !errors.As(err, &unsafeErr) || !errors.DescribesRequest(unsafeErr.Code) ||
+			unsafeErr.Code.HTTPStatus() >= 500 || unsafeErr.IsRetryable() {
+			RespondError(w, r, http.StatusInternalServerError, sanitizedServerError(&errors.QBError{Code: errors.ErrInternal}))
+			return
+		}
+	} else if isLeaderLoss(err) {
+		var outer *errors.QBError
+		if !errors.As(err, &outer) {
+			// The SDK transport's leader loss keeps its long-standing
+			// response, message included (the scheduler routes pin it).
+			var transportErr *qrdbtransport.NotLeaderError
+			if stderrors.As(err, &transportErr) {
+				RespondError(w, r, http.StatusServiceUnavailable,
+					errors.Wrap(err, errors.ErrLeaderNotAvailable, "rest.handleServiceError"))
+				return
+			}
+			// The embedded service's leader loss names engine internals
+			// (shard, peer): the operator gets the cause, the caller a
+			// stable sentence (go-quicbaas#427).
+			s.logServiceFailure(r, err)
+			RespondError(w, r, http.StatusServiceUnavailable, sanitizedServerError(&errors.QBError{
+				Code:  errors.ErrLeaderNotAvailable,
+				Retry: true,
+			}))
+			return
+		}
+		if !errors.DescribesRequest(outer.Code) {
+			// Same no-disclosure rule as any server class (go-quicbaas#427):
+			// the operator gets the cause, the caller a stable sentence.
+			s.logServiceFailure(r, outer)
+			RespondError(w, r, http.StatusServiceUnavailable, sanitizedServerError(&errors.QBError{
+				Code:  errors.ErrLeaderNotAvailable,
+				Retry: true,
+			}))
+			return
+		}
+	}
+
 	var qbErr *errors.QBError
 	if errors.As(err, &qbErr) {
 		// Use the error code's built-in HTTP status mapping
@@ -1406,18 +1573,6 @@ func (s *Server) handleServiceError(w http.ResponseWriter, r *http.Request, err 
 			// message.
 			RespondError(w, r, httpStatus, qbErr)
 		}
-		return
-	}
-
-	// Transient Raft leadership transitions surface from the qrdb SDK as
-	// *transport.NotLeaderError, typically wrapped inside storage-layer
-	// errors such as scheduler.ErrStorageError. Classify them before the
-	// generic storage mapping so a leader election maps to 503 + retryable
-	// instead of a terminal 500.
-	var notLeaderErr *qrdbtransport.NotLeaderError
-	if stderrors.As(err, &notLeaderErr) {
-		RespondError(w, r, http.StatusServiceUnavailable,
-			errors.Wrap(err, errors.ErrLeaderNotAvailable, "rest.handleServiceError"))
 		return
 	}
 

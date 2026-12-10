@@ -248,6 +248,7 @@ FROM debian:trixie-slim
 # OPENJDK_MAJOR pin (toolchain.mk), is the Java a Java project builds with
 # (go-quicbaas#1746). gcovr is the coverage report trusted-firmware's
 # `make test` runs (go-quicbaas#1829).
+# file, cpio and wget are what go-trusted-platform's netboot and iso tests run (go-quicbaas#3117).
 ARG OPENJDK_MAJOR
 RUN set -eux; \
     if [ -z "${OPENJDK_MAJOR}" ]; then \
@@ -285,6 +286,9 @@ RUN set -eux; \
         libicu76 \
         "openjdk-${OPENJDK_MAJOR}-jdk-headless" \
         gcovr \
+        file \
+        cpio \
+        wget \
         jq; \
     rm -rf /var/lib/apt/lists/*; \
     java -version 2>&1 | head -1 | grep -qF "\"${OPENJDK_MAJOR}."
@@ -897,7 +901,8 @@ RUN set -eux; \
     tar -xzf "/tmp/$tarball" -C /tmp/opencode; \
     install -m 0755 /tmp/opencode/opencode /usr/local/bin/opencode; \
     rm -rf "/tmp/$tarball" /tmp/opencode; \
-    test "$(opencode --version)" = "${OPENCODE_VERSION#v}"
+    # opencode 2.x prints "opencode vX.Y.Z"; the check strips that prefix and the v.
+    test "$(opencode --version | sed -e 's/^opencode //' -e 's/^v//')" = "${OPENCODE_VERSION#v}"
 
 # GH, the GitHub CLI, for the GitHub mirror and release work an agent does in
 # this image. FROM THE RELEASE TARBALL, as opencode above: the version and each
@@ -997,10 +1002,10 @@ ARG SERENA_VERSION
 # SERENA_DEPENDENCY_FLOORS), no default for the same reason as every other
 # pin: a default is a second copy that drifts.
 #
-# `--overrides`, NOT `--with`. serena-agent 1.7.0 depends on urllib3==2.7.0
-# EXACTLY, and `--with` only ADDS a constraint alongside the package's own
-# declared dependencies -- uv then has two conflicting requirements on
-# urllib3 and refuses to resolve at all ("No solution found ... your
+# `--overrides`, NOT `--with`. serena-agent pins its dependencies EXACTLY
+# (2.1.0: filelock==3.25.2), and `--with` only ADDS a constraint alongside the
+# package's own declared dependencies -- uv then has two conflicting
+# requirements on that package and refuses to resolve at all ("No solution found ... your
 # requirements are unsatisfiable"). `--overrides <file>` REPLACES the
 # declared pin instead, which is the uv analogue of what the throwaway
 # module above does for gopls/gosec's go.mod requirements.
@@ -1297,6 +1302,12 @@ RUN jq --version
 # GCOVR SURVIVES THE PROOF. trusted-firmware's make test runs it
 # (go-quicbaas#1829), so it is asserted after the proof layer like jq.
 RUN gcovr --version
+
+# FILE, CPIO AND WGET SURVIVE THE PROOF. go-trusted-platform's netboot and iso
+# tests run them (go-quicbaas#3117), so they are asserted like gcovr.
+RUN file --version
+RUN cpio --version
+RUN wget --version
 
 # A SIGNED COMMIT SUCCEEDS AS THIS UID. This is the regression that would break
 # publishing silently, so the build proves it.

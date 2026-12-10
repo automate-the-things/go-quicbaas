@@ -414,6 +414,42 @@ func TestPIVActivator_EnrollFailureAfterRedeemFailsTyped(t *testing.T) {
 	}
 }
 
+func TestPIVActivator_FailureAfterRedeemIsReplayUnsafe(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("factor_store_failure", func(t *testing.T) {
+		rt := newPIVRollbackTest(t, newMockUserStorage(), nil)
+		rt.factors.addErr = errors.New("factor store down")
+		_, certPEM := rt.leaf(t)
+		err := rt.act.Activate(ctx, "t1", rt.token, certPEM)
+		if err == nil || !IsReplayUnsafe(err) {
+			t.Fatalf("IsReplayUnsafe(%v) = false, want true after the redeem", err)
+		}
+	})
+
+	t.Run("update_failure", func(t *testing.T) {
+		users := &flakyUpdateUserStorage{mockUserStorage: newMockUserStorage(), failUpdate: true}
+		rt := newPIVRollbackTest(t, users, nil)
+		_, certPEM := rt.leaf(t)
+		err := rt.act.Activate(ctx, "t1", rt.token, certPEM)
+		if err == nil || !IsReplayUnsafe(err) {
+			t.Fatalf("IsReplayUnsafe(%v) = false, want true after the redeem", err)
+		}
+	})
+
+	t.Run("foreign_certificate_before_redeem", func(t *testing.T) {
+		rt := newPIVRollbackTest(t, newMockUserStorage(), nil)
+		foreign, foreignPEM := rt.leaf(t)
+		if _, err := rt.act.enrollLoginFactor(ctx, "t1", 2, foreign); err != nil {
+			t.Fatalf("enroll the certificate for user 2: %v", err)
+		}
+		err := rt.act.Activate(ctx, "t1", rt.token, foreignPEM)
+		if err == nil || IsReplayUnsafe(err) {
+			t.Fatalf("IsReplayUnsafe(%v) = true, want false before the redeem", err)
+		}
+	})
+}
+
 // TestPIVActivator_TenantlessActivateKeepsPreexistingFactor covers an
 // activation arriving on a tenantless context (gRPC or embedded, before
 // authentication) for a certificate already enrolled as the user's factor: it
