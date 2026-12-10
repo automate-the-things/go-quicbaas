@@ -311,7 +311,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// the BackendStorage. This mirrors the KVStore-seam tenant routing: the
 	// IdentityStore needs no interface change, it just sees a different
 	// RoleStorage.
-	roleStorage := iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(s.qrdbClient))
+	roleStorage := iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(s.qrdbClient).withServiceContext(nodeServiceContext(s.getQRDBNode())))
 
 	// Route user persistence to qrdb's canonical UserServicer (via the embedded
 	// node) so the broker and the qrdb policy decision point share ONE user

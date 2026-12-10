@@ -1048,6 +1048,7 @@ func (s *Server) initStandaloneQRDBNode() error {
 	// quicbaasd process the default slog handler is set to the same output as
 	// the quicbaas logger so log lines route correctly.
 	nodeOpts := []qrdbnode.NodeOption{
+		qrdbnode.WithServicePrincipal(quicbaasServicePrincipal),
 		qrdbnode.WithLogger(slog.Default()),
 		// Enable per-tenant volume/raft isolation so the node accepts tenant
 		// barriers under dedicated DataRoots. Required for EnableEncryption
@@ -1118,6 +1119,7 @@ func (s *Server) initStandaloneQRDBNode() error {
 			"strategy", s.sealStrategy.ID())
 	}
 
+	registerQuicbaasServicePrincipalGrant()
 	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, serverOpts, nodeOpts...)
 	// Zero the seal passphrase now that the node builder has consumed it.
 	for i := range s.opts.sealPassphrase {
@@ -1280,6 +1282,7 @@ func (s *Server) initClusteredQRDBNode() error {
 	}
 
 	nodeOpts := []qrdbnode.NodeOption{
+		qrdbnode.WithServicePrincipal(quicbaasServicePrincipal),
 		qrdbnode.WithLogger(slog.Default()),
 		// Enable per-tenant volume/raft isolation (see initStandaloneQRDBNode
 		// for rationale).
@@ -1360,6 +1363,7 @@ func (s *Server) initClusteredQRDBNode() error {
 		}
 	}
 
+	registerQuicbaasServicePrincipalGrant()
 	node, err := qrdbnode.NewClusteredNode(ctx, qcfg, members, serverOpts, nodeOpts...)
 	// Zero the seal passphrase now that the node builder has consumed it.
 	// NewClusteredNode copies the passphrase into a string before returning;
