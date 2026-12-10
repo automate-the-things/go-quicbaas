@@ -751,13 +751,22 @@ secure-analyzer: $(SECURE_ANALYZER_UNIT_TARGETS) secure-analyzer-integration ## 
 $(SECURE_ANALYZER_UNIT_TARGETS): secure-analyzer-%: secure-analyzer-build
 	@GOCMD="$(GOCMD)" scripts/secure-analyzer.sh $* '$(SECURE_ANALYZER_TAGS_$*)' $(BIN_DIR)/secure-analyzer
 
-secure-analyzer-integration: secure-analyzer-build ## Run the secure analyzer's integration, hardware and Go SDK integration passes
+secure-analyzer-integration: secure-analyzer-integration-tree secure-analyzer-hardware secure-analyzer-sdk-integration ## Run the secure analyzer's integration, hardware and Go SDK integration passes
+
+# secure-analyzer-integration is these three, in this order, with the same
+# commands and exit codes: the integration tree and integration-tagged
+# packages, the hardware passes, then the Go SDK integration tree.
+# secure-analyzer-hardware stands alone so the self-test can prove that a
+# planted hardware violation fails it without running every other pass first.
+.PHONY: secure-analyzer-integration-tree secure-analyzer-hardware secure-analyzer-sdk-integration
+secure-analyzer-integration-tree: secure-analyzer-build ## Run the secure analyzer's integration-test and integration-tagged passes
 	@GOCMD="$(GOCMD)" SECURE_ANALYZER_MODULES=go.mod SECURE_ANALYZER_PACKAGES=./test/... scripts/secure-analyzer.sh integration-test '$(INTEGRATION_VET_TAGS)' $(BIN_DIR)/secure-analyzer
 	@pkgs=$$($(INTEGRATION_VET_SCAN) | xargs -n1 dirname | sort -u | grep -v '^test/' | grep -v '^sdk/'); \
 	test -n "$$pkgs" || { echo "$(RED)secure-analyzer: the integration build-tag scan matched no package -- it has rotted$(NC)"; exit 1; }; \
 	scope=$$(printf '%s\n' "$$pkgs" | sed 's|^|./|; s|$$|/...|' | tr '\n' ' '); \
 	echo "secure-analyzer[integration-tagged]: $$scope"; \
 	GOCMD="$(GOCMD)" SECURE_ANALYZER_MODULES=go.mod SECURE_ANALYZER_PACKAGES="$$scope" scripts/secure-analyzer.sh integration-tagged '$(INTEGRATION_VET_TAGS)' $(BIN_DIR)/secure-analyzer || exit 1
+secure-analyzer-hardware: secure-analyzer-build ## Run the secure analyzer's hardware-unit and hardware-integration passes
 	@pkgs=$$($(HARDWARE_VET_SCAN) | xargs -n1 dirname | sort -u); \
 	unit=$$(printf '%s\n' "$$pkgs" | grep -v '^test/' | sed 's|^|./|' | tr '\n' ' '); \
 	integ=$$(printf '%s\n' "$$pkgs" | grep '^test/' | sed 's|^|./|' | tr '\n' ' '); \
@@ -766,11 +775,22 @@ secure-analyzer-integration: secure-analyzer-build ## Run the secure analyzer's 
 	GOCMD="$(GOCMD)" SECURE_ANALYZER_MODULES=go.mod SECURE_ANALYZER_PACKAGES="$$unit" scripts/secure-analyzer.sh hardware-unit '$(TEST_TAGS) $(HARDWARE_VET_TAGS)' $(BIN_DIR)/secure-analyzer || exit 1; \
 	echo "secure-analyzer[hardware-integration]: $$integ"; \
 	GOCMD="$(GOCMD)" SECURE_ANALYZER_MODULES=go.mod SECURE_ANALYZER_PACKAGES="$$integ" scripts/secure-analyzer.sh hardware-integration '$(INTEGRATION_VET_TAGS) $(HARDWARE_VET_TAGS)' $(BIN_DIR)/secure-analyzer || exit 1
+secure-analyzer-sdk-integration: secure-analyzer-build ## Run the secure analyzer's Go SDK integration pass
 	@GOCMD="$(GOCMD)" SECURE_ANALYZER_MODULES=sdk/go SECURE_ANALYZER_PACKAGES=./test/... scripts/secure-analyzer.sh sdk-integration integration $(BIN_DIR)/secure-analyzer
 
-.PHONY: secure-analyzer-self-test
-secure-analyzer-self-test: secure-analyzer-build ## Prove the secure analyzer gate fails on planted violations
-	@GOCMD="$(GOCMD)" SECURE_ANALYZER_SELFTEST_TAGS='$(TEST_TAGS)' scripts/secure-analyzer_test.sh $(BIN_DIR)/secure-analyzer
+# secure-analyzer-self-test is its two proofs, which CI runs as two matrix
+# legs in parallel: -planted (a planted package fails with every expected
+# diagnostic, then the clean root module passes) and -hardware (a planted
+# violation in a pkcs11-tagged file fails secure-analyzer-hardware, a pass
+# make secure-analyzer runs). As one leg it took 22 to 31 minutes.
+.PHONY: secure-analyzer-self-test secure-analyzer-self-test-planted secure-analyzer-self-test-hardware
+secure-analyzer-self-test: secure-analyzer-self-test-planted secure-analyzer-self-test-hardware ## Prove the secure analyzer gate fails on planted violations
+
+secure-analyzer-self-test-planted: secure-analyzer-build ## Prove the secure analyzer fails a planted package and passes the clean tree
+	@GOCMD="$(GOCMD)" SECURE_ANALYZER_SELFTEST_PHASE=planted SECURE_ANALYZER_SELFTEST_TAGS='$(TEST_TAGS)' scripts/secure-analyzer_test.sh $(BIN_DIR)/secure-analyzer
+
+secure-analyzer-self-test-hardware: secure-analyzer-build ## Prove a planted hardware violation fails make secure-analyzer
+	@GOCMD="$(GOCMD)" SECURE_ANALYZER_SELFTEST_PHASE=hardware scripts/secure-analyzer_test.sh $(BIN_DIR)/secure-analyzer
 
 
 .PHONY: vet
