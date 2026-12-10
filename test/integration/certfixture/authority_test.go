@@ -214,7 +214,7 @@ func TestIssueClient_CarriesTheTenantSPIFFESAN(t *testing.T) {
 
 	issued, err := a.IssueClient(context.Background(), ClientFixture{
 		File:       "admin",
-		CommonName: "admin@certfixture.test",
+		CommonName: "admin",
 		Email:      "admin@certfixture.test",
 		TenantID:   "system",
 	})
@@ -300,7 +300,7 @@ func TestDecodeCertificate_RejectsBadInput(t *testing.T) {
 func TestDecodeSigner_AcceptsWhatTheAdapterEncodesAndRejectsGarbage(t *testing.T) {
 	a := openTestAuthority(t)
 	issued, err := a.IssueClient(context.Background(), ClientFixture{
-		CommonName: "signer@certfixture.test",
+		CommonName: "signer",
 		TenantID:   "system",
 	})
 	if err != nil {
