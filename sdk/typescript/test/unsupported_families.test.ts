@@ -88,7 +88,6 @@ const wailsUnboundFamilies: Array<[string, string]> = [
   wailsUnbound('tenantBarrier', 'tenantBarrierStatus'),
   wailsUnbound('ceremony', 'claimCertComplete'),
   wailsUnbound('cluster', 'status'),
-  wailsUnbound('seal', 'status'),
   wailsUnbound('entities', 'list'),
   wailsUnbound('attestation', 'listEndorsements'),
   wailsUnbound('xkmsKeys', 'listKeys'),

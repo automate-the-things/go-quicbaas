@@ -413,7 +413,6 @@ export class QuicClient implements Client {
   readonly ceremony: CeremonyClient;
   readonly cluster = unsupportedClient<ClusterClient>('quic', 'cluster', quicUnsupported);
   readonly backups = unsupportedClient<BackupClient>('quic', 'backups', quicUnsupported);
-  readonly seal = unsupportedClient<Client['seal']>('quic', 'seal', quicUnsupported);
   readonly sshKeys = unsupportedClient<SSHKeysClient>('quic', 'sshKeys', quicUnsupported);
   readonly ssh: SSHClient = {
     keys: this.sshKeys,
