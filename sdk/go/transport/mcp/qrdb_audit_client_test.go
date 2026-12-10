@@ -21,6 +21,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -36,7 +37,7 @@ func TestQRDBAuditClient_QueryAudit_SendsGoQRDBArgsAndDecodesPage(t *testing.T) 
 		got = req.GetArguments()
 		return mcpgo.NewToolResultText(`{"events":[{"actor":"alice","tenant_id":"t1","client_ip":"10.0.0.1","request_id":"r1","prev_hash":"h0","attributes":{"k":"v"}}],"next":"c2","total":1}`), nil
 	})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	t.Cleanup(httpSrv.Close)
 
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
@@ -90,7 +91,7 @@ func TestQRDBAuditClient_QueryAudit_BoundsKeepFractionalSeconds(t *testing.T) {
 				got = req.GetArguments()
 				return mcpgo.NewToolResultText(`{"events":[],"total":0}`), nil
 			})
-			httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+			httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 			t.Cleanup(httpSrv.Close)
 
 			tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
@@ -140,7 +141,7 @@ func qrdbAuditQueryServer(t *testing.T, text string) *Transport {
 	srv.AddTool(mcpgo.NewTool("qrdb_audit_query"), func(_ context.Context, _ mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		return mcpgo.NewToolResultText(text), nil
 	})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	t.Cleanup(httpSrv.Close)
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
 	require.NoError(t, err)

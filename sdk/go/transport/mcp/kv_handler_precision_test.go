@@ -9,6 +9,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -55,7 +56,7 @@ func TestTransport_Request_KVIDAbove2To53RoundTrips(t *testing.T) {
 	srv.AddTool(mcpgo.NewTool("quicbaas_kv_put"), tool(`{"id":`+idToken+`,"version":1,"timestamp":2}`))
 	srv.AddTool(mcpgo.NewTool("quicbaas_kv_get"), tool(`{"id":`+idToken+`,"data":"dGVzdA==","version":1,"timestamp":2,"found":true}`))
 	srv.AddTool(mcpgo.NewTool("quicbaas_kv_delete"), tool(`{"deleted":true,"timestamp":3}`))
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	defer httpSrv.Close()
 
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
@@ -104,7 +105,7 @@ func TestTransport_Request_MapKVIDSentAsDecimalString(t *testing.T) {
 		}
 		return mcpgo.NewToolResultText(`{"id":` + want + `,"found":true}`), nil
 	})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	defer httpSrv.Close()
 
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
@@ -138,7 +139,7 @@ func TestTransport_Request_KVEmptyOrNullReplyIsAnError(t *testing.T) {
 					return reply(), nil
 				})
 			}
-			httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+			httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 			defer httpSrv.Close()
 
 			tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
