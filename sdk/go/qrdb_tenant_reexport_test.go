@@ -54,9 +54,6 @@ func (sdkOnlyTenantClient) TenantBarrierInit(context.Context, *QRDBTenantBarrier
 func (sdkOnlyTenantClient) TenantBarrierUnseal(context.Context, *QRDBTenantBarrierUnsealRequest) error {
 	return nil
 }
-func (sdkOnlyTenantClient) TenantBarrierUnsealShare(context.Context, *QRDBTenantBarrierUnsealShareRequest) (*QRDBTenantBarrierUnsealProgress, error) {
-	return nil, nil
-}
 func (sdkOnlyTenantClient) TenantBarrierSeal(context.Context, *QRDBTenantBarrierSealRequest) error {
 	return nil
 }
@@ -69,16 +66,28 @@ func (sdkOnlyTenantClient) TenantBarrierOfficerRegister(context.Context, *QRDBTe
 func (sdkOnlyTenantClient) TenantBarrierOfficerList(context.Context, string) ([]*QRDBOfficerStatus, error) {
 	return nil, nil
 }
-func (sdkOnlyTenantClient) TenantBarrierOfficerClaimStatus(context.Context, string) ([]*QRDBOfficerStatus, error) {
-	return nil, nil
-}
 func (sdkOnlyTenantClient) TenantBarrierShareClaimBegin(context.Context, *QRDBTenantShareClaimBeginRequest) (*QRDBShareClaimBeginResponse, error) {
 	return nil, nil
 }
 func (sdkOnlyTenantClient) TenantBarrierShareClaimComplete(context.Context, *QRDBTenantShareClaimCompleteRequest) (*QRDBShareClaimCompleteResponse, error) {
 	return nil, nil
 }
-func (sdkOnlyTenantClient) TenantBarrierShamirSealVote(context.Context, *QRDBTenantShamirSealVoteRequest) (*QRDBShamirSealVoteResponse, error) {
+func (sdkOnlyTenantClient) TenantBarrierSignedInitBegin(context.Context, *QRDBTenantBarrierSignedInitBeginRequest) (*QRDBTenantBarrierSignedInitBeginResponse, error) {
+	return nil, nil
+}
+func (sdkOnlyTenantClient) TenantBarrierSignedInitComplete(context.Context, *QRDBTenantBarrierSignedInitCompleteRequest) (*QRDBTenantBarrierInitResponse, error) {
+	return nil, nil
+}
+func (sdkOnlyTenantClient) TenantBarrierQuorumBegin(context.Context, *QRDBTenantQuorumBeginRequest) (*QRDBQuorumChallenge, error) {
+	return nil, nil
+}
+func (sdkOnlyTenantClient) TenantBarrierQuorumSubmit(context.Context, *QRDBTenantQuorumSubmitRequest) (*QRDBQuorumOutcome, error) {
+	return nil, nil
+}
+func (sdkOnlyTenantClient) TenantBarrierRekeyStart(context.Context, *QRDBTenantRekeyStartRequest) (*QRDBQuorumRound, error) {
+	return nil, nil
+}
+func (sdkOnlyTenantClient) TenantBarrierOfficerRevoke(context.Context, *QRDBTenantOfficerRevokeRequest) (*QRDBQuorumRound, error) {
 	return nil, nil
 }
 
