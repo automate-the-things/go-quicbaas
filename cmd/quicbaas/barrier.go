@@ -369,7 +369,7 @@ func runBarrierInitCommand(cmd *cobra.Command, _ []string) error {
 	// The passphrase is borrowed straight out of the secure buffer for the
 	// duration of the call; every transport treats Secret as a borrow and
 	// retains nothing, and the deferred Destroy wipes it afterwards.
-	if err := secret.WithBytes(func(b []byte) error {
+	if err := borrowPassphrase(secret, func(b []byte) error {
 		return client.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
 			Secret:          b,
 			BarrierStrategy: barrierStrategy,
@@ -900,7 +900,7 @@ func runBarrierEnableEncryptionCommand(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	var resp *qrdbtransport.BarrierEnableEncryptionResponse
-	err = secret.WithBytes(func(b []byte) error {
+	err = borrowPassphrase(secret, func(b []byte) error {
 		var callErr error
 		resp, callErr = client.BarrierEnableEncryption(ctx, &qrdbtransport.BarrierEnableEncryptionRequest{
 			TenantID:        barrierTenantID,
