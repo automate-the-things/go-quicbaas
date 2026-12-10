@@ -46,8 +46,8 @@ func isKMSService(svc string) bool {
 	return strings.HasPrefix(svc, kmsServicePrefix)
 }
 
-// isDEKService reports whether svc targets the quicbaas.DEK surface, which the
-// server registers as the DEKManagement proto service.
+// isDEKService reports whether svc targets the quicbaas.DEK surface. The
+// gRPC server no longer serves it; handleRequest answers Unimplemented.
 func isDEKService(svc string) bool {
 	return strings.HasPrefix(svc, dekServicePrefix)
 }
