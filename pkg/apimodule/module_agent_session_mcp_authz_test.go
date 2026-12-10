@@ -85,8 +85,7 @@ func agentSessionPeerCert(t *testing.T, tenantID, commonName string) *x509.Certi
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	spiffeID, err := url.Parse("spiffe://burnin.example.internal/tenant/" +
-		tenantID + "/svc/" + commonName)
+	spiffeID, err := url.Parse("spiffe://" + tenantID + "/svc/" + commonName)
 	if err != nil {
 		t.Fatalf("parse spiffe id: %v", err)
 	}
@@ -177,6 +176,7 @@ func agentSessionMiddleware(users map[string]*user.User, extra ...permission.Per
 		iam.AgentSessionRoleID(agentSessionTenant): grant,
 	}}
 	return middleware.New(rbac.New(roles),
+		middleware.WithRoleResolver(roles),
 		middleware.WithAuthenticator(qrdbauth.NewMTLSAuthenticator()),
 		middleware.WithUserService(&fakeUserServicer{users: users}),
 	)

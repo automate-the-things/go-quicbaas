@@ -180,6 +180,7 @@ func certPrincipalHandler(t *testing.T, users map[string]*user.User) http.Handle
 	}
 
 	am := middleware.New(rbac.New(roles),
+		middleware.WithRoleResolver(roles),
 		middleware.WithAuthenticator(qrdbauth.NewMTLSAuthenticator()),
 		middleware.WithUserService(&fakeUserServicer{users: users}),
 	)
