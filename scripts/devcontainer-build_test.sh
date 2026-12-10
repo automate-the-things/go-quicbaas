@@ -34,8 +34,8 @@ EOF
 chmod +x "$bin/docker"
 : > "$work/gomodauth.env"
 # The caller's own cache variables must not stand in for what a case sets.
-# shellcheck disable=SC2046
-unset $(compgen -v DEVCACHE_) GO_BUILD_PROXY 2>/dev/null || :
+mapfile -t devcache_vars < <(compgen -v DEVCACHE_ || :)
+unset "${devcache_vars[@]}" GO_BUILD_PROXY 2>/dev/null || :
 
 fails=0
 fail() { echo "FAIL: $*" >&2; fails=$((fails + 1)); }
