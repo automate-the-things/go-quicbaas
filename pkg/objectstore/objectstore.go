@@ -84,7 +84,7 @@ func (s *QrdbStore) PutWithContext(ctx context.Context, key string, data io.Read
 	}
 	b, err := io.ReadAll(data)
 	if err != nil {
-		return api.NewReadError("backup.ObjectStore.Put", "data", err)
+		return api.NewReadError("objectstore.QrdbStore.Put", "data", err)
 	}
 	// The read may outlast the caller's deadline or cancellation: do not
 	// start the write then.

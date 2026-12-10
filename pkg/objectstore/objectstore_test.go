@@ -16,6 +16,7 @@ package objectstore
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"sort"
 	"testing"
@@ -53,6 +54,25 @@ func TestQrdbStore_LocalRoundTrip(t *testing.T) {
 
 func TestQrdbStore_GetMissing(t *testing.T) {
 	_, err := newLocal(t).GetWithContext(context.Background(), "missing")
+	require.Error(t, err)
+	assert.True(t, dberrors.IsNotFound(err), "want not-found, got %v", err)
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+
+func TestQrdbStore_PutReadErrorOp(t *testing.T) {
+	ctx := context.Background()
+	s := newLocal(t)
+
+	err := s.PutWithContext(ctx, "unread", failingReader{})
+	require.Error(t, err)
+	var qbErr *dberrors.QBError
+	require.True(t, errors.As(err, &qbErr), "want *QBError, got %T", err)
+	assert.Equal(t, "objectstore.QrdbStore.Put", qbErr.Op)
+
+	_, err = s.GetWithContext(ctx, "unread")
 	require.Error(t, err)
 	assert.True(t, dberrors.IsNotFound(err), "want not-found, got %v", err)
 }
