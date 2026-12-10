@@ -660,6 +660,11 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 		return nil, err
 	}
 
+	// Read the Exportable flag once behind a nil guard, as UnwrapKey does,
+	// so no later read can dereference a nil KeyAttributes.
+	attrs := req.KeyAttributes
+	exportable := attrs != nil && attrs.Exportable
+
 	// Extract tenant context for multi-tenant isolation
 	tenantID, err := prepareTenantContext(ctx)
 	if err != nil {
@@ -673,7 +678,7 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 	algorithm := attrsToAlgorithm(req.KeyAttributes)
 
 	// Call KMS manager to import key
-	keyMetadata, err := k.kmsManager.ImportKey(ctx, keyID, req.KeyMaterial, algorithm, req.KeyAttributes.Exportable)
+	keyMetadata, err := k.kmsManager.ImportKey(ctx, keyID, req.KeyMaterial, algorithm, exportable)
 	if err != nil {
 		if k.metrics != nil {
 			k.metrics.errorsByType.With("kms_error", "import_key").Inc()
@@ -699,7 +704,7 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 			Status:             KeyStatusEnabled,
 			Usage:              req.Usage,
 			Version:            1,
-			Exportable:         req.KeyAttributes.Exportable,
+			Exportable:         exportable,
 			DeletionProtection: req.DeletionProtection,
 			CreatedAt:          time.Now(),
 			UpdatedAt:          time.Now(),
@@ -724,7 +729,7 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 	if kmsMeta, ok := keyMetadata.(*kms.KeyMetadata); ok {
 		kmsMeta.Name = req.Name
 		kmsMeta.Description = req.Description
-		kmsMeta.Exportable = req.KeyAttributes.Exportable
+		kmsMeta.Exportable = exportable
 		kmsMeta.DeletionProtection = req.DeletionProtection
 		kmsMeta.Tags = req.Tags
 		kmsMeta.Usage = serviceUsageToKMS(req.Usage)
