@@ -179,9 +179,9 @@ func (p *dockerfilePlanner) instruction(in *dockerfileInstruction) error {
 }
 
 // checkForm refuses flags, JSON lists and heredocs on the instructions
-// that do not take them. COPY checks its own flags.
+// that do not take them. COPY and RUN check their own flags.
 func checkForm(in *dockerfileInstruction) error {
-	if len(in.Flags) > 0 && in.Command != "COPY" {
+	if len(in.Flags) > 0 && in.Command != "COPY" && in.Command != "RUN" {
 		return refuse(in.Line, "%s --%s is not supported by the in-process build", in.Command, in.Flags[0].Name)
 	}
 	switch in.Command {
@@ -509,9 +509,34 @@ func (p *dockerfilePlanner) shellForm(text string) []string {
 	return append(slices.Clone(p.shell()), text)
 }
 
+// isSecretMount reports whether f is exactly `--mount=type=secret,id=<id>`:
+// a BuildKit secret mount with a non-empty id and no other option. The
+// in-process build has no secrets, so such a mount plans as absent and the
+// RUN reads nothing from /run/secrets/<id>, as a build given no secret does.
+func isSecretMount(f dockerfileFlag) bool {
+	if f.Name != "mount" {
+		return false
+	}
+	var typ, id bool
+	for _, opt := range strings.Split(f.Value, ",") {
+		key, value, _ := strings.Cut(opt, "=")
+		switch {
+		case key == "type" && value == "secret" && !typ:
+			typ = true
+		case key == "id" && value != "" && !id:
+			id = true
+		default:
+			return false
+		}
+	}
+	return typ && id
+}
+
 func (p *dockerfilePlanner) run(in *dockerfileInstruction) error {
-	if len(in.Flags) > 0 {
-		return refuse(in.Line, "RUN --%s is not supported by the in-process build", in.Flags[0].Name)
+	for _, f := range in.Flags {
+		if !isSecretMount(f) {
+			return refuse(in.Line, "RUN --%s is not supported by the in-process build", f.Name)
+		}
 	}
 	var argv []string
 	switch {
