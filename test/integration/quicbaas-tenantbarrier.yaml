@@ -26,13 +26,13 @@ logging:
   format: json
 
 security:
-  # Same posture as the shared integration cluster (quicbaas.yaml): this
-  # suite authenticates through the PIV/mTLS login ceremonies, not the global
-  # default-deny scope gate. The refuse-to-start gate requires the explicit
-  # dev-mode acknowledgment when require_authz=false with network transports
-  # enabled. NEVER set insecure_dev_mode in production.
-  require_authz: false
-  insecure_dev_mode: true
+  # The default-deny scope -> RBAC gate is ON, as in production and as in the
+  # shared integration cluster (quicbaas.yaml). Every client of this stack
+  # presents a credential: the helpers in test/integration/helpers enrol the
+  # suite's principals and attach their bearers. Only the public routes
+  # (health, login and registration ceremonies) answer a request that carries
+  # none.
+  require_authz: true
   tls_enabled: true
   tls_cert_file: /etc/quicbaas/certs/node1.crt
   tls_key_file: /etc/quicbaas/certs/node1.key
