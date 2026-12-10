@@ -197,6 +197,7 @@ func (c *cliTestContext) sessionEnv() ([]string, error) {
 }
 
 // run executes a CLI command with the configured protocol and address.
+// A CLI session failure is returned before the process starts.
 func (c *cliTestContext) run(args ...string) (string, error) {
 	c.t.Helper()
 
@@ -246,6 +247,8 @@ func (c *cliTestContext) run(args ...string) (string, error) {
 }
 
 // runExpectError executes a CLI command expecting it to fail.
+// A CLI session failure is returned before the process starts; sessionEnv
+// has already failed the test, so an expected-error check cannot hide it.
 func (c *cliTestContext) runExpectError(args ...string) (string, error) {
 	c.t.Helper()
 
