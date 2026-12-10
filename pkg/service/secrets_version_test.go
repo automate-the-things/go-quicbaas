@@ -99,7 +99,7 @@ func TestSecretsService_ConcurrentWritesReportTheBackendVersion(t *testing.T) {
 	for name, newBackend := range versionTestBackends() {
 		t.Run(name, func(t *testing.T) {
 			backend := &metadataRecordingBackend{VersionedBackend: newBackend()}
-			mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: backend})
+			mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: backend})
 			require.NoError(t, err)
 			svc := newSecretsService(mgr, newMockLogger())
 			ctx := tenantctx.WithSystem(context.Background())
@@ -158,7 +158,7 @@ func TestSecretsService_ConcurrentWritesReportTheBackendVersion(t *testing.T) {
 // allocated.
 func TestSecretsService_StoreAfterPrunedVersionReportsTheBackendVersion(t *testing.T) {
 	kv := newTenantNamespacedKV()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewKVBackend(kv)})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewKVBackend(kv)})
 	require.NoError(t, err)
 	svc := newSecretsService(mgr, newMockLogger())
 	ctx := tenantctx.WithSystem(context.Background())

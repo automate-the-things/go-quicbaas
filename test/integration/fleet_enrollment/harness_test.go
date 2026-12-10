@@ -335,7 +335,7 @@ func newEnrollmentFixture(t *testing.T) *enrollmentFixture {
 	// Pooled provider accounts, wired the way pkg/server wires them: an
 	// account metadata store, a barrier-shaped secret store over an in-memory
 	// backend, and the token manager the credential release resolves through.
-	secretsMgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	secretsMgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	require.NoError(t, err)
 	accountStore := orchestration.NewInMemoryAccountStore()
 	accountSecrets := orchestration.NewAccountSecretStore(secretsMgr)

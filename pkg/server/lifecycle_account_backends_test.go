@@ -36,7 +36,7 @@ func TestAttachAccountResolver_ReachesCodexAndACP(t *testing.T) {
 		"ollama":   orchestration.NewOllamaBackend(orchestration.OllamaBackendConfig{}),
 	}
 
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	if err != nil {
 		t.Fatalf("secrets.NewManager() error = %v", err)
 	}
