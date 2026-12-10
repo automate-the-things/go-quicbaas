@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,7 +57,7 @@ func newAuditFailureTestManager(t *testing.T) (*AdminManager, *failingAuditLogge
 // TestAdminManager_AuditFailure proves an admin change whose synchronous
 // audit write fails is undone and reported, never left standing unrecorded.
 func TestAdminManager_AuditFailure(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	t.Run("Create", func(t *testing.T) {
 		manager, logger := newAuditFailureTestManager(t)

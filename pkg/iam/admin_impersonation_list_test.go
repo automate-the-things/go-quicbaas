@@ -18,12 +18,13 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/stretchr/testify/require"
 )
 
 // ListImpersonations returns every session, filters by active-only, and by admin.
 func TestAdminManager_ListImpersonations(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, _ := createTestAdminManager(t)
 
 	_, err := manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{
@@ -75,7 +76,7 @@ func TestAdminManager_ListImpersonations(t *testing.T) {
 
 // GetImpersonationSession resolves a known session and reports not-found.
 func TestAdminManager_GetImpersonationSession(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, _ := createTestAdminManager(t)
 
 	_, err := manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{
@@ -107,7 +108,7 @@ func TestAdminManager_GetImpersonationSession(t *testing.T) {
 
 // HasAdmin reflects whether any active admin assignment exists.
 func TestAdminManager_HasAdmin(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, _ := createTestAdminManager(t)
 
 	has, err := manager.HasAdmin(ctx)

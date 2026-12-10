@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // nonIDUserIDs are string user ids that do not name a uint64 Snowflake:
@@ -75,7 +76,7 @@ func TestAdminManager_StartImpersonation_AZeroTargetIsRefused(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = manager.CreateAssignment(context.Background(), CreateAdminAssignmentOptions{
+	_, err = manager.CreateAssignment(tenantctx.WithSystem(context.Background()), CreateAdminAssignmentOptions{
 		UserID:    30021,
 		AdminRole: AdminRoleSuperAdmin,
 		TenantIDs: []string{"tenant-1"},
