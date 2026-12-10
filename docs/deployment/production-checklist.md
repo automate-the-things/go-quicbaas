@@ -139,7 +139,7 @@ raft:
 
 - [ ] Certificate Authority (CA) established or external CA selected
 - [ ] Private keys protected with restrictive permissions (`chmod 600`)
-- [ ] Certificate rotation procedure documented (Raft replica certificates are renewed on their existing key; see [Kubernetes](kubernetes.md#renewing-a-raft-certificate))
+- [ ] Certificate rotation procedure documented (Raft replica certificates are renewed on their existing key)
 - [ ] Automated certificate renewal configured (Let's Encrypt, cert-manager)
 - [ ] Certificate expiration alerts configured (minimum 30 days before expiry)
 
@@ -377,19 +377,6 @@ through the leader; it never bootstraps.
 - [ ] UDP 63000 open between the nodes only
 - [ ] Per-node Raft certificates issued by one cluster CA
 
-### 3.3a Kubernetes
-
-`deployments/kubernetes` is the cluster as a kustomization
-([kubernetes.md](kubernetes.md) is the guide):
-
-- [ ] `kustomization.yaml`'s `newTag` is set to a release that serves REST (not `0.16.0-alpha` or `0.16.1-alpha`)
-- [ ] Secrets `quicbaas-raft-tls` (CA and member identities), `quicbaas-raft-keys` (one certificate and key per pod), `quicbaas-server-tls` (the REST/gRPC serving certificate, a `kubernetes.io/tls` Secret with `tls.crt` and `tls.key`) and `quicbaas-seal`, and ConfigMap `quicbaas-identity` (the SPIFFE trust domain), created first
-- [ ] The three pods land on three distinct nodes (required anti-affinity)
-- [ ] The PodDisruptionBudget (`minAvailable: 2`) is in place before any node drain
-- [ ] Upgrades apply the new `newTag`, then run `deployments/kubernetes/rolling-upgrade.sh`; no pod is deleted by hand
-- [ ] The StorageClass behind the `data` claims is SSD-backed with `reclaimPolicy: Retain`
-- [ ] `kubectl -n quicbaas get pods` shows three ready pods before clients are pointed at the `quicbaas` Service
-
 ### 3.4 Load Balancer Setup
 
 - [ ] Layer 4 (TCP) load balancer configured for gRPC (`server.grpc.port`, 9443 by default; 9091 in the example cluster configuration `configs/raft-3-node/`)
@@ -466,7 +453,7 @@ quicbaas backup verify --name daily-backup
 
 - [ ] Backup storage backend configured (S3, GCS, Azure, local)
 - [ ] Backup encryption enabled
-- [ ] Backup schedule automated (cron, Kubernetes CronJob)
+- [ ] Backup schedule automated (cron or systemd timer)
 - [ ] Backup location geographically separate from cluster
 
 ### 4.2 Retention Policies
@@ -686,8 +673,7 @@ the last flush.
 - [ ] Supervisor sends `SIGTERM` (not `SIGKILL`) and waits for the process to
       exit before restarting. `server.shutdown_timeout` bounds the drain; give
       the supervisor a stop timeout that exceeds it
-      (systemd `TimeoutStopSec`, Kubernetes `terminationGracePeriodSeconds`,
-      `docker stop -t`).
+      (systemd `TimeoutStopSec`, `docker stop -t`).
 - [ ] A graceful stop exits **0**. A non-zero exit on `SIGTERM` means something
       terminated the process from inside a signal handler and the store was not
       closed — treat it as a data-loss defect, not a cosmetic exit code.

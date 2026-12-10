@@ -292,7 +292,7 @@ after the other layers, still overrides `--host`.
 - `--node-id uint64`: Raft node ID (default `1`)
 
 `node` only:
-- `--discovery string`: `multicast` (default), `static`, `dns` or `kubernetes`
+- `--discovery string`: `multicast` (default), `static` or `dns`
 - `--join-addresses string`: comma-separated peers for `static` discovery
 
 ##### Examples

@@ -66,8 +66,8 @@ http://localhost:8080/v1
 
 #### Health & Monitoring
 - `GET /v1/health` - Overall health check
-- `GET /v1/health/live` - Liveness probe (Kubernetes compatible)
-- `GET /v1/health/ready` - Readiness probe (Kubernetes compatible)
+- `GET /v1/health/live` - Liveness probe
+- `GET /v1/health/ready` - Readiness probe
 - `GET /v1/metrics` - Prometheus metrics endpoint
 
 ## Examples

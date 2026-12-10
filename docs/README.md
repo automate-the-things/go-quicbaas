@@ -41,7 +41,7 @@ existing shape:
 
 | Directory | Why it is not a feature folder |
 |---|---|
-| `deployment/` | Operational guides — Kubernetes manifests, production checklist. Not a capability. |
+| `deployment/` | Operational guides — production checklist. Not a capability. |
 | `design/` | Working design documents and roadmaps for work that is planned, not built. A feature folder describes what exists. |
 | `identity-refactor/` | A cross-repo migration plan, still awaiting sign-off. |
 | `testing/` | Contributor guides for running the suites. |

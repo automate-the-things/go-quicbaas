@@ -65,19 +65,11 @@ quicbaas --config=config.yaml --node-id=4 --address=node4:8001
 quicbaas cluster status
 ```
 
-Dynamic discovery (DNS/Kubernetes):
+Dynamic discovery (DNS):
 
 ```bash
 quicbaas node add node-4 10.0.0.4:50051
 quicbaas node list
-```
-
-Kubernetes:
-
-```bash
-kubectl scale statefulset quicbaas --replicas=5
-kubectl get pods -l app=quicbaas
-kubectl exec quicbaas-0 -- quicbaas cluster status
 ```
 
 ### Removing Nodes
@@ -93,13 +85,6 @@ Force removal for failed nodes:
 
 ```bash
 quicbaas node remove node-3 --verify-data=false
-```
-
-Kubernetes scale down (maintain quorum):
-
-```bash
-kubectl scale statefulset quicbaas --replicas=3
-kubectl delete pvc data-quicbaas-3 data-quicbaas-4
 ```
 
 Warning: Never scale below quorum. For 5-node cluster, minimum is 3 nodes.
@@ -670,30 +655,6 @@ raft:
     cert_file: /etc/pki/tls/certs/quicbaas-raft.crt
     key_file: /etc/pki/tls/private/quicbaas-raft.key
     ca_file: /etc/pki/ca-trust/source/anchors/enterprise-ca.crt
-```
-
-#### Kubernetes with cert-manager
-
-```yaml
-apiVersion: cert-manager.io/v1
-kind: Certificate
-metadata:
-  name: quicbaas-raft-tls
-spec:
-  secretName: quicbaas-raft-tls
-  issuerRef:
-    name: cluster-ca
-    kind: ClusterIssuer
-  commonName: quicbaas-raft
-  dnsNames:
-    - quicbaas-0.quicbaas-headless.default.svc
-    - quicbaas-1.quicbaas-headless.default.svc
-    - quicbaas-2.quicbaas-headless.default.svc
-  usages:
-    - digital signature
-    - key encipherment
-    - server auth
-    - client auth
 ```
 
 ### Troubleshooting
