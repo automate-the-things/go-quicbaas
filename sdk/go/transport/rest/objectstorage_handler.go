@@ -249,6 +249,9 @@ func handleObjectStorageListObjects(t *Transport, ctx context.Context, req inter
 	return &resp, nil
 }
 
+// handleObjectStorageListByTenant sends ListByTenant to the by-tenant route.
+// The tenant goes only in the URL path: the server reads it from the path for
+// this route, so the handler sets no X-Tenant-ID header.
 func handleObjectStorageListByTenant(t *Transport, ctx context.Context, req interface{}) (interface{}, error) {
 	r, ok := req.(*objectstorage.ListByTenantRequest)
 	if !ok || r == nil {
