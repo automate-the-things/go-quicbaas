@@ -149,8 +149,8 @@ func TestRunInitInitialize_SendsThePlanToTheServer(t *testing.T) {
 
 	req := fc.lastInitializeReq
 	require.NotNil(t, req)
-	assert.Equal(t, "so-pin", req.SOPin)
-	assert.Equal(t, "user-pin", req.UserPin)
+	assert.Equal(t, "so-pin", string(req.SOPin))
+	assert.Equal(t, "user-pin", string(req.UserPin))
 	assert.Equal(t, 2, req.Threshold)
 	require.Len(t, req.Officers, 2)
 	assert.Equal(t, "alice", req.Officers[0].Username)

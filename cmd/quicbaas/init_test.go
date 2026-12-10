@@ -43,7 +43,10 @@ type fakeCeremonyClient struct {
 
 // CeremonyInitialize records the request and delegates to the injected func.
 func (f *fakeCeremonyClient) CeremonyInitialize(ctx context.Context, req *qrdbtransport.CeremonyInitializeRequest) (*qrdbtransport.CeremonyInitializeResponse, error) {
-	f.lastInitializeReq = req
+	c := *req
+	c.SOPin = qrdbtransport.Secret(bytes.Clone(req.SOPin))
+	c.UserPin = qrdbtransport.Secret(bytes.Clone(req.UserPin))
+	f.lastInitializeReq = &c
 	if f.initializeFunc != nil {
 		return f.initializeFunc(ctx, req)
 	}
@@ -58,7 +61,9 @@ func (f *fakeCeremonyClient) CeremonyStatus(ctx context.Context) (*qrdbtransport
 }
 
 func (f *fakeCeremonyClient) CeremonySignCSR(ctx context.Context, req *qrdbtransport.SignCSRInitRequest) (*qrdbtransport.SignCSRInitResponse, error) {
-	f.lastSignReq = req
+	c := *req
+	c.SOPin = qrdbtransport.Secret(bytes.Clone(req.SOPin))
+	f.lastSignReq = &c
 	if f.signCSRFunc != nil {
 		return f.signCSRFunc(ctx, req)
 	}
@@ -223,7 +228,7 @@ func TestInitSignCSR_HappyPath(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	require.NotNil(t, fc.lastSignReq)
 	assert.Equal(t, "alice", fc.lastSignReq.Username)
-	assert.Equal(t, "secret", fc.lastSignReq.SOPin)
+	assert.Equal(t, "secret", string(fc.lastSignReq.SOPin))
 	assert.Equal(t, "officer", fc.lastSignReq.Role)
 	assert.Contains(t, fc.lastSignReq.CSRPEM, "BEGIN CERTIFICATE REQUEST")
 	assert.Contains(t, out.String(), "BEGIN CERTIFICATE")
