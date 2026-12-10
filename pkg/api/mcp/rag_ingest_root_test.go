@@ -263,3 +263,69 @@ func TestConfineToIngestRoot(t *testing.T) {
 		})
 	}
 }
+
+func TestRAGIngestRoot_FileSwappedForSymlinkAfterConfine(t *testing.T) {
+	root, outside := ingestRootFixture(t)
+	file := filepath.Join(root, "a.go")
+	require.NoError(t, os.WriteFile(file, []byte("package a\n"), 0o644))
+
+	readPath, err := confineToIngestRoot(root, file)
+	require.NoError(t, err)
+
+	require.NoError(t, os.Remove(file))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "escaped.go"), file))
+
+	content, err := readInIngestRoot(root, readPath)
+	require.Error(t, err)
+	assert.NotContains(t, string(content), "escapedmarker")
+}
+
+func TestRAGIngestRoot_DirSwappedForSymlinkAfterConfine(t *testing.T) {
+	root, outside := ingestRootFixture(t)
+	sub := filepath.Join(root, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	file := filepath.Join(sub, "b.go")
+	require.NoError(t, os.WriteFile(file, []byte("package b\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "b.go"), []byte("package escapedmarker\n"), 0o644))
+
+	readPath, err := confineToIngestRoot(root, file)
+	require.NoError(t, err)
+
+	require.NoError(t, os.RemoveAll(sub))
+	require.NoError(t, os.Symlink(outside, sub))
+
+	content, err := readInIngestRoot(root, readPath)
+	require.Error(t, err)
+	assert.NotContains(t, string(content), "escapedmarker")
+
+	_, err = statInIngestRoot(root, readPath)
+	require.Error(t, err)
+}
+
+func TestRAGIngestRoot_InRootSymlinkStillReads(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target.go")
+	require.NoError(t, os.WriteFile(target, []byte("package insidemarker\n"), 0o644))
+	link := filepath.Join(root, "link.go")
+	require.NoError(t, os.Symlink("target.go", link))
+
+	readPath, err := confineToIngestRoot(root, link)
+	require.NoError(t, err)
+
+	content, err := readInIngestRoot(root, readPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "insidemarker")
+
+	// The link itself, named below the resolved root, also reads through the
+	// helper: os.Root follows a symlink that stays inside the root.
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+	viaLink := filepath.Join(resolvedRoot, "link.go")
+	content, err = readInIngestRoot(root, viaLink)
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "insidemarker")
+
+	info, err := statInIngestRoot(root, viaLink)
+	require.NoError(t, err)
+	assert.False(t, info.IsDir())
+}
