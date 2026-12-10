@@ -56,7 +56,7 @@ No direct imports from `go-quicraft` or `go-qrdb/pkg/**` are permitted in produc
 
 ## QRDB Client
 
-All QRDB SDK communication goes to the embedded go-qrdb node. go-qrdb under go-quicbaas is embedded only: the server's `ShardedClient` wraps the node's own SDK client (`node.Client()`), and every shard ID resolves to that client. go-quicbaas never connects to a separate go-qrdb daemon.
+All QRDB SDK communication goes to the embedded go-qrdb node. go-qrdb under go-quicbaas is embedded today: the server's `ShardedClient` wraps the node's own SDK client (`node.Client()`), and every shard ID resolves to that client. go-quicbaas connects to no separate go-qrdb daemon; a dedicated go-qrdb cluster reached through the same client is SPEC row `remote-qrdb`.
 
 ## Data Flow
 
@@ -76,7 +76,7 @@ The node routes shards and Raft proposals itself.
 
 1. **SDK-only access** -- All database operations go through the QRDB SDK, ensuring a clean separation between BaaS features and the database engine.
 
-2. **Embedded only** -- go-qrdb runs in the `quicbaasd` process; there is no network transport between go-quicbaas and go-qrdb.
+2. **Embedded today** -- go-qrdb runs in the `quicbaasd` process, with no network transport between go-quicbaas and go-qrdb; the remote topology is SPEC row `remote-qrdb`.
 
 3. **Local interfaces** -- `pkg/interfaces/raft.go`, `pkg/interfaces/timeseries.go`, and `pkg/interfaces/statemachine.go` define local type aliases so QuicBaaS does not import QRDB internal types.
 
