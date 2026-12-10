@@ -24,6 +24,12 @@ import (
 // BackupClient) through the embedded transport.
 type QRDBBackupServicer = qrdbservice.BackupServicer
 
+// QRDBIndexServicer is a re-export of the qrdb service.IndexServicer
+// interface. The pinned go-qrdb embedded transport delegates its secondary
+// index calls (create, drop, list, query, scan) to it, and a DAO built over
+// the embedded transport registers its indexes through it.
+type QRDBIndexServicer = qrdbservice.IndexServicer
+
 // =============================================================================
 // QRDB Embedded Servicer Type Re-exports
 // =============================================================================
@@ -191,6 +197,12 @@ type QRDBEmbeddedServicers struct {
 	// restore, verify). Must be non-nil for Storage().QRDBBackup() calls to
 	// succeed against the embedded transport. Optional otherwise.
 	Backup QRDBBackupServicer
+
+	// Index exposes go-qrdb's secondary index service (create, drop, list,
+	// query, scan). The pinned go-qrdb embedded transport needs it to build
+	// a DAO, which registers its indexes through it. Optional: when nil,
+	// the embedded transport's index calls fail as unavailable in go-qrdb.
+	Index QRDBIndexServicer
 
 	// Data is the embedded node's data service, which QRDBData() returns:
 	// all six data services (KV, batch, transaction, MVCC, collection,
