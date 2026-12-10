@@ -53,6 +53,12 @@ func TestNoGoXKMSPkgImports(t *testing.T) {
 		"../../test/integration/iam/iam_register_self_test.go",
 		"../../test/integration/login/admin_factors_test.go",
 		"../../test/integration/login/fido2_login_test.go",
+		"../../cmd/quicbaas/backup_test.go",
+		"../../cmd/quicbaas/crypto_test.go",
+		"../../cmd/quicbaas/factories_dispatch_test.go",
+		"../../cmd/quicbaas/factories_mcp_kms_test.go",
+		"../../cmd/quicbaas/secrets_test.go",
+		"../../test/integration/kms/safety_integration_test.go",
 	}
 	for _, pattern := range patterns {
 		files, err := filepath.Glob(pattern)
