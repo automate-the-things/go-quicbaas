@@ -102,7 +102,7 @@ func newReviewRunnerRig(t *testing.T) *reviewRunnerRig {
 	tokens := &fakeTokens{token: []byte("a-reviewer-api-token")}
 	signing := &fakeSigningAgent{}
 	runner, err := NewReviewRunner(ReviewRunnerConfig{Agents: testAgentCatalog(),
-		Bindings: store, Forges: forges, Trains: store, Tokens: tokens, Signing: signing,
+		Bindings: store, Forges: forges, Tokens: tokens, Signing: signing,
 		Guard:       testRepoGuard(t),
 		SocketsRoot: testSocketsRoot(t),
 	})
@@ -821,7 +821,7 @@ func TestReviewRunner_AReminderThatIsNeverAnsweredIsCancelledAtItsDeadline(t *te
 	// after being reminded fails the job instead of holding it open.
 	rig := newReviewRunnerRig(t)
 	runner, err := NewReviewRunner(ReviewRunnerConfig{Agents: testAgentCatalog(),
-		Bindings: rig.store, Forges: rig.forges, Trains: rig.store, Tokens: rig.tokens, Signing: rig.signing,
+		Bindings: rig.store, Forges: rig.forges, Tokens: rig.tokens, Signing: rig.signing,
 		Guard:           testRepoGuard(t),
 		SocketsRoot:     testSocketsRoot(t),
 		RepromptTimeout: 50 * time.Millisecond,
@@ -1169,21 +1169,20 @@ func TestNewReviewRunner_RefusesIncompleteWiring(t *testing.T) {
 	signing := &fakeSigningAgent{}
 	sockets := testSocketsRoot(t)
 	complete := ReviewRunnerConfig{Agents: testAgentCatalog(),
-		Bindings: store, Forges: forges, Trains: store, Tokens: tokens, Signing: signing, Guard: testRepoGuard(t), SocketsRoot: sockets,
+		Bindings: store, Forges: forges, Tokens: tokens, Signing: signing, Guard: testRepoGuard(t), SocketsRoot: sockets,
 	}
 	if _, err := NewReviewRunner(complete); err != nil {
 		t.Fatal(err)
 	}
 	for name, cfg := range map[string]ReviewRunnerConfig{
-		"agents":   {Bindings: store, Forges: forges, Trains: store, Tokens: tokens, Signing: signing, Guard: testRepoGuard(t), SocketsRoot: sockets},
-		"bindings": {Agents: testAgentCatalog(), Forges: forges, Trains: store, Tokens: tokens, Signing: signing, Guard: testRepoGuard(t), SocketsRoot: sockets},
-		"forges":   {Agents: testAgentCatalog(), Bindings: store, Trains: store, Tokens: tokens, Signing: signing, Guard: testRepoGuard(t), SocketsRoot: sockets},
-		"trains":   {Agents: testAgentCatalog(), Bindings: store, Forges: forges, Tokens: tokens, Signing: signing, Guard: testRepoGuard(t), SocketsRoot: sockets},
-		"tokens":   {Agents: testAgentCatalog(), Bindings: store, Forges: forges, Trains: store, Signing: signing, Guard: testRepoGuard(t), SocketsRoot: sockets},
+		"agents":   {Bindings: store, Forges: forges, Tokens: tokens, Signing: signing, Guard: testRepoGuard(t), SocketsRoot: sockets},
+		"bindings": {Agents: testAgentCatalog(), Forges: forges, Tokens: tokens, Signing: signing, Guard: testRepoGuard(t), SocketsRoot: sockets},
+		"forges":   {Agents: testAgentCatalog(), Bindings: store, Tokens: tokens, Signing: signing, Guard: testRepoGuard(t), SocketsRoot: sockets},
+		"tokens":   {Agents: testAgentCatalog(), Bindings: store, Forges: forges, Signing: signing, Guard: testRepoGuard(t), SocketsRoot: sockets},
 		// The reviewer clones over whatever transport the project names, so
 		// an ssh remote needs an agent and a runner without one is refused
 		// here rather than inside a container (go-quicbaas#929).
-		"signing": {Agents: testAgentCatalog(), Bindings: store, Forges: forges, Trains: store, Tokens: tokens, Guard: testRepoGuard(t), SocketsRoot: sockets},
+		"signing": {Agents: testAgentCatalog(), Bindings: store, Forges: forges, Tokens: tokens, Guard: testRepoGuard(t), SocketsRoot: sockets},
 	} {
 		if _, err := NewReviewRunner(cfg); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("%s nil accepted: %v", name, err)

@@ -42,7 +42,6 @@ type guardedDelete struct {
 
 func guardedDeletes() []guardedDelete {
 	var binding *ProjectBinding
-	var entry *TrainEntry
 	seedCluster := func() *IssueCluster {
 		return &IssueCluster{ProjectID: testProject, Anchor: 5, Members: []int{12}, Head: "seed"}
 	}
@@ -83,37 +82,6 @@ func guardedDeletes() []guardedDelete {
 					return "", err
 				}
 				return got.WorkerPromptAppend, nil
-			},
-		},
-		{
-			name:    "DeleteTrainEntry",
-			key:     trainEntryRecordKey(testProject, testTask),
-			reads:   2,
-			refused: true,
-			seeded:  "seed",
-			seed: func(ctx context.Context, store *Store) error {
-				e := &TrainEntry{ProjectID: testProject, TaskID: testTask, PullRequest: 5, HeadSHA: "seed",
-					Target: "main", Branch: "issue/5", State: TrainEntryQueued}
-				if err := store.SaveTrainEntry(ctx, testTenant, e); err != nil {
-					return err
-				}
-				entry = e
-				return nil
-			},
-			write: func(ctx context.Context, store *Store, mark string) error {
-				mine := *entry
-				mine.HeadSHA = mark
-				return store.SaveTrainEntry(ctx, testTenant, &mine)
-			},
-			remove: func(ctx context.Context, store *Store) error {
-				return store.DeleteTrainEntry(ctx, testTenant, testProject, testTask)
-			},
-			stored: func(ctx context.Context, store *Store) (string, error) {
-				got, err := store.GetTrainEntry(ctx, testTenant, testProject, testTask)
-				if err != nil {
-					return "", err
-				}
-				return got.HeadSHA, nil
 			},
 		},
 		{
