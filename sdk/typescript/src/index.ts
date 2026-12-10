@@ -37,8 +37,6 @@ export type {
   BootstrapClient,
   ClusterClient,
   BackupClient,
-  /** @deprecated Use BarrierClient. */
-  SealClient,
   SecretsClient,
   UpdateUserRequest,
   UpdateTenantRequest,
