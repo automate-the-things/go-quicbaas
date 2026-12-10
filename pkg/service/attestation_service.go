@@ -97,6 +97,40 @@ type AttestationService interface {
 	AppraiseQuote(ctx context.Context, req *AppraiseQuoteRequest) (*AttestationResult, error)
 }
 
+// AttestationVerifier is the Verifier of the attestation row: endorsement
+// and reference-values CRUD and quote appraisal, all scoped to the tenant
+// of ctx. The go-xkms Verifier is supplied to the service through it
+// (WithAttestationVerifier); when one is injected, the Verifier verbs of
+// AttestationService delegate to it on every transport, and without one
+// the in-tree appraisal answers.
+type AttestationVerifier interface {
+	// PutEndorsement stores (or replaces) a trust anchor of the Verifier.
+	PutEndorsement(ctx context.Context, req *PutEndorsementRequest) (*Endorsement, error)
+
+	// ListEndorsements lists the tenant's endorsements, optionally of one
+	// kind.
+	ListEndorsements(ctx context.Context, req *ListEndorsementsRequest) (*ListEndorsementsResponse, error)
+
+	// DeleteEndorsement removes an endorsement.
+	DeleteEndorsement(ctx context.Context, req *DeleteEndorsementRequest) error
+
+	// PutReferenceValues verifies and stores signed reference values.
+	PutReferenceValues(ctx context.Context, req *PutReferenceValuesRequest) (*ReferenceValues, error)
+
+	// GetReferenceValues returns stored reference values.
+	GetReferenceValues(ctx context.Context, req *GetReferenceValuesRequest) (*ReferenceValues, error)
+
+	// ListReferenceValues lists stored reference values.
+	ListReferenceValues(ctx context.Context) (*ListReferenceValuesResponse, error)
+
+	// DeleteReferenceValues removes stored reference values.
+	DeleteReferenceValues(ctx context.Context, req *DeleteReferenceValuesRequest) error
+
+	// AppraiseQuote appraises TPM quote evidence and returns the
+	// attestation result.
+	AppraiseQuote(ctx context.Context, req *AppraiseQuoteRequest) (*AttestationResult, error)
+}
+
 // ContainerAttestor is the application-supplied orchestration hook the
 // attestation service calls to obtain container attestation evidence.
 //
@@ -344,6 +378,10 @@ type attestationService struct {
 	// leaves those verbs reporting AttestationStoreUnavailableError.
 	store AttestationStore
 
+	// appraiser, when set, answers the Verifier verbs in place of the
+	// in-tree appraisal.
+	appraiser AttestationVerifier
+
 	// now is the appraisal clock.
 	now func() time.Time
 }
@@ -362,6 +400,13 @@ func WithAttestationStore(store AttestationStore) AttestationOption {
 // evaluated at. The default is time.Now.
 func WithAttestationClock(now func() time.Time) AttestationOption {
 	return func(s *attestationService) { s.now = now }
+}
+
+// WithAttestationVerifier injects the Verifier the service's Verifier verbs
+// delegate to (endorsements, reference values, AppraiseQuote). A nil v
+// leaves the in-tree appraisal answering.
+func WithAttestationVerifier(v AttestationVerifier) AttestationOption {
+	return func(s *attestationService) { s.appraiser = v }
 }
 
 // NewAttestationService creates an AttestationService.
