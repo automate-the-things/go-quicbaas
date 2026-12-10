@@ -1,0 +1,590 @@
+package unit
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// The unit helper child is this test binary re-executed with
+// -test.run=^TestUnitHelperChild$; these variables drive it.
+const (
+	// unitHelperMode is ready (READY=1, then run until SIGTERM), crash (exit
+	// 1 at once), silent (never send READY=1) or deaf (READY=1, then ignore
+	// SIGTERM).
+	unitHelperMode = "UNIT_HELPER_MODE"
+	// unitHelperTick, in milliseconds, is how often a ready helper sends
+	// WATCHDOG=1 and advances its counter; zero sends neither.
+	unitHelperTick = "UNIT_HELPER_TICK_MS"
+	// unitHelperCounter is the file a ready helper writes its counter to.
+	unitHelperCounter = "UNIT_HELPER_COUNTER"
+)
+
+func TestUnitHelperChild(t *testing.T) {
+	mode := os.Getenv(unitHelperMode)
+	if mode == "" {
+		t.Skip("helper child only")
+	}
+	terms := make(chan os.Signal, 1)
+	signal.Notify(terms, syscall.SIGTERM)
+	switch mode {
+	case "crash":
+		os.Exit(1)
+	case "silent":
+		<-terms
+		os.Exit(0)
+	}
+	if err := Notify("READY=1"); err != nil {
+		os.Exit(3)
+	}
+	tickMS, _ := strconv.Atoi(os.Getenv(unitHelperTick))
+	var tick <-chan time.Time
+	if tickMS > 0 {
+		ticker := time.NewTicker(time.Duration(tickMS) * time.Millisecond)
+		defer ticker.Stop()
+		tick = ticker.C
+	}
+	counterFile := os.Getenv(unitHelperCounter)
+	work := []byte("unit")
+	for n := 0; ; {
+		select {
+		case <-terms:
+			if mode != "deaf" {
+				os.Exit(0)
+			}
+		case <-tick:
+			n++
+			// Some work per tick, so each unit puts load on the node.
+			for i := 0; i < 2000; i++ {
+				work = append(work[:0], strconv.Itoa(i*n)...)
+			}
+			_ = Notify("WATCHDOG=1")
+			if counterFile != "" {
+				_ = os.WriteFile(counterFile, []byte(strconv.Itoa(n)), 0o600)
+			}
+		}
+	}
+}
+
+// helperUnit is a unit that runs the helper child in mode.
+func helperUnit(name, mode string, env ...string) Definition {
+	return Definition{
+		Name:    name,
+		Command: os.Args[0],
+		Args:    []string{"-test.run=^TestUnitHelperChild$"},
+		Env:     append([]string{unitHelperMode + "=" + mode}, env...),
+	}
+}
+
+// recordingClock is the system clock that records every delay it is asked
+// for.
+type recordingClock struct {
+	mu     sync.Mutex
+	delays []time.Duration
+}
+
+func (c *recordingClock) Now() time.Time { return time.Now() }
+
+func (c *recordingClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	c.delays = append(c.delays, d)
+	c.mu.Unlock()
+	return time.After(d)
+}
+
+// delaysUpTo returns the recorded delays no longer than limit, in order.
+func (c *recordingClock) delaysUpTo(limit time.Duration) []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []time.Duration
+	for _, d := range c.delays {
+		if d <= limit {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// manualClock is a clock the test moves by hand.
+type manualClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *manualClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *manualClock) After(time.Duration) <-chan time.Time { return make(chan time.Time) }
+
+func (c *manualClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+// syncBuffer is a log sink that is safe to write from the supervisor while
+// the test reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// newSupervisor returns a supervisor over units with short test timings, a
+// socket directory short enough for a unix socket path, and a Shutdown at
+// cleanup.
+func newSupervisor(t *testing.T, cfg Config) *Supervisor {
+	t.Helper()
+	if cfg.RuntimeDir == "" {
+		cfg.RuntimeDir = shortSocketDir(t)
+	}
+	if cfg.ReadyTimeout == 0 {
+		cfg.ReadyTimeout = 20 * time.Second
+	}
+	if cfg.StopTimeout == 0 {
+		cfg.StopTimeout = 5 * time.Second
+	}
+	if cfg.RestartBackoff == 0 {
+		cfg.RestartBackoff = 5 * time.Millisecond
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.NewTextHandler(&syncBuffer{}, nil))
+	}
+	s := New(cfg)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = s.Shutdown(ctx)
+	})
+	return s
+}
+
+func testCtx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// processGone reports whether pid no longer names a live process.
+func processGone(pid int) bool {
+	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+}
+
+// awaitRelaunch waits for name to be Running under a pid other than old and
+// returns the new pid.
+func awaitRelaunch(t *testing.T, s *Supervisor, name string, old int) int {
+	t.Helper()
+	var pid int
+	require.Eventually(t, func() bool {
+		state, _ := s.Status(name)
+		pid, _ = s.PID(name)
+		return state == Running && pid != 0 && pid != old
+	}, 30*time.Second, 5*time.Millisecond, "%s was not relaunched", name)
+	return pid
+}
+
+func TestConfig_DefaultsAreTheDocumentedOnes(t *testing.T) {
+	cfg := Config{}.withDefaults()
+	assert.Equal(t, 10*time.Second, DefaultReadyTimeout)
+	assert.Equal(t, 10*time.Second, DefaultStopTimeout)
+	assert.Equal(t, 500*time.Millisecond, DefaultRestartBackoff)
+	assert.Equal(t, 30*time.Second, DefaultRestartBackoffMax)
+	assert.Equal(t, 5, DefaultRestartBudget)
+	assert.Equal(t, 5*time.Minute, DefaultRestartWindow)
+	assert.Equal(t, DefaultReadyTimeout, cfg.ReadyTimeout)
+	assert.Equal(t, DefaultStopTimeout, cfg.StopTimeout)
+	assert.Equal(t, DefaultRestartBackoff, cfg.RestartBackoff)
+	assert.Equal(t, DefaultRestartBackoffMax, cfg.RestartBackoffMax)
+	assert.Equal(t, DefaultRestartBudget, cfg.RestartBudget)
+	assert.Equal(t, DefaultRestartWindow, cfg.RestartWindow)
+	assert.IsType(t, &ExecLauncher{}, cfg.Launcher)
+	require.NotNil(t, cfg.Logger)
+	require.NotNil(t, cfg.Clock)
+	assert.WithinDuration(t, time.Now(), cfg.Clock.Now(), time.Minute)
+	select {
+	case <-cfg.Clock.After(time.Millisecond):
+	case <-time.After(5 * time.Second):
+		t.Fatal("the default clock's After never fired")
+	}
+}
+
+func TestSupervisor_ReadyNotifyIsRecorded(t *testing.T) {
+	s := newSupervisor(t, Config{Units: []Definition{helperUnit("a", "ready")}})
+	state, err := s.Status("a")
+	require.NoError(t, err)
+	assert.Equal(t, Stopped, state)
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	state, err = s.Status("a")
+	require.NoError(t, err)
+	assert.Equal(t, Running, state)
+	pid, err := s.PID("a")
+	require.NoError(t, err)
+	assert.NotZero(t, pid)
+}
+
+func TestSupervisor_UnknownUnitIsRefused(t *testing.T) {
+	s := newSupervisor(t, Config{})
+	var unknown *ErrUnknownUnit
+	require.ErrorAs(t, s.Start(testCtx(t), "x"), &unknown)
+	_, err := s.Status("x")
+	require.ErrorAs(t, err, &unknown)
+	require.ErrorAs(t, s.Stop(testCtx(t), "x"), &unknown)
+}
+
+func TestSupervisor_ADependencyCycleRefusesEveryStart(t *testing.T) {
+	a, b := helperUnit("a", "ready"), helperUnit("b", "ready")
+	a.After, b.After = []string{"b"}, []string{"a"}
+	s := newSupervisor(t, Config{Units: []Definition{a, b}})
+	var cycle *ErrDependencyCycle
+	require.ErrorAs(t, s.Start(testCtx(t), "a"), &cycle)
+}
+
+func TestSupervisor_StartStartsTheUnitsInAfterFirst(t *testing.T) {
+	db := helperUnit("db", "ready")
+	web := helperUnit("web", "ready")
+	web.After = []string{"db"}
+	s := newSupervisor(t, Config{Units: []Definition{web, db}})
+	require.NoError(t, s.Start(testCtx(t), "web"))
+	for _, name := range []string{"db", "web"} {
+		state, err := s.Status(name)
+		require.NoError(t, err)
+		assert.Equal(t, Running, state, name)
+	}
+}
+
+func TestSupervisor_WrongPidNotifyIsDropped(t *testing.T) {
+	dir := shortSocketDir(t)
+	s := newSupervisor(t, Config{
+		Units:         []Definition{helperUnit("a", "silent")},
+		RuntimeDir:    dir,
+		ReadyTimeout:  time.Second,
+		RestartBudget: 100,
+	})
+	started := make(chan error, 1)
+	go func() { started <- s.Start(testCtx(t), "a") }()
+	sock := filepath.Join(dir, "a.sock")
+	require.Eventually(t, func() bool {
+		pid, _ := s.PID("a")
+		_, err := os.Stat(sock)
+		return pid != 0 && err == nil
+	}, 30*time.Second, 5*time.Millisecond)
+	t.Setenv(NotifySocketEnv, sock)
+	require.NoError(t, Notify("READY=1"))
+	time.Sleep(200 * time.Millisecond)
+	state, _ := s.Status("a")
+	assert.NotEqual(t, Running, state, "a READY=1 from another pid made the unit Running")
+	require.NoError(t, s.Stop(testCtx(t), "a"))
+	require.Error(t, <-started)
+}
+
+// recordingLauncher records each Spec it launches.
+type recordingLauncher struct {
+	Launcher
+	mu    sync.Mutex
+	specs []Spec
+}
+
+func (l *recordingLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
+	l.mu.Lock()
+	l.specs = append(l.specs, spec)
+	l.mu.Unlock()
+	return l.Launcher.Launch(ctx, spec)
+}
+
+func TestSupervisor_LaunchPassesEachChildItsNotifySocket(t *testing.T) {
+	dir := shortSocketDir(t)
+	launcher := &recordingLauncher{Launcher: &ExecLauncher{}}
+	s := newSupervisor(t, Config{
+		Units:      []Definition{helperUnit("a", "ready"), helperUnit("b", "ready")},
+		RuntimeDir: dir,
+		Launcher:   launcher,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	require.NoError(t, s.Start(testCtx(t), "b"))
+	launcher.mu.Lock()
+	defer launcher.mu.Unlock()
+	require.Len(t, launcher.specs, 2)
+	assert.Equal(t, filepath.Join(dir, "a.sock"), launcher.specs[0].NotifySocket)
+	assert.Equal(t, filepath.Join(dir, "b.sock"), launcher.specs[1].NotifySocket)
+	assert.Equal(t, -1, launcher.specs[0].CgroupFD, "no cgroup manager means no leaf")
+}
+
+func TestSupervisor_StopRemovesTheNotifySocket(t *testing.T) {
+	dir := shortSocketDir(t)
+	s := newSupervisor(t, Config{Units: []Definition{helperUnit("a", "ready")}, RuntimeDir: dir})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	sock := filepath.Join(dir, "a.sock")
+	require.FileExists(t, sock)
+	pid, _ := s.PID("a")
+	require.NoError(t, s.Stop(testCtx(t), "a"))
+	assert.NoFileExists(t, sock)
+	assert.True(t, processGone(pid), "the stopped unit's process still runs")
+	state, err := s.Status("a")
+	require.NoError(t, err)
+	assert.Equal(t, Stopped, state)
+}
+
+func TestStopUnit_KillsAChildThatIgnoresTheGracefulStop(t *testing.T) {
+	s := newSupervisor(t, Config{
+		Units:       []Definition{helperUnit("a", "deaf")},
+		StopTimeout: 300 * time.Millisecond,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	pid, _ := s.PID("a")
+	begin := time.Now()
+	require.NoError(t, s.Stop(testCtx(t), "a"))
+	assert.Less(t, time.Since(begin), 10*time.Second)
+	assert.True(t, processGone(pid), "the unit that ignored SIGTERM was not killed")
+}
+
+func TestCrashedUnit_IsRestartedWithGrowingBackoff(t *testing.T) {
+	clock := &recordingClock{}
+	s := newSupervisor(t, Config{
+		Units:             []Definition{helperUnit("a", "crash")},
+		Clock:             clock,
+		RestartBackoff:    time.Millisecond,
+		RestartBackoffMax: 4 * time.Millisecond,
+		RestartBudget:     1000,
+	})
+	go func() { _ = s.Start(testCtx(t), "a") }()
+	require.Eventually(t, func() bool { return len(clock.delaysUpTo(4*time.Millisecond)) >= 5 },
+		30*time.Second, 5*time.Millisecond)
+	got := clock.delaysUpTo(4 * time.Millisecond)[:5]
+	ms := time.Millisecond
+	assert.Equal(t, []time.Duration{ms, 2 * ms, 4 * ms, 4 * ms, 4 * ms}, got)
+}
+
+func TestCrashLoop_StopsAtTheRestartBudget(t *testing.T) {
+	s := newSupervisor(t, Config{
+		Units:         []Definition{helperUnit("a", "crash")},
+		RestartBudget: 2,
+	})
+	err := s.Start(testCtx(t), "a")
+	var exhausted *ErrRestartBudgetExhausted
+	require.ErrorAs(t, err, &exhausted)
+	assert.Equal(t, "a", exhausted.Unit)
+	assert.Equal(t, 3, exhausted.Restarts)
+	assert.Equal(t, DefaultRestartWindow, exhausted.Window)
+	var exited *ErrUnitExited
+	assert.ErrorAs(t, err, &exited, "the budget error unwraps to the last crash")
+	state, err := s.Status("a")
+	assert.Equal(t, Exhausted, state)
+	require.ErrorAs(t, err, &exhausted)
+	pid, _ := s.PID("a")
+	assert.Zero(t, pid)
+}
+
+func TestSupervisor_ReportBudgetExhausted(t *testing.T) {
+	logs := &syncBuffer{}
+	s := newSupervisor(t, Config{
+		Units:         []Definition{helperUnit("a", "crash")},
+		RestartBudget: 1,
+		Logger:        slog.New(slog.NewTextHandler(logs, nil)),
+	})
+	require.Error(t, s.Start(testCtx(t), "a"))
+	time.Sleep(100 * time.Millisecond)
+	assert.Equal(t, 1, strings.Count(logs.String(), "level=ERROR"), logs.String())
+	assert.Equal(t, 1, strings.Count(logs.String(), "restart budget exhausted"))
+}
+
+func TestCrashLoop_ExhaustedBudgetClosesTheNotifySocket(t *testing.T) {
+	dir := shortSocketDir(t)
+	s := newSupervisor(t, Config{
+		Units:         []Definition{helperUnit("a", "crash")},
+		RuntimeDir:    dir,
+		RestartBudget: 1,
+	})
+	require.Error(t, s.Start(testCtx(t), "a"))
+	assert.NoFileExists(t, filepath.Join(dir, "a.sock"))
+}
+
+func TestLongUptime_ClearsTheCrashHistory(t *testing.T) {
+	clock := &manualClock{now: time.Unix(1_000_000, 0)}
+	s := New(Config{
+		Units:          []Definition{{Name: "a"}},
+		Clock:          clock,
+		RestartBudget:  1,
+		RestartBackoff: time.Second,
+		RestartWindow:  time.Minute,
+		Logger:         slog.New(slog.NewTextHandler(&syncBuffer{}, nil)),
+	})
+	u := s.units["a"]
+	crash := errors.New("crash")
+
+	backoff, exhausted := s.noteRestart(u, crash)
+	require.False(t, exhausted)
+	assert.Equal(t, time.Second, backoff)
+
+	// Up for longer than the window: the earlier crash is forgiven and the
+	// backoff starts over.
+	u.upSince = clock.Now()
+	clock.advance(2 * time.Minute)
+	backoff, exhausted = s.noteRestart(u, crash)
+	require.False(t, exhausted)
+	assert.Equal(t, time.Second, backoff)
+	assert.Len(t, u.restarts, 1)
+
+	// A second crash inside the window without a long uptime spends the
+	// budget.
+	clock.advance(time.Second)
+	_, exhausted = s.noteRestart(u, crash)
+	require.True(t, exhausted)
+	state, err := s.Status("a")
+	assert.Equal(t, Exhausted, state)
+	var spent *ErrRestartBudgetExhausted
+	require.ErrorAs(t, err, &spent)
+	assert.Equal(t, 2, spent.Restarts)
+	assert.ErrorIs(t, err, crash)
+}
+
+func TestWatchdog_AMissedKeepAliveRestartsTheUnit(t *testing.T) {
+	logs := &syncBuffer{}
+	unit := helperUnit("a", "ready")
+	unit.Watchdog = 300 * time.Millisecond
+	s := newSupervisor(t, Config{
+		Units:         []Definition{unit},
+		RestartBudget: 100,
+		Logger:        slog.New(slog.NewTextHandler(logs, nil)),
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	pid, _ := s.PID("a")
+	newPid := awaitRelaunch(t, s, "a", pid)
+	assert.NotEqual(t, pid, newPid)
+	assert.True(t, processGone(pid) || pid == newPid, "the unit that missed its watchdog still runs")
+	assert.Contains(t, logs.String(), "watchdog missed")
+}
+
+func TestWatchdog_KeepAlivesKeepTheUnitRunning(t *testing.T) {
+	unit := helperUnit("a", "ready", unitHelperTick+"=20")
+	unit.Watchdog = 500 * time.Millisecond
+	s := newSupervisor(t, Config{Units: []Definition{unit}})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	pid, _ := s.PID("a")
+	time.Sleep(1500 * time.Millisecond)
+	state, err := s.Status("a")
+	require.NoError(t, err)
+	assert.Equal(t, Running, state)
+	now, _ := s.PID("a")
+	assert.Equal(t, pid, now, "a unit sending keep-alives was restarted")
+}
+
+func TestWatchdog_TheIntervalReachesTheUnit(t *testing.T) {
+	launcher := &recordingLauncher{Launcher: &ExecLauncher{}}
+	s := newSupervisor(t, Config{
+		Units:            []Definition{helperUnit("a", "ready", unitHelperTick+"=20")},
+		WatchdogInterval: 2 * time.Second,
+		Launcher:         launcher,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	launcher.mu.Lock()
+	defer launcher.mu.Unlock()
+	assert.Equal(t, 2*time.Second, launcher.specs[0].Definition.Watchdog, "the config default applies")
+	assert.Contains(t, launchEnv(nil, launcher.specs[0]), WatchdogUsecEnv+"=2000000")
+}
+
+func TestStopDuringACrash_DoesNotLeaveARestartedOrphan(t *testing.T) {
+	s := newSupervisor(t, Config{
+		Units:          []Definition{helperUnit("a", "crash")},
+		RestartBackoff: 50 * time.Millisecond,
+		RestartBudget:  1000,
+	})
+	go func() { _ = s.Start(testCtx(t), "a") }()
+	require.Eventually(t, func() bool {
+		state, _ := s.Status("a")
+		return state == Backoff
+	}, 30*time.Second, time.Millisecond)
+	require.NoError(t, s.Stop(testCtx(t), "a"))
+	for i := 0; i < 20; i++ {
+		pid, _ := s.PID("a")
+		require.Zero(t, pid, "a unit stopped during its backoff was relaunched")
+		state, _ := s.Status("a")
+		require.Equal(t, Stopped, state)
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// gatedLauncher holds each launch until the test releases it, then launches
+// with a context of its own, as a launch already past its last cancellation
+// check would.
+type gatedLauncher struct {
+	release chan struct{}
+	entered chan struct{}
+	mu      sync.Mutex
+	pids    []int
+}
+
+func (l *gatedLauncher) Launch(_ context.Context, spec Spec) (Child, error) {
+	l.entered <- struct{}{}
+	<-l.release
+	child, err := (&ExecLauncher{}).Launch(context.Background(), spec)
+	if err == nil {
+		l.mu.Lock()
+		l.pids = append(l.pids, child.PID())
+		l.mu.Unlock()
+	}
+	return child, err
+}
+
+func TestLaunchRacingAStop_StopsTheChildInsteadOfPublishingIt(t *testing.T) {
+	launcher := &gatedLauncher{release: make(chan struct{}), entered: make(chan struct{}, 1)}
+	s := newSupervisor(t, Config{Units: []Definition{helperUnit("a", "ready")}, Launcher: launcher})
+	started := make(chan error, 1)
+	go func() { started <- s.Start(testCtx(t), "a") }()
+	<-launcher.entered
+	stopped := make(chan error, 1)
+	go func() { stopped <- s.Stop(testCtx(t), "a") }()
+	time.Sleep(50 * time.Millisecond)
+	close(launcher.release)
+	require.NoError(t, <-stopped)
+	require.Error(t, <-started)
+	launcher.mu.Lock()
+	pids := launcher.pids
+	launcher.mu.Unlock()
+	require.Len(t, pids, 1)
+	assert.True(t, processGone(pids[0]), "the child launched during a Stop was left running")
+	state, _ := s.Status("a")
+	assert.Equal(t, Stopped, state)
+	pid, _ := s.PID("a")
+	assert.Zero(t, pid)
+}
+
+func TestShutdown_StopsEveryUnitAndRefusesLaterStarts(t *testing.T) {
+	b := helperUnit("b", "ready")
+	b.After = []string{"a"}
+	s := newSupervisor(t, Config{Units: []Definition{helperUnit("a", "ready"), b}})
+	require.NoError(t, s.Start(testCtx(t), "b"))
+	pa, _ := s.PID("a")
+	pb, _ := s.PID("b")
+	require.NoError(t, s.Shutdown(testCtx(t)))
+	assert.True(t, processGone(pa))
+	assert.True(t, processGone(pb))
+	var stopped *ErrSupervisorStopped
+	require.ErrorAs(t, s.Start(testCtx(t), "a"), &stopped)
+}
