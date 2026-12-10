@@ -2022,7 +2022,11 @@ func createEmbeddedTransport(opts *clientOptions) (Transport, error) {
 			"embedded service must implement service.QuicBaaS interface")
 	}
 
-	return embedded.New(svc)
+	var embeddedOpts []embedded.Option
+	if opts.tenantID != "" {
+		embeddedOpts = append(embeddedOpts, embedded.WithDefaultTenant(opts.tenantID))
+	}
+	return embedded.New(svc, embeddedOpts...)
 }
 
 // createMCPTransport creates an MCP (Model Context Protocol) transport.
