@@ -68,7 +68,11 @@ type ActuationResult struct {
 // PlacementActuator turns a drift report into moves. It consumes the report
 // and never re-derives it. Forbidden does nothing; unclassified is refused;
 // automatic moves are admission-checked and ordered through the Relocator,
-// and every move ordered is recorded; every other move raises a consent
+// and every move ordered is recorded. An automatic relocation goes only to
+// the finding's first destination (Remedy.Destinations[0]), the only one
+// admission-checked: a refused first destination is recorded as
+// ActuationAdmissionRefused and no other destination is tried. Every other
+// move raises a consent
 // request and stops there. Until the custody seam lands (open question 8)
 // a move that needs consent is never relocated, even when granted.
 type PlacementActuator struct {
@@ -102,6 +106,10 @@ func NewPlacementActuator(ledger ActuationLedger, consent ConsentLedger, admissi
 // whole call: nothing is ever assumed permitted, and a move whose record
 // cannot be written is reported by name. A Relocator error or an admission
 // refusal does not fail the call; it is recorded and the next finding runs.
+// For an automatic relocation only the finding's first destination
+// (Remedy.Destinations[0]) is tried and admission-checked; when it is
+// refused the move is recorded as ActuationAdmissionRefused and no other
+// destination is tried.
 func (a *PlacementActuator) Actuate(ctx context.Context, report *DriftReport) (*ActuationResult, error) {
 	if report == nil {
 		return nil, fmt.Errorf("%w: nil report", ErrActuationRefused)
