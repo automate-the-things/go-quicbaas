@@ -457,6 +457,7 @@ func TestSecurityBarrier_RoutesThroughEmbeddedTransport(t *testing.T) {
 			status:   want,
 			recovery: &qrdbsdk.RecoveryKeysInfo{Threshold: 2, Total: 4, ShareCount: 4},
 		},
+		PIN: newTestQRDBPINBackend(t),
 	})
 
 	barrier, err := c.Security().Barrier()
