@@ -1343,17 +1343,28 @@ func (h *IAMHandler) discardRegistrationTenant(ctx context.Context, tenants iam.
 // returns what failed.
 func removeRegistration(ctx context.Context, tenants iam.TenantManager, store *iam.IdentityStore, sess *registrationSession, fence iam.SelfRegistrationFence) error {
 	ctx = context.WithoutCancel(ctx)
+	// A server without a tenant manager provisioned no tenant and holds no
+	// fence, so it only removes the account.
+	if tenants == nil {
+		if sess.userID != 0 && store != nil {
+			return store.DeleteUser(ctx, sess.tenantID, sess.userID)
+		}
+		return nil
+	}
+	// The discard is committed under the caller's claim before anything is
+	// deleted, so a cleanup whose claim was taken over deletes nothing.
+	fencer, ok := tenants.(iam.SelfRegistrationFencer)
+	if !ok {
+		return &iam.SelfRegistrationClaimError{TenantID: sess.tenantID, Reason: iam.SelfRegistrationClaimUnsupported}
+	}
+	if err := fencer.CommitSelfRegistrationDiscard(ctx, sess.tenantID, fence); err != nil {
+		return err
+	}
 	var err error
 	if sess.userID != 0 && store != nil {
 		err = store.DeleteUser(ctx, sess.tenantID, sess.userID)
 	}
-	// A server without a tenant manager provisioned no tenant to remove. The
-	// tenant goes only while the record still carries the caller's discard
-	// claim, so a cleanup whose claim was taken over deletes nothing.
-	if tenants != nil {
-		err = errors.Join(err, discardRegistrationRecord(ctx, tenants, sess.tenantID, fence))
-	}
-	return err
+	return errors.Join(err, discardRegistrationRecord(ctx, tenants, sess.tenantID, fence))
 }
 
 // reapRegistration discards a registration whose session expired unfinished.

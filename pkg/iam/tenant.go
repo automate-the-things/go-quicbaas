@@ -396,6 +396,10 @@ func SelfRegistrationFenceOf(t *Tenant) SelfRegistrationFence {
 type SelfRegistrationFencer interface {
 	FinishSelfRegistration(ctx context.Context, tenantID string, fence SelfRegistrationFence) (*Tenant, error)
 	DiscardSelfRegistration(ctx context.Context, tenantID string, fence SelfRegistrationFence) error
+	// CommitSelfRegistrationDiscard records the discard under the fence
+	// without removing the tenant, so a cleanup can prove it still holds
+	// its claim before it deletes anything.
+	CommitSelfRegistrationDiscard(ctx context.Context, tenantID string, fence SelfRegistrationFence) error
 }
 
 // selfRegistrationFenceStorage is the storage half of SelfRegistrationFencer:
@@ -539,6 +543,18 @@ func (m *DefaultTenantManager) FinishSelfRegistration(ctx context.Context, tenan
 // then removes anything. A discard whose lease was taken over gets
 // SelfRegistrationClaimLost and removes nothing.
 func (m *DefaultTenantManager) DiscardSelfRegistration(ctx context.Context, tenantID string, fence SelfRegistrationFence) error {
+	if err := m.CommitSelfRegistrationDiscard(ctx, tenantID, fence); err != nil {
+		return err
+	}
+	return m.deprovisionTenant(ctx, tenantID)
+}
+
+// CommitSelfRegistrationDiscard records the registration as discarded under
+// the caller's fence and removes nothing. It changes only the state, so the
+// fence stays valid and the discard can be committed again by the same
+// holder; a fence whose claim was taken over is refused with
+// SelfRegistrationClaimLost.
+func (m *DefaultTenantManager) CommitSelfRegistrationDiscard(ctx context.Context, tenantID string, fence SelfRegistrationFence) error {
 	fencer, err := m.selfRegistrationFencer(tenantID)
 	if err != nil {
 		return err
@@ -549,10 +565,7 @@ func (m *DefaultTenantManager) DiscardSelfRegistration(ctx context.Context, tena
 		t.SelfRegistration = &reg
 		return t
 	})
-	if err != nil {
-		return err
-	}
-	return m.deprovisionTenant(ctx, tenantID)
+	return err
 }
 
 // AddSettingsObserver registers an observer notified after each successful
