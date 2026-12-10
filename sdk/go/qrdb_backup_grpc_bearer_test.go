@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	qrdbapigrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
