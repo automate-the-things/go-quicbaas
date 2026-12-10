@@ -88,7 +88,7 @@ func (a *PermissionRecipientAuthorizer) MayReceive(ctx context.Context, tenantID
 	ctx = tenantctx.WithTenant(ctx, tenantID)
 	roles, err := a.roles.RecipientRoles(ctx, tenantID, subjectID)
 	if err != nil {
-		return false, wrapError(op, ErrKindStorage, err, "roles of subject "+subjectID+" could not be read")
+		return false, wrapError(op, ErrKindStorage, err, "roles of the subject could not be read")
 	}
 	if len(roles) == 0 {
 		return false, nil
@@ -106,5 +106,5 @@ func (a *PermissionRecipientAuthorizer) MayReceive(ctx context.Context, tenantID
 	if errors.As(err, &rbacDenied) || errors.As(err, &abacDenied) {
 		return false, nil
 	}
-	return false, wrapError(op, ErrKindUnauthorized, err, "permission of subject "+subjectID+" could not be checked")
+	return false, wrapError(op, ErrKindUnauthorized, err, "permission of the subject could not be checked")
 }
