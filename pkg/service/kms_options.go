@@ -342,7 +342,8 @@ func (k *kmsServiceImpl) UnwrapKey(ctx context.Context, req *UnwrapKeyRequest) (
 	}
 
 	// Import the unwrapped key into the KMS
-	_, err = k.kmsManager.ImportKey(ctx, scopedKeyID, unwrappedKeyMaterial, req.Algorithm)
+	exportable := req.KeyAttributes != nil && req.KeyAttributes.Exportable
+	_, err = k.kmsManager.ImportKey(ctx, scopedKeyID, unwrappedKeyMaterial, req.Algorithm, exportable)
 	if err != nil {
 		k.logAuditImport(ctx, req.KeyID, req.Name, req.Algorithm, false)
 		return nil, WrapError(err, errors.ErrInternal, "kms.UnwrapKey", "failed to import unwrapped key")

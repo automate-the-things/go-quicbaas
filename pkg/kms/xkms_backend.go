@@ -311,6 +311,7 @@ func (kb *XKMSBackend) ImportKey(ctx context.Context, keyID string, material []b
 
 	// Build key attributes for the imported key
 	attrs := kb.xkmsKeyAttributes(keyID, algorithm)
+	attrs.Exportable = options["exportable"] == true
 	if err := kb.checkXKMSKeyStorage(attrs); err != nil {
 		return nil, err
 	}

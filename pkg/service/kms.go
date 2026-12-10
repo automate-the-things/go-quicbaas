@@ -258,6 +258,17 @@ func newKMSService(kmsManager interfaces.KMSManager, logger interfaces.Logger) *
 	return svc
 }
 
+// DefaultKeyType returns the KeyType a key with these attributes is generated
+// under: KeyTypeEncryption for a symmetric key, KeyTypeSigning otherwise.
+// The KMS backend's key-owner proof keys symmetric keys by the encryption
+// type.
+func DefaultKeyType(attrs *kctypes.KeyAttributes) kctypes.KeyType {
+	if attrs.SymmetricAlgorithm != "" {
+		return kctypes.KeyTypeEncryption
+	}
+	return kctypes.KeyTypeSigning
+}
+
 // SetScheduler sets the scheduler for scheduling grace period jobs.
 // This must be called after both KMS and Scheduler services are initialized
 // to avoid circular dependencies.
@@ -495,18 +506,18 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 	}
 	attrs.CN = keyID
 
+	// go-xkms enforces exportability from its own key record, which it writes
+	// once, from these attributes, at generation; the quicbaas metadata below
+	// only mirrors it.
+	attrs.Exportable = req.Exportable
+
 	// Set default KeyType if not specified.
 	// This is required by go-xkms for key generation.
 	// When requests come via JSON (e.g., QUIC protocol), the KeyType may be
 	// the zero value if not explicitly set in the request.
 	var zeroKeyType kctypes.KeyType
 	if attrs.KeyType == zeroKeyType {
-		// Determine KeyType based on algorithm: symmetric = encryption, asymmetric = signing
-		if attrs.SymmetricAlgorithm != "" {
-			attrs.KeyType = kctypes.KeyTypeEncryption
-		} else {
-			attrs.KeyType = kctypes.KeyTypeSigning
-		}
+		attrs.KeyType = DefaultKeyType(attrs)
 	}
 
 	// Call KMS manager to generate key
@@ -662,7 +673,7 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 	algorithm := attrsToAlgorithm(req.KeyAttributes)
 
 	// Call KMS manager to import key
-	keyMetadata, err := k.kmsManager.ImportKey(ctx, keyID, req.KeyMaterial, algorithm)
+	keyMetadata, err := k.kmsManager.ImportKey(ctx, keyID, req.KeyMaterial, algorithm, req.KeyAttributes.Exportable)
 	if err != nil {
 		if k.metrics != nil {
 			k.metrics.errorsByType.With("kms_error", "import_key").Inc()
