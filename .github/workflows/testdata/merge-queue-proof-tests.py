@@ -1,7 +1,7 @@
 """ci.yml merge queue proof (ci-template v1.80 part (3), #3022), adapted from
 the template's testdata/merge-queue-proof-tests.py for go-quicbaas: the
-repository's proven jobs are lint, image, unit, coverage, unit-pass,
-unit-passes, lint-gates and integration (its shards). The template's gitleaks,
+repository's proven jobs are lint, image, integration-image (v1.85.0), unit,
+coverage, unit-pass, unit-passes, lint-gates and integration (its shards). The template's gitleaks,
 template-harness, row and soak jobs are not in this ci.yml, so its Q0 lines
 for them, G2 and L1-L3 are not taken.
 
@@ -74,11 +74,14 @@ pre = job_block("preflight")
 check("      checks: read" in pre, "Q0 preflight has checks: read")
 for o in ("tree", "mq_skip", "mq_proof"):
     check(f"      {o}: ${{{{ steps.tree.outputs.{o} }}}}" in pre, f"Q0 preflight exports {o}")
-KEYS = ("lint", "image", "unit", "coverage", "unit-pass", "unit-passes", "lint-gates", "integration")
+KEYS = ("lint", "image", "integration-image", "unit", "coverage", "unit-pass", "unit-passes", "lint-gates", "integration")
+# ci-template v1.85.0: integration-image skips only when both it and
+# integration were proven (integration takes its image).
+SKIP = {"integration-image": "!(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,'))"}
 for key in KEYS:
     b = job_block(key)
     iff = re.search(r"\n    if: \$\{\{(.*)\}\}", b)
-    check(iff is not None and f"!contains(needs.preflight.outputs.mq_skip, ',{key},')" in iff.group(1),
+    check(iff is not None and SKIP.get(key, f"!contains(needs.preflight.outputs.mq_skip, ',{key},')") in iff.group(1),
           f"Q0 {key} skips on ',{key},' in mq_skip")
 gate = job_block("ci-gate")
 needs = re.search(r"needs: \[([^\]]*)\]", gate)
@@ -115,9 +118,9 @@ UNIT_SHARDS = ["Unit tests -race (shard 1)", "Unit tests -race (shard 2)"]
 UNIT_PASSES = ["Unit tests [checks]", "Unit tests [test-sdk-go]"]
 INTEG = ["Integration [integration image] (cli)", "Integration [integration image] (iam)"]
 ALL_GREEN = ["Preflight [changed files, schedule guard, architecture gates]", "Lint [lint, build tags]",
-             "Devcontainer image [build, SDK tests]"] + UNIT_SHARDS + ["Coverage gate [merged unit shards]"] + \
+             "Devcontainer image [build, SDK tests]", "Integration image [build once, hand to the jobs]"] + UNIT_SHARDS + ["Coverage gate [merged unit shards]"] + \
             UNIT_PASSES + ["Unit tests [checks, Go SDK, tag passes, tooling]", "Lint Gates [toolchain image]", "CI Gate"]
-ALL_KEYS = ",lint,image,unit,coverage,unit-pass,unit-passes,lint-gates,"
+ALL_KEYS = ",lint,image,integration-image,unit,coverage,unit-pass,unit-passes,lint-gates,"
 
 
 def git(d, *a):
