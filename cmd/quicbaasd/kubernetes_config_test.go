@@ -1,5 +1,5 @@
-// Copyright (c) 2026 Jeremy Hahn
-// Copyright (c) 2026 Automate The Things, LLC
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
 //
 // This file is part of go-quicbaas.
 //
@@ -15,6 +15,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,59 +24,28 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
 
-// sharedNodeConfig is the configuration file every node of a 3-node cluster
-// shares. What differs per node (node ID, advertised Raft address, peers,
-// founder identities, trust domain) arrives as environment overrides, the
-// way test/integration/docker-compose.cluster.yml sets them per container.
-const sharedNodeConfig = `logging:
-  level: info
-  format: json
-server:
-  mode: cluster
-  host: 0.0.0.0
-  shutdown_timeout: 30s
-  rest:
-    enabled: true
-    port: 8080
-  grpc:
-    enabled: true
-    port: 50051
-  unix:
-    enabled: true
-    socket: /var/run/quicbaas/quicbaas.sock
-  shards:
-    - 1
-security:
-  tls_cert_file: /etc/quicbaas/server-tls/tls.crt
-  tls_key_file: /etc/quicbaas/server-tls/tls.key
-raft:
-  deployment_id: 1
-  mutual_tls: true
-  tls_ca_file: /etc/quicbaas/raft-tls/ca.crt
-  tls_cert_file: /etc/quicbaas/raft-node/tls.crt
-  tls_key_file: /etc/quicbaas/raft-node/tls.key
-  election_rtt: 10
-  heartbeat_rtt: 1
-  rtt_millisecond: 200
-storage:
-  backend: pebble
-  data_dir: /data
-seal:
-  enabled: true
-  strategy: passphrase
-auth:
-  enabled: true
-`
+// kubernetesConfigMap is deployments/kubernetes/configmap.yaml, the node
+// configuration every StatefulSet replica starts from.
+const kubernetesConfigMap = "../../deployments/kubernetes/configmap.yaml"
 
-// TestRaftNodeLoadsItsIdentityFromTheEnvironment starts the daemon's
-// configuration path the way a cluster node starts: the shared configuration
-// file plus the node's QUICBAAS_RAFT_* and QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN
-// exports. Each export reaches the loaded configuration as Raft node 2.
-func TestRaftNodeLoadsItsIdentityFromTheEnvironment(t *testing.T) {
+// TestKubernetesReplicaLoadsAsRaftNode2 starts the daemon's configuration path
+// the way the StatefulSet starts pod quicbaas-1: the ConfigMap's quicbaas.yaml
+// plus the QUICBAAS_RAFT_* exports of the start command.
+func TestKubernetesReplicaLoadsAsRaftNode2(t *testing.T) {
+	raw, err := os.ReadFile(kubernetesConfigMap)
+	require.NoError(t, err)
+	var cm struct {
+		Data map[string]string `yaml:"data"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &cm))
+	nodeYAML := cm.Data["quicbaas.yaml"]
+	require.NotEmpty(t, nodeYAML, "ConfigMap has no quicbaas.yaml")
+
 	origCfg, origLog, origCfgFile := cfg, log, cfgFile
 	t.Cleanup(func() {
 		cfg, log, cfgFile = origCfg, origLog, origCfgFile
@@ -86,6 +56,8 @@ func TestRaftNodeLoadsItsIdentityFromTheEnvironment(t *testing.T) {
 		t.Setenv(name, "")
 		require.NoError(t, os.Unsetenv(name))
 	}
+	// The image sets QUICBAAS_SERVER_UNIX_SOCKET; the ConfigMap alone must
+	// name a writable socket path.
 	for _, name := range []string{
 		"QUICBAAS_SERVER_UNIX_SOCKET", "QUICBAAS_SERVER_UNIX_ENABLED",
 		"QUICBAAS_RAFT_TLS_CERT_FILE", "QUICBAAS_RAFT_TLS_KEY_FILE", "QUICBAAS_RAFT_TLS_CA_FILE",
@@ -95,18 +67,20 @@ func TestRaftNodeLoadsItsIdentityFromTheEnvironment(t *testing.T) {
 		require.NoError(t, os.Unsetenv(name))
 	}
 
-	const peer = ".cluster.example.test:63000"
-	members := []string{"1=node1" + peer, "2=node2" + peer, "3=node3" + peer}
+	const peer = ".quicbaas-raft.quicbaas.svc.cluster.local:63000"
+	members := []string{"1=quicbaas-0" + peer, "2=quicbaas-1" + peer, "3=quicbaas-2" + peer}
 	t.Setenv("QUICBAAS_RAFT_NODE_ID", "2")
-	t.Setenv("QUICBAAS_RAFT_RAFT_ADDRESS", "node2"+peer)
+	t.Setenv("QUICBAAS_RAFT_RAFT_ADDRESS", "quicbaas-1"+peer)
 	t.Setenv("QUICBAAS_RAFT_LISTEN_HOST", "10.0.0.2")
 	t.Setenv("QUICBAAS_RAFT_JOIN_ADDRESSES", strings.Join(members, ","))
 	founders := []string{"1=spki:" + strings.Repeat("a1", 32), "3=spki:" + strings.Repeat("c3", 32)}
 	t.Setenv("QUICBAAS_RAFT_MEMBER_IDENTITIES", strings.Join(founders, ","))
+	// The pod's env carries the operator's trust domain from ConfigMap
+	// quicbaas-identity.
 	t.Setenv("QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN", "quicbaas.example.test")
 
 	cfgFile = filepath.Join(t.TempDir(), "quicbaas.yaml")
-	require.NoError(t, os.WriteFile(cfgFile, []byte(sharedNodeConfig), 0o600))
+	require.NoError(t, os.WriteFile(cfgFile, []byte(nodeYAML), 0o600))
 	viper.Reset()
 	initConfig()
 	require.NoError(t, applyRaftFlags(newTestCmdWithRaftFlags(), failingHostname))
@@ -114,7 +88,7 @@ func TestRaftNodeLoadsItsIdentityFromTheEnvironment(t *testing.T) {
 	assert.Equal(t, "cluster", cfg.Server.Mode)
 	assert.EqualValues(t, 2, cfg.Raft.NodeID)
 	assert.NotZero(t, cfg.Raft.DeploymentID, "every node must share one deployment ID")
-	assert.Equal(t, "node2"+peer, cfg.Raft.RaftAddress)
+	assert.Equal(t, "quicbaas-1"+peer, cfg.Raft.RaftAddress)
 	assert.Equal(t, "10.0.0.2", cfg.Raft.ListenHost)
 	assert.ElementsMatch(t, members, cfg.Raft.JoinAddresses)
 	// go-quicraft refuses to bootstrap unless every other founder is
@@ -122,14 +96,17 @@ func TestRaftNodeLoadsItsIdentityFromTheEnvironment(t *testing.T) {
 	assert.Equal(t, founders, cfg.Raft.MemberIdentities)
 	assert.True(t, cfg.Raft.MutualTLS)
 	assert.Equal(t, "/etc/quicbaas/raft-tls/ca.crt", cfg.Raft.TLSCAFile)
+	// The raft-key init container places the replica's own pair here.
 	assert.Equal(t, "/etc/quicbaas/raft-node/tls.crt", cfg.Raft.TLSCertFile)
 	assert.Equal(t, "/etc/quicbaas/raft-node/tls.key", cfg.Raft.TLSKeyFile)
 	assert.Equal(t, "quicbaas.example.test", cfg.IAM.SPIFFETrustDomain, "first boot refuses an empty trust domain")
 	assert.True(t, cfg.Seal.Enabled, "data must not rest unencrypted")
+	// The node serves the Unix socket whenever a path is set, and the root
+	// filesystem is read-only: the socket must be on the run emptyDir.
 	assert.Equal(t, "/var/run/quicbaas/quicbaas.sock", cfg.Server.Unix.Socket)
 
-	// The certificate files exist only on a node, so only the Raft and
-	// server sections are held to validation here.
+	// The certificate files exist only in the pod, so only the Raft and server
+	// sections are held to validation here.
 	var verrs config.ValidationErrors
 	if err := config.Validate(cfg); err != nil && !errors.As(err, &verrs) {
 		t.Fatalf("validate: %v", err)
@@ -139,4 +116,16 @@ func TestRaftNodeLoadsItsIdentityFromTheEnvironment(t *testing.T) {
 			t.Errorf("validate %s: %s", e.Field, e.Message)
 		}
 	}
+}
+
+// TestKubernetesGuideStatesTheMemlockFloor pins the RLIMIT_MEMLOCK floor the
+// Kubernetes guide states to the daemon's own numbers: the smallest bounded
+// limit that starts is the headroom plus the minimum budget.
+func TestKubernetesGuideStatesTheMemlockFloor(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "deployment", "kubernetes.md"))
+	require.NoError(t, err)
+	doc := string(raw)
+	floor := fmt.Sprintf("%d MiB", (secureMemoryHeadroomBytes+minSecureMemoryBudgetBytes)>>20)
+	assert.Contains(t, doc, "RLIMIT_MEMLOCK")
+	assert.Contains(t, doc, floor)
 }

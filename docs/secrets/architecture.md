@@ -664,6 +664,6 @@ type DynamicSecretsService interface {
 
 - [Static Secrets](user.md)
 - IAM & Authentication
-- [Engineering Notes](engineering.md)
+- [Kubernetes Integration](engineering.md)
 - [CLI Reference](cli.md)
 - [API Reference](api.md)

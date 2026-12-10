@@ -164,7 +164,7 @@ QuicBaaS maps its discovery config to qrdb's discovery engine:
 | `multicast` | `multicast` | Zero-config LAN clusters |
 | `dns` | `dns` | DNS SRV-based discovery |
 | `token` | `token` | Token-service discovery |
-| `consul` | `static` | External orchestrator uses static IPs |
+| `kubernetes`, `consul` | `static` | External orchestrator uses static IPs |
 
 ## Multi-Raft Architecture
 
@@ -686,6 +686,7 @@ QuicBaaS provides automatic cluster discovery eliminating manual peer configurat
 |--------|-----------|----------|---------|
 | Static | Low | Fixed clusters, testing | No |
 | DNS | Medium | Production with DNS | Yes |
+| Kubernetes | Medium | K8s deployments | Yes |
 | Multicast | Low | Development, LAN | Yes |
 
 ### Quick Start
@@ -822,6 +823,160 @@ discovery:
     - type: dns
       srv_record: "_quicbaas._tcp.cluster.internal"
       refresh_interval: 60s
+```
+
+### Kubernetes Discovery
+
+Native Kubernetes deployment using StatefulSets.
+
+#### ConfigMap
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: quicbaas-config
+  namespace: quicbaas
+data:
+  config.yaml: |
+    discovery:
+      methods:
+        - type: kubernetes
+          namespace: quicbaas
+          service: quicbaas
+          refresh_interval: 30s
+    cluster:
+      min_quorum: 2
+    membership:
+      lease_ttl: 10s
+      keep_alive_interval: 5s
+```
+
+#### Headless Service
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: quicbaas
+  namespace: quicbaas
+spec:
+  clusterIP: None
+  selector:
+    app: quicbaas
+  ports:
+    - name: raft
+      port: 8001
+    - name: grpc
+      port: 50051
+    - name: http
+      port: 18080
+```
+
+#### StatefulSet
+
+```yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: quicbaas
+  namespace: quicbaas
+spec:
+  serviceName: quicbaas
+  replicas: 3
+  selector:
+    matchLabels:
+      app: quicbaas
+  template:
+    metadata:
+      labels:
+        app: quicbaas
+    spec:
+      containers:
+      - name: quicbaas
+        image: quicbaas:latest
+        ports:
+          - containerPort: 8001
+            name: raft
+          - containerPort: 50051
+            name: grpc
+          - containerPort: 18080
+            name: http
+        volumeMounts:
+          - name: config
+            mountPath: /etc/quicbaas
+          - name: data
+            mountPath: /var/lib/quicbaas
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 18080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 18080
+          initialDelaySeconds: 10
+          periodSeconds: 5
+      volumes:
+        - name: config
+          configMap:
+            name: quicbaas-config
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi
+```
+
+Deploy:
+
+```bash
+kubectl apply -f quicbaas-configmap.yaml
+kubectl apply -f quicbaas-service.yaml
+kubectl apply -f quicbaas-statefulset.yaml
+kubectl wait --for=condition=ready pod -l app=quicbaas -n quicbaas --timeout=300s
+```
+
+#### Scaling
+
+```bash
+kubectl scale statefulset quicbaas -n quicbaas --replicas=5
+kubectl scale statefulset quicbaas -n quicbaas --replicas=3
+```
+
+Important: Always maintain quorum.
+
+#### Production Recommendations
+
+Resource limits:
+
+```yaml
+resources:
+  requests:
+    memory: "512Mi"
+    cpu: "500m"
+  limits:
+    memory: "2Gi"
+    cpu: "2000m"
+```
+
+Pod anti-affinity:
+
+```yaml
+affinity:
+  podAntiAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchExpressions:
+            - key: app
+              operator: In
+              values: [quicbaas]
+        topologyKey: kubernetes.io/hostname
 ```
 
 ### Troubleshooting

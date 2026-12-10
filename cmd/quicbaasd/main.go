@@ -151,6 +151,7 @@ Discovery methods:
   - multicast  Zero-config LAN discovery via UDP multicast (default)
   - static     Fixed peer list via --join-addresses
   - dns        DNS SRV record lookup
+  - kubernetes Kubernetes pod discovery
 
 Examples:
   # Start with multicast discovery (default)
@@ -161,7 +162,10 @@ Examples:
     --join-addresses "192.0.2.2:63001,192.0.2.3:63002"
 
   # Start with DNS discovery
-  quicbaasd node --node-id 1 --discovery dns`,
+  quicbaasd node --node-id 1 --discovery dns
+
+  # Start with Kubernetes discovery
+  quicbaasd node --node-id 1 --discovery kubernetes`,
 		RunE: runNode,
 	}
 
@@ -209,7 +213,7 @@ func init() {
 	addRaftFlags(clusterCmd)
 
 	// Discovery flags for node command only.
-	nodeCmd.Flags().StringVar(&discoveryType, "discovery", "multicast", "discovery method (multicast|static|dns)")
+	nodeCmd.Flags().StringVar(&discoveryType, "discovery", "multicast", "discovery method (multicast|static|dns|kubernetes)")
 	nodeCmd.Flags().StringVar(&joinAddresses, "join-addresses", "", "comma-separated peer addresses for static discovery")
 
 	// Bind flags to viper.

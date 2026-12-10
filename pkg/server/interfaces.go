@@ -45,7 +45,7 @@ type IndexManagerInterface interface {
 }
 
 // DiscoveryManagerInterface defines discovery operations for automatic cluster formation.
-// Used to discover peer nodes in Consul, DNS, or static configurations.
+// Used to discover peer nodes in Kubernetes, Consul, DNS, or static configurations.
 type DiscoveryManagerInterface interface {
 	// GetPeers returns currently discovered peer addresses.
 	// Used for health checks and cluster topology visibility.

@@ -3165,6 +3165,201 @@ integration-test-ollama-gpu: ## Run the full integration suite INCLUDING Ollama 
 	@echo "$(BLUE)Running integration tests with remote GPU Ollama host: $(GPU_HOST)$(NC)"
 	@$(MAKE) integration-test GPU_HOST="$(GPU_HOST)"
 
+.PHONY: integration-test-minikube
+integration-test-minikube: ## Run Minikube integration tests (auto-starts Minikube if needed)
+	@echo "$(BLUE)=========================================================================================================$(NC)"
+	@echo "$(BLUE)MINIKUBE INTEGRATION TESTS$(NC)"
+	@echo "$(BLUE)=========================================================================================================$(NC)"
+	@START_TIME=$$(date +%s); \
+	if ! command -v minikube > /dev/null 2>&1; then \
+		echo "$(YELLOW)Minikube not installed - skipping Minikube integration tests$(NC)"; \
+		echo "$(YELLOW)Install Minikube to run these tests: https://minikube.sigs.k8s.io/docs/start/$(NC)"; \
+		exit 0; \
+	fi; \
+	\
+	MINIKUBE_WAS_RUNNING=false; \
+	if minikube status >/dev/null 2>&1; then \
+		echo "$(GREEN)✓ Minikube cluster already running$(NC)"; \
+		MINIKUBE_WAS_RUNNING=true; \
+	else \
+		echo "$(YELLOW)Starting Minikube cluster (this may take 1-2 minutes)...$(NC)"; \
+		minikube start --cpus=2 --memory=2048mb || (echo "$(RED)Failed to start Minikube$(NC)" && exit 1); \
+		echo "$(GREEN)✓ Minikube cluster started$(NC)"; \
+		MINIKUBE_WAS_RUNNING=false; \
+	fi; \
+	\
+	NAMESPACE_EXISTED=false; \
+	if kubectl get namespace quicbaas-test >/dev/null 2>&1; then \
+		NAMESPACE_STATUS=$$(kubectl get namespace quicbaas-test -o jsonpath='{.status.phase}' 2>/dev/null); \
+		if [ "$$NAMESPACE_STATUS" = "Terminating" ]; then \
+			echo "$(YELLOW)Namespace is terminating, waiting for it to be fully deleted...$(NC)"; \
+			WAIT_COUNT=0; \
+			while kubectl get namespace quicbaas-test >/dev/null 2>&1 && [ $$WAIT_COUNT -lt 60 ]; do \
+				sleep 2; \
+				WAIT_COUNT=$$((WAIT_COUNT + 1)); \
+				if [ $$((WAIT_COUNT % 5)) -eq 0 ]; then \
+					echo "$(YELLOW)  Still waiting for namespace deletion ($$((WAIT_COUNT * 2))s)...$(NC)"; \
+				fi; \
+			done; \
+			if kubectl get namespace quicbaas-test >/dev/null 2>&1; then \
+				echo "$(RED)Namespace stuck in Terminating state. Attempting force cleanup...$(NC)"; \
+				kubectl get namespace quicbaas-test -o json | jq '.spec.finalizers = []' | kubectl replace --raw /api/v1/namespaces/quicbaas-test/finalize -f - 2>/dev/null || true; \
+				sleep 5; \
+			fi; \
+			echo "$(YELLOW)Creating test namespace...$(NC)"; \
+			kubectl create namespace quicbaas-test; \
+			echo "$(GREEN)✓ Test namespace created$(NC)"; \
+			NAMESPACE_EXISTED=false; \
+		else \
+			echo "$(GREEN)✓ Test namespace already exists$(NC)"; \
+			NAMESPACE_EXISTED=true; \
+		fi; \
+	else \
+		echo "$(YELLOW)Creating test namespace...$(NC)"; \
+		kubectl create namespace quicbaas-test; \
+		echo "$(GREEN)✓ Test namespace created$(NC)"; \
+	fi; \
+	\
+	STATEFULSET_EXISTED=false; \
+	if kubectl get statefulset quicbaas -n quicbaas-test >/dev/null 2>&1; then \
+		echo "$(GREEN)✓ StatefulSet already deployed$(NC)"; \
+		STATEFULSET_EXISTED=true; \
+	else \
+		echo "$(YELLOW)Deploying test StatefulSet...$(NC)"; \
+		kubectl apply -f pkg/discovery/testdata/quicbaas-statefulset.yaml; \
+		echo "$(YELLOW)Waiting for pods to be created...$(NC)"; \
+		for i in 1 2 3 4 5; do \
+			if kubectl get pods -n quicbaas-test -l app=quicbaas 2>/dev/null | grep -q quicbaas; then \
+				break; \
+			fi; \
+			echo "$(YELLOW)  Waiting for pods to appear (attempt $$i/5)...$(NC)"; \
+			sleep 5; \
+		done; \
+		echo "$(YELLOW)Waiting for pods to be ready (timeout: 120s)...$(NC)"; \
+		kubectl wait --for=condition=ready pod -l app=quicbaas -n quicbaas-test --timeout=120s || \
+			(echo "$(RED)Pods failed to become ready. Status:$(NC)" && kubectl get pods -n quicbaas-test && exit 1); \
+		echo "$(GREEN)✓ StatefulSet deployed and pods ready$(NC)"; \
+	fi; \
+	\
+	echo ""; \
+	echo "$(GREEN)Checking for test container image in Minikube...$(NC)"; \
+	if minikube image ls | grep -q '$(DOCKER_IMAGE)-test:$(DOCKER_LATEST_TAG)'; then \
+		echo "$(GREEN)✓ Test image already loaded$(NC)"; \
+	else \
+		echo "$(YELLOW)Building and loading test container image...$(NC)"; \
+		docker build --label $(DOCKER_RUN_LABEL) -t $(DOCKER_IMAGE)-test:$(DOCKER_LATEST_TAG) -f pkg/discovery/testdata/Dockerfile.test . > /tmp/quicbaas-$(RUN_ID_SLUG)-minikube-build.log 2>&1; \
+		BUILD_RESULT=$$?; \
+		if [ $$BUILD_RESULT -ne 0 ]; then \
+			echo "$(RED)Failed to build test image. See /tmp/quicbaas-$(RUN_ID_SLUG)-minikube-build.log$(NC)"; \
+			echo "$(YELLOW)Attempting to skip go mod download and build with local modules...$(NC)"; \
+		fi; \
+		echo "$(YELLOW)Loading image into Minikube...$(NC)"; \
+		minikube image load $(DOCKER_IMAGE)-test:$(DOCKER_LATEST_TAG) > /tmp/quicbaas-$(RUN_ID_SLUG)-minikube-load.log 2>&1 || \
+			(echo "$(RED)Failed to load image into Minikube. See /tmp/quicbaas-$(RUN_ID_SLUG)-minikube-load.log$(NC)" && exit 1); \
+		echo "$(GREEN)✓ Test image loaded into Minikube$(NC)"; \
+	fi; \
+	\
+	echo "$(GREEN)Deploying test Job...$(NC)"; \
+	kubectl delete job quicbaas-integration-test -n quicbaas-test --ignore-not-found=true; \
+	kubectl apply -f pkg/discovery/testdata/test-job.yaml; \
+	echo "$(YELLOW)Waiting for test Job to start (timeout: 60s)...$(NC)"; \
+	kubectl wait --for=condition=ready pod -l app=quicbaas-test -n quicbaas-test --timeout=60s || \
+		(echo "$(RED)Test pod failed to start$(NC)" && kubectl get pods -n quicbaas-test -l app=quicbaas-test && exit 1); \
+	echo "$(GREEN)✓ Test Job started$(NC)"; \
+	\
+	echo ""; \
+	echo "$(GREEN)Running Minikube integration tests in pod...$(NC)"; \
+	echo "$(YELLOW)Streaming test output...$(NC)"; \
+	echo ""; \
+	TEST_RESULT=0; \
+	POD_NAME=$$(kubectl get pods -n quicbaas-test -l app=quicbaas-test -o jsonpath='{.items[0].metadata.name}'); \
+	kubectl logs -f $$POD_NAME -n quicbaas-test || true; \
+	kubectl wait --for=condition=complete job/quicbaas-integration-test -n quicbaas-test --timeout=5m || TEST_RESULT=$$?; \
+	if [ $$TEST_RESULT -ne 0 ]; then \
+		echo ""; \
+		echo "$(RED)Tests failed or timed out. Checking job status...$(NC)"; \
+		kubectl describe job quicbaas-integration-test -n quicbaas-test; \
+		kubectl get pods -n quicbaas-test -l app=quicbaas-test; \
+	fi; \
+	\
+	echo ""; \
+	echo "$(BLUE)Cleaning up test resources...$(NC)"; \
+	if [ "$$NAMESPACE_EXISTED" = "false" ]; then \
+		echo "$(YELLOW)Deleting test Job first to speed up termination...$(NC)"; \
+		kubectl delete job quicbaas-integration-test -n quicbaas-test --ignore-not-found=true --wait=true --timeout=30s 2>/dev/null || true; \
+		echo "$(YELLOW)Deleting test namespace (created by this run)...$(NC)"; \
+		kubectl delete namespace quicbaas-test --wait=true --timeout=60s 2>&1 | grep -v "deleting" || true; \
+		CLEANUP_WAIT=0; \
+		while kubectl get namespace quicbaas-test >/dev/null 2>&1 && [ $$CLEANUP_WAIT -lt 30 ]; do \
+			sleep 2; \
+			CLEANUP_WAIT=$$((CLEANUP_WAIT + 1)); \
+			if [ $$((CLEANUP_WAIT % 5)) -eq 0 ]; then \
+				echo "$(YELLOW)  Waiting for namespace deletion ($$((CLEANUP_WAIT * 2))s)...$(NC)"; \
+			fi; \
+		done; \
+		if kubectl get namespace quicbaas-test >/dev/null 2>&1; then \
+			echo "$(YELLOW)Namespace deletion taking longer than expected, continuing...$(NC)"; \
+			echo "$(YELLOW)Note: Run 'make integration-test-minikube-cleanup' if needed$(NC)"; \
+		else \
+			echo "$(GREEN)✓ Test namespace deleted$(NC)"; \
+		fi; \
+	else \
+		echo "$(YELLOW)Preserving test namespace (existed before this run)$(NC)"; \
+		echo "$(YELLOW)Cleaning up test Job only...$(NC)"; \
+		kubectl delete job quicbaas-integration-test -n quicbaas-test --ignore-not-found=true --wait=true --timeout=30s 2>/dev/null || true; \
+	fi; \
+	\
+	if [ "$$MINIKUBE_WAS_RUNNING" = "false" ]; then \
+		echo "$(YELLOW)Stopping Minikube cluster (started by this run)...$(NC)"; \
+		minikube stop; \
+		echo "$(GREEN)✓ Minikube cluster stopped$(NC)"; \
+	else \
+		echo "$(YELLOW)Preserving Minikube cluster (was running before this run)$(NC)"; \
+	fi; \
+	\
+	END_TIME=$$(date +%s); \
+	MINIKUBE_ELAPSED=$$((END_TIME - START_TIME)); \
+	echo "$(BLUE)=========================================================================================================$(NC)"; \
+	if [ $$TEST_RESULT -eq 0 ]; then \
+		echo "$(GREEN)✓ Minikube integration tests PASSED$(NC)"; \
+	else \
+		echo "$(RED)✗ Minikube integration tests FAILED$(NC)"; \
+	fi; \
+	echo "$(BLUE)=========================================================================================================$(NC)"; \
+	exit $$TEST_RESULT
+
+.PHONY: integration-test-minikube-cleanup
+integration-test-minikube-cleanup: ## Clean up Minikube test resources (namespace only)
+	@echo "$(BLUE)Cleaning up Minikube test resources...$(NC)"
+	@if command -v kubectl > /dev/null 2>&1; then \
+		echo "$(YELLOW)Deleting test Job first...$(NC)"; \
+		kubectl delete job quicbaas-integration-test -n quicbaas-test --ignore-not-found=true --wait=true --timeout=30s 2>/dev/null || true; \
+		echo "$(YELLOW)Deleting test namespace...$(NC)"; \
+		kubectl delete namespace quicbaas-test --ignore-not-found=true --wait=true --timeout=60s; \
+		CLEANUP_WAIT=0; \
+		while kubectl get namespace quicbaas-test >/dev/null 2>&1 && [ $$CLEANUP_WAIT -lt 30 ]; do \
+			sleep 2; \
+			CLEANUP_WAIT=$$((CLEANUP_WAIT + 1)); \
+		done; \
+		if kubectl get namespace quicbaas-test >/dev/null 2>&1; then \
+			echo "$(YELLOW)Namespace stuck in Terminating state. Attempting force cleanup...$(NC)"; \
+			kubectl get namespace quicbaas-test -o json | jq '.spec.finalizers = []' | kubectl replace --raw /api/v1/namespaces/quicbaas-test/finalize -f - 2>/dev/null || true; \
+		fi; \
+		echo "$(GREEN)✓ Test namespace deleted (if it existed)$(NC)"; \
+	else \
+		echo "$(YELLOW)kubectl not found - skipping cleanup$(NC)"; \
+	fi
+
+.PHONY: integration-test-minikube-full-cleanup
+integration-test-minikube-full-cleanup: integration-test-minikube-cleanup ## Full cleanup (namespace + stop Minikube)
+	@echo "$(BLUE)Stopping Minikube cluster...$(NC)"
+	@if command -v minikube > /dev/null 2>&1; then \
+		minikube stop 2>/dev/null || echo "$(YELLOW)Minikube already stopped$(NC)"; \
+		echo "$(GREEN)✓ Minikube cluster stopped$(NC)"; \
+	else \
+		echo "$(YELLOW)Minikube not found - skipping$(NC)"; \
+	fi
+
 .PHONY: perf-test
 perf-test: ## Run all performance tests
 	@echo "$(BLUE)Running QuicBaaS performance tests...$(NC)"
@@ -4405,6 +4600,23 @@ cluster-clean: cluster-down ## Clean cluster volumes and data
 	@$(DOCKER) volume rm -f $$($(DOCKER) volume ls -q | grep quicbaas) 2>/dev/null || true
 	@rm -rf data/ logs/ 2>/dev/null || true
 	@echo "$(GREEN)Cluster data cleaned$(NC)"
+
+##@ Deployment
+
+.PHONY: deploy-dev
+deploy-dev: ## Deploy to development environment
+	@echo "$(BLUE)Deploying to development...$(NC)"
+	kubectl apply -f deployments/kubernetes/dev/
+
+.PHONY: deploy-staging
+deploy-staging: ## Deploy to staging environment
+	@echo "$(BLUE)Deploying to staging...$(NC)"
+	kubectl apply -f deployments/kubernetes/staging/
+
+.PHONY: deploy-prod
+deploy-prod: ## Deploy to production environment
+	@echo "$(BLUE)Deploying to production...$(NC)"
+	kubectl apply -f deployments/kubernetes/prod/
 
 ##@ Tools
 

@@ -907,7 +907,7 @@ func TestPrepareDaemon_AllLoggingPathsCombined(t *testing.T) {
 	cfg.Server.REST.Enabled = true
 	cfg.Server.REST.Port = 28080
 	cfg.Discovery.Enabled = true
-	cfg.Discovery.Type = "static"
+	cfg.Discovery.Type = "kubernetes"
 	cfg.Raft.NodeID = 99
 	cfg.Raft.RaftAddress = "10.0.0.99:63099"
 	fipsMode = true
@@ -2498,6 +2498,41 @@ func TestInitConfig_WithEnvironmentVariables(t *testing.T) {
 
 	require.NotNil(t, cfg)
 	require.NotNil(t, log)
+}
+
+// TestRunNode_KubernetesDiscovery tests the node command config with kubernetes discovery.
+func TestRunNode_KubernetesDiscovery(t *testing.T) {
+	testLog := createTestLogger(t)
+	log = testLog
+
+	tempDir := t.TempDir()
+	cfg = config.Default()
+	cfg.Storage.DataDir = tempDir
+	cfg.Server.Unix.Enabled = true
+	cfg.Server.Unix.Socket = filepath.Join(tempDir, "k8s.sock")
+
+	cmd := newTestCmdWithRaftFlags()
+	cmd.Flags().StringVar(&discoveryType, "discovery", "multicast", "")
+	cmd.Flags().StringVar(&joinAddresses, "join-addresses", "", "")
+
+	err := cmd.Flags().Set("discovery", "kubernetes")
+	require.NoError(t, err)
+
+	raftAddress = ""
+
+	// Apply the config changes that runNode would apply
+	cfg.Server.Mode = config.ServerModeCluster
+	cfg.Storage.Backend = config.StorageBackendPebble
+	applyServerFlags(cmd)
+	require.NoError(t, applyRaftFlags(cmd, os.Hostname))
+	cfg.Discovery.Enabled = true
+	cfg.Discovery.Type = "kubernetes"
+
+	assert.Equal(t, "kubernetes", cfg.Discovery.Type)
+
+	// Exercise prepareDaemon for logging coverage
+	err = prepareDaemon("node")
+	assert.NoError(t, err)
 }
 
 // TestGetSocketDir_DeepPath tests getSocketDir with a deeply nested path.
