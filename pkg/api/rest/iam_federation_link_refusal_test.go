@@ -16,6 +16,7 @@
 package rest
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
@@ -36,7 +38,7 @@ func linkWithAccessToken(t *testing.T, fedMgr *mockFederationManager) *httptest.
 	handler, _ := createFederationTestHandler(fedMgr)
 
 	body := `{"provider_id":"prov_google","access_token":"tok"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant123/users/user123/links", strings.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant123/users/10123/links", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 
 	rctx := chi.NewRouteContext()
@@ -50,8 +52,14 @@ func linkWithAccessToken(t *testing.T, fedMgr *mockFederationManager) *httptest.
 }
 
 func TestLinkAccount_AccessTokenWithoutExternalIDReachesManager(t *testing.T) {
-	rec := linkWithAccessToken(t, newMockFederationManager())
-	assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	fedMgr := newMockFederationManager()
+	rec := linkWithAccessToken(t, fedMgr)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.Equal(t, "tok", fedMgr.linkAccountToken)
+
+	var link AccountLink
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &link))
+	assert.Empty(t, link.ExternalID)
 }
 
 // TestLinkAccount_RefusalsAreForbidden checks that every typed account link
