@@ -132,6 +132,7 @@ func TestModuleSessionVerbs_MintedBearerAccepted(t *testing.T) {
 
 	routes := registryFromModule(m)
 	am := middleware.New(rbac.New(roles),
+		middleware.WithRoleResolver(roles),
 		middleware.WithAuthenticator(noPeerCertificate{}),
 		middleware.WithUserService(users),
 	)
