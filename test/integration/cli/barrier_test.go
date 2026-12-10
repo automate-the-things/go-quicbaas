@@ -1293,10 +1293,24 @@ func TestBarrierInit_NoneRejectsPINs(t *testing.T) {
 	})
 }
 
-// TestBarrierInitShamirRemoved pins #1830 (owner ruling 142 (a)): the CLI
-// has no system init-shamir verb on any transport.
+// TestBarrierInitShamirRemoved pins #1830: the CLI has no system init-shamir
+// verb on any of the six transports (grpc, rest, quic, mcp, unix, embedded).
 func TestBarrierInitShamirRemoved(t *testing.T) {
 	runForBarrierTransports(t, "init_shamir_removed", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
+		stdout, stderr, err := runner.Run(BarrierInitShamirRemovedCommand())
+		require.Errorf(t, err, "barrier init-shamir must fail: stdout=%s stderr=%s", stdout, stderr)
+		assert.Containsf(t, stdout+stderr, "unknown",
+			"the removed verb must fail as unknown: stdout=%s stderr=%s", stdout, stderr)
+	})
+
+	// The verb fails at command parsing, so the embedded cell needs no daemon.
+	t.Run("embedded/init_shamir_removed", func(t *testing.T) {
+		runner := &TestRunner{
+			t:         t,
+			binary:    getQuicBaaSBinary(),
+			transport: TransportEmbedded,
+			baseArgs:  []string{"--transport", "embedded"},
+		}
 		stdout, stderr, err := runner.Run(BarrierInitShamirRemovedCommand())
 		require.Errorf(t, err, "barrier init-shamir must fail: stdout=%s stderr=%s", stdout, stderr)
 		assert.Containsf(t, stdout+stderr, "unknown",
