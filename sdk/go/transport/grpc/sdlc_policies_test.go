@@ -23,15 +23,14 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 )
 
-// TestSDLCGRPC_ARebindKeepsTheTrainAndClustering binds, reads back and binds
-// what was read, and the server must still hold both policies exactly.
-func TestSDLCGRPC_ARebindKeepsTheTrainAndClustering(t *testing.T) {
+// TestSDLCGRPC_ARebindKeepsClustering binds, reads back and binds what was
+// read, and the server must still hold the clustering policy exactly.
+func TestSDLCGRPC_ARebindKeepsClustering(t *testing.T) {
 	fake := &bindingStoreServer{}
 	conn := newHandlerServer(t, func(s *grpc.Server) { pb.RegisterSDLCServiceServer(s, fake) }).dial(t)
 	ctx := context.Background()
 	want := sdlc.ProjectBinding{
 		ProjectID:  "p1",
-		MergeTrain: sdlc.MergeTrainPolicy{Disabled: true, MaxSize: 7},
 		Clustering: sdlc.ClusteringPolicy{Disabled: true, MaxSize: 3},
 	}
 	if _, err := handleSDLCBind(ctx, conn, &sdlc.BindRequest{TenantID: "t", ProjectID: "p1", Binding: want}); err != nil {
@@ -46,14 +45,14 @@ func TestSDLCGRPC_ARebindKeepsTheTrainAndClustering(t *testing.T) {
 		t.Fatalf("rebind: %v", err)
 	}
 	got := rebound.(*sdlc.ProjectBinding)
-	if got.MergeTrain != want.MergeTrain || got.Clustering != want.Clustering {
-		t.Fatalf("after a rebind: %+v %+v, want %+v %+v", got.MergeTrain, got.Clustering, want.MergeTrain, want.Clustering)
+	if got.Clustering != want.Clustering {
+		t.Fatalf("after a rebind: %+v, want %+v", got.Clustering, want.Clustering)
 	}
 	fake.mu.Lock()
-	held := fake.held.GetMergeTrain()
+	held := fake.held.GetClustering()
 	fake.mu.Unlock()
-	if held == nil || !held.GetDisabled() || held.GetMaxSize() != 7 {
-		t.Fatalf("the server holds train %+v after the rebind", held)
+	if held == nil || !held.GetDisabled() || held.GetMaxSize() != 3 {
+		t.Fatalf("the server holds clustering %+v after the rebind", held)
 	}
 }
 

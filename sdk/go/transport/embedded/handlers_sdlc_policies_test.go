@@ -25,16 +25,14 @@ import (
 func TestSDLCEmbedded_TheTrainAndClusteringSurviveARebind(t *testing.T) {
 	sdk := &sdlc.ProjectBinding{
 		ProjectID:  "p1",
-		MergeTrain: sdlc.MergeTrainPolicy{Disabled: true, MaxSize: 7},
 		Clustering: sdlc.ClusteringPolicy{MaxSize: 3},
 	}
 	domain := sdlcBindingToDomain(sdk)
-	if domain.MergeTrain != (pkgsdlc.MergeTrainPolicy{Disabled: true, MaxSize: 7}) ||
-		domain.Clustering != (pkgsdlc.ClusteringPolicy{MaxSize: 3}) {
-		t.Fatalf("to the module: %+v %+v", domain.MergeTrain, domain.Clustering)
+	if domain.Clustering != (pkgsdlc.ClusteringPolicy{MaxSize: 3}) {
+		t.Fatalf("to the module: %+v", domain.Clustering)
 	}
 	back := sdlcBindingFromDomain(domain)
-	if back.MergeTrain != sdk.MergeTrain || back.Clustering != sdk.Clustering {
-		t.Fatalf("back to the SDK: %+v %+v", back.MergeTrain, back.Clustering)
+	if back.Clustering != sdk.Clustering {
+		t.Fatalf("back to the SDK: %+v", back.Clustering)
 	}
 }

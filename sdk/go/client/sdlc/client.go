@@ -354,12 +354,6 @@ type ProjectBinding struct {
 	// twenty-eight decisions.
 	Onboarding OnboardingConfig `json:"onboarding,omitempty" yaml:"onboarding,omitempty"`
 
-	// MergeTrain decides whether approved pull requests land through the
-	// project's merge train. The zero value is ON with the default size.
-	// Carried for the reason Reviewers is: a bind replaces the whole record,
-	// so a client that dropped it would turn a disabled train back on.
-	MergeTrain MergeTrainPolicy `json:"merge_train,omitempty" yaml:"merge_train,omitempty"`
-
 	// Clustering decides whether triage adopts related ready issues as one
 	// task and one pull request. The zero value is ON with the default size.
 	Clustering ClusteringPolicy `json:"clustering,omitempty" yaml:"clustering,omitempty"`
@@ -378,17 +372,6 @@ type ProjectBinding struct {
 
 	CreatedAt time.Time `json:"created_at,omitempty" yaml:"created_at,omitempty"`
 	UpdatedAt time.Time `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
-}
-
-// MergeTrainPolicy is a project's merge train: approved pull requests are
-// queued and landed together, CI running once per train.
-type MergeTrainPolicy struct {
-	// Disabled merges approved pull requests one at a time instead.
-	Disabled bool `json:"disabled,omitempty" yaml:"disabled,omitempty"`
-
-	// MaxSize bounds how many changes one train carries; zero takes the
-	// module's default.
-	MaxSize int `json:"max_size,omitempty" yaml:"max_size,omitempty"`
 }
 
 // ClusteringPolicy is a project's issue clustering: related ready issues are

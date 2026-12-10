@@ -19,10 +19,10 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 )
 
-// TestSDLCMCP_TheBindingCarriesTheTrainAndClustering proves the MCP decode
-// keeps both throughput policies, so a rebind through MCP writes back what it
-// read.
-func TestSDLCMCP_TheBindingCarriesTheTrainAndClustering(t *testing.T) {
+// TestSDLCMCP_TheBindingCarriesClustering proves the MCP decode keeps the
+// clustering policy, so a rebind through MCP writes back what it read, and
+// that a server still sending the retired merge_train setting decodes.
+func TestSDLCMCP_TheBindingCarriesClustering(t *testing.T) {
 	raw := map[string]any{
 		"project_id":  "p1",
 		"merge_train": map[string]any{"disabled": true, "max_size": 7},
@@ -33,8 +33,7 @@ func TestSDLCMCP_TheBindingCarriesTheTrainAndClustering(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding := decoded.(*sdlc.ProjectBinding)
-	if binding.MergeTrain != (sdlc.MergeTrainPolicy{Disabled: true, MaxSize: 7}) ||
-		binding.Clustering != (sdlc.ClusteringPolicy{MaxSize: 3}) {
-		t.Fatalf("binding = %+v %+v", binding.MergeTrain, binding.Clustering)
+	if binding.Clustering != (sdlc.ClusteringPolicy{MaxSize: 3}) {
+		t.Fatalf("binding = %+v", binding.Clustering)
 	}
 }
