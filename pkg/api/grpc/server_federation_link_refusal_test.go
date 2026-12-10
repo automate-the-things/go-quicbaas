@@ -14,6 +14,8 @@
 package grpc
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,14 +38,20 @@ func TestFederationServer_LinkAccount_RefusalsArePermissionDenied(t *testing.T) 
 	ineligible := iam.NewIAMError(iam.ErrLinkTargetIneligible, op, ineligibleMsg, &iam.LinkTargetIneligibleError{})
 
 	cases := []struct {
-		name string
-		err  error
-		msg  string
+		name   string
+		err    error
+		msg    string
+		hidden string
 	}{
-		{"linking disabled", iam.ErrAccountLinkingDisabled, "account linking is disabled for this provider"},
-		{"no domain list", iam.NewIAMError(iam.ErrEmailDomainNotAllowed, op, noDomainsMsg, &iam.EmailDomainNotAllowedError{}), noDomainsMsg},
-		{"ineligible target", ineligible, ineligibleMsg},
-		{"check cannot finish", ineligible, ineligibleMsg},
+		{"linking disabled", iam.ErrAccountLinkingDisabled, "account linking is disabled for this provider", ""},
+		{"no domain list", iam.NewIAMError(iam.ErrEmailDomainNotAllowed, op, noDomainsMsg, &iam.EmailDomainNotAllowedError{}), noDomainsMsg, ""},
+		{"ineligible target", ineligible, ineligibleMsg, ""},
+		{
+			"re-check refuses and cannot delete the link",
+			errors.Join(ineligible, fmt.Errorf("failed to delete identity link %s after the eligibility re-check: %w", "link-1", errors.New("link store unavailable"))),
+			ineligibleMsg,
+			"link store unavailable",
+		},
 	}
 
 	for _, tc := range cases {
@@ -57,6 +65,10 @@ func TestFederationServer_LinkAccount_RefusalsArePermissionDenied(t *testing.T) 
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
 			assert.Contains(t, status.Convert(err).Message(), tc.msg)
+			if tc.hidden != "" {
+				assert.NotContains(t, status.Convert(err).Message(), tc.hidden)
+				assert.NotContains(t, status.Convert(err).Message(), "failed to delete identity link")
+			}
 		})
 	}
 }
