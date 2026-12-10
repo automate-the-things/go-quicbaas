@@ -144,3 +144,49 @@ func TestEmbedded_PEPCheck_AssignedRoleReachesCheck(t *testing.T) {
 	assert.False(t, denied.Allowed, "revoked role must no longer allow users:read")
 	assert.Equal(t, iamsdk.EffectDeny, denied.Effect)
 }
+
+// TestEmbedded_PEPCheckBatch_HolderAllowedOthersDenied drives PEP CheckBatch
+// on a real embedded node: the holder of users:read is allowed, a subject with
+// a role lacking the permission and a subject with no roles are denied, and
+// the batch totals agree with the per-request results.
+func TestEmbedded_PEPCheckBatch_HolderAllowedOthersDenied(t *testing.T) {
+	f := newPEPFixture(t)
+
+	req := func(subjectID string, roles []string) iamsdk.CheckRequest {
+		return iamsdk.CheckRequest{
+			TenantID: f.tenantID,
+			Resource: "users",
+			Action:   "read",
+			Subject: iamsdk.CheckSubject{
+				ID:       subjectID,
+				TenantID: f.tenantID,
+				Roles:    roles,
+			},
+		}
+	}
+
+	resp, err := f.client.PEP().CheckBatch(f.ctx, &iamsdk.CheckBatchRequest{
+		Requests: []iamsdk.CheckRequest{
+			req("holder", []string{f.holderID}),
+			req("other-role", []string{f.otherID}),
+			req("no-roles", nil),
+		},
+	})
+	require.NoError(t, err, "PEP().CheckBatch")
+	require.NotNil(t, resp)
+	require.Len(t, resp.Results, 3)
+
+	assert.True(t, resp.Results[0].Allowed, "holder of users:read must be allowed: %s", resp.Results[0].Reason)
+	assert.Equal(t, iamsdk.EffectAllow, resp.Results[0].Effect)
+
+	for i, name := range []string{"other-role", "no-roles"} {
+		denied := resp.Results[i+1]
+		assert.False(t, denied.Allowed, "%s must be denied", name)
+		assert.Equal(t, iamsdk.EffectDeny, denied.Effect, name)
+		assert.NotEmpty(t, denied.Reason, name)
+	}
+
+	assert.False(t, resp.AllAllowed)
+	assert.Equal(t, 1, resp.AllowedCount)
+	assert.Equal(t, 2, resp.DeniedCount)
+}
