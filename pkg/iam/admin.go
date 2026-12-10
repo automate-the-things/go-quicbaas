@@ -472,7 +472,9 @@ func (m *AdminManager) ListAssignments(ctx context.Context, opts ListAdminAssign
 // ListAssignmentsForCaller lists admin assignments bound to the caller's
 // tenant. A system-tenant caller lists as ListAssignments does; any other
 // caller lists only assignments scoped wholly to its own tenant, and a
-// TenantID filter naming another tenant is refused.
+// TenantID filter naming another tenant is refused. For such a caller,
+// Limit and Offset page the tenant-filtered list, so a page is never short
+// because assignments outside the tenant were dropped from it.
 func (m *AdminManager) ListAssignmentsForCaller(ctx context.Context, opts ListAdminAssignmentsOptions) ([]*AdminAssignment, error) {
 	callerTenant, system, err := callerAssignmentTenant(ctx)
 	if err != nil {
@@ -488,7 +490,10 @@ func (m *AdminManager) ListAssignmentsForCaller(ctx context.Context, opts ListAd
 		return nil, crossTenantAssignmentError("iam.admin.assignment.list", callerTenant, opts.TenantID)
 	}
 
-	assignments, err := m.ListAssignments(ctx, opts)
+	all := opts
+	all.Limit = 0
+	all.Offset = 0
+	assignments, err := m.ListAssignments(ctx, all)
 	if err != nil {
 		return nil, err
 	}
@@ -499,7 +504,21 @@ func (m *AdminManager) ListAssignmentsForCaller(ctx context.Context, opts ListAd
 			within = append(within, a)
 		}
 	}
-	return within, nil
+	// Page with the admin storages' semantics: a negative offset counts as
+	// 0, an offset at or past the end gives an empty list, and a limit of 0
+	// or less means no limit.
+	offset := opts.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= len(within) {
+		return []*AdminAssignment{}, nil
+	}
+	end := len(within)
+	if opts.Limit > 0 && offset+opts.Limit < end {
+		end = offset + opts.Limit
+	}
+	return within[offset:end], nil
 }
 
 // callerAssignmentTenant resolves the caller's tenant from the request

@@ -150,3 +150,50 @@ func TestAdminAssignment_TenantBound(t *testing.T) {
 		assert.Len(t, got, 4)
 	})
 }
+
+// TestAdminAssignment_ListForCallerPagesAfterFilter proves a tenant admin's
+// Limit and Offset page the tenant-filtered list: assignments that also name
+// another tenant never shorten or empty a page while more rows exist.
+func TestAdminAssignment_ListForCallerPagesAfterFilter(t *testing.T) {
+	manager, _ := createTestAdminManager(t)
+	sysCtx := tenantctx.WithSystem(context.Background())
+
+	create := func(userID uint64, tenantIDs []string) {
+		_, err := manager.CreateAssignment(sysCtx, CreateAdminAssignmentOptions{
+			UserID:    userID,
+			AdminRole: AdminRoleTenantAdmin,
+			TenantIDs: tenantIDs,
+			GrantedBy: "admin456",
+		})
+		require.NoError(t, err)
+	}
+	for _, id := range []uint64{201, 202, 203} {
+		create(id, []string{"tenant-a"})
+	}
+	for _, id := range []uint64{204, 205} {
+		create(id, []string{"tenant-a", "tenant-b"})
+	}
+
+	aCtx := tenantctx.WithTenant(context.Background(), "tenant-a")
+	want := map[uint64]bool{201: true, 202: true, 203: true}
+
+	for _, tc := range []struct {
+		name string
+		opts ListAdminAssignmentsOptions
+		n    int
+	}{
+		{"first page", ListAdminAssignmentsOptions{Limit: 2}, 2},
+		{"second page", ListAdminAssignmentsOptions{Limit: 2, Offset: 2}, 1},
+		{"offset past end", ListAdminAssignmentsOptions{Offset: 3}, 0},
+		{"no paging", ListAdminAssignmentsOptions{}, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := manager.ListAssignmentsForCaller(aCtx, tc.opts)
+			require.NoError(t, err)
+			require.Len(t, got, tc.n)
+			for _, a := range got {
+				assert.True(t, want[a.UserID], "user %d is outside tenant-a's own assignments", a.UserID)
+			}
+		})
+	}
+}
