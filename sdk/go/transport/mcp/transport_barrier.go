@@ -119,7 +119,7 @@ func (t *Transport) BarrierStatus(ctx context.Context) (*qrdbtransport.BarrierSt
 	return &resp, nil
 }
 
-// BarrierInitializeShamir is removed (#1830, owner ruling 142 (a)):
+// BarrierInitializeShamir is removed (#1830):
 // go-quicbaas registers no qrdb_barrier_shamir_initialize tool, so the call
 // fails with CodeUnimplemented before any tool call is made. The method
 // stays only because go-qrdb's transport.BarrierClient still declares it; a

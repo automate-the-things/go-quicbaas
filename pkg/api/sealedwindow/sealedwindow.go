@@ -254,7 +254,7 @@ var Verbs = []Verb{
 // ceremony initialize and sign-csr (it withdrew external officer enrollment
 // itself in v0.25); quicbaas withholds all three (owner decision — adopt go-xkms's strict
 // model). It also withholds the system init-shamir verb, which go-quicbaas
-// removed from every transport (#1830, owner ruling 142 (a)).
+// removed from every transport (#1830).
 //
 // The verbs keep their full entries in Table so the quicbaas table still
 // diffs mechanically against qrdb's, and every derivation below skips them,
@@ -274,7 +274,7 @@ var StrictCeremonyExclusions = map[Verb]string{
 	VerbCeremonyEnrollExtOfficer: "writes an officer trust record and seals a Shamir share to an " +
 		"operator-supplied public key; enrolling an attacker-controlled key pre-auth subverts the quorum.",
 	VerbShamirInitialize: "initialises the system barrier with Shamir custody; go-quicbaas serves no " +
-		"init-shamir verb (#1830, owner ruling 142 (a)). Shamir initialisation runs in-process " +
+		"init-shamir verb (#1830). Shamir initialisation runs in-process " +
 		"during `quicbaasd init --barrier-strategy shamir`.",
 }
 

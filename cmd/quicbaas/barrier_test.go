@@ -422,7 +422,7 @@ func TestBarrierInit_NoneStrategy(t *testing.T) {
 }
 
 // =============================================================================
-// init-shamir: removed (#1830, owner ruling 142 (a))
+// init-shamir: removed (#1830)
 // =============================================================================
 
 // TestBarrierInitShamir_Removed pins that the CLI has no system init-shamir

@@ -365,7 +365,7 @@ func TestHandleBarrierSeal_ServiceError(t *testing.T) {
 }
 
 // =============================================================================
-// Shamir initialize: removed (#1830, owner ruling 142 (a))
+// Shamir initialize: removed (#1830)
 // =============================================================================
 
 // TestHandleBarrierShamirInitialize_Removed pins that go-quicbaas serves no
