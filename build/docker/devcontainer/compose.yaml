@@ -8,9 +8,11 @@ x-build: &build
   args:
     GO_VERSION: ${GO_VERSION:-}
     GO_IMAGE_DIGEST: ${GO_IMAGE_DIGEST:-}
-    GO_BUILD_PROXY: ${GO_BUILD_PROXY:-}
+  # gobuildproxy carries the caller's module cache: a secret, never a build
+  # arg, which the image history would record.
   secrets:
     - gomodauth
+    - gobuildproxy
 
 x-ulimits: &ulimits
   memlock:
@@ -38,10 +40,12 @@ services:
     build:
       <<: *build
       target: integration
+      secrets:
+        - gomodauth
+        - gobuildproxy
       args:
         GO_VERSION: ${GO_VERSION:-}
         GO_IMAGE_DIGEST: ${GO_IMAGE_DIGEST:-}
-        GO_BUILD_PROXY: ${GO_BUILD_PROXY:-}
         # The Makefile's INTEGRATION_BUILD_TAGS, so the nodes and the test driver agree.
         BUILD_TAGS: ${INTEGRATION_BUILD_TAGS:-}
         # COVER=1 builds a coverage-instrumented daemon (Dockerfile).
@@ -55,3 +59,10 @@ services:
     tmpfs:
       - /tmp:exec
     ulimits: *ulimits
+
+# gobuildproxy: the caller's module cache, read from the environment variable
+# the Makefile sets from DEVCACHE_GOPROXY (empty when that is unset). The
+# gomodauth secret is the included integration compose file's.
+secrets:
+  gobuildproxy:
+    environment: GO_BUILD_PROXY

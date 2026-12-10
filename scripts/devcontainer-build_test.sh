@@ -29,6 +29,9 @@ exit 0
 EOF
 chmod +x "$bin/docker"
 : > "$work/gomodauth.env"
+# The caller's own cache variables must not stand in for what a case sets.
+# shellcheck disable=SC2046
+unset $(compgen -v DEVCACHE_) GO_BUILD_PROXY 2>/dev/null || :
 
 fails=0
 fail() { echo "FAIL: $*" >&2; fails=$((fails + 1)); }
@@ -70,12 +73,35 @@ build docker-build-toolchain-image
 [ "$rc" = 0 ] || fail "(2) make exited $rc: $(tail -n 3 "$work/out")"
 b=$(lines 'build *')
 for want in '-f build/docker/devcontainer/Dockerfile' '--build-arg GO_VERSION=' \
-  '--build-arg GO_IMAGE_DIGEST=' '--build-arg GO_BUILD_PROXY=' \
+  '--build-arg GO_IMAGE_DIGEST=' \
   "--secret id=gomodauth,src=$work/gomodauth.env" '--target toolchain' \
   '-t quicbaas-devcontainer:toolchain-'; do
   case $b in *"$want"*) ;; *) fail "(2) docker build lacks '$want': '$b'" ;; esac
 done
+# No module cache set: no cache reaches the build, as a build arg or a secret.
+for unwanted in 'GO_BUILD_PROXY' '--secret id=gobuildproxy'; do
+  case $b in *"$unwanted"*) fail "(2) docker build has '$unwanted': '$b'" ;; esac
+done
 [ -z "$(lines 'compose * build*')" ] || fail "(2) compose build ran"
+
+# (2c) compose missing, a module cache set: it reaches the build only as the
+# gobuildproxy secret read from DEVCACHE_GOPROXY, and its value appears in
+# neither the docker command line nor make's output.
+newcase plain-cache
+DEVCACHE_GOPROXY=sentinel-not-an-address build docker-build-toolchain-image
+[ "$rc" = 0 ] || fail "(2c) make exited $rc: $(tail -n 3 "$work/out")"
+b=$(lines 'build *')
+case $b in
+  *'--secret id=gobuildproxy,env=DEVCACHE_GOPROXY'*) ;;
+  *) fail "(2c) docker build lacks the gobuildproxy secret: '$b'" ;;
+esac
+case $b in *GO_BUILD_PROXY*) fail "(2c) docker build names GO_BUILD_PROXY: '$b'" ;; esac
+if [[ "$(< "$STUB_LOG")" == *sentinel-not-an-address* ]]; then
+  fail "(2c) the cache value reached the docker command line"
+fi
+if [[ "$(< "$work/out")" == *sentinel-not-an-address* ]]; then
+  fail "(2c) the cache value reached make's output"
+fi
 
 # (2b) compose missing, both images: the integration build gets its target
 # and BUILD_TAGS.
