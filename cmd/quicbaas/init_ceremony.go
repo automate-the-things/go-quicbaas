@@ -360,21 +360,29 @@ func runInitOfficerListCommand(cmd *cobra.Command, _ []string) error {
 // cannot reach stdout, where bootstrap and CI logs capture it. A field is
 // added here only when it is safe to print.
 type ceremonyInitializeSummary struct {
-	SPKIPin    string `json:"spki_pin"`
-	CACertPEM  string `json:"ca_cert_pem"`
-	TLSCertPEM string `json:"tls_cert_pem"`
-	State      string `json:"state"`
-	ShareCount int    `json:"share_count"`
+	SPKIPin               string                             `json:"spki_pin"`
+	CACertPEM             string                             `json:"ca_cert_pem"`
+	TLSCertPEM            string                             `json:"tls_cert_pem"`
+	State                 string                             `json:"state"`
+	ShareCount            int                                `json:"share_count"`
+	Holders               []qrdbtransport.CeremonyHolderCert `json:"holders"`
+	AdminCertPEM          string                             `json:"admin_cert_pem"`
+	AdminCredentialSource string                             `json:"admin_credential_source"`
+	SOCertPEM             string                             `json:"so_cert_pem"`
 }
 
 // newCeremonyInitializeSummary copies the public fields of resp.
 func newCeremonyInitializeSummary(resp *qrdbtransport.CeremonyInitializeResponse) ceremonyInitializeSummary {
 	return ceremonyInitializeSummary{
-		SPKIPin:    resp.SPKIPin,
-		CACertPEM:  resp.CACertPEM,
-		TLSCertPEM: resp.TLSCertPEM,
-		State:      resp.State,
-		ShareCount: resp.ShareCount,
+		SPKIPin:               resp.SPKIPin,
+		CACertPEM:             resp.CACertPEM,
+		TLSCertPEM:            resp.TLSCertPEM,
+		State:                 resp.State,
+		ShareCount:            resp.ShareCount,
+		Holders:               resp.Holders,
+		AdminCertPEM:          resp.AdminCertPEM,
+		AdminCredentialSource: resp.AdminCredentialSource,
+		SOCertPEM:             resp.SOCertPEM,
 	}
 }
 
