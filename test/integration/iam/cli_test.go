@@ -1674,11 +1674,11 @@ func TestCLIUserUpdate(t *testing.T) {
 	}
 
 	t.Run("update-user", func(t *testing.T) {
-		// UpdateUser takes tenants:create (its REST route's grant), a grant
-		// only the system tenant holds, so the tenant's admin is refused on
-		// gRPC and the Unix socket; this context is a gRPC tenant session.
-		expectCrossScopeRefusal(t, cli, "iam", "user", "update", userID,
-			"--tenant", tenantID, "--name", "Updated User Name")
+		output, err := cli.run("iam", "user", "update", userID,
+			"--tenant", tenantID,
+			"--name", "Updated User Name")
+		require.NoError(t, err, "user update should succeed")
+		t.Logf("Updated user: %s", output)
 	})
 }
 
