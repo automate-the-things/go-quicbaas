@@ -17,11 +17,13 @@ package rest
 
 import (
 	"encoding/json"
+	stderrors "errors"
 	"net/http"
 	"strconv"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -219,7 +221,7 @@ func (s *Server) HandleRestoreBackup(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.service.RestoreBackup(ctx, serviceReq)
 	if err != nil {
 		s.logger.Errorf("Failed to restore backup: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), backupErrorStatus(err))
 		return
 	}
 
@@ -254,7 +256,7 @@ func (s *Server) HandleDeleteBackup(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.service.DeleteBackup(ctx, serviceReq)
 	if err != nil {
 		s.logger.Errorf("Failed to delete backup: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), backupErrorStatus(err))
 		return
 	}
 
@@ -287,7 +289,7 @@ func (s *Server) HandleVerifyBackup(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.service.VerifyBackup(ctx, serviceReq)
 	if err != nil {
 		s.logger.Errorf("Failed to verify backup: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), backupErrorStatus(err))
 		return
 	}
 
@@ -322,7 +324,7 @@ func (s *Server) HandleBackupStatus(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.service.VerifyBackup(ctx, serviceReq)
 	if err != nil {
 		s.logger.Errorf("Failed to get backup status: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), backupErrorStatus(err))
 		return
 	}
 
@@ -336,4 +338,13 @@ func (s *Server) HandleBackupStatus(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(restResp)
+}
+
+// backupErrorStatus answers 400 for an invalid backup ID and 500 for any other backup service error.
+func backupErrorStatus(err error) int {
+	var qbErr *errors.QBError
+	if stderrors.As(err, &qbErr) && qbErr.Code == errors.ErrInvalidInput {
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
 }
