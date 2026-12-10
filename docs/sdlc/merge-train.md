@@ -60,9 +60,21 @@ A repository allows at most its own cap of non-draft open pull requests
 - `HoldDraftAtOpenPRCap` answers whether a pull request about to be opened or
   marked ready must stay draft. The pull request is not counted against
   itself. While the count is at the cap, verified work waits in its branch.
-- The cap is a per-repository setting with no built-in default
-  (`OpenPRCapPolicy`). A cap of zero or less is refused, and the answer is to
-  hold: the gate fails closed.
+- The cap is the binding's `open_pr_cap` setting (`ProjectBinding.OpenPRCap`,
+  read as `OpenPRCapPolicy()`), and it has no built-in default. A bind without
+  a positive `open_pr_cap` is refused on `open_pr_cap`, on every transport. A
+  binding stored before the field existed decodes with a cap of zero and is
+  refused on its next write, so its owner sets the cap then. If a cap of zero
+  or less ever reaches the check, the answer is to hold: the gate fails
+  closed.
+
+```json
+"open_pr_cap": 3
+```
+
+| SF ID | Test |
+|---|---|
+| SF-TR-02 | pkg/sdlc/pr_cap_test.go (the count, drafts never count, the binding's cap, the stored key); pkg/sdlc/binding_test.go (a missing, zero or negative cap is refused); each transport's rebind test keeps the cap |
 
 The lane launch gate (#2360) calls this check and has no cap of its own.
 
