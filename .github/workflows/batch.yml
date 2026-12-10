@@ -10,15 +10,15 @@ env:
   # In lockstep with ci-template's GO_VERSION.
   GO_VERSION: '1.27.4'
   # The unit suite's tags: `make test`'s TEST_TAGS with the default WITH_* features.
-  FUZZ_TAGS: 'hashicorpmetrics,local,raft,timeseries,qrdb_ts,vector,qrdb_vector,rag,rest,quic,mcp,quicbaas_mqtt,quicbaas_amqp,quicbaas_stomp,codec_json,codec_yaml,codec_toml,codec_msgpack,codec_bson,codec_cbor,codec_protobuf,gms_pure_go,canary,otel,l2_redis'  # CUSTOMIZE
+  FUZZ_TAGS: 'hashicorpmetrics,local,raft,timeseries,qrdb_ts,vector,qrdb_vector,rag,rest,quic,mcp,codec_json,codec_yaml,codec_toml,codec_msgpack,codec_bson,codec_cbor,codec_protobuf,gms_pure_go,canary,otel,l2_redis'  # CUSTOMIZE
   # The same set; ci.yml's race job compiles untagged, so this job covers the tagged race build.
-  RACE_TAGS: 'hashicorpmetrics,local,raft,timeseries,qrdb_ts,vector,qrdb_vector,rag,rest,quic,mcp,quicbaas_mqtt,quicbaas_amqp,quicbaas_stomp,codec_json,codec_yaml,codec_toml,codec_msgpack,codec_bson,codec_cbor,codec_protobuf,gms_pure_go,canary,otel,l2_redis'  # CUSTOMIZE
+  RACE_TAGS: 'hashicorpmetrics,local,raft,timeseries,qrdb_ts,vector,qrdb_vector,rag,rest,quic,mcp,codec_json,codec_yaml,codec_toml,codec_msgpack,codec_bson,codec_cbor,codec_protobuf,gms_pure_go,canary,otel,l2_redis'  # CUSTOMIZE
   # The race scope, root module only; ci.yml's sdk-go leg races sdk/go.
   RACE_PKGS: './pkg/... ./cmd/...'  # CUSTOMIZE
   # integration.yml's suite.
   SOAK_CMD: 'shim="${RUNNER_TEMP:-/tmp}/batch-no-gpu" && mkdir -p "$shim" && printf "#!/bin/sh\nexit 1\n" > "$shim/nvidia-smi" && chmod +x "$shim/nvidia-smi" && PATH="$shim:$PATH" make integration-test GPU_HOST= OLLAMA_CPU='  # CUSTOMIZE
   # `make benchmark`'s scope and flags; -p=1 because benchmarks bind ports.
-  BENCH_PKGS: '-p=1 -tags=hashicorpmetrics,local,raft,timeseries,qrdb_ts,vector,qrdb_vector,rag,rest,quic,mcp,quicbaas_mqtt,quicbaas_amqp,quicbaas_stomp,codec_json,codec_yaml,codec_toml,codec_msgpack,codec_bson,codec_cbor,codec_protobuf,gms_pure_go,canary,otel,l2_redis ./pkg/... ./cmd/...'  # CUSTOMIZE
+  BENCH_PKGS: '-p=1 -tags=hashicorpmetrics,local,raft,timeseries,qrdb_ts,vector,qrdb_vector,rag,rest,quic,mcp,codec_json,codec_yaml,codec_toml,codec_msgpack,codec_bson,codec_cbor,codec_protobuf,gms_pure_go,canary,otel,l2_redis ./pkg/... ./cmd/...'  # CUSTOMIZE
 
 on:
   workflow_dispatch:
