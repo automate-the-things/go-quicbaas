@@ -14,6 +14,7 @@
 package quicbaas
 
 import (
+	qrdbrole "github.com/jeremyhahn/go-qrdb/pkg/role"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbtimeseries "github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -52,6 +53,11 @@ type QRDBCeremonyServicer = qrdbsdk.ServiceCeremonyServicer
 // interface. Required to enable Security().Credentials() embedded dispatch.
 type QRDBCredentialServicer = qrdbsdk.ServiceCredentialServicer
 
+// QRDBDEKServicer is a re-export of the qrdb service.DEKServicer interface,
+// the per-tenant DEK keyring. Required to enable Security().TenantDEK()
+// embedded dispatch.
+type QRDBDEKServicer = qrdbservice.DEKServicer
+
 // QRDBTenantServicer is a re-export of the qrdb tenant.TenantServicer
 // interface. Required to enable per-tenant barrier operations through the
 // embedded transport.
@@ -81,6 +87,11 @@ type QRDBUserAuthFactorServicer = qrdbsdk.UserAuthFactorServicer
 // Required so the embedded transport can resolve a subject (tenant +
 // username) to a uint64 user id during user-login factor enrollment.
 type QRDBUserServicer = qrdbsdk.UserServicer
+
+// QRDBRoleServicer is a re-export of the qrdb role.RoleServicer interface.
+// It serves role management (create, get, list, resolve permissions,
+// built-in role reconcile) through the embedded transport.
+type QRDBRoleServicer = qrdbrole.RoleServicer
 
 // QRDBEmbeddingServicer is a re-export of the qrdb service.EmbeddingServicer
 // interface. It serves the embedded transport's text embedding calls.
@@ -168,6 +179,11 @@ type QRDBEmbeddedServicers struct {
 	// Security().Credentials() calls to succeed against the embedded transport.
 	Credential QRDBCredentialServicer
 
+	// DEK exposes the qrdb per-tenant DEK keyring (status, rotate, retire,
+	// encrypt, decrypt, rewrap). Must be non-nil for Security().TenantDEK()
+	// calls to succeed against the embedded transport.
+	DEK QRDBDEKServicer
+
 	// Tenant exposes per-tenant lifecycle operations including the
 	// per-tenant barrier (init / unseal / seal / status). Optional.
 	Tenant QRDBTenantServicer
@@ -192,6 +208,9 @@ type QRDBEmbeddedServicers struct {
 	// can resolve a subject (tenant + username) to a uint64 user id and
 	// enroll the factor for that exact user. Optional otherwise.
 	User QRDBUserServicer
+
+	// Role exposes the qrdb role store through the embedded transport. Optional: when nil, the embedded role calls answer not implemented.
+	Role QRDBRoleServicer
 
 	// Embedding serves AI().QRDBEmbedding() on the embedded transport. When
 	// nil, the embedded client's embedding calls fail as unavailable in
