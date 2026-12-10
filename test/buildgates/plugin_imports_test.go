@@ -119,3 +119,19 @@ func TestPluginImportFinderFlagsAnImport(t *testing.T) {
 		t.Errorf("pluginImportsUnder entry = %q, want it to name a/a.go", got[0])
 	}
 }
+
+// bridgeOnlyModule is the MQTT codec only the removed WebSocket messaging
+// bridges used (#3352). No core package imports it, so neither go.mod may
+// require it.
+const bridgeOnlyModule = "github.com/mochi-mqtt/server"
+
+func TestCoreRequiresNoBridgeOnlyDependency(t *testing.T) {
+	for _, p := range []string{
+		filepath.Join(repoRoot, "go.mod"),
+		filepath.Join(repoRoot, "sdk", "go", "go.mod"),
+	} {
+		if strings.Contains(readFile(t, p), bridgeOnlyModule) {
+			t.Errorf("%s requires %s, which only the removed WebSocket bridges used; run go mod tidy", p, bridgeOnlyModule)
+		}
+	}
+}
