@@ -20,6 +20,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -1434,6 +1435,10 @@ func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte,
 	// Caller errors are reported as such, not as signing failures.
 	if saltLength > 0 && saltLength > pub.Size()-hash.Size()-2 {
 		return nil, 0, fmt.Errorf("%w: %d is too long for a %d-bit key and %s", ErrPSSSaltLength, saltLength, pub.N.BitLen(), hash)
+	}
+	// FIPS 140-only mode refuses a salt longer than the hash; report it as the caller's error.
+	if saltLength > 0 && fips140.Enabled() && saltLength > hash.Size() {
+		return nil, 0, fmt.Errorf("%w: %d is longer than %s allows in FIPS 140-only mode", ErrPSSSaltLength, saltLength, hash)
 	}
 	if len(digest) != hash.Size() {
 		return nil, 0, fmt.Errorf("%w: got %d bytes, %s needs %d", ErrPSSDigestLength, len(digest), hash, hash.Size())
