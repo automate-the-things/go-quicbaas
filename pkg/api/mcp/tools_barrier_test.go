@@ -16,6 +16,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	stderrors "errors"
 	"fmt"
@@ -82,6 +83,7 @@ func (f *fakeBarrierService) BarrierStatus(_ context.Context) (*transport.Barrie
 
 func (f *fakeBarrierService) BarrierInitialize(_ context.Context, req *transport.BarrierInitializeRequest) error {
 	f.gotInitReq = *req
+	f.gotInitReq.SOPin, f.gotInitReq.UserPin = bytes.Clone(req.SOPin), bytes.Clone(req.UserPin)
 	f.gotInitSecret = string(req.Secret)
 	return f.initErr
 }
@@ -104,6 +106,7 @@ func (f *fakeBarrierService) BarrierSeal(_ context.Context, req *service.Barrier
 
 func (f *fakeBarrierService) BarrierInitializeShamir(_ context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
 	f.gotShamirReq = *req
+	f.gotShamirReq.SOPin, f.gotShamirReq.UserPin = bytes.Clone(req.SOPin), bytes.Clone(req.UserPin)
 	f.gotShamirThr = req.Threshold
 	f.gotShamirTotal = req.TotalShares
 	return f.shamirInit, f.shamirInitErr
@@ -111,6 +114,7 @@ func (f *fakeBarrierService) BarrierInitializeShamir(_ context.Context, req *tra
 
 func (f *fakeBarrierService) BarrierGenerateRecoveryKeys(_ context.Context, req *transport.BarrierGenerateRecoveryKeysRequest) (*transport.BarrierRecoveryKeysResponse, error) {
 	f.gotRecGenReq = *req
+	f.gotRecGenReq.SOPin = bytes.Clone(req.SOPin)
 	f.gotRecGenThr = req.Threshold
 	return f.recoveryKeys, f.recoveryKeysErr
 }
