@@ -456,9 +456,8 @@ type ProjectBinding struct {
 	// a caller is ignored.
 	ProvisionedWebhookURL string `json:"provisioned_webhook_url,omitempty"`
 
-	// MergeTrain decides whether approved pull requests land through the
-	// project's merge train rather than one at a time. The zero value is ON
-	// with DefaultMergeTrainMaxSize; see MergeTrainPolicy and TrainEnabled.
+	// MergeTrain is the retired merge_train setting: nothing reads it, and
+	// no train branch exists (SF-TR-01); see MergeTrainPolicy.
 	MergeTrain MergeTrainPolicy `json:"merge_train,omitempty"`
 
 	// Clustering decides whether triage adopts related ready issues as one

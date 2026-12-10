@@ -93,17 +93,6 @@ type HooksConfig struct {
 
 	// Surfacing bounds the Blocked hook's post to the issue.
 	Surfacing SurfacePolicy
-
-	// Trains is the merge train's queue. Nil builds a hook set that cannot
-	// train: a project whose binding enables the train is then refused at
-	// the moment its change would have been queued, rather than merged one at
-	// a time behind the operator's back.
-	Trains TrainStore
-
-	// TrainNudger wakes the project's train when a change is queued. Required
-	// when Trains is set: a change queued with nothing to wake the train waits
-	// for the backstop sweep.
-	TrainNudger TrainNudger
 }
 
 // Hooks is the module's orchestration.JobLifecycleHooks.
@@ -117,9 +106,6 @@ type Hooks struct {
 	waiter     RetryWaiter
 	surfacing  SurfacePolicy
 	now        func() time.Time
-
-	trains      TrainStore
-	trainNudger TrainNudger
 }
 
 var _ orchestration.JobLifecycleHooks = (*Hooks)(nil)
@@ -139,8 +125,6 @@ func NewHooks(cfg HooksConfig) (*Hooks, error) {
 		return nil, &InvalidInputError{Field: "forges", Message: "pull requests and labels are written through the forge adapter"}
 	case cfg.MergeAttempts < 0:
 		return nil, &InvalidInputError{Field: "merge_attempts", Message: "must not be negative"}
-	case cfg.Trains != nil && cfg.TrainNudger == nil:
-		return nil, &InvalidInputError{Field: "train_nudger", Message: "a change queued for a train has to wake the train"}
 	}
 	if err := cfg.Surfacing.Validate(); err != nil {
 		return nil, err
@@ -157,7 +141,6 @@ func NewHooks(cfg HooksConfig) (*Hooks, error) {
 		projects: cfg.Projects, bindings: cfg.Bindings, deliveries: cfg.Deliveries, tasks: cfg.Tasks,
 		forges: cfg.Forges, attempts: attempts, waiter: waiter,
 		surfacing: cfg.Surfacing.Resolved(), now: func() time.Time { return time.Now().UTC() },
-		trains: cfg.Trains, trainNudger: cfg.TrainNudger,
 	}, nil
 }
 
@@ -623,25 +606,7 @@ func (h *Hooks) Complete(ctx context.Context, job *orchestration.JobContext) err
 	if pr == nil {
 		return &NotFoundError{Entity: "pull request", TenantID: job.TenantID, ID: subject}
 	}
-	landed, err := h.trainLanding(ctx, job, delivery)
-	if err != nil {
-		return err
-	}
 	switch {
-	case landed != nil:
-		if err := h.closeLanded(ctx, a, pr, landed); err != nil {
-			return err
-		}
-		if err := h.deleteLandedBranch(ctx, a, delivery); err != nil {
-			return err
-		}
-		trainPR := landed.TrainPullRequest
-		if trainPR <= 0 {
-			trainPR = pr.Number
-		}
-		if err := h.confirmClosed(ctx, a, trainPR, landed.MergeSHA); err != nil {
-			return err
-		}
 	case pr.Merged:
 		if err := h.confirmClosed(ctx, a, pr.Number, pr.MergeSHA); err != nil {
 			return err
@@ -699,12 +664,6 @@ func (h *Hooks) Complete(ctx context.Context, job *orchestration.JobContext) err
 	}
 	if err := h.moveMemberLabels(ctx, a, LabelMerged); err != nil {
 		return err
-	}
-	if landed != nil {
-		// THE ENTRY'S WORK IS DONE: the delivery now records the landing
-		// itself. Removed last, so a Complete that fails above finds the
-		// entry again on its retry and finishes the same way.
-		return h.trains.DeleteTrainEntry(ctx, job.TenantID, job.ProjectID, job.TaskID)
 	}
 	return nil
 }
