@@ -97,7 +97,7 @@ func TestOpen_SecondProcessIssuesUnderTheSameRoot(t *testing.T) {
 		t.Fatalf("second Open: %v", err)
 	}
 	issued, err := second.IssueClient(context.Background(), ClientFixture{
-		CommonName: "runtime@certfixture.test",
+		CommonName: "runtime",
 		TenantID:   "acme",
 	})
 	if err != nil {
