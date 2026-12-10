@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/xkmssign"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
 // policyKeyManager is the part of the KMS service the key provisioner uses.
@@ -130,4 +131,18 @@ func (s *Server) policyDocumentService() (*documents.Service, error) {
 		return s.policyDocs.Load(), nil
 	}
 	return svc, nil
+}
+
+// policyDocumentServiceSetter is the optional facade interface that mounts the
+// documents service for the embedded SDK transport.
+type policyDocumentServiceSetter interface {
+	SetPolicyDocumentService(documents.Servicer)
+}
+
+// attachPolicyDocumentService mounts the policy documents service on a facade
+// that accepts it; a facade without the setter is left as is.
+func (s *Server) attachPolicyDocumentService(svc service.QuicBaaS) {
+	if setter, ok := svc.(policyDocumentServiceSetter); ok {
+		setter.SetPolicyDocumentService(s.policyDocuments())
+	}
 }
