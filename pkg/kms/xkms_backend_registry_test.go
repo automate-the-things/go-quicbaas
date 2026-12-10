@@ -86,7 +86,8 @@ func TestXKMSBackend_NativeEncodedNameNotResolvedForTenant(t *testing.T) {
 }
 
 // Deleting a key never deletes an independent key named like one of its
-// versions: only versions recorded at rotation are deleted.
+// versions: only versions recorded at rotation are deleted. RotateKey of the
+// base key is refused while the independent key holds its next version's name.
 func TestXKMSBackend_DeleteKeepsIndependentVersionNamedKey(t *testing.T) {
 	cleanup := initXKMSForTest(t)
 	defer cleanup()
@@ -97,16 +98,26 @@ func TestXKMSBackend_DeleteKeepsIndependentVersionNamedKey(t *testing.T) {
 	createKeyNameTestKey(t, backend, "report")
 	createKeyNameTestKey(t, backend, "report_v2")
 
+	_, err := backend.RotateKey(ctx, "report")
+	require.ErrorIs(t, err, ErrVersionNameTaken, "rotation does not adopt the independent report_v2")
+	exists, err := registry.Exists(ctx, backend.versionRecordKey("report"))
+	require.NoError(t, err)
+	assert.False(t, exists, "a refused rotation writes no version record")
+	assertKeyRoundTrips(t, backend, "report_v2")
+	meta, err := backend.GetKeyMetadata(ctx, "report")
+	require.NoError(t, err)
+	assert.Equal(t, 1, meta.Version)
+
 	require.NoError(t, backend.DeleteKey(ctx, "report"))
 
-	_, err := backend.GetKeyMetadata(ctx, "report_v2")
+	_, err = backend.GetKeyMetadata(ctx, "report_v2")
 	require.NoError(t, err, "the independent key must survive the delete")
 	assertKeyRoundTrips(t, backend, "report_v2")
 
 	fresh := newRegistryTestBackend(t, registry)
 	_, err = fresh.GetKeyMetadata(ctx, "report")
 	assert.ErrorIs(t, err, ErrKeyNotFound)
-	meta, err := fresh.GetKeyMetadata(ctx, "report_v2")
+	meta, err = fresh.GetKeyMetadata(ctx, "report_v2")
 	require.NoError(t, err)
 	assert.Equal(t, 1, meta.Version)
 	assertKeyRoundTrips(t, fresh, "report_v2")
