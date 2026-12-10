@@ -713,7 +713,9 @@ derived budget would be under 1 MiB, or when the ceiling cannot be read. The
 log line `Secure memory budget: N bytes (configured|default|derived from
 RLIMIT_MEMLOCK)` records what was installed.
 
-- [ ] `RLIMIT_MEMLOCK` fits the budget: `ulimit -l`, systemd `LimitMEMLOCK=`,
+- [ ] `RLIMIT_MEMLOCK` fits the budget and, when bounded, is at least 3 MiB
+      (2 MiB of headroom plus the 1 MiB minimum budget; `ulimit -l` reports KiB,
+      so at least 3072): `ulimit -l`, systemd `LimitMEMLOCK=`,
       or `--ulimit memlock=…` / `--cap-add IPC_LOCK` for a container.
 - [ ] A configured budget, if any, is below that ceiling.
 
