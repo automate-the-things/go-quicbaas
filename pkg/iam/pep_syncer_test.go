@@ -583,6 +583,61 @@ func TestPolicySyncer_StopCancelsBlockedSync(t *testing.T) {
 	}
 }
 
+// TestPolicySyncer_ShutdownCancelNotCounted proves a sync cut short by a
+// cancelled context is not a sync error, while a deadline still is.
+func TestPolicySyncer_ShutdownCancelNotCounted(t *testing.T) {
+	t.Run("cancelled SyncNow", func(t *testing.T) {
+		client := newMockIAMClient()
+		syncer := NewPolicySyncer(client, newCtxTestCache(), time.Minute, "test-tenant")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		err := syncNowBounded(t, syncer, ctx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("SyncNow() error = %v, want one matching context.Canceled", err)
+		}
+		if got := syncer.GetSyncErrors(); got != 0 {
+			t.Errorf("GetSyncErrors() = %d, want 0", got)
+		}
+	})
+
+	t.Run("Stop on a blocked fetch", func(t *testing.T) {
+		client := newMockIAMClient()
+		client.fetchEntered = make(chan struct{}, 1)
+		syncer := NewPolicySyncer(client, newCtxTestCache(), 10*time.Millisecond, "test-tenant")
+
+		startThenBlock(t, client, syncer)
+		before := syncer.GetSyncErrors()
+		stopBounded(t, syncer)
+
+		if got := syncer.GetSyncErrors(); got != before {
+			t.Errorf("GetSyncErrors() = %d after Stop, want %d (its value before Stop)", got, before)
+		}
+	})
+
+	t.Run("deadline still counts", func(t *testing.T) {
+		client := newMockIAMClient()
+		client.blockFetch.Store(true)
+		syncer := NewPolicySyncer(client, newCtxTestCache(), time.Minute, "test-tenant")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+
+		err := syncNowBounded(t, syncer, ctx)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("SyncNow() error = %v, want one matching context.DeadlineExceeded", err)
+		}
+		var syncErr *PolicySyncError
+		if !errors.As(err, &syncErr) {
+			t.Errorf("SyncNow() error = %v, want it wrapped as *PolicySyncError", err)
+		}
+		if got := syncer.GetSyncErrors(); got != 1 {
+			t.Errorf("GetSyncErrors() = %d, want 1", got)
+		}
+	})
+}
+
 // Benchmark tests
 
 func BenchmarkPolicySyncer_SyncNow(b *testing.B) {
