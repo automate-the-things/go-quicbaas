@@ -31,11 +31,6 @@ quicbaas barrier init           --barrier-strategy <none|passphrase|shamir>
                                 [--passphrase <pp>]           (same, on argv — see §3a)
                                 [--so-pin <pin>]              (optional; rejected when --barrier-strategy=none)
                                 [--user-pin <pin>]            (optional; requires --so-pin)
-quicbaas barrier init-shamir    --passphrase-stdin | --passphrase <pp>
-                                --threshold N
-                                --total M
-                                [--so-pin <pin>]
-                                [--user-pin <pin>]            (requires --so-pin)
 quicbaas barrier unseal         --passphrase-stdin | --passphrase <pp>
                                                               (passphrase / single-secret only)
 quicbaas barrier unseal-shares  --share <s1> [--share <s2> ...]
@@ -159,18 +154,17 @@ for the full architectural rationale. In quicbaas concretely:
 | `--passphrase` | Strategy wrapping passphrase. `passphrase` Argon2id-derives the wrapping key, `shamir` uses it as the strategy seal, `none` ignores it. | qrdb `pkg/seal` strategy registry |
 | `--so-pin`, `--user-pin` | Two-PIN compliance-gating material (FIPS 140-3 / PCI-DSS v4). Gates rekey / recovery-generate, and `seal` (#946): when the server has a PIN backend with an SO PIN set, `barrier seal` is refused without the right SO PIN. `seal` reads it from `--so-pin-stdin`, then `QUICBAAS_BARRIER_SO_PIN`, and binds it to the call with the SDK's `WithSOPIN`; `--so-pin` is accepted for parity but puts the PIN in the process list, so do not use it ([#491](https://github.com/jeremyhahn/go-quicbaas/issues/491)). | qrdb `pkg/pin.PINBackend` (composed in via `WithPINBackend`) |
 
-CLI-side validation lives in `runBarrierInitCmd` / `runBarrierInitShamirCmd`
-/ `runBarrierRekeyCmd` ([`cmd/quicbaas/barrier.go`](../../cmd/quicbaas/barrier.go)):
+CLI-side validation lives in `runBarrierInitCmd` / `runBarrierRekeyCmd` ([`cmd/quicbaas/barrier.go`](../../cmd/quicbaas/barrier.go)):
 
 | Rule | Verb(s) | Error |
 |------|---------|-------|
 | `--barrier-strategy` not in `{none, passphrase, shamir}` | `init` | `errors.ErrInvalidInput` |
-| `--passphrase` empty for `passphrase` / `shamir` | `init`, `init-shamir`, `unseal` | `errors.ErrInvalidInput` |
+| `--passphrase` empty for `passphrase` / `shamir` | `init`, `unseal` | `errors.ErrInvalidInput` |
 | `--passphrase` supplied with `--barrier-strategy=none` | `init` | `errors.ErrInvalidInput` |
 | `--so-pin`/`--user-pin` with `--barrier-strategy=none` | `init` | `PINsNotAllowedError` |
-| `--user-pin` without `--so-pin` (or vice versa) | `init`, `init-shamir` | `errors.ErrInvalidInput` |
-| `--threshold` / `--total` not paired | `init-shamir`, `rekey`, `recovery generate` | `errors.ErrInvalidInput` |
-| `--threshold < 2` or `--total < --threshold` | `init-shamir`, `rekey`, `recovery generate` | `errors.ErrInvalidInput` |
+| `--user-pin` without `--so-pin` (or vice versa) | `init` | `errors.ErrInvalidInput` |
+| `--threshold` / `--total` not paired | `rekey`, `recovery generate` | `errors.ErrInvalidInput` |
+| `--threshold < 2` or `--total < --threshold` | `rekey`, `recovery generate` | `errors.ErrInvalidInput` |
 | One of `--share` / `--shares-file` not supplied | `unseal-shares`, `root-token`, `recovery recover` | `BarrierShareInputError` |
 | Both `--share` and `--shares-file` supplied | `unseal-shares`, `root-token`, `recovery recover` | `BarrierShareInputError` |
 | `--shares-file` unreadable | `unseal-shares`, `root-token`, `recovery recover` | `BarrierSharesFileError` |
@@ -211,7 +205,7 @@ quicbaas barrier unseal --passphrase '<passphrase>'
 The precedence is absolute, not a fallback chain: when `--passphrase-stdin`
 is given, an empty stdin is a missing passphrase, not a cue to read the
 environment. Verbs carrying the full three-way surface are `barrier init`,
-`barrier init-shamir`, `barrier unseal`, `barrier enable-encryption`,
+`barrier unseal`, `barrier enable-encryption`,
 `iam tenant barrier init` and `iam tenant barrier unseal` — every verb in the CLI
 that takes a passphrase. Implementation and the resolution order live in
 [`cmd/quicbaas/passphrase.go`](../../cmd/quicbaas/passphrase.go).
@@ -281,7 +275,7 @@ All three verbs that collect a share **quorum** — `barrier unseal-shares`,
 as the way off argv; `recovery recover` was the odd one out until
 [#227](https://github.com/jeremyhahn/go-quicbaas/issues/227). Since
 [#226](https://github.com/jeremyhahn/go-quicbaas/issues/226) every verb that
-sends a PIN on the request (`barrier init`, `init-shamir`, `rekey`,
+sends a PIN on the request (`barrier init`, `rekey`,
 `recovery generate`, `init initialize`, `init sign-csr`) takes it, in
 precedence order, from `--so-pin-file` / `--user-pin-file` (a path, or `-`
 for stdin), then `QUICBAAS_SO_PIN` / `QUICBAAS_USER_PIN` (the variables
@@ -315,10 +309,11 @@ printf '%s' "$PP" | quicbaas barrier unseal --passphrase-stdin
 ### Shamir M-of-N strategy
 
 ```bash
-printf '%s' "$SEED" | quicbaas barrier init-shamir \
-  --passphrase-stdin \
-  --threshold 3 \
-  --total 5
+# Shamir initialisation runs during `quicbaasd init`; the system
+# `barrier init-shamir` verb was removed (#1830).
+quicbaasd init --data-dir /var/lib/quicbaas \
+  --barrier-strategy shamir \
+  --shares 5 --threshold 3
 
 # Share-free: shares are sealed to enrolled Security Officers; each
 # officer claims their share via the share-claim flow. No share
@@ -459,7 +454,7 @@ consistent with every other quicbaas verb.
 
 | Transport | Endpoint / RPC family |
 |-----------|----------------------|
-| REST | `POST /api/v1/barrier/{status,init,init-shamir,unseal,unseal-shares,seal,rekey,recovery-generate,recovery-recover}` |
+| REST | `POST /api/v1/barrier/{status,init,unseal,unseal-shares,seal,rekey,recovery-generate,recovery-recover}` |
 | gRPC | `quicbaas.v1.BarrierService` |
 | QUIC | Native quicbaas barrier handler |
 | MCP | `quicbaas.barrier.*` tools |
@@ -496,7 +491,7 @@ maps each former `seal` verb to its `barrier` verb in
 | Removed `seal` verb | Canonical `barrier` verb |
 |------------------------|--------------------------|
 | `quicbaas seal status` | `quicbaas barrier status` |
-| `quicbaas seal init --shares N --threshold M` | `quicbaas barrier init` (single passphrase) or `quicbaas barrier init-shamir --secret <s> --total N --threshold M` |
+| `quicbaas seal init --shares N --threshold M` | `quicbaas barrier init` (single passphrase) or `quicbaasd init --barrier-strategy shamir --shares N --threshold M` (the `barrier init-shamir` verb was removed, #1830) |
 | `quicbaas seal unseal --share <s>` | `quicbaas barrier unseal --share <s>` (or `--secret` for password-based) |
 | `quicbaas seal seal` | `quicbaas barrier seal` |
 | `quicbaas seal rekey --shares N --threshold M` | `quicbaas barrier rekey --total N --threshold M` |
@@ -535,7 +530,7 @@ the rename.
   mechanism.
 - **Confirmation prompt** on `seal`: forwarded verbatim. Pass
   `--assume-yes` to skip it.
-- **JSON output** on `status` / `init-shamir` / `rekey`: identical
+- **JSON output** on `status` / `rekey`: identical
   schemas between `seal` and `barrier`.
 
 ### Removal timeline
