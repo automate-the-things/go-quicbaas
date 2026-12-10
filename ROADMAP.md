@@ -72,14 +72,52 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **services** — a signed service manifest, the seven lifecycle verbs on every transport, one rollout controller by release generation (the A/B switch first) — DC: [#1344](../../issues/1344) — blocked: see issue
 - **oci-registry** — the OCI registry re-homed as the one registry of the stack: byte-exact manifests, the referrers API, opaque layers and no layer key; mTLS and TPM-attestation authentication — DC: [#1345](../../issues/1345) — blocked: see issue
 - **service-policy** — policy as signed data with one Go engine — DC: [#1347](../../issues/1347) — blocked: see issue
-- **node-package** — one image and unit start a node from one configuration file, serving with mTLS on the first start; the `node` module renders it — [docs/SPEC.md](docs/SPEC.md) — open
-- **seed** — a signed seed brings a new cluster up with its cluster-wide settings, first tenants and automation principal — [docs/SPEC.md](docs/SPEC.md) — open
-- **iac-contract** — create, full read-back, update, delete and lookup by name for tenant, role, assignment, policy, user and project — [docs/SPEC.md](docs/SPEC.md) — open
-- **writer-class** — every object records its writer class (seed, api, descriptor); a delete from another class is refused — [docs/SPEC.md](docs/SPEC.md) — open
-- **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 freeze — [docs/SPEC.md](docs/SPEC.md) — open
-- **unit-supervision** — the node agent supervises every unit; each stops, starts and restarts alone — [docs/SPEC.md](docs/SPEC.md) — open
-- **unit-process-class** — a signed host binary as a unit, confined by its signed policy and measured — [docs/SPEC.md](docs/SPEC.md) — open
-- **static-units** — units started from a signed manifest in the node package before the store is reachable — [docs/SPEC.md](docs/SPEC.md) — open
+- **node-package** — one image and unit start a node from one configuration file, serving with mTLS on the first start; the `node` module renders it — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **seed** — a signed seed brings a new cluster up with its cluster-wide settings, first tenants and automation principal — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **iac-contract** — create, full read-back, update, delete and lookup by name for tenant, role, assignment, policy, user and project, tested over the kind table — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **writer-class** — every object records its writer class (seed, api, descriptor, controller); a delete from another class is refused — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 freeze; the extension contracts listed at level preview or stable — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **unit-supervision** — the node agent supervises every unit; each stops, starts and restarts alone, with one runtime contract (notify socket, identity files, host socket) — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **unit-process-class** — a signed host binary as a unit, confined by its signed policy and measured — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **static-units** — units started from a signed package manifest in the node package before the store is reachable — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **measurement-register** — one launch-measurement register interface over a TPM PCR, an SEV-SNP-bound vTPM or a TDX runtime register — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **unit-identity** — an instance's identity and secrets released only on its attested launch measurement — DC: [docs/unit-identity/](docs/unit-identity/) — open
+- **unit-config** — parameters and secrets as environment or files, resolved at launch — DC: [docs/unit-config/](docs/unit-config/) — open
+- **unit-composition** — init, main and sidecar containers in one sandbox, each a measured launch — DC: [docs/unit-composition/](docs/unit-composition/) — open
+- **unit-health** — liveness, readiness and startup probes; restart policy — DC: [docs/unit-health/](docs/unit-health/) — open
+- **service-scale** — replica counts and per-node services, stable identity, minimum available and rolling bounds — DC: [docs/service-scale/](docs/service-scale/) — open
+- **service-jobs** — run-to-completion units with parallelism and retries, started by the scheduler's `service-job` handler — DC: [docs/service-jobs/](docs/service-jobs/) — open
+- **native-descriptor** — the signed native descriptor as the tenant's stored desired state, converged, diffed and pruned through a kind registry, with no Kubernetes code in the build — DC: [docs/native-descriptor/](docs/native-descriptor/) — open
+- **unit-isolation** — an isolation class per unit; the confidential-vm class through a sandbox provider, with the Confidential Containers class names as aliases — DC: [docs/unit-isolation/](docs/unit-isolation/) — open
+- **image-encryption** — images encrypted per layer in the ocicrypt format with layer keys in go-xkms, decrypted only inside the node agent — DC: [docs/image-encryption/](docs/image-encryption/) — open
+- **kubernetes-build-tag** — the Kubernetes surface behind the shared `kubernetes` build tag, off by default — DC: [docs/kubernetes-build-tag/](docs/kubernetes-build-tag/) — open
+- **kubernetes-cri** — the CRI runtime and image services, stats and the streaming server over the node agent's runtime; `critest` passes — DC: [docs/kubernetes-cri/](docs/kubernetes-cri/) — open
+- **system-units** — every service outside the core as a system-tenant unit with a plugin manifest and its own principal; all-in-one, split and units modes from one manifest — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **agent-handover** — the agent restarts and upgrades without stopping any unit — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **openapi-generated** — the OpenAPI document generated from the route table and checked in CI — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **iac-contract-extended** — the infrastructure-as-code contract for keys, CA definitions, object-storage backends, quotas, parameters and secret references — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **state-backend** — an endpoint that speaks the OpenTofu `http` state backend protocol, stored through object storage with a lock in go-qrdb — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **fleet-node-enrolment** — a fleet node enrolled from a declared object and a join credential — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **remote-qrdb** — one go-qrdb client, embedded or a dedicated go-qrdb cluster — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **remote-xkms** — one go-xkms client for every operation, embedded or a dedicated go-xkms cluster — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **plugin-namespace** — the plugin namespaces reserved on every surface and guarded in both directions — DC: [docs/plugin-namespace/](docs/plugin-namespace/) — open
+- **plugin-manifest** — the signed package and its manifest; a managed service and a plugin are one mechanism — DC: [docs/plugin-manifest/](docs/plugin-manifest/) — open
+- **plugin-capabilities** — a default-deny capability grant bound as a role, a delegation and signed policy — DC: [docs/plugin-capabilities/](docs/plugin-capabilities/) — open
+- **plugin-host** — the extension host: a plugin's surface served on every transport behind the one front door — DC: [docs/plugin-host/](docs/plugin-host/) — open
+- **plugin-call-context** — a plugin acting for a user is held to the intersection of its grant and that user's permissions — DC: [docs/plugin-call-context/](docs/plugin-call-context/) — open
+- **plugin-kinds** — registered kinds served by the host, reconciled by the plugin — DC: [docs/plugin-kinds/](docs/plugin-kinds/) — open
+- **plugin-events** — change feeds per kind with resume, compaction recovery and a bounded window — DC: [docs/plugin-events/](docs/plugin-events/) — open
+- **plugin-data** — a plugin's own storage namespaces and key ring in the enabling tenant — DC: [docs/plugin-data/](docs/plugin-data/) — open
+- **plugin-lifecycle** — install, enable, configure, upgrade with automatic return, disable, export and uninstall — DC: [docs/plugin-lifecycle/](docs/plugin-lifecycle/) — open
+- **plugin-admission** — publisher signature, transparency-log entry, provenance and isolation floor checked at install and launch — DC: [docs/plugin-admission/](docs/plugin-admission/) — open
+- **plugin-revocation** — a signed deny list enforced on every node, and one fleet-wide disable verb — DC: [docs/plugin-revocation/](docs/plugin-revocation/) — open
+- **plugin-observability** — plugin logs, metrics, traces and audit records labelled; health reported per plugin — DC: [docs/plugin-observability/](docs/plugin-observability/) — open
+- **plugin-kit** — `sdk/go/plugin`, the test harness, scaffolding and a reference plugin — DC: [docs/plugin-kit/](docs/plugin-kit/) — open
+- **plugin-conformance** — one command checks a built package; the result is signed and bound to its digest — DC: [docs/plugin-conformance/](docs/plugin-conformance/) — open
+- **plugin-catalog** — the list of installed and available packages with publisher, capabilities and conformance — DC: [docs/plugin-catalog/](docs/plugin-catalog/) — open
+- **plugin-commands** — plugin command tables rendered in the CLI, with no plugin code on the caller's machine — DC: [docs/plugin-commands/](docs/plugin-commands/) — open
+- **plugin-metering** — declared usage dimensions recorded per tenant and handed to the usage-record seam — DC: [docs/plugin-metering/](docs/plugin-metering/) — open
+- **plugin-providers** — DNS-01 and notification providers supplied by a plugin, passing the built-in suite — DC: [docs/plugin-providers/](docs/plugin-providers/) — open
 - **transparency-log** — go-quicbaas's records appended to go-xkms's transparency log through `sdk/go` — DC: [#1341](../../issues/1341) — blocked: waits on go-xkms's transparency log
 - **release-signing-key** — the tenant release signing key as the default signer of images and CoRIM, with a key named per repository, re-exported through `sdk/go` — DC: [#1834](../../issues/1834) — blocked: waits on go-xkms#1697
 - **devices** — the go-xkms device permission family and the tenant-scoped paired-device registry re-exported through the mounted xkms module; no device permission or registry of go-quicbaas's own — [docs/SPEC.md](docs/SPEC.md) — blocked: code lands after the release candidate
@@ -93,26 +131,6 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **project-agents** — a new software-factory project chooses its agents and accounts, reusing an existing agent or creating a project-specific one — [#2472](../../issues/2472) — open
 - **agent-sessions** — session-only options at session start: reasoning effort, context window size and similar — [#2473](../../issues/2473) — open
 - **ai-native-sdlc** — the AI-native SDLC built in: managed settings, OpenTelemetry session export, weekly security scans and a first responder, notifying over Signal (preferred) and Slack — [#2463](../../issues/2463) — open
-- **native-descriptor** — the signed native descriptor as the tenant's stored desired state, converged, diffed and pruned, with no Kubernetes code in the build — [docs/native-descriptor/](docs/native-descriptor/) — open
-- **service-scale** — replica counts and per-node services, stable identity, minimum available and rolling bounds — [docs/service-scale/](docs/service-scale/) — open
-- **unit-composition** — init, main and sidecar containers in one sandbox, each a measured launch — [docs/unit-composition/](docs/unit-composition/) — open
-- **unit-health** — liveness, readiness and startup probes; restart policy — [docs/unit-health/](docs/unit-health/) — open
-- **service-jobs** — run-to-completion units with parallelism and retries, started by the scheduler's `service-job` handler — [docs/service-jobs/](docs/service-jobs/) — open
-- **unit-config** — parameters and secrets as environment or files, resolved at launch — [docs/unit-config/](docs/unit-config/) — open
-- **unit-identity** — an instance's identity and secrets released only on its attested launch measurement — [docs/unit-identity/](docs/unit-identity/) — open
-- **unit-isolation** — an isolation class per unit; the confidential-vm class through a sandbox provider, with the Confidential Containers class names as aliases — [docs/unit-isolation/](docs/unit-isolation/) — open
-- **image-encryption** — images encrypted per layer in the ocicrypt format with layer keys in go-xkms, decrypted only inside the node agent — [docs/image-encryption/](docs/image-encryption/) — open
-- **kubernetes-cri** — the CRI runtime and image services, stats and the streaming server over the node agent's runtime; `critest` passes — [docs/kubernetes-cri/](docs/kubernetes-cri/) — open
-- **kubernetes-build-tag** — the Kubernetes surface behind the shared `kubernetes` build tag, off by default — [docs/kubernetes-build-tag/](docs/kubernetes-build-tag/) — open
-- **measurement-register** — one launch-measurement register interface over a TPM PCR, an SEV-SNP-bound vTPM or a TDX runtime register — [docs/SPEC.md](docs/SPEC.md) — open
-- **remote-xkms** — one go-xkms client for every operation, embedded or a dedicated go-xkms cluster — [docs/SPEC.md](docs/SPEC.md) — open
-- **remote-qrdb** — one go-qrdb client, embedded or a dedicated go-qrdb cluster — [docs/SPEC.md](docs/SPEC.md) — open
-- **state-backend** — an endpoint that speaks the OpenTofu `http` state backend protocol, stored through object storage with a lock in go-qrdb — [docs/SPEC.md](docs/SPEC.md) — open
-- **iac-contract-extended** — the infrastructure-as-code contract for keys, CA definitions, object-storage backends, quotas, parameters and secret references — [docs/SPEC.md](docs/SPEC.md) — open
-- **fleet-node-enrolment** — a fleet node enrolled from a declared object and a join credential — [docs/SPEC.md](docs/SPEC.md) — open
-- **openapi-generated** — the OpenAPI document generated from the route table and checked in CI — [docs/SPEC.md](docs/SPEC.md) — open
-- **system-units** — every service outside the core as a system-tenant unit; all-in-one, split and units modes from one manifest — [docs/SPEC.md](docs/SPEC.md) — open
-- **agent-handover** — the agent restarts and upgrades without stopping any unit — [docs/SPEC.md](docs/SPEC.md) — open
 
 ## Dependencies
 - Up, pinned to release tags (`make check-library-pins`): go-xkms v0.49.0-alpha (the release without a firmware dependency is needed, [#1185](../../issues/1185)), go-qrdb v0.30.1-alpha, go-quicraft v0.15.0-alpha (indirect), go-signal v0.2.0-alpha (a `pkg/*` import), go-libsignal v0.2.0-alpha, go-objstore v0.3.0-alpha (a direct require: go-objstore owns all object storage and go-quicbaas re-exports it; buckets and multipart wait on go-objstore #89 and #90), go-enclave v0.6.1-alpha, go-auth v0.4.0-alpha, go-codec v1.4.0; the latest go-qrdb and go-xkms, embedded and remote: [#2370](../../issues/2370). Down: go-trusted-platform and go-recountly

@@ -57,12 +57,16 @@ is the document name and its `spec` holds `kind`, `version` and `spec`.
 | `lifecycle` | Lifecycle transitions | a task or agent | the orchestrator |
 | `spend` | Spend caps | an account | the orchestrator, per turn |
 | `workload-network` | Which units may exchange traffic (§4) | units, by selector | the instance's port, by go-trusted-platform |
+| `plugin-admission` | Whether a package may be installed and its units launched: allowed publishers or publisher classes, required provenance and SBOM, the minimum isolation class per publisher class, the capability ceiling and the allowed scope | a package | the extension host at install, the node agent at every launch |
+| `plugin-grant` | The capabilities an installer granted a plugin, as the [capability grant](../plugin-capabilities/engineering.md) records them | a plugin instance | the extension host; its egress, mount and isolation parts through the kinds above |
 
 `sandbox-network` and `workload-network` are different kinds: the first picks
 a network mode for a sandbox, the second is traffic policy between units.
 
 Platform API authorization is not a policy kind. It is go-qrdb's decision
-point; the engine refuses a document whose kind names it (`ErrIAMKind`).
+point; the engine refuses a document whose kind names it (`ErrIAMKind`). The
+host API permissions of a `plugin-grant` are therefore bound as a go-qrdb
+role and decided there, never by this engine.
 
 ## 3. Subjects
 

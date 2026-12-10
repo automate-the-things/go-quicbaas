@@ -5,14 +5,18 @@
 
 The schema of the service manifest and of every other native descriptor. Rows
 `services`, `native-descriptor`, `service-scale`, `unit-composition`,
-`unit-health`, `service-jobs`, `unit-config`, `unit-identity` and
-`unit-isolation` cite it and do not restate it. go-trusted-platform's
+`unit-health`, `service-jobs`, `unit-config`, `unit-identity`,
+`unit-isolation`, `unit-supervision`, `static-units`, `writer-class` and
+`plugin-kinds` cite it and do not restate it. go-trusted-platform's
 `descriptor-apply`, `kubernetes-import` and `kubernetes-api` produce documents
 in this schema; the service plane stores nothing else.
 
 Related contracts: the policy model ([service-policy/engineering.md](../service-policy/engineering.md));
 the evidence and key-release protocol (go-xkms `docs/attested-key-release/engineering.md`);
-the workload identity contract (go-xkms `docs/attested-workload-identity/engineering.md`).
+the workload identity contract (go-xkms `docs/attested-workload-identity/engineering.md`);
+the plugin manifest ([plugin-manifest/engineering.md](../plugin-manifest/engineering.md)),
+the extension host ([plugin-host/engineering.md](../plugin-host/engineering.md))
+and the capability grant ([plugin-capabilities/engineering.md](../plugin-capabilities/engineering.md)).
 
 ## 1. Envelope
 
@@ -20,8 +24,8 @@ Every descriptor is one JSON or YAML document with four top-level fields.
 
 | Field | Type | Rule |
 |---|---|---|
-| `apiVersion` | string | `<group>/<version>`; the first version is `v1`. The service plane publishes the list of versions it serves; a document with another group or with a version not on the list is refused |
-| `kind` | string | One of the kinds in §2. An unknown kind is refused |
+| `apiVersion` | string | `<group>/<version>`; the first version is `v1`. The service plane publishes the list of groups and versions it serves; a document with a group or a version not on the list is refused |
+| `kind` | string | A kind in the kind registry of §2: built-in or registered. An unregistered kind is refused with a typed error naming the kind |
 | `metadata` | object | §1.1 |
 | `spec` | object | By kind, §3 to §7. An unknown field anywhere in the document is refused, never ignored |
 
@@ -43,7 +47,7 @@ stored documents of every served version (SPEC row
 | Field | Type | Default | Validation |
 |---|---|---|---|
 | `name` | string | required | A DNS label: lower-case letters, digits and `-`, 1 to 63 characters, starting and ending with a letter or digit |
-| `namespace` | string | `default` | A DNS label |
+| `namespace` | string | `default` | A DNS label. Namespaces beginning `sys-` and `ext-` are reserved: `sys-` for the system tenant's services, `ext-` for plugin instances. A tenant's own descriptor that names one is refused |
 | `labels` | map of string to string | empty | Keys and values as Kubernetes label keys and values. Labels are policy subjects ([policy model](../service-policy/engineering.md)) and are copied to every instance |
 | `annotations` | map of string to string | empty | Free text for tools; never read by the service plane, never a policy subject |
 
@@ -66,8 +70,10 @@ document cannot name another.
 ### 1.3 Signature
 
 A descriptor is applied only as a signed document, signed over its bytes as
-submitted with the tenant's release signing key through go-xkms (row
-`release-signing-key`). No algorithm is fixed here: the signature scheme is an
+submitted. The signer is one of two: the tenant's release signing key through
+go-xkms (row `release-signing-key`); or, for a document inside an installed
+package, the publisher key of that package, when the tenant's admission
+policy names the publisher (row `plugin-admission`). No algorithm is fixed here: the signature scheme is an
 identified parameter inside what is signed, negotiated per the cryptographic agility contract (go-xkms
 `docs/crypto-agility/engineering.md`), and a
 verifier never accepts a scheme outside the tenant's policy. Default envelope:
@@ -76,19 +82,39 @@ DSSE, the form in which the cluster manifest and image provenance are signed
 digest string carries its algorithm identifier; default SHA-256. The
 service plane verifies the envelope before it parses `spec`, stores the
 envelope with the document, and refuses an unsigned document, a signature that
-does not verify, and a signer that is not the tenant's. A descriptor set is a
+does not verify, and a signer that is neither the tenant's key nor a
+publisher key its admission policy names. A descriptor set is a
 list of signed documents; each is verified on its own.
 
 ### 1.4 Writer class
 
-Every stored object records its writer class (row `writer-class`). An object
-created from a descriptor has class `descriptor`. Prune removes only objects
-of that class.
+Every stored object records its writer class (row `writer-class`) in one
+record type:
+
+| Class | Written by | Who may change or delete it |
+|---|---|---|
+| `seed` | the signed seed, at first boot | nothing after first boot |
+| `api` | an API client, such as an infrastructure-as-code provider | the API class |
+| `descriptor` | an applied descriptor | apply and prune |
+| `controller` | a reconciler, for an object it owns | that reconciler; deleting the owner deletes it |
+
+The record carries an owner reference: the kind and full name of the object a
+`controller`-class object was created for; it is empty in the other classes.
+An object has one manager, and a write from another class is refused with a
+typed error. Prune removes only objects of class `descriptor`.
 
 ## 2. Kinds
 
-The kind names and the API group are assigned when row `native-descriptor`
-is built. This document names each kind by what it describes.
+The kind set is a registry, not a list in code. A built-in kind is in the
+platform's API group. A registered kind is in the API group of the plugin
+that registered it, with a closed schema (row `plugin-kinds`), and exists in
+a tenant only while that plugin is enabled there. Parsing, apply, diff and
+prune dispatch through the registry from the first kind built, so a
+registered kind takes the same path as a built-in one.
+
+The built-in kind names and the platform's API group are assigned when row
+`native-descriptor` is built. This document names each kind by what it
+describes.
 
 | Kind | `spec` | Row that serves it |
 |---|---|---|
@@ -97,23 +123,23 @@ is built. This document names each kind by what it describes.
 | The policy kind | A policy document: `kind`, `version` and `spec` of the [policy model](../service-policy/engineering.md) | `service-policy` |
 | The volume kind | §6 | `orchestration-volumes` |
 | The exposure kind | §7 | `native-descriptor`; enforced by go-trusted-platform |
-| The static-unit manifest kind | §7a | `static-units`; read from the node package, never applied through the API |
+| The package manifest | The [plugin manifest](../plugin-manifest/engineering.md) | `plugin-manifest`; a static set (§7a) is a package read from the node package, never applied through the API |
 
 ## 3. Service `spec`
 
-| Field | Type | Default | Validation | At Dev complete |
+| Field | Type | Default | Validation | Served by |
 |---|---|---|---|---|
-| `template` | unit template (§4) | required | §4 | served |
-| `scale.replicas` | integer | 1 | 0 or more. Mutually exclusive with `scale.perNode` | A value above 1 is refused until `service-scale` |
-| `scale.perNode` | list of placement constraints (§3.1) | absent | One instance on every node the constraints match | Refused until `service-scale` |
-| `scale.stableIdentity` | boolean | false | Ordinal names are stable and each ordinal keeps its volumes; the rollout proceeds in ordinal order | Refused when true until `service-scale` |
-| `scale.minAvailable` | integer | 0 | 0 to `replicas`. Honoured during drain and rollout | Refused when above 0 until `service-scale` |
-| `rollout.strategy` | string | `ab-switch` | `ab-switch` or `rolling` | `rolling` is refused until `service-scale` |
-| `rollout.maxSurge`, `rollout.maxUnavailable` | integer | 1, 0 | 0 or more, not both 0. Read only by `rolling` | Refused when set until `service-scale` |
-| `placement` | object (§3.1) | empty | §3.1 | served |
-| `role` | string | required | The name of a built-in role; deploy grants its RBAC to the service identity | served |
-| `ports` | list of `{name, port, protocol}` | empty | `name` a DNS label unique in the list; `port` 1 to 65535; `protocol` `TCP` or `UDP`, default `TCP` | served |
-| `policies` | list of policy names | empty | Each names a stored policy document of this tenant; a name that does not resolve fails the deploy | served |
+| `template` | unit template (§4) | required | §4 | `services` |
+| `scale.replicas` | integer | 1 | 0 or more. Mutually exclusive with `scale.perNode` | `service-scale` |
+| `scale.perNode` | list of placement constraints (§3.1) | absent | One instance on every node the constraints match | `service-scale` |
+| `scale.stableIdentity` | boolean | false | Ordinal names are stable and each ordinal keeps its volumes; the rollout proceeds in ordinal order | `service-scale` |
+| `scale.minAvailable` | integer | 0 | 0 to `replicas`. Honoured during drain and rollout | `service-scale` |
+| `rollout.strategy` | string | `ab-switch` | `ab-switch` or `rolling` | `service-scale` |
+| `rollout.maxSurge`, `rollout.maxUnavailable` | integer | 1, 0 | 0 or more, not both 0. Read only by `rolling` | `service-scale` |
+| `placement` | object (§3.1) | empty | §3.1 | `services` |
+| `role` | string | required | The name of a stored role of the tenant, built-in or not; deploy grants its RBAC to the service identity. A plugin instance's role is the role of its grant ([capability grant](../plugin-capabilities/engineering.md)) | `services` |
+| `ports` | list of `{name, port, protocol}` | empty | `name` a DNS label unique in the list; `port` 1 to 65535; `protocol` `TCP` or `UDP`, default `TCP` | `services` |
+| `policies` | list of policy names | empty | Each names a stored policy document of this tenant; a name that does not resolve fails the deploy | `services` |
 
 A service with `scale.replicas` 0 is deployed and stopped.
 
@@ -141,33 +167,33 @@ key-release policy of the secrets and volumes it uses does.
 
 One sandbox: one address, one identity, one network namespace.
 
-| Field | Type | Default | Validation | At Dev complete |
+| Field | Type | Default | Validation | Served by |
 |---|---|---|---|---|
-| `containers` | list (§4.1) | required | At least one container with role `main`; names unique | More than one container is refused until `unit-composition` |
-| `volumes` | list (§4.3) | empty | Names unique | served |
-| `class` | string | `container` | `container` or `process` (§4.5) | `process` is refused until `unit-process-class` |
-| `isolationClass` | string | `node` | `node` or `confidential-vm`; the hardware a `confidential-vm` unit runs on is selected by attested platform class, a value from go-xkms's registry of evidence formats, never a list in this schema; the aliases of row `unit-isolation` resolve to `confidential-vm` | Any value but `node` is refused until `unit-isolation` |
-| `restartPolicy` | string | `Always` for a service, `OnFailure` for a job | `Always`, `OnFailure` or `Never`; a job refuses `Always` | A service refuses any value but `Always` until `unit-health` |
-| `privilegeClass` | string | empty | Empty or `broker`; `broker` is admitted only for an operator's own services | served |
-| `hostname` | string | the instance name | A DNS label | served |
+| `containers` | list (§4.1) | required | At least one container with role `main`; names unique | `unit-composition` |
+| `volumes` | list (§4.3) | empty | Names unique | `services` |
+| `class` | string | `container` | `container` or `process` (§4.5) | `unit-process-class` |
+| `isolationClass` | string | `node` | `node` or `confidential-vm`; the hardware a `confidential-vm` unit runs on is selected by attested platform class, a value from go-xkms's registry of evidence formats, never a list in this schema; the aliases of row `unit-isolation` resolve to `confidential-vm` | `unit-isolation` |
+| `restartPolicy` | string | `Always` for a service, `OnFailure` for a job | `Always`, `OnFailure` or `Never`; a job refuses `Always` | `unit-health` |
+| `privilegeClass` | string | empty | Empty or `broker`; `broker` is admitted only for an operator's own services | `services` |
+| `hostname` | string | the instance name | A DNS label | `services` |
 
 ### 4.1 Container
 
-| Field | Type | Default | Validation | At Dev complete |
+| Field | Type | Default | Validation | Served by |
 |---|---|---|---|---|
-| `name` | string | required | A DNS label | served |
-| `role` | string | `main` | `main`, `init` or `sidecar`. `init` containers run in list order, each to completion, before any other starts; `sidecar` containers start with `main` and stop after it | `init` and `sidecar` are refused until `unit-composition` |
-| `image` | string | required | A repository name with a digest (`name@sha256:...`). A tag without a digest is refused | served |
-| `provenance` | string | empty | The digest of the image's provenance referrer; when empty it is looked up through the referrers API | served |
-| `command`, `args` | list of string | the image's | none | served |
-| `env` | list of `{name, value}` or `{name, valueFrom}` | empty | Names unique. `valueFrom` is §4.4 | A literal `value` is served; `valueFrom` is refused until `unit-config` |
-| `workingDir` | string | the image's | An absolute path | served |
-| `resources.requests`, `resources.limits` | map of resource name to quantity | empty | Names `cpu`, `memory`, `pids`; quantities as Kubernetes writes them; a limit not below its request | served |
-| `volumeMounts` | list of `{name, mountPath, readOnly}` | empty | `name` is a volume of the template; `mountPath` absolute and unique in the container | served |
-| `livenessProbe`, `readinessProbe`, `startupProbe` | probe | absent | One of `exec`, `httpGet`, `tcpSocket`, with `periodSeconds`, `timeoutSeconds`, `failureThreshold`, `successThreshold`, `initialDelaySeconds` | Refused until `unit-health` |
-| `securityContext.runAsUser`, `runAsGroup` | integer | the image's user, never host uid 0 outside a privilege class | 1 or more outside a privilege class | served |
-| `securityContext.readOnlyRootFilesystem` | boolean | false | none | served |
-| `securityContext.capabilities.add`, `drop` | list of string | empty | `add` only inside a privilege class | served |
+| `name` | string | required | A DNS label | `services` |
+| `role` | string | `main` | `main`, `init` or `sidecar`. `init` containers run in list order, each to completion, before any other starts; `sidecar` containers start with `main` and stop after it | `unit-composition` |
+| `image` | string | required | A repository name with a digest (`name@sha256:...`). A tag without a digest is refused | `services` |
+| `provenance` | string | empty | The digest of the image's provenance referrer; when empty it is looked up through the referrers API | `services` |
+| `command`, `args` | list of string | the image's | none | `services` |
+| `env` | list of `{name, value}` or `{name, valueFrom}` | empty | Names unique. `valueFrom` is §4.4 | A literal `value`: `services`; `valueFrom`: `unit-config` |
+| `workingDir` | string | the image's | An absolute path | `services` |
+| `resources.requests`, `resources.limits` | map of resource name to quantity | empty | Names `cpu`, `memory`, `pids`; quantities as Kubernetes writes them; a limit not below its request | `services` |
+| `volumeMounts` | list of `{name, mountPath, readOnly}` | empty | `name` is a volume of the template; `mountPath` absolute and unique in the container | `services` |
+| `livenessProbe`, `readinessProbe`, `startupProbe` | probe | absent | One of `exec`, `httpGet`, `tcpSocket`, with `periodSeconds`, `timeoutSeconds`, `failureThreshold`, `successThreshold`, `initialDelaySeconds` | `unit-health` |
+| `securityContext.runAsUser`, `runAsGroup` | integer | the image's user, never host uid 0 outside a privilege class | 1 or more outside a privilege class | `services` |
+| `securityContext.readOnlyRootFilesystem` | boolean | false | none | `services` |
+| `securityContext.capabilities.add`, `drop` | list of string | empty | `add` only inside a privilege class | `services` |
 
 A unit container always runs with no-new-privileges. `privileged`,
 `hostNetwork`, `hostPID`, `hostIPC`, `hostPath` and host ports are not fields.
@@ -181,13 +207,13 @@ the limits is the sandbox's cgroup limit.
 
 ### 4.3 Volume
 
-| Field | Type | Default | Validation | At Dev complete |
+| Field | Type | Default | Validation | Served by |
 |---|---|---|---|---|
-| `name` | string | required | A DNS label | served |
-| `claim` | string | absent | The name of a volume object (§6) of this tenant. With `scale.stableIdentity`, each ordinal gets its own volume, named `<claim>-<ordinal>` | served |
-| `emptyDir` | `{medium, sizeLimit}` | absent | `medium` empty (node disk) or `Memory` | served |
-| `secret` | secret reference (§4.4) | absent | Delivered as files, read-only | Refused until `unit-config` |
-| `parameters` | parameter reference (§4.4) | absent | Delivered as files, read-only | Refused until `unit-config` |
+| `name` | string | required | A DNS label | `services` |
+| `claim` | string | absent | The name of a volume object (§6) of this tenant. With `scale.stableIdentity`, each ordinal gets its own volume, named `<claim>-<ordinal>` | `services` |
+| `emptyDir` | `{medium, sizeLimit}` | absent | `medium` empty (node disk) or `Memory` | `services` |
+| `secret` | secret reference (§4.4) | absent | Delivered as files, read-only | `unit-config` |
+| `parameters` | parameter reference (§4.4) | absent | Delivered as files, read-only | `unit-config` |
 
 Exactly one of `claim`, `emptyDir`, `secret` and `parameters` is set.
 
@@ -201,10 +227,10 @@ Exactly one of `claim`, `emptyDir`, `secret` and `parameters` is set.
 | `rollOnChange` | boolean | Default false. When true a change of the referenced value starts a rollout |
 
 A reference is resolved at launch, for that instance, after its launch is
-measured. A secret is released to instances of the service only. Until go-xkms
-`attested-key-release`, the binding is the RBAC grant of the service's role on
-the secret's path; with it, the secret is released against the instance's
-launch measurement (row `unit-identity`). A reference that does not resolve
+measured. A secret is released to instances of the service only: against the
+instance's launch measurement through go-xkms `attested-key-release` (row
+`unit-identity`), and only when the service's role holds the RBAC grant on
+the secret's path. A reference that does not resolve
 fails the launch; nothing is started with a missing value.
 
 The instance's identity certificate, key and trust bundle are not declared:
@@ -247,9 +273,28 @@ Fields of the unit template read by the supervisor (row `unit-supervision`).
 Stop, start and restart act on one unit and never on another unit or on the
 agent.
 
+### 4.7 Unit runtime contract
+
+Every unit, of class `process` or `container`, native or Pod, first party or
+not, receives the same three endpoints from the node agent and nothing else
+from the host. This is the whole interface between a unit and its node; it is
+stated here once (rows `unit-supervision`, `unit-process-class`,
+`unit-identity`).
+
+| Endpoint | What it is | Rule |
+|---|---|---|
+| Notify socket | A Unix datagram socket named in the unit's environment | The unit writes its readiness line and its watchdog reports to it; `supervision.watchdogSeconds` reads them |
+| Identity files | The instance's key, certificate and trust bundle | At the path, under the file names and with the renewal the workload identity contract fixes (go-xkms `docs/attested-workload-identity/engineering.md`) |
+| Host socket | A Unix socket, one per unit, served by the node agent | The only path from a unit to the host API. The unit connects with mutual TLS under its own identity; the SDK client reads the socket path and the identity files from the unit's environment |
+
+A unit holds no other credential for the host and no in-process handle on it:
+a first-party service reaches the host API through its host socket under its
+own principal in every deployment mode, the all-in-one mode included (row
+`system-units`).
+
 ## 5. Job `spec`
 
-Refused whole until `service-jobs`.
+Served by row `service-jobs`.
 
 | Field | Type | Default | Validation |
 |---|---|---|---|
@@ -266,12 +311,12 @@ Refused whole until `service-jobs`.
 
 The fields of `orchestration.VolumeClaim`, with one addition.
 
-| Field | Type | Default | Validation | At Dev complete |
+| Field | Type | Default | Validation | Served by |
 |---|---|---|---|---|
-| `sizeBytes` | integer | required | Above 0; a later apply may only grow it | served |
-| `fsType` | string | the provider's | A filesystem the node agent can make | served |
-| `replicas` | integer | 1 | 1 or more | served |
-| `encryptionClass` | string | `none` | `none` or `luks2`. A `luks2` volume is opened by the node agent as LUKS2 with a key obtained through go-xkms `luks-key-release` | `luks2` is refused until go-xkms `luks-key-release` |
+| `sizeBytes` | integer | required | Above 0; a later apply may only grow it | `orchestration-volumes` |
+| `fsType` | string | the provider's | A filesystem the node agent can make | `orchestration-volumes` |
+| `replicas` | integer | 1 | 1 or more | `orchestration-volumes` |
+| `encryptionClass` | string | `none` | `none` or `luks2`. A `luks2` volume is opened by the node agent as LUKS2 with a key obtained through go-xkms `luks-key-release` | `orchestration-volumes`; the `luks2` class with go-xkms `luks-key-release` |
 | `releasePolicy` | string | absent | Required with `luks2`: the name of the key-release policy in go-xkms | as `luks2` |
 
 ## 7. Exposure `spec`
@@ -286,23 +331,26 @@ Stored and served here; enforced by go-trusted-platform's `service-vip` and
 | `ports` | list of `{name, port, targetPort}` | every port of the service | `targetPort` names a port of the service |
 | `routes` | list of `{host, path, port}` | empty | HTTP routes by host and path prefix; `port` names a port of the service |
 
-## 7a. Static-unit manifest
+## 7a. Static set
 
 The units a node agent starts before the store is reachable (row
-`static-units`). It ships in the node package.
+`static-units`). The static set ships in the node package as a package: its
+manifest is the package manifest of the
+[plugin manifest contract](../plugin-manifest/engineering.md), the same type
+an installed plugin carries, and its units are service descriptors with the
+unit template of §4. There is no second manifest type for the bootstrap set.
 
-| Field | Type | Rule |
-|---|---|---|
-| `apiVersion`, `kind` | string | The envelope of §1; the kind is the static-unit manifest kind |
-| `metadata.name` | string | The node role the manifest is for |
-| `spec.units` | list | Each entry is a `metadata.name` and a unit template (§4) of class `process` or `container`; a container unit's image must be present in the node image, since no registry is reachable |
-| `spec.order` | list of unit names | Start order; `supervision.after` also applies |
+| In the package manifest | For a static set |
+|---|---|
+| identity | The node role the set is for; the publisher is the first-party publisher |
+| units | Unit templates of class `process` or `container`; a container unit's image must be present in the node image, since no registry is reachable |
+| start order | The order of the unit list; `supervision.after` also applies |
 
 Rules:
 
-- The manifest is signed as §1.3 says and verified against a public key
-  pinned in the node's measured configuration. A manifest that fails
-  verification starts nothing.
+- The manifest is signed by its publisher key as the plugin manifest contract
+  says and verified against the publisher key pinned in the node's measured
+  configuration. A manifest that fails verification starts nothing.
 - Each static unit is measured before it starts.
 - A static unit runs under the node's identity. It receives no tenant secret
   and no service identity before the store and the Verifier are reachable.
@@ -341,7 +389,7 @@ manifest lists the releases a cluster may run.
 | `address` | The address the sandbox network attachment returned |
 | `identity` | The SPIFFE ID and the serial of its current certificate |
 | `launchMeasurements` | One per container start, in order |
-| `attestationResult` | The identifier of the node attestation result its identity was issued on, once `unit-identity` ships |
+| `attestationResult` | The identifier of the node attestation result its identity was issued on (row `unit-identity`) |
 | `ready` | Whether the instance is registered; without probes, true once every `main` and `sidecar` container runs |
 | `labels` | The metadata labels of the service |
 
@@ -355,12 +403,15 @@ registered name switches, and the previous generation is kept for rollback.
   the whole document on the first violation; nothing is partly applied.
 - A violation is an `InputValidationError` (`pkg/orchestration`) whose `Field`
   is the JSON path of the offending field (for example
-  `spec.template.containers[1]`) and whose `Message` names the row that lifts
-  the refusal when one does. Every transport maps it to its invalid-argument
-  status.
-- A field this document marks as refused until a row is refused when it is
-  present with a non-default value, never dropped.
-- An unknown field, an unknown kind and a wrong `apiVersion` are refused.
+  `spec.template.containers[1]`). Every transport maps it to its
+  invalid-argument status.
+- A field the running build does not serve is refused when it is present
+  with a non-default value, never dropped; the error names the row that
+  serves it.
+- An unknown field, an unregistered kind and an `apiVersion` not on the
+  served list are refused.
+- A namespace beginning `sys-` or `ext-` in a tenant's own descriptor is
+  refused.
 - A signature failure is refused before validation, with the signing errors
   of `pkg/provenance`.
 

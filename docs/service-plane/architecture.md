@@ -40,8 +40,8 @@ it. A sandbox holds:
 - one `/dev/shm`, bound into every container of the sandbox;
 - its hostname, DNS settings, ports and network mode.
 
-The pid and mount namespaces stay per container. At Dev complete every sandbox
-holds one container; `unit-composition` lifts the limit. A measured launch
+The pid and mount namespaces stay per container. A sandbox holds every
+container of its unit (`unit-composition`). A measured launch
 stays per container and its record names the sandbox.
 
 **Sandbox network.** The runtime contains no network code. A sandbox's network
@@ -168,13 +168,11 @@ scoped to a tenant, with CAS-arbitrated writes. The manifest holds:
   `PlacementSpec` of row `declarative-placement`, which places workload
   classes on hosts.
 
-Every field, its default, its validation and what is refused at Dev complete
-are in the [unit and native descriptor schema](../native-descriptor/engineering.md).
+Every field, its default and its validation are in the [unit and native descriptor schema](../native-descriptor/engineering.md).
 
 Each running instance is a record of its own: its ordinal, node and release
-generation. At Dev complete a service with more than one container or more
-than one replica is refused with a typed validation error; `unit-composition`
-and `service-scale` lift the limits.
+generation. More than one container in a unit is `unit-composition`; more
+than one replica is `service-scale`.
 
 **Verbs.** `deploy`, `undeploy`, `redeploy`, `start`, `stop`, `resume` and
 `restart` live in one `ServicePlane` service in `pkg/service`. They are served
@@ -188,11 +186,11 @@ on REST, gRPC, QUIC, MCP, Unix and embedded, and in the SDK as
   trust domain and `<name>.<namespace>` is one path segment;
 - a certificate through the re-exported go-xkms ACME;
 - a name in `pkg/registry`;
-- RBAC grants from the built-in role;
-- the secrets it references, released to its instances only. Until go-xkms
-  `attested-key-release`, the binding is the RBAC grant of the service's
-  built-in role on the secret's path; with that row a secret is released
-  against the instance's launch measurement (`unit-identity`).
+- RBAC grants from the stored role of the tenant its `role` names;
+- the secrets it references, released to its instances only: against the
+  instance's launch measurement through go-xkms `attested-key-release`
+  (`unit-identity`), and only when the service's role holds the grant on the
+  secret's path.
 
 **Placement** reuses `pkg/scheduler/placement`. `FleetDeployService`, the SSH
 install of the daemon itself, stays as node bootstrap. Its verbs are not

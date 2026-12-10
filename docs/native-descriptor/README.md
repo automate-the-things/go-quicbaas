@@ -16,3 +16,5 @@ The descriptor is the `services` manifest: its envelope, fields, defaults and va
 Seam: go-trusted-platform's `platformctl apply`, `diff` and `--prune` drive it (`descriptor-apply`)
 
 The signature scheme of a descriptor is an identified parameter inside what is signed, negotiated per the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`); default envelope: DSSE
+
+A kind is built-in or registered (`plugin-kinds`); a document of an unregistered kind is refused with a typed error naming the kind, and a registered kind is applied, diffed and pruned by the same code as a built-in one
