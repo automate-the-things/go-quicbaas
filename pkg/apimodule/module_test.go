@@ -244,7 +244,7 @@ func TestModule_RegisterGRPC_DEKManagementRetired(t *testing.T) {
 	m.RegisterGRPC(server)
 
 	info := server.GetServiceInfo()
-	_, registered := info[pb.DEKManagement_ServiceDesc.ServiceName]
+	_, registered := info["quicbaas.kms.v1.DEKManagement"]
 	assert.False(t, registered, "DEKManagement is retired and must not be registered")
 	_, kmRegistered := info[pb.KeyManagement_ServiceDesc.ServiceName]
 	assert.True(t, kmRegistered, "KeyManagement must stay registered")
