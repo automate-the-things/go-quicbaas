@@ -2648,6 +2648,9 @@ func (m *mockSDKClientForClusterCovPlusTest) Project() quicbaas.ProjectClient { 
 func (m *mockSDKClientForClusterCovPlusTest) SDLC() quicbaas.SDLCClient       { return nil }
 func (m *mockSDKClientForClusterCovPlusTest) Prompts() quicbaas.PromptsClient { return nil }
 func (m *mockSDKClientForClusterCovPlusTest) Agents() quicbaas.AgentsClient   { return nil }
+func (m *mockSDKClientForClusterCovPlusTest) PolicyDocuments() quicbaas.PolicyDocumentsClient {
+	return nil
+}
 func (m *mockSDKClientForClusterCovPlusTest) Account() quicbaas.AccountClient { return nil }
 
 func (m *mockSDKClientForClusterCovPlusTest) Orchestrator() quicbaas.OrchestratorClient {
