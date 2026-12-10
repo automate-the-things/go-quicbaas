@@ -39,6 +39,10 @@ type tenantFamily struct {
 	name string
 	put  func(key, value string) cli.CommandDef
 	get  func(key string) cli.CommandDef
+	// operator says the family's verbs need go-qrdb's Operator role: the
+	// built-in Admin role holds no kv grant, so a tenant admin's data verbs
+	// are refused by role before the tenant boundary is reached.
+	operator bool
 }
 
 // tenantFamilies are the families the cross-tenant test drives. Data is not
@@ -46,9 +50,10 @@ type tenantFamily struct {
 // transport gets at least one.
 var tenantFamilies = []tenantFamily{
 	{
-		name: "data",
-		put:  func(key, value string) cli.CommandDef { return cli.DataPutCommand("mptenant", key, value) },
-		get:  func(key string) cli.CommandDef { return cli.DataGetCommand("mptenant", key) },
+		name:     "data",
+		put:      func(key, value string) cli.CommandDef { return cli.DataPutCommand("mptenant", key, value) },
+		get:      func(key string) cli.CommandDef { return cli.DataGetCommand("mptenant", key) },
+		operator: true,
 	},
 	{
 		name: "secrets",
@@ -58,9 +63,10 @@ var tenantFamilies = []tenantFamily{
 }
 
 // TestCrossTenantRefusal_EveryTransport proves on every transport that a
-// tenant admin naming another tenant is refused with FORBIDDEN when it reads
-// or writes that tenant's data key or secret, and that the owning tenant's
-// own calls succeed and keep their value.
+// tenant admin or, for a family that needs it, tenant operator naming another
+// tenant is refused with FORBIDDEN when it reads or writes that tenant's data
+// key or secret, and that the owning tenant's own calls succeed and keep their
+// value.
 func TestCrossTenantRefusal_EveryTransport(t *testing.T) {
 	configs := requireEveryTransportServed(t)
 	for _, tr := range everyTransport {
@@ -73,6 +79,26 @@ func TestCrossTenantRefusal_EveryTransport(t *testing.T) {
 			owner.ActAsTenantAdmin(cli.UniqueKey("mpta"))
 			other.ActAsTenantAdmin(cli.UniqueKey("mptb"))
 			tenantA := owner.TenantAdminID()
+			opA := owner.NewTenantOperatorSession()
+			opB := other.NewTenantOperatorSession()
+			runOwner := func(op bool, c cli.CommandDef) (string, string, error) {
+				if !op {
+					return owner.Run(c)
+				}
+				var stdout, stderr string
+				var err error
+				owner.AsTenantOperator(opA, func() { stdout, stderr, err = owner.Run(c) })
+				return stdout, stderr, err
+			}
+			runOther := func(op bool, c cli.CommandDef) (string, string, error) {
+				if !op {
+					return other.Run(c)
+				}
+				var stdout, stderr string
+				var err error
+				other.AsTenantOperator(opB, func() { stdout, stderr, err = other.Run(c) })
+				return stdout, stderr, err
+			}
 
 			served := 0
 			for _, f := range tenantFamilies {
@@ -84,29 +110,32 @@ func TestCrossTenantRefusal_EveryTransport(t *testing.T) {
 					key := cli.UniqueKey("mpkey")
 					value := cli.UniqueKey("mpval")
 
-					// (a) The owning tenant writes and reads back its own value.
+					// (a) The owning tenant's admin or, for a family that needs it,
+					// tenant operator writes and reads back its own value.
 					put, get := f.put(key, value), f.get(key)
-					stdout, stderr, err := owner.Run(put)
+					stdout, stderr, err := runOwner(f.operator, put)
 					require.NoError(t, err, "[%s] %s: stdout=%s stderr=%s", tr, put.Name, stdout, stderr)
-					stdout, stderr, err = owner.Run(get)
+					stdout, stderr, err = runOwner(f.operator, get)
 					require.NoError(t, err, "[%s] %s: stdout=%s stderr=%s", tr, get.Name, stdout, stderr)
 					require.Contains(t, stdout, value, "[%s] %s did not read back the value: stdout=%s stderr=%s", tr, get.Name, stdout, stderr)
 
-					// (b) Tenant B's admin naming tenant A is refused the read.
+					// (b) Tenant B's admin or, for a family that needs it, tenant
+					// operator naming tenant A is refused the read.
 					cross := asTenant(f.get(key), tenantA)
-					stdout, stderr, err = other.Run(cross)
+					stdout, stderr, err = runOther(f.operator, cross)
 					require.Error(t, err, "[%s] %s was not refused: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
 					require.Contains(t, stdout+stderr, "FORBIDDEN", "[%s] %s: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
 					require.NotContains(t, stdout+stderr, value, "[%s] %s leaked tenant A's value: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
 
-					// (c) Tenant B's admin naming tenant A is refused the write.
+					// (c) Tenant B's admin or, for a family that needs it, tenant
+					// operator naming tenant A is refused the write.
 					cross = asTenant(f.put(key, cli.UniqueKey("intruder")), tenantA)
-					stdout, stderr, err = other.Run(cross)
+					stdout, stderr, err = runOther(f.operator, cross)
 					require.Error(t, err, "[%s] %s was not refused: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
 					require.Contains(t, stdout+stderr, "FORBIDDEN", "[%s] %s: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
 
 					// (d) Tenant A's value is unchanged.
-					stdout, stderr, err = owner.Run(get)
+					stdout, stderr, err = runOwner(f.operator, get)
 					require.NoError(t, err, "[%s] %s after the refused write: stdout=%s stderr=%s", tr, get.Name, stdout, stderr)
 					require.Contains(t, stdout, value, "[%s] %s lost the original value after the refused write: stdout=%s stderr=%s", tr, get.Name, stdout, stderr)
 				})
