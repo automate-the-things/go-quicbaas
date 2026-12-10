@@ -38,6 +38,23 @@ func TestSDLCConverters_ClusteringSurvivesARebind(t *testing.T) {
 	}
 }
 
+// TestSDLCConverters_TheOpenPRCapSurvivesARebind (SF-TR-02): a bind replaces
+// the whole record, so a converter that dropped open_pr_cap would leave a
+// rebound project with no cap, refused on its next write. An unset cap stays
+// unset: nothing on the wire fills in a default.
+func TestSDLCConverters_TheOpenPRCapSurvivesARebind(t *testing.T) {
+	wire := bindingToProto(&sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3})
+	if wire.GetOpenPrCap() != 3 {
+		t.Fatalf("to proto: open_pr_cap = %d, want 3", wire.GetOpenPrCap())
+	}
+	if back := bindingFromProto(wire); back.OpenPRCap != 3 {
+		t.Fatalf("round trip: open_pr_cap = %d, want 3", back.OpenPRCap)
+	}
+	if unset := bindingFromProto(&pb.ProjectBinding{ProjectId: "p"}); unset.OpenPRCap != 0 {
+		t.Fatalf("an unset cap came back as %d, want 0 (no default)", unset.OpenPRCap)
+	}
+}
+
 // TestSDLCProto_TheRetiredTrainFieldIsReserved proves the binding message no
 // longer carries the retired merge_train setting (SF-TR-01) and reserves its
 // number and name, so neither is reused with another meaning.

@@ -17,6 +17,7 @@ package mcp
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
@@ -49,6 +50,23 @@ func TestSDLCTools_ARebindKeepsClustering(t *testing.T) {
 	if got.Clustering != (sdlc.ClusteringPolicy{MaxSize: 3}) {
 		t.Fatalf("after a rebind through MCP: %+v", got.Clustering)
 	}
+	if got.OpenPRCap != 3 {
+		t.Fatalf("after a rebind through MCP: open_pr_cap = %d, want 3 (SF-TR-02)", got.OpenPRCap)
+	}
+}
+
+// TestSDLCBindTool_RefusesABindingWithNoOpenPRCap (SF-TR-02): the cap has no
+// default, so a bind through MCP that names none is refused on open_pr_cap.
+func TestSDLCBindTool_RefusesABindingWithNoOpenPRCap(t *testing.T) {
+	registry, forge := newMCPSDLCRegistry(t)
+	sent := profiledToolBinding(t, forge)
+	delete(sent, "open_pr_cap")
+	_, err := registry.ExecuteTool(context.Background(), "sdlc_bind", map[string]interface{}{
+		"tenant_id": "tenant-a", "project_id": "p1", "binding": sent,
+	})
+	if err == nil || !strings.Contains(err.Error(), "open_pr_cap") {
+		t.Fatalf("sdlc_bind with no cap: err = %v, want a refusal naming open_pr_cap", err)
+	}
 }
 
 // TestSDLCBindingSchema_DescribesClusteringNotTheTrain keeps the tool's schema
@@ -68,5 +86,9 @@ func TestSDLCBindingSchema_DescribesClusteringNotTheTrain(t *testing.T) {
 		if _, ok := fields[key]; !ok {
 			t.Fatalf("clustering lacks %s", key)
 		}
+	}
+	capField, ok := properties["open_pr_cap"].(map[string]interface{})
+	if !ok || capField["type"] != "integer" || capField["minimum"] != 1 {
+		t.Fatalf("the binding schema does not describe open_pr_cap as an integer of at least 1: %v", properties["open_pr_cap"])
 	}
 }

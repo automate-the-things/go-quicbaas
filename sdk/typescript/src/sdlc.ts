@@ -171,6 +171,13 @@ export interface ProjectBinding {
   /** Issue clustering in triage. */
   clustering?: ClusteringPolicy;
   /**
+   * The largest number of open, non-draft pull requests the repository may
+   * hold (SF-TR-02); a pull request opened or marked ready at the cap stays
+   * draft. The server refuses a bind without a positive value: the cap has
+   * no default.
+   */
+  open_pr_cap?: number;
+  /**
    * Forge logins, beyond the repository owner and the node's configured
    * rulers, whose comment on a parked issue is an owner ruling. Each must be
    * the owner or a collaborator of the repository; see `collaborators`.

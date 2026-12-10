@@ -519,6 +519,7 @@ func formatSDLCBinding(binding *sdlcSDK.ProjectBinding, format string, w io.Writ
 		fmt.Fprintf(tw, "Reviewer alternates:\t%s\n", alternatesLabel(binding.Reviewers))
 		fmt.Fprintf(tw, "Review rounds:\t%s\n", reviewRoundsLabel(binding.MaxReviewRounds))
 		fmt.Fprintf(tw, "Issue clustering:\t%s\n", clusteringLabel(binding.Clustering))
+		fmt.Fprintf(tw, "Open-PR cap:\t%s\n", openPRCapLabel(binding.OpenPRCap))
 		fmt.Fprintf(tw, "Discovery:\t%s\n", discoveryLabel(binding.Discovery))
 		fmt.Fprintf(tw, "Rulers:\t%s\n", rulersLabel(binding))
 		fmt.Fprintf(tw, "Webhook:\t%s\n", boolWord(binding.Forge.WebhookSecretRef != ""))
@@ -687,6 +688,16 @@ func clusteringLabel(policy sdlcSDK.ClusteringPolicy) string {
 	default:
 		return "on, up to " + strconv.Itoa(policy.MaxSize) + " issue(s)"
 	}
+}
+
+// openPRCapLabel renders the open-PR cap row. A binding with no cap is named
+// as such rather than shown as zero: the cap has no default, so such a
+// binding is refused on its next write and the cap gate holds (fails closed).
+func openPRCapLabel(limit int) string {
+	if limit <= 0 {
+		return "not set (required)"
+	}
+	return strconv.Itoa(limit) + " non-draft pull request(s)"
 }
 
 func reviewRoundsLabel(rounds int) string {

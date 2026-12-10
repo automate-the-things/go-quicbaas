@@ -54,6 +54,7 @@ func TestRequest_ARebindOverHTTP3KeepsClustering(t *testing.T) {
 	want := sdlcclient.ProjectBinding{
 		ProjectID:  "p1",
 		Clustering: sdlcclient.ClusteringPolicy{MaxSize: 3},
+		OpenPRCap:  3,
 	}
 	_, err = tr.Request(ctx, "quicbaas.SDLC", "Bind", &sdlcclient.BindRequest{ProjectID: "p1", Binding: want})
 	require.NoError(t, err)
@@ -63,6 +64,7 @@ func TestRequest_ARebindOverHTTP3KeepsClustering(t *testing.T) {
 	require.NoError(t, err)
 	got := rebound.(*sdlcclient.ProjectBinding)
 	assert.Equal(t, want.Clustering, got.Clustering)
+	assert.Equal(t, 3, got.OpenPRCap, "open_pr_cap after a rebind")
 }
 
 // TestRequest_APausedBindOverHTTP3SendsPaused: the paused flag reaches the

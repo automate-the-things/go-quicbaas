@@ -291,6 +291,7 @@ func sdlcTestBinding() *sdlc.ProjectBinding {
 		Verification:    []string{"make build", "make test"},
 		Review:          sdlc.ReviewPolicy{RequiredApprovals: 1},
 		MaxReviewRounds: 3,
+		OpenPRCap:       3,
 	}
 }
 

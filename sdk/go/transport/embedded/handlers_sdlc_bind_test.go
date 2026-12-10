@@ -155,9 +155,10 @@ func newSDLCBindRig(t *testing.T) (*Transport, *sdlcBindProjects, sdlc.ProjectBi
 		ProjectID: "p1",
 		Forge: sdlc.ForgeConfig{Type: "gitea", BaseURL: forge.APIURL(), Owner: "acme", Repo: "p1",
 			TriggerLabel: "task:ready", TokenSecretRef: "tok"},
-		Strategy: pkgsdlc.GitHubFlowName,
-		Worker:   agents.AgentRef{AgentID: "coder"},
-		Review:   sdlc.ReviewPolicy{RequiredApprovals: 1},
+		Strategy:  pkgsdlc.GitHubFlowName,
+		Worker:    agents.AgentRef{AgentID: "coder"},
+		Review:    sdlc.ReviewPolicy{RequiredApprovals: 1},
+		OpenPRCap: 3,
 	}
 	return tr, projects, binding
 }
