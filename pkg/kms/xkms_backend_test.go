@@ -17,7 +17,6 @@ import (
 	"context"
 	"crypto/elliptic"
 	"crypto/x509"
-	"errors"
 	"testing"
 	"time"
 
@@ -475,50 +474,32 @@ func TestXKMSBackend_DeleteKey_NotAvailable(t *testing.T) {
 	assert.ErrorIs(t, err, ErrBackendNotReady)
 }
 
-// A failed delete of an owned key never falls back to another identity: an
-// unrelated key go-xkms holds under the legacy symmetric type at the same name
-// is not deleted, the delete returns its error, and the owned key's ownership
-// record stays.
-func TestXKMSBackend_DeleteKey_FailedDeleteNeverTouchesALegacyTypedKey(t *testing.T) {
+// Symmetric keys are addressed under the secret key type only: a key go-xkms
+// holds under the encryption type alone is not a key of this backend, so it
+// cannot encrypt, and a key of the same name can still be created.
+func TestXKMSBackend_EncryptionTypedKeyIsNotUsed(t *testing.T) {
 	cleanup := initXKMSForTest(t)
 	defer cleanup()
 	backend, err := NewXKMSBackend(&XKMSBackendConfig{BackendType: config.BackendTypeSoftware, Logger: &mockLogger{}})
 	require.NoError(t, err)
 	ctx := context.Background()
 
-	_, err = backend.CreateKey(ctx, &xkmssdk.KeyAttributes{CN: "victim", SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM})
-	require.NoError(t, err)
-	current := backend.xkmsKeyAttributes("victim", AlgAES256GCM)
-
-	// Another writer's key under the legacy type, at the same go-xkms name,
-	// with no ownership record of this backend.
-	legacy := *current
-	legacy.KeyType = legacySymmetricKeyType
-	_, err = xkms.GenerateSymmetricKey(ctx, "software", &legacy)
+	encryptionTyped := backend.xkmsKeyAttributes("held-elsewhere", AlgAES256GCM)
+	encryptionTyped.KeyType = xkmssdk.KeyTypeEncryption
+	_, err = xkms.GenerateSymmetricKey(ctx, "software", encryptionTyped)
 	require.NoError(t, err)
 
-	deleteFault := errors.New("storage unavailable")
-	orig := goXKMSDeleteKey
-	t.Cleanup(func() { goXKMSDeleteKey = orig })
-	goXKMSDeleteKey = func(ctx context.Context, attrs *xkmssdk.KeyAttributes) error {
-		if attrs.KeyType == symmetricKeyType {
-			return deleteFault
-		}
-		return orig(ctx, attrs)
-	}
+	_, err = backend.Encrypt(ctx, "held-elsewhere", []byte("plaintext"), nil)
+	require.Error(t, err, "a key held only under the encryption type must not encrypt")
 
-	err = backend.DeleteKey(ctx, "victim")
-	require.Error(t, err, "a failed delete must not report success through another identity")
-	require.ErrorIs(t, err, deleteFault)
-	goXKMSDeleteKey = orig
+	_, err = backend.CreateKey(ctx, &xkmssdk.KeyAttributes{CN: "held-elsewhere", SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM})
+	require.NoError(t, err, "a key held only under the encryption type must not block CreateKey")
 
-	held, err := backend.holdsLegacySymmetricKey(ctx, "victim", AlgAES256GCM)
+	ciphertext, err := backend.Encrypt(ctx, "held-elsewhere", []byte("plaintext"), nil)
 	require.NoError(t, err)
-	assert.True(t, held, "the unrelated legacy-typed key must not be deleted")
-
-	owned, err := backend.ownsXKMSKey(ctx, current.CN, backend.xkmsKeyIdentity(current), true)
+	plaintext, err := backend.Decrypt(ctx, "held-elsewhere", ciphertext, nil)
 	require.NoError(t, err)
-	assert.True(t, owned, "the owned key's ownership record must stay after a failed delete")
+	assert.Equal(t, []byte("plaintext"), plaintext)
 }
 
 // =============================================================================
