@@ -1293,29 +1293,14 @@ func TestBarrierInit_NoneRejectsPINs(t *testing.T) {
 	})
 }
 
-// TestBarrierInit_ShamirRequiresParams exercises the required-flag
-// matrix for init-shamir.
-func TestBarrierInit_ShamirRequiresParams(t *testing.T) {
-	cases := []string{"--passphrase", "--threshold", "--total"}
-	for _, omit := range cases {
-		omit := omit
-		t.Run("omit_"+strings.TrimPrefix(omit, "--"), func(t *testing.T) {
-			runForBarrierTransports(t, omit, barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-				stdout, stderr, err := runner.Run(BarrierInitShamirMissingFlagCommand(omit))
-				require.Errorf(t, err,
-					"init-shamir without %s must fail: stdout=%s stderr=%s", omit, stdout, stderr)
-				assert.Containsf(t, stdout+stderr, strings.TrimPrefix(omit, "--"),
-					"error must mention omitted flag %s", omit)
-			})
-		})
-	}
-	t.Run("threshold_exceeds_total", func(t *testing.T) {
-		runForBarrierTransports(t, "threshold_exceeds_total", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
-			stdout, stderr, err := runner.Run(BarrierInitShamirThresholdExceedsTotalCommand())
-			require.Errorf(t, err, "init-shamir threshold>total must fail")
-			assert.Containsf(t, stdout+stderr, "--threshold cannot exceed --total",
-				"missing canonical error message: stdout=%s stderr=%s", stdout, stderr)
-		})
+// TestBarrierInitShamirRemoved pins #1830 (owner ruling 142 (a)): the CLI
+// has no system init-shamir verb on any transport.
+func TestBarrierInitShamirRemoved(t *testing.T) {
+	runForBarrierTransports(t, "init_shamir_removed", barrierValidationDaemonOpts, func(t *testing.T, _ *barrierDaemon, runner *TestRunner) {
+		stdout, stderr, err := runner.Run(BarrierInitShamirRemovedCommand())
+		require.Errorf(t, err, "barrier init-shamir must fail: stdout=%s stderr=%s", stdout, stderr)
+		assert.Containsf(t, stdout+stderr, "unknown",
+			"the removed verb must fail as unknown: stdout=%s stderr=%s", stdout, stderr)
 	})
 }
 

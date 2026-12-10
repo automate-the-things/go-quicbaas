@@ -18,7 +18,7 @@
 // platformctl. The builders are deliberately transport-agnostic so the
 // surrounding tests can drive them through RunForAllTransports.
 //
-// Mutation verbs (init, init-shamir, unseal, unseal-shares, seal, rekey,
+// Mutation verbs (init, unseal, unseal-shares, seal, rekey,
 // recovery) are not safe to run against the shared integration cluster
 // because barrier state is daemon-global — one rogue seal stops every
 // downstream subtest cold. Tests that exercise those verbs MUST spawn a
@@ -37,7 +37,6 @@ package cli
 
 import (
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -196,69 +195,20 @@ func BarrierInitSoloPinCommand(pinFlag, pinValue string) CommandDef {
 // Init-Shamir verb
 // =============================================================================
 
-// BarrierInitShamirCommand builds `quicbaas barrier init-shamir` with the
-// supplied secret + threshold + total.
-func BarrierInitShamirCommand(secret string, threshold, total int) CommandDef {
+// BarrierInitShamirRemovedCommand invokes the removed `quicbaas barrier
+// init-shamir` verb (#1830, owner ruling 142 (a)). The CLI has no such verb,
+// so the call must fail before any transport is dialled.
+func BarrierInitShamirRemovedCommand() CommandDef {
 	return CommandDef{
-		Name: fmt.Sprintf("barrier init-shamir %d-of-%d", threshold, total),
+		Name: "barrier init-shamir removed",
 		Args: []string{
 			"barrier", "init-shamir",
-			"--passphrase", secret,
-			"--threshold", fmt.Sprintf("%d", threshold),
-			"--total", fmt.Sprintf("%d", total),
-		},
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierInitShamirJSONCommand mirrors BarrierInitShamirCommand but
-// requests JSON output so the test can decode the share list directly.
-func BarrierInitShamirJSONCommand(secret string, threshold, total int) CommandDef {
-	cmd := BarrierInitShamirCommand(secret, threshold, total)
-	cmd.Args = append(cmd.Args, "--output", "json")
-	cmd.Name = cmd.Name + " (json)"
-	return cmd
-}
-
-// BarrierInitShamirMissingFlagCommand builds the required-flag negative
-// matrix used by TestBarrierInit_ShamirRequiresParams. The omitFlag
-// parameter selects which of (--passphrase, --threshold, --total) is removed.
-func BarrierInitShamirMissingFlagCommand(omitFlag string) CommandDef {
-	args := []string{"barrier", "init-shamir"}
-	if omitFlag != "--passphrase" {
-		args = append(args, "--passphrase", "test-secret")
-	}
-	if omitFlag != "--threshold" {
-		args = append(args, "--threshold", "2")
-	}
-	if omitFlag != "--total" {
-		args = append(args, "--total", "3")
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier init-shamir missing %s", omitFlag),
-		Args:           args,
-		ExpectSuccess:  false,
-		ExpectError:    []string{strings.TrimPrefix(omitFlag, "--")},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierInitShamirThresholdExceedsTotalCommand asserts the canonical
-// "threshold > total" validation error.
-func BarrierInitShamirThresholdExceedsTotalCommand() CommandDef {
-	return CommandDef{
-		Name: "barrier init-shamir threshold > total",
-		Args: []string{
-			"barrier", "init-shamir",
-			"--passphrase", "test",
-			"--threshold", "5",
+			"--passphrase", "test-secret",
+			"--threshold", "2",
 			"--total", "3",
 		},
 		ExpectSuccess:  false,
-		ExpectError:    []string{"--threshold cannot exceed --total"},
+		ExpectError:    []string{"unknown"},
 		Timeout:        10 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
 	}
