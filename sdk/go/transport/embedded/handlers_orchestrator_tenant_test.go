@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	pkgerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
@@ -265,4 +266,62 @@ func TestEmbeddedOrchestrator_BindsTheStorageTenant(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestOrchestratorTenantContext_OnlyNoBindingIsSystem pins that only a context
+// with no tenant bound at all acts as the system caller: any other
+// tenant-resolution error is returned, never turned into the platform caller
+// that may name any tenant.
+func TestOrchestratorTenantContext_OnlyNoBindingIsSystem(t *testing.T) {
+	const op = "orchestrator.test"
+	swapResolver := func(t *testing.T, fn func(context.Context, string) (string, error)) {
+		t.Helper()
+		orig := orchestratorCallerTenant
+		orchestratorCallerTenant = fn
+		t.Cleanup(func() { orchestratorCallerTenant = orig })
+	}
+
+	t.Run("a resolver error with a binding present is returned", func(t *testing.T) {
+		swapResolver(t, func(ctx context.Context, op string) (string, error) {
+			return "", &pkgerrors.QBError{Code: pkgerrors.ErrForbidden, Op: op,
+				Err: &tenantctx.CrossTenantError{Operation: op, CallerTenant: "beta", TargetTenant: "acme"}}
+		})
+		ctx := tenantctx.WithTenant(context.Background(), "beta")
+		got, err := orchestratorTenantContext(ctx, op, "acme")
+		require.Error(t, err)
+		var cross *tenantctx.CrossTenantError
+		assert.True(t, errors.As(err, &cross), "want a CrossTenantError, got %T: %v", err, err)
+		bound, ok := tenantctx.Lookup(got)
+		assert.True(t, ok)
+		assert.Equal(t, "beta", bound, "no system or acme binding may be made")
+		assert.NotEqual(t, "acme", orchestration.TenantFromContext(got))
+		assert.NotEqual(t, tenantctx.SystemTenantID, orchestration.TenantFromContext(got))
+	})
+
+	t.Run("a resolver error that is not a missing tenant is returned", func(t *testing.T) {
+		failure := errors.New("resolver failed")
+		swapResolver(t, func(context.Context, string) (string, error) { return "", failure })
+		got, err := orchestratorTenantContext(context.Background(), op, "acme")
+		require.ErrorIs(t, err, failure)
+		_, ok := tenantctx.Lookup(got)
+		assert.False(t, ok, "no binding may be made")
+	})
+
+	t.Run("a bare context is the system caller", func(t *testing.T) {
+		got, err := orchestratorTenantContext(context.Background(), op, "acme")
+		require.NoError(t, err)
+		bound, ok := tenantctx.Lookup(got)
+		require.True(t, ok)
+		assert.Equal(t, "acme", bound)
+		assert.Equal(t, "acme", orchestration.TenantFromContext(got))
+	})
+
+	t.Run("a bound context keeps its tenant", func(t *testing.T) {
+		got, err := orchestratorTenantContext(tenantctx.WithTenant(context.Background(), "beta"), op, "")
+		require.NoError(t, err)
+		bound, ok := tenantctx.Lookup(got)
+		require.True(t, ok)
+		assert.Equal(t, "beta", bound)
+		assert.Equal(t, "beta", orchestration.TenantFromContext(got))
+	})
 }
