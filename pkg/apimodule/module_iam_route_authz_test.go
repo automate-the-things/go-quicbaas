@@ -145,9 +145,18 @@ func TestInTenantIAMRoutes_RouteChainEnforcesRoutePermission(t *testing.T) {
 
 	var specs []restapi.RouteSpec
 	for _, spec := range restapi.Routes() {
-		if isInTenantIAMRoute(spec.Pattern) {
-			specs = append(specs, spec)
+		if !isInTenantIAMRoute(spec.Pattern) {
+			continue
 		}
+		// Main's tenant-admin routes (#3130: account-link create, GDPR
+		// export, backup-code regeneration) keep their tenants:* grant in
+		// REST's own table and are not in pkg/authzmap; a tenants:* grant
+		// is cross-scope, so no tenant member holds it. REST's
+		// TestInTenantIAMRoutes_PermissionFromAuthzmap pins those grants.
+		if _, inTable := authzmap.RESTOperation(spec.Method + " " + spec.Pattern); !inTable {
+			continue
+		}
+		specs = append(specs, spec)
 	}
 	require.NotEmpty(t, specs, "no in-tenant IAM routes in Routes()")
 
