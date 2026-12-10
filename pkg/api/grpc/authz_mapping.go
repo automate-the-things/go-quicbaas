@@ -145,12 +145,13 @@ var publicGRPCMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/Health": true,
 }
 
-// iamServiceRefusedMethods names the IAMService methods that have no grant
-// and are refused by the default-deny gate on purpose (UnmappedMethodError).
-// Each entry names why it stays refused. A method is moved out of this list
-// only by mapping it in grpcMethodPermissions or making it public in
-// publicGRPCMethods; the classification test fails on an IAMService method
-// that is in none, or more than one, of the three lists. Nothing outside the
+// iamServiceRefusedMethods names the quicbaas.iam.v1 methods (every service in
+// api/proto/iam/iam.proto) that have no grant and are refused by the
+// default-deny gate on purpose (UnmappedMethodError). Each entry names why it
+// stays refused. A method is moved out of this list only by mapping it in
+// grpcMethodPermissions or making it public in publicGRPCMethods; the
+// classification test fails on an iam.proto method that is in none, or more
+// than one, of the three lists. Nothing outside the
 // tests reads this map: refusal comes from the method being unmapped.
 var iamServiceRefusedMethods = map[string]string{
 	// Role administration on IAMService.
@@ -178,6 +179,22 @@ var iamServiceRefusedMethods = map[string]string{
 	"/quicbaas.iam.v1.IAMService/RequestExport":   "refused on every transport by owner decision",
 	"/quicbaas.iam.v1.IAMService/GenerateExport":  "refused on every transport by owner decision",
 	"/quicbaas.iam.v1.IAMService/ProcessDeletion": "refused on every transport by owner decision",
+
+	// PEPService.
+	"/quicbaas.iam.v1.PEPService/Subscribe": "the policy stream has no grant; it stays default-denied",
+
+	// MFAService.
+	"/quicbaas.iam.v1.MFAService/BeginEnrollment":     "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/CompleteEnrollment":  "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/CancelEnrollment":    "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/BeginChallenge":      "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/VerifyChallenge":     "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/VerifyCode":          "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/GetStatus":           "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/Disable":             "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/GenerateBackupCodes": "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/VerifyBackupCode":    "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.MFAService/GetBackupCodeStatus": "no gRPC grant is defined for MFAService; mapping one is a new gRPC capability awaiting an owner decision",
 }
 
 // methodPermission is a qrdb-canonical (resource, action) tuple.
