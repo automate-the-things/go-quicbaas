@@ -11,4 +11,6 @@ An isolation class on the unit template: `node`, the default, runs the unit's co
 
 A unit template names an isolation class, `node` by default; the `confidential-vm` class runs the unit in a confidential VM of its own through a sandbox-provider seam
 
+The Confidential Containers runtime class names for SEV-SNP and TDX guests (`kata-qemu-snp`, `kata-qemu-tdx`) are accepted as aliases of the `confidential-vm` class
+
 Seam: go-trusted-platform implements the sandbox provider

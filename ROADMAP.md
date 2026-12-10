@@ -50,7 +50,9 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **daemon-rest-plane-authentication-and-authorisation** — go-trusted-platform's daemon REST plane authenticates and authorises with go-quicbaas IAM, JWT, WebAuthn, PIV, mTLS and RBAC/ABAC through `sdk/go`, with no auth model of its own; non-system tenant login through the SDK — [docs/SPEC.md](docs/SPEC.md) — open
 - **data-encryption-keys** — re-export go-qrdb's DEK service; the own DEK store is removed — [#1321](../../pulls/1321) — blocked: held for the owner's word
 - **data-services** — the own data clients and the second store beside the qrdb node are removed — [#1321](../../pulls/1321) — blocked: held for the owner's word
-- **deployment** — every node runs one go-quicbaas tag; formation, smoke and failover pass with a re-runnable suite — [milestone 32](../../milestone/32) — done
+- **deployment** — one command creates, wipes and re-creates the 3-node cluster from the `node` module and a signed seed; formation, smoke and leader failover pass on one tag — [milestone 32](../../milestone/32) — open
+- **declarative-placement** — fleet role placement: the spec, its store, the host inventory and the drift report are built; actuation and attested capability requirements remain — [#1681](../../issues/1681) — blocked: see issue
+- **measured-launch** — measured containers, the cluster manifest, provenance, default deny; one launch register and one implementation across the stack — DC: [#1346](../../issues/1346) — blocked: see issue
 - **desktop-gui** — the Prompts page in the web UI — DC: [#806](../../issues/806) — blocked: see issue
 - **go-sdk** — admin FIDO2 / PIV factor enrollment published in the SDK — DC: [#378](../../issues/378) — open
 - **kms** — re-export go-xkms KMS; the own key store and backend router are removed — [#1321](../../pulls/1321) — blocked: held for the owner's word
@@ -65,13 +67,16 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 
 ## Later
 - **hardware-backend-composition** — device backend adapters registered in the composition, the trusted-firmware go-xkms adapter first — DC: [#1660](../../issues/1660) — open
-- **declarative-placement** — declarative workload placement — [#1681](../../issues/1681) — blocked: see issue
 - **orchestration-volumes** — go-blockstore volumes in container orchestration, with the NBD volume store behind them — DC: [#195](../../issues/195) — blocked: see issue
 - **container-runtime** — libcontainer in-process in the fleet node agent, co-located with quicbaasd — DC: [#1349](../../issues/1349) — blocked: see issue
 - **services** — a signed service manifest, the seven lifecycle verbs on every transport, one rollout controller by release generation (the A/B switch first) — DC: [#1344](../../issues/1344) — blocked: see issue
-- **oci-registry** — the OCI registry re-homed: blobs and metadata through go-qrdb's storage API, mTLS and TPM-attestation authentication — DC: [#1345](../../issues/1345) — blocked: see issue
-- **measured-launch** — measured containers, the cluster manifest, provenance, default deny — DC: [#1346](../../issues/1346) — blocked: see issue
+- **oci-registry** — the OCI registry re-homed as the one registry of the stack: byte-exact manifests, the referrers API, opaque layers and no layer key; mTLS and TPM-attestation authentication — DC: [#1345](../../issues/1345) — blocked: see issue
 - **service-policy** — policy as signed data with one Go engine — DC: [#1347](../../issues/1347) — blocked: see issue
+- **node-package** — one image and unit start a node from one configuration file, serving with mTLS on the first start; the `node` module renders it — [docs/SPEC.md](docs/SPEC.md) — open
+- **seed** — a signed seed brings a new cluster up with its cluster-wide settings, first tenants and automation principal — [docs/SPEC.md](docs/SPEC.md) — open
+- **iac-contract** — create, full read-back, update, delete and lookup by name for tenant, role, assignment, policy, user and project — [docs/SPEC.md](docs/SPEC.md) — open
+- **writer-class** — every object records its writer class (seed, api, descriptor); a delete from another class is refused — [docs/SPEC.md](docs/SPEC.md) — open
+- **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 freeze — [docs/SPEC.md](docs/SPEC.md) — open
 - **transparency-log** — go-quicbaas's records appended to go-xkms's transparency log through `sdk/go` — DC: [#1341](../../issues/1341) — blocked: waits on go-xkms's transparency log
 - **release-signing-key** — the tenant release signing key as the default signer of images and CoRIM, with a key named per repository, re-exported through `sdk/go` — DC: [#1834](../../issues/1834) — blocked: waits on go-xkms#1697
 - **devices** — the go-xkms device permission family and the tenant-scoped paired-device registry re-exported through the mounted xkms module; no device permission or registry of go-quicbaas's own — [docs/SPEC.md](docs/SPEC.md) — blocked: code lands after the release candidate
@@ -89,13 +94,20 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **service-scale** — replica counts and per-node services, stable identity, minimum available and rolling bounds — [docs/service-scale/](docs/service-scale/) — open
 - **unit-composition** — init, main and sidecar containers in one sandbox, each a measured launch — [docs/unit-composition/](docs/unit-composition/) — open
 - **unit-health** — liveness, readiness and startup probes; restart policy — [docs/unit-health/](docs/unit-health/) — open
-- **service-jobs** — run-to-completion units with parallelism and retries, started by the scheduler — [docs/service-jobs/](docs/service-jobs/) — open
+- **service-jobs** — run-to-completion units with parallelism and retries, started by the scheduler's `service-job` handler — [docs/service-jobs/](docs/service-jobs/) — open
 - **unit-config** — parameters and secrets as environment or files, resolved at launch — [docs/unit-config/](docs/unit-config/) — open
 - **unit-identity** — an instance's identity and secrets released only on its attested launch measurement — [docs/unit-identity/](docs/unit-identity/) — open
-- **unit-isolation** — an isolation class per unit; the confidential-vm class through a sandbox provider — [docs/unit-isolation/](docs/unit-isolation/) — open
-- **image-encryption** — encrypted images with layer keys in go-xkms, decrypted only inside the node agent — [docs/image-encryption/](docs/image-encryption/) — open
-- **kubernetes-cri** — the CRI runtime and image services over the node agent's runtime; the kubelet passes `critest` — [docs/kubernetes-cri/](docs/kubernetes-cri/) — open
+- **unit-isolation** — an isolation class per unit; the confidential-vm class through a sandbox provider, with the Confidential Containers class names as aliases — [docs/unit-isolation/](docs/unit-isolation/) — open
+- **image-encryption** — images encrypted per layer in the ocicrypt format with layer keys in go-xkms, decrypted only inside the node agent — [docs/image-encryption/](docs/image-encryption/) — open
+- **kubernetes-cri** — the CRI runtime and image services, stats and the streaming server over the node agent's runtime; `critest` passes — [docs/kubernetes-cri/](docs/kubernetes-cri/) — open
 - **kubernetes-build-tag** — the Kubernetes surface behind the shared `kubernetes` build tag, off by default — [docs/kubernetes-build-tag/](docs/kubernetes-build-tag/) — open
+- **measurement-register** — one launch-measurement register interface over a TPM PCR, an SEV-SNP-bound vTPM or a TDX runtime register — [docs/SPEC.md](docs/SPEC.md) — open
+- **remote-xkms** — one go-xkms client for every operation, embedded or a dedicated go-xkms cluster — [docs/SPEC.md](docs/SPEC.md) — open
+- **remote-qrdb** — one go-qrdb client, embedded or a dedicated go-qrdb cluster — [docs/SPEC.md](docs/SPEC.md) — open
+- **state-backend** — an endpoint that speaks the OpenTofu `http` state backend protocol, stored through object storage with a lock in go-qrdb — [docs/SPEC.md](docs/SPEC.md) — open
+- **iac-contract-extended** — the infrastructure-as-code contract for keys, CA definitions, object-storage backends, quotas, parameters and secret references — [docs/SPEC.md](docs/SPEC.md) — open
+- **fleet-node-enrolment** — a fleet node enrolled from a declared object and a join credential — [docs/SPEC.md](docs/SPEC.md) — open
+- **openapi-generated** — the OpenAPI document generated from the route table and checked in CI — [docs/SPEC.md](docs/SPEC.md) — open
 
 ## Dependencies
 - Up, pinned to release tags (`make check-library-pins`): go-xkms v0.49.0-alpha (the release without a firmware dependency is needed, [#1185](../../issues/1185)), go-qrdb v0.30.1-alpha, go-quicraft v0.15.0-alpha (indirect), go-signal v0.2.0-alpha (a `pkg/*` import), go-libsignal v0.2.0-alpha, go-objstore v0.3.0-alpha (a direct require: go-objstore owns all object storage and go-quicbaas re-exports it; buckets and multipart wait on go-objstore #89 and #90), go-enclave v0.6.1-alpha, go-auth v0.4.0-alpha, go-codec v1.4.0; the latest go-qrdb and go-xkms, embedded and remote: [#2370](../../issues/2370). Down: go-trusted-platform and go-recountly
