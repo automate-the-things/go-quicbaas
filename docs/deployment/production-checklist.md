@@ -139,8 +139,8 @@ raft:
 
 - [ ] Certificate Authority (CA) established or external CA selected
 - [ ] Private keys protected with restrictive permissions (`chmod 600`)
-- [ ] Certificate rotation procedure documented (Raft replica certificates are renewed on their existing key)
-- [ ] Automated certificate renewal configured (Let's Encrypt, cert-manager)
+- [ ] Raft certificate renewal procedure documented: renew each node's certificate on its existing key (a new key is a membership change, not a renewal), check that the renewed certificate's SPKI SHA-256 (`openssl x509 -in node.crt -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum`) matches the certificate it replaces, install it at `raft.tls_cert_file`, then restart one node at a time and wait for it to rejoin before the next
+- [ ] Automated certificate renewal configured (Let's Encrypt)
 - [ ] Certificate expiration alerts configured (minimum 30 days before expiry)
 
 ```bash
