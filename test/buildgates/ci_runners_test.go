@@ -458,6 +458,7 @@ func replaceJobRunner(t *testing.T, body, job, runsOn string) string {
 var jobRunners = map[string]string{
 	"preflight":            preflightRunner,
 	"publish-images":       hostedRunner,
+	"toolchain":            hostedRunner,
 	"unit":                 overflowRunnerDocker,
 	"coverage":             overflowRunnerDocker,
 	"unit-pass":            overflowRunnerDocker,
@@ -466,6 +467,7 @@ var jobRunners = map[string]string{
 	"lint-secure-analyzer": overflowRunnerDocker,
 	"lint-vet":             overflowRunnerDocker,
 	"image":                overflowRunnerDocker,
+	"integration-image":    overflowRunnerDocker,
 	"lint-gates":           overflowRunnerDocker,
 	"integration":          overflowRunnerDocker,
 	"integration-seal":     overflowRunnerDocker,
@@ -1666,10 +1668,10 @@ func TestRunnerSelect_OverflowWaitIsStrict(t *testing.T) {
 }
 
 // TestCIHeaderNamesTemplateVersion: ci.yml's first line names the
-// ci-template version its rules follow, v1.84.0.
+// ci-template version its rules follow, v1.85.1.
 func TestCIHeaderNamesTemplateVersion(t *testing.T) {
 	first, _, _ := strings.Cut(string(readCI(t)), "\n")
-	if !strings.HasPrefix(first, "# ci-template: v1.84.0 ") {
-		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.84.0 ")
+	if !strings.HasPrefix(first, "# ci-template: v1.85.1 ") {
+		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.85.1 ")
 	}
 }
