@@ -61,7 +61,7 @@ cli_files() {
 			scheduler_test.go session_token_write_test.go vector_test.go
 		;;
 	cli-2)
-		echo backup_test.go cache_test.go credential_test.go data_test.go \
+		echo backup_test.go cache_test.go credential_test.go data_crosstransport_test.go data_test.go \
 			dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
 			iam_invite_test.go kms_test.go rag_test.go registry_test.go
 		;;

@@ -210,7 +210,7 @@ func TestIAMMappersPolicyServerFormat(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected mapped policy, got %T", resp)
 		}
-		if m["name"] != "p1" || m["tenant_id"] != "t1" || m["effect"] != "allow" {
+		if m["name"] != "p1" || m["tenant_id"] != "t1" || m["effect"] != 1 { // the SDK's EffectAllow
 			t.Errorf("unexpected mapped policy: %v", m)
 		}
 		rules, ok := m["rules"].([]interface{})

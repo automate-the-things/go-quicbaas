@@ -157,6 +157,32 @@ Revoke a role from a user.
 quicbaas iam user role revoke --tenant <tenant-id> --user <user-id> --role <role-id>
 ```
 
+### user suspend
+
+Suspend a user.
+
+```bash
+quicbaas iam user suspend <user-id> --tenant <tenant-id>
+```
+
+`--tenant` is required. User suspension is go-qrdb IAM state that no
+transport serves yet (go-qrdb#801): until it lands, the client refuses the
+request before any transport call, so this command currently fails with
+`UserSuspensionUnsupportedError` (`user suspension is not supported until
+the go-qrdb suspension seam lands`), exits non-zero and changes nothing.
+
+### user unsuspend
+
+Lift a user's suspension.
+
+```bash
+quicbaas iam user unsuspend <user-id> --tenant <tenant-id>
+```
+
+`--tenant` is required. Like `user suspend`, this command currently fails
+with `UserSuspensionUnsupportedError` until go-qrdb#801 lands, exits
+non-zero and changes nothing.
+
 ## Role Management
 
 ### role create

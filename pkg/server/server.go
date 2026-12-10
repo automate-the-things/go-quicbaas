@@ -555,6 +555,16 @@ type Server struct {
 	// certificate, empty when none.
 	operatorListenerCAFile string
 
+	// clientTrustAnchors is the operator's security.tls_ca_file set, loaded
+	// once by initializeCA. The handshake and the client-certificate
+	// authenticators share it; nil when no tls_ca_file is configured.
+	clientTrustAnchors *clientTrustAnchors
+
+	// tlsCAFileDefaulted is true once initializeCA filled an empty
+	// security.tls_ca_file with defaultTLSCAFile(). Only then is that file the
+	// server's own chain; an operator may configure the same path.
+	tlsCAFileDefaulted bool
+
 	// dataPlaneBarrier is the concrete StorageBarrier used to encrypt the
 	// data-plane stores (KV, time-series, vector). Set during startService()
 	// when buildDataPlaneBarrierService succeeds. Nil when seal is disabled or

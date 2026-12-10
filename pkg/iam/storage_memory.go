@@ -146,21 +146,24 @@ func (m *MemoryStorage) GetTenant(ctx context.Context, id string) (*Tenant, erro
 		return nil, NewTenantNotFoundError(id)
 	}
 
-	// Return a copy
-	t := *tenant
-	return &t, nil
+	// Return a copy that shares no pointer with the stored record.
+	return copySelfRegTenant(tenant), nil
 }
 
 func (m *MemoryStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, exists := m.tenants[tenant.ID]; !exists {
+	cur, exists := m.tenants[tenant.ID]
+	if !exists {
 		return NewTenantNotFoundError(tenant.ID)
 	}
 
-	// Create a copy
+	// Store a copy that keeps the stored SelfRegistration: only the fenced
+	// Claim/Finish/DiscardSelfRegistration writers change it, so a caller's
+	// stale read copy can never undo a committed finish or discard.
 	t := *tenant
+	t.SelfRegistration = copySelfRegTenant(cur).SelfRegistration
 	t.Updated = time.Now()
 	m.tenants[tenant.ID] = &t
 
@@ -841,6 +844,10 @@ func (m *MemoryStorage) ListRoles(ctx context.Context, tenantID string, opts Lis
 		}
 	}
 
+	// Map iteration order is random; sort by ID so offset pages list every
+	// role exactly once, as ListUsers does.
+	slices.SortFunc(result, func(a, b *Role) int { return cmp.Compare(a.ID, b.ID) })
+
 	// Apply pagination
 	start := opts.Offset
 	if start >= len(result) {
@@ -1184,6 +1191,22 @@ func (m *MemoryStorage) RevokeToken(ctx context.Context, jti string) error {
 	return nil
 }
 
+// ConsumeRefreshToken revokes the credential jti only if it is still live,
+// as one check-and-set under m.mu, and reports whether this call revoked it:
+// of concurrent redemptions of one refresh credential exactly one wins.
+func (m *MemoryStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	token, ok := m.tokens[jti]
+	if !ok || m.revokedTokens[jti] || token.Revoked {
+		return false, nil
+	}
+	m.revokedTokens[jti] = true
+	token.Revoked = true
+	return true, nil
+}
+
 func (m *MemoryStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -1221,6 +1244,26 @@ func (m *MemoryStorage) ListTokensByUser(ctx context.Context, userID string) ([]
 		}
 	}
 
+	return result, nil
+}
+
+// ListTokensByOwner lists the tokens issued to account uid in tenantID,
+// matched on Token.UserID alone. A token with no recorded owner, such as a
+// service-account token, is never listed for any account.
+func (m *MemoryStorage) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
+	if uid == 0 {
+		return nil, dberrors.New(dberrors.ErrInvalidInput, "iam.MemoryStorage.ListTokensByOwner", "uid is required")
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var result []*Token
+	for _, token := range m.tokens {
+		if tokenOwnedBy(token, tenantID, uid) {
+			t := *token
+			result = append(result, &t)
+		}
+	}
 	return result, nil
 }
 

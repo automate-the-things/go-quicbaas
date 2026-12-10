@@ -35,6 +35,10 @@ server:
 # plain HTTP. The Raft inter-node transport still uses mTLS (required by quicraft).
 security:
   tls_enabled: false
+  # The client trust-anchor set: PIV login verifies the fixture admin
+  # certificate against the cluster CA (cluster-certs, mounted at
+  # /etc/quicbaas/certs).
+  tls_ca_file: /etc/quicbaas/certs/ca.crt
 
 # Auth disabled: tests hit KV API without bearer tokens, but may log in as the fixture admin.
 auth:
@@ -88,7 +92,6 @@ iam:
   # fixture admin client certificate bound under auth above.
   piv_login:
     enabled: true
-    ca_file: /etc/quicbaas/certs/ca.crt
     # The integration fixtures authenticate with ordinary PKI client
     # certificates: there is no smartcard, so no slot attestation exists to
     # verify. This is the explicit acknowledgement of that — PIV login proceeds

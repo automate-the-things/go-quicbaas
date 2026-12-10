@@ -63,6 +63,27 @@ func (k *introspectMemKV) Put(_ context.Context, key string, value []byte) error
 	return nil
 }
 
+// CompareAndSwap writes next only while key still holds expected (nil
+// expected means the key is absent), as the production KV does, so
+// BackendStorage's check-and-set paths (refresh redemption, the tenant
+// fence) run on this fixture.
+func (k *introspectMemKV) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	current, ok := k.data[key]
+	if expected == nil {
+		if ok {
+			return false, nil
+		}
+	} else if !ok || string(current) != string(expected) {
+		return false, nil
+	}
+	cp := make([]byte, len(next))
+	copy(cp, next)
+	k.data[key] = cp
+	return true, nil
+}
+
 func (k *introspectMemKV) Get(_ context.Context, key string) ([]byte, error) {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
