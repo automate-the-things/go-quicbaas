@@ -3,8 +3,9 @@ package xkmsca
 import (
 	"context"
 	stderrors "errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
