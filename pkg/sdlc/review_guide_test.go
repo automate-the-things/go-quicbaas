@@ -164,6 +164,50 @@ func TestLoadReviewGuide_OverTheLimitIsRefused(t *testing.T) {
 	}
 }
 
+func TestLoadReviewGuide_OnlyAMissingPathIsNoGuide(t *testing.T) {
+	cases := []struct {
+		name       string
+		exit       int
+		stderr     string
+		unreadable bool
+	}{
+		{name: "does not exist", exit: 128, stderr: "fatal: path 'REVIEW.md' does not exist in 'origin/main'\n"},
+		{name: "exists on disk only", exit: 128, stderr: "fatal: path 'REVIEW.md' exists on disk, but not in 'origin/main'\n"},
+		{name: "bad ref", exit: 128, stderr: "fatal: invalid object name 'origin/main'.\n", unreadable: true},
+		{name: "other failure", exit: 1, stderr: "error: something else\n", unreadable: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := &gitSteps{
+				exec: func(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+					return &orchestration.ExecResult{ExitCode: tc.exit, Stderr: tc.stderr}, nil
+				},
+				taskID: "acme/api#41",
+			}
+			guide, err := loadReviewGuide(steps, "/workspace/api", "main")
+			if guide != "" {
+				t.Errorf("guide = %q, want none", guide)
+			}
+			if !tc.unreadable {
+				if err != nil {
+					t.Fatalf("loadReviewGuide = %v, want no guide and no error", err)
+				}
+				return
+			}
+			var unreadable *ReviewGuideUnreadableError
+			if !errors.As(err, &unreadable) {
+				t.Fatalf("loadReviewGuide = %v, want *ReviewGuideUnreadableError", err)
+			}
+			if unreadable.Ref != "main" || unreadable.ExitCode != tc.exit {
+				t.Errorf("error = %+v, want ref main and exit %d", unreadable, tc.exit)
+			}
+			if msg := unreadable.Error(); !strings.Contains(msg, ReviewGuidePath) {
+				t.Errorf("error %q does not name the file", msg)
+			}
+		})
+	}
+}
+
 func TestConformance_ProfileReportsMissingReviewGuide(t *testing.T) {
 	check := func(t *testing.T, binding *ProjectBinding, root []ForgeFile) *ConformanceReport {
 		t.Helper()
