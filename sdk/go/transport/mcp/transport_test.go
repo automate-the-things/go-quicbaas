@@ -24,6 +24,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -725,7 +726,7 @@ func TestRequestWithRetry_ContextEndsDuringBackoffKeepsLastError(t *testing.T) {
 		res.StructuredContent = ToolError{Code: MCPServiceUnavailable}
 		return res, nil
 	})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	defer httpSrv.Close()
 
 	tr, err := New(&transport.Config{
