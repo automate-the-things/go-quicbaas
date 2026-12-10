@@ -2719,13 +2719,10 @@ type LoggingConfig struct {
 // DiscoveryConfig contains service discovery configuration.
 type DiscoveryConfig struct {
 	Enabled        bool          `mapstructure:"enabled"`
-	Type           string        `mapstructure:"type"` // "kubernetes", "consul", "multicast", "static", "dns"
+	Type           string        `mapstructure:"type"` // "consul", "multicast", "static", "dns"
 	Namespace      string        `mapstructure:"namespace"`
 	LabelSelector  string        `mapstructure:"label_selector"`
 	UpdateInterval time.Duration `mapstructure:"update_interval"`
-
-	// Kubernetes specific
-	KubeConfig string `mapstructure:"kube_config"`
 
 	// Consul specific
 	ConsulAddress string `mapstructure:"consul_address"`

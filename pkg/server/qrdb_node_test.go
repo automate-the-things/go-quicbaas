@@ -564,7 +564,6 @@ func TestBuildQRDBConfig_ClusterMode_DiscoveryMethodMap(t *testing.T) {
 		{"multicast", "multicast", "multicast"},
 		{"dns", "dns", "dns"},
 		{"token", "token", "token"},
-		{"kubernetes_fallback", "kubernetes", "static"},
 		{"consul_fallback", "consul", "static"},
 		{"unknown_fallback", "unknown", "static"},
 	}
