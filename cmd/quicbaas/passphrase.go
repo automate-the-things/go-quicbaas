@@ -458,6 +458,16 @@ func passphraseForStrategy(cmd *cobra.Command, strategy string, secret *secure.B
 	return nil
 }
 
+// borrowPassphrase lends the passphrase bytes to fn for the duration of the
+// call; a nil or destroyed buffer lends nil, so a strategy that takes no
+// passphrase sends none.
+func borrowPassphrase(secret *secure.Buffer, fn func([]byte) error) error {
+	if !secret.IsAlive() {
+		return fn(nil)
+	}
+	return secret.WithBytes(fn)
+}
+
 // trimOneTrailingNewline removes exactly one trailing line terminator,
 // "\n" or "\r\n", returning a window into b. Trimming one and only one is
 // what lets `printf '%s'` and `echo` deliver the same passphrase while a
