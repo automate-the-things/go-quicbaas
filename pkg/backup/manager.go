@@ -1190,7 +1190,6 @@ func readUint32(r io.Reader) (uint32, error) {
 
 // Storage helper methods using go-objstore common.Storage directly
 
-// dataKey returns the storage key for backup data.
 // backupIDPattern accepts every ID the manager generates (backup-<uuid>) and every simple name, and nothing that path.Join could resolve outside the prefix.
 var backupIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
@@ -1233,6 +1232,7 @@ func backupMetadataOnly(b *Backup) *Backup {
 	return &meta
 }
 
+// dataKey returns the storage key for backup data.
 func (m *BackupManager) dataKey(backupID string) string {
 	return path.Join(m.prefix, backupID, "data")
 }
