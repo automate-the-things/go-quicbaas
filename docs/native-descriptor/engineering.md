@@ -56,6 +56,11 @@ document cannot name another.
 - A service's registered name is `<name>.<namespace>`.
 - A service's workload identity is `spiffe://<tenant>/svc/<name>.<namespace>`:
   the tenant is the trust domain and `<name>.<namespace>` is one path segment.
+- The identity name of a service is always its `<name>.<namespace>`. A
+  workload imported from Kubernetes keeps its service account name as the
+  service's `name`, so its identity is the same on every entry path; two
+  workloads that shared a service account become one service or are refused
+  by the importer.
 - An instance's name is `<name>-<ordinal>.<namespace>`; ordinals start at 0.
 
 ### 1.3 Signature
@@ -196,7 +201,10 @@ launch measurement (row `unit-identity`). A reference that does not resolve
 fails the launch; nothing is started with a missing value.
 
 The instance's identity certificate, key and trust bundle are not declared:
-every unit receives them at the path the workload identity contract fixes.
+every unit, native or Pod, receives them at the path, under the file names
+and with the renewal the workload identity contract fixes (go-xkms
+`docs/attested-workload-identity/engineering.md`). The node agent delivers
+and renews them; a container never asks for them.
 
 ## 5. Job `spec`
 
