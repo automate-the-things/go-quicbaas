@@ -41,6 +41,7 @@ type captured struct {
 	method, pattern string
 	perm            qrdbsdk.Permission
 	public          bool
+	optional        bool
 	handler         http.HandlerFunc
 }
 
@@ -54,6 +55,9 @@ func newCaptureRegistrar() (*qrdbserver.ModuleHTTPRegistrar, *[]captured) {
 		},
 		func(method, pattern string, h http.HandlerFunc) {
 			recs = append(recs, captured{method: method, pattern: pattern, public: true, handler: h})
+		},
+		func(method, pattern string, h http.HandlerFunc) {
+			recs = append(recs, captured{method: method, pattern: pattern, optional: true, handler: h})
 		})
 	return r, &recs
 }

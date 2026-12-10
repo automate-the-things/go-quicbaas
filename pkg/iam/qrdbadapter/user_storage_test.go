@@ -716,6 +716,18 @@ func (l *lockedUserServicer) DisableUser(ctx context.Context, id uint64) error {
 	return l.svc.DisableUser(ctx, id)
 }
 
+func (l *lockedUserServicer) SuspendUser(ctx context.Context, id uint64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.SuspendUser(ctx, id)
+}
+
+func (l *lockedUserServicer) UnsuspendUser(ctx context.Context, id uint64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.UnsuspendUser(ctx, id)
+}
+
 var _ qrdbsdk.UserServicer = (*lockedUserServicer)(nil)
 
 // A swap whose expected list is stale writes nothing; one whose list matches
