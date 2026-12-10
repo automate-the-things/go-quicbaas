@@ -65,7 +65,7 @@ func (a *recordingActuation) Actuate(_ context.Context, report *DriftReport) (*A
 func sweepSpecs(names ...string) []*PlacementSpec {
 	specs := make([]*PlacementSpec, 0, len(names))
 	for _, name := range names {
-		specs = append(specs, &PlacementSpec{TenantID: actuationTenant, Name: name})
+		specs = append(specs, &PlacementSpec{TenantID: actuationTenant, Name: name, Actuate: true})
 	}
 	return specs
 }
@@ -269,5 +269,32 @@ func TestPlacementSweep_AnAgentFindingRaisesConsentAndIsNeverRelocated(t *testin
 	acted := result.Specs[0].Result
 	if acted == nil || len(acted.AwaitingConsent) != 1 || len(acted.Relocated) != 0 {
 		t.Fatalf("result = %+v, want one consent request and no move", acted)
+	}
+}
+
+// A spec declared without Actuate reports its drift and is never actuated,
+// whatever disposition its drift source gives the report.
+func TestPlacementSweep_ANonActuatingSpecIsNeverActuated(t *testing.T) {
+	t.Parallel()
+	store := &listOnlyPlacementStore{specs: []*PlacementSpec{
+		{TenantID: actuationTenant, Name: "report-only", Role: "ci"},
+	}}
+	drift := &fakeDriftSource{answers: map[string]sweepDriftAnswer{
+		"report-only": {report: sweepReport("report-only", PlacementAutomatic, "ci", relocateFinding("w1", "host-a", "host-b"))},
+	}}
+	act := &recordingActuation{}
+	result, err := newTestSweep(t, store, drift, act, true).SweepTenant(context.Background(), actuationTenant)
+	if err != nil {
+		t.Fatalf("SweepTenant: %v", err)
+	}
+	if len(act.specs) != 0 {
+		t.Fatalf("actuated %v; want a non-actuating spec never actuated", act.specs)
+	}
+	if len(result.Specs) != 1 {
+		t.Fatalf("Specs = %+v; want one", result.Specs)
+	}
+	got := result.Specs[0]
+	if !got.ReportOnly || got.Report == nil || got.Result != nil {
+		t.Fatalf("spec outcome = %+v; want report-only with its report and no result", got)
 	}
 }

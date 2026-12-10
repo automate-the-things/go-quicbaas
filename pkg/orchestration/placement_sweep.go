@@ -31,9 +31,12 @@ type PlacementSpecSweep struct {
 	// observe: nothing to compare, so nothing was acted on.
 	Unobserved bool `json:"unobserved,omitempty"`
 	// Clean is a spec with no drift: nothing was acted on.
-	Clean  bool             `json:"clean,omitempty"`
-	Report *DriftReport     `json:"report,omitempty"`
-	Result *ActuationResult `json:"result,omitempty"`
+	Clean bool `json:"clean,omitempty"`
+	// ReportOnly is a spec whose drift was found but which is declared
+	// without Actuate: the drift is reported and nothing was acted on.
+	ReportOnly bool             `json:"report_only,omitempty"`
+	Report     *DriftReport     `json:"report,omitempty"`
+	Result     *ActuationResult `json:"result,omitempty"`
 	// Err is the spec's drift or actuation error, if any.
 	Err error `json:"-"`
 }
@@ -74,7 +77,9 @@ func NewPlacementSweep(specs PlacementStore, drift PlacementDriftSource, actuato
 }
 
 // SweepTenant reports each of tenantID's specs' drift and actuates every
-// report with findings. Off the leader it does nothing. A list error fails
+// report with findings of a spec declared with Actuate; drift on a spec
+// declared without it is recorded as report-only and never actuated,
+// whatever the drift source's disposition. Off the leader it does nothing. A list error fails
 // the sweep; a spec whose role is unobserved is counted and skipped; any
 // other per-spec error is collected, naming the spec, and the remaining
 // specs still run. The result is returned alongside a joined error.
@@ -100,7 +105,7 @@ func (s *PlacementSweep) SweepTenant(ctx context.Context, tenantID string) (*Pla
 			errs = append(errs, err)
 			break
 		}
-		outcome := s.sweepSpec(ctx, tenantID, spec.Name)
+		outcome := s.sweepSpec(ctx, tenantID, spec)
 		if outcome.Err != nil {
 			errs = append(errs, outcome.Err)
 		}
@@ -109,7 +114,8 @@ func (s *PlacementSweep) SweepTenant(ctx context.Context, tenantID string) (*Pla
 	return result, errors.Join(errs...)
 }
 
-func (s *PlacementSweep) sweepSpec(ctx context.Context, tenantID, name string) PlacementSpecSweep {
+func (s *PlacementSweep) sweepSpec(ctx context.Context, tenantID string, spec *PlacementSpec) PlacementSpecSweep {
+	name := spec.Name
 	outcome := PlacementSpecSweep{Spec: name}
 	report, err := s.drift.ReportDrift(ctx, tenantID, name)
 	if err != nil {
@@ -128,6 +134,10 @@ func (s *PlacementSweep) sweepSpec(ctx context.Context, tenantID, name string) P
 	outcome.Report = report
 	if report.Clean() {
 		outcome.Clean = true
+		return outcome
+	}
+	if !spec.Actuate {
+		outcome.ReportOnly = true
 		return outcome
 	}
 	acted, err := s.actuator.Actuate(ctx, report)
