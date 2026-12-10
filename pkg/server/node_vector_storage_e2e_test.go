@@ -11,12 +11,14 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !integration && raft && local && quic && rest && mcp && vector && timeseries && rag
+//go:build !integration && raft && local && quic && rest && mcp && vector && qrdb_vector && timeseries && rag
 
 package server
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +29,9 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // newEmbeddedVectorClient builds an in-memory standalone qrdb node and returns
@@ -34,6 +39,16 @@ import (
 // call routes directly to the engine without network round-trips. The node is
 // closed on test cleanup.
 func newEmbeddedVectorClient(t *testing.T) *qrdbsdk.Client {
+	t.Helper()
+	srv := newEmbeddedVectorServer(t)
+	client := srv.qrdbNode.Client()
+	require.NotNil(t, client, "embedded node must expose a non-nil SDK client")
+	return client
+}
+
+// newEmbeddedVectorServer starts a standalone server with an embedded qrdb
+// node on memory storage and stops the node when the test ends.
+func newEmbeddedVectorServer(t *testing.T) *Server {
 	t.Helper()
 	saveAndRestoreSeams(t)
 
@@ -47,10 +62,7 @@ func newEmbeddedVectorClient(t *testing.T) *qrdbsdk.Client {
 	require.NoError(t, srv.startIndexes())
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
-
-	client := srv.qrdbNode.Client()
-	require.NotNil(t, client, "embedded node must expose a non-nil SDK client")
-	return client
+	return srv
 }
 
 // TestNodeVectorStorage_E2E exercises the full nodeVectorStorage adapter path
@@ -61,7 +73,7 @@ func newEmbeddedVectorClient(t *testing.T) *qrdbsdk.Client {
 func TestNodeVectorStorage_E2E(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	const ns = "docs"
 
@@ -249,6 +261,355 @@ func TestNodeVectorStorage_ScanNamespace_Missing(t *testing.T) {
 	assert.Nil(t, got)
 }
 
+// TestNodeVectorStorage_ScanNamespace_Offset proves the scan honours Offset
+// (#1868): qrdb pages by cursor, so the storage skips the first Offset
+// vectors itself, and a rebuild that pages by Offset reads every vector once.
+func TestNodeVectorStorage_ScanNamespace_Offset(t *testing.T) {
+	client := newEmbeddedVectorClient(t)
+	vs := newNodeVectorStorage(client)
+	ctx := tenantctx.WithSystem(context.Background())
+
+	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
+		Name:           "paged",
+		Dimension:      2,
+		DistanceMetric: "cosine",
+		IndexType:      "flat",
+	}))
+	for id := uint64(1); id <= 5; id++ {
+		require.NoError(t, vs.UpsertVector(ctx, "paged", &interfaces.VectorValue{
+			ID:        id,
+			Embedding: []float32{float32(id), 1},
+		}))
+	}
+
+	all, err := vs.ScanNamespace(ctx, "paged", &interfaces.VectorScanOptions{Limit: 10, IncludeVectors: true})
+	require.NoError(t, err)
+	require.Len(t, all, 5)
+	for i, v := range all {
+		assert.Equal(t, uint64(i+1), v.ID, "an offset scan is ordered by ID")
+	}
+
+	ids := func(vs []*interfaces.VectorValue) []uint64 {
+		out := make([]uint64, len(vs))
+		for i, v := range vs {
+			out[i] = v.ID
+		}
+		return out
+	}
+
+	page, err := vs.ScanNamespace(ctx, "paged", &interfaces.VectorScanOptions{Limit: 2, Offset: 2, IncludeVectors: true})
+	require.NoError(t, err)
+	assert.Equal(t, ids(all[2:4]), ids(page))
+	for _, v := range page {
+		assert.Len(t, v.Embedding, 2)
+	}
+
+	tail, err := vs.ScanNamespace(ctx, "paged", &interfaces.VectorScanOptions{Limit: 10, Offset: 4})
+	require.NoError(t, err)
+	assert.Equal(t, ids(all[4:]), ids(tail))
+
+	past, err := vs.ScanNamespace(ctx, "paged", &interfaces.VectorScanOptions{Limit: 10, Offset: 5})
+	require.NoError(t, err)
+	assert.Empty(t, past)
+
+	// Paging the way performIndexRebuild does visits each vector once.
+	seen := map[uint64]int{}
+	for offset := 0; ; {
+		got, err := vs.ScanNamespace(ctx, "paged", &interfaces.VectorScanOptions{Limit: 2, Offset: offset, IncludeVectors: true})
+		require.NoError(t, err)
+		for _, v := range got {
+			seen[v.ID]++
+		}
+		offset += len(got)
+		if len(got) < 2 {
+			break
+		}
+	}
+	assert.Len(t, seen, 5)
+	for id, n := range seen {
+		assert.Equal(t, 1, n, "vector %d", id)
+	}
+}
+
+// TestNodeVectorStorage_ScanNamespace_OffsetSeesOwnWrite pages a namespace
+// by offset, writes through the node, and pages it again: the next scan sees
+// a new vector and the new embedding of a re-upserted one, even though the
+// re-upsert leaves the namespace count unchanged.
+func TestNodeVectorStorage_ScanNamespace_OffsetSeesOwnWrite(t *testing.T) {
+	client := newEmbeddedVectorClient(t)
+	vs := newNodeVectorStorage(client)
+	ctx := tenantctx.WithSystem(context.Background())
+
+	const ns = "paged-write"
+	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
+		Name:           ns,
+		Dimension:      2,
+		DistanceMetric: "cosine",
+		IndexType:      "flat",
+	}))
+	for id := uint64(1); id <= 5; id++ {
+		require.NoError(t, vs.UpsertVector(ctx, ns, &interfaces.VectorValue{
+			ID:        id,
+			Embedding: []float32{float32(id), 1},
+		}))
+	}
+
+	page, err := vs.ScanNamespace(ctx, ns, &interfaces.VectorScanOptions{Limit: 2, Offset: 4, IncludeVectors: true})
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	assert.Equal(t, uint64(5), page[0].ID)
+
+	require.NoError(t, vs.UpsertVector(ctx, ns, &interfaces.VectorValue{ID: 5, Embedding: []float32{5, 2}}))
+	page, err = vs.ScanNamespace(ctx, ns, &interfaces.VectorScanOptions{Limit: 2, Offset: 4, IncludeVectors: true})
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Len(t, page[0].Embedding, 2)
+	assert.Equal(t, float32(2), page[0].Embedding[1], "the re-upserted vector has its new embedding")
+
+	require.NoError(t, vs.UpsertVector(ctx, ns, &interfaces.VectorValue{ID: 6, Embedding: []float32{6, 1}}))
+	page, err = vs.ScanNamespace(ctx, ns, &interfaces.VectorScanOptions{Limit: 2, Offset: 4, IncludeVectors: true})
+	require.NoError(t, err)
+	require.Len(t, page, 2)
+	assert.Equal(t, uint64(5), page[0].ID)
+	assert.Equal(t, uint64(6), page[1].ID, "the new vector is in the next scan")
+}
+
+// scanIDs returns the ids of one ScanNamespace page.
+func scanIDs(t *testing.T, vs interfaces.VectorStorage, ns string, offset, limit int) []uint64 {
+	t.Helper()
+	page, err := vs.ScanNamespace(tenantctx.WithSystem(context.Background()), ns, &interfaces.VectorScanOptions{Offset: offset, Limit: limit, IncludeVectors: true})
+	require.NoError(t, err)
+	ids := make([]uint64, 0, len(page))
+	for _, v := range page {
+		ids = append(ids, v.ID)
+	}
+	return ids
+}
+
+// A write by another client of the node never reaches the adapter's drop,
+// and a delete plus an insert keeps the count. A new listing's first page
+// re-reads the namespace, so it sees the write anyway.
+func TestNodeVectorStorage_ScanNamespace_FreshListingSeesOtherClientWrite(t *testing.T) {
+	client := newEmbeddedVectorClient(t)
+	vs := newNodeVectorStorage(client)
+	ctx := context.Background()
+
+	const ns = "paged-other"
+	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
+		Name:           ns,
+		Dimension:      2,
+		DistanceMetric: "cosine",
+		IndexType:      "flat",
+	}))
+	for id := uint64(1); id <= 5; id++ {
+		require.NoError(t, vs.UpsertVector(ctx, ns, &interfaces.VectorValue{ID: id, Embedding: []float32{float32(id), 1}}))
+	}
+	assert.Equal(t, []uint64{1, 2, 3}, scanIDs(t, vs, ns, 0, 3))
+	assert.Equal(t, []uint64{4, 5}, scanIDs(t, vs, ns, 3, 3))
+
+	_, err := client.Vector().DeleteVector(ctx, &qrdbtransport.DeleteVectorRequest{Namespace: ns, ID: 3})
+	require.NoError(t, err)
+	_, err = client.Vector().UpsertVector(ctx, &qrdbtransport.UpsertVectorRequest{Namespace: ns, ID: 9, Vector: []float32{9, 1}})
+	require.NoError(t, err)
+
+	assert.Equal(t, []uint64{1, 2, 4, 5, 9}, scanIDs(t, vs, ns, 0, 10))
+}
+
+// getHookVectorClient runs hook once, at the first GetVector call, before
+// delegating to the wrapped client.
+type getHookVectorClient struct {
+	qrdbtransport.VectorClient
+	hook func()
+}
+
+func (c *getHookVectorClient) GetVector(ctx context.Context, req *qrdbtransport.GetVectorRequest) (*qrdbtransport.GetVectorResponse, error) {
+	if c.hook != nil {
+		hook := c.hook
+		c.hook = nil
+		hook()
+	}
+	return c.VectorClient.GetVector(ctx, req)
+}
+
+// TestListAllVectors_DirectUpdateAtVersionOneDuringScan: a direct-client
+// upsert on the embedded go-qrdb node re-writes a listed vector at version 1
+// while the scan re-reads its vectors; the scan returns the new embedding.
+func TestListAllVectors_DirectUpdateAtVersionOneDuringScan(t *testing.T) {
+	client := newEmbeddedVectorClient(t)
+	vs := newNodeVectorStorage(client)
+	ctx := context.Background()
+
+	const ns, total = "same-version", 1500
+	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
+		Name:           ns,
+		Dimension:      2,
+		DistanceMetric: "cosine",
+		IndexType:      "flat",
+	}))
+	for start := uint64(1); start <= total; start += 500 {
+		batch := make([]*interfaces.VectorValue, 0, 500)
+		for id := start; id < start+500 && id <= total; id++ {
+			batch = append(batch, &interfaces.VectorValue{
+				ID:        id,
+				Embedding: []float32{float32(id), 1},
+			})
+		}
+		require.NoError(t, vs.BatchUpsertVectors(ctx, ns, batch))
+	}
+
+	vc := &getHookVectorClient{VectorClient: client.Vector(), hook: func() {
+		_, err := client.Vector().UpsertVector(ctx, &qrdbtransport.UpsertVectorRequest{Namespace: ns, ID: 5, Vector: []float32{5, 2}})
+		require.NoError(t, err)
+	}}
+	all, err := listAllVectors(ctx, vc, &qrdbtransport.ListVectorsRequest{Namespace: ns, IncludeVectors: true, IncludeMetadata: true}, &vectorScanSnapshots{})
+	require.NoError(t, err)
+	require.Len(t, all, total)
+	require.Equal(t, uint64(5), all[4].ID)
+	require.Len(t, all[4].Vector, 2)
+	assert.Equal(t, float32(2), all[4].Vector[1], "the scan returns the updated embedding")
+
+	got, err := client.Vector().GetVector(ctx, &qrdbtransport.GetVectorRequest{Namespace: ns, ID: 5})
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), got.Version, "the pinned qrdb keeps version 1 on update")
+}
+
+// oneClientProvider hands the vector service the embedded node's client.
+type oneClientProvider struct{ c *qrdbsdk.Client }
+
+func (p oneClientProvider) ForShard(uint64) (*qrdbsdk.Client, error) { return p.c, nil }
+func (p oneClientProvider) Close() error                             { return nil }
+
+func listIDs(t *testing.T, svc service.VectorService, req *service.ListVectorsRequest) ([]uint64, string) {
+	t.Helper()
+	resp, err := svc.ListVectors(tenantctx.WithSystem(context.Background()), req)
+	require.NoError(t, err)
+	ids := make([]uint64, 0, len(resp.Vectors))
+	for _, v := range resp.Vectors {
+		ids = append(ids, v.ID)
+	}
+	return ids, resp.NextCursor
+}
+
+// The vector service writes through the SDK client, not the adapter; its
+// writes must still reach the next page of a listing and a new listing.
+func TestVectorService_ListVectorsAfterServiceWrites(t *testing.T) {
+	srv := newEmbeddedVectorServer(t)
+	storage := newNodeVectorStorage(srv.qrdbNode.Client())
+	svc, err := service.NewVectorService(storage, logger.NewAdapter(srv.logger),
+		service.WithVectorIndexFactory(NewVectorIndexFactory()),
+		service.WithVectorSDKProvider(oneClientProvider{srv.qrdbNode.Client()}))
+	require.NoError(t, err)
+	ctx := tenantctx.WithSystem(context.Background())
+
+	const ns = "lv"
+	_, err = svc.CreateNamespace(ctx, &service.CreateNamespaceRequest{Namespace: ns, Dimension: 2, DistanceMetric: "cosine", IndexType: "flat"})
+	require.NoError(t, err)
+	for id := uint64(1); id <= 5; id++ {
+		_, err = svc.UpsertVector(ctx, &service.UpsertVectorRequest{Namespace: ns, ID: id, Vector: []float32{float32(id), 1}})
+		require.NoError(t, err)
+	}
+
+	ids, next := listIDs(t, svc, &service.ListVectorsRequest{Namespace: ns, Limit: 2})
+	assert.Equal(t, []uint64{1, 2}, ids)
+	require.Equal(t, "2", next)
+
+	_, err = svc.DeleteVector(ctx, &service.DeleteVectorRequest{Namespace: ns, ID: 3})
+	require.NoError(t, err)
+	_, err = svc.UpsertVector(ctx, &service.UpsertVectorRequest{Namespace: ns, ID: 9, Vector: []float32{9, 1}})
+	require.NoError(t, err)
+
+	ids, _ = listIDs(t, svc, &service.ListVectorsRequest{Namespace: ns, Limit: 2, Cursor: "2"})
+	assert.Equal(t, []uint64{4, 5}, ids, "the next page must not come from the stale snapshot")
+	ids, _ = listIDs(t, svc, &service.ListVectorsRequest{Namespace: ns, Limit: 10})
+	assert.Equal(t, []uint64{1, 2, 4, 5, 9}, ids)
+}
+
+// TestNodeVectorStorage_ScanNamespace_OffsetPastOnePage pages a namespace
+// larger than one qrdb page (1,000 vectors) the way performIndexRebuild does:
+// every vector is visited exactly once, and one large page is ordered by ID.
+func TestNodeVectorStorage_ScanNamespace_OffsetPastOnePage(t *testing.T) {
+	client := newEmbeddedVectorClient(t)
+	vs := newNodeVectorStorage(client)
+	ctx := tenantctx.WithSystem(context.Background())
+
+	const ns, total = "paged-big", 2500
+	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
+		Name:           ns,
+		Dimension:      2,
+		DistanceMetric: "cosine",
+		IndexType:      "flat",
+	}))
+	for start := uint64(1); start <= total; start += 500 {
+		batch := make([]*interfaces.VectorValue, 0, 500)
+		for id := start; id < start+500 && id <= total; id++ {
+			batch = append(batch, &interfaces.VectorValue{
+				ID:        id,
+				Embedding: []float32{float32(id), 1},
+			})
+		}
+		require.NoError(t, vs.BatchUpsertVectors(ctx, ns, batch))
+	}
+
+	info, err := vs.GetNamespaceInfo(ctx, ns)
+	require.NoError(t, err)
+	require.Equal(t, int64(total), int64(info.VectorCount), "the full scan relies on VectorCount")
+
+	const pageSize = 1000
+	seen := map[uint64]int{}
+	for offset := 0; ; {
+		got, err := vs.ScanNamespace(ctx, ns, &interfaces.VectorScanOptions{Limit: pageSize, Offset: offset, IncludeVectors: true})
+		require.NoError(t, err)
+		for _, v := range got {
+			seen[v.ID]++
+		}
+		offset += len(got)
+		if len(got) < pageSize {
+			break
+		}
+	}
+	assert.Len(t, seen, total)
+	for id, n := range seen {
+		assert.Equal(t, 1, n, "vector %d", id)
+	}
+
+	all, err := vs.ScanNamespace(ctx, ns, &interfaces.VectorScanOptions{Limit: 3000, Offset: 0})
+	require.NoError(t, err)
+	require.Len(t, all, total)
+	for i, v := range all {
+		require.Equal(t, uint64(i+1), v.ID, "an offset scan is ordered by ID")
+	}
+}
+
+// TestNodeVectorStorage_Compact_WaitsForCompletion checks Compact returns
+// only once qrdb has finished compacting the namespace.
+func TestNodeVectorStorage_Compact_WaitsForCompletion(t *testing.T) {
+	client := newEmbeddedVectorClient(t)
+	vs := newNodeVectorStorage(client)
+	ctx := context.Background()
+
+	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
+		Name:           "compact",
+		Dimension:      2,
+		DistanceMetric: "cosine",
+		IndexType:      "flat",
+	}))
+	for id := uint64(1); id <= 5; id++ {
+		require.NoError(t, vs.UpsertVector(ctx, "compact", &interfaces.VectorValue{
+			ID:        id,
+			Embedding: []float32{float32(id), 1},
+		}))
+	}
+
+	require.NoError(t, vs.Compact(ctx, "compact"))
+
+	progress, err := client.Vector().GetCompactionProgress(ctx, &qrdbtransport.GetCompactionProgressRequest{Namespace: "compact"})
+	require.NoError(t, err)
+	require.NotNil(t, progress)
+	assert.False(t, progress.InProgress, "compaction is finished when Compact returns")
+	assert.NotNil(t, progress.CompletedAt)
+	assert.Empty(t, progress.Error)
+}
+
 // TestNodeVectorStorage_ListNamespaces_ClientClosed covers the ListNamespaces
 // error branch: a closed transport makes the underlying Vector().ListNamespaces
 // call fail, and the adapter surfaces the error (nil result).
@@ -276,13 +637,126 @@ func TestNodeVectorStorage_ScanByMultipleFilters_ClientClosed(t *testing.T) {
 
 // TestNodeVectorStorage_Compact_ClientClosed covers the Compact request-side
 // path through the adapter: the request conversion and transport dispatch run
-// against a closed transport so the underlying CompactNamespace enqueue call
-// surfaces the error synchronously without spawning background compaction work
-// against a torn-down engine.
+// against a closed transport so the underlying CompactNamespace call surfaces
+// the error before any compaction work runs against a torn-down engine.
 func TestNodeVectorStorage_Compact_ClientClosed(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
 	require.NoError(t, client.Close())
 
 	assert.Error(t, vs.Compact(context.Background(), "ns"))
+}
+
+// countingVectorClient passes every call to the real vector client and
+// counts the ListVectors requests.
+type countingVectorClient struct {
+	qrdbtransport.VectorClient
+	lists atomic.Int64
+}
+
+func (c *countingVectorClient) ListVectors(ctx context.Context, req *qrdbtransport.ListVectorsRequest) (*qrdbtransport.ListVectorsResponse, error) {
+	c.lists.Add(1)
+	return c.VectorClient.ListVectors(ctx, req)
+}
+
+// newCountedVectorStorage returns a node storage over a fresh embedded node
+// whose ListVectors requests are counted, with namespace ns holding the IDs
+// 1..n.
+func newCountedVectorStorage(t *testing.T, ns string, n int) (*nodeVectorStorage, *countingVectorClient) {
+	t.Helper()
+	client := newEmbeddedVectorClient(t)
+	counter := &countingVectorClient{VectorClient: client.Vector()}
+	vs := newNodeVectorStorage(client).(*nodeVectorStorage)
+	vs.vc = counter
+	ctx := tenantctx.WithSystem(context.Background())
+	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{Name: ns, Dimension: 2, DistanceMetric: "cosine", IndexType: "flat"}))
+	for start := 1; start <= n; start += 500 {
+		var batch []*interfaces.VectorValue
+		for id := start; id < start+500 && id <= n; id++ {
+			batch = append(batch, &interfaces.VectorValue{ID: uint64(id), Embedding: []float32{float32(id), 1}})
+		}
+		require.NoError(t, vs.BatchUpsertVectors(ctx, ns, batch))
+	}
+	return vs, counter
+}
+
+func idRange(from, to uint64) []uint64 {
+	ids := make([]uint64, 0, to-from+1)
+	for id := from; id <= to; id++ {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// TestNodeVectorStorage_ScanNamespace_FirstPageReusesRead: a repeated first
+// page reuses the read of the namespace while it is unchanged, and a write
+// through the storage makes the next first page read again.
+func TestNodeVectorStorage_ScanNamespace_FirstPageReusesRead(t *testing.T) {
+	const ns = "reuse-first"
+	vs, counter := newCountedVectorStorage(t, ns, 1500)
+
+	assert.Equal(t, idRange(1, 101), scanIDs(t, vs, ns, 0, 101))
+	reads := counter.lists.Load()
+	require.Positive(t, reads)
+	assert.Equal(t, idRange(1, 101), scanIDs(t, vs, ns, 0, 101))
+	assert.Equal(t, idRange(102, 202), scanIDs(t, vs, ns, 101, 101))
+	assert.Equal(t, reads, counter.lists.Load(), "an unchanged namespace must not be read again for its first page")
+
+	require.NoError(t, vs.UpsertVector(tenantctx.WithSystem(context.Background()), ns, &interfaces.VectorValue{ID: 2000, Embedding: []float32{2000, 1}}))
+	assert.Equal(t, idRange(1, 101), scanIDs(t, vs, ns, 0, 101))
+	assert.Greater(t, counter.lists.Load(), reads, "a write must make the first page read again")
+	assert.Equal(t, []uint64{2000}, scanIDs(t, vs, ns, 1500, 101))
+}
+
+// TestNodeVectorStorage_ScanNamespace_ReadKeepsOnlyWindow: an offset page
+// keeps only the window it needs, not the whole namespace.
+func TestNodeVectorStorage_ScanNamespace_ReadKeepsOnlyWindow(t *testing.T) {
+	const ns = "window"
+	vs, _ := newCountedVectorStorage(t, ns, 2500)
+
+	assert.Equal(t, idRange(1, 101), scanIDs(t, vs, ns, 0, 101))
+	vs.snapshots.mu.Lock()
+	held := -1
+	for k, e := range vs.snapshots.entries {
+		if k.namespace == ns && len(e.all) > held {
+			held = len(e.all)
+		}
+	}
+	vs.snapshots.mu.Unlock()
+	require.GreaterOrEqual(t, held, 101, "the first page's read must be stored")
+	assert.LessOrEqual(t, held, nodeScanPageSize, "the stored read must hold only the page's window")
+
+	assert.Equal(t, idRange(2301, 2401), scanIDs(t, vs, ns, 2300, 101))
+}
+
+// TestNodeVectorStorage_ScanNamespace_ConcurrentFirstPagesShareRead:
+// concurrent first pages of an unread namespace share one read.
+func TestNodeVectorStorage_ScanNamespace_ConcurrentFirstPagesShareRead(t *testing.T) {
+	const ns = "shared"
+	vs, counter := newCountedVectorStorage(t, ns, 500)
+
+	const callers = 8
+	start := make(chan struct{})
+	results := make([][]uint64, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			page, err := vs.ScanNamespace(tenantctx.WithSystem(context.Background()), ns, &interfaces.VectorScanOptions{Offset: 0, Limit: 101, IncludeVectors: true})
+			errs[i] = err
+			for _, v := range page {
+				results[i] = append(results[i], v.ID)
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i := 0; i < callers; i++ {
+		require.NoError(t, errs[i])
+		assert.Equal(t, idRange(1, 101), results[i])
+	}
+	assert.Equal(t, int64(1), counter.lists.Load(), "concurrent first pages must share one read")
 }
