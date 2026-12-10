@@ -15,6 +15,7 @@ package embedded
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	pkgerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -1411,18 +1412,28 @@ func workflowTenantContext(ctx context.Context, tenantID string) context.Context
 	return orchestration.ContextWithTenant(ctx, tenantID)
 }
 
+// orchestratorCallerTenant is the caller-tenant resolver orchestratorTenantContext
+// uses; it is a variable so a test can make it fail with a binding present.
+var orchestratorCallerTenant = tenantctx.FromContext
+
 // orchestratorTenantContext binds the request's tenant on both context keys:
 // tenantctx, which the tenant-routed store reads first
 // (pkg/server/tenant_kvstore.go tenantFromAnyContext), and the orchestration
 // key, which the service guards read. A caller bound to one tenant may not
 // name another. The system binding is the in-process platform caller, which
 // can already name any tenant through transport.ContextWithTenant, so it may
-// act for the tenant the request names. A context with no binding at all is
-// treated as that system caller, as Transport.Request's inProcessTenant binds
-// it for a bare context; only a handler called directly sees one.
+// act for the tenant the request names. Only a context with no tenant bound at
+// all (the resolver reports a MissingTenantError and tenantctx.Lookup finds no
+// binding) is treated as that system caller, as Transport.Request's
+// inProcessTenant binds it for a bare context; only a handler called directly
+// sees one. Any other resolver error is returned.
 func orchestratorTenantContext(ctx context.Context, op, requested string) (context.Context, error) {
-	caller, err := tenantctx.FromContext(ctx, op)
+	caller, err := orchestratorCallerTenant(ctx, op)
 	if err != nil {
+		var missing *tenantctx.MissingTenantError
+		if _, bound := tenantctx.Lookup(ctx); bound || !errors.As(err, &missing) {
+			return ctx, err
+		}
 		caller = tenantctx.SystemTenantID
 	}
 	tenantID := caller
