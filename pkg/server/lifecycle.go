@@ -725,6 +725,9 @@ func (s *Server) initializeCA() error {
 	if err != nil {
 		return err
 	}
+	if err := storeServerCertInKeyStore(context.Background(), xkmsCA, certCN, issuedCert); err != nil {
+		return err
+	}
 
 	// Build server key attributes matching what the CA generated. The TLS
 	// SERVER (leaf) key ALWAYS lives in the software keystore: the CA's
