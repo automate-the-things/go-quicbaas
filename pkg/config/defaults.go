@@ -179,10 +179,9 @@ func DefaultConfig() *Config {
 			HeartbeatTimeout: 90 * time.Second,
 			ReapLeaseTTL:     DefaultOrchestrationReapLeaseTTL,
 			SweepInterval:    DefaultOrchestrationSweepInterval,
-			// The standard verification shapes and nothing else: a workflow
-			// criterion may run exactly these on the daemon host until the
-			// operator names more.
-			VerificationCommands: []string{"make test", "make build", "make lint", "make security"},
+			// VerificationCommands is left empty (owner decision F7): nothing
+			// runs on the daemon host until the operator lists the commands a
+			// workflow criterion may run, so the allowlist fails closed.
 			// The per-moment bounds on a job's lifecycle hooks. Stated here
 			// rather than left to the engine's own defaults layer so an
 			// operator reading the shipped configuration can SEE what each

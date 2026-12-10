@@ -1,0 +1,274 @@
+package sdlc
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+)
+
+// guardExec is a container that answers the diff guard's two command lines
+// from a script and records every line it was asked to run.
+type guardExec struct {
+	answers map[string]*orchestration.ExecResult
+	ran     []string
+	dirs    []string
+}
+
+func (g *guardExec) exec(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	if len(spec.Cmd) != 3 || spec.Cmd[0] != verificationShell || spec.Cmd[1] != "-c" {
+		return nil, &InvalidInputError{Field: "cmd", Message: "the guard runs the shell, -c and one line"}
+	}
+	g.ran = append(g.ran, spec.Cmd[2])
+	g.dirs = append(g.dirs, spec.WorkDir)
+	if answer, ok := g.answers[spec.Cmd[2]]; ok {
+		return answer, nil
+	}
+	return nil, &InvalidInputError{Field: "cmd", Message: "unscripted: " + spec.Cmd[2]}
+}
+
+const guardTestBase = "main"
+
+func newGuardExec(paths string, gitleaks *orchestration.ExecResult) *guardExec {
+	return &guardExec{answers: map[string]*orchestration.ExecResult{
+		DiffGuardPathsCommand(guardTestBase):       {Stdout: paths},
+		DiffGuardCredentialsCommand(guardTestBase): gitleaks,
+	}}
+}
+
+func TestCheckPushedDiff_ProtectedPathRefused(t *testing.T) {
+	g := newGuardExec(".github/workflows/ci.yml\npkg/x.go\n", &orchestration.ExecResult{})
+	err := CheckPushedDiff(g.exec, "/work/repo", guardTestBase, ProfileAINative)
+	var refused *PushedDiffRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("err = %v, want *PushedDiffRefusedError", err)
+	}
+	if len(refused.Paths) != 1 || refused.Paths[0] != ".github/workflows/ci.yml" {
+		t.Errorf("paths = %v, want only the workflow", refused.Paths)
+	}
+	if !strings.Contains(err.Error(), ".github/workflows/ci.yml") {
+		t.Errorf("error %q does not name the path", err.Error())
+	}
+	for _, dir := range g.dirs {
+		if dir != "/work/repo" {
+			t.Errorf("a guard command ran in %q, want the checkout", dir)
+		}
+	}
+}
+
+func TestCheckPushedDiff_ReviewGuideIsProtected(t *testing.T) {
+	g := newGuardExec("REVIEW.md\n", &orchestration.ExecResult{})
+	var refused *PushedDiffRefusedError
+	if err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative); !errors.As(err, &refused) || refused.Paths[0] != "REVIEW.md" {
+		t.Fatalf("err = %v, want REVIEW.md refused", err)
+	}
+	g = newGuardExec("docs/REVIEW.md\n.gitea/workflowsX\n", &orchestration.ExecResult{})
+	if err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative); err != nil {
+		t.Fatalf("err = %v, want a near miss to pass", err)
+	}
+}
+
+func TestCheckPushedDiff_CleanDiffPasses(t *testing.T) {
+	g := newGuardExec("pkg/x.go\nREADME.md\n", &orchestration.ExecResult{})
+	if err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative); err != nil {
+		t.Fatalf("err = %v, want a clean diff to pass", err)
+	}
+	if len(g.ran) != 2 {
+		t.Fatalf("ran = %v, want the paths line and gitleaks", g.ran)
+	}
+}
+
+func TestCheckPushedDiff_CredentialRefused(t *testing.T) {
+	planted := "ghp_" + strings.Repeat("a1B2", 9)
+	if redactSecrets(planted) == planted {
+		t.Fatal("the planted secret is not a shape redaction knows")
+	}
+	g := newGuardExec("pkg/x.go\n", &orchestration.ExecResult{
+		ExitCode: 1,
+		Stdout:   "Finding: token = " + planted + "\nRuleID: github-pat\nFile: pkg/x.go\n",
+		Stderr:   "leaks found: 1\n",
+	})
+	err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative)
+	var refused *PushedDiffRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("err = %v, want *PushedDiffRefusedError", err)
+	}
+	if !refused.Credentials {
+		t.Error("the refusal does not say a credential was found")
+	}
+	if !strings.Contains(refused.Evidence, "github-pat") {
+		t.Errorf("evidence = %q, want gitleaks' finding", refused.Evidence)
+	}
+	if strings.Contains(refused.Evidence, planted) || strings.Contains(err.Error(), planted) {
+		t.Fatal("the refusal carries the planted secret")
+	}
+}
+
+func TestCheckPushedDiff_MissingScannerIsAnOperatorFault(t *testing.T) {
+	g := newGuardExec("pkg/x.go\n", &orchestration.ExecResult{ExitCode: 127, Stderr: "sh: gitleaks: not found\n"})
+	err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative)
+	var unavailable *DiffGuardUnavailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("err = %v, want *DiffGuardUnavailableError", err)
+	}
+	if unavailable.Tool != "gitleaks" {
+		t.Errorf("tool = %q, want gitleaks", unavailable.Tool)
+	}
+}
+
+func TestCheckPushedDiff_ScannerErrorIsNotAPass(t *testing.T) {
+	g := newGuardExec("pkg/x.go\n", &orchestration.ExecResult{ExitCode: 2, Stderr: "boom\n"})
+	err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative)
+	if err == nil {
+		t.Fatal("a scanner that failed passed the diff")
+	}
+	var refused *PushedDiffRefusedError
+	if errors.As(err, &refused) {
+		t.Fatalf("err = %v, want an error, not a refusal", err)
+	}
+	g = &guardExec{answers: map[string]*orchestration.ExecResult{
+		DiffGuardPathsCommand(guardTestBase): {ExitCode: 128, Stderr: "fatal: bad revision\n"},
+	}}
+	if err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative); err == nil {
+		t.Fatal("a git diff that failed passed the diff")
+	}
+}
+
+func TestCheckPushedDiff_BadBaseRefused(t *testing.T) {
+	for _, base := range []string{"", "main; rm -rf /", "a b", "$(x)", "`x`"} {
+		g := &guardExec{}
+		err := CheckPushedDiff(g.exec, "/w", base, ProfileAINative)
+		var invalid *InvalidInputError
+		if !errors.As(err, &invalid) || invalid.Field != "base" {
+			t.Errorf("base %q: err = %v, want InvalidInputError on base", base, err)
+		}
+		if len(g.ran) != 0 {
+			t.Errorf("base %q: ran %v before refusing", base, g.ran)
+		}
+	}
+}
+
+func TestProtectedPaths_StandardHasNone(t *testing.T) {
+	if paths := ProtectedPaths(ProfileStandard); len(paths) != 0 {
+		t.Fatalf("standard protected paths = %v, want none", paths)
+	}
+	g := &guardExec{}
+	if err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileStandard); err != nil || len(g.ran) != 0 {
+		t.Fatalf("standard profile: err = %v, ran = %v; want nothing run", err, g.ran)
+	}
+	want := map[string]bool{"REVIEW.md": true, ".github/workflows/": true, ".gitea/workflows/": true}
+	for _, p := range ProtectedPaths(ProfileAINative) {
+		delete(want, p)
+	}
+	if len(want) != 0 {
+		t.Fatalf("ai-native protected paths miss %v", want)
+	}
+}
+
+// rebindAINative puts the rig's binding under the ai-native profile, with
+// the issue carrying the acceptance criteria the profile's readiness wants.
+func rebindAINative(t *testing.T, rig *runnerRig, mutate func(*ProjectBinding)) {
+	t.Helper()
+	if err := rig.rebind(context.Background(), func(b *ProjectBinding) {
+		ai := aiNativeBinding()
+		b.Profile = ai.Profile
+		b.Verification = ai.Verification
+		b.Reviewer = ai.Reviewer
+		b.Review.RequireIndependentReviewer = true
+		b.Review.RequireGreenChecks = true
+		b.MergeTrain.Disabled = false
+		b.Readiness.RequireAcceptanceCriteria = true
+		b.Readiness.SkipDependencies = false
+		if mutate != nil {
+			mutate(b)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.forge.mu.Lock()
+	rig.forge.issues[25].Body = "The thing is broken.\n\n## Acceptance criteria\n\n- [ ] the thing works\n"
+	rig.forge.mu.Unlock()
+}
+
+func (r *runnerRig) guardLinesRun() []string {
+	r.container.mu.Lock()
+	defer r.container.mu.Unlock()
+	var lines []string
+	for _, call := range r.container.execs {
+		if len(call.Cmd) == 3 && call.Cmd[0] == verificationShell &&
+			(strings.HasPrefix(call.Cmd[2], "git diff --no-renames") || strings.HasPrefix(call.Cmd[2], "gitleaks ")) {
+			lines = append(lines, call.Cmd[2])
+		}
+	}
+	return lines
+}
+
+func TestRunner_BypassedHookDoesNotReachReview(t *testing.T) {
+	rig := newRunnerRig(t)
+	rebindAINative(t, rig, func(b *ProjectBinding) {
+		b.MaxReviewRounds = 1
+		b.Forge.Labels[LabelEscalated] = "factory:escalated"
+	})
+	rig.container.scriptVerification(DiffGuardPathsCommand(guardTestBase), &orchestration.ExecResult{Stdout: "REVIEW.md\npkg/thing/x.go\n"})
+	rig.workerWrote()
+
+	err := rig.runner.Run(context.Background(), rig.job(t, "make test"))
+	var escalated *EscalatedError
+	if !errors.As(err, &escalated) {
+		t.Fatalf("Run err = %v, want an escalation", err)
+	}
+	if !strings.Contains(escalated.Reason, "the pushed diff was refused") {
+		t.Errorf("escalation reason = %q", escalated.Reason)
+	}
+	prompts := rig.agents.promptTexts()
+	if len(prompts) != 2 {
+		t.Fatalf("prompts = %d, want the first turn and one round", len(prompts))
+	}
+	if !strings.Contains(prompts[1], "REVIEW.md") {
+		t.Errorf("the round did not name the protected path:\n%s", prompts[1])
+	}
+	rig.forge.mu.Lock()
+	prs := len(rig.forge.prs)
+	rig.forge.mu.Unlock()
+	if prs != 0 {
+		t.Fatalf("a refused diff reached review: %d pull request(s)", prs)
+	}
+}
+
+func TestRunner_DiffGuardMissingScannerParks(t *testing.T) {
+	rig := newRunnerRig(t)
+	rebindAINative(t, rig, nil)
+	rig.container.scriptVerification(DiffGuardPathsCommand(guardTestBase), &orchestration.ExecResult{Stdout: "pkg/thing/x.go\n"})
+	rig.container.scriptVerification(DiffGuardCredentialsCommand(guardTestBase), &orchestration.ExecResult{ExitCode: 127, Stderr: "sh: gitleaks: not found\n"})
+	rig.workerWrote()
+
+	job := rig.job(t, "make test")
+	if err := rig.runner.Run(context.Background(), job); err != nil && !errors.Is(err, ErrRunner) {
+		t.Fatalf("Run: %v", err)
+	}
+	parked := job.Parked()
+	if parked == nil {
+		t.Fatal("the task was not parked")
+	}
+	if parked.FaultClass != orchestration.FaultConfigError {
+		t.Fatalf("park fault class = %q, want %q", parked.FaultClass, orchestration.FaultConfigError)
+	}
+	if prompts := rig.agents.promptTexts(); len(prompts) != 1 {
+		t.Fatalf("prompts = %d, want the first turn only: a missing scanner charges no round", len(prompts))
+	}
+}
+
+func TestRunner_NoProfileRunsNoDiffGuard(t *testing.T) {
+	rig := newRunnerRig(t)
+	rig.rebindVerification(t, "true")
+	rig.workerWrote()
+	rig.verdictOnPublish("APPROVED", "lgtm")
+	if err := rig.runner.Run(context.Background(), rig.job(t, "true")); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if lines := rig.guardLinesRun(); len(lines) != 0 {
+		t.Fatalf("a binding with no profile ran the diff guard: %v", lines)
+	}
+}
