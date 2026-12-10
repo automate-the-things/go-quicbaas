@@ -30,7 +30,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -1747,34 +1746,14 @@ func (s *Server) startBackupManager() error {
 		storageBackend = "local"
 	}
 
-	// Build storage config from backup config. A literal local backend
-	// with no named path keeps backups under backup.work_dir when it is
-	// set (prefix "backups"), as earlier releases did, else under
-	// <data_dir>/backups. The manager creates its scratch space as a fresh
-	// subdirectory of the work directory and on close removes only that
-	// subdirectory, so backups sharing the work tree survive.
-	//
-	// backup.storage_backend names an entry of object_storage.backends when
-	// one exists: that entry's type and settings (bucket, credentials, path)
-	// are used. Otherwise the name is itself the backend type.
-	storageConfig := map[string]string{}
-	namedTarget := false
-	if named := s.config.ObjectStorage.Backends[storageBackend]; named != nil {
-		namedTarget = true
-		storageBackend = named.Type
-		if named.Config != nil {
-			storageConfig = maps.Clone(named.Config)
-		}
-	}
-	if storageConfig["prefix"] == "" {
+	// Build storage config from backup config
+	storageConfig := make(map[string]string)
+	if s.config.Backup.WorkDir != "" {
+		storageConfig["path"] = s.config.Backup.WorkDir
 		storageConfig["prefix"] = "backups"
-	}
-	if strings.EqualFold(storageBackend, "local") && storageConfig["path"] == "" {
-		if s.config.Backup.WorkDir != "" {
-			storageConfig["path"] = s.config.Backup.WorkDir
-		} else {
-			storageConfig["path"] = filepath.Join(s.config.Storage.DataDir, "backups")
-		}
+	} else {
+		storageConfig["path"] = filepath.Join(s.config.Storage.DataDir, "backups")
+		storageConfig["prefix"] = "backups"
 	}
 
 	// Determine compression type
@@ -1795,8 +1774,7 @@ func (s *Server) startBackupManager() error {
 	var encryptionKey []byte
 	switch s.config.Backup.DefaultEncryption {
 	case "aes-256-gcm":
-		switch {
-		case s.config.Backup.EncryptionKey != "":
+		if s.config.Backup.EncryptionKey != "" {
 			encryption = backup.EncryptionAES256GCM
 			var err error
 			encryptionKey, err = base64.StdEncoding.DecodeString(s.config.Backup.EncryptionKey)
@@ -1806,17 +1784,10 @@ func (s *Server) startBackupManager() error {
 			if len(encryptionKey) != 32 {
 				return api.NewEncryptionKeySizeError("server.startBackupManager", 32, len(encryptionKey))
 			}
-		case namedTarget || !strings.EqualFold(storageBackend, "local"):
-			// Never fall back to plaintext for a named object_storage
-			// target or a non-local backend: it would receive unencrypted
-			// backups the operator asked to encrypt.
-			return api.NewConfigValidationError("server.startBackupManager",
-				"backup.default_encryption aes-256-gcm needs backup.encryption_key; set the key or set default_encryption to none")
-		default:
-			// The unnamed local default stays on this host: keep booting
-			// default configs, unencrypted, with a warning.
-			s.logger.WithFields(map[string]interface{}{"component": "server"}).Warn(
-				"backup.default_encryption aes-256-gcm without backup.encryption_key: local backups are written unencrypted")
+		} else {
+			s.logger.WithFields(map[string]interface{}{
+				"component": "server",
+			}).Warn("AES-256-GCM encryption configured but no key provided, disabling backup encryption")
 			encryption = backup.EncryptionNone
 		}
 	case "none", "":

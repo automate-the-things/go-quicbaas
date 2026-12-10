@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -30,7 +29,6 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
-	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
@@ -168,29 +166,6 @@ func TestServerBackup_WorkDirLayoutSurvivesUpgrade(t *testing.T) {
 	got, err := kv.Get(ctx, "backup-test/k1")
 	require.NoError(t, err)
 	assert.Equal(t, "v1", string(got))
-}
-
-// TestServerBackup_NamedTargetRefusesMissingKey: aes-256-gcm with no key
-// must not start the manager (and so never write plaintext to the target).
-func TestServerBackup_NamedTargetRefusesMissingKey(t *testing.T) {
-	srv := newBackupTestServer(t)
-	namedDir := t.TempDir()
-	srv.config.ObjectStorage.Backends = map[string]*config.StorageBackendConfig{
-		"primary": {Type: "local", Config: map[string]string{"path": namedDir}},
-	}
-	srv.config.Backup.StorageBackend = "primary"
-	srv.config.Backup.DefaultEncryption = "aes-256-gcm"
-	srv.config.Backup.EncryptionKey = ""
-	startBackupTestNode(t, srv)
-
-	err := srv.startBackupManager()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "backup.encryption_key")
-	assert.Contains(t, err.Error(), "aes-256-gcm")
-	assert.Nil(t, srv.backupManager)
-	entries, err := os.ReadDir(namedDir)
-	require.NoError(t, err)
-	assert.Empty(t, entries, "nothing is written to the named target")
 }
 
 func TestServerBackup_NoNodeFailsClosed(t *testing.T) {

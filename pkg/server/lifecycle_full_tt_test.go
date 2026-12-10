@@ -256,7 +256,6 @@ func TestServer_InitializeAndShutdown_TT_WithObjectStorageAndKMS(t *testing.T) {
 	srv.config.ObjectStorage.Enabled = true
 	srv.config.KMS.Enabled = true
 	srv.config.Backup.Enabled = true
-	srv.config.Backup.EncryptionKey = testBackupEncryptionKey()
 
 	require.NoError(t, srv.initialize(), "feature-rich initialize must succeed")
 	require.NotNil(t, srv.catalogManager, "catalog manager must be started")
@@ -312,7 +311,6 @@ func TestServer_InitializeAndShutdown_TT_FullStackNetworkGRPC(t *testing.T) {
 	srv.config.ObjectStorage.Enabled = true
 	srv.config.KMS.Enabled = true
 	srv.config.Backup.Enabled = true
-	srv.config.Backup.EncryptionKey = testBackupEncryptionKey()
 	srv.config.Messaging.Enabled = true
 	srv.config.Messaging.WatchBridge.Enabled = true
 	srv.config.Orchestration.Enabled = true
@@ -489,7 +487,6 @@ func TestServer_Shutdown_TT_StopFailuresCollected(t *testing.T) {
 	srv := withTempServer(t)
 	srv.config.Server.Embedded = false
 	srv.config.Backup.Enabled = true
-	srv.config.Backup.EncryptionKey = testBackupEncryptionKey()
 	srv.config.Server.REST.Enabled = true
 	srv.config.Server.REST.Port = getFreePort(t)
 
