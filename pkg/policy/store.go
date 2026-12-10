@@ -109,6 +109,17 @@ func (s *Store) Get(ctx context.Context, tenant string, kind Kind, name string) 
 	return s.decode(ctx, tenant, kind, name, raw)
 }
 
+// Evaluate loads tenant's document kind/name, verifying it as Get does, and
+// decides input with the engine's evaluator for its kind. An absent document
+// is ErrNotFound; one that does not verify is refused, never evaluated.
+func (s *Store) Evaluate(ctx context.Context, tenant string, kind Kind, name string, input any) (Decision, error) {
+	loaded, err := s.Get(ctx, tenant, kind, name)
+	if err != nil {
+		return Decision{}, err
+	}
+	return s.engine.Evaluate(ctx, loaded, input)
+}
+
 // List reads and verifies every document of kind in tenant's store. It fails
 // closed: the first document that does not verify fails the whole List.
 func (s *Store) List(ctx context.Context, tenant string, kind Kind) ([]*Loaded, error) {

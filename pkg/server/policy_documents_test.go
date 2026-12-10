@@ -204,3 +204,13 @@ func TestPolicyDocuments_AttachSetsServiceOnFacade(t *testing.T) {
 	// A facade without the setter is left as is, without a panic.
 	assert.NotPanics(t, func() { s.attachPolicyDocumentService(&policyDocumentsPlainFacade{}) })
 }
+
+// TestPolicyEvaluator_UnavailableServiceHasNoDocument proves the intake gate's
+// evaluator reads a server without the document service as holding no
+// document, so intake falls back to the Go default rather than refusing.
+func TestPolicyEvaluator_UnavailableServiceHasNoDocument(t *testing.T) {
+	_, err := policyEvaluator{s: &Server{}}.Evaluate(context.Background(), "acme", policy.KindAdmission, "proj-1", nil)
+	if !errors.Is(err, policy.ErrNotFound) {
+		t.Fatalf("err = %v, want policy.ErrNotFound", err)
+	}
+}

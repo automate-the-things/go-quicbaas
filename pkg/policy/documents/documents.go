@@ -95,3 +95,10 @@ func (s *Service) Get(ctx context.Context, tenant string, kind policy.Kind, name
 	}
 	return l.Document(), nil
 }
+
+// Evaluate decides input against tenant's document kind/name: the document
+// is read from the store, verified, and run by the engine's evaluator for its
+// kind. An absent document is policy.ErrNotFound.
+func (s *Service) Evaluate(ctx context.Context, tenant string, kind policy.Kind, name string, input any) (policy.Decision, error) {
+	return s.store.Evaluate(ctx, tenant, kind, name, input)
+}
