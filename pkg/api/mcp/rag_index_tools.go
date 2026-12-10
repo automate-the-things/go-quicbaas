@@ -20,7 +20,6 @@ package mcp
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -160,7 +159,7 @@ func (r *ToolRegistry) executeRAGIndexFile(ctx context.Context, args map[string]
 		return nil, api.NewServiceUnavailableError("vector")
 	}
 
-	content, err := os.ReadFile(readPath)
+	content, err := readInIngestRoot(r.ragIngestRoot, readPath)
 	if err != nil {
 		return nil, &RAGIndexFileReadError{Path: filePath, Cause: err}
 	}
@@ -280,12 +279,12 @@ func (r *ToolRegistry) executeRAGIndexProject(ctx context.Context, args map[stri
 	for i, filePath := range matches {
 		readPath := readPaths[i]
 
-		info, statErr := os.Stat(readPath)
+		info, statErr := statInIngestRoot(r.ragIngestRoot, readPath)
 		if statErr != nil || info.IsDir() {
 			continue
 		}
 
-		content, readErr := os.ReadFile(readPath)
+		content, readErr := readInIngestRoot(r.ragIngestRoot, readPath)
 		if readErr != nil {
 			continue
 		}

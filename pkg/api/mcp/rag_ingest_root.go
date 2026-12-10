@@ -16,6 +16,8 @@
 package mcp
 
 import (
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -116,4 +118,51 @@ func confineToIngestRoot(root, p string) (string, error) {
 		return "", &RAGIndexPathOutsideRootError{Path: p}
 	}
 	return resolved, nil
+}
+
+// openIngestRoot opens an os.Root on the resolved ingest root and returns it
+// with readPath's name relative to that root. readPath is a path returned by
+// confineToIngestRoot.
+func openIngestRoot(root, readPath string) (*os.Root, string, error) {
+	absRoot, err := filepath.Abs(filepath.Clean(root))
+	if err != nil {
+		return nil, "", &RAGIngestRootUnresolvedError{Cause: err}
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return nil, "", &RAGIngestRootUnresolvedError{Cause: err}
+	}
+	rel, err := filepath.Rel(resolvedRoot, readPath)
+	if err != nil {
+		return nil, "", &RAGIndexPathOutsideRootError{Path: readPath}
+	}
+	r, err := os.OpenRoot(resolvedRoot)
+	if err != nil {
+		return nil, "", &RAGIngestRootUnresolvedError{Cause: err}
+	}
+	return r, rel, nil
+}
+
+// readInIngestRoot reads readPath (as returned by confineToIngestRoot)
+// through an os.Root opened on the ingest root, so a file or directory
+// element replaced by a symlink leaving the root after the check is refused
+// at read time.
+func readInIngestRoot(root, readPath string) ([]byte, error) {
+	r, rel, err := openIngestRoot(root, readPath)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return r.ReadFile(rel)
+}
+
+// statInIngestRoot stats readPath (as returned by confineToIngestRoot)
+// through an os.Root opened on the ingest root.
+func statInIngestRoot(root, readPath string) (fs.FileInfo, error) {
+	r, rel, err := openIngestRoot(root, readPath)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return r.Stat(rel)
 }
