@@ -173,7 +173,7 @@ func TestMCPQRDBTimeSeriesClientRoundTripsWithBearer(t *testing.T) {
 		})
 
 	// The quicbaas client installs WithMCPAuthToken (or WithAuthToken) this way.
-	tr, err := New(&transport.Config{Address: url, Timeout: 5 * time.Second}, WithAuthToken(token))
+	tr, err := New(&transport.Config{Address: url, Timeout: 5 * time.Second}, WithAuthToken(token), WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

@@ -232,6 +232,7 @@ func TestTransportRequest(t *testing.T) {
 			WithBaseURL(server.URL),
 			WithHeader("X-Custom", "custom-value"),
 			WithAuthToken("test-token"),
+			WithInsecurePlaintextCredentials(),
 		)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
