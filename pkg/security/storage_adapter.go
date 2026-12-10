@@ -17,13 +17,13 @@ package security
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"sync"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
@@ -121,8 +121,7 @@ func (a *ObjStoreAdapter) Scan(ctx context.Context, prefix string, fn func(strin
 func (a *ObjStoreAdapter) Exists(ctx context.Context, key string) (bool, error) {
 	reader, err := a.objstore.GetWithContext(ctx, key)
 	if err != nil {
-		var notFound *api.NotFoundError
-		if errors.As(err, &notFound) {
+		if dberrors.IsNotFound(err) {
 			return false, nil
 		}
 		return false, err
