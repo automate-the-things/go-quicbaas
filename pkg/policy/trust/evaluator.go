@@ -37,7 +37,8 @@ var _ policy.Evaluator = Evaluator{}
 // Kind is policy.KindTrust.
 func (Evaluator) Kind() policy.Kind { return policy.KindTrust }
 
-func parseSpec(raw json.RawMessage) (orchestration.TrustPolicy, error) {
+// ParseSpec decodes a trust document's spec into the tenant's trust policy; an empty or unknown policy name is an error.
+func ParseSpec(raw json.RawMessage) (orchestration.TrustPolicy, error) {
 	var s Spec
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -54,7 +55,7 @@ func parseSpec(raw json.RawMessage) (orchestration.TrustPolicy, error) {
 
 // Validate accepts a spec naming a known trust policy.
 func (Evaluator) Validate(raw json.RawMessage) error {
-	_, err := parseSpec(raw)
+	_, err := ParseSpec(raw)
 	return err
 }
 
@@ -63,7 +64,7 @@ func (Evaluator) Validate(raw json.RawMessage) error {
 // a deny with the violation's reason; an allow's reason names the resolved
 // level.
 func (Evaluator) Evaluate(_ context.Context, raw json.RawMessage, input any) (policy.Decision, error) {
-	tenant, err := parseSpec(raw)
+	tenant, err := ParseSpec(raw)
 	if err != nil {
 		return policy.Decision{}, err
 	}
