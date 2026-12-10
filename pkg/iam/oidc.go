@@ -1342,27 +1342,51 @@ func (p *OIDCProvider) handleRefreshTokenGrant(ctx context.Context, req *TokenRe
 		return nil, err
 	}
 
-	// Rotate: the presented credential is consumed. generateTokenResponse mints
-	// its replacement, so leaving the old one live would let a captured refresh
-	// token be replayed for the rest of its TTL (OAuth 2.1 §4.13.2). It is
-	// consumed only while still live, so of concurrent redemptions of one
-	// credential exactly one is granted.
-	consumed, err := consumeRefreshToken(withTokenTenant(ctx, token.TenantID), p.tokenService.storage, token.JTI)
+	// Mint first. Refresh tokens inherit audience from original token (no
+	// resource param), and the SESSION IDENTIFIER the login established: a
+	// rotation renews a session, it does not start one, so the renewed bearer
+	// must carry the sid its login handed out. A session recorded before the
+	// claim existed carries none, and the renewed token gets a fresh one —
+	// which reads to a client as a new session rather than as the same one,
+	// the safe direction.
+	//
+	// The presented credential is untouched until the replacement exists, so
+	// a mint failure leaves it usable rather than stranding the session.
+	tenantCtx := withTokenTenant(ctx, token.TenantID)
+	var accessJTI string
+	resp, err := p.generateTokenResponseForSession(ctx, user, token.ClientID, scopes, "", "", cnf,
+		grantSession{ID: refreshedSessionID(token), Renewal: true, RefreshScopes: token.Scopes, mintedAccessJTI: &accessJTI})
 	if err != nil {
+		if accessJTI != "" {
+			_ = p.tokenService.storage.RevokeToken(tenantCtx, accessJTI)
+		}
+		return nil, err
+	}
+	// abandon revokes, best effort, what this call minted.
+	abandon := func() {
+		if accessJTI != "" {
+			_ = p.tokenService.storage.RevokeToken(tenantCtx, accessJTI)
+		}
+		if minted, err := p.tokenService.storage.GetTokenByValue(ctx, resp.RefreshToken); err == nil {
+			_ = p.tokenService.storage.RevokeToken(tenantCtx, minted.JTI)
+		}
+	}
+
+	// Rotate last: the presented credential is consumed, so a captured refresh
+	// token cannot be replayed for the rest of its TTL (OAuth 2.1 §4.13.2). It
+	// is consumed only while still live, so of concurrent redemptions of one
+	// credential exactly one is granted, and every other one revokes what it
+	// minted.
+	consumed, err := consumeRefreshToken(tenantCtx, p.tokenService.storage, token.JTI)
+	if err != nil {
+		abandon()
 		return nil, NewOAuthError(ErrOAuthServerError, "failed to rotate refresh token")
 	}
 	if !consumed {
+		abandon()
 		return nil, NewOAuthError(ErrOAuthInvalidGrant, "refresh token revoked")
 	}
-
-	// Refresh tokens inherit audience from original token (no resource param),
-	// and the SESSION IDENTIFIER the login established: a rotation renews a
-	// session, it does not start one, so the renewed bearer must carry the sid
-	// its login handed out. A session recorded before the claim existed carries
-	// none, and the renewed token gets a fresh one — which reads to a client as
-	// a new session rather than as the same one, the safe direction.
-	return p.generateTokenResponseForSession(ctx, user, token.ClientID, scopes, "", "", cnf,
-		grantSession{ID: refreshedSessionID(token), Renewal: true, RefreshScopes: token.Scopes})
+	return resp, nil
 }
 
 // refreshGrantScopes returns the scope a refresh_token grant issues (OAuth 2.1
@@ -1464,6 +1488,10 @@ type grantSession struct {
 	// keeps the presented refresh token's scope (draft-ietf-oauth-v2-1-16
 	// §4.3.3). Nil means the refresh token carries the access token's scope.
 	RefreshScopes []string
+
+	// mintedAccessJTI, when set, receives the JTI of the access token this
+	// grant minted, so a caller that fails after minting can revoke it.
+	mintedAccessJTI *string
 }
 
 // generateTokenResponse mints the credential set for a FRESH login: the access
@@ -1522,6 +1550,9 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 	accessToken, err := p.tokenService.GenerateAccessToken(ctx, accessClaims)
 	if err != nil {
 		return nil, NewOAuthError(ErrOAuthServerError, "failed to generate access token")
+	}
+	if session.mintedAccessJTI != nil {
+		*session.mintedAccessJTI = accessJTI
 	}
 
 	// Generate refresh token. The session context is frozen here so a renewal
