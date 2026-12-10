@@ -31,7 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/api/caadapter"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
@@ -239,7 +239,7 @@ func TestCallerTenantCA_TCGRefusesNonSystem(t *testing.T) {
 	}
 	for name, ctx := range map[string]context.Context{"tenant": acmeCtx, "anonymous": context.Background()} {
 		for i, err := range calls4(ctx) {
-			require.ErrorIs(t, err, caadapter.ErrXKMSCATCGTenantUnsupported, "%s call %d", name, i)
+			require.ErrorIs(t, err, xkmsca.ErrXKMSCATCGTenantUnsupported, "%s call %d", name, i)
 		}
 	}
 	require.Zero(t, calls.Load(), "a refused TCG call never reaches the CA")
@@ -295,7 +295,7 @@ func TestKeystoreCA_TCGRefusesNonSystemTenant(t *testing.T) {
 	}
 	for _, c := range calls[:2] {
 		_, err := callAs(t, services, acmeCtx, keystore, c.method, c.req)
-		require.ErrorContains(t, err, caadapter.ErrXKMSCATCGTenantUnsupported.Error(), "%s is refused by the tenant guard", c.method)
+		require.ErrorContains(t, err, xkmsca.ErrXKMSCATCGTenantUnsupported.Error(), "%s is refused by the tenant guard", c.method)
 	}
 }
 

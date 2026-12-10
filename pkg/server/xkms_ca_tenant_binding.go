@@ -22,7 +22,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/api/caadapter"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -126,7 +126,7 @@ func (c callerTenantCA) IssueCertificateRaw(
 	if c.trustDomain == "" || tenant == "" || c.issuer == nil {
 		return c.CA.IssueCertificateRaw(ctx, commonName, organization, sans, validityDays, profile, algorithm, tenant)
 	}
-	req := caadapter.KeypairCertificateRequest(commonName, organization, sans, validityDays, profile, tenant, c.trustDomain)
+	req := xkmsca.KeypairCertificateRequest(commonName, organization, sans, validityDays, profile, tenant, c.trustDomain)
 	issued, err := c.issuer.IssueCertificateWithProfile(ctx, req, profile)
 	if err != nil {
 		return nil, nil, nil, "", err
@@ -145,7 +145,7 @@ func (c callerTenantCA) IssueCertificateRaw(
 }
 
 // tcgCallerAllowed refuses TCG issuance for any caller but the system
-// tenant, as caadapter.tcgRequest does on every other transport: the pinned
+// tenant, as xkmsca.tcgRequest does on every other transport: the pinned
 // go-xkms records no issuing tenant on TCG certificates, so a tenant could
 // never revoke one. An absent identity is refused too (fail closed).
 func tcgCallerAllowed(ctx context.Context) error {
@@ -153,7 +153,7 @@ func tcgCallerAllowed(ctx context.Context) error {
 	if id != nil && qrdbsdk.IdentityIsSystemTenant(id) {
 		return nil
 	}
-	return caadapter.ErrXKMSCATCGTenantUnsupported
+	return xkmsca.ErrXKMSCATCGTenantUnsupported
 }
 
 // IssueEKCertificateRaw forwards to the wrapped TCG CA, for the system tenant

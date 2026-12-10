@@ -21,7 +21,7 @@ import (
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/api/caadapter"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
 
@@ -34,8 +34,8 @@ func TestTrustedCAService_ServesTheAdoptedCAWithoutTheRESTTag(t *testing.T) {
 	srv := &Server{xkmsCA: newFakeTrustedCA(t), config: &config.Config{}}
 	ca := srv.trustedCAService()
 	require.NotNil(t, ca)
-	_, ok := ca.(*caadapter.XKMSCAServicer)
-	assert.True(t, ok, "the adapter is the shared go-xkms CA servicer, not a REST-only type")
+	_, ok := ca.(xkmsca.Servicer)
+	assert.True(t, ok, "the adapter is pkg/api/xkmsca's servicer, the one REST and MCP serve")
 	// The embedded transport's Security().TCGCA() type-asserts the same adapter.
 	_, ok = ca.(xkmstransport.TCGCAService)
 	assert.True(t, ok, "the wired adapter also serves go-xkms's TCGCAService")

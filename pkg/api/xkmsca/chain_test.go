@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package caadapter
+package xkmsca
 
 import (
 	"bytes"
@@ -28,7 +28,7 @@ import (
 // the chain in CACertificatePEM and leaves ChainPEM empty.
 func TestXKMSCAServicer_IssueCertificateReturnsTheCAChain(t *testing.T) {
 	ca := testca.New(t, "chain-ca")
-	s := NewXKMSCAServicer(ca, "")
+	s := New(ca, "")
 
 	resp, err := s.IssueCertificate(context.Background(), &xkmstransport.IssueCertificateRequest{
 		CommonName:   "leaf.example.test",
