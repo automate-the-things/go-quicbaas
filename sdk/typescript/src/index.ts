@@ -37,8 +37,6 @@ export type {
   BootstrapClient,
   ClusterClient,
   BackupClient,
-  /** @deprecated Use BarrierClient. */
-  SealClient,
   SecretsClient,
   UpdateUserRequest,
   UpdateTenantRequest,
@@ -67,6 +65,10 @@ export type {
   TimeSeriesClient,
   TSPoint,
   TSQueryResponse,
+  TSQueryRequest,
+  TSGroupedResult,
+  TSDeleteSeriesOptions,
+  TSRetentionPolicy,
   ObjectsClient,
   ObjectEntry,
   ObjectListResponse,
@@ -95,6 +97,10 @@ export type {
   ListProvidersRequest,
   ListProvidersResponse,
   SetProviderStatusResponse,
+  EmbeddingCacheStats,
+  ClearEmbeddingCacheRequest,
+  ClearEmbeddingCacheResponse,
+  EmbeddingProviderDetails,
 } from './embedding_sdk.js';
 export type {
   MessagingClient,
@@ -107,6 +113,14 @@ export type {
   DeleteChannelResponse,
   PublishRequest,
   PublishResponse,
+  SubscribeRequest,
+  MessagingSubscription,
+  SubscribeResponse,
+  UnsubscribeResponse,
+  MessagingStats,
+  MessagingChannelStats,
+  MessagingDedupEntry,
+  MessagingDedupStats,
 } from './messaging_sdk.js';
 export type {
   SchedulerClient,
@@ -272,6 +286,7 @@ export type {
 export type {
   CryptoClient,
   HashAlgorithm as CryptoHashAlgorithm,
+  SignaturePadding as CryptoSignaturePadding,
   CryptoEncryptRequest,
   CryptoEncryptResponse,
   CryptoDecryptRequest,

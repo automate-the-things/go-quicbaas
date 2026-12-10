@@ -129,18 +129,12 @@ import type {
   DisableFleetNodeResponse,
   EnableFleetNodeRequest,
   EnableFleetNodeResponse,
-  RekeyRequest,
-  RekeyResponse,
   RotateKeyResponse,
-  RotateRootKeyResponse,
   RotateSecretResponse,
   RotateSessionAccountRequest,
   RotateSessionAccountResponse,
   ListSecretVersionsResponse,
   SetDefaultKeyResponse,
-  SealInitRequest,
-  SealInitResponse,
-  SealStatus,
   BarrierStatusResponse,
   BarrierInitRequest,
   BarrierUnsealRequest,
@@ -205,8 +199,6 @@ import type {
   StoreSecretRequest,
   SubscribeSessionEventsRequest,
   Task,
-  UnsealRequest,
-  UnsealResponse,
   WorkflowDefinition,
   AttentionItem,
   AttentionResolveRequest,
@@ -719,7 +711,48 @@ export interface TSPoint {
 // TSQueryResponse holds the results of a time-series query.
 export interface TSQueryResponse {
   points: TSPoint[];
+  // count is derived by the client as points.length; the server does not send it.
   count: number;
+  // aggregated_value is set when the query asked for an aggregation without an interval.
+  aggregated_value?: number;
+  // grouped_results is set when the query asked for group_by.
+  grouped_results?: TSGroupedResult[];
+}
+
+// TSQueryRequest is the body of POST /api/v1/timeseries/query.
+// start_time and end_time are RFC 3339 timestamps.
+export interface TSQueryRequest {
+  metric: string;
+  start_time: string;
+  end_time: string;
+  tags?: Record<string, string>;
+  aggregation?: string;
+  interval_seconds?: number;
+  group_by?: string[];
+  limit?: number;
+  // percentile is on a 0-100 scale (e.g. 95), used with aggregation "percentile".
+  percentile?: number;
+}
+
+// TSGroupedResult is one group of a group_by query.
+export interface TSGroupedResult {
+  tags: Record<string, string>;
+  points?: TSPoint[];
+  aggregated_value?: number;
+}
+
+// TSRetentionPolicy is a metric's retention policy.
+export interface TSRetentionPolicy {
+  duration_seconds: number;
+  resolution_seconds?: number;
+  aggregation?: string;
+}
+
+// TSDeleteSeriesOptions narrows a deleteSeries call to tags and a time range.
+export interface TSDeleteSeriesOptions {
+  tags?: Record<string, string>;
+  start_time?: string;
+  end_time?: string;
 }
 
 // TimeSeriesClient provides time-series write and query operations.
@@ -731,21 +764,23 @@ export interface TimeSeriesClient {
 
   // query queries time-series data for a metric over a time range.
   // Maps to POST /api/v1/timeseries/query
-  query(req: {
-    metric: string;
-    start?: string;
-    end?: string;
-    tags?: Record<string, string>;
-    limit?: number;
-  }): Promise<TSQueryResponse>;
+  query(req: TSQueryRequest): Promise<TSQueryResponse>;
 
   // listMetrics returns all known metric names.
   // Maps to GET /api/v1/timeseries/metrics
   listMetrics(): Promise<string[]>;
 
-  // deleteSeries deletes all data for a metric.
-  // Maps to DELETE /api/v1/timeseries/series
-  deleteSeries(metric: string): Promise<void>;
+  // deleteSeries deletes data for a metric, optionally narrowed by tags and time range.
+  // Maps to DELETE /api/v1/timeseries/series with a JSON body.
+  deleteSeries(metric: string, opts?: TSDeleteSeriesOptions): Promise<void>;
+
+  // getRetention returns the metric's retention policy, or null when none is set.
+  // Maps to GET /api/v1/timeseries/retention/{metric}
+  getRetention(metric: string): Promise<TSRetentionPolicy | null>;
+
+  // setRetention sets the metric's retention policy.
+  // Maps to PUT /api/v1/timeseries/retention/{metric} with body {"policy": {...}}.
+  setRetention(metric: string, policy: TSRetentionPolicy): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1017,13 +1052,12 @@ export interface SecretsClient {
 }
 
 // ---------------------------------------------------------------------------
-// Barrier sub-client (replaces SealClient)
+// Barrier sub-client
 // ---------------------------------------------------------------------------
 
 // BarrierClient manages the cryptographic barrier that protects data at
 // rest. Paths: /api/v1/barrier. Mirrors go-qrdb's transport.BarrierClient
-// surface. Replaces the legacy SealClient interface; existing
-// SealClient-typed callers continue to work via the deprecation alias below.
+// surface. The barrier is go-qrdb's; the SDK has no seal client of its own.
 export interface BarrierClient {
   // status returns the current sealed/unsealed state of the barrier.
   // Maps to GET /api/v1/barrier/status.
@@ -1126,25 +1160,6 @@ export interface TenantBarrierClient {
   // tenantBarrierStatus returns the current state of the tenant's barrier.
   // Maps to GET /api/v1/tenants/{id}/barrier/status.
   tenantBarrierStatus(tenantId: string): Promise<TenantBarrierStatusResponse>;
-}
-
-/**
- * SealClient is the legacy alias for BarrierClient. Its surface is preserved
- * for one release so existing callers continue to compile. New code must use
- * BarrierClient directly.
- *
- * The runtime RestSealClient wraps RestBarrierClient and emits a single
- * deprecation warning per construction. See rest.ts for the implementation.
- *
- * @deprecated Use BarrierClient. The Seal* surface will be removed one
- *   release after the Barrier unification ships.
- */
-export interface SealClient {
-  status(): Promise<SealStatus>;
-  unseal(req: UnsealRequest): Promise<UnsealResponse>;
-  seal(): Promise<void>;
-  rekey(req: RekeyRequest): Promise<RekeyResponse>;
-  rotateRootKey(): Promise<RotateRootKeyResponse>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1424,7 +1439,7 @@ export interface Client {
   readonly dynamicSecrets: DynamicSecretsClient;
   /**
    * barrier is the canonical surface for sealed-storage operations.
-   * Replaces the legacy seal accessor; new code must use barrier.
+   * The barrier is go-qrdb's; there is no separate seal accessor.
    */
   readonly barrier: BarrierClient;
   /**
@@ -1445,11 +1460,6 @@ export interface Client {
   readonly cluster: ClusterClient;
   /** Path: /api/v1/backups */
   readonly backups: BackupClient;
-  /**
-   * @deprecated Use barrier. Kept for one release so existing callers
-   * continue to compile. The seal accessor proxies to barrier.
-   */
-  readonly seal: SealClient;
   /**
    * sshKeys is the legacy flat accessor for backward compatibility.
    * Existing callers using client.sshKeys.list()/create()/get()/remove()
