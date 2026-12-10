@@ -29,18 +29,26 @@ func (g *guardExec) exec(spec *orchestration.ExecSpec) (*orchestration.ExecResul
 	return nil, &InvalidInputError{Field: "cmd", Message: "unscripted: " + spec.Cmd[2]}
 }
 
-const guardTestBase = "main"
+const (
+	guardTestBaseCommit = "base-head-0"
+	guardTestHead       = "head-1"
+
+	// rigPublishedHead is the commit the runner rig's publisher answers for
+	// rev-parse refs/heads/<branch> in the attempt's checkout, so it is the
+	// head the daemon publishes and records as the delivery's head there.
+	rigPublishedHead = "cloned-api"
+)
 
 func newGuardExec(paths string, gitleaks *orchestration.ExecResult) *guardExec {
 	return &guardExec{answers: map[string]*orchestration.ExecResult{
-		DiffGuardPathsCommand(guardTestBase):       {Stdout: paths},
-		DiffGuardCredentialsCommand(guardTestBase): gitleaks,
+		DiffGuardPathsCommand(guardTestBaseCommit, guardTestHead):       {Stdout: paths},
+		DiffGuardCredentialsCommand(guardTestBaseCommit, guardTestHead): gitleaks,
 	}}
 }
 
 func TestCheckPushedDiff_ProtectedPathRefused(t *testing.T) {
 	g := newGuardExec(".github/workflows/ci.yml\npkg/x.go\n", &orchestration.ExecResult{})
-	err := CheckPushedDiff(g.exec, "/work/repo", guardTestBase, ProfileAINative)
+	err := CheckPushedDiff(g.exec, "/work/repo", guardTestBaseCommit, guardTestHead, ProfileAINative)
 	var refused *PushedDiffRefusedError
 	if !errors.As(err, &refused) {
 		t.Fatalf("err = %v, want *PushedDiffRefusedError", err)
@@ -61,18 +69,18 @@ func TestCheckPushedDiff_ProtectedPathRefused(t *testing.T) {
 func TestCheckPushedDiff_ReviewGuideIsProtected(t *testing.T) {
 	g := newGuardExec("REVIEW.md\n", &orchestration.ExecResult{})
 	var refused *PushedDiffRefusedError
-	if err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative); !errors.As(err, &refused) || refused.Paths[0] != "REVIEW.md" {
+	if err := CheckPushedDiff(g.exec, "/w", guardTestBaseCommit, guardTestHead, ProfileAINative); !errors.As(err, &refused) || refused.Paths[0] != "REVIEW.md" {
 		t.Fatalf("err = %v, want REVIEW.md refused", err)
 	}
 	g = newGuardExec("docs/REVIEW.md\n.gitea/workflowsX\n", &orchestration.ExecResult{})
-	if err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative); err != nil {
+	if err := CheckPushedDiff(g.exec, "/w", guardTestBaseCommit, guardTestHead, ProfileAINative); err != nil {
 		t.Fatalf("err = %v, want a near miss to pass", err)
 	}
 }
 
 func TestCheckPushedDiff_CleanDiffPasses(t *testing.T) {
 	g := newGuardExec("pkg/x.go\nREADME.md\n", &orchestration.ExecResult{})
-	if err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative); err != nil {
+	if err := CheckPushedDiff(g.exec, "/w", guardTestBaseCommit, guardTestHead, ProfileAINative); err != nil {
 		t.Fatalf("err = %v, want a clean diff to pass", err)
 	}
 	if len(g.ran) != 2 {
@@ -90,7 +98,7 @@ func TestCheckPushedDiff_CredentialRefused(t *testing.T) {
 		Stdout:   "Finding: token = " + planted + "\nRuleID: github-pat\nFile: pkg/x.go\n",
 		Stderr:   "leaks found: 1\n",
 	})
-	err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative)
+	err := CheckPushedDiff(g.exec, "/w", guardTestBaseCommit, guardTestHead, ProfileAINative)
 	var refused *PushedDiffRefusedError
 	if !errors.As(err, &refused) {
 		t.Fatalf("err = %v, want *PushedDiffRefusedError", err)
@@ -108,7 +116,7 @@ func TestCheckPushedDiff_CredentialRefused(t *testing.T) {
 
 func TestCheckPushedDiff_MissingScannerIsAnOperatorFault(t *testing.T) {
 	g := newGuardExec("pkg/x.go\n", &orchestration.ExecResult{ExitCode: 127, Stderr: "sh: gitleaks: not found\n"})
-	err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative)
+	err := CheckPushedDiff(g.exec, "/w", guardTestBaseCommit, guardTestHead, ProfileAINative)
 	var unavailable *DiffGuardUnavailableError
 	if !errors.As(err, &unavailable) {
 		t.Fatalf("err = %v, want *DiffGuardUnavailableError", err)
@@ -120,7 +128,7 @@ func TestCheckPushedDiff_MissingScannerIsAnOperatorFault(t *testing.T) {
 
 func TestCheckPushedDiff_ScannerErrorIsNotAPass(t *testing.T) {
 	g := newGuardExec("pkg/x.go\n", &orchestration.ExecResult{ExitCode: 2, Stderr: "boom\n"})
-	err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative)
+	err := CheckPushedDiff(g.exec, "/w", guardTestBaseCommit, guardTestHead, ProfileAINative)
 	if err == nil {
 		t.Fatal("a scanner that failed passed the diff")
 	}
@@ -129,9 +137,9 @@ func TestCheckPushedDiff_ScannerErrorIsNotAPass(t *testing.T) {
 		t.Fatalf("err = %v, want an error, not a refusal", err)
 	}
 	g = &guardExec{answers: map[string]*orchestration.ExecResult{
-		DiffGuardPathsCommand(guardTestBase): {ExitCode: 128, Stderr: "fatal: bad revision\n"},
+		DiffGuardPathsCommand(guardTestBaseCommit, guardTestHead): {ExitCode: 128, Stderr: "fatal: bad revision\n"},
 	}}
-	if err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileAINative); err == nil {
+	if err := CheckPushedDiff(g.exec, "/w", guardTestBaseCommit, guardTestHead, ProfileAINative); err == nil {
 		t.Fatal("a git diff that failed passed the diff")
 	}
 }
@@ -139,7 +147,7 @@ func TestCheckPushedDiff_ScannerErrorIsNotAPass(t *testing.T) {
 func TestCheckPushedDiff_BadBaseRefused(t *testing.T) {
 	for _, base := range []string{"", "main; rm -rf /", "a b", "$(x)", "`x`"} {
 		g := &guardExec{}
-		err := CheckPushedDiff(g.exec, "/w", base, ProfileAINative)
+		err := CheckPushedDiff(g.exec, "/w", base, guardTestHead, ProfileAINative)
 		var invalid *InvalidInputError
 		if !errors.As(err, &invalid) || invalid.Field != "base" {
 			t.Errorf("base %q: err = %v, want InvalidInputError on base", base, err)
@@ -155,7 +163,7 @@ func TestProtectedPaths_StandardHasNone(t *testing.T) {
 		t.Fatalf("standard protected paths = %v, want none", paths)
 	}
 	g := &guardExec{}
-	if err := CheckPushedDiff(g.exec, "/w", guardTestBase, ProfileStandard); err != nil || len(g.ran) != 0 {
+	if err := CheckPushedDiff(g.exec, "/w", guardTestBaseCommit, guardTestHead, ProfileStandard); err != nil || len(g.ran) != 0 {
 		t.Fatalf("standard profile: err = %v, ran = %v; want nothing run", err, g.ran)
 	}
 	want := map[string]bool{"REVIEW.md": true, ".github/workflows/": true, ".gitea/workflows/": true}
@@ -211,7 +219,7 @@ func TestRunner_BypassedHookDoesNotReachReview(t *testing.T) {
 		b.MaxReviewRounds = 1
 		b.Forge.Labels[LabelEscalated] = "factory:escalated"
 	})
-	rig.container.scriptVerification(DiffGuardPathsCommand(guardTestBase), &orchestration.ExecResult{Stdout: "REVIEW.md\npkg/thing/x.go\n"})
+	rig.container.scriptVerification(DiffGuardPathsCommand(defaultBaseHead, rigPublishedHead), &orchestration.ExecResult{Stdout: "REVIEW.md\npkg/thing/x.go\n"})
 	rig.workerWrote()
 
 	err := rig.runner.Run(context.Background(), rig.job(t, "make test"))
@@ -240,8 +248,8 @@ func TestRunner_BypassedHookDoesNotReachReview(t *testing.T) {
 func TestRunner_DiffGuardMissingScannerParks(t *testing.T) {
 	rig := newRunnerRig(t)
 	rebindAINative(t, rig, nil)
-	rig.container.scriptVerification(DiffGuardPathsCommand(guardTestBase), &orchestration.ExecResult{Stdout: "pkg/thing/x.go\n"})
-	rig.container.scriptVerification(DiffGuardCredentialsCommand(guardTestBase), &orchestration.ExecResult{ExitCode: 127, Stderr: "sh: gitleaks: not found\n"})
+	rig.container.scriptVerification(DiffGuardPathsCommand(defaultBaseHead, rigPublishedHead), &orchestration.ExecResult{Stdout: "pkg/thing/x.go\n"})
+	rig.container.scriptVerification(DiffGuardCredentialsCommand(defaultBaseHead, rigPublishedHead), &orchestration.ExecResult{ExitCode: 127, Stderr: "sh: gitleaks: not found\n"})
 	rig.workerWrote()
 
 	job := rig.job(t, "make test")
@@ -270,5 +278,119 @@ func TestRunner_NoProfileRunsNoDiffGuard(t *testing.T) {
 	}
 	if lines := rig.guardLinesRun(); len(lines) != 0 {
 		t.Fatalf("a binding with no profile ran the diff guard: %v", lines)
+	}
+}
+
+func TestCheckPushedDiff_BadHeadRefused(t *testing.T) {
+	for _, head := range []string{"", "HEAD", "origin/main", "a b", "$(x)", "-x"} {
+		g := &guardExec{}
+		err := CheckPushedDiff(g.exec, "/w", guardTestBaseCommit, head, ProfileAINative)
+		var invalid *InvalidInputError
+		if !errors.As(err, &invalid) || invalid.Field != "head" {
+			t.Errorf("head %q: err = %v, want InvalidInputError on head", head, err)
+		}
+		if len(g.ran) != 0 {
+			t.Errorf("head %q: ran %v before refusing", head, g.ran)
+		}
+	}
+}
+
+func TestCheckPushedDiff_RunsOnlyTheGivenCommits(t *testing.T) {
+	g := newGuardExec("pkg/x.go\n", &orchestration.ExecResult{})
+	if err := CheckPushedDiff(g.exec, "/w", guardTestBaseCommit, guardTestHead, ProfileAINative); err != nil {
+		t.Fatalf("err = %v, want a clean diff to pass", err)
+	}
+	want := []string{
+		DiffGuardPathsCommand(guardTestBaseCommit, guardTestHead),
+		DiffGuardCredentialsCommand(guardTestBaseCommit, guardTestHead),
+	}
+	if len(g.ran) != len(want) {
+		t.Fatalf("ran = %v, want %v", g.ran, want)
+	}
+	for i, line := range g.ran {
+		if line != want[i] {
+			t.Errorf("line %d = %q, want %q", i, line, want[i])
+		}
+		if strings.Contains(line, "HEAD") || strings.Contains(line, "origin/") {
+			t.Errorf("line %q names a ref the worker can move", line)
+		}
+	}
+}
+
+func TestRunner_DiffGuardChecksThePublishedHeadNotTheWorkersRefs(t *testing.T) {
+	planted := "ghp_" + strings.Repeat("a1B2", 9)
+	cases := []struct {
+		name     string
+		paths    string
+		gitleaks *orchestration.ExecResult
+	}{
+		{name: "protected path", paths: "REVIEW.md\npkg/thing/x.go\n", gitleaks: &orchestration.ExecResult{}},
+		{name: "credential", paths: "pkg/thing/x.go\n", gitleaks: &orchestration.ExecResult{
+			ExitCode: 1,
+			Stdout:   "Finding: token = " + planted + "\nRuleID: github-pat\nFile: pkg/thing/x.go\n",
+			Stderr:   "leaks found: 1\n",
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRunnerRig(t)
+			rebindAINative(t, rig, func(b *ProjectBinding) {
+				b.MaxReviewRounds = 1
+				b.Forge.Labels[LabelEscalated] = "factory:escalated"
+			})
+			rig.container.mu.Lock()
+			rig.container.baseHead = "base-head-fresh"
+			rig.container.mu.Unlock()
+			// What a worker that moved HEAD or origin/main would make the old
+			// lines answer: an empty range that passes.
+			rig.container.scriptVerification("git diff --no-renames --name-only origin/main...HEAD", &orchestration.ExecResult{Stdout: ""})
+			rig.container.scriptVerification(`gitleaks git --no-banner --redact --exit-code 1 --log-opts="--no-merges origin/main..HEAD" .`, &orchestration.ExecResult{})
+			rig.container.scriptVerification(DiffGuardPathsCommand("base-head-fresh", rigPublishedHead), &orchestration.ExecResult{Stdout: tc.paths})
+			rig.container.scriptVerification(DiffGuardCredentialsCommand("base-head-fresh", rigPublishedHead), tc.gitleaks)
+			rig.workerWrote()
+
+			err := rig.runner.Run(context.Background(), rig.job(t, "make test"))
+			var escalated *EscalatedError
+			if !errors.As(err, &escalated) {
+				t.Fatalf("Run err = %v, want an escalation", err)
+			}
+			if !strings.Contains(escalated.Reason, "the pushed diff was refused") {
+				t.Errorf("escalation reason = %q", escalated.Reason)
+			}
+			rig.forge.mu.Lock()
+			prs := len(rig.forge.prs)
+			rig.forge.mu.Unlock()
+			if prs != 0 {
+				t.Fatalf("a refused diff reached review: %d pull request(s)", prs)
+			}
+			lines := rig.guardLinesRun()
+			if len(lines) == 0 {
+				t.Fatal("the diff guard ran no line")
+			}
+			for _, line := range lines {
+				if !strings.Contains(line, "base-head-fresh") || !strings.Contains(line, rigPublishedHead) {
+					t.Errorf("guard line %q is not pinned to the fetched base and the published head", line)
+				}
+				if strings.Contains(line, "HEAD") || strings.Contains(line, "origin/") {
+					t.Errorf("guard line %q names a ref the worker can move", line)
+				}
+			}
+			rig.container.mu.Lock()
+			fetched := false
+			for _, f := range rig.container.fetches {
+				if f.Remote != "origin" {
+					continue
+				}
+				for _, ref := range f.Refs {
+					if strings.Contains(ref, "main") {
+						fetched = true
+					}
+				}
+			}
+			rig.container.mu.Unlock()
+			if !fetched {
+				t.Fatal("the daemon did not fetch the base itself")
+			}
+		})
 	}
 }
