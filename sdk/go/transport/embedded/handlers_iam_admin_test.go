@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // mockQuicBaaSWithAdmin exposes a real *iam.AdminManager through the
@@ -192,7 +193,7 @@ func TestHandleIAMAdminCreateAssignment(t *testing.T) {
 	}
 
 	// The persisted record is where a dropped field would show up.
-	stored, err := mgr.GetAssignment(ctx, got.ID)
+	stored, err := mgr.GetAssignment(tenantctx.WithSystem(ctx), got.ID)
 	if err != nil {
 		t.Fatalf("GetAssignment failed: %v", err)
 	}
@@ -240,7 +241,7 @@ func TestHandleIAMAdminCreateAssignment_NonTenantScopeIDIsNotATenant(t *testing.
 		t.Fatalf("handleIAMAdminCreateAssignment failed: %v", err)
 	}
 
-	stored, err := mgr.GetAssignment(ctx, out.(*iamsdk.AdminAssignment).ID)
+	stored, err := mgr.GetAssignment(tenantctx.WithSystem(ctx), out.(*iamsdk.AdminAssignment).ID)
 	if err != nil {
 		t.Fatalf("GetAssignment failed: %v", err)
 	}
@@ -304,7 +305,7 @@ func TestHandleIAMAdminGetAndDeleteAssignment(t *testing.T) {
 	if _, err := handleIAMAdminDeleteAssignment(ctx, svc, &embeddedAssignmentIDEnvelope{AssignmentID: created.ID}); err != nil {
 		t.Fatalf("handleIAMAdminDeleteAssignment failed: %v", err)
 	}
-	if _, err := mgr.GetAssignment(ctx, created.ID); err == nil {
+	if _, err := mgr.GetAssignment(tenantctx.WithSystem(ctx), created.ID); err == nil {
 		t.Error("expected the assignment to be gone after delete")
 	}
 }
@@ -347,7 +348,7 @@ func TestHandleIAMAdminUpdateAssignment_StatusMapsToActive(t *testing.T) {
 		t.Errorf("Status = %v, Active = %v; want suspended and inactive", got.Status, got.Active)
 	}
 
-	stored, err := mgr.GetAssignment(ctx, created.ID)
+	stored, err := mgr.GetAssignment(tenantctx.WithSystem(ctx), created.ID)
 	if err != nil {
 		t.Fatalf("GetAssignment failed: %v", err)
 	}
@@ -362,7 +363,7 @@ func TestHandleIAMAdminUpdateAssignment_StatusMapsToActive(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("re-activating failed: %v", err)
 	}
-	stored, err = mgr.GetAssignment(ctx, created.ID)
+	stored, err = mgr.GetAssignment(tenantctx.WithSystem(ctx), created.ID)
 	if err != nil {
 		t.Fatalf("GetAssignment failed: %v", err)
 	}
@@ -709,7 +710,7 @@ func TestHandleIAMAdminCreateAssignment_ScopeIDAloneScopesTheGrant(t *testing.T)
 	if err != nil {
 		t.Fatalf("handleIAMAdminCreateAssignment failed: %v", err)
 	}
-	stored, err := mgr.GetAssignment(ctx, out.(*iamsdk.AdminAssignment).ID)
+	stored, err := mgr.GetAssignment(tenantctx.WithSystem(ctx), out.(*iamsdk.AdminAssignment).ID)
 	if err != nil {
 		t.Fatalf("GetAssignment failed: %v", err)
 	}
@@ -1111,7 +1112,7 @@ func TestHandleIAMAdminCreateAssignment_GrantedByBoundToSubject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleIAMAdminCreateAssignment failed: %v", err)
 	}
-	stored, err := svc.admin.GetAssignment(context.Background(), out.(*iamsdk.AdminAssignment).ID)
+	stored, err := svc.admin.GetAssignment(tenantctx.WithSystem(context.Background()), out.(*iamsdk.AdminAssignment).ID)
 	if err != nil {
 		t.Fatalf("GetAssignment failed: %v", err)
 	}
@@ -1214,6 +1215,44 @@ func seedAssignmentIn(t *testing.T, svc service.QuicBaaS, adminID, tenantID stri
 		},
 	}); err != nil {
 		t.Fatalf("seeding an assignment in %s failed: %v", tenantID, err)
+	}
+}
+
+// A tenant-scoped subject reaches an assignment by ID only inside its own
+// tenant: another tenant's reads as not found and is left as it was (#2861).
+func TestHandleIAMAdminAssignmentByID_BoundToSubjectTenant(t *testing.T) {
+	svc := newAuthorizedAdminTestService(t)
+	out, err := handleIAMAdminCreateAssignment(context.Background(), svc, &embeddedCreateAssignmentEnvelope{
+		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
+			AdminID: "30071", TenantID: "t-2",
+			RoleID: string(iam.AdminRoleTenantAdmin), GrantedBy: "bootstrap",
+		},
+	})
+	if err != nil {
+		t.Fatalf("seeding an assignment in t-2 failed: %v", err)
+	}
+	foreignID := out.(*iamsdk.AdminAssignment).ID
+	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"})
+
+	if _, err := handleIAMAdminGetAssignment(ctx, svc, &embeddedAssignmentIDEnvelope{AssignmentID: foreignID}); err == nil {
+		t.Error("a t-1 subject read a t-2 assignment")
+	}
+	if _, err := handleIAMAdminUpdateAssignment(ctx, svc, &embeddedUpdateAssignmentEnvelope{
+		AssignmentID: foreignID,
+		Update:       &iamsdk.UpdateAdminAssignmentRequest{Metadata: map[string]string{"by": "t-1"}},
+	}); err == nil {
+		t.Error("a t-1 subject updated a t-2 assignment")
+	}
+	if _, err := handleIAMAdminDeleteAssignment(ctx, svc, &embeddedAssignmentIDEnvelope{AssignmentID: foreignID}); err == nil {
+		t.Error("a t-1 subject deleted a t-2 assignment")
+	}
+
+	stored, err := svc.admin.GetAssignment(tenantctx.WithSystem(context.Background()), foreignID)
+	if err != nil {
+		t.Fatalf("the t-2 assignment is gone: %v", err)
+	}
+	if len(stored.TenantIDs) != 1 || stored.TenantIDs[0] != "t-2" {
+		t.Errorf("the t-2 assignment was changed: %v", stored.TenantIDs)
 	}
 }
 
@@ -1401,7 +1440,7 @@ func TestHandleIAMAdminCreateAssignment_TenantScopedCannotGrantGlobally(t *testi
 	if err != nil {
 		t.Fatalf("handleIAMAdminCreateAssignment failed: %v", err)
 	}
-	stored, err := svc.admin.GetAssignment(context.Background(), out.(*iamsdk.AdminAssignment).ID)
+	stored, err := svc.admin.GetAssignment(tenantctx.WithSystem(context.Background()), out.(*iamsdk.AdminAssignment).ID)
 	if err != nil {
 		t.Fatalf("GetAssignment failed: %v", err)
 	}
