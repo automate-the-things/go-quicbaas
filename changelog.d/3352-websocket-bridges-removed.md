@@ -6,3 +6,4 @@
   `WITH_STOMP` make variables (#3352).**
   The package was mounted on no listener. The bridges move to a separate
   plugin module; a build that set the tags or variables now selects nothing.
+  The `github.com/mochi-mqtt/server/v2` requirement went with the bridges.
