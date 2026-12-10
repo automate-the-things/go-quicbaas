@@ -349,9 +349,12 @@
 #   - No credential reaches a job: each job refuses an injected GIT_CONFIG_*
 #     (in place of the template's masking), the gomodauth file is empty, and
 #     in-toolchain-image.sh passes none to a stage. The Makefile reads
-#     DEVCACHE_GOPROXY for the image builds itself and the Dockerfile adds
-#     https://proxy.golang.org after it, with no `direct` entry (v1.34.1), so
-#     no step passes GO_BUILD_PROXY.
+#     DEVCACHE_GOPROXY for the image builds itself and hands it to the build
+#     as the `goproxy` BuildKit secret, never a build argument (a build
+#     argument is recorded in the image history, which ci-image-history.sh
+#     refuses on a pool runner); the Dockerfile adds https://proxy.golang.org
+#     after it, with no `direct` entry (v1.34.1), so no step passes
+#     GO_BUILD_PROXY.
 #   - The test stage is the unit (sharded -race), coverage and unit-passes
 #     jobs (`code` in CI Gate), not a make coverage step in the image job.
 #   - The image job also runs the TypeScript, frontend and JavaScript SDK
@@ -3771,7 +3774,9 @@ jobs:
     runs-on: ubuntu-latest   # v1.80 (#3009): a hosted aggregator; it only reads needs.unit-pass.result
     timeout-minutes: 5
     needs: [preflight, unit-pass]
-    if: ${{ !cancelled() && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',unit-passes,') }}   # v1.84.0: not on a PR under the merge queue whose diff misses CODE_PATTERN
+    # v1.85.2: an aggregator of unit-pass's legs (its step reads their result,
+    # so a failed leg still reports here); preflight is named.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',unit-passes,') }}   # v1.84.0: not on a PR under the merge queue whose diff misses CODE_PATTERN
     steps:
       - name: Every unit-pass leg succeeded
         env:
@@ -4155,8 +4160,10 @@ jobs:
     # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
     # v1.84.0: integration_paths is also false on a docs-only PR and on a PR
     # under the merge queue whose diff misses CODE_PATTERN, so this condition
-    # carries the code scope with no code_paths term of its own.
-    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
+    # carries the code scope with no code_paths term of its own. v1.85.2: the
+    # status function names the success of every need, so the shards never
+    # skip silently on Actions' implicit success() up the needs chain.
+    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && !cancelled() && needs.preflight.result == 'success' && needs.integration-image.result == 'success' }}
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`

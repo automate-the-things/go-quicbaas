@@ -352,11 +352,16 @@ func TestLintBuildsTheToolchainImageAlone(t *testing.T) {
 // on main run it; a pull request runs it only when labelled ci:full, and a
 // docs-only pull request never. CI Gate checks it as `full`, so its skip
 // passes only when the full tier is not selected.
+// integrationNeedsSucceeded is the integration job's status function
+// (ci-template v1.85.2): it names the success of each need, so the shards
+// never skip silently on Actions' implicit success() up the needs chain.
+const integrationNeedsSucceeded = "!cancelled() && needs.preflight.result == 'success' && needs.integration-image.result == 'success'"
+
 func TestIntegrationRunsOnTheFullTierOnly(t *testing.T) {
 	_, jobs := ciJobs(t, readFile(t, ciWorkflowPath))
 	// v1.76 (item 412): a ci:full pull request also needs a changed file
 	// matching INTEGRATION_PATTERN (preflight's integration_paths).
-	const cond = "if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && " + fullTierIf + " && " + docsOnlySkip + " && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}"
+	const cond = "if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && " + fullTierIf + " && " + docsOnlySkip + " && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && " + integrationNeedsSucceeded + " }}"
 	if !strings.Contains(jobs["integration"], "\n    "+cond+"\n") {
 		t.Errorf("integration job lacks %q. It runs on the full tier only: "+
 			"merge_group, a push or dispatch on main, and a pull request labelled ci:full.", cond)

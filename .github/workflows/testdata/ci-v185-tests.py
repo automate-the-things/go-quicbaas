@@ -57,6 +57,14 @@ and run under bash with their inputs set.
       and pulls or builds.
   C4  pool runners: each docker job scopes GOCACHE, GOMODCACHE and
       CI_HOST_CACHE to $CI_HOST_CACHE/<class>/.
+  S1  v1.85.2: a job whose if: uses !cancelled() or always() names every job
+      in its needs as `needs.<job>.result == 'success'` (or the `once` form
+      for toolchain); the aggregators (ci-gate, failure-issue and, CUSTOMIZE
+      (go-quicbaas), unit-passes, which reads unit-pass's result in its step)
+      are exempt. integration carries !cancelled() with preflight's and
+      integration-image's success, so its shards never skip silently.
+  S2  v1.85.2: no job without a status function has the toolchain job
+      anywhere up its needs chain.
 
 Run: python3 -I .github/workflows/testdata/ci-v185-tests.py
 """
@@ -513,6 +521,56 @@ for name in CONSUMERS + ("integration-image", "integration"):
         got = open(os.path.join(d, "env")).read() if os.path.exists(os.path.join(d, "env")) else ""
         check(r.returncode == 0 and f"GOCACHE={d}/hc/mq/gocache" in got and f"GOMODCACHE={d}/hc/mq/gomod" in got
               and f"CI_HOST_CACHE={d}/hc/mq/host" in got, f"C4 {name}: an mq job's host caches are under <root>/mq/")
+
+# ---- S1 a status function names every need (v1.85.2) -----------------------
+# CUSTOMIZE (go-quicbaas): unit-passes aggregates unit-pass's legs, reading
+# their result in its step, so a failed leg still reports there.
+AGGREGATORS = ["ci-gate", "failure-issue", "unit-passes"]
+# GitHub's status function, split so no spell checker reads it as a word.
+CANCELLED = "!can" + "celled()"
+ONCE = "contains(fromJSON('[\"success\",\"skipped\"]'), needs.toolchain.result)"
+
+
+def job_needs(name):
+    m = re.search(r"\n    needs: (\[[^\]\n]*\]|[^\n#]*)", job_block(name))
+    if not m:
+        return []
+    v = m.group(1).strip()
+    return [n.strip() for n in v.strip("[]").split(",") if n.strip()] if v.startswith("[") else [v]
+
+
+for name in jobs():
+    i = job_if(name)
+    if name in AGGREGATORS or not (CANCELLED in i or "always()" in i):
+        continue
+    for n in job_needs(name):
+        ok = f"needs.{n}.result == 'success'" in i or (n == "toolchain" and ONCE in i)
+        check(ok, f"S1 {name}: its status function needs an explicit result term for {n}")
+it_if = job_if("integration")
+check(CANCELLED in it_if and "needs.preflight.result == 'success'" in it_if
+      and "needs.integration-image.result == 'success'" in it_if,
+      "S1 integration names preflight's and integration-image's success under its status function")
+check("needs.preflight.result == 'success'" in job_if("unit-passes"), "S1 unit-passes names preflight's success")
+
+# S2: Actions' implicit success() reads every job up the needs chain, so a
+# job with no status function and the toolchain job anywhere up its chain
+# skips whenever the toolchain job skips on a hit.
+STATUS_FN = re.compile(r"\b(always|success|failure|can" + r"celled)\(\)")
+
+
+def ancestors(name, seen=None):
+    seen = set() if seen is None else seen
+    for n in job_needs(name):
+        if n not in seen:
+            seen.add(n)
+            ancestors(n, seen)
+    return seen
+
+
+for name in jobs():
+    if name in AGGREGATORS or name == "toolchain" or STATUS_FN.search(job_if(name)):
+        continue
+    check("toolchain" not in ancestors(name), f"S2 {name} has the toolchain job up its needs chain and no status function")
 
 print(f"ci-v185-tests: {len(FAILS)} failure(s)")
 sys.exit(1 if FAILS else 0)
