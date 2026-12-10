@@ -223,7 +223,8 @@ func TestIssueClient_CarriesTheTenantSPIFFESAN(t *testing.T) {
 	}
 
 	cert := issued.Certificate
-	want := "spiffe://" + trustDomain + "/tenant/system/user/admin@certfixture.test"
+	// go-xkms names a tenant principal spiffe://<tenant>/<kind>/<name>: the tenant is the SPIFFE trust domain and the name is the username; the cluster trust domain only bars a tenant from equalling it.
+	want := "spiffe://system/user/admin"
 	var uris []string
 	for _, u := range cert.URIs {
 		uris = append(uris, u.String())
