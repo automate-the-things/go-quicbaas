@@ -68,7 +68,8 @@ var (
 
 // namingDrift normalizes the naming-convention differences between Go and
 // TypeScript that are conventions rather than drift. The Go upstream uses the
-// verbose `BarrierInitializeShamir*` while the TS SDK prefers `BarrierShamir*`,
+// verbose `BarrierInitializeShamir*` while the TS SDK spelled it `BarrierShamir*`
+// until #1830 removed the verb from the TS SDK (go-qrdb still declares it),
 // and the ceremony officer is a bare `CeremonyOfficer` downstream. Both sides are
 // collapsed to the same comparable form.
 var namingDrift = []struct {
@@ -99,9 +100,9 @@ var goPrefixRewrites = []struct {
 var knownUnmirrored = map[string]string{
 	"CeremonyOfficer":          "represented inline in CeremonyStatusResponse",
 	"EnrollExternalOfficer":    "prefixed form is what the TS SDK exports",
-	"BarrierShamir":            "normalization residue of BarrierInitializeShamir",
-	"BarrierShamirRequest":     "normalization residue of BarrierInitializeShamirRequest",
-	"BarrierShamirResponse":    "normalization residue of BarrierInitializeShamirResponse",
+	"BarrierShamir":            "go-qrdb still declares BarrierInitializeShamir; the TS SDK dropped it (#1830)",
+	"BarrierShamirRequest":     "go-qrdb still declares BarrierInitializeShamirRequest; the TS SDK dropped it (#1830)",
+	"BarrierShamirResponse":    "go-qrdb still declares BarrierInitializeShamirResponse; the TS SDK dropped it (#1830)",
 	"BarrierInitialize":        "TS SDK spells the verb BarrierInit",
 	"BarrierInitializeRequest": "TS SDK exports it as BarrierInitRequest",
 }

@@ -170,7 +170,6 @@ export class QuicBarrierClient {
     async initialize(_req) { return frameOnly('barrier', 'initialize'); }
     async unseal(_req) { return frameOnly('barrier', 'unseal'); }
     async seal(_req) { return frameOnly('barrier', 'seal'); }
-    async initializeShamir(_req) { return frameOnly('barrier', 'initializeShamir'); }
     async unsealWithShare(_req) { return frameOnly('barrier', 'unsealWithShare'); }
     async unsealWithShares(_req) { return frameOnly('barrier', 'unsealWithShares'); }
     async rekey(_req) { return frameOnly('barrier', 'rekey'); }
