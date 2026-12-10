@@ -543,7 +543,8 @@ narrow_pkgs_set = want=$$($(GOCMD) list -e -tags '$(2)' -f '{{.ImportPath}}' $(1
 test_pkgs = $(call select_pkgs,$(GO_TEST_PKGS),TEST_TAGS,$(UNIT_TEST_PKGS))
 race_pkgs = $(call select_pkgs,$(GO_TEST_PKGS),BUILD_TAGS,$(RACE_PKGS))
 lint_pkgs = $(call select_pkgs,$(GO_LINT_PKGS),$(1),$(LINT_PKGS))
-no_selected_pkgs = echo "$(YELLOW)$@: no package of $(1) is in this target's list$(NC)"
+# The note names no target: `make lint` must run the very commands lint-core runs.
+no_selected_pkgs = echo "$(YELLOW)No package of $(1) is in this target's list$(NC)"
 
 ##@ General
 
