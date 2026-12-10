@@ -14,6 +14,7 @@
 package quicbaas
 
 import (
+	qrdbpin "github.com/jeremyhahn/go-qrdb/pkg/pin"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbtimeseries "github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -29,6 +30,10 @@ type QRDBBackupServicer = qrdbservice.BackupServicer
 // index calls (create, drop, list, query, scan) to it, and a DAO built over
 // the embedded transport registers its indexes through it.
 type QRDBIndexServicer = qrdbservice.IndexServicer
+
+// QRDBPINBackend is go-qrdb's PIN backend. The embedded transport's
+// barrier handlers use it to provision and verify the SO PIN.
+type QRDBPINBackend = qrdbpin.PINBackend
 
 // =============================================================================
 // QRDB Embedded Servicer Type Re-exports
@@ -203,6 +208,12 @@ type QRDBEmbeddedServicers struct {
 	// a DAO, which registers its indexes through it. Optional: when nil,
 	// the embedded transport's index calls fail as unavailable in go-qrdb.
 	Index QRDBIndexServicer
+
+	// PIN is the PIN backend the pinned go-qrdb embedded transport's barrier
+	// handlers use to provision the SO PIN on initialize and to verify it on
+	// seal, recovery key generation, rekey start and holder revocation.
+	// Optional: when nil, those operations fail closed in go-qrdb.
+	PIN QRDBPINBackend
 
 	// Data is the embedded node's data service, which QRDBData() returns:
 	// all six data services (KV, batch, transaction, MVCC, collection,
