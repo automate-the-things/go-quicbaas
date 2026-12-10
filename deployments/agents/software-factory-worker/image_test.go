@@ -672,3 +672,25 @@ func TestDockerfile_RaisesNpmBundledDependenciesBetweenUpgradeAndUse(t *testing.
 		}
 	}
 }
+
+// TestDockerfile_GitRefusesCredentialsInURL pins that the image's git refuses
+// a remote URL that carries a credential: the setting is made at system scope
+// in the RUN that installs git, and the image's tool check asserts it.
+func TestDockerfile_GitRefusesCredentialsInURL(t *testing.T) {
+	dockerfile := string(Dockerfile)
+	const set = "git config --system transfer.credentialsInUrl die"
+	const check = `test "$(git config --system --get transfer.credentialsInUrl)" = die`
+	if !strings.Contains(dockerfile, set) {
+		t.Fatalf("the Dockerfile does not run %q", set)
+	}
+	if !strings.Contains(dockerfile, check) {
+		t.Fatalf("the Dockerfile's tool check does not assert %q", check)
+	}
+	gitPackage := strings.Index(dockerfile, "        git \\\n")
+	if gitPackage < 0 {
+		t.Fatal("the Dockerfile installs no git package line")
+	}
+	if strings.Index(dockerfile, set) <= gitPackage {
+		t.Fatalf("%q must come after the line that installs git", set)
+	}
+}
