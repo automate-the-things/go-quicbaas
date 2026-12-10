@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 
 	iamcore "github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -755,6 +756,32 @@ type EffectivePermissionsRequest struct {
 
 	// IncludeDenied includes explicitly denied permissions.
 	IncludeDenied bool `json:"include_denied,omitempty"`
+}
+
+// EffectiveResourcePattern turns the optional ResourceType filter of an
+// EffectivePermissionsRequest into the resource pattern every transport
+// evaluates: an omitted type is "*", a plain type such as "documents" is
+// "documents://*", and a pattern already carrying "://" or "*" is kept.
+func EffectiveResourcePattern(resourceType string) string {
+	switch {
+	case resourceType == "":
+		return "*"
+	case strings.Contains(resourceType, "://"), strings.Contains(resourceType, "*"):
+		return resourceType
+	default:
+		return resourceType + "://*"
+	}
+}
+
+// EffectiveActions turns the optional ActionPattern filter of an
+// EffectivePermissionsRequest into the actions every transport evaluates: an
+// omitted pattern or "*" is nil, the engine's default action set; any other
+// pattern is that one action.
+func EffectiveActions(actionPattern string) []string {
+	if actionPattern == "" || actionPattern == "*" {
+		return nil
+	}
+	return []string{actionPattern}
 }
 
 // EffectivePermissionsResponse is the response with effective permissions.
@@ -1526,8 +1553,8 @@ func validateCreatePolicyRequest(tenantID string, req *CreatePolicyRequest) erro
 	if req.Name == "" {
 		return errors.NewInvalidInput("iam.Policy.Create", "policy name is required")
 	}
-	if len(req.Rules) == 0 {
-		return errors.NewInvalidInput("iam.Policy.Create", "at least one rule is required")
+	if len(req.Rules) == 0 && len(req.SpecYAML) == 0 {
+		return errors.NewInvalidInput("iam.Policy.Create", "at least one rule or spec_yaml is required")
 	}
 	return nil
 }

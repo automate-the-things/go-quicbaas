@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,43 @@ const (
 	gateBaseSHA   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	gateRunID     = 77
 	gateReviewer  = "codex-reviewer[bot]"
+	// A row branch in this repository: code there is reviewed (ROW_BRANCH).
+	gateHeadRef = "row/7-gate"
+	// gateNameExpr and gateIfExpr are the gate's name and if as the
+	// workflow's folded scalars read. v5.12.9: they are its draft clause,
+	// so a skipped (draft) gate never posts the required context.
+	// v5.13.0: on GitHub a fork head only (the review job carries the name
+	// for a head in this repository); v5.14.0: never on merge_group (the
+	// queue job carries it there). v5.15.2: on every `unlabeled` event too
+	// (v5.14.7 skipped every removal but `needs-owner`, so the newest suite
+	// lost the required check). The name's condition is the if's without
+	// always().
+	gateCond     = "github.event_name != 'merge_group' && github.event.pull_request.draft != true && (github.server_url != 'https://github.com' || github.event.pull_request.head.repo.full_name != github.repository)"
+	gateNameExpr = "${{ " + gateCond + " && '" + codexGateName + "' || 'Code Review (not requested)' }}"
+	gateIfExpr   = "always() && " + gateCond
+	// reviewNameExpr is the review job's name (v5.13.0): the required name
+	// on GitHub for a non-draft head in this repository, the complement of
+	// the gate's there; reviewIfPrefix makes that job run on every such
+	// event that is not cancelled. v5.15.2: every `unlabeled` event too, in
+	// both (only the guard step's if keeps v5.14.7's removal clause).
+	// v5.19.0: both only while the probe does not read the codex runner
+	// absent (norunnerCond's complement there).
+	reviewNameExpr = "${{ github.server_url == 'https://github.com' && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && needs.runner.outputs.codex_runner != 'absent' && '" + codexGateName + "' || 'Codex review' }}"
+	reviewIfPrefix = "!cancelled() && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && needs.runner.outputs.codex_runner != 'absent' && (github.server_url == 'https://github.com' || "
+	// queueNameExpr and queueIf are the queue job's (v5.14.0): the required
+	// name on merge_group alone, and the job runs exactly then.
+	queueNameExpr = "${{ github.event_name == 'merge_group' && '" + codexGateName + "' || 'Code Review (merge queue only)' }}"
+	queueIf       = "github.event_name == 'merge_group'"
+	// norunnerCond is the norunner job's condition (v5.19.0): on GitHub, not
+	// merge_group, a non-draft head in this repository, the codex runner
+	// read absent. It excludes each other job's name condition: the
+	// review's by the runner clause (!= 'absent' there), the gate's by
+	// GitHub and a head in this repository (the gate's is a fork head or
+	// not GitHub), the queue's by merge_group. Its name is its if without
+	// !cancelled(), so a skipped norunner never carries the required name.
+	norunnerCond     = "github.server_url == 'https://github.com' && github.event_name != 'merge_group' && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && needs.runner.outputs.codex_runner == 'absent'"
+	norunnerNameExpr = "${{ " + norunnerCond + " && '" + codexGateName + "' || 'Code Review (codex runner present)' }}"
+	norunnerIfExpr   = "!cancelled() && " + norunnerCond
 )
 
 // workflowJobs parses a workflow and returns its `jobs` mapping.
@@ -59,11 +97,13 @@ func workflowJobs(body []byte) (*yaml.Node, error) {
 	return jobs, nil
 }
 
-// gateStep returns the run text of the gate job's approval step and the
-// gate job's env.
+// gateStep returns the run text of the gate job's approval step and the env
+// it runs with: the workflow's env, then the gate job's over it. A value
+// that is an expression is left out; the caller sets those.
 func gateStep(t *testing.T) (string, map[string]string) {
 	t.Helper()
-	jobs, err := workflowJobs([]byte(readFile(t, codeReviewWorkflowPath)))
+	body := []byte(readFile(t, codeReviewWorkflowPath))
+	jobs, err := workflowJobs(body)
 	if err != nil {
 		t.Fatalf("parse %s: %v", codeReviewWorkflowPath, err)
 	}
@@ -71,10 +111,21 @@ func gateStep(t *testing.T) (string, map[string]string) {
 	if gate == nil {
 		t.Fatal("code-review.yml has no gate job")
 	}
+	// The step reads the workflow's env (NON_CODE_PATHS, ROW_BRANCH,
+	// FIX_BRANCH, TRUSTED_PR) as well as the gate job's own.
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(readFile(t, codeReviewWorkflowPath)), &root); err != nil || len(root.Content) == 0 {
+		t.Fatalf("parse %s: %v", codeReviewWorkflowPath, err)
+	}
 	env := map[string]string{}
-	if e := mapValue(gate, "env"); e != nil {
+	for _, e := range []*yaml.Node{mapValue(root.Content[0], "env"), mapValue(gate, "env")} {
+		if e == nil {
+			continue
+		}
 		for i := 0; i+1 < len(e.Content); i += 2 {
-			env[e.Content[i].Value] = e.Content[i+1].Value
+			if v := e.Content[i+1].Value; !strings.Contains(v, "${{") {
+				env[e.Content[i].Value] = v
+			}
 		}
 	}
 	steps := mapValue(gate, "steps")
@@ -99,13 +150,23 @@ type gateTwin struct {
 	id           int
 	runStatus    string // the status the runs listing files it under
 	reviewStatus string // the status of its `Codex review` job
+	title        string // its run-name, or "" for this PR's into main
+}
+
+// gateReview is one review by the reviewer on the head.
+type gateReview struct {
+	state     string
+	at        string // submitted_at
+	dismissed bool
 }
 
 // gateCase is the fake API's state for one gate run.
 type gateCase struct {
-	twins  []gateTwin
-	review string          // the reviewer's state on the head, or "" for none
-	fail   map[string]bool // route -> answer HTTP 500
+	twins   []gateTwin
+	review  string          // the reviewer's state on the head, or "" for none
+	later   []gateReview    // reviews after review, in the listing's order
+	baseRef string          // the live PR's base, or "" for main
+	fail    map[string]bool // route -> answer HTTP 500
 }
 
 // gateResult is what one run of the gate step did.
@@ -155,6 +216,8 @@ func runGate(t *testing.T, tc gateCase) gateResult {
 			route = "pull"
 		case p == "/pulls/7/reviews":
 			route = "reviews"
+		case p == "/pulls/7/files":
+			route = "files"
 		default:
 			http.NotFound(w, r)
 			return
@@ -170,10 +233,14 @@ func runGate(t *testing.T, tc gateCase) gateResult {
 			writeJSON(w, map[string]any{"id": gateRunID, "workflow_id": 5})
 		case "runs":
 			st := q.Get("status")
-			runs := []map[string]any{{"id": gateRunID, "display_title": title, "status": st}}
+			runs := []map[string]any{{"id": gateRunID, "name": title, "display_title": title, "status": st}}
 			for _, tw := range tc.twins {
 				if tw.runStatus == st {
-					runs = append(runs, map[string]any{"id": tw.id, "display_title": title, "status": st})
+					tt := tw.title
+					if tt == "" {
+						tt = title
+					}
+					runs = append(runs, map[string]any{"id": tw.id, "name": tt, "display_title": tt, "status": st})
 				}
 			}
 			writeJSON(w, map[string]any{"total_count": len(runs), "workflow_runs": runs})
@@ -190,23 +257,46 @@ func runGate(t *testing.T, tc gateCase) gateResult {
 				{"name": "Codex review", "status": review},
 			}})
 		case "pull":
+			base := tc.baseRef
+			if base == "" {
+				base = "main"
+			}
 			writeJSON(w, map[string]any{
-				"number": 7,
-				"head":   map[string]any{"sha": gateHeadSHA},
-				"labels": []map[string]any{{"name": "code-review"}},
+				"number":        7,
+				"user":          map[string]any{"login": "go-quicbaas-agent[bot]"},
+				"head":          map[string]any{"sha": gateHeadSHA, "ref": gateHeadRef, "repo": map[string]any{"full_name": "o/r"}},
+				"base":          map[string]any{"sha": gateBaseSHA, "ref": base, "repo": map[string]any{"full_name": "o/r"}},
+				"labels":        []map[string]any{{"name": "code-review"}},
+				"changed_files": 1,
 			})
 		case "reviews":
 			reviews := []map[string]any{}
-			if q.Get("page") == "1" && tc.review != "" {
-				reviews = append(reviews, map[string]any{
-					"id":           1,
-					"user":         map[string]any{"login": gateReviewer},
-					"commit_id":    gateHeadSHA,
-					"state":        tc.review,
-					"submitted_at": "2026-11-01T00:00:00Z",
-				})
+			if q.Get("page") == "1" {
+				all := tc.later
+				if tc.review != "" {
+					all = append([]gateReview{{state: tc.review, at: "2026-11-01T00:00:00Z"}}, all...)
+				}
+				for i, rv := range all {
+					reviews = append(reviews, map[string]any{
+						"id":           i + 1,
+						"user":         map[string]any{"login": gateReviewer},
+						"commit_id":    gateHeadSHA,
+						"state":        rv.state,
+						"submitted_at": rv.at,
+						"dismissed":    rv.dismissed,
+					})
+				}
 			}
 			writeJSON(w, reviews)
+		case "files":
+			// v5.19.0 reads every changed path from the live PR's file
+			// listing, counted against its changed_files: the compare's
+			// one file, on the first page.
+			files := []map[string]any{}
+			if q.Get("page") == "1" {
+				files = append(files, map[string]any{"filename": "pkg/x.go", "status": "modified"})
+			}
+			writeJSON(w, files)
 		}
 	}))
 	defer srv.Close()
@@ -229,24 +319,36 @@ func runGate(t *testing.T, tc gateCase) gateResult {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", "-c", script)
 	cmd.Dir = work
-	cmd.Env = []string{
-		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"HOME=" + dir,
+	// The workflow's own values first (NON_CODE_PATHS, ROW_BRANCH, ...);
+	// the event's values below override them.
+	cmd.Env = nil
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	cmd.Env = append(cmd.Env,
+		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"HOME="+dir,
 		"FORGE=github",
-		"REVIEWER=" + gateReviewer,
-		"REPO_API=" + srv.URL,
+		"REVIEWER="+gateReviewer,
+		"REPO_API="+srv.URL,
 		"GH_API_TOKEN=x",
 		"PR_NUM=7",
-		"EVENT_SHA=" + gateHeadSHA,
-		"BASE_SHA=" + gateBaseSHA,
+		"EVENT_SHA="+gateHeadSHA,
+		"BASE_SHA="+gateBaseSHA,
 		"BASE_REF=main",
+		// v5.19.0: the repository's default branch, whose
+		// .github/sensitive-paths the step reads (the fake API has none: 404).
+		"CR_DEFAULT_BRANCH=main",
 		fmt.Sprintf("GITHUB_RUN_ID=%d", gateRunID),
-		"NO_REVIEW_PATHS=" + env["NO_REVIEW_PATHS"],
-		"DOCS_PATHS=" + env["DOCS_PATHS"],
+		"HEAD_REF="+gateHeadRef,
+		// The workflow's env above carries NON_CODE_PATHS, ROW_BRANCH,
+		// FIX_BRANCH and TRUSTED_PR; no author is trusted here, so the
+		// gate decides on the Codex review.
+		"TRUSTED_AUTHORS=",
 		"SCOPE_SKIP=false",
 		"SCOPE_RESULT=success",
 		"REVIEW_RESULT=skipped",
-	}
+	)
 	start := time.Now()
 	out, err := cmd.CombinedOutput()
 	res := gateResult{output: string(out), elapsed: time.Since(start)}
@@ -294,16 +396,84 @@ func TestCodeReviewGateTwin(t *testing.T) {
 			},
 			wantCode: 3, wantText: twinText,
 		},
+		// v5.12.12 (ruling 1084): a twin reviewing the head is a requested
+		// re-review, so an earlier approval does not pass here either.
 		"twin, approved": {
 			tc: gateCase{
 				twins:  []gateTwin{{id: 88, runStatus: "queued", reviewStatus: "queued"}},
 				review: "APPROVED",
 			},
-			wantCode: 0, wantText: "approved " + gateHeadSHA,
+			wantCode: 3, wantText: twinText + "; that run's gate posts this head's check (verdict here: APPROVED",
+		},
+		"running twin, approved": {
+			tc: gateCase{
+				twins:  []gateTwin{{id: 88, runStatus: "in_progress", reviewStatus: "in_progress"}},
+				review: "APPROVED",
+			},
+			wantCode: 3, wantText: twinText, notText: gateReviewer + " approved",
+		},
+		"run of another PR, approved": {
+			tc: gateCase{
+				twins:  []gateTwin{{id: 88, runStatus: "queued", reviewStatus: "queued", title: "Code Review: PR #8 into main at " + gateHeadSHA}},
+				review: "APPROVED",
+			},
+			wantCode: 0, wantText: gateReviewer + " approved " + gateHeadSHA, notText: twinText,
+		},
+		"run into another base, approved": {
+			tc: gateCase{
+				twins:  []gateTwin{{id: 88, runStatus: "in_progress", reviewStatus: "in_progress", title: "Code Review: PR #7 into release at " + gateHeadSHA}},
+				review: "APPROVED",
+			},
+			wantCode: 0, wantText: gateReviewer + " approved " + gateHeadSHA, notText: twinText,
+		},
+		"approved, then changes requested": {
+			tc: gateCase{
+				review: "APPROVED",
+				later:  []gateReview{{state: "CHANGES_REQUESTED", at: "2026-11-02T00:00:00Z"}},
+			},
+			wantCode: 3, wantText: gateReviewer + " requested changes on " + gateHeadSHA,
+		},
+		"changes requested, then approved": {
+			tc: gateCase{
+				review: "CHANGES_REQUESTED",
+				later:  []gateReview{{state: "APPROVED", at: "2026-11-02T00:00:00Z"}},
+			},
+			wantCode: 0, wantText: gateReviewer + " approved " + gateHeadSHA,
+		},
+		"approved, then a dismissed changes requested": {
+			tc: gateCase{
+				review: "APPROVED",
+				later:  []gateReview{{state: "CHANGES_REQUESTED", at: "2026-11-02T00:00:00Z", dismissed: true}},
+			},
+			// code-review v5.16.0 (handbook suite case 22b): the
+			// same login's later dismissed review revives no earlier approval.
+			wantCode: 3, wantText: "no " + gateReviewer + " approval of " + gateHeadSHA, notText: gateReviewer + " approved",
+		},
+		"changes requested, then a dismissed approval": {
+			tc: gateCase{
+				review: "CHANGES_REQUESTED",
+				later:  []gateReview{{state: "APPROVED", at: "2026-11-02T00:00:00Z", dismissed: true}},
+			},
+			// code-review v5.16.0: the login's latest decisive
+			// review is the dismissed one, so no change request stands and no
+			// approval counts; the gate fails for want of an approval.
+			wantCode: 3, wantText: "no " + gateReviewer + " approval of " + gateHeadSHA, notText: gateReviewer + " approved",
+		},
+		"approved, then commented": {
+			tc: gateCase{
+				review: "APPROVED",
+				later:  []gateReview{{state: "COMMENTED", at: "2026-11-02T00:00:00Z"}},
+			},
+			wantCode: 0, wantText: gateReviewer + " approved " + gateHeadSHA,
+		},
+		"PR retargeted, approved": {
+			tc:       gateCase{review: "APPROVED", baseRef: "release"},
+			wantCode: 3, wantText: "PR 7 was retargeted from main to release",
+			notText: gateReviewer + " approved",
 		},
 		"no twin, approved": {
 			tc:       gateCase{review: "APPROVED"},
-			wantCode: 0, wantText: "approved " + gateHeadSHA,
+			wantCode: 0, wantText: gateReviewer + " approved " + gateHeadSHA,
 		},
 		"no twin, no review": {
 			tc:       gateCase{},
@@ -381,19 +551,47 @@ func gateHandoffProblems(body []byte) []string {
 	var problems []string
 	var named []string
 	for i := 0; i+1 < len(jobs.Content); i += 2 {
-		if n := mapValue(jobs.Content[i+1], "name"); n != nil && n.Value == codexGateName {
+		if n := mapValue(jobs.Content[i+1], "name"); n != nil && strings.Contains(n.Value, codexGateName) {
 			named = append(named, jobs.Content[i].Value)
 		}
 	}
-	if len(named) != 1 || named[0] != "gate" {
-		problems = append(problems, fmt.Sprintf("jobs named %q are %v, want only gate", codexGateName, named))
+	// v5.13.0 and v5.14.0: review, gate and queue each carry the name under
+	// a condition the others' exclude (checked below); v5.19.0: norunner
+	// too; no other job does.
+	if !slices.Equal(named, []string{"review", "gate", "queue", "norunner"}) {
+		problems = append(problems, fmt.Sprintf("jobs named %q are %v, want only review, gate, queue and norunner", codexGateName, named))
+	}
+	norunner := mapValue(jobs, "norunner")
+	if norunner == nil {
+		problems = append(problems, "no norunner job")
+	} else {
+		if n := mapValue(norunner, "name"); n == nil || strings.Join(strings.Fields(n.Value), " ") != norunnerNameExpr {
+			problems = append(problems, "norunner name is not its clause: on GitHub, not merge_group, a non-draft head in this repository, the codex runner absent")
+		}
+		if n := mapValue(norunner, "if"); n == nil || strings.Join(strings.Fields(n.Value), " ") != norunnerIfExpr {
+			problems = append(problems, "norunner if is not its name's clause after !cancelled()")
+		}
+	}
+	queue := mapValue(jobs, "queue")
+	if queue == nil {
+		problems = append(problems, "no queue job")
+	} else {
+		if n := mapValue(queue, "name"); n == nil || strings.Join(strings.Fields(n.Value), " ") != queueNameExpr {
+			problems = append(problems, "queue name is not its merge_group clause")
+		}
+		if n := mapValue(queue, "if"); n == nil || n.Value != queueIf {
+			problems = append(problems, "queue if is not "+queueIf)
+		}
 	}
 	gate := mapValue(jobs, "gate")
 	if gate == nil {
 		return append(problems, "no gate job")
 	}
-	if n := mapValue(gate, "name"); n == nil || n.Value != codexGateName || strings.Contains(n.Value, "${{") {
-		problems = append(problems, fmt.Sprintf("gate name is not the literal %q", codexGateName))
+	// The name is the literal, or the expression that yields it for every
+	// PR that is not a draft and another name for a draft: never a name
+	// per run.
+	if n := mapValue(gate, "name"); n == nil || (n.Value != codexGateName && strings.Join(strings.Fields(n.Value), " ") != gateNameExpr) {
+		problems = append(problems, fmt.Sprintf("gate name is neither the literal %q nor its draft clause", codexGateName))
 	}
 	needsReview := false
 	if needs := mapValue(gate, "needs"); needs != nil {
@@ -407,8 +605,8 @@ func gateHandoffProblems(body []byte) []string {
 	if !needsReview {
 		problems = append(problems, "gate needs does not include review")
 	}
-	if n := mapValue(gate, "if"); n == nil || n.Value != "always()" {
-		problems = append(problems, "gate if is not always()")
+	if n := mapValue(gate, "if"); n == nil || (n.Value != "always()" && strings.Join(strings.Fields(n.Value), " ") != gateIfExpr) {
+		problems = append(problems, "gate if is not always() (and not a draft)")
 	}
 	if mapValue(gate, "continue-on-error") != nil {
 		problems = append(problems, "gate sets continue-on-error")
@@ -424,8 +622,11 @@ func gateHandoffProblems(body []byte) []string {
 	if review == nil {
 		return append(problems, "no review job")
 	}
-	if n := mapValue(review, "name"); n == nil || n.Value != "Codex review" {
-		problems = append(problems, "review job name is not Codex review")
+	if n := mapValue(review, "name"); n == nil || strings.Join(strings.Fields(n.Value), " ") != reviewNameExpr {
+		problems = append(problems, "review job name is not Codex review or, on GitHub for a head in this repository with the codex runner not absent, "+codexGateName)
+	}
+	if n := mapValue(review, "if"); n == nil || !strings.HasPrefix(strings.Join(strings.Fields(n.Value), " "), reviewIfPrefix) {
+		problems = append(problems, "review if does not run the job on every non-draft GitHub event of a head in this repository while the codex runner is not absent")
 	}
 	g := mapValue(mapValue(review, "concurrency"), "group")
 	if g == nil || !strings.Contains(g.Value, "github.event.pull_request.number") ||
@@ -443,27 +644,102 @@ func TestCodeReviewGateHandsOffToTheTwin(t *testing.T) {
 
 func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 	body := readFile(t, codeReviewWorkflowPath)
-	gateHead := "    name: Code Review (codex)\n    needs: [scope, review]\n    if: always()\n"
+	// unlabeled is v5.14.7's removal clause, gone from these jobs in v5.15.2.
+	unlabeled := "      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')\n"
+	draftLine := "      && github.event.pull_request.draft != true\n"
+	gateName := "    name: >-\n      ${{ github.event_name != 'merge_group'\n      && github.event.pull_request.draft != true\n" +
+		"      && (github.server_url != 'https://github.com'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n" +
+		"      && 'Code Review (codex)' || 'Code Review (not requested)' }}\n"
+	needs := "    needs: [scope, review]\n    # v5.14.7 ran it on an `unlabeled` event only when `needs-owner` came\n" +
+		"    # off; since v5.15.2 (go-xkms #2518) every removal keeps the required\n    # check here.\n"
+	gateIf := "    if: >-\n      always() && github.event_name != 'merge_group'\n      && github.event.pull_request.draft != true\n" +
+		"      && (github.server_url != 'https://github.com'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n"
+	gateHead := gateName + needs + gateIf
 	cancel := gateGroup + "\n      cancel-in-progress: true\n"
+	// v5.19.0: the review's name and if hold while the codex runner is not
+	// absent; norunner carries the name while it is.
+	runnerPresent := "      && needs.runner.outputs.codex_runner != 'absent'\n"
+	runnerAbsent := "      && needs.runner.outputs.codex_runner == 'absent'\n"
+	reviewName := "      && github.event.pull_request.head.repo.full_name == github.repository\n" + runnerPresent +
+		"      && 'Code Review (codex)' || 'Codex review' }}\n"
+	reviewIf := "    if: >-\n      !cancelled()\n      && github.event.pull_request.draft != true\n      && github.event.pull_request.head.repo.full_name == github.repository\n" + runnerPresent
+	norunnerClause := "      && github.server_url == 'https://github.com'\n      && github.event_name != 'merge_group'\n" +
+		"      && github.event.pull_request.draft != true\n      && github.event.pull_request.head.repo.full_name == github.repository\n" + runnerAbsent
+	norunnerName := "    name: >-\n      ${{ github.server_url == 'https://github.com'\n      && github.event_name != 'merge_group'\n" +
+		"      && github.event.pull_request.draft != true\n      && github.event.pull_request.head.repo.full_name == github.repository\n" + runnerAbsent +
+		"      && 'Code Review (codex)' || 'Code Review (codex runner present)' }}\n"
+	norunnerIf := "    needs: runner\n    if: >-\n      !cancelled()\n" + norunnerClause
+	queueHead := "      && 'Code Review (codex)' || 'Code Review (merge queue only)' }}\n    if: github.event_name == 'merge_group'\n"
+	nameAs := func(old, new string) string { return strings.Replace(gateName, old, new, 1) }
 	cases := map[string]struct {
 		old, new string
 		want     string
 	}{
 		"needs scope only": {
-			old: gateHead, new: "    name: Code Review (codex)\n    needs: [scope]\n    if: always()\n",
+			old: gateHead, new: gateName + "    needs: [scope]\n" + gateIf,
 			want: "gate needs does not include review",
 		},
 		"if success": {
-			old: gateHead, new: "    name: Code Review (codex)\n    needs: [scope, review]\n    if: success()\n",
+			old: gateHead, new: gateName + needs + "    if: success()\n",
+			want: "gate if is not always()",
+		},
+		"if success and not a draft": {
+			old: gateHead, new: gateName + needs + strings.Replace(gateIf, "always()", "success()", 1),
+			want: "gate if is not always()",
+		},
+		"if without always": {
+			old: gateHead, new: gateName + needs + strings.Replace(gateIf, "always() && ", "", 1),
+			want: "gate if is not always()",
+		},
+		"if on merge_group": {
+			old: gateHead, new: gateName + needs + strings.Replace(gateIf, "always() && github.event_name != 'merge_group'\n      && ", "always() && ", 1),
 			want: "gate if is not always()",
 		},
 		"name per run": {
-			old: gateHead, new: "    name: Code Review (codex) ${{ github.run_id }}\n    needs: [scope, review]\n    if: always()\n",
-			want: "gate name is not the literal",
+			old: gateHead, new: "    name: Code Review (codex) ${{ github.run_id }}\n" + needs + gateIf,
+			want: "gate name is neither the literal",
+		},
+		"name expression per run": {
+			old: gateHead, new: nameAs("'Code Review (codex)'", "format('Code Review (codex) {0}', github.run_id)") + needs + gateIf,
+			want: "gate name is neither the literal",
+		},
+		"name for a draft too": {
+			old: gateHead, new: nameAs("draft != true", "draft != false") + needs + gateIf,
+			want: "gate name is neither the literal",
+		},
+		"name for drafts only": {
+			old: gateHead, new: nameAs("draft != true", "draft == true") + needs + gateIf,
+			want: "gate name is neither the literal",
+		},
+		"name on merge_group": {
+			old: gateHead, new: nameAs("github.event_name != 'merge_group'\n      && ", "") + needs + gateIf,
+			want: "gate name is neither the literal",
+		},
+		"name for a head in this repository": {
+			old: gateHead, new: nameAs("full_name != github.repository", "full_name == github.repository") + needs + gateIf,
+			want: "gate name is neither the literal",
+		},
+		// v5.15.2: every label removal keeps the required check, so
+		// v5.14.7's removal clause back in any of these drops it.
+		"name skips label removals": {
+			old: gateHead, new: nameAs(draftLine, draftLine+unlabeled) + needs + gateIf,
+			want: "gate name is neither the literal",
+		},
+		"if skips label removals": {
+			old: gateHead, new: gateName + needs + strings.Replace(gateIf, draftLine, draftLine+unlabeled, 1),
+			want: "gate if is not always()",
+		},
+		"review not named on label removals": {
+			old: reviewName, new: strings.Replace(reviewName, "github.repository\n", "github.repository\n"+unlabeled, 1),
+			want: "review job name is not Codex review",
+		},
+		"review skips label removals": {
+			old: reviewIf, new: reviewIf + unlabeled,
+			want: "review if does not run the job",
 		},
 		"second job of the name": {
 			old: "\n  gate:\n", new: "\n  gate2:\n    name: Code Review (codex)\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'true'\n  gate:\n",
-			want: "want only gate",
+			want: "want only review, gate, queue and norunner",
 		},
 		"continue on error": {
 			old: gateHead, new: gateHead + "    continue-on-error: true\n",
@@ -474,8 +750,72 @@ func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 			want: "gate cancel-in-progress is not true",
 		},
 		"review job renamed": {
-			old: "\n  review:\n    name: Codex review\n", new: "\n  review:\n    name: Codex review job\n",
+			old: reviewName, new: strings.Replace(reviewName, "'Codex review'", "'Codex review job'", 1),
 			want: "review job name is not Codex review",
+		},
+		"review named for a fork head": {
+			old: reviewName, new: strings.Replace(reviewName, "full_name == github.repository", "full_name != github.repository", 1),
+			want: "review job name is not Codex review",
+		},
+		"review never named the gate": {
+			old: reviewName, new: strings.Replace(reviewName, "'Code Review (codex)'", "'Codex review'", 1),
+			want: "jobs named",
+		},
+		"review if success": {
+			old: reviewIf, new: strings.Replace(reviewIf, "!cancelled()", "success()", 1),
+			want: "review if does not run the job",
+		},
+		"review named while the runner is absent": {
+			old: reviewName, new: strings.Replace(reviewName, runnerPresent, "", 1),
+			want: "review job name is not Codex review",
+		},
+		"review runs while the runner is absent": {
+			old: reviewIf, new: strings.Replace(reviewIf, runnerPresent, "", 1),
+			want: "review if does not run the job",
+		},
+		"norunner named while the runner is present": {
+			old: norunnerName, new: strings.Replace(norunnerName, runnerAbsent, runnerPresent, 1),
+			want: "norunner name is not its clause",
+		},
+		"norunner named on merge_group": {
+			old: norunnerName, new: strings.Replace(norunnerName, "      && github.event_name != 'merge_group'\n", "", 1),
+			want: "norunner name is not its clause",
+		},
+		"norunner named for a fork head": {
+			old: norunnerName, new: strings.Replace(norunnerName, "full_name == github.repository", "full_name != github.repository", 1),
+			want: "norunner name is not its clause",
+		},
+		"norunner named off GitHub": {
+			old: norunnerName, new: strings.Replace(norunnerName, "${{ github.server_url == 'https://github.com'\n      && ", "${{ ", 1),
+			want: "norunner name is not its clause",
+		},
+		"norunner named for a draft": {
+			old: norunnerName, new: strings.Replace(norunnerName, "draft != true", "draft == true", 1),
+			want: "norunner name is not its clause",
+		},
+		"norunner never named the gate": {
+			old: norunnerName, new: strings.Replace(norunnerName, "'Code Review (codex)'", "'Code Review (codex runner absent)'", 1),
+			want: "jobs named",
+		},
+		"norunner runs while the runner is present": {
+			old: norunnerIf, new: strings.Replace(norunnerIf, runnerAbsent, runnerPresent, 1),
+			want: "norunner if is not",
+		},
+		"norunner runs on merge_group": {
+			old: norunnerIf, new: strings.Replace(norunnerIf, "      && github.event_name != 'merge_group'\n", "", 1),
+			want: "norunner if is not",
+		},
+		"norunner if success": {
+			old: norunnerIf, new: strings.Replace(norunnerIf, "!cancelled()", "success()", 1),
+			want: "norunner if is not",
+		},
+		"queue on every event": {
+			old: queueHead, new: "      && 'Code Review (codex)' || 'Code Review (merge queue only)' }}\n    if: always()\n",
+			want: "queue if is not",
+		},
+		"queue named on pull requests": {
+			old: queueHead, new: "      && 'Code Review (codex)' || 'Code Review (codex)' }}\n    if: github.event_name == 'merge_group'\n",
+			want: "queue name is not its merge_group clause",
 		},
 	}
 	for name, c := range cases {

@@ -722,7 +722,8 @@ func oidcRotationLeaseValue(owner string, ttl time.Duration) []byte {
 var oidcRotationLeaseAcquiredHook = func() {}
 
 // oidcRotationLeaseRenewHook runs before each renewal of a held lease; tests
-// use it to stop a holder's renewals.
+// use it to stop a holder's renewals. The hook in place when a lease is
+// taken applies to all of that holder's renewals.
 var oidcRotationLeaseRenewHook = func(context.Context) {}
 
 // holdOIDCRotationLease starts holding the lease just taken at key with
@@ -756,6 +757,7 @@ func holdOIDCRotationLease(ctx context.Context, kv, versions oidcGuardedKV, key,
 
 	leaseCtx, cancel := context.WithCancel(context.WithValue(ctx, oidcVersionFenceKey{}, fence))
 	done := make(chan struct{})
+	renewHook := oidcRotationLeaseRenewHook
 	go func() {
 		ticker := time.NewTicker(ttl / 3)
 		defer ticker.Stop()
@@ -767,7 +769,7 @@ func holdOIDCRotationLease(ctx context.Context, kv, versions oidcGuardedKV, key,
 				return
 			case <-ticker.C:
 			}
-			oidcRotationLeaseRenewHook(leaseCtx)
+			renewHook(leaseCtx)
 			fence.leaseMu.Lock()
 			if fence.stopped {
 				fence.leaseMu.Unlock()

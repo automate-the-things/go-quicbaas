@@ -32,6 +32,7 @@ func TestGetToolQRDBPermission_Mapped(t *testing.T) {
 		{"qrdb_put", "kv", "put"},
 		{"qrdb_delete", "kv", "delete"},
 		{"quicbaas_batch_put", "batch", "execute"},
+		{"quicbaas_batch_execute", "batch", "execute"},
 		// User administration is the quicbaas_iam_user_* family; the
 		// quicbaas_user_* / quicbaas_role_* names that used to be pinned here
 		// were map entries for tools that were never registered (issue #905).
@@ -92,7 +93,10 @@ func TestGetToolQRDBPermission_Unmapped(t *testing.T) {
 	for _, tool := range []string{
 		// Declared dead: see unmappedToolGroups.
 		"quicbaas_iam_group_create",
-		"quicbaas_iam_policy_update",
+		"quicbaas_iam_gdpr_deletion_process",
+		"quicbaas_iam_gdpr_export_generate",
+		"quicbaas_iam_gdpr_export_request",
+		"quicbaas_iam_federation_beginlogin",
 		"quicbaas_mfa_enroll_begin",
 		"quicbaas_login_begin",
 		// Not registered tools.
