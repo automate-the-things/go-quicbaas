@@ -17,30 +17,34 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 )
 
-// iamServiceMethodNames returns the full method name of every unary and
-// streaming method of the generated IAMService descriptor.
-func iamServiceMethodNames() []string {
-	desc := iampb.IAMService_ServiceDesc
-	prefix := "/" + desc.ServiceName + "/"
-	names := make([]string, 0, len(desc.Methods)+len(desc.Streams))
-	for _, m := range desc.Methods {
-		names = append(names, prefix+m.MethodName)
-	}
-	for _, s := range desc.Streams {
-		names = append(names, prefix+s.StreamName)
+// iamServiceMethodNames returns the full method name of every method of every
+// service in api/proto/iam/iam.proto, from the generated file descriptor.
+func iamServiceMethodNames(t *testing.T) []string {
+	t.Helper()
+	services := iampb.File_api_proto_iam_iam_proto.Services()
+	require.Equal(t, 6, services.Len(), "iam.proto declares six services")
+	var names []string
+	for i := 0; i < services.Len(); i++ {
+		svc := services.Get(i)
+		methods := svc.Methods()
+		require.NotZero(t, methods.Len(), "%s has no methods", svc.FullName())
+		for j := 0; j < methods.Len(); j++ {
+			names = append(names, "/"+string(svc.FullName())+"/"+string(methods.Get(j).Name()))
+		}
 	}
 	return names
 }
 
-// TestIAMServiceEveryMethodClassified pins that every IAMService method is in
+// TestIAMServiceEveryMethodClassified pins that every iam.proto method is in
 // exactly one of publicGRPCMethods, grpcMethodPermissions and
 // iamServiceRefusedMethods: none is refused only because nothing named it.
 func TestIAMServiceEveryMethodClassified(t *testing.T) {
-	methods := iamServiceMethodNames()
+	methods := iamServiceMethodNames(t)
 	assert.NotEmpty(t, methods)
 	for _, method := range methods {
 		count := 0
@@ -64,21 +68,21 @@ func TestIAMServiceEveryMethodClassified(t *testing.T) {
 }
 
 // TestIAMServiceRefusedMethodsExistAndHaveReasons pins that every refused
-// entry names a real IAMService method and says why it stays refused.
+// entry names a real iam.proto method and says why it stays refused.
 func TestIAMServiceRefusedMethodsExistAndHaveReasons(t *testing.T) {
 	known := make(map[string]bool)
-	for _, method := range iamServiceMethodNames() {
+	for _, method := range iamServiceMethodNames(t) {
 		known[method] = true
 	}
 	for method, reason := range iamServiceRefusedMethods {
-		assert.True(t, known[method], "%s is not a method of IAMService", method)
+		assert.True(t, known[method], "%s is not a method of iam.proto", method)
 		assert.NotEmpty(t, reason, "%s has no reason", method)
 	}
 }
 
 // TestIAMServiceRefusedMethodsAreDeniedUnmapped pins that every refused
-// method carries no grant and is not public, so the default-deny gate
-// refuses it.
+// iam.proto method carries no grant and is not public, so the default-deny
+// gate refuses it.
 func TestIAMServiceRefusedMethodsAreDeniedUnmapped(t *testing.T) {
 	for method := range iamServiceRefusedMethods {
 		_, _, ok := grpcResourceAndAction(method)
