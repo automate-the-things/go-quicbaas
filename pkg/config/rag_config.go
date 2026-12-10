@@ -24,6 +24,11 @@ type RAGConfig struct {
 	Enabled   bool   `yaml:"enabled" json:"enabled" mapstructure:"enabled"`
 	IndexPath string `yaml:"index_path" json:"index_path" mapstructure:"index_path"`
 
+	// IngestRoot is the directory the RAG index tools may read below. Every
+	// path they are given must resolve inside it. Empty (the default) means
+	// the tools refuse every path.
+	IngestRoot string `yaml:"ingest_root" json:"ingest_root" mapstructure:"ingest_root"`
+
 	Embedding EmbeddingConfig `yaml:"embedding" json:"embedding" mapstructure:"embedding"`
 	Vector    RAGVectorConfig `yaml:"vector" json:"vector" mapstructure:"vector"`
 	Query     RAGQueryConfig  `yaml:"query" json:"query" mapstructure:"query"`
