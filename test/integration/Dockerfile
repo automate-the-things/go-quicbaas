@@ -98,11 +98,13 @@ RUN chmod +x /usr/local/bin/health_check.sh /usr/local/bin/quicbaasd /workspace/
 # so Docker seeds the volume from this layer and each shard only links (#3002).
 # The tags and packages are the compose command's Phase 1 set. -exec /bin/true
 # runs no test. A compile error does not fail the image: the shard's own run
-# reports it against its package.
+# reports it against its package. An empty package list (go list failed or
+# the filter dropped everything) fails the build: nothing would be pre-built.
 ARG PREBUILD_PARALLEL=4
 RUN set -u; \
     tags=$(echo "integration ${BUILD_TAGS}" | tr ' ' '\n' | grep -vx -e rag -e gpu | tr '\n' ' '); \
     pkgs=$(go list -tags "$tags" ./test/integration/... ./cmd/quicbaasd | grep -vE '/(agent|orchestration|orchestration_gpu|rag|embedding|tenantbarrier)$'); \
+    if [ -z "$pkgs" ]; then echo "integration test pre-build: go list found no package (tags: $tags)" >&2; exit 1; fi; \
     if GOCACHE=/go-build-cache go test -p "${PREBUILD_PARALLEL}" -tags "$tags" -exec /bin/true $pkgs >/tmp/prebuild.log 2>&1; then \
       echo "pre-built $(echo $pkgs | wc -w) integration test binaries"; \
     else \
