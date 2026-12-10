@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/elliptic"
 	"crypto/x509"
+	"fmt"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -97,6 +98,19 @@ func (p policyDocumentsProxy) Get(ctx context.Context, tenant string, kind polic
 
 // policyDocuments is the signed policy documents service every transport
 // serves.
+// policyEvaluator decides inputs against a tenant's signed policy documents
+// through the document service, built on first use. While the service is
+// unavailable no document can be read, so an input is decided as having none.
+type policyEvaluator struct{ s *Server }
+
+func (p policyEvaluator) Evaluate(ctx context.Context, tenant string, kind policy.Kind, name string, input any) (policy.Decision, error) {
+	svc, err := p.s.policyDocumentService()
+	if err != nil {
+		return policy.Decision{}, fmt.Errorf("%w: %s/%s: %v", policy.ErrNotFound, kind, name, err)
+	}
+	return svc.Evaluate(ctx, tenant, kind, name, input)
+}
+
 func (s *Server) policyDocuments() documents.Servicer {
 	return policyDocumentsProxy{s: s}
 }

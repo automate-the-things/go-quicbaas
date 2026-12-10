@@ -176,6 +176,28 @@ func AdmitIntake(project *Project, runner JobRunner, task *Task) error {
 	return admitIntake(project, runner, task)
 }
 
+// IntakePolicy decides intake through the service-policy engine: the
+// tenant's signed admission document for the project, or the Go default
+// admitIntake when the project has none. nil admits. The production one is
+// pkg/policy/admission's Gate; it is set with SetIntakePolicy.
+type IntakePolicy interface {
+	AdmitIntake(ctx context.Context, tenantID, projectID string, project *Project, runner JobRunner, task *Task) error
+}
+
+// SetIntakePolicy routes the dispatch paths' intake decision through policy.
+// Unset or nil, they decide with the Go default.
+func (s *agentServiceImpl) SetIntakePolicy(policy IntakePolicy) {
+	s.intakePolicy = policy
+}
+
+// decideIntake is the dispatch paths' intake decision.
+func (s *agentServiceImpl) decideIntake(ctx context.Context, tenantID, projectID string, project *Project, runner JobRunner, task *Task) error {
+	if s.intakePolicy == nil {
+		return admitIntake(project, runner, task)
+	}
+	return s.intakePolicy.AdmitIntake(ctx, tenantID, projectID, project, runner, task)
+}
+
 func admitIntake(project *Project, runner JobRunner, task *Task) error {
 	if project == nil || !project.Parked {
 		return nil
@@ -231,7 +253,7 @@ func (s *agentServiceImpl) admitTaskDispatch(ctx context.Context, task *Task) er
 	if err != nil {
 		return err
 	}
-	if err := admitIntake(project, nil, task); err != nil {
+	if err := s.decideIntake(ctx, task.TenantID, task.ProjectID, project, nil, task); err != nil {
 		s.logger.Infof("orchestration: %s", err.Error())
 		return err
 	}
@@ -260,7 +282,7 @@ func (s *agentServiceImpl) admitUnboundJob(ctx context.Context, req *StartJobReq
 	if err != nil {
 		return err
 	}
-	if err := admitIntake(project, runner, nil); err != nil {
+	if err := s.decideIntake(ctx, tenantID, req.ProjectID, project, runner, nil); err != nil {
 		s.logger.Infof("orchestration: %s", err.Error())
 		return err
 	}
