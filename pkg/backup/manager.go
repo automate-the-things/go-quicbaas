@@ -316,47 +316,49 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 	// Serialize backup to buffer
 	var buf bytes.Buffer
 
-	// Apply compression
-	compressor, err := NewCompressor(backup.Compression)
-	if err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("create compressor", err)
-	}
-
-	compressedWriter, err := compressor.Compress(&buf)
-	if err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("create compressed writer", err)
-	}
-
-	// Apply encryption
+	// Compress, then encrypt: the stored object is encrypt(compress(payload)),
+	// which RestoreBackup and VerifyBackup undo as decompress(decrypt(object)).
 	encryptor, err := NewEncryptor(backup.Encryption, m.config.EncryptionKey)
 	if err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("create encryptor", err)
 	}
 
-	encryptedWriter, err := encryptor.Encrypt(compressedWriter)
+	encryptedWriter, err := encryptor.Encrypt(&buf)
 	if err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("create encrypted writer", err)
 	}
 
+	compressor, err := NewCompressor(backup.Compression)
+	if err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("create compressor", err)
+	}
+
+	compressedWriter, err := compressor.Compress(encryptedWriter)
+	if err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("create compressed writer", err)
+	}
+
 	// Write backup data
-	encoder := json.NewEncoder(encryptedWriter)
+	encoder := json.NewEncoder(compressedWriter)
 	if err := encoder.Encode(backup); err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewEncodeError("backup.CreateBackup", "backup", err)
 	}
 
-	if err := encryptedWriter.Close(); err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("close encrypted writer", err)
-	}
-
+	// Close the compressor first so its trailer reaches the encryptor, then the
+	// encryptor, which seals everything it buffered into buf.
 	if err := compressedWriter.Close(); err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("close compressed writer", err)
+	}
+
+	if err := encryptedWriter.Close(); err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("close encrypted writer", err)
 	}
 
 	// Compute checksum
