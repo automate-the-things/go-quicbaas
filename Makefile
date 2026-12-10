@@ -1543,10 +1543,14 @@ check-workspace-script: ## Fail if a Dockerfile writes go.work inline instead of
 # and hyphenated packages to the right path and tag set, and that an unknown
 # name fails. scripts/package-targets-exit_test.sh then runs each of them with
 # a stand-in go whose tests fail, and fails if any target still exits 0.
+# scripts/go-pkgs-selection_test.sh proves GO_TEST_PKGS and GO_LINT_PKGS leave
+# every target's list as it is when unset and narrow it to the named packages
+# when set.
 check-package-targets: ## Fail if a per-package make target does not reach its nested package or hides a test failure
 	@echo "$(BLUE)Checking per-package make targets resolve nested packages...$(NC)"
 	@TEST_TAGS='$(TEST_TAGS)' IAM_TEST_TAGS='$(IAM_TEST_TAGS)' MAKE='$(MAKE)' sh scripts/resolve-package_test.sh
 	@MAKE='$(MAKE)' sh scripts/package-targets-exit_test.sh
+	@MAKE='$(MAKE)' sh scripts/go-pkgs-selection_test.sh
 
 .PHONY: check-feature-map
 # testing-guidelines section 4: every integration test belongs to a feature
