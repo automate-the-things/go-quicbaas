@@ -2,6 +2,7 @@ package sdlc
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -34,10 +35,34 @@ func (e *ReviewGuideTooLargeError) Error() string {
 		"the review was not started rather than reviewed against a truncated guide"
 }
 
+// ReviewGuideUnreadableError is a review guide git could not read for a reason
+// other than the base not holding it: a base ref that does not resolve, a
+// broken checkout. It fails closed: a review never runs without the project's
+// rules by accident.
+type ReviewGuideUnreadableError struct {
+	// Ref is the base branch the guide was read from.
+	Ref string
+
+	// ExitCode and Detail are git show's exit status and the tail of its
+	// stderr.
+	ExitCode int
+	Detail   string
+}
+
+func (e *ReviewGuideUnreadableError) Error() string {
+	return ReviewGuidePath + " on " + e.Ref + " could not be read: git show exited " +
+		strconv.Itoa(e.ExitCode) + ": " + e.Detail +
+		"; the review was not started rather than run without the project's rules"
+}
+
 // loadReviewGuide reads REVIEW.md as the base branch holds it on the remote,
-// in the checkout at dir. A file the base does not hold is no guide ("" and
-// no error): its absence is a conformance finding, not a reason to withhold a
-// review. A file over orchestration.MaxPromptAppendBytes is refused with a
+// in the checkout at dir. Only a path the base does not hold is no guide (""
+// and no error): git's exit 128 saying the path does not exist in the ref, or
+// exists on disk but not in it. Its absence is a conformance finding, not a
+// reason to withhold a review. Any other failure of git show (a base ref that
+// does not resolve among them) is a *ReviewGuideUnreadableError, so the review
+// is not run without the project's rules. A file over
+// orchestration.MaxPromptAppendBytes is refused with a
 // *ReviewGuideTooLargeError.
 func loadReviewGuide(steps *gitSteps, dir, baseRef string) (string, error) {
 	result, err := steps.probe(dir, "show", gitRemote+"/"+baseRef+":"+ReviewGuidePath)
@@ -45,7 +70,11 @@ func loadReviewGuide(steps *gitSteps, dir, baseRef string) (string, error) {
 		return "", err
 	}
 	if result.ExitCode != 0 {
-		return "", nil
+		if result.ExitCode == 128 && (strings.Contains(result.Stderr, "does not exist in '") ||
+			strings.Contains(result.Stderr, "exists on disk, but not in '")) {
+			return "", nil
+		}
+		return "", &ReviewGuideUnreadableError{Ref: baseRef, ExitCode: result.ExitCode, Detail: diagnosticTail(result.Stderr)}
 	}
 	if size := len(result.Stdout); size > orchestration.MaxPromptAppendBytes {
 		return "", &ReviewGuideTooLargeError{Ref: baseRef, Size: size, Limit: orchestration.MaxPromptAppendBytes}
