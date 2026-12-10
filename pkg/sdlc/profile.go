@@ -13,7 +13,10 @@
 
 package sdlc
 
-import "strconv"
+import (
+	"slices"
+	"strconv"
+)
 
 // SDLCProfile names the profile a binding is held to.
 //
@@ -121,10 +124,43 @@ func (b *ProjectBinding) validateProfile() error {
 			Message: "unknown profile " + strconv.Quote(string(b.Profile)) + "; the known profiles are \"ai-native\" and the empty standard profile",
 		}
 	}
+	if !slices.Contains(b.Profile.AdmittedStrategies(), b.Strategy) {
+		return &ProfileStrategyRefusedError{Profile: b.Profile, Strategy: b.Strategy, Admitted: b.Profile.AdmittedStrategies()}
+	}
 	for _, rule := range aiNativeRules {
 		if !rule.ok(b) {
 			return &ProfileConflictError{Profile: b.Profile, Stage: rule.stage, Field: rule.field, Want: rule.want}
 		}
 	}
 	return nil
+}
+
+// AdmittedStrategies names the branching strategies a profile admits, its
+// default first (owner decision F4 (a)): the ai-native profile admits
+// github-flow, then trunk-based. The standard profile returns nil, meaning
+// any registered strategy.
+func (p SDLCProfile) AdmittedStrategies() []string {
+	if p == ProfileAINative {
+		return []string{GitHubFlowName, TrunkBasedName}
+	}
+	return nil
+}
+
+// ResolveStrategy returns the strategy a binding under the profile runs. A
+// profile that admits strategies gives a blank name its default and refuses
+// a name outside the ones it admits with a *ProfileStrategyRefusedError.
+// Without such a profile the name is returned unchanged: no strategy is a
+// default, and the registry lookup at Validate decides.
+func (p SDLCProfile) ResolveStrategy(name string) (string, error) {
+	admitted := p.AdmittedStrategies()
+	if len(admitted) == 0 {
+		return name, nil
+	}
+	if name == "" {
+		return admitted[0], nil
+	}
+	if !slices.Contains(admitted, name) {
+		return "", &ProfileStrategyRefusedError{Profile: p, Strategy: name, Admitted: admitted}
+	}
+	return name, nil
 }
