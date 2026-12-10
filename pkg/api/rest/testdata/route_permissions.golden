@@ -364,7 +364,6 @@ POST /api/v1/barrier/recovery/recover permission seal:recover_with_keys
 POST /api/v1/barrier/rekey permission seal:rekey
 POST /api/v1/barrier/root-token permission seal:bootstrap
 POST /api/v1/barrier/seal permission tenant_barrier:seal
-POST /api/v1/barrier/shamir/initialize permission seal:initialize_shamir
 POST /api/v1/barrier/shamir/unseal-share permission barrier:unseal-share
 POST /api/v1/barrier/shamir/unseal-shares permission barrier:unseal-share
 POST /api/v1/barrier/unseal permission tenant_barrier:unseal
@@ -608,7 +607,6 @@ POST /v1/barrier/recovery/recover permission seal:recover_with_keys
 POST /v1/barrier/rekey permission seal:rekey
 POST /v1/barrier/root-token permission seal:bootstrap
 POST /v1/barrier/seal permission tenant_barrier:seal
-POST /v1/barrier/shamir/initialize permission seal:initialize_shamir
 POST /v1/barrier/shamir/unseal-share permission barrier:unseal-share
 POST /v1/barrier/shamir/unseal-shares permission barrier:unseal-share
 POST /v1/barrier/unseal permission tenant_barrier:unseal
