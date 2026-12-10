@@ -19,6 +19,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -176,4 +177,30 @@ func TestPolicyDocuments_ServiceIsMemoized(t *testing.T) {
 	second, err := s.policyDocumentService()
 	require.NoError(t, err)
 	assert.Same(t, first, second)
+}
+
+// policyDocumentsSetterFacade is a facade that accepts the documents service.
+type policyDocumentsSetterFacade struct {
+	service.QuicBaaS
+	mounted documents.Servicer
+}
+
+func (f *policyDocumentsSetterFacade) SetPolicyDocumentService(svc documents.Servicer) {
+	f.mounted = svc
+}
+
+// policyDocumentsPlainFacade is a facade without the setter.
+type policyDocumentsPlainFacade struct {
+	service.QuicBaaS
+}
+
+func TestPolicyDocuments_AttachSetsServiceOnFacade(t *testing.T) {
+	s := &Server{}
+	facade := &policyDocumentsSetterFacade{}
+	s.attachPolicyDocumentService(facade)
+	require.NotNil(t, facade.mounted, "the facade with the setter gets the service")
+	assert.IsType(t, policyDocumentsProxy{}, facade.mounted)
+
+	// A facade without the setter is left as is, without a panic.
+	assert.NotPanics(t, func() { s.attachPolicyDocumentService(&policyDocumentsPlainFacade{}) })
 }
