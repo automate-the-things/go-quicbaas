@@ -208,15 +208,34 @@ func TestTPMPolicy_Embedded_TenantVerbsRefuseAnotherTenant(t *testing.T) {
 }
 
 // TestTPMPolicy_Embedded_SystemCallerIsNotTenantBound: the default system
-// binding is platform scope, so go-xkms never refuses it on the tenant
-// binding.
+// binding is platform scope for the tenant TPM-mode and vTPM verbs, so
+// go-xkms never refuses them on the tenant binding. TPMPolicyGet is a
+// named-policy verb, which go-xkms confines to the caller's own tenant;
+// TestTPMPolicy_Embedded_SystemCallerPolicyStaysInItsOwnTenant covers it.
 func TestTPMPolicy_Embedded_SystemCallerIsNotTenantBound(t *testing.T) {
 	withTPMPolicyService(t, &xkms.XKMSService{})
 	tr := newPIVTransport(t, nil)
 	for method, err := range tpmTenantVerbsOn(t, context.Background(), tr, "tenant-b") {
+		if method == "TPMPolicyGet" {
+			continue
+		}
 		if stderrors.As(err, new(*xkms.TenantBindingError)) {
 			t.Errorf("%s on tenant-b as system: got a TenantBindingError %v", method, err)
 		}
+	}
+}
+
+// TestTPMPolicy_Embedded_SystemCallerPolicyStaysInItsOwnTenant: go-xkms
+// confines named TPM policies to the caller's own tenant for every caller,
+// the system tenant's included, so the embedded transport passes the system
+// caller through and go-xkms refuses it on another tenant's policy.
+func TestTPMPolicy_Embedded_SystemCallerPolicyStaysInItsOwnTenant(t *testing.T) {
+	withTPMPolicyService(t, &xkms.XKMSService{})
+	tr := newPIVTransport(t, nil)
+	_, err := tr.Request(context.Background(), tpmPolicyServiceName, "TPMPolicyGet",
+		&xkmstransport.TPMPolicyRequest{TenantID: "tenant-b", Name: "policy-b"})
+	if !stderrors.As(err, new(*xkms.TenantBindingError)) {
+		t.Fatalf("TPMPolicyGet on tenant-b as system: got %v, want a TenantBindingError", err)
 	}
 }
 
