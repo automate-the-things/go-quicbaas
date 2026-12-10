@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsauth "github.com/jeremyhahn/go-xkms/pkg/auth"

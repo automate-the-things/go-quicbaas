@@ -146,7 +146,7 @@ func tenantBoundRouter(t *testing.T, inner http.Handler) http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		inner.ServeHTTP(w, r.WithContext(qrdbsdk.ContextWithTenant(r.Context(), id.TenantID)))
+		inner.ServeHTTP(w, r.WithContext(qrdbsdk.ContextWithTenant(r.Context(), id)))
 	})
 }
 

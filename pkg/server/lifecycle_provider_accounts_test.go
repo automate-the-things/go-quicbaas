@@ -264,7 +264,7 @@ func (d *barrierTenantDirectory) TenantBarrierInit(_ context.Context, id string,
 	return &qrdbtenant.TenantBarrierInitResult{TenantID: id}, nil
 }
 
-func (d *barrierTenantDirectory) TenantBarrierInitWithStrategy(_ context.Context, id string, _ []byte, _, _ int, _ seal.StrategyID) (*qrdbtenant.TenantBarrierInitResult, error) {
+func (d *barrierTenantDirectory) TenantBarrierInitWithStrategy(_ context.Context, id string, _ []byte, _, _ int, _ seal.StrategyID, _ *qrdbtenant.TenantBarrierShamirRoster, _ ...qrdbtenant.TenantBarrierInitOption) (*qrdbtenant.TenantBarrierInitResult, error) {
 	if d.initErr != nil {
 		return nil, d.initErr
 	}
@@ -296,7 +296,7 @@ func TestSeedDefaultProviderAccounts_ReachesANativeBarrierTenantOnceInitialized(
 	}
 	// The servicer the SDK's TenantMgmt() is wired to in an embedded node.
 	tenantMgmt := hookedTenantServicer(directory, s.tenantUnsealRouter)
-	if _, err := tenantMgmt.TenantBarrierInitWithStrategy(ctx, "globex", []byte("passphrase"), 0, 0, seal.StrategyPassphrase); err != nil {
+	if _, err := tenantMgmt.TenantBarrierInitWithStrategy(ctx, "globex", []byte("passphrase"), 0, 0, seal.StrategyPassphrase, nil); err != nil {
 		t.Fatalf("TenantBarrierInitWithStrategy: %v", err)
 	}
 	assertSeededDefaults(t, store, "globex")
