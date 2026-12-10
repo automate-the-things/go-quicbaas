@@ -1215,6 +1215,24 @@ func ValidateBackupPrefix(prefix string) error {
 	return nil
 }
 
+// backupMetadataOnly returns the copy of a backup that is stored as metadata.json: every shard keeps its ID, index, term, checksum and size but not its Data, which is stored only in the data object (encrypted when the backup is). It never modifies b.
+func backupMetadataOnly(b *Backup) *Backup {
+	meta := *b
+	if b.Shards != nil {
+		meta.Shards = make(map[uint64]*ShardSnapshot, len(b.Shards))
+		for id, shard := range b.Shards {
+			if shard == nil {
+				meta.Shards[id] = nil
+				continue
+			}
+			copied := *shard
+			copied.Data = nil
+			meta.Shards[id] = &copied
+		}
+	}
+	return &meta
+}
+
 func (m *BackupManager) dataKey(backupID string) string {
 	return path.Join(m.prefix, backupID, "data")
 }
@@ -1242,7 +1260,7 @@ func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader
 	}
 
 	// Upload metadata
-	metadataBytes, err := json.Marshal(backup)
+	metadataBytes, err := json.Marshal(backupMetadataOnly(backup))
 	if err != nil {
 		return api.NewOperationFailedError("marshal backup metadata", err)
 	}

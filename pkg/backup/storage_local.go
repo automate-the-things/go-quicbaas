@@ -108,7 +108,7 @@ func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Rea
 
 	encoder := json.NewEncoder(metadataFile)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(backup); err != nil {
+	if err := encoder.Encode(backupMetadataOnly(backup)); err != nil {
 		return api.NewEncodeError("backup.LocalStorage.Upload", "metadata", err)
 	}
 
