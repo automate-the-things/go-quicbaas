@@ -338,6 +338,7 @@ func authFactorRecordFromSDK(factor *qrdbsdk.AuthFactor) qrdbtransport.AuthFacto
 // handle must be the big-endian qrdb id the credential carries.
 func seedUser(t *testing.T, users xkmswebauthn.UserStore, id uint64, email, displayName string) {
 	t.Helper()
+	webauthnstores.SeedAccount(t, users, id, email, displayName)
 	user := xkmswebauthn.NewDefaultUser(testUserHandle(id), email, displayName)
 	if err := users.Save(context.Background(), user); err != nil {
 		t.Fatalf("seed user: %v", err)

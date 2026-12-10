@@ -18,6 +18,7 @@
 package webauthnstores
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
@@ -59,5 +60,43 @@ func NewTenantStores(t testing.TB, tenantID string) *Stores {
 	if err != nil {
 		t.Fatalf("webauthnstores: NewQRDBUserStoreAdapter: %v", err)
 	}
+	registerStores(t, users, client, tenantID)
 	return &Stores{Users: users, Credentials: creds, UserClient: client}
+}
+
+// storesBacking is the qrdb user client and tenant behind one Users store.
+type storesBacking struct {
+	client   *UserClient
+	tenantID string
+}
+
+var (
+	backingMu sync.Mutex
+	backings  = map[webauthn.UserStore]storesBacking{}
+)
+
+// registerStores records which UserClient backs users until the test ends.
+func registerStores(t testing.TB, users webauthn.UserStore, client *UserClient, tenantID string) {
+	backingMu.Lock()
+	backings[users] = storesBacking{client: client, tenantID: tenantID}
+	backingMu.Unlock()
+	t.Cleanup(func() {
+		backingMu.Lock()
+		delete(backings, users)
+		backingMu.Unlock()
+	})
+}
+
+// SeedAccount creates the qrdb account under id, in the tenant of the Stores
+// whose Users store is users, before a test saves a WebAuthn user with that
+// id: the adapter's Save updates an existing account and never creates one.
+func SeedAccount(t testing.TB, users webauthn.UserStore, id uint64, email, displayName string) {
+	t.Helper()
+	backingMu.Lock()
+	b, ok := backings[users]
+	backingMu.Unlock()
+	if !ok {
+		t.Fatal("webauthnstores: SeedAccount: users store was not built by NewStores or NewTenantStores")
+	}
+	b.client.Seed(id, b.tenantID, email, displayName)
 }
