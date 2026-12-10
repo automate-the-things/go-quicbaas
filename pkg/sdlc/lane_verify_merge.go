@@ -116,9 +116,7 @@ func validLaneBaseRef(ref string) error {
 	switch {
 	case trimmed == "":
 		return errors.New("sdlc: lane merge-tree: blank base ref")
-	case trimmed != ref || strings.HasPrefix(ref, "-"):
-		return fmt.Errorf("sdlc: lane merge-tree: base ref %q refused", redactSecrets(ref))
-	case strings.ContainsAny(ref, " \t\r\n\x00"):
+	case trimmed != ref || strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, " \t\r\n\x00"):
 		return fmt.Errorf("sdlc: lane merge-tree: base ref %q refused", redactSecrets(ref))
 	}
 	return nil
@@ -132,7 +130,7 @@ func isFullHexSHA(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
 			return false
 		}
 	}
