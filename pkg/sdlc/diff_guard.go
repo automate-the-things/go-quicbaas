@@ -75,8 +75,14 @@ func ProtectedPaths(p SDLCProfile) []string {
 // delete and an add, so a protected path renamed away is listed under its old
 // name too.
 func DiffGuardPathsCommand(baseCommit, headCommit string) string {
-	return "git diff --no-renames --name-only " + baseCommit + "..." + headCommit
+	return diffGuardGitEnv + "git --no-replace-objects diff --no-renames --name-only " + baseCommit + "..." + headCommit
 }
+
+// diffGuardGitEnv starts both guard lines: git, and the git log gitleaks runs,
+// ignore refs/replace/* and info/grafts, which the worker can write in its
+// checkout to show the guard a tree other than the one pushed. The graft file
+// is a path that can never exist, so git reads no grafts.
+const diffGuardGitEnv = "GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/no-grafts "
 
 // DiffGuardCredentialsCommand is the shell line that scans the pushed commits
 // for credentials: the scanner and rules CI runs, with the image's own config
@@ -90,7 +96,7 @@ func DiffGuardCredentialsCommand(baseCommit, headCommit string) string {
 	dir := softwarefactoryworker.GitleaksGuardDir
 	return `[ -r ` + dir + `/gitleaks.toml ] && [ -r ` + dir + `/.gitleaksignore ] || { echo "` + dir +
 		` is not on the worker image" >&2; exit 127; }; ` +
-		`GIT_DIR="$PWD/.git" GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/no-grafts ` +
+		`GIT_DIR="$PWD/.git" ` + diffGuardGitEnv +
 		diffGuardScanner + ` git --no-banner --redact --exit-code 1 --config ` + dir + `/gitleaks.toml` +
 		` --gitleaks-ignore-path ` + dir + `/.gitleaksignore --log-opts="--no-merges ` +
 		baseCommit + ".." + headCommit + `" ` + dir
