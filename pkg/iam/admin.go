@@ -798,6 +798,10 @@ func (m *AdminManager) EndImpersonation(ctx context.Context, sessionID string) e
 	if sessionID == "" {
 		return api.NewRequiredFieldError("session ID")
 	}
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.EndImpersonation")
+	if err != nil {
+		return err
+	}
 
 	// Get session for audit logging
 	session, err := m.impersonationStorage.GetImpersonationSession(ctx, sessionID)
@@ -806,6 +810,9 @@ func (m *AdminManager) EndImpersonation(ctx context.Context, sessionID string) e
 			return ErrImpersonationSessionNotFound
 		}
 		return api.NewOperationFailedError("get impersonation session", err)
+	}
+	if session, err = visibleSession(session, caller, unconfined); err != nil {
+		return err
 	}
 
 	// Check if session is already ended
@@ -952,27 +959,39 @@ func (m *AdminManager) GetActiveImpersonations(ctx context.Context, adminUserID 
 	if adminUserID == 0 {
 		return nil, api.NewRequiredFieldError("admin_user_id")
 	}
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.GetActiveImpersonations")
+	if err != nil {
+		return nil, err
+	}
 
 	sessions, err := m.impersonationStorage.ListActiveImpersonations(ctx, adminUserID)
 	if err != nil {
 		return nil, api.NewOperationFailedError("list active impersonations", err)
 	}
 
-	return sessions, nil
+	return sessionsInTenant(sessions, caller, unconfined), nil
 }
 
 // ListImpersonations retrieves impersonation sessions with optional filters.
 func (m *AdminManager) ListImpersonations(ctx context.Context, activeOnly bool, adminUserID uint64) ([]*ImpersonationSession, error) {
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.ListImpersonations")
+	if err != nil {
+		return nil, err
+	}
 	sessions, err := m.impersonationStorage.ListImpersonations(ctx, activeOnly, adminUserID)
 	if err != nil {
 		return nil, api.NewOperationFailedError("list impersonations", err)
 	}
 
-	return sessions, nil
+	return sessionsInTenant(sessions, caller, unconfined), nil
 }
 
 // GetImpersonationSession retrieves an impersonation session by ID.
 func (m *AdminManager) GetImpersonationSession(ctx context.Context, sessionID string) (*ImpersonationSession, error) {
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.GetImpersonationSession")
+	if err != nil {
+		return nil, err
+	}
 	session, err := m.impersonationStorage.GetImpersonationSession(ctx, sessionID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
@@ -981,7 +1000,7 @@ func (m *AdminManager) GetImpersonationSession(ctx context.Context, sessionID st
 		return nil, api.NewOperationFailedError("get impersonation session", err)
 	}
 
-	return session, nil
+	return visibleSession(session, caller, unconfined)
 }
 
 // Helper functions
