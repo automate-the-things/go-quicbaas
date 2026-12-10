@@ -235,6 +235,8 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"PUT /api/v1/agent-pools/{poolID}":                                                        permEntry(quicbaaspermission.AgentsWrite),
 	"DELETE /api/v1/agent-pools/{poolID}":                                                     permEntry(quicbaaspermission.AgentsWrite),
 	"GET /api/v1/agent-pools/{poolID}/used-by":                                                permEntry(quicbaaspermission.AgentsRead),
+	"PUT /api/v1/policy-documents/{kind}/{name}":                                              permEntry(quicbaaspermission.PolicyDocumentsWrite),
+	"GET /api/v1/policy-documents/{kind}/{name}":                                              permEntry(quicbaaspermission.PolicyDocumentsRead),
 	"GET /api/v1/orchestrator/health":                                                         {auth: RouteAuthPermission, resource: "orchestrator", action: "health"},
 	"GET /api/v1/orchestrator/jobs":                                                           {auth: RouteAuthPermission, resource: "orchestrator", action: "status"},
 	"GET /api/v1/orchestrator/jobs/{jobID}":                                                   {auth: RouteAuthPermission, resource: "orchestrator", action: "status"},
