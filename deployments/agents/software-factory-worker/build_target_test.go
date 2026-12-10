@@ -25,9 +25,9 @@ import (
 // DOCKER pointed at this test binary (TestMain, push_target_test.go), which
 // records what it was asked and, for a "docker build" call, the value of each
 // of the two DEVCACHE_* variables in ITS OWN process environment -- the
-// only way a bare `--build-arg NAME` (no "=value") reaches docker, and so the
+// only place a `--secret id=...,env=NAME` reads its value from, and so the
 // only way to prove the Makefile's `export` actually carries a value through
-// rather than merely naming the flag (go-quicbaas#1159).
+// rather than merely naming the flag (go-quicbaas#1159, #3168).
 
 // runBuildTarget runs `make build-worker-image` against the fake DOCKER, with
 // the host's own DEVCACHE_* stripped first so a value the environment already
@@ -61,8 +61,8 @@ func runBuildTarget(t *testing.T, env ...string) pushRun {
 // since the Makefile unconditionally `export`s both) and one exported
 // empty are indistinguishable here on purpose -- GNU Make's bare `export VAR`
 // always places VAR in the recipe's environment, empty when VAR has no
-// value, and Docker's bare `--build-arg NAME` treats an empty and an absent
-// environment variable identically. Both are "no cache".
+// value, and the Makefile's `${NAME:+--secret ...}` passes no secret for an
+// empty and an absent variable alike. Both are "no cache".
 func devcacheEnvValue(t *testing.T, log, name string) string {
 	t.Helper()
 	prefix := "ENV " + name + "="
@@ -75,42 +75,88 @@ func devcacheEnvValue(t *testing.T, log, name string) string {
 	return ""
 }
 
-// TestBuildWorkerImage_PassesDevcacheArgsThroughByNameOnly proves the
-// Makefile's `--build-arg DEVCACHE_GOPROXY` (no "=value") is backed by a real
-// `export`: a value given on the make command line reaches the DOCKER
-// process's own environment, which is where real docker reads a bare
-// --build-arg from. TestBuildWorkerImage_BuildsWithNoDevcacheVariablesSet
-// leaves DEVCACHE_GOPROXY unset to prove the converse: a variable nobody set
-// reaches that environment empty, which is "no cache" for both docker's own
-// resolution and the Dockerfile's `:+` guard.
-func TestBuildWorkerImage_PassesDevcacheArgsThroughByNameOnly(t *testing.T) {
+// devcacheSecrets maps each dev-cache variable to the BuildKit secret id the
+// Makefile passes it as and the Dockerfile mounts (#3168).
+var devcacheSecrets = []struct{ name, id string }{
+	{"DEVCACHE_GOPROXY", "devcache_goproxy"},
+	{"DEVCACHE_NPM_REGISTRY", "devcache_npm_registry"},
+}
+
+// assertNoDevcacheBuildArg fails when docker build was handed a dev-cache
+// variable as a build argument in any form (bare or with a value): a build
+// argument's value is recorded in the image history.
+func assertNoDevcacheBuildArg(t *testing.T, log string) {
+	t.Helper()
+	for _, flag := range []string{"--build-arg DEVCACHE_", "--build-arg=DEVCACHE_"} {
+		if strings.Contains(log, flag) {
+			t.Errorf("docker build was passed a dev-cache build argument (%s...): a build argument is recorded in the image history: %s", flag, log)
+		}
+	}
+}
+
+// TestBuildWorkerImage_PassesDevcacheAsSecretMountsOnly proves the Makefile
+// hands each dev cache to docker as `--secret id=<id>,env=<NAME>` -- never a
+// build argument, never the value on the command line -- and that the secret
+// is backed by a real `export`: a value given on the make command line
+// reaches the DOCKER process's own environment, which is where real docker
+// reads an `env=` secret from. TestBuildWorkerImage_BuildsWithNoDevcacheVariablesSet
+// leaves both unset to prove the converse: no secret is passed, and the
+// variables reach that environment empty, which is "no cache" for the
+// Dockerfile's `:+` guard.
+func TestBuildWorkerImage_PassesDevcacheAsSecretMountsOnly(t *testing.T) {
+	values := map[string]string{
+		"DEVCACHE_GOPROXY":      "http://cache.example:3000",
+		"DEVCACHE_NPM_REGISTRY": "http://cache.example:4873",
+	}
 	run := runBuildTarget(t,
-		"DEVCACHE_GOPROXY=http://cache.example:3000",
-		"DEVCACHE_NPM_REGISTRY=http://cache.example:4873",
+		"DEVCACHE_GOPROXY="+values["DEVCACHE_GOPROXY"],
+		"DEVCACHE_NPM_REGISTRY="+values["DEVCACHE_NPM_REGISTRY"],
 	)
 	if run.err != nil {
 		t.Fatalf("make build-worker-image: %v\n%s", run.err, run.output)
 	}
 	log := strings.Join(run.calls, "\n")
-	for _, name := range []string{"DEVCACHE_GOPROXY", "DEVCACHE_NPM_REGISTRY"} {
-		if !strings.Contains(log, "--build-arg "+name+" ") && !strings.HasSuffix(strings.TrimSpace(log), "--build-arg "+name) {
-			t.Errorf("docker build was not passed --build-arg %s by name: %s", name, log)
-		}
-		if strings.Contains(log, "--build-arg "+name+"=") {
-			t.Errorf("the Makefile must pass %s by name only, never a value: %s", name, log)
+	var build string
+	for _, call := range run.calls {
+		if strings.HasPrefix(call, "docker build ") {
+			build = call
 		}
 	}
-	if v := devcacheEnvValue(t, log, "DEVCACHE_GOPROXY"); v != "http://cache.example:3000" {
+	if build == "" {
+		t.Fatalf("the fake docker recorded no build call: %s", log)
+	}
+	for _, s := range devcacheSecrets {
+		flag := "--secret id=" + s.id + ",env=" + s.name
+		if got := strings.Count(build, flag); got != 1 {
+			t.Errorf("docker build carried %q %d times, want once: %s", flag, got, build)
+		}
+		if got := strings.Count(build, "id="+s.id+","); got != 1 {
+			t.Errorf("docker build named secret %s %d times, want once (from env=%s): %s", s.id, got, s.name, build)
+		}
+	}
+	for _, call := range run.calls {
+		if strings.HasPrefix(call, "ENV ") {
+			continue
+		}
+		for name, value := range values {
+			if strings.Contains(call, value) {
+				t.Errorf("the %s value reached docker's command line, where it is visible to every process: %s", name, call)
+			}
+		}
+	}
+	assertNoDevcacheBuildArg(t, log)
+	if v := devcacheEnvValue(t, log, "DEVCACHE_GOPROXY"); v != values["DEVCACHE_GOPROXY"] {
 		t.Errorf("DEVCACHE_GOPROXY reached docker's environment as %q, want the value make was given", v)
 	}
-	if v := devcacheEnvValue(t, log, "DEVCACHE_NPM_REGISTRY"); v != "http://cache.example:4873" {
+	if v := devcacheEnvValue(t, log, "DEVCACHE_NPM_REGISTRY"); v != values["DEVCACHE_NPM_REGISTRY"] {
 		t.Errorf("DEVCACHE_NPM_REGISTRY reached docker's environment as %q, want the value make was given", v)
 	}
 }
 
 // TestBuildWorkerImage_BuildsWithNoDevcacheVariablesSet proves the target
-// still runs to completion with all three unset -- the state of every build
-// off this fleet -- and that all three reach docker's environment empty.
+// still runs to completion with both unset -- the state of every build off
+// this fleet -- that both reach docker's environment empty, and that docker
+// is handed no dev-cache secret and no dev-cache build argument at all.
 func TestBuildWorkerImage_BuildsWithNoDevcacheVariablesSet(t *testing.T) {
 	run := runBuildTarget(t)
 	if run.err != nil {
@@ -122,6 +168,10 @@ func TestBuildWorkerImage_BuildsWithNoDevcacheVariablesSet(t *testing.T) {
 			t.Errorf("%s reached docker's environment as %q, want empty: nothing set it", name, v)
 		}
 	}
+	if strings.Contains(log, "--secret id=devcache_") {
+		t.Errorf("docker build was passed a dev-cache secret with no cache set: %s", log)
+	}
+	assertNoDevcacheBuildArg(t, log)
 }
 
 // TestBuildWorkerImage_PassesEveryToolchainPin proves `make
