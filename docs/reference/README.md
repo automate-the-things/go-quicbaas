@@ -52,10 +52,10 @@ Each copy is the published text as fetched, with one exception: line 757 of `mqt
 | [rfc5424.txt](rfc5424.txt) | The Syslog Protocol | RFC 5424, March 2009 | `pkg/security` (`audit.go`) |
 | [rfc1035.txt](rfc1035.txt) | Domain Names: Implementation and Specification (label length) | RFC 1035, November 1987 | `pkg/iam/oktaprovision` |
 | [rfc6761.txt](rfc6761.txt) | Special-Use Domain Names (`.invalid`) | RFC 6761, February 2013 | `pkg/orchestration` (`fleet_reachability.go`) |
-| [amqp0-9-1.xml](amqp0-9-1.xml) | AMQP 0-9-1, machine-readable specification | 0-9-1 | `pkg/api/websocket/subprotocol` (`amqp.go`, build tag `quicbaas_amqp`) |
-| [stomp-1.2.txt](stomp-1.2.txt) | STOMP Protocol Specification | 1.2 | `pkg/api/websocket/subprotocol` (`stomp.go`, build tag `quicbaas_stomp`) |
-| [mqtt-v3.1.1-os.html](mqtt-v3.1.1-os.html) | MQTT Version 3.1.1 | OASIS Standard, 29 October 2014 | `pkg/api/websocket/subprotocol` (`mqtt.go`, build tag `quicbaas_mqtt`; the packet codec is mochi-mqtt's) |
-| [mqtt-v5.0-os.html](mqtt-v5.0-os.html) | MQTT Version 5.0 | OASIS Standard, 7 March 2019 | `pkg/api/websocket/subprotocol` (`mqtt.go`, build tag `quicbaas_mqtt`) |
+| [amqp0-9-1.xml](amqp0-9-1.xml) | AMQP 0-9-1, machine-readable specification | 0-9-1 | none: the only implementer, `pkg/api/websocket/subprotocol`, was removed (#3352) |
+| [stomp-1.2.txt](stomp-1.2.txt) | STOMP Protocol Specification | 1.2 | none: the only implementer, `pkg/api/websocket/subprotocol`, was removed (#3352) |
+| [mqtt-v3.1.1-os.html](mqtt-v3.1.1-os.html) | MQTT Version 3.1.1 | OASIS Standard, 29 October 2014 | none: the only implementer, `pkg/api/websocket/subprotocol`, was removed (#3352) |
+| [mqtt-v5.0-os.html](mqtt-v5.0-os.html) | MQTT Version 5.0 | OASIS Standard, 7 March 2019 | none: the only implementer, `pkg/api/websocket/subprotocol`, was removed (#3352) |
 
 ## Model Context Protocol
 
