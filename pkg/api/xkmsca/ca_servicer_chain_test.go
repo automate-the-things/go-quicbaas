@@ -16,8 +16,9 @@ package xkmsca
 import (
 	"bytes"
 	"context"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 
 	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 
