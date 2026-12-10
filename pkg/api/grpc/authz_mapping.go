@@ -144,6 +144,46 @@ var publicGRPCMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/Health": true,
 }
 
+// iamServiceRefusedMethods names the IAMService methods that have no grant
+// and are refused by the default-deny gate on purpose (UnmappedMethodError).
+// Each entry names why it stays refused. A method is moved out of this list
+// only by mapping it in grpcMethodPermissions or making it public in
+// publicGRPCMethods; the classification test fails on an IAMService method
+// that is in none, or more than one, of the three lists. Nothing outside the
+// tests reads this map: refusal comes from the method being unmapped.
+var iamServiceRefusedMethods = map[string]string{
+	// Role administration on IAMService.
+	"/quicbaas.iam.v1.IAMService/CreateRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/GetRole":    "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/UpdateRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/DeleteRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/ListRoles":  "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+
+	// Role assignment.
+	"/quicbaas.iam.v1.IAMService/AssignRole": "role assignment awaits an owner decision on its grant",
+	"/quicbaas.iam.v1.IAMService/RevokeRole": "role assignment awaits an owner decision on its grant",
+
+	// The parallel admin-assignment engine.
+	"/quicbaas.iam.v1.IAMService/CreateAdminAssignment": "the parallel admin-assignment engine, which the authorization row removes",
+	"/quicbaas.iam.v1.IAMService/GetAdminAssignment":    "the parallel admin-assignment engine, which the authorization row removes",
+	"/quicbaas.iam.v1.IAMService/UpdateAdminAssignment": "the parallel admin-assignment engine, which the authorization row removes",
+	"/quicbaas.iam.v1.IAMService/DeleteAdminAssignment": "the parallel admin-assignment engine, which the authorization row removes",
+	"/quicbaas.iam.v1.IAMService/ListAdminAssignments":  "the parallel admin-assignment engine, which the authorization row removes",
+	"/quicbaas.iam.v1.IAMService/CheckAdminPermission":  "the parallel admin-assignment engine, which the authorization row removes",
+
+	// Lookups by ID with no tenant check.
+	"/quicbaas.iam.v1.IAMService/EndImpersonation":        "the handler looks the record up by ID with no tenant check",
+	"/quicbaas.iam.v1.IAMService/GetActiveImpersonations": "the handler looks the record up by ID with no tenant check",
+	"/quicbaas.iam.v1.IAMService/GetExportStatus":         "the handler looks the record up by ID with no tenant check",
+	"/quicbaas.iam.v1.IAMService/CancelDeletion":          "the handler looks the record up by ID with no tenant check",
+	"/quicbaas.iam.v1.IAMService/GetDeletionStatus":       "the handler looks the record up by ID with no tenant check",
+
+	// Refused on every transport.
+	"/quicbaas.iam.v1.IAMService/RequestExport":   "refused on every transport by owner decision",
+	"/quicbaas.iam.v1.IAMService/GenerateExport":  "refused on every transport by owner decision",
+	"/quicbaas.iam.v1.IAMService/ProcessDeletion": "refused on every transport by owner decision",
+}
+
 // methodPermission is a qrdb-canonical (resource, action) tuple.
 type methodPermission struct {
 	resource string
@@ -550,13 +590,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// /oauth2/introspect refuses an unauthenticated caller; here the auth
 	// interceptor does, before this grant is checked.
 	"/quicbaas.v1.QuicBaaS/IntrospectToken": {"user_authfactors", "login"},
-
-	// ---- quicbaas.v1.QuicBaaS: seal ----
-	"/quicbaas.v1.QuicBaaS/Seal":       {"seal", "seal"},
-	"/quicbaas.v1.QuicBaaS/Unseal":     {"seal", "unseal"},
-	"/quicbaas.v1.QuicBaaS/SealInit":   {"seal", "bootstrap"},
-	"/quicbaas.v1.QuicBaaS/SealRekey":  {"seal", "rekey"},
-	"/quicbaas.v1.QuicBaaS/SealStatus": {"seal", "status"},
 
 	// ---- quicbaas.v1.QuicBaaS: time-series ----
 	"/quicbaas.v1.QuicBaaS/Aggregate":            {"timeseries", "aggregate"},
