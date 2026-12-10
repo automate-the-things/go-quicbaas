@@ -130,6 +130,27 @@ type Fetcher struct {
 	config   FetchConfig
 }
 
+// OutputPathError reports a fetched secret whose path or key resolves outside the output directory.
+type OutputPathError struct {
+	Path string
+}
+
+func (e *OutputPathError) Error() string {
+	return fmt.Sprintf("secret file %q resolves outside the output directory", e.Path)
+}
+
+// underOutputDir returns target cleaned, or an *OutputPathError when it is not under the cleaned output directory.
+func (f *Fetcher) underOutputDir(target string) (string, error) {
+	base := filepath.Clean(f.config.OutputDir)
+	clean := filepath.Clean(target)
+	rel, err := filepath.Rel(base, clean)
+	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) ||
+		strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", &OutputPathError{Path: target}
+	}
+	return clean, nil
+}
+
 // NewFetcher creates a new secrets fetcher.
 func NewFetcher(provider SecretsProvider, config FetchConfig) (*Fetcher, error) {
 	if provider == nil {
@@ -234,7 +255,11 @@ func (f *Fetcher) writeAsFiles(secrets []SecretData) (*FetchResult, error) {
 			}
 
 			if relativePath != "" {
-				basePath = filepath.Join(f.config.OutputDir, relativePath)
+				confined, err := f.underOutputDir(filepath.Join(f.config.OutputDir, relativePath))
+				if err != nil {
+					return nil, qberrors.Wrapf(err, qberrors.ErrInvalidInput, "secrets.writeAsFiles", "refused secret path %q", secret.Path)
+				}
+				basePath = confined
 				if f.config.CreateDirs {
 					if err := os.MkdirAll(basePath, f.config.DirMode); err != nil {
 						return nil, qberrors.Wrapf(err, qberrors.ErrInternal, "secrets.writeAsFiles", "failed to create directory %s", basePath)
@@ -245,7 +270,10 @@ func (f *Fetcher) writeAsFiles(secrets []SecretData) (*FetchResult, error) {
 
 		// Write each key-value pair as a file
 		for key, value := range secret.Data {
-			filename := filepath.Join(basePath, key)
+			filename, err := f.underOutputDir(filepath.Join(basePath, key))
+			if err != nil {
+				return nil, qberrors.Wrapf(err, qberrors.ErrInvalidInput, "secrets.writeAsFiles", "refused secret key %q", key)
+			}
 			if err := os.WriteFile(filename, []byte(value), f.config.FileMode); err != nil {
 				return nil, qberrors.Wrapf(err, qberrors.ErrInternal, "secrets.writeAsFiles", "failed to write file %s", filename)
 			}
