@@ -30,6 +30,16 @@ are replaced by three in-process libraries:
 - `containers/storage` for layer unpack;
 - runc `libcontainer` for create, start, kill and delete.
 
+**Sandbox first.** The runtime interface creates a sandbox (its network, IPC
+and UTS namespaces, its SDN attachment and its cgroup parent), then creates
+containers in it. At Dev complete every sandbox holds one container;
+`unit-composition` lifts the limit.
+
+**Staged pull.** The in-process pull runs four stages in order: verify
+(signature and provenance), decrypt, check (each layer against the signed
+configuration), unpack. Until `image-encryption`, the decrypt stage refuses an
+encrypted layer with a typed error.
+
 The rest of the package moves unchanged. It implements
 `orchestration.ContainerRuntime` and that interface's optional interfaces.
 
@@ -110,12 +120,22 @@ that host as a separate process. This includes a single-node deployment.
 The row `services` makes a `Service` a signed manifest, stored in go-qrdb,
 scoped to a tenant, with CAS-arbitrated writes. The manifest holds:
 
-- the image digest and provenance reference;
+- the unit template: a list of containers, each with a role (`main`, `init`
+  or `sidecar`), its image digest and provenance reference;
+- the scale;
 - the sandbox, mount and network policy references;
 - resources, volumes and ports;
 - the built-in role the service runs under;
-- the registered name;
-- placement constraints.
+- the name, `<name>.<namespace>`, in the namespace `default` when none is
+  given;
+- placement, declared in the placement engine's own terms (constraints,
+  affinity, anti-affinity, spread and strategy) and applied per instance with
+  the service as the placement group.
+
+Each running instance is a record of its own: its ordinal, node and release
+generation. At Dev complete a service with more than one container or more
+than one replica is refused with a typed validation error; `unit-composition`
+and `service-scale` lift the limits.
 
 **Verbs.** `deploy`, `undeploy`, `redeploy`, `start`, `stop`, `resume` and
 `restart` live in one `ServicePlane` service in `pkg/service`. They are served
@@ -125,7 +145,8 @@ on REST, gRPC, QUIC, MCP, Unix and embedded, and in the SDK as
 **On deploy, the platform grants the service:**
 
 - a workload identity: an x509-svid from go-xkms,
-  `spiffe://<tenant>/...`, where the tenant is the SPIFFE trust domain;
+  `spiffe://<tenant>/svc/<name>.<namespace>`, where the tenant is the SPIFFE
+  trust domain and `<name>.<namespace>` is one path segment;
 - a certificate through the re-exported go-xkms ACME;
 - a name in `pkg/registry`;
 - RBAC grants from the built-in role;
@@ -135,15 +156,16 @@ on REST, gRPC, QUIC, MCP, Unix and embedded, and in the SDK as
 install of the daemon itself, stays as node bootstrap. Its verbs are not
 service verbs.
 
-### Releases, slots and rollout
+### Releases, generations and rollout
 
-One `Release` object carries the image, manifest, policy, reference values and
-provenance, all signed together. It serves both service redeploys and
+One `Release` object carries the unit template with every container image,
+the manifest, policy, reference values and provenance, all signed together. It serves both service redeploys and
 go-trusted-platform's staged node upgrades.
 
-Every service has two slots, A and B. A redeploy fills the inactive slot,
-appraises it, then switches the registry name. The previous slot is kept for
-an immediate rollback.
+The rollout acts on sets of instances by release generation. The A/B switch is
+the case of two generations: a redeploy starts the new generation, appraises
+it, then switches the registry name. The previous generation is kept for an
+immediate rollback.
 
 Exactly one rollout controller exists. It is leader-elected through the
 scheduler's leader election and drives one interface:
@@ -172,8 +194,8 @@ The broker class grants:
 - the NBD port;
 - block-device access to the attached go-blockstore volumes.
 
-The boot node also gets what every service gets: the lifecycle verbs, A/B
-slots, measurement and transparency-log records.
+The boot node also gets what every service gets: the lifecycle verbs, rollout
+by release generation, measurement and transparency-log records.
 
 go-trusted-platform's `pkg/bootstrap/deployer` moves to `pkg/fleet/deploy`,
 beside `FleetDeployService`. It keeps:
@@ -204,6 +226,9 @@ and its tests. The registry is served at `/v2/` and in the SDK as
   go-qrdb owns nothing there.
 - **Layer encryption** uses go-qrdb DEKs. The file-backed `LocalKMSClient` is
   removed.
+- **Encrypted layers.** Encrypted layer media types and their key annotations
+  are stored and served unchanged, as opaque blobs. The registry never holds a
+  layer key.
 - **Referrers API.** The registry serves the referrers API, which provenance
   depends on.
 - **Authentication.** Two methods are wired:
@@ -295,12 +320,12 @@ The plane appends these records to go-xkms's transparency log through the
 re-exported append API (row `transparency-log`):
 
 - admission decisions;
-- deployments and slot switches;
+- deployments and generation switches;
 - policy changes;
 - cluster-manifest versions.
 
-Appends fail closed: if no append receipt comes back, the slot does not
-switch. `pkg/security` `AuditLogger` remains the operational audit.
+Appends fail closed: if no append receipt comes back, the generation does
+not switch. `pkg/security` `AuditLogger` remains the operational audit.
 
 ## Rejected alternatives
 

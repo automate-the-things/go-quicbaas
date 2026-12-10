@@ -68,7 +68,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **declarative-placement** — declarative workload placement — [#1681](../../issues/1681) — blocked: see issue
 - **orchestration-volumes** — go-blockstore volumes in container orchestration, with the NBD volume store behind them — DC: [#195](../../issues/195) — blocked: see issue
 - **container-runtime** — libcontainer in-process in the fleet node agent, co-located with quicbaasd — DC: [#1349](../../issues/1349) — blocked: see issue
-- **services** — a signed service manifest, the seven lifecycle verbs on every transport, A/B slots and one rollout controller — DC: [#1344](../../issues/1344) — blocked: see issue
+- **services** — a signed service manifest, the seven lifecycle verbs on every transport, one rollout controller by release generation (the A/B switch first) — DC: [#1344](../../issues/1344) — blocked: see issue
 - **oci-registry** — the OCI registry re-homed: blobs and metadata through go-qrdb's storage API, mTLS and TPM-attestation authentication — DC: [#1345](../../issues/1345) — blocked: see issue
 - **measured-launch** — measured containers, the cluster manifest, provenance, default deny — DC: [#1346](../../issues/1346) — blocked: see issue
 - **service-policy** — policy as signed data with one Go engine — DC: [#1347](../../issues/1347) — blocked: see issue
@@ -85,6 +85,17 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **project-agents** — a new software-factory project chooses its agents and accounts, reusing an existing agent or creating a project-specific one — [#2472](../../issues/2472) — open
 - **agent-sessions** — session-only options at session start: reasoning effort, context window size and similar — [#2473](../../issues/2473) — open
 - **ai-native-sdlc** — the AI-native SDLC built in: managed settings, OpenTelemetry session export, weekly security scans and a first responder, notifying over Signal (preferred) and Slack — [#2463](../../issues/2463) — open
+- **native-descriptor** — the signed native descriptor as the tenant's stored desired state, converged, diffed and pruned, with no Kubernetes code in the build — [docs/native-descriptor/](docs/native-descriptor/) — open
+- **service-scale** — replica counts and per-node services, stable identity, minimum available and rolling bounds — [docs/service-scale/](docs/service-scale/) — open
+- **unit-composition** — init, main and sidecar containers in one sandbox, each a measured launch — [docs/unit-composition/](docs/unit-composition/) — open
+- **unit-health** — liveness, readiness and startup probes; restart policy — [docs/unit-health/](docs/unit-health/) — open
+- **service-jobs** — run-to-completion units with parallelism and retries, started by the scheduler — [docs/service-jobs/](docs/service-jobs/) — open
+- **unit-config** — parameters and secrets as environment or files, resolved at launch — [docs/unit-config/](docs/unit-config/) — open
+- **unit-identity** — an instance's identity and secrets released only on its attested launch measurement — [docs/unit-identity/](docs/unit-identity/) — open
+- **unit-isolation** — an isolation class per unit; the confidential-vm class through a sandbox provider — [docs/unit-isolation/](docs/unit-isolation/) — open
+- **image-encryption** — encrypted images with layer keys in go-xkms, decrypted only inside the node agent — [docs/image-encryption/](docs/image-encryption/) — open
+- **kubernetes-cri** — the CRI runtime and image services over the node agent's runtime; the kubelet passes `critest` — [docs/kubernetes-cri/](docs/kubernetes-cri/) — open
+- **kubernetes-build-tag** — the Kubernetes surface behind the shared `kubernetes` build tag, off by default — [docs/kubernetes-build-tag/](docs/kubernetes-build-tag/) — open
 
 ## Dependencies
 - Up, pinned to release tags (`make check-library-pins`): go-xkms v0.49.0-alpha (the release without a firmware dependency is needed, [#1185](../../issues/1185)), go-qrdb v0.30.1-alpha, go-quicraft v0.15.0-alpha (indirect), go-signal v0.2.0-alpha (a `pkg/*` import), go-libsignal v0.2.0-alpha, go-objstore v0.3.0-alpha (a direct require: go-objstore owns all object storage and go-quicbaas re-exports it; buckets and multipart wait on go-objstore #89 and #90), go-enclave v0.6.1-alpha, go-auth v0.4.0-alpha, go-codec v1.4.0; the latest go-qrdb and go-xkms, embedded and remote: [#2370](../../issues/2370). Down: go-trusted-platform and go-recountly
