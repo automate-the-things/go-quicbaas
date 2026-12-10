@@ -3398,12 +3398,6 @@ export class RestBarrierClient {
             body: JSON.stringify({ so_pin: req?.so_pin }),
         });
     }
-    async initializeShamir(req) {
-        return this.http.fetchJSON('/api/v1/barrier/shamir/initialize', {
-            method: 'POST',
-            body: JSON.stringify({ ...req, secret: bytesToBase64(req.secret) }),
-        });
-    }
     async unsealWithShare(req) {
         return this.http.fetchJSON('/api/v1/barrier/shamir/unseal-share', {
             method: 'POST',
