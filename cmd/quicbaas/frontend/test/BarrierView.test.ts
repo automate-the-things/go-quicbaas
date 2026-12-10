@@ -168,12 +168,12 @@ describe('BarrierView strategy-aware rendering', () => {
     expect(screen.getByTestId('barrier-status-badge')).toHaveTextContent('software');
   });
 
-  it('shamir strategy (uninitialized) shows the init form with threshold/total fields', async () => {
+  it('shamir strategy (uninitialized) points to the key ceremony, with no init form (#1830)', async () => {
     spy = makeFetchSpy({
       '/api/v1/barrier/status': () => ({
         sealed: true,
         strategy: 'shamir',
-        // Omit initialized_at to flag the daemon as uninitialized.
+        // Omit initialized to flag the daemon as uninitialized.
       }),
     });
     vi.stubGlobal('fetch', spy.mock);
@@ -182,94 +182,11 @@ describe('BarrierView strategy-aware rendering', () => {
     await waitFor(() => {
       expect(screen.getByTestId('barrier-strategy-shamir-init')).toBeInTheDocument();
     });
-    expect(screen.getByLabelText(/Threshold/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Total shares/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Initialize Shamir barrier/i })).toBeInTheDocument();
-    expect(screen.getByTestId('barrier-status-badge')).toHaveTextContent('shamir');
-  });
-
-  it('shamir init posts to /api/v1/barrier/shamir/initialize', async () => {
-    spy = makeFetchSpy({
-      '/api/v1/barrier/shamir/initialize': () => ({
-        threshold: 2,
-        total_shares: 3,
-        share_count: 3,
-      }),
-      '/api/v1/barrier/status': () => ({
-        sealed: true,
-        strategy: 'shamir',
-      }),
-    });
-    vi.stubGlobal('fetch', spy.mock);
-
-    render(BarrierView);
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Initialize Shamir barrier/i })).toBeInTheDocument();
-    });
-    await fireEvent.click(screen.getByRole('button', { name: /Initialize Shamir barrier/i }));
-
-    await waitFor(() => {
-      const hits = spy.calls.filter((c) => c.url.endsWith('/api/v1/barrier/shamir/initialize'));
-      expect(hits.length).toBeGreaterThan(0);
-      expect(hits[0].method).toBe('POST');
-    });
-    expect(spy.calls.every((c) => !c.url.includes('/api/v1/seal/'))).toBe(true);
-  });
-
-  it('shamir init shows the share-free result: counts only, no share material', async () => {
-    spy = makeFetchSpy({
-      '/api/v1/barrier/shamir/initialize': () => ({
-        threshold: 2,
-        total_shares: 3,
-        share_count: 3,
-      }),
-      '/api/v1/barrier/status': () => ({
-        sealed: true,
-        strategy: 'shamir',
-      }),
-    });
-    vi.stubGlobal('fetch', spy.mock);
-
-    render(BarrierView);
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Initialize Shamir barrier/i })).toBeInTheDocument();
-    });
-    await fireEvent.click(screen.getByRole('button', { name: /Initialize Shamir barrier/i }));
-
-    const result = await screen.findByTestId('shamir-init-result');
-    expect(result).toHaveTextContent('3 shares sealed to enrolled officers');
-    expect(result).toHaveTextContent('2 of 3 unseal the barrier');
-    expect(result).toHaveTextContent(/claims their share/);
-    expect(screen.queryAllByTestId('shamir-share-result')).toHaveLength(0);
-  });
-
-  it('shamir init result stays visible after the status refresh reports initialized', async () => {
-    let initialized = false;
-    spy = makeFetchSpy({
-      '/api/v1/barrier/shamir/initialize': () => {
-        initialized = true;
-        return { threshold: 2, total_shares: 3, share_count: 3 };
-      },
-      '/api/v1/barrier/status': () => (initialized
-        ? { sealed: true, strategy: 'shamir', initialized: true, shamir_threshold: 2, shamir_total: 3 }
-        : { sealed: true, strategy: 'shamir' }),
-    });
-    vi.stubGlobal('fetch', spy.mock);
-
-    render(BarrierView);
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Initialize Shamir barrier/i })).toBeInTheDocument();
-    });
-    await fireEvent.click(screen.getByRole('button', { name: /Initialize Shamir barrier/i }));
-
-    // The refresh after the POST answers initialized: the unseal panel
-    // replaces the init form, and the result must still be on screen.
-    await waitFor(() => {
-      expect(screen.getByTestId('barrier-strategy-shamir-unseal')).toBeInTheDocument();
-    });
-    const statusCalls = spy.calls.filter((c) => c.url.includes('/api/v1/barrier/status'));
-    expect(statusCalls.length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByTestId('shamir-init-result')).toHaveTextContent('2 of 3 unseal the barrier');
+    const notice = screen.getByTestId('barrier-strategy-shamir-init');
+    expect(notice).toHaveAttribute('role', 'status');
+    expect(notice).toHaveTextContent(/key ceremony/i);
+    expect(screen.queryByRole('button', { name: /Initialize Shamir barrier/i })).toBeNull();
+    expect(spy.calls.some((c) => c.url.includes('/barrier/shamir/initialize'))).toBe(false);
   });
 
   it('shamir progress reads the wire quorum fields shamir_threshold / shamir_total', async () => {
