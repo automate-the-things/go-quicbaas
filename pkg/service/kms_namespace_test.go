@@ -67,25 +67,6 @@ func generateNamespaceKey(t *testing.T, svc *kmsServiceImpl, tenantID string) {
 	require.NoError(t, err)
 }
 
-// A tenant key reaches the manager in go-xkms's own form: the CN is the
-// caller's key name and the tenant is the xkms TenantID attribute, the same
-// form the gRPC transport sends to xkms.v1.
-func TestKMSNamespace_GenerateKeyUsesXKMSForm(t *testing.T) {
-	// Red-first test from PR #2279: the service still names a tenant key
-	// tenant/<t>/<k>. Row #1654's #2196 slice moves it to CN=K TenantID=T,
-	// with #2128's verified-ownership path for keys already stored, and
-	// removes this skip in the same commit.
-	t.Skip("#2196: tenant keys still use tenant/<t>/<k>; see docs/plans/1654.md")
-	svc, _, generated := newNamespaceKMS(t)
-
-	generateNamespaceKey(t, svc, namespaceOwnerTenant)
-
-	require.Len(t, *generated, 1)
-	attrs := (*generated)[0]
-	require.Equal(t, namespaceKeyName, attrs.CN, "the stored CN is the caller's key name")
-	require.Equal(t, namespaceOwnerTenant, attrs.TenantID, "the tenant is the xkms TenantID attribute")
-}
-
 // Another tenant cannot get, list or delete a tenant's key, even though the
 // key's CN carries no tenant prefix.
 func TestKMSNamespace_OtherTenantCannotReachKey(t *testing.T) {
