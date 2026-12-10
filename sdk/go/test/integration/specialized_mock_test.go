@@ -839,6 +839,9 @@ func TestBackupClient_RestoreFromBackupID(t *testing.T) {
 	}
 }
 
+// TestBackupClient_RestoreFromExternalSource proves a restore that names
+// only an external source is refused with an invalid-input error before any
+// call: the backup service restores by backup ID only (#1726).
 func TestBackupClient_RestoreFromExternalSource(t *testing.T) {
 	mt := mock.NewTransport()
 	client := backup.NewClient(mt)
