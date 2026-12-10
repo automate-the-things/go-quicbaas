@@ -1,0 +1,10 @@
+# gitleaks findings that are known not to be secrets, one fingerprint per
+# line (commit:path:rule:line). Read by the CI Gitleaks job; a change here is
+# reviewed like code. Add only a finding in a commit that cannot be rewritten,
+# with the reason, and fix the tree so it no longer carries the value.
+
+# Row #1694: redaction-test fixtures, a made-up JWT ({"alg":"HS256"},
+# {"sub":"lane"}, signature "signature-value"). f419167fa builds them at
+# runtime, so the tree no longer carries them; these are the commits that did.
+3fb7c5d9559043e85cf2eac46fa13eec1113c344:pkg/sdlc/lane_verdict_test.go:jwt:54
+c7e66b7e54bf95eb3339f61dfcf794b84c911676:pkg/sdlc/lane_verify_provenance_test.go:jwt:227
