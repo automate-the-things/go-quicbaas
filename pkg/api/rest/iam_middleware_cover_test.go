@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // An impersonation header with an unknown session ID is rejected with 401.
@@ -49,7 +50,7 @@ func TestImpersonationMiddleware_ValidSession(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 	ctx := context.Background()
 
-	_, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
+	_, err := mockSvc.adminManager.CreateAssignment(tenantctx.WithSystem(ctx), iam.CreateAdminAssignmentOptions{
 		UserID:      50100,
 		AdminRole:   iam.AdminRoleSuperAdmin,
 		TenantIDs:   []string{"tenant_1"},
@@ -91,7 +92,7 @@ func TestImpersonationAuditMiddleware_Records(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
 	ctx := context.Background()
 
-	_, err := mockSvc.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
+	_, err := mockSvc.adminManager.CreateAssignment(tenantctx.WithSystem(ctx), iam.CreateAdminAssignmentOptions{
 		UserID:      50100,
 		AdminRole:   iam.AdminRoleSuperAdmin,
 		TenantIDs:   []string{"tenant_1"},
