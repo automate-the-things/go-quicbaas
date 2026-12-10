@@ -135,3 +135,14 @@ func TestCoreRequiresNoBridgeOnlyDependency(t *testing.T) {
 		}
 	}
 }
+
+func TestNoDocLinkIntoTheRemovedWebSocketTree(t *testing.T) {
+	for _, rel := range []string{"README.md", "ROADMAP.md", "docs/README.md", "docs/SPEC.md"} {
+		text := readFile(t, filepath.Join(repoRoot, filepath.FromSlash(rel)))
+		for _, link := range []string{"docs/websocket/", "](websocket/)"} {
+			if strings.Contains(text, link) {
+				t.Errorf("%s links %q; the docs/websocket tree left core with the bridges (#3352)", rel, link)
+			}
+		}
+	}
+}
