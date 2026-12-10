@@ -19,10 +19,23 @@ import (
 // diff that was actually pushed, in the attempt's container, before
 // verification and review see it. It is the daemon's gate, not an entry in
 // the binding's verification list: a binding cannot configure it away.
+//
+// THE RANGE IS PINNED BY THE DAEMON. The guard diffs and scans the commit the
+// daemon published (refs/heads/<branch>, recorded as the delivery's head)
+// against the base commit the daemon's own fetch landed on (FETCH_HEAD). It
+// never names HEAD or origin/<base>: both live in the worker's checkout, and a
+// worker that moved either (a detached HEAD at the base, an update-ref of the
+// remote-tracking branch) would leave an empty range that passes anything.
 
-// diffGuardBase is what a base branch name may be before it is written into a
-// shell line: the guard refuses anything else rather than quote it.
+// diffGuardBase is what a base branch name may be before the daemon fetches
+// it: the guard refuses anything else rather than quote it.
 var diffGuardBase = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+
+// diffGuardCommit is what a commit ID may be before it is written into a
+// shell line: the guard refuses anything else rather than quote it. It admits
+// no ref syntax ("/", ".", "~", "^"), so it cannot name a branch the worker
+// can move.
+var diffGuardCommit = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,127}$`)
 
 // diffGuardScanner is the credential scanner the guard runs.
 const diffGuardScanner = "gitleaks"
@@ -46,17 +59,22 @@ func ProtectedPaths(p SDLCProfile) []string {
 }
 
 // DiffGuardPathsCommand is the shell line that lists every path the pushed
-// commits touch against base. --no-renames reports a rename as a delete and an
-// add, so a protected path renamed away is listed under its old name too.
-func DiffGuardPathsCommand(base string) string {
-	return "git diff --no-renames --name-only " + gitRemote + "/" + base + "...HEAD"
+// commits touch: the commit the daemon published (headCommit) against the base
+// commit the daemon's own fetch landed on (baseCommit), never HEAD or
+// origin/<base>, which the worker can move. --no-renames reports a rename as a
+// delete and an add, so a protected path renamed away is listed under its old
+// name too.
+func DiffGuardPathsCommand(baseCommit, headCommit string) string {
+	return "git diff --no-renames --name-only " + baseCommit + "..." + headCommit
 }
 
 // DiffGuardCredentialsCommand is the shell line that scans the pushed commits
-// for credentials: the same invocation CI runs.
-func DiffGuardCredentialsCommand(base string) string {
+// for credentials: the same invocation CI runs, over the commits between the
+// daemon's fetched base commit and the commit the daemon published, never
+// HEAD or origin/<base>, which the worker can move.
+func DiffGuardCredentialsCommand(baseCommit, headCommit string) string {
 	return diffGuardScanner + ` git --no-banner --redact --exit-code 1 --log-opts="--no-merges ` +
-		gitRemote + "/" + base + `..HEAD" .`
+		baseCommit + ".." + headCommit + `" .`
 }
 
 // PushedDiffRefusedError is a pushed diff the guard refused: it touches a
@@ -96,16 +114,21 @@ func (e *DiffGuardUnavailableError) Error() string {
 	return msg
 }
 
-// CheckPushedDiff holds the diff pushed in workDir against base to the
-// profile's protected paths and scans it for credentials. A profile with no
-// protected list runs nothing and passes.
-func CheckPushedDiff(exec sessionExecFunc, workDir, base string, profile SDLCProfile) error {
+// CheckPushedDiff holds the commits between baseCommit and headCommit, in
+// workDir, to the profile's protected paths and scans them for credentials.
+// Both are commit IDs the daemon resolved itself (its fetch of the base, the
+// commit it published); a ref name is refused. A profile with no protected
+// list runs nothing and passes.
+func CheckPushedDiff(exec sessionExecFunc, workDir, baseCommit, headCommit string, profile SDLCProfile) error {
 	protected := ProtectedPaths(profile)
 	if len(protected) == 0 {
 		return nil
 	}
-	if !diffGuardBase.MatchString(base) || strings.Contains(base, "..") || strings.HasPrefix(base, "-") {
-		return &InvalidInputError{Field: "base", Message: "the base branch name is not one the diff guard runs against"}
+	if !diffGuardCommit.MatchString(baseCommit) {
+		return &InvalidInputError{Field: "base", Message: "the base commit is not one the diff guard runs against"}
+	}
+	if !diffGuardCommit.MatchString(headCommit) || headCommit == "HEAD" {
+		return &InvalidInputError{Field: "head", Message: "the pushed head commit is not one the diff guard runs against"}
 	}
 	run := func(line string) (*orchestration.ExecResult, error) {
 		result, err := exec(&orchestration.ExecSpec{Cmd: []string{verificationShell, "-c", line}, WorkDir: workDir})
@@ -118,7 +141,7 @@ func CheckPushedDiff(exec sessionExecFunc, workDir, base string, profile SDLCPro
 		return result, nil
 	}
 
-	listed, err := run(DiffGuardPathsCommand(base))
+	listed, err := run(DiffGuardPathsCommand(baseCommit, headCommit))
 	if err != nil {
 		return fmt.Errorf("the diff guard could not list the pushed paths: %w", err)
 	}
@@ -133,7 +156,7 @@ func CheckPushedDiff(exec sessionExecFunc, workDir, base string, profile SDLCPro
 	}
 	refused := &PushedDiffRefusedError{}
 
-	scanned, err := run(DiffGuardCredentialsCommand(base))
+	scanned, err := run(DiffGuardCredentialsCommand(baseCommit, headCommit))
 	if err != nil {
 		return fmt.Errorf("the diff guard could not scan for credentials: %w", err)
 	}
@@ -200,7 +223,30 @@ func (s *runnerRun) guardPushedDiff(ctx context.Context) (state orchestration.Jo
 	if s.sessionID == "" || s.containerDir == "" || s.delivery == nil {
 		return "", true, &DiffGuardNoCheckoutError{TaskID: s.taskID()}
 	}
-	checked := CheckPushedDiff(sessionExec(ctx, s.job, s.sessionID), s.containerDir, s.delivery.Base, profile)
+	branch := s.delivery.Base
+	if !diffGuardBase.MatchString(branch) || strings.Contains(branch, "..") || strings.HasPrefix(branch, "-") {
+		err := &InvalidInputError{Field: "base", Message: "the base branch name is not one the diff guard runs against"}
+		s.job.Audit(auditVerification, "diff guard: failed: "+err.Error())
+		return "", true, err
+	}
+	// The head is the commit the daemon published, never the worker's HEAD.
+	head := s.delivery.HeadSHA
+	if head == "" {
+		published, err := s.publisher(ctx).Head(s.publishPlan())
+		if err != nil {
+			s.job.Audit(auditVerification, "diff guard: failed: the published head could not be read: "+err.Error())
+			return "", true, err
+		}
+		head = published
+	}
+	// The base is the commit the daemon's own fetch landed on, never the
+	// worker's origin/<base>.
+	base, err := s.publisher(ctx).FetchBase(s.publishPlan())
+	if err != nil {
+		s.job.Audit(auditVerification, "diff guard: failed: the base could not be fetched: "+err.Error())
+		return "", true, err
+	}
+	checked := CheckPushedDiff(sessionExec(ctx, s.job, s.sessionID), s.containerDir, base, head, profile)
 	var refused *PushedDiffRefusedError
 	var unavailable *DiffGuardUnavailableError
 	switch {
