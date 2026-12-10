@@ -17,6 +17,9 @@ import "errors"
 
 // Sentinel errors for KMS operations.
 var (
+	// ErrReservedKeyName indicates a key name that reads as an encoded tenant key ID.
+	ErrReservedKeyName = errors.New("key name is reserved: it reads as an encoded tenant key ID")
+
 	// ErrKeyIDEmpty indicates a keyID parameter is empty.
 	ErrKeyIDEmpty = errors.New("keyID cannot be empty")
 
@@ -70,6 +73,21 @@ var (
 
 	// ErrDigestEmpty indicates digest is empty.
 	ErrDigestEmpty = errors.New("digest cannot be empty")
+
+	// ErrPSSNotSupported indicates the backend or key cannot produce an RSA-PSS signature.
+	ErrPSSNotSupported = errors.New("RSA-PSS signing is not supported")
+
+	// ErrPSSSaltLength indicates an RSA-PSS salt length that is neither 0,
+	// positive nor -1 (automatic).
+	ErrPSSSaltLength = errors.New("invalid RSA-PSS salt length")
+
+	// ErrPSSDigestLength indicates an RSA-PSS digest whose length is not the
+	// size of the named hash.
+	ErrPSSDigestLength = errors.New("RSA-PSS digest length does not match the hash")
+
+	// ErrPSSHash indicates an RSA-PSS hash other than SHA-256, SHA-384 or
+	// SHA-512.
+	ErrPSSHash = errors.New("unsupported RSA-PSS hash")
 
 	// ErrSignatureEmpty indicates signature is empty.
 	ErrSignatureEmpty = errors.New("signature cannot be empty")

@@ -500,7 +500,7 @@ func Execute(ctx context.Context, req *TxnRequest) (*TxnResponse, error)
 
 | Field | Type | Description |
 |-------|------|-------------|
-| Type | TxnOpType | TxnOpPut, TxnOpGet, TxnOpDelete |
+| Type | TxnOpType | TxnOpPut, TxnOpDelete (a transaction refuses TxnOpGet with invalid input; read with the KV client's Get) |
 | EntityType | string | Entity type/namespace |
 | Key | string | Key identifier |
 | Value | []byte | Value (for PUT operations) |
@@ -524,7 +524,7 @@ resp, err := client.Transaction().Execute(ctx, &quicbaas.TxnRequest{
         {Type: quicbaas.TxnOpPut, Key: "counter", Value: []byte("6")},
     },
     Failure: []quicbaas.TxnOp{
-        {Type: quicbaas.TxnOpGet, Key: "counter"},
+        {Type: quicbaas.TxnOpPut, Key: "counter-conflicts", Value: []byte("1")},
     },
 })
 ```
@@ -1226,8 +1226,8 @@ type is needed.
 | `SetDefaultDEK(ctx, path string) (*SetDefaultDEKResponse, error)` | Marks a DEK as the default for its path level |
 | `SetDEKSafety(ctx, *SetDEKSafetyRequest) error` | Sets a DEK's AEAD safety limits |
 | `ClearDEKSafety(ctx, path string) error` | Removes a DEK's custom AEAD safety limits |
-| `StartReencryption(ctx, *StartReencryptionRequest) (*StartReencryptionResponse, error)` | Starts background re-encryption to a new DEK version |
-| `GetReencryptionProgress(ctx, *GetReencryptionProgressRequest) (*ReencryptionProgressResponse, error)` | Returns re-encryption progress (`ReencryptionProgress`) |
+| `StartReencryption(ctx, *StartReencryptionRequest) (*StartReencryptionResponse, error)` | Returns a not-implemented error after validating the request; nothing is re-encrypted |
+| `GetReencryptionProgress(ctx, *GetReencryptionProgressRequest) (*ReencryptionProgressResponse, error)` | Reports the idle re-encryption state (`ReencryptionProgress`); no operation runs |
 
 **Example:**
 
@@ -1550,7 +1550,7 @@ Provides backup and restore operations.
 
 ### Create
 
-Creates a new backup.
+Asks the backup service for a full backup in its configured backup storage.
 
 ```go
 func Create(ctx context.Context, req *BackupRequest) (*BackupResponse, error)
@@ -1560,9 +1560,11 @@ func Create(ctx context.Context, req *BackupRequest) (*BackupResponse, error)
 
 | Field | Type | Description |
 |-------|------|-------------|
-| Destination | string | Backup destination path (required) |
-| Compress | bool | Enable compression |
-| Encrypt | bool | Enable encryption |
+| Destination | string | Must be left unset |
+| Compress | bool | Must be left unset |
+| Encrypt | bool | Must be left unset |
+
+The service writes to its configured backup storage with its configured compression and encryption settings, so `Create` refuses a request that sets `Destination`, `Compress` or `Encrypt` with an `InvalidInput` error. `&BackupRequest{}` requests a full backup.
 
 **BackupResponse:**
 
@@ -1570,17 +1572,14 @@ func Create(ctx context.Context, req *BackupRequest) (*BackupResponse, error)
 |-------|------|-------------|
 | BackupID | string | Unique backup identifier |
 | Size | int64 | Backup size in bytes |
-| Duration | time.Duration | Time taken to create backup |
+| Duration | time.Duration | Always zero: the service does not report it |
 | CreatedAt | time.Time | Creation timestamp |
+| Status | string | The service's status for the backup, such as `completed` |
 
 **Example:**
 
 ```go
-resp, err := client.Backup().Create(ctx, &quicbaas.BackupRequest{
-    Destination: "s3://my-bucket/backups/",
-    Compress:    true,
-    Encrypt:     true,
-})
+resp, err := client.Backup().Create(ctx, &quicbaas.BackupRequest{})
 fmt.Printf("Backup created: %s (%d bytes)\n", resp.BackupID, resp.Size)
 ```
 
@@ -1596,15 +1595,17 @@ func Restore(ctx context.Context, req *RestoreRequest) (*RestoreResponse, error)
 
 | Field | Type | Description |
 |-------|------|-------------|
-| BackupID | string | Backup ID to restore |
-| Source | string | Alternative: source path |
+| BackupID | string | Backup ID to restore (required) |
+| Source | string | Not supported: the service restores only by backup ID, so a non-empty Source is refused with an invalid-input error before any call; restore by BackupID |
 
 **RestoreResponse:**
 
 | Field | Type | Description |
 |-------|------|-------------|
-| Restored | bool | Whether restore succeeded |
-| Duration | time.Duration | Time taken to restore |
+| Restored | bool | True only when the service reports the restore as completed (status "completed") |
+| JobID | string | Restore job ID, as the service reports it |
+| Status | string | Restore job status, as the service reports it; a restore still running returns Restored false and no error |
+| Duration | time.Duration | Always zero: the service reports no restore duration |
 
 ### List
 
@@ -1627,7 +1628,7 @@ func List(ctx context.Context) (*ListBackupsResponse, error)
 | ID | string | Backup identifier |
 | Size | int64 | Backup size in bytes |
 | CreatedAt | time.Time | Creation timestamp |
-| Encrypted | bool | Whether backup is encrypted |
+| Encrypted | bool | Always false: the service does not report a backup's encryption state |
 
 ---
 
@@ -2407,9 +2408,9 @@ import "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
 resp, err := client.KV().Get(ctx, req)
 if err != nil {
-    var dragonErr *errors.Error
-    if errors.As(err, &dragonErr) {
-        switch dragonErr.Code {
+    var qbErr *errors.Error
+    if errors.As(err, &qbErr) {
+        switch qbErr.Code {
         case errors.CodeNotFound:
             // Handle not found
         case errors.CodeTimeout:

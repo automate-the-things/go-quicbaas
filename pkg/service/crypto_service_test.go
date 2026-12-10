@@ -689,7 +689,8 @@ func TestCryptoService_DecryptBatch_ManagerError(t *testing.T) {
 }
 
 // aeadCryptoManager returns a crypto manager double that really seals with
-// AES-256-GCM and binds each ciphertext to its context (AAD), so a test can
+// random-nonce AES-256-GCM (cipher.NewGCMWithRandomNonce, the variant FIPS
+// 140-only mode allows) and binds each ciphertext to its context (AAD), so a test can
 // prove the service passes every item's context through. batchCalls counts
 // the shared-context batch calls the service makes.
 func aeadCryptoManager(t *testing.T) (*mockCryptoManager, *int) {
@@ -699,22 +700,17 @@ func aeadCryptoManager(t *testing.T) (*mockCryptoManager, *int) {
 	require.NoError(t, err)
 	block, err := aes.NewCipher(key)
 	require.NoError(t, err)
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	require.NoError(t, err)
 
 	seal := func(_ context.Context, _ string, plaintext, aad []byte) ([]byte, error) {
-		nonce := make([]byte, gcm.NonceSize())
-		if _, err := rand.Read(nonce); err != nil {
-			return nil, err
-		}
-		return gcm.Seal(nonce, nonce, plaintext, aad), nil
+		return gcm.Seal(nil, nil, plaintext, aad), nil
 	}
 	open := func(_ context.Context, _ string, ciphertext, aad []byte) ([]byte, error) {
-		if len(ciphertext) < gcm.NonceSize() {
+		if len(ciphertext) < gcm.Overhead() {
 			return nil, errors.New("ciphertext too short")
 		}
-		nonce, sealed := ciphertext[:gcm.NonceSize()], ciphertext[gcm.NonceSize():]
-		return gcm.Open(nil, nonce, sealed, aad)
+		return gcm.Open(nil, nil, ciphertext, aad)
 	}
 	batchCalls := 0
 	each := func(fn func(context.Context, string, []byte, []byte) ([]byte, error)) func(context.Context, string, [][]byte, []byte) ([][]byte, error) {

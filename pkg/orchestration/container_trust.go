@@ -397,6 +397,14 @@ func ContainerConfigDigest(spec *ContainerSpec) (string, error) {
 		w.number("ulimit.soft", u.Soft)
 		w.number("ulimit.hard", u.Hard)
 	}
+	// Written only when set, so every spec without them keeps its digest.
+	if spec.PrivilegeClass != "" || len(spec.Devices) > 0 {
+		w.field("privilege_class", spec.PrivilegeClass)
+		w.count("devices", len(spec.Devices))
+		for _, d := range spec.Devices {
+			w.field("device", d.RunArg())
+		}
+	}
 	w.slice("entrypoint", spec.Entrypoint)
 	w.slice("command", spec.Command)
 	w.slice("args", spec.Args)
@@ -553,6 +561,12 @@ var (
 	// ErrMeasurementFailed indicates the measured-launch PCR extension
 	// failed.
 	ErrMeasurementFailed = errors.New("container trust: measurement failed")
+
+	// ErrMeasurementRegisterNotReset indicates a measured launch found its
+	// register not at its reset value, with no stored measurement log that
+	// replays to it. Launches are refused until the next boot; a signed
+	// checkpoint of the log is not supported.
+	ErrMeasurementRegisterNotReset = errors.New("container trust: the measurement register is not at its reset value and no stored measurement log replays to it")
 
 	// ErrQuoteFailed indicates the host TPM refused or failed to produce a
 	// quote.

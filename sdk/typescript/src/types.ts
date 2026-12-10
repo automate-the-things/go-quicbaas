@@ -2479,78 +2479,10 @@ export interface SetDefaultKeyResponse {
   timestamp: string;
 }
 
-// RotateRootKeyResponse confirms root key rotation.
-export interface RotateRootKeyResponse {
-  success: boolean;
-  message: string;
-  timestamp: string;
-}
-
-// RekeyRequest initiates a Shamir secret sharing rekey operation.
-export interface RekeyRequest {
-  new_threshold: number;
-  new_total_shares: number;
-}
-
-// RekeyResponse contains the new Shamir shares after a rekey.
-export interface RekeyResponse {
-  // shares are base64-encoded Shamir share bytes.
-  shares: string[];
-  version: number;
-  timestamp: string;
-}
-
-// =============================================================================
-// Seal Types
-// Mirrors /api/v1/seal REST routes.
-// =============================================================================
-
-// SealStatus represents the current sealed/unsealed state of the database.
-// Field names match the daemon's SealStatusResponse JSON shape.
-export interface SealStatus {
-  sealed: boolean;
-  initialized: boolean;
-  mode?: string;
-  threshold: number;
-  total_shares: number;
-  shares_provided: number;
-  shares_received?: number;
-  tpm_available?: boolean;
-  cluster_nodes?: number;
-  version: number;
-  timestamp?: string;
-  cluster_name?: string;
-}
-
-// SealInitRequest initialises the seal with Shamir secret sharing parameters.
-export interface SealInitRequest {
-  secret_shares: number;
-  secret_threshold: number;
-}
-
-// SealInitResponse contains the generated key shares and root token.
-export interface SealInitResponse {
-  keys: string[];
-  root_token: string;
-}
-
-// UnsealRequest submits one key share toward unsealing.
-export interface UnsealRequest {
-  key: string;
-}
-
-// UnsealResponse reports the updated seal state after submitting a share.
-export interface UnsealResponse {
-  sealed: boolean;
-  progress: number;
-  threshold: number;
-}
-
 // =============================================================================
 // Barrier Types
 // Mirrors /api/v1/barrier REST routes and go-qrdb transport/barrier_types.go.
-// Replaces the legacy Seal* surface; Seal* aliases below are kept for one
-// release as deprecated re-exports.
+// The barrier is go-qrdb's; the SDK has no seal surface of its own.
 // =============================================================================
 
 // BarrierStatusResponse describes the current state of the cryptographic
@@ -2564,6 +2496,10 @@ export interface BarrierStatusResponse {
   hardware_backed: boolean;
   /** RFC3339 timestamp recorded when the barrier was first initialized. */
   initialized_at?: string;
+  /** Shamir quorum threshold (M of N); absent unless the strategy is Shamir. */
+  shamir_threshold?: number;
+  /** Shamir share total (N); absent unless the strategy is Shamir. */
+  shamir_total?: number;
 }
 
 // Wire note: a barrier credential is BYTES, not text. go-qrdb types every
@@ -2612,15 +2548,15 @@ export interface BarrierShamirInitRequest {
   total_shares: number;
 }
 
-// BarrierShamirInitResponse contains the generated Shamir shares.
+// BarrierShamirInitResponse is go-qrdb's share-free Shamir init result.
 // Mirrors transport.BarrierInitializeShamirResponse.
 export interface BarrierShamirInitResponse {
-  /** Shamir shares for distribution. */
-  shares: string[];
   /** Threshold required for reconstruction. */
   threshold: number;
   /** Total shares generated. */
   total_shares: number;
+  /** Shares go-qrdb sealed to enrolled officers; share material is never returned. */
+  share_count: number;
 }
 
 // BarrierUnsealShareRequest submits a single Shamir share toward the unseal
@@ -2655,17 +2591,19 @@ export interface BarrierRekeyRequest {
   threshold: number;
   /** New total share count. */
   total: number;
+  /** Security Officer PIN. Required when the server has a PIN backend with an SO PIN set. */
+  so_pin?: string;
 }
 
-// BarrierRekeyResponse returns the new key shares after a rekey operation.
+// BarrierRekeyResponse is go-qrdb's share-free rekey result.
 // Mirrors transport.BarrierRekeyResponse.
 export interface BarrierRekeyResponse {
-  /** New Shamir shares. */
-  shares: string[];
   /** New threshold value. */
   threshold: number;
   /** New total share count. */
   total_shares: number;
+  /** Shares go-qrdb sealed to enrolled officers; share material is never returned. */
+  share_count: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -2754,17 +2692,19 @@ export interface BarrierGenerateRecoveryKeysRequest {
   threshold: number;
   /** Total recovery keys to generate. */
   total: number;
+  /** Security Officer PIN. Required when the server has a PIN backend with an SO PIN set. */
+  so_pin?: string;
 }
 
-// BarrierRecoveryKeysResponse returns generated recovery keys.
+// BarrierRecoveryKeysResponse is go-qrdb's key-free recovery generation result.
 // Mirrors transport.BarrierRecoveryKeysResponse.
 export interface BarrierRecoveryKeysResponse {
-  /** Recovery key values for distribution. */
-  keys: string[];
   /** Threshold required for recovery. */
   threshold: number;
   /** Total recovery keys generated. */
   total: number;
+  /** Recovery shares go-qrdb sealed to officers; key material is never returned. */
+  share_count: number;
 }
 
 // BarrierRecoverWithKeysRequest holds recovery keys for disaster recovery.
@@ -3046,10 +2986,22 @@ export interface BootstrapBundleRequest {
    */
   noise_addr?: string;
   /**
-   * Noise: hex-encoded 32-byte Curve25519 server static public key.
-   * Required for noise; optional knob for auto.
+   * Noise: hex-encoded 32-byte Curve25519 server static public key, the
+   * Curve25519 key for the Noise_NK suite; required for noise unless
+   * noise_p256_static_key is set. Optional knob for auto.
    */
   noise_static_key?: string;
+  /**
+   * Noise: hex-encoded uncompressed P-256 server static public key (130 hex
+   * characters), for the approved suite. Required for noise unless
+   * noise_static_key is set.
+   */
+  noise_p256_static_key?: string;
+  /**
+   * Noise: pins the suite; omitted selects by policy (the approved suite
+   * when FIPS is enforced).
+   */
+  noise_suite?: 'noise_nk' | 'p256_aesgcm';
   /**
    * SPKI: hex-encoded SHA-256 pin of the server certificate's
    * SubjectPublicKeyInfo (64 hex characters).
@@ -3098,37 +3050,23 @@ export interface ClusterStatusResponse {
   timestamp: string;
 }
 
-// =============================================================================
-// Seal* Deprecation Aliases
-// Re-export Seal* names that point at the new Barrier* shapes so existing
-// callers continue to compile. New code should use Barrier* directly. These
-// aliases will be removed one release after the unification ships.
-// =============================================================================
+/** ClusterNodeInfo is one cluster member as GET /api/v1/cluster/nodes reports it. */
+export interface ClusterNodeInfo {
+  node_id: number;
+  address: string;
+  raft_address: string;
+  is_leader: boolean;
+  health_status: string;
+  version: string;
+  uptime_seconds: number;
+}
 
-/** @deprecated Use BarrierStatusResponse. */
-export type SealStatusResponse = BarrierStatusResponse;
-/** @deprecated Use BarrierInitRequest. */
-export type SealBarrierInitRequest = BarrierInitRequest;
-/** @deprecated Use BarrierUnsealRequest. */
-export type SealBarrierUnsealRequest = BarrierUnsealRequest;
-/** @deprecated Use BarrierShamirInitRequest. */
-export type SealShamirInitRequest = BarrierShamirInitRequest;
-/** @deprecated Use BarrierShamirInitResponse. */
-export type SealShamirInitResponse = BarrierShamirInitResponse;
-/** @deprecated Use BarrierUnsealShareRequest. */
-export type SealUnsealShareRequest = BarrierUnsealShareRequest;
-/** @deprecated Use BarrierUnsealShareResponse. */
-export type SealUnsealShareResponse = BarrierUnsealShareResponse;
-/** @deprecated Use BarrierRekeyRequest. */
-export type SealRekeyRequest = BarrierRekeyRequest;
-/** @deprecated Use BarrierRekeyResponse. */
-export type SealRekeyResponse = BarrierRekeyResponse;
-/** @deprecated Use BarrierGenerateRecoveryKeysRequest. */
-export type SealGenerateRecoveryKeysRequest = BarrierGenerateRecoveryKeysRequest;
-/** @deprecated Use BarrierRecoveryKeysResponse. */
-export type SealRecoveryKeysResponse = BarrierRecoveryKeysResponse;
-/** @deprecated Use BarrierRootTokenResponse. */
-export type SealRootTokenResponse = BarrierRootTokenResponse;
+/** ListClusterNodesResponse is the wire shape returned by GET /api/v1/cluster/nodes. */
+export interface ListClusterNodesResponse {
+  nodes: ClusterNodeInfo[];
+  total_count: number;
+  timestamp: string;
+}
 
 // =============================================================================
 // Inference Types
@@ -3405,4 +3343,77 @@ export interface WorkerImageStatus {
   queued: boolean;
   // last is the most recent pass that finished; absent before the first.
   last?: WorkerImageReport;
+}
+
+// Backups
+
+/** BackupInfo is one backup as listed by GET /api/v1/backups. */
+export interface BackupInfo {
+  backup_id: string;
+  /** The backup's type ('full' or 'incremental') as the server reports it; the server keeps no user label. */
+  name?: string;
+  /** Text the server generates from the creation time. */
+  description?: string;
+  timestamp: number;
+  size: number;
+  status: string;
+  shards?: number[];
+}
+
+/** ListBackupsOptions bounds GET /api/v1/backups. */
+export interface ListBackupsOptions {
+  /**
+   * The server returns at most `limit` backups (default 100) in backup-ID
+   * order; it has no offset, so a caller that needs every backup asks again
+   * with `limit` set to `total_count`.
+   */
+  limit?: number;
+}
+
+/** ListBackupsResponse is the body of GET /api/v1/backups. */
+export interface ListBackupsResponse {
+  backups: BackupInfo[];
+  /** Number of backups stored; `backups` can hold fewer when a record's metadata is unreadable. */
+  total_count: number;
+}
+
+/** CreateBackupResponse is the 201 body of POST /api/v1/backups. */
+export interface CreateBackupResponse {
+  backup_id: string;
+  /** Unix nanoseconds. */
+  timestamp: number;
+  size: number;
+  status: string;
+}
+
+/** RestoreBackupRequest is the body of POST /api/v1/backups/{id}/restore. */
+export interface RestoreBackupRequest {
+  target_shards?: number[];
+}
+
+/** RestoreBackupResponse is the body returned by a restore. */
+export interface RestoreBackupResponse {
+  job_id: string;
+  status: string;
+  progress: number;
+}
+
+/** DeleteBackupResponse is the body of DELETE /api/v1/backups/{id}. */
+export interface DeleteBackupResponse {
+  success: boolean;
+}
+
+/** VerifyBackupResponse is the body of POST /api/v1/backups/{id}/verify. */
+export interface VerifyBackupResponse {
+  valid: boolean;
+  checksum_match: boolean;
+  issues?: string[];
+}
+
+/** BackupStatusResponse is the body of GET /api/v1/backups/{id}/status. */
+export interface BackupStatusResponse {
+  backup_id: string;
+  valid: boolean;
+  checksum_match: boolean;
+  issues?: string[];
 }

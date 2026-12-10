@@ -37,17 +37,18 @@ func TestIAMGDPRConsentLifecycle(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-lc-tenant")
-		userID := UniqueKey("gdpr-lc-user")
+		tenantID := SharedTenantKey(t, "gdpr-lc-tenant")
 
 		// Create tenant for GDPR operations
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-lc-user")
 
 		// Step 1: Grant marketing consent
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, grantCmd) {
+			return
+		}
 		runner.RunAndAssert(grantCmd)
 
 		// Step 2: Get consent and verify it is active
@@ -91,15 +92,16 @@ func TestIAMGDPRConsentGrant(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-grant-tenant")
-		userID := UniqueKey("gdpr-grant-user")
+		tenantID := SharedTenantKey(t, "gdpr-grant-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-grant-user")
 
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, grantCmd) {
+			return
+		}
 		runner.RunAndAssert(grantCmd)
 	})
 }
@@ -111,16 +113,17 @@ func TestIAMGDPRConsentGrantJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-json-tenant")
-		userID := UniqueKey("gdpr-json-user")
+		tenantID := SharedTenantKey(t, "gdpr-json-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-json-user")
 
 		// Grant consent
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "analytics", "2.0")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, grantCmd) {
+			return
+		}
 		runner.RunAndAssert(grantCmd)
 
 		// Get consent with JSON output
@@ -156,16 +159,17 @@ func TestIAMGDPRConsentGet(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-get-tenant")
-		userID := UniqueKey("gdpr-get-user")
+		tenantID := SharedTenantKey(t, "gdpr-get-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-get-user")
 
 		// Grant consent for personalization
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "personalization", "1.0")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, grantCmd) {
+			return
+		}
 		runner.RunAndAssert(grantCmd)
 
 		// Get consent and verify purpose and active status
@@ -191,16 +195,17 @@ func TestIAMGDPRConsentWithdraw(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-wd-tenant")
-		userID := UniqueKey("gdpr-wd-user")
+		tenantID := SharedTenantKey(t, "gdpr-wd-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-wd-user")
 
 		// Grant consent
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "data_processing", "1.0")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, grantCmd) {
+			return
+		}
 		runner.RunAndAssert(grantCmd)
 
 		// Withdraw consent
@@ -228,15 +233,16 @@ func TestIAMGDPRConsentList(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-list-tenant")
-		userID := UniqueKey("gdpr-list-user")
+		tenantID := SharedTenantKey(t, "gdpr-list-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-list-user")
 
 		// Grant multiple purposes
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")) {
+			return
+		}
 		purposes := []string{"marketing", "analytics", "functional"}
 		for _, purpose := range purposes {
 			grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, purpose, "1.0")
@@ -264,13 +270,10 @@ func TestIAMGDPRConsentGrantInvalidPurpose(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-inv-tenant")
-		userID := UniqueKey("gdpr-inv-user")
+		tenantID := SharedTenantKey(t, "gdpr-inv-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-inv-user")
 
 		// Attempt to grant consent with an invalid purpose
 		invalidCmd := CommandDef{
@@ -299,16 +302,17 @@ func TestIAMGDPRConsentMultiplePurposes(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-multi-tenant")
-		userID := UniqueKey("gdpr-multi-user")
+		tenantID := SharedTenantKey(t, "gdpr-multi-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-multi-user")
 
 		// Grant marketing consent
 		marketingCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, marketingCmd) {
+			return
+		}
 		runner.RunAndAssert(marketingCmd)
 
 		// Grant analytics consent
@@ -351,16 +355,17 @@ func TestIAMGDPRExportRequest(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-exp-tenant")
-		userID := UniqueKey("gdpr-exp-user")
+		tenantID := SharedTenantKey(t, "gdpr-exp-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-exp-user")
 
 		// Request JSON export
 		exportCmd := IAMGDPRExportRequestCommand(tenantID, userID, "json")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, exportCmd) {
+			return
+		}
 		stdout, _, err := runner.Run(exportCmd)
 		if !runner.IsSkipped(exportCmd) {
 			require.NoError(t, err, "export request should succeed")
@@ -380,23 +385,26 @@ func TestIAMGDPRExportRequestCSV(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-csv-tenant")
-		userID := UniqueKey("gdpr-csv-user")
+		tenantID := SharedTenantKey(t, "gdpr-csv-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-csv-user")
 
 		// Request CSV export
 		exportCmd := IAMGDPRExportRequestCommand(tenantID, userID, "csv")
-		stdout, _, err := runner.Run(exportCmd)
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, exportCmd) {
+			return
+		}
+		// A data export request accepts JSON only, so a CSV request is refused as invalid input.
+		exportCmd.ExpectSuccess = false
+		stdout, stderr, err := runner.Run(exportCmd)
 		if !runner.IsSkipped(exportCmd) {
-			require.NoError(t, err, "CSV export request should succeed")
-			assert.Contains(t, stdout, userID,
-				"CSV export request output should contain the user ID")
-			assert.NotEmpty(t, strings.TrimSpace(stdout),
-				"CSV export request should return non-empty output")
+			require.Error(t, err, "a CSV export request must be refused: %s", stdout)
+			assert.Contains(t, stderr, "INVALID_INPUT",
+				"the CSV export refusal should be INVALID_INPUT: %s", stderr)
+			assert.Contains(t, stderr, "only json is supported",
+				"the CSV export refusal should name the supported format: %s", stderr)
 		}
 	})
 }
@@ -408,16 +416,17 @@ func TestIAMGDPRExportStatus(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-expst-tenant")
-		userID := UniqueKey("gdpr-expst-user")
+		tenantID := SharedTenantKey(t, "gdpr-expst-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-expst-user")
 
 		// Request export to get an export ID
 		exportCmd := IAMGDPRExportRequestCommand(tenantID, userID, "json")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, exportCmd) {
+			return
+		}
 		stdout, _, err := runner.Run(exportCmd)
 		if runner.IsSkipped(exportCmd) {
 			return
@@ -450,13 +459,10 @@ func TestIAMGDPRExportInvalidFormat(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-invfmt-tenant")
-		userID := UniqueKey("gdpr-invfmt-user")
+		tenantID := SharedTenantKey(t, "gdpr-invfmt-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-invfmt-user")
 
 		// Request export with invalid format
 		invalidExportCmd := CommandDef{
@@ -489,16 +495,17 @@ func TestIAMGDPRDeletionRequest(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-del-tenant")
-		userID := UniqueKey("gdpr-del-user")
+		tenantID := SharedTenantKey(t, "gdpr-del-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-del-user")
 
 		// Request deletion
 		deleteCmd := IAMGDPRDeletionRequestCommand(tenantID, userID, "user-requested-erasure")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, deleteCmd) {
+			return
+		}
 		stdout, _, err := runner.Run(deleteCmd)
 		if !runner.IsSkipped(deleteCmd) {
 			require.NoError(t, err, "deletion request should succeed")
@@ -518,13 +525,10 @@ func TestIAMGDPRDeletionRequestCustomGracePeriod(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-grace-tenant")
-		userID := UniqueKey("gdpr-grace-user")
+		tenantID := SharedTenantKey(t, "gdpr-grace-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-grace-user")
 
 		// Request deletion with custom grace period
 		graceCmd := CommandDef{
@@ -541,6 +545,10 @@ func TestIAMGDPRDeletionRequestCustomGracePeriod(t *testing.T) {
 			ExpectOutput:   []string{userID},
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
+		}
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, graceCmd) {
+			return
 		}
 		stdout, _, err := runner.Run(graceCmd)
 		if !runner.IsSkipped(graceCmd) {
@@ -559,16 +567,17 @@ func TestIAMGDPRDeletionCancel(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-cancel-tenant")
-		userID := UniqueKey("gdpr-cancel-user")
+		tenantID := SharedTenantKey(t, "gdpr-cancel-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-cancel-user")
 
 		// Request deletion
 		deleteCmd := IAMGDPRDeletionRequestCommand(tenantID, userID, "testing-cancellation")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, deleteCmd) {
+			return
+		}
 		stdout, _, err := runner.Run(deleteCmd)
 		if runner.IsSkipped(deleteCmd) {
 			return
@@ -599,16 +608,17 @@ func TestIAMGDPRDeletionStatus(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-delst-tenant")
-		userID := UniqueKey("gdpr-delst-user")
+		tenantID := SharedTenantKey(t, "gdpr-delst-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
+		userID := createTenantUserID(t, runner, tenantID, "gdpr-delst-user")
 
 		// Request deletion
 		deleteCmd := IAMGDPRDeletionRequestCommand(tenantID, userID, "status-check-test")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, deleteCmd) {
+			return
+		}
 		stdout, _, err := runner.Run(deleteCmd)
 		if runner.IsSkipped(deleteCmd) {
 			return

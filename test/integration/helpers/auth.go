@@ -74,6 +74,19 @@ type pivCachedToken struct {
 	ExpiresAt time.Time
 }
 
+// pivReuseMargin is how much life a cached bearer must still have to be
+// reused. The CLI drops a stored token with less than its refresh skew
+// (60 s) left, and the runner writes no refresh token, so a bearer reused
+// inside that window would reach the CLI as no credential at all. Two
+// minutes covers the skew plus a test's runtime.
+const pivReuseMargin = 2 * time.Minute
+
+// pivCachedTokenUsable reports whether tok may be reused at now: only while
+// it has more than pivReuseMargin left before its recorded expiry.
+func pivCachedTokenUsable(tok pivCachedToken, now time.Time) bool {
+	return tok.Bearer != "" && now.Add(pivReuseMargin).Before(tok.ExpiresAt)
+}
+
 // AuthPIV performs a PIV-cert-based login against the cluster's
 // /api/v1/iam/login/piv endpoint and returns the resulting bearer token.
 //
@@ -107,8 +120,32 @@ func AuthPIV(t *testing.T, baseURL string) string {
 // logs in with the fixture system-admin certificate and returns its bearer,
 // which is bound to the system tenant.
 func AuthSystemAdminContext(ctx context.Context, baseURL string) (string, error) {
-	bearer, _, err := authPIV(ctx, baseURL, pivCertPath(), pivKeyPath(), pivCAFile())
+	// A 503 is the server's retryable "store unavailable" answer; retry it
+	// until ctx, which carries the caller's setup timeout, is done. A caller
+	// without a deadline gets systemAdminLoginRetryTimeout, so a server that
+	// keeps answering 503 cannot hold the login until the package time limit.
+	ctx, cancel := withDefaultDeadline(ctx, systemAdminLoginRetryTimeout)
+	defer cancel()
+	var bearer string
+	err := retryUnavailable(ctx, func() error {
+		var loginErr error
+		bearer, _, loginErr = authPIV(ctx, baseURL, pivCertPath(), pivKeyPath(), pivCAFile())
+		return loginErr
+	})
 	return bearer, err
+}
+
+// systemAdminLoginRetryTimeout bounds the system-admin login retry when the
+// caller's context has no deadline of its own.
+const systemAdminLoginRetryTimeout = 2 * time.Minute
+
+// withDefaultDeadline returns ctx unchanged (with a no-op cancel) when it
+// already has a deadline, and otherwise a child of ctx that expires after d.
+func withDefaultDeadline(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 // AuthPIVContext is the context-aware variant of AuthPIV. It returns the
@@ -232,7 +269,7 @@ func authPIV(ctx context.Context, baseURL, certPath, keyPath, caPath string) (st
 	cacheKey := baseURL + "|" + certPath + "|" + keyPath + "|" + caPath
 
 	pivAuthCache.Lock()
-	if cached, ok := pivAuthCache.tokens[cacheKey]; ok && time.Now().Before(cached.ExpiresAt) {
+	if cached, ok := pivAuthCache.tokens[cacheKey]; ok && pivCachedTokenUsable(cached, time.Now()) {
 		pivAuthCache.Unlock()
 		return cached.Bearer, cached.ExpiresAt, nil
 	}

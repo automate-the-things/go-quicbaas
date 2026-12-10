@@ -31,6 +31,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
@@ -307,6 +308,29 @@ const ErrRegistrationSessionExpired = "registration_session_expired"
 // ErrIsolationModeNotAllowed is returned when the requested mode is not in the allowlist.
 const ErrIsolationModeNotAllowed = "isolation_mode_not_allowed"
 
+// ErrRegistrationConflict is returned when a finish is refused because it did
+// not create the tenant, or because the account found for the email is not
+// the one this registration's ceremony enrolled.
+const ErrRegistrationConflict = "registration_conflict"
+
+// errRegistrationConflict is the refusal behind ErrRegistrationConflict; the
+// finish handler answers it with 409 and grants nothing.
+var errRegistrationConflict = errors.New("registration conflicts with an existing tenant or account")
+
+// refuseExistingTenant maps a tenant create that reports the tenant already
+// exists to errRegistrationConflict: a finisher that did not create the
+// tenant never provisions or administers it. Any other error is returned
+// unchanged.
+func refuseExistingTenant(err error) error {
+	var qe *dberrors.QBError
+	// coded-sentinel-ok: the already-exists class is the intent. The tenant
+	// create raises it only when the tenant id is already taken.
+	if errors.As(err, &qe) && qe.Code == dberrors.ErrAlreadyExists {
+		return errRegistrationConflict
+	}
+	return err
+}
+
 // --------------------------------------------------------------------------
 // IAMHandler: self-service registration begin
 // --------------------------------------------------------------------------
@@ -433,6 +457,24 @@ func (h *IAMHandler) RegisterSelfBegin(w http.ResponseWriter, r *http.Request) {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "WebAuthn manager not initialized"))
 		return
+	}
+
+	// An email that already holds an account in the tenant is refused HERE,
+	// before the ceremony. The public ceremony creates the registrant's account
+	// itself (an unknown email becomes an account), so by finish an account
+	// with this email exists either way; this is the last point at which a
+	// pre-existing one can be told apart from the one this registration makes.
+	if identityStore != nil {
+		existing, lookupErr := identityStore.GetUserByEmail(ctx, tenantID, req.Email)
+		if lookupErr == nil && existing != nil {
+			h.server.handleServiceError(w, r, iam.ErrEmailAlreadyExists)
+			return
+		}
+		// coded-sentinel-ok: any not-found here means the new tenant has no users yet, so the email is free
+		if lookupErr != nil && !dberrors.IsNotFound(lookupErr) && !errors.Is(lookupErr, iam.ErrTenantNotFound) {
+			h.server.handleServiceError(w, r, lookupErr)
+			return
+		}
 	}
 
 	options, err := mgr.BeginRegistration(ctx, tenantID, req.Email)
@@ -563,8 +605,18 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 			DisplayName: sess.tenantName,
 		},
 	})
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
+	// Only the finisher that created the tenant goes on: one that finds it
+	// already exists is refused before any account is touched. The storage
+	// create is not yet atomic (check, then put); a separate change makes it
+	// so.
+	if err := refuseExistingTenant(err); err != nil {
+		if errors.Is(err, errRegistrationConflict) {
+			RespondIAMError(w, r, http.StatusConflict,
+				NewIAMAPIError(ErrRegistrationConflict, "the tenant already exists"))
+			return
+		}
+		// The session was consumed above: a replay cannot succeed.
+		h.server.handleServiceError(w, r, iam.MarkReplayUnsafe(err))
 		return
 	}
 
@@ -591,20 +643,24 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 	// leaving an orphan tenant nobody could enter. The display name is the one
 	// the registrant supplied at begin; the store refuses an email-shaped
 	// display name too, which is why begin now rejects one.
-	createdUser, err := identityStore.CreateUser(ctx, sess.tenantID, iam.CreateUserOptions{
-		Email:       sess.email,
-		Username:    deriveHandle(sess.email),
-		Name:        sess.displayName,
-		AuthMethods: []string{"webauthn"},
-		Lifecycle:   userState,
-		Attributes: map[string]string{
-			"isolation_mode":    sess.isolationMode,
-			"self_registered":   "true",
-			"registration_time": time.Now().UTC().Format(time.RFC3339),
-		},
-	})
+	listCreds := func(ctx context.Context) ([]iam.WebAuthnCredentialSummary, error) {
+		lister, ok := mgr.(interface {
+			ListCredentials(ctx context.Context, tenantID, email string) ([]iam.WebAuthnCredentialSummary, error)
+		})
+		if !ok {
+			return nil, errors.New("WebAuthn manager cannot list credentials")
+		}
+		return lister.ListCredentials(ctx, sess.tenantID, sess.email)
+	}
+	createdUser, err := provisionRegistrant(ctx, identityStore, sess, userState, listCreds, enrolledCredentialID(req.Credential))
+	if errors.Is(err, errRegistrationConflict) {
+		RespondIAMError(w, r, http.StatusConflict,
+			NewIAMAPIError(ErrRegistrationConflict, "the account is not this registration's"))
+		return
+	}
 	if err != nil {
-		h.server.handleServiceError(w, r, err)
+		// The session was consumed above: a replay cannot succeed.
+		h.server.handleServiceError(w, r, iam.MarkReplayUnsafe(err))
 		return
 	}
 
@@ -620,6 +676,19 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		h.server.logger.WithError(err).Error("iam.self_registration: role grant failed, registration refused")
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "registration could not grant the tenant's built-in roles"))
+		return
+	}
+	// The session is minted from the user as stored after the grant, so
+	// its Roles claim carries the roles just granted. A failed re-read
+	// fails closed like a failed grant: no account and no tokens.
+	grantedUser, err := identityStore.GetUser(ctx, sess.tenantID, createdUser.ID)
+	if err != nil {
+		if delErr := identityStore.DeleteUser(context.WithoutCancel(ctx), sess.tenantID, createdUser.ID); delErr != nil {
+			err = errors.Join(err, delErr)
+		}
+		h.server.logger.WithError(err).Error("iam.self_registration: re-read after role grant failed, registration refused")
+		RespondIAMError(w, r, http.StatusInternalServerError,
+			NewIAMAPIError(ErrInternalError, "registration could not read back the registered account"))
 		return
 	}
 
@@ -685,13 +754,14 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		acr = iam.ACRHardwareAttested
 	}
 	tokens, err := oidcProvider.IssueHardwareTokens(ctx, iam.HardwareTokenOptions{
-		User:        createdUser,
+		User:        grantedUser,
 		AMR:         amr,
 		ACR:         acr,
 		Attestation: attestation,
 	})
 	if err != nil {
-		h.server.handleServiceError(w, r, err)
+		// The session was consumed above: a replay cannot succeed.
+		h.server.handleServiceError(w, r, iam.MarkReplayUnsafe(err))
 		return
 	}
 
@@ -702,6 +772,164 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		AccessToken:  tokens.AccessToken,
 		RefreshToken: tokens.RefreshToken,
 	})
+}
+
+// provisionRegistrant gives the registrant exactly one account in the new
+// tenant, in the state decided by the finish handler.
+//
+// The public WebAuthn ceremony creates the account itself: an email it has not
+// seen becomes an account, and the passkey is enrolled against that account's
+// id. Creating the user again afterwards was refused by the store's
+// tenant-unique email index, so every self-registration failed at its last
+// step with "email already exists". When the ceremony has made the account,
+// it is completed here (handle, display name, auth methods, state, attributes)
+// rather than created a second time; only a ceremony that made none gets a
+// create.
+//
+// The finish handler grants Admin on the tenant to whatever this returns, so
+// an existing record is adopted only when it is provably the one this
+// ceremony made: it holds no role binding, its WebAuthn credentials are
+// exactly one and that one is enrolledID (the credential this finish
+// enrolled), and it does not already carry the self_registered attribute.
+// Anything else is errRegistrationConflict, and a lookup that fails refuses
+// the adoption (fail closed). The begin-time email check is not relied on: it
+// ran before the tenant existed, and nothing ties the account found here to
+// it.
+func provisionRegistrant(
+	ctx context.Context,
+	store *iam.IdentityStore,
+	sess *registrationSession,
+	state iam.Lifecycle,
+	listCreds func(ctx context.Context) ([]iam.WebAuthnCredentialSummary, error),
+	enrolledID string,
+) (*iam.User, error) {
+	attributes := map[string]string{
+		"isolation_mode":    sess.isolationMode,
+		"self_registered":   "true",
+		"registration_time": time.Now().UTC().Format(time.RFC3339),
+	}
+	authMethods := []string{"webauthn"}
+	username := deriveHandle(sess.email)
+
+	existing, err := store.GetUserByEmail(ctx, sess.tenantID, sess.email)
+	if err != nil && !dberrors.IsNotFound(err) {
+		return nil, err
+	}
+	if err != nil || existing == nil {
+		return store.CreateUser(ctx, sess.tenantID, iam.CreateUserOptions{
+			Email:       sess.email,
+			Username:    username,
+			Name:        sess.displayName,
+			AuthMethods: authMethods,
+			Lifecycle:   state,
+			Attributes:  attributes,
+		})
+	}
+
+	if err := requireCeremonyAccount(ctx, store, sess.tenantID, existing, listCreds, enrolledID); err != nil {
+		return nil, err
+	}
+
+	merged := make(map[string]string, len(existing.Attributes)+len(attributes))
+	for k, v := range existing.Attributes {
+		merged[k] = v
+	}
+	for k, v := range attributes {
+		merged[k] = v
+	}
+	opts := iam.UpdateUserOptions{
+		Name:        &sess.displayName,
+		AuthMethods: &authMethods,
+		Attributes:  &merged,
+	}
+	if existing.Username != username {
+		opts.Username = &username
+	}
+	target := adoptionLifecycle(existing.Lifecycle, state)
+	if existing.Lifecycle != target {
+		opts.Lifecycle = &target
+	}
+	updated, err := store.UpdateUser(ctx, sess.tenantID, existing.ID, opts)
+	if err != nil {
+		// Fail closed: an account the tenant requires to be held must not
+		// survive a failed adoption able to authenticate.
+		if !state.CanAuthenticate() && existing.Lifecycle.CanAuthenticate() {
+			err = errors.Join(err, closeAdoptedAccount(context.WithoutCancel(ctx), store, sess.tenantID, existing.ID))
+		}
+		return nil, err
+	}
+	return updated, nil
+}
+
+// requireCeremonyAccount returns nil only when existing is the account this
+// registration's ceremony made: no role binding, no self_registered
+// attribute, and exactly the one WebAuthn credential enrolledID. A failed
+// lookup is returned as is, so the adoption fails closed.
+func requireCeremonyAccount(
+	ctx context.Context,
+	store *iam.IdentityStore,
+	tenantID string,
+	existing *iam.User,
+	listCreds func(ctx context.Context) ([]iam.WebAuthnCredentialSummary, error),
+	enrolledID string,
+) error {
+	if _, marked := existing.Attributes["self_registered"]; marked {
+		return errRegistrationConflict
+	}
+	roles, err := store.GetUserRoles(ctx, tenantID, existing.ID)
+	if err != nil {
+		return err
+	}
+	if len(roles) != 0 {
+		return errRegistrationConflict
+	}
+	if listCreds == nil || enrolledID == "" {
+		return errRegistrationConflict
+	}
+	creds, err := listCreds(ctx)
+	if err != nil {
+		return err
+	}
+	if len(creds) != 1 || creds[0].ID != enrolledID {
+		return errRegistrationConflict
+	}
+	return nil
+}
+
+// enrolledCredentialID is the base64url id of the credential a finish request
+// enrolls: rawId, else id. It is empty when neither is a string.
+func enrolledCredentialID(credential map[string]interface{}) string {
+	if id, ok := credential["rawId"].(string); ok && id != "" {
+		return id
+	}
+	id, _ := credential["id"].(string)
+	return id
+}
+
+// adoptionLifecycle is the state an adopted account moves to when the
+// registration requires `want`. It never asks for a move the lifecycle table
+// rejects when `want` is a held state: an account that cannot reach `want`
+// keeps a state that cannot authenticate if it already holds one, and is
+// otherwise disabled, which an administrator's approval can still lift. A
+// required active state is passed through unchanged.
+func adoptionLifecycle(current, want iam.Lifecycle) iam.Lifecycle {
+	if current == want || current.CanTransitionTo(want) || want.CanAuthenticate() {
+		return want
+	}
+	if !current.CanAuthenticate() {
+		return current
+	}
+	return iam.LifecycleDisabled
+}
+
+// closeAdoptedAccount leaves an account that could not be adopted unable to
+// authenticate: disabled when the store allows it, deleted otherwise.
+func closeAdoptedAccount(ctx context.Context, store *iam.IdentityStore, tenantID string, userID uint64) error {
+	disabled := iam.LifecycleDisabled
+	if _, err := store.UpdateUser(ctx, tenantID, userID, iam.UpdateUserOptions{Lifecycle: &disabled}); err == nil {
+		return nil
+	}
+	return store.DeleteUser(ctx, tenantID, userID)
 }
 
 // --------------------------------------------------------------------------
