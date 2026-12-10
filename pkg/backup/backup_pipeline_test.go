@@ -17,7 +17,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,4 +152,110 @@ func TestCreateBackup_EncryptsTheCompressedPayload(t *testing.T) {
 	var decoded Backup
 	require.NoError(t, json.NewDecoder(r).Decode(&decoded))
 	assert.Equal(t, backup.ID, decoded.ID)
+}
+
+// metadataDeleteFailStorage refuses every delete of a metadata.json key and passes every other call to MockStorage.
+type metadataDeleteFailStorage struct {
+	*MockStorage
+}
+
+func (s *metadataDeleteFailStorage) DeleteWithContext(ctx context.Context, key string) error {
+	if strings.HasSuffix(key, "/metadata.json") {
+		return errors.New("metadata delete refused")
+	}
+	return s.MockStorage.DeleteWithContext(ctx, key)
+}
+
+// newDeleteTestManager builds a manager over backend and a store seeded
+// with "keep-key", writing uncompressed, unencrypted backups.
+func newDeleteTestManager(t *testing.T, backend *metadataDeleteFailStorage) (*BackupManager, *mockStorage) {
+	t.Helper()
+
+	memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+	require.NoError(t, memStorage.Set([]byte("keep-key"), []byte("keep-value")))
+
+	log, err := logger.New(logger.LogConfig{
+		Level:  "error",
+		Format: "json",
+		Output: "stdout",
+	})
+	require.NoError(t, err)
+
+	config := &Config{
+		StorageBackend:     "mock",
+		DefaultCompression: CompressionNone,
+		DefaultEncryption:  EncryptionNone,
+		WorkDir:            t.TempDir(),
+		Timeout:            5 * time.Minute,
+		StorageConfig: map[string]string{
+			"path": t.TempDir(),
+		},
+	}
+
+	manager := &BackupManager{
+		config:  config,
+		storage: memStorage,
+		raft:    &mockRaftNode{shardCount: 1},
+		backend: backend,
+		prefix:  "backups",
+		logger:  log.WithField("component", "backup-manager"),
+		metrics: initBackupMetrics(),
+	}
+	return manager, memStorage
+}
+
+func TestDeleteBackup_MetadataDeleteFailureKeepsBackup(t *testing.T) {
+	ctx := context.Background()
+	backend := &metadataDeleteFailStorage{MockStorage: NewMockStorage()}
+	manager, memStorage := newDeleteTestManager(t, backend)
+
+	backup, err := manager.CreateBackup(ctx, BackupTypeFull)
+	require.NoError(t, err)
+
+	require.Error(t, manager.DeleteBackup(ctx, backup.ID))
+	err = manager.deleteBackup(ctx, backup.ID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "delete backup metadata failed")
+
+	dataReader, err := backend.GetWithContext(ctx, manager.dataKey(backup.ID))
+	require.NoError(t, err, "backup data must survive a failed metadata delete")
+	require.NoError(t, dataReader.Close())
+	metaReader, err := backend.GetWithContext(ctx, manager.metadataKey(backup.ID))
+	require.NoError(t, err)
+	require.NoError(t, metaReader.Close())
+
+	list, err := manager.ListBackups(ctx, 10)
+	require.NoError(t, err)
+	found := false
+	for _, b := range list.Backups {
+		if b.ID == backup.ID {
+			found = true
+		}
+	}
+	assert.True(t, found, "backup still lists")
+
+	result, err := manager.VerifyBackup(ctx, backup.ID)
+	require.NoError(t, err)
+	assert.True(t, result.Valid, "%v", result.Errors)
+
+	require.NoError(t, memStorage.Delete([]byte("keep-key")))
+	require.NoError(t, manager.RestoreBackup(ctx, backup.ID, &RestoreOptions{VerifyChecksum: true}))
+	val, err := memStorage.Get([]byte("keep-key"))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("keep-value"), val)
+}
+
+func TestDeleteBackup_MissingMetadataStillDeletesData(t *testing.T) {
+	ctx := context.Background()
+	backend := &metadataDeleteFailStorage{MockStorage: NewMockStorage()}
+	manager, _ := newDeleteTestManager(t, backend)
+
+	backup, err := manager.CreateBackup(ctx, BackupTypeFull)
+	require.NoError(t, err)
+
+	require.NoError(t, backend.MockStorage.DeleteWithContext(ctx, manager.metadataKey(backup.ID)))
+	require.NoError(t, manager.DeleteBackup(ctx, backup.ID))
+
+	_, err = backend.GetWithContext(ctx, manager.dataKey(backup.ID))
+	assert.Error(t, err, "backup data is deleted once the metadata is gone")
 }
