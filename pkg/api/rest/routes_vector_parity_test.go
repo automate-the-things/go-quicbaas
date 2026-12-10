@@ -52,6 +52,7 @@ var vectorRoutePermissions = map[string]string{
 	"GET /api/v1/vector/namespaces/":                                  "namespace_list",
 	"GET /api/v1/vector/namespaces/{namespace}":                       "namespace_info",
 	"GET /api/v1/vector/namespaces/{namespace}/index/progress":        "get_rebuild_progress",
+	"GET /api/v1/vector/index/progress":                               "get_rebuild_progress",
 	"GET /api/v1/vector/namespaces/{namespace}/stats":                 "get_index_stats",
 	"GET /api/v1/vector/namespaces/{namespace}/vectors/":              "list",
 	"GET /api/v1/vector/namespaces/{namespace}/vectors/{id}":          "get",
