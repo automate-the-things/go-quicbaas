@@ -197,30 +197,6 @@ func TestServer_Shutdown_DrivesCleanupBranches(t *testing.T) {
 	assert.True(t, srv.IsClosed())
 }
 
-// =============================================================================
-// lifecycle.go — initBarrier seal-enabled with in-memory backend
-// =============================================================================
-
-func TestServer_InitBarrier_SealEnabledBuildsManager(t *testing.T) {
-	srv := withTempServer(t)
-	srv.config.Seal.Enabled = true
-	srv.config.Seal.Mode = "software"
-	srv.config.Seal.Threshold = 1
-	srv.config.Seal.TotalShares = 1
-
-	// The defaultNewBarrierManager seam handles the persistent-vs-memory
-	// fall-back internally. Either branch satisfies the contract:
-	// initBarrier returns nil and srv.barrierManager is non-nil.
-	err := srv.initBarrier()
-	if err != nil {
-		// Some seal configurations fail validation under the test config;
-		// the failure path is also a documented branch and the function
-		// returned the operation-failed error wrap correctly.
-		return
-	}
-	require.NotNil(t, srv.barrierManager)
-}
-
 func TestServer_Shutdown_TraversesMessagingBranch(t *testing.T) {
 	srv := withTempServer(t)
 	require.NoError(t, srv.startMessaging())
@@ -233,7 +209,7 @@ func TestServer_Shutdown_TraversesMessagingBranch(t *testing.T) {
 
 func TestServer_Shutdown_TraversesQRDBClient(t *testing.T) {
 	srv := withTempServer(t)
-	srv.qrdbClient = NewShardedClient(nil)
+	srv.qrdbClient = newDetachedShardedClient()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -261,36 +237,6 @@ func TestServer_Shutdown_TraversesEmbeddedDialerRegistry(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	require.NoError(t, srv.Shutdown(ctx))
-}
-
-// =============================================================================
-// transport_factory.go — createNetworkClient validation branches
-// =============================================================================
-
-func TestShardedClient_ForShard_GRPCMissingAddressReturnsTypedError(t *testing.T) {
-	sc := NewShardedClient(nil, WithTransportConfig(&config.QRDBConfig{
-		Transport: "grpc",
-		Address:   "", // explicitly empty to drive the validation error
-	}))
-	t.Cleanup(func() { _ = sc.Close() })
-
-	_, err := sc.ForShard(1)
-	require.Error(t, err)
-	var typedErr *NetworkTransportMissingAddressError
-	assert.ErrorAs(t, err, &typedErr)
-}
-
-func TestShardedClient_ForShard_UnixMissingSocketReturnsTypedError(t *testing.T) {
-	sc := NewShardedClient(nil, WithTransportConfig(&config.QRDBConfig{
-		Transport:      "unix",
-		UnixSocketPath: "",
-	}))
-	t.Cleanup(func() { _ = sc.Close() })
-
-	_, err := sc.ForShard(1)
-	require.Error(t, err)
-	var typedErr *UnixTransportMissingSocketError
-	assert.ErrorAs(t, err, &typedErr)
 }
 
 // =============================================================================

@@ -716,8 +716,15 @@ func TestXKMSBackend_SignPSS_RefusesBadDigestAndSaltLength(t *testing.T) {
 	require.ErrorIs(t, err, ErrPSSSaltLength)
 	assert.Nil(t, sig)
 
-	// The longest salt the modulus allows still signs.
-	sig, _, err = backend.SignPSS(ctx, rsaID, sum[:], crypto.SHA256, 256-32-2)
+	// The longest salt allowed still signs: the modulus bound, or the hash length under FIPS 140-only mode, which refuses one byte more as the caller's error.
+	maxSalt := 256 - 32 - 2
+	if fips140.Enabled() {
+		maxSalt = 32
+		sig, _, err = backend.SignPSS(ctx, rsaID, sum[:], crypto.SHA256, maxSalt+1)
+		require.ErrorIs(t, err, ErrPSSSaltLength)
+		assert.Nil(t, sig)
+	}
+	sig, _, err = backend.SignPSS(ctx, rsaID, sum[:], crypto.SHA256, maxSalt)
 	require.NoError(t, err)
 	assert.NotEmpty(t, sig)
 }
