@@ -1,8 +1,9 @@
-package caadapter
+package xkmsca
 
 import (
 	"context"
 	stderrors "errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"testing"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -17,7 +18,7 @@ import (
 // Unix, embedded) reaches this servicer, so each one refuses it.
 func TestXKMSCAServicer_SignCSRRefusesAttestation(t *testing.T) {
 	ca := &countingCA{TrustedCA: testca.New(t, "xkmsca-attest-ca")}
-	a := NewXKMSCAServicer(ca, "")
+	a := newXKMSCAServicer(ca, "")
 	csr := newTestCSR(t, "leaf.example.test")
 
 	proofs := map[string]func(r *xkmstransport.SignCSRRequest){
@@ -45,7 +46,7 @@ func TestXKMSCAServicer_SignCSRRefusesAttestation(t *testing.T) {
 	}
 
 	// Without a proof the CSR is signed as before.
-	if _, err := a.SignCSR(context.Background(), &xkmstransport.SignCSRRequest{CSRPEM: csr}); err != nil {
+	if _, err := a.SignCSR(tenantctx.WithSystem(context.Background()), &xkmstransport.SignCSRRequest{CSRPEM: csr}); err != nil {
 		t.Fatalf("sign without attestation: %v", err)
 	}
 }

@@ -11,11 +11,12 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package caadapter
+package xkmsca
 
 import (
 	"bytes"
 	"context"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"testing"
 
 	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
@@ -28,9 +29,9 @@ import (
 // the chain in CACertificatePEM and leaves ChainPEM empty.
 func TestXKMSCAServicer_IssueCertificateReturnsTheCAChain(t *testing.T) {
 	ca := testca.New(t, "chain-ca")
-	s := NewXKMSCAServicer(ca, "")
+	s := newXKMSCAServicer(ca, "")
 
-	resp, err := s.IssueCertificate(context.Background(), &xkmstransport.IssueCertificateRequest{
+	resp, err := s.IssueCertificate(tenantctx.WithSystem(context.Background()), &xkmstransport.IssueCertificateRequest{
 		CommonName:   "leaf.example.test",
 		ValidityDays: 1,
 	})

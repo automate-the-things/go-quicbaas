@@ -22,7 +22,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/api/caadapter"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -35,7 +35,7 @@ import (
 // identity keeps platform scope; a named tenant is passed through unchanged
 // (go-xkms has already bound it to the caller). When a SPIFFE trust domain is
 // configured, a certificate issued for a tenant carries the tenant SPIFFE SAN,
-// built as the caadapter builds it for REST, MCP, Unix and embedded callers.
+// built as the xkmsca adapter builds it for REST, MCP, Unix and embedded callers.
 type callerTenantCA struct {
 	provider.CA
 	// issuer issues keypair certificates with the tenant SPIFFE SAN fields;
@@ -96,7 +96,7 @@ func callerTenant(ctx context.Context, tenantID string) string {
 
 // SignCSRWithSPIFFE signs for the caller's tenant when tenantID is empty.
 // With a trust domain (the request's, else the configured one) and a tenant,
-// an unset kind comes from the profile, as the caadapter sets it on every
+// an unset kind comes from the profile, as the xkmsca adapter sets it on every
 // other transport; an unset workload name is left to go-xkms, which owns the
 // SPIFFE name policy (docs/SPEC.md) and derives it from the CSR's common name.
 func (c callerTenantCA) SignCSRWithSPIFFE(ctx context.Context, csrPEM []byte, profile string, validityDays int, trustDomain, tenantID, kind, name string) (*x509.Certificate, error) {
@@ -113,7 +113,7 @@ func (c callerTenantCA) SignCSRWithSPIFFE(ctx context.Context, csrPEM []byte, pr
 
 // IssueCertificateRaw issues for the caller's tenant when tenantID is empty.
 // With a configured trust domain and a tenant, it issues through the
-// TrustedCA with the request the caadapter builds, so the certificate carries
+// TrustedCA with the request the xkmsca adapter builds, so the certificate carries
 // the tenant SPIFFE SAN; algorithm is ignored there, as go-xkms ignores it.
 func (c callerTenantCA) IssueCertificateRaw(
 	ctx context.Context,
@@ -126,7 +126,7 @@ func (c callerTenantCA) IssueCertificateRaw(
 	if c.trustDomain == "" || tenant == "" || c.issuer == nil {
 		return c.CA.IssueCertificateRaw(ctx, commonName, organization, sans, validityDays, profile, algorithm, tenant)
 	}
-	req := caadapter.KeypairCertificateRequest(commonName, organization, sans, validityDays, profile, tenant, c.trustDomain)
+	req := xkmsca.KeypairCertificateRequest(commonName, organization, sans, validityDays, profile, tenant, c.trustDomain)
 	issued, err := c.issuer.IssueCertificateWithProfile(ctx, req, profile)
 	if err != nil {
 		return nil, nil, nil, "", err
@@ -145,7 +145,7 @@ func (c callerTenantCA) IssueCertificateRaw(
 }
 
 // tcgCallerAllowed refuses TCG issuance for any caller but the system
-// tenant, as caadapter.tcgRequest does on every other transport: the pinned
+// tenant, as xkmsca.tcgRequest does on every other transport: the pinned
 // go-xkms records no issuing tenant on TCG certificates, so a tenant could
 // never revoke one. An absent identity is refused too (fail closed).
 func tcgCallerAllowed(ctx context.Context) error {
@@ -153,7 +153,7 @@ func tcgCallerAllowed(ctx context.Context) error {
 	if id != nil && qrdbsdk.IdentityIsSystemTenant(id) {
 		return nil
 	}
-	return caadapter.ErrXKMSCATCGTenantUnsupported
+	return xkmsca.ErrXKMSCATCGTenantUnsupported
 }
 
 // IssueEKCertificateRaw forwards to the wrapped TCG CA, for the system tenant

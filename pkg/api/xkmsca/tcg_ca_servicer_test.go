@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package caadapter
+package xkmsca
 
 import (
 	"context"
@@ -82,7 +82,7 @@ func tcgTestKeyAndCert(t *testing.T) ([]byte, *x509.Certificate) {
 func TestXKMSTCGCAServicer_DelegatesToTheTCGCA(t *testing.T) {
 	pubDER, cert := tcgTestKeyAndCert(t)
 	ca := &fakeTCGCA{cert: cert, enrollment: &xkmssdk.TCGEnrollmentResult{IAKCertDER: []byte("IAK"), CredentialBlob: []byte("BLOB")}}
-	svc := NewXKMSTCGCAService(ca, "")
+	svc := newXKMSCAServicer(ca, "")
 	require.NotNil(t, svc)
 	ctx := tenantctx.WithTenant(context.Background(), tenantctx.SystemTenantID)
 
@@ -111,7 +111,7 @@ func TestXKMSTCGCAServicer_DelegatesToTheTCGCA(t *testing.T) {
 // not a TCGCA.
 func TestXKMSTCGCAServicer_Refusals(t *testing.T) {
 	ctx := tenantctx.WithTenant(context.Background(), tenantctx.SystemTenantID)
-	svc := NewXKMSTCGCAService(&fakeTCGCA{}, "")
+	svc := newXKMSCAServicer(&fakeTCGCA{}, "")
 
 	_, err := svc.IssueEKCertificate(ctx, nil)
 	assert.ErrorIs(t, err, ErrXKMSCANilRequest)
@@ -129,9 +129,9 @@ func TestXKMSTCGCAServicer_Refusals(t *testing.T) {
 	_, err = svc.EnrollDevice(ctx, &xkmstransport.EnrollDeviceRequest{CommonName: "d"})
 	assert.ErrorIs(t, err, ErrXKMSCAMissingTCGCSR)
 
-	_, err = NewXKMSTCGCAService(&plainCA{}, "").EnrollDevice(ctx, &xkmstransport.EnrollDeviceRequest{CommonName: "d", PackedCSR: []byte{1}})
+	_, err = newXKMSCAServicer(&plainCA{}, "").EnrollDevice(ctx, &xkmstransport.EnrollDeviceRequest{CommonName: "d", PackedCSR: []byte{1}})
 	assert.ErrorIs(t, err, ErrXKMSCATCGNotSupported)
-	assert.Nil(t, NewXKMSTCGCAService(nil, ""))
+	assert.Nil(t, newXKMSCAServicer(nil, ""))
 }
 
 // TestXKMSTCGCAServicer_RefusesNonSystemTenants pins the safeguard
@@ -148,7 +148,7 @@ func TestXKMSTCGCAServicer_RefusesNonSystemTenants(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			ca := &fakeTCGCA{cert: cert, enrollment: &xkmssdk.TCGEnrollmentResult{}}
-			svc := NewXKMSTCGCAService(ca, "")
+			svc := newXKMSCAServicer(ca, "")
 			tenant := ""
 			if name == "named" {
 				tenant = "tenant-a" // the system tenant asks for another tenant's certificate
@@ -161,8 +161,14 @@ func TestXKMSTCGCAServicer_RefusesNonSystemTenants(t *testing.T) {
 			require.Error(t, err)
 			_, err = svc.EnrollDevice(ctx, &xkmstransport.EnrollDeviceRequest{CommonName: "d", PackedCSR: []byte{1}, TenantID: tenant})
 			require.Error(t, err)
-			if name != "named" {
+			switch name {
+			case "tenant":
 				assert.ErrorIs(t, err, ErrXKMSCATCGTenantUnsupported)
+			case "unbound":
+				// The adapter refuses an unbound request before the TCG
+				// tenant check: issuance needs a bound tenant.
+				var tenantErr *XKMSCATenantError
+				assert.ErrorAs(t, err, &tenantErr)
 			}
 			assert.Nil(t, ca.gotReq, "the CA was reached for a refused tenant")
 			assert.Nil(t, ca.gotPacked, "the CA was reached for a refused tenant")
@@ -178,7 +184,7 @@ func TestXKMSTCGCAServicer_SystemIssuedEKIsRevocable(t *testing.T) {
 	if _, ok := ca.(xkmssdk.TCGCA); !ok {
 		t.Fatalf("the go-xkms test CA is not a TCGCA (%T)", ca)
 	}
-	svc := NewXKMSTCGCAService(ca, "")
+	svc := newXKMSCAServicer(ca, "")
 	require.NotNil(t, svc)
 	ctx := tenantctx.WithTenant(context.Background(), tenantctx.SystemTenantID)
 	pubDER, _ := tcgTestKeyAndCert(t)
@@ -187,11 +193,11 @@ func TestXKMSTCGCAServicer_SystemIssuedEKIsRevocable(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, ek.SerialNumber)
 
-	_, err = NewXKMSTCGCAService(ca, "").IssueEKCertificate(tenantctx.WithTenant(context.Background(), "tenant-a"),
+	_, err = newXKMSCAServicer(ca, "").IssueEKCertificate(tenantctx.WithTenant(context.Background(), "tenant-a"),
 		&xkmstransport.IssueEKCertificateRequest{CommonName: "dev-tenant", EKPublicKey: pubDER})
 	require.ErrorIs(t, err, ErrXKMSCATCGTenantUnsupported)
 
-	revoked, err := NewXKMSCAServicer(ca, "").RevokeCertificate(ctx, &xkmstransport.RevokeCertificateRequest{SerialNumber: ek.SerialNumber})
+	revoked, err := newXKMSCAServicer(ca, "").RevokeCertificate(ctx, &xkmstransport.RevokeCertificateRequest{SerialNumber: ek.SerialNumber})
 	require.NoError(t, err)
 	assert.True(t, revoked.Success)
 }
