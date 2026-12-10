@@ -31,7 +31,7 @@ import (
 func TestSecretsService_VersionCreatedByIsTheWritingPrincipal(t *testing.T) {
 	t.Parallel()
 
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	require.NoError(t, err)
 	svc := newSecretsService(mgr, newMockLogger())
 
