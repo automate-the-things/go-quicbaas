@@ -17,6 +17,9 @@ package server
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
 	"testing"
 
@@ -98,9 +101,12 @@ func TestLateBoundCeremonyCA_ResolvesAfterBinding(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, caCert)
 
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
 	issued, err := srv.ceremonyCA.IssueCertificate(context.Background(), &qrdbsdk.IssueCertRequest{
 		CommonName:   "node.example.test",
 		ValidityDays: 30,
+		PublicKey:    &leafKey.PublicKey,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, issued)

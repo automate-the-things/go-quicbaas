@@ -241,7 +241,7 @@ func sealedTenantDenyPolicy(tenantID string) *qrdbsdk.ABACPolicy {
 				Effect:    qrdbsdk.ABACEffectDeny,
 				Actions:   []string{"*"},
 				Resources: []string{"**"},
-				Unless:    []qrdbsdk.ABACCondition{{Expression: "resource == '" + sealedTenantBarrierResource + "'"}},
+				Unless:    []qrdbsdk.ABACCondition{{Expression: `resource == "` + sealedTenantBarrierResource + `"`}},
 			}},
 		},
 	}
