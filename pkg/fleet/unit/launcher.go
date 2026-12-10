@@ -1,0 +1,189 @@
+package unit
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Definition is one unit as the supervisor runs it: what to execute, its
+// cgroup limits, the units that must be ready before it starts, and its
+// supervision settings. A zero duration or budget takes the supervisor's
+// Config default; a zero Watchdog means the unit has no watchdog.
+type Definition struct {
+	// Name identifies the unit on its node.
+	Name string
+	// Command is the executable; Args and Env are its arguments and the
+	// variables added to the launcher's environment.
+	Command string
+	Args    []string
+	Env     []string
+	// Limits are written into the unit's cgroup leaf.
+	Limits Limits
+	// After names the units that must be ready before this one starts
+	// (supervision.after).
+	After []string
+	// RestartBackoff and RestartBackoffMax are the first delay before a
+	// restart and the most it doubles to (supervision.restartBackoffSeconds).
+	RestartBackoff, RestartBackoffMax time.Duration
+	// RestartBudget is how many restarts RestartWindow allows before the unit
+	// is left down (supervision.restartBudget).
+	RestartBudget int
+	RestartWindow time.Duration
+	// Watchdog is the interval within which the unit must send WATCHDOG=1
+	// (supervision.watchdogSeconds); zero disables it.
+	Watchdog time.Duration
+}
+
+// Spec is one unit launch: the unit's definition, with the supervisor's
+// defaults applied, and what the supervisor prepared for it.
+type Spec struct {
+	// Definition is the unit being launched.
+	Definition Definition
+	// CgroupFD, when non-negative, is an open cgroup v2 leaf directory the
+	// kernel places the process in at clone time (clone3 CLONE_INTO_CGROUP),
+	// so the unit is never accounted outside its own limits.
+	CgroupFD int
+	// NotifySocket, when not empty, is the unit's own sd_notify socket path,
+	// passed as NOTIFY_SOCKET in its environment in place of any the
+	// supervisor inherited.
+	NotifySocket string
+}
+
+// childEnv is base without any NOTIFY_SOCKET entry, plus the unit's own when
+// notify is not empty. base is not modified.
+func childEnv(base []string, notify string) []string {
+	env := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		if strings.HasPrefix(kv, NotifySocketEnv+"=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	if notify != "" {
+		env = append(env, NotifySocketEnv+"="+notify)
+	}
+	return env
+}
+
+// WatchdogUsecEnv is the variable that tells a unit its watchdog interval,
+// in microseconds, as sd_watchdog_enabled(3) reads it.
+const WatchdogUsecEnv = "WATCHDOG_USEC"
+
+// launchEnv is the unit's environment: base with the unit's own
+// NOTIFY_SOCKET (childEnv), and WATCHDOG_USEC set to the unit's watchdog
+// interval in place of any inherited one, or absent when the interval is
+// zero.
+func launchEnv(base []string, spec Spec) []string {
+	inherited := childEnv(base, spec.NotifySocket)
+	env := make([]string, 0, len(inherited)+1)
+	for _, kv := range inherited {
+		if strings.HasPrefix(kv, WatchdogUsecEnv+"=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	if interval := spec.Definition.Watchdog; interval > 0 {
+		env = append(env, WatchdogUsecEnv+"="+strconv.FormatInt(interval.Microseconds(), 10))
+	}
+	return env
+}
+
+// Child is a launched unit process the supervisor watches.
+type Child interface {
+	// PID is the process id.
+	PID() int
+	// Wait blocks until the process exits and returns its exit error, nil on
+	// a clean exit.
+	Wait() error
+	// Signal sends a signal to the process.
+	Signal(sig os.Signal) error
+}
+
+// Launcher starts unit processes. ExecLauncher is the plain one; a unit
+// class that needs more (a privilege drop, a sandbox) implements its own.
+type Launcher interface {
+	Launch(ctx context.Context, spec Spec) (Child, error)
+}
+
+// ExecLauncher runs a unit's Command as a plain child of this process, born
+// into the unit's cgroup leaf.
+type ExecLauncher struct {
+	// Env is the base environment; nil means this process's environment.
+	// The unit's own Env is appended to it.
+	Env []string
+	// Stdout and Stderr receive the unit's output; nil means this process's
+	// own.
+	Stdout, Stderr *os.File
+}
+
+// Launch implements Launcher.
+func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
+	def := spec.Definition
+	if def.Command == "" {
+		return nil, &ErrUnitLaunch{Unit: def.Name, Cause: errors.New("no command")}
+	}
+	cmd := exec.CommandContext(ctx, def.Command, def.Args...) // #nosec G204 -- the command is the unit's definition
+	base := l.Env
+	if base == nil {
+		base = os.Environ()
+	}
+	base = append(append([]string(nil), base...), def.Env...)
+	cmd.Env = launchEnv(base, spec)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if l.Stdout != nil {
+		cmd.Stdout = l.Stdout
+	}
+	if l.Stderr != nil {
+		cmd.Stderr = l.Stderr
+	}
+	cmd.SysProcAttr = sysProcAttr(spec)
+	// exec.CommandContext's default cancellation is Process.Kill. A unit is
+	// asked to stop instead, so it can run its own stop path; escalating to
+	// SIGKILL is the supervisor's job, bounded by StopTimeout.
+	cmd.Cancel = func() error {
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return err
+		}
+		return nil
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, &ErrUnitLaunch{Unit: def.Name, Cause: err}
+	}
+	return &execChild{cmd: cmd}, nil
+}
+
+// parentDeathSignal is what the kernel sends a unit when its supervisor
+// dies, so a supervisor that dies never leaves an unsupervised unit running.
+const parentDeathSignal = syscall.SIGKILL
+
+// sysProcAttr builds the unit's clone attributes: its own process group,
+// the cgroup leaf to be born into, and the parent-death signal.
+func sysProcAttr(spec Spec) *syscall.SysProcAttr {
+	attr := &syscall.SysProcAttr{
+		Setpgid:   true,
+		Pdeathsig: parentDeathSignal,
+	}
+	if spec.CgroupFD >= 0 {
+		attr.UseCgroupFD = true
+		attr.CgroupFD = spec.CgroupFD
+	}
+	return attr
+}
+
+// execChild adapts exec.Cmd to Child.
+type execChild struct {
+	cmd *exec.Cmd
+}
+
+func (c *execChild) PID() int { return c.cmd.Process.Pid }
+
+func (c *execChild) Wait() error { return c.cmd.Wait() }
+
+func (c *execChild) Signal(sig os.Signal) error { return c.cmd.Process.Signal(sig) }

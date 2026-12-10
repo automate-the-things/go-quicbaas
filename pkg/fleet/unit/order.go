@@ -1,0 +1,86 @@
+package unit
+
+// Order returns the names of defs in an order that starts every unit after
+// the units its After names: a stable topological order, in which units
+// that do not depend on each other keep their order in defs. A name in After
+// that no definition carries is ErrUnknownUnit, and dependencies that form a
+// cycle are ErrDependencyCycle naming the units in it.
+func Order(defs []Definition) ([]string, error) {
+	index := make(map[string]int, len(defs))
+	for i, def := range defs {
+		if _, dup := index[def.Name]; !dup {
+			index[def.Name] = i
+		}
+	}
+	for _, def := range defs {
+		for _, dep := range def.After {
+			if _, ok := index[dep]; !ok {
+				return nil, &ErrUnknownUnit{Unit: dep}
+			}
+		}
+	}
+	placed := make(map[string]bool, len(defs))
+	order := make([]string, 0, len(defs))
+	for len(order) < len(index) {
+		progressed := false
+		for i, def := range defs {
+			if placed[def.Name] || index[def.Name] != i || !allPlaced(def.After, placed) {
+				continue
+			}
+			placed[def.Name] = true
+			order = append(order, def.Name)
+			progressed = true
+			// Restart from the top so an earlier unit that has just become
+			// startable goes before a later one.
+			break
+		}
+		if !progressed {
+			return nil, &ErrDependencyCycle{Units: findCycle(defs, index, placed)}
+		}
+	}
+	return order, nil
+}
+
+func allPlaced(names []string, placed map[string]bool) bool {
+	for _, name := range names {
+		if !placed[name] {
+			return false
+		}
+	}
+	return true
+}
+
+// findCycle walks After edges among the units not yet placed, from the first
+// of them in defs, until it reaches a unit it has already visited; the path
+// from that unit back to itself is the cycle, its first unit repeated at the
+// end. Every unplaced unit has an unplaced dependency, so the walk always
+// finds one.
+func findCycle(defs []Definition, index map[string]int, placed map[string]bool) []string {
+	var start string
+	for _, def := range defs {
+		if !placed[def.Name] {
+			start = def.Name
+			break
+		}
+	}
+	seen := map[string]int{}
+	var path []string
+	for name := start; ; {
+		if at, ok := seen[name]; ok {
+			return append(path[at:], name)
+		}
+		seen[name] = len(path)
+		path = append(path, name)
+		next := ""
+		for _, dep := range defs[index[name]].After {
+			if !placed[dep] {
+				next = dep
+				break
+			}
+		}
+		if next == "" {
+			return path
+		}
+		name = next
+	}
+}
