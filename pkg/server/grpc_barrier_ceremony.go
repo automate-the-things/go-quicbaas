@@ -121,5 +121,13 @@ func (s *Server) buildBarrierCeremonyServices() (service.BarrierServicer, servic
 		barrierSvc.SetPINBackend(s.pinBackend)
 	}
 
+	// Check a fresh barrier's first Initialize against the configured
+	// strategy (the same resolution the system bootstrap uses).
+	if s.config != nil {
+		if strategy, _, _, _, err := resolveBarrierStrategy(s.config, s.config.Seal.StrategyExplicit); err == nil {
+			barrierSvc.SetConfiguredStrategy(string(strategy))
+		}
+	}
+
 	return barrierSvc, ceremonySvc
 }

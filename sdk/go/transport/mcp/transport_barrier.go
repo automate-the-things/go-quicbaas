@@ -53,6 +53,9 @@ func (t *Transport) BarrierInitialize(ctx context.Context, req *qrdbtransport.Ba
 	args := map[string]interface{}{
 		"secret": secretArg(req.Secret),
 	}
+	if req.BarrierStrategy != "" {
+		args["barrier_strategy"] = req.BarrierStrategy
+	}
 	if len(req.SOPin) > 0 {
 		args["so_pin"] = secretArg(req.SOPin)
 	}

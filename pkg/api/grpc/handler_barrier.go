@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -134,15 +135,23 @@ func formatTime(t time.Time) string {
 // passphrase. Returns FailedPrecondition when the barrier is already
 // initialised, propagated from the facade.
 func (s *BarrierServer) BarrierInitialize(ctx context.Context, req *pb.BarrierInitializeRequest) (*emptypb.Empty, error) {
+	secret := req.GetSecret()
+	defer secure.Wipe(secret)
+	soPIN := req.GetSoPin()
+	defer secure.Wipe(soPIN)
+	userPIN := req.GetUserPin()
+	defer secure.Wipe(userPIN)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
-	secret := req.GetSecret()
-	defer secure.Wipe(secret)
-	if err := s.barrierSvc.BarrierInitialize(ctx, secret); err != nil {
+	if err := s.barrierSvc.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
+		Secret:  secret,
+		SOPin:   qrdbtransport.Secret(soPIN),
+		UserPin: qrdbtransport.Secret(userPIN),
+	}); err != nil {
 		return nil, mapBarrierError(err)
 	}
 	return &emptypb.Empty{}, nil
@@ -150,14 +159,14 @@ func (s *BarrierServer) BarrierInitialize(ctx context.Context, req *pb.BarrierIn
 
 // BarrierUnseal unseals the barrier with a passphrase.
 func (s *BarrierServer) BarrierUnseal(ctx context.Context, req *pb.BarrierUnsealRequest) (*emptypb.Empty, error) {
+	secret := req.GetSecret()
+	defer secure.Wipe(secret)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is required")
 	}
-	secret := req.GetSecret()
-	defer secure.Wipe(secret)
 	if err := s.barrierSvc.BarrierUnseal(ctx, secret); err != nil {
 		return nil, mapBarrierError(err)
 	}
@@ -166,11 +175,11 @@ func (s *BarrierServer) BarrierUnseal(ctx context.Context, req *pb.BarrierUnseal
 
 // BarrierSeal transitions the barrier to the sealed state.
 func (s *BarrierServer) BarrierSeal(ctx context.Context, req *pb.BarrierSealRequest) (*emptypb.Empty, error) {
+	soPIN := req.GetSoPin()
+	defer secure.Wipe(soPIN)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
-	soPIN := []byte(req.GetSoPin())
-	defer secure.Wipe(soPIN)
 	if err := s.barrierSvc.BarrierSeal(ctx, &service.BarrierSealRequest{SOPIN: soPIN}); err != nil {
 		return nil, mapBarrierError(err)
 	}
@@ -187,10 +196,12 @@ func (s *BarrierServer) BarrierStatus(ctx context.Context, _ *emptypb.Empty) (*p
 		return nil, mapBarrierError(err)
 	}
 	return &pb.BarrierStatusResponse{
-		Sealed:         info.Sealed,
-		Strategy:       info.Strategy,
-		HardwareBacked: info.HardwareBacked,
-		InitializedAt:  formatTime(info.InitializedAt),
+		Sealed:          info.Sealed,
+		Strategy:        info.Strategy,
+		HardwareBacked:  info.HardwareBacked,
+		InitializedAt:   info.InitializedAt,
+		ShamirThreshold: int32(info.ShamirThreshold),
+		ShamirTotal:     int32(info.ShamirTotal),
 	}, nil
 }
 
@@ -198,6 +209,10 @@ func (s *BarrierServer) BarrierStatus(ctx context.Context, _ *emptypb.Empty) (*p
 // sharing. Threshold and total_shares must be positive and threshold must
 // not exceed total_shares, mirroring the REST validation.
 func (s *BarrierServer) BarrierShamirInitialize(ctx context.Context, req *pb.BarrierShamirInitializeRequest) (*pb.BarrierShamirInitializeResponse, error) {
+	soPIN := req.GetSoPin()
+	defer secure.Wipe(soPIN)
+	userPIN := req.GetUserPin()
+	defer secure.Wipe(userPIN)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
@@ -213,7 +228,12 @@ func (s *BarrierServer) BarrierShamirInitialize(ctx context.Context, req *pb.Bar
 	if req.GetThreshold() > req.GetTotalShares() {
 		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total_shares")
 	}
-	info, err := s.barrierSvc.BarrierInitializeShamir(ctx, int(req.GetThreshold()), int(req.GetTotalShares()))
+	info, err := s.barrierSvc.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
+		Threshold:   int(req.GetThreshold()),
+		TotalShares: int(req.GetTotalShares()),
+		SOPin:       qrdbtransport.Secret(soPIN),
+		UserPin:     qrdbtransport.Secret(userPIN),
+	})
 	if err != nil {
 		return nil, mapBarrierError(err)
 	}
@@ -222,11 +242,14 @@ func (s *BarrierServer) BarrierShamirInitialize(ctx context.Context, req *pb.Bar
 	return &pb.BarrierShamirInitializeResponse{
 		Threshold:   int32(info.Threshold),
 		TotalShares: int32(info.TotalShares),
+		ShareCount:  int32(info.ShareCount),
 	}, nil
 }
 
 // BarrierRecoveryGenerate generates a fresh set of recovery shares.
 func (s *BarrierServer) BarrierRecoveryGenerate(ctx context.Context, req *pb.BarrierRecoveryGenerateRequest) (*pb.BarrierRecoveryKeysResponse, error) {
+	soPIN := req.GetSoPin()
+	defer secure.Wipe(soPIN)
 	if err := s.requireBarrierService(); err != nil {
 		return nil, err
 	}
@@ -236,15 +259,19 @@ func (s *BarrierServer) BarrierRecoveryGenerate(ctx context.Context, req *pb.Bar
 	if req.GetThreshold() <= 0 {
 		return nil, status.Error(codes.InvalidArgument, "threshold must be greater than 0")
 	}
-	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(ctx, int(req.GetThreshold()))
+	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
+		Threshold: int(req.GetThreshold()),
+		SOPin:     qrdbtransport.Secret(soPIN),
+	})
 	if err != nil {
 		return nil, mapBarrierError(err)
 	}
 	// Recovery shares are sealed to enrolled recovery officers and never
 	// returned; only the threshold/total metadata is reported.
 	return &pb.BarrierRecoveryKeysResponse{
-		Threshold: int32(info.Threshold),
-		Total:     int32(info.Total),
+		Threshold:  int32(info.Threshold),
+		Total:      int32(info.Total),
+		ShareCount: int32(info.ShareCount),
 	}, nil
 }
 

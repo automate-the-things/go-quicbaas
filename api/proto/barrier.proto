@@ -92,6 +92,12 @@ service Barrier {
 message BarrierInitializeRequest {
   // secret is the raw master-key material, carried as bytes end to end.
   bytes secret = 1;
+  // so_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
+  // bytes so the handler can wipe it.
+  bytes so_pin = 2;
+  // user_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
+  // bytes so the handler can wipe it.
+  bytes user_pin = 3;
 }
 
 // BarrierUnsealRequest unseals the barrier with a master key.
@@ -102,8 +108,10 @@ message BarrierUnsealRequest {
 
 // BarrierSealRequest seals the barrier. so_pin is the Security Officer PIN;
 // it may be empty only when no PIN backend with an SO PIN is configured.
+// bytes so the handler can wipe it, wire-compatible with clients that send
+// a string.
 message BarrierSealRequest {
-  string so_pin = 1;
+  bytes so_pin = 1;
 }
 
 // BarrierStatusResponse describes the current barrier state.
@@ -113,6 +121,10 @@ message BarrierStatusResponse {
   bool hardware_backed = 3;
   // initialized_at is RFC3339 (UTC) or empty when never initialised.
   string initialized_at = 4;
+  // shamir_threshold and shamir_total carry go-qrdb's configured M-of-N
+  // quorum when the barrier uses the Shamir strategy; zero otherwise.
+  int32 shamir_threshold = 5;
+  int32 shamir_total = 6;
 }
 
 // BarrierShamirInitializeRequest initialises the barrier with Shamir custody:
@@ -123,13 +135,24 @@ message BarrierShamirInitializeRequest {
   reserved "secret";
   int32 threshold = 2;
   int32 total_shares = 3;
+  // so_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
+  // bytes so the handler can wipe it.
+  bytes so_pin = 4;
+  // user_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
+  // bytes so the handler can wipe it.
+  bytes user_pin = 5;
 }
 
-// BarrierShamirInitializeResponse returns the generated key shares.
+// BarrierShamirInitializeResponse is go-qrdb's share-free answer: each share
+// is sealed to an enrolled officer and claimed through the share-claim flow,
+// never returned here.
 message BarrierShamirInitializeResponse {
-  repeated string shares = 1;
+  reserved 1;
+  reserved "shares";
   int32 threshold = 2;
   int32 total_shares = 3;
+  // share_count is go-qrdb's count of shares sealed to enrolled officers.
+  int32 share_count = 4;
 }
 
 // BarrierRecoveryGenerateRequest generates the recovery key, split
@@ -138,13 +161,20 @@ message BarrierRecoveryGenerateRequest {
   int32 threshold = 1;
   reserved 2;
   reserved "total";
+  // so_pin is the Security Officer PIN, forwarded to the barrier facade;
+  // bytes so the handler can wipe it.
+  bytes so_pin = 3;
 }
 
-// BarrierRecoveryKeysResponse returns generated recovery keys.
+// BarrierRecoveryKeysResponse is go-qrdb's share-free answer: each recovery
+// share is sealed to an enrolled recovery officer, never returned here.
 message BarrierRecoveryKeysResponse {
-  repeated string keys = 1;
+  reserved 1;
+  reserved "keys";
   int32 threshold = 2;
   int32 total = 3;
+  // share_count is go-qrdb's count of recovery shares sealed to officers.
+  int32 share_count = 4;
 }
 
 // BarrierRecoveryStatusResponse indicates whether recovery keys exist.

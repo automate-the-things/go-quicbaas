@@ -304,51 +304,6 @@ type CryptoManager interface {
 	Close() error
 }
 
-// BarrierManager defines the interface for cryptographic barrier operations.
-// The barrier protects the master encryption key at rest using a strategy
-// chain (software passphrase, Shamir secret sharing, TPM2, PKCS#11, AWS
-// KMS, GCP KMS, Azure Key Vault, HashiCorp Vault). Concrete implementations
-// live in pkg/barrier and forward to a go-qrdb StorageBarrier.
-type BarrierManager interface {
-	// Status returns the current barrier status. The returned value carries
-	// the active strategy ID so that callers can distinguish software,
-	// shamir, and hardware-backed deployments without further probing.
-	Status(ctx context.Context) (interface{}, error)
-
-	// IsSealed returns true if the barrier is currently sealed.
-	IsSealed() bool
-
-	// IsInitialized returns true if the barrier has been initialized.
-	IsInitialized() bool
-
-	// Initialize sets up the barrier with the specified number of shares
-	// and threshold. Returns the key shares (which must be distributed to
-	// operators). The barrier is left in the sealed state so the caller
-	// must drive an explicit unseal flow.
-	Initialize(ctx context.Context, shares, threshold int) (interface{}, error)
-
-	// Seal re-seals the barrier, clearing the master key from memory.
-	Seal(ctx context.Context) error
-
-	// GenerateRecoveryKeys generates the recovery key, split
-	// threshold-of-N to the holders enrolled in the recovery domain. Recovery
-	// keys provide an emergency unseal path if the primary key shares are
-	// lost.
-	GenerateRecoveryKeys(ctx context.Context, threshold int) ([][]byte, error)
-
-	// DeleteRecoveryKeys removes all stored recovery key metadata. This is
-	// a destructive operation that cannot be undone.
-	DeleteRecoveryKeys(ctx context.Context) error
-
-	// RotateRootKey rotates the root encryption key used to protect master
-	// key shares. Returns an error if the underlying barrier does not
-	// support a standalone rotation primitive.
-	RotateRootKey(ctx context.Context) error
-
-	// Close releases any resources held by the barrier manager.
-	Close() error
-}
-
 // ParameterManager defines the interface for parameter storage operations.
 // Parameters are tenant-scoped key-value pairs with optional encryption, TTL, and tagging.
 // This interface provides low-level storage operations used by the ParameterStoreService.
