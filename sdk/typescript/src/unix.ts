@@ -318,7 +318,6 @@ export class UnixClient implements Client {
   readonly ceremony = unsupportedClient<CeremonyClient>('unix', 'ceremony', unixUnsupported);
   readonly cluster = unsupportedClient<ClusterClient>('unix', 'cluster', unixUnsupported);
   readonly backups = unsupportedClient<BackupClient>('unix', 'backups', unixUnsupported);
-  readonly seal = unsupportedClient<Client['seal']>('unix', 'seal', unixUnsupported);
   readonly sshKeys = unsupportedClient<SSHKeysClient>('unix', 'sshKeys', unixUnsupported);
   readonly ssh: SSHClient = {
     keys: this.sshKeys,
