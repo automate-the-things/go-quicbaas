@@ -186,7 +186,7 @@ func osListObjects(ctx context.Context, client pb.ObjectStorageServiceClient, re
 	resp, err := client.ListObjects(ctx, &pb.ListObjectsRequest{
 		Prefix:   r.Prefix,
 		TenantId: r.TenantID,
-		Limit:    int32(r.Limit), //nolint:gosec // validated by the client
+		Limit:    wireInt32(r.Limit),
 		Cursor:   r.Cursor,
 	})
 	if err != nil {
@@ -207,7 +207,7 @@ func osListByTenant(ctx context.Context, client pb.ObjectStorageServiceClient, r
 	}
 	resp, err := client.ListByTenant(ctx, &pb.ListByTenantRequest{
 		TenantId:        r.TenantID,
-		Limit:           int32(r.Limit), //nolint:gosec // validated by the client
+		Limit:           wireInt32(r.Limit),
 		Cursor:          r.Cursor,
 		IncludeMetadata: r.IncludeTags,
 	})

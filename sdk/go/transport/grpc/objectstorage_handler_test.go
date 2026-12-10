@@ -22,6 +22,7 @@ package grpc
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -239,6 +240,30 @@ func TestObjectStorageHandler_ListByTenantKeysOnly(t *testing.T) {
 		t.Fatalf("ListByTenant: %v", err)
 	}
 	assertDeepEqual(t, "ListByTenant", resp.Objects, []*objectstorage.ObjectSummary{{Key: "docs:a"}})
+}
+
+// TestObjectStorageHandler_ListLimitOnTheWire proves both list verbs put a
+// limit outside the proto's int32 range on the wire clamped (a negative one
+// as 0, the server's default; one past math.MaxInt32 as math.MaxInt32), never
+// wrapped into a negative or small number.
+func TestObjectStorageHandler_ListLimitOnTheWire(t *testing.T) {
+	cases := map[int]int32{-1: 0, 0: 0, 25: 25, math.MaxInt32 + 1: math.MaxInt32}
+	for limit, want := range cases {
+		srv := &fakeObjectStorageServer{}
+		client := newObjectStorageClientFor(t, srv)
+		if _, err := client.ListObjects(context.Background(), &objectstorage.ListObjectsRequest{TenantID: "acme", Limit: limit}); err != nil {
+			t.Fatalf("ListObjects(limit %d): %v", limit, err)
+		}
+		if got := srv.listReq.GetLimit(); got != want {
+			t.Errorf("ListObjects(limit %d) sent limit %d, want %d", limit, got, want)
+		}
+		if _, err := client.ListByTenant(context.Background(), &objectstorage.ListByTenantRequest{TenantID: "acme", Limit: limit}); err != nil {
+			t.Fatalf("ListByTenant(limit %d): %v", limit, err)
+		}
+		if got := srv.tenantReq.GetLimit(); got != want {
+			t.Errorf("ListByTenant(limit %d) sent limit %d, want %d", limit, got, want)
+		}
+	}
 }
 
 // Another tenant's object is NotFound and a refused tenant is PermissionDenied
