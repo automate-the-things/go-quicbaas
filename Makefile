@@ -1398,11 +1398,19 @@ LINT_BUILD_TAGS := $(filter-out !integration,$(TEST_TAGS))
 #
 #   OPENVINO_BASE_URL=http://gpu-01:9000 OPENVINO_MODEL=qwen3-8b \
 #     go test -tags openvino_live -run TestOpenVINOBackend_Live ./pkg/orchestration/
+#
+# github_live drives a REAL GitHub scratch repository with live tokens
+# (cmd/quicbaasd/sdlc_train_github_e2e_test.go). It is exempt for the same
+# reason: no CI pass has the GITHUB_ITEST_* credentials, and a pass that
+# compiled it could not run it. Drive it with:
+#
+#   make integration-test-train-github
 TAG_GATE_EXEMPT := linux darwin windows unix ignore integration coverage production \
 	pkcs11 swtpm \
 	awskms gcpkms azurekv vault awss3 gcpstorage azureblob minio glacier azurearchive \
 	gpu \
-	openvino_live
+	openvino_live \
+	github_live
 
 # IAM_TEST_TAGS: retained alias for TEST_TAGS. IAM is now always compiled
 # (the 'iam' build tag was removed in phase C1-G), so no extra tag is needed
@@ -1510,7 +1518,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 	@MAKE='$(MAKE)' sh scripts/touched-packages_test.sh
 
 .PHONY: check-ci-image-cache
-# scripts/ci-image-cache_test.sh drives scripts/ci-image-cache.sh v5 against
+# scripts/ci-image-cache_test.sh drives scripts/ci-image-cache.sh v6 against
 # stub make, docker and curl binaries, without a daemon, a registry or the
 # network: on github.com, pull resolves ghcr.io/<owner>/<repo>/toolchain by
 # digest with GHCR_TOKEN and publish runs only on a push to main; on a forge,
@@ -1523,7 +1531,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 # down through the integration compose file. scripts/ci-buildx-builder_test.sh
 # proves the self-hosted image builder pins BuildKit by digest, is named per
 # job, and is removed at the end of every job that creates it, even on failure.
-check-ci-image-cache: ## Prove ci-image-cache.sh v5's ghcr.io pull/publish and forge paths against stub make, docker and curl
+check-ci-image-cache: ## Prove ci-image-cache.sh v6's ghcr.io pull/publish and forge paths against stub make, docker and curl
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
@@ -1937,11 +1945,11 @@ integration-test-orchestration-gpu: ## Run GPU-accelerated orchestration integra
 # every feature.
 INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	cache-redis cli cluster containerruntime dataplane dek durability embedded \
-	fleet-enrollment fleet-runtime forge-gitea iam init kms lifecycle login mcp merge-result messaging \
-	observability orchestration orchestration-gpu orchestrator parameter_store \
+	fleet-enrollment fleet-runtime forge-gitea forge-github iam init kms lifecycle login mcp merge-result messaging \
+	multiprotocol observability orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server session-attach signalbridge \
-	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
+	standalone storage storage-file tenantbarrier timeseries train-github transactions transport vector \
 	workerimage
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
@@ -1962,6 +1970,7 @@ FEATURE_PATHS_embedded          := test/integration/embedded/
 FEATURE_PATHS_fleet-enrollment  := test/integration/fleet_enrollment/
 FEATURE_PATHS_fleet-runtime     := test/integration/fleet_runtime/
 FEATURE_PATHS_forge-gitea       := pkg/sdlc/forge_gitea_live_test.go
+FEATURE_PATHS_forge-github      := pkg/sdlc/forge_github_live_test.go
 FEATURE_PATHS_iam               := test/integration/iam/
 FEATURE_PATHS_init              := test/integration/init/
 FEATURE_PATHS_kms               := test/integration/kms/
@@ -1970,6 +1979,7 @@ FEATURE_PATHS_login             := test/integration/login/
 FEATURE_PATHS_mcp               := test/integration/mcp/
 FEATURE_PATHS_merge-result      := pkg/sdlc/merge_result_snapshot_integration_test.go
 FEATURE_PATHS_messaging         := test/integration/messaging/
+FEATURE_PATHS_multiprotocol     := test/integration/multiprotocol/
 FEATURE_PATHS_observability     := test/integration/observability/
 FEATURE_PATHS_orchestration     := test/integration/orchestration/
 FEATURE_PATHS_orchestration-gpu := test/integration/orchestration_gpu/
@@ -1977,7 +1987,7 @@ FEATURE_PATHS_orchestrator      := test/integration/orchestrator/ test/integrati
 FEATURE_PATHS_parameter_store   := test/integration/parameter_store/
 FEATURE_PATHS_placement         := test/integration/placement/ pkg/scheduler/placement/
 FEATURE_PATHS_project           := test/integration/project/
-FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go
+FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go cmd/quicbaasd/sdlc_git_http_e2e_test.go
 FEATURE_PATHS_raft              := test/integration/raft/
 FEATURE_PATHS_rag               := test/integration/rag/
 FEATURE_PATHS_registry          := test/integration/cli/registry_test.go pkg/registry/ sdk/go/client/registry/
@@ -1997,6 +2007,7 @@ FEATURE_PATHS_storage           := test/integration/storage/
 FEATURE_PATHS_storage-file      := pkg/storage/file/integration_test.go
 FEATURE_PATHS_tenantbarrier     := test/integration/tenantbarrier/
 FEATURE_PATHS_timeseries        := test/integration/timeseries/
+FEATURE_PATHS_train-github      := cmd/quicbaasd/sdlc_train_github_e2e_test.go
 FEATURE_PATHS_transactions      := test/integration/transactions/
 FEATURE_PATHS_transport         := test/integration/transport/
 FEATURE_PATHS_vector            := test/integration/vector/
@@ -2165,6 +2176,20 @@ integration-test-forge-gitea: ## Run the live Gitea forge suite (needs FORGE_ITE
 	$(GOTEST) -tags integration -count=1 -v -timeout=10m -run 'TestLive_' ./pkg/sdlc/
 	@echo "$(GREEN)✓ Live Gitea forge tests passed$(NC)"
 
+.PHONY: integration-test-forge-github
+integration-test-forge-github: ## Run the live GitHub forge suite (needs GITHUB_ITEST_* env)
+	@echo "$(BLUE)Running live GitHub forge integration tests...$(NC)"
+	@echo "$(YELLOW)Requires GITHUB_ITEST_TOKEN, _OWNER, _REPO, _REVIEWER_TOKEN against a SCRATCH repo$(NC)"
+	$(GOTEST) -tags integration -count=1 -v -timeout=15m -run 'TestLiveGitHub_' ./pkg/sdlc/
+	@echo "$(GREEN)✓ Live GitHub forge tests passed$(NC)"
+
+.PHONY: integration-test-train-github
+integration-test-train-github: ## Run the live GitHub merge-train e2e (needs GITHUB_ITEST_* env)
+	@echo "$(BLUE)Running the live GitHub merge-train e2e...$(NC)"
+	@echo "$(YELLOW)Requires GITHUB_ITEST_TOKEN, _OWNER, _REPO, _REVIEWER_TOKEN against a SCRATCH repo$(NC)"
+	$(GOTEST) -tags 'integration github_live $(strip $(INTEGRATION_BUILD_TAGS))' -count=1 -v -timeout=75m -run '^TestGitHubTrain_' ./cmd/quicbaasd/
+	@echo "$(GREEN)✓ Live GitHub merge-train e2e passed$(NC)"
+
 # The merge-result snapshot suite. It measures what the tree a verification
 # judges actually HOLDS, which needs real git against a real working tree:
 # `git add --all` into an index that starts empty silently drops every file
@@ -2312,6 +2337,11 @@ integration-test-session-attach: build-daemon ## Run session attach integration 
 		kill -9 $$(cat /tmp/quicbaas-$(RUN_ID_SLUG)-quicbaasd-itest.pid 2>/dev/null) 2>/dev/null || true; \
 		$(MAKE) stop-local >/dev/null 2>&1 || true; \
 		exit $$TEST_RESULT
+
+.PHONY: integration-test-multiprotocol
+integration-test-multiprotocol: build-daemon build-cli ## Run multiprotocol integration tests (the package starts its own daemon: REST, gRPC, QUIC, MCP, Unix)
+	@echo "$(BLUE)Running multiprotocol integration tests...$(NC)"
+	$(GOTEST) -v -tags integration -timeout=15m ./test/integration/multiprotocol/...
 
 .PHONY: integration-test-gui
 integration-test-gui: test-e2e ## Run GUI Playwright tests — alias for test-e2e
@@ -2908,7 +2938,11 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 		echo "$(YELLOW)  - Or run: sudo apt-get install docker-compose-plugin$(NC)"; \
 		exit 1; \
 	fi
-	@$(MAKE) --no-print-directory docker-build-integration-image
+	@if $(DOCKER) image inspect '$(INTEGRATION_IMAGE)' >/dev/null 2>&1; then \
+		echo "the daemon holds $(INTEGRATION_IMAGE); no build"; \
+	else \
+		$(MAKE) --no-print-directory docker-build-integration-image; \
+	fi
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@START_TIME=$$(date +%s); \
 	COMPOSE_FILE="test/integration/docker-compose.integration.yml"; \
@@ -3393,7 +3427,7 @@ install-sdk-ts: ## Install TypeScript SDK dependencies from the tracked lockfile
 .PHONY: test-sdk-ts
 test-sdk-ts: install-sdk-ts ## Run TypeScript SDK unit tests
 	@echo "$(BLUE)Running TypeScript SDK tests...$(NC)"
-	@cd sdk/typescript && npx vitest run
+	@cd sdk/typescript && npx vitest run --typecheck
 	@echo "$(GREEN)TypeScript SDK tests passed$(NC)"
 
 # npm ci installs exactly sdk/javascript/package-lock.json, so a clean CI
@@ -5226,7 +5260,8 @@ integration-test-fleet-runtime: ## Run fleet node daemon integration tests in Do
 	echo "$(GREEN)Environment ready$(NC)"; \
 	echo "$(BLUE)Running tests...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm -T \
-		-e QUICBAAS_URL=http://central:8080 \
+		-e QUICBAAS_URL=https://central:8080 \
+		-e QUICBAAS_CA_FILE=/central-data/certs/ca-chain.crt \
 		-e OLLAMA_URL=http://ollama:11434 \
 		-e OLLAMA_MODEL=qwen3:1.7b \
 		-e QUICBAAS_TEST_FILTER="$(QUICBAAS_TEST_FILTER)" \
@@ -6092,7 +6127,9 @@ deps-check: ## Fail when a direct dependency is behind its latest release withou
 # gives a new tag and never reuses a stale image. GO_VERSION and GO_IMAGE_DIGEST reach
 # the compose file from pkg/version/toolchain.mk; private modules reach the
 # build through the gomodauth secret (docs/testing/private-modules.md), and the
-# fleet's module cache through DEVCACHE_GOPROXY (devops.md section 2a).
+# fleet's module cache through DEVCACHE_GOPROXY (devops.md section 2a) as the
+# goproxy secret, never a build argument: a build argument is recorded in the
+# image history, and scripts/ci-image-history.sh refuses a private address there.
 DEVCONTAINER_DIR := build/docker/devcontainer
 DEVCONTAINER_REPO := $(APP_NAME)-devcontainer
 DEVCONTAINER_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile pkg/version/toolchain.mk go.mod go.sum sdk/go/go.mod sdk/go/go.sum \
@@ -6110,23 +6147,28 @@ DEVCONTAINER_COMPOSE = TOOLCHAIN_IMAGE='$(TOOLCHAIN_IMAGE)' \
 	INTEGRATION_IMAGE='$(INTEGRATION_IMAGE)' QUICBAAS_INTEGRATION_IMAGE='$(INTEGRATION_IMAGE)' \
 	INTEGRATION_BUILD_TAGS='$(strip $(INTEGRATION_BUILD_TAGS))' \
 	GO_VERSION='$(GO_VERSION)' GO_IMAGE_DIGEST='$(GO_IMAGE_DIGEST)' \
-	GO_BUILD_PROXY="$${DEVCACHE_GOPROXY:-}" \
+	DEVCONTAINER_GOPROXY_FILE="$${devcontainer_goproxy:-/dev/null}" \
 	GOMODAUTH_ENV='$(GOMODAUTH_ENV)' RUN_UID="$$(id -u)" RUN_GID="$$(id -g)" \
 	$(DOCKER) compose -f $(DEVCONTAINER_DIR)/compose.yaml
 # The plain `docker build` arguments compose.yaml's x-build gives every
-# service: the repository root as context, the Dockerfile, the build args and
-# the gomodauth secret (the included integration compose file's).
+# service: the repository root as context, the Dockerfile, the build args, the
+# gomodauth secret (the included integration compose file's) and the goproxy
+# secret.
 DEVCONTAINER_DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build -f $(DEVCONTAINER_DIR)/Dockerfile \
 	--build-arg GO_VERSION='$(GO_VERSION)' --build-arg GO_IMAGE_DIGEST='$(GO_IMAGE_DIGEST)' \
-	--build-arg GO_BUILD_PROXY="$${DEVCACHE_GOPROXY:-}" \
-	--secret id=gomodauth,src='$(GOMODAUTH_ENV)'
+	--secret id=gomodauth,src='$(GOMODAUTH_ENV)' \
+	--secret id=goproxy,src="$$devcontainer_goproxy"
 # Builds the named compose services with the module credentials staged for the
-# build only, unless CI handed them over in MODULE_ENV_FILE. A docker without
+# build only, unless CI handed them over in MODULE_ENV_FILE, and the module
+# cache's address (DEVCACHE_GOPROXY, empty when unset) in a private temporary
+# file the EXIT trap deletes. A docker without
 # the compose plugin (#2503) builds each service with plain `docker build`,
 # with the target, build args, secret and tag compose.yaml gives it. On both
 # paths the toolchain image is skipped when the daemon already holds its tag.
-DEVCONTAINER_BUILD = $(if $(strip $(MODULE_ENV_FILE)),,trap '$(GOMODAUTH_CLEAR)' EXIT; \
-	$(MAKE) --no-print-directory stage-gomodauth;) \
+DEVCONTAINER_BUILD = devcontainer_goproxy=$$(mktemp) || exit 1; \
+	trap 'rm -f -- "$$devcontainer_goproxy"; $(GOMODAUTH_CLEAR)' EXIT; \
+	printf '%s' "$${DEVCACHE_GOPROXY:-}" > "$$devcontainer_goproxy"; \
+	$(if $(strip $(MODULE_ENV_FILE)),,$(MAKE) --no-print-directory stage-gomodauth;) \
 	devcontainer_build() { \
 		svcs=; \
 		for svc in "$$@"; do \
@@ -6156,6 +6198,13 @@ DEVCONTAINER_BUILD = $(if $(strip $(MODULE_ENV_FILE)),,trap '$(GOMODAUTH_CLEAR)'
 .PHONY: toolchain-image
 toolchain-image: ## Print the toolchain image tag, hashed from the files it is built from
 	@echo "$(TOOLCHAIN_IMAGE)"
+
+# ci-template v1.85.0: the integration image's tag (IT_IMAGE in CI), which
+# scripts/ci-image-cache.sh saves and loads when the integration-image job
+# hands its one build to the integration shards.
+.PHONY: it-image
+it-image: ## Print the integration image tag
+	@echo "$(INTEGRATION_IMAGE)"
 
 .PHONY: docker-build
 docker-build: ## Build both devcontainer images, toolchain and integration
