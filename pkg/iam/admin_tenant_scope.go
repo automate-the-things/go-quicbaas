@@ -74,3 +74,27 @@ func visibleAssignment(assignment *AdminAssignment, caller string, unconfined bo
 	}
 	return nil, ErrAdminAssignmentNotFound
 }
+
+// visibleSession returns session when the caller may see it and
+// ErrImpersonationSessionNotFound otherwise. An impersonation session lives
+// in the one tenant it impersonates into (#2745).
+func visibleSession(session *ImpersonationSession, caller string, unconfined bool) (*ImpersonationSession, error) {
+	if unconfined || (session != nil && session.TenantID == caller) {
+		return session, nil
+	}
+	return nil, ErrImpersonationSessionNotFound
+}
+
+// sessionsInTenant keeps the sessions the caller may see.
+func sessionsInTenant(sessions []*ImpersonationSession, caller string, unconfined bool) []*ImpersonationSession {
+	if unconfined {
+		return sessions
+	}
+	kept := make([]*ImpersonationSession, 0, len(sessions))
+	for _, s := range sessions {
+		if s != nil && s.TenantID == caller {
+			kept = append(kept, s)
+		}
+	}
+	return kept
+}
