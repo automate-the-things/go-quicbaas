@@ -32,7 +32,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
-	xkmslib "github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
@@ -95,7 +94,7 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 	require.NoError(t, err)
 
 	xkmsModule, err := xkmssdk.NewServiceModule(
-		func() *xkmslib.XKMSService { return nil },
+		func() *xkmssdk.XKMSService { return nil },
 		// The exact four Host self-build options
 		// pkg/server/qrdb_node.go's unifiedModuleServerOptions wires in
 		// production. A nil qrdb client resolver return is fine while
@@ -281,7 +280,7 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 // starts registering it again.
 func TestRouteExcludingModule_XKMSBarrierCollisionIsReal(t *testing.T) {
 	xkmsModule, err := xkmssdk.NewServiceModule(
-		func() *xkmslib.XKMSService { return nil },
+		func() *xkmssdk.XKMSService { return nil },
 		xkmssdk.WithServiceModuleQRDBClient(func() *qrdbsdk.Client { return nil }),
 		xkmssdk.WithServiceModuleSession(&xkmssdk.ServiceModuleSessionOptions{}),
 	)
@@ -362,7 +361,7 @@ func TestNewRouteExcludingModule_RejectsBadInput(t *testing.T) {
 	})
 
 	t.Run("no exclusions", func(t *testing.T) {
-		xkmsModule, err := xkmssdk.NewServiceModule(func() *xkmslib.XKMSService { return nil })
+		xkmsModule, err := xkmssdk.NewServiceModule(func() *xkmssdk.XKMSService { return nil })
 		require.NoError(t, err)
 		got, err := NewRouteExcludingModule(xkmsModule, nil)
 		require.Nil(t, got)

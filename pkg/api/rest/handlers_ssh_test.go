@@ -29,7 +29,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
-	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 
@@ -54,7 +53,7 @@ func sshTestFingerprint(seed string) string {
 func newSSHTestServer(t *testing.T) (*Server, xkmsssh.Client, func()) {
 	t.Helper()
 
-	daos, err := xkmssdk.NewBackendDAOFactory(xkmsstorage.NewMemory())
+	daos, err := xkmssdk.NewBackendDAOFactory(xkmssdk.NewStorageMemory())
 	require.NoError(t, err)
 	stores, err := xkmsssh.NewStores(daos)
 	require.NoError(t, err)

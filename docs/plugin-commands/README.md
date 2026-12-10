@@ -1,0 +1,16 @@
+# Plugin commands
+
+> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-10
+> Conflicts with this document are defects. Fix them here first.
+
+## Scope
+
+A plugin extends the CLI with data, not code: a command table in its manifest (verb, arguments, the API method it calls) that `quicbaas` renders under one fixed command group.
+
+## Acceptance
+
+A plugin's command table is rendered under one command group and each command calls the declared API method through the host; no plugin code runs on the caller's machine
+
+Seam: go-trusted-platform `plugin-commands` renders the same table in `platformctl`
+
+Depends on `plugin-manifest` and `plugin-host`
