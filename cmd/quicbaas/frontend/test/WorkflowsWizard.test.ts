@@ -181,7 +181,7 @@ describe('WorkflowWizard — step 2 agent lead validation', () => {
     expect(screen.getByRole('button', { name: /Continue/i })).toBeDisabled();
   });
 
-  it('shows lead-required warning when mode is constrained$!2 and no lead role', async () => {
+  it('shows lead-required warning when mode is constrained and no lead role', async () => {
     render(WorkflowWizard, { props: makeProps() });
     await reachStep2();
 
