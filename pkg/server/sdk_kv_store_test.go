@@ -45,6 +45,8 @@ func createTestSDKKVStore(t *testing.T) interfaces.KVStore {
 	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
 		{Name: "default", Backend: "memory"},
 	}
+	// Not an authorization test: these tests hold the KVStore contract, and the embedded transport authorizes every call when auth is on.
+	cfg.Auth.Enabled = qrdbsdk.BoolPtr(false)
 	node, err := qrdbnode.NewStandaloneNode(ctx, cfg, nil)
 	require.NoError(t, err, "standalone node construction must succeed for sdkKVStore unit tests")
 	t.Cleanup(func() { _ = node.Close() })
@@ -84,7 +86,7 @@ func TestSDKKVStore_PutGetRoundTrip(t *testing.T) {
 		_, err := store.Get(ctx, "no-such-key")
 		require.Error(t, err)
 		var de *dberrors.QBError
-		assert.ErrorAs(t, err, &de)
+		require.ErrorAs(t, err, &de)
 		assert.Equal(t, dberrors.ErrNotFound, de.Code)
 	})
 }
