@@ -710,13 +710,15 @@ func (s *Server) initializeCA() error {
 	// the key through its keystore backend. A self-issued cert at configured
 	// paths takes this path too, and is written back to those paths.
 
+	// The node's own TLS certificate belongs to the system tenant; the CA refuses a request that names none.
 	serverRequest := &xkmssdk.TrustedCACertificateRequest{
 		Subject: xkmssdk.TrustedCASubject{
 			CommonName:   certCN,
 			Organization: s.config.CA.RootOrganization,
 		},
-		SANS:  s.serverCertSANs(),
-		Valid: s.config.CA.DefaultValidityDays,
+		SANS:     s.serverCertSANs(),
+		Valid:    s.config.CA.DefaultValidityDays,
+		TenantID: qrdbsdk.SystemTenantID,
 	}
 
 	issuedCert, err := s.issueServerCert(context.Background(), xkmsCA, serverRequest)
@@ -904,8 +906,9 @@ func (s *Server) issueTLSCertFromExternalCA() error {
 			CommonName:   certCN,
 			Organization: s.config.CA.RootOrganization,
 		},
-		SANS:  s.serverCertSANs(),
-		Valid: s.config.CA.DefaultValidityDays,
+		SANS:     s.serverCertSANs(),
+		Valid:    s.config.CA.DefaultValidityDays,
+		TenantID: qrdbsdk.SystemTenantID,
 	}
 
 	if _, err := s.issueServerCert(context.Background(), s.xkmsCA, serverRequest); err != nil {
