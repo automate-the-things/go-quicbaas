@@ -279,8 +279,10 @@ func (a *Authority) IssueServer(ctx context.Context, f ServerFixture) (*Issued, 
 		sans = append(sans, "IP:"+addr)
 	}
 	return a.issue(ctx, &xkmstransport.IssueCertificateRequest{
-		Profile:      ProfileDual,
-		CommonName:   f.CommonName,
+		Profile:    ProfileDual,
+		CommonName: f.CommonName,
+		// The pinned CA refuses a request that names no tenant.
+		TenantID:     "system",
 		Organization: a.organization,
 		SANs:         sans,
 		ValidityDays: validity(f.ValidityDays),
