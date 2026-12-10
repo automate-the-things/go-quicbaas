@@ -52,21 +52,6 @@ server:
   max_connections: 1000        # Limit concurrent connections
 ```
 
-**For Kubernetes deployments:**
-
-```yaml
-server:
-  host: "0.0.0.0"              # Required for pod networking
-  # Sealed-window (pre-unseal ceremony/unseal) listeners stay on loopback by
-  # default; set sealed_bind_host: "0.0.0.0" only if remote Shamir officers
-  # must reach the sealed surface from outside the pod.
-  # sealed_bind_host: "127.0.0.1"
-  port: 8080
-  grpc_port: 9090
-  enable_tcp: true
-  enable_rest: true
-```
-
 ### Firewall Configuration
 
 **Linux iptables rules:**
@@ -97,63 +82,6 @@ ufw allow from 10.0.1.0/24 to any port 63000 proto tcp
 ufw deny 8080/tcp
 ufw deny 9090/tcp
 ufw deny 63000/tcp
-```
-
-**Kubernetes NetworkPolicy:**
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: quicbaas-network-policy
-  namespace: quicbaas
-spec:
-  podSelector:
-    matchLabels:
-      app: quicbaas
-  policyTypes:
-    - Ingress
-    - Egress
-  ingress:
-    # Allow client connections from app namespace
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              name: production
-        - podSelector:
-            matchLabels:
-              access: quicbaas
-      ports:
-        - protocol: TCP
-          port: 8080
-        - protocol: TCP
-          port: 9090
-    # Allow Raft cluster communication
-    - from:
-        - podSelector:
-            matchLabels:
-              app: quicbaas
-      ports:
-        - protocol: TCP
-          port: 63000
-  egress:
-    # Allow Raft cluster communication
-    - to:
-        - podSelector:
-            matchLabels:
-              app: quicbaas
-      ports:
-        - protocol: TCP
-          port: 63000
-    # Allow DNS
-    - to:
-        - namespaceSelector: {}
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
-      ports:
-        - protocol: UDP
-          port: 53
 ```
 
 ### Unix Socket vs TCP
@@ -1363,36 +1291,6 @@ export BACKUP_ENCRYPTION_KEY=$(vault kv get -field=backup_encryption_key secret/
 export KMS_MASTER_KEY=$(aws secretsmanager get-secret-value --secret-id quicbaas/kms --query SecretString --output text)
 ```
 
-**Kubernetes secrets:**
-
-```yaml
-apiVersion: v1
-kind: Secret
-metadata:
-  name: quicbaas-secrets
-  namespace: quicbaas
-type: Opaque
-data:
-  backup-encryption-key: <base64-encoded-secret>
-  kms-master-key: <base64-encoded-key>
----
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: quicbaas
-spec:
-  template:
-    spec:
-      containers:
-        - name: quicbaas
-          env:
-            - name: BACKUP_ENCRYPTION_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: quicbaas-secrets
-                  key: backup-encryption-key
-```
-
 **HashiCorp Vault integration:**
 
 ```bash
@@ -1555,7 +1453,6 @@ Use this checklist to verify your hardening implementation:
 ### Network Security
 - [ ] Bind to specific interfaces (not 0.0.0.0 in production)
 - [ ] Firewall rules configured
-- [ ] NetworkPolicy applied (Kubernetes)
 - [ ] Unix socket preferred for local access
 - [ ] TCP disabled when not needed
 - [ ] mTLS enabled for Raft cluster communication
