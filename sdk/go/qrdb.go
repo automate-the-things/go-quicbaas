@@ -57,6 +57,40 @@ type QRDBTransport = qrdbtransport.Transport
 // QRDBKVClient is a re-export of the qrdb KVClient interface.
 type QRDBKVClient = qrdbtransport.KVClient
 
+// QRDBGuardedKVClient is a re-export of the qrdb GuardedKVClient interface:
+// a KVClient that also offers PutIfAbsent, decided by the store.
+type QRDBGuardedKVClient = qrdbtransport.GuardedKVClient
+
+// QRDBCreateIfAbsent writes value under key only when the key is absent and
+// reports whether this call wrote it. created is true when this call stored
+// the value; false with a nil error means the key already existed and was
+// left as it was.
+//
+// The decision is made atomically by the store (in its state machine), so it
+// holds for every client across processes and nodes; it is never emulated by
+// Exists then Put. The call takes the kv put permission and passes the same
+// tenant guard as Put.
+//
+// kv is whatever QRDBData().KV() returns: the embedded seam, gRPC and Unix,
+// with or without an auth token, all carry the store-decided call. On REST,
+// QUIC and MCP the go-quicbaas server does not serve the call yet (issue
+// #3064). A kv without the store-decided call yields an Unimplemented error;
+// a nil kv or an empty key yields an InvalidInput error.
+func QRDBCreateIfAbsent(ctx context.Context, kv QRDBKVClient, key string, value []byte) (created bool, err error) {
+	if kv == nil {
+		return false, sdkerrors.NewInvalidInput("QRDBCreateIfAbsent", "kv client is nil")
+	}
+	if key == "" {
+		return false, sdkerrors.NewInvalidInput("QRDBCreateIfAbsent", "key is empty")
+	}
+	guarded, ok := kv.(QRDBGuardedKVClient)
+	if !ok {
+		return false, sdkerrors.NewUnimplemented("QRDBCreateIfAbsent",
+			"kv client does not offer the store-decided PutIfAbsent call")
+	}
+	return guarded.PutIfAbsent(ctx, key, value)
+}
+
 // QRDBAdminClient is a re-export of the qrdb AdminClient interface.
 type QRDBAdminClient = qrdbtransport.AdminClient
 
@@ -189,6 +223,36 @@ type QRDBListEmbeddingModelsResponse = qrdbtransport.ListEmbeddingModelsResponse
 
 // QRDBEmbeddingModelInfo is a re-export of the qrdb EmbeddingModelInfo type.
 type QRDBEmbeddingModelInfo = qrdbtransport.EmbeddingModelInfo
+
+// QRDBTenantDEKRequest is a re-export of the qrdb TenantDEKRequest type.
+type QRDBTenantDEKRequest = qrdbtransport.TenantDEKRequest
+
+// QRDBTenantDEKRetireRequest is a re-export of the qrdb TenantDEKRetireRequest type.
+type QRDBTenantDEKRetireRequest = qrdbtransport.TenantDEKRetireRequest
+
+// QRDBTenantDEKVersion is a re-export of the qrdb TenantDEKVersion type.
+type QRDBTenantDEKVersion = qrdbtransport.TenantDEKVersion
+
+// QRDBTenantDEKStatusResponse is a re-export of the qrdb TenantDEKStatusResponse type.
+type QRDBTenantDEKStatusResponse = qrdbtransport.TenantDEKStatusResponse
+
+// QRDBTenantDEKEncryptRequest is a re-export of the qrdb TenantDEKEncryptRequest type.
+type QRDBTenantDEKEncryptRequest = qrdbtransport.TenantDEKEncryptRequest
+
+// QRDBTenantDEKEncryptResponse is a re-export of the qrdb TenantDEKEncryptResponse type.
+type QRDBTenantDEKEncryptResponse = qrdbtransport.TenantDEKEncryptResponse
+
+// QRDBTenantDEKDecryptRequest is a re-export of the qrdb TenantDEKDecryptRequest type.
+type QRDBTenantDEKDecryptRequest = qrdbtransport.TenantDEKDecryptRequest
+
+// QRDBTenantDEKDecryptResponse is a re-export of the qrdb TenantDEKDecryptResponse type.
+type QRDBTenantDEKDecryptResponse = qrdbtransport.TenantDEKDecryptResponse
+
+// QRDBTenantDEKRewrapRequest is a re-export of the qrdb TenantDEKRewrapRequest type.
+type QRDBTenantDEKRewrapRequest = qrdbtransport.TenantDEKRewrapRequest
+
+// QRDBTenantDEKRewrapResponse is a re-export of the qrdb TenantDEKRewrapResponse type.
+type QRDBTenantDEKRewrapResponse = qrdbtransport.TenantDEKRewrapResponse
 
 // QRDBIndexClient is a re-export of the qrdb IndexClient interface.
 type QRDBIndexClient = qrdbtransport.IndexClient
@@ -1006,6 +1070,9 @@ func (c *client) buildQRDBEmbeddedClient() (*qrdbsdk.Client, error) {
 	if s.Credential != nil {
 		embOpts = append(embOpts, qrdbembedded.WithCredentialService(s.Credential))
 	}
+	if s.DEK != nil {
+		embOpts = append(embOpts, qrdbembedded.WithDEKService(s.DEK))
+	}
 	if s.Tenant != nil {
 		embOpts = append(embOpts, qrdbembedded.WithTenantService(s.Tenant))
 	}
@@ -1023,6 +1090,9 @@ func (c *client) buildQRDBEmbeddedClient() (*qrdbsdk.Client, error) {
 	}
 	if s.User != nil {
 		embOpts = append(embOpts, qrdbembedded.WithUserService(s.User))
+	}
+	if s.Role != nil {
+		embOpts = append(embOpts, qrdbembedded.WithRoleService(s.Role))
 	}
 	if s.Embedding != nil {
 		embOpts = append(embOpts, qrdbembedded.WithEmbeddingService(s.Embedding))

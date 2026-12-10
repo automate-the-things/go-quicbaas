@@ -166,7 +166,7 @@
 // is DEFAULT-DENY there, matching the legacy interceptor's posture for
 // unmapped methods. The handlers therefore carry no second in-handler RBAC
 // pass: the interceptor is the gate. The permissions a request's own fields
-// demand on top of the method grant (pkg/api/grpc grpcRequestPermissions:
+// demand on top of the method grant (pkg/api/grpc grpcArgumentPermissions:
 // federation_linking:manage for a provider create or update that sets
 // allow_linking, roles:assign for a CreateUser naming roles) are decided by
 // the module itself, through the authorizer WithRequestFieldAuthorizer

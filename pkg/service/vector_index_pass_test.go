@@ -148,7 +148,7 @@ func TestRAGIndexPass_FailingPassKeepsThePublishedIndex(t *testing.T) {
 	}
 	vs := newPassService(t, store)
 	old := &countingIndex{inserts: map[uint64]int{}}
-	vs.indexes["ns"] = old
+	vs.indexes[vectorIndexKey("", "ns")] = old
 
 	_, err := vs.loadIndexVectors(context.Background(), "ns", &countingIndex{inserts: map[uint64]int{}})
 	require.Error(t, err)
@@ -157,7 +157,7 @@ func TestRAGIndexPass_FailingPassKeepsThePublishedIndex(t *testing.T) {
 	vs.indexFactory = passIndexFactory{}
 	vs.rebuildJobs["job"] = &RebuildJobState{InProgress: true}
 	require.Error(t, vs.performIndexRebuild(context.Background(), "job", "ns", nil))
-	assert.Same(t, old, vs.indexes["ns"], "a failed pass publishes nothing")
+	assert.Same(t, old, vs.indexes[vectorIndexKey("", "ns")], "a failed pass publishes nothing")
 }
 
 // TestRAGIndexPass_IncompleteLoadIsRefused gives up on a store whose listing
