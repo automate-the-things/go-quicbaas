@@ -99,8 +99,8 @@ type ShardSnapshot struct {
 	// Term is the Raft term at the time of snapshot.
 	Term uint64 `json:"term"`
 
-	// Data contains the serialized state machine data.
-	Data []byte `json:"data"`
+	// Data contains the serialized state machine data. It is stored only in the backup's data object, never in metadata.json.
+	Data []byte `json:"data,omitempty"`
 
 	// Checksum for integrity validation.
 	Checksum string `json:"checksum"`
