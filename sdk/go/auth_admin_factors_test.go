@@ -257,7 +257,12 @@ func TestAdminFactors_EnrollRefusesConflictingTenant(t *testing.T) {
 func newPIVCertStore(t *testing.T) backend.PIVCertificateStorage {
 	t.Helper()
 	mem := kvstore.NewMemoryKVStore()
-	daos := qrdbsdk.NewDAOFactory(func(uint64) kvstore.KVStore { return mem })
+	// The pinned go-qrdb opens a named database (the PIV backend's
+	// "pivcert") only through the factory's partitioned provider.
+	daos := qrdbsdk.NewDAOFactoryWithConfig(&qrdbsdk.DAOFactoryConfig{
+		KVStoreProvider:     func(uint64) kvstore.KVStore { return mem },
+		PartitionedProvider: func(string, uint64) kvstore.KVStore { return mem },
+	})
 	store, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{DAOs: daos})
 	if err != nil {
 		t.Fatalf("NewPIVFileBackend: %v", err)

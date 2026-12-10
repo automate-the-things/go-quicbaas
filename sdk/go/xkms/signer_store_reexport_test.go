@@ -41,7 +41,12 @@ func TestSignerStore_IsTheGoXKMSStore(t *testing.T) {
 	}
 
 	mem := kvstore.NewMemoryKVStore()
-	daos := qrdbsdk.NewDAOFactory(func(uint64) kvstore.KVStore { return mem })
+	// The pinned go-qrdb opens a named database (the signer store's
+	// "signing") only through the factory's partitioned provider.
+	daos := qrdbsdk.NewDAOFactoryWithConfig(&qrdbsdk.DAOFactoryConfig{
+		KVStoreProvider:     func(uint64) kvstore.KVStore { return mem },
+		PartitionedProvider: func(string, uint64) kvstore.KVStore { return mem },
+	})
 	s, err := xkms.NewSignerStore(nil, daos)
 	if err != nil {
 		t.Fatalf("NewSignerStore: %v", err)
