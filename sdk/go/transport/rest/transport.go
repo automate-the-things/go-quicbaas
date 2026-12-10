@@ -42,40 +42,42 @@ var ErrStreamNotSupported = errors.New(errors.CodeUnimplemented, "rest",
 
 // Transport implements the transport.Transport interface for REST/HTTP.
 type Transport struct {
-	cfg                 *transport.Config
-	client              *http.Client
-	baseTransport       *http.Transport // under client's SO PIN guard; Close closes its idle connections
-	streamClient        *http.Client    // lazily built by streamHTTPClient; no per-request timeout
-	baseURL             string
-	basePath            string // URL path prefix for all requests (from HTTP URL addresses)
-	headers             map[string]string
-	closed              atomic.Bool
-	lastHealth          atomic.Int64
-	authHandler         *authRESTHandler
-	iamHandler          *iamRESTHandler
-	kvHandler           *kvHandler
-	clusterHandler      *clusterHandler
-	vectorHandler       *vectorHandler
-	ragHandler          *ragHandler
-	embeddingHandler    *embeddingHandler
-	backupHandler       *backupHandler
-	orchestratorHandler *orchestratorHandler
-	projectHandler      *projectRESTHandler
-	sdlcHandler         *sdlcRESTHandler
-	promptHandler       *promptRESTHandler
-	accountHandler      *accountRESTHandler
-	sshHandler          *sshRESTHandler
-	certificateHandler  *certificateRESTHandler
-	kmsHandler          *kmsRESTHandler
-	dekHandler          *dekRESTHandler
-	secretsHandler      *secretsRESTHandler
-	dynSecretsHandler   *dynamicSecretsRESTHandler
-	cryptoHandler       *cryptoRESTHandler
-	messagingHandler    *messagingRESTHandler
-	timeseriesHandler   *timeseriesRESTHandler
-	securityHandler     *securityRESTHandler
-	schedulerHandler    *schedulerRESTHandler
-	rbacHandler         *rbacRESTHandler
+	cfg           *transport.Config
+	client        *http.Client
+	baseTransport *http.Transport // under client's SO PIN guard; Close closes its idle connections
+	// insecurePlaintextCredentials allows credential headers over plaintext http (#3200).
+	insecurePlaintextCredentials bool
+	streamClient                 *http.Client // lazily built by streamHTTPClient; no per-request timeout
+	baseURL                      string
+	basePath                     string // URL path prefix for all requests (from HTTP URL addresses)
+	headers                      map[string]string
+	closed                       atomic.Bool
+	lastHealth                   atomic.Int64
+	authHandler                  *authRESTHandler
+	iamHandler                   *iamRESTHandler
+	kvHandler                    *kvHandler
+	clusterHandler               *clusterHandler
+	vectorHandler                *vectorHandler
+	ragHandler                   *ragHandler
+	embeddingHandler             *embeddingHandler
+	backupHandler                *backupHandler
+	orchestratorHandler          *orchestratorHandler
+	projectHandler               *projectRESTHandler
+	sdlcHandler                  *sdlcRESTHandler
+	promptHandler                *promptRESTHandler
+	accountHandler               *accountRESTHandler
+	sshHandler                   *sshRESTHandler
+	certificateHandler           *certificateRESTHandler
+	kmsHandler                   *kmsRESTHandler
+	dekHandler                   *dekRESTHandler
+	secretsHandler               *secretsRESTHandler
+	dynSecretsHandler            *dynamicSecretsRESTHandler
+	cryptoHandler                *cryptoRESTHandler
+	messagingHandler             *messagingRESTHandler
+	timeseriesHandler            *timeseriesRESTHandler
+	securityHandler              *securityRESTHandler
+	schedulerHandler             *schedulerRESTHandler
+	rbacHandler                  *rbacRESTHandler
 
 	// defaultTenant scopes tenant-bound Security() verbs (e.g. WebAuthn)
 	// whose SDK request structs do not themselves carry a tenant. It
@@ -140,7 +142,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 			// before; it keeps doing so through the guard.
 			t.baseTransport = httpTransport
 		}
-		c.Transport = qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: base}, "rest", qrdbtransport.ConfiguredHost(t.baseURL))
+		c.Transport = qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: base, allowPlaintextCredentials: t.insecurePlaintextCredentials}, "rest", qrdbtransport.ConfiguredHost(t.baseURL))
 		// Tenant verbs refuse plaintext and cross-host redirects; the caller's policy decides the rest.
 		c.CheckRedirect = tenantRedirectPolicy(c.CheckRedirect)
 		t.client = &c
@@ -259,7 +261,7 @@ func (t *Transport) buildHTTPClient() (*http.Client, error) {
 	// secret; it sits on every hop either way, and leaves a bound PIN's
 	// refusals to the SO PIN guard's typed errors.
 	return &http.Client{
-		Transport: qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: httpTransport}, "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
+		Transport: qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: httpTransport, allowPlaintextCredentials: t.insecurePlaintextCredentials}, "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
 		Timeout:   timeout,
 		// Tenant verbs refuse plaintext and cross-host redirects; others keep net/http's default.
 		CheckRedirect: tenantRedirectPolicy(nil),
@@ -292,10 +294,16 @@ func withSecretHop(ctx context.Context, verb string) context.Context {
 // It also refuses any hop, the first included, of a request whose context
 // withTenantBearerHop marked when the hop carries a credential header (see
 // hasCredentialHeader) and is not https, with ErrPlaintextBearer: a tenant
-// barrier verb never sends credentials in plaintext. Unmarked requests, and
-// marked ones without credentials, pass through untouched.
+// barrier verb never sends credentials in plaintext. An unmarked request
+// carrying a credential header on a non-https hop is refused the same way
+// unless allowPlaintextCredentials is set (#3200); requests without
+// credentials pass through untouched.
 type secretHopRoundTripper struct {
 	base http.RoundTripper
+	// allowPlaintextCredentials lets an unmarked request carry a
+	// credential header over plaintext http (WithInsecurePlaintextCredentials).
+	// It never relaxes the barrier-secret or tenant-barrier-verb rules.
+	allowPlaintextCredentials bool
 }
 
 // credentialHeaders are the request headers that carry a caller credential:
@@ -325,7 +333,14 @@ func hasCredentialHeader(h http.Header) bool {
 func (s secretHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	verb, secret := req.Context().Value(secretHopKey{}).(string)
 	bearerMarked, _ := req.Context().Value(tenantBearerHopKey{}).(bool)
+	credentialed := hasCredentialHeader(req.Header) && req.URL.Scheme != "https"
 	if !secret && !bearerMarked {
+		// Any credential header on a plaintext hop is refused unless the
+		// caller opted in with WithInsecurePlaintextCredentials (#3200).
+		if credentialed && !s.allowPlaintextCredentials {
+			closeRequestBody(req)
+			return nil, fmt.Errorf("%w: %s", ErrPlaintextBearer, req.URL.Redacted())
+		}
 		return s.base.RoundTrip(req)
 	}
 	if secret {
@@ -340,7 +355,9 @@ func (s secretHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 				"refusing to send "+req.URL.Path+" over "+req.URL.Scheme+": the request carries a barrier secret and needs https")
 		}
 	}
-	if bearerMarked && hasCredentialHeader(req.Header) && req.URL.Scheme != "https" {
+	// Tenant barrier verbs and secret-carrying calls refuse credentials
+	// on a plaintext hop whatever the caller's opt-in says.
+	if credentialed {
 		closeRequestBody(req)
 		return nil, fmt.Errorf("%w: %s", ErrPlaintextBearer, req.URL.Redacted())
 	}
@@ -1499,6 +1516,9 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 	// from a CheckRedirect policy reaches here wrapped in *url.Error, which
 	// is a net.Error: keep the guard's code (CodeForbidden, not retryable)
 	// instead of reporting a retryable network failure.
+	if stderrors.Is(err, ErrPlaintextBearer) {
+		return errors.Wrap(err, errors.CodeForbidden, op, "refused to send credentials over plaintext")
+	}
 	var qbErr *errors.QBError
 	if stderrors.As(err, &qbErr) {
 		return errors.Wrap(err, qbErr.Code, op, "request refused before it was sent")
