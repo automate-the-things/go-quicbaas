@@ -113,6 +113,9 @@ func moduleRouter(module qrdbsdksrv.ServiceModule) http.Handler {
 		func(method, pattern string, h http.HandlerFunc) {
 			router.MethodFunc(method, pattern, h)
 		},
+		func(method, pattern string, h http.HandlerFunc) {
+			router.MethodFunc(method, pattern, h)
+		},
 	))
 	return router
 }

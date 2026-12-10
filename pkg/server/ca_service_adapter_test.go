@@ -150,7 +150,7 @@ func (f *fakeTrustedCA) SignCSR(_ context.Context, csrPEM []byte, opts *xkmssdk.
 		if name == "" {
 			name = csr.Subject.CommonName
 		}
-		id := qrdbspiffe.ID{TrustDomain: opts.SPIFFETrustDomain, TenantID: opts.TenantID, Kind: kind, Name: name}
+		id := qrdbspiffe.ID{TrustDomain: opts.TenantID, Kind: kind, Name: name}
 		u, perr := url.Parse(id.String())
 		if perr != nil {
 			return nil, perr
