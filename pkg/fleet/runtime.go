@@ -1284,6 +1284,10 @@ func (r *Runtime) removePersistedSession(sessionID string) {
 	if r.workDir == "" || sessionID == "" {
 		return
 	}
+	if sessionID != filepath.Base(sessionID) || sessionID == "." || sessionID == ".." || strings.ContainsRune(sessionID, 0) {
+		r.logger.Warnf("agent runtime: not removing a persisted session for invalid session ID %q", sessionID)
+		return
+	}
 	path := filepath.Join(r.workDir, "sessions", sessionID+".json")
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		r.logger.Warnf("agent runtime: remove persisted session %q: %v", path, err)
