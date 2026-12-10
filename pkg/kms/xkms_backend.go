@@ -1715,7 +1715,7 @@ func (kb *XKMSBackend) Encrypt(ctx context.Context, keyID string, plaintext, aad
 		actualKeyID = keyID
 	} else {
 		actualKeyID = kb.buildVersionedKeyID(keyID, version)
-		if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, meta.Algorithm); err != nil {
+		if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, algorithm); err != nil {
 			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Encrypt", err)
 		}
 	}
@@ -1809,7 +1809,7 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 		actualKeyID = keyID
 	} else {
 		actualKeyID = kb.buildVersionedKeyID(keyID, version)
-		if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, meta.Algorithm); err != nil {
+		if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, algorithm); err != nil {
 			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
 		}
 	}
