@@ -32,6 +32,7 @@ func TestSDLCGRPC_ARebindKeepsClustering(t *testing.T) {
 	want := sdlc.ProjectBinding{
 		ProjectID:  "p1",
 		Clustering: sdlc.ClusteringPolicy{Disabled: true, MaxSize: 3},
+		OpenPRCap:  3,
 	}
 	if _, err := handleSDLCBind(ctx, conn, &sdlc.BindRequest{TenantID: "t", ProjectID: "p1", Binding: want}); err != nil {
 		t.Fatalf("Bind: %v", err)
@@ -48,9 +49,16 @@ func TestSDLCGRPC_ARebindKeepsClustering(t *testing.T) {
 	if got.Clustering != want.Clustering {
 		t.Fatalf("after a rebind: %+v, want %+v", got.Clustering, want.Clustering)
 	}
+	if got.OpenPRCap != 3 {
+		t.Fatalf("open_pr_cap after a rebind: %d, want 3", got.OpenPRCap)
+	}
 	fake.mu.Lock()
 	held := fake.held.GetClustering()
+	heldCap := fake.held.GetOpenPrCap()
 	fake.mu.Unlock()
+	if heldCap != 3 {
+		t.Fatalf("the server holds open_pr_cap %d after the rebind, want 3", heldCap)
+	}
 	if held == nil || !held.GetDisabled() || held.GetMaxSize() != 3 {
 		t.Fatalf("the server holds clustering %+v after the rebind", held)
 	}

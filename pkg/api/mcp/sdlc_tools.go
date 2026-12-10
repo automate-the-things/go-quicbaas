@@ -132,6 +132,11 @@ var sdlcBindingSchema = map[string]interface{}{
 				"max_size": map[string]interface{}{"type": "integer", "description": "Issues per task, the anchor included; zero takes the default (4)"},
 			},
 		},
+		"open_pr_cap": map[string]interface{}{
+			"type":        "integer",
+			"minimum":     1,
+			"description": "Required. The largest number of open, non-draft pull requests the repository may hold; a pull request opened or marked ready at the cap stays draft. There is no default: a missing, zero or negative cap is refused.",
+		},
 	},
 }
 

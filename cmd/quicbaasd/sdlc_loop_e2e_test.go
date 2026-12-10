@@ -1452,6 +1452,7 @@ func registerFactoryProject(t *testing.T, srv *server.Server, backend *e2eAgentB
 		Review: sdlc.ReviewPolicy{RequiredApprovals: 1, RequireIndependentReviewer: true, RequireGreenChecks: true,
 			Reviewers: map[string]string{"codex": sdlc.ModelFamilyOpenAI}},
 		MaxReviewRounds: 3,
+		OpenPRCap:       3,
 	}, service.BindOptions{})
 	require.NoError(t, bindErr, "binding the project")
 	return projectID

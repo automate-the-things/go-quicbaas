@@ -472,6 +472,17 @@ type ProjectBinding struct {
 	// profile on a rebind.
 	Profile SDLCProfile `json:"profile,omitempty"`
 
+	// OpenPRCap is the largest number of open, non-draft pull requests the
+	// repository may hold (SF-TR-02): a pull request opened or marked ready
+	// at the cap stays draft, and verified work waits in its branch. See
+	// OpenPRCapPolicy.
+	//
+	// REQUIRED, AND THERE IS NO DEFAULT. The number is the repository's own
+	// decision, so Validate refuses a binding without a positive cap rather
+	// than guessing one, and a binding stored before the field existed is
+	// refused on its next write until it names its cap.
+	OpenPRCap int `json:"open_pr_cap"`
+
 	// Epoch identifies this binding of the project: the store draws it at
 	// random when the project is bound, keeps it across updates, and draws a
 	// new one when the project is bound again after an unbind. A reviewer
@@ -564,6 +575,9 @@ func (b *ProjectBinding) Validate() error {
 		return err
 	}
 	if err := b.Clustering.Validate(); err != nil {
+		return err
+	}
+	if err := b.OpenPRCapPolicy().Validate(); err != nil {
 		return err
 	}
 	if err := validateRulerList("rulers", b.Rulers); err != nil {

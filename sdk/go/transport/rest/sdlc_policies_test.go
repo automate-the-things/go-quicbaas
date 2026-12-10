@@ -49,6 +49,7 @@ func TestSDLCREST_ARebindKeepsClustering(t *testing.T) {
 	want := sdlc.ProjectBinding{
 		ProjectID:  "p1",
 		Clustering: sdlc.ClusteringPolicy{MaxSize: 3},
+		OpenPRCap:  3,
 	}
 	if _, err := tr.Request(ctx, "quicbaas.SDLC", "Bind", &sdlc.BindRequest{ProjectID: "p1", Binding: want}); err != nil {
 		t.Fatalf("Bind: %v", err)
@@ -64,5 +65,8 @@ func TestSDLCREST_ARebindKeepsClustering(t *testing.T) {
 	got := rebound.(*sdlc.ProjectBinding)
 	if got.Clustering != want.Clustering {
 		t.Fatalf("after a rebind: %+v, want %+v", got.Clustering, want.Clustering)
+	}
+	if got.OpenPRCap != 3 {
+		t.Fatalf("open_pr_cap after a rebind: %d, want 3", got.OpenPRCap)
 	}
 }

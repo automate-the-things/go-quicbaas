@@ -370,6 +370,11 @@ type ProjectBinding struct {
 	// a bind replaces the whole record.
 	Profile string `json:"profile,omitempty" yaml:"profile,omitempty"`
 
+	// OpenPRCap is the largest number of open, non-draft pull requests the
+	// repository may hold (SF-TR-02). Required and positive: the server
+	// refuses a bind without it, because the cap has no default.
+	OpenPRCap int `json:"open_pr_cap" yaml:"open_pr_cap"`
+
 	CreatedAt time.Time `json:"created_at,omitempty" yaml:"created_at,omitempty"`
 	UpdatedAt time.Time `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
 }

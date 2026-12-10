@@ -25,8 +25,8 @@ import (
 func TestSDLCMCP_TheBindingCarriesClustering(t *testing.T) {
 	raw := map[string]any{
 		"project_id":  "p1",
-		"merge_train": map[string]any{"disabled": true, "max_size": 7},
 		"clustering":  map[string]any{"max_size": 3},
+		"open_pr_cap": 3,
 	}
 	decoded, err := transformSDLCResponse("Binding", raw)
 	if err != nil {
@@ -35,5 +35,8 @@ func TestSDLCMCP_TheBindingCarriesClustering(t *testing.T) {
 	binding := decoded.(*sdlc.ProjectBinding)
 	if binding.Clustering != (sdlc.ClusteringPolicy{MaxSize: 3}) {
 		t.Fatalf("binding = %+v", binding.Clustering)
+	}
+	if binding.OpenPRCap != 3 {
+		t.Fatalf("open_pr_cap = %d, want 3", binding.OpenPRCap)
 	}
 }

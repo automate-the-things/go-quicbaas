@@ -21,11 +21,32 @@ import (
 // OpenPRCapPolicy is a repository's cap on open, non-draft pull requests
 // (SF-TR-02). The cap is a per-repository setting with no built-in default
 // (owner brief F11): a Cap of zero or less is refused, and the gate fails
-// closed.
+// closed. The repository's setting is ProjectBinding.OpenPRCap
+// (`open_pr_cap`); ProjectBinding.OpenPRCapPolicy reads it.
 type OpenPRCapPolicy struct {
 	// Cap is the largest number of open, non-draft pull requests the
 	// repository may hold. A new pull request opened at the cap stays draft.
 	Cap int
+}
+
+// Validate refuses a cap of zero or less with *InvalidInputError on the
+// binding's `open_pr_cap` field: the cap has no default to fall back to.
+func (p OpenPRCapPolicy) Validate() error {
+	if p.Cap <= 0 {
+		return &InvalidInputError{
+			Field:   "open_pr_cap",
+			Message: fmt.Sprintf("is required and must be positive, got %d: the repository's cap on open non-draft pull requests has no default", p.Cap),
+		}
+	}
+	return nil
+}
+
+// OpenPRCapPolicy is the binding's open-PR cap as the policy the gate reads.
+func (b *ProjectBinding) OpenPRCapPolicy() OpenPRCapPolicy {
+	if b == nil {
+		return OpenPRCapPolicy{}
+	}
+	return OpenPRCapPolicy{Cap: b.OpenPRCap}
 }
 
 // countsAgainstOpenPRCap reports whether pr counts against the open-PR cap:
@@ -54,11 +75,8 @@ func CountOpenNonDraftPRs(pulls []ForgePullRequest) int {
 // opened); it is not counted against itself. A cap of zero or less is refused
 // with *InvalidInputError and the answer is to hold (fail closed, F11).
 func HoldDraftAtOpenPRCap(policy OpenPRCapPolicy, pulls []ForgePullRequest, promoting int) (bool, error) {
-	if policy.Cap <= 0 {
-		return true, &InvalidInputError{
-			Field:   "cap",
-			Message: fmt.Sprintf("open-PR cap must be positive, got %d", policy.Cap),
-		}
+	if err := policy.Validate(); err != nil {
+		return true, err
 	}
 	n := 0
 	for _, pr := range pulls {

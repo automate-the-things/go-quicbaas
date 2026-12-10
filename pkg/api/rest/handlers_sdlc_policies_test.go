@@ -47,6 +47,24 @@ func TestSDLCBinding_ARebindKeepsClustering(t *testing.T) {
 	var rebound sdlc.ProjectBinding
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rebound))
 	assert.Equal(t, binding.Clustering, rebound.Clustering)
+	assert.Equal(t, 3, rebound.OpenPRCap, "open_pr_cap after a rebind (SF-TR-02)")
+}
+
+// TestSDLCBinding_ABindWithNoOpenPRCapIsRefused (SF-TR-02): the cap has no
+// default, so a PUT that names none, or names zero, is a 400 on open_pr_cap
+// and writes nothing.
+func TestSDLCBinding_ABindWithNoOpenPRCapIsRefused(t *testing.T) {
+	server, _ := setupSDLCServer(t)
+	seedBindableProject("p1")
+	for _, limit := range []int{0, -1} {
+		binding := restBinding("p1")
+		binding.OpenPRCap = limit
+		rec := sdlcCall(t, server, "tenant-a", http.MethodPut, "/api/v1/sdlc/projects/p1/binding", binding)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "cap %d: %s", limit, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "open_pr_cap", "cap %d", limit)
+	}
+	rec := sdlcCall(t, server, "tenant-a", http.MethodGet, "/api/v1/sdlc/projects/p1/binding", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code, "a refused bind wrote a binding: %s", rec.Body.String())
 }
 
 // TestSDLCBinding_TheRetiredTrainSettingIsGone proves a binding written by a
