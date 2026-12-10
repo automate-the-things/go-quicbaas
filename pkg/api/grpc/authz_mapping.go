@@ -164,6 +164,10 @@ var iamServiceRefusedMethods = map[string]string{
 	"/quicbaas.iam.v1.IAMService/AssignRole": "role assignment awaits an owner decision on its grant",
 	"/quicbaas.iam.v1.IAMService/RevokeRole": "role assignment awaits an owner decision on its grant",
 
+	// Role-binding writes, unmapped as AssignRole and RevokeRole are.
+	"/quicbaas.iam.v1.IAMService/AddUserRoleBinding":    "a role-binding write is role assignment, which awaits an owner decision on its grant",
+	"/quicbaas.iam.v1.IAMService/RemoveUserRoleBinding": "a role-binding write is role assignment, which awaits an owner decision on its grant",
+
 	// The parallel admin-assignment engine.
 	"/quicbaas.iam.v1.IAMService/CreateAdminAssignment": "the parallel admin-assignment engine, which the authorization row removes",
 	"/quicbaas.iam.v1.IAMService/GetAdminAssignment":    "the parallel admin-assignment engine, which the authorization row removes",
