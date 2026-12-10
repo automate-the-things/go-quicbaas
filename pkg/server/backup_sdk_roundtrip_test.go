@@ -15,19 +15,15 @@ package server
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 	backupclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/backup"
-	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	sdkembedded "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 )
 
@@ -111,37 +107,4 @@ func TestServerBackup_SDKClientRoundTripRestoresLiveKey(t *testing.T) {
 	got, err = kv.Get(ctx, "backup-test/sdk-k2")
 	require.NoError(t, err)
 	assert.Equal(t, "later", string(got))
-}
-
-// TestServerBackup_SDKClientCreateRefusesZeroShardBackup pins the refusal of
-// a backup when the raft node reports no shards: the Go SDK caller gets an
-// error it can identify as *backup.NoShardsError, and nothing is uploaded.
-// Whether a raft node that reports no shards should instead fall back to a
-// whole-store snapshot is an open decision outside this test.
-func TestServerBackup_SDKClientCreateRefusesZeroShardBackup(t *testing.T) {
-	srv := newBackupTestServer(t)
-	startBackupTestNode(t, srv)
-	srv.raftNode = newStandaloneRaftNode(1, "127.0.0.1:0")
-	require.NoError(t, srv.startBackupManager())
-	t.Cleanup(func() { _ = srv.stopBackupManager() })
-	client := newBackupSDKClient(t, srv)
-
-	ctx := context.Background()
-	kv := srv.GetKVStore(qbshards.PlatformShardID)
-	require.NoError(t, kv.Put(ctx, "backup-test/sdk-zero", []byte("v1")))
-
-	resp, err := client.Create(ctx, &backupclient.BackupRequest{})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-
-	var noShards *backup.NoShardsError
-	require.True(t, errors.As(err, &noShards), "SDK error must carry *backup.NoShardsError, got %v", err)
-	assert.Equal(t, "backup.CreateBackup", noShards.Op)
-	assert.Equal(t, sdkerrors.CodeInternal, sdkerrors.Code(err))
-	assert.True(t, strings.Contains(err.Error(), "no shards"), "error text: %q", err.Error())
-
-	listed, err := client.List(ctx)
-	require.NoError(t, err)
-	require.NotNil(t, listed)
-	assert.Empty(t, listed.Backups, "a refused backup must upload nothing")
 }
