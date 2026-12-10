@@ -73,6 +73,7 @@ func (m *mockBarrierService) BarrierStatus(ctx context.Context) (*transport.Barr
 
 func (m *mockBarrierService) BarrierInitialize(ctx context.Context, req *transport.BarrierInitializeRequest) error {
 	got := *req
+	got.SOPin, got.UserPin = bytes.Clone(req.SOPin), bytes.Clone(req.UserPin)
 	m.gotInit = &got
 	if m.initFn != nil {
 		return m.initFn(ctx, req.Secret)
@@ -96,6 +97,7 @@ func (m *mockBarrierService) BarrierSeal(ctx context.Context, req *service.Barri
 
 func (m *mockBarrierService) BarrierInitializeShamir(ctx context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
 	got := *req
+	got.SOPin, got.UserPin = bytes.Clone(req.SOPin), bytes.Clone(req.UserPin)
 	m.gotInitShamir = &got
 	if m.initShamirFn != nil {
 		return m.initShamirFn(ctx, req.Threshold, req.TotalShares)
@@ -105,6 +107,7 @@ func (m *mockBarrierService) BarrierInitializeShamir(ctx context.Context, req *t
 
 func (m *mockBarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, req *transport.BarrierGenerateRecoveryKeysRequest) (*transport.BarrierRecoveryKeysResponse, error) {
 	got := *req
+	got.SOPin = bytes.Clone(req.SOPin)
 	m.gotRecovery = &got
 	if m.generateRecoveryFn != nil {
 		return m.generateRecoveryFn(ctx, req.Threshold)

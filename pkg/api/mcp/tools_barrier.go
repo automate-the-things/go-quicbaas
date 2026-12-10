@@ -229,6 +229,7 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"description": "Minimum number of recovery keys required for recovery.",
 					"minimum":     1,
 				},
+				"so_pin": barrierSOPinSchema,
 			},
 			"required": []string{"threshold"},
 		},
