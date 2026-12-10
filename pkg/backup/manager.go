@@ -289,13 +289,12 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 
 	// Create backup metadata
 	backup := &Backup{
-		ID:            backupID,
-		Type:          backupType,
-		Timestamp:     time.Now(),
-		Shards:        make(map[uint64]*ShardSnapshot),
-		Compression:   m.config.DefaultCompression,
-		Encryption:    m.config.DefaultEncryption,
-		FormatVersion: backupFormatVersion,
+		ID:          backupID,
+		Type:        backupType,
+		Timestamp:   time.Now(),
+		Shards:      make(map[uint64]*ShardSnapshot),
+		Compression: m.config.DefaultCompression,
+		Encryption:  m.config.DefaultEncryption,
 		Metadata: &BackupMetadata{
 			Version:        version.Version,
 			StorageBackend: m.config.StorageBackend,
@@ -306,8 +305,7 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 	// With no raft node the store is the embedded node's keyspace: take
 	// one whole-store snapshot as shard wholeStoreShardID. With a raft
 	// node, snapshot each shard it reports; a nil or empty NodeHostInfo
-	// reports zero shards, and a backup with no shards is refused with
-	// NoShardsError before anything is serialized or uploaded.
+	// gives zero shards.
 	if m.raft == nil {
 		backup.Metadata.NumShards = 1
 		snapshot, err := m.createShardSnapshot(ctx, wholeStoreShardID)
@@ -323,10 +321,6 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 		}
 
 		backup.Metadata.NumShards = len(nodeInfo.ShardInfoList)
-		if backup.Metadata.NumShards == 0 {
-			m.metrics.backupErrors.Inc()
-			return nil, &NoShardsError{Op: "backup.CreateBackup"}
-		}
 
 		for _, shardInfo := range nodeInfo.ShardInfoList {
 			snapshot, err := m.createShardSnapshot(ctx, shardInfo.ShardID)
@@ -341,49 +335,47 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 	// Serialize backup to buffer
 	var buf bytes.Buffer
 
-	// The stored bytes are encrypt(compress(json)): RestoreBackup and
-	// VerifyBackup decrypt first, then decompress.
-	encryptor, err := NewEncryptor(backup.Encryption, m.config.EncryptionKey)
-	if err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("create encryptor", err)
-	}
-
-	encryptedWriter, err := encryptor.Encrypt(&buf)
-	if err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("create encrypted writer", err)
-	}
-
+	// Apply compression
 	compressor, err := NewCompressor(backup.Compression)
 	if err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("create compressor", err)
 	}
 
-	compressedWriter, err := compressor.Compress(encryptedWriter)
+	compressedWriter, err := compressor.Compress(&buf)
 	if err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("create compressed writer", err)
 	}
 
+	// Apply encryption
+	encryptor, err := NewEncryptor(backup.Encryption, m.config.EncryptionKey)
+	if err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("create encryptor", err)
+	}
+
+	encryptedWriter, err := encryptor.Encrypt(compressedWriter)
+	if err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("create encrypted writer", err)
+	}
+
 	// Write backup data
-	encoder := json.NewEncoder(compressedWriter)
+	encoder := json.NewEncoder(encryptedWriter)
 	if err := encoder.Encode(backup); err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewEncodeError("backup.CreateBackup", "backup", err)
 	}
 
-	// Close the compressed writer first so its trailer reaches the
-	// encrypted writer, which seals everything it holds on close.
-	if err := compressedWriter.Close(); err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("close compressed writer", err)
-	}
-
 	if err := encryptedWriter.Close(); err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("close encrypted writer", err)
+	}
+
+	if err := compressedWriter.Close(); err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("close compressed writer", err)
 	}
 
 	// Compute checksum
@@ -483,76 +475,6 @@ func (m *BackupManager) createShardSnapshot(ctx context.Context, shardID uint64)
 }
 
 // RestoreBackup restores from a backup.
-// backupFormatVersion is the snapshot encoding CreateBackup writes: the
-// stored bytes are encrypt(compress(json)). Backups without a format
-// version were written earlier; with both layers set they hold
-// compress(encrypt(json)).
-const backupFormatVersion = 1
-
-// The decoding stage openSnapshot failed in; RestoreBackup uses it as the
-// failed operation's name.
-const (
-	stageCompressor = "create compressor"
-	stageEncryptor  = "create encryptor"
-	stageDecrypt    = "decrypt backup"
-	stageDecompress = "decompress backup"
-)
-
-// openSnapshot returns a reader of the JSON a stored backup holds, undoing
-// its compression and encryption in the order its format version wrote
-// them, and a func that closes the layers. On failure it also returns the
-// stage that failed.
-func (m *BackupManager) openSnapshot(data []byte, meta *Backup) (io.Reader, func(), string, error) {
-	compressor, err := NewCompressor(meta.Compression)
-	if err != nil {
-		return nil, nil, stageCompressor, err
-	}
-	encryptor, err := NewEncryptor(meta.Encryption, m.config.EncryptionKey)
-	if err != nil {
-		return nil, nil, stageEncryptor, err
-	}
-
-	var closers []io.Closer
-	closeAll := func() {
-		for i := len(closers) - 1; i >= 0; i-- {
-			_ = closers[i].Close()
-		}
-	}
-	fail := func(stage string, err error) (io.Reader, func(), string, error) {
-		closeAll()
-		return nil, nil, stage, err
-	}
-
-	compressed := meta.Compression != "" && meta.Compression != CompressionNone
-	encrypted := meta.Encryption != "" && meta.Encryption != EncryptionNone
-	if meta.FormatVersion == 0 && compressed && encrypted {
-		// Pre-version writer: compress(encrypt(json)).
-		decompressed, err := compressor.Decompress(bytes.NewReader(data))
-		if err != nil {
-			return fail(stageDecompress, err)
-		}
-		closers = append(closers, decompressed)
-		decrypted, err := encryptor.Decrypt(decompressed)
-		if err != nil {
-			return fail(stageDecrypt, err)
-		}
-		closers = append(closers, decrypted)
-		return decrypted, closeAll, "", nil
-	}
-
-	decrypted, err := encryptor.Decrypt(bytes.NewReader(data))
-	if err != nil {
-		return fail(stageDecrypt, err)
-	}
-	closers = append(closers, decrypted)
-	decompressed, err := compressor.Decompress(decrypted)
-	if err != nil {
-		return fail(stageDecompress, err)
-	}
-	closers = append(closers, decompressed)
-	return decompressed, closeAll, "", nil
-}
-
 func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts *RestoreOptions) error {
 	m.mu.RLock()
 	if m.closed {
@@ -560,10 +482,6 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 		return &ManagerClosedError{Op: "RestoreBackup"}
 	}
 	m.mu.RUnlock()
-
-	if err := ValidateBackupID(backupID); err != nil {
-		return err
-	}
 
 	if opts == nil {
 		opts = &RestoreOptions{
@@ -607,28 +525,40 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 		}
 	}
 
-	// Undo the compression and encryption layers in the order the
-	// backup's format version wrote them.
-	plain, closeSnapshot, stage, err := m.openSnapshot(data, metadata)
+	// Decrypt data
+	encryptor, err := NewEncryptor(metadata.Encryption, m.config.EncryptionKey)
 	if err != nil {
 		m.metrics.restoreErrors.Inc()
-		return api.NewOperationFailedError(stage, err)
+		return api.NewOperationFailedError("create encryptor", err)
 	}
-	defer closeSnapshot()
+
+	decryptedReader, err := encryptor.Decrypt(bytes.NewReader(data))
+	if err != nil {
+		m.metrics.restoreErrors.Inc()
+		return api.NewOperationFailedError("decrypt backup", err)
+	}
+	defer decryptedReader.Close()
+
+	// Decompress data
+	compressor, err := NewCompressor(metadata.Compression)
+	if err != nil {
+		m.metrics.restoreErrors.Inc()
+		return api.NewOperationFailedError("create compressor", err)
+	}
+
+	decompressedReader, err := compressor.Decompress(decryptedReader)
+	if err != nil {
+		m.metrics.restoreErrors.Inc()
+		return api.NewOperationFailedError("decompress backup", err)
+	}
+	defer decompressedReader.Close()
 
 	// Decode backup
 	var backup Backup
-	decoder := json.NewDecoder(plain)
+	decoder := json.NewDecoder(decompressedReader)
 	if err := decoder.Decode(&backup); err != nil {
 		m.metrics.restoreErrors.Inc()
 		return api.NewDecodeError("backup.RestoreBackup", "backup", err)
-	}
-
-	// A backup with no shards would restore nothing; refuse it rather than
-	// report success.
-	if len(backup.Shards) == 0 {
-		m.metrics.restoreErrors.Inc()
-		return &NoShardsError{Op: "backup.RestoreBackup", BackupID: backupID}
 	}
 
 	// Restore each shard
@@ -744,10 +674,6 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 	}
 	m.mu.RUnlock()
 
-	if err := ValidateBackupID(backupID); err != nil {
-		return nil, err
-	}
-
 	m.logger.WithField("backup_id", backupID).Info("Starting backup verification")
 
 	result := &VerificationResult{
@@ -808,53 +734,91 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 		return result, nil
 	}
 
-	// Step 4: Undo the compression and encryption layers in the order the
-	// backup's format version wrote them.
-	plain, closeSnapshot, stage, err := m.openSnapshot(data, metadata)
+	// Step 4: Verify compression format is valid
+	compressor, err := NewCompressor(metadata.Compression)
 	if err != nil {
 		result.Valid = false
-		switch stage {
-		case stageCompressor:
-			result.Message = "Invalid compression format"
-			result.Errors = append(result.Errors, fmt.Sprintf("compression error: %v", err))
-		case stageEncryptor:
+		result.Message = "Invalid compression format"
+		result.Errors = append(result.Errors, fmt.Sprintf("compression error: %v", err))
+		return result, nil
+	}
+
+	// Step 5: Verify encryption headers if encrypted
+	if metadata.Encryption != EncryptionNone {
+		encryptor, err := NewEncryptor(metadata.Encryption, m.config.EncryptionKey)
+		if err != nil {
+			result.Valid = false
 			result.Message = "Invalid encryption configuration"
 			result.Errors = append(result.Errors, fmt.Sprintf("encryption error: %v", err))
-		case stageDecrypt:
+			return result, nil
+		}
+
+		// Try to decrypt to verify encryption headers
+		decryptedReader, err := encryptor.Decrypt(bytes.NewReader(data))
+		if err != nil {
+			result.Valid = false
 			result.Message = "Encryption verification failed"
 			result.Errors = append(result.Errors, fmt.Sprintf("decryption error: %v", err))
-		default:
+			return result, nil
+		}
+		defer decryptedReader.Close()
+
+		// Decompress the decrypted data
+		decompressedReader, err := compressor.Decompress(decryptedReader)
+		if err != nil {
+			result.Valid = false
 			result.Message = "Decompression failed"
 			result.Errors = append(result.Errors, fmt.Sprintf("decompression error: %v", err))
+			return result, nil
 		}
-		return result, nil
-	}
-	defer closeSnapshot()
+		defer decompressedReader.Close()
 
-	// Step 5: Try to decode the backup structure
-	var backup Backup
-	decoder := json.NewDecoder(plain)
-	if err := decoder.Decode(&backup); err != nil {
-		result.Valid = false
-		result.Message = "Failed to decode backup structure"
-		result.Errors = append(result.Errors, fmt.Sprintf("decode error: %v", err))
-		return result, nil
-	}
-
-	// A backup with no shards restores nothing; RestoreBackup refuses
-	// it, so it is not valid. The object checksum matched, so
-	// ChecksumValid stays as it is.
-	if len(backup.Shards) == 0 {
-		result.Valid = false
-		result.Errors = append(result.Errors, "backup holds no shards")
-	}
-
-	// Verify checksums for each shard
-	for shardID, snapshot := range backup.Shards {
-		if !VerifyChecksum(snapshot.Data, snapshot.Checksum) {
+		// Try to decode backup structure
+		var backup Backup
+		decoder := json.NewDecoder(decompressedReader)
+		if err := decoder.Decode(&backup); err != nil {
 			result.Valid = false
-			result.ChecksumValid = false
-			result.Errors = append(result.Errors, fmt.Sprintf("shard %d checksum mismatch", shardID))
+			result.Message = "Failed to decode backup structure"
+			result.Errors = append(result.Errors, fmt.Sprintf("decode error: %v", err))
+			return result, nil
+		}
+
+		// Verify checksums for each shard
+		for shardID, snapshot := range backup.Shards {
+			if !VerifyChecksum(snapshot.Data, snapshot.Checksum) {
+				result.Valid = false
+				result.ChecksumValid = false
+				result.Errors = append(result.Errors, fmt.Sprintf("shard %d checksum mismatch", shardID))
+			}
+		}
+	} else {
+		// No encryption - decompress directly
+		decompressedReader, err := compressor.Decompress(bytes.NewReader(data))
+		if err != nil {
+			result.Valid = false
+			result.Message = "Decompression failed"
+			result.Errors = append(result.Errors, fmt.Sprintf("decompression error: %v", err))
+			return result, nil
+		}
+		defer decompressedReader.Close()
+
+		// Try to decode backup structure
+		var backup Backup
+		decoder := json.NewDecoder(decompressedReader)
+		if err := decoder.Decode(&backup); err != nil {
+			result.Valid = false
+			result.Message = "Failed to decode backup structure"
+			result.Errors = append(result.Errors, fmt.Sprintf("decode error: %v", err))
+			return result, nil
+		}
+
+		// Verify checksums for each shard
+		for shardID, snapshot := range backup.Shards {
+			if !VerifyChecksum(snapshot.Data, snapshot.Checksum) {
+				result.Valid = false
+				result.ChecksumValid = false
+				result.Errors = append(result.Errors, fmt.Sprintf("shard %d checksum mismatch", shardID))
+			}
 		}
 	}
 
@@ -887,24 +851,6 @@ func (m *BackupManager) ListBackups(ctx context.Context, limit int) (*BackupList
 	return m.listBackups(ctx, limit, "")
 }
 
-// getBackup reads one backup's metadata by ID. Only a backup whose metadata
-// object does not exist returns BackupNotFoundError; metadata that cannot be
-// read or decoded returns that error, so a storage failure is never reported
-// as a missing backup.
-func (m *BackupManager) getBackup(ctx context.Context, backupID string) (*Backup, error) {
-	m.mu.RLock()
-	if m.closed {
-		m.mu.RUnlock()
-		return nil, &ManagerClosedError{Op: "GetBackup"}
-	}
-	m.mu.RUnlock()
-
-	if err := ValidateBackupID(backupID); err != nil {
-		return nil, err
-	}
-	return m.getBackupMetadata(ctx, backupID)
-}
-
 // DeleteBackup deletes a backup.
 func (m *BackupManager) DeleteBackup(ctx context.Context, backupID string) error {
 	m.mu.RLock()
@@ -914,10 +860,6 @@ func (m *BackupManager) DeleteBackup(ctx context.Context, backupID string) error
 	}
 	m.mu.RUnlock()
 
-	if err := ValidateBackupID(backupID); err != nil {
-		return err
-	}
-
 	m.logger.WithField("backup_id", backupID).Info("Deleting backup")
 
 	if err := m.deleteBackup(ctx, backupID); err != nil {
@@ -925,36 +867,6 @@ func (m *BackupManager) DeleteBackup(ctx context.Context, backupID string) error
 	}
 
 	return nil
-}
-
-// hasBackupData reports whether the data of a backup is in the store,
-// whether or not its metadata is. A missing data key answers false with no
-// error; any other store error is returned.
-func (m *BackupManager) hasBackupData(ctx context.Context, backupID string) (bool, error) {
-	if backupID == "" {
-		return false, api.NewRequiredFieldError("backup ID")
-	}
-
-	m.mu.RLock()
-	if m.closed {
-		m.mu.RUnlock()
-		return false, &ManagerClosedError{Op: "HasBackupData"}
-	}
-	m.mu.RUnlock()
-
-	if err := ValidateBackupID(backupID); err != nil {
-		return false, err
-	}
-
-	reader, err := m.backend.GetWithContext(ctx, m.dataKey(backupID))
-	if err != nil {
-		if dberrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, api.NewOperationFailedError("check backup data", err)
-	}
-	_ = reader.Close()
-	return true, nil
 }
 
 // ApplyRetentionPolicy applies the configured retention policy.
@@ -1294,27 +1206,6 @@ func readUint32(r io.Reader) (uint32, error) {
 
 // Storage helper methods over the backup ObjectStore
 
-// persistent reports whether the manager's backups survive a process
-// restart. The mock backend keeps them in an in-process map, so it is not.
-func (m *BackupManager) persistent() bool {
-	if m == nil || m.config == nil {
-		return false
-	}
-	return !strings.EqualFold(m.config.StorageBackend, "mock")
-}
-
-// ValidateBackupID refuses a backup ID that is not a single path component:
-// "", ".", "..", any ID holding a slash or backslash, and any ID that
-// path.Clean would change. Keys are built with path.Join(prefix, id, ...),
-// so such an ID would reach keys outside the manager's prefix.
-func ValidateBackupID(id string) error {
-	if id == "" || id == "." || id == ".." ||
-		strings.ContainsAny(id, `/\`) || path.Clean(id) != id {
-		return &InvalidBackupIDError{ID: id}
-	}
-	return nil
-}
-
 // dataKey returns the storage key for backup data.
 func (m *BackupManager) dataKey(backupID string) string {
 	return path.Join(m.prefix, backupID, "data")
@@ -1323,27 +1214,6 @@ func (m *BackupManager) dataKey(backupID string) string {
 // metadataKey returns the storage key for backup metadata.
 func (m *BackupManager) metadataKey(backupID string) string {
 	return path.Join(m.prefix, backupID, "metadata.json")
-}
-
-// backupMetadataOnly returns the copy of a backup that is stored as
-// metadata.json: every shard keeps its ID, index, term, checksum and size but
-// not its Data, which is stored only in the data object (encrypted when the
-// backup is). It never modifies b.
-func backupMetadataOnly(b *Backup) *Backup {
-	meta := *b
-	if b.Shards != nil {
-		meta.Shards = make(map[uint64]*ShardSnapshot, len(b.Shards))
-		for id, s := range b.Shards {
-			if s == nil {
-				meta.Shards[id] = nil
-				continue
-			}
-			shard := *s
-			shard.Data = nil
-			meta.Shards[id] = &shard
-		}
-	}
-	return &meta
 }
 
 // uploadBackup uploads a backup to the storage backend.
@@ -1361,8 +1231,7 @@ func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader
 	}
 
 	// Upload metadata
-	// Snapshot payloads stay out of the metadata: they live only in the data object.
-	metadataBytes, err := json.Marshal(backupMetadataOnly(backup))
+	metadataBytes, err := json.Marshal(backup)
 	if err != nil {
 		return api.NewOperationFailedError("marshal backup metadata", err)
 	}
@@ -1397,19 +1266,15 @@ func (m *BackupManager) downloadBackup(ctx context.Context, backupID string) (io
 	return reader, nil
 }
 
-// deleteBackup removes a backup from the storage backend. The metadata is
-// deleted first: a failed metadata delete stops before the data is touched
-// and is returned, so a listed backup always has its data. A metadata key
-// that is already gone does not stop the data delete, so a re-delete stays
-// idempotent.
+// deleteBackup removes a backup from the storage backend.
 func (m *BackupManager) deleteBackup(ctx context.Context, backupID string) error {
 	if backupID == "" {
 		return api.NewRequiredFieldError("backup ID")
 	}
 
 	// Delete metadata first, then data
-	if err := m.backend.DeleteWithContext(ctx, m.metadataKey(backupID)); err != nil && !dberrors.IsNotFound(err) {
-		return api.NewOperationFailedError("delete backup metadata", err)
+	if err := m.backend.DeleteWithContext(ctx, m.metadataKey(backupID)); err != nil {
+		m.logger.WithError(err).Warn("Failed to delete backup metadata")
 	}
 
 	if err := m.backend.DeleteWithContext(ctx, m.dataKey(backupID)); err != nil {
@@ -1499,9 +1364,6 @@ func (m *BackupManager) getBackupMetadata(ctx context.Context, backupID string) 
 
 	reader, err := m.backend.GetWithContext(ctx, m.metadataKey(backupID))
 	if err != nil {
-		if dberrors.IsNotFound(err) {
-			return nil, &BackupNotFoundError{ID: backupID}
-		}
 		return nil, api.NewOperationFailedError("get backup metadata", err)
 	}
 	defer reader.Close()
