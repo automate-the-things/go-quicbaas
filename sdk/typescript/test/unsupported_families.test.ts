@@ -88,7 +88,6 @@ const wailsUnboundFamilies: Array<[string, string]> = [
   wailsUnbound('tenantBarrier', 'tenantBarrierStatus'),
   wailsUnbound('ceremony', 'claimCertComplete'),
   wailsUnbound('cluster', 'status'),
-  wailsUnbound('seal', 'status'),
 ];
 
 describe('wails transport — families without a binding', () => {
