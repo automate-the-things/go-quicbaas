@@ -18,6 +18,8 @@ import (
 	"context"
 	"testing"
 
+	qrdbrag "github.com/jeremyhahn/go-qrdb/pkg/rag"
+	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -58,4 +60,39 @@ func TestQRDBRAG_ColonIDPairsCannotShareChunkKeys(t *testing.T) {
 	// IDs without the separator keep distinct keys.
 	assert.NotEqual(t, qrdbRAGChunkKey("a", "bc", 0), qrdbRAGChunkKey("ab", "c", 0))
 	require.NoError(t, qrdbRAGCheckIDs("a", "bc"))
+}
+
+// TestQRDBRAG_KeyFormatsMatchGoQRDBIngestorExactly ingests through go-qrdb's
+// own Ingestor alone, over fake stores, and requires the KV keys and vector
+// IDs it writes to equal the node's copies of its formats exactly: a format
+// change or a new per-document key in go-qrdb fails here.
+func TestQRDBRAG_KeyFormatsMatchGoQRDBIngestorExactly(t *testing.T) {
+	const text = "First paragraph about apples.\n\nSecond paragraph about rivers.\n\nThird paragraph about mountains."
+	for _, tc := range []struct{ namespace, docID string }{
+		{"docs", "doc-1"},
+		{"ns.v2", "file_a.go"},
+		{"team-x", "notes_2026"},
+	} {
+		t.Run(tc.namespace+"/"+tc.docID, func(t *testing.T) {
+			vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
+			kv := &fakeRAGKV{m: map[string][]byte{}}
+			in := qrdbrag.NewIngestor(&fakeRAGEmbedder{}, vec, kv, 0)
+			res, err := in.Ingest(context.Background(), &qrdbrag.IngestRequest{
+				Document:    &qrdbrag.Document{ID: tc.docID, Text: text},
+				Namespace:   tc.namespace,
+				ChunkConfig: &chunker.Config{Strategy: "paragraph", ChunkSize: 60, MinSize: 1},
+			})
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, res.ChunkCount, 2)
+
+			wantKeys := []string{qrdbRAGDocMetaKey(tc.namespace, tc.docID)}
+			var wantIDs []uint64
+			for i := 0; i < res.ChunkCount; i++ {
+				wantKeys = append(wantKeys, qrdbRAGChunkKey(tc.namespace, tc.docID, i))
+				wantIDs = append(wantIDs, qrdbRAGChunkVectorID(tc.namespace, tc.docID, i))
+			}
+			assert.ElementsMatch(t, wantKeys, qrdbRAGTestKeys(kv, ""))
+			assert.ElementsMatch(t, wantIDs, qrdbRAGTestVectorIDs(vec))
+		})
+	}
 }
