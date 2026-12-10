@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -244,6 +245,36 @@ func TestObjectSDK_ListRefusesNamespaceArgument(t *testing.T) {
 	require.Error(t, cmd.Args(cmd, []string{"mybucket"}))
 	require.NoError(t, cmd.Args(cmd, nil))
 	assert.NotNil(t, cmd.Flags().Lookup("prefix"))
+}
+
+// TestObjectSDK_ListByTenantRequiresExplicitTenant pins that list-by-tenant
+// refuses to run on the root --tenant flag's default and runs once --tenant
+// is given.
+func TestObjectSDK_ListByTenantRequiresExplicitTenant(t *testing.T) {
+	newRoot := func() *cobra.Command {
+		root := &cobra.Command{Use: "quicbaas", SilenceUsage: true, SilenceErrors: true}
+		root.PersistentFlags().StringVar(&globalTenantID, "tenant", "default-tenant", "tenant")
+		object := &cobra.Command{Use: "object"}
+		object.AddCommand(newObjectListByTenantCommand())
+		root.AddCommand(object)
+		return root
+	}
+
+	fake := &fakeObjectSDK{}
+	useFakeObjectSDK(t, fake)
+
+	root := newRoot()
+	root.SetArgs([]string{"object", "list-by-tenant"})
+	err := root.Execute()
+	require.ErrorIs(t, err, errListByTenantNeedsTenant)
+	assert.Contains(t, err.Error(), "requires an explicit --tenant")
+	assert.Nil(t, fake.byTenantRq, "no request is sent without --tenant")
+
+	root = newRoot()
+	root.SetArgs([]string{"object", "list-by-tenant", "--tenant", "tenant-a"})
+	require.NoError(t, root.Execute())
+	require.NotNil(t, fake.byTenantRq)
+	assert.Equal(t, "tenant-a", fake.byTenantRq.TenantID)
 }
 
 func TestObjectSDK_ConvertersMapFields(t *testing.T) {
