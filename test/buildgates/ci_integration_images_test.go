@@ -128,12 +128,14 @@ func TestIntegrationTestPrebuiltBuildsNothing(t *testing.T) {
 func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	const (
 		uploadPin   = "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f"
-		downloadPin = "actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53"
-		artifact    = "integration-images"
-		builderStep = "Create the ci.slice image builder (self-hosted)"
+		downloadPin = "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
+		artifact    = "integration-test-image-${{ github.run_attempt }}"
+		hosted      = "runner.environment == 'github-hosted'"
+		shardMake   = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
 	)
 	type step struct {
 		Name string         `yaml:"name"`
+		If   string         `yaml:"if"`
 		Uses string         `yaml:"uses"`
 		Run  string         `yaml:"run"`
 		With map[string]any `yaml:"with"`
@@ -165,16 +167,21 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		return nil
 	}
 
+	// The integration-image job builds the test-runner image once (beside
+	// the template's own node-image build) and hands it over as an artifact.
 	producer, ok := wf.Jobs["integration-image"]
 	if !ok {
 		t.Fatal("ci.yml has no integration-image job: the integration images must be built once per run")
 	}
+	if !strings.Contains(producer.Env["IT_TEST_IMAGE"], "-image") {
+		t.Errorf("integration-image env IT_TEST_IMAGE = %q; it must name the run's one test-runner image", producer.Env["IT_TEST_IMAGE"])
+	}
 	var builds, saves, uploads bool
 	for _, s := range producer.Steps {
-		if strings.Contains(s.Run, "make integration-images") {
+		if strings.Contains(s.Run, "make integration-images") && strings.Contains(s.If, hosted) {
 			builds = true
 		}
-		if strings.Contains(s.Run, "docker save") && strings.Contains(s.Run, "$IT_IMAGE") && strings.Contains(s.Run, "$IT_TEST_IMAGE") {
+		if strings.Contains(s.Run, `docker save "$IT_TEST_IMAGE"`) && strings.Contains(s.Run, "it-test.tar.gz") {
 			saves = true
 		}
 		if strings.HasPrefix(s.Uses, uploadPin) && s.With["name"] == artifact {
@@ -182,15 +189,18 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		}
 	}
 	if !builds {
-		t.Error("integration-image does not run make integration-images")
+		t.Errorf("integration-image does not run make integration-images on a hosted runner (if: %s)", hosted)
 	}
 	if !saves {
-		t.Error("integration-image does not docker save both $IT_IMAGE and $IT_TEST_IMAGE")
+		t.Error(`integration-image does not docker save "$IT_TEST_IMAGE" to it-test.tar.gz`)
 	}
 	if !uploads {
 		t.Errorf("integration-image does not upload artifact %q with %s", artifact, uploadPin)
 	}
 
+	// Each hosted shard downloads that artifact, loads and tags it, and runs
+	// make integration-test with IT_PREBUILT=1; no shard builds the
+	// test-runner image itself.
 	shard, ok := wf.Jobs["integration"]
 	if !ok {
 		t.Fatal("ci.yml has no integration job")
@@ -201,24 +211,34 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	if !strings.Contains(shard.Env["IT_TEST_IMAGE"], "matrix.shard") {
 		t.Errorf("integration env IT_TEST_IMAGE = %q; each shard must tag its own copy (matrix.shard)", shard.Env["IT_TEST_IMAGE"])
 	}
-	var runsPrebuilt, downloads bool
-	for _, s := range shard.Steps {
-		if strings.Contains(s.Run, "make integration-test") &&
-			strings.Contains(s.Run, "IT_PREBUILT=1") && strings.Contains(s.Run, "IT_TEST_IMAGE=") {
-			runsPrebuilt = true
+	download, load, run := -1, -1, -1
+	for i, s := range shard.Steps {
+		if strings.HasPrefix(s.Uses, downloadPin) && s.With["name"] == artifact && strings.Contains(s.If, hosted) {
+			download = i
 		}
-		if strings.HasPrefix(s.Uses, downloadPin) && s.With["name"] == artifact {
-			downloads = true
+		if strings.Contains(s.Run, "it-test.tar.gz") && strings.Contains(s.Run, "docker load") &&
+			strings.Contains(s.Run, `docker tag "$SRC_TEST_IMAGE" "$IT_TEST_IMAGE"`) &&
+			strings.Contains(s.Run, `echo "IT_PREBUILT=1" >> "$GITHUB_ENV"`) && strings.Contains(s.If, hosted) {
+			load = i
 		}
-		if s.Name == builderStep {
-			t.Errorf("integration still has the step %q; a shard builds no image", builderStep)
+		if strings.Contains(s.Run, shardMake) && strings.Contains(s.Run, `IT_TEST_IMAGE="$IT_TEST_IMAGE"`) {
+			run = i
+		}
+		if strings.Contains(s.Run, "make integration-images") {
+			t.Errorf("integration step %q runs make integration-images; a shard loads the test-runner image, it does not build it", s.Name)
 		}
 	}
-	if !runsPrebuilt {
-		t.Error("integration does not run make integration-test with IT_PREBUILT=1 and IT_TEST_IMAGE=")
+	if download < 0 {
+		t.Errorf("integration does not download artifact %q with %s on a hosted runner", artifact, downloadPin)
 	}
-	if !downloads {
-		t.Errorf("integration does not download artifact %q with %s", artifact, downloadPin)
+	if load < 0 {
+		t.Error("integration does not load it-test.tar.gz, tag it as $IT_TEST_IMAGE and set IT_PREBUILT=1 on a hosted runner")
+	}
+	if run < 0 {
+		t.Errorf("integration does not run %s with IT_TEST_IMAGE=\"$IT_TEST_IMAGE\"", shardMake)
+	}
+	if download >= 0 && load >= 0 && run >= 0 && (download >= load || load >= run) {
+		t.Errorf("integration steps out of order: download %d, load %d, make %d; the image must be loaded before make integration-test", download, load, run)
 	}
 }
 
