@@ -273,6 +273,71 @@ func TestLocalStorage_ConfinesSymlinkedBackupDir(t *testing.T) {
 	assert.Equal(t, dataBytes, gotData)
 }
 
+func TestLocalStorage_RefusesSymlinkedBackupFiles(t *testing.T) {
+	ctx := context.Background()
+	base := filepath.Join(t.TempDir(), "backups")
+	store, err := NewLocalStorage(base)
+	require.NoError(t, err)
+
+	outside := t.TempDir()
+	metaBytes, err := json.Marshal(&Backup{ID: "files"})
+	require.NoError(t, err)
+	dataBytes := []byte("outside-data")
+	outsideMeta := filepath.Join(outside, "outside-metadata.json")
+	outsideData := filepath.Join(outside, "outside-data")
+	require.NoError(t, os.WriteFile(outsideMeta, metaBytes, 0o600))
+	require.NoError(t, os.WriteFile(outsideData, dataBytes, 0o600))
+
+	dir := filepath.Join(base, "files")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	require.NoError(t, os.Symlink(outsideMeta, filepath.Join(dir, "metadata.json")))
+	require.NoError(t, os.Symlink(outsideData, filepath.Join(dir, "data")))
+
+	var pathErr *BackupPathError
+
+	_, err = store.GetMetadata(ctx, "files")
+	require.Error(t, err)
+	assert.True(t, errors.As(err, &pathErr), "GetMetadata: %v", err)
+
+	rc, err := store.Download(ctx, "files")
+	if rc != nil {
+		_ = rc.Close()
+	}
+	require.Error(t, err)
+	assert.True(t, errors.As(err, &pathErr), "Download: %v", err)
+
+	err = store.Upload(ctx, &Backup{ID: "files"}, bytes.NewReader([]byte("new-data")))
+	require.Error(t, err)
+	assert.True(t, errors.As(err, &pathErr), "Upload: %v", err)
+
+	list, err := store.List(ctx, 0, "")
+	require.NoError(t, err)
+	for _, b := range list.Backups {
+		assert.NotEqual(t, "files", b.ID)
+	}
+
+	gotMeta, err := os.ReadFile(outsideMeta)
+	require.NoError(t, err)
+	assert.Equal(t, metaBytes, gotMeta)
+	gotData, err := os.ReadFile(outsideData)
+	require.NoError(t, err)
+	assert.Equal(t, dataBytes, gotData)
+}
+
+func TestLocalStorage_RefusesNonRegularMetadata(t *testing.T) {
+	ctx := context.Background()
+	base := filepath.Join(t.TempDir(), "backups")
+	store, err := NewLocalStorage(base)
+	require.NoError(t, err)
+
+	require.NoError(t, os.MkdirAll(filepath.Join(base, "dirmeta", "metadata.json"), 0o750))
+
+	_, err = store.GetMetadata(ctx, "dirmeta")
+	require.Error(t, err)
+	var pathErr *BackupPathError
+	assert.True(t, errors.As(err, &pathErr), "GetMetadata: %v", err)
+}
+
 const shardPayloadMarker = "shard-payload-marker"
 
 func newShardBackup(id string) *Backup {

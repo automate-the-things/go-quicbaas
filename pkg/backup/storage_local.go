@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -73,6 +74,58 @@ func (s *LocalStorage) backupDir(id string) (string, error) {
 	return dir, nil
 }
 
+// checkBackupFile refuses an existing <dir>/<name> that is a symlink or not
+// a regular file. A missing file is not an error.
+func checkBackupFile(dir, id, name string) error {
+	fi, err := os.Lstat(filepath.Join(dir, name))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return api.NewOperationFailedError("stat backup file", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return &BackupPathError{ID: id}
+	}
+	return nil
+}
+
+// openBackupFile opens <dir>/<name> only when it is a regular file inside
+// dir. The open goes through an os.Root, so a symlink swapped in after the
+// check cannot leave dir; a file opened for reading is checked again.
+func openBackupFile(dir, id, name string, flag int) (*os.File, error) {
+	if err := checkBackupFile(dir, id, name); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	file, err := root.OpenFile(name, flag, 0o666)
+	if err != nil {
+		return nil, err
+	}
+	if flag&(os.O_WRONLY|os.O_RDWR) == 0 {
+		fi, err := file.Stat()
+		if err != nil {
+			_ = file.Close()
+			return nil, err
+		}
+		if !fi.Mode().IsRegular() {
+			_ = file.Close()
+			return nil, &BackupPathError{ID: id}
+		}
+	}
+	return file, nil
+}
+
+// isBackupPathError reports whether err is a *BackupPathError.
+func isBackupPathError(err error) bool {
+	var pathErr *BackupPathError
+	return errors.As(err, &pathErr)
+}
+
 // Upload uploads a backup to local storage.
 func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Reader) error {
 	// Create backup directory
@@ -84,9 +137,16 @@ func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Rea
 		return api.NewOperationFailedError("create backup directory", err)
 	}
 
+	// Refuse a symlinked or non-regular file before writing either one.
+	if err := checkBackupFile(backupDir, backup.ID, "data"); err != nil {
+		return api.NewOperationFailedError("create data file", err)
+	}
+	if err := checkBackupFile(backupDir, backup.ID, "metadata.json"); err != nil {
+		return api.NewOperationFailedError("create metadata file", err)
+	}
+
 	// Write backup data
-	dataPath := filepath.Join(backupDir, "data")
-	dataFile, err := os.Create(dataPath)
+	dataFile, err := openBackupFile(backupDir, backup.ID, "data", os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return api.NewOperationFailedError("create data file", err)
 	}
@@ -99,8 +159,7 @@ func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Rea
 	backup.Size = size
 
 	// Write metadata
-	metadataPath := filepath.Join(backupDir, "metadata.json")
-	metadataFile, err := os.Create(metadataPath)
+	metadataFile, err := openBackupFile(backupDir, backup.ID, "metadata.json", os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return api.NewOperationFailedError("create metadata file", err)
 	}
@@ -121,9 +180,11 @@ func (s *LocalStorage) Download(ctx context.Context, backupID string) (io.ReadCl
 	if err != nil {
 		return nil, err
 	}
-	dataPath := filepath.Join(backupDir, "data")
-	file, err := os.Open(dataPath)
+	file, err := openBackupFile(backupDir, backupID, "data", os.O_RDONLY)
 	if err != nil {
+		if isBackupPathError(err) {
+			return nil, err
+		}
 		if os.IsNotExist(err) {
 			return nil, api.NewNotFoundError("backup", backupID)
 		}
@@ -206,9 +267,11 @@ func (s *LocalStorage) GetMetadata(ctx context.Context, backupID string) (*Backu
 	if err != nil {
 		return nil, err
 	}
-	metadataPath := filepath.Join(backupDir, "metadata.json")
-	file, err := os.Open(metadataPath)
+	file, err := openBackupFile(backupDir, backupID, "metadata.json", os.O_RDONLY)
 	if err != nil {
+		if isBackupPathError(err) {
+			return nil, err
+		}
 		if os.IsNotExist(err) {
 			return nil, api.NewNotFoundError("backup", backupID)
 		}
