@@ -67,7 +67,7 @@ func (f *fakeStoreResolver) Resolve(_ context.Context, tenantID string) (interfa
 	if f.sealed[tenantID] {
 		return nil, qrdbtenant.ErrTenantSealed
 	}
-	if qrdbtenant.IsSystemTenant(tenantID) {
+	if qrdbsdk.IsSystemTenant(tenantID) {
 		return f.shared, nil
 	}
 	if st, ok := f.stores[tenantID]; ok {
@@ -89,7 +89,7 @@ func (nilGetStore) Get(context.Context, string) ([]byte, error) { return nil, ni
 func TestTenantRoutingKVStore_NilGetTranslatedToNotFound(t *testing.T) {
 	resolver := newFakeStoreResolver(nilGetStore{})
 	kv := newTenantRoutingKVStore(resolver)
-	ctx := tenantctx.WithTenant(context.Background(), qrdbtenant.SystemTenantID)
+	ctx := tenantctx.WithTenant(context.Background(), qrdbsdk.SystemTenantID)
 
 	_, err := kv.Get(ctx, "__iam:any")
 	if !dberrors.IsNotFound(err) {
@@ -210,7 +210,7 @@ func TestTenantRoutingKVStore_MissingKeyNotFound(t *testing.T) {
 	shared := kvstore.NewMemory()
 	resolver := newFakeStoreResolver(shared)
 	kv := newTenantRoutingKVStore(resolver)
-	ctx := tenantctx.WithTenant(context.Background(), qrdbtenant.SystemTenantID)
+	ctx := tenantctx.WithTenant(context.Background(), qrdbsdk.SystemTenantID)
 
 	_, err := kv.Get(ctx, "__iam:missing")
 	if err == nil {
@@ -226,7 +226,7 @@ func TestTenantRoutingKVStore_SuccessPaths(t *testing.T) {
 	shared := kvstore.NewMemory()
 	resolver := newFakeStoreResolver(shared)
 	kv := newTenantRoutingKVStore(resolver)
-	ctx := tenantctx.WithTenant(context.Background(), qrdbtenant.SystemTenantID)
+	ctx := tenantctx.WithTenant(context.Background(), qrdbsdk.SystemTenantID)
 
 	if err := kv.Put(ctx, "__iam:k1", []byte("v1")); err != nil {
 		t.Fatalf("Put: %v", err)

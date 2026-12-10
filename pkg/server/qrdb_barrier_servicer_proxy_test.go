@@ -64,17 +64,12 @@ func (b *statusOnlyBarrier) BarrierStatus(context.Context) (*qrdbsdk.BarrierStat
 // adminBarrier records the Shamir administrative calls the proxy forwards.
 type adminBarrier struct {
 	statusOnlyBarrier
-	rekeys, recoveries atomic.Int32
+	recoveries atomic.Int32
 }
 
-func (b *adminBarrier) BarrierRekey(_ context.Context, threshold, total int) (*qrdbsdk.ShamirInitInfo, error) {
-	b.rekeys.Add(1)
-	return &qrdbsdk.ShamirInitInfo{Threshold: threshold, TotalShares: total, ShareCount: total}, nil
-}
-
-func (b *adminBarrier) BarrierGenerateRecoveryKeys(_ context.Context, threshold, total int) (*qrdbsdk.RecoveryKeysInfo, error) {
+func (b *adminBarrier) BarrierGenerateRecoveryKeys(_ context.Context, threshold int, _ seal.FactorPolicy) (*qrdbsdk.RecoveryKeysInfo, error) {
 	b.recoveries.Add(1)
-	return &qrdbsdk.RecoveryKeysInfo{Threshold: threshold, Total: total, ShareCount: total}, nil
+	return &qrdbsdk.RecoveryKeysInfo{Threshold: threshold, Total: threshold, ShareCount: threshold}, nil
 }
 
 // concurrentStatusBarrier answers BarrierStatus without shared mutable
@@ -268,15 +263,11 @@ func TestQRDBBarrierAdminOverTCP_ReachesPublishedServicer(t *testing.T) {
 	s.publishBarrierServicer(backing)
 	ctx := context.Background()
 
-	if _, err := client.BarrierRekey(ctx, &qrdbv1.BarrierRekeyRequest{Threshold: 3, Total: 5, SoPin: "123456"}); err != nil {
-		t.Fatalf("BarrierRekey with an SO PIN: %v (code %s)", err, status.Code(err))
-	}
-	if _, err := client.BarrierRecoveryGenerate(ctx, &qrdbv1.BarrierRecoveryGenerateRequest{Threshold: 3, Total: 5, SoPin: "123456"}); err != nil {
+	if _, err := client.BarrierRecoveryGenerate(ctx, &qrdbv1.BarrierRecoveryGenerateRequest{Threshold: 3, SoPin: "123456"}); err != nil {
 		t.Fatalf("BarrierRecoveryGenerate with an SO PIN: %v (code %s)", err, status.Code(err))
 	}
-	if backing.rekeys.Load() != 1 || backing.recoveries.Load() != 1 {
-		t.Fatalf("the published servicer must see one rekey and one recovery-generate, got %d and %d",
-			backing.rekeys.Load(), backing.recoveries.Load())
+	if backing.recoveries.Load() != 1 {
+		t.Fatalf("the published servicer must see one recovery-generate, got %d", backing.recoveries.Load())
 	}
 }
 

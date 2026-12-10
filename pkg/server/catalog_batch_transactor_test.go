@@ -32,6 +32,22 @@ func (r *recordingBatch) ImportFile(context.Context, string, io.Reader, transpor
 	return nil, errors.New("not used")
 }
 
+func (r *recordingBatch) ImportBegin(context.Context, transport.ImportOptions) (string, error) {
+	return "", errors.New("not used")
+}
+
+func (r *recordingBatch) ImportAppend(context.Context, string, uint64, []byte) error {
+	return errors.New("not used")
+}
+
+func (r *recordingBatch) ImportCommit(context.Context, string) (*transport.ImportResult, error) {
+	return nil, errors.New("not used")
+}
+
+func (r *recordingBatch) ImportAbort(context.Context, string) error {
+	return errors.New("not used")
+}
+
 func putOps() []transport.Op {
 	return []transport.Op{
 		{Type: transport.OpPut, Key: []byte("a"), Value: []byte("1")},

@@ -138,7 +138,7 @@ func TestBuildQRDBConfig_SPIFFETrustDomainReachesNode(t *testing.T) {
 
 		qcfg := mustBuildQRDBConfig(t, cfg, clusterMode)
 
-		assert.Equal(t, testTrustDomain, qcfg.Auth.SPIFFETrustDomain,
+		assert.Equal(t, testTrustDomain, qcfg.Auth.ClusterTrustDomain,
 			"clusterMode=%v: the node must pin the configured trust domain", clusterMode)
 	}
 }
@@ -149,7 +149,7 @@ func TestBuildQRDBConfig_SPIFFETrustDomainReachesNode(t *testing.T) {
 func TestBuildQRDBConfig_SPIFFETrustDomainUnsetLeavesNodeUnpinned(t *testing.T) {
 	qcfg := mustBuildQRDBConfig(t, &config.Config{}, false)
 
-	assert.Empty(t, qcfg.Auth.SPIFFETrustDomain)
+	assert.Empty(t, qcfg.Auth.ClusterTrustDomain)
 }
 
 // TestBuildQRDBConfig_NoNativeQUICListener pins that the embedded node never

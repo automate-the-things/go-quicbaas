@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsecure "github.com/jeremyhahn/go-qrdb/pkg/secure"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -87,7 +88,7 @@ func buildTestBarrierRegistry(t *testing.T) *qrdbsdk.BarrierRegistry {
 	ctx := context.Background()
 	log := slog.Default()
 
-	sysStrategy, err := qrdbsdk.NewSoftwareStrategy([]byte("test-sys-pass"))
+	sysStrategy, err := qrdbsdk.NewSoftwareStrategy(ctx, []byte("test-sys-pass"))
 	require.NoError(t, err)
 
 	sysBarrier, err := qrdbsdk.NewStorageBarrier(
@@ -166,7 +167,7 @@ func TestTenantCredentialRouting_NoTenant_UsesSystemService(t *testing.T) {
 	sv, err := resolver.Resolve(context.Background(), "credential://my-cred")
 	require.NoError(t, err)
 	defer sv.Clear()
-	assert.Equal(t, "system-value", sv.String(), "no-tenant context must return system-scoped value")
+	assert.Equal(t, "system-value", secretValueString(t, sv), "no-tenant context must return system-scoped value")
 }
 
 // TestTenantCredentialRouting_UnknownTenant_ConsultsRegistry verifies that a
@@ -181,7 +182,7 @@ func TestTenantCredentialRouting_UnknownTenant_ConsultsRegistry(t *testing.T) {
 	require.Error(t, err,
 		"unknown tenant must return an error — the barrier registry was consulted")
 	if sv != nil {
-		assert.NotEqual(t, "system-value", sv.String(),
+		assert.NotEqual(t, "system-value", secretValueString(t, sv),
 			"a tenant must never be served the system value")
 	}
 }
@@ -194,7 +195,7 @@ func TestTenantCredentialRouting_TenantIsolation(t *testing.T) {
 	reg := buildTestBarrierRegistry(t)
 
 	// Register tenant-a with its own in-memory barrier.
-	tenantAStrategy, err := qrdbsdk.NewSoftwareStrategy([]byte("tenant-a-pass"))
+	tenantAStrategy, err := qrdbsdk.NewSoftwareStrategy(ctx, []byte("tenant-a-pass"))
 	require.NoError(t, err)
 	tb, err := reg.RegisterTenant(ctx, "tenant-a",
 		qrdbsdk.NewMemoryBackend(),
@@ -217,16 +218,16 @@ func TestTenantCredentialRouting_TenantIsolation(t *testing.T) {
 	sv, err := resolver.Resolve(ctxA, "credential://db-password")
 	require.NoError(t, err)
 	defer sv.Clear()
-	assert.Equal(t, "tenant-a-secret", sv.String(),
+	assert.Equal(t, "tenant-a-secret", secretValueString(t, sv),
 		"tenant-a context must return the credential from tenant-a's store")
-	assert.NotEqual(t, "system-value", sv.String(),
+	assert.NotEqual(t, "system-value", secretValueString(t, sv),
 		"tenant-a context must NOT return the system value")
 
 	// The system store still holds its own value.
 	sysSV, err := resolver.Resolve(ctx, "credential://db-password")
 	require.NoError(t, err)
 	defer sysSV.Clear()
-	assert.Equal(t, "system-value", sysSV.String())
+	assert.Equal(t, "system-value", secretValueString(t, sysSV))
 
 	// tenant-b context → fails because tenant-b is not registered.
 	ctxB := tenantctx.WithTenant(ctx, "tenant-b")
@@ -260,8 +261,8 @@ func TestBuildSecretRegistry_SystemScopedResolverRegistered(t *testing.T) {
 	// Inject a credential resolver that claims credential:// URIs —
 	// simulating what buildSecretRegistry does when svcs.Credential is present.
 	reg := qrdbsecret.NewResolverRegistry()
-	reg.Register(qrdbsecret.NewCredentialResolver(func(_ context.Context, _ string) ([]byte, error) {
-		return []byte("injected-value"), nil
+	reg.Register(qrdbsecret.NewCredentialResolver(func(_ context.Context, _ string) (*qrdbsecure.Buffer, error) {
+		return qrdbsecure.NewBufferFromBytes([]byte("injected-value"))
 	}))
 	srv.secretRegistry = reg
 
@@ -272,5 +273,5 @@ func TestBuildSecretRegistry_SystemScopedResolverRegistered(t *testing.T) {
 	// Resolve must return the injected value.
 	sv, err := srv.secretRegistry.Resolve(context.Background(), "credential://my-cred")
 	require.NoError(t, err)
-	assert.Equal(t, "injected-value", sv.String())
+	assert.Equal(t, "injected-value", secretValueString(t, sv))
 }
