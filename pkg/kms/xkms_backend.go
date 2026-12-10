@@ -896,8 +896,8 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 	// versions, so on failure it is removed and the rotation fails.
 	if reg := kb.keyRegistry(); reg != nil {
 		if err := reg.Put(ctx, kb.versionRecordKey(keyID), []byte(strconv.Itoa(newVersion))); err != nil {
-			_ = deleteXKMSKey(ctx, attrs)
-			return nil, fmt.Errorf("xkms key registry: record version %d of %q: %w", newVersion, keyID, err)
+			recordErr := fmt.Errorf("xkms key registry: record version %d of %q: %w", newVersion, keyID, err)
+			return nil, kb.rollbackUnrecordedXKMSVersion(ctx, attrs, recordErr)
 		}
 	}
 
@@ -925,6 +925,30 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 	// The caller gets a snapshot; the cached record stays behind the lock.
 	result := *latest
 	return &result, nil
+}
+
+// rollbackUnrecordedXKMSVersion removes a rotated version whose version record
+// could not be written: it deletes the key from this backend and releases its
+// ownership claim, so a leftover version does not block later rotations. It
+// returns recordErr joined with any delete or release failure.
+func (kb *XKMSBackend) rollbackUnrecordedXKMSVersion(ctx context.Context, attrs *kctypes.KeyAttributes, recordErr error) error {
+	// The record write can fail because the request's context ended; the
+	// cleanup must still run, bounded on its own.
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), xkmsRollbackTimeout)
+	defer cancel()
+	// go-xkms resolves the backend from attrs.Backend and falls back to its
+	// default backend; delete from the backend that created the key.
+	cleanup := *attrs
+	cleanup.Backend = string(kb.backendType)
+	errs := []error{recordErr}
+	if err := deleteXKMSKey(cleanupCtx, &cleanup); err != nil &&
+		!stderrors.Is(err, xkms.ErrKeyNotFound) && !stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
+		errs = append(errs, fmt.Errorf("xkms: roll back version %q: delete: %w", attrs.CN, err))
+	}
+	if _, err := kb.releaseXKMSKey(cleanupCtx, attrs); err != nil && !stderrors.Is(err, ErrKeyNotFound) {
+		errs = append(errs, fmt.Errorf("xkms: roll back version %q: release claim: %w", attrs.CN, err))
+	}
+	return stderrors.Join(errs...)
 }
 
 // buildVersionedKeyID creates a versioned key identifier.
