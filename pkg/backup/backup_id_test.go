@@ -16,8 +16,10 @@ package backup
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -269,4 +271,61 @@ func TestLocalStorage_ConfinesSymlinkedBackupDir(t *testing.T) {
 	gotData, err := os.ReadFile(filepath.Join(outside, "data"))
 	require.NoError(t, err)
 	assert.Equal(t, dataBytes, gotData)
+}
+
+const shardPayloadMarker = "shard-payload-marker"
+
+func newShardBackup(id string) *Backup {
+	return &Backup{
+		ID: id,
+		Shards: map[uint64]*ShardSnapshot{
+			1: {ShardID: 1, Index: 7, Term: 2, Data: []byte(shardPayloadMarker), Checksum: "sum", Size: int64(len(shardPayloadMarker))},
+		},
+	}
+}
+
+func assertMetadataCarriesNoShardData(t *testing.T, metadata []byte, caller *Backup) {
+	t.Helper()
+	encoded := base64.StdEncoding.EncodeToString([]byte(shardPayloadMarker))
+	assert.NotContains(t, string(metadata), encoded)
+	assert.NotContains(t, string(metadata), shardPayloadMarker)
+
+	var stored Backup
+	require.NoError(t, json.Unmarshal(metadata, &stored))
+	require.NotNil(t, stored.Shards[1])
+	assert.Nil(t, stored.Shards[1].Data)
+	assert.Equal(t, uint64(1), stored.Shards[1].ShardID)
+	assert.Equal(t, uint64(7), stored.Shards[1].Index)
+	assert.Equal(t, "sum", stored.Shards[1].Checksum)
+
+	assert.Equal(t, []byte(shardPayloadMarker), caller.Shards[1].Data, "the caller's backup keeps its shard data")
+}
+
+func TestUploadBackup_MetadataCarriesNoShardData(t *testing.T) {
+	manager, backend := newBackupIDTestManager(t, "backups")
+	b := newShardBackup("backup-" + uuid.New().String())
+
+	require.NoError(t, manager.uploadBackup(context.Background(), b, bytes.NewReader([]byte("data"))))
+
+	rc, err := backend.Get(manager.metadataKey(b.ID))
+	require.NoError(t, err)
+	metadata, err := io.ReadAll(rc)
+	require.NoError(t, rc.Close())
+	require.NoError(t, err)
+
+	assertMetadataCarriesNoShardData(t, metadata, b)
+}
+
+func TestLocalStorage_MetadataCarriesNoShardData(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "backups")
+	store, err := NewLocalStorage(base)
+	require.NoError(t, err)
+	b := newShardBackup("backup-" + uuid.New().String())
+
+	require.NoError(t, store.Upload(context.Background(), b, bytes.NewReader([]byte("data"))))
+
+	metadata, err := os.ReadFile(filepath.Join(base, b.ID, "metadata.json"))
+	require.NoError(t, err)
+
+	assertMetadataCarriesNoShardData(t, metadata, b)
 }
