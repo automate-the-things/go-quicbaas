@@ -11,6 +11,8 @@ package service
 import (
 	"context"
 	"errors"
+	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -1203,7 +1205,7 @@ func TestResolveShardID_Zero(t *testing.T) {
 
 func TestEnsureHNSWIndex_AlreadyExists(t *testing.T) {
 	svc, _, _, mockIndex := newVecSvcWithSDK(t, "test-ns", 128)
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.Equal(t, mockIndex, index)
 }
@@ -1212,9 +1214,9 @@ func TestEnsureHNSWIndex_NoFactory(t *testing.T) {
 	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 128)
 	svc.indexFactory = nil
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
-	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.Error(t, err)
 	var qbErr *qbErrors.QBError
 	require.True(t, errors.As(err, &qbErr))
@@ -1223,14 +1225,14 @@ func TestEnsureHNSWIndex_NoFactory(t *testing.T) {
 
 func TestEnsureHNSWIndex_NamespaceNotFound(t *testing.T) {
 	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 128)
-	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "nonexistent-ns")
+	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "nonexistent-ns")
 	require.Error(t, err)
 }
 
 func TestEnsureHNSWIndex_CreateAndLoadVectors(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
@@ -1243,7 +1245,7 @@ func TestEnsureHNSWIndex_CreateAndLoadVectors(t *testing.T) {
 		}, nil
 	}
 
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.NotNil(t, index)
 }
@@ -1251,14 +1253,14 @@ func TestEnsureHNSWIndex_CreateAndLoadVectors(t *testing.T) {
 func TestEnsureHNSWIndex_DotProductMetric(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
 		return &interfaces.VectorNamespaceInfo{Name: ns, Dimension: 3, DistanceMetric: "DOT_PRODUCT"}, nil
 	}
 
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.NotNil(t, index)
 }
@@ -1266,13 +1268,13 @@ func TestEnsureHNSWIndex_DotProductMetric(t *testing.T) {
 func TestEnsureHNSWIndex_DefaultL2Metric(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
 		return &interfaces.VectorNamespaceInfo{Name: ns, Dimension: 3, DistanceMetric: "UNKNOWN"}, nil
 	}
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.NotNil(t, index)
 }
@@ -1280,7 +1282,7 @@ func TestEnsureHNSWIndex_DefaultL2Metric(t *testing.T) {
 func TestEnsureHNSWIndex_FactoryCreateError(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, _ string) (*interfaces.VectorNamespaceInfo, error) {
@@ -1291,7 +1293,7 @@ func TestEnsureHNSWIndex_FactoryCreateError(t *testing.T) {
 			return nil, errors.New("factory error")
 		},
 	}
-	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "create vector index")
 }
@@ -1299,7 +1301,7 @@ func TestEnsureHNSWIndex_FactoryCreateError(t *testing.T) {
 func TestEnsureHNSWIndex_ScanError(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, _ string) (*interfaces.VectorNamespaceInfo, error) {
@@ -1308,7 +1310,7 @@ func TestEnsureHNSWIndex_ScanError(t *testing.T) {
 	storage.scanNamespaceFn = func(_ context.Context, _ string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
 		return nil, errors.New("scan failed")
 	}
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.NotNil(t, index)
 }
@@ -1316,7 +1318,7 @@ func TestEnsureHNSWIndex_ScanError(t *testing.T) {
 func TestEnsureHNSWIndex_InsertError(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, _ string) (*interfaces.VectorNamespaceInfo, error) {
@@ -1328,7 +1330,7 @@ func TestEnsureHNSWIndex_InsertError(t *testing.T) {
 	failIndex := newVecMockVectorIndex()
 	failIndex.insertFn = func(_ uint64, _ []float32) error { return errors.New("insert failed") }
 	svc.indexFactory = newVecMockVectorIndexFactory(failIndex)
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.NotNil(t, index)
 }
@@ -1336,7 +1338,7 @@ func TestEnsureHNSWIndex_InsertError(t *testing.T) {
 func TestEnsureHNSWIndex_ConcurrentCreation(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	storage.getNamespaceInfoFn = func(_ context.Context, _ string) (*interfaces.VectorNamespaceInfo, error) {
@@ -1350,14 +1352,14 @@ func TestEnsureHNSWIndex_ConcurrentCreation(t *testing.T) {
 		createFn: func(_ *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
 			if callCount == 0 {
 				svc.indexMu.Lock()
-				svc.indexes["test-ns"] = existingIndex
+				svc.indexes[vectorIndexKey("", "test-ns")] = existingIndex
 				svc.indexMu.Unlock()
 			}
 			callCount++
 			return newVecMockVectorIndex(), nil
 		},
 	}
-	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "", "test-ns")
 	require.NoError(t, err)
 	assert.Equal(t, int64(99), index.Count())
 }
@@ -1526,7 +1528,7 @@ func TestUpsertVector_EnsureIndexFails(t *testing.T) {
 	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	// Remove index and set factory to nil so ensureIndex fails
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 	svc.indexFactory = nil
 
@@ -1640,7 +1642,7 @@ func TestBatchUpsert_NoSDKProvider(t *testing.T) {
 func TestBatchUpsert_EnsureIndexFails(t *testing.T) {
 	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 	svc.indexFactory = nil
 
@@ -1930,6 +1932,67 @@ func TestRebuildIndex_Synchronous(t *testing.T) {
 	assert.True(t, resp.Success)
 }
 
+// TestRebuildIndex_DeleteNamespaceBeforeScanAbortsJob covers the window
+// between the accepted async response and the scan: the replay log already
+// exists, so a DeleteNamespace there aborts the job, and the rebuilt index of
+// the deleted namespace is never published.
+func TestRebuildIndex_DeleteNamespaceBeforeScanAbortsJob(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	storage.scanNamespaceFn = func(_ context.Context, _ string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		return nil, nil
+	}
+	rebuilt := newVecMockVectorIndex()
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	svc.indexFactory = &vecMockVectorIndexFactory{createFn: func(_ *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return rebuilt, nil
+	}}
+	ctx := tenantctx.WithSystem(context.Background())
+	key := vectorIndexKey("", "test-ns")
+
+	resp, err := svc.RebuildIndex(ctx, &RebuildIndexRequest{Namespace: "test-ns", Async: true})
+	require.NoError(t, err)
+	require.Equal(t, "in_progress", resp.Status)
+
+	svc.indexMu.RLock()
+	logs := len(svc.rebuildLogs[key])
+	svc.indexMu.RUnlock()
+	require.Equal(t, 1, logs, "the replay log exists when RebuildIndex returns")
+
+	_, err = svc.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "test-ns"})
+	require.NoError(t, err)
+	<-entered
+	close(release)
+
+	svc.jobMu.RLock()
+	job := svc.rebuildJobs[resp.JobID]
+	svc.jobMu.RUnlock()
+	require.NotNil(t, job)
+	require.Eventually(t, func() bool {
+		job.mu.RLock()
+		defer job.mu.RUnlock()
+		return !job.InProgress
+	}, 5*time.Second, 5*time.Millisecond)
+
+	job.mu.RLock()
+	jobErr := job.Error
+	job.mu.RUnlock()
+	assert.ErrorIs(t, jobErr, errVectorNamespaceDeletedDuringRebuild)
+	svc.indexMu.RLock()
+	published, ok := svc.indexes[key]
+	remaining := len(svc.rebuildLogs[key])
+	svc.indexMu.RUnlock()
+	if ok {
+		assert.NotSame(t, rebuilt, published, "the deleted namespace's rebuild is not published")
+	}
+	assert.Zero(t, remaining, "the job drops its replay log")
+}
+
 func TestRebuildIndex_Asynchronous(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	storage.scanNamespaceFn = func(_ context.Context, _ string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
@@ -2010,7 +2073,7 @@ func TestGetRebuildProgress_Failed(t *testing.T) {
 	resp, err := svc.GetRebuildProgress(tenantctx.WithSystem(context.Background()), &GetRebuildProgressRequest{JobID: "jf"})
 	require.NoError(t, err)
 	assert.Equal(t, "failed", resp.Status)
-	assert.Equal(t, "failed", resp.Error)
+	assert.Equal(t, "index rebuild failed", resp.Error, "the cause is not reported")
 }
 
 func TestGetRebuildProgress_WithEstimate(t *testing.T) {
@@ -2042,7 +2105,7 @@ func TestGetIndexStats_WithIndex(t *testing.T) {
 func TestGetIndexStats_WithoutIndex(t *testing.T) {
 	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 128)
 	svc.indexMu.Lock()
-	delete(svc.indexes, "test-ns")
+	delete(svc.indexes, vectorIndexKey("", "test-ns"))
 	svc.indexMu.Unlock()
 
 	resp, err := svc.GetIndexStats(tenantctx.WithSystem(context.Background()), &GetIndexStatsRequest{Namespace: "test-ns"})
@@ -2208,7 +2271,7 @@ func TestGetCompactionProgress_WithError(t *testing.T) {
 
 	resp, err := svc.GetCompactionProgress(tenantctx.WithSystem(context.Background()), &GetCompactionProgressRequest{OperationID: "oe"})
 	require.NoError(t, err)
-	assert.Equal(t, "disk full", resp.Error)
+	assert.Equal(t, "compaction failed", resp.Error, "the cause is not reported")
 }
 
 func TestGetCompactionProgress_ByNamespace(t *testing.T) {
@@ -2413,4 +2476,861 @@ func TestLocalPointsToSDK_Multiple(t *testing.T) {
 	}
 	result := localPointsToSDK(points)
 	assert.Len(t, result, 2)
+}
+
+func TestPerformIndexRebuild_UsesNamespaceMetric(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		if opts.Offset > 0 {
+			return nil, nil
+		}
+		return []*interfaces.VectorValue{{ID: 1, Embedding: []float32{1, 2, 3}}, {ID: 2, Embedding: []float32{4, 5, 6}}}, nil
+	}
+	var gotMetric string
+	svc.indexFactory = &vecMockVectorIndexFactory{createFn: func(config *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+		gotMetric = config.DistanceMetric
+		return newVecMockVectorIndex(), nil
+	}}
+	job := &RebuildJobState{JobID: "jm", Namespace: "test-ns", InProgress: true, TotalVectors: 2, StartedAt: time.Now(), DistanceMetric: "COSINE"}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["jm"] = job
+	svc.jobMu.Unlock()
+
+	err := svc.performIndexRebuild(tenantctx.WithSystem(context.Background()), "jm", "test-ns", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "cosine", gotMetric)
+}
+
+func TestVectorIndexDistanceMetric(t *testing.T) {
+	tests := []struct {
+		stored string
+		want   string
+	}{
+		{"COSINE", "cosine"},
+		{"cosine", "cosine"},
+		{"DOT_PRODUCT", "dot_product"},
+		{"dot_product", "dot_product"},
+		{"MANHATTAN", "manhattan"},
+		{"manhattan", "manhattan"},
+		{"L2", "l2"},
+		{"", "l2"},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, vectorIndexDistanceMetric(tt.stored), "stored=%q", tt.stored)
+	}
+}
+
+func TestGetRebuildProgress_TenantNamespace(t *testing.T) {
+	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 128)
+	job := &RebuildJobState{JobID: "jt", Namespace: vectorTenantScopedNamespace("acme-corp", "test-ns"), Tenant: "acme-corp", InProgress: true, StartedAt: time.Now()}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["jt"] = job
+	svc.jobMu.Unlock()
+
+	acme := tenantctx.WithTenant(context.Background(), "acme-corp")
+	resp, err := svc.GetRebuildProgress(acme, &GetRebuildProgressRequest{Namespace: "test-ns"})
+	require.NoError(t, err)
+	assert.Equal(t, "jt", resp.JobID)
+	assert.Equal(t, "test-ns", resp.Namespace)
+
+	other := tenantctx.WithTenant(context.Background(), "other-co")
+	_, err = svc.GetRebuildProgress(other, &GetRebuildProgressRequest{Namespace: "test-ns"})
+	require.Error(t, err)
+	_, err = svc.GetRebuildProgress(other, &GetRebuildProgressRequest{JobID: "jt"})
+	require.Error(t, err)
+}
+
+// TestPerformIndexRebuild_PagesWithVectors proves the rebuild asks storage for
+// the embeddings and advances the scan Offset page by page (#1868).
+func TestPerformIndexRebuild_PagesWithVectors(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 2)
+	const total = 2500
+	var offsets []int
+	storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		offsets = append(offsets, opts.Offset)
+		var out []*interfaces.VectorValue
+		for i := opts.Offset; i < total && len(out) < opts.Limit; i++ {
+			v := &interfaces.VectorValue{ID: uint64(i + 1)}
+			if opts.IncludeVectors {
+				v.Embedding = []float32{float32(i), 1}
+			}
+			out = append(out, v)
+		}
+		return out, nil
+	}
+	idx := newVecMockVectorIndex()
+	var inserted, empty int
+	idx.insertFn = func(_ uint64, emb []float32) error {
+		inserted++
+		if len(emb) == 0 {
+			empty++
+		}
+		return nil
+	}
+	svc.indexFactory = &vecMockVectorIndexFactory{createFn: func(*interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+		return idx, nil
+	}}
+	job := &RebuildJobState{JobID: "jp", Namespace: "test-ns", InProgress: true, TotalVectors: total, StartedAt: time.Now()}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["jp"] = job
+	svc.jobMu.Unlock()
+
+	require.NoError(t, svc.performIndexRebuild(tenantctx.WithSystem(context.Background()), "jp", "test-ns", nil))
+	assert.Equal(t, []int{0, 1000, 2000}, offsets)
+	assert.Equal(t, total, inserted)
+	assert.Zero(t, empty, "the rebuild indexed vectors without their embeddings")
+}
+
+// TestGetCompactionProgress_TenantNamespace proves a caller sees only its own
+// tenant's compaction operations, by namespace and by operation ID (#2055).
+func TestGetCompactionProgress_TenantNamespace(t *testing.T) {
+	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 128)
+	job := &CompactionJobState{OperationID: "op1", Namespace: vectorTenantScopedNamespace("acme-corp", "test-ns"), Tenant: "acme-corp", InProgress: true, StartedAt: time.Now()}
+	svc.jobMu.Lock()
+	svc.compactionJobs["op1"] = job
+	svc.jobMu.Unlock()
+
+	acme := tenantctx.WithTenant(context.Background(), "acme-corp")
+	resp, err := svc.GetCompactionProgress(acme, &GetCompactionProgressRequest{Namespace: "test-ns"})
+	require.NoError(t, err)
+	assert.Equal(t, "op1", resp.OperationID)
+	assert.Equal(t, "test-ns", resp.Namespace)
+
+	resp, err = svc.GetCompactionProgress(acme, &GetCompactionProgressRequest{OperationID: "op1"})
+	require.NoError(t, err)
+	assert.Equal(t, "test-ns", resp.Namespace)
+
+	other := tenantctx.WithTenant(context.Background(), "other-co")
+	_, err = svc.GetCompactionProgress(other, &GetCompactionProgressRequest{Namespace: "test-ns"})
+	require.Error(t, err)
+	_, err = svc.GetCompactionProgress(other, &GetCompactionProgressRequest{OperationID: "op1"})
+	require.Error(t, err)
+}
+
+func TestGetRebuildProgress_JobOfAnotherNamespaceIsNotFound(t *testing.T) {
+	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 128)
+	job := &RebuildJobState{JobID: "jn", Namespace: vectorTenantScopedNamespace("acme-corp", "test-ns"), Tenant: "acme-corp", InProgress: true, StartedAt: time.Now()}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["jn"] = job
+	svc.jobMu.Unlock()
+
+	acme := tenantctx.WithTenant(context.Background(), "acme-corp")
+	_, err := svc.GetRebuildProgress(acme, &GetRebuildProgressRequest{JobID: "jn", Namespace: "other-ns"})
+	require.Error(t, err, "a job of another namespace was returned")
+
+	resp, err := svc.GetRebuildProgress(acme, &GetRebuildProgressRequest{JobID: "jn", Namespace: "test-ns"})
+	require.NoError(t, err)
+	assert.Equal(t, "jn", resp.JobID)
+	assert.Equal(t, "test-ns", resp.Namespace)
+
+	resp, err = svc.GetRebuildProgress(acme, &GetRebuildProgressRequest{JobID: "jn"})
+	require.NoError(t, err)
+	assert.Equal(t, "jn", resp.JobID)
+	assert.Equal(t, "test-ns", resp.Namespace)
+}
+
+func TestGetCompactionProgress_OperationOfAnotherNamespaceIsNotFound(t *testing.T) {
+	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 128)
+	job := &CompactionJobState{OperationID: "on", Namespace: vectorTenantScopedNamespace("acme-corp", "test-ns"), Tenant: "acme-corp", InProgress: true, StartedAt: time.Now()}
+	svc.jobMu.Lock()
+	svc.compactionJobs["on"] = job
+	svc.jobMu.Unlock()
+
+	acme := tenantctx.WithTenant(context.Background(), "acme-corp")
+	_, err := svc.GetCompactionProgress(acme, &GetCompactionProgressRequest{OperationID: "on", Namespace: "other-ns"})
+	require.Error(t, err, "an operation of another namespace was returned")
+
+	resp, err := svc.GetCompactionProgress(acme, &GetCompactionProgressRequest{OperationID: "on", Namespace: "test-ns"})
+	require.NoError(t, err)
+	assert.Equal(t, "on", resp.OperationID)
+	assert.Equal(t, "test-ns", resp.Namespace)
+
+	resp, err = svc.GetCompactionProgress(acme, &GetCompactionProgressRequest{OperationID: "on"})
+	require.NoError(t, err)
+	assert.Equal(t, "on", resp.OperationID)
+	assert.Equal(t, "test-ns", resp.Namespace)
+}
+
+// vecFullScanStorage is a vecMockStorage that also reads a whole namespace in
+// one call, as vectorFullScanner.
+var _ vectorFullScanner = (*vecFullScanStorage)(nil)
+
+type vecFullScanStorage struct {
+	*vecMockStorage
+	fullScans int
+	fullOpts  *interfaces.VectorScanOptions
+	total     int
+}
+
+func (s *vecFullScanStorage) ScanAllVectors(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+	s.fullScans++
+	s.fullOpts = opts
+	out := make([]*interfaces.VectorValue, 0, s.total)
+	for i := 0; i < s.total; i++ {
+		out = append(out, &interfaces.VectorValue{ID: uint64(i + 1), Embedding: []float32{float32(i), 1}})
+	}
+	return out, nil
+}
+
+// TestPerformIndexRebuild_UsesFullScanner checks a rebuild reads a storage
+// that implements vectorFullScanner once, not page by page.
+func TestPerformIndexRebuild_UsesFullScanner(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 2)
+	const total = 2500
+	var offsetScans int
+	storage.scanNamespaceFn = func(context.Context, string, *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		offsetScans++
+		return nil, nil
+	}
+	full := &vecFullScanStorage{vecMockStorage: storage, total: total}
+	svc.storage = full
+
+	idx := newVecMockVectorIndex()
+	var inserted, empty int
+	idx.insertFn = func(_ uint64, emb []float32) error {
+		inserted++
+		if len(emb) == 0 {
+			empty++
+		}
+		return nil
+	}
+	svc.indexFactory = &vecMockVectorIndexFactory{createFn: func(*interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+		return idx, nil
+	}}
+	job := &RebuildJobState{JobID: "jf", Namespace: "test-ns", InProgress: true, TotalVectors: total, StartedAt: time.Now()}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["jf"] = job
+	svc.jobMu.Unlock()
+
+	require.NoError(t, svc.performIndexRebuild(tenantctx.WithSystem(context.Background()), "jf", "test-ns", nil))
+	assert.Equal(t, 1, full.fullScans)
+	require.NotNil(t, full.fullOpts)
+	assert.True(t, full.fullOpts.IncludeVectors, "the rebuild needs the embeddings")
+	assert.Zero(t, offsetScans, "the rebuild paged by offset over a full scanner")
+	assert.Equal(t, total, inserted)
+	assert.Zero(t, empty)
+	job.mu.RLock()
+	defer job.mu.RUnlock()
+	assert.Equal(t, int64(total), int64(job.VectorsProcessed))
+}
+
+// vecBlockingFullScanStorage is a full scanner whose scan waits for release
+// or for its context to end, so a test can cancel the request first.
+type vecBlockingFullScanStorage struct {
+	*vecMockStorage
+	release chan struct{}
+	total   int
+}
+
+func (s *vecBlockingFullScanStorage) ScanAllVectors(ctx context.Context, _ string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]*interfaces.VectorValue, 0, s.total)
+	for i := 0; i < s.total; i++ {
+		out = append(out, &interfaces.VectorValue{ID: uint64(i + 1), Embedding: []float32{float32(i), 1}})
+	}
+	return out, nil
+}
+
+// An async rebuild must outlive the request that started it: net/http
+// cancels the request context once the accepted response is written. On
+// the code before the fix the job failed with context canceled.
+func TestRebuildIndex_AsyncSurvivesRequestCancel(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 2)
+	full := &vecBlockingFullScanStorage{vecMockStorage: storage, release: make(chan struct{}), total: 10}
+	svc.storage = full
+	idx := newVecMockVectorIndex()
+	idx.insertFn = func(uint64, []float32) error { return nil }
+	svc.indexFactory = &vecMockVectorIndexFactory{createFn: func(*interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+		return idx, nil
+	}}
+
+	ctx, cancel := context.WithCancel(tenantctx.WithSystem(context.Background()))
+	resp, err := svc.RebuildIndex(ctx, &RebuildIndexRequest{Namespace: "test-ns", Async: true})
+	require.NoError(t, err)
+	require.Equal(t, "in_progress", resp.Status)
+	cancel()
+	close(full.release)
+
+	svc.jobMu.Lock()
+	job := svc.rebuildJobs[resp.JobID]
+	svc.jobMu.Unlock()
+	require.NotNil(t, job)
+	require.Eventually(t, func() bool {
+		job.mu.RLock()
+		defer job.mu.RUnlock()
+		return !job.InProgress
+	}, 5*time.Second, 10*time.Millisecond)
+	job.mu.RLock()
+	defer job.mu.RUnlock()
+	assert.Nil(t, job.Error)
+	assert.Equal(t, int64(10), int64(job.VectorsProcessed))
+}
+
+// vecInvalidateRecorder records the namespaces the service invalidates.
+type vecInvalidateRecorder struct {
+	*vecMockStorage
+	mu  sync.Mutex
+	got []string
+}
+
+func (r *vecInvalidateRecorder) InvalidateScan(ns string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.got = append(r.got, ns)
+}
+
+// The service writes through the SDK client, so it must tell a storage that
+// caches scans about each write.
+func TestVectorService_WritesInvalidateScanSnapshots(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 2)
+	rec := &vecInvalidateRecorder{vecMockStorage: storage}
+	svc.storage = rec
+	ctx := tenantctx.WithSystem(context.Background())
+
+	_, err := svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "test-ns", ID: 1, Vector: []float32{1, 2}})
+	require.NoError(t, err)
+	_, err = svc.BatchUpsert(ctx, &BatchUpsertRequest{
+		Namespace: "test-ns",
+		Vectors:   []*VectorData{{ID: 2, Vector: []float32{3, 4}}, {ID: 3, Vector: []float32{5, 6}}},
+	})
+	require.NoError(t, err)
+	_, err = svc.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "test-ns", ID: 1})
+	require.NoError(t, err)
+	_, err = svc.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "test-ns"})
+	require.NoError(t, err)
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	assert.Equal(t, []string{"test-ns", "test-ns", "test-ns", "test-ns"}, rec.got)
+}
+
+// vecWriteTrackerRecorder records the begin and end of each SDK write the
+// service reports, and each invalidation, in order.
+type vecWriteTrackerRecorder struct {
+	*vecMockStorage
+	mu  sync.Mutex
+	got []string
+}
+
+func (r *vecWriteTrackerRecorder) record(s string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.got = append(r.got, s)
+}
+
+func (r *vecWriteTrackerRecorder) BeginVectorWrite(ns string) func() {
+	r.record("begin " + ns)
+	return func() { r.record("end " + ns) }
+}
+
+func (r *vecWriteTrackerRecorder) InvalidateScan(ns string) { r.record("invalidate " + ns) }
+
+// The service brackets each SDK-client write with BeginVectorWrite, so a
+// full scan that overlaps the write is not accepted.
+func TestVectorService_SDKWritesAreTracked(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 2)
+	rec := &vecWriteTrackerRecorder{vecMockStorage: storage}
+	svc.storage = rec
+	ctx := tenantctx.WithSystem(context.Background())
+
+	_, err := svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "test-ns", ID: 1, Vector: []float32{1, 2}})
+	require.NoError(t, err)
+	_, err = svc.BatchUpsert(ctx, &BatchUpsertRequest{
+		Namespace: "test-ns",
+		Vectors:   []*VectorData{{ID: 2, Vector: []float32{3, 4}}, {ID: 3, Vector: []float32{5, 6}}},
+	})
+	require.NoError(t, err)
+	_, err = svc.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "test-ns", ID: 1})
+	require.NoError(t, err)
+	_, err = svc.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "test-ns"})
+	require.NoError(t, err)
+
+	var want []string
+	for i := 0; i < 4; i++ {
+		want = append(want, "begin test-ns", "end test-ns", "invalidate test-ns")
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	assert.Equal(t, want, rec.got)
+}
+
+// A system compaction of "tenant/acme-corp/docs" stores the same namespace
+// as acme-corp's compaction of "docs"; only the recorded owner tells them
+// apart, and each tenant sees only its own job.
+func TestGetCompactionProgress_SystemNamespaceIsNotTenantJob(t *testing.T) {
+	svc, _, _, _ := newVecSvcWithSDK(t, "tenant/acme-corp/docs", 3)
+	sys := tenantctx.WithSystem(context.Background())
+	acme := tenantctx.WithTenant(context.Background(), "acme-corp")
+
+	sysResp, err := svc.CompactNamespace(sys, &CompactNamespaceRequest{Namespace: "tenant/acme-corp/docs"})
+	require.NoError(t, err)
+
+	_, err = svc.GetCompactionProgress(acme, &GetCompactionProgressRequest{OperationID: sysResp.OperationID})
+	require.Error(t, err)
+	_, err = svc.GetCompactionProgress(acme, &GetCompactionProgressRequest{OperationID: sysResp.OperationID, Namespace: "docs"})
+	require.Error(t, err)
+	_, err = svc.GetCompactionProgress(acme, &GetCompactionProgressRequest{Namespace: "docs"})
+	require.Error(t, err)
+
+	resp, err := svc.GetCompactionProgress(sys, &GetCompactionProgressRequest{OperationID: sysResp.OperationID})
+	require.NoError(t, err)
+	assert.Equal(t, "tenant/acme-corp/docs", resp.Namespace)
+
+	acmeResp, err := svc.CompactNamespace(acme, &CompactNamespaceRequest{Namespace: "docs"})
+	require.NoError(t, err)
+
+	resp, err = svc.GetCompactionProgress(acme, &GetCompactionProgressRequest{Namespace: "docs"})
+	require.NoError(t, err)
+	assert.Equal(t, acmeResp.OperationID, resp.OperationID)
+	assert.Equal(t, "docs", resp.Namespace)
+
+	_, err = svc.GetCompactionProgress(sys, &GetCompactionProgressRequest{OperationID: acmeResp.OperationID})
+	require.Error(t, err)
+	resp, err = svc.GetCompactionProgress(sys, &GetCompactionProgressRequest{Namespace: "tenant/acme-corp/docs"})
+	require.NoError(t, err)
+	assert.Equal(t, sysResp.OperationID, resp.OperationID)
+
+	svc.jobMu.RLock()
+	defer svc.jobMu.RUnlock()
+	assert.Equal(t, "", svc.compactionJobs[sysResp.OperationID].Tenant)
+	assert.Equal(t, "acme-corp", svc.compactionJobs[acmeResp.OperationID].Tenant)
+}
+
+// The rebuild counterpart: a system job on "tenant/acme-corp/docs" is not
+// acme-corp's job on "docs", by ID or by namespace, nor the reverse.
+func TestGetRebuildProgress_SystemNamespaceIsNotTenantJob(t *testing.T) {
+	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 128)
+	sys := tenantctx.WithSystem(context.Background())
+	acme := tenantctx.WithTenant(context.Background(), "acme-corp")
+
+	svc.jobMu.Lock()
+	svc.rebuildJobs["sys"] = &RebuildJobState{JobID: "sys", Namespace: "tenant/acme-corp/docs", Tenant: "", InProgress: true, StartedAt: time.Now()}
+	svc.jobMu.Unlock()
+
+	_, err := svc.GetRebuildProgress(acme, &GetRebuildProgressRequest{JobID: "sys"})
+	require.Error(t, err)
+	_, err = svc.GetRebuildProgress(acme, &GetRebuildProgressRequest{JobID: "sys", Namespace: "docs"})
+	require.Error(t, err)
+	_, err = svc.GetRebuildProgress(acme, &GetRebuildProgressRequest{Namespace: "docs"})
+	require.Error(t, err)
+	_, err = svc.GetRebuildProgress(sys, &GetRebuildProgressRequest{JobID: "sys"})
+	require.NoError(t, err)
+
+	svc.jobMu.Lock()
+	svc.rebuildJobs["acme"] = &RebuildJobState{JobID: "acme", Namespace: "tenant/acme-corp/docs", Tenant: "acme-corp", InProgress: true, StartedAt: time.Now().Add(time.Second)}
+	svc.jobMu.Unlock()
+
+	resp, err := svc.GetRebuildProgress(acme, &GetRebuildProgressRequest{Namespace: "docs"})
+	require.NoError(t, err)
+	assert.Equal(t, "acme", resp.JobID)
+	_, err = svc.GetRebuildProgress(sys, &GetRebuildProgressRequest{JobID: "acme"})
+	require.Error(t, err)
+	resp, err = svc.GetRebuildProgress(sys, &GetRebuildProgressRequest{Namespace: "tenant/acme-corp/docs"})
+	require.NoError(t, err)
+	assert.Equal(t, "sys", resp.JobID, "the newer acme job is not the system's")
+}
+
+func TestRebuildIndex_RecordsOwningTenant(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "tenant/acme-corp/test-ns", 3)
+	storage.scanNamespaceFn = func(_ context.Context, _ string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		return nil, nil
+	}
+	resp, err := svc.RebuildIndex(tenantctx.WithTenant(context.Background(), "acme-corp"), &RebuildIndexRequest{Namespace: "test-ns", Async: false})
+	require.NoError(t, err)
+
+	svc.jobMu.RLock()
+	defer svc.jobMu.RUnlock()
+	require.Contains(t, svc.rebuildJobs, resp.JobID)
+	assert.Equal(t, "acme-corp", svc.rebuildJobs[resp.JobID].Tenant)
+}
+
+// TestVectorIndexKey_SystemAndTenantNamespacesStayApart covers the system
+// tenant's namespace "tenant/acme/docs" and tenant acme's "docs": both scope
+// to the same string, but each keeps its own in-memory index, and a rebuild of
+// one does not publish into the other.
+func TestVectorIndexKey_SystemAndTenantNamespacesStayApart(t *testing.T) {
+	const scoped = "tenant/acme/docs"
+	require.Equal(t, scoped, vectorTenantScopedNamespace("acme", "docs"))
+	assert.NotEqual(t, vectorIndexKey("", scoped), vectorIndexKey("acme", scoped))
+
+	svc, storage, _, sysIndex := newVecSvcWithSDK(t, scoped, 3)
+	sysIndex.searchFn = func(_ []float32, _ int, _ *interfaces.SearchParams) ([]*interfaces.SearchResult, error) {
+		return []*interfaces.SearchResult{{ID: 1, Distance: 0.1}}, nil
+	}
+	acmeIndex := newVecMockVectorIndex()
+	acmeIndex.searchFn = func(_ []float32, _ int, _ *interfaces.SearchParams) ([]*interfaces.SearchResult, error) {
+		return []*interfaces.SearchResult{{ID: 2, Distance: 0.1}}, nil
+	}
+	svc.indexMu.Lock()
+	svc.indexes[vectorIndexKey("acme", scoped)] = acmeIndex
+	svc.indexMu.Unlock()
+
+	searchIDs := func(ctx context.Context, ns string) []uint64 {
+		t.Helper()
+		resp, err := svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: ns, QueryVector: []float32{1, 2, 3}, K: 3})
+		require.NoError(t, err)
+		ids := make([]uint64, 0, len(resp.Results))
+		for _, r := range resp.Results {
+			ids = append(ids, r.ID)
+		}
+		return ids
+	}
+	sysCtx := tenantctx.WithSystem(context.Background())
+	acmeCtx := tenantctx.WithTenant(context.Background(), "acme")
+	assert.Equal(t, []uint64{1}, searchIDs(sysCtx, scoped))
+	assert.Equal(t, []uint64{2}, searchIDs(acmeCtx, "docs"))
+
+	// Rebuild tenant acme's "docs"; the system namespace keeps its index.
+	storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		if opts != nil && opts.Offset > 0 {
+			return nil, nil
+		}
+		return []*interfaces.VectorValue{{ID: 3, Embedding: []float32{1, 2, 3}}}, nil
+	}
+	rebuilt := newVecMockVectorIndex()
+	rebuilt.searchFn = func(_ []float32, _ int, _ *interfaces.SearchParams) ([]*interfaces.SearchResult, error) {
+		return []*interfaces.SearchResult{{ID: 3, Distance: 0.1}}, nil
+	}
+	svc.indexFactory = &vecMockVectorIndexFactory{createFn: func(_ *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+		return rebuilt, nil
+	}}
+	job := &RebuildJobState{JobID: "jk", Namespace: scoped, Tenant: "acme", InProgress: true, TotalVectors: 1, StartedAt: time.Now()}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["jk"] = job
+	svc.jobMu.Unlock()
+	require.NoError(t, svc.performIndexRebuild(acmeCtx, "jk", scoped, nil))
+
+	assert.Equal(t, []uint64{1}, searchIDs(sysCtx, scoped))
+	assert.Equal(t, []uint64{3}, searchIDs(acmeCtx, "docs"))
+	svc.indexMu.RLock()
+	defer svc.indexMu.RUnlock()
+	assert.Same(t, sysIndex, svc.indexes[vectorIndexKey("", scoped)])
+	assert.Same(t, rebuilt, svc.indexes[vectorIndexKey("acme", scoped)])
+}
+
+// mapVectorIndex is a VectorIndex over a map: Search returns every held ID in
+// ascending order. insertHook, when set, runs before each Insert and may
+// reject it.
+type mapVectorIndex struct {
+	mu         sync.Mutex
+	ids        map[uint64][]float32
+	insertHook func(id uint64) error
+	deleteHook func(id uint64) error
+}
+
+func newMapVectorIndex() *mapVectorIndex {
+	return &mapVectorIndex{ids: make(map[uint64][]float32)}
+}
+
+func (m *mapVectorIndex) Insert(id uint64, vec []float32) error {
+	if m.insertHook != nil {
+		if err := m.insertHook(id); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ids[id] = vec
+	return nil
+}
+
+func (m *mapVectorIndex) Delete(id uint64) error {
+	if m.deleteHook != nil {
+		if err := m.deleteHook(id); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.ids[id]; !ok {
+		return errors.New("not found")
+	}
+	delete(m.ids, id)
+	return nil
+}
+
+func (m *mapVectorIndex) Search(_ []float32, k int, _ *interfaces.SearchParams) ([]*interfaces.SearchResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ids := make([]uint64, 0, len(m.ids))
+	for id := range m.ids {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	out := make([]*interfaces.SearchResult, 0, len(ids))
+	for _, id := range ids {
+		if len(out) == k {
+			break
+		}
+		out = append(out, &interfaces.SearchResult{ID: id, Distance: 0.1})
+	}
+	return out, nil
+}
+
+func (m *mapVectorIndex) Count() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return int64(len(m.ids))
+}
+func (m *mapVectorIndex) GetStats() *interfaces.IndexStats {
+	return &interfaces.IndexStats{NodeCount: m.Count()}
+}
+func (m *mapVectorIndex) IndexType() interfaces.IndexType { return interfaces.IndexTypeHNSW }
+func (m *mapVectorIndex) Train(_ [][]float32) error       { return nil }
+func (m *mapVectorIndex) IsTrained() bool                 { return true }
+func (m *mapVectorIndex) Close() error                    { return nil }
+
+func TestPerformIndexRebuild_WriteDuringRebuildIsKept(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		if opts != nil && opts.Offset > 0 {
+			return nil, nil
+		}
+		return []*interfaces.VectorValue{{ID: 1, Embedding: []float32{1, 2, 3}}, {ID: 2, Embedding: []float32{4, 5, 6}}}, nil
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	replacement := newMapVectorIndex()
+	replacement.insertHook = func(uint64) error {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+		return nil
+	}
+	svc.indexFactory = &vecMockVectorIndexFactory{createFn: func(_ *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+		return replacement, nil
+	}}
+	job := &RebuildJobState{JobID: "jw", Namespace: "test-ns", InProgress: true, TotalVectors: 2, StartedAt: time.Now()}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["jw"] = job
+	svc.jobMu.Unlock()
+
+	ctx := tenantctx.WithSystem(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- svc.performIndexRebuild(ctx, "jw", "test-ns", nil) }()
+	<-started
+
+	_, err := svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "test-ns", ID: 3, Vector: []float32{7, 8, 9}})
+	require.NoError(t, err)
+	_, err = svc.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "test-ns", ID: 2})
+	require.NoError(t, err)
+	close(release)
+	require.NoError(t, <-done)
+
+	resp, err := svc.SearchSimilar(ctx, &SearchSimilarRequest{Namespace: "test-ns", QueryVector: []float32{1, 2, 3}, K: 10})
+	require.NoError(t, err)
+	ids := make([]uint64, 0, len(resp.Results))
+	for _, r := range resp.Results {
+		ids = append(ids, r.ID)
+	}
+	assert.Equal(t, []uint64{1, 3}, ids)
+	svc.indexMu.RLock()
+	defer svc.indexMu.RUnlock()
+	assert.Empty(t, svc.rebuildLogs, "the rebuild deregisters its log")
+}
+
+// TestVectorRebuildLog_ReplayReplacesHeldID pins that replaying a logged
+// upsert of an ID the new index already holds (the scan read it too) replaces
+// it, against an index that rejects a duplicate insert as HNSW does.
+func TestVectorRebuildLog_ReplayReplacesHeldID(t *testing.T) {
+	idx := newMapVectorIndex()
+	idx.insertHook = func(id uint64) error {
+		idx.mu.Lock()
+		defer idx.mu.Unlock()
+		if _, ok := idx.ids[id]; ok {
+			return errors.New("duplicate node ID")
+		}
+		return nil
+	}
+	require.NoError(t, idx.Insert(7, []float32{1, 2, 3}))
+
+	l := &vectorRebuildLog{}
+	l.add(vectorIndexOp{id: 7, embedding: []float32{4, 5, 6}})
+	n, err := l.replayFrom(idx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, []float32{4, 5, 6}, idx.ids[7])
+}
+
+// A replayed delete that fails for an ID the replacement index holds fails
+// the replay; one for an ID it never held still replays.
+func TestVectorRebuildLog_FailedDeleteOfHeldIDFailsReplay(t *testing.T) {
+	idx := newMapVectorIndex()
+	idx.deleteHook = func(id uint64) error {
+		if id == 7 {
+			return errors.New("delete failed")
+		}
+		return nil
+	}
+	require.NoError(t, idx.Insert(7, []float32{1, 2, 3}))
+
+	l := &vectorRebuildLog{}
+	l.markHeld(7)
+	l.add(vectorIndexOp{id: 8, delete: true})
+	l.add(vectorIndexOp{id: 7, delete: true})
+	n, err := l.replayFrom(idx)
+	require.Error(t, err)
+	assert.Equal(t, 1, n)
+}
+
+// A delete of an ID that follows an upsert of it must reach the rebuild log
+// after the upsert, or a rebuild brings back the deleted vector.
+func TestVectorRebuild_DeleteAfterUpsertOfSameIDStaysDeleted(t *testing.T) {
+	svc, _, vt, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	key := vectorIndexKey("", "test-ns")
+	live := newMapVectorIndex()
+	svc.indexes[key] = live
+
+	committed := make(chan struct{})
+	release := make(chan struct{})
+	vt.upsertVectorFn = func(_ context.Context, req *qrdbtransport.UpsertVectorRequest) (*qrdbtransport.UpsertVectorResponse, error) {
+		close(committed)
+		<-release
+		return &qrdbtransport.UpsertVectorResponse{Success: true}, nil
+	}
+
+	rebuildLog := svc.beginRebuildLog(key)
+	ctx := tenantctx.WithSystem(context.Background())
+	upsertDone := make(chan error, 1)
+	go func() {
+		_, err := svc.UpsertVector(ctx, &UpsertVectorRequest{Namespace: "test-ns", ID: 7, Vector: []float32{1, 2, 3}})
+		upsertDone <- err
+	}()
+	<-committed
+	deleteDone := make(chan error, 1)
+	go func() {
+		_, err := svc.DeleteVector(ctx, &DeleteVectorRequest{Namespace: "test-ns", ID: 7})
+		deleteDone <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	require.NoError(t, <-upsertDone)
+	require.NoError(t, <-deleteDone)
+
+	replacement := newMapVectorIndex()
+	require.NoError(t, replacement.Insert(7, []float32{9, 9, 9}))
+	_, err := rebuildLog.replayFrom(replacement)
+	require.NoError(t, err)
+	_, held := replacement.ids[7]
+	assert.False(t, held, "the replay brought back a deleted vector")
+	_, held = live.ids[7]
+	assert.False(t, held, "the live index serves a deleted vector")
+}
+
+// TestWriteIndex_UpsertOfExistingIDReplacesEmbedding: an index that refuses a
+// duplicate Insert, as HNSW does, still ends with the new embedding after a
+// live upsert of an ID it already holds.
+func TestWriteIndex_UpsertOfExistingIDReplacesEmbedding(t *testing.T) {
+	svc, _, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	key := vectorIndexKey("", "test-ns")
+	live := newMapVectorIndex()
+	require.NoError(t, live.Insert(7, []float32{1, 1, 1}))
+	live.insertHook = func(id uint64) error {
+		if _, held := live.ids[id]; held {
+			return errors.New("duplicate id")
+		}
+		return nil
+	}
+	svc.indexes[key] = live
+
+	err := svc.writeIndex(key, nil, vectorIndexOp{id: 7, embedding: []float32{2, 2, 2}})
+	require.NoError(t, err)
+	assert.Equal(t, []float32{2, 2, 2}, live.ids[7])
+}
+
+// vecWriteTrackingStorage counts the writes the service itself tracks.
+type vecWriteTrackingStorage struct {
+	*vecMockStorage
+	begins int
+}
+
+func (s *vecWriteTrackingStorage) BeginVectorWrite(string) func() {
+	s.begins++
+	return func() {}
+}
+
+// TestBatchDeleteVectors_StoragePathDoesNotTrackWriteInService: the storage
+// adapter tracks its own batch delete, so the service must not track it
+// again (a rebuild pause between the two would deadlock them).
+func TestBatchDeleteVectors_StoragePathDoesNotTrackWriteInService(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	var deleted []uint64
+	storage.batchDeleteVectorsFn = func(_ context.Context, _ string, ids []uint64) error {
+		deleted = append(deleted, ids...)
+		return nil
+	}
+	tracking := &vecWriteTrackingStorage{vecMockStorage: storage}
+	svc.storage = tracking
+
+	resp, err := svc.BatchDeleteVectors(tenantctx.WithSystem(context.Background()),
+		&BatchDeleteVectorsRequest{Namespace: "test-ns", IDs: []uint64{1, 2}})
+	require.NoError(t, err)
+	assert.True(t, resp.Success)
+	assert.Equal(t, []uint64{1, 2}, deleted)
+	assert.Equal(t, 0, tracking.begins, "the service tracked a write the adapter tracks")
+}
+
+func TestPerformIndexRebuild_InsertErrorKeepsOldIndex(t *testing.T) {
+	const scoped = "tenant/acme/docs"
+	svc, storage, _, oldIndex := newVecSvcWithSDK(t, scoped, 3)
+	storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		if opts != nil && opts.Offset > 0 {
+			return nil, nil
+		}
+		return []*interfaces.VectorValue{{ID: 1, Embedding: []float32{1, 2, 3}}, {ID: 2, Embedding: []float32{4, 5, 6}}, {ID: 3, Embedding: []float32{7, 8, 9}}}, nil
+	}
+	replacement := newMapVectorIndex()
+	replacement.insertHook = func(id uint64) error {
+		if id == 2 {
+			return errors.New("dimension mismatch")
+		}
+		return nil
+	}
+	svc.indexFactory = &vecMockVectorIndexFactory{createFn: func(_ *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+		return replacement, nil
+	}}
+	job := &RebuildJobState{JobID: "je", Namespace: scoped, Tenant: "acme", InProgress: true, TotalVectors: 3, StartedAt: time.Now()}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["je"] = job
+	svc.jobMu.Unlock()
+
+	acmeCtx := tenantctx.WithTenant(context.Background(), "acme")
+	err := svc.performIndexRebuild(acmeCtx, "je", scoped, nil)
+	require.Error(t, err)
+	var qbErr *qbErrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, qbErrors.ErrInternal, qbErr.Code)
+	assert.Equal(t, "vector.performIndexRebuild", qbErr.Op)
+
+	progress, err := svc.GetRebuildProgress(acmeCtx, &GetRebuildProgressRequest{JobID: "je"})
+	require.NoError(t, err)
+	assert.Equal(t, "failed", progress.Status)
+	assert.Equal(t, uint64(1), progress.VectorsProcessed, "only the inserted vector counts")
+
+	svc.indexMu.RLock()
+	defer svc.indexMu.RUnlock()
+	assert.Same(t, oldIndex, svc.indexes[vectorIndexKey("acme", scoped)])
+}
+
+func TestGetRebuildProgress_FailedJobHidesCause(t *testing.T) {
+	const scoped = "tenant/acme/docs"
+	svc, _, _, _ := newVecSvcWithSDK(t, scoped, 3)
+	now := time.Now()
+	job := &RebuildJobState{JobID: "jf", Namespace: scoped, Tenant: "acme", StartedAt: now, CompletedAt: &now, Error: errors.New("/var/secret/path: io error")}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["jf"] = job
+	svc.jobMu.Unlock()
+
+	progress, err := svc.GetRebuildProgress(tenantctx.WithTenant(context.Background(), "acme"), &GetRebuildProgressRequest{JobID: "jf"})
+	require.NoError(t, err)
+	assert.Equal(t, "failed", progress.Status)
+	assert.Equal(t, "index rebuild failed", progress.Error)
 }

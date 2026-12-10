@@ -56,6 +56,8 @@ RUN apk add --no-cache \
     netcat-openbsd \
     bind-tools \
     git \
+    # git-daemon provides git-http-backend for the SDLC e2e test forge.
+    git-daemon \
     openssh-keygen \
     make \
     docker-cli \
