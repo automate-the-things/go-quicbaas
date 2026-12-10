@@ -74,10 +74,20 @@ func (t *Transport) CeremonyInitialize(ctx context.Context, req *qrdbtransport.C
 	if req == nil {
 		return nil, errors.NewInvalidInput("mcp.CeremonyInitialize", "request is required")
 	}
+	// The SO PIN is the request's own SOPin, or the PIN bound by
+	// qrdbsdk.WithSOPIN when the request carries none, as in go-qrdb.
+	soPIN, err := qrdbtransport.ResolveSOPIN(ctx, "CeremonyInitialize", req.SOPin)
+	if err != nil {
+		return nil, err
+	}
 	args := map[string]interface{}{
-		"so_pin":    req.SOPin,
-		"user_pin":  req.UserPin,
 		"threshold": req.Threshold,
+	}
+	if len(soPIN) > 0 {
+		args["so_pin"] = secretArg(soPIN)
+	}
+	if len(req.UserPin) > 0 {
+		args["user_pin"] = secretArg(req.UserPin)
 	}
 	if req.CredentialSealStrategy != "" {
 		args["credential_seal_strategy"] = req.CredentialSealStrategy
@@ -139,12 +149,21 @@ func (t *Transport) CeremonySignCSR(ctx context.Context, req *qrdbtransport.Sign
 	if req == nil {
 		return nil, errors.NewInvalidInput("mcp.CeremonySignCSR", "request is required")
 	}
-	raw, err := t.callCeremony(ctx, "qrdb_ceremony_sign_csr", map[string]interface{}{
+	// The SO PIN is the request's own SOPin, or the PIN bound by
+	// qrdbsdk.WithSOPIN when the request carries none, as in go-qrdb.
+	soPIN, err := qrdbtransport.ResolveSOPIN(ctx, "CeremonySignCSR", req.SOPin)
+	if err != nil {
+		return nil, err
+	}
+	args := map[string]interface{}{
 		"username": req.Username,
-		"so_pin":   req.SOPin,
 		"csr_pem":  req.CSRPEM,
 		"role":     req.Role,
-	})
+	}
+	if len(soPIN) > 0 {
+		args["so_pin"] = secretArg(soPIN)
+	}
+	raw, err := t.callCeremony(ctx, "qrdb_ceremony_sign_csr", args)
 	if err != nil {
 		return nil, err
 	}
