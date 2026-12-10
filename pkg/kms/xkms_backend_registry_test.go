@@ -123,16 +123,6 @@ func TestXKMSBackend_DeleteKeepsIndependentVersionNamedKey(t *testing.T) {
 	assertKeyRoundTrips(t, fresh, "report_v2")
 }
 
-// TestXKMSBackend_PreRegistryVersionNamesAreNotAdopted: the registry starts
-// clean. A key rotated before the registry has stored versions but no version
-// record, and no such version is adopted or read: ledger records version 1,
-// its version-2 ciphertext is refused rather than opened with ledger_v2's
-// material, ledger_v2 stays an ordinary key, rotation is refused while the
-// next version name is taken, and DeleteKey keeps ledger_v2.
-// TestXKMSBackend_PreRegistryIndependentVersionNamedKeyIsPreserved: before
-// the registry, report and report_v2 could be created as independent keys.
-// The migration cannot tell report_v2 from a rotated version, so it stays
-// addressable and survives the deletion of report.
 // TestXKMSBackend_MissingKeyWritesNoVersionRecord: a version lookup of a key
 // that is not stored reports version 1 and records nothing for it.
 func TestXKMSBackend_MissingKeyWritesNoVersionRecord(t *testing.T) {

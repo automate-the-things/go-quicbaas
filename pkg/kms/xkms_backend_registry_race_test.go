@@ -135,15 +135,6 @@ func TestXKMSBackend_StaleVersionRefreshDoesNotRollBackRotation(t *testing.T) {
 	assert.Equal(t, uint64(2), v, "encryption uses the rotated key")
 }
 
-// TestXKMSBackend_MigrationRacingRotationKeepsRotatedRecord pauses node A's
-// version-record migration before its insert while node B migrates the same
-// key and rotates it to version 2: A's migration must not overwrite B's
-// record, and A reads the version that won.
-// TestXKMSBackend_MigrationPausedBeforeListingDoesNotExposeRotatedVersion:
-// node A's migration reads no version record and pauses before listing the
-// stored names while node B migrates and rotates the key. When A lists, it sees
-// B's rotated ledger_v2; A must not classify it as an independent key: the
-// rotated version stays hidden and is deleted with its parent.
 // TestXKMSBackend_DeleteResumesRegistryCleanupOnRetry fails the registry
 // Delete after a rotated key's material is deleted: the cache is dropped all
 // the same, a retried DeleteKey completes the registry cleanup, and a key
