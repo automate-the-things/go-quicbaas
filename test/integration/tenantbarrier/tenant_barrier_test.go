@@ -169,7 +169,7 @@ func TestTenantBarrier_Passphrase(t *testing.T) {
 			// body; we assert both the non-2xx status and the sentinel string.
 			status, _, body, err := initTenantBarrier(ctx, tenantID, bearer, tenantBarrierInitReq{
 				Strategy:   "passphrase",
-				Passphrase: passphrase,
+				Passphrase: []byte(passphrase),
 			})
 			require.NoErrorf(t, err, "init passphrase (no pool): network error")
 			assert.NotEqualf(t, http.StatusNoContent, status,
@@ -194,7 +194,7 @@ func TestTenantBarrier_Passphrase(t *testing.T) {
 	t.Run("init_passphrase_returns_204", func(t *testing.T) {
 		status, initResp, body, err := initTenantBarrier(ctx, tenantID, bearer, tenantBarrierInitReq{
 			Strategy:   "passphrase",
-			Passphrase: passphrase,
+			Passphrase: []byte(passphrase),
 		})
 		require.NoErrorf(t, err, "init passphrase: network error")
 		assert.Equalf(t, http.StatusNoContent, status,
@@ -608,7 +608,7 @@ func TestTenantBarrier_VolumePoolAbsent(t *testing.T) {
 		t.Run("init_"+strategy+"_returns_error_with_pool_sentinel", func(t *testing.T) {
 			req := tenantBarrierInitReq{Strategy: strategy}
 			if strategy == "passphrase" {
-				req.Passphrase = "sentinel-test-passphrase"
+				req.Passphrase = []byte("sentinel-test-passphrase")
 			}
 			if strategy == "shamir" {
 				req.Threshold = 2
