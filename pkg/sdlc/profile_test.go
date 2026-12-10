@@ -65,6 +65,21 @@ func TestSDLCProfile_AINativeAcceptsACompleteChain(t *testing.T) {
 	}
 }
 
+// SF-TR-01: merge trains are retired, so the retired merge_train switch
+// neither gates the ai-native profile nor adds a link to the chain.
+func TestSDLCProfile_RetiredTrainSwitchGatesNothing(t *testing.T) {
+	b := aiNativeBinding()
+	b.MergeTrain.Disabled = true
+	if err := b.Validate(); err != nil {
+		t.Fatalf("Validate() with merge_train.disabled = %v, want nil", err)
+	}
+	for _, link := range b.ArtifactChain() {
+		if link.Setting == "merge_train" {
+			t.Fatalf("chain still has a merge_train link at %s", link.Stage)
+		}
+	}
+}
+
 func TestSDLCProfile_AINativeRefusesEachLinkLeftOff(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -79,7 +94,6 @@ func TestSDLCProfile_AINativeRefusesEachLinkLeftOff(t *testing.T) {
 		}},
 		{"dependent reviewer", "review.require_independent_reviewer", StageReview, func(b *ProjectBinding) { b.Review.RequireIndependentReviewer = false }},
 		{"red checks", "review.require_green_checks", StageChecks, func(b *ProjectBinding) { b.Review.RequireGreenChecks = false }},
-		{"train off", "merge_train.disabled", StageTrain, func(b *ProjectBinding) { b.MergeTrain.Disabled = true }},
 		{"no acceptance criteria", "readiness.require_acceptance_criteria", StageIssue, func(b *ProjectBinding) { b.Readiness.RequireAcceptanceCriteria = false }},
 		{"dependencies skipped", "readiness.skip_dependencies", StageIssue, func(b *ProjectBinding) { b.Readiness.SkipDependencies = true }},
 	}
@@ -111,7 +125,6 @@ func TestProjectBinding_ArtifactChainIsOrderedAndNamesItsSettings(t *testing.T) 
 		{Stage: StagePullRequest, Setting: "strategy"},
 		{Stage: StageReview, Setting: "reviewer"},
 		{Stage: StageChecks, Setting: "review.require_green_checks"},
-		{Stage: StageTrain, Setting: "merge_train"},
 		{Stage: StageMerge, Setting: "strategy"},
 		{Stage: StageIssueClosed, Setting: "forge"},
 	}
@@ -127,9 +140,8 @@ func TestProjectBinding_ArtifactChainIsOrderedAndNamesItsSettings(t *testing.T) 
 	}
 
 	b.Review.RequireGreenChecks = false
-	b.MergeTrain.Disabled = true
 	for _, link := range b.ArtifactChain() {
-		if (link.Stage == StageChecks || link.Stage == StageTrain) && link.Enabled {
+		if link.Stage == StageChecks && link.Enabled {
 			t.Errorf("link %s is on after its setting was turned off", link.Stage)
 		}
 	}

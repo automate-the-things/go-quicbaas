@@ -137,13 +137,12 @@ func (parkNudgeSource) Poll(context.Context, *orchestration.Project) ([]orchestr
 	}}, nil
 }
 
-// TestSDLCForwarders_DeclareWhichJobsFinishStartedWork: review and merge train
-// serve pull requests already open, so a parked project still runs them;
-// triage takes in new work, so it does not declare itself.
+// TestSDLCForwarders_DeclareWhichJobsFinishStartedWork: review serves pull
+// requests already open, so a parked project still runs it; triage takes in
+// new work, so it does not declare itself.
 func TestSDLCForwarders_DeclareWhichJobsFinishStartedWork(t *testing.T) {
 	for name, runner := range map[string]orchestration.JobRunner{
-		"review":      sdlcReviewRunnerForwarder{},
-		"merge train": sdlcTrainForwarder{},
+		"review": sdlcReviewRunnerForwarder{},
 	} {
 		finisher, ok := runner.(orchestration.StartedWorkRunner)
 		if !ok || !finisher.FinishesStartedWork() {
