@@ -224,6 +224,28 @@ func TestObjectSDK_FactoryErrorPropagates(t *testing.T) {
 	assert.ErrorIs(t, runObjectListByTenantCommand(nil, nil), want)
 }
 
+// The SDK delete has no permanent mode, so `object delete --permanent` is
+// refused rather than accepted and ignored; migrate keeps its own
+// --delete-source flag.
+func TestObjectSDK_DeleteRefusesPermanent(t *testing.T) {
+	cmd := newObjectDeleteCommand()
+	err := cmd.ParseFlags([]string{"--permanent"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown flag: --permanent")
+
+	assert.NotNil(t, newObjectMigrateCommand().Flags().Lookup("delete-source"))
+}
+
+// The server lists by tenant and prefix only, so `object list` takes no
+// namespace argument: a positional argument is refused, and a bucket is
+// listed with --prefix.
+func TestObjectSDK_ListRefusesNamespaceArgument(t *testing.T) {
+	cmd := newObjectListCommand()
+	require.Error(t, cmd.Args(cmd, []string{"mybucket"}))
+	require.NoError(t, cmd.Args(cmd, nil))
+	assert.NotNil(t, cmd.Flags().Lookup("prefix"))
+}
+
 func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 	ts := time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC)
 	ns := ts.UnixNano()

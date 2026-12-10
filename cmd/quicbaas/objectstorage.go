@@ -333,16 +333,11 @@ func newObjectDeleteCommand() *cobra.Command {
 		Long: `Delete an object from the distributed object storage system.
 
 Examples:
-  # Delete an object (soft delete by default)
-  quicbaas object delete mybucket/mykey
-
-  # Permanently delete an object
-  quicbaas object delete mybucket/mykey --permanent`,
+  # Delete an object
+  quicbaas object delete mybucket/mykey`,
 		Args: cobra.ExactArgs(1),
 		RunE: runObjectDeleteCommand,
 	}
-
-	cmd.Flags().BoolVar(&objectDeleteSource, "permanent", false, "Permanently delete (bypass soft delete)")
 
 	return cmd
 }
@@ -423,20 +418,20 @@ func runObjectHeadCommand(cmd *cobra.Command, args []string) error {
 // newObjectListCommand creates the list command.
 func newObjectListCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "list <bucket>",
-		Short: "List objects in a bucket",
-		Long: `List objects in a bucket with optional prefix filtering and pagination.
+		Use:   "list",
+		Short: "List objects",
+		Long: `List the caller's tenant's objects with optional prefix filtering and pagination.
 
 Examples:
-  # List all objects in a bucket
-  quicbaas object list mybucket
+  # List all objects
+  quicbaas object list
 
-  # List with prefix filter
-  quicbaas object list mybucket --prefix images/
+  # List the objects of one bucket
+  quicbaas object list --prefix mybucket/
 
   # List with pagination
-  quicbaas object list mybucket --limit 50`,
-		Args: cobra.ExactArgs(1),
+  quicbaas object list --limit 50`,
+		Args: cobra.NoArgs,
 		RunE: runObjectListCommand,
 	}
 
@@ -450,10 +445,6 @@ Examples:
 
 // runObjectListCommand executes the list command.
 func runObjectListCommand(cmd *cobra.Command, args []string) error {
-	// The namespace argument stays required; the server lists by prefix
-	// and tenant only, so it is not sent.
-	_ = args[0]
-
 	client, err := objectSDKClientFactory()
 	if err != nil {
 		return err
