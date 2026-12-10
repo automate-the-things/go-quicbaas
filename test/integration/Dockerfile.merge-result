@@ -41,4 +41,4 @@ WORKDIR /tmp
 
 # `docker run <image>` runs the snapshot suite; `-test.run X` narrows it.
 ENTRYPOINT ["/usr/local/bin/merge-result.test"]
-CMD ["-test.run", "TestSnapshotWorkTree", "-test.v", "-test.timeout=5m"]
+CMD ["-test.run", "TestSnapshotWorkTree|TestEpicBranch", "-test.v", "-test.timeout=5m"]

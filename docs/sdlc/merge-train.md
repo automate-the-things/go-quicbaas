@@ -109,3 +109,4 @@ same end:
 | SF-TR-03 | `pkg/sdlc/branch_merge_test.go`: signed `--no-ff` merges; a moved head, an unsigned commit, an attribution trailer and a conflict each refuse; the push is a plain push of the target and never names a train branch. |
 | SF-TR-05 | `pkg/sdlc/epic_pr_test.go`: the golden body; draft until labelled. |
 | SF-TR-07 | `pkg/sdlc/pr_cap_test.go`: a behind branch gets a merge from main, never a rebase. |
+| SF-TR-01, SF-TR-07 | `pkg/sdlc/epic_branch_integration_test.go` (real git, `make integration-test-merge-result`): two lanes land on the one epic branch by plain pushes, a behind branch takes main by a merge commit, no earlier tip is rewritten, and no `train/` or `queue/` branch exists. |
