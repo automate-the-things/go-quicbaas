@@ -6251,7 +6251,11 @@ integration-test integration-bench cluster-down-integration integration-images: 
 # CI's integration-image job (#3002): build the integration node image and the
 # compose test-runner image, with every integration test binary pre-built in
 # it, once per run. The shards load both and run make integration-test
-# IT_PREBUILT=1, which builds neither.
+# IT_PREBUILT=1, which builds neither. IT_BUILD_SERVICES names every compose
+# service with a build: section, as the old shard path built them all with a
+# bare compose build; integration-test stays last. test/buildgates pins the
+# list to the compose file, so a new build: section cannot be left unbuilt.
+IT_BUILD_SERVICES := integration-test
 .PHONY: integration-images
 integration-images: ## Build the integration node image and the test-runner image (with its test binaries) once
 	@$(MAKE) --no-print-directory docker-build-integration-image
@@ -6259,7 +6263,7 @@ integration-images: ## Build the integration node image and the test-runner imag
 	@set -o pipefail; \
 	trap '$(GOMODAUTH_CLEAR)' EXIT; \
 	echo "$(YELLOW)Building $(IT_TEST_IMAGE) (build tags: $(INTEGRATION_BUILD_TAGS))...$(NC)"; \
-	$(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml build --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" integration-test
+	$(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml build --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" $(IT_BUILD_SERVICES)
 
 .PHONY: docker-run
 docker-run: ## Run CMD in the toolchain compose service (e.g. CMD='make test'), building the image when it is missing

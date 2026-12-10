@@ -4224,10 +4224,10 @@ jobs:
           if-no-files-found: error
 
       - name: Hand the test-runner image to the run's jobs (#3002)
-        if: ${{ steps.save.outputs.artifact != '' }}
+        if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         run: docker save "$IT_TEST_IMAGE" | gzip -1 > "$RUNNER_TEMP/handoff-it/it-test.tar.gz"
 
-      - if: ${{ steps.save.outputs.artifact != '' }}
+      - if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: integration-test-image-${{ github.run_attempt }}
