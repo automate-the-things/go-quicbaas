@@ -412,6 +412,34 @@ func (s *QRDBUserStorage) SwapUserRoles(ctx context.Context, tenantID string, us
 	return true, nil
 }
 
+var _ iam.UserRoleBindingsSwapper = (*QRDBUserStorage)(nil)
+
+// SwapUserRoleBindings implements iam.UserRoleBindingsSwapper: it writes next
+// as the user's role bindings only when the stored bindings still equal prev,
+// reading and writing under the same lock stripe as SwapUserRoles so two
+// swaps cannot both pass the compare.
+func (s *QRDBUserStorage) SwapUserRoleBindings(ctx context.Context, tenantID string, userID uint64, prev, next []qrdbsdk.RoleBinding) (bool, error) {
+	if userID == 0 {
+		return false, ErrInvalidUserID
+	}
+	mu := roleSwapLock(tenantID, userID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	cur, err := s.GetUser(ctx, tenantID, userID)
+	if err != nil {
+		return false, err
+	}
+	if !slices.Equal(cur.RoleBindings, prev) {
+		return false, nil
+	}
+	cur.RoleBindings = slices.Clone(next)
+	if _, err := s.UpdateUserFields(ctx, cur, iam.UserFieldRoleBindings); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // MarkUserDeleting claims the record for deletion.
 //
 // The request carries the lifecycle and NOTHING else. That is not tidiness: the

@@ -15,8 +15,11 @@ package qrdbadapter
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -117,5 +120,96 @@ func TestIdentityStore_RemoveUserRoleBinding_WritesOnlyBindingField(t *testing.T
 	}
 	if got := fake.users[user.ID].RoleIDs; !slices.Equal(got, []string{"role-admin"}) {
 		t.Errorf("stored RoleIDs = %v, want [role-admin]", got)
+	}
+}
+
+func TestSwapUserRoleBindings_OnlyWritesOverTheBindingsThatWereRead(t *testing.T) {
+	ctx := context.Background()
+	svc := newFakeUserServicer()
+	bindA := qrdbsdk.RoleBinding{RoleID: "role-a", TenantID: testTenant}
+	bindB := qrdbsdk.RoleBinding{RoleID: "role-b", TenantID: testTenant}
+	bindC := qrdbsdk.RoleBinding{RoleID: "role-c", TenantID: testTenant}
+	u := svc.seed(&qrdbsdk.User{Username: "bswap", Email: "bswap@example.com", TenantID: testTenant, RoleBindings: []qrdbsdk.RoleBinding{bindA}})
+	users := newTestUserStorage(t, svc)
+
+	swapped, err := users.SwapUserRoleBindings(ctx, testTenant, u.ID, []qrdbsdk.RoleBinding{bindB}, []qrdbsdk.RoleBinding{bindC})
+	if err != nil || swapped {
+		t.Fatalf("stale swap = (%v, %v), want (false, nil)", swapped, err)
+	}
+	if got := svc.users[u.ID].RoleBindings; !slices.Equal(got, []qrdbsdk.RoleBinding{bindA}) {
+		t.Fatalf("bindings after stale swap = %v, want [role-a]", got)
+	}
+
+	swapped, err = users.SwapUserRoleBindings(ctx, testTenant, u.ID, []qrdbsdk.RoleBinding{bindA}, []qrdbsdk.RoleBinding{bindA, bindB})
+	if err != nil || !swapped {
+		t.Fatalf("matching swap = (%v, %v), want (true, nil)", swapped, err)
+	}
+	if got := svc.users[u.ID].RoleBindings; !slices.Equal(got, []qrdbsdk.RoleBinding{bindA, bindB}) {
+		t.Fatalf("bindings after swap = %v, want [role-a role-b]", got)
+	}
+}
+
+// Many concurrent remove-A / add-B pairs over the qrdb adapter, each side on
+// its own adapter instance in this process: every user ends without A and
+// with B.
+func TestConcurrentRoleBindingRemoveAndAdd_QRDBAdapter(t *testing.T) {
+	const (
+		rounds = 200
+		roleA  = "binding-race-a"
+		roleB  = "binding-race-b"
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	fake := newFakeUserServicer()
+	svc := &lockedUserServicer{svc: fake}
+	roles := iam.NewMemoryStorage()
+	for _, id := range []string{roleA, roleB} {
+		if err := roles.CreateRole(ctx, &iam.Role{ID: id, TenantID: testTenant, Name: id}); err != nil {
+			t.Fatalf("CreateRole %s: %v", id, err)
+		}
+	}
+	remover := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: newTestUserStorage(t, svc), RoleStorage: roles})
+	adder := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: newTestUserStorage(t, svc), RoleStorage: roles})
+	hasRole := func(bindings []qrdbsdk.RoleBinding, roleID string) bool {
+		return slices.ContainsFunc(bindings, func(b qrdbsdk.RoleBinding) bool { return b.RoleID == roleID })
+	}
+
+	for i := range rounds {
+		svc.mu.Lock()
+		u := fake.seed(&qrdbsdk.User{
+			Username:     fmt.Sprintf("brace%d", i),
+			Email:        fmt.Sprintf("brace%d@example.com", i),
+			TenantID:     testTenant,
+			RoleBindings: []qrdbsdk.RoleBinding{{RoleID: roleA, TenantID: testTenant}},
+		})
+		svc.mu.Unlock()
+
+		var wg sync.WaitGroup
+		var removeErr, addErr error
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			removeErr = remover.RemoveUserRoleBinding(ctx, testTenant, u.ID, qrdbsdk.RoleBinding{RoleID: roleA})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			addErr = adder.AddUserRoleBinding(ctx, testTenant, u.ID, qrdbsdk.RoleBinding{RoleID: roleB})
+		}()
+		close(start)
+		wg.Wait()
+		if removeErr != nil || addErr != nil {
+			t.Fatalf("round %d: remove err = %v, add err = %v", i, removeErr, addErr)
+		}
+
+		svc.mu.Lock()
+		got := slices.Clone(fake.users[u.ID].RoleBindings)
+		svc.mu.Unlock()
+		if hasRole(got, roleA) || !hasRole(got, roleB) {
+			t.Fatalf("round %d: bindings = %v, want %s removed and %s added", i, got, roleA, roleB)
+		}
 	}
 }
