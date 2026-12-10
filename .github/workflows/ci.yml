@@ -3352,13 +3352,19 @@ jobs:
     strategy:
       fail-fast: false
       # At most four Integration shards, so four buildx builders with their state
-      # volumes, run at once per run: eight concurrent builders fill a self-hosted runner's disk (#3078).
-      max-parallel: 4
+      # volumes, run at once on a self-hosted runner: eight concurrent builders
+      # fill its disk (#3078). A GitHub-hosted runner gives each shard its own
+      # machine and disk, so there every shard starts at once (#3054); four at a
+      # time would run the eleven shards in three waves.
+      max-parallel: ${{ (github.server_url == 'https://github.com' && needs.preflight.outputs.runner_docker == '"ubuntu-latest"') && 11 || 4 }}
       matrix:
         include:
           - {shard: cli-1, minutes: 90}
           - {shard: cli-2, minutes: 90}
           - {shard: cli-3, minutes: 90}
+          - {shard: cli-4, minutes: 90}
+          - {shard: cli-5, minutes: 90}
+          - {shard: cli-6, minutes: 90}
           - {shard: iam, minutes: 60}
           - {shard: core, minutes: 90}
           - {shard: secrets, minutes: 60}
@@ -3366,9 +3372,10 @@ jobs:
           - {shard: rest2, minutes: 90}
     # CUSTOMIZE: setup takes about 17 minutes, plus the shard's per-package
     # limits in test/integration/run_packages.sh.
-    # Eight shards (#3002): cli-1..cli-3 split the cli package by test file
-    # (#3015), iam, core, secrets, and rest1 (the catch-all) and rest2 halve the
-    # rest; the test binaries are pre-built while the cluster starts.
+    # Eleven shards (#3002, #3054): cli-1..cli-6 split the cli package by test
+    # file (#3015), each under about 13 minutes of tests even on a slow runner;
+    # iam, core, secrets, and rest1 (the catch-all) and rest2 halve the rest;
+    # the test binaries are pre-built while the cluster starts.
     timeout-minutes: ${{ matrix.minutes }}
     needs: preflight   # v1.34
     # v1.76 (item 412): a ci:full PR also needs a changed file matching
