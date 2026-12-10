@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -146,15 +147,16 @@ func TestDynamicSecretsCLI_CredentialLivesInStoreUntilRevoked(t *testing.T) {
 
 			runner.RunAndAssert(cli.DynamicSecretsLeaseRevokeCommand(c.LeaseID))
 
+			notFound := regexp.MustCompile(`(?i)not found|does not exist`)
 			deadline := time.Now().Add(15 * time.Second)
 			for {
-				_, _, err = runner.Run(cli.CredentialRetrieveRedactedCommand(name))
-				if err != nil {
+				stdout, stderr, err = runner.Run(cli.CredentialRetrieveRedactedCommand(name))
+				if err != nil && notFound.MatchString(stdout+stderr) {
 					return
 				}
 				if time.Now().After(deadline) {
-					t.Fatalf("%s: credential %s still retrievable 15s after lease %s was revoked",
-						t.Name(), name, c.LeaseID)
+					t.Fatalf("%s: credential %s not reported not-found 15s after lease %s was revoked; last err=%v stderr=%s",
+						t.Name(), name, c.LeaseID, err, stderr)
 				}
 				time.Sleep(500 * time.Millisecond)
 			}
