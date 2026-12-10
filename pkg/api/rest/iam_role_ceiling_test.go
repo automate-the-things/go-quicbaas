@@ -20,7 +20,8 @@ import (
 )
 
 // ceilingAuthorizer grants exactly the "resource:action" strings in held, plus
-// roles:assign (the route permission a create naming roles asks), and the
+// roles:assign and roles:unassign (the route permissions a write naming roles
+// asks), and the
 // strings in systemOnly only when the decision is bound to the system tenant.
 // It records every decision with the tenant it was bound to, and the identity
 // it was asked about in callers (parallel to decisions).
@@ -35,7 +36,7 @@ type ceilingAuthorizer struct {
 
 func newCeilingAuthorizer(held ...string) *ceilingAuthorizer {
 	a := &ceilingAuthorizer{
-		held:         map[string]bool{"roles:assign": true},
+		held:         map[string]bool{"roles:assign": true, "roles:unassign": true},
 		systemOnly:   map[string]bool{},
 		systemTenant: tenantctx.SystemTenantID,
 	}
@@ -89,11 +90,12 @@ func (a *ceilingAuthorizer) made() []roleAssignDecision {
 	return append([]roleAssignDecision(nil), a.decisions...)
 }
 
-// ceilingDecisions returns every decision other than the roles:assign route gate.
+// ceilingDecisions returns every decision other than the roles:assign and
+// roles:unassign route gates.
 func (a *ceilingAuthorizer) ceilingDecisions() []roleAssignDecision {
 	var out []roleAssignDecision
 	for _, d := range a.made() {
-		if d.resource == "roles" && d.action == "assign" {
+		if d.resource == "roles" && (d.action == "assign" || d.action == "unassign") {
 			continue
 		}
 		out = append(out, d)
