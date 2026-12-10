@@ -1236,7 +1236,12 @@ func (m *BackupManager) deleteBackup(ctx context.Context, backupID string) error
 
 	// Delete metadata first, then data
 	if err := m.backend.DeleteWithContext(ctx, m.metadataKey(backupID)); err != nil {
-		m.logger.WithError(err).Warn("Failed to delete backup metadata")
+		// Keep the data while the metadata still lists the backup; only an already absent metadata object lets the data delete go on.
+		exists, existsErr := m.backend.Exists(ctx, m.metadataKey(backupID))
+		if existsErr != nil || exists {
+			return api.NewOperationFailedError("delete backup metadata", err)
+		}
+		m.logger.WithError(err).Warn("Backup metadata already absent, deleting backup data")
 	}
 
 	if err := m.backend.DeleteWithContext(ctx, m.dataKey(backupID)); err != nil {
