@@ -537,8 +537,12 @@ func newObjectListByTenantCommand() *cobra.Command {
 
 Examples:
   quicbaas object list-by-tenant --tenant tenant-123
-  quicbaas object list-by-tenant --tenant tenant-123 --limit 100`,
-		RunE: runObjectListByTenantCommand,
+  quicbaas object list-by-tenant --tenant tenant-123 --limit 100
+
+The tenant must be named with --tenant: the root flag's default tenant is
+not used, so a bare list-by-tenant is refused.`,
+		PreRunE: requireExplicitTenantFlag,
+		RunE:    runObjectListByTenantCommand,
 	}
 
 	cmd.Flags().Int32VarP(&objectLimit, "limit", "n", 100, "Maximum number of objects to return")
@@ -549,6 +553,20 @@ Examples:
 }
 
 // runObjectListByTenantCommand executes the list-by-tenant command.
+// errListByTenantNeedsTenant is returned when list-by-tenant runs without an
+// explicit --tenant flag.
+var errListByTenantNeedsTenant = fmt.Errorf("list-by-tenant requires an explicit --tenant")
+
+// requireExplicitTenantFlag refuses the command unless --tenant was given on
+// the command line, so the root flag's default tenant is never listed by
+// accident.
+func requireExplicitTenantFlag(cmd *cobra.Command, _ []string) error {
+	if f := cmd.Flags().Lookup("tenant"); f == nil || !f.Changed {
+		return errListByTenantNeedsTenant
+	}
+	return nil
+}
+
 func runObjectListByTenantCommand(cmd *cobra.Command, args []string) error {
 	client, err := objectSDKClientFactory()
 	if err != nil {

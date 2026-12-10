@@ -1025,12 +1025,14 @@ func ObjectListByTagMissingTagCommand() CommandDef {
 	}
 }
 
-// ObjectListByTenantMissingTenantCommand tests list-by-tenant without tenant.
+// ObjectListByTenantMissingTenantCommand tests that list-by-tenant without an
+// explicit --tenant is refused (the root flag's default tenant is not used).
 func ObjectListByTenantMissingTenantCommand() CommandDef {
 	return CommandDef{
 		Name:          "object list-by-tenant missing tenant",
 		Args:          []string{"object", "list-by-tenant"},
 		ExpectSuccess: false,
+		ExpectError:   []string{"requires an explicit --tenant"},
 		Timeout:       10 * time.Second,
 	}
 }
