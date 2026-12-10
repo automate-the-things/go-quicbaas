@@ -2,6 +2,7 @@ package kms
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -21,6 +22,87 @@ func newRegistryTestBackend(t *testing.T, registry interfaces.KVStore) *XKMSBack
 	b := newKeyNameTestBackend(t)
 	b.SetKeyRegistry(registry)
 	return b
+}
+
+// failOncePutKVStore is a KVStore whose next Put fails once armed.
+type failOncePutKVStore struct {
+	interfaces.KVStore
+	mu   sync.Mutex
+	fail bool
+}
+
+func (s *failOncePutKVStore) arm() {
+	s.mu.Lock()
+	s.fail = true
+	s.mu.Unlock()
+}
+
+func (s *failOncePutKVStore) Put(ctx context.Context, key string, value []byte) error {
+	s.mu.Lock()
+	fail := s.fail
+	s.fail = false
+	s.mu.Unlock()
+	if fail {
+		return errors.New("registry: no leader")
+	}
+	return s.KVStore.Put(ctx, key, value)
+}
+
+// TestXKMSBackend_RotateFailedVersionRecordRollsBack: a rotation whose version
+// record cannot be written deletes the new version from its backend and
+// releases its ownership claim, so the next rotation takes the same version;
+// a failed delete is reported with the record error.
+func TestXKMSBackend_RotateFailedVersionRecordRollsBack(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	ownerRecordExists := func(t *testing.T, backend *XKMSBackend, keyID string) bool {
+		t.Helper()
+		attrs := backend.xkmsKeyAttributes(backend.buildVersionedKeyID(keyID, 2), AlgAES256GCM)
+		ok, err := backend.keyNames.Exists(ctx, xkmsKeyOwnerRecord(backend.xkmsKeyIdentity(attrs)))
+		require.NoError(t, err)
+		return ok
+	}
+
+	t.Run("record write fails", func(t *testing.T) {
+		const keyID = "rotate-record-fails"
+		registry := &failOncePutKVStore{KVStore: kvstore.NewMemory()}
+		backend := newRegistryTestBackend(t, registry)
+		createKeyNameTestKey(t, backend, keyID)
+
+		registry.arm()
+		_, err := backend.RotateKey(ctx, keyID)
+		require.Error(t, err)
+
+		left, err := backend.listStoredKeyIDs(ctx, keyID+"_v")
+		require.NoError(t, err)
+		assert.Empty(t, left, "the unrecorded version is deleted from the backend")
+		assert.False(t, ownerRecordExists(t, backend, keyID), "the unrecorded version's claim is released")
+
+		meta, err := backend.RotateKey(ctx, keyID)
+		require.NoError(t, err, "a later rotation is not blocked by the failed one")
+		assert.Equal(t, 2, meta.Version)
+		assert.True(t, ownerRecordExists(t, backend, keyID), "the recorded version holds its claim")
+	})
+
+	t.Run("delete fails", func(t *testing.T) {
+		const keyID = "rotate-record-delete-fails"
+		registry := &failOncePutKVStore{KVStore: kvstore.NewMemory()}
+		backend := newRegistryTestBackend(t, registry)
+		createKeyNameTestKey(t, backend, keyID)
+
+		deleteErr := errors.New("xkms: storage unavailable")
+		orig := deleteXKMSKey
+		t.Cleanup(func() { deleteXKMSKey = orig })
+		deleteXKMSKey = func(context.Context, *xkmssdk.KeyAttributes) error { return deleteErr }
+
+		registry.arm()
+		_, err := backend.RotateKey(ctx, keyID)
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, deleteErr), "the delete failure is reported: %v", err)
+		assert.Contains(t, err.Error(), "record version 2")
+	})
 }
 
 // newSharedKeyNameStore returns one in-memory key-name ownership store for
