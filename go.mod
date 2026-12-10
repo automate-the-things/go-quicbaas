@@ -17,7 +17,7 @@ require (
 	github.com/cyphar/filepath-securejoin v0.7.0
 	github.com/descope/virtualwebauthn v1.0.5
 	github.com/fsnotify/fsnotify v1.10.1
-	github.com/go-chi/chi/v5 v5.3.0 // held: v5.5.0 adds the QUERY method to every route (archive/issue/1597b)
+	github.com/go-chi/chi/v5 v5.4.0 // held: v5.5.0 adds the QUERY method to every route (archive/issue/1597b)
 	github.com/go-jose/go-jose/v4 v4.1.6 // held: v4.1.7 released 2026-10-30, under 7 days old (#1704)
 	github.com/go-webauthn/webauthn v0.17.4 // held: v0.18.2 is not in the lane module cache (#1597)
 	github.com/golang-jwt/jwt/v5 v5.3.1
