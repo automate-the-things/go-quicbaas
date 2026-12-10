@@ -269,10 +269,7 @@ func TestGRPCResourceAndAction_QRDBMapped(t *testing.T) {
 		// Ceremony.
 		{"/qrdb.v1.QRDBService/CeremonyInitialize", "ceremony", "initialize"},
 		{"/qrdb.v1.QRDBService/CeremonyStatus", "ceremony", "status"},
-		{"/qrdb.v1.QRDBService/CeremonyClaimShareBegin", "ceremony", "claim_share_begin"},
-		{"/qrdb.v1.QRDBService/CeremonyClaimShareComplete", "ceremony", "claim_share_complete"},
 		{"/qrdb.v1.QRDBService/CeremonySignCSR", "ceremony", "sign_csr"},
-		{"/qrdb.v1.QRDBService/CeremonySubmitUnsealShare", "barrier", "unseal-share"},
 		// Credential.
 		{"/qrdb.v1.QRDBService/CredentialStore", "credentials", "store"},
 		{"/qrdb.v1.QRDBService/CredentialRetrieve", "credentials", "retrieve"},

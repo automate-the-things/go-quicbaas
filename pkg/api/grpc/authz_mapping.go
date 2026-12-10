@@ -263,6 +263,8 @@ var qrdbIdentityGatedMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/BarrierShareClaimComplete":         true,
 	"/qrdb.v1.QRDBService/BarrierRecoveryShareClaimBegin":    true,
 	"/qrdb.v1.QRDBService/BarrierRecoveryShareClaimComplete": true,
+	"/qrdb.v1.QRDBService/BarrierQuorumBegin":                true,
+	"/qrdb.v1.QRDBService/BarrierQuorumSubmit":               true,
 }
 
 // providerSettingsPermissions is the further grant a federation provider
@@ -1264,7 +1266,9 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// broker's QueryAuditEvents mapping. go-qrdb confines the query to the
 	// caller's tenant (bound by this interceptor), so the grant reads only
 	// that tenant's events.
-	"/qrdb.v1.AuditService/Query": {"audit", "query"},
+	"/qrdb.v1.AuditService/Query":                 {"audit", "query"},
+	"/qrdb.v1.AuditService/VerifyChain":           {"audit", "verify"},
+	"/qrdb.v1.AuditService/VerifyReplicatedChain": {"audit", "verify_replicated"},
 
 	// ---- qrdb.v1.QRDBService: time-series ----
 	// Each RPC carries the narrowest permission go-qrdb itself enforces, its
@@ -1309,33 +1313,32 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/BarrierRecoveryGenerate": {"seal", "generate_recovery"},
 	"/qrdb.v1.QRDBService/BarrierRecoveryDelete":   {"seal", "generate_recovery"},
 	"/qrdb.v1.QRDBService/BarrierRecoveryStatus":   {"seal", "status"},
+	// Passphrase change, cluster unseal, rekey and officer revocation.
+	"/qrdb.v1.QRDBService/BarrierChangePassphrase": {"seal", "rekey"},
+	"/qrdb.v1.QRDBService/BarrierClusterUnseal":    {"seal", "unseal"},
+	"/qrdb.v1.QRDBService/BarrierRekeyStart":       {"seal", "rekey"},
+	"/qrdb.v1.QRDBService/BarrierOfficerRevoke":    {"seal", "officer_revoke"},
 
 	// ---- qrdb.v1.QRDBService: Shamir initialization ceremony ----
-	// The custodian claim-share verbs are IdentityGated in qrdb's own maps,
-	// but qrdb registers dedicated ceremony:claim_share_begin/_complete
-	// permissions and quicbaas already maps the identical verb on
-	// quicbaas.ceremony.v1.Ceremony to them, so the qrdb.v1 mirror carries
-	// the same (strictly narrower than qrdb) scope requirement: the token
-	// must carry the claim_share scope AND the handler still verifies the
-	// enrolled custodian's factor challenge.
-	"/qrdb.v1.QRDBService/CeremonyInitialize":         {"ceremony", "initialize"},
-	"/qrdb.v1.QRDBService/CeremonyStatus":             {"ceremony", "status"},
-	"/qrdb.v1.QRDBService/CeremonyClaimShareBegin":    {"ceremony", "claim_share_begin"},
-	"/qrdb.v1.QRDBService/CeremonyClaimShareComplete": {"ceremony", "claim_share_complete"},
-	"/qrdb.v1.QRDBService/CeremonySignCSR":            {"ceremony", "sign_csr"},
-	"/qrdb.v1.QRDBService/CeremonySubmitUnsealShare":  {"barrier", "unseal-share"},
+	"/qrdb.v1.QRDBService/CeremonyInitialize": {"ceremony", "initialize"},
+	"/qrdb.v1.QRDBService/CeremonyStatus":     {"ceremony", "status"},
+	"/qrdb.v1.QRDBService/CeremonySignCSR":    {"ceremony", "sign_csr"},
 
 	// ---- qrdb.v1.QRDBService: versioned named-credential rotation ----
-	"/qrdb.v1.QRDBService/CredentialSubmit":          {"credentials", "submit"},
-	"/qrdb.v1.QRDBService/CredentialStrategy":        {"credentials", "strategy"},
-	"/qrdb.v1.QRDBService/CredentialList":            {"credentials", "list"},
-	"/qrdb.v1.QRDBService/CredentialDelete":          {"credentials", "delete"},
-	"/qrdb.v1.QRDBService/CredentialRotate":          {"credentials", "rotate"},
-	"/qrdb.v1.QRDBService/CredentialGCExpired":       {"credentials", "gc_expired"},
-	"/qrdb.v1.QRDBService/CredentialRetrieveVersion": {"credentials", "retrieve_version"},
-	"/qrdb.v1.QRDBService/CredentialListVersions":    {"credentials", "list_versions"},
-	"/qrdb.v1.QRDBService/CredentialStore":           {"credentials", "store"},
-	"/qrdb.v1.QRDBService/CredentialRetrieve":        {"credentials", "retrieve"},
+	"/qrdb.v1.QRDBService/CredentialSubmit":                   {"credentials", "submit"},
+	"/qrdb.v1.QRDBService/CredentialStrategy":                 {"credentials", "strategy"},
+	"/qrdb.v1.QRDBService/CredentialList":                     {"credentials", "list"},
+	"/qrdb.v1.QRDBService/CredentialDelete":                   {"credentials", "delete"},
+	"/qrdb.v1.QRDBService/CredentialRotate":                   {"credentials", "rotate"},
+	"/qrdb.v1.QRDBService/CredentialGCExpired":                {"credentials", "gc_expired"},
+	"/qrdb.v1.QRDBService/CredentialRetrieveVersion":          {"credentials", "retrieve_version"},
+	"/qrdb.v1.QRDBService/CredentialSetRotationPolicy":        {"credentials", "rotate"},
+	"/qrdb.v1.QRDBService/CredentialRotationPolicy":           {"credentials", "rotate"},
+	"/qrdb.v1.QRDBService/CredentialMigrationConflicts":       {"credentials", "list"},
+	"/qrdb.v1.QRDBService/CredentialResolveMigrationConflict": {"credentials", "rotate"},
+	"/qrdb.v1.QRDBService/CredentialListVersions":             {"credentials", "list_versions"},
+	"/qrdb.v1.QRDBService/CredentialStore":                    {"credentials", "store"},
+	"/qrdb.v1.QRDBService/CredentialRetrieve":                 {"credentials", "retrieve"},
 
 	// ---- qrdb.v1.QRDBService: user management ----
 	// Backs the qrdb SDK's Security().Auth().Factors() subject resolution
@@ -1408,6 +1411,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.UserAuthFactorService/List":    {"user_authfactors", "list"},
 	"/qrdb.v1.UserAuthFactorService/Get":     {"user_authfactors", "get"},
 	"/qrdb.v1.UserAuthFactorService/Remove":  {"user_authfactors", "remove"},
+	"/qrdb.v1.UserAuthFactorService/Delete":  {"user_authfactors", "add"},
 	"/qrdb.v1.UserAuthFactorService/Rotate":  {"user_authfactors", "rotate"},
 	"/qrdb.v1.UserAuthFactorService/Relabel": {"user_authfactors", "relabel"},
 	"/qrdb.v1.UserAuthFactorService/Login":   {"user_authfactors", "login"},
