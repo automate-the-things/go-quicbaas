@@ -372,6 +372,14 @@ const (
 // independently of the build.
 const DevcacheEnvSHA256 = "54ebcd1955daa328f31ebe8c93b50b71fcb9489a4a45a0a2986c530d4517cd29"
 
+// GitleaksGuardDir is the root-owned directory the image carries for the
+// ai-native pushed-diff guard (pkg/sdlc/diff_guard.go): gitleaks.toml (the
+// scanner's built-in rules, nothing allowlisted) and an empty .gitleaksignore.
+// The guard passes both to gitleaks and scans with this directory as its
+// source, so a repository's own .gitleaks.toml or .gitleaksignore is never
+// read. The Dockerfile writes both files; it builds from an empty context.
+const GitleaksGuardDir = "/etc/quicbaas/gitleaks"
+
 // Agents are the npm-installed agent-CLI versions an image carries. Gemini is
 // installed for operators to use by hand; it is not in the content tag (Tag).
 type Agents struct {

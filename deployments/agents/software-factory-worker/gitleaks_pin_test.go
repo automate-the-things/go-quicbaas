@@ -113,3 +113,37 @@ func TestDockerfile_VerifiesGitleaksChecksum(t *testing.T) {
 		}
 	}
 }
+
+func TestDockerfile_WritesTheGuardsGitleaksConfig(t *testing.T) {
+	raw, err := os.ReadFile("Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dockerfile := string(raw)
+	dir := GitleaksGuardDir
+	install := strings.Index(dockerfile, "install -m 0755 /tmp/gitleaks/gitleaks /usr/local/bin/gitleaks")
+	if install < 0 {
+		t.Fatal("the Dockerfile does not install gitleaks")
+	}
+	after := dockerfile[install:]
+	toml := strings.Index(after, "COPY <<'GITLEAKS_GUARD_TOML' "+dir+"/gitleaks.toml\n")
+	if toml < 0 {
+		t.Fatalf("the Dockerfile does not write %s/gitleaks.toml after the gitleaks install", dir)
+	}
+	body := after[toml:]
+	end := strings.Index(body, "\nGITLEAKS_GUARD_TOML\n")
+	if end < 0 || !strings.Contains(body[:end], "[extend]\nuseDefault = true") {
+		t.Errorf("%s/gitleaks.toml does not extend gitleaks' built-in rules with useDefault = true", dir)
+	}
+	if end >= 0 && (strings.Contains(body[:end], "[allowlist") || strings.Contains(body[:end], "[[allowlists")) {
+		t.Errorf("%s/gitleaks.toml allowlists something", dir)
+	}
+	for _, want := range []string{
+		": > " + dir + "/.gitleaksignore",
+		"gitleaks dir --no-banner --exit-code 1 --config " + dir + "/gitleaks.toml --gitleaks-ignore-path " + dir + " " + dir,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the Dockerfile's guard config block is missing %q", want)
+		}
+	}
+}

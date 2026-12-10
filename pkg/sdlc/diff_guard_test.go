@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -206,7 +207,7 @@ func (r *runnerRig) guardLinesRun() []string {
 	var lines []string
 	for _, call := range r.container.execs {
 		if len(call.Cmd) == 3 && call.Cmd[0] == verificationShell &&
-			(strings.HasPrefix(call.Cmd[2], "git diff --no-renames") || strings.HasPrefix(call.Cmd[2], "gitleaks ")) {
+			(strings.Contains(call.Cmd[2], "git diff --no-renames") || strings.Contains(call.Cmd[2], "gitleaks git ")) {
 			lines = append(lines, call.Cmd[2])
 		}
 	}
@@ -392,5 +393,93 @@ func TestRunner_DiffGuardChecksThePublishedHeadNotTheWorkersRefs(t *testing.T) {
 				t.Fatal("the daemon did not fetch the base itself")
 			}
 		})
+	}
+}
+
+// guardFlagValue is the word after flag in a guard line ("" when absent).
+func guardFlagValue(line, flag string) string {
+	fields := strings.Fields(line)
+	for i, f := range fields {
+		if f == flag && i+1 < len(fields) {
+			return fields[i+1]
+		}
+	}
+	return ""
+}
+
+func TestDiffGuardCredentialsCommand_ConfigIgnoreAndSourceOutsideTheCheckout(t *testing.T) {
+	line := DiffGuardCredentialsCommand(guardTestBaseCommit, guardTestHead)
+	dir := softwarefactoryworker.GitleaksGuardDir
+	if !strings.HasPrefix(dir, "/") {
+		t.Fatalf("GitleaksGuardDir = %q, want an absolute path", dir)
+	}
+	fields := strings.Fields(line)
+	for name, value := range map[string]string{
+		"--config":               guardFlagValue(line, "--config"),
+		"--gitleaks-ignore-path": guardFlagValue(line, "--gitleaks-ignore-path"),
+		"the source argument":    fields[len(fields)-1],
+	} {
+		if value == "" || value == "." || !strings.HasPrefix(value, "/") {
+			t.Errorf("%s = %q in %q, want an absolute path", name, value, line)
+			continue
+		}
+		if value != dir && !strings.HasPrefix(value, dir+"/") {
+			t.Errorf("%s = %q, want it under the image's %s", name, value, dir)
+		}
+		if strings.Contains(value, "..") {
+			t.Errorf("%s = %q climbs out of %s", name, value, dir)
+		}
+	}
+	scanner := strings.Index(line, "gitleaks git ")
+	gitDir := strings.Index(line, "GIT_DIR=")
+	if scanner < 0 || gitDir < 0 || gitDir > scanner {
+		t.Errorf("credentials line %q does not set GIT_DIR= before running gitleaks", line)
+	}
+}
+
+func TestProtectedPaths_GitleaksFilesAreProtected(t *testing.T) {
+	protected := ProtectedPaths(ProfileAINative)
+	for _, want := range []string{".gitleaks.toml", ".gitleaksignore"} {
+		found := false
+		for _, p := range protected {
+			if p == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("ProtectedPaths(ai-native) = %v, missing %q", protected, want)
+		}
+		g := newGuardExec(want+"\n", &orchestration.ExecResult{})
+		err := CheckPushedDiff(g.exec, "/w", guardTestBaseCommit, guardTestHead, ProfileAINative)
+		var refused *PushedDiffRefusedError
+		if !errors.As(err, &refused) {
+			t.Errorf("a pushed %s: err = %v, want *PushedDiffRefusedError", want, err)
+			continue
+		}
+		if len(refused.Paths) != 1 || refused.Paths[0] != want {
+			t.Errorf("a pushed %s: paths = %v", want, refused.Paths)
+		}
+	}
+	g := newGuardExec("docs/.gitleaksignore\n", &orchestration.ExecResult{})
+	if err := CheckPushedDiff(g.exec, "/w", guardTestBaseCommit, guardTestHead, ProfileAINative); err != nil {
+		t.Errorf("docs/.gitleaksignore: err = %v, want a pass", err)
+	}
+}
+
+func TestCheckPushedDiff_MissingGuardConfigIsAnOperatorFault(t *testing.T) {
+	dir := softwarefactoryworker.GitleaksGuardDir
+	line := DiffGuardCredentialsCommand(guardTestBaseCommit, guardTestHead)
+	scanner := strings.Index(line, "gitleaks git ")
+	for _, check := range []string{"[ -r " + dir + "/gitleaks.toml ]", "[ -r " + dir + "/.gitleaksignore ]"} {
+		at := strings.Index(line, check)
+		if at < 0 || scanner < 0 || at > scanner {
+			t.Errorf("credentials line %q does not check %q before running gitleaks", line, check)
+		}
+	}
+	g := newGuardExec("pkg/x.go\n", &orchestration.ExecResult{ExitCode: 127, Stderr: dir + " is not on the worker image\n"})
+	err := CheckPushedDiff(g.exec, "/w", guardTestBaseCommit, guardTestHead, ProfileAINative)
+	var unavailable *DiffGuardUnavailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("err = %v, want *DiffGuardUnavailableError", err)
 	}
 }

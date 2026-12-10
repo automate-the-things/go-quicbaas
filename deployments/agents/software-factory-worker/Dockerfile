@@ -965,6 +965,26 @@ RUN set -eux; \
     rm -rf "/tmp/$tarball" /tmp/gitleaks; \
     test "$(gitleaks version | sed -e 's/^v//')" = "${GITLEAKS_VERSION#v}"
 
+# THE GUARD'S OWN GITLEAKS CONFIG (image.go GitleaksGuardDir). The pushed-diff
+# guard passes --config and --gitleaks-ignore-path from here and scans with
+# this directory as its source, so a .gitleaks.toml or .gitleaksignore in the
+# worker's checkout is never read. gitleaks.toml extends gitleaks' built-in
+# rules and allowlists nothing; .gitleaksignore is empty. Root-owned, written
+# here because the image builds from an empty context. The build proves the
+# config parses.
+COPY <<'GITLEAKS_GUARD_TOML' /etc/quicbaas/gitleaks/gitleaks.toml
+# The ai-native pushed-diff guard's gitleaks configuration: the built-in
+# rules, nothing allowlisted.
+[extend]
+useDefault = true
+GITLEAKS_GUARD_TOML
+RUN set -eux; \
+    : > /etc/quicbaas/gitleaks/.gitleaksignore; \
+    chown -R root:root /etc/quicbaas/gitleaks; \
+    chmod 0755 /etc/quicbaas /etc/quicbaas/gitleaks; \
+    chmod 0644 /etc/quicbaas/gitleaks/gitleaks.toml /etc/quicbaas/gitleaks/.gitleaksignore; \
+    gitleaks dir --no-banner --exit-code 1 --config /etc/quicbaas/gitleaks/gitleaks.toml --gitleaks-ignore-path /etc/quicbaas/gitleaks /etc/quicbaas/gitleaks
+
 # RUBY-LSP, Ruby's language server: a gem, installed against Debian's ruby at
 # its pin (toolchain.mk RUBY_LSP_VERSION), into /usr/local/bin where serena
 # finds it on the PATH. Offline and with an empty HOME it cannot compose a

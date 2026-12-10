@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -26,6 +27,14 @@ import (
 // never names HEAD or origin/<base>: both live in the worker's checkout, and a
 // worker that moved either (a detached HEAD at the base, an update-ref of the
 // remote-tracking branch) would leave an empty range that passes anything.
+//
+// THE SCANNER'S CONFIG, IGNORE FILE AND SOURCE ARE THE IMAGE'S, never the
+// checkout's. gitleaks reads a .gitleaks.toml and a .gitleaksignore from its
+// source directory, and the worker writes the checkout, so the guard passes
+// the image's own config and ignore file (GitleaksGuardDir) and scans with
+// that directory as the source, pointing gitleaks' git log at the checkout's
+// repository through GIT_DIR. A committed or working-tree allowlist cannot
+// hide a credential from it.
 
 // diffGuardBase is what a base branch name may be before the daemon fetches
 // it: the guard refuses anything else rather than quote it.
@@ -50,12 +59,13 @@ const diffGuardNotFound = 127
 //
 // Under ai-native: REVIEW.md is the review guide, and a change may not
 // rewrite the rules it is reviewed under; the workflow directories are the CI
-// gates the change must pass.
+// gates the change must pass; .gitleaks.toml and .gitleaksignore at the root
+// are the config and allowlist CI's credential scan reads.
 func ProtectedPaths(p SDLCProfile) []string {
 	if p != ProfileAINative {
 		return nil
 	}
-	return []string{"REVIEW.md", ".github/workflows/", ".gitea/workflows/"}
+	return []string{"REVIEW.md", ".github/workflows/", ".gitea/workflows/", ".gitleaks.toml", ".gitleaksignore"}
 }
 
 // DiffGuardPathsCommand is the shell line that lists every path the pushed
@@ -69,12 +79,21 @@ func DiffGuardPathsCommand(baseCommit, headCommit string) string {
 }
 
 // DiffGuardCredentialsCommand is the shell line that scans the pushed commits
-// for credentials: the same invocation CI runs, over the commits between the
-// daemon's fetched base commit and the commit the daemon published, never
-// HEAD or origin/<base>, which the worker can move.
+// for credentials: the scanner and rules CI runs, with the image's own config
+// and empty ignore file, over the commits between the daemon's fetched base
+// commit and the commit the daemon published, never HEAD or origin/<base>,
+// which the worker can move. The source is the image's GitleaksGuardDir, not
+// the checkout, so no file the worker writes is read as config or allowlist;
+// GIT_DIR points gitleaks' git log at the checkout's repository. An image
+// without that directory exits diffGuardNotFound: an operator fault.
 func DiffGuardCredentialsCommand(baseCommit, headCommit string) string {
-	return diffGuardScanner + ` git --no-banner --redact --exit-code 1 --log-opts="--no-merges ` +
-		baseCommit + ".." + headCommit + `" .`
+	dir := softwarefactoryworker.GitleaksGuardDir
+	return `[ -r ` + dir + `/gitleaks.toml ] && [ -r ` + dir + `/.gitleaksignore ] || { echo "` + dir +
+		` is not on the worker image" >&2; exit 127; }; ` +
+		`GIT_DIR="$PWD/.git" GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/no-grafts ` +
+		diffGuardScanner + ` git --no-banner --redact --exit-code 1 --config ` + dir + `/gitleaks.toml` +
+		` --gitleaks-ignore-path ` + dir + `/.gitleaksignore --log-opts="--no-merges ` +
+		baseCommit + ".." + headCommit + `" ` + dir
 }
 
 // PushedDiffRefusedError is a pushed diff the guard refused: it touches a
