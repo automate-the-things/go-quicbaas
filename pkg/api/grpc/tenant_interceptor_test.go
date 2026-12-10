@@ -41,7 +41,7 @@ func (f *fakeServerStream) Context() context.Context { return f.ctx }
 
 func tenantClientCert(t *testing.T, trustDomain, tenantID string) *x509.Certificate {
 	t.Helper()
-	spiffeURI, err := url.Parse("spiffe://" + trustDomain + "/tenant/" + tenantID + "/user/alice")
+	spiffeURI, err := url.Parse("spiffe://" + tenantID + "/user/alice")
 	if err != nil {
 		t.Fatalf("parse spiffe uri: %v", err)
 	}
