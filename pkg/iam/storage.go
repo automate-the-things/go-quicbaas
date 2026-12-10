@@ -510,6 +510,16 @@ type UserRolesSwapper interface {
 	SwapUserRoles(ctx context.Context, tenantID string, userID uint64, prev, next []string) (swapped bool, err error)
 }
 
+// UserRoleBindingsSwapper is implemented by user stores that can write a
+// user's role bindings conditionally: SwapUserRoleBindings replaces the stored
+// bindings with next only when they still equal prev (same bindings, same
+// order), and reports whether it did. A false result with a nil error means
+// another writer changed them since prev was read; the caller re-reads and
+// decides again.
+type UserRoleBindingsSwapper interface {
+	SwapUserRoleBindings(ctx context.Context, tenantID string, userID uint64, prev, next []qrdbsdk.RoleBinding) (swapped bool, err error)
+}
+
 // CreateRoleOptions contains options for creating a role.
 type CreateRoleOptions struct {
 	// ID is an optional role ID. If empty, a UUID will be generated.

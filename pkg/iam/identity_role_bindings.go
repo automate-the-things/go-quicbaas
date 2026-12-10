@@ -52,10 +52,62 @@ func roleBindingTenant(b qrdbsdk.RoleBinding, userTenantID string) string {
 	return userTenantID
 }
 
-// sameRoleBinding reports whether a and b name the same role in the same
-// tenant. Tenant IDs compare case-insensitively, as go-qrdb folds them.
-func sameRoleBinding(a, b qrdbsdk.RoleBinding) bool {
-	return a.RoleID == b.RoleID && strings.EqualFold(a.TenantID, b.TenantID)
+// sameStoredRoleBinding reports whether the stored binding have names the
+// same role in the same tenant as the resolved binding want. A blank stored
+// tenant is the user's tenant. Tenant IDs compare case-insensitively, as
+// go-qrdb folds them.
+func sameStoredRoleBinding(have, want qrdbsdk.RoleBinding, userTenantID string) bool {
+	return have.RoleID == want.RoleID && strings.EqualFold(roleBindingTenant(have, userTenantID), want.TenantID)
+}
+
+// errRoleBindingsContended is the cause when every swap attempt lost to a
+// concurrent role-binding change. The caller may simply retry.
+var errRoleBindingsContended = &dberrors.QBError{
+	Code: dberrors.ErrAborted,
+	Op:   "iam.user.role_bindings",
+	Err:  &IAMMessageError{Message: "role bindings changed concurrently; retry"},
+}
+
+// updateUserRoleBindings reads the user's role bindings, applies edit to a
+// fresh copy and writes the result. On a store that implements
+// UserRoleBindingsSwapper the write only lands over the bindings that were
+// read; a lost swap re-reads and re-applies edit (so its decision always
+// matches what is stored), up to roleSwapAttempts times. An error from edit
+// is returned as is; a write failure is wrapped as an "update user"
+// operation failure.
+func (s *IdentityStore) updateUserRoleBindings(ctx context.Context, tenantID string, userID uint64, edit func(bindings []qrdbsdk.RoleBinding) ([]qrdbsdk.RoleBinding, error)) error {
+	swapper, canSwap := s.userStorage.(UserRoleBindingsSwapper)
+	for attempt := 1; ; attempt++ {
+		user, err := s.userStorage.GetUser(ctx, tenantID, userID)
+		if err != nil {
+			return err
+		}
+		prev := slices.Clone(user.RoleBindings)
+		next, err := edit(slices.Clone(user.RoleBindings))
+		if err != nil {
+			return err
+		}
+
+		if !canSwap {
+			user.RoleBindings = next
+			user.Updated = time.Now().UTC()
+			if err := s.writeUserRoleBindings(ctx, user); err != nil {
+				return api.NewOperationFailedError("update user", err)
+			}
+			return nil
+		}
+
+		swapped, err := swapper.SwapUserRoleBindings(ctx, tenantID, userID, prev, next)
+		if err != nil {
+			return api.NewOperationFailedError("update user", err)
+		}
+		if swapped {
+			return nil
+		}
+		if attempt >= roleSwapAttempts {
+			return api.NewOperationFailedError("update user", errRoleBindingsContended)
+		}
+	}
 }
 
 // resolveRoleBinding validates b, fills a blank TenantID with the user's
@@ -132,22 +184,14 @@ func (s *IdentityStore) AddUserRoleBinding(ctx context.Context, tenantID string,
 	if err != nil {
 		return err
 	}
-	user, err := s.userStorage.GetUser(ctx, tenantID, userID)
-	if err != nil {
-		return err
-	}
-	for _, have := range user.RoleBindings {
-		if sameRoleBinding(have, resolved) {
-			return ErrRoleBindingAlreadyBound
+	return s.updateUserRoleBindings(ctx, tenantID, userID, func(bindings []qrdbsdk.RoleBinding) ([]qrdbsdk.RoleBinding, error) {
+		for _, have := range bindings {
+			if sameStoredRoleBinding(have, resolved, tenantID) {
+				return nil, ErrRoleBindingAlreadyBound
+			}
 		}
-	}
-	next := append(slices.Clone(user.RoleBindings), resolved)
-	user.RoleBindings = next
-	user.Updated = time.Now().UTC()
-	if err := s.writeUserRoleBindings(ctx, user); err != nil {
-		return api.NewOperationFailedError("update user", err)
-	}
-	return nil
+		return append(bindings, resolved), nil
+	})
 }
 
 // RemoveUserRoleBinding removes the user's binding to b.RoleID in b.TenantID
@@ -165,26 +209,19 @@ func (s *IdentityStore) RemoveUserRoleBinding(ctx context.Context, tenantID stri
 		return err
 	}
 	b.TenantID = roleBindingTenant(b, tenantID)
-	user, err := s.userStorage.GetUser(ctx, tenantID, userID)
-	if err != nil {
-		return err
-	}
-	next := make([]qrdbsdk.RoleBinding, 0, len(user.RoleBindings))
-	found := false
-	for _, have := range user.RoleBindings {
-		if sameRoleBinding(have, b) {
-			found = true
-			continue
+	return s.updateUserRoleBindings(ctx, tenantID, userID, func(bindings []qrdbsdk.RoleBinding) ([]qrdbsdk.RoleBinding, error) {
+		next := make([]qrdbsdk.RoleBinding, 0, len(bindings))
+		found := false
+		for _, have := range bindings {
+			if sameStoredRoleBinding(have, b, tenantID) {
+				found = true
+				continue
+			}
+			next = append(next, have)
 		}
-		next = append(next, have)
-	}
-	if !found {
-		return ErrRoleBindingNotBound
-	}
-	user.RoleBindings = next
-	user.Updated = time.Now().UTC()
-	if err := s.writeUserRoleBindings(ctx, user); err != nil {
-		return api.NewOperationFailedError("update user", err)
-	}
-	return nil
+		if !found {
+			return nil, ErrRoleBindingNotBound
+		}
+		return next, nil
+	})
 }
