@@ -23,7 +23,7 @@ import (
 )
 
 // =============================================================================
-// The train's git, as argument vectors
+// The merge's git, as argument vectors
 // =============================================================================
 //
 // The builder is driven against a scripted container: every command it runs is
@@ -87,29 +87,29 @@ func (g *scriptedGit) ranLine(prefix string) bool {
 	return false
 }
 
-func newScriptedBuilder(git *scriptedGit) *containerTrainBuilder {
+func newScriptedBuilder(git *scriptedGit) *branchMerger {
 	project := testOrchProject()
-	return &containerTrainBuilder{
-		gitSteps: gitSteps{exec: git.exec, taskID: "merge_train:proj-1"},
-		publisher: &publisher{exec: git.exec, project: project, taskID: "merge_train:proj-1",
+	return &branchMerger{
+		gitSteps: gitSteps{exec: git.exec, taskID: "epic_fold:proj-1"},
+		publisher: &publisher{exec: git.exec, project: project, taskID: "epic_fold:proj-1",
 			admit: func() error { return nil }},
 		project: project,
 		workDir: "/workspace/api",
-		target:  "main",
+		target:  "issue/2362-epic",
 	}
 }
 
-var buildCar = TrainCar{PullRequest: 101, Title: "Fix the widget", Branch: "issue/1-widget", HeadSHA: "abc123"}
+var buildSource = mergeSource{PullRequest: 101, Title: "Fix the widget", Branch: "issue/1-widget", HeadSHA: "abc123"}
 
-func TestTrainBuild_AChangeIsMergedAtItsApprovedHead(t *testing.T) {
+func TestBranchMerge_AChangeIsMergedAtItsApprovedHead(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
 		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
 		"rev-parse HEAD":       {Stdout: "merged1\n"},
 	}}
 	builder := newScriptedBuilder(git)
-	commit, ejection, err := builder.Add(buildCar)
-	if err != nil || ejection != nil {
-		t.Fatalf("Add = %q %+v %v", commit, ejection, err)
+	commit, refusal, err := builder.Merge(buildSource)
+	if err != nil || refusal != nil {
+		t.Fatalf("Add = %q %+v %v", commit, refusal, err)
 	}
 	if commit != "merged1" {
 		t.Fatalf("commit = %q, want the train's new head", commit)
@@ -134,98 +134,106 @@ func TestTrainBuild_AChangeIsMergedAtItsApprovedHead(t *testing.T) {
 	}
 }
 
-func TestTrainBuild_ABranchThatMovedIsEjectedNotMerged(t *testing.T) {
+func TestBranchMerge_ABranchThatMovedIsEjectedNotMerged(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
 		"rev-parse FETCH_HEAD": {Stdout: "def456\n"},
 	}}
-	_, ejection, err := newScriptedBuilder(git).Add(buildCar)
+	_, refusal, err := newScriptedBuilder(git).Merge(buildSource)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ejection == nil || ejection.Reason != TrainEjectHeadMoved {
-		t.Fatalf("ejection = %+v, want head moved", ejection)
+	if refusal == nil || refusal.Reason != mergeRefusedHeadMoved {
+		t.Fatalf("refusal = %+v, want head moved", refusal)
 	}
 	if git.ranLine("merge") {
 		t.Fatal("a head nobody approved was merged onto the train")
 	}
 }
 
-func TestTrainBuild_AConflictIsAbortedAndNamed(t *testing.T) {
+func TestBranchMerge_AConflictIsAbortedAndNamed(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
 		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
 		"merge --no-ff --no-edit -m Merge #101: Fix the widget abc123": {ExitCode: 1, Stdout: "CONFLICT (content)"},
 		"diff --name-only --diff-filter=U":                             {Stdout: "pkg/widget.go\ndocs/widget.md\n"},
 	}}
-	_, ejection, err := newScriptedBuilder(git).Add(buildCar)
+	_, refusal, err := newScriptedBuilder(git).Merge(buildSource)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ejection == nil || ejection.Reason != TrainEjectConflict ||
-		!strings.Contains(ejection.Detail, "pkg/widget.go") || !strings.Contains(ejection.Detail, "docs/widget.md") {
-		t.Fatalf("ejection = %+v, want a conflict naming both files", ejection)
+	if refusal == nil || refusal.Reason != mergeRefusedConflict ||
+		!strings.Contains(refusal.Detail, "pkg/widget.go") || !strings.Contains(refusal.Detail, "docs/widget.md") {
+		t.Fatalf("refusal = %+v, want a conflict naming both files", refusal)
 	}
 	if !git.ranLine("merge --abort") {
 		t.Fatal("the conflicted merge was left in the train")
 	}
 }
 
-// TestTrainBuild_AMergeThatFailsForAnotherReasonIsAnError proves a failure
+// TestBranchMerge_AMergeThatFailsForAnotherReasonIsAnError proves a failure
 // that is not a conflict is not blamed on the change: with nothing to abort,
 // the abort fails and the build reports it.
-func TestTrainBuild_AMergeThatFailsForAnotherReasonIsAnError(t *testing.T) {
+func TestBranchMerge_AMergeThatFailsForAnotherReasonIsAnError(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
 		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
 		"merge --no-ff --no-edit -m Merge #101: Fix the widget abc123": {ExitCode: 128, Stderr: "error: gpg failed to sign the data"},
 		"merge --abort": {ExitCode: 128, Stderr: "fatal: There is no merge to abort"},
 	}}
-	_, ejection, err := newScriptedBuilder(git).Add(buildCar)
-	if ejection != nil || err == nil {
-		t.Fatalf("Add = %+v %v, want an error and no ejection", ejection, err)
+	_, refusal, err := newScriptedBuilder(git).Merge(buildSource)
+	if refusal != nil || err == nil {
+		t.Fatalf("Add = %+v %v, want an error and no refusal", refusal, err)
 	}
 }
 
-func TestTrainBuild_AFailedFetchIsAnError(t *testing.T) {
+func TestBranchMerge_AFailedFetchIsAnError(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
 		"fetch origin refs/heads/issue/1-widget": {ExitCode: 128, Stderr: "fatal: unable to access"},
 	}}
-	if _, _, err := newScriptedBuilder(git).Add(buildCar); err == nil {
+	if _, _, err := newScriptedBuilder(git).Merge(buildSource); err == nil {
 		t.Fatal("a fetch the forge refused was not reported")
 	}
 }
 
-func TestTrainBuild_PushIsAPlainPushOfTheTrainBranch(t *testing.T) {
+// TestBranchMerge_PushIsAPlainPushOfTheTarget proves SF-TR-07: the merged
+// branch is published by a plain push of the branch merged into, never a
+// force-push, and no train/ or queue/ branch is made.
+func TestBranchMerge_PushIsAPlainPushOfTheTarget(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
-		"rev-parse refs/heads/queue/3": {Stdout: "merged2\n"},
+		"rev-parse refs/heads/issue/2362-epic": {Stdout: "merged2\n"},
 	}}
 	builder := newScriptedBuilder(git)
-	head, err := builder.Push("queue/3")
+	head, err := builder.Push()
 	if err != nil {
 		t.Fatalf("Push: %v", err)
 	}
 	if head != "merged2" {
 		t.Fatalf("head = %q", head)
 	}
-	if !git.ranLine("push origin queue/3") {
-		t.Fatalf("pushes = %v, want a plain push of queue/3", git.ran)
+	if !git.ranLine("push origin issue/2362-epic") {
+		t.Fatalf("pushes = %v, want a plain push of issue/2362-epic", git.ran)
 	}
-	if git.ranLine("push --force") || git.ranLine("push -f") {
-		t.Fatal("the train force-pushed")
+	if git.ranLine("push --force") || git.ranLine("push -f") || git.ranLine("rebase") {
+		t.Fatal("the merge force-pushed or rebased")
+	}
+	for _, args := range git.ran {
+		if line := strings.Join(args, " "); strings.Contains(line, "train/") || strings.Contains(line, "queue/") {
+			t.Fatalf("command %q names a train branch", line)
+		}
 	}
 }
 
-func TestTrainBuild_PushRefusedByTheLedgerPushesNothing(t *testing.T) {
+func TestBranchMerge_PushRefusedByAdmissionPushesNothing(t *testing.T) {
 	git := &scriptedGit{}
 	builder := newScriptedBuilder(git)
-	builder.publisher.admit = func() error { return errors.New("the ledger names another train") }
-	if _, err := builder.Push("queue/3"); err == nil {
-		t.Fatal("a train the ledger no longer names was pushed")
+	builder.publisher.admit = func() error { return errors.New("the attempt no longer holds the branch") }
+	if _, err := builder.Push(); err == nil {
+		t.Fatal("a push admission refused was made")
 	}
 	if git.ranLine("push") {
-		t.Fatal("a refused train reached git push")
+		t.Fatal("a refused push reached git push")
 	}
 }
 
-func TestTrainBuild_BaseIsTheCheckoutsHead(t *testing.T) {
+func TestBranchMerge_BaseIsTheCheckoutsHead(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{"rev-parse HEAD": {Stdout: "base9\n"}}}
 	base, err := newScriptedBuilder(git).Base()
 	if err != nil || base != "base9" {

@@ -2624,21 +2624,10 @@ func (s *runnerRun) review(ctx context.Context) (orchestration.JobState, error) 
 		return "", err
 	}
 	if passed {
-		// A TRAINED PROJECT QUEUES THE APPROVED HEAD instead of merging it,
-		// and this job waits here, in reviewing, for the train's answer. See
-		// merge_train_delivery.go.
-		// AN UNTRAINED PROJECT SAYS WHY, so a person reading a change that
-		// merged on its own is not left to guess whether the train was
-		// skipped or broken.
-		if err := s.resolve(ctx); err != nil {
-			return "", err
-		}
-		reason := s.attempt.binding.TrainOffReason()
-		if reason == "" {
-			return s.rideTrain(ctx)
-		}
-		s.job.Audit(auditTrainOff, reason)
-		s.job.Emit(orchestration.JobStateCompleting, "review approved; it merges on its own, not by a merge train: "+reason)
+		// THE APPROVED HEAD LANDS ON ITS OWN PULL REQUEST. No merge train
+		// queues it and no train branch is built (SF-TR-01): an epic's lanes
+		// push to the epic's one branch, and its one pull request carries them.
+		s.job.Emit(orchestration.JobStateCompleting, "review approved")
 		return orchestration.JobStateCompleting, nil
 	}
 	s.feedback = jobPrompts(s.job).MustRender("review_findings", prompts.Vars{
