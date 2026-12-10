@@ -562,6 +562,12 @@ var (
 	// failed.
 	ErrMeasurementFailed = errors.New("container trust: measurement failed")
 
+	// ErrMeasurementRegisterNotReset indicates a measured launch found its
+	// register not at its reset value, with no stored measurement log that
+	// replays to it. Launches are refused until the next boot; a signed
+	// checkpoint of the log is not supported.
+	ErrMeasurementRegisterNotReset = errors.New("container trust: the measurement register is not at its reset value and no stored measurement log replays to it")
+
 	// ErrQuoteFailed indicates the host TPM refused or failed to produce a
 	// quote.
 	ErrQuoteFailed = errors.New("container trust: quote failed")

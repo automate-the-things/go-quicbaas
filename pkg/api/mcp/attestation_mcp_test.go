@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -73,21 +74,27 @@ func (f *fakeAttestationService) AttestContainer(_ context.Context, req *service
 		return nil, errFakeAttestation
 	}
 	return &service.AttestContainerResponse{
-		Attested:        true,
-		DeviceID:        req.DeviceID,
-		ContainerID:     req.ContainerID,
-		Image:           req.Image,
-		ImageDigest:     req.ImageDigest,
-		ConfigDigest:    "sha256:cfg",
-		TrustLevel:      req.TrustLevel,
-		Measured:        true,
-		MeasurementPCR:  16,
-		MeasurementBank: "sha256",
-		Quoted:          []byte("tpms-attest"),
-		Signature:       []byte("sig"),
-		Nonce:           []byte("nonce"),
-		PCRs:            map[uint32][]byte{7: {0x01}},
-		AttestedAt:      time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC),
+		Attested:          true,
+		DeviceID:          req.DeviceID,
+		ContainerID:       req.ContainerID,
+		Image:             req.Image,
+		ImageDigest:       req.ImageDigest,
+		ConfigDigest:      "sha256:cfg",
+		TrustLevel:        req.TrustLevel,
+		Measured:          true,
+		MeasurementPCR:    16,
+		MeasurementBank:   "sha256",
+		Quoted:            []byte("tpms-attest"),
+		Signature:         []byte("sig"),
+		Nonce:             []byte("nonce"),
+		PCRs:              map[uint32][]byte{7: {0x01}},
+		PCRBank:           "sha256",
+		LaunchMeasurement: []byte("launch"),
+		MeasurementLog: []orchestration.MeasurementLogEntry{
+			{Sequence: 0, Kind: orchestration.MeasurementLogAnchor, Base: make([]byte, 32), PCR: 16, Bank: "sha256", Chain: "chain-0"},
+			{Sequence: 1, Kind: orchestration.MeasurementLogLaunch, Image: req.Image, ImageDigest: req.ImageDigest, PCR: 16, Bank: "sha256", Measurement: []byte("launch"), RecordedAt: time.Date(2026, 8, 9, 11, 0, 0, 0, time.UTC), Chain: "chain-1"},
+		},
+		AttestedAt: time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC),
 	}, nil
 }
 
@@ -247,6 +254,21 @@ func TestExecuteAttestationTool_AttestContainer(t *testing.T) {
 	pcrs, ok := out["pcrs"].(map[string]string)
 	require.True(t, ok, "PCR indices must be rendered as decimal string keys")
 	assert.Contains(t, pcrs, "7")
+
+	assert.Equal(t, "sha256", out["pcr_bank"])
+	launch, ok := out["launch_measurement"].(string)
+	require.True(t, ok)
+	assert.Equal(t, base64.StdEncoding.EncodeToString([]byte("launch")), launch)
+	log, ok := out["measurement_log"].([]map[string]interface{})
+	require.True(t, ok, "the measurement log must be rendered as a list of entries")
+	require.Len(t, log, 2)
+	assert.Equal(t, orchestration.MeasurementLogAnchor, log[0]["kind"])
+	assert.Equal(t, orchestration.MeasurementLogLaunch, log[1]["kind"])
+	assert.Equal(t, "chain-0", log[0]["chain"])
+	assert.Equal(t, "chain-1", log[1]["chain"])
+	assert.Equal(t, base64.StdEncoding.EncodeToString([]byte("launch")), log[1]["measurement"])
+	assert.Equal(t, "2026-08-09T11:00:00Z", log[1]["recorded_at"])
+	assert.NotContains(t, log[0], "recorded_at")
 
 	require.NotNil(t, fake.lastAttest)
 	assert.Equal(t, "device-1", fake.lastAttest.DeviceID)
