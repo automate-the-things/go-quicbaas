@@ -98,6 +98,9 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 	// are decided by the same node authorizer REST uses.
 	mcpServer.SetCallerGrantAuthorizer(&mcpCallerGrantAuthorizer{server: s})
 
+	// The RAG index tools read only below the configured ingest root.
+	mcpServer.SetRAGIngestRoot(s.config.RAG.IngestRoot)
+
 	// Wire the qrdb user + user auth-factor lazy proxies into the MCP
 	// server so the qrdb_user_get* / qrdb_user_authfactor_* tools serve
 	// real responses. The proxies resolve the embedded node's servicers
