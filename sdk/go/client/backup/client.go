@@ -92,8 +92,6 @@ type RestoreResponse struct {
 	JobID string
 	// Status is the restore job's status, as the service reports it.
 	Status string
-	// Progress is the restore job's progress, as the service reports it.
-	Progress float64
 	// Duration is always zero: the service reports no restore duration.
 	Duration time.Duration
 }
@@ -184,15 +182,11 @@ func (c *client) Restore(ctx context.Context, req *RestoreRequest) (*RestoreResp
 	if !ok {
 		return nil, errors.NewInternal("backup.Restore", "invalid response type")
 	}
-	if restoreResp == nil {
-		return nil, errors.NewInternal("backup.Restore", "nil response from server")
-	}
 
 	return &RestoreResponse{
 		Restored: restoreResp.Status == restoreCompleted,
 		JobID:    restoreResp.JobID,
 		Status:   restoreResp.Status,
-		Progress: restoreResp.Progress,
 	}, nil
 }
 

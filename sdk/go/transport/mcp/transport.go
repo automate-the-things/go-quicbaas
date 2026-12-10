@@ -428,12 +428,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestToolVerb(ctx, "mcp.batch."+method, verb, reqBody)
 	}
 
-	// Batch Execute decodes into the client type; the rest keep the generic
-	// path below.
-	if verb, ok := batchVerbs[method]; ok && isMCPBatchService(service) {
-		return t.requestToolVerb(ctx, "mcp.batch."+method, verb, reqBody)
-	}
-
 	// The Trust verbs adapt to the server's quicbaas_trust_* tool shapes
 	// (a PEM bundle in, PEM strings out).
 	if verb, ok := trustVerbs[method]; ok && isMCPTrustService(service) {

@@ -122,8 +122,8 @@ func TestBackupHandler_RestoreCarriesTheBackupID(t *testing.T) {
 		t.Errorf("RestoreBackup backup_id = %q, want b-42", got)
 	}
 	// RestoreBackup answers once the restore has finished, so the handler
-	// reports it completed at full progress; the gRPC RPC carries no job id.
-	want := &backup.RestoreResponse{Restored: true, Status: backupRestoreCompleted, Progress: 100}
+	// reports it completed; the gRPC RPC carries no job id.
+	want := &backup.RestoreResponse{Restored: true, Status: backupRestoreCompleted}
 	if !reflect.DeepEqual(resp, want) {
 		t.Errorf("Restore = %+v, want %+v", resp, want)
 	}
