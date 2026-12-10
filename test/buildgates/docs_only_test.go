@@ -293,7 +293,7 @@ func TestOnlyLintRunsForADocsOnlyPullRequest(t *testing.T) {
 		}
 	}
 	tiers := gateChecks(jobs[gateJobName])
-	for _, name := range []string{"image", "unit", "coverage", "unit-passes", "integration"} {
+	for _, name := range []string{"image", "integration-image", "unit", "coverage", "unit-passes", "integration"} {
 		job, ok := jobs[name]
 		if !ok {
 			t.Errorf("ci.yml has no %s job", name)
@@ -336,8 +336,14 @@ func TestLintBuildsTheToolchainImageAlone(t *testing.T) {
 			t.Errorf("the %s job must build the toolchain image alone (make docker-build-toolchain):\n%s", job, lint)
 		}
 	}
-	if image := step("image", "Build the devcontainer images"); !strings.Contains(image, "make docker-build MODULE_ENV_FILE=") {
-		t.Errorf("the image job must build both images (make docker-build): its stages scan the integration image:\n%s", image)
+	// ci-template v1.85.0: the image job builds the toolchain image alone
+	// (on a pool miss), and the integration-image job builds the integration
+	// image alone, once per run, for the integration shards.
+	if image := step("image", "Build the toolchain image"); !strings.Contains(image, "make docker-build-toolchain MODULE_ENV_FILE=") {
+		t.Errorf("the image job must build the toolchain image alone (make docker-build-toolchain):\n%s", image)
+	}
+	if it := step("integration-image", "Build the integration image once"); !strings.Contains(it, "make docker-build-integration-image MODULE_ENV_FILE=") {
+		t.Errorf("the integration-image job must build the integration image alone (make docker-build-integration-image):\n%s", it)
 	}
 }
 

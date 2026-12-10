@@ -1518,7 +1518,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 	@MAKE='$(MAKE)' sh scripts/touched-packages_test.sh
 
 .PHONY: check-ci-image-cache
-# scripts/ci-image-cache_test.sh drives scripts/ci-image-cache.sh v5 against
+# scripts/ci-image-cache_test.sh drives scripts/ci-image-cache.sh v6 against
 # stub make, docker and curl binaries, without a daemon, a registry or the
 # network: on github.com, pull resolves ghcr.io/<owner>/<repo>/toolchain by
 # digest with GHCR_TOKEN and publish runs only on a push to main; on a forge,
@@ -1531,7 +1531,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 # down through the integration compose file. scripts/ci-buildx-builder_test.sh
 # proves the self-hosted image builder pins BuildKit by digest, is named per
 # job, and is removed at the end of every job that creates it, even on failure.
-check-ci-image-cache: ## Prove ci-image-cache.sh v5's ghcr.io pull/publish and forge paths against stub make, docker and curl
+check-ci-image-cache: ## Prove ci-image-cache.sh v6's ghcr.io pull/publish and forge paths against stub make, docker and curl
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
@@ -2938,7 +2938,11 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 		echo "$(YELLOW)  - Or run: sudo apt-get install docker-compose-plugin$(NC)"; \
 		exit 1; \
 	fi
-	@$(MAKE) --no-print-directory docker-build-integration-image
+	@if $(DOCKER) image inspect '$(INTEGRATION_IMAGE)' >/dev/null 2>&1; then \
+		echo "the daemon holds $(INTEGRATION_IMAGE); no build"; \
+	else \
+		$(MAKE) --no-print-directory docker-build-integration-image; \
+	fi
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@START_TIME=$$(date +%s); \
 	COMPOSE_FILE="test/integration/docker-compose.integration.yml"; \
@@ -6187,6 +6191,13 @@ DEVCONTAINER_BUILD = $(if $(strip $(MODULE_ENV_FILE)),,trap '$(GOMODAUTH_CLEAR)'
 .PHONY: toolchain-image
 toolchain-image: ## Print the toolchain image tag, hashed from the files it is built from
 	@echo "$(TOOLCHAIN_IMAGE)"
+
+# ci-template v1.85.0: the integration image's tag (IT_IMAGE in CI), which
+# scripts/ci-image-cache.sh saves and loads when the integration-image job
+# hands its one build to the integration shards.
+.PHONY: it-image
+it-image: ## Print the integration image tag
+	@echo "$(INTEGRATION_IMAGE)"
 
 .PHONY: docker-build
 docker-build: ## Build both devcontainer images, toolchain and integration
