@@ -24,10 +24,6 @@
 //	                       [--passphrase <passphrase>]
 //	                       [--so-pin <pin>]
 //	                       [--user-pin <pin>]           (requires --so-pin)
-//	barrier init-shamir    --passphrase-stdin | --passphrase <passphrase>
-//	                       --threshold N
-//	                       --total M
-//	                       [--so-pin] [--user-pin]
 //	barrier unseal         --passphrase-stdin | --passphrase <passphrase>
 //	                                                    (strategy passphrase replay)
 //	barrier unseal-shares  --share <s1> [--share <s2> ...]   (repeatable)
@@ -125,7 +121,6 @@ var (
 type BarrierClient interface {
 	BarrierStatus(ctx context.Context) (*qrdbtransport.BarrierStatusResponse, error)
 	BarrierInitialize(ctx context.Context, req *qrdbtransport.BarrierInitializeRequest) error
-	BarrierInitializeShamir(ctx context.Context, req *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error)
 	BarrierUnseal(ctx context.Context, req *qrdbtransport.BarrierUnsealRequest) error
 	BarrierUnsealWithShares(ctx context.Context, req *qrdbtransport.BarrierUnsealSharesRequest) error
 	BarrierSeal(ctx context.Context) error
@@ -292,7 +287,6 @@ passphrase (single-passphrase) and Shamir (M-of-N split shares).
 Verbs mirror qrdbctl / xkmsctl so operators have a consistent surface:
   status         Show current barrier status
   init           Initialize with a single passphrase (or --barrier-strategy=none)
-  init-shamir    Initialize with Shamir M-of-N secret sharing
   unseal         Unseal with --passphrase
   unseal-shares  Unseal with one or more Shamir shares (--share/--shares-file)
   seal           Seal the barrier
@@ -308,7 +302,6 @@ Verbs mirror qrdbctl / xkmsctl so operators have a consistent surface:
 
 	cmd.AddCommand(newBarrierStatusCommand())
 	cmd.AddCommand(newBarrierInitCommand())
-	cmd.AddCommand(newBarrierInitShamirCommand())
 	cmd.AddCommand(newBarrierUnsealCommand())
 	cmd.AddCommand(newBarrierUnsealSharesCommand())
 	cmd.AddCommand(newBarrierSealCommand())
@@ -371,7 +364,8 @@ func newBarrierInitCommand() *cobra.Command {
 Strategies:
   none        Identity passthrough; data stored in cleartext (dev only).
   passphrase  Single passphrase-derived master key (default).
-  shamir      Single-secret Shamir seed; use 'barrier init-shamir' for M-of-N.
+  shamir      Single-secret Shamir seed. M-of-N officer custody is set up
+              by 'quicbaasd init --barrier-strategy shamir'.
 
 A passphrase is required when --barrier-strategy is passphrase or shamir.
 PINs are optional; when --so-pin is supplied --user-pin must also be supplied
@@ -465,99 +459,6 @@ func runBarrierInitCommand(cmd *cobra.Command, _ []string) error {
 	}
 
 	return nil
-}
-
-// =============================================================================
-// init-shamir
-// =============================================================================
-
-// newBarrierInitShamirCommand builds 'quicbaas barrier init-shamir'.
-func newBarrierInitShamirCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "init-shamir",
-		Short: "Initialize the barrier with Shamir M-of-N secret sharing",
-		Long: `Initialize the barrier using Shamir M-of-N secret sharing.
-
-The master secret is split into --total shares of which --threshold are
-required to unseal. PIN flags are optional but follow the dual-control
-rule -- supplying --so-pin requires --user-pin.
-
-The generated shares are printed once; distribute them to custodians
-immediately and out-of-band.
-
-` + passphraseInputHelp + `
-
-Example:
-  printf '%s' "$SEED" | quicbaas barrier init-shamir --passphrase-stdin \
-                                                     --threshold 3 --total 5`,
-		RunE: runBarrierInitShamirCommand,
-	}
-	addPassphraseFlags(cmd, &barrierSecret, "Master passphrase")
-	cmd.Flags().IntVar(&barrierThreshold, "threshold", 0,
-		"Minimum shares required to unseal (M)")
-	cmd.Flags().IntVar(&barrierTotalShares, "total", 0,
-		"Total number of shares to generate (N)")
-	addPINFlags(cmd, "optional; both or neither; ",
-		soPINInput(&barrierSOPin), userPINInput(&barrierUserPin))
-	return cmd
-}
-
-// runBarrierInitShamirCommand executes 'barrier init-shamir'.
-func runBarrierInitShamirCommand(cmd *cobra.Command, _ []string) error {
-	secret, err := resolvePassphrase(cmd, "barrier.init-shamir", barrierSecret)
-	if err != nil {
-		return formatError(err)
-	}
-	defer secret.Destroy()
-	if secret.Size() == 0 {
-		return errors.Newf(errors.ErrInvalidInput, "barrier.init-shamir",
-			"--passphrase is required"+passphraseSourcesHint)
-	}
-	if barrierThreshold <= 0 {
-		return errors.Newf(errors.ErrInvalidInput, "barrier.init-shamir", "--threshold must be > 0")
-	}
-	if barrierTotalShares <= 0 {
-		return errors.Newf(errors.ErrInvalidInput, "barrier.init-shamir", "--total must be > 0")
-	}
-	if barrierThreshold > barrierTotalShares {
-		return errors.Newf(errors.ErrInvalidInput, "barrier.init-shamir", "--threshold cannot exceed --total")
-	}
-	pins, release, err := resolvePINs(cmd, "barrier.init-shamir",
-		soPINInput(&barrierSOPin), userPINInput(&barrierUserPin))
-	if err != nil {
-		return formatError(err)
-	}
-	defer release()
-	if pins.has(1) && !pins.has(0) {
-		return errors.Newf(errors.ErrInvalidInput, "barrier.init-shamir",
-			"--user-pin requires --so-pin")
-	}
-	if pins.has(0) && !pins.has(1) {
-		return errors.Newf(errors.ErrInvalidInput, "barrier.init-shamir",
-			"--so-pin requires --user-pin (FIPS 140-3 / PCI-DSS v4 dual-control)")
-	}
-
-	client, err := barrierClientFactory()
-	if err != nil {
-		return formatError(err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
-	defer cancel()
-
-	resp, err := client.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-		//secure:unborrowed injected-interface barrier transport request must carry bytes; the client owns the request lifetime.
-		Secret:      secret.Bytes(),
-		Threshold:   barrierThreshold,
-		TotalShares: barrierTotalShares,
-		SOPin:       pins.field(0),
-		UserPin:     pins.field(1),
-	})
-	if err != nil {
-		return formatError(err)
-	}
-
-	return formatBarrierShamirResult(resp, barrierOutputFmt, cmd.OutOrStdout())
 }
 
 // =============================================================================
@@ -1018,40 +919,6 @@ func formatBarrierStatusResponse(resp *qrdbtransport.BarrierStatusResponse, form
 	default:
 		fmt.Fprintf(w, "Sealed: %v\n", resp.Sealed)
 		fmt.Fprintf(w, "Strategy: %s\n", resp.Strategy)
-		return nil
-	}
-}
-
-// formatBarrierShamirResult renders a Shamir init response. Share material is
-// never returned over the wire (qrdb share-free contract): shares are sealed
-// to enrolled Security Officers, who claim them individually via the
-// share-claim flow.
-func formatBarrierShamirResult(resp *qrdbtransport.BarrierInitializeShamirResponse, format string, w io.Writer) error {
-	outputFormat, err := cli.ParseOutputFormat(format)
-	if err != nil {
-		return err
-	}
-
-	switch outputFormat {
-	case cli.OutputFormatJSON:
-		encoder := json.NewEncoder(w)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(map[string]interface{}{
-			"threshold":    resp.Threshold,
-			"total_shares": resp.TotalShares,
-			"share_count":  resp.ShareCount,
-		})
-	case cli.OutputFormatTable:
-		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-		fmt.Fprintf(tw, "\nSHAMIR SECRET SHARING INITIALIZED\n")
-		fmt.Fprintf(tw, "%s\n", strings.Repeat("=", 80))
-		fmt.Fprintf(tw, "Threshold:\t%d of %d shares required\n", resp.Threshold, resp.TotalShares)
-		fmt.Fprintf(tw, "Shares Sealed:\t%d\n", resp.ShareCount)
-		fmt.Fprintf(tw, "\nShares were sealed to the enrolled Security Officers. Each officer\nclaims their share individually via the share-claim flow.\n")
-		return tw.Flush()
-	default:
-		fmt.Fprintf(w, "Threshold: %d of %d\n", resp.Threshold, resp.TotalShares)
-		fmt.Fprintf(w, "Shares sealed to officers: %d\n", resp.ShareCount)
 		return nil
 	}
 }
