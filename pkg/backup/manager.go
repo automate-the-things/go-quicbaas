@@ -51,12 +51,6 @@ type BackupManager struct {
 	logger  *logger.Logger
 	metrics *backupMetrics
 
-	// scratchDir is the scratch subdirectory of the work directory this
-	// manager created and owns. Close removes it and nothing else: the
-	// work directory itself may hold backups an earlier release stored
-	// there. Empty for a manager not built by NewBackupManager.
-	scratchDir string
-
 	// Cron scheduler for scheduled backups
 	cronScheduler *cron.Cron
 	cronEntryID   cron.EntryID
@@ -127,19 +121,6 @@ func NewBackupManager(
 		return nil, api.NewOperationFailedError("create work directory", err)
 	}
 
-	// The manager's own scratch space is a fresh subdirectory of the work
-	// directory: Close removes only this, never the work directory.
-	scratchDir, err := os.MkdirTemp(config.WorkDir, "scratch-")
-	if err != nil {
-		return nil, api.NewOperationFailedError("create scratch directory", err)
-	}
-	built := false
-	defer func() {
-		if !built {
-			_ = os.RemoveAll(scratchDir)
-		}
-	}()
-
 	// Create the backup object store through go-qrdb's object-storage engine
 	backend, err := NewStorageBackend(config)
 	if err != nil {
@@ -161,7 +142,6 @@ func NewBackupManager(
 		logger:     log.WithField("component", "backup-manager"),
 		metrics:    initBackupMetrics(),
 		cronStopCh: make(chan struct{}),
-		scratchDir: scratchDir,
 	}
 
 	// Start scheduled backups if enabled
@@ -177,7 +157,6 @@ func NewBackupManager(
 		}
 	}
 
-	built = true
 	bm.logger.Info("Backup manager initialized")
 
 	return bm, nil
@@ -1108,14 +1087,8 @@ func (m *BackupManager) Close() error {
 		}
 	}
 
-	// Remove only the scratch subdirectory this manager created. The work
-	// directory itself is never removed: an earlier release stored local
+	// The work directory is never removed: an earlier release stored local
 	// backups there, and a storage path may reach into it.
-	if m.scratchDir != "" {
-		if err := os.RemoveAll(m.scratchDir); err != nil {
-			m.logger.WithError(err).Warn("Failed to clean up work directory")
-		}
-	}
 
 	m.logger.Info("Backup manager closed")
 

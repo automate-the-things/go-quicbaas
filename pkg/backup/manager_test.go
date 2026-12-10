@@ -1847,9 +1847,9 @@ func TestBackupManager_CloseKeepsBackupsInSharedTree(t *testing.T) {
 	}
 }
 
-// TestBackupManager_CloseKeepsWorkDirContents pins that Close removes only
-// the manager's scratch subdirectory: a file an earlier release left in the
-// work directory survives.
+// TestBackupManager_CloseKeepsWorkDirContents pins that the manager
+// adds nothing to the work directory and Close removes nothing from it: a
+// file an earlier release left there survives.
 func TestBackupManager_CloseKeepsWorkDirContents(t *testing.T) {
 	workDir := t.TempDir()
 	old := filepath.Join(workDir, "old-backup", "data")
@@ -1857,15 +1857,16 @@ func TestBackupManager_CloseKeepsWorkDirContents(t *testing.T) {
 	require.NoError(t, os.WriteFile(old, []byte("kept"), 0o600))
 
 	mgr := newLocalTestManager(t, workDir, t.TempDir())
-	require.NotEmpty(t, mgr.scratchDir)
-	_, err := os.Stat(mgr.scratchDir)
+
+	// The manager writes nothing of its own into the work directory.
+	entries, err := os.ReadDir(workDir)
 	require.NoError(t, err)
+	require.Len(t, entries, 1, "the manager must not create entries in the work directory")
+	assert.Equal(t, "old-backup", entries[0].Name())
 
 	require.NoError(t, mgr.Close())
 	_, err = os.Stat(old)
 	assert.NoError(t, err, "a file in the work directory must survive Close")
-	_, err = os.Stat(mgr.scratchDir)
-	assert.True(t, os.IsNotExist(err), "the scratch directory must be gone: %v", err)
 }
 
 // TestBackupManager_CloseKeepsBackupsBehindSymlink pins that a storage path
