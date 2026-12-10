@@ -14,7 +14,7 @@ import (
 // publishedDockerfiles are the quicbaasd images release.yml publishes.
 var publishedDockerfiles = []string{"Dockerfile", "Dockerfile.fips"}
 
-// probeRouteFiles register the REST health routes the Kubernetes and compose
+// probeRouteFiles register the REST health routes the compose
 // probes hit (/api/v1/health/live and /ready). An image whose build tags
 // exclude either file serves no probe route.
 var probeRouteFiles = []string{"pkg/api/rest/routes.go", "pkg/apimodule/module_http.go"}
