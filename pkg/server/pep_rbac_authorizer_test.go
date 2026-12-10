@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
@@ -52,7 +53,8 @@ func TestQRDBPEPRBACAuthorizer_Authorize_NoNode(t *testing.T) {
 }
 
 func TestQRDBPEPRBACAuthorizer_ConstructorLeavesNoHook(t *testing.T) {
-	assert.Nil(t, newQRDBPEPRBACAuthorizer(&Server{}).afterDecision)
+	// The test seam is the RBAC client double; production leaves it nil.
+	assert.Nil(t, newQRDBPEPRBACAuthorizer(&Server{}).rbac)
 }
 
 // TestQRDBPEPRBACAuthorizer_Authorize_DelegatesToQRDB proves the decision is
@@ -88,12 +90,31 @@ func TestQRDBPEPRBACAuthorizer_Authorize_DelegatesToQRDB(t *testing.T) {
 	}
 }
 
+// pausingRBACClient is an RBAC client double that decides through the
+// embedded client and, after the first allow, runs afterDecision once while
+// the caller still holds the decision open.
+type pausingRBACClient struct {
+	qrdbtransport.RBACClient
+	afterDecision func()
+}
+
+func (c *pausingRBACClient) Authorize(ctx context.Context, identity *qrdbtransport.Identity, resource, action string) error {
+	err := c.RBACClient.Authorize(ctx, identity, resource, action)
+	if err == nil && c.afterDecision != nil {
+		f := c.afterDecision
+		c.afterDecision = nil
+		f()
+	}
+	return err
+}
+
 // TestQRDBPEPRBACAuthorizer_AuthorizeAttributed_SyncWaitsForDecision checks
 // that an ABAC sync which starts between a decision and its attribution
 // waits for the attribution, so an allow names the policy of the set that
-// decided it. The decision pauses in the test hook until either the sync has
-// finished (the sync did not wait) or the sync is queued for the write lock
-// (TryRLock fails only while a writer waits), so no sleep is involved.
+// decided it. The decision pauses in the RBAC client double until either the
+// sync has finished (the sync did not wait) or the sync is queued for the
+// write lock (TryRLock fails only while a writer waits), so no sleep is
+// involved.
 func TestQRDBPEPRBACAuthorizer_AuthorizeAttributed_SyncWaitsForDecision(t *testing.T) {
 	const tenant = "acme"
 	s, _ := newABACTestServer(t, true)
@@ -104,7 +125,8 @@ func TestQRDBPEPRBACAuthorizer_AuthorizeAttributed_SyncWaitsForDecision(t *testi
 	abacSync := newQRDBABACSync(s, tenants, storage)
 	require.NoError(t, abacSync.Sync(context.Background()))
 
-	pep := newQRDBPEPRBACAuthorizer(s)
+	double := &pausingRBACClient{RBACClient: s.GetQRDBNodeClient().RBAC()}
+	pep := &qrdbPEPRBACAuthorizer{server: s, rbac: double}
 	ctx := qrdbsdk.ContextWithTenant(context.Background(), tenant)
 	subject := &iam.Subject{ID: "alice", TenantID: tenant}
 
@@ -113,8 +135,7 @@ func TestQRDBPEPRBACAuthorizer_AuthorizeAttributed_SyncWaitsForDecision(t *testi
 		tenant: {abacTestPolicy("grant-v2", tenant, "alice", "kv/**", iam.EffectAllow)},
 	}
 	syncDone := make(chan error, 1)
-	pep.afterDecision = func() {
-		pep.afterDecision = nil
+	double.afterDecision = func() {
 		go func() { syncDone <- abacSync.Sync(context.Background()) }()
 		for {
 			select {

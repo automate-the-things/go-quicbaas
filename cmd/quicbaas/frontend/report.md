@@ -23,19 +23,19 @@ Each count was taken with Serena `search_for_pattern` on
 
 | Count | Mine | Issue | Pattern / method |
 |---|---|---|---|
-| Routed views | 40 | 39 | `\{#if \|\{:else if ` with `routerStore.name ===` on `src/views/MainApp.svelte`; see [Routed views](#routed-views) |
-| Sidebar entries | 38 | 40 | `implemented:` over the nav list `src/views/MainApp.svelte:196-278` |
-| …of which `implemented: false` | 2 | 3 | same; backup :271, connection :277 (nodes :270 is now `implemented: true`) |
-| SDK call sites | 273 (255 via `getSDKClient`, 18 via standalone clients) | ~240 | see below |
-| Distinct SDK methods | 219 | 192 | hand count of the distinct `family.method` names in the [SDK calls](#sdk-calls) tables; a name is counted once per family (`orchestrator.listJobs` and `scheduler.listJobs` are two), and `…Page` variants count separately |
-| Client families used | 30 (26 via `getSDKClient` + barrier, ceremony, tenantBarrier, bootstrap) | 26 | family names from the call-site pattern; `Client` interface `sdk/typescript/src/interfaces.ts:1333-1430` has 30 families, `RestClient` adds `bootstrap` (`rest.ts:5368`) |
+| Routed views | 42 | 39 | `\{#if \|\{:else if ` with `routerStore.name ===` on `src/views/MainApp.svelte`; see [Routed views](#routed-views) |
+| Sidebar entries | 38 | 40 | `implemented:` over the nav list `src/views/MainApp.svelte:198-280` (`const navSections` :198; flags :207-279; the interface field at :184 excluded) |
+| …of which `implemented: false` | 0 | 3 | same; backup :273 (#2955) and connection :279 (#3113) are now `implemented: true`, as nodes :272 already was |
+| SDK call sites | 289 (271 via `getSDKClient`, 18 via standalone clients) | ~240 | see below |
+| Distinct SDK methods | 234 | 192 | hand count of the distinct `family.method` names in the [SDK calls](#sdk-calls) tables; a name is counted once per family (`orchestrator.listJobs` and `scheduler.listJobs` are two), and `…Page` variants count separately |
+| Client families used | 31 (27 via `getSDKClient` + barrier, ceremony, tenantBarrier, bootstrap) | 26 | family names from the call-site pattern; `Client` interface `sdk/typescript/src/interfaces.ts:1402-1509` has 31 families, `RestClient` adds `bootstrap` (`rest.ts:5567`) |
 | Standalone clients | 4 | 5 | `new Rest[A-Za-z]+\(\|create[A-Z][A-Za-z]*Client\(` |
 | Raw `fetch` calls | 5 | 5 | `\bfetch\(` (`authFetch.ts` wraps `window.fetch`; not a call site) |
 
 SDK call-site pattern:
 
 ```
-\.(connection|orchestrator|auth|data|vectors|timeseries|objects|rag|embeddings|messaging|scheduler|projects|sdlc|accounts|agents|iam|kms|secrets|ca|trust|crypto|dek|dynamicSecrets|barrier|tenantBarrier|ceremony|bootstrap|cluster|seal|sshKeys|ssh)\.(keys\.|knownHosts\.|authorized\.)?[a-zA-Z]+\(
+\.(connection|orchestrator|auth|backups|data|vectors|timeseries|objects|rag|embeddings|messaging|scheduler|projects|sdlc|accounts|agents|iam|kms|secrets|ca|trust|crypto|dek|dynamicSecrets|barrier|tenantBarrier|ceremony|bootstrap|cluster|seal|sshKeys|ssh)\.(keys\.|knownHosts\.|authorized\.)?[a-zA-Z]+\(
 ```
 
 Five matches are not SDK calls and were removed: `WorkflowWizard.svelte:625`
@@ -50,43 +50,47 @@ TenantBarrierView (8) and BootstrapView (4).
 
 Where mine differ from the issue:
 
-- **Sidebar 38, not 40.** The nav list (`MainApp.svelte:196-278`) has 38
+- **Sidebar 38, not 40.** The nav list (`MainApp.svelte:198-280`) has 38
   entries, each with one `implemented:` flag. The issue's 3 placeholders are
-  now 2: the Nodes entry became a view.
-- **Routed views 40, not 39.** The Nodes view (`NodesView`) was added by #2685
-  after the issue was written.
-- **Call sites 273, not ~240.** The issue's figure left out the standalone
-  clients and the `sdlc`/`ssh.keys` aliases.
+  now 0: Nodes (#2685), Backup (#2955) and Connection (#3113) became views.
+- **Routed views 42, not 39.** The Nodes (`NodesView`, #2685), Backup
+  (`BackupView`, #2955) and Connection (`ConnectionView`, #3113) views were
+  added after the issue was written.
+- **Call sites 289, not ~240.** The issue's figure left out the standalone
+  clients and the `sdlc`/`ssh.keys` aliases, and predates the backups calls
+  and the new Embeddings, Messaging and Time-Series calls (#3032).
 - **Standalone clients 4, not 5.** Ceremony, Barrier, TenantBarrier and
   Bootstrap. The fifth in the issue is probably `installAuthFetch`, which wraps
   `fetch` and builds no client.
-- **Distinct methods 219, not 192.** The issue's figure predates the
-  standalone clients and the `…Page` variants.
+- **Distinct methods 234, not 192.** The issue's figure predates the
+  standalone clients, the `…Page` variants, the `backups` family and the
+  #3032 calls.
 
-`GET /api/v1/server/capabilities` (`routes.go:694`) has no UI caller yet; the
+`GET /api/v1/server/capabilities` (`routes.go:698`) has no UI caller yet; the
 capability-gating follow-ups (#2576) will use it.
 
 ## Routed views
 
 Counting method: the Grep tool on `src/views/MainApp.svelte` for
 `\{#if \|\{:else if ` lines with `routerStore.name ===`. The dispatch runs from
-`{#if routerStore.name === 'invite-activate'}` (:588) to
-`{:else if routerStore.name === 'nodes'}` (:1145), with `ComingSoon` as the
-fall-through at :1152. It holds 83 branches: 3 for the auth shell
-(invite-activate :588, register :605, login :607; public routes, outside the
-app shell), 40 for the breadcrumb (:658-:779), and 40 for the view switch
-(:938-:1145). The routed views are the 40 view-switch branches. The issue
-counted 39 because Nodes was still a `ComingSoon` placeholder when it was
-written (the view landed in #2685). Modals (the SSH key, deploy, spawn and
-task dialogs) are not routes.
+`{#if routerStore.name === 'invite-activate'}` (:590) to
+`{:else if routerStore.name === 'connection'}` (:1163), with `ComingSoon` as the
+fall-through at :1170. It holds 87 branches: 3 for the auth shell
+(invite-activate :590, register :607, login :609; public routes, outside the
+app shell), 42 for the breadcrumb (:660-:787), and 42 for the view switch
+(:946-:1163). The routed views are the 42 view-switch branches. The issue
+counted 39 because Nodes, Backup and Connection were still `ComingSoon`
+placeholders when it was written (the views landed in #2685, #2955 and
+#3113). No sidebar entry reaches the fall-through any more. Modals (the SSH
+key, deploy, spawn and task dialogs) are not routes.
 
 Status of the worst SDK call each view makes. On Wails, `bound` means the
 family has a Wails client; `refuses` means the family is an
-`unsupportedClient` and the call rejects with `TransportNotSupportedError` (a
-TypeError on a `null` slot before this change, see [Wails](#wails-shipped-desktop-app));
+`unsupportedClient` and the call rejects with `TransportNotSupportedError` (see
+[Wails](#wails-shipped-desktop-app));
 `standalone REST` means the view builds its own REST client and does not use
 the Wails client. Sidebar ids map to routes through `routeToViewID`
-(`src/stores/navigation.svelte.ts:115`).
+(`src/stores/navigation.svelte.ts:118`).
 
 | # | Route | Component (file) | Sidebar entry | REST | Wails |
 |---|---|---|---|---|---|
@@ -130,26 +134,29 @@ the Wails client. Sidebar ids map to routes through `routeToViewID`
 | 38 | accounts | `AccountsView` (`src/views/orchestrator/AccountsView.svelte`) | accounts | served | refuses (accounts) |
 | 39 | cluster | `ClusterDashboard` (`src/views/cluster/ClusterDashboard.svelte`) | cluster | served | refuses (cluster) |
 | 40 | nodes | `NodesView` (`src/views/cluster/NodesView.svelte`) | nodes | served | refuses (cluster) |
+| 41 | backup | `BackupView` (`src/views/cluster/BackupView.svelte`) | backup | served | refuses (backups) |
+| 42 | connection | `ConnectionView` (`src/views/settings/ConnectionView.svelte`) | connection | served (no request; reads `activeConnection()` in `src/stores/sdkClient.ts`) | served (no request) |
 
 ## Raw fetch calls
 
 | Control (file:line) | Raw path | HTTP + route | Registered | Status |
 |---|---|---|---|---|
 | `src/lib/stores/auth.svelte.ts:1050` token refresh | `REFRESH_PATH` (:65) | POST `/api/v1/iam/refresh` | `routes_iam.go:273` | served |
-| `src/views/CeremonyView.svelte:87` officer list | `/api/v1/init/officers` | GET `/api/v1/init/officers` | `routes.go:403` | not-configured (ceremony service before `quicbaasd init`; a 503 shows the notice at `CeremonyView.svelte:335`) |
-| `src/views/SystemDashboard.svelte:113` liveness | `/api/v1/health/live` | GET | `routes.go:392` | served |
-| `src/views/SystemDashboard.svelte:140` readiness | `/api/v1/health/ready` | GET | `routes.go:393` | served |
-| `src/views/SystemDashboard.svelte:306` version | `/api/v1/version` | GET | `routes.go:692` | served |
+| `src/views/CeremonyView.svelte:87` officer list | `/api/v1/init/officers` | GET `/api/v1/init/officers` | `routes.go:404` | not-configured (ceremony service before `quicbaasd init`; a 503 shows the notice at `CeremonyView.svelte:335`) |
+| `src/views/SystemDashboard.svelte:113` liveness | `/api/v1/health/live` | GET | `routes.go:393` | served |
+| `src/views/SystemDashboard.svelte:140` readiness | `/api/v1/health/ready` | GET | `routes.go:394` | served |
+| `src/views/SystemDashboard.svelte:306` version | `/api/v1/version` | GET | `routes.go:696` | served |
 
 ## Sidebar placeholders
 
 | Control (file:line) | SDK / path | Route | Registered | Status |
 |---|---|---|---|---|
-| Sidebar "Backup" `src/views/MainApp.svelte:271` → `ComingSoon` | none | backups exist at `routes.go:774-779` (`/api/v1/backups`) but no view calls them | — | ui-placeholder; follow-up row #2580 |
-| Sidebar "Connection" `src/views/MainApp.svelte:277` → `ComingSoon` | none | none (connection settings are client-local) | — | ui-placeholder; follow-up row #2581 (draft PR #2917) |
+| Sidebar "Backup" `src/views/MainApp.svelte:273` → `BackupView` (routed :1158) | `backups.*` (see [Backups](#backups)) | `/api/v1/backups` | `routes.go:778-783` | served; resolved by #2955 (row #2580) |
+| Sidebar "Connection" `src/views/MainApp.svelte:279` → `ConnectionView` (routed :1163) | none (reads `activeConnection()` in `src/stores/sdkClient.ts`) | none (client-local, read-only) | — | served (no request); resolved read-only by #3113; changing the transport and the address stays open in row #2581 |
 
-Resolved: the sidebar "Nodes" entry (`src/views/MainApp.svelte:270`) is no
-longer a placeholder; it is now `NodesView` (#2685, row #2579), served (see
+No sidebar entry falls through to `ComingSoon` any more: all 38 entries are
+`implemented: true`. Resolved earlier: the sidebar "Nodes" entry
+(`src/views/MainApp.svelte:272`) is `NodesView` (#2685, row #2579), served (see
 [Routed views](#routed-views)).
 
 ## SDK calls
@@ -255,17 +262,26 @@ Registered lines are in `pkg/api/rest/routes.go` unless another file is named.
 | VectorsView:54 / :106 | vectors.listNamespaces / createNamespace | GET / POST `/api/v1/vector/namespaces` (`rest.ts:1598,1613`) | :673/:674 | served |
 | VectorsView:133 | vectors.deleteNamespace | DELETE `/api/v1/vector/namespaces/{ns}` (`rest.ts:1627`) | :675 | served |
 | VectorsView:169 | vectors.searchSimilar | POST `…/{ns}/search/similar` (`rest.ts:1639`) | :676-690 | served |
-| TimeSeriesView:56 | timeseries.listMetrics | GET `/api/v1/timeseries/metrics` | :654 | not-configured without build tag `timeseries` (`timeseries_handlers_noop.go:1` `!timeseries` → 501 at :58) |
-| TimeSeriesView:100 | timeseries.query | POST `/api/v1/timeseries/query` | :655 | not-configured without build tag `timeseries` (`timeseries_handlers_noop.go:38`) |
-| TimeSeriesView:162 | timeseries.write | POST `/api/v1/timeseries/write` | :659 | not-configured without build tag `timeseries` (`timeseries_handlers_noop.go:28`) |
-| TimeSeriesView:190 | timeseries.deleteSeries | DELETE `/api/v1/timeseries/series` | :658 | not-configured without build tag `timeseries` (`timeseries_handlers_noop.go:43`) |
+| TimeSeriesView:60 | timeseries.listMetrics | GET `/api/v1/timeseries/metrics` | :657 | not-configured without build tag `timeseries` (`timeseries_handlers_noop.go:1` `!timeseries` → 501 at :58) |
+| TimeSeriesView:186 | timeseries.query | POST `/api/v1/timeseries/query` | :658 | not-configured without build tag `timeseries` (`timeseries_handlers_noop.go:38`) |
+| TimeSeriesView:361 | timeseries.write | POST `/api/v1/timeseries/write` | :662 | not-configured without build tag `timeseries` (`timeseries_handlers_noop.go:28`) |
+| TimeSeriesView:389 | timeseries.deleteSeries | DELETE `/api/v1/timeseries/series` | :661 | not-configured without build tag `timeseries` (`timeseries_handlers_noop.go:43`) |
+| TimeSeriesView:256 | timeseries.getRetention | GET `/api/v1/timeseries/retention/{metric}` | :659 | not-configured without build tag `timeseries` (`timeseries_handlers_noop.go:47`) |
+| TimeSeriesView:305 | timeseries.setRetention | PUT `/api/v1/timeseries/retention/{metric}` | :660 | not-configured without build tag `timeseries` (`timeseries_handlers_noop.go:52`) |
 | ObjectsView:65 / :129 / :151 / :177 | objects.list / put / get / delete | `/api/v1/objects/…` | :784-789 | served |
 | ObjectsView:194; SystemDashboard:112,139,202,305; FleetList:123 | connection.getAddress / getTransport | none (client-local) | — | served (no request) |
 | RAGView:58 / :194 | rag.query / buildContext | POST `/api/v1/rag/query` / `context` (`rest.ts:2215,2223`) | `handlers_rag.go:691-696` | served |
 | RAGView:139 / :154 / :169 | rag.listDocuments / deleteDocument / reindexDocument | `/api/v1/rag/documents…`, `reindex` | `handlers_rag.go:691-696` | served |
-| EmbeddingsView:65 / :141 | embeddings.listProviders / generate | GET `/api/v1/embedding/providers`, POST `generate` | :381/:380 | served |
-| EmbeddingsView:169 / :184 | embeddings.setProviderStatus / setDefaultProvider | PUT `providers/{name}` / `providers/default` | :383/:382 | served |
-| MessagingView:54 / :104 / :132 / :182 | messaging.listChannels / createChannel / deleteChannel / publish | `/api/v1/messaging/channels…`, `publish/{channel}` | :447-453 | not-configured when no messaging service is wired (`handlers_messaging.go:238-240` → 501 `MessagingServiceNotConfiguredError`); served otherwise |
+| EmbeddingsView:70 / :225 | embeddings.listProviders / generate | GET `/api/v1/embedding/providers`, POST `generate` | :382/:381 | served |
+| EmbeddingsView:253 / :268 | embeddings.setProviderStatus / setDefaultProvider | PUT `providers/{name}` / `providers/default` | :384/:383 | served |
+| EmbeddingsView:114 | embeddings.getCacheStats | GET `/api/v1/embedding/cache/stats` | :380 | served |
+| EmbeddingsView:147 | embeddings.clearCache | DELETE `/api/v1/embedding/cache` | :379 | served |
+| EmbeddingsView:293 | embeddings.getProvider | GET `/api/v1/embedding/providers/{provider}` | :385 | served |
+| MessagingView:66 / :126 / :154 / :327 | messaging.listChannels / createChannel / deleteChannel / publish | `/api/v1/messaging/channels…`, `publish/{channel}` | :448-454 | not-configured when no messaging service is wired (`handlers_messaging.go:238-240` → 501 `MessagingServiceNotConfiguredError`); served otherwise |
+| MessagingView:67 | messaging.getStats | GET `/api/v1/messaging/stats` | :455 | not-configured when no messaging service is wired (same 501); served otherwise |
+| MessagingView:197 | messaging.getChannelStats | GET `/api/v1/messaging/stats/{channel}` | :456 | not-configured when no messaging service is wired (same 501); served otherwise |
+| MessagingView:198 | messaging.getDedupStats | GET `/api/v1/messaging/dedup/stats/{channel}` | :452 | not-configured when no messaging service is wired (same 501, `handlers_messaging.go:834`); served otherwise |
+| MessagingView:259 / :278 | messaging.subscribe / unsubscribe | POST `/api/v1/messaging/subscribe`, DELETE `…/subscribe/{id}` | :457/:458 | not-configured when no messaging service is wired (same 501); served otherwise |
 | SchedulerView:54; SystemDashboard:291; providers.ts:458 | scheduler.listJobs | GET `/api/v1/scheduler/jobs` | :570 | served |
 | SchedulerView:127 / :157 / :258 | scheduler.createJob / deleteJob / updateJob | POST / DELETE / PUT | :571/:572/:574 | served |
 | SchedulerView:179 / :201 / :204 | scheduler.triggerJob / resumeJob / pauseJob | POST `…/{id}/trigger` / `resume` / `pause` | :579/:578/:577 | served |
@@ -300,6 +316,16 @@ Registered lines are in `pkg/api/rest/routes.go` unless another file is named.
 | GenerateKeyModal:102 / ImportKeyModal:142 | ssh.keys.create / import_ | POST `/api/v1/ssh/keys` / `keys/import` | :644/:645 | served |
 | DeployFleetNodeDialog:85 | sshKeys.list | GET `/api/v1/ssh/keys` | :643 | served |
 | KnownHostsPanel:90 / :134 / :161 | ssh.knownHosts.list / add / remove | GET / POST / DELETE `/api/v1/ssh/known-hosts` | :650/:651/:652 | served |
+
+### Backups
+
+| Control (file:line) | SDK method | HTTP + route | Registered | Status |
+|---|---|---|---|---|
+| BackupView:104,107 | backups.list | GET `/api/v1/backups` (`rest.ts:5034`) | :778 | served |
+| BackupView:129 | backups.create | POST `/api/v1/backups` | :779 | served |
+| BackupView:144 | backups.verify | POST `/api/v1/backups/{id}/verify` | :783 | served |
+| BackupView:160 | backups.delete | DELETE `/api/v1/backups/{id}` | :780 | served |
+| BackupView:185 | backups.restore | POST `/api/v1/backups/{id}/restore` | :781 | served |
 
 ### Barrier, ceremony, bootstrap (standalone clients)
 
@@ -340,27 +366,27 @@ and :75 creates `transport: 'rest'` against `window.location.origin` (the
 browser). gRPC-web, MCP, QUIC and Unix are SDK transports the UI does not
 ship; they are listed for completeness.
 
-Pattern: `unsupportedClient|: any = null;` on `sdk/typescript/src`.
-`unsupportedClient` (`sdk/typescript/src/unsupported.ts:24`) returns a client
-whose every method rejects with `TransportNotSupportedError`. A `null` family
-slot instead fails with "Cannot read properties of null" at the first call.
-`factory.ts` only picks the class. Separately, `deployFleetNode` throws
-`DeployNotSupportedError` on every transport but Wails.
+Pattern: `unsupportedClient|grpcWebNotImplementedClient|: any = null;` on
+`sdk/typescript/src`. `unsupportedClient` (`sdk/typescript/src/unsupported.ts:24`)
+returns a client whose every method rejects with `TransportNotSupportedError`;
+`grpcWebNotImplementedClient` does the same with `GrpcWebNotImplementedError`.
+No transport has a `null` family slot since #3191. `factory.ts` only picks the
+class. Separately, `deployFleetNode` throws `DeployNotSupportedError` on every
+transport but Wails.
 
 ### REST (shipped: browser)
 
 No family maps to `unsupportedClient` and none is `null`. `deployFleetNode`
-throws (`rest.ts:1196`): DeployFleetNodeDialog:150.
+throws (`rest.ts:1219`): DeployFleetNodeDialog:150.
 
 ### Wails (shipped: desktop app)
 
 The desktop app binds Go structs for connection, orchestrator, auth and SSH
-keys only. `projects`, `sdlc` and `accounts` were already `unsupportedClient`.
-The other 22 families were `readonly X: any = null`; after this change each is
-an `unsupportedClient` (`wails.ts:966-990`), so a call rejects with
-`TransportNotSupportedError` (transport `wails`, reason "no Wails binding")
-instead of a TypeError. The views still cannot use them on the desktop app
-(Follow-up 11). UI callers per family, from the SDK calls tables:
+keys only. Every other family, `backups` included, is an `unsupportedClient`
+(`wails.ts:967-993`), so a call rejects with `TransportNotSupportedError`
+(transport `wails`, reason "no Wails binding"). The views still cannot use
+them on the desktop app (Follow-up 11). UI callers per family, from the SDK
+calls tables:
 
 | Family | UI callers |
 |---|---|
@@ -386,6 +412,7 @@ instead of a TypeError. The views still cannot use them on the desktop app
 | dynamicSecrets | DynamicSecretsView |
 | barrier, tenantBarrier, ceremony | none through the shared client; BarrierView, TenantBarrierView and CeremonyView build standalone REST clients |
 | cluster | ClusterDashboard:77, SystemDashboard:435, NodesView:62 |
+| backups | BackupView |
 | seal | none |
 
 `ssh.knownHosts` and `ssh.authorized` throw on Wails (`WailsSSHClient`), so
@@ -394,47 +421,45 @@ that implements `deployFleetNode`.
 
 ### gRPC-web (not shipped by the UI)
 
-`projects`, `sdlc`, `accounts` are `unsupportedClient` (`grpc_web.ts:363-365`).
-Still `null` (`grpc_web.ts:348-397`): data, vectors, timeseries, objects, rag,
-embeddings, messaging, scheduler, agents, iam, kms, secrets, ca, trust,
-crypto, dek, dynamicSecrets, tenantBarrier, cluster, seal, sshKeys, ssh.
-Deploy throws (`grpc_web.ts:271`).
+`projects`, `sdlc`, `accounts` are `unsupportedClient` (`grpc_web.ts:396-398`).
+Every other family without a gRPC-web binding, `backups` included, is a
+`grpcWebNotImplementedClient` and rejects with `GrpcWebNotImplementedError`
+(`grpc_web.ts:388-415`). No slot is `null`. Deploy throws (`grpc_web.ts:312`).
 
 ### MCP (not shipped by the UI)
 
-No family maps to `unsupportedClient`. Still `null` (`mcp.ts:1310-1359`): data,
-vectors, timeseries, objects, rag, embeddings, messaging, scheduler, agents,
-iam, kms, secrets, ca, trust, crypto, dek, dynamicSecrets, tenantBarrier,
-cluster, seal, sshKeys, ssh. Deploy throws (`mcp.ts:497`).
+Every family without an MCP binding, `backups` included, is an
+`unsupportedClient` (`mcp.ts:1398-1425`) and rejects with
+`TransportNotSupportedError`. No slot is `null`. Deploy throws (`mcp.ts:543`).
 
 ### QUIC (not shipped by the UI)
 
-`projects`, `sdlc`, `accounts` are `unsupportedClient` (`quic.ts:368-370`).
-Still `null` (`quic.ts:353-402`): the same 22 slots as gRPC-web. Deploy throws
-(`quic.ts:280`).
+Every family without a QUIC binding, `backups` included, is an
+`unsupportedClient` (`quic.ts:377-404`), `projects`, `sdlc` and `accounts`
+among them. No slot is `null`. Deploy throws (`quic.ts:305`).
 
 ### Unix (not shipped by the UI)
 
-`projects`, `sdlc`, `accounts` are `unsupportedClient` (`unix.ts:266-268`).
-Still `null` (`unix.ts:251-301`): the gRPC-web list plus barrier and ceremony.
-Deploy throws (`unix.ts:211`).
+Every family without a Unix binding, `backups` included, is an
+`unsupportedClient` (`unix.ts:282-309`), `projects`, `sdlc` and `accounts`
+among them. No slot is `null`. Deploy throws (`unix.ts:243`).
 
 ## Follow-ups
 
 Each follow-up names its row.
 
-1. **Nodes view: replace the ComingSoon placeholder with a cluster-nodes view.** Caller: sidebar "Nodes" `src/views/MainApp.svelte:270`. Needs: a view over the served `/api/v1/cluster/nodes` routes (`routes.go:355-358`); capability gating is #2576. Row: done: #2579, fixed by #2685.
-2. **Backup view: replace the ComingSoon placeholder with a backups view.** Caller: sidebar "Backup" `src/views/MainApp.svelte:271`. Needs: a view and TS SDK methods over the served `/api/v1/backups` routes (`routes.go:774-779`). Row: #2580.
-3. **Connection view: replace the ComingSoon placeholder with a connection-settings view.** Caller: sidebar "Connection" `src/views/MainApp.svelte:277`. Needs: a client-side view over the SDK's transport/address settings; no server route. Row: #2581.
+1. **Nodes view: replace the ComingSoon placeholder with a cluster-nodes view.** Caller: sidebar "Nodes" `src/views/MainApp.svelte:272`. Needs: a view over the served `/api/v1/cluster/nodes` routes (`routes.go:356-359`); capability gating is #2576. Row: done: #2579, fixed by #2685.
+2. **Backup view: replace the ComingSoon placeholder with a backups view.** Caller: sidebar "Backup" `src/views/MainApp.svelte:273`. Needs: a view and TS SDK methods over the served `/api/v1/backups` routes (`routes.go:778-783`). Row: done: #2580, fixed by #2955.
+3. **Connection view: replace the ComingSoon placeholder with a connection-settings view.** Caller: sidebar "Connection" `src/views/MainApp.svelte:279`. Needs: a client-side view over the SDK's transport/address settings; no server route. Row: #2581 (read-only view landed in #3113; changing the transport and the address stays open).
 4. **Ceremony view: explain the pre-init state without a 503 round trip.** Caller: `CeremonyView.svelte:87`. Needs: nothing server-side; the 503 before `quicbaasd init` is by design. Record only. Row: record only (by design).
 5. **Deploy dialog: hide or explain Deploy when the transport is not Wails.** Caller: `DeployFleetNodeDialog.svelte:150`. Needs: a UI-side transport check (capability gating, #2576); no server route. Row: #2576.
 6. **Sessions: explain account rotation when the server has no rotation service.** Caller: `SessionDetail.svelte:173`. Needs: the view to show the 501 as "not configured" (capability gating, #2576). Row: #2576.
-7. **Messaging view: show "not configured" when the server has no messaging service.** Callers: `MessagingView.svelte:54,104,132,182`. Needs: capability gating (#2576). Row: #2576.
-8. **Time series view: show "not enabled" on a build without the `timeseries` tag.** Callers: `TimeSeriesView.svelte:56,100,162,190`. Needs: capability gating (#2576). Row: #2576.
+7. **Messaging view: show "not configured" when the server has no messaging service.** Callers: `MessagingView.svelte:66,67,126,154,197,198,259,278,327`. Needs: capability gating (#2576). Row: #2576.
+8. **Time series view: show "not enabled" on a build without the `timeseries` tag.** Callers: `TimeSeriesView.svelte:60,186,256,305,361,389`. Needs: capability gating (#2576). Row: #2576.
 9. **Projects, SDLC and accounts views: say the family is unavailable on gRPC-web, QUIC, Unix and Wails.** Callers: the views listed under Transports. Needs: capability gating (#2576); the server routes are served. Row: #2576.
 10. **SSH keys: role-gate the scope tabs and use the principal's uid as the `user` owner.** Callers: `SSHKeysView.svelte:69-73` (tabs), :104-109 (owner). Needs: an auth store that exposes the principal's roles and uid, and an owner decision on which roles gate which scope. Row: row not yet filed.
 11. **Desktop SPA: route the families the Wails binding does not carry to REST against the embedded server.** Callers: every view listed under [Wails](#wails-shipped-desktop-app). Needs: `sdkClient.ts` to build a REST client for those families in desktop mode; the server routes are served. Row: row not yet filed.
-12. **gRPC-web/MCP/QUIC/Unix: replace the remaining `null` family slots with `unsupportedClient`.** Callers: none in the UI (it does not ship these transports). Needs: the SDK change made here for Wails, per transport. Row: row not yet filed.
+12. **gRPC-web/MCP/QUIC/Unix: family slots refuse instead of holding `null`.** Callers: none in the UI (it does not ship these transports). Every verb of a family these transports do not carry rejects with a typed error: TransportNotSupportedError on MCP, QUIC and Unix; GrpcWebNotImplementedError on gRPC-Web. Row: done: #2575, fixed by #3191.
 
 ## Audit progress
 
