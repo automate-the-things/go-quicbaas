@@ -122,6 +122,7 @@ module owns besides the delivery.
 | `readiness` | What an issue must satisfy before it becomes a Task | [../software-factory/admission-and-readiness.md](../software-factory/admission-and-readiness.md) |
 | `onboarding` | What provisioning writes to the forge and what conformance checks | [Onboarding a repository](architecture.md#onboarding-a-repository) |
 | `clustering` | Whether triage adopts related ready issues as one task; on by default | [triage.md](triage.md#clustering--related-ready-issues-become-one-task) |
+| `open_pr_cap` | Required, no default: the most non-draft open pull requests the repository may hold (SF-TR-02); a bind without a positive value is refused | [merge-train.md](merge-train.md#the-open-pr-cap) |
 | `rulers` | Forge logins with owner-ruling authority for this project | below |
 
 The rest of this section documents the **forge half** of the record —
