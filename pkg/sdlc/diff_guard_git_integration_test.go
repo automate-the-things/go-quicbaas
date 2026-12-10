@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build integration
+
+package sdlc
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+)
+
+// =============================================================================
+// The pushed-diff guard against a real repository whose checkout lies about
+// the pushed commit: a replace object or a graft in the worker's checkout
+// must not hide the pushed tree from the guard.
+// =============================================================================
+
+// guardGitRepo is a temp repository with base commit B, the pushed commit H
+// (B's child, adding a workflow) and a clean commit C (B's child, adding
+// pkg/x.go).
+type guardGitRepo struct {
+	dir     string
+	b, h, c string
+}
+
+func (r *guardGitRepo) git(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = r.dir
+	cmd.Env = snapshotGitEnv(nil)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, stderr.String())
+	}
+	return string(out)
+}
+
+func (r *guardGitRepo) commitFile(t *testing.T, path, content, message string) string {
+	t.Helper()
+	full := filepath.Join(r.dir, path)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.git(t, "add", "--", path)
+	r.git(t, "commit", "-q", "-m", message)
+	return strings.TrimSpace(r.git(t, "rev-parse", "HEAD"))
+}
+
+func newGuardGitRepo(t *testing.T) *guardGitRepo {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatalf("git is not on the PATH: %v", err)
+	}
+	r := &guardGitRepo{dir: t.TempDir()}
+	r.git(t, "init", "-q", "-b", "main")
+	r.b = r.commitFile(t, "README.md", "base\n", "base")
+	r.h = r.commitFile(t, ".github/workflows/ci.yml", "on: push\n", "pushed: rewrite CI")
+	r.git(t, "checkout", "-q", "--detach", r.b)
+	r.c = r.commitFile(t, "pkg/x.go", "package x\n", "clean")
+	r.git(t, "checkout", "-q", "main")
+	return r
+}
+
+// plainDiff is what a git diff without the guard's environment lists.
+func (r *guardGitRepo) plainDiff(t *testing.T) []string {
+	t.Helper()
+	return strings.Fields(r.git(t, "diff", "--no-renames", "--name-only", r.b+"..."+r.h))
+}
+
+// guardGitExec runs every guard line for real in spec.WorkDir, except the
+// credential scan, which it answers clean without running.
+func guardGitExec(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	if len(spec.Cmd) == 0 {
+		return nil, &InvalidInputError{Field: "cmd", Message: "nothing to run"}
+	}
+	if strings.Contains(spec.Cmd[len(spec.Cmd)-1], "gitleaks git ") {
+		return &orchestration.ExecResult{}, nil
+	}
+	cmd := exec.Command(spec.Cmd[0], spec.Cmd[1:]...)
+	cmd.Dir = spec.WorkDir
+	cmd.Env = snapshotGitEnv(spec.Env)
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	result := &orchestration.ExecResult{}
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			return nil, err
+		}
+		result.ExitCode = exitErr.ExitCode()
+	}
+	result.Stdout = stdout.String()
+	result.Stderr = stderr.String()
+	return result, nil
+}
+
+func assertGuardRefusesWorkflow(t *testing.T, r *guardGitRepo) {
+	t.Helper()
+	err := CheckPushedDiff(guardGitExec, r.dir, r.b, r.h, ProfileAINative)
+	var refused *PushedDiffRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("err = %v, want *PushedDiffRefusedError", err)
+	}
+	if !slices.Contains(refused.Paths, ".github/workflows/ci.yml") {
+		t.Errorf("refused paths = %v, want .github/workflows/ci.yml", refused.Paths)
+	}
+}
+
+func TestCheckPushedDiff_ReplaceObjectDoesNotHideThePushedDiff(t *testing.T) {
+	r := newGuardGitRepo(t)
+	r.git(t, "replace", r.h, r.c)
+	if got := r.plainDiff(t); !slices.Equal(got, []string{"pkg/x.go"}) {
+		t.Fatalf("with H replaced by C, a plain git diff lists %v, want only pkg/x.go", got)
+	}
+	assertGuardRefusesWorkflow(t, r)
+}
+
+func TestCheckPushedDiff_GraftDoesNotHideThePushedDiff(t *testing.T) {
+	r := newGuardGitRepo(t)
+	grafts := filepath.Join(r.dir, ".git", "info", "grafts")
+	if err := os.MkdirAll(filepath.Dir(grafts), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(grafts, []byte(r.b+" "+r.h+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.plainDiff(t); len(got) != 0 {
+		t.Fatalf("with B grafted onto H, a plain git diff lists %v, want nothing", got)
+	}
+	assertGuardRefusesWorkflow(t, r)
+}
