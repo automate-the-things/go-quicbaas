@@ -14,18 +14,37 @@
 package server
 
 import (
-	"github.com/jeremyhahn/go-quicbaas/pkg/api/caadapter"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
 // trustedCAService returns the go-xkms CA adapter every transport serves:
 // the REST /api/v1/xkms/ca/* routes, the MCP xkms.ca.* tools and the embedded
 // transport's Security().TrustedCA() (#1330). The adapter lives in the
-// untagged pkg/api/caadapter, so a build without the rest tag still serves
+// untagged pkg/api/xkmsca, so a build without the rest tag still serves
 // the CA. It returns nil before a CA is adopted.
 func (s *Server) trustedCAService() service.TrustedCAService {
 	if s.xkmsCA == nil {
 		return nil
 	}
-	return caadapter.NewXKMSCAService(s.xkmsCA, s.config.IAM.SPIFFETrustDomain)
+	// The same adapter, options and resolver as the MCP CA tools, so gRPC,
+	// Unix and embedded refuse service-kind issuance and an unbound tenant
+	// and follow a CA rotation as MCP and REST do.
+	return xkmsca.New(s.xkmsCA, s.config.IAM.SPIFFETrustDomain,
+		xkmsca.RefuseServiceKind(),
+		xkmsca.WithCAResolver(s.currentTrustedCA))
+}
+
+// currentTrustedCA resolves the CA the adapters serve per call: the CA
+// adapter's current CA, so UpdateCA's rotation is followed, else the
+// server's adopted CA.
+func (s *Server) currentTrustedCA() xkmssdk.TrustedCA {
+	if s.caAdapter != nil {
+		if ca := s.caAdapter.getCA(); ca != nil {
+			return ca
+		}
+	}
+	return s.CA()
 }
