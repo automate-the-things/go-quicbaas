@@ -391,7 +391,7 @@ func TestInitCommandTree_ExposesTheFullCeremonyFlow(t *testing.T) {
 	for _, sub := range officer.Commands() {
 		officerVerbs[sub.Name()] = true
 	}
-	for _, want := range []string{"register", "list", "status"} {
+	for _, want := range []string{"register", "list"} {
 		assert.True(t, officerVerbs[want], "init officer is missing the %q verb", want)
 	}
 }

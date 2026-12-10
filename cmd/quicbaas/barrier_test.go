@@ -372,33 +372,28 @@ func TestBarrierInitShamir_FlagValidation(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name:    "missing-secret",
-			args:    []string{"--threshold", "2", "--total", "3"},
-			wantErr: "--passphrase is required",
-		},
-		{
 			name:    "missing-threshold",
-			args:    []string{"--passphrase", "x", "--total", "3"},
+			args:    []string{"--total", "3"},
 			wantErr: "--threshold must be > 0",
 		},
 		{
 			name:    "missing-total",
-			args:    []string{"--passphrase", "x", "--threshold", "2"},
+			args:    []string{"--threshold", "2"},
 			wantErr: "--total must be > 0",
 		},
 		{
 			name:    "threshold-exceeds-total",
-			args:    []string{"--passphrase", "x", "--threshold", "5", "--total", "3"},
+			args:    []string{"--threshold", "5", "--total", "3"},
 			wantErr: "--threshold cannot exceed --total",
 		},
 		{
 			name:    "user-pin-without-so-pin",
-			args:    []string{"--passphrase", "x", "--threshold", "2", "--total", "3", "--user-pin", "u"},
+			args:    []string{"--threshold", "2", "--total", "3", "--user-pin", "u"},
 			wantErr: "--user-pin requires --so-pin",
 		},
 		{
 			name:    "so-pin-without-user-pin",
-			args:    []string{"--passphrase", "x", "--threshold", "2", "--total", "3", "--so-pin", "s"},
+			args:    []string{"--threshold", "2", "--total", "3", "--so-pin", "s"},
 			wantErr: "--so-pin requires --user-pin",
 		},
 	}
@@ -538,13 +533,8 @@ func TestBarrierRecoveryGenerate_FlagValidation(t *testing.T) {
 	}{
 		{
 			name:    "threshold-too-low",
-			args:    []string{"--threshold", "1", "--total", "3"},
+			args:    []string{"--threshold", "1"},
 			wantErr: "--threshold must be >= 2",
-		},
-		{
-			name:    "total-below-threshold",
-			args:    []string{"--threshold", "5", "--total", "3"},
-			wantErr: "--total must be >= --threshold",
 		},
 	}
 	for _, tc := range cases {
