@@ -207,7 +207,7 @@ func (r *runnerRig) guardLinesRun() []string {
 	var lines []string
 	for _, call := range r.container.execs {
 		if len(call.Cmd) == 3 && call.Cmd[0] == verificationShell &&
-			(strings.Contains(call.Cmd[2], "git diff --no-renames") || strings.Contains(call.Cmd[2], "gitleaks git ")) {
+			(strings.Contains(call.Cmd[2], "git --no-replace-objects diff --no-renames") || strings.Contains(call.Cmd[2], "gitleaks git ")) {
 			lines = append(lines, call.Cmd[2])
 		}
 	}
@@ -481,5 +481,45 @@ func TestCheckPushedDiff_MissingGuardConfigIsAnOperatorFault(t *testing.T) {
 	var unavailable *DiffGuardUnavailableError
 	if !errors.As(err, &unavailable) {
 		t.Fatalf("err = %v, want *DiffGuardUnavailableError", err)
+	}
+}
+
+func TestDiffGuardLines_DisableReplaceObjectsAndGrafts(t *testing.T) {
+	for _, c := range []struct {
+		line, tool string
+	}{
+		{DiffGuardPathsCommand(guardTestBaseCommit, guardTestHead), "git "},
+		{DiffGuardCredentialsCommand(guardTestBaseCommit, guardTestHead), "gitleaks "},
+	} {
+		fields := strings.Fields(c.line)
+		tool := -1
+		for i, f := range fields {
+			if f+" " == c.tool {
+				tool = i
+				break
+			}
+		}
+		if tool < 0 {
+			t.Errorf("guard line %q runs no %q", c.line, c.tool)
+			continue
+		}
+		replace, graft := false, false
+		for _, f := range fields[:tool] {
+			if f == "GIT_NO_REPLACE_OBJECTS=1" {
+				replace = true
+			}
+			if file, ok := strings.CutPrefix(f, "GIT_GRAFT_FILE="); ok && strings.HasPrefix(file, "/") {
+				graft = true
+			}
+		}
+		if !replace {
+			t.Errorf("guard line %q does not set GIT_NO_REPLACE_OBJECTS=1 before %q", c.line, c.tool)
+		}
+		if !graft {
+			t.Errorf("guard line %q does not set an absolute GIT_GRAFT_FILE= before %q", c.line, c.tool)
+		}
+	}
+	if paths := DiffGuardPathsCommand(guardTestBaseCommit, guardTestHead); !strings.Contains(paths, "git --no-replace-objects diff") {
+		t.Errorf("paths line %q does not run git --no-replace-objects diff", paths)
 	}
 }
