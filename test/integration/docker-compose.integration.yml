@@ -22,7 +22,7 @@ x-node-hardening: &node-hardening
 services:
   # Ollama Embedding Service for vector/embedding tests
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.21@sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd
     hostname: ollama
     environment:
       - OLLAMA_HOST=0.0.0.0:11434
@@ -42,7 +42,7 @@ services:
 
   # Ollama model setup - pulls all-minilm model
   ollama-setup:
-    image: curlimages/curl:latest
+    image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
     hostname: ollama-setup
     depends_on:
       ollama:
@@ -98,7 +98,7 @@ services:
 
   # Fake GCS Server - Google Cloud Storage emulator
   fake-gcs-server:
-    image: fsouza/fake-gcs-server:latest
+    image: fsouza/fake-gcs-server:1.56.1@sha256:797ce226d62f947c009dc40246b30cfb456b8473d8241407f9d6f2c04e4d69ef
     hostname: fake-gcs-server
     command: ["-scheme", "http", "-port", "4443", "-external-url", "http://fake-gcs-server:4443"]
     networks:
@@ -113,7 +113,7 @@ services:
 
   # Azurite - Azure Storage emulator (Blob, Queue, Table)
   azurite:
-    image: mcr.microsoft.com/azure-storage/azurite:latest
+    image: mcr.microsoft.com/azure-storage/azurite:3.38.0@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec
     hostname: azurite
     command: "azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --loose"
     networks:
