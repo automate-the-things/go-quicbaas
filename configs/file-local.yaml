@@ -66,6 +66,11 @@ kms:
   backend: software
   auto_generate_key: true
 
+# Secrets require a seal. Supply the passphrase with QUICBAAS_SEAL_PASSPHRASE or unseal with quicbaasd barrier unseal.
+seal:
+  enabled: true
+  strategy: passphrase
+
 secrets:
   enabled: true
 

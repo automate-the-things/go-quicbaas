@@ -90,8 +90,11 @@ func setupEmbeddedServer() error {
 	cfg.KMS.Enabled = true
 	cfg.Secrets.Enabled = true
 	cfg.Secrets.Versioning = config.SecretsVersioningConfig{Enabled: true}
+	// Secrets require a seal: the passphrase strategy, unsealed on startup.
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "passphrase"
 
-	srv, err := server.NewServer(cfg)
+	srv, err := server.NewServer(cfg, server.WithSealPassphrase([]byte("embedded-integration-test-passphrase")))
 	if err != nil {
 		os.RemoveAll(tempDir)
 		return &qberrors.WrappedMessageError{Message: "failed to create server", Cause: err}
