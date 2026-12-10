@@ -427,8 +427,6 @@ func TestRESTAllowlist_ExactSet(t *testing.T) {
 		"/api/v1/barrier/initialize",
 		"/v1/barrier/unseal",
 		"/api/v1/barrier/unseal",
-		"/v1/barrier/shamir/initialize",
-		"/api/v1/barrier/shamir/initialize",
 		"/v1/barrier/shamir/unseal-share",
 		"/api/v1/barrier/shamir/unseal-share",
 		"/v1/barrier/shamir/unseal-shares",

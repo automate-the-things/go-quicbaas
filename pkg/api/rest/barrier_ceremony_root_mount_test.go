@@ -69,7 +69,6 @@ func TestBarrierRootMount_AllVerbsRegistered(t *testing.T) {
 		{http.MethodPost, "/v1/barrier/initialize"},
 		{http.MethodPost, "/v1/barrier/unseal"},
 		{http.MethodPost, "/v1/barrier/seal"},
-		{http.MethodPost, "/v1/barrier/shamir/initialize"},
 		{http.MethodPost, "/v1/barrier/shamir/unseal-share"},
 		{http.MethodPost, "/v1/barrier/shamir/unseal-shares"},
 		{http.MethodPost, "/v1/barrier/rekey"},
