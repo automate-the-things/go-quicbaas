@@ -249,6 +249,9 @@ FROM debian:trixie-slim
 # (go-quicbaas#1746). gcovr is the coverage report trusted-firmware's
 # `make test` runs (go-quicbaas#1829).
 # file, cpio and wget are what go-trusted-platform's netboot and iso tests run (go-quicbaas#3117).
+# git refuses any remote URL that carries a credential
+# (transfer.credentialsInUrl=die, system scope); fetches and pushes
+# authenticate through a credential helper only.
 ARG OPENJDK_MAJOR
 RUN set -eux; \
     if [ -z "${OPENJDK_MAJOR}" ]; then \
@@ -291,6 +294,7 @@ RUN set -eux; \
         wget \
         jq; \
     rm -rf /var/lib/apt/lists/*; \
+    git config --system transfer.credentialsInUrl die; \
     java -version 2>&1 | head -1 | grep -qF "\"${OPENJDK_MAJOR}."
 
 # DEVCACHE-ENV, the dev caches' client (../handbook/software/conventions/
@@ -1260,6 +1264,7 @@ WORKDIR /workspace
 # leaks anything nor breaks an air-gapped build.
 RUN set -eux; \
     git --version; \
+    test "$(git config --system --get transfer.credentialsInUrl)" = die; \
     ssh -V; \
     golangci-lint --version; \
     gosec -version; \
