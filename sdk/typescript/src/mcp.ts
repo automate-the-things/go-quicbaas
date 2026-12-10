@@ -987,7 +987,7 @@ export class McpBarrierClient implements BarrierClient {
   // the scope, so it is the scope of the tool that was called.
   async enableEncryption(req: BarrierEnableEncryptionRequest): Promise<BarrierEnableEncryptionResponse> {
     const args: Record<string, unknown> = {
-      target_strategy: req.strategy,
+      strategy: req.strategy,
       mechanism: req.mechanism ?? '',
       availability: req.availability ?? '',
       passphrase: req.passphrase === undefined ? '' : secretArg(req.passphrase),

@@ -235,7 +235,6 @@ export class GrpcWebClient {
     ceremony;
     cluster = grpcWebNotImplementedClient('cluster');
     backups = grpcWebNotImplementedClient('backups');
-    seal = grpcWebNotImplementedClient('seal');
     sshKeys = grpcWebNotImplementedClient('sshKeys');
     ssh = {
         keys: this.sshKeys,

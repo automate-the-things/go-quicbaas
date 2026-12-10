@@ -500,8 +500,8 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 
 	t.Run("enable_encryption_system", func(t *testing.T) {
 		out, err := r.ExecuteTool(ctx, "qrdb_barrier_enable_encryption", map[string]interface{}{
-			"target_strategy": "passphrase",
-			"passphrase":      "hunter2",
+			"strategy":   "passphrase",
+			"passphrase": "hunter2",
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "migration_started", out.(map[string]interface{})["status"])
@@ -527,10 +527,10 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 
 	t.Run("enable_encryption_tenant", func(t *testing.T) {
 		out, err := r.ExecuteTool(ctx, "qrdb_tenant_barrier_enable_encryption", map[string]interface{}{
-			"tenant_id":       "t1",
-			"target_strategy": "passphrase",
-			"passphrase":      "hunter2",
-			"mechanism":       "copy",
+			"tenant_id":  "t1",
+			"strategy":   "passphrase",
+			"passphrase": "hunter2",
+			"mechanism":  "copy",
 		})
 		require.NoError(t, err)
 		m := out.(map[string]interface{})
@@ -698,7 +698,7 @@ func TestBarrierToolsValidation(t *testing.T) {
 		{
 			name:        "tenant_enable_encryption missing tenant_id",
 			tool:        "qrdb_tenant_barrier_enable_encryption",
-			args:        map[string]interface{}{"target_strategy": "passphrase"},
+			args:        map[string]interface{}{"strategy": "passphrase"},
 			expectedErr: &BarrierTenantIDRequiredError{},
 		},
 		{
@@ -825,8 +825,8 @@ func TestBarrierToolsPropagatesServiceError(t *testing.T) {
 		{"qrdb_barrier_recovery_delete", nil},
 		{"qrdb_barrier_recovery_status", nil},
 		{"qrdb_barrier_root_token", map[string]interface{}{"shares": []interface{}{"x"}}},
-		{"qrdb_barrier_enable_encryption", map[string]interface{}{"target_strategy": "passphrase"}},
-		{"qrdb_tenant_barrier_enable_encryption", map[string]interface{}{"tenant_id": "t1", "target_strategy": "passphrase"}},
+		{"qrdb_barrier_enable_encryption", map[string]interface{}{"strategy": "passphrase"}},
+		{"qrdb_tenant_barrier_enable_encryption", map[string]interface{}{"tenant_id": "t1", "strategy": "passphrase"}},
 	}
 	for _, c := range calls {
 		t.Run(c.name, func(t *testing.T) {
