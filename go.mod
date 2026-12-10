@@ -43,7 +43,7 @@ require (
 	github.com/jeremyhahn/trusted-firmware/sdk/go v0.3.0-alpha
 	github.com/klauspost/compress v1.20.4
 	github.com/lestrrat-go/jwx/v2 v2.1.7
-	github.com/mark3labs/mcp-go v0.45.0 // held: v1.3.0 released 2026-10-14, under 7 days old (#1704)
+	github.com/mark3labs/mcp-go v1.5.1-0.20261109144041-2f5b9637ea84 // the first commit that fixes GO-2026-6911, no tagged release yet (#1704)
 	github.com/minio/blake2b-simd v0.0.0-20160723061019-3f5f724cb5b1
 	github.com/moby/sys/user v0.5.0
 	github.com/mochi-mqtt/server/v2 v2.7.9
@@ -69,11 +69,11 @@ require (
 	github.com/veraison/swid v1.1.1-0.20230911094910-8ffdd07a22ca
 	github.com/vmihailenco/msgpack/v5 v5.4.1
 	github.com/wailsapp/wails/v2 v2.14.0 // held: v2.14.0 is the CVE-2026-34157 fix, the version go-trusted-platform pins (ruling 237); the v2.17.0 bump is tracked in #1704
-	go.opentelemetry.io/otel v1.45.0 // held: v1.47.0 needs go.opentelemetry.io/otel/metric/x v0.69.0, not in the lane module cache (#1597)
-	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.45.0 // held: v1.47.0 needs go.opentelemetry.io/otel/metric/x v0.69.0, not in the lane module cache (#1597)
-	go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.45.0 // held: v1.47.0 needs go.opentelemetry.io/otel/metric/x v0.69.0, not in the lane module cache (#1597)
-	go.opentelemetry.io/otel/sdk v1.45.0 // held: v1.47.0 needs go.opentelemetry.io/otel/metric/x v0.69.0, not in the lane module cache (#1597)
-	go.opentelemetry.io/otel/trace v1.45.0 // held: v1.47.0 needs go.opentelemetry.io/otel/metric/x v0.69.0, not in the lane module cache (#1597)
+	go.opentelemetry.io/otel v1.47.0 // v1.47.0: fixes GO-2026-6974 (#1597)
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.47.0 // v1.47.0: fixes GO-2026-6974 (#1597)
+	go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.47.0 // v1.47.0: fixes GO-2026-6974 (#1597)
+	go.opentelemetry.io/otel/sdk v1.47.0 // v1.47.0: fixes GO-2026-6974 (#1597)
+	go.opentelemetry.io/otel/trace v1.47.0 // v1.47.0: fixes GO-2026-6974 (#1597)
 	go.podman.io/image/v5 v5.41.2 // held: v5.42.0 released 2026-10-20, under 7 days old (#1704)
 	go.podman.io/storage v1.65.1
 	golang.org/x/crypto v0.59.0
@@ -292,6 +292,7 @@ require (
 	github.com/ryanuber/go-glob v1.0.0 // indirect
 	github.com/sagikazarmark/locafero v0.12.0 // indirect
 	github.com/samber/lo v1.53.0 // indirect
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	github.com/seccomp/libseccomp-golang v0.12.0 // indirect
 	github.com/secure-systems-lab/go-securesystemslib v0.11.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
@@ -342,9 +343,10 @@ require (
 	go.opentelemetry.io/contrib/detectors/gcp v1.45.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.70.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.70.0 // indirect
-	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.45.0 // indirect
-	go.opentelemetry.io/otel/metric v1.45.0 // indirect
-	go.opentelemetry.io/otel/sdk/metric v1.45.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.47.0 // indirect
+	go.opentelemetry.io/otel/log v1.47.0 // indirect
+	go.opentelemetry.io/otel/metric v1.47.0 // indirect
+	go.opentelemetry.io/otel/sdk/metric v1.47.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.11.0 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
