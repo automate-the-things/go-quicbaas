@@ -274,6 +274,9 @@ kms:
     device: /dev/ttyUSB0
 ```
 
+An application that embeds the server through the Go SDK names the backend
+`quicbaas.KMSBackendAVR` and sets `KMSConfig.AVR` (`quicbaas.KMSAVRConfig`).
+
 ## Phase B: standalone mode embeds the real qrdb engine
 
 Since Phase B of the unified-engine refactor, **standalone mode** (the
