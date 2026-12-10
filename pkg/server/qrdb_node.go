@@ -317,11 +317,12 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// quicbaas's Discovery.Type uses similar names.
 	// ------------------------------------------------------------------ //
 	discoveryMethodMap := map[string]string{
-		"static":    "static",
-		"multicast": "multicast",
-		"dns":       "dns",
-		"token":     "token",
-		"consul":    "static", // consul uses static initial peer list
+		"static":     "static",
+		"multicast":  "multicast",
+		"dns":        "dns",
+		"token":      "token",
+		"kubernetes": "static", // kubernetes uses static initial peer list
+		"consul":     "static", // consul uses static initial peer list
 	}
 	method, mok := discoveryMethodMap[cfg.Discovery.Type]
 	if !mok {

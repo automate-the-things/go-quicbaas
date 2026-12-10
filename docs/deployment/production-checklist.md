@@ -139,8 +139,8 @@ raft:
 
 - [ ] Certificate Authority (CA) established or external CA selected
 - [ ] Private keys protected with restrictive permissions (`chmod 600`)
-- [ ] Certificate rotation procedure documented (Raft replica certificates are renewed on their existing key)
-- [ ] Automated certificate renewal configured (Let's Encrypt)
+- [ ] Certificate rotation procedure documented (Raft replica certificates are renewed on their existing key; see [Kubernetes](kubernetes.md#renewing-a-raft-certificate))
+- [ ] Automated certificate renewal configured (Let's Encrypt, cert-manager)
 - [ ] Certificate expiration alerts configured (minimum 30 days before expiry)
 
 ```bash
@@ -376,6 +376,19 @@ through the leader; it never bootstraps.
 - [ ] member_identities on every founder lists the other two founders' spki identities
 - [ ] UDP 63000 open between the nodes only
 - [ ] Per-node Raft certificates issued by one cluster CA
+
+### 3.3a Kubernetes
+
+`deployments/kubernetes` is the cluster as a kustomization
+([kubernetes.md](kubernetes.md) is the guide):
+
+- [ ] `kustomization.yaml`'s `newTag` is set to a release that serves REST (not `0.16.0-alpha` or `0.16.1-alpha`)
+- [ ] Secrets `quicbaas-raft-tls` (CA and member identities), `quicbaas-raft-keys` (one certificate and key per pod), `quicbaas-server-tls` (the REST/gRPC serving certificate, a `kubernetes.io/tls` Secret with `tls.crt` and `tls.key`) and `quicbaas-seal`, and ConfigMap `quicbaas-identity` (the SPIFFE trust domain), created first
+- [ ] The three pods land on three distinct nodes (required anti-affinity)
+- [ ] The PodDisruptionBudget (`minAvailable: 2`) is in place before any node drain
+- [ ] Upgrades apply the new `newTag`, then run `deployments/kubernetes/rolling-upgrade.sh`; no pod is deleted by hand
+- [ ] The StorageClass behind the `data` claims is SSD-backed with `reclaimPolicy: Retain`
+- [ ] `kubectl -n quicbaas get pods` shows three ready pods before clients are pointed at the `quicbaas` Service
 
 ### 3.4 Load Balancer Setup
 

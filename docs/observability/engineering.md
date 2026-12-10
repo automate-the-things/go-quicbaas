@@ -53,6 +53,27 @@ scrape_configs:
     metrics_path: '/api/v1/metrics/'
 ```
 
+**Kubernetes Service Discovery:**
+
+```yaml
+scrape_configs:
+  - job_name: 'quicbaas-k8s'
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: ['quicbaas']
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        action: keep
+        regex: quicbaas
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port]
+        action: replace
+        target_label: __address__
+        regex: (.+)
+        replacement: ${1}:8080
+    metrics_path: '/api/v1/metrics/'
+```
+
 ### Available Metric Types
 
 QuicBaaS exposes four categories of Prometheus metrics:
@@ -499,6 +520,70 @@ export OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE=/path/to/client.crt
 | `OTEL_EXPORTER_OTLP_CLIENT_KEY` | Client private key for mTLS authentication | For mTLS |
 | `OTEL_EXPORTER_OTLP_INSECURE` | Skip TLS verification (development only) | No |
 
+#### Kubernetes Configuration
+
+**Secret for TLS Certificates:**
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: quicbaas-otel-tls
+  namespace: quicbaas
+type: kubernetes.io/tls
+data:
+  tls.crt: <base64-encoded-client-cert>
+  tls.key: <base64-encoded-client-key>
+  ca.crt: <base64-encoded-ca-cert>
+```
+
+**ConfigMap for Tracing Configuration:**
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: quicbaas-tracing
+  namespace: quicbaas
+data:
+  QUICBAAS_TRACING_ENABLED: "1"
+  QUICBAAS_TRACING_EXPORTER: "otlpgrpc"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "https://jaeger-collector.observability:4317"
+  OTEL_SERVICE_NAME: "quicbaas"
+  OTEL_RESOURCE_ATTRIBUTES: "deployment.environment=production,service.version=1.0.0"
+```
+
+**Pod Specification with mTLS:**
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: quicbaas
+spec:
+  containers:
+    - name: quicbaas
+      image: quicbaas:latest
+      envFrom:
+        - configMapRef:
+            name: quicbaas-tracing
+      env:
+        - name: OTEL_EXPORTER_OTLP_CERTIFICATE
+          value: /etc/otel-tls/ca.crt
+        - name: OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE
+          value: /etc/otel-tls/tls.crt
+        - name: OTEL_EXPORTER_OTLP_CLIENT_KEY
+          value: /etc/otel-tls/tls.key
+      volumeMounts:
+        - name: otel-tls
+          mountPath: /etc/otel-tls
+          readOnly: true
+  volumes:
+    - name: otel-tls
+      secret:
+        secretName: quicbaas-otel-tls
+```
+
 #### Programmatic TLS Configuration (Go SDK)
 
 When using the QuicBaaS Go SDK, configure TLS programmatically:
@@ -603,6 +688,7 @@ service:
 | Avoid InsecureSkipVerify | Only use for development/testing |
 | Use strong ciphers | Default cipher suites are production-ready |
 | Secure key storage | Store private keys with restricted permissions (0600) |
+| Use cert-manager | Automate certificate lifecycle in Kubernetes |
 
 **Certificate File Permissions:**
 
@@ -878,6 +964,39 @@ Provides comprehensive health information including all subsystem checks.
 ```
 
 ### Integration with Load Balancers
+
+**Kubernetes Probes:**
+
+```yaml
+apiVersion: v1
+kind: Pod
+spec:
+  containers:
+    - name: quicbaas
+      livenessProbe:
+        httpGet:
+          path: /api/v1/health/live
+          port: 8080
+        initialDelaySeconds: 10
+        periodSeconds: 10
+        timeoutSeconds: 5
+        failureThreshold: 3
+      readinessProbe:
+        httpGet:
+          path: /api/v1/health/ready
+          port: 8080
+        initialDelaySeconds: 5
+        periodSeconds: 5
+        timeoutSeconds: 3
+        failureThreshold: 2
+      startupProbe:
+        httpGet:
+          path: /api/v1/health/live
+          port: 8080
+        initialDelaySeconds: 0
+        periodSeconds: 2
+        failureThreshold: 30
+```
 
 **AWS ALB Target Group:**
 
