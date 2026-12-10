@@ -1235,17 +1235,7 @@ Examples:
   quicbaas secrets fetch apps/myapp/ --output-dir /secrets --keys username,password
 
   # Flatten directory structure
-  quicbaas secrets fetch apps/myapp/ --output-dir /secrets --flatten
-
-Docker/Kubernetes usage:
-  # As init container
-  initContainers:
-    - name: fetch-secrets
-      image: quicbaas/quicbaas:latest
-      command: ["quicbaas", "secrets", "fetch", "apps/myapp/", "--output-dir", "/secrets"]
-      volumeMounts:
-        - name: secrets
-          mountPath: /secrets`,
+  quicbaas secrets fetch apps/myapp/ --output-dir /secrets --flatten`,
 		Args: cobra.ExactArgs(1),
 		RunE: runSecretsFetchCommand,
 	}
