@@ -396,6 +396,35 @@ func TestWorkspaceUnfitParkReason_NamesTheFaultAndCarriesTheOperatorCondition(t 
 	}
 }
 
+// TestWorkspaceUnfitParkReason_AFailedCloneNamesOnlyTheSubcommand: a context
+// repository can be private, and the park is posted on the forge issue. The
+// clone's arguments name the remote's host and path and the directory it was
+// cloned into, so the park says only which git subcommand failed and how it
+// exited; the full command stays on the job's audit trail.
+func TestWorkspaceUnfitParkReason_AFailedCloneNamesOnlyTheSubcommand(t *testing.T) {
+	const url = "https://private.example/team/secret.git"
+	fault := &CheckoutCommandError{
+		TaskID: testTask,
+		Command: "-c credential.helper= -c credential." + url + ".helper=!f " +
+			"clone --origin origin " + url + " /work/ctx",
+		ExitCode: 128,
+		Output:   "fatal: repository '" + url + "' not found",
+	}
+	reason, err := WorkspaceUnfitParkReason(sdlcPrompts, fault)
+	if err != nil {
+		t.Fatalf("WorkspaceUnfitParkReason: %v", err)
+	}
+	want := "the checkout's git clone exited 128; what git printed is on the job's audit trail"
+	if !strings.Contains(reason, want) {
+		t.Fatalf("reason = %q, want it to carry %q", reason, want)
+	}
+	for _, leak := range []string{url, "private.example", "team/secret", "/work/ctx", "--origin", "credential"} {
+		if strings.Contains(reason, leak) {
+			t.Fatalf("reason = %q, publishes %q from the clone's command", reason, leak)
+		}
+	}
+}
+
 // TestWorkspaceUnfitParkReason_StillStatesTheConditionWithNoFault: a nil fault
 // is a caller bug, and the answer that costs least is a reason an operator can
 // still act on rather than a park with no words in it.
