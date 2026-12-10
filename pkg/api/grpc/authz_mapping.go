@@ -1303,8 +1303,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 
 	// ---- qrdb.v1.QRDBService: system barrier lifecycle ----
 	// BarrierShamirInitialize stays unmapped, so it is default-denied: the
-	// system init-shamir verb is removed from every transport (#1830, owner
-	// ruling 142 (a)). Shamir initialisation runs in-process during
+	// system init-shamir verb is removed from every transport (#1830).
+	// Shamir initialisation runs in-process during
 	// `quicbaasd init --barrier-strategy shamir`.
 	"/qrdb.v1.QRDBService/BarrierInitialize":        {"seal", "bootstrap"},
 	"/qrdb.v1.QRDBService/BarrierUnseal":            {"seal", "unseal"},

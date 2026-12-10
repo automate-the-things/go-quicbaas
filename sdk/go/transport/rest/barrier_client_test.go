@@ -171,8 +171,8 @@ func TestBarrierClient_MethodPathAndBearer(t *testing.T) {
 	}
 }
 
-// TestBarrierClient_InitializeShamirRemoved pins #1830 (owner ruling 142
-// (a)): go-quicbaas serves no system init-shamir route, so the SDK's REST
+// TestBarrierClient_InitializeShamirRemoved pins #1830:
+// go-quicbaas serves no system init-shamir route, so the SDK's REST
 // BarrierInitializeShamir fails without sending the secret or a PIN.
 func TestBarrierClient_InitializeShamirRemoved(t *testing.T) {
 	var (
