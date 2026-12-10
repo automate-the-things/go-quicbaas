@@ -439,6 +439,15 @@ type QRDBTenantRekeyStartRequest = qrdbtransport.TenantRekeyStartRequest
 // QRDBTenantOfficerRevokeRequest is a re-export of the qrdb TenantOfficerRevokeRequest type.
 type QRDBTenantOfficerRevokeRequest = qrdbtransport.TenantOfficerRevokeRequest
 
+// QRDBAddTrustAnchorsRequest is a re-export of the qrdb AddTrustAnchorsRequest type.
+type QRDBAddTrustAnchorsRequest = qrdbtransport.AddTrustAnchorsRequest
+
+// QRDBTrustAnchorList is a re-export of the qrdb TrustAnchorList type.
+type QRDBTrustAnchorList = qrdbtransport.TrustAnchorList
+
+// QRDBListTenantsRequest is a re-export of the qrdb ListTenantsRequest type.
+type QRDBListTenantsRequest = qrdbtransport.ListTenantsRequest
+
 // QRDBQuorumChallenge is a re-export of the qrdb QuorumChallenge type.
 type QRDBQuorumChallenge = qrdbtransport.QuorumChallenge
 

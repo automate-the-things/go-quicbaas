@@ -29,7 +29,7 @@ func (sdkOnlyTenantClient) CreateTenant(context.Context, *QRDBCreateTenantReques
 func (sdkOnlyTenantClient) GetTenant(context.Context, string) (*QRDBGetTenantResponse, error) {
 	return nil, nil
 }
-func (sdkOnlyTenantClient) ListTenants(context.Context) (*QRDBListTenantsResponse, error) {
+func (sdkOnlyTenantClient) ListTenants(context.Context, *QRDBListTenantsRequest) (*QRDBListTenantsResponse, error) {
 	return nil, nil
 }
 func (sdkOnlyTenantClient) ListDeletedTenants(context.Context, *QRDBListDeletedTenantsRequest) (*QRDBListDeletedTenantsResponse, error) {
@@ -90,6 +90,13 @@ func (sdkOnlyTenantClient) TenantBarrierRekeyStart(context.Context, *QRDBTenantR
 func (sdkOnlyTenantClient) TenantBarrierOfficerRevoke(context.Context, *QRDBTenantOfficerRevokeRequest) (*QRDBQuorumRound, error) {
 	return nil, nil
 }
+func (sdkOnlyTenantClient) AddTrustAnchors(context.Context, *QRDBAddTrustAnchorsRequest) (*QRDBTrustAnchorList, error) {
+	return nil, nil
+}
+func (sdkOnlyTenantClient) ListTrustAnchors(context.Context, string) (*QRDBTrustAnchorList, error) {
+	return nil, nil
+}
+func (sdkOnlyTenantClient) RemoveTrustAnchor(context.Context, string, string) error { return nil }
 
 // TestQRDBTenantClient_SurfaceIsReexported proves sdk/go names the whole
 // go-qrdb tenant and per-tenant barrier surface: a client written in sdk/go
