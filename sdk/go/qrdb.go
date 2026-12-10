@@ -418,6 +418,36 @@ type QRDBShareClaimBeginRequest = qrdbtransport.ShareClaimBeginRequest
 // QRDBShareClaimBeginResponse is a re-export of the qrdb ShareClaimBeginResponse type.
 type QRDBShareClaimBeginResponse = qrdbtransport.ShareClaimBeginResponse
 
+// QRDBTenantBarrierSignedInitBeginRequest is a re-export of the qrdb TenantBarrierSignedInitBeginRequest type.
+type QRDBTenantBarrierSignedInitBeginRequest = qrdbtransport.TenantBarrierSignedInitBeginRequest
+
+// QRDBTenantBarrierSignedInitBeginResponse is a re-export of the qrdb TenantBarrierSignedInitBeginResponse type.
+type QRDBTenantBarrierSignedInitBeginResponse = qrdbtransport.TenantBarrierSignedInitBeginResponse
+
+// QRDBTenantBarrierSignedInitCompleteRequest is a re-export of the qrdb TenantBarrierSignedInitCompleteRequest type.
+type QRDBTenantBarrierSignedInitCompleteRequest = qrdbtransport.TenantBarrierSignedInitCompleteRequest
+
+// QRDBTenantQuorumBeginRequest is a re-export of the qrdb TenantQuorumBeginRequest type.
+type QRDBTenantQuorumBeginRequest = qrdbtransport.TenantQuorumBeginRequest
+
+// QRDBTenantQuorumSubmitRequest is a re-export of the qrdb TenantQuorumSubmitRequest type.
+type QRDBTenantQuorumSubmitRequest = qrdbtransport.TenantQuorumSubmitRequest
+
+// QRDBTenantRekeyStartRequest is a re-export of the qrdb TenantRekeyStartRequest type.
+type QRDBTenantRekeyStartRequest = qrdbtransport.TenantRekeyStartRequest
+
+// QRDBTenantOfficerRevokeRequest is a re-export of the qrdb TenantOfficerRevokeRequest type.
+type QRDBTenantOfficerRevokeRequest = qrdbtransport.TenantOfficerRevokeRequest
+
+// QRDBQuorumChallenge is a re-export of the qrdb QuorumChallenge type.
+type QRDBQuorumChallenge = qrdbtransport.QuorumChallenge
+
+// QRDBQuorumOutcome is a re-export of the qrdb QuorumOutcome type.
+type QRDBQuorumOutcome = qrdbtransport.QuorumOutcome
+
+// QRDBQuorumRound is a re-export of the qrdb QuorumRound type.
+type QRDBQuorumRound = qrdbtransport.QuorumRound
+
 // QRDBShareClaimCompleteRequest is a re-export of the qrdb ShareClaimCompleteRequest type.
 type QRDBShareClaimCompleteRequest = qrdbtransport.ShareClaimCompleteRequest
 

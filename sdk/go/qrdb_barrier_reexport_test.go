@@ -58,7 +58,6 @@ var sdkBarrierVerbs = map[string]barrierVerb{
 
 	"OfficerRegister":    {"custody", typeOf[*QRDBOfficerRegisterRequest](), typeOf[*QRDBOfficerRegisterResponse]()},
 	"OfficerList":        {"custody", nil, typeOf[[]*QRDBOfficerStatus]()},
-	"OfficerClaimStatus": {"custody", nil, typeOf[[]*QRDBOfficerStatus]()},
 	"ShareClaimBegin":    {"custody", typeOf[*QRDBShareClaimBeginRequest](), typeOf[*QRDBShareClaimBeginResponse]()},
 	"ShareClaimComplete": {"custody", typeOf[*QRDBShareClaimCompleteRequest](), typeOf[*QRDBShareClaimCompleteResponse]()},
 }

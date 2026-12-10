@@ -236,15 +236,6 @@ func TestTenantClient_WireContract(t *testing.T) {
 				checkOfficers(t, got)
 				tenantWireServerRequest(t, state, http.MethodGet, base+"/officers", nil)
 			})
-			t.Run("ClaimStatus", func(t *testing.T) {
-				state.answer(http.StatusOK, officers, "")
-				got, err := tc.TenantBarrierOfficerClaimStatus(ctx, "t1")
-				if err != nil {
-					t.Fatalf("TenantBarrierOfficerClaimStatus: %v", err)
-				}
-				checkOfficers(t, got)
-				tenantWireServerRequest(t, state, http.MethodGet, base+"/officers/claim-status", nil)
-			})
 			t.Run("ClaimBegin", func(t *testing.T) {
 				state.answer(http.StatusOK, `{"nonce_hex":"abcd","expires_at":"2026-01-02T03:04:05Z"}`, "")
 				got, err := tc.TenantBarrierShareClaimBegin(ctx, &qrdbtransport.TenantShareClaimBeginRequest{TenantID: "t1", Username: "alice"})
@@ -301,10 +292,6 @@ func tenantWireServerVerbs(tc *TenantClient) map[string]func(context.Context) er
 		},
 		"OfficerList": func(ctx context.Context) error {
 			_, err := tc.TenantBarrierOfficerList(ctx, "t1")
-			return err
-		},
-		"ClaimStatus": func(ctx context.Context) error {
-			_, err := tc.TenantBarrierOfficerClaimStatus(ctx, "t1")
 			return err
 		},
 		"ClaimBegin": func(ctx context.Context) error {
