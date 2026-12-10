@@ -68,7 +68,7 @@
 - **HA/Failover** - Automatic failover with multi-datacenter support
 - **Multi-Protocol API** - gRPC, REST, QUIC, MCP, and Unix socket interfaces
 - **Prometheus Metrics** - Comprehensive observability with Grafana dashboards
-- **Container Secrets** - Works with Kubernetes, Docker, Podman
+- **Container Secrets** - Works with Docker, Podman
 - **Backup/Restore** - Full and incremental backups to object storage
 - **Node Replacement** - Zero-downtime node replacement and rebalancing
 
@@ -496,7 +496,7 @@ record.
 
 ### Operations
 - [Bootstrap](docs/bootstrap/) — first-boot ceremony and trust bootstrap
-- [Production checklist](docs/deployment/production-checklist.md) · [Kubernetes](docs/deployment/kubernetes.md)
+- [Production checklist](docs/deployment/production-checklist.md)
 
 ## Architecture
 
@@ -536,13 +536,6 @@ make coverage          # Coverage report
 make image-build RUN_ID=local
 
 docker run -p 50051:50051 -p 8080:8080 quicbaas:latest-local
-```
-
-### Kubernetes
-
-```bash
-kubectl apply -f deployments/kubernetes/
-helm install quicbaas ./deployments/helm/quicbaas
 ```
 
 ## Contributing

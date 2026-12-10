@@ -304,7 +304,7 @@ QuicBaaS supports several types of dynamic secrets:
 | **Database Credentials** | Temporary database users with short-lived passwords | Application database access |
 | **OIDC/JWT Tokens** | Short-lived identity tokens for service authentication | Service-to-service auth |
 | **X.509 Certificates** | Dynamically generated TLS certificates | mTLS, client authentication |
-| **Application Secrets** | Bulk secret retrieval for containers/applications | Kubernetes workloads |
+| **Application Secrets** | Bulk secret retrieval for containers/applications | Container workloads |
 
 ### Database Credentials
 
@@ -664,6 +664,6 @@ type DynamicSecretsService interface {
 
 - [Static Secrets](user.md)
 - IAM & Authentication
-- [Kubernetes Integration](engineering.md)
+- [Engineering Notes](engineering.md)
 - [CLI Reference](cli.md)
 - [API Reference](api.md)
