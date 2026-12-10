@@ -11,7 +11,8 @@ import (
 
 // #3000: make lint ran serially in one job. ci.yml fans it out: the lint job
 // runs make lint-core, lint-secure-analyzer runs each secure-analyzer pass and
-// the self-test as a matrix leg, and lint-vet each vet-integration pass.
+// the self-test's two proofs as matrix legs, and lint-vet each
+// vet-integration pass.
 
 // lintFanOutJobs maps each fan-out job to its Makefile target prefix and the
 // matrix passes it must run.
@@ -19,7 +20,7 @@ var lintFanOutJobs = []struct {
 	job, prefix string
 	passes      []string
 }{
-	{"lint-secure-analyzer", "secure-analyzer-", []string{"maximal", "standard", "lean", "minimal", "desktop", "integration", "self-test"}},
+	{"lint-secure-analyzer", "secure-analyzer-", []string{"maximal", "standard", "lean", "minimal", "desktop", "integration", "self-test-planted", "self-test-hardware"}},
 	{"lint-vet", "vet-integration-", []string{"tree", "hardware", "sdk"}},
 }
 
