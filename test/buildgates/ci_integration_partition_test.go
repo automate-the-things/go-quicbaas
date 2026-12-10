@@ -92,22 +92,23 @@ func shardScript(t *testing.T, stdin string, args ...string) string {
 	return string(out)
 }
 
-// TestIntegrationShardsPartitionTodaysSuite proves the eight integration
-// shards (#3002) run today's suite exactly once: every package in exactly one
-// shard except the cli package, which cli-1, cli-2 and cli-3 share and split
-// by test file (checked by cli_shards_test.go), and each shard drawn from one
-// of the four former shards.
+// TestIntegrationShardsPartitionTodaysSuite proves the eleven integration
+// shards (#3002, #3054) run today's suite exactly once: every package in
+// exactly one shard except the cli package, which cli-1 to cli-6 share and
+// split by test file (checked by cli_shards_test.go), and each shard drawn
+// from one of the four former shards.
 func TestIntegrationShardsPartitionTodaysSuite(t *testing.T) {
 	pkgs := integrationPackages(t)
 	cliPkg := integrationModule + "/test/integration/cli"
 
 	names := strings.Fields(shardScript(t, "", "--list"))
-	wantNames := []string{"cli-1", "cli-2", "cli-3", "iam", "core", "secrets", "rest1", "rest2"}
+	wantNames := []string{"cli-1", "cli-2", "cli-3", "cli-4", "cli-5", "cli-6", "iam", "core", "secrets", "rest1", "rest2"}
 	if !slices.Equal(names, wantNames) {
 		t.Fatalf("shard_packages.sh --list = %v; want %v", names, wantNames)
 	}
 	from := map[string]string{
-		"cli-1": "cli", "cli-2": "cli", "cli-3": "cli", "iam": "iam", "core": "core",
+		"cli-1": "cli", "cli-2": "cli", "cli-3": "cli", "cli-4": "cli", "cli-5": "cli", "cli-6": "cli",
+		"iam": "iam", "core": "core",
 		"secrets": "rest", "rest1": "rest", "rest2": "rest",
 	}
 
@@ -128,8 +129,8 @@ func TestIntegrationShardsPartitionTodaysSuite(t *testing.T) {
 	for _, p := range pkgs {
 		got := selectedBy[p]
 		if p == cliPkg {
-			if !slices.Equal(got, []string{"cli-1", "cli-2", "cli-3"}) {
-				t.Errorf("%s is selected by %v; want exactly [cli-1 cli-2 cli-3]", p, got)
+			if !slices.Equal(got, []string{"cli-1", "cli-2", "cli-3", "cli-4", "cli-5", "cli-6"}) {
+				t.Errorf("%s is selected by %v; want exactly [cli-1 cli-2 cli-3 cli-4 cli-5 cli-6]", p, got)
 			}
 			continue
 		}
