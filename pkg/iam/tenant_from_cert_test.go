@@ -88,7 +88,7 @@ func (r *stubResolver) Resolve(_ context.Context, hints RealmHints) (string, err
 
 // A SPIFFE cert resolves to its tenant when the trust domain matches.
 func TestTenantFromPeerCert_SPIFFESAN(t *testing.T) {
-	cert := spiffeLeaf(t, "spiffe://example.com/tenant/tenant-acme/user/alice")
+	cert := spiffeLeaf(t, "spiffe://tenant-acme/user/alice")
 
 	got, err := TenantFromPeerCert(context.Background(), cert, "example.com", nil, RealmHints{})
 	if err != nil {
