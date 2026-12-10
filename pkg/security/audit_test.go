@@ -83,7 +83,7 @@ func TestNewAuditLogger(t *testing.T) {
 			config: &AuditConfig{
 				Enabled:  true,
 				SignLogs: true,
-				SignKey:  "test-signing-key",
+				SignKey:  testSignKey("test-signing-key"),
 			},
 			wantErr: false,
 		},
@@ -157,7 +157,7 @@ func TestAuditLogger_LogWithSigning(t *testing.T) {
 	config := &AuditConfig{
 		Enabled:  true,
 		SignLogs: true,
-		SignKey:  "test-signing-key-12345",
+		SignKey:  testSignKey("test-signing-key-12345"),
 	}
 
 	al, err := NewAuditLogger(config, log)
@@ -1923,7 +1923,7 @@ func TestAuditLogger_VerifySignatureVariants(t *testing.T) {
 			cfg := &AuditConfig{
 				Enabled:  true,
 				SignLogs: tt.signLogs,
-				SignKey:  tt.signKey,
+				SignKey:  testSignKey(tt.signKey),
 			}
 
 			al, err := NewAuditLogger(cfg, logger)
@@ -2594,7 +2594,7 @@ func TestVerifySignature_EmptySignature(t *testing.T) {
 		File:     logFile,
 		MaxSize:  100,
 		SignLogs: true,
-		SignKey:  "test-hmac-key-for-signing",
+		SignKey:  testSignKey("test-hmac-key-for-signing"),
 	}
 
 	log := createTestLogger(t)
@@ -2624,7 +2624,7 @@ func TestVerifySignature_ValidSignature(t *testing.T) {
 		File:     logFile,
 		MaxSize:  100,
 		SignLogs: true,
-		SignKey:  "test-hmac-key-for-signing",
+		SignKey:  testSignKey("test-hmac-key-for-signing"),
 	}
 
 	log := createTestLogger(t)
@@ -2661,7 +2661,7 @@ func TestVerifySignature_InvalidSignature(t *testing.T) {
 		File:     logFile,
 		MaxSize:  100,
 		SignLogs: true,
-		SignKey:  "test-hmac-key-for-signing",
+		SignKey:  testSignKey("test-hmac-key-for-signing"),
 	}
 
 	log := createTestLogger(t)
@@ -3008,7 +3008,7 @@ func TestLog_WithSignedEvents(t *testing.T) {
 		File:     logFile,
 		MaxSize:  100,
 		SignLogs: true,
-		SignKey:  "test-signing-key-for-hmac",
+		SignKey:  testSignKey("test-signing-key-for-hmac"),
 	}
 
 	log := createTestLogger(t)
@@ -3437,7 +3437,7 @@ func TestNewAuditLogger_WithSignLogsNoKey(t *testing.T) {
 	cfg := &AuditConfig{
 		Enabled:  true,
 		SignLogs: true,
-		SignKey:  "", // Missing sign key
+		SignKey:  testSignKey(""), // Missing sign key
 	}
 
 	al, err := NewAuditLogger(cfg, log)
@@ -3965,7 +3965,7 @@ func TestOpenLogFile_DirCreateError(t *testing.T) {
 func TestVerifySignature_NonexistentFile(t *testing.T) {
 	log := createTestLogger(t)
 	al := &AuditLogger{
-		config:   &AuditConfig{Enabled: true, SignLogs: true, SignKey: "test-key-12345678901234567890123", File: "/nonexistent/path/audit.log"},
+		config:   &AuditConfig{Enabled: true, SignLogs: true, SignKey: testSignKey("test-key-12345678901234567890123"), File: "/nonexistent/path/audit.log"},
 		logger:   log,
 		shutdown: make(chan struct{}),
 	}
@@ -3995,11 +3995,11 @@ func TestLog_WithSignLogs_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	al := &AuditLogger{
-		config:   &AuditConfig{Enabled: true, File: logFile, SignLogs: true, SignKey: "test-sign-key-that-is-32-bytes!"},
+		config:   &AuditConfig{Enabled: true, File: logFile, SignLogs: true, SignKey: testSignKey("test-sign-key-that-is-32-bytes!")},
 		logger:   log,
 		file:     f,
 		writer:   f,
-		signKey:  []byte("test-sign-key-that-is-32-bytes!"),
+		signKey:  testSignKey("test-sign-key-that-is-32-bytes!"),
 		shutdown: make(chan struct{}),
 	}
 
@@ -4050,11 +4050,11 @@ func TestVerifySignature_ValidSignedLogs(t *testing.T) {
 	require.NoError(t, err)
 
 	al := &AuditLogger{
-		config:   &AuditConfig{Enabled: true, File: logFile, SignLogs: true, SignKey: "test-sign-key-that-is-32-bytes!"},
+		config:   &AuditConfig{Enabled: true, File: logFile, SignLogs: true, SignKey: testSignKey("test-sign-key-that-is-32-bytes!")},
 		logger:   log,
 		file:     f,
 		writer:   f,
-		signKey:  []byte("test-sign-key-that-is-32-bytes!"),
+		signKey:  testSignKey("test-sign-key-that-is-32-bytes!"),
 		shutdown: make(chan struct{}),
 	}
 
@@ -4534,9 +4534,8 @@ func TestAuditLogger_CheckRotation_Coverage(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, al.file.Sync())
 
-		// Wait for rotation check
-		time.Sleep(2 * time.Second)
-
+		// checkRotation ticks once a minute, so no wait here can reach a
+		// check: Close must stop the watcher with the oversize file in place.
 		err = al.Close()
 		assert.NoError(t, err)
 	})
@@ -4749,7 +4748,7 @@ func TestAuditLogger_VerifySignature_EdgeCases(t *testing.T) {
 		config := &AuditConfig{
 			Enabled:  true,
 			SignLogs: true,
-			SignKey:  "test-key-112bits!",
+			SignKey:  testSignKey("test-key-112bits!"),
 		}
 
 		al, err := NewAuditLogger(config, log)
@@ -5111,7 +5110,7 @@ func TestAuditLogger_VerifySignatureValid(t *testing.T) {
 	cfg := &AuditConfig{
 		Enabled:  true,
 		SignLogs: true,
-		SignKey:  "test-signing-key-for-hmac",
+		SignKey:  testSignKey("test-signing-key-for-hmac"),
 	}
 	log := createTestLogger(t)
 	al, err := NewAuditLogger(cfg, log)
@@ -5139,7 +5138,7 @@ func TestAuditLogger_VerifySignatureInvalid(t *testing.T) {
 	cfg := &AuditConfig{
 		Enabled:  true,
 		SignLogs: true,
-		SignKey:  "test-signing-key-for-hmac",
+		SignKey:  testSignKey("test-signing-key-for-hmac"),
 	}
 	log := createTestLogger(t)
 	al, err := NewAuditLogger(cfg, log)
@@ -5671,7 +5670,7 @@ func TestAuditLogger_VerifySignature_WithEmptySignature(t *testing.T) {
 	config := &AuditConfig{
 		Enabled:  true,
 		SignLogs: true,
-		SignKey:  "test-key-112bits!",
+		SignKey:  testSignKey("test-key-112bits!"),
 	}
 
 	al, err := NewAuditLogger(config, log)
@@ -5698,7 +5697,7 @@ func TestAuditLogger_VerifySignature_StrippedSignatureFailsClosed(t *testing.T) 
 	al, err := NewAuditLogger(&AuditConfig{
 		Enabled:  true,
 		SignLogs: true,
-		SignKey:  "test-key-112bits!",
+		SignKey:  testSignKey("test-key-112bits!"),
 	}, createTestLogger(t))
 	require.NoError(t, err)
 	defer al.Close()
@@ -6148,11 +6147,8 @@ func TestAuditLogger_CompressFileAsync_Success(t *testing.T) {
 	err = os.WriteFile(testFile, []byte("test data for async compression"), 0644)
 	require.NoError(t, err)
 
-	// Call async compression
+	// compressFileAsync compresses on the caller's goroutine
 	al.compressFileAsync(testFile, 5)
-
-	// Wait for async compression
-	time.Sleep(100 * time.Millisecond)
 
 	// Verify compressed file exists
 	assert.FileExists(t, testFile+".gz")
@@ -6177,9 +6173,6 @@ func TestAuditLogger_CompressFileAsync_NonExistentFile(t *testing.T) {
 
 	// Call async compression with non-existent file - should not panic
 	al.compressFileAsync("/nonexistent/path/file.log", 5)
-
-	// Wait for async compression attempt
-	time.Sleep(50 * time.Millisecond)
 }
 
 // ---------------------------------------------------------------------------
@@ -7189,7 +7182,7 @@ func TestNewAuditLogger_RequiresSignKey(t *testing.T) {
 	cfg := &AuditConfig{
 		Enabled:  true,
 		SignLogs: true,
-		SignKey:  "",
+		SignKey:  testSignKey(""),
 	}
 	log := createTestLogger(t)
 	_, err := NewAuditLogger(cfg, log)
@@ -7212,7 +7205,7 @@ func TestNewAuditLogger_RejectsShortSignKey(t *testing.T) {
 			cfg := &AuditConfig{
 				Enabled:  true,
 				SignLogs: true,
-				SignKey:  signKey,
+				SignKey:  testSignKey(signKey),
 			}
 			al, err := NewAuditLogger(cfg, log)
 			require.Error(t, err)
@@ -7233,7 +7226,7 @@ func TestNewAuditLogger_AcceptsMinimumLengthSignKey(t *testing.T) {
 	cfg := &AuditConfig{
 		Enabled:  true,
 		SignLogs: true,
-		SignKey:  signKey,
+		SignKey:  testSignKey(signKey),
 	}
 	al, err := NewAuditLogger(cfg, createTestLogger(t))
 	require.NoError(t, err)
@@ -7457,7 +7450,7 @@ func TestAuditLogger_VerifySignature(t *testing.T) {
 		Enabled:       true,
 		File:          auditFile,
 		SignLogs:      true,
-		SignKey:       "test-signing-key-12345",
+		SignKey:       testSignKey("test-signing-key-12345"),
 		FlushInterval: 10 * time.Millisecond,
 	}
 
@@ -7612,7 +7605,7 @@ func TestAuditLogger_LogWithSigningError(t *testing.T) {
 		Enabled:       true,
 		File:          auditFile,
 		SignLogs:      true,
-		SignKey:       "test-key-112bits!",
+		SignKey:       testSignKey("test-key-112bits!"),
 		FlushInterval: 10 * time.Millisecond,
 	}
 
@@ -7761,7 +7754,7 @@ func TestAuditLogger_VerifySignatureWithError(t *testing.T) {
 	cfg := &AuditConfig{
 		Enabled:  true,
 		SignLogs: true,
-		SignKey:  "test-key-112bits!",
+		SignKey:  testSignKey("test-key-112bits!"),
 	}
 
 	log := createTestLogger(t)
@@ -7787,7 +7780,7 @@ func TestAuditLogger_LogSignatureGeneration(t *testing.T) {
 	cfg := &AuditConfig{
 		Enabled:  true,
 		SignLogs: true,
-		SignKey:  "test-signing-key",
+		SignKey:  testSignKey("test-signing-key"),
 	}
 
 	log := createTestLogger(t)
@@ -7812,17 +7805,9 @@ func TestAuditLogger_LogSignatureGeneration(t *testing.T) {
 	_, err = hex.DecodeString(sig)
 	assert.NoError(t, err)
 
-	// Verify it matches expected HMAC
-	data := fmt.Sprintf("%s|%s|%s|%s|%s|%s",
-		event.Timestamp.Format(time.RFC3339Nano),
-		event.Username,
-		event.Action,
-		event.Resource,
-		event.Result,
-		event.IPAddress)
-
-	h := hmac.New(sha256.New, []byte(cfg.SignKey))
-	h.Write([]byte(data))
+	// Verify it matches the HMAC of the canonical v2 payload
+	h := hmac.New(sha256.New, []byte("test-signing-key"))
+	h.Write(auditSignPayload(event))
 	expectedSig := hex.EncodeToString(h.Sum(nil))
 
 	assert.Equal(t, expectedSig, sig)

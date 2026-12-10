@@ -79,6 +79,8 @@ func runCommand(ctx context.Context, binary string, args ...string) (string, err
 // admin is the suite's interim principal; narrower sessions per command group
 // are planned (see TestRunner.Authenticate). A login that fails is returned
 // as the command's error: the command does not go out with no credential.
+// Its output is assembled by commandOutput, so a failing command shows its
+// stderr even when it also printed to stdout.
 func runCommandAs(ctx context.Context, admin *tenantAdminSession, binary string, args ...string) (string, error) {
 	fullArgs := append([]string{"--tls-ca", integrationCAPath}, args...)
 	fullArgs = defaultGRPCTransport(fullArgs)
@@ -94,18 +96,39 @@ func runCommandAs(ctx context.Context, admin *tenantAdminSession, binary string,
 		env = systemAdminEnv
 	}
 	cmd := exec.CommandContext(ctx, binary, fullArgs...)
+	cmd.WaitDelay = callWaitDelay
 	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
-	output := stdout.String()
-	if output == "" {
-		output = stderr.String()
-	}
 
-	return strings.TrimSpace(output), err
+	return commandOutput(stdout.String(), stderr.String(), err), err
+}
+
+// commandOutput assembles what runCommandAs returns. On success it is the
+// trimmed stdout, or the trimmed stderr when stdout is empty, so callers that
+// parse the output see exactly what the command printed. On failure it is the
+// trimmed stdout followed by a newline, "stderr: " and the trimmed stderr
+// whenever stderr is non-empty, so the error a step reports is never hidden by
+// partial stdout.
+func commandOutput(stdout, stderr string, err error) string {
+	out := strings.TrimSpace(stdout)
+	errOut := strings.TrimSpace(stderr)
+	if err == nil {
+		if out == "" {
+			return errOut
+		}
+		return out
+	}
+	if errOut == "" {
+		return out
+	}
+	if out == "" {
+		return "stderr: " + errOut
+	}
+	return out + "\nstderr: " + errOut
 }
 
 // defaultGRPCTransport appends "--transport grpc" when the argument list
@@ -828,21 +851,26 @@ func TestCLIConcurrentDataOperations(t *testing.T) {
 	numKeys := 5
 
 	// Create keys concurrently
-	errChan := make(chan error, numKeys)
+	type putResult struct {
+		key    string
+		output string
+		err    error
+	}
+	resChan := make(chan putResult, numKeys)
 	for i := 0; i < numKeys; i++ {
 		go func(idx int) {
 			key := fmt.Sprintf("%s-key%d", prefix, idx)
 			value := fmt.Sprintf("value%d", idx)
-			_, err := runCommand(ctx, binary, "data", "put", entityType, key, value,
+			output, err := runCommand(ctx, binary, "data", "put", entityType, key, value,
 				"--address", serverAddr)
-			errChan <- err
+			resChan <- putResult{key: key, output: output, err: err}
 		}(i)
 	}
 
 	// Wait for all operations
 	for i := 0; i < numKeys; i++ {
-		err := <-errChan
-		require.NoError(t, err, "Concurrent put should succeed")
+		res := <-resChan
+		require.NoError(t, res.err, "Concurrent put of %s should succeed; output:\n%s", res.key, res.output)
 	}
 
 	// Clean up

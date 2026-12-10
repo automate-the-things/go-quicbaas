@@ -161,6 +161,55 @@ func (s *Server) authorizePermissionInTenant(w http.ResponseWriter, r *http.Requ
 	return true
 }
 
+// tenantGrantDecider returns the iam.CallerGrantDecider a manager operation
+// uses to decide a further permission for the request's authenticated
+// identity in tenantID, through the node's RBAC authorizer. It writes no
+// response and fails closed as authorizePermissionInTenant does: it returns
+// a *BarrierScopeAuthorizerUnavailableError with no authorizer wired, an
+// *UnauthorizedError with no identity and a *ForbiddenError on a denial.
+// respondGrantDecisionError answers them.
+func (s *Server) tenantGrantDecider(tenantID string) iam.CallerGrantDecider {
+	return func(ctx context.Context, resource, action string) error {
+		var authz qrdbsdk.Authorizer
+		if s != nil {
+			authz = s.barrierScopeAuthorizer()
+		}
+		if authz == nil {
+			return &BarrierScopeAuthorizerUnavailableError{Reason: "not configured"}
+		}
+		identity := qrdbsdk.IdentityFromContext(ctx)
+		if identity == nil {
+			return &UnauthorizedError{Message: "authentication required"}
+		}
+		if err := authz.Authorize(qrdbsdk.ContextWithTenant(ctx, tenantID), identity, resource, action); err != nil {
+			var unavailable *BarrierScopeAuthorizerUnavailableError
+			if errors.As(err, &unavailable) {
+				return unavailable
+			}
+			return &ForbiddenError{Reason: resource + ":" + action + " is required in the requested tenant"}
+		}
+		return nil
+	}
+}
+
+// respondGrantDecisionError answers err from a manager operation that
+// decided a further permission with tenantGrantDecider: 503 when no
+// authorizer could decide it, 401 when the request carries no identity, and
+// the service error mapping otherwise (a refused grant is a 403).
+func (s *Server) respondGrantDecisionError(w http.ResponseWriter, r *http.Request, err error) {
+	var unavailable *BarrierScopeAuthorizerUnavailableError
+	if errors.As(err, &unavailable) {
+		RespondError(w, r, http.StatusServiceUnavailable, unavailable)
+		return
+	}
+	var unauthenticated *UnauthorizedError
+	if errors.As(err, &unauthenticated) {
+		RespondError(w, r, http.StatusUnauthorized, unauthenticated)
+		return
+	}
+	s.handleServiceError(w, r, err)
+}
+
 // authorizeRoleCeiling refuses a role write whose permission set exceeds what
 // the caller holds in tenantID (#2866). It runs iam.CheckRoleCeiling, the one
 // check every transport shares, deciding each permission with the caller's

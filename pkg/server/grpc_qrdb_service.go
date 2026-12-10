@@ -47,11 +47,33 @@ import (
 // server. The qrdb proto surface lives in the qrdb.v1 namespace, so it can
 // coexist with the quicbaas.v1 services already registered on the same
 // grpc.Server. Sub-services are conditionally wired based on which
-// implementations are available.
+// implementations are available. The data services (KV, MVCC, batch,
+// transaction, collections and index) resolve the embedded node's
+// per-(tenant, database) registry on each call, and fail closed while the
+// node is absent or sealed. go-qrdb keeps the service registry option
+// appended last, so the data proxy is the registry it uses and it also
+// serves time-series, through the same scoped holder as the time-series
+// registry buildQRDBRegisterOptions supplies.
+//
+// It also registers go-qrdb's qrdb.v1.AuditService (audit query), so the
+// local-only Unix socket, which this server serves when network protocols
+// are off, answers the SDK's audit queries. The service reads the node's
+// audit sink through a per-call proxy, since the sink is wired after this
+// registration; go-qrdb confines every query to the caller's tenant.
 func (s *Server) registerQRDBService(grpcServer *ggrpc.Server) {
-	opts := s.buildQRDBRegisterOptions()
-	qrdbsdk.RegisterGRPCService(grpcServer, nil, nil, opts...)
-	s.logger.Info("Registered qrdb.v1.QRDBService on gRPC server (credential/barrier/ceremony/user/user-auth-factor/backup surface)")
+	opts := append(s.buildQRDBRegisterOptions(),
+		// The rebalance proxy resolves the node's own rebalance service per call, so the
+		// Rebalance* RPCs the SDK's QRDBCluster clients call reach the node once it is up;
+		// while it is absent they answer Unimplemented, as an unregistered service did.
+		qrdbsdk.WithRegisterRebalanceService(newQRDBRebalanceServicerProxy(s)))
+	opts = append(opts, qrdbgrpc.WithRegisterServiceRegistry(newQRDBDataRegistryProxy(s)))
+	// The admin proxy resolves the embedded node's admin service per call (see
+	// sealed_window_servicers.go), so the cluster membership RPCs the SDK's
+	// QRDBCluster clients call come online once the node is up; while it is
+	// absent the proxy answers as an unconfigured admin service did.
+	qrdbsdk.RegisterGRPCService(grpcServer, nil, newSealedAdminServicerProxy(s), opts...)
+	qrdbgrpc.RegisterAuditService(grpcServer, newQRDBAuditSinkProxy(s))
+	s.logger.Info("Registered qrdb.v1.QRDBService (data/time-series/credential/barrier/ceremony/user/user-auth-factor/backup/cluster/rebalance surface) and qrdb.v1.AuditService (audit query) on gRPC server")
 }
 
 // buildQRDBRegisterOptions assembles the qrdbsdk.GRPCRegisterOption slice from
@@ -97,6 +119,10 @@ func (s *Server) buildQRDBRegisterOptions() []qrdbsdk.GRPCRegisterOption {
 		// The backup proxy resolves the node's own backup service per call, the one the node's TCP
 		// transports already serve, so the Unix socket and sealed-window servers carry the same backup surface.
 		qrdbgrpc.WithRegisterBackupService(newQRDBBackupServicerProxy(s)),
+		// The DEK proxy resolves the node's tenant DEK keyring service per
+		// call, so the TenantDEK RPCs serve once the node is unsealed and fail
+		// closed while it is absent or sealed.
+		qrdbgrpc.WithRegisterDEKService(newQRDBDEKServicerProxy(s)),
 		// The time-series registry backs the qrdb.v1 time-series RPCs that
 		// the SDK's Search().QRDBTimeSeries() calls. go-qrdb's handler
 		// resolves each RPC's servicer per (tenant, database) through it, as

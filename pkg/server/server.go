@@ -36,6 +36,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	clustercasdk "github.com/jeremyhahn/go-xkms/sdk/go/clusterca"
 	dane "github.com/jeremyhahn/go-xkms/sdk/go/dane"
+	xkmsspiffe "github.com/jeremyhahn/go-xkms/sdk/go/spiffe"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
@@ -60,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
+	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server/devcluster"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -104,6 +106,11 @@ type serverOptions struct {
 	// attestation with continuous re-attestation and quarantine. When nil,
 	// AttestContainer returns a typed not-configured error.
 	containerAttestor service.ContainerAttestor
+	measuredLaunch    *service.MeasuredLaunchConfig
+
+	// factoryProvenance, when set, makes the worker-image refresher publish
+	// the factory's signed provenance of every image it pushes.
+	factoryProvenance *workerimage.Provenance
 
 	// attestationTrustAnchors are the root certificates every attestation
 	// verification is anchored against. When empty, only the per-request
@@ -116,6 +123,10 @@ type serverOptions struct {
 	// go-xkms's, so one node serves all three across gRPC, unix, REST and
 	// MCP under a single authorizer. See module_host.go.
 	hostModules []qrdbsdk.ServiceModule
+
+	// spiffeTrustDomain, when set by WithSPIFFETrustDomain, overrides
+	// iam.spiffe_trust_domain for this node.
+	spiffeTrustDomain *string
 
 	// beforeJobRecovery runs during Start, after every module's hooks and
 	// executing host are in place and immediately before interrupted jobs
@@ -132,6 +143,19 @@ type ServerOption func(*serverOptions)
 // been initialized (Load or Init called) before being passed here.
 func WithCA(ca xkmssdk.TrustedCA) ServerOption {
 	return func(o *serverOptions) { o.externalCA = ca }
+}
+
+// WithSPIFFETrustDomain sets the SPIFFE trust domain this node issues and
+// accepts identities in, overriding iam.spiffe_trust_domain. NewServer
+// validates it with go-xkms's SPIFFE rules and refuses an invalid name; the
+// caller's config is not modified.
+func WithSPIFFETrustDomain(trustDomain string) ServerOption {
+	return func(o *serverOptions) { o.spiffeTrustDomain = &trustDomain }
+}
+
+// SPIFFETrustDomain reports the SPIFFE trust domain this node runs in.
+func (s *Server) SPIFFETrustDomain() string {
+	return s.config.IAM.SPIFFETrustDomain
 }
 
 // WithTLSCertificate returns a ServerOption that provides a pre-issued TLS
@@ -195,6 +219,33 @@ func WithDANEPublisher(publisher dane.DANEPublisher) ServerOption {
 // WithDANEPublisher uses.
 func WithContainerAttestor(attestor service.ContainerAttestor) ServerOption {
 	return func(o *serverOptions) { o.containerAttestor = attestor }
+}
+
+// WithMeasuredLaunch returns a ServerOption that fills the container
+// attestor seam with QuicBaaS's measured-launch runtime
+// (service.NewMeasuredLaunchRuntime): each launch is measured into the node
+// measurement log and extended through cfg.TPM, the HostTPM the host
+// supplies (go-trusted-platform implements it), and is admitted only under
+// default deny — a verified image signature, verified provenance and a
+// listing in the signed cluster manifest, or an audited allow-unsigned
+// grant. The Verifier's appraisal, endorsements and cluster manifest are
+// read from the server's own attestation store. It and
+// WithContainerAttestor are exclusive: the server refuses to start with
+// both.
+func WithMeasuredLaunch(cfg service.MeasuredLaunchConfig) ServerOption {
+	return func(o *serverOptions) { o.measuredLaunch = &cfg }
+}
+
+// WithFactoryProvenance returns a ServerOption that makes the software
+// factory's worker-image refresher sign the SLSA provenance of every image
+// it pushes with p.Signer (the factory's go-xkms image-signing key) and
+// publish it through p.Publisher as a DSSE referrer of the pushed digest,
+// the provenance a measured launch (WithMeasuredLaunch) requires. It needs
+// sdlc.worker_image.registry: a refresher without a registry pushes
+// nothing, and the server refuses to start the refresh with this option
+// and no registry.
+func WithFactoryProvenance(p workerimage.Provenance) ServerOption {
+	return func(o *serverOptions) { o.factoryProvenance = &p }
 }
 
 // WithAttestationTrustAnchors returns a ServerOption that sets the root
@@ -497,9 +548,12 @@ type Server struct {
 	// Created by initializeCA() and used by all transport layers.
 	tlsConfig *tls.Config
 
-	// Barrier management - uses the interfaces.BarrierManager abstraction
-	// backed by qrdb's StorageBarrier via the BarrierSealManager adapter.
-	barrierManager interfaces.BarrierManager
+	// operatorListenerCert is set by initializeCA when the listener serves an
+	// operator-provided certificate.
+	operatorListenerCert bool
+	// operatorListenerCAFile is the CA file the operator configured for that
+	// certificate, empty when none.
+	operatorListenerCAFile string
 
 	// dataPlaneBarrier is the concrete StorageBarrier used to encrypt the
 	// data-plane stores (KV, time-series, vector). Set during startService()
@@ -652,7 +706,13 @@ type Server struct {
 	// (P5.2 of the login-plane plan). Retained here so Shutdown can close it
 	// after the node (no in-flight emit races the close) and so the audit
 	// read-back path can Query it directly.
-	qrdbAuditSink qrdbsdk.NodeAuditLogger
+	//
+	// Guarded by qrdbAuditSinkMu: the audit query proxy reads it on every
+	// request while node start, IAM init and node stop write it. Read and
+	// write it only through loadQRDBAuditSink, setQRDBAuditSink,
+	// ensureQRDBAuditSink and takeQRDBAuditSink.
+	qrdbAuditSink   qrdbsdk.NodeAuditLogger
+	qrdbAuditSinkMu sync.RWMutex
 
 	// raftClusterAdvertiser is the running Noise NK bootstrap server started
 	// during Raft cluster-TLS auto-enrollment on the first node of a new
@@ -851,6 +911,23 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 		}
 	}
 
+	// A trust domain set through the SDK (WithSPIFFETrustDomain) passes
+	// go-xkms's SPIFFE validation and lands on this node's own copy of the
+	// config, so the caller's config is left as it was.
+	if options.spiffeTrustDomain != nil {
+		td, err := xkmsspiffe.ParseTrustDomain(*options.spiffeTrustDomain)
+		if err != nil {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "server.NewServer",
+				Err:  fmt.Errorf("WithSPIFFETrustDomain(%q): %w", *options.spiffeTrustDomain, err),
+			}
+		}
+		own := *cfg
+		own.IAM.SPIFFETrustDomain = td.Name()
+		cfg = &own
+	}
+
 	// Initialize logger from config
 	logConfig := logger.LogConfig{
 		Level:     cfg.Logging.Level,
@@ -1000,13 +1077,15 @@ func (s *Server) initialize() error {
 		s.mu.Unlock()
 		return api.NewServerStateError("server.initialize", "server is closed")
 	}
-	s.started = true
-	s.mu.Unlock()
-
 	// Held until every synchronous startup step below (through
 	// initializeIAMComponents) returns, so Shutdown cannot close storage
-	// while this is still writing to it -- see the initWG field doc.
+	// while this is still writing to it -- see the initWG field doc. The
+	// Add happens under s.mu, in the same critical section that checked
+	// s.closed: a Shutdown that sets closed after this point waits for
+	// initialize, and one that set it before is refused above.
 	s.initWG.Add(1)
+	s.started = true
+	s.mu.Unlock()
 	defer s.initWG.Done()
 
 	// Fail closed on an unrecognized server mode. An empty mode intentionally
@@ -1767,6 +1846,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			}
 		}
 
+		// Last: free the process's embedded-node slot. It is held through
+		// the node close and the XKMS close above, so a successor Server
+		// cannot claim the slot and reach initializeCA while the shared
+		// crypto services are still being torn down.
+		currentNodeSlot().release(s)
+
 		duration := time.Since(startTime)
 		s.logger.Infof("Graceful shutdown completed in %v", duration)
 
@@ -1950,6 +2035,56 @@ func (s *Server) GetQRDBEmbeddingServicer() qrdbservice.EmbeddingServicer {
 	return s.qrdbEmbeddingSvc
 }
 
+// GetQRDBAuditSink returns the node's go-qrdb audit sink, the logger that
+// backs go-qrdb's audit service. It is nil before the node starts.
+//
+// The server owns the sink. The returned handle is borrowed: it forwards
+// Emit and Query to the live sink, and its Close is a no-op, so a caller
+// that closes it does not stop auditing for the whole server.
+func (s *Server) GetQRDBAuditSink() qrdbsdk.NodeAuditLogger {
+	if s.loadQRDBAuditSink() == nil {
+		return nil
+	}
+	return newQRDBAuditSinkProxy(s)
+}
+
+// loadQRDBAuditSink returns the node's audit sink, or nil when none is
+// installed.
+func (s *Server) loadQRDBAuditSink() qrdbsdk.NodeAuditLogger {
+	s.qrdbAuditSinkMu.RLock()
+	defer s.qrdbAuditSinkMu.RUnlock()
+	return s.qrdbAuditSink
+}
+
+// setQRDBAuditSink installs l as the node's audit sink (nil clears it).
+func (s *Server) setQRDBAuditSink(l qrdbsdk.NodeAuditLogger) {
+	s.qrdbAuditSinkMu.Lock()
+	defer s.qrdbAuditSinkMu.Unlock()
+	s.qrdbAuditSink = l
+}
+
+// ensureQRDBAuditSink returns the node's audit sink, building it with
+// newQRDBAuditSink first when none is installed, so node start and IAM init
+// share one sink instance.
+func (s *Server) ensureQRDBAuditSink() qrdbsdk.NodeAuditLogger {
+	s.qrdbAuditSinkMu.Lock()
+	defer s.qrdbAuditSinkMu.Unlock()
+	if s.qrdbAuditSink == nil {
+		s.qrdbAuditSink = s.newQRDBAuditSink()
+	}
+	return s.qrdbAuditSink
+}
+
+// takeQRDBAuditSink clears the node's audit sink and returns the one that
+// was installed, for the caller to close.
+func (s *Server) takeQRDBAuditSink() qrdbsdk.NodeAuditLogger {
+	s.qrdbAuditSinkMu.Lock()
+	defer s.qrdbAuditSinkMu.Unlock()
+	sink := s.qrdbAuditSink
+	s.qrdbAuditSink = nil
+	return sink
+}
+
 // GetWatchBridge returns the WatchBridge (nil if not enabled).
 func (s *Server) GetWatchBridge() *watchbridge.WatchBridge {
 	return s.watchBridge
@@ -1985,18 +2120,6 @@ func (s *Server) UpdateCA(ca xkmssdk.TrustedCA) error {
 	}
 	s.adoptCA(ca)
 	return nil
-}
-
-// GetBarrierManager returns the barrier manager (nil if seal is not enabled).
-func (s *Server) GetBarrierManager() interfaces.BarrierManager {
-	return s.barrierManager
-}
-
-// SetBarrierManager sets the barrier manager on the server. This is used by
-// integration points that construct barrier managers externally (e.g., gRPC
-// seal service initialization).
-func (s *Server) SetBarrierManager(mgr interfaces.BarrierManager) {
-	s.barrierManager = mgr
 }
 
 // GetQRDBClient returns the sharded qrdb client (nil if not initialized).
@@ -2063,6 +2186,20 @@ func (s *Server) GetQRDBBackupServicer() qrdbservice.BackupServicer {
 		return nil
 	}
 	return svcs.Backup
+}
+
+// GetQRDBRebalanceServicer returns the embedded qrdb node's rebalance
+// service, or nil while the node is absent or sealed.
+func (s *Server) GetQRDBRebalanceServicer() qrdbservice.RebalanceServicer {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil
+	}
+	svcs := node.Services()
+	if svcs == nil {
+		return nil
+	}
+	return svcs.Rebalance
 }
 
 // GetQRDBUserServicer returns the qrdb user.UserServicer exposed by the
