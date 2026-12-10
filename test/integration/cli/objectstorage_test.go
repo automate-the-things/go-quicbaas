@@ -39,6 +39,11 @@ import (
 // All transports are skipped until the server-side service registration is resolved.
 var objectStorageTransportsToSkip = []Transport{TransportGRPC, TransportREST, TransportQUIC, TransportUnix, TransportMCP}
 
+// objectStorageSDKTransportsToSkip covers object put, get, delete, head, list
+// and list-by-tenant, which the SDK gRPC, REST, Unix (gRPC-backed), MCP and
+// embedded transports serve. The SDK QUIC transport has no object handler yet.
+var objectStorageSDKTransportsToSkip = []Transport{TransportQUIC}
+
 // =============================================================================
 // Object Put Command Definitions
 // =============================================================================
@@ -51,7 +56,7 @@ func ObjectPutCommand(key, filePath string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -63,7 +68,7 @@ func ObjectPutWithMetadataCommand(key, filePath, metadata string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -75,7 +80,7 @@ func ObjectPutWithContentTypeCommand(key, filePath, contentType string) CommandD
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -87,7 +92,7 @@ func ObjectPutWithTenantCommand(key, filePath, tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -103,7 +108,7 @@ func ObjectPutWithTagsCommand(key, filePath string, tags map[string]string) Comm
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -115,7 +120,7 @@ func ObjectPutJSONCommand(key, filePath string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -131,7 +136,7 @@ func ObjectGetCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -143,7 +148,7 @@ func ObjectGetToFileCommand(key, outputPath string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -155,7 +160,7 @@ func ObjectGetWithMetadataCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -167,7 +172,7 @@ func ObjectGetWithTenantCommand(key, tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -179,7 +184,7 @@ func ObjectGetJSONCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -191,7 +196,7 @@ func ObjectGetRawCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -207,7 +212,7 @@ func ObjectDeleteCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -219,7 +224,7 @@ func ObjectDeletePermanentCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -231,7 +236,7 @@ func ObjectDeleteWithTenantCommand(key, tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -243,7 +248,7 @@ func ObjectDeleteJSONCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -259,7 +264,7 @@ func ObjectHeadCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -271,7 +276,7 @@ func ObjectHeadWithTenantCommand(key, tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -283,7 +288,7 @@ func ObjectHeadJSONCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -299,7 +304,7 @@ func ObjectListCommand(namespace string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -311,7 +316,7 @@ func ObjectListWithPrefixCommand(namespace, prefix string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -323,7 +328,7 @@ func ObjectListWithLimitCommand(namespace string, limit int32) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -335,7 +340,7 @@ func ObjectListWithCursorCommand(namespace, cursor string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -347,7 +352,7 @@ func ObjectListWithTenantCommand(namespace, tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -359,7 +364,7 @@ func ObjectListWithMetadataCommand(namespace string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -371,7 +376,7 @@ func ObjectListJSONCommand(namespace string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -427,7 +432,7 @@ func ObjectListByTenantCommand(tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -439,7 +444,7 @@ func ObjectListByTenantWithLimitCommand(tenantID string, limit int32) CommandDef
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -451,7 +456,7 @@ func ObjectListByTenantJSONCommand(tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -942,7 +947,7 @@ func ObjectPutMissingDataCommand(key string) CommandDef {
 		Args:           []string{"object", "put", key},
 		ExpectSuccess:  false,
 		Timeout:        10 * time.Second,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -964,7 +969,7 @@ func ObjectGetNotFoundCommand(key string) CommandDef {
 		ExpectSuccess:  false,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
