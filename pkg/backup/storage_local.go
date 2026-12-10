@@ -51,10 +51,35 @@ func NewLocalStorage(basePath string) (*LocalStorage, error) {
 	}, nil
 }
 
+// backupDir returns the directory for id under basePath. It refuses an invalid ID, and a path whose cleaned or symlink-resolved form is not under the resolved base directory.
+func (s *LocalStorage) backupDir(id string) (string, error) {
+	if err := ValidateBackupID(id); err != nil {
+		return "", err
+	}
+	base, err := filepath.EvalSymlinks(filepath.Clean(s.basePath))
+	if err != nil {
+		return "", api.NewOperationFailedError("resolve backup directory", err)
+	}
+	dir := filepath.Clean(filepath.Join(base, id))
+	if !strings.HasPrefix(dir, base+string(filepath.Separator)) {
+		return "", &BackupPathError{ID: id}
+	}
+	if _, err := os.Lstat(dir); err == nil {
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil || !strings.HasPrefix(real, base+string(filepath.Separator)) {
+			return "", &BackupPathError{ID: id}
+		}
+	}
+	return dir, nil
+}
+
 // Upload uploads a backup to local storage.
 func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Reader) error {
 	// Create backup directory
-	backupDir := filepath.Join(s.basePath, backup.ID)
+	backupDir, err := s.backupDir(backup.ID)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(backupDir, 0o750); err != nil {
 		return api.NewOperationFailedError("create backup directory", err)
 	}
@@ -92,7 +117,11 @@ func (s *LocalStorage) Upload(ctx context.Context, backup *Backup, reader io.Rea
 
 // Download downloads a backup from local storage.
 func (s *LocalStorage) Download(ctx context.Context, backupID string) (io.ReadCloser, error) {
-	dataPath := filepath.Join(s.basePath, backupID, "data")
+	backupDir, err := s.backupDir(backupID)
+	if err != nil {
+		return nil, err
+	}
+	dataPath := filepath.Join(backupDir, "data")
 	file, err := os.Open(dataPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -106,7 +135,10 @@ func (s *LocalStorage) Download(ctx context.Context, backupID string) (io.ReadCl
 
 // Delete removes a backup from local storage.
 func (s *LocalStorage) Delete(ctx context.Context, backupID string) error {
-	backupDir := filepath.Join(s.basePath, backupID)
+	backupDir, err := s.backupDir(backupID)
+	if err != nil {
+		return err
+	}
 	if err := os.RemoveAll(backupDir); err != nil {
 		return api.NewOperationFailedError("delete backup", err)
 	}
@@ -123,6 +155,11 @@ func (s *LocalStorage) List(ctx context.Context, limit int, nextToken string) (*
 	var backups []*Backup
 	for _, entry := range entries {
 		if !entry.IsDir() {
+			continue
+		}
+
+		// Skip names that are not valid backup IDs or resolve outside the base directory
+		if _, err := s.backupDir(entry.Name()); err != nil {
 			continue
 		}
 
@@ -165,7 +202,11 @@ func (s *LocalStorage) List(ctx context.Context, limit int, nextToken string) (*
 
 // GetMetadata retrieves metadata for a specific backup.
 func (s *LocalStorage) GetMetadata(ctx context.Context, backupID string) (*Backup, error) {
-	metadataPath := filepath.Join(s.basePath, backupID, "metadata.json")
+	backupDir, err := s.backupDir(backupID)
+	if err != nil {
+		return nil, err
+	}
+	metadataPath := filepath.Join(backupDir, "metadata.json")
 	file, err := os.Open(metadataPath)
 	if err != nil {
 		if os.IsNotExist(err) {

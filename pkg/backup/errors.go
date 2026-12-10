@@ -190,3 +190,12 @@ type InvalidBackupPrefixError struct {
 func (e *InvalidBackupPrefixError) Error() string {
 	return fmt.Sprintf("invalid backup storage prefix %q: each '/'-separated part is 1-128 letters, digits, '.', '_' or '-' and starts with a letter or digit", e.Prefix)
 }
+
+// BackupPathError reports a backup path that resolves outside the storage base directory.
+type BackupPathError struct {
+	ID string
+}
+
+func (e *BackupPathError) Error() string {
+	return fmt.Sprintf("backup %q resolves outside the backup storage directory", e.ID)
+}

@@ -16,7 +16,10 @@ package backup
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -177,4 +180,93 @@ func TestBackupManager_ValidatesListPrefix(t *testing.T) {
 	assert.Nil(t, manager)
 	var invalid *InvalidBackupPrefixError
 	assert.True(t, errors.As(err, &invalid), "NewBackupManager: %v", err)
+}
+
+func TestLocalStorage_ValidatesBackupID(t *testing.T) {
+	ctx := context.Background()
+	base := filepath.Join(t.TempDir(), "backups")
+	sibling := filepath.Join(filepath.Dir(base), "sibling.txt")
+	require.NoError(t, os.WriteFile(sibling, []byte("sibling"), 0o600))
+
+	store, err := NewLocalStorage(base)
+	require.NoError(t, err)
+	require.NoError(t, store.Upload(ctx, &Backup{ID: "keep"}, bytes.NewReader([]byte("data"))))
+
+	ids := []string{"..", "keep/..", "x/../keep", "/abs", `a\b`, "a\x00b", "", strings.Repeat("a", 129)}
+	for _, id := range ids {
+		var invalid *InvalidBackupIDError
+
+		err := store.Delete(ctx, id)
+		require.Error(t, err, "Delete %q", id)
+		if id != "" {
+			assert.True(t, errors.As(err, &invalid), "Delete %q: %v", id, err)
+		}
+
+		_, err = store.Download(ctx, id)
+		require.Error(t, err, "Download %q", id)
+		assert.True(t, errors.As(err, &invalid), "Download %q: %v", id, err)
+
+		_, err = store.GetMetadata(ctx, id)
+		require.Error(t, err, "GetMetadata %q", id)
+		assert.True(t, errors.As(err, &invalid), "GetMetadata %q: %v", id, err)
+	}
+
+	err = store.Upload(ctx, &Backup{ID: ".."}, bytes.NewReader([]byte("data")))
+	var invalid *InvalidBackupIDError
+	require.Error(t, err)
+	assert.True(t, errors.As(err, &invalid), "Upload: %v", err)
+
+	for _, p := range []string{base, sibling, filepath.Join(base, "keep", "metadata.json")} {
+		_, err := os.Stat(p)
+		assert.NoError(t, err, "%s must still exist", p)
+	}
+}
+
+func TestLocalStorage_ConfinesSymlinkedBackupDir(t *testing.T) {
+	ctx := context.Background()
+	base := filepath.Join(t.TempDir(), "backups")
+	store, err := NewLocalStorage(base)
+	require.NoError(t, err)
+
+	outside := t.TempDir()
+	metaBytes, err := json.Marshal(&Backup{ID: "link"})
+	require.NoError(t, err)
+	dataBytes := []byte("outside-data")
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "metadata.json"), metaBytes, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "data"), dataBytes, 0o600))
+	require.NoError(t, os.Symlink(outside, filepath.Join(base, "link")))
+
+	var pathErr *BackupPathError
+
+	_, err = store.GetMetadata(ctx, "link")
+	require.Error(t, err)
+	assert.True(t, errors.As(err, &pathErr), "GetMetadata: %v", err)
+
+	rc, err := store.Download(ctx, "link")
+	if rc != nil {
+		_ = rc.Close()
+	}
+	require.Error(t, err)
+	assert.True(t, errors.As(err, &pathErr), "Download: %v", err)
+
+	err = store.Delete(ctx, "link")
+	require.Error(t, err)
+	assert.True(t, errors.As(err, &pathErr), "Delete: %v", err)
+
+	err = store.Upload(ctx, &Backup{ID: "link"}, bytes.NewReader([]byte("new-data")))
+	require.Error(t, err)
+	assert.True(t, errors.As(err, &pathErr), "Upload: %v", err)
+
+	list, err := store.List(ctx, 0, "")
+	require.NoError(t, err)
+	for _, b := range list.Backups {
+		assert.NotEqual(t, "link", b.ID)
+	}
+
+	gotMeta, err := os.ReadFile(filepath.Join(outside, "metadata.json"))
+	require.NoError(t, err)
+	assert.Equal(t, metaBytes, gotMeta)
+	gotData, err := os.ReadFile(filepath.Join(outside, "data"))
+	require.NoError(t, err)
+	assert.Equal(t, dataBytes, gotData)
 }
