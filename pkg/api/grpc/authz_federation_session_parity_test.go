@@ -44,7 +44,7 @@ var federationSessionGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.FederationService/ListProviders":  sharedGrant("/quicbaas.iam.v1.FederationService/ListProviders"),
 	"/quicbaas.iam.v1.FederationService/UpdateProvider": sharedGrant("/quicbaas.iam.v1.FederationService/UpdateProvider"),
 	"/quicbaas.iam.v1.FederationService/DeleteProvider": sharedGrant("/quicbaas.iam.v1.FederationService/DeleteProvider"),
-	"/quicbaas.iam.v1.FederationService/LinkAccount":    sharedGrant("/quicbaas.iam.v1.FederationService/LinkAccount"),
+	"/quicbaas.iam.v1.FederationService/LinkAccount":    {"tenants", "create"},
 	"/quicbaas.iam.v1.FederationService/GetUserLinks":   sharedGrant("/quicbaas.iam.v1.FederationService/GetUserLinks"),
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
 	// Stricter than REST's route grant (users:update): REST's handler asks

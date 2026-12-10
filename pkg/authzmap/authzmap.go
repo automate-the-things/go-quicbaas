@@ -108,8 +108,6 @@ const (
 	DeletionRequest Operation = "gdpr.deletion.request"
 	DeletionRead    Operation = "gdpr.deletion.read"
 	DeletionCancel  Operation = "gdpr.deletion.cancel"
-	ExportRequest   Operation = "gdpr.export.request"
-	ExportRead      Operation = "gdpr.export.read"
 )
 
 // Multi-factor authentication of a user.
@@ -121,7 +119,6 @@ const (
 	MFAVerifyChallenge Operation = "mfa.verify_challenge"
 	MFARevoke          Operation = "mfa.revoke"
 	MFABackupCodesRead Operation = "mfa.backup_codes.read"
-	MFABackupCodesNew  Operation = "mfa.backup_codes.regenerate"
 )
 
 // operations is the table: each in-tenant IAM operation and the permission
@@ -201,8 +198,8 @@ var operations = map[Operation]Permission{
 	DeletionRequest: {"users", "delete"},
 	DeletionRead:    {"users", "read"},
 	DeletionCancel:  {"users", "delete"},
-	ExportRequest:   {"gdpr", "request_export"},
-	ExportRead:      {"gdpr", "read"},
+	// GDPR export keeps the tenant-admin grant (main's #3130): REST pins it
+	// in its own table, so it has no entry here.
 
 	MFAList:            {"users", "read"},
 	MFAEnroll:          {"users", "update"},
@@ -211,7 +208,8 @@ var operations = map[Operation]Permission{
 	MFAVerifyChallenge: {"users", "update"},
 	MFARevoke:          {"users", "delete"},
 	MFABackupCodesRead: {"users", "read"},
-	MFABackupCodesNew:  {"authfactor", "enroll"},
+	// Regenerating backup codes keeps tenants:create (main's #3130); REST
+	// pins it in its own table.
 }
 
 const tenantPrefix = "/api/v1/tenants/{tenant_id}"
@@ -268,17 +266,14 @@ var restRoutes = map[string]Operation{
 	"GET " + tenantPrefix + "/users/{user_id}/links/":                 LinkList,
 	"DELETE " + tenantPrefix + "/users/{user_id}/links/{provider_id}": LinkDelete,
 
-	"POST " + tenantPrefix + "/users/{user_id}/gdpr/consent":                    ConsentGrant,
-	"PUT " + tenantPrefix + "/users/{user_id}/gdpr/consent/{purpose}/withdraw":  ConsentWithdraw,
-	"DELETE " + tenantPrefix + "/users/{user_id}/gdpr/consent/{purpose}":        ConsentWithdraw,
-	"GET " + tenantPrefix + "/users/{user_id}/gdpr/consent/{purpose}":           ConsentRead,
-	"GET " + tenantPrefix + "/users/{user_id}/gdpr/consents":                    ConsentList,
-	"POST " + tenantPrefix + "/users/{user_id}/gdpr/deletion":                   DeletionRequest,
-	"GET " + tenantPrefix + "/users/{user_id}/gdpr/deletion/{deletion_id}":      DeletionRead,
-	"DELETE " + tenantPrefix + "/users/{user_id}/gdpr/deletion/{deletion_id}":   DeletionCancel,
-	"POST " + tenantPrefix + "/users/{user_id}/gdpr/export":                     ExportRequest,
-	"GET " + tenantPrefix + "/users/{user_id}/gdpr/export/{export_id}":          ExportRead,
-	"GET " + tenantPrefix + "/users/{user_id}/gdpr/export/{export_id}/download": ExportRead,
+	"POST " + tenantPrefix + "/users/{user_id}/gdpr/consent":                   ConsentGrant,
+	"PUT " + tenantPrefix + "/users/{user_id}/gdpr/consent/{purpose}/withdraw": ConsentWithdraw,
+	"DELETE " + tenantPrefix + "/users/{user_id}/gdpr/consent/{purpose}":       ConsentWithdraw,
+	"GET " + tenantPrefix + "/users/{user_id}/gdpr/consent/{purpose}":          ConsentRead,
+	"GET " + tenantPrefix + "/users/{user_id}/gdpr/consents":                   ConsentList,
+	"POST " + tenantPrefix + "/users/{user_id}/gdpr/deletion":                  DeletionRequest,
+	"GET " + tenantPrefix + "/users/{user_id}/gdpr/deletion/{deletion_id}":     DeletionRead,
+	"DELETE " + tenantPrefix + "/users/{user_id}/gdpr/deletion/{deletion_id}":  DeletionCancel,
 
 	"GET " + tenantPrefix + "/users/{user_id}/mfa/":                          MFAList,
 	"POST " + tenantPrefix + "/users/{user_id}/mfa/enroll":                   MFAEnroll,
@@ -288,7 +283,6 @@ var restRoutes = map[string]Operation{
 	"DELETE " + tenantPrefix + "/users/{user_id}/mfa/":                       MFARevoke,
 	"DELETE " + tenantPrefix + "/users/{user_id}/mfa/enroll/{enrollment_id}": MFARevoke,
 	"GET " + tenantPrefix + "/users/{user_id}/mfa/backup-codes":              MFABackupCodesRead,
-	"POST " + tenantPrefix + "/users/{user_id}/mfa/backup-codes":             MFABackupCodesNew,
 }
 
 const (
