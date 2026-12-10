@@ -406,10 +406,11 @@ that a tenant's migration finished. If
 verb fails with `BarrierScopeMismatchError` instead of reporting another
 barrier's migration as success.
 
-`target_strategy` remains the name on the quicbaas-owned surfaces: the
-`/api/v1` system and per-tenant routes, gRPC `api/proto/barrier.proto`, and the
-MCP `qrdb_barrier_enable_encryption` / `qrdb_tenant_barrier_enable_encryption`
-tools.
+`target_strategy` remains the name on the quicbaas-owned `/api/v1` system and
+per-tenant routes and on gRPC `api/proto/barrier.proto`. The MCP
+`qrdb_barrier_enable_encryption` and `qrdb_tenant_barrier_enable_encryption`
+tools take go-qrdb's `strategy` only, as go-qrdb's own tool does; a call that
+names only `target_strategy` is refused with "strategy is required" (#1465).
 
 The raw quicbaas API form, for callers not going through the CLI. **`passphrase` is
 base64 on the wire** — like every barrier credential on the REST surface, it is

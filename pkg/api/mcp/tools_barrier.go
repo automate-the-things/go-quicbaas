@@ -129,7 +129,7 @@ func (e *BarrierThresholdInvalidError) Error() string {
 }
 
 // BarrierTargetStrategyRequiredError is returned when enable-encryption is
-// called without the required strategy argument (or its target_strategy alias).
+// called without the required strategy argument.
 type BarrierTargetStrategyRequiredError struct{}
 
 // Error implements the error interface.
@@ -394,10 +394,6 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"type":        "string",
 					"description": "Target sealing strategy: passphrase or shamir.",
 				},
-				"target_strategy": map[string]interface{}{
-					"type":        "string",
-					"description": "Deprecated alias for strategy; used only when strategy is not set.",
-				},
 				"mechanism": map[string]interface{}{
 					"type":        "string",
 					"description": "Migration mechanism: swap (default) or copy.",
@@ -438,10 +434,6 @@ func (r *ToolRegistry) registerBarrierTools() {
 				"strategy": map[string]interface{}{
 					"type":        "string",
 					"description": "Target sealing strategy: passphrase or shamir.",
-				},
-				"target_strategy": map[string]interface{}{
-					"type":        "string",
-					"description": "Deprecated alias for strategy; used only when strategy is not set.",
 				},
 				"mechanism": map[string]interface{}{
 					"type":        "string",
@@ -888,8 +880,8 @@ func executeBarrierRootToken(ctx context.Context, svc service.BarrierServicer, a
 // migration_started once the acceptance window passes; poll
 // qrdb_barrier_status for completion.
 func executeBarrierEnableEncryption(ctx context.Context, svc service.BarrierServicer, args map[string]interface{}) (interface{}, error) {
-	// strategy is go-qrdb's native argument name (what the SDK sends); target_strategy is the older alias.
-	targetStrategy := getStringAlt(args, "strategy", "target_strategy")
+	// strategy is go-qrdb's native argument name and the only one taken (#1465).
+	targetStrategy := getString(args, "strategy")
 	if targetStrategy == "" {
 		return nil, &BarrierTargetStrategyRequiredError{}
 	}
@@ -913,8 +905,8 @@ func executeBarrierTenantEnableEncryption(ctx context.Context, svc service.Barri
 	if tenantID == "" {
 		return nil, &BarrierTenantIDRequiredError{}
 	}
-	// strategy is go-qrdb's native argument name (what the SDK sends); target_strategy is the older alias.
-	targetStrategy := getStringAlt(args, "strategy", "target_strategy")
+	// strategy is go-qrdb's native argument name and the only one taken (#1465).
+	targetStrategy := getString(args, "strategy")
 	if targetStrategy == "" {
 		return nil, &BarrierTargetStrategyRequiredError{}
 	}
