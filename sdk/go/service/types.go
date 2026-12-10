@@ -1253,6 +1253,11 @@ type (
 	// AttestContainer returns ErrAttestationNoAttestor.
 	ContainerAttestor = pkgservice.ContainerAttestor
 
+	// AttestationVerifier is the Verifier the attestation service's
+	// Verifier verbs delegate to when one is injected; the go-xkms Verifier
+	// is supplied through it.
+	AttestationVerifier = pkgservice.AttestationVerifier
+
 	// VerifyAttestationRequest carries a wire-portable attestation
 	// statement plus the options governing its verification.
 	VerifyAttestationRequest = pkgservice.VerifyAttestationRequest
@@ -1306,6 +1311,10 @@ var (
 	// WithAttestationStore gives the Verifier its endorsement and
 	// reference-value store.
 	WithAttestationStore = pkgservice.WithAttestationStore
+
+	// WithAttestationVerifier injects the Verifier the Verifier verbs
+	// delegate to; nil leaves the in-tree appraisal answering.
+	WithAttestationVerifier = pkgservice.WithAttestationVerifier
 
 	// WithAttestationClock sets the appraisal clock.
 	WithAttestationClock = pkgservice.WithAttestationClock
