@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -27,6 +28,15 @@ type mockIAMClient struct {
 	policies   []*Policy
 	fetchError error
 	closed     bool
+
+	// blockFetch makes FetchPolicies block until its ctx is done and then
+	// return ctx.Err(), as a fetch on an unresponsive IAM server would.
+	blockFetch atomic.Bool
+	// fetchEntered, when non-nil, receives a value (without blocking) each
+	// time a fetch starts to block.
+	fetchEntered chan struct{}
+	// blockedErr is the error the last blocked fetch returned (guarded by mu).
+	blockedErr error
 }
 
 func newMockIAMClient() *mockIAMClient {
@@ -45,7 +55,25 @@ func (m *mockIAMClient) AddPolicy(policy *Policy) {
 	m.policies = append(m.policies, policy)
 }
 
-func (m *mockIAMClient) FetchPolicies(_ context.Context, _ string, _ []string) ([]*Policy, error) {
+func (m *mockIAMClient) FetchPolicies(ctx context.Context, _ string, _ []string) ([]*Policy, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if m.blockFetch.Load() {
+		if m.fetchEntered != nil {
+			select {
+			case m.fetchEntered <- struct{}{}:
+			default:
+			}
+		}
+		// Block without holding m.mu, until the caller's ctx is done.
+		<-ctx.Done()
+		err := ctx.Err()
+		m.mu.Lock()
+		m.blockedErr = err
+		m.mu.Unlock()
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.fetchError != nil {
@@ -54,6 +82,13 @@ func (m *mockIAMClient) FetchPolicies(_ context.Context, _ string, _ []string) (
 	out := make([]*Policy, len(m.policies))
 	copy(out, m.policies)
 	return out, nil
+}
+
+// getBlockedErr returns the error the last blocked fetch returned.
+func (m *mockIAMClient) getBlockedErr() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.blockedErr
 }
 
 func (m *mockIAMClient) Subscribe(_ context.Context, _ string, _ []string) (<-chan *PolicyUpdate, error) {
@@ -416,6 +451,81 @@ func TestPolicySyncer_ContextCancellation(t *testing.T) {
 
 	// Clean up
 	syncer.Stop()
+}
+
+// newCtxTestCache returns the policy cache the context tests use.
+func newCtxTestCache() *PolicyCache {
+	return NewPolicyCache(&CacheConfig{
+		TTL:               5 * time.Minute,
+		MaxSize:           1000,
+		BloomFilterSize:   100000,
+		BloomFilterHashes: 7,
+	})
+}
+
+// syncNowBounded runs SyncNow in a goroutine and fails the test if it has
+// not returned within 5s.
+func syncNowBounded(t *testing.T, syncer *PolicySyncer, ctx context.Context) error {
+	t.Helper()
+
+	done := make(chan error, 1)
+	go func() { done <- syncer.SyncNow(ctx) }()
+
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("SyncNow did not return within 5s of its context ending")
+		return nil
+	}
+}
+
+// TestPolicySyncer_SyncNowHonoursContext proves SyncNow hands its ctx to the
+// IAM client: a cancelled or expired ctx ends the sync with the context's
+// error and leaves the cache untouched.
+func TestPolicySyncer_SyncNowHonoursContext(t *testing.T) {
+	t.Run("canceled", func(t *testing.T) {
+		client := newMockIAMClient()
+		client.SetPolicies([]*Policy{{Metadata: PolicyMetadata{Name: "ctx-policy", Priority: 100}}})
+		cache := newCtxTestCache()
+		syncer := NewPolicySyncer(client, cache, time.Minute, "test-tenant")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		err := syncNowBounded(t, syncer, ctx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("SyncNow() error = %v, want one matching context.Canceled", err)
+		}
+		if cache.Size() != 0 {
+			t.Errorf("Cache size = %d, want 0", cache.Size())
+		}
+		if !syncer.GetLastSyncTime().IsZero() {
+			t.Errorf("GetLastSyncTime() = %v, want zero", syncer.GetLastSyncTime())
+		}
+	})
+
+	t.Run("deadline", func(t *testing.T) {
+		client := newMockIAMClient()
+		client.SetPolicies([]*Policy{{Metadata: PolicyMetadata{Name: "ctx-policy", Priority: 100}}})
+		client.blockFetch.Store(true)
+		cache := newCtxTestCache()
+		syncer := NewPolicySyncer(client, cache, time.Minute, "test-tenant")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+
+		err := syncNowBounded(t, syncer, ctx)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("SyncNow() error = %v, want one matching context.DeadlineExceeded", err)
+		}
+		if cache.Size() != 0 {
+			t.Errorf("Cache size = %d, want 0", cache.Size())
+		}
+		if !syncer.GetLastSyncTime().IsZero() {
+			t.Errorf("GetLastSyncTime() = %v, want zero", syncer.GetLastSyncTime())
+		}
+	})
 }
 
 // Benchmark tests
