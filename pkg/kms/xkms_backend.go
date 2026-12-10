@@ -83,18 +83,6 @@ const symmetricKeyType = kctypes.KeyTypeSecret
 // go-xkms kid ("backend:type:algo:keyname").
 var symmetricKeyTypeSegment = strings.ToLower(symmetricKeyType.String())
 
-// legacySymmetricKeyType is the KeyType symmetric keys were generated,
-// imported and rotated under before symmetricKeyType. go-xkms's storage ID
-// includes the KeyType, so a key stored under it is found only by a lookup
-// that names it: every symmetric lookup here tries symmetricKeyType first and
-// this one second, so keys and rotated versions written before the change
-// still decrypt what they encrypted.
-const legacySymmetricKeyType = kctypes.KeyTypeEncryption
-
-// legacySymmetricKeyTypeSegment is legacySymmetricKeyType as a kid's type
-// segment.
-var legacySymmetricKeyTypeSegment = strings.ToLower(legacySymmetricKeyType.String())
-
 type XKMSBackendConfig struct {
 	// BackendType is the type of go-xkms backend to use.
 	// Use config.BackendType constants (e.g., config.BackendTypeSoftware).
@@ -275,9 +263,6 @@ func (kb *XKMSBackend) CreateKey(ctx context.Context, attrs *kctypes.KeyAttribut
 	if isSymmetric {
 		// Generate symmetric key under the type every lookup here addresses.
 		xattrs.KeyType = symmetricKeyType
-		if err := kb.refuseLegacySymmetricShadow(ctx, attrs.CN, kb.attrsToAlgorithmString(attrs)); err != nil {
-			return nil, api.NewSymmetricKeyGenerationError("XKMSBackend.CreateKey", err)
-		}
 		_, err := xkms.GenerateSymmetricKey(ctx, string(kb.backendType), &xattrs)
 		if err != nil {
 			return nil, api.NewSymmetricKeyGenerationError("XKMSBackend.CreateKey", err)
@@ -356,8 +341,6 @@ func (kb *XKMSBackend) ImportKey(ctx context.Context, keyID string, material []b
 	kind := "symmetric"
 	if !kb.isSymmetricAlgorithm(algorithm) {
 		kind = "asymmetric"
-	} else if err := kb.refuseLegacySymmetricShadow(ctx, keyID, algorithm); err != nil {
-		return nil, api.NewKeyImportError("XKMSBackend.ImportKey", kind, err)
 	}
 
 	if err := xkms.ImportKeyMaterial(ctx, string(kb.backendType), attrs, material); err != nil {
@@ -426,18 +409,10 @@ func (kb *XKMSBackend) xkmsKeyProbes(ctx context.Context, keyID string) []xkmsKe
 		seen[kid] = true
 		p := xkmsKeyProbe{algorithm: alg, kid: kid, symmetric: sym}
 		if sym {
-			// The current type first, then the legacy one (see
-			// legacySymmetricKeyType), so a key stored before the type
-			// changed still resolves.
-			probes := []xkmsKeyProbe{p}
-			if legacyKid := kb.legacySymmetricKeyID(keyID, alg); !seen[legacyKid] {
-				seen[legacyKid] = true
-				probes = append(probes, xkmsKeyProbe{algorithm: alg, kid: legacyKid, symmetric: true})
-			}
 			if alg == AlgAES256GCM {
-				symmetric = append(probes, symmetric...)
+				symmetric = append([]xkmsKeyProbe{p}, symmetric...)
 			} else {
-				symmetric = append(symmetric, probes...)
+				symmetric = append(symmetric, p)
 			}
 		} else {
 			signing = append(signing, p)
@@ -774,33 +749,15 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 	// Calculate new version
 	oldVersion := meta.Version
 	newVersion := oldVersion + 1
-	// A version rotated in under legacySymmetricKeyType is never written
-	// again under the current type: that would shadow it and the data it
-	// encrypted, so rotation moves past every version the legacy type holds.
-	// Each candidate is checked against the storage limits before it is
-	// looked up, so a name too long to store is refused as such.
-	var versionedKeyID string
-	var attrs *kctypes.KeyAttributes
-	for {
-		versionedKeyID = kb.buildVersionedKeyID(keyID, newVersion)
-		if err := checkXKMSKeyName(versionedKeyID); err != nil {
-			return nil, err
-		}
-		attrs = kb.xkmsKeyAttributes(versionedKeyID, meta.Algorithm)
-		if err := kb.checkXKMSKeyStorage(attrs); err != nil {
-			return nil, err
-		}
-		if !kb.isSymmetricAlgorithm(meta.Algorithm) {
-			break
-		}
-		held, err := kb.holdsLegacySymmetricKey(ctx, versionedKeyID, meta.Algorithm)
-		if err != nil {
-			return nil, api.NewKeyVersionGenerationError("XKMSBackend.RotateKey", err)
-		}
-		if !held {
-			break
-		}
-		newVersion++
+	// The candidate is checked against the storage limits before it is
+	// generated, so a name too long to store is refused as such.
+	versionedKeyID := kb.buildVersionedKeyID(keyID, newVersion)
+	if err := checkXKMSKeyName(versionedKeyID); err != nil {
+		return nil, err
+	}
+	attrs := kb.xkmsKeyAttributes(versionedKeyID, meta.Algorithm)
+	if err := kb.checkXKMSKeyStorage(attrs); err != nil {
+		return nil, err
 	}
 
 	// Generate new key with versioned ID
@@ -856,7 +813,7 @@ func (kb *XKMSBackend) buildVersionedKeyID(keyID string, version int) string {
 
 // checkOwnedXKMSKey refuses a standalone key identity, derived from keyID and
 // algorithm taken from cached metadata, that this backend does not own as a
-// key of its own, under either symmetric type. Cached metadata outlives the material it describes, so the
+// key of its own. Cached metadata outlives the material it describes, so the
 // key must be one this backend wrote and whose ownership proof still
 // verifies; native material stored under that name is not this key, and a
 // rotated version is not a standalone key (see checkOwnedXKMSKeyVersion). It
@@ -868,7 +825,7 @@ func (kb *XKMSBackend) checkOwnedXKMSKey(ctx context.Context, keyID, algorithm s
 }
 
 // checkOwnedXKMSKeyVersion refuses version of keyID unless this backend wrote
-// it as keyID's version, under either symmetric type. The version a ciphertext names is caller input, so
+// it as keyID's version. The version a ciphertext names is caller input, so
 // the version key must be one whose ownership record names keyID as its
 // parent and whose proof still verifies. A key under the versioned name that
 // was claimed standalone, or as another key's version, is not used. It
@@ -881,38 +838,26 @@ func (kb *XKMSBackend) checkOwnedXKMSKeyVersion(ctx context.Context, keyID strin
 
 // ownedXKMSKeyAttrs returns the attributes of the identity this backend owns
 // for keyID, as a standalone key when parent is empty or as parent's version.
-// A symmetric key is tried under symmetricKeyType, then under
-// legacySymmetricKeyType, so a key written before the type changed keeps the
-// identity its record vouches for. It returns ErrKeyNotFound when neither is
-// owned. A literal name matches the current type, since it has no record.
+// It returns ErrKeyNotFound when the identity is not owned.
 func (kb *XKMSBackend) ownedXKMSKeyAttrs(ctx context.Context, keyID, algorithm, parent string) (*kctypes.KeyAttributes, error) {
 	attrs := kb.xkmsKeyAttributes(keyID, algorithm)
-	symmetric := kb.isSymmetricAlgorithm(algorithm)
-	candidates := []*kctypes.KeyAttributes{attrs}
-	if symmetric {
-		legacy := *attrs
-		legacy.KeyType = legacySymmetricKeyType
-		candidates = append(candidates, &legacy)
+	owned, err := kb.ownsXKMSKeyAs(ctx, attrs.CN, kb.xkmsKeyIdentity(attrs), kb.isSymmetricAlgorithm(algorithm), parent)
+	if err != nil {
+		return nil, err
 	}
-	for _, c := range candidates {
-		owned, err := kb.ownsXKMSKeyAs(ctx, c.CN, kb.xkmsKeyIdentity(c), symmetric, parent)
-		if err != nil {
-			return nil, err
-		}
-		if owned {
-			return c, nil
-		}
+	if !owned {
+		return nil, ErrKeyNotFound
 	}
-	return nil, ErrKeyNotFound
+	return attrs, nil
 }
 
 // symmetricKidFor returns the go-xkms key ID that encrypts and decrypts
 // actualKeyID, keyID itself or one of its versions. A literal name resolves
-// as resolveSymmetricKeyID does; an encoded name uses the identity its
-// ownership record vouches for, under either symmetric type.
+// to its kid; an encoded name uses the identity its ownership record vouches
+// for.
 func (kb *XKMSBackend) symmetricKidFor(ctx context.Context, keyID, actualKeyID, algorithm string) (string, error) {
 	if _, encoded := decodeXKMSKeyName(xkmsKeyName(actualKeyID)); !encoded {
-		return kb.resolveSymmetricKeyID(ctx, actualKeyID, algorithm), nil
+		return kb.buildFullKeyID(actualKeyID, algorithm), nil
 	}
 	parent := ""
 	if actualKeyID != keyID {
@@ -1044,9 +989,7 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 	// key ID format validation issues with algorithms like ChaCha20-Poly1305
 	var attrs *kctypes.KeyAttributes
 	if meta != nil && meta.Algorithm != "" {
-		// The identity the key's record vouches for, under either symmetric
-		// type, so a key stored under the legacy type is deleted and its
-		// record released under that type.
+		// The identity the key's record vouches for.
 		owned, err := kb.ownedXKMSKeyAttrs(ctx, keyID, meta.Algorithm, "")
 		if err != nil {
 			if exists && stderrors.Is(err, ErrKeyNotFound) {
@@ -1060,10 +1003,7 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 			}
 			return fmt.Errorf("XKMSBackend.DeleteKey: %w", err)
 		}
-		attrs, err = kb.literalSymmetricKeyAttrs(ctx, owned)
-		if err != nil {
-			return fmt.Errorf("XKMSBackend.DeleteKey: %w", err)
-		}
+		attrs = owned
 	} else {
 		// No algorithm is known. An encoded name is deleted only under the
 		// identity its record vouches for, so with none known there is no
@@ -1110,9 +1050,8 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 	// Delete from go-xkms using attributes.
 	// go-xkms resolves the backend from attrs.Backend and falls back to its
 	// default backend, not to StoreType; delete from this backend.
-	// Only the identity ownedXKMSKeyAttrs verified is deleted: an owned key
-	// stored under the legacy symmetric type already resolves to that type,
-	// and no other identity is ever tried.
+	// Only the identity ownedXKMSKeyAttrs verified is deleted; no other
+	// identity is ever tried.
 	del := *attrs
 	del.Backend = string(kb.backendType)
 	if err := goXKMSDeleteKey(ctx, &del); err != nil {
@@ -1159,35 +1098,6 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 // absent; a record whose material is present stays, and a material read error
 // is returned. It returns ErrKeyNotFound when no record was released, and for
 // a literal name.
-// literalSymmetricKeyAttrs returns attrs, or for a symmetric key with a
-// literal name stored only under legacySymmetricKeyType, attrs under that
-// type. A literal name has no ownership record, so its identity is the type
-// go-xkms holds the material under; an encoded name is returned unchanged,
-// as ownedXKMSKeyAttrs already resolved it to the identity its record vouches
-// for. A material read error is returned: the key may be live under either.
-func (kb *XKMSBackend) literalSymmetricKeyAttrs(ctx context.Context, attrs *kctypes.KeyAttributes) (*kctypes.KeyAttributes, error) {
-	if attrs.KeyType != symmetricKeyType {
-		return attrs, nil
-	}
-	if _, encoded := decodeXKMSKeyName(attrs.CN); encoded {
-		return attrs, nil
-	}
-	absent, err := kb.xkmsMaterialAbsent(ctx, kb.xkmsKeyIdentity(attrs), true)
-	if err != nil || !absent {
-		return attrs, err
-	}
-	legacy := *attrs
-	legacy.KeyType = legacySymmetricKeyType
-	absent, err = kb.xkmsMaterialAbsent(ctx, kb.xkmsKeyIdentity(&legacy), true)
-	if err != nil {
-		return nil, err
-	}
-	if absent {
-		return attrs, nil
-	}
-	return &legacy, nil
-}
-
 func (kb *XKMSBackend) releaseStaleXKMSKeyRecords(ctx context.Context, keyID string) error {
 	name := xkmsKeyName(keyID)
 	if _, ok := decodeXKMSKeyName(name); !ok {
@@ -1234,75 +1144,9 @@ func (kb *XKMSBackend) buildFullKeyID(keyID string, algorithm string) string {
 	return fmt.Sprintf("%s:%s:%s:%s", kb.backendType, symmetricKeyTypeSegment, algoFormat, xkmsKeyName(keyID))
 }
 
-// resolveSymmetricKeyID is buildFullKeyID for a key that exists: the kid under
-// symmetricKeyType when go-xkms holds the key there, else the kid under
-// legacySymmetricKeyType when it holds it there, else the current kid, so the
-// operation's own error names the type keys are written under now.
-func (kb *XKMSBackend) resolveSymmetricKeyID(ctx context.Context, keyID string, algorithm string) string {
-	kid := kb.buildFullKeyID(keyID, algorithm)
-	if _, err := xkms.GetSymmetricKey(ctx, kid); err == nil {
-		return kid
-	}
-	// A read: a failed legacy lookup resolves to the current name, whose use
-	// then fails on its own; nothing is written under it.
-	if held, _ := kb.holdsLegacySymmetricKey(ctx, keyID, algorithm); held {
-		return kb.legacySymmetricKeyID(keyID, algorithm)
-	}
-	return kid
-}
-
-// legacySymmetricKeyID is buildFullKeyID under legacySymmetricKeyType.
-func (kb *XKMSBackend) legacySymmetricKeyID(keyID string, algorithm string) string {
-	return fmt.Sprintf("%s:%s:%s:%s", kb.backendType, legacySymmetricKeyTypeSegment, kb.algorithmToKeyIDFormat(algorithm), xkmsKeyName(keyID))
-}
-
-// holdsLegacySymmetricKey reports whether go-xkms holds keyID under
-// legacySymmetricKeyType. go-xkms's storage ID includes the KeyType, so it
-// would store a new key of the same name under symmetricKeyType beside it,
-// and resolveSymmetricKeyID, which prefers the current type, would then
-// shadow the legacy key and the data it encrypted.
-// ErrLegacyKeyLookup is returned when the legacy symmetric key lookup fails
-// for a reason other than the key's absence: a write that could shadow a
-// legacy key is refused rather than allowed on an unconfirmed absence.
-var ErrLegacyKeyLookup = stderrors.New("kms: legacy symmetric key lookup failed")
-
-// goXKMSGetSymmetricKey is go-xkms's own key lookup, beneath the
-// classification xkms.GetSymmetricKeyVia applies; tests replace it to inject
-// the faults go-xkms returns.
-var goXKMSGetSymmetricKey = kctypes.ServiceGetSymmetricKey
-
 // goXKMSDeleteKey is the go-xkms delete DeleteKey calls; tests replace it to
 // inject a failed delete.
 var goXKMSDeleteKey = xkms.DeleteKey
-
-func (kb *XKMSBackend) holdsLegacySymmetricKey(ctx context.Context, keyID string, algorithm string) (bool, error) {
-	_, err := xkms.GetSymmetricKeyVia(ctx, kb.legacySymmetricKeyID(keyID, algorithm), goXKMSGetSymmetricKey)
-	switch {
-	case err == nil:
-		return true, nil
-	case stderrors.Is(err, xkms.ErrKeyNotFound):
-		return false, nil
-	default:
-		// A lookup that failed is not an absence: treating it as one would let
-		// a write shadow a legacy key, after which its ciphertext no longer
-		// decrypts through that name.
-		return false, fmt.Errorf("%w: legacy symmetric key lookup for %q: %w", ErrLegacyKeyLookup, keyID, err)
-	}
-}
-
-// refuseLegacySymmetricShadow refuses to write a symmetric key named keyID
-// when go-xkms holds that name under legacySymmetricKeyType, as go-xkms
-// refused a duplicate before the type changed.
-func (kb *XKMSBackend) refuseLegacySymmetricShadow(ctx context.Context, keyID string, algorithm string) error {
-	held, err := kb.holdsLegacySymmetricKey(ctx, keyID, algorithm)
-	if err != nil {
-		return err
-	}
-	if held {
-		return fmt.Errorf("%w: %q is held under the legacy symmetric key type", ErrKeyAlreadyExists, keyID)
-	}
-	return nil
-}
 
 // buildSigningKeyID constructs the full key ID format for signing operations.
 // Format: "backend:signing:algo:keyname" (e.g., "software:signing:rsa:my-key").
@@ -1389,8 +1233,7 @@ func (kb *XKMSBackend) Encrypt(ctx context.Context, keyID string, plaintext, aad
 	}
 
 	// Build the full key ID with algorithm info for go-xkms
-	// Format: "backend:type:algo:keyname", under whichever type the key
-	// (or this version of it) was stored (see legacySymmetricKeyType).
+	// Format: "backend:type:algo:keyname".
 	kid, err := kb.symmetricKidFor(ctx, keyID, actualKeyID, meta.Algorithm)
 	if err != nil {
 		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Encrypt", err)
@@ -1465,8 +1308,7 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 	}
 
 	// Build the full key ID with algorithm info for go-xkms
-	// Format: "backend:type:algo:keyname", under whichever type the key
-	// (or this version of it) was stored (see legacySymmetricKeyType).
+	// Format: "backend:type:algo:keyname".
 	kid, err := kb.symmetricKidFor(ctx, keyID, actualKeyID, meta.Algorithm)
 	if err != nil {
 		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
