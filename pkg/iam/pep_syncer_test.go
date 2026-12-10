@@ -528,6 +528,61 @@ func TestPolicySyncer_SyncNowHonoursContext(t *testing.T) {
 	})
 }
 
+// startThenBlock starts syncer with a non-blocking client (so the initial
+// sync returns), then makes the client block and waits until the sync loop
+// is inside a blocked fetch.
+func startThenBlock(t *testing.T, client *mockIAMClient, syncer *PolicySyncer) {
+	t.Helper()
+
+	if err := syncer.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	client.blockFetch.Store(true)
+
+	select {
+	case <-client.fetchEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sync loop did not enter a blocked fetch within 5s")
+	}
+}
+
+// stopBounded calls Stop in a goroutine and fails the test if it has not
+// returned within 5s.
+func stopBounded(t *testing.T, syncer *PolicySyncer) {
+	t.Helper()
+
+	done := make(chan struct{})
+	go func() {
+		syncer.Stop()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return within 5s while a fetch was blocked")
+	}
+}
+
+// TestPolicySyncer_StopCancelsBlockedSync proves Stop cancels the sync loop's
+// context: a fetch blocked on the IAM server returns context.Canceled and
+// Stop returns.
+func TestPolicySyncer_StopCancelsBlockedSync(t *testing.T) {
+	client := newMockIAMClient()
+	client.fetchEntered = make(chan struct{}, 1)
+	syncer := NewPolicySyncer(client, newCtxTestCache(), 10*time.Millisecond, "test-tenant")
+
+	startThenBlock(t, client, syncer)
+	stopBounded(t, syncer)
+
+	if err := client.getBlockedErr(); !errors.Is(err, context.Canceled) {
+		t.Errorf("blocked fetch returned %v, want context.Canceled", err)
+	}
+	if syncer.IsRunning() {
+		t.Error("IsRunning() = true after Stop, want false")
+	}
+}
+
 // Benchmark tests
 
 func BenchmarkPolicySyncer_SyncNow(b *testing.B) {

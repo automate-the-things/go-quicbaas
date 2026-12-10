@@ -52,6 +52,13 @@ type PolicySyncer struct {
 
 	// mu protects sync operations
 	mu sync.Mutex
+
+	// cancelMu guards cancel. It is separate from mu because SyncNow holds
+	// mu across the fetch that Stop must be able to cancel.
+	cancelMu sync.Mutex
+
+	// cancel cancels the context of the initial sync and the sync loop.
+	cancel context.CancelFunc
 }
 
 // NewPolicySyncer creates a new policy syncer.
@@ -71,15 +78,22 @@ func (s *PolicySyncer) Start(ctx context.Context) error {
 		return nil // Already running
 	}
 
+	// The initial sync and the loop run on a context Stop can cancel, so a
+	// fetch blocked on the IAM server cannot hold Stop.
+	loopCtx, cancel := context.WithCancel(ctx)
+	s.cancelMu.Lock()
+	s.cancel = cancel
+	s.cancelMu.Unlock()
+
 	// Perform initial sync
-	if err := s.SyncNow(ctx); err != nil {
+	if err := s.SyncNow(loopCtx); err != nil {
 		// Log error but don't fail startup
 		s.syncErrors.Add(1)
 	}
 
 	// Start background sync goroutine
 	s.wg.Add(1)
-	go s.syncLoop(ctx)
+	go s.syncLoop(loopCtx)
 
 	return nil
 }
@@ -88,6 +102,13 @@ func (s *PolicySyncer) Start(ctx context.Context) error {
 func (s *PolicySyncer) Stop() {
 	if !s.running.CompareAndSwap(true, false) {
 		return // Not running
+	}
+
+	s.cancelMu.Lock()
+	cancel := s.cancel
+	s.cancelMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 
 	close(s.stopCh)
