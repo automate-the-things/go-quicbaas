@@ -56,7 +56,7 @@ func serveQRDBClusterGRPC(t *testing.T, lis net.Listener) *clusterBearerRecorder
 	rec := &clusterBearerRecorder{got: map[string][]string{}}
 	srv := grpc.NewServer(grpc.UnaryInterceptor(rec.intercept))
 	qrdbserver.RegisterGRPCService(srv, nil, stubClusterAdmin{},
-		qrdbsdk.WithRegisterRebalanceService(stubClusterRebalance{}))
+		qrdbserver.WithRegisterRebalanceService(stubClusterRebalance{}))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
 	t.Cleanup(func() {

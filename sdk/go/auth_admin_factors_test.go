@@ -26,6 +26,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -255,11 +256,9 @@ func TestAdminFactors_EnrollRefusesConflictingTenant(t *testing.T) {
 // certificates, which login reads.
 func newPIVCertStore(t *testing.T) backend.PIVCertificateStorage {
 	t.Helper()
-	mem, err := xkmssdk.NewMemoryBackend()
-	if err != nil {
-		t.Fatalf("NewMemoryBackend: %v", err)
-	}
-	store, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{Backend: mem, PEMEnabled: true})
+	mem := kvstore.NewMemoryKVStore()
+	daos := qrdbsdk.NewDAOFactory(func(uint64) kvstore.KVStore { return mem })
+	store, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{DAOs: daos})
 	if err != nil {
 		t.Fatalf("NewPIVFileBackend: %v", err)
 	}

@@ -21,7 +21,9 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	"github.com/jeremyhahn/go-qrdb/pkg/compaction"
+	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/secure"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -228,28 +230,42 @@ type stubCredentialService struct {
 func (s *stubCredentialService) CredentialStore(context.Context, string, []byte) error {
 	return stubErr
 }
-func (s *stubCredentialService) CredentialRetrieve(context.Context, string) ([]byte, error) {
+func (s *stubCredentialService) CredentialRetrieveBuffer(context.Context, string) (*secure.Buffer, error) {
 	return nil, stubErr
 }
 func (s *stubCredentialService) CredentialSubmit(context.Context, string, []byte) error {
 	return stubErr
 }
 func (s *stubCredentialService) CredentialDelete(context.Context, string) error { return stubErr }
-func (s *stubCredentialService) CredentialStrategy() string                     { return s.strategy }
+func (s *stubCredentialService) CredentialStrategy(context.Context) (string, error) {
+	return s.strategy, nil
+}
 func (s *stubCredentialService) CredentialList(context.Context) ([]string, error) {
 	return nil, stubErr
 }
-func (s *stubCredentialService) CredentialRotate(context.Context, string, qrdbsdk.RotateOptions) (*qrdbsdk.RotateResult, error) {
+func (s *stubCredentialService) CredentialRotate(context.Context, string, credentials.RotateOptions) (*credentials.RotateResult, error) {
 	return nil, stubErr
 }
-func (s *stubCredentialService) CredentialRetrieveVersion(context.Context, string, uint64) ([]byte, error) {
+func (s *stubCredentialService) CredentialRetrieveVersionBuffer(context.Context, string, uint64) (*secure.Buffer, error) {
 	return nil, stubErr
 }
-func (s *stubCredentialService) CredentialListVersions(context.Context, string) ([]qrdbsdk.CredentialVersion, error) {
+func (s *stubCredentialService) CredentialListVersions(context.Context, string) ([]credentials.CredentialVersion, error) {
 	return nil, stubErr
 }
 func (s *stubCredentialService) CredentialGCExpired(context.Context, string) (int, error) {
 	return 0, stubErr
+}
+func (s *stubCredentialService) CredentialSetRotationPolicy(context.Context, string, credentials.RotationPolicy) error {
+	return stubErr
+}
+func (s *stubCredentialService) CredentialRotationPolicy(context.Context, string) (*qrdbservice.CredentialRotationPolicyStatus, error) {
+	return nil, stubErr
+}
+func (s *stubCredentialService) CredentialMigrationConflicts(context.Context) ([]credentials.CredentialMigrationConflictError, error) {
+	return nil, stubErr
+}
+func (s *stubCredentialService) CredentialResolveMigrationConflict(context.Context, string, credentials.MigrationResolution) error {
+	return stubErr
 }
 
 // =============================================================================

@@ -119,8 +119,8 @@ func TestStorageQRDBBackup_RefusesEncryption(t *testing.T) {
 	ctx := context.Background()
 
 	refused := map[string]*QRDBBackupRequest{
-		"encryption type and key": {Destination: "/b", Encryption: "aes256", EncryptionKey: []byte("k")},
-		"encryption key only":     {Destination: "/b", EncryptionKey: []byte("k")},
+		"encryption type and key": {Destination: "/b", Encryption: "aes256", KeyRef: "k"},
+		"encryption key only":     {Destination: "/b", KeyRef: "k"},
 	}
 	for name, req := range refused {
 		t.Run("CreateBackup/"+name, func(t *testing.T) {
@@ -134,7 +134,7 @@ func TestStorageQRDBBackup_RefusesEncryption(t *testing.T) {
 	}
 
 	t.Run("RestoreBackup/decryption key", func(t *testing.T) {
-		_, err := bc.RestoreBackup(ctx, &QRDBRestoreRequest{BackupID: "bk-1", DecryptionKey: []byte("k")})
+		_, err := bc.RestoreBackup(ctx, &QRDBRestoreRequest{BackupID: "bk-1", DecryptionKeyRef: "k"})
 		if !sdkerrors.IsUnimplemented(err) {
 			t.Errorf("RestoreBackup: got %v, want Unimplemented", err)
 		}
