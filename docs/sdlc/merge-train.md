@@ -12,9 +12,12 @@ branch has one pull request. No `train/` or `queue/` branch, train probe, train
 pull request, train ledger or train backstop exists, and an approved head is
 completed on its own pull request.
 
-The binding's `merge_train` setting is still accepted and validated so the
-API that carries it keeps its shape, but nothing reads it. Its field goes in a
-later slice of plan #2362.
+The binding's `merge_train` setting is removed with the train, from the
+binding, the protobuf message (field 17 and its name are reserved), the gRPC,
+REST and MCP surfaces, the Go and TypeScript SDKs and the CLI view, along with
+the `train_ejected` label key. A stored binding or a client that still carries
+`merge_train` is read without error, and the field is dropped on the next
+write.
 
 ## The epic pull request
 
@@ -104,7 +107,7 @@ same end:
 
 | Requirement | Test |
 |---|---|
-| SF-TR-01 | `pkg/sdlc/epic_pr_test.go` and `epic_pr_open_test.go`: one pull request per epic branch; the branch is never a train branch. `pkg/sdlc/profile_test.go`: the retired `merge_train` switch gates nothing. |
+| SF-TR-01 | `pkg/sdlc/epic_pr_test.go` and `epic_pr_open_test.go`: one pull request per epic branch; the branch is never a train branch. `pkg/sdlc/profile_test.go`: a binding stored with the retired `merge_train` setting decodes, validates and drops it. `pkg/api/grpc/server_sdlc_policies_test.go`: field 17 is reserved. |
 | SF-TR-02 | `pkg/sdlc/pr_cap_test.go`: at, below and above the cap; drafts never count; a cap of zero or less holds. |
 | SF-TR-03 | `pkg/sdlc/branch_merge_test.go`: signed `--no-ff` merges; a moved head, an unsigned commit, an attribution trailer and a conflict each refuse; the push is a plain push of the target and never names a train branch. |
 | SF-TR-05 | `pkg/sdlc/epic_pr_test.go`: the golden body; draft until labelled. |

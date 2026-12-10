@@ -14,6 +14,7 @@
 package sdlc
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 )
@@ -26,7 +27,6 @@ func aiNativeBinding() *ProjectBinding {
 	b.Reviewer = ReviewerConfig{Agent: testReviewerAgent, Login: fakeReviewerLogin, TokenSecretRef: "reviewer-tok"}
 	b.Review.RequireIndependentReviewer = true
 	b.Review.RequireGreenChecks = true
-	b.MergeTrain.Disabled = false
 	b.Readiness.RequireAcceptanceCriteria = true
 	b.Readiness.SkipDependencies = false
 	return b
@@ -65,13 +65,39 @@ func TestSDLCProfile_AINativeAcceptsACompleteChain(t *testing.T) {
 	}
 }
 
-// SF-TR-01: merge trains are retired, so the retired merge_train switch
-// neither gates the ai-native profile nor adds a link to the chain.
-func TestSDLCProfile_RetiredTrainSwitchGatesNothing(t *testing.T) {
-	b := aiNativeBinding()
-	b.MergeTrain.Disabled = true
+// SF-TR-01: merge trains are retired with their merge_train setting. A binding
+// stored before the setting went still decodes and validates, drops the
+// setting when it is written back, and the chain has no train link.
+func TestSDLCProfile_RetiredTrainSettingIsGone(t *testing.T) {
+	stored, err := json.Marshal(aiNativeBinding())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var withTrain map[string]any
+	if err := json.Unmarshal(stored, &withTrain); err != nil {
+		t.Fatal(err)
+	}
+	withTrain["merge_train"] = map[string]any{"disabled": true, "max_size": 7}
+	if stored, err = json.Marshal(withTrain); err != nil {
+		t.Fatal(err)
+	}
+	var b ProjectBinding
+	if err := json.Unmarshal(stored, &b); err != nil {
+		t.Fatalf("decode a binding stored with merge_train: %v", err)
+	}
 	if err := b.Validate(); err != nil {
-		t.Fatalf("Validate() with merge_train.disabled = %v, want nil", err)
+		t.Fatalf("Validate() of a binding stored with merge_train = %v, want nil", err)
+	}
+	written, err := json.Marshal(&b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back map[string]any
+	if err := json.Unmarshal(written, &back); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := back["merge_train"]; ok {
+		t.Fatalf("the binding wrote the retired merge_train back")
 	}
 	for _, link := range b.ArtifactChain() {
 		if link.Setting == "merge_train" {

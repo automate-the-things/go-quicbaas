@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The retired `merge_train` binding setting is removed.** The merge train
+  is gone (SF-TR-01), and with it the binding's `merge_train` block, the
+  `MergeTrainPolicy` type in the module and the Go and TypeScript SDKs,
+  protobuf field 17 of `ProjectBinding` (now reserved), its MCP schema entry,
+  the CLI's "Merge train" row and the `train_ejected` label key. A client or
+  stored binding that still carries `merge_train` is read without error; the
+  field is dropped on the next write (#2362).
+
 - **One embedded go-qrdb node per process.** A second Server that tries to
   build an embedded go-qrdb node while another one runs in the process is
   refused with `EmbeddedNodeRunningError`, before it opens a seal or TPM

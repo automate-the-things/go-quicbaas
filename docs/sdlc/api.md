@@ -133,16 +133,17 @@ stated. A bind replaces the whole record, so every client must write back
                "login": "qwen-reviewer", "token_secret_ref": "sdlc/reviewer/go-quicbaas/qwen-token"}]
 ```
 
-`merge_train` and `clustering` are the two throughput policies. Both are **on
-by default**, so both are switched by `disabled`; `max_size` of zero takes the
-default (5 changes per train, 4 issues per task). A bind replaces the whole
-record, so a client that read `"disabled": true` must write it back. See
-[merge-train.md](merge-train.md) and
+`clustering` is the throughput policy. It is **on by default**, so it is
+switched by `disabled`; `max_size` of zero takes the default (4 issues per
+task). A bind replaces the whole record, so a client that read
+`"disabled": true` must write it back. See
 [triage.md](triage.md#clustering--related-ready-issues-become-one-task).
+The retired `merge_train` setting is gone: a client that still sends it is
+not refused, and the field is neither stored nor returned
+([merge-train.md](merge-train.md)).
 
 ```json
-"merge_train": {"disabled": false, "max_size": 5},
-"clustering":  {"disabled": false, "max_size": 4}
+"clustering": {"disabled": false, "max_size": 4}
 ```
 
 #### `/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer`

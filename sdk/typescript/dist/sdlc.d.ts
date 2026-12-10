@@ -101,17 +101,6 @@ export interface RankingPolicy {
     declared_dependents?: string[];
 }
 /**
- * MergeTrainPolicy is a project's merge train: approved pull requests are
- * queued and landed together, CI running once per train. Absent or zero is ON
- * with the default size, for a project with a reviewer of its own.
- */
-export interface MergeTrainPolicy {
-    /** Merge approved pull requests one at a time instead. */
-    disabled?: boolean;
-    /** Changes per train; zero takes the default. */
-    max_size?: number;
-}
-/**
  * ClusteringPolicy is a project's issue clustering: related ready issues are
  * adopted as one task and one pull request. Absent or zero is ON with the
  * default size.
@@ -155,11 +144,6 @@ export interface ProjectBinding {
      * field defaults, so a binding that omits this still onboards correctly.
      */
     onboarding?: OnboardingConfig;
-    /**
-     * The merge train. A bind REPLACES the whole record, so a client must write
-     * back what it read: dropping this would turn a disabled train back on.
-     */
-    merge_train?: MergeTrainPolicy;
     /** Issue clustering in triage. */
     clustering?: ClusteringPolicy;
     /**

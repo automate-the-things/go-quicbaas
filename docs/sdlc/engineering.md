@@ -21,7 +21,7 @@ a file is edited.
 | `sdlc.ForgeConfig` | `pkg/sdlc/binding.go` | The `forge:` half: type, API root, owner/repo, trigger label, label map, secret refs, pinned `SSHHostKey` |
 | `sdlc.ReviewPolicy` / `sdlc.RankingPolicy` | `pkg/sdlc/binding.go` | The review gate, and the project's contribution to dependency ranking |
 | `orchestration.AgentRef` | `pkg/orchestration` | The binding's `worker` and `triage` slots: an Agent or a pool, which carries the backend, the model and the image |
-| `sdlc.MergeTrainPolicy` / `sdlc.ClusteringPolicy` / `sdlc.OnboardingConfig` | `merge_train.go`, `triage_cluster.go`, `onboarding_config.go` | The binding's `merge_train`, `clustering` and `onboarding` blocks |
+| `sdlc.ClusteringPolicy` / `sdlc.OnboardingConfig` | `triage_cluster.go`, `onboarding_config.go` | The binding's `clustering` and `onboarding` blocks |
 | `sdlc.Delivery` | `pkg/sdlc/delivery.go` | What one attempt delivered: branch, base, target, head SHA, `DeliveryPullRequest`, `[]ReviewRecord`, `[]CheckRecord`, CI reruns and the last turn |
 | `sdlc.IssueSource` | `pkg/sdlc/issue_source.go` | The `forge_issue` `TaskSource`; `NewIssueSource(bindings, forges, clusters, pageLimit)` |
 | `sdlc.Hooks` | `pkg/sdlc/hooks.go` | The lifecycle moments; `NewHooks(HooksConfig)` |
@@ -121,7 +121,6 @@ module owns besides the delivery.
 | `discovery` | `poll`, `webhook` or `both` (the default) | [architecture.md](architecture.md) |
 | `readiness` | What an issue must satisfy before it becomes a Task | [../software-factory/admission-and-readiness.md](../software-factory/admission-and-readiness.md) |
 | `onboarding` | What provisioning writes to the forge and what conformance checks | [Onboarding a repository](architecture.md#onboarding-a-repository) |
-| `merge_train` | Retired: accepted and validated, read by nothing; an epic's lanes land on its one pull request | [merge-train.md](merge-train.md) |
 | `clustering` | Whether triage adopts related ready issues as one task; on by default | [triage.md](triage.md#clustering--related-ready-issues-become-one-task) |
 | `rulers` | Forge logins with owner-ruling authority for this project | below |
 

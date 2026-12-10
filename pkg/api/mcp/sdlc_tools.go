@@ -119,14 +119,6 @@ var sdlcBindingSchema = map[string]interface{}{
 				"declared_dependents": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
 			},
 		},
-		"merge_train": map[string]interface{}{
-			"type":        "object",
-			"description": "The merge train: approved pull requests land together, CI running once per train. On by default for a self-reviewed project.",
-			"properties": map[string]interface{}{
-				"disabled": map[string]interface{}{"type": "boolean", "description": "Merge approved pull requests one at a time instead"},
-				"max_size": map[string]interface{}{"type": "integer", "description": "Changes per train; zero takes the default (5)"},
-			},
-		},
 		"rulers": map[string]interface{}{
 			"type":        "array",
 			"description": "Forge logins, beyond the repository owner and the node's configured rulers, whose comment on a parked issue is an owner ruling. Each must be the owner or a collaborator of the repository (see sdlc_collaborators).",

@@ -518,7 +518,6 @@ func formatSDLCBinding(binding *sdlcSDK.ProjectBinding, format string, w io.Writ
 		fmt.Fprintf(tw, "Reviewer:\t%s\n", reviewerLabel(binding.Reviewer))
 		fmt.Fprintf(tw, "Reviewer alternates:\t%s\n", alternatesLabel(binding.Reviewers))
 		fmt.Fprintf(tw, "Review rounds:\t%s\n", reviewRoundsLabel(binding.MaxReviewRounds))
-		fmt.Fprintf(tw, "Merge train:\t%s\n", mergeTrainLabel(binding.MergeTrain, binding.Reviewer, binding.Reviewers))
 		fmt.Fprintf(tw, "Issue clustering:\t%s\n", clusteringLabel(binding.Clustering))
 		fmt.Fprintf(tw, "Discovery:\t%s\n", discoveryLabel(binding.Discovery))
 		fmt.Fprintf(tw, "Rulers:\t%s\n", rulersLabel(binding))
@@ -676,41 +675,6 @@ func discoveryLabel(mode string) string {
 		return "both (default)"
 	}
 	return mode
-}
-
-// mergeTrainLabel renders the merge-train row. It says why a train that is
-// not disabled is still off: a train's pull request lands only on a verdict
-// from a reviewer profile that counts toward merge, so a project with none
-// merges one change at a time.
-func mergeTrainLabel(policy sdlcSDK.MergeTrainPolicy, reviewer sdlcSDK.ReviewerConfig, alternates []sdlcSDK.ReviewerConfig) string {
-	switch {
-	case policy.Disabled:
-		return "off"
-	case !hasCountingReviewer(reviewer, alternates):
-		return "off (no reviewer profile that counts toward merge to review a train)"
-	case policy.MaxSize <= 0:
-		return "on, default size"
-	default:
-		return "on, up to " + strconv.Itoa(policy.MaxSize) + " change(s)"
-	}
-}
-
-// hasCountingReviewer reports whether the binding carries a reviewer profile
-// whose verdict counts toward merge: a configured default counts unless it
-// says otherwise, an alternate only when it says so.
-func hasCountingReviewer(reviewer sdlcSDK.ReviewerConfig, alternates []sdlcSDK.ReviewerConfig) bool {
-	if strings.TrimSpace(reviewer.Agent) == "" {
-		return false
-	}
-	if reviewer.CountsTowardMerge == nil || *reviewer.CountsTowardMerge {
-		return true
-	}
-	for _, alternate := range alternates {
-		if alternate.CountsTowardMerge != nil && *alternate.CountsTowardMerge {
-			return true
-		}
-	}
-	return false
 }
 
 // clusteringLabel renders the issue-clustering row.

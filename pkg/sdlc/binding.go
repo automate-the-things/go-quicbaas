@@ -76,10 +76,6 @@ const (
 	// one pull request covers both, and the issue it names in its comment
 	// carries the work.
 	LabelClustered = "clustered"
-
-	// LabelTrainEjected marks a pull request the merge train ejected: its
-	// change failed on top of the target, or no longer merged into it.
-	LabelTrainEjected = "train_ejected"
 )
 
 // ForgeConfig names the repository a project delivers to and how the module
@@ -456,10 +452,6 @@ type ProjectBinding struct {
 	// a caller is ignored.
 	ProvisionedWebhookURL string `json:"provisioned_webhook_url,omitempty"`
 
-	// MergeTrain is the retired merge_train setting: nothing reads it, and
-	// no train branch exists (SF-TR-01); see MergeTrainPolicy.
-	MergeTrain MergeTrainPolicy `json:"merge_train,omitempty"`
-
 	// Clustering decides whether triage adopts related ready issues as one
 	// task and one pull request. The zero value is ON with
 	// DefaultClusterMaxSize; see ClusteringPolicy.
@@ -569,9 +561,6 @@ func (b *ProjectBinding) Validate() error {
 		return err
 	}
 	if err := b.Onboarding.Validate(); err != nil {
-		return err
-	}
-	if err := b.MergeTrain.Validate(); err != nil {
 		return err
 	}
 	if err := b.Clustering.Validate(); err != nil {
