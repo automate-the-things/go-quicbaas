@@ -200,6 +200,9 @@ var (
 
 	// ErrCloseBackendFailed indicates closing the backend failed.
 	ErrCloseBackendFailed = errors.New("secrets: failed to close backend")
+
+	// ErrAtRestEncryptionRequired indicates secrets cannot be written or read because no seal is configured.
+	ErrAtRestEncryptionRequired = errors.New("secrets: secrets require a configured seal: set seal.enabled to true with a seal.strategy other than none")
 )
 
 // SecretsSentinelCauseError wraps a sentinel error with a cause using multi-unwrap.
