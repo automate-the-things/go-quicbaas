@@ -20,6 +20,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/notify"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // recipientResource and recipientAction name the permission a recipient
@@ -84,6 +85,7 @@ func (a *PermissionRecipientAuthorizer) MayReceive(ctx context.Context, tenantID
 	if subjectID == "" {
 		return false, newError(op, ErrKindInvalidInput, "subject id is required")
 	}
+	ctx = tenantctx.WithTenant(ctx, tenantID)
 	roles, err := a.roles.RecipientRoles(ctx, tenantID, subjectID)
 	if err != nil {
 		return false, wrapError(op, ErrKindStorage, err, "roles of subject "+subjectID+" could not be read")
