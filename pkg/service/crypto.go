@@ -338,8 +338,8 @@ func (t *cryptoService) checkVersionUsable(ctx context.Context, scopedKeyID stri
 		return WrapError(err, errors.ErrInvalidInput, "service.Decrypt", "ciphertext key version is invalid")
 	}
 	if err != nil {
-		// A ciphertext that does not decode names no version; the crypto backend rejects ciphertext it cannot decode, so its own error is what the caller sees.
-		return nil
+		// A ciphertext that does not decode names no version whose status can be checked: refuse it, whatever key version the request names.
+		return WrapError(err, errors.ErrInvalidInput, "service.Decrypt", "ciphertext does not decode")
 	}
 	status, _, err := t.kmsSvc.lookupVersionStatus(ctx, scopedKeyID, version)
 	if err != nil {

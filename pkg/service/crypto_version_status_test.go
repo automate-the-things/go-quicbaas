@@ -176,17 +176,30 @@ func TestCryptoService_Decrypt_EnabledKeyVersionStillDecrypts(t *testing.T) {
 	require.Equal(t, "sealed under v2", string(batch.Results[1].Plaintext))
 }
 
-func TestCryptoService_Decrypt_UnparsableCiphertextGoesToBackend(t *testing.T) {
+func TestCryptoService_Decrypt_UndecodableCiphertextWithKeyVersionRefused(t *testing.T) {
 	f := newVersionedCryptoFixture(t)
 	f.rotateAndDisableV1()
 	opaque := []byte("ct")
+	before := f.decrypt.Load()
 
-	require.NoError(t, f.svc.checkVersionUsable(systemTenantCtx(), f.scoped, opaque))
+	requireInvalidInput := func(err error) {
+		t.Helper()
+		require.Error(t, err)
+		var qbErr *errors.QBError
+		require.True(t, stderrors.As(err, &qbErr), "want QBError, got %v", err)
+		require.Equal(t, errors.ErrInvalidInput, qbErr.Code)
+	}
 
-	_, err := f.svc.Decrypt(systemTenantCtx(), &DecryptRequest{KeyID: versionStatusKeyID, Ciphertext: opaque})
-	require.Error(t, err, "the crypto backend rejects a ciphertext it cannot decode")
-	var disabled *api.KeyDisabledError
-	require.False(t, stderrors.As(err, &disabled), "an unparsable ciphertext is not refused as key-disabled: %v", err)
+	_, err := f.svc.Decrypt(systemTenantCtx(), &DecryptRequest{KeyID: versionStatusKeyID, Ciphertext: opaque, KeyVersion: 1})
+	requireInvalidInput(err)
+
+	_, err = f.svc.DecryptBatch(systemTenantCtx(), &DecryptBatchRequest{
+		KeyID: versionStatusKeyID,
+		Items: []BatchDecryptItem{{Ciphertext: opaque}},
+	})
+	requireInvalidInput(err)
+
+	require.Equal(t, before, f.decrypt.Load(), "a ciphertext that does not decode never reaches the crypto manager")
 }
 
 // A ciphertext that is not an encoded EncryptedData and names no key version
