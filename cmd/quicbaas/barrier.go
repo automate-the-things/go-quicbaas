@@ -33,8 +33,8 @@
 //	barrier unseal-shares  --share <s1> [--share <s2> ...]   (repeatable)
 //	                       | --shares-file <path>       ('-' = stdin)
 //	barrier seal           [--so-pin-stdin] [-y|--assume-yes]
-//	barrier rekey          [--so-pin <pin>]
-//	                       [--threshold N --total M]    (paired; for Shamir rekey)
+//	barrier rekey          --threshold N --total M [--so-pin-file <path>|-]
+//	                       (quorum paired and required by the server)
 //	barrier recovery generate   --threshold N --total M [--so-pin <pin>]
 //	barrier recovery recover    --share <s1> [--share <s2> ...]   (repeatable)
 //	                            | --shares-file <path>       ('-' = stdin)
@@ -293,17 +293,15 @@ Examples:
   printf '%s' "$PP" | quicbaas barrier init --barrier-strategy passphrase --passphrase-stdin
   quicbaas barrier init --barrier-strategy none
   quicbaas barrier init --barrier-strategy passphrase --passphrase '<pp>' \
-                        --so-pin SO123 --user-pin USR123`,
+                        --so-pin-file so.pin --user-pin-file user.pin`,
 		RunE: runBarrierInitCommand,
 	}
 	cmd.Flags().StringVar(&barrierStrategy, "barrier-strategy", "passphrase",
 		"Barrier strategy: none | passphrase | shamir")
 	addPassphraseFlags(cmd, &barrierSecret,
 		"Master passphrase (required for passphrase and shamir)")
-	cmd.Flags().StringVar(&barrierSOPin, "so-pin", "",
-		"Security Officer PIN (optional; requires --user-pin)")
-	cmd.Flags().StringVar(&barrierUserPin, "user-pin", "",
-		"User PIN (optional; requires --so-pin)")
+	addPINFlags(cmd, "optional; both or neither; ",
+		soPINInput(&barrierSOPin), userPINInput(&barrierUserPin))
 	return cmd
 }
 
@@ -333,14 +331,26 @@ func runBarrierInitCommand(cmd *cobra.Command, _ []string) error {
 			"--passphrase is required when --barrier-strategy=%s%s",
 			barrierStrategy, passphraseSourcesHint)
 	}
-	if barrierStrategy == "none" && (barrierSOPin != "" || barrierUserPin != "") {
+	// As with the passphrase, "not allowed" keys off what the operator
+	// typed: a leftover QUICBAAS_SO_PIN must not fail --barrier-strategy=none.
+	if barrierStrategy == "none" && pinFlagsRequested(cmd) {
 		return formatError(&PINsNotAllowedError{Strategy: "none", Op: "init"})
 	}
-	if barrierUserPin != "" && barrierSOPin == "" {
+	var pins resolvedPINs
+	if barrierStrategy != "none" {
+		p, release, err := resolvePINs(cmd, "barrier.init",
+			soPINInput(&barrierSOPin), userPINInput(&barrierUserPin))
+		if err != nil {
+			return formatError(err)
+		}
+		defer release()
+		pins = p
+	}
+	if pins.has(1) && !pins.has(0) {
 		return errors.Newf(errors.ErrInvalidInput, "barrier.init",
 			"--user-pin requires --so-pin")
 	}
-	if barrierSOPin != "" && barrierUserPin == "" {
+	if pins.has(0) && !pins.has(1) {
 		return errors.Newf(errors.ErrInvalidInput, "barrier.init",
 			"--so-pin requires --user-pin (FIPS 140-3 / PCI-DSS v4 dual-control)")
 	}
@@ -353,6 +363,9 @@ func runBarrierInitCommand(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
+	soPIN, userPIN := pins.secret(0), pins.secret(1)
+	defer soPIN.Wipe()
+	defer userPIN.Wipe()
 	// The passphrase is borrowed straight out of the secure buffer for the
 	// duration of the call; every transport treats Secret as a borrow and
 	// retains nothing, and the deferred Destroy wipes it afterwards.
@@ -360,8 +373,8 @@ func runBarrierInitCommand(cmd *cobra.Command, _ []string) error {
 		return client.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
 			Secret:          b,
 			BarrierStrategy: barrierStrategy,
-			SOPin:           pinSecret(barrierSOPin),
-			UserPin:         pinSecret(barrierUserPin),
+			SOPin:           soPIN,
+			UserPin:         userPIN,
 		})
 	}); err != nil {
 		return formatError(err)
@@ -396,10 +409,8 @@ Example:
 		"Minimum shares required to unseal (M)")
 	cmd.Flags().IntVar(&barrierTotalShares, "total", 0,
 		"Total number of shares to generate (N)")
-	cmd.Flags().StringVar(&barrierSOPin, "so-pin", "",
-		"Security Officer PIN (optional; requires --user-pin)")
-	cmd.Flags().StringVar(&barrierUserPin, "user-pin", "",
-		"User PIN (optional; requires --so-pin)")
+	addPINFlags(cmd, "optional; both or neither; ",
+		soPINInput(&barrierSOPin), userPINInput(&barrierUserPin))
 	return cmd
 }
 
@@ -414,11 +425,17 @@ func runBarrierInitShamirCommand(cmd *cobra.Command, _ []string) error {
 	if barrierThreshold > barrierTotalShares {
 		return errors.Newf(errors.ErrInvalidInput, "barrier.init-shamir", "--threshold cannot exceed --total")
 	}
-	if barrierUserPin != "" && barrierSOPin == "" {
+	pins, release, err := resolvePINs(cmd, "barrier.init-shamir",
+		soPINInput(&barrierSOPin), userPINInput(&barrierUserPin))
+	if err != nil {
+		return formatError(err)
+	}
+	defer release()
+	if pins.has(1) && !pins.has(0) {
 		return errors.Newf(errors.ErrInvalidInput, "barrier.init-shamir",
 			"--user-pin requires --so-pin")
 	}
-	if barrierSOPin != "" && barrierUserPin == "" {
+	if pins.has(0) && !pins.has(1) {
 		return errors.Newf(errors.ErrInvalidInput, "barrier.init-shamir",
 			"--so-pin requires --user-pin (FIPS 140-3 / PCI-DSS v4 dual-control)")
 	}
@@ -431,11 +448,14 @@ func runBarrierInitShamirCommand(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
+	soPIN, userPIN := pins.secret(0), pins.secret(1)
+	defer soPIN.Wipe()
+	defer userPIN.Wipe()
 	resp, err := client.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
 		Threshold:   barrierThreshold,
 		TotalShares: barrierTotalShares,
-		SOPin:       pinSecret(barrierSOPin),
-		UserPin:     pinSecret(barrierUserPin),
+		SOPin:       soPIN,
+		UserPin:     userPIN,
 	})
 	if err != nil {
 		return formatError(err)
@@ -635,24 +655,13 @@ each; no share is returned. Generation requires a Security Officer PIN when
 a PINBackend is configured.
 
 Example:
-  quicbaas barrier recovery generate --threshold 3 --so-pin SO123`,
+  quicbaas barrier recovery generate --threshold 3 --so-pin-file /run/secrets/so-pin`,
 		RunE: runBarrierRecoveryGenerateCommand,
 	}
 	cmd.Flags().IntVar(&barrierThreshold, "threshold", 0,
 		"Minimum keys required for recovery (M)")
-	cmd.Flags().StringVar(&barrierSOPin, "so-pin", "",
-		"Security Officer PIN (required when a PINBackend is configured)")
+	addPINFlags(cmd, "required when a PINBackend is configured; ", soPINInput(&barrierSOPin))
 	return cmd
-}
-
-// pinSecret converts a PIN flag value into the wipeable transport Secret the
-// request carries. An empty flag stays nil so the field is omitted on the
-// wire; the transport wipes the Secret when the call returns.
-func pinSecret(pin string) qrdbtransport.Secret {
-	if pin == "" {
-		return nil
-	}
-	return qrdbtransport.Secret(pin)
 }
 
 // runBarrierRecoveryGenerateCommand executes 'barrier recovery generate'.
@@ -661,6 +670,12 @@ func runBarrierRecoveryGenerateCommand(cmd *cobra.Command, _ []string) error {
 		return errors.Newf(errors.ErrInvalidInput, "barrier.recovery.generate",
 			"--threshold must be >= 2")
 	}
+	pins, release, err := resolvePINs(cmd, "barrier.recovery.generate",
+		soPINInput(&barrierSOPin))
+	if err != nil {
+		return formatError(err)
+	}
+	defer release()
 
 	client, err := barrierClientFactory()
 	if err != nil {
@@ -670,9 +685,11 @@ func runBarrierRecoveryGenerateCommand(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
+	soPIN := pins.secret(0)
+	defer soPIN.Wipe()
 	resp, err := client.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
 		Threshold: barrierThreshold,
-		SOPin:     pinSecret(barrierSOPin),
+		SOPin:     soPIN,
 	})
 	if err != nil {
 		return formatError(err)

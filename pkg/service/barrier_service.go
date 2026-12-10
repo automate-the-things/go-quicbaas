@@ -16,7 +16,8 @@ package service
 import (
 	"context"
 	"errors"
-	"time"
+	"fmt"
+	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -47,12 +48,17 @@ import (
 // SDK layer; semantics match go-qrdb exactly.
 type BarrierServicer interface {
 	// BarrierStatus returns the current barrier state.
-	BarrierStatus(ctx context.Context) (*BarrierStatusInfo, error)
+	BarrierStatus(ctx context.Context) (*transport.BarrierStatusResponse, error)
 
 	// BarrierInitialize initialises the barrier with a single passphrase. The
-	// caller owns secret and may wipe it as soon as the call returns; nothing
-	// below this seam retains the slice.
-	BarrierInitialize(ctx context.Context, secret []byte) error
+	// request is forwarded unchanged, so its SOPin, UserPin and
+	// BarrierStrategy reach the qrdb client. The caller owns req.Secret and
+	// may wipe it as soon as the call returns; nothing below this seam
+	// retains the slice. PINs on initialize are accepted only on a
+	// never-initialized barrier with no SO PIN set. A non-empty
+	// BarrierStrategy must equal the node's configured strategy; otherwise
+	// the call is refused and nothing is forwarded.
+	BarrierInitialize(ctx context.Context, req *transport.BarrierInitializeRequest) error
 
 	// BarrierUnseal unseals the barrier with a single passphrase. The caller
 	// owns secret and may wipe it as soon as the call returns.
@@ -64,12 +70,15 @@ type BarrierServicer interface {
 	BarrierSeal(ctx context.Context, req *BarrierSealRequest) error
 
 	// BarrierInitializeShamir initialises the barrier with Shamir secret
-	// sharing and returns the generated shares.
-	BarrierInitializeShamir(ctx context.Context, threshold, total int) (*ShamirInitInfo, error)
+	// sharing. The request (including SOPin and UserPin) is forwarded
+	// unchanged. PINs on initialize are accepted only on a never-initialized
+	// barrier with no SO PIN set.
+	BarrierInitializeShamir(ctx context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error)
 
 	// BarrierGenerateRecoveryKeys generates recovery shares for disaster
 	// recovery.
-	BarrierGenerateRecoveryKeys(ctx context.Context, threshold int) (*RecoveryKeysInfo, error)
+	// The request (including SOPin) is forwarded unchanged.
+	BarrierGenerateRecoveryKeys(ctx context.Context, req *transport.BarrierGenerateRecoveryKeysRequest) (*transport.BarrierRecoveryKeysResponse, error)
 
 	// BarrierDeleteRecoveryKeys removes recovery key metadata.
 	BarrierDeleteRecoveryKeys(ctx context.Context) error
@@ -85,51 +94,9 @@ type BarrierServicer interface {
 	EnableEncryption(ctx context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error
 }
 
-// BarrierStatusInfo describes the current state of the storage barrier.
-// Mirrors go-qrdb's service.BarrierStatusInfo so the REST handlers can
-// shape responses identically across both daemons.
-type BarrierStatusInfo struct {
-	// Sealed is true when the barrier is in sealed state.
-	Sealed bool
-
-	// Strategy identifies which sealing strategy protects the root key.
-	Strategy string
-
-	// HardwareBacked is true when the active strategy uses dedicated
-	// cryptographic hardware.
-	HardwareBacked bool
-
-	// InitializedAt records when the barrier was first initialised.
-	InitializedAt time.Time
-}
-
-// ShamirInitInfo contains the output of a Shamir initialisation or rekey.
-// Share material is never present here; Security Officers retrieve their
-// shares via the qrdb share-claim flow using their mTLS certificate.
-type ShamirInitInfo struct {
-	// Threshold is the minimum number of shares required for reconstruction.
-	Threshold int
-
-	// TotalShares is the total number of shares generated.
-	TotalShares int
-
-	// ShareCount is the number of shares successfully sealed to officer enclaves.
-	ShareCount int
-}
-
-// RecoveryKeysInfo contains the output of recovery key generation. Recovery
-// share material is never present here; recovery officers retrieve their
-// shares via the qrdb recovery share-claim flow.
-type RecoveryKeysInfo struct {
-	// Threshold is the minimum number of keys required for recovery.
-	Threshold int
-
-	// Total is the total number of keys generated.
-	Total int
-
-	// ShareCount is the number of recovery shares successfully sealed to officer enclaves.
-	ShareCount int
-}
+// The facade has no result types of its own (#1559): every verb answers with
+// go-qrdb's transport response, unchanged, so each transport shapes the same
+// fields go-qrdb serves and none is dropped or reformatted on the way.
 
 // BarrierServiceMissingError signals that the barrier facade was constructed
 // without an underlying go-qrdb BarrierClient. The error is returned from
@@ -140,6 +107,73 @@ type BarrierServiceMissingError struct{}
 // Error returns the error message.
 func (e *BarrierServiceMissingError) Error() string {
 	return "barrier service not configured"
+}
+
+// BarrierInitializePINRefusedError is returned when a barrier initialize
+// carries an SO or user PIN but the barrier is already initialized (or its
+// state cannot be confirmed) or an SO PIN is already set.
+type BarrierInitializePINRefusedError struct{}
+
+// Error implements the error interface.
+func (e *BarrierInitializePINRefusedError) Error() string {
+	return "barrier initialize: SO or user PIN refused: the barrier is already initialized or an SO PIN is already set; change PINs through the authenticated PIN verbs"
+}
+
+// refuseInitializePINs refuses an initialize that carries a PIN unless the
+// barrier was never initialized and no SO PIN is set. It fails closed: a nil
+// status response is a refusal, and a status error is returned.
+func (s *BarrierService) refuseInitializePINs(ctx context.Context, soPIN, userPIN transport.Secret) error {
+	if len(soPIN) == 0 && len(userPIN) == 0 {
+		return nil
+	}
+	refused := &dberrors.QBError{Code: dberrors.ErrForbidden, Op: "barrier.Initialize", Err: &BarrierInitializePINRefusedError{}}
+	if s.pinBackend != nil && s.pinBackend.SOPINSet() {
+		return refused
+	}
+	status, err := s.client.BarrierStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if status == nil || status.InitializedAt != "" {
+		return refused
+	}
+	return nil
+}
+
+// BarrierStrategyMismatchError reports an initialize that requested a barrier
+// strategy other than the one the node is configured with.
+type BarrierStrategyMismatchError struct {
+	Requested  string
+	Configured string
+}
+
+// Error implements the error interface.
+func (e *BarrierStrategyMismatchError) Error() string {
+	return fmt.Sprintf("barrier initialize: requested strategy %q does not match the configured strategy %q", e.Requested, e.Configured)
+}
+
+// refuseStrategyMismatch refuses an initialize whose requested strategy
+// differs from the node's configured strategy. An empty request strategy is
+// accepted without a status call. It fails closed: a nil status response is a
+// refusal, and a status error is returned.
+func (s *BarrierService) refuseStrategyMismatch(ctx context.Context, requested string) error {
+	if requested == "" {
+		return nil
+	}
+	status, err := s.client.BarrierStatus(ctx)
+	if err != nil {
+		return err
+	}
+	// A fresh barrier reports no strategy yet; the node's configured
+	// strategy is the one its first Initialize must match.
+	configured := s.configuredStrategy
+	if status != nil && status.Strategy != "" {
+		configured = status.Strategy
+	}
+	if status == nil || configured != requested {
+		return &dberrors.QBError{Code: dberrors.ErrInvalidInput, Op: "barrier.Initialize", Err: &BarrierStrategyMismatchError{Requested: requested, Configured: configured}}
+	}
+	return nil
 }
 
 // BarrierService implements BarrierServicer by delegating to a
@@ -160,6 +194,19 @@ type BarrierService struct {
 	// against (the one wired through qrdb's WithPINBackend). BarrierSeal
 	// checks the caller's SO PIN against it. Nil leaves seal PIN-less.
 	pinBackend qrdbsdk.PINBackend
+
+	// configuredStrategy is the node's configured barrier strategy.
+	// Initialize checks a request against it while the barrier reports no
+	// strategy yet (a fresh barrier). Empty leaves that check to the status.
+	configuredStrategy string
+
+	// initMu serializes the first-init checks (refuseInitializePINs,
+	// refuseStrategyMismatch) and the forward to client for both initialize
+	// verbs on this node, so two concurrent initializers cannot both pass
+	// the "never initialized, no SO PIN" check before either enrolls its
+	// PINs. Within one node this facade is the single entry for every
+	// transport; go-qrdb's backend owns atomicity across nodes.
+	initMu sync.Mutex
 }
 
 // BarrierSealRequest carries the Security Officer PIN that authorises a
@@ -184,7 +231,7 @@ func NewBarrierService(client transport.BarrierClient) *BarrierService {
 }
 
 // BarrierStatus returns the current barrier status.
-func (s *BarrierService) BarrierStatus(ctx context.Context) (*BarrierStatusInfo, error) {
+func (s *BarrierService) BarrierStatus(ctx context.Context) (*transport.BarrierStatusResponse, error) {
 	if s.client == nil {
 		return nil, &BarrierServiceMissingError{}
 	}
@@ -192,31 +239,39 @@ func (s *BarrierService) BarrierStatus(ctx context.Context) (*BarrierStatusInfo,
 	if err != nil {
 		return nil, err
 	}
-	info := &BarrierStatusInfo{
-		Sealed:         resp.Sealed,
-		Strategy:       resp.Strategy,
-		HardwareBacked: resp.HardwareBacked,
-	}
-	if resp.InitializedAt != "" {
-		// The qrdb wire format is RFC3339; parse defensively.
-		if t, parseErr := time.Parse(time.RFC3339, resp.InitializedAt); parseErr == nil {
-			info.InitializedAt = t
-		}
-	}
-	return info, nil
+	return resp, nil
 }
 
 // BarrierInitialize initialises the barrier with a passphrase. For
 // hardware-backed and cloud KMS strategies the daemon auto-initialises the
 // barrier on first boot, so a subsequent explicit init call from the CLI is
 // idempotent — ErrAlreadyInitialized is treated as success rather than
-// surfaced as an error to the caller.
-func (s *BarrierService) BarrierInitialize(ctx context.Context, secret []byte) error {
+// surfaced as an error to the caller. PINs on initialize are accepted only on
+// a never-initialized barrier with no SO PIN set. A requested BarrierStrategy
+// must equal the node's configured strategy; a different one is refused with
+// ErrInvalidInput, because the barrier backend does not switch strategy per
+// request. An empty BarrierStrategy uses the configured one. The checks and
+// the forward run under initMu, so of two concurrent first initializers on
+// this node only one passes the first-init check and enrolls its PINs; the
+// other sees the initialized barrier and is refused.
+func (s *BarrierService) BarrierInitialize(ctx context.Context, req *transport.BarrierInitializeRequest) error {
 	if s.client == nil {
 		return &BarrierServiceMissingError{}
 	}
-	if err := s.client.BarrierInitialize(ctx, &transport.BarrierInitializeRequest{Secret: secret}); err != nil {
-		if isAlreadyInitializedError(err) {
+	s.initMu.Lock()
+	defer s.initMu.Unlock()
+	carriesPIN := false
+	if req != nil {
+		if err := s.refuseInitializePINs(ctx, req.SOPin, req.UserPin); err != nil {
+			return err
+		}
+		carriesPIN = len(req.SOPin) > 0 || len(req.UserPin) > 0
+		if err := s.refuseStrategyMismatch(ctx, req.BarrierStrategy); err != nil {
+			return err
+		}
+	}
+	if err := s.client.BarrierInitialize(ctx, req); err != nil {
+		if !carriesPIN && isAlreadyInitializedError(err) {
 			return nil
 		}
 		return err
@@ -301,40 +356,38 @@ func VerifyBarrierSealSOPIN(backend qrdbsdk.PINBackend, soPIN []byte) error {
 }
 
 // BarrierInitializeShamir initialises the barrier with Shamir secret sharing.
-func (s *BarrierService) BarrierInitializeShamir(ctx context.Context, threshold, total int) (*ShamirInitInfo, error) {
+// PINs are accepted only on a never-initialized barrier with no SO PIN set.
+// The check and the forward run under initMu, shared with BarrierInitialize,
+// so of two concurrent first initializers on this node (of either verb) only
+// one enrolls its PINs; the other sees the initialized barrier and is refused.
+func (s *BarrierService) BarrierInitializeShamir(ctx context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
 	if s.client == nil {
 		return nil, &BarrierServiceMissingError{}
 	}
-	resp, err := s.client.BarrierInitializeShamir(ctx, &transport.BarrierInitializeShamirRequest{
-		Threshold:   threshold,
-		TotalShares: total,
-	})
+	s.initMu.Lock()
+	defer s.initMu.Unlock()
+	if req != nil {
+		if err := s.refuseInitializePINs(ctx, req.SOPin, req.UserPin); err != nil {
+			return nil, err
+		}
+	}
+	resp, err := s.client.BarrierInitializeShamir(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	return &ShamirInitInfo{
-		Threshold:   resp.Threshold,
-		TotalShares: resp.TotalShares,
-		ShareCount:  resp.ShareCount,
-	}, nil
+	return resp, nil
 }
 
 // BarrierGenerateRecoveryKeys generates recovery shares.
-func (s *BarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, threshold int) (*RecoveryKeysInfo, error) {
+func (s *BarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, req *transport.BarrierGenerateRecoveryKeysRequest) (*transport.BarrierRecoveryKeysResponse, error) {
 	if s.client == nil {
 		return nil, &BarrierServiceMissingError{}
 	}
-	resp, err := s.client.BarrierGenerateRecoveryKeys(ctx, &transport.BarrierGenerateRecoveryKeysRequest{
-		Threshold: threshold,
-	})
+	resp, err := s.client.BarrierGenerateRecoveryKeys(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	return &RecoveryKeysInfo{
-		Threshold:  resp.Threshold,
-		Total:      resp.Total,
-		ShareCount: resp.ShareCount,
-	}, nil
+	return resp, nil
 }
 
 // BarrierDeleteRecoveryKeys removes recovery key metadata.
@@ -370,6 +423,13 @@ func (s *BarrierService) SetMigrator(m qrdbsdk.EncryptionMigrator) {
 // WithPINBackend so seal and the qrdb ceremony check one PIN.
 func (s *BarrierService) SetPINBackend(b qrdbsdk.PINBackend) {
 	s.pinBackend = b
+}
+
+// SetConfiguredStrategy sets the node's configured barrier strategy, which
+// Initialize checks a requested strategy against while the barrier has not
+// reported one yet.
+func (s *BarrierService) SetConfiguredStrategy(strategy string) {
+	s.configuredStrategy = strategy
 }
 
 // EnableEncryption migrates the target barrier from none-strategy to a keyed

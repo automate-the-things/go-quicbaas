@@ -113,8 +113,8 @@ Register each officer first so their CSR is signed and bound:
 
 Example:
   quicbaas init initialize \
-      --so-pin "$SO_PIN" \
-      --user-pin "$USER_PIN" \
+      --so-pin-file /run/secrets/so-pin \
+      --user-pin-file /run/secrets/user-pin \
       --threshold 2 \
       --so alice:alice.csr \
       --so bob:bob.csr \
@@ -123,10 +123,7 @@ Example:
 	}
 	cmd.Flags().StringVar(&initServer, "server", "",
 		"Override the global --address for this call (optional)")
-	cmd.Flags().StringVar(&initSOPin, "so-pin", "",
-		"Security Officer PIN (required)")
-	cmd.Flags().StringVar(&initUserPin, "user-pin", "",
-		"User PIN (required)")
+	addPINFlags(cmd, "required; ", soPINInput(&initSOPin), userPINInput(&initUserPin))
 	cmd.Flags().IntVar(&initThreshold, "threshold", 0,
 		"Shamir M-of-N threshold. Omit or set below 2 for single-admin mode")
 	cmd.Flags().StringSliceVar(&initOfficerSpec, "so", nil,
@@ -142,11 +139,19 @@ Example:
 
 // runInitInitializeCommand executes 'init initialize'.
 func runInitInitializeCommand(cmd *cobra.Command, _ []string) error {
-	if initSOPin == "" {
-		return errors.Newf(errors.ErrInvalidInput, "init.initialize", "--so-pin is required")
+	pins, release, err := resolvePINs(cmd, "init.initialize",
+		soPINInput(&initSOPin), userPINInput(&initUserPin))
+	if err != nil {
+		return formatError(err)
 	}
-	if initUserPin == "" {
-		return errors.Newf(errors.ErrInvalidInput, "init.initialize", "--user-pin is required")
+	defer release()
+	if !pins.has(0) {
+		return errors.Newf(errors.ErrInvalidInput, "init.initialize",
+			"--so-pin is required (or --so-pin-file, or set "+soPINEnv+")")
+	}
+	if !pins.has(1) {
+		return errors.Newf(errors.ErrInvalidInput, "init.initialize",
+			"--user-pin is required (or --user-pin-file, or set "+userPINEnv+")")
 	}
 
 	officers, err := parseCeremonyOfficers(initOfficerSpec)
@@ -167,9 +172,15 @@ func runInitInitializeCommand(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
+	// The SO PIN travels in the request's SOPin field only; the transport
+	// scopes it to this one ceremony call. Binding it to ctx would also put
+	// it on the handshake and login requests the transport makes first.
+	soPIN, userPIN := pins.secret(0), pins.secret(1)
+	defer soPIN.Wipe()
+	defer userPIN.Wipe()
 	resp, err := client.CeremonyInitialize(ctx, &qrdbtransport.CeremonyInitializeRequest{
-		SOPin:                  pinSecret(initSOPin),
-		UserPin:                pinSecret(initUserPin),
+		SOPin:                  soPIN,
+		UserPin:                userPIN,
 		CredentialSealStrategy: initCredSeal,
 		Threshold:              initThreshold,
 		Officers:               officers,
