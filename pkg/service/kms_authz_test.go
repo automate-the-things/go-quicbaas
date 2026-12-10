@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"testing"
 	"time"
 
@@ -737,7 +738,7 @@ func acmeUser(username string) context.Context {
 	}), "acme")
 }
 
-func TestCheckKeyAuthz_RotatedVersion_AllowedOnBaseKeyMayUseIt(t *testing.T) {
+func TestCheckKeyAuthz_RotatedVersion_AllowedOnBaseKeyPassesAuthz(t *testing.T) {
 	svc, cs, manager, acmeKMS := acmeKeyVersionFixture(t, "k")
 	admin := tenantctx.WithTenant(tenantCtx("acme"), "acme")
 	alice := acmeUser("alice")
@@ -751,9 +752,19 @@ func TestCheckKeyAuthz_RotatedVersion_AllowedOnBaseKeyMayUseIt(t *testing.T) {
 	_, err = manager.RotateKey(acmeKMS, tenantScopedKeyID("acme", "k"))
 	require.NoError(t, err)
 
-	_, err = cs.Encrypt(alice, &EncryptRequest{KeyID: "k_v2", Plaintext: []byte("x")})
-	require.NoError(t, err, "a principal allowed on k may use its rotated version")
+	// k's policy admits alice to k_v2, but the KMS does not serve a rotated
+	// version as a key of its own (see
+	// TestCrypto_RotatedTenantKeyVersionKeepsTheKeyPolicy): her call passes
+	// authorization and ends at the backend as a key that is not found.
+	require.NoError(t, svc.checkKeyAuthz(alice, tenantScopedKeyID("acme", "k_v2"), "encrypt"))
 	require.NoError(t, svc.checkKeyAuthz(alice, tenantScopedKeyID("acme", "k_v2"), "decrypt"))
+	_, err = cs.Encrypt(alice, &EncryptRequest{KeyID: "k_v2", Plaintext: []byte("x")})
+	require.Error(t, err, "a rotated version does not resolve as a key")
+	var qe *errors.QBError
+	if stderrors.As(err, &qe) {
+		require.NotEqual(t, errors.ErrForbidden, qe.Code, "alice is allowed on k, so k_v2 is not refused to her: %v", err)
+	}
+	require.ErrorContains(t, err, "key not found")
 
 	_, err = cs.Encrypt(bob, &EncryptRequest{KeyID: "k_v2", Plaintext: []byte("x")})
 	requireQBErrorCode(t, err, errors.ErrForbidden)
