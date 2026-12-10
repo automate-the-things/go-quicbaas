@@ -38,9 +38,9 @@ import (
 
 	qrdbcredentials "github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	qrdbsecure "github.com/jeremyhahn/go-qrdb/pkg/secure"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbsecure "github.com/jeremyhahn/go-qrdb/pkg/secure"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
