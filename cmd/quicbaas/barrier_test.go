@@ -131,9 +131,7 @@ func (f *fakeBarrierClient) BarrierGenerateRecoveryKeys(ctx context.Context, req
 		return f.genRecoveryFunc(ctx, req)
 	}
 	return &qrdbtransport.BarrierRecoveryKeysResponse{
-		Threshold:  req.Threshold,
-		Total:      req.Total,
-		ShareCount: req.Total,
+		Threshold: req.Threshold,
 	}, nil
 }
 
@@ -427,7 +425,6 @@ func TestBarrierInitShamir_Success(t *testing.T) {
 
 	cmd := newBarrierInitShamirCommand()
 	cmd.SetArgs([]string{
-		"--passphrase", "x",
 		"--threshold", "2",
 		"--total", "3",
 		"--so-pin", "SO",
@@ -439,7 +436,6 @@ func TestBarrierInitShamir_Success(t *testing.T) {
 
 	require.NoError(t, cmd.Execute())
 	require.NotNil(t, fc.lastInitShamirReq)
-	assert.Equal(t, "x", string(fc.lastInitShamirReq.Secret))
 	assert.Equal(t, 2, fc.lastInitShamirReq.Threshold)
 	assert.Equal(t, 3, fc.lastInitShamirReq.TotalShares)
 	assert.Equal(t, "SO", fc.lastInitShamirReq.SOPin)
@@ -575,7 +571,6 @@ func TestBarrierRecoveryGenerate_Success(t *testing.T) {
 	cmd := newBarrierRecoveryGenerateCommand()
 	cmd.SetArgs([]string{
 		"--threshold", "3",
-		"--total", "5",
 		"--so-pin", "SO123",
 	})
 	var out bytes.Buffer
@@ -585,7 +580,6 @@ func TestBarrierRecoveryGenerate_Success(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	require.NotNil(t, fc.lastGenRecoveryReq)
 	assert.Equal(t, 3, fc.lastGenRecoveryReq.Threshold)
-	assert.Equal(t, 5, fc.lastGenRecoveryReq.Total)
 	assert.Equal(t, "SO123", fc.lastGenRecoveryReq.SOPin)
 	assert.Contains(t, out.String(), "RECOVERY KEYS GENERATED")
 }
@@ -748,7 +742,6 @@ func cloneBarrierInitShamirReq(req *qrdbtransport.BarrierInitializeShamirRequest
 		return nil
 	}
 	out := *req
-	out.Secret = bytes.Clone(req.Secret)
 	return &out
 }
 
