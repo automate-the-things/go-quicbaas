@@ -29,7 +29,6 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -583,7 +582,7 @@ func TestGRPCPermissions_EveryMethodMapped(t *testing.T) {
 // covers any call that still names it.
 func TestGRPCPermissions_DEKManagementRetired(t *testing.T) {
 	for _, desc := range brokerServiceDescs {
-		if desc.ServiceName == pb.DEKManagement_ServiceDesc.ServiceName {
+		if desc.ServiceName == "quicbaas.kms.v1.DEKManagement" {
 			t.Errorf("brokerServiceDescs still lists the retired service %q", desc.ServiceName)
 		}
 	}
