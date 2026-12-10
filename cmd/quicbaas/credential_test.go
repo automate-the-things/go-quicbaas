@@ -123,6 +123,14 @@ func (f *fakeCredentialClient) CredentialResolveMigrationConflict(_ context.Cont
 	return nil
 }
 
+func (f *fakeCredentialClient) CredentialSetRotationPolicy(_ context.Context, _ *qrdbtransport.CredentialSetRotationPolicyRequest) error {
+	return nil
+}
+
+func (f *fakeCredentialClient) CredentialRotationPolicy(_ context.Context, _ string) (*qrdbtransport.CredentialRotationPolicyResponse, error) {
+	return &qrdbtransport.CredentialRotationPolicyResponse{}, nil
+}
+
 func (f *fakeCredentialClient) CredentialListVersions(ctx context.Context, req *qrdbtransport.CredentialListVersionsRequest) (*qrdbtransport.CredentialListVersionsResponse, error) {
 	f.lastVersionsReq = req
 	if f.listVersionsFunc != nil {
@@ -154,6 +162,14 @@ func (f *fakeCredentialClient) CredentialRetrieve(ctx context.Context, name stri
 		return f.retrieveFunc(ctx, name)
 	}
 	return []byte("secret"), nil
+}
+
+func (f *fakeCredentialClient) CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
+	value, err := f.CredentialRetrieve(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return secure.NewBufferFromBytes(value)
 }
 
 // withFakeCredentialFactory installs fc as the active credential factory

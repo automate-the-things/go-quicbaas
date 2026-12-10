@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"context"
 	"os"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 
