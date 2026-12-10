@@ -218,6 +218,30 @@ func AccountDeleteCommand(accountID string) CommandDef {
 	}
 }
 
+// AccountSetupCommand runs the first-login step, answering its prompts from stdin.
+func AccountSetupCommand(answers string) CommandDef {
+	return CommandDef{
+		Name:          "account setup",
+		Args:          []string{"account", "setup", "--output", "json"},
+		Stdin:         answers,
+		ExpectSuccess: true,
+		Timeout:       30 * time.Second,
+	}
+}
+
+// accountSetupResultFromJSON decodes the account IDs account setup configured
+// and skipped.
+func accountSetupResultFromJSON(t *testing.T, transport Transport, stdout string) (configured, skipped []string) {
+	t.Helper()
+	var result struct {
+		Configured []string `json:"configured"`
+		Skipped    []string `json:"skipped"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &result),
+		"[%s] output is not an account setup result: %s", transport, stdout)
+	return result.Configured, result.Skipped
+}
+
 // =============================================================================
 // Tests
 // =============================================================================
@@ -379,6 +403,50 @@ func TestAgentAccountDefaultProviderAccountSecretRef(t *testing.T) {
 		assertClean(get.Name, stdout, stderr)
 		assert.Equal(t, "active", accountStatusFromJSON(t, runner.transport, stdout),
 			"[%s] default-claude status after its secret reference", runner.transport)
+	})
+}
+
+// TestAgentAccountSetupFirstLogin proves that a new tenant's first login runs
+// account setup, which asks for each default provider account's credential in
+// ID order: an answer activates its account and an empty one leaves it
+// awaiting, a second run asks only for the account still waiting, and no
+// output shows the credential.
+func TestAgentAccountSetupFirstLogin(t *testing.T) {
+	RunForAllTransports(t, "AgentAccountSetupFirstLogin", func(t *testing.T, runner *TestRunner) {
+		runner.ActAsTenantAdmin(UniqueKey("acctsetup"))
+
+		setup := AccountSetupCommand("SECRET-ACCESS-TOKEN\n\n")
+		stdout, stderr, err := runner.Run(setup)
+		if runner.IsSkipped(setup) {
+			return
+		}
+		require.NoError(t, err, "[%s] account setup failed: stdout=%s stderr=%s", runner.transport, stdout, stderr)
+		assertNoCredentialLeak(t, runner.transport, "account setup", stdout)
+		assertNoCredentialLeak(t, runner.transport, "account setup", stderr)
+		configured, skipped := accountSetupResultFromJSON(t, runner.transport, stdout)
+		assert.Equal(t, []string{"default-claude"}, configured, "[%s] configured accounts", runner.transport)
+		assert.Equal(t, []string{"default-codex"}, skipped, "[%s] skipped accounts", runner.transport)
+		assert.Contains(t, stderr, "Credential for default-codex", "[%s] setup prompt", runner.transport)
+
+		for accountID, want := range map[string]string{
+			"default-claude": "active",
+			"default-codex":  "awaiting_credential",
+		} {
+			getStdout, getStderr, err := runner.Run(AccountGetCommand(accountID))
+			require.NoError(t, err, "[%s] get %s failed: stdout=%s stderr=%s", runner.transport, accountID, getStdout, getStderr)
+			assertNoCredentialLeak(t, runner.transport, "account get", getStdout)
+			assertNoCredentialLeak(t, runner.transport, "account get", getStderr)
+			assert.Equal(t, want, accountStatusFromJSON(t, runner.transport, getStdout),
+				"[%s] %s status after account setup", runner.transport, accountID)
+		}
+
+		again := AccountSetupCommand("\n")
+		stdout, stderr, err = runner.Run(again)
+		require.NoError(t, err, "[%s] second account setup failed: stdout=%s stderr=%s", runner.transport, stdout, stderr)
+		configured, skipped = accountSetupResultFromJSON(t, runner.transport, stdout)
+		assert.Empty(t, configured, "[%s] second run configured accounts", runner.transport)
+		assert.Equal(t, []string{"default-codex"}, skipped, "[%s] second run skipped accounts", runner.transport)
+		assert.NotContains(t, stderr, "default-claude", "[%s] second run asked for an active account", runner.transport)
 	})
 }
 
