@@ -532,6 +532,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 		return newObjectStorageAdminHandler(conn).handleRequest(ctx, service, method, req)
 	}
 
+	// ObjectStorage: the objectstorage SDK client's plain Go structs go
+	// through the generated ObjectStorage proto service.
+	if isObjectStorageService(service) {
+		return newObjectStorageHandler(conn).handleRequest(ctx, method, req)
+	}
+
 	// Async().Scheduler(): jobs and workload placement.
 	if isSchedulerService(service) {
 		return handleSchedulerRequest(ctx, conn, method, req)
