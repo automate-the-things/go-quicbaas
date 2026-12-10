@@ -2053,7 +2053,7 @@ func keyAttributesRequestToXKMS(keyID string, req *KeyAttributesRequest) (*kctyp
 	}
 
 	// The request carries no key type: the KMS service's rule applies, so
-	// symmetric keys are secret and asymmetric keys sign.
+	// symmetric keys encrypt (KeyTypeEncryption) and asymmetric keys sign.
 	attrs.KeyType = service.DefaultKeyType(attrs)
 
 	return attrs, nil

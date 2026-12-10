@@ -1621,7 +1621,7 @@ func protoToKeyAttributes(keyID string, req *pb.GenerateKeyRequest) (*kctypes.Ke
 	}
 
 	// KeySpec carries no key type: the KMS service's rule applies, so
-	// symmetric keys are secret and asymmetric keys sign.
+	// symmetric keys encrypt (KeyTypeEncryption) and asymmetric keys sign.
 	attrs.KeyType = service.DefaultKeyType(attrs)
 
 	return attrs, nil

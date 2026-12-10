@@ -74,8 +74,10 @@ Every path that creates a key therefore passes the flag to go-xkms:
 
 The REST, gRPC and MCP import handlers that call `KMSManager.ImportKey`
 directly pass the request's flag the same way. Imported and unwrapped
-symmetric keys are stored as `KeyTypeSecret`, the type generated symmetric
-keys use, so they encrypt and decrypt like generated keys.
+symmetric keys are stored as `KeyTypeEncryption`, the type `DefaultKeyType`
+gives generated symmetric keys, so they encrypt and decrypt like generated
+keys. The key type does not decide export: go-xkms refuses to export a key
+only when its record says `Exportable` is false.
 
 ---
 

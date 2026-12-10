@@ -427,6 +427,7 @@ func TestKMSServer_GenerateKey_KeyType(t *testing.T) {
 		wantType  xkmssdk.KeyType
 	}{
 		{"asymmetric_key_signs", pb.KeyAlgorithm_KEY_ALG_ECDSA_P256, xkmssdk.KeyTypeSigning},
+		{"symmetric_key_encrypts", pb.KeyAlgorithm_KEY_ALG_AES_256_GCM, xkmssdk.KeyTypeEncryption},
 	}
 
 	for _, tt := range tests {

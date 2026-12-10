@@ -645,7 +645,7 @@ func mcpArgsToKeyAttributes(args map[string]interface{}) *kctypes.KeyAttributes 
 		attrs.SymmetricAlgorithm = kctypes.SymmetricAES256GCM
 	}
 
-	// The KMS service's rule: symmetric keys are secret, asymmetric keys sign.
+	// The KMS service's rule: symmetric keys encrypt (KeyTypeEncryption), asymmetric keys sign.
 	attrs.KeyType = service.DefaultKeyType(attrs)
 
 	return attrs
