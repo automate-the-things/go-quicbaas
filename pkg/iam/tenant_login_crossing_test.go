@@ -145,6 +145,7 @@ func registerPasskeyInTenant(t *testing.T, tenantID string, userID uint64, credI
 	if err != nil {
 		t.Fatalf("newWebAuthnFactorWriteThrough: %v", err)
 	}
+	webauthnstores.SeedAccount(t, users, userID, crossingUser, "factory-ui passkey")
 	user := xkmswebauthn.NewDefaultUser(testUserHandle(userID), crossingUser, "factory-ui passkey")
 	if err := users.Save(context.Background(), user); err != nil {
 		t.Fatalf("seed webauthn user: %v", err)

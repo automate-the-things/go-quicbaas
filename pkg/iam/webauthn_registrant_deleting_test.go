@@ -66,6 +66,7 @@ func (s *unreadableUserStore) GetByID(ctx context.Context, userID []byte) (xkmsw
 // seedUserInState stores the account for id in the given lifecycle state.
 func seedUserInState(t *testing.T, users xkmswebauthn.UserStore, id uint64, state Lifecycle) {
 	t.Helper()
+	webauthnstores.SeedAccount(t, users, id, "alice@example.com", "alice's yubikey")
 	user := xkmswebauthn.NewDefaultUser(testUserHandle(id), "alice@example.com", "alice's yubikey")
 	user.SetLifecycle(state)
 	if err := users.Save(context.Background(), user); err != nil {

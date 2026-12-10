@@ -83,6 +83,26 @@ func (c *UserClient) CreateUser(_ context.Context, req *qrdbtransport.CreateUser
 	return cloneUser(user), nil
 }
 
+// Seed stores a new active account under exactly id, with the fields
+// CreateUser sets, so a test can create the qrdb account a WebAuthn user
+// Save then updates. It moves nextID past id; UpdateUser stays an update of
+// an existing record, never an upsert.
+func (c *UserClient) Seed(id uint64, tenantID, email, displayName string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.users[id] = &qrdbtransport.User{
+		ID:        id,
+		Username:  email,
+		Email:     email,
+		Name:      displayName,
+		TenantID:  tenantID,
+		Lifecycle: string(qrdbsdk.LifecycleActive),
+	}
+	if c.nextID <= id {
+		c.nextID = id + 1
+	}
+}
+
 // GetUser returns the user with id.
 func (c *UserClient) GetUser(_ context.Context, id uint64) (*qrdbtransport.User, error) {
 	c.mu.Lock()
