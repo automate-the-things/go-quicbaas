@@ -45,9 +45,16 @@ var sdkBarrierVerbs = map[string]barrierVerb{
 	"BarrierEnableEncryption": {"init", typeOf[*QRDBBarrierEnableEncryptionRequest](), typeOf[*QRDBBarrierEnableEncryptionResponse]()},
 	"BarrierStatus":           {"init", nil, typeOf[*QRDBBarrierStatusResponse]()},
 
-	"BarrierUnseal": {"unseal", typeOf[*QRDBBarrierUnsealRequest](), nil},
+	"BarrierUnseal":           {"unseal", typeOf[*QRDBBarrierUnsealRequest](), nil},
+	"BarrierClusterUnseal":    {"unseal", nil, typeOf[*QRDBClusterSeal]()},
+	"BarrierChangePassphrase": {"unseal", typeOf[*QRDBBarrierChangePassphraseRequest](), nil},
+	"BarrierQuorumBegin":      {"unseal", typeOf[*QRDBQuorumBeginRequest](), typeOf[*QRDBQuorumChallenge]()},
+	"BarrierQuorumSubmit":     {"unseal", typeOf[*QRDBQuorumSubmitRequest](), typeOf[*QRDBQuorumOutcome]()},
 
 	"BarrierSeal": {"seal", nil, nil},
+
+	"BarrierRekeyStart":    {"rekey", typeOf[*QRDBRekeyStartRequest](), typeOf[*QRDBQuorumRound]()},
+	"BarrierOfficerRevoke": {"rekey", typeOf[*QRDBOfficerRevokeRequest](), typeOf[*QRDBQuorumRound]()},
 
 	"BarrierGenerateRecoveryKeys": {"recovery", typeOf[*QRDBBarrierGenerateRecoveryKeysRequest](), typeOf[*QRDBBarrierRecoveryKeysResponse]()},
 	"BarrierDeleteRecoveryKeys":   {"recovery", nil, nil},
