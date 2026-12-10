@@ -325,6 +325,54 @@ func TestObjStoreAdapter_Exists_False(t *testing.T) {
 	assert.False(t, exists)
 }
 
+func TestObjStoreAdapter_Exists_StorageKeyNotFound(t *testing.T) {
+	ctx := context.Background()
+	puts := 0
+	mock := &mockObjStore{
+		getFunc: func(key string) (io.ReadCloser, error) {
+			return nil, api.NewStorageKeyNotFoundError("test", key)
+		},
+		putFunc: func(key string, data io.Reader) error {
+			puts++
+			return nil
+		},
+	}
+
+	adapter := NewObjStoreAdapter(mock)
+	exists, err := adapter.Exists(ctx, "missing-key")
+	require.NoError(t, err)
+	assert.False(t, exists)
+
+	stored, err := adapter.PutIfAbsent(ctx, "missing-key", []byte("v"))
+	require.NoError(t, err)
+	assert.True(t, stored)
+	assert.Equal(t, 1, puts)
+}
+
+func TestObjStoreAdapter_PutIfAbsent_LocalProvider(t *testing.T) {
+	ctx := context.Background()
+	store, err := objectstore.New("local", map[string]string{"path": t.TempDir()})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	adapter := NewObjStoreAdapter(store)
+	stored, err := adapter.PutIfAbsent(ctx, "new-key", []byte("first"))
+	require.NoError(t, err)
+	assert.True(t, stored)
+
+	got, err := adapter.Get(ctx, "new-key")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("first"), got)
+
+	stored, err = adapter.PutIfAbsent(ctx, "new-key", []byte("second"))
+	require.NoError(t, err)
+	assert.False(t, stored)
+
+	got, err = adapter.Get(ctx, "new-key")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("first"), got)
+}
+
 func TestObjStoreAdapter_Exists_Error(t *testing.T) {
 	ctx := context.Background()
 	expectedErr := errors.New("exists error")
