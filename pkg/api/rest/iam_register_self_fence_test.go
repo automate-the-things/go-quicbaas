@@ -58,3 +58,26 @@ func TestRegistrationFence_StaleFinisherAfterTakeoverNeitherFinishesNorDeletes(t
 	assert.Empty(t, tenantIDs(t, handler), "the live cleanup removes the tenant")
 	assert.Empty(t, usersIn(t, handler, claimRaceTenant), "the live cleanup removes the account")
 }
+
+func TestRegistrationFence_LostDiscardClaimDeletesNoAccount(t *testing.T) {
+	ctx := context.Background()
+	handler := setupSelfRegHandler(t, brokerSelfRegConfig())
+	svc := handler.server.service.(*selfRegService)
+	newXKMSCeremony(svc, true)
+	selfRegBegin(t, handler, "Acme Inc", "jane@acme.example")
+	users := usersIn(t, handler, claimRaceTenant)
+	require.Len(t, users, 1)
+
+	// cleanup-A's discarding claim lapsed and cleanup-B took it over.
+	stale := claimFor(t, svc, iam.SelfRegistrationDiscarding, "cleanup-A", time.Now().Add(-2*registrationClaimLease))
+	claimFor(t, svc, iam.SelfRegistrationDiscarding, "cleanup-B", time.Time{})
+
+	// cleanup-A's removal is refused as lost before it deletes anything.
+	err := removeRegistration(ctx, svc.tenants, svc.store, &registrationSession{tenantID: claimRaceTenant, userID: users[0].ID}, stale)
+	require.True(t, registrationClaimLost(err), "stale cleanup must be lost, got %v", err)
+
+	kept := usersIn(t, handler, claimRaceTenant)
+	require.Len(t, kept, 1, "a cleanup whose claim was taken over deletes no account")
+	assert.Equal(t, iam.LifecyclePending, kept[0].Lifecycle)
+	assert.Equal(t, []string{claimRaceTenant}, tenantIDs(t, handler), "a cleanup whose claim was taken over deletes no tenant")
+}

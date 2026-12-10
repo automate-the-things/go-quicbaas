@@ -110,6 +110,33 @@ func TestSelfRegistrationFencedDiscardRemovesTenant(t *testing.T) {
 	})
 }
 
+func TestSelfRegistrationCommitDiscardIsFencedAndRemovesNothing(t *testing.T) {
+	forEachClaimStore(t, func(t *testing.T, s selfRegistrationClaimTestStorage) {
+		ctx := context.Background()
+		seedSelfRegTenant(t, s, true)
+		mgr := NewDefaultTenantManager(s)
+
+		// discard-a's lease lapsed and discard-b took the registration over.
+		stale := claimAt(t, mgr, SelfRegistrationDiscarding, "discard-a", time.Now().Add(-2*time.Minute))
+		live := claimAt(t, mgr, SelfRegistrationDiscarding, "discard-b", time.Now())
+
+		err := mgr.CommitSelfRegistrationDiscard(ctx, selfRegClaimTenant, stale)
+		requireClaimReason(t, err, SelfRegistrationClaimLost)
+		requireRegistrationHeldBy(t, mgr, SelfRegistrationDiscarding, "discard-b")
+
+		if err := mgr.CommitSelfRegistrationDiscard(ctx, selfRegClaimTenant, live); err != nil {
+			t.Fatalf("live commit: %v", err)
+		}
+		got, err := mgr.GetTenant(ctx, selfRegClaimTenant)
+		if err != nil {
+			t.Fatalf("tenant removed by a commit that only records the discard: %v", err)
+		}
+		if got.SelfRegistration == nil || got.SelfRegistration.State != SelfRegistrationDiscarded {
+			t.Fatalf("state after commit = %+v, want %s", got.SelfRegistration, SelfRegistrationDiscarded)
+		}
+	})
+}
+
 func TestSelfRegistrationCommittedDiscardRefusesFinish(t *testing.T) {
 	now := time.Now()
 	committed := &Tenant{ID: selfRegClaimTenant, SelfRegistration: &TenantSelfRegistration{

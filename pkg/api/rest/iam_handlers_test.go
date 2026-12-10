@@ -80,6 +80,10 @@ func (m *testTenantManager) DiscardSelfRegistration(ctx context.Context, id stri
 	return iam.NewDefaultTenantManager(m.storage).DiscardSelfRegistration(ctx, id, fence)
 }
 
+func (m *testTenantManager) CommitSelfRegistrationDiscard(ctx context.Context, id string, fence iam.SelfRegistrationFence) error {
+	return iam.NewDefaultTenantManager(m.storage).CommitSelfRegistrationDiscard(ctx, id, fence)
+}
+
 func (m *testTenantManager) CreateTenant(ctx context.Context, opts iam.CreateTenantOptions) (*iam.Tenant, error) {
 	m.lastCreateOpts = opts
 	tenant := &iam.Tenant{
