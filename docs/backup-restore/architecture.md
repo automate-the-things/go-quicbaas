@@ -1280,6 +1280,8 @@ backups/
 }
 ```
 
+metadata.json holds only the descriptive fields above. Shard data lives only in the data object, encrypted when the backup is, and no key material is ever written to metadata. Restore and verify refuse metadata in the earlier backup format (metadata that carries shard data or a field this schema does not define) with an unsupported backup format error; take a new backup after upgrading.
+
 ### ShardSnapshot Structure
 
 Each shard snapshot contains:

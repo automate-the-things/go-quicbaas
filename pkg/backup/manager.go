@@ -492,7 +492,7 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 	}
 
 	// Get metadata to know compression and encryption
-	metadata, err := m.getBackupMetadata(ctx, backupID)
+	metadata, err := m.getRestorableMetadata(ctx, backupID)
 	if err != nil {
 		m.metrics.restoreErrors.Inc()
 		return api.NewOperationFailedError("get backup metadata", err)
@@ -664,7 +664,7 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 	}
 
 	// Step 1: Load backup metadata from storage using go-objstore
-	metadata, err := m.getBackupMetadata(ctx, backupID)
+	metadata, err := m.getRestorableMetadata(ctx, backupID)
 	if err != nil {
 		result.Valid = false
 		result.ChecksumValid = false
@@ -1331,6 +1331,35 @@ func (m *BackupManager) getBackupMetadata(ctx context.Context, backupID string) 
 	var backup Backup
 	if err := json.NewDecoder(reader).Decode(&backup); err != nil {
 		return nil, api.NewDecodeError("backup.getBackupMetadata", "backup metadata", err)
+	}
+
+	return &backup, nil
+}
+
+// getRestorableMetadata reads a backup's stored metadata for restore and verify and refuses it unless it is in the current backup format.
+func (m *BackupManager) getRestorableMetadata(ctx context.Context, backupID string) (*Backup, error) {
+	if backupID == "" {
+		return nil, api.NewRequiredFieldError("backup ID")
+	}
+
+	reader, err := m.backend.GetWithContext(ctx, m.metadataKey(backupID))
+	if err != nil {
+		return nil, api.NewOperationFailedError("get backup metadata", err)
+	}
+	defer reader.Close()
+
+	raw, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, api.NewOperationFailedError("read backup metadata", err)
+	}
+
+	var backup Backup
+	if err := json.Unmarshal(raw, &backup); err != nil {
+		return nil, api.NewDecodeError("backup.getBackupMetadata", "backup metadata", err)
+	}
+
+	if err := checkStoredMetadataFormat(backupID, raw); err != nil {
+		return nil, err
 	}
 
 	return &backup, nil

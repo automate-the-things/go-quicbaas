@@ -2034,7 +2034,7 @@ func TestRestoreBackup_InvalidCompressionType(t *testing.T) {
 
 	// Modify metadata to have invalid compression
 	backup.Compression = "invalid-compression"
-	metadataBytes, err := json.Marshal(backup)
+	metadataBytes, err := json.Marshal(backupMetadataOnly(backup))
 	require.NoError(t, err)
 	require.NoError(t, mockBackend.PutWithContext(ctx, manager.metadataKey(backup.ID), bytes.NewReader(metadataBytes)))
 
@@ -2306,7 +2306,7 @@ func TestRestoreBackup_EncryptionError(t *testing.T) {
 
 	// Modify metadata to have invalid encryption
 	backup.Encryption = "invalid-encryption"
-	metadataBytes, err := json.Marshal(backup)
+	metadataBytes, err := json.Marshal(backupMetadataOnly(backup))
 	require.NoError(t, err)
 	require.NoError(t, mockBackend.PutWithContext(ctx, manager.metadataKey(backup.ID), bytes.NewReader(metadataBytes)))
 

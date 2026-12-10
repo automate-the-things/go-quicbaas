@@ -13,6 +13,34 @@
 
 package backup
 
+import (
+	"bytes"
+	"encoding/json"
+)
+
+// checkStoredMetadataFormat refuses stored metadata that is not in the current backup format: a field the format does not define (decoded strictly) or a shard that carries data. There is no compatibility path for the earlier format.
+func checkStoredMetadataFormat(backupID string, raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var stored Backup
+	if err := dec.Decode(&stored); err != nil {
+		return &UnsupportedBackupFormatError{
+			BackupID: backupID,
+			Reason:   "metadata has a field the backup format does not define",
+			Cause:    err,
+		}
+	}
+	for _, shard := range stored.Shards {
+		if shard != nil && len(shard.Data) > 0 {
+			return &UnsupportedBackupFormatError{
+				BackupID: backupID,
+				Reason:   "metadata carries shard data",
+			}
+		}
+	}
+	return nil
+}
+
 // backupMetadataOnly returns the copy of a backup that is stored as metadata.json: every shard keeps its ID, index, term, checksum and size but not its Data, which is stored only in the data object (encrypted when the backup is). It never modifies b.
 func backupMetadataOnly(b *Backup) *Backup {
 	meta := *b

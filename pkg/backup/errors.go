@@ -172,3 +172,22 @@ type NonceTooShortError struct {
 func (e *NonceTooShortError) Error() string {
 	return fmt.Sprintf("data too short for nonce: expected at least %d bytes, got %d", e.Expected, e.Actual)
 }
+
+// UnsupportedBackupFormatError reports stored backup metadata that is not in the current backup format: it carries shard data or a field the format does not define. Such a backup is not restored.
+type UnsupportedBackupFormatError struct {
+	BackupID string // Backup whose metadata was refused
+	Reason   string // Why the metadata is not in the current format
+	Cause    error  // Underlying decode error, if any
+}
+
+func (e *UnsupportedBackupFormatError) Error() string {
+	msg := "backup " + e.BackupID + " is in an unsupported backup format: " + e.Reason
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg + "; it cannot be restored"
+}
+
+func (e *UnsupportedBackupFormatError) Unwrap() error {
+	return e.Cause
+}
