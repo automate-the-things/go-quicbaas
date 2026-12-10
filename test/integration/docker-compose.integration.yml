@@ -415,6 +415,10 @@ services:
       - QUICBAAS_KMS_BACKEND=software
       # Enable Secrets engine
       - QUICBAAS_SECRETS_ENABLED=true
+      # At-rest encryption: secrets require a seal; passphrase strategy, auto-unsealed on startup.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=integration-test-passphrase
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service
@@ -539,6 +543,10 @@ services:
       - QUICBAAS_KMS_BACKEND=software
       # Enable Secrets engine
       - QUICBAAS_SECRETS_ENABLED=true
+      # At-rest encryption: secrets require a seal; passphrase strategy, auto-unsealed on startup.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=integration-test-passphrase
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service
@@ -665,6 +673,10 @@ services:
       - QUICBAAS_KMS_BACKEND=software
       # Enable Secrets engine
       - QUICBAAS_SECRETS_ENABLED=true
+      # At-rest encryption: secrets require a seal; passphrase strategy, auto-unsealed on startup.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=integration-test-passphrase
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service
@@ -780,6 +792,7 @@ services:
       - QUICBAAS_SECURITY_TLS_ENABLED=true
       - QUICBAAS_KMS_ENABLED=true
       - QUICBAAS_KMS_BACKEND=software
+      # Left unsealed on purpose: the CLI suite proves secrets are refused here.
       - QUICBAAS_SECRETS_ENABLED=true
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_BOOTSTRAP_ADMIN_PIV_CERT_PATH=/etc/quicbaas/certs/admin.crt
@@ -889,6 +902,10 @@ services:
       - QUICBAAS_KMS_BACKEND=software
       # Enable Secrets engine
       - QUICBAAS_SECRETS_ENABLED=true
+      # At-rest encryption: secrets require a seal; passphrase strategy, auto-unsealed on startup.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=integration-test-passphrase
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service
@@ -1003,6 +1020,10 @@ services:
       - QUICBAAS_KMS_BACKEND=software
       # Enable Secrets engine
       - QUICBAAS_SECRETS_ENABLED=true
+      # At-rest encryption: secrets require a seal; passphrase strategy, auto-unsealed on startup.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=integration-test-passphrase
       # Enable Vector service
       - QUICBAAS_VECTOR_ENABLED=true
       # Enable Scheduler service
