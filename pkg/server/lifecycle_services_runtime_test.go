@@ -405,6 +405,91 @@ func TestContainerLauncher_RemovesContainerWhenImageVerificationFails(t *testing
 	}
 }
 
+// TestLifecycleServicesLauncher_HaltErrorPaths covers Halt on a service
+// placed on another node, on a node with no name, on a container already
+// gone and with no credential root.
+func TestLifecycleServicesLauncher_HaltErrorPaths(t *testing.T) {
+	cases := []struct {
+		name    string
+		node    string
+		svcNode string
+		missing bool
+		noRoot  bool
+		wantErr bool
+	}{
+		{name: "other node", node: testServiceNode, svcNode: "node-elsewhere", wantErr: true},
+		{name: "no local node", node: "", svcNode: testServiceNode, wantErr: true},
+		{name: "container already gone", node: testServiceNode, svcNode: testServiceNode, missing: true},
+		{name: "no credential root", node: testServiceNode, svcNode: testServiceNode, noRoot: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := &fakeServiceContainers{missing: tc.missing}
+			l := testLauncher(t, engine)
+			l.node = tc.node
+			if tc.noRoot {
+				l.credentialRoot = ""
+			}
+			err := l.Halt(context.Background(), &serviceplane.Service{Tenant: "acme", Name: "web", Node: tc.svcNode})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Halt: err = %v, want error %v", err, tc.wantErr)
+			}
+			if tc.wantErr {
+				var unreachable *ServiceNodeUnreachableError
+				if !errors.As(err, &unreachable) {
+					t.Fatalf("Halt: err = %v, want ServiceNodeUnreachableError", err)
+				}
+				if len(engine.stopped) != 0 {
+					t.Fatalf("Halt stopped %v on a node that does not own the service", engine.stopped)
+				}
+			}
+		})
+	}
+}
+
+// TestLifecycleServicesLauncher_RunningErrorPaths covers Running on a
+// missing container, an exited one, an inspect failure and a service the
+// node does not own.
+func TestLifecycleServicesLauncher_RunningErrorPaths(t *testing.T) {
+	inspectErr := errors.New("inspect failed")
+	cases := []struct {
+		name       string
+		svcNode    string
+		engine     *fakeServiceContainers
+		want       bool
+		wantErr    error
+		wantRefuse bool
+	}{
+		{name: "running", svcNode: testServiceNode, engine: &fakeServiceContainers{}, want: true},
+		{name: "missing container", svcNode: testServiceNode, engine: &fakeServiceContainers{missing: true}},
+		{name: "exited", svcNode: testServiceNode, engine: &fakeServiceContainers{exited: true}},
+		{name: "inspect failure", svcNode: testServiceNode, engine: &fakeServiceContainers{inspectErr: inspectErr}, want: true, wantErr: inspectErr},
+		{name: "other node", svcNode: "node-elsewhere", engine: &fakeServiceContainers{}, wantRefuse: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := testLauncher(t, tc.engine)
+			got, err := l.Running(context.Background(), &serviceplane.Service{Tenant: "acme", Name: "web", Node: tc.svcNode})
+			if tc.wantRefuse {
+				var unreachable *ServiceNodeUnreachableError
+				if !errors.As(err, &unreachable) {
+					t.Fatalf("Running: err = %v, want ServiceNodeUnreachableError", err)
+				}
+				if len(tc.engine.inspected) != 0 {
+					t.Fatalf("Running inspected %v on a node that does not own the service", tc.engine.inspected)
+				}
+				return
+			}
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Fatalf("Running: err = %v, want %v", err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Fatalf("Running = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 type failingStop struct{ fakeServiceContainers }
 
 func (f *failingStop) Stop(context.Context, string) error { return errors.New("engine down") }
