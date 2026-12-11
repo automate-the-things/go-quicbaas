@@ -40,7 +40,7 @@ func TestListAdminAssignments_WithFilters(t *testing.T) {
 	})
 	assert.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodGet,
+	req := newSystemRequest(http.MethodGet,
 		"/api/v1/admin/assignments?limit=10&offset=0&user_id=50001&tenant_id=t1&admin_role=tenant_admin&active_only=true", nil)
 	req = req.WithContext(tenantctx.WithSystem(req.Context()))
 	w := httptest.NewRecorder()
@@ -118,7 +118,7 @@ func TestListActiveImpersonations_Success(t *testing.T) {
 	handler, _ := newTestIAMHandler(t)
 
 	w := httptest.NewRecorder()
-	r := withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil), map[string]string{"user_id": "30001"})
+	r := withChiParams(newSystemRequest(http.MethodGet, "/x", nil), map[string]string{"user_id": "30001"})
 	handler.ListActiveImpersonations(w, r)
 	assert.Equal(t, http.StatusOK, w.Code)
 }
