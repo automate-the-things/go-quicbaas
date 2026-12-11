@@ -82,7 +82,6 @@
   import CertificatesView from './security/CertificatesView.svelte';
   import TrustView from './security/TrustView.svelte';
   import CryptoView from './security/CryptoView.svelte';
-  import DEKView from './security/DEKView.svelte';
   import DynamicSecretsView from './security/DynamicSecretsView.svelte';
   import BarrierView from './security/BarrierView.svelte';
   import TenantBarrierView from './security/TenantBarrierView.svelte';
@@ -163,7 +162,6 @@
     FileBadge,
     ShieldCheck,
     Binary,
-    KeySquare,
     Timer,
     Inbox,
   } from 'lucide-svelte';
@@ -257,7 +255,6 @@
         { id: 'certificates', label: 'Certificates', icon: FileBadge,  implemented: true },
         { id: 'trust',     label: 'Trust',     icon: ShieldCheck, implemented: true },
         { id: 'crypto',    label: 'Crypto Console', icon: Binary, implemented: true },
-        { id: 'dek',       label: 'DEKs',      icon: KeySquare, implemented: true },
         { id: 'dynamic-secrets', label: 'Dynamic Secrets', icon: Timer, implemented: true },
         { id: 'barrier',   label: 'Barrier',   icon: Lock,     implemented: true },
         { id: 'tenant-barrier', label: 'Tenant Barrier', icon: LockKeyhole, implemented: true },
@@ -749,9 +746,6 @@
             {:else if routerStore.name === 'crypto'}
               <li class="text-base-content/40">Security</li>
               <li class="font-medium">Crypto Console</li>
-            {:else if routerStore.name === 'dek'}
-              <li class="text-base-content/40">Security</li>
-              <li class="font-medium">DEKs</li>
             {:else if routerStore.name === 'dynamic-secrets'}
               <li class="text-base-content/40">Security</li>
               <li class="font-medium">Dynamic Secrets</li>
@@ -1101,11 +1095,6 @@
       {:else if routerStore.name === 'crypto'}
         <div class="flex-1 overflow-y-auto">
           <CryptoView />
-        </div>
-
-      {:else if routerStore.name === 'dek'}
-        <div class="flex-1 overflow-y-auto">
-          <DEKView />
         </div>
 
       {:else if routerStore.name === 'dynamic-secrets'}
