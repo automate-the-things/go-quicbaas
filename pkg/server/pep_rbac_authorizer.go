@@ -36,6 +36,9 @@ import (
 // client.
 type qrdbPEPRBACAuthorizer struct {
 	server *Server
+	// rbac is nil in production: Authorize resolves the node's RBAC client
+	// on every call. A test sets it to a double.
+	rbac qrdbtransport.RBACClient
 }
 
 // newQRDBPEPRBACAuthorizer builds the RBAC fallback authorizer PEPService /
@@ -63,6 +66,9 @@ func (e *QRDBNodeClientUnavailableError) Error() string {
 // system-tenant cross-scope rule, and the same SO deny-list every other
 // qrdb-fronted authorization path observes.
 func (a *qrdbPEPRBACAuthorizer) Authorize(ctx context.Context, subject *iam.Subject, resource, action string) error {
+	if a.rbac != nil {
+		return a.rbac.Authorize(ctx, subjectToQRDBIdentity(subject), resource, action)
+	}
 	node := a.server.GetQRDBNodeClient()
 	if node == nil {
 		return &QRDBNodeClientUnavailableError{}
@@ -88,16 +94,9 @@ func (a *qrdbPEPRBACAuthorizer) AuthorizeAttributed(ctx context.Context, subject
 	if err := a.Authorize(ctx, subject, resource, action); err != nil {
 		return "", "", err
 	}
-	if hook := pepAfterDecisionHook; hook != nil {
-		hook()
-	}
 	policy, rule := a.AllowedBy(ctx, subject, resource, action)
 	return policy, rule, nil
 }
-
-// pepAfterDecisionHook, when set by a test, runs in AuthorizeAttributed
-// between the decision and its attribution. It is nil outside tests.
-var pepAfterDecisionHook func()
 
 var _ iam.AttributedAuthorizer = (*qrdbPEPRBACAuthorizer)(nil)
 

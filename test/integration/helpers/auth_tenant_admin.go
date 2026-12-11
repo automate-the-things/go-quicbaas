@@ -166,15 +166,15 @@ func deleteTenantAsSystemAdmin(ctx context.Context, baseURL, tenantID string) er
 // since go-quicbaas#2342 a system caller acts in the tenant the URL names,
 // re-authorized there through the tenant lift. The user holds no role: the
 // caller grants whatever the principal is for.
-func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
-	certPEM, keyPEM, err = IssueTenantClientCert(ctx, tenantID)
+func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, principal, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
+	certPEM, keyPEM, err = issueTenantClientCertAs(ctx, tenantID, principal)
 	if err != nil {
 		return "", nil, nil, &TenantAdminCertError{TenantID: tenantID, Cause: err}
 	}
 
 	// The create-user response carries the one-time invite_token.
-	email := fmt.Sprintf("tenant-admin-%s@integration.test", sanitizeTenantID(tenantID))
-	userID, inviteToken, err := createTenantAdminUser(ctx, baseURL, tenantID, email, adminBearer)
+	email := fmt.Sprintf("%s-%s@integration.test", principal, sanitizeTenantID(tenantID))
+	userID, inviteToken, err := createTenantAdminUser(ctx, baseURL, tenantID, principal, email, adminBearer)
 	if err != nil {
 		return "", nil, nil, &TenantProvisionError{Step: "create user", TenantID: tenantID, Cause: err}
 	}
@@ -231,6 +231,25 @@ func (e *MissingResponseFieldError) Error() string {
 }
 
 func IssueTenantClientCert(ctx context.Context, tenantID string) (certPEM, keyPEM []byte, err error) {
+	return issueTenantClientCertAs(ctx, tenantID, tenantAdminPrincipal)
+}
+
+// tenantAdminPrincipal and tenantOperatorPrincipal are the name prefixes of
+// the PIV identities the helpers enrol: the tenant admin's certificate
+// CommonName is "tenant-admin@<tenant>"; any other principal's CommonName is
+// its username "<principal>-<tenant>", because qrdb resolves an mTLS caller's
+// account by CommonName == username. The email is
+// "<principal>-<tenant>@integration.test" and the username
+// "<principal>-<tenant>". A tenant operator enrolled in a
+// tenant that already has its tenant admin must not reuse the admin's names.
+const (
+	tenantAdminPrincipal    = "tenant-admin"
+	tenantOperatorPrincipal = "tenant-operator"
+)
+
+// issueTenantClientCertAs issues a client certificate for the named principal
+// in the tenant.
+func issueTenantClientCertAs(ctx context.Context, tenantID, principal string) (certPEM, keyPEM []byte, err error) {
 	// Verify the fixture trust anchor is loadable before continuing, so a
 	// missing container mount fails here rather than at TLS handshake time.
 	if _, err := IntegrationCertPool(); err != nil {
@@ -243,9 +262,14 @@ func IssueTenantClientCert(ctx context.Context, tenantID string) (certPEM, keyPE
 	}
 
 	sanitized := sanitizeTenantID(tenantID)
+	commonName := principal + "@" + tenantID
+	if principal != tenantAdminPrincipal {
+		// The username createTenantAdminUser gives this principal.
+		commonName = principal + "-" + sanitized
+	}
 	issued, err := authority.IssueClient(ctx, certfixture.ClientFixture{
-		CommonName:   "tenant-admin@" + tenantID,
-		Email:        fmt.Sprintf("tenant-admin-%s@integration.test", sanitized),
+		CommonName:   commonName,
+		Email:        fmt.Sprintf("%s-%s@integration.test", principal, sanitized),
 		TenantID:     sanitized,
 		ValidityDays: 1,
 	})
@@ -259,11 +283,15 @@ func IssueTenantClientCert(ctx context.Context, tenantID string) (certPEM, keyPE
 // tenant admin's bearer and returns the user ID and the one-time invite token.
 // The user is provisioned with auth_methods=["piv"] so the PIV activation
 // path is expected.
-func createTenantAdminUser(ctx context.Context, baseURL, tenantID, email, adminBearer string) (userID, inviteToken string, err error) {
+func createTenantAdminUser(ctx context.Context, baseURL, tenantID, principal, email, adminBearer string) (userID, inviteToken string, err error) {
+	displayName := "Tenant Admin (" + tenantID + ")"
+	if principal != tenantAdminPrincipal {
+		displayName = principal + " (" + tenantID + ")"
+	}
 	reqBody := map[string]interface{}{
 		"email":        email,
-		"username":     "tenant-admin-" + sanitizeTenantID(tenantID),
-		"name":         "Tenant Admin (" + tenantID + ")",
+		"username":     principal + "-" + sanitizeTenantID(tenantID),
+		"name":         displayName,
 		"enabled":      true,
 		"auth_methods": []string{"piv"},
 	}
@@ -354,6 +382,10 @@ func postLoginWithCert(ctx context.Context, baseURL string, certPEM, keyPEM []by
 		},
 	}
 
+	// A tenant-scoped cert login is served by quicbaas's OIDC-session
+	// PIVLogin at /api/v1/iam/login/piv (pkg/api/rest/routes_iam.go). On a
+	// composed node /api/v1/auth/login/piv belongs to xkms's module, which
+	// does not resolve a tenant-scoped user and rejects it with 401.
 	endpoint := baseURL + "/api/v1/iam/login/piv"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {

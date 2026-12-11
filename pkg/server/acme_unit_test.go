@@ -49,6 +49,31 @@ func TestAcmeBaseURI(t *testing.T) {
 	}
 }
 
+func TestAcmeBaseURI_UsesSharedBindHost(t *testing.T) {
+	cases := []struct{ name, host, bind, want string }{
+		{"loopback host, shared bind host", "127.0.0.1", "node1.internal", "https://node1.internal:28084"},
+		{"explicit host kept", "auth.example.com", "node1.internal", "https://auth.example.com:28084"},
+		// acmeBaseURI's own canonicalisation leaves 127.0.0.1 as is.
+		{"wildcard bind keeps the configured host", "127.0.0.1", "0.0.0.0", "https://127.0.0.1:28084"},
+		{"wildcard bind with empty host keeps localhost", "", "0.0.0.0", "https://localhost:28084"},
+		{"IPv6 bind is bracketed", "", "fd00::5", "https://[fd00::5]:28084"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Server{config: &config.Config{}}
+			s.config.Server.Host = tc.host
+			s.config.Server.REST.Enabled = true
+			s.config.Server.GRPC.Enabled = true
+			s.config.Server.REST.BindAddress = tc.bind
+			s.config.Server.GRPC.BindAddress = tc.bind
+			s.config.Server.REST.Port = 28084
+			if got := s.acmeBaseURI(); got != tc.want {
+				t.Fatalf("acmeBaseURI() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // buildACMEService returns (nil, nil) — "ACME not configured" — when its
 // prerequisites are absent, and never errors on those benign paths.
 func TestBuildACMEService_NotConfigured(t *testing.T) {

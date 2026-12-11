@@ -20,6 +20,7 @@ import (
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/qrdbcluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/quic"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
@@ -46,6 +47,12 @@ type ClusterManagementService interface {
 	Operations() OperationsClient
 	Cache() CacheClient
 	Registry() RegistryClient
+	// QRDBCluster returns go-qrdb's cluster membership and rebalance
+	// clients. The caller's bearer rides each call over gRPC and Unix;
+	// with credentials set, REST, QUIC and MCP get Unimplemented. Rebalance
+	// is nil when the transport has no rebalance service (on the embedded
+	// transport unless QRDBEmbeddedServicers.Rebalance is set).
+	QRDBCluster() (*qrdbcluster.Clients, error)
 }
 
 // SecurityService provides security and encryption operations including
@@ -95,6 +102,11 @@ type SecurityService interface {
 	// seam. It is always non-nil; AttestContainer reports a typed
 	// not-configured error until an embedder registers an attestor.
 	Attestation() AttestationService
+
+	// TPMPolicy returns the go-xkms TPM-policy client: named policies,
+	// their PCR captures and approvals, and the objects assigned to them,
+	// served on every transport. It is always non-nil.
+	TPMPolicy() XKMSTPMPolicyService
 
 	// SSH exposes SSH key, known-hosts, and authorized-keys management.
 	// This is the single canonical SDK entry point for the SSH surface —
@@ -250,6 +262,11 @@ func (s *clusterManagementService) Operations() OperationsClient { return s.c.Op
 func (s *clusterManagementService) Cache() CacheClient           { return s.c.Cache() }
 func (s *clusterManagementService) Registry() RegistryClient     { return s.c.Registry() }
 
+// QRDBCluster delegates to the client's QRDBCluster.
+func (s *clusterManagementService) QRDBCluster() (*qrdbcluster.Clients, error) {
+	return s.c.QRDBCluster()
+}
+
 // securityService delegates SecurityService methods to the underlying client.
 // The new Auth() returns an AuthService that composes the existing AuthClient
 // plus FIDO2/PIV/Devices/Factors sub-services. ACME(), Trust(), and
@@ -266,6 +283,8 @@ type securityService struct {
 
 	attestationOnce sync.Once
 	attestationSvc  AttestationService
+	tpmPolicyOnce   sync.Once
+	tpmPolicySvc    XKMSTPMPolicyService
 
 	sshOnce     sync.Once
 	sshSvc      SSHService
@@ -801,6 +820,11 @@ type XKMSBarrierService = xkmstransport.BarrierService
 // XKMSPIVService is a re-export of the go-xkms PIVService interface
 // for Personal Identity Verification operations.
 type XKMSPIVService = xkmstransport.PIVService
+
+// XKMSTPMPolicyService is a re-export of the go-xkms TPMPolicyService
+// interface: named TPM policies, their approvals and the objects bound to
+// them.
+type XKMSTPMPolicyService = xkmstransport.TPMPolicyService
 
 // XKMSFIDO2Service is a re-export of the go-xkms FIDO2Service interface
 // for FIDO2/WebAuthn operations.

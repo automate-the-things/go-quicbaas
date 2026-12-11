@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	quicbaasErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -422,6 +423,55 @@ func TestKMSService_ImportKey_RefusesReservedTenantNamespace(t *testing.T) {
 	require.Contains(t, err.Error(), "reserved tenant namespace")
 	require.False(t, imported, "a refused import must never reach the manager")
 	require.Empty(t, mgr.keys, "a refused import must write nothing")
+}
+
+// TestKMSService_GenerateKey_RefusesReservedTenantNamespace proves a key
+// generated outside a tenant cannot take a name inside the "tenant/"
+// namespace, where it would collide with a tenant's own key.
+func TestKMSService_GenerateKey_RefusesReservedTenantNamespace(t *testing.T) {
+	mgr := newMockKMSManager()
+	generated := false
+	mgr.generateKeyFn = func(_ context.Context, _ *xkmssdk.KeyAttributes) (interface{}, error) {
+		generated = true
+		return nil, nil
+	}
+	svc := newKMSService(mgr, nil)
+
+	resp, err := svc.GenerateKey(context.Background(), &GenerateKeyRequest{
+		Name:          kmsTenantKeyPrefix + "t1/k",
+		KeyAttributes: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
+		Usage:         []KeyUsage{KeyUsageEncrypt, KeyUsageDecrypt},
+	})
+
+	require.Error(t, err)
+	require.Nil(t, resp)
+	require.True(t, IsInvalidInput(err), "the refusal must carry the invalid-input code, got %v", err)
+	require.Contains(t, err.Error(), "reserved tenant namespace")
+	require.False(t, generated, "a refused generate must never reach the manager")
+	require.Empty(t, mgr.keys, "a refused generate must write nothing")
+}
+
+// TestKMSService_GenerateKey_TenantNamePrefixInsideTenant checks that a
+// tenant may name a key "tenant/...": it is stored under the tenant's own
+// prefix and cannot reach another tenant's keys.
+func TestKMSService_GenerateKey_TenantNamePrefixInsideTenant(t *testing.T) {
+	mgr := newMockKMSManager()
+	svc := newKMSService(mgr, nil)
+	ownerCtx := tenantctx.WithTenant(context.Background(), scopeOwnerTenant)
+	name := kmsTenantKeyPrefix + "reports"
+
+	resp, err := svc.GenerateKey(ownerCtx, &GenerateKeyRequest{
+		Name:          name,
+		KeyAttributes: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
+		Usage:         []KeyUsage{KeyUsageEncrypt, KeyUsageDecrypt},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Contains(t, mgr.keys, tenantScopedKeyID(scopeOwnerTenant, name), "the key is stored under the tenant's own prefix")
+
+	got, err := svc.GetKey(ownerCtx, &GetKeyRequest{KeyID: name})
+	require.NoError(t, err)
+	require.NotNil(t, got)
 }
 
 // startOwnerReencryption starts a re-encryption in the owner tenant. The

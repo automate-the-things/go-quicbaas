@@ -17,15 +17,19 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -109,6 +113,33 @@ var _ service.SessionManager = (*mockSessionManager)(nil)
 type sessionMockService struct {
 	mockService
 	sessionMgr service.SessionManager
+	accounts   sessionCallerAccounts
+}
+
+// ResolveCallerAccount makes sessionMockService a service.CallerAccountResolver.
+func (m *sessionMockService) ResolveCallerAccount(ctx context.Context, subject interfaces.Subject) (uint64, error) {
+	return m.accounts.ResolveCallerAccount(ctx, subject)
+}
+
+// sessionCallerAccounts resolves a caller in the real resolver's order: a
+// verified UserID wins, otherwise "tenant/subject" names the account, and a
+// subject it cannot place is refused.
+type sessionCallerAccounts map[string]uint64
+
+func (f sessionCallerAccounts) ResolveCallerAccount(_ context.Context, subject interfaces.Subject) (uint64, error) {
+	if subject.UserID != 0 {
+		return subject.UserID, nil
+	}
+	if subject.IDKind != interfaces.SubjectIDUnresolved {
+		if userID, ok := f[subject.TenantID+"/"+subject.ID]; ok {
+			return userID, nil
+		}
+	}
+	return 0, &qberrors.QBError{
+		Code: qberrors.ErrForbidden,
+		Op:   "fake.ResolveCallerAccount",
+		Err:  &service.CallerAccountRefusedError{Reason: "the authenticated caller does not name a user account"},
+	}
 }
 
 func (m *sessionMockService) GetSessionManager(_ context.Context) (service.SessionManager, error) {
@@ -118,7 +149,10 @@ func (m *sessionMockService) GetSessionManager(_ context.Context) (service.Sessi
 func newSessionRegistry(t *testing.T, mgr service.SessionManager) *ToolRegistry {
 	t.Helper()
 	log := newTestLogger(t)
-	svc := &sessionMockService{sessionMgr: mgr}
+	svc := &sessionMockService{sessionMgr: mgr, accounts: sessionCallerAccounts{
+		"tenant-1/alice":             10001,
+		"tenant-1/alice@example.com": 10001,
+	}}
 	return &ToolRegistry{service: svc, logger: log}
 }
 
@@ -151,18 +185,124 @@ func TestGetSessionManager_Success(t *testing.T) {
 }
 
 // =============================================================================
+// Self-service caller helpers
+// =============================================================================
+
+const (
+	sessionCallerID     = "10001"
+	sessionCallerTenant = "tenant-1"
+)
+
+// sessionCallerCtx binds the authenticated caller the self-service session
+// tools act for; the mock manager's default sessions belong to this caller.
+func sessionCallerCtx() context.Context {
+	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+		ID:            sessionCallerID,
+		TenantID:      sessionCallerTenant,
+		UserID:        10001,
+		Authenticated: true,
+	})
+}
+
+// hashedSession is a stored session carrying both credential hashes, so a
+// test can prove neither reaches a tool result.
+func hashedSession(id string, userID uint64, tenantID string) *iam.SessionExt {
+	return &iam.SessionExt{
+		ID:          id,
+		UserID:      userID,
+		TenantID:    tenantID,
+		TokenHash:   "token-hash-secret",
+		RefreshHash: "refresh-hash-secret",
+		Created:     time.Now().Add(-time.Hour),
+		LastActive:  time.Now(),
+		ExpiresAt:   time.Now().Add(time.Hour),
+	}
+}
+
+// requireForbidden asserts err is the typed insufficient-permissions refusal.
+func requireForbidden(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	var qbErr *qberrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, qberrors.ErrForbidden, qbErr.Code)
+}
+
+// requireNoHashes asserts the JSON form of a tool result carries no token or
+// refresh hash.
+func requireNoHashes(t *testing.T, result interface{}) {
+	t.Helper()
+	raw, err := json.Marshal(result)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "token_hash")
+	assert.NotContains(t, string(raw), "refresh_hash")
+	assert.NotContains(t, string(raw), "hash-secret")
+}
+
+// noCallerContexts are the contexts a self-service tool must refuse: none,
+// an unauthenticated subject, and an authenticated subject with no ID.
+func noCallerContexts() map[string]context.Context {
+	return map[string]context.Context{
+		"no subject": context.Background(),
+		"unauthenticated": auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+			ID: sessionCallerID, TenantID: sessionCallerTenant,
+		}),
+		"empty subject ID": auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+			TenantID: sessionCallerTenant, Authenticated: true,
+		}),
+	}
+}
+
+// =============================================================================
+// Self-service grants
+// =============================================================================
+
+// TestSelfServiceSessionTools_DeclareAuthSessionGrant pins the four
+// self-service tools to the grant the embedded transport's quicbaas.Auth
+// session verbs declare (sdk/go/transport/embedded/authorize.go): one
+// authorization semantics per operation on every transport (ruling 207).
+func TestSelfServiceSessionTools_DeclareAuthSessionGrant(t *testing.T) {
+	tools := []string{
+		"quicbaas_iam_session_get",
+		"quicbaas_iam_session_list",
+		"quicbaas_iam_session_revoke",
+		"quicbaas_iam_session_revoke_all",
+		"quicbaas_iam_session_revoke_others",
+	}
+	for _, tool := range tools {
+		resource, action, ok := getToolQRDBPermission(tool)
+		require.True(t, ok, "%s is unmapped", tool)
+		assert.Equal(t, "user_authfactors:login", resource+":"+action, tool)
+	}
+}
+
+func TestSelfServiceSessionTools_AreTenantScoped(t *testing.T) {
+	for _, tool := range []string{"quicbaas_iam_session_list", "quicbaas_iam_session_revoke_all", "quicbaas_iam_session_revoke_others"} {
+		_, scoped := iamTenantScopedTools[tool]
+		assert.True(t, scoped, "%s must check tenant scope", tool)
+	}
+}
+
+// =============================================================================
 // Session Get Tests
 // =============================================================================
 
 func TestExecuteIAMSessionGet_Success(t *testing.T) {
-	mgr := &mockSessionManager{}
+	mgr := &mockSessionManager{
+		getFn: func(_ context.Context, sessionID string) (*iam.SessionExt, error) {
+			return hashedSession(sessionID, 10001, sessionCallerTenant), nil
+		},
+	}
 	reg := newSessionRegistry(t, mgr)
 
-	result, err := reg.executeIAMSessionGet(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMSessionGet(sessionCallerCtx(), map[string]interface{}{
 		"session_id": "sess-123",
 	})
 	require.NoError(t, err)
-	require.NotNil(t, result)
+	resultMap, ok := result.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "sess-123", resultMap["id"])
+	requireNoHashes(t, result)
 }
 
 func TestExecuteIAMSessionGet_Error(t *testing.T) {
@@ -173,30 +313,132 @@ func TestExecuteIAMSessionGet_Error(t *testing.T) {
 	}
 	reg := newSessionRegistry(t, mgr)
 
-	_, err := reg.executeIAMSessionGet(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMSessionGet(sessionCallerCtx(), map[string]interface{}{
 		"session_id": "nonexistent",
 	})
 	require.Error(t, err)
+}
+
+func TestExecuteIAMSessionGet_RefusesForeignSession(t *testing.T) {
+	foreign := map[string]*iam.SessionExt{
+		"other user":   hashedSession("sess-x", 20002, sessionCallerTenant),
+		"other tenant": hashedSession("sess-x", 10001, "tenant-2"),
+		"nil session":  nil,
+	}
+	for name, session := range foreign {
+		t.Run(name, func(t *testing.T) {
+			mgr := &mockSessionManager{
+				getFn: func(_ context.Context, _ string) (*iam.SessionExt, error) {
+					return session, nil
+				},
+			}
+			reg := newSessionRegistry(t, mgr)
+
+			result, err := reg.executeIAMSessionGet(sessionCallerCtx(), map[string]interface{}{
+				"session_id": "sess-x",
+			})
+			requireForbidden(t, err)
+			assert.Nil(t, result)
+		})
+	}
+}
+
+func TestExecuteIAMSessionGet_RefusesNoCaller(t *testing.T) {
+	for name, ctx := range noCallerContexts() {
+		t.Run(name, func(t *testing.T) {
+			mgr := &mockSessionManager{
+				getFn: func(_ context.Context, _ string) (*iam.SessionExt, error) {
+					t.Fatal("a call with no caller must be refused before any lookup")
+					return nil, nil
+				},
+			}
+			reg := newSessionRegistry(t, mgr)
+
+			_, err := reg.executeIAMSessionGet(ctx, map[string]interface{}{
+				"session_id": "sess-123",
+			})
+			requireForbidden(t, err)
+		})
+	}
 }
 
 // =============================================================================
 // Session List Tests
 // =============================================================================
 
-func TestExecuteIAMSessionList_Success(t *testing.T) {
-	mgr := &mockSessionManager{}
-	reg := newSessionRegistry(t, mgr)
+func TestExecuteIAMSessionList_ActsOnCaller(t *testing.T) {
+	argSets := map[string]map[string]interface{}{
+		"no arguments":     {},
+		"caller's own IDs": {"tenant_id": sessionCallerTenant, "user_id": sessionCallerID},
+	}
+	for name, args := range argSets {
+		t.Run(name, func(t *testing.T) {
+			var gotUser uint64
+			var gotTenant string
+			mgr := &mockSessionManager{
+				listFn: func(_ context.Context, userID uint64, tenantID string) ([]*iam.SessionExt, error) {
+					gotUser, gotTenant = userID, tenantID
+					return []*iam.SessionExt{hashedSession("sess-1", userID, tenantID), nil}, nil
+				},
+			}
+			reg := newSessionRegistry(t, mgr)
 
-	result, err := reg.executeIAMSessionList(context.Background(), map[string]interface{}{
-		"tenant_id": "t1",
-		"user_id":   "30001",
+			result, err := reg.executeIAMSessionList(sessionCallerCtx(), args)
+			require.NoError(t, err)
+			assert.Equal(t, uint64(10001), gotUser)
+			assert.Equal(t, sessionCallerTenant, gotTenant)
+
+			resultMap, ok := result.(map[string]interface{})
+			require.True(t, ok)
+			sessions, ok := resultMap["sessions"].([]interface{})
+			require.True(t, ok)
+			assert.Len(t, sessions, 1, "a nil stored session is dropped")
+			requireNoHashes(t, result)
+		})
+	}
+}
+
+func TestExecuteIAMSessionList_RefusesForeignOwner(t *testing.T) {
+	argSets := map[string]map[string]interface{}{
+		"other user_id":   {"user_id": "20002"},
+		"empty user_id":   {"user_id": ""},
+		"other tenant_id": {"tenant_id": "tenant-2"},
+	}
+	for name, args := range argSets {
+		t.Run(name, func(t *testing.T) {
+			mgr := &mockSessionManager{
+				listFn: func(_ context.Context, _ uint64, _ string) ([]*iam.SessionExt, error) {
+					t.Fatal("a foreign owner must be refused before any lookup")
+					return nil, nil
+				},
+			}
+			reg := newSessionRegistry(t, mgr)
+
+			_, err := reg.executeIAMSessionList(sessionCallerCtx(), args)
+			requireForbidden(t, err)
+		})
+	}
+}
+
+func TestExecuteIAMSessionList_RefusesNoCaller(t *testing.T) {
+	for name, ctx := range noCallerContexts() {
+		t.Run(name, func(t *testing.T) {
+			reg := newSessionRegistry(t, &mockSessionManager{})
+
+			_, err := reg.executeIAMSessionList(ctx, map[string]interface{}{})
+			requireForbidden(t, err)
+		})
+	}
+}
+
+func TestExecuteIAMSessionList_RefusesUnresolvedSubject(t *testing.T) {
+	reg := newSessionRegistry(t, &mockSessionManager{})
+	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+		ID: "alice", TenantID: sessionCallerTenant, Authenticated: true,
 	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
 
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.NotNil(t, resultMap["sessions"])
+	_, err := reg.executeIAMSessionList(ctx, map[string]interface{}{})
+	requireForbidden(t, err)
 }
 
 func TestExecuteIAMSessionList_Error(t *testing.T) {
@@ -207,9 +449,7 @@ func TestExecuteIAMSessionList_Error(t *testing.T) {
 	}
 	reg := newSessionRegistry(t, mgr)
 
-	_, err := reg.executeIAMSessionList(context.Background(), map[string]interface{}{
-		"tenant_id": "t1", "user_id": "30001",
-	})
+	_, err := reg.executeIAMSessionList(sessionCallerCtx(), map[string]interface{}{})
 	require.Error(t, err)
 }
 
@@ -218,18 +458,70 @@ func TestExecuteIAMSessionList_Error(t *testing.T) {
 // =============================================================================
 
 func TestExecuteIAMSessionRevoke_Success(t *testing.T) {
-	mgr := &mockSessionManager{}
+	var revokedID string
+	mgr := &mockSessionManager{
+		revokeFn: func(_ context.Context, sessionID string) error {
+			revokedID = sessionID
+			return nil
+		},
+	}
 	reg := newSessionRegistry(t, mgr)
 
-	result, err := reg.executeIAMSessionRevoke(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMSessionRevoke(sessionCallerCtx(), map[string]interface{}{
 		"session_id": "sess-123",
 	})
 	require.NoError(t, err)
-	require.NotNil(t, result)
+	assert.Equal(t, "sess-123", revokedID)
 
 	resultMap, ok := result.(map[string]interface{})
 	require.True(t, ok)
 	assert.Equal(t, true, resultMap["revoked"])
+	requireNoHashes(t, result)
+}
+
+func TestExecuteIAMSessionRevoke_RefusesForeignSession(t *testing.T) {
+	foreign := map[string]*iam.SessionExt{
+		"other user":   hashedSession("sess-x", 20002, sessionCallerTenant),
+		"other tenant": hashedSession("sess-x", 10001, "tenant-2"),
+	}
+	for name, session := range foreign {
+		t.Run(name, func(t *testing.T) {
+			mgr := &mockSessionManager{
+				getFn: func(_ context.Context, _ string) (*iam.SessionExt, error) {
+					return session, nil
+				},
+				revokeFn: func(_ context.Context, _ string) error {
+					t.Fatal("another user's session must never be revoked")
+					return nil
+				},
+			}
+			reg := newSessionRegistry(t, mgr)
+
+			_, err := reg.executeIAMSessionRevoke(sessionCallerCtx(), map[string]interface{}{
+				"session_id": "sess-x",
+			})
+			requireForbidden(t, err)
+		})
+	}
+}
+
+func TestExecuteIAMSessionRevoke_RefusesNoCaller(t *testing.T) {
+	for name, ctx := range noCallerContexts() {
+		t.Run(name, func(t *testing.T) {
+			mgr := &mockSessionManager{
+				revokeFn: func(_ context.Context, _ string) error {
+					t.Fatal("a call with no caller must never revoke")
+					return nil
+				},
+			}
+			reg := newSessionRegistry(t, mgr)
+
+			_, err := reg.executeIAMSessionRevoke(ctx, map[string]interface{}{
+				"session_id": "sess-123",
+			})
+			requireForbidden(t, err)
+		})
+	}
 }
 
 func TestExecuteIAMSessionRevoke_GetError(t *testing.T) {
@@ -240,7 +532,7 @@ func TestExecuteIAMSessionRevoke_GetError(t *testing.T) {
 	}
 	reg := newSessionRegistry(t, mgr)
 
-	_, err := reg.executeIAMSessionRevoke(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMSessionRevoke(sessionCallerCtx(), map[string]interface{}{
 		"session_id": "nonexistent",
 	})
 	require.Error(t, err)
@@ -254,7 +546,7 @@ func TestExecuteIAMSessionRevoke_RevokeError(t *testing.T) {
 	}
 	reg := newSessionRegistry(t, mgr)
 
-	_, err := reg.executeIAMSessionRevoke(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMSessionRevoke(sessionCallerCtx(), map[string]interface{}{
 		"session_id": "sess-123",
 	})
 	require.Error(t, err)
@@ -264,20 +556,71 @@ func TestExecuteIAMSessionRevoke_RevokeError(t *testing.T) {
 // Session Revoke All Tests
 // =============================================================================
 
-func TestExecuteIAMSessionRevokeAll_Success(t *testing.T) {
-	mgr := &mockSessionManager{}
-	reg := newSessionRegistry(t, mgr)
+func TestExecuteIAMSessionRevokeAll_ActsOnCaller(t *testing.T) {
+	argSets := map[string]map[string]interface{}{
+		"no arguments":     {},
+		"caller's own IDs": {"tenant_id": sessionCallerTenant, "user_id": sessionCallerID},
+	}
+	for name, args := range argSets {
+		t.Run(name, func(t *testing.T) {
+			var gotUser uint64
+			var gotTenant string
+			mgr := &mockSessionManager{
+				revokeAllFn: func(_ context.Context, userID uint64, tenantID string) error {
+					gotUser, gotTenant = userID, tenantID
+					return nil
+				},
+			}
+			reg := newSessionRegistry(t, mgr)
 
-	result, err := reg.executeIAMSessionRevokeAll(context.Background(), map[string]interface{}{
-		"tenant_id": "t1",
-		"user_id":   "30001",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
+			result, err := reg.executeIAMSessionRevokeAll(sessionCallerCtx(), args)
+			require.NoError(t, err)
+			assert.Equal(t, uint64(10001), gotUser)
+			assert.Equal(t, sessionCallerTenant, gotTenant)
 
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, true, resultMap["revoked"])
+			resultMap, ok := result.(map[string]interface{})
+			require.True(t, ok)
+			assert.Equal(t, true, resultMap["revoked"])
+		})
+	}
+}
+
+func TestExecuteIAMSessionRevokeAll_RefusesForeignOwner(t *testing.T) {
+	argSets := map[string]map[string]interface{}{
+		"other user_id":   {"tenant_id": sessionCallerTenant, "user_id": "30001"},
+		"other tenant_id": {"tenant_id": "t1", "user_id": sessionCallerID},
+	}
+	for name, args := range argSets {
+		t.Run(name, func(t *testing.T) {
+			mgr := &mockSessionManager{
+				revokeAllFn: func(_ context.Context, _ uint64, _ string) error {
+					t.Fatal("another user's sessions must never be revoked")
+					return nil
+				},
+			}
+			reg := newSessionRegistry(t, mgr)
+
+			_, err := reg.executeIAMSessionRevokeAll(sessionCallerCtx(), args)
+			requireForbidden(t, err)
+		})
+	}
+}
+
+func TestExecuteIAMSessionRevokeAll_RefusesNoCaller(t *testing.T) {
+	for name, ctx := range noCallerContexts() {
+		t.Run(name, func(t *testing.T) {
+			mgr := &mockSessionManager{
+				revokeAllFn: func(_ context.Context, _ uint64, _ string) error {
+					t.Fatal("a call with no caller must never revoke")
+					return nil
+				},
+			}
+			reg := newSessionRegistry(t, mgr)
+
+			_, err := reg.executeIAMSessionRevokeAll(ctx, map[string]interface{}{})
+			requireForbidden(t, err)
+		})
+	}
 }
 
 func TestExecuteIAMSessionRevokeAll_Error(t *testing.T) {
@@ -288,9 +631,7 @@ func TestExecuteIAMSessionRevokeAll_Error(t *testing.T) {
 	}
 	reg := newSessionRegistry(t, mgr)
 
-	_, err := reg.executeIAMSessionRevokeAll(context.Background(), map[string]interface{}{
-		"tenant_id": "t1", "user_id": "30001",
-	})
+	_, err := reg.executeIAMSessionRevokeAll(sessionCallerCtx(), map[string]interface{}{})
 	require.Error(t, err)
 }
 
@@ -298,35 +639,129 @@ func TestExecuteIAMSessionRevokeAll_Error(t *testing.T) {
 // Session Revoke Others Tests
 // =============================================================================
 
+// ownSessionGetter returns the caller's own session for any ID.
+func ownSessionGetter(_ context.Context, id string) (*iam.SessionExt, error) {
+	return hashedSession(id, 10001, sessionCallerTenant), nil
+}
+
 func TestExecuteIAMSessionRevokeOthers_Success(t *testing.T) {
-	mgr := &mockSessionManager{}
+	argSets := map[string]map[string]interface{}{
+		// The SDK sends only tenant_id and keep_session_id.
+		"SDK request":      {"tenant_id": sessionCallerTenant, "keep_session_id": "sess-keep"},
+		"keep only":        {"keep_session_id": "sess-keep"},
+		"caller's own IDs": {"tenant_id": sessionCallerTenant, "user_id": sessionCallerID, "keep_session_id": "sess-keep"},
+	}
+	for name, args := range argSets {
+		t.Run(name, func(t *testing.T) {
+			var gotUser uint64
+			var gotTenant, gotKeep string
+			mgr := &mockSessionManager{
+				getFn: ownSessionGetter,
+				revokeExceptFn: func(_ context.Context, userID uint64, tenantID, keep string) error {
+					gotUser, gotTenant, gotKeep = userID, tenantID, keep
+					return nil
+				},
+			}
+			reg := newSessionRegistry(t, mgr)
+
+			result, err := reg.executeIAMSessionRevokeOthers(sessionCallerCtx(), args)
+			require.NoError(t, err)
+			assert.Equal(t, uint64(10001), gotUser)
+			assert.Equal(t, sessionCallerTenant, gotTenant)
+			assert.Equal(t, "sess-keep", gotKeep)
+
+			resultMap, ok := result.(map[string]interface{})
+			require.True(t, ok)
+			assert.Equal(t, true, resultMap["revoked"])
+		})
+	}
+}
+
+func TestExecuteIAMSessionRevokeOthers_RefusesForeignOwner(t *testing.T) {
+	argSets := map[string]map[string]interface{}{
+		"other user_id":   {"tenant_id": sessionCallerTenant, "user_id": "30001", "keep_session_id": "sess-keep"},
+		"other tenant_id": {"tenant_id": "t1", "user_id": sessionCallerID, "keep_session_id": "sess-keep"},
+	}
+	for name, args := range argSets {
+		t.Run(name, func(t *testing.T) {
+			mgr := &mockSessionManager{
+				getFn: ownSessionGetter,
+				revokeExceptFn: func(_ context.Context, _ uint64, _, _ string) error {
+					t.Fatal("another user's sessions must never be revoked")
+					return nil
+				},
+			}
+			reg := newSessionRegistry(t, mgr)
+
+			_, err := reg.executeIAMSessionRevokeOthers(sessionCallerCtx(), args)
+			requireForbidden(t, err)
+		})
+	}
+}
+
+func TestExecuteIAMSessionRevokeOthers_RefusesForeignKeepSession(t *testing.T) {
+	mgr := &mockSessionManager{
+		getFn: func(_ context.Context, id string) (*iam.SessionExt, error) {
+			return hashedSession(id, 20002, sessionCallerTenant), nil
+		},
+		revokeExceptFn: func(_ context.Context, _ uint64, _, _ string) error {
+			t.Fatal("a foreign keep session must never drive a revoke")
+			return nil
+		},
+	}
 	reg := newSessionRegistry(t, mgr)
 
-	result, err := reg.executeIAMSessionRevokeOthers(context.Background(), map[string]interface{}{
-		"tenant_id":       "t1",
-		"user_id":         "30001",
-		"keep_session_id": "sess-keep",
+	_, err := reg.executeIAMSessionRevokeOthers(sessionCallerCtx(), map[string]interface{}{
+		"keep_session_id": "sess-x",
 	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
+	requireForbidden(t, err)
+}
 
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, true, resultMap["revoked"])
+func TestExecuteIAMSessionRevokeOthers_RefusesNoCaller(t *testing.T) {
+	for name, ctx := range noCallerContexts() {
+		t.Run(name, func(t *testing.T) {
+			mgr := &mockSessionManager{
+				getFn: ownSessionGetter,
+				revokeExceptFn: func(_ context.Context, _ uint64, _, _ string) error {
+					t.Fatal("a call with no caller must never revoke")
+					return nil
+				},
+			}
+			reg := newSessionRegistry(t, mgr)
+
+			_, err := reg.executeIAMSessionRevokeOthers(ctx, map[string]interface{}{
+				"tenant_id": "t1", "user_id": "30001", "keep_session_id": "sess-keep",
+			})
+			requireForbidden(t, err)
+		})
+	}
 }
 
 func TestExecuteIAMSessionRevokeOthers_Error(t *testing.T) {
 	mgr := &mockSessionManager{
+		getFn: ownSessionGetter,
 		revokeExceptFn: func(_ context.Context, _ uint64, _, _ string) error {
 			return errors.New("revoke others failed")
 		},
 	}
 	reg := newSessionRegistry(t, mgr)
 
-	_, err := reg.executeIAMSessionRevokeOthers(context.Background(), map[string]interface{}{
-		"tenant_id": "t1", "user_id": "30001", "keep_session_id": "sess-keep",
+	_, err := reg.executeIAMSessionRevokeOthers(sessionCallerCtx(), map[string]interface{}{
+		"keep_session_id": "sess-keep",
 	})
 	require.Error(t, err)
+}
+
+func TestExecuteIAMSessionRevokeOthers_RequiresOnlyKeepSession(t *testing.T) {
+	reg := newSessionRegistry(t, &mockSessionManager{})
+	reg.registerSessionTools()
+	for _, tool := range reg.tools {
+		if tool.Name == "quicbaas_iam_session_revoke_others" {
+			assert.Equal(t, []string{"keep_session_id"}, tool.InputSchema["required"])
+			return
+		}
+	}
+	t.Fatal("quicbaas_iam_session_revoke_others is not registered")
 }
 
 // =============================================================================
@@ -347,7 +782,7 @@ func TestExecuteIAMSessionTouch_Success(t *testing.T) {
 	}
 	reg := newSessionRegistry(t, mgr)
 
-	result, err := reg.executeIAMSessionTouch(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMSessionTouch(sessionCallerCtx(), map[string]interface{}{
 		"session_id": "sess-123",
 	})
 	require.NoError(t, err)
@@ -384,8 +819,167 @@ func TestExecuteIAMSessionTouch_UpdateActivityError(t *testing.T) {
 	}
 	reg := newSessionRegistry(t, mgr)
 
-	_, err := reg.executeIAMSessionTouch(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMSessionTouch(sessionCallerCtx(), map[string]interface{}{
 		"session_id": "sess-123",
 	})
 	assert.ErrorIs(t, err, iam.ErrSessionExpired)
+}
+
+// Touch checks owner and tenant like get and revoke: a caller cannot keep
+// another principal's session alive (go-quicbaas#1633).
+func TestExecuteIAMSessionTouch_RefusesForeignSession(t *testing.T) {
+	foreign := map[string]*iam.SessionExt{
+		"other user":   hashedSession("sess-x", 20002, sessionCallerTenant),
+		"other tenant": hashedSession("sess-x", 10001, "tenant-2"),
+	}
+	for name, session := range foreign {
+		t.Run(name, func(t *testing.T) {
+			mgr := &mockSessionManager{
+				getFn: func(_ context.Context, _ string) (*iam.SessionExt, error) {
+					return session, nil
+				},
+				updateActivityFn: func(_ context.Context, _ string) error {
+					t.Fatal("another principal's session must never be touched")
+					return nil
+				},
+			}
+			reg := newSessionRegistry(t, mgr)
+
+			_, err := reg.executeIAMSessionTouch(sessionCallerCtx(), map[string]interface{}{
+				"session_id": "sess-x",
+			})
+			requireForbidden(t, err)
+		})
+	}
+}
+
+func TestExecuteIAMSessionTouch_RefusesNoCaller(t *testing.T) {
+	mgr := &mockSessionManager{
+		updateActivityFn: func(_ context.Context, _ string) error {
+			t.Fatal("an anonymous caller must never touch a session")
+			return nil
+		},
+	}
+	reg := newSessionRegistry(t, mgr)
+
+	_, err := reg.executeIAMSessionTouch(context.Background(), map[string]interface{}{
+		"session_id": "sess-123",
+	})
+	require.Error(t, err)
+}
+
+// sessionCalls records what the session manager was asked to do.
+type sessionCalls struct {
+	listed     []uint64
+	revoked    []string
+	revokedAll []uint64
+}
+
+// recordingSessionManager serves session "s-1", owned by 10001 in tenant-1,
+// and records every list, revoke and revoke-all call.
+func recordingSessionManager(t *testing.T, calls *sessionCalls) *mockSessionManager {
+	return &mockSessionManager{
+		listFn: func(_ context.Context, userID uint64, tenantID string) ([]*iam.SessionExt, error) {
+			assert.Equal(t, sessionCallerTenant, tenantID)
+			calls.listed = append(calls.listed, userID)
+			return nil, nil
+		},
+		getFn: func(_ context.Context, sessionID string) (*iam.SessionExt, error) {
+			return hashedSession(sessionID, 10001, sessionCallerTenant), nil
+		},
+		revokeFn: func(_ context.Context, sessionID string) error {
+			calls.revoked = append(calls.revoked, sessionID)
+			return nil
+		},
+		revokeAllFn: func(_ context.Context, userID uint64, tenantID string) error {
+			assert.Equal(t, sessionCallerTenant, tenantID)
+			calls.revokedAll = append(calls.revokedAll, userID)
+			return nil
+		},
+	}
+}
+
+// TestSessionTools_ResolveVerifiedAccount drives callers built the way
+// upstreamToolContext builds them, where Subject.ID is the login name, and
+// checks every tool acts on the resolved account, never on that name.
+func TestSessionTools_ResolveVerifiedAccount(t *testing.T) {
+	callerCtx := func(name string, marked bool, uid uint64) context.Context {
+		identity := &qrdbsdk.Identity{Subject: name, TenantID: sessionCallerTenant}
+		if marked {
+			identity = auth.MarkTokenSubject(identity, uid)
+		}
+		return upstreamToolContext(qrdbsdk.WithIdentity(context.Background(), identity))
+	}
+	session := map[string]interface{}{"session_id": "s-1"}
+	ownAccount := map[string]interface{}{"user_id": "10001"}
+
+	allowed := map[string]context.Context{
+		"alice":                   callerCtx("alice", false, 0),
+		"alice token":             callerCtx("alice", true, 10001),
+		"alice@example.com":       callerCtx("alice@example.com", false, 0),
+		"alice@example.com token": callerCtx("alice@example.com", true, 10001),
+	}
+	for name, ctx := range allowed {
+		t.Run("allowed "+name, func(t *testing.T) {
+			calls := &sessionCalls{}
+			reg := newSessionRegistry(t, recordingSessionManager(t, calls))
+
+			_, err := reg.executeIAMSessionList(ctx, map[string]interface{}{})
+			require.NoError(t, err)
+			_, err = reg.executeIAMSessionList(ctx, ownAccount)
+			require.NoError(t, err)
+			_, err = reg.executeIAMSessionGet(ctx, session)
+			require.NoError(t, err)
+			_, err = reg.executeIAMSessionRevoke(ctx, session)
+			require.NoError(t, err)
+			_, err = reg.executeIAMSessionRevokeAll(ctx, map[string]interface{}{})
+			require.NoError(t, err)
+			_, err = reg.executeIAMSessionRevokeAll(ctx, ownAccount)
+			require.NoError(t, err)
+
+			assert.Equal(t, []uint64{10001, 10001}, calls.listed)
+			assert.Equal(t, []string{"s-1"}, calls.revoked)
+			assert.Equal(t, []uint64{10001, 10001}, calls.revokedAll)
+		})
+	}
+
+	t.Run("denied numeric name of another account", func(t *testing.T) {
+		ctx := callerCtx("10001", true, 20002)
+		calls := &sessionCalls{}
+		reg := newSessionRegistry(t, recordingSessionManager(t, calls))
+
+		_, err := reg.executeIAMSessionList(ctx, map[string]interface{}{})
+		require.NoError(t, err)
+		_, err = reg.executeIAMSessionList(ctx, ownAccount)
+		requireForbidden(t, err)
+		_, err = reg.executeIAMSessionRevokeAll(ctx, ownAccount)
+		requireForbidden(t, err)
+		_, err = reg.executeIAMSessionGet(ctx, session)
+		requireForbidden(t, err)
+		_, err = reg.executeIAMSessionRevoke(ctx, session)
+		requireForbidden(t, err)
+
+		assert.Equal(t, []uint64{20002}, calls.listed)
+		assert.Empty(t, calls.revoked)
+		assert.Empty(t, calls.revokedAll)
+	})
+
+	t.Run("denied unmapped numeric name", func(t *testing.T) {
+		ctx := callerCtx("10001", false, 0)
+		calls := &sessionCalls{}
+		reg := newSessionRegistry(t, recordingSessionManager(t, calls))
+
+		_, err := reg.executeIAMSessionList(ctx, map[string]interface{}{})
+		requireForbidden(t, err)
+		_, err = reg.executeIAMSessionGet(ctx, session)
+		requireForbidden(t, err)
+		_, err = reg.executeIAMSessionRevoke(ctx, session)
+		requireForbidden(t, err)
+		_, err = reg.executeIAMSessionRevokeAll(ctx, map[string]interface{}{})
+		requireForbidden(t, err)
+
+		assert.Empty(t, calls.listed)
+		assert.Empty(t, calls.revoked)
+		assert.Empty(t, calls.revokedAll)
+	})
 }

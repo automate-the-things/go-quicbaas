@@ -116,6 +116,49 @@ func outcomeOf(r *AttestationResult, check string) AppraisalOutcome {
 	return ""
 }
 
+func TestAppraiseQuote_UnverifiedQuoteDoesNotReplaceLatest(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	results, err := NewAttestationResults(w.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := []byte("latest-nonce")
+	if first := w.appraise(t, w.pcrs, nonce, nonce); !first.Verified {
+		t.Fatalf("first appraisal = %+v, want verified", first)
+	}
+
+	// The same public AK certificate with a quote it did not sign.
+	quote, err := attestationtest.SignQuote(w.ak, w.pcrs, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature := append([]byte(nil), quote.Signature...)
+	signature[len(signature)-1] ^= 0xff
+	forged, err := w.svc.AppraiseQuote(w.ctx, &AppraiseQuoteRequest{
+		AKCertificatePEM: w.ak.CertificatePEM(),
+		Quote:            quote.Attest,
+		Signature:        signature,
+		Nonce:            nonce,
+		PCRs:             w.pcrs,
+		ReferenceValues:  "golden",
+	})
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if forged.Verified {
+		t.Fatalf("a quote with a bad signature verified: %+v", forged)
+	}
+
+	rec, found, err := results.Latest(w.ctx, w.ak.CertificatePEM())
+	if err != nil || !found {
+		t.Fatalf("Latest: found=%v err=%v", found, err)
+	}
+	if !rec.Result.Verified || rec.Result.CryptographicFailure {
+		t.Fatalf("Latest = %+v: an unverified quote must not replace the key's reported result", rec.Result)
+	}
+}
+
 func TestVerifier_AppraisesGenuineEvidenceAgainstSignedReferenceValues(t *testing.T) {
 	w := newVerifierWorld(t)
 	w.endorse(t)

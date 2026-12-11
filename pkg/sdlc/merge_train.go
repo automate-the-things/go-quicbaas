@@ -216,6 +216,11 @@ const (
 	// trusts signed. The factory never rewrites a pushed branch to re-sign
 	// it, so the change waits for a person rather than for another train.
 	TrainEjectUnsigned TrainEjectReason = "unsigned"
+
+	// TrainEjectAttribution is a change carrying a commit whose message has
+	// an AI attribution trailer. The factory never rewrites a pushed branch
+	// to remove it, so the change waits for a person.
+	TrainEjectAttribution TrainEjectReason = "attribution"
 )
 
 // TrainEjection is the account of one ejection, for the worker who owns the
@@ -646,7 +651,7 @@ func trainTitle(t *MergeTrain, length int) string {
 // THE CLOSING LINES ARE THE CONTRACT. The train's merge is what puts every
 // change on the target, so it is the train that closes their issues, exactly
 // as each change's own merge would have.
-func trainBody(t *MergeTrain, length int) string {
+func trainBody(t *MergeTrain, length int, notes trainNotes) string {
 	var b strings.Builder
 	b.WriteString("Merge train #" + strconv.Itoa(t.Number) + " onto `" + t.Target + "`, built by the Software Factory.\n\n")
 	b.WriteString("Each change below was approved by the project's reviewer at the head named, and is merged here on top of every change before it. " +
@@ -655,6 +660,20 @@ func trainBody(t *MergeTrain, length int) string {
 		b.WriteString("- #" + strconv.Itoa(car.PullRequest) + " " + strings.TrimSpace(car.Title) +
 			" at `" + shortSHA(car.HeadSHA) + "`\n")
 	}
+	b.WriteString("\nDocs changed:\n\n")
+	if len(notes.Docs) == 0 {
+		b.WriteString("None.\n")
+	}
+	for _, path := range notes.Docs {
+		b.WriteString("- `" + path + "`\n")
+	}
+	b.WriteString("\nOpen questions:\n\n")
+	if len(notes.Questions) == 0 {
+		b.WriteString("None.\n")
+	}
+	for _, q := range notes.Questions {
+		b.WriteString("- #" + strconv.Itoa(q.Issue) + " " + strings.TrimSpace(q.Title) + " (" + q.Label + ")\n")
+	}
 	if closes := trainCloses(t.Cars[:length]); len(closes) > 0 {
 		b.WriteString("\n")
 		for _, issue := range closes {
@@ -662,6 +681,29 @@ func trainBody(t *MergeTrain, length int) string {
 		}
 	}
 	return b.String()
+}
+
+// trainNotes is what a train's pull request tells its reviewer besides the
+// cars: the docs the train changes and the questions still open on the
+// issues it closes.
+type trainNotes struct {
+	Docs      []string
+	Questions []trainQuestion
+}
+
+// trainQuestion is one issue the train closes that still waits on a person:
+// open, and carrying the label that says why.
+type trainQuestion struct {
+	Issue int
+	Label string
+	Title string
+}
+
+// docsPath reports whether a changed file is documentation: anything under
+// docs/, and any Markdown file wherever it lives.
+func docsPath(path string) bool {
+	path = strings.TrimPrefix(strings.TrimSpace(path), "./")
+	return strings.HasPrefix(path, "docs/") || strings.HasSuffix(strings.ToLower(path), ".md")
 }
 
 // trainCommitMessage is the message the train lands under: every change's
@@ -730,6 +772,8 @@ var trainEjectNextSteps = map[TrainEjectReason]string{
 	TrainEjectUnsigned: "The change is held for a person: its commit must be signed by a key the project trusts, " +
 		"or the key that signed it recorded in the project's signing history. It rejoins the queue once it is " +
 		"readmitted.",
+	TrainEjectAttribution: "The change is held for a person: its commit must be replaced by one whose message carries no " +
+		"attribution trailer. It rejoins the queue once it is readmitted.",
 }
 
 // trainEjectNextStep is the closing line of an ejection comment.
@@ -838,4 +882,6 @@ var trainEjectDescriptions = map[TrainEjectReason]string{
 		"requested changes on it",
 	TrainEjectUnsigned: "the change carries a commit no key this project trusts signed, and the factory never " +
 		"rewrites a pushed branch to re-sign it",
+	TrainEjectAttribution: "the change carries a commit whose message has an AI attribution trailer, and the factory " +
+		"never rewrites a pushed branch to remove it",
 }

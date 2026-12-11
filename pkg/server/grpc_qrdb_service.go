@@ -61,11 +61,19 @@ import (
 // audit sink through a per-call proxy, since the sink is wired after this
 // registration; go-qrdb confines every query to the caller's tenant.
 func (s *Server) registerQRDBService(grpcServer *ggrpc.Server) {
-	opts := s.buildQRDBRegisterOptions()
+	opts := append(s.buildQRDBRegisterOptions(),
+		// The rebalance proxy resolves the node's own rebalance service per call, so the
+		// Rebalance* RPCs the SDK's QRDBCluster clients call reach the node once it is up;
+		// while it is absent they answer Unimplemented, as an unregistered service did.
+		qrdbsdk.WithRegisterRebalanceService(newQRDBRebalanceServicerProxy(s)))
 	opts = append(opts, qrdbgrpc.WithRegisterServiceRegistry(newQRDBDataRegistryProxy(s)))
-	qrdbsdk.RegisterGRPCService(grpcServer, nil, nil, opts...)
+	// The admin proxy resolves the embedded node's admin service per call (see
+	// sealed_window_servicers.go), so the cluster membership RPCs the SDK's
+	// QRDBCluster clients call come online once the node is up; while it is
+	// absent the proxy answers as an unconfigured admin service did.
+	qrdbsdk.RegisterGRPCService(grpcServer, nil, newSealedAdminServicerProxy(s), opts...)
 	qrdbgrpc.RegisterAuditService(grpcServer, newQRDBAuditSinkProxy(s))
-	s.logger.Info("Registered qrdb.v1.QRDBService (data/time-series/credential/barrier/ceremony/user/user-auth-factor/backup surface) and qrdb.v1.AuditService (audit query) on gRPC server")
+	s.logger.Info("Registered qrdb.v1.QRDBService (data/time-series/credential/barrier/ceremony/user/user-auth-factor/backup/cluster/rebalance surface) and qrdb.v1.AuditService (audit query) on gRPC server")
 }
 
 // buildQRDBRegisterOptions assembles the qrdbsdk.GRPCRegisterOption slice from

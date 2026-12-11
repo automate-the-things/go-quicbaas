@@ -187,28 +187,103 @@ func (m *mergeResult) Note() string {
 // A base that moves again between the count and the merge would otherwise
 // have verification judge a tree it never counted — the same confusion one
 // layer down.
+//
+// IT READS THE BASE FROM THE BINDING'S URL, NEVER BY REMOTE NAME, AND WITH NO
+// REPOSITORY CONFIG. The checkout's .git/config is the worker's: it can point
+// remote.origin.url at a repository whose base already equals the pushed
+// commit, and a url.<decoy>.insteadOf rewrites even a URL given on the command
+// line, so a fetch run in the checkout can land FETCH_HEAD on the head and leave
+// every range counted against it empty. The commit is therefore read by
+// "git ls-remote" run by a git that has no repository and no global or system
+// config (baseProbeEnv). The checkout fetch after it only brings the objects
+// (and keeps the remote-tracking ref the later steps read up to date); it is
+// then checked to hold that commit, and FetchBase refuses when it does not. A
+// commit the checkout holds is that commit (content addressed, with replace
+// objects disabled), so a redirected fetch can at worst make FetchBase refuse,
+// never move the base. With no URL to read from it refuses rather than fall
+// back to the remote name.
 func (p *publisher) FetchBase(plan publishPlan) (string, error) {
-	args := credentialHelperArgs(p.project.Git.RepoURL)
-	args = append(args, "fetch", gitRemote, plan.Base)
-	if _, err := p.git(plan, args...); err != nil {
+	if err := p.refreshCredential(); err != nil {
 		return "", err
 	}
-	// FETCH_HEAD is the commit THAT fetch landed on, which is stronger than
-	// re-reading the remote-tracking ref: it cannot be answered by whatever
-	// the ref happened to hold if the fetch updated nothing.
-	result, err := p.git(plan, "rev-parse", "FETCH_HEAD")
+	if p.project.Git.RepoURL == "" {
+		return "", &PublishCommandError{
+			TaskID:  p.taskID,
+			Command: "fetch",
+			Output:  "the binding names no repository URL to fetch the base " + plan.Base + " from",
+		}
+	}
+	ref := "refs/heads/" + plan.Base
+	probe := credentialHelperArgs(p.project.Git.RepoURL)
+	probe = append(probe, "ls-remote", "--exit-code", p.project.Git.RepoURL, ref)
+	listed, err := p.gitEnv(plan, baseProbeEnv, probe...)
 	if err != nil {
 		return "", err
 	}
-	commit := result.Output()
-	if commit == "" {
+	commit, ok := parseBaseRef(listed.Stdout, ref)
+	if !ok {
 		return "", &PublishCommandError{
 			TaskID:  p.taskID,
-			Command: "rev-parse FETCH_HEAD",
-			Output:  "the fetch of " + gitRemote + "/" + plan.Base + " landed on no commit",
+			Command: "ls-remote --exit-code",
+			Output:  "the binding's repository did not name exactly one commit for the base " + plan.Base + ": " + strings.TrimSpace(listed.Stdout),
+		}
+	}
+	// The fetch runs AFTER the ls-remote, so a base that moves in between
+	// still brings the commit the ls-remote answered.
+	args := credentialHelperArgs(p.project.Git.RepoURL)
+	args = append(args, "fetch", p.project.Git.RepoURL,
+		"+"+ref+":refs/remotes/"+gitRemote+"/"+plan.Base)
+	if _, err := p.git(plan, args...); err != nil {
+		return "", err
+	}
+	// The fetch's FETCH_HEAD is never the answer: the checkout's config may
+	// have sent it elsewhere. It only has to have brought the commit the
+	// binding's repository names.
+	if _, err := p.gitEnv(plan, map[string]string{"GIT_NO_REPLACE_OBJECTS": "1"},
+		"cat-file", "-e", commit+"^{commit}"); err != nil {
+		return "", &PublishCommandError{
+			TaskID:  p.taskID,
+			Command: "cat-file -e",
+			Output: "the checkout's fetch did not bring " + commit + ", the commit the binding's repository names for " +
+				plan.Base + ", so the checkout's git config redirects the fetch",
 		}
 	}
 	return commit, nil
+}
+
+// baseProbeEnv is the environment of the git that reads the base's commit.
+// GIT_DIR names a path that can never exist, so git runs ls-remote outside any
+// repository and reads no checkout's .git/config (whose url.insteadOf would
+// rewrite the URL); GIT_CONFIG_NOSYSTEM and GIT_CONFIG_GLOBAL drop the
+// worker's system and global config, which could rewrite it the same way. The
+// credential helper still arrives through the -c arguments.
+var baseProbeEnv = map[string]string{
+	"GIT_DIR":             "/dev/null/no-repository",
+	"GIT_CONFIG_NOSYSTEM": "1",
+	"GIT_CONFIG_GLOBAL":   "/dev/null",
+}
+
+// parseBaseRef reads "git ls-remote" output naming ref: exactly one line,
+// "<object name>\t<ref>". git prints the object name as 40 or 64 lowercase hex;
+// the name is only required to be a plain token of lowercase letters, digits
+// and hyphens, so it can never be read as a revision expression (no "^", "~",
+// ":", "@", "/" or whitespace) by the checkout that is asked to hold it.
+// Anything else is not an answer.
+func parseBaseRef(output, ref string) (string, bool) {
+	line := strings.TrimRight(output, "\n")
+	if line == "" || strings.Contains(line, "\n") {
+		return "", false
+	}
+	sha, name, found := strings.Cut(line, "\t")
+	if !found || name != ref || sha == "" || strings.HasPrefix(sha, "-") {
+		return "", false
+	}
+	for _, r := range sha {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'z') && r != '-' {
+			return "", false
+		}
+	}
+	return sha, true
 }
 
 // BehindBase is how many commits the base has that the branch does not. It is
@@ -611,11 +686,12 @@ func (p *publisher) mergeFailure(plan, inWorktree publishPlan, base string, resu
 	conflicts, probeErr := p.conflictPaths(inWorktree)
 	if probeErr == nil && len(conflicts) > 0 {
 		return &MergeResultConflictError{
-			TaskID: p.taskID,
-			Branch: plan.Branch,
-			Base:   gitRemote + "/" + plan.Base,
-			Paths:  conflicts,
-			Output: strings.TrimSpace(result.Stderr + "\n" + result.Stdout),
+			TaskID:   p.taskID,
+			Branch:   plan.Branch,
+			Base:     gitRemote + "/" + plan.Base,
+			Paths:    conflicts,
+			Output:   strings.TrimSpace(result.Stderr + "\n" + result.Stdout),
+			ExitCode: result.ExitCode,
 		}
 	}
 	failed := &PublishCommandError{

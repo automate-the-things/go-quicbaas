@@ -72,6 +72,11 @@ type iamComponents struct {
 	// a bound certificate authenticates the TLS handshake but fails
 	// FinishLogin with "factor not found".
 	certLoginFactors *iam.CertLoginFactorEnroller
+
+	// firstBootClaims is the store arbitrating which node runs first boot
+	// (first_boot_claim.go). It is nil when the IAM store cannot do guarded
+	// writes, and first boot then refuses.
+	firstBootClaims firstBootClaimStore
 }
 
 // Compile-time check that iamComponents implements service.IAMComponents.
@@ -841,6 +846,11 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		pivActivator:      pivActivator,
 		certLoginFactors:  certLoginFactors,
 	}
+	// Only a node that actually has to bootstrap refuses a store without
+	// guarded writes, so a missing claim store is not an init failure here.
+	if claims, ok := iamKV.(firstBootClaimStore); ok {
+		components.firstBootClaims = claims
+	}
 	components.provisioner = s.newTenantProvisioner(components)
 
 	// (Default tenant was created earlier, before the orchestrator
@@ -965,7 +975,13 @@ var writeFirstBootBannerFn = func(w interface{ WriteString(string) (int, error) 
 // (hasSystemAdministrator) so the function is a no-op. A boot that finds a grant
 // which administers nothing — orphaned, tenant-scoped, or on an account that
 // cannot authenticate — RE-ENTERS the (idempotent) sequence instead of skipping.
-func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) error {
+//
+// First boot runs under a cluster-wide claim in the IAM store
+// (first_boot_claim.go): replicas start in parallel, and a second node
+// re-entering would supersede the credential the first is still delivering.
+// Once the claim is held, hasSystemAdministrator is checked again, so a node
+// that waited behind a holder that finished does nothing.
+func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) (retErr error) {
 	// Detect first boot: a usable system administrator means a prior bootstrap
 	// COMPLETED. An assignment on its own does not — see hasSystemAdministrator.
 	//
@@ -1000,6 +1016,40 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) error
 		return err
 	}
 
+	// Replicas start in parallel, so every step from here to the grant runs
+	// under the cluster-wide first-boot claim (first_boot_claim.go). A node
+	// that waited for the claim finds the administrator the holder created and
+	// stops; one that took over a dead holder's claim re-enters serially.
+	claim, err := acquireFirstBootClaim(ctx, c.firstBootClaims, s.logger)
+	if err != nil {
+		return &FirstBootBootstrapError{Op: "take first-boot claim", Cause: err}
+	}
+	ctx, release := claim.hold(ctx)
+	defer func() {
+		var lost *FirstBootClaimLostError
+		var claimErr *FirstBootClaimError
+		if cause := context.Cause(ctx); retErr != nil && (errors.As(cause, &lost) || errors.As(cause, &claimErr)) {
+			retErr = &FirstBootBootstrapError{Op: "hold first-boot claim", Cause: cause}
+		}
+		if releaseErr := release(); releaseErr != nil && retErr == nil {
+			// The lease expires on its own; the bootstrap itself completed.
+			s.logger.Warnf("first boot: releasing the bootstrap claim: %v", releaseErr)
+		}
+	}()
+
+	assignments, err = s.waitForAdminAssignmentsCheck(ctx, c)
+	if err != nil {
+		return &FirstBootBootstrapError{Op: "list admin assignments", Cause: err}
+	}
+	administered, err = hasSystemAdministrator(ctx, c, assignments)
+	if err != nil {
+		return err
+	}
+	if administered {
+		s.logger.Infof("first boot: another node completed the bootstrap while this node waited")
+		return nil
+	}
+
 	deps, users, err := s.firstBootDependencies(c)
 	if err != nil {
 		return err
@@ -1029,14 +1079,14 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) error
 	}
 
 	// Look up the bootstrap admin user first-boot just created (or confirmed
-	// already exists). The adapter synthesizes the email deterministically, and
-	// on the create path it also remembers the record it wrote, so both lookups
-	// resolve the same user.
+	// already exists). On the create path the adapter remembers the record it
+	// wrote; otherwise the lookup is by username, the principal qrdb's first
+	// boot just verified. The email is mutable and may since belong to another
+	// account, so it never selects the admin.
 	adminTenantID := qrdbsdk.SystemTenantID
 	user := users.CreatedUser()
 	if user == nil {
-		adminEmail := "admin@" + adminTenantID + ".qrdb.local"
-		user, err = c.identityStore.GetUserByEmail(ctx, adminTenantID, adminEmail)
+		user, err = c.identityStore.GetUserByUsername(ctx, adminTenantID, bootstrapAdminUsername)
 		if err != nil {
 			return &FirstBootBootstrapError{Op: "lookup bootstrap admin user", Cause: err}
 		}
@@ -1047,12 +1097,32 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) error
 	s.bootstrapAdminUserID = user.ID
 	s.bootstrapAdminTenantID = adminTenantID
 
+	// A re-entered first boot accepts the existing admin user whatever its
+	// lifecycle, and hasSystemAdministrator re-enters precisely when that user
+	// cannot authenticate. Reissuing, delivering and granting for such an
+	// account would produce a super-admin nobody can log in as, so the boot
+	// fails before anything is issued. The predicate is the same one
+	// hasSystemAdministrator uses.
+	if (result == nil || !result.AdminCreated) && !user.CanAuthenticate() {
+		return &FirstBootBootstrapError{
+			Op: "verify re-entered bootstrap admin",
+			Cause: &BootstrapAdminUnusableError{
+				UserID:    user.ID,
+				Email:     user.Email,
+				Lifecycle: user.Lifecycle,
+			},
+		}
+	}
+
 	// Make the issued certificate usable for `quicbaas auth login --method
 	// mtls`: enroll it as an mtls auth factor in qrdb's UserAuthFactor store.
 	// This runs BEFORE the admin assignment so a failure leaves first-boot
 	// incomplete and the next boot retries the whole (idempotent) sequence
 	// rather than leaving a privileged admin who cannot log in. Every remaining
 	// step now shares that ordering — see grantFirstBootSuperAdmin.
+	if err := s.reissueAdminCredentialOnReEntry(ctx, c, deps, adminTenantID, user.ID, user.SPKIThumbprint(), result); err != nil {
+		return err
+	}
 	if err := s.enrollFirstBootAdminCert(ctx, c, adminTenantID, user.ID, result); err != nil {
 		return err
 	}
@@ -1067,6 +1137,9 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) error
 		}
 		s.logger.Infof("Bootstrap admin %d bound to PIV cert at %s", user.ID, path)
 		// LAST, exactly as on the enrollment path below.
+		if err := verifyFirstBootClaim(ctx, claim); err != nil {
+			return err
+		}
 		return s.grantFirstBootSuperAdmin(ctx, c, user.ID)
 	}
 
@@ -1078,7 +1151,11 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) error
 		return err
 	}
 
-	// Persist the issued bundle for the operator and tell them where it is.
+	// Persist the issued bundle for the operator and tell them where it is,
+	// only while this node still holds the first-boot claim.
+	if err := verifyFirstBootClaim(ctx, claim); err != nil {
+		return err
+	}
 	banner, err := s.writeAdminBundle(result)
 	if err != nil {
 		return err
@@ -1108,7 +1185,19 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) error
 	writeFirstBootBannerFn(os.Stderr, banner)
 
 	// LAST. Every step above must have succeeded for control to arrive here.
+	if err := verifyFirstBootClaim(ctx, claim); err != nil {
+		return err
+	}
 	return s.grantFirstBootSuperAdmin(ctx, c, user.ID)
+}
+
+// verifyFirstBootClaim checks, right before a write another node's bootstrap
+// would conflict with, that this node still holds the first-boot claim.
+func verifyFirstBootClaim(ctx context.Context, claim *firstBootClaim) error {
+	if err := claim.verify(ctx); err != nil {
+		return &FirstBootBootstrapError{Op: "hold first-boot claim", Cause: err}
+	}
+	return nil
 }
 
 // grantFirstBootSuperAdmin gives the bootstrap admin their system super_admin
@@ -1128,6 +1217,8 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) error
 // an administrator who had no usable credential. Anything added to first-boot
 // belongs BEFORE this call, never after.
 func (s *Server) grantFirstBootSuperAdmin(ctx context.Context, c *iamComponents, userID uint64) error {
+	// The first-boot administrator lives in the system tenant (#357).
+	ctx = tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID)
 	if _, err := c.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    userID,
 		AdminRole: iam.AdminRoleSuperAdmin,
@@ -1371,9 +1462,111 @@ var ErrNoDataDirForAdminBundle = errors.New("first-boot: storage.data_dir is req
 // hold, so the bootstrap fails closed instead.
 var ErrEmptyAdminCSR = errors.New("first-boot: configured admin CSR file is empty")
 
+// ErrBootstrapAdminUnusable reports that first boot re-entered for an admin
+// account that already exists but cannot authenticate (suspended, locked,
+// disabled or being deleted). Reissuing a credential for it would deliver a
+// bundle and a super-admin grant nobody can log in with.
+var ErrBootstrapAdminUnusable = errors.New("first-boot: the existing bootstrap admin cannot authenticate")
+
+// bootstrapAdminUsername is the username go-qrdb's first boot creates and
+// verifies the platform admin by (go-qrdb user.BootstrapAdminUsername). A
+// re-entered boot resolves the admin by it, because the email is mutable and
+// may since belong to another account.
+const bootstrapAdminUsername = "admin"
+
+// BootstrapAdminUnusableError names the re-entered bootstrap admin that cannot
+// authenticate and the lifecycle state that stops it. First boot does not
+// change the account's lifecycle itself: that is the operator's decision.
+type BootstrapAdminUnusableError struct {
+	UserID    uint64
+	Email     string
+	Lifecycle iam.Lifecycle
+}
+
+func (e *BootstrapAdminUnusableError) Error() string {
+	return fmt.Sprintf("first-boot: the existing bootstrap admin (user %d, %s) is %s and cannot authenticate, "+
+		"so no credential or super-admin grant was issued; reactivate the account (or delete it) and start again",
+		e.UserID, e.Email, e.Lifecycle)
+}
+
+// Unwrap returns ErrBootstrapAdminUnusable.
+func (e *BootstrapAdminUnusableError) Unwrap() error { return ErrBootstrapAdminUnusable }
+
+// reissueAdminCredentialOnReEntry reissues the admin credential on re-entry. qrdb's
+// idempotent first boot issues no certificate for an admin that already
+// exists, so a re-entered bootstrap (an earlier boot created the admin but
+// never completed) holds no credential to deliver; the certificate bound by
+// that earlier boot has a private key nobody received. Persisting pending
+// key material across boots was the rejected alternative: it would keep an
+// undelivered private key at rest. Instead the re-entry issues a fresh
+// credential through the same path first boot chose — CSR-sign when the
+// operator supplied a CSR, generate-and-distribute otherwise — binds its
+// SPKI thumbprint in place of the undelivered one (enrollFirstBootAdminCert
+// then revokes the old certificate's login factor), and fills result so the
+// enrollment and delivery steps that follow treat it as this run's issue.
+//
+// It does nothing when there is no CA, when this run created the admin, or
+// when first boot already issued a certificate. The bound certificate's
+// factor is revoked by a strict lookup before the rebind, so an unreadable
+// factor stops the boot with the old binding intact.
+func (s *Server) reissueAdminCredentialOnReEntry(
+	ctx context.Context,
+	c *iamComponents,
+	deps *qrdbsdk.FirstBootDependencies,
+	tenantID string,
+	userID uint64,
+	boundThumbprint string,
+	result *qrdbsdk.FirstBootResult,
+) error {
+	if deps == nil || deps.CA == nil || result == nil || result.AdminCreated || len(result.AdminCertPEM) > 0 {
+		return nil
+	}
+	const subject = "admin"
+	var certPEM, keyPEM []byte
+	var err error
+	if len(deps.AdminCSRPEM) > 0 && deps.Signer != nil {
+		certPEM, err = deps.Signer.SignAdminCSR(ctx, tenantID, subject, deps.AdminCSRPEM)
+	} else {
+		certPEM, keyPEM, err = deps.CA.GenerateAdminCert(ctx, tenantID, subject)
+	}
+	if err != nil {
+		return &FirstBootBootstrapError{Op: "reissue admin certificate", Cause: err}
+	}
+	cert, err := parseCertLoginPEM(certPEM)
+	if err != nil {
+		return &FirstBootBootstrapError{Op: "parse reissued admin certificate", Cause: err}
+	}
+	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
+	// A reissue over the same key keeps its factor, as the superseded-factor
+	// sweep does; a new key retires the bound one before the rebind. The
+	// successor factor is enrolled first so the bound factor is never the
+	// admin's last: qrdb disables a user whose last factor is force-removed.
+	// enrollFirstBootAdminCert's later Enroll of the same cert is idempotent.
+	if boundThumbprint != "" && boundThumbprint != thumbprint {
+		if err := enrollAdminCertLoginFactor(ctx, c, tenantID, userID, cert, adminCertBindingSourceFirstBoot); err != nil {
+			return &FirstBootBootstrapError{Op: "enroll reissued admin mtls login factor", Cause: err}
+		}
+		if err := c.certLoginFactors.RevokeBoundCertFactor(qrdbsdk.ContextWithTenant(ctx, tenantID), userID, boundThumbprint); err != nil {
+			return &FirstBootBootstrapError{Op: "revoke the bound admin login factor", Cause: err}
+		}
+	}
+	if _, err := c.identityStore.UpdateUser(ctx, tenantID, userID, iam.UpdateUserOptions{
+		SPKICertThumbprint: &thumbprint,
+	}); err != nil {
+		return &FirstBootBootstrapError{Op: "bind reissued admin certificate", Cause: err}
+	}
+	result.AdminCertPEM = certPEM
+	result.AdminKeyPEM = keyPEM
+	result.AdminCertThumbprint = thumbprint
+	s.logger.Warnf("First-boot re-entry: admin %d existed without a delivered credential; reissued its certificate (SPKI thumbprint %s)",
+		userID, thumbprint)
+	return nil
+}
+
 // enrollFirstBootAdminCert enrolls the certificate first-boot issued as an mtls
 // login factor. It is a no-op when no certificate was issued (no CA wired, or
-// an idempotent re-run where the admin already existed).
+// an idempotent re-run where the admin already existed). It then revokes the
+// factors earlier boots enrolled for superseded first-boot certificates.
 func (s *Server) enrollFirstBootAdminCert(
 	ctx context.Context,
 	c *iamComponents,
@@ -1390,6 +1583,11 @@ func (s *Server) enrollFirstBootAdminCert(
 	}
 	if err := enrollAdminCertLoginFactor(ctx, c, tenantID, userID, cert, adminCertBindingSourceFirstBoot); err != nil {
 		return &FirstBootBootstrapError{Op: "enroll admin mtls login factor", Cause: err}
+	}
+	// A re-entered bootstrap reissued the credential: the factor an earlier
+	// boot enrolled for the previous certificate must not keep logging in.
+	if err := c.certLoginFactors.RevokeSupersededCertFactors(qrdbsdk.ContextWithTenant(ctx, tenantID), userID, cert, adminCertBindingSourceFirstBoot); err != nil {
+		return &FirstBootBootstrapError{Op: "revoke superseded admin login factors", Cause: err}
 	}
 	// go-quicbaas#2132: the issued cert logs in only if mtls is a permitted method.
 	if _, err := c.identityStore.PermitCertificateLogin(ctx, tenantID, userID); err != nil {
@@ -1420,7 +1618,11 @@ type adminEnrollmentBanner struct {
 // generate-and-distribute path, the private key) first-boot issued into
 // <data-dir>/admin so the operator can collect it. It returns the banner
 // describing what was written; when no certificate was issued the banner is
-// empty and nothing is written.
+// empty and nothing is written. A bundle without a private key (the CSR-sign
+// and adopted-certificate paths) removes any admin.key an earlier
+// generated-key boot left in the directory, so a retry never publishes the new
+// certificate beside an obsolete key; a failure to remove it fails the boot
+// before the grant.
 func (s *Server) writeAdminBundle(result *qrdbsdk.FirstBootResult) (adminEnrollmentBanner, error) {
 	var banner adminEnrollmentBanner
 	if result == nil || len(result.AdminCertPEM) == 0 {
@@ -1454,9 +1656,16 @@ func (s *Server) writeAdminBundle(result *qrdbsdk.FirstBootResult) (adminEnrollm
 
 	// AdminKeyPEM is nil for the CSR-sign path (Path B) and for an adopted
 	// certificate (Path C) — the admin kept their key and there is nothing here
-	// to distribute. On Path A it holds the keypair go-xkms generated.
+	// to distribute. On Path A it holds the keypair go-xkms generated. A
+	// keyless bundle removes the key an earlier generated-key boot wrote, which
+	// no longer matches admin.crt.
+	keyPath := filepath.Join(dir, adminKeyFileName)
+	if len(result.AdminKeyPEM) == 0 {
+		if err := os.Remove(keyPath); err != nil && !os.IsNotExist(err) {
+			return banner, &FirstBootBootstrapError{Op: "remove stale " + keyPath, Cause: err}
+		}
+	}
 	if len(result.AdminKeyPEM) > 0 {
-		keyPath := filepath.Join(dir, adminKeyFileName)
 		if err := os.WriteFile(keyPath, result.AdminKeyPEM, 0o600); err != nil {
 			return banner, &FirstBootBootstrapError{Op: "write " + keyPath, Cause: err}
 		}
@@ -1482,6 +1691,8 @@ const firstBootLeaderWait = 90 * time.Second
 // the readiness probe means no separate leadership API is required, and once it
 // succeeds the follow-on bootstrap writes commit against the same leader.
 func (s *Server) waitForAdminAssignmentsCheck(ctx context.Context, c *iamComponents) ([]*iam.AdminAssignment, error) {
+	// The first-boot administrator lives in the system tenant (#357).
+	ctx = tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID)
 	deadline := time.Now().Add(firstBootLeaderWait)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -1999,6 +2210,13 @@ func (s *Server) buildIAMServer(getter iamComponentsGetter) iampb.IAMServiceServ
 	}
 	iamServer := grpcapi.NewIAMServer(iamAdapter, s.logger)
 	iamServer.SetInviteOrigin(s.inviteOrigin())
+	// UpdateUser asks this validator for roles:assign when a request names
+	// roles, on every gRPC listener. Without it such requests are refused.
+	if validator, err := s.buildPlatformValidator(ctx); err != nil {
+		s.logger.WithError(err).Warn("IAM gRPC role assignment disabled: platform-token validator unavailable")
+	} else {
+		iamServer.SetRoleAuthorizer(validator)
+	}
 	// The deletion RPCs record the caller's own account as the actor, so they
 	// resolve it the way the REST routes do; without a resolver they refuse.
 	if callers, ok := s.quicBaaSServiceRef().(service.CallerAccountResolver); ok {
@@ -2006,6 +2224,9 @@ func (s *Server) buildIAMServer(getter iamComponentsGetter) iampb.IAMServiceServ
 	} else {
 		s.logger.Warn("QuicBaaS service does not resolve caller accounts; gRPC deletion RPCs will refuse every caller")
 	}
+	// The handler's argument check is asked with the same stored-user identity
+	// as the gate, so both decisions see the same roles and attributes.
+	iamServer.SetArgumentAuthorizer(s.grpcArgumentAuthorizer)
 	return iamServer
 }
 

@@ -113,10 +113,7 @@ publishes, and fails naming every pin that is behind:
 The upstreams are the Go module proxy, go.dev, nodejs.org, the npm registry,
 rubygems.org and GitHub releases. A pin that has no source in the script fails
 too. The `>=` floors in `SERENA_DEPENDENCY_FLOORS` are lower bounds that uv
-already resolves to the newest release, so they are not checked. Each
-`NPM_BUNDLED_DEPENDENCY_FLOORS` entry is checked the other way round: it fails
-as OBSOLETE once the latest npm release already bundles that version or newer,
-or no longer bundles the package. Nightly CI
+already resolves to the newest release, so they are not checked. Nightly CI
 runs the same target (`.github/workflows/nightly.yml`, job
 `worker-toolchain-currency`).
 
@@ -132,7 +129,7 @@ Otherwise its next regeneration produces a diff nobody asked for.
 | **Detect** | Read the latest `@anthropic-ai/claude-code` and `@openai/codex` from the npm registry — once per pass, and nothing else reads it — and the versions every bound image of a *managed* repository carries from its labels (`io.quicbaas.worker.claude-code.version`, `io.quicbaas.worker.codex.version`). An image is **stale** when either CLI is older than the registry's (semver; a registry that moves "latest" backwards never downgrades), or when its versions cannot be read (no labels, or not on this host). Nothing stale: the pass ends `current` — unless a tenant's bindings could not be read, in which case it ends `partial`, and `failed` when no tenant's could. A stale image that is **ahead** of the registry in the other CLI (say Claude Code newer than npm's latest while Codex trails) is never rebuilt: the build installs both CLIs at npm's latest, so it would downgrade one to bring the other forward, and the pass fails with the downgrade named instead. |
 | **Build** | The *embedded* Dockerfile, with the repository's toolchain pins (`pkg/version/toolchain.mk`) and the newer CLIs, `--pull` so the base image's updates come too. A candidate already built under the same tag with the right labels is reused. The built image's labels are then checked against what was asked for. |
 | **Gate** | (1) The image's **probes** — the same list `make test-worker-image` runs (`deployments/agents/software-factory-worker/probes.go`) — against exactly the built **image ID**, as the uid the spawn runs as, each in a named one-shot container (`quicbaas-oneshot-<id>`) that is force-removed if its run is cut short, so a hung probe does not outlive a failed pass: the toolchain and a signed commit, serena, a real Go lint, workflow linting (actionlint reaching shellcheck), full control of the container **under the production sandbox policy** (the capability set and pids bound a spawn uses, rendered by the same code), a fork past a lowered pids bound refused cleanly, and bind-mounted writes owned by the spawning uid. (2) A **smoke**: one real session per distinct agent (backend + model) the promotion would put in the image, **plus** the default Claude model (`sdlc.worker_image.smoke_model`) — spawned through the orchestrator's own path, sandboxed in the candidate, with the worker's own argv and the tenant's **pooled credential**, pinned to the fleet node registered from this node (this node's own embedded fleet node, `embedded-<hostname>` — never another node's, though the shared fleet registry lists them all — or the daemon whose registered host is this node's hostname; or `smoke_host` when set), and asked to answer `READY`. (3) The candidate tag must still name the gated build. |
-| **Publish** | With `sdlc.worker_image.registry` set: tag, push (private login with the token from a tenant secret, see below) and record the manifest **digest**. The reference Agents get is `<registry>:<tag>@sha256:<digest>`. Without a registry (**local mode**) it is the local tag, and a local-mode pass refuses to promote at all in a tenant whose fleet has another node (see [Local mode and the fleet](#local-mode-and-the-fleet)). |
+| **Publish** | With `sdlc.worker_image.registry` set: tag, push (private login with the token from a tenant secret, see below) and record the manifest **digest**. The reference Agents get is `<registry>:<tag>@sha256:<digest>`. Without a registry (**local mode**) it is the local tag, and a local-mode pass refuses to promote at all in a tenant whose fleet has another node (see [Local mode and the fleet](#local-mode-and-the-fleet)). With `Config.Provenance` set (the server built with `server.WithFactoryProvenance`), every released push (the published tag, not the staged `-candidate` the smoke runs on) signs the image's SLSA provenance with the factory key and publishes it as a DSSE referrer of the pushed digest (`sdlc.PublishImageProvenance`); a failed publish fails the push, so no Agent is repointed at an image a [measured launch](../service-plane/architecture.md) would refuse. |
 | **Promote** | Every [Agent](../software-factory/agents.md) that a binding slot (worker, reviewer or triage) references, and whose image is a stale managed image, is repointed at the reference through the agent catalog (`AgentCatalogService.ReplaceAgentImage`). Bindings name Agents and are not rewritten. Each Agent gets one audit entry. |
 
 With a registry, a pass also **publishes what is already bound**: an Agent that
@@ -399,16 +396,14 @@ already meet theirs).
 The Go floors are applied in one `go get`, so a floor that requires another
 listed module above that module's floor fails the build instead of lowering it
 (x/net v0.63.0 requires x/text v0.44.0).
-npm's own bundled packages are raised with `NPM_BUNDLED_DEPENDENCY_FLOORS`.
-npm 12.2.3 bundles fixed copies of brace-expansion and undici, so the list is
-empty (it has no line in `toolchain.mk`) until a future npm bundles a copy
-with a fixable HIGH and needs a floor again. With entries, after the npm upgrade, the build `npm pack`s each
-`name@version=integrity` entry through the same registry as the rest of the npm
-layer, checks the tarball against the pinned registry integrity, and unpacks
-it over npm's copy. It fails if npm already bundles the floor or newer, no
-longer bundles the package, or the floor is more than a patch release of npm's
-copy. The probe "npm's bundled dependencies meet their floors" checks every
-bundled copy and has npm glob through the replacements, offline.
+npm is a build tool in this image. The npm layer upgrades it to `NPM_VERSION`
+for `--allow-scripts`, and the agent-CLI layer removes npm, npx and corepack
+after the last global install, so the image carries no npm tree for trivy to
+report (npm's bundled tar included). Node stays: the agent CLIs and the
+language servers run on it. A project whose verification runs npm (a frontend
+build, web tests) cannot run it in this image, and the variants built from it
+inherit that. The probe "npm, npx and corepack are absent; node still runs"
+holds it.
 trivy also reads the base image's own OS packages (openssl's libssl3/libcrypto3,
 go-quicbaas#1161), which is why the final stage runs `apt-get upgrade` before
 anything else is added, and `build-worker-image` builds with `--pull` so a
