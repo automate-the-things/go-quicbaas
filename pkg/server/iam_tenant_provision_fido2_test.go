@@ -182,15 +182,14 @@ func (f *passkeyFixture) login(ctx context.Context, tenantID, email string) (*se
 	if err != nil {
 		return nil, err
 	}
-	credentialID := base64.RawURLEncoding.EncodeToString(f.key.cred.ID)
 	return login.FinishLogin(ctx, &qrdbtransport.FinishLoginRequest{
 		SessionID: begin.SessionID,
 		Type:      qrdbtransport.FactorTypeFIDO2,
-		LookupKey: []byte(credentialID),
+		LookupKey: f.key.cred.ID,
 		Signature: []byte(f.key.assert(begin.ChallengeMetadata["options"])),
 		MethodMetadata: map[string]string{
 			"session_id":    begin.ChallengeMetadata["session_id"],
-			"credential_id": credentialID,
+			"credential_id": string(f.key.cred.ID),
 		},
 	})
 }
