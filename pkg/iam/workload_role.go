@@ -25,7 +25,7 @@ import (
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
-// WorkloadRoleBinder binds a built-in role to a service's workload principal,
+// WorkloadRoleBinder binds a stored role of the tenant to a service's workload principal,
 // its SPIFFE ID, in go-qrdb IAM. It is the service plane's RBAC grant
 // (grants.RoleBinder).
 //

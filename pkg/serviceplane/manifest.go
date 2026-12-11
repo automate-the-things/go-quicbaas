@@ -7,18 +7,23 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // Manifest is what a service is: the image it runs, the policies it runs
 // under, what it is given and where it may run. It is signed as a whole
 // (SignedManifest) and stored as signed; a change is a redeploy.
 type Manifest struct {
-	// Tenant scopes the service. It is also the SPIFFE trust domain of the
-	// workload identity deploy grants.
+	// Tenant scopes the service.
 	Tenant string `json:"tenant"`
 	// Name is the service's registered name, unique within the tenant: a DNS
 	// label.
 	Name string `json:"name"`
+	// Namespace qualifies the name: the service is <name>.<namespace>, and
+	// its workload identity path is svc/<name>.<namespace>, one segment. A
+	// DNS label; empty is DefaultNamespace. A tenant's own manifest may not
+	// use a namespace beginning sys- or ext-.
+	Namespace string `json:"namespace,omitempty"`
 	// Image is the image the service runs, pinned by digest.
 	Image Image `json:"image"`
 	// Policy names the sandbox, mount and network policies.
@@ -29,8 +34,9 @@ type Manifest struct {
 	Volumes []Volume `json:"volumes,omitempty"`
 	// Ports the service listens on.
 	Ports []Port `json:"ports,omitempty"`
-	// Role is the go-qrdb built-in role the service runs under; deploy grants
-	// its RBAC from it.
+	// Role names a stored role of the tenant, built-in or the tenant's own,
+	// the service runs under; deploy grants its RBAC from it, and a role the
+	// tenant has not stored refuses the deploy at the RBAC grant.
 	Role string `json:"role"`
 	// Placement constrains the nodes the service may run on.
 	Placement Placement `json:"placement"`
@@ -107,6 +113,10 @@ func (m *Manifest) Validate() error {
 		return &ManifestError{Field: "tenant", Reason: "contains a slash or a space"}
 	case !dnsLabel.MatchString(m.Name):
 		return &ManifestError{Field: "name", Reason: "is not a DNS label"}
+	case m.Namespace != "" && !dnsLabel.MatchString(m.Namespace):
+		return &ManifestError{Field: "namespace", Reason: "is not a DNS label"}
+	case reservedNamespace(m.Namespace) && !qrdbsdk.IsSystemTenant(m.Tenant):
+		return &ManifestError{Field: "namespace", Reason: "begins sys- or ext-, which a tenant's own manifest may not use"}
 	case strings.TrimSpace(m.Image.Reference) == "":
 		return &ManifestError{Field: "image.reference", Reason: "is empty"}
 	case strings.TrimSpace(m.Image.Provenance) == "":
@@ -144,13 +154,33 @@ func validateDigest(d string) error {
 // validateRole admits a go-qrdb built-in role other than the Security
 // Officer's: a service does cryptographic work, which the SO role is denied.
 func validateRole(name string) error {
-	if !role.IsSystemRoleName(name) {
-		return &ManifestError{Field: "role", Reason: "is not a built-in role"}
-	}
-	if name == role.RoleNameSO {
+	switch {
+	case strings.TrimSpace(name) == "":
+		return &ManifestError{Field: "role", Reason: "is empty"}
+	case strings.ContainsAny(name, "@/ \t\n"):
+		return &ManifestError{Field: "role", Reason: "contains an @, a slash or a space"}
+	case name == role.RoleNameSO:
 		return &ManifestError{Field: "role", Reason: "a service cannot run as the Security Officer"}
 	}
 	return nil
+}
+
+// DefaultNamespace is the namespace of a manifest that names none.
+const DefaultNamespace = "default"
+
+// NamespaceOrDefault answers the manifest's namespace, DefaultNamespace when
+// it names none.
+func (m *Manifest) NamespaceOrDefault() string {
+	if m.Namespace == "" {
+		return DefaultNamespace
+	}
+	return m.Namespace
+}
+
+// reservedNamespace reports whether ns begins with a prefix the platform
+// keeps: sys- for its own services, ext- for installed packages.
+func reservedNamespace(ns string) bool {
+	return strings.HasPrefix(ns, "sys-") || strings.HasPrefix(ns, "ext-")
 }
 
 func validateVolumes(vols []Volume) error {

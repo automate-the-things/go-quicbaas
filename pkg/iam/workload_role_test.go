@@ -112,6 +112,40 @@ func TestWorkloadRoleBinder_AssignWithTheRealMemoryStorage(t *testing.T) {
 	}
 }
 
+// TestWorkloadRoleBinder_BindsTheTenantsOwnStoredRole: a service's role is
+// any role the tenant stored, its own as well as a built-in one; a role the
+// tenant has not stored, or one only another tenant stored, is refused.
+func TestWorkloadRoleBinder_BindsTheTenantsOwnStoredRole(t *testing.T) {
+	ctx := context.Background()
+	roles := newMockRoleStorage()
+	for _, r := range []*Role{
+		{ID: "role-billing", TenantID: "t1", Name: "billing-reader"},
+		{ID: "role-other", TenantID: "t2", Name: "t2-only"},
+	} {
+		if err := roles.CreateRole(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	users := NewMemoryStorage()
+	b := &WorkloadRoleBinder{Store: NewIdentityStore(IdentityStoreOptions{UserStorage: users, RoleStorage: roles})}
+	svid := workloadTestSVID(t, workloadTestPrincipal)
+	if err := b.AssignRole(ctx, "t1", workloadTestPrincipal, "billing-reader", svid); err != nil {
+		t.Fatalf("assign the tenant's own role: %v", err)
+	}
+	u, err := users.GetUserByUsername(ctx, "t1", workloadTestPrincipal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u.Roles) != 1 || u.Roles[0] != "role-billing" {
+		t.Fatalf("roles = %v, want [role-billing]", u.Roles)
+	}
+	for _, name := range []string{"never-stored", "t2-only"} {
+		if err := b.AssignRole(ctx, "t1", workloadTestPrincipal, name, svid); err == nil {
+			t.Errorf("role %q the tenant has not stored was bound", name)
+		}
+	}
+}
+
 func TestWorkloadRoleBinder_RefusesAnSVIDThatIsNotThePrincipals(t *testing.T) {
 	b, users := newWorkloadBinderStore(t)
 	ctx := context.Background()
