@@ -1,7 +1,11 @@
 """runner-select-tests.py -- runs ci.yml's preflight step `Balanced runner
 pool (ruling 1137)` (ci-template v1.54, Tenant Agent ruling 1137; v1.85.2,
-ruling 1914: hosted first, the Dells take the overflow; v1.86.0: a hosted
-backlog keeps the run hosted, CI_HOSTED_SHARE unset is 150) against a fake
+hosted first, self-hosted takes the overflow; v1.86.1, which replaces the
+v1.86.0 rule: under CI_RUNNER_POOL=balanced an unset, 0 or non-integer
+CI_HOSTED_SHARE, CI_SELF_HOSTED_BIGDISK or CI_SELF_HOSTED_BIGDISK_DOCKER fails
+preflight, and a hosted backlog at the share, with the self-hosted pools under
+their caps and nothing of this repository queued there, sends the run
+self-hosted) against a fake
 Actions API and asserts the runs-on JSON it outputs.
 
 The code under test is read out of ci.yml, not copied: the `run: |` block of
