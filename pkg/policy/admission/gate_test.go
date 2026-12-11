@@ -67,6 +67,7 @@ func TestGate_Decisions(t *testing.T) {
 		{"denying document refuses", Gate{Docs: &fakeDocs{decision: policy.Decision{Reason: "intake closed"}}}, open, true, true},
 		{"allowing document admits", Gate{Docs: &fakeDocs{decision: policy.Decision{Allow: true}}}, open, false, false},
 		{"unverifiable document fails closed", Gate{Docs: &fakeDocs{err: policy.ErrBadSignature}}, open, false, true},
+		{"unavailable document service fails closed", Gate{Docs: &fakeDocs{err: errors.New("policy documents unavailable")}}, open, false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

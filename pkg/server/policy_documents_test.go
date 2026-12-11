@@ -27,7 +27,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/xkmssign"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -208,9 +210,24 @@ func TestPolicyDocuments_AttachSetsServiceOnFacade(t *testing.T) {
 // TestPolicyEvaluator_UnavailableServiceHasNoDocument proves the intake gate's
 // evaluator reads a server without the document service as holding no
 // document, so intake falls back to the Go default rather than refusing.
-func TestPolicyEvaluator_UnavailableServiceHasNoDocument(t *testing.T) {
+func TestPolicyEvaluator_UnavailableServiceRefuses(t *testing.T) {
 	_, err := policyEvaluator{s: &Server{}}.Evaluate(context.Background(), "acme", policy.KindAdmission, "proj-1", nil)
-	if !errors.Is(err, policy.ErrNotFound) {
-		t.Fatalf("err = %v, want policy.ErrNotFound", err)
+	if !errors.Is(err, documents.ErrUnavailable) {
+		t.Fatalf("err = %v, want documents.ErrUnavailable", err)
+	}
+	if errors.Is(err, policy.ErrNotFound) {
+		t.Fatalf("err = %v wraps policy.ErrNotFound; an unavailable service must not read as no document", err)
+	}
+}
+
+func TestPolicyEvaluator_UnavailableServiceRefusesIntake(t *testing.T) {
+	gate := admission.Gate{Docs: policyEvaluator{s: &Server{}}}
+	err := gate.AdmitIntake(context.Background(), "acme", "proj-1",
+		&orchestration.Project{ID: "proj-1", TenantID: "acme"}, nil, &orchestration.Task{ID: "t1"})
+	if err == nil {
+		t.Fatal("AdmitIntake admitted while the policy document service is unavailable")
+	}
+	if !errors.Is(err, documents.ErrUnavailable) {
+		t.Fatalf("err = %v, want documents.ErrUnavailable", err)
 	}
 }

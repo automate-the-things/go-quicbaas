@@ -65,6 +65,8 @@ func (g Gate) AdmitIntake(ctx context.Context, tenantID, projectID string, proje
 	decision, err := g.Docs.Evaluate(ctx, tenantID, policy.KindAdmission, projectID, Request{
 		TenantID: tenantID, ProjectID: projectID, Project: project, Runner: runner, Task: task,
 	})
+	// Only policy.ErrNotFound (no admission document) takes the Go default.
+	// Any other error, an unavailable document service included, refuses.
 	switch {
 	case errors.Is(err, policy.ErrNotFound):
 		return orchestration.AdmitIntake(project, runner, task)
