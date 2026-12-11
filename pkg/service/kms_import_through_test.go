@@ -18,6 +18,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,6 +26,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
@@ -170,4 +172,172 @@ func TestImportKey_ThroughServiceToRealKMS_RefusesContradictoryAttributes(t *tes
 		"the refusal must survive this path FOR THE SAME REASON: asserting only "+
 			"that something failed would pass on an unrelated error and hide a "+
 			"guard that had stopped working")
+}
+
+// secondKMSManagerForTest builds another manager over the go-xkms state the
+// first one wrote. Its metadata cache is empty, so whatever it knows about a
+// key comes from go-xkms, not from the copy the import left behind.
+func secondKMSManagerForTest(t *testing.T) *kms.KMSService {
+	t.Helper()
+
+	backend, err := kms.NewXKMSBackend(&kms.XKMSBackendConfig{
+		BackendType: config.BackendTypeSoftware,
+		Logger:      newMockLogger(),
+	})
+	require.NoError(t, err)
+
+	registry := kms.NewBackendRegistry(nil)
+	require.NoError(t, registry.Register("software", backend, 100))
+
+	manager, err := kms.NewKMSService(&kms.KMSServiceOptions{Registry: registry})
+	require.NoError(t, err)
+	return manager
+}
+
+// newXKMSRecords returns the go-xkms key records present in after and not in
+// before, matched on CN.
+func newXKMSRecords(before, after []*xkmssdk.KeyAttributes) []*xkmssdk.KeyAttributes {
+	seen := make(map[string]bool, len(before))
+	for _, rec := range before {
+		if rec != nil {
+			seen[rec.CN] = true
+		}
+	}
+	var added []*xkmssdk.KeyAttributes
+	for _, rec := range after {
+		if rec != nil && !seen[rec.CN] {
+			added = append(added, rec)
+		}
+	}
+	return added
+}
+
+func randomAES256Key(t *testing.T) []byte {
+	t.Helper()
+	material := make([]byte, 32)
+	_, err := rand.Read(material)
+	require.NoError(t, err)
+	return material
+}
+
+// importWrappingKey imports the AES wrapping key an export or unwrap needs.
+func importWrappingKey(t *testing.T, manager *kms.KMSService, keyID string) {
+	t.Helper()
+	_, err := manager.ImportKey(systemTenantCtx(), keyID, randomAES256Key(t), "AES-256-GCM", false)
+	require.NoError(t, err)
+}
+
+// requireExportFollowsRecord exports keyID through a service over a second
+// manager, whose metadata is rebuilt from go-xkms rather than taken from the
+// import's cached copy, and requires the outcome the go-xkms record dictates.
+func requireExportFollowsRecord(t *testing.T, keyID, wrappingKeyID string, exportable bool) {
+	t.Helper()
+
+	svc := newKMSService(secondKMSManagerForTest(t), newMockLogger())
+	_, err := svc.ExportKey(systemTenantCtx(), &ExportKeyRequest{
+		KeyID:             keyID,
+		WrappingKeyID:     wrappingKeyID,
+		WrappingAlgorithm: "AES-KWP",
+	})
+	if exportable {
+		require.NoError(t, err, "go-xkms records the key as exportable, so export must succeed")
+		return
+	}
+	require.Error(t, err)
+	requireQBErrorCode(t, err, qberrors.ErrForbidden)
+}
+
+func TestImportKey_ThroughServiceToRealKMS_RecordsExportable(t *testing.T) {
+	for _, exportable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("exportable=%t", exportable), func(t *testing.T) {
+			manager, cleanup := realKMSManagerForTest(t)
+			defer cleanup()
+
+			svc := newKMSService(manager, newMockLogger())
+			ctx := systemTenantCtx()
+
+			const keyName = "imported-aes-key"
+			const wrappingKeyID = "export-wrapping-key"
+			importWrappingKey(t, manager, wrappingKeyID)
+
+			before, err := dbxkms.ListKeys(ctx, "software")
+			require.NoError(t, err)
+
+			_, err = svc.ImportKey(ctx, &ImportKeyRequest{
+				KeyAttributes: &xkmssdk.KeyAttributes{
+					CN:                 keyName,
+					SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
+					Exportable:         exportable,
+				},
+				Name:        keyName,
+				KeyMaterial: randomAES256Key(t),
+			})
+			require.NoError(t, err)
+
+			after, err := dbxkms.ListKeys(ctx, "software")
+			require.NoError(t, err)
+
+			added := newXKMSRecords(before, after)
+			require.Len(t, added, 1, "the import must store exactly one go-xkms record")
+			require.Equal(t, exportable, added[0].Exportable,
+				"go-xkms must record the Exportable flag the import asked for")
+
+			recorded, err := manager.KeyExportable(ctx, keyName)
+			require.NoError(t, err)
+			require.Equal(t, exportable, recorded)
+
+			requireExportFollowsRecord(t, keyName, wrappingKeyID, exportable)
+		})
+	}
+}
+
+func TestUnwrapKey_ThroughServiceToRealKMS_RecordsExportable(t *testing.T) {
+	for _, exportable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("exportable=%t", exportable), func(t *testing.T) {
+			manager, cleanup := realKMSManagerForTest(t)
+			defer cleanup()
+
+			svc := newKMSService(manager, newMockLogger())
+			ctx := systemTenantCtx()
+
+			const keyName = "unwrapped-aes-key"
+			const sourceKeyID = "exported-source-key"
+			const wrappingKeyID = "unwrap-wrapping-key"
+			importWrappingKey(t, manager, wrappingKeyID)
+
+			// The blob ExportKey would produce for sourceKeyID version 0.
+			aad := []byte(fmt.Sprintf("export:%s:v0", sourceKeyID))
+			wrapped, err := manager.Encrypt(ctx, wrappingKeyID, randomAES256Key(t), aad)
+			require.NoError(t, err)
+
+			before, err := dbxkms.ListKeys(ctx, "software")
+			require.NoError(t, err)
+
+			_, err = svc.UnwrapKey(ctx, &UnwrapKeyRequest{
+				KeyID:             keyName,
+				WrappedKey:        wrapped,
+				WrappingKeyID:     wrappingKeyID,
+				WrappingAlgorithm: "AES-KWP",
+				Algorithm:         "AES-256-GCM",
+				SourceKeyID:       sourceKeyID,
+				KeyAttributes:     &xkmssdk.KeyAttributes{Exportable: exportable},
+				Name:              keyName,
+			})
+			require.NoError(t, err)
+
+			after, err := dbxkms.ListKeys(ctx, "software")
+			require.NoError(t, err)
+
+			added := newXKMSRecords(before, after)
+			require.Len(t, added, 1, "the unwrap must store exactly one go-xkms record")
+			require.Equal(t, exportable, added[0].Exportable,
+				"go-xkms must record the Exportable flag the unwrap asked for")
+
+			recorded, err := manager.KeyExportable(ctx, keyName)
+			require.NoError(t, err)
+			require.Equal(t, exportable, recorded)
+
+			requireExportFollowsRecord(t, keyName, wrappingKeyID, exportable)
+		})
+	}
 }
