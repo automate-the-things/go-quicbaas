@@ -22,8 +22,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -982,18 +983,19 @@ func (r *ToolRegistry) SetTenantGovernance(g mcpTenantGovernancer) {
 	r.tenantGovernance = g
 }
 
+// toolArgNames returns the sorted top-level argument names of a tool call,
+// never a value: an argument may carry a PIN, a share, a secret or a
+// credential under any name, so a log holds the names only. nil gives an
+// empty list.
+func toolArgNames(args map[string]interface{}) []string {
+	return slices.Sorted(maps.Keys(args))
+}
+
 // ExecuteTool executes a tool by name with the given arguments.
 func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
-	// Log the argument names only: a value can be a secret (a spawn's env,
-	// a password, a key).
-	argKeys := make([]string, 0, len(args))
-	for key := range args {
-		argKeys = append(argKeys, key)
-	}
-	sort.Strings(argKeys)
 	r.logger.WithFields(map[string]interface{}{
-		"tool":     name,
-		"arg_keys": argKeys,
+		"tool":      name,
+		"arg_names": toolArgNames(args),
 	}).Debug("Executing tool")
 
 	// Add timeout to context if not present
