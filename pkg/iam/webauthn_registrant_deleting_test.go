@@ -68,10 +68,12 @@ func seedUserInState(t *testing.T, users xkmswebauthn.UserStore, id uint64, stat
 	t.Helper()
 	webauthnstores.SeedAccount(t, users, id, "alice@example.com", "alice's yubikey")
 	user := xkmswebauthn.NewDefaultUser(testUserHandle(id), "alice@example.com", "alice's yubikey")
-	user.SetLifecycle(state)
 	if err := users.Save(context.Background(), user); err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
+	// The pinned go-qrdb keeps the lifecycle on the account record, so the
+	// state is set there; a lifecycle on the saved WebAuthn user is not read.
+	webauthnstores.SetAccountLifecycle(t, users, id, state)
 }
 
 // newDeletingFixture builds the write-through over a hooked in-memory
