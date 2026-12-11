@@ -297,7 +297,7 @@ message ProjectBinding {
     string profile                    = 22;
 
     // open_pr_cap is the largest number of open, non-draft pull requests the
-    // repository may hold (SF-TR-02); a pull request opened at the cap stays
+    // repository may hold (SF-TR-01); a pull request opened at the cap stays
     // draft. Required and positive: there is no default.
     int32 open_pr_cap                 = 23;
 }

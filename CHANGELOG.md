@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A binding must set its open-PR cap.** `ProjectBinding` gains the required
   `open_pr_cap`: the most non-draft open pull requests the repository may hold
-  (SF-TR-02). It has no default. A bind without a positive value is refused on
+  (SF-TR-01). It has no default. A bind without a positive value is refused on
   `open_pr_cap` on every transport, and a binding stored before the field
   existed is refused on its next write until its owner sets the cap. The
   proto (field 23), the MCP bind schema, the Go and TypeScript SDKs, the CLI

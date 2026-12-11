@@ -248,7 +248,7 @@ export interface BindingFormState {
   maxReviewRounds: number;
   /**
    * openPRCap is the most non-draft pull requests the repository may have
-   * open at once (SF-TR-02). The module has no default: a binding without a
+   * open at once (SF-TR-01). The module has no default: a binding without a
    * positive cap is refused, so an unbound project's form starts at 0 and
    * the operator sets it.
    */

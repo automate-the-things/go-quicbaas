@@ -30,7 +30,7 @@ func openPulls(first, n int) []ForgePullRequest {
 	return pulls
 }
 
-func TestSF_TR_02_CountsOpenNonDraft(t *testing.T) {
+func TestSF_TR_01_CountsOpenNonDraft(t *testing.T) {
 	pulls := []ForgePullRequest{
 		{Number: 1, State: "open"},
 		{Number: 2, State: "OPEN"},
@@ -49,7 +49,7 @@ func TestSF_TR_02_CountsOpenNonDraft(t *testing.T) {
 	}
 }
 
-func TestSF_TR_02_HoldDraftAtCap(t *testing.T) {
+func TestSF_TR_01_HoldDraftAtCap(t *testing.T) {
 	for _, n := range []int{3, 110} {
 		policy := OpenPRCapPolicy{Cap: n}
 		tests := []struct {
@@ -104,10 +104,10 @@ func TestSF_TR_02_HoldDraftAtCap(t *testing.T) {
 	}
 }
 
-// TestSF_TR_02_TheCapIsTheBindingsSetting: the number the gate reads is the
+// TestSF_TR_01_TheCapIsTheBindingsSetting: the number the gate reads is the
 // repository's own binding setting, never a constant, so two repositories
 // with different caps answer the same open pull requests differently.
-func TestSF_TR_02_TheCapIsTheBindingsSetting(t *testing.T) {
+func TestSF_TR_01_TheCapIsTheBindingsSetting(t *testing.T) {
 	tight, roomy := testBinding(), testBinding()
 	tight.OpenPRCap, roomy.OpenPRCap = 3, 5
 	pulls := openPulls(1, 4)
@@ -133,10 +133,10 @@ func TestSF_TR_02_TheCapIsTheBindingsSetting(t *testing.T) {
 	}
 }
 
-// TestSF_TR_02_TheCapIsStoredAsOpenPRCap: the setting is the binding's
+// TestSF_TR_01_TheCapIsStoredAsOpenPRCap: the setting is the binding's
 // `open_pr_cap` key, and a binding stored before the key existed decodes
 // with no cap and is refused until it names one: no default is filled in.
-func TestSF_TR_02_TheCapIsStoredAsOpenPRCap(t *testing.T) {
+func TestSF_TR_01_TheCapIsStoredAsOpenPRCap(t *testing.T) {
 	binding := testBinding()
 	binding.OpenPRCap = 3
 	raw, err := json.Marshal(binding)

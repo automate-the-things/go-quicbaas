@@ -47,10 +47,10 @@ func TestSDLCBinding_ARebindKeepsClustering(t *testing.T) {
 	var rebound sdlc.ProjectBinding
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rebound))
 	assert.Equal(t, binding.Clustering, rebound.Clustering)
-	assert.Equal(t, 3, rebound.OpenPRCap, "open_pr_cap after a rebind (SF-TR-02)")
+	assert.Equal(t, 3, rebound.OpenPRCap, "open_pr_cap after a rebind (SF-TR-01)")
 }
 
-// TestSDLCBinding_ABindWithNoOpenPRCapIsRefused (SF-TR-02): the cap has no
+// TestSDLCBinding_ABindWithNoOpenPRCapIsRefused (SF-TR-01): the cap has no
 // default, so a PUT that names none, or names zero, is a 400 on open_pr_cap
 // and writes nothing.
 func TestSDLCBinding_ABindWithNoOpenPRCapIsRefused(t *testing.T) {

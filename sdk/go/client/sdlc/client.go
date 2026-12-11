@@ -371,7 +371,7 @@ type ProjectBinding struct {
 	Profile string `json:"profile,omitempty" yaml:"profile,omitempty"`
 
 	// OpenPRCap is the largest number of open, non-draft pull requests the
-	// repository may hold (SF-TR-02). Required and positive: the server
+	// repository may hold (SF-TR-01). Required and positive: the server
 	// refuses a bind without it, because the cap has no default.
 	OpenPRCap int `json:"open_pr_cap" yaml:"open_pr_cap"`
 

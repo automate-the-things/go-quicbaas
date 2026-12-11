@@ -38,7 +38,7 @@ func TestSDLCConverters_ClusteringSurvivesARebind(t *testing.T) {
 	}
 }
 
-// TestSDLCConverters_TheOpenPRCapSurvivesARebind (SF-TR-02): a bind replaces
+// TestSDLCConverters_TheOpenPRCapSurvivesARebind (SF-TR-01): a bind replaces
 // the whole record, so a converter that dropped open_pr_cap would leave a
 // rebound project with no cap, refused on its next write. An unset cap stays
 // unset: nothing on the wire fills in a default.

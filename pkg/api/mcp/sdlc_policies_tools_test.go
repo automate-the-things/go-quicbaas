@@ -51,11 +51,11 @@ func TestSDLCTools_ARebindKeepsClustering(t *testing.T) {
 		t.Fatalf("after a rebind through MCP: %+v", got.Clustering)
 	}
 	if got.OpenPRCap != 3 {
-		t.Fatalf("after a rebind through MCP: open_pr_cap = %d, want 3 (SF-TR-02)", got.OpenPRCap)
+		t.Fatalf("after a rebind through MCP: open_pr_cap = %d, want 3 (SF-TR-01)", got.OpenPRCap)
 	}
 }
 
-// TestSDLCBindTool_RefusesABindingWithNoOpenPRCap (SF-TR-02): the cap has no
+// TestSDLCBindTool_RefusesABindingWithNoOpenPRCap (SF-TR-01): the cap has no
 // default, so a bind through MCP that names none is refused on open_pr_cap.
 func TestSDLCBindTool_RefusesABindingWithNoOpenPRCap(t *testing.T) {
 	registry, forge := newMCPSDLCRegistry(t)

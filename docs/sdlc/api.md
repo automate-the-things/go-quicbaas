@@ -148,7 +148,7 @@ not refused, and the field is neither stored nor returned
 ```
 
 `open_pr_cap` is **required**: the most non-draft open pull requests the
-repository may hold (SF-TR-02). It has no default. A bind without a positive
+repository may hold (SF-TR-01). It has no default. A bind without a positive
 value is refused with `400` on `open_pr_cap`, and a binding stored before the
 field existed is refused on its next write until the cap is set. See
 [merge-train.md](merge-train.md#the-open-pr-cap).

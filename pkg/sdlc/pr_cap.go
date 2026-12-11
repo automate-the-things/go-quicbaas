@@ -19,7 +19,7 @@ import (
 )
 
 // OpenPRCapPolicy is a repository's cap on open, non-draft pull requests
-// (SF-TR-02). The cap is a per-repository setting with no built-in default
+// (SF-TR-01). The cap is a per-repository setting with no built-in default
 // (owner brief F11): a Cap of zero or less is refused, and the gate fails
 // closed. The repository's setting is ProjectBinding.OpenPRCap
 // (`open_pr_cap`); ProjectBinding.OpenPRCapPolicy reads it.
@@ -57,7 +57,7 @@ func countsAgainstOpenPRCap(pr ForgePullRequest) bool {
 }
 
 // CountOpenNonDraftPRs counts the open, non-draft, unmerged pull requests in
-// pulls (SF-TR-02, F11). State is compared case-insensitively.
+// pulls (SF-TR-01, F11). State is compared case-insensitively.
 func CountOpenNonDraftPRs(pulls []ForgePullRequest) int {
 	n := 0
 	for _, pr := range pulls {
@@ -69,7 +69,7 @@ func CountOpenNonDraftPRs(pulls []ForgePullRequest) int {
 }
 
 // HoldDraftAtOpenPRCap reports whether a pull request must stay draft because
-// the repository is at its open-PR cap (SF-TR-02): verified work waits in its
+// the repository is at its open-PR cap (SF-TR-01): verified work waits in its
 // branch until an open pull request merges or closes. promoting is the number
 // of the pull request about to be opened or marked ready (zero for one not yet
 // opened); it is not counted against itself. A cap of zero or less is refused

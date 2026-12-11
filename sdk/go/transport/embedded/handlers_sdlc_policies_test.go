@@ -22,7 +22,7 @@ import (
 
 // TestSDLCEmbedded_ClusteringAndTheOpenPRCapSurviveARebind proves the
 // in-process hop carries both throughput policies in both directions: the
-// clustering policy and the open-PR cap (SF-TR-02).
+// clustering policy and the open-PR cap (SF-TR-01).
 func TestSDLCEmbedded_ClusteringAndTheOpenPRCapSurviveARebind(t *testing.T) {
 	sdk := &sdlc.ProjectBinding{
 		ProjectID:  "p1",

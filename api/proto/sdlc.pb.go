@@ -614,7 +614,7 @@ type ProjectBinding struct {
 	// a transport that did not carry it would drop the profile on a rebind.
 	Profile string `protobuf:"bytes,22,opt,name=profile,proto3" json:"profile,omitempty"`
 	// open_pr_cap is the largest number of open, non-draft pull requests the
-	// repository may hold (SF-TR-02); a pull request opened at the cap stays
+	// repository may hold (SF-TR-01); a pull request opened at the cap stays
 	// draft. Required and positive: there is no default.
 	OpenPrCap     int32 `protobuf:"varint,23,opt,name=open_pr_cap,json=openPrCap,proto3" json:"open_pr_cap,omitempty"`
 	unknownFields protoimpl.UnknownFields

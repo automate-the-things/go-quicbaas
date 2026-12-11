@@ -150,7 +150,7 @@ export interface ProjectBinding {
     clustering?: ClusteringPolicy;
     /**
      * The largest number of open, non-draft pull requests the repository may
-     * hold (SF-TR-02); a pull request opened or marked ready at the cap stays
+     * hold (SF-TR-01); a pull request opened or marked ready at the cap stays
      * draft. The server refuses a bind without a positive value: the cap has
      * no default.
      */

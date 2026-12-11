@@ -473,7 +473,7 @@ type ProjectBinding struct {
 	Profile SDLCProfile `json:"profile,omitempty"`
 
 	// OpenPRCap is the largest number of open, non-draft pull requests the
-	// repository may hold (SF-TR-02): a pull request opened or marked ready
+	// repository may hold (SF-TR-01): a pull request opened or marked ready
 	// at the cap stays draft, and verified work waits in its branch. See
 	// OpenPRCapPolicy.
 	//

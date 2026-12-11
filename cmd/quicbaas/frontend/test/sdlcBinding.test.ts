@@ -199,7 +199,7 @@ describe('validateBindingForm', () => {
     expect(validateBindingForm(rounds, ['gitea'])).toMatch(/must not be negative/i);
   });
 
-  it('refuses a missing, zero, negative or fractional open-PR cap, as the module does (SF-TR-02)', () => {
+  it('refuses a missing, zero, negative or fractional open-PR cap, as the module does (SF-TR-01)', () => {
     for (const cap of [0, -1, 1.5, Number.NaN]) {
       const form = valid();
       form.openPRCap = cap;

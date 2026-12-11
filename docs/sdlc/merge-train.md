@@ -68,7 +68,7 @@ is not checked out on the epic branch.
 ## The open-PR cap
 
 A repository allows at most its own cap of non-draft open pull requests
-(SF-TR-02, pkg/sdlc/pr_cap.go):
+(SF-TR-01, pkg/sdlc/pr_cap.go):
 
 - `CountOpenNonDraftPRs` counts the open, non-draft, unmerged pull requests.
   Drafts never count.
@@ -89,7 +89,7 @@ A repository allows at most its own cap of non-draft open pull requests
 
 | SF ID | Test |
 |---|---|
-| SF-TR-02 | pkg/sdlc/pr_cap_test.go (the count, drafts never count, the binding's cap, the stored key); pkg/sdlc/binding_test.go (a missing, zero or negative cap is refused); each transport's rebind test keeps the cap |
+| SF-TR-01 | pkg/sdlc/pr_cap_test.go (the count, drafts never count, the binding's cap, the stored key); pkg/sdlc/binding_test.go (a missing, zero or negative cap is refused); each transport's rebind test keeps the cap |
 
 The lane launch gate (#2360) calls this check and has no cap of its own.
 
@@ -113,7 +113,7 @@ builder's merge, moved:
 ## Landing
 
 The epic pull request lands through the forge. #2364 arms auto-merge and the
-merge queue on it, and the factory never merges it itself (SF-TR-06). The
+merge queue on it, and the factory never merges it itself (SF-TR-02, SF-TR-06). The
 target's branch protection (required checks, approvals, signing) is enforced
 on the commit that lands.
 
@@ -139,7 +139,7 @@ same end:
 | Requirement | Test |
 |---|---|
 | SF-TR-01 | `pkg/sdlc/epic_pr_test.go` and `epic_pr_open_test.go`: one pull request per epic branch; the branch is never a train branch. `pkg/sdlc/profile_test.go`: a binding stored with the retired `merge_train` setting decodes, validates and drops it. `pkg/api/grpc/server_sdlc_policies_test.go`: field 17 is reserved. |
-| SF-TR-02 | `pkg/sdlc/pr_cap_test.go`: at, below and above the cap; drafts never count; a cap of zero or less holds. |
+| SF-TR-01 (the open-PR cap) | `pkg/sdlc/pr_cap_test.go`: at, below and above the cap; drafts never count; a cap of zero or less holds. |
 | SF-TR-03 | `pkg/sdlc/branch_merge_test.go`: signed `--no-ff` merges; a moved head, an unsigned commit, an attribution trailer and a conflict each refuse; the push is a plain push of the target and never names a train branch. |
 | SF-TR-03, SF-TR-04 | `pkg/sdlc/epic_fold_test.go`: a member is merged at its head, signed and `--no-ff`, pushed plainly, commented on with a pointer and closed in one call; a second call and an already-merged member are no-ops; a refused merge writes nothing, and only a conflict asks for a fix lane. |
 | SF-TR-05 | `pkg/sdlc/epic_pr_test.go`: the golden body; draft until labelled. |
