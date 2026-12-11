@@ -58,6 +58,16 @@ func newPrincipalCert(t *testing.T, ou []string, uris []*url.URL) *x509.Certific
 	return cert
 }
 
+// tenantPrincipalCert is a certificate naming tenant: SAN
+// spiffe://<tenant>/svc/device with the tenant as first Subject OU. A
+// certificate names a tenant only when both agree (maintainer decision
+// 2026-12-11).
+func tenantPrincipalCert(t *testing.T, tenant string) *x509.Certificate {
+	t.Helper()
+	uris := []*url.URL{{Scheme: "spiffe", Host: tenant, Path: "/svc/device"}}
+	return newPrincipalCert(t, []string{tenant}, uris)
+}
+
 func boundPrincipal(cert *x509.Certificate, tenant string) map[string]*qrdbsdk.User {
 	return map[string]*qrdbsdk.User{ComputeSPKIThumbprint(cert): {ID: 7, Username: "device", TenantID: tenant}}
 }
@@ -65,7 +75,7 @@ func boundPrincipal(cert *x509.Certificate, tenant string) map[string]*qrdbsdk.U
 func TestAuthPrincipalByCertificate_TenantFromOU(t *testing.T) {
 	for _, tr := range certIdentityTransports() {
 		t.Run(tr.name, func(t *testing.T) {
-			cert := newPrincipalCert(t, []string{"acme"}, nil)
+			cert := tenantPrincipalCert(t, "acme")
 			auth := tr.auth(t, boundPrincipal(cert, "acme"))
 			got, err := auth.PrincipalByCertificate(context.Background(), cert, principalTrustDomain)
 			if err != nil {
@@ -79,22 +89,33 @@ func TestAuthPrincipalByCertificate_TenantFromOU(t *testing.T) {
 }
 
 func TestAuthPrincipalByCertificate_NoTenantRefused(t *testing.T) {
+	cases := []struct {
+		name string
+		ou   []string
+	}{
+		{name: "no OU and no SPIFFE ID"},
+		// A tenant OU without a SPIFFE ID names no tenant (maintainer
+		// decision 2026-12-11).
+		{name: "OU only", ou: []string{"acme"}},
+	}
 	for _, tr := range certIdentityTransports() {
-		t.Run(tr.name, func(t *testing.T) {
-			cert := newPrincipalCert(t, nil, nil)
-			auth := tr.auth(t, boundPrincipal(cert, "acme"))
-			got, err := auth.PrincipalByCertificate(context.Background(), cert, principalTrustDomain)
-			if !sdkerrors.IsUnauthorized(err) || got != nil {
-				t.Fatalf("want Unauthorized and nil, got %+v, %v", got, err)
-			}
-		})
+		for _, tc := range cases {
+			t.Run(tr.name+"/"+tc.name, func(t *testing.T) {
+				cert := newPrincipalCert(t, tc.ou, nil)
+				auth := tr.auth(t, boundPrincipal(cert, "acme"))
+				got, err := auth.PrincipalByCertificate(context.Background(), cert, principalTrustDomain)
+				if !sdkerrors.IsUnauthorized(err) || got != nil {
+					t.Fatalf("want Unauthorized and nil, got %+v, %v", got, err)
+				}
+			})
+		}
 	}
 }
 
 func TestAuthPrincipalByCertificate_UserInOtherTenantNotFound(t *testing.T) {
 	for _, tr := range certIdentityTransports() {
 		t.Run(tr.name, func(t *testing.T) {
-			cert := newPrincipalCert(t, []string{"acme"}, nil)
+			cert := tenantPrincipalCert(t, "acme")
 			auth := tr.auth(t, boundPrincipal(cert, "globex"))
 			_, err := auth.PrincipalByCertificate(context.Background(), cert, principalTrustDomain)
 			if !sdkerrors.IsNotFound(err) {
@@ -107,7 +128,7 @@ func TestAuthPrincipalByCertificate_UserInOtherTenantNotFound(t *testing.T) {
 func TestAuthPrincipalByCertificate_CallerTenantMismatchNotFound(t *testing.T) {
 	for _, tr := range certIdentityTransports() {
 		t.Run(tr.name, func(t *testing.T) {
-			cert := newPrincipalCert(t, []string{"acme"}, nil)
+			cert := tenantPrincipalCert(t, "acme")
 			auth := tr.auth(t, boundPrincipal(cert, "acme"), WithTenant("globex"))
 			_, err := auth.PrincipalByCertificate(context.Background(), cert, principalTrustDomain)
 			if !sdkerrors.IsNotFound(err) {
@@ -140,7 +161,7 @@ func TestAuthPrincipalByCertificate_InvalidInput(t *testing.T) {
 	if _, err := auth.PrincipalByCertificate(ctx, &x509.Certificate{}, principalTrustDomain); !sdkerrors.IsInvalidInput(err) {
 		t.Fatalf("empty cert: want InvalidInput, got %v", err)
 	}
-	cert := newPrincipalCert(t, []string{"acme"}, nil)
+	cert := tenantPrincipalCert(t, "acme")
 	if _, err := auth.PrincipalByCertificate(ctx, cert, ""); !sdkerrors.IsInvalidInput(err) {
 		t.Fatalf("empty trust domain: want InvalidInput, got %v", err)
 	}
