@@ -211,6 +211,11 @@ func (b *branchMerger) Push() (string, error) {
 	return b.publisher.Push(publishPlan{WorkDir: b.workDir, Branch: b.target, Base: b.target})
 }
 
+// Target answers the branch the merger merges into and pushes.
+func (b *branchMerger) Target() string {
+	return b.target
+}
+
 // mergeMessage names the merge commit after the pull request it brings in.
 func mergeMessage(src mergeSource) string {
 	return "Merge #" + strconv.Itoa(src.PullRequest) + ": " + strings.TrimSpace(src.Title)

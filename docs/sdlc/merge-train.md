@@ -1,6 +1,6 @@
 # Epic pull requests and the open-PR cap (the merge train is retired)
 
-> **Status: REFERENCE** · Last verified: 2026-12-10
+> **Status: REFERENCE** · Last verified: 2026-12-11
 > Supplement to the [SDLC feature folder](architecture.md): how verified work
 > reaches a pull request. The page keeps its old name so links to it hold.
 
@@ -46,9 +46,24 @@ the epic branch into another base and more than one open pull request from the
 epic branch.
 
 A **member pull request** found beside its epic pull request is folded into
-the epic branch and closed with a comment pointing to the epic pull request.
-The fold is not built yet: plan #2362's open question Q3 decides how it is
-done.
+the epic in one pass (`FoldMemberPR`, pkg/sdlc/epic_fold.go):
+
+1. The member is read from the forge. One that is already closed or merged is
+   left alone, so a second pass does nothing.
+2. Its branch is merged into the epic branch by `branchMerger` (see
+   [Building](#building)): signed and no-fast-forward, at the head the forge
+   reported. The member is never cherry-picked or rebased, so its commits keep
+   their signatures and history (plan #2362 Q3 (b)).
+3. The epic branch is pushed with a plain push.
+4. A comment on the member pull request points to the epic pull request, and
+   the member pull request is closed.
+
+A merge that is refused (a moved head, an unsigned commit, an attribution
+trailer, a conflict) pushes, comments on and closes nothing. A conflict sets
+`NeedsFixLane`, and the per-tick pass wakes a fix lane on the epic branch
+(SF-TR-04). The fold refuses without a write a member from a fork or from the
+epic branch itself, an epic pull request that is not open, and a merger that
+is not checked out on the epic branch.
 
 ## The open-PR cap
 
@@ -114,6 +129,10 @@ same end:
   (`PlanBranchUpdate`, SF-TR-07). It is a `StepBackMerge` step that merges
   main into the pull request's head branch, so the branch keeps its reviewed
   commits. The factory updates only branches in its own repository.
+- `FoldMemberPR` reads the member again. A fold whose push landed but whose
+  close failed merges nothing new on the next pass (the member is already in
+  the epic branch), then comments and closes. When only the close failed, the
+  member gets a second pointer comment.
 
 ## Testing
 
@@ -122,6 +141,7 @@ same end:
 | SF-TR-01 | `pkg/sdlc/epic_pr_test.go` and `epic_pr_open_test.go`: one pull request per epic branch; the branch is never a train branch. `pkg/sdlc/profile_test.go`: a binding stored with the retired `merge_train` setting decodes, validates and drops it. `pkg/api/grpc/server_sdlc_policies_test.go`: field 17 is reserved. |
 | SF-TR-02 | `pkg/sdlc/pr_cap_test.go`: at, below and above the cap; drafts never count; a cap of zero or less holds. |
 | SF-TR-03 | `pkg/sdlc/branch_merge_test.go`: signed `--no-ff` merges; a moved head, an unsigned commit, an attribution trailer and a conflict each refuse; the push is a plain push of the target and never names a train branch. |
+| SF-TR-03, SF-TR-04 | `pkg/sdlc/epic_fold_test.go`: a member is merged at its head, signed and `--no-ff`, pushed plainly, commented on with a pointer and closed in one call; a second call and an already-merged member are no-ops; a refused merge writes nothing, and only a conflict asks for a fix lane. |
 | SF-TR-05 | `pkg/sdlc/epic_pr_test.go`: the golden body; draft until labelled. |
 | SF-TR-07 | `pkg/sdlc/pr_cap_test.go`: a behind branch gets a merge from main, never a rebase. |
-| SF-TR-01, SF-TR-07 | `pkg/sdlc/epic_branch_integration_test.go` (real git, `make integration-test-merge-result`): two lanes land on the one epic branch by plain pushes, a behind branch takes main by a merge commit, no earlier tip is rewritten, and no `train/` or `queue/` branch exists. |
+| SF-TR-01, SF-TR-07 | `pkg/sdlc/epic_branch_integration_test.go` (real git, `make integration-test-merge-result`): two lanes land on the one epic branch by plain pushes, a behind branch takes main by a merge commit, no earlier tip is rewritten, and no `train/` or `queue/` branch exists. A member pull request is folded by a merge commit whose parents are the epic tip and the member tip, and closed; a conflicting member leaves the epic branch where it was. |
