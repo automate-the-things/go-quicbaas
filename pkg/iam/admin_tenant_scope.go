@@ -33,48 +33,6 @@ func adminCallerScope(ctx context.Context, op string) (tenantID string, unconfin
 	return tenantID, tenantctx.IsSystem(tenantID), nil
 }
 
-// assignmentWithinTenant reports whether every tenant the assignment applies
-// to is tenantID. An assignment with empty TenantIDs is system-tenant scope
-// (#357), so it is never inside a customer tenant; one that also names
-// another tenant is not either, since reading it would disclose that grant.
-func assignmentWithinTenant(assignment *AdminAssignment, tenantID string) bool {
-	if assignment == nil || len(assignment.TenantIDs) == 0 {
-		return false
-	}
-	for _, tid := range assignment.TenantIDs {
-		if tid != tenantID {
-			return false
-		}
-	}
-	return true
-}
-
-// requireTenantIDsWithin refuses a write that would make an assignment reach
-// outside the caller's tenant. Empty TenantIDs is system-tenant scope, which
-// a tenant caller may not grant; every named tenant must be the caller's.
-func requireTenantIDsWithin(ctx context.Context, op string, tenantIDs []string) error {
-	if len(tenantIDs) == 0 {
-		_, err := tenantctx.Target(ctx, op, SystemTenantID)
-		return err
-	}
-	for _, tid := range tenantIDs {
-		if _, err := tenantctx.Target(ctx, op, tid); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// visibleAssignment returns assignment when the caller may see it and
-// ErrAdminAssignmentNotFound otherwise, so a tenant caller cannot tell a
-// foreign assignment from a missing one.
-func visibleAssignment(assignment *AdminAssignment, caller string, unconfined bool) (*AdminAssignment, error) {
-	if unconfined || assignmentWithinTenant(assignment, caller) {
-		return assignment, nil
-	}
-	return nil, ErrAdminAssignmentNotFound
-}
-
 // visibleSession returns session when the caller may see it and
 // ErrImpersonationSessionNotFound otherwise. An impersonation session lives
 // in the one tenant it impersonates into (#2745).

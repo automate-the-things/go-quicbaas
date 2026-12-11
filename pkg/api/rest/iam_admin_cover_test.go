@@ -42,6 +42,7 @@ func TestListAdminAssignments_WithFilters(t *testing.T) {
 
 	req := newSystemRequest(http.MethodGet,
 		"/api/v1/admin/assignments?limit=10&offset=0&user_id=50001&tenant_id=t1&admin_role=tenant_admin&active_only=true", nil)
+	req = req.WithContext(tenantctx.WithSystem(req.Context()))
 	w := httptest.NewRecorder()
 	handler.ListAdminAssignments(w, req)
 	assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
