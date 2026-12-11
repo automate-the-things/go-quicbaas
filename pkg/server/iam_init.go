@@ -1217,9 +1217,9 @@ func verifyFirstBootClaim(ctx context.Context, claim *firstBootClaim) error {
 // an administrator who had no usable credential. Anything added to first-boot
 // belongs BEFORE this call, never after.
 func (s *Server) grantFirstBootSuperAdmin(ctx context.Context, c *iamComponents, userID uint64) error {
-	// First boot is the platform itself granting a control-plane record: it
-	// acts as the system tenant (AdminManager refuses an unbound tenant).
-	if _, err := c.adminManager.CreateAssignment(tenantctx.WithSystem(ctx), iam.CreateAdminAssignmentOptions{
+	// The first-boot administrator lives in the system tenant (#357).
+	ctx = tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID)
+	if _, err := c.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    userID,
 		AdminRole: iam.AdminRoleSuperAdmin,
 		TenantIDs: nil, // system-tenant scope only (#357)
@@ -1705,6 +1705,8 @@ const firstBootLeaderWait = 90 * time.Second
 // the readiness probe means no separate leadership API is required, and once it
 // succeeds the follow-on bootstrap writes commit against the same leader.
 func (s *Server) waitForAdminAssignmentsCheck(ctx context.Context, c *iamComponents) ([]*iam.AdminAssignment, error) {
+	// The first-boot administrator lives in the system tenant (#357).
+	ctx = tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID)
 	deadline := time.Now().Add(firstBootLeaderWait)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()

@@ -279,7 +279,7 @@ func TestAdminManager_StartImpersonation_ResolverRequired(t *testing.T) {
 // assignment appears under an unfiltered or system-tenant listing, never
 // under a customer tenant's (#357).
 func TestListAssignments_TenantFilter_EmptyTenantIDs(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	stores := map[string]AdminStorage{
 		"memory":  NewMemoryAdminStorage(),

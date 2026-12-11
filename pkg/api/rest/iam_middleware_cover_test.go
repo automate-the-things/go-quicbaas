@@ -121,7 +121,7 @@ func startTenantImpersonation(t *testing.T, mockSvc *mockQuicBaaSWithAdmin) *iam
 // context is present on the request.
 func TestImpersonationAuditMiddleware_Records(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	_, err := mockSvc.adminManager.CreateAssignment(tenantctx.WithSystem(ctx), iam.CreateAdminAssignmentOptions{
 		UserID:      50100,

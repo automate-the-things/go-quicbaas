@@ -133,7 +133,7 @@ func TestIAMAdminDispatchRegistered(t *testing.T) {
 
 func createSuperAdmin(t *testing.T, svc *mockQuicBaaSWithAdmin, userID, tenantID string) *iamsdk.AdminAssignment {
 	t.Helper()
-	out, err := handleIAMAdminCreateAssignment(context.Background(), svc, &embeddedCreateAssignmentEnvelope{
+	out, err := handleIAMAdminCreateAssignment(tenantctx.WithSystem(context.Background()), svc, &embeddedCreateAssignmentEnvelope{
 		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
 			AdminID:   userID,
 			TenantID:  tenantID,
@@ -153,7 +153,7 @@ func createSuperAdmin(t *testing.T, svc *mockQuicBaaSWithAdmin, userID, tenantID
 
 func TestHandleIAMAdminCreateAssignment(t *testing.T) {
 	svc, mgr := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	expiry := time.Now().Add(24 * time.Hour).UTC()
 	out, err := handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{
@@ -225,7 +225,7 @@ func TestHandleIAMAdminCreateAssignment(t *testing.T) {
 // A non-tenant scope id is not a tenant id, so it must not become one.
 func TestHandleIAMAdminCreateAssignment_NonTenantScopeIDIsNotATenant(t *testing.T) {
 	svc, mgr := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	out, err := handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{
 		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
@@ -252,7 +252,7 @@ func TestHandleIAMAdminCreateAssignment_NonTenantScopeIDIsNotATenant(t *testing.
 
 func TestHandleIAMAdminCreateAssignment_Errors(t *testing.T) {
 	svc, _ := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	tests := []struct {
 		name string
@@ -291,7 +291,7 @@ func TestHandleIAMAdminCreateAssignment_Errors(t *testing.T) {
 
 func TestHandleIAMAdminGetAndDeleteAssignment(t *testing.T) {
 	svc, mgr := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	created := createSuperAdmin(t, svc, "30021", "t-1")
 
 	out, err := handleIAMAdminGetAssignment(ctx, svc, &embeddedAssignmentIDEnvelope{AssignmentID: created.ID})
@@ -312,7 +312,7 @@ func TestHandleIAMAdminGetAndDeleteAssignment(t *testing.T) {
 
 func TestHandleIAMAdminGetAssignment_Errors(t *testing.T) {
 	svc, _ := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	if _, err := handleIAMAdminGetAssignment(ctx, svc, struct{ Other string }{}); err == nil {
 		t.Error("expected an error for a request with no AssignmentID field")
@@ -329,7 +329,7 @@ func TestHandleIAMAdminGetAssignment_Errors(t *testing.T) {
 // the domain's Active flag.
 func TestHandleIAMAdminUpdateAssignment_StatusMapsToActive(t *testing.T) {
 	svc, mgr := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	created := createSuperAdmin(t, svc, "30021", "t-1")
 
 	suspended := iamsdk.AdminAssignmentStatusSuspended
@@ -374,7 +374,7 @@ func TestHandleIAMAdminUpdateAssignment_StatusMapsToActive(t *testing.T) {
 
 func TestHandleIAMAdminUpdateAssignment_Errors(t *testing.T) {
 	svc, _ := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	tests := []struct {
 		name string
@@ -399,7 +399,7 @@ func TestHandleIAMAdminUpdateAssignment_Errors(t *testing.T) {
 
 func TestHandleIAMAdminListAssignments(t *testing.T) {
 	svc, _ := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	createSuperAdmin(t, svc, "30021", "t-1")
 	createSuperAdmin(t, svc, "30022", "t-1")
 
@@ -434,7 +434,7 @@ func TestHandleIAMAdminListAssignments(t *testing.T) {
 
 func TestHandleIAMAdminListAssignments_BadRequest(t *testing.T) {
 	svc, _ := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	if _, err := handleIAMAdminListAssignments(ctx, svc, struct{ Other string }{}); err == nil {
 		t.Error("expected an error for a request with no Filter field")
@@ -446,7 +446,7 @@ func TestHandleIAMAdminListAssignments_BadRequest(t *testing.T) {
 
 func TestHandleIAMAdminCheckPermission(t *testing.T) {
 	svc, _ := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	createSuperAdmin(t, svc, "30021", "t-1")
 
 	out, err := handleIAMAdminCheckPermission(ctx, svc, &embeddedAdminCheckEnvelope{
@@ -484,7 +484,7 @@ func TestHandleIAMAdminCheckPermission(t *testing.T) {
 // Permission must win when both are set so a check can never be widened.
 func TestHandleIAMAdminCheckPermission_ActionFallback(t *testing.T) {
 	svc, _ := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	createSuperAdmin(t, svc, "30021", "t-1")
 
 	out, err := handleIAMAdminCheckPermission(ctx, svc, &embeddedAdminCheckEnvelope{
@@ -504,7 +504,7 @@ func TestHandleIAMAdminCheckPermission_ActionFallback(t *testing.T) {
 
 func TestHandleIAMAdminCheckPermission_BadRequest(t *testing.T) {
 	svc, _ := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	if _, err := handleIAMAdminCheckPermission(ctx, svc, struct{ Other string }{}); err == nil {
 		t.Error("expected an error for a request with no Check field")
@@ -516,7 +516,7 @@ func TestHandleIAMAdminCheckPermission_BadRequest(t *testing.T) {
 
 func TestHandleIAMAdminImpersonationLifecycle(t *testing.T) {
 	svc := newAuthorizedAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	// The acting admin is resolved from the authenticated subject
 	// (go-quicbaas#383); startImpersonationAs seeds admin-1's grant and binds
@@ -554,7 +554,7 @@ func TestHandleIAMAdminImpersonationLifecycle(t *testing.T) {
 // embedded transport must not become a way around that.
 func TestHandleIAMAdminStartImpersonation_Errors(t *testing.T) {
 	svc, _ := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	tests := []struct {
 		name string
@@ -587,7 +587,7 @@ func TestHandleIAMAdminStartImpersonation_Errors(t *testing.T) {
 
 func TestHandleIAMAdminImpersonation_BadRequests(t *testing.T) {
 	svc, _ := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	if _, err := handleIAMAdminEndImpersonation(ctx, svc, struct{ Other string }{}); err == nil {
 		t.Error("expected an error for an end request with no SessionID field")
@@ -653,7 +653,7 @@ func TestAdminAssignmentToSDK_StatusReflectsExpiry(t *testing.T) {
 // ServiceNotConfiguredError rather than a nil-pointer panic.
 func TestAdminHandlers_ServiceNotConfigured(t *testing.T) {
 	var svc service.QuicBaaS
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	if _, err := handleIAMAdminGetAssignment(ctx, svc, &embeddedAssignmentIDEnvelope{AssignmentID: "a-1"}); err == nil {
 		t.Fatal("expected an error when no admin manager is configured")
@@ -675,7 +675,7 @@ func TestAdminHandlers_ServiceNotConfigured(t *testing.T) {
 func TestHandleIAMAdminCreateAssignment_AmbiguousTenantScopeRejected(t *testing.T) {
 	svc, _ := newAdminTestService(t)
 
-	_, err := handleIAMAdminCreateAssignment(context.Background(), svc, &embeddedCreateAssignmentEnvelope{
+	_, err := handleIAMAdminCreateAssignment(tenantctx.WithSystem(context.Background()), svc, &embeddedCreateAssignmentEnvelope{
 		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
 			AdminID:   "30021",
 			TenantID:  "t-1",
@@ -696,7 +696,7 @@ func TestHandleIAMAdminCreateAssignment_AmbiguousTenantScopeRejected(t *testing.
 // A tenant-scoped ScopeID alone still scopes the grant.
 func TestHandleIAMAdminCreateAssignment_ScopeIDAloneScopesTheGrant(t *testing.T) {
 	svc, mgr := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	out, err := handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{
 		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
@@ -725,7 +725,7 @@ func TestHandleIAMAdminCreateAssignment_ScopeIDAloneScopesTheGrant(t *testing.T)
 func TestHandleIAMAdminCreateAssignment_TaggedResourceFilterRejected(t *testing.T) {
 	svc, _ := newAdminTestService(t)
 
-	_, err := handleIAMAdminCreateAssignment(context.Background(), svc, &embeddedCreateAssignmentEnvelope{
+	_, err := handleIAMAdminCreateAssignment(tenantctx.WithSystem(context.Background()), svc, &embeddedCreateAssignmentEnvelope{
 		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
 			AdminID:   "30021",
 			RoleID:    string(iam.AdminRoleReadOnly),
@@ -750,7 +750,7 @@ func TestHandleIAMAdminCreateAssignment_TaggedResourceFilterRejected(t *testing.
 // an auditor who asked for everything.
 func TestHandleIAMAdminListAssignments_UnfilteredIncludesInactive(t *testing.T) {
 	svc, _ := newAdminTestService(t)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	active := createSuperAdmin(t, svc, "30021", "t-1")
 	suspendedAssignment := createSuperAdmin(t, svc, "30022", "t-1")
 
@@ -813,7 +813,7 @@ func TestAdminHandlers_ManagerRulesApplyOnUnboundContext(t *testing.T) {
 	// a trusted host, but StartImpersonation resolves its acting admin from the
 	// subject (go-quicbaas#383) and there is none, so it still refuses — an
 	// in-process call is not a free pass.
-	_, err := handleIAMAdminStartImpersonation(context.Background(), svc, &embeddedStartImpersonationEnvelope{
+	_, err := handleIAMAdminStartImpersonation(tenantctx.WithSystem(context.Background()), svc, &embeddedStartImpersonationEnvelope{
 		Impersonation: &iamsdk.ImpersonationRequest{
 			TargetUserID: "10009",
 			TenantID:     "t-1",
@@ -832,7 +832,7 @@ func TestAdminHandlers_ManagerRulesApplyOnUnboundContext(t *testing.T) {
 // becomes the cheapest way to mint a super-admin.
 func TestAdminHandlers_SubjectBoundCallsRequireRoutePermission(t *testing.T) {
 	svc, _ := newAdminTestService(t)
-	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "caller", TenantID: "t-1"})
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-1"), interfaces.Subject{ID: "caller", TenantID: "t-1"})
 
 	tests := []struct {
 		name string
@@ -962,7 +962,7 @@ func newAuthorizedAdminTestService(t *testing.T) *mockQuicBaaSWithAuthorizedAdmi
 // an existing session.
 func startImpersonationAs(t *testing.T, svc service.QuicBaaS, adminID, tenantID, targetID string) *iamsdk.ImpersonationSession {
 	t.Helper()
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	if _, err := handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{
 		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
 			AdminID: adminID, TenantID: tenantID,
@@ -998,7 +998,7 @@ func TestHandleIAMAdminEndImpersonation_DeniesAnotherAdminsSession(t *testing.T)
 	svc := newAuthorizedAdminTestService(t)
 	victim := startImpersonationAs(t, svc, "30051", "t-1", "10009")
 
-	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "admin-other", UserID: 30052, TenantID: "t-1"})
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-1"), interfaces.Subject{ID: "admin-other", UserID: 30052, TenantID: "t-1"})
 	_, err := handleIAMAdminEndImpersonation(ctx, svc, &embeddedImpersonationSessionEnvelope{SessionID: victim.ID})
 	if err == nil {
 		t.Fatal("expected ending another admin's impersonation session to be denied")
@@ -1023,7 +1023,7 @@ func TestHandleIAMAdminEndImpersonation_DeniesAcrossTenants(t *testing.T) {
 	svc := newAuthorizedAdminTestService(t)
 	session := startImpersonationAs(t, svc, "30021", "t-1", "10009")
 
-	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-2"})
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-2"), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-2"})
 	if _, err := handleIAMAdminEndImpersonation(ctx, svc, &embeddedImpersonationSessionEnvelope{SessionID: session.ID}); err == nil {
 		t.Fatal("expected a cross-tenant end to be denied")
 	}
@@ -1034,7 +1034,7 @@ func TestHandleIAMAdminEndImpersonation_OwnerSucceeds(t *testing.T) {
 	svc := newAuthorizedAdminTestService(t)
 	session := startImpersonationAs(t, svc, "30021", "t-1", "10009")
 
-	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"})
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-1"), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"})
 	if _, err := handleIAMAdminEndImpersonation(ctx, svc, &embeddedImpersonationSessionEnvelope{SessionID: session.ID}); err != nil {
 		t.Fatalf("the owning admin must be able to end its own session: %v", err)
 	}
@@ -1054,7 +1054,7 @@ func TestHandleIAMAdminListActiveImpersonations_BoundToSubject(t *testing.T) {
 	svc := newAuthorizedAdminTestService(t)
 	startImpersonationAs(t, svc, "30021", "t-1", "10009")
 
-	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "admin-other", UserID: 30052, TenantID: "t-1"})
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-1"), interfaces.Subject{ID: "admin-other", UserID: 30052, TenantID: "t-1"})
 	_, err := handleIAMAdminListActiveImpersonations(ctx, svc, &embeddedListImpersonationsEnvelope{AdminUserID: "30021"})
 	if err == nil {
 		t.Fatal("expected enumerating another admin's impersonations to be denied")
@@ -1065,7 +1065,7 @@ func TestHandleIAMAdminListActiveImpersonations_BoundToSubject(t *testing.T) {
 
 	// An omitted admin id is filled from the subject, and a caller in another
 	// tenant sees nothing even under its own id.
-	ownCtx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"})
+	ownCtx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-1"), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"})
 	out, err := handleIAMAdminListActiveImpersonations(ownCtx, svc, &embeddedListImpersonationsEnvelope{})
 	if err != nil {
 		t.Fatalf("handleIAMAdminListActiveImpersonations failed: %v", err)
@@ -1074,7 +1074,7 @@ func TestHandleIAMAdminListActiveImpersonations_BoundToSubject(t *testing.T) {
 		t.Errorf("the owning admin should see its own session, got %d", len(page.Sessions))
 	}
 
-	otherTenant := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-2"})
+	otherTenant := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-2"), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-2"})
 	out, err = handleIAMAdminListActiveImpersonations(otherTenant, svc, &embeddedListImpersonationsEnvelope{})
 	if err != nil {
 		t.Fatalf("handleIAMAdminListActiveImpersonations failed: %v", err)
@@ -1088,7 +1088,7 @@ func TestHandleIAMAdminListActiveImpersonations_BoundToSubject(t *testing.T) {
 // caller must not be able to forge it.
 func TestHandleIAMAdminCreateAssignment_GrantedByBoundToSubject(t *testing.T) {
 	svc := newAuthorizedAdminTestService(t)
-	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "granter", TenantID: "t-1"})
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-1"), interfaces.Subject{ID: "granter", TenantID: "t-1"})
 
 	_, err := handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{
 		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
@@ -1126,7 +1126,7 @@ func TestHandleIAMAdminCreateAssignment_GrantedByBoundToSubject(t *testing.T) {
 // to even under its own admin id.
 func TestHandleIAMAdminStartImpersonation_BindsTenantToSubject(t *testing.T) {
 	svc := newAuthorizedAdminTestService(t)
-	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"})
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-1"), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"})
 
 	_, err := handleIAMAdminStartImpersonation(ctx, svc, &embeddedStartImpersonationEnvelope{
 		Impersonation: &iamsdk.ImpersonationRequest{
@@ -1146,7 +1146,7 @@ func TestHandleIAMAdminStartImpersonation_BindsTenantToSubject(t *testing.T) {
 // so the manager's permission check runs against the caller's real scope.
 func TestHandleIAMAdminStartImpersonation_FillsIdentityFromSubject(t *testing.T) {
 	svc := newAuthorizedAdminTestService(t)
-	if _, err := handleIAMAdminCreateAssignment(context.Background(), svc, &embeddedCreateAssignmentEnvelope{
+	if _, err := handleIAMAdminCreateAssignment(tenantctx.WithSystem(context.Background()), svc, &embeddedCreateAssignmentEnvelope{
 		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
 			AdminID: "30021", TenantID: "t-1",
 			RoleID: string(iam.AdminRoleSuperAdmin), GrantedBy: "bootstrap",
@@ -1155,7 +1155,7 @@ func TestHandleIAMAdminStartImpersonation_FillsIdentityFromSubject(t *testing.T)
 		t.Fatalf("seeding the admin assignment failed: %v", err)
 	}
 
-	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1", Authenticated: true})
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-1"), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1", Authenticated: true})
 	out, err := handleIAMAdminStartImpersonation(ctx, svc, &embeddedStartImpersonationEnvelope{
 		Impersonation: &iamsdk.ImpersonationRequest{
 			TargetUserID: "10009", Reason: "support", Duration: time.Minute,
@@ -1174,7 +1174,7 @@ func TestHandleIAMAdminStartImpersonation_FillsIdentityFromSubject(t *testing.T)
 // another tenant's.
 func TestHandleIAMAdminListAssignments_BoundToSubjectTenant(t *testing.T) {
 	svc := newAuthorizedAdminTestService(t)
-	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"})
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-1"), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"})
 
 	_, err := handleIAMAdminListAssignments(ctx, svc, &embeddedListAssignmentsEnvelope{
 		Filter: &iamsdk.ListAdminAssignmentsRequest{TenantID: "t-2"},
@@ -1208,7 +1208,7 @@ func TestHandleIAMAdminListAssignments_BoundToSubjectTenant(t *testing.T) {
 // subject-bound read.
 func seedAssignmentIn(t *testing.T, svc service.QuicBaaS, adminID, tenantID string) {
 	t.Helper()
-	if _, err := handleIAMAdminCreateAssignment(context.Background(), svc, &embeddedCreateAssignmentEnvelope{
+	if _, err := handleIAMAdminCreateAssignment(tenantctx.WithSystem(context.Background()), svc, &embeddedCreateAssignmentEnvelope{
 		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
 			AdminID: adminID, TenantID: tenantID,
 			RoleID: string(iam.AdminRoleTenantAdmin), GrantedBy: "bootstrap",
@@ -1263,7 +1263,7 @@ func TestHandleIAMAdminListAssignments_SystemScopeSeesEveryTenant(t *testing.T) 
 	seedAssignmentIn(t, svc, "30061", "t-1")
 	seedAssignmentIn(t, svc, "30062", "t-2")
 
-	ctx := auth.SubjectIntoContext(context.Background(),
+	ctx := auth.SubjectIntoContext(tenantctx.WithSystem(context.Background()),
 		interfaces.Subject{ID: "platform-admin", TenantID: qrdbsdk.SystemTenantID, Authenticated: true})
 
 	out, err := handleIAMAdminListAssignments(ctx, svc, &embeddedListAssignmentsEnvelope{
@@ -1296,7 +1296,7 @@ func TestAdminHandlers_SystemScopeIsNotTenantPinned(t *testing.T) {
 	for _, systemTenant := range []string{qrdbsdk.SystemTenantID} {
 		t.Run("tenant="+systemTenant, func(t *testing.T) {
 			svc := newAuthorizedAdminTestService(t)
-			ctx := auth.SubjectIntoContext(context.Background(),
+			ctx := auth.SubjectIntoContext(tenantctx.WithSystem(context.Background()),
 				interfaces.Subject{ID: "platform-admin", TenantID: systemTenant})
 
 			// A cross-tenant grant is the platform's job.
@@ -1376,7 +1376,7 @@ func TestAdminHandlers_EmptyTenantSubjectIsRefused(t *testing.T) {
 	}
 
 	// Neither the refused grant nor the refused end took effect.
-	out, err := handleIAMAdminListAssignments(context.Background(), svc, &embeddedListAssignmentsEnvelope{
+	out, err := handleIAMAdminListAssignments(tenantctx.WithSystem(context.Background()), svc, &embeddedListAssignmentsEnvelope{
 		Filter: &iamsdk.ListAdminAssignmentsRequest{TenantID: "t-1"},
 	})
 	if err != nil {
@@ -1400,7 +1400,7 @@ func TestAdminHandlers_EmptyTenantSubjectIsRefused(t *testing.T) {
 // cross-tenant case; only the admin identity stays pinned to the caller.
 func TestHandleIAMAdminStartImpersonation_SystemScopeMayCrossTenants(t *testing.T) {
 	svc := newAuthorizedAdminTestService(t)
-	ctx := auth.SubjectIntoContext(context.Background(),
+	ctx := auth.SubjectIntoContext(tenantctx.WithSystem(context.Background()),
 		interfaces.Subject{ID: "platform-admin", UserID: 30070, TenantID: qrdbsdk.SystemTenantID, Authenticated: true})
 
 	if _, err := handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{
@@ -1429,7 +1429,7 @@ func TestHandleIAMAdminStartImpersonation_SystemScopeMayCrossTenants(t *testing.
 // broadest escalation this surface offers.
 func TestHandleIAMAdminCreateAssignment_TenantScopedCannotGrantGlobally(t *testing.T) {
 	svc := newAuthorizedAdminTestService(t)
-	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "granter", TenantID: "t-1"})
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-1"), interfaces.Subject{ID: "granter", TenantID: "t-1"})
 
 	// An omitted scope is filled from the subject rather than left global.
 	out, err := handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{
@@ -1461,7 +1461,7 @@ func TestHandleIAMAdminCreateAssignment_TenantScopedCannotGrantGlobally(t *testi
 // The tenant a permission answer is computed in is the caller's own.
 func TestHandleIAMAdminCheckPermission_TenantPinnedForScopedSubject(t *testing.T) {
 	svc := newAuthorizedAdminTestService(t)
-	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"})
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-1"), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"})
 
 	_, err := handleIAMAdminCheckPermission(ctx, svc, &embeddedAdminCheckEnvelope{
 		Check: &iamsdk.AdminCheckRequest{

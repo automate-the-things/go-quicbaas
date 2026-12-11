@@ -446,7 +446,7 @@ func TestStartImpersonation(t *testing.T) {
 	// Create HTTP request authenticated as admin_user.
 	req := httptest.NewRequest("POST", "/api/v1/admin/impersonate", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(ctxWithTestUser(req.Context(), 50100, "tenant_1"))
+	req = req.WithContext(ctxWithTestUser(tenantctx.WithTenant(req.Context(), "tenant_1"), 50100, "tenant_1"))
 
 	rr := httptest.NewRecorder()
 
@@ -489,7 +489,7 @@ func TestStartImpersonation_ActorIsAuthenticatedCaller(t *testing.T) {
 	body := []byte(`{"admin_user_id":"50100","target_user_id":"50001","tenant_id":"tenant_1","reason":"escalation attempt","duration":"1h"}`)
 	req := httptest.NewRequest("POST", "/api/v1/admin/impersonate", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(ctxWithTestUser(req.Context(), 50666, "tenant_1"))
+	req = req.WithContext(ctxWithTestUser(tenantctx.WithTenant(req.Context(), "tenant_1"), 50666, "tenant_1"))
 	rr := httptest.NewRecorder()
 
 	handler.StartImpersonation(rr, req)
@@ -501,7 +501,7 @@ func TestStartImpersonation_ActorIsAuthenticatedCaller(t *testing.T) {
 	// regardless of any body value.
 	req = httptest.NewRequest("POST", "/api/v1/admin/impersonate", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(ctxWithTestUser(req.Context(), 50100, "tenant_1"))
+	req = req.WithContext(ctxWithTestUser(tenantctx.WithTenant(req.Context(), "tenant_1"), 50100, "tenant_1"))
 	rr = httptest.NewRecorder()
 
 	handler.StartImpersonation(rr, req)
@@ -530,7 +530,7 @@ func TestStartImpersonation_ResponseCarriesStartedAt(t *testing.T) {
 	body := []byte(`{"target_user_id":"50001","tenant_id":"tenant_1","reason":"support ticket","duration":"1h"}`)
 	req := httptest.NewRequest("POST", "/api/v1/admin/impersonation/start", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(ctxWithTestUser(req.Context(), 50100, "tenant_1"))
+	req = req.WithContext(ctxWithTestUser(tenantctx.WithTenant(req.Context(), "tenant_1"), 50100, "tenant_1"))
 	rr := httptest.NewRecorder()
 
 	before := time.Now().UTC().Truncate(time.Second)
@@ -925,6 +925,33 @@ func TestGetAdminAssignment_NotFound(t *testing.T) {
 
 	// Verify response - should indicate not found
 	assert.True(t, rr.Code == http.StatusNotFound || rr.Code == http.StatusInternalServerError)
+}
+
+// TestGetAdminAssignment_CrossTenantIsNotFound checks that a tenant-a caller
+// asking for a tenant-b assignment by ID gets 404 and never the record
+// (#2861).
+func TestGetAdminAssignment_CrossTenantIsNotFound(t *testing.T) {
+	handler, mockSvc := newTestIAMHandler(t)
+
+	created, err := mockSvc.adminManager.CreateAssignment(tenantctx.WithSystem(context.Background()), iam.CreateAdminAssignmentOptions{
+		UserID:    50123,
+		AdminRole: iam.AdminRoleTenantAdmin,
+		TenantIDs: []string{"tenant-b"},
+		GrantedBy: "admin",
+	})
+	require.NoError(t, err)
+
+	req := httptest.NewRequest("GET", "/api/v1/admin/assignments/"+created.ID, nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("assignment_id", created.ID)
+	ctx := tenantctx.WithTenant(req.Context(), "tenant-a")
+	req = req.WithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx))
+
+	rr := httptest.NewRecorder()
+	handler.GetAdminAssignment(rr, req)
+
+	assert.Equal(t, http.StatusNotFound, rr.Code)
+	assert.NotContains(t, rr.Body.String(), created.ID)
 }
 
 // TestGetAdminAssignment_MissingID tests error handling for missing assignment ID.

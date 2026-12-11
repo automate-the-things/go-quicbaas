@@ -36,7 +36,7 @@ import (
 // authenticate the caller it means to act as.
 func ctxWithActor(userID uint64) context.Context {
 	login := fmt.Sprintf("admin-%d", userID)
-	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+	return auth.SubjectIntoContext(tenantctx.WithSystem(context.Background()), interfaces.Subject{
 		ID:            login,
 		Username:      login,
 		UserID:        userID,
