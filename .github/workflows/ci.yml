@@ -1272,6 +1272,10 @@ jobs:
           # This workflow's own file: the route counts its runs only.
           RUNS_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}/actions/workflows/ci.yml/runs
           REPO_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          # v1.72 (#3212): github.com's REST API, for the merge_group proof
+          # of a push to main.
+          GH_RUNS_API: ${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows/ci.yml/runs
+          GH_REPO_API: ${{ github.api_url }}/repos/${{ github.repository }}
           JOB_TOKEN: ${{ github.token }}
           # v1.30: a push to main reads the tree proof with it as well.
           # v1.49: off github.com only. On github.com the guard never reads it
@@ -1332,6 +1336,30 @@ jobs:
             done < <(jq -r '.workflow_runs[]? | "\(.id) \(.head_sha)"' "$RUNNER_TEMP/ok.json")
             echo "tree $tree: no green full-tier run among the last 20 successful runs"
           }
+          # v1.72 (#3212): mgproof <token>, on github.com: sets PROOF to the
+          # id of the newest successful merge_group run of this workflow on
+          # this very commit whose CI Gate and Integration jobs all succeeded
+          # (at least one of each). The merge queue moves main to the commit
+          # its merge_group run tested, so a push run's SHA is that run's
+          # head_sha. It returns 1 when a reply is not 200 or has no run
+          # list, and 0 with PROOF empty when no run proves the commit.
+          mgproof() {
+            local id
+            PROOF=
+            get "$1" "$GH_RUNS_API?event=merge_group&head_sha=$SHA&status=success&per_page=20" "$RUNNER_TEMP/mg.json" || return 1
+            jq -e '.workflow_runs | type == "array"' "$RUNNER_TEMP/mg.json" >/dev/null || return 1
+            while read -r id; do
+              get "$1" "$GH_REPO_API/actions/runs/$id/jobs?per_page=100" "$RUNNER_TEMP/j.json" || return 1
+              if jq -e '(.jobs | map(select(.name == "CI Gate")) | length > 0 and all(.conclusion == "success"))
+                        and (.jobs | map(select(.name | startswith("Integration"))) | length > 0 and all(.conclusion == "success"))' \
+                   "$RUNNER_TEMP/j.json" >/dev/null; then
+                PROOF=$id
+                echo "commit $SHA: merge_group run $id has a green CI Gate and full tier"
+                return 0
+              fi
+            done < <(jq -r '[.workflow_runs[] | select(.event == "merge_group" and .head_sha == env.SHA and .conclusion == "success") | .id] | sort | reverse | .[]' "$RUNNER_TEMP/mg.json")
+            echo "commit $SHA: no successful merge_group run with a green CI Gate and full tier"
+          }
           verdict=run N=0 PROOF=
           # v1.30 (fixes 3 and 5): the refusals come first.
           if [ "$EVENT" = workflow_dispatch ] && [ "$REF" != refs/heads/main ]; then
@@ -1363,14 +1391,25 @@ jobs:
             verdict=busy
             echo "::notice::$N push run(s) of this workflow on main in flight: this schedule run skips its bigdisk jobs, and CI Gate posts skipped"
           fi
-          # v1.30 (fix 2): the tree proof, on a push to main on the forge only.
-          if [ "$verdict" = run ] && [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] && [ "$SERVER" != https://github.com ]; then
-            if { [ -n "$JOB_TOKEN" ] && proof "$JOB_TOKEN"; } || { [ -n "$BOT" ] && proof "$BOT"; }; then
+          # v1.30 (fix 2): the tree proof, on a push to main on the forge.
+          # v1.72 (#3212): on github.com too, where the proof is a green
+          # merge_group run on the same commit (mgproof). A proof that cannot
+          # be read leaves `run`: the full tier runs. A schedule run (the
+          # nightly full run) is never proven.
+          if [ "$verdict" = run ] && [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
+            read_ok=no
+            if [ "$SERVER" = https://github.com ]; then
+              [ -n "$JOB_TOKEN" ] && mgproof "$JOB_TOKEN" && read_ok=yes
+            else
+              { { [ -n "$JOB_TOKEN" ] && proof "$JOB_TOKEN"; } || { [ -n "$BOT" ] && proof "$BOT"; }; } && read_ok=yes
+            fi
+            if [ "$read_ok" = yes ]; then
               if [ -n "$PROOF" ]; then
                 verdict=proven
-                echo "::notice::this tree already has a green full tier in run $PROOF: the bigdisk jobs skip, and CI Gate passes on it"
+                echo "::notice::this commit already has a green full tier in run $PROOF: the test jobs skip, and CI Gate passes on it"
               fi
             else
+              PROOF=
               echo "::warning::the tree proof could not be read: the full tier runs"
             fi
           fi
@@ -1445,6 +1484,20 @@ jobs:
       # merge_group hosted. Tests: runner-select-tests.py part Q.
       # v1.82 (Tenant Agent order 2026-12-09 03:34Z): it is appended to each
       # self-hosted list instead, beside the pool label.
+      # v1.86.1 (owner order 12-11, ruling 1959; handbook ci-template
+      # v1.86.1): the repository variable CI_RUNNER_POOL picks the pool with
+      # no workflow change: `hosted` (every job that can run hosted runs
+      # hosted, no count), `self-hosted` (every job that can run self-hosted
+      # runs there, no count, the caps unread) or `balanced` (overflow both
+      # ways: a hosted backlog at the share with the self-hosted pools under
+      # their caps goes self-hosted, a self-hosted backlog goes hosted, both
+      # pools full takes the shorter queue, otherwise hosted first; RUN_D
+      # counts this run's bigdisk-docker jobs). Any other value, unset
+      # included, fails preflight with an ::error::; under `balanced` so does
+      # a cap or share that is unset, 0 or not a whole number (no HS=12). The
+      # use-ratio balance and the v1.62 WAIT_LIMIT overflow described above
+      # are replaced. #2427's refusal is kept: every event but a push to
+      # main and a same-repository pull_request stays hosted under every value.
       - name: Balanced runner pool (ruling 1137)
         id: runner
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -1459,7 +1512,8 @@ jobs:
           JOB_TOKEN: ${{ github.token }}
           HS: ${{ vars.CI_HOSTED_SHARE }}
           PRIVATE: ${{ github.event.repository.private }}
-          WAIT_LIMIT: 600
+          OW: 90                                              # v1.79 two-way overflow
+          RUN_D: 7   # v1.85.2 CUSTOMIZE (go-quicbaas): a pull request run's bigdisk-docker legs, measured (a push to main runs about 38)
           C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
@@ -1530,10 +1584,20 @@ jobs:
             emit "$HOSTED" "$HOSTED"
             exit 0
           fi
-          # v1.64 (owner direction 12-01): hosted unless CI_RUNNER_POOL is
-          # `balanced`; then the v1.63 selection below, unchanged.
-          if [ "${POOL:-}" != balanced ]; then
-            echo "::notice::runner selection: every job of this run takes the GitHub-hosted default, ubuntu-latest (ci-template v1.64; CI_RUNNER_POOL=balanced restores the self-hosted balance)"
+          # v1.86.1 (owner order 12-11, ruling 1959): CI_RUNNER_POOL is the
+          # one switch, read here and nowhere in a runs-on: `hosted`,
+          # `self-hosted` or `balanced`. Any other value, unset or empty
+          # included, fails preflight: no pool is picked by default.
+          case "${POOL:-}" in
+            hosted | self-hosted | balanced) ;;
+            *)
+              shown=$(printf '%s' "${POOL:-}" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+              echo "::error::runner selection: CI_RUNNER_POOL='$shown' is not hosted, self-hosted or balanced; set the repository variable to one of the three (ci-template v1.86.1)"
+              exit 1 ;;
+          esac
+          # hosted: every job of the run on the GitHub-hosted default; no count.
+          if [ "$POOL" = hosted ]; then
+            echo "::notice::runner selection: CI_RUNNER_POOL=hosted; every job of this run takes the GitHub-hosted default, ubuntu-latest (ci-template v1.86.1)"
             emit "$HOSTED" "$HOSTED"
             exit 0
           fi
@@ -1582,17 +1646,29 @@ jobs:
               exit 0
             fi
           fi
+          # self-hosted (v1.86.1): every job that can run self-hosted runs
+          # on the pools, bigdisk and bigdisk-docker, whatever their load; no
+          # count, and the caps are not read. A fork's pull request and an
+          # event the self-hosted runners refuse stayed hosted above.
+          if [ "$POOL" = self-hosted ]; then
+            echo "::notice::runner selection: CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools (bigdisk, bigdisk-docker) and no count is made (ci-template v1.86.1)"
+            emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)"
+            exit 0
+          fi
+          # balanced: the caps and the hosted share are required. v1.86.1: a
+          # value that is unset, 0 or not a whole number fails preflight; it
+          # no longer sends the run hosted (C1, C2) or reads as 150 (HS).
           # whole <value>: a whole number above 0, at most 6 digits.
           whole() { [[ "$1" =~ ^[0-9]{1,6}$ ]] && [ "$((10#$1))" -gt 0 ]; }
-          whole "$C1" || hosted "CI_SELF_HOSTED_BIGDISK='$C1' is unset, 0 or not a whole number, so no bigdisk job can be placed (the Infra Department sets it)"
-          whole "$C2" || hosted "CI_SELF_HOSTED_BIGDISK_DOCKER='$C2' is unset, 0 or not a whole number, so no bigdisk-docker job can be placed (the Infra Department sets it)"
-          C1=$((10#$C1)) C2=$((10#$C2))
-          if whole "$HS"; then
-            HS=$((10#$HS))
-          else
-            echo "::warning::runner selection: CI_HOSTED_SHARE='$HS' is unset, 0 or not a whole number; HS=12 until the Infra Department sets it (ci-template v1.54, ruling 1137)"
-            HS=12
-          fi
+          bad=
+          for v in "CI_SELF_HOSTED_BIGDISK=${C1:-}" "CI_SELF_HOSTED_BIGDISK_DOCKER=${C2:-}" "CI_HOSTED_SHARE=${HS:-}"; do
+            whole "${v#*=}" && continue
+            shown=$(printf '%s' "${v#*=}" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
+            echo "::error::runner selection: CI_RUNNER_POOL=balanced needs ${v%%=*}, a whole number above 0; it is '$shown' (ci-template v1.86.1)"
+            bad=1
+          done
+          [ -z "$bad" ] || exit 1
+          C1=$((10#$C1)) C2=$((10#$C2)) HS=$((10#$HS))
           # get <url> <file>: 0 on a 200 reply, saved in <file>; the answer in
           # CODE. The token reaches curl as a header from a file descriptor.
           get() {
@@ -1639,7 +1715,8 @@ jobs:
           # self-hosted (both kinds) ones; W1, W2: the seconds the oldest
           # queued bigdisk and bigdisk-docker job has waited (0 for none,
           # v1.62). A job of this run is not counted.
-          read -r H S1 S2 HQ SQ W1 W2 < <(jq -rs --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
+          # v1.79: HW, the seconds the oldest queued hosted job has waited.
+          read -r H S1 S2 HQ SQ W1 W2 HW < <(jq -rs --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
               [.[] | select(.run_id != $run and (.status == "queued" or .status == "in_progress"))
                    | (.labels // []) as $l
                    | {q: (.status == "queued"),
@@ -1654,30 +1731,41 @@ jobs:
               [n(.p == "h"), n(.p == "s1"), n(.p == "s2"), n(.p == "h" and .q),
                n((.p == "s1" or .p == "s2") and .q),
                ([$j[] | select(.p == "s1" and .q) | .w] | max // 0),
-               ([$j[] | select(.p == "s2" and .q) | .w] | max // 0)]
+               ([$j[] | select(.p == "s2" and .q) | .w] | max // 0),
+               ([$j[] | select(.p == "h" and .q) | .w] | max // 0)]
               | map(tostring) | join(" ")' "$RUNNER_TEMP/sel-jobs.jsonl") || hosted "the job list could not be counted"
-          [ -n "${W2:-}" ] || hosted "the job list could not be counted"
+          [ -n "${HW:-}" ] || hosted "the job list could not be counted"
           echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued); oldest queued bigdisk ${W1}s, bigdisk-docker ${W2}s"
           # v1.59: a short listing is a lower bound; still choose.
           [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound and the choice below uses them (ci-template v1.59)"
           pick=hosted hfull=0 sfull=0
           [ "$H" -lt "$HS" ] || hfull=1
-          { [ "$S1" -lt "$C1" ] && [ "$S2" -lt "$C2" ]; } || sfull=1
-          if [ "$hfull" = 1 ] && [ "$sfull" = 1 ]; then
+          [[ "${RUN_D:-}" =~ ^[0-9]{1,3}$ ]] || RUN_D=1
+          { [ "$S1" -lt "$C1" ] && [ $((S2 + 10#$RUN_D)) -le "$C2" ] && [ "$SQ" -eq 0 ]; } || sfull=1
+          # v1.79 two-way overflow: a backlog is a queued job of this
+          # repository older than OW seconds. Public repositories only.
+          [[ "${OW:-}" =~ ^[0-9]{1,6}$ ]] || OW=90
+          hback=0 sback=0
+          [ "$HW" -gt "$OW" ] && [ "$hfull" = 1 ] && hback=1
+          { [ "$W1" -gt "$OW" ] || [ "$W2" -gt "$OW" ]; } && sback=1
+          if [ "${PRIVATE:-}" = false ] && [ "$sback" = 1 ] && [ "$hback" = 0 ]; then
+            why="two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past ${OW}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and no hosted job waits past it (oldest ${HW}s; hosted $H, CI_HOSTED_SHARE $HS)"
+          elif [ "${PRIVATE:-}" = false ] && [ "$hback" = 1 ] && [ "$sback" = 0 ] && [ "$sfull" = 0 ]; then
+            # v1.86.1 (owner order 12-11): overflow both ways. A hosted
+            # backlog at this repository's share, with the self-hosted pools
+            # under their caps and nothing of this repository queued there,
+            # sends the run self-hosted (v1.86.0 kept it hosted).
+            pick=self
+            why="hosted backlogged (v1.86.1): the oldest queued hosted job waited ${HW}s, past ${OW}s, at the hosted share (hosted $H of $HS), and the self-hosted pools are under their caps (bigdisk $S1 of $C1, bigdisk-docker $S2 and this run's $RUN_D of $C2, none queued)"
+          elif [ "$hfull" = 1 ] && [ "$sfull" = 1 ]; then
             [ "$SQ" -le "$HQ" ] && pick=self
             why="both pools full: hosted $HQ queued, self-hosted $SQ queued"
           elif [ "$hfull" = 1 ]; then
             pick=self; why="the hosted pool is full ($H of $HS)"
           elif [ "$sfull" = 1 ]; then
-            why="the self-hosted pool is full (bigdisk $S1 of $C1, bigdisk-docker $S2 of $C2)"
-          elif [ "${PRIVATE:-}" = false ] && { [ "$W1" -gt "$WAIT_LIMIT" ] || [ "$W2" -gt "$WAIT_LIMIT" ]; }; then
-            # v1.62 overflow: a self-hosted wait past WAIT_LIMIT with a free
-            # hosted slot goes hosted (public repositories, no spend).
-            why="overflow: the oldest queued self-hosted job waited past ${WAIT_LIMIT}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and hosted has a free slot ($H of $HS) (ci-template v1.62)"
+            why="the self-hosted pool is full (bigdisk $S1 of $C1, bigdisk-docker $S2 and this run's $RUN_D of $C2, $SQ self-hosted queued)"
           else
-            # self-hosted use, max(S1/C1, S2/C2), at or below hosted use H/HS.
-            [ $((S1 * HS)) -le $((H * C1)) ] && [ $((S2 * HS)) -le $((H * C2)) ] && pick=self
-            why="use hosted $H/$HS, bigdisk $S1/$C1, bigdisk-docker $S2/$C2"
+            why="hosted first (ruling 1914): hosted $H/$HS, bigdisk $S1/$C1, bigdisk-docker $S2/$C2"
           fi
           if [ "$pick" = self ]; then
             echo "::notice::runner selection: $why; this run's jobs run on the Dells (bigdisk, bigdisk-docker) (ci-template v1.54, ruling 1137)"
@@ -1965,9 +2053,12 @@ jobs:
       - name: Code review workflow tests (v5.19.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
-      - name: Claude review workflow tests (code-review-claude v1.2.1)
+      - name: Claude review workflow tests (code-review-claude v1.3.2)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
+      - name: Code review workflow tests (v5.20.3)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5200-tests.py .github/workflows/code-review.yml
       # The hold step, the guard, CI Gate's held step and automerge's restart, run under bash (ci-template v1.70).
       - name: Held run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -1980,6 +2071,10 @@ jobs:
       - name: Merge queue proof tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/merge-queue-proof-tests.py
+      # The guard's main-push proof on github.com (mgproof), run under bash (#3212).
+      - name: Main push proof tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/main-push-proof-tests.py
       # The CODE_PATTERN and WEB_PATTERN scopes and CI Gate's code skips, run under bash (ci-template v1.84.0).
       - name: Code path scope tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -2490,7 +2585,8 @@ jobs:
         run: scripts/ci-buildx-builder.sh rm
 
   # CUSTOMIZE (#3000): the secure-analyzer passes and their self-test, split
-  # out of make lint, one matrix leg each, in parallel beside the lint job.
+  # out of make lint, one matrix leg each (the self-test as three legs, one
+  # per stage), in parallel beside the lint job.
   # CI Gate needs this job; with lint and lint-vet it runs all of make lint.
   lint-secure-analyzer:
     name: Lint secure-analyzer (${{ matrix.pass }})
@@ -2510,12 +2606,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pass: [maximal, standard, lean, minimal, desktop, integration, self-test]   # CUSTOMIZE (#3000): make secure-analyzer-<pass>
+        pass: [maximal, standard, lean, minimal, desktop, integration, self-test-planted, self-test-hardware, self-test-clean]   # CUSTOMIZE (#3000): make secure-analyzer-<pass>
         # #3215: a pull_request run runs two passes, maximal and minimal; a
-        # merge_group, push, schedule or dispatch run runs all seven, so the
+        # merge_group, push, schedule or dispatch run runs all nine, so the
         # merge queue checks every pass before main moves. CI Gate reads only
         # this job's aggregate result, so the gate does not change.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pass":"standard"},{"pass":"lean"},{"pass":"desktop"},{"pass":"integration"},{"pass":"self-test"}]' || '[]') }}
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pass":"standard"},{"pass":"lean"},{"pass":"desktop"},{"pass":"integration"},{"pass":"self-test-planted"},{"pass":"self-test-hardware"},{"pass":"self-test-clean"}]' || '[]') }}
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -4115,6 +4211,10 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
       IT_IMAGE: ${{ github.event.repository.name }}-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-image
+      # go-quicbaas (#3002): the compose project and the tag make
+      # integration-images builds the test-runner image under.
+      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-image
+      IT_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-image
     steps:
       - name: Refuse injected forge credentials
         shell: bash
@@ -4187,13 +4287,34 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "IT_BUILT=true" >> "$GITHUB_ENV"
 
+      # go-quicbaas (#3002): the test-runner image, with every integration
+      # test binary pre-built in it, is built once here where the integration
+      # image is handed over; make integration-images finds the integration
+      # image in the layer cache and builds the test-runner service on top.
+      # go-quicbaas (ci budget 12-11): only when the Integration shards run
+      # in this run; the condition after the hosted term is the integration
+      # job's own event, label, draft, path and merge-queue terms. Only the
+      # shards load the test-runner image and the handed-over integration
+      # image, so a run whose shards skip (a pull request without ci:full)
+      # builds the integration image alone, as it did before #3002, and
+      # saves the 10 to 15 minutes of pre-build and upload on its critical
+      # path. The pre-build is no gate (a compile error does not fail the
+      # image); every merge_group run still builds and hands over both.
+      - name: Build the test-runner image once (#3002)
+        id: test-runner
+        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
+        run: |
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
+          make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" IT_TEST_IMAGE="$IT_TEST_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+
       - name: Check the image carries no private address
         if: ${{ !cancelled() && env.IT_BUILT == 'true' && runner.environment != 'github-hosted' }}
         run: scripts/ci-image-history.sh "$IT_IMAGE"
 
       - name: Hand the integration image to the run's jobs
         id: save
-        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' }}
+        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && steps.test-runner.outcome == 'success' }}
         run: |
           mkdir -p "$RUNNER_TEMP/handoff-it"
           id=$(scripts/ci-image-cache.sh save it "$RUNNER_TEMP/handoff-it/it.tar")
@@ -4208,11 +4329,24 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+      - name: Hand the test-runner image to the run's jobs (#3002)
+        if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        run: docker save "$IT_TEST_IMAGE" | gzip -1 > "$RUNNER_TEMP/handoff-it/it-test.tar.gz"
+
+      - if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: integration-test-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/handoff-it/it-test.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
       - name: Tear down
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-it"
-          docker image rm "$IT_IMAGE" || true
+          docker image rm "$IT_IMAGE" "$IT_TEST_IMAGE" || true
 
       - name: Remove the ci.slice image builder (self-hosted)
         if: ${{ always() && runner.environment == 'self-hosted' }}
@@ -4269,6 +4403,7 @@ jobs:
       IN_IMAGE_MEMORY: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '8g' || 'none' }}
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
       IT_IMAGE: ${{ github.event.repository.name }}-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+      IT_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -4387,8 +4522,30 @@ jobs:
           docker tag "$IMAGE_ID" "$IT_IMAGE"
           docker image rm "$RUN_IMAGE" >/dev/null
 
+      # go-quicbaas (#3002): the test-runner image the integration-image job
+      # built, loaded and tagged with this shard's own name. With both images
+      # taken, make integration-test IT_PREBUILT=1 builds neither; a pool
+      # shard takes no artifact and builds both, as before.
+      - name: Download the run's test-runner image (#3002)
+        if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: integration-test-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/handoff-it-test
+
+      - name: Take the run's test-runner image (#3002)
+        if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          SRC_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-image
+        run: |
+          gunzip -c "$RUNNER_TEMP/handoff-it-test/it-test.tar.gz" | docker load
+          docker tag "$SRC_TEST_IMAGE" "$IT_TEST_IMAGE"
+          docker image rm "$SRC_TEST_IMAGE" >/dev/null
+          rm -rf "$RUNNER_TEMP/handoff-it-test"
+          echo "IT_PREBUILT=1" >> "$GITHUB_ENV"
+
       - name: make integration-test (integration image)
-        run: make integration-test MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" QUICBAAS_TEST_SHARD="${{ matrix.shard }}"
+        run: make integration-test IT_PREBUILT="${IT_PREBUILT:-0}" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" IT_TEST_IMAGE="$IT_TEST_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" QUICBAAS_TEST_SHARD="${{ matrix.shard }}"
 
       # go-quicbaas (#2034): a server-side failure reaches the suite only as an
       # opaque 500 or a timeout, and the target's 200-line tail of every
@@ -4410,9 +4567,9 @@ jobs:
           # go-quicbaas: the stack is the integration compose file's, so its
           # teardown names that file; the devcontainer file took the
           # containers down but left every named volume of a cancelled run.
-          make cluster-down-integration IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" ||
+          make cluster-down-integration IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" IT_TEST_IMAGE="$IT_TEST_IMAGE" ||
             echo "integration: stack teardown failed"
-          docker image rm "$IT_IMAGE" || true
+          docker image rm "$IT_IMAGE" "$IT_TEST_IMAGE" || true
 
       - name: Remove the ci.slice image builder (self-hosted)
         if: ${{ always() && runner.environment == 'self-hosted' }}

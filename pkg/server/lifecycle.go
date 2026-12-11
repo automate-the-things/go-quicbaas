@@ -2045,6 +2045,12 @@ func (s *Server) startService() error {
 		s.qrdbClient = newNodeBackedShardedClient(node)
 		s.logger.Info("qrdb ShardedClient backed by real qrdb engine node")
 
+		// Cluster members trust each other's platform CA as a client CA:
+		// publish this node's bundle for the other members' listeners.
+		if s.isClusterMode() {
+			go s.runClusterClientCAPublisher()
+		}
+
 		// Populate s.ceremonyServices from the node's services so that the
 		// gRPC barrier/ceremony adapters and REST /api/v1/init/* routes can
 		// resolve the barrier and ceremony service without re-building the
@@ -2561,12 +2567,6 @@ func (s *Server) startGRPCServer() error {
 		kmsServer := grpcapi.NewKMSServerWithService(kmsMgr, kmsSvc, s.logger)
 		pb.RegisterKeyManagementServer(grpcServer, kmsServer)
 		s.logger.Info("Registered KMS gRPC service with service layer support")
-
-		if kmsSvc != nil {
-			dekServer := grpcapi.NewDEKServer(kmsSvc, s.logger)
-			pb.RegisterDEKManagementServer(grpcServer, dekServer)
-			s.logger.Info("Registered DEKManagement gRPC service")
-		}
 	}
 
 	// Register Secrets service (if enabled)
