@@ -10,12 +10,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // grantImpersonation gives userID the impersonate permission on tenant1.
 func grantImpersonation(t *testing.T, manager *AdminManager, userID uint64) {
 	t.Helper()
-	_, err := manager.CreateAssignment(context.Background(), CreateAdminAssignmentOptions{
+	_, err := manager.CreateAssignment(tenantctx.WithSystem(context.Background()), CreateAdminAssignmentOptions{
 		UserID:      userID,
 		AdminRole:   AdminRoleSuperAdmin,
 		TenantIDs:   []string{"tenant1"},
@@ -48,7 +49,7 @@ func TestAdminManager_StartImpersonation_StampsStartedAt(t *testing.T) {
 	assert.False(t, session.StartedAt.After(after), "StartedAt is after the call")
 	assert.Equal(t, session.StartedAt.Add(time.Hour), session.ExpiresAt)
 
-	stored, err := manager.GetImpersonationSession(context.Background(), session.ID)
+	stored, err := manager.GetImpersonationSession(tenantctx.WithSystem(context.Background()), session.ID)
 	require.NoError(t, err)
 	assert.True(t, session.StartedAt.Equal(stored.StartedAt), "the stored session keeps StartedAt")
 
