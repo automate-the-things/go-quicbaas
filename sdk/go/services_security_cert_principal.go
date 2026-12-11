@@ -16,6 +16,7 @@ package quicbaas
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -46,6 +47,11 @@ func (s *authServiceImpl) PrincipalByCertificate(ctx context.Context, cert *x509
 		return nil, sdkerrors.NewInvalidInput(op, "a trust domain is required")
 	}
 	tenantID, err := qrdbsdk.TenantFromClientCert(cert, trustDomain)
+	if errors.Is(err, qrdbsdk.ErrSpiffeNoTenantID) || errors.Is(err, qrdbsdk.ErrNoClientCertificateTenantOU) {
+		// A certificate that lacks the tenant SPIFFE ID or the tenant OU
+		// names no tenant (maintainer decision 2026-12-11).
+		return nil, sdkerrors.NewUnauthorized(op, "the certificate names no tenant")
+	}
 	if err != nil {
 		return nil, err
 	}

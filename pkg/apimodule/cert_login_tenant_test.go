@@ -107,11 +107,14 @@ func certLoginRouterWith(t *testing.T, trustDomain string, revocation qrdbsdk.Re
 
 // verifiedLeaf returns TLS state whose verified chain is a leaf carrying
 // spiffeID as its URI SAN.
-func verifiedLeaf(t *testing.T, spiffeID string) *tls.ConnectionState {
+func verifiedLeaf(t *testing.T, spiffeID string, ou ...string) *tls.ConnectionState {
 	t.Helper()
 	uri, err := url.Parse(spiffeID)
 	require.NoError(t, err)
-	leaf := &x509.Certificate{Subject: pkix.Name{CommonName: "admin"}, URIs: []*url.URL{uri}}
+	leaf := &x509.Certificate{
+		Subject: pkix.Name{CommonName: "admin", OrganizationalUnit: ou},
+		URIs:    []*url.URL{uri},
+	}
 	return &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{leaf}}}
 }
 
@@ -125,7 +128,7 @@ func serveCertLogin(router http.Handler, path string, state *tls.ConnectionState
 
 func TestCertLoginTenantModule_BindsTheTenantTheSANNames(t *testing.T) {
 	router := certLoginRouter(t, fixtureTrustDomain)
-	state := verifiedLeaf(t, "spiffe://"+fixtureTrustDomain+"/tenant/acme/user/admin")
+	state := verifiedLeaf(t, "spiffe://acme/user/admin", "acme")
 
 	rec := serveCertLogin(router, certLoginRoute, state)
 
