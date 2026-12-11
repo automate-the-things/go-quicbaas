@@ -91,9 +91,10 @@ func tenantScopedSubject(ctx context.Context, service, method string) (interface
 }
 
 // adminManagerContext binds the tenant iam.AdminManager confines an
-// assignment verb to (#2861): a tenant-scoped subject's own tenant, the
-// system tenant for a system-scope subject, and otherwise the in-process
-// caller's tenant as the transport binds it (inProcessTenant).
+// assignment verb to (#2861) or an impersonation verb to (#2745): a
+// tenant-scoped subject's own tenant, the system tenant for a system-scope
+// subject, and otherwise the in-process caller's tenant as the transport
+// binds it (inProcessTenant).
 func adminManagerContext(ctx context.Context, method string) (context.Context, error) {
 	subject, scoped, err := tenantScopedSubject(ctx, "quicbaas.IAM.Admin", method)
 	if err != nil {
@@ -595,8 +596,12 @@ func handleIAMAdminEndImpersonation(ctx context.Context, svc service.QuicBaaS, r
 	if err != nil {
 		return nil, err
 	}
+	mctx, err := adminManagerContext(ctx, "EndImpersonation")
+	if err != nil {
+		return nil, err
+	}
 	if scoped {
-		session, getErr := mgr.GetImpersonationSession(ctx, id)
+		session, getErr := mgr.GetImpersonationSession(mctx, id)
 		if getErr != nil {
 			return nil, getErr
 		}
@@ -605,7 +610,7 @@ func handleIAMAdminEndImpersonation(ctx context.Context, svc service.QuicBaaS, r
 		}
 	}
 
-	if err := mgr.EndImpersonation(ctx, id); err != nil {
+	if err := mgr.EndImpersonation(mctx, id); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -658,8 +663,12 @@ func handleIAMAdminListActiveImpersonations(ctx context.Context, svc service.Qui
 		}
 		adminUserID = subject.UserID
 	}
+	mctx, err := adminManagerContext(ctx, "ListActiveImpersonations")
+	if err != nil {
+		return nil, err
+	}
 
-	sessions, err := mgr.GetActiveImpersonations(ctx, adminUserID)
+	sessions, err := mgr.GetActiveImpersonations(mctx, adminUserID)
 	if err != nil {
 		return nil, err
 	}
