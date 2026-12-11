@@ -10,7 +10,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RestClient } from '../src/rest.js';
-import type { ListClusterNodesResponse } from '../src/types.js';
+import type { ListClusterNodesResponse } from '../src/cluster_nodes.js';
 
 const sample: ListClusterNodesResponse = {
   nodes: [
