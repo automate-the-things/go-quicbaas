@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	stdlog "log"
@@ -552,10 +553,9 @@ not used, so a bare list-by-tenant is refused.`,
 	return cmd
 }
 
-// runObjectListByTenantCommand executes the list-by-tenant command.
 // errListByTenantNeedsTenant is returned when list-by-tenant runs without an
 // explicit --tenant flag.
-var errListByTenantNeedsTenant = fmt.Errorf("list-by-tenant requires an explicit --tenant")
+var errListByTenantNeedsTenant = stderrors.New("list-by-tenant requires an explicit --tenant")
 
 // requireExplicitTenantFlag refuses the command unless --tenant was given on
 // the command line, so the root flag's default tenant is never listed by
@@ -567,6 +567,7 @@ func requireExplicitTenantFlag(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
+// runObjectListByTenantCommand executes the list-by-tenant command.
 func runObjectListByTenantCommand(cmd *cobra.Command, args []string) error {
 	client, err := objectSDKClientFactory()
 	if err != nil {
