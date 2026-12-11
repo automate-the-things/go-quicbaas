@@ -50,8 +50,8 @@ type ClusterManagementService interface {
 	// QRDBCluster returns go-qrdb's cluster membership and rebalance
 	// clients. The caller's bearer rides each call over gRPC and Unix;
 	// with credentials set, REST, QUIC and MCP get Unimplemented. Rebalance
-	// is nil when the transport has no rebalance service (always on the
-	// embedded transport).
+	// is nil when the transport has no rebalance service (on the embedded
+	// transport unless QRDBEmbeddedServicers.Rebalance is set).
 	QRDBCluster() (*qrdbcluster.Clients, error)
 	Services() ServicesClient
 }
