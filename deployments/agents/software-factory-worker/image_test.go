@@ -45,8 +45,6 @@ var dockerfileCopyPattern = regexp.MustCompile(`(?m)^COPY\s+\S.*$`)
 // the line that opens it and the line that is exactly the closing delimiter.
 var dockerfileHeredocPattern = regexp.MustCompile(`(?s)COPY --chmod=0755 <<'DEVCACHE_ENV_SCRIPT' /usr/local/bin/devcache-env\n(.*?)\nDEVCACHE_ENV_SCRIPT\n`)
 
-const testNpmBundledFloors = "brace-expansion@5.0.11=sha512-YWFh undici@6.28.1=sha512-YmJi"
-
 func testPins() Pins {
 	return Pins{Go: "1.27.1", Golangci: "v2.14.0", Gosec: "v2.29.0", Govulncheck: "v1.8.0", Gopls: "v0.23.0", Serena: "v1.7.0",
 		Actionlint: "v1.7.12", Shellcheck: "v0.11.0", ShellcheckSHA256X86_64: "8c3b", ShellcheckSHA256Aarch64: "12b3",
@@ -56,8 +54,7 @@ func testPins() Pins {
 		ProtocGenGo: "v1.36.12", ProtocGenGoGRPC: "v1.6.2",
 		ToolDependencyFloors: "golang.org/x/mod@v0.41.0", SerenaDependencyFloors: "urllib3>=2.8.0",
 		Node: "v26.10.0", NodeSHA256X86_64: "cccc", NodeSHA256Aarch64: "dddd", Npm: "12.2.0",
-		NpmBundledDependencyFloors: testNpmBundledFloors,
-		Uv:                         "0.12.23", UvSHA256X86_64: "eeee", UvSHA256Aarch64: "ffff",
+		Uv: "0.12.23", UvSHA256X86_64: "eeee", UvSHA256Aarch64: "ffff",
 		Pyright: "1.1.414", Typescript: "6.0.3", TypescriptLanguageServer: "6.0.1",
 		BashLanguageServer: "5.8.1", YamlLanguageServer: "1.24.0", RubyLsp: "0.26.11",
 		Clangd: "23.1.0", ClangdSHA256X86_64: "a1a1",
@@ -127,8 +124,7 @@ func TestBuild_BuildArgsCarryEveryInput(t *testing.T) {
 		"PROTOC_VERSION": "36.2", "PROTOC_SHA256_X86_64": "aaaa", "PROTOC_SHA256_AARCH64": "bbbb",
 		"PROTOC_GEN_GO_VERSION": "v1.36.12", "PROTOC_GEN_GO_GRPC_VERSION": "v1.6.2",
 		"NODE_VERSION": "v26.10.0", "NODE_SHA256_X86_64": "cccc", "NODE_SHA256_AARCH64": "dddd", "NPM_VERSION": "12.2.0",
-		"NPM_BUNDLED_DEPENDENCY_FLOORS": testNpmBundledFloors,
-		"UV_VERSION":                    "0.12.23", "UV_SHA256_X86_64": "eeee", "UV_SHA256_AARCH64": "ffff",
+		"UV_VERSION": "0.12.23", "UV_SHA256_X86_64": "eeee", "UV_SHA256_AARCH64": "ffff",
 		"PYRIGHT_VERSION": "1.1.414", "TYPESCRIPT_VERSION": "6.0.3", "TYPESCRIPT_LANGUAGE_SERVER_VERSION": "6.0.1",
 		"BASH_LANGUAGE_SERVER_VERSION": "5.8.1", "YAML_LANGUAGE_SERVER_VERSION": "1.24.0", "RUBY_LSP_VERSION": "0.26.11",
 		"CLANGD_VERSION": "23.1.0", "CLANGD_SHA256_X86_64": "a1a1",
@@ -516,17 +512,9 @@ func TestPins_ValidateNamesWhatIsMissing(t *testing.T) {
 		!strings.Contains(err.Error(), "PROTOC_SHA256_AARCH64") || !strings.Contains(err.Error(), "PROTOC_GEN_GO_GRPC_VERSION") ||
 		!strings.Contains(err.Error(), "NODE_SHA256_AARCH64") || !strings.Contains(err.Error(), "UV_VERSION") ||
 		!strings.Contains(err.Error(), "TYPESCRIPT_LANGUAGE_SERVER_VERSION") || !strings.Contains(err.Error(), "CLANGD_SHA256_X86_64") ||
-		!strings.Contains(err.Error(), "MARKSMAN_SHA256_AARCH64") || strings.Contains(err.Error(), "NPM_BUNDLED_DEPENDENCY_FLOORS") ||
+		!strings.Contains(err.Error(), "MARKSMAN_SHA256_AARCH64") ||
 		!strings.Contains(err.Error(), "OPENJDK_MAJOR") {
 		t.Fatalf("Validate() = %v, want all forty-five required pins named", err)
-	}
-}
-
-func TestPins_ValidateAllowsNoNpmBundledFloors(t *testing.T) {
-	pins := testPins()
-	pins.NpmBundledDependencyFloors = ""
-	if err := pins.Validate(); err != nil {
-		t.Fatalf("Validate() with no npm bundled floors = %v, want nil", err)
 	}
 }
 
@@ -700,9 +688,6 @@ func TestProbeEnv_CarriesExpectationsNotShell(t *testing.T) {
 		env[EnvExpectedGemini] != "0.64.0" || env["HOME"] != "/tmp" {
 		t.Fatalf("env = %v", env)
 	}
-	if env[EnvExpectedNpmBundledFloors] != "brace-expansion@5.0.11 undici@6.28.1" {
-		t.Fatalf("the npm floors reach the probe as name@version, without integrities: got %q", env[EnvExpectedNpmBundledFloors])
-	}
 	for _, p := range Probes() {
 		if strings.Contains(p.Script, "2.1.280") || strings.Contains(p.Script, "5.0.11") {
 			t.Fatal("expected versions must reach a probe through its environment, not its text")
@@ -710,67 +695,45 @@ func TestProbeEnv_CarriesExpectationsNotShell(t *testing.T) {
 	}
 }
 
-func TestNpmBundledFloorSpecs_DropsIntegrities(t *testing.T) {
-	got := npmBundledFloorSpecs("  brace-expansion@5.0.11=sha512-YW== \n undici@6.28.1=sha512-Ym== ")
-	if want := "brace-expansion@5.0.11 undici@6.28.1"; got != want {
-		t.Fatalf("npmBundledFloorSpecs = %q, want %q", got, want)
-	}
-}
-
-func TestNpmBundledFloorSpecs_EmptyOrUnpinnedInput(t *testing.T) {
-	if got := npmBundledFloorSpecs(" \t"); got != "" {
-		t.Fatalf("blank floors must yield no specs, got %q", got)
-	}
-	// An entry with no integrity passes through for the probe to compare;
-	// the build, not this helper, refuses it for having nothing to verify.
-	if got := npmBundledFloorSpecs("undici@6.28.1"); got != "undici@6.28.1" {
-		t.Fatalf("an entry without an integrity = %q, want it unchanged", got)
-	}
-}
-
-// TestProbes_NpmBundledFloorsAreCheckedOfflineFromTheEnvironment pins the
-// probe that holds npm's own brace-expansion and undici at their floors: it
-// reads the floors from its environment, checks every bundled copy, and runs
-// with no network, as a sandboxed lane would.
-func TestProbes_NpmBundledFloorsAreCheckedOfflineFromTheEnvironment(t *testing.T) {
-	var floors *Probe
-	for _, p := range Probes() {
-		if strings.Contains(p.Script, "$"+EnvExpectedNpmBundledFloors) {
-			floors = &p
-		}
-	}
-	if floors == nil || !floors.NetworkNone {
-		t.Fatalf("want an offline probe reading $%s, got %+v", EnvExpectedNpmBundledFloors, floors)
-	}
-	for _, want := range []string{`npm root -g`, `find "$modules"`, `sort -V`, `npm pack --dry-run`} {
-		if !strings.Contains(floors.Script, want) {
-			t.Errorf("the npm floors probe does not run %q", want)
-		}
-	}
-}
-
-// TestDockerfile_RaisesNpmBundledDependenciesBetweenUpgradeAndUse proves the
-// floors are applied after the npm upgrade (which would otherwise restore the
-// vulnerable copies) and before the language-server install that proves npm
-// still works, and that the step verifies what it fetched and refuses a floor
-// npm already meets.
-func TestDockerfile_RaisesNpmBundledDependenciesBetweenUpgradeAndUse(t *testing.T) {
+// TestDockerfile_RemovesNpmAfterTheLastGlobalInstall proves npm, npx and
+// corepack leave the image after the last global npm install, and that no
+// npm command runs after their removal.
+func TestDockerfile_RemovesNpmAfterTheLastGlobalInstall(t *testing.T) {
 	dockerfile := string(Dockerfile)
-	upgradeAt := strings.Index(dockerfile, `npm install -g "npm@${NPM_VERSION}"`)
-	packAt := strings.Index(dockerfile, `npm pack --silent --pack-destination "$floors_dir" "$spec"`)
-	serversAt := strings.Index(dockerfile, `npm install -g --prefix /opt/serena/language-servers`)
-	if upgradeAt == -1 || packAt == -1 || serversAt == -1 || !(upgradeAt < packAt && packAt < serversAt) {
-		t.Fatalf("want npm upgrade, then the floors, then the language servers; got offsets %d, %d, %d", upgradeAt, packAt, serversAt)
+	lastInstall := strings.LastIndex(dockerfile, "npm install -g")
+	removedAt := strings.Index(dockerfile, "rm -rf /usr/local/lib/node_modules/npm")
+	if lastInstall == -1 || removedAt == -1 || lastInstall >= removedAt {
+		t.Fatalf("want the npm removal after the last global install; got offsets %d, %d", lastInstall, removedAt)
 	}
-	for _, want := range []string{
-		`for floor in ${NPM_BUNDLED_DEPENDENCY_FLOORS}; do`,
-		`if [ "$actual" != "$integrity" ]; then`,
-		`at or above the floor $want: drop it from NPM_BUNDLED_DEPENDENCY_FLOORS.`,
-		`no longer bundles $name: drop it from NPM_BUNDLED_DEPENDENCY_FLOORS.`,
-		`is not a patch release of npm's bundled $have.`,
-	} {
-		if !strings.Contains(dockerfile, want) {
-			t.Errorf("the npm floors step is missing %q", want)
+	const removeLinks = "rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack"
+	// The removal step itself names npx; what follows it must run none.
+	after := strings.NewReplacer(removeLinks, "", "for tool in npm npx corepack", "").Replace(dockerfile[removedAt:])
+	for _, use := range []string{"npm install", "npm cache", "npm pack", "npx "} {
+		if strings.Contains(after, use) {
+			t.Errorf("%q runs after npm is removed", use)
 		}
+	}
+	if !strings.Contains(dockerfile, removeLinks) {
+		t.Error("the npm, npx and corepack links are not removed")
+	}
+}
+
+// TestProbes_AssertNpmIsAbsent pins the offline probe that holds the image
+// without npm, and that no probe still runs npm.
+func TestProbes_AssertNpmIsAbsent(t *testing.T) {
+	var absent []Probe
+	for _, p := range Probes() {
+		if strings.Contains(p.Script, "for tool in npm npx corepack") &&
+			strings.Contains(p.Script, "/usr/local/lib/node_modules/npm") {
+			absent = append(absent, p)
+		}
+		for _, use := range []string{"npm config", "npm root", "npm pack"} {
+			if strings.Contains(p.Script, use) {
+				t.Errorf("probe %q runs %q, but the image carries no npm", p.Name, use)
+			}
+		}
+	}
+	if len(absent) != 1 || !absent[0].NetworkNone {
+		t.Fatalf("want exactly one offline npm-absent probe, got %+v", absent)
 	}
 }

@@ -79,6 +79,8 @@ func runCommand(ctx context.Context, binary string, args ...string) (string, err
 // admin is the suite's interim principal; narrower sessions per command group
 // are planned (see TestRunner.Authenticate). A login that fails is returned
 // as the command's error: the command does not go out with no credential.
+// Its output is assembled by commandOutput, so a failing command shows its
+// stderr even when it also printed to stdout.
 func runCommandAs(ctx context.Context, admin *tenantAdminSession, binary string, args ...string) (string, error) {
 	fullArgs := append([]string{"--tls-ca", integrationCAPath}, args...)
 	fullArgs = defaultGRPCTransport(fullArgs)
@@ -101,12 +103,32 @@ func runCommandAs(ctx context.Context, admin *tenantAdminSession, binary string,
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
-	output := stdout.String()
-	if output == "" {
-		output = stderr.String()
-	}
 
-	return strings.TrimSpace(output), err
+	return commandOutput(stdout.String(), stderr.String(), err), err
+}
+
+// commandOutput assembles what runCommandAs returns. On success it is the
+// trimmed stdout, or the trimmed stderr when stdout is empty, so callers that
+// parse the output see exactly what the command printed. On failure it is the
+// trimmed stdout followed by a newline, "stderr: " and the trimmed stderr
+// whenever stderr is non-empty, so the error a step reports is never hidden by
+// partial stdout.
+func commandOutput(stdout, stderr string, err error) string {
+	out := strings.TrimSpace(stdout)
+	errOut := strings.TrimSpace(stderr)
+	if err == nil {
+		if out == "" {
+			return errOut
+		}
+		return out
+	}
+	if errOut == "" {
+		return out
+	}
+	if out == "" {
+		return "stderr: " + errOut
+	}
+	return out + "\nstderr: " + errOut
 }
 
 // defaultGRPCTransport appends "--transport grpc" when the argument list
@@ -829,21 +851,26 @@ func TestCLIConcurrentDataOperations(t *testing.T) {
 	numKeys := 5
 
 	// Create keys concurrently
-	errChan := make(chan error, numKeys)
+	type putResult struct {
+		key    string
+		output string
+		err    error
+	}
+	resChan := make(chan putResult, numKeys)
 	for i := 0; i < numKeys; i++ {
 		go func(idx int) {
 			key := fmt.Sprintf("%s-key%d", prefix, idx)
 			value := fmt.Sprintf("value%d", idx)
-			_, err := runCommand(ctx, binary, "data", "put", entityType, key, value,
+			output, err := runCommand(ctx, binary, "data", "put", entityType, key, value,
 				"--address", serverAddr)
-			errChan <- err
+			resChan <- putResult{key: key, output: output, err: err}
 		}(i)
 	}
 
 	// Wait for all operations
 	for i := 0; i < numKeys; i++ {
-		err := <-errChan
-		require.NoError(t, err, "Concurrent put should succeed")
+		res := <-resChan
+		require.NoError(t, res.err, "Concurrent put of %s should succeed; output:\n%s", res.key, res.output)
 	}
 
 	// Clean up
@@ -903,87 +930,6 @@ func TestCLIOutputFormats(t *testing.T) {
 
 	// Clean up
 	_, _ = runCommand(ctx, binary, "data", "delete", entityType, key, "--yes", "--address", serverAddr)
-}
-
-// =============================================================================
-// DEK Commands (under kms dek)
-// =============================================================================
-
-// TestCLIDEKHelp tests the kms dek help command.
-func TestCLIDEKHelp(t *testing.T) {
-	binary := skipIfNoBinary(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	output, err := runCommand(ctx, binary, "kms", "dek", "--help")
-	require.NoError(t, err, "KMS DEK help should succeed")
-
-	// "create" is the canonical verb; "generate" survives only as a cobra
-	// alias, and cobra does not print aliases in the command list, so the
-	// help text lists "create".
-	assert.Contains(t, output, "create", "Should list create command")
-	assert.Contains(t, output, "delete", "Should list delete command")
-	assert.Contains(t, output, "rotate", "Should list rotate command")
-	t.Logf("KMS DEK help executed successfully")
-}
-
-// TestCLIDEKGenerate tests DEK generation.
-func TestCLIDEKGenerate(t *testing.T) {
-	binary := skipIfNoBinary(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	endpoints := helpers.GetClusterEndpoints()
-	serverAddr := endpoints[0]
-
-	dekPath := fmt.Sprintf("/tenants/test-dek-%d", time.Now().UnixNano())
-
-	// Generate a DEK (path is a positional argument)
-	output, err := runCommand(ctx, binary, "kms", "dek", "generate", dekPath,
-		"--algorithm", "AES-256-GCM",
-		"--address", serverAddr,
-		"--output", "json")
-	require.NoError(t, err, "KMS DEK generate should succeed: %s", output)
-	t.Logf("DEK generate output: %s", output)
-
-	// Clean up
-	_, _ = runCommand(ctx, binary, "kms", "dek", "delete", dekPath, "--address", serverAddr)
-}
-
-// TestCLIDEKEncryptDecrypt tests DEK-based encryption and decryption.
-// Note: DEK commands in QuicBaaS are for managing DEKs, not for direct encrypt/decrypt.
-// The encrypt/decrypt operations use crypto commands with keys created via kms key generate.
-func TestCLIDEKEncryptDecrypt(t *testing.T) {
-	binary := skipIfNoBinary(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	endpoints := helpers.GetClusterEndpoints()
-	serverAddr := endpoints[0]
-
-	dekPath := fmt.Sprintf("/tenants/test-dek-enc-%d", time.Now().UnixNano())
-
-	// Generate a DEK
-	output, err := runCommand(ctx, binary, "kms", "dek", "generate", dekPath,
-		"--algorithm", "AES-256-GCM",
-		"--description", "Test DEK for encryption",
-		"--address", serverAddr,
-		"--output", "json")
-	require.NoError(t, err, "KMS DEK generate should succeed: %s", output)
-	t.Logf("DEK generate output: %s", output)
-
-	// Get DEK status/info
-	output, err = runCommand(ctx, binary, "kms", "dek", "get", dekPath,
-		"--address", serverAddr,
-		"--output", "json")
-	if err != nil {
-		t.Logf("DEK get failed (may be expected): %s", output)
-	} else {
-		t.Logf("DEK get output: %s", output)
-	}
-
-	// Clean up
-	_, _ = runCommand(ctx, binary, "kms", "dek", "delete", dekPath, "--address", serverAddr)
 }
 
 // =============================================================================

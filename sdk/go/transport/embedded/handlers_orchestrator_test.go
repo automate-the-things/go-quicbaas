@@ -320,12 +320,14 @@ func (k projectRefKeys) GetKey(_ context.Context, req xkmsssh.GetKeyRequest) (*x
 
 // newProjectTestHarness builds a fresh, isolated harness with an in-memory
 // ProjectStore so Create / Get / Update round-trips are deterministic. The
-// project service verifies references on save, so the harness also attaches
+// store sits on a test transaction (projectTransactionKV), so the renames the
+// update round-trips make run: a store with no transaction refuses a rename.
+// The project service verifies references on save, so the harness also attaches
 // the fleet nodes and SSH keys the round-trip tests name, and a tenant agent
 // catalog that defines every Agent.
 func newProjectTestHarness(t *testing.T) *mockQuicBaaSForProject {
 	t.Helper()
-	projectSvc := service.NewProjectService(orchestration.NewInMemoryProjectStore())
+	projectSvc := service.NewProjectService(orchestration.NewProjectStore(newProjectTransactionKV()))
 
 	fleet := orchestration.NewInMemoryFleetRegistry()
 	for host, tenantID := range map[string]string{"host-east": "tenant-a", "host-west": "tenant-b"} {
