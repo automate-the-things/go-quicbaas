@@ -338,12 +338,6 @@ func getNodeManager() (*NodeReplacementManager, error) {
 		return currentNodeManager, nil
 	}
 
-	// Create storage backend
-	storage, err := createStorageFromURL("memory://")
-	if err != nil {
-		return nil, api.NewOperationFailedError("create storage", err)
-	}
-
 	// Get default configuration values
 	defaults := DefaultNodeReplacementConfig()
 
@@ -385,7 +379,7 @@ func getNodeManager() (*NodeReplacementManager, error) {
 	}
 
 	// Create node manager
-	nodeMgr, err := NewNodeReplacementManager(storage, config, asInterfaceLogger(log))
+	nodeMgr, err := NewNodeReplacementManager(config, asInterfaceLogger(log))
 	if err != nil {
 		return nil, api.NewOperationFailedError("create node manager", err)
 	}

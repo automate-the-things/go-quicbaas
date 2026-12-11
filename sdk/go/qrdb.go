@@ -1091,6 +1091,9 @@ func (c *client) buildQRDBEmbeddedClient() (*qrdbsdk.Client, error) {
 	if s.User != nil {
 		embOpts = append(embOpts, qrdbembedded.WithUserService(s.User))
 	}
+	if s.Role != nil {
+		embOpts = append(embOpts, qrdbembedded.WithRoleService(s.Role))
+	}
 	if s.Embedding != nil {
 		embOpts = append(embOpts, qrdbembedded.WithEmbeddingService(s.Embedding))
 	}

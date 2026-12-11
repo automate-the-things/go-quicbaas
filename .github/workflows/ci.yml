@@ -3351,9 +3351,8 @@ jobs:
     # a hosted runner here, #2427). A docs-only pull request still skips it.
     strategy:
       fail-fast: false
-      # At most four Integration shards, so four buildx builders with their state
-      # volumes, run at once per run: eight concurrent builders fill a self-hosted runner's disk (#3078).
-      max-parallel: 4
+      # At most four Integration shards on a self-hosted runner, where eight concurrent buildx builders with their state volumes fill the disk (#3078); all eight on GitHub-hosted runners, one VM per shard (#3199). Same hosted test as IN_IMAGE_MEMORY.
+      max-parallel: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && 4 || 8 }}
       matrix:
         include:
           - {shard: cli-1, minutes: 90}

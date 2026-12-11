@@ -34,7 +34,7 @@ import (
 )
 
 // clusterOpsTransportsToSkip defines which transports to skip for cluster operations
-// that still hardcode gRPC client usage (node, migrate, upgrade).
+// that still hardcode gRPC client usage (node, upgrade).
 // Rebalance commands now use the SDK transport layer and work with all transports.
 var clusterOpsTransportsToSkip = []Transport{TransportREST, TransportMCP, TransportQUIC, TransportUnix}
 
@@ -665,7 +665,7 @@ func (r *TestRunner) RequireBackupAvailable() {
 }
 
 // RequireClusterOpsAvailable probes the server to verify that cluster management
-// operations (node add/remove, rebalance, migrate, upgrade) are available.
+// operations (node add/remove, rebalance, upgrade) are available.
 // If the server returns timeouts or "not implemented" errors for a basic node
 // list command, the test is skipped with a clear message.
 // This should be called at the start of any test that performs cluster
