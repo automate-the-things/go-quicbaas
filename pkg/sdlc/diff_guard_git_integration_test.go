@@ -200,6 +200,77 @@ func TestFetchBase_ARewrittenOriginDoesNotMoveTheBase(t *testing.T) {
 	}
 }
 
+// TestFetchBase_AnInsteadOfInTheCheckoutDoesNotMoveTheBase: a url.insteadOf in
+// the checkout rewrites even the URL given on the command line, so the fetch
+// there lands on the decoy. The base must still be the forge's.
+func TestFetchBase_AnInsteadOfInTheCheckoutDoesNotMoveTheBase(t *testing.T) {
+	t.Run("the base is the forge's", func(t *testing.T) {
+		src := newGuardGitRepo(t)
+		forge := filepath.Join(t.TempDir(), "forge.git")
+		decoy := filepath.Join(t.TempDir(), "decoy.git")
+		gitIn(t, src.dir, "init", "-q", "--bare", forge)
+		gitIn(t, src.dir, "init", "-q", "--bare", decoy)
+		gitIn(t, src.dir, "push", "-q", forge, src.b+":refs/heads/main")
+		gitIn(t, src.dir, "push", "-q", decoy, src.h+":refs/heads/main")
+
+		checkout := filepath.Join(t.TempDir(), "checkout")
+		gitIn(t, src.dir, "clone", "-q", forge, checkout)
+		gitIn(t, checkout, "config", "url."+decoy+".insteadOf", forge)
+		gitIn(t, checkout, "config", "url."+forge+".pushInsteadOf", forge)
+
+		// The hole: a fetch of the forge's URL lands on the decoy's main.
+		gitIn(t, checkout, "fetch", "-q", forge, "main")
+		if got := gitIn(t, checkout, "rev-parse", "FETCH_HEAD"); got != src.h {
+			t.Fatalf("a plain fetch of the forge landed on %s, want the decoy's %s: the test does not exercise the hole", got, src.h)
+		}
+
+		project := testOrchProject()
+		project.Git.RepoURL = forge
+		p := &publisher{exec: guardGitExec, project: project, taskID: testTask}
+		got, err := p.FetchBase(publishPlan{WorkDir: checkout, Base: "main"})
+		if err != nil {
+			t.Fatalf("FetchBase: %v", err)
+		}
+		if got != src.b {
+			t.Errorf("FetchBase answered %s, want the forge's base %s (the decoy's main is %s)", got, src.b, src.h)
+		}
+	})
+
+	t.Run("a checkout lacking the base refuses", func(t *testing.T) {
+		src := newGuardGitRepo(t)
+		forge := filepath.Join(t.TempDir(), "forge.git")
+		gitIn(t, src.dir, "init", "-q", "--bare", forge)
+		gitIn(t, src.dir, "push", "-q", forge, src.b+":refs/heads/main")
+
+		decoySrc := filepath.Join(t.TempDir(), "decoy-src")
+		gitIn(t, src.dir, "init", "-q", "-b", "main", decoySrc)
+		gitIn(t, decoySrc, "-c", "user.name=decoy", "-c", "user.email=decoy@example.invalid",
+			"commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "unrelated root")
+		d := gitIn(t, decoySrc, "rev-parse", "HEAD")
+		decoy := filepath.Join(t.TempDir(), "decoy.git")
+		gitIn(t, src.dir, "init", "-q", "--bare", decoy)
+		gitIn(t, decoySrc, "push", "-q", decoy, "HEAD:refs/heads/main")
+
+		checkout := filepath.Join(t.TempDir(), "checkout")
+		gitIn(t, src.dir, "init", "-q", checkout)
+		gitIn(t, checkout, "fetch", "-q", decoy, "main")
+		gitIn(t, checkout, "config", "url."+decoy+".insteadOf", forge)
+		gitIn(t, checkout, "config", "url."+forge+".pushInsteadOf", forge)
+
+		project := testOrchProject()
+		project.Git.RepoURL = forge
+		p := &publisher{exec: guardGitExec, project: project, taskID: testTask}
+		got, err := p.FetchBase(publishPlan{WorkDir: checkout, Base: "main"})
+		var cmdErr *PublishCommandError
+		if !errors.As(err, &cmdErr) {
+			t.Fatalf("FetchBase answered %q, %v; want a *PublishCommandError", got, err)
+		}
+		if got == d || got != "" {
+			t.Errorf("FetchBase refused but answered %q (the decoy's root is %s)", got, d)
+		}
+	})
+}
+
 // The worker owns .git/info/attributes and .git/config: "* -diff" or a textconv
 // driver there makes a plain git log -p print something other than the pushed
 // bytes. The guard's log options and environment make it print them anyway.
