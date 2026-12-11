@@ -19,8 +19,11 @@ each its credential, for example a long-lived token:
 - In the web UI, the **Accounts** page opens on **Set up your provider
   accounts**: one write-only field per account awaiting its credential. Save
   sends it to the secret store, the account turns `active` and leaves the list.
+  Until every account has its credential, every other page shows a **Set up
+  your provider accounts** banner that names them and links to that step.
 - On the command line, `quicbaas --tenant acme account setup` asks for each in
-  turn ([cli.md](cli.md)).
+  turn ([cli.md](cli.md)). `quicbaas auth login` names the accounts still
+  awaiting a credential, on stderr, and points at this command.
 
 Neither shows the credential again. Replace it later with a rotate (step 6).
 
