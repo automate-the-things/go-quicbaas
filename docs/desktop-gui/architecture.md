@@ -48,7 +48,10 @@ copied back to `pkg/api/rest/ui/dist` and `cmd/quicbaas/frontend/dist`. The
 build is reproducible: rebuilding unchanged sources leaves `git status` clean.
 
 `make test-frontend` runs `make install-frontend` (`npm ci` in
-`cmd/quicbaas/frontend`) first, so it works in a fresh checkout.
+`cmd/quicbaas/frontend`) first, so it works in a fresh checkout. It then runs
+`make check-frontend` (`npm run check`, svelte-check over the Svelte and
+TypeScript sources) before the vitest suite. CI runs `make test-frontend`, so
+a type error in a `.svelte` file fails the build. Warnings do not.
 
 ## Transport Selection
 
