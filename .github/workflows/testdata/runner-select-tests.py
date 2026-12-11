@@ -1,6 +1,7 @@
 """runner-select-tests.py -- runs ci.yml's preflight step `Balanced runner
-pool (ruling 1137)` (ci-template v1.54, Tenant Agent ruling 1137, which
-replaces the hosted first rule of rulings 999 and 1024) against a fake
+pool (ruling 1137)` (ci-template v1.54, Tenant Agent ruling 1137; v1.85.2,
+ruling 1914: hosted first, the Dells take the overflow; v1.86.0: a hosted
+backlog keeps the run hosted, CI_HOSTED_SHARE unset is 150) against a fake
 Actions API and asserts the runs-on JSON it outputs.
 
 The code under test is read out of ci.yml, not copied: the `run: |` block of
@@ -10,20 +11,23 @@ the test stops with FATAL (exit 9). It runs under `bash --noprofile --norc
 that answers from canned replies; nothing reaches the network. The fake
 also fails a case whose curl command line carries the token.
 
-  A. Balance: H hosted, S1 bigdisk and S2 bigdisk-docker jobs (in progress
-     plus queued, this run's jobs not counted) against HS=CI_HOSTED_SHARE,
-     C1=CI_SELF_HOSTED_BIGDISK and C2=CI_SELF_HOSTED_BIGDISK_DOCKER; hosted
-     use H/HS against self-hosted use max(S1/C1, S2/C2), by
-     cross-multiplication, and a tie goes self-hosted. Completed jobs, jobs with
-     no runner label and other self-hosted labels do not count; a hosted job
-     never counts as self-hosted.
-  B. Full pools: one full sends the run to the other (the self-hosted pool
-     is full when S1 >= C1 or S2 >= C2, each alone); both full takes the
+  A. Hosted first (ci-template v1.85.2, ruling 1914: hosted runners kept
+     saturated; the Dells take the overflow): H hosted, S1 bigdisk and S2
+     bigdisk-docker jobs (in progress plus queued, this run's jobs not
+     counted) against HS=CI_HOSTED_SHARE, C1=CI_SELF_HOSTED_BIGDISK and
+     C2=CI_SELF_HOSTED_BIGDISK_DOCKER; the run goes hosted while H < HS. An
+     idle repository goes hosted. Completed jobs, jobs with no runner label
+     and other self-hosted labels do not count; a hosted job never counts as
+     self-hosted.
+  B. Full pools: one full sends the run to the other (v1.85.2: the
+     self-hosted pool is full when S1 >= C1, when S2 plus this run's RUN_D
+     bigdisk-docker jobs passes C2, or when any self-hosted job of this
+     repository is queued); both full takes the
      shorter queue (bigdisk and bigdisk-docker queued together), and equal
      queues go self-hosted.
   C. No silent pick: C1 or C2 unset, 0 or not a whole number gives hosted
      with a ::warning and no call; HS unset, 0 or not a number gives a ::warning and
-     HS=12; a reply that is not 200, no total_count, more than 1000
+     HS=150 (v1.86.0; 12 before); a reply that is not 200, no total_count, more than 1000
      entries, or a job list that cannot be counted gives hosted with a
      ::warning. A list short of its total is a lower bound (v1.59): it is
      counted and the choice still made, with a ::notice naming the
@@ -41,12 +45,19 @@ also fails a case whose curl command line carries the token.
      still balance.
   G. #2427: integration.yml's preflight carries the step verbatim; its run
      block and env equal ci.yml's.
-  O. ci-template v1.62 overflow: a public repository whose oldest queued
-     bigdisk or bigdisk-docker job waited more than WAIT_LIMIT (600 s) goes
-     hosted when the hosted pool has a free slot, even where self-hosted
-     would win on use; a shorter wait, a private repository (or none read),
-     a full hosted pool, and old jobs that are in progress rather than
-     queued keep the v1.60 choice.
+  O. A queued self-hosted job (v1.85.2: the v1.62 WAIT_LIMIT overflow is
+     gone; any queued self-hosted job marks the Dells full): hosted below its
+     share goes hosted, public or private, whatever the wait; with hosted
+     full it is both pools full, the shorter queue; an old job in progress is
+     no wait.
+  W. ci-template v1.86.0 (owner): in a public repository a queued hosted
+     job older than OW (90 s) at this repository's hosted share (H >= HS, so
+     matrix legs held by max-parallel are no backlog, W1b) with no
+     self-hosted job queued that long keeps the run HOSTED, never
+     self-hosted, whatever the Dells' room (W1, W2, W9); both backlogged, a
+     private repository or a wait under OW keep the earlier choice (W3, W5,
+     W7). v1.79's self-hosted branch is not carried: any queued self-hosted
+     job already marks the Dells full (O).
   M. ci-template v1.63: a push to main with CI_MAIN_RUNNER_LABEL and
      CI_MAIN_RUNNER_LABEL_DOCKER both set and valid takes those runners with
      no count and no call; either empty balances silently, an invalid one
@@ -145,7 +156,7 @@ def jobs(*js, total=None):
 
 
 def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="push", head="", ref="refs/heads/main", private="false",
-        pool="balanced", ml="", mld="", ql=None):
+        pool="balanced", ml="", mld="", ql=None, run_d="5"):
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)
         (d / "bin").mkdir()
@@ -164,7 +175,7 @@ def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="pus
             "SERVER": server, "API": "https://api.github.com/repos/o/r/actions", "RUN_ID": "100",
             "JOB_TOKEN": TOKEN, "HS": hs, "C1": c1, "C2": c2,
             "EVENT": event, "HEAD_REPO": head, "REPO": "o/r", "REF": ref,
-            "PRIVATE": private, "WAIT_LIMIT": "600",
+            "PRIVATE": private, "RUN_D": run_d,
             "POOL": pool, "ML": ml, "MLD": mld,
         }
         if ql is not None:
@@ -179,7 +190,8 @@ def case(label, resp, runner, docker, want=(), not_want=(), calls=None, **kw):
     global FAILS
     rc, out, outs, log = run(resp, **kw)
     ok = (rc == 0 and outs.get("runner") == runner and outs.get("runner_docker") == docker
-          and all(w in out for w in want) and not any(w in out for w in not_want)
+          and all((w.search(out) if isinstance(w, re.Pattern) else w in out) for w in want)
+          and not any(w in out for w in not_want)
           and (calls is None or len(log) == calls) and TOKEN not in out)
     print(f"{'PASS' if ok else 'FAIL'}: {label}")
     if not ok:
@@ -209,57 +221,66 @@ def pool(h=0, hq=0, s1=0, s1q=0, s2=0, s2q=0, extra=()):
             ["runs/101/jobs", 200, jobs(*js)]]
 
 
-# A. balance (HS, C1, C2 default to 10)
-case("A1 hosted use lower: hosted",
+# A. hosted first (v1.85.2, ruling 1914; HS, C1, C2 default to 10, RUN_D to 5)
+HF = "hosted first (ruling 1914)"
+case("A1 hosted below its share: hosted",
      pool(h=2, s1=5), HOSTED, HOSTED,
-     ["hosted 2 of CI_HOSTED_SHARE=10", "bigdisk 5 of CI_SELF_HOSTED_BIGDISK=10", "bigdisk-docker 0 of CI_SELF_HOSTED_BIGDISK_DOCKER=10"], ["::warning::"])
-case("A2 self-hosted use lower: self-hosted",
-     pool(h=5, s1=2, s2=2), SELF, SELF_D, ["::notice::", "run on the Dells"], ["::warning::"])
-case("A3 equal use: self-hosted",
-     pool(h=3, s2=3), SELF, SELF_D, ["use hosted 3/10, bigdisk 0/10, bigdisk-docker 3/10"])
-case("A4 equal use by cross-multiplication (2/10 against 4/20): self-hosted",
-     pool(h=2, s1=4), SELF, SELF_D, c1="20")
-case("A5 self-hosted use is the larger kind: S2/C2 3/6 against hosted 4/20 goes hosted",
+     ["hosted 2 of CI_HOSTED_SHARE=10", "bigdisk 5 of CI_SELF_HOSTED_BIGDISK=10", "bigdisk-docker 0 of CI_SELF_HOSTED_BIGDISK_DOCKER=10", HF], ["::warning::"])
+case("A2 self-hosted use lower, hosted below its share: hosted (the v1.54 balance picked self-hosted)",
+     pool(h=5, s1=2, s2=2), HOSTED, HOSTED, [HF], ["::warning::", "run on the Dells"])
+case("A3 equal use: hosted",
+     pool(h=3, s2=3), HOSTED, HOSTED, ["hosted first (ruling 1914): hosted 3/10, bigdisk 0/10, bigdisk-docker 3/10"])
+case("A4 hosted 2/10 against bigdisk 4/20: hosted",
+     pool(h=2, s1=4), HOSTED, HOSTED, [HF], c1="20")
+case("A5 S2/C2 3/6 against hosted 4/20: hosted",
      pool(h=4, s1=0, s2=3), HOSTED, HOSTED, hs="20", c2="6")
-case("A6 both kinds below hosted use: 9/20 hosted against 1/6 and 1/6 goes self-hosted",
-     pool(h=9, s1=1, s2=1), SELF, SELF_D, hs="20", c1="6", c2="6")
-case("A7 one kind ties hosted use: self-hosted (1/10 hosted, bigdisk 1/10)",
-     pool(h=1, s1=1, s2=0), SELF, SELF_D)
-case("A8 nothing in flight: self-hosted (a tie at 0)",
-     pool(), SELF, SELF_D, ["hosted 0 of", "bigdisk 0 of", "bigdisk-docker 0 of"])
+case("A6 hosted 9/20 against 1/6 and 1/6: hosted",
+     pool(h=9, s1=1, s2=1), HOSTED, HOSTED, [HF], hs="20", c1="6", c2="6")
+case("A7 hosted 1/10, bigdisk 1/10: hosted",
+     pool(h=1, s1=1, s2=0), HOSTED, HOSTED)
+case("A8 an idle repository (nothing in flight): hosted, never the v1.54 tie at 0",
+     pool(), HOSTED, HOSTED, ["hosted 0 of", "bigdisk 0 of", "bigdisk-docker 0 of", HF])
 case("A9 queued jobs count with in-progress ones",
-     pool(h=1, hq=3, s1=1, s1q=1, s2q=1), SELF, SELF_D, ["hosted 4 of", "(3 queued)", "bigdisk 2 of", "bigdisk-docker 1 of", "(2 self-hosted queued)"])
+     pool(h=1, hq=3, s1=1, s1q=1, s2q=1), HOSTED, HOSTED, ["hosted 4 of", "(3 queued)", "bigdisk 2 of", "bigdisk-docker 1 of", "(2 self-hosted queued)"])
 case("A10 hosted jobs never count as self-hosted; completed, unlabelled and other self-hosted labels do not count",
      pool(h=1, extra=[jobj(101, "completed", SH) for _ in range(30)] + [jobj(101, "in_progress", []) for _ in range(5)]
           + [jobj(101, "in_progress", ["self-hosted", "linux", "x64", "release"])]
           + [jobj(101, "in_progress", ["self-hosted", "ubuntu-latest"])]),
-     SELF, SELF_D, ["hosted 1 of", "bigdisk 0 of", "bigdisk-docker 0 of"])
+     HOSTED, HOSTED, ["hosted 1 of", "bigdisk 0 of", "bigdisk-docker 0 of"])
 case("A11 a job on bigdisk-docker counts as S2 only",
      pool(h=5, extra=[jobj(101, "in_progress", ["self-hosted", "bigdisk", "bigdisk-docker"])]),
-     SELF, SELF_D, ["bigdisk 0 of", "bigdisk-docker 1 of"])
+     HOSTED, HOSTED, ["bigdisk 0 of", "bigdisk-docker 1 of"])
 case("A12 this run's jobs are not read or counted",
      pool(h=1) + [["runs/100/jobs", 200, jobs(*[jobj(100, "in_progress", SH) for _ in range(50)])]],
-     SELF, SELF_D, ["bigdisk-docker 0 of"])
+     HOSTED, HOSTED, ["bigdisk-docker 0 of"])
 case("A13 a run listed as queued and as in progress is read once",
      [["runs?status=queued", 200, runs(101)], ["runs?status=in_progress", 200, runs(100, 101)],
       ["runs/101/jobs", 200, jobs(*[jobj(101, "in_progress", U) for _ in range(3)])]],
-     SELF, SELF_D, ["hosted 3 of"], calls=3)
+     HOSTED, HOSTED, ["hosted 3 of"], calls=3)
 case("A14 a second page is read",
      [["runs?status=queued", 200, runs()],
       ["runs?status=in_progress&per_page=100&page=1", 200, runs(100, total=2)],
       ["runs?status=in_progress&per_page=100&page=2", 200, runs(101, total=2)],
       ["runs/101/jobs", 200, jobs(*[jobj(101, "in_progress", U) for _ in range(4)])]],
-     SELF, SELF_D, ["hosted 4 of"])
+     HOSTED, HOSTED, ["hosted 4 of"])
 
 # B. full pools
 case("B1 hosted full, self-hosted free: self-hosted",
-     pool(h=10, s1=9, s2=9), SELF, SELF_D, ["the hosted pool is full (10 of 10)"])
+     pool(h=10, s1=4, s2=4), SELF, SELF_D, ["the hosted pool is full (10 of 10)"])
 case("B2 self-hosted full, hosted free: hosted",
      pool(h=9, s1=10, s2=10), HOSTED, HOSTED, ["the self-hosted pool is full"])
 case("B3 only bigdisk full (C1): self-hosted full, hosted",
-     pool(h=9, s1=2, s2=0), HOSTED, HOSTED, ["the self-hosted pool is full (bigdisk 2 of 2, bigdisk-docker 0 of 10)"], c1="2")
+     pool(h=9, s1=2, s2=0), HOSTED, HOSTED, ["the self-hosted pool is full (bigdisk 2 of 2, bigdisk-docker 0 and this run's 5 of 10, 0 self-hosted queued)"], c1="2")
 case("B4 only bigdisk-docker full (C2): self-hosted full, hosted",
-     pool(h=9, s1=0, s2=3), HOSTED, HOSTED, ["the self-hosted pool is full (bigdisk 0 of 10, bigdisk-docker 3 of 3)"], c2="3")
+     pool(h=9, s1=0, s2=3), HOSTED, HOSTED, ["the self-hosted pool is full (bigdisk 0 of 10, bigdisk-docker 3 and this run's 5 of 3, 0 self-hosted queued)"], c2="3")
+case("B4b S2 below C2 but S2 plus this run's RUN_D past it: self-hosted full, so both full (equal queues: self-hosted)",
+     pool(h=10, s2=6), SELF, SELF_D, ["both pools full: hosted 0 queued, self-hosted 0 queued"], run_d="5")
+case("B4c S2 plus RUN_D at C2: the Dells still take the run when hosted is full",
+     pool(h=10, s2=5), SELF, SELF_D, ["the hosted pool is full (10 of 10)"], run_d="5")
+case("B4d a queued self-hosted job of this repository: self-hosted full (v1.85.2)",
+     pool(h=9, s1q=1), HOSTED, HOSTED, ["1 self-hosted queued"])
+case("B4e RUN_D not a number counts as 1",
+     pool(h=10, s2=9), SELF, SELF_D, ["the hosted pool is full (10 of 10)"], run_d="x")
 case("B5 both full, self-hosted queue shorter: self-hosted",
      pool(h=6, hq=4, s1=9, s1q=1), SELF, SELF_D, ["both pools full: hosted 4 queued, self-hosted 1 queued"])
 case("B6 both full, hosted queue shorter: hosted",
@@ -275,12 +296,14 @@ for var, kw in (("CI_SELF_HOSTED_BIGDISK", "c1"), ("CI_SELF_HOSTED_BIGDISK_DOCKE
         case(f"C1 {var} {label}: hosted, with a warning, no call",
              pool(h=10), HOSTED, HOSTED, ["::warning::", f"{var}='{v}'"], calls=0, **{kw: v})
 case("C2 a value 08 reads as 8, not octal",
-     pool(h=5, s1=1), SELF, SELF_D, ["CI_SELF_HOSTED_BIGDISK=8"], c1="08")
+     pool(h=5, s1=1), HOSTED, HOSTED, ["CI_SELF_HOSTED_BIGDISK=8"], c1="08")
 for label, hs in (("unset", ""), ("0", "0"), ("not a number", "x12")):
-    case(f"C3 CI_HOSTED_SHARE {label}: a warning and HS=12",
-         pool(h=11, s1=1), SELF, SELF_D, ["::warning::", "CI_HOSTED_SHARE", "HS=12", "hosted 11 of CI_HOSTED_SHARE=12"], hs=hs)
+    case(f"C3 CI_HOSTED_SHARE {label}: a warning and HS=150 (v1.86.0)",
+         pool(h=150, s1=1), SELF, SELF_D, ["::warning::", "CI_HOSTED_SHARE", "HS=150", "hosted 150 of CI_HOSTED_SHARE=150"], hs=hs)
 case("C4 CI_HOSTED_SHARE unset: 12 hosted jobs fill the hosted pool",
-     pool(h=12, s1=9), SELF, SELF_D, ["the hosted pool is full (12 of 12)"], hs="")
+     pool(h=150, s1=9), SELF, SELF_D, ["the hosted pool is full (150 of 150)"], hs="")
+case("C4b CI_HOSTED_SHARE unset: 12 hosted jobs no longer fill the hosted pool (v1.86.0)",
+     pool(h=12, s1=1), HOSTED, HOSTED, ["HS=150", "hosted 12 of CI_HOSTED_SHARE=150"], ["the hosted pool is full"], hs="")
 case("C5 a 403 on the run list: hosted, with a warning naming why",
      [["runs?status=queued", 403, '{"message":"Resource not accessible by integration"}']],
      HOSTED, HOSTED, ["::warning::runner selection: the Actions API gave no complete run list", "403", "ubuntu-latest"])
@@ -290,16 +313,16 @@ case("C7 a 200 with no total_count: hosted, with a warning",
      [["runs?status=queued", 200, '{"workflow_runs":[]}']], HOSTED, HOSTED, ["::warning::", "no total_count"])
 # C8, C9, C12, C13 (v1.59): a list short of its total_count is a lower
 # bound, counted and still chosen from, with a notice; never hosted for it.
-case("C8 a run list short of its total: a lower bound, still chosen (self-hosted), with a notice",
+case("C8 a run list short of its total: a lower bound, still chosen (hosted), with a notice",
      [["runs?status=queued", 200, runs()],
       ["runs?status=in_progress&per_page=100&page=1", 200, runs(101, total=5)],
       ["runs?status=in_progress&per_page=100&page=2", 200, runs(total=5)],
       ["runs/101/jobs", 200, jobs(*[jobj(101, "in_progress", U) for _ in range(9)])]],
-     SELF, SELF_D, ["::notice::", "1 of 5 entries", "lower bound", "hosted 9 of CI_HOSTED_SHARE=10"], ["::warning::"])
-case("C9 a job list short of its total: a lower bound, still chosen (self-hosted), with a notice",
+     HOSTED, HOSTED, ["::notice::", "1 of 5 entries", "lower bound", "hosted 9 of CI_HOSTED_SHARE=10"], ["::warning::"])
+case("C9 a job list short of its total: a lower bound, still chosen (hosted), with a notice",
      pool(h=1)[:2] + [["runs/101/jobs?filter=latest&per_page=100&page=1", 200, jobs(jobj(101, "in_progress", U), total=4)],
                       ["runs/101/jobs?filter=latest&per_page=100&page=2", 200, jobs(total=4)]],
-     SELF, SELF_D, ["::notice::", "runs/101/jobs?filter=latest: 1 of 4 entries", "lower bound"], ["::warning::"])
+     HOSTED, HOSTED, ["::notice::", "runs/101/jobs?filter=latest: 1 of 4 entries", "lower bound"], ["::warning::"])
 case("C12 go-qrdb #1680: runs?status=queued gives 1 of 2 entries, hosted full: self-hosted",
      [["runs?status=queued&per_page=100&page=1", 200, runs(101, total=2)],
       ["runs?status=queued&per_page=100&page=2", 200, runs(total=2)],
@@ -326,7 +349,7 @@ case("D2 Gitea with the self-hosted variables unset: no call, no warning",
      [], HOSTED, HOSTED, ["not github.com"], ["::warning::"], calls=0, server="https://forge.example", c1="", c2="")
 
 # E. a fork's pull request (v1.52, kept)
-WIN = pool(h=9)
+WIN = pool(h=10)   # v1.85.2: the Dells take a run only when hosted is at its share
 case("E1 a fork's pull request where self-hosted would win: hosted, no call",
      WIN, HOSTED, HOSTED, ["::notice::", "a fork", "ci-template v1.52"], ["::warning::"], calls=0,
      event="pull_request", head="fork/r")
@@ -395,41 +418,65 @@ ok = step_env(INTEGRATION) == step_env(WORKFLOW) and any(l.strip() == "REF: ${{ 
 print(f"{'PASS' if ok else 'FAIL'}: G2 the two copies read the same env, REF from github.ref included")
 FAILS += 0 if ok else 1
 
-# O. v1.62 overflow: base pool(h=5, s2=2) picks self-hosted on use.
+# O. v1.85.2: the v1.62 WAIT_LIMIT overflow is gone; any queued self-hosted
+# job of this repository marks the Dells full.
 OLD_D = [jobj(101, "queued", SH, age=900)]
 OLD_1 = [jobj(101, "queued", B1, age=900)]
-case("O1 public, a bigdisk-docker job queued 900 s, hosted 5 of 10: hosted",
-     pool(h=5, s2=2, extra=OLD_D), HOSTED, HOSTED,
-     ["overflow: the oldest queued self-hosted job waited past 600s", "bigdisk-docker 9", "(5 of 10)", "ci-template v1.62"], ["::warning::"])
+SFULL = "the self-hosted pool is full"
+case("O1 public, a bigdisk-docker job queued 900 s, hosted 5 of 10: hosted, the Dells full",
+     pool(h=5, s2=2, extra=OLD_D), HOSTED, HOSTED, [SFULL, "1 self-hosted queued", "bigdisk-docker 9"], ["::warning::", "overflow:"])
 case("O2 public, a bigdisk job queued 900 s: hosted",
-     pool(h=5, s2=2, extra=OLD_1), HOSTED, HOSTED, ["overflow:", "oldest queued bigdisk 9"])
-case("O3 public, the oldest queued job waited 500 s: self-hosted",
-     pool(h=5, s2=2, extra=[jobj(101, "queued", SH, age=500)]), SELF, SELF_D, ["run on the Dells"], ["overflow:"])
-case("O4 private repository, 900 s wait: self-hosted (no spend)",
-     pool(h=5, s2=2, extra=OLD_D), SELF, SELF_D, ["run on the Dells"], ["overflow:"], private="true")
-case("O5 visibility not read (PRIVATE empty), 900 s wait: self-hosted",
-     pool(h=5, s2=2, extra=OLD_D), SELF, SELF_D, ["run on the Dells"], ["overflow:"], private="")
-case("O6 hosted full (10 of 10), 900 s wait: self-hosted",
-     pool(h=10, s2=2, extra=OLD_D), SELF, SELF_D, ["the hosted pool is full (10 of 10)"], ["overflow:"])
-case("O7 an old in-progress self-hosted job is no wait: self-hosted",
-     pool(h=5, s2=1, extra=[jobj(101, "in_progress", SH, age=3600)]), SELF, SELF_D, ["oldest queued bigdisk 0s, bigdisk-docker 0s"], ["overflow:"])
-case("O8 an old queued hosted job is no self-hosted wait: self-hosted",
-     pool(h=5, s2=2, extra=[jobj(101, "queued", U, age=3600)]), SELF, SELF_D, ["bigdisk-docker 0s"], ["overflow:"])
+     pool(h=5, s2=2, extra=OLD_1), HOSTED, HOSTED, [SFULL, "oldest queued bigdisk 9"])
+case("O3 public, the oldest queued job waited 500 s: hosted (any queued self-hosted job)",
+     pool(h=5, s2=2, extra=[jobj(101, "queued", SH, age=500)]), HOSTED, HOSTED, [SFULL], ["run on the Dells"])
+case("O4 private repository, 900 s wait: hosted",
+     pool(h=5, s2=2, extra=OLD_D), HOSTED, HOSTED, [SFULL], ["run on the Dells"], private="true")
+case("O5 visibility not read (PRIVATE empty), 900 s wait: hosted",
+     pool(h=5, s2=2, extra=OLD_D), HOSTED, HOSTED, [SFULL], ["run on the Dells"], private="")
+case("O6 hosted full (10 of 10), a self-hosted job queued: both full, the shorter queue (hosted)",
+     pool(h=10, s2=2, extra=OLD_D), HOSTED, HOSTED, ["both pools full: hosted 0 queued, self-hosted 1 queued"])
+case("O7 an old in-progress self-hosted job is no wait: hosted first",
+     pool(h=5, s2=1, extra=[jobj(101, "in_progress", SH, age=3600)]), HOSTED, HOSTED, ["oldest queued bigdisk 0s, bigdisk-docker 0s", HF])
+case("O8 an old queued hosted job is no self-hosted wait: hosted first",
+     pool(h=5, s2=2, extra=[jobj(101, "queued", U, age=3600)]), HOSTED, HOSTED, ["bigdisk-docker 0s", HF])
 case("O9 a created_at with fractional seconds is read",
-     pool(h=5, s2=2, extra=[dict(jobj(101, "queued", SH), created_at=iso(900)[:-1] + ".250Z")]), HOSTED, HOSTED, ["overflow:"])
+     pool(h=5, s2=2, extra=[dict(jobj(101, "queued", SH), created_at=iso(900)[:-1] + ".250Z")]), HOSTED, HOSTED, ["bigdisk-docker 9"])
+
+# W. v1.86.0 (owner): a hosted backlog is a queued hosted job of this
+# repository older than OW (90 s) at its hosted share; with no self-hosted job
+# queued that long the run stays hosted, never the Dells.
+HB = "hosted backlogged (v1.86.0)"
+OLD_H = [jobj(101, "queued", U, age=120)]
+# The step reports the age against its own clock, which reads a second or
+# more after the fixture stamps it, so W1 accepts 120 s to 129 s.
+WAITED_120 = re.compile(r"waited 12[0-9]s")
+case("W1 hosted at its share with a real hosted backlog (120 s), self-hosted free: hosted, never the Dells (v1.86.0)",
+     pool(h=9, extra=OLD_H), HOSTED, HOSTED, [HB, WAITED_120, "ramps only while hosted jobs wait"], ["::warning::", "on the Dells"])
+case("W1b matrix legs held by max-parallel (queued 120 s, hosted 6 of 10) are no backlog: hosted first",
+     pool(h=3, extra=OLD_H * 3), HOSTED, HOSTED, [HF], [HB])
+case("W2 hosted backlogged at its share, bigdisk at C1, no self-hosted backlog: hosted (v1.86.0)",
+     pool(h=9, s1=10, extra=OLD_H), HOSTED, HOSTED, [HB], ["both pools full"])
+case("W3 both backlogged (hosted 120 s at its share, self-hosted 900 s): both pools full, equal queues self-hosted",
+     pool(h=9, s2=2, extra=OLD_H + OLD_D), SELF, SELF_D, ["both pools full: hosted 1 queued, self-hosted 1 queued"], [HB])
+case("W5 private repository, hosted backlogged: the hosted pool is full, self-hosted",
+     pool(h=9, extra=OLD_H), SELF, SELF_D, ["the hosted pool is full (10 of 10)"], [HB], private="true")
+case("W7 a hosted wait under OW (80 s) is no backlog: the hosted pool is full, self-hosted",
+     pool(h=9, extra=[jobj(101, "queued", U, age=80)]), SELF, SELF_D, ["the hosted pool is full (10 of 10)"], [HB])
+case("W9 hosted backlogged at its share, self-hosted use higher: hosted (v1.86.0)",
+     pool(h=9, s1=8, s2=4, extra=OLD_H), HOSTED, HOSTED, [HB])
 
 # M. v1.63: a push to main with CI_MAIN_RUNNER_LABEL (ML) and
 # CI_MAIN_RUNNER_LABEL_DOCKER (MLD) both set and valid takes the main-only
-# runners, with no count and no call; otherwise the v1.62 balance.
+# runners, with no count and no call; otherwise the pool balance.
 MAIN_ONLY = "main-only runners"
 case("M1 a push to main with ML and MLD set: the main-only runners, no call",
      WIN, '["self-hosted","linux","x64","main-a"]', '["self-hosted","linux","x64","main-b"]',
      ["::notice::", MAIN_ONLY, "ci-template v1.63"], ["::warning::"], calls=0, ml="main-a", mld="main-b")
-case("M2 a push to main with MLD empty: the v1.62 balance, silently",
+case("M2 a push to main with MLD empty: the pool balance, silently",
      WIN, SELF, SELF_D, ["run on the Dells"], [MAIN_ONLY, "::warning::"], ml="main-a")
-case("M3 a push to main with ML empty: the v1.62 balance, silently",
+case("M3 a push to main with ML empty: the pool balance, silently",
      WIN, SELF, SELF_D, ["run on the Dells"], [MAIN_ONLY, "::warning::"], mld="main-b")
-case("M4 an invalid ML: the v1.62 balance with a ::warning naming it",
+case("M4 an invalid ML: the pool balance with a ::warning naming it",
      WIN, SELF, SELF_D, ["::warning::", "CI_MAIN_RUNNER_LABEL='Main_A' is not a runner label", "run on the Dells"],
      [MAIN_ONLY + ", which"], ml="Main_A", mld="main-b")
 case("M5 an invalid MLD is shown with no shell or workflow syntax",
