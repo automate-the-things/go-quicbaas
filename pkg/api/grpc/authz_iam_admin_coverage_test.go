@@ -35,6 +35,7 @@ var iamRESTTwinRoutes = map[string]string{
 	"/quicbaas.iam.v1.IAMService/ListWebAuthnCredentials":   "GET /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/",
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredential":  "DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/{credential_id}",
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredentials": "DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/",
+	"/quicbaas.iam.v1.IAMService/ListUserRoleBindings":      "GET /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings",
 	"/quicbaas.iam.v1.AuditService/QueryAuditEvents":        "GET /api/v1/iam/audit",
 	"/quicbaas.iam.v1.AuditService/GetAuditEvent":           "GET /api/v1/iam/audit/{id}",
 	"/quicbaas.iam.v1.AuditService/RecordAuditEvent":        "POST /api/v1/iam/audit",
