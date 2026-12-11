@@ -48,7 +48,7 @@ type EncryptionConfig struct {
 
 	// KeyStorage is an optional external storage backend for encryption keys.
 	// When set, this overrides the default in-memory storage for the local provider.
-	// Accepts any go-objstore common.Storage implementation (S3, GCS, Azure, local, etc.)
+	// Accepts an xkms StorageBackend, such as NewObjStoreAdapter over an objectstore.Store.
 	KeyStorage interface{} `json:"-"` // Not serialized
 
 	// Vault configuration
@@ -335,7 +335,8 @@ func (kr *Keyring) initializeXKMS() error {
 
 		if kr.config.KeyStorage != nil {
 			// Use external storage backend wrapped via ObjStoreAdapter
-			// The KeyStorage field accepts common.Storage from go-objstore
+			// The KeyStorage field holds an xkms StorageBackend, e.g. an
+			// ObjStoreAdapter over an objectstore.Store
 			var ok bool
 			keyStorage, ok = kr.config.KeyStorage.(xkmssdk.StorageBackend)
 			if !ok {
