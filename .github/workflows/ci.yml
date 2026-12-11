@@ -4163,15 +4163,6 @@ jobs:
       # integration-images builds the test-runner image under.
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-image
       IT_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-image
-      # go-quicbaas (ci budget 12-11): 'true' when the Integration shards run
-      # in this run: the integration job's own event, label, draft, path and
-      # merge-queue terms. Only the shards load the test-runner image and the
-      # handed-over integration image, so a run whose shards skip (a pull
-      # request without ci:full) builds the integration image alone, as it
-      # did before #3002, and saves 13 to 15 minutes of pre-build and upload
-      # on its critical path. The pre-build is no gate (a compile error does
-      # not fail the image); every merge_group run still builds both.
-      IT_SHARDS_RUN: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
     steps:
       - name: Refuse injected forge credentials
         shell: bash
@@ -4248,8 +4239,18 @@ jobs:
       # test binary pre-built in it, is built once here where the integration
       # image is handed over; make integration-images finds the integration
       # image in the layer cache and builds the test-runner service on top.
+      # go-quicbaas (ci budget 12-11): only when the Integration shards run
+      # in this run; the condition after the hosted term is the integration
+      # job's own event, label, draft, path and merge-queue terms. Only the
+      # shards load the test-runner image and the handed-over integration
+      # image, so a run whose shards skip (a pull request without ci:full)
+      # builds the integration image alone, as it did before #3002, and
+      # saves the 10 to 15 minutes of pre-build and upload on its critical
+      # path. The pre-build is no gate (a compile error does not fail the
+      # image); every merge_group run still builds and hands over both.
       - name: Build the test-runner image once (#3002)
-        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && env.IT_SHARDS_RUN == 'true' }}
+        id: test-runner
+        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
         run: |
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
           make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" IT_TEST_IMAGE="$IT_TEST_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
@@ -4261,7 +4262,7 @@ jobs:
 
       - name: Hand the integration image to the run's jobs
         id: save
-        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && env.IT_SHARDS_RUN == 'true' }}
+        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && steps.test-runner.outcome == 'success' }}
         run: |
           mkdir -p "$RUNNER_TEMP/handoff-it"
           id=$(scripts/ci-image-cache.sh save it "$RUNNER_TEMP/handoff-it/it.tar")
