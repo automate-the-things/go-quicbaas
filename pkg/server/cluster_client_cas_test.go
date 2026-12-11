@@ -239,3 +239,16 @@ func TestClusterClientCAConfig_KeepsLastGoodOnListError(t *testing.T) {
 		t.Fatalf("bundles listed %d times, want a refresh after the first", calls.Load())
 	}
 }
+
+func TestClusterClientCAConfig_FailsClosedOnAForeignCacheEntry(t *testing.T) {
+	f := newClusterCAFixture(t, config.ServerModeCluster)
+	stubClusterClientCABundles(t, func(*Server, context.Context) ([][]byte, error) {
+		return [][]byte{f.peer.pem}, nil
+	})
+	clusterClientCACaches.Store(f.server, "x")
+	t.Cleanup(func() { clusterClientCACaches.Delete(f.server) })
+
+	if got := f.server.clusterClientCAConfig(f.base); got != f.base {
+		t.Fatalf("clusterClientCAConfig with a foreign cache entry returned %p, want the base config %p", got, f.base)
+	}
+}
