@@ -16,17 +16,14 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
-	storagePkg "github.com/jeremyhahn/go-quicbaas/pkg/storage"
 )
 
 // createTestLogger creates a test logger.
@@ -42,129 +39,6 @@ func createTestLogger(t *testing.T) *logger.Logger {
 		t.Fatalf("Failed to create test logger: %v", err)
 	}
 	return testLog
-}
-
-// TestMigrateCommands tests the migrate command group.
-func TestMigrateCommands(t *testing.T) {
-	// Initialize test logger
-	testLog := createTestLogger(t)
-	log = testLog
-
-	t.Run("MigrateCommandsExist", func(t *testing.T) {
-		cmd := newMigrateCommands()
-		assert.NotNil(t, cmd)
-		assert.Equal(t, "migrate", cmd.Use)
-
-		// Check subcommands
-		commands := cmd.Commands()
-		assert.GreaterOrEqual(t, len(commands), 3)
-
-		var foundStart, foundStatus, foundCancel bool
-		for _, c := range commands {
-			switch c.Use {
-			case "start --source <url> --dest <url>":
-				foundStart = true
-			case "status":
-				foundStatus = true
-			case "cancel":
-				foundCancel = true
-			}
-		}
-
-		assert.True(t, foundStart, "migrate start command should exist")
-		assert.True(t, foundStatus, "migrate status command should exist")
-		assert.True(t, foundCancel, "migrate cancel command should exist")
-	})
-
-	t.Run("MigrateStartValidation", func(t *testing.T) {
-		cmd := newMigrateStartCommand()
-
-		// Test without required flags
-		err := cmd.RunE(cmd, []string{})
-		assert.Error(t, err)
-	})
-
-	t.Run("MigrateStatusWithoutActive", func(t *testing.T) {
-		currentMigration = nil
-		cmd := newMigrateStatusCommand()
-
-		err := cmd.RunE(cmd, []string{})
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "no active migration")
-	})
-
-	t.Run("MigrateCancelWithoutActive", func(t *testing.T) {
-		currentMigration = nil
-		cmd := newMigrateCancelCommand()
-
-		err := cmd.RunE(cmd, []string{})
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "no active migration")
-	})
-
-	t.Run("MigrateStartWithMemory", func(t *testing.T) {
-		cmd := newMigrateStartCommand()
-
-		migrateSourceURL = "memory://"
-		migrateDestURL = "memory://"
-		migrateBatchSize = 10
-		migrateConcurrency = 1
-		migrateVerify = false
-		migrateDeleteSource = false
-		migrateRateLimit = 0
-		migrateCheckpoint = 1 * time.Second
-		migrateOutputFormat = "table"
-		migrateFollowProgress = false
-
-		// Capture output
-		oldStdout := os.Stdout
-		r, w, _ := os.Pipe()
-		os.Stdout = w
-
-		err := cmd.RunE(cmd, []string{})
-
-		w.Close()
-		os.Stdout = oldStdout
-		var buf bytes.Buffer
-		buf.ReadFrom(r)
-
-		assert.NoError(t, err)
-	})
-
-	t.Run("MigrateStatusJSONOutput", func(t *testing.T) {
-		// Create a migration manager using the local types
-		source, _ := createStorageFromURL("memory://")
-		dest, _ := createStorageFromURL("memory://")
-		config := &MigrationConfig{
-			BatchSize:          10,
-			Concurrency:        1,
-			VerifyData:         false,
-			DeleteSource:       false,
-			RateLimitKBps:      0,
-			CheckpointInterval: 1 * time.Second,
-		}
-		mgr, _ := NewMigrationManager(source, dest, config, asInterfaceLogger(log))
-		currentMigration = mgr
-
-		cmd := newMigrateStatusCommand()
-		migrateOutputFormat = "json"
-
-		// Capture output
-		oldStdout := os.Stdout
-		r, w, _ := os.Pipe()
-		os.Stdout = w
-
-		err := cmd.RunE(cmd, []string{})
-
-		w.Close()
-		os.Stdout = oldStdout
-		var buf bytes.Buffer
-		buf.ReadFrom(r)
-
-		assert.NoError(t, err)
-		source.Close()
-		dest.Close()
-	})
 }
 
 // TestRebalanceCommands tests the rebalance command group.
@@ -484,71 +358,8 @@ func TestUpgradeCommands(t *testing.T) {
 	})
 }
 
-// TestStorageURLParsing tests the createStorageFromURL helper.
-func TestStorageURLParsing(t *testing.T) {
-	testLog := createTestLogger(t)
-	log = testLog
-
-	tests := []struct {
-		name      string
-		url       string
-		expectErr bool
-		errorMsg  string
-	}{
-		{
-			name:      "MemoryStorage",
-			url:       "memory://",
-			expectErr: false,
-		},
-		{
-			name:      "PebbleStorage",
-			url:       "pebble:///tmp/test-storage",
-			expectErr: true,
-			errorMsg:  "unsupported storage scheme",
-		},
-		{
-			name:      "FileStorage",
-			url:       "file:///tmp/file-storage",
-			expectErr: true,
-			errorMsg:  "unsupported storage scheme",
-		},
-		{
-			name:      "InvalidScheme",
-			url:       "invalid://path",
-			expectErr: true,
-			errorMsg:  "unsupported storage scheme",
-		},
-		{
-			name:      "NoScheme",
-			url:       "/just/a/path",
-			expectErr: true,
-			errorMsg:  "invalid storage URL format",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			storage, err := createStorageFromURL(tt.url)
-
-			if tt.expectErr {
-				assert.Error(t, err)
-				assert.Nil(t, storage)
-				if tt.errorMsg != "" {
-					assert.Contains(t, err.Error(), tt.errorMsg)
-				}
-			} else {
-				assert.NoError(t, err)
-				assert.NotNil(t, storage)
-				if storage != nil {
-					storage.Close()
-				}
-			}
-		})
-	}
-}
-
-// TestMigrateFormatBytes tests the formatBytes helper function.
-func TestMigrateFormatBytes(t *testing.T) {
+// TestFormatBytes_Operations tests the formatBytes helper function.
+func TestFormatBytes_Operations(t *testing.T) {
 	tests := []struct {
 		bytes    uint64
 		expected string
@@ -569,129 +380,6 @@ func TestMigrateFormatBytes(t *testing.T) {
 			assert.Equal(t, tt.expected, result)
 		})
 	}
-}
-
-// TestMemoryStorageAdapter tests the memory storage adapter.
-func TestMemoryStorageAdapter(t *testing.T) {
-	testLog := createTestLogger(t)
-	log = testLog
-
-	storage, err := createStorageFromURL("memory://")
-	require.NoError(t, err)
-	require.NotNil(t, storage)
-	defer storage.Close()
-
-	t.Run("SetAndGet", func(t *testing.T) {
-		err := storage.Set([]byte("key1"), []byte("value1"))
-		assert.NoError(t, err)
-
-		val, err := storage.Get([]byte("key1"))
-		assert.NoError(t, err)
-		assert.Equal(t, []byte("value1"), val)
-	})
-
-	t.Run("SetWithContext", func(t *testing.T) {
-		ctx := context.Background()
-		err := storage.SetWithContext(ctx, []byte("key2"), []byte("value2"))
-		assert.NoError(t, err)
-
-		val, err := storage.GetWithContext(ctx, []byte("key2"))
-		assert.NoError(t, err)
-		assert.Equal(t, []byte("value2"), val)
-	})
-
-	t.Run("Delete", func(t *testing.T) {
-		err := storage.Set([]byte("key3"), []byte("value3"))
-		assert.NoError(t, err)
-
-		err = storage.Delete([]byte("key3"))
-		assert.NoError(t, err)
-
-		_, err = storage.Get([]byte("key3"))
-		assert.Error(t, err)
-	})
-
-	t.Run("Batch", func(t *testing.T) {
-		batch := storage.Batch()
-		assert.NotNil(t, batch)
-
-		err := batch.Set([]byte("batch1"), []byte("bvalue1"))
-		assert.NoError(t, err)
-
-		err = batch.Set([]byte("batch2"), []byte("bvalue2"))
-		assert.NoError(t, err)
-
-		err = batch.Commit()
-		assert.NoError(t, err)
-
-		val, err := storage.Get([]byte("batch1"))
-		assert.NoError(t, err)
-		assert.Equal(t, []byte("bvalue1"), val)
-	})
-
-	t.Run("BatchRollback", func(t *testing.T) {
-		batch := storage.Batch()
-		err := batch.Set([]byte("rollback1"), []byte("value"))
-		assert.NoError(t, err)
-
-		err = batch.Rollback()
-		assert.NoError(t, err)
-
-		_, err = storage.Get([]byte("rollback1"))
-		assert.Error(t, err)
-	})
-
-	t.Run("Iterator", func(t *testing.T) {
-		// Setup test data
-		storage.Set([]byte("iter1"), []byte("val1"))
-		storage.Set([]byte("iter2"), []byte("val2"))
-		storage.Set([]byte("iter3"), []byte("val3"))
-
-		opts := &storagePkg.IteratorOptions{
-			LowerBound: []byte("iter1"),
-			UpperBound: []byte("iter9"),
-		}
-		iter := storage.NewIterator(opts)
-		assert.NotNil(t, iter)
-		defer iter.Close()
-
-		found := iter.SeekToFirst()
-		assert.True(t, found)
-		assert.True(t, iter.Valid())
-
-		key := iter.Key()
-		assert.NotNil(t, key)
-
-		value := iter.Value()
-		assert.NotNil(t, value)
-
-		hasNext := iter.Next()
-		assert.True(t, hasNext)
-
-		err := iter.Error()
-		assert.NoError(t, err)
-	})
-
-	t.Run("Snapshot", func(t *testing.T) {
-		storage.Set([]byte("snap1"), []byte("snapval1"))
-
-		snap, err := storage.Snapshot()
-		assert.NoError(t, err)
-		assert.NotNil(t, snap)
-		defer snap.Close()
-
-		val, err := snap.Get([]byte("snap1"))
-		assert.NoError(t, err)
-		assert.Equal(t, []byte("snapval1"), val)
-	})
-
-	t.Run("CompactAndFlush", func(t *testing.T) {
-		err := storage.Compact([]byte("a"), []byte("z"))
-		assert.NoError(t, err)
-
-		err = storage.Flush()
-		assert.NoError(t, err)
-	})
 }
 
 // TestHelpers tests helper functions.
@@ -901,14 +589,6 @@ func TestOutputFormatErrors(t *testing.T) {
 			Status:          "in_progress",
 		}
 		err := displayUpgradeStatusResponse(resp, "invalid")
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "unsupported output format")
-	})
-
-	t.Run("InvalidMigrateOutputFormat", func(t *testing.T) {
-		migrateOutputFormat = "invalid"
-		result := &MigrationResult{}
-		err := displayMigrationResult(result)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported output format")
 	})

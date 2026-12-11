@@ -42,7 +42,6 @@ Flow words: render, list, create, edit, delete, detail, error (validation or fai
 | `certificates` | `#/certificates` | render, list, create (issue), delete (revoke), error (validation) | detail | `certificates_view.spec.ts` |
 | `trust` | `#/trust` | render, list (root pool), error (AIA validation), nav (bootstrap link) | create (AIA import) | `trust_view.spec.ts` |
 | `crypto` | `#/crypto` | render, create (hash, random, encrypt, decrypt), error (validation) | none | `crypto_view.spec.ts` |
-| `dek` | `#/dek` | render, list, create, detail, edit (rotate), delete, error (validation) | none | `dek_view.spec.ts` |
 | `dynamic-secrets` | `#/dynamic-secrets` | render, create (role or refusal), delete (role), error (validation) | list (leases), edit | `dynamic_secrets_view.spec.ts` |
 | `barrier` | `#/barrier`, `#/seal` | render, detail (status matched to the daemon's barrier status), nav (#/seal alias) | edit (unseal; the shared e2e daemon is already unsealed), error | `barrier.spec.ts`, `security_surfaces.spec.ts`, `tenant_barrier.spec.ts` |
 | `tenant-barrier` | `#/tenant-barrier` | render, detail (status), create (init), nav | error | `tenant_barrier.spec.ts` |

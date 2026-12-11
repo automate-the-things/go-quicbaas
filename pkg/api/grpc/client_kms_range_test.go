@@ -21,11 +21,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 )
 
 // requireClientRangeError asserts that err is an invalid-input QBError whose
@@ -85,70 +83,11 @@ func TestClientKMS_RequestOutOfRange(t *testing.T) {
 				return err
 			},
 		},
-		{
-			name:  "CreateDEK warning percent",
-			field: "warning_percent",
-			call: func() error {
-				_, err := client.KMSCreateDEK(ctx, &service.CreateDEKRequest{WarningPercent: tooBig})
-				return err
-			},
-		},
-		{
-			name:  "ListDEKs limit",
-			field: "limit",
-			call: func() error {
-				_, err := client.KMSListDEKs(ctx, &service.ListDEKsRequest{Limit: tooBig})
-				return err
-			},
-		},
-		{
-			name:  "SetDEKSafety warning percent",
-			field: "warning_percent",
-			call: func() error {
-				_, err := client.KMSSetDEKSafety(ctx, &service.SetDEKSafetyRequest{WarningPercent: tooBig})
-				return err
-			},
-		},
-		{
-			name:  "StartReencryption batch size",
-			field: "batch_size",
-			call: func() error {
-				_, err := client.KMSStartReencryption(ctx, &service.StartReencryptionRequest{BatchSize: tooBig})
-				return err
-			},
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			requireClientRangeError(t, tt.call(), tt.field)
-		})
-	}
-}
-
-// TestConvertProtoReencryptionProgress_NegativeCount proves that a server
-// reporting a negative key count is surfaced as an internal decode error
-// instead of a wrapped unsigned count.
-func TestConvertProtoReencryptionProgress_NegativeCount(t *testing.T) {
-	tests := []struct {
-		name     string
-		progress *pb.ReencryptionProgress
-	}{
-		{name: "total keys", progress: &pb.ReencryptionProgress{TotalKeys: -1}},
-		{name: "processed keys", progress: &pb.ReencryptionProgress{ProcessedKeys: -1}},
-		{name: "failed keys", progress: &pb.ReencryptionProgress{FailedKeys: -1}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result, err := convertProtoReencryptionProgress(tt.progress)
-
-			assert.Nil(t, result)
-			var qbErr *dberrors.QBError
-			require.ErrorAs(t, err, &qbErr)
-			assert.Equal(t, dberrors.ErrInternal, qbErr.Code)
-			var negative *conv.ConversionNegativeError
-			require.ErrorAs(t, err, &negative)
 		})
 	}
 }

@@ -67,9 +67,16 @@ func bindFleetPlacement(svc any, kv interfaces.KVStore, registry orchestration.F
 	if err != nil {
 		return err
 	}
+	actuations, err := orchestration.NewActuationLedger(kv)
+	if err != nil {
+		return err
+	}
 	binder.BindFleetPlacement(specs, drift)
 	if consentBinder, ok := provider.FleetPlacement().(service.FleetPlacementConsentBinder); ok {
 		consentBinder.BindFleetPlacementConsent(consents)
+	}
+	if actuationBinder, ok := provider.FleetPlacement().(service.FleetPlacementActuationBinder); ok {
+		actuationBinder.BindFleetPlacementActuations(actuations)
 	}
 	return nil
 }

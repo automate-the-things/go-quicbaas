@@ -1968,6 +1968,9 @@ func TestTimeSeries_TSSDKWireBodies(t *testing.T) {
 		sdkDeleteBody    = `{"metric":"cpu.usage"}`
 		sdkRetentionBody = `{"policy":{"duration_seconds":86400}}`
 		oldSDKQueryBody  = `{"metric":"cpu.usage","start":"2026-01-01T00:00:00.000Z","end":"2026-01-01T01:00:00.000Z"}`
+		// sdkPercentileQueryBody is byte for byte the body the TypeScript SDK
+		// test in sdk/typescript/test/rest_timeseries.test.ts asserts.
+		sdkPercentileQueryBody = `{"metric":"cpu.usage","start_time":"2026-01-01T00:00:00.000Z","end_time":"2026-01-01T01:00:00.000Z","aggregation":"percentile","percentile":95}`
 	)
 
 	t.Run("query", func(t *testing.T) {
@@ -1997,6 +2000,27 @@ func TestTimeSeries_TSSDKWireBodies(t *testing.T) {
 		assert.EqualValues(t, "avg", got.Aggregation)
 		assert.EqualValues(t, 60, got.IntervalSec)
 		assert.EqualValues(t, 100, got.Limit)
+	})
+
+	t.Run("query_percentile", func(t *testing.T) {
+		server, mockService, cleanup := setupMockServerWithFuncMock(t)
+		defer cleanup()
+
+		var got *service.TSQueryRequest
+		mockService.TSQueryFunc = func(ctx context.Context, req *service.TSQueryRequest) (*service.TSQueryResponse, error) {
+			got = req
+			return &service.TSQueryResponse{Metric: req.Metric}, nil
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/timeseries/query", strings.NewReader(sdkPercentileQueryBody))
+		w := httptest.NewRecorder()
+		server.HandleTSQuery(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NotNil(t, got)
+		assert.Equal(t, "cpu.usage", got.Metric)
+		assert.EqualValues(t, "percentile", got.Aggregation)
+		assert.Equal(t, float64(95), got.Percentile)
 	})
 
 	t.Run("old_sdk_query_body_is_rejected", func(t *testing.T) {

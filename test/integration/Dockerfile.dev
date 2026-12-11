@@ -3,7 +3,7 @@
 ARG BUILD_TAGS="iam raft rest rag"
 
 # Stage 1: build the binaries in a Go workspace.
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
 ARG BUILD_TAGS
 
@@ -37,7 +37,7 @@ RUN CGO_ENABLED=0 GOOS=linux \
     go build -tags "${BUILD_TAGS}" -buildvcs=false -ldflags "-w -s" -o bin/quicbaas ./cmd/quicbaas
 
 # Stage 2: minimal runtime for the single-node SDK test server.
-FROM alpine:latest
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 LABEL maintainer="Jeremy Hahn"
 LABEL description="QuicBaaS SDK integration test single-node server"

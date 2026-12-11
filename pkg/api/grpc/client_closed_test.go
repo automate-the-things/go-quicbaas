@@ -258,89 +258,8 @@ func TestClient_KMSClearKeySafety_ClosedClient(t *testing.T) {
 }
 
 // =============================================================================
-// KMS DEK – closed-client (ensureConnected) error paths
+// KMS safety – closed-client (ensureConnected) error paths
 // =============================================================================
-
-func TestClient_KMSCreateDEK_ClosedClient(t *testing.T) {
-	t.Parallel()
-	client := newClosedClient()
-	resp, err := client.KMSCreateDEK(context.Background(), &service.CreateDEKRequest{})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
-func TestClient_KMSGetDEK_ClosedClient(t *testing.T) {
-	t.Parallel()
-	client := newClosedClient()
-	resp, err := client.KMSGetDEK(context.Background(), &service.GetDEKRequest{})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
-func TestClient_KMSListDEKs_ClosedClient(t *testing.T) {
-	t.Parallel()
-	client := newClosedClient()
-	resp, err := client.KMSListDEKs(context.Background(), &service.ListDEKsRequest{})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
-func TestClient_KMSRotateDEK_ClosedClient(t *testing.T) {
-	t.Parallel()
-	client := newClosedClient()
-	resp, err := client.KMSRotateDEK(context.Background(), &service.RotateDEKRequest{})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
-func TestClient_KMSDeleteDEK_ClosedClient(t *testing.T) {
-	t.Parallel()
-	client := newClosedClient()
-	resp, err := client.KMSDeleteDEK(context.Background(), &service.DeleteDEKRequest{})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
-func TestClient_KMSGetDEKStatus_ClosedClient(t *testing.T) {
-	t.Parallel()
-	client := newClosedClient()
-	resp, err := client.KMSGetDEKStatus(context.Background(), &service.GetDEKStatusRequest{Path: "test"})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
-func TestClient_KMSSetDefaultDEK_ClosedClient(t *testing.T) {
-	t.Parallel()
-	client := newClosedClient()
-	resp, err := client.KMSSetDefaultDEK(context.Background(), &service.SetDefaultDEKRequest{Path: "test"})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
-func TestClient_KMSSetDEKSafety_ClosedClient(t *testing.T) {
-	t.Parallel()
-	client := newClosedClient()
-	resp, err := client.KMSSetDEKSafety(context.Background(), &service.SetDEKSafetyRequest{Path: "test"})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
-func TestClient_KMSClearDEKSafety_ClosedClient(t *testing.T) {
-	t.Parallel()
-	client := newClosedClient()
-	resp, err := client.KMSClearDEKSafety(context.Background(), &service.ClearDEKSafetyRequest{Path: "test"})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
 
 func TestClient_KMSSafetyCheck_ClosedClient(t *testing.T) {
 	t.Parallel()
@@ -355,24 +274,6 @@ func TestClient_KMSSafetyReport_ClosedClient(t *testing.T) {
 	t.Parallel()
 	client := newClosedClient()
 	resp, err := client.KMSSafetyReport(context.Background(), &service.SafetyReportRequest{})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
-func TestClient_KMSStartReencryption_ClosedClient(t *testing.T) {
-	t.Parallel()
-	client := newClosedClient()
-	resp, err := client.KMSStartReencryption(context.Background(), &service.StartReencryptionRequest{})
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
-func TestClient_KMSGetReencryptionProgress_ClosedClient(t *testing.T) {
-	t.Parallel()
-	client := newClosedClient()
-	resp, err := client.KMSGetReencryptionProgress(context.Background(), &service.GetReencryptionProgressRequest{})
 	require.Error(t, err)
 	assert.Nil(t, resp)
 	assert.Contains(t, err.Error(), "closed")

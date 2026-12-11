@@ -32,7 +32,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
@@ -193,47 +193,47 @@ func testGenerateKey(t *testing.T, ctx context.Context, protocol kmsProtocol, pr
 
 	tests := []struct {
 		name              string
-		attrs             *kctypes.KeyAttributes
+		attrs             *xkmssdk.KeyAttributes
 		expectedAlgorithm service.KeyAlgorithm
 		usage             []service.KeyUsage
 	}{
 		// All 5 symmetric algorithms
 		{
 			name: "AES-128-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES128GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES128GCM,
 			},
 			expectedAlgorithm: service.KeyAlgAES128GCM,
 			usage:             []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		},
 		{
 			name: "AES-192-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES192GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES192GCM,
 			},
 			expectedAlgorithm: service.KeyAlgAES192GCM,
 			usage:             []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		},
 		{
 			name: "AES-256-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			expectedAlgorithm: service.KeyAlgAES256GCM,
 			usage:             []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		},
 		{
 			name: "ChaCha20-Poly1305",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricChaCha20Poly1305,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricChaCha20Poly1305,
 			},
 			expectedAlgorithm: service.KeyAlgChaCha20Poly1305,
 			usage:             []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		},
 		{
 			name: "XChaCha20-Poly1305",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricXChaCha20Poly1305,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricXChaCha20Poly1305,
 			},
 			expectedAlgorithm: service.KeyAlgXChaCha20Poly1305,
 			usage:             []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
@@ -241,18 +241,18 @@ func testGenerateKey(t *testing.T, ctx context.Context, protocol kmsProtocol, pr
 		// Asymmetric algorithms
 		{
 			name: "RSA-4096",
-			attrs: &kctypes.KeyAttributes{
+			attrs: &xkmssdk.KeyAttributes{
 				KeyAlgorithm:  x509.RSA,
-				RSAAttributes: &kctypes.RSAAttributes{KeySize: 4096},
+				RSAAttributes: &xkmssdk.RSAAttributes{KeySize: 4096},
 			},
 			expectedAlgorithm: service.KeyAlgRSA4096,
 			usage:             []service.KeyUsage{service.KeyUsageSign, service.KeyUsageVerify},
 		},
 		{
 			name: "ECDSA-P256",
-			attrs: &kctypes.KeyAttributes{
+			attrs: &xkmssdk.KeyAttributes{
 				KeyAlgorithm:  x509.ECDSA,
-				ECCAttributes: &kctypes.ECCAttributes{Curve: elliptic.P256()},
+				ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
 			},
 			expectedAlgorithm: service.KeyAlgECDSAP256,
 			usage:             []service.KeyUsage{service.KeyUsageSign, service.KeyUsageVerify},
@@ -309,8 +309,8 @@ func testGetKey(t *testing.T, ctx context.Context, protocol kmsProtocol, prefix 
 	keyName := fmt.Sprintf("%s-test", prefix)
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -370,8 +370,8 @@ func testListKeys(t *testing.T, ctx context.Context, protocol kmsProtocol, prefi
 	for i := 0; i < numKeys; i++ {
 		req := &service.GenerateKeyRequest{
 			Name: fmt.Sprintf("%s-key-%d", prefix, i),
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -422,8 +422,8 @@ func testRotateKey(t *testing.T, ctx context.Context, protocol kmsProtocol, pref
 	keyName := fmt.Sprintf("%s-test", prefix)
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -469,8 +469,8 @@ func testDeleteKey(t *testing.T, ctx context.Context, protocol kmsProtocol, pref
 		keyName := fmt.Sprintf("%s-soft", prefix)
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -499,8 +499,8 @@ func testDeleteKey(t *testing.T, ctx context.Context, protocol kmsProtocol, pref
 		keyName := fmt.Sprintf("%s-force", prefix)
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -535,8 +535,8 @@ func testCryptoOperations(t *testing.T, ctx context.Context, protocol kmsProtoco
 	keyName := fmt.Sprintf("%s-test", prefix)
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -639,8 +639,8 @@ func testKeyVersions(t *testing.T, ctx context.Context, protocol kmsProtocol, pr
 	keyName := fmt.Sprintf("%s-test", prefix)
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -699,8 +699,8 @@ func testUpdateKeyStatus(t *testing.T, ctx context.Context, protocol kmsProtocol
 	keyName := fmt.Sprintf("%s-test", prefix)
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -749,8 +749,8 @@ func testConcurrentOperations(t *testing.T, ctx context.Context, protocol kmsPro
 	keyName := fmt.Sprintf("%s-test", prefix)
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -866,8 +866,8 @@ func testErrorHandling(t *testing.T, ctx context.Context, protocol kmsProtocol) 
 		keyName := fmt.Sprintf("error-test-key-%s-%d", protocol.Name(), time.Now().UnixNano())
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -895,46 +895,46 @@ func testAllSymmetricAlgorithms(t *testing.T, ctx context.Context, protocol kmsP
 	// Define all symmetric algorithms with their XKMS attributes
 	symmetricAlgorithms := []struct {
 		name         string
-		attrs        *kctypes.KeyAttributes
+		attrs        *xkmssdk.KeyAttributes
 		serviceAlg   service.KeyAlgorithm
 		testDataSize int
 	}{
 		{
 			name: "AES-128-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES128GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES128GCM,
 			},
 			serviceAlg:   service.KeyAlgAES128GCM,
 			testDataSize: 1024,
 		},
 		{
 			name: "AES-192-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES192GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES192GCM,
 			},
 			serviceAlg:   service.KeyAlgAES192GCM,
 			testDataSize: 2048,
 		},
 		{
 			name: "AES-256-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			serviceAlg:   service.KeyAlgAES256GCM,
 			testDataSize: 4096,
 		},
 		{
 			name: "ChaCha20-Poly1305",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricChaCha20Poly1305,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricChaCha20Poly1305,
 			},
 			serviceAlg:   service.KeyAlgChaCha20Poly1305,
 			testDataSize: 8192,
 		},
 		{
 			name: "XChaCha20-Poly1305",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricXChaCha20Poly1305,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricXChaCha20Poly1305,
 			},
 			serviceAlg:   service.KeyAlgXChaCha20Poly1305,
 			testDataSize: 16384,
@@ -1039,41 +1039,41 @@ func testRotationPerAlgorithm(t *testing.T, ctx context.Context, protocol kmsPro
 	// Define all symmetric algorithms
 	symmetricAlgorithms := []struct {
 		name       string
-		attrs      *kctypes.KeyAttributes
+		attrs      *xkmssdk.KeyAttributes
 		serviceAlg service.KeyAlgorithm
 	}{
 		{
 			name: "AES-128-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES128GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES128GCM,
 			},
 			serviceAlg: service.KeyAlgAES128GCM,
 		},
 		{
 			name: "AES-192-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES192GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES192GCM,
 			},
 			serviceAlg: service.KeyAlgAES192GCM,
 		},
 		{
 			name: "AES-256-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			serviceAlg: service.KeyAlgAES256GCM,
 		},
 		{
 			name: "ChaCha20-Poly1305",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricChaCha20Poly1305,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricChaCha20Poly1305,
 			},
 			serviceAlg: service.KeyAlgChaCha20Poly1305,
 		},
 		{
 			name: "XChaCha20-Poly1305",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricXChaCha20Poly1305,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricXChaCha20Poly1305,
 			},
 			serviceAlg: service.KeyAlgXChaCha20Poly1305,
 		},

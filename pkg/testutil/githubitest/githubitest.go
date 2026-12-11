@@ -11,6 +11,7 @@ package githubitest
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/sha1" // #nosec G505 -- git's object ids are SHA-1.
 	_ "embed"
@@ -379,7 +380,11 @@ func (s *Scratch) CommitFileSigned(ctx context.Context, branch, path, content, m
 		return "", err
 	}
 	header := []byte("commit " + strconv.Itoa(len(signed)) + "\x00")
-	sum := sha1.Sum(append(header, signed...)) // #nosec G401 -- git's object ids are SHA-1.
+	// Git object ids are SHA-1 by git's format, not a security use.
+	var sum [sha1.Size]byte
+	fips140.WithoutEnforcement(func() {
+		sum = sha1.Sum(append(header, signed...)) // #nosec G401 -- git's object ids are SHA-1.
+	})
 	want := hex.EncodeToString(sum[:])
 
 	date := when.Format(time.RFC3339)

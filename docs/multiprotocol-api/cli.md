@@ -67,7 +67,7 @@ quicbaas data delete user john --yes
 | kms | Key Management System | Generate, rotate, encrypt, decrypt |
 | secrets | Secrets management | Versioned, encrypted secret storage |
 | crypto | Encryption-as-a-service | Transit encryption operations |
-| dek | Data Encryption Key management | create / get / list / rotate / delete / status / set-default / set-safety / clear-safety / reencrypt / reencrypt-progress |
+| dek | Data Encryption Key management | tenant status / rotate / retire / encrypt / decrypt / rewrap |
 | dynamic-secrets | Dynamic credential roles and leases | role create/get/list/delete, generate, lease renew/revoke/list |
 
 ### Data Management
@@ -765,33 +765,22 @@ IAM suite already skips.
 | `kms encrypt` | Y | Y | Y | - | Y | B | Complete |
 | `kms decrypt` | Y | Y | Y | - | Y | B | Complete |
 
-#### KMS DEK Management
+#### DEK Management (`dek tenant` tree)
 
-`kms dek` is a deprecated alias that mounts the canonical `dek` tree below;
-every verb, transport and test in that table applies unchanged. The legacy
-`kms dek generate` verb survives as an alias of `dek create`.
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `kms dek *` | Y | Y | Y | Y | Y | B | Deprecated alias of `dek` |
-
-#### DEK Management (canonical `dek` tree)
-
-All verbs route through `Security().DEK()` on the active SDK transport.
+Per-tenant DEKs live in the go-qrdb tenant keyring; every verb routes through
+`Security().TenantDEK()` on the active SDK transport and acts only on the
+caller's own tenant. `encrypt` and `rewrap` refuse the embedded transport,
+whose keyring does not outlive the process. The path-addressed `dek` verbs and
+the `kms dek` alias were retired.
 
 | Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
 |---------|------|------|------|------|-----|-------|--------|
-| `dek create` (alias `generate`) | Y | Y | Y | Y | Y | U | Complete |
-| `dek get` | Y | Y | Y | Y | Y | U | Complete |
-| `dek list` | Y | Y | Y | Y | Y | U | Complete |
-| `dek rotate` | Y | Y | Y | Y | Y | U | Complete |
-| `dek delete` | Y | Y | Y | Y | Y | U | Complete |
-| `dek status` | Y | Y | Y | Y | Y | U | Complete |
-| `dek set-default` | Y | Y | Y | Y | Y | U | Complete |
-| `dek set-safety` | Y | Y | Y | Y | Y | U | Complete |
-| `dek clear-safety` | Y | Y | Y | Y | Y | U | Complete |
-| `dek reencrypt` | Y | Y | Y | Y | Y | U | Complete |
-| `dek reencrypt-progress` | Y | Y | Y | Y | Y | U | Complete |
+| `dek tenant status` | Y | Y | Y | Y | Y | U | Complete |
+| `dek tenant rotate` | Y | Y | Y | Y | Y | U | Complete |
+| `dek tenant retire` | Y | Y | Y | Y | Y | U | Complete |
+| `dek tenant encrypt` | Y | Y | Y | Y | Y | U | Complete |
+| `dek tenant decrypt` | Y | Y | Y | Y | Y | U | Complete |
+| `dek tenant rewrap` | Y | Y | Y | Y | Y | U | Complete |
 
 #### KMS Backend
 

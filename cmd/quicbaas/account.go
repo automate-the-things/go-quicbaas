@@ -242,6 +242,7 @@ Examples:
   claude setup-token | quicbaas account create --provider claude \
     --display-name alice-work --credential-file -
   quicbaas account list --provider claude
+  quicbaas account setup
   quicbaas account get acct_abc123
   quicbaas account set-default acct_abc123
   quicbaas account rotate acct_abc123 --credential-file ./new-token.json
@@ -260,6 +261,7 @@ Examples:
 	cmd.AddCommand(newAccountRevokeCommand())
 	cmd.AddCommand(newAccountSetDefaultCommand())
 	cmd.AddCommand(newAccountUsageCommand())
+	cmd.AddCommand(newAccountSetupCommand())
 
 	return cmd
 }

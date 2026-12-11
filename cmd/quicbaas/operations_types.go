@@ -39,125 +39,6 @@ type RebalanceReport struct {
 	Errors          []string      `json:"errors,omitempty"`
 }
 
-// MigrationConfig configures a data migration operation.
-type MigrationConfig struct {
-	BatchSize          int           `json:"batch_size"`
-	Concurrency        int           `json:"concurrency"`
-	VerifyData         bool          `json:"verify_data"`
-	DeleteSource       bool          `json:"delete_source"`
-	RateLimitKBps      int           `json:"rate_limit_kbps"`
-	CheckpointInterval time.Duration `json:"checkpoint_interval"`
-}
-
-// MigrationProgress tracks migration progress.
-type MigrationProgress struct {
-	KeysProcessed      int64         `json:"keys_processed"`
-	BytesProcessed     uint64        `json:"bytes_processed"`
-	ElapsedTime        time.Duration `json:"elapsed_time"`
-	CurrentRate        float64       `json:"current_rate"`
-	PercentComplete    float64       `json:"percent_complete"`
-	EstimatedTotal     int64         `json:"estimated_total"`
-	EstimatedRemaining time.Duration `json:"estimated_remaining"`
-}
-
-// MigrationResult contains the final result of a migration.
-type MigrationResult struct {
-	KeysProcessed    int64         `json:"keys_processed"`
-	KeysFailed       int64         `json:"keys_failed"`
-	BytesTransferred uint64        `json:"bytes_transferred"`
-	Duration         time.Duration `json:"duration"`
-	StartTime        time.Time     `json:"start_time"`
-	EndTime          time.Time     `json:"end_time"`
-	Errors           []string      `json:"errors,omitempty"`
-}
-
-// MigrationManager manages data migration between storage backends.
-type MigrationManager struct {
-	source interfaces.Storage
-	dest   interfaces.Storage
-	config *MigrationConfig
-	logger interfaces.Logger
-}
-
-// NewMigrationManager creates a new migration manager.
-func NewMigrationManager(
-	source interfaces.Storage,
-	dest interfaces.Storage,
-	config *MigrationConfig,
-	logger interfaces.Logger,
-) (*MigrationManager, error) {
-	return &MigrationManager{
-		source: source,
-		dest:   dest,
-		config: config,
-		logger: logger,
-	}, nil
-}
-
-// Migrate performs the data migration.
-func (m *MigrationManager) Migrate(ctx context.Context) (*MigrationResult, error) {
-	startTime := time.Now()
-
-	// Iterate source and copy to destination
-	iter := m.source.NewIterator(nil)
-	defer iter.Close()
-
-	var keysProcessed, keysFailed int64
-	var bytesTransferred uint64
-
-	if iter.SeekToFirst() {
-		for {
-			select {
-			case <-ctx.Done():
-				return &MigrationResult{
-					KeysProcessed:    keysProcessed,
-					KeysFailed:       keysFailed,
-					BytesTransferred: bytesTransferred,
-					Duration:         time.Since(startTime),
-					StartTime:        startTime,
-					EndTime:          time.Now(),
-					Errors:           []string{ctx.Err().Error()},
-				}, ctx.Err()
-			default:
-			}
-
-			key := iter.Key()
-			value := iter.Value()
-
-			if err := m.dest.Set(key, value); err != nil {
-				keysFailed++
-				m.logger.WithError(err).Error("Failed to migrate key")
-			} else {
-				keysProcessed++
-				bytesTransferred += uint64(len(key) + len(value))
-			}
-
-			if !iter.Next() {
-				break
-			}
-		}
-	}
-
-	return &MigrationResult{
-		KeysProcessed:    keysProcessed,
-		KeysFailed:       keysFailed,
-		BytesTransferred: bytesTransferred,
-		Duration:         time.Since(startTime),
-		StartTime:        startTime,
-		EndTime:          time.Now(),
-	}, nil
-}
-
-// GetProgress returns the current migration progress.
-func (m *MigrationManager) GetProgress() *MigrationProgress {
-	return &MigrationProgress{}
-}
-
-// Rollback attempts to undo migrated data.
-func (m *MigrationManager) Rollback(ctx context.Context) error {
-	return nil
-}
-
 // NodeStatus represents the health status of a cluster node.
 type NodeStatus int
 
@@ -238,23 +119,20 @@ type NodeReplacementReport struct {
 
 // NodeReplacementManager manages node additions, removals, and replacements.
 type NodeReplacementManager struct {
-	storage interfaces.Storage
-	config  *NodeReplacementConfig
-	logger  interfaces.Logger
-	nodes   map[string]*NodeState
+	config *NodeReplacementConfig
+	logger interfaces.Logger
+	nodes  map[string]*NodeState
 }
 
 // NewNodeReplacementManager creates a new node replacement manager.
 func NewNodeReplacementManager(
-	storage interfaces.Storage,
 	config *NodeReplacementConfig,
 	logger interfaces.Logger,
 ) (*NodeReplacementManager, error) {
 	return &NodeReplacementManager{
-		storage: storage,
-		config:  config,
-		logger:  logger,
-		nodes:   make(map[string]*NodeState),
+		config: config,
+		logger: logger,
+		nodes:  make(map[string]*NodeState),
 	}, nil
 }
 

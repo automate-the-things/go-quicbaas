@@ -106,6 +106,12 @@ type RoleDemandReader interface {
 	QueuedForRole(ctx context.Context, tenantID string, role AgentRole) (int, error)
 }
 
+// Admits is admits, exported for the policy engine's role kind
+// (pkg/policy/role): the same decision, unchanged.
+func (p RolePolicy) Admits(ctx context.Context, demand RoleDemandReader, tenantID string, role AgentRole, capacity, live int) (bool, string) {
+	return p.admits(ctx, demand, tenantID, role, capacity, live)
+}
+
 // admits reports whether an agent will take work of this role right now,
 // given how loaded it is and what its preferred role is waiting on.
 //

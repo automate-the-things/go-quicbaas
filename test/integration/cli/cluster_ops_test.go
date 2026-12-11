@@ -278,152 +278,6 @@ func RebalanceStatusMissingOperationCommand() CommandDef {
 }
 
 // =============================================================================
-// Migrate Commands
-// =============================================================================
-
-// MigrateStartCommand returns a command to start data migration.
-func MigrateStartCommand(sourceURL, destURL string) CommandDef {
-	return CommandDef{
-		Name:           "migrate start",
-		Args:           []string{"migrate", "start", "--source", sourceURL, "--dest", destURL},
-		ExpectSuccess:  true,
-		Timeout:        120 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// MigrateStartWithOptionsCommand returns a command to start migration with custom options.
-func MigrateStartWithOptionsCommand(sourceURL, destURL string, batchSize, concurrency int, verify bool, rateLimit int) CommandDef {
-	args := []string{
-		"migrate", "start",
-		"--source", sourceURL,
-		"--dest", destURL,
-		"--batch-size", fmt.Sprintf("%d", batchSize),
-		"--concurrency", fmt.Sprintf("%d", concurrency),
-	}
-	if verify {
-		args = append(args, "--verify")
-	} else {
-		args = append(args, "--verify=false")
-	}
-	if rateLimit > 0 {
-		args = append(args, "--rate-limit", fmt.Sprintf("%d", rateLimit))
-	}
-	return CommandDef{
-		Name:           "migrate start with options",
-		Args:           args,
-		ExpectSuccess:  true,
-		Timeout:        300 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// MigrateStartWithDeleteSourceCommand returns a command to migrate and delete source data.
-func MigrateStartWithDeleteSourceCommand(sourceURL, destURL string) CommandDef {
-	return CommandDef{
-		Name: "migrate start with delete-source",
-		Args: []string{
-			"migrate", "start",
-			"--source", sourceURL,
-			"--dest", destURL,
-			"--delete-source",
-			"--verify",
-		},
-		ExpectSuccess:  true,
-		Timeout:        300 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// MigrateStartFollowCommand returns a command to start migration and follow progress.
-func MigrateStartFollowCommand(sourceURL, destURL string) CommandDef {
-	return CommandDef{
-		Name:           "migrate start follow",
-		Args:           []string{"migrate", "start", "--source", sourceURL, "--dest", destURL, "--follow"},
-		ExpectSuccess:  true,
-		Timeout:        600 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// MigrateStatusCommand returns a command to check migration progress.
-func MigrateStatusCommand() CommandDef {
-	return CommandDef{
-		Name:           "migrate status",
-		Args:           []string{"migrate", "status"},
-		ExpectSuccess:  true,
-		Timeout:        15 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// MigrateStatusJSONCommand returns a command to check migration progress with JSON output.
-func MigrateStatusJSONCommand() CommandDef {
-	return CommandDef{
-		Name:           "migrate status json",
-		Args:           []string{"migrate", "status", "--output", "json"},
-		ExpectSuccess:  true,
-		Timeout:        15 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// MigrateCancelCommand returns a command to cancel ongoing migration.
-func MigrateCancelCommand() CommandDef {
-	return CommandDef{
-		Name:           "migrate cancel",
-		Args:           []string{"migrate", "cancel"},
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// MigrateCancelWithRollbackCommand returns a command to cancel migration with rollback.
-func MigrateCancelWithRollbackCommand() CommandDef {
-	return CommandDef{
-		Name:           "migrate cancel with rollback",
-		Args:           []string{"migrate", "cancel", "--rollback"},
-		ExpectSuccess:  true,
-		Timeout:        120 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// MigrateStartMissingSourceCommand returns a command that should fail due to missing source.
-func MigrateStartMissingSourceCommand() CommandDef {
-	return CommandDef{
-		Name:           "migrate start missing source",
-		Args:           []string{"migrate", "start", "--dest", "memory://"},
-		ExpectSuccess:  false,
-		Timeout:        10 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// MigrateStartMissingDestCommand returns a command that should fail due to missing destination.
-func MigrateStartMissingDestCommand() CommandDef {
-	return CommandDef{
-		Name:           "migrate start missing dest",
-		Args:           []string{"migrate", "start", "--source", "memory://"},
-		ExpectSuccess:  false,
-		Timeout:        10 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// MigrateStartInvalidURLCommand returns a command that should fail due to invalid URL.
-func MigrateStartInvalidURLCommand() CommandDef {
-	return CommandDef{
-		Name:           "migrate start invalid url",
-		Args:           []string{"migrate", "start", "--source", "invalid-url", "--dest", "memory://"},
-		ExpectSuccess:  false,
-		Timeout:        10 * time.Second,
-		SkipTransports: clusterOpsTransportsToSkip,
-	}
-}
-
-// =============================================================================
 // Upgrade Commands
 // =============================================================================
 
@@ -565,17 +419,6 @@ func RebalanceHelpCommand() CommandDef {
 	}
 }
 
-// MigrateHelpCommand returns a command to show migrate help.
-func MigrateHelpCommand() CommandDef {
-	return CommandDef{
-		Name:          "migrate help",
-		Args:          []string{"migrate", "--help"},
-		ExpectSuccess: true,
-		ExpectOutput:  []string{"start", "status", "cancel"},
-		Timeout:       10 * time.Second,
-	}
-}
-
 // UpgradeHelpCommand returns a command to show upgrade help.
 func UpgradeHelpCommand() CommandDef {
 	return CommandDef{
@@ -605,13 +448,6 @@ func RebalanceHelpSuite() []CommandDef {
 	}
 }
 
-// MigrateHelpSuite returns help commands for migrate operations.
-func MigrateHelpSuite() []CommandDef {
-	return []CommandDef{
-		MigrateHelpCommand(),
-	}
-}
-
 // UpgradeHelpSuite returns help commands for upgrade operations.
 func UpgradeHelpSuite() []CommandDef {
 	return []CommandDef{
@@ -631,15 +467,6 @@ func NodeErrorSuite() []CommandDef {
 func RebalanceErrorSuite() []CommandDef {
 	return []CommandDef{
 		RebalanceStatusMissingOperationCommand(),
-	}
-}
-
-// MigrateErrorSuite returns error case commands for migrate operations.
-func MigrateErrorSuite() []CommandDef {
-	return []CommandDef{
-		MigrateStartMissingSourceCommand(),
-		MigrateStartMissingDestCommand(),
-		MigrateStartInvalidURLCommand(),
 	}
 }
 
@@ -994,96 +821,6 @@ func TestRebalanceErrors(t *testing.T) {
 }
 
 // =============================================================================
-// Migrate Tests
-// =============================================================================
-
-// TestMigrateStart tests starting data migration.
-func TestMigrateStart(t *testing.T) {
-	RunForAllTransports(t, "MigrateStart", func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		sourceURL := "memory://"
-		destURL := "memory://"
-
-		cmd := MigrateStartCommand(sourceURL, destURL)
-		runner.RunAndAssert(cmd)
-	})
-}
-
-// TestMigrateStartWithOptions tests starting migration with custom options.
-func TestMigrateStartWithOptions(t *testing.T) {
-	RunForAllTransports(t, "MigrateStartWithOptions", func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		sourceURL := "memory://"
-		destURL := "memory://"
-
-		cmd := MigrateStartWithOptionsCommand(sourceURL, destURL, 500, 2, true, 1024)
-		runner.RunAndAssert(cmd)
-	})
-}
-
-// TestMigrateStatus tests checking migration progress.
-func TestMigrateStatus(t *testing.T) {
-	RunForAllTransports(t, "MigrateStatus", func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		cmd := MigrateStatusCommand()
-		// This may fail if no migration is active, which is expected
-		runner.Run(cmd)
-	})
-}
-
-// TestMigrateStatusJSON tests checking migration progress with JSON output.
-func TestMigrateStatusJSON(t *testing.T) {
-	RunForAllTransports(t, "MigrateStatusJSON", func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		cmd := MigrateStatusJSONCommand()
-		// This may fail if no migration is active, which is expected
-		runner.Run(cmd)
-	})
-}
-
-// TestMigrateCancel tests cancelling ongoing migration.
-func TestMigrateCancel(t *testing.T) {
-	RunForAllTransports(t, "MigrateCancel", func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		cmd := MigrateCancelCommand()
-		// This may fail if no migration is active, which is expected
-		runner.Run(cmd)
-	})
-}
-
-// TestMigrateCancelWithRollback tests cancelling migration with rollback.
-func TestMigrateCancelWithRollback(t *testing.T) {
-	RunForAllTransports(t, "MigrateCancelWithRollback", func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		cmd := MigrateCancelWithRollbackCommand()
-		// This may fail if no migration is active, which is expected
-		runner.Run(cmd)
-	})
-}
-
-// TestMigrateHelp tests showing migrate command help.
-func TestMigrateHelp(t *testing.T) {
-	RunForAllTransports(t, "MigrateHelp", func(t *testing.T, runner *TestRunner) {
-		suite := MigrateHelpSuite()
-		runner.RunSuite(suite)
-	})
-}
-
-// TestMigrateErrors tests error handling for migrate commands.
-func TestMigrateErrors(t *testing.T) {
-	RunForAllTransports(t, "MigrateErrors", func(t *testing.T, runner *TestRunner) {
-		suite := MigrateErrorSuite()
-		runner.RunSuite(suite)
-	})
-}
-
-// =============================================================================
 // Upgrade Tests
 // =============================================================================
 
@@ -1292,28 +1029,6 @@ func TestNodeManagementLifecycle(t *testing.T) {
 	})
 }
 
-// TestMigrationLifecycle tests a complete migration lifecycle.
-func TestMigrationLifecycle(t *testing.T) {
-	RunForAllTransports(t, "MigrationLifecycle", func(t *testing.T, runner *TestRunner) {
-		runner.RequireClusterOpsAvailable()
-
-		sourceURL := "memory://"
-		destURL := "memory://"
-
-		// Start migration
-		startCmd := MigrateStartCommand(sourceURL, destURL)
-		runner.RunAndAssert(startCmd)
-
-		// Check status
-		statusCmd := MigrateStatusCommand()
-		runner.Run(statusCmd)
-
-		// Cancel (cleanup)
-		cancelCmd := MigrateCancelCommand()
-		runner.Run(cancelCmd)
-	})
-}
-
 // TestUpgradeLifecycle tests a complete upgrade lifecycle.
 func TestUpgradeLifecycle(t *testing.T) {
 	RunForTransports(t, "UpgradeLifecycle", clusterOpsTransportsToSkip, func(t *testing.T, runner *TestRunner) {
@@ -1341,7 +1056,6 @@ func TestAllClusterOpsHelp(t *testing.T) {
 		helpCommands := []CommandDef{
 			NodeHelpCommand(),
 			RebalanceHelpCommand(),
-			MigrateHelpCommand(),
 			UpgradeHelpCommand(),
 		}
 		runner.RunSuite(helpCommands)
@@ -1359,9 +1073,6 @@ func TestAllClusterOpsErrors(t *testing.T) {
 			NodeAddMissingArgsCommand(),
 			NodeRemoveNonexistentCommand(),
 			RebalanceStatusMissingOperationCommand(),
-			MigrateStartMissingSourceCommand(),
-			MigrateStartMissingDestCommand(),
-			MigrateStartInvalidURLCommand(),
 			UpgradeStartMissingVersionCommand(),
 		}
 		runner.RunSuite(errorCommands)

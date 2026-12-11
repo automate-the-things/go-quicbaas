@@ -1,0 +1,216 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package tenantpolicy
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
+)
+
+// memResolver gives each tenant its own in-memory go-qrdb KV store; err, when
+// set, is every Resolve's answer.
+type memResolver struct {
+	mu     sync.Mutex
+	stores map[string]qrdbsdk.KVStore
+	calls  int
+	err    error
+}
+
+func newMemResolver() *memResolver {
+	return &memResolver{stores: make(map[string]qrdbsdk.KVStore)}
+}
+
+func (r *memResolver) Resolve(_ context.Context, tenantID string) (qrdbsdk.KVStore, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	if r.err != nil {
+		return nil, r.err
+	}
+	s, ok := r.stores[tenantID]
+	if !ok {
+		s = qrdbsdk.NewMemoryKVStore()
+		r.stores[tenantID] = s
+	}
+	return s, nil
+}
+
+// hmacKey stands in for go-xkms: one key for every tenant.
+type hmacKey []byte
+
+func (k hmacKey) Sign(_ context.Context, _ string, payload []byte) (string, []byte, error) {
+	m := hmac.New(sha256.New, k)
+	m.Write(payload)
+	return "test", m.Sum(nil), nil
+}
+
+func (k hmacKey) Verify(ctx context.Context, tenant, _ string, payload, sig []byte) error {
+	_, want, _ := k.Sign(ctx, tenant, payload)
+	if !hmac.Equal(want, sig) {
+		return errors.New("mismatch")
+	}
+	return nil
+}
+
+var testKey = hmacKey("tenantpolicy-test-key")
+
+func newProvider(t *testing.T) (*Provider, *policy.Store, *memResolver) {
+	t.Helper()
+	engine, err := kinds.New(testKey)
+	if err != nil {
+		t.Fatalf("kinds.New: %v", err)
+	}
+	r := newMemResolver()
+	store, err := policy.NewStore(r, engine)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	p, err := New(store)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return p, store, r
+}
+
+func putSigned(t *testing.T, store *policy.Store, kind policy.Kind, spec string) {
+	t.Helper()
+	ctx := context.Background()
+	sd, err := policy.Sign(ctx, testKey, policy.Document{
+		Kind: kind, Name: DocumentName, Tenant: "acme", Version: 1, Spec: json.RawMessage(spec),
+	})
+	if err != nil {
+		t.Fatalf("Sign %s: %v", kind, err)
+	}
+	if err := store.Put(ctx, "acme", sd); err != nil {
+		t.Fatalf("Put %s: %v", kind, err)
+	}
+}
+
+func TestNewRefusesNilStore(t *testing.T) {
+	if _, err := New(nil); !errors.Is(err, ErrNoStore) {
+		t.Fatalf("New(nil) error = %v, want ErrNoStore", err)
+	}
+}
+
+func TestLookupAbsentDocumentDefers(t *testing.T) {
+	p, _, r := newProvider(t)
+	ctx := context.Background()
+
+	if s, err := p.LookupSandboxPolicy(ctx, "acme"); s != nil || err != nil {
+		t.Fatalf("LookupSandboxPolicy(acme) = %v, %v; want nil, nil", s, err)
+	}
+	if tp, err := p.LookupTrustPolicy(ctx, "acme"); tp != nil || err != nil {
+		t.Fatalf("LookupTrustPolicy(acme) = %v, %v; want nil, nil", tp, err)
+	}
+
+	r.mu.Lock()
+	r.calls = 0
+	r.mu.Unlock()
+	if s, err := p.LookupSandboxPolicy(ctx, ""); s != nil || err != nil {
+		t.Fatalf("LookupSandboxPolicy(\"\") = %v, %v; want nil, nil", s, err)
+	}
+	if tp, err := p.LookupTrustPolicy(ctx, ""); tp != nil || err != nil {
+		t.Fatalf("LookupTrustPolicy(\"\") = %v, %v; want nil, nil", tp, err)
+	}
+	if r.calls != 0 {
+		t.Fatalf("resolver called %d times for no tenant, want 0", r.calls)
+	}
+}
+
+func TestLookupReadsSignedDocuments(t *testing.T) {
+	p, store, _ := newProvider(t)
+	ctx := context.Background()
+	putSigned(t, store, policy.KindTrust, `{"policy":"pinned"}`)
+	putSigned(t, store, policy.KindSandbox, `{"policy":"required"}`)
+
+	tp, err := p.LookupTrustPolicy(ctx, "acme")
+	if err != nil || tp == nil || *tp != orchestration.TrustPolicyPinned {
+		t.Fatalf("LookupTrustPolicy = %v, %v; want pinned", tp, err)
+	}
+	sp, err := p.LookupSandboxPolicy(ctx, "acme")
+	if err != nil || sp == nil || *sp != orchestration.SandboxPolicyRequired {
+		t.Fatalf("LookupSandboxPolicy = %v, %v; want required", sp, err)
+	}
+	if got := p.TrustPolicy("acme"); got == nil || *got != orchestration.TrustPolicyPinned {
+		t.Fatalf("TrustPolicy(acme) = %v, want pinned", got)
+	}
+	if got := p.SandboxPolicy("acme"); got == nil || *got != orchestration.SandboxPolicyRequired {
+		t.Fatalf("SandboxPolicy(acme) = %v, want required", got)
+	}
+}
+
+func TestLookupRefusesUnverifiedDocument(t *testing.T) {
+	p, _, r := newProvider(t)
+	ctx := context.Background()
+	kv, err := r.Resolve(ctx, "acme")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	for kind, spec := range map[policy.Kind]string{
+		policy.KindTrust:   `{"policy":"opt-in"}`,
+		policy.KindSandbox: `{"policy":"opt-in"}`,
+	} {
+		raw, err := json.Marshal(policy.SignedDocument{
+			Document: policy.Document{
+				Kind: kind, Name: DocumentName, Tenant: "acme", Version: 1, Spec: json.RawMessage(spec),
+			},
+			KeyID:     "test",
+			Signature: []byte("forged"),
+		})
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		if err := kv.Put(ctx, "policy/"+string(kind)+"/"+DocumentName, raw); err != nil {
+			t.Fatalf("kv.Put: %v", err)
+		}
+	}
+
+	if tp, err := p.LookupTrustPolicy(ctx, "acme"); err == nil || tp != nil {
+		t.Fatalf("LookupTrustPolicy = %v, %v; want nil and an error", tp, err)
+	}
+	if sp, err := p.LookupSandboxPolicy(ctx, "acme"); err == nil || sp != nil {
+		t.Fatalf("LookupSandboxPolicy = %v, %v; want nil and an error", sp, err)
+	}
+	if got := p.TrustPolicy("acme"); got == nil || *got != orchestration.TrustPolicyMeasured {
+		t.Fatalf("TrustPolicy(acme) = %v, want the strictest, measured", got)
+	}
+	if got := p.SandboxPolicy("acme"); got == nil || *got != orchestration.SandboxPolicyRequired {
+		t.Fatalf("SandboxPolicy(acme) = %v, want the strictest, required", got)
+	}
+}
+
+func TestLookupStoreErrorRefuses(t *testing.T) {
+	p, _, r := newProvider(t)
+	ctx := context.Background()
+	sentinel := errors.New("store unavailable")
+	r.err = sentinel
+
+	if _, err := p.LookupTrustPolicy(ctx, "acme"); !errors.Is(err, sentinel) {
+		t.Fatalf("LookupTrustPolicy error = %v, want the resolver's", err)
+	}
+	if _, err := p.LookupSandboxPolicy(ctx, "acme"); !errors.Is(err, sentinel) {
+		t.Fatalf("LookupSandboxPolicy error = %v, want the resolver's", err)
+	}
+}

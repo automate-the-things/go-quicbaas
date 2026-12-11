@@ -46,7 +46,6 @@ export type ViewID =
   | 'certificates'
   | 'trust'
   | 'crypto'
-  | 'dek'
   | 'dynamic-secrets'
   | 'barrier'
   | 'tenant-barrier'
@@ -91,7 +90,6 @@ const viewHashPaths: Partial<Record<ViewID, string>> = {
   certificates:  '/certificates',
   trust:         '/trust',
   crypto:        '/crypto',
-  dek:           '/dek',
   'dynamic-secrets': '/dynamic-secrets',
   barrier:       '/barrier',
   'tenant-barrier': '/tenant-barrier',
@@ -147,7 +145,6 @@ const routeToViewID: Partial<Record<RouteName, ViewID>> = {
   certificates:     'certificates',
   trust:            'trust',
   crypto:           'crypto',
-  dek:              'dek',
   'dynamic-secrets': 'dynamic-secrets',
   barrier:          'barrier',
   'tenant-barrier': 'tenant-barrier',

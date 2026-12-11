@@ -62,7 +62,7 @@ type ProjectService interface {
 
 	// AuthorizeFleetNode verifies that agentID holds at least requiredRole in projectID.
 	// Returns ProjectAccessDeniedError if the agent lacks the required role.
-	// Returns nil when the project has no role matrix (legacy unscoped behaviour).
+	// A project with no role matrix admits no agent.
 	AuthorizeFleetNode(ctx context.Context, req *AuthorizeFleetNodeRequest) error
 
 	// GrantFleetNodeRole sets or updates the role for agentID in projectID.
