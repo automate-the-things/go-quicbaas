@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -246,6 +247,28 @@ func TestRunGCOperation_UndatableOrphanIsKept(t *testing.T) {
 	assert.Equal(t, int64(1), op.ObjectsScanned)
 	assert.Equal(t, int64(0), op.ObjectsDeleted)
 	assert.True(t, gcHas(st, "ref-undated"))
+}
+
+// A backend that reports no object ages (go-qrdb's store records none) fails
+// the run with GarbageCollectionAgeUnsupportedError: it never reports a
+// collection it could not do.
+func TestRunGCOperation_BackendWithoutAgesFailsTheOperation(t *testing.T) {
+	svc, _, backendMgr := createTestAdminService(t)
+	st := newObjstoreMockStorage()
+	gcPutObject(t, st, "ref-old-orphan", 10, time.Now().Add(-3*time.Hour))
+	// The wrapper hides GetMetadata.
+	backendMgr.AddBackend("backend-ageless", struct{ objectstore.Store }{st}, &catalog.BackendConfig{Type: "memory"})
+
+	op := gcOp("gc-ageless-001", "backend-ageless")
+	svc.runGCOperation(tenantctx.WithSystem(context.Background()), op)
+
+	assert.Equal(t, GCStatusFailed, op.Status)
+	assert.NotZero(t, op.CompletedAt)
+	assert.Contains(t, op.Error, "cannot read object ages")
+	assert.Contains(t, op.Error, "backend-ageless")
+	assert.Equal(t, int64(0), op.ObjectsScanned)
+	assert.Equal(t, int64(0), op.ObjectsDeleted)
+	assert.True(t, gcHas(st, "ref-old-orphan"))
 }
 
 func TestRunGCOperation_ReplicaLocationIsReferenced(t *testing.T) {

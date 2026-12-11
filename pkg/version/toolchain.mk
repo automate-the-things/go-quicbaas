@@ -46,6 +46,10 @@ OPENCODE_SHA256_AARCH64 := dabc62db332545a43a8fa176fefd99294527ddf44d882772a6a9b
 GH_VERSION := v2.106.1
 GH_SHA256_X86_64 := 1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
 GH_SHA256_AARCH64 := b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024
+# gitleaks, the credential scanner the worker image carries for the ai-native diff guard; the version CI runs.
+GITLEAKS_VERSION := v8.30.1
+GITLEAKS_SHA256_X86_64 := 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+GITLEAKS_SHA256_AARCH64 := e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
 # protoc, so a project with .proto files regenerates code inside the worker image.
 PROTOC_VERSION := 36.2
 PROTOC_SHA256_X86_64 := 121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278
