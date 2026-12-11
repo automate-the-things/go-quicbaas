@@ -1,6 +1,6 @@
 # Accounts — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-10
 > How to pool provider accounts, cap their spend and read what the work cost, in the order you do it. Feature folder: `docs/accounts/`. Conflicts with this document are defects.
 
 A pooled account is one provider login (a `claude`, `codex` or `opencode`
@@ -9,6 +9,23 @@ several, and each spawn takes the one with the most headroom. The design is in
 [architecture.md](architecture.md); every flag is in [cli.md](cli.md).
 
 The examples use the tenant `acme` and the server `quicbaas.example.com`.
+
+## First login: the default accounts
+
+A default install creates one default account for each frontier provider
+(Anthropic and OpenAI), with status `awaiting_credential`. At first login, give
+each its credential, for example a long-lived token:
+
+- In the web UI, the **Accounts** page opens on **Set up your provider
+  accounts**: one write-only field per account awaiting its credential. Save
+  sends it to the secret store, the account turns `active` and leaves the list.
+  Until every account has its credential, every other page shows a **Set up
+  your provider accounts** banner that names them and links to that step.
+- On the command line, `quicbaas --tenant acme account setup` asks for each in
+  turn ([cli.md](cli.md)). `quicbaas auth login` names the accounts still
+  awaiting a credential, on stderr, and points at this command.
+
+Neither shows the credential again. Replace it later with a rotate (step 6).
 
 ## 1. Store the credential as a tenant secret
 
