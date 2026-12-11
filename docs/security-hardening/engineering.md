@@ -1321,8 +1321,9 @@ package refuse: fix the change instead.
 Two refusals the gate pins as behaviour, not failures:
 
 - Webhook HMAC secrets shorter than 14 bytes (112 bits, the FIPS 140-3 HMAC
-  key floor) are refused in every mode, at configuration time with
-  `sdlc.WebhookSecretTooShortError` and at verification, so a binding that
+  key floor, `sdlc.MinWebhookSecretBytes`) are refused in every mode: at
+  configuration time as an `sdlc.InvalidInputError` on `secret`, and at
+  verification as an `sdlc.WebhookUnverifiedError`, so a binding that
   works without FIPS cannot start failing when `fips140=only` is turned on.
 - RSA-PSS signing refuses a salt longer than the hash in FIPS mode with
   `kms.ErrPSSSaltLength` (FIPS 186-5 caps it at the hash length).
