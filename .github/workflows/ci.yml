@@ -2004,9 +2004,12 @@ jobs:
       - name: Code review workflow tests (v5.19.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
-      - name: Claude review workflow tests (code-review-claude v1.2.1)
+      - name: Claude review workflow tests (code-review-claude v1.3.2)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
+      - name: Code review workflow tests (v5.20.3)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5200-tests.py .github/workflows/code-review.yml
       # The hold step, the guard, CI Gate's held step and automerge's restart, run under bash (ci-template v1.70).
       - name: Held run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -4239,8 +4242,18 @@ jobs:
       # test binary pre-built in it, is built once here where the integration
       # image is handed over; make integration-images finds the integration
       # image in the layer cache and builds the test-runner service on top.
+      # go-quicbaas (ci budget 12-11): only when the Integration shards run
+      # in this run; the condition after the hosted term is the integration
+      # job's own event, label, draft, path and merge-queue terms. Only the
+      # shards load the test-runner image and the handed-over integration
+      # image, so a run whose shards skip (a pull request without ci:full)
+      # builds the integration image alone, as it did before #3002, and
+      # saves the 10 to 15 minutes of pre-build and upload on its critical
+      # path. The pre-build is no gate (a compile error does not fail the
+      # image); every merge_group run still builds and hands over both.
       - name: Build the test-runner image once (#3002)
-        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' }}
+        id: test-runner
+        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
         run: |
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
           make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" IT_TEST_IMAGE="$IT_TEST_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
@@ -4252,7 +4265,7 @@ jobs:
 
       - name: Hand the integration image to the run's jobs
         id: save
-        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' }}
+        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && steps.test-runner.outcome == 'success' }}
         run: |
           mkdir -p "$RUNNER_TEMP/handoff-it"
           id=$(scripts/ci-image-cache.sh save it "$RUNNER_TEMP/handoff-it/it.tar")
