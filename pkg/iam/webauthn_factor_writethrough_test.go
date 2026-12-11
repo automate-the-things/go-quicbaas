@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -26,6 +27,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/webauthnstores"
 )
 
@@ -375,9 +377,9 @@ func TestWriteThroughSave_EnrollsLoginResolvableFactor(t *testing.T) {
 	if req.Type != string(qrdbtransport.FactorTypeFIDO2) {
 		t.Errorf("factor type = %q, want %q", req.Type, qrdbtransport.FactorTypeFIDO2)
 	}
-	wantKey := base64.RawURLEncoding.EncodeToString(credID)
-	if string(req.Credential) != wantKey {
-		t.Errorf("factor credential = %q, want the base64url credential id %q", req.Credential, wantKey)
+	// Raw credential-ID bytes, no text encoding (maintainer decision 2026-12-11).
+	if !bytes.Equal(req.Credential, credID) {
+		t.Errorf("factor credential = %x, want the raw credential id %x", req.Credential, credID)
 	}
 	if req.Label != "alice's yubikey" {
 		t.Errorf("factor label = %q, want the WebAuthn display name", req.Label)
@@ -404,12 +406,28 @@ func TestWriteThroughSave_EnrollsLoginResolvableFactor(t *testing.T) {
 	}
 }
 
+// absentAsNilKV reports a missing key as (nil, nil), the kvstore.KVStore
+// convention: the pinned go-qrdb factor service decides its guarded writes on
+// that or its own typed not-found, and fails the decision on any other error.
+type absentAsNilKV struct {
+	*routingTestKV
+}
+
+func (k *absentAsNilKV) Get(ctx context.Context, key string) ([]byte, error) {
+	v, err := k.routingTestKV.Get(ctx, key)
+	var qe *dberrors.QBError
+	if errors.As(err, &qe) && qe.Code == dberrors.ErrNotFound {
+		return nil, nil
+	}
+	return v, err
+}
+
 func TestWriteThroughSave_TenantRoutedFactorResolvesForSameTenantOnly(t *testing.T) {
 	kv := newRoutingTestKV()
 	kv.barrierTenant("tenant-a")
 	kv.barrierTenant("tenant-b")
 
-	svc, err := qrdbsdk.NewUserAuthFactorService(qrdbsdk.UserAuthFactorServiceConfig{KV: kv})
+	svc, err := qrdbsdk.NewUserAuthFactorService(qrdbsdk.UserAuthFactorServiceConfig{KV: &absentAsNilKV{routingTestKV: kv}})
 	if err != nil {
 		t.Fatalf("NewUserAuthFactorService: %v", err)
 	}
@@ -424,7 +442,7 @@ func TestWriteThroughSave_TenantRoutedFactorResolvesForSameTenantOnly(t *testing
 		t.Fatalf("Save tenant A credential: %v", err)
 	}
 
-	lookupKey := []byte(webAuthnCredentialLookupKey(credID))
+	lookupKey := append([]byte(nil), credID...)
 	login, err := factors.LoginAuthFactor(ctxA, &qrdbtransport.AuthFactorLoginRequest{
 		Type:      string(qrdbtransport.FactorTypeFIDO2),
 		LookupKey: lookupKey,

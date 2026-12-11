@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
@@ -99,4 +100,21 @@ func SeedAccount(t testing.TB, users webauthn.UserStore, id uint64, email, displ
 		t.Fatal("webauthnstores: SeedAccount: users store was not built by NewStores or NewTenantStores")
 	}
 	b.client.Seed(id, b.tenantID, email, displayName)
+}
+
+// SetAccountLifecycle moves a seeded account to the given lifecycle state on
+// the qrdb account record, which is where the pinned go-qrdb keeps it: the
+// WebAuthn user store reads the state from there, not from a saved WebAuthn
+// user.
+func SetAccountLifecycle(t testing.TB, users webauthn.UserStore, id uint64, state qrdbsdk.Lifecycle) {
+	t.Helper()
+	backingMu.Lock()
+	b, ok := backings[users]
+	backingMu.Unlock()
+	if !ok {
+		t.Fatal("webauthnstores: SetAccountLifecycle: users store was not built by NewStores or NewTenantStores")
+	}
+	if err := b.client.setLifecycle(id, state); err != nil {
+		t.Fatalf("webauthnstores: SetAccountLifecycle(%d, %s): %v", id, state, err)
+	}
 }
