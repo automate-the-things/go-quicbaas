@@ -231,3 +231,35 @@ func TestPolicyEvaluator_UnavailableServiceRefusesIntake(t *testing.T) {
 		t.Fatalf("err = %v, want documents.ErrUnavailable", err)
 	}
 }
+
+// TestPolicyEvaluator_KMSDisabledAdmitsByGoDefault: a node whose configuration
+// disables KMS can hold no signed document, so intake is decided by the Go
+// default rather than refused.
+func TestPolicyEvaluator_KMSDisabledAdmitsByGoDefault(t *testing.T) {
+	s := &Server{config: &config.Config{}}
+	s.config.KMS.Enabled = false
+	_, err := policyEvaluator{s: s}.Evaluate(context.Background(), "acme", policy.KindAdmission, "proj-1", nil)
+	if !errors.Is(err, policy.ErrNotFound) {
+		t.Fatalf("err = %v, want policy.ErrNotFound", err)
+	}
+	gate := admission.Gate{Docs: policyEvaluator{s: s}}
+	project := &orchestration.Project{ID: "proj-1", TenantID: "acme"}
+	task := &orchestration.Task{ID: "t1"}
+	want := orchestration.AdmitIntake(project, nil, task)
+	got := gate.AdmitIntake(context.Background(), "acme", "proj-1", project, nil, task)
+	if !errors.Is(got, want) && (got != nil || want != nil) {
+		t.Fatalf("AdmitIntake = %v, want the Go default %v", got, want)
+	}
+}
+
+// TestPolicyEvaluator_KMSEnabledWithoutManagerRefuses: KMS is configured but
+// the key manager is not up, so the document service is unavailable and
+// intake refuses.
+func TestPolicyEvaluator_KMSEnabledWithoutManagerRefuses(t *testing.T) {
+	s := &Server{config: &config.Config{}}
+	s.config.KMS.Enabled = true
+	_, err := policyEvaluator{s: s}.Evaluate(context.Background(), "acme", policy.KindAdmission, "proj-1", nil)
+	if !errors.Is(err, documents.ErrUnavailable) || errors.Is(err, policy.ErrNotFound) {
+		t.Fatalf("err = %v, want documents.ErrUnavailable only", err)
+	}
+}
