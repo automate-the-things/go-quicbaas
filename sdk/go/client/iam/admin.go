@@ -142,6 +142,10 @@ type CreateAdminAssignmentRequest struct {
 	// TenantID is the tenant context (if applicable).
 	TenantID string `json:"tenant_id,omitempty"`
 
+	// TenantIDs are the tenants the assignment applies to. They are distinct
+	// from TenantID, which is only the request's tenant context.
+	TenantIDs []string `json:"tenant_ids,omitempty"`
+
 	// Scope is the administrative scope.
 	Scope AdminScope `json:"admin_role"`
 
@@ -181,6 +185,10 @@ type CreateAdminAssignmentRequest struct {
 
 // UpdateAdminAssignmentRequest contains parameters for updating an admin assignment.
 type UpdateAdminAssignmentRequest struct {
+	// TenantIDs are the new tenants the assignment applies to (replaces
+	// existing). Nil leaves the tenant scope unchanged.
+	TenantIDs []string `json:"tenant_ids,omitempty"`
+
 	// Permissions are the new permissions (replaces existing).
 	Permissions []string `json:"permissions,omitempty"`
 
