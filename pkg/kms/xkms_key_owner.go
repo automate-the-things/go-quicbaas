@@ -455,6 +455,11 @@ func (kb *XKMSBackend) rollbackUnclaimedXKMSKey(ctx context.Context, attrs *kcty
 	if delErr := kb.xkmsDeleteKey(cleanupCtx, &cleanup); delErr != nil && !errors.Is(delErr, xkms.ErrKeyNotFound) {
 		return errors.Join(claimErr, &XKMSKeyOwnershipError{Op: "roll back", Name: attrs.CN, Err: delErr})
 	}
+	// The exportability record is written before the claim; a key that was
+	// rolled back leaves none behind.
+	if forgetErr := kb.forgetXKMSKeyExportable(cleanupCtx, kb.xkmsKeyIdentity(attrs)); forgetErr != nil {
+		return errors.Join(claimErr, forgetErr)
+	}
 	return claimErr
 }
 

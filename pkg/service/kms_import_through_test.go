@@ -55,7 +55,21 @@ import (
 func realKMSManagerForTest(t *testing.T) (*kms.KMSService, func()) {
 	t.Helper()
 
+	manager, _, cleanup := realKMSManagerWithKeyNameStoreForTest(t)
+	return manager, cleanup
+}
+
+// realKMSManagerWithKeyNameStoreForTest is realKMSManagerForTest that also
+// returns the persistent key store the XKMSBackend keeps its key records in,
+// so a test can stand up a second manager over the same records, as a
+// restarted node does.
+func realKMSManagerWithKeyNameStoreForTest(t *testing.T) (*kms.KMSService, xkmssdk.StorageBackend, func()) {
+	t.Helper()
+
 	dbxkms.Reset()
+
+	keyNames, err := xkmssdk.NewMemoryBackend()
+	require.NoError(t, err)
 
 	keyStorage, err := xkmssdk.NewMemoryBackend()
 	require.NoError(t, err)
@@ -80,9 +94,18 @@ func realKMSManagerForTest(t *testing.T) (*kms.KMSService, func()) {
 		Logger:         newMockLogger(),
 	}))
 
+	return kmsManagerOverKeyNameStore(t, keyNames), keyNames, func() { dbxkms.Reset() }
+}
+
+// kmsManagerOverKeyNameStore builds a KMS manager whose software XKMSBackend
+// keeps its key records in keyNames.
+func kmsManagerOverKeyNameStore(t *testing.T, keyNames xkmssdk.StorageBackend) *kms.KMSService {
+	t.Helper()
+
 	backend, err := kms.NewXKMSBackend(&kms.XKMSBackendConfig{
-		BackendType: config.BackendTypeSoftware,
-		Logger:      newMockLogger(),
+		BackendType:  config.BackendTypeSoftware,
+		Logger:       newMockLogger(),
+		KeyNameStore: keyNames,
 	})
 	require.NoError(t, err)
 
@@ -91,8 +114,7 @@ func realKMSManagerForTest(t *testing.T) (*kms.KMSService, func()) {
 
 	manager, err := kms.NewKMSService(&kms.KMSServiceOptions{Registry: registry})
 	require.NoError(t, err)
-
-	return manager, func() { dbxkms.Reset() }
+	return manager
 }
 
 // TestImportKey_ThroughServiceToRealKMS_SignsWithTheImportedKey proves the
@@ -177,21 +199,10 @@ func TestImportKey_ThroughServiceToRealKMS_RefusesContradictoryAttributes(t *tes
 // secondKMSManagerForTest builds another manager over the go-xkms state the
 // first one wrote. Its metadata cache is empty, so whatever it knows about a
 // key comes from go-xkms, not from the copy the import left behind.
-func secondKMSManagerForTest(t *testing.T) *kms.KMSService {
+func secondKMSManagerForTest(t *testing.T, keyNames xkmssdk.StorageBackend) *kms.KMSService {
 	t.Helper()
 
-	backend, err := kms.NewXKMSBackend(&kms.XKMSBackendConfig{
-		BackendType: config.BackendTypeSoftware,
-		Logger:      newMockLogger(),
-	})
-	require.NoError(t, err)
-
-	registry := kms.NewBackendRegistry(nil)
-	require.NoError(t, registry.Register("software", backend, 100))
-
-	manager, err := kms.NewKMSService(&kms.KMSServiceOptions{Registry: registry})
-	require.NoError(t, err)
-	return manager
+	return kmsManagerOverKeyNameStore(t, keyNames)
 }
 
 // newXKMSRecords returns the go-xkms key records present in after and not in
@@ -230,17 +241,23 @@ func importWrappingKey(t *testing.T, manager *kms.KMSService, keyID string) {
 // requireExportFollowsRecord exports keyID through a service over a second
 // manager, whose metadata is rebuilt from go-xkms rather than taken from the
 // import's cached copy, and requires the outcome the go-xkms record dictates.
-func requireExportFollowsRecord(t *testing.T, keyID, wrappingKeyID string, exportable bool) {
+func requireExportFollowsRecord(t *testing.T, keyNames xkmssdk.StorageBackend, keyID, wrappingKeyID string, exportable bool) {
 	t.Helper()
 
-	svc := newKMSService(secondKMSManagerForTest(t), newMockLogger())
-	_, err := svc.ExportKey(systemTenantCtx(), &ExportKeyRequest{
+	restarted := secondKMSManagerForTest(t, keyNames)
+	recorded, err := restarted.KeyExportable(systemTenantCtx(), keyID)
+	require.NoError(t, err)
+	require.Equal(t, exportable, recorded,
+		"a manager over the same key records must report the exportability the key was stored with")
+
+	svc := newKMSService(restarted, newMockLogger())
+	_, err = svc.ExportKey(systemTenantCtx(), &ExportKeyRequest{
 		KeyID:             keyID,
 		WrappingKeyID:     wrappingKeyID,
 		WrappingAlgorithm: "AES-KWP",
 	})
 	if exportable {
-		require.NoError(t, err, "go-xkms records the key as exportable, so export must succeed")
+		require.NoError(t, err, "the key is recorded as exportable, so export must succeed")
 		return
 	}
 	require.Error(t, err)
@@ -250,7 +267,7 @@ func requireExportFollowsRecord(t *testing.T, keyID, wrappingKeyID string, expor
 func TestImportKey_ThroughServiceToRealKMS_RecordsExportable(t *testing.T) {
 	for _, exportable := range []bool{true, false} {
 		t.Run(fmt.Sprintf("exportable=%t", exportable), func(t *testing.T) {
-			manager, cleanup := realKMSManagerForTest(t)
+			manager, keyNames, cleanup := realKMSManagerWithKeyNameStoreForTest(t)
 			defer cleanup()
 
 			svc := newKMSService(manager, newMockLogger())
@@ -279,14 +296,13 @@ func TestImportKey_ThroughServiceToRealKMS_RecordsExportable(t *testing.T) {
 
 			added := newXKMSRecords(before, after)
 			require.Len(t, added, 1, "the import must store exactly one go-xkms record")
-			require.Equal(t, exportable, added[0].Exportable,
-				"go-xkms must record the Exportable flag the import asked for")
 
 			recorded, err := manager.KeyExportable(ctx, keyName)
 			require.NoError(t, err)
-			require.Equal(t, exportable, recorded)
+			require.Equal(t, exportable, recorded,
+				"the backend must record the Exportable flag the import asked for")
 
-			requireExportFollowsRecord(t, keyName, wrappingKeyID, exportable)
+			requireExportFollowsRecord(t, keyNames, keyName, wrappingKeyID, exportable)
 		})
 	}
 }
@@ -294,7 +310,7 @@ func TestImportKey_ThroughServiceToRealKMS_RecordsExportable(t *testing.T) {
 func TestUnwrapKey_ThroughServiceToRealKMS_RecordsExportable(t *testing.T) {
 	for _, exportable := range []bool{true, false} {
 		t.Run(fmt.Sprintf("exportable=%t", exportable), func(t *testing.T) {
-			manager, cleanup := realKMSManagerForTest(t)
+			manager, keyNames, cleanup := realKMSManagerWithKeyNameStoreForTest(t)
 			defer cleanup()
 
 			svc := newKMSService(manager, newMockLogger())
@@ -330,14 +346,13 @@ func TestUnwrapKey_ThroughServiceToRealKMS_RecordsExportable(t *testing.T) {
 
 			added := newXKMSRecords(before, after)
 			require.Len(t, added, 1, "the unwrap must store exactly one go-xkms record")
-			require.Equal(t, exportable, added[0].Exportable,
-				"go-xkms must record the Exportable flag the unwrap asked for")
 
 			recorded, err := manager.KeyExportable(ctx, keyName)
 			require.NoError(t, err)
-			require.Equal(t, exportable, recorded)
+			require.Equal(t, exportable, recorded,
+				"the backend must record the Exportable flag the unwrap asked for")
 
-			requireExportFollowsRecord(t, keyName, wrappingKeyID, exportable)
+			requireExportFollowsRecord(t, keyNames, keyName, wrappingKeyID, exportable)
 		})
 	}
 }
