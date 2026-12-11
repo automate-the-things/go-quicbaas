@@ -133,50 +133,50 @@ func TestGRPCSealedWindowAuthBypass_Composition(t *testing.T) {
 			wantAudit:   1,
 			wantAuthz:   0,
 		},
+		// Maintainer decision 2026-12-11: go-quicbaas conforms to go-qrdb
+		// v0.58.7, whose gRPC sealed-window allowlist seals the status verbs
+		// and drops the ceremony status / claim RPCs. While sealed each is
+		// refused with the sealed error, on a fresh or an initialized daemon,
+		// before authorization is consulted.
 		{
-			name:        "sealed allowlisted status admitted",
+			name:        "sealed barrier status sealed error",
 			sealed:      true,
 			method:      "/qrdb.v1.QRDBService/BarrierStatus",
 			ctx:         context.Background(),
-			wantHandler: true,
-			wantCode:    codes.OK,
-			wantAudit:   1,
+			wantHandler: false,
+			wantCode:    codes.Unavailable,
+			wantAudit:   0,
 			wantAuthz:   0,
 		},
 		{
-			name:        "sealed pre-operational ceremony status admitted",
+			name:        "sealed pre-operational ceremony status sealed error",
 			sealed:      true,
 			method:      "/qrdb.v1.QRDBService/CeremonyStatus",
 			ctx:         context.Background(),
-			wantHandler: true,
-			wantCode:    codes.OK,
-			wantAudit:   1,
+			wantHandler: false,
+			wantCode:    codes.Unavailable,
+			wantAudit:   0,
 			wantAuthz:   0,
 		},
-		// Scope axis, end to end: the ceremony status / claim RPCs are
-		// ScopePreOperational. On an already-initialized (operational) sealed
-		// daemon the sealed-window interceptor still SERVES them — they stay on
-		// its allowlist — but the exemption has expired, so the authorization
-		// interceptor demands a token and the unauthenticated call is refused.
 		{
-			name:        "sealed operational ceremony status Unauthenticated",
+			name:        "sealed operational ceremony status sealed error",
 			sealed:      true,
 			operational: true,
 			method:      "/qrdb.v1.QRDBService/CeremonyStatus",
 			ctx:         context.Background(),
 			wantHandler: false,
-			wantCode:    codes.Unauthenticated,
+			wantCode:    codes.Unavailable,
 			wantAudit:   0,
 			wantAuthz:   0,
 		},
 		{
-			name:        "sealed operational claim-cert begin Unauthenticated",
+			name:        "sealed operational claim-cert begin sealed error",
 			sealed:      true,
 			operational: true,
 			method:      "/qrdb.v1.QRDBService/CeremonyClaimCertBegin",
 			ctx:         context.Background(),
 			wantHandler: false,
-			wantCode:    codes.Unauthenticated,
+			wantCode:    codes.Unavailable,
 			wantAudit:   0,
 			wantAuthz:   0,
 		},
