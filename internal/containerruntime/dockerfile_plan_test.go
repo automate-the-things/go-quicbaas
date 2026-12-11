@@ -415,7 +415,16 @@ func TestPlanDockerfile_WorkerImage(t *testing.T) {
 		}
 	}
 	require.Len(t, stageCopies, 2)
-	require.Len(t, heredocCopies, 2)
+	require.Len(t, heredocCopies, 3)
+
+	var guardConfig *buildStep
+	for i := range heredocCopies {
+		if heredocCopies[i].Dest == softwarefactoryworker.GitleaksGuardDir+"/gitleaks.toml" {
+			guardConfig = &heredocCopies[i]
+		}
+	}
+	require.NotNil(t, guardConfig, "the worker image writes the diff guard's gitleaks config")
+	assert.Contains(t, guardConfig.Content, "useDefault = true")
 
 	var devcache *buildStep
 	for i := range heredocCopies {
