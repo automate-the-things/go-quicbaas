@@ -131,6 +131,8 @@ import type {
   EmitAuthorizedResponse,
   VerifyAuthorizedRequest,
   VerifyAuthorizedResponse,
+  AddAuthorizedKeyRequest,
+  ListAuthorizedKeysRequest,
   CreateSSHKeyRequest,
   ImportSSHKeyRequest,
   SignRequest,
@@ -318,6 +320,18 @@ class WailsAuthorizedKeysClient implements SSHAuthorizedKeysClient {
     throw new Error('wails: ssh.authorized not available — use REST transport');
   }
   async verify(_req: VerifyAuthorizedRequest): Promise<VerifyAuthorizedResponse> {
+    throw new Error('wails: ssh.authorized not available — use REST transport');
+  }
+  async add(_req: AddAuthorizedKeyRequest): Promise<void> {
+    throw new Error('wails: ssh.authorized not available — use REST transport');
+  }
+  async list(_req?: ListAuthorizedKeysRequest): Promise<SSHAuthorizedEntry[]> {
+    throw new Error('wails: ssh.authorized not available — use REST transport');
+  }
+  async get(_scope: SSHScope, _owner: string, _name: string): Promise<SSHAuthorizedEntry> {
+    throw new Error('wails: ssh.authorized not available — use REST transport');
+  }
+  async remove(_scope: SSHScope, _owner: string, _name: string): Promise<void> {
     throw new Error('wails: ssh.authorized not available — use REST transport');
   }
 }
@@ -984,6 +998,19 @@ export class WailsClient implements Client {
   readonly trust = unsupportedClient<TrustClient>('wails', 'trust', wailsUnsupported);
   readonly crypto = unsupportedClient<CryptoClient>('wails', 'crypto', wailsUnsupported);
   readonly dek = unsupportedClient<DEKClient>('wails', 'dek', wailsUnsupported);
+  readonly entities = unsupportedClient<Client['entities']>('wails', 'entities', wailsUnsupported);
+  readonly attestation = unsupportedClient<Client['attestation']>('wails', 'attestation', wailsUnsupported);
+  readonly xkmsKeys = unsupportedClient<Client['xkmsKeys']>('wails', 'xkmsKeys', wailsUnsupported);
+  readonly piv = unsupportedClient<Client['piv']>('wails', 'piv', wailsUnsupported);
+  readonly xkms = unsupportedClient<Client['xkms']>('wails', 'xkms', wailsUnsupported);
+  readonly clusterNodes = unsupportedClient<Client['clusterNodes']>('wails', 'clusterNodes', wailsUnsupported);
+  readonly kmsAdmin = unsupportedClient<Client['kmsAdmin']>('wails', 'kmsAdmin', wailsUnsupported);
+  readonly objectStorageAdmin = unsupportedClient<Client['objectStorageAdmin']>('wails', 'objectStorageAdmin', wailsUnsupported);
+  readonly parameters = unsupportedClient<Client['parameters']>('wails', 'parameters', wailsUnsupported);
+  readonly vectorAdmin = unsupportedClient<Client['vectorAdmin']>('wails', 'vectorAdmin', wailsUnsupported);
+  readonly xkmsFido2 = unsupportedClient<Client['xkmsFido2']>('wails', 'xkmsFido2', wailsUnsupported);
+  readonly registry = unsupportedClient<Client['registry']>('wails', 'registry', wailsUnsupported);
+  readonly cache = unsupportedClient<Client['cache']>('wails', 'cache', wailsUnsupported);
   readonly dynamicSecrets = unsupportedClient<DynamicSecretsClient>('wails', 'dynamicSecrets', wailsUnsupported);
   readonly barrier = unsupportedClient<BarrierClient>('wails', 'barrier', wailsUnsupported);
   readonly tenantBarrier = unsupportedClient<TenantBarrierClient>('wails', 'tenantBarrier', wailsUnsupported);

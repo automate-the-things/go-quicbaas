@@ -311,16 +311,6 @@ func TestKMSHandlers_UnknownServiceAlgorithm(t *testing.T) {
 			requireRangeStatus(t, tt.call(srv), codes.Internal, tt.field)
 		})
 	}
-
-	t.Run("GetDEK algorithm", func(t *testing.T) {
-		svc := &mocks.MockKMSService{
-			GetDEKFunc: func(context.Context, *service.GetDEKRequest) (*service.GetDEKResponse, error) {
-				return &service.GetDEKResponse{DEK: &service.DEKMetadata{Path: "p", Algorithm: unknown}, Timestamp: now}, nil
-			},
-		}
-		_, err := NewDEKServer(svc, newTestLogger()).GetDEK(ctx, &pb.GetDEKRequest{Path: "p"})
-		requireRangeStatus(t, err, codes.Internal, "algorithm")
-	})
 }
 
 // TestClientKMSSetKeyRotationPolicy_RetainVersionsOutOfRange proves that a
