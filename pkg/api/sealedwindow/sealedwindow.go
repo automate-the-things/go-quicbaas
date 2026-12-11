@@ -57,8 +57,9 @@
 //     the barrier is unsealed;
 //   - barrier enable-encryption — the migration requires an unsealed data
 //     plane;
-//   - Shamir share management (list/delete shares) and custodian
-//     enroll/revoke — post-unseal administrative surfaces;
+//   - custodian enroll/revoke — a post-unseal administrative surface
+//     (barrier share management is go-qrdb's; go-quicbaas serves no share
+//     verb, #1650);
 //   - the per-tenant barrier surface (tenant.*) — tenant barriers are
 //     delegated to the embedded qrdb node and require the unsealed system
 //     data plane;
