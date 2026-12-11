@@ -415,6 +415,77 @@ func (r *keyVersionRouter) PutIfAbsent(ctx context.Context, key string, value []
 	return r.route(key).PutIfAbsent(ctx, key, value)
 }
 
+// keyVersionCompareAndSwapper is the optional atomic compare-and-swap of a
+// storage backend (go-xkms's CompareAndSwapper), declared here so the router
+// forwards it without importing the backend package.
+type keyVersionCompareAndSwapper interface {
+	CompareAndSwap(ctx context.Context, key string, expected, new []byte) (bool, []byte, error)
+}
+
+// keyVersionCompareAndDeleter is the optional atomic compare-and-delete of a
+// storage backend (go-xkms's CompareAndDeleter).
+type keyVersionCompareAndDeleter interface {
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+}
+
+// keyVersionGuardedWriteReporter is a backend's own answer to whether its
+// guarded writes can execute (go-xkms's GuardedWriteReporter).
+type keyVersionGuardedWriteReporter interface {
+	GuardedWritesAvailable() bool
+}
+
+// CompareAndSwap forwards the atomic compare-and-swap to the store the key
+// routes to, exactly as PutIfAbsent does.
+func (r *keyVersionRouter) CompareAndSwap(ctx context.Context, key string, expected, new []byte) (bool, []byte, error) {
+	cas, ok := r.route(key).(keyVersionCompareAndSwapper)
+	if !ok {
+		return false, nil, &OIDCKeyVersionStoreUnguardedError{Key: key, Op: "compare-and-swap"}
+	}
+	return cas.CompareAndSwap(ctx, key, expected, new)
+}
+
+// CompareAndDelete forwards the atomic compare-and-delete to the store the
+// key routes to, exactly as PutIfAbsent does.
+func (r *keyVersionRouter) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	cad, ok := r.route(key).(keyVersionCompareAndDeleter)
+	if !ok {
+		return false, &OIDCKeyVersionStoreUnguardedError{Key: key, Op: "compare-and-delete"}
+	}
+	return cad.CompareAndDelete(ctx, key, expected)
+}
+
+// GuardedWritesAvailable reports the routed stores' own answer: the router's
+// guarded writes run only when every store a key can route to runs them.
+func (r *keyVersionRouter) GuardedWritesAvailable() bool {
+	stores := []xkmssdk.StorageBackend{r.local}
+	if replicated := r.replicatedStore(); replicated != nil {
+		stores = append(stores, replicated)
+	}
+	for _, store := range stores {
+		if _, ok := store.(keyVersionCompareAndSwapper); !ok {
+			return false
+		}
+		if _, ok := store.(keyVersionCompareAndDeleter); !ok {
+			return false
+		}
+		if reporter, ok := store.(keyVersionGuardedWriteReporter); ok && !reporter.GuardedWritesAvailable() {
+			return false
+		}
+	}
+	return true
+}
+
+// OIDCKeyVersionStoreUnguardedError reports a conditional write routed to a
+// store that has no atomic primitive for it.
+type OIDCKeyVersionStoreUnguardedError struct {
+	Key string
+	Op  string
+}
+
+func (e *OIDCKeyVersionStoreUnguardedError) Error() string {
+	return "oidc signing store: " + e.Op + " of " + e.Key + ": the routed store has no atomic " + e.Op
+}
+
 func (r *keyVersionRouter) Delete(ctx context.Context, key string) error {
 	if fence, ok := oidcFenceFrom(ctx); r.replicatedRecord(key) && (!ok || fence.key != key) {
 		return &OIDCRotationUnfencedError{Key: key, Op: "delete"}
