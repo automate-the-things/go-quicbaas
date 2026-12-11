@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# ci-image-cache_test.sh (#2503, v5 for ci-template v1.77): drives
-# scripts/ci-image-cache.sh v5 against stub make, docker and curl binaries on
+# ci-image-cache_test.sh (#2503, v6 for ci-template v1.85.0): drives
+# scripts/ci-image-cache.sh v6 against stub make, docker and curl binaries on
 # PATH, so no daemon, registry or network is needed. It proves the github.com
 # path (ghcr.io pull by digest, publish refusals), the forge path and the
 # no-forge no-op, that `push` is a usage error, and that ci.yml carries the
@@ -35,14 +35,15 @@ printf '%s\n' '#!/usr/bin/env bash' \
   'esac; done' \
   'exit 2' > "$bin/curl"
 # docker: logs its argv (never stdin); `image inspect` of the local tag hits
-# only with STUB_HAS_LOCAL=1; login reads its stdin; pull succeeds unless
+# only with STUB_HAS_LOCAL=1 (with -f it prints the held image id, v6); login reads its stdin; pull succeeds unless
 # STUB_PULL=fail.
 printf '%s\n' '#!/usr/bin/env bash' \
   'echo "$*" >> "$STUB_LOG.docker"' \
   'case "$1 ${2:-}" in' \
   '  "image inspect")' \
   '    case "$*" in *--format*) echo "unknown"; exit 0 ;; esac' \
-  '    [ "${STUB_HAS_LOCAL:-}" = 1 ] && exit 0; exit 1 ;;' \
+  '    [ "${STUB_HAS_LOCAL:-}" = 1 ] || exit 1' \
+  '    case "$*" in *" -f "*) echo "sha256:local" ;; esac; exit 0 ;;' \
   '  "manifest inspect") exit 1 ;;' \
   '  "login "*) cat > /dev/null; exit 0 ;;' \
   '  "pull "*) [ "${STUB_PULL:-ok}" = ok ] && exit 0; exit 1 ;;' \
@@ -63,7 +64,7 @@ newcase() {
   export STUB_LOG="$work/log-$1"
   : > "$STUB_LOG.make"; : > "$STUB_LOG.docker"; : > "$STUB_LOG.curl"
   unset STUB_HAS_LOCAL STUB_PULL STUB_TOKEN STUB_MANIFEST GITHUB_SERVER_URL GITHUB_REPOSITORY \
-    GHCR_TOKEN CI_IMAGE_NAMESPACE CI_IMAGE_REGISTRY RELEASE_REGISTRY RELEASE_REGISTRY_USER \
+    GHCR_TOKEN CI_CACHE_CLASS CI_IMAGE_NAMESPACE CI_IMAGE_REGISTRY RELEASE_REGISTRY RELEASE_REGISTRY_USER \
     RELEASE_REGISTRY_TOKEN
   export STUB_DIGEST="$digest" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
 }
@@ -114,9 +115,10 @@ for t in make docker curl; do
 done
 passed+=(a)
 
-# (b) github.com, the daemon holds the tag: no pull, no curl.
+# (b) github.com, a pr-class job whose daemon holds the tag: no pull, no curl
+# (v6: only a pr job uses a held tag; main and mq jobs take main's digest).
 github b
-export STUB_HAS_LOCAL=1 GHCR_TOKEN=secret-tok
+export STUB_HAS_LOCAL=1 GHCR_TOKEN=secret-tok CI_CACHE_CLASS=pr
 run pull
 [ "$rc" = 0 ] || fail "(b) pull exited $rc"
 [[ $out == *"no pull"* ]] || fail "(b) pull printed '$out'"
@@ -177,12 +179,13 @@ for c in "pull_request refs/heads/main tok" "push refs/heads/other tok" "push re
 done
 passed+=(f)
 
-# (g) v5 has no push verb: a usage error on github.com and on the forge path.
+# (g) there is no push verb: a usage error on github.com (v6's verbs) and on
+# the forge path.
 usage="ci-image-cache: usage: ci-image-cache.sh pull | publish [make args]"
 github g
 run push
 [ "$rc" = 1 ] || fail "(g github.com) push exited $rc, not 1"
-[[ $out == *"$usage"* ]] || fail "(g github.com) push printed '$out'"
+[[ $out == *"ci-image-cache: usage: ci-image-cache.sh resolve|pull [toolchain|it] | save toolchain|it <file> | publish [toolchain|it] [make args]"* ]] || fail "(g github.com) push printed '$out'"
 newcase g
 export GITHUB_SERVER_URL=https://forge.example:3000 CI_IMAGE_NAMESPACE=ns
 run push
