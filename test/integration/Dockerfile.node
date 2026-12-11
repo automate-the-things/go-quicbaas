@@ -3,7 +3,7 @@
 ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
 
 # Stage 1: build the node and CLI binaries.
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
 ARG BUILD_TAGS
 # COVER=1 builds the daemon with coverage instrumentation, written to GOCOVERDIR.
@@ -52,7 +52,7 @@ RUN if [ "${COVER}" = "1" ]; then \
     go build -tags "${BUILD_TAGS}" -ldflags "-w -s" -o bin/quicbaas ./cmd/quicbaas
 
 # Stage 2: minimal runtime for cluster nodes.
-FROM alpine:latest
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 LABEL maintainer="QuicBaaS Team"
 LABEL description="QuicBaaS integration test node"
