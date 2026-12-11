@@ -86,8 +86,16 @@ func handleWatchStream(ctx context.Context, svc service.QuicBaaS, req interface{
 	// Create a channel for the service to send responses
 	responseCh := make(chan *service.WatchResponse, 100)
 
+	// The service watch lives as long as the stream: closing the SDK watcher
+	// cancels the stream's context, which must end the service registration
+	// and its forwarding goroutine even when the caller's context lives on.
+	watchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(s.context(), cancel)
+	defer stop()
+
 	// Start the watch operation
-	watchID, err := svc.Watch(ctx, r, responseCh)
+	watchID, err := svc.Watch(watchCtx, r, responseCh)
 	if err != nil {
 		return err
 	}

@@ -196,26 +196,33 @@ Authentication and session management.
 
 ---
 
-### Seal Service
+### Barrier
 
-Server seal/unseal operations with Shamir secret sharing.
+The storage barrier: status, initialization, seal/unseal, rekey, recovery keys and the root token. Share material never travels in a response.
 
 **Source:** `Security().Barrier()`, the go-qrdb `BarrierClient` re-export; the SDK seal client was removed (#1559)
 
 | Operation | Description |
 |-----------|-------------|
-| `Status` | Returns the current seal status (sealed, initialized, progress, required keys) |
-| `Init` | Initializes the seal with Shamir secret sharing (returns keys and root token) |
-| `Unseal` | Provides an unseal key to progress toward unsealing |
-| `Seal` | Seals the server, requiring unseal keys to access data |
+| `BarrierStatus` (status) | Returns the barrier state (fields below) |
+| `BarrierInitialize` (initialize) | Initializes a single-key (master key) barrier |
+| `BarrierInitializeShamir` (initialize-shamir) | Initializes a Shamir barrier; returns only `threshold`, `total_shares` and `share_count` |
+| `BarrierUnseal` (unseal) | Unseals a single-key barrier |
+| `BarrierUnsealWithShare` / `BarrierUnsealWithShares` (unseal-share) | Submits one or more Shamir shares toward the unseal threshold |
+| `BarrierSeal` (seal) | Seals the barrier; data is unreachable until it is unsealed |
+| `BarrierRekey` (rekey) | Mints a new Shamir share set; returns only `threshold`, `total_shares` and `share_count` |
+| `BarrierGenerateRecoveryKeys`, `BarrierRecoverWithKeys`, `BarrierHasRecoveryKeys`, `BarrierDeleteRecoveryKeys` (recovery) | Manage recovery keys; generation returns only `threshold`, `total` and `share_count` |
+| `BarrierGenerateRootToken` (root-token) | Generates a root token, a separate operation from initialization |
 
-**SealStatus Fields:**
-- `Sealed` - Whether the server is currently sealed
-- `Initialized` - Whether the server has been initialized
-- `Progress` - Number of unseal keys provided so far
-- `Required` - Number of unseal keys required to unseal
-- `ClusterName` - Name of the cluster
-- `ClusterVersion` - Version of the cluster
+Shamir init, rekey and recovery-key generation return counts only. Each share is sealed to an enrolled officer, who claims it through the share-claim flow (`OfficerRegister`, `ShareClaimBegin`, `ShareClaimComplete`; the `Recovery*` variants for recovery officers). A root token is never part of an init result; it comes from the root-token operation.
+
+**Barrier status fields:**
+- `sealed` - Whether the barrier is currently sealed
+- `strategy` - The sealing strategy protecting the root key (for example `shamir`, `software`, `tpm2`, `pkcs11`)
+- `hardware_backed` - Whether the strategy uses dedicated cryptographic hardware
+- `initialized_at` - When the barrier was first initialized
+- `shamir_threshold` - Shares required to unseal (Shamir strategy only, otherwise omitted)
+- `shamir_total` - Shares minted at initialization or the last rekey (Shamir strategy only, otherwise omitted)
 
 ---
 

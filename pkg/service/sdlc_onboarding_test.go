@@ -197,6 +197,9 @@ func rebindTarget(t *testing.T, rig *sdlcServiceRig) (*giteafake.Server, *sdlc.P
 	binding := rig.binding()
 	binding.Forge.BaseURL = other.APIURL()
 	binding.Forge.Repo = "web"
+	// The project repo must be the forge repository, so B's binding moves
+	// the project's repo URL to acme/web as well.
+	rig.projects.projects[sdlcTestProject].Git.RepoURL = "https://forge.test/acme/web.git"
 	return other, binding
 }
 
@@ -409,5 +412,77 @@ func TestSDLCService_ConformanceChangesNothing(t *testing.T) {
 	}
 	if rig.forge.Calls("POST /labels") != labelWrites {
 		t.Error("a read-only report wrote labels")
+	}
+}
+
+// TestSDLCService_BindRefusesAWebhookBindingOnAPollOnlyNodeBeforeChangingAnything:
+// a node with no public URL refuses a binding that names a webhook secret, and
+// the refusal leaves nothing behind — no stored binding, no autonomy switched
+// on, no labels created. Refused only when the webhook was provisioned, the
+// binding was already stored and active.
+func TestSDLCService_BindRefusesAWebhookBindingOnAPollOnlyNodeBeforeChangingAnything(t *testing.T) {
+	rig := newSDLCServiceRigAt(t, "")
+	ctx := context.Background()
+
+	_, err := rig.svc.Bind(ctx, sdlcTestTenant, rig.binding(), BindOptions{})
+	if !errors.Is(err, sdlc.ErrWebhookPublicURLMissing) {
+		t.Fatalf("Bind = %v, want ErrWebhookPublicURLMissing", err)
+	}
+	if _, err := rig.store.GetBinding(ctx, sdlcTestTenant, sdlcTestProject); err == nil {
+		t.Fatal("the refused binding was stored")
+	}
+	if rig.projects.projects[sdlcTestProject].Autonomous {
+		t.Fatal("the refused binding switched autonomy on")
+	}
+	if names := rig.forge.LabelNames(); len(names) != 0 {
+		t.Fatalf("labels = %v, want none created for a refused binding", names)
+	}
+	if hooks := rig.forge.HookURLs(); len(hooks) != 0 {
+		t.Fatalf("hooks = %v, want none", hooks)
+	}
+}
+
+func TestSDLCService_BindRefusesAShortWebhookSecretBeforeChangingAnything(t *testing.T) {
+	rig := newSDLCServiceRig(t)
+	ctx := context.Background()
+	rig.secrets.secrets["wh"] = []byte("short-secret")
+
+	_, err := rig.svc.Bind(ctx, sdlcTestTenant, rig.binding(), BindOptions{})
+	var invalid *sdlc.InvalidInputError
+	if !errors.As(err, &invalid) || invalid.Field != "forge.webhook_secret_ref" {
+		t.Fatalf("Bind = %v, want an InvalidInputError on forge.webhook_secret_ref", err)
+	}
+	if _, err := rig.store.GetBinding(ctx, sdlcTestTenant, sdlcTestProject); err == nil {
+		t.Fatal("the refused binding was stored")
+	}
+	if rig.projects.projects[sdlcTestProject].Autonomous {
+		t.Fatal("the refused binding switched autonomy on")
+	}
+	if names := rig.forge.LabelNames(); len(names) != 0 {
+		t.Fatalf("labels = %v, want none created for a refused binding", names)
+	}
+	if hooks := rig.forge.HookURLs(); len(hooks) != 0 {
+		t.Fatalf("hooks = %v, want none", hooks)
+	}
+
+	// The floor itself binds.
+	rig.secrets.secrets["wh"] = []byte("fourteen-bytes")
+	if _, err := rig.svc.Bind(ctx, sdlcTestTenant, rig.binding(), BindOptions{}); err != nil {
+		t.Fatalf("Bind with a %d-byte secret = %v, want bound", sdlc.MinWebhookSecretBytes, err)
+	}
+}
+
+// TestSDLCService_BindAPollOnlyBindingOnAPollOnlyNode: the same node binds a
+// binding that names no webhook secret, and provisions no delivery for it.
+func TestSDLCService_BindAPollOnlyBindingOnAPollOnlyNode(t *testing.T) {
+	rig := newSDLCServiceRigAt(t, "")
+	binding := rig.binding()
+	binding.Forge.WebhookSecretRef = ""
+
+	if _, err := rig.svc.Bind(context.Background(), sdlcTestTenant, binding, BindOptions{}); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	if hooks := rig.forge.HookURLs(); len(hooks) != 0 {
+		t.Fatalf("hooks = %v, want none for a poll-only binding", hooks)
 	}
 }

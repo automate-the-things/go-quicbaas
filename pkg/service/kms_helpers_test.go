@@ -214,7 +214,7 @@ func TestSetVersionStatus(t *testing.T) {
 	t.Run("stores status in local cache", func(t *testing.T) {
 		svc := &kmsServiceImpl{}
 		disabledAt := time.Now()
-		svc.setVersionStatus("key-1", 1, KeyStatusDisabled, &disabledAt)
+		require.NoError(t, svc.setVersionStatus("key-1", 1, KeyStatusDisabled, &disabledAt))
 
 		// Verify it's in the sync.Map cache
 		val, ok := svc.versionStatus.Load("key-1:1")
@@ -227,7 +227,7 @@ func TestSetVersionStatus(t *testing.T) {
 
 	t.Run("stores status without disabledAt", func(t *testing.T) {
 		svc := &kmsServiceImpl{}
-		svc.setVersionStatus("key-2", 3, KeyStatusEnabled, nil)
+		require.NoError(t, svc.setVersionStatus("key-2", 3, KeyStatusEnabled, nil))
 
 		val, ok := svc.versionStatus.Load("key-2:3")
 		require.True(t, ok)
@@ -242,7 +242,7 @@ func TestSetVersionStatus(t *testing.T) {
 		svc := &kmsServiceImpl{kvStore: store}
 
 		disabledAt := time.Now()
-		svc.setVersionStatus("key-3", 2, KeyStatusDisabled, &disabledAt)
+		require.NoError(t, svc.setVersionStatus("key-3", 2, KeyStatusDisabled, &disabledAt))
 
 		// Verify it was persisted
 		key := "__sys:kms/version_status/key-3/2"

@@ -14,6 +14,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -21,6 +22,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net"
@@ -39,25 +41,24 @@ import (
 
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	qbsealedwindow "github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
-	_ "github.com/jeremyhahn/go-quicbaas/pkg/barrier" // side-effect import: registers barrier package init
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
+	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cluster"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/routing"
-	quicbaasseal "github.com/jeremyhahn/go-quicbaas/pkg/seal"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 
@@ -82,7 +83,8 @@ var (
 	grpcForceStop    = func(s *ggrpc.Server) { s.Stop() }
 	// Seams for backup, secrets, catalog, and worker constructors.
 	newSecretsMgr          = secrets.NewManager
-	newCatalogStore        = catalog.NewPebbleStorage
+	newCatalogKV           = defaultCatalogKV
+	newCatalogStore        = catalog.NewKVStorage
 	newCatalogMgr          = catalog.NewCatalogManager
 	newBackendMgr          = catalog.NewBackendManager
 	newReplicationWorkerFn = catalog.NewReplicationWorker
@@ -111,8 +113,6 @@ var (
 	newKMSServiceFn       = kms.NewKMSService
 	// Seam for cache.NewManager in startService.
 	newCacheManagerFn = cache.NewManager
-	// Seam for grpcapi.InitializeDefaultSealManager in startGRPCServer.
-	initSealManagerFn = grpcapi.InitializeDefaultSealManager
 	// Seam for watchbridge.New in startWatchBridge.
 	newWatchBridgeFn = watchbridge.NewWatchBridge
 	// Seams for IAM init, reencrypt path, routing, and worker management.
@@ -131,8 +131,6 @@ var (
 	watchBridgeStartFn = func(b *watchbridge.WatchBridge, ctx context.Context) error { return b.Start(ctx) }
 	// Seam for CA construction.
 	newCAFn = xkmssdk.NewTrustedCA
-	// Seam for barrier manager construction.
-	newBarrierManagerFn = defaultNewBarrierManager
 	// Seam for CA initialization (allows tests to bypass full CA setup).
 	initializeCAFn = func(s *Server) error { return s.initializeCA() }
 )
@@ -293,6 +291,12 @@ func (s *Server) initializeCA() error {
 	if s.opts.externalCA != nil {
 		s.adoptCA(s.opts.externalCA)
 		s.logger.Info("Using external certificate authority — skipping internal CA bootstrap")
+		// The supplied CA and certificate are not this server's data-dir
+		// chain, so the token endpoint is trusted the way an operator
+		// certificate is: the system roots plus the configured CA file, if
+		// any (an empty file means the system roots alone).
+		s.operatorListenerCert = true
+		s.operatorListenerCAFile = s.config.Security.TLSCAFile
 		// Only issue a TLS serving cert when this server actually serves TLS.
 		if !s.config.Security.TLSEnabled {
 			return nil
@@ -634,6 +638,13 @@ func (s *Server) initializeCA() error {
 	if err != nil {
 		return err
 	}
+	// Record the listener's certificate source for the token exchange; the
+	// CA file is read before the embedded chain default below fills it in.
+	s.operatorListenerCert = certSource == serverCertOperator
+	s.operatorListenerCAFile = ""
+	if s.operatorListenerCert {
+		s.operatorListenerCAFile = s.config.Security.TLSCAFile
+	}
 	if certSource == serverCertUnconfigured {
 		s.config.Security.TLSCertFile = filepath.Join(certsDir, "server.crt")
 		s.config.Security.TLSKeyFile = filepath.Join(certsDir, "server.key")
@@ -766,16 +777,27 @@ func (s *Server) initializeCA() error {
 	// clones this config and overrides NextProtos for its own dispatch.
 	s.tlsConfig.NextProtos = []string{"h2", "http/1.1"}
 
-	// Save server cert and CA chain to disk (skip if cert already existed)
+	// Save the server cert to disk when it was issued on this boot (a kept
+	// cert is already there).
 	if issuedCert != nil {
 		if err := saveServerCert(issuedCert, s.config.Security.TLSCertFile); err != nil {
 			return err
 		}
+	}
 
-		caBundle, err := xkmsCA.CABundle()
-		if err != nil {
-			return api.NewOperationFailedError("get CA bundle", err)
-		}
+	// Restore the CA chain on every boot of a node-managed certificate, not
+	// only when the leaf is issued: a deleted chain file, or a newly configured
+	// chain path, would otherwise stay missing on a restart that keeps the
+	// leaf, and clients could not load the configured trust chain.
+	caBundle, err := xkmsCA.CABundle()
+	if err != nil {
+		return api.NewOperationFailedError("get CA bundle", err)
+	}
+	onDisk, readErr := os.ReadFile(s.config.Security.TLSCAFile)
+	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+		return api.NewDataDirOperationError("server.initializeCA", "write CA chain", s.config.Security.TLSCAFile, readErr)
+	}
+	if readErr != nil || !bytes.Equal(onDisk, caBundle) {
 		if err := os.WriteFile(s.config.Security.TLSCAFile, caBundle, 0600); err != nil {
 			return api.NewDataDirOperationError("server.initializeCA", "write CA chain", s.config.Security.TLSCAFile, err)
 		}
@@ -966,68 +988,9 @@ func saveServerCert(issued *xkmssdk.TrustedCAIssuedCertificate, certPath string)
 	return nil
 }
 
-// defaultNewBarrierManager constructs a disk-persistent barrier manager that
-// satisfies interfaces.BarrierManager. Initialization state is stored under
-// <dataDir>/barrier/seal_state.json so that initialized=true survives daemon
-// restarts. Production deployments can replace this via newBarrierManagerFn to
-// inject a real BarrierClient-backed manager.
-func defaultNewBarrierManager(cfg *quicbaasseal.Config, log *logger.Logger, dataDir string) (interfaces.BarrierManager, error) {
-	barrierDir := filepath.Join(dataDir, "barrier")
-	mgr, err := grpcapi.NewPersistentDefaultSealManager(cfg, barrierDir)
-	if err != nil {
-		log.WithError(err).Warn("Failed to create persistent seal manager; falling back to in-memory (initialized state will not survive restart)")
-		return grpcapi.NewDefaultSealManager(cfg), nil
-	}
-	return mgr, nil
-}
-
-// initBarrier initializes the seal manager and encrypting KV store when seal is enabled.
-// When seal is disabled, this method is a no-op and GetKVStore returns raw storage.
-func (s *Server) initBarrier() error {
-	if !s.config.Seal.Enabled {
-		s.logger.Info("Seal is disabled, skipping barrier initialization")
-		return nil
-	}
-
-	s.logger.Info("Initializing seal barrier...")
-
-	// Determine barrier directory
-	barrierDir := s.config.Seal.BarrierDir
-	if barrierDir == "" {
-		barrierDir = filepath.Join(s.config.Storage.DataDir, "barrier")
-	}
-
-	// Create seal manager with barrier
-	sealCfg := &quicbaasseal.Config{
-		Mode:                quicbaasseal.SealMode(s.config.Seal.Mode),
-		Threshold:           s.config.Seal.Threshold,
-		TotalShares:         s.config.Seal.TotalShares,
-		RecoveryKeysEnabled: s.config.Seal.RecoveryEnabled,
-		RecoveryThreshold:   s.config.Seal.RecoveryThreshold,
-		RecoveryTotalKeys:   s.config.Seal.RecoveryTotal,
-	}
-
-	mgr, err := newBarrierManagerFn(sealCfg, s.logger, s.config.Storage.DataDir)
-	if err != nil {
-		return api.NewOperationFailedError("create seal manager", err)
-	}
-
-	s.barrierManager = mgr
-
-	s.logger.WithFields(map[string]interface{}{
-		"barrier_dir":  barrierDir,
-		"mode":         s.config.Seal.Mode,
-		"threshold":    s.config.Seal.Threshold,
-		"total_shares": s.config.Seal.TotalShares,
-	}).Info("Seal barrier initialized")
-
-	return nil
-}
-
 // initDataPlaneEncryptor builds the canonical data-plane StorageBarrier and
-// derives the single atrest.Encryptor from it. This must run after
-// initBarrier (so the data directory exists) and BEFORE initVectorStorage and
-// initTimeSeriesStorage, which need the encryptor to open their Pebble stores
+// derives the single atrest.Encryptor from it. This must run BEFORE
+// initVectorStorage and initTimeSeriesStorage, which need the encryptor to open their Pebble stores
 // with FS-level AES-256-GCM encryption.
 //
 // The encryptor is stored on s.dataPlaneEncryptor. When the data-plane barrier
@@ -1431,13 +1394,17 @@ func (s *Server) startCatalogManager() error {
 	// Create logger adapter
 	logAdapter := logger.NewAdapter(s.logger)
 
-	// Create catalog storage with a dedicated path for object metadata
-	catalogPath := filepath.Join(s.config.Storage.DataDir, "catalog")
-	catalogStorage, err := newCatalogStore(&catalog.PebbleStorageConfig{
-		Path:       catalogPath,
-		SyncWrites: true,
-	})
+	// The catalog of object metadata is stored in go-qrdb, on the node's own
+	// client under the system catalog namespace. Shutdown stops the catalog
+	// manager before it closes the qrdb node, so the catalog never writes to a
+	// closed node.
+	catalogKV, err := newCatalogKV(s)
 	if err != nil {
+		return api.NewOperationFailedError("create catalog storage", err)
+	}
+	catalogStorage, err := newCatalogStore(catalogKV)
+	if err != nil {
+		_ = catalogKV.Close()
 		return api.NewOperationFailedError("create catalog storage", err)
 	}
 
@@ -1582,6 +1549,72 @@ func (s *Server) startCatalogManager() error {
 
 	return nil
 }
+
+// defaultCatalogKV returns the KV the object catalog is stored in: go-qrdb,
+// through the qrdb node's own client, under the system catalog namespace.
+// The node exists before startCatalogManager runs in both standalone and
+// clustered modes; a server without a live node has no catalog and fails
+// closed with ErrCatalogNeedsQRDB.
+//
+// Catalog batches commit through catalogTransactor, so every catalog write
+// commits atomically in the node's mode, or the catalog does not start.
+func defaultCatalogKV(s *Server) (catalog.KV, error) {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil, ErrCatalogNeedsQRDB
+	}
+	client := node.Client()
+	if client == nil {
+		return nil, ErrCatalogNeedsQRDB
+	}
+	txn, err := s.catalogTransactor(context.Background(), client.Transaction(), client.Batch())
+	if err != nil {
+		return nil, err
+	}
+	return catalog.NewQRDBKV(client.KV(), txn, catalog.DefaultQRDBNamespace)
+}
+
+// catalogTransactor picks the substrate the object catalog commits its
+// batches through, proven before the catalog starts.
+//
+// The qrdb transaction plane commits a batch atomically, so it is used
+// whenever it answers, in every mode. A standalone qrdb client may hand back
+// a transaction handle with no servicer behind it (the case
+// verifyTransactionPlane exists for); a single-node mode then commits through
+// the node's qrdb batch plane, which applies a batch all together or not at
+// all, proven with a probe batch before the catalog starts. When neither
+// plane answers the catalog fails closed, rather than committing op by op
+// and leaving an entry without its index keys after a failed write. A
+// cluster-like mode has no fallback: a catalog written outside raft would
+// diverge between nodes, so a silent plane there is fatal.
+func (s *Server) catalogTransactor(ctx context.Context, tx cas.Transactor, batch transport.BatchClient) (cas.Transactor, error) {
+	planeErr := ErrCatalogNeedsQRDB
+	if tx != nil {
+		planeErr = verifyTransactionPlane(ctx, tx)
+		if planeErr == nil {
+			return tx, nil
+		}
+	}
+	if config.IsClusterLikeMode(s.getEffectiveMode()) {
+		return nil, fmt.Errorf("object catalog: qrdb transaction plane unavailable: %w", planeErr)
+	}
+	if batch == nil {
+		return nil, planeErr
+	}
+	probeKey := []byte(catalogBatchProbeKey)
+	probe := []transport.Op{
+		{Type: transport.OpPut, Key: probeKey, Value: []byte("probe")},
+		{Type: transport.OpDelete, Key: probeKey},
+	}
+	if _, err := batch.ExecuteBatch(ctx, probe); err != nil {
+		return nil, fmt.Errorf("object catalog: no atomic write plane: %w", errors.Join(planeErr, err))
+	}
+	return &catalogBatchTransactor{batch: batch}, nil
+}
+
+// catalogBatchProbeKey is the key the boot probe of the batch plane writes
+// and deletes in one batch.
+const catalogBatchProbeKey = "__sys:catalog-probe/boot"
 
 // stopCatalogManager shuts down the catalog manager.
 func (s *Server) stopCatalogManager() error {
@@ -2012,6 +2045,12 @@ func (s *Server) startService() error {
 		s.qrdbClient = newNodeBackedShardedClient(node)
 		s.logger.Info("qrdb ShardedClient backed by real qrdb engine node")
 
+		// Cluster members trust each other's platform CA as a client CA:
+		// publish this node's bundle for the other members' listeners.
+		if s.isClusterMode() {
+			go s.runClusterClientCAPublisher()
+		}
+
 		// Populate s.ceremonyServices from the node's services so that the
 		// gRPC barrier/ceremony adapters and REST /api/v1/init/* routes can
 		// resolve the barrier and ceremony service without re-building the
@@ -2165,6 +2204,10 @@ func (s *Server) startService() error {
 		builder = builder.WithContainerAttestor(s.opts.containerAttestor)
 		s.logger.Info("Container attestor attached to service builder")
 	}
+	if s.opts.measuredLaunch != nil {
+		builder = builder.WithMeasuredLaunch(*s.opts.measuredLaunch)
+		s.logger.Info("Measured launch attached to service builder")
+	}
 
 	// Wire the Certificate Authority into the service builder so the
 	// CertificateService inside QuicBaaS can issue and revoke certificates
@@ -2258,9 +2301,6 @@ func (s *Server) startService() error {
 		s.logger.Info("secret resolver registry wired into QuicBaaS facade")
 	}
 
-	// Update the ShardedClient's transport factory with the service reference
-	// for embedded transport mode (needed when creating embedded SDK clients).
-	s.qrdbClient.factory.kvService = svc
 	svc.SetQRDBClient(s.qrdbClient)
 	s.logger.Info("qrdb ShardedClient attached to service")
 
@@ -2421,7 +2461,7 @@ func (s *Server) grpcServerInterceptors() ([]ggrpc.UnaryServerInterceptor, []ggr
 	if unaryAuthz != nil {
 		unaryInterceptors = append(unaryInterceptors, unaryAuthz)
 		streamInterceptors = append(streamInterceptors, streamAuthz)
-		s.logger.Info("gRPC platform-token validator authorization installed (RequireAuthz=true)")
+		s.logger.Info("gRPC authorization installed: platform-token validator and go-qrdb authorizer (RequireAuthz=true)")
 	}
 
 	// go-qrdb reads an absent tenant as the system tenant; the registry-backed
@@ -2447,13 +2487,6 @@ func (s *Server) startGRPCServer() error {
 	}
 
 	s.logger.Info("Initializing gRPC server...")
-
-	// Initialize seal manager for gRPC endpoints
-	if s.barrierManager == nil {
-		if err := initSealManagerFn(s.logger); err != nil {
-			s.logger.Warnf("Failed to initialize seal manager: %v (seal operations will be unavailable)", err)
-		}
-	}
 
 	// TLS is always enabled
 	var grpcOpts []ggrpc.ServerOption
@@ -2534,12 +2567,6 @@ func (s *Server) startGRPCServer() error {
 		kmsServer := grpcapi.NewKMSServerWithService(kmsMgr, kmsSvc, s.logger)
 		pb.RegisterKeyManagementServer(grpcServer, kmsServer)
 		s.logger.Info("Registered KMS gRPC service with service layer support")
-
-		if kmsSvc != nil {
-			dekServer := grpcapi.NewDEKServer(kmsSvc, s.logger)
-			pb.RegisterDEKManagementServer(grpcServer, dekServer)
-			s.logger.Info("Registered DEKManagement gRPC service")
-		}
 	}
 
 	// Register Secrets service (if enabled)

@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"testing"
@@ -144,6 +145,37 @@ func TestMCPCryptoClient_KMSSign(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "sign-key", resp.KeyID)
+	})
+
+	t.Run("ForwardsPSSFields", func(t *testing.T) {
+		// The client returns a PSS reply only when it confirms PSS and the
+		// requested salt, so the fixture sends the confirmation.
+		_, der := pssKey(t)
+		digest := sha256.Sum256([]byte("digest"))
+		respMap := map[string]interface{}{
+			"key_id":          "sign-key",
+			"signature":       base64.StdEncoding.EncodeToString(pssSign(t, digest[:])),
+			"padding":         string(service.SignaturePaddingPSS),
+			"pss_salt_length": float64(32),
+		}
+		tr := &pssDispatchTransport{signResp: respMap, der: der}
+		c := &mcpCryptoClient{sdk: &sdkTestClient{mockTransport: tr}}
+		_, err := c.KMSSign(ctx, &service.SignRequest{
+			KeyID:         "sign-key",
+			Message:       digest[:],
+			HashAlgorithm: service.HashAlgSHA256,
+			PreHashed:     true,
+			Padding:       service.SignaturePaddingPSS,
+			PSSSaltLength: 32,
+			MGF1Hash:      service.HashAlgorithm("SHA256"),
+		})
+		require.NoError(t, err)
+		args, ok := tr.lastBody.(map[string]interface{})
+		require.True(t, ok, "request body is %T", tr.lastBody)
+		assert.Equal(t, true, args["pre_hashed"])
+		assert.Equal(t, "PSS", args["padding"])
+		assert.Equal(t, 32, args["pss_salt_length"])
+		assert.Equal(t, "SHA256", args["mgf1_hash"])
 	})
 
 	t.Run("TransportError", func(t *testing.T) {

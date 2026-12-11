@@ -39,6 +39,7 @@ COPY --from=builder /out/merge-result.test /usr/local/bin/merge-result.test
 
 WORKDIR /tmp
 
-# `docker run <image>` runs the snapshot suite; `-test.run X` narrows it.
+# `docker run <image>` runs the snapshot suite and the pushed-diff guard's
+# real-git suite (replace objects, grafts); `-test.run X` narrows it.
 ENTRYPOINT ["/usr/local/bin/merge-result.test"]
-CMD ["-test.run", "TestSnapshotWorkTree", "-test.v", "-test.timeout=5m"]
+CMD ["-test.run", "TestSnapshotWorkTree|TestCheckPushedDiff_", "-test.v", "-test.timeout=5m"]

@@ -1957,12 +1957,6 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// Update
 			t.Run("Update", func(t *testing.T) {
-				if expectRefusedOnGRPC(t, protocol, func() error {
-					_, err := admin.UpdateUser(ctx, tenantID, userID, "Updated Test User")
-					return err
-				}) {
-					return
-				}
 				user, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
 				require.NoError(t, err, "Failed to update user via %s", protocol)
 				assert.Equal(t, "Updated Test User", user.Name)

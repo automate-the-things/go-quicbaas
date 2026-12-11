@@ -15,8 +15,13 @@ package service
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/fips140"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	stderrors "errors"
+	"strings"
 	"testing"
 
 	xkbootstrap "github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
@@ -168,6 +173,265 @@ func TestBootstrapService_Spki_Success(t *testing.T) {
 	}
 	if resp.Method != string(xkbootstrap.ModeSPKI) {
 		t.Errorf("method = %q, want spki", resp.Method)
+	}
+}
+
+// A Noise request carrying only the P-256 key attaches the Noise config: the
+// approved suite does not need the Curve25519 key.
+func TestBootstrapService_Noise_P256KeyOnly(t *testing.T) {
+	fn, cfg := captureConfig(sampleBundle())
+	svc := newFakeBootstrapService(fn)
+
+	_, err := svc.Noise(context.Background(), &BootstrapRequest{
+		ServerURL:          "https://kms.example.com:8443",
+		NoiseP256StaticKey: "04abcdef",
+	})
+	if err != nil {
+		t.Fatalf("Noise returned error: %v", err)
+	}
+	if cfg.Noise == nil {
+		t.Fatal("cfg.Noise = nil, want the P-256 key attached")
+	}
+	if cfg.Noise.ServerP256StaticKey != "04abcdef" {
+		t.Errorf("cfg.Noise.ServerP256StaticKey = %q, want 04abcdef", cfg.Noise.ServerP256StaticKey)
+	}
+	if cfg.Noise.ServerStaticKey != "" {
+		t.Errorf("cfg.Noise.ServerStaticKey = %q, want empty", cfg.Noise.ServerStaticKey)
+	}
+	if cfg.Noise.Suite != 0 {
+		t.Errorf("cfg.Noise.Suite = %d, want 0 (policy)", cfg.Noise.Suite)
+	}
+}
+
+// A pinned suite name maps onto its go-xkms suite byte.
+func TestBootstrapService_Noise_PinnedSuite(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want byte
+	}{
+		{BootstrapNoiseSuiteP256, xkbootstrap.SuiteP256AESGCM},
+		{BootstrapNoiseSuiteNK, xkbootstrap.SuiteNoiseNK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fn, cfg := captureConfig(sampleBundle())
+			svc := newFakeBootstrapService(fn)
+
+			_, err := svc.Noise(context.Background(), &BootstrapRequest{
+				ServerURL:          "https://kms.example.com:8443",
+				NoiseStaticKey:     testNoiseNKKey,
+				NoiseP256StaticKey: testNoiseP256Key,
+				NoiseSuite:         tc.name,
+			})
+			if tc.name == BootstrapNoiseSuiteNK && fips140.Enabled() {
+				// FIPS 140-only mode has no X25519 or ChaCha20-Poly1305, so the NK suite is refused.
+				if !stderrors.Is(err, xkbootstrap.ErrSuiteUnavailable) {
+					t.Fatalf("Noise NK under FIPS 140-only: err = %v, want ErrSuiteUnavailable", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Noise returned error: %v", err)
+			}
+			if cfg.Noise == nil || cfg.Noise.Suite != tc.want {
+				t.Fatalf("cfg.Noise = %+v, want Suite %d", cfg.Noise, tc.want)
+			}
+		})
+	}
+}
+
+// An unknown suite name is refused as invalid input before any fetch.
+func TestBootstrapService_Noise_UnknownSuite_IsInvalidInput(t *testing.T) {
+	svc := newFakeBootstrapService(func(context.Context, xkbootstrap.Config) (*xkbootstrap.CABundle, error) {
+		t.Fatal("fetch must not be called for an unknown noise suite")
+		return nil, nil
+	})
+
+	for name, call := range map[string]func(context.Context, *BootstrapRequest) (*BootstrapBundleResponse, error){
+		"noise": svc.Noise,
+		"auto":  svc.Auto,
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := call(context.Background(), &BootstrapRequest{
+				ServerURL:          "https://kms.example.com:8443",
+				NoiseP256StaticKey: "04abcdef",
+				NoiseSuite:         "noise_ik",
+			})
+			if resp != nil {
+				t.Errorf("resp = %v, want nil", resp)
+			}
+			var qbErr *errors.QBError
+			if !stderrors.As(err, &qbErr) || qbErr.Code != errors.ErrInvalidInput {
+				t.Fatalf("err = %v, want invalid-input QBError", err)
+			}
+			if !stderrors.Is(err, errBootstrapUnknownNoiseSuite) {
+				t.Errorf("err does not wrap errBootstrapUnknownNoiseSuite: %v", err)
+			}
+		})
+	}
+}
+
+// TestBootstrapService_NoiseSuiteWithoutItsKey_IsInvalidInput checks that an
+// explicit noise_suite is validated whether or not any Noise key is present:
+// an unknown suite, or a pinned suite without its own server key, is refused
+// as invalid input before any fetch (auto must not fall through to Direct).
+func TestBootstrapService_NoiseSuiteWithoutItsKey_IsInvalidInput(t *testing.T) {
+	called := false
+	svc := newFakeBootstrapService(func(context.Context, xkbootstrap.Config) (*xkbootstrap.CABundle, error) {
+		called = true
+		return sampleBundle(), nil
+	})
+
+	cases := []struct {
+		name string
+		req  BootstrapRequest
+		want error
+	}{
+		{"unknown suite, no keys", BootstrapRequest{NoiseSuite: "noise_ik"}, errBootstrapUnknownNoiseSuite},
+		{"p256 pinned, no keys", BootstrapRequest{NoiseSuite: BootstrapNoiseSuiteP256}, xkbootstrap.ErrSuiteKeyMissing},
+		{"nk pinned, no keys", BootstrapRequest{NoiseSuite: BootstrapNoiseSuiteNK}, xkbootstrap.ErrSuiteKeyMissing},
+		{"p256 pinned, only the nk key", BootstrapRequest{NoiseSuite: BootstrapNoiseSuiteP256, NoiseStaticKey: "deadbeef"}, xkbootstrap.ErrSuiteKeyMissing},
+		{"nk pinned, only the p256 key", BootstrapRequest{NoiseSuite: BootstrapNoiseSuiteNK, NoiseP256StaticKey: "04abcdef"}, xkbootstrap.ErrSuiteKeyMissing},
+	}
+	calls := []struct {
+		name string
+		call func(context.Context, *BootstrapRequest) (*BootstrapBundleResponse, error)
+	}{
+		{"auto", svc.Auto},
+		{"noise", svc.Noise},
+	}
+	for _, tc := range cases {
+		for _, c := range calls {
+			t.Run(tc.name+"/"+c.name, func(t *testing.T) {
+				called = false
+				req := tc.req
+				req.ServerURL = "https://kms.example.com:8443"
+				resp, err := c.call(context.Background(), &req)
+				if resp != nil {
+					t.Errorf("resp = %v, want nil", resp)
+				}
+				var qbErr *errors.QBError
+				if !stderrors.As(err, &qbErr) || qbErr.Code != errors.ErrInvalidInput {
+					t.Errorf("err = %v, want invalid-input QBError", err)
+				}
+				if !stderrors.Is(err, tc.want) {
+					t.Errorf("err = %v, want it to wrap %v", err, tc.want)
+				}
+				if called {
+					t.Errorf("fetch ran for a rejected noise suite")
+				}
+			})
+		}
+	}
+}
+
+// The Noise suite refusals are caller configuration, not server faults: each
+// maps to invalid input and keeps its sentinel reachable through errors.Is.
+func TestBootstrapService_SuiteErrors_AreInvalidInput(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		sentinel error
+	}{
+		{"key missing", &xkbootstrap.SuiteError{Suite: xkbootstrap.SuiteP256AESGCM, Cause: xkbootstrap.ErrSuiteKeyMissing}, xkbootstrap.ErrSuiteKeyMissing},
+		{"key invalid", &xkbootstrap.SuiteError{Suite: xkbootstrap.SuiteNoiseNK, Cause: xkbootstrap.ErrSuiteKeyInvalid}, xkbootstrap.ErrSuiteKeyInvalid},
+		{"unavailable", &xkbootstrap.SuiteError{Suite: xkbootstrap.SuiteNoiseNK, Cause: xkbootstrap.ErrSuiteUnavailable}, xkbootstrap.ErrSuiteUnavailable},
+		{"no suite", xkbootstrap.ErrNoSuite, xkbootstrap.ErrNoSuite},
+		{"no suite in fetch error", &xkbootstrap.FetchError{Mode: xkbootstrap.ModeNoise, Cause: xkbootstrap.ErrNoSuite}, xkbootstrap.ErrNoSuite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newFakeBootstrapService(func(context.Context, xkbootstrap.Config) (*xkbootstrap.CABundle, error) {
+				return nil, tc.err
+			})
+			_, err := svc.Noise(context.Background(), &BootstrapRequest{
+				ServerURL:          "https://kms.example.com:8443",
+				NoiseP256StaticKey: "04abcdef",
+			})
+			var qbErr *errors.QBError
+			if !stderrors.As(err, &qbErr) {
+				t.Fatalf("err = %v, want *errors.QBError", err)
+			}
+			if qbErr.Code != errors.ErrInvalidInput {
+				t.Errorf("code = %v, want ErrInvalidInput", qbErr.Code)
+			}
+			if !stderrors.Is(err, tc.sentinel) {
+				t.Errorf("err does not wrap %v: %v", tc.sentinel, err)
+			}
+		})
+	}
+}
+
+// Auto with only the P-256 key still offers the Noise strategy.
+func TestBootstrapService_Auto_P256Material(t *testing.T) {
+	fn, cfg := captureConfig(sampleBundle())
+	svc := newFakeBootstrapService(fn)
+
+	_, err := svc.Auto(context.Background(), &BootstrapRequest{
+		ServerURL:          "https://kms.example.com:8443",
+		NoiseP256StaticKey: testNoiseP256Key,
+		NoiseSuite:         BootstrapNoiseSuiteP256,
+	})
+	if err != nil {
+		t.Fatalf("Auto returned error: %v", err)
+	}
+	if cfg.Noise == nil || cfg.Noise.ServerP256StaticKey != testNoiseP256Key || cfg.Noise.Suite != xkbootstrap.SuiteP256AESGCM {
+		t.Fatalf("auto cfg.Noise = %+v, want the P-256 key and pinned suite", cfg.Noise)
+	}
+}
+
+// Well-formed pinned keys: a pinned suite's key is checked before dispatch.
+const testNoiseNKKey = "1111111111111111111111111111111111111111111111111111111111111111"
+
+// testNoiseP256Key is an uncompressed P-256 point on the curve.
+var testNoiseP256Key = func() string {
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(key.PublicKey().Bytes())
+}()
+
+// testNoiseP256OffCurveKey is uncompressed and the right length, but its
+// point is not on the curve.
+const testNoiseP256OffCurveKey = "04" +
+	"2222222222222222222222222222222222222222222222222222222222222222" +
+	"3333333333333333333333333333333333333333333333333333333333333333"
+
+// TestBootstrapService_Auto_MalformedPinnedNoiseKey_IsInvalidInput: a pinned
+// suite with a key that does not decode is refused as invalid input before
+// any method runs, so Auto never falls back to Direct.
+func TestBootstrapService_Auto_MalformedPinnedNoiseKey_IsInvalidInput(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		req  BootstrapRequest
+	}{
+		{"noise_nk not hex", BootstrapRequest{NoiseStaticKey: "not-hex", NoiseSuite: BootstrapNoiseSuiteNK}},
+		{"noise_nk short", BootstrapRequest{NoiseStaticKey: "deadbeef", NoiseSuite: BootstrapNoiseSuiteNK}},
+		{"p256 not hex", BootstrapRequest{NoiseP256StaticKey: "zz", NoiseSuite: BootstrapNoiseSuiteP256}},
+		{"p256 compressed", BootstrapRequest{NoiseP256StaticKey: "02" + testNoiseP256Key[2:], NoiseSuite: BootstrapNoiseSuiteP256}},
+		// Direct is available (the fake fetch succeeds), so only the
+		// pre-dispatch check stops Auto from answering via another method.
+		{"p256 off curve", BootstrapRequest{NoiseP256StaticKey: testNoiseP256OffCurveKey, NoiseSuite: BootstrapNoiseSuiteP256}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			fn, _ := captureConfig(sampleBundle())
+			svc := newFakeBootstrapService(func(ctx context.Context, cfg xkbootstrap.Config) (*xkbootstrap.CABundle, error) {
+				called = true
+				return fn(ctx, cfg)
+			})
+			req := tc.req
+			req.ServerURL = "https://kms.example.com:8443"
+			_, err := svc.Auto(context.Background(), &req)
+			if err == nil {
+				t.Fatal("Auto accepted a malformed pinned key")
+			}
+			if !stderrors.Is(err, xkbootstrap.ErrSuiteKeyInvalid) || !strings.Contains(err.Error(), "invalid_input") {
+				t.Fatalf("error = %v, want an invalid_input ErrSuiteKeyInvalid", err)
+			}
+			if called {
+				t.Fatal("the fetch ran; a malformed pinned key must be refused before dispatch")
+			}
+		})
 	}
 }
 

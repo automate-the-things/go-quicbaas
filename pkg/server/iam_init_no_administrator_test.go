@@ -16,8 +16,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,6 +33,8 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
 // =============================================================================
@@ -279,7 +286,7 @@ func TestAdminBundleNotDeliveredError_SaysWhatToDo(t *testing.T) {
 	for _, want := range []string{
 		"no private key",        // what is missing
 		"bound certificate",     // why it matters — the cert is live without its key
-		"wipe and re-bootstrap", // the ruled remedy while reissue does not exist
+		"wipe and re-bootstrap", // the remedy when even a reissue delivered nothing
 	} {
 		assert.Contains(t, err.Error(), want, "the message omits %q", want)
 	}
@@ -502,7 +509,7 @@ func TestFirstBootBootstrap_ReEntersAfterAPostGrantFailureCannotHappen(t *testin
 	require.Equal(t, "bind bootstrap admin PIV cert", fb.Op,
 		"the test must fail at the intended step, not an earlier one")
 
-	assignments, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{})
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{})
 	require.NoError(t, err)
 	assert.Empty(t, assignments,
 		"a bootstrap that failed before it finished left a super-admin grant behind. "+
@@ -515,27 +522,32 @@ func TestFirstBootBootstrap_ReEntersAfterAPostGrantFailureCannotHappen(t *testin
 		"re-entry must complete rather than fail on the state boot 1 left behind")
 	assert.True(t, bannerCalled, "the restart did not resume bootstrap")
 
-	assignments, err = c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	assignments, err = c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	require.Len(t, assignments, 1, "the completed retry must leave exactly one grant")
 	assert.Equal(t, iam.AdminRoleSuperAdmin, assignments[0].AdminRole)
 }
 
-// TestFirstBootBootstrap_ReEntryWithoutAReissuedCertRefuses covers the state
-// where re-entry cannot complete honestly.
+// TestFirstBootBootstrap_ReEntryReissuesTheAdminCredential covers a re-entered
+// bootstrap: an earlier boot created the admin but the grant is missing.
 //
 // qrdb's first-boot is idempotent: once the admin user exists it returns no
-// certificate. With a CA configured that means the operator receives no private
-// key for a certificate that is already bound to them, so the retry must refuse
-// rather than grant the assignment and let the next boot report a healthy server
-// with an administrator who cannot log in.
-func TestFirstBootBootstrap_ReEntryWithoutAReissuedCertRefuses(t *testing.T) {
+// certificate, so the operator would hold no private key for the certificate
+// bound to them. The re-entry therefore reissues a credential, binds it,
+// delivers it before the grant, and revokes the old certificate's login factor
+// so the superseded certificate can no longer open an administrator session.
+func TestFirstBootBootstrap_ReEntryReissuesTheAdminCredential(t *testing.T) {
+	// qrdb's idempotent first boot issues no certificate for an admin
+	// that already exists, so a re-entered bootstrap used to have nothing to
+	// deliver. The re-entry issues a fresh admin credential, binds its SPKI
+	// in place of the undelivered one, delivers it before the grant, and
+	// revokes the old certificate's login factor.
 	srv := withTempServer(t)
 	srv.config.Auth.AllowPasswordAuth = false
 	srv.config.Auth.InsecureDevMode = false
 	srv.xkmsCA = newFakeTrustedCA(t)
 	srv.config.IAM.SPIFFETrustDomain = testTrustDomain
-	c := buildTestIAMComponents(t)
+	c, factors := buildTestIAMComponentsWithFactors(t)
 	ctx := context.Background()
 
 	var banner adminEnrollmentBanner
@@ -545,26 +557,410 @@ func TestFirstBootBootstrap_ReEntryWithoutAReissuedCertRefuses(t *testing.T) {
 	// Boot 1 completes, which is what makes the admin user exist.
 	require.NoError(t, srv.firstBootBootstrap(ctx, c))
 	require.NotEmpty(t, banner.CertPath, "boot 1 must have delivered a bundle")
+	firstCert, err := os.ReadFile(banner.CertPath)
+	require.NoError(t, err)
+	admin, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	firstThumb := admin.SPKIThumbprint()
+	require.NotEmpty(t, firstThumb)
 
 	// Now destroy the grant, exactly as an operator deleting the assignment (or a
 	// boot that failed before writing it) leaves the store. The user survives, so
-	// qrdb's first-boot has nothing to reissue.
-	assignments, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{})
+	// qrdb's first-boot itself has nothing to reissue.
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{})
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
-	require.NoError(t, c.adminManager.DeleteAssignment(ctx, assignments[0].ID))
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), assignments[0].ID))
+	banner = adminEnrollmentBanner{}
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "a re-entered first boot must deliver a credential")
+	require.NotEmpty(t, banner.CertPath, "the re-entry must deliver the reissued bundle")
+	require.NotEmpty(t, banner.KeyPath, "the reissued bundle carries its private key")
+	secondCert, err := os.ReadFile(banner.CertPath)
+	require.NoError(t, err)
+	assert.NotEqual(t, firstCert, secondCert, "the delivered certificate must be the reissued one")
+	_, err = tls.LoadX509KeyPair(banner.CertPath, banner.KeyPath)
+	require.NoError(t, err, "the delivered key must match the reissued certificate")
+
+	admin, err = c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	cert, err := parseCertLoginPEM(secondCert)
+	require.NoError(t, err)
+	assert.Equal(t, qrdbsdk.ComputeSPKIThumbprint(cert), admin.SPKIThumbprint(),
+		"the admin must be bound to the reissued certificate")
+	assert.NotEqual(t, firstThumb, admin.SPKIThumbprint())
+
+	after, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Len(t, after, 1, "a delivered re-entry completes with the grant")
+
+	oldCert, err := parseCertLoginPEM(firstCert)
+	require.NoError(t, err)
+	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSCredentialKey(oldCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError), "the superseded certificate must not resolve for login")
+	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(oldCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError), "the superseded certificate must not resolve for login")
+	requireActiveCertFactor(t, factors, cert)
+}
+
+func TestFirstBootBootstrap_CSRRetryRemovesTheStaleGeneratedKey(t *testing.T) {
+	// A generated-key boot wrote admin.crt and admin.key and stopped before
+	// the grant. The retry signs the operator's CSR instead: it must not leave
+	// the generated key beside the CSR-signed certificate.
+	srv, c, _, _ := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	keyPath := filepath.Join(srv.config.Storage.DataDir, adminBundleDirName, adminKeyFileName)
+	_, err := os.Stat(keyPath)
+	require.NoError(t, err, "the generated-key boot must have written admin.key")
+
+	csrPath, operatorKeyPEM := writeTestAdminCSRWithKey(t, t.TempDir())
+	srv.config.Auth.BootstrapAdminCSRPath = csrPath
+
+	var banner adminEnrollmentBanner
+	restore := captureFirstBootBanner(t, &banner)
+	defer restore()
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "the CSR retry must complete")
+	require.NotEmpty(t, banner.CertPath)
+	assert.Empty(t, banner.KeyPath, "the CSR retry delivers no private key")
+	_, err = os.Stat(keyPath)
+	require.True(t, os.IsNotExist(err), "the stale generated admin.key must be removed, got %v", err)
+
+	certPEM, err := os.ReadFile(banner.CertPath)
+	require.NoError(t, err)
+	_, err = tls.X509KeyPair(certPEM, operatorKeyPEM)
+	require.NoError(t, err, "admin.crt must be the certificate for the operator's key")
+
+	after, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Len(t, after, 1, "the CSR retry completes with the grant")
+}
+
+// requireActiveCertFactor asserts cert resolves to an active mtls factor by
+// both its certificate and its SPKI credential key.
+func requireActiveCertFactor(t *testing.T, factors *testutil.MemoryUserAuthFactors, cert *x509.Certificate) {
+	t.Helper()
+	ctx := context.Background()
+	for _, key := range [][]byte{iam.MTLSCredentialKey(cert), iam.MTLSSPKICredentialKey(cert)} {
+		f, err := factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, key)
+		require.NoError(t, err)
+		require.NotNil(t, f)
+		require.True(t, f.IsActive())
+	}
+}
+
+func TestFirstBootBootstrap_ReEntryRefusesAnAdminWhoCannotLogIn(t *testing.T) {
+	// hasSystemAdministrator reads a suspended, locked or disabled admin as no
+	// administrator, so first boot re-enters. qrdb's idempotent first boot
+	// accepts the existing user; the re-entry must refuse it before it
+	// reissues, delivers or grants anything.
+	for _, lifecycle := range []iam.Lifecycle{
+		iam.LifecycleSuspended, iam.LifecycleLocked, iam.LifecycleDisabled,
+	} {
+		t.Run(string(lifecycle), func(t *testing.T) {
+			srv := withTempServer(t)
+			srv.config.Auth.AllowPasswordAuth = false
+			srv.config.Auth.InsecureDevMode = false
+			srv.xkmsCA = newFakeTrustedCA(t)
+			srv.config.IAM.SPIFFETrustDomain = testTrustDomain
+			c, factors := buildTestIAMComponentsWithFactors(t)
+			ctx := context.Background()
+
+			var banner adminEnrollmentBanner
+			restore := captureFirstBootBanner(t, &banner)
+			defer restore()
+
+			require.NoError(t, srv.firstBootBootstrap(ctx, c))
+			require.NotEmpty(t, banner.CertPath)
+			firstCertPEM, err := os.ReadFile(banner.CertPath)
+			require.NoError(t, err)
+			firstCert, err := parseCertLoginPEM(firstCertPEM)
+			require.NoError(t, err)
+			adminID := srv.bootstrapAdminUserID
+			admin, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, adminID)
+			require.NoError(t, err)
+			firstThumb := admin.SPKIThumbprint()
+			require.NotEmpty(t, firstThumb)
+
+			l := lifecycle
+			_, err = c.identityStore.UpdateUser(ctx, qrdbsdk.SystemTenantID, adminID,
+				iam.UpdateUserOptions{Lifecycle: &l})
+			require.NoError(t, err, "moving the admin to %s", lifecycle)
+
+			assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{})
+			require.NoError(t, err)
+			require.Len(t, assignments, 1)
+			require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), assignments[0].ID))
+			banner = adminEnrollmentBanner{}
+
+			err = srv.firstBootBootstrap(ctx, c)
+			require.ErrorIs(t, err, ErrBootstrapAdminUnusable)
+			var unusable *BootstrapAdminUnusableError
+			require.ErrorAs(t, err, &unusable)
+			assert.Equal(t, adminID, unusable.UserID)
+			assert.Equal(t, lifecycle, unusable.Lifecycle)
+
+			active, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+			require.NoError(t, err)
+			assert.Empty(t, active, "an admin nobody can log in as must not be granted super_admin")
+			admin, err = c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, adminID)
+			require.NoError(t, err)
+			assert.Equal(t, firstThumb, admin.SPKIThumbprint(), "nothing may be reissued or rebound")
+			assert.Empty(t, banner.CertPath, "no bundle may be delivered")
+			requireActiveCertFactor(t, factors, firstCert)
+		})
+	}
+}
+
+func TestBootstrapAdminUnusableError_SaysWhatToDo(t *testing.T) {
+	err := &BootstrapAdminUnusableError{UserID: 42, Email: "admin@system.qrdb.local", Lifecycle: iam.LifecycleSuspended}
+	msg := err.Error()
+	assert.Contains(t, msg, "42")
+	assert.Contains(t, msg, "admin@system.qrdb.local")
+	assert.Contains(t, msg, string(iam.LifecycleSuspended))
+	assert.Contains(t, msg, "reactivate")
+	assert.ErrorIs(t, err, ErrBootstrapAdminUnusable)
+}
+
+// removeFailingFactorServicer is a factor store whose revocations fail.
+type removeFailingFactorServicer struct {
+	*testutil.MemoryUserAuthFactors
+}
+
+func (removeFailingFactorServicer) Remove(context.Context, string, bool) error {
+	return errors.New("injected remove failure")
+}
+
+func TestFirstBootBootstrap_ReEntryFailsClosedWhenTheOldFactorCannotBeRevoked(t *testing.T) {
+	srv := withTempServer(t)
+	srv.config.Auth.AllowPasswordAuth = false
+	srv.config.Auth.InsecureDevMode = false
+	srv.xkmsCA = newFakeTrustedCA(t)
+	srv.config.IAM.SPIFFETrustDomain = testTrustDomain
+	c, factors := buildTestIAMComponentsWithFactors(t)
+	ctx := context.Background()
+
+	var banner adminEnrollmentBanner
+	restore := captureFirstBootBanner(t, &banner)
+	defer restore()
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	require.NotEmpty(t, banner.CertPath)
+	firstPEM, err := os.ReadFile(banner.CertPath)
+	require.NoError(t, err)
+	firstCert, err := parseCertLoginPEM(firstPEM)
+	require.NoError(t, err)
+
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{})
+	require.NoError(t, err)
+	require.Len(t, assignments, 1)
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), assignments[0].ID))
+	banner = adminEnrollmentBanner{}
+
+	normal := c.certLoginFactors
+	failing, err := iam.NewCertLoginFactorEnroller(removeFailingFactorServicer{factors})
+	require.NoError(t, err)
+	c.certLoginFactors = failing
 
 	err = srv.firstBootBootstrap(ctx, c)
-	require.Error(t, err, "a re-entry that can deliver no credential must refuse")
-	assert.ErrorIs(t, err, ErrAdminBundleNotDelivered,
-		"the refusal must name the undelivered bundle so the operator knows the remedy")
-	assert.ErrorIs(t, err, ErrFirstBootBootstrap)
-
-	after, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	var bootErr *FirstBootBootstrapError
+	require.ErrorAs(t, err, &bootErr)
+	// The bound factor is revoked before the rebind, so its failure is the
+	// first one the boot meets.
+	assert.Equal(t, "revoke the bound admin login factor", bootErr.Op)
+	active, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
-	assert.Empty(t, after,
-		"the refused re-entry granted an assignment anyway, which would let the "+
-			"NEXT boot start a server whose administrator has no private key")
+	assert.Empty(t, active, "a failed revocation must stop the boot before the grant")
+	requireActiveCertFactor(t, factors, firstCert)
+
+	c.certLoginFactors = normal
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "the next boot retries the revocation")
+	active, err = c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Len(t, active, 1)
+	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSCredentialKey(firstCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError), "the superseded certificate must not resolve for login")
+}
+
+// listOmittingFactorServicer lists no factors, as the pinned qrdb List does
+// when it skips a factor it cannot read.
+type listOmittingFactorServicer struct {
+	*testutil.MemoryUserAuthFactors
+}
+
+func (listOmittingFactorServicer) List(context.Context, uint64) ([]*qrdbsdk.AuthFactor, error) {
+	return nil, nil
+}
+
+// oldFactorUnreadableServicer lists no factors and cannot read the factor
+// indexed under one credential key.
+type oldFactorUnreadableServicer struct {
+	*testutil.MemoryUserAuthFactors
+	unreadable []byte
+}
+
+func (oldFactorUnreadableServicer) List(context.Context, uint64) ([]*qrdbsdk.AuthFactor, error) {
+	return nil, nil
+}
+
+func (s oldFactorUnreadableServicer) LookupByCredentialKey(ctx context.Context, t qrdbsdk.AuthFactorType, key []byte) (*qrdbsdk.AuthFactor, error) {
+	if bytes.Equal(key, s.unreadable) {
+		return nil, errors.New("injected unreadable factor")
+	}
+	return s.MemoryUserAuthFactors.LookupByCredentialKey(ctx, t, key)
+}
+
+// bootOnceAndDropTheGrant runs a first boot, deletes its grant so the next
+// boot re-enters, and returns the issued certificate.
+func bootOnceAndDropTheGrant(t *testing.T) (*Server, *iamComponents, *testutil.MemoryUserAuthFactors, *x509.Certificate) {
+	t.Helper()
+	srv := withTempServer(t)
+	srv.config.Auth.AllowPasswordAuth = false
+	srv.config.Auth.InsecureDevMode = false
+	srv.xkmsCA = newFakeTrustedCA(t)
+	srv.config.IAM.SPIFFETrustDomain = testTrustDomain
+	c, factors := buildTestIAMComponentsWithFactors(t)
+	ctx := context.Background()
+
+	var banner adminEnrollmentBanner
+	restore := captureFirstBootBanner(t, &banner)
+	t.Cleanup(restore)
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	require.NotEmpty(t, banner.CertPath)
+	firstPEM, err := os.ReadFile(banner.CertPath)
+	require.NoError(t, err)
+	firstCert, err := parseCertLoginPEM(firstPEM)
+	require.NoError(t, err)
+
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{})
+	require.NoError(t, err)
+	require.Len(t, assignments, 1)
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), assignments[0].ID))
+	return srv, c, factors, firstCert
+}
+
+// TestFirstBootBootstrap_ReEntryRevokesTheBoundFactorAListOmits is the
+// regression for a List that skips an unreadable factor: the re-entered boot
+// must still revoke the admin's bound certificate factor, by its key.
+func TestFirstBootBootstrap_ReEntryRevokesTheBoundFactorAListOmits(t *testing.T) {
+	srv, c, factors, firstCert := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+
+	omitting, err := iam.NewCertLoginFactorEnroller(listOmittingFactorServicer{factors})
+	require.NoError(t, err)
+	c.certLoginFactors = omitting
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSCredentialKey(firstCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError), "the old certificate must not resolve by its cert key")
+	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(firstCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError), "the old certificate must not resolve by its SPKI key")
+
+	admin, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	assert.NotEqual(t, qrdbsdk.ComputeSPKIThumbprint(firstCert), admin.SPKIThumbprint())
+	active, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Len(t, active, 1)
+}
+
+// TestFirstBootBootstrap_ReEntryKeepsTheAdminActiveWhenItsOnlyFactorIsReplaced
+// covers Codex round 6 finding 2: with password login off, the bound mtls
+// factor is the admin's only one. qrdb disables a user whose last factor is
+// force-removed, and the fake now refuses a non-forced removal of a last
+// factor, so the re-entry must enroll the successor before it revokes.
+func TestFirstBootBootstrap_ReEntryKeepsTheAdminActiveWhenItsOnlyFactorIsReplaced(t *testing.T) {
+	srv, c, factors, firstCert := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	requireActiveCertFactor(t, factors, firstCert)
+
+	var banner adminEnrollmentBanner
+	restore := captureFirstBootBanner(t, &banner)
+	defer restore()
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "replacing the only factor must not fail or disable the admin")
+	_, err := factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(firstCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError), "the old factor must be revoked")
+
+	require.NotEmpty(t, banner.CertPath)
+	secondPEM, err := os.ReadFile(banner.CertPath)
+	require.NoError(t, err)
+	second, err := parseCertLoginPEM(secondPEM)
+	require.NoError(t, err)
+	requireActiveCertFactor(t, factors, second)
+
+	admin, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	assert.True(t, admin.CanAuthenticate(), "the admin must still be able to log in")
+}
+
+// TestFirstBootBootstrap_ReEntryStopsWhenTheBoundFactorCannotBeRead ensures a
+// bound factor the store cannot read stops the boot before the grant and
+// before the rebind, so the next boot retries the same factor.
+func TestFirstBootBootstrap_ReEntryStopsWhenTheBoundFactorCannotBeRead(t *testing.T) {
+	srv, c, factors, firstCert := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	firstThumb := qrdbsdk.ComputeSPKIThumbprint(firstCert)
+
+	normal := c.certLoginFactors
+	unreadable, err := iam.NewCertLoginFactorEnroller(oldFactorUnreadableServicer{
+		MemoryUserAuthFactors: factors,
+		unreadable:            iam.MTLSSPKICredentialKey(firstCert),
+	})
+	require.NoError(t, err)
+	c.certLoginFactors = unreadable
+
+	err = srv.firstBootBootstrap(ctx, c)
+	var bootErr *FirstBootBootstrapError
+	require.ErrorAs(t, err, &bootErr)
+	assert.Equal(t, "revoke the bound admin login factor", bootErr.Op)
+	active, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Empty(t, active, "an unreadable bound factor must stop the boot before the grant")
+	admin, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	assert.Equal(t, firstThumb, admin.SPKIThumbprint(), "the binding must stay on the unrevoked certificate")
+	requireActiveCertFactor(t, factors, firstCert)
+
+	c.certLoginFactors = normal
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "the next boot retries the bound factor")
+	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSCredentialKey(firstCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError))
+	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(firstCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError))
+	active, err = c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Len(t, active, 1)
+}
+
+// TestFirstBootBootstrap_ReEntryResolvesTheAdminByUsernameNotEmail pins that a
+// re-entered first boot resolves the bootstrap administrator by the username
+// go-qrdb's first boot verified, not by the configured email: the email is
+// mutable, and once it belongs to another account an email lookup would hand
+// that account the reissued credential and the super-admin grant.
+func TestFirstBootBootstrap_ReEntryResolvesTheAdminByUsernameNotEmail(t *testing.T) {
+	srv, c, _, _ := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	adminID := srv.bootstrapAdminUserID
+
+	admin, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, adminID)
+	require.NoError(t, err)
+	oldEmail := admin.Email
+	moved := "admin-moved@example.test"
+	_, err = c.identityStore.UpdateUser(ctx, qrdbsdk.SystemTenantID, adminID, iam.UpdateUserOptions{Email: &moved})
+	require.NoError(t, err)
+	other := seedActiveUser(t, c, "ops", oldEmail)
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	assert.Equal(t, adminID, srv.bootstrapAdminUserID, "the re-entered boot must resolve the admin it verified")
+	active, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	require.Len(t, active, 1)
+	assert.Equal(t, adminID, active[0].UserID, "the grant must go to the bootstrap admin, not the address's new owner")
+	otherNow, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, other.ID)
+	require.NoError(t, err)
+	assert.Empty(t, otherNow.SPKIThumbprint(), "no credential may be bound to the address's new owner")
 }
 
 // TestFirstBootBootstrap_CALessReEntryStillCompletes is the counterpart that
@@ -586,15 +982,15 @@ func TestFirstBootBootstrap_CALessReEntryStillCompletes(t *testing.T) {
 	require.NoError(t, srv.firstBootBootstrap(ctx, c))
 	assert.Empty(t, banner.CertPath, "no CA means no certificate is written")
 
-	assignments, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{})
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{})
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
-	require.NoError(t, c.adminManager.DeleteAssignment(ctx, assignments[0].ID))
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), assignments[0].ID))
 
 	require.NoError(t, srv.firstBootBootstrap(ctx, c),
 		"a CA-less re-entry must complete; there was never a bundle to deliver")
 
-	after, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	after, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	assert.Len(t, after, 1, "the re-entry must restore the administrator")
 }
@@ -614,7 +1010,7 @@ func TestGrantFirstBootSuperAdmin_SystemScopedOnly(t *testing.T) {
 
 	require.NoError(t, srv.grantFirstBootSuperAdmin(ctx, c, adminID))
 
-	assignments, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
 	assert.Equal(t, iam.AdminRoleSuperAdmin, assignments[0].AdminRole)
