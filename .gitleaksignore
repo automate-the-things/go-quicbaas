@@ -1,0 +1,10 @@
+# gitleaks findings that are known test fixtures, by fingerprint
+# (commit:file:rule:line). Each entry names one finding in one commit, so a
+# new secret in the same file or under the same rule is still reported.
+#
+# Row #1694: two commits added a fake HS256 token as a redaction-test fixture
+# ({"alg":"HS256"}.{"sub":"lane"}."signature-value"); a later commit on the
+# row branch builds it at runtime, but the CI scan reads every commit of the
+# pull request's diff, and those commits cannot be rewritten.
+3fb7c5d9559043e85cf2eac46fa13eec1113c344:pkg/sdlc/lane_verdict_test.go:jwt:54
+c7e66b7e54bf95eb3339f61dfcf794b84c911676:pkg/sdlc/lane_verify_provenance_test.go:jwt:227
