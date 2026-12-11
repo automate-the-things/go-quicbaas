@@ -180,16 +180,26 @@ service IAMService {
   }
 
   // Delegated Administration
-  // CreateAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
-  rpc CreateAdminAssignment(CreateAdminAssignmentRequest) returns (AdminAssignment);
-  // GetAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
-  rpc GetAdminAssignment(GetAdminAssignmentRequest) returns (AdminAssignment);
-  // UpdateAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
-  rpc UpdateAdminAssignment(UpdateAdminAssignmentRequest) returns (AdminAssignment);
-  // DeleteAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
-  rpc DeleteAdminAssignment(DeleteAdminAssignmentRequest) returns (DeleteAdminAssignmentResponse);
-  // ListAdminAssignments carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
-  rpc ListAdminAssignments(ListAdminAssignmentsRequest) returns (AdminAssignmentList);
+  // CreateAdminAssignment mirrors REST POST /api/v1/admin/assignments/ and takes its roles:assign grant.
+  rpc CreateAdminAssignment(CreateAdminAssignmentRequest) returns (AdminAssignment) {
+      option (qrdb.v1.permission) = "roles:assign";
+  }
+  // GetAdminAssignment mirrors REST GET /api/v1/admin/assignments/{assignment_id} and takes its roles:read grant.
+  rpc GetAdminAssignment(GetAdminAssignmentRequest) returns (AdminAssignment) {
+      option (qrdb.v1.permission) = "roles:read";
+  }
+  // UpdateAdminAssignment mirrors REST PUT /api/v1/admin/assignments/{assignment_id} and takes its roles:assign grant.
+  rpc UpdateAdminAssignment(UpdateAdminAssignmentRequest) returns (AdminAssignment) {
+      option (qrdb.v1.permission) = "roles:assign";
+  }
+  // DeleteAdminAssignment mirrors REST DELETE /api/v1/admin/assignments/{assignment_id} and takes its roles:unassign grant.
+  rpc DeleteAdminAssignment(DeleteAdminAssignmentRequest) returns (DeleteAdminAssignmentResponse) {
+      option (qrdb.v1.permission) = "roles:unassign";
+  }
+  // ListAdminAssignments mirrors REST GET /api/v1/admin/assignments/ and takes its roles:list grant.
+  rpc ListAdminAssignments(ListAdminAssignmentsRequest) returns (AdminAssignmentList) {
+      option (qrdb.v1.permission) = "roles:list";
+  }
   // CheckAdminPermission carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
   rpc CheckAdminPermission(CheckAdminPermissionRequest) returns (CheckAdminPermissionResponse);
   // StartImpersonation mirrors REST POST /api/v1/admin/impersonation/start and takes its users:update grant.

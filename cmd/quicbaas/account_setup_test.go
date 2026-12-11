@@ -170,3 +170,71 @@ func TestAccountSetup_RotateErrorStops(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, 1, calls)
 }
+
+// withLoginAccounts makes the login hint list mc's accounts, recording the
+// tenant and bearer it was given.
+func withLoginAccounts(t *testing.T, mc *mockAccountClient, gotTenant, gotBearer *string) {
+	t.Helper()
+	orig := loginAwaitingAccounts
+	loginAwaitingAccounts = func(ctx context.Context, tenantID, bearer string) ([]*accountSDK.AccountInfo, error) {
+		*gotTenant, *gotBearer = tenantID, bearer
+		return listAwaitingCredentialAccounts(ctx, mc, tenantID)
+	}
+	t.Cleanup(func() { loginAwaitingAccounts = orig })
+}
+
+func TestLoginAccountSetupHint_NamesAwaitingAccountsAndTheCommand(t *testing.T) {
+	var tenant, bearer string
+	var listedTenant string
+	mc := &mockAccountClient{listFn: func(_ context.Context, req *accountSDK.ListAccountsRequest) (*accountSDK.ListAccountsResponse, error) {
+		listedTenant = req.TenantID
+		return &accountSDK.ListAccountsResponse{Accounts: append(awaitingDefaults(),
+			&accountSDK.AccountInfo{ID: "acct_live", Provider: accountSDK.Provider("claude"), Status: accountSDK.Status("active")})}, nil
+	}}
+	withLoginAccounts(t, mc, &tenant, &bearer)
+
+	var out bytes.Buffer
+	writeLoginAccountSetupHint(&out, "acme", "tok-1")
+	assert.Equal(t, "acme", tenant)
+	assert.Equal(t, "tok-1", bearer)
+	assert.Equal(t, "acme", listedTenant)
+	assert.Equal(t, "Provider accounts awaiting their first credential: default-claude, default-codex\n"+
+		"Set them with: quicbaas --tenant acme account setup\n", out.String())
+}
+
+func TestLoginAccountSetupHint_SilentWhenNothingAwaits(t *testing.T) {
+	var tenant, bearer string
+	mc := &mockAccountClient{listFn: listOf(&accountSDK.AccountInfo{ID: "acct_live", Status: accountSDK.Status("active")})}
+	withLoginAccounts(t, mc, &tenant, &bearer)
+
+	var out bytes.Buffer
+	writeLoginAccountSetupHint(&out, "acme", "tok-1")
+	assert.Empty(t, out.String())
+}
+
+func TestLoginAccountSetupHint_SilentWhenListingFails(t *testing.T) {
+	var tenant, bearer string
+	mc := &mockAccountClient{listFn: func(context.Context, *accountSDK.ListAccountsRequest) (*accountSDK.ListAccountsResponse, error) {
+		return nil, errors.New("forbidden")
+	}}
+	withLoginAccounts(t, mc, &tenant, &bearer)
+
+	var out bytes.Buffer
+	writeLoginAccountSetupHint(&out, "acme", "tok-1")
+	assert.Empty(t, out.String())
+}
+
+func TestLoginAccountSetupHint_NoTenantNoCall(t *testing.T) {
+	var tenant, bearer string
+	called := false
+	mc := &mockAccountClient{listFn: func(context.Context, *accountSDK.ListAccountsRequest) (*accountSDK.ListAccountsResponse, error) {
+		called = true
+		return &accountSDK.ListAccountsResponse{Accounts: awaitingDefaults()}, nil
+	}}
+	withLoginAccounts(t, mc, &tenant, &bearer)
+
+	var out bytes.Buffer
+	writeLoginAccountSetupHint(&out, "", "tok-1")
+	assert.Empty(t, out.String())
+	assert.False(t, called)
+}
