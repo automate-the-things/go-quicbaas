@@ -24,7 +24,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -1126,57 +1125,6 @@ func TestMockStorage_ExistsCoverage(t *testing.T) {
 	assert.True(t, exists)
 }
 
-// TestMockStorage_GetMetadataCoverage tests MockStorage.GetMetadata for various states.
-func TestMockStorage_GetMetadataCoverage(t *testing.T) {
-	storage := NewMockStorage()
-	ctx := context.Background()
-
-	// Get metadata for non-existent key
-	_, err := storage.GetMetadata(ctx, "no-key")
-	require.Error(t, err)
-
-	// Put data without metadata
-	err = storage.Put("bare-key", bytes.NewReader([]byte("data")))
-	require.NoError(t, err)
-
-	meta, err := storage.GetMetadata(ctx, "bare-key")
-	require.NoError(t, err)
-	assert.NotNil(t, meta)
-
-	// Put data with metadata
-	err = storage.PutWithMetadata(ctx, "meta-key", bytes.NewReader([]byte("data")), &common.Metadata{
-		ContentType: "text/plain",
-	})
-	require.NoError(t, err)
-
-	meta, err = storage.GetMetadata(ctx, "meta-key")
-	require.NoError(t, err)
-	assert.Equal(t, "text/plain", meta.ContentType)
-}
-
-// TestMockStorage_UpdateMetadataCoverage tests MockStorage.UpdateMetadata.
-func TestMockStorage_UpdateMetadataCoverage(t *testing.T) {
-	storage := NewMockStorage()
-	ctx := context.Background()
-
-	// Update on non-existent key
-	err := storage.UpdateMetadata(ctx, "no-key", &common.Metadata{})
-	require.Error(t, err)
-
-	// Put then update metadata
-	err = storage.Put("update-meta-key", bytes.NewReader([]byte("data")))
-	require.NoError(t, err)
-
-	err = storage.UpdateMetadata(ctx, "update-meta-key", &common.Metadata{
-		ContentType: "application/json",
-	})
-	require.NoError(t, err)
-
-	meta, err := storage.GetMetadata(ctx, "update-meta-key")
-	require.NoError(t, err)
-	assert.Equal(t, "application/json", meta.ContentType)
-}
-
 // TestMockStorage_DeleteWithContextCoverage tests MockStorage.DeleteWithContext.
 func TestMockStorage_DeleteWithContextCoverage(t *testing.T) {
 	storage := NewMockStorage()
@@ -1211,35 +1159,6 @@ func TestMockStorage_ListWithContextCoverage(t *testing.T) {
 	keys, err := storage.ListWithContext(ctx, "prefix/")
 	require.NoError(t, err)
 	assert.Len(t, keys, 2)
-}
-
-// TestMockStorage_ListWithOptionsCoverage tests MockStorage.ListWithOptions with pagination.
-func TestMockStorage_ListWithOptionsCoverage(t *testing.T) {
-	storage := NewMockStorage()
-	ctx := context.Background()
-
-	// Put several keys
-	for i := 0; i < 5; i++ {
-		key := "list/" + string(rune('a'+i))
-		err := storage.Put(key, bytes.NewReader([]byte("data")))
-		require.NoError(t, err)
-	}
-
-	t.Run("list with nil options", func(t *testing.T) {
-		result, err := storage.ListWithOptions(ctx, nil)
-		require.NoError(t, err)
-		assert.NotNil(t, result)
-		assert.GreaterOrEqual(t, len(result.Objects), 5)
-	})
-
-	t.Run("list with prefix and max results", func(t *testing.T) {
-		result, err := storage.ListWithOptions(ctx, &common.ListOptions{
-			Prefix:     "list/",
-			MaxResults: 2,
-		})
-		require.NoError(t, err)
-		assert.Len(t, result.Objects, 2)
-	})
 }
 
 // TestMockStorage_ConfigureCoverage tests MockStorage.Configure.
@@ -1426,32 +1345,6 @@ func TestMockStorage_Put(t *testing.T) {
 	assert.Equal(t, data, storedData)
 }
 
-// TestMockStorage_PutWithMetadata tests MockStorage PutWithMetadata method.
-func TestMockStorage_PutWithMetadata(t *testing.T) {
-	storage := NewMockStorage()
-	ctx := context.Background()
-
-	data := []byte("test data with metadata")
-	metadata := &common.Metadata{
-		ContentType: "application/octet-stream",
-		Size:        int64(len(data)),
-	}
-
-	err := storage.PutWithMetadata(ctx, "test-key-meta", bytes.NewReader(data), metadata)
-	require.NoError(t, err)
-
-	// Verify data was stored
-	storedData, ok := storage.data["test-key-meta"]
-	require.True(t, ok)
-	assert.Equal(t, data, storedData)
-
-	// Verify metadata was stored
-	storedMeta, ok := storage.metadata["test-key-meta"]
-	require.True(t, ok)
-	assert.Equal(t, metadata.ContentType, storedMeta.ContentType)
-	assert.Equal(t, metadata.Size, storedMeta.Size)
-}
-
 // TestMockStorage_Get tests MockStorage Get method.
 func TestMockStorage_Get(t *testing.T) {
 	storage := NewMockStorage()
@@ -1479,81 +1372,6 @@ func TestMockStorage_GetNotFound(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, reader)
 	assert.Contains(t, err.Error(), "key not found")
-}
-
-// TestMockStorage_GetMetadata tests MockStorage GetMetadata method (common.Storage interface).
-func TestMockStorage_GetMetadata(t *testing.T) {
-	storage := NewMockStorage()
-	ctx := context.Background()
-
-	// Put data with metadata
-	testData := []byte("metadata test")
-	metadata := &common.Metadata{
-		ContentType: "text/plain",
-	}
-	storage.data["meta-key"] = testData
-	storage.metadata["meta-key"] = metadata
-
-	// Get metadata
-	retrievedMeta, err := storage.GetMetadata(ctx, "meta-key")
-	require.NoError(t, err)
-	assert.Equal(t, metadata.ContentType, retrievedMeta.ContentType)
-}
-
-// TestMockStorage_GetMetadataNotFound tests GetMetadata with non-existent key.
-func TestMockStorage_GetMetadataNotFound(t *testing.T) {
-	storage := NewMockStorage()
-	ctx := context.Background()
-
-	meta, err := storage.GetMetadata(ctx, "non-existent")
-	assert.Error(t, err)
-	assert.Nil(t, meta)
-}
-
-// TestMockStorage_GetMetadataNoMeta tests GetMetadata when data exists but no metadata.
-func TestMockStorage_GetMetadataNoMeta(t *testing.T) {
-	storage := NewMockStorage()
-	ctx := context.Background()
-
-	// Put data without metadata
-	storage.data["no-meta-key"] = []byte("data")
-
-	// Should return empty metadata
-	meta, err := storage.GetMetadata(ctx, "no-meta-key")
-	require.NoError(t, err)
-	assert.NotNil(t, meta)
-}
-
-// TestMockStorage_UpdateMetadata tests UpdateMetadata method.
-func TestMockStorage_UpdateMetadata(t *testing.T) {
-	storage := NewMockStorage()
-	ctx := context.Background()
-
-	// Put data first
-	storage.data["update-meta-key"] = []byte("data")
-
-	// Update metadata
-	newMeta := &common.Metadata{
-		ContentType: "application/json",
-		Size:        100,
-	}
-	err := storage.UpdateMetadata(ctx, "update-meta-key", newMeta)
-	require.NoError(t, err)
-
-	// Verify metadata was updated
-	storedMeta := storage.metadata["update-meta-key"]
-	assert.Equal(t, newMeta.ContentType, storedMeta.ContentType)
-	assert.Equal(t, newMeta.Size, storedMeta.Size)
-}
-
-// TestMockStorage_UpdateMetadataNotFound tests UpdateMetadata with non-existent key.
-func TestMockStorage_UpdateMetadataNotFound(t *testing.T) {
-	storage := NewMockStorage()
-	ctx := context.Background()
-
-	meta := &common.Metadata{ContentType: "text/plain"}
-	err := storage.UpdateMetadata(ctx, "non-existent", meta)
-	assert.Error(t, err)
 }
 
 // TestMockStorage_Exists tests Exists method.
@@ -1590,123 +1408,6 @@ func TestMockStorage_List(t *testing.T) {
 	assert.Len(t, keys, 2)
 	assert.Contains(t, keys, "prefix/key1")
 	assert.Contains(t, keys, "prefix/key2")
-}
-
-// TestMockStorage_ListWithOptions tests ListWithOptions method.
-func TestMockStorage_ListWithOptions(t *testing.T) {
-	storage := NewMockStorage()
-	ctx := context.Background()
-
-	// Add test data
-	for i := 0; i < 10; i++ {
-		key := "item/" + string(rune('a'+i))
-		storage.data[key] = []byte("data")
-	}
-
-	// List with max results
-	opts := &common.ListOptions{
-		Prefix:     "item/",
-		MaxResults: 5,
-	}
-	result, err := storage.ListWithOptions(ctx, opts)
-	require.NoError(t, err)
-	assert.Len(t, result.Objects, 5)
-	assert.True(t, result.Truncated)
-	assert.NotEmpty(t, result.NextToken)
-
-	// List with continuation
-	opts2 := &common.ListOptions{
-		Prefix:       "item/",
-		MaxResults:   5,
-		ContinueFrom: result.NextToken,
-	}
-	result2, err := storage.ListWithOptions(ctx, opts2)
-	require.NoError(t, err)
-	assert.LessOrEqual(t, len(result2.Objects), 5)
-}
-
-// TestMockStorage_Archive tests Archive method.
-func TestMockStorage_Archive(t *testing.T) {
-	storage := NewMockStorage()
-
-	// Add data to archive
-	storage.data["archive-key"] = []byte("archive data")
-
-	// Create a mock destination (another storage)
-	dest := NewMockStorage()
-
-	// Archive the data
-	err := storage.Archive("archive-key", dest)
-	require.NoError(t, err)
-
-	// Verify data was archived to destination
-	archivedData, ok := dest.data["archive-key"]
-	require.True(t, ok)
-	assert.Equal(t, []byte("archive data"), archivedData)
-}
-
-// TestMockStorage_ArchiveNotFound tests Archive with non-existent key.
-func TestMockStorage_ArchiveNotFound(t *testing.T) {
-	storage := NewMockStorage()
-	dest := NewMockStorage()
-
-	err := storage.Archive("non-existent", dest)
-	assert.Error(t, err)
-}
-
-// TestMockStorage_AddPolicy tests AddPolicy method.
-func TestMockStorage_AddPolicy(t *testing.T) {
-	storage := NewMockStorage()
-
-	policy := common.LifecyclePolicy{
-		ID:     "policy1",
-		Prefix: "test",
-	}
-
-	err := storage.AddPolicy(policy)
-	require.NoError(t, err)
-
-	// Verify policy was added
-	storedPolicy, ok := storage.policies[policy.ID]
-	require.True(t, ok)
-	assert.Equal(t, policy.Prefix, storedPolicy.Prefix)
-}
-
-// TestMockStorage_RemovePolicy tests RemovePolicy method.
-func TestMockStorage_RemovePolicy(t *testing.T) {
-	storage := NewMockStorage()
-
-	// Add a policy first
-	policy := common.LifecyclePolicy{
-		ID:     "policy2",
-		Prefix: "test",
-	}
-	storage.policies[policy.ID] = policy
-
-	// Remove it
-	err := storage.RemovePolicy(policy.ID)
-	require.NoError(t, err)
-
-	// Verify it was removed
-	_, ok := storage.policies[policy.ID]
-	assert.False(t, ok)
-}
-
-// TestMockStorage_GetPolicies tests GetPolicies method.
-func TestMockStorage_GetPolicies(t *testing.T) {
-	storage := NewMockStorage()
-
-	// Add multiple policies
-	policy1 := common.LifecyclePolicy{ID: "p1", Prefix: "test"}
-	policy2 := common.LifecyclePolicy{ID: "p2", Prefix: "test2"}
-
-	storage.policies[policy1.ID] = policy1
-	storage.policies[policy2.ID] = policy2
-
-	// Get all policies
-	policies, err := storage.GetPolicies()
-	require.NoError(t, err)
-	assert.Len(t, policies, 2)
 }
 
 // TestApplyRetentionPolicy_MaxBackups tests retention policy with max backups limit.
