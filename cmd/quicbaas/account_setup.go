@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -84,7 +85,12 @@ func newAccountSetupAnswers(cmd *cobra.Command) func() (string, error) {
 	in := cmd.InOrStdin()
 	if f, ok := in.(*os.File); ok && isTerminal(f) {
 		return func() (string, error) {
-			answer, err := term.ReadPassword(int(f.Fd())) //nolint:gosec // G115: isTerminal checked the descriptor fits in int
+			fd := f.Fd()
+			if fd > math.MaxInt {
+				// A closed *os.File reports ^uintptr(0); no terminal has that descriptor.
+				return "", errors.New("account setup: stdin is closed")
+			}
+			answer, err := term.ReadPassword(int(fd))
 			fmt.Fprintln(cmd.ErrOrStderr())
 			if err != nil {
 				return "", err
