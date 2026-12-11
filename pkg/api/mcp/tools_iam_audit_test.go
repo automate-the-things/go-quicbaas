@@ -29,7 +29,6 @@ import (
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
@@ -119,7 +118,7 @@ func auditDeleteCtx(t *testing.T, reg *ToolRegistry, grant bool) context.Context
 	if grant {
 		mgr, err := reg.getAdminManager(context.Background())
 		require.NoError(t, err)
-		_, err = mgr.CreateAssignment(tenantctx.WithSystem(context.Background()), iam.CreateAdminAssignmentOptions{
+		_, err = mgr.CreateAssignment(sysCtx(), iam.CreateAdminAssignmentOptions{
 			UserID:      userID,
 			AdminRole:   iam.AdminRoleAuditAdmin,
 			TenantIDs:   []string{auditDeleteTenant},
