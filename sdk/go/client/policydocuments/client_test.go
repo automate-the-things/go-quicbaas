@@ -78,8 +78,8 @@ func TestClient_RefusesBadRequestsBeforeSending(t *testing.T) {
 	assert.Error(t, err)
 	_, err = c.Get(ctx, nil)
 	assert.Error(t, err)
-	//nolint:staticcheck // a nil context is the case under test
-	_, err = c.Get(nil, &GetRequest{Kind: "admission", Name: "d"})
+	var nilCtx context.Context // a nil context is the case under test
+	_, err = c.Get(nilCtx, &GetRequest{Kind: "admission", Name: "d"})
 	assert.Error(t, err)
 	assert.Empty(t, ft.method, "nothing reached the transport")
 }
