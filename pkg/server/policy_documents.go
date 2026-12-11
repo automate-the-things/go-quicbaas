@@ -99,10 +99,15 @@ func (p policyDocumentsProxy) Get(ctx context.Context, tenant string, kind polic
 // policyEvaluator decides inputs against a tenant's signed policy documents
 // through the document service, built on first use. While the service is
 // unavailable, Evaluate answers an error wrapping documents.ErrUnavailable, so
-// the intake gate refuses rather than admitting by the Go default.
+// the intake gate refuses rather than admitting by the Go default. A node
+// whose configuration disables KMS can hold no signed document (Put needs a
+// key manager), so every input is decided as having none: policy.ErrNotFound.
 type policyEvaluator struct{ s *Server }
 
 func (p policyEvaluator) Evaluate(ctx context.Context, tenant string, kind policy.Kind, name string, input any) (policy.Decision, error) {
+	if p.s.config != nil && !p.s.config.KMS.Enabled {
+		return policy.Decision{}, fmt.Errorf("%w: %s/%s: KMS is disabled, so no signed policy document exists", policy.ErrNotFound, kind, name)
+	}
 	svc, err := p.s.policyDocumentService()
 	if err != nil {
 		return policy.Decision{}, fmt.Errorf("policy documents for %s/%s: %w", kind, name, err)
