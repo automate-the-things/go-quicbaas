@@ -81,11 +81,10 @@ func runFakeTool(args []string) int {
 		}
 		return 0
 	case args[0] == "docker" && len(args) > 1 && args[1] == "build":
-		// A bare `--build-arg NAME` (no "=value") is real docker's own
-		// convention for reading the value from docker's process
-		// environment. This fake stands in for that lookup, so a test can
-		// prove the Makefile actually exported the variable down to this
-		// process rather than merely naming it on the command line.
+		// A `--secret id=...,env=NAME` makes real docker read the
+		// secret's value from docker's own process environment. This
+		// fake stands in for that lookup, so a test can prove
+		// the Makefile actually exported the variable down to this process rather than merely naming it on the command line.
 		for _, name := range []string{"DEVCACHE_GOPROXY", "DEVCACHE_NPM_REGISTRY"} {
 			if v, ok := os.LookupEnv(name); ok {
 				fmt.Fprintln(logFile, "ENV "+name+"="+v)
@@ -166,18 +165,21 @@ func TestPushWorkerImage_ScansThenPushesAndPrintsTheDigestPinnedReference(t *tes
 	if run.err != nil {
 		t.Fatalf("make push-worker-image: %v\n%s", run.err, run.output)
 	}
-	if len(run.calls) != 3 {
-		t.Fatalf("calls = %q, want scan, tag, push", run.calls)
+	if len(run.calls) != 4 {
+		t.Fatalf("calls = %q, want history, scan, tag, push", run.calls)
 	}
-	scan := strings.Fields(run.calls[0])
+	scan := strings.Fields(run.calls[1])
 	wantScan := []string{"trivy", "image", "--severity", "CRITICAL,HIGH", "--ignore-unfixed", "--exit-code", "1"}
 	if len(scan) != len(wantScan)+1 || strings.Join(scan[:len(wantScan)], " ") != strings.Join(wantScan, " ") {
-		t.Fatalf("scan = %q, want exactly %q <image>", run.calls[0], strings.Join(wantScan, " "))
+		t.Fatalf("scan = %q, want exactly %q <image>", run.calls[1], strings.Join(wantScan, " "))
 	}
 	local := scan[len(scan)-1]
+	if run.calls[0] != "docker history --no-trunc --format {{.CreatedBy}} "+local {
+		t.Fatalf("calls = %q, want history, scan, tag, push: the scanned image's history read first", run.calls)
+	}
 	tag := local[strings.LastIndex(local, ":")+1:]
 	remote := testPushRegistry + ":" + tag
-	if run.calls[1] != "docker tag "+local+" "+remote || run.calls[2] != "docker push "+remote {
+	if run.calls[2] != "docker tag "+local+" "+remote || run.calls[3] != "docker push "+remote {
 		t.Fatalf("calls = %q, want the scanned image tagged into the registry and pushed", run.calls)
 	}
 
@@ -192,8 +194,8 @@ func TestPushWorkerImage_AFailedScanPushesNothing(t *testing.T) {
 	if run.err == nil {
 		t.Fatalf("a failed scan must fail the target:\n%s", run.output)
 	}
-	if len(run.calls) != 1 || !strings.HasPrefix(run.calls[0], "trivy image ") {
-		t.Fatalf("calls = %q, want the scan and nothing after it", run.calls)
+	if len(run.calls) != 2 || !strings.HasPrefix(run.calls[0], "docker history ") || !strings.HasPrefix(run.calls[1], "trivy image ") {
+		t.Fatalf("calls = %q, want history, scan and nothing after it", run.calls)
 	}
 	if strings.Contains(run.output, "WORKER_IMAGE_REF=") {
 		t.Fatal("a failed scan must print no reference")

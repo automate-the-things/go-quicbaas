@@ -179,9 +179,9 @@ func (p *dockerfilePlanner) instruction(in *dockerfileInstruction) error {
 }
 
 // checkForm refuses flags, JSON lists and heredocs on the instructions
-// that do not take them. COPY checks its own flags.
+// that do not take them. RUN and COPY check their own flags.
 func checkForm(in *dockerfileInstruction) error {
-	if len(in.Flags) > 0 && in.Command != "COPY" {
+	if len(in.Flags) > 0 && in.Command != "COPY" && in.Command != "RUN" {
 		return refuse(in.Line, "%s --%s is not supported by the in-process build", in.Command, in.Flags[0].Name)
 	}
 	switch in.Command {
@@ -509,9 +509,37 @@ func (p *dockerfilePlanner) shellForm(text string) []string {
 	return append(slices.Clone(p.shell()), text)
 }
 
+// isSecretMount reports whether a --mount value is exactly type=secret and
+// id=<non-empty>, each once, in any order, with no other key.
+func isSecretMount(value string) bool {
+	var typ, id bool
+	for _, kv := range strings.Split(value, ",") {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			return false
+		}
+		switch {
+		case k == "type" && v == "secret" && !typ:
+			typ = true
+		case k == "id" && v != "" && !id:
+			id = true
+		default:
+			return false
+		}
+	}
+	return typ && id
+}
+
+// run plans a RUN step. A secret mount (--mount=type=secret,id=<id>) is
+// planned as a secret that is never present, because the in-process build has
+// no secret store: the step is planned exactly as the same RUN with no flag.
+// Every other flag or mount form is refused.
 func (p *dockerfilePlanner) run(in *dockerfileInstruction) error {
-	if len(in.Flags) > 0 {
-		return refuse(in.Line, "RUN --%s is not supported by the in-process build", in.Flags[0].Name)
+	for _, f := range in.Flags {
+		if f.Name == "mount" && isSecretMount(f.Value) {
+			continue
+		}
+		return refuse(in.Line, "RUN --%s=%s is not supported by the in-process build", f.Name, f.Value)
 	}
 	var argv []string
 	switch {

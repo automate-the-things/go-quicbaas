@@ -8,9 +8,16 @@ x-build: &build
   args:
     GO_VERSION: ${GO_VERSION:-}
     GO_IMAGE_DIGEST: ${GO_IMAGE_DIGEST:-}
-    GO_BUILD_PROXY: ${GO_BUILD_PROXY:-}
+  # The module cache is the gobuildproxy secret, never a build arg: an arg's
+  # value is recorded in the image history.
   secrets:
     - gomodauth
+    - gobuildproxy
+
+secrets:
+  # Empty when the caller has no module cache: the build then reads no proxy.
+  gobuildproxy:
+    environment: GO_BUILD_PROXY
 
 x-ulimits: &ulimits
   memlock:
@@ -41,7 +48,6 @@ services:
       args:
         GO_VERSION: ${GO_VERSION:-}
         GO_IMAGE_DIGEST: ${GO_IMAGE_DIGEST:-}
-        GO_BUILD_PROXY: ${GO_BUILD_PROXY:-}
         # The Makefile's INTEGRATION_BUILD_TAGS, so the nodes and the test driver agree.
         BUILD_TAGS: ${INTEGRATION_BUILD_TAGS:-}
         # COVER=1 builds a coverage-instrumented daemon (Dockerfile).

@@ -1534,6 +1534,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 check-ci-image-cache: ## Prove ci-image-cache.sh v5's ghcr.io pull/publish and forge paths against stub make, docker and curl
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
+	@bash scripts/push-worker-image_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
 	@bash scripts/ci-buildx-builder_test.sh
 
@@ -4327,14 +4328,16 @@ WORKER_IMAGE_REGISTRY ?=
 # build behaves exactly as it always has. `export` with no value passes
 # through whatever the caller's environment or command line already set
 # (`make build-worker-image DEVCACHE_GOPROXY=http://...`), without writing a
-# host, port or path into this file.
+# host, port or path into this file. They reach the worker build ONLY as
+# BuildKit secrets (devcache_goproxy, devcache_npm_registry), passed when set,
+# never as build args: a build arg's value is recorded in the image history.
 export DEVCACHE_GOPROXY
 export DEVCACHE_NPM_REGISTRY
 
 .PHONY: build-worker-image
 build-worker-image: ## Build the Software Factory worker image (quicbaas-software-factory-worker:<version>-cc<claude>-cx<codex>)
 	@echo "$(BLUE)Building the Software Factory worker image ($(WORKER_IMAGE_LOCAL_REF))...$(NC)"
-	$(DOCKER) build --pull \
+	DOCKER_BUILDKIT=1 $(DOCKER) build --pull \
 		--build-arg GO_VERSION=$(GO_VERSION) \
 		--build-arg GOLANGCI_VERSION=$(GOLANGCI_VERSION) \
 		--build-arg GOSEC_VERSION=$(GOSEC_VERSION) \
@@ -4387,8 +4390,8 @@ build-worker-image: ## Build the Software Factory worker image (quicbaas-softwar
 		--build-arg QUICBAAS_VERSION=$(VERSION) \
 		--build-arg AGENT_UID=$(WORKER_IMAGE_UID) \
 		--build-arg AGENT_GID=$(WORKER_IMAGE_GID) \
-		--build-arg DEVCACHE_GOPROXY \
-		--build-arg DEVCACHE_NPM_REGISTRY \
+		$${DEVCACHE_GOPROXY:+--secret id=devcache_goproxy,env=DEVCACHE_GOPROXY} \
+		$${DEVCACHE_NPM_REGISTRY:+--secret id=devcache_npm_registry,env=DEVCACHE_NPM_REGISTRY} \
 		-f $(WORKER_IMAGE_DIR)/Dockerfile \
 		--label $(DOCKER_RUN_LABEL) \
 		-t $(WORKER_IMAGE_REPO):$(WORKER_IMAGE_TAG) \
@@ -4474,6 +4477,37 @@ push-worker-image: ## Scan, then push the worker image to WORKER_IMAGE_REGISTRY 
 	fi
 	@if ! command -v $(firstword $(TRIVY)) >/dev/null 2>&1; then \
 		echo "$(RED)trivy not found ($(TRIVY)): the scan gates the push; install it with 'make install-trivy' or set TRIVY=<path>$(NC)" >&2; \
+		exit 1; \
+	fi
+	@# A dev-cache build never ships: refuse any non-empty DEVCACHE_* in the
+	@# environment (as .github/workflows/worker-image.yml does before its build),
+	@# and an image whose history records a DEVCACHE_* or GO_BUILD_PROXY build
+	@# arg value (built through a cache before the caches became secrets). Only
+	@# the variable names are printed, never their values.
+	@set -f; \
+	bad=$$(env | while IFS== read -r n v; do \
+		case "$$n" in DEVCACHE_*) [ -z "$$v" ] || printf ' %s' "$$n" ;; esac; \
+	done); \
+	if [ -n "$$bad" ]; then \
+		echo "$(RED)push-worker-image refuses a dev-cache build:$$bad set. Unset every DEVCACHE_* variable, rebuild with 'make build-worker-image' and push again.$(NC)" >&2; \
+		exit 1; \
+	fi; \
+	hist=$$($(DOCKER) history --no-trunc --format '{{.CreatedBy}}' $(WORKER_IMAGE_LOCAL_REF)) || { \
+		echo "$(RED)cannot read the history of $(WORKER_IMAGE_LOCAL_REF); build it with 'make build-worker-image'$(NC)" >&2; \
+		exit 1; \
+	}; \
+	args=; \
+	for w in $$hist; do \
+		case "$$w" in "|"[0-9]*) args=1; continue ;; esac; \
+		[ -n "$$args" ] || continue; \
+		case "$$w" in *=*) ;; *) args=; continue ;; esac; \
+		n=$${w%%=*}; \
+		case "$$n" in DEVCACHE_*|GO_BUILD_PROXY) ;; *) continue ;; esac; \
+		[ -n "$${w#*=}" ] || continue; \
+		case " $$bad " in *" $$n "*) ;; *) bad="$$bad $$n" ;; esac; \
+	done; \
+	if [ -n "$$bad" ]; then \
+		echo "$(RED)push-worker-image refuses $(WORKER_IMAGE_LOCAL_REF): its history records the build arg$$bad with a value (a dev-cache build). Rebuild it with 'make build-worker-image' and no DEVCACHE_* set.$(NC)" >&2; \
 		exit 1; \
 	fi
 	@echo "$(BLUE)Scanning $(WORKER_IMAGE_LOCAL_REF) before it is published...$(NC)"
@@ -6149,7 +6183,7 @@ DEVCONTAINER_COMPOSE = TOOLCHAIN_IMAGE='$(TOOLCHAIN_IMAGE)' \
 # the gomodauth secret (the included integration compose file's).
 DEVCONTAINER_DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build -f $(DEVCONTAINER_DIR)/Dockerfile \
 	--build-arg GO_VERSION='$(GO_VERSION)' --build-arg GO_IMAGE_DIGEST='$(GO_IMAGE_DIGEST)' \
-	--build-arg GO_BUILD_PROXY="$${DEVCACHE_GOPROXY:-}" \
+	$${DEVCACHE_GOPROXY:+--secret id=gobuildproxy,env=DEVCACHE_GOPROXY} \
 	--secret id=gomodauth,src='$(GOMODAUTH_ENV)'
 # Builds the named compose services with the module credentials staged for the
 # build only, unless CI handed them over in MODULE_ENV_FILE. A docker without
