@@ -18,6 +18,7 @@ package rest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -307,6 +308,14 @@ func (h *IAMHandler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 	// Update app
 	app, err := mgr.UpdateAppInTenant(ctx, callerTenant, clientID, req.Options())
 	if err != nil {
+		// The refusal names the first scope the caller does not hold: the
+		// scope is the caller's own input, so naming it discloses nothing.
+		// The status stays 403; every other error keeps the existing path.
+		var notGrantable *iam.ScopeNotGrantableError
+		if errors.As(err, &notGrantable) {
+			RespondForbidden(w, r, iam.ErrScopeNotGrantable.Err.Error()+": "+notGrantable.Scope)
+			return
+		}
 		h.server.handleServiceError(w, r, err)
 		return
 	}
