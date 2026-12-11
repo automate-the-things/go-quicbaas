@@ -612,7 +612,7 @@ func TestAdminFactors_PasskeyCredentialIDOnEveryTransport(t *testing.T) {
 			if want := base64.RawURLEncoding.EncodeToString(s.authenticator.cred.ID); credentialID != want {
 				t.Fatalf("credential_id = %q, want the attested credential %q", credentialID, want)
 			}
-			factor, err := s.store.LookupByCredentialKey(passkeyCaller(context.Background()), qrdbsdk.AuthFactorFIDO2, []byte(credentialID))
+			factor, err := s.store.LookupByCredentialKey(passkeyCaller(context.Background()), qrdbsdk.AuthFactorFIDO2, s.authenticator.cred.ID)
 			if err != nil {
 				t.Fatalf("LookupByCredentialKey(%q): %v", credentialID, err)
 			}
@@ -667,7 +667,7 @@ func TestAdminFactors_PasskeyEnrollsAndLogsIn(t *testing.T) {
 	}
 
 	// The factor login resolves is the one the server stored, proven hardware.
-	factor, err := s.store.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorFIDO2, []byte(credentialID))
+	factor, err := s.store.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorFIDO2, s.authenticator.cred.ID)
 	if err != nil {
 		t.Fatalf("LookupByCredentialKey: %v", err)
 	}

@@ -256,9 +256,9 @@ func TestNewModule_PreservesUpstreamPermissionScopes(t *testing.T) {
 		want       qrdbsdk.PermissionScope
 		why        string
 	}{
-		{"credentials:store", qrdbsdk.PermissionScopeCross,
-			"the credential store is not tenant-namespaced; qrdb confines the family to the system tenant"},
-		{"credentials:rotate", qrdbsdk.PermissionScopeCross, "same family, same reason"},
+		{"credentials:store", qrdbsdk.PermissionScopeSelf,
+			"each tenant has its own credential store; qrdb scopes the family to the caller's tenant (maintainer decision 2026-12-11)"},
+		{"credentials:rotate", qrdbsdk.PermissionScopeSelf, "same family, same reason"},
 		{"objstore:put", qrdbsdk.PermissionScopeTenantOnly, "same broker family, same reason"},
 		{"tenant_barrier:unseal", qrdbsdk.PermissionScopeTenantOnly,
 			"per-tenant barrier key custody is the one thing a platform operator must not hold"},

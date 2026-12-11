@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -718,7 +719,7 @@ func (s *webAuthnFactorWriteThrough) revokeFactor(ctx context.Context, cred *xkm
 		if factor.Type != string(qrdbtransport.FactorTypeFIDO2) {
 			continue
 		}
-		if string(factor.Credential) != lookupKey {
+		if !bytes.Equal(factor.Credential, cred.ID) {
 			continue
 		}
 		if factor.RevokedAt != nil {
@@ -758,10 +759,13 @@ func (s *webAuthnFactorWriteThrough) enrollFactor(
 	// reserved attest_* keys. They are deliberately NOT in Metadata: a caller
 	// that put them there would be refused, and this path is not a caller.
 	return recorder.AddAttested(ctx, userID, &qrdbsdk.AuthFactor{
-		UserID:     userID,
-		Type:       qrdbsdk.AuthFactorFIDO2,
-		Label:      s.factorLabel(ctx, cred.UserID),
-		Credential: []byte(lookupKey),
+		UserID: userID,
+		Type:   qrdbsdk.AuthFactorFIDO2,
+		Label:  s.factorLabel(ctx, cred.UserID),
+		// The raw credential-ID bytes, with no text encoding: the pinned
+		// verifier compares the assertion's raw id to this byte for byte
+		// (maintainer decision 2026-12-11; no migration of stored records).
+		Credential: append([]byte(nil), cred.ID...),
 		Metadata:   s.factorMetadata(cred),
 		CreatedBy:  webAuthnFactorCreatedBy,
 	}, VerifiedAttestationFor(attestation, aaguidHex))
