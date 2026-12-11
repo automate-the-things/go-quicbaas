@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # Software Factory worker
 #
 # The image a project binding's `worker.image` names. It is where an sdlc
@@ -159,23 +160,22 @@ ARG GOPLS_VERSION
 # module@version pairs; no default, for the same reason as the pins above.
 ARG GO_TOOL_DEPENDENCY_FLOORS
 
-# DEVCACHE_GOPROXY is the fleet's Go module cache
-# (../handbook/software/conventions/devops.md section 2a). NO DEFAULT, and
-# NEVER an ENV: unset (the common case away from the fleet) must build exactly
-# as it did before the cache existed, and a value here would outlive the RUN
-# that needs it. It is turned into GOPROXY for the one RUN below that runs
-# `go install` / `go get` / `go build`, and nowhere else.
-ARG DEVCACHE_GOPROXY
+# The fleet's Go module cache (../handbook/software/conventions/devops.md
+# section 2a) comes in as the BuildKit secret devcache_goproxy, never an
+# ARG or ENV: an ARG value is recorded in the image history. Unset (no
+# secret) builds exactly as before. It becomes GOPROXY for the one RUN
+# below that runs `go install` / `go get` / `go build`, and nowhere else.
 
 ENV CGO_ENABLED=0 GOBIN=/toolchain/bin
 
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_goproxy set -eux; \
     if [ -z "${GOLANGCI_VERSION:-}" ] || [ -z "${GOSEC_VERSION:-}" ] || [ -z "${GOVULNCHECK_VERSION:-}" ] || [ -z "${ACTIONLINT_VERSION:-}" ] || [ -z "${GOPLS_VERSION:-}" ] || [ -z "${GO_TOOL_DEPENDENCY_FLOORS:-}" ] || [ -z "${PROTOC_GEN_GO_VERSION:-}" ] || [ -z "${PROTOC_GEN_GO_GRPC_VERSION:-}" ]; then \
         echo "GOLANGCI_VERSION, GOSEC_VERSION, GOVULNCHECK_VERSION, ACTIONLINT_VERSION, GOPLS_VERSION, GO_TOOL_DEPENDENCY_FLOORS, PROTOC_GEN_GO_VERSION and PROTOC_GEN_GO_GRPC_VERSION are required build arguments." >&2; \
         echo "Build with 'make build-worker-image', which passes the Makefile's pins." >&2; \
         exit 1; \
     fi; \
-    GOPROXY="${DEVCACHE_GOPROXY:+${DEVCACHE_GOPROXY%/}|https://proxy.golang.org|direct}"; \
+    cache="$(cat /run/secrets/devcache_goproxy 2>/dev/null || true)"; \
+    GOPROXY="${cache:+${cache%/}|https://proxy.golang.org|direct}"; \
     [ -z "${GOPROXY}" ] || export GOPROXY; \
     go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_VERSION}"; \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
@@ -298,7 +298,7 @@ RUN set -eux; \
 # lands in the image with NO build context -- this Dockerfile is built with
 # `docker build --file -` and an EMPTY context directory (see
 # pkg/orchestration/container_image.go buildImageArgs), which rules out a
-# plain COPY from a build directory. Unconfigured -- no DEVCACHE_* build arg
+# plain COPY from a build directory. Unconfigured -- no DEVCACHE_* secret
 # set, or a cache that does not answer -- it changes nothing: every tool it
 # feeds keeps its default behaviour.
 #
@@ -730,8 +730,10 @@ RUN set -eux; \
 # TypeScript 7 (the native rewrite) no longer ships. The server resolves
 # `typescript` from its own prefix, where this install puts it.
 #
-# DEVCACHE_NPM_REGISTRY: the fleet's npm cache (devops.md section 2a). NO
-# DEFAULT and NEVER an ENV, for the same reason as the Go caches above.
+# DEVCACHE_NPM_REGISTRY: the fleet's npm cache (devops.md section 2a). It
+# comes in as the BuildKit secret devcache_npm_registry, never an ARG or ENV,
+# for the same reason as the Go cache above, and is exported only inside the
+# RUNs that install from npm.
 # devcache-env (installed earlier in this stage) sets npm_config_registry
 # only when it is set and the cache answers; unset or unreachable, npm keeps
 # its own default registry. It is eval'd in every RUN that installs from npm.
@@ -755,14 +757,15 @@ ARG TYPESCRIPT_VERSION
 ARG TYPESCRIPT_LANGUAGE_SERVER_VERSION
 ARG BASH_LANGUAGE_SERVER_VERSION
 ARG YAML_LANGUAGE_SERVER_VERSION
-ARG DEVCACHE_NPM_REGISTRY
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_npm_registry set -eux; \
     for pin in NPM_VERSION PYRIGHT_VERSION TYPESCRIPT_VERSION TYPESCRIPT_LANGUAGE_SERVER_VERSION BASH_LANGUAGE_SERVER_VERSION YAML_LANGUAGE_SERVER_VERSION; do \
         if [ -z "$(printenv "$pin")" ]; then \
             echo "$pin is a required build argument. Build with 'make build-worker-image', which passes the repository's pins." >&2; \
             exit 1; \
         fi; \
     done; \
+    DEVCACHE_NPM_REGISTRY="$(cat /run/secrets/devcache_npm_registry 2>/dev/null || true)"; \
+    export DEVCACHE_NPM_REGISTRY; \
     eval "$(devcache-env)"; \
     npm install -g "npm@${NPM_VERSION}"; \
     test "$(npm --version)" = "${NPM_VERSION}"; \
@@ -850,12 +853,14 @@ RUN set -eux; \
 ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
 ARG GEMINI_CLI_VERSION
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_npm_registry set -eux; \
     if [ -z "${CLAUDE_CODE_VERSION:-}" ] || [ -z "${CODEX_VERSION:-}" ] || [ -z "${GEMINI_CLI_VERSION:-}" ]; then \
         echo "CLAUDE_CODE_VERSION, CODEX_VERSION and GEMINI_CLI_VERSION are required build arguments." >&2; \
         echo "Build with 'make build-worker-image', which passes the Makefile's pins." >&2; \
         exit 1; \
     fi; \
+    DEVCACHE_NPM_REGISTRY="$(cat /run/secrets/devcache_npm_registry 2>/dev/null || true)"; \
+    export DEVCACHE_NPM_REGISTRY; \
     eval "$(devcache-env)"; \
     npm install -g --allow-scripts="@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
         "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" \

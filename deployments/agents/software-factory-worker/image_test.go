@@ -171,29 +171,31 @@ func TestDockerfile_DeclaresEveryBuildArgAndLabel(t *testing.T) {
 		t.Error("the agent CLIs must be installed at their pinned versions, never @latest")
 	}
 
-	// Every ARG the Dockerfile declares is either one of the content-tag
-	// inputs in Build.BuildArgs(), or named on this allow-list: a build-host
-	// property (the dev caches, go-quicbaas#1159) that never changes the
-	// image's content tag. An ARG that is neither is a hole: nobody reviewed
-	// whether it belongs on the tag.
-	optionalBuildEnvArgs := map[string]bool{
-		"DEVCACHE_GOPROXY":      true,
-		"DEVCACHE_NPM_REGISTRY": true,
-	}
+	// Every ARG the Dockerfile declares is one of the content-tag inputs in
+	// Build.BuildArgs(): an ARG that is not is a hole, since nobody reviewed
+	// whether it belongs on the tag. The dev caches (go-quicbaas#1159) are a
+	// build-host property that never changes the content tag; they reach the
+	// build as BuildKit secret mounts (#3168), never an ARG or ENV, whose
+	// value the image history records.
 	for _, arg := range dockerfileArgNames(dockerfile) {
-		if _, ok := buildArgs[arg]; ok {
+		if _, ok := buildArgs[arg]; !ok {
+			t.Errorf("ARG %s is declared but is not a Build.BuildArgs() input", arg)
+		}
+	}
+	for _, line := range strings.Split(dockerfile, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || (fields[0] != "ARG" && fields[0] != "ENV") {
 			continue
 		}
-		if !optionalBuildEnvArgs[arg] {
-			t.Errorf("ARG %s is declared but is neither a Build.BuildArgs() input nor on the optional build-environment allow-list", arg)
+		for _, field := range fields[1:] {
+			if strings.HasPrefix(field, "DEVCACHE_") {
+				t.Errorf("the Dockerfile must never ARG or ENV a dev cache (%q): it reaches the build as a secret mount", strings.TrimSpace(line))
+			}
 		}
 	}
-	for arg := range optionalBuildEnvArgs {
-		if !strings.Contains(dockerfile, "ARG "+arg) {
-			t.Errorf("the Dockerfile does not declare ARG %s", arg)
-		}
-		if strings.Contains(dockerfile, "ENV "+arg) {
-			t.Errorf("ARG %s must never become an ENV: it would outlive the RUN that needs it", arg)
+	for _, name := range []string{"ARG DEVCACHE_", "ENV DEVCACHE_"} {
+		if strings.Contains(dockerfile, name) {
+			t.Errorf("the Dockerfile declares %s...: the dev caches reach the build as secret mounts only", name)
 		}
 	}
 	for _, name := range []string{"GOPROXY", "npm_config_registry"} {
@@ -268,17 +270,87 @@ func TestDockerfile_EmbedsDevcacheEnvAtThePinnedDigest(t *testing.T) {
 	}
 }
 
+// dockerfileRuns returns every RUN instruction in the Dockerfile, with its
+// backslash-continued lines joined by newlines.
+func dockerfileRuns(dockerfile string) []string {
+	var runs []string
+	var current []string
+	for _, line := range strings.Split(dockerfile, "\n") {
+		if current == nil && !strings.HasPrefix(line, "RUN ") {
+			continue
+		}
+		current = append(current, line)
+		if !strings.HasSuffix(strings.TrimRight(line, " \t"), `\`) {
+			runs = append(runs, strings.Join(current, "\n"))
+			current = nil
+		}
+	}
+	if current != nil {
+		runs = append(runs, strings.Join(current, "\n"))
+	}
+	return runs
+}
+
+// devcacheSecretPath is where a BuildKit secret mount places secret id.
+func devcacheSecretPath(id string) string { return "/run/secrets/" + id }
+
+// TestDockerfile_EveryDevcacheSecretReadIsMounted proves no RUN reads a
+// dev-cache secret it did not mount, and none mounts one it does not read:
+// an unmounted read is silently "no cache".
+func TestDockerfile_EveryDevcacheSecretReadIsMounted(t *testing.T) {
+	for _, id := range []string{"devcache_goproxy", "devcache_npm_registry"} {
+		mount := "RUN --mount=type=secret,id=" + id + " "
+		for _, run := range dockerfileRuns(string(Dockerfile)) {
+			reads := strings.Contains(run, devcacheSecretPath(id))
+			mounts := strings.HasPrefix(run, mount)
+			if reads != mounts {
+				t.Errorf("a RUN reads %s = %v but mounts secret %s = %v: %.120q", devcacheSecretPath(id), reads, id, mounts, run)
+			}
+		}
+	}
+}
+
 // TestDockerfile_GoInstallUsesDevcacheProxyChain proves the toolchain stage's
-// `go install` / `go get` / `go build` RUN feeds DEVCACHE_GOPROXY through
-// Go's `|` fallback chain -- never `,`, which fails a build outright on a
-// cache outage -- and sets none of GOPRIVATE, GONOPROXY or GONOSUMDB, so
-// every module, first-party included, resolves through the proxy and is
-// checked against the checksum database
+// `go install` / `go get` / `go build` RUN mounts the devcache_goproxy secret
+// (#3168: never an ARG, whose value the image history records), reads it,
+// and feeds it through Go's `|` fallback chain -- never `,`, which fails a
+// build outright on a cache outage -- and that the Dockerfile sets none of
+// GOPRIVATE, GONOPROXY or GONOSUMDB, so every module, first-party included,
+// resolves through the proxy and is checked against the checksum database
 // (../handbook/software/conventions/devops.md section 2a).
 func TestDockerfile_GoInstallUsesDevcacheProxyChain(t *testing.T) {
 	dockerfile := string(Dockerfile)
-	if !strings.Contains(dockerfile, `GOPROXY="${DEVCACHE_GOPROXY:+${DEVCACHE_GOPROXY%/}|https://proxy.golang.org|direct}"`) {
-		t.Error("the Go install RUN does not build GOPROXY from DEVCACHE_GOPROXY with the | fallback chain")
+	var goRuns []string
+	for _, run := range dockerfileRuns(dockerfile) {
+		if strings.Contains(run, "devcache_goproxy") {
+			goRuns = append(goRuns, run)
+		}
+	}
+	if len(goRuns) != 1 {
+		t.Fatalf("%d RUNs use the devcache_goproxy secret, want exactly the one Go install RUN", len(goRuns))
+	}
+	run := goRuns[0]
+	readSecret := `cache="$(cat ` + devcacheSecretPath("devcache_goproxy") + ` 2>/dev/null || true)"`
+	chain := `GOPROXY="${cache:+${cache%/}|https://proxy.golang.org|direct}"`
+	checks := []struct{ want, why string }{
+		{"RUN --mount=type=secret,id=devcache_goproxy ", "does not start by mounting the devcache_goproxy secret"},
+		{readSecret, "does not read the devcache_goproxy secret, tolerating its absence"},
+		{chain, "does not build GOPROXY from the secret's value with the | fallback chain"},
+		{"go install ", "is not the RUN that runs go install"},
+	}
+	for _, c := range checks {
+		if !strings.Contains(run, c.want) {
+			t.Errorf("the Go install RUN %s (want %q)", c.why, c.want)
+		}
+	}
+	if !strings.HasPrefix(run, checks[0].want) {
+		t.Error("the devcache_goproxy mount must be the RUN's own first flag")
+	}
+	if strings.Index(run, readSecret) > strings.Index(run, chain) || strings.Index(run, chain) > strings.Index(run, "go install ") {
+		t.Error("the Go install RUN must read the secret, then build GOPROXY, then go install")
+	}
+	if strings.Contains(run, "|https://proxy.golang.org,") || strings.Contains(run, ",https://proxy.golang.org") {
+		t.Error("the Go install RUN chains GOPROXY with ',': a cache outage would fail the build")
 	}
 	for _, name := range []string{"GOPRIVATE=", "GONOPROXY=", "GONOSUMDB="} {
 		if strings.Contains(dockerfile, name) {
@@ -314,6 +386,36 @@ func TestDockerfile_NpmInstallEvalsDevcacheEnvFirst(t *testing.T) {
 	}
 	if !(heredocAt < evalAt && evalAt < installAt) {
 		t.Errorf("expected devcache-env embedded, then eval'd, then npm install -g; got offsets %d, %d, %d", heredocAt, evalAt, installAt)
+	}
+}
+
+// TestDockerfile_NpmInstallsMountTheRegistrySecret proves both npm RUNs (the
+// npm/language-server install and the agent-CLI install) mount the
+// devcache_npm_registry secret (#3168: never an ARG) and read it into
+// DEVCACHE_NPM_REGISTRY before devcache-env turns it into npm's registry.
+func TestDockerfile_NpmInstallsMountTheRegistrySecret(t *testing.T) {
+	readSecret := `DEVCACHE_NPM_REGISTRY="$(cat ` + devcacheSecretPath("devcache_npm_registry") + ` 2>/dev/null || true)"`
+	var npmRuns []string
+	for _, run := range dockerfileRuns(string(Dockerfile)) {
+		if strings.Contains(run, `eval "$(devcache-env)"`) {
+			npmRuns = append(npmRuns, run)
+		}
+	}
+	if len(npmRuns) != 2 {
+		t.Fatalf("%d RUNs eval devcache-env, want the two npm install RUNs", len(npmRuns))
+	}
+	for _, run := range npmRuns {
+		if !strings.HasPrefix(run, "RUN --mount=type=secret,id=devcache_npm_registry ") {
+			t.Errorf("an npm RUN does not start by mounting the devcache_npm_registry secret: %.120q", run)
+		}
+		readAt := strings.Index(run, readSecret)
+		exportAt := strings.Index(run, "export DEVCACHE_NPM_REGISTRY;")
+		evalAt := strings.Index(run, `eval "$(devcache-env)"`)
+		installAt := strings.Index(run, "npm install -g ")
+		if readAt == -1 || exportAt == -1 || installAt == -1 || !(readAt < exportAt && exportAt < evalAt && evalAt < installAt) {
+			t.Errorf("an npm RUN must read the secret, export it, eval devcache-env, then npm install -g; got offsets %d, %d, %d, %d: %.120q",
+				readAt, exportAt, evalAt, installAt, run)
+		}
 	}
 }
 

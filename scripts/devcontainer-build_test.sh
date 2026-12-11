@@ -4,6 +4,9 @@
 # docker first on PATH, so the compose and plain docker build paths are proven
 # without a daemon.
 set -euo pipefail
+# A dev cache in the caller's environment would change the build line.
+# shellcheck disable=SC2046
+unset $(compgen -v DEVCACHE_)
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -70,12 +73,25 @@ build docker-build-toolchain-image
 [ "$rc" = 0 ] || fail "(2) make exited $rc: $(tail -n 3 "$work/out")"
 b=$(lines 'build *')
 for want in '-f build/docker/devcontainer/Dockerfile' '--build-arg GO_VERSION=' \
-  '--build-arg GO_IMAGE_DIGEST=' '--build-arg GO_BUILD_PROXY=' \
+  '--build-arg GO_IMAGE_DIGEST=' \
   "--secret id=gomodauth,src=$work/gomodauth.env" '--target toolchain' \
   '-t quicbaas-devcontainer:toolchain-'; do
   case $b in *"$want"*) ;; *) fail "(2) docker build lacks '$want': '$b'" ;; esac
 done
 [ -z "$(lines 'compose * build*')" ] || fail "(2) compose build ran"
+[[ $(< "$STUB_LOG") != *GO_BUILD_PROXY* ]] || fail "(2) the build still names GO_BUILD_PROXY: '$b'"
+[[ $b != *gobuildproxy* ]] || fail "(2) gobuildproxy secret passed with no DEVCACHE_GOPROXY set: '$b'"
+
+# (2c) compose missing, a module cache set: it reaches the build as the
+# gobuildproxy secret, and its address never appears on the command line.
+newcase devcache
+DEVCACHE_GOPROXY=http://cache.invalid build docker-build-toolchain-image
+[ "$rc" = 0 ] || fail "(2c) make exited $rc: $(tail -n 3 "$work/out")"
+log=$(< "$STUB_LOG")
+[[ $log == *'--secret id=gobuildproxy,env=DEVCACHE_GOPROXY'* ]] \
+  || fail "(2c) no gobuildproxy secret: $(tr '\n' ';' < "$STUB_LOG")"
+[[ $log != *cache.invalid* ]] || fail "(2c) the cache address reached the docker command line"
+[[ $(< "$work/out") != *cache.invalid* ]] || fail "(2c) the cache address reached the make output"
 
 # (2b) compose missing, both images: the integration build gets its target
 # and BUILD_TAGS.
