@@ -1385,6 +1385,9 @@ func TestRunnerSelect(t *testing.T) {
 		// bigdisk-docker jobs passes C2 or a self-hosted job is queued. RUN_D 1
 		// keeps C2=4 meaningful in the cases below.
 		"PRIVATE": "true", "RUN_D": "1",
+		// v1.86.0: OW is the queue wait (seconds) past which a hosted backlog
+		// keeps a public repository's run hosted; the workflow sets 90.
+		"OW": "90",
 		// v1.63: with neither main-only label set, a push to main keeps the
 		// v1.62 choice. v1.67: with CI_QUEUE_RUNNER_LABEL (QL) unset, no
 		// self-hosted list takes a queue label; runner-select-tests.py part Q
