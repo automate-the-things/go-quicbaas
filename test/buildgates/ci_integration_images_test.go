@@ -83,7 +83,7 @@ func TestIntegrationDockerfilePrebuildsTestBinaries(t *testing.T) {
 // make integration-images builds the test-runner service under IT_TEST_IMAGE.
 func TestIntegrationTestPrebuiltBuildsNothing(t *testing.T) {
 	if _, err := exec.LookPath("make"); err != nil {
-		t.Skip("make not installed")
+		t.Fatal("make not installed")
 	}
 	dryRun := func(args ...string) string {
 		t.Helper()
@@ -291,7 +291,7 @@ func integrationImagesBuild(t *testing.T, args ...string) (tags string, services
 // producer builds it and the shards are handed it.
 func TestIntegrationImagesBuildEveryComposeBuildService(t *testing.T) {
 	if _, err := exec.LookPath("make"); err != nil {
-		t.Skip("make not installed")
+		t.Fatal("make not installed")
 	}
 	var compose struct {
 		Services map[string]struct {
@@ -343,7 +343,7 @@ func TestIntegrationImagesBuildEveryComposeBuildService(t *testing.T) {
 // and both jobs must pass the same GO_BUILD_TAGS.
 func TestIntegrationImagesShareShardTagSet(t *testing.T) {
 	if _, err := exec.LookPath("make"); err != nil {
-		t.Skip("make not installed")
+		t.Fatal("make not installed")
 	}
 	type step struct {
 		Name string `yaml:"name"`
