@@ -158,7 +158,11 @@ func (s *Server) clusterClientCAConfig(base *tls.Config) *tls.Config {
 		return base
 	}
 	v, _ := clusterClientCACaches.LoadOrStore(s, &clusterClientCACache{})
-	c := v.(*clusterClientCACache)
+	c, ok := v.(*clusterClientCACache)
+	if !ok {
+		s.logger.Warnf("Cluster client CA cache entry has an unexpected type %T; serving the base client CAs only", v)
+		return base
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
