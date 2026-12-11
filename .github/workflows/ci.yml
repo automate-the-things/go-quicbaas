@@ -1045,7 +1045,7 @@ env:
   # Dockerfile build stage or integration shard reads it; its tests are the
   # image job's test-sdk-js, selected by WEB_PATTERN), changelog.d/ and the
   # root *.md files; docs/ stays in (Go tests read docs/mcp-server/api.md and
-  # docs/deployment/kubernetes.md), as do sdk/go/, sdk/typescript/ (the
+  # docs/deployment/production-checklist.md), as do sdk/go/, sdk/typescript/ (the
   # frontend the binary embeds builds from it; Go tests read its sources) and
   # all of .github/ (test/buildgates reads the workflows). Any Go, proto, C or
   # make file and any Makefile or Dockerfile matches wherever it is. A new top
