@@ -336,3 +336,27 @@ func TestServicesService_NotConfigured(t *testing.T) {
 	_, err = failing.Stop(in("acme"), &ServiceNameRequest{Name: "web"})
 	wantCode(t, err, errors.ErrUnavailable)
 }
+
+// TestServicesService_UndeployAndRedeployRefusals: a nil request, a node
+// without a service plane, another tenant's service and an unknown name are
+// refused before or by the plane, and the service stays deployed.
+func TestServicesService_UndeployAndRedeployRefusals(t *testing.T) {
+	if err := NewServicesService(nil).Undeploy(in("acme"), nil); !stderrors.Is(err, ErrServicesNilRequest) {
+		t.Fatalf("Undeploy(nil) = %v", err)
+	}
+	if _, err := NewServicesService(nil).Redeploy(in("acme"), &RedeployServiceRequest{}); !stderrors.Is(err, ErrServicesNilRequest) {
+		t.Fatalf("Redeploy(no release) = %v", err)
+	}
+	err := NewServicesService(nil).Undeploy(in("acme"), &ServiceNameRequest{Name: "web"})
+	wantCode(t, err, errors.ErrPreconditionFailed)
+
+	h := newServicesHarness(t)
+	if _, err := h.svc.Deploy(in("acme"), h.signed(t, "acme", "web")); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, h.svc.Undeploy(in("other"), &ServiceNameRequest{Name: "web"}), errors.ErrNotFound)
+	wantCode(t, h.svc.Undeploy(in("acme"), &ServiceNameRequest{Name: "missing"}), errors.ErrNotFound)
+	if _, err := h.svc.Stop(in("acme"), &ServiceNameRequest{Name: "web"}); err != nil {
+		t.Fatalf("the refused undeploys removed the service: %v", err)
+	}
+}
