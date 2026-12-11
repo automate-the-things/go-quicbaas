@@ -52,7 +52,8 @@ type PermissionRecipientAuthorizerConfig struct {
 // subject receives a tenant's notifications only when go-qrdb grants it
 // sdlc:read in that tenant on its stored roles. A denial answers false, and
 // a check that cannot decide answers an error, so NotifyChannel skips the
-// target either way.
+// target either way. The recipient identity carries no user-id mark, so
+// ABAC policies that match user-record attributes do not see them.
 type PermissionRecipientAuthorizer struct {
 	authz qrdbsdk.Authorizer
 	roles RecipientRoleResolver
@@ -76,7 +77,9 @@ func NewPermissionRecipientAuthorizer(cfg PermissionRecipientAuthorizerConfig) (
 // MayReceive reports whether subjectID holds sdlc:read in tenantID on its
 // stored roles. A subject with no roles, or one go-qrdb denies, answers
 // false with a nil error; a failed role lookup or a check that cannot
-// decide answers false with an error.
+// decide answers false with an error. The decision is made in tenantID
+// whatever tenant ctx carries: tenantID is bound to the context before the
+// role lookup and go-qrdb's check.
 func (a *PermissionRecipientAuthorizer) MayReceive(ctx context.Context, tenantID, subjectID string) (bool, error) {
 	const op = "signalbridge.PermissionRecipientAuthorizer.MayReceive"
 	if tenantID == "" {
