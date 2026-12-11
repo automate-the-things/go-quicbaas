@@ -21,6 +21,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/iamtest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // inviteTestSource is an InviteActivationSource over fixed components.
@@ -54,18 +55,25 @@ func (s *inviteTestSource) GetAuditLogger(context.Context) (iam.AuditLogger, err
 // and fails FinishInviteRegistration with finishErr.
 type recordingWebAuthnManager struct {
 	stubWebAuthnManager
-	beginEmail  string
-	finishEmail string
-	finishErr   error
+	beginEmail   string
+	finishEmail  string
+	finishErr    error
+	beginTenant  string
+	finishTenant string
+	calls        int
 }
 
-func (m *recordingWebAuthnManager) BeginInviteRegistration(_ context.Context, _, email string) (map[string]interface{}, error) {
+func (m *recordingWebAuthnManager) BeginInviteRegistration(ctx context.Context, _, email string) (map[string]interface{}, error) {
+	m.calls++
 	m.beginEmail = email
+	m.beginTenant, _ = tenantctx.Lookup(ctx)
 	return map[string]interface{}{"challenge": "c"}, nil
 }
 
-func (m *recordingWebAuthnManager) FinishInviteRegistration(_ context.Context, _, email string, _ map[string]interface{}) error {
+func (m *recordingWebAuthnManager) FinishInviteRegistration(ctx context.Context, _, email string, _ map[string]interface{}) error {
+	m.calls++
 	m.finishEmail = email
+	m.finishTenant, _ = tenantctx.Lookup(ctx)
 	return m.finishErr
 }
 
@@ -216,6 +224,44 @@ func TestInviteActivationServiceRefusesReturnedUnusableRecord(t *testing.T) {
 
 		if _, err := f.service().ActivateFIDO2Begin(context.Background(), "t1", "tok"); !iam.IsInviteUnusable(err) {
 			t.Errorf("%s: err = %v, want an unusable invite", name, err)
+		}
+	}
+}
+
+// The activation caller is unauthenticated, so the passkey ceremony runs
+// bound to the invite's own tenant, and a record of another tenant (or of
+// none) is answered like an unknown token without reaching the manager
+// (maintainer decision 2026-12-11).
+func TestInviteActivationServiceFIDO2CeremonyBoundToInviteTenant(t *testing.T) {
+	f := newInviteFixture(t)
+	svc := f.service()
+	if _, err := svc.ActivateFIDO2Begin(context.Background(), "t1", f.token); err != nil {
+		t.Fatalf("ActivateFIDO2Begin: %v", err)
+	}
+	if f.manager.beginTenant != "t1" {
+		t.Errorf("begin ctx tenant = %q, want t1", f.manager.beginTenant)
+	}
+	if _, err := svc.ActivateFIDO2Finish(context.Background(), "t1", f.token, map[string]interface{}{"id": "x"}); err != nil {
+		t.Fatalf("ActivateFIDO2Finish: %v", err)
+	}
+	if f.manager.finishTenant != "t1" {
+		t.Errorf("finish ctx tenant = %q, want t1", f.manager.finishTenant)
+	}
+
+	for _, recordTenant := range []string{"t2", ""} {
+		f := newInviteFixture(t)
+		f.source.invites = &fixedInviteStore{record: iam.InviteRecord{
+			TenantID: recordTenant, UserID: f.userID, ExpiresAt: time.Now().Add(time.Hour),
+		}}
+		svc := f.service()
+		if _, err := svc.ActivateFIDO2Begin(context.Background(), "t1", "tok"); !errors.Is(err, iam.ErrInviteNotFound) {
+			t.Errorf("record tenant %q: begin err = %v, want ErrInviteNotFound", recordTenant, err)
+		}
+		if _, err := svc.ActivateFIDO2Finish(context.Background(), "t1", "tok", map[string]interface{}{"id": "x"}); !errors.Is(err, iam.ErrInviteNotFound) {
+			t.Errorf("record tenant %q: finish err = %v, want ErrInviteNotFound", recordTenant, err)
+		}
+		if f.manager.calls != 0 {
+			t.Errorf("record tenant %q: manager called %d times, want 0", recordTenant, f.manager.calls)
 		}
 	}
 }
