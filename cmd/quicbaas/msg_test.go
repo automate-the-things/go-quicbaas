@@ -187,7 +187,7 @@ func TestCacheWarmerDependenciesNilConfigError(t *testing.T) {
 
 	cfg = nil
 
-	_, _, _, err := initializeCacheWarmerDependencies()
+	_, _, _, err := initializeCacheWarmerDependencies(context.Background())
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "configuration not initialized")
 }
@@ -211,7 +211,7 @@ func TestCacheWarmerDependenciesNilLoggerError(t *testing.T) {
 	}
 	log = nil
 
-	_, _, _, err := initializeCacheWarmerDependencies()
+	_, _, _, err := initializeCacheWarmerDependencies(context.Background())
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "logger not initialized")
 }
@@ -1918,7 +1918,7 @@ func TestRemaining91_InitializeCacheWarmerDependencies_NilConfig(t *testing.T) {
 	origCfg := cfg
 	defer func() { cfg = origCfg }()
 	cfg = nil
-	_, _, _, err := initializeCacheWarmerDependencies()
+	_, _, _, err := initializeCacheWarmerDependencies(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "configuration not initialized")
 }
@@ -1929,7 +1929,7 @@ func TestRemaining91_InitializeCacheWarmerDependencies_NilLogger(t *testing.T) {
 	defer func() { cfg = origCfg; log = origLog }()
 	cfg = &config.Config{Cache: validCacheConfig()}
 	log = nil
-	_, _, _, err := initializeCacheWarmerDependencies()
+	_, _, _, err := initializeCacheWarmerDependencies(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "logger not initialized")
 }
