@@ -6,12 +6,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -52,7 +52,7 @@ func newPrimaryBackendTestService(t *testing.T, osCfg *config.ObjectStorageConfi
 	}
 	lookups := &primaryBackendLookups{}
 	backendMgr := newObjstoreMockBackendManager()
-	backendMgr.getBackendFn = func(name string) (common.Storage, error) {
+	backendMgr.getBackendFn = func(name string) (objectstore.Store, error) {
 		lookups.record(name)
 		storage, ok := storages[name]
 		if !ok {

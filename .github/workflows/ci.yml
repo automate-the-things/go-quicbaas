@@ -2004,9 +2004,12 @@ jobs:
       - name: Code review workflow tests (v5.19.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
-      - name: Claude review workflow tests (code-review-claude v1.2.1)
+      - name: Claude review workflow tests (code-review-claude v1.3.2)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
+      - name: Code review workflow tests (v5.20.3)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5200-tests.py .github/workflows/code-review.yml
       # The hold step, the guard, CI Gate's held step and automerge's restart, run under bash (ci-template v1.70).
       - name: Held run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -4159,6 +4162,10 @@ jobs:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
       IT_IMAGE: ${{ github.event.repository.name }}-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-image
+      # go-quicbaas (#3002): the compose project and the tag make
+      # integration-images builds the test-runner image under.
+      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-image
+      IT_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-image
     steps:
       - name: Refuse injected forge credentials
         shell: bash
@@ -4231,13 +4238,34 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "IT_BUILT=true" >> "$GITHUB_ENV"
 
+      # go-quicbaas (#3002): the test-runner image, with every integration
+      # test binary pre-built in it, is built once here where the integration
+      # image is handed over; make integration-images finds the integration
+      # image in the layer cache and builds the test-runner service on top.
+      # go-quicbaas (ci budget 12-11): only when the Integration shards run
+      # in this run; the condition after the hosted term is the integration
+      # job's own event, label, draft, path and merge-queue terms. Only the
+      # shards load the test-runner image and the handed-over integration
+      # image, so a run whose shards skip (a pull request without ci:full)
+      # builds the integration image alone, as it did before #3002, and
+      # saves the 10 to 15 minutes of pre-build and upload on its critical
+      # path. The pre-build is no gate (a compile error does not fail the
+      # image); every merge_group run still builds and hands over both.
+      - name: Build the test-runner image once (#3002)
+        id: test-runner
+        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
+        run: |
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
+          make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" IT_TEST_IMAGE="$IT_TEST_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+
       - name: Check the image carries no private address
         if: ${{ !cancelled() && env.IT_BUILT == 'true' && runner.environment != 'github-hosted' }}
         run: scripts/ci-image-history.sh "$IT_IMAGE"
 
       - name: Hand the integration image to the run's jobs
         id: save
-        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' }}
+        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && steps.test-runner.outcome == 'success' }}
         run: |
           mkdir -p "$RUNNER_TEMP/handoff-it"
           id=$(scripts/ci-image-cache.sh save it "$RUNNER_TEMP/handoff-it/it.tar")
@@ -4252,11 +4280,24 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+      - name: Hand the test-runner image to the run's jobs (#3002)
+        if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        run: docker save "$IT_TEST_IMAGE" | gzip -1 > "$RUNNER_TEMP/handoff-it/it-test.tar.gz"
+
+      - if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: integration-test-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/handoff-it/it-test.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
       - name: Tear down
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-it"
-          docker image rm "$IT_IMAGE" || true
+          docker image rm "$IT_IMAGE" "$IT_TEST_IMAGE" || true
 
       - name: Remove the ci.slice image builder (self-hosted)
         if: ${{ always() && runner.environment == 'self-hosted' }}
@@ -4313,6 +4354,7 @@ jobs:
       IN_IMAGE_MEMORY: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '8g' || 'none' }}
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
       IT_IMAGE: ${{ github.event.repository.name }}-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+      IT_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -4431,8 +4473,30 @@ jobs:
           docker tag "$IMAGE_ID" "$IT_IMAGE"
           docker image rm "$RUN_IMAGE" >/dev/null
 
+      # go-quicbaas (#3002): the test-runner image the integration-image job
+      # built, loaded and tagged with this shard's own name. With both images
+      # taken, make integration-test IT_PREBUILT=1 builds neither; a pool
+      # shard takes no artifact and builds both, as before.
+      - name: Download the run's test-runner image (#3002)
+        if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: integration-test-image-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/handoff-it-test
+
+      - name: Take the run's test-runner image (#3002)
+        if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        env:
+          SRC_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-image
+        run: |
+          gunzip -c "$RUNNER_TEMP/handoff-it-test/it-test.tar.gz" | docker load
+          docker tag "$SRC_TEST_IMAGE" "$IT_TEST_IMAGE"
+          docker image rm "$SRC_TEST_IMAGE" >/dev/null
+          rm -rf "$RUNNER_TEMP/handoff-it-test"
+          echo "IT_PREBUILT=1" >> "$GITHUB_ENV"
+
       - name: make integration-test (integration image)
-        run: make integration-test MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" QUICBAAS_TEST_SHARD="${{ matrix.shard }}"
+        run: make integration-test IT_PREBUILT="${IT_PREBUILT:-0}" MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" IT_TEST_IMAGE="$IT_TEST_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" QUICBAAS_TEST_SHARD="${{ matrix.shard }}"
 
       # go-quicbaas (#2034): a server-side failure reaches the suite only as an
       # opaque 500 or a timeout, and the target's 200-line tail of every
@@ -4454,9 +4518,9 @@ jobs:
           # go-quicbaas: the stack is the integration compose file's, so its
           # teardown names that file; the devcontainer file took the
           # containers down but left every named volume of a cancelled run.
-          make cluster-down-integration IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" ||
+          make cluster-down-integration IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" IT_TEST_IMAGE="$IT_TEST_IMAGE" ||
             echo "integration: stack teardown failed"
-          docker image rm "$IT_IMAGE" || true
+          docker image rm "$IT_IMAGE" "$IT_TEST_IMAGE" || true
 
       - name: Remove the ci.slice image builder (self-hosted)
         if: ${{ always() && runner.environment == 'self-hosted' }}
