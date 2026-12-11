@@ -153,6 +153,18 @@ class WailsAuthorizedKeysClient {
     async verify(_req) {
         throw new Error('wails: ssh.authorized not available — use REST transport');
     }
+    async add(_req) {
+        throw new Error('wails: ssh.authorized not available — use REST transport');
+    }
+    async list(_req) {
+        throw new Error('wails: ssh.authorized not available — use REST transport');
+    }
+    async get(_scope, _owner, _name) {
+        throw new Error('wails: ssh.authorized not available — use REST transport');
+    }
+    async remove(_scope, _owner, _name) {
+        throw new Error('wails: ssh.authorized not available — use REST transport');
+    }
 }
 // WailsSSHClient groups the three Wails SSH sub-client stubs.
 class WailsSSHClient {
@@ -759,6 +771,19 @@ export class WailsClient {
     trust = unsupportedClient('wails', 'trust', wailsUnsupported);
     crypto = unsupportedClient('wails', 'crypto', wailsUnsupported);
     dek = unsupportedClient('wails', 'dek', wailsUnsupported);
+    entities = unsupportedClient('wails', 'entities', wailsUnsupported);
+    attestation = unsupportedClient('wails', 'attestation', wailsUnsupported);
+    xkmsKeys = unsupportedClient('wails', 'xkmsKeys', wailsUnsupported);
+    piv = unsupportedClient('wails', 'piv', wailsUnsupported);
+    xkms = unsupportedClient('wails', 'xkms', wailsUnsupported);
+    clusterNodes = unsupportedClient('wails', 'clusterNodes', wailsUnsupported);
+    kmsAdmin = unsupportedClient('wails', 'kmsAdmin', wailsUnsupported);
+    objectStorageAdmin = unsupportedClient('wails', 'objectStorageAdmin', wailsUnsupported);
+    parameters = unsupportedClient('wails', 'parameters', wailsUnsupported);
+    vectorAdmin = unsupportedClient('wails', 'vectorAdmin', wailsUnsupported);
+    xkmsFido2 = unsupportedClient('wails', 'xkmsFido2', wailsUnsupported);
+    registry = unsupportedClient('wails', 'registry', wailsUnsupported);
+    cache = unsupportedClient('wails', 'cache', wailsUnsupported);
     dynamicSecrets = unsupportedClient('wails', 'dynamicSecrets', wailsUnsupported);
     barrier = unsupportedClient('wails', 'barrier', wailsUnsupported);
     tenantBarrier = unsupportedClient('wails', 'tenantBarrier', wailsUnsupported);

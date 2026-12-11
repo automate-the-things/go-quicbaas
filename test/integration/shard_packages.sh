@@ -77,7 +77,8 @@ cli_files() {
 		;;
 	cli-6)
 		echo attestation_measured_launch_test.go barrier_test.go ca_test.go \
-			fleet_test.go iam_admin_test.go messaging_test.go transaction_test.go
+			fleet_placement_consent_test.go fleet_test.go iam_admin_test.go \
+			messaging_test.go transaction_test.go
 		;;
 	esac
 }

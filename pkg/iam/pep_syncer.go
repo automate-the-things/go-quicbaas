@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,6 +53,13 @@ type PolicySyncer struct {
 
 	// mu protects sync operations
 	mu sync.Mutex
+
+	// cancelMu guards cancel. It is separate from mu because SyncNow holds
+	// mu across the fetch that Stop must be able to cancel.
+	cancelMu sync.Mutex
+
+	// cancel cancels the context of the initial sync and the sync loop.
+	cancel context.CancelFunc
 }
 
 // NewPolicySyncer creates a new policy syncer.
@@ -71,15 +79,22 @@ func (s *PolicySyncer) Start(ctx context.Context) error {
 		return nil // Already running
 	}
 
+	// The initial sync and the loop run on a context Stop can cancel, so a
+	// fetch blocked on the IAM server cannot hold Stop.
+	loopCtx, cancel := context.WithCancel(ctx)
+	s.cancelMu.Lock()
+	s.cancel = cancel
+	s.cancelMu.Unlock()
+
 	// Perform initial sync
-	if err := s.SyncNow(ctx); err != nil {
+	if err := s.SyncNow(loopCtx); err != nil && !isShutdownCancel(loopCtx, err) {
 		// Log error but don't fail startup
 		s.syncErrors.Add(1)
 	}
 
 	// Start background sync goroutine
 	s.wg.Add(1)
-	go s.syncLoop(ctx)
+	go s.syncLoop(loopCtx)
 
 	return nil
 }
@@ -88,6 +103,13 @@ func (s *PolicySyncer) Start(ctx context.Context) error {
 func (s *PolicySyncer) Stop() {
 	if !s.running.CompareAndSwap(true, false) {
 		return // Not running
+	}
+
+	s.cancelMu.Lock()
+	cancel := s.cancel
+	s.cancelMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 
 	close(s.stopCh)
@@ -103,8 +125,12 @@ func (s *PolicySyncer) SyncNow(ctx context.Context) error {
 
 	// Fetch policies from IAM server
 	// Use wildcard pattern to fetch all policies
-	policies, err := s.client.FetchPolicies(s.tenantID, []string{"**"})
+	policies, err := s.client.FetchPolicies(ctx, s.tenantID, []string{"**"})
 	if err != nil {
+		if isShutdownCancel(ctx, err) {
+			// Cut short by shutdown, not a failed sync: not counted or wrapped.
+			return ctx.Err()
+		}
 		s.syncErrors.Add(1)
 		return NewPolicySyncError(s.tenantID, err)
 	}
@@ -144,12 +170,18 @@ func (s *PolicySyncer) syncLoop(ctx context.Context) {
 
 		case <-ticker.C:
 			// Perform sync
-			if err := s.SyncNow(ctx); err != nil {
+			if err := s.SyncNow(ctx); err != nil && !isShutdownCancel(ctx, err) {
 				// Log error but continue
 				s.syncErrors.Add(1)
 			}
 		}
 	}
+}
+
+// isShutdownCancel reports whether err is a sync cut short because ctx was
+// cancelled (shutdown), as opposed to a failed sync. A deadline is a failure.
+func isShutdownCancel(ctx context.Context, err error) bool {
+	return errors.Is(ctx.Err(), context.Canceled) && errors.Is(err, context.Canceled)
 }
 
 // GetLastSyncTime returns the timestamp of the last successful sync.
