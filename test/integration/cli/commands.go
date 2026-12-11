@@ -61,6 +61,10 @@ type CommandDef struct {
 	// environment the runner would give it. It carries secrets (an SO PIN)
 	// that must stay off argv.
 	Env []string
+
+	// Stdin, when non-empty, is piped into the CLI process: answers to a
+	// prompt, kept off argv like Env.
+	Stdin string
 }
 
 // commandEnv returns the environment for a CLI process: base (nil means the
