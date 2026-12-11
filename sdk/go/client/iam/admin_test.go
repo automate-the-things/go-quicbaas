@@ -207,6 +207,48 @@ func TestAdminClient_CreateAssignment(t *testing.T) {
 	})
 }
 
+func TestAdminAssignmentRequests_TenantIDsJSON(t *testing.T) {
+	keys := func(t *testing.T, v interface{}) map[string]json.RawMessage {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		m := map[string]json.RawMessage{}
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return m
+	}
+
+	cases := []struct {
+		name  string
+		set   interface{}
+		unset interface{}
+	}{
+		{"create", &CreateAdminAssignmentRequest{TenantID: "ctx", TenantIDs: []string{"t1"}}, &CreateAdminAssignmentRequest{TenantID: "ctx"}},
+		{"update", &UpdateAdminAssignmentRequest{TenantIDs: []string{"t1"}}, &UpdateAdminAssignmentRequest{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, ok := keys(t, tc.set)["tenant_ids"]
+			if !ok {
+				t.Fatalf("tenant_ids missing from %s request JSON", tc.name)
+			}
+			var got []string
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("tenant_ids: %v", err)
+			}
+			if len(got) != 1 || got[0] != "t1" {
+				t.Fatalf("tenant_ids = %v, want [t1]", got)
+			}
+			if _, ok := keys(t, tc.unset)["tenant_ids"]; ok {
+				t.Fatalf("nil TenantIDs must omit tenant_ids in %s request JSON", tc.name)
+			}
+		})
+	}
+}
+
 func TestAdminClient_GetAssignment(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		mt := &mockTransport{
