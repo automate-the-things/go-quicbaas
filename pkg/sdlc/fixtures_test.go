@@ -1795,6 +1795,10 @@ type fakeContainer struct {
 	// and a probe is refused the way any unmodelled git subcommand is.
 	tree map[string]string
 
+	// shows is what "git show <ref>:<path>" answers, keyed "<ref>:<path>". An
+	// absent key exits 128 the way git does for a path the ref does not hold.
+	shows map[string]string
+
 	// origins is what "git remote get-url origin" answers, per directory. A
 	// clone records the URL it cloned from; a TEST overwrites one to model
 	// the fault the pre-flight exists for — an attempt directory a dead
@@ -1840,6 +1844,11 @@ type fakeContainer struct {
 	configs   []gitConfigSet
 	fetches   []fetchCall
 	checkouts []checkoutCall
+	lsRemotes []lsRemoteCall
+
+	// baseMissing makes "cat-file -e" fail, as in a checkout whose fetch did
+	// not bring the commit the binding's repository names for the base.
+	baseMissing bool
 
 	statusErr   error
 	commitErr   error
@@ -1883,6 +1892,16 @@ type fetchCall struct {
 	Dir    string
 	Remote string
 	Refs   []string
+	Config []string
+}
+
+// lsRemoteCall is one ls-remote: where it ran, what it asked and the
+// environment it ran with.
+type lsRemoteCall struct {
+	Dir    string
+	Remote string
+	Ref    string
+	Env    map[string]string
 	Config []string
 }
 
@@ -2055,6 +2074,27 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		if c.behindAfterFetch != nil {
 			c.behind = *c.behindAfterFetch
 			c.baseHead = "base-head-moved"
+		}
+		return &orchestration.ExecResult{}, nil
+	case "ls-remote":
+		// git ls-remote --exit-code <url> <ref>: the base as the remote holds
+		// it, which a fetch of a moving base would land on.
+		if len(args) < 3 {
+			return nil, &InvalidInputError{Field: "cmd", Message: "git ls-remote named no remote and ref"}
+		}
+		remote, ref := args[len(args)-2], args[len(args)-1]
+		c.lsRemotes = append(c.lsRemotes, lsRemoteCall{Dir: dir, Remote: remote, Ref: ref, Env: spec.Env, Config: config})
+		head := defaultBaseHead
+		switch {
+		case c.behindAfterFetch != nil:
+			head = "base-head-moved"
+		case c.baseHead != "":
+			head = c.baseHead
+		}
+		return &orchestration.ExecResult{Stdout: head + "\t" + ref + "\n"}, nil
+	case "cat-file":
+		if c.baseMissing {
+			return &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: Not a valid object name"}, nil
 		}
 		return &orchestration.ExecResult{}, nil
 	case "checkout":
@@ -2258,6 +2298,18 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		}
 		c.pushes = append(c.pushes, pushedRef{Branch: branch, RemoteBranch: remote, Args: append([]string(nil), args[1:]...)})
 		return &orchestration.ExecResult{}, nil
+	case "show":
+		if len(args) != 2 {
+			return nil, &InvalidInputError{Field: "cmd", Message: "this container models only git show <ref>:<path>"}
+		}
+		if content, ok := c.shows[args[1]]; ok {
+			return &orchestration.ExecResult{Stdout: content}, nil
+		}
+		ref, file, _ := strings.Cut(args[1], ":")
+		return &orchestration.ExecResult{
+			ExitCode: 128,
+			Stderr:   "fatal: path '" + file + "' does not exist in '" + ref + "'\n",
+		}, nil
 	case "ls-files":
 		if c.tree == nil {
 			return nil, &InvalidInputError{Field: "cmd", Message: "this container does not model git ls-files"}
