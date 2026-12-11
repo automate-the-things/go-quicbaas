@@ -273,3 +273,14 @@ func TestUpdateApp_UngrantableScopeIsForbidden(t *testing.T) {
 	assert.Equal(t, "Update Target", app.Name)
 	assert.Empty(t, app.Scopes)
 }
+
+// TestUpdateApp_UngrantableScopeRefusalNamesTheScope: the 403 names the first
+// scope the caller does not hold. The scope is the caller's own input, so
+// naming it discloses nothing.
+func TestUpdateApp_UngrantableScopeRefusalNamesTheScope(t *testing.T) {
+	w, _ := grantorUpdate(t, map[string]interface{}{
+		"scopes": []string{"kv:read", "kv:write"},
+	}, appsKVReaderRole)
+	require.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+	assert.Contains(t, w.Body.String(), "application update grants a scope the caller does not hold: kv:write")
+}
