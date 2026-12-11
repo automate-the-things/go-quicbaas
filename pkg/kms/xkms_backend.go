@@ -82,6 +82,11 @@ type XKMSBackend struct {
 	// registry (unit tests), versions are inferred from the contiguous
 	// stored run keyID_v2..vN.
 	registry interfaces.KVStore
+
+	// versionRecordMu serializes RotateKey's version-record write with
+	// migrateVersionRecord's, so a migration never overwrites a rotation's
+	// record on this node.
+	versionRecordMu sync.Mutex
 }
 
 // SetKeyRegistry sets the durable key registry that records each key's
@@ -602,7 +607,7 @@ func (kb *XKMSBackend) GetKeyMetadata(ctx context.Context, keyID string) (*KeyMe
 	// that go-xkms stores: an ordinary key such as report_v2026 is not a
 	// version of report. A failed read leaves the version unknown, so nothing
 	// is cached and the caller sees the error.
-	version, err := kb.storedVersion(ctx, keyID)
+	version, err := kb.storedVersionFor(ctx, keyID, foundAlgorithm)
 	if err != nil {
 		return nil, err
 	}
@@ -895,7 +900,10 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 	// Record the new version. An unrecorded version is not one of keyID's
 	// versions, so on failure it is removed and the rotation fails.
 	if reg := kb.keyRegistry(); reg != nil {
-		if err := reg.Put(ctx, kb.versionRecordKey(keyID), []byte(strconv.Itoa(newVersion))); err != nil {
+		kb.versionRecordMu.Lock()
+		err := reg.Put(ctx, kb.versionRecordKey(keyID), []byte(strconv.Itoa(newVersion)))
+		kb.versionRecordMu.Unlock()
+		if err != nil {
 			recordErr := fmt.Errorf("xkms key registry: record version %d of %q: %w", newVersion, keyID, err)
 			return nil, kb.rollbackUnrecordedXKMSVersion(ctx, attrs, recordErr)
 		}
@@ -1072,19 +1080,32 @@ func readRegistryRecord(ctx context.Context, reg interfaces.KVStore, key string)
 }
 
 // storedVersion is keyID's highest version held in go-xkms. With a registry
-// it is the version recorded at rotation. RotateKey is the only writer of
-// that record, so a key without one has never been rotated and is version 1:
-// nothing lists the store or writes a record on read, and a stored name that
-// only looks like a version is never adopted. Without a registry it is the
-// contiguous stored run keyID_v2..vN.
+// it is the version recorded at rotation; a key without a record, which may
+// have been rotated before versions were recorded, is migrated once from the
+// versions it owns (see migrateVersionRecord). Without a registry it is the
+// contiguous stored run keyID_v2..vN. The algorithm for the migration's
+// ownership check comes from keyID's cached metadata.
 func (kb *XKMSBackend) storedVersion(ctx context.Context, keyID string) (int, error) {
+	kb.mu.RLock()
+	algorithm := ""
+	if cached, ok := kb.metadata[keyID]; ok {
+		algorithm = cached.Algorithm
+	}
+	kb.mu.RUnlock()
+	return kb.storedVersionFor(ctx, keyID, algorithm)
+}
+
+// storedVersionFor is storedVersion for a key of the given algorithm, for a
+// caller that knows it before keyID's metadata is cached. With a registry, a
+// key without a version record is migrated (see migrateVersionRecord).
+func (kb *XKMSBackend) storedVersionFor(ctx context.Context, keyID, algorithm string) (int, error) {
 	if reg := kb.keyRegistry(); reg != nil {
 		n, ok, err := kb.readVersionRecord(ctx, reg, keyID)
 		if err != nil {
 			return 0, err
 		}
 		if !ok {
-			return 1, nil
+			return kb.migrateVersionRecord(ctx, reg, keyID, algorithm)
 		}
 		return n, nil
 	}
@@ -1093,6 +1114,79 @@ func (kb *XKMSBackend) storedVersion(ctx context.Context, keyID string) (int, er
 		return 0, err
 	}
 	return kb.highestContiguousVersion(stored, keyID), nil
+}
+
+// migrateVersionRecord gives a key rotated before the registry recorded
+// versions its version record. RotateKey without a registry wrote keyID_vN
+// and claimed it as keyID's version, but recorded nothing, so a key without
+// a record may still have been rotated. Its version is the contiguous stored
+// run keyID_v2..vN, cut at the first version this backend does not own as
+// keyID's version: a stored key that only looks like a version (claimed
+// standalone, or as another key's version) is never adopted. A run of more
+// than version 1 is recorded once, never over a record a rotation wrote in
+// the meantime; a key with no owned versions is version 1 and nothing is
+// written. Without the key's algorithm ownership cannot be checked, so the
+// key reports version 1 and nothing is written.
+func (kb *XKMSBackend) migrateVersionRecord(ctx context.Context, reg interfaces.KVStore, keyID, algorithm string) (int, error) {
+	if algorithm == "" {
+		return 1, nil
+	}
+	stored, err := kb.listStoredKeyIDs(ctx, keyID+"_v")
+	if err != nil {
+		return 0, err
+	}
+	run := kb.highestContiguousVersion(stored, keyID)
+	owned := 1
+	for n := 2; n <= run; n++ {
+		err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, n, algorithm)
+		if stderrors.Is(err, ErrKeyNotFound) {
+			break
+		}
+		if err != nil {
+			return 0, fmt.Errorf("xkms key registry: migrate version %d of %q: %w", n, keyID, err)
+		}
+		owned = n
+	}
+	if owned == 1 {
+		return 1, nil
+	}
+
+	// A rotation records its version under versionRecordMu: on this node
+	// the migrated record is written only while no record exists. A store
+	// with a guarded insert also keeps another node's record.
+	kb.versionRecordMu.Lock()
+	defer kb.versionRecordMu.Unlock()
+	n, found, err := kb.readVersionRecord(ctx, reg, keyID)
+	if err != nil {
+		return 0, err
+	}
+	if found {
+		return n, nil
+	}
+	value := []byte(strconv.Itoa(owned))
+	if guarded, ok := reg.(interface {
+		PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+	}); ok {
+		inserted, err := guarded.PutIfAbsent(ctx, kb.versionRecordKey(keyID), value)
+		if err != nil {
+			return 0, fmt.Errorf("xkms key registry: record migrated version %d of %q: %w", owned, keyID, err)
+		}
+		if inserted {
+			return owned, nil
+		}
+		n, found, err := kb.readVersionRecord(ctx, reg, keyID)
+		if err != nil {
+			return 0, err
+		}
+		if !found {
+			return 0, fmt.Errorf("xkms key registry: version record of %q vanished after a lost insert", keyID)
+		}
+		return n, nil
+	}
+	if err := reg.Put(ctx, kb.versionRecordKey(keyID), value); err != nil {
+		return 0, fmt.Errorf("xkms key registry: record migrated version %d of %q: %w", owned, keyID, err)
+	}
+	return owned, nil
 }
 
 // readVersionRecord reads keyID's durable version record, reporting whether

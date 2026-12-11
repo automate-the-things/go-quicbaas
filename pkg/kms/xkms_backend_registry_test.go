@@ -249,6 +249,116 @@ func TestXKMSBackend_NewKeyIsVersionOneWithoutRecord(t *testing.T) {
 	assert.Equal(t, "2", string(record))
 }
 
+// TestXKMSBackend_UpgradeMigratesKeyRotatedWithoutRegistry: a key rotated
+// before versions were recorded (RotateKey without a registry writes
+// keyID_v2..vN and no record) keeps its versions once a registry is set.
+// The first read records the owned run, Encrypt seals with the last version,
+// Decrypt opens every old version, and the next rotation takes N+1.
+func TestXKMSBackend_UpgradeMigratesKeyRotatedWithoutRegistry(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	const keyID = "upgrade-rotated"
+	keyNames := newSharedKeyNameStore(t)
+	legacy, err := NewXKMSBackend(&XKMSBackendConfig{
+		BackendType:  config.BackendTypeSoftware,
+		Logger:       &mockLogger{},
+		KeyNameStore: keyNames,
+	})
+	require.NoError(t, err)
+	createKeyNameTestKey(t, legacy, keyID)
+
+	sealed := map[uint64][]byte{}
+	seal := func(version uint64) {
+		blob, err := legacy.Encrypt(ctx, keyID, []byte(fmt.Sprintf("sealed under v%d", version)), nil)
+		require.NoError(t, err)
+		got, err := CiphertextKeyVersion(blob)
+		require.NoError(t, err)
+		require.Equal(t, version, got)
+		sealed[version] = blob
+	}
+	seal(1)
+	for v := uint64(2); v <= 3; v++ {
+		_, err := legacy.RotateKey(ctx, keyID)
+		require.NoError(t, err)
+		seal(v)
+	}
+
+	registry := kvstore.NewMemory()
+	upgraded := newSharedRegistryTestBackend(t, registry, keyNames)
+	recordKey := upgraded.versionRecordKey(keyID)
+	exists, err := registry.Exists(ctx, recordKey)
+	require.NoError(t, err)
+	require.False(t, exists, "the key was rotated before versions were recorded")
+
+	version, err := upgraded.CurrentVersion(ctx, keyID)
+	require.NoError(t, err)
+	assert.Equal(t, 3, version, "the owned run keyID_v2..v3 is the key's version")
+	record, err := registry.Get(ctx, recordKey)
+	require.NoError(t, err)
+	assert.Equal(t, "3", string(record), "the migrated version is recorded")
+
+	blob, err := upgraded.Encrypt(ctx, keyID, []byte("after upgrade"), nil)
+	require.NoError(t, err)
+	got, err := CiphertextKeyVersion(blob)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(3), got, "Encrypt seals with the migrated version, not the base key")
+
+	for v, old := range sealed {
+		plain, err := upgraded.Decrypt(ctx, keyID, old, nil)
+		require.NoError(t, err, "a ciphertext sealed under kv=%d opens after the upgrade", v)
+		assert.Equal(t, fmt.Sprintf("sealed under v%d", v), string(plain))
+	}
+
+	meta, err := upgraded.RotateKey(ctx, keyID)
+	require.NoError(t, err, "rotation after the upgrade does not find its version's name taken")
+	assert.Equal(t, 4, meta.Version)
+	record, err = registry.Get(ctx, recordKey)
+	require.NoError(t, err)
+	assert.Equal(t, "4", string(record))
+
+	// A node that starts after the migration reads the record.
+	fresh := newSharedRegistryTestBackend(t, registry, keyNames)
+	version, err = fresh.CurrentVersion(ctx, keyID)
+	require.NoError(t, err)
+	assert.Equal(t, 4, version)
+}
+
+// TestXKMSBackend_MigrationKeepsRotationRecord: a migration that finds a
+// record written after its read (a rotation) returns that record and does
+// not overwrite it.
+func TestXKMSBackend_MigrationKeepsRotationRecord(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	const keyID = "upgrade-raced"
+	keyNames := newSharedKeyNameStore(t)
+	legacy, err := NewXKMSBackend(&XKMSBackendConfig{
+		BackendType:  config.BackendTypeSoftware,
+		Logger:       &mockLogger{},
+		KeyNameStore: keyNames,
+	})
+	require.NoError(t, err)
+	createKeyNameTestKey(t, legacy, keyID)
+	_, err = legacy.RotateKey(ctx, keyID)
+	require.NoError(t, err)
+
+	registry := kvstore.NewMemory()
+	upgraded := newSharedRegistryTestBackend(t, registry, keyNames)
+	// The record a rotation on another node wrote between this node's
+	// record read and its migration.
+	require.NoError(t, registry.Put(ctx, upgraded.versionRecordKey(keyID), []byte("5")))
+
+	version, err := upgraded.migrateVersionRecord(ctx, registry, keyID, AlgAES256GCM)
+	require.NoError(t, err)
+	assert.Equal(t, 5, version)
+	record, err := registry.Get(ctx, upgraded.versionRecordKey(keyID))
+	require.NoError(t, err)
+	assert.Equal(t, "5", string(record), "the migration keeps the rotation's record")
+}
+
 // Decrypt reads the cached version while RotateKey changes it.
 func TestXKMSBackend_DecryptConcurrentRotate_RealXKMS(t *testing.T) {
 	cleanup := initXKMSForTest(t)
