@@ -100,8 +100,8 @@ func countRoleBindings(bindings []map[string]interface{}, roleID, tenantID strin
 // TestIAMUserRoleBindingLifecycle lists, adds, removes and re-lists a user's
 // role bindings through the CLI on every IAM transport, with the
 // already-bound, unknown-role, other-tenant and not-bound refusals. gRPC and
-// Unix leave add and remove unmapped, so there the test asserts the refusal
-// of add and ends.
+// Unix refuse role create, and leave add and remove unmapped, so there the
+// test lists the user's (empty) bindings and asserts the three refusals.
 func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 	RunForTransportsAsTenantAdmin(t, "IAMUserRoleBindingLifecycle", "rb-tenant", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -113,7 +113,20 @@ func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 			return
 		}
 
-		stdout, stderr, err := runner.Run(roleBindingRoleCreateCommand(tenantID, UniqueKey("rb-role")))
+		roleCreate := roleBindingRoleCreateCommand(tenantID, UniqueKey("rb-role"))
+		if expectGRPCUnmappedRefusal(t, runner, roleCreate) {
+			// gRPC refuses role administration (IAMService/CreateRole), so no
+			// role exists to bind here. Listing is a user read and answers;
+			// the binding writes are refused unmapped, as AssignRole is.
+			bindings := listRoleBindings(t, runner, tenantID, userID)
+			require.Empty(t, bindings, "[%s] a new user should hold no binding: %v", runner.transport, bindings)
+			unboundRole := UniqueKey("rb-role")
+			require.True(t, expectGRPCUnmappedRefusal(t, runner, roleBindingAddCommand(tenantID, userID, unboundRole, "", false)))
+			require.True(t, expectGRPCUnmappedRefusal(t, runner, roleBindingRemoveCommand(tenantID, userID, unboundRole, false)))
+			return
+		}
+
+		stdout, stderr, err := runner.Run(roleCreate)
 		require.NoError(t, err, "[%s] role create should succeed: stdout=%s stderr=%s", runner.transport, stdout, stderr)
 		var role map[string]interface{}
 		require.NoError(t, json.Unmarshal([]byte(stdout), &role),
@@ -124,10 +137,6 @@ func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 		bindings := listRoleBindings(t, runner, tenantID, userID)
 		require.Zero(t, countRoleBindings(bindings, roleID, ""),
 			"[%s] a new user should hold no binding to %s: %v", runner.transport, roleID, bindings)
-
-		if expectGRPCUnmappedRefusal(t, runner, roleBindingAddCommand(tenantID, userID, roleID, "", true)) {
-			return
-		}
 
 		stdout, stderr, err = runner.Run(roleBindingAddCommand(tenantID, userID, roleID, "", true))
 		require.NoError(t, err, "[%s] role-binding add should succeed: stdout=%s stderr=%s", runner.transport, stdout, stderr)
