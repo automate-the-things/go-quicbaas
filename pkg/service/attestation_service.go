@@ -402,13 +402,31 @@ func WithAttestationClock(now func() time.Time) AttestationOption {
 	return func(s *attestationService) { s.now = now }
 }
 
-// WithAttestationVerifier injects the Verifier the service's Verifier verbs
-// delegate to (endorsements, reference values, AppraiseQuote). A nil v
-// leaves the in-tree appraisal answering.
+// WithAttestationVerifier injects the Verifier the service's public
+// Verifier verbs delegate to: the endorsement and reference-values CRUD
+// verbs and AppraiseQuote. The service still validates names and request
+// shape, resolves the tenant of ctx (refusing a ctx with none) and wraps
+// the verifier's errors before and after each delegated call.
+//
+// The verifier answers only those public verbs. The in-tree host appraiser
+// (NewHostAppraiser: launch admission and host appraisal) reads the
+// in-tree AttestationStore, so it refuses with ErrHostAppraiserExternalVerifier
+// when built with a verifier, and a service built with both a verifier and
+// measured launch is refused (ErrMeasuredLaunchWithVerifier): admission
+// never trusts a store the public verbs no longer write.
+//
+// A nil v, or an interface holding a typed nil (for example a nil
+// *MyVerifier), is treated as no verifier: the in-tree appraisal answers.
 func WithAttestationVerifier(v AttestationVerifier) AttestationOption {
+	if isNilInterface(v) {
+		v = nil
+	}
 	return func(s *attestationService) { s.appraiser = v }
 }
 
+// attestationVerifierSet reports whether v is a usable verifier: neither a
+// nil interface nor an interface holding a nil pointer (or other nil-able
+// value), which would otherwise panic on the first delegated call.
 // NewAttestationService creates an AttestationService.
 //
 // trustAnchors are the roots every verification is anchored against; callers
