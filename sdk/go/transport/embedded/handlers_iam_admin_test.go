@@ -1008,7 +1008,7 @@ func TestHandleIAMAdminEndImpersonation_DeniesAnotherAdminsSession(t *testing.T)
 	}
 
 	// The session survived the denial.
-	still, listErr := svc.admin.GetActiveImpersonations(context.Background(), 30051)
+	still, listErr := svc.admin.GetActiveImpersonations(tenantctx.WithSystem(context.Background()), 30051)
 	if listErr != nil {
 		t.Fatalf("GetActiveImpersonations failed: %v", listErr)
 	}
@@ -1039,7 +1039,7 @@ func TestHandleIAMAdminEndImpersonation_OwnerSucceeds(t *testing.T) {
 		t.Fatalf("the owning admin must be able to end its own session: %v", err)
 	}
 
-	still, err := svc.admin.GetActiveImpersonations(context.Background(), 30021)
+	still, err := svc.admin.GetActiveImpersonations(tenantctx.WithSystem(context.Background()), 30021)
 	if err != nil {
 		t.Fatalf("GetActiveImpersonations failed: %v", err)
 	}
@@ -1387,7 +1387,7 @@ func TestAdminHandlers_EmptyTenantSubjectIsRefused(t *testing.T) {
 			t.Errorf("the refused grant was stored: %+v", a)
 		}
 	}
-	still, err := svc.admin.GetActiveImpersonations(context.Background(), 30021)
+	still, err := svc.admin.GetActiveImpersonations(tenantctx.WithSystem(context.Background()), 30021)
 	if err != nil {
 		t.Fatalf("GetActiveImpersonations failed: %v", err)
 	}
