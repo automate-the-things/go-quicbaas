@@ -1,7 +1,7 @@
 # The repository's toolchain pins, the only copy; the Makefile, the devcontainer and the worker image read them.
 
 # The Go toolchain the projects this factory builds pin in their go.mod.
-GO_VERSION := 1.27.4
+GO_VERSION := 1.27.5
 
 # golangci-lint pin. Held at v2.14.0: v2.15.0's errcheck reports discarded
 # error-channel receives the tree has not been swept for; bump with that sweep.
@@ -27,7 +27,7 @@ TRIVY_VERSION := v0.77.0
 TRIVY_SHA256_X86_64 := c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
 TRIVY_SHA256_AARCH64 := fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 # The devcontainer base image by multi-arch index digest; change it with GO_VERSION.
-GO_IMAGE_DIGEST := sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9
+GO_IMAGE_DIGEST := sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
 # Workflow linting: actionlint skips every SC rule without shellcheck; the shellcheck SHA-256s change with its version.
 ACTIONLINT_VERSION := v1.7.12
 # Held at v0.11.0: v0.12.0 adds SC2337 (grep -q in a pipe under pipefail), which
