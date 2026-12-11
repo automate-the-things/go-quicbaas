@@ -2008,7 +2008,7 @@ type StorageBackendConfig struct {
 	Type string `mapstructure:"type"`
 
 	// Config contains type-specific configuration as key-value pairs.
-	// This maps directly to go-objstore factory configuration.
+	// These are passed as the provider settings of go-qrdb's object-storage engine.
 	Config map[string]string `mapstructure:"config"`
 
 	// Description is an optional human-readable description of this backend.
