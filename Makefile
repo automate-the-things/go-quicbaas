@@ -767,9 +767,15 @@ secure-analyzer-integration: secure-analyzer-build ## Run the secure analyzer's 
 	GOCMD="$(GOCMD)" SECURE_ANALYZER_MODULES=go.mod SECURE_ANALYZER_PACKAGES="$$integ" scripts/secure-analyzer.sh hardware-integration '$(INTEGRATION_VET_TAGS) $(HARDWARE_VET_TAGS)' $(BIN_DIR)/secure-analyzer || exit 1
 	@GOCMD="$(GOCMD)" SECURE_ANALYZER_MODULES=sdk/go SECURE_ANALYZER_PACKAGES=./test/... scripts/secure-analyzer.sh sdk-integration integration $(BIN_DIR)/secure-analyzer
 
-.PHONY: secure-analyzer-self-test
-secure-analyzer-self-test: secure-analyzer-build ## Prove the secure analyzer gate fails on planted violations
-	@GOCMD="$(GOCMD)" SECURE_ANALYZER_SELFTEST_TAGS='$(TEST_TAGS)' scripts/secure-analyzer_test.sh $(BIN_DIR)/secure-analyzer
+SECURE_ANALYZER_SELFTEST_STAGES := $(addprefix secure-analyzer-self-test-,planted hardware clean)
+
+.PHONY: secure-analyzer-self-test $(SECURE_ANALYZER_SELFTEST_STAGES)
+secure-analyzer-self-test: $(SECURE_ANALYZER_SELFTEST_STAGES) ## Prove the secure analyzer gate fails on planted violations
+
+# secure-analyzer-self-test-planted, -hardware, -clean: one self-test stage
+# each, so CI runs each as its own leg.
+$(SECURE_ANALYZER_SELFTEST_STAGES): secure-analyzer-self-test-%: secure-analyzer-build
+	@GOCMD="$(GOCMD)" SECURE_ANALYZER_SELFTEST_TAGS='$(TEST_TAGS)' SECURE_ANALYZER_SELFTEST_STAGE=$* scripts/secure-analyzer_test.sh $(BIN_DIR)/secure-analyzer
 
 
 .PHONY: vet
@@ -3736,7 +3742,8 @@ lint: lint-pre ## Run linters (naming gate + golangci-lint)
 # cache) -- still above one 600 s call there, so poll it rather than wait on
 # it. Each prerequisite fits in one call on its own; measured one at a time on
 # 2026-10-16 (load average 70-217): vet-integration 153 s, verify-naming and
-# check-nolint about 1 s each, secure-analyzer-self-test 89 s. secure-analyzer
+# check-nolint about 1 s each, secure-analyzer-self-test 89 s (now three stage
+# targets; its hardware stage runs only secure-analyzer-integration). secure-analyzer
 # took 616 s, so it is split per tag set; see the times above its targets.
 lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer secure-analyzer-self-test actionlint check-cloud-free ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint, cloud-free deps)
 
