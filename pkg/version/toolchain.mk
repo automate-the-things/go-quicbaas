@@ -56,13 +56,11 @@ PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 # Dependency floors for Serena's Python tool environment, applied through `uv tool install --overrides`.
 SERENA_DEPENDENCY_FLOORS := filelock>=4.2.1
 
-# Node.js, for the claude and codex CLIs, the npm-built language servers and frontend builds.
+# Node.js, for the agent CLIs and the npm-installed language servers; npm itself is a build tool, removed from the image.
 NODE_VERSION := v26.14.0
 NODE_SHA256_X86_64 := 9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 NODE_SHA256_AARCH64 := 99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
 NPM_VERSION := 12.2.3
-# Optional floors for packages npm bundles; empty when absent.
-NPM_BUNDLED_DEPENDENCY_FLOORS := tar@7.5.24=sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==
 UV_VERSION := 0.13.13
 UV_SHA256_X86_64 := f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
 UV_SHA256_AARCH64 := 0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e
