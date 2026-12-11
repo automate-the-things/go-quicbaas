@@ -177,7 +177,7 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 			return LaneProvenanceVerdict{Check: LaneProvenanceSignature, Commit: sha,
 				Detail: "signed by " + truncateLaneStderr(redactSecrets(fp)) + ", not a trusted key"}, nil
 		}
-		if strings.ToLower(email) != agent {
+		if !strings.EqualFold(email, agent) {
 			return LaneProvenanceVerdict{Check: LaneProvenanceAuthor, Commit: sha,
 				Detail: "author " + truncateLaneStderr(redactSecrets(email)) + " is not the agent identity"}, nil
 		}
