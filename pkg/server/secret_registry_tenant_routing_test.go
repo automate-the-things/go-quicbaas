@@ -31,6 +31,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"sync"
@@ -122,7 +123,7 @@ func (h *memTenantHomes) EnsureHome(_ context.Context, tenantID string) error {
 		h.homes = make(map[string]kvstore.KVStore)
 	}
 	if _, ok := h.homes[tenantID]; !ok {
-		h.homes[tenantID] = qrdbsdk.NewMemoryKVStore()
+		h.homes[tenantID] = newGuardedMemoryKVStore()
 	}
 	return nil
 }
@@ -140,9 +141,108 @@ func (h *memTenantHomes) HomeStore(ctx context.Context, tenantID string) (kvstor
 // node does: a node-wide system store, the barrier registry for tenant
 // barriers, and tenant home stores attached after construction. It stores
 // "system-value" under name in the system store.
+// guardedMemoryKVStore is the in-process credential backend the routing
+// tests build, for the system store and each tenant's home store. The credential store requires conditional writes and the
+// guarded batch from its backend; kvstore.MemoryKVStore serves the former,
+// and this wrapper adds the latter. One mutex serialises every write with
+// each batch, so a batch's guards and writes form one step for a single
+// process, as a transaction plane does for a cluster.
+type guardedMemoryKVStore struct {
+	*kvstore.MemoryKVStore
+	mu sync.Mutex
+}
+
+var (
+	_ kvstore.AtomicKVStore            = (*guardedMemoryKVStore)(nil)
+	_ kvstore.MultiGuardedBatchKVStore = (*guardedMemoryKVStore)(nil)
+)
+
+func newGuardedMemoryKVStore() *guardedMemoryKVStore {
+	return &guardedMemoryKVStore{MemoryKVStore: kvstore.NewMemoryKVStore()}
+}
+
+func (s *guardedMemoryKVStore) Put(ctx context.Context, key string, value []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.MemoryKVStore.Put(ctx, key, value)
+}
+
+func (s *guardedMemoryKVStore) Delete(ctx context.Context, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.MemoryKVStore.Delete(ctx, key)
+}
+
+func (s *guardedMemoryKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.MemoryKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (s *guardedMemoryKVStore) PutIfAllAbsent(ctx context.Context, key string, value []byte, fences ...string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.MemoryKVStore.PutIfAllAbsent(ctx, key, value, fences...)
+}
+
+func (s *guardedMemoryKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (s *guardedMemoryKVStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.MemoryKVStore.CompareAndDelete(ctx, key, expected)
+}
+
+func (s *guardedMemoryKVStore) PutAllIfUnchanged(ctx context.Context, guardKey string, guardValue []byte, writes []kvstore.KV) (bool, error) {
+	return s.PutAllIfAllUnchanged(ctx, []kvstore.Guard{{Key: guardKey, Value: guardValue}}, writes)
+}
+
+func (s *guardedMemoryKVStore) PutAllIfAllUnchanged(ctx context.Context, guards []kvstore.Guard, writes []kvstore.KV) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, g := range guards {
+		present, err := s.MemoryKVStore.Exists(ctx, g.Key)
+		if err != nil {
+			return false, err
+		}
+		if g.Value == nil {
+			if present {
+				return false, nil
+			}
+			continue
+		}
+		if !present {
+			return false, nil
+		}
+		current, err := s.MemoryKVStore.Get(ctx, g.Key)
+		if err != nil {
+			return false, err
+		}
+		if !bytes.Equal(current, g.Value) {
+			return false, nil
+		}
+	}
+	for _, w := range writes {
+		var err error
+		if w.Delete {
+			err = s.MemoryKVStore.Delete(ctx, w.Key)
+		} else {
+			err = s.MemoryKVStore.Put(ctx, w.Key, w.Value)
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 func newTenantRoutingServicer(t *testing.T, reg *qrdbsdk.BarrierRegistry, name string) qrdbservice.CredentialServicer {
 	t.Helper()
-	sysStore, err := qrdbcredentials.NewKVStore(qrdbsdk.NewMemoryKVStore())
+	sysStore, err := qrdbcredentials.NewKVStore(newGuardedMemoryKVStore())
 	require.NoError(t, err)
 	core, err := qrdbcredentials.NewCredentialService(
 		&qrdbcredentials.Config{Strategy: qrdbcredentials.StrategyBarrier}, sysStore, slog.Default())
