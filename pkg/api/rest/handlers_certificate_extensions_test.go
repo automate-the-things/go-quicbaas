@@ -253,8 +253,8 @@ func TestCertificateExtensionPEPMapping(t *testing.T) {
 		action   string
 	}{
 		{"/api/v1/certificate/cross-sign", "ca", "create"},
-		{"/api/v1/certificate/chain", "certs", "generate"},
-		{"/api/v1/certificate/device-identity", "certs", "generate"},
+		{"/api/v1/certificate/chain", "trust", "write"},
+		{"/api/v1/certificate/device-identity", "certs", "issue"},
 	}
 
 	for _, tc := range cases {
@@ -268,11 +268,11 @@ func TestCertificateExtensionPEPMapping(t *testing.T) {
 }
 
 // TestCrossSignIsNotReachableWithLeafIssuanceVerb guards the privilege
-// boundary qrdb documents: certs:generate must not imply the authority to mint
+// boundary qrdb documents: certs:issue must not imply the authority to mint
 // a signing CA.
 func TestCrossSignIsNotReachableWithLeafIssuanceVerb(t *testing.T) {
 	resource, action, ok := routePermissionForPath("/api/v1/certificate/cross-sign", http.MethodPost)
 	require.True(t, ok)
-	assert.NotEqual(t, "certs:generate", resource+":"+action,
+	assert.NotEqual(t, "certs:issue", resource+":"+action,
 		"cross-signing must require ca:create, not the leaf-issuance verb")
 }

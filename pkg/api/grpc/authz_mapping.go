@@ -690,8 +690,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.kms.v1.SecretsManagement/EnsureSecret":         {"secrets", "write"},
 
 	// ---- quicbaas.certificate.v1.CertificateService ----
-	"/quicbaas.certificate.v1.CertificateService/IssueCertificate":  {"certs", "generate"},
-	"/quicbaas.certificate.v1.CertificateService/SignCSR":           {"certs", "generate"},
+	"/quicbaas.certificate.v1.CertificateService/IssueCertificate":  {"certs", "issue"},
+	"/quicbaas.certificate.v1.CertificateService/SignCSR":           {"certs", "issue"},
 	"/quicbaas.certificate.v1.CertificateService/RevokeCertificate": {"certs", "revoke"},
 	"/quicbaas.certificate.v1.CertificateService/VerifyCertificate": {"certs", "read"},
 	"/quicbaas.certificate.v1.CertificateService/GetCACertificate":  {"certs", "read"},
@@ -701,22 +701,23 @@ var grpcMethodPermissions = map[string]methodPermission{
 	//
 	// CrossSign mints a CA certificate: it re-certifies a foreign ROOT's
 	// subject and public key with basicConstraints CA:TRUE. qrdb states the
-	// boundary explicitly — "Holding certs:generate must not imply the
-	// authority to mint a new signing CA" (go-qrdb/pkg/permission/
-	// acme_admin_scope.go) — so it authorizes with ca:create.
+	// boundary explicitly — leaf issuance must not imply the authority to
+	// mint a new signing CA (go-qrdb/pkg/permission/acme_admin_scope.go) —
+	// so it authorizes with ca:create.
 	//
 	// Chain runs the CA's Authority Information Access walk, which fetches
 	// issuer certificates over the network and imports them into the CA
 	// certificate store. That is the same mutation TrustService/AutoImportAIA
-	// performs, so it carries the same write-strength verb; mapping it to
+	// performs, so it carries the same verb, trust:write; mapping it to
 	// certs:read would let a read-only principal drive the importer.
 	//
 	// IssueDeviceIdentity mints TCG EK / AK / IEEE 802.1AR IDevID
 	// certificates. Those are END-ENTITY certificates, so they stay in the
-	// leaf-issuance family: certs:generate.
+	// leaf-issuance family: certs:issue (go-qrdb's replacement for the
+	// retired certs:generate; maintainer decision 2026-12-11).
 	"/quicbaas.certificate.v1.CertificateService/CrossSign":           {"ca", "create"},
-	"/quicbaas.certificate.v1.CertificateService/Chain":               {"certs", "generate"},
-	"/quicbaas.certificate.v1.CertificateService/IssueDeviceIdentity": {"certs", "generate"},
+	"/quicbaas.certificate.v1.CertificateService/Chain":               {"trust", "write"},
+	"/quicbaas.certificate.v1.CertificateService/IssueDeviceIdentity": {"certs", "issue"},
 
 	// ---- quicbaas.attestation.v1.AttestationService ----
 	//
@@ -810,6 +811,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// ---- quicbaas.tenant.v1.TenantBarrier (per-tenant barrier lifecycle) ----
 	"/quicbaas.tenant.v1.TenantBarrier/Init":               {"tenant_barrier", "init"},
 	"/quicbaas.tenant.v1.TenantBarrier/Unseal":             {"tenant_barrier", "unseal"},
+	"/quicbaas.tenant.v1.TenantBarrier/UnsealShare":        {"tenant_barrier", "unseal"},
 	"/quicbaas.tenant.v1.TenantBarrier/Seal":               {"tenant_barrier", "seal"},
 	"/quicbaas.tenant.v1.TenantBarrier/Status":             {"tenant_barrier", "status"},
 	"/quicbaas.tenant.v1.TenantBarrier/EnableEncryption":   {"tenant_barrier", "enable_encryption"},
@@ -1286,7 +1288,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/BarrierSeal":             {"seal", "seal"},
 	"/qrdb.v1.QRDBService/BarrierStatus":           {"seal", "status"},
 	"/qrdb.v1.QRDBService/BarrierShamirInitialize": {"seal", "initialize_shamir"},
-	// UnsealShares (plural) submits a batch of shares toward the same quorum.
 	"/qrdb.v1.QRDBService/BarrierEnableEncryption": {"seal", "enable_encryption"},
 	// Security Officer registration / listing. The four share-claim methods
 	// (BarrierShareClaimBegin/Complete, BarrierRecoveryShareClaimBegin/
@@ -1373,7 +1374,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/RestoreToRevision": {"mvcc", "restore"},
 	"/qrdb.v1.QRDBService/Transaction":       {"transaction", "execute"},
 	"/qrdb.v1.QRDBService/Batch":             {"batch", "execute"},
-	"/qrdb.v1.QRDBService/BatchImport":       {"batch", "execute"},
 	"/qrdb.v1.QRDBService/IndexCreate":       {"index", "create"},
 	"/qrdb.v1.QRDBService/IndexDrop":         {"index", "drop"},
 	"/qrdb.v1.QRDBService/IndexQuery":        {"index", "query"},
