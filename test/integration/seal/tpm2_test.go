@@ -40,9 +40,7 @@ import (
 	"testing"
 	"time"
 
-	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
-	tpmstore "github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
-	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // swtpmHostEnv / swtpmPortEnv name the env vars carrying the swtpm address.
@@ -103,55 +101,55 @@ func waitForSwtpm(t *testing.T, host string, port int) {
 // (state persisted from a previous run), NewTPM2 returns without error and
 // this function returns immediately.
 //
-// The provisioning uses go-xkms's canonical recipe (pkgtpm2.NewTPM2 +
+// The provisioning uses go-xkms's canonical recipe (xkmssdk.NewTPM2 +
 // Provision) with minimal key configuration that matches the defaults applied
 // by provisionTPM2Backend in pkg/server/seal_factories.go.
 func provisionSwtpm(t *testing.T, host string, port int) {
 	t.Helper()
 
 	keyDir := t.TempDir()
-	sf, err := tpmstore.NewStorageFactory(nil, keyDir)
+	sf, err := xkmssdk.NewTPMStorageFactory(nil, keyDir)
 	if err != nil {
 		t.Fatalf("swtpm provision: NewStorageFactory: %v", err)
 	}
 
-	ekAuth, err := xkmstypes.NewLiteralSecretValue([]byte(tpmstore.DEFAULT_PASSWORD))
+	ekAuth, err := xkmssdk.NewLiteralSecretValue([]byte(xkmssdk.TPM_DEFAULT_PASSWORD))
 	if err != nil {
 		t.Fatalf("swtpm provision: seal EK hierarchy auth: %v", err)
 	}
-	srkAuth, err := xkmstypes.NewLiteralSecretValue([]byte(tpmstore.DEFAULT_PASSWORD))
+	srkAuth, err := xkmssdk.NewLiteralSecretValue([]byte(xkmssdk.TPM_DEFAULT_PASSWORD))
 	if err != nil {
 		t.Fatalf("swtpm provision: seal SRK hierarchy auth: %v", err)
 	}
-	cfg := &pkgtpm2.Config{
+	cfg := &xkmssdk.TPMConfig{
 		CommandAddress:               fmt.Sprintf("%s:%d", host, port),
 		PlatformAddress:              fmt.Sprintf("%s:%d", host, port+1),
 		Hash:                         "SHA-256",
-		PlatformPCRBank:              pkgtpm2.PCRBankSHA256,
-		IdentityProvisioningStrategy: string(pkgtpm2.EnrollmentStrategyIAK),
-		EK: &pkgtpm2.EKConfig{
+		PlatformPCRBank:              xkmssdk.PCRBankSHA256,
+		IdentityProvisioningStrategy: string(xkmssdk.TPMEnrollmentStrategyIAK),
+		EK: &xkmssdk.EKConfig{
 			Handle:        0x81010001,
 			CertHandle:    0x01C00002,
 			HierarchyAuth: ekAuth,
 			KeyAlgorithm:  x509.RSA.String(),
-			RSAConfig:     &tpmstore.RSAConfig{KeySize: 2048},
+			RSAConfig:     &xkmssdk.RSAConfig{KeySize: 2048},
 		},
-		SSRK: &pkgtpm2.SRKConfig{
+		SSRK: &xkmssdk.SRKConfig{
 			Handle:        0x81000001,
 			HierarchyAuth: srkAuth,
 			KeyAlgorithm:  x509.RSA.String(),
-			RSAConfig:     &tpmstore.RSAConfig{KeySize: 2048},
+			RSAConfig:     &xkmssdk.RSAConfig{KeySize: 2048},
 		},
-		IAK: &pkgtpm2.IAKConfig{
+		IAK: &xkmssdk.IAKConfig{
 			CN:                 "quicbaas-iak",
 			Hash:               "SHA-256",
 			Handle:             0x81010002,
 			KeyAlgorithm:       x509.RSA.String(),
-			RSAConfig:          &tpmstore.RSAConfig{KeySize: 2048},
+			RSAConfig:          &xkmssdk.RSAConfig{KeySize: 2048},
 			SignatureAlgorithm: x509.SHA256WithRSAPSS.String(),
 		},
 	}
-	params := &pkgtpm2.Params{
+	params := &xkmssdk.TPMParams{
 		Config:    cfg,
 		BlobStore: sf.BlobStore(),
 		Backend:   sf.KeyBackend(),
@@ -160,9 +158,9 @@ func provisionSwtpm(t *testing.T, host string, port int) {
 	provCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	tpm, err := pkgtpm2.NewTPM2(params)
+	tpm, err := xkmssdk.NewTPM2(params)
 	if err != nil {
-		if !errors.Is(err, pkgtpm2.ErrNotInitialized) || tpm == nil {
+		if !errors.Is(err, xkmssdk.ErrTPMNotInitialized) || tpm == nil {
 			t.Fatalf("swtpm provision: NewTPM2: %v", err)
 		}
 		done := make(chan error, 1)
