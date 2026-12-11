@@ -475,6 +475,30 @@ func (s *KMSService) GetKey(ctx context.Context, keyID string) (interface{}, err
 	return serviceMeta, nil
 }
 
+// KeyExportable reports whether the backend that holds keyID records it as
+// exportable. A backend that keeps its own key record (go-xkms) is asked
+// directly; any other backend answers from its own key metadata. Any error
+// is returned with false, so a caller that cannot verify refuses export.
+func (s *KMSService) KeyExportable(ctx context.Context, keyID string) (bool, error) {
+	backend, err := s.getBackendByKeyID(ctx, keyID)
+	if err != nil {
+		return false, err
+	}
+	if src, ok := backend.(interface {
+		KeyExportable(context.Context, string) (bool, error)
+	}); ok {
+		return src.KeyExportable(ctx, keyID)
+	}
+	meta, err := backend.GetKeyMetadata(ctx, keyID)
+	if err != nil {
+		return false, err
+	}
+	if meta == nil {
+		return false, ErrKeyNotFound
+	}
+	return meta.Exportable, nil
+}
+
 // GetPublicKey retrieves the DER-encoded public key for an asymmetric key.
 // Returns an error if the key is symmetric (has no public component).
 func (s *KMSService) GetPublicKey(ctx context.Context, keyID string) ([]byte, error) {
