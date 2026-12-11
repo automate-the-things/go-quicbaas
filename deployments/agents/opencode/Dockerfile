@@ -1,30 +1,56 @@
-# OpenCode agent container, from the official install script.
+# OpenCode agent container, from the pinned opencode release tarball, its
+# SHA-256 checked before it is installed.
 
 # The pins: every version this image installs, never "latest", so the published
 # tag names one build. Each default is the pin in pkg/version/toolchain.mk; a
 # build with no build arguments (docker-compose.yml) installs them, and the
 # buildgate TestAgentImageDockerfilesPinned holds the defaults to the pins.
+# OPENCODE_SHA256_X86_64 is the SHA-256 of the pinned release tarball
+# (opencode-linux-x64.tar.gz): the build checks the download against it.
 ARG OPENCODE_VERSION=v2.4.4
+ARG OPENCODE_SHA256_X86_64=c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c
 ARG SERENA_VERSION=v2.1.0
 
 FROM alpine:3.21 AS installer
 ARG OPENCODE_VERSION
+ARG OPENCODE_SHA256_X86_64
 
-# Install dependencies for the install script and gopls build
+# Install dependencies for the download and gopls build. The release tarball
+# is the glibc build, so it runs on Alpine through gcompat.
 RUN apk add --no-cache \
     go \
     git \
     ca-certificates \
     curl \
-    bash \
+    gcompat \
+    libstdc++ \
+    libgcc \
     && go version
 
-# Install OpenCode at its pin via the official install script, and refuse any
-# other version the script might have installed.
-RUN curl -fsSL https://opencode.ai/install | bash -s -- --version ${OPENCODE_VERSION#v} \
-    && installed="$(/root/.opencode/bin/opencode -v)" \
-    && if [ "${installed}" != "${OPENCODE_VERSION#v}" ]; then \
-        echo "opencode -v printed ${installed}, want ${OPENCODE_VERSION#v}" >&2; exit 1; \
+# Install OpenCode at its pin from the release tarball: download it to a file,
+# check its SHA-256 against OPENCODE_SHA256_X86_64, then install it, and refuse
+# any other version than the pin.
+RUN set -eu; \
+    if [ -z "${OPENCODE_VERSION:-}" ] || [ -z "${OPENCODE_SHA256_X86_64:-}" ]; then \
+        echo "OPENCODE_VERSION and OPENCODE_SHA256_X86_64 are required build arguments." >&2; \
+        exit 1; \
+    fi; \
+    arch="$(uname -m)"; \
+    if [ "$arch" != "x86_64" ]; then \
+        echo "no pinned opencode digest for $arch (only OPENCODE_SHA256_X86_64 is passed)" >&2; \
+        exit 1; \
+    fi; \
+    tarball="opencode-linux-x64.tar.gz"; \
+    curl -fsSL -o "/tmp/$tarball" "https://github.com/anomalyco/opencode/releases/download/${OPENCODE_VERSION}/$tarball"; \
+    echo "${OPENCODE_SHA256_X86_64}  /tmp/$tarball" | sha256sum -c -; \
+    mkdir -p /tmp/opencode; \
+    tar -xzf "/tmp/$tarball" -C /tmp/opencode; \
+    install -m 0755 /tmp/opencode/opencode /usr/local/bin/opencode; \
+    rm -rf "/tmp/$tarball" /tmp/opencode; \
+    installed="$(opencode --version | sed -e 's/^opencode //' -e 's/^v//')"; \
+    if [ "${installed}" != "${OPENCODE_VERSION#v}" ]; then \
+        echo "opencode --version printed ${installed}, want ${OPENCODE_VERSION#v}" >&2; \
+        exit 1; \
     fi
 
 # gopls installed separately if needed at runtime
@@ -43,13 +69,16 @@ RUN apk add --no-cache \
     python3 \
     py3-pip \
     git \
-    ripgrep
+    ripgrep \
+    gcompat \
+    libstdc++ \
+    libgcc
 
 # Install Serena MCP server for semantic code navigation via LSP, at its pinned tag
 RUN pip3 install --break-system-packages "git+https://github.com/oraios/serena@${SERENA_VERSION}"
 
 # Copy compiled binaries from installer stage
-COPY --from=installer /root/.opencode/bin/opencode /usr/local/bin/opencode
+COPY --from=installer /usr/local/bin/opencode /usr/local/bin/opencode
 # gopls is optional for LSP support
 
 # The OpenAI-compatible AI SDK package the Ollama provider needs.

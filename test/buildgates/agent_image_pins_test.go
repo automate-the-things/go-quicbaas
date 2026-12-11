@@ -37,13 +37,19 @@ var agentImagePinArgs = map[string]string{
 	"GOPLS_VERSION":       "toolchain.mk",
 	"SERENA_VERSION":      "toolchain.mk",
 	"OPENCODE_VERSION":    "toolchain.mk",
+	// The SHA-256 of the pinned opencode release tarball the image checks.
+	"OPENCODE_SHA256_X86_64": "toolchain.mk",
 }
 
 var (
-	agentArgLine        = regexp.MustCompile(`^ARG\s+([A-Z_]+_VERSION)(?:=(\S*))?\s*$`)
-	agentPipSerena      = regexp.MustCompile(`pip3? install[^\n]*\bserena\b`)
-	agentOpencodeScript = regexp.MustCompile(`opencode\.ai/install\s*\|\s*bash`)
-	agentUseOfArg       = regexp.MustCompile(`\$\{?([A-Z_]+_VERSION)\b`)
+	agentArgLine   = regexp.MustCompile(`^ARG\s+([A-Z0-9_]+_(?:VERSION|SHA256_[A-Z0-9_]+))(?:=(\S*))?\s*$`)
+	agentPipSerena = regexp.MustCompile(`pip3? install[^\n]*\bserena\b`)
+	agentUseOfArg  = regexp.MustCompile(`\$\{?([A-Z0-9_]+_(?:VERSION|SHA256_[A-Z0-9_]+))\b`)
+	// agentPipedInstaller is a download piped straight into a shell: what
+	// runs is whatever the server sent, never checked.
+	agentPipedInstaller = regexp.MustCompile(`\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:bash|sh|ash)\b`)
+	// agentFileDownload is a curl or wget that writes a file (-o / -O).
+	agentFileDownload = regexp.MustCompile(`\bcurl\b[^;&|]*\s(?:-[A-Za-z]*o|--output)(?:\s|=)|\bwget\b[^;&|]*\s(?:-[A-Za-z]*O|--output-document)(?:\s|=)`)
 )
 
 // pinValues reads KEY<sep>VALUE lines from a pin file.
@@ -96,8 +102,11 @@ func agentImagePinProblems(body string, pins map[string]string) []string {
 		if agentPipSerena.MatchString(line) && !strings.Contains(line, "serena@${SERENA_VERSION}") {
 			problems = append(problems, "installs serena without SERENA_VERSION: "+line)
 		}
-		if agentOpencodeScript.MatchString(line) && !strings.Contains(line, "--version ${OPENCODE_VERSION#v}") {
-			problems = append(problems, "runs the opencode install script without --version ${OPENCODE_VERSION#v}: "+line)
+		if agentPipedInstaller.MatchString(line) {
+			problems = append(problems, "pipes a download into a shell: "+line)
+		}
+		if agentFileDownload.MatchString(line) && !strings.Contains(line, "sha256sum -c") {
+			problems = append(problems, "downloads a file without checking it with sha256sum -c: "+line)
 		}
 		if m := agentArgLine.FindStringSubmatch(line); m != nil {
 			name, def := m[1], m[2]
@@ -156,7 +165,12 @@ func TestAgentImageDockerfilesPinned(t *testing.T) {
 
 // TestAgentImagePinGateRefusesUnpinned shows the gate refuses each unpinned form.
 func TestAgentImagePinGateRefusesUnpinned(t *testing.T) {
-	pins := map[string]string{"GOPLS_VERSION": "v0.24.0", "SERENA_VERSION": "v2.1.0", "OPENCODE_VERSION": "v2.4.4"}
+	pins := map[string]string{
+		"GOPLS_VERSION":          "v0.24.0",
+		"SERENA_VERSION":         "v2.1.0",
+		"OPENCODE_VERSION":       "v2.4.4",
+		"OPENCODE_SHA256_X86_64": "c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c",
+	}
 	cases := map[string]string{
 		"latest":         "RUN go install golang.org/x/tools/gopls@latest\n",
 		"pip serena":     "RUN pip3 install --break-system-packages serena\n",
@@ -164,14 +178,71 @@ func TestAgentImagePinGateRefusesUnpinned(t *testing.T) {
 		"wrong default":  "ARG GOPLS_VERSION=v0.1.0\nRUN go install golang.org/x/tools/gopls@${GOPLS_VERSION}\n",
 		"no default":     "ARG SERENA_VERSION\n",
 		"undeclared use": "RUN go install golang.org/x/tools/gopls@${GOPLS_VERSION}\n",
+		"curl to bash":   "RUN curl -fsSL https://example.com/install.sh | bash -s -- --version 1.0\n",
+		"wget to sh":     "RUN wget -qO- https://example.com/install.sh | sh\n",
+		"unchecked curl": "RUN curl -fsSL -o /tmp/t.tar.gz https://example.com/t.tar.gz \\\n    && tar -xzf /tmp/t.tar.gz\n",
+		"wrong digest":   "ARG OPENCODE_SHA256_X86_64=0000000000000000000000000000000000000000000000000000000000000000\n",
 	}
 	for name, body := range cases {
 		if len(agentImagePinProblems(body, pins)) == 0 {
 			t.Errorf("%s: the gate accepted %q", name, body)
 		}
 	}
-	ok := "ARG GOPLS_VERSION=v0.24.0\nFROM golang AS b\nARG GOPLS_VERSION\nRUN go install golang.org/x/tools/gopls@${GOPLS_VERSION}\n"
-	if p := agentImagePinProblems(ok, pins); len(p) != 0 {
-		t.Errorf("the gate refused a pinned body: %v", p)
+	oks := map[string]string{
+		"pinned go install": "ARG GOPLS_VERSION=v0.24.0\nFROM golang AS b\nARG GOPLS_VERSION\nRUN go install golang.org/x/tools/gopls@${GOPLS_VERSION}\n",
+		"verified download": "ARG OPENCODE_VERSION=v2.4.4\n" +
+			"ARG OPENCODE_SHA256_X86_64=c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c\n" +
+			"FROM alpine AS installer\nARG OPENCODE_VERSION\nARG OPENCODE_SHA256_X86_64\n" +
+			"RUN set -eu; \\\n" +
+			"    [ -n \"${OPENCODE_SHA256_X86_64:-}\" ]; \\\n" +
+			"    curl -fsSL -o /tmp/o.tar.gz \"https://example.com/${OPENCODE_VERSION}/o.tar.gz\"; \\\n" +
+			"    echo \"${OPENCODE_SHA256_X86_64}  /tmp/o.tar.gz\" | sha256sum -c -; \\\n" +
+			"    tar -xzf /tmp/o.tar.gz -C /tmp; \\\n" +
+			"    install -m 0755 /tmp/opencode /usr/local/bin/opencode\n",
+	}
+	for name, body := range oks {
+		if p := agentImagePinProblems(body, pins); len(p) != 0 {
+			t.Errorf("%s: the gate refused a pinned body: %v", name, p)
+		}
+	}
+}
+
+// agentOpencodeDigestProblems lists what the opencode Dockerfile lacks to
+// check its download: a RUN that runs sha256sum -c against
+// OPENCODE_SHA256_X86_64, and a check that fails when that ARG is empty.
+func agentOpencodeDigestProblems(body string) []string {
+	var checks, emptyGuard bool
+	for _, raw := range joinContinuations(body) {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "#") || line == "" {
+			continue
+		}
+		if strings.Contains(line, "sha256sum -c") && strings.Contains(line, "OPENCODE_SHA256_X86_64") {
+			checks = true
+		}
+		if strings.Contains(line, `-z "${OPENCODE_SHA256_X86_64`) {
+			emptyGuard = true
+		}
+	}
+	var problems []string
+	if !checks {
+		problems = append(problems, "no RUN checks the download with sha256sum -c against OPENCODE_SHA256_X86_64")
+	}
+	if !emptyGuard {
+		problems = append(problems, `no RUN fails when OPENCODE_SHA256_X86_64 is empty (-z "${OPENCODE_SHA256_X86_64...}")`)
+	}
+	return problems
+}
+
+// TestAgentImageOpencodeChecksDigest holds the opencode image to installing
+// only a release tarball whose SHA-256 is the pin, never an unchecked one.
+func TestAgentImageOpencodeChecksDigest(t *testing.T) {
+	path := filepath.Join(repoRoot, "deployments", "agents", "opencode", "Dockerfile")
+	for _, p := range agentOpencodeDigestProblems(readFile(t, path)) {
+		t.Errorf("%s: %s", path, p)
+	}
+	unchecked := "RUN curl -fsSL -o /tmp/o.tar.gz https://example.com/o.tar.gz && tar -xzf /tmp/o.tar.gz\n"
+	if len(agentOpencodeDigestProblems(unchecked)) != 2 {
+		t.Errorf("the digest check accepted an unchecked download: %q", unchecked)
 	}
 }
