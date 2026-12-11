@@ -106,7 +106,7 @@ type policyEvaluator struct{ s *Server }
 func (p policyEvaluator) Evaluate(ctx context.Context, tenant string, kind policy.Kind, name string, input any) (policy.Decision, error) {
 	svc, err := p.s.policyDocumentService()
 	if err != nil {
-		return policy.Decision{}, fmt.Errorf("%w: %s/%s: %v", policy.ErrNotFound, kind, name, err)
+		return policy.Decision{}, fmt.Errorf("%w: %s/%s: %w", policy.ErrNotFound, kind, name, err)
 	}
 	return svc.Evaluate(ctx, tenant, kind, name, input)
 }

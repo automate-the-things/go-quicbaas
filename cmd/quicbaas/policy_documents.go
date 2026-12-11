@@ -21,8 +21,9 @@ import (
 	"os"
 	"text/tabwriter"
 
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
 	"github.com/spf13/cobra"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
 )
 
 // PolicyDocumentsClientFactory builds the policy documents client the policy
