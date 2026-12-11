@@ -105,6 +105,12 @@ describe('router hash aliases', () => {
     expect(routerStore.name).toBe('not-found');
   });
 
+  it('#/dek is retired and falls through to not-found', async () => {
+    const { routerStore } = await loadRouter();
+    setHashAndFire('#/dek');
+    expect(routerStore.name).toBe('not-found');
+  });
+
   // ---------------------------------------------------------------------------
   // Issue #80 regression: IAM tab deep-links must resolve to the iam route
   // with the correct tab param rather than falling through to not-found.
