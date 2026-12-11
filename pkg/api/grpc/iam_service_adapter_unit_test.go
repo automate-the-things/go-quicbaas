@@ -1566,6 +1566,8 @@ func TestAdapter91_AdminMethods(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			// The adapter passes the caller's context through; the gRPC auth
+			// interceptor binds the tenant, so bind the system tenant here.
 			tt.run(t, tenantctx.WithSystem(context.Background()), createTestIAMAdapter91(t))
 		})
 	}
