@@ -169,29 +169,30 @@ func TestDockerfile_DeclaresEveryBuildArgAndLabel(t *testing.T) {
 		t.Error("the agent CLIs must be installed at their pinned versions, never @latest")
 	}
 
-	// Every ARG the Dockerfile declares is either one of the content-tag
-	// inputs in Build.BuildArgs(), or named on this allow-list: a build-host
-	// property (the dev caches, go-quicbaas#1159) that never changes the
-	// image's content tag. An ARG that is neither is a hole: nobody reviewed
+	// Every ARG the Dockerfile declares is one of the content-tag inputs in
+	// Build.BuildArgs(). An ARG that is not is a hole: nobody reviewed
 	// whether it belongs on the tag.
-	optionalBuildEnvArgs := map[string]bool{
-		"DEVCACHE_GOPROXY":      true,
-		"DEVCACHE_NPM_REGISTRY": true,
-	}
 	for _, arg := range dockerfileArgNames(dockerfile) {
-		if _, ok := buildArgs[arg]; ok {
-			continue
-		}
-		if !optionalBuildEnvArgs[arg] {
-			t.Errorf("ARG %s is declared but is neither a Build.BuildArgs() input nor on the optional build-environment allow-list", arg)
+		if _, ok := buildArgs[arg]; !ok {
+			t.Errorf("ARG %s is declared but is not a Build.BuildArgs() input", arg)
 		}
 	}
-	for arg := range optionalBuildEnvArgs {
-		if !strings.Contains(dockerfile, "ARG "+arg) {
-			t.Errorf("the Dockerfile does not declare ARG %s", arg)
+	// The dev caches (go-quicbaas#1159) are build-host properties that the
+	// image history must never record: each reaches the build only as a
+	// BuildKit secret, never as an ARG (recorded with its value in front of
+	// every RUN that uses it) or an ENV (kept in the image config).
+	for arg, id := range map[string]string{
+		"DEVCACHE_GOPROXY":      "devcache_goproxy",
+		"DEVCACHE_NPM_REGISTRY": "devcache_npm_registry",
+	} {
+		if strings.Contains(dockerfile, "ARG "+arg) {
+			t.Errorf("the Dockerfile must never declare ARG %s: a build arg is recorded in the image history", arg)
 		}
 		if strings.Contains(dockerfile, "ENV "+arg) {
-			t.Errorf("ARG %s must never become an ENV: it would outlive the RUN that needs it", arg)
+			t.Errorf("the Dockerfile must never ENV %s: it would be kept in the image config", arg)
+		}
+		if !strings.Contains(dockerfile, "--mount=type=secret,id="+id) {
+			t.Errorf("the Dockerfile does not read %s from the build secret %s", arg, id)
 		}
 	}
 	for _, name := range []string{"GOPROXY", "npm_config_registry"} {
