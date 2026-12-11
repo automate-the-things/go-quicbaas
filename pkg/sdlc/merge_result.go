@@ -187,12 +187,28 @@ func (m *mergeResult) Note() string {
 // A base that moves again between the count and the merge would otherwise
 // have verification judge a tree it never counted — the same confusion one
 // layer down.
+//
+// IT FETCHES FROM THE BINDING'S URL, NEVER BY REMOTE NAME. The checkout's
+// remote.origin.url is the worker's to rewrite: pointed at a repository whose
+// base already equals the pushed commit, a fetch of "origin" would land
+// FETCH_HEAD on the head and leave every range counted against it empty. The
+// binding's repository URL is the daemon's. The explicit refspec keeps the
+// remote-tracking ref the later steps read as up to date as before; with no
+// URL to fetch from it refuses rather than fall back to the remote name.
 func (p *publisher) FetchBase(plan publishPlan) (string, error) {
 	if err := p.refreshCredential(); err != nil {
 		return "", err
 	}
+	if p.project.Git.RepoURL == "" {
+		return "", &PublishCommandError{
+			TaskID:  p.taskID,
+			Command: "fetch",
+			Output:  "the binding names no repository URL to fetch the base " + plan.Base + " from",
+		}
+	}
 	args := credentialHelperArgs(p.project.Git.RepoURL)
-	args = append(args, "fetch", gitRemote, plan.Base)
+	args = append(args, "fetch", p.project.Git.RepoURL,
+		"+refs/heads/"+plan.Base+":refs/remotes/"+gitRemote+"/"+plan.Base)
 	if _, err := p.git(plan, args...); err != nil {
 		return "", err
 	}

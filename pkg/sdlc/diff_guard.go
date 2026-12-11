@@ -81,8 +81,24 @@ func DiffGuardPathsCommand(baseCommit, headCommit string) string {
 // diffGuardGitEnv starts both guard lines: git, and the git log gitleaks runs,
 // ignore refs/replace/* and info/grafts, which the worker can write in its
 // checkout to show the guard a tree other than the one pushed. The graft file
-// is a path that can never exist, so git reads no grafts.
-const diffGuardGitEnv = "GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/no-grafts "
+// is a path that can never exist, so git reads no grafts. The system and
+// global config are not read, and core.attributesFile is set through the
+// environment (gitleaks runs git itself, so a -c flag would not reach it):
+// what the guard's git reads beyond the objects is only the checkout's own
+// .git/config and .git/info/attributes, which diffGuardLogOpts neutralises.
+const diffGuardGitEnv = "GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/no-grafts " +
+	"GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null " +
+	"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.attributesFile GIT_CONFIG_VALUE_0=/dev/null "
+
+// diffGuardLogOpts is the git log gitleaks scans the pushed commits through.
+// .git/info/attributes and .git/config are the worker's: "* -diff" there makes
+// git log print "Binary files differ", and a diff.<driver>.textconv or
+// diff.external prints whatever the worker's command says, either hiding a
+// credential. --text, --no-textconv and --no-ext-diff make git log print the
+// pushed bytes whatever those files say.
+func diffGuardLogOpts(baseCommit, headCommit string) string {
+	return "--no-merges --text --no-textconv --no-ext-diff " + baseCommit + ".." + headCommit
+}
 
 // DiffGuardCredentialsCommand is the shell line that scans the pushed commits
 // for credentials: the scanner and rules CI runs, with the image's own config
@@ -98,8 +114,8 @@ func DiffGuardCredentialsCommand(baseCommit, headCommit string) string {
 		` is not on the worker image" >&2; exit 127; }; ` +
 		`GIT_DIR="$PWD/.git" ` + diffGuardGitEnv +
 		diffGuardScanner + ` git --no-banner --redact --exit-code 1 --config ` + dir + `/gitleaks.toml` +
-		` --gitleaks-ignore-path ` + dir + `/.gitleaksignore --log-opts="--no-merges ` +
-		baseCommit + ".." + headCommit + `" ` + dir
+		` --gitleaks-ignore-path ` + dir + `/.gitleaksignore --log-opts="` +
+		diffGuardLogOpts(baseCommit, headCommit) + `" ` + dir
 }
 
 // PushedDiffRefusedError is a pushed diff the guard refused: it touches a

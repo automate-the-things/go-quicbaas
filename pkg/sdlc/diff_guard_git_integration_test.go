@@ -153,3 +153,98 @@ func TestCheckPushedDiff_GraftDoesNotHideThePushedDiff(t *testing.T) {
 	}
 	assertGuardRefusesWorkflow(t, r)
 }
+
+// gitIn runs git in dir with the suite's isolated environment and answers its
+// trimmed output.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	return strings.TrimSpace((&guardGitRepo{dir: dir}).git(t, args...))
+}
+
+// A worker that points its checkout's remote.origin.url at a repository whose
+// main already equals the pushed commit — leaving the push URL at the forge —
+// would have a fetch by remote name land the base on the head: an empty range
+// the guard passes. FetchBase fetches from the binding's URL instead.
+func TestFetchBase_ARewrittenOriginDoesNotMoveTheBase(t *testing.T) {
+	src := newGuardGitRepo(t)
+	forge := filepath.Join(t.TempDir(), "forge.git")
+	decoy := filepath.Join(t.TempDir(), "decoy.git")
+	gitIn(t, src.dir, "init", "-q", "--bare", forge)
+	gitIn(t, src.dir, "init", "-q", "--bare", decoy)
+	gitIn(t, src.dir, "push", "-q", forge, src.b+":refs/heads/main")
+	gitIn(t, src.dir, "push", "-q", decoy, src.h+":refs/heads/main")
+
+	checkout := filepath.Join(t.TempDir(), "checkout")
+	gitIn(t, src.dir, "clone", "-q", forge, checkout)
+	gitIn(t, checkout, "config", "remote.origin.url", decoy)
+	gitIn(t, checkout, "config", "remote.origin.pushurl", forge)
+
+	// The hole: a fetch by remote name lands on the decoy's main.
+	gitIn(t, checkout, "fetch", "-q", "origin", "main")
+	if got := gitIn(t, checkout, "rev-parse", "FETCH_HEAD"); got != src.h {
+		t.Fatalf("a plain fetch of origin landed on %s, want the decoy's %s: the test does not exercise the hole", got, src.h)
+	}
+
+	project := testOrchProject()
+	project.Git.RepoURL = forge
+	p := &publisher{exec: guardGitExec, project: project, taskID: testTask}
+	got, err := p.FetchBase(publishPlan{WorkDir: checkout, Base: "main"})
+	if err != nil {
+		t.Fatalf("FetchBase: %v", err)
+	}
+	if got != src.b {
+		t.Errorf("FetchBase answered %s, want the forge's base %s (the decoy's main is %s)", got, src.b, src.h)
+	}
+	if tracking := gitIn(t, checkout, "rev-parse", "refs/remotes/origin/main"); tracking != src.b {
+		t.Errorf("origin/main is %s after FetchBase, want the forge's base %s", tracking, src.b)
+	}
+}
+
+// The worker owns .git/info/attributes and .git/config: "* -diff" or a textconv
+// driver there makes a plain git log -p print something other than the pushed
+// bytes. The guard's log options and environment make it print them anyway.
+func TestDiffGuardLog_AttributesAndTextconvDoNotHideTheCredential(t *testing.T) {
+	// A marker standing in for a credential: what matters is whether git log
+	// prints the pushed line at all.
+	credential := strings.Join([]string{"fake", "credential", "marker", "0123"}, "-")
+	for _, c := range []struct {
+		name       string
+		attributes string
+		config     [][]string
+	}{
+		{name: "binary attribute", attributes: "* -diff\n"},
+		{name: "textconv driver", attributes: "*.env diff=hide\n", config: [][]string{{"diff.hide.textconv", "true"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newGuardGitRepo(t)
+			b := r.b
+			r.git(t, "checkout", "-q", "--detach", b)
+			h := r.commitFile(t, "config.env", "SERVICE_TOKEN="+credential+"\n", "pushed: config")
+			info := filepath.Join(r.dir, ".git", "info")
+			if err := os.MkdirAll(info, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(info, "attributes"), []byte(c.attributes), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for _, kv := range c.config {
+				r.git(t, "config", kv[0], kv[1])
+			}
+
+			if plain := r.git(t, "log", "-p", "-U0", b+".."+h); strings.Contains(plain, credential) {
+				t.Fatalf("a plain git log -p printed the credential: the test does not exercise the hole\n%s", plain)
+			}
+
+			cmd := exec.Command("sh", "-c", diffGuardGitEnv+"git log -p -U0 "+diffGuardLogOpts(b, h))
+			cmd.Dir = r.dir
+			cmd.Env = append(snapshotGitEnv(nil), "GIT_DIR="+filepath.Join(r.dir, ".git"))
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("the guard's git log: %v\n%s", err, out)
+			}
+			if !strings.Contains(string(out), credential) {
+				t.Errorf("the guard's git log did not print the credential\n%s", out)
+			}
+		})
+	}
+}

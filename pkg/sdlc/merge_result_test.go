@@ -70,8 +70,8 @@ func TestMergeResult_ABranchLevelWithItsBaseCostsTheRefreshAndTheCount(t *testin
 	if len(container.fetches) != 1 {
 		t.Fatalf("fetches = %+v, want exactly the refresh of the base", container.fetches)
 	}
-	if got := container.fetches[0]; got.Remote != gitRemote || len(got.Refs) != 1 || got.Refs[0] != "main" {
-		t.Errorf("the refresh fetched %+v, want just the base from %q", got, gitRemote)
+	if got := container.fetches[0]; got.Remote != testOrchProject().Git.RepoURL || len(got.Refs) != 1 || got.Refs[0] != "+refs/heads/main:refs/remotes/origin/main" {
+		t.Errorf("the refresh fetched %+v, want just the base from %q", got, testOrchProject().Git.RepoURL)
 	}
 	if err := merged.Release(); err != nil {
 		t.Fatalf("Release: %v", err)
