@@ -29,7 +29,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
-	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/rest/secureio"
@@ -53,7 +53,7 @@ func sshTestFingerprint(seed string) string {
 func newSSHTestServer(t *testing.T) (*Server, xkmsssh.Client, func()) {
 	t.Helper()
 
-	backend := xkmsstorage.NewMemory()
+	backend := xkmssdk.NewStorageMemory()
 	sshClient, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Backend: backend})
 	require.NoError(t, err)
 

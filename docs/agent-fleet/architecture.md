@@ -164,8 +164,10 @@ exposes it. It was moved from go-trusted-platform
   runtime, because `quicbaasd` links `pkg/fleet`. No
   `--container-runtime` value selects it yet. `auto` never takes it: it
   probes Docker, then Podman, through `ExecContainerRuntime` (removed in a
-  later slice of row #1682), because the in-process runtime has no container
-  networking and no seccomp or AppArmor confinement yet. Its state lives under
+  later slice of row #1682), because the in-process runtime attaches no container
+  network until the sandbox seam of row `container-runtime`; it applies the
+  default seccomp profile and the configured AppArmor profile to every
+  unprivileged container. Its state lives under
   `<work-dir>/containers`, and the work-dir lock keeps a second agent off
   that directory.
 - **FIPS is unaffected.** `TestFIPSModuleUnaffectedByTheRuntime` re-executes
