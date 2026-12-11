@@ -6,6 +6,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	ggrpc "google.golang.org/grpc"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -13,8 +16,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
-	"github.com/stretchr/testify/require"
-	ggrpc "google.golang.org/grpc"
 )
 
 // servicesServiceName is the gRPC name ServicesService registers under.
