@@ -196,15 +196,21 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 		{"GET", "/api/v1/barrier/status"},
 		{"POST", "/api/v1/barrier/unseal"},
 		{"POST", "/api/v1/barrier/seal"},
-		{"POST", "/api/v1/barrier/rekey"},
 		{"POST", "/api/v1/barrier/recovery/generate"},
-		{"POST", "/api/v1/barrier/root-token"},
 	} {
 		key := want.method + " " + want.pattern
 		got, ok := registered[key]
 		require.True(t, ok, "the composed unified surface must serve %s", key)
 		require.Equal(t, "quicbaas", got.module,
 			"%s must be owned by the quicbaas module (go-qrdb barrier), not %q", key, got.module)
+	}
+	// Maintainer decision 2026-12-11: go-quicbaas conforms to go-qrdb
+	// v0.58.7, which no longer serves the barrier rekey and root-token
+	// verbs; quicbaas mounts neither, so neither module may claim them (an
+	// xkms registration would answer them with its unconfigured barrier).
+	for _, key := range []string{"POST /api/v1/barrier/rekey", "POST /api/v1/barrier/root-token"} {
+		got, ok := registered[key]
+		require.False(t, ok, "%s is no longer a barrier verb, yet module %q serves it", key, got.module)
 	}
 
 	// go-xkms v0.30 registers GET /api/v1/cluster/status too. The composed
