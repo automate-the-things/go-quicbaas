@@ -2886,7 +2886,8 @@ jobs:
         run: scripts/ci-buildx-builder.sh rm
 
   # CUSTOMIZE (#3000): the secure-analyzer passes and their self-test, split
-  # out of make lint, one matrix leg each, in parallel beside the lint job.
+  # out of make lint, one matrix leg each (the self-test as three legs, one
+  # per stage), in parallel beside the lint job.
   # CI Gate needs this job; with lint and lint-vet it runs all of make lint.
   lint-secure-analyzer:
     name: Lint secure-analyzer (${{ matrix.pass }})
@@ -2906,12 +2907,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pass: [maximal, standard, lean, minimal, desktop, integration, self-test]   # CUSTOMIZE (#3000): make secure-analyzer-<pass>
+        pass: [maximal, standard, lean, minimal, desktop, integration, self-test-planted, self-test-hardware, self-test-clean]   # CUSTOMIZE (#3000): make secure-analyzer-<pass>
         # #3215: a pull_request run runs two passes, maximal and minimal; a
-        # merge_group, push, schedule or dispatch run runs all seven, so the
+        # merge_group, push, schedule or dispatch run runs all nine, so the
         # merge queue checks every pass before main moves. CI Gate reads only
         # this job's aggregate result, so the gate does not change.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pass":"standard"},{"pass":"lean"},{"pass":"desktop"},{"pass":"integration"},{"pass":"self-test"}]' || '[]') }}
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pass":"standard"},{"pass":"lean"},{"pass":"desktop"},{"pass":"integration"},{"pass":"self-test-planted"},{"pass":"self-test-hardware"},{"pass":"self-test-clean"}]' || '[]') }}
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
