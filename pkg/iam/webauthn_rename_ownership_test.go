@@ -195,7 +195,9 @@ func (f *renameFixture) offeredCredentialIDs(t *testing.T, email string) []strin
 
 // factorCredentialIDs returns the credential ids of the qrdb fido2 login
 // factors enrolled for the account's USER ID — the records the unified login
-// ceremony resolves an assertion against.
+// ceremony resolves an assertion against. The factor stores the raw
+// credential-ID bytes (maintainer decision 2026-12-11), so each is encoded in
+// base64url, the form the enrollment reports.
 func (f *renameFixture) factorCredentialIDs(t *testing.T) []string {
 	t.Helper()
 	resp, err := f.factors.ListAuthFactors(context.Background(), &qrdbtransport.AuthFactorListRequest{UserID: f.userID})
@@ -204,7 +206,7 @@ func (f *renameFixture) factorCredentialIDs(t *testing.T) []string {
 	}
 	ids := make([]string, 0, len(resp.Factors))
 	for _, factor := range resp.Factors {
-		ids = append(ids, string(factor.Credential))
+		ids = append(ids, base64.RawURLEncoding.EncodeToString(factor.Credential))
 	}
 	sort.Strings(ids)
 	return ids
