@@ -534,6 +534,9 @@ func (s *attestationService) PutEndorsement(ctx context.Context, req *PutEndorse
 	if req == nil {
 		return nil, ErrAttestationNilRequest
 	}
+	if s.appraiser != nil {
+		return s.appraiser.PutEndorsement(ctx, req)
+	}
 	if err := validateAttestationName(req.Name); err != nil {
 		return nil, verifierError(op, errors.ErrInvalidInput, err)
 	}
@@ -599,6 +602,9 @@ func (s *attestationService) ListEndorsements(ctx context.Context, req *ListEndo
 	if req == nil {
 		req = &ListEndorsementsRequest{}
 	}
+	if s.appraiser != nil {
+		return s.appraiser.ListEndorsements(ctx, req)
+	}
 	store, err := s.verifierStore(op)
 	if err != nil {
 		return nil, err
@@ -640,6 +646,9 @@ func (s *attestationService) DeleteEndorsement(ctx context.Context, req *DeleteE
 	if req == nil {
 		return ErrAttestationNilRequest
 	}
+	if s.appraiser != nil {
+		return s.appraiser.DeleteEndorsement(ctx, req)
+	}
 	return s.deleteRecord(ctx, op, endorsementSegment, "endorsement", req.Name)
 }
 
@@ -676,6 +685,9 @@ func (s *attestationService) PutReferenceValues(ctx context.Context, req *PutRef
 	const op = "AttestationService.PutReferenceValues"
 	if req == nil {
 		return nil, ErrAttestationNilRequest
+	}
+	if s.appraiser != nil {
+		return s.appraiser.PutReferenceValues(ctx, req)
 	}
 	if err := validateAttestationName(req.Name); err != nil {
 		return nil, verifierError(op, errors.ErrInvalidInput, err)
@@ -808,6 +820,9 @@ func (s *attestationService) GetReferenceValues(ctx context.Context, req *GetRef
 	if req == nil {
 		return nil, ErrAttestationNilRequest
 	}
+	if s.appraiser != nil {
+		return s.appraiser.GetReferenceValues(ctx, req)
+	}
 	if err := validateAttestationName(req.Name); err != nil {
 		return nil, verifierError(op, errors.ErrInvalidInput, err)
 	}
@@ -854,6 +869,9 @@ func (s *attestationService) loadReferenceValues(ctx context.Context, store Atte
 // ListReferenceValues lists stored reference values without their bodies.
 func (s *attestationService) ListReferenceValues(ctx context.Context) (*ListReferenceValuesResponse, error) {
 	const op = "AttestationService.ListReferenceValues"
+	if s.appraiser != nil {
+		return s.appraiser.ListReferenceValues(ctx)
+	}
 	store, err := s.verifierStore(op)
 	if err != nil {
 		return nil, err
@@ -885,6 +903,9 @@ func (s *attestationService) DeleteReferenceValues(ctx context.Context, req *Del
 	if req == nil {
 		return ErrAttestationNilRequest
 	}
+	if s.appraiser != nil {
+		return s.appraiser.DeleteReferenceValues(ctx, req)
+	}
 	return s.deleteRecord(ctx, op, referenceValuesSegment, "reference values", req.Name)
 }
 
@@ -895,6 +916,9 @@ func (s *attestationService) DeleteReferenceValues(ctx context.Context, req *Del
 func (s *attestationService) AppraiseQuote(ctx context.Context, req *AppraiseQuoteRequest) (*AttestationResult, error) {
 	if req == nil {
 		return nil, ErrAttestationNilRequest
+	}
+	if s.appraiser != nil {
+		return s.appraiser.AppraiseQuote(ctx, req)
 	}
 	result, _, _, err := s.appraiseQuote(ctx, req, req.launchEvidence())
 	return result, err
