@@ -181,14 +181,15 @@ func TestQRDBBarrierServicerProxy_BarrierInitializeIdempotent(t *testing.T) {
 // listener with the proxy as its barrier service -- the registration
 // qrdbserver.WithBarrierService gives the node's TCP gRPC server -- and
 // returns a qrdb.v1 client dialled over TCP.
-func serveQRDBBarrierOverTCP(t *testing.T, s *Server) qrdbv1.QRDBServiceClient {
+func serveQRDBBarrierOverTCP(t *testing.T, s *Server, opts ...qrdbgrpc.RegisterOption) qrdbv1.QRDBServiceClient {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	node := ggrpc.NewServer()
-	qrdbgrpc.RegisterService(node, nil, nil, qrdbgrpc.WithRegisterBarrierService(newQRDBBarrierServicerProxy(s)))
+	opts = append([]qrdbgrpc.RegisterOption{qrdbgrpc.WithRegisterBarrierService(newQRDBBarrierServicerProxy(s))}, opts...)
+	qrdbgrpc.RegisterService(node, nil, nil, opts...)
 	served := make(chan error, 1)
 	go func() { served <- node.Serve(listener) }()
 	t.Cleanup(func() {
@@ -258,7 +259,17 @@ func TestQRDBBarrierStatusOverTCP_CarriesShamirCounts(t *testing.T) {
 // the call the way the client adapter did.
 func TestQRDBBarrierAdminOverTCP_ReachesPublishedServicer(t *testing.T) {
 	s := &Server{logger: buildTestLogger(t)}
-	client := serveQRDBBarrierOverTCP(t, s)
+	// go-qrdb v0.58.7 refuses every PIN-gated operation when its server has
+	// no PIN backend (maintainer decision 2026-12-11: go-quicbaas conforms),
+	// so the node is handed one holding the SO PIN the call presents.
+	pins, err := qrdbsdk.NewSoftwareBackend(nil, qrdbsdk.DefaultHashConfig())
+	if err != nil {
+		t.Fatalf("PIN backend: %v", err)
+	}
+	if err := pins.SetSOPIN("", "123456"); err != nil {
+		t.Fatalf("set SO PIN: %v", err)
+	}
+	client := serveQRDBBarrierOverTCP(t, s, qrdbgrpc.WithRegisterPINBackend(pins))
 	backing := &adminBarrier{}
 	s.publishBarrierServicer(backing)
 	ctx := context.Background()
