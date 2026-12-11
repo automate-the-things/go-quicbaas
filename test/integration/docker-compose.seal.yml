@@ -194,7 +194,6 @@ services:
     command: >
       bash -c "
         set -o pipefail;
-        rm -f go.sum sdk/go/go.sum;
         TAGS=$$(echo \"integration $$TEST_BUILD_TAGS\" | tr ' ' '\\n' | grep -vx -e rag -e gpu | tr '\\n' ' ' | sed 's/  */ /g; s/ $$//');
         echo \"Per-tenant barrier integration tests — tags: $$TAGS\";
         go test -v -p 1 -tags \"$$TAGS\" -timeout 30m ./test/integration/tenantbarrier/...
