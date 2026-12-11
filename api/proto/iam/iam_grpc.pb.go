@@ -191,15 +191,15 @@ type IAMServiceClient interface {
 	// TestPolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/test and takes its tenants:create grant.
 	TestPolicy(ctx context.Context, in *TestPolicyRequest, opts ...grpc.CallOption) (*TestPolicyResponse, error)
 	// Delegated Administration
-	// CreateAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
+	// CreateAdminAssignment mirrors REST POST /api/v1/admin/assignments/ and takes its roles:assign grant.
 	CreateAdminAssignment(ctx context.Context, in *CreateAdminAssignmentRequest, opts ...grpc.CallOption) (*AdminAssignment, error)
-	// GetAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
+	// GetAdminAssignment mirrors REST GET /api/v1/admin/assignments/{assignment_id} and takes its roles:read grant.
 	GetAdminAssignment(ctx context.Context, in *GetAdminAssignmentRequest, opts ...grpc.CallOption) (*AdminAssignment, error)
-	// UpdateAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
+	// UpdateAdminAssignment mirrors REST PUT /api/v1/admin/assignments/{assignment_id} and takes its roles:assign grant.
 	UpdateAdminAssignment(ctx context.Context, in *UpdateAdminAssignmentRequest, opts ...grpc.CallOption) (*AdminAssignment, error)
-	// DeleteAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
+	// DeleteAdminAssignment mirrors REST DELETE /api/v1/admin/assignments/{assignment_id} and takes its roles:unassign grant.
 	DeleteAdminAssignment(ctx context.Context, in *DeleteAdminAssignmentRequest, opts ...grpc.CallOption) (*DeleteAdminAssignmentResponse, error)
-	// ListAdminAssignments carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
+	// ListAdminAssignments mirrors REST GET /api/v1/admin/assignments/ and takes its roles:list grant.
 	ListAdminAssignments(ctx context.Context, in *ListAdminAssignmentsRequest, opts ...grpc.CallOption) (*AdminAssignmentList, error)
 	// CheckAdminPermission carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
 	CheckAdminPermission(ctx context.Context, in *CheckAdminPermissionRequest, opts ...grpc.CallOption) (*CheckAdminPermissionResponse, error)
@@ -988,15 +988,15 @@ type IAMServiceServer interface {
 	// TestPolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/test and takes its tenants:create grant.
 	TestPolicy(context.Context, *TestPolicyRequest) (*TestPolicyResponse, error)
 	// Delegated Administration
-	// CreateAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
+	// CreateAdminAssignment mirrors REST POST /api/v1/admin/assignments/ and takes its roles:assign grant.
 	CreateAdminAssignment(context.Context, *CreateAdminAssignmentRequest) (*AdminAssignment, error)
-	// GetAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
+	// GetAdminAssignment mirrors REST GET /api/v1/admin/assignments/{assignment_id} and takes its roles:read grant.
 	GetAdminAssignment(context.Context, *GetAdminAssignmentRequest) (*AdminAssignment, error)
-	// UpdateAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
+	// UpdateAdminAssignment mirrors REST PUT /api/v1/admin/assignments/{assignment_id} and takes its roles:assign grant.
 	UpdateAdminAssignment(context.Context, *UpdateAdminAssignmentRequest) (*AdminAssignment, error)
-	// DeleteAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
+	// DeleteAdminAssignment mirrors REST DELETE /api/v1/admin/assignments/{assignment_id} and takes its roles:unassign grant.
 	DeleteAdminAssignment(context.Context, *DeleteAdminAssignmentRequest) (*DeleteAdminAssignmentResponse, error)
-	// ListAdminAssignments carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
+	// ListAdminAssignments mirrors REST GET /api/v1/admin/assignments/ and takes its roles:list grant.
 	ListAdminAssignments(context.Context, *ListAdminAssignmentsRequest) (*AdminAssignmentList, error)
 	// CheckAdminPermission carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
 	CheckAdminPermission(context.Context, *CheckAdminPermissionRequest) (*CheckAdminPermissionResponse, error)
