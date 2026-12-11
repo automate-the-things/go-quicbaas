@@ -33,6 +33,7 @@ import (
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/metrics"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 var (
@@ -719,8 +720,9 @@ const (
 
 // runGCOperation collects orphaned objects on each of op's backends in
 // order: objects no catalog entry references and that are older than the
-// grace window. The first backend or catalog error fails the operation.
-// RunGarbageCollection starts it only as a dry run for now (see
+// grace window. The first backend or catalog error fails the operation. A
+// backend that reports no object ages is such an error. RunGarbageCollection
+// starts it only as a dry run for now (see
 // api.NewGarbageCollectionDeleteUnsupportedError).
 func (s *objectStorageAdminService) runGCOperation(ctx context.Context, op *GCOperation) {
 	defer func() {
@@ -784,8 +786,9 @@ func (s *objectStorageAdminService) runGCOperation(ctx context.Context, op *GCOp
 // backend that no catalog entry references and that were last modified before
 // cutoff. The backend is listed before the catalog is read: PutObject writes
 // the backend before the catalog, so a ref listed before its entry exists is
-// young and protected by the grace window. An object whose age cannot be read
-// is never deleted.
+// young and protected by the grace window. A backend that reports no object
+// ages fails the run with GarbageCollectionAgeUnsupportedError before anything
+// is listed, and an object whose age cannot be read is never deleted.
 func (s *objectStorageAdminService) collectBackendOrphans(ctx context.Context, op *GCOperation, backendName string, cutoff time.Time) error {
 	storage, err := s.backendMgr.GetBackend(backendName)
 	if err != nil {
@@ -793,6 +796,11 @@ func (s *objectStorageAdminService) collectBackendOrphans(ctx context.Context, o
 	}
 	if storage == nil {
 		return fmt.Errorf("backend %s: no storage", backendName)
+	}
+
+	reader, ok := storage.(objectstore.MetadataReader)
+	if !ok {
+		return api.NewGarbageCollectionAgeUnsupportedError("admin.RunGarbageCollection", backendName)
 	}
 
 	refs, err := storage.ListWithContext(ctx, "")
@@ -814,7 +822,7 @@ func (s *objectStorageAdminService) collectBackendOrphans(ctx context.Context, o
 		if _, ok := referenced[ref]; ok {
 			continue
 		}
-		meta, err := storage.GetMetadata(ctx, ref)
+		meta, err := reader.GetMetadata(ctx, ref)
 		if err != nil || meta == nil || meta.LastModified.IsZero() {
 			continue
 		}
