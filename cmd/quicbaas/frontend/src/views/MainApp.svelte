@@ -48,6 +48,7 @@
   import TasksView from './orchestrator/TasksView.svelte';
   import AttentionView from './orchestrator/AttentionView.svelte';
   import AttentionBanner from '../components/orchestrator/AttentionBanner.svelte';
+  import AccountSetupBanner from '../components/orchestrator/AccountSetupBanner.svelte';
   import TaskDetailView from './orchestrator/TaskDetailView.svelte';
   import WorkflowsView from './orchestrator/WorkflowsView.svelte';
   import EventStreamView from './orchestrator/EventStreamView.svelte';
@@ -938,6 +939,8 @@
            sealed) render above every routed view — the same banner, whatever
            page the operator happens to be on. -->
       <AttentionBanner />
+      <!-- First login: default provider accounts awaiting their credential. -->
+      <AccountSetupBanner />
 
       <!-- Hash router drives all view rendering. URL is the single source of truth.
            'login' / 'register' / 'invite-activate' never reach this router: they
