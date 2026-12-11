@@ -602,7 +602,7 @@ func TestAgentAccountCommandTree(t *testing.T) {
 	for _, sub := range cmd.Commands() {
 		got[sub.Name()] = true
 	}
-	for _, want := range []string{"create", "list", "get", "update", "delete", "rotate", "revoke", "set-default", "usage"} {
+	for _, want := range []string{"create", "list", "get", "update", "delete", "rotate", "revoke", "set-default", "usage", "setup"} {
 		assert.True(t, got[want], "missing subcommand %q", want)
 	}
 }
