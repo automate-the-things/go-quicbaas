@@ -106,10 +106,24 @@ type pushRun struct {
 // environWithout is this process's environment less one variable, so a
 // registry the developer exported cannot stand in for the Makefile's own
 // (absent) default.
-func environWithout(name string) []string {
+// pushInheritedEnvDropped lists the variable prefixes a push-target run never
+// inherits from the test's own environment: the registry override, and every
+// DEVCACHE_* address a developer host or CI runner may set, which would make
+// push-worker-image refuse the run as a dev-cache build. A test that wants
+// those variables passes them explicitly.
+var pushInheritedEnvDropped = []string{"WORKER_IMAGE_REGISTRY=", "DEVCACHE_"}
+
+func environWithout(prefixes ...string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, name+"=") {
+		keep := true
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(kv, prefix) {
+				keep = false
+				break
+			}
+		}
+		if keep {
 			env = append(env, kv)
 		}
 	}
@@ -151,7 +165,7 @@ func runPushTarget(t *testing.T, registry string, env ...string) pushRun {
 		args = append(args, "WORKER_IMAGE_REGISTRY="+registry)
 	}
 	cmd := exec.CommandContext(t.Context(), "make", args...)
-	cmd.Env = append(environWithout("WORKER_IMAGE_REGISTRY"), append([]string{fakeToolEnv + "=1", fakeLogEnv + "=" + logPath}, env...)...)
+	cmd.Env = append(environWithout(pushInheritedEnvDropped...), append([]string{fakeToolEnv + "=1", fakeLogEnv + "=" + logPath}, env...)...)
 	out, err := cmd.CombinedOutput()
 	run := pushRun{output: string(out), err: err}
 	if raw, readErr := os.ReadFile(logPath); readErr == nil {
@@ -237,7 +251,7 @@ func TestPushWorkerImage_RefusesWithoutAScanner(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), "make", "--no-print-directory", "-C", root, "push-worker-image",
 		"WORKER_IMAGE_REGISTRY="+testPushRegistry, "DOCKER="+self+" docker",
 		"TRIVY="+filepath.Join(t.TempDir(), "no-such-trivy"))
-	cmd.Env = append(environWithout("WORKER_IMAGE_REGISTRY"), fakeToolEnv+"=1", fakeLogEnv+"="+logPath)
+	cmd.Env = append(environWithout(pushInheritedEnvDropped...), fakeToolEnv+"=1", fakeLogEnv+"="+logPath)
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "trivy not found") {
 		t.Fatalf("err = %v, want the missing scanner refused:\n%s", err, out)
