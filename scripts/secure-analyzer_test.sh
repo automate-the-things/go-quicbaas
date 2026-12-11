@@ -140,12 +140,12 @@ if run_stage hardware; then
 	write_overlay "$hardware_overlay" "$hardware_selftest_file" "$hardware_probe"
 
 	set +e
-	hardware_output=$(GOFLAGS=$(overlay_goflags "$hardware_overlay") GOCMD="$GOCMD" "$MAKE" -C "$root" secure-analyzer 2>&1)
+	hardware_output=$(GOFLAGS=$(overlay_goflags "$hardware_overlay") GOCMD="$GOCMD" "$MAKE" -C "$root" secure-analyzer-integration 2>&1)
 	hardware_rc=$?
 	set -e
 
 	if [ "$hardware_rc" -eq 0 ]; then
-		printf 'secure-analyzer self-test: expected hardware-unit planted violation to fail make secure-analyzer, got rc=0\n' >&2
+		printf 'secure-analyzer self-test: expected hardware-unit planted violation to fail make secure-analyzer-integration, got rc=0\n' >&2
 		printf '%s\n' "$hardware_output" >&2
 		exit 1
 	fi
@@ -168,7 +168,7 @@ if run_stage hardware; then
 			;;
 	esac
 
-	printf 'secure-analyzer self-test: hardware-unit planted violation failed make secure-analyzer with rc=%s\n' "$hardware_rc"
+	printf 'secure-analyzer self-test: hardware-unit planted violation failed make secure-analyzer-integration with rc=%s\n' "$hardware_rc"
 fi
 
 if run_stage clean; then

@@ -3742,7 +3742,8 @@ lint: lint-pre ## Run linters (naming gate + golangci-lint)
 # cache) -- still above one 600 s call there, so poll it rather than wait on
 # it. Each prerequisite fits in one call on its own; measured one at a time on
 # 2026-10-16 (load average 70-217): vet-integration 153 s, verify-naming and
-# check-nolint about 1 s each, secure-analyzer-self-test 89 s. secure-analyzer
+# check-nolint about 1 s each, secure-analyzer-self-test 89 s (now three stage
+# targets; its hardware stage runs only secure-analyzer-integration). secure-analyzer
 # took 616 s, so it is split per tag set; see the times above its targets.
 lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer secure-analyzer-self-test actionlint check-cloud-free ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint, cloud-free deps)
 
