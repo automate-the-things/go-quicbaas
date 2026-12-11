@@ -705,7 +705,7 @@ func TestAdminFactors_PasskeyEnrollsAndLogsIn(t *testing.T) {
 		Nonce: nonce,
 		MethodMetadata: map[string]string{
 			"session_id":    meta["session_id"],
-			"credential_id": credentialID,
+			"credential_id": string(s.authenticator.cred.ID),
 			"assertion":     assertion(s.authenticator.cred),
 		},
 	})
@@ -729,7 +729,7 @@ func TestAdminFactors_PasskeyEnrollsAndLogsIn(t *testing.T) {
 		Nonce: nonce,
 		MethodMetadata: map[string]string{
 			"session_id":    meta["session_id"],
-			"credential_id": credentialID,
+			"credential_id": string(s.authenticator.cred.ID),
 			"assertion":     assertion(impostor),
 		},
 	})
