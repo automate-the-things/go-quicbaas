@@ -99,3 +99,24 @@ func TestAdminManager_ImpersonationSystemAndUnbound(t *testing.T) {
 	assert.Error(t, err)
 	assert.Error(t, manager.EndImpersonation(unbound, "sess-a"))
 }
+
+// A caller cannot count operations or write audit records against another
+// tenant's impersonation session (#2745); an unbound caller is refused.
+func TestAdminManager_RecordImpersonatedOperationConfinedToTenant(t *testing.T) {
+	manager := newImpersonationTenantFixture(t)
+	ctxA := tenantctx.WithTenant(context.Background(), "tenant-a")
+	sys := tenantctx.WithSystem(context.Background())
+
+	err := manager.RecordImpersonatedOperation(ctxA, "sess-b", "document.read", nil, AuditOutcomeSuccess, nil)
+	assert.ErrorIs(t, err, ErrImpersonationSessionNotFound)
+	b, err := manager.GetImpersonationSession(sys, "sess-b")
+	require.NoError(t, err)
+	assert.Zero(t, b.OperationCount, "a tenant-a caller counted an operation on tenant-b's session")
+
+	require.NoError(t, manager.RecordImpersonatedOperation(ctxA, "sess-a", "document.read", nil, AuditOutcomeSuccess, nil))
+	a, err := manager.GetImpersonationSession(sys, "sess-a")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, a.OperationCount)
+
+	assert.Error(t, manager.RecordImpersonatedOperation(context.Background(), "sess-a", "document.read", nil, AuditOutcomeSuccess, nil))
+}

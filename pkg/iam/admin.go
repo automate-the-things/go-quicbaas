@@ -884,14 +884,23 @@ func (m *AdminManager) RecordImpersonatedOperation(ctx context.Context, sessionI
 	if operation == "" {
 		return api.NewRequiredFieldError("operation")
 	}
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.RecordImpersonatedOperation")
+	if err != nil {
+		return err
+	}
 
-	// Get session to validate and get details
+	// Get session to validate and get details. A session in another
+	// tenant is not found: a caller cannot count operations or write
+	// audit records against another tenant's session (#2745).
 	session, err := m.impersonationStorage.GetImpersonationSession(ctx, sessionID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return ErrImpersonationSessionNotFound
 		}
 		return api.NewOperationFailedError("get impersonation session", err)
+	}
+	if session, err = visibleSession(session, caller, unconfined); err != nil {
+		return err
 	}
 
 	// Check if session is still active
