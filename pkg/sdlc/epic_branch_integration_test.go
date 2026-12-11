@@ -16,11 +16,15 @@
 package sdlc
 
 import (
+	"context"
+	"errors"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // epicGit runs git in one directory of the epic-branch fixture, with the
@@ -170,5 +174,122 @@ func TestEpicBranch_TwoLanesLandOnOnePRWithMainMergedIn(t *testing.T) {
 	}
 	if !strings.Contains(spec.Body, "Closes #2362") {
 		t.Fatalf("the epic PR body does not close the epic:\n%s", spec.Body)
+	}
+}
+
+// localGitExec runs a container exec spec as a local command, so the branch
+// merger's git steps run against real repositories.
+func localGitExec(spec *orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+	cmd := exec.Command(spec.Cmd[0], spec.Cmd[1:]...)
+	cmd.Dir = spec.WorkDir
+	cmd.Env = snapshotGitEnv(spec.Env)
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	result := &orchestration.ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		result.ExitCode = exitErr.ExitCode()
+		return result, nil
+	}
+	return result, err
+}
+
+// TestEpicBranch_AMemberPRIsFoldedByAMergeAndClosedWithAPointer is the member
+// fold (plan #2362 S2, SF-TR-03, SF-TR-04) against real git. A member pull
+// request open beside the epic's is folded in one pass: its branch is merged
+// into the epic branch by a no-fast-forward merge whose parents are the epic
+// tip and the member tip, the epic branch is pushed plainly, and the member
+// is closed with a pointer; a second pass does nothing. A second member that
+// conflicts leaves the epic branch where it was, closes nothing and asks for
+// a fix lane. No train/ or queue/ branch exists.
+func TestEpicBranch_AMemberPRIsFoldedByAMergeAndClosedWithAPointer(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatalf("git is required: %v", err)
+	}
+	ctx := context.Background()
+	repoRef := RepoRef{Owner: "acme", Repo: "widgets"}
+	branch, err := EpicBranch(IssueRef{Number: 2362, Title: "Epic PRs and trains"})
+	if err != nil {
+		t.Fatalf("EpicBranch: %v", err)
+	}
+
+	origin := epicGit{t: t, dir: t.TempDir()}
+	origin.git("init", "-q", "--bare", "-b", "main")
+	seed := epicGit{t: t, dir: t.TempDir()}
+	seed.git("init", "-q", "-b", "main")
+	seed.commit("README.md", "widgets\n", "init")
+	seed.git("remote", "add", "origin", origin.dir)
+	seed.git("push", "-q", "origin", "main")
+
+	push := func(name, file, content string) string {
+		lane := epicGit{t: t, dir: t.TempDir()}
+		lane.git("clone", "-q", origin.dir, ".")
+		lane.git("checkout", "-q", "-b", name, "origin/main")
+		tip := lane.commit(file, content, name+" slice")
+		lane.git("push", "-q", "origin", "HEAD:refs/heads/"+name)
+		return tip
+	}
+	epicTip := push(branch, "a.go", "package widgets\n\nconst A = 1\n")
+	memberTip := push("issue/7-gadget", "c.go", "package widgets\n\nconst C = 3\n")
+	clashTip := push("issue/8-clash", "a.go", "package widgets\n\nconst A = 2\n")
+
+	checkout := epicGit{t: t, dir: t.TempDir()}
+	checkout.git("clone", "-q", origin.dir, ".")
+	checkout.git("checkout", "-q", branch)
+	project := testOrchProject()
+	project.Git.RepoURL = origin.dir
+	merger := &branchMerger{
+		gitSteps:  gitSteps{exec: localGitExec, taskID: "epic_fold:proj-1"},
+		publisher: &publisher{exec: localGitExec, project: project, taskID: "epic_fold:proj-1", admit: func() error { return nil }},
+		project:   project,
+		workDir:   checkout.dir,
+		target:    branch,
+	}
+
+	epicPR := ForgePullRequest{Number: 1, State: "open", HeadRef: branch, BaseRef: "main", HeadRepo: repoRef, URL: "https://forge.test/acme/widgets/pull/1"}
+	member := ForgePullRequest{Number: 7, Title: "Add the gadget", State: "open", HeadRef: "issue/7-gadget", HeadSHA: memberTip, BaseRef: "main", HeadRepo: repoRef}
+	clash := ForgePullRequest{Number: 8, Title: "Change A", State: "open", HeadRef: "issue/8-clash", HeadSHA: clashTip, BaseRef: "main", HeadRepo: repoRef}
+	forge := newFoldForge(epicPR, member, clash)
+
+	got, err := FoldMemberPR(ctx, forge, repoRef, epicPR, 7, merger)
+	if err != nil || !got.Folded {
+		t.Fatalf("FoldMemberPR = %+v, %v; want folded", got, err)
+	}
+	tip := origin.git("rev-parse", "refs/heads/"+branch)
+	if tip != got.MergeSHA {
+		t.Fatalf("origin's epic tip %s, want the pushed merge %s", tip, got.MergeSHA)
+	}
+	parents := strings.Fields(origin.git("rev-list", "--parents", "-n", "1", tip))
+	if len(parents) != 3 || parents[1] != epicTip || parents[2] != memberTip {
+		t.Fatalf("the fold commit %s has parents %v, want [%s %s]: a no-fast-forward merge", tip, parents[1:], epicTip, memberTip)
+	}
+	if subject := origin.git("log", "-1", "--format=%s", tip); subject != "Merge #7: Add the gadget" {
+		t.Fatalf("fold subject = %q", subject)
+	}
+	if !slices.Equal(forge.closed, []int{7}) || len(forge.comments[7]) != 1 || !strings.Contains(forge.comments[7][0], "#1") {
+		t.Fatalf("closed %v comments %v, want #7 closed with one pointer to #1", forge.closed, forge.comments)
+	}
+
+	again, err := FoldMemberPR(ctx, forge, repoRef, epicPR, 7, merger)
+	if err != nil || again.Folded || origin.git("rev-parse", "refs/heads/"+branch) != tip || len(forge.comments[7]) != 1 {
+		t.Fatalf("second pass = %+v, %v; want a no-op", again, err)
+	}
+
+	conflict, err := FoldMemberPR(ctx, forge, repoRef, epicPR, 8, merger)
+	if err != nil {
+		t.Fatalf("conflicting FoldMemberPR: %v", err)
+	}
+	if conflict.Folded || !conflict.NeedsFixLane || conflict.Refusal == nil || !strings.Contains(conflict.Refusal.Detail, "a.go") {
+		t.Fatalf("conflicting fold = %+v, want refused with a fix lane, naming a.go", conflict)
+	}
+	if origin.git("rev-parse", "refs/heads/"+branch) != tip || slices.Contains(forge.closed, 8) || len(forge.comments[8]) != 0 {
+		t.Fatal("a conflicting fold moved the epic branch, commented or closed the member")
+	}
+	if status := checkout.git("status", "--porcelain"); status != "" {
+		t.Fatalf("the aborted merge left the checkout dirty: %s", status)
+	}
+	if trains := origin.git("for-each-ref", "refs/heads/train/", "refs/heads/queue/"); trains != "" {
+		t.Fatalf("a train branch exists: %s", trains)
 	}
 }
