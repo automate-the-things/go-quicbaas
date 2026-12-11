@@ -650,59 +650,6 @@ func (EncryptionType) EnumDescriptor() ([]byte, []int) {
 	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{10}
 }
 
-// SealMode defines the seal mode.
-type SealMode int32
-
-const (
-	SealMode_SEAL_MODE_UNSPECIFIED SealMode = 0
-	SealMode_SEAL_MODE_MANUAL      SealMode = 1 // Manual unsealing with Shamir shares
-	SealMode_SEAL_MODE_AUTO        SealMode = 2 // Auto unseal using TPM or cloud KMS
-	SealMode_SEAL_MODE_CRYPTO      SealMode = 3 // Crypto seal using external service
-)
-
-// Enum value maps for SealMode.
-var (
-	SealMode_name = map[int32]string{
-		0: "SEAL_MODE_UNSPECIFIED",
-		1: "SEAL_MODE_MANUAL",
-		2: "SEAL_MODE_AUTO",
-		3: "SEAL_MODE_CRYPTO",
-	}
-	SealMode_value = map[string]int32{
-		"SEAL_MODE_UNSPECIFIED": 0,
-		"SEAL_MODE_MANUAL":      1,
-		"SEAL_MODE_AUTO":        2,
-		"SEAL_MODE_CRYPTO":      3,
-	}
-)
-
-func (x SealMode) Enum() *SealMode {
-	p := new(SealMode)
-	*p = x
-	return p
-}
-
-func (x SealMode) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (SealMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_quicbaas_proto_enumTypes[11].Descriptor()
-}
-
-func (SealMode) Type() protoreflect.EnumType {
-	return &file_api_proto_quicbaas_proto_enumTypes[11]
-}
-
-func (x SealMode) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use SealMode.Descriptor instead.
-func (SealMode) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{11}
-}
-
 // PutRequest stores a key-value pair.
 type PutRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -8413,668 +8360,6 @@ func (x *UpdateCacheConfigResponse) GetMessage() string {
 	return ""
 }
 
-// SealStatusRequest requests seal status.
-type SealStatusRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SealStatusRequest) Reset() {
-	*x = SealStatusRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[111]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SealStatusRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SealStatusRequest) ProtoMessage() {}
-
-func (x *SealStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[111]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SealStatusRequest.ProtoReflect.Descriptor instead.
-func (*SealStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{111}
-}
-
-// SealStatusResponse returns seal status.
-type SealStatusResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// sealed indicates if the database is sealed.
-	Sealed bool `protobuf:"varint,1,opt,name=sealed,proto3" json:"sealed,omitempty"`
-	// initialized indicates if the seal manager has been initialized.
-	Initialized bool `protobuf:"varint,2,opt,name=initialized,proto3" json:"initialized,omitempty"`
-	// mode is the seal mode (manual, auto, crypto).
-	Mode SealMode `protobuf:"varint,3,opt,name=mode,proto3,enum=quicbaas.v1.SealMode" json:"mode,omitempty"`
-	// threshold is the minimum number of shares required to unseal.
-	Threshold int32 `protobuf:"varint,4,opt,name=threshold,proto3" json:"threshold,omitempty"`
-	// total_shares is the total number of shares generated.
-	TotalShares int32 `protobuf:"varint,5,opt,name=total_shares,json=totalShares,proto3" json:"total_shares,omitempty"`
-	// shares_provided is the number of shares already provided for unsealing.
-	SharesProvided int32 `protobuf:"varint,6,opt,name=shares_provided,json=sharesProvided,proto3" json:"shares_provided,omitempty"`
-	// tpm_available indicates if TPM is available for auto-unsealing.
-	TpmAvailable bool `protobuf:"varint,7,opt,name=tpm_available,json=tpmAvailable,proto3" json:"tpm_available,omitempty"`
-	// cluster_nodes is the number of nodes in the cluster.
-	ClusterNodes int32 `protobuf:"varint,8,opt,name=cluster_nodes,json=clusterNodes,proto3" json:"cluster_nodes,omitempty"`
-	// version is the seal configuration version.
-	Version uint64 `protobuf:"varint,9,opt,name=version,proto3" json:"version,omitempty"`
-	// error contains any error message.
-	Error         string `protobuf:"bytes,10,opt,name=error,proto3" json:"error,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SealStatusResponse) Reset() {
-	*x = SealStatusResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[112]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SealStatusResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SealStatusResponse) ProtoMessage() {}
-
-func (x *SealStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[112]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SealStatusResponse.ProtoReflect.Descriptor instead.
-func (*SealStatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{112}
-}
-
-func (x *SealStatusResponse) GetSealed() bool {
-	if x != nil {
-		return x.Sealed
-	}
-	return false
-}
-
-func (x *SealStatusResponse) GetInitialized() bool {
-	if x != nil {
-		return x.Initialized
-	}
-	return false
-}
-
-func (x *SealStatusResponse) GetMode() SealMode {
-	if x != nil {
-		return x.Mode
-	}
-	return SealMode_SEAL_MODE_UNSPECIFIED
-}
-
-func (x *SealStatusResponse) GetThreshold() int32 {
-	if x != nil {
-		return x.Threshold
-	}
-	return 0
-}
-
-func (x *SealStatusResponse) GetTotalShares() int32 {
-	if x != nil {
-		return x.TotalShares
-	}
-	return 0
-}
-
-func (x *SealStatusResponse) GetSharesProvided() int32 {
-	if x != nil {
-		return x.SharesProvided
-	}
-	return 0
-}
-
-func (x *SealStatusResponse) GetTpmAvailable() bool {
-	if x != nil {
-		return x.TpmAvailable
-	}
-	return false
-}
-
-func (x *SealStatusResponse) GetClusterNodes() int32 {
-	if x != nil {
-		return x.ClusterNodes
-	}
-	return 0
-}
-
-func (x *SealStatusResponse) GetVersion() uint64 {
-	if x != nil {
-		return x.Version
-	}
-	return 0
-}
-
-func (x *SealStatusResponse) GetError() string {
-	if x != nil {
-		return x.Error
-	}
-	return ""
-}
-
-// SealInitRequest initializes the seal manager (bootstrap).
-type SealInitRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// threshold is the minimum number of shares required to unseal.
-	Threshold int32 `protobuf:"varint,1,opt,name=threshold,proto3" json:"threshold,omitempty"`
-	// total_shares is the total number of shares to generate.
-	TotalShares int32 `protobuf:"varint,2,opt,name=total_shares,json=totalShares,proto3" json:"total_shares,omitempty"`
-	// recovery_keys_enabled enables generation of recovery keys.
-	RecoveryKeysEnabled bool `protobuf:"varint,3,opt,name=recovery_keys_enabled,json=recoveryKeysEnabled,proto3" json:"recovery_keys_enabled,omitempty"`
-	// recovery_threshold is the minimum recovery keys needed.
-	RecoveryThreshold int32 `protobuf:"varint,4,opt,name=recovery_threshold,json=recoveryThreshold,proto3" json:"recovery_threshold,omitempty"`
-	// recovery_total_keys is the total recovery keys to generate.
-	RecoveryTotalKeys int32 `protobuf:"varint,5,opt,name=recovery_total_keys,json=recoveryTotalKeys,proto3" json:"recovery_total_keys,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
-}
-
-func (x *SealInitRequest) Reset() {
-	*x = SealInitRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[113]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SealInitRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SealInitRequest) ProtoMessage() {}
-
-func (x *SealInitRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[113]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SealInitRequest.ProtoReflect.Descriptor instead.
-func (*SealInitRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{113}
-}
-
-func (x *SealInitRequest) GetThreshold() int32 {
-	if x != nil {
-		return x.Threshold
-	}
-	return 0
-}
-
-func (x *SealInitRequest) GetTotalShares() int32 {
-	if x != nil {
-		return x.TotalShares
-	}
-	return 0
-}
-
-func (x *SealInitRequest) GetRecoveryKeysEnabled() bool {
-	if x != nil {
-		return x.RecoveryKeysEnabled
-	}
-	return false
-}
-
-func (x *SealInitRequest) GetRecoveryThreshold() int32 {
-	if x != nil {
-		return x.RecoveryThreshold
-	}
-	return 0
-}
-
-func (x *SealInitRequest) GetRecoveryTotalKeys() int32 {
-	if x != nil {
-		return x.RecoveryTotalKeys
-	}
-	return 0
-}
-
-// SealInitResponse returns the initialization result. Share material is
-// never returned (qrdb share-free contract): officers claim their shares
-// through the identity-gated claim endpoints.
-type SealInitResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// root_token is the root authentication token.
-	RootToken string `protobuf:"bytes,3,opt,name=root_token,json=rootToken,proto3" json:"root_token,omitempty"`
-	// version is the seal configuration version.
-	Version uint64 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
-	// error contains any error message.
-	Error         string `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SealInitResponse) Reset() {
-	*x = SealInitResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[114]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SealInitResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SealInitResponse) ProtoMessage() {}
-
-func (x *SealInitResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[114]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SealInitResponse.ProtoReflect.Descriptor instead.
-func (*SealInitResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{114}
-}
-
-func (x *SealInitResponse) GetRootToken() string {
-	if x != nil {
-		return x.RootToken
-	}
-	return ""
-}
-
-func (x *SealInitResponse) GetVersion() uint64 {
-	if x != nil {
-		return x.Version
-	}
-	return 0
-}
-
-func (x *SealInitResponse) GetError() string {
-	if x != nil {
-		return x.Error
-	}
-	return ""
-}
-
-// UnsealRequest provides a key share to attempt unsealing.
-type UnsealRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// share is the key share to provide.
-	Share []byte `protobuf:"bytes,1,opt,name=share,proto3" json:"share,omitempty"`
-	// node_id is the ID of the node providing the share (for cluster mode).
-	NodeId uint64 `protobuf:"varint,2,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
-	// signature is an optional signature for authenticated unsealing.
-	Signature     []byte `protobuf:"bytes,3,opt,name=signature,proto3" json:"signature,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UnsealRequest) Reset() {
-	*x = UnsealRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[115]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UnsealRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UnsealRequest) ProtoMessage() {}
-
-func (x *UnsealRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[115]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UnsealRequest.ProtoReflect.Descriptor instead.
-func (*UnsealRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{115}
-}
-
-func (x *UnsealRequest) GetShare() []byte {
-	if x != nil {
-		return x.Share
-	}
-	return nil
-}
-
-func (x *UnsealRequest) GetNodeId() uint64 {
-	if x != nil {
-		return x.NodeId
-	}
-	return 0
-}
-
-func (x *UnsealRequest) GetSignature() []byte {
-	if x != nil {
-		return x.Signature
-	}
-	return nil
-}
-
-// UnsealResponse returns the unsealing progress.
-type UnsealResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// sealed indicates if the database is still sealed.
-	Sealed bool `protobuf:"varint,1,opt,name=sealed,proto3" json:"sealed,omitempty"`
-	// shares_provided is the number of shares provided so far.
-	SharesProvided int32 `protobuf:"varint,2,opt,name=shares_provided,json=sharesProvided,proto3" json:"shares_provided,omitempty"`
-	// threshold is the minimum shares required to unseal.
-	Threshold int32 `protobuf:"varint,3,opt,name=threshold,proto3" json:"threshold,omitempty"`
-	// error contains any error message.
-	Error         string `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *UnsealResponse) Reset() {
-	*x = UnsealResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[116]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *UnsealResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*UnsealResponse) ProtoMessage() {}
-
-func (x *UnsealResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[116]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use UnsealResponse.ProtoReflect.Descriptor instead.
-func (*UnsealResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{116}
-}
-
-func (x *UnsealResponse) GetSealed() bool {
-	if x != nil {
-		return x.Sealed
-	}
-	return false
-}
-
-func (x *UnsealResponse) GetSharesProvided() int32 {
-	if x != nil {
-		return x.SharesProvided
-	}
-	return 0
-}
-
-func (x *UnsealResponse) GetThreshold() int32 {
-	if x != nil {
-		return x.Threshold
-	}
-	return 0
-}
-
-func (x *UnsealResponse) GetError() string {
-	if x != nil {
-		return x.Error
-	}
-	return ""
-}
-
-// SealRequest re-seals the database.
-type SealRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// force forces re-sealing even if operations are in progress.
-	Force         bool `protobuf:"varint,1,opt,name=force,proto3" json:"force,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SealRequest) Reset() {
-	*x = SealRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[117]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SealRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SealRequest) ProtoMessage() {}
-
-func (x *SealRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[117]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SealRequest.ProtoReflect.Descriptor instead.
-func (*SealRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{117}
-}
-
-func (x *SealRequest) GetForce() bool {
-	if x != nil {
-		return x.Force
-	}
-	return false
-}
-
-// SealResponse confirms sealing.
-type SealResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// sealed indicates if the database was sealed.
-	Sealed bool `protobuf:"varint,1,opt,name=sealed,proto3" json:"sealed,omitempty"`
-	// error contains any error message.
-	Error         string `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SealResponse) Reset() {
-	*x = SealResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[118]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SealResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SealResponse) ProtoMessage() {}
-
-func (x *SealResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[118]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SealResponse.ProtoReflect.Descriptor instead.
-func (*SealResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{118}
-}
-
-func (x *SealResponse) GetSealed() bool {
-	if x != nil {
-		return x.Sealed
-	}
-	return false
-}
-
-func (x *SealResponse) GetError() string {
-	if x != nil {
-		return x.Error
-	}
-	return ""
-}
-
-// SealRekeyRequest generates new key shares.
-type SealRekeyRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// new_threshold is the new minimum shares required to unseal.
-	NewThreshold int32 `protobuf:"varint,1,opt,name=new_threshold,json=newThreshold,proto3" json:"new_threshold,omitempty"`
-	// new_total is the new total number of shares to generate.
-	NewTotal      int32 `protobuf:"varint,2,opt,name=new_total,json=newTotal,proto3" json:"new_total,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SealRekeyRequest) Reset() {
-	*x = SealRekeyRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[119]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SealRekeyRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SealRekeyRequest) ProtoMessage() {}
-
-func (x *SealRekeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[119]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SealRekeyRequest.ProtoReflect.Descriptor instead.
-func (*SealRekeyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{119}
-}
-
-func (x *SealRekeyRequest) GetNewThreshold() int32 {
-	if x != nil {
-		return x.NewThreshold
-	}
-	return 0
-}
-
-func (x *SealRekeyRequest) GetNewTotal() int32 {
-	if x != nil {
-		return x.NewTotal
-	}
-	return 0
-}
-
-// SealRekeyResponse confirms a share rotation. New share material is never
-// returned (qrdb share-free contract): officers re-claim their shares
-// through the identity-gated claim endpoints after a rekey.
-type SealRekeyResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// version is the new seal configuration version.
-	Version uint64 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
-	// error contains any error message.
-	Error         string `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SealRekeyResponse) Reset() {
-	*x = SealRekeyResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[120]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SealRekeyResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SealRekeyResponse) ProtoMessage() {}
-
-func (x *SealRekeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[120]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SealRekeyResponse.ProtoReflect.Descriptor instead.
-func (*SealRekeyResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{120}
-}
-
-func (x *SealRekeyResponse) GetVersion() uint64 {
-	if x != nil {
-		return x.Version
-	}
-	return 0
-}
-
-func (x *SealRekeyResponse) GetError() string {
-	if x != nil {
-		return x.Error
-	}
-	return ""
-}
-
 // TSDataPoint represents a single time series data point.
 type TSDataPoint struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -9092,7 +8377,7 @@ type TSDataPoint struct {
 
 func (x *TSDataPoint) Reset() {
 	*x = TSDataPoint{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[121]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9104,7 +8389,7 @@ func (x *TSDataPoint) String() string {
 func (*TSDataPoint) ProtoMessage() {}
 
 func (x *TSDataPoint) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[121]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9117,7 +8402,7 @@ func (x *TSDataPoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSDataPoint.ProtoReflect.Descriptor instead.
 func (*TSDataPoint) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{121}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{111}
 }
 
 func (x *TSDataPoint) GetMetric() string {
@@ -9163,7 +8448,7 @@ type TSRetentionPolicy struct {
 
 func (x *TSRetentionPolicy) Reset() {
 	*x = TSRetentionPolicy{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[122]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9175,7 +8460,7 @@ func (x *TSRetentionPolicy) String() string {
 func (*TSRetentionPolicy) ProtoMessage() {}
 
 func (x *TSRetentionPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[122]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9188,7 +8473,7 @@ func (x *TSRetentionPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSRetentionPolicy.ProtoReflect.Descriptor instead.
 func (*TSRetentionPolicy) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{122}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *TSRetentionPolicy) GetDurationSeconds() int64 {
@@ -9229,7 +8514,7 @@ type TSWritePointRequest struct {
 
 func (x *TSWritePointRequest) Reset() {
 	*x = TSWritePointRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[123]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9241,7 +8526,7 @@ func (x *TSWritePointRequest) String() string {
 func (*TSWritePointRequest) ProtoMessage() {}
 
 func (x *TSWritePointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[123]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9254,7 +8539,7 @@ func (x *TSWritePointRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSWritePointRequest.ProtoReflect.Descriptor instead.
 func (*TSWritePointRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{123}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{113}
 }
 
 func (x *TSWritePointRequest) GetMetric() string {
@@ -9298,7 +8583,7 @@ type TSWritePointResponse struct {
 
 func (x *TSWritePointResponse) Reset() {
 	*x = TSWritePointResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[124]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9310,7 +8595,7 @@ func (x *TSWritePointResponse) String() string {
 func (*TSWritePointResponse) ProtoMessage() {}
 
 func (x *TSWritePointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[124]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9323,7 +8608,7 @@ func (x *TSWritePointResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSWritePointResponse.ProtoReflect.Descriptor instead.
 func (*TSWritePointResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{124}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{114}
 }
 
 func (x *TSWritePointResponse) GetSuccess() bool {
@@ -9351,7 +8636,7 @@ type TSWriteBatchRequest struct {
 
 func (x *TSWriteBatchRequest) Reset() {
 	*x = TSWriteBatchRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[125]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9363,7 +8648,7 @@ func (x *TSWriteBatchRequest) String() string {
 func (*TSWriteBatchRequest) ProtoMessage() {}
 
 func (x *TSWriteBatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[125]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9376,7 +8661,7 @@ func (x *TSWriteBatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSWriteBatchRequest.ProtoReflect.Descriptor instead.
 func (*TSWriteBatchRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{125}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{115}
 }
 
 func (x *TSWriteBatchRequest) GetPoints() []*TSDataPoint {
@@ -9401,7 +8686,7 @@ type TSWriteBatchResponse struct {
 
 func (x *TSWriteBatchResponse) Reset() {
 	*x = TSWriteBatchResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[126]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9413,7 +8698,7 @@ func (x *TSWriteBatchResponse) String() string {
 func (*TSWriteBatchResponse) ProtoMessage() {}
 
 func (x *TSWriteBatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[126]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9426,7 +8711,7 @@ func (x *TSWriteBatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSWriteBatchResponse.ProtoReflect.Descriptor instead.
 func (*TSWriteBatchResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{126}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *TSWriteBatchResponse) GetSuccess() bool {
@@ -9477,7 +8762,7 @@ type TSQueryRequest struct {
 
 func (x *TSQueryRequest) Reset() {
 	*x = TSQueryRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[127]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9489,7 +8774,7 @@ func (x *TSQueryRequest) String() string {
 func (*TSQueryRequest) ProtoMessage() {}
 
 func (x *TSQueryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[127]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9502,7 +8787,7 @@ func (x *TSQueryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSQueryRequest.ProtoReflect.Descriptor instead.
 func (*TSQueryRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{127}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *TSQueryRequest) GetMetric() string {
@@ -9585,7 +8870,7 @@ type TSGroupedResult struct {
 
 func (x *TSGroupedResult) Reset() {
 	*x = TSGroupedResult{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[128]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9597,7 +8882,7 @@ func (x *TSGroupedResult) String() string {
 func (*TSGroupedResult) ProtoMessage() {}
 
 func (x *TSGroupedResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[128]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9610,7 +8895,7 @@ func (x *TSGroupedResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSGroupedResult.ProtoReflect.Descriptor instead.
 func (*TSGroupedResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{128}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *TSGroupedResult) GetTags() map[string]string {
@@ -9664,7 +8949,7 @@ type TSQueryResponse struct {
 
 func (x *TSQueryResponse) Reset() {
 	*x = TSQueryResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[129]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9676,7 +8961,7 @@ func (x *TSQueryResponse) String() string {
 func (*TSQueryResponse) ProtoMessage() {}
 
 func (x *TSQueryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[129]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9689,7 +8974,7 @@ func (x *TSQueryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSQueryResponse.ProtoReflect.Descriptor instead.
 func (*TSQueryResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{129}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{119}
 }
 
 func (x *TSQueryResponse) GetMetric() string {
@@ -9760,7 +9045,7 @@ type TSDeleteSeriesRequest struct {
 
 func (x *TSDeleteSeriesRequest) Reset() {
 	*x = TSDeleteSeriesRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[130]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9772,7 +9057,7 @@ func (x *TSDeleteSeriesRequest) String() string {
 func (*TSDeleteSeriesRequest) ProtoMessage() {}
 
 func (x *TSDeleteSeriesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[130]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9785,7 +9070,7 @@ func (x *TSDeleteSeriesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSDeleteSeriesRequest.ProtoReflect.Descriptor instead.
 func (*TSDeleteSeriesRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{130}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *TSDeleteSeriesRequest) GetMetric() string {
@@ -9836,7 +9121,7 @@ type TSDeleteSeriesResponse struct {
 
 func (x *TSDeleteSeriesResponse) Reset() {
 	*x = TSDeleteSeriesResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[131]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9848,7 +9133,7 @@ func (x *TSDeleteSeriesResponse) String() string {
 func (*TSDeleteSeriesResponse) ProtoMessage() {}
 
 func (x *TSDeleteSeriesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[131]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9861,7 +9146,7 @@ func (x *TSDeleteSeriesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSDeleteSeriesResponse.ProtoReflect.Descriptor instead.
 func (*TSDeleteSeriesResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{131}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *TSDeleteSeriesResponse) GetSuccess() bool {
@@ -9889,7 +9174,7 @@ type TSGetRetentionPolicyRequest struct {
 
 func (x *TSGetRetentionPolicyRequest) Reset() {
 	*x = TSGetRetentionPolicyRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[132]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9901,7 +9186,7 @@ func (x *TSGetRetentionPolicyRequest) String() string {
 func (*TSGetRetentionPolicyRequest) ProtoMessage() {}
 
 func (x *TSGetRetentionPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[132]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9914,7 +9199,7 @@ func (x *TSGetRetentionPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSGetRetentionPolicyRequest.ProtoReflect.Descriptor instead.
 func (*TSGetRetentionPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{132}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{122}
 }
 
 func (x *TSGetRetentionPolicyRequest) GetMetric() string {
@@ -9939,7 +9224,7 @@ type TSGetRetentionPolicyResponse struct {
 
 func (x *TSGetRetentionPolicyResponse) Reset() {
 	*x = TSGetRetentionPolicyResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[133]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[123]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9951,7 +9236,7 @@ func (x *TSGetRetentionPolicyResponse) String() string {
 func (*TSGetRetentionPolicyResponse) ProtoMessage() {}
 
 func (x *TSGetRetentionPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[133]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[123]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9964,7 +9249,7 @@ func (x *TSGetRetentionPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSGetRetentionPolicyResponse.ProtoReflect.Descriptor instead.
 func (*TSGetRetentionPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{133}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{123}
 }
 
 func (x *TSGetRetentionPolicyResponse) GetMetric() string {
@@ -10001,7 +9286,7 @@ type TSSetRetentionPolicyRequest struct {
 
 func (x *TSSetRetentionPolicyRequest) Reset() {
 	*x = TSSetRetentionPolicyRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[134]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[124]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10013,7 +9298,7 @@ func (x *TSSetRetentionPolicyRequest) String() string {
 func (*TSSetRetentionPolicyRequest) ProtoMessage() {}
 
 func (x *TSSetRetentionPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[134]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[124]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10026,7 +9311,7 @@ func (x *TSSetRetentionPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSSetRetentionPolicyRequest.ProtoReflect.Descriptor instead.
 func (*TSSetRetentionPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{134}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{124}
 }
 
 func (x *TSSetRetentionPolicyRequest) GetMetric() string {
@@ -10056,7 +9341,7 @@ type TSSetRetentionPolicyResponse struct {
 
 func (x *TSSetRetentionPolicyResponse) Reset() {
 	*x = TSSetRetentionPolicyResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[135]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[125]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10068,7 +9353,7 @@ func (x *TSSetRetentionPolicyResponse) String() string {
 func (*TSSetRetentionPolicyResponse) ProtoMessage() {}
 
 func (x *TSSetRetentionPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[135]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[125]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10081,7 +9366,7 @@ func (x *TSSetRetentionPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSSetRetentionPolicyResponse.ProtoReflect.Descriptor instead.
 func (*TSSetRetentionPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{135}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{125}
 }
 
 func (x *TSSetRetentionPolicyResponse) GetSuccess() bool {
@@ -10115,7 +9400,7 @@ type TSListMetricsRequest struct {
 
 func (x *TSListMetricsRequest) Reset() {
 	*x = TSListMetricsRequest{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[136]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[126]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10127,7 +9412,7 @@ func (x *TSListMetricsRequest) String() string {
 func (*TSListMetricsRequest) ProtoMessage() {}
 
 func (x *TSListMetricsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[136]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[126]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10140,7 +9425,7 @@ func (x *TSListMetricsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSListMetricsRequest.ProtoReflect.Descriptor instead.
 func (*TSListMetricsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{136}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{126}
 }
 
 func (x *TSListMetricsRequest) GetPrefix() string {
@@ -10186,7 +9471,7 @@ type TSListMetricsResponse struct {
 
 func (x *TSListMetricsResponse) Reset() {
 	*x = TSListMetricsResponse{}
-	mi := &file_api_proto_quicbaas_proto_msgTypes[137]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[127]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10198,7 +9483,7 @@ func (x *TSListMetricsResponse) String() string {
 func (*TSListMetricsResponse) ProtoMessage() {}
 
 func (x *TSListMetricsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_quicbaas_proto_msgTypes[137]
+	mi := &file_api_proto_quicbaas_proto_msgTypes[127]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10211,7 +9496,7 @@ func (x *TSListMetricsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TSListMetricsResponse.ProtoReflect.Descriptor instead.
 func (*TSListMetricsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{137}
+	return file_api_proto_quicbaas_proto_rawDescGZIP(), []int{127}
 }
 
 func (x *TSListMetricsResponse) GetMetrics() []string {
@@ -10861,51 +10146,7 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\x0el1_ttl_seconds\x18\x03 \x01(\x03R\fl1TtlSeconds\"O\n" +
 	"\x19UpdateCacheConfigResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\x13\n" +
-	"\x11SealStatusRequest\"\xdd\x02\n" +
-	"\x12SealStatusResponse\x12\x16\n" +
-	"\x06sealed\x18\x01 \x01(\bR\x06sealed\x12 \n" +
-	"\vinitialized\x18\x02 \x01(\bR\vinitialized\x12)\n" +
-	"\x04mode\x18\x03 \x01(\x0e2\x15.quicbaas.v1.SealModeR\x04mode\x12\x1c\n" +
-	"\tthreshold\x18\x04 \x01(\x05R\tthreshold\x12!\n" +
-	"\ftotal_shares\x18\x05 \x01(\x05R\vtotalShares\x12'\n" +
-	"\x0fshares_provided\x18\x06 \x01(\x05R\x0esharesProvided\x12#\n" +
-	"\rtpm_available\x18\a \x01(\bR\ftpmAvailable\x12#\n" +
-	"\rcluster_nodes\x18\b \x01(\x05R\fclusterNodes\x12\x18\n" +
-	"\aversion\x18\t \x01(\x04R\aversion\x12\x14\n" +
-	"\x05error\x18\n" +
-	" \x01(\tR\x05error\"\xe5\x01\n" +
-	"\x0fSealInitRequest\x12\x1c\n" +
-	"\tthreshold\x18\x01 \x01(\x05R\tthreshold\x12!\n" +
-	"\ftotal_shares\x18\x02 \x01(\x05R\vtotalShares\x122\n" +
-	"\x15recovery_keys_enabled\x18\x03 \x01(\bR\x13recoveryKeysEnabled\x12-\n" +
-	"\x12recovery_threshold\x18\x04 \x01(\x05R\x11recoveryThreshold\x12.\n" +
-	"\x13recovery_total_keys\x18\x05 \x01(\x05R\x11recoveryTotalKeys\"\x84\x01\n" +
-	"\x10SealInitResponse\x12\x1d\n" +
-	"\n" +
-	"root_token\x18\x03 \x01(\tR\trootToken\x12\x18\n" +
-	"\aversion\x18\x04 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05error\x18\x05 \x01(\tR\x05errorJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03R\x06sharesR\rrecovery_keys\"\\\n" +
-	"\rUnsealRequest\x12\x14\n" +
-	"\x05share\x18\x01 \x01(\fR\x05share\x12\x17\n" +
-	"\anode_id\x18\x02 \x01(\x04R\x06nodeId\x12\x1c\n" +
-	"\tsignature\x18\x03 \x01(\fR\tsignature\"\x85\x01\n" +
-	"\x0eUnsealResponse\x12\x16\n" +
-	"\x06sealed\x18\x01 \x01(\bR\x06sealed\x12'\n" +
-	"\x0fshares_provided\x18\x02 \x01(\x05R\x0esharesProvided\x12\x1c\n" +
-	"\tthreshold\x18\x03 \x01(\x05R\tthreshold\x12\x14\n" +
-	"\x05error\x18\x04 \x01(\tR\x05error\"#\n" +
-	"\vSealRequest\x12\x14\n" +
-	"\x05force\x18\x01 \x01(\bR\x05force\"<\n" +
-	"\fSealResponse\x12\x16\n" +
-	"\x06sealed\x18\x01 \x01(\bR\x06sealed\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"T\n" +
-	"\x10SealRekeyRequest\x12#\n" +
-	"\rnew_threshold\x18\x01 \x01(\x05R\fnewThreshold\x12\x1b\n" +
-	"\tnew_total\x18\x02 \x01(\x05R\bnewTotal\"Q\n" +
-	"\x11SealRekeyResponse\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x14\n" +
-	"\x05error\x18\x03 \x01(\tR\x05errorJ\x04\b\x01\x10\x02R\x06shares\"\xca\x01\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xca\x01\n" +
 	"\vTSDataPoint\x12\x16\n" +
 	"\x06metric\x18\x01 \x01(\tR\x06metric\x126\n" +
 	"\x04tags\x18\x02 \x03(\v2\".quicbaas.v1.TSDataPoint.TagsEntryR\x04tags\x12\x14\n" +
@@ -11071,12 +10312,7 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\x0eEncryptionType\x12\x1f\n" +
 	"\x1bENCRYPTION_TYPE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14ENCRYPTION_TYPE_NONE\x10\x01\x12\x1a\n" +
-	"\x16ENCRYPTION_TYPE_AES256\x10\x02*e\n" +
-	"\bSealMode\x12\x19\n" +
-	"\x15SEAL_MODE_UNSPECIFIED\x10\x00\x12\x14\n" +
-	"\x10SEAL_MODE_MANUAL\x10\x01\x12\x12\n" +
-	"\x0eSEAL_MODE_AUTO\x10\x02\x12\x14\n" +
-	"\x10SEAL_MODE_CRYPTO\x10\x032\xcb/\n" +
+	"\x16ENCRYPTION_TYPE_AES256\x10\x022\x92,\n" +
 	"\bQuicBaaS\x12D\n" +
 	"\x03Put\x12\x17.quicbaas.v1.PutRequest\x1a\x18.quicbaas.v1.PutResponse\"\n" +
 	"\xc2\xf3\x18\x06kv:put\x12D\n" +
@@ -11142,14 +10378,7 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\n" +
 	"ClearCache\x12\x1e.quicbaas.v1.ClearCacheRequest\x1a\x1f.quicbaas.v1.ClearCacheResponse\"\x16\xc2\xf3\x18\x12admin:capabilities\x12k\n" +
 	"\x0eGetCacheConfig\x12\".quicbaas.v1.GetCacheConfigRequest\x1a#.quicbaas.v1.GetCacheConfigResponse\"\x10\xc2\xf3\x18\fadmin:status\x12z\n" +
-	"\x11UpdateCacheConfig\x12%.quicbaas.v1.UpdateCacheConfigRequest\x1a&.quicbaas.v1.UpdateCacheConfigResponse\"\x16\xc2\xf3\x18\x12admin:capabilities\x12^\n" +
-	"\n" +
-	"SealStatus\x12\x1e.quicbaas.v1.SealStatusRequest\x1a\x1f.quicbaas.v1.SealStatusResponse\"\x0f\xc2\xf3\x18\vseal:status\x12[\n" +
-	"\bSealInit\x12\x1c.quicbaas.v1.SealInitRequest\x1a\x1d.quicbaas.v1.SealInitResponse\"\x12\xc2\xf3\x18\x0eseal:bootstrap\x12R\n" +
-	"\x06Unseal\x12\x1a.quicbaas.v1.UnsealRequest\x1a\x1b.quicbaas.v1.UnsealResponse\"\x0f\xc2\xf3\x18\vseal:unseal\x12J\n" +
-	"\x04Seal\x12\x18.quicbaas.v1.SealRequest\x1a\x19.quicbaas.v1.SealResponse\"\r\xc2\xf3\x18\tseal:seal\x12Z\n" +
-	"\tSealRekey\x12\x1d.quicbaas.v1.SealRekeyRequest\x1a\x1e.quicbaas.v1.SealRekeyResponse\"\x0e\xc2\xf3\x18\n" +
-	"seal:rekeyB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
+	"\x11UpdateCacheConfig\x12%.quicbaas.v1.UpdateCacheConfigRequest\x1a&.quicbaas.v1.UpdateCacheConfigResponse\"\x16\xc2\xf3\x18\x12admin:capabilitiesB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
 
 var (
 	file_api_proto_quicbaas_proto_rawDescOnce sync.Once
@@ -11163,8 +10392,8 @@ func file_api_proto_quicbaas_proto_rawDescGZIP() []byte {
 	return file_api_proto_quicbaas_proto_rawDescData
 }
 
-var file_api_proto_quicbaas_proto_enumTypes = make([]protoimpl.EnumInfo, 12)
-var file_api_proto_quicbaas_proto_msgTypes = make([]protoimpl.MessageInfo, 158)
+var file_api_proto_quicbaas_proto_enumTypes = make([]protoimpl.EnumInfo, 11)
+var file_api_proto_quicbaas_proto_msgTypes = make([]protoimpl.MessageInfo, 148)
 var file_api_proto_quicbaas_proto_goTypes = []any{
 	(ConsistencyLevel)(0),                // 0: quicbaas.v1.ConsistencyLevel
 	(AggregateFunction)(0),               // 1: quicbaas.v1.AggregateFunction
@@ -11177,388 +10406,366 @@ var file_api_proto_quicbaas_proto_goTypes = []any{
 	(BackupType)(0),                      // 8: quicbaas.v1.BackupType
 	(CompressionType)(0),                 // 9: quicbaas.v1.CompressionType
 	(EncryptionType)(0),                  // 10: quicbaas.v1.EncryptionType
-	(SealMode)(0),                        // 11: quicbaas.v1.SealMode
-	(*PutRequest)(nil),                   // 12: quicbaas.v1.PutRequest
-	(*PutResponse)(nil),                  // 13: quicbaas.v1.PutResponse
-	(*GetRequest)(nil),                   // 14: quicbaas.v1.GetRequest
-	(*GetResponse)(nil),                  // 15: quicbaas.v1.GetResponse
-	(*DeleteRequest)(nil),                // 16: quicbaas.v1.DeleteRequest
-	(*DeleteResponse)(nil),               // 17: quicbaas.v1.DeleteResponse
-	(*ListRequest)(nil),                  // 18: quicbaas.v1.ListRequest
-	(*ListResponse)(nil),                 // 19: quicbaas.v1.ListResponse
-	(*ListEntityTypesRequest)(nil),       // 20: quicbaas.v1.ListEntityTypesRequest
-	(*ListEntityTypesResponse)(nil),      // 21: quicbaas.v1.ListEntityTypesResponse
-	(*Entity)(nil),                       // 22: quicbaas.v1.Entity
-	(*WatchRequest)(nil),                 // 23: quicbaas.v1.WatchRequest
-	(*WatchEvent)(nil),                   // 24: quicbaas.v1.WatchEvent
-	(*WatchResponse)(nil),                // 25: quicbaas.v1.WatchResponse
-	(*QueryRequest)(nil),                 // 26: quicbaas.v1.QueryRequest
-	(*QueryResponse)(nil),                // 27: quicbaas.v1.QueryResponse
-	(*ScanRequest)(nil),                  // 28: quicbaas.v1.ScanRequest
-	(*ScanResponse)(nil),                 // 29: quicbaas.v1.ScanResponse
-	(*ClusterStatusRequest)(nil),         // 30: quicbaas.v1.ClusterStatusRequest
-	(*ClusterStatusResponse)(nil),        // 31: quicbaas.v1.ClusterStatusResponse
-	(*NodeInfo)(nil),                     // 32: quicbaas.v1.NodeInfo
-	(*ShardInfo)(nil),                    // 33: quicbaas.v1.ShardInfo
-	(*GetLeaderRequest)(nil),             // 34: quicbaas.v1.GetLeaderRequest
-	(*GetLeaderResponse)(nil),            // 35: quicbaas.v1.GetLeaderResponse
-	(*AggregateRequest)(nil),             // 36: quicbaas.v1.AggregateRequest
-	(*AggregateResponse)(nil),            // 37: quicbaas.v1.AggregateResponse
-	(*GroupedResult)(nil),                // 38: quicbaas.v1.GroupedResult
-	(*TimeSeriesQueryRequest)(nil),       // 39: quicbaas.v1.TimeSeriesQueryRequest
-	(*TimeSeriesQueryResponse)(nil),      // 40: quicbaas.v1.TimeSeriesQueryResponse
-	(*TimeSeriesPoint)(nil),              // 41: quicbaas.v1.TimeSeriesPoint
-	(*BatchPutRequest)(nil),              // 42: quicbaas.v1.BatchPutRequest
-	(*BatchPutResponse)(nil),             // 43: quicbaas.v1.BatchPutResponse
-	(*BatchGetRequest)(nil),              // 44: quicbaas.v1.BatchGetRequest
-	(*BatchGetResponse)(nil),             // 45: quicbaas.v1.BatchGetResponse
-	(*BatchDeleteRequest)(nil),           // 46: quicbaas.v1.BatchDeleteRequest
-	(*BatchDeleteResponse)(nil),          // 47: quicbaas.v1.BatchDeleteResponse
-	(*BatchExecuteOperation)(nil),        // 48: quicbaas.v1.BatchExecuteOperation
-	(*BatchExecuteRequest)(nil),          // 49: quicbaas.v1.BatchExecuteRequest
-	(*BatchExecuteResult)(nil),           // 50: quicbaas.v1.BatchExecuteResult
-	(*BatchExecuteResponse)(nil),         // 51: quicbaas.v1.BatchExecuteResponse
-	(*StreamBatchPutRequest)(nil),        // 52: quicbaas.v1.StreamBatchPutRequest
-	(*StreamBatchHeader)(nil),            // 53: quicbaas.v1.StreamBatchHeader
-	(*BatchCondition)(nil),               // 54: quicbaas.v1.BatchCondition
-	(*StreamBatchChunk)(nil),             // 55: quicbaas.v1.StreamBatchChunk
-	(*StreamBatchComplete)(nil),          // 56: quicbaas.v1.StreamBatchComplete
-	(*StreamBatchPutResponse)(nil),       // 57: quicbaas.v1.StreamBatchPutResponse
-	(*StreamBatchProgress)(nil),          // 58: quicbaas.v1.StreamBatchProgress
-	(*StreamBatchResult)(nil),            // 59: quicbaas.v1.StreamBatchResult
-	(*HealthRequest)(nil),                // 60: quicbaas.v1.HealthRequest
-	(*HealthResponse)(nil),               // 61: quicbaas.v1.HealthResponse
-	(*ComponentHealth)(nil),              // 62: quicbaas.v1.ComponentHealth
-	(*CompareCondition)(nil),             // 63: quicbaas.v1.CompareCondition
-	(*TransactionOp)(nil),                // 64: quicbaas.v1.TransactionOp
-	(*TransactionRequest)(nil),           // 65: quicbaas.v1.TransactionRequest
-	(*TransactionOpResponse)(nil),        // 66: quicbaas.v1.TransactionOpResponse
-	(*TransactionResponse)(nil),          // 67: quicbaas.v1.TransactionResponse
-	(*CreateBackupRequest)(nil),          // 68: quicbaas.v1.CreateBackupRequest
-	(*CreateBackupResponse)(nil),         // 69: quicbaas.v1.CreateBackupResponse
-	(*ListBackupsRequest)(nil),           // 70: quicbaas.v1.ListBackupsRequest
-	(*ListBackupsResponse)(nil),          // 71: quicbaas.v1.ListBackupsResponse
-	(*BackupInfo)(nil),                   // 72: quicbaas.v1.BackupInfo
-	(*RestoreBackupRequest)(nil),         // 73: quicbaas.v1.RestoreBackupRequest
-	(*RestoreBackupResponse)(nil),        // 74: quicbaas.v1.RestoreBackupResponse
-	(*DeleteBackupRequest)(nil),          // 75: quicbaas.v1.DeleteBackupRequest
-	(*DeleteBackupResponse)(nil),         // 76: quicbaas.v1.DeleteBackupResponse
-	(*VerifyBackupRequest)(nil),          // 77: quicbaas.v1.VerifyBackupRequest
-	(*VerifyBackupResponse)(nil),         // 78: quicbaas.v1.VerifyBackupResponse
-	(*LoginRequest)(nil),                 // 79: quicbaas.v1.LoginRequest
-	(*LoginResponse)(nil),                // 80: quicbaas.v1.LoginResponse
-	(*LogoutRequest)(nil),                // 81: quicbaas.v1.LogoutRequest
-	(*LogoutResponse)(nil),               // 82: quicbaas.v1.LogoutResponse
-	(*RefreshTokenRequest)(nil),          // 83: quicbaas.v1.RefreshTokenRequest
-	(*RefreshTokenResponse)(nil),         // 84: quicbaas.v1.RefreshTokenResponse
-	(*ValidateTokenRequest)(nil),         // 85: quicbaas.v1.ValidateTokenRequest
-	(*ValidateTokenResponse)(nil),        // 86: quicbaas.v1.ValidateTokenResponse
-	(*IntrospectTokenRequest)(nil),       // 87: quicbaas.v1.IntrospectTokenRequest
-	(*IntrospectTokenResponse)(nil),      // 88: quicbaas.v1.IntrospectTokenResponse
-	(*CreateRoleRequest)(nil),            // 89: quicbaas.v1.CreateRoleRequest
-	(*Permission)(nil),                   // 90: quicbaas.v1.Permission
-	(*CreateRoleResponse)(nil),           // 91: quicbaas.v1.CreateRoleResponse
-	(*DeleteRoleRequest)(nil),            // 92: quicbaas.v1.DeleteRoleRequest
-	(*DeleteRoleResponse)(nil),           // 93: quicbaas.v1.DeleteRoleResponse
-	(*ListRolesRequest)(nil),             // 94: quicbaas.v1.ListRolesRequest
-	(*ListRolesResponse)(nil),            // 95: quicbaas.v1.ListRolesResponse
-	(*RoleInfo)(nil),                     // 96: quicbaas.v1.RoleInfo
-	(*AssignRoleRequest)(nil),            // 97: quicbaas.v1.AssignRoleRequest
-	(*AssignRoleResponse)(nil),           // 98: quicbaas.v1.AssignRoleResponse
-	(*RevokeRoleRequest)(nil),            // 99: quicbaas.v1.RevokeRoleRequest
-	(*RevokeRoleResponse)(nil),           // 100: quicbaas.v1.RevokeRoleResponse
-	(*MigrateDataRequest)(nil),           // 101: quicbaas.v1.MigrateDataRequest
-	(*MigrateDataResponse)(nil),          // 102: quicbaas.v1.MigrateDataResponse
-	(*GetMigrationProgressRequest)(nil),  // 103: quicbaas.v1.GetMigrationProgressRequest
-	(*GetMigrationProgressResponse)(nil), // 104: quicbaas.v1.GetMigrationProgressResponse
-	(*RebalanceClusterRequest)(nil),      // 105: quicbaas.v1.RebalanceClusterRequest
-	(*RebalanceClusterResponse)(nil),     // 106: quicbaas.v1.RebalanceClusterResponse
-	(*GetRebalanceProgressRequest)(nil),  // 107: quicbaas.v1.GetRebalanceProgressRequest
-	(*GetRebalanceProgressResponse)(nil), // 108: quicbaas.v1.GetRebalanceProgressResponse
-	(*ReplaceNodeRequest)(nil),           // 109: quicbaas.v1.ReplaceNodeRequest
-	(*ReplaceNodeResponse)(nil),          // 110: quicbaas.v1.ReplaceNodeResponse
-	(*UpgradeNodeRequest)(nil),           // 111: quicbaas.v1.UpgradeNodeRequest
-	(*UpgradeNodeResponse)(nil),          // 112: quicbaas.v1.UpgradeNodeResponse
-	(*GetUpgradeStatusRequest)(nil),      // 113: quicbaas.v1.GetUpgradeStatusRequest
-	(*GetUpgradeStatusResponse)(nil),     // 114: quicbaas.v1.GetUpgradeStatusResponse
-	(*GetCacheStatsRequest)(nil),         // 115: quicbaas.v1.GetCacheStatsRequest
-	(*GetCacheStatsResponse)(nil),        // 116: quicbaas.v1.GetCacheStatsResponse
-	(*ClearCacheRequest)(nil),            // 117: quicbaas.v1.ClearCacheRequest
-	(*ClearCacheResponse)(nil),           // 118: quicbaas.v1.ClearCacheResponse
-	(*GetCacheConfigRequest)(nil),        // 119: quicbaas.v1.GetCacheConfigRequest
-	(*GetCacheConfigResponse)(nil),       // 120: quicbaas.v1.GetCacheConfigResponse
-	(*UpdateCacheConfigRequest)(nil),     // 121: quicbaas.v1.UpdateCacheConfigRequest
-	(*UpdateCacheConfigResponse)(nil),    // 122: quicbaas.v1.UpdateCacheConfigResponse
-	(*SealStatusRequest)(nil),            // 123: quicbaas.v1.SealStatusRequest
-	(*SealStatusResponse)(nil),           // 124: quicbaas.v1.SealStatusResponse
-	(*SealInitRequest)(nil),              // 125: quicbaas.v1.SealInitRequest
-	(*SealInitResponse)(nil),             // 126: quicbaas.v1.SealInitResponse
-	(*UnsealRequest)(nil),                // 127: quicbaas.v1.UnsealRequest
-	(*UnsealResponse)(nil),               // 128: quicbaas.v1.UnsealResponse
-	(*SealRequest)(nil),                  // 129: quicbaas.v1.SealRequest
-	(*SealResponse)(nil),                 // 130: quicbaas.v1.SealResponse
-	(*SealRekeyRequest)(nil),             // 131: quicbaas.v1.SealRekeyRequest
-	(*SealRekeyResponse)(nil),            // 132: quicbaas.v1.SealRekeyResponse
-	(*TSDataPoint)(nil),                  // 133: quicbaas.v1.TSDataPoint
-	(*TSRetentionPolicy)(nil),            // 134: quicbaas.v1.TSRetentionPolicy
-	(*TSWritePointRequest)(nil),          // 135: quicbaas.v1.TSWritePointRequest
-	(*TSWritePointResponse)(nil),         // 136: quicbaas.v1.TSWritePointResponse
-	(*TSWriteBatchRequest)(nil),          // 137: quicbaas.v1.TSWriteBatchRequest
-	(*TSWriteBatchResponse)(nil),         // 138: quicbaas.v1.TSWriteBatchResponse
-	(*TSQueryRequest)(nil),               // 139: quicbaas.v1.TSQueryRequest
-	(*TSGroupedResult)(nil),              // 140: quicbaas.v1.TSGroupedResult
-	(*TSQueryResponse)(nil),              // 141: quicbaas.v1.TSQueryResponse
-	(*TSDeleteSeriesRequest)(nil),        // 142: quicbaas.v1.TSDeleteSeriesRequest
-	(*TSDeleteSeriesResponse)(nil),       // 143: quicbaas.v1.TSDeleteSeriesResponse
-	(*TSGetRetentionPolicyRequest)(nil),  // 144: quicbaas.v1.TSGetRetentionPolicyRequest
-	(*TSGetRetentionPolicyResponse)(nil), // 145: quicbaas.v1.TSGetRetentionPolicyResponse
-	(*TSSetRetentionPolicyRequest)(nil),  // 146: quicbaas.v1.TSSetRetentionPolicyRequest
-	(*TSSetRetentionPolicyResponse)(nil), // 147: quicbaas.v1.TSSetRetentionPolicyResponse
-	(*TSListMetricsRequest)(nil),         // 148: quicbaas.v1.TSListMetricsRequest
-	(*TSListMetricsResponse)(nil),        // 149: quicbaas.v1.TSListMetricsResponse
-	nil,                                  // 150: quicbaas.v1.PutRequest.MetadataEntry
-	nil,                                  // 151: quicbaas.v1.GetResponse.MetadataEntry
-	nil,                                  // 152: quicbaas.v1.Entity.MetadataEntry
-	nil,                                  // 153: quicbaas.v1.NodeInfo.MetricsEntry
-	nil,                                  // 154: quicbaas.v1.ShardInfo.MetricsEntry
-	nil,                                  // 155: quicbaas.v1.TimeSeriesPoint.MetadataEntry
-	nil,                                  // 156: quicbaas.v1.HealthResponse.DetailsEntry
-	nil,                                  // 157: quicbaas.v1.ComponentHealth.MetricsEntry
-	nil,                                  // 158: quicbaas.v1.TransactionOp.MetadataEntry
-	nil,                                  // 159: quicbaas.v1.TransactionOpResponse.MetadataEntry
-	nil,                                  // 160: quicbaas.v1.CreateBackupRequest.TagsEntry
-	nil,                                  // 161: quicbaas.v1.BackupInfo.TagsEntry
-	nil,                                  // 162: quicbaas.v1.RebalanceClusterRequest.TargetDistributionEntry
-	nil,                                  // 163: quicbaas.v1.TSDataPoint.TagsEntry
-	nil,                                  // 164: quicbaas.v1.TSWritePointRequest.TagsEntry
-	nil,                                  // 165: quicbaas.v1.TSQueryRequest.TagsEntry
-	nil,                                  // 166: quicbaas.v1.TSGroupedResult.TagsEntry
-	nil,                                  // 167: quicbaas.v1.TSQueryResponse.TagsEntry
-	nil,                                  // 168: quicbaas.v1.TSDeleteSeriesRequest.TagsEntry
-	nil,                                  // 169: quicbaas.v1.TSListMetricsRequest.TagsEntry
-	(*AddNodeRequest)(nil),               // 170: quicbaas.v1.AddNodeRequest
-	(*RemoveNodeRequest)(nil),            // 171: quicbaas.v1.RemoveNodeRequest
-	(*CreateShardRequest)(nil),           // 172: quicbaas.v1.CreateShardRequest
-	(*AddNodeResponse)(nil),              // 173: quicbaas.v1.AddNodeResponse
-	(*RemoveNodeResponse)(nil),           // 174: quicbaas.v1.RemoveNodeResponse
-	(*CreateShardResponse)(nil),          // 175: quicbaas.v1.CreateShardResponse
+	(*PutRequest)(nil),                   // 11: quicbaas.v1.PutRequest
+	(*PutResponse)(nil),                  // 12: quicbaas.v1.PutResponse
+	(*GetRequest)(nil),                   // 13: quicbaas.v1.GetRequest
+	(*GetResponse)(nil),                  // 14: quicbaas.v1.GetResponse
+	(*DeleteRequest)(nil),                // 15: quicbaas.v1.DeleteRequest
+	(*DeleteResponse)(nil),               // 16: quicbaas.v1.DeleteResponse
+	(*ListRequest)(nil),                  // 17: quicbaas.v1.ListRequest
+	(*ListResponse)(nil),                 // 18: quicbaas.v1.ListResponse
+	(*ListEntityTypesRequest)(nil),       // 19: quicbaas.v1.ListEntityTypesRequest
+	(*ListEntityTypesResponse)(nil),      // 20: quicbaas.v1.ListEntityTypesResponse
+	(*Entity)(nil),                       // 21: quicbaas.v1.Entity
+	(*WatchRequest)(nil),                 // 22: quicbaas.v1.WatchRequest
+	(*WatchEvent)(nil),                   // 23: quicbaas.v1.WatchEvent
+	(*WatchResponse)(nil),                // 24: quicbaas.v1.WatchResponse
+	(*QueryRequest)(nil),                 // 25: quicbaas.v1.QueryRequest
+	(*QueryResponse)(nil),                // 26: quicbaas.v1.QueryResponse
+	(*ScanRequest)(nil),                  // 27: quicbaas.v1.ScanRequest
+	(*ScanResponse)(nil),                 // 28: quicbaas.v1.ScanResponse
+	(*ClusterStatusRequest)(nil),         // 29: quicbaas.v1.ClusterStatusRequest
+	(*ClusterStatusResponse)(nil),        // 30: quicbaas.v1.ClusterStatusResponse
+	(*NodeInfo)(nil),                     // 31: quicbaas.v1.NodeInfo
+	(*ShardInfo)(nil),                    // 32: quicbaas.v1.ShardInfo
+	(*GetLeaderRequest)(nil),             // 33: quicbaas.v1.GetLeaderRequest
+	(*GetLeaderResponse)(nil),            // 34: quicbaas.v1.GetLeaderResponse
+	(*AggregateRequest)(nil),             // 35: quicbaas.v1.AggregateRequest
+	(*AggregateResponse)(nil),            // 36: quicbaas.v1.AggregateResponse
+	(*GroupedResult)(nil),                // 37: quicbaas.v1.GroupedResult
+	(*TimeSeriesQueryRequest)(nil),       // 38: quicbaas.v1.TimeSeriesQueryRequest
+	(*TimeSeriesQueryResponse)(nil),      // 39: quicbaas.v1.TimeSeriesQueryResponse
+	(*TimeSeriesPoint)(nil),              // 40: quicbaas.v1.TimeSeriesPoint
+	(*BatchPutRequest)(nil),              // 41: quicbaas.v1.BatchPutRequest
+	(*BatchPutResponse)(nil),             // 42: quicbaas.v1.BatchPutResponse
+	(*BatchGetRequest)(nil),              // 43: quicbaas.v1.BatchGetRequest
+	(*BatchGetResponse)(nil),             // 44: quicbaas.v1.BatchGetResponse
+	(*BatchDeleteRequest)(nil),           // 45: quicbaas.v1.BatchDeleteRequest
+	(*BatchDeleteResponse)(nil),          // 46: quicbaas.v1.BatchDeleteResponse
+	(*BatchExecuteOperation)(nil),        // 47: quicbaas.v1.BatchExecuteOperation
+	(*BatchExecuteRequest)(nil),          // 48: quicbaas.v1.BatchExecuteRequest
+	(*BatchExecuteResult)(nil),           // 49: quicbaas.v1.BatchExecuteResult
+	(*BatchExecuteResponse)(nil),         // 50: quicbaas.v1.BatchExecuteResponse
+	(*StreamBatchPutRequest)(nil),        // 51: quicbaas.v1.StreamBatchPutRequest
+	(*StreamBatchHeader)(nil),            // 52: quicbaas.v1.StreamBatchHeader
+	(*BatchCondition)(nil),               // 53: quicbaas.v1.BatchCondition
+	(*StreamBatchChunk)(nil),             // 54: quicbaas.v1.StreamBatchChunk
+	(*StreamBatchComplete)(nil),          // 55: quicbaas.v1.StreamBatchComplete
+	(*StreamBatchPutResponse)(nil),       // 56: quicbaas.v1.StreamBatchPutResponse
+	(*StreamBatchProgress)(nil),          // 57: quicbaas.v1.StreamBatchProgress
+	(*StreamBatchResult)(nil),            // 58: quicbaas.v1.StreamBatchResult
+	(*HealthRequest)(nil),                // 59: quicbaas.v1.HealthRequest
+	(*HealthResponse)(nil),               // 60: quicbaas.v1.HealthResponse
+	(*ComponentHealth)(nil),              // 61: quicbaas.v1.ComponentHealth
+	(*CompareCondition)(nil),             // 62: quicbaas.v1.CompareCondition
+	(*TransactionOp)(nil),                // 63: quicbaas.v1.TransactionOp
+	(*TransactionRequest)(nil),           // 64: quicbaas.v1.TransactionRequest
+	(*TransactionOpResponse)(nil),        // 65: quicbaas.v1.TransactionOpResponse
+	(*TransactionResponse)(nil),          // 66: quicbaas.v1.TransactionResponse
+	(*CreateBackupRequest)(nil),          // 67: quicbaas.v1.CreateBackupRequest
+	(*CreateBackupResponse)(nil),         // 68: quicbaas.v1.CreateBackupResponse
+	(*ListBackupsRequest)(nil),           // 69: quicbaas.v1.ListBackupsRequest
+	(*ListBackupsResponse)(nil),          // 70: quicbaas.v1.ListBackupsResponse
+	(*BackupInfo)(nil),                   // 71: quicbaas.v1.BackupInfo
+	(*RestoreBackupRequest)(nil),         // 72: quicbaas.v1.RestoreBackupRequest
+	(*RestoreBackupResponse)(nil),        // 73: quicbaas.v1.RestoreBackupResponse
+	(*DeleteBackupRequest)(nil),          // 74: quicbaas.v1.DeleteBackupRequest
+	(*DeleteBackupResponse)(nil),         // 75: quicbaas.v1.DeleteBackupResponse
+	(*VerifyBackupRequest)(nil),          // 76: quicbaas.v1.VerifyBackupRequest
+	(*VerifyBackupResponse)(nil),         // 77: quicbaas.v1.VerifyBackupResponse
+	(*LoginRequest)(nil),                 // 78: quicbaas.v1.LoginRequest
+	(*LoginResponse)(nil),                // 79: quicbaas.v1.LoginResponse
+	(*LogoutRequest)(nil),                // 80: quicbaas.v1.LogoutRequest
+	(*LogoutResponse)(nil),               // 81: quicbaas.v1.LogoutResponse
+	(*RefreshTokenRequest)(nil),          // 82: quicbaas.v1.RefreshTokenRequest
+	(*RefreshTokenResponse)(nil),         // 83: quicbaas.v1.RefreshTokenResponse
+	(*ValidateTokenRequest)(nil),         // 84: quicbaas.v1.ValidateTokenRequest
+	(*ValidateTokenResponse)(nil),        // 85: quicbaas.v1.ValidateTokenResponse
+	(*IntrospectTokenRequest)(nil),       // 86: quicbaas.v1.IntrospectTokenRequest
+	(*IntrospectTokenResponse)(nil),      // 87: quicbaas.v1.IntrospectTokenResponse
+	(*CreateRoleRequest)(nil),            // 88: quicbaas.v1.CreateRoleRequest
+	(*Permission)(nil),                   // 89: quicbaas.v1.Permission
+	(*CreateRoleResponse)(nil),           // 90: quicbaas.v1.CreateRoleResponse
+	(*DeleteRoleRequest)(nil),            // 91: quicbaas.v1.DeleteRoleRequest
+	(*DeleteRoleResponse)(nil),           // 92: quicbaas.v1.DeleteRoleResponse
+	(*ListRolesRequest)(nil),             // 93: quicbaas.v1.ListRolesRequest
+	(*ListRolesResponse)(nil),            // 94: quicbaas.v1.ListRolesResponse
+	(*RoleInfo)(nil),                     // 95: quicbaas.v1.RoleInfo
+	(*AssignRoleRequest)(nil),            // 96: quicbaas.v1.AssignRoleRequest
+	(*AssignRoleResponse)(nil),           // 97: quicbaas.v1.AssignRoleResponse
+	(*RevokeRoleRequest)(nil),            // 98: quicbaas.v1.RevokeRoleRequest
+	(*RevokeRoleResponse)(nil),           // 99: quicbaas.v1.RevokeRoleResponse
+	(*MigrateDataRequest)(nil),           // 100: quicbaas.v1.MigrateDataRequest
+	(*MigrateDataResponse)(nil),          // 101: quicbaas.v1.MigrateDataResponse
+	(*GetMigrationProgressRequest)(nil),  // 102: quicbaas.v1.GetMigrationProgressRequest
+	(*GetMigrationProgressResponse)(nil), // 103: quicbaas.v1.GetMigrationProgressResponse
+	(*RebalanceClusterRequest)(nil),      // 104: quicbaas.v1.RebalanceClusterRequest
+	(*RebalanceClusterResponse)(nil),     // 105: quicbaas.v1.RebalanceClusterResponse
+	(*GetRebalanceProgressRequest)(nil),  // 106: quicbaas.v1.GetRebalanceProgressRequest
+	(*GetRebalanceProgressResponse)(nil), // 107: quicbaas.v1.GetRebalanceProgressResponse
+	(*ReplaceNodeRequest)(nil),           // 108: quicbaas.v1.ReplaceNodeRequest
+	(*ReplaceNodeResponse)(nil),          // 109: quicbaas.v1.ReplaceNodeResponse
+	(*UpgradeNodeRequest)(nil),           // 110: quicbaas.v1.UpgradeNodeRequest
+	(*UpgradeNodeResponse)(nil),          // 111: quicbaas.v1.UpgradeNodeResponse
+	(*GetUpgradeStatusRequest)(nil),      // 112: quicbaas.v1.GetUpgradeStatusRequest
+	(*GetUpgradeStatusResponse)(nil),     // 113: quicbaas.v1.GetUpgradeStatusResponse
+	(*GetCacheStatsRequest)(nil),         // 114: quicbaas.v1.GetCacheStatsRequest
+	(*GetCacheStatsResponse)(nil),        // 115: quicbaas.v1.GetCacheStatsResponse
+	(*ClearCacheRequest)(nil),            // 116: quicbaas.v1.ClearCacheRequest
+	(*ClearCacheResponse)(nil),           // 117: quicbaas.v1.ClearCacheResponse
+	(*GetCacheConfigRequest)(nil),        // 118: quicbaas.v1.GetCacheConfigRequest
+	(*GetCacheConfigResponse)(nil),       // 119: quicbaas.v1.GetCacheConfigResponse
+	(*UpdateCacheConfigRequest)(nil),     // 120: quicbaas.v1.UpdateCacheConfigRequest
+	(*UpdateCacheConfigResponse)(nil),    // 121: quicbaas.v1.UpdateCacheConfigResponse
+	(*TSDataPoint)(nil),                  // 122: quicbaas.v1.TSDataPoint
+	(*TSRetentionPolicy)(nil),            // 123: quicbaas.v1.TSRetentionPolicy
+	(*TSWritePointRequest)(nil),          // 124: quicbaas.v1.TSWritePointRequest
+	(*TSWritePointResponse)(nil),         // 125: quicbaas.v1.TSWritePointResponse
+	(*TSWriteBatchRequest)(nil),          // 126: quicbaas.v1.TSWriteBatchRequest
+	(*TSWriteBatchResponse)(nil),         // 127: quicbaas.v1.TSWriteBatchResponse
+	(*TSQueryRequest)(nil),               // 128: quicbaas.v1.TSQueryRequest
+	(*TSGroupedResult)(nil),              // 129: quicbaas.v1.TSGroupedResult
+	(*TSQueryResponse)(nil),              // 130: quicbaas.v1.TSQueryResponse
+	(*TSDeleteSeriesRequest)(nil),        // 131: quicbaas.v1.TSDeleteSeriesRequest
+	(*TSDeleteSeriesResponse)(nil),       // 132: quicbaas.v1.TSDeleteSeriesResponse
+	(*TSGetRetentionPolicyRequest)(nil),  // 133: quicbaas.v1.TSGetRetentionPolicyRequest
+	(*TSGetRetentionPolicyResponse)(nil), // 134: quicbaas.v1.TSGetRetentionPolicyResponse
+	(*TSSetRetentionPolicyRequest)(nil),  // 135: quicbaas.v1.TSSetRetentionPolicyRequest
+	(*TSSetRetentionPolicyResponse)(nil), // 136: quicbaas.v1.TSSetRetentionPolicyResponse
+	(*TSListMetricsRequest)(nil),         // 137: quicbaas.v1.TSListMetricsRequest
+	(*TSListMetricsResponse)(nil),        // 138: quicbaas.v1.TSListMetricsResponse
+	nil,                                  // 139: quicbaas.v1.PutRequest.MetadataEntry
+	nil,                                  // 140: quicbaas.v1.GetResponse.MetadataEntry
+	nil,                                  // 141: quicbaas.v1.Entity.MetadataEntry
+	nil,                                  // 142: quicbaas.v1.NodeInfo.MetricsEntry
+	nil,                                  // 143: quicbaas.v1.ShardInfo.MetricsEntry
+	nil,                                  // 144: quicbaas.v1.TimeSeriesPoint.MetadataEntry
+	nil,                                  // 145: quicbaas.v1.HealthResponse.DetailsEntry
+	nil,                                  // 146: quicbaas.v1.ComponentHealth.MetricsEntry
+	nil,                                  // 147: quicbaas.v1.TransactionOp.MetadataEntry
+	nil,                                  // 148: quicbaas.v1.TransactionOpResponse.MetadataEntry
+	nil,                                  // 149: quicbaas.v1.CreateBackupRequest.TagsEntry
+	nil,                                  // 150: quicbaas.v1.BackupInfo.TagsEntry
+	nil,                                  // 151: quicbaas.v1.RebalanceClusterRequest.TargetDistributionEntry
+	nil,                                  // 152: quicbaas.v1.TSDataPoint.TagsEntry
+	nil,                                  // 153: quicbaas.v1.TSWritePointRequest.TagsEntry
+	nil,                                  // 154: quicbaas.v1.TSQueryRequest.TagsEntry
+	nil,                                  // 155: quicbaas.v1.TSGroupedResult.TagsEntry
+	nil,                                  // 156: quicbaas.v1.TSQueryResponse.TagsEntry
+	nil,                                  // 157: quicbaas.v1.TSDeleteSeriesRequest.TagsEntry
+	nil,                                  // 158: quicbaas.v1.TSListMetricsRequest.TagsEntry
+	(*AddNodeRequest)(nil),               // 159: quicbaas.v1.AddNodeRequest
+	(*RemoveNodeRequest)(nil),            // 160: quicbaas.v1.RemoveNodeRequest
+	(*CreateShardRequest)(nil),           // 161: quicbaas.v1.CreateShardRequest
+	(*AddNodeResponse)(nil),              // 162: quicbaas.v1.AddNodeResponse
+	(*RemoveNodeResponse)(nil),           // 163: quicbaas.v1.RemoveNodeResponse
+	(*CreateShardResponse)(nil),          // 164: quicbaas.v1.CreateShardResponse
 }
 var file_api_proto_quicbaas_proto_depIdxs = []int32{
 	0,   // 0: quicbaas.v1.PutRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	150, // 1: quicbaas.v1.PutRequest.metadata:type_name -> quicbaas.v1.PutRequest.MetadataEntry
+	139, // 1: quicbaas.v1.PutRequest.metadata:type_name -> quicbaas.v1.PutRequest.MetadataEntry
 	0,   // 2: quicbaas.v1.GetRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	151, // 3: quicbaas.v1.GetResponse.metadata:type_name -> quicbaas.v1.GetResponse.MetadataEntry
+	140, // 3: quicbaas.v1.GetResponse.metadata:type_name -> quicbaas.v1.GetResponse.MetadataEntry
 	0,   // 4: quicbaas.v1.DeleteRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
 	0,   // 5: quicbaas.v1.ListRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	22,  // 6: quicbaas.v1.ListResponse.entities:type_name -> quicbaas.v1.Entity
+	21,  // 6: quicbaas.v1.ListResponse.entities:type_name -> quicbaas.v1.Entity
 	0,   // 7: quicbaas.v1.ListEntityTypesRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	152, // 8: quicbaas.v1.Entity.metadata:type_name -> quicbaas.v1.Entity.MetadataEntry
+	141, // 8: quicbaas.v1.Entity.metadata:type_name -> quicbaas.v1.Entity.MetadataEntry
 	3,   // 9: quicbaas.v1.WatchRequest.filters:type_name -> quicbaas.v1.WatchEventType
 	3,   // 10: quicbaas.v1.WatchEvent.type:type_name -> quicbaas.v1.WatchEventType
-	24,  // 11: quicbaas.v1.WatchResponse.events:type_name -> quicbaas.v1.WatchEvent
+	23,  // 11: quicbaas.v1.WatchResponse.events:type_name -> quicbaas.v1.WatchEvent
 	0,   // 12: quicbaas.v1.QueryRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	22,  // 13: quicbaas.v1.QueryResponse.entities:type_name -> quicbaas.v1.Entity
+	21,  // 13: quicbaas.v1.QueryResponse.entities:type_name -> quicbaas.v1.Entity
 	0,   // 14: quicbaas.v1.ScanRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	22,  // 15: quicbaas.v1.ScanResponse.entities:type_name -> quicbaas.v1.Entity
-	32,  // 16: quicbaas.v1.ClusterStatusResponse.nodes:type_name -> quicbaas.v1.NodeInfo
-	33,  // 17: quicbaas.v1.ClusterStatusResponse.shards:type_name -> quicbaas.v1.ShardInfo
+	21,  // 15: quicbaas.v1.ScanResponse.entities:type_name -> quicbaas.v1.Entity
+	31,  // 16: quicbaas.v1.ClusterStatusResponse.nodes:type_name -> quicbaas.v1.NodeInfo
+	32,  // 17: quicbaas.v1.ClusterStatusResponse.shards:type_name -> quicbaas.v1.ShardInfo
 	2,   // 18: quicbaas.v1.NodeInfo.health_status:type_name -> quicbaas.v1.HealthStatus
-	153, // 19: quicbaas.v1.NodeInfo.metrics:type_name -> quicbaas.v1.NodeInfo.MetricsEntry
+	142, // 19: quicbaas.v1.NodeInfo.metrics:type_name -> quicbaas.v1.NodeInfo.MetricsEntry
 	2,   // 20: quicbaas.v1.ShardInfo.status:type_name -> quicbaas.v1.HealthStatus
-	154, // 21: quicbaas.v1.ShardInfo.metrics:type_name -> quicbaas.v1.ShardInfo.MetricsEntry
+	143, // 21: quicbaas.v1.ShardInfo.metrics:type_name -> quicbaas.v1.ShardInfo.MetricsEntry
 	1,   // 22: quicbaas.v1.AggregateRequest.function:type_name -> quicbaas.v1.AggregateFunction
 	0,   // 23: quicbaas.v1.AggregateRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	38,  // 24: quicbaas.v1.AggregateResponse.grouped_results:type_name -> quicbaas.v1.GroupedResult
+	37,  // 24: quicbaas.v1.AggregateResponse.grouped_results:type_name -> quicbaas.v1.GroupedResult
 	0,   // 25: quicbaas.v1.TimeSeriesQueryRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	41,  // 26: quicbaas.v1.TimeSeriesQueryResponse.data_points:type_name -> quicbaas.v1.TimeSeriesPoint
-	155, // 27: quicbaas.v1.TimeSeriesPoint.metadata:type_name -> quicbaas.v1.TimeSeriesPoint.MetadataEntry
-	12,  // 28: quicbaas.v1.BatchPutRequest.requests:type_name -> quicbaas.v1.PutRequest
+	40,  // 26: quicbaas.v1.TimeSeriesQueryResponse.data_points:type_name -> quicbaas.v1.TimeSeriesPoint
+	144, // 27: quicbaas.v1.TimeSeriesPoint.metadata:type_name -> quicbaas.v1.TimeSeriesPoint.MetadataEntry
+	11,  // 28: quicbaas.v1.BatchPutRequest.requests:type_name -> quicbaas.v1.PutRequest
 	0,   // 29: quicbaas.v1.BatchPutRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	13,  // 30: quicbaas.v1.BatchPutResponse.responses:type_name -> quicbaas.v1.PutResponse
-	14,  // 31: quicbaas.v1.BatchGetRequest.requests:type_name -> quicbaas.v1.GetRequest
-	15,  // 32: quicbaas.v1.BatchGetResponse.responses:type_name -> quicbaas.v1.GetResponse
-	16,  // 33: quicbaas.v1.BatchDeleteRequest.requests:type_name -> quicbaas.v1.DeleteRequest
+	12,  // 30: quicbaas.v1.BatchPutResponse.responses:type_name -> quicbaas.v1.PutResponse
+	13,  // 31: quicbaas.v1.BatchGetRequest.requests:type_name -> quicbaas.v1.GetRequest
+	14,  // 32: quicbaas.v1.BatchGetResponse.responses:type_name -> quicbaas.v1.GetResponse
+	15,  // 33: quicbaas.v1.BatchDeleteRequest.requests:type_name -> quicbaas.v1.DeleteRequest
 	0,   // 34: quicbaas.v1.BatchDeleteRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	17,  // 35: quicbaas.v1.BatchDeleteResponse.responses:type_name -> quicbaas.v1.DeleteResponse
+	16,  // 35: quicbaas.v1.BatchDeleteResponse.responses:type_name -> quicbaas.v1.DeleteResponse
 	4,   // 36: quicbaas.v1.BatchExecuteOperation.type:type_name -> quicbaas.v1.BatchExecuteOpType
-	48,  // 37: quicbaas.v1.BatchExecuteRequest.operations:type_name -> quicbaas.v1.BatchExecuteOperation
-	50,  // 38: quicbaas.v1.BatchExecuteResponse.results:type_name -> quicbaas.v1.BatchExecuteResult
-	53,  // 39: quicbaas.v1.StreamBatchPutRequest.header:type_name -> quicbaas.v1.StreamBatchHeader
-	55,  // 40: quicbaas.v1.StreamBatchPutRequest.chunk:type_name -> quicbaas.v1.StreamBatchChunk
-	56,  // 41: quicbaas.v1.StreamBatchPutRequest.complete:type_name -> quicbaas.v1.StreamBatchComplete
-	54,  // 42: quicbaas.v1.StreamBatchHeader.conditions:type_name -> quicbaas.v1.BatchCondition
+	47,  // 37: quicbaas.v1.BatchExecuteRequest.operations:type_name -> quicbaas.v1.BatchExecuteOperation
+	49,  // 38: quicbaas.v1.BatchExecuteResponse.results:type_name -> quicbaas.v1.BatchExecuteResult
+	52,  // 39: quicbaas.v1.StreamBatchPutRequest.header:type_name -> quicbaas.v1.StreamBatchHeader
+	54,  // 40: quicbaas.v1.StreamBatchPutRequest.chunk:type_name -> quicbaas.v1.StreamBatchChunk
+	55,  // 41: quicbaas.v1.StreamBatchPutRequest.complete:type_name -> quicbaas.v1.StreamBatchComplete
+	53,  // 42: quicbaas.v1.StreamBatchHeader.conditions:type_name -> quicbaas.v1.BatchCondition
 	0,   // 43: quicbaas.v1.StreamBatchHeader.consistency:type_name -> quicbaas.v1.ConsistencyLevel
-	12,  // 44: quicbaas.v1.StreamBatchChunk.operations:type_name -> quicbaas.v1.PutRequest
-	58,  // 45: quicbaas.v1.StreamBatchPutResponse.progress:type_name -> quicbaas.v1.StreamBatchProgress
-	59,  // 46: quicbaas.v1.StreamBatchPutResponse.result:type_name -> quicbaas.v1.StreamBatchResult
+	11,  // 44: quicbaas.v1.StreamBatchChunk.operations:type_name -> quicbaas.v1.PutRequest
+	57,  // 45: quicbaas.v1.StreamBatchPutResponse.progress:type_name -> quicbaas.v1.StreamBatchProgress
+	58,  // 46: quicbaas.v1.StreamBatchPutResponse.result:type_name -> quicbaas.v1.StreamBatchResult
 	2,   // 47: quicbaas.v1.HealthResponse.status:type_name -> quicbaas.v1.HealthStatus
-	156, // 48: quicbaas.v1.HealthResponse.details:type_name -> quicbaas.v1.HealthResponse.DetailsEntry
+	145, // 48: quicbaas.v1.HealthResponse.details:type_name -> quicbaas.v1.HealthResponse.DetailsEntry
 	2,   // 49: quicbaas.v1.ComponentHealth.status:type_name -> quicbaas.v1.HealthStatus
-	157, // 50: quicbaas.v1.ComponentHealth.metrics:type_name -> quicbaas.v1.ComponentHealth.MetricsEntry
+	146, // 50: quicbaas.v1.ComponentHealth.metrics:type_name -> quicbaas.v1.ComponentHealth.MetricsEntry
 	5,   // 51: quicbaas.v1.CompareCondition.target:type_name -> quicbaas.v1.CompareTarget
 	6,   // 52: quicbaas.v1.CompareCondition.operator:type_name -> quicbaas.v1.CompareOperator
 	7,   // 53: quicbaas.v1.TransactionOp.op_type:type_name -> quicbaas.v1.TransactionOpType
-	158, // 54: quicbaas.v1.TransactionOp.metadata:type_name -> quicbaas.v1.TransactionOp.MetadataEntry
-	63,  // 55: quicbaas.v1.TransactionRequest.compare:type_name -> quicbaas.v1.CompareCondition
-	64,  // 56: quicbaas.v1.TransactionRequest.success:type_name -> quicbaas.v1.TransactionOp
-	64,  // 57: quicbaas.v1.TransactionRequest.failure:type_name -> quicbaas.v1.TransactionOp
+	147, // 54: quicbaas.v1.TransactionOp.metadata:type_name -> quicbaas.v1.TransactionOp.MetadataEntry
+	62,  // 55: quicbaas.v1.TransactionRequest.compare:type_name -> quicbaas.v1.CompareCondition
+	63,  // 56: quicbaas.v1.TransactionRequest.success:type_name -> quicbaas.v1.TransactionOp
+	63,  // 57: quicbaas.v1.TransactionRequest.failure:type_name -> quicbaas.v1.TransactionOp
 	0,   // 58: quicbaas.v1.TransactionRequest.consistency:type_name -> quicbaas.v1.ConsistencyLevel
 	7,   // 59: quicbaas.v1.TransactionOpResponse.op_type:type_name -> quicbaas.v1.TransactionOpType
-	159, // 60: quicbaas.v1.TransactionOpResponse.metadata:type_name -> quicbaas.v1.TransactionOpResponse.MetadataEntry
-	66,  // 61: quicbaas.v1.TransactionResponse.responses:type_name -> quicbaas.v1.TransactionOpResponse
+	148, // 60: quicbaas.v1.TransactionOpResponse.metadata:type_name -> quicbaas.v1.TransactionOpResponse.MetadataEntry
+	65,  // 61: quicbaas.v1.TransactionResponse.responses:type_name -> quicbaas.v1.TransactionOpResponse
 	8,   // 62: quicbaas.v1.CreateBackupRequest.backup_type:type_name -> quicbaas.v1.BackupType
 	9,   // 63: quicbaas.v1.CreateBackupRequest.compression:type_name -> quicbaas.v1.CompressionType
 	10,  // 64: quicbaas.v1.CreateBackupRequest.encryption:type_name -> quicbaas.v1.EncryptionType
-	160, // 65: quicbaas.v1.CreateBackupRequest.tags:type_name -> quicbaas.v1.CreateBackupRequest.TagsEntry
-	72,  // 66: quicbaas.v1.ListBackupsResponse.backups:type_name -> quicbaas.v1.BackupInfo
+	149, // 65: quicbaas.v1.CreateBackupRequest.tags:type_name -> quicbaas.v1.CreateBackupRequest.TagsEntry
+	71,  // 66: quicbaas.v1.ListBackupsResponse.backups:type_name -> quicbaas.v1.BackupInfo
 	8,   // 67: quicbaas.v1.BackupInfo.backup_type:type_name -> quicbaas.v1.BackupType
 	9,   // 68: quicbaas.v1.BackupInfo.compression:type_name -> quicbaas.v1.CompressionType
 	10,  // 69: quicbaas.v1.BackupInfo.encryption:type_name -> quicbaas.v1.EncryptionType
-	161, // 70: quicbaas.v1.BackupInfo.tags:type_name -> quicbaas.v1.BackupInfo.TagsEntry
-	90,  // 71: quicbaas.v1.CreateRoleRequest.permissions:type_name -> quicbaas.v1.Permission
-	96,  // 72: quicbaas.v1.ListRolesResponse.roles:type_name -> quicbaas.v1.RoleInfo
-	90,  // 73: quicbaas.v1.RoleInfo.permissions:type_name -> quicbaas.v1.Permission
-	162, // 74: quicbaas.v1.RebalanceClusterRequest.target_distribution:type_name -> quicbaas.v1.RebalanceClusterRequest.TargetDistributionEntry
-	11,  // 75: quicbaas.v1.SealStatusResponse.mode:type_name -> quicbaas.v1.SealMode
-	163, // 76: quicbaas.v1.TSDataPoint.tags:type_name -> quicbaas.v1.TSDataPoint.TagsEntry
-	164, // 77: quicbaas.v1.TSWritePointRequest.tags:type_name -> quicbaas.v1.TSWritePointRequest.TagsEntry
-	133, // 78: quicbaas.v1.TSWriteBatchRequest.points:type_name -> quicbaas.v1.TSDataPoint
-	165, // 79: quicbaas.v1.TSQueryRequest.tags:type_name -> quicbaas.v1.TSQueryRequest.TagsEntry
-	166, // 80: quicbaas.v1.TSGroupedResult.tags:type_name -> quicbaas.v1.TSGroupedResult.TagsEntry
-	133, // 81: quicbaas.v1.TSGroupedResult.points:type_name -> quicbaas.v1.TSDataPoint
-	167, // 82: quicbaas.v1.TSQueryResponse.tags:type_name -> quicbaas.v1.TSQueryResponse.TagsEntry
-	133, // 83: quicbaas.v1.TSQueryResponse.points:type_name -> quicbaas.v1.TSDataPoint
-	140, // 84: quicbaas.v1.TSQueryResponse.grouped_results:type_name -> quicbaas.v1.TSGroupedResult
-	168, // 85: quicbaas.v1.TSDeleteSeriesRequest.tags:type_name -> quicbaas.v1.TSDeleteSeriesRequest.TagsEntry
-	134, // 86: quicbaas.v1.TSGetRetentionPolicyResponse.policy:type_name -> quicbaas.v1.TSRetentionPolicy
-	134, // 87: quicbaas.v1.TSSetRetentionPolicyRequest.policy:type_name -> quicbaas.v1.TSRetentionPolicy
-	169, // 88: quicbaas.v1.TSListMetricsRequest.tags:type_name -> quicbaas.v1.TSListMetricsRequest.TagsEntry
-	62,  // 89: quicbaas.v1.HealthResponse.DetailsEntry.value:type_name -> quicbaas.v1.ComponentHealth
-	12,  // 90: quicbaas.v1.QuicBaaS.Put:input_type -> quicbaas.v1.PutRequest
-	14,  // 91: quicbaas.v1.QuicBaaS.Get:input_type -> quicbaas.v1.GetRequest
-	16,  // 92: quicbaas.v1.QuicBaaS.Delete:input_type -> quicbaas.v1.DeleteRequest
-	18,  // 93: quicbaas.v1.QuicBaaS.List:input_type -> quicbaas.v1.ListRequest
-	20,  // 94: quicbaas.v1.QuicBaaS.ListEntityTypes:input_type -> quicbaas.v1.ListEntityTypesRequest
-	23,  // 95: quicbaas.v1.QuicBaaS.Watch:input_type -> quicbaas.v1.WatchRequest
-	26,  // 96: quicbaas.v1.QuicBaaS.Query:input_type -> quicbaas.v1.QueryRequest
-	28,  // 97: quicbaas.v1.QuicBaaS.ScanIndex:input_type -> quicbaas.v1.ScanRequest
-	30,  // 98: quicbaas.v1.QuicBaaS.ClusterStatus:input_type -> quicbaas.v1.ClusterStatusRequest
-	34,  // 99: quicbaas.v1.QuicBaaS.GetLeader:input_type -> quicbaas.v1.GetLeaderRequest
-	170, // 100: quicbaas.v1.QuicBaaS.AddNode:input_type -> quicbaas.v1.AddNodeRequest
-	171, // 101: quicbaas.v1.QuicBaaS.RemoveNode:input_type -> quicbaas.v1.RemoveNodeRequest
-	172, // 102: quicbaas.v1.QuicBaaS.CreateShard:input_type -> quicbaas.v1.CreateShardRequest
-	36,  // 103: quicbaas.v1.QuicBaaS.Aggregate:input_type -> quicbaas.v1.AggregateRequest
-	39,  // 104: quicbaas.v1.QuicBaaS.TimeSeriesQuery:input_type -> quicbaas.v1.TimeSeriesQueryRequest
-	135, // 105: quicbaas.v1.QuicBaaS.TSWritePoint:input_type -> quicbaas.v1.TSWritePointRequest
-	137, // 106: quicbaas.v1.QuicBaaS.TSWriteBatch:input_type -> quicbaas.v1.TSWriteBatchRequest
-	139, // 107: quicbaas.v1.QuicBaaS.TSQuery:input_type -> quicbaas.v1.TSQueryRequest
-	142, // 108: quicbaas.v1.QuicBaaS.TSDeleteSeries:input_type -> quicbaas.v1.TSDeleteSeriesRequest
-	144, // 109: quicbaas.v1.QuicBaaS.TSGetRetentionPolicy:input_type -> quicbaas.v1.TSGetRetentionPolicyRequest
-	146, // 110: quicbaas.v1.QuicBaaS.TSSetRetentionPolicy:input_type -> quicbaas.v1.TSSetRetentionPolicyRequest
-	148, // 111: quicbaas.v1.QuicBaaS.TSListMetrics:input_type -> quicbaas.v1.TSListMetricsRequest
-	42,  // 112: quicbaas.v1.QuicBaaS.BatchPut:input_type -> quicbaas.v1.BatchPutRequest
-	44,  // 113: quicbaas.v1.QuicBaaS.BatchGet:input_type -> quicbaas.v1.BatchGetRequest
-	46,  // 114: quicbaas.v1.QuicBaaS.BatchDelete:input_type -> quicbaas.v1.BatchDeleteRequest
-	49,  // 115: quicbaas.v1.QuicBaaS.BatchExecute:input_type -> quicbaas.v1.BatchExecuteRequest
-	52,  // 116: quicbaas.v1.QuicBaaS.StreamBatchPut:input_type -> quicbaas.v1.StreamBatchPutRequest
-	65,  // 117: quicbaas.v1.QuicBaaS.Transaction:input_type -> quicbaas.v1.TransactionRequest
-	60,  // 118: quicbaas.v1.QuicBaaS.Health:input_type -> quicbaas.v1.HealthRequest
-	68,  // 119: quicbaas.v1.QuicBaaS.CreateBackup:input_type -> quicbaas.v1.CreateBackupRequest
-	70,  // 120: quicbaas.v1.QuicBaaS.ListBackups:input_type -> quicbaas.v1.ListBackupsRequest
-	73,  // 121: quicbaas.v1.QuicBaaS.RestoreBackup:input_type -> quicbaas.v1.RestoreBackupRequest
-	75,  // 122: quicbaas.v1.QuicBaaS.DeleteBackup:input_type -> quicbaas.v1.DeleteBackupRequest
-	77,  // 123: quicbaas.v1.QuicBaaS.VerifyBackup:input_type -> quicbaas.v1.VerifyBackupRequest
-	79,  // 124: quicbaas.v1.QuicBaaS.Login:input_type -> quicbaas.v1.LoginRequest
-	81,  // 125: quicbaas.v1.QuicBaaS.Logout:input_type -> quicbaas.v1.LogoutRequest
-	83,  // 126: quicbaas.v1.QuicBaaS.RefreshToken:input_type -> quicbaas.v1.RefreshTokenRequest
-	85,  // 127: quicbaas.v1.QuicBaaS.ValidateToken:input_type -> quicbaas.v1.ValidateTokenRequest
-	87,  // 128: quicbaas.v1.QuicBaaS.IntrospectToken:input_type -> quicbaas.v1.IntrospectTokenRequest
-	89,  // 129: quicbaas.v1.QuicBaaS.CreateRole:input_type -> quicbaas.v1.CreateRoleRequest
-	92,  // 130: quicbaas.v1.QuicBaaS.DeleteRole:input_type -> quicbaas.v1.DeleteRoleRequest
-	94,  // 131: quicbaas.v1.QuicBaaS.ListRoles:input_type -> quicbaas.v1.ListRolesRequest
-	97,  // 132: quicbaas.v1.QuicBaaS.AssignRole:input_type -> quicbaas.v1.AssignRoleRequest
-	99,  // 133: quicbaas.v1.QuicBaaS.RevokeRole:input_type -> quicbaas.v1.RevokeRoleRequest
-	101, // 134: quicbaas.v1.QuicBaaS.MigrateData:input_type -> quicbaas.v1.MigrateDataRequest
-	103, // 135: quicbaas.v1.QuicBaaS.GetMigrationProgress:input_type -> quicbaas.v1.GetMigrationProgressRequest
-	105, // 136: quicbaas.v1.QuicBaaS.RebalanceCluster:input_type -> quicbaas.v1.RebalanceClusterRequest
-	107, // 137: quicbaas.v1.QuicBaaS.GetRebalanceProgress:input_type -> quicbaas.v1.GetRebalanceProgressRequest
-	109, // 138: quicbaas.v1.QuicBaaS.ReplaceNode:input_type -> quicbaas.v1.ReplaceNodeRequest
-	111, // 139: quicbaas.v1.QuicBaaS.UpgradeNode:input_type -> quicbaas.v1.UpgradeNodeRequest
-	113, // 140: quicbaas.v1.QuicBaaS.GetUpgradeStatus:input_type -> quicbaas.v1.GetUpgradeStatusRequest
-	115, // 141: quicbaas.v1.QuicBaaS.GetCacheStats:input_type -> quicbaas.v1.GetCacheStatsRequest
-	117, // 142: quicbaas.v1.QuicBaaS.ClearCache:input_type -> quicbaas.v1.ClearCacheRequest
-	119, // 143: quicbaas.v1.QuicBaaS.GetCacheConfig:input_type -> quicbaas.v1.GetCacheConfigRequest
-	121, // 144: quicbaas.v1.QuicBaaS.UpdateCacheConfig:input_type -> quicbaas.v1.UpdateCacheConfigRequest
-	123, // 145: quicbaas.v1.QuicBaaS.SealStatus:input_type -> quicbaas.v1.SealStatusRequest
-	125, // 146: quicbaas.v1.QuicBaaS.SealInit:input_type -> quicbaas.v1.SealInitRequest
-	127, // 147: quicbaas.v1.QuicBaaS.Unseal:input_type -> quicbaas.v1.UnsealRequest
-	129, // 148: quicbaas.v1.QuicBaaS.Seal:input_type -> quicbaas.v1.SealRequest
-	131, // 149: quicbaas.v1.QuicBaaS.SealRekey:input_type -> quicbaas.v1.SealRekeyRequest
-	13,  // 150: quicbaas.v1.QuicBaaS.Put:output_type -> quicbaas.v1.PutResponse
-	15,  // 151: quicbaas.v1.QuicBaaS.Get:output_type -> quicbaas.v1.GetResponse
-	17,  // 152: quicbaas.v1.QuicBaaS.Delete:output_type -> quicbaas.v1.DeleteResponse
-	19,  // 153: quicbaas.v1.QuicBaaS.List:output_type -> quicbaas.v1.ListResponse
-	21,  // 154: quicbaas.v1.QuicBaaS.ListEntityTypes:output_type -> quicbaas.v1.ListEntityTypesResponse
-	25,  // 155: quicbaas.v1.QuicBaaS.Watch:output_type -> quicbaas.v1.WatchResponse
-	27,  // 156: quicbaas.v1.QuicBaaS.Query:output_type -> quicbaas.v1.QueryResponse
-	29,  // 157: quicbaas.v1.QuicBaaS.ScanIndex:output_type -> quicbaas.v1.ScanResponse
-	31,  // 158: quicbaas.v1.QuicBaaS.ClusterStatus:output_type -> quicbaas.v1.ClusterStatusResponse
-	35,  // 159: quicbaas.v1.QuicBaaS.GetLeader:output_type -> quicbaas.v1.GetLeaderResponse
-	173, // 160: quicbaas.v1.QuicBaaS.AddNode:output_type -> quicbaas.v1.AddNodeResponse
-	174, // 161: quicbaas.v1.QuicBaaS.RemoveNode:output_type -> quicbaas.v1.RemoveNodeResponse
-	175, // 162: quicbaas.v1.QuicBaaS.CreateShard:output_type -> quicbaas.v1.CreateShardResponse
-	37,  // 163: quicbaas.v1.QuicBaaS.Aggregate:output_type -> quicbaas.v1.AggregateResponse
-	40,  // 164: quicbaas.v1.QuicBaaS.TimeSeriesQuery:output_type -> quicbaas.v1.TimeSeriesQueryResponse
-	136, // 165: quicbaas.v1.QuicBaaS.TSWritePoint:output_type -> quicbaas.v1.TSWritePointResponse
-	138, // 166: quicbaas.v1.QuicBaaS.TSWriteBatch:output_type -> quicbaas.v1.TSWriteBatchResponse
-	141, // 167: quicbaas.v1.QuicBaaS.TSQuery:output_type -> quicbaas.v1.TSQueryResponse
-	143, // 168: quicbaas.v1.QuicBaaS.TSDeleteSeries:output_type -> quicbaas.v1.TSDeleteSeriesResponse
-	145, // 169: quicbaas.v1.QuicBaaS.TSGetRetentionPolicy:output_type -> quicbaas.v1.TSGetRetentionPolicyResponse
-	147, // 170: quicbaas.v1.QuicBaaS.TSSetRetentionPolicy:output_type -> quicbaas.v1.TSSetRetentionPolicyResponse
-	149, // 171: quicbaas.v1.QuicBaaS.TSListMetrics:output_type -> quicbaas.v1.TSListMetricsResponse
-	43,  // 172: quicbaas.v1.QuicBaaS.BatchPut:output_type -> quicbaas.v1.BatchPutResponse
-	45,  // 173: quicbaas.v1.QuicBaaS.BatchGet:output_type -> quicbaas.v1.BatchGetResponse
-	47,  // 174: quicbaas.v1.QuicBaaS.BatchDelete:output_type -> quicbaas.v1.BatchDeleteResponse
-	51,  // 175: quicbaas.v1.QuicBaaS.BatchExecute:output_type -> quicbaas.v1.BatchExecuteResponse
-	57,  // 176: quicbaas.v1.QuicBaaS.StreamBatchPut:output_type -> quicbaas.v1.StreamBatchPutResponse
-	67,  // 177: quicbaas.v1.QuicBaaS.Transaction:output_type -> quicbaas.v1.TransactionResponse
-	61,  // 178: quicbaas.v1.QuicBaaS.Health:output_type -> quicbaas.v1.HealthResponse
-	69,  // 179: quicbaas.v1.QuicBaaS.CreateBackup:output_type -> quicbaas.v1.CreateBackupResponse
-	71,  // 180: quicbaas.v1.QuicBaaS.ListBackups:output_type -> quicbaas.v1.ListBackupsResponse
-	74,  // 181: quicbaas.v1.QuicBaaS.RestoreBackup:output_type -> quicbaas.v1.RestoreBackupResponse
-	76,  // 182: quicbaas.v1.QuicBaaS.DeleteBackup:output_type -> quicbaas.v1.DeleteBackupResponse
-	78,  // 183: quicbaas.v1.QuicBaaS.VerifyBackup:output_type -> quicbaas.v1.VerifyBackupResponse
-	80,  // 184: quicbaas.v1.QuicBaaS.Login:output_type -> quicbaas.v1.LoginResponse
-	82,  // 185: quicbaas.v1.QuicBaaS.Logout:output_type -> quicbaas.v1.LogoutResponse
-	84,  // 186: quicbaas.v1.QuicBaaS.RefreshToken:output_type -> quicbaas.v1.RefreshTokenResponse
-	86,  // 187: quicbaas.v1.QuicBaaS.ValidateToken:output_type -> quicbaas.v1.ValidateTokenResponse
-	88,  // 188: quicbaas.v1.QuicBaaS.IntrospectToken:output_type -> quicbaas.v1.IntrospectTokenResponse
-	91,  // 189: quicbaas.v1.QuicBaaS.CreateRole:output_type -> quicbaas.v1.CreateRoleResponse
-	93,  // 190: quicbaas.v1.QuicBaaS.DeleteRole:output_type -> quicbaas.v1.DeleteRoleResponse
-	95,  // 191: quicbaas.v1.QuicBaaS.ListRoles:output_type -> quicbaas.v1.ListRolesResponse
-	98,  // 192: quicbaas.v1.QuicBaaS.AssignRole:output_type -> quicbaas.v1.AssignRoleResponse
-	100, // 193: quicbaas.v1.QuicBaaS.RevokeRole:output_type -> quicbaas.v1.RevokeRoleResponse
-	102, // 194: quicbaas.v1.QuicBaaS.MigrateData:output_type -> quicbaas.v1.MigrateDataResponse
-	104, // 195: quicbaas.v1.QuicBaaS.GetMigrationProgress:output_type -> quicbaas.v1.GetMigrationProgressResponse
-	106, // 196: quicbaas.v1.QuicBaaS.RebalanceCluster:output_type -> quicbaas.v1.RebalanceClusterResponse
-	108, // 197: quicbaas.v1.QuicBaaS.GetRebalanceProgress:output_type -> quicbaas.v1.GetRebalanceProgressResponse
-	110, // 198: quicbaas.v1.QuicBaaS.ReplaceNode:output_type -> quicbaas.v1.ReplaceNodeResponse
-	112, // 199: quicbaas.v1.QuicBaaS.UpgradeNode:output_type -> quicbaas.v1.UpgradeNodeResponse
-	114, // 200: quicbaas.v1.QuicBaaS.GetUpgradeStatus:output_type -> quicbaas.v1.GetUpgradeStatusResponse
-	116, // 201: quicbaas.v1.QuicBaaS.GetCacheStats:output_type -> quicbaas.v1.GetCacheStatsResponse
-	118, // 202: quicbaas.v1.QuicBaaS.ClearCache:output_type -> quicbaas.v1.ClearCacheResponse
-	120, // 203: quicbaas.v1.QuicBaaS.GetCacheConfig:output_type -> quicbaas.v1.GetCacheConfigResponse
-	122, // 204: quicbaas.v1.QuicBaaS.UpdateCacheConfig:output_type -> quicbaas.v1.UpdateCacheConfigResponse
-	124, // 205: quicbaas.v1.QuicBaaS.SealStatus:output_type -> quicbaas.v1.SealStatusResponse
-	126, // 206: quicbaas.v1.QuicBaaS.SealInit:output_type -> quicbaas.v1.SealInitResponse
-	128, // 207: quicbaas.v1.QuicBaaS.Unseal:output_type -> quicbaas.v1.UnsealResponse
-	130, // 208: quicbaas.v1.QuicBaaS.Seal:output_type -> quicbaas.v1.SealResponse
-	132, // 209: quicbaas.v1.QuicBaaS.SealRekey:output_type -> quicbaas.v1.SealRekeyResponse
-	150, // [150:210] is the sub-list for method output_type
-	90,  // [90:150] is the sub-list for method input_type
-	90,  // [90:90] is the sub-list for extension type_name
-	90,  // [90:90] is the sub-list for extension extendee
-	0,   // [0:90] is the sub-list for field type_name
+	150, // 70: quicbaas.v1.BackupInfo.tags:type_name -> quicbaas.v1.BackupInfo.TagsEntry
+	89,  // 71: quicbaas.v1.CreateRoleRequest.permissions:type_name -> quicbaas.v1.Permission
+	95,  // 72: quicbaas.v1.ListRolesResponse.roles:type_name -> quicbaas.v1.RoleInfo
+	89,  // 73: quicbaas.v1.RoleInfo.permissions:type_name -> quicbaas.v1.Permission
+	151, // 74: quicbaas.v1.RebalanceClusterRequest.target_distribution:type_name -> quicbaas.v1.RebalanceClusterRequest.TargetDistributionEntry
+	152, // 75: quicbaas.v1.TSDataPoint.tags:type_name -> quicbaas.v1.TSDataPoint.TagsEntry
+	153, // 76: quicbaas.v1.TSWritePointRequest.tags:type_name -> quicbaas.v1.TSWritePointRequest.TagsEntry
+	122, // 77: quicbaas.v1.TSWriteBatchRequest.points:type_name -> quicbaas.v1.TSDataPoint
+	154, // 78: quicbaas.v1.TSQueryRequest.tags:type_name -> quicbaas.v1.TSQueryRequest.TagsEntry
+	155, // 79: quicbaas.v1.TSGroupedResult.tags:type_name -> quicbaas.v1.TSGroupedResult.TagsEntry
+	122, // 80: quicbaas.v1.TSGroupedResult.points:type_name -> quicbaas.v1.TSDataPoint
+	156, // 81: quicbaas.v1.TSQueryResponse.tags:type_name -> quicbaas.v1.TSQueryResponse.TagsEntry
+	122, // 82: quicbaas.v1.TSQueryResponse.points:type_name -> quicbaas.v1.TSDataPoint
+	129, // 83: quicbaas.v1.TSQueryResponse.grouped_results:type_name -> quicbaas.v1.TSGroupedResult
+	157, // 84: quicbaas.v1.TSDeleteSeriesRequest.tags:type_name -> quicbaas.v1.TSDeleteSeriesRequest.TagsEntry
+	123, // 85: quicbaas.v1.TSGetRetentionPolicyResponse.policy:type_name -> quicbaas.v1.TSRetentionPolicy
+	123, // 86: quicbaas.v1.TSSetRetentionPolicyRequest.policy:type_name -> quicbaas.v1.TSRetentionPolicy
+	158, // 87: quicbaas.v1.TSListMetricsRequest.tags:type_name -> quicbaas.v1.TSListMetricsRequest.TagsEntry
+	61,  // 88: quicbaas.v1.HealthResponse.DetailsEntry.value:type_name -> quicbaas.v1.ComponentHealth
+	11,  // 89: quicbaas.v1.QuicBaaS.Put:input_type -> quicbaas.v1.PutRequest
+	13,  // 90: quicbaas.v1.QuicBaaS.Get:input_type -> quicbaas.v1.GetRequest
+	15,  // 91: quicbaas.v1.QuicBaaS.Delete:input_type -> quicbaas.v1.DeleteRequest
+	17,  // 92: quicbaas.v1.QuicBaaS.List:input_type -> quicbaas.v1.ListRequest
+	19,  // 93: quicbaas.v1.QuicBaaS.ListEntityTypes:input_type -> quicbaas.v1.ListEntityTypesRequest
+	22,  // 94: quicbaas.v1.QuicBaaS.Watch:input_type -> quicbaas.v1.WatchRequest
+	25,  // 95: quicbaas.v1.QuicBaaS.Query:input_type -> quicbaas.v1.QueryRequest
+	27,  // 96: quicbaas.v1.QuicBaaS.ScanIndex:input_type -> quicbaas.v1.ScanRequest
+	29,  // 97: quicbaas.v1.QuicBaaS.ClusterStatus:input_type -> quicbaas.v1.ClusterStatusRequest
+	33,  // 98: quicbaas.v1.QuicBaaS.GetLeader:input_type -> quicbaas.v1.GetLeaderRequest
+	159, // 99: quicbaas.v1.QuicBaaS.AddNode:input_type -> quicbaas.v1.AddNodeRequest
+	160, // 100: quicbaas.v1.QuicBaaS.RemoveNode:input_type -> quicbaas.v1.RemoveNodeRequest
+	161, // 101: quicbaas.v1.QuicBaaS.CreateShard:input_type -> quicbaas.v1.CreateShardRequest
+	35,  // 102: quicbaas.v1.QuicBaaS.Aggregate:input_type -> quicbaas.v1.AggregateRequest
+	38,  // 103: quicbaas.v1.QuicBaaS.TimeSeriesQuery:input_type -> quicbaas.v1.TimeSeriesQueryRequest
+	124, // 104: quicbaas.v1.QuicBaaS.TSWritePoint:input_type -> quicbaas.v1.TSWritePointRequest
+	126, // 105: quicbaas.v1.QuicBaaS.TSWriteBatch:input_type -> quicbaas.v1.TSWriteBatchRequest
+	128, // 106: quicbaas.v1.QuicBaaS.TSQuery:input_type -> quicbaas.v1.TSQueryRequest
+	131, // 107: quicbaas.v1.QuicBaaS.TSDeleteSeries:input_type -> quicbaas.v1.TSDeleteSeriesRequest
+	133, // 108: quicbaas.v1.QuicBaaS.TSGetRetentionPolicy:input_type -> quicbaas.v1.TSGetRetentionPolicyRequest
+	135, // 109: quicbaas.v1.QuicBaaS.TSSetRetentionPolicy:input_type -> quicbaas.v1.TSSetRetentionPolicyRequest
+	137, // 110: quicbaas.v1.QuicBaaS.TSListMetrics:input_type -> quicbaas.v1.TSListMetricsRequest
+	41,  // 111: quicbaas.v1.QuicBaaS.BatchPut:input_type -> quicbaas.v1.BatchPutRequest
+	43,  // 112: quicbaas.v1.QuicBaaS.BatchGet:input_type -> quicbaas.v1.BatchGetRequest
+	45,  // 113: quicbaas.v1.QuicBaaS.BatchDelete:input_type -> quicbaas.v1.BatchDeleteRequest
+	48,  // 114: quicbaas.v1.QuicBaaS.BatchExecute:input_type -> quicbaas.v1.BatchExecuteRequest
+	51,  // 115: quicbaas.v1.QuicBaaS.StreamBatchPut:input_type -> quicbaas.v1.StreamBatchPutRequest
+	64,  // 116: quicbaas.v1.QuicBaaS.Transaction:input_type -> quicbaas.v1.TransactionRequest
+	59,  // 117: quicbaas.v1.QuicBaaS.Health:input_type -> quicbaas.v1.HealthRequest
+	67,  // 118: quicbaas.v1.QuicBaaS.CreateBackup:input_type -> quicbaas.v1.CreateBackupRequest
+	69,  // 119: quicbaas.v1.QuicBaaS.ListBackups:input_type -> quicbaas.v1.ListBackupsRequest
+	72,  // 120: quicbaas.v1.QuicBaaS.RestoreBackup:input_type -> quicbaas.v1.RestoreBackupRequest
+	74,  // 121: quicbaas.v1.QuicBaaS.DeleteBackup:input_type -> quicbaas.v1.DeleteBackupRequest
+	76,  // 122: quicbaas.v1.QuicBaaS.VerifyBackup:input_type -> quicbaas.v1.VerifyBackupRequest
+	78,  // 123: quicbaas.v1.QuicBaaS.Login:input_type -> quicbaas.v1.LoginRequest
+	80,  // 124: quicbaas.v1.QuicBaaS.Logout:input_type -> quicbaas.v1.LogoutRequest
+	82,  // 125: quicbaas.v1.QuicBaaS.RefreshToken:input_type -> quicbaas.v1.RefreshTokenRequest
+	84,  // 126: quicbaas.v1.QuicBaaS.ValidateToken:input_type -> quicbaas.v1.ValidateTokenRequest
+	86,  // 127: quicbaas.v1.QuicBaaS.IntrospectToken:input_type -> quicbaas.v1.IntrospectTokenRequest
+	88,  // 128: quicbaas.v1.QuicBaaS.CreateRole:input_type -> quicbaas.v1.CreateRoleRequest
+	91,  // 129: quicbaas.v1.QuicBaaS.DeleteRole:input_type -> quicbaas.v1.DeleteRoleRequest
+	93,  // 130: quicbaas.v1.QuicBaaS.ListRoles:input_type -> quicbaas.v1.ListRolesRequest
+	96,  // 131: quicbaas.v1.QuicBaaS.AssignRole:input_type -> quicbaas.v1.AssignRoleRequest
+	98,  // 132: quicbaas.v1.QuicBaaS.RevokeRole:input_type -> quicbaas.v1.RevokeRoleRequest
+	100, // 133: quicbaas.v1.QuicBaaS.MigrateData:input_type -> quicbaas.v1.MigrateDataRequest
+	102, // 134: quicbaas.v1.QuicBaaS.GetMigrationProgress:input_type -> quicbaas.v1.GetMigrationProgressRequest
+	104, // 135: quicbaas.v1.QuicBaaS.RebalanceCluster:input_type -> quicbaas.v1.RebalanceClusterRequest
+	106, // 136: quicbaas.v1.QuicBaaS.GetRebalanceProgress:input_type -> quicbaas.v1.GetRebalanceProgressRequest
+	108, // 137: quicbaas.v1.QuicBaaS.ReplaceNode:input_type -> quicbaas.v1.ReplaceNodeRequest
+	110, // 138: quicbaas.v1.QuicBaaS.UpgradeNode:input_type -> quicbaas.v1.UpgradeNodeRequest
+	112, // 139: quicbaas.v1.QuicBaaS.GetUpgradeStatus:input_type -> quicbaas.v1.GetUpgradeStatusRequest
+	114, // 140: quicbaas.v1.QuicBaaS.GetCacheStats:input_type -> quicbaas.v1.GetCacheStatsRequest
+	116, // 141: quicbaas.v1.QuicBaaS.ClearCache:input_type -> quicbaas.v1.ClearCacheRequest
+	118, // 142: quicbaas.v1.QuicBaaS.GetCacheConfig:input_type -> quicbaas.v1.GetCacheConfigRequest
+	120, // 143: quicbaas.v1.QuicBaaS.UpdateCacheConfig:input_type -> quicbaas.v1.UpdateCacheConfigRequest
+	12,  // 144: quicbaas.v1.QuicBaaS.Put:output_type -> quicbaas.v1.PutResponse
+	14,  // 145: quicbaas.v1.QuicBaaS.Get:output_type -> quicbaas.v1.GetResponse
+	16,  // 146: quicbaas.v1.QuicBaaS.Delete:output_type -> quicbaas.v1.DeleteResponse
+	18,  // 147: quicbaas.v1.QuicBaaS.List:output_type -> quicbaas.v1.ListResponse
+	20,  // 148: quicbaas.v1.QuicBaaS.ListEntityTypes:output_type -> quicbaas.v1.ListEntityTypesResponse
+	24,  // 149: quicbaas.v1.QuicBaaS.Watch:output_type -> quicbaas.v1.WatchResponse
+	26,  // 150: quicbaas.v1.QuicBaaS.Query:output_type -> quicbaas.v1.QueryResponse
+	28,  // 151: quicbaas.v1.QuicBaaS.ScanIndex:output_type -> quicbaas.v1.ScanResponse
+	30,  // 152: quicbaas.v1.QuicBaaS.ClusterStatus:output_type -> quicbaas.v1.ClusterStatusResponse
+	34,  // 153: quicbaas.v1.QuicBaaS.GetLeader:output_type -> quicbaas.v1.GetLeaderResponse
+	162, // 154: quicbaas.v1.QuicBaaS.AddNode:output_type -> quicbaas.v1.AddNodeResponse
+	163, // 155: quicbaas.v1.QuicBaaS.RemoveNode:output_type -> quicbaas.v1.RemoveNodeResponse
+	164, // 156: quicbaas.v1.QuicBaaS.CreateShard:output_type -> quicbaas.v1.CreateShardResponse
+	36,  // 157: quicbaas.v1.QuicBaaS.Aggregate:output_type -> quicbaas.v1.AggregateResponse
+	39,  // 158: quicbaas.v1.QuicBaaS.TimeSeriesQuery:output_type -> quicbaas.v1.TimeSeriesQueryResponse
+	125, // 159: quicbaas.v1.QuicBaaS.TSWritePoint:output_type -> quicbaas.v1.TSWritePointResponse
+	127, // 160: quicbaas.v1.QuicBaaS.TSWriteBatch:output_type -> quicbaas.v1.TSWriteBatchResponse
+	130, // 161: quicbaas.v1.QuicBaaS.TSQuery:output_type -> quicbaas.v1.TSQueryResponse
+	132, // 162: quicbaas.v1.QuicBaaS.TSDeleteSeries:output_type -> quicbaas.v1.TSDeleteSeriesResponse
+	134, // 163: quicbaas.v1.QuicBaaS.TSGetRetentionPolicy:output_type -> quicbaas.v1.TSGetRetentionPolicyResponse
+	136, // 164: quicbaas.v1.QuicBaaS.TSSetRetentionPolicy:output_type -> quicbaas.v1.TSSetRetentionPolicyResponse
+	138, // 165: quicbaas.v1.QuicBaaS.TSListMetrics:output_type -> quicbaas.v1.TSListMetricsResponse
+	42,  // 166: quicbaas.v1.QuicBaaS.BatchPut:output_type -> quicbaas.v1.BatchPutResponse
+	44,  // 167: quicbaas.v1.QuicBaaS.BatchGet:output_type -> quicbaas.v1.BatchGetResponse
+	46,  // 168: quicbaas.v1.QuicBaaS.BatchDelete:output_type -> quicbaas.v1.BatchDeleteResponse
+	50,  // 169: quicbaas.v1.QuicBaaS.BatchExecute:output_type -> quicbaas.v1.BatchExecuteResponse
+	56,  // 170: quicbaas.v1.QuicBaaS.StreamBatchPut:output_type -> quicbaas.v1.StreamBatchPutResponse
+	66,  // 171: quicbaas.v1.QuicBaaS.Transaction:output_type -> quicbaas.v1.TransactionResponse
+	60,  // 172: quicbaas.v1.QuicBaaS.Health:output_type -> quicbaas.v1.HealthResponse
+	68,  // 173: quicbaas.v1.QuicBaaS.CreateBackup:output_type -> quicbaas.v1.CreateBackupResponse
+	70,  // 174: quicbaas.v1.QuicBaaS.ListBackups:output_type -> quicbaas.v1.ListBackupsResponse
+	73,  // 175: quicbaas.v1.QuicBaaS.RestoreBackup:output_type -> quicbaas.v1.RestoreBackupResponse
+	75,  // 176: quicbaas.v1.QuicBaaS.DeleteBackup:output_type -> quicbaas.v1.DeleteBackupResponse
+	77,  // 177: quicbaas.v1.QuicBaaS.VerifyBackup:output_type -> quicbaas.v1.VerifyBackupResponse
+	79,  // 178: quicbaas.v1.QuicBaaS.Login:output_type -> quicbaas.v1.LoginResponse
+	81,  // 179: quicbaas.v1.QuicBaaS.Logout:output_type -> quicbaas.v1.LogoutResponse
+	83,  // 180: quicbaas.v1.QuicBaaS.RefreshToken:output_type -> quicbaas.v1.RefreshTokenResponse
+	85,  // 181: quicbaas.v1.QuicBaaS.ValidateToken:output_type -> quicbaas.v1.ValidateTokenResponse
+	87,  // 182: quicbaas.v1.QuicBaaS.IntrospectToken:output_type -> quicbaas.v1.IntrospectTokenResponse
+	90,  // 183: quicbaas.v1.QuicBaaS.CreateRole:output_type -> quicbaas.v1.CreateRoleResponse
+	92,  // 184: quicbaas.v1.QuicBaaS.DeleteRole:output_type -> quicbaas.v1.DeleteRoleResponse
+	94,  // 185: quicbaas.v1.QuicBaaS.ListRoles:output_type -> quicbaas.v1.ListRolesResponse
+	97,  // 186: quicbaas.v1.QuicBaaS.AssignRole:output_type -> quicbaas.v1.AssignRoleResponse
+	99,  // 187: quicbaas.v1.QuicBaaS.RevokeRole:output_type -> quicbaas.v1.RevokeRoleResponse
+	101, // 188: quicbaas.v1.QuicBaaS.MigrateData:output_type -> quicbaas.v1.MigrateDataResponse
+	103, // 189: quicbaas.v1.QuicBaaS.GetMigrationProgress:output_type -> quicbaas.v1.GetMigrationProgressResponse
+	105, // 190: quicbaas.v1.QuicBaaS.RebalanceCluster:output_type -> quicbaas.v1.RebalanceClusterResponse
+	107, // 191: quicbaas.v1.QuicBaaS.GetRebalanceProgress:output_type -> quicbaas.v1.GetRebalanceProgressResponse
+	109, // 192: quicbaas.v1.QuicBaaS.ReplaceNode:output_type -> quicbaas.v1.ReplaceNodeResponse
+	111, // 193: quicbaas.v1.QuicBaaS.UpgradeNode:output_type -> quicbaas.v1.UpgradeNodeResponse
+	113, // 194: quicbaas.v1.QuicBaaS.GetUpgradeStatus:output_type -> quicbaas.v1.GetUpgradeStatusResponse
+	115, // 195: quicbaas.v1.QuicBaaS.GetCacheStats:output_type -> quicbaas.v1.GetCacheStatsResponse
+	117, // 196: quicbaas.v1.QuicBaaS.ClearCache:output_type -> quicbaas.v1.ClearCacheResponse
+	119, // 197: quicbaas.v1.QuicBaaS.GetCacheConfig:output_type -> quicbaas.v1.GetCacheConfigResponse
+	121, // 198: quicbaas.v1.QuicBaaS.UpdateCacheConfig:output_type -> quicbaas.v1.UpdateCacheConfigResponse
+	144, // [144:199] is the sub-list for method output_type
+	89,  // [89:144] is the sub-list for method input_type
+	89,  // [89:89] is the sub-list for extension type_name
+	89,  // [89:89] is the sub-list for extension extendee
+	0,   // [0:89] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_quicbaas_proto_init() }
@@ -11581,8 +10788,8 @@ func file_api_proto_quicbaas_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_quicbaas_proto_rawDesc), len(file_api_proto_quicbaas_proto_rawDesc)),
-			NumEnums:      12,
-			NumMessages:   158,
+			NumEnums:      11,
+			NumMessages:   148,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -81,10 +81,11 @@ func runFakeTool(args []string) int {
 		}
 		return 0
 	case args[0] == "docker" && len(args) > 1 && args[1] == "build":
-		// A `--secret id=...,env=NAME` makes real docker read the
-		// secret's value from docker's own process environment. This
-		// fake stands in for that lookup, so a test can prove
-		// the Makefile actually exported the variable down to this process rather than merely naming it on the command line.
+		// A `--secret id=<id>,env=NAME` makes real docker read the secret's
+		// value from its own process environment. This fake stands in for
+		// that lookup, so a test can prove the Makefile actually exported
+		// the variable down to this process rather than merely naming it on
+		// the command line.
 		for _, name := range []string{"DEVCACHE_GOPROXY", "DEVCACHE_NPM_REGISTRY"} {
 			if v, ok := os.LookupEnv(name); ok {
 				fmt.Fprintln(logFile, "ENV "+name+"="+v)
@@ -151,7 +152,15 @@ func runPushTarget(t *testing.T, registry string, env ...string) pushRun {
 		args = append(args, "WORKER_IMAGE_REGISTRY="+registry)
 	}
 	cmd := exec.CommandContext(t.Context(), "make", args...)
-	cmd.Env = append(environWithout("WORKER_IMAGE_REGISTRY"), append([]string{fakeToolEnv + "=1", fakeLogEnv + "=" + logPath}, env...)...)
+	// push-worker-image refuses any DEVCACHE_* in its environment, so the
+	// host's own dev caches are stripped; a test that wants one passes it in env.
+	var base []string
+	for _, kv := range environWithout("WORKER_IMAGE_REGISTRY") {
+		if !strings.HasPrefix(kv, "DEVCACHE_") {
+			base = append(base, kv)
+		}
+	}
+	cmd.Env = append(base, append([]string{fakeToolEnv + "=1", fakeLogEnv + "=" + logPath}, env...)...)
 	out, err := cmd.CombinedOutput()
 	run := pushRun{output: string(out), err: err}
 	if raw, readErr := os.ReadFile(logPath); readErr == nil {

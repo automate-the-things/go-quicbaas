@@ -39,6 +39,7 @@ declare -A SOURCES=(
 	[SHELLCHECK_VERSION]="github:koalaman/shellcheck"
 	[OPENCODE_VERSION]="github:anomalyco/opencode"
 	[GH_VERSION]="github:cli/cli"
+	[GITLEAKS_VERSION]="github:gitleaks/gitleaks"
 	[PROTOC_VERSION]="github:protocolbuffers/protobuf"
 	[UV_VERSION]="github:astral-sh/uv"
 	[CLANGD_VERSION]="github:clangd/clangd"
@@ -186,30 +187,6 @@ check() {
 	echo "current    $name $pin"
 }
 
-# check_npm_floor NAME@VERSION NPM_TARBALL NPM_VERSION: counts the floor
-# obsolete when the npm release in NPM_TARBALL bundles NAME at VERSION or
-# newer, or does not bundle it at all.
-check_npm_floor() {
-	local name="${1%@*}" floor="${1##*@}" manifest bundled
-	checked=$((checked + 1))
-	if ! manifest="$(tar -xzOf "$2" "package/node_modules/$name/package.json" 2>/dev/null)"; then
-		echo "OBSOLETE   NPM_BUNDLED_DEPENDENCY_FLOORS $name: npm $3 no longer bundles it"
-		behind=$((behind + 1))
-		return
-	fi
-	if ! bundled="$(printf '%s\n' "$manifest" | json_string version)" || [ -z "$bundled" ]; then
-		echo "UNREADABLE NPM_BUNDLED_DEPENDENCY_FLOORS $name: no version in npm $3's copy"
-		behind=$((behind + 1))
-		return
-	fi
-	if [ "$(printf '%s\n%s\n' "$floor" "$bundled" | sort -V | sed -n '$p')" = "$bundled" ]; then
-		echo "OBSOLETE   NPM_BUNDLED_DEPENDENCY_FLOORS $name: floor $floor, npm $3 bundles $bundled"
-		behind=$((behind + 1))
-		return
-	fi
-	echo "needed     NPM_BUNDLED_DEPENDENCY_FLOORS $name $floor (npm $3 bundles $bundled)"
-}
-
 declare -A pins=()
 while IFS= read -r line; do
 	case "$line" in
@@ -235,21 +212,6 @@ done
 for floor in ${pins[GO_TOOL_DEPENDENCY_FLOORS]:-}; do
 	check "GO_TOOL_DEPENDENCY_FLOORS ${floor%@*}" "${floor#*@}" "goproxy:${floor%@*}"
 done
-
-if [ -n "${pins[NPM_BUNDLED_DEPENDENCY_FLOORS]:-}" ]; then
-	npm_tarball="$(mktemp)"
-	trap 'rm -f "$npm_tarball"' EXIT
-	if npm_latest="$(latest_npm npm)" && [ -n "$npm_latest" ] &&
-		fetch -o "$npm_tarball" "https://registry.npmjs.org/npm/-/npm-${npm_latest}.tgz"; then
-		for floor in ${pins[NPM_BUNDLED_DEPENDENCY_FLOORS]}; do
-			check_npm_floor "${floor%%=*}" "$npm_tarball" "$npm_latest"
-		done
-	else
-		echo "UNREADABLE NPM_BUNDLED_DEPENDENCY_FLOORS: no tarball for the latest npm"
-		checked=$((checked + 1))
-		behind=$((behind + 1))
-	fi
-fi
 
 if [ "$behind" -ne 0 ]; then
 	echo "$behind of $checked worker toolchain pins are behind, obsolete or unreadable."

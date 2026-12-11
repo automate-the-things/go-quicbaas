@@ -161,9 +161,12 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A create that names roles also needs roles:assign in the target tenant,
-	// mirroring go-qrdb's native AuthorizeRoleAssignmentWriteOnCreate.
-	if len(req.Roles) > 0 && !h.server.authorizePermissionInTenant(w, r, tenantID, "roles", "assign") {
+	// A create that names roles or attributes also needs roles:assign in the
+	// target tenant, mirroring go-qrdb's native
+	// AuthorizeRoleAssignmentWriteOnCreate; an unwired authorizer is
+	// unavailable (503), as main's create check answers it.
+	if (len(req.Roles) > 0 || len(req.Attributes) > 0) &&
+		!h.server.authorizePermissionInTenant(w, r, tenantID, roleAssignmentResource, roleAssignmentAction) {
 		return
 	}
 
@@ -417,6 +420,41 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Any explicit roles array is a role assignment, so it needs roles:assign
+	// on top of the route's users:update, even when it equals the roles the
+	// user holds now: an equality exemption decided on an earlier read would
+	// let a concurrent revocation be undone by this write (Codex 8269). The
+	// list replaces the user's roles, so it can also remove roles and needs
+	// roles:unassign as well; an empty list removes them all.
+	if (req.Roles != nil || req.Attributes != nil) &&
+		!h.authorizeUserWrite(w, r, tenantID, roleAssignmentResource, roleAssignmentAction) {
+		return
+	}
+	if req.Roles != nil &&
+		!h.authorizeUserWrite(w, r, tenantID, roleAssignmentResource, roleUnassignmentAction) {
+		return
+	}
+	// Enabling or disabling the account is a lifecycle change, which gRPC and
+	// the approve and reject routes gate on users:enable and users:disable.
+	enables := (req.Enabled != nil && *req.Enabled) ||
+		(req.Lifecycle != nil && *req.Lifecycle == iam.LifecycleActive)
+	disables := (req.Enabled != nil && !*req.Enabled) ||
+		(req.Lifecycle != nil && *req.Lifecycle != "" && *req.Lifecycle != iam.LifecycleActive)
+	if enables && !h.authorizeUserWrite(w, r, tenantID, "users", "enable") {
+		return
+	}
+	if disables && !h.authorizeUserWrite(w, r, tenantID, "users", "disable") {
+		return
+	}
+	// Changing another user's email, username or sign-in methods is a
+	// credential change (the username is the password-login handle and a
+	// caller-resolution key), which needs the tenant admin grant; a user may
+	// change their own.
+	if (req.Email != nil || req.Username != nil || req.AuthMethods != nil) &&
+		!h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
+		return
+	}
+
 	// Update user
 	opts := iam.UpdateUserOptions{
 		Email:      req.Email,
@@ -443,6 +481,28 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondJSON(w, r, http.StatusOK, user)
+}
+
+// Role assignment is the "roles:assign" permission, the one the AssignRole
+// route declares.
+const (
+	roleAssignmentResource = "roles"
+	roleAssignmentAction   = "assign"
+	roleUnassignmentAction = "unassign"
+)
+
+// authorizeUserWrite reports whether the caller holds resource:action in
+// tenantID, and answers the request when it does not. A user create or update
+// that carries roles or attributes assigns them as surely as AssignRole does,
+// so it needs the same roles:assign: without it, a caller holding only
+// users:update could write the tenant Admin role into its own account (Codex
+// 8243), or the attributes ABAC decides on. An update that enables or
+// disables the account needs users:enable or users:disable, as gRPC and the
+// approve and reject routes ask. The decision is go-qrdb's RBAC authorizer's,
+// the one the route permissions use. It fails closed: no authorizer, or an
+// unavailable one, answers 503; no identity answers 401; a denial answers 403.
+func (h *IAMHandler) authorizeUserWrite(w http.ResponseWriter, r *http.Request, tenantID, resource, action string) bool {
+	return h.server.authorizePermissionInTenant(w, r, tenantID, resource, action)
 }
 
 // DeleteUser handles DELETE /api/v1/tenants/{tenant_id}/users/{user_id} - Delete a user.
@@ -558,6 +618,13 @@ func (h *IAMHandler) AssignRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The route permission reads the token's claims; recheck the caller's
+	// stored grants so a role revoked after the token was minted no longer
+	// assigns roles.
+	if !h.authorizeUserWrite(w, r, tenantID, roleAssignmentResource, roleAssignmentAction) {
+		return
+	}
+
 	// Assign role
 	if err := store.AssignRole(ctx, tenantID, userID, req.RoleID); err != nil {
 		h.server.handleServiceError(w, r, err)
@@ -610,6 +677,11 @@ func (h *IAMHandler) RevokeRole(w http.ResponseWriter, r *http.Request) {
 	if store == nil {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "identity store not initialized"))
+		return
+	}
+
+	// Recheck the caller's stored grants, as AssignRole does.
+	if !h.authorizeUserWrite(w, r, tenantID, roleAssignmentResource, roleUnassignmentAction) {
 		return
 	}
 

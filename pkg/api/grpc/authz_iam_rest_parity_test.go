@@ -59,23 +59,34 @@ var iamRESTParityGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/ValidatePolicy": {"tenants", "create"},
 	// POST /api/v1/admin/impersonation/start
 	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},
+	// POST /api/v1/admin/assignments/
+	"/quicbaas.iam.v1.IAMService/CreateAdminAssignment": {"roles", "assign"},
+	// GET /api/v1/admin/assignments/{assignment_id}
+	"/quicbaas.iam.v1.IAMService/GetAdminAssignment": {"roles", "read"},
+	// PUT /api/v1/admin/assignments/{assignment_id}
+	"/quicbaas.iam.v1.IAMService/UpdateAdminAssignment": {"roles", "assign"},
+	// DELETE /api/v1/admin/assignments/{assignment_id}
+	"/quicbaas.iam.v1.IAMService/DeleteAdminAssignment": {"roles", "unassign"},
+	// GET /api/v1/admin/assignments/
+	"/quicbaas.iam.v1.IAMService/ListAdminAssignments": {"roles", "list"},
 	// POST .../users/{user_id}/gdpr/consent
-	"/quicbaas.iam.v1.IAMService/GrantConsent": {"tenants", "create"},
+	"/quicbaas.iam.v1.IAMService/GrantConsent": {"users", "update"},
 	// PUT .../users/{user_id}/gdpr/consent/{purpose}/withdraw
-	"/quicbaas.iam.v1.IAMService/WithdrawConsent": {"tenants", "create"},
+	"/quicbaas.iam.v1.IAMService/WithdrawConsent": {"users", "update"},
 	// GET .../users/{user_id}/gdpr/consent/{purpose}
-	"/quicbaas.iam.v1.IAMService/GetConsent": {"tenants", "read"},
+	"/quicbaas.iam.v1.IAMService/GetConsent": {"users", "read"},
 	// GET .../users/{user_id}/gdpr/consents
-	"/quicbaas.iam.v1.IAMService/ListUserConsents": {"tenants", "read"},
+	"/quicbaas.iam.v1.IAMService/ListUserConsents": {"users", "read"},
 	// POST .../users/{user_id}/gdpr/export takes tenants:create on REST, but
 	// RequestExport is a deliberate exception: it stays unmapped on gRPC
 	// because the request starts export generation in the background with
 	// no further check (TestIAMGRPCErasureVerbsStayUnmapped).
 	// POST .../users/{user_id}/gdpr/deletion
-	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"tenants", "create"},
-	// PUT .../users/{user_id}; a request naming roles or attributes also
-	// takes roles:assign, a lifecycle write users:enable or users:disable.
-	"/quicbaas.iam.v1.IAMService/UpdateUser": {"tenants", "create"},
+	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"users", "delete"},
+	// PUT .../users/{user_id}; a request naming roles also takes roles:assign
+	// and roles:unassign, attributes roles:assign, a lifecycle write
+	// users:enable or users:disable.
+	"/quicbaas.iam.v1.IAMService/UpdateUser": {"users", "update"},
 }
 
 func TestIAMRESTParityGRPCResourceAndAction(t *testing.T) {
@@ -115,7 +126,7 @@ func TestIAMGRPCRequestExportRefusedForTenantsCreate(t *testing.T) {
 		called = true
 		return "ok", nil
 	}
-	_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), nil,
+	_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("tok"), nil,
 		&grpc.UnaryServerInfo{FullMethod: method}, handler)
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
@@ -124,25 +135,14 @@ func TestIAMGRPCRequestExportRefusedForTenantsCreate(t *testing.T) {
 	assert.Empty(t, authz.asked, "the authorizer must not be asked")
 }
 
-// TestIAMGRPCTenantUncheckedVerbsStayRefused pins the delegated-admin
-// assignment verbs, CheckAdminPermission, EndImpersonation,
-// GetActiveImpersonations, GetExportStatus, CancelDeletion and
-// GetDeletionStatus as unmapped and not public. Each handler looks its object
+// TestIAMGRPCTenantUncheckedVerbsStayRefused pins CheckAdminPermission,
+// EndImpersonation, GetActiveImpersonations, GetExportStatus, CancelDeletion
+// and GetDeletionStatus as unmapped and not public. Each handler looks its object
 // up by ID with no tenant check, so no grant is copied onto it: a caller
 // holding the REST route's grant is still refused, before the authorizer is
 // asked anything.
 func TestIAMGRPCTenantUncheckedVerbsStayRefused(t *testing.T) {
 	restGrants := map[string]string{
-		// POST /api/v1/admin/assignments/
-		"/quicbaas.iam.v1.IAMService/CreateAdminAssignment": "roles:assign",
-		// GET /api/v1/admin/assignments/{assignment_id}
-		"/quicbaas.iam.v1.IAMService/GetAdminAssignment": "roles:read",
-		// PUT /api/v1/admin/assignments/{assignment_id}
-		"/quicbaas.iam.v1.IAMService/UpdateAdminAssignment": "roles:assign",
-		// DELETE /api/v1/admin/assignments/{assignment_id}
-		"/quicbaas.iam.v1.IAMService/DeleteAdminAssignment": "roles:unassign",
-		// GET /api/v1/admin/assignments/
-		"/quicbaas.iam.v1.IAMService/ListAdminAssignments": "roles:list",
 		// POST /api/v1/admin/check-permission
 		"/quicbaas.iam.v1.IAMService/CheckAdminPermission": "permissions:resolve",
 		// POST /api/v1/admin/impersonation/{session_id}/end
@@ -168,7 +168,7 @@ func TestIAMGRPCTenantUncheckedVerbsStayRefused(t *testing.T) {
 				called = true
 				return "ok", nil
 			}
-			_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), nil,
+			_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("tok"), nil,
 				&grpc.UnaryServerInfo{FullMethod: method}, handler)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))

@@ -8,16 +8,9 @@ x-build: &build
   args:
     GO_VERSION: ${GO_VERSION:-}
     GO_IMAGE_DIGEST: ${GO_IMAGE_DIGEST:-}
-  # The module cache is the gobuildproxy secret, never a build arg: an arg's
-  # value is recorded in the image history.
   secrets:
     - gomodauth
-    - gobuildproxy
-
-secrets:
-  # Empty when the caller has no module cache: the build then reads no proxy.
-  gobuildproxy:
-    environment: GO_BUILD_PROXY
+    - goproxy
 
 x-ulimits: &ulimits
   memlock:
@@ -45,6 +38,9 @@ services:
     build:
       <<: *build
       target: integration
+      secrets:
+        - gomodauth
+        - goproxy
       args:
         GO_VERSION: ${GO_VERSION:-}
         GO_IMAGE_DIGEST: ${GO_IMAGE_DIGEST:-}
@@ -61,3 +57,11 @@ services:
     tmpfs:
       - /tmp:exec
     ulimits: *ulimits
+
+# The module cache's address for the image builds' module fetches, as a
+# BuildKit secret: no layer or history entry keeps it, where a build argument
+# would be recorded in history. The Makefile's DEVCONTAINER_BUILD writes it to
+# a private temporary file for each build; any other compose call reads none.
+secrets:
+  goproxy:
+    file: ${DEVCONTAINER_GOPROXY_FILE:-/dev/null}

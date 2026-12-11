@@ -4,9 +4,6 @@
 # docker first on PATH, so the compose and plain docker build paths are proven
 # without a daemon.
 set -euo pipefail
-# A dev cache in the caller's environment would change the build line.
-# shellcheck disable=SC2046
-unset $(compgen -v DEVCACHE_)
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -26,12 +23,19 @@ case $1 in
   image)
     case "$*" in *:toolchain-*) [ "${STUB_HAS_TAG:-}" = 1 ] && exit 0 ;; esac
     exit 1 ;;
-  build) [ "${STUB_BUILD_FAIL:-}" = 1 ] && exit 1; exit 0 ;;
+  build)
+    for a in "$@"; do
+      case $a in id=goproxy,src=*) cat "${a#id=goproxy,src=}" > "$STUB_LOG.goproxy" ;; esac
+    done
+    [ "${STUB_BUILD_FAIL:-}" = 1 ] && exit 1; exit 0 ;;
 esac
 exit 0
 EOF
 chmod +x "$bin/docker"
 : > "$work/gomodauth.env"
+# The caller's own cache variables must not stand in for what a case sets.
+mapfile -t devcache_vars < <(compgen -v DEVCACHE_ || :)
+unset "${devcache_vars[@]}" GO_BUILD_PROXY 2>/dev/null || :
 
 fails=0
 fail() { echo "FAIL: $*" >&2; fails=$((fails + 1)); }
@@ -67,31 +71,48 @@ build docker-build-toolchain-image
 [ -z "$(lines 'build *')" ] || fail "(1) plain docker build ran"
 
 # (2) compose missing: plain docker build with the Dockerfile, build args,
-# secret, target and toolchain tag.
+# secrets, target and toolchain tag.
 newcase plain
+export DEVCACHE_GOPROXY=http://module-cache.invalid:3000
 build docker-build-toolchain-image
+unset DEVCACHE_GOPROXY
 [ "$rc" = 0 ] || fail "(2) make exited $rc: $(tail -n 3 "$work/out")"
 b=$(lines 'build *')
 for want in '-f build/docker/devcontainer/Dockerfile' '--build-arg GO_VERSION=' \
   '--build-arg GO_IMAGE_DIGEST=' \
-  "--secret id=gomodauth,src=$work/gomodauth.env" '--target toolchain' \
-  '-t quicbaas-devcontainer:toolchain-'; do
+  "--secret id=gomodauth,src=$work/gomodauth.env" '--secret id=goproxy,src=' \
+  '--target toolchain' '-t quicbaas-devcontainer:toolchain-'; do
   case $b in *"$want"*) ;; *) fail "(2) docker build lacks '$want': '$b'" ;; esac
 done
+# The module cache's address is a BuildKit secret, never a build argument
+# (a build argument is recorded in the image history), and its file is gone
+# once make returns.
+case $b in *GO_BUILD_PROXY*|*module-cache.invalid*) fail "(2) the module cache is on the build's command line: '$b'" ;; esac
+[ "$(cat "$STUB_LOG.goproxy" 2>/dev/null)" = http://module-cache.invalid:3000 ] \
+  || fail "(2) the goproxy secret does not hold DEVCACHE_GOPROXY"
+gp=${b#*--secret id=goproxy,src=}
+gp=${gp%% *}
+[ -n "$gp" ] && [ ! -e "$gp" ] || fail "(2) the goproxy secret file '$gp' outlived the build"
 [ -z "$(lines 'compose * build*')" ] || fail "(2) compose build ran"
-[[ $(< "$STUB_LOG") != *GO_BUILD_PROXY* ]] || fail "(2) the build still names GO_BUILD_PROXY: '$b'"
-[[ $b != *gobuildproxy* ]] || fail "(2) gobuildproxy secret passed with no DEVCACHE_GOPROXY set: '$b'"
 
-# (2c) compose missing, a module cache set: it reaches the build as the
-# gobuildproxy secret, and its address never appears on the command line.
-newcase devcache
-DEVCACHE_GOPROXY=http://cache.invalid build docker-build-toolchain-image
+# (2c) compose missing, a module cache set: it reaches the build only as the
+# goproxy secret file written from DEVCACHE_GOPROXY, and its value appears in
+# neither the docker command line nor make's output.
+newcase plain-cache
+DEVCACHE_GOPROXY=sentinel-not-an-address build docker-build-toolchain-image
 [ "$rc" = 0 ] || fail "(2c) make exited $rc: $(tail -n 3 "$work/out")"
-log=$(< "$STUB_LOG")
-[[ $log == *'--secret id=gobuildproxy,env=DEVCACHE_GOPROXY'* ]] \
-  || fail "(2c) no gobuildproxy secret: $(tr '\n' ';' < "$STUB_LOG")"
-[[ $log != *cache.invalid* ]] || fail "(2c) the cache address reached the docker command line"
-[[ $(< "$work/out") != *cache.invalid* ]] || fail "(2c) the cache address reached the make output"
+b=$(lines 'build *')
+case $b in
+  *'--secret id=goproxy,src='*) ;;
+  *) fail "(2c) docker build lacks the goproxy secret: '$b'" ;;
+esac
+case $b in *GO_BUILD_PROXY*) fail "(2c) docker build names GO_BUILD_PROXY: '$b'" ;; esac
+if [[ "$(< "$STUB_LOG")" == *sentinel-not-an-address* ]]; then
+  fail "(2c) the cache value reached the docker command line"
+fi
+if [[ "$(< "$work/out")" == *sentinel-not-an-address* ]]; then
+  fail "(2c) the cache value reached make's output"
+fi
 
 # (2b) compose missing, both images: the integration build gets its target
 # and BUILD_TAGS.
