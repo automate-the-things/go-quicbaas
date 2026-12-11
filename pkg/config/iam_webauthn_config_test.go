@@ -140,11 +140,16 @@ func TestIAMWebAuthnConfig_ValidateResolved_RequiresIdentity(t *testing.T) {
 // construction today; the change is only that the operator hears about it at
 // boot instead of losing the WebAuthn surface to a log line.
 func TestIAMWebAuthnConfig_Validate_RPIDShape(t *testing.T) {
+	// IP literals are refused (maintainer decision 2026-12-11): the pinned
+	// storage layer refuses an IP address as the relying-party ID, so the
+	// config refuses it up front.
 	invalid := map[string]string{
 		"scheme included": "https://example.com",
 		"path included":   "example.com/app",
 		"port included":   "example.com:8443",
 		"single label":    "myserver",
+		"ipv4 literal":    "192.0.2.10",
+		"ipv6 literal":    "::1",
 	}
 	for name, rpID := range invalid {
 		t.Run(name, func(t *testing.T) {
@@ -153,18 +158,11 @@ func TestIAMWebAuthnConfig_Validate_RPIDShape(t *testing.T) {
 		})
 	}
 
-	// IP literals are accepted on purpose. Browsers reject them, but
-	// protocol.ValidateRPID does not, the non-browser software authenticator
-	// works with them, and iam_init.go offers an explicit rp_id as the
-	// documented escape hatch for a node whose issuer host is an IP address.
-	// Refusing them here would close that hatch.
 	valid := []string{
 		"example.com",
 		"localhost",
 		"app.example.co.uk",
 		"xn--80ak6aa92e.com",
-		"192.0.2.10",
-		"::1",
 	}
 	for _, rpID := range valid {
 		t.Run("valid/"+rpID, func(t *testing.T) {
