@@ -930,7 +930,7 @@ export class McpBarrierClient implements BarrierClient {
       threshold: req.threshold,
       total_shares: req.total_shares,
     });
-    return { shares: reply.shares ?? [], threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0 };
+    return { threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0, share_count: reply.share_count ?? 0 };
   }
 
   async unsealWithShare(req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> {
@@ -943,20 +943,24 @@ export class McpBarrierClient implements BarrierClient {
 
   // Like initializeShamir, the rekey tool reports the new quorum but no shares.
   async rekey(req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> {
+    requireTLSForSOPIN('mcp', this.session.endpoint, req.so_pin);
     const reply = await this.session.callTool<Partial<BarrierRekeyResponse>>('qrdb_barrier_rekey', {
       threshold: req.threshold,
       total: req.total,
+      ...(req.so_pin ? { so_pin: req.so_pin } : {}),
     });
-    return { shares: reply.shares ?? [], threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0 };
+    return { threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0, share_count: reply.share_count ?? 0 };
   }
 
   // The recovery tool reports the quorum but never the recovery keys.
   async generateRecoveryKeys(req: BarrierGenerateRecoveryKeysRequest): Promise<BarrierRecoveryKeysResponse> {
+    requireTLSForSOPIN('mcp', this.session.endpoint, req.so_pin);
     const reply = await this.session.callTool<Partial<BarrierRecoveryKeysResponse>>('qrdb_barrier_recovery_generate', {
       threshold: req.threshold,
       total: req.total,
+      ...(req.so_pin ? { so_pin: req.so_pin } : {}),
     });
-    return { keys: reply.keys ?? [], threshold: reply.threshold ?? 0, total: reply.total ?? 0 };
+    return { threshold: reply.threshold ?? 0, total: reply.total ?? 0, share_count: reply.share_count ?? 0 };
   }
 
   async recoverWithKeys(req: BarrierRecoverWithKeysRequest): Promise<void> {
@@ -1415,13 +1419,25 @@ export class McpClient implements Client {
   readonly trust = unsupportedClient<TrustClient>('mcp', 'trust', mcpUnsupported);
   readonly crypto = unsupportedClient<CryptoClient>('mcp', 'crypto', mcpUnsupported);
   readonly dek = unsupportedClient<DEKClient>('mcp', 'dek', mcpUnsupported);
+  readonly entities = unsupportedClient<Client['entities']>('mcp', 'entities', mcpUnsupported);
+  readonly attestation = unsupportedClient<Client['attestation']>('mcp', 'attestation', mcpUnsupported);
+  readonly xkmsKeys = unsupportedClient<Client['xkmsKeys']>('mcp', 'xkmsKeys', mcpUnsupported);
+  readonly piv = unsupportedClient<Client['piv']>('mcp', 'piv', mcpUnsupported);
+  readonly xkms = unsupportedClient<Client['xkms']>('mcp', 'xkms', mcpUnsupported);
+  readonly clusterNodes = unsupportedClient<Client['clusterNodes']>('mcp', 'clusterNodes', mcpUnsupported);
+  readonly kmsAdmin = unsupportedClient<Client['kmsAdmin']>('mcp', 'kmsAdmin', mcpUnsupported);
+  readonly objectStorageAdmin = unsupportedClient<Client['objectStorageAdmin']>('mcp', 'objectStorageAdmin', mcpUnsupported);
+  readonly parameters = unsupportedClient<Client['parameters']>('mcp', 'parameters', mcpUnsupported);
+  readonly vectorAdmin = unsupportedClient<Client['vectorAdmin']>('mcp', 'vectorAdmin', mcpUnsupported);
+  readonly xkmsFido2 = unsupportedClient<Client['xkmsFido2']>('mcp', 'xkmsFido2', mcpUnsupported);
+  readonly registry = unsupportedClient<Client['registry']>('mcp', 'registry', mcpUnsupported);
+  readonly cache = unsupportedClient<Client['cache']>('mcp', 'cache', mcpUnsupported);
   readonly dynamicSecrets = unsupportedClient<DynamicSecretsClient>('mcp', 'dynamicSecrets', mcpUnsupported);
   readonly barrier: BarrierClient;
   readonly tenantBarrier = unsupportedClient<TenantBarrierClient>('mcp', 'tenantBarrier', mcpUnsupported);
   readonly ceremony: CeremonyClient;
   readonly cluster = unsupportedClient<ClusterClient>('mcp', 'cluster', mcpUnsupported);
   readonly backups = unsupportedClient<BackupClient>('mcp', 'backups', mcpUnsupported);
-  readonly seal = unsupportedClient<Client['seal']>('mcp', 'seal', mcpUnsupported);
   readonly sshKeys = unsupportedClient<SSHKeysClient>('mcp', 'sshKeys', mcpUnsupported);
   readonly ssh: SSHClient = {
     keys: this.sshKeys,
