@@ -202,13 +202,25 @@ func (e *adminFactorEnroller) config(
 		Plan:             plan,
 		Username:         req.Subject,
 		DisplayName:      req.DisplayName,
-		TenantID:         req.TenantID,
+		TenantID:         enrollmentTenant(req.TenantID),
 		RelyingPartyID:   req.RelyingPartyID,
 		RelyingPartyName: req.RelyingPartyName,
 		PIVGenerator:     req.PIVGenerator,
 		AdminCertPEM:     req.AdminCertPEM,
 		Persister:        persister,
 	}
+}
+
+// enrollmentTenant returns the tenant an administrator enrolls under: the
+// request's tenant, or the system tenant when the request names none. The
+// pinned go-xkms refuses a PIV certificate request that names no tenant, and
+// the root administrator's tenant is the system tenant (maintainer decision
+// 2026-12-11).
+func enrollmentTenant(tenantID string) string {
+	if tenantID == "" {
+		return qrdbsdk.SystemTenantID
+	}
+	return tenantID
 }
 
 // preflight is the shared refusal gate for Preflight and Enroll.
@@ -534,11 +546,7 @@ func (p *adminFactorPersister) issuePIVCertificate(ctx context.Context, enrollme
 	// 2026-12-11): issue under the request's tenant, or the system tenant for
 	// the root administrator.
 	if transport.TenantFromContext(ctx) == "" {
-		tenantID := p.tenantID
-		if tenantID == "" {
-			tenantID = qrdbsdk.SystemTenantID
-		}
-		ctx = transport.ContextWithTenant(ctx, tenantID)
+		ctx = transport.ContextWithTenant(ctx, enrollmentTenant(p.tenantID))
 	}
 	issued, err := p.issuer.SignCSR(ctx, &SignCSRRequest{CSRPEM: string(csrPEM), Usage: "client"})
 	if err != nil {
