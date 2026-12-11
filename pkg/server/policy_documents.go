@@ -17,11 +17,14 @@ import (
 	"context"
 	"crypto/elliptic"
 	"crypto/x509"
+	"errors"
 	"fmt"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/crypto"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
@@ -53,8 +56,12 @@ func (p kmsKeyProvisioner) EnsureKey(ctx context.Context, tenant string) error {
 		return policy.ErrTenantRequired
 	}
 	keyID := xkmssign.DefaultKeyFor(tenant)
-	if _, err := p.kms.GetKey(ctx, keyID); err == nil {
+	_, err := p.kms.GetKey(ctx, keyID)
+	if err == nil {
 		return nil
+	}
+	if !keyNotFound(err) {
+		return fmt.Errorf("policy signing key %s: %w", keyID, err)
 	}
 	_, genErr := p.kms.GenerateKey(ctx, &xkmssdk.KeyAttributes{
 		CN:            keyID,
@@ -70,6 +77,12 @@ func (p kmsKeyProvisioner) EnsureKey(ctx context.Context, tenant string) error {
 		return nil
 	}
 	return genErr
+}
+
+// keyNotFound reports whether a GetKey error means the key does not exist,
+// as opposed to the KMS failing to answer.
+func keyNotFound(err error) bool {
+	return errors.Is(err, kms.ErrKeyNotFound) || qberrors.IsNotFound(err)
 }
 
 // policyDocumentsProxy resolves the documents service on every call, so the
@@ -96,21 +109,23 @@ func (p policyDocumentsProxy) Get(ctx context.Context, tenant string, kind polic
 	return svc.Get(ctx, tenant, kind, name)
 }
 
-// policyDocuments is the signed policy documents service every transport
-// serves.
 // policyEvaluator decides inputs against a tenant's signed policy documents
 // through the document service, built on first use. While the service is
-// unavailable no document can be read, so an input is decided as having none.
+// unavailable no document can be read, so the evaluation fails with
+// documents.ErrUnavailable and the caller refuses: only the store reports a
+// real absence (policy.ErrNotFound).
 type policyEvaluator struct{ s *Server }
 
 func (p policyEvaluator) Evaluate(ctx context.Context, tenant string, kind policy.Kind, name string, input any) (policy.Decision, error) {
 	svc, err := p.s.policyDocumentService()
 	if err != nil {
-		return policy.Decision{}, fmt.Errorf("%w: %s/%s: %w", policy.ErrNotFound, kind, name, err)
+		return policy.Decision{}, fmt.Errorf("policy %s/%s: %w", kind, name, err)
 	}
 	return svc.Evaluate(ctx, tenant, kind, name, input)
 }
 
+// policyDocuments is the signed policy documents service every transport
+// serves.
 func (s *Server) policyDocuments() documents.Servicer {
 	return policyDocumentsProxy{s: s}
 }
