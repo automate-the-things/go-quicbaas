@@ -767,9 +767,15 @@ secure-analyzer-integration: secure-analyzer-build ## Run the secure analyzer's 
 	GOCMD="$(GOCMD)" SECURE_ANALYZER_MODULES=go.mod SECURE_ANALYZER_PACKAGES="$$integ" scripts/secure-analyzer.sh hardware-integration '$(INTEGRATION_VET_TAGS) $(HARDWARE_VET_TAGS)' $(BIN_DIR)/secure-analyzer || exit 1
 	@GOCMD="$(GOCMD)" SECURE_ANALYZER_MODULES=sdk/go SECURE_ANALYZER_PACKAGES=./test/... scripts/secure-analyzer.sh sdk-integration integration $(BIN_DIR)/secure-analyzer
 
-.PHONY: secure-analyzer-self-test
-secure-analyzer-self-test: secure-analyzer-build ## Prove the secure analyzer gate fails on planted violations
-	@GOCMD="$(GOCMD)" SECURE_ANALYZER_SELFTEST_TAGS='$(TEST_TAGS)' scripts/secure-analyzer_test.sh $(BIN_DIR)/secure-analyzer
+SECURE_ANALYZER_SELFTEST_STAGES := $(addprefix secure-analyzer-self-test-,planted hardware clean)
+
+.PHONY: secure-analyzer-self-test $(SECURE_ANALYZER_SELFTEST_STAGES)
+secure-analyzer-self-test: $(SECURE_ANALYZER_SELFTEST_STAGES) ## Prove the secure analyzer gate fails on planted violations
+
+# secure-analyzer-self-test-planted, -hardware, -clean: one self-test stage
+# each, so CI runs each as its own leg.
+$(SECURE_ANALYZER_SELFTEST_STAGES): secure-analyzer-self-test-%: secure-analyzer-build
+	@GOCMD="$(GOCMD)" SECURE_ANALYZER_SELFTEST_TAGS='$(TEST_TAGS)' SECURE_ANALYZER_SELFTEST_STAGE=$* scripts/secure-analyzer_test.sh $(BIN_DIR)/secure-analyzer
 
 
 .PHONY: vet
