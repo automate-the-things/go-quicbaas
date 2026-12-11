@@ -17,7 +17,6 @@ package helpers
 
 import (
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"testing"
@@ -407,36 +406,6 @@ func TestPrincipalGRPCCredentialsAt_LogsInAtTheGivenNode(t *testing.T) {
 	require.Equal(t, 1, fake.enrolls, "the principal is enrolled once per cluster")
 	require.Equal(t, []string{"https://n1:8080", "https://localhost:32769"}, logins,
 		"the first endpoint's login is the enrolment check; every call then reuses the given node's bearer")
-}
-
-func TestPrincipalTokenSource_FallsBackToTheEnrollingNode(t *testing.T) {
-	setThreeNodes(t)
-	fake := &fakeEnrollment{expiresIn: 3600}
-	var logins []string
-	login := func(_ context.Context, baseURL string, _, _ []byte) (string, int, error) {
-		logins = append(logins, baseURL)
-		if baseURL == "https://n2:8080" {
-			return "", 0, &AuthError{Op: "POST", URL: baseURL, Cause: tls.AlertError(48)}
-		}
-		return "bearer@" + baseURL, 3600, nil
-	}
-	registry := newPrincipalRegistry("test", fake.enroll, login)
-
-	ctx := context.Background()
-	source, err := registry.newTokenSource(ctx)
-	require.NoError(t, err)
-
-	bearer, err := source(dataplane.WithTarget(ctx, "https://n2:50051/pkg.Svc"))
-	require.NoError(t, err)
-	require.Equal(t, "bearer@https://n1:8080", bearer,
-		"a node that refuses the principal's CA gets the enrolling node's bearer")
-
-	bearer, err = source(dataplane.WithTarget(ctx, "https://n2:50051/pkg.Svc"))
-	require.NoError(t, err)
-	require.Equal(t, "bearer@https://n1:8080", bearer)
-
-	require.Equal(t, []string{"https://n1:8080", "https://n2:8080", "https://n1:8080"}, logins,
-		"the fallback bearer is cached for the called node")
 }
 
 func TestPrincipalTokenSource_OtherLoginErrorsAreNotRetried(t *testing.T) {

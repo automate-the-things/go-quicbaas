@@ -17,7 +17,6 @@ package helpers
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -131,7 +130,10 @@ func (r *principalRegistry) bearer(ctx context.Context, baseURL string) (string,
 // bearerAt returns the principal's bearer issued by the node at loginURL,
 // enrolling the principal in the cluster at clusterURL on first use and
 // logging in at loginURL again once that node's bearer nears expiry. A failed
-// enrollment is not remembered, so the next call retries it.
+// enrollment is not remembered, so the next call retries it. The login happens
+// at loginURL itself: every cluster member trusts every member's issuing CA as
+// a client CA, and a node still loading that trust is covered by the bounded
+// wait in loginWithPIVCA (retryUntilNodeTrusts).
 func (r *principalRegistry) bearerAt(ctx context.Context, clusterURL, loginURL string) (string, error) {
 	clusterURL = strings.TrimRight(clusterURL, "/")
 	loginURL = strings.TrimRight(loginURL, "/")
@@ -159,29 +161,11 @@ func (r *principalRegistry) bearerAt(ctx context.Context, clusterURL, loginURL s
 	}
 
 	bearer, expiresIn, err := r.login(ctx, loginURL, principal.certPEM, principal.keyPEM)
-	if err != nil && loginURL != clusterURL && principal.loginURL == "" && clientCARefused(err) {
-		// The principal's certificate was issued by the enrolling node,
-		// whose issuing CA only that node's listener trusts as a client
-		// CA, so another node refuses the login with unknown_ca. The
-		// bearer is signed with the cluster's one replicated key and is
-		// valid on every node: log in at the enrolling node and cache
-		// that bearer for the called node.
-		bearer, expiresIn, err = r.login(ctx, clusterURL, principal.certPEM, principal.keyPEM)
-	}
 	if err != nil {
 		return "", &PrincipalAuthError{Principal: r.name, Step: "PIV login", TenantID: principal.tenantID, Cause: err}
 	}
 	principal.tokens[loginURL] = pivCachedToken{Bearer: bearer, ExpiresAt: bearerExpiry(expiresIn)}
 	return bearer, nil
-}
-
-// clientCARefused reports whether err carries the TLS unknown_ca alert
-// (48) the called node sent because it does not trust the CA that issued
-// the client certificate. It is false for an x509.UnknownAuthorityError,
-// which is the client not trusting the server's certificate.
-func clientCARefused(err error) bool {
-	var alert tls.AlertError
-	return errors.As(err, &alert) && alert == tls.AlertError(48)
 }
 
 // loginURLFor returns the REST endpoint on the host target names, so a call
