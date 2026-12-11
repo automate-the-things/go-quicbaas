@@ -1844,6 +1844,11 @@ type fakeContainer struct {
 	configs   []gitConfigSet
 	fetches   []fetchCall
 	checkouts []checkoutCall
+	lsRemotes []lsRemoteCall
+
+	// baseMissing makes "cat-file -e" fail, as in a checkout whose fetch did
+	// not bring the commit the binding's repository names for the base.
+	baseMissing bool
 
 	statusErr   error
 	commitErr   error
@@ -1887,6 +1892,16 @@ type fetchCall struct {
 	Dir    string
 	Remote string
 	Refs   []string
+	Config []string
+}
+
+// lsRemoteCall is one ls-remote: where it ran, what it asked and the
+// environment it ran with.
+type lsRemoteCall struct {
+	Dir    string
+	Remote string
+	Ref    string
+	Env    map[string]string
 	Config []string
 }
 
@@ -2059,6 +2074,27 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		if c.behindAfterFetch != nil {
 			c.behind = *c.behindAfterFetch
 			c.baseHead = "base-head-moved"
+		}
+		return &orchestration.ExecResult{}, nil
+	case "ls-remote":
+		// git ls-remote --exit-code <url> <ref>: the base as the remote holds
+		// it, which a fetch of a moving base would land on.
+		if len(args) < 3 {
+			return nil, &InvalidInputError{Field: "cmd", Message: "git ls-remote named no remote and ref"}
+		}
+		remote, ref := args[len(args)-2], args[len(args)-1]
+		c.lsRemotes = append(c.lsRemotes, lsRemoteCall{Dir: dir, Remote: remote, Ref: ref, Env: spec.Env, Config: config})
+		head := defaultBaseHead
+		switch {
+		case c.behindAfterFetch != nil:
+			head = "base-head-moved"
+		case c.baseHead != "":
+			head = c.baseHead
+		}
+		return &orchestration.ExecResult{Stdout: head + "\t" + ref + "\n"}, nil
+	case "cat-file":
+		if c.baseMissing {
+			return &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: Not a valid object name"}, nil
 		}
 		return &orchestration.ExecResult{}, nil
 	case "checkout":
