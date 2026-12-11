@@ -213,9 +213,16 @@ on deploy revokes the grants already made and releases the name. Plan:
 **Built: the grants.** `pkg/serviceplane/grants` implements the five over
 go-xkms, the registry, IAM and secrets; `grants.All` builds them in plane
 order. The identity is
-`spiffe://<trust domain>/tenant/<tenant>/svc/<name>`, under the operator
-trust domain `grants.Config.TrustDomain` (`iam.spiffe_trust_domain`), so the
-SVID passes `TenantFromCert` like any workload's. Its x509-svid
+`spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>`: its
+workload path is `svc/<name>.<namespace>`, one segment, the manifest's
+`namespace` (`default` when it names none; a tenant's own manifest may not
+use one beginning `sys-` or `ext-`). It is under the operator trust domain
+`grants.Config.TrustDomain` (`iam.spiffe_trust_domain`) with the tenant in
+the path, the form the go-xkms CA stamps and go-qrdb's mTLS login derives
+the tenant from, so the SVID passes `TenantFromCert` like any workload's;
+the tenant as the trust domain awaits a maintainer decision. A redeploy into
+another namespace reissues the SVID and rebinds the secret namespace the
+service held. Its x509-svid
 (`ProfileNameX509SVID`) and the ACME leaf for `<name>.<tenant>.<domain>`
 are issued as the tenant's from a fresh P-256 key, and certificate and key are stored under
 `services/<name>/svid` and `services/<name>/tls`. The name is a registry
@@ -235,7 +242,9 @@ ref still fits the manifest; an SVID under another ID is reissued and the old on
 revoked; undeploy revokes the certificates and destroys what was
 stored. The `RoleBinder` over go-qrdb IAM is `iam.WorkloadRoleBinder`: the
 SPIFFE ID is a machine principal (username the SVID's CommonName, active,
-mTLS-only, no email login key) holding the built-in role; it never widens an
+mTLS-only, no email login key) holding the stored role of the tenant the
+manifest's `role` names, built-in or the tenant's own (a role the tenant has
+not stored refuses the deploy; the Security Officer role is refused); it never widens an
 account that is not mTLS-only, and a revoke removes the role. The node builds
 them: a `ServicePlaneRuntime` with no grants gets `grants.All` over the node's
 go-xkms CA, secrets manager, platform registry and `iam.WorkloadRoleBinder`,

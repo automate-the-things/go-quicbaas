@@ -15,12 +15,13 @@
 // serviceplane.Grant per kind, each over the subsystem that owns it:
 //
 //   - identity: an X.509-SVID from the go-xkms CA under the x509-svid
-//     profile, spiffe://<trust domain>/tenant/<tenant>/svc/<name>, recorded
-//     as the tenant's;
+//     profile, spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>,
+//     recorded as the tenant's;
 //   - certificate: a TLS leaf for the registered name from the same CA under
 //     the ACME leaf profile, the profile go-xkms ACME issues under;
 //   - name: a registration in pkg/registry;
-//   - rbac: the manifest's built-in role bound to the workload identity;
+//   - rbac: the stored role of the tenant the manifest's role names, bound
+//     to the workload identity;
 //   - secrets: the service's secret namespace, bound to the workload
 //     identity.
 //
@@ -197,7 +198,7 @@ type NameRegistry interface {
 	Renew(ctx context.Context, leaseID int64) (int64, error)
 }
 
-// RoleBinder binds a built-in role to a principal within a tenant. svid is
+// RoleBinder binds a stored role of the tenant, by name, to a principal within a tenant. svid is
 // the principal's current SVID, the certificate it logs in with.
 // iam.WorkloadRoleBinder satisfies it.
 type RoleBinder interface {
@@ -206,12 +207,15 @@ type RoleBinder interface {
 }
 
 // SPIFFEID is the workload identity of a service, in the platform's
-// tenant-scoped form spiffe://<trust domain>/tenant/<tenant>/svc/<name>: the
-// form the go-xkms CA stamps and go-qrdb's mTLS login derives the tenant from,
-// so the service authenticates with its SVID as itself, in its own tenant.
-// The trust domain is the operator's (iam.spiffe_trust_domain).
+// tenant-scoped form
+// spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>: the form
+// the go-xkms CA stamps and go-qrdb's mTLS login derives the tenant from, so
+// the service authenticates with its SVID as itself, in its own tenant. Its
+// workload path is svc/<name>.<namespace>, one segment, the namespace
+// serviceplane.DefaultNamespace when the manifest names none. The trust
+// domain is the operator's (iam.spiffe_trust_domain).
 func SPIFFEID(trustDomain string, m *serviceplane.Manifest) string {
-	return "spiffe://" + trustDomain + "/tenant/" + m.Tenant + "/" + qrdbsdk.SpiffeKindService + "/" + m.Name
+	return "spiffe://" + trustDomain + "/tenant/" + m.Tenant + "/" + qrdbsdk.SpiffeKindService + "/" + m.Name + "." + m.NamespaceOrDefault()
 }
 
 // workloadID answers the service's SPIFFE ID, refusing a grant built without
@@ -221,6 +225,15 @@ func workloadID(kind serviceplane.GrantKind, trustDomain string, m *serviceplane
 		return "", &ConfigError{Kind: kind, Reason: "no SPIFFE trust domain"}
 	}
 	return SPIFFEID(trustDomain, m), nil
+}
+
+// sameServiceOtherNamespace reports whether id is m's workload identity under
+// the same trust domain, tenant and name in some namespace: the identity a
+// redeploy that moves the service to another namespace replaces.
+func sameServiceOtherNamespace(trustDomain string, m *serviceplane.Manifest, id string) bool {
+	base := "spiffe://" + trustDomain + "/tenant/" + m.Tenant + "/" + qrdbsdk.SpiffeKindService + "/" + m.Name + "."
+	ns, ok := strings.CutPrefix(id, base)
+	return ok && ns != "" && !strings.Contains(ns, "/")
 }
 
 // SecretPrefix is the service's secret namespace, relative to its tenant:
@@ -721,7 +734,8 @@ func (g *Name) Revoke(ctx context.Context, m *serviceplane.Manifest, ref string)
 // ---------------------------------------------------------------------------
 // rbac
 
-// RBAC binds the manifest's built-in role to the workload identity.
+// RBAC binds the stored role of the tenant the manifest's role names to the
+// workload identity; a role the tenant has not stored refuses the grant.
 type RBAC struct {
 	Roles RoleBinder
 	// Secrets is where the identity grant keeps the SVID the role's
@@ -901,12 +915,14 @@ func (g *Secrets) Grant(ctx context.Context, m *serviceplane.Manifest, prior str
 	}
 	if err == nil {
 		bound := string(data["spiffe_id"])
-		if bound != id {
+		switch {
+		case bound == id && prior == SecretPrefix(m):
+			return prior, nil
+		case bound != id && (prior != SecretPrefix(m) || !sameServiceOtherNamespace(g.TrustDomain, m, bound)):
 			return "", &ReservedSecretError{Namespace: SecretPrefix(m), Path: SecretPrefix(m) + "binding", Reserved: true, BoundTo: bound}
 		}
-		if prior == SecretPrefix(m) {
-			return prior, nil
-		}
+		// A namespace this service held, bound to its identity in another
+		// namespace (a redeploy that moves it): rebind it to the new one.
 	}
 	if prior != SecretPrefix(m) {
 		// A namespace this service did not hold: binding it would hand

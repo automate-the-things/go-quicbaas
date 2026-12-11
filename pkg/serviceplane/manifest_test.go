@@ -11,6 +11,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 func TestManifest_Validate(t *testing.T) {
@@ -28,8 +30,13 @@ func TestManifest_Validate(t *testing.T) {
 		{"policy", func(m *Manifest) { m.Policy.Network = "" }},
 		{"resources.milli_cpu", func(m *Manifest) { m.Resources.MilliCPU = 0 }},
 		{"resources.memory_bytes", func(m *Manifest) { m.Resources.MemoryBytes = -1 }},
-		{"role", func(m *Manifest) { m.Role = "superuser" }},
+		{"role", func(m *Manifest) { m.Role = " " }},
+		{"role", func(m *Manifest) { m.Role = "ops@acme" }},
+		{"role", func(m *Manifest) { m.Role = "ops team" }},
 		{"role", func(m *Manifest) { m.Role = "so" }},
+		{"namespace", func(m *Manifest) { m.Namespace = "Team_A" }},
+		{"namespace", func(m *Manifest) { m.Namespace = "sys-core" }},
+		{"namespace", func(m *Manifest) { m.Namespace = "ext-pkg" }},
 		{"class", func(m *Manifest) { m.Class = "privileged" }},
 		{"volumes.name", func(m *Manifest) { m.Volumes = append(m.Volumes, m.Volumes[0]) }},
 		{"volumes.mount_path", func(m *Manifest) { m.Volumes[0].MountPath = "data" }},
@@ -49,6 +56,41 @@ func TestManifest_Validate(t *testing.T) {
 		if !strings.Contains(err.Error(), c.field+":") {
 			t.Errorf("%s: error %q does not name the field", c.field, err)
 		}
+	}
+}
+
+// TestManifest_RoleNamesAnyStoredRoleOfTheTenant: the role is any role name
+// the tenant may have stored, its own as well as a built-in one; whether the
+// tenant stored it is the RBAC grant's check.
+func TestManifest_RoleNamesAnyStoredRoleOfTheTenant(t *testing.T) {
+	for _, r := range []string{"auditor", "billing-reader", "ops.deploy"} {
+		m := validManifest()
+		m.Role = r
+		if err := m.Validate(); err != nil {
+			t.Errorf("role %q refused: %v", r, err)
+		}
+	}
+}
+
+// TestManifest_Namespace: an unnamed namespace is the default one, a tenant
+// may name its own, and only the system tenant may use sys- and ext-.
+func TestManifest_Namespace(t *testing.T) {
+	m := validManifest()
+	if got := m.NamespaceOrDefault(); got != DefaultNamespace {
+		t.Fatalf("NamespaceOrDefault = %q, want %q", got, DefaultNamespace)
+	}
+	m.Namespace = "team-a"
+	if err := m.Validate(); err != nil {
+		t.Fatalf("namespace team-a refused: %v", err)
+	}
+	if got := m.NamespaceOrDefault(); got != "team-a" {
+		t.Fatalf("NamespaceOrDefault = %q, want team-a", got)
+	}
+	sys := validManifest()
+	sys.Tenant = qrdbsdk.SystemTenantID
+	sys.Namespace = "sys-core"
+	if err := sys.Validate(); err != nil {
+		t.Fatalf("the system tenant's sys- namespace refused: %v", err)
 	}
 }
 
