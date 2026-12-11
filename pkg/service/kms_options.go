@@ -173,6 +173,21 @@ func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (
 		return nil, NewError(errors.ErrInternal, "kms.ExportKey", "unable to verify key exportability: unknown metadata type")
 	}
 
+	// The key's own backend record decides export when the manager can read
+	// it (go-xkms records Exportable when the key is generated or imported).
+	// The metadata copy above can be stale or rebuilt without the flag, so it
+	// is overwritten here; a record that cannot be read refuses the export.
+	if src, ok := k.kmsManager.(interface {
+		KeyExportable(context.Context, string) (bool, error)
+	}); ok {
+		recorded, recErr := src.KeyExportable(ctx, scopedKeyID)
+		if recErr != nil {
+			k.logAuditExport(ctx, req.KeyID, algorithm, req.WrappingKeyID, req.WrappingAlgorithm, false)
+			return nil, NewError(errors.ErrForbidden, "kms.ExportKey", "unable to verify key exportability")
+		}
+		exportable = recorded
+	}
+
 	// Check exportable flag
 	if !exportable {
 		k.logAuditExport(ctx, req.KeyID, algorithm, req.WrappingKeyID, req.WrappingAlgorithm, false)

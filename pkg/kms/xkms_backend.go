@@ -436,6 +436,31 @@ func xkmsProbedSymmetricAlgorithm(probed string, key kctypes.SymmetricKey) strin
 }
 
 // GetKeyMetadata retrieves metadata for a key.
+// KeyExportable reports the Exportable flag go-xkms stored in its own key
+// record when the key was generated or imported. It reads the backend's
+// stored records, as go-xkms's own export does, so the answer does not depend
+// on the quicbaas metadata cache. It returns ErrKeyNotFound when go-xkms holds
+// no record for the key.
+func (kb *XKMSBackend) KeyExportable(ctx context.Context, keyID string) (bool, error) {
+	if !kb.IsAvailable(ctx) {
+		return false, ErrBackendNotReady
+	}
+	if keyID == "" {
+		return false, ErrKeyIDEmpty
+	}
+	records, err := xkms.ListKeys(ctx, string(kb.backendType))
+	if err != nil {
+		return false, fmt.Errorf("XKMSBackend.KeyExportable: list keys: %w", err)
+	}
+	name := xkmsKeyName(keyID)
+	for _, rec := range records {
+		if rec != nil && rec.CN == name {
+			return rec.Exportable, nil
+		}
+	}
+	return false, ErrKeyNotFound
+}
+
 func (kb *XKMSBackend) GetKeyMetadata(ctx context.Context, keyID string) (*KeyMetadata, error) {
 	if !kb.IsAvailable(ctx) {
 		return nil, ErrBackendNotReady
