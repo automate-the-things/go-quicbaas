@@ -22,8 +22,8 @@
 //	barrier init           --barrier-strategy <none|passphrase|shamir>
 //	                       [--passphrase-stdin]         (required for passphrase/shamir)
 //	                       [--passphrase <passphrase>]
-//	                       [--so-pin <pin>]
-//	                       [--user-pin <pin>]           (requires --so-pin)
+//	                       [--so-pin-file <path>|-]
+//	                       [--user-pin-file <path>|-]   (both or neither)
 //	barrier unseal         --passphrase-stdin | --passphrase <passphrase>
 //	                                                    (strategy passphrase replay)
 //	barrier unseal-shares  --share <s1> [--share <s2> ...]   (repeatable)
@@ -31,7 +31,11 @@
 //	barrier seal           [--so-pin-stdin] [-y|--assume-yes]
 //	barrier rekey          --threshold N --total M [--so-pin-file <path>|-]
 //	                       (quorum paired and required by the server)
-//	barrier recovery generate   --threshold N --total M [--so-pin <pin>]
+//	barrier recovery generate   --threshold N --total M [--so-pin-file <path>|-]
+//
+// No verb takes a PIN on argv (#226): each reads it from a -file flag
+// (seal: --so-pin-stdin) or the environment.
+//
 //	barrier recovery recover    --share <s1> [--share <s2> ...]   (repeatable)
 //	                            | --shares-file <path>       ('-' = stdin)
 //
@@ -97,8 +101,6 @@ var (
 	barrierOutputFmt      string
 	barrierAssumeYes      bool
 	barrierStrategy       string
-	barrierSOPin          string
-	barrierUserPin        string
 	barrierRecoveryShares []string
 	// barrierRecoverySharesFile is separate from barrierSharesFile on purpose:
 	// `barrier recovery recover` collects a different quorum from
@@ -247,7 +249,7 @@ type PINsNotAllowedError struct {
 
 // Error returns a human-readable description.
 func (e *PINsNotAllowedError) Error() string {
-	return "barrier " + e.Op + ": --so-pin/--user-pin are not allowed when --barrier-strategy=" + e.Strategy
+	return "barrier " + e.Op + ": --so-pin-file/--user-pin-file are not allowed when --barrier-strategy=" + e.Strategy
 }
 
 // BarrierShareInputError is returned when the --share / --shares-file
@@ -368,8 +370,10 @@ Strategies:
               by 'quicbaasd init --barrier-strategy shamir'.
 
 A passphrase is required when --barrier-strategy is passphrase or shamir.
-PINs are optional; when --so-pin is supplied --user-pin must also be supplied
-so the resulting PIN pair satisfies FIPS 140-3 / PCI-DSS v4 dual-control.
+PINs are optional and never taken on argv: each comes from its -file flag
+(a path, or - for standard input) or the environment (QUICBAAS_SO_PIN,
+QUICBAAS_USER_PIN). An SO PIN needs a User PIN, and the reverse, so the
+resulting PIN pair satisfies FIPS 140-3 / PCI-DSS v4 dual-control.
 PINs are rejected entirely when --barrier-strategy=none.
 
 ` + passphraseInputHelp + `
@@ -385,8 +389,8 @@ Examples:
 		"Barrier strategy: none | passphrase | shamir")
 	addPassphraseFlags(cmd, &barrierSecret,
 		"Master passphrase (required for passphrase and shamir)")
-	addPINFlags(cmd, "optional; both or neither; ",
-		soPINInput(&barrierSOPin), userPINInput(&barrierUserPin))
+	addPINFileFlags(cmd, "optional; both or neither; ",
+		soPINInput(nil), userPINInput(nil))
 	return cmd
 }
 
@@ -424,7 +428,7 @@ func runBarrierInitCommand(cmd *cobra.Command, _ []string) error {
 	var pins resolvedPINs
 	if barrierStrategy != "none" {
 		p, release, err := resolvePINs(cmd, "barrier.init",
-			soPINInput(&barrierSOPin), userPINInput(&barrierUserPin))
+			soPINInput(nil), userPINInput(nil))
 		if err != nil {
 			return formatError(err)
 		}
@@ -433,11 +437,12 @@ func runBarrierInitCommand(cmd *cobra.Command, _ []string) error {
 	}
 	if pins.has(1) && !pins.has(0) {
 		return errors.Newf(errors.ErrInvalidInput, "barrier.init",
-			"--user-pin requires --so-pin")
+			"a User PIN requires an SO PIN (--so-pin-file or %s)", soPINEnv)
 	}
 	if pins.has(0) && !pins.has(1) {
 		return errors.Newf(errors.ErrInvalidInput, "barrier.init",
-			"--so-pin requires --user-pin (FIPS 140-3 / PCI-DSS v4 dual-control)")
+			"an SO PIN requires a User PIN (--user-pin-file or %s; FIPS 140-3 / PCI-DSS v4 dual-control)",
+			userPINEnv)
 	}
 
 	client, err := barrierClientFactory()
@@ -587,10 +592,9 @@ func runBarrierUnsealSharesCommand(_ *cobra.Command, _ []string) error {
 // The SDK's BarrierSeal takes no request, so the SO PIN rides the call
 // context: the verb binds it with WithSOPIN and the server verifies it
 // against its PIN backend before sealing (#946). The PIN is read from
-// --so-pin-stdin or QUICBAAS_BARRIER_SO_PIN; --so-pin stays accepted to keep
-// the flag surface in lock-step with the other barrier verbs, but the help
-// never shows it in an example, because a PIN on argv sits in
-// /proc/<pid>/cmdline for every local process to read (#491).
+// --so-pin-stdin or QUICBAAS_BARRIER_SO_PIN. There is no --so-pin: a PIN on
+// argv sits in /proc/<pid>/cmdline for every local process to read (#491,
+// #226).
 //
 // TestBarrierSeal_HelpAndBehaviourAgreeOnTheSOPin holds the help and the
 // behaviour together: the help asks for a PIN exactly when the verb forwards
@@ -625,7 +629,7 @@ Examples:
   quicbaas barrier seal -y`,
 		RunE: runBarrierSealCommand,
 	}
-	addSOPINFlags(cmd, &barrierSOPin)
+	addSOPINFlags(cmd)
 	cmd.Flags().BoolVarP(&barrierAssumeYes, "assume-yes", "y", false,
 		"Skip the interactive confirmation prompt")
 	return cmd
@@ -635,7 +639,7 @@ Examples:
 func runBarrierSealCommand(cmd *cobra.Command, _ []string) error {
 	// The PIN is resolved before the prompt so --so-pin-stdin consumes its
 	// own line and nothing else.
-	soPIN, err := resolveSOPIN(cmd, "barrier.seal", barrierSOPin)
+	soPIN, err := resolveSOPIN(cmd, "barrier.seal")
 	if err != nil {
 		return formatError(err)
 	}
@@ -691,8 +695,8 @@ func newBarrierRekeyCommand() *cobra.Command {
 The server generates a fresh unseal key, re-wraps the root key under it,
 and seals new shares to the enrolled Security Officers; all previously
 distributed shares are cryptographically revoked. No secret material
-travels on the request. --so-pin is required when a PINBackend is
-configured. --threshold and --total are paired and required by the
+travels on the request. The SO PIN (--so-pin-file, or QUICBAAS_SO_PIN)
+is required when a PINBackend is configured. --threshold and --total are paired and required by the
 server for a rekey: they set the M/N of the new share set (repeat the
 current quorum to keep it). A rekey without them is refused.
 
@@ -701,7 +705,7 @@ Examples:
   quicbaas barrier rekey --threshold 3 --total 5 --so-pin-file /run/secrets/so-pin`,
 		RunE: runBarrierRekeyCommand,
 	}
-	addPINFlags(cmd, "required when a PINBackend is configured; ", soPINInput(&barrierSOPin))
+	addPINFileFlags(cmd, "required when a PINBackend is configured; ", soPINInput(nil))
 	cmd.Flags().IntVar(&barrierThreshold, "threshold", 0,
 		"New Shamir threshold (required by the server; paired with --total)")
 	cmd.Flags().IntVar(&barrierTotalShares, "total", 0,
@@ -724,7 +728,7 @@ func runBarrierRekeyCommand(cmd *cobra.Command, _ []string) error {
 		return errors.Newf(errors.ErrInvalidInput, "barrier.rekey",
 			"--total must be >= --threshold")
 	}
-	pins, release, err := resolvePINs(cmd, "barrier.rekey", soPINInput(&barrierSOPin))
+	pins, release, err := resolvePINs(cmd, "barrier.rekey", soPINInput(nil))
 	if err != nil {
 		return formatError(err)
 	}
@@ -789,7 +793,7 @@ Example:
 		"Minimum keys required for recovery (M)")
 	cmd.Flags().IntVar(&barrierTotalShares, "total", 0,
 		"Total number of recovery keys (N)")
-	addPINFlags(cmd, "required when a PINBackend is configured; ", soPINInput(&barrierSOPin))
+	addPINFileFlags(cmd, "required when a PINBackend is configured; ", soPINInput(nil))
 	return cmd
 }
 
@@ -803,7 +807,7 @@ func runBarrierRecoveryGenerateCommand(cmd *cobra.Command, _ []string) error {
 		return errors.Newf(errors.ErrInvalidInput, "barrier.recovery.generate",
 			"--total must be >= --threshold")
 	}
-	pins, release, err := resolvePINs(cmd, "barrier.recovery.generate", soPINInput(&barrierSOPin))
+	pins, release, err := resolvePINs(cmd, "barrier.recovery.generate", soPINInput(nil))
 	if err != nil {
 		return formatError(err)
 	}

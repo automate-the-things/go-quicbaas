@@ -76,12 +76,10 @@ func TestBarrierSeal_ForwardsTheSOPIN(t *testing.T) {
 	}{
 		{name: "stdin", stdin: "stdin-pin\n", args: []string{"--so-pin-stdin", "-y"}, want: "stdin-pin"},
 		{name: "env", env: "env-pin", args: []string{"-y"}, want: "env-pin"},
-		{name: "flag", args: []string{"--so-pin", "flag-pin", "-y"}, want: "flag-pin"},
 		{
-			name: "stdin wins over env and flag", env: "env-pin", stdin: "stdin-pin",
-			args: []string{"--so-pin-stdin", "--so-pin", "flag-pin", "-y"}, want: "stdin-pin",
+			name: "stdin wins over env", env: "env-pin", stdin: "stdin-pin",
+			args: []string{"--so-pin-stdin", "-y"}, want: "stdin-pin",
 		},
-		{name: "env wins over flag", env: "env-pin", args: []string{"--so-pin", "flag-pin", "-y"}, want: "env-pin"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -199,14 +197,13 @@ func TestBindSOPIN_BindsAndReleases(t *testing.T) {
 	assert.False(t, ok, "release must destroy the bound PIN")
 }
 
-func TestAddSOPINFlags_RegistersBothPaths(t *testing.T) {
+func TestAddSOPINFlags_RegistersStdinOnly(t *testing.T) {
 	cmd := newBarrierSealCommand()
 
 	stdin := cmd.Flags().Lookup(soPINStdinFlag)
 	require.NotNil(t, stdin, "--so-pin-stdin must be registered")
 	assert.Contains(t, stdin.Usage, "standard input")
 
-	flag := cmd.Flags().Lookup(soPINFlag)
-	require.NotNil(t, flag, "--so-pin stays accepted")
-	assert.Contains(t, flag.Usage, soPINExposureWarning)
+	assert.Nil(t, cmd.Flags().Lookup(soPINFlag),
+		"--so-pin must not be registered: a PIN on argv is visible in ps (#226)")
 }
