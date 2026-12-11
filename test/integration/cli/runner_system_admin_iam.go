@@ -41,8 +41,11 @@ func init() {
 // joined with " " up to and including the verb. A GDPR or MFA read resolves
 // its tenant through urlTenantData (#2927), which refuses a system-principal
 // read of another tenant's records, so these run as the tenant admin even
-// though their groups are in systemAdminCommands.
+// though their groups are in systemAdminCommands. A tenant barrier status
+// read is tenant-only (the system tenant is refused it), so it runs as the
+// tenant admin too.
 var tenantDataReads = map[string]bool{
+	"iam tenant barrier status":   true,
 	"iam gdpr consent get":        true,
 	"iam gdpr consent list":       true,
 	"iam gdpr export status":      true,
