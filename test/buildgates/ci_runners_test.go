@@ -1491,6 +1491,8 @@ func TestRunnerSelect(t *testing.T) {
 		{name: "equal use: hosted", fix: load(h(3, "in_progress"), s1(1, "in_progress")), notice: hostedFirst + "hosted 3/12, bigdisk 1/4"},
 		{name: "the Dells busier than hosted", fix: load(h(1, "in_progress"), s1(1, "in_progress")), notice: toHosted},
 		{name: "both kinds below hosted use: hosted", fix: load(h(6, "in_progress"), s1(1, "in_progress"), s2(1, "in_progress")), notice: hostedFirst + "hosted 6/12, bigdisk 1/4, bigdisk-docker 1/4"},
+		{name: "bigdisk-docker alone at hosted use: hosted", fix: load(h(6, "in_progress"), s2(2, "in_progress")), notice: hostedFirst + "hosted 6/12, bigdisk 0/4, bigdisk-docker 2/4; " + toHosted},
+		{name: "bigdisk-docker alone above hosted use: hosted", fix: load(h(6, "in_progress"), s2(3, "in_progress")), notice: hostedFirst + "hosted 6/12, bigdisk 0/4, bigdisk-docker 3/4; " + toHosted},
 		{name: "queued jobs count as use", fix: load(h(3, "queued")), notice: hostedFirst + "hosted 3/12"},
 		{name: "completed jobs are not counted", fix: load(h(hs, "completed"), s1(units, "completed")), notice: hostedFirst + "hosted 0/12, bigdisk 0/4"},
 		{name: "a self-hosted job off bigdisk is not counted", fix: load(h(1, "in_progress"), repeatJob(units, selJob(4, "in_progress", time.Minute, "self-hosted", "ci-gate"))), notice: "bigdisk 0/4, bigdisk-docker 0/4; " + toHosted},
