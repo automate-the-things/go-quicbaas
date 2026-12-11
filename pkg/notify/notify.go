@@ -98,9 +98,9 @@ type Channel interface {
 
 // RecipientAuthorizer decides whether a QuicBaaS subject may receive a
 // tenant's notifications. A false answer or an error means the subject
-// receives nothing (fail closed). The production implementation, backed by
-// the stack's logins and permissions, is a later change; this package only
-// defines the seam.
+// receives nothing (fail closed). signalbridge.PermissionRecipientAuthorizer
+// is the production implementation: it asks go-qrdb's authorizer whether the
+// subject holds sdlc:read in the tenant on its stored roles.
 type RecipientAuthorizer interface {
 	MayReceive(ctx context.Context, tenantID, subjectID string) (bool, error)
 }
