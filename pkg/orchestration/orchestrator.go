@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -219,6 +220,16 @@ type TenantTrustPolicyProvider interface {
 	// TrustPolicy returns the tenant's trust policy override if one is
 	// configured, or nil to defer to the server-level policy.
 	TrustPolicy(tenantID string) *TrustPolicy
+}
+
+// TenantPolicyLookup is the context-aware, fallible form of TenantPolicyProvider
+// and TenantTrustPolicyProvider. When the registered provider implements it,
+// the orchestrator asks it instead of those methods, and a lookup error
+// refuses the spawn: a tenant override that cannot be read or verified is never
+// treated as no override. A nil policy with a nil error defers to the server.
+type TenantPolicyLookup interface {
+	LookupSandboxPolicy(ctx context.Context, tenantID string) (*SandboxPolicy, error)
+	LookupTrustPolicy(ctx context.Context, tenantID string) (*TrustPolicy, error)
 }
 
 // RemoteBackendResolver lets the BackendDispatcher route a backend name to a
@@ -912,7 +923,8 @@ func (s *agentServiceImpl) SetSandboxPolicy(policy SandboxPolicy) {
 }
 
 // SetTenantPolicyProvider registers a resolver for per-tenant SandboxPolicy
-// overrides. Passing nil removes the provider.
+// overrides. Passing nil removes the provider. A provider that also implements
+// TenantPolicyLookup is asked through it.
 func (s *agentServiceImpl) SetTenantPolicyProvider(p TenantPolicyProvider) {
 	s.tenantPolicies = p
 }
@@ -1129,7 +1141,13 @@ func (s *agentServiceImpl) resolveSandboxMode(
 	backendHasRuntime bool,
 ) (SandboxMode, error) {
 	var tenantOverride *SandboxPolicy
-	if s.tenantPolicies != nil {
+	if lookup, ok := s.tenantPolicies.(TenantPolicyLookup); ok {
+		p, err := lookup.LookupSandboxPolicy(ctx, TenantFromContext(ctx))
+		if err != nil {
+			return SandboxModeDefault, fmt.Errorf("orchestration: tenant sandbox policy: %w", err)
+		}
+		tenantOverride = p
+	} else if s.tenantPolicies != nil {
 		tenantOverride = s.tenantPolicies.SandboxPolicy(TenantFromContext(ctx))
 	}
 	hasRuntime := backendHasRuntime ||
@@ -1149,7 +1167,13 @@ func (s *agentServiceImpl) resolveTrustLevel(
 	backend AgentBackend,
 ) (TrustLevel, error) {
 	var tenantOverride *TrustPolicy
-	if provider, ok := s.tenantPolicies.(TenantTrustPolicyProvider); ok {
+	if lookup, ok := s.tenantPolicies.(TenantPolicyLookup); ok {
+		p, err := lookup.LookupTrustPolicy(ctx, TenantFromContext(ctx))
+		if err != nil {
+			return TrustLevelDefault, fmt.Errorf("orchestration: tenant trust policy: %w", err)
+		}
+		tenantOverride = p
+	} else if provider, ok := s.tenantPolicies.(TenantTrustPolicyProvider); ok {
 		tenantOverride = provider.TrustPolicy(TenantFromContext(ctx))
 	}
 	return ResolveTrustLevel(requested, s.trustPolicy, tenantOverride, s.trustCapabilities(backend))
