@@ -45,7 +45,6 @@ var brokerServiceDescs = []grpc.ServiceDesc{
 	pb.KeyManagement_ServiceDesc,
 	pb.SecretsManagement_ServiceDesc,
 	pb.Crypto_ServiceDesc,
-	pb.DEKManagement_ServiceDesc,
 	pb.CertificateService_ServiceDesc,
 	pb.TrustService_ServiceDesc,
 	pb.AttestationService_ServiceDesc,
@@ -646,19 +645,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.kms.v1.Crypto/VerifyHMAC":             {"keys", "verify"},
 	"/quicbaas.kms.v1.Crypto/Hash":                   {"keys", "sign"},
 	"/quicbaas.kms.v1.Crypto/GenerateRandom":         {"keys", "derive"},
-
-	// ---- quicbaas.kms.v1.DEKManagement ----
-	"/quicbaas.kms.v1.DEKManagement/CreateDEK":               {"keys", "create"},
-	"/quicbaas.kms.v1.DEKManagement/GetDEK":                  {"keys", "get"},
-	"/quicbaas.kms.v1.DEKManagement/ListDEKs":                {"keys", "list"},
-	"/quicbaas.kms.v1.DEKManagement/RotateDEK":               {"keys", "rotate"},
-	"/quicbaas.kms.v1.DEKManagement/DeleteDEK":               {"keys", "delete"},
-	"/quicbaas.kms.v1.DEKManagement/SetDefaultDEK":           {"keys", "rotate"},
-	"/quicbaas.kms.v1.DEKManagement/GetDEKStatus":            {"keys", "get"},
-	"/quicbaas.kms.v1.DEKManagement/SetDEKSafety":            {"keys", "rotate"},
-	"/quicbaas.kms.v1.DEKManagement/ClearDEKSafety":          {"keys", "rotate"},
-	"/quicbaas.kms.v1.DEKManagement/StartReencryption":       {"keys", "rotate"},
-	"/quicbaas.kms.v1.DEKManagement/GetReencryptionProgress": {"keys", "get"},
 
 	// ---- quicbaas.kms.v1.SecretsManagement (the tenant secret vault) ----
 	//
