@@ -16,12 +16,14 @@ package quicbaas
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -188,12 +190,6 @@ type QRDBRebalanceClient = qrdbtransport.RebalanceClient
 // QRDBSealStoreClient is a re-export of the qrdb SealStoreClient interface.
 type QRDBSealStoreClient = qrdbtransport.SealStoreClient
 
-// QRDBCustodianGroupClient is a re-export of the qrdb CustodianGroupClient interface.
-type QRDBCustodianGroupClient = qrdbtransport.CustodianGroupClient
-
-// QRDBShareClient is a re-export of the qrdb ShareClient interface.
-type QRDBShareClient = qrdbtransport.ShareClient
-
 // QRDBTenantClient is a re-export of the qrdb TenantClient interface.
 type QRDBTenantClient = qrdbtransport.TenantClient
 
@@ -311,62 +307,6 @@ type QRDBSealStoreResealRequest = qrdbtransport.SealStoreResealRequest
 type QRDBSealStoreStatusResponse = qrdbtransport.SealStoreStatusResponse
 
 // =============================================================================
-// QRDB Custodian Group Request/Response Re-exports
-// =============================================================================
-
-// QRDBCustodianGroupInfo is a re-export of the qrdb CustodianGroupInfo type.
-type QRDBCustodianGroupInfo = qrdbtransport.CustodianGroupInfo
-
-// QRDBCustodianMemberInfo is a re-export of the qrdb CustodianMemberInfo type.
-type QRDBCustodianMemberInfo = qrdbtransport.CustodianMemberInfo
-
-// QRDBCreateCustodianGroupRequest is a re-export of the qrdb CreateCustodianGroupRequest type.
-type QRDBCreateCustodianGroupRequest = qrdbtransport.CreateCustodianGroupRequest
-
-// QRDBCreateCustodianGroupResponse is a re-export of the qrdb CreateCustodianGroupResponse type.
-type QRDBCreateCustodianGroupResponse = qrdbtransport.CreateCustodianGroupResponse
-
-// QRDBGetCustodianGroupResponse is a re-export of the qrdb GetCustodianGroupResponse type.
-type QRDBGetCustodianGroupResponse = qrdbtransport.GetCustodianGroupResponse
-
-// QRDBListCustodianGroupsResponse is a re-export of the qrdb ListCustodianGroupsResponse type.
-type QRDBListCustodianGroupsResponse = qrdbtransport.ListCustodianGroupsResponse
-
-// QRDBAddCustodianMemberRequest is a re-export of the qrdb AddCustodianMemberRequest type.
-type QRDBAddCustodianMemberRequest = qrdbtransport.AddCustodianMemberRequest
-
-// QRDBAddCustodianMemberResponse is a re-export of the qrdb AddCustodianMemberResponse type.
-type QRDBAddCustodianMemberResponse = qrdbtransport.AddCustodianMemberResponse
-
-// QRDBRemoveCustodianMemberRequest is a re-export of the qrdb RemoveCustodianMemberRequest type.
-type QRDBRemoveCustodianMemberRequest = qrdbtransport.RemoveCustodianMemberRequest
-
-// QRDBDistributeSharesRequest is a re-export of the qrdb DistributeSharesRequest type.
-type QRDBDistributeSharesRequest = qrdbtransport.DistributeSharesRequest
-
-// QRDBDistributeSharesResponse is a re-export of the qrdb DistributeSharesResponse type.
-type QRDBDistributeSharesResponse = qrdbtransport.DistributeSharesResponse
-
-// =============================================================================
-// QRDB Share Request/Response Re-exports
-// =============================================================================
-
-// QRDBSubmitShareRequest is a re-export of the qrdb SubmitShareRequest type.
-type QRDBSubmitShareRequest = qrdbtransport.SubmitShareRequest
-
-// QRDBSubmitShareResponse is a re-export of the qrdb SubmitShareResponse type.
-type QRDBSubmitShareResponse = qrdbtransport.SubmitShareResponse
-
-// QRDBShareInfo is a re-export of the qrdb ShareInfo type.
-type QRDBShareInfo = qrdbtransport.ShareInfo
-
-// QRDBListSharesResponse is a re-export of the qrdb ListSharesResponse type.
-type QRDBListSharesResponse = qrdbtransport.ListSharesResponse
-
-// QRDBShareCollectionStatus is a re-export of the qrdb ShareCollectionStatus type.
-type QRDBShareCollectionStatus = qrdbtransport.ShareCollectionStatus
-
-// =============================================================================
 // QRDB Tenant Request/Response Re-exports
 // =============================================================================
 
@@ -405,12 +345,6 @@ type QRDBTenantBarrierStatusResponse = qrdbtransport.TenantBarrierStatusResponse
 // exactly once, never persisted) plus the threshold/total.
 type QRDBTenantBarrierInitResponse = qrdbtransport.TenantBarrierInitResponse
 
-// QRDBTenantBarrierUnsealShareRequest is a re-export of the qrdb TenantBarrierUnsealShareRequest type.
-type QRDBTenantBarrierUnsealShareRequest = qrdbtransport.TenantBarrierUnsealShareRequest
-
-// QRDBTenantBarrierUnsealProgress is a re-export of the qrdb TenantBarrierUnsealProgress type.
-type QRDBTenantBarrierUnsealProgress = qrdbtransport.TenantBarrierUnsealProgress
-
 // The rest of the go-qrdb TenantClient surface (#1656): the request and
 // response types of every TenantClient method, re-exported so an sdk/go
 // caller can drive tenants and per-tenant barriers without importing go-qrdb.
@@ -428,10 +362,8 @@ type (
 	QRDBDeletedTenant                    = qrdbtransport.DeletedTenant
 	QRDBReconcileDeletedTenantsResponse  = qrdbtransport.ReconcileDeletedTenantsResponse
 	QRDBTenantOfficerRegisterRequest     = qrdbtransport.TenantOfficerRegisterRequest
-	QRDBTenantOfficerClaimStatusRequest  = qrdbtransport.TenantOfficerClaimStatusRequest
 	QRDBTenantShareClaimBeginRequest     = qrdbtransport.TenantShareClaimBeginRequest
 	QRDBTenantShareClaimCompleteRequest  = qrdbtransport.TenantShareClaimCompleteRequest
-	QRDBTenantShamirSealVoteRequest      = qrdbtransport.TenantShamirSealVoteRequest
 	QRDBTenantDatabaseAccessDeniedError  = qrdbtransport.TenantDatabaseAccessDeniedError
 )
 
@@ -451,23 +383,8 @@ type QRDBBarrierInitializeShamirResponse = qrdbtransport.BarrierInitializeShamir
 // QRDBBarrierUnsealRequest is a re-export of the qrdb BarrierUnsealRequest type.
 type QRDBBarrierUnsealRequest = qrdbtransport.BarrierUnsealRequest
 
-// QRDBBarrierUnsealShareRequest is a re-export of the qrdb BarrierUnsealShareRequest type.
-type QRDBBarrierUnsealShareRequest = qrdbtransport.BarrierUnsealShareRequest
-
-// QRDBBarrierUnsealShareResponse is a re-export of the qrdb BarrierUnsealShareResponse type.
-type QRDBBarrierUnsealShareResponse = qrdbtransport.BarrierUnsealShareResponse
-
 // QRDBBarrierStatusResponse is a re-export of the qrdb BarrierStatusResponse type.
 type QRDBBarrierStatusResponse = qrdbtransport.BarrierStatusResponse
-
-// QRDBBarrierRekeyRequest is a re-export of the qrdb BarrierRekeyRequest type.
-type QRDBBarrierRekeyRequest = qrdbtransport.BarrierRekeyRequest
-
-// QRDBBarrierRekeyResponse is a re-export of the qrdb BarrierRekeyResponse type.
-type QRDBBarrierRekeyResponse = qrdbtransport.BarrierRekeyResponse
-
-// QRDBBarrierUnsealSharesRequest is a re-export of the qrdb BarrierUnsealSharesRequest type.
-type QRDBBarrierUnsealSharesRequest = qrdbtransport.BarrierUnsealSharesRequest
 
 // QRDBBarrierGenerateRecoveryKeysRequest is a re-export of the qrdb BarrierGenerateRecoveryKeysRequest type.
 type QRDBBarrierGenerateRecoveryKeysRequest = qrdbtransport.BarrierGenerateRecoveryKeysRequest
@@ -475,17 +392,8 @@ type QRDBBarrierGenerateRecoveryKeysRequest = qrdbtransport.BarrierGenerateRecov
 // QRDBBarrierRecoveryKeysResponse is a re-export of the qrdb BarrierRecoveryKeysResponse type.
 type QRDBBarrierRecoveryKeysResponse = qrdbtransport.BarrierRecoveryKeysResponse
 
-// QRDBBarrierRecoverWithKeysRequest is a re-export of the qrdb BarrierRecoverWithKeysRequest type.
-type QRDBBarrierRecoverWithKeysRequest = qrdbtransport.BarrierRecoverWithKeysRequest
-
 // QRDBBarrierHasRecoveryKeysResponse is a re-export of the qrdb BarrierHasRecoveryKeysResponse type.
 type QRDBBarrierHasRecoveryKeysResponse = qrdbtransport.BarrierHasRecoveryKeysResponse
-
-// QRDBBarrierGenerateRootTokenRequest is a re-export of the qrdb BarrierGenerateRootTokenRequest type.
-type QRDBBarrierGenerateRootTokenRequest = qrdbtransport.BarrierGenerateRootTokenRequest
-
-// QRDBBarrierRootTokenResponse is a re-export of the qrdb BarrierRootTokenResponse type.
-type QRDBBarrierRootTokenResponse = qrdbtransport.BarrierRootTokenResponse
 
 // QRDBBarrierEnableEncryptionRequest is a re-export of the qrdb BarrierEnableEncryptionRequest type.
 type QRDBBarrierEnableEncryptionRequest = qrdbtransport.BarrierEnableEncryptionRequest
@@ -512,17 +420,68 @@ type QRDBShareClaimBeginRequest = qrdbtransport.ShareClaimBeginRequest
 // QRDBShareClaimBeginResponse is a re-export of the qrdb ShareClaimBeginResponse type.
 type QRDBShareClaimBeginResponse = qrdbtransport.ShareClaimBeginResponse
 
+// QRDBTenantBarrierSignedInitBeginRequest is a re-export of the qrdb TenantBarrierSignedInitBeginRequest type.
+type QRDBTenantBarrierSignedInitBeginRequest = qrdbtransport.TenantBarrierSignedInitBeginRequest
+
+// QRDBTenantBarrierSignedInitBeginResponse is a re-export of the qrdb TenantBarrierSignedInitBeginResponse type.
+type QRDBTenantBarrierSignedInitBeginResponse = qrdbtransport.TenantBarrierSignedInitBeginResponse
+
+// QRDBTenantBarrierSignedInitCompleteRequest is a re-export of the qrdb TenantBarrierSignedInitCompleteRequest type.
+type QRDBTenantBarrierSignedInitCompleteRequest = qrdbtransport.TenantBarrierSignedInitCompleteRequest
+
+// QRDBTenantQuorumBeginRequest is a re-export of the qrdb TenantQuorumBeginRequest type.
+type QRDBTenantQuorumBeginRequest = qrdbtransport.TenantQuorumBeginRequest
+
+// QRDBTenantQuorumSubmitRequest is a re-export of the qrdb TenantQuorumSubmitRequest type.
+type QRDBTenantQuorumSubmitRequest = qrdbtransport.TenantQuorumSubmitRequest
+
+// QRDBTenantRekeyStartRequest is a re-export of the qrdb TenantRekeyStartRequest type.
+type QRDBTenantRekeyStartRequest = qrdbtransport.TenantRekeyStartRequest
+
+// QRDBTenantOfficerRevokeRequest is a re-export of the qrdb TenantOfficerRevokeRequest type.
+type QRDBTenantOfficerRevokeRequest = qrdbtransport.TenantOfficerRevokeRequest
+
+// QRDBAddTrustAnchorsRequest is a re-export of the qrdb AddTrustAnchorsRequest type.
+type QRDBAddTrustAnchorsRequest = qrdbtransport.AddTrustAnchorsRequest
+
+// QRDBTrustAnchorList is a re-export of the qrdb TrustAnchorList type.
+type QRDBTrustAnchorList = qrdbtransport.TrustAnchorList
+
+// QRDBListTenantsRequest is a re-export of the qrdb ListTenantsRequest type.
+type QRDBListTenantsRequest = qrdbtransport.ListTenantsRequest
+
+// QRDBQuorumChallenge is a re-export of the qrdb QuorumChallenge type.
+type QRDBQuorumChallenge = qrdbtransport.QuorumChallenge
+
+// QRDBQuorumOutcome is a re-export of the qrdb QuorumOutcome type.
+type QRDBQuorumOutcome = qrdbtransport.QuorumOutcome
+
+// QRDBQuorumRound is a re-export of the qrdb QuorumRound type.
+type QRDBQuorumRound = qrdbtransport.QuorumRound
+
+// QRDBBarrierChangePassphraseRequest is a re-export of the qrdb BarrierChangePassphraseRequest type.
+type QRDBBarrierChangePassphraseRequest = qrdbtransport.BarrierChangePassphraseRequest
+
+// QRDBClusterSeal is a re-export of the qrdb ClusterSeal type.
+type QRDBClusterSeal = qrdbtransport.ClusterSeal
+
+// QRDBQuorumBeginRequest is a re-export of the qrdb QuorumBeginRequest type.
+type QRDBQuorumBeginRequest = qrdbtransport.QuorumBeginRequest
+
+// QRDBQuorumSubmitRequest is a re-export of the qrdb QuorumSubmitRequest type.
+type QRDBQuorumSubmitRequest = qrdbtransport.QuorumSubmitRequest
+
+// QRDBRekeyStartRequest is a re-export of the qrdb RekeyStartRequest type.
+type QRDBRekeyStartRequest = qrdbtransport.RekeyStartRequest
+
+// QRDBOfficerRevokeRequest is a re-export of the qrdb OfficerRevokeRequest type.
+type QRDBOfficerRevokeRequest = qrdbtransport.OfficerRevokeRequest
+
 // QRDBShareClaimCompleteRequest is a re-export of the qrdb ShareClaimCompleteRequest type.
 type QRDBShareClaimCompleteRequest = qrdbtransport.ShareClaimCompleteRequest
 
 // QRDBShareClaimCompleteResponse is a re-export of the qrdb ShareClaimCompleteResponse type.
 type QRDBShareClaimCompleteResponse = qrdbtransport.ShareClaimCompleteResponse
-
-// QRDBShamirSealVoteRequest is a re-export of the qrdb ShamirSealVoteRequest type.
-type QRDBShamirSealVoteRequest = qrdbtransport.ShamirSealVoteRequest
-
-// QRDBShamirSealVoteResponse is a re-export of the qrdb ShamirSealVoteResponse type.
-type QRDBShamirSealVoteResponse = qrdbtransport.ShamirSealVoteResponse
 
 // =============================================================================
 // QRDB Ceremony Request/Response Re-exports
@@ -539,34 +498,6 @@ type QRDBCeremonyInitializeResponse = qrdbtransport.CeremonyInitializeResponse
 
 // QRDBCeremonyStatusResponse is a re-export of the qrdb CeremonyStatusResponse type.
 type QRDBCeremonyStatusResponse = qrdbtransport.CeremonyStatusResponse
-
-// QRDBClaimCertBeginRequest is a re-export of the qrdb ClaimCertBeginRequest type.
-type QRDBClaimCertBeginRequest = qrdbtransport.ClaimCertBeginRequest
-
-// QRDBClaimCertBeginResponse is a re-export of the qrdb ClaimCertBeginResponse type.
-type QRDBClaimCertBeginResponse = qrdbtransport.ClaimCertBeginResponse
-
-// QRDBClaimCertCompleteRequest is a re-export of the qrdb ClaimCertCompleteRequest type.
-type QRDBClaimCertCompleteRequest = qrdbtransport.ClaimCertCompleteRequest
-
-// QRDBClaimCertCompleteResponse is a re-export of the qrdb ClaimCertCompleteResponse type.
-type QRDBClaimCertCompleteResponse = qrdbtransport.ClaimCertCompleteResponse
-
-// QRDBBeginClaimShareRequest is a re-export of the qrdb
-// BeginClaimShareRequest type.
-type QRDBBeginClaimShareRequest = qrdbtransport.BeginClaimShareRequest
-
-// QRDBBeginClaimShareResponse is a re-export of the qrdb
-// BeginClaimShareResponse type.
-type QRDBBeginClaimShareResponse = qrdbtransport.BeginClaimShareResponse
-
-// QRDBCompleteClaimShareRequest is a re-export of the qrdb
-// CompleteClaimShareRequest type.
-type QRDBCompleteClaimShareRequest = qrdbtransport.CompleteClaimShareRequest
-
-// QRDBCompleteClaimShareResponse is a re-export of the qrdb
-// CompleteClaimShareResponse type.
-type QRDBCompleteClaimShareResponse = qrdbtransport.CompleteClaimShareResponse
 
 // QRDBSignCSRInitRequest is a re-export of the qrdb SignCSRInitRequest type.
 type QRDBSignCSRInitRequest = qrdbtransport.SignCSRInitRequest
@@ -624,11 +555,11 @@ type DatabaseErrorCode = qrdbsdk.ErrorCode
 
 // Database error code constants.
 const (
-	ErrNotFound    = qrdbsdk.ErrCodeNotFound
-	ErrInternal    = qrdbsdk.ErrCodeInternal
-	ErrConflict    = qrdbsdk.ErrCodeConflict
-	ErrTimeout     = qrdbsdk.ErrCodeTimeout
-	ErrUnavailable = qrdbsdk.ErrCodeUnavailable
+	ErrNotFound    = qrdbsdk.ErrNotFound
+	ErrInternal    = qrdbsdk.ErrInternal
+	ErrConflict    = qrdbsdk.ErrConflict
+	ErrTimeout     = qrdbsdk.ErrTimeout
+	ErrUnavailable = qrdbsdk.ErrUnavailable
 )
 
 // NewDatabaseError creates a new DatabaseError with the given code and operation.
@@ -808,7 +739,7 @@ func (p plaintextOnlyBackupClient) CreateBackup(ctx context.Context, req *QRDBBa
 	if p.noDurableSink {
 		return nil, sdkerrors.NewUnimplemented("QRDBBackup.CreateBackup", backupNotDurable)
 	}
-	if req != nil && ((req.Encryption != "" && req.Encryption != qrdbtransport.EncryptionNone) || len(req.EncryptionKey) > 0) {
+	if req != nil && ((req.Encryption != "" && req.Encryption != qrdbtransport.EncryptionNone) || req.KeyRef != "" || req.KeyProviderID != "") {
 		return nil, sdkerrors.NewUnimplemented("QRDBBackup.CreateBackup", backupEncryptionUnsupported)
 	}
 	return p.QRDBBackupClient.CreateBackup(ctx, req)
@@ -817,7 +748,7 @@ func (p plaintextOnlyBackupClient) CreateBackup(ctx context.Context, req *QRDBBa
 // RestoreBackup refuses a request carrying a decryption key before it
 // reaches the backup service. A nil request is passed through unchanged.
 func (p plaintextOnlyBackupClient) RestoreBackup(ctx context.Context, req *QRDBRestoreRequest) (*QRDBRestoreResult, error) {
-	if req != nil && len(req.DecryptionKey) > 0 {
+	if req != nil && req.DecryptionKeyRef != "" {
 		return nil, sdkerrors.NewUnimplemented("QRDBBackup.RestoreBackup", backupEncryptionUnsupported)
 	}
 	return p.QRDBBackupClient.RestoreBackup(ctx, req)
@@ -886,15 +817,28 @@ func (c *client) buildQRDBClient() (*qrdbsdk.Client, error) {
 	// RPC. QuicBaaS does not export that RPC, so the health check fails
 	// even though the connection itself is healthy and other RPCs (like
 	// BarrierStatus) work. We swallow that one specific error so the SDK
-	// stays usable.
+	// stays usable. The pinned go-qrdb reports a server that refuses the
+	// connect-time Health probe as Unauthenticated with a typed
+	// *RequestError for the Health method rather than as a failed health
+	// check; that is the same answered probe and is swallowed the same way.
+	// The probe carries no data-call credential: every data call still
+	// carries its own bearer and the server still refuses one without it.
 	connectCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if connErr := t.Connect(connectCtx); connErr != nil {
-		if !strings.Contains(connErr.Error(), "health check failed") {
+		if !strings.Contains(connErr.Error(), "health check failed") && !qrdbHealthProbeRefused(connErr) {
 			return nil, connErr
 		}
 	}
 	return qrdbsdk.NewClient(t)
+}
+
+// qrdbHealthProbeRefused reports whether err is the pinned go-qrdb
+// transport's typed Unauthenticated refusal of the connect-time Health probe.
+func qrdbHealthProbeRefused(err error) bool {
+	var reqErr *qrdbtransport.RequestError
+	return errors.As(err, &reqErr) && reqErr.Method == "Health" &&
+		reqErr.StatusCode == int(codes.Unauthenticated)
 }
 
 // buildQRDBTransport constructs the go-qrdb transport that matches the active
@@ -1076,12 +1020,6 @@ func (c *client) buildQRDBEmbeddedClient() (*qrdbsdk.Client, error) {
 	if s.Tenant != nil {
 		embOpts = append(embOpts, qrdbembedded.WithTenantService(s.Tenant))
 	}
-	if s.CustodianGroup != nil {
-		embOpts = append(embOpts, qrdbembedded.WithCustodianGroupService(s.CustodianGroup))
-	}
-	if s.Share != nil {
-		embOpts = append(embOpts, qrdbembedded.WithShareService(s.Share))
-	}
 	if s.AuthFactor != nil {
 		embOpts = append(embOpts, qrdbembedded.WithAuthFactorService(s.AuthFactor))
 	}
@@ -1099,6 +1037,12 @@ func (c *client) buildQRDBEmbeddedClient() (*qrdbsdk.Client, error) {
 	}
 	if s.Backup != nil {
 		embOpts = append(embOpts, qrdbembedded.WithBackupService(s.Backup))
+	}
+	if s.Index != nil {
+		embOpts = append(embOpts, qrdbembedded.WithIndexService(s.Index))
+	}
+	if s.PIN != nil {
+		embOpts = append(embOpts, qrdbembedded.WithPINBackend(s.PIN))
 	}
 	if s.TimeSeries != nil {
 		embOpts = append(embOpts, qrdbembedded.WithTimeSeriesService(s.TimeSeries))
@@ -1515,6 +1459,38 @@ func (b preparedBatch) ImportFile(ctx context.Context, filename string, data io.
 		return nil, err
 	}
 	return b.inner.ImportFile(ctx, filename, data, opts)
+}
+
+func (b preparedBatch) ImportBegin(ctx context.Context, opts qrdbtransport.ImportOptions) (string, error) {
+	ctx, err := b.prepare(ctx)
+	if err != nil {
+		return "", err
+	}
+	return b.inner.ImportBegin(ctx, opts)
+}
+
+func (b preparedBatch) ImportAppend(ctx context.Context, sessionID string, seq uint64, chunk []byte) error {
+	ctx, err := b.prepare(ctx)
+	if err != nil {
+		return err
+	}
+	return b.inner.ImportAppend(ctx, sessionID, seq, chunk)
+}
+
+func (b preparedBatch) ImportCommit(ctx context.Context, sessionID string) (*qrdbtransport.ImportResult, error) {
+	ctx, err := b.prepare(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.inner.ImportCommit(ctx, sessionID)
+}
+
+func (b preparedBatch) ImportAbort(ctx context.Context, sessionID string) error {
+	ctx, err := b.prepare(ctx)
+	if err != nil {
+		return err
+	}
+	return b.inner.ImportAbort(ctx, sessionID)
 }
 
 type preparedTransaction struct {

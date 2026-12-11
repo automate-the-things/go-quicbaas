@@ -52,7 +52,7 @@ func (s *Server) GetKVStore(shardID uint64) interfaces.KVStore {
 //
 // An in-memory KVStore for tests and embedded use is NOT defined here: qrdb
 // owns storage engines and re-exports them through its SDK, so pkg/kvstore
-// adapts qrdbsdk.NewMemoryStorage() into the same interfaces.KVStore contract.
+// adapts qrdbstorage.NewMemoryStorage() into the same interfaces.KVStore contract.
 // Use kvstore.NewMemory() rather than adding a second implementation.
 type sdkKVStore struct {
 	client  *qrdbsdk.Client

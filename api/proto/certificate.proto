@@ -11,7 +11,7 @@ package quicbaas.certificate.v1;
 option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
 
 import "google/protobuf/timestamp.proto";
-import "pkg/api/grpc/proto/qrdbv1/authz.proto";
+import "qrdb/v1/permission.proto";
 
 // =============================================================================
 // Certificate Service
@@ -23,12 +23,12 @@ import "pkg/api/grpc/proto/qrdbv1/authz.proto";
 service CertificateService {
   // IssueCertificate generates a new X.509 certificate with the specified parameters.
   rpc IssueCertificate(IssueCertificateRequest) returns (IssueCertificateResponse) {
-      option (qrdb.v1.permission) = "certs:generate";
+      option (qrdb.v1.permission) = "certs:issue";
   }
 
   // SignCSR signs a Certificate Signing Request with the CA.
   rpc SignCSR(SignCSRRequest) returns (SignCSRResponse) {
-      option (qrdb.v1.permission) = "certs:generate";
+      option (qrdb.v1.permission) = "certs:issue";
   }
 
   // RevokeCertificate marks a certificate as revoked by serial number.
@@ -62,13 +62,13 @@ service CertificateService {
   // Authority Information Access extension. The chain is ordered issuer-first
   // and root-last and excludes the leaf.
   rpc Chain(CertificateChainRequest) returns (CertificateChainResponse) {
-      option (qrdb.v1.permission) = "certs:generate";
+      option (qrdb.v1.permission) = "trust:write";
   }
 
   // IssueDeviceIdentity issues a TCG device identity certificate: an
   // Endorsement Key, an Attestation Key, or an IEEE 802.1AR IDevID.
   rpc IssueDeviceIdentity(IssueDeviceIdentityRequest) returns (IssueDeviceIdentityResponse) {
-      option (qrdb.v1.permission) = "certs:generate";
+      option (qrdb.v1.permission) = "certs:issue";
   }
 }
 

@@ -168,7 +168,10 @@ import (
 // handlers_capabilities.go), authenticated with no RBAC permission.
 // PLUS 1 for the namespace-less vector index progress poll
 // (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
-const baseRouteTableSize = 684
+// MINUS 21 for the routes of the RPCs go-qrdb v0.58.7 deleted (unseal share,
+// rekey, recovery recover, root token, claim cert, officer share, external
+// officer enrollment and tenant unseal share, across their mounts).
+const baseRouteTableSize = 663
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
@@ -517,16 +520,11 @@ func TestModuleRoutes_ExcludesInitOnly(t *testing.T) {
 		"GET /api/v1/barrier/status",
 		"POST /api/v1/barrier/unseal",
 		"POST /api/v1/barrier/seal",
-		"POST /api/v1/barrier/rekey",
 		"POST /api/v1/barrier/recovery/generate",
-		"POST /api/v1/barrier/recovery/recover",
 		"GET /api/v1/barrier/recovery/status",
 		"DELETE /api/v1/barrier/recovery",
-		"POST /api/v1/barrier/root-token",
 		"POST /api/v1/barrier/initialize",
 		"POST /api/v1/barrier/shamir/initialize",
-		"POST /api/v1/barrier/shamir/unseal-share",
-		"POST /api/v1/barrier/shamir/unseal-shares",
 		"POST /api/v1/barrier/enable-encryption",
 	} {
 		if _, ok := moduleSet[want]; !ok {

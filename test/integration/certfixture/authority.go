@@ -127,8 +127,10 @@ const (
 // Authority is an open fixture CA that issues through the product's own CA
 // adapter.
 type Authority struct {
-	ca           xkmssdk.TrustedCA
-	svc          xkmstransport.CAService
+	ca  xkmssdk.TrustedCA
+	svc xkmstransport.CAService
+	// nodeSvc issues node credentials: the same product adapter with SPIFFE synthesis off, so a node carries its tenant OU but no tenant SPIFFE SAN.
+	nodeSvc      xkmstransport.CAService
 	organization string
 	trustDomain  string
 }
@@ -169,10 +171,16 @@ func Open(ctx context.Context, cfg Config) (*Authority, error) {
 	if err != nil {
 		return nil, &AuthorityError{Op: "ca service", Dir: keystoreDir, Cause: err}
 	}
+	// The pinned CA refuses a request that names no tenant, so a node is issued under the system tenant; an empty trust domain keeps that from stamping a system service SPIFFE SAN on a node identity.
+	nodeSvc, err := server.NewCAService(ca, "")
+	if err != nil {
+		return nil, &AuthorityError{Op: "node ca service", Dir: keystoreDir, Cause: err}
+	}
 
 	return &Authority{
 		ca:           ca,
 		svc:          svc,
+		nodeSvc:      nodeSvc,
 		organization: organization,
 		trustDomain:  cfg.SPIFFETrustDomain,
 	}, nil
@@ -246,8 +254,7 @@ type ClientFixture struct {
 	File string `json:"file"`
 
 	// CommonName is the subject common name. For a login credential this is
-	// the principal's email, which is also what the SPIFFE SAN's name segment
-	// carries.
+	// the principal's username, which is also the SPIFFE SAN's name segment, so it must be one SPIFFE path segment (letters, digits, '.', '-' and '_').
 	CommonName string `json:"common_name"`
 
 	// Email, when set, is added as an rfc822Name SAN so a server-side identity
@@ -278,9 +285,11 @@ func (a *Authority) IssueServer(ctx context.Context, f ServerFixture) (*Issued, 
 		}
 		sans = append(sans, "IP:"+addr)
 	}
-	return a.issue(ctx, &xkmstransport.IssueCertificateRequest{
-		Profile:      ProfileDual,
-		CommonName:   f.CommonName,
+	return a.issue(ctx, a.nodeSvc, &xkmstransport.IssueCertificateRequest{
+		Profile:    ProfileDual,
+		CommonName: f.CommonName,
+		// The pinned CA refuses a request that names no tenant.
+		TenantID:     "system",
 		Organization: a.organization,
 		SANs:         sans,
 		ValidityDays: validity(f.ValidityDays),
@@ -301,7 +310,7 @@ func (a *Authority) IssueClient(ctx context.Context, f ClientFixture) (*Issued, 
 	if f.Email != "" {
 		sans = append(sans, "Email:"+f.Email)
 	}
-	return a.issue(ctx, &xkmstransport.IssueCertificateRequest{
+	return a.issue(ctx, a.svc, &xkmstransport.IssueCertificateRequest{
 		Profile:      ProfileClient,
 		CommonName:   f.CommonName,
 		Organization: a.organization,
@@ -311,10 +320,9 @@ func (a *Authority) IssueClient(ctx context.Context, f ClientFixture) (*Issued, 
 	})
 }
 
-// issue runs one request through the product's CA adapter and decodes what it
-// returns.
-func (a *Authority) issue(ctx context.Context, req *xkmstransport.IssueCertificateRequest) (*Issued, error) {
-	resp, err := a.svc.IssueCertificate(ctx, req)
+// issue runs one request through the given product CA adapter and decodes what it returns.
+func (a *Authority) issue(ctx context.Context, svc xkmstransport.CAService, req *xkmstransport.IssueCertificateRequest) (*Issued, error) {
+	resp, err := svc.IssueCertificate(ctx, req)
 	if err != nil {
 		return nil, &IssueError{CommonName: req.CommonName, Cause: err}
 	}

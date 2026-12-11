@@ -43,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 // Config holds REST API server configuration.
@@ -342,7 +343,7 @@ type Server struct {
 	// sealed, setupRouter installs qrdb's canonical REST sealed-window
 	// middleware ahead of every authz gate so only allowlisted paths are
 	// reachable.
-	sealedProbe     qrdbsdk.SealedWindowProbe
+	sealedProbe     qrdbserver.SealedWindowProbe
 	sealedAllowlist []string
 
 	// sealedWindowHandler is qrdb's sealed REST surface
@@ -527,7 +528,7 @@ func (s *Server) setupRouter() {
 	// credentials, e.g. officer cert + nonce checks). Pass-through when the
 	// probe reports unsealed.
 	if s.sealedProbe != nil {
-		r.Use(qrdbsdk.SealedWindowMiddleware(s.sealedProbe, s.sealedAllowlist))
+		r.Use(qrdbserver.SealedWindowMiddleware(s.sealedProbe, s.sealedAllowlist))
 	}
 
 	// CORS middleware (if origins configured)

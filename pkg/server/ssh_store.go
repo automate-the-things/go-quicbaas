@@ -17,23 +17,17 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sshstore"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
 // sshStoreKeyPrefix namespaces the SSH key store inside the platform shard's
 // system keyspace, which tenant KV operations cannot reach.
 const sshStoreKeyPrefix = "__sys:ssh/"
-
-// sshStoreMigrationTimeout bounds the one-time move of a legacy plaintext SSH
-// store into the sealed store at boot.
-const sshStoreMigrationTimeout = 2 * time.Minute
 
 // SSHStoreNotSealedError reports that the node has no SSH key store: its data
 // plane is not barrier-sealed and no remote xkmsd is configured. Private keys
@@ -60,22 +54,6 @@ func (e *SSHStoreBuildError) Error() string {
 // Unwrap returns the underlying failure.
 func (e *SSHStoreBuildError) Unwrap() error { return e.Err }
 
-// SSHStoreMigrationError reports that the legacy plaintext SSH store could not
-// be moved into the sealed store. The boot stops rather than serve SSH with
-// keys missing.
-type SSHStoreMigrationError struct {
-	LegacyDir string
-	Err       error
-}
-
-// Error implements the error interface.
-func (e *SSHStoreMigrationError) Error() string {
-	return "server: migrate legacy ssh store " + e.LegacyDir + ": " + e.Err.Error()
-}
-
-// Unwrap returns the underlying failure.
-func (e *SSHStoreMigrationError) Unwrap() error { return e.Err }
-
 // buildSSHClient composes the client behind Security().SSH(), mirroring
 // xkmsd's own SSH wiring:
 //
@@ -83,8 +61,7 @@ func (e *SSHStoreMigrationError) Unwrap() error { return e.Err }
 //     keys in its own sealed storage.
 //   - otherwise: the embedded go-xkms client over the node's barrier-sealed
 //     platform keyspace. Its backend provider mints and signs backend-backed
-//     keys on the registered xkms crypto backends. A legacy plaintext store
-//     under the data dir is migrated in and destroyed first.
+//     keys on the registered xkms crypto backends.
 //
 // A node whose data plane is not barrier-sealed gets no client (nil, nil). Its
 // SSH verbs fail closed with *service.SSHNotConfiguredError.
@@ -103,7 +80,7 @@ func (s *Server) buildSSHClient() (xkmsssh.Client, error) {
 	sealed, err := s.sshSealedBackend()
 	var notSealed *SSHStoreNotSealedError
 	if errors.As(err, &notSealed) {
-		s.reportUnservedSSHStore(err)
+		s.logger.WithError(err).Warn("SSH key store unavailable: every SSH verb fails with ssh-not-configured")
 		return nil, nil
 	}
 	if err != nil {
@@ -114,10 +91,11 @@ func (s *Server) buildSSHClient() (xkmsssh.Client, error) {
 	if err != nil {
 		return nil, &SSHStoreBuildError{Op: "backend provider", Err: err}
 	}
-	if err := s.migrateLegacySSHStore(sealed, provider); err != nil {
+	stores, err := sshStoresOver(sealed)
+	if err != nil {
 		return nil, err
 	}
-	client, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Backend: sealed, BackendProvider: provider})
+	client, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Stores: stores, BackendProvider: provider})
 	if err != nil {
 		return nil, &SSHStoreBuildError{Op: "embedded client", Err: err}
 	}
@@ -148,53 +126,19 @@ func (s *Server) sshSealedBackend() (xkmssdk.StorageBackend, error) {
 	return backend, nil
 }
 
-// migrateLegacySSHStore moves a legacy plaintext store under the data dir into
-// sealed and destroys it, logging what moved.
-func (s *Server) migrateLegacySSHStore(sealed xkmssdk.StorageBackend, provider xkmsssh.BackendProvider) error {
-	dataDir := s.config.Storage.DataDir
-	if dataDir == "" {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), sshStoreMigrationTimeout)
-	defer cancel()
-
-	legacyDir := sshstore.LegacyDir(dataDir)
-	report, err := sshstore.MigrateLegacy(ctx, legacyDir, sealed, provider)
+// sshStoresOver builds the go-xkms SSH DAO stores over the sealed backend.
+// The SSH stores use no secondary index, so the backend DAO factory's KV
+// adapter serves them. The caller keeps ownership of sealed.
+func sshStoresOver(sealed xkmssdk.StorageBackend) (*xkmsssh.Stores, error) {
+	daos, err := xkmssdk.NewBackendDAOFactory(sealed)
 	if err != nil {
-		return &SSHStoreMigrationError{LegacyDir: legacyDir, Err: err}
+		return nil, &SSHStoreBuildError{Op: "ssh stores", Err: err}
 	}
-	if !report.Found {
-		return nil
-	}
-	s.logger.WithFields(map[string]interface{}{
-		"legacy_dir":      report.LegacyDir,
-		"keys":            report.Keys,
-		"known_hosts":     report.KnownHosts,
-		"authorized_keys": report.AuthorizedKeys,
-		"other_records":   report.Other,
-		"resumed_wipe":    report.ResumedWipe,
-	}).Info("SSH key store migrated into barrier-sealed storage; legacy plaintext store destroyed")
-	return nil
-}
-
-// reportUnservedSSHStore logs why the node has no SSH key store and names a
-// legacy plaintext store that is left on disk, neither served nor migrated.
-func (s *Server) reportUnservedSSHStore(cause error) {
-	s.logger.WithError(cause).Warn("SSH key store unavailable: every SSH verb fails with ssh-not-configured")
-	dataDir := s.config.Storage.DataDir
-	if dataDir == "" {
-		return
-	}
-	legacyDir := sshstore.LegacyDir(dataDir)
-	present, err := sshstore.LegacyPresent(legacyDir)
+	stores, err := xkmsssh.NewStores(daos)
 	if err != nil {
-		s.logger.WithError(err).Warn("SSH key store: cannot inspect the legacy plaintext store")
-		return
+		return nil, &SSHStoreBuildError{Op: "ssh stores", Err: err}
 	}
-	if present {
-		s.logger.WithField("legacy_dir", legacyDir).Warn(
-			"SSH key store: a legacy plaintext SSH store is on disk and is neither served nor migrated; enable the barrier and restart to move it into sealed storage")
-	}
+	return stores, nil
 }
 
 // resolveSSHKeyProvider returns the crypto KeyProvider of a registered xkms

@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -40,19 +41,23 @@ type captured struct {
 	method, pattern string
 	perm            qrdbsdk.Permission
 	public          bool
+	optional        bool
 	handler         http.HandlerFunc
 }
 
 // newCaptureRegistrar builds a real qrdb HTTPRegistrar whose route/public
 // sinks record into the returned slice.
-func newCaptureRegistrar() (*qrdbsdk.ModuleHTTPRegistrar, *[]captured) {
+func newCaptureRegistrar() (*qrdbserver.ModuleHTTPRegistrar, *[]captured) {
 	var recs []captured
-	r := qrdbsdk.NewModuleHTTPRegistrar(chi.NewRouter(),
+	r := qrdbserver.NewModuleHTTPRegistrar(chi.NewRouter(),
 		func(method, pattern string, perm qrdbsdk.Permission, h http.HandlerFunc) {
 			recs = append(recs, captured{method: method, pattern: pattern, perm: perm, handler: h})
 		},
 		func(method, pattern string, h http.HandlerFunc) {
 			recs = append(recs, captured{method: method, pattern: pattern, public: true, handler: h})
+		},
+		func(method, pattern string, h http.HandlerFunc) {
+			recs = append(recs, captured{method: method, pattern: pattern, optional: true, handler: h})
 		})
 	return r, &recs
 }

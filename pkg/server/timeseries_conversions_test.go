@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbts "github.com/jeremyhahn/go-qrdb/sdk/go/timeseries"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
@@ -74,7 +74,7 @@ func TestTSConvert_QueryRequest(t *testing.T) {
 		assert.Equal(t, "cpu.usage", result.Metric)
 		assert.Equal(t, start, result.StartTime)
 		assert.Equal(t, end, result.EndTime)
-		assert.Equal(t, qrdbsdk.TimeSeriesAggFunc(interfaces.AggAvg), result.Aggregation)
+		assert.Equal(t, qrdbts.TimeSeriesAggFunc(interfaces.AggAvg), result.Aggregation)
 		assert.Equal(t, 5*time.Minute, result.Interval)
 		assert.Equal(t, 100, result.Limit)
 	})
@@ -98,11 +98,11 @@ func TestTSConvert_QueryResult(t *testing.T) {
 	aggVal := func(v float64) *float64 { return &v }
 
 	t.Run("converts with points", func(t *testing.T) {
-		qrdbResult := &qrdbsdk.TimeSeriesQueryResult{
+		qrdbResult := &qrdbts.TimeSeriesQueryResult{
 			Metric:          "cpu.usage",
 			Tags:            map[string]string{"host": "server1"},
 			AggregatedValue: aggVal(42.5),
-			Points: []*qrdbsdk.TimeSeriesDataPoint{
+			Points: []*qrdbts.TimeSeriesDataPoint{
 				{Metric: "cpu.usage", Value: 40.0, Timestamp: now.Add(-5 * time.Minute)},
 				{Metric: "cpu.usage", Value: 45.0, Timestamp: now},
 			},
@@ -116,7 +116,7 @@ func TestTSConvert_QueryResult(t *testing.T) {
 	})
 
 	t.Run("converts with nil points", func(t *testing.T) {
-		qrdbResult := &qrdbsdk.TimeSeriesQueryResult{
+		qrdbResult := &qrdbts.TimeSeriesQueryResult{
 			Metric:          "mem.free",
 			AggregatedValue: aggVal(1024.0),
 			Points:          nil,
@@ -127,13 +127,13 @@ func TestTSConvert_QueryResult(t *testing.T) {
 	})
 
 	t.Run("converts with grouped results", func(t *testing.T) {
-		qrdbResult := &qrdbsdk.TimeSeriesQueryResult{
+		qrdbResult := &qrdbts.TimeSeriesQueryResult{
 			Metric: "cpu.usage",
-			GroupedResults: []*qrdbsdk.TimeSeriesGroupedResult{
+			GroupedResults: []*qrdbts.TimeSeriesGroupedResult{
 				{
 					Tags:            map[string]string{"host": "s1"},
 					AggregatedValue: aggVal(40.0),
-					Points: []*qrdbsdk.TimeSeriesDataPoint{
+					Points: []*qrdbts.TimeSeriesDataPoint{
 						{Metric: "cpu.usage", Value: 40.0, Timestamp: now},
 					},
 				},
@@ -151,7 +151,7 @@ func TestTSConvert_QueryResult(t *testing.T) {
 	})
 
 	t.Run("converts with nil grouped results", func(t *testing.T) {
-		qrdbResult := &qrdbsdk.TimeSeriesQueryResult{
+		qrdbResult := &qrdbts.TimeSeriesQueryResult{
 			Metric:         "net.bytes",
 			GroupedResults: nil,
 		}

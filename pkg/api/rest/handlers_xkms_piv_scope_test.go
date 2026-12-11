@@ -34,7 +34,9 @@ func TestXKMSPIV_TenantCallerCannotTouchPlatformSlots(t *testing.T) {
 
 	memory, err := xkmssdk.NewMemoryBackend()
 	require.NoError(t, err)
-	store, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{Backend: memory, DEREnabled: true})
+	daos, err := xkmssdk.NewBackendDAOFactory(memory)
+	require.NoError(t, err)
+	store, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{DAOs: daos})
 	require.NoError(t, err)
 	require.NoError(t, xkmssdk.InitializePIV(&xkmssdk.PIVManagerConfig{
 		Stores: map[string]xkmssdk.PIVCertificateStorage{backend: store},

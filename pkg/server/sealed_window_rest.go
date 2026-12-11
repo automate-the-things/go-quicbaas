@@ -18,7 +18,7 @@ package server
 import (
 	"time"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
@@ -97,9 +97,9 @@ func (s *Server) startSealedRESTServer() error {
 	// The /health, /v1/health and /status aliases, which qrdb's sealed
 	// handler cannot answer without an admin service, are served by the
 	// REST server's own health and barrier-status handlers.
-	restServer.SetSealedWindowHandler(qrdbsdk.NewSealedWindowHandler(
+	restServer.SetSealedWindowHandler(qrdbsdksrv.NewSealedWindowHandler(
 		s.qrdbBarrierServicer(), s.qrdbCeremonyServicer(), s.qrdbCredentialServicer(),
-		qrdbsdk.NewSealedWindowListenerProbe(liveSealedWindowProbe{sealed: s.sealedWindowNodeSealed},
+		qrdbsdksrv.NewSealedWindowListenerProbe(liveSealedWindowProbe{sealed: s.sealedWindowNodeSealed},
 			s.qrdbCeremonyServicer())))
 
 	if err := restServer.Start(address); err != nil {

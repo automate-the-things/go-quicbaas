@@ -182,7 +182,7 @@ func TestTenantUnseal_AfterSystemEncryptionMigration_EnforcesTheStoredDeny(t *te
 		TargetStrategy: qrdbsdk.StrategyPassphrase,
 		Mechanism:      qrdbsdk.MechanismSwap,
 		Availability:   qrdbsdk.AvailabilityQuiesced,
-		Credentials:    qrdbsdk.MustCredentials([]byte("policy-store-migration-pass")),
+		Credentials:    qrdbsdk.MustCredentials(context.Background(), []byte("policy-store-migration-pass")),
 	}))
 	after := node.Services()
 	require.NotNil(t, after)

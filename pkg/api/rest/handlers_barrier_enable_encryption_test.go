@@ -98,19 +98,23 @@ func TestHandleBarrierEnableEncryption_OK(t *testing.T) {
 	var gotOpts qrdbsdk.MigrationOptions
 	var passphraseMatched bool
 	svc := &fakeBarrierService{
-		enableEncryptionFn: func(_ context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error {
+		enableEncryptionFn: func(ctx context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error {
 			gotTenantID = tenantID
 			gotOpts = opts
 			// The credential is protected memory the handler destroys once
 			// this call returns, so it can only be compared from in here.
 			if opts.Credentials.Secret != nil {
-				plain, err := opts.Credentials.Secret.Open()
+				plain, err := opts.Credentials.Secret.Open(ctx)
 				if err != nil {
 					t.Errorf("open the forwarded credential: %v", err)
 					return nil
 				}
 				defer plain.Destroy()
-				passphraseMatched = plain.EqualTo([]byte("s3cr3t"))
+				ok, eqErr := plain.EqualTo([]byte("s3cr3t"))
+				if eqErr != nil {
+					t.Errorf("compare the forwarded credential: %v", eqErr)
+				}
+				passphraseMatched = ok
 			}
 			return nil
 		},

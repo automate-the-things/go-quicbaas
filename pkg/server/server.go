@@ -32,6 +32,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbembedded "github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	clustercasdk "github.com/jeremyhahn/go-xkms/sdk/go/clusterca"
@@ -122,7 +123,7 @@ type serverOptions struct {
 	// unified qrdb node's module set after quicbaas's own module and
 	// go-xkms's, so one node serves all three across gRPC, unix, REST and
 	// MCP under a single authorizer. See module_host.go.
-	hostModules []qrdbsdk.ServiceModule
+	hostModules []qrdbsdksrv.ServiceModule
 
 	// spiffeTrustDomain, when set by WithSPIFFETrustDomain, overrides
 	// iam.spiffe_trust_domain for this node.
@@ -608,13 +609,13 @@ type Server struct {
 	ceremonyServices *CeremonyServices
 
 	// ceremonyCA is the late-bound qrdbsdk.CeremonyCA supplied to the embedded
-	// qrdb node (via qrdbsdk.WithCeremonyCA) at construction time and resolved
+	// qrdb node (via qrdbsdksrv.WithCeremonyCA) at construction time and resolved
 	// to the platform xkms CA once initializeCA has run. See ceremony_ca.go for
 	// why the binding must be late.
 	ceremonyCA *lateBoundCeremonyCA
 
 	// pinBackend is the SO/user PIN backend injected into the embedded qrdb
-	// node (qrdbsdk.WithPINBackend). Held here so the init ceremony can enroll
+	// node (qrdbsdksrv.WithPINBackend). Held here so the init ceremony can enroll
 	// the operator-supplied PINs into the very backend the node verifies
 	// against — see EnrollInitPINs.
 	pinBackend qrdbsdk.PINBackend
@@ -700,7 +701,7 @@ type Server struct {
 
 	// qrdbAuditSink is the compliance-grade audit sink injected into the
 	// embedded qrdb node (qrdb_node.go newQRDBAuditSink,
-	// qrdbsdk.WithAuditLogger) — the ONE audit plane every module/emit site
+	// qrdbsdksrv.WithAuditLogger) — the ONE audit plane every module/emit site
 	// (quicbaas's own IAM/OIDC/federation/orchestration/PIV-login/
 	// introspection auditing, and go-xkms's module) is migrating onto
 	// (P5.2 of the login-plane plan). Retained here so Shutdown can close it

@@ -63,6 +63,21 @@ func (r *recordingUserAuthFactorServicer) Add(_ context.Context, userID uint64, 
 	return nil
 }
 
+func (r *recordingUserAuthFactorServicer) AddConditional(_ context.Context, userID uint64, factor *qrdbsdk.AuthFactor, _ qrdbsdk.FactorAddCondition) (uint64, error) {
+	r.calls = append(r.calls, "AddConditional")
+	return 1, nil
+}
+
+func (r *recordingUserAuthFactorServicer) FactorSetVersion(_ context.Context, userID uint64) (uint64, error) {
+	r.calls = append(r.calls, "FactorSetVersion")
+	return 0, nil
+}
+
+func (r *recordingUserAuthFactorServicer) Delete(_ context.Context, factorID string, force bool) error {
+	r.calls = append(r.calls, "Delete")
+	return nil
+}
+
 func (r *recordingUserAuthFactorServicer) List(_ context.Context, userID uint64) ([]*qrdbsdk.AuthFactor, error) {
 	r.calls = append(r.calls, "List")
 	return []*qrdbsdk.AuthFactor{r.factor}, nil

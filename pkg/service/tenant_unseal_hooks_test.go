@@ -19,8 +19,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // recordingObserver records every tenant it was told about, and whether the
@@ -72,31 +70,8 @@ func TestTenantUnsealHooks_TellNoOneWhenTheBarrierStaysSealed(t *testing.T) {
 	if err := refused.TenantBarrierUnseal(tenantCtx("acme"), "acme", []byte("bad")); err == nil {
 		t.Fatal("the refusal must surface")
 	}
-	partial := NewTenantBarrierService(&mockTenantClient{shareResp: &qrdbtransport.TenantBarrierUnsealProgress{
-		TenantID: "acme", Required: 2, Submitted: 1, Sealed: true,
-	}}, WithTenantUnsealHooks(hooks))
-	if _, err := partial.TenantBarrierUnsealShare(tenantCtx("acme"), "acme", "share-1"); err != nil {
-		t.Fatal(err)
-	}
-	failed := NewTenantBarrierService(&mockTenantClient{shareErr: errors.New("bad share")}, WithTenantUnsealHooks(hooks))
-	if _, err := failed.TenantBarrierUnsealShare(tenantCtx("acme"), "acme", "share-x"); err == nil {
-		t.Fatal("the refusal must surface")
-	}
-	if _, err := failed.TenantBarrierUnsealShare(tenantCtx("other"), "acme", "share-x"); err == nil {
-		t.Fatal("another tenant's caller is refused before anything is told")
-	}
 	if len(observer.tenants) != 0 {
 		t.Fatalf("observer told %v for a barrier that stayed sealed", observer.tenants)
-	}
-
-	complete := NewTenantBarrierService(&mockTenantClient{shareResp: &qrdbtransport.TenantBarrierUnsealProgress{
-		TenantID: "acme", Required: 2, Submitted: 2, Complete: true,
-	}}, WithTenantUnsealHooks(hooks))
-	if _, err := complete.TenantBarrierUnsealShare(tenantCtx("acme"), "acme", "share-2"); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(observer.tenants, []string{"acme"}) {
-		t.Fatalf("the quorum's last share must tell the observers, got %v", observer.tenants)
 	}
 }
 

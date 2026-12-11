@@ -24,6 +24,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -71,18 +72,6 @@ func TestCeremonyVerbs_ToolNotServed_AllMapped(t *testing.T) {
 			_, err := tr.CeremonyStatus(ctx)
 			return err
 		}},
-		{"CeremonyClaimCertBegin", func() error {
-			_, err := tr.CeremonyClaimCertBegin(ctx, &qrdbtransport.ClaimCertBeginRequest{Username: "alice"})
-			return err
-		}},
-		{"CeremonyClaimCertComplete", func() error {
-			_, err := tr.CeremonyClaimCertComplete(ctx, &qrdbtransport.ClaimCertCompleteRequest{Username: "alice"})
-			return err
-		}},
-		{"CeremonyBeginClaimShare", func() error {
-			_, err := tr.CeremonyBeginClaimShare(ctx, &qrdbtransport.BeginClaimShareRequest{Username: "alice"})
-			return err
-		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,7 +91,7 @@ func TestCeremony_ToolError_PassesThrough(t *testing.T) {
 	srv.AddTool(mcpgo.NewTool("qrdb_ceremony_status"), func(_ context.Context, _ mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		return mcpgo.NewToolResultError("boom"), nil
 	})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	defer httpSrv.Close()
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
 	if err != nil {

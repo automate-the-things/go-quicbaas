@@ -26,6 +26,8 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/webauthnstores"
 )
 
 const testModuleTenant = "system"
@@ -33,11 +35,11 @@ const testModuleTenant = "system"
 // newBoundModuleStore returns a late-bound store whose factory is already
 // resolvable, wrapping xkms's real in-memory credential store, plus the pieces
 // a test asserts against.
-func newBoundModuleStore(t *testing.T) (*lateBoundWebAuthnFactorStore, *fakeUserAuthFactorClient, *xkmswebauthn.MemoryUserStore, xkmssdk.WebAuthnCredentialStore) {
+func newBoundModuleStore(t *testing.T) (*lateBoundWebAuthnFactorStore, *fakeUserAuthFactorClient, xkmswebauthn.UserStore, xkmssdk.WebAuthnCredentialStore) {
 	t.Helper()
 	factors := &fakeUserAuthFactorClient{}
-	users := xkmswebauthn.NewMemoryUserStore()
-	inner := xkmswebauthn.NewMemoryCredentialStore()
+	waStores := webauthnstores.NewStores(t)
+	users, inner := waStores.Users, waStores.Credentials
 	store := &lateBoundWebAuthnFactorStore{
 		WebAuthnCredentialStore: inner,
 		tenantID:                testModuleTenant,
@@ -54,7 +56,7 @@ func newBoundModuleStore(t *testing.T) (*lateBoundWebAuthnFactorStore, *fakeUser
 // and IAM initialisation.
 func newUnboundModuleStore(t *testing.T) (*lateBoundWebAuthnFactorStore, xkmssdk.WebAuthnCredentialStore) {
 	t.Helper()
-	inner := xkmswebauthn.NewMemoryCredentialStore()
+	inner := webauthnstores.NewStores(t).Credentials
 	store := &lateBoundWebAuthnFactorStore{
 		WebAuthnCredentialStore: inner,
 		tenantID:                testModuleTenant,
@@ -93,9 +95,9 @@ func TestModuleStoreSave_EnrollsLoginFactor(t *testing.T) {
 	if added.UserID != 42 {
 		t.Errorf("factor user id = %d, want 42", added.UserID)
 	}
-	want := webAuthnCredentialLookupKey(credID)
-	if string(added.Credential) != want {
-		t.Errorf("factor credential = %q, want the base64url credential id %q", added.Credential, want)
+	// Raw credential-ID bytes, no text encoding (maintainer decision 2026-12-11).
+	if string(added.Credential) != string(credID) {
+		t.Errorf("factor credential = %x, want the raw credential id %x", added.Credential, credID)
 	}
 
 	// The credential itself still lands in the store go-xkms built: the
@@ -219,6 +221,12 @@ func (c *serializingFactorClient) RemoveAuthFactor(ctx context.Context, req *qrd
 	return c.inner.RemoveAuthFactor(ctx, req)
 }
 
+func (c *serializingFactorClient) DeleteAuthFactor(ctx context.Context, req *qrdbtransport.AuthFactorDeleteRequest) (*qrdbtransport.AuthFactorDeleteResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.inner.DeleteAuthFactor(ctx, req)
+}
+
 func (c *serializingFactorClient) RotateAuthFactor(ctx context.Context, req *qrdbtransport.AuthFactorRotateRequest) (*qrdbtransport.AuthFactorRotateResponse, error) {
 	return c.inner.RotateAuthFactor(ctx, req)
 }
@@ -327,7 +335,7 @@ func TestNewWebAuthnModuleCredentialStoreDecorator_Decorates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWebAuthnModuleCredentialStoreDecorator: %v", err)
 	}
-	inner := xkmswebauthn.NewMemoryCredentialStore()
+	inner := webauthnstores.NewStores(t).Credentials
 	decorated := decorate(inner)
 	if decorated == nil {
 		t.Fatal("decorator returned nil for a valid store")
@@ -464,7 +472,7 @@ func TestDecorateCredentialStore_RejectsAnEmptyTenant(t *testing.T) {
 		t.Fatalf("NewWebAuthnServiceFactory: %v", err)
 	}
 
-	store, err := factory.DecorateCredentialStore(xkmswebauthn.NewMemoryCredentialStore(), "")
+	store, err := factory.DecorateCredentialStore(webauthnstores.NewStores(t).Credentials, "")
 	var cfgErr *WebAuthnFactorStoreConfigError
 	if !errors.As(err, &cfgErr) {
 		t.Fatalf("error = %v, want *WebAuthnFactorStoreConfigError", err)

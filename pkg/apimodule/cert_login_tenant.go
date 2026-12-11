@@ -17,6 +17,7 @@ import (
 	"net/http"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 // XKMSCertLoginRoutes are the public go-xkms routes whose credential is the
@@ -33,10 +34,10 @@ var XKMSCertLoginRoutes = []string{
 // certificate names before the wrapped handler runs. Every other registration
 // and every module extension passes through unchanged.
 type certLoginTenantModule struct {
-	qrdbsdk.ServiceModule
-	qrdbsdk.ModuleMCPToolPermissioner
-	qrdbsdk.ModuleAuthFallback
-	qrdbsdk.ModuleGRPCPublicMethodLister
+	qrdbserver.ServiceModule
+	qrdbserver.ModuleMCPToolPermissioner
+	qrdbserver.ModuleAuthFallback
+	qrdbserver.ModuleGRPCPublicMethodLister
 
 	trustDomain string
 	routes      map[string]struct{}
@@ -73,22 +74,22 @@ func (e *NilRevocationCheckerError) Error() string {
 // domain, a malformed or ambiguous one) is answered 401 without reaching the
 // handler. An empty trustDomain binds no tenant, as on the module's gRPC
 // surface, but revocation is still checked.
-func NewCertLoginTenantModule(mod qrdbsdk.ServiceModule, trustDomain string, routes []string, revocation qrdbsdk.RevocationChecker) (qrdbsdk.ServiceModule, error) {
+func NewCertLoginTenantModule(mod qrdbserver.ServiceModule, trustDomain string, routes []string, revocation qrdbsdk.RevocationChecker) (qrdbserver.ServiceModule, error) {
 	if mod == nil {
 		return nil, &NilModuleError{}
 	}
 	if revocation == nil {
 		return nil, &NilRevocationCheckerError{}
 	}
-	toolPermissions, ok := mod.(qrdbsdk.ModuleMCPToolPermissioner)
+	toolPermissions, ok := mod.(qrdbserver.ModuleMCPToolPermissioner)
 	if !ok {
 		return nil, &ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleMCPToolPermissioner"}
 	}
-	authFallback, ok := mod.(qrdbsdk.ModuleAuthFallback)
+	authFallback, ok := mod.(qrdbserver.ModuleAuthFallback)
 	if !ok {
 		return nil, &ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleAuthFallback"}
 	}
-	publicGRPC, ok := mod.(qrdbsdk.ModuleGRPCPublicMethodLister)
+	publicGRPC, ok := mod.(qrdbserver.ModuleGRPCPublicMethodLister)
 	if !ok {
 		return nil, &ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleGRPCPublicMethodLister"}
 	}
@@ -111,11 +112,11 @@ func NewCertLoginTenantModule(mod qrdbsdk.ServiceModule, trustDomain string, rou
 // RegisterHTTP forwards the wrapped module's registrations, wrapping the
 // public handlers of the certificate-login routes in the revocation check and
 // the tenant binding.
-func (m *certLoginTenantModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *certLoginTenantModule) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 	if r == nil {
 		return
 	}
-	bound := qrdbsdk.NewModuleHTTPRegistrar(
+	bound := qrdbserver.NewModuleHTTPRegistrar(
 		r.Router,
 		r.Handle,
 		func(method, pattern string, h http.HandlerFunc) {
@@ -124,6 +125,7 @@ func (m *certLoginTenantModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
 			}
 			r.HandlePublic(method, pattern, h)
 		},
+		r.HandleOptional,
 	)
 	m.ServiceModule.RegisterHTTP(bound)
 }
@@ -150,7 +152,7 @@ func (m *certLoginTenantModule) bindCertTenant(next http.HandlerFunc) http.Handl
 			next(w, r)
 			return
 		}
-		tenantID, _, err := qrdbsdk.TenantFromClientCert(leaf, m.trustDomain)
+		tenantID, err := qrdbsdk.TenantFromClientCert(leaf, m.trustDomain)
 		if err != nil {
 			http.Error(w, "authentication failed", http.StatusUnauthorized)
 			return

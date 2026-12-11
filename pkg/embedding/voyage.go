@@ -30,6 +30,8 @@ var _ Provider = (*VoyageProvider)(nil)
 // VoyageProvider wraps qrdbsdk.VoyageEmbeddingProvider with the single-text Embed API.
 type VoyageProvider struct {
 	inner *qrdbsdk.VoyageEmbeddingProvider
+	// model is the configured default model; empty means the provider picks its own.
+	model string
 }
 
 // NewVoyageProvider creates a new Voyage AI embedding provider.
@@ -38,7 +40,7 @@ func NewVoyageProvider(config Config) (*VoyageProvider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &VoyageProvider{inner: inner}, nil
+	return &VoyageProvider{inner: inner, model: config.Model}, nil
 }
 
 // Embed generates an embedding for a single text.

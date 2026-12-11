@@ -38,7 +38,8 @@ import (
 const (
 	grpcBarrierInitialize = "/qrdb.v1.QRDBService/BarrierInitialize"
 	grpcBarrierUnseal     = "/qrdb.v1.QRDBService/BarrierUnseal"
-	grpcCeremonyStatus    = "/qrdb.v1.QRDBService/CeremonyStatus"
+	grpcQuorumBegin       = "/qrdb.v1.QRDBService/BarrierQuorumBegin"
+	grpcQuorumSubmit      = "/qrdb.v1.QRDBService/BarrierQuorumSubmit"
 )
 
 // TestAuthBypass_VirginNodeCanBootstrap pins state 1: a never-initialized
@@ -48,14 +49,19 @@ const (
 // this the node could never be bootstrapped: a sealed IAM plane cannot mint or
 // validate the token its own bootstrap would require.
 func TestAuthBypass_VirginNodeCanBootstrap(t *testing.T) {
-	bypass, _, _, _ := newBypassFixture(true, statePreOperational)
+	bypass, _, _, sink := newBypassFixture(true, statePreOperational)
 
+	// go-qrdb v0.58.7: a virgin node initializes its barrier, then unseals
+	// through the holder quorum (begin issues the factor challenge, submit
+	// carries the share and the factor proof). Each step is unauthenticated
+	// and audited.
 	assert.True(t, bypass.BypassesGRPC(grpcBarrierInitialize),
 		"a virgin node must be able to initialize its barrier unauthenticated")
-	assert.True(t, bypass.BypassesGRPC(grpcBarrierUnseal),
-		"a virgin node must be able to unseal unauthenticated")
-	assert.True(t, bypass.BypassesGRPC(grpcCeremonyStatus),
-		"the ceremony status probe is exempt while the ceremony is unfinished")
+	assert.True(t, bypass.BypassesGRPC(grpcQuorumBegin),
+		"a virgin node must be able to begin the unseal quorum unauthenticated")
+	assert.True(t, bypass.BypassesGRPC(grpcQuorumSubmit),
+		"a virgin node must be able to submit its quorum shares unauthenticated")
+	assert.Len(t, sink.events, 3, "every bootstrap bypass is audited")
 }
 
 // TestAuthBypass_InitializedSealedNodeKeepsOnlyTheUnsealFlow pins state 2: a
@@ -69,18 +75,15 @@ func TestAuthBypass_InitializedSealedNodeKeepsOnlyTheUnsealFlow(t *testing.T) {
 
 	assert.True(t, bypass.BypassesGRPC(grpcBarrierUnseal),
 		"a restarted sealed node must still be able to unseal")
-	assert.False(t, bypass.BypassesGRPC(grpcCeremonyStatus),
-		"the pre-operational ceremony exemption must expire with the ceremony")
+	assert.True(t, bypass.BypassesGRPC(grpcQuorumBegin),
+		"a restarted sealed node must still be able to begin the quorum")
+	assert.True(t, bypass.BypassesGRPC(grpcQuorumSubmit),
+		"a restarted sealed node must still be able to submit quorum shares")
 
-	// Initialize stays exempt by design: the daemon cannot distinguish a
-	// virgin barrier from an initialized one without reading the very barrier
-	// the caller is trying to reach, so the durable guard is the barrier
-	// itself - qrdb's StorageBarrier.Initialize refuses an already-initialized
-	// store with a compare-and-set, so this exemption cannot destroy a trust
-	// root. If that guard is ever relaxed, move VerbBarrierInitialize to
-	// PreOperationalOnly in Table rather than relying on the service layer.
-	assert.True(t, bypass.BypassesGRPC(grpcBarrierInitialize),
-		"Initialize is ScopeAlways; re-init is refused by the barrier's CAS")
+	// go-qrdb v0.58.7 makes barrier initialize PreOperationalOnly: the
+	// exemption expires with the ceremony.
+	assert.False(t, bypass.BypassesGRPC(grpcBarrierInitialize),
+		"Initialize is PreOperationalOnly at go-qrdb v0.58.7")
 }
 
 // TestAuthBypass_UnsealedNodeExemptsNothing pins state 3, the state the
@@ -93,7 +96,8 @@ func TestAuthBypass_UnsealedNodeExemptsNothing(t *testing.T) {
 
 			assert.False(t, bypass.BypassesGRPC(grpcBarrierInitialize))
 			assert.False(t, bypass.BypassesGRPC(grpcBarrierUnseal))
-			assert.False(t, bypass.BypassesGRPC(grpcCeremonyStatus))
+			assert.False(t, bypass.BypassesGRPC(grpcQuorumBegin))
+			assert.False(t, bypass.BypassesGRPC(grpcQuorumSubmit))
 			assert.False(t, bypass.BypassesRESTPath(http.MethodGet, "/api/v1/barrier/status"))
 			assert.Empty(t, sink.events, "an unsealed daemon must never audit a bypass")
 		})

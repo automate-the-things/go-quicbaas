@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/keepalive"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbembedded "github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -374,13 +375,13 @@ func (s *Server) startSealedGRPCServer() error {
 			grpcapi.UnaryTimeoutInterceptor(30*time.Second),
 			grpcapi.UnaryLoggingInterceptor(s.logger),
 			grpcapi.UnaryRecoveryInterceptor(s.logger),
-			qrdbsdk.SealedWindowUnaryInterceptor(probe, allow),
+			qrdbsdksrv.SealedWindowUnaryInterceptor(probe, allow),
 			s.qrdbSealSOPINInterceptor(),
 		),
 		ggrpc.ChainStreamInterceptor(
 			grpcapi.StreamLoggingInterceptor(s.logger),
 			grpcapi.StreamRecoveryInterceptor(s.logger),
-			qrdbsdk.SealedWindowStreamInterceptor(probe, allow),
+			qrdbsdksrv.SealedWindowStreamInterceptor(probe, allow),
 		),
 	}
 

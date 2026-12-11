@@ -218,14 +218,6 @@ type BarrierCeremonyService interface {
 	// Ceremony returns the ceremony client for managing the initialization
 	// ceremony lifecycle.
 	Ceremony() (QRDBCeremonyClient, error)
-
-	// CustodianGroup returns the custodian group client for managing
-	// custodian groups used in Shamir secret sharing.
-	CustodianGroup() (QRDBCustodianGroupClient, error)
-
-	// Share returns the share client for submitting and tracking
-	// Shamir shares.
-	Share() (QRDBShareClient, error)
 }
 
 // TenantService provides multi-tenant management operations including
@@ -406,7 +398,7 @@ func (s *securityService) Barrier() (QRDBBarrierClient, error) {
 // Unix through go-qrdb's gRPC sub-client with the bearer added as outgoing
 // authorization metadata. An embedded QRDB keeps go-qrdb's client.
 //
-// SealStore, TenantMgmt, CustodianGroup and Share still use
+// SealStore and TenantMgmt still use
 // go-qrdb's sub-client, which carries no platform bearer over REST, QUIC
 // and MCP; moving them is tracked on go-quicbaas#2556.
 func (s *securityService) Ceremony() (QRDBCeremonyClient, error) {
@@ -571,14 +563,6 @@ func (s *barrierCeremonyService) Ceremony() (QRDBCeremonyClient, error) {
 	return s.c.ceremonyClient()
 }
 
-func (s *barrierCeremonyService) CustodianGroup() (QRDBCustodianGroupClient, error) {
-	return s.c.CustodianGroup()
-}
-
-func (s *barrierCeremonyService) Share() (QRDBShareClient, error) {
-	return s.c.Share()
-}
-
 // tenantService delegates TenantService methods to the underlying client.
 type tenantService struct {
 	c *client
@@ -705,27 +689,6 @@ func (c *client) TenantMgmt() (QRDBTenantClient, error) {
 	return qrdbClient.Tenants(), nil
 }
 
-// CustodianGroup returns the QRDB CustodianGroupClient for managing
-// custodian groups used in Shamir secret sharing. The QRDB client is
-// lazily initialized on first call.
-func (c *client) CustodianGroup() (QRDBCustodianGroupClient, error) {
-	qrdbClient, err := c.qrdbClient()
-	if err != nil {
-		return nil, err
-	}
-	return qrdbClient.CustodianGroups(), nil
-}
-
-// Share returns the QRDB ShareClient for submitting and tracking
-// Shamir shares. The QRDB client is lazily initialized on first call.
-func (c *client) Share() (QRDBShareClient, error) {
-	qrdbClient, err := c.qrdbClient()
-	if err != nil {
-		return nil, err
-	}
-	return qrdbClient.Shares(), nil
-}
-
 // qrdbTimeSeries returns go-qrdb's TimeSeriesClient for this client.
 // Search().QRDBTimeSeries() is its public entry point. Each transport
 // authenticates the time-series verbs as follows:
@@ -812,10 +775,6 @@ type XKMSCertService = xkmstransport.CertService
 // XKMSSealService is a re-export of the go-xkms SealService interface
 // for data sealing and unsealing operations.
 type XKMSSealService = xkmstransport.SealService
-
-// XKMSBarrierService is a re-export of the go-xkms BarrierService interface
-// for cryptographic barrier management.
-type XKMSBarrierService = xkmstransport.BarrierService
 
 // XKMSPIVService is a re-export of the go-xkms PIVService interface
 // for Personal Identity Verification operations.

@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 )
@@ -155,15 +156,15 @@ func TestEmbeddingAdminRoutes_RealAuthorizer(t *testing.T) {
 				if err := authorizeEmbeddingAdminRoute(t, svc, r.method, r.pattern, "tenant-a", "tenant-a"); err == nil {
 					t.Errorf("%s admits a %s-only caller in its own tenant", key, grant)
 				}
-				if err := authorizeEmbeddingAdminRoute(t, svc, r.method, r.pattern, tenant.SystemTenantID, tenant.SystemTenantID); err == nil {
+				if err := authorizeEmbeddingAdminRoute(t, svc, r.method, r.pattern, qrdbsdk.SystemTenantID, qrdbsdk.SystemTenantID); err == nil {
 					t.Errorf("%s admits a %s-only caller in the system tenant", key, grant)
 				}
 			}
 			admin := &singleGrantRoleServicer{granted: "admin:capabilities"}
-			if err := authorizeEmbeddingAdminRoute(t, admin, r.method, r.pattern, tenant.SystemTenantID, tenant.SystemTenantID); err != nil {
+			if err := authorizeEmbeddingAdminRoute(t, admin, r.method, r.pattern, qrdbsdk.SystemTenantID, qrdbsdk.SystemTenantID); err != nil {
 				t.Errorf("%s refuses an admin:capabilities caller in the system tenant: %v", key, err)
 			}
-			if err := authorizeEmbeddingAdminRoute(t, failingRoleServicer{}, r.method, r.pattern, tenant.SystemTenantID, tenant.SystemTenantID); err == nil {
+			if err := authorizeEmbeddingAdminRoute(t, failingRoleServicer{}, r.method, r.pattern, qrdbsdk.SystemTenantID, qrdbsdk.SystemTenantID); err == nil {
 				t.Errorf("%s admits a caller whose roles failed to resolve", key)
 			}
 		})

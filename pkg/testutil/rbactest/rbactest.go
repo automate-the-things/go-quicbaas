@@ -66,6 +66,21 @@ func (r *RoleRBAC) ListPermissions(_ context.Context, identity *qrdbtransport.Id
 	return out, nil
 }
 
+// ListOwnPermissions lists the permissions the roles of the caller's
+// identity (from ctx) grant, exactly as ListPermissions does for that
+// identity. A context without an identity grants nothing.
+func (r *RoleRBAC) ListOwnPermissions(ctx context.Context) ([]qrdbtransport.PermissionInfo, error) {
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		return nil, nil
+	}
+	return r.ListPermissions(ctx, &qrdbtransport.Identity{
+		Subject:  identity.Subject,
+		TenantID: identity.TenantID,
+		Roles:    identity.Roles,
+	})
+}
+
 // Authorize permits the action only when a role of identity lists the exact
 // "resource:action" permission.
 func (r *RoleRBAC) Authorize(_ context.Context, identity *qrdbtransport.Identity, resource, action string) error {

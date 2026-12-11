@@ -23,6 +23,7 @@ type tpmPolicyVerbCase struct {
 func tpmPolicyVerbCases() []tpmPolicyVerbCase {
 	create := &xkmstransport.TPMPolicyCreateRequest{Name: "policy-a", Description: "test policy"}
 	named := &xkmstransport.TPMPolicyRequest{Name: "policy-a"}
+	update := &xkmstransport.TPMPolicyUpdateRequest{Name: "policy-a"}
 	list := &xkmstransport.TPMPolicyListRequest{TenantID: "tenant-a"}
 	auto := &xkmstransport.TPMPolicyAutoUnsealRequest{Name: "policy-a", Enabled: true}
 	desc := &xkmstransport.TPMPolicyDescriptionRequest{Name: "policy-a", Description: "updated"}
@@ -57,9 +58,9 @@ func tpmPolicyVerbCases() []tpmPolicyVerbCase {
 				_, err := c.TPMPolicyList(ctx, nil)
 				return err
 			}},
-		{"TPMPolicyUpdate", named, policy,
+		{"TPMPolicyUpdate", update, policy,
 			func(ctx context.Context, c XKMSTPMPolicyService) (interface{}, error) {
-				return c.TPMPolicyUpdate(ctx, named)
+				return c.TPMPolicyUpdate(ctx, update)
 			},
 			func(ctx context.Context, c XKMSTPMPolicyService) error {
 				_, err := c.TPMPolicyUpdate(ctx, nil)

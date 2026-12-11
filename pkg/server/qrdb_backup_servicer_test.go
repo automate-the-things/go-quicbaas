@@ -219,10 +219,10 @@ func TestQRDBBackupServicerProxy_RefusesEncryption(t *testing.T) {
 	_, err := p.CreateBackup(ctx, qrdbservice.BackupOptions{Encryption: qrdbservice.EncryptionAES256})
 	assert.True(t, errors.As(err, new(*qrdbBackupEncryptionUnsupportedError)), "aes256 create: got %v", err)
 
-	_, err = p.CreateBackup(ctx, qrdbservice.BackupOptions{EncryptionKey: []byte("key")})
+	_, err = p.CreateBackup(ctx, qrdbservice.BackupOptions{KeyRef: "key"})
 	assert.True(t, errors.As(err, new(*qrdbBackupEncryptionUnsupportedError)), "key-only create: got %v", err)
 
-	_, err = p.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: "bk-1", DecryptionKey: []byte("key")})
+	_, err = p.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: "bk-1", DecryptionKeyRef: "key"})
 	assert.True(t, errors.As(err, new(*qrdbBackupEncryptionUnsupportedError)), "restore with key: got %v", err)
 
 	assert.Empty(t, stub.calls, "a refused request must never reach the node")
@@ -244,16 +244,16 @@ func TestQRDBBackupOverQuicBaaSGRPC_RefusesEncryption(t *testing.T) {
 	defer cancel()
 
 	_, err := client.BackupCreate(ctx, &qrdbv1.BackupCreateRequest{
-		Encryption:    string(qrdbservice.EncryptionAES256),
-		EncryptionKey: []byte("0123456789abcdef0123456789abcdef"),
+		Encryption: string(qrdbservice.EncryptionAES256),
+		KeyRef:     "backup-key",
 	})
 	require.Error(t, err)
 	assert.Equal(t, codes.Unimplemented, status.Code(err), "encrypted create: %v", err)
 	assert.Contains(t, status.Convert(err).Message(), "backup encryption is not supported")
 
 	_, err = client.BackupRestore(ctx, &qrdbv1.BackupRestoreRequest{
-		BackupId:      "bk-1",
-		DecryptionKey: []byte("0123456789abcdef0123456789abcdef"),
+		BackupId:         "bk-1",
+		DecryptionKeyRef: "backup-key",
 	})
 	require.Error(t, err)
 	assert.Equal(t, codes.Unimplemented, status.Code(err), "restore with key: %v", err)

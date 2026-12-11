@@ -51,13 +51,12 @@ type (
 
 // Constructors.
 var (
-	NewResolverRegistry               = qrdbsecret.NewResolverRegistry
-	NewCredentialResolver             = qrdbsecret.NewCredentialResolver
-	NewSecretValue                    = qrdbsecret.NewSecretValue
-	NewConfigProcessor                = qrdbsecret.NewConfigProcessor
-	WithFailClosed                    = qrdbsecret.WithFailClosed
-	CredentialResolverFromServicer    = qrdbsecret.CredentialResolverFromServicer
-	NewTenantScopedCredentialRetrieve = qrdbsecret.NewTenantScopedCredentialRetrieve
+	NewResolverRegistry            = qrdbsecret.NewResolverRegistry
+	NewCredentialResolver          = qrdbsecret.NewCredentialResolver
+	NewSecretValue                 = qrdbsecret.NewSecretValue
+	NewConfigProcessor             = qrdbsecret.NewConfigProcessor
+	WithFailClosed                 = qrdbsecret.WithFailClosed
+	CredentialResolverFromServicer = qrdbsecret.CredentialResolverFromServicer
 )
 
 // Resolved-strategy constants.

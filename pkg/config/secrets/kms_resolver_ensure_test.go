@@ -69,7 +69,7 @@ func TestKMSResolverEnsureGeneratesOnFirstUse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve with ensure=true against empty store: %v", err)
 	}
-	if got == nil || len(got.Bytes()) == 0 {
+	if got == nil || secretLen(t, got) == 0 {
 		t.Fatalf("Resolve returned no secret value")
 	}
 
@@ -86,8 +86,8 @@ func TestKMSResolverEnsureGeneratesOnFirstUse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Resolve: %v", err)
 	}
-	if string(again.Bytes()) != string(got.Bytes()) {
-		t.Errorf("ensure is not idempotent: %q != %q", again.Bytes(), got.Bytes())
+	if !secretsEqual(t, again, got) {
+		t.Errorf("ensure is not idempotent: second Resolve returned a different secret")
 	}
 }
 
@@ -130,8 +130,8 @@ func TestKMSResolverWithoutEnsureStillReads(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if string(got.Bytes()) != "stored" {
-		t.Errorf("got %q, want %q", got.Bytes(), "stored")
+	if !secretEqual(t, got, []byte("stored")) {
+		t.Errorf("resolved secret does not equal %q", "stored")
 	}
 	if stub.ensureCall != 0 {
 		t.Errorf("EnsureSecret must not be called without ensure=true (called %d times)", stub.ensureCall)

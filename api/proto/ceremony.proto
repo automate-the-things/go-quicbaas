@@ -16,7 +16,7 @@ syntax = "proto3";
 package quicbaas.ceremony.v1;
 
 import "google/protobuf/empty.proto";
-import "pkg/api/grpc/proto/qrdbv1/authz.proto";
+import "qrdb/v1/permission.proto";
 
 option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
 
@@ -40,35 +40,6 @@ service Ceremony {
       option (qrdb.v1.permission) = "ceremony:status";
   }
 
-  // CeremonyClaimCertBegin starts a certificate-claim challenge for an
-  // officer and returns the challenge nonce.
-  rpc CeremonyClaimCertBegin(CeremonyClaimCertBeginRequest) returns (CeremonyClaimCertBeginResponse) {
-      option (qrdb.v1.permission) = "ceremony:claim_cert";
-  }
-
-  // CeremonyClaimCertComplete completes a certificate claim by submitting
-  // the signed nonce. Returns the issued officer certificate and the CA
-  // chain. The signature is base64-encoded to match the REST contract.
-  rpc CeremonyClaimCertComplete(CeremonyClaimCertCompleteRequest) returns (CeremonyClaimCertCompleteResponse) {
-      option (qrdb.v1.permission) = "ceremony:claim_cert";
-  }
-
-  // CeremonyBeginClaimShare starts the Shamir share claim handshake for an
-  // officer who has already claimed their certificate. No thumbprint travels
-  // on the wire: the server derives the caller's certificate thumbprint from
-  // the mTLS peer chain, so a client cannot assert an identity.
-  rpc CeremonyBeginClaimShare(CeremonyBeginClaimShareRequest) returns (CeremonyBeginClaimShareResponse) {
-      option (qrdb.v1.permission) = "ceremony:claim_share_begin";
-  }
-
-  // CeremonyCompleteClaimShare completes the Shamir share claim handshake by
-  // submitting the signed challenge nonce. The share is released exactly
-  // once, only to the officer whose certificate thumbprint matches the
-  // enrolment record.
-  rpc CeremonyCompleteClaimShare(CeremonyCompleteClaimShareRequest) returns (CeremonyCompleteClaimShareResponse) {
-      option (qrdb.v1.permission) = "ceremony:claim_share_complete";
-  }
-
   // CeremonySignCSR submits a CSR for signing during the ceremony.
   rpc CeremonySignCSR(CeremonySignCSRRequest) returns (CeremonySignCSRResponse) {
       option (qrdb.v1.permission) = "ceremony:sign_csr";
@@ -78,13 +49,6 @@ service Ceremony {
   // enrolled in the ceremony.
   rpc CeremonyListOfficers(google.protobuf.Empty) returns (CeremonyListOfficersResponse) {
       option (qrdb.v1.permission) = "ceremony:status";
-  }
-
-  // CeremonyEnrollExternalOfficer enrols an officer whose key material
-  // lives outside the daemon. Exactly one of cert_pem or pubkey_pem MUST
-  // be supplied.
-  rpc CeremonyEnrollExternalOfficer(CeremonyEnrollExternalOfficerRequest) returns (CeremonyEnrollExternalOfficerResponse) {
-      option (qrdb.v1.permission) = "ceremony:enroll_custodian";
   }
 }
 
@@ -130,62 +94,6 @@ message CeremonyStatusResponse {
   string spki_pin = 2;
 }
 
-// CeremonyClaimCertBeginRequest starts a certificate claim challenge.
-message CeremonyClaimCertBeginRequest {
-  string username = 1;
-}
-
-// CeremonyClaimCertBeginResponse returns the challenge nonce.
-message CeremonyClaimCertBeginResponse {
-  string nonce_hex = 1;
-  // expires_at is RFC3339 (UTC) or empty when not supplied.
-  string expires_at = 2;
-}
-
-// CeremonyClaimCertCompleteRequest completes a certificate claim.
-message CeremonyClaimCertCompleteRequest {
-  string username = 1;
-  string nonce_hex = 2;
-  // signature is base64-encoded to match the REST contract.
-  string signature = 3;
-}
-
-// CeremonyClaimCertCompleteResponse returns the issued certificate and the
-// CA chain.
-message CeremonyClaimCertCompleteResponse {
-  string cert_pem = 1;
-  string ca_cert_pem = 2;
-}
-
-// CeremonyBeginClaimShareRequest starts the Shamir share claim handshake
-// for the named officer. Mirrors qrdb.v1.CeremonyBeginClaimShareRequest.
-message CeremonyBeginClaimShareRequest {
-  string username = 1;
-}
-
-// CeremonyBeginClaimShareResponse carries the challenge nonce the officer
-// must sign with the private key matching their enrolled certificate.
-message CeremonyBeginClaimShareResponse {
-  string nonce_hex = 1;
-  // expires_at is RFC3339 (UTC) or empty when not supplied.
-  string expires_at = 2;
-}
-
-// CeremonyCompleteClaimShareRequest carries the signed challenge nonce
-// completing the Shamir share claim handshake.
-message CeremonyCompleteClaimShareRequest {
-  string username = 1;
-  string nonce_hex = 2;
-  bytes signature = 3;
-}
-
-// CeremonyCompleteClaimShareResponse returns the officer's Shamir share.
-// The share JSON is released exactly once per ceremony.
-message CeremonyCompleteClaimShareResponse {
-  int32 share_index = 1;
-  string share = 2;
-}
-
 // CeremonySignCSRRequest submits a CSR for signing during the ceremony.
 message CeremonySignCSRRequest {
   string username = 1;
@@ -212,21 +120,4 @@ message CeremonyOfficerInfo {
   string username = 1;
   string auth_factor = 2;
   int32 share_index = 3;
-}
-
-// CeremonyEnrollExternalOfficerRequest requests enrolment of an officer
-// whose key material lives outside the daemon.
-message CeremonyEnrollExternalOfficerRequest {
-  string username = 1;
-  string cert_pem = 2;
-  string pubkey_pem = 3;
-  int32 share_index = 4;
-  string auth_factor = 5;
-  bytes share_bytes = 6;
-}
-
-// CeremonyEnrollExternalOfficerResponse returns the sealed share envelope.
-// Empty when no share material was supplied (trust-record-only enrolment).
-message CeremonyEnrollExternalOfficerResponse {
-  string sealed_share = 1;
 }

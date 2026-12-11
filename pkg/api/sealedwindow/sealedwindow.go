@@ -72,7 +72,7 @@ import (
 
 	ggrpc "google.golang.org/grpc"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
@@ -84,27 +84,13 @@ type Verb string
 
 // Canonical sealed-window verbs (1:1 with go-qrdb/pkg/api/sealedwindow).
 const (
-	VerbHealth Verb = "health"
-	VerbStatus Verb = "status"
-
 	VerbBarrierStatus     Verb = "barrier-status"
 	VerbBarrierInitialize Verb = "barrier-initialize"
 	VerbBarrierUnseal     Verb = "barrier-unseal"
 
-	VerbShamirInitialize   Verb = "shamir-initialize"
-	VerbShamirUnsealShare  Verb = "shamir-unseal-share"
-	VerbShamirUnsealShares Verb = "shamir-unseal-shares"
-
-	// Rekey and the recovery-key generate / delete / status verbs left the
-	// sealed window with go-qrdb v0.25: they are not justified as anonymous,
-	// and they already refused while sealed.
-	VerbRecoveryRecover Verb = "recovery-recover"
-
-	VerbRootToken Verb = "root-token"
+	VerbShamirInitialize Verb = "shamir-initialize"
 
 	VerbOfficerRegister    Verb = "officer-register"
-	VerbOfficerList        Verb = "officer-list"
-	VerbOfficerClaimStatus Verb = "officer-claim-status"
 	VerbShareClaimBegin    Verb = "share-claim-begin"
 	VerbShareClaimComplete Verb = "share-claim-complete"
 
@@ -112,17 +98,21 @@ const (
 	VerbRecoveryShareClaimBegin    Verb = "recovery-share-claim-begin"
 	VerbRecoveryShareClaimComplete Verb = "recovery-share-claim-complete"
 
-	VerbCeremonyInitialize           Verb = "ceremony-initialize"
-	VerbCeremonyStatus               Verb = "ceremony-status"
-	VerbCeremonyClaimCertBegin       Verb = "ceremony-claim-cert-begin"
-	VerbCeremonyClaimCertComplete    Verb = "ceremony-claim-cert-complete"
-	VerbCeremonyOfficerShareBegin    Verb = "ceremony-officer-share-begin"
-	VerbCeremonyOfficerShareComplete Verb = "ceremony-officer-share-complete"
-	VerbCeremonySignCSR              Verb = "ceremony-sign-csr"
-	VerbCeremonyClaimShareBegin      Verb = "ceremony-claim-share-begin"
-	VerbCeremonyClaimShareEnd        Verb = "ceremony-claim-share-complete"
-	VerbCeremonySubmitUnsealShare    Verb = "ceremony-submit-unseal-share"
-	VerbCeremonyEnrollExtOfficer     Verb = "ceremony-enroll-external-officer"
+	// The holder quorum's unseal path: begin issues the factor challenge,
+	// submit carries the share and the factor proof. Since go-qrdb v0.58.7
+	// these replace the shamir unseal-share(s), recovery recover, root-token
+	// and ceremony submit-unseal-share verbs, which left the sealed window.
+	VerbQuorumBegin  Verb = "quorum-begin"
+	VerbQuorumSubmit Verb = "quorum-submit"
+
+	VerbCeremonyInitialize       Verb = "ceremony-initialize"
+	VerbCeremonySignCSR          Verb = "ceremony-sign-csr"
+	VerbCeremonyEnrollExtOfficer Verb = "ceremony-enroll-external-officer"
+
+	// VerbBarrierClusterUnseal clears a cluster-wide seal of the node
+	// barrier. It is AuthenticatedOnly: in the sealed window, never exempt
+	// from authentication.
+	VerbBarrierClusterUnseal Verb = "barrier-cluster-unseal"
 )
 
 // QUICOp identifies one native quicbaas-QUIC operation: a wire opcode plus
@@ -184,6 +174,15 @@ type Names struct {
 	// still be reachable without a token because a sealed IAM plane cannot
 	// validate one.
 	PreOperationalOnly bool
+
+	// AuthenticatedOnly marks a verb the sealed window serves but never
+	// exempts from authentication: every derivation includes it in ScopeAll
+	// (the deny gates admit it while sealed) and excludes it from
+	// ScopeAlways and ScopePreOperational (the authentication bypass never
+	// admits it). It mirrors go-qrdb's field of the same name. Cluster
+	// unseal is the one: clearing a cluster seal is an authorized platform
+	// act, not a credential-possession one.
+	AuthenticatedOnly bool
 }
 
 // Native quicbaas-QUIC opcode / sub-op values. These mirror the protocol
@@ -218,34 +217,21 @@ const (
 // Verbs is the canonical verb list in stable derivation order (identical to
 // qrdb's order).
 var Verbs = []Verb{
-	VerbHealth,
-	VerbStatus,
 	VerbBarrierStatus,
 	VerbBarrierInitialize,
 	VerbBarrierUnseal,
 	VerbShamirInitialize,
-	VerbShamirUnsealShare,
-	VerbShamirUnsealShares,
-	VerbRecoveryRecover,
-	VerbRootToken,
 	VerbOfficerRegister,
-	VerbOfficerList,
-	VerbOfficerClaimStatus,
 	VerbShareClaimBegin,
 	VerbShareClaimComplete,
 	VerbRecoveryOfficerRegister,
 	VerbRecoveryShareClaimBegin,
 	VerbRecoveryShareClaimComplete,
+	VerbQuorumBegin,
+	VerbQuorumSubmit,
 	VerbCeremonyInitialize,
-	VerbCeremonyStatus,
-	VerbCeremonyClaimCertBegin,
-	VerbCeremonyClaimCertComplete,
-	VerbCeremonyOfficerShareBegin,
-	VerbCeremonyOfficerShareComplete,
 	VerbCeremonySignCSR,
-	VerbCeremonyClaimShareBegin,
-	VerbCeremonyClaimShareEnd,
-	VerbCeremonySubmitUnsealShare,
+	VerbBarrierClusterUnseal,
 	VerbCeremonyEnrollExtOfficer,
 }
 
@@ -258,7 +244,7 @@ var Verbs = []Verb{
 // The verbs keep their full entries in Table so the quicbaas table still
 // diffs mechanically against qrdb's, and every derivation below skips them,
 // including the qrdb.v1 methods consumed verbatim from
-// qrdbsdk.GRPCSealedWindowAllowlist. Excluding them here means they are
+// qrdbserver.GRPCSealedWindowAllowlist. Excluding them here means they are
 // neither served while sealed (the deny gate rejects them with 503) nor
 // exempt from authentication (the bypass never admits them), so the only way
 // to reach them is an authenticated, authorized call on an unsealed daemon —
@@ -299,21 +285,17 @@ func Excluded(v Verb) bool {
 // gated differently.
 //
 // Paths that qrdb defines but quicbaas does not currently mount (e.g. the
-// officer claim routes) are retained verbatim: they are inert against the
-// router (404) and keep the table diffable against qrdb's.
+// officer claim routes and the quorum and cluster-unseal routes) are retained
+// verbatim: they are inert against the router (404) and keep the table
+// diffable against qrdb's.
+//
+// The verb set is go-qrdb v0.58.7's exactly (go-qrdb owns the table), less
+// StrictCeremonyExclusions. Health, node status, ceremony status, the
+// ceremony claim-cert / claim-share / officer-share / submit-unseal-share
+// handshakes, shamir unseal-share(s), recovery recover, root-token, officer
+// claim-status and quicbaas's ceremony officer list are NOT in the window: a
+// sealed node refuses them on every transport.
 var Table = map[Verb]Names{
-	VerbHealth: {
-		REST:     []string{"/health", "/v1/health", "/api/v1/health", "/api/v1/health/live", "/api/v1/health/ready"},
-		GRPC:     []string{"Health"},
-		QUIC:     []QUICOp{{Opcode: opHealth}},
-		QRDBQUIC: []string{"admin.Health"},
-	},
-	VerbStatus: {
-		REST:     []string{"/status"},
-		GRPC:     []string{"Status"},
-		QRDBQUIC: []string{"admin.Status"},
-	},
-
 	VerbBarrierStatus: {
 		REST:     []string{"/v1/barrier/status", "/api/v1/barrier/status"},
 		GRPC:     []string{"BarrierStatus"},
@@ -322,11 +304,12 @@ var Table = map[Verb]Names{
 		MCP:      []string{"qrdb_barrier_status"},
 	},
 	VerbBarrierInitialize: {
-		REST:     []string{"/v1/barrier/initialize", "/api/v1/barrier/initialize"},
-		GRPC:     []string{"BarrierInitialize"},
-		QUIC:     []QUICOp{{Opcode: opBarrier, SubOp: subBarrierInitialize}},
-		QRDBQUIC: []string{"barrier.Initialize"},
-		MCP:      []string{"qrdb_barrier_initialize"},
+		REST:               []string{"/v1/barrier/initialize", "/api/v1/barrier/initialize"},
+		GRPC:               []string{"BarrierInitialize"},
+		QUIC:               []QUICOp{{Opcode: opBarrier, SubOp: subBarrierInitialize}},
+		QRDBQUIC:           []string{"barrier.Initialize"},
+		MCP:                []string{"qrdb_barrier_initialize"},
+		PreOperationalOnly: true,
 	},
 	VerbBarrierUnseal: {
 		REST:     []string{"/v1/barrier/unseal", "/api/v1/barrier/unseal"},
@@ -337,48 +320,19 @@ var Table = map[Verb]Names{
 	},
 
 	VerbShamirInitialize: {
-		REST:     []string{"/v1/barrier/shamir/initialize", "/api/v1/barrier/shamir/initialize"},
-		GRPC:     []string{"BarrierShamirInitialize"},
-		QUIC:     []QUICOp{{Opcode: opBarrier, SubOp: subBarrierShamirInitialize}},
-		QRDBQUIC: []string{"barrier.ShamirInitialize"},
-		MCP:      []string{"qrdb_barrier_shamir_initialize"},
-	},
-	VerbShamirUnsealShare: {
-		REST:     []string{"/v1/barrier/shamir/unseal-share", "/api/v1/barrier/shamir/unseal-share"},
-		GRPC:     []string{"BarrierShamirUnsealShare"},
-		QUIC:     []QUICOp{{Opcode: opBarrier, SubOp: subBarrierShamirUnsealShare}},
-		QRDBQUIC: []string{"barrier.ShamirUnsealShare"},
-		MCP:      []string{"qrdb_barrier_shamir_unseal_share"},
-	},
-	VerbShamirUnsealShares: {
-		REST:     []string{"/v1/barrier/shamir/unseal-shares", "/api/v1/barrier/shamir/unseal-shares"},
-		GRPC:     []string{"BarrierShamirUnsealShares"},
-		QUIC:     []QUICOp{{Opcode: opBarrier, SubOp: subBarrierShamirUnsealShares}},
-		QRDBQUIC: []string{"barrier.ShamirUnsealShares"},
-		MCP:      []string{"qrdb_barrier_shamir_unseal_shares"},
-	},
-	VerbRecoveryRecover: {
-		REST:     []string{"/v1/barrier/recovery/recover", "/api/v1/barrier/recovery/recover"},
-		GRPC:     []string{"BarrierRecoveryRecover"},
-		QUIC:     []QUICOp{{Opcode: opBarrier, SubOp: subBarrierRecoveryRecover}},
-		QRDBQUIC: []string{"barrier.RecoveryRecover"},
-		MCP:      []string{"qrdb_barrier_recovery_recover"},
-	},
-	VerbRootToken: {
-		REST:     []string{"/v1/barrier/root-token", "/api/v1/barrier/root-token"},
-		GRPC:     []string{"BarrierRootToken"},
-		QUIC:     []QUICOp{{Opcode: opBarrier, SubOp: subBarrierRootToken}},
-		QRDBQUIC: []string{"barrier.RootToken"},
-		MCP:      []string{"qrdb_barrier_root_token"},
+		REST:               []string{"/v1/barrier/shamir/initialize", "/api/v1/barrier/shamir/initialize"},
+		GRPC:               []string{"BarrierShamirInitialize"},
+		QUIC:               []QUICOp{{Opcode: opBarrier, SubOp: subBarrierShamirInitialize}},
+		QRDBQUIC:           []string{"barrier.ShamirInitialize"},
+		MCP:                []string{"qrdb_barrier_shamir_initialize"},
+		PreOperationalOnly: true,
 	},
 
-	// GET and POST /v1/barrier/officers share one path (method-dispatched).
 	// officer-register is PreOperationalOnly: qrdb's RegisterOfficer service
 	// body CA-signs any caller-supplied CSR and assigns a Shamir share index
 	// with no service-layer authentication, so an exemption that survived
 	// ceremony completion would let an unauthenticated caller enroll an
-	// officer during any restart-while-sealed. Officer enrollment belongs to
-	// the enrollment ceremony; the exemption lapses at operational.
+	// officer during any restart-while-sealed.
 	VerbOfficerRegister: {
 		REST:               []string{"POST /v1/barrier/officers"},
 		GRPC:               []string{"BarrierOfficerRegister"},
@@ -386,39 +340,21 @@ var Table = map[Verb]Names{
 		MCP:                []string{"qrdb_barrier_officer_register"},
 		PreOperationalOnly: true,
 	},
-	// The ceremony officer list is quicbaas's own (CeremonyListOfficers); go-qrdb
-	// v0.25 withdrew its barrier officer list from the sealed window, so only
-	// the ceremony names remain here.
-	VerbOfficerList: {
-		REST: []string{"/v1/ceremony/officers", "/api/v1/init/officers"},
-		GRPC: []string{"CeremonyListOfficers"},
-		QUIC: []QUICOp{{Opcode: opCeremony, SubOp: subCeremonyListOfficers}},
-		MCP:  []string{"quicbaas_ceremony_list_officers"},
-	},
-	VerbOfficerClaimStatus: {
-		REST:     []string{"/v1/barrier/officers/claim-status"},
-		GRPC:     []string{"BarrierOfficerClaimStatus"},
-		QRDBQUIC: []string{"barrier.OfficerClaimStatus"},
-		MCP:      []string{"qrdb_barrier_officer_claim_status"},
-	},
-	// The path-param claim routes (/{username}/claim/begin|complete) are
-	// covered by the /v1/barrier/officers/ prefix, shared by both verbs.
 	VerbShareClaimBegin: {
-		REST:     []string{"/v1/barrier/officers/"},
+		REST:     []string{"POST /v1/barrier/officers/{username}/claim/begin"},
 		GRPC:     []string{"BarrierShareClaimBegin"},
 		QRDBQUIC: []string{"barrier.ShareClaimBegin"},
 		MCP:      []string{"qrdb_barrier_share_claim_begin"},
 	},
 	VerbShareClaimComplete: {
-		REST:     []string{"/v1/barrier/officers/"},
+		REST:     []string{"POST /v1/barrier/officers/{username}/claim/complete"},
 		GRPC:     []string{"BarrierShareClaimComplete"},
 		QRDBQUIC: []string{"barrier.ShareClaimComplete"},
 		MCP:      []string{"qrdb_barrier_share_claim_complete"},
 	},
 
 	// recovery-officer-register shares officer-register's PreOperationalOnly
-	// rationale: it enrolls a recovery officer via the same
-	// CSR-sign-and-assign-share flow with no service-layer auth.
+	// rationale.
 	VerbRecoveryOfficerRegister: {
 		REST:               []string{"POST /v1/barrier/recovery/officers"},
 		GRPC:               []string{"BarrierRecoveryOfficerRegister"},
@@ -427,16 +363,33 @@ var Table = map[Verb]Names{
 		PreOperationalOnly: true,
 	},
 	VerbRecoveryShareClaimBegin: {
-		REST:     []string{"/v1/barrier/recovery/officers/"},
+		REST:     []string{"POST /v1/barrier/recovery/officers/{username}/claim/begin"},
 		GRPC:     []string{"BarrierRecoveryShareClaimBegin"},
 		QRDBQUIC: []string{"barrier.RecoveryShareClaimBegin"},
 		MCP:      []string{"qrdb_barrier_recovery_share_claim_begin"},
 	},
 	VerbRecoveryShareClaimComplete: {
-		REST:     []string{"/v1/barrier/recovery/officers/"},
+		REST:     []string{"POST /v1/barrier/recovery/officers/{username}/claim/complete"},
 		GRPC:     []string{"BarrierRecoveryShareClaimComplete"},
 		QRDBQUIC: []string{"barrier.RecoveryShareClaimComplete"},
 		MCP:      []string{"qrdb_barrier_recovery_share_claim_complete"},
+	},
+
+	// The holder quorum: begin issues the factor challenge, submit carries
+	// the share and the factor proof (and is how a sealed node unseals).
+	// Both are anonymous by design: a sealed IAM plane cannot validate a
+	// token, and the quorum service enforces the factor proof itself.
+	VerbQuorumBegin: {
+		REST:     []string{"/v1/barrier/quorum/begin"},
+		GRPC:     []string{"BarrierQuorumBegin"},
+		QRDBQUIC: []string{"barrier.QuorumBegin"},
+		MCP:      []string{"qrdb_barrier_quorum_begin"},
+	},
+	VerbQuorumSubmit: {
+		REST:     []string{"/v1/barrier/quorum/submit"},
+		GRPC:     []string{"BarrierQuorumSubmit"},
+		QRDBQUIC: []string{"barrier.QuorumSubmit"},
+		MCP:      []string{"qrdb_barrier_quorum_submit"},
 	},
 
 	// EXCLUDED by StrictCeremonyExclusions. The names stay listed so the
@@ -450,50 +403,6 @@ var Table = map[Verb]Names{
 		QRDBQUIC: []string{"ceremony.Initialize"},
 		MCP:      []string{"qrdb_ceremony_initialize"},
 	},
-	VerbCeremonyStatus: {
-		REST:               []string{"/v1/ceremony/status", "/api/v1/init/status"},
-		GRPC:               []string{"CeremonyStatus"},
-		QUIC:               []QUICOp{{Opcode: opCeremony, SubOp: subCeremonyStatus}},
-		QRDBQUIC:           []string{"ceremony.Status"},
-		MCP:                []string{"qrdb_ceremony_status"},
-		PreOperationalOnly: true,
-	},
-	VerbCeremonyClaimCertBegin: {
-		REST:               []string{"/v1/ceremony/claim-cert/begin", "/api/v1/init/claim-cert/begin"},
-		GRPC:               []string{"CeremonyClaimCertBegin"},
-		QUIC:               []QUICOp{{Opcode: opCeremony, SubOp: subCeremonyClaimCertBegin}},
-		QRDBQUIC:           []string{"ceremony.ClaimCertBegin"},
-		MCP:                []string{"qrdb_ceremony_claim_cert_begin"},
-		PreOperationalOnly: true,
-	},
-	VerbCeremonyClaimCertComplete: {
-		REST:               []string{"/v1/ceremony/claim-cert/complete", "/api/v1/init/claim-cert/complete"},
-		GRPC:               []string{"CeremonyClaimCertComplete"},
-		QUIC:               []QUICOp{{Opcode: opCeremony, SubOp: subCeremonyClaimCertComplete}},
-		QRDBQUIC:           []string{"ceremony.ClaimCertComplete"},
-		MCP:                []string{"qrdb_ceremony_claim_cert_complete"},
-		PreOperationalOnly: true,
-	},
-	// The officer Shamir-share claim handshake (qrdb's officer-share verbs):
-	// begin issues the challenge nonce, complete verifies the signature and
-	// releases the share exactly once. Mirrors qrdb's officer-share wire
-	// names verbatim across every transport.
-	VerbCeremonyOfficerShareBegin: {
-		REST:               []string{"/v1/ceremony/officer-share/begin", "/api/v1/init/officer-share/begin"},
-		GRPC:               []string{"CeremonyBeginClaimShare"},
-		QUIC:               []QUICOp{{Opcode: opCeremony, SubOp: subCeremonyBeginClaimShare}},
-		QRDBQUIC:           []string{"ceremony.BeginClaimShare"},
-		MCP:                []string{"qrdb_ceremony_begin_claim_share"},
-		PreOperationalOnly: true,
-	},
-	VerbCeremonyOfficerShareComplete: {
-		REST:               []string{"/v1/ceremony/officer-share/complete", "/api/v1/init/officer-share/complete"},
-		GRPC:               []string{"CeremonyCompleteClaimShare"},
-		QUIC:               []QUICOp{{Opcode: opCeremony, SubOp: subCeremonyCompleteClaimShare}},
-		QRDBQUIC:           []string{"ceremony.CompleteClaimShare"},
-		MCP:                []string{"qrdb_ceremony_complete_claim_share"},
-		PreOperationalOnly: true,
-	},
 	// EXCLUDED by StrictCeremonyExclusions (see VerbCeremonyInitialize).
 	VerbCeremonySignCSR: {
 		REST:     []string{"/v1/ceremony/sign-csr", "/api/v1/init/sign-csr"},
@@ -502,26 +411,18 @@ var Table = map[Verb]Names{
 		QRDBQUIC: []string{"ceremony.SignCSR"},
 		MCP:      []string{"qrdb_ceremony_sign_csr"},
 	},
-	VerbCeremonyClaimShareBegin: {
-		REST:               []string{"/v1/ceremony/claim-share/begin"},
-		GRPC:               []string{"CeremonyClaimShareBegin"},
-		QRDBQUIC:           []string{"ceremony.ClaimShareBegin"},
-		MCP:                []string{"qrdb_ceremony_claim_share_begin"},
-		PreOperationalOnly: true,
+
+	// Cluster unseal is AuthenticatedOnly: a node held by a cluster seal
+	// admits it, behind the listener's authentication, and the
+	// authentication bypass never covers it.
+	VerbBarrierClusterUnseal: {
+		REST:              []string{"/v1/barrier/cluster-unseal"},
+		GRPC:              []string{"BarrierClusterUnseal"},
+		QRDBQUIC:          []string{"barrier.ClusterUnseal"},
+		MCP:               []string{"qrdb_barrier_cluster_unseal"},
+		AuthenticatedOnly: true,
 	},
-	VerbCeremonyClaimShareEnd: {
-		REST:               []string{"/v1/ceremony/claim-share/complete"},
-		GRPC:               []string{"CeremonyClaimShareComplete"},
-		QRDBQUIC:           []string{"ceremony.ClaimShareComplete"},
-		MCP:                []string{"qrdb_ceremony_claim_share_complete"},
-		PreOperationalOnly: true,
-	},
-	VerbCeremonySubmitUnsealShare: {
-		REST:     []string{"/v1/barrier/unseal-share"},
-		GRPC:     []string{"CeremonySubmitUnsealShare"},
-		QRDBQUIC: []string{"ceremony.SubmitUnsealShare"},
-		MCP:      []string{"qrdb_ceremony_submit_unseal_share"},
-	},
+
 	// EXCLUDED by StrictCeremonyExclusions (see VerbCeremonyInitialize).
 	// REST serves this verb at /v1/init/enroll-external-officer (mounted at
 	// the quicbaas router root) plus its /api/v1/init mirror; quicbaas also
@@ -596,9 +497,9 @@ func InScope(v Verb, s Scope) bool {
 	case ScopeAll:
 		return true
 	case ScopeAlways:
-		return !Table[v].PreOperationalOnly
+		return !Table[v].AuthenticatedOnly && !Table[v].PreOperationalOnly
 	case ScopePreOperational:
-		return Table[v].PreOperationalOnly
+		return !Table[v].AuthenticatedOnly && Table[v].PreOperationalOnly
 	}
 	return false
 }
@@ -632,7 +533,9 @@ func RESTAllowlistScoped(s Scope) []string {
 	preOp := make(map[string]bool)
 	seen := make(map[string]struct{})
 	for _, v := range Verbs {
-		if Excluded(v) {
+		// AuthenticatedOnly verbs join the deny gate's list (ScopeAll) and
+		// never an authentication-exemption scope.
+		if Excluded(v) || (s != ScopeAll && Table[v].AuthenticatedOnly) {
 			continue
 		}
 		for _, p := range Table[v].REST {
@@ -753,19 +656,6 @@ func excludedGRPCTails() map[string]struct{} {
 
 // preOperationalGRPCTails returns the bare method tails whose exemption is
 // gated on a pre-operational ceremony.
-func preOperationalGRPCTails() map[string]struct{} {
-	out := make(map[string]struct{})
-	for _, v := range Verbs {
-		if Excluded(v) || !Table[v].PreOperationalOnly {
-			continue
-		}
-		for _, m := range Table[v].GRPC {
-			out[m] = struct{}{}
-		}
-	}
-	return out
-}
-
 // methodTail returns the bare method name of a fully-qualified gRPC method
 // path ("/qrdb.v1.QRDBService/BarrierUnseal" -> "BarrierUnseal"). A path with
 // no "/" is returned unchanged.
@@ -786,7 +676,7 @@ func methodTail(fullMethod string) string {
 // Two sources compose it, in derivation order:
 //
 //  1. The qrdb.v1.QRDBService composition surface, taken verbatim from qrdb's
-//     own canonical derivation (qrdbsdk.GRPCSealedWindowAllowlist). quicbaas
+//     own canonical derivation (qrdbserver.GRPCSealedWindowAllowlist). quicbaas
 //     registers that service through qrdbsdk.RegisterGRPCService, so consuming
 //     qrdb's list directly makes drift on the qrdb.v1 surface impossible.
 //  2. The quicbaas mirror services in grpcMirrorServices, qualified with the
@@ -800,35 +690,22 @@ func GRPCFullMethodAllowlist() []string {
 // canonical table, so the strict exclusions and the pre-operational gate apply
 // identically to the qrdb.v1 surface and to the quicbaas mirrors.
 //
-// A qrdb tail the quicbaas table does not name is treated as unexcluded and
-// state-independent, preserving qrdb's behavior for any verb quicbaas has not
-// modelled. TestGRPCTailsCoverQRDBAllowlist asserts that set is empty, so the
-// fallback is provably unreachable rather than a silent widening.
+// A qrdb method qualifies only when its tail is one of this scope's tails in
+// the quicbaas table, so a qrdb verb quicbaas has not modelled stays sealed
+// (fail closed) and an AuthenticatedOnly verb never enters an
+// authentication-exemption scope through qrdb's list.
 func GRPCFullMethodAllowlistScoped(s Scope) []string {
 	tails := GRPCAllowlistScoped(s)
-	excluded := excludedGRPCTails()
-	preOp := preOperationalGRPCTails()
-
-	// qualifies reports whether a qrdb-supplied fully-qualified method
-	// belongs in this scope. Exclusion wins over every scope (fail closed).
+	inScope := make(map[string]struct{}, len(tails))
+	for _, tail := range tails {
+		inScope[tail] = struct{}{}
+	}
 	qualifies := func(fullMethod string) bool {
-		tail := methodTail(fullMethod)
-		if _, bad := excluded[tail]; bad {
-			return false
-		}
-		_, isPreOp := preOp[tail]
-		switch s {
-		case ScopeAll:
-			return true
-		case ScopeAlways:
-			return !isPreOp
-		case ScopePreOperational:
-			return isPreOp
-		}
-		return false
+		_, ok := inScope[methodTail(fullMethod)]
+		return ok
 	}
 
-	size := len(qrdbsdk.GRPCSealedWindowAllowlist) + len(tails)*len(grpcMirrorServices)
+	size := len(qrdbserver.GRPCSealedWindowAllowlist) + len(tails)*len(grpcMirrorServices)
 	seen := make(map[string]struct{}, size)
 	out := make([]string, 0, size)
 	appendMethod := func(m string) {
@@ -838,7 +715,7 @@ func GRPCFullMethodAllowlistScoped(s Scope) []string {
 		seen[m] = struct{}{}
 		out = append(out, m)
 	}
-	for _, m := range qrdbsdk.GRPCSealedWindowAllowlist {
+	for _, m := range qrdbserver.GRPCSealedWindowAllowlist {
 		if !qualifies(m) {
 			continue
 		}

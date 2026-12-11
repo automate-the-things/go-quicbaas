@@ -13,7 +13,7 @@
 package proto
 
 import (
-	_ "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	_ "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
@@ -6558,7 +6558,7 @@ var File_api_proto_vector_proto protoreflect.FileDescriptor
 
 const file_api_proto_vector_proto_rawDesc = "" +
 	"\n" +
-	"\x16api/proto/vector.proto\x12\x12quicbaas.vector.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\"\xc8\x03\n" +
+	"\x16api/proto/vector.proto\x12\x12quicbaas.vector.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x18qrdb/v1/permission.proto\"\xc8\x03\n" +
 	"\fVectorEntity\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x16\n" +

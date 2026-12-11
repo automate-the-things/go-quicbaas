@@ -81,6 +81,10 @@ func (m *mockVectorClient) CreateNamespace(_ context.Context, req *qrdbtransport
 	}, nil
 }
 
+func (m *mockVectorClient) UpdateNamespace(_ context.Context, req *qrdbtransport.UpdateNamespaceRequest) (*qrdbtransport.UpdateNamespaceResponse, error) {
+	return &qrdbtransport.UpdateNamespaceResponse{Namespace: req.Namespace, Timestamp: time.Now().UnixNano(), Success: true}, nil
+}
+
 func (m *mockVectorClient) DeleteNamespace(_ context.Context, req *qrdbtransport.DeleteNamespaceRequest) (*qrdbtransport.DeleteNamespaceResponse, error) {
 	deleted := uint64(0)
 	if ns, ok := m.namespaces[req.Namespace]; ok {

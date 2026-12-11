@@ -372,8 +372,9 @@ func writeAgentSessionMaterial(dir string, issued *service.IssuedFleetNodeCertif
 
 	// Write the private key at 0600, then destroy the mlocked buffer
 	// immediately so no plaintext key lingers in resident memory.
-	//secure:unborrowed injected-interface os.WriteFile requires a byte slice and returns before the key buffer is destroyed.
-	keyErr := os.WriteFile(material.keyPath, issued.PrivateKey.Bytes(), 0600)
+	keyErr := issued.PrivateKey.WithBytes(func(key []byte) error {
+		return os.WriteFile(material.keyPath, key, 0600)
+	})
 	issued.PrivateKey.Destroy()
 	if keyErr != nil {
 		return nil, &MCPPresetResolveError{Op: "write agent private key", Cause: keyErr}
@@ -394,13 +395,13 @@ func writeAgentSessionMaterial(dir string, issued *service.IssuedFleetNodeCertif
 // so that fallback names a tenant literally called "agents": it is reported, not
 // used. A malformed SAN fails closed, exactly as qrdb's authenticator does.
 func (r *AgentMCPPresetResolver) authenticatedTenant(peer *x509.Certificate, spawnTenant string) (string, error) {
-	id, err := qrdbsdk.TenantFromCert(peer, "")
+	certTenant, err := qrdbsdk.TenantFromCert(peer, "")
 	switch {
 	case err == nil:
-		if id.TenantID != spawnTenant {
-			return "", &AgentSessionCertTenantMismatchError{Certificate: id.TenantID, Spawn: spawnTenant}
+		if certTenant != spawnTenant {
+			return "", &AgentSessionCertTenantMismatchError{Certificate: certTenant, Spawn: spawnTenant}
 		}
-		return id.TenantID, nil
+		return certTenant, nil
 	case errors.Is(err, qrdbsdk.ErrSpiffeNoTenantID):
 		return "", &AgentSessionCertNoSPIFFETenantError{CommonName: peer.Subject.CommonName}
 	default:

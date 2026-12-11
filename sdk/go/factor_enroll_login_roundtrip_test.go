@@ -79,6 +79,20 @@ func (k *memKV) List(_ context.Context, prefix string) ([]string, error) {
 	return keys, nil
 }
 
+// Scan returns every key under prefix with a copy of its value. A go-qrdb DAO
+// scans the store this way when the node has no index subsystem.
+func (k *memKV) Scan(_ context.Context, prefix string) (map[string][]byte, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := make(map[string][]byte)
+	for key, val := range k.m {
+		if strings.HasPrefix(key, prefix) {
+			out[key] = append([]byte(nil), val...)
+		}
+	}
+	return out, nil
+}
+
 func (k *memKV) Put(_ context.Context, key string, val []byte) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -272,8 +286,10 @@ func (d *directoryUserServicer) DeleteUser(context.Context, uint64) error { retu
 func (d *directoryUserServicer) ListUsers(context.Context, *qrdbsdk.ListUsersRequest) (*qrdbsdk.ListUsersResponse, error) {
 	return nil, stubErr
 }
-func (d *directoryUserServicer) EnableUser(context.Context, uint64) error  { return stubErr }
-func (d *directoryUserServicer) DisableUser(context.Context, uint64) error { return stubErr }
+func (d *directoryUserServicer) EnableUser(context.Context, uint64) error    { return stubErr }
+func (d *directoryUserServicer) DisableUser(context.Context, uint64) error   { return stubErr }
+func (d *directoryUserServicer) SuspendUser(context.Context, uint64) error   { return stubErr }
+func (d *directoryUserServicer) UnsuspendUser(context.Context, uint64) error { return stubErr }
 
 // buildLoginFactorRoundtrip wires a quicbaas SDK client over a real
 // in-memory qrdb UserAuthFactor store (the login store) plus the user
@@ -295,6 +311,7 @@ func buildLoginFactorRoundtrip(t *testing.T, dir *directoryUserServicer) (*clien
 		Admin:          stubAdminService{},
 		User:           dir,
 		UserAuthFactor: factorSvc,
+		Index:          noIndexService{},
 	})
 	return c, factorSvc
 }

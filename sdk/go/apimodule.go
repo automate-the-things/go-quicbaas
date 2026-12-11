@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
@@ -104,11 +105,11 @@ var WithServiceModuleNodeInfo = apimodule.WithNodeInfo
 // registration reaches several transports: RegisterGRPC serves gRPC and unix,
 // RegisterHTTP serves REST, RegisterMCP serves MCP. Embed BaseHostModule and
 // override only the hooks the module actually uses.
-type HostModule = qrdbsdk.ServiceModule
+type HostModule = qrdbsdksrv.ServiceModule
 
 // BaseHostModule provides no-op defaults for every HostModule hook except
 // Name. Embed it so a module keeps compiling as go-qrdb adds hooks.
-type BaseHostModule = qrdbsdk.BaseModule
+type BaseHostModule = qrdbsdksrv.BaseModule
 
 // ModuleHTTPRegistrar is the permission-recording registration surface a
 // module's RegisterHTTP receives. Every route MUST go through Handle (which
@@ -117,12 +118,12 @@ type BaseHostModule = qrdbsdk.BaseModule
 // authorization registry and the same default-deny startup assertion as the
 // node's built-in routes. A route registered straight onto the embedded
 // chi.Router bypasses that bookkeeping and the node refuses to start.
-type ModuleHTTPRegistrar = qrdbsdk.ModuleHTTPRegistrar
+type ModuleHTTPRegistrar = qrdbsdksrv.ModuleHTTPRegistrar
 
 // NewModuleHTTPRegistrar builds a permission-recording registrar around a chi
 // router and a pair of route/public callbacks. The node builds its own; this
 // is for module tests that want to capture what a module registers.
-var NewModuleHTTPRegistrar = qrdbsdk.NewModuleHTTPRegistrar
+var NewModuleHTTPRegistrar = qrdbsdksrv.NewModuleHTTPRegistrar
 
 // ModuleGRPCRegistrar is the registrar a module's RegisterGRPC receives; the
 // module calls its own generated pb.Register<X>Server(reg, impl) on it. A
@@ -139,12 +140,12 @@ type ModuleMCPServer = mcpserver.MCPServer
 // implements to declare its MCP tools' permissions
 // (MCPToolPermissions() map[string]Permission). Without it, a module tool
 // registered via RegisterMCP stays fail-closed on an authenticated node.
-type ModuleMCPToolPermissions = qrdbsdk.ModuleMCPToolPermissioner
+type ModuleMCPToolPermissions = qrdbsdksrv.ModuleMCPToolPermissioner
 
 // ModuleGRPCPublicMethods is the optional HostModule extension through which
 // a module declares which of its gRPC methods must be reachable without
 // authentication — the gRPC/unix counterpart of HandlePublic.
-type ModuleGRPCPublicMethods = qrdbsdk.ModuleGRPCPublicMethodLister
+type ModuleGRPCPublicMethods = qrdbsdksrv.ModuleGRPCPublicMethodLister
 
 // ModuleAuthFallback is the optional HostModule extension for a module that
 // mints its own session tokens: when the node's REST middleware finds no
@@ -152,7 +153,7 @@ type ModuleGRPCPublicMethods = qrdbsdk.ModuleGRPCPublicMethodLister
 // module's AuthenticateHTTP. The returned identity is enriched and authorized
 // by the node's single store-resolved path, so roles never come from the
 // token. Implementations must fail closed.
-type ModuleAuthFallback = qrdbsdk.ModuleAuthFallback
+type ModuleAuthFallback = qrdbsdksrv.ModuleAuthFallback
 
 // ModuleIdentity is the authenticated principal a ModuleAuthFallback returns.
 // It is go-qrdb's server-side auth identity, distinct from the login-ceremony

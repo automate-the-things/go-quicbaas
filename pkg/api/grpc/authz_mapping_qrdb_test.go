@@ -103,7 +103,7 @@ var qrdbDataSurfaceMethods = map[string]bool{
 	"Range": true, "Compact": true, "CurrentRevision": true,
 	"RestoreToRevision": true,
 	// Transaction, batch
-	"Transaction": true, "Batch": true, "BatchImport": true,
+	"Transaction": true, "Batch": true,
 	// Index
 	"IndexCreate": true, "IndexDrop": true, "IndexQuery": true,
 	"IndexScan": true, "IndexList": true,
@@ -118,7 +118,7 @@ var qrdbDataSurfaceMethods = map[string]bool{
 // method to the permission qrdb itself declares in the method's
 // (qrdb.v1.permission) proto option.
 func TestQRDBGRPCPermissions_DataMethodsMatchQRDBProto(t *testing.T) {
-	require.Len(t, qrdbDataSurfaceMethods, 32)
+	require.Len(t, qrdbDataSurfaceMethods, 31)
 	sd := qrdbServiceDescriptor(t, "qrdb.v1.QRDBService")
 	for name := range qrdbDataSurfaceMethods {
 		md := sd.Methods().ByName(protoreflect.Name(name))
@@ -260,27 +260,16 @@ func TestGRPCResourceAndAction_QRDBMapped(t *testing.T) {
 		{"/qrdb.v1.QRDBService/BarrierSeal", "seal", "seal"},
 		{"/qrdb.v1.QRDBService/BarrierStatus", "seal", "status"},
 		{"/qrdb.v1.QRDBService/BarrierShamirInitialize", "seal", "initialize_shamir"},
-		{"/qrdb.v1.QRDBService/BarrierShamirUnsealShare", "barrier", "unseal-share"},
-		{"/qrdb.v1.QRDBService/BarrierShamirUnsealShares", "barrier", "unseal-share"},
-		{"/qrdb.v1.QRDBService/BarrierRekey", "seal", "rekey"},
-		{"/qrdb.v1.QRDBService/BarrierRootToken", "seal", "bootstrap"},
 		{"/qrdb.v1.QRDBService/BarrierEnableEncryption", "seal", "enable_encryption"},
-		{"/qrdb.v1.QRDBService/BarrierShamirSealVote", "seal", "submit_seal_vote"},
 		{"/qrdb.v1.QRDBService/BarrierOfficerRegister", "seal", "officer_register"},
 		{"/qrdb.v1.QRDBService/BarrierOfficerList", "seal", "officer_list"},
 		{"/qrdb.v1.QRDBService/BarrierRecoveryGenerate", "seal", "generate_recovery"},
-		{"/qrdb.v1.QRDBService/BarrierRecoveryRecover", "seal", "recover_with_keys"},
 		{"/qrdb.v1.QRDBService/BarrierRecoveryDelete", "seal", "generate_recovery"},
 		{"/qrdb.v1.QRDBService/BarrierRecoveryStatus", "seal", "status"},
 		// Ceremony.
 		{"/qrdb.v1.QRDBService/CeremonyInitialize", "ceremony", "initialize"},
 		{"/qrdb.v1.QRDBService/CeremonyStatus", "ceremony", "status"},
-		{"/qrdb.v1.QRDBService/CeremonyClaimCertBegin", "ceremony", "claim_cert"},
-		{"/qrdb.v1.QRDBService/CeremonyClaimShareBegin", "ceremony", "claim_share_begin"},
-		{"/qrdb.v1.QRDBService/CeremonyClaimShareComplete", "ceremony", "claim_share_complete"},
-		{"/qrdb.v1.QRDBService/CeremonyEnrollExternalOfficer", "ceremony", "enroll_custodian"},
 		{"/qrdb.v1.QRDBService/CeremonySignCSR", "ceremony", "sign_csr"},
-		{"/qrdb.v1.QRDBService/CeremonySubmitUnsealShare", "barrier", "unseal-share"},
 		// Credential.
 		{"/qrdb.v1.QRDBService/CredentialStore", "credentials", "store"},
 		{"/qrdb.v1.QRDBService/CredentialRetrieve", "credentials", "retrieve"},
@@ -415,7 +404,6 @@ func TestUnaryAuthorizationInterceptor_QRDBAdmitDeny(t *testing.T) {
 	cases := []qrdbAdmitDenyCase{
 		{"barrier_unseal", "/qrdb.v1.QRDBService/BarrierUnseal", "seal:unseal", "seal:status"},
 		{"barrier_initialize", "/qrdb.v1.QRDBService/BarrierInitialize", "seal:bootstrap", "seal:unseal"},
-		{"barrier_shamir_share", "/qrdb.v1.QRDBService/BarrierShamirUnsealShare", "barrier:unseal-share", "seal:unseal"},
 		{"ceremony_initialize", "/qrdb.v1.QRDBService/CeremonyInitialize", "ceremony:initialize", "ceremony:status"},
 		{"credential_rotate", "/qrdb.v1.QRDBService/CredentialRotate", "credentials:rotate", "credentials:list"},
 		{"user_get_by_thumbprint", "/qrdb.v1.QRDBService/GetUserByCertThumbprint", "users:get_by_cert_thumbprint", "users:read"},

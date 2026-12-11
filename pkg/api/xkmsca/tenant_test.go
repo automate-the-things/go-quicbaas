@@ -89,11 +89,11 @@ func spiffeTenant(t *testing.T, certPEM []byte) string {
 	if err != nil {
 		t.Fatalf("parse certificate: %v", err)
 	}
-	id, err := qrdbsdk.TenantFromCert(cert, testTrustDomain)
+	tenant, err := qrdbsdk.TenantFromCert(cert, testTrustDomain)
 	if err != nil {
 		t.Fatalf("read SPIFFE tenant: %v", err)
 	}
-	return id.TenantID
+	return tenant
 }
 
 // issueVerbs runs SignCSR or IssueCertificate with the given tenant_id and

@@ -25,6 +25,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -40,7 +41,6 @@ const (
 var barrierPINToolNames = []string{
 	"qrdb_barrier_initialize",
 	"qrdb_barrier_shamir_initialize",
-	"qrdb_barrier_rekey",
 	"qrdb_barrier_recovery_generate",
 	"qrdb_barrier_officer_register",
 	"qrdb_barrier_recovery_officer_register",
@@ -96,7 +96,7 @@ func TestBarrierInitialize_ForwardsPINs(t *testing.T) {
 	tr, _ := newMultiToolMCPServerTLS(t, barrierPINToolNames, recordArgs(got, nil))
 
 	if err := tr.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
-		Secret: []byte("pw"), SOPin: testSOPIN, UserPin: testUserPIN,
+		Secret: []byte("pw"), SOPin: qrdbtransport.Secret(testSOPIN), UserPin: qrdbtransport.Secret(testUserPIN),
 	}); err != nil {
 		t.Fatalf("BarrierInitialize: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestBarrierInitialize_ForwardsStrategy(t *testing.T) {
 	tr, _ := newMultiToolMCPServerTLS(t, barrierPINToolNames, recordArgs(got, nil))
 
 	if err := tr.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
-		Secret: []byte("pw"), BarrierStrategy: "software", SOPin: testSOPIN, UserPin: testUserPIN,
+		Secret: []byte("pw"), BarrierStrategy: "software", SOPin: qrdbtransport.Secret(testSOPIN), UserPin: qrdbtransport.Secret(testUserPIN),
 	}); err != nil {
 		t.Fatalf("BarrierInitialize: %v", err)
 	}
@@ -131,12 +131,12 @@ func TestBarrierInitializeShamir_ForwardsPINs(t *testing.T) {
 		{
 			name: "request PINs",
 			ctx:  func(*testing.T) context.Context { return context.Background() },
-			req:  qrdbtransport.BarrierInitializeShamirRequest{SOPin: testSOPIN, UserPin: testUserPIN},
+			req:  qrdbtransport.BarrierInitializeShamirRequest{SOPin: qrdbtransport.Secret(testSOPIN), UserPin: qrdbtransport.Secret(testUserPIN)},
 		},
 		{
 			name: "context-bound SO PIN",
 			ctx:  boundSOPIN,
-			req:  qrdbtransport.BarrierInitializeShamirRequest{UserPin: testUserPIN},
+			req:  qrdbtransport.BarrierInitializeShamirRequest{UserPin: qrdbtransport.Secret(testUserPIN)},
 		},
 	}
 	for _, c := range cases {
@@ -144,7 +144,7 @@ func TestBarrierInitializeShamir_ForwardsPINs(t *testing.T) {
 			got := map[string]map[string]interface{}{}
 			tr, _ := newMultiToolMCPServerTLS(t, barrierPINToolNames, recordArgs(got, reply))
 			req := c.req
-			req.Secret, req.Threshold, req.TotalShares = []byte("pw"), 2, 3
+			req.Threshold, req.TotalShares = 2, 3
 			if _, err := tr.BarrierInitializeShamir(c.ctx(t), &req); err != nil {
 				t.Fatalf("BarrierInitializeShamir: %v", err)
 			}
@@ -171,23 +171,6 @@ func soPINCases() []struct {
 	}
 }
 
-func TestBarrierRekey_ForwardsSOPin(t *testing.T) {
-	const tool = "qrdb_barrier_rekey"
-	reply := map[string]interface{}{"threshold": 2, "total_shares": 2, "share_count": 2}
-	for _, c := range soPINCases() {
-		t.Run(c.name, func(t *testing.T) {
-			got := map[string]map[string]interface{}{}
-			tr, _ := newMultiToolMCPServerTLS(t, barrierPINToolNames, recordArgs(got, reply))
-			if _, err := tr.BarrierRekey(c.ctx(t), &qrdbtransport.BarrierRekeyRequest{
-				Threshold: 2, Total: 2, SOPin: c.reqSOPIN,
-			}); err != nil {
-				t.Fatalf("BarrierRekey: %v", err)
-			}
-			assertStringArg(t, tool, got[tool], "so_pin", testSOPIN)
-		})
-	}
-}
-
 func TestBarrierGenerateRecoveryKeys_ForwardsSOPin(t *testing.T) {
 	const tool = "qrdb_barrier_recovery_generate"
 	reply := map[string]interface{}{"threshold": 2, "total": 2, "share_count": 2}
@@ -196,7 +179,7 @@ func TestBarrierGenerateRecoveryKeys_ForwardsSOPin(t *testing.T) {
 			got := map[string]map[string]interface{}{}
 			tr, _ := newMultiToolMCPServerTLS(t, barrierPINToolNames, recordArgs(got, reply))
 			if _, err := tr.BarrierGenerateRecoveryKeys(c.ctx(t), &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
-				Threshold: 2, Total: 2, SOPin: c.reqSOPIN,
+				Threshold: 2, SOPin: qrdbtransport.Secret(c.reqSOPIN),
 			}); err != nil {
 				t.Fatalf("BarrierGenerateRecoveryKeys: %v", err)
 			}
@@ -211,71 +194,33 @@ const testCertPEM = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ2VydA==\n
 func TestOfficerRegister_DecodesPEMText(t *testing.T) {
 	got := map[string]map[string]interface{}{}
 	tr, _ := newMultiToolMCPServerTLS(t, barrierPINToolNames,
-		recordArgs(got, map[string]interface{}{"cert_pem": testCertPEM, "share_index": 2}))
+		recordArgs(got, map[string]interface{}{"cert_pem": testCertPEM, "role": "officer"}))
 
 	resp, err := tr.OfficerRegister(context.Background(), &qrdbtransport.OfficerRegisterRequest{
-		Username: "alice", CSRPEM: []byte("CSR"),
+		Username: "alice", CSRPEM: "CSR",
 	})
 	if err != nil {
 		t.Fatalf("OfficerRegister: %v", err)
 	}
-	if string(resp.CertPEM) != testCertPEM || resp.ShareIndex != 2 {
-		t.Fatalf("OfficerRegister = {CertPEM: %q, ShareIndex: %d}, want {%q, 2}", resp.CertPEM, resp.ShareIndex, testCertPEM)
+	if resp.CertPEM != testCertPEM || resp.Role != "officer" {
+		t.Fatalf("OfficerRegister = {CertPEM: %q, Role: %q}, want {%q, officer}", resp.CertPEM, resp.Role, testCertPEM)
 	}
 }
 
 func TestRecoveryOfficerRegister_DecodesPEMText(t *testing.T) {
 	got := map[string]map[string]interface{}{}
 	tr, _ := newMultiToolMCPServerTLS(t, barrierPINToolNames,
-		recordArgs(got, map[string]interface{}{"cert_pem": testCertPEM, "share_index": 3}))
+		recordArgs(got, map[string]interface{}{"cert_pem": testCertPEM, "role": "recovery_officer"}))
 
 	resp, err := tr.RecoveryOfficerRegister(context.Background(), &qrdbtransport.OfficerRegisterRequest{
-		Username: "bob", CSRPEM: []byte("CSR"),
+		Username: "bob", CSRPEM: "CSR",
 	})
 	if err != nil {
 		t.Fatalf("RecoveryOfficerRegister: %v", err)
 	}
-	if string(resp.CertPEM) != testCertPEM || resp.ShareIndex != 3 {
-		t.Fatalf("RecoveryOfficerRegister = {CertPEM: %q, ShareIndex: %d}, want {%q, 3}", resp.CertPEM, resp.ShareIndex, testCertPEM)
+	if resp.CertPEM != testCertPEM || resp.Role != "recovery_officer" {
+		t.Fatalf("RecoveryOfficerRegister = {CertPEM: %q, Role: %q}, want {%q, recovery_officer}", resp.CertPEM, resp.Role, testCertPEM)
 	}
-}
-
-// TestBarrierShareListsAreCommaSeparatedStrings pins the wire contract of the
-// native go-qrdb v0.30.1-alpha MCP barrier handlers the composed node serves:
-// qrdb_barrier_shamir_unseal_shares, qrdb_barrier_recovery_recover and
-// qrdb_barrier_root_token declare shares/keys with mcp.WithString, read them
-// with mcp.ParseString and split the value on ",". A JSON array arrives there
-// as "shares is required"/"keys is required", so the lists go as one
-// comma-separated string, as go-qrdb's own MCP client sends them.
-func TestBarrierShareListsAreCommaSeparatedStrings(t *testing.T) {
-	const (
-		unsealTool  = "qrdb_barrier_shamir_unseal_shares"
-		recoverTool = "qrdb_barrier_recovery_recover"
-		rootTool    = "qrdb_barrier_root_token"
-	)
-	got := map[string]map[string]interface{}{}
-	tr, _ := newMultiToolMCPServerTLS(t, []string{unsealTool, recoverTool, rootTool}, recordArgs(got, nil))
-	ctx := context.Background()
-
-	if err := tr.BarrierUnsealWithShares(ctx, &qrdbtransport.BarrierUnsealSharesRequest{
-		Shares: []string{"s1", "s2", "s3"},
-	}); err != nil {
-		t.Fatalf("BarrierUnsealWithShares: %v", err)
-	}
-	if err := tr.BarrierRecoverWithKeys(ctx, &qrdbtransport.BarrierRecoverWithKeysRequest{
-		Keys: []string{"k1", "k2"},
-	}); err != nil {
-		t.Fatalf("BarrierRecoverWithKeys: %v", err)
-	}
-	if _, err := tr.BarrierGenerateRootToken(ctx, &qrdbtransport.BarrierGenerateRootTokenRequest{
-		Shares: []string{"s1", "s2"},
-	}); err != nil {
-		t.Fatalf("BarrierGenerateRootToken: %v", err)
-	}
-
-	assertStringArg(t, unsealTool, got[unsealTool], "shares", "s1,s2,s3")
-	assertStringArg(t, recoverTool, got[recoverTool], "keys", "k1,k2")
-	assertStringArg(t, rootTool, got[rootTool], "shares", "s1,s2")
 }
 
 // TestBarrierStatus_EmptyResultIsError: a qrdb_barrier_status tool that
@@ -286,7 +231,7 @@ func TestBarrierStatus_EmptyResultIsError(t *testing.T) {
 		func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 			return mcpgo.NewToolResultText(""), nil
 		})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	t.Cleanup(httpSrv.Close)
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
 	if err != nil {

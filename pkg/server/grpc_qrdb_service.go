@@ -22,6 +22,7 @@ import (
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
@@ -65,18 +66,20 @@ func (s *Server) registerQRDBService(grpcServer *ggrpc.Server) {
 		// The rebalance proxy resolves the node's own rebalance service per call, so the
 		// Rebalance* RPCs the SDK's QRDBCluster clients call reach the node once it is up;
 		// while it is absent they answer Unimplemented, as an unregistered service did.
-		qrdbsdk.WithRegisterRebalanceService(newQRDBRebalanceServicerProxy(s)))
+		qrdbsdksrv.WithRegisterRebalanceService(newQRDBRebalanceServicerProxy(s)))
 	opts = append(opts, qrdbgrpc.WithRegisterServiceRegistry(newQRDBDataRegistryProxy(s)))
 	// The admin proxy resolves the embedded node's admin service per call (see
 	// sealed_window_servicers.go), so the cluster membership RPCs the SDK's
 	// QRDBCluster clients call come online once the node is up; while it is
 	// absent the proxy answers as an unconfigured admin service did.
-	qrdbsdk.RegisterGRPCService(grpcServer, nil, newSealedAdminServicerProxy(s), opts...)
-	qrdbgrpc.RegisterAuditService(grpcServer, newQRDBAuditSinkProxy(s))
+	qrdbsdksrv.RegisterGRPCService(grpcServer, nil, newSealedAdminServicerProxy(s), opts...)
+	// No replicated audit logger is composed here, so GetReplicated and
+	// VerifyReplicatedChain answer Unimplemented (fail closed).
+	qrdbgrpc.RegisterAuditService(grpcServer, newQRDBAuditSinkProxy(s), nil)
 	s.logger.Info("Registered qrdb.v1.QRDBService (data/time-series/credential/barrier/ceremony/user/user-auth-factor/backup/cluster/rebalance surface) and qrdb.v1.AuditService (audit query) on gRPC server")
 }
 
-// buildQRDBRegisterOptions assembles the qrdbsdk.GRPCRegisterOption slice from
+// buildQRDBRegisterOptions assembles the qrdbsdksrv.GRPCRegisterOption slice from
 // the services that have been wired into the running quicbaasd process. The
 // credential and ceremony services are sourced from the bootstrap ceremony
 // services bundle (see buildBootstrapCeremonyServices) which is the same
@@ -88,15 +91,15 @@ func (s *Server) registerQRDBService(grpcServer *ggrpc.Server) {
 // Each register option is appended only when its backing service is wired,
 // so absent services dispatch to the qrdb codes.Unimplemented handler rather
 // than panicking on a nil receiver.
-func (s *Server) buildQRDBRegisterOptions() []qrdbsdk.GRPCRegisterOption {
-	var opts []qrdbsdk.GRPCRegisterOption
+func (s *Server) buildQRDBRegisterOptions() []qrdbsdksrv.GRPCRegisterOption {
+	var opts []qrdbsdksrv.GRPCRegisterOption
 
 	if cs := s.qrdbCredentialServicer(); cs != nil {
-		opts = append(opts, qrdbsdk.WithRegisterCredentialService(cs))
+		opts = append(opts, qrdbsdksrv.WithRegisterCredentialService(cs))
 	}
 
 	if cs := s.qrdbCeremonyServicer(); cs != nil {
-		opts = append(opts, qrdbsdk.WithRegisterCeremonyService(cs))
+		opts = append(opts, qrdbsdksrv.WithRegisterCeremonyService(cs))
 	}
 
 	opts = append(opts,
@@ -106,7 +109,7 @@ func (s *Server) buildQRDBRegisterOptions() []qrdbsdk.GRPCRegisterOption {
 		// services are wired, so a servicer captured here would be nil. Until one
 		// is wired the proxy answers Unimplemented "barrier service is not
 		// configured", as an unregistered barrier did.
-		qrdbsdk.WithRegisterBarrierService(newQRDBBarrierServicerProxy(s)),
+		qrdbsdksrv.WithRegisterBarrierService(newQRDBBarrierServicerProxy(s)),
 		// User + UserAuthFactor services back the qrdb SDK's
 		// Security().Auth().Factors() surface: resolveSubjectUserID reads the
 		// user store and factor enrollment writes the UserAuthFactor store the
@@ -114,8 +117,8 @@ func (s *Server) buildQRDBRegisterOptions() []qrdbsdk.GRPCRegisterOption {
 		// embedded node servicer PER CALL (see qrdb_user_servicers.go) so the
 		// surface comes online after Unseal on the seal-enabled boot path
 		// instead of being captured as nil at registration time.
-		qrdbsdk.WithRegisterUserService(newQRDBUserServicerProxy(s)),
-		qrdbsdk.WithRegisterUserAuthFactorService(newQRDBUserAuthFactorServicerProxy(s)),
+		qrdbsdksrv.WithRegisterUserService(newQRDBUserServicerProxy(s)),
+		qrdbsdksrv.WithRegisterUserAuthFactorService(newQRDBUserAuthFactorServicerProxy(s)),
 		// The backup proxy resolves the node's own backup service per call, the one the node's TCP
 		// transports already serve, so the Unix socket and sealed-window servers carry the same backup surface.
 		qrdbgrpc.WithRegisterBackupService(newQRDBBackupServicerProxy(s)),
@@ -209,7 +212,7 @@ func (r *qrdbTimeSeriesRegistry) LockService(string, string) (qrdbservice.LockSe
 	return nil, &qrdbgrpc.ServiceNotConfiguredError{Service: "lock"}
 }
 
-// qrdbSealSOPINInterceptor guards the qrdb.v1 BarrierSeal, BarrierRekey and
+// qrdbSealSOPINInterceptor guards the qrdb.v1 BarrierSeal, BarrierRekeyStart and
 // BarrierRecoveryGenerate registered by
 // registerQRDBService with the SO PIN backend the BarrierService facade
 // verifies against. The qrdb SDK's register options take no PIN backend,

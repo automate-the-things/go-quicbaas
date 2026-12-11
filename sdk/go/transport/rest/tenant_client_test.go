@@ -135,12 +135,12 @@ func TestTenantClient_WireContract(t *testing.T) {
 	const base = "/v1/tenants/t1/barrier"
 	const csr = "-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n"
 	const cert = "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n"
-	officers := `{"officers":[{"username":"alice","share_index":1,"auth_factor":"passkey","share_pending":true},{"username":"bob","share_index":2,"auth_factor":"totp"}]}`
+	officers := `{"officers":[{"username":"alice","share_index":1,"designated":"passkey","share_pending":true},{"username":"bob","share_index":2,"designated":"totp"}]}`
 
 	checkOfficers := func(t *testing.T, got []*qrdbtransport.OfficerStatus) {
 		t.Helper()
 		if len(got) != 2 || got[0].Username != "alice" || got[0].ShareIndex != 1 ||
-			got[0].AuthFactor != "passkey" || !got[0].SharePending ||
+			got[0].Designated != "passkey" || !got[0].SharePending ||
 			got[1].Username != "bob" || got[1].ShareIndex != 2 || got[1].SharePending {
 			t.Fatalf("officers: got %+v", got)
 		}
@@ -182,20 +182,11 @@ func TestTenantClient_WireContract(t *testing.T) {
 			t.Run("UnsealKey", func(t *testing.T) {
 				state.answer(http.StatusNoContent, "", "")
 				if err := tc.TenantBarrierUnseal(ctx, &qrdbtransport.TenantBarrierUnsealRequest{
-					TenantID: "t1", Key: []byte("key"), Share: []byte("ignored"),
+					TenantID: "t1", Key: []byte("key"),
 				}); err != nil {
 					t.Fatalf("TenantBarrierUnseal: %v", err)
 				}
 				tenantWireServerRequest(t, state, http.MethodPost, base+"/unseal", map[string]any{"key": "a2V5"})
-			})
-			t.Run("UnsealShareAsKey", func(t *testing.T) {
-				state.answer(http.StatusNoContent, "", "")
-				if err := tc.TenantBarrierUnseal(ctx, &qrdbtransport.TenantBarrierUnsealRequest{
-					TenantID: "t1", Share: []byte("share"),
-				}); err != nil {
-					t.Fatalf("TenantBarrierUnseal: %v", err)
-				}
-				tenantWireServerRequest(t, state, http.MethodPost, base+"/unseal", map[string]any{"key": "c2hhcmU="})
 			})
 			for _, status := range []int{http.StatusNoContent, http.StatusOK} {
 				t.Run("Seal"+strconv.Itoa(status), func(t *testing.T) {
@@ -210,17 +201,6 @@ func TestTenantClient_WireContract(t *testing.T) {
 					tenantWireServerRequest(t, state, http.MethodPost, base+"/seal", nil)
 				})
 			}
-			t.Run("UnsealShare", func(t *testing.T) {
-				state.answer(http.StatusOK, `{"tenant_id":"t1","required":3,"submitted":2,"complete":false,"sealed":true}`, "")
-				got, err := tc.TenantBarrierUnsealShare(ctx, &qrdbtransport.TenantBarrierUnsealShareRequest{TenantID: "t1", Share: "s1"})
-				if err != nil {
-					t.Fatalf("TenantBarrierUnsealShare: %v", err)
-				}
-				if got.Required != 3 || got.Submitted != 2 || got.Complete || !got.Sealed {
-					t.Fatalf("TenantBarrierUnsealShare: got %+v", got)
-				}
-				tenantWireServerRequest(t, state, http.MethodPost, base+"/unseal-share", map[string]any{"share": "s1"})
-			})
 			t.Run("Status", func(t *testing.T) {
 				state.answer(http.StatusOK, `{"tenant_id":"t1","sealed":true,"initialized":true,"strategy":"shamir","hardware_backed":true,"shamir_threshold":2,"shamir_total":3}`, "")
 				got, err := tc.TenantBarrierStatus(ctx, &qrdbtransport.TenantBarrierStatusRequest{TenantID: "t1"})
@@ -234,18 +214,18 @@ func TestTenantClient_WireContract(t *testing.T) {
 				tenantWireServerRequest(t, state, http.MethodGet, base+"/status", nil)
 			})
 			t.Run("OfficerRegister", func(t *testing.T) {
-				state.answer(http.StatusOK, `{"cert_pem":`+strconv.Quote(cert)+`,"share_index":4}`, "")
+				state.answer(http.StatusOK, `{"cert_pem":`+strconv.Quote(cert)+`,"role":"custodian"}`, "")
 				got, err := tc.TenantBarrierOfficerRegister(ctx, &qrdbtransport.TenantOfficerRegisterRequest{
-					TenantID: "t1", Username: "alice", CSRPEM: []byte(csr), AuthenticatorType: "passkey",
+					TenantID: "t1", Username: "alice", CSRPEM: csr, Designated: "passkey",
 				})
 				if err != nil {
 					t.Fatalf("TenantBarrierOfficerRegister: %v", err)
 				}
-				if string(got.CertPEM) != cert || got.ShareIndex != 4 {
+				if got.CertPEM != cert || got.Role != "custodian" {
 					t.Fatalf("TenantBarrierOfficerRegister: got %+v", got)
 				}
 				tenantWireServerRequest(t, state, http.MethodPost, base+"/officers",
-					map[string]any{"username": "alice", "csr_pem": csr, "authenticator_type": "passkey"})
+					map[string]any{"username": "alice", "csr_pem": csr, "designated": "passkey"})
 			})
 			t.Run("OfficerList", func(t *testing.T) {
 				state.answer(http.StatusOK, officers, "")
@@ -255,15 +235,6 @@ func TestTenantClient_WireContract(t *testing.T) {
 				}
 				checkOfficers(t, got)
 				tenantWireServerRequest(t, state, http.MethodGet, base+"/officers", nil)
-			})
-			t.Run("ClaimStatus", func(t *testing.T) {
-				state.answer(http.StatusOK, officers, "")
-				got, err := tc.TenantBarrierOfficerClaimStatus(ctx, "t1")
-				if err != nil {
-					t.Fatalf("TenantBarrierOfficerClaimStatus: %v", err)
-				}
-				checkOfficers(t, got)
-				tenantWireServerRequest(t, state, http.MethodGet, base+"/officers/claim-status", nil)
 			})
 			t.Run("ClaimBegin", func(t *testing.T) {
 				state.answer(http.StatusOK, `{"nonce_hex":"abcd","expires_at":"2026-01-02T03:04:05Z"}`, "")
@@ -278,30 +249,18 @@ func TestTenantClient_WireContract(t *testing.T) {
 					map[string]any{"tenant_id": "t1", "username": "alice"})
 			})
 			t.Run("ClaimComplete", func(t *testing.T) {
-				state.answer(http.StatusOK, `{"share_index":2,"share_bytes":"c2hhcmU="}`, "")
+				state.answer(http.StatusOK, `{"share_index":2,"envelope":"c2hhcmU="}`, "")
 				got, err := tc.TenantBarrierShareClaimComplete(ctx, &qrdbtransport.TenantShareClaimCompleteRequest{
 					TenantID: "t1", Username: "alice", NonceHex: "abcd", Signature: []byte("sig"),
 				})
 				if err != nil {
 					t.Fatalf("TenantBarrierShareClaimComplete: %v", err)
 				}
-				if got.ShareIndex != 2 || string(got.ShareBytes) != "share" {
-					t.Fatalf("TenantBarrierShareClaimComplete: got index %d, %d share bytes", got.ShareIndex, len(got.ShareBytes))
+				if got.ShareIndex != 2 || string(got.Envelope) != "share" {
+					t.Fatalf("TenantBarrierShareClaimComplete: got index %d, %d envelope bytes", got.ShareIndex, len(got.Envelope))
 				}
 				tenantWireServerRequest(t, state, http.MethodPost, base+"/officers/alice/claim/complete",
 					map[string]any{"tenant_id": "t1", "username": "alice", "nonce_hex": "abcd", "signature": "c2ln"})
-			})
-			t.Run("SealVote", func(t *testing.T) {
-				state.answer(http.StatusOK, `{"required":2,"submitted":1,"complete":false}`, "")
-				got, err := tc.TenantBarrierShamirSealVote(ctx, &qrdbtransport.TenantShamirSealVoteRequest{TenantID: "t1", Share: "s1"})
-				if err != nil {
-					t.Fatalf("TenantBarrierShamirSealVote: %v", err)
-				}
-				if got.Required != 2 || got.Submitted != 1 || got.Complete {
-					t.Fatalf("TenantBarrierShamirSealVote: got %+v", got)
-				}
-				tenantWireServerRequest(t, state, http.MethodPost, base+"/seal-vote",
-					map[string]any{"tenant_id": "t1", "share": "s1"})
 			})
 		})
 	}
@@ -321,26 +280,18 @@ func tenantWireServerVerbs(tc *TenantClient) map[string]func(context.Context) er
 		"Seal": func(ctx context.Context) error {
 			return tc.TenantBarrierSeal(ctx, &qrdbtransport.TenantBarrierSealRequest{TenantID: "t1"})
 		},
-		"UnsealShare": func(ctx context.Context) error {
-			_, err := tc.TenantBarrierUnsealShare(ctx, &qrdbtransport.TenantBarrierUnsealShareRequest{TenantID: "t1", Share: "s1"})
-			return err
-		},
 		"Status": func(ctx context.Context) error {
 			_, err := tc.TenantBarrierStatus(ctx, &qrdbtransport.TenantBarrierStatusRequest{TenantID: "t1"})
 			return err
 		},
 		"OfficerRegister": func(ctx context.Context) error {
 			_, err := tc.TenantBarrierOfficerRegister(ctx, &qrdbtransport.TenantOfficerRegisterRequest{
-				TenantID: "t1", Username: "alice", CSRPEM: []byte("csr"),
+				TenantID: "t1", Username: "alice", CSRPEM: "csr",
 			})
 			return err
 		},
 		"OfficerList": func(ctx context.Context) error {
 			_, err := tc.TenantBarrierOfficerList(ctx, "t1")
-			return err
-		},
-		"ClaimStatus": func(ctx context.Context) error {
-			_, err := tc.TenantBarrierOfficerClaimStatus(ctx, "t1")
 			return err
 		},
 		"ClaimBegin": func(ctx context.Context) error {
@@ -351,10 +302,6 @@ func tenantWireServerVerbs(tc *TenantClient) map[string]func(context.Context) er
 			_, err := tc.TenantBarrierShareClaimComplete(ctx, &qrdbtransport.TenantShareClaimCompleteRequest{
 				TenantID: "t1", Username: "alice", NonceHex: "abcd", Signature: []byte("sig"),
 			})
-			return err
-		},
-		"SealVote": func(ctx context.Context) error {
-			_, err := tc.TenantBarrierShamirSealVote(ctx, &qrdbtransport.TenantShamirSealVoteRequest{TenantID: "t1", Share: "s1"})
 			return err
 		},
 	}

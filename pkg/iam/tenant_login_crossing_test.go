@@ -22,6 +22,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/webauthnstores"
 )
 
 // =============================================================================
@@ -96,6 +98,12 @@ func (r *tenantPartitionedRBAC) ListPermissions(ctx context.Context, identity *q
 	return out, nil
 }
 
+// ListOwnPermissions resolves the caller from the request, which this fake
+// does not model; the login crossing never asks for it.
+func (r *tenantPartitionedRBAC) ListOwnPermissions(context.Context) ([]qrdbtransport.PermissionInfo, error) {
+	return nil, nil
+}
+
 // roleNotFoundInTenantError mirrors go-qrdb's "role: not found: <uuid>", which
 // is what the resolver returns for a role that is real but filed under a
 // different tenant.
@@ -131,12 +139,13 @@ func registerPasskeyInTenant(t *testing.T, tenantID string, userID uint64, credI
 	t.Helper()
 
 	factors := &fakeUserAuthFactorClient{}
-	users := xkmswebauthn.NewMemoryUserStore()
-	creds := xkmswebauthn.NewMemoryCredentialStore()
+	waStores := webauthnstores.NewStores(t)
+	users, creds := waStores.Users, waStores.Credentials
 	wt, err := newWebAuthnFactorWriteThrough(creds, users, factors, recorderOf(factors), tenantID, permissiveTestGate(), nil)
 	if err != nil {
 		t.Fatalf("newWebAuthnFactorWriteThrough: %v", err)
 	}
+	webauthnstores.SeedAccount(t, users, userID, crossingUser, "factory-ui passkey")
 	user := xkmswebauthn.NewDefaultUser(testUserHandle(userID), crossingUser, "factory-ui passkey")
 	if err := users.Save(context.Background(), user); err != nil {
 		t.Fatalf("seed webauthn user: %v", err)

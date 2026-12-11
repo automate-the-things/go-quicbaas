@@ -14,7 +14,7 @@
 package proto
 
 import (
-	_ "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	_ "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
@@ -1981,7 +1981,7 @@ var File_api_proto_attestation_proto protoreflect.FileDescriptor
 
 const file_api_proto_attestation_proto_rawDesc = "" +
 	"\n" +
-	"\x1bapi/proto/attestation.proto\x12\x17quicbaas.attestation.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\"\xbf\x01\n" +
+	"\x1bapi/proto/attestation.proto\x12\x17quicbaas.attestation.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x18qrdb/v1/permission.proto\"\xbf\x01\n" +
 	"\vEndorsement\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12'\n" +

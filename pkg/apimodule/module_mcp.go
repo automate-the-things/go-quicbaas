@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -61,7 +62,7 @@ func (m *Module) RegisterMCP(srv *mcpserver.MCPServer) {
 
 // Compile-time check: the module declares its MCP tool permissions into the
 // unified server's single MCP authorization path.
-var _ qrdbsdk.ModuleMCPToolPermissioner = (*Module)(nil)
+var _ qrdbserver.ModuleMCPToolPermissioner = (*Module)(nil)
 
 // MCPToolPermissions declares every module tool's permission for the
 // unified server's MCP tool registry: permission-mapped tools carry their

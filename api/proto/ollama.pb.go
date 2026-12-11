@@ -13,7 +13,7 @@
 package proto
 
 import (
-	_ "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	_ "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
@@ -876,7 +876,7 @@ var File_api_proto_ollama_proto protoreflect.FileDescriptor
 
 const file_api_proto_ollama_proto_rawDesc = "" +
 	"\n" +
-	"\x16api/proto/ollama.proto\x12\x12quicbaas.ollama.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1egoogle/protobuf/duration.proto\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\"4\n" +
+	"\x16api/proto/ollama.proto\x12\x12quicbaas.ollama.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x18qrdb/v1/permission.proto\"4\n" +
 	"\x13OllamaHealthRequest\x12\x1d\n" +
 	"\n" +
 	"full_check\x18\x01 \x01(\bR\tfullCheck\"\xbe\x01\n" +

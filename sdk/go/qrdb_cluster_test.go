@@ -12,6 +12,7 @@ import (
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -54,8 +55,8 @@ func serveQRDBClusterGRPC(t *testing.T, lis net.Listener) *clusterBearerRecorder
 	t.Helper()
 	rec := &clusterBearerRecorder{got: map[string][]string{}}
 	srv := grpc.NewServer(grpc.UnaryInterceptor(rec.intercept))
-	qrdbsdk.RegisterGRPCService(srv, nil, stubClusterAdmin{},
-		qrdbsdk.WithRegisterRebalanceService(stubClusterRebalance{}))
+	qrdbserver.RegisterGRPCService(srv, nil, stubClusterAdmin{},
+		qrdbserver.WithRegisterRebalanceService(stubClusterRebalance{}))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
 	t.Cleanup(func() {

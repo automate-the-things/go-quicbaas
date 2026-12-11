@@ -457,14 +457,14 @@ PROTOC := protoc
 PROTOC_PREFIX ?= $(HOME)/.local
 BUF := buf
 
-# PROTO_QRDB_DIR points at a go-qrdb source tree so the quicbaas protos can
-# import pkg/api/grpc/proto/qrdbv1/authz.proto (the qrdb.v1.permission method
+# PROTO_QRDB_DIR points at a go-qrdb/sdk/go source tree so the quicbaas protos
+# can import its proto/qrdb/v1/permission.proto (the qrdb.v1.permission method
 # option the unified server's reflection interceptor enforces). It defaults to
-# the go-qrdb release go.mod pins, read from the module cache, so generated code
+# the go-qrdb/sdk/go release go.mod pins, read from the module cache, so generated code
 # always matches the qrdb QuicBaaS builds and deploys with -- never a sibling
 # checkout's unreleased main. Override it only to test against a qrdb change
 # before that change is tagged.
-PROTO_QRDB_DIR ?= $(shell GOWORK=off $(GOCMD) list -m -f '{{.Dir}}' github.com/jeremyhahn/go-qrdb 2>/dev/null)
+PROTO_QRDB_DIR ?= $(shell GOWORK=off $(GOCMD) list -m -f '{{.Dir}}' github.com/jeremyhahn/go-qrdb/sdk/go 2>/dev/null)
 
 # Colors for output (using tput for portability)
 RED := $(shell tput setaf 1 2>/dev/null || echo "")
@@ -608,12 +608,12 @@ check-proto-tools: ## Fail unless protoc, protoc-gen-go and protoc-gen-go-grpc a
 .PHONY: proto-gen
 proto-gen: check-proto-tools ## Generate protobuf code from .proto files
 	@echo "$(BLUE)Generating protobuf code...$(NC)"
-	@if [ ! -f "$(PROTO_QRDB_DIR)/pkg/api/grpc/proto/qrdbv1/authz.proto" ]; then \
-		echo "$(RED)qrdb authz.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
-		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb$(NC)"; \
+	@if [ ! -f "$(PROTO_QRDB_DIR)/proto/qrdb/v1/permission.proto" ]; then \
+		echo "$(RED)qrdb permission.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
+		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb/sdk/go$(NC)"; \
 		exit 1; \
 	fi
-	@$(PROTOC) -I. -I$(PROTO_QRDB_DIR) \
+	@$(PROTOC) -I. -I$(PROTO_QRDB_DIR)/proto \
 		--go_out=. --go_opt=paths=source_relative \
 		--go-grpc_out=. --go-grpc_opt=paths=source_relative \
 		--go-grpc_opt=require_unimplemented_servers=false \

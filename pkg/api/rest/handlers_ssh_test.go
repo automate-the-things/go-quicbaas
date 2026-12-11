@@ -53,8 +53,11 @@ func sshTestFingerprint(seed string) string {
 func newSSHTestServer(t *testing.T) (*Server, xkmsssh.Client, func()) {
 	t.Helper()
 
-	backend := xkmssdk.NewStorageMemory()
-	sshClient, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Backend: backend})
+	daos, err := xkmssdk.NewBackendDAOFactory(xkmssdk.NewStorageMemory())
+	require.NoError(t, err)
+	stores, err := xkmsssh.NewStores(daos)
+	require.NoError(t, err)
+	sshClient, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Stores: stores})
 	require.NoError(t, err)
 
 	server, mockSvc, cleanup := setupMockServer(t)

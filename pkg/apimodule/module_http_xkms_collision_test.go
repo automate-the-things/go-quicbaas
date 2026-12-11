@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -48,7 +49,7 @@ var declaredModuleRouteOverlaps []string
 // TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision is the
 // P3.3/host-wiring acceptance test: it proves quicbaas's own ServiceModule
 // and go-xkms's ServiceModule register their REST surfaces onto ONE shared
-// qrdbsdk.ModuleHTTPRegistrar without either module claiming the same
+// qrdbserver.ModuleHTTPRegistrar without either module claiming the same
 // (method, pattern) pair the other already owns, AND that the xkms module
 // actually registers its own routes now that go-xkms v0.7.1-alpha's Host
 // self-build options are wired (xkmssdk.WithServiceModuleQRDBClient /
@@ -133,10 +134,13 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 	// through record with the given module name attributed, mirroring
 	// go-qrdb's own HTTPRegistrar wiring (pkg/apimodule/module.go
 	// NewHTTPRegistrar) without needing a live server's permission registry.
-	registerFor := func(mod string, register func(*qrdbsdk.ModuleHTTPRegistrar)) {
+	registerFor := func(mod string, register func(*qrdbserver.ModuleHTTPRegistrar)) {
 		router := chi.NewRouter()
-		reg := qrdbsdk.NewModuleHTTPRegistrar(router,
+		reg := qrdbserver.NewModuleHTTPRegistrar(router,
 			func(method, pattern string, _ qrdbsdk.Permission, _ http.HandlerFunc) {
+				record(mod, method, pattern)
+			},
+			func(method, pattern string, _ http.HandlerFunc) {
 				record(mod, method, pattern)
 			},
 			func(method, pattern string, _ http.HandlerFunc) {
@@ -192,15 +196,21 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 		{"GET", "/api/v1/barrier/status"},
 		{"POST", "/api/v1/barrier/unseal"},
 		{"POST", "/api/v1/barrier/seal"},
-		{"POST", "/api/v1/barrier/rekey"},
 		{"POST", "/api/v1/barrier/recovery/generate"},
-		{"POST", "/api/v1/barrier/root-token"},
 	} {
 		key := want.method + " " + want.pattern
 		got, ok := registered[key]
 		require.True(t, ok, "the composed unified surface must serve %s", key)
 		require.Equal(t, "quicbaas", got.module,
 			"%s must be owned by the quicbaas module (go-qrdb barrier), not %q", key, got.module)
+	}
+	// Maintainer decision 2026-12-11: go-quicbaas conforms to go-qrdb
+	// v0.58.7, which no longer serves the barrier rekey and root-token
+	// verbs; quicbaas mounts neither, so neither module may claim them (an
+	// xkms registration would answer them with its unconfigured barrier).
+	for _, key := range []string{"POST /api/v1/barrier/rekey", "POST /api/v1/barrier/root-token"} {
+		got, ok := registered[key]
+		require.False(t, ok, "%s is no longer a barrier verb, yet module %q serves it", key, got.module)
 	}
 
 	// go-xkms v0.30 registers GET /api/v1/cluster/status too. The composed
@@ -399,15 +409,15 @@ func TestRouteExcludingModule_ForwardsEveryOtherHook(t *testing.T) {
 	require.NoError(t, hosted.Stop(context.Background()))
 	require.True(t, inner.stopped)
 
-	permissioner, ok := hosted.(qrdbsdk.ModuleMCPToolPermissioner)
+	permissioner, ok := hosted.(qrdbserver.ModuleMCPToolPermissioner)
 	require.True(t, ok)
 	require.Equal(t, inner.permissions, permissioner.MCPToolPermissions())
 
-	lister, ok := hosted.(qrdbsdk.ModuleGRPCPublicMethodLister)
+	lister, ok := hosted.(qrdbserver.ModuleGRPCPublicMethodLister)
 	require.True(t, ok)
 	require.Equal(t, inner.publicGRPC, lister.PublicGRPCMethods())
 
-	fallback, ok := hosted.(qrdbsdk.ModuleAuthFallback)
+	fallback, ok := hosted.(qrdbserver.ModuleAuthFallback)
 	require.True(t, ok)
 	identity, err := fallback.AuthenticateHTTP(nil)
 	require.Nil(t, identity)
@@ -422,11 +432,14 @@ func TestRouteExcludingModule_ForwardsEveryOtherHook(t *testing.T) {
 
 // collectModuleRoutes registers a module's HTTP surface into a recording
 // registrar and returns the "METHOD /pattern" keys it claimed.
-func collectModuleRoutes(t *testing.T, register func(*qrdbsdk.ModuleHTTPRegistrar)) map[string]struct{} {
+func collectModuleRoutes(t *testing.T, register func(*qrdbserver.ModuleHTTPRegistrar)) map[string]struct{} {
 	t.Helper()
 	claimed := map[string]struct{}{}
-	reg := qrdbsdk.NewModuleHTTPRegistrar(chi.NewRouter(),
+	reg := qrdbserver.NewModuleHTTPRegistrar(chi.NewRouter(),
 		func(method, pattern string, _ qrdbsdk.Permission, _ http.HandlerFunc) {
+			claimed[method+" "+pattern] = struct{}{}
+		},
+		func(method, pattern string, _ http.HandlerFunc) {
 			claimed[method+" "+pattern] = struct{}{}
 		},
 		func(method, pattern string, _ http.HandlerFunc) {
@@ -440,7 +453,7 @@ func collectModuleRoutes(t *testing.T, register func(*qrdbsdk.ModuleHTTPRegistra
 // bareModule is a ServiceModule with none of the optional qrdb SDK
 // extensions, used to prove the wrapper refuses to answer for declarations a
 // module never made.
-type bareModule struct{ qrdbsdk.BaseModule }
+type bareModule struct{ qrdbserver.BaseModule }
 
 // Name identifies the bare module.
 func (bareModule) Name() string { return "bare" }
@@ -454,7 +467,7 @@ type routeTableModule struct {
 }
 
 // RegisterHTTP registers every pattern, alternating Handle and HandlePublic.
-func (m *routeTableModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *routeTableModule) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 	noop := func(http.ResponseWriter, *http.Request) {}
 	for i, pattern := range m.patterns {
 		if i%2 == 0 {
@@ -493,7 +506,7 @@ func (m *recordingModule) RegisterGRPC(grpc.ServiceRegistrar) { m.grpcRegistered
 func (m *recordingModule) RegisterQUIC(grpc.ServiceRegistrar) { m.quicRegistered = true }
 
 // RegisterHTTP records the forwarded HTTP hook.
-func (m *recordingModule) RegisterHTTP(*qrdbsdk.ModuleHTTPRegistrar) { m.httpRegistered = true }
+func (m *recordingModule) RegisterHTTP(*qrdbserver.ModuleHTTPRegistrar) { m.httpRegistered = true }
 
 // RegisterMCP records the forwarded MCP hook.
 func (m *recordingModule) RegisterMCP(*mcpserver.MCPServer) { m.mcpRegistered = true }

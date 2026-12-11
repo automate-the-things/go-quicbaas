@@ -14,6 +14,7 @@
 package quicbaas
 
 import (
+	qrdbpin "github.com/jeremyhahn/go-qrdb/pkg/pin"
 	qrdbrole "github.com/jeremyhahn/go-qrdb/pkg/role"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbtimeseries "github.com/jeremyhahn/go-qrdb/pkg/timeseries"
@@ -24,6 +25,16 @@ import (
 // interface. Required to enable Storage().QRDBBackup() (go-qrdb's
 // BackupClient) through the embedded transport.
 type QRDBBackupServicer = qrdbservice.BackupServicer
+
+// QRDBIndexServicer is a re-export of the qrdb service.IndexServicer
+// interface. The pinned go-qrdb embedded transport delegates its secondary
+// index calls (create, drop, list, query, scan) to it, and a DAO built over
+// the embedded transport registers its indexes through it.
+type QRDBIndexServicer = qrdbservice.IndexServicer
+
+// QRDBPINBackend is go-qrdb's PIN backend. The embedded transport's
+// barrier handlers use it to provision and verify the SO PIN.
+type QRDBPINBackend = qrdbpin.PINBackend
 
 // =============================================================================
 // QRDB Embedded Servicer Type Re-exports
@@ -62,16 +73,6 @@ type QRDBDEKServicer = qrdbservice.DEKServicer
 // interface. Required to enable per-tenant barrier operations through the
 // embedded transport.
 type QRDBTenantServicer = qrdbsdk.ServiceTenantServicer
-
-// QRDBCustodianGroupServicer is a re-export of the qrdb
-// ceremony.CustodianGroupServicer interface. Required to enable custodian
-// group operations through the embedded transport.
-type QRDBCustodianGroupServicer = qrdbsdk.CustodianGroupServicer
-
-// QRDBShareServicer is a re-export of the qrdb ceremony.ShareServicer
-// interface. Required to enable Shamir share submission and tracking
-// through the embedded transport.
-type QRDBShareServicer = qrdbsdk.ShareServicer
 
 // QRDBTimeSeriesServicer is a re-export of the qrdb
 // timeseries.TimeSeriesServicer interface. Required to serve
@@ -184,13 +185,6 @@ type QRDBEmbeddedServicers struct {
 	// per-tenant barrier (init / unseal / seal / status). Optional.
 	Tenant QRDBTenantServicer
 
-	// CustodianGroup exposes the Shamir custodian-group management surface
-	// (create groups, add/remove members, distribute shares). Optional.
-	CustodianGroup QRDBCustodianGroupServicer
-
-	// Share exposes Shamir share submission and tracking. Optional.
-	Share QRDBShareServicer
-
 	// AuthFactor exposes authentication factor enrollment and verification.
 	// Optional.
 	AuthFactor QRDBAuthFactorServicer
@@ -217,6 +211,18 @@ type QRDBEmbeddedServicers struct {
 	// restore, verify). Must be non-nil for Storage().QRDBBackup() calls to
 	// succeed against the embedded transport. Optional otherwise.
 	Backup QRDBBackupServicer
+
+	// Index exposes go-qrdb's secondary index service (create, drop, list,
+	// query, scan). The pinned go-qrdb embedded transport needs it to build
+	// a DAO, which registers its indexes through it. Optional: when nil,
+	// the embedded transport's index calls fail as unavailable in go-qrdb.
+	Index QRDBIndexServicer
+
+	// PIN is the PIN backend the pinned go-qrdb embedded transport's barrier
+	// handlers use to provision the SO PIN on initialize and to verify it on
+	// seal, recovery key generation, rekey start and holder revocation.
+	// Optional: when nil, those operations fail closed in go-qrdb.
+	PIN QRDBPINBackend
 
 	// Data is the embedded node's data service, which QRDBData() returns:
 	// all six data services (KV, batch, transaction, MVCC, collection,

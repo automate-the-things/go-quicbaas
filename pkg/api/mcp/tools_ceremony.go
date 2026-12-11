@@ -17,11 +17,7 @@ package mcp
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"time"
-
-	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -35,13 +31,8 @@ import (
 //
 //   qrdb_ceremony_initialize
 //   qrdb_ceremony_status
-//   qrdb_ceremony_claim_cert_begin
-//   qrdb_ceremony_claim_cert_complete
-//   qrdb_ceremony_begin_claim_share
-//   qrdb_ceremony_complete_claim_share
 //   qrdb_ceremony_sign_csr
 //   quicbaas_ceremony_list_officers
-//   qrdb_ceremony_enroll_external_officer
 //
 // All tools delegate to a CeremonyServicer installed via
 // ToolRegistry.SetCeremonyService. When the service is unwired, every tool
@@ -83,44 +74,6 @@ type CeremonyFieldRequiredError struct {
 // Error implements the error interface.
 func (e *CeremonyFieldRequiredError) Error() string {
 	return "ceremony: " + e.Field + " is required"
-}
-
-// CeremonyFieldConflictError is returned when mutually exclusive fields are
-// both supplied (cert_pem and pubkey_pem on the external-officer tool).
-type CeremonyFieldConflictError struct {
-	Reason string
-}
-
-// Error implements the error interface.
-func (e *CeremonyFieldConflictError) Error() string {
-	return "ceremony: " + e.Reason
-}
-
-// CeremonyFieldInvalidError is returned when a tool argument is present but
-// malformed (share_bytes that is not standard base64 on the external-officer
-// tool). It is classified as invalid input.
-type CeremonyFieldInvalidError struct {
-	Field  string
-	Reason string
-	Err    error
-}
-
-// Error implements the error interface.
-func (e *CeremonyFieldInvalidError) Error() string {
-	if e.Err != nil {
-		return "ceremony: invalid " + e.Field + ": " + e.Reason + ": " + e.Err.Error()
-	}
-	return "ceremony: invalid " + e.Field + ": " + e.Reason
-}
-
-// Unwrap returns the underlying decode error, if any.
-func (e *CeremonyFieldInvalidError) Unwrap() error {
-	return e.Err
-}
-
-// ErrorCode classifies the error as invalid input.
-func (e *CeremonyFieldInvalidError) ErrorCode() qberrors.ErrorCode {
-	return qberrors.ErrInvalidInput
 }
 
 // registerCeremonyTools adds every quicbaas_ceremony_* tool definition to the
@@ -183,64 +136,6 @@ func (r *ToolRegistry) registerCeremonyTools() {
 	})
 
 	r.addTool(ToolDefinition{
-		Name:        "qrdb_ceremony_claim_cert_begin",
-		Description: "Start the certificate-claim handshake for an officer, returning a challenge nonce.",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"username": map[string]interface{}{
-					"type":        "string",
-					"description": "Officer username initiating the certificate claim.",
-				},
-			},
-			"required": []string{"username"},
-		},
-	})
-
-	r.addTool(ToolDefinition{
-		Name:        "qrdb_ceremony_claim_cert_complete",
-		Description: "Complete the certificate-claim handshake by submitting the officer's nonce signature.",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"username":  map[string]interface{}{"type": "string", "description": "Officer username completing the claim."},
-				"nonce_hex": map[string]interface{}{"type": "string", "description": "Hex-encoded challenge nonce from the begin step."},
-				"signature": map[string]interface{}{"type": "string", "description": "Base64-encoded signature over the nonce."},
-			},
-			"required": []string{"username", "nonce_hex", "signature"},
-		},
-	})
-
-	r.addTool(ToolDefinition{
-		Name:        "qrdb_ceremony_begin_claim_share",
-		Description: "Start the Shamir share claim handshake for an officer, returning the challenge nonce to sign. Caller identity is derived from the connection, never from the arguments.",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"username": map[string]interface{}{
-					"type":        "string",
-					"description": "Officer username claiming their Shamir share.",
-				},
-			},
-			"required": []string{"username"},
-		},
-	})
-
-	r.addTool(ToolDefinition{
-		Name:        "qrdb_ceremony_complete_claim_share",
-		Description: "Complete the Shamir share claim handshake by submitting the officer's nonce signature. The share is released exactly once.",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"username":  map[string]interface{}{"type": "string", "description": "Officer username completing the share claim."},
-				"nonce_hex": map[string]interface{}{"type": "string", "description": "Hex-encoded challenge nonce from the begin step."},
-				"signature": map[string]interface{}{"type": "string", "description": "Base64-encoded signature over the nonce."},
-			},
-			"required": []string{"username", "nonce_hex", "signature"},
-		},
-	})
-
-	r.addTool(ToolDefinition{
 		Name:        "qrdb_ceremony_sign_csr",
 		Description: "Sign a certificate-signing request during the initialisation ceremony.",
 		InputSchema: map[string]interface{}{
@@ -264,35 +159,14 @@ func (r *ToolRegistry) registerCeremonyTools() {
 		},
 	})
 
-	r.addTool(ToolDefinition{
-		Name:        "qrdb_ceremony_enroll_external_officer",
-		Description: "Enrol an officer whose key material lives outside the daemon. Exactly one of cert_pem or pubkey_pem must be supplied.",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"username":    map[string]interface{}{"type": "string", "description": "Unique officer identifier."},
-				"cert_pem":    map[string]interface{}{"type": "string", "description": "PEM-encoded X.509 certificate. Mutually exclusive with pubkey_pem."},
-				"pubkey_pem":  map[string]interface{}{"type": "string", "description": "PEM-encoded SPKI public key. Mutually exclusive with cert_pem."},
-				"share_index": map[string]interface{}{"type": "integer", "description": "1-based Shamir share index assigned to this officer."},
-				"auth_factor": map[string]interface{}{"type": "string", "description": "Auth-factor identifier (mtls, webauthn, piv)."},
-				"share_bytes": map[string]interface{}{"type": "string", "description": "Optional base64 plaintext share to seal to the officer's public key."},
-			},
-			"required": []string{"username", "auth_factor"},
-		},
-	})
 }
 
 // ceremonyToolNames enumerates every tool name owned by the ceremony surface.
 var ceremonyToolNames = map[string]struct{}{
-	"qrdb_ceremony_initialize":              {},
-	"qrdb_ceremony_status":                  {},
-	"qrdb_ceremony_claim_cert_begin":        {},
-	"qrdb_ceremony_claim_cert_complete":     {},
-	"qrdb_ceremony_begin_claim_share":       {},
-	"qrdb_ceremony_complete_claim_share":    {},
-	"qrdb_ceremony_sign_csr":                {},
-	"quicbaas_ceremony_list_officers":       {},
-	"qrdb_ceremony_enroll_external_officer": {},
+	"qrdb_ceremony_initialize":        {},
+	"qrdb_ceremony_status":            {},
+	"qrdb_ceremony_sign_csr":          {},
+	"quicbaas_ceremony_list_officers": {},
 }
 
 // isCeremonyTool reports whether the given tool name belongs to the ceremony
@@ -307,15 +181,10 @@ type ceremonyExecutor func(context.Context, service.CeremonyServicer, map[string
 
 // ceremonyExecutors is the map-based dispatch table for ceremony tools.
 var ceremonyExecutors = map[string]ceremonyExecutor{
-	"qrdb_ceremony_initialize":              executeCeremonyInitialize,
-	"qrdb_ceremony_status":                  executeCeremonyStatus,
-	"qrdb_ceremony_claim_cert_begin":        executeCeremonyClaimCertBegin,
-	"qrdb_ceremony_claim_cert_complete":     executeCeremonyClaimCertComplete,
-	"qrdb_ceremony_begin_claim_share":       executeCeremonyBeginClaimShare,
-	"qrdb_ceremony_complete_claim_share":    executeCeremonyCompleteClaimShare,
-	"qrdb_ceremony_sign_csr":                executeCeremonySignCSR,
-	"quicbaas_ceremony_list_officers":       executeCeremonyListOfficers,
-	"qrdb_ceremony_enroll_external_officer": executeCeremonyEnrollExternalOfficer,
+	"qrdb_ceremony_initialize":        executeCeremonyInitialize,
+	"qrdb_ceremony_status":            executeCeremonyStatus,
+	"qrdb_ceremony_sign_csr":          executeCeremonySignCSR,
+	"quicbaas_ceremony_list_officers": executeCeremonyListOfficers,
 }
 
 // executeCeremonyTool dispatches a ceremony-surface call to the appropriate
@@ -364,85 +233,6 @@ func executeCeremonyStatus(ctx context.Context, svc service.CeremonyServicer, _ 
 	return ceremonyStatusToMap(info), nil
 }
 
-// executeCeremonyClaimCertBegin implements qrdb_ceremony_claim_cert_begin.
-func executeCeremonyClaimCertBegin(ctx context.Context, svc service.CeremonyServicer, args map[string]interface{}) (interface{}, error) {
-	username := getString(args, "username")
-	if username == "" {
-		return nil, &CeremonyFieldRequiredError{Field: "username"}
-	}
-	challenge, err := svc.CeremonyBeginClaimCert(ctx, username)
-	if err != nil {
-		return nil, err
-	}
-	return ceremonyChallengeToMap(challenge), nil
-}
-
-// executeCeremonyClaimCertComplete implements
-// qrdb_ceremony_claim_cert_complete.
-func executeCeremonyClaimCertComplete(ctx context.Context, svc service.CeremonyServicer, args map[string]interface{}) (interface{}, error) {
-	username := getString(args, "username")
-	if username == "" {
-		return nil, &CeremonyFieldRequiredError{Field: "username"}
-	}
-	nonceHex := getString(args, "nonce_hex")
-	if nonceHex == "" {
-		return nil, &CeremonyFieldRequiredError{Field: "nonce_hex"}
-	}
-	signature := getString(args, "signature")
-	if signature == "" {
-		return nil, &CeremonyFieldRequiredError{Field: "signature"}
-	}
-	result, err := svc.CeremonyCompleteClaimCert(ctx, username, nonceHex, signature)
-	if err != nil {
-		return nil, err
-	}
-	return ceremonyClaimCertToMap(result), nil
-}
-
-// executeCeremonyBeginClaimShare implements qrdb_ceremony_begin_claim_share.
-func executeCeremonyBeginClaimShare(ctx context.Context, svc service.CeremonyServicer, args map[string]interface{}) (interface{}, error) {
-	username := getString(args, "username")
-	if username == "" {
-		return nil, &CeremonyFieldRequiredError{Field: "username"}
-	}
-	challenge, err := svc.CeremonyBeginClaimShare(ctx, username)
-	if err != nil {
-		return nil, err
-	}
-	return ceremonyChallengeToMap(challenge), nil
-}
-
-// executeCeremonyCompleteClaimShare implements
-// qrdb_ceremony_complete_claim_share. The signature arrives base64-encoded
-// and the released share is returned base64-encoded under the "share" key,
-// mirroring qrdb's own MCP tool contract exactly.
-func executeCeremonyCompleteClaimShare(ctx context.Context, svc service.CeremonyServicer, args map[string]interface{}) (interface{}, error) {
-	username := getString(args, "username")
-	if username == "" {
-		return nil, &CeremonyFieldRequiredError{Field: "username"}
-	}
-	nonceHex := getString(args, "nonce_hex")
-	if nonceHex == "" {
-		return nil, &CeremonyFieldRequiredError{Field: "nonce_hex"}
-	}
-	sigB64 := getString(args, "signature")
-	if sigB64 == "" {
-		return nil, &CeremonyFieldRequiredError{Field: "signature"}
-	}
-	sig, decErr := base64.StdEncoding.DecodeString(sigB64)
-	if decErr != nil {
-		return nil, &CeremonyFieldConflictError{Reason: "signature must be base64-encoded"}
-	}
-	result, err := svc.CeremonyCompleteClaimShare(ctx, username, nonceHex, sig)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]interface{}{
-		"share_index": result.ShareIndex,
-		"share":       base64.StdEncoding.EncodeToString([]byte(result.ShareJSON)),
-	}, nil
-}
-
 // executeCeremonySignCSR implements qrdb_ceremony_sign_csr.
 func executeCeremonySignCSR(ctx context.Context, svc service.CeremonyServicer, args map[string]interface{}) (interface{}, error) {
 	username := getString(args, "username")
@@ -471,57 +261,6 @@ func executeCeremonyListOfficers(_ context.Context, _ service.CeremonyServicer, 
 	return map[string]interface{}{
 		"officers": []interface{}{},
 	}, nil
-}
-
-// executeCeremonyEnrollExternalOfficer implements
-// qrdb_ceremony_enroll_external_officer.
-func executeCeremonyEnrollExternalOfficer(ctx context.Context, svc service.CeremonyServicer, args map[string]interface{}) (interface{}, error) {
-	username := getString(args, "username")
-	if username == "" {
-		return nil, &CeremonyFieldRequiredError{Field: "username"}
-	}
-	authFactor := getString(args, "auth_factor")
-	if authFactor == "" {
-		return nil, &CeremonyFieldRequiredError{Field: "auth_factor"}
-	}
-	certPEM := getString(args, "cert_pem")
-	pubKeyPEM := getString(args, "pubkey_pem")
-	if certPEM == "" && pubKeyPEM == "" {
-		return nil, &CeremonyFieldConflictError{
-			Reason: "exactly one of cert_pem or pubkey_pem is required",
-		}
-	}
-	if certPEM != "" && pubKeyPEM != "" {
-		return nil, &CeremonyFieldConflictError{
-			Reason: "cert_pem and pubkey_pem are mutually exclusive",
-		}
-	}
-
-	// share_bytes is optional; when present it is the base64 of a binary
-	// Shamir share, which a JSON string cannot carry raw.
-	var shareBytes []byte
-	if shareB64 := getString(args, "share_bytes"); shareB64 != "" {
-		decoded, decErr := base64.StdEncoding.DecodeString(shareB64)
-		if decErr != nil {
-			return nil, &CeremonyFieldInvalidError{Field: "share_bytes", Reason: "must be standard base64", Err: decErr}
-		}
-		shareBytes = decoded
-		defer secure.Wipe(shareBytes)
-	}
-
-	req := &service.CeremonyEnrollExternalOfficerRequest{
-		Username:   username,
-		CertPEM:    certPEM,
-		PubKeyPEM:  pubKeyPEM,
-		ShareIndex: getInt(args, "share_index"),
-		AuthFactor: authFactor,
-		ShareBytes: shareBytes,
-	}
-	resp, err := svc.CeremonyEnrollExternalOfficer(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]interface{}{"sealed_share": resp.SealedShare}, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -607,27 +346,6 @@ func ceremonyStatusToMap(info *service.CeremonyStatusInfo) map[string]interface{
 		resp["spki_pin"] = info.SPKIPin
 	}
 	return resp
-}
-
-// ceremonyChallengeToMap renders a CeremonyChallenge as the JSON wire shape
-// shared with handlers_ceremony.go.
-func ceremonyChallengeToMap(c *service.CeremonyChallenge) map[string]interface{} {
-	resp := map[string]interface{}{
-		"nonce_hex": c.NonceHex,
-	}
-	if !c.ExpiresAt.IsZero() {
-		resp["expires_at"] = c.ExpiresAt.UTC().Format(time.RFC3339)
-	}
-	return resp
-}
-
-// ceremonyClaimCertToMap renders a CeremonyClaimCertResult as the JSON wire
-// shape shared with handlers_ceremony.go.
-func ceremonyClaimCertToMap(r *service.CeremonyClaimCertResult) map[string]interface{} {
-	return map[string]interface{}{
-		"cert_pem":    string(r.CertPEM),
-		"ca_cert_pem": string(r.CACertPEM),
-	}
 }
 
 // ceremonySignCSRToMap renders a CeremonySignCSRResult as the JSON wire shape

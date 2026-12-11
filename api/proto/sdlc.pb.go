@@ -14,7 +14,7 @@
 package proto
 
 import (
-	_ "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	_ "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -5176,7 +5176,7 @@ var File_api_proto_sdlc_proto protoreflect.FileDescriptor
 
 const file_api_proto_sdlc_proto_rawDesc = "" +
 	"\n" +
-	"\x14api/proto/sdlc.proto\x12\x10quicbaas.sdlc.v1\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\x1a\x16api/proto/agents.proto\"\x83\x03\n" +
+	"\x14api/proto/sdlc.proto\x12\x10quicbaas.sdlc.v1\x1a\x18qrdb/v1/permission.proto\x1a\x16api/proto/agents.proto\"\x83\x03\n" +
 	"\vForgeConfig\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x19\n" +
 	"\bbase_url\x18\x02 \x01(\tR\abaseUrl\x12\x14\n" +

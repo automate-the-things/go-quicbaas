@@ -71,8 +71,8 @@ func TestRoleAdapter_GetRoleByName_Hit(t *testing.T) {
 }
 
 // TestRoleAdapter_GetRoleByName_NotFound reports an absent role as qrdb's OWN
-// *RoleNotFoundError. The exact type is load-bearing: ResolveSystemRoleID
-// matches it with errors.As to fall back to the derived identifier, and reads
+// *RoleNotFoundError. The exact type is load-bearing: HoldsSystemRole
+// matches it with errors.As to answer false for an unseeded role, and returns
 // every other error as a failure to resolve.
 func TestRoleAdapter_GetRoleByName_NotFound(t *testing.T) {
 	a := WrapRole(newStore())
@@ -126,10 +126,10 @@ func TestRoleAdapter_GetRoleByName_BadInput(t *testing.T) {
 	}
 }
 
-// TestRoleAdapter_ResolveSystemRoleID_UsesPersistedID is the end the whole
-// change serves: qrdb's ResolveSystemRoleID, handed this adapter, answers with
-// the identifier the role is stored under rather than the derived one.
-func TestRoleAdapter_ResolveSystemRoleID_UsesPersistedID(t *testing.T) {
+// TestRoleAdapter_HoldsSystemRole_UsesPersistedID is the end the whole
+// change serves: qrdb's HoldsSystemRole, handed this adapter, matches the
+// identifier the role is stored under rather than the derived one.
+func TestRoleAdapter_HoldsSystemRole_UsesPersistedID(t *testing.T) {
 	store := newStore()
 	a := WrapRole(store)
 	ctx := context.Background()
@@ -150,37 +150,44 @@ func TestRoleAdapter_ResolveSystemRoleID_UsesPersistedID(t *testing.T) {
 		t.Fatal("fixture is void: the derived identifier must differ from the legacy one")
 	}
 
-	resolved, err := qrdbsdk.ResolveSystemRoleID(ctx, a, qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
+	held, err := qrdbsdk.HoldsSystemRole(ctx, a, qrdbsdk.SystemTenantID, []string{legacyID}, qrdbsdk.RoleNameAdmin)
 	if err != nil {
-		t.Fatalf("ResolveSystemRoleID: %v", err)
+		t.Fatalf("HoldsSystemRole(legacy): %v", err)
 	}
-	if resolved != legacyID {
-		t.Errorf("resolved = %q, want the persisted %q (a grant against %q would confer nothing)", resolved, legacyID, derived)
+	if !held {
+		t.Errorf("HoldsSystemRole(%q) = false, want true: it is the persisted identifier", legacyID)
+	}
+
+	held, err = qrdbsdk.HoldsSystemRole(ctx, a, qrdbsdk.SystemTenantID, []string{derived}, qrdbsdk.RoleNameAdmin)
+	if err != nil {
+		t.Fatalf("HoldsSystemRole(derived): %v", err)
+	}
+	if held {
+		t.Errorf("HoldsSystemRole(%q) = true, want false: a grant against the derived identifier confers nothing", derived)
 	}
 }
 
-// TestRoleAdapter_ResolveSystemRoleID_FallsBackWhenUnseeded keeps the other
-// half of the contract: when the tenant holds no role of that name, the derived
-// identifier is the answer — that is the FIRST run, where first-boot is about
-// to create the role under exactly that identifier.
-func TestRoleAdapter_ResolveSystemRoleID_FallsBackWhenUnseeded(t *testing.T) {
+// TestRoleAdapter_HoldsSystemRole_FalseWhenUnseeded keeps the other half of
+// the contract: when the tenant holds no role of that name, no identifier
+// holds it, and that is an answer (false), not an error.
+func TestRoleAdapter_HoldsSystemRole_FalseWhenUnseeded(t *testing.T) {
 	ctx := context.Background()
 	a := WrapRole(newStore())
 
-	resolved, err := qrdbsdk.ResolveSystemRoleID(ctx, a, qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
+	derived := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
+	held, err := qrdbsdk.HoldsSystemRole(ctx, a, qrdbsdk.SystemTenantID, []string{derived}, qrdbsdk.RoleNameAdmin)
 	if err != nil {
-		t.Fatalf("ResolveSystemRoleID: %v", err)
+		t.Fatalf("HoldsSystemRole: %v, want nil for an unseeded role", err)
 	}
-	want := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
-	if resolved != want {
-		t.Errorf("resolved = %q, want the derived %q", resolved, want)
+	if held {
+		t.Errorf("HoldsSystemRole(%q) = true, want false: the tenant holds no such role", derived)
 	}
 }
 
-// TestRoleAdapter_ResolveSystemRoleID_FailsClosedOnStoreError proves a store
-// outage does NOT silently become the derived identifier. This is the reason
-// the adapter must not flatten every error into not-found.
-func TestRoleAdapter_ResolveSystemRoleID_FailsClosedOnStoreError(t *testing.T) {
+// TestRoleAdapter_HoldsSystemRole_FailsClosedOnStoreError proves a store
+// outage does NOT silently become an answer. This is the reason the adapter
+// must not flatten every error into not-found.
+func TestRoleAdapter_HoldsSystemRole_FailsClosedOnStoreError(t *testing.T) {
 	ctx := context.Background()
 	outage := errors.New("shard offline")
 	mem := iam.NewMemoryStorage()
@@ -190,12 +197,16 @@ func TestRoleAdapter_ResolveSystemRoleID_FailsClosedOnStoreError(t *testing.T) {
 	})
 	a := WrapRole(store)
 
-	resolved, err := qrdbsdk.ResolveSystemRoleID(ctx, a, qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
+	derived := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)
+	held, err := qrdbsdk.HoldsSystemRole(ctx, a, qrdbsdk.SystemTenantID, []string{derived}, qrdbsdk.RoleNameAdmin)
 	if err == nil {
-		t.Fatalf("ResolveSystemRoleID returned %q, want the store error", resolved)
+		t.Fatalf("HoldsSystemRole returned %v with no error, want the store error", held)
 	}
 	if !errors.Is(err, outage) {
 		t.Errorf("err = %v, want the store outage", err)
+	}
+	if held {
+		t.Error("HoldsSystemRole = true on a store error, want false")
 	}
 }
 

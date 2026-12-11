@@ -1217,9 +1217,8 @@ func TestDeploy_PrivateKeyDestroyedAfterDeploy(t *testing.T) {
 	if captured == nil {
 		t.Fatal("issuer not invoked")
 	}
-	// After Deploy returns, the Buffer must be destroyed. Bytes() on a
-	// destroyed buffer returns nil.
-	if len(captured.PrivateKey.Bytes()) != 0 {
+	// After Deploy returns, the Buffer must be destroyed.
+	if captured.PrivateKey.IsAlive() {
 		t.Fatal("expected private key buffer to be destroyed after Deploy returns")
 	}
 }

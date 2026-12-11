@@ -13,7 +13,7 @@
 package proto
 
 import (
-	_ "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	_ "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -8742,7 +8742,7 @@ var File_api_proto_kms_proto protoreflect.FileDescriptor
 
 const file_api_proto_kms_proto_rawDesc = "" +
 	"\n" +
-	"\x13api/proto/kms.proto\x12\x0fquicbaas.kms.v1\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\"\xe3\x01\n" +
+	"\x13api/proto/kms.proto\x12\x0fquicbaas.kms.v1\x1a\x18qrdb/v1/permission.proto\"\xe3\x01\n" +
 	"\aKeySpec\x12;\n" +
 	"\talgorithm\x18\x01 \x01(\x0e2\x1d.quicbaas.kms.v1.KeyAlgorithmR\talgorithm\x12\x19\n" +
 	"\bkey_size\x18\x02 \x01(\x05R\akeySize\x12/\n" +

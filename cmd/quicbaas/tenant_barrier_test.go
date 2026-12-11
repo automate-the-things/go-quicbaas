@@ -32,14 +32,12 @@ type fakeTenantBarrierClient struct {
 	statusFunc  func(ctx context.Context, req *qrdbtransport.TenantBarrierStatusRequest) (*qrdbtransport.TenantBarrierStatusResponse, error)
 	initFunc    func(ctx context.Context, req *qrdbtransport.TenantBarrierInitRequest) (*qrdbtransport.TenantBarrierInitResponse, error)
 	unsealFunc  func(ctx context.Context, req *qrdbtransport.TenantBarrierUnsealRequest) error
-	shareFunc   func(ctx context.Context, req *qrdbtransport.TenantBarrierUnsealShareRequest) (*qrdbtransport.TenantBarrierUnsealProgress, error)
 	sealFunc    func(ctx context.Context, req *qrdbtransport.TenantBarrierSealRequest) error
 	officerFunc func(ctx context.Context, tenantID string) ([]*qrdbtransport.OfficerStatus, error)
 
 	lastStatusReq *qrdbtransport.TenantBarrierStatusRequest
 	lastInitReq   *qrdbtransport.TenantBarrierInitRequest
 	lastUnsealReq *qrdbtransport.TenantBarrierUnsealRequest
-	lastShareReq  *qrdbtransport.TenantBarrierUnsealShareRequest
 	lastSealReq   *qrdbtransport.TenantBarrierSealRequest
 	lastOfficerID string
 }
@@ -68,14 +66,6 @@ func (f *fakeTenantBarrierClient) TenantBarrierUnseal(ctx context.Context, req *
 	return nil
 }
 
-func (f *fakeTenantBarrierClient) TenantBarrierUnsealShare(ctx context.Context, req *qrdbtransport.TenantBarrierUnsealShareRequest) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-	f.lastShareReq = req
-	if f.shareFunc != nil {
-		return f.shareFunc(ctx, req)
-	}
-	return &qrdbtransport.TenantBarrierUnsealProgress{TenantID: req.TenantID}, nil
-}
-
 func (f *fakeTenantBarrierClient) TenantBarrierSeal(ctx context.Context, req *qrdbtransport.TenantBarrierSealRequest) error {
 	f.lastSealReq = req
 	if f.sealFunc != nil {
@@ -85,14 +75,6 @@ func (f *fakeTenantBarrierClient) TenantBarrierSeal(ctx context.Context, req *qr
 }
 
 func (f *fakeTenantBarrierClient) TenantBarrierOfficerList(ctx context.Context, tenantID string) ([]*qrdbtransport.OfficerStatus, error) {
-	f.lastOfficerID = tenantID
-	if f.officerFunc != nil {
-		return f.officerFunc(ctx, tenantID)
-	}
-	return nil, nil
-}
-
-func (f *fakeTenantBarrierClient) TenantBarrierOfficerClaimStatus(ctx context.Context, tenantID string) ([]*qrdbtransport.OfficerStatus, error) {
 	f.lastOfficerID = tenantID
 	if f.officerFunc != nil {
 		return f.officerFunc(ctx, tenantID)
@@ -115,7 +97,6 @@ func resetTenantBarrierFlags() {
 	tenantBarrierSecret = ""
 	tenantBarrierThreshold = 0
 	tenantBarrierShares = 0
-	tenantBarrierShare = ""
 	tenantBarrierOutputFmt = "table"
 	barrierAssumeYes = false
 }
@@ -126,13 +107,11 @@ func resetTenantBarrierFlags() {
 // tenant. Every verb must refuse without --tenant, and must send nothing.
 func TestTenantBarrier_EveryVerbRequiresATenant(t *testing.T) {
 	verbs := map[string]func(*cobra.Command, []string) error{
-		"status":         runTenantBarrierStatusCommand,
-		"init":           runTenantBarrierInitCommand,
-		"unseal":         runTenantBarrierUnsealCommand,
-		"unseal-share":   runTenantBarrierUnsealShareCommand,
-		"seal":           runTenantBarrierSealCommand,
-		"officer list":   runTenantBarrierOfficerListCommand,
-		"officer status": runTenantBarrierOfficerStatusCommand,
+		"status":       runTenantBarrierStatusCommand,
+		"init":         runTenantBarrierInitCommand,
+		"unseal":       runTenantBarrierUnsealCommand,
+		"seal":         runTenantBarrierSealCommand,
+		"officer list": runTenantBarrierOfficerListCommand,
 	}
 	for name, run := range verbs {
 		t.Run(name, func(t *testing.T) {
@@ -147,7 +126,6 @@ func TestTenantBarrier_EveryVerbRequiresATenant(t *testing.T) {
 			assert.Nil(t, fc.lastStatusReq)
 			assert.Nil(t, fc.lastInitReq)
 			assert.Nil(t, fc.lastUnsealReq)
-			assert.Nil(t, fc.lastShareReq)
 			assert.Nil(t, fc.lastSealReq)
 			assert.Empty(t, fc.lastOfficerID)
 		})
@@ -274,37 +252,6 @@ func TestTenantBarrierSeal_RequiresConfirmation(t *testing.T) {
 	assert.Equal(t, "acme", fc.lastSealReq.TenantID)
 }
 
-// TestTenantBarrierUnsealShare_ReportsQuorumProgress verifies each officer sees
-// how far the quorum has got without any share being echoed back.
-func TestTenantBarrierUnsealShare_ReportsQuorumProgress(t *testing.T) {
-	resetTenantBarrierFlags()
-	fc := &fakeTenantBarrierClient{
-		shareFunc: func(_ context.Context, _ *qrdbtransport.TenantBarrierUnsealShareRequest) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-			return &qrdbtransport.TenantBarrierUnsealProgress{
-				TenantID:  "acme",
-				Required:  3,
-				Submitted: 2,
-				Complete:  false,
-			}, nil
-		},
-	}
-	restore := withFakeTenantBarrier(fc)
-	defer restore()
-
-	tenantBarrierTenantID = "acme"
-	tenantBarrierShare = "share-secret-value"
-
-	cmd := &cobra.Command{Use: "unseal-share"}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	require.NoError(t, runTenantBarrierUnsealShareCommand(cmd, nil))
-
-	got := out.String()
-	assert.Contains(t, got, "2 of 3")
-	assert.NotContains(t, got, "share-secret-value",
-		"a submitted share must never be echoed back to the terminal")
-}
-
 // TestTenantBarrierUnseal_RequiresAPassphrase verifies the passphrase path
 // fails closed and points at the Shamir verb instead of sending an empty key.
 func TestTenantBarrierUnseal_RequiresAPassphrase(t *testing.T) {
@@ -326,7 +273,7 @@ func TestTenantBarrierUnseal_RequiresAPassphrase(t *testing.T) {
 func TestCanonicalSurface_TenantBarrier(t *testing.T) {
 	got := subcommandNames(newTenantBarrierCommand())
 	for _, verb := range []string{
-		"status", "init", "unseal", "unseal-share", "seal", "officer",
+		"status", "init", "unseal", "seal", "officer",
 	} {
 		assert.True(t, got[verb], "`tenant barrier %s` is missing", verb)
 	}
@@ -334,7 +281,7 @@ func TestCanonicalSurface_TenantBarrier(t *testing.T) {
 	officer := findSubcommand(newTenantBarrierCommand(), "officer")
 	require.NotNil(t, officer)
 	officerVerbs := subcommandNames(officer)
-	for _, verb := range []string{"list", "status"} {
+	for _, verb := range []string{"list"} {
 		assert.True(t, officerVerbs[verb], "`tenant barrier officer %s` is missing", verb)
 	}
 }
@@ -408,70 +355,4 @@ func cloneTenantBarrierInitReq(req *qrdbtransport.TenantBarrierInitRequest) *qrd
 	out := *req
 	out.Passphrase = bytes.Clone(req.Passphrase)
 	return &out
-}
-
-// newShareStdinCommand builds a bare unseal-share command with --share-stdin set.
-func newShareStdinCommand(t *testing.T) *cobra.Command {
-	t.Helper()
-	cmd := &cobra.Command{Use: "unseal-share"}
-	cmd.Flags().Bool(shareStdinFlag, false, "")
-	require.NoError(t, cmd.Flags().Set(shareStdinFlag, "true"))
-	cmd.SetOut(&bytes.Buffer{})
-	return cmd
-}
-
-func TestTenantBarrierUnsealShare_ShareFromStdin(t *testing.T) {
-	resetTenantBarrierFlags()
-	fc := &fakeTenantBarrierClient{}
-	restore := withFakeTenantBarrier(fc)
-	defer restore()
-	tenantBarrierTenantID = "acme"
-
-	cmd := newShareStdinCommand(t)
-	cmd.SetIn(strings.NewReader("stdin-share\n"))
-	require.NoError(t, runTenantBarrierUnsealShareCommand(cmd, nil))
-
-	require.NotNil(t, fc.lastShareReq)
-	assert.Equal(t, "stdin-share", fc.lastShareReq.Share,
-		"one trailing newline is trimmed from the stdin share")
-	assert.Equal(t, "acme", fc.lastShareReq.TenantID)
-}
-
-func TestTenantBarrierUnsealShare_StdinAndArgvRefused(t *testing.T) {
-	resetTenantBarrierFlags()
-	fc := &fakeTenantBarrierClient{}
-	restore := withFakeTenantBarrier(fc)
-	defer restore()
-	tenantBarrierTenantID = "acme"
-	tenantBarrierShare = "argv-share"
-
-	cmd := newShareStdinCommand(t)
-	cmd.SetIn(strings.NewReader("stdin-share\n"))
-	err := runTenantBarrierUnsealShareCommand(cmd, nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--share-stdin")
-	assert.Nil(t, fc.lastShareReq, "a refused share must send nothing")
-}
-
-func TestTenantBarrierUnsealShare_MissingNamesBothInputs(t *testing.T) {
-	resetTenantBarrierFlags()
-	fc := &fakeTenantBarrierClient{}
-	restore := withFakeTenantBarrier(fc)
-	defer restore()
-	tenantBarrierTenantID = "acme"
-
-	cmd := &cobra.Command{Use: "unseal-share"}
-	cmd.SetOut(&bytes.Buffer{})
-	err := runTenantBarrierUnsealShareCommand(cmd, nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--share-stdin")
-	assert.Contains(t, err.Error(), "--share")
-	assert.Nil(t, fc.lastShareReq)
-}
-
-func TestTenantBarrierUnsealShare_HasAStdinFlag(t *testing.T) {
-	c := newTenantBarrierUnsealShareCommand()
-	assert.NotNil(t, c.Flags().Lookup("share-stdin"),
-		"unseal-share must offer a stdin path for its share")
-	assert.NotNil(t, c.Flags().Lookup("share"))
 }

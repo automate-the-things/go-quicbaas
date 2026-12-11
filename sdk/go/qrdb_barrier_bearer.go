@@ -50,21 +50,6 @@ func (b *qrdbBearerBarrierClient) BarrierInitializeShamir(ctx context.Context, r
 	return b.inner.BarrierInitializeShamir(b.ctx(ctx), req)
 }
 
-// BarrierUnsealWithShare forwards with the bearer attached.
-func (b *qrdbBearerBarrierClient) BarrierUnsealWithShare(ctx context.Context, req *qrdbtransport.BarrierUnsealShareRequest) (*qrdbtransport.BarrierUnsealShareResponse, error) {
-	return b.inner.BarrierUnsealWithShare(b.ctx(ctx), req)
-}
-
-// BarrierUnsealWithShares forwards with the bearer attached.
-func (b *qrdbBearerBarrierClient) BarrierUnsealWithShares(ctx context.Context, req *qrdbtransport.BarrierUnsealSharesRequest) error {
-	return b.inner.BarrierUnsealWithShares(b.ctx(ctx), req)
-}
-
-// BarrierRekey forwards with the bearer attached.
-func (b *qrdbBearerBarrierClient) BarrierRekey(ctx context.Context, req *qrdbtransport.BarrierRekeyRequest) (*qrdbtransport.BarrierRekeyResponse, error) {
-	return b.inner.BarrierRekey(b.ctx(ctx), req)
-}
-
 // BarrierEnableEncryption forwards with the bearer attached.
 func (b *qrdbBearerBarrierClient) BarrierEnableEncryption(ctx context.Context, req *qrdbtransport.BarrierEnableEncryptionRequest) (*qrdbtransport.BarrierEnableEncryptionResponse, error) {
 	return b.inner.BarrierEnableEncryption(b.ctx(ctx), req)
@@ -73,11 +58,6 @@ func (b *qrdbBearerBarrierClient) BarrierEnableEncryption(ctx context.Context, r
 // BarrierGenerateRecoveryKeys forwards with the bearer attached.
 func (b *qrdbBearerBarrierClient) BarrierGenerateRecoveryKeys(ctx context.Context, req *qrdbtransport.BarrierGenerateRecoveryKeysRequest) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
 	return b.inner.BarrierGenerateRecoveryKeys(b.ctx(ctx), req)
-}
-
-// BarrierRecoverWithKeys forwards with the bearer attached.
-func (b *qrdbBearerBarrierClient) BarrierRecoverWithKeys(ctx context.Context, req *qrdbtransport.BarrierRecoverWithKeysRequest) error {
-	return b.inner.BarrierRecoverWithKeys(b.ctx(ctx), req)
 }
 
 // BarrierDeleteRecoveryKeys forwards with the bearer attached.
@@ -90,11 +70,6 @@ func (b *qrdbBearerBarrierClient) BarrierHasRecoveryKeys(ctx context.Context) (*
 	return b.inner.BarrierHasRecoveryKeys(b.ctx(ctx))
 }
 
-// BarrierGenerateRootToken forwards with the bearer attached.
-func (b *qrdbBearerBarrierClient) BarrierGenerateRootToken(ctx context.Context, req *qrdbtransport.BarrierGenerateRootTokenRequest) (*qrdbtransport.BarrierRootTokenResponse, error) {
-	return b.inner.BarrierGenerateRootToken(b.ctx(ctx), req)
-}
-
 // OfficerRegister forwards with the bearer attached.
 func (b *qrdbBearerBarrierClient) OfficerRegister(ctx context.Context, req *qrdbtransport.OfficerRegisterRequest) (*qrdbtransport.OfficerRegisterResponse, error) {
 	return b.inner.OfficerRegister(b.ctx(ctx), req)
@@ -103,11 +78,6 @@ func (b *qrdbBearerBarrierClient) OfficerRegister(ctx context.Context, req *qrdb
 // OfficerList forwards with the bearer attached.
 func (b *qrdbBearerBarrierClient) OfficerList(ctx context.Context) ([]*qrdbtransport.OfficerStatus, error) {
 	return b.inner.OfficerList(b.ctx(ctx))
-}
-
-// OfficerClaimStatus forwards with the bearer attached.
-func (b *qrdbBearerBarrierClient) OfficerClaimStatus(ctx context.Context) ([]*qrdbtransport.OfficerStatus, error) {
-	return b.inner.OfficerClaimStatus(b.ctx(ctx))
 }
 
 // ShareClaimBegin forwards with the bearer attached.
@@ -120,9 +90,34 @@ func (b *qrdbBearerBarrierClient) ShareClaimComplete(ctx context.Context, req *q
 	return b.inner.ShareClaimComplete(b.ctx(ctx), req)
 }
 
-// ShamirSealVote forwards with the bearer attached.
-func (b *qrdbBearerBarrierClient) ShamirSealVote(ctx context.Context, req *qrdbtransport.ShamirSealVoteRequest) (*qrdbtransport.ShamirSealVoteResponse, error) {
-	return b.inner.ShamirSealVote(b.ctx(ctx), req)
+// BarrierChangePassphrase forwards with the bearer attached.
+func (b *qrdbBearerBarrierClient) BarrierChangePassphrase(ctx context.Context, req *qrdbtransport.BarrierChangePassphraseRequest) error {
+	return b.inner.BarrierChangePassphrase(b.ctx(ctx), req)
+}
+
+// BarrierClusterUnseal forwards with the bearer attached.
+func (b *qrdbBearerBarrierClient) BarrierClusterUnseal(ctx context.Context) (*qrdbtransport.ClusterSeal, error) {
+	return b.inner.BarrierClusterUnseal(b.ctx(ctx))
+}
+
+// BarrierQuorumBegin forwards with the bearer attached.
+func (b *qrdbBearerBarrierClient) BarrierQuorumBegin(ctx context.Context, req *qrdbtransport.QuorumBeginRequest) (*qrdbtransport.QuorumChallenge, error) {
+	return b.inner.BarrierQuorumBegin(b.ctx(ctx), req)
+}
+
+// BarrierQuorumSubmit forwards with the bearer attached.
+func (b *qrdbBearerBarrierClient) BarrierQuorumSubmit(ctx context.Context, req *qrdbtransport.QuorumSubmitRequest) (*qrdbtransport.QuorumOutcome, error) {
+	return b.inner.BarrierQuorumSubmit(b.ctx(ctx), req)
+}
+
+// BarrierRekeyStart forwards with the bearer attached.
+func (b *qrdbBearerBarrierClient) BarrierRekeyStart(ctx context.Context, req *qrdbtransport.RekeyStartRequest) (*qrdbtransport.QuorumRound, error) {
+	return b.inner.BarrierRekeyStart(b.ctx(ctx), req)
+}
+
+// BarrierOfficerRevoke forwards with the bearer attached.
+func (b *qrdbBearerBarrierClient) BarrierOfficerRevoke(ctx context.Context, req *qrdbtransport.OfficerRevokeRequest) (*qrdbtransport.QuorumRound, error) {
+	return b.inner.BarrierOfficerRevoke(b.ctx(ctx), req)
 }
 
 // RecoveryOfficerRegister forwards with the bearer attached.

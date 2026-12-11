@@ -93,15 +93,21 @@ func TestXKMSAgentCertIssuer_IssuesAVerifiableCertificate(t *testing.T) {
 
 	// The agent writes this key to disk and presents the certificate with it. A
 	// mismatch fails at the first handshake, a long way from here.
-	assertAgentKeyMatchesCertificate(t, issued.PrivateKey.Bytes(), leaf)
+	if err := issued.PrivateKey.WithBytes(func(key []byte) error {
+		assertAgentKeyMatchesCertificate(t, key, leaf)
+		return nil
+	}); err != nil {
+		t.Fatalf("read issued private key: %v", err)
+	}
 
 	if leaf.Subject.CommonName != "agent-ses-7f3a91" {
 		t.Errorf("CommonName = %q", leaf.Subject.CommonName)
 	}
-	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != DefaultFleetNodeCertOU {
-		t.Errorf("OU = %v, want %q: the register handler rejects any other value",
-			leaf.Subject.OrganizationalUnit, DefaultFleetNodeCertOU)
+	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != testAgentTenant {
+		t.Errorf("OU = %v, want %q: go-xkms stamps the tenant as OU[0]",
+			leaf.Subject.OrganizationalUnit, testAgentTenant)
 	}
+	assertFleetAgentClaim(t, leaf, issued.CAPEM)
 	if len(leaf.Subject.Organization) == 0 || leaf.Subject.Organization[0] != testAgentTenant {
 		t.Errorf("O = %v, want the tenant", leaf.Subject.Organization)
 	}
@@ -186,9 +192,10 @@ func TestXKMSAgentCertIssuer_AppliesDefaults(t *testing.T) {
 	if len(leaf.Subject.Organization) == 0 || leaf.Subject.Organization[0] != testAgentTenant {
 		t.Errorf("O = %v, want the tenant default", leaf.Subject.Organization)
 	}
-	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != DefaultFleetNodeCertOU {
-		t.Errorf("OU = %v, want %q", leaf.Subject.OrganizationalUnit, DefaultFleetNodeCertOU)
+	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != testAgentTenant {
+		t.Errorf("OU = %v, want %q: go-xkms stamps the tenant as OU[0]", leaf.Subject.OrganizationalUnit, testAgentTenant)
 	}
+	assertFleetAgentClaim(t, leaf, issued.CAPEM)
 	// DefaultFleetNodeCertValidityDays, allowing a day of slack for the CA's own
 	// not-before backdating.
 	lifetimeDays := leaf.NotAfter.Sub(leaf.NotBefore).Hours() / 24
@@ -222,7 +229,12 @@ func TestXKMSAgentCertIssuer_MintsADistinctKeyPerCall(t *testing.T) {
 		}
 		defer issued.PrivateKey.Destroy()
 		leaf := parseAgentLeaf(t, issued.CertPEM)
-		assertAgentKeyMatchesCertificate(t, issued.PrivateKey.Bytes(), leaf)
+		if err := issued.PrivateKey.WithBytes(func(key []byte) error {
+			assertAgentKeyMatchesCertificate(t, key, leaf)
+			return nil
+		}); err != nil {
+			t.Fatalf("read issued private key: %v", err)
+		}
 		return leaf
 	}
 
@@ -398,6 +410,23 @@ func assertVerifiesAsClientCert(t *testing.T, leaf *x509.Certificate, bundlePEM 
 	}
 }
 
+// assertFleetAgentClaim checks the CA-stamped tp-fleetAgent role marker: the
+// issuer asks the CA for it on every agent certificate, and go-xkms verifies
+// it against the issuing bundle.
+func assertFleetAgentClaim(t *testing.T, leaf *x509.Certificate, bundlePEM []byte) {
+	t.Helper()
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(bundlePEM) {
+		t.Fatal("CA bundle contains no usable certificates")
+	}
+	if err := xkmssdk.VerifyFleetAgentClaim(leaf, x509.VerifyOptions{
+		Roots:     roots,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err != nil {
+		t.Fatalf("issued certificate carries no verified fleet-agent claim: %v", err)
+	}
+}
+
 // assertHasDNSName fails unless name is among the leaf's DNS SANs.
 func assertHasDNSName(t *testing.T, leaf *x509.Certificate, name string) {
 	t.Helper()
@@ -426,18 +455,18 @@ func assertHasExtKeyUsage(t *testing.T, leaf *x509.Certificate, want x509.ExtKey
 func assertSPIFFETenant(t *testing.T, leaf *x509.Certificate, wantTenant string) {
 	t.Helper()
 	if len(leaf.URIs) == 0 {
-		t.Fatal("certificate carries no SPIFFE URI SAN, so go-qrdb would fall back to OU=agents — a tenant no enrollment can reach")
+		t.Fatal("certificate carries no SPIFFE URI SAN")
 	}
-	if !strings.HasPrefix(leaf.URIs[0].String(), "spiffe://"+testAgentTrustDomain) {
-		t.Fatalf("URI SAN %q is not under the requested trust domain", leaf.URIs[0])
+	if !strings.HasPrefix(leaf.URIs[0].String(), "spiffe://"+wantTenant+"/svc/") {
+		t.Fatalf("URI SAN %q does not name tenant %q as its host", leaf.URIs[0], wantTenant)
 	}
-	identity, err := qrdbsdk.TenantFromCert(leaf, "")
+	tenantID, err := qrdbsdk.TenantFromCert(leaf, testAgentTrustDomain)
 	if err != nil {
 		t.Fatalf("go-qrdb cannot derive a tenant from the issued certificate: %v", err)
 	}
-	if identity.TenantID != wantTenant {
+	if tenantID != wantTenant {
 		t.Fatalf("go-qrdb would authenticate this certificate into tenant %q, want %q",
-			identity.TenantID, wantTenant)
+			tenantID, wantTenant)
 	}
 }
 

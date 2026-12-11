@@ -54,24 +54,15 @@ type mockBarrierClient struct {
 	sealCalls      int
 	initShamirResp *transport.BarrierInitializeShamirResponse
 	initShamirErr  error
-	unsealShareRsp *transport.BarrierUnsealShareResponse
-	unsealShareErr error
-	unsealSharesEr error
-	rekeyResp      *transport.BarrierRekeyResponse
-	rekeyErr       error
 	recoveryResp   *transport.BarrierRecoveryKeysResponse
 	recoveryErr    error
-	recoverErr     error
 	delRecoveryErr error
 	hasRecResp     *transport.BarrierHasRecoveryKeysResponse
 	hasRecErr      error
-	rootTokenResp  *transport.BarrierRootTokenResponse
-	rootTokenErr   error
 
-	// requests received, for the forwarding assertions
+	// requests the facade forwarded, so tests can assert they arrive unchanged
 	gotInit       *transport.BarrierInitializeRequest
 	gotInitShamir *transport.BarrierInitializeShamirRequest
-	gotRekey      *transport.BarrierRekeyRequest
 	gotRecovery   *transport.BarrierGenerateRecoveryKeysRequest
 }
 
@@ -102,26 +93,9 @@ func (m *mockBarrierClient) BarrierInitializeShamir(_ context.Context, req *tran
 	return m.initShamirResp, m.initShamirErr
 }
 
-func (m *mockBarrierClient) BarrierUnsealWithShare(_ context.Context, _ *transport.BarrierUnsealShareRequest) (*transport.BarrierUnsealShareResponse, error) {
-	return m.unsealShareRsp, m.unsealShareErr
-}
-
-func (m *mockBarrierClient) BarrierUnsealWithShares(_ context.Context, _ *transport.BarrierUnsealSharesRequest) error {
-	return m.unsealSharesEr
-}
-
-func (m *mockBarrierClient) BarrierRekey(_ context.Context, req *transport.BarrierRekeyRequest) (*transport.BarrierRekeyResponse, error) {
-	m.gotRekey = req
-	return m.rekeyResp, m.rekeyErr
-}
-
 func (m *mockBarrierClient) BarrierGenerateRecoveryKeys(_ context.Context, req *transport.BarrierGenerateRecoveryKeysRequest) (*transport.BarrierRecoveryKeysResponse, error) {
 	m.gotRecovery = req
 	return m.recoveryResp, m.recoveryErr
-}
-
-func (m *mockBarrierClient) BarrierRecoverWithKeys(_ context.Context, _ *transport.BarrierRecoverWithKeysRequest) error {
-	return m.recoverErr
 }
 
 func (m *mockBarrierClient) BarrierDeleteRecoveryKeys(_ context.Context) error {
@@ -130,10 +104,6 @@ func (m *mockBarrierClient) BarrierDeleteRecoveryKeys(_ context.Context) error {
 
 func (m *mockBarrierClient) BarrierHasRecoveryKeys(_ context.Context) (*transport.BarrierHasRecoveryKeysResponse, error) {
 	return m.hasRecResp, m.hasRecErr
-}
-
-func (m *mockBarrierClient) BarrierGenerateRootToken(_ context.Context, _ *transport.BarrierGenerateRootTokenRequest) (*transport.BarrierRootTokenResponse, error) {
-	return m.rootTokenResp, m.rootTokenErr
 }
 
 // Officer enrollment and share-claim methods are unused by the facade; they
@@ -159,10 +129,6 @@ func (m *mockBarrierClient) ShareClaimComplete(_ context.Context, _ *transport.S
 	return nil, nil
 }
 
-func (m *mockBarrierClient) ShamirSealVote(_ context.Context, _ *transport.ShamirSealVoteRequest) (*transport.ShamirSealVoteResponse, error) {
-	return nil, nil
-}
-
 func (m *mockBarrierClient) RecoveryOfficerRegister(_ context.Context, _ *transport.OfficerRegisterRequest) (*transport.OfficerRegisterResponse, error) {
 	return nil, nil
 }
@@ -172,6 +138,30 @@ func (m *mockBarrierClient) RecoveryShareClaimBegin(_ context.Context, _ *transp
 }
 
 func (m *mockBarrierClient) RecoveryShareClaimComplete(_ context.Context, _ *transport.ShareClaimCompleteRequest) (*transport.ShareClaimCompleteResponse, error) {
+	return nil, nil
+}
+
+func (m *mockBarrierClient) BarrierChangePassphrase(_ context.Context, _ *transport.BarrierChangePassphraseRequest) error {
+	return nil
+}
+
+func (m *mockBarrierClient) BarrierClusterUnseal(_ context.Context) (*transport.ClusterSeal, error) {
+	return nil, nil
+}
+
+func (m *mockBarrierClient) BarrierQuorumBegin(_ context.Context, _ *transport.QuorumBeginRequest) (*transport.QuorumChallenge, error) {
+	return nil, nil
+}
+
+func (m *mockBarrierClient) BarrierQuorumSubmit(_ context.Context, _ *transport.QuorumSubmitRequest) (*transport.QuorumOutcome, error) {
+	return nil, nil
+}
+
+func (m *mockBarrierClient) BarrierRekeyStart(_ context.Context, _ *transport.RekeyStartRequest) (*transport.QuorumRound, error) {
+	return nil, nil
+}
+
+func (m *mockBarrierClient) BarrierOfficerRevoke(_ context.Context, _ *transport.OfficerRevokeRequest) (*transport.QuorumRound, error) {
 	return nil, nil
 }
 
@@ -202,27 +192,15 @@ func TestBarrierService_NilClient_ReturnsMissingError(t *testing.T) {
 	assertMissing(svc.BarrierUnseal(ctx, []byte("secret")))
 	assertMissing(svc.BarrierSeal(ctx, &service.BarrierSealRequest{}))
 
-	_, err = svc.BarrierInitializeShamir(ctx, &transport.BarrierInitializeShamirRequest{Secret: []byte("secret"), Threshold: 2, TotalShares: 3})
+	_, err = svc.BarrierInitializeShamir(ctx, &transport.BarrierInitializeShamirRequest{Threshold: 2, TotalShares: 3})
 	assertMissing(err)
 
-	_, err = svc.BarrierUnsealWithShare(ctx, "share")
+	_, err = svc.BarrierGenerateRecoveryKeys(ctx, &transport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})
 	assertMissing(err)
 
-	assertMissing(svc.BarrierUnsealWithShares(ctx, []string{"a", "b"}))
-
-	_, err = svc.BarrierRekey(ctx, &transport.BarrierRekeyRequest{Threshold: 2, Total: 3})
-	assertMissing(err)
-
-	_, err = svc.BarrierGenerateRecoveryKeys(ctx, &transport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, Total: 3})
-	assertMissing(err)
-
-	assertMissing(svc.BarrierRecoverWithKeys(ctx, []string{"k1"}))
 	assertMissing(svc.BarrierDeleteRecoveryKeys(ctx))
 
 	_, err = svc.BarrierHasRecoveryKeys(ctx)
-	assertMissing(err)
-
-	_, err = svc.BarrierGenerateRootToken(ctx, []string{"s1"})
 	assertMissing(err)
 }
 
@@ -283,27 +261,21 @@ func TestBarrierService_ForwardsRequestsUnchanged(t *testing.T) {
 	mc := &mockBarrierClient{
 		statusResp:     &transport.BarrierStatusResponse{Sealed: true, Strategy: "software"}, // never initialized
 		initShamirResp: &transport.BarrierInitializeShamirResponse{},
-		rekeyResp:      &transport.BarrierRekeyResponse{},
 		recoveryResp:   &transport.BarrierRecoveryKeysResponse{},
 	}
 	svc := service.NewBarrierService(mc)
 	ctx := context.Background()
 
-	initReq := &transport.BarrierInitializeRequest{Secret: []byte("s"), BarrierStrategy: "software", SOPin: "so-1", UserPin: "user-1"}
+	initReq := &transport.BarrierInitializeRequest{Secret: []byte("s"), BarrierStrategy: "software", SOPin: transport.Secret("so-1"), UserPin: transport.Secret("user-1")}
 	require.NoError(t, svc.BarrierInitialize(ctx, initReq))
 	assert.Same(t, initReq, mc.gotInit)
 
-	shamirReq := &transport.BarrierInitializeShamirRequest{Secret: []byte("s"), Threshold: 2, TotalShares: 3, SOPin: "so-2", UserPin: "user-2"}
+	shamirReq := &transport.BarrierInitializeShamirRequest{Threshold: 2, TotalShares: 3, SOPin: transport.Secret("so-2"), UserPin: transport.Secret("user-2")}
 	_, err := svc.BarrierInitializeShamir(ctx, shamirReq)
 	require.NoError(t, err)
 	assert.Same(t, shamirReq, mc.gotInitShamir)
 
-	rekeyReq := &transport.BarrierRekeyRequest{SOPin: "so-3", Threshold: 2, Total: 3}
-	_, err = svc.BarrierRekey(ctx, rekeyReq)
-	require.NoError(t, err)
-	assert.Same(t, rekeyReq, mc.gotRekey)
-
-	recReq := &transport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, Total: 3, SOPin: "so-4"}
+	recReq := &transport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, SOPin: transport.Secret("so-4")}
 	_, err = svc.BarrierGenerateRecoveryKeys(ctx, recReq)
 	require.NoError(t, err)
 	assert.Same(t, recReq, mc.gotRecovery)
@@ -424,7 +396,7 @@ func TestBarrierService_InitializePINs_RefusedUnlessFirstInit(t *testing.T) {
 		call func(svc *service.BarrierService, mc *mockBarrierClient) (bool, error)
 	}{
 		{name: "initialize", call: func(svc *service.BarrierService, mc *mockBarrierClient) (bool, error) {
-			req := &transport.BarrierInitializeRequest{Secret: []byte("s"), SOPin: soPIN, UserPin: userPIN}
+			req := &transport.BarrierInitializeRequest{Secret: []byte("s"), SOPin: transport.Secret(soPIN), UserPin: transport.Secret(userPIN)}
 			err := svc.BarrierInitialize(context.Background(), req)
 			if mc.gotInit == nil {
 				return false, err
@@ -433,7 +405,7 @@ func TestBarrierService_InitializePINs_RefusedUnlessFirstInit(t *testing.T) {
 			return true, err
 		}},
 		{name: "initialize shamir", call: func(svc *service.BarrierService, mc *mockBarrierClient) (bool, error) {
-			req := &transport.BarrierInitializeShamirRequest{Secret: []byte("s"), Threshold: 2, TotalShares: 3, SOPin: soPIN, UserPin: userPIN}
+			req := &transport.BarrierInitializeShamirRequest{Threshold: 2, TotalShares: 3, SOPin: transport.Secret(soPIN), UserPin: transport.Secret(userPIN)}
 			_, err := svc.BarrierInitializeShamir(context.Background(), req)
 			if mc.gotInitShamir == nil {
 				return false, err
@@ -537,12 +509,12 @@ func (c *racingInitClient) record(soPIN, userPIN string) {
 }
 
 func (c *racingInitClient) BarrierInitialize(_ context.Context, req *transport.BarrierInitializeRequest) error {
-	c.record(req.SOPin, req.UserPin)
+	c.record(string(req.SOPin), string(req.UserPin))
 	return nil
 }
 
 func (c *racingInitClient) BarrierInitializeShamir(_ context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
-	c.record(req.SOPin, req.UserPin)
+	c.record(string(req.SOPin), string(req.UserPin))
 	return &transport.BarrierInitializeShamirResponse{}, nil
 }
 
@@ -554,10 +526,10 @@ func (c *racingInitClient) BarrierInitializeShamir(_ context.Context, req *trans
 func TestBarrierService_ConcurrentFirstInitializeEnrollsOnePINPair(t *testing.T) {
 	type initCall func(svc *service.BarrierService, soPIN, userPIN string) error
 	initialize := func(svc *service.BarrierService, soPIN, userPIN string) error {
-		return svc.BarrierInitialize(context.Background(), &transport.BarrierInitializeRequest{Secret: []byte("s"), SOPin: soPIN, UserPin: userPIN})
+		return svc.BarrierInitialize(context.Background(), &transport.BarrierInitializeRequest{Secret: []byte("s"), SOPin: transport.Secret(soPIN), UserPin: transport.Secret(userPIN)})
 	}
 	shamir := func(svc *service.BarrierService, soPIN, userPIN string) error {
-		_, err := svc.BarrierInitializeShamir(context.Background(), &transport.BarrierInitializeShamirRequest{Secret: []byte("s"), Threshold: 2, TotalShares: 3, SOPin: soPIN, UserPin: userPIN})
+		_, err := svc.BarrierInitializeShamir(context.Background(), &transport.BarrierInitializeShamirRequest{Threshold: 2, TotalShares: 3, SOPin: transport.Secret(soPIN), UserPin: transport.Secret(userPIN)})
 		return err
 	}
 	cases := []struct {
@@ -708,7 +680,7 @@ func TestBarrierService_BarrierInitializeShamir_Success(t *testing.T) {
 	}
 	svc := service.NewBarrierService(mc)
 
-	info, err := svc.BarrierInitializeShamir(context.Background(), &transport.BarrierInitializeShamirRequest{Secret: []byte("secret"), Threshold: 2, TotalShares: 3})
+	info, err := svc.BarrierInitializeShamir(context.Background(), &transport.BarrierInitializeShamirRequest{Threshold: 2, TotalShares: 3})
 	require.NoError(t, err)
 	require.NotNil(t, info)
 	assert.Equal(t, 2, info.Threshold)
@@ -720,80 +692,7 @@ func TestBarrierService_BarrierInitializeShamir_Error(t *testing.T) {
 	mc := &mockBarrierClient{initShamirErr: errBarrierBackend}
 	svc := service.NewBarrierService(mc)
 
-	info, err := svc.BarrierInitializeShamir(context.Background(), &transport.BarrierInitializeShamirRequest{Secret: []byte("secret"), Threshold: 2, TotalShares: 3})
-	require.Error(t, err)
-	assert.Nil(t, info)
-	assert.ErrorIs(t, err, errBarrierBackend)
-}
-
-func TestBarrierService_BarrierUnsealWithShare_Success(t *testing.T) {
-	mc := &mockBarrierClient{
-		unsealShareRsp: &transport.BarrierUnsealShareResponse{
-			Required:  3,
-			Submitted: 1,
-			Complete:  false,
-		},
-	}
-	svc := service.NewBarrierService(mc)
-
-	prog, err := svc.BarrierUnsealWithShare(context.Background(), "share")
-	require.NoError(t, err)
-	require.NotNil(t, prog)
-	assert.Equal(t, 3, prog.Required)
-	assert.Equal(t, 1, prog.Submitted)
-	assert.False(t, prog.Complete)
-}
-
-func TestBarrierService_BarrierUnsealWithShare_Error(t *testing.T) {
-	mc := &mockBarrierClient{unsealShareErr: errBarrierBackend}
-	svc := service.NewBarrierService(mc)
-
-	prog, err := svc.BarrierUnsealWithShare(context.Background(), "share")
-	require.Error(t, err)
-	assert.Nil(t, prog)
-	assert.ErrorIs(t, err, errBarrierBackend)
-}
-
-func TestBarrierService_BarrierUnsealWithShares(t *testing.T) {
-	mc := &mockBarrierClient{}
-	svc := service.NewBarrierService(mc)
-	require.NoError(t, svc.BarrierUnsealWithShares(context.Background(), []string{"a", "b"}))
-
-	mc.unsealSharesEr = errBarrierBackend
-	assert.ErrorIs(t, svc.BarrierUnsealWithShares(context.Background(), []string{"a", "b"}), errBarrierBackend)
-}
-
-// =============================================================================
-// Shamir share management
-// =============================================================================
-
-// =============================================================================
-// Rekey
-// =============================================================================
-
-func TestBarrierService_BarrierRekey_Success(t *testing.T) {
-	mc := &mockBarrierClient{
-		rekeyResp: &transport.BarrierRekeyResponse{
-			Threshold:   2,
-			TotalShares: 2,
-			ShareCount:  2,
-		},
-	}
-	svc := service.NewBarrierService(mc)
-
-	info, err := svc.BarrierRekey(context.Background(), &transport.BarrierRekeyRequest{Threshold: 2, Total: 2})
-	require.NoError(t, err)
-	require.NotNil(t, info)
-	assert.Equal(t, 2, info.Threshold)
-	assert.Equal(t, 2, info.TotalShares)
-	assert.Equal(t, 2, info.ShareCount)
-}
-
-func TestBarrierService_BarrierRekey_Error(t *testing.T) {
-	mc := &mockBarrierClient{rekeyErr: errBarrierBackend}
-	svc := service.NewBarrierService(mc)
-
-	info, err := svc.BarrierRekey(context.Background(), &transport.BarrierRekeyRequest{Threshold: 2, Total: 2})
+	info, err := svc.BarrierInitializeShamir(context.Background(), &transport.BarrierInitializeShamirRequest{Threshold: 2, TotalShares: 3})
 	require.Error(t, err)
 	assert.Nil(t, info)
 	assert.ErrorIs(t, err, errBarrierBackend)
@@ -813,7 +712,7 @@ func TestBarrierService_BarrierGenerateRecoveryKeys_Success(t *testing.T) {
 	}
 	svc := service.NewBarrierService(mc)
 
-	info, err := svc.BarrierGenerateRecoveryKeys(context.Background(), &transport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, Total: 3})
+	info, err := svc.BarrierGenerateRecoveryKeys(context.Background(), &transport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})
 	require.NoError(t, err)
 	require.NotNil(t, info)
 	assert.Equal(t, 2, info.Threshold)
@@ -825,19 +724,10 @@ func TestBarrierService_BarrierGenerateRecoveryKeys_Error(t *testing.T) {
 	mc := &mockBarrierClient{recoveryErr: errBarrierBackend}
 	svc := service.NewBarrierService(mc)
 
-	info, err := svc.BarrierGenerateRecoveryKeys(context.Background(), &transport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, Total: 3})
+	info, err := svc.BarrierGenerateRecoveryKeys(context.Background(), &transport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})
 	require.Error(t, err)
 	assert.Nil(t, info)
 	assert.ErrorIs(t, err, errBarrierBackend)
-}
-
-func TestBarrierService_BarrierRecoverWithKeys(t *testing.T) {
-	mc := &mockBarrierClient{}
-	svc := service.NewBarrierService(mc)
-	require.NoError(t, svc.BarrierRecoverWithKeys(context.Background(), []string{"r1", "r2"}))
-
-	mc.recoverErr = errBarrierBackend
-	assert.ErrorIs(t, svc.BarrierRecoverWithKeys(context.Background(), []string{"r1", "r2"}), errBarrierBackend)
 }
 
 func TestBarrierService_BarrierDeleteRecoveryKeys(t *testing.T) {
@@ -867,38 +757,6 @@ func TestBarrierService_BarrierHasRecoveryKeys_Error(t *testing.T) {
 	has, err := svc.BarrierHasRecoveryKeys(context.Background())
 	require.Error(t, err)
 	assert.False(t, has)
-	assert.ErrorIs(t, err, errBarrierBackend)
-}
-
-// =============================================================================
-// Root token
-// =============================================================================
-
-func TestBarrierService_BarrierGenerateRootToken_Success(t *testing.T) {
-	createdAt := "2026-05-29T11:30:00Z"
-	mc := &mockBarrierClient{
-		rootTokenResp: &transport.BarrierRootTokenResponse{
-			Token:     "root-token-hex",
-			CreatedAt: createdAt,
-		},
-	}
-	svc := service.NewBarrierService(mc)
-
-	info, err := svc.BarrierGenerateRootToken(context.Background(), []string{"s1", "s2"})
-	require.NoError(t, err)
-	require.NotNil(t, info)
-	assert.Equal(t, "root-token-hex", info.Token)
-
-	assert.Same(t, mc.rootTokenResp, info)
-}
-
-func TestBarrierService_BarrierGenerateRootToken_Error(t *testing.T) {
-	mc := &mockBarrierClient{rootTokenErr: errBarrierBackend}
-	svc := service.NewBarrierService(mc)
-
-	info, err := svc.BarrierGenerateRootToken(context.Background(), []string{"s1"})
-	require.Error(t, err)
-	assert.Nil(t, info)
 	assert.ErrorIs(t, err, errBarrierBackend)
 }
 

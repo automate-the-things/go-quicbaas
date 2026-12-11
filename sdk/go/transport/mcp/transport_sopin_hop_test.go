@@ -73,7 +73,7 @@ func redirectTool(next http.Handler, location string) http.Handler {
 
 func shamirInit(ctx context.Context, tr *Transport) error {
 	_, err := tr.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-		UserPin: testUserPIN, Secret: []byte("pw"), Threshold: 2, TotalShares: 2,
+		UserPin: qrdbtransport.Secret(testUserPIN), Threshold: 2, TotalShares: 2,
 	})
 	return err
 }
@@ -82,12 +82,8 @@ func shamirInit(ctx context.Context, tr *Transport) error {
 func TestSOPINHop_PlainEndpointRefused(t *testing.T) {
 	verbs := map[string]func(context.Context, *Transport) error{
 		"BarrierInitializeShamir": shamirInit,
-		"BarrierRekey": func(ctx context.Context, tr *Transport) error {
-			_, err := tr.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{Threshold: 2, Total: 2})
-			return err
-		},
 		"BarrierGenerateRecoveryKeys": func(ctx context.Context, tr *Transport) error {
-			_, err := tr.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, Total: 2})
+			_, err := tr.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})
 			return err
 		},
 	}
@@ -169,7 +165,7 @@ func TestSOPINHop_RedirectToForeignHostRefused(t *testing.T) {
 // request's own SOPin field and nothing bound in the context.
 func requestShamirInit(tr *Transport) error {
 	_, err := tr.BarrierInitializeShamir(context.Background(), &qrdbtransport.BarrierInitializeShamirRequest{
-		SOPin: testSOPIN, UserPin: testUserPIN, Secret: []byte("pw"), Threshold: 2, TotalShares: 2,
+		SOPin: qrdbtransport.Secret(testSOPIN), UserPin: qrdbtransport.Secret(testUserPIN), Threshold: 2, TotalShares: 2,
 	})
 	return err
 }
@@ -181,19 +177,13 @@ func TestSOPINHop_RequestPINPlainEndpointRefused(t *testing.T) {
 	verbs := map[string]func(*Transport) error{
 		"BarrierInitialize": func(tr *Transport) error {
 			return tr.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
-				SOPin: testSOPIN, UserPin: testUserPIN, Secret: []byte("pw"),
+				SOPin: qrdbtransport.Secret(testSOPIN), UserPin: qrdbtransport.Secret(testUserPIN), Secret: []byte("pw"),
 			})
 		},
 		"BarrierInitializeShamir": requestShamirInit,
-		"BarrierRekey": func(tr *Transport) error {
-			_, err := tr.BarrierRekey(context.Background(), &qrdbtransport.BarrierRekeyRequest{
-				SOPin: testSOPIN, Threshold: 2, Total: 2,
-			})
-			return err
-		},
 		"BarrierGenerateRecoveryKeys": func(tr *Transport) error {
 			_, err := tr.BarrierGenerateRecoveryKeys(context.Background(), &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
-				SOPin: testSOPIN, Threshold: 2, Total: 2,
+				SOPin: qrdbtransport.Secret(testSOPIN), Threshold: 2,
 			})
 			return err
 		},
@@ -319,7 +309,7 @@ func TestSOPINHop_SuppliedClientNotMutated(t *testing.T) {
 // userPINShamirInit sends a user PIN with no SO PIN, and nothing bound.
 func userPINShamirInit(tr *Transport) error {
 	_, err := tr.BarrierInitializeShamir(context.Background(), &qrdbtransport.BarrierInitializeShamirRequest{
-		UserPin: testUserPIN, Secret: []byte("pw"), Threshold: 2, TotalShares: 2,
+		UserPin: qrdbtransport.Secret(testUserPIN), Threshold: 2, TotalShares: 2,
 	})
 	return err
 }
@@ -331,13 +321,13 @@ func TestUserPINHop_PlainEndpointRefused(t *testing.T) {
 	verbs := map[string]func(*Transport) error{
 		"BarrierInitialize": func(tr *Transport) error {
 			return tr.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
-				UserPin: testUserPIN, Secret: []byte("pw"),
+				UserPin: qrdbtransport.Secret(testUserPIN), Secret: []byte("pw"),
 			})
 		},
 		"BarrierInitializeShamir": userPINShamirInit,
 		"CeremonyInitialize": func(tr *Transport) error {
 			_, err := tr.CeremonyInitialize(context.Background(), &qrdbtransport.CeremonyInitializeRequest{
-				UserPin: testUserPIN, Threshold: 2,
+				UserPin: qrdbtransport.Secret(testUserPIN), Threshold: 2,
 			})
 			return err
 		},

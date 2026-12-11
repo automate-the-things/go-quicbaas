@@ -7,21 +7,21 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 // permutations returns every ordering of mods.
-func permutations(mods []qrdbsdk.ServiceModule) [][]qrdbsdk.ServiceModule {
+func permutations(mods []qrdbsdksrv.ServiceModule) [][]qrdbsdksrv.ServiceModule {
 	if len(mods) <= 1 {
-		return [][]qrdbsdk.ServiceModule{append([]qrdbsdk.ServiceModule(nil), mods...)}
+		return [][]qrdbsdksrv.ServiceModule{append([]qrdbsdksrv.ServiceModule(nil), mods...)}
 	}
-	var out [][]qrdbsdk.ServiceModule
+	var out [][]qrdbsdksrv.ServiceModule
 	for i := range mods {
-		rest := make([]qrdbsdk.ServiceModule, 0, len(mods)-1)
+		rest := make([]qrdbsdksrv.ServiceModule, 0, len(mods)-1)
 		rest = append(rest, mods[:i]...)
 		rest = append(rest, mods[i+1:]...)
 		for _, p := range permutations(rest) {
-			out = append(out, append([]qrdbsdk.ServiceModule{mods[i]}, p...))
+			out = append(out, append([]qrdbsdksrv.ServiceModule{mods[i]}, p...))
 		}
 	}
 	return out
@@ -29,7 +29,7 @@ func permutations(mods []qrdbsdk.ServiceModule) [][]qrdbsdk.ServiceModule {
 
 // guardOutcome runs the route guard over every ordering of mounted and hosts
 // and requires one and the same outcome from all of them.
-func guardOutcome(t *testing.T, mounted, hosts []qrdbsdk.ServiceModule) error {
+func guardOutcome(t *testing.T, mounted, hosts []qrdbsdksrv.ServiceModule) error {
 	t.Helper()
 	var first error
 	for i, m := range permutations(mounted) {
@@ -50,7 +50,7 @@ func guardOutcome(t *testing.T, mounted, hosts []qrdbsdk.ServiceModule) error {
 // same owner and the same offender, by the stated precedence (the module whose
 // name sorts first owns the route).
 func TestAssertNoHostModuleRouteConflicts_HostConflictIsOrderIndependent(t *testing.T) {
-	err := guardOutcome(t, nil, []qrdbsdk.ServiceModule{
+	err := guardOutcome(t, nil, []qrdbsdksrv.ServiceModule{
 		newHostTestModule("platform", "/api/v1/shared"),
 		newHostTestModule("fleet", "/api/v1/shared"),
 		newHostTestModule("attest", "/api/v1/attest"),
@@ -65,7 +65,7 @@ func TestAssertNoHostModuleRouteConflicts_HostConflictIsOrderIndependent(t *test
 // Several host faults at once: which one is reported does not depend on the
 // order the hosts were declared in.
 func TestAssertNoHostModuleRouteConflicts_FirstFaultIsOrderIndependent(t *testing.T) {
-	err := guardOutcome(t, nil, []qrdbsdk.ServiceModule{
+	err := guardOutcome(t, nil, []qrdbsdksrv.ServiceModule{
 		&hostTestModule{name: "zeta", routes: []hostTestRoute{{method: http.MethodGet, pattern: "/kv/range"}}},
 		newHostTestModule("platform", "/api/v1/shared"),
 		newHostTestModule("fleet", "/api/v1/shared"),
@@ -81,11 +81,11 @@ func TestAssertNoHostModuleRouteConflicts_FirstFaultIsOrderIndependent(t *testin
 // against the same incumbent whichever order the mounted modules came in.
 func TestAssertNoHostModuleRouteConflicts_MountedOwnerIsOrderIndependent(t *testing.T) {
 	err := guardOutcome(t,
-		[]qrdbsdk.ServiceModule{
+		[]qrdbsdksrv.ServiceModule{
 			newHostTestModule("xkms-like", "/api/v1/tenants"),
 			newHostTestModule("quicbaas-like", "/api/v1/tenants"),
 		},
-		[]qrdbsdk.ServiceModule{
+		[]qrdbsdksrv.ServiceModule{
 			newHostTestModule("platform", "/api/v1/tenants"),
 			newHostTestModule("fleet", "/api/v1/fleet"),
 		})
@@ -101,11 +101,11 @@ func TestAssertNoHostModuleRouteConflicts_MountedOwnerIsOrderIndependent(t *test
 // spelling; the shape still belongs to the module first in claim precedence.
 func TestAssertNoHostModuleRouteConflicts_FoldedMountedRouteKeepsFirstOwner(t *testing.T) {
 	err := guardOutcome(t,
-		[]qrdbsdk.ServiceModule{
+		[]qrdbsdksrv.ServiceModule{
 			&hostTestModule{name: "a", routes: []hostTestRoute{{method: http.MethodGet, pattern: "/devices/{id}"}}},
 			&hostTestModule{name: "b", routes: []hostTestRoute{{method: http.MethodGet, pattern: "/devices/{name}"}}},
 		},
-		[]qrdbsdk.ServiceModule{
+		[]qrdbsdksrv.ServiceModule{
 			&hostTestModule{name: "h", routes: []hostTestRoute{{method: http.MethodGet, pattern: "/devices/{x}"}}},
 		})
 
@@ -120,7 +120,7 @@ func TestAssertNoHostModuleRouteConflicts_FoldedMountedRouteKeepsFirstOwner(t *t
 // refused naming the method that sorts first, whatever order chi.Walk
 // reports them in.
 func TestAssertNoHostModuleRouteConflicts_BypassMethodsAreOrderIndependent(t *testing.T) {
-	hosts := []qrdbsdk.ServiceModule{
+	hosts := []qrdbsdksrv.ServiceModule{
 		&bypassModule{name: "h", routes: []hostTestRoute{
 			{method: http.MethodPost, pattern: "/api/v1/h/items"},
 			{method: http.MethodGet, pattern: "/api/v1/h/items"},
@@ -142,11 +142,11 @@ func TestAssertNoHostModuleRouteConflicts_BypassMethodsAreOrderIndependent(t *te
 // Modules that do not overlap compose cleanly in every order.
 func TestAssertNoHostModuleRouteConflicts_DisjointIsOrderIndependent(t *testing.T) {
 	err := guardOutcome(t,
-		[]qrdbsdk.ServiceModule{
+		[]qrdbsdksrv.ServiceModule{
 			newHostTestModule("quicbaas-like", "/api/v1/q"),
 			newHostTestModule("xkms-like", "/api/v1/x"),
 		},
-		[]qrdbsdk.ServiceModule{
+		[]qrdbsdksrv.ServiceModule{
 			newHostTestModule("platform", "/api/v1/platform"),
 			newHostTestModule("fleet", "/api/v1/fleet"),
 			newHostTestModule("attest", "/api/v1/attest"),

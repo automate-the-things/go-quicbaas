@@ -16,7 +16,7 @@ syntax = "proto3";
 package quicbaas.barrier.v1;
 
 import "google/protobuf/empty.proto";
-import "pkg/api/grpc/proto/qrdbv1/authz.proto";
+import "qrdb/v1/permission.proto";
 
 option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
 
@@ -59,34 +59,10 @@ service Barrier {
       option (qrdb.v1.permission) = "seal:initialize_shamir";
   }
 
-  // BarrierShamirUnsealShare submits a single Shamir share toward the
-  // unseal quorum and reports current progress.
-  rpc BarrierShamirUnsealShare(BarrierShamirUnsealShareRequest) returns (BarrierShamirUnsealShareResponse) {
-      option (qrdb.v1.permission) = "barrier:unseal-share";
-  }
-
-  // BarrierShamirUnsealShares unseals the barrier using a complete set of
-  // Shamir shares supplied in a single call.
-  rpc BarrierShamirUnsealShares(BarrierShamirUnsealSharesRequest) returns (google.protobuf.Empty) {
-      option (qrdb.v1.permission) = "barrier:unseal-share";
-  }
-
-  // BarrierRekey generates new Shamir shares for the existing root key
-  // with the supplied threshold and total parameters.
-  rpc BarrierRekey(BarrierRekeyRequest) returns (BarrierShamirInitializeResponse) {
-      option (qrdb.v1.permission) = "seal:rekey";
-  }
-
   // BarrierRecoveryGenerate generates a fresh set of recovery shares for
   // disaster recovery.
   rpc BarrierRecoveryGenerate(BarrierRecoveryGenerateRequest) returns (BarrierRecoveryKeysResponse) {
       option (qrdb.v1.permission) = "seal:generate_recovery";
-  }
-
-  // BarrierRecoveryRecover unseals the barrier using previously generated
-  // recovery shares.
-  rpc BarrierRecoveryRecover(BarrierRecoveryRecoverRequest) returns (google.protobuf.Empty) {
-      option (qrdb.v1.permission) = "seal:recover_with_keys";
   }
 
   // BarrierRecoveryDelete removes all persisted recovery key metadata.
@@ -97,12 +73,6 @@ service Barrier {
   // BarrierRecoveryStatus reports whether recovery key metadata exists.
   rpc BarrierRecoveryStatus(google.protobuf.Empty) returns (BarrierRecoveryStatusResponse) {
       option (qrdb.v1.permission) = "seal:status";
-  }
-
-  // BarrierRootToken generates a fresh root token by proving knowledge of
-  // the master key through Shamir shares.
-  rpc BarrierRootToken(BarrierRootTokenRequest) returns (BarrierRootTokenResponse) {
-      option (qrdb.v1.permission) = "seal:bootstrap";
   }
 
   // BarrierEnableEncryption migrates the system barrier from the none
@@ -157,10 +127,12 @@ message BarrierStatusResponse {
   int32 shamir_total = 6;
 }
 
-// BarrierShamirInitializeRequest initialises the barrier with Shamir secret sharing.
+// BarrierShamirInitializeRequest initialises the barrier with Shamir custody:
+// the server generates the keys and seals one share to each enrolled holder,
+// so no secret travels on the request.
 message BarrierShamirInitializeRequest {
-  // secret is the raw master-key material, carried as bytes end to end.
-  bytes secret = 1;
+  reserved 1;
+  reserved "secret";
   int32 threshold = 2;
   int32 total_shares = 3;
   // so_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
@@ -183,38 +155,12 @@ message BarrierShamirInitializeResponse {
   int32 share_count = 4;
 }
 
-// BarrierShamirUnsealShareRequest submits a single Shamir share. bytes so
-// the handler can wipe it, wire-compatible with clients that send a string.
-message BarrierShamirUnsealShareRequest {
-  bytes share = 1;
-}
-
-// BarrierShamirUnsealShareResponse reports unseal progress.
-message BarrierShamirUnsealShareResponse {
-  int32 required = 1;
-  int32 submitted = 2;
-  bool complete = 3;
-}
-
-// BarrierShamirUnsealSharesRequest submits multiple Shamir shares. bytes so
-// the handler can wipe them, wire-compatible with clients that send strings.
-message BarrierShamirUnsealSharesRequest {
-  repeated bytes shares = 1;
-}
-
-// BarrierRekeyRequest generates new Shamir shares.
-message BarrierRekeyRequest {
-  int32 threshold = 1;
-  int32 total = 2;
-  // so_pin is the Security Officer PIN, forwarded to the barrier facade;
-  // bytes so the handler can wipe it.
-  bytes so_pin = 3;
-}
-
-// BarrierRecoveryGenerateRequest generates recovery keys.
+// BarrierRecoveryGenerateRequest generates the recovery key, split
+// threshold-of-N to the holders enrolled in the recovery domain.
 message BarrierRecoveryGenerateRequest {
   int32 threshold = 1;
-  int32 total = 2;
+  reserved 2;
+  reserved "total";
   // so_pin is the Security Officer PIN, forwarded to the barrier facade;
   // bytes so the handler can wipe it.
   bytes so_pin = 3;
@@ -231,30 +177,9 @@ message BarrierRecoveryKeysResponse {
   int32 share_count = 4;
 }
 
-// BarrierRecoveryRecoverRequest unseals the barrier using recovery keys.
-// bytes so the handler can wipe them, wire-compatible with clients that
-// send strings.
-message BarrierRecoveryRecoverRequest {
-  repeated bytes keys = 1;
-}
-
 // BarrierRecoveryStatusResponse indicates whether recovery keys exist.
 message BarrierRecoveryStatusResponse {
   bool has_recovery_keys = 1;
-}
-
-// BarrierRootTokenRequest generates a root token using Shamir shares. bytes
-// so the handler can wipe them, wire-compatible with clients that send
-// strings.
-message BarrierRootTokenRequest {
-  repeated bytes shares = 1;
-}
-
-// BarrierRootTokenResponse returns a newly generated root token.
-message BarrierRootTokenResponse {
-  string token = 1;
-  // created_at is RFC3339 (UTC) or empty when not supplied by the server.
-  string created_at = 2;
 }
 
 // BarrierEnableEncryptionRequest requests at-rest encryption migration for the

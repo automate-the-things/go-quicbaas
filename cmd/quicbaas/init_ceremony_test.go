@@ -18,7 +18,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -41,8 +40,6 @@ func resetInitCeremonyFlags() {
 	initUsername = ""
 	initCSRPath = ""
 	initOutputPath = ""
-	initAuthFactor = ""
-	initAuthRef = ""
 	initOutputFmt = "table"
 }
 
@@ -152,8 +149,8 @@ func TestRunInitInitialize_SendsThePlanToTheServer(t *testing.T) {
 
 	req := fc.lastInitializeReq
 	require.NotNil(t, req)
-	assert.Equal(t, "so-pin", req.SOPin)
-	assert.Equal(t, "user-pin", req.UserPin)
+	assert.Equal(t, "so-pin", string(req.SOPin))
+	assert.Equal(t, "user-pin", string(req.UserPin))
 	assert.Equal(t, 2, req.Threshold)
 	require.Len(t, req.Officers, 2)
 	assert.Equal(t, "alice", req.Officers[0].Username)
@@ -231,8 +228,9 @@ func TestRunInitOfficerRegister_SubmitsTheCSRAndWritesTheCert(t *testing.T) {
 	fb := &fakeBarrierClient{
 		officerRegisterFunc: func(_ context.Context, _ *qrdbtransport.OfficerRegisterRequest) (*qrdbtransport.OfficerRegisterResponse, error) {
 			return &qrdbtransport.OfficerRegisterResponse{
-				CertPEM:    []byte("-----BEGIN CERTIFICATE-----\nalice\n-----END CERTIFICATE-----\n"),
-				ShareIndex: 1,
+				CertPEM:    "-----BEGIN CERTIFICATE-----\nalice\n-----END CERTIFICATE-----\n",
+				Role:       "officer",
+				Designated: "mtls",
 			}, nil
 		},
 	}
@@ -257,10 +255,12 @@ func TestRunInitOfficerRegister_SubmitsTheCSRAndWritesTheCert(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(written), "BEGIN CERTIFICATE")
 
-	// Registration reports the share INDEX, never share bytes.
+	// Registration reports the role and the designated factor, never share
+	// bytes.
 	got := out.String()
 	assert.Contains(t, got, "alice")
-	assert.Contains(t, got, "1")
+	assert.Contains(t, got, "officer")
+	assert.Contains(t, got, "mtls")
 }
 
 // TestRunInitOfficerRegister_RequiresUsernameAndCSR verifies both inputs are
@@ -292,25 +292,6 @@ func TestRunInitOfficerRegister_RequiresUsernameAndCSR(t *testing.T) {
 	}
 }
 
-// TestRunInitOfficerRegister_RejectsUnknownAuthFactor verifies the officer's
-// authenticator binding is validated locally against the canonical set.
-func TestRunInitOfficerRegister_RejectsUnknownAuthFactor(t *testing.T) {
-	resetInitCeremonyFlags()
-	dir := t.TempDir()
-
-	fb := &fakeBarrierClient{}
-	restore := withFakeBarrier(fb)
-	defer restore()
-
-	initUsername = "alice"
-	initCSRPath = writeCSRFixture(t, dir, "alice.csr")
-	initAuthFactor = "smartwatch"
-
-	err := runInitOfficerRegisterCommand(&cobra.Command{Use: "register"}, nil)
-	require.Error(t, err)
-	assert.Nil(t, fb.lastOfficerRegisterReq)
-}
-
 // TestRunInitOfficerRegister_MissingCSRFileFails verifies an unreadable CSR
 // aborts before any request is sent.
 func TestRunInitOfficerRegister_MissingCSRFileFails(t *testing.T) {
@@ -338,8 +319,8 @@ func TestRunInitOfficerList_RendersTheRoster(t *testing.T) {
 	fb := &fakeBarrierClient{
 		officerListFunc: func(_ context.Context) ([]*qrdbtransport.OfficerStatus, error) {
 			return []*qrdbtransport.OfficerStatus{
-				{Username: "alice", ShareIndex: 1, AuthFactor: "mtls", CertThumbprint: "aa11"},
-				{Username: "bob", ShareIndex: 2, AuthFactor: "piv", CertThumbprint: "bb22"},
+				{Username: "alice", ShareIndex: 1, Designated: "mtls", CertThumbprint: "aa11"},
+				{Username: "bob", ShareIndex: 2, Designated: "piv", CertThumbprint: "bb22"},
 			}, nil
 		},
 	}
@@ -377,31 +358,6 @@ func TestRunInitOfficerList_EmptyRosterIsNotAnError(t *testing.T) {
 	assert.Contains(t, out.String(), "No Security Officers")
 }
 
-// TestRunInitOfficerStatus_ReportsClaimStateWithoutShares is the security
-// assertion for the status verb: it reports WHO has claimed, never WHAT.
-func TestRunInitOfficerStatus_ReportsClaimStateWithoutShares(t *testing.T) {
-	resetInitCeremonyFlags()
-	fb := &fakeBarrierClient{
-		officerClaimStatusFunc: func(_ context.Context) ([]*qrdbtransport.OfficerStatus, error) {
-			return []*qrdbtransport.OfficerStatus{
-				{Username: "alice", ShareIndex: 1, AuthFactor: "mtls", CertThumbprint: "aa11"},
-			}, nil
-		},
-	}
-	restore := withFakeBarrier(fb)
-	defer restore()
-
-	cmd := &cobra.Command{Use: "status"}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	require.NoError(t, runInitOfficerStatusCommand(cmd, nil))
-
-	got := out.String()
-	assert.Contains(t, got, "alice")
-	assert.NotContains(t, strings.ToLower(got), "share_value")
-	assert.NotContains(t, strings.ToLower(got), "secret")
-}
-
 // =============================================================================
 // Command tree
 // =============================================================================
@@ -418,8 +374,7 @@ func TestInitCommandTree_ExposesTheFullCeremonyFlow(t *testing.T) {
 		byName[sub.Name()] = true
 	}
 	for _, want := range []string{
-		"initialize", "status", "officer",
-		"claim-cert", "claim-share", "sign-csr", "enroll-external-officer",
+		"initialize", "status", "officer", "sign-csr",
 	} {
 		assert.True(t, byName[want], "init is missing the %q verb", want)
 	}
@@ -436,7 +391,7 @@ func TestInitCommandTree_ExposesTheFullCeremonyFlow(t *testing.T) {
 	for _, sub := range officer.Commands() {
 		officerVerbs[sub.Name()] = true
 	}
-	for _, want := range []string{"register", "list", "status"} {
+	for _, want := range []string{"register", "list"} {
 		assert.True(t, officerVerbs[want], "init officer is missing the %q verb", want)
 	}
 }

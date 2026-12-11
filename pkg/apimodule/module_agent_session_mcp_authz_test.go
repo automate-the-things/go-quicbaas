@@ -85,8 +85,7 @@ func agentSessionPeerCert(t *testing.T, tenantID, commonName string) *x509.Certi
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	spiffeID, err := url.Parse("spiffe://burnin.example.internal/tenant/" +
-		tenantID + "/svc/" + commonName)
+	spiffeID, err := url.Parse("spiffe://" + tenantID + "/svc/" + commonName)
 	if err != nil {
 		t.Fatalf("parse spiffe id: %v", err)
 	}
@@ -99,7 +98,7 @@ func agentSessionPeerCert(t *testing.T, tenantID, commonName string) *x509.Certi
 		Subject: pkix.Name{
 			CommonName:         commonName,
 			Organization:       []string{tenantID},
-			OrganizationalUnit: []string{"agents"},
+			OrganizationalUnit: []string{tenantID},
 		},
 		NotBefore:   time.Now().Add(-time.Minute),
 		NotAfter:    time.Now().Add(24 * time.Hour),
@@ -177,6 +176,7 @@ func agentSessionMiddleware(users map[string]*user.User, extra ...permission.Per
 		iam.AgentSessionRoleID(agentSessionTenant): grant,
 	}}
 	return middleware.New(rbac.New(roles),
+		middleware.WithRoleResolver(roles),
 		middleware.WithAuthenticator(qrdbauth.NewMTLSAuthenticator()),
 		middleware.WithUserService(&fakeUserServicer{users: users}),
 	)
@@ -245,14 +245,14 @@ func TestAgentSession_EnrolledCertificateHoldsExactlyItsFloor(t *testing.T) {
 	if _, covered := registry.Lookup("quicbaas_kv_list"); !covered {
 		t.Fatal("quicbaas_kv_list is not in the tool registry")
 	}
-	if err := am.AuthorizeMCP(ctx, registry, "quicbaas_kv_list", nil); err == nil {
+	if err := am.AuthorizeMCP(ctx, registry, "quicbaas_kv_list"); err == nil {
 		t.Error("quicbaas_kv_list returns values and must be refused to a kv:list-only session")
 	}
 	for tool := range allowed {
 		if _, covered := registry.Lookup(tool); !covered {
 			t.Fatalf("%s is not in the tool registry; the floor names a tool nothing enforces", tool)
 		}
-		if err := am.AuthorizeMCP(ctx, registry, tool, nil); err != nil {
+		if err := am.AuthorizeMCP(ctx, registry, tool); err != nil {
 			t.Errorf("%s must be admitted for an enrolled session: %v", tool, err)
 		}
 	}
@@ -265,7 +265,7 @@ func TestAgentSession_EnrolledCertificateHoldsExactlyItsFloor(t *testing.T) {
 		if allowed[tool] {
 			continue
 		}
-		if err := am.AuthorizeMCP(ctx, registry, tool, nil); err == nil {
+		if err := am.AuthorizeMCP(ctx, registry, tool); err == nil {
 			admitted++
 			t.Errorf("%s is OUTSIDE the session floor and must be refused", tool)
 		} else {
@@ -301,7 +301,7 @@ func TestAgentSession_UnenrolledCertificateIsRefused(t *testing.T) {
 	}
 
 	for _, tool := range []string{"quicbaas_orchestrator_inference", qrdbGetTool, qrdbPutTool, qrdbListTool} {
-		if err := am.AuthorizeMCP(ctx, registry, tool, nil); err == nil {
+		if err := am.AuthorizeMCP(ctx, registry, tool); err == nil {
 			t.Errorf("%s was admitted for an unenrolled certificate", tool)
 		}
 	}
@@ -335,7 +335,7 @@ func TestAgentSession_RevokedCertificateCannotAct(t *testing.T) {
 	registry := agentSessionToolRegistry(t)
 
 	ctx, _ := agentSessionCallContext(t, am, cert)
-	if err := am.AuthorizeMCP(ctx, registry, qrdbGetTool, nil); err != nil {
+	if err := am.AuthorizeMCP(ctx, registry, qrdbGetTool); err != nil {
 		t.Fatalf("precondition: an open session must be admitted on %s: %v", qrdbGetTool, err)
 	}
 
@@ -352,7 +352,7 @@ func TestAgentSession_RevokedCertificateCannotAct(t *testing.T) {
 		t.Fatalf("a closed session must hold no roles, got %v", closedIdentity.Roles)
 	}
 	for _, tool := range []string{"quicbaas_orchestrator_inference", qrdbGetTool, qrdbPutTool, qrdbListTool} {
-		if err := am.AuthorizeMCP(closedCtx, registry, tool, nil); err == nil {
+		if err := am.AuthorizeMCP(closedCtx, registry, tool); err == nil {
 			t.Errorf("%s was admitted after the session closed", tool)
 		}
 	}
@@ -384,7 +384,7 @@ func TestAgentSession_IsNotADaemon(t *testing.T) {
 
 	ctx, _ := agentSessionCallContext(t, am, cert)
 	for tool := range daemonOnly {
-		if err := am.AuthorizeMCP(ctx, registry, tool, nil); err == nil {
+		if err := am.AuthorizeMCP(ctx, registry, tool); err == nil {
 			t.Errorf("a session was admitted on the daemon-only verb behind %s", tool)
 		}
 	}

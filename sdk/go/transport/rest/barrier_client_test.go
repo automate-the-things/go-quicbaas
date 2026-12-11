@@ -55,15 +55,12 @@ func TestBarrierClient_MethodPathAndBearer(t *testing.T) {
 			_, err := b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{})
 			return err
 		}},
-		{"BarrierUnsealWithShare", http.MethodPost, "/v1/barrier/shamir/unseal-share", func(b *BarrierClient) error {
-			_, err := b.BarrierUnsealWithShare(ctx, &qrdbtransport.BarrierUnsealShareRequest{})
+		{"BarrierQuorumBegin", http.MethodPost, "/v1/barrier/quorum/begin", func(b *BarrierClient) error {
+			_, err := b.BarrierQuorumBegin(ctx, &qrdbtransport.QuorumBeginRequest{})
 			return err
 		}},
-		{"BarrierUnsealWithShares", http.MethodPost, "/v1/barrier/shamir/unseal-shares", func(b *BarrierClient) error {
-			return b.BarrierUnsealWithShares(ctx, &qrdbtransport.BarrierUnsealSharesRequest{})
-		}},
-		{"BarrierRekey", http.MethodPost, "/v1/barrier/rekey", func(b *BarrierClient) error {
-			_, err := b.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{})
+		{"BarrierQuorumSubmit", http.MethodPost, "/v1/barrier/quorum/submit", func(b *BarrierClient) error {
+			_, err := b.BarrierQuorumSubmit(ctx, &qrdbtransport.QuorumSubmitRequest{})
 			return err
 		}},
 		{"BarrierEnableEncryption", http.MethodPost, "/v1/barrier/enable-encryption", func(b *BarrierClient) error {
@@ -74,18 +71,11 @@ func TestBarrierClient_MethodPathAndBearer(t *testing.T) {
 			_, err := b.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{})
 			return err
 		}},
-		{"BarrierRecoverWithKeys", http.MethodPost, "/v1/barrier/recovery/recover", func(b *BarrierClient) error {
-			return b.BarrierRecoverWithKeys(ctx, &qrdbtransport.BarrierRecoverWithKeysRequest{})
-		}},
 		{"BarrierDeleteRecoveryKeys", http.MethodDelete, "/v1/barrier/recovery", func(b *BarrierClient) error {
 			return b.BarrierDeleteRecoveryKeys(ctx)
 		}},
 		{"BarrierHasRecoveryKeys", http.MethodGet, "/v1/barrier/recovery/status", func(b *BarrierClient) error {
 			_, err := b.BarrierHasRecoveryKeys(ctx)
-			return err
-		}},
-		{"BarrierGenerateRootToken", http.MethodPost, "/v1/barrier/root-token", func(b *BarrierClient) error {
-			_, err := b.BarrierGenerateRootToken(ctx, &qrdbtransport.BarrierGenerateRootTokenRequest{})
 			return err
 		}},
 		{"OfficerRegister", http.MethodPost, "/v1/barrier/officers", func(b *BarrierClient) error {
@@ -96,20 +86,12 @@ func TestBarrierClient_MethodPathAndBearer(t *testing.T) {
 			_, err := b.OfficerList(ctx)
 			return err
 		}},
-		{"OfficerClaimStatus", http.MethodGet, "/v1/barrier/officers/claim-status", func(b *BarrierClient) error {
-			_, err := b.OfficerClaimStatus(ctx)
-			return err
-		}},
 		{"ShareClaimBegin", http.MethodPost, "/v1/barrier/officers/so1/claim/begin", func(b *BarrierClient) error {
 			_, err := b.ShareClaimBegin(ctx, &qrdbtransport.ShareClaimBeginRequest{Username: "so1"})
 			return err
 		}},
 		{"ShareClaimComplete", http.MethodPost, "/v1/barrier/officers/so1/claim/complete", func(b *BarrierClient) error {
 			_, err := b.ShareClaimComplete(ctx, &qrdbtransport.ShareClaimCompleteRequest{Username: "so1"})
-			return err
-		}},
-		{"ShamirSealVote", http.MethodPost, "/v1/barrier/shamir/seal-vote", func(b *BarrierClient) error {
-			_, err := b.ShamirSealVote(ctx, &qrdbtransport.ShamirSealVoteRequest{})
 			return err
 		}},
 		{"RecoveryOfficerRegister", http.MethodPost, "/v1/barrier/recovery/officers", func(b *BarrierClient) error {
@@ -195,12 +177,8 @@ func TestBarrierClient_EmptyResponseIsAnError(t *testing.T) {
 			_, err := b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{})
 			return err
 		}},
-		{"BarrierUnsealWithShare", func(b *BarrierClient) error {
-			_, err := b.BarrierUnsealWithShare(ctx, &qrdbtransport.BarrierUnsealShareRequest{})
-			return err
-		}},
-		{"BarrierRekey", func(b *BarrierClient) error {
-			_, err := b.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{})
+		{"BarrierQuorumSubmit", func(b *BarrierClient) error {
+			_, err := b.BarrierQuorumSubmit(ctx, &qrdbtransport.QuorumSubmitRequest{})
 			return err
 		}},
 		{"BarrierEnableEncryption", func(b *BarrierClient) error {
@@ -215,10 +193,6 @@ func TestBarrierClient_EmptyResponseIsAnError(t *testing.T) {
 			_, err := b.BarrierHasRecoveryKeys(ctx)
 			return err
 		}},
-		{"BarrierGenerateRootToken", func(b *BarrierClient) error {
-			_, err := b.BarrierGenerateRootToken(ctx, &qrdbtransport.BarrierGenerateRootTokenRequest{})
-			return err
-		}},
 		{"OfficerRegister", func(b *BarrierClient) error {
 			_, err := b.OfficerRegister(ctx, &qrdbtransport.OfficerRegisterRequest{Username: "so1"})
 			return err
@@ -227,20 +201,12 @@ func TestBarrierClient_EmptyResponseIsAnError(t *testing.T) {
 			_, err := b.OfficerList(ctx)
 			return err
 		}},
-		{"OfficerClaimStatus", func(b *BarrierClient) error {
-			_, err := b.OfficerClaimStatus(ctx)
-			return err
-		}},
 		{"ShareClaimBegin", func(b *BarrierClient) error {
 			_, err := b.ShareClaimBegin(ctx, &qrdbtransport.ShareClaimBeginRequest{Username: "so1"})
 			return err
 		}},
 		{"ShareClaimComplete", func(b *BarrierClient) error {
 			_, err := b.ShareClaimComplete(ctx, &qrdbtransport.ShareClaimCompleteRequest{Username: "so1"})
-			return err
-		}},
-		{"ShamirSealVote", func(b *BarrierClient) error {
-			_, err := b.ShamirSealVote(ctx, &qrdbtransport.ShamirSealVoteRequest{})
 			return err
 		}},
 		{"RecoveryOfficerRegister", func(b *BarrierClient) error {
@@ -521,18 +487,14 @@ var requestFieldPINCalls = []struct {
 	call func(ctx context.Context, b *BarrierClient) error
 }{
 	{"BarrierInitialize", func(ctx context.Context, b *BarrierClient) error {
-		return b.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{SOPin: "123456"})
+		return b.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{SOPin: qrdbtransport.Secret("123456")})
 	}},
 	{"BarrierInitializeShamir", func(ctx context.Context, b *BarrierClient) error {
-		_, err := b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{SOPin: "123456"})
-		return err
-	}},
-	{"BarrierRekey", func(ctx context.Context, b *BarrierClient) error {
-		_, err := b.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{SOPin: "123456"})
+		_, err := b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{SOPin: qrdbtransport.Secret("123456")})
 		return err
 	}},
 	{"BarrierGenerateRecoveryKeys", func(ctx context.Context, b *BarrierClient) error {
-		_, err := b.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{SOPin: "123456"})
+		_, err := b.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{SOPin: qrdbtransport.Secret("123456")})
 		return err
 	}},
 }
@@ -912,28 +874,28 @@ func TestBarrierClient_OfficerRegisterWire(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			reply, err := json.Marshal(map[string]any{"cert_pem": testCertPEM, "share_index": 3})
+			reply, err := json.Marshal(map[string]any{"cert_pem": testCertPEM, "role": "custodian", "designated": "piv"})
 			if err != nil {
 				t.Fatal(err)
 			}
 			ws, tr := newWireServer(t, false, string(reply))
 
 			got, err := tc.call(tr.Barrier(), &qrdbtransport.OfficerRegisterRequest{
-				Username:          "officer-a",
-				CSRPEM:            []byte(testCSRPEM),
-				AuthenticatorType: "piv",
-				AuthenticatorRef:  "slot-9a",
+				Username:   "officer-a",
+				Role:       "custodian",
+				CSRPEM:     testCSRPEM,
+				Designated: "piv",
 			})
 			if err != nil {
 				t.Fatalf("%s: %v", tc.name, err)
 			}
 			wantBody(t, onlyCall(t, ws, http.MethodPost, tc.path), map[string]any{
-				"username":           "officer-a",
-				"csr_pem":            testCSRPEM,
-				"authenticator_type": "piv",
-				"authenticator_ref":  "slot-9a",
+				"username":   "officer-a",
+				"role":       "custodian",
+				"csr_pem":    testCSRPEM,
+				"designated": "piv",
 			})
-			want := &qrdbtransport.OfficerRegisterResponse{CertPEM: []byte(testCertPEM), ShareIndex: 3}
+			want := &qrdbtransport.OfficerRegisterResponse{CertPEM: testCertPEM, Role: "custodian", Designated: "piv"}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s response: got %+v, want %+v", tc.name, got, want)
 			}
@@ -949,15 +911,15 @@ func TestBarrierClient_OfficerListWire(t *testing.T) {
 	enrolledB := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
 	claimedB := time.Date(2026, 2, 4, 5, 6, 7, 0, time.UTC)
 	want := []*qrdbtransport.OfficerStatus{
-		{Username: "officer-a", CertThumbprint: "ab12", ShareIndex: 1, AuthFactor: "piv",
+		{Username: "officer-a", CertThumbprint: "ab12", ShareIndex: 1, Designated: "piv",
 			EnrolledAt: enrolledA, ClaimedAt: claimedA, SharePending: false},
-		{Username: "officer-b", CertThumbprint: "cd34", ShareIndex: 2, AuthFactor: "fido2",
+		{Username: "officer-b", CertThumbprint: "cd34", ShareIndex: 2, Designated: "fido2",
 			EnrolledAt: enrolledB, ClaimedAt: claimedB, SharePending: true},
 	}
 	reply := `{"officers":[` +
-		`{"username":"officer-a","cert_thumbprint":"ab12","share_index":1,"auth_factor":"piv",` +
+		`{"username":"officer-a","cert_thumbprint":"ab12","share_index":1,"designated":"piv",` +
 		`"enrolled_at":"2026-01-02T03:04:05Z","claimed_at":"2026-01-03T04:05:06Z","share_pending":false},` +
-		`{"username":"officer-b","cert_thumbprint":"cd34","share_index":2,"auth_factor":"fido2",` +
+		`{"username":"officer-b","cert_thumbprint":"cd34","share_index":2,"designated":"fido2",` +
 		`"enrolled_at":"2026-02-03T04:05:06Z","claimed_at":"2026-02-04T05:06:07Z","share_pending":true}]}`
 
 	cases := []struct {
@@ -967,9 +929,6 @@ func TestBarrierClient_OfficerListWire(t *testing.T) {
 	}{
 		{"OfficerList", "/v1/barrier/officers", func(b *BarrierClient) ([]*qrdbtransport.OfficerStatus, error) {
 			return b.OfficerList(context.Background())
-		}},
-		{"OfficerClaimStatus", "/v1/barrier/officers/claim-status", func(b *BarrierClient) ([]*qrdbtransport.OfficerStatus, error) {
-			return b.OfficerClaimStatus(context.Background())
 		}},
 	}
 	for _, tc := range cases {
@@ -993,7 +952,7 @@ func TestBarrierClient_OfficerListWire(t *testing.T) {
 						g.EnrolledAt, g.ClaimedAt, w.EnrolledAt, w.ClaimedAt)
 				}
 				g.EnrolledAt, g.ClaimedAt, w.EnrolledAt, w.ClaimedAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
-				if g != w {
+				if !reflect.DeepEqual(g, w) {
 					t.Fatalf("%s officer %d: got %+v, want %+v", tc.name, i, g, w)
 				}
 			}
@@ -1037,7 +996,7 @@ func TestBarrierClient_ShareClaimWire(t *testing.T) {
 			}
 		})
 		t.Run(name+"/complete", func(t *testing.T) {
-			reply, err := json.Marshal(map[string]any{"share_index": 4, "share_bytes": share})
+			reply, err := json.Marshal(map[string]any{"share_index": 4, "envelope": share})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1058,7 +1017,7 @@ func TestBarrierClient_ShareClaimWire(t *testing.T) {
 				"nonce_hex": "a1b2c3",
 				"signature": base64.StdEncoding.EncodeToString(signature),
 			})
-			want := &qrdbtransport.ShareClaimCompleteResponse{ShareIndex: 4, ShareBytes: share}
+			want := &qrdbtransport.ShareClaimCompleteResponse{ShareIndex: 4, Envelope: share}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("claim complete response: got %+v, want %+v", got, want)
 			}
@@ -1095,7 +1054,7 @@ func TestBarrierClient_SOPINInBodyWire(t *testing.T) {
 			name: "BarrierInitialize", path: "/v1/barrier/initialize", reply: `{}`,
 			call: func(ctx context.Context, b *BarrierClient, pin string) (any, error) {
 				return nil, b.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
-					Secret: secret, SOPin: pin, UserPin: "user-pin",
+					Secret: secret, SOPin: qrdbtransport.Secret(pin), UserPin: qrdbtransport.Secret("user-pin"),
 				})
 			},
 			wantBody: map[string]any{
@@ -1107,31 +1066,22 @@ func TestBarrierClient_SOPINInBodyWire(t *testing.T) {
 			reply: `{"threshold":2,"total_shares":3,"share_count":3}`,
 			call: func(ctx context.Context, b *BarrierClient, pin string) (any, error) {
 				return b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-					Secret: secret, Threshold: 2, TotalShares: 3, SOPin: pin, UserPin: "user-pin",
+					Threshold: 2, TotalShares: 3, SOPin: qrdbtransport.Secret(pin), UserPin: qrdbtransport.Secret("user-pin"),
 				})
 			},
 			wantBody: map[string]any{
-				"secret": base64.StdEncoding.EncodeToString(secret), "threshold": float64(2),
+				"threshold":    float64(2),
 				"total_shares": float64(3), "so_pin": boundPIN, "user_pin": "user-pin",
 			},
 			wantResp: &qrdbtransport.BarrierInitializeShamirResponse{Threshold: 2, TotalShares: 3, ShareCount: 3},
 		},
 		{
-			name: "BarrierRekey", path: "/v1/barrier/rekey",
-			reply: `{"threshold":3,"total_shares":5,"share_count":5}`,
-			call: func(ctx context.Context, b *BarrierClient, pin string) (any, error) {
-				return b.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{SOPin: pin, Threshold: 3, Total: 5})
-			},
-			wantBody: map[string]any{"so_pin": boundPIN, "threshold": float64(3), "total": float64(5)},
-			wantResp: &qrdbtransport.BarrierRekeyResponse{Threshold: 3, TotalShares: 5, ShareCount: 5},
-		},
-		{
 			name: "BarrierGenerateRecoveryKeys", path: "/v1/barrier/recovery/generate",
 			reply: `{"threshold":2,"total":4,"share_count":4}`,
 			call: func(ctx context.Context, b *BarrierClient, pin string) (any, error) {
-				return b.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, Total: 4, SOPin: pin})
+				return b.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, SOPin: qrdbtransport.Secret(pin)})
 			},
-			wantBody: map[string]any{"threshold": float64(2), "total": float64(4), "so_pin": boundPIN},
+			wantBody: map[string]any{"threshold": float64(2), "so_pin": boundPIN},
 			wantResp: &qrdbtransport.BarrierRecoveryKeysResponse{Threshold: 2, Total: 4, ShareCount: 4},
 		},
 	}

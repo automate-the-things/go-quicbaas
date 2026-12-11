@@ -92,7 +92,7 @@ func TestServerSealedProbe_InitializedSealedDataPlaneBarrierReportsSealed(t *tes
 	defer func() { assert.NoError(t, closer.Close()) }()
 
 	ctx := t.Context()
-	creds, err := qrdbsdk.CredentialsFor([]byte("sealed-probe-unit-test-passphrase"))
+	creds, err := qrdbsdk.CredentialsFor(t.Context(), []byte("sealed-probe-unit-test-passphrase"))
 	require.NoError(t, err, "protect the probe passphrase")
 	defer creds.Secret.Destroy()
 	require.NoError(t, barrier.Initialize(ctx, creds), "initialize the data-plane barrier")
@@ -112,8 +112,11 @@ func TestServerSealedProbe_InitializedSealedDataPlaneBarrierReportsSealed(t *tes
 	status, statusErr := svc.BarrierStatus(ctx)
 	require.NoError(t, statusErr)
 	require.True(t, status.Sealed)
-	require.False(t, status.InitializedAt.IsZero(),
-		"a sealed-after-init barrier must retain its initialization timestamp")
+	// Maintainer decision 2026-12-11: go-quicbaas conforms to go-qrdb
+	// v0.58.7, whose sealed barrier reports only Sealed and Initialized (the
+	// initialization timestamp stays zero until it is unsealed).
+	require.True(t, status.Initialized,
+		"a sealed-after-init barrier must still report itself initialized")
 
 	assert.True(t, probe.IsSealed(),
 		"an initialized barrier that is sealed must arm the sealed window")

@@ -257,6 +257,15 @@ func (p *qrdbTimeSeriesServicerProxy) SetRetentionPolicy(ctx context.Context, me
 	return svc.SetRetentionPolicy(ctx, metric, policy)
 }
 
+// ApplyRetention implements timeseries.TimeSeriesServicer.
+func (p *qrdbTimeSeriesServicerProxy) ApplyRetention(ctx context.Context, metric string, cutoff time.Time) error {
+	ctx, svc, err := p.servicer(ctx)
+	if err != nil {
+		return err
+	}
+	return svc.ApplyRetention(ctx, metric, cutoff)
+}
+
 // ListMetrics implements timeseries.TimeSeriesServicer. It carries no
 // context, so it always fails closed with qrdbTimeSeriesUnscopedError; use
 // ListMetricsWithConsistency or ListMetricsContext.

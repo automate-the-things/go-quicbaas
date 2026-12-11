@@ -31,6 +31,9 @@ import (
 // space that Stage 1.2 establishes.
 type platformRoleClientResolver struct {
 	shards *ShardedClient
+	// bind, when set, binds the embedded node's service principal: the
+	// platform role store is quicbaas's own store.
+	bind serviceContextFunc
 }
 
 // newPlatformRoleClientResolver builds the resolver from the server's
@@ -39,6 +42,13 @@ type platformRoleClientResolver struct {
 // IAM wiring.
 func newPlatformRoleClientResolver(shards *ShardedClient) *platformRoleClientResolver {
 	return &platformRoleClientResolver{shards: shards}
+}
+
+// withServiceContext makes the resolver's clients run as the embedded node's
+// service principal (bind); a nil bind leaves the caller's identity.
+func (r *platformRoleClientResolver) withServiceContext(bind serviceContextFunc) *platformRoleClientResolver {
+	r.bind = bind
+	return r
 }
 
 // RoleClient returns the qrdb RoleClient for the platform shard. The platform
@@ -51,6 +61,9 @@ func (r *platformRoleClientResolver) RoleClient(_ context.Context) (transport.Ro
 	client, err := r.shards.ForShard(qbshards.PlatformShardID)
 	if err != nil {
 		return nil, &ShardClientError{ShardID: qbshards.PlatformShardID, Cause: err}
+	}
+	if r.bind != nil {
+		return &serviceRoleClient{inner: client.Roles(), bind: r.bind}, nil
 	}
 	return client.Roles(), nil
 }

@@ -28,6 +28,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -87,19 +88,19 @@ type resolvedPINs []*secure.Buffer
 // has reports whether input i has a PIN.
 func (p resolvedPINs) has(i int) bool { return i < len(p) && p[i] != nil }
 
-// field returns input i's PIN as the string a go-qrdb transport request
-// field takes, or "" when it has none. It is the CLI's one bytes-to-string
-// conversion of a PIN, because the go-qrdb sdk/go transport request types
-// declare SOPin and UserPin as string; call it only inside the request
-// literal, so the PIN stays in protected memory until the client call.
-func (p resolvedPINs) field(i int) string {
+// secret returns a caller-owned copy of input i's PIN as the
+// qrdbtransport.Secret a go-qrdb transport request field takes, or nil when
+// it has none (or the protected buffer cannot be read). The caller wipes it
+// once the client call returns; Secret.Wipe is nil-safe.
+func (p resolvedPINs) secret(i int) qrdbtransport.Secret {
 	if !p.has(i) {
-		return ""
+		return nil
 	}
-	var s string
-	//secure:unwiped injected-interface the go-qrdb sdk/go transport request PIN fields (SOPin, UserPin) are strings, so the copy the request carries is unwipeable.
-	_ = p[i].WithBytes(func(b []byte) error { s = string(b); return nil })
-	return s
+	b, err := secure.CopyOut(p[i])
+	if err != nil {
+		return nil
+	}
+	return qrdbtransport.Secret(b)
 }
 
 // resolvePINs reads every input's PIN from its first source into protected

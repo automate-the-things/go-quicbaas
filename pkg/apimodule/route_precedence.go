@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 // =============================================================================
@@ -136,23 +137,23 @@ func (e *EmptyRouteExclusionsError) Error() string {
 // verbatim, so the wrapper changes exactly one thing: which module owns the
 // excluded HTTP paths.
 type routeExcludingModule struct {
-	qrdbsdk.ServiceModule
+	qrdbserver.ServiceModule
 
 	exclusions []string
 
-	toolPermissions qrdbsdk.ModuleMCPToolPermissioner
-	authFallback    qrdbsdk.ModuleAuthFallback
-	publicGRPC      qrdbsdk.ModuleGRPCPublicMethodLister
+	toolPermissions qrdbserver.ModuleMCPToolPermissioner
+	authFallback    qrdbserver.ModuleAuthFallback
+	publicGRPC      qrdbserver.ModuleGRPCPublicMethodLister
 }
 
 // Compile-time proof the wrapper carries the full co-hosted module contract:
 // the base ServiceModule plus all three optional extensions the unified server
 // type-asserts for.
 var (
-	_ qrdbsdk.ServiceModule                = (*routeExcludingModule)(nil)
-	_ qrdbsdk.ModuleMCPToolPermissioner    = (*routeExcludingModule)(nil)
-	_ qrdbsdk.ModuleAuthFallback           = (*routeExcludingModule)(nil)
-	_ qrdbsdk.ModuleGRPCPublicMethodLister = (*routeExcludingModule)(nil)
+	_ qrdbserver.ServiceModule                = (*routeExcludingModule)(nil)
+	_ qrdbserver.ModuleMCPToolPermissioner    = (*routeExcludingModule)(nil)
+	_ qrdbserver.ModuleAuthFallback           = (*routeExcludingModule)(nil)
+	_ qrdbserver.ModuleGRPCPublicMethodLister = (*routeExcludingModule)(nil)
 )
 
 // NewRouteExcludingModule wraps mod so its RegisterHTTP registrations whose
@@ -170,7 +171,7 @@ var (
 // construction returns a ModuleExtensionMissingError otherwise, because the
 // wrapper's static method set would otherwise answer for an extension the
 // module never declared.
-func NewRouteExcludingModule(mod qrdbsdk.ServiceModule, exclusions []string) (qrdbsdk.ServiceModule, error) {
+func NewRouteExcludingModule(mod qrdbserver.ServiceModule, exclusions []string) (qrdbserver.ServiceModule, error) {
 	if mod == nil {
 		return nil, &NilModuleError{}
 	}
@@ -178,15 +179,15 @@ func NewRouteExcludingModule(mod qrdbsdk.ServiceModule, exclusions []string) (qr
 		return nil, &EmptyRouteExclusionsError{}
 	}
 
-	toolPermissions, ok := mod.(qrdbsdk.ModuleMCPToolPermissioner)
+	toolPermissions, ok := mod.(qrdbserver.ModuleMCPToolPermissioner)
 	if !ok {
 		return nil, &ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleMCPToolPermissioner"}
 	}
-	authFallback, ok := mod.(qrdbsdk.ModuleAuthFallback)
+	authFallback, ok := mod.(qrdbserver.ModuleAuthFallback)
 	if !ok {
 		return nil, &ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleAuthFallback"}
 	}
-	publicGRPC, ok := mod.(qrdbsdk.ModuleGRPCPublicMethodLister)
+	publicGRPC, ok := mod.(qrdbserver.ModuleGRPCPublicMethodLister)
 	if !ok {
 		return nil, &ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleGRPCPublicMethodLister"}
 	}
@@ -205,11 +206,11 @@ func NewRouteExcludingModule(mod qrdbsdk.ServiceModule, exclusions []string) (qr
 // the host's live chi.Router, so a module registering straight on the router
 // (bypassing Handle/HandlePublic) is unaffected — qrdb's own default-deny
 // startup assertion is what catches those.
-func (m *routeExcludingModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *routeExcludingModule) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 	if r == nil {
 		return
 	}
-	filtered := qrdbsdk.NewModuleHTTPRegistrar(
+	filtered := qrdbserver.NewModuleHTTPRegistrar(
 		r.Router,
 		func(method, pattern string, perm qrdbsdk.Permission, h http.HandlerFunc) {
 			if m.excluded(pattern) {
@@ -222,6 +223,12 @@ func (m *routeExcludingModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
 				return
 			}
 			r.HandlePublic(method, pattern, h)
+		},
+		func(method, pattern string, h http.HandlerFunc) {
+			if m.excluded(pattern) {
+				return
+			}
+			r.HandleOptional(method, pattern, h)
 		},
 	)
 	m.ServiceModule.RegisterHTTP(filtered)

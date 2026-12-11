@@ -541,7 +541,7 @@ func newObjstoreMockStorage() *objstoreMockStorage {
 }
 
 // Configure implements common.Storage
-func (m *objstoreMockStorage) Configure(settings map[string]string) error {
+func (m *objstoreMockStorage) Configure(settings map[string]string, _ common.Credentials) error {
 	return nil
 }
 

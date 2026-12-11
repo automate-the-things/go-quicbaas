@@ -112,6 +112,7 @@ func TestSDKAgentCertIssuer_TheCAServiceCannotExportAKey(t *testing.T) {
 
 	resp, err := ca.IssueCertificate(context.Background(), &xkmssdk.IssueCertificateRequest{
 		CommonName:   "leaf.example.test",
+		TenantID:     sdkIssuerTenant,
 		ValidityDays: 1,
 	})
 	if err != nil {
@@ -188,15 +189,20 @@ func TestSDKAgentCertIssuer_SignsACSRAndKeepsTheMatchingKey(t *testing.T) {
 	if err := ca.VerifyAsClientCert(leaf); err != nil {
 		t.Fatalf("issued leaf does not verify as a client certificate: %v", err)
 	}
-	assertSDKKeyMatches(t, issued.PrivateKey.Bytes(), leaf)
+	if err := issued.PrivateKey.WithBytes(func(key []byte) error {
+		assertSDKKeyMatches(t, key, leaf)
+		return nil
+	}); err != nil {
+		t.Fatalf("read issued private key: %v", err)
+	}
 
 	if leaf.Subject.CommonName != "agent-ses-4c1d20" {
 		t.Errorf("CommonName = %q", leaf.Subject.CommonName)
 	}
 	// The OU is what the control-plane register handler matches on. The
 	// IssueCertificate route could not express it at all.
-	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != DefaultFleetNodeCertOU {
-		t.Errorf("OU = %v, want %q", leaf.Subject.OrganizationalUnit, DefaultFleetNodeCertOU)
+	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != sdkIssuerTenant {
+		t.Errorf("OU = %v, want %q: go-xkms stamps the tenant as OU[0]", leaf.Subject.OrganizationalUnit, sdkIssuerTenant)
 	}
 	if len(leaf.Subject.Organization) == 0 || leaf.Subject.Organization[0] != sdkIssuerTenant {
 		t.Errorf("O = %v, want the tenant", leaf.Subject.Organization)
@@ -255,8 +261,8 @@ func TestSDKAgentCertIssuer_AppliesDefaults(t *testing.T) {
 	if len(leaf.Subject.Organization) == 0 || leaf.Subject.Organization[0] != sdkIssuerTenant {
 		t.Errorf("O = %v, want the tenant as the default", leaf.Subject.Organization)
 	}
-	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != DefaultFleetNodeCertOU {
-		t.Errorf("OU = %v, want %q as the default", leaf.Subject.OrganizationalUnit, DefaultFleetNodeCertOU)
+	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != sdkIssuerTenant {
+		t.Errorf("OU = %v, want %q: go-xkms stamps the tenant as OU[0]", leaf.Subject.OrganizationalUnit, sdkIssuerTenant)
 	}
 	if ca.LastSignCSR().ValidityDays != DefaultFleetNodeCertValidityDays {
 		t.Errorf("validity = %d, want the default %d", ca.LastSignCSR().ValidityDays, DefaultFleetNodeCertValidityDays)
@@ -296,7 +302,11 @@ func TestSDKAgentCertIssuer_MintsADistinctKeyPerCall(t *testing.T) {
 	}
 	defer second.PrivateKey.Destroy()
 
-	if string(first.PrivateKey.Bytes()) == string(second.PrivateKey.Bytes()) {
+	same, err := first.PrivateKey.Equal(second.PrivateKey)
+	if err != nil {
+		t.Fatalf("compare issued private keys: %v", err)
+	}
+	if same {
 		t.Fatal("two issuances returned the same private key")
 	}
 	if string(first.CertPEM) == string(second.CertPEM) {

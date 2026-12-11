@@ -426,6 +426,8 @@ func WrapUser(store *iam.IdentityStore) *UserAdapter { return &UserAdapter{store
 // qrdb's deferred tenant provisioning refuses an admin with no persisted id or
 // with a bound certificate, and attaches the invitation to that id.
 // BindAdminCert still addresses the admin through the record remembered here.
+// An active admin is created with certificate login permitted
+// (IdentityStore.PermitCertificateLogin).
 func (a *UserAdapter) CreateUser(ctx context.Context, req *qrdbsdk.CreateUserRequest) (*qrdbsdk.User, error) {
 	if a == nil || a.store == nil {
 		return nil, &NilDependencyError{Name: "IdentityStore"}
@@ -468,6 +470,17 @@ func (a *UserAdapter) CreateUser(ctx context.Context, req *qrdbsdk.CreateUserReq
 		}
 		return nil, err
 	}
+	// The bootstrap admin logs in by certificate, and qrdb's first boot checks
+	// the permitted-method policy before it returns, so mtls is permitted here
+	// rather than after first boot. A pending admin activates by invitation and
+	// keeps the store's default.
+	if !req.Pending {
+		permitted, permitErr := a.store.PermitCertificateLogin(ctx, tenantID, u.ID)
+		if permitErr != nil {
+			return nil, permitErr
+		}
+		u = permitted
+	}
 	a.created = u
 	return storedUser(u)
 }
@@ -489,6 +502,9 @@ func (a *UserAdapter) GetUserByUsername(ctx context.Context, tenantID, username 
 	}
 	u, err := a.store.GetUserByUsername(ctx, tenantID, username)
 	if err != nil {
+		if errors.Is(err, iam.ErrUserNotFound) {
+			return nil, &qrdbsdk.UserNotFoundError{Lookup: tenantID + "/" + username}
+		}
 		return nil, err
 	}
 	return storedUser(u)

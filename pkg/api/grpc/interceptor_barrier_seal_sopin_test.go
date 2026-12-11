@@ -39,6 +39,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc"
 	qrdbunix "github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix"
@@ -53,6 +54,16 @@ const testSealSOPIN = "so-pin-1234"
 type sealRecorder struct {
 	qrdbsdk.BarrierServicer
 	sealed atomic.Int32
+}
+
+// sealHealthAdmin is an admin service that answers only Health, the call the
+// SDK clients' Connect makes before the seal under test.
+type sealHealthAdmin struct {
+	qrdbsdk.AdminServicer
+}
+
+func (sealHealthAdmin) Health(context.Context) (*qrdbsdk.HealthStatus, error) {
+	return &qrdbsdk.HealthStatus{Status: "ok"}, nil
 }
 
 func (r *sealRecorder) BarrierSeal(context.Context) error {
@@ -118,7 +129,16 @@ func startSealServer(t *testing.T, backend qrdbsdk.PINBackend) (*sealRecorder, m
 		grpc.Creds(credentials.NewTLS(serverTLS)),
 		grpc.ChainUnaryInterceptor(UnaryBarrierSealSOPINInterceptor(backend)),
 	)
-	qrdbsdk.RegisterGRPCService(gs, nil, nil, qrdbsdk.WithRegisterBarrierService(recorder))
+	// The SDK clients' Connect confirms the connection with a Health call.
+	// go-qrdb v0.58.7 answers Health only from a configured admin service
+	// (maintainer decision 2026-12-11: go-quicbaas conforms), so the harness
+	// serves a health-only admin service; the seal assertions are unchanged.
+	registerOpts := []qrdbserver.GRPCRegisterOption{qrdbserver.WithRegisterBarrierService(recorder)}
+	if backend != nil {
+		// go-qrdb v0.58.7 gates BarrierSeal on its own PIN backend as well.
+		registerOpts = append(registerOpts, qrdbserver.WithRegisterPINBackend(backend))
+	}
+	qrdbserver.RegisterGRPCService(gs, nil, sealHealthAdmin{}, registerOpts...)
 
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -214,12 +234,16 @@ func TestBarrierSealSOPIN_CanonicalRoute(t *testing.T) {
 		noBackend  bool
 		pin        string
 		wantSealed bool
+		wantCode   codes.Code // refusal code when !wantSealed; zero means PermissionDenied
 	}{
 		{name: "missing PIN is refused", configured: testSealSOPIN, pin: ""},
 		{name: "wrong PIN is refused", configured: testSealSOPIN, pin: "wrong-pin"},
 		{name: "right PIN seals", configured: testSealSOPIN, pin: testSealSOPIN, wantSealed: true},
 		{name: "no SO PIN set seals without a PIN", configured: "", pin: "", wantSealed: true},
-		{name: "no PIN backend seals without a PIN", noBackend: true, pin: "", wantSealed: true},
+		// Maintainer decision 2026-12-11: go-quicbaas conforms to go-qrdb
+		// v0.58.7, which refuses every PIN-gated operation, seal included,
+		// when its server has no PIN backend.
+		{name: "no PIN backend is refused", noBackend: true, pin: "", wantCode: codes.FailedPrecondition},
 	}
 	for _, transport := range []string{"grpc", "unix"} {
 		for _, tt := range tests {
@@ -241,9 +265,13 @@ func TestBarrierSealSOPIN_CanonicalRoute(t *testing.T) {
 					}
 					return
 				}
+				wantCode := tt.wantCode
+				if wantCode == codes.OK {
+					wantCode = codes.PermissionDenied
+				}
 				var reqErr *qrdbtransport.RequestError
-				if !errors.As(err, &reqErr) || reqErr.StatusCode != int(codes.PermissionDenied) {
-					t.Fatalf("want PermissionDenied RequestError, got %T %v", err, err)
+				if !errors.As(err, &reqErr) || reqErr.StatusCode != int(wantCode) {
+					t.Fatalf("want %v RequestError, got %T %v", wantCode, err, err)
 				}
 				if got := recorder.sealed.Load(); got != 0 {
 					t.Fatalf("refused seal reached the barrier %d times", got)
@@ -297,15 +325,15 @@ func TestUnaryBarrierSealSOPINInterceptor_Direct(t *testing.T) {
 	})
 }
 
-// BarrierRekey and BarrierRecoveryGenerate need the SO PIN as seal does:
+// BarrierRekeyStart and BarrierRecoveryGenerate need the SO PIN as seal does:
 // the qrdb.v1 registration has no PIN backend, so the interceptor is their
 // only gate on the gRPC and Unix transports (go-quicbaas #2488).
-func TestUnaryBarrierSealSOPINInterceptor_RekeyAndRecoveryGenerate(t *testing.T) {
+func TestUnaryBarrierSealSOPINInterceptor_RekeyStartAndRecoveryGenerate(t *testing.T) {
 	interceptor := UnaryBarrierSealSOPINInterceptor(sealPINBackend(t, testSealSOPIN))
 	missing := status.Code(ToGRPCError(&dberrors.QBError{Code: dberrors.ErrForbidden, Op: "barrier.Seal", Err: qrdbsdk.ErrSOPINRequired}))
 
 	for _, method := range []string{
-		"/qrdb.v1.QRDBService/BarrierRekey",
+		"/qrdb.v1.QRDBService/BarrierRekeyStart",
 		"/qrdb.v1.QRDBService/BarrierRecoveryGenerate",
 	} {
 		info := &grpc.UnaryServerInfo{FullMethod: method}

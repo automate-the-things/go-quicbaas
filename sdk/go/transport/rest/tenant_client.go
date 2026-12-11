@@ -26,8 +26,8 @@ import (
 // The verbs that carry a secret mark their request context with
 // withSecretHop, so the transport refuses any redirect hop and any non-https
 // hop before the secret is sent: TenantBarrierInit, TenantBarrierUnseal,
-// TenantBarrierUnsealShare, TenantBarrierShareClaimComplete (whose response
-// carries a Shamir share) and TenantBarrierShamirSealVote.
+// and TenantBarrierShareClaimComplete (whose response carries a Shamir
+// share).
 //
 // Every barrier verb, secret-carrying or not (TenantBarrierSeal,
 // TenantBarrierStatus and the officer verbs too), is sent with the headers
@@ -284,33 +284,10 @@ func (c *TenantClient) TenantBarrierUnseal(ctx context.Context, req *qrdbtranspo
 	}
 	ctx = withSecretHop(ctx, "TenantBarrierUnseal")
 	key := req.Key
-	if len(key) == 0 {
-		key = req.Share
-	}
 	_, err = c.doTenantRequest(ctx, "TenantBarrierUnseal", http.MethodPost, path, struct {
 		Key []byte `json:"key"`
 	}{Key: key}, http.StatusOK, http.StatusNoContent)
 	return err
-}
-
-// TenantBarrierUnsealShare maps to POST /v1/tenants/{id}/barrier/unseal-share.
-func (c *TenantClient) TenantBarrierUnsealShare(ctx context.Context, req *qrdbtransport.TenantBarrierUnsealShareRequest) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-	var tenantID string
-	if req != nil {
-		tenantID = req.TenantID
-	}
-	path, err := tenantPath("TenantBarrierUnsealShare", req == nil, tenantID, "/unseal-share")
-	if err != nil {
-		return nil, err
-	}
-	ctx = withSecretHop(ctx, "TenantBarrierUnsealShare")
-	var out qrdbtransport.TenantBarrierUnsealProgress
-	if err := c.doTenantResult(ctx, "TenantBarrierUnsealShare", http.MethodPost, path, struct {
-		Share string `json:"share"`
-	}{Share: req.Share}, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
 }
 
 // TenantBarrierShareClaimComplete maps to
@@ -328,24 +305,6 @@ func (c *TenantClient) TenantBarrierShareClaimComplete(ctx context.Context, req 
 	ctx = withSecretHop(ctx, "TenantBarrierShareClaimComplete")
 	var out qrdbtransport.ShareClaimCompleteResponse
 	if err := c.doTenantResult(ctx, "TenantBarrierShareClaimComplete", http.MethodPost, path, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// TenantBarrierShamirSealVote maps to POST /v1/tenants/{id}/barrier/seal-vote.
-func (c *TenantClient) TenantBarrierShamirSealVote(ctx context.Context, req *qrdbtransport.TenantShamirSealVoteRequest) (*qrdbtransport.ShamirSealVoteResponse, error) {
-	var tenantID string
-	if req != nil {
-		tenantID = req.TenantID
-	}
-	path, err := tenantPath("TenantBarrierShamirSealVote", req == nil, tenantID, "/seal-vote")
-	if err != nil {
-		return nil, err
-	}
-	ctx = withSecretHop(ctx, "TenantBarrierShamirSealVote")
-	var out qrdbtransport.ShamirSealVoteResponse
-	if err := c.doTenantResult(ctx, "TenantBarrierShamirSealVote", http.MethodPost, path, req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -394,19 +353,19 @@ func (c *TenantClient) TenantBarrierOfficerRegister(ctx context.Context, req *qr
 	if err != nil {
 		return nil, err
 	}
-	var wire officerRegisterWireResponse
-	if err := c.doTenantResult(ctx, "TenantBarrierOfficerRegister", http.MethodPost, path, &officerRegisterWireRequest{
-		Username:          req.Username,
-		CSRPEM:            string(req.CSRPEM),
-		AuthenticatorType: req.AuthenticatorType,
-		AuthenticatorRef:  req.AuthenticatorRef,
-	}, &wire); err != nil {
+	var resp qrdbtransport.OfficerRegisterResponse
+	if err := c.doTenantResult(ctx, "TenantBarrierOfficerRegister", http.MethodPost, path, &qrdbtransport.OfficerRegisterRequest{
+		Username:      req.Username,
+		Role:          req.Role,
+		CSRPEM:        req.CSRPEM,
+		EncryptionKEM: req.EncryptionKEM,
+		EncryptionKey: req.EncryptionKey,
+		Factors:       req.Factors,
+		Designated:    req.Designated,
+	}, &resp); err != nil {
 		return nil, err
 	}
-	return &qrdbtransport.OfficerRegisterResponse{
-		CertPEM:    []byte(wire.CertPEM),
-		ShareIndex: wire.ShareIndex,
-	}, nil
+	return &resp, nil
 }
 
 // TenantBarrierOfficerList maps to GET /v1/tenants/{id}/barrier/officers.
@@ -417,20 +376,6 @@ func (c *TenantClient) TenantBarrierOfficerList(ctx context.Context, tenantID st
 	}
 	var wire officersWireResponse
 	if err := c.doTenantResult(ctx, "TenantBarrierOfficerList", http.MethodGet, path, nil, &wire); err != nil {
-		return nil, err
-	}
-	return wire.Officers, nil
-}
-
-// TenantBarrierOfficerClaimStatus maps to
-// GET /v1/tenants/{id}/barrier/officers/claim-status.
-func (c *TenantClient) TenantBarrierOfficerClaimStatus(ctx context.Context, tenantID string) ([]*qrdbtransport.OfficerStatus, error) {
-	path, err := tenantPath("TenantBarrierOfficerClaimStatus", false, tenantID, "/officers/claim-status")
-	if err != nil {
-		return nil, err
-	}
-	var wire officersWireResponse
-	if err := c.doTenantResult(ctx, "TenantBarrierOfficerClaimStatus", http.MethodGet, path, nil, &wire); err != nil {
 		return nil, err
 	}
 	return wire.Officers, nil

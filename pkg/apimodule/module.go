@@ -12,7 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package apimodule registers go-quicbaas's broker capability plane into
-// go-qrdb's unified multi-protocol server as a qrdbsdk.ServiceModule (the
+// go-qrdb's unified multi-protocol server as a qrdbserver.ServiceModule (the
 // Phase 6 seam of plans/unified-api-server-2026-08-14.md). The stack-wide
 // convention is one module per provider project, named after the project:
 // go-quicbaas exports this Module ("quicbaas"); go-xkms and
@@ -185,6 +185,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
@@ -357,7 +358,7 @@ func WithRequestFieldAuthorizer(resolve RequestFieldAuthorizer) Option {
 // is owned by pkg/server, which composes the facade and tears it down — the
 // module only exposes it and must not double-manage those resources.
 type Module struct {
-	qrdbsdk.BaseModule
+	qrdbserver.BaseModule
 
 	resolve     ServiceResolver
 	resolveREST RESTResolver
@@ -392,8 +393,8 @@ type Module struct {
 
 // Compile-time interface checks.
 var (
-	_ qrdbsdk.ServiceModule                = (*Module)(nil)
-	_ qrdbsdk.ModuleGRPCPublicMethodLister = (*Module)(nil)
+	_ qrdbserver.ServiceModule                = (*Module)(nil)
+	_ qrdbserver.ModuleGRPCPublicMethodLister = (*Module)(nil)
 )
 
 // grpcServers is the bound broker server bundle. A nil field records a
@@ -567,7 +568,7 @@ var publicGRPCMethods = []string{
 	"/quicbaas.iam.v1.IAMService/ActivatePIV",
 }
 
-// PublicGRPCMethods implements qrdbsdk.ModuleGRPCPublicMethodLister. It
+// PublicGRPCMethods implements qrdbserver.ModuleGRPCPublicMethodLister. It
 // returns the full gRPC method names that must serve unauthenticated on the
 // unified server's gRPC and unix transports, verified against the legacy
 // gRPC interceptor's exemption list (pkg/api/grpc/authz_mapping.go). Every

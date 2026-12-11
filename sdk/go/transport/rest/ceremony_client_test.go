@@ -34,40 +34,8 @@ func TestCeremonyClient_MethodPathAndBearer(t *testing.T) {
 			_, err := c.CeremonyStatus(ctx)
 			return err
 		}},
-		{"CeremonyClaimCertBegin", http.MethodPost, "/v1/ceremony/claim-cert/begin", func(c *CeremonyClient) error {
-			_, err := c.CeremonyClaimCertBegin(ctx, &qrdbtransport.ClaimCertBeginRequest{})
-			return err
-		}},
-		{"CeremonyClaimCertComplete", http.MethodPost, "/v1/ceremony/claim-cert/complete", func(c *CeremonyClient) error {
-			_, err := c.CeremonyClaimCertComplete(ctx, &qrdbtransport.ClaimCertCompleteRequest{})
-			return err
-		}},
-		{"CeremonyBeginClaimShare", http.MethodPost, "/v1/ceremony/officer-share/begin", func(c *CeremonyClient) error {
-			_, err := c.CeremonyBeginClaimShare(ctx, &qrdbtransport.BeginClaimShareRequest{})
-			return err
-		}},
-		{"CeremonyCompleteClaimShare", http.MethodPost, "/v1/ceremony/officer-share/complete", func(c *CeremonyClient) error {
-			_, err := c.CeremonyCompleteClaimShare(ctx, &qrdbtransport.CompleteClaimShareRequest{})
-			return err
-		}},
 		{"CeremonySignCSR", http.MethodPost, "/v1/ceremony/sign-csr", func(c *CeremonyClient) error {
 			_, err := c.CeremonySignCSR(ctx, &qrdbtransport.SignCSRInitRequest{})
-			return err
-		}},
-		{"CeremonyClaimShareBegin", http.MethodPost, "/v1/ceremony/claim-share/begin", func(c *CeremonyClient) error {
-			_, err := c.CeremonyClaimShareBegin(ctx, &qrdbtransport.CeremonyClaimShareBeginRequest{})
-			return err
-		}},
-		{"CeremonyClaimShareComplete", http.MethodPost, "/v1/ceremony/claim-share/complete", func(c *CeremonyClient) error {
-			_, err := c.CeremonyClaimShareComplete(ctx, &qrdbtransport.CeremonyClaimShareCompleteRequest{})
-			return err
-		}},
-		{"CeremonySubmitUnsealShare", http.MethodPost, "/v1/barrier/unseal-share", func(c *CeremonyClient) error {
-			_, err := c.CeremonySubmitUnsealShare(ctx, &qrdbtransport.CeremonySubmitUnsealShareRequest{})
-			return err
-		}},
-		{"CeremonyEnrollExternalOfficer", http.MethodPost, "/v1/init/enroll-external-officer", func(c *CeremonyClient) error {
-			_, err := c.CeremonyEnrollExternalOfficer(ctx, &qrdbtransport.EnrollExternalOfficerRequest{})
 			return err
 		}},
 	}

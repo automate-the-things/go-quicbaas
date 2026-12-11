@@ -192,6 +192,24 @@ func (p *qrdbUserServicerProxy) DisableUser(ctx context.Context, id uint64) erro
 	return svc.DisableUser(ctx, id)
 }
 
+// SuspendUser delegates to the node user service.
+func (p *qrdbUserServicerProxy) SuspendUser(ctx context.Context, id uint64) error {
+	svc, err := p.servicer()
+	if err != nil {
+		return err
+	}
+	return svc.SuspendUser(ctx, id)
+}
+
+// UnsuspendUser delegates to the node user service.
+func (p *qrdbUserServicerProxy) UnsuspendUser(ctx context.Context, id uint64) error {
+	svc, err := p.servicer()
+	if err != nil {
+		return err
+	}
+	return svc.UnsuspendUser(ctx, id)
+}
+
 // Compile-time interface check.
 var _ qrdbsdk.UserServicer = (*qrdbUserServicerProxy)(nil)
 
@@ -237,6 +255,19 @@ func (p *qrdbUserAuthFactorServicerProxy) Add(ctx context.Context, userID uint64
 	return svc.Add(ctx, userID, factor)
 }
 
+// AddConditional delegates to the node auth-factor service. It writes a NEW
+// factor, so it enforces the same caller-asserted attestation refusal as Add.
+func (p *qrdbUserAuthFactorServicerProxy) AddConditional(ctx context.Context, userID uint64, factor *qrdbsdk.AuthFactor, cond qrdbsdk.FactorAddCondition) (uint64, error) {
+	svc, err := p.servicer()
+	if err != nil {
+		return 0, err
+	}
+	if err := p.refuseAssertedAttestation(factor); err != nil {
+		return 0, err
+	}
+	return svc.AddConditional(ctx, userID, factor, cond)
+}
+
 // refuseAssertedAttestation refuses a caller-asserted attestation before the
 // node service is asked, with QuicBaaS's typed error. The service refuses the
 // same keys itself and stamps attest_level=none on every plain Add/Rotate
@@ -248,6 +279,15 @@ func (p *qrdbUserAuthFactorServicerProxy) refuseAssertedAttestation(factor *qrdb
 		return nil
 	}
 	return iam.ValidateAuthFactorMetadata(factor.Metadata)
+}
+
+// FactorSetVersion implements qrdbsdk.UserAuthFactorServicer.
+func (p *qrdbUserAuthFactorServicerProxy) FactorSetVersion(ctx context.Context, userID uint64) (uint64, error) {
+	svc, err := p.servicer()
+	if err != nil {
+		return 0, err
+	}
+	return svc.FactorSetVersion(ctx, userID)
 }
 
 // qrdbAttestationRecorder resolves the node's trusted-server attestation
@@ -301,6 +341,16 @@ func (p *qrdbUserAuthFactorServicerProxy) Remove(ctx context.Context, factorID s
 		return err
 	}
 	return svc.Remove(ctx, factorID, force)
+}
+
+// Delete forwards a hard delete (the rollback of an add) to the resolved
+// servicer.
+func (p *qrdbUserAuthFactorServicerProxy) Delete(ctx context.Context, factorID string, force bool) error {
+	svc, err := p.servicer()
+	if err != nil {
+		return err
+	}
+	return svc.Delete(ctx, factorID, force)
 }
 
 // Rotate delegates to the node auth-factor service.

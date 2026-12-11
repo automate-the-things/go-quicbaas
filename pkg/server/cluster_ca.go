@@ -21,7 +21,6 @@ import (
 	"os"
 	"path/filepath"
 
-	clusterenroll "github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 	clustercasdk "github.com/jeremyhahn/go-xkms/sdk/go/clusterca"
@@ -89,7 +88,7 @@ func (s *Server) clusterCAKeyProtection() (clustercasdk.KeyProtection, error) {
 		AllowInsecure: clustercasdk.KeyProtectionMode(enr.CAKeyProtection) == clustercasdk.KeyProtectNone,
 	}
 	if enr.CAKeyPassphrase != "" {
-		passphrase, err := newClusterCAPassphrase([]byte(enr.CAKeyPassphrase))
+		passphrase, err := newClusterCAPassphrase(context.Background(), []byte(enr.CAKeyPassphrase))
 		if err != nil {
 			return clustercasdk.KeyProtection{}, &ClusterCAPassphraseError{Cause: err}
 		}
@@ -212,10 +211,12 @@ func (s *Server) clusterACMEIssuerCN() string {
 // buildClusterPreSignHooks returns the pre-sign hook registry for the ACME
 // server. When cluster ACME enrollment is enabled it registers the SPIFFE
 // node-identity URI-SAN hook so enrolling nodes' transport certificates carry
-// spiffe://<trust-domain>/node/<raft-address>, derived from the TCG permanent
-// identifier the joiner presents (clusterenroll.NodeURI is the single source of
-// truth for the format). Returns nil when cluster ACME enrollment is off,
-// leaving ordinary ACME issuance untouched.
+// spiffe://<trust-domain>/node/<raft-address>. The hook stamps the URI only
+// when the order's TCG permanent identifier is exactly one of the configured
+// cluster members' Raft addresses and enroll-01 alone validated the order.
+// When the member list cannot be parsed the registry carries no hook, so no
+// order is stamped (fail closed). Returns nil when cluster ACME enrollment is
+// off, leaving ordinary ACME issuance untouched.
 func (s *Server) buildClusterPreSignHooks() *xkmsacme.ACMEOrderPreSignHookRegistry {
 	if !s.clusterACMEEnabled() {
 		return nil
@@ -225,9 +226,13 @@ func (s *Server) buildClusterPreSignHooks() *xkmsacme.ACMEOrderPreSignHookRegist
 		trustDomain = defaultRaftTrustDomain
 	}
 	registry := xkmsacme.NewACMEOrderPreSignHookRegistry()
-	registry.Register(xkmsacme.NewACMEPermanentIdentifierURISANHook(func(permanentID string) string {
-		return clusterenroll.NodeURI(trustDomain, permanentID)
-	}))
+	members, err := buildClusterMembers(s.config)
+	if err != nil {
+		s.logger.Warn("cluster ACME enrollment: cluster member list is invalid; enrolling nodes get no SPIFFE node URI",
+			"error", err)
+		return registry
+	}
+	registry.Register(xkmsacme.NewACMEClusterNodeURISANHook(trustDomain, members))
 	return registry
 }
 
