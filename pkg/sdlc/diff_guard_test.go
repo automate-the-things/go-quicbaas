@@ -3,6 +3,7 @@ package sdlc
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -379,7 +380,7 @@ func TestRunner_DiffGuardChecksThePublishedHeadNotTheWorkersRefs(t *testing.T) {
 			rig.container.mu.Lock()
 			fetched := false
 			for _, f := range rig.container.fetches {
-				if f.Remote != "origin" {
+				if f.Remote != testOrchProject().Git.RepoURL {
 					continue
 				}
 				for _, ref := range f.Refs {
@@ -517,6 +518,29 @@ func TestDiffGuardLines_DisableReplaceObjectsAndGrafts(t *testing.T) {
 		}
 		if !graft {
 			t.Errorf("guard line %q does not set an absolute GIT_GRAFT_FILE= before %q", c.line, c.tool)
+		}
+		before := map[string]bool{}
+		for _, f := range fields[:tool] {
+			before[f] = true
+		}
+		for _, want := range []string{
+			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.attributesFile", "GIT_CONFIG_VALUE_0=/dev/null",
+		} {
+			if !before[want] {
+				t.Errorf("guard line %q does not set %s before %q", c.line, want, c.tool)
+			}
+		}
+	}
+	credentials := DiffGuardCredentialsCommand(guardTestBaseCommit, guardTestHead)
+	_, logOpts, ok := strings.Cut(credentials, `--log-opts="`)
+	logOpts, _, _ = strings.Cut(logOpts, `"`)
+	if !ok {
+		t.Errorf("credentials line %q passes gitleaks no --log-opts", credentials)
+	}
+	for _, want := range []string{"--text", "--no-textconv", "--no-ext-diff"} {
+		if !slices.Contains(strings.Fields(logOpts), want) {
+			t.Errorf("credentials line's --log-opts %q lacks %s", logOpts, want)
 		}
 	}
 	if paths := DiffGuardPathsCommand(guardTestBaseCommit, guardTestHead); !strings.Contains(paths, "git --no-replace-objects diff") {
