@@ -126,11 +126,11 @@ func TestXKMSCATenant_CanonicalSignCSRRecordsCallerTenantAndTenantRevokes(t *tes
 
 	var spiffe string
 	for _, u := range leaf.URIs {
-		if strings.HasPrefix(u.String(), "spiffe://example.org/") {
+		if strings.HasPrefix(u.String(), "spiffe://acme/") {
 			spiffe = u.String()
 		}
 	}
-	require.NotEmpty(t, spiffe, "the leaf carries a SPIFFE SAN in the operator trust domain")
+	require.NotEmpty(t, spiffe, "the leaf carries a SPIFFE SAN in the signing tenant's trust domain: %v", leaf.URIs)
 	require.Contains(t, spiffe, "acme", "the SPIFFE SAN names the signing tenant")
 
 	globex := authenticatedTenant("globex")
@@ -153,7 +153,8 @@ func TestXKMSCATenant_CanonicalSignCSRAsSystemStaysSystemScoped(t *testing.T) {
 
 	owner, err := pc.CertificateTenant(sys, leaf.SerialNumber)
 	require.NoError(t, err)
-	require.Equal(t, "", owner, "a system-signed certificate stays in the system scope")
+	// maintainer decision 2026-12-11: the system names its own tenant.
+	require.Equal(t, tenantctx.SystemTenantID, owner, "a system-signed certificate stays in the system scope")
 	for _, u := range leaf.URIs {
 		require.NotContains(t, u.String(), "/tenant/", "a system-signed certificate carries no tenant SPIFFE SAN")
 	}
@@ -208,5 +209,6 @@ func TestXKMSCATenant_CanonicalIssueCertificateAsSystemStaysSystemScoped(t *test
 
 	owner, err := pc.CertificateTenant(sys, leaf.SerialNumber)
 	require.NoError(t, err)
-	require.Equal(t, "", owner, "a system-issued certificate stays in the system scope")
+	// maintainer decision 2026-12-11: the system names its own tenant.
+	require.Equal(t, tenantctx.SystemTenantID, owner, "a system-issued certificate stays in the system scope")
 }
