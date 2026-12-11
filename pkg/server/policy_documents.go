@@ -96,17 +96,16 @@ func (p policyDocumentsProxy) Get(ctx context.Context, tenant string, kind polic
 	return svc.Get(ctx, tenant, kind, name)
 }
 
-// policyDocuments is the signed policy documents service every transport
-// serves.
 // policyEvaluator decides inputs against a tenant's signed policy documents
 // through the document service, built on first use. While the service is
-// unavailable no document can be read, so an input is decided as having none.
+// unavailable, Evaluate answers an error wrapping documents.ErrUnavailable, so
+// the intake gate refuses rather than admitting by the Go default.
 type policyEvaluator struct{ s *Server }
 
 func (p policyEvaluator) Evaluate(ctx context.Context, tenant string, kind policy.Kind, name string, input any) (policy.Decision, error) {
 	svc, err := p.s.policyDocumentService()
 	if err != nil {
-		return policy.Decision{}, fmt.Errorf("%w: %s/%s: %w", policy.ErrNotFound, kind, name, err)
+		return policy.Decision{}, fmt.Errorf("policy documents for %s/%s: %w", kind, name, err)
 	}
 	return svc.Evaluate(ctx, tenant, kind, name, input)
 }
