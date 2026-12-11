@@ -308,6 +308,11 @@ func TestPlanDockerfile_Errors(t *testing.T) {
 		{"empty SHELL", "FROM img:1\nSHELL []\n", 2, "JSON"},
 		{"RUN --mount", "FROM img:1\nRUN --mount=type=cache,target=/x true\n", 2, "--mount"},
 		{"RUN --network", "FROM img:1\nRUN --network=none true\n", 2, "--network"},
+		{"RUN secret mount with no id", "FROM img:1\nRUN --mount=type=secret true\n", 2, "--mount"},
+		{"RUN secret mount with an empty id", "FROM img:1\nRUN --mount=type=secret,id= true\n", 2, "--mount"},
+		{"RUN secret mount with required", "FROM img:1\nRUN --mount=type=secret,id=s,required=true true\n", 2, "--mount"},
+		{"RUN secret mount with a target", "FROM img:1\nRUN --mount=type=secret,id=s,target=/x true\n", 2, "--mount"},
+		{"RUN secret mount then --network", "FROM img:1\nRUN --mount=type=secret,id=s --network=none true\n", 2, "--network"},
 		{"RUN heredoc inside a command", "FROM img:1\nRUN cat <<EOF\nx\nEOF\n", 2, "whole script"},
 		{"COPY --from an image", "FROM img:1\nCOPY --from=alpine /a /b\n", 2, "earlier stage"},
 		{"COPY --from a later stage", "FROM img:1 AS a\nCOPY --from=b /a /b\nFROM img:1 AS b\n", 2, "earlier stage"},
@@ -371,6 +376,22 @@ func TestPlanDockerfile_UnusedArgs(t *testing.T) {
 	assert.Equal(t, "yes", bases.configs["img:1"].Labels["base"])
 }
 
+// The in-process build has no secrets: a RUN with exactly a secret mount
+// plans as the plain RUN, and the script reads nothing from /run/secrets.
+func TestPlanDockerfile_RunSecretMountIsAbsent(t *testing.T) {
+	plan, err := planSource(t, "FROM img:1\nRUN --mount=type=secret,id=s cat /run/secrets/s 2>/dev/null || :\n", buildPlanOptions{}, newFakeBases())
+	require.NoError(t, err)
+	require.Len(t, plan.Stages, 1)
+	require.Len(t, plan.Stages[0].Steps, 1)
+	step := plan.Stages[0].Steps[0]
+	assert.Equal(t, "RUN", step.Command)
+	require.NotEmpty(t, step.Argv)
+	assert.Equal(t, "cat /run/secrets/s 2>/dev/null || :", step.Argv[len(step.Argv)-1])
+	for _, kv := range step.Env {
+		assert.NotContains(t, kv, "secret", "a secret mount adds nothing to the step's environment")
+	}
+}
+
 func TestPlanDockerfile_WorkerImage(t *testing.T) {
 	pins, err := softwarefactoryworker.ToolchainPins()
 	require.NoError(t, err)
@@ -415,7 +436,16 @@ func TestPlanDockerfile_WorkerImage(t *testing.T) {
 		}
 	}
 	require.Len(t, stageCopies, 2)
-	require.Len(t, heredocCopies, 2)
+	require.Len(t, heredocCopies, 3)
+
+	var guardConfig *buildStep
+	for i := range heredocCopies {
+		if heredocCopies[i].Dest == softwarefactoryworker.GitleaksGuardDir+"/gitleaks.toml" {
+			guardConfig = &heredocCopies[i]
+		}
+	}
+	require.NotNil(t, guardConfig, "the worker image writes the diff guard's gitleaks config")
+	assert.Contains(t, guardConfig.Content, "useDefault = true")
 
 	var devcache *buildStep
 	for i := range heredocCopies {
