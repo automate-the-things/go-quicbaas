@@ -410,7 +410,7 @@ func handleIAMAdminListAssignments(ctx context.Context, svc service.QuicBaaS, re
 		opts.ActiveOnly = true
 	}
 
-	assignments, err := mgr.ListAssignments(ctx, opts)
+	assignments, err := mgr.ListAssignmentsForCaller(ctx, opts)
 	if err != nil {
 		return nil, err
 	}

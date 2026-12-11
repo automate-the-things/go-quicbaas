@@ -2059,6 +2059,12 @@ func (s *Server) startService() error {
 		s.qrdbClient = newNodeBackedShardedClient(node)
 		s.logger.Info("qrdb ShardedClient backed by real qrdb engine node")
 
+		// Cluster members trust each other's platform CA as a client CA:
+		// publish this node's bundle for the other members' listeners.
+		if s.isClusterMode() {
+			go s.runClusterClientCAPublisher()
+		}
+
 		// Populate s.ceremonyServices from the node's services so that the
 		// gRPC barrier/ceremony adapters and REST /api/v1/init/* routes can
 		// resolve the barrier and ceremony service without re-building the
