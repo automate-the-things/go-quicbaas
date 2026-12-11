@@ -424,6 +424,10 @@ DOCKER_RUN_LABEL := quicbaas.run=$(RUN_ID_SLUG)
 COMPOSE_PROJECT := quicbaas-$(RUN_ID_SLUG)
 # CI names the integration stack per run (ci-template IT_PROJECT).
 COMPOSE_PROJECT_INTEGRATION := $(or $(IT_PROJECT),$(COMPOSE_PROJECT)-integration)
+# The integration stack's test-runner image (#3002): integration-test builds it
+# under this tag and certs-init runs it. CI's integration-image job builds it
+# once (make integration-images) and each shard loads it (IT_PREBUILT=1).
+IT_TEST_IMAGE ?= $(COMPOSE_PROJECT_INTEGRATION)-test:local
 COMPOSE_PROJECT_TEST := $(COMPOSE_PROJECT)-test
 COMPOSE_PROJECT_CACHE := $(COMPOSE_PROJECT)-cache
 COMPOSE_PROJECT_CLUSTER := $(COMPOSE_PROJECT)-cluster
@@ -2477,6 +2481,7 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	NODE3_HTTP_PORT=$${NODE3_HTTP##*:}; \
 	echo "$(YELLOW)Waiting for all 3 cluster nodes to become ready (up to 120s)...$(NC)"; \
 	NODE_URLS="https://localhost:$$NODE1_HTTP_PORT https://localhost:$$NODE2_HTTP_PORT https://localhost:$$NODE3_HTTP_PORT"; \
+	WAIT_STACK_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; export WAIT_STACK_CA; \
 	bash test/integration/wait_stack.sh ready "cluster nodes 1-3" 120 $$NODE_URLS || exit 1; \
 	echo "$(YELLOW)Granting host read access to node data dirs (test runner needs to walk SST files)...$(NC)"; \
 	docker run --rm -v "$$PWD/$$CLUSTER_DIR/cluster-data:/data" alpine sh -c \
@@ -2486,6 +2491,10 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	NODE4_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node4 8080); \
 	NODE4_HTTP_PORT=$${NODE4_HTTP##*:}; \
 	echo "$(YELLOW)Adding node4 to the Raft cluster via REST AddNode API (trying all nodes to find the leader)...$(NC)"; \
+	NODE4_IDENTITY=spki:$$(openssl x509 -in $$CLUSTER_DIR/cluster-certs/node4.crt -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1); \
+	WAIT_STACK_ADMIN_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt"; \
+	WAIT_STACK_ADMIN_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key"; \
+	export NODE4_IDENTITY WAIT_STACK_ADMIN_CERT WAIT_STACK_ADMIN_KEY; \
 	bash test/integration/wait_stack.sh add-node 45 $$NODE_URLS || exit 1; \
 	echo "$(YELLOW)Waiting for node4 to become ready (up to 90s)...$(NC)"; \
 	if ! bash test/integration/wait_stack.sh ready node4 90 https://localhost:$$NODE4_HTTP_PORT; then \
@@ -2505,6 +2514,10 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	QUICBAAS_NODE3_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node3" \
 	QUICBAAS_NODE4_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node4" \
 	QUICBAAS_CLUSTER_CONTAINERS="$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE ps -q quicbaas-node1 quicbaas-node2 quicbaas-node3 quicbaas-node4 | tr '\n' ' ')" \
+	QUICBAAS_INTEGRATION_CA_FILE="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt" \
+	QUICBAAS_TEST_PIV_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt" \
+	QUICBAAS_TEST_PIV_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key" \
+	QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt" \
 	$(GOTEST) -v -tags integration -timeout 900s ./test/integration/cluster/...; \
 	RESULT=$$?; \
 	echo "$(BLUE)Stopping cluster stack...$(NC)"; \
@@ -2989,7 +3002,9 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 		echo "$(YELLOW)  - Or run: sudo apt-get install docker-compose-plugin$(NC)"; \
 		exit 1; \
 	fi
-	@if $(DOCKER) image inspect '$(INTEGRATION_IMAGE)' >/dev/null 2>&1; then \
+	@if [ "$(IT_PREBUILT)" = 1 ]; then \
+		:; \
+	elif $(DOCKER) image inspect '$(INTEGRATION_IMAGE)' >/dev/null 2>&1; then \
 		echo "the daemon holds $(INTEGRATION_IMAGE); no build"; \
 	else \
 		$(MAKE) --no-print-directory docker-build-integration-image; \
@@ -3043,7 +3058,7 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	echo "$(BLUE)  Ollama mode: enabled=$$OLLAMA_ENABLED gpu=$$TEST_GPU local-container=$$START_LOCAL_OLLAMA url=$$OLLAMA_URL$(NC)"; \
 	TORN_DOWN=0; \
 	PREBUILD_PID=; \
-	trap '[ -z "$$PREBUILD_PID" ] || kill $$PREBUILD_PID 2>/dev/null; $(GOMODAUTH_CLEAR); if [ $$TORN_DOWN -eq 0 ]; then echo "$(YELLOW)Tearing down the integration stack...$(NC)"; $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true; fi' EXIT; \
+	trap '[ -z "$$PREBUILD_PID" ] || kill $$PREBUILD_PID 2>/dev/null; $(GOMODAUTH_CLEAR); if [ $$TORN_DOWN -eq 0 ]; then echo "$(YELLOW)Tearing down the integration stack...$(NC)"; $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true; $(DOCKER) image rm "$(IT_TEST_IMAGE)" >/dev/null 2>&1 || true; fi' EXIT; \
 	cp go.mod "$(GOMOD_BACKUP)"; \
 	cp sdk/go/go.mod "$(SDK_GOMOD_BACKUP)"; \
 	echo "$(YELLOW)CLI binary and mTLS certificates are produced inside the stack$(NC)"; \
@@ -3054,14 +3069,24 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	echo "$(YELLOW)Cleaning up any previous test containers and volumes...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local 2>/dev/null || true; \
 	echo ""; \
+	set -o pipefail; \
+	if [ "$(IT_PREBUILT)" = 1 ]; then \
+		echo "$(YELLOW)IT_PREBUILT=1: running the loaded images $(INTEGRATION_IMAGE) and $(IT_TEST_IMAGE), building none$(NC)"; \
+		for img in "$(INTEGRATION_IMAGE)" "$(IT_TEST_IMAGE)"; do \
+			if ! $(DOCKER) image inspect "$$img" >/dev/null 2>&1; then \
+				echo "$(RED)IT_PREBUILT=1 but image $$img is not loaded$(NC)"; \
+				exit 1; \
+			fi; \
+		done; \
+	else \
 	echo "$(YELLOW)Building Docker images (the layer cache rebuilds every layer whose inputs changed)...$(NC)"; \
 	echo "$(YELLOW)Build tags: $(INTEGRATION_BUILD_TAGS)$(NC)"; \
-	set -o pipefail; \
 	if ! $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" 2>&1 | while IFS= read -r line; do \
 		echo "  $$line"; \
 	done; then \
 		echo "$(RED)Image build FAILED — refusing to run integration tests against stale images.$(NC)"; \
 		exit 1; \
+	fi; \
 	fi; \
 	$(GOMODAUTH_CLEAR); \
 	echo ""; \
@@ -3175,6 +3200,7 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	NO_LEADER_LINES=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE logs --no-color test-node1 test-node2 test-node3 2>&1 | grep -ciE 'no leader|not leader' || true); \
 	echo "$(BLUE)Stopping integration test cluster...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local; \
+	$(DOCKER) image rm "$(IT_TEST_IMAGE)" >/dev/null 2>&1 || true; \
 	TORN_DOWN=1; \
 	echo "$(YELLOW)Restoring go.mod files (if modified by container)...$(NC)"; \
 	if [ -f "$(GOMOD_BACKUP)" ]; then cp "$(GOMOD_BACKUP)" go.mod; fi; \
@@ -6314,7 +6340,25 @@ docker-build-toolchain: docker-build-toolchain-image ## Build the toolchain devc
 docker-build-integration-image: ## Build the integration devcontainer image, the integration stack's node image
 	@$(DEVCONTAINER_BUILD) integration
 
-integration-test integration-bench cluster-down-integration: export QUICBAAS_INTEGRATION_IMAGE = $(INTEGRATION_IMAGE)
+integration-test integration-bench cluster-down-integration integration-images: export QUICBAAS_INTEGRATION_IMAGE = $(INTEGRATION_IMAGE)
+integration-test integration-bench cluster-down-integration integration-images: export IT_TEST_IMAGE := $(IT_TEST_IMAGE)
+
+# CI's integration-image job (#3002): build the integration node image and the
+# compose test-runner image, with every integration test binary pre-built in
+# it, once per run. The shards load both and run make integration-test
+# IT_PREBUILT=1, which builds neither. IT_BUILD_SERVICES names every compose
+# service with a build: section, as the old shard path built them all with a
+# bare compose build; integration-test stays last. test/buildgates pins the
+# list to the compose file, so a new build: section cannot be left unbuilt.
+IT_BUILD_SERVICES := integration-test
+.PHONY: integration-images
+integration-images: ## Build the integration node image and the test-runner image (with its test binaries) once
+	@$(MAKE) --no-print-directory docker-build-integration-image
+	@$(MAKE) --no-print-directory stage-gomodauth
+	@set -o pipefail; \
+	trap '$(GOMODAUTH_CLEAR)' EXIT; \
+	echo "$(YELLOW)Building $(IT_TEST_IMAGE) (build tags: $(INTEGRATION_BUILD_TAGS))...$(NC)"; \
+	$(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml build --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" $(IT_BUILD_SERVICES)
 
 .PHONY: docker-run
 docker-run: ## Run CMD in the toolchain compose service (e.g. CMD='make test'), building the image when it is missing

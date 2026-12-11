@@ -69,6 +69,7 @@
       case 'active':  return 'badge-success';
       case 'revoked': return 'badge-ghost';
       case 'error':   return 'badge-error';
+      case 'awaiting_credential': return 'badge-warning';
       default:        return 'badge-ghost';
     }
   }
@@ -362,6 +363,58 @@
       rotateError = `Rotate failed: ${msg}`;
     } finally {
       rotating = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // First-login setup
+  //
+  // A default install creates one default account per frontier provider with
+  // no credential (`awaiting_credential`). Until each has one, this view opens
+  // on a setup step that lists them and asks for each credential, the same
+  // step `quicbaas account setup` runs on the CLI. The credential is write-only:
+  // the field is cleared once it is sent, and nothing ever shows it again.
+  // ---------------------------------------------------------------------------
+
+  const awaitingAccounts = $derived(
+    accounts.filter((account) => account.status === 'awaiting_credential'),
+  );
+
+  let setupTokens = $state<Record<string, string>>({});
+  let setupErrors = $state<Record<string, string>>({});
+  let setupSaving = $state<Set<string>>(new Set());
+
+  function markSetupSaving(id: string, saving: boolean): void {
+    const next = new Set(setupSaving);
+    if (saving) next.add(id); else next.delete(id);
+    setupSaving = next;
+  }
+
+  async function submitSetupCredential(account: Account): Promise<void> {
+    const token = (setupTokens[account.id] ?? '').trim();
+    if (!token) {
+      setupErrors = { ...setupErrors, [account.id]: 'Enter the credential, for example a long-lived token.' };
+      return;
+    }
+    const { [account.id]: _cleared, ...otherErrors } = setupErrors;
+    setupErrors = otherErrors;
+    markSetupSaving(account.id, true);
+    try {
+      const client = await getSDKClient();
+      await client.accounts.rotateAccountCredential({
+        tenant_id: orchestratorStore.activeTenantID,
+        account_id: account.id,
+        credential: { access_token: token },
+      });
+      const { [account.id]: _sent, ...otherTokens } = setupTokens;
+      setupTokens = otherTokens;
+      showToast('success', `Credential set for "${account.display_name || account.id}"`);
+      await fetchAll(orchestratorStore.activeTenantID);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setupErrors = { ...setupErrors, [account.id]: `Saving the credential failed: ${msg}` };
+    } finally {
+      markSetupSaving(account.id, false);
     }
   }
 
@@ -982,6 +1035,60 @@
     <div class="alert alert-error text-sm py-2">
       <span>{loadError}</span>
     </div>
+  {/if}
+
+  {#if awaitingAccounts.length > 0}
+    <section
+      class="card bg-base-200 rounded-box border border-warning/40 px-4 py-3.5 space-y-3"
+      aria-label="Set up provider accounts"
+      data-testid="accounts-setup"
+    >
+      <div>
+        <h2 class="font-semibold text-[0.9375rem]">Set up your provider accounts</h2>
+        <p class="text-xs text-base-content/60">
+          Each default account below needs its credential, for example a long-lived token.
+          The secret store keeps it, and it is never shown again.
+        </p>
+      </div>
+      {#each awaitingAccounts as account (account.id)}
+        {@const saving = setupSaving.has(account.id)}
+        <form
+          class="flex flex-wrap items-end gap-2"
+          data-testid="accounts-setup-row"
+          onsubmit={(e) => { e.preventDefault(); void submitSetupCredential(account); }}
+        >
+          <div class="flex-1 min-w-[16rem]">
+            <label class="label py-1" for="setup-credential-{account.id}">
+              <span class="label-text text-xs">
+                {account.display_name || account.id}
+                <span class="badge badge-xs badge-outline ml-1">{providerLabel(account.provider)}</span>
+              </span>
+            </label>
+            <input
+              id="setup-credential-{account.id}"
+              type="password"
+              autocomplete="off"
+              class="input input-bordered input-sm w-full font-mono"
+              aria-label="Credential for {account.display_name || account.id}"
+              bind:value={() => setupTokens[account.id] ?? '', (v) => { setupTokens = { ...setupTokens, [account.id]: v }; }}
+              disabled={saving}
+            />
+          </div>
+          <button
+            type="submit"
+            class="btn btn-sm btn-primary"
+            aria-label="Save credential for {account.display_name || account.id}"
+            disabled={saving}
+          >
+            {#if saving}<span class="loading loading-spinner loading-xs"></span>{/if}
+            Save
+          </button>
+          {#if setupErrors[account.id]}
+            <p class="w-full text-xs text-error">{setupErrors[account.id]}</p>
+          {/if}
+        </form>
+      {/each}
+    </section>
   {/if}
 
   {#if loading && accounts.length === 0}

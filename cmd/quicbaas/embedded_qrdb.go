@@ -120,6 +120,23 @@ func buildEmbeddedQRDBServicers(es *embeddedServer) (quicbaas.QRDBEmbeddedServic
 	// as nil here.
 	servicers.TimeSeries = es.server.QRDBTimeSeriesServicer()
 
+	// Wire the node's rebalance service behind QRDBRebalance(), and its
+	// lease, watch and MVCC services, which QRDBMembership()'s manager,
+	// store and advertiser use. Each is nil while the node is sealed, and
+	// the SDK then refuses the accessor rather than calling a nil service.
+	if svc := es.server.GetQRDBRebalanceServicer(); svc != nil {
+		servicers.Rebalance = svc
+	}
+	if svc := es.server.GetQRDBLeaseServicer(); svc != nil {
+		servicers.Lease = svc
+	}
+	if svc := es.server.GetQRDBWatchServicer(); svc != nil {
+		servicers.Watch = svc
+	}
+	if svc := es.server.GetQRDBMVCCServicer(); svc != nil {
+		servicers.MVCC = svc
+	}
+
 	// Wire the server's tenant servicer so the SDK's TenantMgmt() and the
 	// per-tenant barrier verbs dispatch against the node's canonical tenant
 	// service. The servicer is the hooked unseal router: an embedded tenant
