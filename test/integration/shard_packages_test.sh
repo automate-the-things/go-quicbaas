@@ -183,4 +183,19 @@ printf 'package cli\n\nfunc TestFixture(t *testing.T) {\n}\n' >>"$work/fx/cli/km
 [ "$(sh "$work/fx/shard_packages.sh" --run cli-2)" = '^(TestFixture)$' ] ||
 	fail "--run fixture printed '$(sh "$work/fx/shard_packages.sh" --run cli-2)'"
 
+# (xi) --files prints a cli shard's files one per line and nothing for the
+# other shards, an unknown shard exits 2, and --excluded prints exactly the
+# cli files no shard runs.
+[ "$(sh "$script" --files cli-1 | sed -n 1p)" = account_test.go ] ||
+	fail "--files cli-1 printed '$(sh "$script" --files cli-1 | sed -n 1p)' first, want account_test.go"
+got=$(sh "$script" --files iam) || fail "--files iam exited $?"
+[ -z "$got" ] || fail "--files iam printed '$got', want nothing"
+rc=0
+sh "$script" --files nope >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] || fail "--files nope exited $rc, want 2"
+[ "$(sh "$script" --excluded)" = 'embedding_test.go
+ollama_test.go
+orchestrator_inference_ollama_test.go' ] ||
+	fail "--excluded printed '$(sh "$script" --excluded)'"
+
 echo "shard_packages_test: ok"
