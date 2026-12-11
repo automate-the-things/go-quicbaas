@@ -26,7 +26,7 @@ This document provides comprehensive documentation for all QuicBaaS services, th
    - [RBAC Service](#rbac-service)
    - [DynamicSecrets Service](#dynamicsecrets-service)
    - [Certificate Service](#certificate-service)
-   - [ClusterDEK Service](#clusterdek-service)
+   - [Tenant DEK Service](#tenant-dek-service)
 4. [IAM Services](#iam-services)
    - [IAM Service](#iam-service)
 5. [Storage Services](#storage-services)
@@ -422,40 +422,29 @@ Certificate operations for PKI management.
 
 ---
 
-### ClusterDEK Service
+### Tenant DEK Service
 
-Cluster-wide Data Encryption Key management.
+go-qrdb's per-tenant data encryption keyring, re-exported: versioned
+AES-256-GCM keys that encrypt data on the caller's tenant's behalf and never
+leave the server. Reached by `Security().TenantDEK()`, which returns
+`quicbaas.QRDBDEKClient`; every call acts on the caller's own tenant. Detail:
+[data-encryption-keys](../data-encryption-keys/architecture.md).
 
-**Source:** `pkg/service/cluster_dek_service.go`
-
-**DEK Lifecycle Operations (3):**
-
-| Operation | Description |
-|-----------|-------------|
-| `InitializeClusterDEK` | Creates and distributes the initial cluster DEK |
-| `GetClusterDEKStatus` | Retrieves current cluster DEK status and metadata |
-| `RotateClusterDEK` | Generates a new cluster DEK and initiates re-encryption |
-
-**Node Key Management (2):**
+**Source:** `sdk/go/services.go` (`TenantDEK`); the service is go-qrdb's
+(`sdk/go/transport.DEKClient`, `pkg/dek`)
 
 | Operation | Description |
 |-----------|-------------|
-| `SyncNodeDEK` | Synchronizes cluster DEK to a specific node |
-| `GetNodeDEKStatus` | Retrieves DEK sync status for a specific node |
+| `TenantDEKStatus` | Lists the keyring's versions and the current one |
+| `TenantDEKRotate` | Adds a version and makes it current (the first rotate or encrypt creates the keyring) |
+| `TenantDEKRetire` | Destroys an earlier version's key; the current version is refused |
+| `TenantDEKEncrypt` | Seals data under the current version, bound to the given AAD |
+| `TenantDEKDecrypt` | Opens a ciphertext sealed for the same tenant and AAD |
+| `TenantDEKRewrap` | Moves a ciphertext to the current version without returning its plaintext |
 
-**Re-encryption Operations (3):**
-
-| Operation | Description |
-|-----------|-------------|
-| `StartReencryption` | Manually initiates re-encryption of data with new DEK |
-| `GetReencryptionStatus` | Retrieves current re-encryption progress |
-| `CancelReencryption` | Cancels ongoing re-encryption process |
-
-**Recovery Operations (1):**
-
-| Operation | Description |
-|-----------|-------------|
-| `RecoverDEK` | Recovers cluster DEK using recovery keys or backup mechanism |
+There is no cluster-wide DEK, node DEK sync, bulk re-encryption or DEK
+recovery service: rewrap each ciphertext still under a version before
+retiring it.
 
 ---
 
@@ -850,7 +839,7 @@ QuicBaaS services are accessible through multiple transport protocols. All 28 se
 | RBAC | Yes | Yes | Yes | Yes | Yes |
 | DynamicSecrets | Yes | Yes | Yes | Yes | Yes |
 | Certificate | Yes | Yes | Yes | Yes | Yes |
-| ClusterDEK | Yes | Yes | Yes | Yes | Yes |
+| Tenant DEK | Yes | Yes | Yes | Yes | Yes |
 | **IAM Services** |
 | IAM | Yes | Yes | Yes | Yes | Yes |
 | **Storage Services** |
@@ -923,7 +912,7 @@ QuicBaaS also supports the Model Context Protocol (MCP) for AI/LLM integration. 
 | Crypto Service | `pkg/service/crypto_service.go` |
 | Secrets Service | `pkg/service/secrets_service.go` |
 | Dynamic Secrets | `pkg/service/dynamic_secrets_service.go` |
-| Cluster DEK | `pkg/service/cluster_dek_service.go` |
+| Tenant DEK | `sdk/go/services.go` (`TenantDEK`; the service is go-qrdb's) |
 | Certificate Service | `pkg/service/certificate_service.go` |
 | Vector Service | `pkg/service/vector_service.go` |
 | Embedding Service | `pkg/service/embedding_service.go` |

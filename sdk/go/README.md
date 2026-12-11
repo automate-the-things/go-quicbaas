@@ -77,7 +77,7 @@ The SDK provides unified access to all QuicBaaS services:
 - **RBAC**: Role-based access control
 - **DynamicSecrets**: Dynamic credential generation
 - **Certificate**: Certificate management
-- **ClusterDEK**: Cluster data encryption key management
+- **TenantDEK**: go-qrdb's per-tenant data encryption keyring (rotate, retire, encrypt, decrypt, rewrap)
 
 ### Identity & Access
 - **IAM**: Identity and access management with multi-tenancy
