@@ -3446,8 +3446,13 @@ install-frontend: ## Install frontend dependencies from the tracked lockfile
 	@echo "$(BLUE)Installing frontend dependencies...$(NC)"
 	@cd cmd/quicbaas/frontend && npm ci --silent
 
+.PHONY: check-frontend
+check-frontend: install-frontend ## Type-check the frontend's Svelte and TypeScript sources (svelte-check, #1787)
+	@echo "$(BLUE)Type-checking frontend sources...$(NC)"
+	@cd cmd/quicbaas/frontend && npm run check
+
 .PHONY: test-frontend
-test-frontend: install-frontend ## Run frontend unit tests
+test-frontend: install-frontend check-frontend ## Run frontend type check and unit tests
 	@echo "$(BLUE)Running frontend tests...$(NC)"
 	@cd cmd/quicbaas/frontend && npm test
 	@echo "$(GREEN)Frontend tests passed$(NC)"
