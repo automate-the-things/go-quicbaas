@@ -25,8 +25,7 @@ go-qrdb (database layer)
   ├── pkg/seal/TenantBarrier            ← per-tenant namespaced encryption
   ├── pkg/seal/TenantKeyManager         ← per-tenant DEK envelope encryption
   ├── pkg/seal/ShareExchangeCoordinator ← cluster auto-unseal coordination
-  ├── pkg/dek/ClusterDEKManager         ← cluster-wide DEK with envelope encryption
-  └── pkg/dek/TenantDEKManager          ← per-tenant DEK isolation
+  └── pkg/dek/Keyring                   ← per-tenant DEK keyring (a record in the tenant's store)
         │
         ▼
 go-xkms (KMS layer)
@@ -48,8 +47,9 @@ Root Key (per node, sealed to strategy)
     │    └── DEK (derived via HKDF per epoch)
     │         └── Transparent encrypt/decrypt for all storage ops
     │
-    ├── Cluster DEK (go-qrdb/pkg/dek/ClusterDEKManager)
-    │    └── Tenant DEKs (go-qrdb/pkg/dek/TenantDEKManager)
+    ├── Tenant DEK keyring (go-qrdb/pkg/dek/Keyring) — stored under the tenant's
+    │    barrier (the system barrier for a prefix tenant); its keys are
+    │    independent random keys, not barrier epochs
     │
     ├── Shamir Shares (split for manual/auto unseal)
     │    └── ShareExchangeCoordinator for cluster auto-unseal
