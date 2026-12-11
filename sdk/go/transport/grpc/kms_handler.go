@@ -26,14 +26,13 @@ import (
 
 	apigrpc "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // kmsServicePrefix is the gRPC-style service identifier the SDK KMS client
-// routes through. The DEK SDK client routes through quicbaas.DEK, which the
-// server exposes as the DEKManagement proto service; both are handled here.
+// routes through. The DEK SDK client routes through quicbaas.DEK; the gRPC
+// transport serves no DEK verb, so DEK verbs use the REST transport.
 const (
 	kmsServicePrefix = "quicbaas.KMS"
 	dekServicePrefix = "quicbaas.DEK"
@@ -47,17 +46,17 @@ func isKMSService(svc string) bool {
 	return strings.HasPrefix(svc, kmsServicePrefix)
 }
 
-// isDEKService reports whether svc targets the quicbaas.DEK surface, which the
-// server registers as the DEKManagement proto service.
+// isDEKService reports whether svc targets the quicbaas.DEK surface. The
+// gRPC server no longer serves it; handleRequest answers Unimplemented.
 func isDEKService(svc string) bool {
 	return strings.HasPrefix(svc, dekServicePrefix)
 }
 
-// kmsHandler converts between the SDK KMS/DEK client structs and the generated
-// KeyManagement / Crypto / DEKManagement proto types. It delegates the actual
-// struct<->protobuf conversion and RPC to the pkg/api/grpc Client, which wraps
-// the transport's existing connection via NewClientWithConn so no second
-// connection is dialed and no conversion logic is forked.
+// kmsHandler converts between the SDK KMS client structs and the generated
+// KeyManagement / Crypto proto types (DEK verbs use the REST transport). It
+// delegates the actual struct<->protobuf conversion and RPC to the pkg/api/grpc
+// Client, which wraps the transport's existing connection via NewClientWithConn
+// so no second connection is dialed and no conversion logic is forked.
 type kmsHandler struct {
 	conn   *grpc.ClientConn
 	client *apigrpc.Client
@@ -78,10 +77,10 @@ func newKMSHandler(conn *grpc.ClientConn) (*kmsHandler, error) {
 type kmsHandlerFunc func(h *kmsHandler, ctx context.Context, req interface{}) (interface{}, error)
 
 // kmsHandlerMap maps method names to handler functions for O(1) dispatch. Every
-// method exposed by the KeyManagement / Crypto / DEKManagement proto services
-// (and wrapped by the pkg/api/grpc Client) is wired here; a method missing from
-// the map returns a clear unimplemented error rather than falling through to
-// the untyped conn.Invoke path, matching the certificate handler precedent.
+// method exposed by the KeyManagement / Crypto proto services (and wrapped by
+// the pkg/api/grpc Client) is wired here; DEK verbs use the REST transport. A
+// method missing from the map returns a clear unimplemented error rather than
+// falling through to the untyped conn.Invoke path, matching the certificate handler precedent.
 var kmsHandlerMap = map[string]kmsHandlerFunc{
 	// KeyManagement service.
 	"GenerateKey":             (*kmsHandler).handleGenerateKey,
@@ -105,19 +104,6 @@ var kmsHandlerMap = map[string]kmsHandlerFunc{
 	"UnwrapKey":               (*kmsHandler).handleUnwrapKey,
 	"GetSupportedAlgorithms":  (*kmsHandler).handleGetSupportedAlgorithms,
 	"BackendStatus":           (*kmsHandler).handleBackendStatus,
-
-	// DEKManagement service (reachable under both quicbaas.KMS and quicbaas.DEK).
-	"CreateDEK":               (*kmsHandler).handleCreateDEK,
-	"GetDEK":                  (*kmsHandler).handleGetDEK,
-	"ListDEKs":                (*kmsHandler).handleListDEKs,
-	"RotateDEK":               (*kmsHandler).handleRotateDEK,
-	"DeleteDEK":               (*kmsHandler).handleDeleteDEK,
-	"GetDEKStatus":            (*kmsHandler).handleGetDEKStatus,
-	"SetDefaultDEK":           (*kmsHandler).handleSetDefaultDEK,
-	"SetDEKSafety":            (*kmsHandler).handleSetDEKSafety,
-	"ClearDEKSafety":          (*kmsHandler).handleClearDEKSafety,
-	"StartReencryption":       (*kmsHandler).handleStartReencryption,
-	"GetReencryptionProgress": (*kmsHandler).handleGetReencryptionProgress,
 }
 
 // handleRequest routes a KMS/DEK request to the appropriate handler based on
@@ -438,172 +424,6 @@ func (h *kmsHandler) handleGetSupportedAlgorithms(ctx context.Context, _ interfa
 
 func (h *kmsHandler) handleBackendStatus(ctx context.Context, _ interface{}) (interface{}, error) {
 	return h.client.KMSBackendStatus(ctx)
-}
-
-// =============================================================================
-// DEKManagement handlers
-// =============================================================================
-
-func (h *kmsHandler) handleCreateDEK(ctx context.Context, req interface{}) (interface{}, error) {
-	if r, ok := req.(*service.CreateDEKRequest); ok {
-		return h.client.KMSCreateDEK(ctx, r)
-	}
-	sdkReq, ok := req.(*dekclient.CreateDEKRequest)
-	if !ok {
-		return nil, errors.NewInvalidInput("kmsHandler.handleCreateDEK",
-			"invalid request type, expected *dek.CreateDEKRequest")
-	}
-	return h.client.KMSCreateDEK(ctx, &service.CreateDEKRequest{
-		Path:           sdkReq.Path,
-		Algorithm:      stringToServiceKeyAlgorithm(sdkReq.Algorithm),
-		Description:    sdkReq.Description,
-		MaxOperations:  sdkReq.MaxOperations,
-		MaxBytes:       sdkReq.MaxBytes,
-		WarningPercent: sdkReq.WarningPercent,
-	})
-}
-
-func (h *kmsHandler) handleGetDEK(ctx context.Context, req interface{}) (interface{}, error) {
-	if r, ok := req.(*service.GetDEKRequest); ok {
-		return h.client.KMSGetDEK(ctx, r)
-	}
-	path, ok := stringFieldByName(req, "Path")
-	if !ok {
-		return nil, errors.NewInvalidInput("kmsHandler.handleGetDEK",
-			"invalid request type, expected struct with Path field")
-	}
-	return h.client.KMSGetDEK(ctx, &service.GetDEKRequest{Path: path})
-}
-
-func (h *kmsHandler) handleListDEKs(ctx context.Context, req interface{}) (interface{}, error) {
-	if r, ok := req.(*service.ListDEKsRequest); ok {
-		return h.client.KMSListDEKs(ctx, r)
-	}
-	sdkReq, ok := req.(*dekclient.ListDEKsRequest)
-	if !ok {
-		return nil, errors.NewInvalidInput("kmsHandler.handleListDEKs",
-			"invalid request type, expected *dek.ListDEKsRequest")
-	}
-	return h.client.KMSListDEKs(ctx, &service.ListDEKsRequest{
-		Prefix:    sdkReq.Prefix,
-		Recursive: sdkReq.Recursive,
-		Limit:     sdkReq.Limit,
-	})
-}
-
-func (h *kmsHandler) handleRotateDEK(ctx context.Context, req interface{}) (interface{}, error) {
-	if r, ok := req.(*service.RotateDEKRequest); ok {
-		return h.client.KMSRotateDEK(ctx, r)
-	}
-	sdkReq, ok := req.(*dekclient.RotateDEKRequest)
-	if !ok {
-		return nil, errors.NewInvalidInput("kmsHandler.handleRotateDEK",
-			"invalid request type, expected *dek.RotateDEKRequest")
-	}
-	return h.client.KMSRotateDEK(ctx, &service.RotateDEKRequest{
-		Path:       sdkReq.Path,
-		Background: sdkReq.Background,
-	})
-}
-
-func (h *kmsHandler) handleDeleteDEK(ctx context.Context, req interface{}) (interface{}, error) {
-	if r, ok := req.(*service.DeleteDEKRequest); ok {
-		return h.client.KMSDeleteDEK(ctx, r)
-	}
-	sdkReq, ok := req.(*dekclient.DeleteDEKRequest)
-	if !ok {
-		return nil, errors.NewInvalidInput("kmsHandler.handleDeleteDEK",
-			"invalid request type, expected *dek.DeleteDEKRequest")
-	}
-	return h.client.KMSDeleteDEK(ctx, &service.DeleteDEKRequest{
-		Path:      sdkReq.Path,
-		Force:     sdkReq.Force,
-		MigrateTo: sdkReq.MigrateTo,
-	})
-}
-
-func (h *kmsHandler) handleGetDEKStatus(ctx context.Context, req interface{}) (interface{}, error) {
-	if r, ok := req.(*service.GetDEKStatusRequest); ok {
-		return h.client.KMSGetDEKStatus(ctx, r)
-	}
-	path, ok := stringFieldByName(req, "Path")
-	if !ok {
-		return nil, errors.NewInvalidInput("kmsHandler.handleGetDEKStatus",
-			"invalid request type, expected struct with Path field")
-	}
-	return h.client.KMSGetDEKStatus(ctx, &service.GetDEKStatusRequest{Path: path})
-}
-
-func (h *kmsHandler) handleSetDefaultDEK(ctx context.Context, req interface{}) (interface{}, error) {
-	if r, ok := req.(*service.SetDefaultDEKRequest); ok {
-		return h.client.KMSSetDefaultDEK(ctx, r)
-	}
-	path, ok := stringFieldByName(req, "Path")
-	if !ok {
-		return nil, errors.NewInvalidInput("kmsHandler.handleSetDefaultDEK",
-			"invalid request type, expected struct with Path field")
-	}
-	return h.client.KMSSetDefaultDEK(ctx, &service.SetDefaultDEKRequest{Path: path})
-}
-
-func (h *kmsHandler) handleSetDEKSafety(ctx context.Context, req interface{}) (interface{}, error) {
-	if r, ok := req.(*service.SetDEKSafetyRequest); ok {
-		return h.client.KMSSetDEKSafety(ctx, r)
-	}
-	sdkReq, ok := req.(*dekclient.SetDEKSafetyRequest)
-	if !ok {
-		return nil, errors.NewInvalidInput("kmsHandler.handleSetDEKSafety",
-			"invalid request type, expected *dek.SetDEKSafetyRequest")
-	}
-	return h.client.KMSSetDEKSafety(ctx, &service.SetDEKSafetyRequest{
-		Path:           sdkReq.Path,
-		MaxOperations:  sdkReq.MaxOperations,
-		MaxBytes:       sdkReq.MaxBytes,
-		WarningPercent: sdkReq.WarningPercent,
-	})
-}
-
-func (h *kmsHandler) handleClearDEKSafety(ctx context.Context, req interface{}) (interface{}, error) {
-	if r, ok := req.(*service.ClearDEKSafetyRequest); ok {
-		return h.client.KMSClearDEKSafety(ctx, r)
-	}
-	path, ok := stringFieldByName(req, "Path")
-	if !ok {
-		return nil, errors.NewInvalidInput("kmsHandler.handleClearDEKSafety",
-			"invalid request type, expected struct with Path field")
-	}
-	return h.client.KMSClearDEKSafety(ctx, &service.ClearDEKSafetyRequest{Path: path})
-}
-
-// handleStartReencryption accepts the service request the SDK DEK client
-// already builds for this verb.
-func (h *kmsHandler) handleStartReencryption(ctx context.Context, req interface{}) (interface{}, error) {
-	r, ok := req.(*service.StartReencryptionRequest)
-	if !ok {
-		return nil, errors.NewInvalidInput("kmsHandler.handleStartReencryption",
-			"invalid request type, expected *service.StartReencryptionRequest")
-	}
-	return h.client.KMSStartReencryption(ctx, r)
-}
-
-// handleGetReencryptionProgress accepts the service request the SDK DEK
-// client already builds for this verb.
-func (h *kmsHandler) handleGetReencryptionProgress(ctx context.Context, req interface{}) (interface{}, error) {
-	r, ok := req.(*service.GetReencryptionProgressRequest)
-	if !ok {
-		return nil, errors.NewInvalidInput("kmsHandler.handleGetReencryptionProgress",
-			"invalid request type, expected *service.GetReencryptionProgressRequest")
-	}
-	resp, err := h.client.KMSGetReencryptionProgress(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	// The proto ReencryptionProgress has no status field: the server sends
-	// the progress status as the response's top-level status.
-	if resp != nil && resp.Progress != nil && resp.Progress.Status == "" {
-		resp.Progress.Status = resp.Status
-	}
-	return resp, nil
 }
 
 // =============================================================================

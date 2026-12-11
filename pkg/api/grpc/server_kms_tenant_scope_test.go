@@ -30,7 +30,6 @@ import (
 // kmsTenantServers are the two gRPC servers that serve KMS verbs.
 type kmsTenantServers struct {
 	kms *KMSServer
-	dek *DEKServer
 }
 
 // kmsTenantVerb is one KMS verb called on gRPC with a key name or DEK path.
@@ -41,7 +40,7 @@ type kmsTenantVerb struct {
 }
 
 func kmsTenantVerbs() []kmsTenantVerb {
-	key, signing, dek := kmstenant.KeyName, kmstenant.SigningKeyName, kmstenant.DEKPath
+	key, signing := kmstenant.KeyName, kmstenant.SigningKeyName
 	return []kmsTenantVerb{
 		{"GetKey", key, func(s kmsTenantServers, ctx context.Context, id string) error {
 			_, err := s.kms.GetKey(ctx, &pb.GetKeyRequest{KeyId: id})
@@ -115,34 +114,6 @@ func kmsTenantVerbs() []kmsTenantVerb {
 			_, err := s.kms.ClearKeySafety(ctx, &pb.ClearKeySafetyRequest{KeyId: id})
 			return err
 		}},
-		{"GetDEK", dek, func(s kmsTenantServers, ctx context.Context, id string) error {
-			_, err := s.dek.GetDEK(ctx, &pb.GetDEKRequest{Path: id})
-			return err
-		}},
-		{"RotateDEK", dek, func(s kmsTenantServers, ctx context.Context, id string) error {
-			_, err := s.dek.RotateDEK(ctx, &pb.RotateDEKRequest{Path: id})
-			return err
-		}},
-		{"DeleteDEK", dek, func(s kmsTenantServers, ctx context.Context, id string) error {
-			_, err := s.dek.DeleteDEK(ctx, &pb.DeleteDEKRequest{Path: id, Force: true})
-			return err
-		}},
-		{"GetDEKStatus", dek, func(s kmsTenantServers, ctx context.Context, id string) error {
-			_, err := s.dek.GetDEKStatus(ctx, &pb.GetDEKStatusRequest{Path: id})
-			return err
-		}},
-		{"SetDefaultDEK", dek, func(s kmsTenantServers, ctx context.Context, id string) error {
-			_, err := s.dek.SetDefaultDEK(ctx, &pb.SetDefaultDEKRequest{Path: id})
-			return err
-		}},
-		{"SetDEKSafety", dek, func(s kmsTenantServers, ctx context.Context, id string) error {
-			_, err := s.dek.SetDEKSafety(ctx, &pb.SetDEKSafetyRequest{Path: id, MaxOperations: 1000})
-			return err
-		}},
-		{"ClearDEKSafety", dek, func(s kmsTenantServers, ctx context.Context, id string) error {
-			_, err := s.dek.ClearDEKSafety(ctx, &pb.ClearDEKSafetyRequest{Path: id})
-			return err
-		}},
 	}
 }
 
@@ -171,7 +142,6 @@ func TestKMSServer_TenantBGetsNotFoundForTenantAKey(t *testing.T) {
 				svc := kmstenant.NewService(t)
 				servers := kmsTenantServers{
 					kms: NewKMSServerWithService(nil, svc, log),
-					dek: NewDEKServer(svc, log),
 				}
 				ctx := contextWithAuthorizedSubject(context.Background(), &platformtoken.AuthorizedContext{
 					Subject: "caller", TenantID: tc.tenant,
