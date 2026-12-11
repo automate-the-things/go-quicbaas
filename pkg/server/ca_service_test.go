@@ -20,6 +20,7 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -40,6 +41,7 @@ func TestNewCAService_IssuesThroughTheProductPath(t *testing.T) {
 	}
 
 	resp, err := svc.IssueCertificate(context.Background(), &xkmstransport.IssueCertificateRequest{
+		TenantID:     qrdbsdk.SystemTenantID,
 		CommonName:   "node.example",
 		Organization: "Fixtures",
 		SANs:         []string{"DNS:node.example", "IP:127.0.0.1"},
