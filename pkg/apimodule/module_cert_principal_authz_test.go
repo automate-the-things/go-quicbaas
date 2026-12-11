@@ -82,8 +82,7 @@ func agentPeerCert(t *testing.T, tenantID, commonName string) *x509.Certificate 
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	spiffeID, err := url.Parse("spiffe://burnin.example.internal/tenant/" +
-		tenantID + "/user/" + commonName)
+	spiffeID, err := url.Parse("spiffe://" + tenantID + "/svc/" + commonName)
 	if err != nil {
 		t.Fatalf("parse spiffe id: %v", err)
 	}
@@ -92,7 +91,7 @@ func agentPeerCert(t *testing.T, tenantID, commonName string) *x509.Certificate 
 		Subject: pkix.Name{
 			CommonName:         commonName,
 			Organization:       []string{tenantID},
-			OrganizationalUnit: []string{"agents"},
+			OrganizationalUnit: []string{tenantID},
 		},
 		NotBefore:   time.Now().Add(-time.Hour),
 		NotAfter:    time.Now().Add(24 * time.Hour),
