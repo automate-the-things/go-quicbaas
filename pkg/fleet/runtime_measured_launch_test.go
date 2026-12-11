@@ -12,8 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
-	xkmstpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
-	"github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
@@ -40,7 +39,7 @@ func (f *measuredLaunchTPM) value(pcr int) []byte {
 	return make([]byte, sha256.Size)
 }
 
-func (f *measuredLaunchTPM) Quote(pcrs []uint, nonce []byte) (xkmstpm2.Quote, error) {
+func (f *measuredLaunchTPM) Quote(pcrs []uint, nonce []byte) (xkmssdk.Quote, error) {
 	f.mu.Lock()
 	values := make(map[uint32][]byte, len(pcrs))
 	for _, i := range pcrs {
@@ -49,19 +48,19 @@ func (f *measuredLaunchTPM) Quote(pcrs []uint, nonce []byte) (xkmstpm2.Quote, er
 	f.mu.Unlock()
 	quote, err := attestationtest.SignQuote(f.ak, values, nonce)
 	if err != nil {
-		return xkmstpm2.Quote{}, err
+		return xkmssdk.Quote{}, err
 	}
-	return xkmstpm2.Quote{Quoted: quote.Attest, Signature: quote.Signature, Nonce: nonce}, nil
+	return xkmssdk.Quote{Quoted: quote.Attest, Signature: quote.Signature, Nonce: nonce}, nil
 }
 
-func (f *measuredLaunchTPM) ReadPCRs(list []uint) ([]xkmstpm2.PCRBank, error) {
+func (f *measuredLaunchTPM) ReadPCRs(list []uint) ([]xkmssdk.PCRBank, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	bank := xkmstpm2.PCRBank{Algorithm: "sha256"}
+	bank := xkmssdk.PCRBank{Algorithm: "sha256"}
 	for _, i := range list {
-		bank.PCRs = append(bank.PCRs, xkmstpm2.PCR{ID: int32(i), Value: append([]byte(nil), f.value(int(i))...)})
+		bank.PCRs = append(bank.PCRs, xkmssdk.PCR{ID: int32(i), Value: append([]byte(nil), f.value(int(i))...)})
 	}
-	return []xkmstpm2.PCRBank{bank}, nil
+	return []xkmssdk.PCRBank{bank}, nil
 }
 
 func (f *measuredLaunchTPM) ExtendPCR(pcr int, _ string, data []byte) error {
@@ -81,8 +80,8 @@ func (f *measuredLaunchTPM) IAKCertificate() (*x509.Certificate, error) {
 	return f.ak.Certificate, nil
 }
 
-func (f *measuredLaunchTPM) IAKAttributes() (*types.KeyAttributes, error) {
-	return &types.KeyAttributes{TPMAttributes: &types.TPMAttributes{HashAlg: tpm2.TPMAlgSHA256}}, nil
+func (f *measuredLaunchTPM) IAKAttributes() (*xkmssdk.KeyAttributes, error) {
+	return &xkmssdk.KeyAttributes{TPMAttributes: &xkmssdk.TPMAttributes{HashAlg: tpm2.TPMAlgSHA256}}, nil
 }
 
 func (f *measuredLaunchTPM) extendCount() int {

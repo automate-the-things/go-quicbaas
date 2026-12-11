@@ -75,8 +75,7 @@ GOLINT = $(shell go env GOPATH)/bin/golangci-lint
 # SHELLCHECK_VERSION (with its tarball digests), SERENA_VERSION, GOPLS_VERSION,
 # GO_TOOL_DEPENDENCY_FLOORS (what gopls and gosec are built with),
 # SERENA_DEPENDENCY_FLOORS (what serena's own uv tool environment is built
-# with), NPM_BUNDLED_DEPENDENCY_FLOORS (what the image's npm bundles in place
-# of its own vulnerable copies), OPENCODE_VERSION (with its tarball digests) and PROTOC_VERSION /
+# with), OPENCODE_VERSION (with its tarball digests) and PROTOC_VERSION /
 # PROTOC_GEN_GO_VERSION / PROTOC_GEN_GO_GRPC_VERSION (with protoc's tarball
 # digests) are included above from pkg/version/toolchain.mk, the repository's
 # only copy of them. `make install-tools` installs them, CI reads
@@ -1518,7 +1517,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 	@MAKE='$(MAKE)' sh scripts/touched-packages_test.sh
 
 .PHONY: check-ci-image-cache
-# scripts/ci-image-cache_test.sh drives scripts/ci-image-cache.sh v5 against
+# scripts/ci-image-cache_test.sh drives scripts/ci-image-cache.sh v6 against
 # stub make, docker and curl binaries, without a daemon, a registry or the
 # network: on github.com, pull resolves ghcr.io/<owner>/<repo>/toolchain by
 # digest with GHCR_TOKEN and publish runs only on a push to main; on a forge,
@@ -1531,7 +1530,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 # down through the integration compose file. scripts/ci-buildx-builder_test.sh
 # proves the self-hosted image builder pins BuildKit by digest, is named per
 # job, and is removed at the end of every job that creates it, even on failure.
-check-ci-image-cache: ## Prove ci-image-cache.sh v5's ghcr.io pull/publish and forge paths against stub make, docker and curl
+check-ci-image-cache: ## Prove ci-image-cache.sh v6's ghcr.io pull/publish and forge paths against stub make, docker and curl
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
@@ -2938,7 +2937,11 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 		echo "$(YELLOW)  - Or run: sudo apt-get install docker-compose-plugin$(NC)"; \
 		exit 1; \
 	fi
-	@$(MAKE) --no-print-directory docker-build-integration-image
+	@if $(DOCKER) image inspect '$(INTEGRATION_IMAGE)' >/dev/null 2>&1; then \
+		echo "the daemon holds $(INTEGRATION_IMAGE); no build"; \
+	else \
+		$(MAKE) --no-print-directory docker-build-integration-image; \
+	fi
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@START_TIME=$$(date +%s); \
 	COMPOSE_FILE="test/integration/docker-compose.integration.yml"; \
@@ -4362,7 +4365,6 @@ build-worker-image: ## Build the Software Factory worker image (quicbaas-softwar
 		--build-arg NODE_SHA256_X86_64=$(NODE_SHA256_X86_64) \
 		--build-arg NODE_SHA256_AARCH64=$(NODE_SHA256_AARCH64) \
 		--build-arg NPM_VERSION=$(NPM_VERSION) \
-		--build-arg NPM_BUNDLED_DEPENDENCY_FLOORS="$(NPM_BUNDLED_DEPENDENCY_FLOORS)" \
 		--build-arg UV_VERSION=$(UV_VERSION) \
 		--build-arg UV_SHA256_X86_64=$(UV_SHA256_X86_64) \
 		--build-arg UV_SHA256_AARCH64=$(UV_SHA256_AARCH64) \
@@ -6123,7 +6125,9 @@ deps-check: ## Fail when a direct dependency is behind its latest release withou
 # gives a new tag and never reuses a stale image. GO_VERSION and GO_IMAGE_DIGEST reach
 # the compose file from pkg/version/toolchain.mk; private modules reach the
 # build through the gomodauth secret (docs/testing/private-modules.md), and the
-# fleet's module cache through DEVCACHE_GOPROXY (devops.md section 2a).
+# fleet's module cache through DEVCACHE_GOPROXY (devops.md section 2a) as the
+# goproxy secret, never a build argument: a build argument is recorded in the
+# image history, and scripts/ci-image-history.sh refuses a private address there.
 DEVCONTAINER_DIR := build/docker/devcontainer
 DEVCONTAINER_REPO := $(APP_NAME)-devcontainer
 DEVCONTAINER_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile pkg/version/toolchain.mk go.mod go.sum sdk/go/go.mod sdk/go/go.sum \
@@ -6141,23 +6145,28 @@ DEVCONTAINER_COMPOSE = TOOLCHAIN_IMAGE='$(TOOLCHAIN_IMAGE)' \
 	INTEGRATION_IMAGE='$(INTEGRATION_IMAGE)' QUICBAAS_INTEGRATION_IMAGE='$(INTEGRATION_IMAGE)' \
 	INTEGRATION_BUILD_TAGS='$(strip $(INTEGRATION_BUILD_TAGS))' \
 	GO_VERSION='$(GO_VERSION)' GO_IMAGE_DIGEST='$(GO_IMAGE_DIGEST)' \
-	GO_BUILD_PROXY="$${DEVCACHE_GOPROXY:-}" \
+	DEVCONTAINER_GOPROXY_FILE="$${devcontainer_goproxy:-/dev/null}" \
 	GOMODAUTH_ENV='$(GOMODAUTH_ENV)' RUN_UID="$$(id -u)" RUN_GID="$$(id -g)" \
 	$(DOCKER) compose -f $(DEVCONTAINER_DIR)/compose.yaml
 # The plain `docker build` arguments compose.yaml's x-build gives every
-# service: the repository root as context, the Dockerfile, the build args and
-# the gomodauth secret (the included integration compose file's).
+# service: the repository root as context, the Dockerfile, the build args, the
+# gomodauth secret (the included integration compose file's) and the goproxy
+# secret.
 DEVCONTAINER_DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build -f $(DEVCONTAINER_DIR)/Dockerfile \
 	--build-arg GO_VERSION='$(GO_VERSION)' --build-arg GO_IMAGE_DIGEST='$(GO_IMAGE_DIGEST)' \
-	--build-arg GO_BUILD_PROXY="$${DEVCACHE_GOPROXY:-}" \
-	--secret id=gomodauth,src='$(GOMODAUTH_ENV)'
+	--secret id=gomodauth,src='$(GOMODAUTH_ENV)' \
+	--secret id=goproxy,src="$$devcontainer_goproxy"
 # Builds the named compose services with the module credentials staged for the
-# build only, unless CI handed them over in MODULE_ENV_FILE. A docker without
+# build only, unless CI handed them over in MODULE_ENV_FILE, and the module
+# cache's address (DEVCACHE_GOPROXY, empty when unset) in a private temporary
+# file the EXIT trap deletes. A docker without
 # the compose plugin (#2503) builds each service with plain `docker build`,
 # with the target, build args, secret and tag compose.yaml gives it. On both
 # paths the toolchain image is skipped when the daemon already holds its tag.
-DEVCONTAINER_BUILD = $(if $(strip $(MODULE_ENV_FILE)),,trap '$(GOMODAUTH_CLEAR)' EXIT; \
-	$(MAKE) --no-print-directory stage-gomodauth;) \
+DEVCONTAINER_BUILD = devcontainer_goproxy=$$(mktemp) || exit 1; \
+	trap 'rm -f -- "$$devcontainer_goproxy"; $(GOMODAUTH_CLEAR)' EXIT; \
+	printf '%s' "$${DEVCACHE_GOPROXY:-}" > "$$devcontainer_goproxy"; \
+	$(if $(strip $(MODULE_ENV_FILE)),,$(MAKE) --no-print-directory stage-gomodauth;) \
 	devcontainer_build() { \
 		svcs=; \
 		for svc in "$$@"; do \
@@ -6187,6 +6196,13 @@ DEVCONTAINER_BUILD = $(if $(strip $(MODULE_ENV_FILE)),,trap '$(GOMODAUTH_CLEAR)'
 .PHONY: toolchain-image
 toolchain-image: ## Print the toolchain image tag, hashed from the files it is built from
 	@echo "$(TOOLCHAIN_IMAGE)"
+
+# ci-template v1.85.0: the integration image's tag (IT_IMAGE in CI), which
+# scripts/ci-image-cache.sh saves and loads when the integration-image job
+# hands its one build to the integration shards.
+.PHONY: it-image
+it-image: ## Print the integration image tag
+	@echo "$(INTEGRATION_IMAGE)"
 
 .PHONY: docker-build
 docker-build: ## Build both devcontainer images, toolchain and integration
