@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # Software Factory worker
 #
 # The image a project binding's `worker.image` names. It is where an sdlc
