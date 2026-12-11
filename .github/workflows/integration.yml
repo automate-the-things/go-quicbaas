@@ -30,8 +30,9 @@ jobs:
     outputs:
       runner_docker: ${{ steps.runner.outputs.runner_docker }}
     steps:
-      # The selection follows ci.yml's step of the same name: v1.62 overflow,
-      # v1.63 main-only labels and v1.64 CI_RUNNER_POOL, byte for byte.
+      # The selection follows ci.yml's step of the same name: hosted first
+      # (v1.85.2), the v1.86.0 hosted-backlog rule, v1.63 main-only labels
+      # and v1.64 CI_RUNNER_POOL, byte for byte.
       - name: Balanced runner pool (ruling 1137)
         id: runner
         env:
@@ -45,7 +46,8 @@ jobs:
           JOB_TOKEN: ${{ github.token }}
           HS: ${{ vars.CI_HOSTED_SHARE }}
           PRIVATE: ${{ github.event.repository.private }}
-          WAIT_LIMIT: 600
+          OW: 90                                              # v1.86.0: the wait that makes a hosted backlog
+          RUN_D: 31  # v1.85.2 CUSTOMIZE (go-quicbaas): this run's bigdisk-docker jobs that can run at once (35 legs on a push to main; Integration's 8 held to 4 by max-parallel)
           C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
@@ -176,8 +178,8 @@ jobs:
           if whole "$HS"; then
             HS=$((10#$HS))
           else
-            echo "::warning::runner selection: CI_HOSTED_SHARE='$HS' is unset, 0 or not a whole number; HS=12 until the Infra Department sets it (ci-template v1.54, ruling 1137)"
-            HS=12
+            echo "::warning::runner selection: CI_HOSTED_SHARE='$HS' is unset, 0 or not a whole number; HS=150 until the Infra Department sets it (ci-template v1.86.0)"
+            HS=150
           fi
           # get <url> <file>: 0 on a 200 reply, saved in <file>; the answer in
           # CODE. The token reaches curl as a header from a file descriptor.
@@ -225,7 +227,8 @@ jobs:
           # self-hosted (both kinds) ones; W1, W2: the seconds the oldest
           # queued bigdisk and bigdisk-docker job has waited (0 for none,
           # v1.62). A job of this run is not counted.
-          read -r H S1 S2 HQ SQ W1 W2 < <(jq -rs --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
+          # v1.86.0: HW, the seconds the oldest queued hosted job has waited.
+          read -r H S1 S2 HQ SQ W1 W2 HW < <(jq -rs --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
               [.[] | select(.run_id != $run and (.status == "queued" or .status == "in_progress"))
                    | (.labels // []) as $l
                    | {q: (.status == "queued"),
@@ -240,30 +243,37 @@ jobs:
               [n(.p == "h"), n(.p == "s1"), n(.p == "s2"), n(.p == "h" and .q),
                n((.p == "s1" or .p == "s2") and .q),
                ([$j[] | select(.p == "s1" and .q) | .w] | max // 0),
-               ([$j[] | select(.p == "s2" and .q) | .w] | max // 0)]
+               ([$j[] | select(.p == "s2" and .q) | .w] | max // 0),
+               ([$j[] | select(.p == "h" and .q) | .w] | max // 0)]
               | map(tostring) | join(" ")' "$RUNNER_TEMP/sel-jobs.jsonl") || hosted "the job list could not be counted"
-          [ -n "${W2:-}" ] || hosted "the job list could not be counted"
+          [ -n "${HW:-}" ] || hosted "the job list could not be counted"
           echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued); oldest queued bigdisk ${W1}s, bigdisk-docker ${W2}s"
           # v1.59: a short listing is a lower bound; still choose.
           [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound and the choice below uses them (ci-template v1.59)"
           pick=hosted hfull=0 sfull=0
           [ "$H" -lt "$HS" ] || hfull=1
-          { [ "$S1" -lt "$C1" ] && [ "$S2" -lt "$C2" ]; } || sfull=1
-          if [ "$hfull" = 1 ] && [ "$sfull" = 1 ]; then
+          [[ "${RUN_D:-}" =~ ^[0-9]{1,3}$ ]] || RUN_D=1
+          { [ "$S1" -lt "$C1" ] && [ $((S2 + 10#$RUN_D)) -le "$C2" ] && [ "$SQ" -eq 0 ]; } || sfull=1
+          # v1.86.0 (owner, 12-10): a hosted backlog is a hosted job of this
+          # repository queued past OW seconds at its hosted share; with no
+          # self-hosted job queued that long it keeps the run hosted, never
+          # the Dells: the hosted limit ramps only while hosted jobs wait.
+          # Public repositories only.
+          [[ "${OW:-}" =~ ^[0-9]{1,6}$ ]] || OW=90
+          hback=0 sback=0
+          [ "$HW" -gt "$OW" ] && [ "$hfull" = 1 ] && hback=1
+          { [ "$W1" -gt "$OW" ] || [ "$W2" -gt "$OW" ]; } && sback=1
+          if [ "${PRIVATE:-}" = false ] && [ "$hback" = 1 ] && [ "$sback" = 0 ]; then
+            why="hosted backlogged (v1.86.0): the oldest queued hosted job waited ${HW}s, past ${OW}s, and no self-hosted job waits past it; the run joins the hosted queue, whose limit ramps only while hosted jobs wait (hosted $H of $HS; bigdisk $S1 of $C1, bigdisk-docker $S2 of $C2)"
+          elif [ "$hfull" = 1 ] && [ "$sfull" = 1 ]; then
             [ "$SQ" -le "$HQ" ] && pick=self
             why="both pools full: hosted $HQ queued, self-hosted $SQ queued"
           elif [ "$hfull" = 1 ]; then
             pick=self; why="the hosted pool is full ($H of $HS)"
           elif [ "$sfull" = 1 ]; then
-            why="the self-hosted pool is full (bigdisk $S1 of $C1, bigdisk-docker $S2 of $C2)"
-          elif [ "${PRIVATE:-}" = false ] && { [ "$W1" -gt "$WAIT_LIMIT" ] || [ "$W2" -gt "$WAIT_LIMIT" ]; }; then
-            # v1.62 overflow: a self-hosted wait past WAIT_LIMIT with a free
-            # hosted slot goes hosted (public repositories, no spend).
-            why="overflow: the oldest queued self-hosted job waited past ${WAIT_LIMIT}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and hosted has a free slot ($H of $HS) (ci-template v1.62)"
+            why="the self-hosted pool is full (bigdisk $S1 of $C1, bigdisk-docker $S2 and this run's $RUN_D of $C2, $SQ self-hosted queued)"
           else
-            # self-hosted use, max(S1/C1, S2/C2), at or below hosted use H/HS.
-            [ $((S1 * HS)) -le $((H * C1)) ] && [ $((S2 * HS)) -le $((H * C2)) ] && pick=self
-            why="use hosted $H/$HS, bigdisk $S1/$C1, bigdisk-docker $S2/$C2"
+            why="hosted first (ruling 1914): hosted $H/$HS, bigdisk $S1/$C1, bigdisk-docker $S2/$C2"
           fi
           if [ "$pick" = self ]; then
             echo "::notice::runner selection: $why; this run's jobs run on the Dells (bigdisk, bigdisk-docker) (ci-template v1.54, ruling 1137)"
@@ -272,6 +282,10 @@ jobs:
             echo "::notice::runner selection: $why; this run's jobs take the GitHub-hosted default, ubuntu-latest (ci-template v1.54, ruling 1137)"
             emit "$HOSTED" "$HOSTED"
           fi
+
+      # v1.34: the full history for the changed-files diff. No credential is
+      # left in the checkout. CUSTOMIZE: scripts/docs-only.sh diffs the local
+      # history, so every event takes the full history.
 
   integration-test:
     name: Integration Tests

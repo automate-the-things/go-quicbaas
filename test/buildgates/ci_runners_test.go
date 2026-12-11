@@ -471,6 +471,7 @@ var jobRunners = map[string]string{
 	"integration":          overflowRunnerDocker,
 	"gitleaks":             hostedRunner,
 	"ci-gate":              overflowRunnerGate,
+	"queue-sweep":          hostedRunner, // ci-template v1.86.0: API calls only
 }
 
 // jobRunnerProblems lists each ci.yml job whose runs-on is not its jobRunners
@@ -1379,9 +1380,11 @@ func TestRunnerSelect(t *testing.T) {
 		"SERVER": "https://github.com", "API": selectAPI, "RUN_ID": strconv.Itoa(runID), "JOB_TOKEN": "job-token",
 		"HS": strconv.Itoa(hs), "C1": strconv.Itoa(units), "C2": strconv.Itoa(units),
 		"EVENT": "push", "REF": "refs/heads/main", "REPO": "o/r", "HEAD_REPO": "",
-		// v1.62: a private repository never overflows to hosted, so the cases
-		// below keep the v1.60 choice.
-		"PRIVATE": "true", "WAIT_LIMIT": "600",
+		// v1.85.2 (ruling 1914): hosted first; the Dells take a run only when
+		// hosted is at its share, and are full when S2 plus this run's RUN_D
+		// bigdisk-docker jobs passes C2 or a self-hosted job is queued. RUN_D 1
+		// keeps C2=4 meaningful in the cases below.
+		"PRIVATE": "true", "RUN_D": "1",
 		// v1.63: with neither main-only label set, a push to main keeps the
 		// v1.62 choice. v1.67: with CI_QUEUE_RUNNER_LABEL (QL) unset, no
 		// self-hosted list takes a queue label; runner-select-tests.py part Q
@@ -1467,30 +1470,37 @@ func TestRunnerSelect(t *testing.T) {
 		notCall  string // no called URL contains it
 		noCall   bool
 	}{
-		// Both pools below their limit: the lower use wins, a tie goes to the Dells.
-		{name: "an idle repository: a tie goes to the Dells", fix: load(), overflow: true, notice: "use hosted 0/12, bigdisk 0/4, bigdisk-docker 0/4; " + toDells},
-		{name: "hosted busier than the Dells", fix: load(h(3, "in_progress")), overflow: true, notice: "use hosted 3/12, bigdisk 0/4, bigdisk-docker 0/4; " + toDells},
-		{name: "equal use: a tie goes to the Dells", fix: load(h(3, "in_progress"), s1(1, "in_progress")), overflow: true, notice: toDells},
+		// v1.85.2: both pools below their limit: hosted first (the v1.54
+		// comparison of use, a tie to the Dells, is gone).
+		{name: "an idle repository goes hosted", fix: load(), notice: "hosted first (ruling 1914): hosted 0/12, bigdisk 0/4, bigdisk-docker 0/4; " + toHosted},
+		{name: "hosted busier than the Dells, below its share", fix: load(h(3, "in_progress")), notice: "hosted first (ruling 1914): hosted 3/12, bigdisk 0/4, bigdisk-docker 0/4; " + toHosted},
+		{name: "equal use goes hosted", fix: load(h(3, "in_progress"), s1(1, "in_progress")), notice: toHosted},
 		{name: "the Dells busier than hosted", fix: load(h(1, "in_progress"), s1(1, "in_progress")), notice: toHosted},
-		{name: "both kinds below hosted use", fix: load(h(6, "in_progress"), s1(1, "in_progress"), s2(1, "in_progress")), overflow: true, notice: toDells},
-		{name: "bigdisk-docker alone at hosted use: a tie goes to the Dells", fix: load(h(6, "in_progress"), s2(2, "in_progress")), overflow: true, notice: toDells},
+		{name: "both kinds below hosted use goes hosted", fix: load(h(6, "in_progress"), s1(1, "in_progress"), s2(1, "in_progress")), notice: toHosted},
+		{name: "bigdisk-docker alone at hosted use goes hosted", fix: load(h(6, "in_progress"), s2(2, "in_progress")), notice: toHosted},
 		{name: "bigdisk-docker alone above hosted use", fix: load(h(6, "in_progress"), s2(3, "in_progress")), notice: toHosted},
-		{name: "queued jobs count as use", fix: load(h(3, "queued")), overflow: true, notice: "use hosted 3/12"},
-		{name: "completed jobs are not counted", fix: load(h(hs, "completed"), s1(units, "completed")), overflow: true, notice: "use hosted 0/12, bigdisk 0/4"},
-		{name: "a self-hosted job off bigdisk is not counted", fix: load(h(1, "in_progress"), repeatJob(units, selJob(4, "in_progress", time.Minute, "self-hosted", "ci-gate"))), overflow: true, notice: "bigdisk 0/4, bigdisk-docker 0/4"},
-		{name: "this run's own jobs are not counted", fix: load(repeatJob(hs, selJob(runID, "queued", time.Hour, hosted))), overflow: true, notice: "use hosted 0/12", notCall: "/runs/1000/jobs"},
+		{name: "queued jobs count as use", fix: load(h(3, "queued")), notice: "hosted first (ruling 1914): hosted 3/12"},
+		{name: "completed jobs are not counted", fix: load(h(hs, "completed"), s1(units, "completed")), notice: "hosted first (ruling 1914): hosted 0/12, bigdisk 0/4"},
+		{name: "a self-hosted job off bigdisk is not counted", fix: load(h(1, "in_progress"), repeatJob(units, selJob(4, "in_progress", time.Minute, "self-hosted", "ci-gate"))), notice: "bigdisk 0/4, bigdisk-docker 0/4"},
+		{name: "this run's own jobs are not counted", fix: load(repeatJob(hs, selJob(runID, "queued", time.Hour, hosted))), notice: "hosted first (ruling 1914): hosted 0/12", notCall: "/runs/1000/jobs"},
 		// One pool full: the other pool.
 		{name: "the hosted pool full", fix: hostedFull, overflow: true, notice: "the hosted pool is full (12 of 12); " + toDells},
-		{name: "bigdisk full", fix: load(h(11, "in_progress"), s1(units, "in_progress")), notice: "the self-hosted pool is full (bigdisk 4 of 4, bigdisk-docker 0 of 4); " + toHosted},
-		{name: "bigdisk-docker full", fix: load(h(11, "in_progress"), s2(units, "in_progress")), notice: "the self-hosted pool is full (bigdisk 0 of 4, bigdisk-docker 4 of 4)"},
+		{name: "bigdisk full", fix: load(h(11, "in_progress"), s1(units, "in_progress")), notice: "the self-hosted pool is full (bigdisk 4 of 4, bigdisk-docker 0 and this run's 1 of 4, 0 self-hosted queued); " + toHosted},
+		{name: "bigdisk-docker full", fix: load(h(11, "in_progress"), s2(units, "in_progress")), notice: "the self-hosted pool is full (bigdisk 0 of 4, bigdisk-docker 4 and this run's 1 of 4, 0 self-hosted queued)"},
+		// v1.85.2: this run's RUN_D bigdisk-docker jobs count against C2, and
+		// a queued self-hosted job of this repository marks the Dells full.
+		{name: "bigdisk-docker plus this run's jobs past C2", env: map[string]string{"RUN_D": "2"}, fix: load(h(hs, "in_progress"), h(1, "queued"), s2(3, "in_progress")), notice: "both pools full: hosted 1 queued, self-hosted 0 queued; " + toDells, overflow: true},
+		{name: "a queued self-hosted job marks the Dells full", fix: load(h(3, "in_progress"), s1(1, "queued")), notice: "the self-hosted pool is full (bigdisk 1 of 4, bigdisk-docker 0 and this run's 1 of 4, 1 self-hosted queued); " + toHosted},
 		// Both full: fewer queued wins, a tie goes to the Dells.
 		{name: "both full, hosted more queued", fix: load(h(hs, "in_progress"), h(2, "queued"), s1(units, "in_progress"), s2(1, "queued")), overflow: true, notice: "both pools full: hosted 2 queued, self-hosted 1 queued; " + toDells},
 		{name: "both full, the Dells more queued", fix: load(h(hs, "in_progress"), h(1, "queued"), s1(units, "in_progress"), s1(1, "queued"), s2(2, "queued")), notice: "both pools full: hosted 1 queued, self-hosted 3 queued; " + toHosted},
 		{name: "both full, a tie goes to the Dells", fix: load(h(hs, "in_progress"), s1(units, "in_progress")), overflow: true, notice: "both pools full: hosted 0 queued, self-hosted 0 queued"},
 		// The limits.
-		{name: "CI_HOSTED_SHARE unset is 12", env: map[string]string{"HS": ""}, fix: hostedFull, overflow: true, warning: "CI_HOSTED_SHARE='' is unset, 0 or not a whole number; HS=12", notice: "the hosted pool is full (12 of 12)"},
+		// ci-template v1.86.0: an unset share is 150, not 12, so 12 hosted
+		// jobs no longer fill the hosted pool.
+		{name: "CI_HOSTED_SHARE unset is 150", env: map[string]string{"HS": ""}, fix: hostedFull, warning: "CI_HOSTED_SHARE='' is unset, 0 or not a whole number; HS=150", notice: "hosted first (ruling 1914): hosted 12/150, bigdisk 0/4, bigdisk-docker 0/4; " + toHosted},
 		{name: "CI_HOSTED_SHARE with a leading zero is decimal", env: map[string]string{"HS": "08"}, fix: load(h(8, "in_progress")), overflow: true, notice: "the hosted pool is full (8 of 8)"},
-		{name: "CI_HOSTED_SHARE over 6 digits", env: map[string]string{"HS": "1234567"}, fix: hostedFull, overflow: true, warning: "CI_HOSTED_SHARE='1234567'"},
+		{name: "CI_HOSTED_SHARE over 6 digits", env: map[string]string{"HS": "1234567"}, fix: hostedFull, warning: "CI_HOSTED_SHARE='1234567'", notice: "hosted first (ruling 1914): hosted 12/150"},
 		{name: "CI_SELF_HOSTED_BIGDISK unset", env: map[string]string{"C1": ""}, fix: hostedFull, warning: "CI_SELF_HOSTED_BIGDISK='' is unset", noCall: true},
 		{name: "CI_SELF_HOSTED_BIGDISK not a number", env: map[string]string{"C1": "four"}, fix: hostedFull, warning: "CI_SELF_HOSTED_BIGDISK='four'", noCall: true},
 		{name: "CI_SELF_HOSTED_BIGDISK_DOCKER 0", env: map[string]string{"C2": "0"}, fix: hostedFull, warning: "CI_SELF_HOSTED_BIGDISK_DOCKER='0'", noCall: true},
@@ -1498,10 +1508,10 @@ func TestRunnerSelect(t *testing.T) {
 		{name: "a run list over two pages", fix: paged, overflow: true, call: "page=2", notice: "the hosted pool is full"},
 		// v1.59: a listing short of its total_count is a lower bound, named in a
 		// ::notice, and the choice still uses it; only a failed call goes hosted.
-		{name: "a run list short of its total_count is a lower bound", fix: short, notice: "runs?status=in_progress: 100 of 150 entries); the counts are a lower bound", overflow: true, notice2: "use hosted 0/12, bigdisk 0/4, bigdisk-docker 0/4; " + toDells},
+		{name: "a run list short of its total_count is a lower bound", fix: short, notice: "runs?status=in_progress: 100 of 150 entries); the counts are a lower bound", notice2: "hosted first (ruling 1914): hosted 0/12, bigdisk 0/4, bigdisk-docker 0/4; " + toHosted},
 		{name: "a short run list at the hosted share goes to the Dells", fix: shortRunsHostedFull, overflow: true, notice: "runs?status=in_progress: 1 of 2 entries", notice2: "the hosted pool is full (12 of 12); " + toDells},
 		{name: "a short job list at the hosted share goes to the Dells", fix: shortJobsHostedFull, overflow: true, notice: "runs/1/jobs?filter=latest: 12 of 17 entries", notice2: "the hosted pool is full (12 of 12); " + toDells},
-		{name: "a short run list below every limit still chooses", fix: shortRunsBelow, overflow: true, notice: "1 of 2 entries", notice2: "use hosted 3/12, bigdisk 0/4, bigdisk-docker 0/4; " + toDells},
+		{name: "a short run list below every limit still chooses", fix: shortRunsBelow, notice: "1 of 2 entries", notice2: "hosted first (ruling 1914): hosted 3/12, bigdisk 0/4, bigdisk-docker 0/4; " + toHosted},
 		{name: "a reply that is not 200", fix: notOK, warning: "/runs?status=queued: 502"},
 		{name: "a 200 with no total_count", fix: noTotal, warning: "200 with no total_count"},
 		// No selection.
@@ -1629,20 +1639,21 @@ func TestRunnerSelect_LimitVars(t *testing.T) {
 }
 
 // TestRunnerSelect_RuleVars: the selector reads its ci-template v1.62 to
-// v1.64 inputs from the event and the repository variables: the
-// repository's visibility and the 600 s wait limit (v1.62), the main-only
+// v1.85.2 inputs from the event and the repository variables: the
+// repository's visibility, this run's bigdisk-docker jobs (RUN_D, v1.85.2;
+// v1.62's 600 s wait limit is gone), the main-only
 // runner labels (v1.63), the pool switch (v1.64) and the queue runner label
 // (v1.67). The behavioural cases
 // set these env names themselves, so only this test pins their sources.
 func TestRunnerSelect_RuleVars(t *testing.T) {
 	env, _ := selectorStep(t)
 	for k, want := range map[string]string{
-		"PRIVATE":    "${{ github.event.repository.private }}",
-		"WAIT_LIMIT": "600",
-		"ML":         "${{ vars.CI_MAIN_RUNNER_LABEL }}",
-		"MLD":        "${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
-		"POOL":       "${{ vars.CI_RUNNER_POOL }}",
-		"QL":         "${{ vars.CI_QUEUE_RUNNER_LABEL }}",
+		"PRIVATE": "${{ github.event.repository.private }}",
+		"RUN_D":   "31",
+		"ML":      "${{ vars.CI_MAIN_RUNNER_LABEL }}",
+		"MLD":     "${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
+		"POOL":    "${{ vars.CI_RUNNER_POOL }}",
+		"QL":      "${{ vars.CI_QUEUE_RUNNER_LABEL }}",
 	} {
 		if env[k] != want {
 			t.Errorf("step %q env %s = %q; want %q", selectorStepName, k, env[k], want)
@@ -1650,26 +1661,27 @@ func TestRunnerSelect_RuleVars(t *testing.T) {
 	}
 }
 
-// TestRunnerSelect_OverflowWaitIsStrict: ci-template v1.62 overflows to
-// hosted only on a wait past WAIT_LIMIT; a wait at the limit is a tie and
-// stays self-hosted. The behavioural cases cannot hit the exact second, so
-// the comparison is pinned here.
-func TestRunnerSelect_OverflowWaitIsStrict(t *testing.T) {
+// TestRunnerSelect_DellsFull: ci-template v1.85.2 counts the Dells full when
+// bigdisk is at C1, when bigdisk-docker plus this run's RUN_D jobs passes
+// C2, or when any self-hosted job of this repository is queued; the v1.62
+// WAIT_LIMIT overflow is gone (a queued job already sends the run hosted).
+// The behavioural cases cannot reach every boundary, so the rule is pinned.
+func TestRunnerSelect_DellsFull(t *testing.T) {
 	_, run := selectorStep(t)
-	const want = `[ "${PRIVATE:-}" = false ] && { [ "$W1" -gt "$WAIT_LIMIT" ] || [ "$W2" -gt "$WAIT_LIMIT" ]; }`
+	const want = `{ [ "$S1" -lt "$C1" ] && [ $((S2 + 10#$RUN_D)) -le "$C2" ] && [ "$SQ" -eq 0 ]; } || sfull=1`
 	if strings.Count(run, want) != 1 {
-		t.Errorf("step %q does not overflow exactly once on %s (ci-template v1.62: a wait at the limit stays self-hosted)", selectorStepName, want)
+		t.Errorf("step %q does not count the Dells full exactly once by %s (ci-template v1.85.2)", selectorStepName, want)
 	}
-	if strings.Contains(run, `-ge "$WAIT_LIMIT"`) {
-		t.Errorf("step %q compares a wait with -ge; a wait at WAIT_LIMIT must stay self-hosted (ci-template v1.62)", selectorStepName)
+	if strings.Contains(run, "WAIT_LIMIT") {
+		t.Errorf("step %q still reads WAIT_LIMIT (removed in ci-template v1.85.2)", selectorStepName)
 	}
 }
 
 // TestCIHeaderNamesTemplateVersion: ci.yml's first line names the
-// ci-template version its rules follow, v1.85.1.
+// ci-template version its rules follow, v1.86.0.
 func TestCIHeaderNamesTemplateVersion(t *testing.T) {
 	first, _, _ := strings.Cut(string(readCI(t)), "\n")
-	if !strings.HasPrefix(first, "# ci-template: v1.85.1 ") {
-		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.85.1 ")
+	if !strings.HasPrefix(first, "# ci-template: v1.86.0 ") {
+		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.86.0 ")
 	}
 }
