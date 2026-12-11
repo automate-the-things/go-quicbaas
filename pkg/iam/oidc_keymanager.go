@@ -1076,7 +1076,7 @@ func (m *SigningKeyManager) Rotate() error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{
+	if _, err := svc.RotateKey(rotationContext(ctx, m.tenantID), &transport.RotateKeyRequest{
 		Backend:  m.storeType,
 		KeyID:    m.cn,
 		TenantID: m.tenantID,
@@ -1124,6 +1124,18 @@ func (m *SigningKeyManager) Rotate() error {
 
 // isSystemTenant reports whether tenantID names the system tenant, however
 // spelled.
+// rotationContext binds the key's tenant to the context of the key
+// service's RotateKey: the key service resolves the tenant it rotates in
+// from the caller's identity on the context, not from the request
+// (maintainer decision 2026-12-11). The platform key rotates as the system
+// tenant, under the name the key store gives it.
+func rotationContext(ctx context.Context, tenantID string) context.Context {
+	if isSystemTenant(tenantID) {
+		tenantID = qrdbsdk.SystemTenantID
+	}
+	return qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{TenantID: tenantID})
+}
+
 func isSystemTenant(tenantID string) bool {
 	return tenantID == "" || qrdbsdk.IsSystemTenant(tenantID)
 }
