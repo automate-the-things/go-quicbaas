@@ -39,8 +39,8 @@ var cliTransports = []cli.Transport{
 
 // TestTenantBarrier_CLIStatusEveryTransport initialises a tenant barrier
 // (strategy none) over REST, then reads its status through the quicbaas CLI
-// on every transport. The CLI runs as the system admin, who may READ any
-// tenant's barrier status.
+// on every transport. The CLI runs as the tenant's admin: the tenant barrier
+// verbs are tenant-only, so the system tenant is refused them.
 func TestTenantBarrier_CLIStatusEveryTransport(t *testing.T) {
 	tenantID := fmt.Sprintf("tb-cli-%d", time.Now().UnixNano())
 	bearer := tenantAdminBearer(t, tenantID)
@@ -56,7 +56,7 @@ func TestTenantBarrier_CLIStatusEveryTransport(t *testing.T) {
 	for _, tr := range cliTransports {
 		cfg := byTransport[tr]
 		t.Run(string(tr), func(t *testing.T) {
-			stdout, stderr, err := runBarrierStatus(t, cfg, tenantID, true)
+			stdout, stderr, err := runBarrierStatus(t, cfg, tenantID, true, true)
 			require.NoErrorf(t, err, "%s: iam tenant barrier status failed\nstdout: %s\nstderr: %s", tr, stdout, stderr)
 			require.Contains(t, stdout, tenantID)
 			require.Regexp(t, `Initialized:\s+true`, stdout)
@@ -91,7 +91,7 @@ func TestTenantBarrier_CLIStatusRefusedEveryTransport(t *testing.T) {
 		for _, tr := range cliTransports {
 			cfg := byTransport[tr]
 			t.Run(string(tr), func(t *testing.T) {
-				stdout, stderr, err := runBarrierStatus(t, cfg, tenantID, false)
+				stdout, stderr, err := runBarrierStatus(t, cfg, tenantID, false, false)
 				require.Errorf(t, err, "%s: status of unknown tenant %s must fail\nstdout: %s", tr, tenantID, stdout)
 				require.NotRegexp(t, `Initialized:\s+true`, stdout)
 				require.Regexpf(t, refusal, stdout+stderr,
@@ -120,7 +120,7 @@ func TestTenantBarrier_CLIStatusRefusedEveryTransport(t *testing.T) {
 		for _, tr := range cliTransports {
 			cfg := byTransport[tr]
 			t.Run(string(tr), func(t *testing.T) {
-				stdout, stderr, err := runBarrierStatus(t, cfg, tenantID, !refused)
+				stdout, stderr, err := runBarrierStatus(t, cfg, tenantID, false, !refused)
 				require.NotRegexp(t, `Initialized:\s+true`, stdout)
 				if refused {
 					require.Errorf(t, err, "%s: REST refused (%d) but the CLI succeeded\nstdout: %s", tr, status, stdout)
@@ -151,11 +151,16 @@ func enabledCLITransports(t *testing.T) map[cli.Transport]cli.TransportConfig {
 }
 
 // runBarrierStatus runs `iam tenant barrier status --tenant <id> --output
-// table` as the system admin over cfg's transport.
-func runBarrierStatus(t *testing.T, cfg cli.TransportConfig, tenantID string, expectSuccess bool) (string, string, error) {
+// table` over cfg's transport, as the admin of tenantID when asTenantAdmin
+// is set and as the system admin otherwise. The tenant barrier verbs are
+// tenant-only: the system tenant is refused them on every transport.
+func runBarrierStatus(t *testing.T, cfg cli.TransportConfig, tenantID string, asTenantAdmin, expectSuccess bool) (string, string, error) {
 	t.Helper()
 	runner := cli.NewTestRunner(t, cfg.Transport, cfg.Address)
 	require.NoError(t, runner.Authenticate())
+	if asTenantAdmin {
+		runner.ActAsTenantAdmin(tenantID)
+	}
 	return runner.Run(cli.CommandDef{
 		Name:          "iam tenant barrier status",
 		Args:          []string{"iam", "tenant", "barrier", "status", "--tenant", tenantID, "--output", "table"},
