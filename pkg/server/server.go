@@ -266,8 +266,14 @@ func WithAttestationTrustAnchors(anchors []*x509.Certificate) ServerOption {
 //
 // Once a verifier is registered, the Verifier verbs of
 // Security().Attestation() delegate to it on every transport. Until then,
-// or when v is nil, the in-tree appraisal answers.
+// or when v is nil (a typed nil included), the in-tree appraisal answers.
+//
+// A registered verifier and measured launch are exclusive: measured launch
+// admits images against the in-tree attestation store, which a registered
+// verifier does not write, so starting with both fails with
+// service.ErrMeasuredLaunchWithVerifier.
 func WithAttestationVerifier(v service.AttestationVerifier) ServerOption {
+	v = service.NormalizeAttestationVerifier(v)
 	return func(o *serverOptions) { o.attestationVerifier = v }
 }
 

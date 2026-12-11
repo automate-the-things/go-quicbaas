@@ -52,6 +52,16 @@ var ErrMeasuredLaunchConfig = stderrors.New("measured launch: a TPM, an attestat
 // container attestor seam.
 var ErrMeasuredLaunchWithAttestor = stderrors.New("measured launch and a container attestor are exclusive")
 
+// ErrMeasuredLaunchWithVerifier is returned when a service is built with
+// both WithMeasuredLaunch and WithAttestationVerifier. Measured launch
+// admits images against the in-tree attestation store (endorsements and
+// reference values), while an injected Verifier owns the endorsement and
+// reference-values verbs on every transport: with both, a revocation made
+// through the Verifier would never reach launch admission. Launch admission
+// moves onto the Verifier with go-xkms#1608; until then the two are refused
+// together.
+var ErrMeasuredLaunchWithVerifier = stderrors.New("measured launch and an injected attestation verifier are exclusive: launch admission reads the in-tree store the verifier does not write")
+
 // resolveContainerAttestor returns the attestor behind AttestContainer:
 // the measured-launch runtime over store when WithMeasuredLaunch was set,
 // else the application's own attestor (or none), and the runtime it built
@@ -62,6 +72,9 @@ func (b *serviceBuilder) resolveContainerAttestor(store AttestationStore, logger
 	}
 	if b.containerAttestor != nil {
 		return nil, nil, ErrMeasuredLaunchWithAttestor
+	}
+	if b.attestationVerifier != nil {
+		return nil, nil, ErrMeasuredLaunchWithVerifier
 	}
 	rt, err := NewMeasuredLaunchRuntime(store, *b.measuredLaunch, logger)
 	if err != nil {

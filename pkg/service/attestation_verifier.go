@@ -528,20 +528,53 @@ func (s *attestationService) verifierStore(op string) (AttestationStore, error) 
 	return s.store, nil
 }
 
+// delegated reports whether an injected Verifier answers the Verifier verbs.
+// When one does, the request tenant is resolved first and a request with no
+// (or an invalid) tenant is refused here, so tenant scoping never rests on
+// the adapter alone.
+func (s *attestationService) delegated(ctx context.Context) (bool, error) {
+	if s.appraiser == nil {
+		return false, nil
+	}
+	if _, err := prepareTenantContext(ctx); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// delegatedError maps a failure of the injected Verifier onto the service's
+// typed errors: a typed error (a QBError carrying its own code, or a tenant
+// refusal) passes through, and any other failure is reported as the
+// Verifier being unavailable rather than reaching transports untyped.
+func delegatedError(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var typed *errors.QBError
+	if stderrors.As(err, &typed) {
+		return err
+	}
+	return verifierError(op, errors.ErrUnavailable, err)
+}
+
 // PutEndorsement stores (or replaces) an endorsement.
 func (s *attestationService) PutEndorsement(ctx context.Context, req *PutEndorsementRequest) (*Endorsement, error) {
 	const op = "AttestationService.PutEndorsement"
 	if req == nil {
 		return nil, ErrAttestationNilRequest
 	}
-	if s.appraiser != nil {
-		return s.appraiser.PutEndorsement(ctx, req)
-	}
 	if err := validateAttestationName(req.Name); err != nil {
 		return nil, verifierError(op, errors.ErrInvalidInput, err)
 	}
 	if err := validateEndorsement(req); err != nil {
 		return nil, verifierError(op, errors.ErrInvalidInput, err)
+	}
+	if delegated, err := s.delegated(ctx); delegated {
+		if err != nil {
+			return nil, err
+		}
+		endorsement, err := s.appraiser.PutEndorsement(ctx, req)
+		return endorsement, delegatedError(op, err)
 	}
 	store, err := s.verifierStore(op)
 	if err != nil {
@@ -602,8 +635,12 @@ func (s *attestationService) ListEndorsements(ctx context.Context, req *ListEndo
 	if req == nil {
 		req = &ListEndorsementsRequest{}
 	}
-	if s.appraiser != nil {
-		return s.appraiser.ListEndorsements(ctx, req)
+	if delegated, err := s.delegated(ctx); delegated {
+		if err != nil {
+			return nil, err
+		}
+		resp, err := s.appraiser.ListEndorsements(ctx, req)
+		return resp, delegatedError(op, err)
 	}
 	store, err := s.verifierStore(op)
 	if err != nil {
@@ -647,7 +684,15 @@ func (s *attestationService) DeleteEndorsement(ctx context.Context, req *DeleteE
 		return ErrAttestationNilRequest
 	}
 	if s.appraiser != nil {
-		return s.appraiser.DeleteEndorsement(ctx, req)
+		if err := validateAttestationName(req.Name); err != nil {
+			return verifierError(op, errors.ErrInvalidInput, err)
+		}
+	}
+	if delegated, err := s.delegated(ctx); delegated {
+		if err != nil {
+			return err
+		}
+		return delegatedError(op, s.appraiser.DeleteEndorsement(ctx, req))
 	}
 	return s.deleteRecord(ctx, op, endorsementSegment, "endorsement", req.Name)
 }
@@ -686,14 +731,18 @@ func (s *attestationService) PutReferenceValues(ctx context.Context, req *PutRef
 	if req == nil {
 		return nil, ErrAttestationNilRequest
 	}
-	if s.appraiser != nil {
-		return s.appraiser.PutReferenceValues(ctx, req)
-	}
 	if err := validateAttestationName(req.Name); err != nil {
 		return nil, verifierError(op, errors.ErrInvalidInput, err)
 	}
 	if len(req.SignedCoRIM) == 0 {
 		return nil, verifierError(op, errors.ErrInvalidInput, &ReferenceValuesRejectedError{Reason: "signed_corim is required"})
+	}
+	if delegated, err := s.delegated(ctx); delegated {
+		if err != nil {
+			return nil, err
+		}
+		record, err := s.appraiser.PutReferenceValues(ctx, req)
+		return record, delegatedError(op, err)
 	}
 	store, err := s.verifierStore(op)
 	if err != nil {
@@ -820,11 +869,15 @@ func (s *attestationService) GetReferenceValues(ctx context.Context, req *GetRef
 	if req == nil {
 		return nil, ErrAttestationNilRequest
 	}
-	if s.appraiser != nil {
-		return s.appraiser.GetReferenceValues(ctx, req)
-	}
 	if err := validateAttestationName(req.Name); err != nil {
 		return nil, verifierError(op, errors.ErrInvalidInput, err)
+	}
+	if delegated, err := s.delegated(ctx); delegated {
+		if err != nil {
+			return nil, err
+		}
+		record, err := s.appraiser.GetReferenceValues(ctx, req)
+		return record, delegatedError(op, err)
 	}
 	store, err := s.verifierStore(op)
 	if err != nil {
@@ -869,8 +922,12 @@ func (s *attestationService) loadReferenceValues(ctx context.Context, store Atte
 // ListReferenceValues lists stored reference values without their bodies.
 func (s *attestationService) ListReferenceValues(ctx context.Context) (*ListReferenceValuesResponse, error) {
 	const op = "AttestationService.ListReferenceValues"
-	if s.appraiser != nil {
-		return s.appraiser.ListReferenceValues(ctx)
+	if delegated, err := s.delegated(ctx); delegated {
+		if err != nil {
+			return nil, err
+		}
+		resp, err := s.appraiser.ListReferenceValues(ctx)
+		return resp, delegatedError(op, err)
 	}
 	store, err := s.verifierStore(op)
 	if err != nil {
@@ -904,7 +961,15 @@ func (s *attestationService) DeleteReferenceValues(ctx context.Context, req *Del
 		return ErrAttestationNilRequest
 	}
 	if s.appraiser != nil {
-		return s.appraiser.DeleteReferenceValues(ctx, req)
+		if err := validateAttestationName(req.Name); err != nil {
+			return verifierError(op, errors.ErrInvalidInput, err)
+		}
+	}
+	if delegated, err := s.delegated(ctx); delegated {
+		if err != nil {
+			return err
+		}
+		return delegatedError(op, s.appraiser.DeleteReferenceValues(ctx, req))
 	}
 	return s.deleteRecord(ctx, op, referenceValuesSegment, "reference values", req.Name)
 }
@@ -914,11 +979,16 @@ func (s *attestationService) DeleteReferenceValues(ctx context.Context, req *Del
 // only when the request is unusable or the store is unreachable; evidence that
 // fails appraisal is a successful call whose result says Verified=false.
 func (s *attestationService) AppraiseQuote(ctx context.Context, req *AppraiseQuoteRequest) (*AttestationResult, error) {
+	const op = "AttestationService.AppraiseQuote"
 	if req == nil {
 		return nil, ErrAttestationNilRequest
 	}
-	if s.appraiser != nil {
-		return s.appraiser.AppraiseQuote(ctx, req)
+	if delegated, err := s.delegated(ctx); delegated {
+		if err != nil {
+			return nil, err
+		}
+		result, err := s.appraiser.AppraiseQuote(ctx, req)
+		return result, delegatedError(op, err)
 	}
 	result, _, _, err := s.appraiseQuote(ctx, req, req.launchEvidence())
 	return result, err
