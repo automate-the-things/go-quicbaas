@@ -154,6 +154,9 @@ func TestPermissionRecipientAuthorizer_UndecidedCheckFailsClosed(t *testing.T) {
 	if strings.Contains(err.Error(), "role-operator") {
 		t.Fatalf("err %q names a role id", err.Error())
 	}
+	if strings.Contains(err.Error(), "user-ops") {
+		t.Fatalf("err %q names the subject id", err.Error())
+	}
 }
 
 func TestPermissionRecipientAuthorizer_NoRolesNoGrant(t *testing.T) {
@@ -182,6 +185,9 @@ func TestPermissionRecipientAuthorizer_RoleLookupErrorFailsClosed(t *testing.T) 
 	}
 	if authz.calls != 0 {
 		t.Fatalf("authorizer calls = %d, want 0", authz.calls)
+	}
+	if strings.Contains(err.Error(), "user-ops") {
+		t.Fatalf("err %q names the subject id", err.Error())
 	}
 }
 
