@@ -42,6 +42,18 @@ func TenantOperatorGRPCCredentials(t *testing.T) credentials.PerRPCCredentials {
 	return tenantOperatorAuth.grpcCredentials(t)
 }
 
+// TenantOperatorGRPCCredentialsAt is TenantOperatorGRPCCredentials with every
+// bearer logged in at loginURL, the REST endpoint of the node the client
+// calls.
+func TenantOperatorGRPCCredentialsAt(t *testing.T, loginURL string) credentials.PerRPCCredentials {
+	t.Helper()
+	creds, err := tenantOperatorAuth.newGRPCCredentialsAt(context.Background(), loginURL)
+	if err != nil {
+		t.Fatalf("%s gRPC credentials at %s: %v", tenantOperatorAuth.name, loginURL, err)
+	}
+	return creds
+}
+
 // NewTenantOperatorHTTPClient returns NewHTTPClient's client with every
 // request carrying the tenant operator's bearer of the first REST endpoint's
 // cluster.
@@ -86,7 +98,7 @@ func enrollTenantOperator(ctx context.Context, baseURL string) (*enrolledPrincip
 		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "system admin login", TenantID: tenantID, Cause: err}
 	}
 
-	userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, systemBearer)
+	userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantAdminPrincipal, systemBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
 	}

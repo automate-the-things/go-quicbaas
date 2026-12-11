@@ -32,6 +32,7 @@ printf '%s\n' \
 	"$it/iamx" \
 	"$it/kms" \
 	"$it/scheduler" \
+	"$it/multiprotocol" \
 	"$it/secrets" \
 	"$it/secrets-resolver" \
 	"$it/storage/object" \
@@ -65,7 +66,7 @@ expect iam "$it/iam"
 expect core "$it/api/grpc" "$it/auth" "$it/cluster" "$it/scheduler"
 expect secrets "$it/secrets"
 expect rest1 "$it/iamx" "$it/secrets-resolver" "$m/cmd/quicbaasd"
-expect rest2 "$it/api/rest" "$it/kms" "$it/storage/object" "$it/vector/grpcauthz"
+expect rest2 "$it/api/rest" "$it/kms" "$it/multiprotocol" "$it/storage/object" "$it/vector/grpcauthz"
 
 # (ii) --list names the shards, and together they partition the list.
 [ "$(sh "$script" --list)" = 'cli-1 cli-2 cli-3 iam core secrets rest1 rest2' ] ||
@@ -171,8 +172,8 @@ case "$(cat "$work/err")" in
 *) fail "--run with a missing cli file does not name it: $(cat "$work/err")" ;;
 esac
 for f in backup_test.go cache_test.go credential_test.go data_test.go \
-	iam_admin_test.go iam_app_test.go iam_gdpr_test.go iam_invite_test.go \
-	kms_test.go rag_test.go registry_test.go; do
+	dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
+	iam_invite_test.go iam_user_ids_test.go kms_test.go rag_test.go registry_test.go; do
 	printf 'package cli\n\nfunc helper() {}\n' >"$work/fx/cli/$f"
 done
 rc=0
@@ -181,5 +182,20 @@ sh "$work/fx/shard_packages.sh" --run cli-2 >/dev/null 2>&1 || rc=$?
 printf 'package cli\n\nfunc TestFixture(t *testing.T) {\n}\n' >>"$work/fx/cli/kms_test.go"
 [ "$(sh "$work/fx/shard_packages.sh" --run cli-2)" = '^(TestFixture)$' ] ||
 	fail "--run fixture printed '$(sh "$work/fx/shard_packages.sh" --run cli-2)'"
+
+# (xi) --files prints a cli shard's files one per line and nothing for the
+# other shards, an unknown shard exits 2, and --excluded prints exactly the
+# cli files no shard runs.
+[ "$(sh "$script" --files cli-1 | sed -n 1p)" = account_test.go ] ||
+	fail "--files cli-1 printed '$(sh "$script" --files cli-1 | sed -n 1p)' first, want account_test.go"
+got=$(sh "$script" --files iam) || fail "--files iam exited $?"
+[ -z "$got" ] || fail "--files iam printed '$got', want nothing"
+rc=0
+sh "$script" --files nope >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] || fail "--files nope exited $rc, want 2"
+[ "$(sh "$script" --excluded)" = 'embedding_test.go
+ollama_test.go
+orchestrator_inference_ollama_test.go' ] ||
+	fail "--excluded printed '$(sh "$script" --excluded)'"
 
 echo "shard_packages_test: ok"

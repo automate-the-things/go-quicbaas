@@ -241,8 +241,11 @@ func (i *WebhookIngestor) Ingest(ctx context.Context, delivery WebhookDelivery) 
 		return nil, backendError("WebhookSecret", err)
 	}
 	defer secure.Wipe(secret)
-	if err := checkWebhookSecret(binding.ProjectID, binding.Forge.WebhookSecretRef, secret); err != nil {
-		return nil, err
+	if len(secret) == 0 {
+		return nil, &WebhookSecretMissingError{
+			ProjectID: binding.ProjectID,
+			Reason:    "the secret named by " + binding.Forge.WebhookSecretRef + " resolved empty",
+		}
 	}
 	forge, err := i.forges.ForgeFor(ctx, tenantID, binding.Forge)
 	if err != nil {

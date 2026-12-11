@@ -14,6 +14,7 @@
 package quicbaas
 
 import (
+	qrdbrole "github.com/jeremyhahn/go-qrdb/pkg/role"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbtimeseries "github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -23,6 +24,23 @@ import (
 // interface. Required to enable Storage().QRDBBackup() (go-qrdb's
 // BackupClient) through the embedded transport.
 type QRDBBackupServicer = qrdbservice.BackupServicer
+
+// QRDBRebalanceServicer is a re-export of go-qrdb's service.RebalanceServicer
+// interface. Required to serve QRDBRebalance() through the embedded transport.
+type QRDBRebalanceServicer = qrdbservice.RebalanceServicer
+
+// QRDBLeaseServicer is a re-export of go-qrdb's service.LeaseServicer
+// interface. Required, with QRDBWatchServicer and QRDBMVCCServicer, to serve
+// QRDBMembership() through the embedded transport.
+type QRDBLeaseServicer = qrdbservice.LeaseServicer
+
+// QRDBWatchServicer is a re-export of go-qrdb's service.WatchServicer
+// interface (see QRDBLeaseServicer).
+type QRDBWatchServicer = qrdbservice.WatchServicer
+
+// QRDBMVCCServicer is a re-export of go-qrdb's service.MVCCKVServicer
+// interface (see QRDBLeaseServicer).
+type QRDBMVCCServicer = qrdbservice.MVCCKVServicer
 
 // =============================================================================
 // QRDB Embedded Servicer Type Re-exports
@@ -51,6 +69,11 @@ type QRDBCeremonyServicer = qrdbsdk.ServiceCeremonyServicer
 // QRDBCredentialServicer is a re-export of the qrdb service.CredentialServicer
 // interface. Required to enable Security().Credentials() embedded dispatch.
 type QRDBCredentialServicer = qrdbsdk.ServiceCredentialServicer
+
+// QRDBDEKServicer is a re-export of the qrdb service.DEKServicer interface,
+// the per-tenant DEK keyring. Required to enable Security().TenantDEK()
+// embedded dispatch.
+type QRDBDEKServicer = qrdbservice.DEKServicer
 
 // QRDBTenantServicer is a re-export of the qrdb tenant.TenantServicer
 // interface. Required to enable per-tenant barrier operations through the
@@ -81,6 +104,11 @@ type QRDBUserAuthFactorServicer = qrdbsdk.UserAuthFactorServicer
 // Required so the embedded transport can resolve a subject (tenant +
 // username) to a uint64 user id during user-login factor enrollment.
 type QRDBUserServicer = qrdbsdk.UserServicer
+
+// QRDBRoleServicer is a re-export of the qrdb role.RoleServicer interface.
+// It serves role management (create, get, list, resolve permissions,
+// built-in role reconcile) through the embedded transport.
+type QRDBRoleServicer = qrdbrole.RoleServicer
 
 // QRDBEmbeddingServicer is a re-export of the qrdb service.EmbeddingServicer
 // interface. It serves the embedded transport's text embedding calls.
@@ -164,6 +192,11 @@ type QRDBEmbeddedServicers struct {
 	// Security().Credentials() calls to succeed against the embedded transport.
 	Credential QRDBCredentialServicer
 
+	// DEK exposes the qrdb per-tenant DEK keyring (status, rotate, retire,
+	// encrypt, decrypt, rewrap). Must be non-nil for Security().TenantDEK()
+	// calls to succeed against the embedded transport.
+	DEK QRDBDEKServicer
+
 	// Tenant exposes per-tenant lifecycle operations including the
 	// per-tenant barrier (init / unseal / seal / status). Optional.
 	Tenant QRDBTenantServicer
@@ -188,6 +221,9 @@ type QRDBEmbeddedServicers struct {
 	// can resolve a subject (tenant + username) to a uint64 user id and
 	// enroll the factor for that exact user. Optional otherwise.
 	User QRDBUserServicer
+
+	// Role exposes the qrdb role store through the embedded transport. Optional: when nil, the embedded role calls answer not implemented.
+	Role QRDBRoleServicer
 
 	// Embedding serves AI().QRDBEmbedding() on the embedded transport. When
 	// nil, the embedded client's embedding calls fail as unavailable in
@@ -216,4 +252,18 @@ type QRDBEmbeddedServicers struct {
 	// emits to and queries this sink on the embedded transport. When it is
 	// nil, Security().QRDBAudit() answers Unavailable.
 	Audit QRDBNodeAuditLogger
+
+	// Rebalance exposes go-qrdb's shard rebalance service. Must be non-nil
+	// for QRDBRebalance() to succeed against the embedded transport; without
+	// it QRDBRebalance returns *errors.QRDBRebalanceUnsupportedError.
+	Rebalance QRDBRebalanceServicer
+
+	// Lease, Watch and MVCC are the lease, watch and MVCC key-value
+	// services QRDBMembership()'s manager, store and advertiser use (they
+	// grant a lease, watch the membership prefix and read with revisions).
+	// Must be non-nil for QRDBMembership() to succeed against the embedded
+	// transport; without any of them QRDBMembership returns Unimplemented.
+	Lease QRDBLeaseServicer
+	Watch QRDBWatchServicer
+	MVCC  QRDBMVCCServicer
 }

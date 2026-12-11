@@ -604,20 +604,51 @@ func TestExecuteIAMFederationLinkAccount(t *testing.T) {
 }
 
 func TestExecuteIAMFederationUnlinkAccount(t *testing.T) {
-	args := map[string]interface{}{"user_id": "30001", "tenant_id": "t1", "provider_id": "google"}
-	runFederationToolCases(t, (*ToolRegistry).executeIAMFederationUnlinkAccount, []federationToolCase{
-		{name: "success", mgr: &mockFederationManager{}, args: args, check: resultField("status", "unlinked")},
-		{
-			name: "unlink error",
-			mgr: &mockFederationManager{
+	newArgs := func() map[string]interface{} {
+		return map[string]interface{}{"user_id": "30001", "tenant_id": "t1", "provider_id": "google"}
+	}
+	tenantAdmin := map[string]bool{"users:update": true, "tenants:delete": true}
+	tests := []struct {
+		name       string
+		grants     map[string]bool
+		unlinkErr  error
+		wantDenied bool
+		wantErr    bool
+		wantCalls  int
+	}{
+		{name: "success", grants: tenantAdmin, wantCalls: 1},
+		{name: "unlink error", grants: tenantAdmin, unlinkErr: errors.New("unlink failed"), wantErr: true, wantCalls: 1},
+		// A user-profile editor must not remove another user's federated
+		// sign-in: the tool asks tenants:delete before the manager runs.
+		{name: "users:update only is refused", grants: map[string]bool{"users:update": true}, wantDenied: true, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			mgr := &mockFederationManager{
 				unlinkAccountFn: func(_ context.Context, _ uint64, _, _ string) error {
-					return errors.New("unlink failed")
+					calls++
+					return tc.unlinkErr
 				},
-			},
-			args:    args,
-			wantErr: true,
-		},
-	})
+			}
+			reg := newFederationRegistry(t, mgr)
+			reg.SetRoleAssignmentAuthorizer(resolveTo(&grantAuthorizer{grants: tc.grants}))
+			result, err := reg.executeIAMFederationUnlinkAccount(callerContext(), newArgs())
+			assert.Equal(t, tc.wantCalls, calls)
+			if tc.wantDenied {
+				var denied *RoleAssignmentDeniedError
+				require.ErrorAs(t, err, &denied)
+				assert.Equal(t, "tenants:delete", denied.Permission)
+				return
+			}
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			resultField("status", "unlinked")(t, result)
+		})
+	}
 }
 
 func TestExecuteIAMFederationGetUserLinks(t *testing.T) {

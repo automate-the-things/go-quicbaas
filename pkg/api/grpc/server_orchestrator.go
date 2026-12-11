@@ -2430,6 +2430,9 @@ func (s *OrchestratorServer) SubmitTaskArtifacts(ctx context.Context, req *pb.Su
 	}
 
 	artifacts := protoArtifactsToService(req.GetArtifacts())
+	if err := orchestration.RefuseReservedArtifacts(artifacts); err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
 
 	if err := s.agentSvc.SubmitTaskArtifacts(tenantCtx, tenantID, req.GetTaskId(), artifacts); err != nil {
 		return nil, convertArtifactError(err)

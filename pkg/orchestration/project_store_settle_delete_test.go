@@ -43,11 +43,7 @@ func newSettleProjectStore(t *testing.T, kv qrdbsdk.AtomicKVStore) (*projectStor
 
 func guardedMemoryKV(t *testing.T) qrdbsdk.AtomicKVStore {
 	t.Helper()
-	kv, ok := NewMemoryTaskKV().(qrdbsdk.AtomicKVStore)
-	if !ok {
-		t.Fatal("the memory KV takes no guarded writes")
-	}
-	return kv
+	return newFakeTransactionKV()
 }
 
 func rawProjectRecord(t *testing.T, kv qrdbsdk.AtomicKVStore, projectID string) []byte {

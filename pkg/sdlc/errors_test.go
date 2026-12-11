@@ -46,8 +46,6 @@ func TestTypedErrors_NameTheirSubjectAndUnwrap(t *testing.T) {
 		{&ForgeNotReadyError{Type: "gitea", Operation: "merge", Subject: "s"}, ErrForgeNotReady, "merge s"},
 		{&WebhookUnverifiedError{Type: "gitea", Reason: "hmac"}, ErrWebhookUnverified, "hmac"},
 		{&WebhookSecretMissingError{ProjectID: "p", Reason: "r"}, ErrWebhookSecretMissing, "project p"},
-		{&WebhookSecretTooShortError{ProjectID: "p", Ref: "wh", Length: 6}, ErrWebhookSecretTooShort, "wh is 6 bytes, want at least 14"},
-		{&WebhookSecretTooShortError{ProjectID: "p", Ref: "wh", Length: 6}, ErrWebhookSecretMissing, "project p cannot verify"},
 		{&WebhookRepoMismatchError{ProjectID: "p", Configured: RepoRef{Owner: "a", Repo: "b"}, Delivered: RepoRef{Owner: "c", Repo: "d"}}, ErrWebhookRepoMismatch, "a/b"},
 		{&TaskSourceRepoMismatchError{TaskID: "t", ProjectID: "p", Binding: RepoRef{Owner: "a", Repo: "b"}, Source: RepoRef{Owner: "c", Repo: "d"}}, ErrTaskSourceRepoMismatch, "task t in project p is bound to a/b"},
 		{&MergeNotReadyExhaustedError{Subject: "s", Attempts: 2, Last: errors.New("x")}, ErrMergeNotReadyExhausted, "2 attempt(s): x"},
@@ -55,6 +53,7 @@ func TestTypedErrors_NameTheirSubjectAndUnwrap(t *testing.T) {
 		{&HeadMovedError{Subject: "s", Reviewed: "a", Current: "b"}, ErrHeadMoved, "from reviewed a to b"},
 		{&MergeConflictError{Subject: "s", Base: "main", Head: "abc", Attempts: 6}, ErrMergeConflict, "s at abc conflicts with its base main"},
 		{&NoChangesError{TaskID: "t", WorkDir: "/w"}, ErrNoChanges, "task t produced no changes in /w"},
+		{&AttributionTrailerError{TaskID: "t", Commit: "c1", Line: "Co-Authored-By: Claude"}, ErrAttributionTrailer, `task t: commit c1 carries an AI attribution trailer: "Co-Authored-By: Claude"`},
 		{&TaskNotForgeIssueError{TaskID: "t", Kind: "operator"}, ErrTaskNotForgeIssue, `"operator"`},
 		{&IncompleteResponseError{Op: "VerifyToken", Missing: "identity"}, ErrIncompleteResponse, "returned no identity"},
 		{&IncompleteResponseError{Op: "VerifyToken", Missing: "identity"}, ErrBackend, "returned no identity"},
@@ -74,6 +73,8 @@ func TestTypedErrors_NameTheirSubjectAndUnwrap(t *testing.T) {
 		{&ReviewerNotConfiguredError{ProjectID: "p"}, ErrReview, `project "p" binds no reviewer`},
 		{&ReviewerNotIndependentError{ProjectID: "p", Family: "anthropic"}, ErrReview, `both "anthropic"`},
 		{&ReviewSessionError{PullRequest: 41, Message: "no session"}, ErrReview, "pull request #41: no session"},
+		{&UntracedBriefError{Objective: "port the brief"}, ErrUntracedBrief, `"port the brief" names neither a SPEC row`},
+		{&MissingBriefLineError{Missing: []string{"Turn budget", "Acceptance"}}, ErrBriefIncomplete, "Turn budget, Acceptance"},
 	}
 	for _, tc := range cases {
 		if !strings.Contains(tc.err.Error(), tc.contains) {
