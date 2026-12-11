@@ -178,6 +178,8 @@ func (s *sdlcFakeSecrets) GetSecret(_ context.Context, req *GetSecretRequest) (*
 const (
 	sdlcTestTenant  = "tenant-a"
 	sdlcTestProject = "proj-1"
+	// sdlcTestWebhookSecret is at least sdlc.MinWebhookSecretBytes long, as the forge adapters require.
+	sdlcTestWebhookSecret = "sdlc-test-webhook-signing-secret"
 )
 
 var sdlcSeamsOnce sync.Once
@@ -294,6 +296,13 @@ func sdlcTestBinding() *sdlc.ProjectBinding {
 
 func newSDLCServiceRig(t *testing.T) *sdlcServiceRig {
 	t.Helper()
+	return newSDLCServiceRigAt(t, sdlcTestPublicURL)
+}
+
+// newSDLCServiceRigAt is newSDLCServiceRig on a node whose public URL is
+// publicURL; empty is a node that takes no webhook deliveries.
+func newSDLCServiceRigAt(t *testing.T, publicURL string) *sdlcServiceRig {
+	t.Helper()
 	ensureSDLCSeams(t)
 	resolver := &sdlcMemoryResolver{}
 	store, err := sdlc.NewStore(resolver)
@@ -313,7 +322,7 @@ func newSDLCServiceRig(t *testing.T) *sdlcServiceRig {
 		resolver:     resolver,
 		projects:     &sdlcFakeProjects{projects: map[string]*orchestration.Project{sdlcTestProject: sdlcTestProjectRecord()}},
 		agents:       &sdlcFakeAgents{},
-		secrets:      &sdlcFakeSecrets{secrets: map[string][]byte{"tok": []byte("token"), "wh": []byte("secret")}},
+		secrets:      &sdlcFakeSecrets{secrets: map[string][]byte{"tok": []byte("token"), "wh": []byte(sdlcTestWebhookSecret)}},
 		store:        store,
 		forge:        giteafake.New(t, "acme", "api"),
 		audit:        &recordingIssueAuditor{},
@@ -323,7 +332,7 @@ func newSDLCServiceRig(t *testing.T) *sdlcServiceRig {
 	svc, err := NewSDLCService(SDLCServiceConfig{
 		Store: store, Routes: routes, Projects: rig.projects, ProjectWriter: rig.projects,
 		Secrets: rig.secrets, Guard: guard, Verification: sdlcTestVerificationGuard(t),
-		WebhookPublicURL: sdlcTestPublicURL, Tasks: rig.agents,
+		WebhookPublicURL: publicURL, Tasks: rig.agents,
 		Auditor: rig.audit, Agents: rig.agentCatalog, SSHKeys: rig.sshKeys,
 	})
 	if err != nil {
@@ -488,6 +497,67 @@ func TestSDLCService_BindRefusesWhatThePipelineCannotDeliver(t *testing.T) {
 	}
 }
 
+// TestBind_RefusesAProjectRepoOutsideTheForgeRepository: the binding's
+// issues, pulls and webhook are the forge's <owner>/<repo>, so the project's
+// repository must be that repository; anything else would have the pipeline
+// adopt work in one repository and push it to another.
+func TestBind_RefusesAProjectRepoOutsideTheForgeRepository(t *testing.T) {
+	refused := map[string]string{
+		"another repo":          "https://forge.test/acme/other.git",
+		"another owner":         "https://forge.test/evil/api.git",
+		"a deeper path":         "https://forge.test/acme/api/extra.git",
+		"an ssh repo elsewhere": "git@forge.test:evil/api.git",
+		"an ssh:// elsewhere":   "ssh://git@forge.test/acme/other.git",
+	}
+	for name, repoURL := range refused {
+		t.Run(name, func(t *testing.T) {
+			rig := newSDLCServiceRig(t)
+			binding := rig.binding()
+			rig.projects.projects[sdlcTestProject].Git.RepoURL = repoURL
+			_, err := rig.svc.Bind(context.Background(), sdlcTestTenant, binding, BindOptions{})
+			if !errors.Is(err, sdlc.ErrInvalidInput) {
+				t.Fatalf("err = %v, want ErrInvalidInput", err)
+			}
+			if !strings.Contains(err.Error(), "project.git.repo_url") {
+				t.Fatalf("err %q does not name project.git.repo_url", err.Error())
+			}
+			if _, err := rig.svc.Binding(context.Background(), sdlcTestTenant, binding.ProjectID); !errors.Is(err, sdlc.ErrNotFound) {
+				t.Fatalf("a refused bind left a record: %v", err)
+			}
+		})
+	}
+
+	accepted := map[string]string{
+		"with .git":    "https://forge.test/acme/api.git",
+		"without .git": "https://forge.test/acme/api",
+		"other case":   "https://Forge.test/Acme/API.git",
+	}
+	for name, repoURL := range accepted {
+		t.Run(name, func(t *testing.T) {
+			if err := checkProjectRepo(sdlc.ForgeConfig{BaseURL: "http://forge.test", Owner: "acme", Repo: "api"}, repoURL); err != nil {
+				t.Fatalf("the forge repository was refused: %v", err)
+			}
+		})
+	}
+
+	t.Run("github.com under the public API root", func(t *testing.T) {
+		forge := sdlc.ForgeConfig{Type: sdlc.ForgeGitHub, BaseURL: "https://api.github.com", Owner: "acme", Repo: "api"}
+		if err := checkProjectRepo(forge, "https://github.com/acme/api.git"); err != nil {
+			t.Fatalf("github.com refused: %v", err)
+		}
+		if err := checkProjectRepo(forge, "https://forge.test/acme/api.git"); err == nil {
+			t.Fatal("a GitHub binding accepted a repository off github.com")
+		}
+		ghe := sdlc.ForgeConfig{Type: sdlc.ForgeGitHub, BaseURL: "https://ghe.test/api/v3", Owner: "acme", Repo: "api"}
+		if err := checkProjectRepo(ghe, "https://ghe.test/acme/api.git"); err != nil {
+			t.Fatalf("the GitHub Enterprise host refused: %v", err)
+		}
+		if err := checkProjectRepo(forge, "https://gitlab.com/acme/api.git"); err == nil {
+			t.Fatal("a repository on another host was accepted")
+		}
+	})
+}
+
 // TestSDLCService_BindAcceptsASameForgeContextRepo proves the context-repo
 // check refuses only what the worker could not clone: an https context
 // repository on the project's own forge binds.
@@ -514,11 +584,11 @@ func TestSDLCService_PortsAndNudge(t *testing.T) {
 		t.Fatalf("no token ref: %v", err)
 	}
 	secret, err := rig.svc.WebhookSecret(ctx, sdlcTestTenant, "wh")
-	if err != nil || string(secret) != "secret" {
+	if err != nil || string(secret) != sdlcTestWebhookSecret {
 		t.Fatalf("WebhookSecret = %q, %v", secret, err)
 	}
 	secret[0] = 'X'
-	if again, _ := rig.svc.WebhookSecret(ctx, sdlcTestTenant, "wh"); string(again) != "secret" {
+	if again, _ := rig.svc.WebhookSecret(ctx, sdlcTestTenant, "wh"); string(again) != sdlcTestWebhookSecret {
 		t.Fatal("the secret returned is not a copy")
 	}
 	if s, err := rig.svc.WebhookSecret(ctx, sdlcTestTenant, ""); err != nil || s != nil {
@@ -574,9 +644,8 @@ func TestNewSDLCService_RefusesIncompleteWiring(t *testing.T) {
 		"secrets":        func(c *SDLCServiceConfig) { c.Secrets = nil },
 		"project writer": func(c *SDLCServiceConfig) { c.ProjectWriter = nil },
 		"tasks":          func(c *SDLCServiceConfig) { c.Tasks = nil },
-		// A node that cannot say where it lives would bind projects whose
-		// forge webhooks point nowhere, and report each one provisioned.
-		"public url":          func(c *SDLCServiceConfig) { c.WebhookPublicURL = "" },
+		// An EMPTY public URL is accepted: the node is poll-only (see
+		// TestNewSDLCService_AcceptsANodeWithNoPublicURL). A malformed one is not.
 		"relative public url": func(c *SDLCServiceConfig) { c.WebhookPublicURL = "/api" },
 		// A negative forge deadline would cancel every forge call before it
 		// was made; refused at construction rather than at the first sweep.
@@ -778,7 +847,7 @@ func newSDLCServiceRigForTenant(t *testing.T, ownerTenant, projectID string, log
 	rig := &sdlcServiceRig{
 		projects: &sdlcFakeProjects{projects: map[string]*orchestration.Project{projectID: project}},
 		agents:   &sdlcFakeAgents{},
-		secrets:  &sdlcFakeSecrets{secrets: map[string][]byte{"tok": []byte("token"), "wh": []byte("secret")}},
+		secrets:  &sdlcFakeSecrets{secrets: map[string][]byte{"tok": []byte("token"), "wh": []byte(sdlcTestWebhookSecret)}},
 		store:    store,
 		forge:    giteafake.New(t, "acme", "api"),
 
@@ -1006,6 +1075,245 @@ func TestSDLCService_UnbindSurvivesAnUnresolvableForgeToken(t *testing.T) {
 	}
 }
 
+func TestSDLCService_UnbindSurvivesAWithdrawnForgeTokenGrant(t *testing.T) {
+	const projectID = "proj-unbind-grant-withdrawn"
+	var logs bytes.Buffer
+	rig := newSDLCServiceRigForTenant(t, sdlcTestTenant, projectID, &logs)
+	ctx := context.Background()
+
+	binding := rig.binding()
+	binding.ProjectID = projectID
+	cfg := binding.Forge
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{cfg.Type: &sdlcFakeTokenSource{token: "command-token"}}
+	rig.svc.forgeGrants = sdlcTestGrants(cfg)
+	if _, err := rig.svc.Bind(ctx, sdlcTestTenant, binding, BindOptions{}); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+
+	// The operator withdraws the node token grant for this repository.
+	rig.svc.forgeGrants = nil
+
+	if err := rig.svc.Unbind(ctx, sdlcTestTenant, projectID); err != nil {
+		t.Fatalf("Unbind must remove a binding whose node token grant was withdrawn, got: %v", err)
+	}
+	if _, err := rig.svc.Binding(ctx, sdlcTestTenant, projectID); !errors.Is(err, sdlc.ErrNotFound) {
+		t.Fatalf("the binding must be gone after Unbind, got: %v", err)
+	}
+	if out := logs.String(); !strings.Contains(out, "level=WARN") ||
+		!strings.Contains(out, "forge is left as it stands") {
+		t.Fatalf("the operator must be told the forge was left alone, got: %q", out)
+	}
+}
+
+// sdlcFakeTokenSource is a sdlc.ForgeTokenSource that returns a fixed token
+// or error and records the base URLs and repositories it was asked for.
+type sdlcFakeTokenSource struct {
+	token        string
+	err          error
+	baseURLs     []string
+	repositories []string
+}
+
+func (f *sdlcFakeTokenSource) ForgeToken(_ context.Context, baseURL, repository string) (string, error) {
+	f.baseURLs = append(f.baseURLs, baseURL)
+	f.repositories = append(f.repositories, repository)
+	return f.token, f.err
+}
+
+// sdlcTestGrants grants sdlcTestTenant the node's token command for the
+// binding's own repository.
+func sdlcTestGrants(cfg sdlc.ForgeConfig) map[sdlc.ForgeType]sdlc.ForgeTokenGrants {
+	return map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
+		cfg.Type: {{TenantID: sdlcTestTenant, BaseURL: cfg.BaseURL, Repositories: []string{cfg.Owner + "/" + cfg.Repo}}},
+	}
+}
+
+func TestSDLCService_NodeForgeTokenRefusesAnUngrantedBinding(t *testing.T) {
+	rig := newSDLCServiceRig(t)
+	cfg := rig.binding().Forge
+	// The same owner/repo on a second API origin the command also allows
+	// (a GitHub Enterprise Server next to api.github.com) is another
+	// repository: the grant on the first origin does not reach it.
+	otherOrigin := cfg
+	otherOrigin.BaseURL = "https://ghes.example.com/api/v3"
+	noOrigin := map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
+		cfg.Type: {{TenantID: sdlcTestTenant, Repositories: []string{cfg.Owner + "/" + cfg.Repo}}},
+	}
+	cases := map[string]struct {
+		tenant string
+		cfg    sdlc.ForgeConfig
+		grants map[sdlc.ForgeType]sdlc.ForgeTokenGrants
+	}{
+		"the same repository on another origin": {sdlcTestTenant, otherOrigin, sdlcTestGrants(cfg)},
+		"a grant naming no origin":              {sdlcTestTenant, cfg, noOrigin},
+		"no grants at all":                      {sdlcTestTenant, cfg, nil},
+		"another tenant's binding":              {"other-tenant", cfg, sdlcTestGrants(cfg)},
+		"another repository":                    {sdlcTestTenant, withRepo(cfg, cfg.Owner, "elsewhere"), sdlcTestGrants(cfg)},
+		"another owner":                         {sdlcTestTenant, withRepo(cfg, "someone-else", cfg.Repo), sdlcTestGrants(cfg)},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			source := &sdlcFakeTokenSource{token: "command-token"}
+			rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{cfg.Type: source}
+			rig.svc.forgeGrants = tc.grants
+			// The tenant's own secret is readable: the refusal must not fall
+			// back to it either.
+			rig.secrets.err = nil
+			for _, call := range []func() error{
+				func() error { _, err := rig.svc.ForgeToken(context.Background(), tc.tenant, tc.cfg); return err },
+				func() error { _, err := rig.svc.ForgeFor(context.Background(), tc.tenant, tc.cfg); return err },
+			} {
+				err := call()
+				var grantErr *sdlc.ForgeTokenGrantError
+				if !errors.As(err, &grantErr) || !errors.Is(err, sdlc.ErrInvalidInput) {
+					t.Fatalf("err = %v, want *sdlc.ForgeTokenGrantError (ErrInvalidInput)", err)
+				}
+			}
+			if len(source.baseURLs) != 0 {
+				t.Fatalf("the node's command ran for an ungranted binding: %v", source.baseURLs)
+			}
+		})
+	}
+}
+
+func TestSDLCService_NodeForgeTokenOwnerWildcardGrant(t *testing.T) {
+	rig := newSDLCServiceRig(t)
+	cfg := withRepo(rig.binding().Forge, rig.binding().Forge.Owner, "any-repo")
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{cfg.Type: &sdlcFakeTokenSource{token: "command-token"}}
+	rig.svc.forgeGrants = map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
+		cfg.Type: {{TenantID: sdlcTestTenant, BaseURL: cfg.BaseURL, Repositories: []string{strings.ToUpper(cfg.Owner) + "/*"}}},
+	}
+	token, err := rig.svc.ForgeToken(context.Background(), sdlcTestTenant, cfg)
+	if err != nil || string(token) != "command-token" {
+		t.Fatalf("ForgeToken = %q, %v; want the command's token under an owner/* grant", token, err)
+	}
+}
+
+func withRepo(cfg sdlc.ForgeConfig, owner, repo string) sdlc.ForgeConfig {
+	cfg.Owner, cfg.Repo = owner, repo
+	return cfg
+}
+
+func TestSDLCService_ForgeTokenComesFromTheNodeCommandWithoutReadingTheSecret(t *testing.T) {
+	rig := newSDLCServiceRig(t)
+	source := &sdlcFakeTokenSource{token: "command-token"}
+	cfg := rig.binding().Forge
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{cfg.Type: source}
+	rig.svc.forgeGrants = sdlcTestGrants(cfg)
+	// Any secret read fails, so a token that comes back came from the source.
+	rig.secrets.err = errors.New("the secret must not be read")
+	ctx := context.Background()
+
+	token, err := rig.svc.ForgeToken(ctx, sdlcTestTenant, cfg)
+	if err != nil {
+		t.Fatalf("ForgeToken: %v", err)
+	}
+	if string(token) != "command-token" {
+		t.Fatal("ForgeToken did not return the command's token")
+	}
+	if _, err := rig.svc.ForgeFor(ctx, sdlcTestTenant, cfg); err != nil {
+		t.Fatalf("ForgeFor: %v", err)
+	}
+	if len(source.baseURLs) != 2 || source.baseURLs[0] != cfg.BaseURL {
+		t.Fatalf("source asked for %v, want the binding's base URL twice", source.baseURLs)
+	}
+}
+
+// TestSDLCService_NodeForgeTokenIsAskedForTheBindingsRepository: the node's
+// command is asked for the binding's own repository, so a token a worker
+// container receives answers for that repository alone, never for another
+// granted one.
+func TestSDLCService_NodeForgeTokenIsAskedForTheBindingsRepository(t *testing.T) {
+	rig := newSDLCServiceRig(t)
+	cfg := rig.binding().Forge
+	source := &sdlcFakeTokenSource{token: "command-token"}
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{cfg.Type: source}
+	rig.svc.forgeGrants = map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
+		cfg.Type: {{TenantID: sdlcTestTenant, BaseURL: cfg.BaseURL, Repositories: []string{cfg.Owner + "/api", cfg.Owner + "/web"}}},
+	}
+	ctx := context.Background()
+	for _, repo := range []string{"api", "web"} {
+		if _, err := rig.svc.ForgeToken(ctx, sdlcTestTenant, withRepo(cfg, cfg.Owner, repo)); err != nil {
+			t.Fatalf("ForgeToken(%s): %v", repo, err)
+		}
+	}
+	want := []string{cfg.Owner + "/api", cfg.Owner + "/web"}
+	if strings.Join(source.repositories, ",") != strings.Join(want, ",") {
+		t.Fatalf("source asked for repositories %v, want %v", source.repositories, want)
+	}
+}
+
+func TestSDLCService_ForgeTokenSourceErrorIsReturnedTyped(t *testing.T) {
+	rig := newSDLCServiceRig(t)
+	cfg := rig.binding().Forge
+	sourceErr := &sdlc.ForgeTokenCommandError{Command: "/usr/local/bin/token-helper", ExitCode: 1}
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{cfg.Type: &sdlcFakeTokenSource{err: sourceErr}}
+	rig.svc.forgeGrants = sdlcTestGrants(cfg)
+
+	_, err := rig.svc.ForgeFor(context.Background(), sdlcTestTenant, cfg)
+	var cmdErr *sdlc.ForgeTokenCommandError
+	if !errors.As(err, &cmdErr) {
+		t.Fatalf("ForgeFor err = %v, want *sdlc.ForgeTokenCommandError", err)
+	}
+}
+
+func TestSDLCService_ReviewerForgeTokenKeepsTheReviewersSecret(t *testing.T) {
+	rig := newSDLCServiceRig(t)
+	cfg := rig.binding().Forge
+	source := &sdlcFakeTokenSource{token: "command-token"}
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{cfg.Type: source}
+	rig.secrets.err = errors.New("secret read refused")
+	reviewer := sdlc.ReviewerConfig{TokenSecretRef: "reviewer-token"}
+
+	if _, err := rig.svc.ForgeToken(context.Background(), sdlcTestTenant, reviewer.ForgeConfigFor(cfg)); err == nil {
+		t.Fatal("a reviewer's token must come from the reviewer's secret, not the node's command")
+	}
+	if len(source.baseURLs) != 0 {
+		t.Fatal("the node's command was asked for a reviewer's token")
+	}
+}
+
+func TestSDLCService_ForgeTokenOfAnotherTypeStillReadsTheSecret(t *testing.T) {
+	rig := newSDLCServiceRig(t)
+	cfg := rig.binding().Forge
+	other := sdlc.ForgeGitHub
+	if cfg.Type == sdlc.ForgeGitHub {
+		other = sdlc.ForgeGitea
+	}
+	source := &sdlcFakeTokenSource{token: "command-token"}
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{other: source}
+	rig.secrets.err = errors.New("secret read refused")
+
+	if _, err := rig.svc.ForgeToken(context.Background(), sdlcTestTenant, cfg); err == nil {
+		t.Fatal("ForgeToken must read the binding's secret when its type has no command")
+	}
+	if len(source.baseURLs) != 0 {
+		t.Fatal("a source for another forge type was asked for a token")
+	}
+}
+
+func TestSDLCService_ReviewerTokenIsTheReviewersSecretEvenWithANodeCommand(t *testing.T) {
+	// The node's command acts as the node's account, which may be the PR's
+	// author: a reviewer acting through it would approve its own change.
+	rig := newSDLCServiceRig(t)
+	cfg := rig.binding().Forge
+	source := &sdlcFakeTokenSource{token: "command-token"}
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{cfg.Type: source}
+	rig.secrets.secrets["reviewer-tok"] = []byte("reviewer-token")
+
+	got, err := rig.svc.ForgeToken(context.Background(), sdlcTestTenant,
+		sdlc.ReviewerConfig{TokenSecretRef: "reviewer-tok"}.ForgeConfigFor(cfg))
+	if err != nil {
+		t.Fatalf("ForgeToken: %v", err)
+	}
+	if string(got) != "reviewer-token" {
+		t.Fatalf("token = %q, want the reviewer's secret", got)
+	}
+	if len(source.baseURLs) != 0 {
+		t.Fatal("the node's token command was asked for the reviewer's token")
+	}
+}
+
 // TestSDLCService_UnbindStillRefusesATransientForgeFailure is the other half,
 // and the reason the fix is narrow rather than a blanket "ignore offboarding".
 //
@@ -1099,7 +1407,7 @@ func TestSDLCService_AttentionReportsAccountErrorWhenAccountsIsWired(t *testing.
 		t.Fatal(err)
 	}
 	projects := &sdlcFakeProjects{projects: map[string]*orchestration.Project{sdlcTestProject: sdlcTestProjectRecord()}}
-	secrets := &sdlcFakeSecrets{secrets: map[string][]byte{"tok": []byte("token"), "wh": []byte("secret")}}
+	secrets := &sdlcFakeSecrets{secrets: map[string][]byte{"tok": []byte("token"), "wh": []byte(sdlcTestWebhookSecret)}}
 	accounts := orchestration.NewInMemoryAccountStore()
 	ctx := context.Background()
 	if err := accounts.Create(ctx, &orchestration.Account{
@@ -1184,5 +1492,15 @@ func TestSDLCService_OnboardRefusesABindingOffTheAllowlist(t *testing.T) {
 	var refused *sdlc.VerificationCommandRefusedError
 	if !errors.As(err, &refused) || refused.Command != "make lint-everything" {
 		t.Fatalf("Onboard = %v, want the refused command named", err)
+	}
+}
+
+// TestNewSDLCService_AcceptsANodeWithNoPublicURL: a node with no public URL
+// takes no webhook deliveries and onboards poll-only bindings, so it is a
+// configuration, not incomplete wiring.
+func TestNewSDLCService_AcceptsANodeWithNoPublicURL(t *testing.T) {
+	rig := newSDLCServiceRigAt(t, "")
+	if rig.svc == nil {
+		t.Fatal("no service built for a node with no public URL")
 	}
 }

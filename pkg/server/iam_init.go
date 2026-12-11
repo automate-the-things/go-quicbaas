@@ -1217,6 +1217,8 @@ func verifyFirstBootClaim(ctx context.Context, claim *firstBootClaim) error {
 // an administrator who had no usable credential. Anything added to first-boot
 // belongs BEFORE this call, never after.
 func (s *Server) grantFirstBootSuperAdmin(ctx context.Context, c *iamComponents, userID uint64) error {
+	// The first-boot administrator lives in the system tenant (#357).
+	ctx = tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID)
 	if _, err := c.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    userID,
 		AdminRole: iam.AdminRoleSuperAdmin,
@@ -1689,6 +1691,8 @@ const firstBootLeaderWait = 90 * time.Second
 // the readiness probe means no separate leadership API is required, and once it
 // succeeds the follow-on bootstrap writes commit against the same leader.
 func (s *Server) waitForAdminAssignmentsCheck(ctx context.Context, c *iamComponents) ([]*iam.AdminAssignment, error) {
+	// The first-boot administrator lives in the system tenant (#357).
+	ctx = tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID)
 	deadline := time.Now().Add(firstBootLeaderWait)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -2220,6 +2224,9 @@ func (s *Server) buildIAMServer(getter iamComponentsGetter) iampb.IAMServiceServ
 	} else {
 		s.logger.Warn("QuicBaaS service does not resolve caller accounts; gRPC deletion RPCs will refuse every caller")
 	}
+	// The handler's argument check is asked with the same stored-user identity
+	// as the gate, so both decisions see the same roles and attributes.
+	iamServer.SetArgumentAuthorizer(s.grpcArgumentAuthorizer)
 	return iamServer
 }
 

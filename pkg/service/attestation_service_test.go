@@ -26,7 +26,11 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -584,6 +588,77 @@ func TestAttestationService_AttestContainer(t *testing.T) {
 		cancel()
 		if _, err := svc.AttestContainer(ctx, &AttestContainerRequest{Image: "alpine@sha256:abc"}); err == nil {
 			t.Fatal("expected a canceled context to be refused")
+		}
+	})
+}
+
+// TestAttestationService_AttestContainer_TenantGetsNoNodeLog pins that a
+// tenant caller never receives the node-wide measurement log (it records
+// every tenant's launches), while a caller with no tenant keeps it, and that
+// the attestor's response is not mutated.
+func TestAttestationService_AttestContainer_TenantGetsNoNodeLog(t *testing.T) {
+	newStub := func() *stubAttestor {
+		return &stubAttestor{
+			response: &AttestContainerResponse{
+				Attested: true,
+				MeasurementLog: []orchestration.MeasurementLogEntry{
+					{Sequence: 0, Kind: orchestration.MeasurementLogAnchor},
+					{Sequence: 1, Kind: orchestration.MeasurementLogLaunch, Image: "other-tenant/app@sha256:abc"},
+				},
+			},
+		}
+	}
+	req := &AttestContainerRequest{Image: "alpine@sha256:abc"}
+
+	t.Run("TenantCaller", func(t *testing.T) {
+		stub := newStub()
+		svc := NewAttestationService(nil, stub)
+		resp, err := svc.AttestContainer(tenantctx.WithTenant(t.Context(), "acme"), req)
+		if err != nil {
+			t.Fatalf("AttestContainer: %v", err)
+		}
+		if resp.MeasurementLog != nil {
+			t.Fatalf("tenant response carries %d node log entries, want none", len(resp.MeasurementLog))
+		}
+		if !resp.Attested {
+			t.Fatal("tenant response lost Attested")
+		}
+		if got := len(stub.response.MeasurementLog); got != 2 {
+			t.Fatalf("attestor's response mutated: %d entries, want 2", got)
+		}
+	})
+
+	t.Run("NoTenantCaller", func(t *testing.T) {
+		svc := NewAttestationService(nil, newStub())
+		resp, err := svc.AttestContainer(t.Context(), req)
+		if err != nil {
+			t.Fatalf("AttestContainer: %v", err)
+		}
+		if resp.MeasurementLog != nil {
+			t.Fatalf("unbound response carries %d node log entries, want none", len(resp.MeasurementLog))
+		}
+	})
+
+	t.Run("IdentityOnly", func(t *testing.T) {
+		svc := NewAttestationService(nil, newStub())
+		ctx := qrdbsdk.WithIdentity(t.Context(), &qrdbsdk.Identity{Subject: "u", TenantID: "acme"})
+		resp, err := svc.AttestContainer(ctx, req)
+		if err != nil {
+			t.Fatalf("AttestContainer: %v", err)
+		}
+		if resp.MeasurementLog != nil {
+			t.Fatalf("identity-only response carries %d node log entries, want none", len(resp.MeasurementLog))
+		}
+	})
+
+	t.Run("SystemCaller", func(t *testing.T) {
+		svc := NewAttestationService(nil, newStub())
+		resp, err := svc.AttestContainer(tenantctx.WithSystem(t.Context()), req)
+		if err != nil {
+			t.Fatalf("AttestContainer: %v", err)
+		}
+		if got := len(resp.MeasurementLog); got != 2 {
+			t.Fatalf("system response has %d log entries, want 2", got)
 		}
 	})
 }

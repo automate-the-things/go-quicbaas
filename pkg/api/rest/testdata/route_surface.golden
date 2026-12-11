@@ -269,6 +269,7 @@ GET /api/v1/vector/admin/compact/progress
 GET /api/v1/vector/admin/stats/global
 GET /api/v1/vector/cluster/stats
 GET /api/v1/vector/health
+GET /api/v1/vector/index/progress
 GET /api/v1/vector/namespaces/
 GET /api/v1/vector/namespaces/{namespace}
 GET /api/v1/vector/namespaces/{namespace}/index/progress
@@ -380,6 +381,7 @@ POST /api/v1/barrier/shamir/unseal-share
 POST /api/v1/barrier/shamir/unseal-shares
 POST /api/v1/barrier/unseal
 POST /api/v1/batch/delete
+POST /api/v1/batch/execute
 POST /api/v1/batch/get
 POST /api/v1/batch/put
 POST /api/v1/bootstrap/auto
@@ -691,3 +693,5 @@ POST /api/v1/scheduler/placements
 GET /api/v1/scheduler/placements
 GET /api/v1/scheduler/placements/{id}
 DELETE /api/v1/scheduler/placements/{id}
+GET /api/v1/scheduler/remote-runs
+POST /api/v1/scheduler/remote-runs/complete

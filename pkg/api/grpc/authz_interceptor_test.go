@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/dataplane"
 )
@@ -180,7 +182,7 @@ func TestUnaryAuthorizationInterceptor_Allow(t *testing.T) {
 			Scopes:   []string{"kv:put"},
 		},
 	}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	var sawSubject bool
 	handler := func(ctx context.Context, _ interface{}) (interface{}, error) {
@@ -237,7 +239,7 @@ func TestUnaryAuthorizationInterceptor_DenyUnpermitted(t *testing.T) {
 		grantedPerm: "kv:get", // not put
 		authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "system"},
 	}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	called := false
 	handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
@@ -251,7 +253,7 @@ func TestUnaryAuthorizationInterceptor_DenyUnpermitted(t *testing.T) {
 
 func TestUnaryAuthorizationInterceptor_PublicBypass(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{denyErr: &platformtoken.InvalidTokenError{Detail: "should never be called"}}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	// No token at all; a public method must still be served without the validator.
 	resp, err := interceptor(context.Background(), nil,
@@ -264,7 +266,7 @@ func TestUnaryAuthorizationInterceptor_PublicBypass(t *testing.T) {
 
 func TestUnaryAuthorizationInterceptor_MissingToken(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{token: "good", grantedPerm: "kv:put"}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	_, err := interceptor(context.Background(), nil,
 		&grpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Put"},
@@ -281,7 +283,7 @@ func TestUnaryAuthorizationInterceptor_MissingToken(t *testing.T) {
 // an anonymous principal (fail-closed, no anonymous data-plane path).
 func TestUnaryAuthorizationInterceptor_EmptyBearerToken(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{token: "good", grantedPerm: "kv:put"}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	called := false
 	_, err := interceptor(ctxWithBearer(""), nil,
@@ -297,7 +299,7 @@ func TestUnaryAuthorizationInterceptor_EmptyBearerToken(t *testing.T) {
 // failure (generic platform-token error) maps to Unauthenticated.
 func TestUnaryAuthorizationInterceptor_InvalidToken(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{token: "good", grantedPerm: "kv:put"}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	_, err := interceptor(ctxWithBearer("bad"), nil,
 		&grpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Put"},
@@ -314,7 +316,7 @@ func TestUnaryAuthorizationInterceptor_InactiveToken(t *testing.T) {
 		grantedPerm: "kv:put",
 		denyErr:     &platformtoken.TokenInactiveError{Subject: "u1", JTI: "j1"},
 	}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	_, err := interceptor(ctxWithBearer("good"), nil,
 		&grpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Put"},
@@ -332,7 +334,7 @@ func TestUnaryAuthorizationInterceptor_Misconfigured(t *testing.T) {
 		grantedPerm: "kv:put",
 		denyErr:     &platformtoken.ConfigError{Detail: "liveness checker required but absent"},
 	}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	called := false
 	_, err := interceptor(ctxWithBearer("good"), nil,
@@ -345,7 +347,7 @@ func TestUnaryAuthorizationInterceptor_Misconfigured(t *testing.T) {
 
 func TestUnaryAuthorizationInterceptor_UnmappedDenied(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{denyErr: &platformtoken.InvalidTokenError{Detail: "should never be called"}}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	_, err := interceptor(ctxWithBearer("good"), nil,
 		&grpc.UnaryServerInfo{FullMethod: "/quicbaas.orchestrator.v1.OrchestratorService/Spawn"},
@@ -367,7 +369,7 @@ func TestAuthorizeGRPCRequest_FederatedLoginIsPublic(t *testing.T) {
 	for _, method := range methods {
 		t.Run(method, func(t *testing.T) {
 			authorizer := &fakeValidatorAuthorizer{denyErr: &platformtoken.InvalidTokenError{Detail: "should never be called"}}
-			_, err := authorizeGRPCRequest(context.Background(), method, authorizer, nil)
+			_, err := authorizeGRPCRequest(context.Background(), method, authorizer, authzInterceptorConfig{rbac: allowRBAC{}})
 			require.NoError(t, err)
 			assert.Equal(t, "", authorizer.lastPerm, "validator must not be consulted for a public method")
 		})
@@ -380,7 +382,7 @@ func TestStreamAuthorizationInterceptor_AllowAndDeny(t *testing.T) {
 		grantedPerm: "watch:watch",
 		authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "system", Roles: []string{"admin"}},
 	}
-	interceptor := StreamAuthorizationInterceptor(authorizer)
+	interceptor := StreamAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	// Allow: Watch maps to watch:watch.
 	served := false
@@ -405,6 +407,8 @@ func TestStreamAuthorizationInterceptor_AllowAndDeny(t *testing.T) {
 type scopeSetAuthorizer struct {
 	token string
 	scp   map[string]bool
+	// tenant is the tenant of the authorized identity; "" keeps "t1".
+	tenant string
 }
 
 func (a *scopeSetAuthorizer) Authorize(_ context.Context, token, requiredPerm, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
@@ -414,7 +418,11 @@ func (a *scopeSetAuthorizer) Authorize(_ context.Context, token, requiredPerm, _
 	if !a.scp[requiredPerm] {
 		return nil, &platformtoken.ScopeDeniedError{Required: requiredPerm}
 	}
-	return &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"}, nil
+	tenant := a.tenant
+	if tenant == "" {
+		tenant = "t1"
+	}
+	return &platformtoken.AuthorizedContext{Subject: "u1", TenantID: tenant}, nil
 }
 
 // TestAuthorizationInterceptor_IntegrationDataPlaneRole pins the integration
@@ -430,8 +438,8 @@ func TestAuthorizationInterceptor_IntegrationDataPlaneRole(t *testing.T) {
 		scp[perm] = true
 	}
 	authorizer := &scopeSetAuthorizer{token: "data-plane", scp: scp}
-	unary := UnaryAuthorizationInterceptor(authorizer)
-	stream := StreamAuthorizationInterceptor(authorizer)
+	unary := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
+	stream := StreamAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	unaryMethods := []string{
 		"/quicbaas.v1.QuicBaaS/Get",
@@ -484,6 +492,65 @@ func TestAuthorizationInterceptor_IntegrationDataPlaneRole(t *testing.T) {
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
 }
 
+// TestAuthorizationInterceptor_BatchExecuteNeedsBatchExecute pins the
+// BatchExecute RPC to batch:execute (#1925): a bearer holding only that
+// permission is admitted, and one holding every KV verb but not it is refused.
+func TestAuthorizationInterceptor_BatchExecuteNeedsBatchExecute(t *testing.T) {
+	info := &grpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/BatchExecute"}
+	handler := func(context.Context, interface{}) (interface{}, error) { return "served", nil }
+
+	only := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{token: "batch", scp: map[string]bool{"batch:execute": true}}, WithRBACAuthorizer(allowRBAC{}))
+	resp, err := only(ctxWithBearer("batch"), nil, info, handler)
+	require.NoError(t, err, "batch:execute alone must authorize BatchExecute")
+	assert.Equal(t, "served", resp)
+
+	without := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{token: "kv", scp: map[string]bool{
+		"kv:read": true, "kv:write": true, "kv:delete": true,
+	}}, WithRBACAuthorizer(allowRBAC{}))
+	_, err = without(ctxWithBearer("kv"), nil, info, handler)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "a bearer without batch:execute must be refused")
+}
+
+// TestAuthorizationInterceptor_NonSystemTenantBatchExecuteAndQuery: a
+// non-system tenant identity is admitted to BatchExecute with batch:execute
+// and to Query with kv:range, the handler runs bound to that tenant, and each
+// is refused without its permission.
+func TestAuthorizationInterceptor_NonSystemTenantBatchExecuteAndQuery(t *testing.T) {
+	cases := []struct {
+		method, perm, other string
+	}{
+		{"/quicbaas.v1.QuicBaaS/BatchExecute", "batch:execute", "kv:range"},
+		{"/quicbaas.v1.QuicBaaS/Query", "kv:range", "batch:execute"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method, func(t *testing.T) {
+			info := &grpc.UnaryServerInfo{FullMethod: tc.method}
+			var seen string
+			var bound bool
+			handler := func(ctx context.Context, _ interface{}) (interface{}, error) {
+				seen, bound = tenantctx.Lookup(ctx)
+				return "served", nil
+			}
+
+			allowed := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{
+				token: "tok", scp: map[string]bool{tc.perm: true}, tenant: "tenant-a",
+			}, WithRBACAuthorizer(allowRBAC{}))
+			resp, err := allowed(ctxWithBearer("tok"), nil, info, handler)
+			require.NoError(t, err, "%s must authorize %s for a tenant", tc.perm, tc.method)
+			assert.Equal(t, "served", resp)
+			assert.True(t, bound, "the handler must run bound to a tenant")
+			assert.Equal(t, "tenant-a", seen)
+
+			denied := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{
+				token: "tok", scp: map[string]bool{tc.other: true}, tenant: "tenant-a",
+			}, WithRBACAuthorizer(allowRBAC{}))
+			_, err = denied(ctxWithBearer("tok"), nil, info, handler)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err),
+				"a tenant bearer without %s must be refused %s", tc.perm, tc.method)
+		})
+	}
+}
+
 // TestGRPCPermissions_EveryMethodMapped is a descriptor-exhaustive guard that
 // enumerates every method in every registered broker service descriptor and
 // asserts it is either mapped in grpcMethodPermissions or declared public in
@@ -507,6 +574,25 @@ func TestGRPCPermissions_EveryMethodMapped(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestGRPCPermissions_DEKManagementRetired pins that the path-addressed
+// DEKManagement service is retired and not mounted: it is absent from the
+// broker's service list and carries no permission rows, so default-deny
+// covers any call that still names it.
+func TestGRPCPermissions_DEKManagementRetired(t *testing.T) {
+	for _, desc := range brokerServiceDescs {
+		if desc.ServiceName == "quicbaas.kms.v1.DEKManagement" {
+			t.Errorf("brokerServiceDescs still lists the retired service %q", desc.ServiceName)
+		}
+	}
+	for method := range grpcMethodPermissions {
+		if strings.HasPrefix(method, "/quicbaas.kms.v1.DEKManagement/") {
+			t.Errorf("grpcMethodPermissions still maps the retired method %q", method)
+		}
+	}
+	_, _, mapped := grpcResourceAndAction("/quicbaas.kms.v1.DEKManagement/CreateDEK")
+	assert.False(t, mapped, "a retired DEKManagement method must resolve unmapped (default-deny)")
 }
 
 // TestValidatorGRPCStatus_Mapping pins the error -> code mapping fail-closed.

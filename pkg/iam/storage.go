@@ -461,6 +461,48 @@ type UpdateUserOptions struct {
 	SPKICertThumbprint *string
 }
 
+// UserFields names the fields of a User an update changes, so a store can
+// write those fields alone.
+type UserFields uint16
+
+const (
+	UserFieldUsername UserFields = 1 << iota
+	UserFieldEmail
+	UserFieldName
+	UserFieldRoles
+	UserFieldAuthMethods
+	UserFieldAttributes
+	UserFieldCertBindings
+	UserFieldLifecycle
+	// UserFieldRoleBindings names go-qrdb's tenant-scoped role bindings;
+	// an empty set clears them.
+	UserFieldRoleBindings
+)
+
+// PartialUserUpdater is the optional interface a store implements for an
+// update that is safe against concurrent writes. IdentityStore.UpdateUser
+// reads the user, applies the options and writes back; a full write of that
+// copy would overwrite anything changed in between (a role revoked or the
+// account disabled meanwhile). UpdateUserFields writes only the named fields
+// of user; every other stored field stays as the store holds it, and returns
+// the record as committed, so the caller sees a concurrent revoke or disable
+// rather than its own pre-write copy. A store without it gets the full
+// UpdateUser write.
+type PartialUserUpdater interface {
+	UpdateUserFields(ctx context.Context, user *User, fields UserFields) (*User, error)
+}
+
+// UserRolesSwapper is implemented by user stores that can write a user's role
+// list conditionally: SwapUserRoles replaces the stored list with next only
+// when the stored list still equals prev (same IDs, same order), and reports
+// whether it did. A false result with a nil error means another writer changed
+// the list since prev was read; the caller re-reads and decides again.
+// AssignRole and RevokeRole use it so a revoke racing an assign cannot write
+// back the role the revoke removed.
+type UserRolesSwapper interface {
+	SwapUserRoles(ctx context.Context, tenantID string, userID uint64, prev, next []string) (swapped bool, err error)
+}
+
 // CreateRoleOptions contains options for creating a role.
 type CreateRoleOptions struct {
 	// ID is an optional role ID. If empty, a UUID will be generated.

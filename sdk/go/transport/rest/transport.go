@@ -63,6 +63,7 @@ type Transport struct {
 	projectHandler      *projectRESTHandler
 	sdlcHandler         *sdlcRESTHandler
 	promptHandler       *promptRESTHandler
+	batchHandler        *batchRESTHandler
 	accountHandler      *accountRESTHandler
 	sshHandler          *sshRESTHandler
 	certificateHandler  *certificateRESTHandler
@@ -141,8 +142,8 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 			t.baseTransport = httpTransport
 		}
 		c.Transport = qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: base}, "rest", qrdbtransport.ConfiguredHost(t.baseURL))
-		// Tenant verbs refuse plaintext and cross-host redirects; the caller's policy decides the rest.
-		c.CheckRedirect = tenantRedirectPolicy(c.CheckRedirect)
+		// A request carrying credentials refuses plaintext and cross-host redirects; the caller's policy decides the rest.
+		c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
 		t.client = &c
 	}
 
@@ -179,6 +180,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// Initialize SDLC project registration handler
 	t.sdlcHandler = newSDLCRESTHandler(t)
 	t.promptHandler = newPromptRESTHandler(t)
+	t.batchHandler = newBatchRESTHandler(t)
 
 	// Initialize pooled provider account handler
 	t.accountHandler = newAccountRESTHandler(t)
@@ -261,8 +263,8 @@ func (t *Transport) buildHTTPClient() (*http.Client, error) {
 	return &http.Client{
 		Transport: qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: httpTransport}, "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
 		Timeout:   timeout,
-		// Tenant verbs refuse plaintext and cross-host redirects; others keep net/http's default.
-		CheckRedirect: tenantRedirectPolicy(nil),
+		// A request carrying credentials refuses plaintext and cross-host redirects; others keep net/http's default.
+		CheckRedirect: credentialRedirectPolicy(nil),
 	}, nil
 }
 
@@ -311,7 +313,7 @@ var credentialHeaders = []string{
 }
 
 // hasCredentialHeader reports whether h carries any credential header. It is
-// the one rule secretHopRoundTripper and tenantRedirectPolicy share.
+// the one rule secretHopRoundTripper and credentialRedirectPolicy share.
 func hasCredentialHeader(h http.Header) bool {
 	for _, name := range credentialHeaders {
 		if h.Get(name) != "" {
@@ -418,6 +420,9 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	}
 	if isPromptsService(service) {
 		return t.promptHandler.handleRequest(ctx, method, req)
+	}
+	if isBatchService(service) {
+		return t.batchHandler.handleRequest(ctx, method, req)
 	}
 
 	// Route SSH requests through the SSH handler. The routes it targets are
@@ -1384,6 +1389,12 @@ func (t *Transport) mapSchedulerMethod(method string) (string, string) {
 	case "GetStatus":
 		return "/api/v1/scheduler/status", http.MethodGet
 
+	// Remote handlers (go-quicbaas#1955)
+	case "ListRemoteRuns":
+		return "/api/v1/scheduler/remote-runs", http.MethodGet
+	case "CompleteRemoteRun":
+		return "/api/v1/scheduler/remote-runs/complete", http.MethodPost
+
 	// Workload placement: nodes and placements
 	case "RegisterNode":
 		return "/api/v1/scheduler/nodes", http.MethodPost
@@ -1466,6 +1477,8 @@ func (t *Transport) statusCodeToErrorCode(statusCode int) errors.ErrorCode {
 		return errors.CodeRateLimited
 	case http.StatusInternalServerError:
 		return errors.CodeInternal
+	case http.StatusNotImplemented:
+		return errors.CodeUnimplemented
 	case http.StatusBadGateway, http.StatusServiceUnavailable:
 		return errors.CodeUnavailable
 	case http.StatusGatewayTimeout:
@@ -1499,6 +1512,14 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 	// from a CheckRedirect policy reaches here wrapped in *url.Error, which
 	// is a net.Error: keep the guard's code (CodeForbidden, not retryable)
 	// instead of reporting a retryable network failure.
+	// The credential guards' plain errors (credentialRedirectPolicy on every
+	// request, secretHopRoundTripper on a marked one) are refusals too.
+	if stderrors.Is(err, ErrInsecureRedirect) {
+		return errors.Wrap(err, errors.CodeForbidden, op, "refused an insecure redirect")
+	}
+	if stderrors.Is(err, ErrPlaintextBearer) {
+		return errors.Wrap(err, errors.CodeForbidden, op, "refused to send credentials over plaintext")
+	}
 	var qbErr *errors.QBError
 	if stderrors.As(err, &qbErr) {
 		return errors.Wrap(err, qbErr.Code, op, "request refused before it was sent")
@@ -1549,7 +1570,11 @@ func (t *Transport) streamHTTPClient() *http.Client {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.streamClient == nil {
-		t.streamClient = &http.Client{Transport: t.client.Transport}
+		// Streams follow the same credential redirect policy as every other request.
+		t.streamClient = &http.Client{
+			Transport:     t.client.Transport,
+			CheckRedirect: credentialRedirectPolicy(t.client.CheckRedirect),
+		}
 	}
 	return t.streamClient
 }

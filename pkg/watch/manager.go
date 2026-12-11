@@ -271,6 +271,9 @@ func (m *Manager) Watch(ctx context.Context, key string, opts ...WatchOption) (<
 // This runs in a dedicated goroutine and handles cleanup on context cancellation.
 func (m *Manager) convertEvents(w *Watch, eventChan chan<- Event) {
 	defer close(eventChan)
+	// The watch ends with its context: drop its registration so a closed
+	// watcher leaves nothing behind in the shards.
+	defer m.Remove(w.ID)
 
 	for {
 		select {

@@ -154,7 +154,7 @@ func TestServer_QRDBSealSOPINInterceptor_NoPINBackendLeavesSealUngated(t *testin
 
 func TestServer_BuildBarrierCeremonyServices_Local_NonNilClient(t *testing.T) {
 	srv := withTempServer(t)
-	srv.qrdbClient = NewShardedClient(nil)
+	srv.qrdbClient = newDetachedShardedClient()
 	t.Cleanup(func() { _ = srv.qrdbClient.Close() })
 
 	barrier, ceremony := srv.buildBarrierCeremonyServices()
@@ -185,8 +185,8 @@ func TestServer_BuildQRDBRegisterOptions_Local_EmptyWhenNoServices(t *testing.T)
 	// registered (they resolve the node servicer per call); credential and
 	// ceremony are conditional on their wiring.
 	require.Nil(t, srv.qrdbBarrierServicer(), "no barrier servicer is wired")
-	assert.Len(t, srv.buildQRDBRegisterOptions(), 5,
-		"only the always-on barrier/user-surface/backup/timeseries proxy options expected when ceremonyServices is nil")
+	assert.Len(t, srv.buildQRDBRegisterOptions(), 6,
+		"only the always-on barrier/user-surface/backup/dek/timeseries proxy options expected when ceremonyServices is nil")
 }
 
 func TestServer_RegisterQRDBService_Local_NoPanic(t *testing.T) {
@@ -255,8 +255,8 @@ func TestServer_BuildQRDBRegisterOptions_Local_IncludesCredentialAndCeremony(t *
 		"ceremony servicer must be non-nil once ceremony services are wired")
 
 	opts := srv.buildQRDBRegisterOptions()
-	require.Len(t, opts, 7,
-		"credential + ceremony + always-on barrier/user/user-auth-factor/backup/timeseries proxy register options expected")
+	require.Len(t, opts, 8,
+		"credential + ceremony + always-on barrier/user/user-auth-factor/backup/dek/timeseries proxy register options expected")
 
 	// The register options must be applicable to a real gRPC registration
 	// without panicking on a nil receiver.
@@ -579,7 +579,7 @@ func TestServer_Start_Local_NonEmbeddedBlocksUntilShutdown(t *testing.T) {
 // facades are constructed against a nil transport rather than crashing.
 func TestServer_BuildBarrierCeremonyServices_Local_ForShardErrorFallsBackToNil(t *testing.T) {
 	srv := withTempServer(t)
-	sc := NewShardedClient(nil)
+	sc := newDetachedShardedClient()
 	require.NoError(t, sc.Close(), "close so ForShard returns ShardedClientClosedError")
 	srv.qrdbClient = sc
 
@@ -605,7 +605,7 @@ func TestServer_GetKVStore_Local_PanicsWhenShardLookupFails(t *testing.T) {
 	srv := withTempServer(t)
 	// A closed sharded client makes ForShard return ShardedClientClosedError,
 	// which GetKVStore wraps in a ShardClientError panic.
-	sc := NewShardedClient(nil)
+	sc := newDetachedShardedClient()
 	require.NoError(t, sc.Close())
 	srv.qrdbClient = sc
 
@@ -616,7 +616,7 @@ func TestServer_GetKVStore_Local_PanicsWhenShardLookupFails(t *testing.T) {
 func TestServer_GetKVStore_Local_ReturnsStoreForEmbeddedShard(t *testing.T) {
 	srv := withTempServer(t)
 	// Use a real qrdb node to back the ShardedClient so ForShard succeeds.
-	// Phase E: the bare NewShardedClient(nil) path no longer provides a
+	// Phase E: the bare newDetachedShardedClient() path no longer provides a
 	// working embedded transport — the qrdb node is always required.
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })

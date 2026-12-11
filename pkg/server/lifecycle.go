@@ -48,7 +48,6 @@ import (
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	qbsealedwindow "github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
-	_ "github.com/jeremyhahn/go-quicbaas/pkg/barrier" // side-effect import: registers barrier package init
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
@@ -56,12 +55,10 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/routing"
-	quicbaasseal "github.com/jeremyhahn/go-quicbaas/pkg/seal"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 
@@ -116,8 +113,6 @@ var (
 	newKMSServiceFn       = kms.NewKMSService
 	// Seam for cache.NewManager in startService.
 	newCacheManagerFn = cache.NewManager
-	// Seam for grpcapi.InitializeDefaultSealManager in startGRPCServer.
-	initSealManagerFn = grpcapi.InitializeDefaultSealManager
 	// Seam for watchbridge.New in startWatchBridge.
 	newWatchBridgeFn = watchbridge.NewWatchBridge
 	// Seams for IAM init, reencrypt path, routing, and worker management.
@@ -136,8 +131,6 @@ var (
 	watchBridgeStartFn = func(b *watchbridge.WatchBridge, ctx context.Context) error { return b.Start(ctx) }
 	// Seam for CA construction.
 	newCAFn = xkmssdk.NewTrustedCA
-	// Seam for barrier manager construction.
-	newBarrierManagerFn = defaultNewBarrierManager
 	// Seam for CA initialization (allows tests to bypass full CA setup).
 	initializeCAFn = func(s *Server) error { return s.initializeCA() }
 )
@@ -995,68 +988,9 @@ func saveServerCert(issued *xkmssdk.TrustedCAIssuedCertificate, certPath string)
 	return nil
 }
 
-// defaultNewBarrierManager constructs a disk-persistent barrier manager that
-// satisfies interfaces.BarrierManager. Initialization state is stored under
-// <dataDir>/barrier/seal_state.json so that initialized=true survives daemon
-// restarts. Production deployments can replace this via newBarrierManagerFn to
-// inject a real BarrierClient-backed manager.
-func defaultNewBarrierManager(cfg *quicbaasseal.Config, log *logger.Logger, dataDir string) (interfaces.BarrierManager, error) {
-	barrierDir := filepath.Join(dataDir, "barrier")
-	mgr, err := grpcapi.NewPersistentDefaultSealManager(cfg, barrierDir)
-	if err != nil {
-		log.WithError(err).Warn("Failed to create persistent seal manager; falling back to in-memory (initialized state will not survive restart)")
-		return grpcapi.NewDefaultSealManager(cfg), nil
-	}
-	return mgr, nil
-}
-
-// initBarrier initializes the seal manager and encrypting KV store when seal is enabled.
-// When seal is disabled, this method is a no-op and GetKVStore returns raw storage.
-func (s *Server) initBarrier() error {
-	if !s.config.Seal.Enabled {
-		s.logger.Info("Seal is disabled, skipping barrier initialization")
-		return nil
-	}
-
-	s.logger.Info("Initializing seal barrier...")
-
-	// Determine barrier directory
-	barrierDir := s.config.Seal.BarrierDir
-	if barrierDir == "" {
-		barrierDir = filepath.Join(s.config.Storage.DataDir, "barrier")
-	}
-
-	// Create seal manager with barrier
-	sealCfg := &quicbaasseal.Config{
-		Mode:                quicbaasseal.SealMode(s.config.Seal.Mode),
-		Threshold:           s.config.Seal.Threshold,
-		TotalShares:         s.config.Seal.TotalShares,
-		RecoveryKeysEnabled: s.config.Seal.RecoveryEnabled,
-		RecoveryThreshold:   s.config.Seal.RecoveryThreshold,
-		RecoveryTotalKeys:   s.config.Seal.RecoveryTotal,
-	}
-
-	mgr, err := newBarrierManagerFn(sealCfg, s.logger, s.config.Storage.DataDir)
-	if err != nil {
-		return api.NewOperationFailedError("create seal manager", err)
-	}
-
-	s.barrierManager = mgr
-
-	s.logger.WithFields(map[string]interface{}{
-		"barrier_dir":  barrierDir,
-		"mode":         s.config.Seal.Mode,
-		"threshold":    s.config.Seal.Threshold,
-		"total_shares": s.config.Seal.TotalShares,
-	}).Info("Seal barrier initialized")
-
-	return nil
-}
-
 // initDataPlaneEncryptor builds the canonical data-plane StorageBarrier and
-// derives the single atrest.Encryptor from it. This must run after
-// initBarrier (so the data directory exists) and BEFORE initVectorStorage and
-// initTimeSeriesStorage, which need the encryptor to open their Pebble stores
+// derives the single atrest.Encryptor from it. This must run BEFORE
+// initVectorStorage and initTimeSeriesStorage, which need the encryptor to open their Pebble stores
 // with FS-level AES-256-GCM encryption.
 //
 // The encryptor is stored on s.dataPlaneEncryptor. When the data-plane barrier
@@ -2111,6 +2045,12 @@ func (s *Server) startService() error {
 		s.qrdbClient = newNodeBackedShardedClient(node)
 		s.logger.Info("qrdb ShardedClient backed by real qrdb engine node")
 
+		// Cluster members trust each other's platform CA as a client CA:
+		// publish this node's bundle for the other members' listeners.
+		if s.isClusterMode() {
+			go s.runClusterClientCAPublisher()
+		}
+
 		// Populate s.ceremonyServices from the node's services so that the
 		// gRPC barrier/ceremony adapters and REST /api/v1/init/* routes can
 		// resolve the barrier and ceremony service without re-building the
@@ -2264,6 +2204,10 @@ func (s *Server) startService() error {
 		builder = builder.WithContainerAttestor(s.opts.containerAttestor)
 		s.logger.Info("Container attestor attached to service builder")
 	}
+	if s.opts.measuredLaunch != nil {
+		builder = builder.WithMeasuredLaunch(*s.opts.measuredLaunch)
+		s.logger.Info("Measured launch attached to service builder")
+	}
 
 	// Wire the Certificate Authority into the service builder so the
 	// CertificateService inside QuicBaaS can issue and revoke certificates
@@ -2357,9 +2301,6 @@ func (s *Server) startService() error {
 		s.logger.Info("secret resolver registry wired into QuicBaaS facade")
 	}
 
-	// Update the ShardedClient's transport factory with the service reference
-	// for embedded transport mode (needed when creating embedded SDK clients).
-	s.qrdbClient.factory.kvService = svc
 	svc.SetQRDBClient(s.qrdbClient)
 	s.logger.Info("qrdb ShardedClient attached to service")
 
@@ -2520,7 +2461,7 @@ func (s *Server) grpcServerInterceptors() ([]ggrpc.UnaryServerInterceptor, []ggr
 	if unaryAuthz != nil {
 		unaryInterceptors = append(unaryInterceptors, unaryAuthz)
 		streamInterceptors = append(streamInterceptors, streamAuthz)
-		s.logger.Info("gRPC platform-token validator authorization installed (RequireAuthz=true)")
+		s.logger.Info("gRPC authorization installed: platform-token validator and go-qrdb authorizer (RequireAuthz=true)")
 	}
 
 	// go-qrdb reads an absent tenant as the system tenant; the registry-backed
@@ -2546,13 +2487,6 @@ func (s *Server) startGRPCServer() error {
 	}
 
 	s.logger.Info("Initializing gRPC server...")
-
-	// Initialize seal manager for gRPC endpoints
-	if s.barrierManager == nil {
-		if err := initSealManagerFn(s.logger); err != nil {
-			s.logger.Warnf("Failed to initialize seal manager: %v (seal operations will be unavailable)", err)
-		}
-	}
 
 	// TLS is always enabled
 	var grpcOpts []ggrpc.ServerOption
@@ -2633,12 +2567,6 @@ func (s *Server) startGRPCServer() error {
 		kmsServer := grpcapi.NewKMSServerWithService(kmsMgr, kmsSvc, s.logger)
 		pb.RegisterKeyManagementServer(grpcServer, kmsServer)
 		s.logger.Info("Registered KMS gRPC service with service layer support")
-
-		if kmsSvc != nil {
-			dekServer := grpcapi.NewDEKServer(kmsSvc, s.logger)
-			pb.RegisterDEKManagementServer(grpcServer, dekServer)
-			s.logger.Info("Registered DEKManagement gRPC service")
-		}
 	}
 
 	// Register Secrets service (if enabled)

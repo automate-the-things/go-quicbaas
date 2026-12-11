@@ -1245,6 +1245,7 @@ func TestUnlinkAccount_Success(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -1300,6 +1301,7 @@ func TestUnlinkAccount_MissingProviderID(t *testing.T) {
 	rctx.URLParams.Add("tenant_id", "tenant123")
 	rctx.URLParams.Add("user_id", "10123")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -1810,6 +1812,7 @@ func TestUnlinkAccount_ServiceError(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -2480,6 +2483,7 @@ func TestUnlinkAccount_FederationManagerError(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -2675,6 +2679,7 @@ func TestUnlinkAccount_FederationManagerNotAvailable(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
