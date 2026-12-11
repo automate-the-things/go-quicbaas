@@ -23,7 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   protobuf field 17 of `ProjectBinding` (now reserved), its MCP schema entry,
   the CLI's "Merge train" row and the `train_ejected` label key. A client or
   stored binding that still carries `merge_train` is read without error; the
-  field is dropped on the next write (#2362).
+  field is dropped on the next write. The train's end-to-end tests go with
+  it, including the live GitHub one, its `integration-test-train-github`
+  target and the `github_live` build tag (#2362).
 
 - **The worker image ships without npm.** npm, npx and corepack are
   removed after the agent CLIs and language servers are installed; node
