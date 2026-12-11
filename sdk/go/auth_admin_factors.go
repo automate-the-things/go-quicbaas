@@ -530,6 +530,16 @@ func (p *adminFactorPersister) issuePIVCertificate(ctx context.Context, enrollme
 	if err != nil {
 		return sdkerrors.Wrap(err, sdkerrors.CodeInternal, op, "piv: build certificate request")
 	}
+	// The CA refuses a request that names no tenant (maintainer decision
+	// 2026-12-11): issue under the request's tenant, or the system tenant for
+	// the root administrator.
+	if transport.TenantFromContext(ctx) == "" {
+		tenantID := p.tenantID
+		if tenantID == "" {
+			tenantID = qrdbsdk.SystemTenantID
+		}
+		ctx = transport.ContextWithTenant(ctx, tenantID)
+	}
 	issued, err := p.issuer.SignCSR(ctx, &SignCSRRequest{CSRPEM: string(csrPEM), Usage: "client"})
 	if err != nil {
 		return sdkerrors.Wrap(err, sdkerrors.CodeInternal, op, "piv: server CA refused the certificate request")
