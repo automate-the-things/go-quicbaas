@@ -48,7 +48,6 @@
   } from '@quicbaas/svelte-security';
   import type {
     BarrierClient,
-    BarrierInitResponse,
     BarrierStatus,
     BarrierStrategy,
   } from '@quicbaas/svelte-security';
@@ -57,9 +56,8 @@
   // SDK -> structural BarrierClient adapter
   //
   // The svelte-security components consume a structurally-typed BarrierClient
-  // (init({threshold, total_shares}), unseal({share}), status() →
-  // BarrierStatus). The SDK BarrierClient surface is richer (initializeShamir,
-  // unsealWithShare, etc.) so we adapt the SDK calls into the shape the
+  // (unseal({share}), status() → BarrierStatus). The SDK BarrierClient
+  // surface is richer (unsealWithShare, etc.) so we adapt the SDK calls into the shape the
   // components expect. Crucially, all URL routing flows through the SDK so
   // future server-side path changes propagate automatically.
   // ---------------------------------------------------------------------------
@@ -139,24 +137,6 @@
         const raw = await sdk.status();
         return adaptStatus(raw);
       },
-      async init(req) {
-        const resp = await sdk.initializeShamir({
-          // The SDK initializeShamir requires a master-key secret; for the
-          // strategy-aware UI the daemon's barrier strategy already carries
-          // the protector, so we send an empty string and rely on the daemon
-          // to derive the master key from the active strategy.
-          secret: '',
-          threshold: req.threshold,
-          total_shares: req.total_shares,
-        });
-        // go-qrdb seals each share to an enrolled officer and returns only
-        // the counts; officers claim their shares, the view never sees one.
-        return {
-          threshold: resp.threshold,
-          total_shares: resp.total_shares,
-          share_count: resp.share_count,
-        };
-      },
       async unseal(req) {
         const resp = await sdk.unsealWithShare({ share: req.share });
         return {
@@ -179,13 +159,6 @@
   let loading = $state(false);
   let statusError: string | null = $state(null);
   let subsystemDisabled = $state(false);
-
-  // Shamir init form state.
-  let initThreshold = $state(2);
-  let initTotal = $state(3);
-  let initing = $state(false);
-  let initResult: BarrierInitResponse | null = $state(null);
-  let initError: string | null = $state(null);
 
   async function loadStatus(): Promise<void> {
     loading = true;
@@ -218,27 +191,6 @@
     void loadStatus();
   });
 
-  async function submitShamirInit(): Promise<void> {
-    if (client === null) return;
-    initError = null;
-    initing = true;
-    try {
-      const resp = await client.init({
-        threshold: initThreshold,
-        total_shares: initTotal,
-      });
-      initResult = resp;
-      showToast({
-        message: 'Barrier initialized — officers claim their sealed shares.',
-        type: 'success',
-      });
-      void loadStatus();
-    } catch (e) {
-      initError = e instanceof Error ? e.message : 'Initialize failed';
-    } finally {
-      initing = false;
-    }
-  }
 </script>
 
 <div class="p-6 space-y-6">
@@ -332,61 +284,15 @@
              Strategy: shamir
              =================================================================== -->
         {:else if status.strategy === 'shamir'}
-          <!-- The init result stays on screen after the status refresh
-               reports the barrier initialized. -->
-          {#if initResult !== null}
-                <div class="alert alert-info text-sm" role="status" data-testid="shamir-init-result">
-                  <div>
-                    <div class="font-semibold mb-1">Barrier initialized</div>
-                    <div>
-                      {initResult.share_count} shares sealed to enrolled officers;
-                      {initResult.threshold} of {initResult.total_shares} unseal the barrier.
-                      Each officer claims their share.
-                    </div>
-                  </div>
-                </div>
-          {/if}
           {#if !status.initialized}
-            <div class="space-y-3" data-testid="barrier-strategy-shamir-init">
-              <p class="text-sm text-base-content/70">
-                Initialize the Shamir barrier. Choose how many shares to mint and
-                the threshold required to unseal. Each share is sealed to an enrolled
-                officer, who claims it; no share is shown here.
-              </p>
-              {#if initError !== null}
-                <div class="alert alert-error text-sm" role="alert">{initError}</div>
-              {/if}
-              {#if initResult === null}
-                <div class="grid grid-cols-2 gap-3">
-                  <div class="form-control">
-                    <label class="label label-text" for="shamir-init-threshold">Threshold</label>
-                    <input
-                      id="shamir-init-threshold"
-                      class="input input-bordered input-sm"
-                      type="number"
-                      min="1"
-                      bind:value={initThreshold}
-                    />
-                  </div>
-                  <div class="form-control">
-                    <label class="label label-text" for="shamir-init-total">Total shares</label>
-                    <input
-                      id="shamir-init-total"
-                      class="input input-bordered input-sm"
-                      type="number"
-                      min="1"
-                      bind:value={initTotal}
-                    />
-                  </div>
-                </div>
-                <button
-                  class="btn btn-accent btn-sm"
-                  disabled={initing}
-                  onclick={() => { void submitShamirInit(); }}
-                >
-                  {initing ? 'Initializing...' : 'Initialize Shamir barrier'}
-                </button>
-              {/if}
+            <!-- go-quicbaas serves no system init-shamir verb (#1830): the
+                 Shamir barrier is initialised through the ceremony. -->
+            <div class="alert alert-info text-sm" role="status" data-testid="barrier-strategy-shamir-init">
+              <span>
+                The Shamir barrier is not initialized. Initialize it through the
+                key ceremony; each share is sealed to an enrolled officer, who
+                claims it.
+              </span>
             </div>
           {:else if status.sealed && client !== null}
             <div data-testid="barrier-strategy-shamir-unseal">

@@ -212,8 +212,6 @@ func resetBarrierFlags() {
 	barrierAssumeYes = false
 	barrierStrategy = ""
 	barrierTenantID = ""
-	barrierSOPin = ""
-	barrierUserPin = ""
 	barrierRecoveryShares = nil
 }
 
@@ -230,7 +228,6 @@ func TestNewBarrierCommand_Shape(t *testing.T) {
 	expected := map[string]bool{
 		"status":        false,
 		"init":          false,
-		"init-shamir":   false,
 		"unseal":        false,
 		"unseal-shares": false,
 		"seal":          false,
@@ -335,13 +332,13 @@ func TestBarrierInit_StrategyValidation(t *testing.T) {
 		},
 		{
 			name:    "user-pin-without-so-pin",
-			args:    []string{"--barrier-strategy", "passphrase", "--passphrase", "x", "--user-pin", "u"},
-			wantErr: "--user-pin requires --so-pin",
+			args:    []string{"--barrier-strategy", "passphrase", "--passphrase", "x", "--user-pin-file", writePINFile(t, "user.pin", "u\n")},
+			wantErr: "a User PIN requires an SO PIN",
 		},
 		{
 			name:    "so-pin-without-user-pin",
-			args:    []string{"--barrier-strategy", "passphrase", "--passphrase", "x", "--so-pin", "s"},
-			wantErr: "--so-pin requires --user-pin",
+			args:    []string{"--barrier-strategy", "passphrase", "--passphrase", "x", "--so-pin-file", writePINFile(t, "so.pin", "s\n")},
+			wantErr: "an SO PIN requires a User PIN",
 		},
 	}
 	for _, tc := range cases {
@@ -364,7 +361,7 @@ func TestBarrierInit_StrategyValidation(t *testing.T) {
 func TestBarrierInit_NoneRejectsPINs(t *testing.T) {
 	defer resetBarrierFlags()
 	cmd := newBarrierInitCommand()
-	cmd.SetArgs([]string{"--barrier-strategy", "none", "--so-pin", "s", "--user-pin", "u"})
+	cmd.SetArgs([]string{"--barrier-strategy", "none", "--so-pin-file", writePINFile(t, "so.pin", "s\n"), "--user-pin-file", writePINFile(t, "user.pin", "u\n")})
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
@@ -387,8 +384,8 @@ func TestBarrierInit_Success(t *testing.T) {
 	cmd.SetArgs([]string{
 		"--barrier-strategy", "passphrase",
 		"--passphrase", "topsecret",
-		"--so-pin", "SO123",
-		"--user-pin", "USR123",
+		"--so-pin-file", writePINFile(t, "so.pin", "SO123\n"),
+		"--user-pin-file", writePINFile(t, "user.pin", "USR123\n"),
 	})
 	var out bytes.Buffer
 	cmd.SetOut(&out)
@@ -423,87 +420,29 @@ func TestBarrierInit_NoneStrategy(t *testing.T) {
 }
 
 // =============================================================================
-// init-shamir
+// init-shamir: removed (#1830)
 // =============================================================================
 
-// TestBarrierInitShamir_FlagValidation covers all input-validation branches.
-func TestBarrierInitShamir_FlagValidation(t *testing.T) {
-	cases := []struct {
-		name    string
-		args    []string
-		wantErr string
-	}{
-		{
-			name:    "missing-secret",
-			args:    []string{"--threshold", "2", "--total", "3"},
-			wantErr: "--passphrase is required",
-		},
-		{
-			name:    "missing-threshold",
-			args:    []string{"--passphrase", "x", "--total", "3"},
-			wantErr: "--threshold must be > 0",
-		},
-		{
-			name:    "missing-total",
-			args:    []string{"--passphrase", "x", "--threshold", "2"},
-			wantErr: "--total must be > 0",
-		},
-		{
-			name:    "threshold-exceeds-total",
-			args:    []string{"--passphrase", "x", "--threshold", "5", "--total", "3"},
-			wantErr: "--threshold cannot exceed --total",
-		},
-		{
-			name:    "user-pin-without-so-pin",
-			args:    []string{"--passphrase", "x", "--threshold", "2", "--total", "3", "--user-pin", "u"},
-			wantErr: "--user-pin requires --so-pin",
-		},
-		{
-			name:    "so-pin-without-user-pin",
-			args:    []string{"--passphrase", "x", "--threshold", "2", "--total", "3", "--so-pin", "s"},
-			wantErr: "--so-pin requires --user-pin",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			defer resetBarrierFlags()
-			cmd := newBarrierInitShamirCommand()
-			cmd.SetArgs(tc.args)
-			var out bytes.Buffer
-			cmd.SetOut(&out)
-			cmd.SetErr(&out)
-			err := cmd.Execute()
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.wantErr)
-		})
-	}
-}
-
-// TestBarrierInitShamir_Success verifies the SDK dispatch, including PINs.
-func TestBarrierInitShamir_Success(t *testing.T) {
+// TestBarrierInitShamir_Removed pins that the CLI has no system init-shamir
+// verb: the barrier tree does not list it, and invoking it fails as an
+// unknown command without reaching the SDK.
+func TestBarrierInitShamir_Removed(t *testing.T) {
 	defer resetBarrierFlags()
 	fc := &fakeBarrierClient{}
 	defer withFakeBarrier(fc)()
 
-	cmd := newBarrierInitShamirCommand()
-	cmd.SetArgs([]string{
-		"--passphrase", "x",
-		"--threshold", "2",
-		"--total", "3",
-		"--so-pin", "SO",
-		"--user-pin", "U",
-	})
+	cmd := newBarrierCommand()
+	for _, sub := range cmd.Commands() {
+		assert.NotEqual(t, "init-shamir", sub.Name())
+	}
+	cmd.SetArgs([]string{"init-shamir", "--passphrase", "x", "--threshold", "2", "--total", "3"})
 	var out bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastInitShamirReq)
-	assert.Equal(t, "x", string(fc.lastInitShamirReq.Secret))
-	assert.Equal(t, 2, fc.lastInitShamirReq.Threshold)
-	assert.Equal(t, 3, fc.lastInitShamirReq.TotalShares)
-	assert.Equal(t, "SO", fc.lastInitShamirReq.SOPin)
-	assert.Equal(t, "U", fc.lastInitShamirReq.UserPin)
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown")
+	assert.Nil(t, fc.lastInitShamirReq)
 }
 
 // =============================================================================
@@ -684,24 +623,55 @@ func TestBarrierSeal_AssumeYes(t *testing.T) {
 	assert.Contains(t, out.String(), "Barrier sealed successfully")
 }
 
-// TestBarrierSeal_AcceptsSOPin verifies the canonical --so-pin flag stays
-// accepted for surface parity with the other barrier verbs. The help steers
-// operators to --so-pin-stdin instead (#491); the flag is the last-precedence
-// source and is forwarded like the others (#946). If this test is ever
-// deleted, the flag is being dropped by accident.
-func TestBarrierSeal_AcceptsSOPin(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierSealCommand()
-	cmd.SetArgs([]string{"--so-pin", "SO123", "--assume-yes"})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	assert.Equal(t, "SO123", barrierSOPin)
+// TestBarrierPINVerbs_NoArgvPIN verifies that no barrier verb takes a PIN
+// on argv (#226): --so-pin and --user-pin are not registered, a call that
+// passes one is refused by flag parsing before any client is built, and
+// each verb keeps its non-argv source (--so-pin-file / --user-pin-file, or
+// --so-pin-stdin on seal).
+func TestBarrierPINVerbs_NoArgvPIN(t *testing.T) {
+	verbs := []struct {
+		name     string
+		cmd      func() *cobra.Command
+		args     []string
+		nonArgv  []string
+		argvPINs []string
+	}{
+		{"init", newBarrierInitCommand, []string{"--barrier-strategy", "passphrase"},
+			[]string{soPINFileFlag, userPINFileFlag}, []string{soPINFlag, userPINFlag}},
+		{"seal", newBarrierSealCommand, []string{"--assume-yes"},
+			[]string{soPINStdinFlag}, []string{soPINFlag}},
+		{"rekey", newBarrierRekeyCommand, []string{"--threshold", "2", "--total", "3"},
+			[]string{soPINFileFlag}, []string{soPINFlag}},
+		{"recovery generate", newBarrierRecoveryGenerateCommand, []string{"--threshold", "2", "--total", "3"},
+			[]string{soPINFileFlag}, []string{soPINFlag}},
+	}
+	for _, v := range verbs {
+		t.Run(v.name, func(t *testing.T) {
+			defer resetBarrierFlags()
+			for _, name := range v.nonArgv {
+				assert.NotNil(t, v.cmd().Flags().Lookup(name), "--%s must stay registered", name)
+			}
+			for _, pin := range []string{soPINFlag, userPINFlag} {
+				assert.Nil(t, v.cmd().Flags().Lookup(pin), "--%s must not be registered", pin)
+			}
+			for _, pin := range v.argvPINs {
+				fc := &fakeBarrierClient{}
+				restore := withFakeBarrier(fc)
+				cmd := v.cmd()
+				cmd.SetArgs(append(append([]string{}, v.args...), "--"+pin, "SO123"))
+				var out bytes.Buffer
+				cmd.SetOut(&out)
+				cmd.SetErr(&out)
+				err := cmd.Execute()
+				restore()
+				require.Error(t, err, "--%s on argv must be refused", pin)
+				assert.Contains(t, err.Error(), "unknown flag: --"+pin)
+				assert.Nil(t, fc.lastInitReq, "no request may be sent")
+				assert.Nil(t, fc.lastRekeyReq, "no request may be sent")
+				assert.Nil(t, fc.lastGenRecoveryReq, "no request may be sent")
+			}
+		})
+	}
 }
 
 // =============================================================================
@@ -764,7 +734,7 @@ func TestBarrierRekey_SuccessWithShamir(t *testing.T) {
 
 	cmd := newBarrierRekeyCommand()
 	cmd.SetArgs([]string{
-		"--so-pin", "SO",
+		"--so-pin-file", writePINFile(t, "so.pin", "SO\n"),
 		"--threshold", "3",
 		"--total", "5",
 	})
@@ -845,7 +815,7 @@ func TestBarrierRecoveryGenerate_Success(t *testing.T) {
 	cmd.SetArgs([]string{
 		"--threshold", "3",
 		"--total", "5",
-		"--so-pin", "SO123",
+		"--so-pin-file", writePINFile(t, "so.pin", "SO123\n"),
 	})
 	var out bytes.Buffer
 	cmd.SetOut(&out)

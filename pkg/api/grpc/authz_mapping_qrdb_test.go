@@ -65,12 +65,24 @@ var qrdbUserSurfaceMethods = map[string]bool{
 	"DisableUser":             true,
 }
 
+// qrdbWithheldMethods lists qrdb.v1.QRDBService methods of a wired family
+// that go-quicbaas withholds: they stay unmapped, so the authz gate
+// default-denies them. BarrierShamirInitialize is the system init-shamir
+// verb, removed from every transport (#1830).
+var qrdbWithheldMethods = map[string]bool{
+	"BarrierShamirInitialize": true,
+}
+
 // qrdbWiredMethod reports whether a qrdb.v1.QRDBService method belongs to a
 // family whose servicer quicbaasd wires in buildQRDBRegisterOptions (barrier,
 // backup, ceremony, credential, user, timeseries) or to the shared health/status
 // surface. Every other QRDBService method dispatches to codes.Unimplemented server-side and
-// must remain default-denied by the authz gate.
+// must remain default-denied by the authz gate, as must the methods in
+// qrdbWithheldMethods.
 func qrdbWiredMethod(name string) bool {
+	if qrdbWithheldMethods[name] {
+		return false
+	}
 	if strings.HasPrefix(name, "Barrier") ||
 		strings.HasPrefix(name, "Backup") ||
 		strings.HasPrefix(name, "Ceremony") ||
@@ -259,7 +271,6 @@ func TestGRPCResourceAndAction_QRDBMapped(t *testing.T) {
 		{"/qrdb.v1.QRDBService/BarrierUnseal", "seal", "unseal"},
 		{"/qrdb.v1.QRDBService/BarrierSeal", "seal", "seal"},
 		{"/qrdb.v1.QRDBService/BarrierStatus", "seal", "status"},
-		{"/qrdb.v1.QRDBService/BarrierShamirInitialize", "seal", "initialize_shamir"},
 		{"/qrdb.v1.QRDBService/BarrierShamirUnsealShare", "barrier", "unseal-share"},
 		{"/qrdb.v1.QRDBService/BarrierShamirUnsealShares", "barrier", "unseal-share"},
 		{"/qrdb.v1.QRDBService/BarrierRekey", "seal", "rekey"},
@@ -641,7 +652,8 @@ func TestQRDBIdentityGatedMethods_FailClosedWithoutAuthenticator(t *testing.T) {
 
 // TestQRDBUnwiredSurface_DefaultDenied asserts representative qrdb.v1 methods
 // from UNWIRED families (lease, lock, watch, vector, and the
-// admin and SQL surface) stay default-denied even for a caller with a valid
+// admin and SQL surface) and the withheld init-shamir verb stay
+// default-denied even for a caller with a valid
 // token: the broker's canonical surface for those capabilities is the
 // quicbaas.* service namespace.
 func TestQRDBUnwiredSurface_DefaultDenied(t *testing.T) {
@@ -656,6 +668,10 @@ func TestQRDBUnwiredSurface_DefaultDenied(t *testing.T) {
 		"/qrdb.v1.QRDBService/LockAcquire",
 		"/qrdb.v1.QRDBService/LockRelease",
 		"/qrdb.v1.QRDBService/VectorUpsert",
+		// The system init-shamir verb is withheld (#1830) on go-qrdb's
+		// service and has no RPC on go-quicbaas's own Barrier service.
+		"/qrdb.v1.QRDBService/BarrierShamirInitialize",
+		"/quicbaas.barrier.v1.Barrier/BarrierShamirInitialize",
 	} {
 		_, _, mapped := grpcResourceAndAction(method)
 		assert.False(t, mapped, method)

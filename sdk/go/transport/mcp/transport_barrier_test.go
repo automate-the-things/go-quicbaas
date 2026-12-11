@@ -20,6 +20,7 @@ package mcp
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +40,6 @@ const (
 
 var barrierPINToolNames = []string{
 	"qrdb_barrier_initialize",
-	"qrdb_barrier_shamir_initialize",
 	"qrdb_barrier_rekey",
 	"qrdb_barrier_recovery_generate",
 	"qrdb_barrier_officer_register",
@@ -120,37 +120,25 @@ func TestBarrierInitialize_ForwardsStrategy(t *testing.T) {
 	assertStringArg(t, "qrdb_barrier_initialize", args, "barrier_strategy", "software")
 }
 
-func TestBarrierInitializeShamir_ForwardsPINs(t *testing.T) {
+// TestBarrierInitializeShamir_Removed pins #1830:
+// go-quicbaas registers no qrdb_barrier_shamir_initialize tool, so the SDK's
+// MCP BarrierInitializeShamir fails without calling a tool, even against a
+// server that still offers one, and so never sends the secret or a PIN.
+func TestBarrierInitializeShamir_Removed(t *testing.T) {
 	const tool = "qrdb_barrier_shamir_initialize"
-	reply := map[string]interface{}{"threshold": 2, "total_shares": 3, "share_count": 3}
-	cases := []struct {
-		name string
-		ctx  func(t *testing.T) context.Context
-		req  qrdbtransport.BarrierInitializeShamirRequest
-	}{
-		{
-			name: "request PINs",
-			ctx:  func(*testing.T) context.Context { return context.Background() },
-			req:  qrdbtransport.BarrierInitializeShamirRequest{SOPin: testSOPIN, UserPin: testUserPIN},
-		},
-		{
-			name: "context-bound SO PIN",
-			ctx:  boundSOPIN,
-			req:  qrdbtransport.BarrierInitializeShamirRequest{UserPin: testUserPIN},
-		},
+	got := map[string]map[string]interface{}{}
+	tr, _ := newMultiToolMCPServerTLS(t, []string{tool}, recordArgs(got, nil))
+	resp, err := tr.BarrierInitializeShamir(boundSOPIN(t), &qrdbtransport.BarrierInitializeShamirRequest{
+		Secret: []byte("pw"), Threshold: 2, TotalShares: 3, SOPin: testSOPIN, UserPin: testUserPIN,
+	})
+	if err == nil || !strings.Contains(err.Error(), "#1830") {
+		t.Fatalf("BarrierInitializeShamir: got resp=%v err=%v, want the #1830 removal error", resp, err)
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := map[string]map[string]interface{}{}
-			tr, _ := newMultiToolMCPServerTLS(t, barrierPINToolNames, recordArgs(got, reply))
-			req := c.req
-			req.Secret, req.Threshold, req.TotalShares = []byte("pw"), 2, 3
-			if _, err := tr.BarrierInitializeShamir(c.ctx(t), &req); err != nil {
-				t.Fatalf("BarrierInitializeShamir: %v", err)
-			}
-			assertStringArg(t, tool, got[tool], "so_pin", testSOPIN)
-			assertStringArg(t, tool, got[tool], "user_pin", testUserPIN)
-		})
+	if resp != nil {
+		t.Errorf("BarrierInitializeShamir returned a response: %+v", resp)
+	}
+	if len(got) != 0 {
+		t.Errorf("tools called: %v, want none", got)
 	}
 }
 

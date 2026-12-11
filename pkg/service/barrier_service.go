@@ -69,12 +69,6 @@ type BarrierServicer interface {
 	// SO PIN; otherwise the seal is refused and the barrier keeps its state.
 	BarrierSeal(ctx context.Context, req *BarrierSealRequest) error
 
-	// BarrierInitializeShamir initialises the barrier with Shamir secret
-	// sharing. The request (including SOPin and UserPin) is forwarded
-	// unchanged. PINs on initialize are accepted only on a never-initialized
-	// barrier with no SO PIN set.
-	BarrierInitializeShamir(ctx context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error)
-
 	// BarrierUnsealWithShare submits a single Shamir share toward the unseal
 	// quorum.
 	BarrierUnsealWithShare(ctx context.Context, share string) (*transport.BarrierUnsealShareResponse, error)
@@ -372,29 +366,6 @@ func VerifyBarrierSealSOPIN(backend qrdbsdk.PINBackend, soPIN []byte) error {
 		return &dberrors.QBError{Code: dberrors.ErrForbidden, Op: "barrier.Seal", Err: err}
 	}
 	return nil
-}
-
-// BarrierInitializeShamir initialises the barrier with Shamir secret sharing.
-// PINs are accepted only on a never-initialized barrier with no SO PIN set.
-// The check and the forward run under initMu, shared with BarrierInitialize,
-// so of two concurrent first initializers on this node (of either verb) only
-// one enrolls its PINs; the other sees the initialized barrier and is refused.
-func (s *BarrierService) BarrierInitializeShamir(ctx context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
-	if s.client == nil {
-		return nil, &BarrierServiceMissingError{}
-	}
-	s.initMu.Lock()
-	defer s.initMu.Unlock()
-	if req != nil {
-		if err := s.refuseInitializePINs(ctx, req.SOPin, req.UserPin); err != nil {
-			return nil, err
-		}
-	}
-	resp, err := s.client.BarrierInitializeShamir(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	return resp, nil
 }
 
 // BarrierUnsealWithShare submits a single Shamir share.
