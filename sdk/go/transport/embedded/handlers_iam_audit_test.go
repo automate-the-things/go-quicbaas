@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -251,7 +252,7 @@ func auditAdminCtx(t *testing.T, mgr *iam.AdminManager, grant bool) context.Cont
 	t.Helper()
 	const userID = uint64(42)
 	if grant {
-		if _, err := mgr.CreateAssignment(context.Background(), iam.CreateAdminAssignmentOptions{
+		if _, err := mgr.CreateAssignment(tenantctx.WithSystem(context.Background()), iam.CreateAdminAssignmentOptions{
 			UserID:      userID,
 			AdminRole:   iam.AdminRoleAuditAdmin,
 			TenantIDs:   []string{auditTenant},
