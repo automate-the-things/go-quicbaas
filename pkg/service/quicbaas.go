@@ -628,7 +628,8 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// instance: AttestContainer reads the launch bindings it records.
 	svc.measuredLaunchRuntime = measuredRuntime
 	svc.attestationService = NewAttestationService(b.attestationTrustAnchors, containerAttestor,
-		WithAttestationStore(attestationStore))
+		WithAttestationStore(attestationStore),
+		WithAttestationVerifier(b.attestationVerifier))
 
 	// The service registry is always wired. It resolves the platform shard's
 	// qrdb client per call, so a server whose store is not up yet answers
