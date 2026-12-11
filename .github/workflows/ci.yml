@@ -1012,10 +1012,10 @@ env:
   GO_BUILD_TAGS: ""
   # The Go toolchain the self-hosted bigdisk pool's setup-go installed
   # natively (no ci.yml job does since #2427). It is the toolchain image's Go:
-  # pkg/version/toolchain.mk `GO_VERSION := 1.27.4`, which
+  # pkg/version/toolchain.mk `GO_VERSION := 1.27.5`, which
   # build/docker/devcontainer/Dockerfile's `FROM golang:${GO_VERSION}-trixie`
   # builds from. Bump both together.
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
   # v1.23: the full tier (ci-standard.md §8). Every event but pull_request
   # (push to main, workflow_dispatch on main), and a PR labelled ci:full.
   # Steps read it as env.CI_FULL_TIER; a job-level `if:` cannot read env, so
