@@ -11,9 +11,10 @@
 #                                  the Test funcs in that shard's cli files;
 #                                  for every other shard nothing
 #
-# The shards split the suite so each fits its own job limit (#3002):
-#   cli-1, cli-2, cli-3  the package ending /test/integration/cli, each running
-#                        only the Test funcs of its own test files (cli_files)
+# The shards split the suite so each fits its own job limit (#3002), and no
+# shard's tests take more than about 13 minutes even on a slow runner (#3054):
+#   cli-1 .. cli-6  the package ending /test/integration/cli, each running
+#                   only the Test funcs of its own test files (cli_files)
 #   iam      the package ending /test/integration/iam
 #   core     the packages ending /test/integration/cluster, /api/grpc, /auth
 #            and /scheduler
@@ -34,7 +35,7 @@
 # test/buildgates/ci_integration_partition_test.go.
 set -eu
 
-SHARDS='cli-1 cli-2 cli-3 iam core secrets rest1 rest2'
+SHARDS='cli-1 cli-2 cli-3 cli-4 cli-5 cli-6 iam core secrets rest1 rest2'
 
 usage() {
 	echo "usage: shard_packages.sh SHARD < packages | shard_packages.sh --list | shard_packages.sh --run SHARD" >&2
@@ -51,27 +52,33 @@ unknown() {
 cli_files() {
 	case "$1" in
 	cli-1)
-		echo account_test.go attestation_measured_launch_test.go attestation_verifier_test.go \
-			barrier_start_config_test.go ca_test.go call_deadline_test.go \
-			ceremony_test.go cli_e2e_test.go command_output_test.go \
-			credential_probe_test.go \
-			crypto_test.go fleet_placement_consent_test.go fleet_test.go \
-			iam_audit_test.go \
-			iam_federation_test.go iam_tenant_test.go \
-			runner_admin_cert_test.go runner_trust_paths_test.go \
-			scheduler_test.go session_token_write_test.go vector_test.go
+		echo backup_test.go cache_test.go data_test.go dek_tenant_test.go \
+			iam_mfa_test.go iam_policy_test.go
 		;;
 	cli-2)
-		echo backup_test.go cache_test.go credential_test.go data_test.go \
-			dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
-			iam_invite_test.go kms_test.go rag_test.go registry_test.go
+		echo account_test.go ceremony_test.go kms_test.go orchestrator_test.go \
+			scheduler_test.go vector_test.go
 		;;
 	cli-3)
-		echo barrier_ports_test.go barrier_test.go cluster_ops_test.go iam_mfa_test.go \
-			iam_pep_test.go iam_policy_test.go iam_session_test.go \
-			messaging_test.go objectstorage_test.go \
-			orchestrator_inference_test.go orchestrator_test.go \
-			secrets_test.go timeseries_test.go transaction_test.go
+		echo call_deadline_test.go iam_audit_test.go iam_federation_test.go \
+			iam_pep_test.go orchestrator_inference_test.go registry_test.go \
+			timeseries_test.go
+		;;
+	cli-4)
+		echo attestation_verifier_test.go cli_e2e_test.go credential_test.go \
+			crypto_test.go iam_gdpr_test.go iam_tenant_test.go secrets_test.go
+		;;
+	cli-5)
+		echo barrier_ports_test.go barrier_start_config_test.go cluster_ops_test.go \
+			command_output_test.go credential_probe_test.go iam_app_test.go \
+			iam_invite_test.go iam_session_test.go objectstorage_test.go rag_test.go \
+			runner_admin_cert_test.go runner_trust_paths_test.go \
+			session_token_write_test.go
+		;;
+	cli-6)
+		echo attestation_measured_launch_test.go barrier_test.go ca_test.go \
+			fleet_placement_consent_test.go fleet_test.go iam_admin_test.go \
+			messaging_test.go transaction_test.go
 		;;
 	esac
 }
@@ -96,7 +103,7 @@ if [ "$shard" = --run ]; then
 	run=$2
 	case "$run" in
 	'' | iam | core | secrets | rest1 | rest2) exit 0 ;;
-	cli-1 | cli-2 | cli-3) ;;
+	cli-1 | cli-2 | cli-3 | cli-4 | cli-5 | cli-6) ;;
 	*) unknown "$run" ;;
 	esac
 	dir=$(dirname "$0")/cli
@@ -125,7 +132,7 @@ fi
 # in_shard PKG SHARD exits 0 when shard SHARD runs package PKG.
 in_shard() {
 	case "$1" in
-	*/test/integration/cli) owners='cli-1 cli-2 cli-3' ;;
+	*/test/integration/cli) owners='cli-1 cli-2 cli-3 cli-4 cli-5 cli-6' ;;
 	*/test/integration/cluster | */test/integration/api/grpc | \
 		*/test/integration/auth | */test/integration/scheduler) owners=core ;;
 	*/test/integration/iam) owners=iam ;;
@@ -156,7 +163,7 @@ case "$shard" in
 	done
 	exit 0
 	;;
-cli-1 | cli-2 | cli-3 | iam | core | secrets | rest1 | rest2) ;;
+cli-1 | cli-2 | cli-3 | cli-4 | cli-5 | cli-6 | iam | core | secrets | rest1 | rest2) ;;
 *) unknown "$shard" ;;
 esac
 
