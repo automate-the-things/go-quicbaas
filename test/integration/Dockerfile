@@ -3,7 +3,7 @@
 ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
 
 # Stage 1: build the server binary.
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
 ARG BUILD_TAGS
 
@@ -33,7 +33,7 @@ RUN CGO_ENABLED=0 GOOS=linux \
     go build -tags "${BUILD_TAGS}" -buildvcs=false -ldflags "-w -s" -o bin/quicbaas ./cmd/quicbaas
 
 # Stage 2: test runtime, the Go toolchain and the built server binary.
-FROM golang:1.27.4-alpine
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
 
 ARG BUILD_TAGS
 
@@ -65,7 +65,7 @@ RUN set -eu; \
     golangci_version=$(sed -n 's/^GOLANGCI_VERSION := //p' /tmp/toolchain.mk); \
     test -n "$golangci_version" || { echo "GOLANGCI_VERSION missing from toolchain.mk" >&2; exit 1; }; \
     go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${golangci_version}"; \
-    go install gotest.tools/gotestsum@latest; \
+    go install gotest.tools/gotestsum@v1.13.0; \
     rm -f /tmp/toolchain.mk
 
 WORKDIR /workspace/go-quicbaas
