@@ -699,15 +699,27 @@ func (t *Transport) Request(ctx context.Context, svcName, method string, req int
 // The embedded transport is the in-process path: there is no wire and no
 // authenticator, and the caller is the program that composed the service
 // facade. It acts for the tenant it named with transport.ContextWithTenant,
-// for a tenant it already bound, and otherwise for the platform itself — the
+// for a tenant it already bound, and for the tenant of the identity it
+// carries. Only a caller with none of these acts for the platform itself — the
 // reach it has always had, now stated as an explicit system binding because
 // the services no longer read an absent tenant as system (go-quicbaas#1150).
+// An identity-only caller never falls through to that system binding: a
+// tenant user would otherwise reach every tenant.
 func inProcessTenant(ctx context.Context) context.Context {
 	if _, ok := tenantctx.Lookup(ctx); ok {
 		return ctx
 	}
 	if tenantID := transport.TenantFromContext(ctx); tenantID != "" {
 		return tenantctx.WithTenant(ctx, tenantID)
+	}
+	if subject, ok := auth.SubjectFromContext(ctx); ok && subject.TenantID != "" {
+		return tenantctx.WithTenant(ctx, subject.TenantID)
+	}
+	// A caller that carries only a go-qrdb identity (qrdbsdk.WithIdentity)
+	// is bound to the identity's tenant, the same second source
+	// tenantctx.FromContext reads; it never falls through to system.
+	if identity := qrdbsdk.IdentityFromContext(ctx); identity != nil && identity.TenantID != "" {
+		return tenantctx.WithTenant(ctx, identity.TenantID)
 	}
 	return tenantctx.WithSystem(ctx)
 }

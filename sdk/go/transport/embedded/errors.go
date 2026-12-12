@@ -27,6 +27,7 @@ import (
 	pkgsdlc "github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	grpctransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/grpc"
 )
 
@@ -45,7 +46,10 @@ var (
 	ErrSendOnClosedStream = errors.NewConnection("embedded.stream.Send", "cannot send on closed stream")
 
 	// ErrRecvOnClosedStream indicates an attempt to receive on a closed stream.
-	ErrRecvOnClosedStream = errors.NewConnection("embedded.stream.Recv", "cannot receive on closed stream")
+	// It wraps transport.ErrStreamClosed, not io.EOF: a subscription the
+	// handler finished and closed has ended cleanly, while a reader that needs
+	// an explicit last chunk still sees a truncated stream as an error.
+	ErrRecvOnClosedStream = errors.Wrap(transport.ErrStreamClosed, errors.CodeConnection, "embedded.stream.Recv", "cannot receive on closed stream")
 )
 
 // UnknownMethodError indicates the method is not supported.

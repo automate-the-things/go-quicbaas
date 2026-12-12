@@ -91,7 +91,7 @@ func (r *preflightRig) run() error {
 		Config:     &orchestration.JobConfig{TenantID: testTenant, ProjectID: testProject, Attempt: 1},
 		Project:    project,
 		StartState: orchestration.JobStateInitializing,
-		Agents:     r.agents,
+		Agents:     withLifecyclePolicy(r.agents, r.guard),
 		Logger:     logger.NewAdapter(base),
 		AuditFn: func(eventType, details string) {
 			r.auditMu.Lock()

@@ -106,6 +106,7 @@ func TestNewRemoteACPBackend_RequiresServedBackend(t *testing.T) {
 				Registration: multiBackendRegistration(),
 				Backend:      tc.backend,
 				Logger:       &agentTestLogger{},
+				TokenSource:  &stubTokenSource{},
 			})
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
