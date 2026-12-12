@@ -80,7 +80,11 @@
 // encrypt/decrypt/wrap/unwrap/derive calls on quicbaas.kms.v1.Crypto would
 // otherwise reach the node as Unimplemented.
 //
-// CertificateService, TrustService, and PIVService (the quicbaas.v1
+// TrustService (the cross-signed root pool, AIA import and DANE publish,
+// which go-xkms's canonical surface does not carry) is served to every gRPC
+// peer, TCP and Unix alike, and never projected on QUIC.
+//
+// CertificateService and PIVService (the quicbaas.v1
 // wrappers over the SAME composed go-xkms library, xkms.Get(), that go-xkms's
 // OWN ServiceModule registers on this unified server as its canonical
 // xkms.v1 KeystoreService surface) are registered here for Unix-socket peers
@@ -430,6 +434,7 @@ type grpcServers struct {
 	certificate        pb.CertificateServiceServer
 	trust              pb.TrustServiceServer
 	piv                pb.PIVServiceServer
+	trustedCA          pb.TrustedCAServiceServer
 }
 
 // HostGRPCServers carries the gRPC servers the host builds from IAM state
@@ -534,8 +539,9 @@ var grpcRegistrations = []grpcRegistration{
 	{desc: &iampb.AuditService_ServiceDesc, capability: "audit", hostPick: func(h HostGRPCServers) any { return h.Audit }, grpcOnly: true},
 	{desc: &iampb.PEPService_ServiceDesc, capability: "pep", hostPick: func(h HostGRPCServers) any { return h.PEP }, grpcOnly: true},
 	{desc: &pb.CertificateService_ServiceDesc, capability: "certificate", pick: func(s *grpcServers) any { return s.certificate }, unixOnly: true},
-	{desc: &pb.TrustService_ServiceDesc, capability: "trust", pick: func(s *grpcServers) any { return s.trust }, unixOnly: true},
+	{desc: &pb.TrustService_ServiceDesc, capability: "trust", pick: func(s *grpcServers) any { return s.trust }, grpcOnly: true},
 	{desc: &pb.PIVService_ServiceDesc, capability: "piv", pick: func(s *grpcServers) any { return s.piv }, unixOnly: true},
+	{desc: &pb.TrustedCAService_ServiceDesc, capability: "trusted-ca", pick: func(s *grpcServers) any { return s.trustedCA }, grpcOnly: true},
 }
 
 // publicGRPCMethods is the exact set of this module's gRPC methods the
@@ -810,13 +816,19 @@ func (m *Module) bind() (*grpcServers, error) {
 	// capability services above, with the SAME nil-gating
 	// pkg/server/lifecycle.go applies on the legacy transport.
 	//
-	// CertificateService, TrustService, and PIVService are bound for
-	// Unix-socket peers only (unixOnly in grpcRegistrations; see the
-	// package doc): the Unix SDK still calls these legacy wire names. They
-	// use the legacy constructors and lifecycle.go's nil-gating; TCP callers
-	// use go-xkms's canonical surface, and QUIC never projects them. Crypto
-	// is bound below, beside KeyManagement and DEKManagement, for every
-	// gRPC peer.
+	// CertificateService and PIVService are bound for Unix-socket peers
+	// only (unixOnly in grpcRegistrations; see the package doc): the Unix
+	// SDK still calls these legacy wire names. They use the legacy
+	// constructors and lifecycle.go's nil-gating; TCP callers use go-xkms's
+	// canonical surface, and QUIC never projects them.
+	// TrustService and TrustedCAService are served on gRPC over TCP and
+	// Unix alike (grpcOnly): go-xkms's canonical surface has no trust-store
+	// verbs (cross-signed roots, AIA import, DANE), and TrustedCAService is
+	// the CA surface that names a tenant, which xkms.v1.KeystoreService
+	// cannot carry. QUIC projects neither.
+	// Crypto is bound below, beside KeyManagement and DEKManagement, for
+	// every gRPC peer (go-xkms serves no quicbaas.kms.v1 name), and
+	// AttestationService beside it (go-xkms serves no Verifier RPCs).
 	if secretsSvc := svc.Secrets(); secretsSvc != nil {
 		built.secretsManagement = grpcapi.NewSecretsServer(secretsSvc, m.log)
 	}
@@ -828,6 +840,10 @@ func (m *Module) bind() (*grpcServers, error) {
 	}
 	// PIVService is unconditional, as lifecycle.go's registerPIVService is.
 	built.piv = facade
+	// TrustedCAService is unconditional, as lifecycle.go's
+	// registerTrustedCAService is; each verb answers Unimplemented until the
+	// CA is wired.
+	built.trustedCA = grpcapi.NewTrustedCAServer(facade)
 
 	// KeyManagement is quicbaas-native here: the pinned go-xkms serves no
 	// quicbaas.kms.v1 name (package doc). It is built exactly as

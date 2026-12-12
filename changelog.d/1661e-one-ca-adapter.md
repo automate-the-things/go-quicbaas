@@ -1,0 +1,1 @@
+- Every transport now serves the certificate authority through one adapter: gRPC, Unix and embedded refuse service-kind issuance and an unbound tenant as MCP does, and follow a CA rotation.

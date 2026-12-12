@@ -21,16 +21,6 @@ import (
 	"testing"
 )
 
-// The end-to-end behaviour of the adapter is exercised in the live
-// integration smoke-test against the daemon (see docs/xkms-ca-delegation.md).
-// The unit tests below cover the pure translation logic and the
-// "CA not configured" fast-path that must return 503 without any CA
-// dependency.
-
-// TestXKMSCA_NotConfiguredReturns503 verifies every CA endpoint returns
-// 503 Service Unavailable when the CA has not been installed via
-// SetCertificateAuthority. Exercises the fast-fail path before any CA
-// interaction.
 func TestXKMSCA_NotConfiguredReturns503(t *testing.T) {
 	routes := []struct {
 		name    string
@@ -60,8 +50,6 @@ func TestXKMSCA_NotConfiguredReturns503(t *testing.T) {
 	}
 }
 
-// TestXKMSCA_NotConfiguredError_Message ensures the typed error string
-// is stable so CLI/log consumers can pattern-match against it.
 func TestXKMSCA_NotConfiguredError_Message(t *testing.T) {
 	err := &XKMSCANotConfiguredError{}
 	if err.Error() != "xkms ca: certificate authority not configured" {

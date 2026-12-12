@@ -428,6 +428,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestToolVerb(ctx, "mcp.batch."+method, verb, reqBody)
 	}
 
+	// The Trust verbs adapt to the server's quicbaas_trust_* tool shapes
+	// (a PEM bundle in, PEM strings out).
+	if verb, ok := trustVerbs[method]; ok && isMCPTrustService(service) {
+		return t.requestToolVerb(ctx, "mcp.trust."+method, verb, reqBody)
+	}
+
 	// These KMS verbs decode into the client types; the rest keep the
 	// generic path below.
 	if verb, ok := kmsVerbs[method]; ok && isMCPKMSService(service) {
@@ -458,6 +464,15 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	isDynamicSecrets := isMCPDynamicSecretsService(service)
 	isPIV := isMCPPIVService(service)
 	isFIDO2 := isMCPFIDO2Service(service)
+	isTrustedCA := isMCPTrustedCAService(service)
+
+	// The re-exported go-xkms CA is the closed xkms.ca.* tool set (#1330).
+	if isTrustedCA {
+		if _, ok := trustedCAToolName(method); !ok {
+			return nil, errors.NewUnimplemented("mcp.trustedca."+method,
+				"method not exposed by the CA MCP tool set")
+		}
+	}
 
 	// The PIV surface is a closed set of xkms.piv.* tools; a method with no
 	// tool fails fast with a typed Unimplemented naming the transport.
@@ -603,6 +618,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		if err != nil {
 			return nil, err
 		}
+	} else if isTrustedCA {
+		arguments, err = trustedCATransformRequest(method, reqBody)
+		if err != nil {
+			return nil, err
+		}
 	} else if isPIV {
 		// PIV requests are the go-xkms transport structs; their JSON tags
 		// are the tool argument names, so the transform is a round-trip.
@@ -665,6 +685,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 
 	// Transform PIV and FIDO2 results into the go-xkms transport response
 	// types every other transport returns.
+	if isTrustedCA {
+		return trustedCATransformResponse(method, result)
+	}
 	if isPIV {
 		ph := newPIVMCPHandler()
 		return ph.transformResponse(method, result)
@@ -1182,6 +1205,12 @@ func ToolName(service, method string) string {
 		}
 	}
 
+	// The re-exported go-xkms CA maps to the server's xkms.ca.* tools.
+	if isMCPTrustedCAService(service) {
+		if toolName, ok := trustedCAToolName(method); ok {
+			return toolName
+		}
+	}
 	// PIV tools are the xkms compatibility set (xkms.piv.*) — dotted names
 	// the generic quicbaas_* derivation would never produce.
 	if isMCPPIVService(service) {

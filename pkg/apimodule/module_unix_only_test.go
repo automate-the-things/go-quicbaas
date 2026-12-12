@@ -24,6 +24,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
+
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
 // fakeServerStream is a grpc.ServerStream whose Context returns ctx.
@@ -90,4 +93,42 @@ func TestUnixPeerOnly_RefusesNonUnixPeer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// captureRegistrar records the service descriptors registered with it.
+type captureRegistrar map[string]*grpc.ServiceDesc
+
+func (c captureRegistrar) RegisterService(desc *grpc.ServiceDesc, _ any) { c[desc.ServiceName] = desc }
+
+// TestModule_TrustedCAServiceServedToUnixAndTCPPeers: the node owns the Unix
+// socket when network serving is on, and serves only what the module
+// registers, so TrustedCAService is registered there, for Unix and TCP peers (gRPC only, never QUIC).
+func TestModule_TrustedCAServiceServedToUnixAndTCPPeers(t *testing.T) {
+	m, err := NewModule(func() service.QuicBaaS { return nil }, testLogger(t))
+	require.NoError(t, err)
+	reg := captureRegistrar{}
+	m.RegisterGRPC(reg)
+	desc := reg[pb.TrustedCAService_ServiceDesc.ServiceName]
+	require.NotNil(t, desc, "TrustedCAService must be registered by the module")
+
+	var handler grpc.MethodHandler
+	for _, md := range desc.Methods {
+		if md.MethodName == "GetCABundle" {
+			handler = md.Handler
+		}
+	}
+	require.NotNil(t, handler, "GetCABundle must be served")
+
+	unixCtx := peer.NewContext(context.Background(), &peer.Peer{Addr: &net.UnixAddr{Name: "s", Net: "unix"}})
+	_, err = handler(nil, unixCtx, func(any) error { return nil }, nil)
+	assert.NotEqual(t, codes.Unimplemented, status.Code(err), "a Unix peer reaches the service: %v", err)
+
+	tcpCtx := peer.NewContext(context.Background(), &peer.Peer{Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4433}})
+	_, err = handler(nil, tcpCtx, func(any) error { return nil }, nil)
+	assert.NotEqual(t, codes.Unimplemented, status.Code(err), "a TCP peer reaches the service: %v", err)
+
+	// QUIC still never projects it.
+	quic := captureRegistrar{}
+	m.RegisterQUIC(quic)
+	assert.Nil(t, quic[pb.TrustedCAService_ServiceDesc.ServiceName], "TrustedCAService is gRPC-only")
 }

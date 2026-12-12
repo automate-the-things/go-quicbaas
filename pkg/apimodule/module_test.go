@@ -157,8 +157,8 @@ func TestModule_LifecycleNoOps(t *testing.T) {
 // SecretsManagement, KeyManagement and Crypto (quicbaas-native because the
 // pinned go-xkms serves no quicbaas.kms.v1 name; DEKManagement is retired),
 // and AttestationService (quicbaas-native because the pinned go-xkms serves
-// no Verifier RPCs), plus CertificateService/
-// TrustService/PIVService served to Unix-socket peers only (see module.go's
+// no Verifier RPCs), TrustService (gRPC only, every peer), plus
+// CertificateService/PIVService served to Unix-socket peers only (see module.go's
 // package doc and TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly),
 // each with a method
 // set identical to its generated service descriptor — the same wire surface
@@ -207,9 +207,10 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 		&pb.CertificateService_ServiceDesc,
 		&pb.TrustService_ServiceDesc,
 		&pb.PIVService_ServiceDesc,
+		&pb.TrustedCAService_ServiceDesc,
 	}
 	info := server.GetServiceInfo()
-	require.Len(t, info, len(generated), "exactly the thirty quicbaas-native and broker services and the three Unix-only legacy xkms wrappers must be registered")
+	require.Len(t, info, len(generated), "exactly the thirty-two quicbaas-native and broker services (TrustService and TrustedCAService included; DEKManagement is retired) and the two Unix-only legacy xkms wrappers must be registered")
 
 	for _, desc := range generated {
 		svcInfo, ok := info[desc.ServiceName]
@@ -277,7 +278,7 @@ func TestModule_RegisterGRPC_ExcludesProxyPlanes(t *testing.T) {
 }
 
 // TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly proves
-// CertificateService, TrustService, and PIVService are registered for the
+// CertificateService and PIVService are registered for the
 // Unix SDK's legacy wire names and are unixOnly: unixPeerOnly refuses any
 // non-Unix peer with Unimplemented, so TCP callers keep using go-xkms's
 // canonical xkms.v1 surface (see module.go's package doc). Crypto is the
@@ -305,7 +306,6 @@ func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 	assert.True(t, grpcOnly[crypto], "service %s must be grpcOnly: it is never projected onto QUIC", crypto)
 	legacy := []string{
 		pb.CertificateService_ServiceDesc.ServiceName,
-		pb.TrustService_ServiceDesc.ServiceName,
 		pb.PIVService_ServiceDesc.ServiceName,
 	}
 	for _, name := range legacy {
@@ -314,6 +314,15 @@ func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 		assert.True(t, unixOnly[name], "service %s must be unixOnly: TCP callers use go-xkms's canonical surface", name)
 	}
 	assert.False(t, unixOnly[pb.Crypto_ServiceDesc.ServiceName], "Crypto is served to every peer: go-xkms serves no quicbaas.kms.v1 name")
+	for _, name := range []string{
+		pb.TrustService_ServiceDesc.ServiceName,
+		pb.TrustedCAService_ServiceDesc.ServiceName,
+	} {
+		_, ok := info[name]
+		assert.True(t, ok, "%s must be registered", name)
+		assert.False(t, unixOnly[name], "%s is served over TCP too: go-xkms's canonical surface has no equivalent", name)
+		assert.True(t, grpcOnly[name], "%s stays off QUIC", name)
+	}
 }
 
 // TestModule_Crypto_NilGatedOnCryptoService proves bind() builds the

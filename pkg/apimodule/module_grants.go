@@ -235,12 +235,19 @@ func hasAnyBuiltInGrant(p qrdbsdk.Permission) bool {
 // account, ssh, messaging, embedding) and a new one must not require an
 // edit here to be picked up.
 func contributeGRPCPermissions(set map[string]struct{}) {
+	// The unixOnly legacy xkms wrappers (CertificateService, PIVService)
+	// contribute nothing: serving them to Unix-socket peers must not change
+	// the derived permission set or the role grants built from it. A file
+	// that also holds a served service (certificate.proto holds
+	// TrustService) contributes that service's methods only.
+	unixOnly := map[protoreflect.FullName]struct{}{}
+	for _, entry := range grpcRegistrations {
+		if entry.unixOnly {
+			unixOnly[protoreflect.FullName(entry.desc.ServiceName)] = struct{}{}
+		}
+	}
 	seen := map[string]struct{}{}
 	for _, entry := range grpcRegistrations {
-		// The unixOnly legacy xkms wrappers (CertificateService,
-		// TrustService, PIVService) contribute nothing: serving them to
-		// Unix-socket peers must not change the derived permission set or
-		// the role grants built from it.
 		if entry.unixOnly {
 			continue
 		}
@@ -257,16 +264,20 @@ func contributeGRPCPermissions(set map[string]struct{}) {
 		if err != nil {
 			continue
 		}
-		contributeFilePermissions(fd, set)
+		contributeFilePermissions(fd, unixOnly, set)
 	}
 }
 
 // contributeFilePermissions adds every qrdb.v1.permission method option
 // declared in fd's services to set.
-func contributeFilePermissions(fd protoreflect.FileDescriptor, set map[string]struct{}) {
+func contributeFilePermissions(fd protoreflect.FileDescriptor, skip map[protoreflect.FullName]struct{}, set map[string]struct{}) {
 	services := fd.Services()
 	for i := 0; i < services.Len(); i++ {
-		methods := services.Get(i).Methods()
+		svc := services.Get(i)
+		if _, skipped := skip[svc.FullName()]; skipped {
+			continue
+		}
+		methods := svc.Methods()
 		for j := 0; j < methods.Len(); j++ {
 			perm := methodPermission(methods.Get(j))
 			if perm == "" || qrdbsdk.Permission(perm) == qrdbsdk.PermissionIdentityGated {

@@ -101,7 +101,12 @@ func TestNewCAService_StampsTheTenantSPIFFESAN(t *testing.T) {
 		t.Fatalf("parse issued certificate: %v", err)
 	}
 
+	// go-xkms owns the workload-name policy: it derives the name from the
+	// CN unchanged; the subject CN itself is kept as requested (#1894).
 	want := "spiffe://fixtures.test/tenant/system/user/admin@fixtures.test"
+	if cert.Subject.CommonName != "admin@fixtures.test" {
+		t.Errorf("subject CN = %q, want admin@fixtures.test", cert.Subject.CommonName)
+	}
 	var got []string
 	for _, u := range cert.URIs {
 		got = append(got, u.String())

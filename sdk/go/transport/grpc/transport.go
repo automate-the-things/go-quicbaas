@@ -409,7 +409,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 	// handler. The SDK trust surface uses plain Go structs that don't
 	// implement proto.Message, so they must be converted to the generated
 	// TrustService proto types before calling gRPC.
-	if isTrustService(service) {
+	// quicbaas.TrustedCA shares the quicbaas.Trust prefix; it is dispatched
+	// by the CA branch below.
+	if isTrustService(service) && !isTrustedCAService(service) {
 		handler := newTrustHandler(conn)
 		return handler.handleRequest(ctx, service, method, req)
 	}
@@ -458,6 +460,19 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 	if isPIVService(service) {
 		handler := newPIVHandler(conn)
 		return handler.handleRequest(ctx, service, method, req)
+	}
+
+	// The re-exported go-xkms CAService and TCGCAService
+	// (Security().TrustedCA(), Security().TCGCA()). The node serves both
+	// the CA verbs and the TCG verbs on TrustedCAService, over Unix and
+	// TCP; it carries tenant_id, so a request naming a tenant goes there
+	// on every gRPC address. Over TCP a request without a TenantID keeps
+	// using go-xkms's canonical xkms.v1.KeystoreService.
+	if isTrustedCAService(service) || isTCGCAService(service) {
+		if onUnixSocket(t.cfg) || caRequestTenantID(req) != "" {
+			return newTrustedCAHandler(conn).handleRequest(ctx, service, method, req)
+		}
+		return newKeystoreCAHandler(conn).handleRequest(ctx, service, method, req)
 	}
 
 	// TPM-policy verbs carry go-xkms wire structs too; go-xkms serves them

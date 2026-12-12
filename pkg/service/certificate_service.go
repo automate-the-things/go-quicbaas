@@ -624,6 +624,21 @@ func SPIFFEKindForProfile(profile string) string {
 	return qrdbsdk.SpiffeKindService
 }
 
+// CSRCommonName returns the subject common name of a PEM-encoded certificate
+// signing request, or "" when the PEM does not hold a parsable CSR (the CA
+// then reports the malformed request itself).
+func CSRCommonName(csrPEM []byte) string {
+	block, _ := pem.Decode(csrPEM)
+	if block == nil {
+		return ""
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		return ""
+	}
+	return csr.Subject.CommonName
+}
+
 // =============================================================================
 // CA Administration Surface — types & implementation
 // =============================================================================
