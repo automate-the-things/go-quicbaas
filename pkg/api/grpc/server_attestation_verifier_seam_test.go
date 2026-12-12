@@ -15,11 +15,18 @@ package grpc
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -102,7 +109,17 @@ func TestServer_AttestationVerifierInjected(t *testing.T) {
 	assert.Equal(t, "golden", result.ReferenceValues)
 	assert.Equal(t, "injected-signer", result.Signer)
 
-	e, err := srv.PutEndorsement(ctx, &pb.PutEndorsementRequest{Name: "anchor", Kind: "reference-signer"})
+	// The service checks the endorsement's shape before the hand-off: a
+	// reference-signer with no public key is invalid and never delegated.
+	_, err = srv.PutEndorsement(ctx, &pb.PutEndorsementRequest{Name: "anchor", Kind: "reference-signer"})
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "%v", err)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	e, err := srv.PutEndorsement(ctx, &pb.PutEndorsementRequest{Name: "anchor", Kind: "reference-signer", PublicKeyPem: keyPEM})
 	require.NoError(t, err)
 	assert.Equal(t, "anchor", e.Name)
 	assert.Equal(t, []byte("injected-key"), e.PublicKeyPem)
