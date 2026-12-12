@@ -32,6 +32,7 @@ import (
 
 	apigrpc "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -429,6 +430,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 	// Unix transport, which delegates to gRPC verbatim.
 	if isRegistryService(service) {
 		return handleRegistryRequest(ctx, conn, method, req)
+	}
+
+	// The OCI registry's /v2 exchange, over the same connection.
+	if service == images.ServiceName {
+		return handleOCIRegistryRequest(ctx, conn, method, req)
 	}
 
 	// Peer object transfer. Its SDK types are plain Go structs, converted to

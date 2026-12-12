@@ -69,6 +69,7 @@ var brokerServiceDescs = []grpc.ServiceDesc{
 	pb.SSHService_ServiceDesc,
 	pb.OllamaService_ServiceDesc,
 	pb.EmbeddingService_ServiceDesc,
+	pb.OCIRegistryService_ServiceDesc,
 }
 
 // This file maps gRPC FullMethod names onto qrdb-canonical (resource, action)
@@ -110,6 +111,9 @@ var publicGRPCMethods = map[string]bool{
 	"/quicbaas.v1.QuicBaaS/Login":          true, // legacy unauthenticated login entry point
 	"/quicbaas.login.v1.Login/BeginLogin":  true,
 	"/quicbaas.login.v1.Login/FinishLogin": true,
+
+	// Public like the /v2 REST routes: the registry gates each request itself.
+	"/quicbaas.ociregistry.v1.OCIRegistryService/Exchange": true,
 
 	// FIDO2 authentication ceremony: WebAuthn IS the authentication
 	// mechanism — the caller holds no token until FinishAuthentication

@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -57,6 +58,61 @@ func createTestEntry(key string) *CatalogEntry {
 	}
 	entry.TenantID = "tenant-1"
 	return entry
+}
+
+// TestManager_PutWaitsForInFlightUpdate checks that a Put cannot land
+// between an Update's read and write, where the Update's stale entry would
+// overwrite the replacement.
+func TestManager_PutWaitsForInFlightUpdate(t *testing.T) {
+	manager, cleanup := setupTestManager(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	const key = "ns1:put-waits-for-update.txt"
+	if err := manager.Put(ctx, createTestEntry(key)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	updateDone := make(chan error, 1)
+	go func() {
+		updateDone <- manager.Update(ctx, key, func(e *CatalogEntry) error {
+			close(entered)
+			<-release
+			e.LastAccessAt = time.Now().UnixNano()
+			return nil
+		})
+	}()
+	<-entered
+
+	replacement := createTestEntry(key)
+	replacement.PrimaryStore.ObjectRef = "bucket/replacement/" + key
+	putDone := make(chan error, 1)
+	go func() { putDone <- manager.Put(ctx, replacement) }()
+
+	select {
+	case err := <-putDone:
+		close(release)
+		t.Fatalf("Put returned (%v) while an Update was in flight", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+
+	if err := <-updateDone; err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if err := <-putDone; err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	got, err := manager.Get(ctx, key)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.PrimaryStore.ObjectRef != replacement.PrimaryStore.ObjectRef {
+		t.Fatalf("ObjectRef = %q, want the Put's %q", got.PrimaryStore.ObjectRef, replacement.PrimaryStore.ObjectRef)
+	}
 }
 
 func TestNewCatalogManager(t *testing.T) {
@@ -1288,6 +1344,32 @@ func TestManagerListByPrefix(t *testing.T) {
 		}
 		if !result.HasMore {
 			t.Error("expected HasMore to be true")
+		}
+	})
+
+	t.Run("pages follow the cursor", func(t *testing.T) {
+		var keys []string
+		cursor := ""
+		for pages := 0; pages < 10; pages++ {
+			result, err := manager.ListByPrefix(ctx, "ns-prefix:", &ListOptions{Limit: 2, Cursor: cursor})
+			if err != nil {
+				t.Fatalf("ListByPrefix failed: %v", err)
+			}
+			keys = append(keys, result.Keys...)
+			if !result.HasMore {
+				if result.NextCursor != "" {
+					t.Errorf("last page NextCursor = %q, want empty", result.NextCursor)
+				}
+				break
+			}
+			if result.NextCursor == "" {
+				t.Fatal("HasMore without a NextCursor")
+			}
+			cursor = result.NextCursor
+		}
+		want := []string{"ns-prefix:dir/file-a.txt", "ns-prefix:dir/file-b.txt", "ns-prefix:dir/file-c.txt"}
+		if strings.Join(keys, ",") != strings.Join(want, ",") {
+			t.Errorf("paged keys = %v, want %v", keys, want)
 		}
 	})
 

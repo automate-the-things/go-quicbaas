@@ -172,6 +172,7 @@ package apimodule
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"sync/atomic"
 
@@ -430,6 +431,7 @@ type grpcServers struct {
 	certificate        pb.CertificateServiceServer
 	trust              pb.TrustServiceServer
 	piv                pb.PIVServiceServer
+	ociRegistry        pb.OCIRegistryServiceServer
 }
 
 // HostGRPCServers carries the gRPC servers the host builds from IAM state
@@ -528,6 +530,8 @@ var grpcRegistrations = []grpcRegistration{
 	{desc: &pb.AgentCatalogService_ServiceDesc, capability: "agent-catalog", pick: func(s *grpcServers) any { return s.agentCatalog }},
 	{desc: &pb.SDLCService_ServiceDesc, capability: "sdlc", pick: func(s *grpcServers) any { return s.sdlc }},
 	{desc: &pb.RegistryService_ServiceDesc, capability: "registry", pick: func(s *grpcServers) any { return s.registry }},
+	// Exchange carries /v2 over gRPC; HTTP/3 clients reach /v2 directly.
+	{desc: &pb.OCIRegistryService_ServiceDesc, capability: "oci-registry", pick: func(s *grpcServers) any { return s.ociRegistry }, grpcOnly: true},
 	{desc: &iampb.FederationService_ServiceDesc, capability: "federation", hostPick: func(h HostGRPCServers) any { return h.Federation }},
 	{desc: &iampb.SessionService_ServiceDesc, capability: "session", hostPick: func(h HostGRPCServers) any { return h.Session }},
 	{desc: &iampb.IAMService_ServiceDesc, capability: "iam", hostPick: func(h HostGRPCServers) any { return h.IAM }, grpcOnly: true},
@@ -563,6 +567,8 @@ var publicGRPCMethods = []string{
 	"/quicbaas.iam.v1.IAMService/ActivateFIDO2Begin",
 	"/quicbaas.iam.v1.IAMService/ActivateFIDO2Finish",
 	"/quicbaas.iam.v1.IAMService/ActivatePIV",
+	// Public like the /v2 REST routes: the registry gates each request itself.
+	"/quicbaas.ociregistry.v1.OCIRegistryService/Exchange",
 }
 
 // PublicGRPCMethods implements qrdbsdk.ModuleGRPCPublicMethodLister. It
@@ -878,6 +884,28 @@ func (m *Module) bind() (*grpcServers, error) {
 	// the module is disabled.
 	built.registry = grpcapi.NewRegistryServer(svc.Registry())
 	built.sdlc = grpcapi.NewSDLCServer(svc, m.log)
+
+	// OCIRegistryService carries /v2 exchanges into the REST server's
+	// registry handler, resolved per call, so the registry's own gates run
+	// unchanged; with no REST server or no registry it answers 503.
+	built.ociRegistry = grpcapi.NewOCIRegistryServer(func() http.Handler {
+		if m.resolveREST == nil {
+			return nil
+		}
+		srv := m.resolveREST()
+		if srv == nil {
+			return nil
+		}
+		// The REST server carries the /v2 route only in builds with the
+		// rest tag; without it there is no registry to reach.
+		routed, ok := any(srv).(interface {
+			HandleOCIRegistry(http.ResponseWriter, *http.Request)
+		})
+		if !ok {
+			return nil
+		}
+		return http.HandlerFunc(routed.HandleOCIRegistry)
+	})
 
 	if m.servers.CompareAndSwap(nil, built) {
 		return built, nil
