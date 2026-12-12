@@ -157,61 +157,6 @@ func TestKMSEncryptDecrypt(t *testing.T) {
 }
 
 // =============================================================================
-// KMS DEK Tests
-// =============================================================================
-
-// TestKMSDEKLifecycle tests the complete DEK lifecycle across all transports.
-func TestKMSDEKLifecycle(t *testing.T) {
-	RunForAllTransports(t, "DEKLifecycle", func(t *testing.T, runner *TestRunner) {
-		dekPath := UniqueKey("test-dek") + "/"
-		suite := KMSDEKSuite(dekPath)
-		runner.RunSuite(suite)
-	})
-}
-
-// TestKMSDEKCreate tests DEK creation across all transports.
-func TestKMSDEKCreate(t *testing.T) {
-	RunForAllTransports(t, "DEKCreate", func(t *testing.T, runner *TestRunner) {
-		dekPath := UniqueKey("create-dek") + "/"
-		cmd := KMSDEKCreateCommand(dekPath, "AES-256-GCM")
-		runner.RunAndAssert(cmd)
-
-		// Cleanup
-		cleanup := KMSDEKDeleteCommand(dekPath, true)
-		runner.Run(cleanup)
-	})
-}
-
-// TestKMSDEKHierarchy tests DEK path hierarchy across all transports.
-func TestKMSDEKHierarchy(t *testing.T) {
-	RunForAllTransports(t, "DEKHierarchy", func(t *testing.T, runner *TestRunner) {
-		basePath := UniqueKey("hierarchy")
-		paths := []string{
-			basePath + "/",
-			basePath + "/prod/",
-			basePath + "/prod/api/",
-			basePath + "/dev/",
-		}
-
-		// Create DEKs at different levels
-		for _, path := range paths {
-			cmd := KMSDEKCreateCommand(path, "AES-256-GCM")
-			runner.RunAndAssert(cmd)
-		}
-
-		// List all DEKs
-		listCmd := KMSDEKListCommand(basePath)
-		runner.RunAndAssert(listCmd)
-
-		// Cleanup
-		for i := len(paths) - 1; i >= 0; i-- {
-			cleanup := KMSDEKDeleteCommand(paths[i], true)
-			runner.Run(cleanup)
-		}
-	})
-}
-
-// =============================================================================
 // KMS Safety Tests
 // =============================================================================
 
@@ -295,33 +240,6 @@ func TestKMSKeySetSafety(t *testing.T) {
 }
 
 // =============================================================================
-// KMS DEK Safety Tests
-// =============================================================================
-
-// TestKMSDEKSetSafety tests DEK safety limits across all transports.
-func TestKMSDEKSetSafety(t *testing.T) {
-	RunForAllTransports(t, "DEKSetSafety", func(t *testing.T, runner *TestRunner) {
-		dekPath := UniqueKey("safety-dek") + "/"
-
-		// Create DEK
-		createCmd := KMSDEKCreateCommand(dekPath, "AES-256-GCM")
-		runner.RunAndAssert(createCmd)
-
-		// Set safety limits
-		safetyCmd := KMSDEKSetSafetyCommand(dekPath, 1000000, 1073741824) // 1M ops, 1GB
-		runner.RunAndAssert(safetyCmd)
-
-		// Verify status shows safety limits
-		statusCmd := KMSDEKStatusCommand(dekPath)
-		runner.RunAndAssert(statusCmd)
-
-		// Cleanup
-		cleanup := KMSDEKDeleteCommand(dekPath, true)
-		runner.Run(cleanup)
-	})
-}
-
-// =============================================================================
 // KMS Backend Tests
 // =============================================================================
 
@@ -393,61 +311,6 @@ func TestKMSFullKeySuite(t *testing.T) {
 		// 11. Delete key
 		deleteCmd := KMSKeyDeleteCommand(keyName, true)
 		runner.RunAndAssert(deleteCmd)
-	})
-}
-
-// TestKMSFullDEKSuite tests complete DEK operations across all transports.
-func TestKMSFullDEKSuite(t *testing.T) {
-	RunForAllTransports(t, "FullDEKSuite", func(t *testing.T, runner *TestRunner) {
-		basePath := UniqueKey("full-dek-suite")
-
-		// Create hierarchical DEK paths
-		paths := []string{
-			basePath + "/",
-			basePath + "/tenant-1/",
-			basePath + "/tenant-1/prod/",
-			basePath + "/tenant-2/",
-		}
-
-		// 1. Create DEKs at different levels
-		for _, path := range paths {
-			createCmd := KMSDEKCreateCommand(path, "AES-256-GCM")
-			runner.RunAndAssert(createCmd)
-		}
-
-		// 2. Get each DEK
-		for _, path := range paths {
-			getCmd := KMSDEKGetCommand(path)
-			runner.RunAndAssert(getCmd)
-		}
-
-		// 3. List all DEKs
-		listCmd := KMSDEKListCommand(basePath)
-		runner.RunAndAssert(listCmd)
-
-		// 4. Set safety limits on a DEK
-		safetyCmd := KMSDEKSetSafetyCommand(paths[0], 1000000, 1073741824)
-		runner.RunAndAssert(safetyCmd)
-
-		// 5. Get status
-		for _, path := range paths {
-			statusCmd := KMSDEKStatusCommand(path)
-			runner.RunAndAssert(statusCmd)
-		}
-
-		// 6. Set default DEK
-		defaultCmd := KMSDEKSetDefaultCommand(paths[0])
-		runner.RunAndAssert(defaultCmd)
-
-		// 7. Rotate a DEK
-		rotateCmd := KMSDEKRotateCommand(paths[0])
-		runner.RunAndAssert(rotateCmd)
-
-		// 8. Delete DEKs (in reverse order for hierarchy)
-		for i := len(paths) - 1; i >= 0; i-- {
-			deleteCmd := KMSDEKDeleteCommand(paths[i], true)
-			runner.Run(deleteCmd)
-		}
 	})
 }
 

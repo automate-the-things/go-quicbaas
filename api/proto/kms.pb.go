@@ -3611,6 +3611,8 @@ type UnwrapKeyRequest struct {
 	// Source key ID and version for AAD verification (from export response)
 	SourceKeyId   string `protobuf:"bytes,8,opt,name=source_key_id,json=sourceKeyId,proto3" json:"source_key_id,omitempty"`
 	SourceVersion uint64 `protobuf:"varint,9,opt,name=source_version,json=sourceVersion,proto3" json:"source_version,omitempty"`
+	// Whether the unwrapped key can be exported again (default false)
+	Exportable    bool `protobuf:"varint,10,opt,name=exportable,proto3" json:"exportable,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3706,6 +3708,13 @@ func (x *UnwrapKeyRequest) GetSourceVersion() uint64 {
 		return x.SourceVersion
 	}
 	return 0
+}
+
+func (x *UnwrapKeyRequest) GetExportable() bool {
+	if x != nil {
+		return x.Exportable
+	}
+	return false
 }
 
 type UnwrapKeyResponse struct {
@@ -8579,1600 +8588,6 @@ func (x *HashResponse) GetTimestamp() int64 {
 	return 0
 }
 
-// DEKMetadata contains non-sensitive metadata about a DEK.
-type DEKMetadata struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Path           string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	Algorithm      KeyAlgorithm           `protobuf:"varint,2,opt,name=algorithm,proto3,enum=quicbaas.kms.v1.KeyAlgorithm" json:"algorithm,omitempty"`
-	Version        uint64                 `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
-	Status         string                 `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
-	IsDefault      bool                   `protobuf:"varint,5,opt,name=is_default,json=isDefault,proto3" json:"is_default,omitempty"`
-	CreatedAt      int64                  `protobuf:"varint,6,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"` // Unix timestamp
-	RotatedAt      int64                  `protobuf:"varint,7,opt,name=rotated_at,json=rotatedAt,proto3" json:"rotated_at,omitempty"` // Unix timestamp (optional)
-	UsageCount     uint64                 `protobuf:"varint,8,opt,name=usage_count,json=usageCount,proto3" json:"usage_count,omitempty"`
-	BytesUsed      uint64                 `protobuf:"varint,9,opt,name=bytes_used,json=bytesUsed,proto3" json:"bytes_used,omitempty"`
-	MaxUsageCount  uint64                 `protobuf:"varint,10,opt,name=max_usage_count,json=maxUsageCount,proto3" json:"max_usage_count,omitempty"`
-	MaxBytesUsed   uint64                 `protobuf:"varint,11,opt,name=max_bytes_used,json=maxBytesUsed,proto3" json:"max_bytes_used,omitempty"`
-	WarningPercent int32                  `protobuf:"varint,12,opt,name=warning_percent,json=warningPercent,proto3" json:"warning_percent,omitempty"`
-	Description    string                 `protobuf:"bytes,13,opt,name=description,proto3" json:"description,omitempty"`
-	BackendType    string                 `protobuf:"bytes,14,opt,name=backend_type,json=backendType,proto3" json:"backend_type,omitempty"`
-	Tags           map[string]string      `protobuf:"bytes,15,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *DEKMetadata) Reset() {
-	*x = DEKMetadata{}
-	mi := &file_api_proto_kms_proto_msgTypes[121]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DEKMetadata) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DEKMetadata) ProtoMessage() {}
-
-func (x *DEKMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[121]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DEKMetadata.ProtoReflect.Descriptor instead.
-func (*DEKMetadata) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{121}
-}
-
-func (x *DEKMetadata) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *DEKMetadata) GetAlgorithm() KeyAlgorithm {
-	if x != nil {
-		return x.Algorithm
-	}
-	return KeyAlgorithm_KEY_ALG_UNSPECIFIED
-}
-
-func (x *DEKMetadata) GetVersion() uint64 {
-	if x != nil {
-		return x.Version
-	}
-	return 0
-}
-
-func (x *DEKMetadata) GetStatus() string {
-	if x != nil {
-		return x.Status
-	}
-	return ""
-}
-
-func (x *DEKMetadata) GetIsDefault() bool {
-	if x != nil {
-		return x.IsDefault
-	}
-	return false
-}
-
-func (x *DEKMetadata) GetCreatedAt() int64 {
-	if x != nil {
-		return x.CreatedAt
-	}
-	return 0
-}
-
-func (x *DEKMetadata) GetRotatedAt() int64 {
-	if x != nil {
-		return x.RotatedAt
-	}
-	return 0
-}
-
-func (x *DEKMetadata) GetUsageCount() uint64 {
-	if x != nil {
-		return x.UsageCount
-	}
-	return 0
-}
-
-func (x *DEKMetadata) GetBytesUsed() uint64 {
-	if x != nil {
-		return x.BytesUsed
-	}
-	return 0
-}
-
-func (x *DEKMetadata) GetMaxUsageCount() uint64 {
-	if x != nil {
-		return x.MaxUsageCount
-	}
-	return 0
-}
-
-func (x *DEKMetadata) GetMaxBytesUsed() uint64 {
-	if x != nil {
-		return x.MaxBytesUsed
-	}
-	return 0
-}
-
-func (x *DEKMetadata) GetWarningPercent() int32 {
-	if x != nil {
-		return x.WarningPercent
-	}
-	return 0
-}
-
-func (x *DEKMetadata) GetDescription() string {
-	if x != nil {
-		return x.Description
-	}
-	return ""
-}
-
-func (x *DEKMetadata) GetBackendType() string {
-	if x != nil {
-		return x.BackendType
-	}
-	return ""
-}
-
-func (x *DEKMetadata) GetTags() map[string]string {
-	if x != nil {
-		return x.Tags
-	}
-	return nil
-}
-
-// ReencryptionProgress tracks the progress of a background re-encryption operation.
-type ReencryptionProgress struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	InProgress          bool                   `protobuf:"varint,1,opt,name=in_progress,json=inProgress,proto3" json:"in_progress,omitempty"`
-	TotalKeys           int32                  `protobuf:"varint,2,opt,name=total_keys,json=totalKeys,proto3" json:"total_keys,omitempty"`
-	ProcessedKeys       int32                  `protobuf:"varint,3,opt,name=processed_keys,json=processedKeys,proto3" json:"processed_keys,omitempty"`
-	FailedKeys          int32                  `protobuf:"varint,4,opt,name=failed_keys,json=failedKeys,proto3" json:"failed_keys,omitempty"`
-	StartedAt           int64                  `protobuf:"varint,5,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`                               // Unix timestamp
-	EstimatedCompletion int64                  `protobuf:"varint,6,opt,name=estimated_completion,json=estimatedCompletion,proto3" json:"estimated_completion,omitempty"` // Unix timestamp
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
-}
-
-func (x *ReencryptionProgress) Reset() {
-	*x = ReencryptionProgress{}
-	mi := &file_api_proto_kms_proto_msgTypes[122]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReencryptionProgress) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReencryptionProgress) ProtoMessage() {}
-
-func (x *ReencryptionProgress) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[122]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReencryptionProgress.ProtoReflect.Descriptor instead.
-func (*ReencryptionProgress) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{122}
-}
-
-func (x *ReencryptionProgress) GetInProgress() bool {
-	if x != nil {
-		return x.InProgress
-	}
-	return false
-}
-
-func (x *ReencryptionProgress) GetTotalKeys() int32 {
-	if x != nil {
-		return x.TotalKeys
-	}
-	return 0
-}
-
-func (x *ReencryptionProgress) GetProcessedKeys() int32 {
-	if x != nil {
-		return x.ProcessedKeys
-	}
-	return 0
-}
-
-func (x *ReencryptionProgress) GetFailedKeys() int32 {
-	if x != nil {
-		return x.FailedKeys
-	}
-	return 0
-}
-
-func (x *ReencryptionProgress) GetStartedAt() int64 {
-	if x != nil {
-		return x.StartedAt
-	}
-	return 0
-}
-
-func (x *ReencryptionProgress) GetEstimatedCompletion() int64 {
-	if x != nil {
-		return x.EstimatedCompletion
-	}
-	return 0
-}
-
-type CreateDEKRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Path           string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	Algorithm      KeyAlgorithm           `protobuf:"varint,2,opt,name=algorithm,proto3,enum=quicbaas.kms.v1.KeyAlgorithm" json:"algorithm,omitempty"`
-	Description    string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
-	MaxOperations  uint64                 `protobuf:"varint,4,opt,name=max_operations,json=maxOperations,proto3" json:"max_operations,omitempty"`
-	MaxBytes       uint64                 `protobuf:"varint,5,opt,name=max_bytes,json=maxBytes,proto3" json:"max_bytes,omitempty"`
-	WarningPercent int32                  `protobuf:"varint,6,opt,name=warning_percent,json=warningPercent,proto3" json:"warning_percent,omitempty"`
-	Tags           map[string]string      `protobuf:"bytes,7,rep,name=tags,proto3" json:"tags,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *CreateDEKRequest) Reset() {
-	*x = CreateDEKRequest{}
-	mi := &file_api_proto_kms_proto_msgTypes[123]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CreateDEKRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CreateDEKRequest) ProtoMessage() {}
-
-func (x *CreateDEKRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[123]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CreateDEKRequest.ProtoReflect.Descriptor instead.
-func (*CreateDEKRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{123}
-}
-
-func (x *CreateDEKRequest) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *CreateDEKRequest) GetAlgorithm() KeyAlgorithm {
-	if x != nil {
-		return x.Algorithm
-	}
-	return KeyAlgorithm_KEY_ALG_UNSPECIFIED
-}
-
-func (x *CreateDEKRequest) GetDescription() string {
-	if x != nil {
-		return x.Description
-	}
-	return ""
-}
-
-func (x *CreateDEKRequest) GetMaxOperations() uint64 {
-	if x != nil {
-		return x.MaxOperations
-	}
-	return 0
-}
-
-func (x *CreateDEKRequest) GetMaxBytes() uint64 {
-	if x != nil {
-		return x.MaxBytes
-	}
-	return 0
-}
-
-func (x *CreateDEKRequest) GetWarningPercent() int32 {
-	if x != nil {
-		return x.WarningPercent
-	}
-	return 0
-}
-
-func (x *CreateDEKRequest) GetTags() map[string]string {
-	if x != nil {
-		return x.Tags
-	}
-	return nil
-}
-
-type CreateDEKResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Dek           *DEKMetadata           `protobuf:"bytes,1,opt,name=dek,proto3" json:"dek,omitempty"`
-	Timestamp     int64                  `protobuf:"varint,2,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CreateDEKResponse) Reset() {
-	*x = CreateDEKResponse{}
-	mi := &file_api_proto_kms_proto_msgTypes[124]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CreateDEKResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CreateDEKResponse) ProtoMessage() {}
-
-func (x *CreateDEKResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[124]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CreateDEKResponse.ProtoReflect.Descriptor instead.
-func (*CreateDEKResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{124}
-}
-
-func (x *CreateDEKResponse) GetDek() *DEKMetadata {
-	if x != nil {
-		return x.Dek
-	}
-	return nil
-}
-
-func (x *CreateDEKResponse) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
-type GetDEKRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetDEKRequest) Reset() {
-	*x = GetDEKRequest{}
-	mi := &file_api_proto_kms_proto_msgTypes[125]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetDEKRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetDEKRequest) ProtoMessage() {}
-
-func (x *GetDEKRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[125]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetDEKRequest.ProtoReflect.Descriptor instead.
-func (*GetDEKRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{125}
-}
-
-func (x *GetDEKRequest) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-type GetDEKResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Dek           *DEKMetadata           `protobuf:"bytes,1,opt,name=dek,proto3" json:"dek,omitempty"`
-	Timestamp     int64                  `protobuf:"varint,2,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetDEKResponse) Reset() {
-	*x = GetDEKResponse{}
-	mi := &file_api_proto_kms_proto_msgTypes[126]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetDEKResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetDEKResponse) ProtoMessage() {}
-
-func (x *GetDEKResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[126]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetDEKResponse.ProtoReflect.Descriptor instead.
-func (*GetDEKResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{126}
-}
-
-func (x *GetDEKResponse) GetDek() *DEKMetadata {
-	if x != nil {
-		return x.Dek
-	}
-	return nil
-}
-
-func (x *GetDEKResponse) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
-type ListDEKsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Prefix        string                 `protobuf:"bytes,1,opt,name=prefix,proto3" json:"prefix,omitempty"`
-	Recursive     bool                   `protobuf:"varint,2,opt,name=recursive,proto3" json:"recursive,omitempty"`
-	Limit         int32                  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
-	Cursor        string                 `protobuf:"bytes,4,opt,name=cursor,proto3" json:"cursor,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListDEKsRequest) Reset() {
-	*x = ListDEKsRequest{}
-	mi := &file_api_proto_kms_proto_msgTypes[127]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListDEKsRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListDEKsRequest) ProtoMessage() {}
-
-func (x *ListDEKsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[127]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListDEKsRequest.ProtoReflect.Descriptor instead.
-func (*ListDEKsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{127}
-}
-
-func (x *ListDEKsRequest) GetPrefix() string {
-	if x != nil {
-		return x.Prefix
-	}
-	return ""
-}
-
-func (x *ListDEKsRequest) GetRecursive() bool {
-	if x != nil {
-		return x.Recursive
-	}
-	return false
-}
-
-func (x *ListDEKsRequest) GetLimit() int32 {
-	if x != nil {
-		return x.Limit
-	}
-	return 0
-}
-
-func (x *ListDEKsRequest) GetCursor() string {
-	if x != nil {
-		return x.Cursor
-	}
-	return ""
-}
-
-type ListDEKsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Deks          []*DEKMetadata         `protobuf:"bytes,1,rep,name=deks,proto3" json:"deks,omitempty"`
-	NextCursor    string                 `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
-	HasMore       bool                   `protobuf:"varint,3,opt,name=has_more,json=hasMore,proto3" json:"has_more,omitempty"`
-	TotalCount    int32                  `protobuf:"varint,4,opt,name=total_count,json=totalCount,proto3" json:"total_count,omitempty"`
-	Timestamp     int64                  `protobuf:"varint,5,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListDEKsResponse) Reset() {
-	*x = ListDEKsResponse{}
-	mi := &file_api_proto_kms_proto_msgTypes[128]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListDEKsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListDEKsResponse) ProtoMessage() {}
-
-func (x *ListDEKsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[128]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListDEKsResponse.ProtoReflect.Descriptor instead.
-func (*ListDEKsResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{128}
-}
-
-func (x *ListDEKsResponse) GetDeks() []*DEKMetadata {
-	if x != nil {
-		return x.Deks
-	}
-	return nil
-}
-
-func (x *ListDEKsResponse) GetNextCursor() string {
-	if x != nil {
-		return x.NextCursor
-	}
-	return ""
-}
-
-func (x *ListDEKsResponse) GetHasMore() bool {
-	if x != nil {
-		return x.HasMore
-	}
-	return false
-}
-
-func (x *ListDEKsResponse) GetTotalCount() int32 {
-	if x != nil {
-		return x.TotalCount
-	}
-	return 0
-}
-
-func (x *ListDEKsResponse) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
-type RotateDEKRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	Background    bool                   `protobuf:"varint,2,opt,name=background,proto3" json:"background,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RotateDEKRequest) Reset() {
-	*x = RotateDEKRequest{}
-	mi := &file_api_proto_kms_proto_msgTypes[129]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RotateDEKRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RotateDEKRequest) ProtoMessage() {}
-
-func (x *RotateDEKRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[129]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RotateDEKRequest.ProtoReflect.Descriptor instead.
-func (*RotateDEKRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{129}
-}
-
-func (x *RotateDEKRequest) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *RotateDEKRequest) GetBackground() bool {
-	if x != nil {
-		return x.Background
-	}
-	return false
-}
-
-type RotateDEKResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	OldVersion    uint64                 `protobuf:"varint,2,opt,name=old_version,json=oldVersion,proto3" json:"old_version,omitempty"`
-	NewVersion    uint64                 `protobuf:"varint,3,opt,name=new_version,json=newVersion,proto3" json:"new_version,omitempty"`
-	Timestamp     int64                  `protobuf:"varint,4,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RotateDEKResponse) Reset() {
-	*x = RotateDEKResponse{}
-	mi := &file_api_proto_kms_proto_msgTypes[130]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RotateDEKResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RotateDEKResponse) ProtoMessage() {}
-
-func (x *RotateDEKResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[130]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RotateDEKResponse.ProtoReflect.Descriptor instead.
-func (*RotateDEKResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{130}
-}
-
-func (x *RotateDEKResponse) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *RotateDEKResponse) GetOldVersion() uint64 {
-	if x != nil {
-		return x.OldVersion
-	}
-	return 0
-}
-
-func (x *RotateDEKResponse) GetNewVersion() uint64 {
-	if x != nil {
-		return x.NewVersion
-	}
-	return 0
-}
-
-func (x *RotateDEKResponse) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
-type DeleteDEKRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	Force         bool                   `protobuf:"varint,2,opt,name=force,proto3" json:"force,omitempty"`
-	MigrateTo     string                 `protobuf:"bytes,3,opt,name=migrate_to,json=migrateTo,proto3" json:"migrate_to,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *DeleteDEKRequest) Reset() {
-	*x = DeleteDEKRequest{}
-	mi := &file_api_proto_kms_proto_msgTypes[131]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DeleteDEKRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DeleteDEKRequest) ProtoMessage() {}
-
-func (x *DeleteDEKRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[131]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DeleteDEKRequest.ProtoReflect.Descriptor instead.
-func (*DeleteDEKRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{131}
-}
-
-func (x *DeleteDEKRequest) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *DeleteDEKRequest) GetForce() bool {
-	if x != nil {
-		return x.Force
-	}
-	return false
-}
-
-func (x *DeleteDEKRequest) GetMigrateTo() string {
-	if x != nil {
-		return x.MigrateTo
-	}
-	return ""
-}
-
-type DeleteDEKResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	Deleted       bool                   `protobuf:"varint,2,opt,name=deleted,proto3" json:"deleted,omitempty"`
-	Timestamp     int64                  `protobuf:"varint,3,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *DeleteDEKResponse) Reset() {
-	*x = DeleteDEKResponse{}
-	mi := &file_api_proto_kms_proto_msgTypes[132]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DeleteDEKResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DeleteDEKResponse) ProtoMessage() {}
-
-func (x *DeleteDEKResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[132]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DeleteDEKResponse.ProtoReflect.Descriptor instead.
-func (*DeleteDEKResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{132}
-}
-
-func (x *DeleteDEKResponse) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *DeleteDEKResponse) GetDeleted() bool {
-	if x != nil {
-		return x.Deleted
-	}
-	return false
-}
-
-func (x *DeleteDEKResponse) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
-type GetDEKStatusRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetDEKStatusRequest) Reset() {
-	*x = GetDEKStatusRequest{}
-	mi := &file_api_proto_kms_proto_msgTypes[133]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetDEKStatusRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetDEKStatusRequest) ProtoMessage() {}
-
-func (x *GetDEKStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[133]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetDEKStatusRequest.ProtoReflect.Descriptor instead.
-func (*GetDEKStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{133}
-}
-
-func (x *GetDEKStatusRequest) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-type GetDEKStatusResponse struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	Dek                  *DEKMetadata           `protobuf:"bytes,1,opt,name=dek,proto3" json:"dek,omitempty"`
-	UsagePercent         float64                `protobuf:"fixed64,2,opt,name=usage_percent,json=usagePercent,proto3" json:"usage_percent,omitempty"`
-	SafetyStatus         string                 `protobuf:"bytes,3,opt,name=safety_status,json=safetyStatus,proto3" json:"safety_status,omitempty"` // "ok", "warning", "critical", "exceeded"
-	ReencryptionProgress *ReencryptionProgress  `protobuf:"bytes,4,opt,name=reencryption_progress,json=reencryptionProgress,proto3" json:"reencryption_progress,omitempty"`
-	Timestamp            int64                  `protobuf:"varint,5,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
-}
-
-func (x *GetDEKStatusResponse) Reset() {
-	*x = GetDEKStatusResponse{}
-	mi := &file_api_proto_kms_proto_msgTypes[134]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetDEKStatusResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetDEKStatusResponse) ProtoMessage() {}
-
-func (x *GetDEKStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[134]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetDEKStatusResponse.ProtoReflect.Descriptor instead.
-func (*GetDEKStatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{134}
-}
-
-func (x *GetDEKStatusResponse) GetDek() *DEKMetadata {
-	if x != nil {
-		return x.Dek
-	}
-	return nil
-}
-
-func (x *GetDEKStatusResponse) GetUsagePercent() float64 {
-	if x != nil {
-		return x.UsagePercent
-	}
-	return 0
-}
-
-func (x *GetDEKStatusResponse) GetSafetyStatus() string {
-	if x != nil {
-		return x.SafetyStatus
-	}
-	return ""
-}
-
-func (x *GetDEKStatusResponse) GetReencryptionProgress() *ReencryptionProgress {
-	if x != nil {
-		return x.ReencryptionProgress
-	}
-	return nil
-}
-
-func (x *GetDEKStatusResponse) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
-type SetDefaultDEKRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SetDefaultDEKRequest) Reset() {
-	*x = SetDefaultDEKRequest{}
-	mi := &file_api_proto_kms_proto_msgTypes[135]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetDefaultDEKRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetDefaultDEKRequest) ProtoMessage() {}
-
-func (x *SetDefaultDEKRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[135]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SetDefaultDEKRequest.ProtoReflect.Descriptor instead.
-func (*SetDefaultDEKRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{135}
-}
-
-func (x *SetDefaultDEKRequest) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-type SetDefaultDEKResponse struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Path            string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	PreviousDefault string                 `protobuf:"bytes,2,opt,name=previous_default,json=previousDefault,proto3" json:"previous_default,omitempty"`
-	Timestamp       int64                  `protobuf:"varint,3,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
-}
-
-func (x *SetDefaultDEKResponse) Reset() {
-	*x = SetDefaultDEKResponse{}
-	mi := &file_api_proto_kms_proto_msgTypes[136]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetDefaultDEKResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetDefaultDEKResponse) ProtoMessage() {}
-
-func (x *SetDefaultDEKResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[136]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SetDefaultDEKResponse.ProtoReflect.Descriptor instead.
-func (*SetDefaultDEKResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{136}
-}
-
-func (x *SetDefaultDEKResponse) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *SetDefaultDEKResponse) GetPreviousDefault() string {
-	if x != nil {
-		return x.PreviousDefault
-	}
-	return ""
-}
-
-func (x *SetDefaultDEKResponse) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
-type SetDEKSafetyRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Path           string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	MaxOperations  uint64                 `protobuf:"varint,2,opt,name=max_operations,json=maxOperations,proto3" json:"max_operations,omitempty"`
-	MaxBytes       uint64                 `protobuf:"varint,3,opt,name=max_bytes,json=maxBytes,proto3" json:"max_bytes,omitempty"`
-	WarningPercent int32                  `protobuf:"varint,4,opt,name=warning_percent,json=warningPercent,proto3" json:"warning_percent,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *SetDEKSafetyRequest) Reset() {
-	*x = SetDEKSafetyRequest{}
-	mi := &file_api_proto_kms_proto_msgTypes[137]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetDEKSafetyRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetDEKSafetyRequest) ProtoMessage() {}
-
-func (x *SetDEKSafetyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[137]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SetDEKSafetyRequest.ProtoReflect.Descriptor instead.
-func (*SetDEKSafetyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{137}
-}
-
-func (x *SetDEKSafetyRequest) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *SetDEKSafetyRequest) GetMaxOperations() uint64 {
-	if x != nil {
-		return x.MaxOperations
-	}
-	return 0
-}
-
-func (x *SetDEKSafetyRequest) GetMaxBytes() uint64 {
-	if x != nil {
-		return x.MaxBytes
-	}
-	return 0
-}
-
-func (x *SetDEKSafetyRequest) GetWarningPercent() int32 {
-	if x != nil {
-		return x.WarningPercent
-	}
-	return 0
-}
-
-type SetDEKSafetyResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	Timestamp     int64                  `protobuf:"varint,2,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SetDEKSafetyResponse) Reset() {
-	*x = SetDEKSafetyResponse{}
-	mi := &file_api_proto_kms_proto_msgTypes[138]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SetDEKSafetyResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SetDEKSafetyResponse) ProtoMessage() {}
-
-func (x *SetDEKSafetyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[138]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SetDEKSafetyResponse.ProtoReflect.Descriptor instead.
-func (*SetDEKSafetyResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{138}
-}
-
-func (x *SetDEKSafetyResponse) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *SetDEKSafetyResponse) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
-type ClearDEKSafetyRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ClearDEKSafetyRequest) Reset() {
-	*x = ClearDEKSafetyRequest{}
-	mi := &file_api_proto_kms_proto_msgTypes[139]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ClearDEKSafetyRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ClearDEKSafetyRequest) ProtoMessage() {}
-
-func (x *ClearDEKSafetyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[139]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ClearDEKSafetyRequest.ProtoReflect.Descriptor instead.
-func (*ClearDEKSafetyRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{139}
-}
-
-func (x *ClearDEKSafetyRequest) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-type ClearDEKSafetyResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	Timestamp     int64                  `protobuf:"varint,2,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ClearDEKSafetyResponse) Reset() {
-	*x = ClearDEKSafetyResponse{}
-	mi := &file_api_proto_kms_proto_msgTypes[140]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ClearDEKSafetyResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ClearDEKSafetyResponse) ProtoMessage() {}
-
-func (x *ClearDEKSafetyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[140]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ClearDEKSafetyResponse.ProtoReflect.Descriptor instead.
-func (*ClearDEKSafetyResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{140}
-}
-
-func (x *ClearDEKSafetyResponse) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *ClearDEKSafetyResponse) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
-type StartReencryptionRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	FromVersion   uint64                 `protobuf:"varint,2,opt,name=from_version,json=fromVersion,proto3" json:"from_version,omitempty"`
-	ToVersion     uint64                 `protobuf:"varint,3,opt,name=to_version,json=toVersion,proto3" json:"to_version,omitempty"`
-	BatchSize     int32                  `protobuf:"varint,4,opt,name=batch_size,json=batchSize,proto3" json:"batch_size,omitempty"`
-	Force         bool                   `protobuf:"varint,5,opt,name=force,proto3" json:"force,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *StartReencryptionRequest) Reset() {
-	*x = StartReencryptionRequest{}
-	mi := &file_api_proto_kms_proto_msgTypes[141]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StartReencryptionRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StartReencryptionRequest) ProtoMessage() {}
-
-func (x *StartReencryptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[141]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StartReencryptionRequest.ProtoReflect.Descriptor instead.
-func (*StartReencryptionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{141}
-}
-
-func (x *StartReencryptionRequest) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *StartReencryptionRequest) GetFromVersion() uint64 {
-	if x != nil {
-		return x.FromVersion
-	}
-	return 0
-}
-
-func (x *StartReencryptionRequest) GetToVersion() uint64 {
-	if x != nil {
-		return x.ToVersion
-	}
-	return 0
-}
-
-func (x *StartReencryptionRequest) GetBatchSize() int32 {
-	if x != nil {
-		return x.BatchSize
-	}
-	return 0
-}
-
-func (x *StartReencryptionRequest) GetForce() bool {
-	if x != nil {
-		return x.Force
-	}
-	return false
-}
-
-type StartReencryptionResponse struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	OperationId    string                 `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
-	Started        bool                   `protobuf:"varint,2,opt,name=started,proto3" json:"started,omitempty"`
-	Path           string                 `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
-	EstimatedItems int32                  `protobuf:"varint,4,opt,name=estimated_items,json=estimatedItems,proto3" json:"estimated_items,omitempty"`
-	Timestamp      int64                  `protobuf:"varint,5,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *StartReencryptionResponse) Reset() {
-	*x = StartReencryptionResponse{}
-	mi := &file_api_proto_kms_proto_msgTypes[142]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StartReencryptionResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StartReencryptionResponse) ProtoMessage() {}
-
-func (x *StartReencryptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[142]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StartReencryptionResponse.ProtoReflect.Descriptor instead.
-func (*StartReencryptionResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{142}
-}
-
-func (x *StartReencryptionResponse) GetOperationId() string {
-	if x != nil {
-		return x.OperationId
-	}
-	return ""
-}
-
-func (x *StartReencryptionResponse) GetStarted() bool {
-	if x != nil {
-		return x.Started
-	}
-	return false
-}
-
-func (x *StartReencryptionResponse) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *StartReencryptionResponse) GetEstimatedItems() int32 {
-	if x != nil {
-		return x.EstimatedItems
-	}
-	return 0
-}
-
-func (x *StartReencryptionResponse) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
-type GetReencryptionProgressRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Path          string                 `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	OperationId   string                 `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetReencryptionProgressRequest) Reset() {
-	*x = GetReencryptionProgressRequest{}
-	mi := &file_api_proto_kms_proto_msgTypes[143]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetReencryptionProgressRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetReencryptionProgressRequest) ProtoMessage() {}
-
-func (x *GetReencryptionProgressRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[143]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetReencryptionProgressRequest.ProtoReflect.Descriptor instead.
-func (*GetReencryptionProgressRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{143}
-}
-
-func (x *GetReencryptionProgressRequest) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *GetReencryptionProgressRequest) GetOperationId() string {
-	if x != nil {
-		return x.OperationId
-	}
-	return ""
-}
-
-type GetReencryptionProgressResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	OperationId   string                 `protobuf:"bytes,1,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
-	Path          string                 `protobuf:"bytes,2,opt,name=path,proto3" json:"path,omitempty"`
-	Status        string                 `protobuf:"bytes,3,opt,name=status,proto3" json:"status,omitempty"`
-	Progress      *ReencryptionProgress  `protobuf:"bytes,4,opt,name=progress,proto3" json:"progress,omitempty"`
-	Error         string                 `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"`
-	Timestamp     int64                  `protobuf:"varint,6,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetReencryptionProgressResponse) Reset() {
-	*x = GetReencryptionProgressResponse{}
-	mi := &file_api_proto_kms_proto_msgTypes[144]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetReencryptionProgressResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetReencryptionProgressResponse) ProtoMessage() {}
-
-func (x *GetReencryptionProgressResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[144]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetReencryptionProgressResponse.ProtoReflect.Descriptor instead.
-func (*GetReencryptionProgressResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{144}
-}
-
-func (x *GetReencryptionProgressResponse) GetOperationId() string {
-	if x != nil {
-		return x.OperationId
-	}
-	return ""
-}
-
-func (x *GetReencryptionProgressResponse) GetPath() string {
-	if x != nil {
-		return x.Path
-	}
-	return ""
-}
-
-func (x *GetReencryptionProgressResponse) GetStatus() string {
-	if x != nil {
-		return x.Status
-	}
-	return ""
-}
-
-func (x *GetReencryptionProgressResponse) GetProgress() *ReencryptionProgress {
-	if x != nil {
-		return x.Progress
-	}
-	return nil
-}
-
-func (x *GetReencryptionProgressResponse) GetError() string {
-	if x != nil {
-		return x.Error
-	}
-	return ""
-}
-
-func (x *GetReencryptionProgressResponse) GetTimestamp() int64 {
-	if x != nil {
-		return x.Timestamp
-	}
-	return 0
-}
-
 // EnsureSecretRequest is the request for SecretsManagement.EnsureSecret.
 // It mirrors service.EnsureSecretRequest in pkg/service/kms_types.go.
 type EnsureSecretRequest struct {
@@ -10193,7 +8608,7 @@ type EnsureSecretRequest struct {
 
 func (x *EnsureSecretRequest) Reset() {
 	*x = EnsureSecretRequest{}
-	mi := &file_api_proto_kms_proto_msgTypes[145]
+	mi := &file_api_proto_kms_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10205,7 +8620,7 @@ func (x *EnsureSecretRequest) String() string {
 func (*EnsureSecretRequest) ProtoMessage() {}
 
 func (x *EnsureSecretRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[145]
+	mi := &file_api_proto_kms_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10218,7 +8633,7 @@ func (x *EnsureSecretRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureSecretRequest.ProtoReflect.Descriptor instead.
 func (*EnsureSecretRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{145}
+	return file_api_proto_kms_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *EnsureSecretRequest) GetSecretId() string {
@@ -10269,7 +8684,7 @@ type EnsureSecretResponse struct {
 
 func (x *EnsureSecretResponse) Reset() {
 	*x = EnsureSecretResponse{}
-	mi := &file_api_proto_kms_proto_msgTypes[146]
+	mi := &file_api_proto_kms_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10281,7 +8696,7 @@ func (x *EnsureSecretResponse) String() string {
 func (*EnsureSecretResponse) ProtoMessage() {}
 
 func (x *EnsureSecretResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_kms_proto_msgTypes[146]
+	mi := &file_api_proto_kms_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10294,7 +8709,7 @@ func (x *EnsureSecretResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnsureSecretResponse.ProtoReflect.Descriptor instead.
 func (*EnsureSecretResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{146}
+	return file_api_proto_kms_proto_rawDescGZIP(), []int{122}
 }
 
 func (x *EnsureSecretResponse) GetSecretId() string {
@@ -10586,7 +9001,7 @@ const file_api_proto_kms_proto_rawDesc = "" +
 	"\x12wrapping_algorithm\x18\x04 \x01(\x0e2\".quicbaas.kms.v1.WrappingAlgorithmR\x11wrappingAlgorithm\x12)\n" +
 	"\x10wrapped_material\x18\x05 \x01(\fR\x0fwrappedMaterial\x12\x1c\n" +
 	"\ttimestamp\x18\x06 \x01(\x03R\ttimestamp\x12\x18\n" +
-	"\aversion\x18\a \x01(\x04R\aversion\"\x8d\x03\n" +
+	"\aversion\x18\a \x01(\x04R\aversion\"\xad\x03\n" +
 	"\x10UnwrapKeyRequest\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12&\n" +
 	"\x0fwrapping_key_id\x18\x02 \x01(\tR\rwrappingKeyId\x12Q\n" +
@@ -10596,7 +9011,11 @@ const file_api_proto_kms_proto_rawDesc = "" +
 	"\x04name\x18\x06 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\a \x01(\tR\vdescription\x12\"\n" +
 	"\rsource_key_id\x18\b \x01(\tR\vsourceKeyId\x12%\n" +
-	"\x0esource_version\x18\t \x01(\x04R\rsourceVersion\"\x99\x01\n" +
+	"\x0esource_version\x18\t \x01(\x04R\rsourceVersion\x12\x1e\n" +
+	"\n" +
+	"exportable\x18\n" +
+	" \x01(\bR\n" +
+	"exportable\"\x99\x01\n" +
 	"\x11UnwrapKeyResponse\x12,\n" +
 	"\x03key\x18\x01 \x01(\v2\x1a.quicbaas.kms.v1.KeyHandleR\x03key\x128\n" +
 	"\bmetadata\x18\x02 \x01(\v2\x1c.quicbaas.kms.v1.KeyMetadataR\bmetadata\x12\x1c\n" +
@@ -11027,147 +9446,7 @@ const file_api_proto_kms_proto_rawDesc = "" +
 	"\fHashResponse\x12<\n" +
 	"\talgorithm\x18\x01 \x01(\x0e2\x1e.quicbaas.kms.v1.HashAlgorithmR\talgorithm\x12\x12\n" +
 	"\x04hash\x18\x02 \x01(\fR\x04hash\x12\x1c\n" +
-	"\ttimestamp\x18\x03 \x01(\x03R\ttimestamp\"\xde\x04\n" +
-	"\vDEKMetadata\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\x12;\n" +
-	"\talgorithm\x18\x02 \x01(\x0e2\x1d.quicbaas.kms.v1.KeyAlgorithmR\talgorithm\x12\x18\n" +
-	"\aversion\x18\x03 \x01(\x04R\aversion\x12\x16\n" +
-	"\x06status\x18\x04 \x01(\tR\x06status\x12\x1d\n" +
-	"\n" +
-	"is_default\x18\x05 \x01(\bR\tisDefault\x12\x1d\n" +
-	"\n" +
-	"created_at\x18\x06 \x01(\x03R\tcreatedAt\x12\x1d\n" +
-	"\n" +
-	"rotated_at\x18\a \x01(\x03R\trotatedAt\x12\x1f\n" +
-	"\vusage_count\x18\b \x01(\x04R\n" +
-	"usageCount\x12\x1d\n" +
-	"\n" +
-	"bytes_used\x18\t \x01(\x04R\tbytesUsed\x12&\n" +
-	"\x0fmax_usage_count\x18\n" +
-	" \x01(\x04R\rmaxUsageCount\x12$\n" +
-	"\x0emax_bytes_used\x18\v \x01(\x04R\fmaxBytesUsed\x12'\n" +
-	"\x0fwarning_percent\x18\f \x01(\x05R\x0ewarningPercent\x12 \n" +
-	"\vdescription\x18\r \x01(\tR\vdescription\x12!\n" +
-	"\fbackend_type\x18\x0e \x01(\tR\vbackendType\x12:\n" +
-	"\x04tags\x18\x0f \x03(\v2&.quicbaas.kms.v1.DEKMetadata.TagsEntryR\x04tags\x1a7\n" +
-	"\tTagsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xf0\x01\n" +
-	"\x14ReencryptionProgress\x12\x1f\n" +
-	"\vin_progress\x18\x01 \x01(\bR\n" +
-	"inProgress\x12\x1d\n" +
-	"\n" +
-	"total_keys\x18\x02 \x01(\x05R\ttotalKeys\x12%\n" +
-	"\x0eprocessed_keys\x18\x03 \x01(\x05R\rprocessedKeys\x12\x1f\n" +
-	"\vfailed_keys\x18\x04 \x01(\x05R\n" +
-	"failedKeys\x12\x1d\n" +
-	"\n" +
-	"started_at\x18\x05 \x01(\x03R\tstartedAt\x121\n" +
-	"\x14estimated_completion\x18\x06 \x01(\x03R\x13estimatedCompletion\"\xec\x02\n" +
-	"\x10CreateDEKRequest\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\x12;\n" +
-	"\talgorithm\x18\x02 \x01(\x0e2\x1d.quicbaas.kms.v1.KeyAlgorithmR\talgorithm\x12 \n" +
-	"\vdescription\x18\x03 \x01(\tR\vdescription\x12%\n" +
-	"\x0emax_operations\x18\x04 \x01(\x04R\rmaxOperations\x12\x1b\n" +
-	"\tmax_bytes\x18\x05 \x01(\x04R\bmaxBytes\x12'\n" +
-	"\x0fwarning_percent\x18\x06 \x01(\x05R\x0ewarningPercent\x12?\n" +
-	"\x04tags\x18\a \x03(\v2+.quicbaas.kms.v1.CreateDEKRequest.TagsEntryR\x04tags\x1a7\n" +
-	"\tTagsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"a\n" +
-	"\x11CreateDEKResponse\x12.\n" +
-	"\x03dek\x18\x01 \x01(\v2\x1c.quicbaas.kms.v1.DEKMetadataR\x03dek\x12\x1c\n" +
-	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\"#\n" +
-	"\rGetDEKRequest\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\"^\n" +
-	"\x0eGetDEKResponse\x12.\n" +
-	"\x03dek\x18\x01 \x01(\v2\x1c.quicbaas.kms.v1.DEKMetadataR\x03dek\x12\x1c\n" +
-	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\"u\n" +
-	"\x0fListDEKsRequest\x12\x16\n" +
-	"\x06prefix\x18\x01 \x01(\tR\x06prefix\x12\x1c\n" +
-	"\trecursive\x18\x02 \x01(\bR\trecursive\x12\x14\n" +
-	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12\x16\n" +
-	"\x06cursor\x18\x04 \x01(\tR\x06cursor\"\xbf\x01\n" +
-	"\x10ListDEKsResponse\x120\n" +
-	"\x04deks\x18\x01 \x03(\v2\x1c.quicbaas.kms.v1.DEKMetadataR\x04deks\x12\x1f\n" +
-	"\vnext_cursor\x18\x02 \x01(\tR\n" +
-	"nextCursor\x12\x19\n" +
-	"\bhas_more\x18\x03 \x01(\bR\ahasMore\x12\x1f\n" +
-	"\vtotal_count\x18\x04 \x01(\x05R\n" +
-	"totalCount\x12\x1c\n" +
-	"\ttimestamp\x18\x05 \x01(\x03R\ttimestamp\"F\n" +
-	"\x10RotateDEKRequest\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1e\n" +
-	"\n" +
-	"background\x18\x02 \x01(\bR\n" +
-	"background\"\x87\x01\n" +
-	"\x11RotateDEKResponse\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1f\n" +
-	"\vold_version\x18\x02 \x01(\x04R\n" +
-	"oldVersion\x12\x1f\n" +
-	"\vnew_version\x18\x03 \x01(\x04R\n" +
-	"newVersion\x12\x1c\n" +
-	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\"[\n" +
-	"\x10DeleteDEKRequest\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\x12\x14\n" +
-	"\x05force\x18\x02 \x01(\bR\x05force\x12\x1d\n" +
-	"\n" +
-	"migrate_to\x18\x03 \x01(\tR\tmigrateTo\"_\n" +
-	"\x11DeleteDEKResponse\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\x12\x18\n" +
-	"\adeleted\x18\x02 \x01(\bR\adeleted\x12\x1c\n" +
-	"\ttimestamp\x18\x03 \x01(\x03R\ttimestamp\")\n" +
-	"\x13GetDEKStatusRequest\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\"\x8a\x02\n" +
-	"\x14GetDEKStatusResponse\x12.\n" +
-	"\x03dek\x18\x01 \x01(\v2\x1c.quicbaas.kms.v1.DEKMetadataR\x03dek\x12#\n" +
-	"\rusage_percent\x18\x02 \x01(\x01R\fusagePercent\x12#\n" +
-	"\rsafety_status\x18\x03 \x01(\tR\fsafetyStatus\x12Z\n" +
-	"\x15reencryption_progress\x18\x04 \x01(\v2%.quicbaas.kms.v1.ReencryptionProgressR\x14reencryptionProgress\x12\x1c\n" +
-	"\ttimestamp\x18\x05 \x01(\x03R\ttimestamp\"*\n" +
-	"\x14SetDefaultDEKRequest\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\"t\n" +
-	"\x15SetDefaultDEKResponse\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\x12)\n" +
-	"\x10previous_default\x18\x02 \x01(\tR\x0fpreviousDefault\x12\x1c\n" +
-	"\ttimestamp\x18\x03 \x01(\x03R\ttimestamp\"\x96\x01\n" +
-	"\x13SetDEKSafetyRequest\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\x12%\n" +
-	"\x0emax_operations\x18\x02 \x01(\x04R\rmaxOperations\x12\x1b\n" +
-	"\tmax_bytes\x18\x03 \x01(\x04R\bmaxBytes\x12'\n" +
-	"\x0fwarning_percent\x18\x04 \x01(\x05R\x0ewarningPercent\"H\n" +
-	"\x14SetDEKSafetyResponse\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1c\n" +
-	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\"+\n" +
-	"\x15ClearDEKSafetyRequest\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\"J\n" +
-	"\x16ClearDEKSafetyResponse\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1c\n" +
-	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\"\xa5\x01\n" +
-	"\x18StartReencryptionRequest\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\x12!\n" +
-	"\ffrom_version\x18\x02 \x01(\x04R\vfromVersion\x12\x1d\n" +
-	"\n" +
-	"to_version\x18\x03 \x01(\x04R\ttoVersion\x12\x1d\n" +
-	"\n" +
-	"batch_size\x18\x04 \x01(\x05R\tbatchSize\x12\x14\n" +
-	"\x05force\x18\x05 \x01(\bR\x05force\"\xb3\x01\n" +
-	"\x19StartReencryptionResponse\x12!\n" +
-	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x18\n" +
-	"\astarted\x18\x02 \x01(\bR\astarted\x12\x12\n" +
-	"\x04path\x18\x03 \x01(\tR\x04path\x12'\n" +
-	"\x0festimated_items\x18\x04 \x01(\x05R\x0eestimatedItems\x12\x1c\n" +
-	"\ttimestamp\x18\x05 \x01(\x03R\ttimestamp\"W\n" +
-	"\x1eGetReencryptionProgressRequest\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\x12!\n" +
-	"\foperation_id\x18\x02 \x01(\tR\voperationId\"\xe7\x01\n" +
-	"\x1fGetReencryptionProgressResponse\x12!\n" +
-	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12\x12\n" +
-	"\x04path\x18\x02 \x01(\tR\x04path\x12\x16\n" +
-	"\x06status\x18\x03 \x01(\tR\x06status\x12A\n" +
-	"\bprogress\x18\x04 \x01(\v2%.quicbaas.kms.v1.ReencryptionProgressR\bprogress\x12\x14\n" +
-	"\x05error\x18\x05 \x01(\tR\x05error\x12\x1c\n" +
-	"\ttimestamp\x18\x06 \x01(\x03R\ttimestamp\"\x83\x01\n" +
+	"\ttimestamp\x18\x03 \x01(\x03R\ttimestamp\"\x83\x01\n" +
 	"\x13EnsureSecretRequest\x12\x1b\n" +
 	"\tsecret_id\x18\x01 \x01(\tR\bsecretId\x12\x16\n" +
 	"\x06length\x18\x02 \x01(\x05R\x06length\x12\x1a\n" +
@@ -11315,19 +9594,7 @@ const file_api_proto_kms_proto_rawDesc = "" +
 	"\n" +
 	"VerifyHMAC\x12\".quicbaas.kms.v1.VerifyHMACRequest\x1a#.quicbaas.kms.v1.VerifyHMACResponse\"\x0f\xc2\xf3\x18\vkeys:verify\x12r\n" +
 	"\x0eGenerateRandom\x12&.quicbaas.kms.v1.GenerateRandomRequest\x1a'.quicbaas.kms.v1.GenerateRandomResponse\"\x0f\xc2\xf3\x18\vkeys:derive\x12R\n" +
-	"\x04Hash\x12\x1c.quicbaas.kms.v1.HashRequest\x1a\x1d.quicbaas.kms.v1.HashResponse\"\r\xc2\xf3\x18\tkeys:sign2\xbf\t\n" +
-	"\rDEKManagement\x12c\n" +
-	"\tCreateDEK\x12!.quicbaas.kms.v1.CreateDEKRequest\x1a\".quicbaas.kms.v1.CreateDEKResponse\"\x0f\xc2\xf3\x18\vkeys:create\x12W\n" +
-	"\x06GetDEK\x12\x1e.quicbaas.kms.v1.GetDEKRequest\x1a\x1f.quicbaas.kms.v1.GetDEKResponse\"\f\xc2\xf3\x18\bkeys:get\x12^\n" +
-	"\bListDEKs\x12 .quicbaas.kms.v1.ListDEKsRequest\x1a!.quicbaas.kms.v1.ListDEKsResponse\"\r\xc2\xf3\x18\tkeys:list\x12c\n" +
-	"\tRotateDEK\x12!.quicbaas.kms.v1.RotateDEKRequest\x1a\".quicbaas.kms.v1.RotateDEKResponse\"\x0f\xc2\xf3\x18\vkeys:rotate\x12c\n" +
-	"\tDeleteDEK\x12!.quicbaas.kms.v1.DeleteDEKRequest\x1a\".quicbaas.kms.v1.DeleteDEKResponse\"\x0f\xc2\xf3\x18\vkeys:delete\x12i\n" +
-	"\fGetDEKStatus\x12$.quicbaas.kms.v1.GetDEKStatusRequest\x1a%.quicbaas.kms.v1.GetDEKStatusResponse\"\f\xc2\xf3\x18\bkeys:get\x12o\n" +
-	"\rSetDefaultDEK\x12%.quicbaas.kms.v1.SetDefaultDEKRequest\x1a&.quicbaas.kms.v1.SetDefaultDEKResponse\"\x0f\xc2\xf3\x18\vkeys:rotate\x12l\n" +
-	"\fSetDEKSafety\x12$.quicbaas.kms.v1.SetDEKSafetyRequest\x1a%.quicbaas.kms.v1.SetDEKSafetyResponse\"\x0f\xc2\xf3\x18\vkeys:rotate\x12r\n" +
-	"\x0eClearDEKSafety\x12&.quicbaas.kms.v1.ClearDEKSafetyRequest\x1a'.quicbaas.kms.v1.ClearDEKSafetyResponse\"\x0f\xc2\xf3\x18\vkeys:rotate\x12{\n" +
-	"\x11StartReencryption\x12).quicbaas.kms.v1.StartReencryptionRequest\x1a*.quicbaas.kms.v1.StartReencryptionResponse\"\x0f\xc2\xf3\x18\vkeys:rotate\x12\x8a\x01\n" +
-	"\x17GetReencryptionProgress\x12/.quicbaas.kms.v1.GetReencryptionProgressRequest\x1a0.quicbaas.kms.v1.GetReencryptionProgressResponse\"\f\xc2\xf3\x18\bkeys:getB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
+	"\x04Hash\x12\x1c.quicbaas.kms.v1.HashRequest\x1a\x1d.quicbaas.kms.v1.HashResponse\"\r\xc2\xf3\x18\tkeys:signB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
 
 var (
 	file_api_proto_kms_proto_rawDescOnce sync.Once
@@ -11342,7 +9609,7 @@ func file_api_proto_kms_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_kms_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_api_proto_kms_proto_msgTypes = make([]protoimpl.MessageInfo, 167)
+var file_api_proto_kms_proto_msgTypes = make([]protoimpl.MessageInfo, 141)
 var file_api_proto_kms_proto_goTypes = []any{
 	(KeyAlgorithm)(0),                       // 0: quicbaas.kms.v1.KeyAlgorithm
 	(KeyUsage)(0),                           // 1: quicbaas.kms.v1.KeyUsage
@@ -11474,52 +9741,26 @@ var file_api_proto_kms_proto_goTypes = []any{
 	(*GenerateRandomResponse)(nil),          // 127: quicbaas.kms.v1.GenerateRandomResponse
 	(*HashRequest)(nil),                     // 128: quicbaas.kms.v1.HashRequest
 	(*HashResponse)(nil),                    // 129: quicbaas.kms.v1.HashResponse
-	(*DEKMetadata)(nil),                     // 130: quicbaas.kms.v1.DEKMetadata
-	(*ReencryptionProgress)(nil),            // 131: quicbaas.kms.v1.ReencryptionProgress
-	(*CreateDEKRequest)(nil),                // 132: quicbaas.kms.v1.CreateDEKRequest
-	(*CreateDEKResponse)(nil),               // 133: quicbaas.kms.v1.CreateDEKResponse
-	(*GetDEKRequest)(nil),                   // 134: quicbaas.kms.v1.GetDEKRequest
-	(*GetDEKResponse)(nil),                  // 135: quicbaas.kms.v1.GetDEKResponse
-	(*ListDEKsRequest)(nil),                 // 136: quicbaas.kms.v1.ListDEKsRequest
-	(*ListDEKsResponse)(nil),                // 137: quicbaas.kms.v1.ListDEKsResponse
-	(*RotateDEKRequest)(nil),                // 138: quicbaas.kms.v1.RotateDEKRequest
-	(*RotateDEKResponse)(nil),               // 139: quicbaas.kms.v1.RotateDEKResponse
-	(*DeleteDEKRequest)(nil),                // 140: quicbaas.kms.v1.DeleteDEKRequest
-	(*DeleteDEKResponse)(nil),               // 141: quicbaas.kms.v1.DeleteDEKResponse
-	(*GetDEKStatusRequest)(nil),             // 142: quicbaas.kms.v1.GetDEKStatusRequest
-	(*GetDEKStatusResponse)(nil),            // 143: quicbaas.kms.v1.GetDEKStatusResponse
-	(*SetDefaultDEKRequest)(nil),            // 144: quicbaas.kms.v1.SetDefaultDEKRequest
-	(*SetDefaultDEKResponse)(nil),           // 145: quicbaas.kms.v1.SetDefaultDEKResponse
-	(*SetDEKSafetyRequest)(nil),             // 146: quicbaas.kms.v1.SetDEKSafetyRequest
-	(*SetDEKSafetyResponse)(nil),            // 147: quicbaas.kms.v1.SetDEKSafetyResponse
-	(*ClearDEKSafetyRequest)(nil),           // 148: quicbaas.kms.v1.ClearDEKSafetyRequest
-	(*ClearDEKSafetyResponse)(nil),          // 149: quicbaas.kms.v1.ClearDEKSafetyResponse
-	(*StartReencryptionRequest)(nil),        // 150: quicbaas.kms.v1.StartReencryptionRequest
-	(*StartReencryptionResponse)(nil),       // 151: quicbaas.kms.v1.StartReencryptionResponse
-	(*GetReencryptionProgressRequest)(nil),  // 152: quicbaas.kms.v1.GetReencryptionProgressRequest
-	(*GetReencryptionProgressResponse)(nil), // 153: quicbaas.kms.v1.GetReencryptionProgressResponse
-	(*EnsureSecretRequest)(nil),             // 154: quicbaas.kms.v1.EnsureSecretRequest
-	(*EnsureSecretResponse)(nil),            // 155: quicbaas.kms.v1.EnsureSecretResponse
-	nil,                                     // 156: quicbaas.kms.v1.KeyMetadata.TagsEntry
-	nil,                                     // 157: quicbaas.kms.v1.GenerateKeyRequest.TagsEntry
-	nil,                                     // 158: quicbaas.kms.v1.ImportKeyRequest.TagsEntry
-	nil,                                     // 159: quicbaas.kms.v1.ListKeysRequest.FilterEntry
-	nil,                                     // 160: quicbaas.kms.v1.UpdateKeyMetadataRequest.TagsEntry
-	nil,                                     // 161: quicbaas.kms.v1.BackendStatusResponse.CapabilitiesEntry
-	nil,                                     // 162: quicbaas.kms.v1.Secret.TagsEntry
-	nil,                                     // 163: quicbaas.kms.v1.SecretVersion.MetadataEntry
-	nil,                                     // 164: quicbaas.kms.v1.StoreSecretRequest.MetadataEntry
-	nil,                                     // 165: quicbaas.kms.v1.StoreSecretRequest.TagsEntry
-	nil,                                     // 166: quicbaas.kms.v1.GetSecretResponse.MetadataEntry
-	nil,                                     // 167: quicbaas.kms.v1.ListSecretsRequest.FilterEntry
-	nil,                                     // 168: quicbaas.kms.v1.RotateSecretRequest.MetadataEntry
-	nil,                                     // 169: quicbaas.kms.v1.GetSecretsByPrefixResponse.SecretsEntry
-	nil,                                     // 170: quicbaas.kms.v1.SecretData.DataEntry
-	nil,                                     // 171: quicbaas.kms.v1.SecretData.MetadataEntry
-	nil,                                     // 172: quicbaas.kms.v1.SecretChange.DataEntry
-	nil,                                     // 173: quicbaas.kms.v1.SecretChange.MetadataEntry
-	nil,                                     // 174: quicbaas.kms.v1.DEKMetadata.TagsEntry
-	nil,                                     // 175: quicbaas.kms.v1.CreateDEKRequest.TagsEntry
+	(*EnsureSecretRequest)(nil),             // 130: quicbaas.kms.v1.EnsureSecretRequest
+	(*EnsureSecretResponse)(nil),            // 131: quicbaas.kms.v1.EnsureSecretResponse
+	nil,                                     // 132: quicbaas.kms.v1.KeyMetadata.TagsEntry
+	nil,                                     // 133: quicbaas.kms.v1.GenerateKeyRequest.TagsEntry
+	nil,                                     // 134: quicbaas.kms.v1.ImportKeyRequest.TagsEntry
+	nil,                                     // 135: quicbaas.kms.v1.ListKeysRequest.FilterEntry
+	nil,                                     // 136: quicbaas.kms.v1.UpdateKeyMetadataRequest.TagsEntry
+	nil,                                     // 137: quicbaas.kms.v1.BackendStatusResponse.CapabilitiesEntry
+	nil,                                     // 138: quicbaas.kms.v1.Secret.TagsEntry
+	nil,                                     // 139: quicbaas.kms.v1.SecretVersion.MetadataEntry
+	nil,                                     // 140: quicbaas.kms.v1.StoreSecretRequest.MetadataEntry
+	nil,                                     // 141: quicbaas.kms.v1.StoreSecretRequest.TagsEntry
+	nil,                                     // 142: quicbaas.kms.v1.GetSecretResponse.MetadataEntry
+	nil,                                     // 143: quicbaas.kms.v1.ListSecretsRequest.FilterEntry
+	nil,                                     // 144: quicbaas.kms.v1.RotateSecretRequest.MetadataEntry
+	nil,                                     // 145: quicbaas.kms.v1.GetSecretsByPrefixResponse.SecretsEntry
+	nil,                                     // 146: quicbaas.kms.v1.SecretData.DataEntry
+	nil,                                     // 147: quicbaas.kms.v1.SecretData.MetadataEntry
+	nil,                                     // 148: quicbaas.kms.v1.SecretChange.DataEntry
+	nil,                                     // 149: quicbaas.kms.v1.SecretChange.MetadataEntry
 }
 var file_api_proto_kms_proto_depIdxs = []int32{
 	0,   // 0: quicbaas.kms.v1.KeySpec.algorithm:type_name -> quicbaas.kms.v1.KeyAlgorithm
@@ -11530,25 +9771,25 @@ var file_api_proto_kms_proto_depIdxs = []int32{
 	2,   // 5: quicbaas.kms.v1.KeyMetadata.status:type_name -> quicbaas.kms.v1.KeyStatus
 	1,   // 6: quicbaas.kms.v1.KeyMetadata.usage:type_name -> quicbaas.kms.v1.KeyUsage
 	13,  // 7: quicbaas.kms.v1.KeyMetadata.rotation_policy:type_name -> quicbaas.kms.v1.RotationPolicy
-	156, // 8: quicbaas.kms.v1.KeyMetadata.tags:type_name -> quicbaas.kms.v1.KeyMetadata.TagsEntry
+	132, // 8: quicbaas.kms.v1.KeyMetadata.tags:type_name -> quicbaas.kms.v1.KeyMetadata.TagsEntry
 	1,   // 9: quicbaas.kms.v1.KeyPolicy.allowed_operations:type_name -> quicbaas.kms.v1.KeyUsage
 	9,   // 10: quicbaas.kms.v1.GenerateKeyRequest.key_spec:type_name -> quicbaas.kms.v1.KeySpec
-	157, // 11: quicbaas.kms.v1.GenerateKeyRequest.tags:type_name -> quicbaas.kms.v1.GenerateKeyRequest.TagsEntry
+	133, // 11: quicbaas.kms.v1.GenerateKeyRequest.tags:type_name -> quicbaas.kms.v1.GenerateKeyRequest.TagsEntry
 	10,  // 12: quicbaas.kms.v1.GenerateKeyResponse.key:type_name -> quicbaas.kms.v1.KeyHandle
 	11,  // 13: quicbaas.kms.v1.GenerateKeyResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
 	9,   // 14: quicbaas.kms.v1.ImportKeyRequest.key_spec:type_name -> quicbaas.kms.v1.KeySpec
-	158, // 15: quicbaas.kms.v1.ImportKeyRequest.tags:type_name -> quicbaas.kms.v1.ImportKeyRequest.TagsEntry
+	134, // 15: quicbaas.kms.v1.ImportKeyRequest.tags:type_name -> quicbaas.kms.v1.ImportKeyRequest.TagsEntry
 	10,  // 16: quicbaas.kms.v1.ImportKeyResponse.key:type_name -> quicbaas.kms.v1.KeyHandle
 	11,  // 17: quicbaas.kms.v1.ImportKeyResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
 	10,  // 18: quicbaas.kms.v1.GetKeyResponse.key:type_name -> quicbaas.kms.v1.KeyHandle
 	11,  // 19: quicbaas.kms.v1.GetKeyResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
 	0,   // 20: quicbaas.kms.v1.GetPublicKeyResponse.algorithm:type_name -> quicbaas.kms.v1.KeyAlgorithm
-	159, // 21: quicbaas.kms.v1.ListKeysRequest.filter:type_name -> quicbaas.kms.v1.ListKeysRequest.FilterEntry
+	135, // 21: quicbaas.kms.v1.ListKeysRequest.filter:type_name -> quicbaas.kms.v1.ListKeysRequest.FilterEntry
 	10,  // 22: quicbaas.kms.v1.ListKeysResponse.keys:type_name -> quicbaas.kms.v1.KeyHandle
 	2,   // 23: quicbaas.kms.v1.RevokeKeyResponse.status:type_name -> quicbaas.kms.v1.KeyStatus
 	2,   // 24: quicbaas.kms.v1.DeleteKeyResponse.status:type_name -> quicbaas.kms.v1.KeyStatus
 	11,  // 25: quicbaas.kms.v1.GetKeyMetadataResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
-	160, // 26: quicbaas.kms.v1.UpdateKeyMetadataRequest.tags:type_name -> quicbaas.kms.v1.UpdateKeyMetadataRequest.TagsEntry
+	136, // 26: quicbaas.kms.v1.UpdateKeyMetadataRequest.tags:type_name -> quicbaas.kms.v1.UpdateKeyMetadataRequest.TagsEntry
 	11,  // 27: quicbaas.kms.v1.UpdateKeyMetadataResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
 	12,  // 28: quicbaas.kms.v1.SetKeyPolicyRequest.policy:type_name -> quicbaas.kms.v1.KeyPolicy
 	12,  // 29: quicbaas.kms.v1.GetKeyPolicyResponse.policy:type_name -> quicbaas.kms.v1.KeyPolicy
@@ -11570,29 +9811,29 @@ var file_api_proto_kms_proto_depIdxs = []int32{
 	11,  // 45: quicbaas.kms.v1.UnwrapKeyResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
 	62,  // 46: quicbaas.kms.v1.SafetyCheckResponse.warnings:type_name -> quicbaas.kms.v1.SafetyWarning
 	62,  // 47: quicbaas.kms.v1.SafetyReportResponse.all_items:type_name -> quicbaas.kms.v1.SafetyWarning
-	161, // 48: quicbaas.kms.v1.BackendStatusResponse.capabilities:type_name -> quicbaas.kms.v1.BackendStatusResponse.CapabilitiesEntry
+	137, // 48: quicbaas.kms.v1.BackendStatusResponse.capabilities:type_name -> quicbaas.kms.v1.BackendStatusResponse.CapabilitiesEntry
 	72,  // 49: quicbaas.kms.v1.Secret.rotation_policy:type_name -> quicbaas.kms.v1.SecretRotationPolicy
-	162, // 50: quicbaas.kms.v1.Secret.tags:type_name -> quicbaas.kms.v1.Secret.TagsEntry
-	163, // 51: quicbaas.kms.v1.SecretVersion.metadata:type_name -> quicbaas.kms.v1.SecretVersion.MetadataEntry
-	164, // 52: quicbaas.kms.v1.StoreSecretRequest.metadata:type_name -> quicbaas.kms.v1.StoreSecretRequest.MetadataEntry
-	165, // 53: quicbaas.kms.v1.StoreSecretRequest.tags:type_name -> quicbaas.kms.v1.StoreSecretRequest.TagsEntry
-	166, // 54: quicbaas.kms.v1.GetSecretResponse.metadata:type_name -> quicbaas.kms.v1.GetSecretResponse.MetadataEntry
-	167, // 55: quicbaas.kms.v1.ListSecretsRequest.filter:type_name -> quicbaas.kms.v1.ListSecretsRequest.FilterEntry
+	138, // 50: quicbaas.kms.v1.Secret.tags:type_name -> quicbaas.kms.v1.Secret.TagsEntry
+	139, // 51: quicbaas.kms.v1.SecretVersion.metadata:type_name -> quicbaas.kms.v1.SecretVersion.MetadataEntry
+	140, // 52: quicbaas.kms.v1.StoreSecretRequest.metadata:type_name -> quicbaas.kms.v1.StoreSecretRequest.MetadataEntry
+	141, // 53: quicbaas.kms.v1.StoreSecretRequest.tags:type_name -> quicbaas.kms.v1.StoreSecretRequest.TagsEntry
+	142, // 54: quicbaas.kms.v1.GetSecretResponse.metadata:type_name -> quicbaas.kms.v1.GetSecretResponse.MetadataEntry
+	143, // 55: quicbaas.kms.v1.ListSecretsRequest.filter:type_name -> quicbaas.kms.v1.ListSecretsRequest.FilterEntry
 	70,  // 56: quicbaas.kms.v1.ListSecretsResponse.secrets:type_name -> quicbaas.kms.v1.Secret
 	71,  // 57: quicbaas.kms.v1.GetSecretVersionResponse.version:type_name -> quicbaas.kms.v1.SecretVersion
 	71,  // 58: quicbaas.kms.v1.ListSecretVersionsResponse.versions:type_name -> quicbaas.kms.v1.SecretVersion
-	168, // 59: quicbaas.kms.v1.RotateSecretRequest.metadata:type_name -> quicbaas.kms.v1.RotateSecretRequest.MetadataEntry
+	144, // 59: quicbaas.kms.v1.RotateSecretRequest.metadata:type_name -> quicbaas.kms.v1.RotateSecretRequest.MetadataEntry
 	7,   // 60: quicbaas.kms.v1.UpdateSecretStatusRequest.status:type_name -> quicbaas.kms.v1.SecretStatus
 	7,   // 61: quicbaas.kms.v1.UpdateSecretStatusResponse.status:type_name -> quicbaas.kms.v1.SecretStatus
 	72,  // 62: quicbaas.kms.v1.SetRotationPolicyRequest.policy:type_name -> quicbaas.kms.v1.SecretRotationPolicy
 	72,  // 63: quicbaas.kms.v1.SetRotationPolicyResponse.policy:type_name -> quicbaas.kms.v1.SecretRotationPolicy
 	72,  // 64: quicbaas.kms.v1.GetRotationPolicyResponse.policy:type_name -> quicbaas.kms.v1.SecretRotationPolicy
-	169, // 65: quicbaas.kms.v1.GetSecretsByPrefixResponse.secrets:type_name -> quicbaas.kms.v1.GetSecretsByPrefixResponse.SecretsEntry
-	170, // 66: quicbaas.kms.v1.SecretData.data:type_name -> quicbaas.kms.v1.SecretData.DataEntry
-	171, // 67: quicbaas.kms.v1.SecretData.metadata:type_name -> quicbaas.kms.v1.SecretData.MetadataEntry
+	145, // 65: quicbaas.kms.v1.GetSecretsByPrefixResponse.secrets:type_name -> quicbaas.kms.v1.GetSecretsByPrefixResponse.SecretsEntry
+	146, // 66: quicbaas.kms.v1.SecretData.data:type_name -> quicbaas.kms.v1.SecretData.DataEntry
+	147, // 67: quicbaas.kms.v1.SecretData.metadata:type_name -> quicbaas.kms.v1.SecretData.MetadataEntry
 	8,   // 68: quicbaas.kms.v1.SecretChange.change_type:type_name -> quicbaas.kms.v1.SecretChangeType
-	172, // 69: quicbaas.kms.v1.SecretChange.data:type_name -> quicbaas.kms.v1.SecretChange.DataEntry
-	173, // 70: quicbaas.kms.v1.SecretChange.metadata:type_name -> quicbaas.kms.v1.SecretChange.MetadataEntry
+	148, // 69: quicbaas.kms.v1.SecretChange.data:type_name -> quicbaas.kms.v1.SecretChange.DataEntry
+	149, // 70: quicbaas.kms.v1.SecretChange.metadata:type_name -> quicbaas.kms.v1.SecretChange.MetadataEntry
 	106, // 71: quicbaas.kms.v1.EncryptBatchRequest.items:type_name -> quicbaas.kms.v1.BatchEncryptItem
 	108, // 72: quicbaas.kms.v1.EncryptBatchResponse.results:type_name -> quicbaas.kms.v1.BatchEncryptResult
 	110, // 73: quicbaas.kms.v1.DecryptBatchRequest.items:type_name -> quicbaas.kms.v1.BatchDecryptItem
@@ -11610,152 +9851,120 @@ var file_api_proto_kms_proto_depIdxs = []int32{
 	3,   // 85: quicbaas.kms.v1.VerifyHMACRequest.hash_algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
 	3,   // 86: quicbaas.kms.v1.HashRequest.algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
 	3,   // 87: quicbaas.kms.v1.HashResponse.algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
-	0,   // 88: quicbaas.kms.v1.DEKMetadata.algorithm:type_name -> quicbaas.kms.v1.KeyAlgorithm
-	174, // 89: quicbaas.kms.v1.DEKMetadata.tags:type_name -> quicbaas.kms.v1.DEKMetadata.TagsEntry
-	0,   // 90: quicbaas.kms.v1.CreateDEKRequest.algorithm:type_name -> quicbaas.kms.v1.KeyAlgorithm
-	175, // 91: quicbaas.kms.v1.CreateDEKRequest.tags:type_name -> quicbaas.kms.v1.CreateDEKRequest.TagsEntry
-	130, // 92: quicbaas.kms.v1.CreateDEKResponse.dek:type_name -> quicbaas.kms.v1.DEKMetadata
-	130, // 93: quicbaas.kms.v1.GetDEKResponse.dek:type_name -> quicbaas.kms.v1.DEKMetadata
-	130, // 94: quicbaas.kms.v1.ListDEKsResponse.deks:type_name -> quicbaas.kms.v1.DEKMetadata
-	130, // 95: quicbaas.kms.v1.GetDEKStatusResponse.dek:type_name -> quicbaas.kms.v1.DEKMetadata
-	131, // 96: quicbaas.kms.v1.GetDEKStatusResponse.reencryption_progress:type_name -> quicbaas.kms.v1.ReencryptionProgress
-	131, // 97: quicbaas.kms.v1.GetReencryptionProgressResponse.progress:type_name -> quicbaas.kms.v1.ReencryptionProgress
-	97,  // 98: quicbaas.kms.v1.GetSecretsByPrefixResponse.SecretsEntry.value:type_name -> quicbaas.kms.v1.SecretData
-	14,  // 99: quicbaas.kms.v1.KeyManagement.GenerateKey:input_type -> quicbaas.kms.v1.GenerateKeyRequest
-	16,  // 100: quicbaas.kms.v1.KeyManagement.ImportKey:input_type -> quicbaas.kms.v1.ImportKeyRequest
-	18,  // 101: quicbaas.kms.v1.KeyManagement.GetKey:input_type -> quicbaas.kms.v1.GetKeyRequest
-	20,  // 102: quicbaas.kms.v1.KeyManagement.GetPublicKey:input_type -> quicbaas.kms.v1.GetPublicKeyRequest
-	22,  // 103: quicbaas.kms.v1.KeyManagement.ListKeys:input_type -> quicbaas.kms.v1.ListKeysRequest
-	48,  // 104: quicbaas.kms.v1.KeyManagement.ListKeyVersions:input_type -> quicbaas.kms.v1.ListKeyVersionsRequest
-	24,  // 105: quicbaas.kms.v1.KeyManagement.RotateKey:input_type -> quicbaas.kms.v1.RotateKeyRequest
-	26,  // 106: quicbaas.kms.v1.KeyManagement.RevokeKey:input_type -> quicbaas.kms.v1.RevokeKeyRequest
-	28,  // 107: quicbaas.kms.v1.KeyManagement.DeleteKey:input_type -> quicbaas.kms.v1.DeleteKeyRequest
-	51,  // 108: quicbaas.kms.v1.KeyManagement.UpdateKeyStatus:input_type -> quicbaas.kms.v1.UpdateKeyStatusRequest
-	30,  // 109: quicbaas.kms.v1.KeyManagement.GetKeyMetadata:input_type -> quicbaas.kms.v1.GetKeyMetadataRequest
-	32,  // 110: quicbaas.kms.v1.KeyManagement.UpdateKeyMetadata:input_type -> quicbaas.kms.v1.UpdateKeyMetadataRequest
-	34,  // 111: quicbaas.kms.v1.KeyManagement.SetKeyPolicy:input_type -> quicbaas.kms.v1.SetKeyPolicyRequest
-	36,  // 112: quicbaas.kms.v1.KeyManagement.GetKeyPolicy:input_type -> quicbaas.kms.v1.GetKeyPolicyRequest
-	38,  // 113: quicbaas.kms.v1.KeyManagement.DeleteKeyPolicy:input_type -> quicbaas.kms.v1.DeleteKeyPolicyRequest
-	40,  // 114: quicbaas.kms.v1.KeyManagement.SetKeyRotationPolicy:input_type -> quicbaas.kms.v1.SetKeyRotationPolicyRequest
-	42,  // 115: quicbaas.kms.v1.KeyManagement.GetKeyRotationPolicy:input_type -> quicbaas.kms.v1.GetKeyRotationPolicyRequest
-	44,  // 116: quicbaas.kms.v1.KeyManagement.DeleteKeyRotationPolicy:input_type -> quicbaas.kms.v1.DeleteKeyRotationPolicyRequest
-	46,  // 117: quicbaas.kms.v1.KeyManagement.GetSupportedAlgorithms:input_type -> quicbaas.kms.v1.GetSupportedAlgorithmsRequest
-	66,  // 118: quicbaas.kms.v1.KeyManagement.BackendStatus:input_type -> quicbaas.kms.v1.BackendStatusRequest
-	68,  // 119: quicbaas.kms.v1.KeyManagement.BackendTest:input_type -> quicbaas.kms.v1.BackendTestRequest
-	53,  // 120: quicbaas.kms.v1.KeyManagement.ExportKey:input_type -> quicbaas.kms.v1.ExportKeyRequest
-	55,  // 121: quicbaas.kms.v1.KeyManagement.UnwrapKey:input_type -> quicbaas.kms.v1.UnwrapKeyRequest
-	57,  // 122: quicbaas.kms.v1.KeyManagement.SetKeySafety:input_type -> quicbaas.kms.v1.SetKeySafetyRequest
-	59,  // 123: quicbaas.kms.v1.KeyManagement.ClearKeySafety:input_type -> quicbaas.kms.v1.ClearKeySafetyRequest
-	61,  // 124: quicbaas.kms.v1.KeyManagement.SafetyCheck:input_type -> quicbaas.kms.v1.SafetyCheckRequest
-	64,  // 125: quicbaas.kms.v1.KeyManagement.SafetyReport:input_type -> quicbaas.kms.v1.SafetyReportRequest
-	73,  // 126: quicbaas.kms.v1.SecretsManagement.StoreSecret:input_type -> quicbaas.kms.v1.StoreSecretRequest
-	75,  // 127: quicbaas.kms.v1.SecretsManagement.GetSecret:input_type -> quicbaas.kms.v1.GetSecretRequest
-	77,  // 128: quicbaas.kms.v1.SecretsManagement.ListSecrets:input_type -> quicbaas.kms.v1.ListSecretsRequest
-	79,  // 129: quicbaas.kms.v1.SecretsManagement.DeleteSecret:input_type -> quicbaas.kms.v1.DeleteSecretRequest
-	81,  // 130: quicbaas.kms.v1.SecretsManagement.GetSecretVersion:input_type -> quicbaas.kms.v1.GetSecretVersionRequest
-	83,  // 131: quicbaas.kms.v1.SecretsManagement.ListSecretVersions:input_type -> quicbaas.kms.v1.ListSecretVersionsRequest
-	85,  // 132: quicbaas.kms.v1.SecretsManagement.RollbackSecret:input_type -> quicbaas.kms.v1.RollbackSecretRequest
-	87,  // 133: quicbaas.kms.v1.SecretsManagement.RotateSecret:input_type -> quicbaas.kms.v1.RotateSecretRequest
-	89,  // 134: quicbaas.kms.v1.SecretsManagement.UpdateSecretStatus:input_type -> quicbaas.kms.v1.UpdateSecretStatusRequest
-	91,  // 135: quicbaas.kms.v1.SecretsManagement.SetRotationPolicy:input_type -> quicbaas.kms.v1.SetRotationPolicyRequest
-	93,  // 136: quicbaas.kms.v1.SecretsManagement.GetRotationPolicy:input_type -> quicbaas.kms.v1.GetRotationPolicyRequest
-	95,  // 137: quicbaas.kms.v1.SecretsManagement.GetSecretsByPrefix:input_type -> quicbaas.kms.v1.GetSecretsByPrefixRequest
-	98,  // 138: quicbaas.kms.v1.SecretsManagement.WatchSecretsByPrefix:input_type -> quicbaas.kms.v1.WatchSecretsRequest
-	154, // 139: quicbaas.kms.v1.SecretsManagement.EnsureSecret:input_type -> quicbaas.kms.v1.EnsureSecretRequest
-	100, // 140: quicbaas.kms.v1.Crypto.Encrypt:input_type -> quicbaas.kms.v1.CryptoEncryptRequest
-	102, // 141: quicbaas.kms.v1.Crypto.Decrypt:input_type -> quicbaas.kms.v1.CryptoDecryptRequest
-	104, // 142: quicbaas.kms.v1.Crypto.Rewrap:input_type -> quicbaas.kms.v1.RewrapRequest
-	107, // 143: quicbaas.kms.v1.Crypto.EncryptBatch:input_type -> quicbaas.kms.v1.EncryptBatchRequest
-	111, // 144: quicbaas.kms.v1.Crypto.DecryptBatch:input_type -> quicbaas.kms.v1.DecryptBatchRequest
-	114, // 145: quicbaas.kms.v1.Crypto.GenerateDataKey:input_type -> quicbaas.kms.v1.GenerateDataKeyRequest
-	116, // 146: quicbaas.kms.v1.Crypto.GenerateWrappedDataKey:input_type -> quicbaas.kms.v1.GenerateWrappedDataKeyRequest
-	118, // 147: quicbaas.kms.v1.Crypto.Sign:input_type -> quicbaas.kms.v1.SignRequest
-	120, // 148: quicbaas.kms.v1.Crypto.Verify:input_type -> quicbaas.kms.v1.VerifyRequest
-	122, // 149: quicbaas.kms.v1.Crypto.GenerateHMAC:input_type -> quicbaas.kms.v1.HMACRequest
-	124, // 150: quicbaas.kms.v1.Crypto.VerifyHMAC:input_type -> quicbaas.kms.v1.VerifyHMACRequest
-	126, // 151: quicbaas.kms.v1.Crypto.GenerateRandom:input_type -> quicbaas.kms.v1.GenerateRandomRequest
-	128, // 152: quicbaas.kms.v1.Crypto.Hash:input_type -> quicbaas.kms.v1.HashRequest
-	132, // 153: quicbaas.kms.v1.DEKManagement.CreateDEK:input_type -> quicbaas.kms.v1.CreateDEKRequest
-	134, // 154: quicbaas.kms.v1.DEKManagement.GetDEK:input_type -> quicbaas.kms.v1.GetDEKRequest
-	136, // 155: quicbaas.kms.v1.DEKManagement.ListDEKs:input_type -> quicbaas.kms.v1.ListDEKsRequest
-	138, // 156: quicbaas.kms.v1.DEKManagement.RotateDEK:input_type -> quicbaas.kms.v1.RotateDEKRequest
-	140, // 157: quicbaas.kms.v1.DEKManagement.DeleteDEK:input_type -> quicbaas.kms.v1.DeleteDEKRequest
-	142, // 158: quicbaas.kms.v1.DEKManagement.GetDEKStatus:input_type -> quicbaas.kms.v1.GetDEKStatusRequest
-	144, // 159: quicbaas.kms.v1.DEKManagement.SetDefaultDEK:input_type -> quicbaas.kms.v1.SetDefaultDEKRequest
-	146, // 160: quicbaas.kms.v1.DEKManagement.SetDEKSafety:input_type -> quicbaas.kms.v1.SetDEKSafetyRequest
-	148, // 161: quicbaas.kms.v1.DEKManagement.ClearDEKSafety:input_type -> quicbaas.kms.v1.ClearDEKSafetyRequest
-	150, // 162: quicbaas.kms.v1.DEKManagement.StartReencryption:input_type -> quicbaas.kms.v1.StartReencryptionRequest
-	152, // 163: quicbaas.kms.v1.DEKManagement.GetReencryptionProgress:input_type -> quicbaas.kms.v1.GetReencryptionProgressRequest
-	15,  // 164: quicbaas.kms.v1.KeyManagement.GenerateKey:output_type -> quicbaas.kms.v1.GenerateKeyResponse
-	17,  // 165: quicbaas.kms.v1.KeyManagement.ImportKey:output_type -> quicbaas.kms.v1.ImportKeyResponse
-	19,  // 166: quicbaas.kms.v1.KeyManagement.GetKey:output_type -> quicbaas.kms.v1.GetKeyResponse
-	21,  // 167: quicbaas.kms.v1.KeyManagement.GetPublicKey:output_type -> quicbaas.kms.v1.GetPublicKeyResponse
-	23,  // 168: quicbaas.kms.v1.KeyManagement.ListKeys:output_type -> quicbaas.kms.v1.ListKeysResponse
-	50,  // 169: quicbaas.kms.v1.KeyManagement.ListKeyVersions:output_type -> quicbaas.kms.v1.ListKeyVersionsResponse
-	25,  // 170: quicbaas.kms.v1.KeyManagement.RotateKey:output_type -> quicbaas.kms.v1.RotateKeyResponse
-	27,  // 171: quicbaas.kms.v1.KeyManagement.RevokeKey:output_type -> quicbaas.kms.v1.RevokeKeyResponse
-	29,  // 172: quicbaas.kms.v1.KeyManagement.DeleteKey:output_type -> quicbaas.kms.v1.DeleteKeyResponse
-	52,  // 173: quicbaas.kms.v1.KeyManagement.UpdateKeyStatus:output_type -> quicbaas.kms.v1.UpdateKeyStatusResponse
-	31,  // 174: quicbaas.kms.v1.KeyManagement.GetKeyMetadata:output_type -> quicbaas.kms.v1.GetKeyMetadataResponse
-	33,  // 175: quicbaas.kms.v1.KeyManagement.UpdateKeyMetadata:output_type -> quicbaas.kms.v1.UpdateKeyMetadataResponse
-	35,  // 176: quicbaas.kms.v1.KeyManagement.SetKeyPolicy:output_type -> quicbaas.kms.v1.SetKeyPolicyResponse
-	37,  // 177: quicbaas.kms.v1.KeyManagement.GetKeyPolicy:output_type -> quicbaas.kms.v1.GetKeyPolicyResponse
-	39,  // 178: quicbaas.kms.v1.KeyManagement.DeleteKeyPolicy:output_type -> quicbaas.kms.v1.DeleteKeyPolicyResponse
-	41,  // 179: quicbaas.kms.v1.KeyManagement.SetKeyRotationPolicy:output_type -> quicbaas.kms.v1.SetKeyRotationPolicyResponse
-	43,  // 180: quicbaas.kms.v1.KeyManagement.GetKeyRotationPolicy:output_type -> quicbaas.kms.v1.GetKeyRotationPolicyResponse
-	45,  // 181: quicbaas.kms.v1.KeyManagement.DeleteKeyRotationPolicy:output_type -> quicbaas.kms.v1.DeleteKeyRotationPolicyResponse
-	47,  // 182: quicbaas.kms.v1.KeyManagement.GetSupportedAlgorithms:output_type -> quicbaas.kms.v1.GetSupportedAlgorithmsResponse
-	67,  // 183: quicbaas.kms.v1.KeyManagement.BackendStatus:output_type -> quicbaas.kms.v1.BackendStatusResponse
-	69,  // 184: quicbaas.kms.v1.KeyManagement.BackendTest:output_type -> quicbaas.kms.v1.BackendTestResponse
-	54,  // 185: quicbaas.kms.v1.KeyManagement.ExportKey:output_type -> quicbaas.kms.v1.ExportKeyResponse
-	56,  // 186: quicbaas.kms.v1.KeyManagement.UnwrapKey:output_type -> quicbaas.kms.v1.UnwrapKeyResponse
-	58,  // 187: quicbaas.kms.v1.KeyManagement.SetKeySafety:output_type -> quicbaas.kms.v1.SetKeySafetyResponse
-	60,  // 188: quicbaas.kms.v1.KeyManagement.ClearKeySafety:output_type -> quicbaas.kms.v1.ClearKeySafetyResponse
-	63,  // 189: quicbaas.kms.v1.KeyManagement.SafetyCheck:output_type -> quicbaas.kms.v1.SafetyCheckResponse
-	65,  // 190: quicbaas.kms.v1.KeyManagement.SafetyReport:output_type -> quicbaas.kms.v1.SafetyReportResponse
-	74,  // 191: quicbaas.kms.v1.SecretsManagement.StoreSecret:output_type -> quicbaas.kms.v1.StoreSecretResponse
-	76,  // 192: quicbaas.kms.v1.SecretsManagement.GetSecret:output_type -> quicbaas.kms.v1.GetSecretResponse
-	78,  // 193: quicbaas.kms.v1.SecretsManagement.ListSecrets:output_type -> quicbaas.kms.v1.ListSecretsResponse
-	80,  // 194: quicbaas.kms.v1.SecretsManagement.DeleteSecret:output_type -> quicbaas.kms.v1.DeleteSecretResponse
-	82,  // 195: quicbaas.kms.v1.SecretsManagement.GetSecretVersion:output_type -> quicbaas.kms.v1.GetSecretVersionResponse
-	84,  // 196: quicbaas.kms.v1.SecretsManagement.ListSecretVersions:output_type -> quicbaas.kms.v1.ListSecretVersionsResponse
-	86,  // 197: quicbaas.kms.v1.SecretsManagement.RollbackSecret:output_type -> quicbaas.kms.v1.RollbackSecretResponse
-	88,  // 198: quicbaas.kms.v1.SecretsManagement.RotateSecret:output_type -> quicbaas.kms.v1.RotateSecretResponse
-	90,  // 199: quicbaas.kms.v1.SecretsManagement.UpdateSecretStatus:output_type -> quicbaas.kms.v1.UpdateSecretStatusResponse
-	92,  // 200: quicbaas.kms.v1.SecretsManagement.SetRotationPolicy:output_type -> quicbaas.kms.v1.SetRotationPolicyResponse
-	94,  // 201: quicbaas.kms.v1.SecretsManagement.GetRotationPolicy:output_type -> quicbaas.kms.v1.GetRotationPolicyResponse
-	96,  // 202: quicbaas.kms.v1.SecretsManagement.GetSecretsByPrefix:output_type -> quicbaas.kms.v1.GetSecretsByPrefixResponse
-	99,  // 203: quicbaas.kms.v1.SecretsManagement.WatchSecretsByPrefix:output_type -> quicbaas.kms.v1.SecretChange
-	155, // 204: quicbaas.kms.v1.SecretsManagement.EnsureSecret:output_type -> quicbaas.kms.v1.EnsureSecretResponse
-	101, // 205: quicbaas.kms.v1.Crypto.Encrypt:output_type -> quicbaas.kms.v1.CryptoEncryptResponse
-	103, // 206: quicbaas.kms.v1.Crypto.Decrypt:output_type -> quicbaas.kms.v1.CryptoDecryptResponse
-	105, // 207: quicbaas.kms.v1.Crypto.Rewrap:output_type -> quicbaas.kms.v1.RewrapResponse
-	109, // 208: quicbaas.kms.v1.Crypto.EncryptBatch:output_type -> quicbaas.kms.v1.EncryptBatchResponse
-	113, // 209: quicbaas.kms.v1.Crypto.DecryptBatch:output_type -> quicbaas.kms.v1.DecryptBatchResponse
-	115, // 210: quicbaas.kms.v1.Crypto.GenerateDataKey:output_type -> quicbaas.kms.v1.GenerateDataKeyResponse
-	117, // 211: quicbaas.kms.v1.Crypto.GenerateWrappedDataKey:output_type -> quicbaas.kms.v1.GenerateWrappedDataKeyResponse
-	119, // 212: quicbaas.kms.v1.Crypto.Sign:output_type -> quicbaas.kms.v1.SignResponse
-	121, // 213: quicbaas.kms.v1.Crypto.Verify:output_type -> quicbaas.kms.v1.VerifyResponse
-	123, // 214: quicbaas.kms.v1.Crypto.GenerateHMAC:output_type -> quicbaas.kms.v1.HMACResponse
-	125, // 215: quicbaas.kms.v1.Crypto.VerifyHMAC:output_type -> quicbaas.kms.v1.VerifyHMACResponse
-	127, // 216: quicbaas.kms.v1.Crypto.GenerateRandom:output_type -> quicbaas.kms.v1.GenerateRandomResponse
-	129, // 217: quicbaas.kms.v1.Crypto.Hash:output_type -> quicbaas.kms.v1.HashResponse
-	133, // 218: quicbaas.kms.v1.DEKManagement.CreateDEK:output_type -> quicbaas.kms.v1.CreateDEKResponse
-	135, // 219: quicbaas.kms.v1.DEKManagement.GetDEK:output_type -> quicbaas.kms.v1.GetDEKResponse
-	137, // 220: quicbaas.kms.v1.DEKManagement.ListDEKs:output_type -> quicbaas.kms.v1.ListDEKsResponse
-	139, // 221: quicbaas.kms.v1.DEKManagement.RotateDEK:output_type -> quicbaas.kms.v1.RotateDEKResponse
-	141, // 222: quicbaas.kms.v1.DEKManagement.DeleteDEK:output_type -> quicbaas.kms.v1.DeleteDEKResponse
-	143, // 223: quicbaas.kms.v1.DEKManagement.GetDEKStatus:output_type -> quicbaas.kms.v1.GetDEKStatusResponse
-	145, // 224: quicbaas.kms.v1.DEKManagement.SetDefaultDEK:output_type -> quicbaas.kms.v1.SetDefaultDEKResponse
-	147, // 225: quicbaas.kms.v1.DEKManagement.SetDEKSafety:output_type -> quicbaas.kms.v1.SetDEKSafetyResponse
-	149, // 226: quicbaas.kms.v1.DEKManagement.ClearDEKSafety:output_type -> quicbaas.kms.v1.ClearDEKSafetyResponse
-	151, // 227: quicbaas.kms.v1.DEKManagement.StartReencryption:output_type -> quicbaas.kms.v1.StartReencryptionResponse
-	153, // 228: quicbaas.kms.v1.DEKManagement.GetReencryptionProgress:output_type -> quicbaas.kms.v1.GetReencryptionProgressResponse
-	164, // [164:229] is the sub-list for method output_type
-	99,  // [99:164] is the sub-list for method input_type
-	99,  // [99:99] is the sub-list for extension type_name
-	99,  // [99:99] is the sub-list for extension extendee
-	0,   // [0:99] is the sub-list for field type_name
+	97,  // 88: quicbaas.kms.v1.GetSecretsByPrefixResponse.SecretsEntry.value:type_name -> quicbaas.kms.v1.SecretData
+	14,  // 89: quicbaas.kms.v1.KeyManagement.GenerateKey:input_type -> quicbaas.kms.v1.GenerateKeyRequest
+	16,  // 90: quicbaas.kms.v1.KeyManagement.ImportKey:input_type -> quicbaas.kms.v1.ImportKeyRequest
+	18,  // 91: quicbaas.kms.v1.KeyManagement.GetKey:input_type -> quicbaas.kms.v1.GetKeyRequest
+	20,  // 92: quicbaas.kms.v1.KeyManagement.GetPublicKey:input_type -> quicbaas.kms.v1.GetPublicKeyRequest
+	22,  // 93: quicbaas.kms.v1.KeyManagement.ListKeys:input_type -> quicbaas.kms.v1.ListKeysRequest
+	48,  // 94: quicbaas.kms.v1.KeyManagement.ListKeyVersions:input_type -> quicbaas.kms.v1.ListKeyVersionsRequest
+	24,  // 95: quicbaas.kms.v1.KeyManagement.RotateKey:input_type -> quicbaas.kms.v1.RotateKeyRequest
+	26,  // 96: quicbaas.kms.v1.KeyManagement.RevokeKey:input_type -> quicbaas.kms.v1.RevokeKeyRequest
+	28,  // 97: quicbaas.kms.v1.KeyManagement.DeleteKey:input_type -> quicbaas.kms.v1.DeleteKeyRequest
+	51,  // 98: quicbaas.kms.v1.KeyManagement.UpdateKeyStatus:input_type -> quicbaas.kms.v1.UpdateKeyStatusRequest
+	30,  // 99: quicbaas.kms.v1.KeyManagement.GetKeyMetadata:input_type -> quicbaas.kms.v1.GetKeyMetadataRequest
+	32,  // 100: quicbaas.kms.v1.KeyManagement.UpdateKeyMetadata:input_type -> quicbaas.kms.v1.UpdateKeyMetadataRequest
+	34,  // 101: quicbaas.kms.v1.KeyManagement.SetKeyPolicy:input_type -> quicbaas.kms.v1.SetKeyPolicyRequest
+	36,  // 102: quicbaas.kms.v1.KeyManagement.GetKeyPolicy:input_type -> quicbaas.kms.v1.GetKeyPolicyRequest
+	38,  // 103: quicbaas.kms.v1.KeyManagement.DeleteKeyPolicy:input_type -> quicbaas.kms.v1.DeleteKeyPolicyRequest
+	40,  // 104: quicbaas.kms.v1.KeyManagement.SetKeyRotationPolicy:input_type -> quicbaas.kms.v1.SetKeyRotationPolicyRequest
+	42,  // 105: quicbaas.kms.v1.KeyManagement.GetKeyRotationPolicy:input_type -> quicbaas.kms.v1.GetKeyRotationPolicyRequest
+	44,  // 106: quicbaas.kms.v1.KeyManagement.DeleteKeyRotationPolicy:input_type -> quicbaas.kms.v1.DeleteKeyRotationPolicyRequest
+	46,  // 107: quicbaas.kms.v1.KeyManagement.GetSupportedAlgorithms:input_type -> quicbaas.kms.v1.GetSupportedAlgorithmsRequest
+	66,  // 108: quicbaas.kms.v1.KeyManagement.BackendStatus:input_type -> quicbaas.kms.v1.BackendStatusRequest
+	68,  // 109: quicbaas.kms.v1.KeyManagement.BackendTest:input_type -> quicbaas.kms.v1.BackendTestRequest
+	53,  // 110: quicbaas.kms.v1.KeyManagement.ExportKey:input_type -> quicbaas.kms.v1.ExportKeyRequest
+	55,  // 111: quicbaas.kms.v1.KeyManagement.UnwrapKey:input_type -> quicbaas.kms.v1.UnwrapKeyRequest
+	57,  // 112: quicbaas.kms.v1.KeyManagement.SetKeySafety:input_type -> quicbaas.kms.v1.SetKeySafetyRequest
+	59,  // 113: quicbaas.kms.v1.KeyManagement.ClearKeySafety:input_type -> quicbaas.kms.v1.ClearKeySafetyRequest
+	61,  // 114: quicbaas.kms.v1.KeyManagement.SafetyCheck:input_type -> quicbaas.kms.v1.SafetyCheckRequest
+	64,  // 115: quicbaas.kms.v1.KeyManagement.SafetyReport:input_type -> quicbaas.kms.v1.SafetyReportRequest
+	73,  // 116: quicbaas.kms.v1.SecretsManagement.StoreSecret:input_type -> quicbaas.kms.v1.StoreSecretRequest
+	75,  // 117: quicbaas.kms.v1.SecretsManagement.GetSecret:input_type -> quicbaas.kms.v1.GetSecretRequest
+	77,  // 118: quicbaas.kms.v1.SecretsManagement.ListSecrets:input_type -> quicbaas.kms.v1.ListSecretsRequest
+	79,  // 119: quicbaas.kms.v1.SecretsManagement.DeleteSecret:input_type -> quicbaas.kms.v1.DeleteSecretRequest
+	81,  // 120: quicbaas.kms.v1.SecretsManagement.GetSecretVersion:input_type -> quicbaas.kms.v1.GetSecretVersionRequest
+	83,  // 121: quicbaas.kms.v1.SecretsManagement.ListSecretVersions:input_type -> quicbaas.kms.v1.ListSecretVersionsRequest
+	85,  // 122: quicbaas.kms.v1.SecretsManagement.RollbackSecret:input_type -> quicbaas.kms.v1.RollbackSecretRequest
+	87,  // 123: quicbaas.kms.v1.SecretsManagement.RotateSecret:input_type -> quicbaas.kms.v1.RotateSecretRequest
+	89,  // 124: quicbaas.kms.v1.SecretsManagement.UpdateSecretStatus:input_type -> quicbaas.kms.v1.UpdateSecretStatusRequest
+	91,  // 125: quicbaas.kms.v1.SecretsManagement.SetRotationPolicy:input_type -> quicbaas.kms.v1.SetRotationPolicyRequest
+	93,  // 126: quicbaas.kms.v1.SecretsManagement.GetRotationPolicy:input_type -> quicbaas.kms.v1.GetRotationPolicyRequest
+	95,  // 127: quicbaas.kms.v1.SecretsManagement.GetSecretsByPrefix:input_type -> quicbaas.kms.v1.GetSecretsByPrefixRequest
+	98,  // 128: quicbaas.kms.v1.SecretsManagement.WatchSecretsByPrefix:input_type -> quicbaas.kms.v1.WatchSecretsRequest
+	130, // 129: quicbaas.kms.v1.SecretsManagement.EnsureSecret:input_type -> quicbaas.kms.v1.EnsureSecretRequest
+	100, // 130: quicbaas.kms.v1.Crypto.Encrypt:input_type -> quicbaas.kms.v1.CryptoEncryptRequest
+	102, // 131: quicbaas.kms.v1.Crypto.Decrypt:input_type -> quicbaas.kms.v1.CryptoDecryptRequest
+	104, // 132: quicbaas.kms.v1.Crypto.Rewrap:input_type -> quicbaas.kms.v1.RewrapRequest
+	107, // 133: quicbaas.kms.v1.Crypto.EncryptBatch:input_type -> quicbaas.kms.v1.EncryptBatchRequest
+	111, // 134: quicbaas.kms.v1.Crypto.DecryptBatch:input_type -> quicbaas.kms.v1.DecryptBatchRequest
+	114, // 135: quicbaas.kms.v1.Crypto.GenerateDataKey:input_type -> quicbaas.kms.v1.GenerateDataKeyRequest
+	116, // 136: quicbaas.kms.v1.Crypto.GenerateWrappedDataKey:input_type -> quicbaas.kms.v1.GenerateWrappedDataKeyRequest
+	118, // 137: quicbaas.kms.v1.Crypto.Sign:input_type -> quicbaas.kms.v1.SignRequest
+	120, // 138: quicbaas.kms.v1.Crypto.Verify:input_type -> quicbaas.kms.v1.VerifyRequest
+	122, // 139: quicbaas.kms.v1.Crypto.GenerateHMAC:input_type -> quicbaas.kms.v1.HMACRequest
+	124, // 140: quicbaas.kms.v1.Crypto.VerifyHMAC:input_type -> quicbaas.kms.v1.VerifyHMACRequest
+	126, // 141: quicbaas.kms.v1.Crypto.GenerateRandom:input_type -> quicbaas.kms.v1.GenerateRandomRequest
+	128, // 142: quicbaas.kms.v1.Crypto.Hash:input_type -> quicbaas.kms.v1.HashRequest
+	15,  // 143: quicbaas.kms.v1.KeyManagement.GenerateKey:output_type -> quicbaas.kms.v1.GenerateKeyResponse
+	17,  // 144: quicbaas.kms.v1.KeyManagement.ImportKey:output_type -> quicbaas.kms.v1.ImportKeyResponse
+	19,  // 145: quicbaas.kms.v1.KeyManagement.GetKey:output_type -> quicbaas.kms.v1.GetKeyResponse
+	21,  // 146: quicbaas.kms.v1.KeyManagement.GetPublicKey:output_type -> quicbaas.kms.v1.GetPublicKeyResponse
+	23,  // 147: quicbaas.kms.v1.KeyManagement.ListKeys:output_type -> quicbaas.kms.v1.ListKeysResponse
+	50,  // 148: quicbaas.kms.v1.KeyManagement.ListKeyVersions:output_type -> quicbaas.kms.v1.ListKeyVersionsResponse
+	25,  // 149: quicbaas.kms.v1.KeyManagement.RotateKey:output_type -> quicbaas.kms.v1.RotateKeyResponse
+	27,  // 150: quicbaas.kms.v1.KeyManagement.RevokeKey:output_type -> quicbaas.kms.v1.RevokeKeyResponse
+	29,  // 151: quicbaas.kms.v1.KeyManagement.DeleteKey:output_type -> quicbaas.kms.v1.DeleteKeyResponse
+	52,  // 152: quicbaas.kms.v1.KeyManagement.UpdateKeyStatus:output_type -> quicbaas.kms.v1.UpdateKeyStatusResponse
+	31,  // 153: quicbaas.kms.v1.KeyManagement.GetKeyMetadata:output_type -> quicbaas.kms.v1.GetKeyMetadataResponse
+	33,  // 154: quicbaas.kms.v1.KeyManagement.UpdateKeyMetadata:output_type -> quicbaas.kms.v1.UpdateKeyMetadataResponse
+	35,  // 155: quicbaas.kms.v1.KeyManagement.SetKeyPolicy:output_type -> quicbaas.kms.v1.SetKeyPolicyResponse
+	37,  // 156: quicbaas.kms.v1.KeyManagement.GetKeyPolicy:output_type -> quicbaas.kms.v1.GetKeyPolicyResponse
+	39,  // 157: quicbaas.kms.v1.KeyManagement.DeleteKeyPolicy:output_type -> quicbaas.kms.v1.DeleteKeyPolicyResponse
+	41,  // 158: quicbaas.kms.v1.KeyManagement.SetKeyRotationPolicy:output_type -> quicbaas.kms.v1.SetKeyRotationPolicyResponse
+	43,  // 159: quicbaas.kms.v1.KeyManagement.GetKeyRotationPolicy:output_type -> quicbaas.kms.v1.GetKeyRotationPolicyResponse
+	45,  // 160: quicbaas.kms.v1.KeyManagement.DeleteKeyRotationPolicy:output_type -> quicbaas.kms.v1.DeleteKeyRotationPolicyResponse
+	47,  // 161: quicbaas.kms.v1.KeyManagement.GetSupportedAlgorithms:output_type -> quicbaas.kms.v1.GetSupportedAlgorithmsResponse
+	67,  // 162: quicbaas.kms.v1.KeyManagement.BackendStatus:output_type -> quicbaas.kms.v1.BackendStatusResponse
+	69,  // 163: quicbaas.kms.v1.KeyManagement.BackendTest:output_type -> quicbaas.kms.v1.BackendTestResponse
+	54,  // 164: quicbaas.kms.v1.KeyManagement.ExportKey:output_type -> quicbaas.kms.v1.ExportKeyResponse
+	56,  // 165: quicbaas.kms.v1.KeyManagement.UnwrapKey:output_type -> quicbaas.kms.v1.UnwrapKeyResponse
+	58,  // 166: quicbaas.kms.v1.KeyManagement.SetKeySafety:output_type -> quicbaas.kms.v1.SetKeySafetyResponse
+	60,  // 167: quicbaas.kms.v1.KeyManagement.ClearKeySafety:output_type -> quicbaas.kms.v1.ClearKeySafetyResponse
+	63,  // 168: quicbaas.kms.v1.KeyManagement.SafetyCheck:output_type -> quicbaas.kms.v1.SafetyCheckResponse
+	65,  // 169: quicbaas.kms.v1.KeyManagement.SafetyReport:output_type -> quicbaas.kms.v1.SafetyReportResponse
+	74,  // 170: quicbaas.kms.v1.SecretsManagement.StoreSecret:output_type -> quicbaas.kms.v1.StoreSecretResponse
+	76,  // 171: quicbaas.kms.v1.SecretsManagement.GetSecret:output_type -> quicbaas.kms.v1.GetSecretResponse
+	78,  // 172: quicbaas.kms.v1.SecretsManagement.ListSecrets:output_type -> quicbaas.kms.v1.ListSecretsResponse
+	80,  // 173: quicbaas.kms.v1.SecretsManagement.DeleteSecret:output_type -> quicbaas.kms.v1.DeleteSecretResponse
+	82,  // 174: quicbaas.kms.v1.SecretsManagement.GetSecretVersion:output_type -> quicbaas.kms.v1.GetSecretVersionResponse
+	84,  // 175: quicbaas.kms.v1.SecretsManagement.ListSecretVersions:output_type -> quicbaas.kms.v1.ListSecretVersionsResponse
+	86,  // 176: quicbaas.kms.v1.SecretsManagement.RollbackSecret:output_type -> quicbaas.kms.v1.RollbackSecretResponse
+	88,  // 177: quicbaas.kms.v1.SecretsManagement.RotateSecret:output_type -> quicbaas.kms.v1.RotateSecretResponse
+	90,  // 178: quicbaas.kms.v1.SecretsManagement.UpdateSecretStatus:output_type -> quicbaas.kms.v1.UpdateSecretStatusResponse
+	92,  // 179: quicbaas.kms.v1.SecretsManagement.SetRotationPolicy:output_type -> quicbaas.kms.v1.SetRotationPolicyResponse
+	94,  // 180: quicbaas.kms.v1.SecretsManagement.GetRotationPolicy:output_type -> quicbaas.kms.v1.GetRotationPolicyResponse
+	96,  // 181: quicbaas.kms.v1.SecretsManagement.GetSecretsByPrefix:output_type -> quicbaas.kms.v1.GetSecretsByPrefixResponse
+	99,  // 182: quicbaas.kms.v1.SecretsManagement.WatchSecretsByPrefix:output_type -> quicbaas.kms.v1.SecretChange
+	131, // 183: quicbaas.kms.v1.SecretsManagement.EnsureSecret:output_type -> quicbaas.kms.v1.EnsureSecretResponse
+	101, // 184: quicbaas.kms.v1.Crypto.Encrypt:output_type -> quicbaas.kms.v1.CryptoEncryptResponse
+	103, // 185: quicbaas.kms.v1.Crypto.Decrypt:output_type -> quicbaas.kms.v1.CryptoDecryptResponse
+	105, // 186: quicbaas.kms.v1.Crypto.Rewrap:output_type -> quicbaas.kms.v1.RewrapResponse
+	109, // 187: quicbaas.kms.v1.Crypto.EncryptBatch:output_type -> quicbaas.kms.v1.EncryptBatchResponse
+	113, // 188: quicbaas.kms.v1.Crypto.DecryptBatch:output_type -> quicbaas.kms.v1.DecryptBatchResponse
+	115, // 189: quicbaas.kms.v1.Crypto.GenerateDataKey:output_type -> quicbaas.kms.v1.GenerateDataKeyResponse
+	117, // 190: quicbaas.kms.v1.Crypto.GenerateWrappedDataKey:output_type -> quicbaas.kms.v1.GenerateWrappedDataKeyResponse
+	119, // 191: quicbaas.kms.v1.Crypto.Sign:output_type -> quicbaas.kms.v1.SignResponse
+	121, // 192: quicbaas.kms.v1.Crypto.Verify:output_type -> quicbaas.kms.v1.VerifyResponse
+	123, // 193: quicbaas.kms.v1.Crypto.GenerateHMAC:output_type -> quicbaas.kms.v1.HMACResponse
+	125, // 194: quicbaas.kms.v1.Crypto.VerifyHMAC:output_type -> quicbaas.kms.v1.VerifyHMACResponse
+	127, // 195: quicbaas.kms.v1.Crypto.GenerateRandom:output_type -> quicbaas.kms.v1.GenerateRandomResponse
+	129, // 196: quicbaas.kms.v1.Crypto.Hash:output_type -> quicbaas.kms.v1.HashResponse
+	143, // [143:197] is the sub-list for method output_type
+	89,  // [89:143] is the sub-list for method input_type
+	89,  // [89:89] is the sub-list for extension type_name
+	89,  // [89:89] is the sub-list for extension extendee
+	0,   // [0:89] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_kms_proto_init() }
@@ -11769,9 +9978,9 @@ func file_api_proto_kms_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_kms_proto_rawDesc), len(file_api_proto_kms_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   167,
+			NumMessages:   141,
 			NumExtensions: 0,
-			NumServices:   4,
+			NumServices:   3,
 		},
 		GoTypes:           file_api_proto_kms_proto_goTypes,
 		DependencyIndexes: file_api_proto_kms_proto_depIdxs,

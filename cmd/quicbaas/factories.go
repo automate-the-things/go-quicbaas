@@ -597,7 +597,6 @@ func resetFactories() {
 	registryClientFactory = createSDKRegistryClient
 	attestationClientFactory = createSDKAttestationClient
 	mcpCallerFactory = createSDKMCPCaller
-	sdkDEKClientFactory = createSDKDEKServiceClient
 	dynamicSecretsClientFactory = createSDKDynamicSecretsClient
 	trustClientFactory = createSDKTrustClient
 	acmeServerClientFactory = createSDKACMEServerClient
