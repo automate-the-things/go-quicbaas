@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"context"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -71,4 +72,84 @@ func CheckRoleCeiling(permissions []string, decide PermissionDecider) error {
 		}
 	}
 	return nil
+}
+
+// roleCeilingUnavailable is the fixed text when no authorizer can decide the
+// role ceiling.
+const roleCeilingUnavailable = "the role ceiling cannot be decided: no authorizer is configured"
+
+// roleCeilingUnauthenticated is the fixed text when the caller has no
+// authenticated identity to bound the role ceiling by.
+const roleCeilingUnauthenticated = "authentication required to define or assign a role"
+
+// RoleCeilingUnavailableError reports that no authorizer is configured to
+// decide the role ceiling. The write is refused (fail closed).
+type RoleCeilingUnavailableError struct{}
+
+// Error returns a fixed text that names no permission.
+func (e *RoleCeilingUnavailableError) Error() string {
+	return roleCeilingUnavailable
+}
+
+// RoleCeilingUnauthenticatedError reports that the caller has no identity to
+// bound the role ceiling by. The write is refused (fail closed).
+type RoleCeilingUnauthenticatedError struct{}
+
+// Error returns a fixed text that names no permission.
+func (e *RoleCeilingUnauthenticatedError) Error() string {
+	return roleCeilingUnauthenticated
+}
+
+// hasPermission reports whether permissions holds any non-blank entry.
+func hasPermission(permissions []string) bool {
+	for _, p := range permissions {
+		if strings.TrimSpace(p) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// AuthorizeRoleCeiling is the one role-ceiling decision every transport makes.
+// Each transport resolves its authorizer and the caller's identity and maps
+// the typed result onto its own status codes. A set that is empty after
+// trimming asks nothing and returns nil. Otherwise a nil authz returns
+// *RoleCeilingUnavailableError, a nil identity *RoleCeilingUnauthenticatedError,
+// and each permission is decided with the caller's own identity bound to
+// tenantID through CheckRoleCeiling, whose refusal is a *RoleCeilingError.
+func AuthorizeRoleCeiling(ctx context.Context, authz qrdbsdk.Authorizer, identity *qrdbsdk.Identity, tenantID string, permissions []string) error {
+	if !hasPermission(permissions) {
+		return nil
+	}
+	if authz == nil {
+		return &RoleCeilingUnavailableError{}
+	}
+	if identity == nil {
+		return &RoleCeilingUnauthenticatedError{}
+	}
+	tenantCtx := qrdbsdk.ContextWithTenant(ctx, tenantID)
+	return CheckRoleCeiling(permissions, func(resource, action string) error {
+		return authz.Authorize(tenantCtx, identity, resource, action)
+	})
+}
+
+// RoleLookup returns the role roleID names in tenantID.
+type RoleLookup func(ctx context.Context, tenantID, roleID string) (*Role, error)
+
+// RolePermissions gathers the permissions of every role roleIDs names in
+// tenantID, skipping a nil role. It returns the first lookup error unchanged,
+// so a role that does not exist is refused as not found before any ceiling is
+// decided.
+func RolePermissions(ctx context.Context, lookup RoleLookup, tenantID string, roleIDs []string) ([]string, error) {
+	var permissions []string
+	for _, id := range roleIDs {
+		role, err := lookup(ctx, tenantID, id)
+		if err != nil {
+			return nil, err
+		}
+		if role != nil {
+			permissions = append(permissions, role.Permissions...)
+		}
+	}
+	return permissions, nil
 }
