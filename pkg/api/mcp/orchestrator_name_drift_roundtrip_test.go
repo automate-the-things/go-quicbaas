@@ -18,7 +18,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"net/http/httptest"
 	"testing"
 	"time"
 

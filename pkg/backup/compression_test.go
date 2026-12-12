@@ -33,8 +33,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	objcommon "github.com/jeremyhahn/go-objstore/pkg/common"
-
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage/memory"
 )
@@ -3434,7 +3432,7 @@ func TestMockStorage_Delete(t *testing.T) {
 func TestMockStorage_Configure_94(t *testing.T) {
 	mock := NewMockStorage()
 
-	err := mock.Configure(map[string]string{"key": "value"}, objcommon.Credentials{})
+	err := mock.Configure(map[string]string{"key": "value"})
 	require.NoError(t, err)
 }
 
