@@ -1,6 +1,6 @@
 module github.com/jeremyhahn/go-quicbaas
 
-go 1.27.4
+go 1.27.5
 
 // Exclude old genproto monorepo to avoid conflicts with split packages
 exclude google.golang.org/genproto v0.0.0-20230410155749-daa745c078e1
@@ -73,9 +73,9 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0
 	go.podman.io/image/v5 v5.41.2 // held: v5.42.0 released 2026-10-20, under 7 days old (#1704)
 	go.podman.io/storage v1.65.1
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/mod v0.43.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
