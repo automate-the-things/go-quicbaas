@@ -29,12 +29,11 @@ const assignmentScopeOp = "iam.admin.assignment"
 // (tenantctx.FromContext); a context with no tenant bound is refused with
 // ErrForbidden. A system-tenant caller gets exactly the unscoped behaviour.
 // A caller in any other tenant T:
-//   - reads only assignments that apply to T (assignmentMatchesTenant);
-//   - changes or deletes only assignments wholly in T (non-empty TenantIDs,
-//     every entry T);
+//   - reads, changes, deletes and lists only assignments wholly in T
+//     (non-empty TenantIDs, every entry T): an assignment shared with
+//     another tenant is outside T's reach;
 //   - creates, or retargets to, only TenantIDs wholly in T; an empty list
-//     means the system tenant and is refused too;
-//   - lists only assignments that apply to T.
+//     means the system tenant and is refused too.
 // An assignment outside the caller's reach is reported as
 // ErrAdminAssignmentNotFound, so its existence is not disclosed. Internal
 // callers (boot, operator SSO) keep using the unscoped methods.

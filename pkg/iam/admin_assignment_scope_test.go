@@ -28,7 +28,7 @@ import (
 // boot does.
 func seedAssignment(t *testing.T, m *AdminManager, userID uint64, tenantIDs []string) *AdminAssignment {
 	t.Helper()
-	a, err := m.CreateAssignment(context.Background(), CreateAdminAssignmentOptions{
+	a, err := m.CreateAssignment(tenantctx.WithSystem(context.Background()), CreateAdminAssignmentOptions{
 		UserID:    userID,
 		AdminRole: AdminRoleUserAdmin,
 		TenantIDs: tenantIDs,
@@ -64,7 +64,7 @@ func TestAssignmentForCaller_OtherTenantIsNotFound(t *testing.T) {
 	err = m.DeleteAssignmentForCaller(ctx, a.ID)
 	assert.ErrorIs(t, err, ErrAdminAssignmentNotFound)
 
-	after, err := m.GetAssignment(context.Background(), a.ID)
+	after, err := m.GetAssignment(tenantctx.WithSystem(context.Background()), a.ID)
 	require.NoError(t, err)
 	assert.Equal(t, AdminRoleUserAdmin, after.AdminRole)
 	assert.Equal(t, []string{"tenant-1"}, after.TenantIDs)
@@ -86,20 +86,19 @@ func TestAssignmentForCaller_SameTenantSucceeds(t *testing.T) {
 	assert.Equal(t, AdminRoleAuditAdmin, updated.AdminRole)
 
 	require.NoError(t, m.DeleteAssignmentForCaller(ctx, a.ID))
-	_, err = m.GetAssignment(context.Background(), a.ID)
+	_, err = m.GetAssignment(tenantctx.WithSystem(context.Background()), a.ID)
 	assert.ErrorIs(t, err, ErrAdminAssignmentNotFound)
 }
 
-// (c) A multi-tenant assignment is readable by each named tenant but only
-// mutable by a caller whose tenant it wholly belongs to.
-func TestAssignmentForCaller_MultiTenantReadOnly(t *testing.T) {
+// (c) A multi-tenant assignment is outside the reach of each named tenant:
+// only a caller whose tenant it wholly belongs to reads or changes it.
+func TestAssignmentForCaller_MultiTenantIsNotFound(t *testing.T) {
 	m := newTenantScopeTestManager(t)
 	a := seedAssignment(t, m, 50001, []string{"tenant-1", "tenant-2"})
 	ctx := tenantCtx("tenant-1")
 
-	got, err := m.GetAssignmentForCaller(ctx, a.ID)
-	require.NoError(t, err)
-	assert.Equal(t, a.ID, got.ID)
+	_, err := m.GetAssignmentForCaller(ctx, a.ID)
+	assert.ErrorIs(t, err, ErrAdminAssignmentNotFound)
 
 	role := AdminRoleAuditAdmin
 	_, err = m.UpdateAssignmentForCaller(ctx, a.ID, UpdateAdminAssignmentOptions{AdminRole: &role})
@@ -108,7 +107,7 @@ func TestAssignmentForCaller_MultiTenantReadOnly(t *testing.T) {
 	err = m.DeleteAssignmentForCaller(ctx, a.ID)
 	assert.ErrorIs(t, err, ErrAdminAssignmentNotFound)
 
-	after, err := m.GetAssignment(context.Background(), a.ID)
+	after, err := m.GetAssignment(tenantctx.WithSystem(context.Background()), a.ID)
 	require.NoError(t, err)
 	assert.Equal(t, AdminRoleUserAdmin, after.AdminRole)
 }
@@ -141,7 +140,7 @@ func TestAssignmentForCaller_CreateAndRetargetTenantIDs(t *testing.T) {
 	_, err = m.UpdateAssignmentForCaller(ctx, created.ID, UpdateAdminAssignmentOptions{TenantIDs: []string{"tenant-2"}})
 	requireForbidden(t, err)
 
-	after, err := m.GetAssignment(context.Background(), created.ID)
+	after, err := m.GetAssignment(tenantctx.WithSystem(context.Background()), created.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"tenant-1"}, after.TenantIDs)
 }
@@ -158,7 +157,7 @@ func TestAssignmentForCaller_EmptyThenForeignTenantIDRefused(t *testing.T) {
 		UserID: 50002, AdminRole: AdminRoleUserAdmin, TenantIDs: ids, GrantedBy: "t1",
 	})
 	requireForbidden(t, err)
-	stored, err := m.ListAssignments(context.Background(), ListAdminAssignmentsOptions{UserID: 50002})
+	stored, err := m.ListAssignments(tenantctx.WithSystem(context.Background()), ListAdminAssignmentsOptions{UserID: 50002})
 	require.NoError(t, err)
 	assert.Empty(t, stored, "a refused create must store nothing")
 
@@ -170,17 +169,17 @@ func TestAssignmentForCaller_EmptyThenForeignTenantIDRefused(t *testing.T) {
 	_, err = m.UpdateAssignmentForCaller(ctx, created.ID, UpdateAdminAssignmentOptions{TenantIDs: ids})
 	requireForbidden(t, err)
 
-	after, err := m.GetAssignment(context.Background(), created.ID)
+	after, err := m.GetAssignment(tenantctx.WithSystem(context.Background()), created.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"tenant-1"}, after.TenantIDs)
 }
 
-// (e) A tenant caller's list is narrowed to its tenant, and naming another
-// tenant is refused.
+// (e) A tenant caller's list is narrowed to assignments wholly in its
+// tenant, and naming another tenant is refused.
 func TestAssignmentForCaller_ListNarrowsToCallerTenant(t *testing.T) {
 	m := newTenantScopeTestManager(t)
 	own := seedAssignment(t, m, 50001, []string{"tenant-1"})
-	shared := seedAssignment(t, m, 50001, []string{"tenant-1", "tenant-2"})
+	seedAssignment(t, m, 50001, []string{"tenant-1", "tenant-2"})
 	seedAssignment(t, m, 50001, []string{"tenant-2"})
 	seedAssignment(t, m, 50002, nil)
 	ctx := tenantCtx("tenant-1")
@@ -191,7 +190,7 @@ func TestAssignmentForCaller_ListNarrowsToCallerTenant(t *testing.T) {
 	for _, a := range list {
 		ids = append(ids, a.ID)
 	}
-	assert.ElementsMatch(t, []string{own.ID, shared.ID}, ids)
+	assert.ElementsMatch(t, []string{own.ID}, ids)
 
 	_, err = m.ListAssignmentsForCaller(ctx, ListAdminAssignmentsOptions{TenantID: "tenant-2"})
 	requireForbidden(t, err)
@@ -242,6 +241,6 @@ func TestAssignmentForCaller_NoTenantRefused(t *testing.T) {
 	_, err = m.ListAssignmentsForCaller(ctx, ListAdminAssignmentsOptions{})
 	requireForbidden(t, err)
 
-	_, err = m.GetAssignment(context.Background(), a.ID)
+	_, err = m.GetAssignment(tenantctx.WithSystem(context.Background()), a.ID)
 	require.NoError(t, err)
 }
