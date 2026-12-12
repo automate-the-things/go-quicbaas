@@ -1589,6 +1589,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 check-ci-image-cache: ## Prove ci-image-cache.sh v6's ghcr.io pull/publish and forge paths against stub make, docker and curl, and that no image history or build file carries a runner variable as a build arg or ENV
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
+	@bash scripts/push-worker-image_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
 	@bash scripts/ci-buildx-builder_test.sh
 	@bash scripts/ci-image-history_test.sh
@@ -1850,6 +1851,37 @@ test-fips-shard: ## Run shard SHARD of SHARDS of the full unit suite under GODEB
 	@$(call go_packages,$(FIPS_PKGS),/proto$$); \
 	$(call shard_packages,); \
 	printf "$(BLUE)FIPS shard $(SHARD) of $(SHARDS): %s packages$(NC)\n" "$$(printf '%s\n' "$$pkgs" | wc -l)"; \
+	$(FIPS_ONLY_ENV) $(GOTEST) -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
+
+# FIPS_EXCLUDE is what test-fips-gate leaves out of FIPS_PKGS: the packages
+# that refuse under fips140=only today. One `FIPS_EXCLUDE +=` line per package,
+# with its remediation issue in the comment. The list may only shrink: an entry
+# is removed when its fix lands. test-fips-gate fails on an entry that names no
+# package, and test/buildgates checks every entry.
+FIPS_EXCLUDE :=
+FIPS_EXCLUDE += ./pkg/api/grpc            # test CSRs use RSA keys under 2048 bits (#2846)
+FIPS_EXCLUDE += ./pkg/backup              # AES-GCM with caller-chosen nonces (#2846)
+FIPS_EXCLUDE += ./pkg/catalog             # AES-GCM with caller-chosen nonces (#2846)
+FIPS_EXCLUDE += ./pkg/iam                 # TOTP HMAC-SHA1 (#1660)
+FIPS_EXCLUDE += ./pkg/sdlc                # ed25519 test keys from a non-crypto/rand reader (#1660)
+FIPS_EXCLUDE += ./pkg/secrets             # AES-GCM with caller-chosen nonces, ChaCha20-Poly1305 (#2846)
+FIPS_EXCLUDE += ./pkg/security            # go-xkms symmetric AEAD with a caller-supplied nonce (#2846)
+FIPS_EXCLUDE += ./pkg/server              # AES-GCM with caller-chosen nonces; test RSA keys under 2048 bits (#2846)
+FIPS_EXCLUDE += ./pkg/service             # go-xkms symmetric AEAD; test RSA keys under 2048 bits (#2846)
+FIPS_EXCLUDE += ./pkg/signalbridge        # X25519 and SHA-1 (Signal primitives) (#1660)
+FIPS_EXCLUDE += ./pkg/xkms                # X25519 ECDH-ES (#1660)
+
+.PHONY: test-fips-gate
+test-fips-gate: ## Run the scoped FIPS gate: FIPS_PKGS minus FIPS_EXCLUDE under GODEBUG=fips140=only
+	@excl=""; \
+	if [ -n "$(strip $(FIPS_EXCLUDE))" ]; then \
+		excl=$$(go list $(FIPS_EXCLUDE)) || { echo "$(RED)$@: a FIPS_EXCLUDE entry names no package; remove or fix it$(NC)"; exit 1; }; \
+	fi; \
+	$(call go_packages,$(FIPS_PKGS),/proto$$); \
+	if [ -n "$$excl" ]; then pkgs=$$(printf '%s\n' "$$pkgs" | grep -vxF -e "$$excl"); fi; \
+	if [ -z "$$pkgs" ]; then echo "$(RED)$@: FIPS_EXCLUDE leaves no package to test$(NC)"; exit 1; fi; \
+	$(call shard_packages,); \
+	printf "$(BLUE)FIPS gate shard $(SHARD) of $(SHARDS): %s packages, %s excluded$(NC)\n" "$$(printf '%s\n' "$$pkgs" | wc -l)" "$$(printf '%s' "$$excl" | grep -c .)"; \
 	$(FIPS_ONLY_ENV) $(GOTEST) -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
 
 .PHONY: test-unit
@@ -4589,6 +4621,37 @@ push-worker-image: ## Scan, then push the worker image to WORKER_IMAGE_REGISTRY 
 	fi
 	@if ! command -v $(firstword $(TRIVY)) >/dev/null 2>&1; then \
 		echo "$(RED)trivy not found ($(TRIVY)): the scan gates the push; install it with 'make install-trivy' or set TRIVY=<path>$(NC)" >&2; \
+		exit 1; \
+	fi
+	@# A dev-cache build never ships: refuse any non-empty DEVCACHE_* in the
+	@# environment (as .github/workflows/worker-image.yml does before its build),
+	@# and an image whose history records a DEVCACHE_* or GO_BUILD_PROXY build
+	@# arg value (built through a cache before the caches became secrets). Only
+	@# the variable names are printed, never their values.
+	@set -f; \
+	bad=$$(env | while IFS== read -r n v; do \
+		case "$$n" in DEVCACHE_*) [ -z "$$v" ] || printf ' %s' "$$n" ;; esac; \
+	done); \
+	if [ -n "$$bad" ]; then \
+		echo "$(RED)push-worker-image refuses a dev-cache build:$$bad set. Unset every DEVCACHE_* variable, rebuild with 'make build-worker-image' and push again.$(NC)" >&2; \
+		exit 1; \
+	fi; \
+	hist=$$($(DOCKER) history --no-trunc --format '{{.CreatedBy}}' $(WORKER_IMAGE_LOCAL_REF)) || { \
+		echo "$(RED)cannot read the history of $(WORKER_IMAGE_LOCAL_REF); build it with 'make build-worker-image'$(NC)" >&2; \
+		exit 1; \
+	}; \
+	args=; \
+	for w in $$hist; do \
+		case "$$w" in "|"[0-9]*) args=1; continue ;; esac; \
+		[ -n "$$args" ] || continue; \
+		case "$$w" in *=*) ;; *) args=; continue ;; esac; \
+		n=$${w%%=*}; \
+		case "$$n" in DEVCACHE_*|GO_BUILD_PROXY) ;; *) continue ;; esac; \
+		[ -n "$${w#*=}" ] || continue; \
+		case " $$bad " in *" $$n "*) ;; *) bad="$$bad $$n" ;; esac; \
+	done; \
+	if [ -n "$$bad" ]; then \
+		echo "$(RED)push-worker-image refuses $(WORKER_IMAGE_LOCAL_REF): its history records the build arg$$bad with a value (a dev-cache build). Rebuild it with 'make build-worker-image' and no DEVCACHE_* set.$(NC)" >&2; \
 		exit 1; \
 	fi
 	@echo "$(BLUE)Scanning $(WORKER_IMAGE_LOCAL_REF) before it is published...$(NC)"
