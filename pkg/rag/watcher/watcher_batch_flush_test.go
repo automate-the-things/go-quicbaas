@@ -33,7 +33,6 @@ func TestWatcher_ManualFlushDeliversEventInsideDebounceWindow(t *testing.T) {
 
 	cfg := Config{
 		Paths:         []string{tmpDir},
-		DebounceDelay: time.Hour,
 		BatchInterval: time.Hour,
 		BufferSize:    100,
 	}

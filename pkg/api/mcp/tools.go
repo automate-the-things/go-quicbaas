@@ -115,6 +115,10 @@ type ToolRegistry struct {
 	// grantAuthorizer decides further caller permissions a tool needs, such
 	// as roles:assign for a linked provider delete; nil decides none.
 	grantAuthorizer qrdbsdk.Authorizer
+
+	// ragIngestRoot is the directory the RAG index tools may read below;
+	// empty means they refuse every path.
+	ragIngestRoot string
 }
 
 // ToolDefinition describes an MCP tool.
@@ -952,6 +956,11 @@ func (r *ToolRegistry) ListTools() []ToolDefinition {
 func (r *ToolRegistry) SetBarrierService(svc service.BarrierServicer) {
 	r.barrierSvc = svc
 }
+
+// SetRAGIngestRoot sets the directory the RAG index tools validate their
+// path input against. Every path must resolve inside it; an empty root
+// makes the tools refuse every path.
+func (r *ToolRegistry) SetRAGIngestRoot(root string) { r.ragIngestRoot = root }
 
 // SetCeremonyService installs the CeremonyServicer used by every
 // quicbaas_ceremony_* tool. Pass nil to take the surface offline; tools will

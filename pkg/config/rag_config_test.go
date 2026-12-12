@@ -26,6 +26,7 @@ func TestDefaultRAGConfig(t *testing.T) {
 
 	assert.False(t, cfg.Enabled)
 	assert.Equal(t, "./data/rag_index", cfg.IndexPath)
+	assert.Empty(t, cfg.IngestRoot)
 	assert.NotEmpty(t, cfg.Embedding.Provider)
 	assert.NotEmpty(t, cfg.Embedding.Model)
 	assert.Greater(t, cfg.Vector.NumCentroids, 0)
@@ -462,6 +463,30 @@ func TestRankingConfig_Validate(t *testing.T) {
 				BM25K1:   0,
 			},
 			wantErr: true,
+		},
+		{
+			name: "negative rrf_k",
+			config: RankingConfig{
+				Strategy:      "hybrid",
+				BM25K1:        1.2,
+				BM25B:         0.75,
+				VectorWeight:  0.7,
+				KeywordWeight: 0.3,
+				RRFK:          -1,
+			},
+			wantErr: true,
+		},
+		{
+			name: "omitted rrf_k",
+			config: RankingConfig{
+				Strategy:      "hybrid",
+				BM25K1:        1.2,
+				BM25B:         0.75,
+				VectorWeight:  0.7,
+				KeywordWeight: 0.3,
+				RRFK:          0,
+			},
+			wantErr: false,
 		},
 	}
 

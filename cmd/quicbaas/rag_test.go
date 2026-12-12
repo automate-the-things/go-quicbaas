@@ -284,6 +284,42 @@ func TestRunRAGQueryCommand_Success(t *testing.T) {
 	assert.Equal(t, 10, capturedReq.TopK)
 }
 
+// TestRunRAGQueryCommand_MinScoreFlag checks that an explicit --min-score 0
+// is sent as set, so the server disables the similarity filter instead of
+// applying its default, and that an unset flag is not marked as set.
+func TestRunRAGQueryCommand_MinScoreFlag(t *testing.T) {
+	restore := saveAndRestoreRAGState(t)
+	defer restore()
+
+	var capturedReq *rag.QueryRequest
+	mockRAG := &mockRAGClient{
+		QueryFunc: func(ctx context.Context, req *rag.QueryRequest) (*rag.QueryResponse, error) {
+			capturedReq = req
+			return &rag.QueryResponse{Context: "ctx"}, nil
+		},
+	}
+	sdkClientFactory = func() (quicbaas.Client, error) {
+		return &mockRAGSDKClient{ragClient: mockRAG}, nil
+	}
+	globalTimeout = 30 * time.Second
+	outputFormat = "json"
+
+	cmd := newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, cmd.Flags().Set("min-score", "0"))
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"test query"}))
+	require.NotNil(t, capturedReq)
+	assert.Equal(t, float32(0), capturedReq.MinScore)
+	assert.True(t, capturedReq.MinScoreSet, "an explicit --min-score 0 is sent")
+
+	capturedReq = nil
+	cmd = newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"test query"}))
+	require.NotNil(t, capturedReq)
+	assert.False(t, capturedReq.MinScoreSet, "an unset --min-score keeps the server default")
+}
+
 func TestRunRAGQueryCommand_EmptyQuery(t *testing.T) {
 	restore := saveAndRestoreRAGState(t)
 	defer restore()
