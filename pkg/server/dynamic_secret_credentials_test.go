@@ -18,7 +18,15 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"log/slog"
+	"math/big"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -26,7 +34,10 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 	"github.com/stretchr/testify/require"
+	grpccreds "google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
 
+	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials/credstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -120,6 +131,98 @@ func TestDynamicSecretCredentials_TenantWithoutBarrierFailsClosed(t *testing.T) 
 	system.mu.Lock()
 	defer system.mu.Unlock()
 	require.Zero(t, system.calls, "a tenant call fell back to the system store")
+}
+
+// dscTenantPeerContext returns ctx carrying a gRPC peer whose verified chain
+// holds a self-signed leaf with the SPIFFE URI SAN of tenant on trustDomain:
+// the certificate binding the gRPC and Unix listeners see.
+func dscTenantPeerContext(t *testing.T, ctx context.Context, trustDomain, tenant string) context.Context {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	san, err := url.Parse("spiffe://" + trustDomain + "/tenant/" + tenant + "/user/admin")
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "admin"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		URIs:         []*url.URL{san},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	p := &peer.Peer{AuthInfo: grpccreds.TLSInfo{State: tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{cert},
+		VerifiedChains:   [][]*x509.Certificate{{cert}},
+	}}}
+	return peer.NewContext(ctx, p)
+}
+
+func TestDynamicSecretCredentials_TransportBindingsReachTenantBarrier(t *testing.T) {
+	const trustDomain = "quicbaas.integration"
+	ctx := context.Background()
+	reg := buildTestBarrierRegistry(t)
+
+	tenantAStrategy, err := qrdbsdk.NewSoftwareStrategy([]byte("tenant-a-pass"))
+	require.NoError(t, err)
+	tb, err := reg.RegisterTenant(ctx, "tenant-a",
+		qrdbsdk.NewMemoryBackend(),
+		qrdbsdk.BarrierConfig{},
+		tenantAStrategy,
+	)
+	require.NoError(t, err)
+	tenantCreds, err := qrdbsdk.CredentialsFor([]byte("tenant-a-pass"))
+	require.NoError(t, err)
+	defer tenantCreds.Secret.Destroy()
+	require.NoError(t, tb.Barrier().Initialize(ctx, tenantCreds))
+
+	system := &dscTrackingSystemStore{}
+	gen, err := credstore.NewGenerator(dynamicCredentialStores(reg, system, credentialTenant))
+	require.NoError(t, err)
+	resolver := qrdbsecret.NewCredentialResolver(
+		qrdbsecret.NewTenantScopedCredentialRetrieve(reg, nil, tenantIDAdapter, slog.Default()))
+	ctxA := tenantctx.WithTenant(ctx, "tenant-a")
+
+	bindings := []struct {
+		name string
+		bind func(t *testing.T) context.Context
+	}{
+		{"rest_principal", func(*testing.T) context.Context { return tenantctx.WithTenant(ctx, "tenant-a") }},
+		{"grpc_unix_cert", func(t *testing.T) context.Context {
+			bound, err := grpcapi.TenantContextFromVerifiedPeer(dscTenantPeerContext(t, ctx, trustDomain, "tenant-a"), trustDomain)
+			require.NoError(t, err, "grpc_unix_cert: binding the peer tenant")
+			return bound
+		}},
+		{"identity_only", func(*testing.T) context.Context {
+			return qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{Subject: "admin", TenantID: "tenant-a"})
+		}},
+	}
+	for _, b := range bindings {
+		t.Run(b.name, func(t *testing.T) {
+			bound := b.bind(t)
+			tid, ok := credentialTenant(bound)
+			cred, err := gen.Generate(bound, dscRole())
+			require.NoError(t, err, "%s: generate failed (resolver saw tenant %q, bound=%v)", b.name, tid, ok)
+			ref := cred.Data["reference"]
+			require.True(t, dscResolvesTo(t, func() (*qrdbsecret.SecretValue, error) { return resolver.Resolve(ctxA, ref) }, cred.Data["value"]),
+				"%s: credential %s does not resolve under tenant-a", b.name, cred.CredentialID)
+			system.mu.Lock()
+			calls := system.calls
+			system.mu.Unlock()
+			require.Zero(t, calls, "%s: the credential was written to the system store", b.name)
+		})
+	}
+
+	t.Run("no_tenant", func(t *testing.T) {
+		noSystem, err := credstore.NewGenerator(dynamicCredentialStores(reg, nil, credentialTenant))
+		require.NoError(t, err)
+		_, err = noSystem.Generate(ctx, dscRole())
+		require.Error(t, err, "no_tenant: a call with no tenant and no system store must fail")
+	})
 }
 
 func TestDynamicSecretCredentials_NoSystemStoreIsAnError(t *testing.T) {
