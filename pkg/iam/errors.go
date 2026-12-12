@@ -902,6 +902,13 @@ var (
 		Err:  &IAMMessageError{Message: "tenant update carries a field the tenant does not store"},
 	}
 
+	// ErrTenantHasActiveOwner refuses a first-owner invite for a tenant that already has an active owner.
+	ErrTenantHasActiveOwner = &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   "iam.tenant.first_owner_invite",
+		Err:  &IAMMessageError{Message: "the tenant already has an active owner"},
+	}
+
 	// ErrInvalidTokenEndpointAuthMethod is returned when a token endpoint
 	// auth method is not one of the RFC 8705 / RFC 6749 methods supported.
 	ErrInvalidTokenEndpointAuthMethod = &dberrors.QBError{

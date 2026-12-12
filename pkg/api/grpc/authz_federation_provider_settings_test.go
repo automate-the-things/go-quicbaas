@@ -24,13 +24,14 @@ import (
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/authzmap"
 )
 
 // TestFederationProviderSettingsRequireRolesAssign pins the further grant a
 // FederationService provider create or update takes: a request that sets
 // automatic provisioning, account linking or default roles also takes
 // roles:assign, and a request setting none of them takes only the method's
-// tenants:create.
+// own grant from pkg/authzmap.
 func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 	type settingsCase struct {
 		name string
@@ -43,6 +44,7 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 		set    []settingsCase
 		none   interface{}
 		other  interface{}
+		op     authzmap.Operation
 	}{
 		{
 			method: "/quicbaas.iam.v1.FederationService/CreateProvider",
@@ -53,6 +55,7 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 			},
 			none:  &iampb.CreateProviderRequest{Name: "idp", ClientId: "c"},
 			other: &iampb.UpdateProviderRequest{},
+			op:    authzmap.ProviderCreate,
 		},
 		{
 			method: "/quicbaas.iam.v1.FederationService/UpdateProvider",
@@ -63,11 +66,16 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 			},
 			none:  &iampb.UpdateProviderRequest{Name: "idp"},
 			other: &iampb.CreateProviderRequest{},
+			op:    authzmap.ProviderUpdate,
 		},
 	}
 
 	for _, m := range methods {
 		info := &grpc.UnaryServerInfo{FullMethod: m.method}
+		// The method's own grant comes from pkg/authzmap.
+		methodGrant, ok := authzmap.For(m.op)
+		require.True(t, ok, "authzmap has no permission for %s", m.op)
+		grant := methodGrant.String()
 		run := func(t *testing.T, granted []string, req interface{}) (*grantSetAuthorizer, bool, error) {
 			t.Helper()
 			authz := &grantSetAuthorizer{token: "tok", granted: map[string]bool{}}
@@ -85,63 +93,63 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 
 		for _, tc := range m.set {
 			if tc.linking {
-				t.Run(m.method+"/tenants:create only, "+tc.name, func(t *testing.T) {
-					authz, called, err := run(t, []string{"tenants:create"}, tc.req)
+				t.Run(m.method+"/method grant only, "+tc.name, func(t *testing.T) {
+					authz, called, err := run(t, []string{grant}, tc.req)
 					require.Error(t, err)
 					assert.Equal(t, codes.PermissionDenied, status.Code(err))
 					assert.False(t, called, "handler must not run without federation_linking:manage")
-					assert.Equal(t, []string{"tenants:create", "federation_linking:manage"}, authz.asked)
+					assert.Equal(t, []string{grant, "federation_linking:manage"}, authz.asked)
 				})
 
-				t.Run(m.method+"/tenants:create and federation_linking:manage, "+tc.name, func(t *testing.T) {
-					authz, called, err := run(t, []string{"tenants:create", "federation_linking:manage"}, tc.req)
+				t.Run(m.method+"/method grant and federation_linking:manage, "+tc.name, func(t *testing.T) {
+					authz, called, err := run(t, []string{grant, "federation_linking:manage"}, tc.req)
 					require.Error(t, err)
 					assert.Equal(t, codes.PermissionDenied, status.Code(err))
 					assert.False(t, called, "handler must not run without roles:assign")
-					assert.Equal(t, []string{"tenants:create", "federation_linking:manage", "roles:assign"}, authz.asked)
+					assert.Equal(t, []string{grant, "federation_linking:manage", "roles:assign"}, authz.asked)
 				})
 
-				t.Run(m.method+"/tenants:create, federation_linking:manage and roles:assign, "+tc.name, func(t *testing.T) {
-					authz, called, err := run(t, []string{"tenants:create", "federation_linking:manage", "roles:assign"}, tc.req)
+				t.Run(m.method+"/method grant, federation_linking:manage and roles:assign, "+tc.name, func(t *testing.T) {
+					authz, called, err := run(t, []string{grant, "federation_linking:manage", "roles:assign"}, tc.req)
 					require.NoError(t, err)
 					assert.True(t, called)
-					assert.Equal(t, []string{"tenants:create", "federation_linking:manage", "roles:assign"}, authz.asked)
+					assert.Equal(t, []string{grant, "federation_linking:manage", "roles:assign"}, authz.asked)
 				})
 				continue
 			}
 
-			t.Run(m.method+"/tenants:create only, "+tc.name, func(t *testing.T) {
-				authz, called, err := run(t, []string{"tenants:create"}, tc.req)
+			t.Run(m.method+"/method grant only, "+tc.name, func(t *testing.T) {
+				authz, called, err := run(t, []string{grant}, tc.req)
 				require.Error(t, err)
 				assert.Equal(t, codes.PermissionDenied, status.Code(err))
 				assert.False(t, called, "handler must not run without roles:assign")
-				assert.Equal(t, []string{"tenants:create", "roles:assign"}, authz.asked)
+				assert.Equal(t, []string{grant, "roles:assign"}, authz.asked)
 			})
 
-			t.Run(m.method+"/tenants:create and roles:assign, "+tc.name, func(t *testing.T) {
-				authz, called, err := run(t, []string{"tenants:create", "roles:assign"}, tc.req)
+			t.Run(m.method+"/method grant and roles:assign, "+tc.name, func(t *testing.T) {
+				authz, called, err := run(t, []string{grant, "roles:assign"}, tc.req)
 				require.NoError(t, err)
 				assert.True(t, called)
-				assert.Equal(t, []string{"tenants:create", "roles:assign"}, authz.asked)
+				assert.Equal(t, []string{grant, "roles:assign"}, authz.asked)
 			})
 		}
 
-		t.Run(m.method+"/tenants:create only, no settings", func(t *testing.T) {
-			authz, called, err := run(t, []string{"tenants:create"}, m.none)
+		t.Run(m.method+"/method grant only, no settings", func(t *testing.T) {
+			authz, called, err := run(t, []string{grant}, m.none)
 			require.NoError(t, err)
 			assert.True(t, called)
-			assert.Equal(t, []string{"tenants:create"}, authz.asked)
+			assert.Equal(t, []string{grant}, authz.asked)
 		})
 
 		t.Run(m.method+"/nil request", func(t *testing.T) {
-			_, called, err := run(t, []string{"tenants:create", "roles:assign"}, nil)
+			_, called, err := run(t, []string{grant, "roles:assign"}, nil)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
 			assert.False(t, called)
 		})
 
 		t.Run(m.method+"/request of another type", func(t *testing.T) {
-			_, called, err := run(t, []string{"tenants:create", "roles:assign"}, m.other)
+			_, called, err := run(t, []string{grant, "roles:assign"}, m.other)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
 			assert.False(t, called)

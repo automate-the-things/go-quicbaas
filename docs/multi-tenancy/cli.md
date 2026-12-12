@@ -52,6 +52,14 @@ quicbaas iam tenant delete acme-corp --yes
 The positional `<id>` names the tenant being *acted on*. They are not the same
 argument, and an administrative call typically sets neither to the other.
 
+As the system tenant, a command that reads another tenant's data (users,
+roles, policies, sessions, policy evaluations) is refused with 403. On another
+tenant the system tenant has lifecycle access only: it may update the tenant
+record, set its quotas and delete it, and it may invite the tenant's first
+owner while the tenant has no active owner. Every other write to that tenant's
+records (users, roles, applications, policies) is refused with 403. Suspend
+and resume are not available over REST.
+
 ### `provision`
 
 A system admin's one-step onboarding: the tenant, its tenant-scoped Admin

@@ -128,27 +128,23 @@ func TestIAMHandlers_CallerNamingItsOwnTenantSucceeds(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 }
 
+// TestURLTenant_SystemCallerActsInTheNamedTenant: a system admin's first
+// owner invite acts in the tenant the URL names (go-quicbaas#2212).
 func TestURLTenant_SystemCallerActsInTheNamedTenant(t *testing.T) {
-	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
-	defer cleanup()
-	server.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})
-	require.NoError(t, memStorage.CreateTenant(context.Background(), &iam.Tenant{ID: "acme", Name: "Acme"}))
-
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("tenant_id", "acme")
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/acme/roles", nil)
+	rctx.RoutePatterns = []string{"/api/v1/tenants/{tenant_id}/users/"}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/acme/users", nil)
 	req = req.WithContext(context.WithValue(tenantctx.WithSystem(req.Context()), chi.RouteCtxKey, rctx))
-	req = systemAdminLiftRequest(t, req, "tenants", "read")
+	req = systemAdminLiftRequest(t, req, "tenants", "create")
 	w := httptest.NewRecorder()
 
-	handler.ListRoles(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
-
-	var s Server
+	// The first owner invite into a tenant with no owner yet is the one
+	// request a system caller makes inside another tenant.
+	s := ownerlessServer()
 	s.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})
 	ctx, tenantID, ok := s.urlTenant(w, req, "rest.IAM", "tenant_id")
-	require.True(t, ok)
+	require.True(t, ok, "body: %s", w.Body.String())
 	assert.Equal(t, "acme", tenantID)
 	resolved, err := tenantctx.FromContext(ctx, "rest.IAM")
 	require.NoError(t, err)
@@ -172,6 +168,9 @@ func TestURLTenantData_SystemCallerIsRefusedATenantsUsers(t *testing.T) {
 	request := func(method string) *http.Request {
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("tenant_id", "acme")
+		// The registered route, so a POST is the first-owner invite of
+		// this ownerless tenant, the system write that still reaches it.
+		rctx.RoutePatterns = []string{"/api/v1/tenants/{tenant_id}/users"}
 		req := httptest.NewRequest(method, "/api/v1/tenants/acme/users", nil)
 		req = req.WithContext(context.WithValue(tenantctx.WithSystem(req.Context()), chi.RouteCtxKey, rctx))
 		return systemAdminLiftRequest(t, req, "tenants", "read")
@@ -266,11 +265,9 @@ func (s *ownerFollowingRoleStorage) UpdateRole(ctx context.Context, role *iam.Ro
 	return s.MemoryStorage.UpdateRole(ctx, role)
 }
 
-// TestUpdateRole_SystemAdminCannotReachAnotherTenantsRole pins the handler
-// passing urlTenant's resolved context to the store: a system-admin PUT to
-// /tenants/acme/roles/<id> reaches storage bound to acme, so a role Globex
-// owns is refused and left unchanged, while an Acme role updates
-// (go-quicbaas#2212).
+// TestUpdateRole_SystemAdminCannotReachAnotherTenantsRole: a system-admin PUT
+// to /tenants/acme/roles/<id> is refused before it reaches the role store,
+// whichever tenant owns the role, and no role changes.
 func TestUpdateRole_SystemAdminCannotReachAnotherTenantsRole(t *testing.T) {
 	server, mockService, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
@@ -296,6 +293,7 @@ func TestUpdateRole_SystemAdminCannotReachAnotherTenantsRole(t *testing.T) {
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("tenant_id", "acme")
 		rctx.URLParams.Add("role_id", roleID)
+		rctx.RoutePatterns = []string{"/api/v1/tenants/{tenant_id}/roles/{role_id}"}
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/acme/roles/"+roleID,
 			strings.NewReader(`{"name":"renamed"}`))
 		req = req.WithContext(context.WithValue(tenantctx.WithSystem(req.Context()), chi.RouteCtxKey, rctx))
@@ -305,33 +303,20 @@ func TestUpdateRole_SystemAdminCannotReachAnotherTenantsRole(t *testing.T) {
 		return w
 	}
 
-	t.Run("another tenant's role is refused", func(t *testing.T) {
-		roles.seen = nil
-		w := update("role-globex")
+	for _, roleID := range []string{"role-globex", "role-acme"} {
+		t.Run(roleID+" is refused", func(t *testing.T) {
+			roles.seen = nil
+			w := update(roleID)
 
-		assert.False(t, w.Code >= 200 && w.Code < 300, "status %d, body: %s", w.Code, w.Body.String())
-		require.NotEmpty(t, roles.seen, "the store was never called")
-		for _, tenantID := range roles.seen {
-			assert.Equal(t, "acme", tenantID, "the store received a context not bound to the URL's tenant")
-		}
-		role, err := memStorage.GetRole(ctx, "globex", "role-globex")
+			assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+			assert.Empty(t, roles.seen, "a refused system caller reached the role store")
+		})
+	}
+	for tenantID, roleID := range map[string]string{"globex": "role-globex", "acme": "role-acme"} {
+		role, err := memStorage.GetRole(ctx, tenantID, roleID)
 		require.NoError(t, err)
-		assert.Equal(t, "globex-ops", role.Name, "Globex's role was modified")
-	})
-
-	t.Run("the named tenant's role updates", func(t *testing.T) {
-		roles.seen = nil
-		w := update("role-acme")
-
-		assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
-		require.NotEmpty(t, roles.seen, "the store was never called")
-		for _, tenantID := range roles.seen {
-			assert.Equal(t, "acme", tenantID, "the store received a context not bound to the URL's tenant")
-		}
-		role, err := memStorage.GetRole(ctx, "acme", "role-acme")
-		require.NoError(t, err)
-		assert.Equal(t, "renamed", role.Name)
-	})
+		assert.NotEqual(t, "renamed", role.Name, "%s's role was modified", tenantID)
+	}
 }
 
 // systemOnlyTenantManager answers GetTenant the way production storage does:
@@ -387,6 +372,7 @@ func TestIAMHandlers_TenantCatalogReadsUseTheSystemNamespace(t *testing.T) {
 			t.Run(h.name+"/"+c.name, func(t *testing.T) {
 				rctx := chi.NewRouteContext()
 				rctx.URLParams.Add("tenant_id", "acme")
+				rctx.RoutePatterns = []string{strings.Replace(h.path, "/acme", "/{tenant_id}", 1)}
 				req := httptest.NewRequest(h.method, h.path, nil)
 				req = req.WithContext(context.WithValue(c.bind(req.Context()), chi.RouteCtxKey, rctx))
 				if c.system {
@@ -395,13 +381,12 @@ func TestIAMHandlers_TenantCatalogReadsUseTheSystemNamespace(t *testing.T) {
 				w := httptest.NewRecorder()
 				h.serve(w, req)
 
-				if c.system && h.name == "ListUsers" {
-					// The system principal manages tenants, it does not
-					// read their users (TestURLTenantData_SystemCallerIsRefusedATenantsUsers).
-					assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
-					return
+				// The system caller has no reach into another tenant's data.
+				want := http.StatusOK
+				if c.system {
+					want = http.StatusForbidden
 				}
-				assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+				assert.Equal(t, want, w.Code, "body: %s", w.Body.String())
 			})
 		}
 	}

@@ -294,7 +294,7 @@ func setupImpersonationFixture(t *testing.T, cluster, admin *testCluster) impers
 	var user struct {
 		ID string `json:"id"`
 	}
-	err = cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), map[string]interface{}{
+	err = cluster.asResolver(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), map[string]interface{}{
 		"email":    generateUniqueEmail(),
 		"username": generateUniqueUsername(),
 		"name":     "Impersonation Target",

@@ -597,7 +597,11 @@ func (h *IAMHandler) DeleteTenant(w http.ResponseWriter, r *http.Request) {
 // from the system catalog, so without this check a tenant's admin could read,
 // update or delete another tenant. It answers the refusal and returns false.
 func (h *IAMHandler) tenantByIDAllowed(w http.ResponseWriter, r *http.Request, tenantID string) bool {
-	if _, _, err := tenantctx.AdminTarget(r.Context(), "rest.iam.tenant", tenantID); err != nil {
+	reach := tenantctx.TenantRecord
+	if r.Method == http.MethodDelete {
+		reach = tenantctx.Delete
+	}
+	if _, _, err := tenantctx.AdminTarget(r.Context(), "rest.iam.tenant", tenantID, reach, nil); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return false
 	}

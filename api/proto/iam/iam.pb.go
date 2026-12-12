@@ -14790,7 +14790,7 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\x19PROVIDER_TYPE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12PROVIDER_TYPE_OIDC\x10\x01\x12\x16\n" +
 	"\x12PROVIDER_TYPE_SAML\x10\x02\x12\x18\n" +
-	"\x14PROVIDER_TYPE_OAUTH2\x10\x032\xea1\n" +
+	"\x14PROVIDER_TYPE_OAUTH2\x10\x032\xdb1\n" +
 	"\n" +
 	"IAMService\x12a\n" +
 	"\fCreateTenant\x12$.quicbaas.iam.v1.CreateTenantRequest\x1a\x17.quicbaas.iam.v1.Tenant\"\x12\xc2\xf3\x18\x0etenants:create\x12Y\n" +
@@ -14832,21 +14832,21 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"AssignRole\x12\".quicbaas.iam.v1.AssignRoleRequest\x1a#.quicbaas.iam.v1.AssignRoleResponse\x12U\n" +
 	"\n" +
 	"RevokeRole\x12\".quicbaas.iam.v1.RevokeRoleRequest\x1a#.quicbaas.iam.v1.RevokeRoleResponse\x12s\n" +
-	"\x0eReconcileRoles\x12&.quicbaas.iam.v1.ReconcileRolesRequest\x1a'.quicbaas.iam.v1.ReconcileRolesResponse\"\x10\xc2\xf3\x18\froles:create\x12d\n" +
-	"\vRegisterApp\x12#.quicbaas.iam.v1.RegisterAppRequest\x1a\x1c.quicbaas.iam.v1.Application\"\x12\xc2\xf3\x18\x0etenants:create\x12X\n" +
-	"\x06GetApp\x12\x1e.quicbaas.iam.v1.GetAppRequest\x1a\x1c.quicbaas.iam.v1.Application\"\x10\xc2\xf3\x18\ftenants:read\x12`\n" +
-	"\tUpdateApp\x12!.quicbaas.iam.v1.UpdateAppRequest\x1a\x1c.quicbaas.iam.v1.Application\"\x12\xc2\xf3\x18\x0etenants:create\x12f\n" +
-	"\tDeleteApp\x12!.quicbaas.iam.v1.DeleteAppRequest\x1a\".quicbaas.iam.v1.DeleteAppResponse\"\x12\xc2\xf3\x18\x0etenants:delete\x12a\n" +
-	"\bListApps\x12 .quicbaas.iam.v1.ListAppsRequest\x1a!.quicbaas.iam.v1.ListAppsResponse\"\x10\xc2\xf3\x18\ftenants:read\x12l\n" +
-	"\x0fRotateAppSecret\x12'.quicbaas.iam.v1.RotateAppSecretRequest\x1a\x1c.quicbaas.iam.v1.Application\"\x12\xc2\xf3\x18\x0etenants:create\x12a\n" +
-	"\fCreatePolicy\x12$.quicbaas.iam.v1.CreatePolicyRequest\x1a\x17.quicbaas.iam.v1.Policy\"\x12\xc2\xf3\x18\x0etenants:create\x12Y\n" +
-	"\tGetPolicy\x12!.quicbaas.iam.v1.GetPolicyRequest\x1a\x17.quicbaas.iam.v1.Policy\"\x10\xc2\xf3\x18\ftenants:read\x12a\n" +
-	"\fUpdatePolicy\x12$.quicbaas.iam.v1.UpdatePolicyRequest\x1a\x17.quicbaas.iam.v1.Policy\"\x12\xc2\xf3\x18\x0etenants:create\x12o\n" +
-	"\fDeletePolicy\x12$.quicbaas.iam.v1.DeletePolicyRequest\x1a%.quicbaas.iam.v1.DeletePolicyResponse\"\x12\xc2\xf3\x18\x0etenants:delete\x12m\n" +
-	"\fListPolicies\x12$.quicbaas.iam.v1.ListPoliciesRequest\x1a%.quicbaas.iam.v1.ListPoliciesResponse\"\x10\xc2\xf3\x18\ftenants:read\x12u\n" +
-	"\x0eValidatePolicy\x12&.quicbaas.iam.v1.ValidatePolicyRequest\x1a'.quicbaas.iam.v1.ValidatePolicyResponse\"\x12\xc2\xf3\x18\x0etenants:create\x12i\n" +
+	"\x0eReconcileRoles\x12&.quicbaas.iam.v1.ReconcileRolesRequest\x1a'.quicbaas.iam.v1.ReconcileRolesResponse\"\x10\xc2\xf3\x18\froles:create\x12a\n" +
+	"\vRegisterApp\x12#.quicbaas.iam.v1.RegisterAppRequest\x1a\x1c.quicbaas.iam.v1.Application\"\x0f\xc2\xf3\x18\vapps:create\x12U\n" +
+	"\x06GetApp\x12\x1e.quicbaas.iam.v1.GetAppRequest\x1a\x1c.quicbaas.iam.v1.Application\"\r\xc2\xf3\x18\tapps:read\x12]\n" +
+	"\tUpdateApp\x12!.quicbaas.iam.v1.UpdateAppRequest\x1a\x1c.quicbaas.iam.v1.Application\"\x0f\xc2\xf3\x18\vapps:update\x12c\n" +
+	"\tDeleteApp\x12!.quicbaas.iam.v1.DeleteAppRequest\x1a\".quicbaas.iam.v1.DeleteAppResponse\"\x0f\xc2\xf3\x18\vapps:delete\x12^\n" +
+	"\bListApps\x12 .quicbaas.iam.v1.ListAppsRequest\x1a!.quicbaas.iam.v1.ListAppsResponse\"\r\xc2\xf3\x18\tapps:list\x12i\n" +
+	"\x0fRotateAppSecret\x12'.quicbaas.iam.v1.RotateAppSecretRequest\x1a\x1c.quicbaas.iam.v1.Application\"\x0f\xc2\xf3\x18\vapps:update\x12b\n" +
+	"\fCreatePolicy\x12$.quicbaas.iam.v1.CreatePolicyRequest\x1a\x17.quicbaas.iam.v1.Policy\"\x13\xc2\xf3\x18\x0fpolicies:create\x12Z\n" +
+	"\tGetPolicy\x12!.quicbaas.iam.v1.GetPolicyRequest\x1a\x17.quicbaas.iam.v1.Policy\"\x11\xc2\xf3\x18\rpolicies:read\x12b\n" +
+	"\fUpdatePolicy\x12$.quicbaas.iam.v1.UpdatePolicyRequest\x1a\x17.quicbaas.iam.v1.Policy\"\x13\xc2\xf3\x18\x0fpolicies:update\x12p\n" +
+	"\fDeletePolicy\x12$.quicbaas.iam.v1.DeletePolicyRequest\x1a%.quicbaas.iam.v1.DeletePolicyResponse\"\x13\xc2\xf3\x18\x0fpolicies:delete\x12n\n" +
+	"\fListPolicies\x12$.quicbaas.iam.v1.ListPoliciesRequest\x1a%.quicbaas.iam.v1.ListPoliciesResponse\"\x11\xc2\xf3\x18\rpolicies:list\x12t\n" +
+	"\x0eValidatePolicy\x12&.quicbaas.iam.v1.ValidatePolicyRequest\x1a'.quicbaas.iam.v1.ValidatePolicyResponse\"\x11\xc2\xf3\x18\rpolicies:test\x12h\n" +
 	"\n" +
-	"TestPolicy\x12\".quicbaas.iam.v1.TestPolicyRequest\x1a#.quicbaas.iam.v1.TestPolicyResponse\"\x12\xc2\xf3\x18\x0etenants:create\x12z\n" +
+	"TestPolicy\x12\".quicbaas.iam.v1.TestPolicyRequest\x1a#.quicbaas.iam.v1.TestPolicyResponse\"\x11\xc2\xf3\x18\rpolicies:test\x12z\n" +
 	"\x15CreateAdminAssignment\x12-.quicbaas.iam.v1.CreateAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\"\x10\xc2\xf3\x18\froles:assign\x12r\n" +
 	"\x12GetAdminAssignment\x12*.quicbaas.iam.v1.GetAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\"\x0e\xc2\xf3\x18\n" +
 	"roles:read\x12z\n" +
@@ -14891,13 +14891,13 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\aDisable\x12\".quicbaas.iam.v1.DisableMFARequest\x1a#.quicbaas.iam.v1.DisableMFAResponse\x12p\n" +
 	"\x13GenerateBackupCodes\x12+.quicbaas.iam.v1.GenerateBackupCodesRequest\x1a,.quicbaas.iam.v1.GenerateBackupCodesResponse\x12g\n" +
 	"\x10VerifyBackupCode\x12(.quicbaas.iam.v1.VerifyBackupCodeRequest\x1a).quicbaas.iam.v1.VerifyBackupCodeResponse\x12p\n" +
-	"\x13GetBackupCodeStatus\x12+.quicbaas.iam.v1.GetBackupCodeStatusRequest\x1a,.quicbaas.iam.v1.GetBackupCodeStatusResponse2\x86\t\n" +
-	"\x11FederationService\x12o\n" +
-	"\x0eCreateProvider\x12&.quicbaas.iam.v1.CreateProviderRequest\x1a!.quicbaas.iam.v1.ExternalProvider\"\x12\xc2\xf3\x18\x0etenants:create\x12g\n" +
-	"\vGetProvider\x12#.quicbaas.iam.v1.GetProviderRequest\x1a!.quicbaas.iam.v1.ExternalProvider\"\x10\xc2\xf3\x18\ftenants:read\x12o\n" +
-	"\x0eUpdateProvider\x12&.quicbaas.iam.v1.UpdateProviderRequest\x1a!.quicbaas.iam.v1.ExternalProvider\"\x12\xc2\xf3\x18\x0etenants:create\x12u\n" +
-	"\x0eDeleteProvider\x12&.quicbaas.iam.v1.DeleteProviderRequest\x1a'.quicbaas.iam.v1.DeleteProviderResponse\"\x12\xc2\xf3\x18\x0etenants:delete\x12p\n" +
-	"\rListProviders\x12%.quicbaas.iam.v1.ListProvidersRequest\x1a&.quicbaas.iam.v1.ListProvidersResponse\"\x10\xc2\xf3\x18\ftenants:read\x12p\n" +
+	"\x13GetBackupCodeStatus\x12+.quicbaas.iam.v1.GetBackupCodeStatusRequest\x1a,.quicbaas.iam.v1.GetBackupCodeStatusResponse2\xbe\t\n" +
+	"\x11FederationService\x12z\n" +
+	"\x0eCreateProvider\x12&.quicbaas.iam.v1.CreateProviderRequest\x1a!.quicbaas.iam.v1.ExternalProvider\"\x1d\xc2\xf3\x18\x19identity_providers:create\x12r\n" +
+	"\vGetProvider\x12#.quicbaas.iam.v1.GetProviderRequest\x1a!.quicbaas.iam.v1.ExternalProvider\"\x1b\xc2\xf3\x18\x17identity_providers:read\x12z\n" +
+	"\x0eUpdateProvider\x12&.quicbaas.iam.v1.UpdateProviderRequest\x1a!.quicbaas.iam.v1.ExternalProvider\"\x1d\xc2\xf3\x18\x19identity_providers:update\x12\x80\x01\n" +
+	"\x0eDeleteProvider\x12&.quicbaas.iam.v1.DeleteProviderRequest\x1a'.quicbaas.iam.v1.DeleteProviderResponse\"\x1d\xc2\xf3\x18\x19identity_providers:delete\x12{\n" +
+	"\rListProviders\x12%.quicbaas.iam.v1.ListProvidersRequest\x1a&.quicbaas.iam.v1.ListProvidersResponse\"\x1b\xc2\xf3\x18\x17identity_providers:list\x12p\n" +
 	"\x13BeginFederatedLogin\x12+.quicbaas.iam.v1.BeginFederatedLoginRequest\x1a,.quicbaas.iam.v1.BeginFederatedLoginResponse\x12|\n" +
 	"\x17HandleFederatedCallback\x12/.quicbaas.iam.v1.HandleFederatedCallbackRequest\x1a0.quicbaas.iam.v1.HandleFederatedCallbackResponse\x12l\n" +
 	"\vLinkAccount\x12#.quicbaas.iam.v1.LinkAccountRequest\x1a$.quicbaas.iam.v1.LinkAccountResponse\"\x12\xc2\xf3\x18\x0etenants:create\x12r\n" +

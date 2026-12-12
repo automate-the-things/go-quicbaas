@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -143,6 +144,95 @@ func TestIAMHandler_CreateUserWithRolesRequiresRolesAssign(t *testing.T) {
 			assert.False(t, d.resource == "roles" && d.action == "assign",
 				"a create naming no roles must not ask roles:assign")
 		}
+	})
+}
+
+// roleAssignUpdateRequest builds a tenant1 user update of userID carrying
+// body, made by an authenticated tenant1 caller.
+func roleAssignUpdateRequest(userID uint64, body string) *http.Request {
+	id := strconv.FormatUint(userID, 10)
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant1/users/"+id, bytes.NewReader([]byte(body)))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(qrdbsdk.WithIdentity(req.Context(),
+		&qrdbsdk.Identity{Subject: "updater", TenantID: "tenant1"}))
+	return withChiParams(req, map[string]string{"tenant_id": "tenant1", "user_id": id})
+}
+
+// TestIAMHandler_UpdateUserWithRolesRequiresRolesAssign holds a user update to
+// the create rule: an update that names roles also needs roles:assign in the
+// user's tenant, so users:update alone cannot grant a role, the caller's own
+// included. An update that names no roles asks for nothing more.
+func TestIAMHandler_UpdateUserWithRolesRequiresRolesAssign(t *testing.T) {
+	const email = "member@example.com"
+
+	setup := func(t *testing.T) (*Server, *iam.MemoryStorage, *IAMHandler, uint64) {
+		t.Helper()
+		server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+		t.Cleanup(cleanup)
+		ctx := context.Background()
+		_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "Tenant 1"})
+		require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-auditor", TenantID: "tenant1", Name: "auditor"}))
+		require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-admin", TenantID: "tenant1", Name: "admin"}))
+
+		server.SetBarrierScopeAuthorizer(&roleAssignAuthorizer{grantRolesAssign: true})
+		w := httptest.NewRecorder()
+		handler.CreateUser(w, roleAssignCreateRequest(
+			`{"email": "`+email+`", "username": "member", "roles": ["role-auditor"]}`))
+		require.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
+		stored, err := memStorage.GetUserByEmail(ctx, "tenant1", email)
+		require.NoError(t, err)
+		require.Equal(t, []string{"role-auditor"}, stored.Roles)
+		return server, memStorage, handler, stored.ID
+	}
+
+	t.Run("users:update without roles:assign naming roles is refused", func(t *testing.T) {
+		server, memStorage, handler, userID := setup(t)
+		authz := &roleAssignAuthorizer{}
+		server.SetBarrierScopeAuthorizer(authz)
+		w := httptest.NewRecorder()
+
+		handler.UpdateUser(w, roleAssignUpdateRequest(userID, `{"name": "Escalated", "roles": ["role-admin"]}`))
+
+		assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+		stored, err := memStorage.GetUserByEmail(context.Background(), "tenant1", email)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"role-auditor"}, stored.Roles, "a refused update leaves the roles as they were")
+		assert.NotEqual(t, "Escalated", stored.Name, "a refused update writes nothing")
+		assert.Contains(t, authz.made(), roleAssignDecision{resource: "roles", action: "assign", tenant: "tenant1"})
+	})
+
+	t.Run("users:update without roles:assign naming no roles succeeds", func(t *testing.T) {
+		server, memStorage, handler, userID := setup(t)
+		authz := &roleAssignAuthorizer{}
+		server.SetBarrierScopeAuthorizer(authz)
+		w := httptest.NewRecorder()
+
+		handler.UpdateUser(w, roleAssignUpdateRequest(userID, `{"name": "Renamed"}`))
+
+		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+		stored, err := memStorage.GetUserByEmail(context.Background(), "tenant1", email)
+		require.NoError(t, err)
+		assert.Equal(t, "Renamed", stored.Name)
+		assert.Equal(t, []string{"role-auditor"}, stored.Roles)
+		for _, d := range authz.made() {
+			assert.False(t, d.resource == "roles" && d.action == "assign",
+				"an update naming no roles must not ask roles:assign")
+		}
+	})
+
+	t.Run("users:update and roles:assign naming roles succeeds", func(t *testing.T) {
+		server, memStorage, handler, userID := setup(t)
+		authz := &roleAssignAuthorizer{grantRolesAssign: true}
+		server.SetBarrierScopeAuthorizer(authz)
+		w := httptest.NewRecorder()
+
+		handler.UpdateUser(w, roleAssignUpdateRequest(userID, `{"roles": ["role-admin"]}`))
+
+		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+		stored, err := memStorage.GetUserByEmail(context.Background(), "tenant1", email)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"role-admin"}, stored.Roles)
+		assert.Contains(t, authz.made(), roleAssignDecision{resource: "roles", action: "assign", tenant: "tenant1"})
 	})
 }
 

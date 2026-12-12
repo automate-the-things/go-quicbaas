@@ -373,15 +373,40 @@ func TestTenantBarrierService_SystemTenantWritesDenied(t *testing.T) {
 			if _, err := svc.TenantBarrierUnsealShare(ctx, "acme", "share"); !isForbidden(err) {
 				t.Errorf("UnsealShare: expected ErrForbidden for system-tenant caller, got %v", err)
 			}
-			if err := svc.TenantBarrierSeal(ctx, "acme"); !isForbidden(err) {
-				t.Errorf("Seal: expected ErrForbidden for system-tenant caller, got %v", err)
+			if tenantID == "" {
+				if err := svc.TenantBarrierSeal(ctx, "acme"); !isForbidden(err) {
+					t.Errorf("Seal: expected ErrForbidden for an empty-tenant caller, got %v", err)
+				}
 			}
 
-			// The mock must never see a mutating request.
+			// The mock must never see a key-bearing mutating request.
 			if mock.initReq != nil || mock.unsealReq != nil || mock.shareReq != nil || mock.sealReq != nil {
 				t.Error("mock received a mutating request despite system-tenant denial")
 			}
 		})
+	}
+}
+
+// TestTenantBarrierService_SystemTenantSealAllowed pins system-tenant-reach:
+// sealing a tenant barrier is a lifecycle operation, so the system tenant
+// seals another tenant's barrier without the owner's consent, while a
+// principal of another tenant is still refused.
+func TestTenantBarrierService_SystemTenantSealAllowed(t *testing.T) {
+	mock := &mockTenantClient{}
+	svc := NewTenantBarrierService(mock)
+	if err := svc.TenantBarrierSeal(systemCtx(qrdbsdk.SystemTenantID), "acme"); err != nil {
+		t.Fatalf("Seal: system-tenant seal must be allowed, got %v", err)
+	}
+	if mock.sealReq == nil || mock.sealReq.TenantID != "acme" {
+		t.Fatalf("unexpected seal request: %+v", mock.sealReq)
+	}
+
+	other := &mockTenantClient{}
+	if err := NewTenantBarrierService(other).TenantBarrierSeal(tenantCtx("beta"), "acme"); !isForbidden(err) {
+		t.Fatalf("Seal: another tenant's principal must be refused, got %v", err)
+	}
+	if other.sealReq != nil {
+		t.Fatal("a refused seal reached qrdb")
 	}
 }
 

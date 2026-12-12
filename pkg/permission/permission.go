@@ -359,6 +359,44 @@ const (
 // which is never a valid contribution, so a missing duty fails
 // TestContributions_DeclareARolePlacementAndADuty exactly as an empty roles
 // list does.
+// In-tenant IAM permissions with no qrdb resource. pkg/authzmap, the one
+// table REST routes and gRPC methods both read, names these for registered
+// applications, policies, federation identity providers, GDPR consent and
+// GDPR deletion and export requests. Each acts inside the caller's own
+// tenant, so each is self-scoped and granted by default to the tenant
+// administrator role only.
+const (
+	AppsCreate qrdbsdk.Permission = "apps:create"
+	AppsRead   qrdbsdk.Permission = "apps:read"
+	AppsList   qrdbsdk.Permission = "apps:list"
+	AppsUpdate qrdbsdk.Permission = "apps:update"
+	AppsDelete qrdbsdk.Permission = "apps:delete"
+
+	PoliciesCreate qrdbsdk.Permission = "policies:create"
+	PoliciesRead   qrdbsdk.Permission = "policies:read"
+	PoliciesList   qrdbsdk.Permission = "policies:list"
+	PoliciesUpdate qrdbsdk.Permission = "policies:update"
+	PoliciesDelete qrdbsdk.Permission = "policies:delete"
+	// PoliciesTest covers testing, validating and simulating a policy and
+	// computing effective permissions; it changes nothing.
+	PoliciesTest qrdbsdk.Permission = "policies:test"
+
+	IdentityProvidersCreate qrdbsdk.Permission = "identity_providers:create"
+	IdentityProvidersRead   qrdbsdk.Permission = "identity_providers:read"
+	IdentityProvidersList   qrdbsdk.Permission = "identity_providers:list"
+	IdentityProvidersUpdate qrdbsdk.Permission = "identity_providers:update"
+	IdentityProvidersDelete qrdbsdk.Permission = "identity_providers:delete"
+
+	ConsentsGrant    qrdbsdk.Permission = "consents:grant"
+	ConsentsWithdraw qrdbsdk.Permission = "consents:withdraw"
+	ConsentsRead     qrdbsdk.Permission = "consents:read"
+
+	GDPRRequestDeletion qrdbsdk.Permission = "gdpr:request_deletion"
+	GDPRCancelDeletion  qrdbsdk.Permission = "gdpr:cancel_deletion"
+	GDPRRequestExport   qrdbsdk.Permission = "gdpr:request_export"
+	GDPRRead            qrdbsdk.Permission = "gdpr:read"
+)
+
 type duty int
 
 const (
@@ -789,6 +827,33 @@ var contributions = []contribution{
 	// administrative and Admin's alone among the built-ins, like
 	// placement:manage. It touches no key material or module governance.
 	{permission: PlacementConsent, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+
+	// In-tenant IAM (pkg/authzmap): self-scoped, tenant administrator only,
+	// the duty of qrdb's users:* and roles:* (no part of the Security
+	// Officer's duties).
+	{permission: AppsCreate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AppsRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AppsList, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AppsUpdate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AppsDelete, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: PoliciesCreate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: PoliciesRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: PoliciesList, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: PoliciesUpdate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: PoliciesDelete, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: PoliciesTest, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IdentityProvidersCreate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IdentityProvidersRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IdentityProvidersList, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IdentityProvidersUpdate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IdentityProvidersDelete, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: ConsentsGrant, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: ConsentsWithdraw, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: ConsentsRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: GDPRRequestDeletion, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: GDPRCancelDeletion, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: GDPRRequestExport, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: GDPRRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	// Enabling federated account linking lets an external identity attach
 	// to an existing local account, so it is Admin's alone, like
 	// placement:manage. It touches no key material or module governance.

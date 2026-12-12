@@ -68,7 +68,7 @@ func TestPEPSingleCheck(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	// Perform enforcement check
 	checkReq := map[string]interface{}{
@@ -128,7 +128,7 @@ func TestPEPBatchCheck(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	// Create batch check request
 	batchReq := map[string]interface{}{
@@ -222,7 +222,7 @@ func TestPEPCaching(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	checkReq := map[string]interface{}{
 		"subject": map[string]interface{}{
@@ -292,7 +292,7 @@ func TestPEPPolicySync(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	checkReq := map[string]interface{}{
 		"subject": map[string]interface{}{
@@ -333,7 +333,7 @@ func TestPEPPolicySync(t *testing.T) {
 	}
 
 	var updated iam.Policy
-	require.NoError(t, admin.putJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, "sync-test-policy"), updateReq, &updated))
+	require.NoError(t, admin.inTenant(t, tenantID).putJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, "sync-test-policy"), updateReq, &updated))
 
 	// Wait for the policy update to propagate to the PEP
 	require.Eventually(t, func() bool {
@@ -389,7 +389,7 @@ func TestPEPPerformance(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	checkReq := map[string]interface{}{
 		"subject": map[string]interface{}{
@@ -464,7 +464,7 @@ func TestPEPConcurrency(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	// Perform concurrent checks
 	const goroutines = 50
@@ -573,7 +573,7 @@ func TestPEPMultiTenantPolicyIsolation(t *testing.T) {
 	}
 
 	var created1 iam.Policy
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenant1ID), policy1, &created1))
+	require.NoError(t, admin.inTenant(t, tenant1ID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenant1ID), policy1, &created1))
 
 	// Create a policy in tenant2 that DENIES read on data/**
 	policy2 := map[string]interface{}{
@@ -599,7 +599,7 @@ func TestPEPMultiTenantPolicyIsolation(t *testing.T) {
 	}
 
 	var created2 iam.Policy
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenant2ID), policy2, &created2))
+	require.NoError(t, admin.inTenant(t, tenant2ID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenant2ID), policy2, &created2))
 
 	// Check that tenant1 user CAN read data (policy allows)
 	t.Run("Tenant1UserAllowed", func(t *testing.T) {
@@ -702,7 +702,7 @@ func TestPEPFailover(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	checkReq := map[string]interface{}{
 		"subject": map[string]interface{}{
@@ -725,7 +725,7 @@ func TestPEPFailover(t *testing.T) {
 
 	// Policy should persist
 	var retrieved iam.Policy
-	require.NoError(t, admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, "failover-test-policy"), &retrieved))
+	require.NoError(t, admin.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, "failover-test-policy"), &retrieved))
 	assert.Equal(t, "failover-test-policy", retrieved.Metadata.Name)
 }
 
@@ -792,8 +792,8 @@ func TestPEPPolicyPriorityEvaluation(t *testing.T) {
 	}
 
 	var created1, created2 iam.Policy
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), lowPriorityPolicy, &created1))
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), highPriorityPolicy, &created2))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), lowPriorityPolicy, &created1))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), highPriorityPolicy, &created2))
 
 	// Check that regular data is allowed (low priority policy)
 	t.Run("RegularDataAllowed", func(t *testing.T) {
@@ -877,7 +877,7 @@ func TestPEPWildcardResourceMatching(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	testCases := []struct {
 		name     string

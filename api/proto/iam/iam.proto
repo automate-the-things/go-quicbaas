@@ -116,57 +116,57 @@ service IAMService {
   // Application (OAuth client) management
   // RegisterApp mirrors REST POST /api/v1/tenants/{tenant_id}/apps/ and takes its tenants:create grant.
   rpc RegisterApp(RegisterAppRequest) returns (Application) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "apps:create";
   }
   // GetApp mirrors REST GET /api/v1/tenants/{tenant_id}/apps/{client_id} and takes its tenants:read grant.
   rpc GetApp(GetAppRequest) returns (Application) {
-      option (qrdb.v1.permission) = "tenants:read";
+      option (qrdb.v1.permission) = "apps:read";
   }
   // UpdateApp mirrors REST PUT /api/v1/tenants/{tenant_id}/apps/{client_id} and takes its tenants:create grant.
   rpc UpdateApp(UpdateAppRequest) returns (Application) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "apps:update";
   }
   // DeleteApp mirrors REST DELETE /api/v1/tenants/{tenant_id}/apps/{client_id} and takes its tenants:delete grant.
   rpc DeleteApp(DeleteAppRequest) returns (DeleteAppResponse) {
-      option (qrdb.v1.permission) = "tenants:delete";
+      option (qrdb.v1.permission) = "apps:delete";
   }
   // ListApps mirrors REST GET /api/v1/tenants/{tenant_id}/apps/ and takes its tenants:read grant.
   rpc ListApps(ListAppsRequest) returns (ListAppsResponse) {
-      option (qrdb.v1.permission) = "tenants:read";
+      option (qrdb.v1.permission) = "apps:list";
   }
   // RotateAppSecret mirrors REST POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret and takes its tenants:create grant.
   rpc RotateAppSecret(RotateAppSecretRequest) returns (Application) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "apps:update";
   }
 
   // Policy management
   // CreatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/ and takes its tenants:create grant.
   rpc CreatePolicy(CreatePolicyRequest) returns (Policy) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "policies:create";
   }
   // GetPolicy mirrors REST GET /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its tenants:read grant.
   rpc GetPolicy(GetPolicyRequest) returns (Policy) {
-      option (qrdb.v1.permission) = "tenants:read";
+      option (qrdb.v1.permission) = "policies:read";
   }
   // UpdatePolicy mirrors REST PUT /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its tenants:create grant.
   rpc UpdatePolicy(UpdatePolicyRequest) returns (Policy) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "policies:update";
   }
   // DeletePolicy mirrors REST DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name} and takes its tenants:delete grant.
   rpc DeletePolicy(DeletePolicyRequest) returns (DeletePolicyResponse) {
-      option (qrdb.v1.permission) = "tenants:delete";
+      option (qrdb.v1.permission) = "policies:delete";
   }
   // ListPolicies mirrors REST GET /api/v1/tenants/{tenant_id}/policies/ and takes its tenants:read grant.
   rpc ListPolicies(ListPoliciesRequest) returns (ListPoliciesResponse) {
-      option (qrdb.v1.permission) = "tenants:read";
+      option (qrdb.v1.permission) = "policies:list";
   }
   // ValidatePolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/validate and takes its tenants:create grant.
   rpc ValidatePolicy(ValidatePolicyRequest) returns (ValidatePolicyResponse) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "policies:test";
   }
   // TestPolicy mirrors REST POST /api/v1/tenants/{tenant_id}/policies/test and takes its tenants:create grant.
   rpc TestPolicy(TestPolicyRequest) returns (TestPolicyResponse) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "policies:test";
   }
 
   // Delegated Administration
@@ -283,19 +283,19 @@ service MFAService {
 service FederationService {
   // Provider management
   rpc CreateProvider(CreateProviderRequest) returns (ExternalProvider) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "identity_providers:create";
   }
   rpc GetProvider(GetProviderRequest) returns (ExternalProvider) {
-      option (qrdb.v1.permission) = "tenants:read";
+      option (qrdb.v1.permission) = "identity_providers:read";
   }
   rpc UpdateProvider(UpdateProviderRequest) returns (ExternalProvider) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "identity_providers:update";
   }
   rpc DeleteProvider(DeleteProviderRequest) returns (DeleteProviderResponse) {
-      option (qrdb.v1.permission) = "tenants:delete";
+      option (qrdb.v1.permission) = "identity_providers:delete";
   }
   rpc ListProviders(ListProvidersRequest) returns (ListProvidersResponse) {
-      option (qrdb.v1.permission) = "tenants:read";
+      option (qrdb.v1.permission) = "identity_providers:list";
   }
 
   // Authentication flow

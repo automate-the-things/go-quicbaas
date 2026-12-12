@@ -67,7 +67,7 @@ func setupUserForMFATests(t *testing.T, cluster *testCluster) (string, string) {
 	var user struct {
 		ID string `json:"id"`
 	}
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
+	err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
 	require.NoError(t, err)
 
 	return tenantID, user.ID
@@ -123,7 +123,7 @@ func TestMFAEnrollmentBegin(t *testing.T) {
 	}
 
 	var enrollment MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
+	err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
 	require.NoError(t, err, "Should begin enrollment")
 
 	assert.NotEmpty(t, enrollment.EnrollmentID, "EnrollmentID should not be empty")
@@ -148,7 +148,7 @@ func TestMFAEnrollmentCancel(t *testing.T) {
 	}
 
 	var enrollment MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
+	err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
 	require.NoError(t, err)
 
 	// The system principal is refused the tenant's data; the tenant admin acts on it.
@@ -198,7 +198,7 @@ func TestMFADisableNotEnrolled(t *testing.T) {
 	defer cleanupMFATests(cluster, tenantID)
 
 	// Try to disable MFA when not enrolled
-	err := cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID))
+	err := cluster.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID))
 
 	// Should either succeed (no-op) or return error
 	// Implementation dependent - just verify it doesn't crash
@@ -222,7 +222,7 @@ func TestMFAInvalidMethod(t *testing.T) {
 	}
 
 	var enrollment MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
+	err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
 
 	// Should fail with invalid method
 	if err == nil && enrollment.EnrollmentID != "" {
@@ -241,7 +241,7 @@ func TestMFAStatusNonExistentUser(t *testing.T) {
 	defer cleanupMFATests(cluster, tenantID)
 
 	var status MFAStatusResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/nonexistent-user/mfa", tenantID), &status)
+	err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/nonexistent-user/mfa", tenantID), &status)
 
 	// Either returns error (user not found) or default disabled status
 	if err != nil {
@@ -267,12 +267,12 @@ func TestMFAEnrollmentMultipleAttempts(t *testing.T) {
 
 	// Start first enrollment
 	var enrollment1 MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment1)
+	err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment1)
 	require.NoError(t, err)
 
 	// Start second enrollment (should either fail or replace first)
 	var enrollment2 MFAEnrollmentResponse
-	err = cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment2)
+	err = cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment2)
 
 	if err != nil {
 		// Expected if concurrent enrollments not allowed

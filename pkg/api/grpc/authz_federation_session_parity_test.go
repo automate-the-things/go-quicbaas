@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/authzmap"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -36,20 +37,15 @@ import (
 // grant: an authenticated caller holding it is admitted, one without it is
 // refused, whichever transport carried the call (go-quicbaas#1624).
 var federationSessionGrants = map[string]methodPermission{
-	// POST /api/v1/tenants/{tenant_id}/providers/
-	"/quicbaas.iam.v1.FederationService/CreateProvider": {"tenants", "create"},
-	// GET /api/v1/tenants/{tenant_id}/providers/{provider_id}
-	"/quicbaas.iam.v1.FederationService/GetProvider": {"tenants", "read"},
-	// GET /api/v1/tenants/{tenant_id}/providers/
-	"/quicbaas.iam.v1.FederationService/ListProviders": {"tenants", "read"},
-	// PUT /api/v1/tenants/{tenant_id}/providers/{provider_id}
-	"/quicbaas.iam.v1.FederationService/UpdateProvider": {"tenants", "create"},
-	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}
-	"/quicbaas.iam.v1.FederationService/DeleteProvider": {"tenants", "delete"},
-	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	"/quicbaas.iam.v1.FederationService/LinkAccount": {"tenants", "create"},
-	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"users", "read"},
+	// Provider and account-link RPCs mirror in-tenant REST routes and take
+	// their permission from pkg/authzmap.
+	"/quicbaas.iam.v1.FederationService/CreateProvider": sharedGrant("/quicbaas.iam.v1.FederationService/CreateProvider"),
+	"/quicbaas.iam.v1.FederationService/GetProvider":    sharedGrant("/quicbaas.iam.v1.FederationService/GetProvider"),
+	"/quicbaas.iam.v1.FederationService/ListProviders":  sharedGrant("/quicbaas.iam.v1.FederationService/ListProviders"),
+	"/quicbaas.iam.v1.FederationService/UpdateProvider": sharedGrant("/quicbaas.iam.v1.FederationService/UpdateProvider"),
+	"/quicbaas.iam.v1.FederationService/DeleteProvider": sharedGrant("/quicbaas.iam.v1.FederationService/DeleteProvider"),
+	"/quicbaas.iam.v1.FederationService/LinkAccount":    {"tenants", "create"},
+	"/quicbaas.iam.v1.FederationService/GetUserLinks":   sharedGrant("/quicbaas.iam.v1.FederationService/GetUserLinks"),
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
 	// Stricter than REST's route grant (users:update): REST's handler asks
 	// main's tenant-admin delete grant (tenants:delete) for another user's
@@ -177,19 +173,36 @@ func federationSessionRequest(method string) interface{} {
 // update that sets allow_linking also needs federation_linking:manage, so a
 // caller holding only the method grant is refused before the handler runs,
 // and a caller holding both reaches it.
+// federationOpGrant returns the permission pkg/authzmap maps op to, the grant
+// a FederationService method checks before its further checks.
+func federationOpGrant(t *testing.T, op authzmap.Operation) string {
+	t.Helper()
+	p, ok := authzmap.For(op)
+	require.True(t, ok, "authzmap has no permission for %s", op)
+	return p.String()
+}
+
 func TestFederationProviderGRPCLinkingNeedsPermission(t *testing.T) {
 	assert.Equal(t, string(permission.FederationLinkingManage),
 		federationLinkingPermission.resource+":"+federationLinkingPermission.action)
-	cases := map[string]interface{}{
-		"/quicbaas.iam.v1.FederationService/CreateProvider": &iampb.CreateProviderRequest{TenantId: "t1", AllowLinking: true},
-		"/quicbaas.iam.v1.FederationService/UpdateProvider": &iampb.UpdateProviderRequest{TenantId: "t1", AllowLinking: true},
+	// Each method's own grant comes from pkg/authzmap, so the only check
+	// left to refuse a linking request is federation_linking:manage.
+	cases := map[string]struct {
+		req interface{}
+		op  authzmap.Operation
+	}{
+		"/quicbaas.iam.v1.FederationService/CreateProvider": {&iampb.CreateProviderRequest{TenantId: "t1", AllowLinking: true}, authzmap.ProviderCreate},
+		"/quicbaas.iam.v1.FederationService/UpdateProvider": {&iampb.UpdateProviderRequest{TenantId: "t1", AllowLinking: true}, authzmap.ProviderUpdate},
 	}
-	for method, req := range cases {
+	for method, tc := range cases {
 		info := &grpc.UnaryServerInfo{FullMethod: method}
+		req := tc.req
+		methodGrant, ok := authzmap.For(tc.op)
+		require.True(t, ok, "authzmap has no permission for %s", tc.op)
 		t.Run(method+"/method_grant_only", func(t *testing.T) {
 			authorizer := &fakeValidatorAuthorizer{
 				token:       "good",
-				grantedPerm: "tenants:create",
+				grantedPerm: methodGrant.String(),
 				authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"},
 			}
 			called := false
@@ -244,7 +257,7 @@ func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
 		// allow_linking also takes roles:assign, and re-pointing a
 		// link-enabled provider takes it too.
 		saved, err := runProviderUpdate(t, stored(true), false,
-			[]string{"tenants:create", "federation_linking:manage", "roles:assign"}, issuerChange(true))
+			[]string{federationOpGrant(t, authzmap.ProviderUpdate), "federation_linking:manage", "roles:assign"}, issuerChange(true))
 		require.NoError(t, err)
 		require.NotNil(t, saved, "the update must reach the manager")
 	})
@@ -260,7 +273,7 @@ func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
 
 	t.Run("change outside the identity source is updated", func(t *testing.T) {
 		saved, err := runProviderUpdate(t, stored(true), false,
-			[]string{"tenants:create", "roles:assign"}, &iampb.UpdateProviderRequest{
+			[]string{federationOpGrant(t, authzmap.ProviderUpdate), "roles:assign"}, &iampb.UpdateProviderRequest{
 				TenantId: "t1", ProviderId: "p1", Name: "okta-renamed", Enabled: true,
 			})
 		require.NoError(t, err)

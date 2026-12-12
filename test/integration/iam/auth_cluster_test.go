@@ -62,17 +62,13 @@ func (tc *testCluster) asTenantAdmin(t *testing.T, tenantID string) *testCluster
 	return &view
 }
 
-// asGDPRCaller returns the asTenantAdmin view of tc for tenantID whose POST
-// and PUT requests carry the system admin's bearer instead. Reads run as the
-// tenant's admin (the system principal is refused a tenant's records); POST
-// and PUT run as the system admin (tenants:create is system-tenant only).
+// asGDPRCaller returns the asTenantAdmin view of tc for tenantID. GDPR and
+// consent reads and writes take their own gdpr:* and consents:* permissions,
+// which the tenant administrator role holds, so every method runs as the
+// tenant's admin; the system admin is refused a tenant's records.
 func (tc *testCluster) asGDPRCaller(t *testing.T, tenantID string) *testCluster {
 	t.Helper()
-	view := tc.asTenantAdmin(t, tenantID)
-	view.writeBearer = func(ctx context.Context) (string, error) {
-		return helpers.AuthSystemAdminContext(ctx, tc.httpEndpoint)
-	}
-	return view
+	return tc.asTenantAdmin(t, tenantID)
 }
 
 // tenantAdminAccountID returns the account id of the tenant admin the

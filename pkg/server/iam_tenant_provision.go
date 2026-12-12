@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 const tenantProvisionOp = "iam.ProvisionTenant"
@@ -56,6 +58,10 @@ type tenantProvisioner struct {
 
 	trustDomain string
 	logger      *slog.Logger
+
+	// afterOwnerCheck, nil in production, runs right after the ownership
+	// check so a test can activate an owner before the tenant is written.
+	afterOwnerCheck func()
 }
 
 // newTenantProvisioner wires a provisioner over the server's IAM components.
@@ -93,7 +99,6 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 	if err := req.Validate(); err != nil {
 		return nil, dberrors.Wrap(err, dberrors.ErrInvalidInput, tenantProvisionOp)
 	}
-
 	mode := req.Enrollment()
 	// users records the admin this call's create committed, the one account
 	// a failed call may roll back.
@@ -101,6 +106,14 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 	deps, err := p.dependencies(mode, users)
 	if err != nil {
 		return nil, err
+	}
+	// The seams are checked first, so the ownership lookup below has both
+	// stores; it runs before the bootstrap reads or writes the tenant.
+	if err := p.refuseOwnedTenant(ctx, req.TenantID); err != nil {
+		return nil, err
+	}
+	if p.afterOwnerCheck != nil {
+		p.afterOwnerCheck()
 	}
 
 	cfg := qrdbsdk.BootstrapTenantProvisionConfig{
@@ -138,6 +151,14 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 		Timestamp:           time.Now(),
 	}
 	if mode != service.IAMTenantAdminEnrollInvite {
+		// An owner that activated after refuseOwnedTenant must not see the
+		// system issue a second administrator certificate (docs/SPEC.md,
+		// system-tenant-reach): recheck, excluding the admin just created.
+		if len(res.AdminCertPEM) > 0 {
+			if err := p.refuseIfOwnerActivatedCert(ctx, res.TenantID, res.AdminUserID); err != nil {
+				return nil, err
+			}
+		}
 		if err := p.finishCertEnrollment(ctx, res.AdminCertPEM, resp); err != nil {
 			return nil, err
 		}
@@ -151,10 +172,92 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 	if err != nil {
 		return nil, &TenantProvisionInviteError{TenantID: res.TenantID, AdminUserID: resp.AdminUserID, Cause: err}
 	}
+	if err := p.refuseIfOwnerActivated(ctx, res.TenantID, token); err != nil {
+		return nil, err
+	}
 	resp.InviteToken = token
 	expiresAt := record.ExpiresAt
 	resp.InviteExpiresAt = &expiresAt
 	return resp, nil
+}
+
+// refuseIfOwnerActivated rechecks the tenant's ownership after the invite was
+// minted. The ownership check before provisioning cannot be atomic with the
+// write, so an owner that activated in between refuses the call and the token
+// is spent before anything is returned: the system tenant may only invite a
+// tenant's first owner. The pending admin and the tenant stay, since a pending
+// user is not an owner.
+// refuseOwnedTenant refuses provisioning of a tenant that already has an
+// active owner, in either enrollment mode and before the bootstrap reads or
+// writes anything. It runs in the provisioner every transport shares, so a
+// gRPC call that reaches the provisioner directly is refused as REST is: the
+// system tenant may only invite or enroll a tenant's first owner. The refusal
+// is the forbidden *tenantctx.CrossTenantError the other owner-gated system
+// writes answer. A tenant that does not exist yet has no owner. It fails
+// closed: a tenant or identity store that cannot be asked counts as an owner.
+func (p *tenantProvisioner) refuseOwnedTenant(ctx context.Context, tenantID string) error {
+	if tenantctx.SystemReach(tenantctx.FirstOwnerInvite, p.tenantHasOwner(ctx, tenantID)) {
+		return nil
+	}
+	caller, _ := tenantctx.FromContext(ctx, tenantProvisionOp)
+	return &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   tenantProvisionOp,
+		Err:  &tenantctx.CrossTenantError{Operation: tenantProvisionOp, CallerTenant: caller, TargetTenant: tenantID},
+	}
+}
+
+// tenantHasOwner reports whether tenantID has an active owner, counting any
+// failure to find out as one. dependencies has checked both stores are set.
+func (p *tenantProvisioner) tenantHasOwner(ctx context.Context, tenantID string) bool {
+	if _, err := p.tenants.GetTenant(ctx, tenantID); err != nil {
+		var notFound *iam.TenantNotFoundError
+		return !errors.As(err, &notFound)
+	}
+	owned, err := p.identity.HasActiveOwner(ctx, tenantID)
+	return err != nil || owned
+}
+
+func (p *tenantProvisioner) refuseIfOwnerActivated(ctx context.Context, tenantID, token string) error {
+	owned, err := p.identity.HasActiveOwner(ctx, tenantID)
+	if err == nil && !owned {
+		return nil
+	}
+	cause := err
+	if cause == nil {
+		cause = iam.ErrTenantHasActiveOwner
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), provisionRollbackTimeout)
+	defer cancel()
+	if _, redeemErr := p.invites.Redeem(cleanupCtx, tenantID, token); redeemErr != nil {
+		return errors.Join(cause, redeemErr)
+	}
+	return cause
+}
+
+// refuseIfOwnerActivatedCert is the cert-mode recheck after the tenant is
+// written: when an owner other than the admin this call created is active,
+// or the lookup fails, it rolls the created admin back (dropping its role
+// binding, and with it the certificate's use) and refuses as
+// refuseOwnedTenant does, so no certificate reaches the response.
+func (p *tenantProvisioner) refuseIfOwnerActivatedCert(ctx context.Context, tenantID string, adminUserID uint64) error {
+	owned, err := p.identity.HasActiveOwnerOtherThan(ctx, tenantID, adminUserID)
+	if err == nil && !owned {
+		return nil
+	}
+	caller, _ := tenantctx.FromContext(ctx, tenantProvisionOp)
+	refusal := &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   tenantProvisionOp,
+		Err:  &tenantctx.CrossTenantError{Operation: tenantProvisionOp, CallerTenant: caller, TargetTenant: tenantID},
+	}
+	if rollbackErr := p.rollback(ctx, tenantID, adminUserID); rollbackErr != nil {
+		return errors.Join(refusal, rollbackErr)
+	}
+	if err != nil {
+		return errors.Join(refusal, err)
+	}
+	return refusal
 }
 
 // enrollAdminCert enrolls the certificate qrdb issued for the tenant admin as

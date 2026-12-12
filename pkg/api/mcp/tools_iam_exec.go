@@ -110,7 +110,11 @@ func checkIAMTenantByID(ctx context.Context, name string, args map[string]interf
 	if _, byID := iamTenantByIDTools[name]; !byID {
 		return nil
 	}
-	_, _, err := tenantctx.AdminTarget(ctx, "mcp.iam.tenant", getString(args, "id"))
+	reach := tenantctx.TenantRecord
+	if name == "quicbaas_iam_tenant_delete" {
+		reach = tenantctx.Delete
+	}
+	_, _, err := tenantctx.AdminTarget(ctx, "mcp.iam.tenant", getString(args, "id"), reach, nil)
 	return err
 }
 
