@@ -1,87 +1,17 @@
 #!/usr/bin/env bash
-# Run a command in the toolchain image against a COPY of the checkout.
-#
-#   usage: scripts/in-toolchain-image.sh <image> <command...>
-#   e.g.   scripts/in-toolchain-image.sh go-enclave-toolchain:abc make build
-#
-# in-toolchain-template: v5 (ci-template v1.34.1; v4 was v1.29.4). Ships beside ci.yml; copy it to
-# scripts/ with the workflow. From go-quicraft's scripts/in-toolchain-image.sh
-# (a141c3c), with the container prefix and uid taken from the environment.
-#
-# How CI runs a stage in the devcontainer image (handbook ci-standard.md §2). A
-# CI runner reaches its Docker daemon through a socket, so a bind mount would
-# resolve on the daemon's host, where the checkout does not exist. This
-# creates the container, streams the checkout into it (`.git` included: the
-# releasability tests read it) owned by the image's non-root user, then starts
-# it and returns the command's exit status. It works the same against a local
-# daemon; on a workstation `make docker-run CMD=...` (bind mount) is the
-# shorter path.
-#
-# The container keeps the integration service's posture where a copy-in allows
-# it: every capability dropped, no-new-privileges, the same ulimits and pid
-# bound, a non-root user, no network. The root filesystem is writable only
-# because `docker cp` cannot write into a read-only one.
-#
-# IN_IMAGE_NETWORK=bridge gives the container a network, for the stages that
-# must reach one: `make deps-check` asks the module proxy for the newest
-# releases, and `make security` fetches the vulnerability databases. Only then
-# are GOPROXY reopened, a writable module cache mounted (below; /tmp/gomodcache
-# with CI_CACHE=off), and the forge credentials passed through, by NAME from
-# this environment (the four variables dependency-resolution.md §6 has the
-# runner inject), so no token ever appears on a command line.
-#
-# v2 (ci-template v1.22, Company Agent m616 item 2): the caches live in named
-# volumes on the daemon's host (ci-standard.md §6), never in the container's
-# writable layer or its 3 GB /tmp: GOCACHE at /cache/gobuild and
-# GOLANGCI_LINT_CACHE at /cache/golangci for every stage, and, for a bridge
-# stage, GOMODCACHE at /cache/gomod (a no-network stage keeps the image's own
-# read-only module cache, so it still proves the image works offline). The
-# volumes are <CI_STACK_PREFIX>cache-<class>-{gobuild,golangci,gomod}, one set
-# per repo, trust class and daemon host, kept across jobs. CI_CACHE_CLASS
-# (default pr) is `main` only for a push to main, so a pull request never
-# writes a cache that main's build reads. A new volume's root is given to
-# IN_IMAGE_UID by a helper container holding CHOWN and nothing else.
-# scripts/trim-ci-caches.sh bounds their size. CI_CACHE=off mounts none (v1).
-#
-# v3 (ci-template v1.22.2, Company Agent m641 item 2 and m646 item 3): the
-# stage runs in this sibling container, so the sibling holds the job slot's
-# CPU bound. The job container's cgroup cpu.max gives it (rounded up; nproc
-# when the job has no quota; IN_IMAGE_CPUS overrides), and the sibling gets
-# --cpus N with GOMAXPROCS=N and GOFLAGS=-p=N. golangci-lint's default
-# concurrency follows the container CPU quota, so lint takes N with no flag.
-# A 4-CPU slot on the Dells gives 4; never a hardcoded number.
-#
-# v4 (ci-template v1.29.4, Company Agent ruling 261(c)):
-# - The sibling holds the job slot's memory bound the same way. go-quicbaas
-#   keeps its own form of it (IN_IMAGE_MEMORY below: the tightest memory.max
-#   from the caller's cgroup up to the root, 8g when unbounded, `none` for no
-#   cap), with --memory-swap set to the same size, so the stage gets no swap.
-# - Go's build and link scratch is on disk, not the 3 GB /tmp tmpfs (go-xkms
-#   #1733, 6d40166): `make coverage` links cgo test binaries in $WORK and filled
-#   /tmp (ENOSPC "final link failed") in 8 go-xkms Devcontainer jobs on
-#   2026-10-26. An anonymous volume on the image's /var/tmp (IN_IMAGE_SCRATCH
-#   overrides the path) is TMPDIR and GOTMPDIR; it is on the daemon's data disk,
-#   and cleanup's `docker rm -v` removes it. A scratch directory the image
-#   lacks, or the run's user cannot write, fails the stage by name.
-# - A bridge stage's GOPROXY puts DEVCACHE_GOPROXY (Athens, devops.md §2a)
-#   first when the runner sets it: <DEVCACHE_GOPROXY>|https://proxy.golang.org,
-#   so a miss or an unreachable cache falls through to the public proxy.
-#   GOPRIVATE travels with it, so a private path never reaches either proxy.
-#   Unset, the chain is https://proxy.golang.org. There is no `direct` entry
-#   (v5, dependency-resolution.md, "No direct fetch, anywhere"); a private
-#   path is fetched by GOPRIVATE/GONOPROXY, never through GOPROXY.
-#
-# The container is named <CI_STACK_PREFIX>tc-<pid>-<random>, under the prefix
-# scripts/reap-stale-ci-stacks.sh reaps (default <checkout dir>-ci-, which in CI
-# is <repo>-ci-), and is removed on every exit. IN_IMAGE_UID is the non-root
-# uid the command runs as (default 10001; devcontainer.md §5: any non-root uid).
-#
-# IN_IMAGE_MEMORY caps the container's memory and swap (bytes, or a size with m
-# or g, e.g. 16g; default the tightest memory.max from the caller's cgroup up to
-# the cgroup root, or 8g when unbounded; none sets no cap, for GitHub-hosted
-# runners, where the job owns the VM).
-# IN_IMAGE_CGROUP_ROOT and IN_IMAGE_PROC_CGROUP name the cgroup v2 mount and the /proc/self/cgroup file the default reads (tests only).
-# CI_CGROUP_PARENT, when set, is the container's --cgroup-parent.
+# Run a command in the toolchain image against a copy of the checkout.
+# in-toolchain-template v7 (ci-template v1.85.0), with go-quicbaas's memory
+# bound, CPU cap and no-credential rule kept:
+# - CI_CACHE_CLASS takes `mq` for a merge_group run beside `main` (a push or
+#   a schedule on main) and `pr` (everything else). A merge group is about
+#   to become main, so it never shares the `pr` caches a pull request
+#   writes. A `pr` or `mq` volume that is still empty is seeded once from
+#   main's, which the helper mounts read-only: both read main's cache, write
+#   only their own, and no class but main ever writes main's.
+# - CI_GO_CACHE_DIR (a GitHub-hosted job's restored Actions cache, ci.yml
+#   v1.85.0): when set, the stage binds <dir>/gobuild, <dir>/golangci and,
+#   on a bridge stage, <dir>/gomod in place of the named volumes, owned by
+#   IN_IMAGE_UID for the run. The job saves the directory only on main.
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
@@ -109,8 +39,8 @@ case $cache in
 esac
 class=${CI_CACHE_CLASS:-pr}
 case $class in
-  pr | main) ;;
-  *) echo "CI_CACHE_CLASS must be pr or main: $class" >&2; exit 2 ;;
+  pr | mq | main) ;;
+  *) echo "CI_CACHE_CLASS must be pr, mq or main: $class" >&2; exit 2 ;;
 esac
 cpus=${IN_IMAGE_CPUS:-}
 if [ -z "$cpus" ]; then
@@ -121,9 +51,37 @@ if [ -z "$cpus" ]; then
     *) cpus=$(((quota + period - 1) / period)) ;;
   esac
 fi
-case $cpus in
-  "" | 0 | *[!0-9]*) echo "IN_IMAGE_CPUS must be a positive integer: $cpus" >&2; exit 2 ;;
-esac
+# require_cpu_count exits 2 unless $2 is a decimal integer from 1 to 999999
+# with no leading zero: "00" would be a zero CPU quota and -p=00, and a value
+# past the shell's integer range would make the -gt comparisons below fail
+# quietly inside an if, so Docker would still be asked.
+require_cpu_count() {
+  if ! [[ $2 =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo "$1 must be a positive integer from 1 to 999999: $2" >&2
+    exit 2
+  fi
+}
+require_cpu_count IN_IMAGE_CPUS "$cpus"
+# IN_IMAGE_CPUS_MAX (default 8) caps the stage's --cpus, GOMAXPROCS and -p,
+# whatever the job's cgroup or nproc reports: on a 112-CPU runner host with no
+# job quota the stage would otherwise take every CPU, outside the host's CI
+# CPU budget.
+cpus_max=${IN_IMAGE_CPUS_MAX:-8}
+require_cpu_count IN_IMAGE_CPUS_MAX "$cpus_max"
+if [ "$cpus" -gt "$cpus_max" ]; then cpus=$cpus_max; fi
+# CI_CGROUP_PARENT (default ci.slice) is the container's --cgroup-parent, so
+# the runner host's ci.slice bounds every CI container together; without it a
+# container runs in system.slice, outside that bound. Set it empty to pass no
+# --cgroup-parent (a developer host with no ci.slice). A nested or absolute
+# path (ci.slice/builds, /ci/builds for the cgroupfs driver) is accepted; each
+# /-separated component must start with a letter, digit or underscore, so an
+# empty, dot (. or ..) or dash-led component is refused.
+cgroup_parent=${CI_CGROUP_PARENT-ci.slice}
+cgroup_parent_re='^/?[A-Za-z0-9_][A-Za-z0-9_.@:-]*(/[A-Za-z0-9_][A-Za-z0-9_.@:-]*)*$'
+if [ -n "$cgroup_parent" ] && ! [[ $cgroup_parent =~ $cgroup_parent_re ]]; then
+  echo "CI_CGROUP_PARENT must be a cgroup name or path such as ci.slice or /ci/builds, or empty: $cgroup_parent" >&2
+  exit 2
+fi
 # cgroup_memory_limit prints the tightest numeric memory.max from the
 # caller's cgroup v2 path (/proc/self/cgroup's 0:: line) up to the cgroup
 # root, or nothing when every level is unbounded or unreadable. A path that
@@ -199,14 +157,43 @@ args=(
 )
 if [ "$memory" != none ]; then args+=(--memory "$memory" --memory-swap "$memory"); fi
 # The sidecar is then charged to the runner's slice, not the daemon root.
-if [ -n "${CI_CGROUP_PARENT:-}" ]; then args+=(--cgroup-parent "$CI_CGROUP_PARENT"); fi
+if [ -n "$cgroup_parent" ]; then args+=(--cgroup-parent "$cgroup_parent"); fi
 modcache=/tmp/gomodcache
-if [ "$cache" = on ]; then
+if [ "$cache" = on ] && [ -n "${CI_GO_CACHE_DIR:-}" ]; then
+  # v7: the hosted Actions cache directory, bound in place of the volumes.
+  case $CI_GO_CACHE_DIR in
+    /*) ;;
+    *) echo "CI_GO_CACHE_DIR must be an absolute path: $CI_GO_CACHE_DIR" >&2; exit 2 ;;
+  esac
+  mkdir -p "$CI_GO_CACHE_DIR/gobuild" "$CI_GO_CACHE_DIR/golangci" "$CI_GO_CACHE_DIR/gomod"
+  docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
+    --security-opt no-new-privileges:true --user 0:0 -v "$CI_GO_CACHE_DIR:/c" \
+    "$image" chown -R "$uid:$uid" /c/gobuild /c/golangci /c/gomod >/dev/null
+  args+=(
+    -v "$CI_GO_CACHE_DIR/gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
+    -v "$CI_GO_CACHE_DIR/golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci
+  )
+  if [ "$network" = bridge ]; then
+    args+=(-v "$CI_GO_CACHE_DIR/gomod:/cache/gomod")
+    modcache=/cache/gomod
+  fi
+elif [ "$cache" = on ]; then
   vols="${prefix}cache-${class}"
+  main="${prefix}cache-main"
+  # v7: a pr or mq volume that is still empty starts from main's (read-only
+  # here); main's is never mounted writable by another class.
+  seed=
+  if [ "$class" != main ]; then
+    seed="for k in gobuild golangci gomod; do [ -n \"\$(ls -A /c/\$k 2>/dev/null)\" ] || [ ! -d /m/\$k ] || cp -a /m/\$k/. /c/\$k/ 2>/dev/null || true; done; "
+  fi
+  margs=()
+  if [ -n "$seed" ]; then
+    margs=(-v "$main-gobuild:/m/gobuild:ro" -v "$main-golangci:/m/golangci:ro" -v "$main-gomod:/m/gomod:ro")
+  fi
   docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
     --security-opt no-new-privileges:true --user 0:0 \
-    -v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod" \
-    "$image" sh -c "for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown $uid:$uid \"\$d\"; done" >/dev/null
+    -v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod" "${margs[@]}" \
+    "$image" sh -c "${seed}for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown -R $uid:$uid \"\$d\"; done" >/dev/null
   args+=(
     -v "$vols-gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
     -v "$vols-golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci

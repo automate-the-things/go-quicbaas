@@ -6009,7 +6009,7 @@ func TestRemaining91_HandleGetIndexProgress_NilVectorService(t *testing.T) {
 	w := httptest.NewRecorder()
 	server.HandleGetIndexProgress(w, req)
 
-	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestRemaining91_HandleGetGlobalStats_NilVectorService(t *testing.T) {
@@ -6032,7 +6032,7 @@ func TestRemaining91_HandleCompactNamespace_NilVectorService(t *testing.T) {
 	w := httptest.NewRecorder()
 	server.HandleCompactNamespace(w, req)
 
-	assert.Equal(t, http.StatusAccepted, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestRemaining91_HandleGetCompactionProgress_NilVectorService(t *testing.T) {
@@ -6043,7 +6043,7 @@ func TestRemaining91_HandleGetCompactionProgress_NilVectorService(t *testing.T) 
 	w := httptest.NewRecorder()
 	server.HandleGetCompactionProgress(w, req)
 
-	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestRemaining91_HandleUpdateMetadata_NilVectorService(t *testing.T) {
@@ -8194,62 +8194,6 @@ func TestNewPhase4Handler_QA90(t *testing.T) {
 	require.NotNil(t, handler)
 	assert.Nil(t, handler.backupMgr)
 	assert.Nil(t, handler.cacheMgr)
-}
-
-func TestDetectPreferredCodec_QA90(t *testing.T) {
-	tests := []struct {
-		name      string
-		acceptHdr string
-		query     string
-		expected  string
-	}{
-		{
-			name:      "msgpack from accept header",
-			acceptHdr: "application/msgpack",
-			expected:  "msgpack",
-		},
-		{
-			name:      "yaml from accept header",
-			acceptHdr: "application/yaml",
-			expected:  "yaml",
-		},
-		{
-			name:      "json from accept header",
-			acceptHdr: "application/json",
-			expected:  "json",
-		},
-		{
-			name:      "json matches first in list",
-			acceptHdr: "text/html, application/msgpack, application/json",
-			expected:  "json",
-		},
-		{
-			name:      "default to json for unknown",
-			acceptHdr: "text/html",
-			expected:  "json",
-		},
-		{
-			name:     "query param overrides",
-			query:    "codec=msgpack",
-			expected: "msgpack",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			url := "/test"
-			if tt.query != "" {
-				url = "/test?" + tt.query
-			}
-			req := httptest.NewRequest(http.MethodGet, url, nil)
-			if tt.acceptHdr != "" {
-				req.Header.Set("Accept", tt.acceptHdr)
-			}
-
-			result := detectPreferredCodec(req)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
 }
 
 func TestConversionHelpers_QA90(t *testing.T) {

@@ -17,10 +17,12 @@ package mcp
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -127,12 +129,12 @@ func (e *BarrierThresholdInvalidError) Error() string {
 }
 
 // BarrierTargetStrategyRequiredError is returned when enable-encryption is
-// called without the required target_strategy argument.
+// called without the required strategy argument (or its target_strategy alias).
 type BarrierTargetStrategyRequiredError struct{}
 
 // Error implements the error interface.
 func (e *BarrierTargetStrategyRequiredError) Error() string {
-	return "target_strategy is required"
+	return "strategy is required"
 }
 
 // BarrierTenantIDRequiredError is returned when a barrier tool that targets
@@ -186,6 +188,12 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"type":        "string",
 					"description": "Passphrase used to seal the barrier on first initialisation.",
 				},
+				"barrier_strategy": map[string]interface{}{
+					"type":        "string",
+					"description": "Optional; must equal the node configured barrier strategy (see qrdb_barrier_status); a different value is refused.",
+				},
+				"so_pin":   barrierSOPinSchema,
+				"user_pin": barrierUserPinSchema,
 			},
 			"required": []string{"secret"},
 		},
@@ -240,6 +248,8 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"description": "Total number of Shamir shares to generate.",
 					"minimum":     1,
 				},
+				"so_pin":   barrierSOPinSchema,
+				"user_pin": barrierUserPinSchema,
 			},
 			"required": []string{"threshold", "total_shares"},
 		},
@@ -292,6 +302,7 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"description": "New total number of shares to generate.",
 					"minimum":     1,
 				},
+				"so_pin": barrierSOPinSchema,
 			},
 			"required": []string{"threshold", "total"},
 		},
@@ -313,6 +324,7 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"description": "Total number of recovery keys to generate.",
 					"minimum":     1,
 				},
+				"so_pin": barrierSOPinSchema,
 			},
 			"required": []string{"threshold", "total"},
 		},
@@ -370,13 +382,21 @@ func (r *ToolRegistry) registerBarrierTools() {
 
 	r.addTool(ToolDefinition{
 		Name:        "qrdb_barrier_enable_encryption",
-		Description: "Migrate the system barrier from the none strategy to a keyed at-rest encryption strategy. This is a one-way, in-place migration that requires the embedded qrdb node.",
+		Description: "Migrate the system barrier, or the tenant barrier named by tenant_id, from the none strategy to a keyed at-rest encryption strategy. This is a one-way, in-place migration that requires the embedded qrdb node. It answers migration_started once the migration is accepted; poll the barrier status for completion.",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"target_strategy": map[string]interface{}{
+				"tenant_id": map[string]interface{}{
+					"type":        "string",
+					"description": "Tenant whose barrier to migrate. Omit to migrate the system barrier.",
+				},
+				"strategy": map[string]interface{}{
 					"type":        "string",
 					"description": "Target sealing strategy: passphrase or shamir.",
+				},
+				"target_strategy": map[string]interface{}{
+					"type":        "string",
+					"description": "Deprecated alias for strategy; used only when strategy is not set.",
 				},
 				"mechanism": map[string]interface{}{
 					"type":        "string",
@@ -388,26 +408,26 @@ func (r *ToolRegistry) registerBarrierTools() {
 				},
 				"passphrase": map[string]interface{}{
 					"type":        "string",
-					"description": "Passphrase for the passphrase strategy. Required when target_strategy is passphrase.",
+					"description": "Passphrase for the passphrase strategy. Required when strategy is passphrase.",
 				},
 				"shamir_threshold": map[string]interface{}{
 					"type":        "integer",
-					"description": "Shamir threshold (minimum shares required). Required when target_strategy is shamir.",
+					"description": "Shamir threshold (minimum shares required). Required when strategy is shamir.",
 					"minimum":     1,
 				},
 				"shamir_total": map[string]interface{}{
 					"type":        "integer",
-					"description": "Total number of Shamir shares to generate. Required when target_strategy is shamir.",
+					"description": "Total number of Shamir shares to generate. Required when strategy is shamir.",
 					"minimum":     1,
 				},
 			},
-			"required": []string{"target_strategy"},
+			"required": []string{"strategy"},
 		},
 	})
 
 	r.addTool(ToolDefinition{
 		Name:        "qrdb_tenant_barrier_enable_encryption",
-		Description: "Migrate a tenant barrier from the none strategy to a keyed at-rest encryption strategy. This is a one-way, in-place migration that requires the embedded qrdb node.",
+		Description: "Migrate a tenant barrier from the none strategy to a keyed at-rest encryption strategy. This is a one-way, in-place migration that requires the embedded qrdb node. It answers migration_started once the migration is accepted; poll the barrier status for completion.",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -415,9 +435,13 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"type":        "string",
 					"description": "The tenant whose barrier to migrate.",
 				},
-				"target_strategy": map[string]interface{}{
+				"strategy": map[string]interface{}{
 					"type":        "string",
 					"description": "Target sealing strategy: passphrase or shamir.",
+				},
+				"target_strategy": map[string]interface{}{
+					"type":        "string",
+					"description": "Deprecated alias for strategy; used only when strategy is not set.",
 				},
 				"mechanism": map[string]interface{}{
 					"type":        "string",
@@ -429,20 +453,20 @@ func (r *ToolRegistry) registerBarrierTools() {
 				},
 				"passphrase": map[string]interface{}{
 					"type":        "string",
-					"description": "Passphrase for the passphrase strategy. Required when target_strategy is passphrase.",
+					"description": "Passphrase for the passphrase strategy. Required when strategy is passphrase.",
 				},
 				"shamir_threshold": map[string]interface{}{
 					"type":        "integer",
-					"description": "Shamir threshold (minimum shares required). Required when target_strategy is shamir.",
+					"description": "Shamir threshold (minimum shares required). Required when strategy is shamir.",
 					"minimum":     1,
 				},
 				"shamir_total": map[string]interface{}{
 					"type":        "integer",
-					"description": "Total number of Shamir shares to generate. Required when target_strategy is shamir.",
+					"description": "Total number of Shamir shares to generate. Required when strategy is shamir.",
 					"minimum":     1,
 				},
 			},
-			"required": []string{"tenant_id", "target_strategy"},
+			"required": []string{"tenant_id", "strategy"},
 		},
 	})
 
@@ -591,6 +615,20 @@ var barrierToolNames = map[string]struct{}{
 	"qrdb_tenant_update_entitlements":       {},
 }
 
+// barrierSOPinSchema and barrierUserPinSchema declare the optional PIN
+// arguments the SDK MCP client sends on the PIN-gated barrier verbs. They
+// are forwarded unchanged into the go-qrdb request.
+var (
+	barrierSOPinSchema = map[string]interface{}{
+		"type":        "string",
+		"description": "Optional Security Officer PIN, forwarded to the barrier backend.",
+	}
+	barrierUserPinSchema = map[string]interface{}{
+		"type":        "string",
+		"description": "Optional user PIN, forwarded to the barrier backend.",
+	}
+)
+
 // isBarrierTool reports whether the given tool name belongs to the barrier
 // surface. Called from ToolRegistry.ExecuteTool's default branch.
 func isBarrierTool(name string) bool {
@@ -668,7 +706,7 @@ func executeBarrierStatus(ctx context.Context, svc service.BarrierServicer, _ ma
 	if err != nil {
 		return nil, err
 	}
-	return barrierStatusToMap(info), nil
+	return info, nil
 }
 
 // executeBarrierInitialize implements qrdb_barrier_initialize.
@@ -678,7 +716,13 @@ func executeBarrierInitialize(ctx context.Context, svc service.BarrierServicer, 
 	// the gRPC/REST/QUIC transports which pass the secret through unvalidated.
 	secret := credentialArg(args, "secret")
 	defer secure.Wipe(secret)
-	if err := svc.BarrierInitialize(ctx, secret); err != nil {
+	if err := svc.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
+		Secret:          secret,
+		BarrierStrategy: getString(args, "barrier_strategy"),
+		//secure:unwiped injected-interface an MCP argument is a JSON string by protocol and the go-qrdb sdk/go transport request PIN fields are strings, so this PIN is unwipeable (see credentialArg).
+		SOPin:   getString(args, "so_pin"),
+		UserPin: getString(args, "user_pin"),
+	}); err != nil {
 		return nil, err
 	}
 	return map[string]interface{}{"status": "initialized"}, nil
@@ -716,11 +760,18 @@ func executeBarrierShamirInitialize(ctx context.Context, svc service.BarrierServ
 	if err := validateBarrierThreshold(threshold, total); err != nil {
 		return nil, err
 	}
-	info, err := svc.BarrierInitializeShamir(ctx, secret, threshold, total)
+	info, err := svc.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
+		Secret:      secret,
+		Threshold:   threshold,
+		TotalShares: total,
+		//secure:unwiped injected-interface an MCP argument is a JSON string by protocol and the go-qrdb sdk/go transport request PIN fields are strings, so this PIN is unwipeable (see credentialArg).
+		SOPin:   getString(args, "so_pin"),
+		UserPin: getString(args, "user_pin"),
+	})
 	if err != nil {
 		return nil, err
 	}
-	return shamirInitToMap(info), nil
+	return info, nil
 }
 
 // executeBarrierShamirUnsealShare implements qrdb_barrier_shamir_unseal_share.
@@ -733,7 +784,7 @@ func executeBarrierShamirUnsealShare(ctx context.Context, svc service.BarrierSer
 	if err != nil {
 		return nil, err
 	}
-	return unsealShareProgressToMap(progress), nil
+	return progress, nil
 }
 
 // executeBarrierShamirUnsealShares implements
@@ -758,11 +809,16 @@ func executeBarrierRekey(ctx context.Context, svc service.BarrierServicer, args 
 	if err := validateBarrierThreshold(threshold, total); err != nil {
 		return nil, err
 	}
-	info, err := svc.BarrierRekey(ctx, threshold, total)
+	info, err := svc.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{
+		//secure:unwiped injected-interface an MCP argument is a JSON string by protocol and the go-qrdb sdk/go transport request PIN fields are strings, so this PIN is unwipeable (see credentialArg).
+		SOPin:     getString(args, "so_pin"),
+		Threshold: threshold,
+		Total:     total,
+	})
 	if err != nil {
 		return nil, err
 	}
-	return shamirInitToMap(info), nil
+	return info, nil
 }
 
 // executeBarrierRecoveryGenerate implements qrdb_barrier_recovery_generate.
@@ -772,11 +828,16 @@ func executeBarrierRecoveryGenerate(ctx context.Context, svc service.BarrierServ
 	if err := validateBarrierThreshold(threshold, total); err != nil {
 		return nil, err
 	}
-	info, err := svc.BarrierGenerateRecoveryKeys(ctx, threshold, total)
+	info, err := svc.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
+		Threshold: threshold,
+		Total:     total,
+		//secure:unwiped injected-interface an MCP argument is a JSON string by protocol and the go-qrdb sdk/go transport request PIN fields are strings, so this PIN is unwipeable (see credentialArg).
+		SOPin: getString(args, "so_pin"),
+	})
 	if err != nil {
 		return nil, err
 	}
-	return recoveryKeysToMap(info), nil
+	return info, nil
 }
 
 // executeBarrierRecoveryRecover implements qrdb_barrier_recovery_recover.
@@ -818,14 +879,17 @@ func executeBarrierRootToken(ctx context.Context, svc service.BarrierServicer, a
 	if err != nil {
 		return nil, err
 	}
-	return rootTokenToMap(info), nil
+	return info, nil
 }
 
 // executeBarrierEnableEncryption implements qrdb_barrier_enable_encryption.
-// It migrates the SYSTEM barrier from none-strategy to a keyed at-rest
-// encryption strategy in place.
+// It migrates the system barrier, or the tenant barrier named by tenant_id,
+// from the none strategy to a keyed at-rest encryption strategy, and answers
+// migration_started once the acceptance window passes; poll
+// qrdb_barrier_status for completion.
 func executeBarrierEnableEncryption(ctx context.Context, svc service.BarrierServicer, args map[string]interface{}) (interface{}, error) {
-	targetStrategy := getString(args, "target_strategy")
+	// strategy is go-qrdb's native argument name (what the SDK sends); target_strategy is the older alias.
+	targetStrategy := getStringAlt(args, "strategy", "target_strategy")
 	if targetStrategy == "" {
 		return nil, &BarrierTargetStrategyRequiredError{}
 	}
@@ -833,23 +897,24 @@ func executeBarrierEnableEncryption(ctx context.Context, svc service.BarrierServ
 	if err != nil {
 		return nil, err
 	}
-	defer opts.Credentials.Secret.Destroy()
-	// tenantID="" routes to the system barrier scope inside EnableEncryption.
-	if err := svc.EnableEncryption(ctx, "", opts); err != nil {
-		return nil, err
-	}
-	return map[string]interface{}{"status": "encryption enabled"}, nil
+	// tenant_id names a tenant barrier, as on go-qrdb's native tool; an empty
+	// tenantID routes to the system barrier scope inside EnableEncryption.
+	tenantID := getString(args, "tenant_id")
+	return startBarrierEnableEncryption(ctx, svc, tenantID, opts)
 }
 
 // executeBarrierTenantEnableEncryption implements
-// qrdb_tenant_barrier_enable_encryption. It migrates a TENANT barrier from
-// none-strategy to a keyed at-rest encryption strategy in place.
+// qrdb_tenant_barrier_enable_encryption. It migrates the tenant barrier named
+// by tenant_id from the none strategy to a keyed at-rest encryption strategy,
+// and answers migration_started once the acceptance window passes; poll
+// qrdb_barrier_status for completion.
 func executeBarrierTenantEnableEncryption(ctx context.Context, svc service.BarrierServicer, args map[string]interface{}) (interface{}, error) {
 	tenantID := getString(args, "tenant_id")
 	if tenantID == "" {
 		return nil, &BarrierTenantIDRequiredError{}
 	}
-	targetStrategy := getString(args, "target_strategy")
+	// strategy is go-qrdb's native argument name (what the SDK sends); target_strategy is the older alias.
+	targetStrategy := getStringAlt(args, "strategy", "target_strategy")
 	if targetStrategy == "" {
 		return nil, &BarrierTargetStrategyRequiredError{}
 	}
@@ -857,12 +922,51 @@ func executeBarrierTenantEnableEncryption(ctx context.Context, svc service.Barri
 	if err != nil {
 		return nil, err
 	}
-	defer opts.Credentials.Secret.Destroy()
-	if err := svc.EnableEncryption(ctx, tenantID, opts); err != nil {
-		return nil, err
+	return startBarrierEnableEncryption(ctx, svc, tenantID, opts)
+}
+
+// barrierEnableEncryptionAcceptWindow is how long the enable-encryption tools
+// wait for the migration to fail fast before answering migration_started. It
+// mirrors go-qrdb's native qrdb_barrier_enable_encryption window.
+const barrierEnableEncryptionAcceptWindow = 750 * time.Millisecond
+
+// startBarrierEnableEncryption runs the barrier migration past the tool call.
+// It owns opts.Credentials.Secret: the migration goroutine destroys it when
+// the migration ends. An error inside the acceptance window is returned as
+// the tool error; a later one is logged. Otherwise it answers
+// migration_started with the migration's scope.
+func startBarrierEnableEncryption(ctx context.Context, svc service.BarrierServicer, tenantID string, opts qrdbsdk.MigrationOptions) (interface{}, error) {
+	migrationCtx := context.WithoutCancel(ctx)
+	resultCh := make(chan error, 1)
+	// The migration must outlive the tool call; WithoutCancel keeps the
+	// caller's principal on the context for the tenant binding.
+	go func() {
+		defer opts.Credentials.Secret.Destroy()
+		resultCh <- svc.EnableEncryption(migrationCtx, tenantID, opts)
+	}()
+
+	select {
+	case err := <-resultCh:
+		if err != nil {
+			return nil, err
+		}
+	case <-time.After(barrierEnableEncryptionAcceptWindow):
+		go func() {
+			if err := <-resultCh; err != nil {
+				slog.Error("enable-encryption migration failed",
+					slog.String("tenant", tenantID),
+					slog.String("strategy", string(opts.TargetStrategy)),
+					slog.Any("error", err))
+			}
+		}()
+	}
+
+	if tenantID == "" {
+		return map[string]interface{}{"status": "migration_started", "scope": "system"}, nil
 	}
 	return map[string]interface{}{
-		"status":    "encryption enabled",
+		"status":    "migration_started",
+		"scope":     "tenant",
 		"tenant_id": tenantID,
 	}, nil
 }
@@ -999,75 +1103,9 @@ func parseBarrierShareSlice(args map[string]interface{}, key string) []string {
 	return out
 }
 
-// barrierTimeFormat is the ONE rendering every barrier timestamp uses on
-// every transport. It is RFC3339Nano, not RFC3339, because go-qrdb's own
-// qrdb.v1 gRPC barrier surface — which quicbaas's unix and gRPC transports
-// reach through the platform-shard servicer adapter — already renders
-// InitializedAt at nanosecond precision. Rendering the same instant at
-// second precision here made `barrier status` answer
-// "2026-08-25T04:40:05Z" over REST/MCP and "2026-08-25T04:40:05.727835519Z"
-// over unix/gRPC for one barrier: not a contradiction, but not
-// byte-comparable either, and go-quicbaas#405 requires an operator
-// diffing two transports to get the same answer.
-const barrierTimeFormat = time.RFC3339Nano
-
-// barrierStatusToMap renders a BarrierStatusInfo as the JSON wire shape
-// shared with handlers_barrier.go.
-func barrierStatusToMap(info *service.BarrierStatusInfo) map[string]interface{} {
-	resp := map[string]interface{}{
-		"sealed":          info.Sealed,
-		"strategy":        info.Strategy,
-		"hardware_backed": info.HardwareBacked,
-	}
-	if !info.InitializedAt.IsZero() {
-		resp["initialized_at"] = info.InitializedAt.UTC().Format(barrierTimeFormat)
-	}
-	return resp
-}
-
-// shamirInitToMap renders a ShamirInitInfo as the JSON wire shape shared with
-// handlers_barrier.go. Share material is never present; officers claim shares
-// via the qrdb share-claim flow.
-func shamirInitToMap(info *service.ShamirInitInfo) map[string]interface{} {
-	return map[string]interface{}{
-		"threshold":    info.Threshold,
-		"total_shares": info.TotalShares,
-		"share_count":  info.ShareCount,
-	}
-}
-
-// unsealShareProgressToMap renders an UnsealShareProgress as the JSON wire
-// shape shared with handlers_barrier.go.
-func unsealShareProgressToMap(p *service.UnsealShareProgress) map[string]interface{} {
-	return map[string]interface{}{
-		"required":  p.Required,
-		"submitted": p.Submitted,
-		"complete":  p.Complete,
-	}
-}
-
-// recoveryKeysToMap renders a RecoveryKeysInfo as the JSON wire shape shared
-// with handlers_barrier.go. Recovery share material is never present;
-// officers claim shares via the qrdb recovery share-claim flow.
-func recoveryKeysToMap(info *service.RecoveryKeysInfo) map[string]interface{} {
-	return map[string]interface{}{
-		"threshold":   info.Threshold,
-		"total":       info.Total,
-		"share_count": info.ShareCount,
-	}
-}
-
-// rootTokenToMap renders a RootTokenInfo as the JSON wire shape shared with
-// handlers_barrier.go.
-func rootTokenToMap(info *service.RootTokenInfo) map[string]interface{} {
-	resp := map[string]interface{}{
-		"token": info.Token,
-	}
-	if !info.CreatedAt.IsZero() {
-		resp["created_at"] = info.CreatedAt.UTC().Format(barrierTimeFormat)
-	}
-	return resp
-}
+// Every barrier tool answers with go-qrdb's transport response as it is: its
+// JSON tags are the wire shape REST and go-qrdb's own MCP tools serve, so no
+// local mapping can drop or reformat a field (#1559, go-quicbaas#405).
 
 // credentialArg reads the barrier credential argument name and copies it into
 // a slice the caller wipes after use. It is the one place MCP turns a

@@ -14,10 +14,14 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,9 +29,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
+	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
 // testTrustDomain is the SPIFFE trust domain these tests configure. First-boot
@@ -80,6 +86,11 @@ func createTestConfig(t *testing.T) *config.Config {
 	// os.MkdirTemp so the testing package reclaims it even if a test mutates
 	// cfg.Storage.DataDir and cleanupTestData's safety guard declines to remove
 	// the mutated path.
+	//
+	// Registered before the first t.TempDir so it runs after the testing
+	// package removes this test's temp dirs: a CA or KMS the test left
+	// running on them is released rather than reused by a later test.
+	t.Cleanup(func() { releaseRemovedXKMSKeyStore(t) })
 	tempDir := t.TempDir()
 
 	// Get free ports for testing to avoid conflicts. Drawn in ONE call so the
@@ -101,6 +112,11 @@ func createTestConfig(t *testing.T) *config.Config {
 	cfg.Vector.StoragePath = filepath.Join(tempDir, "vector")
 	cfg.TimeSeries.StoragePath = filepath.Join(tempDir, "timeseries")
 	cfg.Server.Host = "127.0.0.1"
+	// The embedded node serves server.unix.socket under network serving, so
+	// the default path ($HOME/quicbaas.sock) would make parallel tests that
+	// start a node collide on one socket. Give each test its own short path
+	// (sun_path is limited to ~104 bytes, too short for t.TempDir()).
+	cfg.Server.Unix.Socket = filepath.Join(shortSocketDir(t), "q.sock")
 	cfg.Server.REST.Port = httpPort
 	cfg.Server.GRPC.Port = grpcPort
 	cfg.Raft.NodeID = 1
@@ -164,10 +180,72 @@ func cleanupTestData(t *testing.T, cfg *config.Config) {
 	if err := os.RemoveAll(tempDir); err != nil {
 		t.Logf("Warning: failed to cleanup test data: %v", err)
 	}
+
+	releaseRemovedXKMSKeyStore(t)
+}
+
+// releaseRemovedXKMSKeyStore drops the global xkms service when a backend's
+// key store directory no longer exists. A test that starts the CA or KMS
+// without Shutdown leaves the service bound to its own temp dirs, and once
+// those are removed a later test's KMS key-name scan would list the deleted
+// store. A service whose key stores still exist is left alone.
+//
+// Only a sequential test releases it. Sequential tests never overlap another
+// test, while parallel tests share the global: resetting or closing it under
+// one of them makes that test's next xkms call fail.
+func releaseRemovedXKMSKeyStore(t *testing.T) {
+	if testRunsInParallel(t) || !dbxkms.IsInitialized() {
+		return
+	}
+	for _, backend := range dbxkms.Backends() {
+		if _, err := dbxkms.ListKeys(context.Background(), backend); errors.Is(err, fs.ErrNotExist) {
+			dbxkms.Reset()
+			return
+		}
+	}
+}
+
+// testRunsInParallel reports whether t or any test above it called
+// t.Parallel. The testing package keeps that in unexported fields; if a Go
+// release renames them, t is treated as parallel so the shared xkms service
+// is never touched.
+func testRunsInParallel(t *testing.T) bool {
+	c := reflect.ValueOf(t).Elem().FieldByName("common")
+	for c.IsValid() && c.Kind() == reflect.Struct {
+		flag := c.FieldByName("isParallel")
+		parent := c.FieldByName("parent")
+		if !flag.IsValid() || flag.Kind() != reflect.Bool || !parent.IsValid() || parent.Kind() != reflect.Pointer {
+			return true
+		}
+		if flag.Bool() {
+			return true
+		}
+		if parent.IsNil() {
+			return false
+		}
+		c = parent.Elem()
+	}
+	return true
 }
 
 // withTempServer creates a server with test configuration and temp directories.
 // It automatically cleans up on test completion.
+// useMemoryCatalogKV makes startCatalogManager build its catalog on a fresh
+// in-memory KV, for tests that start object storage on a server with no qrdb
+// node. The previous seam is restored when the test ends.
+func useMemoryCatalogKV(t *testing.T) {
+	t.Helper()
+	seamMu.Lock()
+	orig := newCatalogKV
+	newCatalogKV = func(_ *Server) (catalog.KV, error) { return catalog.NewMemoryKV(), nil }
+	seamMu.Unlock()
+	t.Cleanup(func() {
+		seamMu.Lock()
+		newCatalogKV = orig
+		seamMu.Unlock()
+	})
+}
+
 func withTempServer(t *testing.T) *Server {
 	t.Helper()
 	cfg := createTestConfig(t)

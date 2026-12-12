@@ -18,18 +18,43 @@
 // and quicbaas_orchestrator_* tools through one shared McpSession
 // (mcp_rpc.ts). A request argument a tool does not read, or a verb the server
 // has no tool for, is refused with TransportNotSupportedError rather than
-// silently dropped. The remaining families still throw McpNotImplementedError.
+// silently dropped. The remaining families reject every verb with
+// TransportNotSupportedError (see mcpUnsupported).
 //
 // MCP endpoint convention: config.mcp.endpoint (e.g. "http://localhost:8081/mcp")
 
 import type {
   AuthClient,
+  BackupClient,
   BarrierClient,
   CeremonyClient,
   Client,
+  ClusterClient,
   ConnectionClient,
+  DataClient,
+  IAMClient,
+  KMSClient,
+  ObjectsClient,
   OrchestratorClient,
+  SecretsClient,
+  SSHAuthorizedKeysClient,
+  SSHClient,
+  SSHKeysClient,
+  SSHKnownHostsClient,
+  TenantBarrierClient,
+  TimeSeriesClient,
+  VectorsClient,
 } from './interfaces.js';
+import type { AgentsClient } from './agents.js';
+import type { CAClient } from './ca.js';
+import type { CryptoClient } from './crypto.js';
+import type { DEKClient } from './dek.js';
+import type { DynamicSecretsClient } from './dynamicsecrets.js';
+import type { EmbeddingsClient } from './embedding_sdk.js';
+import type { MessagingClient } from './messaging_sdk.js';
+import type { RAGClient } from './rag.js';
+import type { SchedulerClient } from './scheduler_sdk.js';
+import type { TrustClient } from './trust.js';
 import type {
   AgentBackendInfo,
   JobRunnerInfo,
@@ -142,6 +167,20 @@ import type {
   UpdateAccountResponse,
 } from './accounts.js';
 import type {
+  EffectivePrompt,
+  GetPromptRequest,
+  ListPromptsRequest,
+  ListPromptsResponse,
+  PromptAddress,
+  PromptDiff,
+  PromptHistory,
+  PromptRecord,
+  PromptsClient,
+  PutPromptRequest,
+  ResetPromptRequest,
+  RollbackPromptRequest,
+} from './prompts.js';
+import type {
   CreateProjectRequest,
   CreateProjectResponse,
   DeleteProjectResponse,
@@ -172,6 +211,7 @@ import type {
   Adoption,
 } from './sdlc.js';
 import { McpSession } from './mcp_rpc.js';
+import { unsupportedClient } from './unsupported.js';
 import {
   adoptPage,
   type ProjectPageParams,
@@ -188,6 +228,12 @@ import {
 import { QuicBaaSError, DeployNotSupportedError, McpError, TransportNotSupportedError } from './errors.js';
 import { requireTLSForSOPIN } from './so_pin.js';
 
+
+// mcpUnsupported is the reason a family this SDK has not wired to the server's
+// MCP tools gives when one of its verbs is called: the family stays a typed
+// client whose every verb rejects with TransportNotSupportedError, never null,
+// so the caller learns which transport to use instead.
+const mcpUnsupported = "this SDK does not wire this family to the server's MCP tools yet; use the rest transport";
 
 // McpNotImplementedError is thrown by all methods until the MCP protocol
 // client is wired into this file.
@@ -884,7 +930,7 @@ export class McpBarrierClient implements BarrierClient {
       threshold: req.threshold,
       total_shares: req.total_shares,
     });
-    return { shares: reply.shares ?? [], threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0 };
+    return { threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0, share_count: reply.share_count ?? 0 };
   }
 
   async unsealWithShare(req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> {
@@ -897,20 +943,24 @@ export class McpBarrierClient implements BarrierClient {
 
   // Like initializeShamir, the rekey tool reports the new quorum but no shares.
   async rekey(req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> {
+    requireTLSForSOPIN('mcp', this.session.endpoint, req.so_pin);
     const reply = await this.session.callTool<Partial<BarrierRekeyResponse>>('qrdb_barrier_rekey', {
       threshold: req.threshold,
       total: req.total,
+      ...(req.so_pin ? { so_pin: req.so_pin } : {}),
     });
-    return { shares: reply.shares ?? [], threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0 };
+    return { threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0, share_count: reply.share_count ?? 0 };
   }
 
   // The recovery tool reports the quorum but never the recovery keys.
   async generateRecoveryKeys(req: BarrierGenerateRecoveryKeysRequest): Promise<BarrierRecoveryKeysResponse> {
+    requireTLSForSOPIN('mcp', this.session.endpoint, req.so_pin);
     const reply = await this.session.callTool<Partial<BarrierRecoveryKeysResponse>>('qrdb_barrier_recovery_generate', {
       threshold: req.threshold,
       total: req.total,
+      ...(req.so_pin ? { so_pin: req.so_pin } : {}),
     });
-    return { keys: reply.keys ?? [], threshold: reply.threshold ?? 0, total: reply.total ?? 0 };
+    return { threshold: reply.threshold ?? 0, total: reply.total ?? 0, share_count: reply.share_count ?? 0 };
   }
 
   async recoverWithKeys(req: BarrierRecoverWithKeysRequest): Promise<void> {
@@ -1302,61 +1352,98 @@ export class McpAccountsClient implements AccountsClient {
   }
 }
 
+// McpPromptsClient carries the prompts family over the server's prompt_*
+// tools (pkg/api/mcp/prompt_tools.go). Each tool reads the request's JSON
+// fields flat, as the Go SDK's MCP prompt handler sends them.
+export class McpPromptsClient implements PromptsClient {
+  private readonly session: McpSession;
+
+  constructor(session: McpSession) {
+    this.session = session;
+  }
+
+  async listPrompts(req: ListPromptsRequest): Promise<ListPromptsResponse> {
+    return this.session.callTool('prompt_list', { ...req });
+  }
+
+  async getPrompt(req: GetPromptRequest): Promise<PromptRecord> {
+    return this.session.callTool('prompt_get', { ...req });
+  }
+
+  async getEffectivePrompt(addr: PromptAddress): Promise<EffectivePrompt> {
+    return this.session.callTool('prompt_effective', { ...addr });
+  }
+
+  async diffPrompt(addr: PromptAddress): Promise<PromptDiff> {
+    return this.session.callTool('prompt_diff', { ...addr });
+  }
+
+  async getPromptHistory(addr: PromptAddress): Promise<PromptHistory> {
+    return this.session.callTool('prompt_history', { ...addr });
+  }
+
+  async putPrompt(req: PutPromptRequest): Promise<PromptRecord> {
+    return this.session.callTool('prompt_put', { ...req });
+  }
+
+  async rollbackPrompt(req: RollbackPromptRequest): Promise<PromptRecord> {
+    return this.session.callTool('prompt_rollback', { ...req });
+  }
+
+  async resetPrompt(req: ResetPromptRequest): Promise<PromptRecord> {
+    return this.session.callTool('prompt_reset', { ...req });
+  }
+}
+
 export class McpClient implements Client {
   readonly connection: ConnectionClient;
   readonly orchestrator: OrchestratorClient;
   readonly auth: AuthClient;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly data: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly vectors: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly timeseries: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly objects: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly rag: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly embeddings: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly messaging: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly scheduler: any = null;
+  readonly data = unsupportedClient<DataClient>('mcp', 'data', mcpUnsupported);
+  readonly vectors = unsupportedClient<VectorsClient>('mcp', 'vectors', mcpUnsupported);
+  readonly timeseries = unsupportedClient<TimeSeriesClient>('mcp', 'timeseries', mcpUnsupported);
+  readonly objects = unsupportedClient<ObjectsClient>('mcp', 'objects', mcpUnsupported);
+  readonly rag = unsupportedClient<RAGClient>('mcp', 'rag', mcpUnsupported);
+  readonly embeddings = unsupportedClient<EmbeddingsClient>('mcp', 'embeddings', mcpUnsupported);
+  readonly messaging = unsupportedClient<MessagingClient>('mcp', 'messaging', mcpUnsupported);
+  readonly scheduler = unsupportedClient<SchedulerClient>('mcp', 'scheduler', mcpUnsupported);
   readonly projects: ProjectsClient;
   readonly sdlc: SdlcClient;
   readonly accounts: AccountsClient;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly agents: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly iam: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly kms: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly secrets: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly ca: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly trust: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly crypto: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly dek: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly dynamicSecrets: any = null;
+  readonly prompts: PromptsClient;
+  readonly agents = unsupportedClient<AgentsClient>('mcp', 'agents', mcpUnsupported);
+  readonly iam = unsupportedClient<IAMClient>('mcp', 'iam', mcpUnsupported);
+  readonly kms = unsupportedClient<KMSClient>('mcp', 'kms', mcpUnsupported);
+  readonly secrets = unsupportedClient<SecretsClient>('mcp', 'secrets', mcpUnsupported);
+  readonly ca = unsupportedClient<CAClient>('mcp', 'ca', mcpUnsupported);
+  readonly trust = unsupportedClient<TrustClient>('mcp', 'trust', mcpUnsupported);
+  readonly crypto = unsupportedClient<CryptoClient>('mcp', 'crypto', mcpUnsupported);
+  readonly dek = unsupportedClient<DEKClient>('mcp', 'dek', mcpUnsupported);
+  readonly entities = unsupportedClient<Client['entities']>('mcp', 'entities', mcpUnsupported);
+  readonly attestation = unsupportedClient<Client['attestation']>('mcp', 'attestation', mcpUnsupported);
+  readonly xkmsKeys = unsupportedClient<Client['xkmsKeys']>('mcp', 'xkmsKeys', mcpUnsupported);
+  readonly piv = unsupportedClient<Client['piv']>('mcp', 'piv', mcpUnsupported);
+  readonly xkms = unsupportedClient<Client['xkms']>('mcp', 'xkms', mcpUnsupported);
+  readonly clusterNodes = unsupportedClient<Client['clusterNodes']>('mcp', 'clusterNodes', mcpUnsupported);
+  readonly kmsAdmin = unsupportedClient<Client['kmsAdmin']>('mcp', 'kmsAdmin', mcpUnsupported);
+  readonly objectStorageAdmin = unsupportedClient<Client['objectStorageAdmin']>('mcp', 'objectStorageAdmin', mcpUnsupported);
+  readonly parameters = unsupportedClient<Client['parameters']>('mcp', 'parameters', mcpUnsupported);
+  readonly vectorAdmin = unsupportedClient<Client['vectorAdmin']>('mcp', 'vectorAdmin', mcpUnsupported);
+  readonly xkmsFido2 = unsupportedClient<Client['xkmsFido2']>('mcp', 'xkmsFido2', mcpUnsupported);
+  readonly registry = unsupportedClient<Client['registry']>('mcp', 'registry', mcpUnsupported);
+  readonly cache = unsupportedClient<Client['cache']>('mcp', 'cache', mcpUnsupported);
+  readonly dynamicSecrets = unsupportedClient<DynamicSecretsClient>('mcp', 'dynamicSecrets', mcpUnsupported);
   readonly barrier: BarrierClient;
-  // Per-tenant barrier is a REST-only surface; non-REST transports stub it.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly tenantBarrier: any = null;
+  readonly tenantBarrier = unsupportedClient<TenantBarrierClient>('mcp', 'tenantBarrier', mcpUnsupported);
   readonly ceremony: CeremonyClient;
-  // cluster status/management is exposed over the REST transport; not wired here.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly cluster: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly seal: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly sshKeys: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly ssh: any = null;
+  readonly cluster = unsupportedClient<ClusterClient>('mcp', 'cluster', mcpUnsupported);
+  readonly backups = unsupportedClient<BackupClient>('mcp', 'backups', mcpUnsupported);
+  readonly sshKeys = unsupportedClient<SSHKeysClient>('mcp', 'sshKeys', mcpUnsupported);
+  readonly ssh: SSHClient = {
+    keys: this.sshKeys,
+    knownHosts: unsupportedClient<SSHKnownHostsClient>('mcp', 'ssh.knownHosts', mcpUnsupported),
+    authorized: unsupportedClient<SSHAuthorizedKeysClient>('mcp', 'ssh.authorized', mcpUnsupported),
+  };
 
   constructor(endpoint: string, config: ClientConfig = {}) {
     this.connection = new McpConnectionClient(endpoint);
@@ -1364,6 +1451,7 @@ export class McpClient implements Client {
     this.projects = new McpProjectsClient(session);
     this.sdlc = new McpSdlcClient(session);
     this.accounts = new McpAccountsClient(session);
+    this.prompts = new McpPromptsClient(session);
     this.orchestrator = new McpOrchestratorClient(session);
     this.auth = new McpAuthClient();
     this.barrier = new McpBarrierClient(session);

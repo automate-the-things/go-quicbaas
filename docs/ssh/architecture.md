@@ -41,10 +41,13 @@ sign locally". That asymmetry is the whole design.
   the SSH resources — known hosts, authorized-keys lines — are not crypto
   operations and have nowhere to live in such a surface. Generic signing is
   `../kms/`'s; this feature is the SSH-shaped surface on top.
-- **An SSH jump host.** `Session().Dial` and `Console` are deliberately
-  unimplemented. Making the vault a jump host would put an interactive shell
-  path inside the process holding every key, which is the opposite of what the
-  key store is for. This is a stated non-goal, not a gap.
+- **An SSH jump host.** Making the vault a jump host would put an interactive
+  shell path inside the process holding every key, which is the opposite of
+  what the key store is for. `Session().Dial` therefore dials from the
+  caller's own process, as go-xkms's does: the server only signs digests
+  (`Keys().Signer`) and serves host pins (`KnownHosts().Callback`); the SSH
+  byte stream never reaches it. `Console` stays unimplemented: it needs a
+  persistent byte stream no QuicBaaS transport carries.
 
 ## Component boundaries
 
@@ -74,7 +77,9 @@ quicbaasd composes the go-xkms embedded SSH client the way xkmsd does
   on that registered xkms crypto backend (software, tpm2, pkcs11, cloud). A
   hardware-backed private key never leaves the device.
 - **`xkms.url`**, when set, replaces all of this with the REST client for a
-  remote xkmsd, which holds the keys in its own sealed storage.
+  remote xkmsd, which holds the keys in its own sealed storage. This remote
+  client serves SSH only; one client for every go-xkms operation is SPEC row
+  `remote-xkms`.
 
 **Fail closed.** A node whose seal is disabled has no barrier and so no SSH
 key store. Every SSH verb returns `SSHNotConfiguredError` (HTTP 503), and boot
@@ -150,8 +155,9 @@ handshake's signature is produced by the server.
 
 ## What this feature deliberately does not do
 
-- **No interactive SSH.** No `Dial`, no `Console`, no port forwarding. The vault
-  is not a jump host.
+- **No server-side SSH.** The server never terminates or relays an SSH
+  connection: `Session().Dial` connects from the caller's process, and there
+  is no `Console` and no port forwarding. The vault is not a jump host.
 - **No agent forwarding.** There is no `ssh-agent` protocol surface.
 - **No key rotation policy engine.** Rotation is generate-plus-redistribute,
   driven by the operator. Automatic rotation belongs to `../kms/` for the key

@@ -186,6 +186,37 @@ func TestAdminTarget_TenantCallerNamesOnlyItself(t *testing.T) {
 	assert.Equal(t, caller, ctx)
 }
 
+// TestDataTarget_SystemCallerIsRefusedATenantsData proves the system
+// principal, which AdminTarget lets manage the tenant a URL names, is refused
+// a read of that tenant's data.
+func TestDataTarget_SystemCallerIsRefusedATenantsData(t *testing.T) {
+	system := WithSystem(context.Background())
+	ctx, tenantID, err := DataTarget(system, "op", "acme")
+	cross := requireForbidden[*CrossTenantError](t, err)
+	assert.Equal(t, SystemTenantID, cross.CallerTenant)
+	assert.Equal(t, "acme", cross.TargetTenant)
+	assert.Empty(t, tenantID)
+	assert.Equal(t, system, ctx)
+
+	_, managed, err := AdminTarget(system, "op", "acme")
+	require.NoError(t, err)
+	assert.Equal(t, "acme", managed, "the system principal still manages the named tenant")
+}
+
+func TestDataTarget_TenantCallerReadsItsOwnTenant(t *testing.T) {
+	ctx, tenantID, err := DataTarget(WithTenant(context.Background(), "acme"), "op", "acme")
+	require.NoError(t, err)
+	assert.Equal(t, "acme", tenantID)
+	bound, err := FromContext(ctx, "op")
+	require.NoError(t, err)
+	assert.Equal(t, "acme", bound)
+
+	_, _, err = DataTarget(WithTenant(context.Background(), "acme"), "op", "other")
+	requireForbidden[*CrossTenantError](t, err)
+	_, _, err = DataTarget(context.Background(), "op", "acme")
+	requireForbidden[*MissingTenantError](t, err)
+}
+
 func TestAdminTarget_RefusesAnUnboundCallerWhateverItNames(t *testing.T) {
 	for _, requested := range []string{"", "acme", SystemTenantID} {
 		_, tenantID, err := AdminTarget(context.Background(), "op", requested)

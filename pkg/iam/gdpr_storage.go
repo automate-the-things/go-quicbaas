@@ -490,6 +490,11 @@ func (m *MemoryDeletionStorage) CreateDeletionRequest(ctx context.Context, opts 
 	if opts.RequestedBy == 0 {
 		return nil, NewIAMError(ErrDeletionInvalid, "iam.deletion.create", "requested_by is required", nil)
 	}
+	// The manager applies the default and the bound before it calls here;
+	// the store refuses a value outside them from any other caller.
+	if opts.GracePeriodDays < 0 || opts.GracePeriodDays > MaxGracePeriodDays {
+		return nil, newGracePeriodOutOfRangeError("iam.deletion.create", opts.GracePeriodDays)
+	}
 
 	// Generate unique ID
 	id, err := generateDeletionID()

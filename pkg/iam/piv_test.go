@@ -414,6 +414,42 @@ func TestPIVActivator_EnrollFailureAfterRedeemFailsTyped(t *testing.T) {
 	}
 }
 
+func TestPIVActivator_FailureAfterRedeemIsReplayUnsafe(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("factor_store_failure", func(t *testing.T) {
+		rt := newPIVRollbackTest(t, newMockUserStorage(), nil)
+		rt.factors.addErr = errors.New("factor store down")
+		_, certPEM := rt.leaf(t)
+		err := rt.act.Activate(ctx, "t1", rt.token, certPEM)
+		if err == nil || !IsReplayUnsafe(err) {
+			t.Fatalf("IsReplayUnsafe(%v) = false, want true after the redeem", err)
+		}
+	})
+
+	t.Run("update_failure", func(t *testing.T) {
+		users := &flakyUpdateUserStorage{mockUserStorage: newMockUserStorage(), failUpdate: true}
+		rt := newPIVRollbackTest(t, users, nil)
+		_, certPEM := rt.leaf(t)
+		err := rt.act.Activate(ctx, "t1", rt.token, certPEM)
+		if err == nil || !IsReplayUnsafe(err) {
+			t.Fatalf("IsReplayUnsafe(%v) = false, want true after the redeem", err)
+		}
+	})
+
+	t.Run("foreign_certificate_before_redeem", func(t *testing.T) {
+		rt := newPIVRollbackTest(t, newMockUserStorage(), nil)
+		foreign, foreignPEM := rt.leaf(t)
+		if _, err := rt.act.enrollLoginFactor(ctx, "t1", 2, foreign); err != nil {
+			t.Fatalf("enroll the certificate for user 2: %v", err)
+		}
+		err := rt.act.Activate(ctx, "t1", rt.token, foreignPEM)
+		if err == nil || IsReplayUnsafe(err) {
+			t.Fatalf("IsReplayUnsafe(%v) = true, want false before the redeem", err)
+		}
+	})
+}
+
 // TestPIVActivator_TenantlessActivateKeepsPreexistingFactor covers an
 // activation arriving on a tenantless context (gRPC or embedded, before
 // authentication) for a certificate already enrolled as the user's factor: it
@@ -1268,4 +1304,41 @@ func TestPIVActivator_UserNotPending(t *testing.T) {
 	if !errors.Is(err, ErrUserNotPending) {
 		t.Fatalf("expected ErrUserNotPending, got %v", err)
 	}
+}
+
+// TestPIVActivator_ActivateUserReportsInvitedUser covers the ID ActivateUser
+// returns: the invited user's on success, read from the invite it resolved
+// before consuming it, and zero on a refused activation, which writes nothing.
+func TestPIVActivator_ActivateUserReportsInvitedUser(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("success", func(t *testing.T) {
+		rt := newPIVRollbackTest(t, newMockUserStorage(), nil)
+		_, certPEM := rt.leaf(t)
+
+		userID, err := rt.act.ActivateUser(ctx, "t1", rt.token, certPEM)
+		if err != nil {
+			t.Fatalf("ActivateUser: %v", err)
+		}
+		if userID != 1 {
+			t.Errorf("user ID = %d, want the invited user 1", userID)
+		}
+		rt.assertInviteUsed(t, true)
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		rt := newPIVRollbackTest(t, newMockUserStorage(), nil)
+		otherCA, otherKey := pivTestCA(t)
+		_, untrustedPEM := pivTestLeaf(t, otherCA, otherKey, true)
+
+		userID, err := rt.act.ActivateUser(ctx, "t1", rt.token, untrustedPEM)
+		if !errors.Is(err, ErrPIVCertRejected) {
+			t.Fatalf("ActivateUser: err = %v, want ErrPIVCertRejected", err)
+		}
+		if userID != 0 {
+			t.Errorf("user ID = %d, want 0 for a refused activation", userID)
+		}
+		rt.assertNotActivated(t)
+		rt.assertInviteUsed(t, false)
+	})
 }

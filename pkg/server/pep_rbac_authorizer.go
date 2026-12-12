@@ -36,6 +36,9 @@ import (
 // client.
 type qrdbPEPRBACAuthorizer struct {
 	server *Server
+	// rbac is nil in production: Authorize resolves the node's RBAC client
+	// on every call. A test sets it to a double.
+	rbac qrdbtransport.RBACClient
 }
 
 // newQRDBPEPRBACAuthorizer builds the RBAC fallback authorizer PEPService /
@@ -63,6 +66,9 @@ func (e *QRDBNodeClientUnavailableError) Error() string {
 // system-tenant cross-scope rule, and the same SO deny-list every other
 // qrdb-fronted authorization path observes.
 func (a *qrdbPEPRBACAuthorizer) Authorize(ctx context.Context, subject *iam.Subject, resource, action string) error {
+	if a.rbac != nil {
+		return a.rbac.Authorize(ctx, subjectToQRDBIdentity(subject), resource, action)
+	}
 	node := a.server.GetQRDBNodeClient()
 	if node == nil {
 		return &QRDBNodeClientUnavailableError{}
@@ -70,6 +76,29 @@ func (a *qrdbPEPRBACAuthorizer) Authorize(ctx context.Context, subject *iam.Subj
 	identity := subjectToQRDBIdentity(subject)
 	return node.RBAC().Authorize(ctx, identity, resource, action)
 }
+
+// AllowedBy implements iam.AllowAttributor: it names the ABAC policy and
+// rule that grant subject the action on resource in ctx's tenant, from the
+// policy set the last ABAC sync loaded. Empty strings mean no ABAC rule
+// grants it (an RBAC grant, or no sync has loaded policies yet).
+func (a *qrdbPEPRBACAuthorizer) AllowedBy(ctx context.Context, subject *iam.Subject, resource, action string) (string, string) {
+	return a.server.abacAllowAttribution.Load().allowedBy(ctx, subjectToABACIdentity(subject), resource, action)
+}
+
+// AuthorizeAttributed decides the request and names the policy behind an
+// allow against one policy set: it holds the ABAC policy read lock across
+// both, so an ABAC sync cannot replace the set between them.
+func (a *qrdbPEPRBACAuthorizer) AuthorizeAttributed(ctx context.Context, subject *iam.Subject, resource, action string) (string, string, error) {
+	a.server.abacPolicyMu.RLock()
+	defer a.server.abacPolicyMu.RUnlock()
+	if err := a.Authorize(ctx, subject, resource, action); err != nil {
+		return "", "", err
+	}
+	policy, rule := a.AllowedBy(ctx, subject, resource, action)
+	return policy, rule, nil
+}
+
+var _ iam.AttributedAuthorizer = (*qrdbPEPRBACAuthorizer)(nil)
 
 // subjectToQRDBIdentity projects an iam.Subject onto the qrdb transport's
 // Identity contract: ID -> Subject, TenantID (falling back to the legacy

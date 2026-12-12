@@ -154,7 +154,21 @@ import (
 // PLUS 8 for the prompt store's verbs (/api/v1/prompts/{set}[/{name}...],
 // handlers_prompt.go, go-quicbaas#805) under prompts:read, prompts:history
 // and prompts:write.
-const baseRouteTableSize = 672
+// PLUS 5 for the fleet placement specs (/api/v1/fleet/placements[/{name}
+// [/drift]], handlers_fleet_placement.go, go-quicbaas#1681) under
+// placement:read and placement:manage.
+// PLUS 2 for the fleet placement consents (GET /api/v1/fleet/placement-consents
+// and POST .../{id}/answer) under placement:read and placement:consent.
+// PLUS 1 for the batch execute verb (POST /api/v1/batch/execute,
+// handlers.go HandleBatchExecute) under batch:execute.
+// PLUS 2 for the scheduler's remote handlers (/api/v1/scheduler/remote-runs
+// and /remote-runs/complete, handlers_scheduler_remote.go, go-quicbaas#1955)
+// under scheduler:read and scheduler:trigger.
+// PLUS 1 for the capabilities report (GET /api/v1/server/capabilities,
+// handlers_capabilities.go), authenticated with no RBAC permission.
+// PLUS 1 for the namespace-less vector index progress poll
+// (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
+const baseRouteTableSize = 684
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
@@ -342,6 +356,10 @@ func TestRoutes_SessionRoutes(t *testing.T) {
 		// go-quicbaas#990). Its end-to-end authorization is pinned in
 		// pkg/apimodule module_barrier_enable_encryption_authz_test.go.
 		"POST /v1/barrier/enable-encryption": {},
+		// The capabilities report (handlers_capabilities.go): any
+		// authenticated caller reads which subsystems this server serves
+		// and has configured, so no RBAC permission applies.
+		"GET /api/v1/server/capabilities": {},
 	}
 	got := map[string]struct{}{}
 	for _, spec := range Routes() {

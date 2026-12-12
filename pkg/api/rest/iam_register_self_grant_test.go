@@ -16,10 +16,13 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -85,6 +88,49 @@ func TestRegisterSelfFinish_GrantsAdminAndDefaultRoleIDs(t *testing.T) {
 	}
 }
 
+// TestRegisterSelfFinish_SessionTokenCarriesGrantedRoles checks that the
+// registrant's session is minted after the role grant: the access token's
+// Roles claim carries the tenant's admin role ID and the default role ID.
+func TestRegisterSelfFinish_SessionTokenCarriesGrantedRoles(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		defaultRole string
+		want        []string
+	}{
+		{"configured default role", "Auditor", []string{qrdbsdk.RoleNameAdmin, "auditor"}},
+		{"default role is Admin", "Admin", []string{qrdbsdk.RoleNameAdmin}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, svc := selfRegFixture(t, config.IAMSelfServiceRegistrationConfig{
+				Enabled:               true,
+				DefaultRole:           tc.defaultRole,
+				AllowedIsolationModes: []string{config.TenantIsolationKeyspace},
+				DefaultIsolationMode:  config.TenantIsolationKeyspace,
+			})
+
+			sessionID := selfRegBegin(t, handler, "Grant Co", "grace@grant.example")
+			w := selfRegFinish(t, handler, sessionID)
+			require.Equal(t, http.StatusOK, w.Code, "finish body: %s", w.Body.String())
+
+			var resp SelfRegisterFinishResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			require.NotEmpty(t, resp.AccessToken)
+
+			claims, err := svc.provider.ValidateAccessToken(context.Background(), resp.AccessToken)
+			require.NoError(t, err)
+
+			want := make([]string, 0, len(tc.want))
+			for _, name := range tc.want {
+				role, err := svc.store.GetRoleByName(context.Background(), "grant-co", name)
+				require.NoError(t, err, "tenant grant-co carries no built-in role %q", name)
+				want = append(want, role.ID)
+			}
+			assert.ElementsMatch(t, want, claims.Roles,
+				"the session token must carry the role IDs granted at registration")
+		})
+	}
+}
+
 func TestRegisterSelfFinish_RoleGrantFailureRefusesRegistration(t *testing.T) {
 	handler, svc := selfRegFixture(t, config.IAMSelfServiceRegistrationConfig{
 		Enabled:               true,
@@ -109,6 +155,140 @@ func TestRegisterSelfFinish_RoleGrantFailureRefusesRegistration(t *testing.T) {
 	_, err := svc.store.GetUserByEmail(context.Background(), "bare-co", "bob@bare.example")
 	assert.True(t, iam.IsUserNotFound(err),
 		"the account must be deleted when its roles cannot be granted, got %v", err)
+}
+
+// rereadFaultUserStorage fails the first user read after a role grant has
+// been written, which is RegisterSelfFinish's post-grant re-read when the only
+// grant is Admin. It records the context state of the cleanup's writes.
+type rereadFaultUserStorage struct {
+	iam.UserStorage
+	mu             sync.Mutex
+	armed, fired   bool
+	cancel         context.CancelFunc
+	cleanupCtxErrs []error
+}
+
+func (s *rereadFaultUserStorage) UpdateUser(ctx context.Context, user *iam.User) error {
+	if err := s.UserStorage.UpdateUser(ctx, user); err != nil {
+		return err
+	}
+	if len(user.Roles) > 0 {
+		s.mu.Lock()
+		s.armed = true
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+func (s *rereadFaultUserStorage) GetUser(ctx context.Context, tenantID string, userID uint64) (*iam.User, error) {
+	s.mu.Lock()
+	if s.armed {
+		s.armed = false
+		s.fired = true
+		cancel := s.cancel
+		s.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		return nil, errors.New("user store unavailable")
+	}
+	s.mu.Unlock()
+	return s.UserStorage.GetUser(ctx, tenantID, userID)
+}
+
+func (s *rereadFaultUserStorage) MarkUserDeleting(ctx context.Context, tenantID string, userID uint64) error {
+	s.mu.Lock()
+	s.cleanupCtxErrs = append(s.cleanupCtxErrs, ctx.Err())
+	s.mu.Unlock()
+	return s.UserStorage.MarkUserDeleting(ctx, tenantID, userID)
+}
+
+func (s *rereadFaultUserStorage) DeleteUser(ctx context.Context, tenantID string, userID uint64) error {
+	s.mu.Lock()
+	s.cleanupCtxErrs = append(s.cleanupCtxErrs, ctx.Err())
+	s.mu.Unlock()
+	return s.UserStorage.DeleteUser(ctx, tenantID, userID)
+}
+
+func selfRegFixtureWithFault(t *testing.T, cfg config.IAMSelfServiceRegistrationConfig) (*IAMHandler, *selfRegService, *rereadFaultUserStorage) {
+	t.Helper()
+	fault := &rereadFaultUserStorage{}
+	handler := setupSelfRegHandlerWithUserStorage(t, cfg, func(inner iam.UserStorage) iam.UserStorage {
+		fault.UserStorage = inner
+		return fault
+	})
+	svc, ok := handler.server.service.(*selfRegService)
+	require.True(t, ok, "expected selfRegService backing the handler")
+	return handler, svc, fault
+}
+
+// selfRegFinishCtx is selfRegFinish with the request bound to ctx.
+func selfRegFinishCtx(t *testing.T, handler *IAMHandler, ctx context.Context, sessionID string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, _ := json.Marshal(SelfRegisterFinishRequest{
+		SessionID:  sessionID,
+		Credential: map[string]interface{}{"id": "abc", "response": map[string]interface{}{}},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register/finish", bytes.NewReader(body)).WithContext(ctx)
+	w := httptest.NewRecorder()
+	handler.RegisterSelfFinish(w, req)
+	return w
+}
+
+func TestRegisterSelfFinish_RereadFailureRefusesRegistration(t *testing.T) {
+	cases := []struct {
+		name, tenant, slug, email string
+		cancelled                 bool
+	}{
+		{name: "the re-read fails", tenant: "Reread Co", slug: "reread-co", email: "rita@reread.example"},
+		{name: "the re-read fails after the client went away", tenant: "Reread Gone Co", slug: "reread-gone-co", email: "rita@reread.example", cancelled: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, svc, fault := selfRegFixtureWithFault(t, config.IAMSelfServiceRegistrationConfig{
+				Enabled:               true,
+				DefaultRole:           "Admin",
+				AllowedIsolationModes: []string{config.TenantIsolationKeyspace},
+				DefaultIsolationMode:  config.TenantIsolationKeyspace,
+			})
+
+			sessionID := selfRegBegin(t, handler, tc.tenant, tc.email)
+			ctx := context.Background()
+			if tc.cancelled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				defer cancel()
+				fault.mu.Lock()
+				fault.cancel = cancel
+				fault.mu.Unlock()
+			}
+			w := selfRegFinishCtx(t, handler, ctx, sessionID)
+
+			fault.mu.Lock()
+			fired := fault.fired
+			cleanupErrs := append([]error(nil), fault.cleanupCtxErrs...)
+			fault.mu.Unlock()
+			require.True(t, fired, "the post-grant re-read must be reached")
+
+			require.Equal(t, http.StatusInternalServerError, w.Code, "finish body: %s", w.Body.String())
+			assert.Contains(t, w.Body.String(), "registration could not read back the registered account")
+			assert.Empty(t, w.Header().Values("Set-Cookie"), "a refused registration must set no session cookie")
+
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			assert.NotContains(t, body, "access_token", "a refused registration must mint no token")
+			assert.NotContains(t, body, "refresh_token", "a refused registration must mint no token")
+
+			_, err := svc.store.GetUserByEmail(context.Background(), tc.slug, tc.email)
+			assert.True(t, iam.IsUserNotFound(err),
+				"the account must be deleted when it cannot be read back, got %v", err)
+
+			require.NotEmpty(t, cleanupErrs, "the account cleanup must run")
+			for i, cerr := range cleanupErrs {
+				assert.NoError(t, cerr, "cleanup write %d must run on a live context", i)
+			}
+		})
+	}
 }
 
 func TestGrantBuiltInRole(t *testing.T) {

@@ -317,7 +317,7 @@ func TestInviteActivationServiceFIDO2FinishRedeemFailure(t *testing.T) {
 		redeemErr: errInviteTestFailure,
 	}
 
-	if _, err := f.service().ActivateFIDO2Finish(context.Background(), "t1", "tok", map[string]interface{}{"id": "x"}); err != errInviteTestFailure {
+	if _, err := f.service().ActivateFIDO2Finish(context.Background(), "t1", "tok", map[string]interface{}{"id": "x"}); !errors.Is(err, errInviteTestFailure) || !iam.IsReplayUnsafe(err) {
 		t.Fatalf("err = %v, want the redeem failure", err)
 	}
 }
@@ -333,5 +333,101 @@ func TestInviteActivationServicePIVValidation(t *testing.T) {
 	}
 	if _, err := f.service().ActivatePIV(ctx, "t1", f.token, []byte("pem")); err != ErrInviteActivationPIVNotConfigured {
 		t.Errorf("no activator: err = %v, want ErrInviteActivationPIVNotConfigured", err)
+	}
+}
+
+var errInviteConsumed = errors.New("invite consumed")
+
+// consumableInviteStore holds one invite whose Lookup is refused once the
+// invite is consumed, as a real store refuses a redeemed invite.
+type consumableInviteStore struct {
+	record   iam.InviteRecord
+	token    string
+	consumed bool
+}
+
+func (s *consumableInviteStore) Create(context.Context, string, uint64, time.Duration) (string, *iam.InviteRecord, error) {
+	return "", nil, nil
+}
+
+func (s *consumableInviteStore) Lookup(_ context.Context, _ string, token string) (*iam.InviteRecord, error) {
+	if token != s.token || s.consumed {
+		return nil, errInviteConsumed
+	}
+	copied := s.record
+	return &copied, nil
+}
+
+func (s *consumableInviteStore) Redeem(ctx context.Context, tenantID, token string) (*iam.InviteRecord, error) {
+	record, err := s.Lookup(ctx, tenantID, token)
+	if err != nil {
+		return nil, err
+	}
+	s.consumed = true
+	return record, nil
+}
+
+// consumingPIVActivator consumes the invite on a successful activation, or
+// returns err without consuming it.
+type consumingPIVActivator struct {
+	store *consumableInviteStore
+	err   error
+}
+
+// ActivateUser resolves the invite, then consumes it, and returns the user ID
+// of the invite it resolved, as *iam.PIVActivator does.
+func (a *consumingPIVActivator) ActivateUser(ctx context.Context, tenantID, token string, _ []byte) (uint64, error) {
+	if a.err != nil {
+		return 0, a.err
+	}
+	record, err := a.store.Lookup(ctx, tenantID, token)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := a.store.Redeem(ctx, tenantID, token); err != nil {
+		return 0, err
+	}
+	return record.UserID, nil
+}
+
+func newConsumablePIVService(t *testing.T) (*inviteActivationService, *consumableInviteStore) {
+	t.Helper()
+	store := &consumableInviteStore{record: iam.InviteRecord{UserID: 42}, token: "tok"}
+	svc, ok := NewInviteActivationService(&inviteTestSource{invites: store}).(*inviteActivationService)
+	if !ok {
+		t.Fatal("NewInviteActivationService did not return *inviteActivationService")
+	}
+	return svc, store
+}
+
+func TestInviteActivationServicePIVReportsUserIDOfConsumedInvite(t *testing.T) {
+	svc, store := newConsumablePIVService(t)
+	ctx := context.Background()
+
+	got, err := svc.activatePIV(ctx, &consumingPIVActivator{store: store}, "t1", "tok", []byte("pem"))
+	if err != nil {
+		t.Fatalf("activatePIV: %v", err)
+	}
+	if !store.consumed {
+		t.Fatal("activator did not consume the invite")
+	}
+	if got == nil || got.UserID != 42 {
+		t.Fatalf("activation = %+v, want UserID 42", got)
+	}
+}
+
+func TestInviteActivationServicePIVActivatorFailure(t *testing.T) {
+	svc, store := newConsumablePIVService(t)
+	ctx := context.Background()
+
+	got, err := svc.activatePIV(ctx, &consumingPIVActivator{store: store, err: errInviteTestFailure}, "t1", "tok", []byte("pem"))
+	if !errors.Is(err, errInviteTestFailure) {
+		t.Fatalf("err = %v, want errInviteTestFailure", err)
+	}
+	if got != nil {
+		t.Fatalf("activation = %+v, want nil", got)
+	}
+	if store.consumed {
+		t.Fatal("failed activation consumed the invite")
 	}
 }

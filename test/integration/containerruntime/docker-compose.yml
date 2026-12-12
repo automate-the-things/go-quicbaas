@@ -1,17 +1,9 @@
 ##############################################################################
-# Container Runtime Integration Test Environment
-#
-#   registry   — local OCI registry the tests push their images to
-#   test       — privileged runner: pulls from the registry, unpacks with
-#                go.podman.io/storage and runs containers with libcontainer
-#
-# Usage:
-#   make integration-test-containerruntime
-##############################################################################
+############################################################################## Container runtime integration test environment.
 
 services:
   registry:
-    image: registry:2
+    image: registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
     networks:
       - containerruntime-net
     healthcheck:
@@ -40,8 +32,7 @@ networks:
   containerruntime-net:
     driver: bridge
 
-# Staged by `make stage-gomodauth` and emptied after the build
-# (docs/testing/private-modules.md).
+# Staged by `make stage-gomodauth` and emptied after the build.
 secrets:
   gomodauth:
     file: ${GOMODAUTH_ENV:-/tmp/quicbaas-gomodauth.env}

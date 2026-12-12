@@ -42,6 +42,18 @@ func TenantOperatorGRPCCredentials(t *testing.T) credentials.PerRPCCredentials {
 	return tenantOperatorAuth.grpcCredentials(t)
 }
 
+// TenantOperatorGRPCCredentialsAt is TenantOperatorGRPCCredentials with every
+// bearer logged in at loginURL, the REST endpoint of the node the client
+// calls.
+func TenantOperatorGRPCCredentialsAt(t *testing.T, loginURL string) credentials.PerRPCCredentials {
+	t.Helper()
+	creds, err := tenantOperatorAuth.newGRPCCredentialsAt(context.Background(), loginURL)
+	if err != nil {
+		t.Fatalf("%s gRPC credentials at %s: %v", tenantOperatorAuth.name, loginURL, err)
+	}
+	return creds
+}
+
 // NewTenantOperatorHTTPClient returns NewHTTPClient's client with every
 // request carrying the tenant operator's bearer of the first REST endpoint's
 // cluster.
@@ -54,6 +66,20 @@ func NewTenantOperatorHTTPClient(t *testing.T, timeout time.Duration) *http.Clie
 // test to fail, such as a probe that returns its error.
 func TenantOperatorHTTPClient(ctx context.Context, timeout time.Duration) (*http.Client, error) {
 	return tenantOperatorAuth.newHTTPClient(ctx, timeout)
+}
+
+// ExportTenantOperator returns the tenant and the PIV certificate and key of
+// the tenant operator enrolled for the cluster at baseURL, or an error when
+// none is enrolled.
+func ExportTenantOperator(baseURL string) (tenantID string, certPEM, keyPEM []byte, err error) {
+	return tenantOperatorAuth.export(baseURL)
+}
+
+// AdoptTenantOperator is for a later process of a multi-process proof, which
+// reuses an earlier process's tenant operator instead of enrolling a new one.
+// It adopts the operator under every REST endpoint, logging in at loginURL.
+func AdoptTenantOperator(loginURL, tenantID string, certPEM, keyPEM []byte) {
+	tenantOperatorAuth.adopt(GetRESTEndpoints(), loginURL, tenantID, certPEM, keyPEM)
 }
 
 // enrollTenantOperator has the system admin enrol a PIV user in this suite
@@ -72,7 +98,7 @@ func enrollTenantOperator(ctx context.Context, baseURL string) (*enrolledPrincip
 		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "system admin login", TenantID: tenantID, Cause: err}
 	}
 
-	userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, systemBearer)
+	userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantAdminPrincipal, systemBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
 	}

@@ -1,4 +1,4 @@
-# actionlint-template: v5 — fleet self-hosted runner labels for actionlint.
+# actionlint-template: v8 — fleet self-hosted runner labels for actionlint.
 # Source of truth: software/templates/github-actions/actionlint.yaml in the
 # automatethethings repo. Copy to <repo>/.github/actionlint.yaml.
 #
@@ -12,7 +12,7 @@
 # only, not policy.
 #
 # v2 (2026-09-05, go-truststrap #46): add `code-review-qwen`, the label of
-# the code-review runner (Gitea runner id 48), introduced with the label-driven
+# the GPU host's code-review Gitea runner (id 48), introduced with the label-driven
 # qwen review pilot. The runner was live and completing jobs while this
 # allowlist still omitted it, so actionlint correctly reported an unknown
 # runner and took `Lint` — and with it the whole staged gate — red on main.
@@ -32,11 +32,28 @@
 #
 # v5 (2026-10-18, ci-template v1.21): `bigdisk`, where the image job builds the
 # devcontainer images and runs the stages in them, and `ci-gate`, where CI Gate runs
-# (Company Agent m386). go-quicraft's ci.yml has used both since v1.18.
+# (Tenant Agent m386). go-quicraft's ci.yml has used both since v1.18.
 #
-# v6: `batch`, `bigdisk` and `ci-gate` removed. Every job that used them runs
-# on ubuntu-latest, and an allowlisted label that no workflow uses cannot
-# catch a typo of itself (see v3).
+# v6 (2026-10-20, Tenant Agent m867 (1), decision 96): `qwen`, where
+# code-review.yml's opencode review job runs, and `dells`, the label of the Dell
+# runners a repo's ci.yml may name. The ruling: fix the template, not the
+# project. The template ships every self-hosted label, so a repo copies it
+# verbatim and takes no per-project waiver; v6 also drops the one lab hostname
+# the v2 note named.
+#
+# v7 (2026-10-25, Tenant Agent m1258 (6)): `release`, the label of the
+# release-only runner. A release-only job names it in the server-conditional
+# form ci.yml uses for `bigdisk` and `ci-gate`,
+# `${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'release' }}`,
+# never plain `runs-on: release`, so a github.com copy still runs
+# (conventions/ci-standard.md §3).
+#
+# v8 (2026-11-14, ci-template v1.38, owner ruling 633, decision 219(d)):
+# comments only, the labels are v7's. A release or publish job names
+# `[self-hosted, linux, x64, release]` and its `if:` restricts it to a push
+# to main or a tag, or a workflow_dispatch on main; this replaces v7's
+# server-conditional form (conventions/ci-standard.md §3a). actionlint knows
+# self-hosted, linux and x64 without this list.
 #
 # Verify against the fleet, not against this comment:
 #   curl -sH "Authorization: token $TOK" \
@@ -51,3 +68,9 @@ self-hosted-runner:
     - codex-task
     - claude
     - code-review
+    - batch
+    - bigdisk
+    - ci-gate
+    - qwen  # the opencode review host (runs-on of review-opencode in code-review.yml)
+    - dells
+    - release

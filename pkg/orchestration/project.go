@@ -174,6 +174,12 @@ const (
 	// ProvisioningStateFailed means provisioning failed; see
 	// ProjectProvisioning.Error for the reason.
 	ProvisioningStateFailed ProjectProvisioningState = "failed"
+
+	// ProvisioningStateDeleting means a delete has begun tearing the
+	// workspace down. The record refuses every update from here, so a
+	// change cannot land on a project whose workspace is going; a retried
+	// delete proceeds from this state.
+	ProvisioningStateDeleting ProjectProvisioningState = "deleting"
 )
 
 // ProjectProvisioning tracks server-managed workspace provisioning on a

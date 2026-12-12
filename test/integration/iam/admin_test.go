@@ -160,21 +160,88 @@ func createTestAssignment(t *testing.T, cluster *testCluster, req AdminAssignmen
 	body, err := json.Marshal(req)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
-		cluster.httpEndpoint+"/api/v1/admin/assignments",
-		"application/json",
-		bytes.NewReader(body),
-	)
+	// A qrdb leader election answers a 503 with code leader_not_available
+	// (go-quicbaas#3006), so retry exactly that response with the suite's
+	// backoff instead of failing on the first attempt. Nothing else is
+	// retried: a timeout 503 (no code) may follow a grant that persisted,
+	// and replaying it would create the assignment twice.
+	backoff := &retryBackoff{delay: retryDelay}
+	status, respBody, _, err := postWithLeaderRetry(cluster.client,
+		cluster.httpEndpoint+"/api/v1/admin/assignments", body, maxRetries, backoff.wait)
 	require.NoError(t, err)
-	defer resp.Body.Close()
 
-	require.Equal(t, http.StatusCreated, resp.StatusCode, "Expected 201 Created for assignment creation")
+	if isLeaderNotAvailable(status, respBody) {
+		require.Failf(t, "assignment creation failed",
+			"still retryable after %d retries: last status %d: %s", maxRetries, status, string(respBody))
+	}
+	if status != http.StatusCreated {
+		require.Failf(t, "assignment creation failed",
+			"expected 201 Created, got %d: %s", status, string(respBody))
+	}
 
 	var result AdminAssignmentResponse
-	err = json.NewDecoder(resp.Body).Decode(&result)
-	require.NoError(t, err)
-
+	require.NoError(t, json.Unmarshal(respBody, &result))
 	return result
+}
+
+// maxFreshTenantAttempts bounds createFreshTenant's attempts.
+const maxFreshTenantAttempts = 4
+
+// createFreshTenant creates a tenant as the system admin and returns its ID.
+// Only an explicit leader loss (a 503 whose JSON body carries the code
+// "leader_not_available" and "retryable": true) is retried, and with a fresh
+// ID, never a replay: the server answers that code only for a failure that
+// left nothing behind, so it registers no cleanup. Any other 503 (a request
+// timeout among them) may follow a durable tenant: it fails t at once, names
+// the ID left in place and registers no cleanup. A best-effort delete is
+// registered only for the tenant this call created. Every other answer (a
+// 500, a 409, an undecodable body) fails t at once and registers no cleanup:
+// a tenant it did not create is never deleted.
+func createFreshTenant(t *testing.T, cluster *testCluster, name string) string {
+	t.Helper()
+
+	sys := cluster.asSystemAdmin()
+	backoff := &retryBackoff{delay: retryDelay}
+	var lastStatus int
+	var lastBody string
+	for attempt := 1; attempt <= maxFreshTenantAttempts; attempt++ {
+		if attempt > 1 {
+			backoff.wait()
+		}
+		tenantID := generateUniqueTenantID()
+
+		resp, err := sys.doHTTPRequest(http.MethodPost, "/api/v1/tenants", map[string]interface{}{
+			"id":   tenantID,
+			"name": name,
+		})
+		require.NoError(t, err, "create tenant %s", tenantID)
+		respBody, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		require.NoError(t, err, "read the create tenant %s response", tenantID)
+
+		switch resp.StatusCode {
+		case http.StatusOK, http.StatusCreated:
+			t.Cleanup(func() {
+				_ = sys.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+			})
+			return tenantID
+		case http.StatusServiceUnavailable:
+			if isLeaderNotAvailable(resp.StatusCode, respBody) {
+				lastStatus, lastBody = resp.StatusCode, string(respBody)
+				continue
+			}
+			require.Failf(t, "create tenant failed",
+				"tenant %s may have been created and is left in place: HTTP %d: %s",
+				tenantID, resp.StatusCode, string(respBody))
+			return ""
+		}
+		require.Failf(t, "create tenant failed", "tenant %s: HTTP %d: %s", tenantID, resp.StatusCode, string(respBody))
+		return ""
+	}
+
+	require.Failf(t, "create tenant failed",
+		"still failing after %d fresh IDs: last HTTP %d: %s", maxFreshTenantAttempts, lastStatus, lastBody)
+	return ""
 }
 
 // deleteTestAssignment is a helper to delete a test admin assignment.
@@ -221,15 +288,7 @@ func setupImpersonationFixture(t *testing.T, cluster, admin *testCluster) impers
 	require.NotEmpty(t, claims.UID, "the system admin token carries its uid claim")
 
 	// Tenant: a fresh one, removed at the end of the test.
-	tenantID := generateUniqueTenantID()
-	err = cluster.asSystemAdmin().postJSON("/api/v1/tenants", map[string]interface{}{
-		"id":   tenantID,
-		"name": "Impersonation Test Tenant",
-	}, nil)
-	require.NoError(t, err, "create the impersonation tenant")
-	t.Cleanup(func() {
-		_ = cluster.asSystemAdmin().deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
-	})
+	tenantID := createFreshTenant(t, cluster, "Impersonation Test Tenant")
 
 	// Target: a real user in that tenant.
 	var user struct {

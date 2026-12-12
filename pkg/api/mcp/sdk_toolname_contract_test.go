@@ -85,6 +85,12 @@ const (
 // here are debt, not design. Removing one means either registering the tool or
 // fixing sdkmcp.ToolName.
 var sdkCallsWithoutMCPTool = map[sdkCall]string{
+	// --- Capabilities ----------------------------------------------------
+	// The REST route (GET /api/v1/server/capabilities) is authenticated
+	// with no RBAC permission, and MCP authz has no bucket for a tool that
+	// needs authentication but no permission, so an MCP tool waits on that
+	// decision.
+	{"quicbaas.Capabilities", "Get"}: gapNoTool,
 	// --- Auth ------------------------------------------------------------
 	{"quicbaas.Auth", "GetJWKS"}:                 gapNoTool,
 	{"quicbaas.Auth", "GetOpenIDConfiguration"}:  gapNoTool,
@@ -95,13 +101,8 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.Auth", "HandleFederatedCallback"}: gapAmbiguous + "quicbaas_iam_federation_handlecallback",
 	{"quicbaas.Auth", "ListProviders"}:           gapAmbiguous + "quicbaas_iam_federation_listproviders",
 	{"quicbaas.Auth", "GetProvider"}:             gapAmbiguous + "quicbaas_iam_federation_getprovider",
-	{"quicbaas.Auth", "GetSession"}:              gapAmbiguous + "quicbaas_iam_session_get",
-	{"quicbaas.Auth", "ListSessions"}:            gapAmbiguous + "quicbaas_iam_session_list",
-	{"quicbaas.Auth", "RevokeSession"}:           gapAmbiguous + "quicbaas_iam_session_revoke",
-	{"quicbaas.Auth", "RevokeAllSessions"}:       gapAmbiguous + "quicbaas_iam_session_revoke_all",
 
 	// --- Batch / Query / Transaction --------------------------------------
-	{"quicbaas.Batch", "Execute"}:       gapNoTool,
 	{"quicbaas.Query", "Execute"}:       gapNameDrift + "quicbaas_query",
 	{"quicbaas.Transaction", "Execute"}: gapNameDrift + "quicbaas_transaction",
 
@@ -148,9 +149,6 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.IAM.Invite", "GetInvite"}:           gapNoTool,
 
 	{"quicbaas.IAM.Policy", "GetEffectivePermissions"}: gapNoTool,
-
-	{"quicbaas.IAM.User", "Approve"}: gapNoTool,
-	{"quicbaas.IAM.User", "Reject"}:  gapNoTool,
 
 	// --- Object storage ----------------------------------------------------
 	// The whole admin surface is registered under quicbaas_object_admin_*; the

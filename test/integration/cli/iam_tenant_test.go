@@ -49,7 +49,7 @@ func TestIAMTenantLifecycle(t *testing.T) {
 			Args:           []string{"iam", "tenant", "create", tenantID, "--name", tenantName, "--yes"},
 			ExpectSuccess:  true,
 			ExpectOutput:   []string{tenantID, tenantName},
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		runner.RunAndAssert(createCmd)
@@ -160,7 +160,7 @@ func TestIAMTenantCreate(t *testing.T) {
 			Args:           []string{"iam", "tenant", "create", tenantID, "--name", tenantName, "--yes"},
 			ExpectSuccess:  true,
 			ExpectOutput:   []string{tenantID},
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		runner.RunAndAssert(createCmd)
@@ -211,7 +211,7 @@ func TestIAMTenantCreateWithOptions(t *testing.T) {
 			},
 			ExpectSuccess:  true,
 			ExpectOutput:   []string{tenantID, "1000", "true"},
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		runner.RunAndAssert(createCmd)
@@ -265,7 +265,7 @@ func TestIAMTenantCreateJSON(t *testing.T) {
 				"--yes",
 			},
 			ExpectSuccess:  true,
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		stdout, _, err := runner.Run(createCmd)
@@ -328,7 +328,7 @@ func TestIAMTenantGet(t *testing.T) {
 			Name:           fmt.Sprintf("iam tenant create %s", tenantID),
 			Args:           []string{"iam", "tenant", "create", tenantID, "--name", tenantName, "--yes"},
 			ExpectSuccess:  true,
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		runner.RunAndAssert(createCmd)
@@ -378,7 +378,7 @@ func TestIAMTenantGetJSON(t *testing.T) {
 			Name:           fmt.Sprintf("iam tenant create %s", tenantID),
 			Args:           []string{"iam", "tenant", "create", tenantID, "--name", tenantName, "--yes"},
 			ExpectSuccess:  true,
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		runner.RunAndAssert(createCmd)
@@ -443,7 +443,7 @@ func TestIAMTenantUpdate(t *testing.T) {
 			Name:           fmt.Sprintf("iam tenant create %s", tenantID),
 			Args:           []string{"iam", "tenant", "create", tenantID, "--name", originalName, "--yes"},
 			ExpectSuccess:  true,
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		runner.RunAndAssert(createCmd)
@@ -501,7 +501,7 @@ func TestIAMTenantUpdateMaxUsers(t *testing.T) {
 			Name:           fmt.Sprintf("iam tenant create %s", tenantID),
 			Args:           []string{"iam", "tenant", "create", tenantID, "--name", tenantName, "--yes"},
 			ExpectSuccess:  true,
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		runner.RunAndAssert(createCmd)
@@ -563,7 +563,7 @@ func TestIAMTenantDelete(t *testing.T) {
 			Name:           fmt.Sprintf("iam tenant create %s", tenantID),
 			Args:           []string{"iam", "tenant", "create", tenantID, "--name", tenantName, "--yes"},
 			ExpectSuccess:  true,
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		runner.RunAndAssert(createCmd)
@@ -617,7 +617,7 @@ func TestIAMTenantList(t *testing.T) {
 			Name:           fmt.Sprintf("iam tenant create %s", tenant1ID),
 			Args:           []string{"iam", "tenant", "create", tenant1ID, "--name", tenant1Name, "--yes"},
 			ExpectSuccess:  true,
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		runner.RunAndAssert(create1Cmd)
@@ -638,7 +638,7 @@ func TestIAMTenantList(t *testing.T) {
 			Name:           fmt.Sprintf("iam tenant create %s", tenant2ID),
 			Args:           []string{"iam", "tenant", "create", tenant2ID, "--name", tenant2Name, "--yes"},
 			ExpectSuccess:  true,
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		runner.RunAndAssert(create2Cmd)
@@ -699,7 +699,7 @@ func TestIAMTenantListJSON(t *testing.T) {
 			Name:           fmt.Sprintf("iam tenant create %s", tenantID),
 			Args:           []string{"iam", "tenant", "create", tenantID, "--name", tenantName, "--yes"},
 			ExpectSuccess:  true,
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		runner.RunAndAssert(createCmd)
@@ -773,7 +773,7 @@ func TestIAMTenantCreateDuplicate(t *testing.T) {
 			Name:           fmt.Sprintf("iam tenant create %s first", tenantID),
 			Args:           []string{"iam", "tenant", "create", tenantID, "--name", tenantName, "--yes"},
 			ExpectSuccess:  true,
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		runner.RunAndAssert(createCmd)
@@ -794,7 +794,7 @@ func TestIAMTenantCreateDuplicate(t *testing.T) {
 			Name:           fmt.Sprintf("iam tenant create %s duplicate", tenantID),
 			Args:           []string{"iam", "tenant", "create", tenantID, "--name", "Another Name", "--yes"},
 			ExpectSuccess:  false,
-			Timeout:        10 * time.Second,
+			Timeout:        tenantCreateTimeout,
 			SkipTransports: iamTransportsToSkip,
 		}
 		stdout, stderr, err := runner.Run(duplicateCmd)

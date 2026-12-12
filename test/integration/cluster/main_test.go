@@ -26,10 +26,14 @@ import (
 )
 
 // TestMain sets up and tears down the test environment.
+// keepDataPlaneTenants is set by a proof phase whose tenant the next go test
+// process reads, so this process does not delete the tenant.
+var keepDataPlaneTenants bool
+
 func TestMain(m *testing.M) {
 	// Wait for cluster to be ready
 	if !waitForClusterReady() {
-		fmt.Println("Cluster not ready, exiting")
+		fmt.Fprintln(os.Stderr, "Cluster not ready, exiting")
 		os.Exit(1)
 	}
 
@@ -39,9 +43,14 @@ func TestMain(m *testing.M) {
 	// The tenant of the suite's tenant operator outlives every test, so no
 	// t.Cleanup can delete it. A release that fails, for example because a
 	// failover target left node 1 stopped, is reported and does not change
-	// the exit code.
-	if err := helpers.ReleaseDataPlaneTenants(); err != nil {
-		fmt.Fprintf(os.Stderr, "release data-plane tenants: %v\n", err)
+	// the exit code. A proof phase whose tenant the next go test process
+	// reads sets keepDataPlaneTenants, and the tenants are kept for it.
+	if !keepDataPlaneTenants {
+		if err := helpers.ReleaseDataPlaneTenants(); err != nil {
+			fmt.Fprintf(os.Stderr, "release data-plane tenants: %v\n", err)
+		}
+	} else {
+		fmt.Fprintln(os.Stderr, "data-plane tenants kept for the next proof phase")
 	}
 
 	// Exit with test result code
@@ -71,7 +80,7 @@ func waitForClusterReady() bool {
 			}
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				fmt.Println("Cluster is ready for cluster tests")
+				fmt.Fprintln(os.Stderr, "Cluster is ready for cluster tests")
 				return true
 			}
 		}
