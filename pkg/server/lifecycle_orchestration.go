@@ -289,6 +289,22 @@ func (s *Server) startOrchestration() error {
 		if projectStore == nil {
 			projectStore = orchestration.NewProjectStore(orchKV, orchStoreOpts...)
 		}
+		// Clear the name holds of renames that crashed before their swap
+		// landed and whose expiry has passed; never fails start-up.
+		if clearer, ok := projectStore.(interface {
+			ClearExpiredNameHolds(context.Context) (int, error)
+		}); ok {
+			clearCtx, cancelClear := context.WithTimeout(context.Background(), 30*time.Second)
+			cleared, clearErr := clearer.ClearExpiredNameHolds(clearCtx)
+			cancelClear()
+			if clearErr != nil {
+				// The error names how many expired holds failed out of how many
+				// were found; every failure is joined into it.
+				s.logger.Warn("Cleared " + strconv.Itoa(cleared) + " expired project name holds at startup; the rest could not be cleared and the next rename or create of each name clears it: " + clearErr.Error())
+			} else if cleared > 0 {
+				s.logger.Info("Cleared " + strconv.Itoa(cleared) + " expired project name holds left by crashed renames")
+			}
+		}
 		wirer.SetProjectAuthz(orchestration.NewProjectAuthz(projectStore))
 		s.logger.Info("Project authorization attached to orchestration service")
 
@@ -325,6 +341,21 @@ func (s *Server) startOrchestration() error {
 		}
 		wirer.SetTrustPolicy(trustPolicy)
 		s.logger.Infof("Agent trust policy: %s (integrity floor)", trustPolicy.String())
+		// Tenant overrides: each tenant's signed sandbox and trust documents
+		// tighten the two policies above; one that cannot be read or verified
+		// refuses that tenant's spawn.
+		if setter, setterOK := agentSvc.(interface {
+			SetTenantPolicyProvider(orchestration.TenantPolicyProvider)
+		}); setterOK {
+			provider, providerErr := s.tenantPolicyProvider()
+			if providerErr != nil {
+				return providerErr
+			}
+			if provider != nil {
+				setter.SetTenantPolicyProvider(provider)
+				s.logger.Info("Tenant sandbox and trust overrides read from signed policy documents")
+			}
+		}
 		// One manager over the projects root serves both halves of it: the
 		// managed project clones CreateProject provisions, and the named job
 		// workspaces a spawn on this daemon's own backend asks for

@@ -84,10 +84,25 @@ func (e *QRDBDataTenantError) Error() string {
 // Unwrap returns the tenant resolution error.
 func (e *QRDBDataTenantError) Unwrap() error { return e.Cause }
 
+// qrdbTenantDEKMethods is the set of qrdb.v1.QRDBService tenant DEK keyring
+// methods. go-qrdb's DEK service reads an absent binding as the system
+// tenant's keyring, so these methods need a bound tenant before they dispatch:
+// a caller with no tenant would otherwise rotate, retire or use the system
+// keyring. An explicit system binding (tenantctx.WithSystem) still passes.
+var qrdbTenantDEKMethods = map[string]bool{
+	"/qrdb.v1.QRDBService/TenantDEKStatus":  true,
+	"/qrdb.v1.QRDBService/TenantDEKRotate":  true,
+	"/qrdb.v1.QRDBService/TenantDEKRetire":  true,
+	"/qrdb.v1.QRDBService/TenantDEKEncrypt": true,
+	"/qrdb.v1.QRDBService/TenantDEKDecrypt": true,
+	"/qrdb.v1.QRDBService/TenantDEKRewrap":  true,
+}
+
 // qrdbDataTenantCheck returns the PermissionDenied status for a registry-backed
-// data method whose context has no bound tenant, and nil otherwise.
+// data method or a tenant DEK method whose context has no bound tenant, and
+// nil otherwise.
 func qrdbDataTenantCheck(ctx context.Context, method string) error {
-	if !qrdbRegistryDataMethods[method] {
+	if !qrdbRegistryDataMethods[method] && !qrdbTenantDEKMethods[method] {
 		return nil
 	}
 	if _, err := tenantctx.FromContext(ctx, method); err != nil {
@@ -96,8 +111,9 @@ func qrdbDataTenantCheck(ctx context.Context, method string) error {
 	return nil
 }
 
-// UnaryQRDBDataTenantInterceptor refuses a registry-backed qrdb data call with
-// PermissionDenied unless a tenant is bound to its context. An absent tenant
+// UnaryQRDBDataTenantInterceptor refuses a registry-backed qrdb data call or a
+// tenant DEK call with PermissionDenied unless a tenant is bound to its
+// context. An absent tenant
 // is refused, never read as the system tenant. Other methods pass through.
 func UnaryQRDBDataTenantInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
@@ -109,7 +125,7 @@ func UnaryQRDBDataTenantInterceptor() grpc.UnaryServerInterceptor {
 }
 
 // StreamQRDBDataTenantInterceptor refuses a registry-backed qrdb data stream
-// with PermissionDenied unless a tenant is bound to its context. An absent
+// or a tenant DEK stream with PermissionDenied unless a tenant is bound to its context. An absent
 // tenant is refused, never read as the system tenant. Other methods pass
 // through.
 func StreamQRDBDataTenantInterceptor() grpc.StreamServerInterceptor {

@@ -210,6 +210,9 @@ func TestNewModule_RegistersRoleGrants_NewBrokerDataPlaneServices(t *testing.T) 
 // leaked back in. ca:create and piv:read are exclusive to
 // certificate.proto/piv.proto, so their absence is a clean signal.
 // AttestationService is mounted (module.go) because the pinned go-xkms serves no Verifier RPCs.
+// Crypto is mounted (module.go) because the pinned go-xkms serves no
+// quicbaas.kms.v1 name; its keys:* permissions live in kms.proto, which this
+// module already contributed through SecretsManagement.
 //
 // The guard is checked by service name too: the canonical xkms.v1
 // certificate, CA and PIV services belong to go-xkms's
@@ -261,6 +264,20 @@ func TestNewModule_RegistersRoleGrants_XKMSWireServicesNotDuplicated(t *testing.
 		_, ok := rest[perm]
 		assert.False(t, ok,
 			"%s must be contributed only by the TrustedCAService entry; any other quicbaas registration declaring it would duplicate go-xkms's xkms.v1 certificate surface", perm)
+	}
+}
+
+// TestNewModule_RegistersRoleGrants_AttestationVerifier proves the module
+// grants the attestation Verifier's permissions it serves: the pinned go-xkms
+// ServiceModule declares no endorsement or reference-values RPC, so without
+// these grants qrdb's reflection gate denies them to every role.
+func TestNewModule_RegistersRoleGrants_AttestationVerifier(t *testing.T) {
+	set := map[string]struct{}{}
+	contributeGRPCPermissions(set)
+
+	for _, perm := range []string{"attestation:verify", "attestation:provision", "attestation:attest"} {
+		_, ok := set[perm]
+		assert.True(t, ok, "%s must be contributed by the module that serves quicbaas.attestation.v1", perm)
 	}
 }
 

@@ -49,6 +49,8 @@ func TestEmbeddedKMS_ImportKey_CarriesExportable(t *testing.T) {
 	client, kms := newExportableClient(t)
 	for _, exportable := range []bool{true, false} {
 		resp, err := client.ImportKey(context.Background(), &kmsclient.ImportKeyRequest{
+			// Plaintext import: main refuses a wrapped import over the
+			// embedded transport, so no WrappingKeyID is sent.
 			KeyMaterial: []byte("material"),
 			Name:        "imported",
 			Algorithm:   kmsclient.AlgorithmAES256GCM,
