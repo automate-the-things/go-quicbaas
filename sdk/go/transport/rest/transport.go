@@ -449,6 +449,15 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 		return t.kmsHandler.handleRequest(ctx, method, req)
 	}
 
+	// The CLI's kms backend and safety verbs call their own services; route
+	// them to the /api/v1/kms backend and safety routes with typed replies.
+	if isKMSBackendService(service) {
+		return t.kmsHandler.handleBackendRequest(ctx, method, req)
+	}
+	if isKMSSafetyService(service) {
+		return t.kmsHandler.handleSafetyRequest(ctx, method, req)
+	}
+
 	// Route DEK requests through the DEK handler.
 	if isDEKService(service) {
 		return t.dekHandler.handleRequest(ctx, method, req)
