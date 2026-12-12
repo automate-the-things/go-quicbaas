@@ -100,3 +100,22 @@ export async function deleteKVEntry(entityType: string, key: string): Promise<vo
     console.warn('deleteKVEntry failed (non-fatal):', e);
   }
 }
+
+/**
+ * deleteParameter removes a parameter-store entry. Swallows 404 and
+ * transport errors so an afterAll cleanup never fails a run. The path's
+ * leading '/' is dropped and each segment escaped, as the SDK does.
+ */
+export async function deleteParameter(path: string): Promise<void> {
+  if (!path) return;
+  try {
+    const segments = path.replace(/^\/+/, '').split('/').map(encodeURIComponent);
+    const url = `${serverBase()}/api/v1/parameters/${segments.join('/')}`;
+    const resp = await authFetch(url, { method: 'DELETE' });
+    if (!resp.ok && resp.status !== 404) {
+      console.warn(`deleteParameter: DELETE ${url} returned ${resp.status}`);
+    }
+  } catch (e) {
+    console.warn('deleteParameter failed (non-fatal):', e);
+  }
+}

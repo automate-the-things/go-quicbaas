@@ -532,14 +532,14 @@ Service: not-UI, the server's internal embedding backend adapter; a console user
 
 | RPC | Proto file | Console |
 |---|---|---|
-| GetParameter | api/proto/parameter_store.proto | not covered |
-| SetParameter | api/proto/parameter_store.proto | not covered |
-| DeleteParameter | api/proto/parameter_store.proto | not covered |
-| GetParameters | api/proto/parameter_store.proto | not covered |
-| SetParameters | api/proto/parameter_store.proto | not covered |
-| DeleteParameters | api/proto/parameter_store.proto | not covered |
-| ListParameters | api/proto/parameter_store.proto | not covered |
-| SearchByTags | api/proto/parameter_store.proto | not covered |
+| GetParameter | api/proto/parameter_store.proto | covered: views/data/ParametersView.svelte |
+| SetParameter | api/proto/parameter_store.proto | covered: views/data/ParametersView.svelte |
+| DeleteParameter | api/proto/parameter_store.proto | covered: views/data/ParametersView.svelte |
+| GetParameters | api/proto/parameter_store.proto | covered: views/data/ParametersView.svelte |
+| SetParameters | api/proto/parameter_store.proto | covered: views/data/ParametersView.svelte |
+| DeleteParameters | api/proto/parameter_store.proto | covered: views/data/ParametersView.svelte |
+| ListParameters | api/proto/parameter_store.proto | covered: views/data/ParametersView.svelte |
+| SearchByTags | api/proto/parameter_store.proto | covered: views/data/ParametersView.svelte |
 
 ## quicbaas.piv.v1.PIVService
 

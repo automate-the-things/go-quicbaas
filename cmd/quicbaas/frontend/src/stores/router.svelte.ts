@@ -88,6 +88,7 @@ export type RouteName =
   | 'events'
   | 'cost'
   | 'kv'
+  | 'parameters'
   | 'vectors'
   | 'timeseries'
   | 'objects'
@@ -252,6 +253,9 @@ function matchPath(path: string, hash: string): Route {
   }
   if (path === '/kv') {
     return { name: 'kv', params: {}, hash };
+  }
+  if (path === '/parameters') {
+    return { name: 'parameters', params: {}, hash };
   }
   if (path === '/vectors') {
     return { name: 'vectors', params: {}, hash };
@@ -543,6 +547,7 @@ export function routeCost(): void { navigateTo('/cost'); }
 export function routeLogin(): void { navigateTo('/login'); }
 export function routeRegister(): void { navigateTo('/register'); }
 export function routeKV(): void { navigateTo('/kv'); }
+export function routeParameters(): void { navigateTo('/parameters'); }
 export function routeVectors(): void { navigateTo('/vectors'); }
 export function routeTimeSeries(): void { navigateTo('/timeseries'); }
 export function routeObjects(): void { navigateTo('/objects'); }

@@ -413,14 +413,14 @@ RestOrchestratorClient builds these paths from `API_PREFIX` (`/api/v1/orchestrat
 
 | Method | Path | Handler | SDK file | Console |
 |---|---|---|---|---|
-| GET | `/api/v1/parameters/` | HandleListParameters | - | not covered |
-| DELETE | `/api/v1/parameters/*` | HandleDeleteParameter | - | not covered |
-| GET | `/api/v1/parameters/*` | HandleGetParameter | - | not covered |
-| PUT | `/api/v1/parameters/*` | HandleSetParameter | - | not covered |
-| POST | `/api/v1/parameters/batch/delete` | HandleDeleteParametersBatch | - | not covered |
-| POST | `/api/v1/parameters/batch/get` | HandleGetParametersBatch | - | not covered |
-| POST | `/api/v1/parameters/batch/set` | HandleSetParametersBatch | - | not covered |
-| POST | `/api/v1/parameters/search` | HandleSearchParametersByTags | - | not covered |
+| GET | `/api/v1/parameters/` | HandleListParameters | - (rest.ts†) | covered: views/data/ParametersView.svelte |
+| DELETE | `/api/v1/parameters/*` | HandleDeleteParameter | - (rest.ts†) | covered: views/data/ParametersView.svelte |
+| GET | `/api/v1/parameters/*` | HandleGetParameter | - (rest.ts†) | covered: views/data/ParametersView.svelte |
+| PUT | `/api/v1/parameters/*` | HandleSetParameter | - (rest.ts†) | covered: views/data/ParametersView.svelte |
+| POST | `/api/v1/parameters/batch/delete` | HandleDeleteParametersBatch | rest.ts | covered: views/data/ParametersView.svelte |
+| POST | `/api/v1/parameters/batch/get` | HandleGetParametersBatch | rest.ts | covered: views/data/ParametersView.svelte |
+| POST | `/api/v1/parameters/batch/set` | HandleSetParametersBatch | rest.ts | covered: views/data/ParametersView.svelte |
+| POST | `/api/v1/parameters/search` | HandleSearchParametersByTags | rest.ts | covered: views/data/ParametersView.svelte |
 
 ### projects
 
