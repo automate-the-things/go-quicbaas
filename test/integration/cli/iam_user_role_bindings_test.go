@@ -113,6 +113,21 @@ func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 			return
 		}
 
+		// gRPC and unix map no grant for CreateRole, AddUserRoleBinding or
+		// RemoveUserRoleBinding (pkg/api/grpc/authz_mapping.go): there the
+		// role create and the binding writes are refused for having no
+		// permission mapping, and the list, which is mapped, is served.
+		if runner.transport == TransportGRPC || runner.transport == TransportUnix {
+			roleID := UniqueKey("rb-role")
+			expectGRPCUnmappedRefusal(t, runner, roleBindingRoleCreateCommand(tenantID, roleID))
+			bindings := listRoleBindings(t, runner, tenantID, userID)
+			require.Zero(t, countRoleBindings(bindings, roleID, ""),
+				"[%s] a new user should hold no binding to %s: %v", runner.transport, roleID, bindings)
+			expectGRPCUnmappedRefusal(t, runner, roleBindingAddCommand(tenantID, userID, roleID, "", false))
+			expectGRPCUnmappedRefusal(t, runner, roleBindingRemoveCommand(tenantID, userID, roleID, false))
+			return
+		}
+
 		stdout, stderr, err := runner.Run(roleBindingRoleCreateCommand(tenantID, UniqueKey("rb-role")))
 		require.NoError(t, err, "[%s] role create should succeed: stdout=%s stderr=%s", runner.transport, stdout, stderr)
 		var role map[string]interface{}
@@ -124,10 +139,6 @@ func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 		bindings := listRoleBindings(t, runner, tenantID, userID)
 		require.Zero(t, countRoleBindings(bindings, roleID, ""),
 			"[%s] a new user should hold no binding to %s: %v", runner.transport, roleID, bindings)
-
-		if expectGRPCUnmappedRefusal(t, runner, roleBindingAddCommand(tenantID, userID, roleID, "", true)) {
-			return
-		}
 
 		stdout, stderr, err = runner.Run(roleBindingAddCommand(tenantID, userID, roleID, "", true))
 		require.NoError(t, err, "[%s] role-binding add should succeed: stdout=%s stderr=%s", runner.transport, stdout, stderr)
