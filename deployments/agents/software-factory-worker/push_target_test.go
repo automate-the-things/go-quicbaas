@@ -152,7 +152,15 @@ func runPushTarget(t *testing.T, registry string, env ...string) pushRun {
 		args = append(args, "WORKER_IMAGE_REGISTRY="+registry)
 	}
 	cmd := exec.CommandContext(t.Context(), "make", args...)
-	cmd.Env = append(environWithout("WORKER_IMAGE_REGISTRY"), append([]string{fakeToolEnv + "=1", fakeLogEnv + "=" + logPath}, env...)...)
+	// push-worker-image refuses any DEVCACHE_* in its environment, so the
+	// host's own dev caches are stripped; a test that wants one passes it in env.
+	var base []string
+	for _, kv := range environWithout("WORKER_IMAGE_REGISTRY") {
+		if !strings.HasPrefix(kv, "DEVCACHE_") {
+			base = append(base, kv)
+		}
+	}
+	cmd.Env = append(base, append([]string{fakeToolEnv + "=1", fakeLogEnv + "=" + logPath}, env...)...)
 	out, err := cmd.CombinedOutput()
 	run := pushRun{output: string(out), err: err}
 	if raw, readErr := os.ReadFile(logPath); readErr == nil {
@@ -166,18 +174,21 @@ func TestPushWorkerImage_ScansThenPushesAndPrintsTheDigestPinnedReference(t *tes
 	if run.err != nil {
 		t.Fatalf("make push-worker-image: %v\n%s", run.err, run.output)
 	}
-	if len(run.calls) != 3 {
-		t.Fatalf("calls = %q, want scan, tag, push", run.calls)
+	if len(run.calls) != 4 {
+		t.Fatalf("calls = %q, want history, scan, tag, push", run.calls)
 	}
-	scan := strings.Fields(run.calls[0])
+	scan := strings.Fields(run.calls[1])
 	wantScan := []string{"trivy", "image", "--severity", "CRITICAL,HIGH", "--ignore-unfixed", "--exit-code", "1"}
 	if len(scan) != len(wantScan)+1 || strings.Join(scan[:len(wantScan)], " ") != strings.Join(wantScan, " ") {
-		t.Fatalf("scan = %q, want exactly %q <image>", run.calls[0], strings.Join(wantScan, " "))
+		t.Fatalf("scan = %q, want exactly %q <image>", run.calls[1], strings.Join(wantScan, " "))
 	}
 	local := scan[len(scan)-1]
+	if run.calls[0] != "docker history --no-trunc --format {{.CreatedBy}} "+local {
+		t.Fatalf("calls = %q, want history, scan, tag, push: the scanned image's history read first", run.calls)
+	}
 	tag := local[strings.LastIndex(local, ":")+1:]
 	remote := testPushRegistry + ":" + tag
-	if run.calls[1] != "docker tag "+local+" "+remote || run.calls[2] != "docker push "+remote {
+	if run.calls[2] != "docker tag "+local+" "+remote || run.calls[3] != "docker push "+remote {
 		t.Fatalf("calls = %q, want the scanned image tagged into the registry and pushed", run.calls)
 	}
 
@@ -192,8 +203,8 @@ func TestPushWorkerImage_AFailedScanPushesNothing(t *testing.T) {
 	if run.err == nil {
 		t.Fatalf("a failed scan must fail the target:\n%s", run.output)
 	}
-	if len(run.calls) != 1 || !strings.HasPrefix(run.calls[0], "trivy image ") {
-		t.Fatalf("calls = %q, want the scan and nothing after it", run.calls)
+	if len(run.calls) != 2 || !strings.HasPrefix(run.calls[0], "docker history ") || !strings.HasPrefix(run.calls[1], "trivy image ") {
+		t.Fatalf("calls = %q, want history, scan and nothing after it", run.calls)
 	}
 	if strings.Contains(run.output, "WORKER_IMAGE_REF=") {
 		t.Fatal("a failed scan must print no reference")
