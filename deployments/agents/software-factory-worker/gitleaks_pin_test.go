@@ -16,7 +16,6 @@ package softwarefactoryworker
 import (
 	"errors"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -24,10 +23,17 @@ import (
 
 // The ai-native diff guard (pkg/sdlc/diff_guard.go) runs gitleaks on every
 // pushed diff inside the worker's container and parks the task when the
-// scanner is missing, so the image must carry it: pinned, checksum-verified,
-// labelled and probed like gh.
+// scanner is missing, so the image must carry it: pinned, built from source
+// with the dependency floors, labelled and probed like gh.
 
-var sha256HexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+// gitleaksVulnerableModules are the modules gitleaks' own release links at
+// versions with fixed CVEs (the trivy gate refused its v8.30.1 binary for
+// them); each must have a floor the image's gitleaks build raises it to.
+var gitleaksVulnerableModules = []string{
+	"github.com/klauspost/compress",
+	"golang.org/x/crypto",
+	"golang.org/x/text",
+}
 
 func TestToolchainPins_CarryGitleaks(t *testing.T) {
 	pins, err := ToolchainPins()
@@ -37,27 +43,23 @@ func TestToolchainPins_CarryGitleaks(t *testing.T) {
 	if !strings.HasPrefix(pins.Gitleaks, "v") {
 		t.Errorf("GITLEAKS_VERSION = %q, want a release tag starting with v", pins.Gitleaks)
 	}
-	for name, sum := range map[string]string{
-		"GITLEAKS_SHA256_X86_64":  pins.GitleaksSHA256X86_64,
-		"GITLEAKS_SHA256_AARCH64": pins.GitleaksSHA256Aarch64,
-	} {
-		if !sha256HexPattern.MatchString(sum) {
-			t.Errorf("%s = %q, want 64 lowercase hex digits", name, sum)
+	floors := strings.Fields(pins.ToolDependencyFloors)
+	for _, module := range gitleaksVulnerableModules {
+		if !slices.ContainsFunc(floors, func(floor string) bool { return strings.HasPrefix(floor, module+"@v") }) {
+			t.Errorf("GO_TOOL_DEPENDENCY_FLOORS = %q has no floor for %s, which gitleaks links", pins.ToolDependencyFloors, module)
 		}
 	}
 }
 
 func TestPins_ValidateNamesMissingGitleaks(t *testing.T) {
 	pins := testPins()
-	pins.Gitleaks, pins.GitleaksSHA256X86_64, pins.GitleaksSHA256Aarch64 = "", "", ""
+	pins.Gitleaks = ""
 	var missing *PinsMissingError
 	if err := pins.Validate(); !errors.As(err, &missing) {
 		t.Fatalf("Validate() = %v, want a PinsMissingError", err)
 	}
-	for _, want := range []string{"GITLEAKS_VERSION", "GITLEAKS_SHA256_X86_64", "GITLEAKS_SHA256_AARCH64"} {
-		if !slices.Contains(missing.Missing, want) {
-			t.Errorf("Validate() missing = %v, want %s named", missing.Missing, want)
-		}
+	if !slices.Contains(missing.Missing, "GITLEAKS_VERSION") {
+		t.Errorf("Validate() missing = %v, want GITLEAKS_VERSION named", missing.Missing)
 	}
 }
 
@@ -90,7 +92,11 @@ func TestProbes_ExpectGitleaks(t *testing.T) {
 	}
 }
 
-func TestDockerfile_VerifiesGitleaksChecksum(t *testing.T) {
+// gitleaksInstall is the runtime stage's line that installs the gitleaks
+// the toolchain stage built.
+const gitleaksInstall = "COPY --from=toolchain --chown=root:root --chmod=0755 /toolchain/gitleaks/gitleaks /usr/local/bin/gitleaks"
+
+func TestDockerfile_BuildsGitleaksFromSourceWithFloors(t *testing.T) {
 	raw, err := os.ReadFile("Dockerfile")
 	if err != nil {
 		t.Fatal(err)
@@ -98,19 +104,25 @@ func TestDockerfile_VerifiesGitleaksChecksum(t *testing.T) {
 	dockerfile := string(raw)
 	for _, want := range []string{
 		"ARG GITLEAKS_VERSION",
-		"ARG GITLEAKS_SHA256_X86_64",
-		"ARG GITLEAKS_SHA256_AARCH64",
-		`sum="$GITLEAKS_SHA256_X86_64"`,
-		`sum="$GITLEAKS_SHA256_AARCH64"`,
-		"https://github.com/gitleaks/gitleaks/releases/download/${GITLEAKS_VERSION}/$tarball",
-		`echo "$sum  /tmp/$tarball" | sha256sum -c -; \` + "\n" + `    tar -xzf "/tmp/$tarball" -C "/tmp/gitleaks" gitleaks`,
-		"install -m 0755 /tmp/gitleaks/gitleaks /usr/local/bin/gitleaks",
-		"gitleaks version",
+		`[ -z "${GITLEAKS_VERSION:-}" ]`,
+		`build_with_floors gitleaks "github.com/zricethezav/gitleaks/v8" "${GITLEAKS_VERSION}" "-X github.com/zricethezav/gitleaks/v8/version.Version=${GITLEAKS_VERSION#v}" "";`,
+		`mv "${GOBIN}/gitleaks" /toolchain/gitleaks/gitleaks;`,
+		gitleaksInstall,
+		`test "$(gitleaks version | sed -e 's/^v//')" = "${GITLEAKS_VERSION#v}"`,
 		LabelGitleaksVersion + `="${GITLEAKS_VERSION}"`,
 	} {
 		if !strings.Contains(dockerfile, want) {
-			t.Errorf("the Dockerfile's gitleaks install is missing %q", want)
+			t.Errorf("the Dockerfile's gitleaks build is missing %q", want)
 		}
+	}
+	if strings.Contains(dockerfile, "github.com/gitleaks/gitleaks/releases/download") {
+		t.Error("the Dockerfile installs a gitleaks release binary, whose modules carry fixed CVEs; build it from source with the floors")
+	}
+	build := strings.Index(dockerfile, "build_with_floors gitleaks ")
+	copied := strings.Index(dockerfile, gitleaksInstall)
+	runtime := strings.Index(dockerfile, "\nFROM debian:")
+	if build < 0 || runtime < 0 || copied < 0 || build > runtime || copied < runtime {
+		t.Error("gitleaks must be built in the toolchain stage and copied into the runtime stage")
 	}
 }
 
@@ -121,7 +133,7 @@ func TestDockerfile_WritesTheGuardsGitleaksConfig(t *testing.T) {
 	}
 	dockerfile := string(raw)
 	dir := GitleaksGuardDir
-	install := strings.Index(dockerfile, "install -m 0755 /tmp/gitleaks/gitleaks /usr/local/bin/gitleaks")
+	install := strings.Index(dockerfile, gitleaksInstall)
 	if install < 0 {
 		t.Fatal("the Dockerfile does not install gitleaks")
 	}
