@@ -65,7 +65,7 @@ RUN git clone https://github.com/opendnssec/SoftHSMv2.git && \
     make install DESTDIR=/build/softhsm-install
 
 # Final stage: the development container.
-FROM golang:1.27.4-alpine
+FROM golang:1.27.5-alpine
 
 LABEL maintainer="QuicBaaS Team"
 LABEL description="QuicBaaS development container with all dependencies"
