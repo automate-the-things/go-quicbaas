@@ -412,6 +412,10 @@ type reviewRun struct {
 	sessionID    string
 	containerDir string
 
+	// reviewGuide is REVIEW.md as the pull request's base branch holds it,
+	// read only for an ai-native binding; empty when there is none.
+	reviewGuide string
+
 	// spec is the workspace spec this review materialized for its spawn:
 	// the same bytes the container reads at $QUICBAAS_WORKSPACE_SPEC, and
 	// what the checkout is driven from. One description, both sides.
@@ -591,6 +595,9 @@ func (s *reviewRun) initialize(ctx context.Context) (orchestration.JobState, err
 		}
 	}
 	if err := s.openCheckout(ctx); err != nil {
+		return "", err
+	}
+	if err := s.readReviewGuide(ctx); err != nil {
 		return "", err
 	}
 	s.job.Emit(orchestration.JobStateExecuting,
@@ -1095,6 +1102,26 @@ func (s *reviewRun) openCheckout(ctx context.Context) error {
 	return checkout.Verify(ctx)
 }
 
+// readReviewGuide loads REVIEW.md from the pull request's base branch into
+// the run, for an ai-native binding only. A guide over the prompt-append
+// limit returns *ReviewGuideTooLargeError, so the reviewer is never prompted.
+func (s *reviewRun) readReviewGuide(ctx context.Context) error {
+	s.reviewGuide = ""
+	if s.binding == nil || s.binding.Profile != ProfileAINative {
+		return nil
+	}
+	steps := &gitSteps{exec: sessionExec(ctx, s.job, s.sessionID), taskID: s.subject.String(), sessionID: s.sessionID}
+	guide, err := loadReviewGuide(steps, s.containerDir, s.pr.BaseRef)
+	if evidence := steps.Evidence(); evidence != "" {
+		s.job.Audit(auditReviewGuide, evidence)
+	}
+	if err != nil {
+		return err
+	}
+	s.reviewGuide = guide
+	return nil
+}
+
 // =============================================================================
 // 2. executing — one verdict, and at most one reminder to state it
 // =============================================================================
@@ -1320,6 +1347,12 @@ func (s *reviewRun) reviewPrompt() string {
 		b.WriteString(" +" + strconv.Itoa(file.Additions) + "/-" + strconv.Itoa(file.Deletions) + "\n")
 	}
 	b.WriteString("\nThat list is the whole change. Review all of it, then declare your verdict.\n")
+
+	if guide := strings.TrimSpace(s.reviewGuide); guide != "" {
+		b.WriteString("\n## Review guide (" + ReviewGuidePath + " on " + s.pr.BaseRef + ")\n\n")
+		b.WriteString("The repository's own rules for its reviewer, as the base branch holds them. Apply them to this change.\n\n")
+		b.WriteString(guide + "\n")
+	}
 	return b.String()
 }
 
