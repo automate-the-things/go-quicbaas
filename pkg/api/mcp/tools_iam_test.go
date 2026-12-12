@@ -944,6 +944,11 @@ func TestExecuteIAMTool_Routes(t *testing.T) {
 				// holding roles:assign (#2068).
 				callCtx = withCaller(ctx)
 			}
+			if _, ok := tt.args["permissions"]; ok {
+				// A role write carrying permissions needs an authenticated
+				// caller holding them, the role ceiling (#2866).
+				callCtx = withCaller(ctx)
+			}
 			result, err := reg.executeIAMTool(callCtx, tt.toolName, tt.args)
 			require.NoError(t, err)
 			require.NotNil(t, result)
