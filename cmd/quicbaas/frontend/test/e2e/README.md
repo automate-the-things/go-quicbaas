@@ -29,6 +29,7 @@ Flow words: render, list, create, edit, delete, detail, error (validation or fai
 | `events` | `#/events`, `#/live-events` | render, list (type filter), delete (clear) | error | `events_view.spec.ts`, `dashboard.spec.ts`, `sidebar_nav.spec.ts` |
 | `cost` | `#/cost`, `#/cost-tracking` | render, list (report, ranges), gated | error | `cost_view.spec.ts`, `dashboard.spec.ts` |
 | `kv` | `#/kv` | render, list, create (put), detail, delete | edit, error | `kv_roundtrip.spec.ts`, `data_surfaces.spec.ts`, `tenant_selector_layering.spec.ts` |
+| `parameters` | `#/parameters` | render, list, create, detail, edit, delete, error (validation) | gated, tag search, export, import | `parameters_view.spec.ts` |
 | `vectors` | `#/vectors` | render, list, create, detail (select), delete, error (validation), gated | edit | `vectors_view.spec.ts`, `data_surfaces.spec.ts`, `subsystem_gating.spec.ts` |
 | `timeseries` | `#/timeseries` | render, list (query), create (write point), delete, error (validation), gated | edit | `timeseries_view.spec.ts`, `data_surfaces.spec.ts`, `subsystem_gating.spec.ts` |
 | `objects` | `#/objects` | render, list (prefix filter), create (upload), detail (download), delete, error | edit | `objects_view.spec.ts`, `data_surfaces.spec.ts`, `bug_regressions.spec.ts` |

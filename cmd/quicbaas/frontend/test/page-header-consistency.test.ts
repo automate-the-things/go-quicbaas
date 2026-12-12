@@ -48,6 +48,7 @@ const views: ViewEntry[] = [
   { name: 'ProjectsView',          path: 'src/views/orchestrator/ProjectsView.svelte',             title: 'Projects' },
   { name: 'PromptsView',           path: 'src/views/orchestrator/PromptsView.svelte',              title: 'Prompts' },
   { name: 'KVStoreView',           path: 'src/views/data/KVStoreView.svelte',                      title: 'KV' },
+  { name: 'ParametersView',        path: 'src/views/data/ParametersView.svelte',                   title: 'Parameters' },
   { name: 'VectorsView',           path: 'src/views/data/VectorsView.svelte',                      title: 'Vectors' },
   { name: 'TimeSeriesView',        path: 'src/views/data/TimeSeriesView.svelte',                   title: 'Time' },
   { name: 'ObjectsView',           path: 'src/views/data/ObjectsView.svelte',                      title: 'Objects' },

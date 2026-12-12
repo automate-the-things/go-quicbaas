@@ -33,6 +33,7 @@ export type ViewID =
   | 'events'
   | 'costs'
   | 'kv'
+  | 'parameters'
   | 'vectors'
   | 'timeseries'
   | 'objects'
@@ -85,6 +86,7 @@ const viewHashPaths: Partial<Record<ViewID, string>> = {
   events:        '/events',
   costs:         '/cost',
   kv:            '/kv',
+  parameters:    '/parameters',
   vectors:       '/vectors',
   timeseries:    '/timeseries',
   objects:       '/objects',
@@ -153,6 +155,7 @@ const routeToViewID: Partial<Record<RouteName, ViewID>> = {
   events:           'events',
   cost:             'costs',
   kv:               'kv',
+  parameters:       'parameters',
   vectors:          'vectors',
   timeseries:       'timeseries',
   objects:          'objects',

@@ -63,6 +63,7 @@
 
   // DATA views
   import KVStoreView from './data/KVStoreView.svelte';
+  import ParametersView from './data/ParametersView.svelte';
   import VectorsView from './data/VectorsView.svelte';
   import TimeSeriesView from './data/TimeSeriesView.svelte';
   import ObjectsView from './data/ObjectsView.svelte';
@@ -181,6 +182,7 @@
     Fingerprint,
     FlaskConical,
     ScrollText,
+    SlidersHorizontal,
   } from 'lucide-svelte';
 
   // ---------------------------------------------------------------------------
@@ -246,6 +248,7 @@
       title: 'Data',
       items: [
         { id: 'kv',         label: 'KV Store',    icon: Database,   implemented: true },
+        { id: 'parameters', label: 'Parameters',  icon: SlidersHorizontal, implemented: true },
         { id: 'vectors',    label: 'Vectors',     icon: Sparkles,   implemented: true },
         { id: 'timeseries', label: 'Time-Series', icon: TrendingUp, implemented: true },
         { id: 'objects',    label: 'Objects',     icon: Package,    implemented: true },
@@ -750,6 +753,9 @@
             {:else if routerStore.name === 'kv'}
               <li class="text-base-content/40">Data</li>
               <li class="font-medium">KV Store</li>
+            {:else if routerStore.name === 'parameters'}
+              <li class="text-base-content/40">Data</li>
+              <li class="font-medium">Parameters</li>
             {:else if routerStore.name === 'vectors'}
               <li class="text-base-content/40">Data</li>
               <li class="font-medium">Vectors</li>
@@ -1131,6 +1137,11 @@
       {:else if routerStore.name === 'kv'}
         <div class="flex-1 overflow-y-auto">
           <KVStoreView />
+        </div>
+
+      {:else if routerStore.name === 'parameters'}
+        <div class="flex-1 overflow-y-auto">
+          <ParametersView />
         </div>
 
       {:else if routerStore.name === 'vectors'}
