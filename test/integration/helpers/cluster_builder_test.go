@@ -24,104 +24,127 @@ import (
 	"github.com/stretchr/testify/require"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/qrdbcluster"
 )
 
-// statusOnlyCluster answers Status with a fixed payload or error. Every other
-// cluster call panics through the nil embedded interface.
-type statusOnlyCluster struct {
-	cluster.Client
-	status *cluster.ClusterStatus
-	err    error
-}
-
-func (c *statusOnlyCluster) Status(context.Context) (*cluster.ClusterStatus, error) {
-	return c.status, c.err
-}
-
-// statusOnlyClient hands out a statusOnlyCluster. Every other client call
-// panics through the nil embedded interface.
-type statusOnlyClient struct {
-	quicbaas.Client
-	cluster *statusOnlyCluster
-}
-
-func (c *statusOnlyClient) Cluster() quicbaas.ClusterClient {
-	return c.cluster
-}
-
-func testClusterOf(clusters ...*statusOnlyCluster) *TestCluster {
-	tc := &TestCluster{}
-	for i, c := range clusters {
-		tc.Clients = append(tc.Clients, &statusOnlyClient{cluster: c})
-		tc.Nodes = append(tc.Nodes, &TestNode{ID: uint64(i + 1)})
-	}
-	return tc
-}
-
-// fakeStatusClient is a quicbaas.Client whose Cluster().Status returns a
-// fixed answer. Only Cluster is implemented; any other method panics on the
-// nil embedded interface.
-type fakeStatusClient struct {
-	quicbaas.Client
-	cluster *fakeClusterClient
-}
-
-func (f *fakeStatusClient) Cluster() quicbaas.ClusterClient { return f.cluster }
-
-type fakeClusterClient struct {
-	quicbaas.ClusterClient
-	status *quicbaas.ClusterStatus
-	err    error
-	// hang makes Status block until its context is done, as a node that
+// fakeMembership answers Members and Leader with a fixed shard view or
+// error. Every other membership call panics through the nil embedded
+// interface.
+type fakeMembership struct {
+	qrdbcluster.Membership
+	members   []uint64
+	leader    uint64
+	hasLeader bool
+	err       error
+	// hang makes Members block until its context is done, as a node that
 	// never answers does.
 	hang bool
 }
 
-// Status answers like a real client: a context that is already done, or
+// Members answers like a real client: a context that is already done, or
 // ends while hang holds the call, fails it with the context's error.
-func (f *fakeClusterClient) Status(ctx context.Context) (*quicbaas.ClusterStatus, error) {
+func (f *fakeMembership) Members(ctx context.Context, _ uint64) ([]qrdbcluster.Member, error) {
 	if f.hang {
 		<-ctx.Done()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return f.status, f.err
+	if f.err != nil {
+		return nil, f.err
+	}
+	members := make([]qrdbcluster.Member, 0, len(f.members))
+	for _, id := range f.members {
+		members = append(members, qrdbcluster.Member{ReplicaID: id})
+	}
+	return members, nil
 }
 
-func newFakeCluster(answers ...*fakeClusterClient) *TestCluster {
+func (f *fakeMembership) Leader(ctx context.Context, _ uint64) (uint64, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
+	}
+	return f.leader, f.hasLeader, nil
+}
+
+// fakeClusterMgmt hands out the node's membership client.
+type fakeClusterMgmt struct {
+	quicbaas.ClusterManagementService
+	membership *fakeMembership
+}
+
+func (m *fakeClusterMgmt) QRDBCluster() (*qrdbcluster.Clients, error) {
+	return &qrdbcluster.Clients{Membership: m.membership}, nil
+}
+
+// fakeMembershipClient is a quicbaas.Client whose ClusterMgmt reaches a
+// fakeMembership. Every other client call panics through the nil embedded
+// interface.
+type fakeMembershipClient struct {
+	quicbaas.Client
+	mgmt *fakeClusterMgmt
+}
+
+func (c *fakeMembershipClient) ClusterMgmt() quicbaas.ClusterManagementService { return c.mgmt }
+
+func newFakeCluster(answers ...*fakeMembership) *TestCluster {
 	tc := &TestCluster{}
 	for i, a := range answers {
 		tc.Nodes = append(tc.Nodes, &TestNode{ID: uint64(i + 1)})
-		tc.Clients = append(tc.Clients, &fakeStatusClient{cluster: a})
+		tc.Clients = append(tc.Clients, &fakeMembershipClient{mgmt: &fakeClusterMgmt{membership: a}})
 	}
 	return tc
 }
 
-// healthyStatusFromNode3 is the status node 3 of a healthy three-node cluster
-// returns: node 2 leads the cluster and its shard.
-func healthyStatusFromNode3() *cluster.ClusterStatus {
-	return &cluster.ClusterStatus{
-		LeaderID: "2",
-		Healthy:  true,
-		Members: []cluster.ClusterMember{
-			{ID: "3", IsLeader: false, Healthy: true},
-			{ID: "1", IsLeader: false, Healthy: true},
-			{ID: "2", IsLeader: true, Healthy: true},
-		},
-		Shards: []cluster.ClusterShard{{ShardID: 1, LeaderID: 2, Replicas: []uint64{1, 2, 3}}},
+// healthyShardFromNode3 is the shard view node 3 of a healthy three-node
+// cluster returns: node 2 leads the shard.
+func healthyShardFromNode3() *fakeMembership {
+	return &fakeMembership{members: []uint64{3, 1, 2}, leader: 2, hasLeader: true}
+}
+
+func TestShardView_MapsMembersAndLeader(t *testing.T) {
+	tc := newFakeCluster(healthyShardFromNode3())
+
+	view, err := shardView(context.Background(), tc.Clients[0], 1)
+
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), view.ShardID)
+	assert.Equal(t, "2", view.LeaderID)
+	assert.Equal(t, []memberView{{ID: "3"}, {ID: "1"}, {ID: "2", IsLeader: true}}, view.Members)
+}
+
+func TestShardView_NoLeaderLeavesLeaderIDEmpty(t *testing.T) {
+	tc := newFakeCluster(&fakeMembership{members: []uint64{1, 2}})
+
+	view, err := shardView(context.Background(), tc.Clients[0], 1)
+
+	require.NoError(t, err)
+	assert.Empty(t, view.LeaderID)
+	for _, m := range view.Members {
+		assert.False(t, m.IsLeader)
 	}
 }
 
-func TestFindLeader_ReadsLeaderFromStatusPayload(t *testing.T) {
-	status := healthyStatusFromNode3()
-	tc := testClusterOf(
-		&statusOnlyCluster{status: status},
-		&statusOnlyCluster{status: status},
-		&statusOnlyCluster{status: status},
-	)
+func TestPopulateShardLeaders_PerShardViews(t *testing.T) {
+	shardMap := map[uint64]*ShardInfo{1: {ShardID: 1}, 2: {ShardID: 2}}
+	views := map[uint64]*clusterView{
+		1: {ShardID: 1, LeaderID: "2", Members: []memberView{{ID: "1"}, {ID: "2", IsLeader: true}}},
+		2: {ShardID: 2, Members: []memberView{{ID: "3"}}},
+		9: {ShardID: 9, LeaderID: "1"},
+	}
+
+	populateShardLeaders(shardMap, views)
+
+	assert.Equal(t, []uint64{2}, shardMap[1].LeaderNodes)
+	assert.Equal(t, []uint64{1, 2}, shardMap[1].Replicas)
+	assert.Empty(t, shardMap[2].LeaderNodes)
+	assert.Equal(t, []uint64{3}, shardMap[2].Replicas)
+	assert.NotContains(t, shardMap, uint64(9))
+}
+
+func TestFindLeader_ReadsLeaderFromMembership(t *testing.T) {
+	tc := newFakeCluster(healthyShardFromNode3(), healthyShardFromNode3(), healthyShardFromNode3())
 
 	node, client, err := tc.FindLeader(context.Background())
 	if err != nil {
@@ -135,12 +158,9 @@ func TestFindLeader_ReadsLeaderFromStatusPayload(t *testing.T) {
 	}
 }
 
-func TestFindLeader_LeaderIDWithoutMemberFlag(t *testing.T) {
-	status := healthyStatusFromNode3()
-	for i := range status.Members {
-		status.Members[i].IsLeader = false
-	}
-	tc := testClusterOf(&statusOnlyCluster{status: status}, &statusOnlyCluster{status: status}, &statusOnlyCluster{status: status})
+func TestFindLeader_LeaderNotAmongMembers(t *testing.T) {
+	answer := &fakeMembership{members: []uint64{1, 3}, leader: 2, hasLeader: true}
+	tc := newFakeCluster(answer, answer, answer)
 
 	node, _, err := tc.FindLeader(context.Background())
 	if err != nil {
@@ -153,10 +173,10 @@ func TestFindLeader_LeaderIDWithoutMemberFlag(t *testing.T) {
 
 func TestFindLeader_SurfacesRefusedStatus(t *testing.T) {
 	for _, refusal := range []error{
-		sdkerrors.NewUnauthorized("cluster.Status", "missing bearer"),
-		sdkerrors.NewForbidden("cluster.Status", "admin:status not granted"),
+		sdkerrors.NewUnauthorized("cluster.Members", "missing bearer"),
+		sdkerrors.NewForbidden("cluster.Members", "admin:status not granted"),
 	} {
-		tc := testClusterOf(&statusOnlyCluster{err: refusal}, &statusOnlyCluster{err: refusal}, &statusOnlyCluster{err: refusal})
+		tc := newFakeCluster(&fakeMembership{err: refusal}, &fakeMembership{err: refusal}, &fakeMembership{err: refusal})
 
 		_, _, err := tc.FindLeader(context.Background())
 
@@ -168,19 +188,14 @@ func TestFindLeader_SurfacesRefusedStatus(t *testing.T) {
 			t.Fatalf("refused node = %d, want 1", refused.NodeID)
 		}
 		if !errors.Is(err, refusal) {
-			t.Fatalf("FindLeader error does not wrap the status refusal %v", refusal)
+			t.Fatalf("FindLeader error does not wrap the membership refusal %v", refusal)
 		}
 	}
 }
 
 func TestFindLeader_NoLeaderKeepsLastStatusError(t *testing.T) {
 	transient := errors.New("connection reset")
-	noLeader := healthyStatusFromNode3()
-	noLeader.LeaderID = ""
-	for i := range noLeader.Members {
-		noLeader.Members[i].IsLeader = false
-	}
-	tc := testClusterOf(&statusOnlyCluster{status: noLeader}, &statusOnlyCluster{err: transient})
+	tc := newFakeCluster(&fakeMembership{members: []uint64{1, 2, 3}}, &fakeMembership{err: transient})
 
 	_, _, err := tc.FindLeader(context.Background())
 
@@ -189,15 +204,15 @@ func TestFindLeader_NoLeaderKeepsLastStatusError(t *testing.T) {
 		t.Fatalf("FindLeader error = %v, want *NoLeaderError", err)
 	}
 	if !errors.Is(err, transient) {
-		t.Fatalf("FindLeader error does not wrap the last status error")
+		t.Fatalf("FindLeader error does not wrap the last membership error")
 	}
 }
 
 func TestFindLeaderReportsEachNodeStatusError(t *testing.T) {
 	tc := newFakeCluster(
-		&fakeClusterClient{err: errors.New("permission denied: platform token rejected")},
-		&fakeClusterClient{err: errors.New("decode cluster status: unexpected EOF")},
-		&fakeClusterClient{err: errors.New("connection refused")},
+		&fakeMembership{err: errors.New("permission denied: platform token rejected")},
+		&fakeMembership{err: errors.New("unexpected EOF")},
+		&fakeMembership{err: errors.New("connection refused")},
 	)
 
 	node, client, err := tc.FindLeader(context.Background())
@@ -207,15 +222,15 @@ func TestFindLeaderReportsEachNodeStatusError(t *testing.T) {
 	assert.Nil(t, client)
 	msg := err.Error()
 	assert.Contains(t, msg, "no leader found in cluster")
-	assert.Contains(t, msg, "node1: permission denied: platform token rejected")
-	assert.Contains(t, msg, "node2: decode cluster status: unexpected EOF")
-	assert.Contains(t, msg, "node3: connection refused")
+	assert.Contains(t, msg, "node1: shard 1 members: permission denied: platform token rejected")
+	assert.Contains(t, msg, "node2: shard 1 members: unexpected EOF")
+	assert.Contains(t, msg, "node3: shard 1 members: connection refused")
 }
 
 func TestFindLeaderReportsEmptyAndLeaderlessStatus(t *testing.T) {
 	tc := newFakeCluster(
-		&fakeClusterClient{status: &quicbaas.ClusterStatus{}},
-		&fakeClusterClient{status: &quicbaas.ClusterStatus{Members: []quicbaas.ClusterMember{{ID: "1"}, {ID: "2"}}}},
+		&fakeMembership{},
+		&fakeMembership{members: []uint64{1, 2}},
 	)
 
 	_, _, err := tc.FindLeader(context.Background())
@@ -227,8 +242,8 @@ func TestFindLeaderReportsEmptyAndLeaderlessStatus(t *testing.T) {
 
 func TestFindLeaderReturnsMarkedLeader(t *testing.T) {
 	tc := newFakeCluster(
-		&fakeClusterClient{err: errors.New("unavailable")},
-		&fakeClusterClient{status: &quicbaas.ClusterStatus{Members: []quicbaas.ClusterMember{{ID: "1"}, {ID: "2", IsLeader: true}}}},
+		&fakeMembership{err: errors.New("unavailable")},
+		&fakeMembership{members: []uint64{1, 2}, leader: 2, hasLeader: true},
 	)
 
 	node, client, err := tc.FindLeader(context.Background())
@@ -245,8 +260,8 @@ func TestFindLeaderReturnsMarkedLeader(t *testing.T) {
 // node is still asked and its leader is found.
 func TestFindLeaderBoundsEachNodeStatusCall(t *testing.T) {
 	tc := newFakeCluster(
-		&fakeClusterClient{hang: true},
-		&fakeClusterClient{status: &quicbaas.ClusterStatus{Members: []quicbaas.ClusterMember{{ID: "1"}, {ID: "2", IsLeader: true}}}},
+		&fakeMembership{hang: true},
+		&fakeMembership{members: []uint64{1, 2}, leader: 2, hasLeader: true},
 	)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(len(tc.Clients))*nodeStatusTimeout+time.Second)
@@ -260,38 +275,28 @@ func TestFindLeaderBoundsEachNodeStatusCall(t *testing.T) {
 	assert.Same(t, tc.Clients[1], client)
 }
 
-func TestFindLeaderReportsInvalidAndUnknownLeaderIDs(t *testing.T) {
+func TestFindLeaderReportsUnknownLeaderIDs(t *testing.T) {
 	tests := []struct {
 		name   string
-		status *quicbaas.ClusterStatus
+		answer *fakeMembership
 		want   string
 	}{
 		{
-			name:   "unparsable member-marked leader",
-			status: &quicbaas.ClusterStatus{Members: []quicbaas.ClusterMember{{ID: "1"}, {ID: "node-x", IsLeader: true}}},
-			want:   `node2: leader member ID "node-x"`,
-		},
-		{
-			name:   "unparsable LeaderID",
-			status: &quicbaas.ClusterStatus{LeaderID: "leader-y", Members: []quicbaas.ClusterMember{{ID: "1"}, {ID: "2"}}},
-			want:   `node2: leader ID "leader-y"`,
-		},
-		{
 			name:   "unknown member-marked leader",
-			status: &quicbaas.ClusterStatus{Members: []quicbaas.ClusterMember{{ID: "1"}, {ID: "9", IsLeader: true}}},
+			answer: &fakeMembership{members: []uint64{1, 9}, leader: 9, hasLeader: true},
 			want:   "node2: leader member 9 is not a test node",
 		},
 		{
 			name:   "unknown LeaderID",
-			status: &quicbaas.ClusterStatus{LeaderID: "42", Members: []quicbaas.ClusterMember{{ID: "1"}, {ID: "2"}}},
+			answer: &fakeMembership{members: []uint64{1, 2}, leader: 42, hasLeader: true},
 			want:   "node2: leader ID 42 is not a test node",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tc := newFakeCluster(
-				&fakeClusterClient{err: errors.New("unavailable")},
-				&fakeClusterClient{status: tt.status},
+				&fakeMembership{err: errors.New("unavailable")},
+				tt.answer,
 			)
 
 			node, client, err := tc.FindLeader(context.Background())
@@ -299,37 +304,8 @@ func TestFindLeaderReportsInvalidAndUnknownLeaderIDs(t *testing.T) {
 			require.Error(t, err)
 			assert.Nil(t, node)
 			assert.Nil(t, client)
-			assert.Contains(t, err.Error(), "node1: unavailable")
+			assert.Contains(t, err.Error(), "node1: shard 1 members: unavailable")
 			assert.Contains(t, err.Error(), tt.want)
-		})
-	}
-}
-
-func TestFindLeaderFallsBackToLeaderIDWhenMarkedLeaderUnusable(t *testing.T) {
-	tests := []struct {
-		name     string
-		memberID string
-	}{
-		{name: "unparsable member-marked leader", memberID: "node-x"},
-		{name: "unknown member-marked leader", memberID: "9"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tc := newFakeCluster(
-				&fakeClusterClient{status: &quicbaas.ClusterStatus{
-					LeaderID: "2",
-					Members:  []quicbaas.ClusterMember{{ID: tt.memberID, IsLeader: true}, {ID: "2"}},
-				}},
-				&fakeClusterClient{err: errors.New("unavailable")},
-			)
-
-			node, client, err := tc.FindLeader(context.Background())
-
-			require.NoError(t, err)
-			require.NotNil(t, node)
-			assert.Equal(t, uint64(2), node.ID)
-			assert.True(t, node.IsLeader)
-			assert.Same(t, tc.Clients[1], client)
 		})
 	}
 }

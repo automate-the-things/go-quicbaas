@@ -99,8 +99,6 @@ type (
 )
 
 // =============================================================================
-// Cluster Types (service-prefixed)
-// =============================================================================
 
 type (
 	// ServiceClusterStatusRequest is a service-prefixed alias for service.ClusterStatusRequest.

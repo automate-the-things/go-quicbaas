@@ -442,7 +442,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	isScheduler := isMCPSchedulerService(service)
 	isAuth := isMCPAuthService(service)
 	isTimeseries := isMCPTimeseriesService(service)
-	isCluster := isMCPClusterService(service)
 	isEmbedding := isMCPEmbeddingService(service)
 	isIAM := isMCPIAMService(service)
 	isOrchestrator := isMCPOrchestratorService(service)
@@ -721,11 +720,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	if isAuth {
 		ah := newAuthHandler(t)
 		return ah.transformResponse(method, result)
-	}
-
-	// Transform response for Cluster service
-	if isCluster {
-		return transformClusterResponse(method, result)
 	}
 
 	// Transform response for Embedding service
@@ -1276,15 +1270,6 @@ func ToolName(service, method string) string {
 		default:
 			return "quicbaas_health_" + camelToSnake(method)
 		}
-	case "Cluster":
-		clusterToolMap := map[string]string{
-			"Rebalance":          "quicbaas_rebalance_cluster",
-			"GetRebalanceStatus": "quicbaas_rebalance_status",
-		}
-		if toolName, ok := clusterToolMap[method]; ok {
-			return toolName
-		}
-		return "quicbaas_cluster_" + camelToSnake(method)
 	case "Seal":
 		return "quicbaas_" + strings.ToLower(method)
 	case "KMS":
