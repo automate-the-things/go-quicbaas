@@ -174,7 +174,8 @@ func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (
 	}
 
 	// The key's own backend record decides export when the manager can read
-	// it (go-xkms records Exportable when the key is generated or imported).
+	// it (XKMSBackend keeps its own exportability record, written when the
+	// key is generated or imported).
 	// The metadata copy above can be stale or rebuilt without the flag, so it
 	// is overwritten here; a record that cannot be read refuses the export.
 	if src, ok := k.kmsManager.(interface {
