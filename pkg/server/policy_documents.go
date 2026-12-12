@@ -17,11 +17,14 @@ import (
 	"context"
 	"crypto/elliptic"
 	"crypto/x509"
+	"errors"
 	"fmt"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/crypto"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
@@ -44,7 +47,9 @@ var _ documents.KeyProvisioner = kmsKeyProvisioner{}
 
 // EnsureKey makes sure tenant's policy signing key exists. The key ID comes
 // only from the authenticated tenant argument, and the request context is
-// passed through as is: the key is created in the caller's own tenant.
+// passed through as is: the key is created in the caller's own tenant. A key
+// is generated only when the KMS reports it absent; any other lookup error is
+// returned.
 func (p kmsKeyProvisioner) EnsureKey(ctx context.Context, tenant string) error {
 	if p.kms == nil {
 		return documents.ErrUnavailable
@@ -55,6 +60,8 @@ func (p kmsKeyProvisioner) EnsureKey(ctx context.Context, tenant string) error {
 	keyID := xkmssign.DefaultKeyFor(tenant)
 	if _, err := p.kms.GetKey(ctx, keyID); err == nil {
 		return nil
+	} else if !qberrors.IsNotFound(err) && !errors.Is(err, kms.ErrKeyNotFound) {
+		return fmt.Errorf("policy signing key %s: %w", keyID, err)
 	}
 	_, genErr := p.kms.GenerateKey(ctx, &xkmssdk.KeyAttributes{
 		CN:            keyID,
