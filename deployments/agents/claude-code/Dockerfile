@@ -4,7 +4,7 @@
 FROM golang:1.27.5-alpine AS gopls-builder
 RUN go install golang.org/x/tools/gopls@latest
 
-FROM alpine:3.21 AS base
+FROM alpine:3.25 AS base
 
 # Install Node.js 20 LTS, Python 3, and runtime dependencies
 RUN apk add --no-cache \
