@@ -104,6 +104,21 @@ func TestBackendFor_CacheHit(t *testing.T) {
 	}
 }
 
+// TestRemoteBackendPool_NetworkBackendCarriesTokenSource: no RPC goes out
+// unauthenticated. A daemon reached over the network (no embedded bufconn
+// dialer) gets a backend that carries the central bearer token source.
+func TestRemoteBackendPool_NetworkBackendCarriesTokenSource(t *testing.T) {
+	t.Parallel()
+
+	reg := remoteDaemonReg("daemon-1", "10.0.0.9:9090")
+	pool := cachePool(reg)
+
+	remote := remoteBackendOrFail(t, pool, reg, "ollama")
+	if !remote.HasTokenSource() {
+		t.Fatal("a network daemon backend must carry a bearer token source")
+	}
+}
+
 // TestBackendFor_BackendsOnOneHostDoNotCollide is the defect itself. One daemon
 // serving claude, codex and opencode must yield three DISTINCT instances, each
 // naming the backend it was asked for. Keyed on the host alone, all three
@@ -279,6 +294,7 @@ func newPooledRemoteBackend(
 		Registration: reg,
 		Backend:      backend,
 		Logger:       strictNoopLogger{},
+		TokenSource:  cachePool().newTokenSource(),
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend(backend=%q): %v", backend, err)

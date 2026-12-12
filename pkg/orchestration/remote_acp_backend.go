@@ -78,6 +78,14 @@ var (
 	// RPC was not sent.
 	ErrRemoteBackendToken = errors.New("remote_acp_backend: bearer token unavailable")
 
+	// ErrRemoteBackendNoTokenSource is returned by NewRemoteACPBackend when a
+	// backend that dials the network (no ConnDialer) is built without a
+	// TokenSource. Such a backend would send its daemon RPCs with no bearer
+	// token, so it is refused at construction: no RPC goes out unauthenticated.
+	// Only a ConnDialer backend (the in-process bufconn path for embedded
+	// agents, and tests) may omit the token source.
+	ErrRemoteBackendNoTokenSource = errors.New("remote_acp_backend: a network-dialing backend requires a bearer token source")
+
 	// ErrRemoteBackendEmptyToken is the cause of a RemoteBackendTokenError
 	// whose token source answered without an access token.
 	ErrRemoteBackendEmptyToken = errors.New("remote_acp_backend: token source returned no access token")
@@ -207,8 +215,11 @@ type RemoteACPBackendDeps struct {
 	// requested name.
 	Backend string
 
-	// TokenSource supplies OAuth2 bearer tokens for daemon RPCs. May be nil
-	// in tests that use ConnDialer to establish insecure connections.
+	// TokenSource supplies OAuth2 bearer tokens for daemon RPCs. It is
+	// required when the backend dials the network (ConnDialer nil):
+	// NewRemoteACPBackend refuses that shape without it
+	// (ErrRemoteBackendNoTokenSource). It may be nil only with a ConnDialer,
+	// the in-process bufconn path embedded agents and tests use.
 	TokenSource RemoteTokenSource
 
 	// ClientTLSConfig is used for mTLS to the daemon. When nil and ConnDialer
@@ -297,6 +308,12 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 		return nil, newUnservedBackendError(deps.Registration, served)
 	}
 
+	// No RPC goes out unauthenticated: a backend that dials the network must
+	// carry a token source, or authMetadata would send its RPCs with no bearer.
+	if deps.ConnDialer == nil && deps.TokenSource == nil {
+		return nil, ErrRemoteBackendNoTokenSource
+	}
+
 	pool := newGRPCConnPool(grpcConnPoolConfig{
 		TLSConfig: deps.ClientTLSConfig,
 		Dialer:    deps.ConnDialer,
@@ -313,6 +330,13 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 		signingTrait: deps.SigningTrait,
 		signingAudit: deps.SigningAudit,
 	}, nil
+}
+
+// HasTokenSource reports whether the backend carries a bearer token source.
+// Every backend that dials the network does (NewRemoteACPBackend refuses one
+// that does not); only a ConnDialer backend may report false.
+func (b *RemoteACPBackend) HasTokenSource() bool {
+	return b.tokenSource != nil
 }
 
 // Registration returns the backend's bound FleetNode. Exposed for
