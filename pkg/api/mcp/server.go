@@ -172,12 +172,11 @@ func (s *Server) SetTenantGovernance(g mcpTenantGovernancer) {
 	}
 }
 
-// SetCallerGrantAuthorizer wires the authorizer that decides further caller
-// permissions a tool needs, such as roles:assign for deleting a provider
-// with linked accounts. Nil leaves those decisions undecidable, so a linked
-// provider delete is refused.
-func (s *Server) SetCallerGrantAuthorizer(authz qrdbsdk.Authorizer) {
+// SetCallerGrantAuthorizer wires the authorizer that decides a further grant
+// an IAM tool asks of the MCP caller (roles:assign for a linked-provider
+// delete). Passing nil refuses every such grant.
+func (s *Server) SetCallerGrantAuthorizer(a qrdbsdk.Authorizer) {
 	if s.tools != nil {
-		s.tools.grantAuthorizer = authz
+		s.tools.SetCallerGrantAuthorizer(a)
 	}
 }

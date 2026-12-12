@@ -682,6 +682,22 @@ func (m *adapter91MockDeletionStorage) UpdateDeletionRequest(ctx context.Context
 	return nil
 }
 
+func (m *adapter91MockDeletionStorage) UpdateDeletionRequestIf(ctx context.Context, req *iam.DataDeletionRequest, cond func(current *iam.DataDeletionRequest) bool) (bool, error) {
+	current, err := m.GetDeletionRequest(ctx, req.ID)
+	if err != nil {
+		return false, err
+	}
+	if !cond(current) {
+		return false, nil
+	}
+	if m.updateFunc != nil {
+		if err := m.updateFunc(ctx, req); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 func (m *adapter91MockDeletionStorage) ListDeletionRequests(ctx context.Context, opts iam.ListDeletionRequestsOptions) ([]*iam.DataDeletionRequest, error) {
 	if m.listFunc != nil {
 		return m.listFunc(ctx, opts)
@@ -784,6 +800,108 @@ func createTestIAMAdapter91(t *testing.T) *IAMServiceAdapter {
 	adapter := NewIAMServiceAdapter(tenantMgr, identityStore, policyEngine, appManager, adminMgr, gdprMgr)
 	adapter.SetInviteStore(iamtest.NewMemoryInviteStore())
 	return adapter
+}
+
+// countingFilterUserStorage answers ListUsers like the qrdb adapter's
+// filtered path (every call scans the whole tenant; Limit 0 is all
+// matches) and counts the calls.
+type countingFilterUserStorage struct {
+	*iam.MemoryStorage
+	users []*iam.User
+	calls int
+}
+
+func (s *countingFilterUserStorage) ListUsers(_ context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, error) {
+	s.calls++
+	role, _ := opts.Filter["role"].(string)
+	var matches []*iam.User
+	for _, u := range s.users {
+		if u.TenantID != tenantID {
+			continue
+		}
+		for _, r := range u.Roles {
+			if role == "" || r == role {
+				matches = append(matches, u)
+				break
+			}
+		}
+	}
+	start := min(max(opts.Offset, 0), len(matches))
+	end := len(matches)
+	if opts.Limit > 0 {
+		end = min(start+opts.Limit, len(matches))
+	}
+	return matches[start:end], nil
+}
+
+func TestIAMServiceAdapter_FilteredUserCount_OneTraversal(t *testing.T) {
+	const matching = 1200
+	store := &countingFilterUserStorage{MemoryStorage: iam.NewMemoryStorage()}
+	for i := 1; i <= matching; i++ {
+		store.users = append(store.users, &iam.User{ID: uint64(i), TenantID: "tenant-1", Roles: []string{"editor"}})
+	}
+	// Users of another role do not count.
+	for i := matching + 1; i <= matching+50; i++ {
+		store.users = append(store.users, &iam.User{ID: uint64(i), TenantID: "tenant-1", Roles: []string{"viewer"}})
+	}
+	a := &IAMServiceAdapter{identityStore: iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: store, RoleStorage: store})}
+	filter := map[string]string{"role": "editor"}
+
+	cases := []struct {
+		name          string
+		limit, offset int
+		wantFirst     uint64
+		wantLen       int
+	}{
+		{"first page", 50, 0, 1, 50},
+		{"middle page", 100, 1000, 1001, 100},
+		{"short last page", 100, 1150, 1151, 50},
+		{"no limit is the rest", 0, 1190, 1191, 10},
+		{"offset past the end", 50, 5000, 0, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store.calls = 0
+			users, total, err := a.ListUsers(context.Background(), "tenant-1", tc.limit, tc.offset, filter)
+			require.NoError(t, err)
+			assert.Equal(t, matching, total)
+			require.Len(t, users, tc.wantLen)
+			if tc.wantLen > 0 {
+				assert.Equal(t, tc.wantFirst, users[0].ID)
+				assert.Equal(t, tc.wantFirst+uint64(tc.wantLen)-1, users[len(users)-1].ID)
+			}
+			assert.LessOrEqual(t, store.calls, 2, "a filtered listing and its count scan the tenant at most twice")
+		})
+	}
+}
+
+// TestIAMServiceAdapter_ListUsers_MemoryStoreFilters pins that a listing over
+// the plain memory store honours the email and role filters the adapter
+// trusts the store to apply.
+func TestIAMServiceAdapter_ListUsers_MemoryStoreFilters(t *testing.T) {
+	ctx := context.Background()
+	store := iam.NewMemoryStorage()
+	for _, u := range []*iam.User{
+		{ID: 1, TenantID: "tenant-1", Email: "ed1@example.com", Roles: []string{"editor"}},
+		{ID: 2, TenantID: "tenant-1", Email: "vi@example.com", Roles: []string{"viewer"}},
+		{ID: 3, TenantID: "tenant-1", Email: "ed2@example.com", Roles: []string{"editor"}},
+	} {
+		require.NoError(t, store.CreateUser(ctx, u))
+	}
+	a := &IAMServiceAdapter{identityStore: iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: store, RoleStorage: store})}
+
+	users, total, err := a.ListUsers(ctx, "tenant-1", 0, 0, map[string]string{"email": "vi@example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, total)
+	require.Len(t, users, 1)
+	assert.Equal(t, uint64(2), users[0].ID)
+
+	users, total, err = a.ListUsers(ctx, "tenant-1", 0, 0, map[string]string{"role": "editor"})
+	require.NoError(t, err)
+	assert.Equal(t, 2, total)
+	require.Len(t, users, 2)
+	assert.Equal(t, uint64(1), users[0].ID)
+	assert.Equal(t, uint64(3), users[1].ID)
 }
 
 // =============================================================================

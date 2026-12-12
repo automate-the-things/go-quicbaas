@@ -253,7 +253,48 @@ func (a *IAMServiceAdapter) DeleteTenant(ctx context.Context, id string) error {
 	return a.tenantManager.DeleteTenant(ctx, id)
 }
 
-// ListTenants lists all tenants with pagination.
+// listCountPageSize is the page size countListing reads a listing in. It
+// is never 0: a limit of 0 is not "everything" for every storage (qrdb
+// answers one page at its own default size).
+const listCountPageSize = 500
+
+// countListing returns how many items a listing holds, paging it from
+// offset 0 with pageSize until a page comes back shorter than pageSize.
+// fetch returns the length of the page at (limit, offset). The first fetch
+// error is returned with a count of 0.
+func countListing(pageSize int, fetch func(limit, offset int) (int, error)) (int, error) {
+	total := 0
+	for offset := 0; ; offset += pageSize {
+		n, err := fetch(pageSize, offset)
+		if err != nil {
+			return 0, err
+		}
+		total += n
+		if n != pageSize {
+			return total, nil
+		}
+	}
+}
+
+// scanListing pages through a listing from offset 0 until a short page and
+// returns every item, so a caller can take both a page and the total from the
+// same scan.
+func scanListing[T any](pageSize int, fetch func(limit, offset int) ([]T, error)) ([]T, error) {
+	var all []T
+	for offset := 0; ; offset += pageSize {
+		items, err := fetch(pageSize, offset)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, items...)
+		if len(items) != pageSize {
+			return all, nil
+		}
+	}
+}
+
+// ListTenants lists one page of tenants; total is the number of tenants in
+// the whole listing, not the length of the page.
 func (a *IAMServiceAdapter) ListTenants(ctx context.Context, limit, offset int) ([]*iam.Tenant, int, error) {
 	opts := iam.ListOptions{
 		Limit:  limit,
@@ -265,7 +306,17 @@ func (a *IAMServiceAdapter) ListTenants(ctx context.Context, limit, offset int) 
 		return nil, 0, err
 	}
 
-	return tenants, len(tenants), nil
+	total, err := countListing(listCountPageSize, func(limit, offset int) (int, error) {
+		page := opts
+		page.Limit, page.Offset = limit, offset
+		items, err := a.tenantManager.ListTenants(ctx, page)
+		return len(items), err
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+
+	return tenants, total, nil
 }
 
 // =============================================================================
@@ -409,7 +460,8 @@ func (a *IAMServiceAdapter) DeleteUser(ctx context.Context, tenantID, userID str
 	return a.identityStore.DeleteUser(ctx, tenantID, id)
 }
 
-// ListUsers lists users with pagination and optional filters.
+// ListUsers lists one page of users with optional filters; total is the
+// number of users matching the filters, not the length of the page.
 func (a *IAMServiceAdapter) ListUsers(ctx context.Context, tenantID string, limit, offset int, filters map[string]string) ([]*iam.User, int, error) {
 	opts := iam.ListOptions{
 		Limit:  limit,
@@ -425,12 +477,47 @@ func (a *IAMServiceAdapter) ListUsers(ctx context.Context, tenantID string, limi
 		opts.Filter["role"] = role
 	}
 
+	if len(opts.Filter) > 0 {
+		return a.listFilteredUsers(ctx, tenantID, opts)
+	}
+
 	users, err := a.identityStore.ListUsers(ctx, tenantID, opts)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	return users, len(users), nil
+	total, err := countListing(listCountPageSize, func(limit, offset int) (int, error) {
+		page := opts
+		page.Limit, page.Offset = limit, offset
+		items, err := a.identityStore.ListUsers(ctx, tenantID, page)
+		return len(items), err
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+
+	return users, total, nil
+}
+
+// listFilteredUsers answers a filtered user listing and its total from one
+// traversal. The store matches a filter by scanning the whole tenant, so
+// paging the count as countListing does would rescan it once per page:
+// instead every match is read once (Offset 0, Limit 0 is "all matches" in
+// every user storage) and the requested [offset, offset+limit) window is
+// cut from it, limit <= 0 meaning the rest.
+func (a *IAMServiceAdapter) listFilteredUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, int, error) {
+	all := opts
+	all.Limit, all.Offset = 0, 0
+	matches, err := a.identityStore.ListUsers(ctx, tenantID, all)
+	if err != nil {
+		return nil, 0, err
+	}
+	start := min(max(opts.Offset, 0), len(matches))
+	end := len(matches)
+	if opts.Limit > 0 {
+		end = min(start+opts.Limit, len(matches))
+	}
+	return matches[start:end], len(matches), nil
 }
 
 // =============================================================================
@@ -478,7 +565,8 @@ func (a *IAMServiceAdapter) DeleteRole(ctx context.Context, tenantID, roleID str
 	return a.identityStore.DeleteRole(ctx, tenantID, roleID)
 }
 
-// ListRoles lists roles with pagination.
+// ListRoles lists one page of roles; total is the number of roles in the
+// tenant, not the length of the page.
 func (a *IAMServiceAdapter) ListRoles(ctx context.Context, tenantID string, limit, offset int) ([]*iam.Role, int, error) {
 	opts := iam.ListOptions{
 		Limit:  limit,
@@ -490,7 +578,17 @@ func (a *IAMServiceAdapter) ListRoles(ctx context.Context, tenantID string, limi
 		return nil, 0, err
 	}
 
-	return roles, len(roles), nil
+	total, err := countListing(listCountPageSize, func(limit, offset int) (int, error) {
+		page := opts
+		page.Limit, page.Offset = limit, offset
+		items, err := a.identityStore.ListRoles(ctx, tenantID, page)
+		return len(items), err
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+
+	return roles, total, nil
 }
 
 // AssignRole assigns a role to a user.
@@ -548,19 +646,30 @@ func (a *IAMServiceAdapter) DeleteApp(ctx context.Context, tenantID, clientID st
 	return a.appManager.DeleteAppInTenant(ctx, tenantID, clientID)
 }
 
-// ListApps lists applications with pagination.
+// ListApps lists one page of applications; total is the number of
+// applications in the tenant, not the length of the page.
 func (a *IAMServiceAdapter) ListApps(ctx context.Context, tenantID string, limit, offset int) ([]*iam.Application, int, error) {
-	opts := iam.ListOptions{
-		Limit:  limit,
-		Offset: offset,
-	}
-
-	apps, err := a.appManager.ListApps(ctx, tenantID, opts)
+	// One scan gives both the page and the total, so they agree and a
+	// listing costs one storage scan instead of two.
+	all, err := scanListing(listCountPageSize, func(limit, offset int) ([]*iam.Application, error) {
+		return a.appManager.ListApps(ctx, tenantID, iam.ListOptions{Limit: limit, Offset: offset})
+	})
 	if err != nil {
 		return nil, 0, err
 	}
+	total := len(all)
 
-	return apps, len(apps), nil
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= total {
+		return []*iam.Application{}, total, nil
+	}
+	end := total
+	if limit > 0 && offset+limit < total {
+		end = offset + limit
+	}
+	return all[offset:end], total, nil
 }
 
 // RotateAppSecret rotates an application's client secret.
@@ -614,7 +723,8 @@ func (a *IAMServiceAdapter) DeletePolicy(ctx context.Context, tenantID, policyNa
 	return a.policyEngine.DeletePolicy(ctx, tenantID, policyName)
 }
 
-// ListPolicies lists policies with pagination.
+// ListPolicies lists one page of policies; total is the number of policies
+// in the tenant, not the length of the page.
 func (a *IAMServiceAdapter) ListPolicies(ctx context.Context, tenantID string, limit, offset int) ([]*iam.Policy, int, error) {
 	opts := iam.ListOptions{
 		Limit:  limit,
@@ -626,7 +736,17 @@ func (a *IAMServiceAdapter) ListPolicies(ctx context.Context, tenantID string, l
 		return nil, 0, err
 	}
 
-	return policies, len(policies), nil
+	total, err := countListing(listCountPageSize, func(limit, offset int) (int, error) {
+		page := opts
+		page.Limit, page.Offset = limit, offset
+		items, err := a.policyEngine.ListPolicies(ctx, tenantID, page)
+		return len(items), err
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+
+	return policies, total, nil
 }
 
 // ValidatePolicy validates a policy YAML without creating it.

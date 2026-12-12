@@ -983,6 +983,13 @@ func (r *ToolRegistry) SetTenantGovernance(g mcpTenantGovernancer) {
 	r.tenantGovernance = g
 }
 
+// SetCallerGrantAuthorizer wires the authorizer that decides a further grant
+// an IAM operation asks of the MCP caller. Pass nil to refuse every such
+// grant.
+func (r *ToolRegistry) SetCallerGrantAuthorizer(a qrdbsdk.Authorizer) {
+	r.grantAuthorizer = a
+}
+
 // toolArgNames returns the sorted top-level argument names of a tool call,
 // never a value: an argument may carry a PIN, a share, a secret or a
 // credential under any name, so a log holds the names only. nil gives an

@@ -2,15 +2,22 @@ package apimodule
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	apigrpc "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 )
@@ -242,4 +249,108 @@ func TestModule_IAMService_ContributesItsPermissions(t *testing.T) {
 		_, ok := set[perm]
 		assert.True(t, ok, "IAMService must contribute %s", perm)
 	}
+}
+
+// countingFederationManager records how many providers reach the manager.
+// Any other FederationManager verb panics through the nil embedded value.
+type countingFederationManager struct {
+	iam.FederationManager
+	registered atomic.Int32
+}
+
+func (f *countingFederationManager) RegisterProvider(_ context.Context, _ *iam.ExternalProvider) error {
+	f.registered.Add(1)
+	return nil
+}
+
+// TestModule_FederationProviderSettings_RefusedWithoutAGrantChecker pins the
+// unified registration of FederationService: its interceptor binds no grant
+// checker, so provider settings that bind accounts (auto-provisioning,
+// linking, default roles, email domains) are refused before the manager is
+// called, while a provider without them still reaches it.
+// recordingAuthorizer is the policy input of the caller-grant tests: it
+// records every permission it is asked and allows only those in allow.
+type recordingAuthorizer struct {
+	mu    sync.Mutex
+	allow map[string]bool
+	asked []string
+}
+
+func (a *recordingAuthorizer) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	perm := resource + ":" + action
+	a.asked = append(a.asked, perm)
+	if a.allow[perm] {
+		return nil
+	}
+	return errors.New("denied")
+}
+
+func (a *recordingAuthorizer) askedFor(perm string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, p := range a.asked {
+		if p == perm {
+			return true
+		}
+	}
+	return false
+}
+
+// federationSettingsClient serves FederationService over the module's
+// listener with the given options and returns a client for it.
+func federationSettingsClient(t *testing.T, mgr *countingFederationManager, opts ...Option) iampb.FederationServiceClient {
+	t.Helper()
+	composed := &mocks.MockQuicBaaS{}
+	opts = append([]Option{WithHostGRPCServers(func() (HostGRPCServers, error) {
+		return HostGRPCServers{Federation: apigrpc.NewFederationServer(mgr, testLogger(t))}, nil
+	})}, opts...)
+	m, err := NewModule(func() service.QuicBaaS { return composed }, testLogger(t), opts...)
+	require.NoError(t, err)
+	return iampb.NewFederationServiceClient(startBufconnModule(t, m, grpc.UnaryInterceptor(qrdbAuthenticated("t1"))))
+}
+
+func TestModule_FederationProviderSettings_ServedWithRolesAssign(t *testing.T) {
+	mgr := &countingFederationManager{}
+	authz := &recordingAuthorizer{allow: map[string]bool{"roles:assign": true}}
+	client := federationSettingsClient(t, mgr, WithRequestFieldAuthorizer(func() qrdbsdk.Authorizer { return authz }))
+
+	_, err := client.CreateProvider(context.Background(), &iampb.CreateProviderRequest{
+		TenantId: "t1", Name: "corp", ClientId: "c1", AutoProvision: true,
+	})
+	require.NoError(t, err, "a caller holding roles:assign sets account-binding settings")
+	assert.Equal(t, int32(1), mgr.registered.Load())
+	assert.True(t, authz.askedFor("roles:assign"), "the grant must be decided by the node authorizer: asked %v", authz.asked)
+}
+
+func TestModule_FederationProviderSettings_RefusedWithoutRolesAssign(t *testing.T) {
+	mgr := &countingFederationManager{}
+	authz := &recordingAuthorizer{allow: map[string]bool{}}
+	client := federationSettingsClient(t, mgr, WithRequestFieldAuthorizer(func() qrdbsdk.Authorizer { return authz }))
+
+	_, err := client.CreateProvider(context.Background(), &iampb.CreateProviderRequest{
+		TenantId: "t1", Name: "corp", ClientId: "c1", AutoProvision: true,
+	})
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "auto-provisioning: got %v", err)
+	assert.Contains(t, status.Convert(err).Message(), "roles:assign",
+		"the refusal must be the settings grant, not the tenant check")
+	assert.Equal(t, int32(0), mgr.registered.Load(), "a refused provider must not reach the manager")
+
+	_, err = client.CreateProvider(context.Background(), &iampb.CreateProviderRequest{
+		TenantId: "t1", Name: "corp", ClientId: "c1",
+	})
+	require.NoError(t, err, "a provider without account-binding settings reaches the manager")
+	assert.Equal(t, int32(1), mgr.registered.Load())
+}
+
+func TestModule_FederationProviderSettings_NoAuthorizerFailsClosed(t *testing.T) {
+	mgr := &countingFederationManager{}
+	client := federationSettingsClient(t, mgr)
+
+	_, err := client.CreateProvider(context.Background(), &iampb.CreateProviderRequest{
+		TenantId: "t1", Name: "corp", ClientId: "c1", AutoProvision: true,
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err), "no authorizer: got %v", err)
+	assert.Equal(t, int32(0), mgr.registered.Load(), "an undecided provider must not reach the manager")
 }

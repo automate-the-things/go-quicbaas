@@ -685,6 +685,9 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		// erased them: a stored credential is personal data, and it would go on
 		// to block the next account issued that address (go-quicbaas#273).
 		WebAuthnCredentials: webauthnReaper,
+		// Each consent change, export and erasure is audited on the node's
+		// audit chain, so an erasure the sweep runs leaves a record.
+		AuditLogger: gdprAuditAdapter{logger: auditLogger},
 	}, iam.WithDefaultDeletionGracePeriodDays(s.config.IAM.GDPR.DeletionGracePeriodDays))
 	if err != nil {
 		return nil, &IAMComponentInitError{Component: "GDPR manager", Cause: err}

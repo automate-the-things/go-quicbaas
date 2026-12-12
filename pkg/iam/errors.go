@@ -757,11 +757,20 @@ var (
 		Err:  &IAMMessageError{Message: "deletion was cancelled"},
 	}
 
+	// ErrDeletionNotAuthorized is returned when the deletion worker finds a
+	// request without a stored authorization record, or with one that does
+	// not match the request. Nothing is erased.
+	ErrDeletionNotAuthorized = &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   "iam.gdpr.deletion",
+		Err:  &IAMMessageError{Message: "deletion request has no stored authorization record"},
+	}
+
 	// ErrGracePeriodActive is returned when trying to process during grace period.
 	ErrGracePeriodActive = &dberrors.QBError{
 		Code: dberrors.ErrForbidden,
 		Op:   "iam.gdpr.deletion",
-		Err:  &IAMMessageError{Message: "grace period still active"},
+		Err:  &GracePeriodActiveError{},
 	}
 
 	// Invite / passwordless activation errors.

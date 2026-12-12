@@ -134,15 +134,10 @@ func TestFederationServer_CreateProvider_Success(t *testing.T) {
 	srv, mgr := newTestFederationServer(t)
 
 	mgr.On("RegisterProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
+	var asked []string
 
-	// The provisioning settings below take roles:assign; this caller holds it.
-	ctx := context.WithValue(callerContext("t1"), grantCheckerKey{}, grantChecker(func(_ context.Context, resource, action string) error {
-		if resource == "roles" && action == "assign" {
-			return nil
-		}
-		return status.Error(codes.PermissionDenied, "not granted")
-	}))
-	resp, err := srv.CreateProvider(ctx, &iampb.CreateProviderRequest{
+	// Auto-provision, linking and default roles take their further grants.
+	resp, err := srv.CreateProvider(grantingCallerContext(&asked, "federation_linking:manage", "roles:assign"), &iampb.CreateProviderRequest{
 		TenantId:      "t1",
 		Name:          "google",
 		ClientId:      "client-123",
@@ -248,6 +243,47 @@ func TestFederationServer_UpdateProvider_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "p1", resp.Id)
 	mgr.AssertExpectations(t)
+}
+
+// storedLinkingProvider is a linking OIDC provider as the store holds it,
+// with the given email domain list.
+func storedLinkingProvider(domains []string) *iam.ExternalProvider {
+	return &iam.ExternalProvider{
+		ID: "p1", TenantID: "t1", Name: "corp", Type: iam.ProviderTypeOIDC,
+		ClientID: "client-1", IssuerURL: "https://issuer.example.com",
+		Enabled: true, AllowLinking: true, AllowedEmailDomains: domains,
+	}
+}
+
+// grantingCallerContext is callerContext with a grant checker that holds
+// only the given resource:action grants and records each one asked.
+func grantingCallerContext(asked *[]string, held ...string) context.Context {
+	check := grantChecker(func(_ context.Context, resource, action string) error {
+		perm := resource + ":" + action
+		*asked = append(*asked, perm)
+		for _, h := range held {
+			if h == perm {
+				return nil
+			}
+		}
+		return status.Error(codes.PermissionDenied, "permission denied")
+	})
+	return context.WithValue(callerContext("t1"), grantCheckerKey{}, check)
+}
+
+// expectProviderUpdate makes the mock serve stored on GetProvider and
+// record the provider UpdateProvider is called with, then serve that one.
+func expectProviderUpdate(mgr *mockFederationManager, stored *iam.ExternalProvider) **iam.ExternalProvider {
+	var sent *iam.ExternalProvider
+	mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored, nil).Once()
+	reread := mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(nil, nil).Once()
+	mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).
+		Run(func(args mock.Arguments) {
+			sent = args.Get(1).(*iam.ExternalProvider)
+			reread.ReturnArguments = mock.Arguments{sent, nil}
+		}).
+		Return(nil).Once()
+	return &sent
 }
 
 func TestFederationServer_UpdateProvider_MissingFields(t *testing.T) {

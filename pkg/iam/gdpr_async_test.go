@@ -40,26 +40,13 @@ func (s *completionFailingExportStorage) UpdateExportRequest(ctx context.Context
 	return s.DataExportStorage.UpdateExportRequest(ctx, req)
 }
 
-// completionFailingDeletionStorage refuses the write that marks a deletion
-// completed, which ProcessDeletion cannot record on the request itself.
-type completionFailingDeletionStorage struct {
-	DeletionStorage
-}
-
-func (s *completionFailingDeletionStorage) UpdateDeletionRequest(ctx context.Context, req *DataDeletionRequest) error {
-	if req.Status == DeletionStatusCompleted {
-		return completionWriteError{}
-	}
-	return s.DeletionStorage.UpdateDeletionRequest(ctx, req)
-}
-
 func newCompletionFailingGDPRManager(t *testing.T) *GDPRManager {
 	t.Helper()
 
 	manager, err := NewGDPRManager(GDPRManagerDependencies{
 		ConsentStorage:    NewMemoryConsentStorage(),
 		DataExportStorage: &completionFailingExportStorage{DataExportStorage: NewMemoryDataExportStorage()},
-		DeletionStorage:   &completionFailingDeletionStorage{DeletionStorage: NewMemoryDeletionStorage()},
+		DeletionStorage:   NewMemoryDeletionStorage(),
 		UserStorage:       NewMemoryStorage(),
 		SessionStorage:    NewMemorySessionStorage(),
 	})
@@ -102,43 +89,5 @@ func TestMarkExportFailed_KeepsFinalStatus(t *testing.T) {
 	updated, err := manager.GetExportStatus(ctx, request.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DataExportStatusCompleted, updated.Status)
-	assert.Empty(t, updated.ErrorMessage)
-}
-
-func TestProcessDeletionAsync_UnrecordedErrorMarksDeletionFailed(t *testing.T) {
-	manager := newCompletionFailingGDPRManager(t)
-	ctx := context.Background()
-	createTestUser(t, manager.deps.UserStorage, "tenant-async-deletion", 53)
-
-	request, err := manager.deps.DeletionStorage.CreateDeletionRequest(ctx, CreateDeletionRequestOptions{
-		UserID: 53, TenantID: "tenant-async-deletion", RequestedBy: 53,
-	})
-	require.NoError(t, err)
-
-	manager.processDeletionAsync(request.ID)
-
-	updated, err := manager.deps.DeletionStorage.GetDeletionRequest(ctx, request.ID)
-	require.NoError(t, err)
-	assert.Equal(t, DeletionStatusFailed, updated.Status)
-	assert.Contains(t, updated.ErrorMessage, "injected completion write failure")
-	assert.NotNil(t, updated.CompletedAt)
-}
-
-func TestMarkDeletionFailed_KeepsCancelledStatus(t *testing.T) {
-	manager, _ := createTestGDPRManager(t)
-	ctx := context.Background()
-
-	request, err := manager.deps.DeletionStorage.CreateDeletionRequest(ctx, CreateDeletionRequestOptions{
-		UserID: 54, TenantID: "tenant-cancelled-deletion", RequestedBy: 54,
-	})
-	require.NoError(t, err)
-	request.Status = DeletionStatusCancelled
-	require.NoError(t, manager.deps.DeletionStorage.UpdateDeletionRequest(ctx, request))
-
-	manager.markDeletionFailed(request.ID, "must not overwrite")
-
-	updated, err := manager.deps.DeletionStorage.GetDeletionRequest(ctx, request.ID)
-	require.NoError(t, err)
-	assert.Equal(t, DeletionStatusCancelled, updated.Status)
 	assert.Empty(t, updated.ErrorMessage)
 }

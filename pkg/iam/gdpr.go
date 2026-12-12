@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -96,6 +97,12 @@ type DeletionStorage interface {
 
 	// UpdateDeletionRequest updates an existing deletion request.
 	UpdateDeletionRequest(ctx context.Context, req *DataDeletionRequest) error
+
+	// UpdateDeletionRequestIf writes req only when cond holds for the stored
+	// request and nothing changed that request between the read cond saw and
+	// the write. It reports whether it wrote. A missing request is a
+	// not-found error.
+	UpdateDeletionRequestIf(ctx context.Context, req *DataDeletionRequest, cond func(current *DataDeletionRequest) bool) (bool, error)
 
 	// ListDeletionRequests retrieves deletion requests matching the filter.
 	ListDeletionRequests(ctx context.Context, opts ListDeletionRequestsOptions) ([]*DataDeletionRequest, error)
@@ -732,6 +739,9 @@ func (m *GDPRManager) RequestDeletion(ctx context.Context, tenantID string, user
 			return nil, NewIAMError(ErrDeletionInvalid, "iam.gdpr.request_deletion", fmt.Sprintf("invalid preserve category: %s", cat), nil)
 		}
 	}
+	if err := checkErasableDeleteCategories(deleteCategories); err != nil {
+		return nil, err
+	}
 	// Refuse a selection that cannot be carried out as asked. Caught here so
 	// the caller learns at request time, not when the erasure runs.
 	if err := m.validateDeletionCategories(deleteCategories, preserveCategories); err != nil {
@@ -756,6 +766,20 @@ func (m *GDPRManager) RequestDeletion(ctx context.Context, tenantID string, user
 		PreserveCategories: preserveCategories,
 		GracePeriodDays:    gracePeriodDays,
 	}
+	// The transport decided the grant before calling here: the subject
+	// itself, or tenants:delete for another user. The record is stored with
+	// the request; the deletion worker refuses a request without it.
+	grant := DeletionGrantTenantsDelete
+	if requestedBy == userID {
+		grant = DeletionGrantSelf
+	}
+	opts.Authorization = &DeletionAuthorization{
+		SubjectUserID: userID,
+		TenantID:      tenantID,
+		RequestedBy:   requestedBy,
+		Grant:         grant,
+		RecordedAt:    time.Now(),
+	}
 
 	request, err := m.deps.DeletionStorage.CreateDeletionRequest(ctx, opts)
 	if err != nil {
@@ -774,66 +798,6 @@ func (m *GDPRManager) RequestDeletion(ctx context.Context, tenantID string, user
 	}
 
 	return request, nil
-}
-
-// processDeletionAsync processes a deletion request in the background, with
-// a context of its own so the work outlives the caller. RequestDeletion does
-// not call it: every request starts with a grace period, and ProcessDeletion
-// refuses a request whose grace period is still active.
-func (m *GDPRManager) processDeletionAsync(deletionID string) {
-	// Recover from any panic to prevent crashing the server
-	defer func() {
-		if r := recover(); r != nil {
-			// Mark deletion as failed
-			m.markDeletionFailed(deletionID, fmt.Sprintf("panic during deletion processing: %v", r))
-		}
-	}()
-
-	// Use a background context with a reasonable timeout since the original request context may be cancelled
-	// The timeout is needed because the underlying storage (Raft) requires a deadline on the context
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	// Small delay to ensure the request is fully committed and lock is released
-	delayTimer := time.NewTimer(50 * time.Millisecond)
-	select {
-	case <-delayTimer.C:
-	case <-ctx.Done():
-		delayTimer.Stop()
-		return
-	}
-
-	// ProcessDeletion records a failure to delete the data itself. A failed
-	// status write is the one error it cannot record, and it leaves the
-	// request pending or processing, where nothing picks it up again.
-	if _, err := m.ProcessDeletion(ctx, deletionID); err != nil {
-		m.markDeletionFailed(deletionID, err.Error())
-	}
-}
-
-// markDeletionFailed marks a deletion as failed with an error message.
-// It is used by async processing after a panic or an unrecorded error. A
-// request that already reached a final status, cancelled included, keeps it.
-func (m *GDPRManager) markDeletionFailed(deletionID, errMsg string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	request, err := m.deps.DeletionStorage.GetDeletionRequest(ctx, deletionID)
-	if err != nil {
-		return
-	}
-	if request.Status != DeletionStatusPending && request.Status != DeletionStatusProcessing {
-		return
-	}
-
-	now := time.Now()
-	request.Status = DeletionStatusFailed
-	request.ErrorMessage = errMsg
-	request.CompletedAt = &now
-	_ = m.deps.DeletionStorage.UpdateDeletionRequest(ctx, request)
 }
 
 // CancelDeletion cancels a pending deletion request during grace period.
@@ -855,8 +819,14 @@ func (m *GDPRManager) CancelDeletion(ctx context.Context, deletionID, cancelledB
 	request.CancelledAt = &now
 	request.CancelledBy = cancelledBy
 
-	if err := m.deps.DeletionStorage.UpdateDeletionRequest(ctx, request); err != nil {
+	written, err := m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, func(c *DataDeletionRequest) bool {
+		return c.Status == DeletionStatusPending
+	})
+	if err != nil {
 		return api.NewOperationFailedError("cancel deletion", err)
+	}
+	if !written {
+		return ErrDeletionInProgress
 	}
 
 	// Audit log (optional)
@@ -870,8 +840,26 @@ func (m *GDPRManager) CancelDeletion(ctx context.Context, deletionID, cancelledB
 	return nil
 }
 
-// ProcessDeletion executes a deletion request after grace period.
+// ProcessDeletion executes a deletion request after grace period. A request
+// without a stored authorization record matching it is refused with
+// ErrDeletionNotAuthorized, marked failed and never erased.
 func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*DeletionSummary, error) {
+	return m.processDeletion(ctx, deletionID, time.Now(), false)
+}
+
+// abandonedDeletionAfter is how long a request may stay processing before it
+// counts as abandoned by the server that claimed it. One sweep pass is
+// bounded well below it, so the sweep claims such a request again and
+// re-runs the erasure.
+const abandonedDeletionAfter = time.Hour
+
+// processDeletion claims and runs a deletion at now. With reclaim false it
+// claims a pending request whose grace period is over; with reclaim true it
+// claims a request abandoned in processing and resumes its erasure. Before
+// any other check it requires the request's stored authorization record
+// (deletionAuthorized); a request is never authorized from its RequestedBy
+// alone. A failed read returns before any write.
+func (m *GDPRManager) processDeletion(ctx context.Context, deletionID string, now time.Time, reclaim bool) (*DeletionSummary, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -880,32 +868,83 @@ func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*
 		return nil, api.NewOperationFailedError("get deletion request", err)
 	}
 
-	if request.Status != DeletionStatusPending {
+	claimable := func(c *DataDeletionRequest) bool {
+		return c.Status == DeletionStatusPending
+	}
+	if reclaim {
+		claimable = func(c *DataDeletionRequest) bool {
+			return c.Status == DeletionStatusProcessing && c.StartedAt != nil && now.Sub(*c.StartedAt) > abandonedDeletionAfter
+		}
+	}
+
+	// Refuse a request without a stored authorization record before any
+	// other check passes it on. The failed status lands only while the
+	// request is still claimable, so a cancel or another claim wins.
+	if !deletionAuthorized(request) {
+		request.Status = DeletionStatusFailed
+		request.ErrorMessage = "deletion request has no stored authorization record"
+		completedAt := time.Now()
+		request.CompletedAt = &completedAt
+		_, _ = m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, claimable)
+		if m.deps.AuditLogger != nil {
+			_ = m.deps.AuditLogger.LogGDPREvent(ctx, request.TenantID, strconv.FormatUint(request.RequestedBy, 10), "data_deletion.refused", map[string]interface{}{
+				"deletion_id":     deletionID,
+				"subject_user_id": strconv.FormatUint(request.UserID, 10),
+				"reason":          "no stored authorization record",
+			})
+		}
+		return nil, ErrDeletionNotAuthorized
+	}
+
+	if reclaim {
+		if !claimable(request) {
+			return nil, api.NewInvalidInputError("deletion request is not an abandoned processing request")
+		}
+	} else {
+		if request.Status != DeletionStatusPending {
+			return nil, api.NewInvalidInputError("deletion request is not in pending status")
+		}
+
+		// Check grace period
+		if request.GracePeriodEndsAt != nil && now.Before(*request.GracePeriodEndsAt) {
+			return nil, ErrGracePeriodActive
+		}
+	}
+
+	// Claim the request: the write lands only while the stored request is
+	// still claimable, still authorized and still the revision checked
+	// above, so a cancel, another server's claim or a correction of the
+	// request that came first wins.
+	validated := copyDataDeletionRequest(request)
+	claimedAt := now
+	request.Status = DeletionStatusProcessing
+	request.StartedAt = &claimedAt
+	claimed, err := m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, func(c *DataDeletionRequest) bool {
+		return claimable(c) && deletionAuthorized(c) && sameDeletionRevision(c, validated)
+	})
+	if err != nil {
+		return nil, api.NewOperationFailedError("update deletion status", err)
+	}
+	if !claimed {
+		if reclaim {
+			return nil, api.NewInvalidInputError("deletion request is not an abandoned processing request")
+		}
 		return nil, api.NewInvalidInputError("deletion request is not in pending status")
 	}
-
-	// Check grace period
-	if request.GracePeriodEndsAt != nil && time.Now().Before(*request.GracePeriodEndsAt) {
-		return nil, ErrGracePeriodActive
-	}
-
-	// Update status to processing
-	now := time.Now()
-	request.Status = DeletionStatusProcessing
-	request.StartedAt = &now
-	if err := m.deps.DeletionStorage.UpdateDeletionRequest(ctx, request); err != nil {
-		return nil, api.NewOperationFailedError("update deletion status", err)
+	// The final status is written only over this server's own claim.
+	stillClaimed := func(c *DataDeletionRequest) bool {
+		return c.Status == DeletionStatusProcessing && c.StartedAt != nil && c.StartedAt.Equal(claimedAt)
 	}
 
 	// Execute deletion
-	summary, err := m.deleteUserData(ctx, request)
+	summary, err := m.deleteUserData(ctx, request, reclaim)
 	if err != nil {
 		// Mark as failed
 		request.Status = DeletionStatusFailed
 		request.ErrorMessage = err.Error()
 		completedAt := time.Now()
 		request.CompletedAt = &completedAt
-		_ = m.deps.DeletionStorage.UpdateDeletionRequest(ctx, request)
+		_, _ = m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, stillClaimed)
 		return nil, api.NewOperationFailedError("delete user data", err)
 	}
 
@@ -915,8 +954,12 @@ func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*
 	request.CompletedAt = &completedAt
 	request.DeletedDataSummary = summary
 
-	if err := m.deps.DeletionStorage.UpdateDeletionRequest(ctx, request); err != nil {
+	written, err := m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, stillClaimed)
+	if err != nil {
 		return nil, api.NewOperationFailedError("update deletion completion", err)
+	}
+	if !written {
+		return nil, api.NewOperationFailedError("update deletion completion", ErrDeletionInProgress)
 	}
 
 	// Audit log (optional)
@@ -929,6 +972,201 @@ func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*
 	}
 
 	return summary, nil
+}
+
+// deletionAuthorized reports whether request carries a stored authorization
+// record that matches it: same subject, tenant and requester, and the grant
+// that requester needs (self for the subject, tenants:delete for anyone
+// else). RequestedBy alone never authorizes a request.
+func deletionAuthorized(request *DataDeletionRequest) bool {
+	a := request.Authorization
+	if a == nil {
+		return false
+	}
+	if a.SubjectUserID != request.UserID || a.TenantID != request.TenantID || a.RequestedBy != request.RequestedBy {
+		return false
+	}
+	if request.RequestedBy == request.UserID {
+		return a.Grant == DeletionGrantSelf
+	}
+	return a.Grant == DeletionGrantTenantsDelete
+}
+
+// sameDeletionRevision reports whether the stored request still carries the
+// fields the deletion worker validated: the subject, tenant, requester,
+// status, deadline, claim time, categories and authorization record. Times
+// are compared with Equal, since a store may decode them from JSON.
+func sameDeletionRevision(current, validated *DataDeletionRequest) bool {
+	if current.UserID != validated.UserID || current.TenantID != validated.TenantID ||
+		current.RequestedBy != validated.RequestedBy || current.Status != validated.Status {
+		return false
+	}
+	if !sameTimePtr(current.GracePeriodEndsAt, validated.GracePeriodEndsAt) ||
+		!sameTimePtr(current.StartedAt, validated.StartedAt) {
+		return false
+	}
+	if !slices.Equal(current.DeleteCategories, validated.DeleteCategories) ||
+		!slices.Equal(current.PreserveCategories, validated.PreserveCategories) {
+		return false
+	}
+	a, b := current.Authorization, validated.Authorization
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.SubjectUserID == b.SubjectUserID && a.TenantID == b.TenantID &&
+		a.RequestedBy == b.RequestedBy && a.Grant == b.Grant && a.RecordedAt.Equal(b.RecordedAt)
+}
+
+// sameTimePtr reports whether both times are unset or both are set to the
+// same instant.
+func sameTimePtr(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
+}
+
+// ExpiredDeletionReport counts the outcome of one ProcessExpiredDeletions
+// pass. Processed is the number of requests erased and marked completed;
+// Failed is the number of expired requests the pass could not finish. A
+// request still pending after a failure is retried by the next pass; one the
+// erasure marked failed is not re-run. A request abandoned in processing
+// (its final status write failed or its server stopped) is reclaimed by a
+// later pass and counted here like a pending one.
+type ExpiredDeletionReport struct {
+	Processed int
+	Failed    int
+	// FailedTenants is the number of tenants whose requests could not be
+	// listed this pass; the next pass retries them.
+	FailedTenants int
+}
+
+// deletionTenantLister is implemented by a deletion storage that lists one
+// tenant at a time, so the sweep can go past a tenant it cannot reach.
+type deletionTenantLister interface {
+	DeletionTenants(ctx context.Context) ([]string, error)
+}
+
+// ProcessExpiredDeletions processes every pending deletion request, across
+// all tenants, whose grace window has ended at now. A request that is
+// cancelled or still inside its window when it is reached is skipped. Any
+// other failure is counted, audited as data_deletion.failed when an audit
+// logger is configured, and the pass continues with the next request. A
+// listing error is returned before any request is processed; a cancelled
+// context ends the pass with the counts so far. A request processing for
+// longer than abandonedDeletionAfter is reclaimed and its erasure re-run.
+// A request without a stored authorization record is refused, marked
+// failed and counted as failed; nothing of its subject is erased.
+func (m *GDPRManager) ProcessExpiredDeletions(ctx context.Context, now time.Time) (ExpiredDeletionReport, error) {
+	var report ExpiredDeletionReport
+
+	// ProcessDeletion takes m.mu for each request, so the listing runs
+	// without it.
+	if lister, ok := m.deps.DeletionStorage.(deletionTenantLister); ok {
+		tenantIDs, err := lister.DeletionTenants(ctx)
+		if err != nil {
+			return report, api.NewOperationFailedError("list pending deletion requests", err)
+		}
+		// Each tenant is listed on its own: a tenant that cannot be reached
+		// (a sealed barrier tenant) is counted and the pass goes on.
+		for _, tid := range tenantIDs {
+			pending, processing, err := m.listSweepDeletions(ctx, tid)
+			if err != nil {
+				report.FailedTenants++
+				continue
+			}
+			if err := m.processListedDeletions(ctx, now, pending, processing, &report); err != nil {
+				return report, err
+			}
+		}
+		return report, nil
+	}
+
+	pending, processing, err := m.listSweepDeletions(ctx, "")
+	if err != nil {
+		return report, err
+	}
+	err = m.processListedDeletions(ctx, now, pending, processing, &report)
+	return report, err
+}
+
+// listSweepDeletions lists the pending and processing requests of tenantID,
+// or of every tenant when tenantID is empty.
+func (m *GDPRManager) listSweepDeletions(ctx context.Context, tenantID string) (pending, processing []*DataDeletionRequest, err error) {
+	pending, err = m.deps.DeletionStorage.ListDeletionRequests(ctx, ListDeletionRequestsOptions{
+		TenantID: tenantID,
+		Status:   DeletionStatusPending,
+	})
+	if err != nil {
+		return nil, nil, api.NewOperationFailedError("list pending deletion requests", err)
+	}
+	processing, err = m.deps.DeletionStorage.ListDeletionRequests(ctx, ListDeletionRequestsOptions{
+		TenantID: tenantID,
+		Status:   DeletionStatusProcessing,
+	})
+	if err != nil {
+		return nil, nil, api.NewOperationFailedError("list processing deletion requests", err)
+	}
+	return pending, processing, nil
+}
+
+// processListedDeletions runs the expired pending requests and reclaims the
+// abandoned processing ones, adding each outcome to report.
+func (m *GDPRManager) processListedDeletions(ctx context.Context, now time.Time, pending, processing []*DataDeletionRequest, report *ExpiredDeletionReport) error {
+	for _, request := range pending {
+		if request.Status != DeletionStatusPending || request.GracePeriodEndsAt == nil || now.Before(*request.GracePeriodEndsAt) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, err := m.ProcessDeletion(ctx, request.ID)
+		m.countDeletionOutcome(ctx, request, err, report)
+	}
+
+	for _, request := range processing {
+		if request.Status != DeletionStatusProcessing || request.StartedAt == nil || !request.StartedAt.Before(now.Add(-abandonedDeletionAfter)) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, err := m.processDeletion(ctx, request.ID, now, true)
+		m.countDeletionOutcome(ctx, request, err, report)
+	}
+	return nil
+}
+
+// countDeletionOutcome adds one processed request to report: a success is
+// Processed; a request now inside its grace window, cancelled or completed
+// elsewhere is skipped; any other failure is Failed and audited.
+func (m *GDPRManager) countDeletionOutcome(ctx context.Context, request *DataDeletionRequest, err error, report *ExpiredDeletionReport) {
+	if err == nil {
+		report.Processed++
+		return
+	}
+	if IsGracePeriodActive(err) || m.deletionNoLongerPending(ctx, request.ID) {
+		return
+	}
+	report.Failed++
+	if m.deps.AuditLogger != nil {
+		_ = m.deps.AuditLogger.LogGDPREvent(ctx, request.TenantID, strconv.FormatUint(request.RequestedBy, 10), "data_deletion.failed", map[string]interface{}{
+			"deletion_id":     request.ID,
+			"subject_user_id": strconv.FormatUint(request.UserID, 10),
+		})
+	}
+}
+
+// deletionNoLongerPending reports whether another caller cancelled or
+// completed the request after the pass listed it, so that ProcessDeletion
+// refused it as not pending: ProcessExpiredDeletions skips such a request
+// rather than counting it as a failure.
+func (m *GDPRManager) deletionNoLongerPending(ctx context.Context, deletionID string) bool {
+	current, err := m.deps.DeletionStorage.GetDeletionRequest(ctx, deletionID)
+	if err != nil {
+		return false
+	}
+	return current.Status == DeletionStatusCancelled || current.Status == DeletionStatusCompleted
 }
 
 // GetDeletionStatus retrieves the status of a deletion request.
@@ -1030,8 +1268,31 @@ func deletionCredentialsInScope(shouldDelete func(string) bool) bool {
 	return shouldDelete("credentials") || shouldDelete("profile")
 }
 
+// unerasableDeleteCategories are valid data categories that deleteUserData
+// has no erasure for: roles, MFA enrolments and audit logs. Naming one as a
+// delete category would let the request reach Completed having erased
+// nothing it asked for, so it is refused. A preserve list may still name
+// them: preserving what is never erased is harmless.
+var unerasableDeleteCategories = map[string]bool{
+	"roles":      true,
+	"mfa":        true,
+	"audit_logs": true,
+}
+
+// checkErasableDeleteCategories refuses an explicit delete category the
+// worker cannot erase. An empty list (erase everything) is accepted.
+func checkErasableDeleteCategories(deleteCategories []string) error {
+	for _, cat := range deleteCategories {
+		if unerasableDeleteCategories[cat] {
+			return NewIAMError(ErrDeletionInvalid, "iam.gdpr.request_deletion",
+				fmt.Sprintf("deletion of category %q is not supported", cat), nil)
+		}
+	}
+	return nil
+}
+
 // deleteUserData performs the actual data deletion.
-func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionRequest) (*DeletionSummary, error) {
+func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionRequest, resumed bool) (*DeletionSummary, error) {
 	summary := &DeletionSummary{
 		AdditionalData: make(map[string]int),
 	}
@@ -1045,6 +1306,12 @@ func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionR
 	// remedy is to file a new deletion request with categories that agree, not
 	// to amend this one. That is still the better end: a request the operator
 	// must re-file is recoverable, and the orphaned credential is not.
+	//
+	// A stored request naming a category this worker cannot erase fails the
+	// same way, instead of completing having erased nothing it asked for.
+	if err := checkErasableDeleteCategories(request.DeleteCategories); err != nil {
+		return nil, err
+	}
 	if err := m.validateDeletionCategories(request.DeleteCategories, request.PreserveCategories); err != nil {
 		return nil, err
 	}
@@ -1052,11 +1319,34 @@ func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionR
 	// Determine what to delete (everything except preserved)
 	shouldDelete := deletionCategorySelector(request.DeleteCategories, request.PreserveCategories)
 
+	// Claim the account before any sweep, as IdentityStore.DeleteUser does:
+	// a deleting account refuses new credentials, so a passkey registered
+	// while the sweeps below run cannot outlive the erasure. Re-marking is a
+	// no-op; on a resumed erasure a profile already gone was claimed and
+	// deleted by the earlier pass.
+	if shouldDelete("profile") {
+		if err := m.deps.UserStorage.MarkUserDeleting(ctx, request.TenantID, request.UserID); err != nil && (!resumed || !dberrors.IsNotFound(err)) {
+			return nil, api.NewOperationFailedError("mark user deleting", err)
+		}
+	}
+
 	// Delete sessions
 	if shouldDelete("sessions") && m.deps.SessionStorage != nil {
-		sessions, _ := m.deps.SessionStorage.GetSessionsByUser(ctx, request.TenantID, request.UserID)
+		// A session that cannot be listed or removed fails the erasure: the
+		// request is completed only once its data is gone, and the summary
+		// counts confirmed removals only. On a resumed erasure a session that
+		// is already gone was removed by the earlier pass.
+		sessions, err := m.deps.SessionStorage.GetSessionsByUser(ctx, request.TenantID, request.UserID)
+		if err != nil {
+			return nil, api.NewOperationFailedError("list user sessions", err)
+		}
 		for _, session := range sessions {
-			_ = m.deps.SessionStorage.DeleteSession(ctx, session.ID)
+			if err := m.deps.SessionStorage.DeleteSession(ctx, session.ID); err != nil {
+				if resumed && dberrors.IsNotFound(err) {
+					continue
+				}
+				return nil, api.NewOperationFailedError("delete session", err)
+			}
 			summary.SessionsDeleted++
 		}
 	}
@@ -1080,10 +1370,13 @@ func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionR
 	// stated intent to retain.
 	if deletionCredentialsInScope(shouldDelete) && m.deps.WebAuthnCredentials != nil {
 		user, err := m.deps.UserStorage.GetUser(ctx, request.TenantID, request.UserID)
-		if err != nil {
+		// A resumed erasure whose profile is already gone has erased the
+		// credentials too: they go before the profile.
+		alreadyErased := resumed && dberrors.IsNotFound(err)
+		if err != nil && !alreadyErased {
 			return nil, api.NewOperationFailedError("resolve user for credential erasure", err)
 		}
-		if user != nil && user.Email != "" {
+		if !alreadyErased && user != nil && user.Email != "" {
 			deleted, dErr := m.deps.WebAuthnCredentials.DeleteCredentials(ctx, request.TenantID, user.Email)
 			if dErr != nil {
 				return nil, api.NewOperationFailedError("delete webauthn credentials", dErr)
@@ -1094,9 +1387,18 @@ func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionR
 
 	// Delete consents
 	if shouldDelete("consents") {
-		consents, _ := m.deps.ConsentStorage.GetUserConsents(ctx, request.TenantID, request.UserID)
+		// As with sessions: a consent record left behind fails the erasure.
+		consents, err := m.deps.ConsentStorage.GetUserConsents(ctx, request.TenantID, request.UserID)
+		if err != nil {
+			return nil, api.NewOperationFailedError("list user consents", err)
+		}
 		for _, consent := range consents {
-			_ = m.deps.ConsentStorage.DeleteConsent(ctx, consent.ID)
+			if err := m.deps.ConsentStorage.DeleteConsent(ctx, consent.ID); err != nil {
+				if resumed && dberrors.IsNotFound(err) {
+					continue
+				}
+				return nil, api.NewOperationFailedError("delete consent", err)
+			}
 			summary.ConsentsDeleted++
 		}
 	}
@@ -1110,7 +1412,7 @@ func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionR
 
 	// Delete user profile (last step)
 	if shouldDelete("profile") {
-		if err := m.deps.UserStorage.DeleteUser(ctx, request.TenantID, request.UserID); err != nil {
+		if err := m.deps.UserStorage.DeleteUser(ctx, request.TenantID, request.UserID); err != nil && (!resumed || !dberrors.IsNotFound(err)) {
 			return nil, api.NewOperationFailedError("delete user profile", err)
 		}
 		summary.ProfileDeleted = true

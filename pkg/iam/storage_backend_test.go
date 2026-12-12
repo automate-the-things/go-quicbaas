@@ -78,6 +78,16 @@ func (m *mockKVStore) Exists(_ context.Context, key string) (bool, error) {
 	return ok, nil
 }
 
+func (m *mockKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	valueCopy := make([]byte, len(value))
+	copy(valueCopy, value)
+	m.data[key] = valueCopy
+	return true, nil
+}
+
 // Compile-time check
 var _ interfaces.KVStore = (*mockKVStore)(nil)
 
@@ -1423,6 +1433,16 @@ func (m *mockKVStore91) List(_ context.Context, prefix string) ([]string, error)
 func (m *mockKVStore91) Exists(_ context.Context, key string) (bool, error) {
 	_, ok := m.data[key]
 	return ok, nil
+}
+
+func (m *mockKVStore91) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	valueCopy := make([]byte, len(value))
+	copy(valueCopy, value)
+	m.data[key] = valueCopy
+	return true, nil
 }
 
 func TestBackendStorage_IncrementQuotaUsage_AllResources(t *testing.T) {

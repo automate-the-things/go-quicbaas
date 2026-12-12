@@ -82,15 +82,15 @@ func TestDeleteProviderOf_RefusesAnotherGeneration(t *testing.T) {
 			require.NoError(t, store.CreateProvider(ctx, linksTestProvider("acme", "p1")))
 			stored, err := store.GetProvider(ctx, "acme", "p1")
 			require.NoError(t, err)
-			deleter, ok := store.(providerGenerationDeleter)
+			deleter, ok := store.(providerIncarnationStore)
 			require.True(t, ok)
 
-			err = deleter.deleteProviderOf(ctx, "acme", "p1", stored.Created.Add(-time.Hour))
+			err = deleter.DeleteProviderIf(ctx, "acme", "p1", stored.Created.Add(-time.Hour))
 			requireErrorCode(t, err, dberrors.ErrConflict)
 			_, err = store.GetProvider(ctx, "acme", "p1")
 			require.NoError(t, err, "another generation's delete keeps the record")
 
-			require.NoError(t, deleter.deleteProviderOf(ctx, "acme", "p1", stored.Created))
+			require.NoError(t, deleter.DeleteProviderIf(ctx, "acme", "p1", stored.Created))
 			_, err = store.GetProvider(ctx, "acme", "p1")
 			assert.Error(t, err, "the named generation is deleted")
 		})

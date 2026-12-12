@@ -440,7 +440,7 @@ func (r *ToolRegistry) executeIAMAdminAssignmentCreate(ctx context.Context, args
 		}
 	}
 
-	assignment, err := adminMgr.CreateAssignment(ctx, opts)
+	assignment, err := adminMgr.CreateAssignmentForCaller(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -453,7 +453,7 @@ func (r *ToolRegistry) executeIAMAdminAssignmentGet(ctx context.Context, args ma
 		return nil, err
 	}
 
-	assignment, err := adminMgr.GetAssignment(ctx, getString(args, "assignment_id"))
+	assignment, err := adminMgr.GetAssignmentForCaller(ctx, getString(args, "assignment_id"))
 	if err != nil {
 		return nil, err
 	}
@@ -552,7 +552,7 @@ func (r *ToolRegistry) executeIAMAdminAssignmentUpdate(ctx context.Context, args
 		opts.Metadata = meta
 	}
 
-	assignment, err := adminMgr.UpdateAssignment(ctx, assignmentID, opts)
+	assignment, err := adminMgr.UpdateAssignmentForCaller(ctx, assignmentID, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -565,7 +565,7 @@ func (r *ToolRegistry) executeIAMAdminAssignmentDelete(ctx context.Context, args
 		return nil, err
 	}
 
-	err = adminMgr.DeleteAssignment(ctx, getString(args, "assignment_id"))
+	err = adminMgr.DeleteAssignmentForCaller(ctx, getString(args, "assignment_id"))
 	if err != nil {
 		return nil, err
 	}

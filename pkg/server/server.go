@@ -492,6 +492,10 @@ type Server struct {
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
 
+	// gdprDeletionSweep is the hourly pass that processes the GDPR deletion
+	// requests whose grace window has ended, stopped at shutdown.
+	gdprDeletionSweep *orchestrationSweeps
+
 	// sdlcLabelSweeps is the SDLC module's forge-label reconciliation
 	// goroutine, started by startSDLC and stopped before the module detaches.
 	sdlcLabelSweeps *sdlcLabelSweeps
@@ -1451,6 +1455,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// from go away.
 		s.stopOrchestrationSweeps()
 		s.stopWorkspaceSweep()
+		s.stopGDPRDeletionSweep()
 
 		// Nothing starts new jobs from here on, so the running ones can be
 		// drained: they get a bounded window to conclude while the stores

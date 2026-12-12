@@ -224,6 +224,28 @@ func (r *routingTestKV) Delete(ctx context.Context, key string) error {
 	return st.Delete(ctx, key)
 }
 
+var _ deletionSwapper = (*routingTestKV)(nil)
+
+// CompareAndDelete removes key only while it holds expected.
+func (m *memStore) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current, ok := m.data[key]
+	if !ok || !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	delete(m.data, key)
+	return true, nil
+}
+
+func (r *routingTestKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	st, err := r.resolve(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.CompareAndDelete(ctx, key, expected)
+}
+
 func (r *routingTestKV) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	st, err := r.resolve(ctx)
 	if err != nil {

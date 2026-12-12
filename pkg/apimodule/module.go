@@ -325,7 +325,9 @@ func WithHostGRPCServers(resolve HostGRPCResolver) Option {
 
 // RequestFieldAuthorizer returns the authorizer that decides the further
 // permissions a request's own fields demand (grpcapi.RequestFieldPermissions),
-// or nil while the host has none yet.
+// or nil while the host has none yet. It also decides the caller grants the
+// IAM handlers require on this listener (roles:assign for a provider's
+// account-binding settings, for example).
 type RequestFieldAuthorizer func() qrdbsdk.Authorizer
 
 // WithRequestFieldAuthorizer wires the authorizer the unified server decides
@@ -377,7 +379,8 @@ type Module struct {
 	// resolveHost carries the WithHostGRPCServers option; nil leaves every
 	// HostGRPCServers service answering Unavailable.
 	resolveHost HostGRPCResolver
-	// resolveFieldAuthz yields the authorizer for request-field permissions.
+	// resolveFieldAuthz yields the authorizer for request-field permissions
+	// and caller grants.
 	resolveFieldAuthz RequestFieldAuthorizer
 
 	// servers memoizes the lazily-constructed gRPC server bundle. Lock-free:
@@ -885,6 +888,33 @@ func (m *Module) bind() (*grpcServers, error) {
 	return m.servers.Load(), nil
 }
 
+// decideCallerGrant decides a caller grant for a request on this listener
+// with the host's authorizer, for the identity the request authenticated as.
+// It fails closed: no identity, no authorizer or a refusal is an error.
+func (m *Module) decideCallerGrant(ctx context.Context, resource, action string) error {
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	var authz qrdbsdk.Authorizer
+	if m.resolveFieldAuthz != nil {
+		authz = m.resolveFieldAuthz()
+	}
+	if authz == nil {
+		return status.Error(codes.Unavailable, "caller grants cannot be decided: no authorizer yet")
+	}
+	if err := authz.Authorize(ctx, identity, resource, action); err != nil {
+		return status.Error(codes.PermissionDenied, "permission denied: "+resource+":"+action)
+	}
+	return nil
+}
+
+// bindCallerGrant binds decideCallerGrant as the request's caller-grant
+// decision, so the IAM handlers' grant checks are decided here.
+func (m *Module) bindCallerGrant(ctx context.Context) context.Context {
+	return grpcapi.ContextWithCallerGrantDecider(ctx, m.decideCallerGrant)
+}
+
 // lazyServiceDesc copies a generated grpc.ServiceDesc, rebinding every unary
 // and stream handler to resolve its implementation through impl at call time
 // instead of at registration time. A resolution error is returned to the
@@ -942,34 +972,6 @@ func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomai
 		})
 	}
 	return desc
-}
-
-// bindCallerGrant binds the module's caller-grant decider to a unary call's
-// context, so a handler that requires a further grant of its caller (the
-// federation handlers' roles:assign) has it decided by the node authorizer
-// against the identity the qrdb chain binds.
-func (m *Module) bindCallerGrant(ctx context.Context) context.Context {
-	return grpcapi.ContextWithCallerGrantDecider(ctx, m.decideCallerGrant)
-}
-
-// decideCallerGrant decides resource:action for the caller identity bound to
-// ctx with the request-field authorizer. No identity or no authorizer refuses.
-func (m *Module) decideCallerGrant(ctx context.Context, resource, action string) error {
-	identity := qrdbsdk.IdentityFromContext(ctx)
-	if identity == nil {
-		return status.Error(codes.PermissionDenied, "permission denied")
-	}
-	var authz qrdbsdk.Authorizer
-	if m.resolveFieldAuthz != nil {
-		authz = m.resolveFieldAuthz()
-	}
-	if authz == nil {
-		return status.Error(codes.Unavailable, "caller grants cannot be decided: no authorizer yet")
-	}
-	if err := authz.Authorize(ctx, identity, resource, action); err != nil {
-		return status.Error(codes.PermissionDenied, "permission denied: "+resource+":"+action)
-	}
-	return nil
 }
 
 // projectingInterceptor runs the server's unary chain, if any, and projects
