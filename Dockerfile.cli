@@ -45,7 +45,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -mod=mod -tags "${BUILD_TAGS}" -buildvcs=f
 RUN file quicbaas
 
 # Stage 2: minimal runtime.
-FROM alpine:3.24.1
+FROM alpine:3.25.0
 
 # Minimal runtime dependencies, patched.
 RUN apk upgrade --no-cache && \
