@@ -522,6 +522,12 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 		return t.handleObjectStorageAdminRequest(ctx, method, req)
 	}
 
+	// ObjectStorage verbs go to the /api/v1/objects routes with typed
+	// replies.
+	if isObjectStorageService(service) {
+		return t.handleObjectStorageRequest(ctx, method, req)
+	}
+
 	if err := refuseQueryPaging(service, method, req); err != nil {
 		return nil, err
 	}

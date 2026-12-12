@@ -39,6 +39,11 @@ import (
 // All transports are skipped until the server-side service registration is resolved.
 var objectStorageTransportsToSkip = []Transport{TransportGRPC, TransportREST, TransportQUIC, TransportUnix, TransportMCP}
 
+// objectStorageSDKTransportsToSkip covers object put, get, delete, head, list
+// and list-by-tenant, which the SDK gRPC, REST, Unix (gRPC-backed), MCP and
+// embedded transports serve. The SDK QUIC transport has no object handler yet.
+var objectStorageSDKTransportsToSkip = []Transport{TransportQUIC}
+
 // =============================================================================
 // Object Put Command Definitions
 // =============================================================================
@@ -51,7 +56,7 @@ func ObjectPutCommand(key, filePath string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -63,7 +68,7 @@ func ObjectPutWithMetadataCommand(key, filePath, metadata string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -75,7 +80,7 @@ func ObjectPutWithContentTypeCommand(key, filePath, contentType string) CommandD
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -87,7 +92,7 @@ func ObjectPutWithTenantCommand(key, filePath, tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -103,7 +108,7 @@ func ObjectPutWithTagsCommand(key, filePath string, tags map[string]string) Comm
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -115,7 +120,7 @@ func ObjectPutJSONCommand(key, filePath string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -131,7 +136,7 @@ func ObjectGetCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -143,7 +148,7 @@ func ObjectGetToFileCommand(key, outputPath string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -155,7 +160,7 @@ func ObjectGetWithMetadataCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -167,7 +172,7 @@ func ObjectGetWithTenantCommand(key, tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -179,7 +184,7 @@ func ObjectGetJSONCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -191,7 +196,7 @@ func ObjectGetRawCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -207,19 +212,19 @@ func ObjectDeleteCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
-// ObjectDeletePermanentCommand returns a command to permanently delete an object.
-func ObjectDeletePermanentCommand(key string) CommandDef {
+// ObjectDeleteRefusesPermanentCommand returns a command that passes the removed
+// --permanent flag to object delete; the CLI refuses it before any transport is used.
+func ObjectDeleteRefusesPermanentCommand(key string) CommandDef {
 	return CommandDef{
-		Name:           fmt.Sprintf("object delete %s permanent", key),
-		Args:           []string{"object", "delete", key, "--permanent"},
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		Name:          fmt.Sprintf("object delete %s refuses --permanent", key),
+		Args:          []string{"object", "delete", key, "--permanent"},
+		ExpectSuccess: false,
+		ExpectError:   []string{"unknown flag: --permanent"},
+		Timeout:       10 * time.Second,
 	}
 }
 
@@ -231,7 +236,7 @@ func ObjectDeleteWithTenantCommand(key, tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -243,7 +248,7 @@ func ObjectDeleteJSONCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -259,7 +264,7 @@ func ObjectHeadCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -271,7 +276,7 @@ func ObjectHeadWithTenantCommand(key, tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -283,7 +288,7 @@ func ObjectHeadJSONCommand(key string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -291,87 +296,87 @@ func ObjectHeadJSONCommand(key string) CommandDef {
 // Object List Command Definitions
 // =============================================================================
 
-// ObjectListCommand returns a command to list objects in a namespace.
+// ObjectListCommand returns a command to list objects under the namespace prefix.
 func ObjectListCommand(namespace string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s", namespace),
-		Args:           []string{"object", "list", namespace},
+		Args:           []string{"object", "list", "--prefix", namespace + "/"},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
-// ObjectListWithPrefixCommand returns a command to list objects with a prefix filter.
+// ObjectListWithPrefixCommand returns a command to list objects under the namespace prefix joined with a sub-prefix.
 func ObjectListWithPrefixCommand(namespace, prefix string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s prefix=%s", namespace, prefix),
-		Args:           []string{"object", "list", namespace, "--prefix", prefix},
+		Args:           []string{"object", "list", "--prefix", namespace + "/" + prefix},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
-// ObjectListWithLimitCommand returns a command to list objects with a limit.
+// ObjectListWithLimitCommand returns a command to list objects under the namespace prefix with a limit.
 func ObjectListWithLimitCommand(namespace string, limit int32) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s limit=%d", namespace, limit),
-		Args:           []string{"object", "list", namespace, "--limit", fmt.Sprintf("%d", limit)},
+		Args:           []string{"object", "list", "--prefix", namespace + "/", "--limit", fmt.Sprintf("%d", limit)},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
-// ObjectListWithCursorCommand returns a command to list objects with pagination cursor.
+// ObjectListWithCursorCommand returns a command to list objects under the namespace prefix with a pagination cursor.
 func ObjectListWithCursorCommand(namespace, cursor string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s with cursor", namespace),
-		Args:           []string{"object", "list", namespace, "--cursor", cursor},
+		Args:           []string{"object", "list", "--prefix", namespace + "/", "--cursor", cursor},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
-// ObjectListWithTenantCommand returns a command to list objects with tenant ID.
+// ObjectListWithTenantCommand returns a command to list objects under the namespace prefix with a tenant ID.
 func ObjectListWithTenantCommand(namespace, tenantID string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s with tenant", namespace),
-		Args:           []string{"object", "list", namespace, "--tenant", tenantID},
+		Args:           []string{"object", "list", "--prefix", namespace + "/", "--tenant", tenantID},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
-// ObjectListWithMetadataCommand returns a command to list objects with metadata.
+// ObjectListWithMetadataCommand returns a command to list objects under the namespace prefix with metadata.
 func ObjectListWithMetadataCommand(namespace string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s with metadata", namespace),
-		Args:           []string{"object", "list", namespace, "--include-metadata"},
+		Args:           []string{"object", "list", "--prefix", namespace + "/", "--include-metadata"},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
-// ObjectListJSONCommand returns a command to list objects in JSON format.
+// ObjectListJSONCommand returns a command to list objects under the namespace prefix in JSON format.
 func ObjectListJSONCommand(namespace string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s json", namespace),
-		Args:           []string{"object", "list", namespace, "--output", "json"},
+		Args:           []string{"object", "list", "--prefix", namespace + "/", "--output", "json"},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -427,7 +432,7 @@ func ObjectListByTenantCommand(tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -439,7 +444,7 @@ func ObjectListByTenantWithLimitCommand(tenantID string, limit int32) CommandDef
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -451,7 +456,7 @@ func ObjectListByTenantJSONCommand(tenantID string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -942,7 +947,7 @@ func ObjectPutMissingDataCommand(key string) CommandDef {
 		Args:           []string{"object", "put", key},
 		ExpectSuccess:  false,
 		Timeout:        10 * time.Second,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -964,7 +969,7 @@ func ObjectGetNotFoundCommand(key string) CommandDef {
 		ExpectSuccess:  false,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: objectStorageTransportsToSkip,
+		SkipTransports: objectStorageSDKTransportsToSkip,
 	}
 }
 
@@ -978,12 +983,14 @@ func ObjectDeleteMissingKeyCommand() CommandDef {
 	}
 }
 
-// ObjectListMissingNamespaceCommand tests list without namespace.
-func ObjectListMissingNamespaceCommand() CommandDef {
+// ObjectListRefusesNamespaceArgCommand tests that object list refuses a
+// positional namespace argument (the namespace is a --prefix now).
+func ObjectListRefusesNamespaceArgCommand() CommandDef {
 	return CommandDef{
-		Name:          "object list missing namespace",
-		Args:          []string{"object", "list"},
+		Name:          "object list refuses namespace argument",
+		Args:          []string{"object", "list", "some-namespace"},
 		ExpectSuccess: false,
+		ExpectError:   []string{"unknown command"},
 		Timeout:       10 * time.Second,
 	}
 }
@@ -1018,12 +1025,14 @@ func ObjectListByTagMissingTagCommand() CommandDef {
 	}
 }
 
-// ObjectListByTenantMissingTenantCommand tests list-by-tenant without tenant.
+// ObjectListByTenantMissingTenantCommand tests that list-by-tenant without an
+// explicit --tenant is refused (the root flag's default tenant is not used).
 func ObjectListByTenantMissingTenantCommand() CommandDef {
 	return CommandDef{
 		Name:          "object list-by-tenant missing tenant",
 		Args:          []string{"object", "list-by-tenant"},
 		ExpectSuccess: false,
+		ExpectError:   []string{"requires an explicit --tenant"},
 		Timeout:       10 * time.Second,
 	}
 }
@@ -1093,8 +1102,8 @@ func TestObjectStorageErrors(t *testing.T) {
 		runner.RunAndAssert(ObjectDeleteMissingKeyCommand())
 	})
 
-	RunForAllTransports(t, "ListMissingNamespace", func(t *testing.T, runner *TestRunner) {
-		runner.RunAndAssert(ObjectListMissingNamespaceCommand())
+	RunForAllTransports(t, "ListRefusesNamespaceArg", func(t *testing.T, runner *TestRunner) {
+		runner.RunAndAssert(ObjectListRefusesNamespaceArgCommand())
 	})
 
 	RunForAllTransports(t, "CopyMissingArgs", func(t *testing.T, runner *TestRunner) {
@@ -1420,28 +1429,9 @@ func TestObjectStorageDelete(t *testing.T) {
 		assert.Contains(t, stdout, "deleted")
 	})
 
-	RunForAllTransports(t, "PermanentDelete", func(t *testing.T, runner *TestRunner) {
-		namespace := fmt.Sprintf("test-ns-perm-del-%d", time.Now().UnixNano())
-		key := fmt.Sprintf("%s/test-perm-delete", namespace)
-
-		tempDir := t.TempDir()
-		testFile := filepath.Join(tempDir, "test-perm-delete.txt")
-		err := os.WriteFile(testFile, []byte("test data"), 0600)
-		require.NoError(t, err)
-
-		// Put the object
-		putCmd := ObjectPutCommand(key, testFile)
-		_, _, err = runner.Run(putCmd)
-		if runner.IsSkipped(putCmd) {
-			return
-		}
-		require.NoError(t, err)
-
-		// Permanent delete
-		deleteCmd := ObjectDeletePermanentCommand(key)
-		stdout, _, err := runner.Run(deleteCmd)
-		require.NoError(t, err)
-		assert.Contains(t, stdout, "permanent")
+	RunForAllTransports(t, "DeleteRefusesPermanent", func(t *testing.T, runner *TestRunner) {
+		key := fmt.Sprintf("test-ns-perm-del-%d/test-perm-delete", time.Now().UnixNano())
+		runner.RunAndAssert(ObjectDeleteRefusesPermanentCommand(key))
 	})
 
 	RunForAllTransports(t, "DeleteJSON", func(t *testing.T, runner *TestRunner) {
@@ -1806,7 +1796,7 @@ func ObjectStorageErrorSuite() []CommandDef {
 		ObjectPutMissingKeyCommand(),
 		ObjectGetMissingKeyCommand(),
 		ObjectDeleteMissingKeyCommand(),
-		ObjectListMissingNamespaceCommand(),
+		ObjectListRefusesNamespaceArgCommand(),
 		ObjectCopyMissingArgsCommand(),
 		ObjectListByTagMissingTagCommand(),
 		ObjectListByTenantMissingTenantCommand(),

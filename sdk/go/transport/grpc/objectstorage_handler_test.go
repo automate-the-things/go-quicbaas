@@ -1,0 +1,353 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+// Tests for the ObjectStorage gRPC handler. Each verb the CLI uses is driven
+// through the real objectstorage SDK client over this transport, against an
+// in-process gRPC server on bufconn that registers a fake
+// ObjectStorageServiceServer under its generated service name. The fake
+// records every request so the tests prove no field is dropped on the way in,
+// and returns populated replies so they prove none is dropped on the way out.
+
+package grpc
+
+import (
+	"context"
+	"math"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+)
+
+var osTime = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+type fakeObjectStorageServer struct {
+	pb.UnimplementedObjectStorageServiceServer
+
+	err error
+
+	putReq    *pb.PutObjectRequest
+	getReq    *pb.GetObjectRequest
+	deleteReq *pb.DeleteObjectRequest
+	headReq   *pb.HeadObjectRequest
+	listReq   *pb.ListObjectsRequest
+	tenantReq *pb.ListByTenantRequest
+	keysOnly  bool
+}
+
+func (f *fakeObjectStorageServer) PutObject(_ context.Context, req *pb.PutObjectRequest) (*pb.PutObjectResponse, error) {
+	f.putReq = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.PutObjectResponse{
+		Key: req.Key, ObjectId: 7, Checksum: []byte{1, 2}, Size: int64(len(req.Value)),
+		Backend: "local", Version: 3, CreatedAt: timestamppb.New(osTime),
+	}, nil
+}
+
+func (f *fakeObjectStorageServer) GetObject(_ context.Context, req *pb.GetObjectRequest) (*pb.GetObjectResponse, error) {
+	f.getReq = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.GetObjectResponse{
+		Key: req.Key, Value: []byte("data"), ContentType: "text/plain", Checksum: []byte{3},
+		Size: 4, Version: 2, Tags: map[string]string{"k": "v"}, Found: true,
+	}, nil
+}
+
+func (f *fakeObjectStorageServer) DeleteObject(_ context.Context, req *pb.DeleteObjectRequest) (*pb.DeleteObjectResponse, error) {
+	f.deleteReq = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.DeleteObjectResponse{Key: req.Key, Deleted: true, DeletedAt: timestamppb.New(osTime)}, nil
+}
+
+func (f *fakeObjectStorageServer) HeadObject(_ context.Context, req *pb.HeadObjectRequest) (*pb.HeadObjectResponse, error) {
+	f.headReq = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.HeadObjectResponse{
+		Key: req.Key, Exists: true, Size: 4, Checksum: []byte{3}, ContentType: "text/plain",
+		Version: 2, ModifiedAt: timestamppb.New(osTime), Tags: map[string]string{"k": "v"},
+		Status: pb.ObjectStatus_OBJECT_STATUS_PENDING_DELETE,
+	}, nil
+}
+
+func (f *fakeObjectStorageServer) ListObjects(_ context.Context, req *pb.ListObjectsRequest) (*pb.ListObjectsResponse, error) {
+	f.listReq = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.ListObjectsResponse{
+		Objects: []*pb.ObjectInfo{osInfo("docs:a")}, NextCursor: "next", HasMore: true, Total: 9,
+	}, nil
+}
+
+func (f *fakeObjectStorageServer) ListByTenant(_ context.Context, req *pb.ListByTenantRequest) (*pb.ListByTenantResponse, error) {
+	f.tenantReq = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	resp := &pb.ListByTenantResponse{Keys: []string{"docs:a"}, NextCursor: "next", HasMore: true, Total: 1}
+	if !f.keysOnly {
+		resp.Objects = []*pb.ObjectInfo{osInfo("docs:a")}
+	}
+	return resp, nil
+}
+
+func osInfo(key string) *pb.ObjectInfo {
+	return &pb.ObjectInfo{
+		Key: key, Size: 4, ContentType: "text/plain", Version: 2,
+		CreatedAt: timestamppb.New(osTime), ModifiedAt: timestamppb.New(osTime),
+		Tags: map[string]string{"k": "v"}, Status: pb.ObjectStatus_OBJECT_STATUS_ACTIVE,
+	}
+}
+
+func osSummary(key string) *objectstorage.ObjectSummary {
+	return &objectstorage.ObjectSummary{
+		Key: key, Size: 4, ContentType: "text/plain", Version: 2, Status: "active",
+		Tags: map[string]string{"k": "v"}, CreatedAt: osTime.UnixNano(), ModifiedAt: osTime.UnixNano(),
+	}
+}
+
+func newObjectStorageClientFor(t *testing.T, fake *fakeObjectStorageServer) objectstorage.Client {
+	t.Helper()
+	hs := newHandlerServer(t, func(s *grpc.Server) {
+		pb.RegisterObjectStorageServiceServer(s, fake)
+	})
+	return objectstorage.NewClient(&Transport{cfg: &transport.Config{Timeout: 5 * time.Second}, conn: hs.dial(t)})
+}
+
+func TestIsObjectStorageService(t *testing.T) {
+	for svc, want := range map[string]bool{
+		"quicbaas.ObjectStorage":                        true,
+		pb.ObjectStorageService_ServiceDesc.ServiceName: true,
+		"quicbaas.ObjectStorageAdmin":                   false,
+		"ObjectStorage":                                 false,
+	} {
+		if got := isObjectStorageService(svc); got != want {
+			t.Errorf("isObjectStorageService(%q) = %v, want %v", svc, got, want)
+		}
+	}
+}
+
+func TestObjectStorageHandler_AllVerbs(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeObjectStorageServer{}
+	client := newObjectStorageClientFor(t, fake)
+
+	put, err := client.PutObject(ctx, &objectstorage.PutObjectRequest{
+		Key: "docs:a", Value: []byte("data"), ContentType: "text/plain", TenantID: "acme",
+		ShardID: 4, Tags: map[string]string{"k": "v"}, TargetBackend: "local", Checksum: []byte{9},
+	})
+	if err != nil {
+		t.Fatalf("PutObject: %v", err)
+	}
+	assertProtoEqual(t, "PutObject", fake.putReq, &pb.PutObjectRequest{
+		Key: "docs:a", Value: []byte("data"), ContentType: "text/plain", TenantId: "acme",
+		ShardId: 4, Tags: map[string]string{"k": "v"}, TargetBackend: "local", Checksum: []byte{9},
+	})
+	assertDeepEqual(t, "PutObject", put, &objectstorage.PutObjectResponse{
+		Key: "docs:a", ObjectID: 7, Checksum: []byte{1, 2}, Size: 4, Backend: "local",
+		Version: 3, CreatedAt: osTime.UnixNano(),
+	})
+
+	get, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:a", TenantID: "acme", IncludeMetadata: true})
+	if err != nil {
+		t.Fatalf("GetObject: %v", err)
+	}
+	assertProtoEqual(t, "GetObject", fake.getReq, &pb.GetObjectRequest{Key: "docs:a", TenantId: "acme", IncludeMetadata: true})
+	assertDeepEqual(t, "GetObject", get, &objectstorage.GetObjectResponse{
+		Key: "docs:a", Value: []byte("data"), ContentType: "text/plain", Size: 4, Checksum: []byte{3},
+		Version: 2, Tags: map[string]string{"k": "v"}, TenantID: "acme",
+	})
+
+	del, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "acme"})
+	if err != nil {
+		t.Fatalf("DeleteObject: %v", err)
+	}
+	assertProtoEqual(t, "DeleteObject", fake.deleteReq, &pb.DeleteObjectRequest{Key: "docs:a", TenantId: "acme"})
+	assertDeepEqual(t, "DeleteObject", del, &objectstorage.DeleteObjectResponse{
+		Key: "docs:a", Success: true, Timestamp: osTime.UnixNano(),
+	})
+
+	head, err := client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: "docs:a", TenantID: "acme"})
+	if err != nil {
+		t.Fatalf("HeadObject: %v", err)
+	}
+	assertProtoEqual(t, "HeadObject", fake.headReq, &pb.HeadObjectRequest{Key: "docs:a", TenantId: "acme"})
+	assertDeepEqual(t, "HeadObject", head, &objectstorage.HeadObjectResponse{
+		Key: "docs:a", Exists: true, ContentType: "text/plain", Size: 4, Checksum: []byte{3},
+		Version: 2, Tags: map[string]string{"k": "v"}, TenantID: "acme", Status: "pending_delete",
+		ModifiedAt: osTime.UnixNano(),
+	})
+
+	list, err := client.ListObjects(ctx, &objectstorage.ListObjectsRequest{
+		Prefix: "docs:", TenantID: "acme", Limit: 10, Cursor: "c1",
+	})
+	if err != nil {
+		t.Fatalf("ListObjects: %v", err)
+	}
+	assertProtoEqual(t, "ListObjects", fake.listReq, &pb.ListObjectsRequest{
+		Prefix: "docs:", TenantId: "acme", Limit: 10, Cursor: "c1",
+	})
+	assertDeepEqual(t, "ListObjects", list, &objectstorage.ListObjectsResponse{
+		Objects: []*objectstorage.ObjectSummary{osSummary("docs:a")}, NextCursor: "next", HasMore: true, TotalCount: 9,
+	})
+
+	byTenant, err := client.ListByTenant(ctx, &objectstorage.ListByTenantRequest{
+		TenantID: "acme", Limit: 10, Cursor: "c1", IncludeTags: true,
+	})
+	if err != nil {
+		t.Fatalf("ListByTenant: %v", err)
+	}
+	assertProtoEqual(t, "ListByTenant", fake.tenantReq, &pb.ListByTenantRequest{
+		TenantId: "acme", Limit: 10, Cursor: "c1", IncludeMetadata: true,
+	})
+	assertDeepEqual(t, "ListByTenant", byTenant, &objectstorage.ListByTenantResponse{
+		Objects: []*objectstorage.ObjectSummary{osSummary("docs:a")}, NextCursor: "next", HasMore: true, TotalCount: 1,
+	})
+}
+
+// The server sends only keys for a tenant listing without metadata; each key
+// still reaches the caller as an object.
+func TestObjectStorageHandler_ListByTenantKeysOnly(t *testing.T) {
+	client := newObjectStorageClientFor(t, &fakeObjectStorageServer{keysOnly: true})
+	resp, err := client.ListByTenant(context.Background(), &objectstorage.ListByTenantRequest{TenantID: "acme"})
+	if err != nil {
+		t.Fatalf("ListByTenant: %v", err)
+	}
+	assertDeepEqual(t, "ListByTenant", resp.Objects, []*objectstorage.ObjectSummary{{Key: "docs:a"}})
+}
+
+// TestObjectStorageHandler_ListLimitOnTheWire proves both list verbs put a
+// limit outside the proto's int32 range on the wire clamped (a negative one
+// as 0, the server's default; one past math.MaxInt32 as math.MaxInt32), never
+// wrapped into a negative or small number.
+func TestObjectStorageHandler_ListLimitOnTheWire(t *testing.T) {
+	cases := map[int]int32{-1: 0, 0: 0, 25: 25, math.MaxInt32 + 1: math.MaxInt32}
+	for limit, want := range cases {
+		srv := &fakeObjectStorageServer{}
+		client := newObjectStorageClientFor(t, srv)
+		if _, err := client.ListObjects(context.Background(), &objectstorage.ListObjectsRequest{TenantID: "acme", Limit: limit}); err != nil {
+			t.Fatalf("ListObjects(limit %d): %v", limit, err)
+		}
+		if got := srv.listReq.GetLimit(); got != want {
+			t.Errorf("ListObjects(limit %d) sent limit %d, want %d", limit, got, want)
+		}
+		if _, err := client.ListByTenant(context.Background(), &objectstorage.ListByTenantRequest{TenantID: "acme", Limit: limit}); err != nil {
+			t.Fatalf("ListByTenant(limit %d): %v", limit, err)
+		}
+		if got := srv.tenantReq.GetLimit(); got != want {
+			t.Errorf("ListByTenant(limit %d) sent limit %d, want %d", limit, got, want)
+		}
+	}
+}
+
+// Another tenant's object is NotFound and a refused tenant is PermissionDenied
+// on the server; the caller sees the typed SDK error for every verb.
+func TestObjectStorageHandler_ServerErrors(t *testing.T) {
+	ctx := context.Background()
+	verbs := map[string]func(objectstorage.Client) error{
+		"PutObject": func(c objectstorage.Client) error {
+			_, err := c.PutObject(ctx, &objectstorage.PutObjectRequest{Key: "docs:a", Value: []byte("x")})
+			return err
+		},
+		"GetObject": func(c objectstorage.Client) error {
+			_, err := c.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:a"})
+			return err
+		},
+		"DeleteObject": func(c objectstorage.Client) error {
+			_, err := c.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a"})
+			return err
+		},
+		"HeadObject": func(c objectstorage.Client) error {
+			_, err := c.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: "docs:a"})
+			return err
+		},
+		"ListObjects": func(c objectstorage.Client) error {
+			_, err := c.ListObjects(ctx, &objectstorage.ListObjectsRequest{Prefix: "docs:"})
+			return err
+		},
+		"ListByTenant": func(c objectstorage.Client) error {
+			_, err := c.ListByTenant(ctx, &objectstorage.ListByTenantRequest{TenantID: "other"})
+			return err
+		},
+	}
+	failures := []struct {
+		name  string
+		code  codes.Code
+		check func(error) bool
+	}{
+		{"NotFound", codes.NotFound, sdkerrors.IsNotFound},
+		{"PermissionDenied", codes.PermissionDenied, sdkerrors.IsForbidden},
+	}
+	for _, failure := range failures {
+		client := newObjectStorageClientFor(t, &fakeObjectStorageServer{err: status.Error(failure.code, "refused")})
+		for verb, call := range verbs {
+			t.Run(verb+"/"+failure.name, func(t *testing.T) {
+				err := call(client)
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				if !failure.check(err) {
+					t.Errorf("got %v, want a typed %s error", err, failure.name)
+				}
+			})
+		}
+	}
+}
+
+// A verb this transport does not serve is refused as unimplemented, not sent
+// to a method the server does not have.
+func TestObjectStorageHandler_UnservedVerb(t *testing.T) {
+	h := &objectStorageHandler{}
+	_, err := h.handleRequest(context.Background(), "CopyObject", &objectstorage.CopyObjectRequest{})
+	if !sdkerrors.IsUnimplemented(err) {
+		t.Fatalf("got %v, want an unimplemented error", err)
+	}
+}
+
+func TestObjectStorageHandler_WrongRequestType(t *testing.T) {
+	for method, fn := range objectStorageMethods {
+		_, err := fn(context.Background(), nil, struct{}{})
+		if !sdkerrors.IsInvalidInput(err) {
+			t.Errorf("%s: got %v, want an invalid-input error", method, err)
+		}
+	}
+}
+
+func TestObjectStatusFromProto(t *testing.T) {
+	for in, want := range map[pb.ObjectStatus]string{
+		pb.ObjectStatus_OBJECT_STATUS_UNSPECIFIED:    "",
+		pb.ObjectStatus_OBJECT_STATUS_ACTIVE:         "active",
+		pb.ObjectStatus_OBJECT_STATUS_ARCHIVED:       "archived",
+		pb.ObjectStatus_OBJECT_STATUS_PENDING_DELETE: "pending_delete",
+	} {
+		if got := osObjectStatusFromProto(in); got != want {
+			t.Errorf("osObjectStatusFromProto(%v) = %q, want %q", in, got, want)
+		}
+	}
+}
