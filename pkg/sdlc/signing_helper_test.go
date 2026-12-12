@@ -121,7 +121,7 @@ func TestPublisher_AHelperSessionCommitsThroughTheHelper(t *testing.T) {
 	}
 }
 
-func TestTrainBuild_AHelperSessionMergesThroughTheHelper(t *testing.T) {
+func TestBranchMerge_AHelperSessionMergesThroughTheHelper(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
 		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
 		"rev-parse HEAD":       {Stdout: "merged1\n"},
@@ -129,8 +129,8 @@ func TestTrainBuild_AHelperSessionMergesThroughTheHelper(t *testing.T) {
 	builder := newScriptedBuilder(git)
 	builder.signing = helperSession()
 
-	if commit, ejection, err := builder.Add(buildCar); err != nil || ejection != nil {
-		t.Fatalf("Add = %q %+v %v", commit, ejection, err)
+	if commit, refusal, err := builder.Merge(buildSource); err != nil || refusal != nil {
+		t.Fatalf("Merge = %q %+v %v", commit, refusal, err)
 	}
 	var merge *orchestration.ExecSpec
 	for _, spec := range git.specs {
