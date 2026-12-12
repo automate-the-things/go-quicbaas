@@ -38,6 +38,9 @@ services:
     build:
       <<: *build
       target: integration
+      secrets:
+        - gomodauth
+        - goproxy
       args:
         GO_VERSION: ${GO_VERSION:-}
         GO_IMAGE_DIGEST: ${GO_IMAGE_DIGEST:-}

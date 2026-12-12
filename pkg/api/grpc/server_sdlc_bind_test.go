@@ -124,6 +124,7 @@ func newBindRigWithStore(t *testing.T) (*SDLCServer, *bindProjects, *pb.ProjectB
 		Verification:    []string{"make test"},
 		Review:          sdlc.ReviewPolicy{RequiredApprovals: 1},
 		MaxReviewRounds: 2,
+		OpenPRCap:       3,
 	})
 	return NewSDLCServer(fixedSDLCProvider{svc: svc}, sdlcTestLogger(t)), projects, binding, store
 }
