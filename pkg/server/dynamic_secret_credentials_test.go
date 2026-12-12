@@ -96,7 +96,7 @@ func TestDynamicSecretCredentials_TenantRoundTrip(t *testing.T) {
 	defer tenantCreds.Secret.Destroy()
 	require.NoError(t, tb.Barrier().Initialize(ctx, tenantCreds))
 
-	gen, err := credstore.NewGenerator(dynamicCredentialStores(reg, nil, tenantIDAdapter))
+	gen, err := credstore.NewGenerator(dynamicCredentialStores(reg, nil, dscLookup(tenantIDAdapter)))
 	require.NoError(t, err)
 	resolver := qrdbsecret.NewCredentialResolver(
 		qrdbsecret.NewTenantScopedCredentialRetrieve(reg, nil, tenantIDAdapter, slog.Default()))
@@ -123,7 +123,7 @@ func TestDynamicSecretCredentials_TenantRoundTrip(t *testing.T) {
 func TestDynamicSecretCredentials_TenantWithoutBarrierFailsClosed(t *testing.T) {
 	reg := buildTestBarrierRegistry(t)
 	system := &dscTrackingSystemStore{}
-	gen, err := credstore.NewGenerator(dynamicCredentialStores(reg, system, tenantIDAdapter))
+	gen, err := credstore.NewGenerator(dynamicCredentialStores(reg, system, dscLookup(tenantIDAdapter)))
 	require.NoError(t, err)
 
 	_, err = gen.Generate(tenantctx.WithTenant(context.Background(), "tenant-unregistered"), dscRole())
@@ -181,7 +181,7 @@ func TestDynamicSecretCredentials_TransportBindingsReachTenantBarrier(t *testing
 	require.NoError(t, tb.Barrier().Initialize(ctx, tenantCreds))
 
 	system := &dscTrackingSystemStore{}
-	gen, err := credstore.NewGenerator(dynamicCredentialStores(reg, system, credentialTenant))
+	gen, err := credstore.NewGenerator(dynamicCredentialStores(reg, system, credentialTenantScope))
 	require.NoError(t, err)
 	resolver := qrdbsecret.NewCredentialResolver(
 		qrdbsecret.NewTenantScopedCredentialRetrieve(reg, nil, tenantIDAdapter, slog.Default()))
@@ -218,7 +218,7 @@ func TestDynamicSecretCredentials_TransportBindingsReachTenantBarrier(t *testing
 	}
 
 	t.Run("no_tenant", func(t *testing.T) {
-		noSystem, err := credstore.NewGenerator(dynamicCredentialStores(reg, nil, credentialTenant))
+		noSystem, err := credstore.NewGenerator(dynamicCredentialStores(reg, nil, credentialTenantScope))
 		require.NoError(t, err)
 		_, err = noSystem.Generate(ctx, dscRole())
 		require.Error(t, err, "no_tenant: a call with no tenant and no system store must fail")
@@ -226,7 +226,7 @@ func TestDynamicSecretCredentials_TransportBindingsReachTenantBarrier(t *testing
 }
 
 func TestDynamicSecretCredentials_NoSystemStoreIsAnError(t *testing.T) {
-	storeFor := dynamicCredentialStores(nil, nil, tenantIDAdapter)
+	storeFor := dynamicCredentialStores(nil, nil, dscLookup(tenantIDAdapter))
 	_, err := storeFor(context.Background())
 	require.ErrorIs(t, err, errNoSystemCredentialStore)
 }
