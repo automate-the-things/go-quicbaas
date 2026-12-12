@@ -88,6 +88,18 @@ func WithAuthToken(token string) Option {
 	}
 }
 
+// WithInsecurePlaintextCredentials lets a request carrying a credential
+// header (Authorization, Proxy-Authorization, Cookie or the basic-auth
+// headers) go out over plaintext http. By default such a request is
+// refused with ErrPlaintextBearer before it is sent. It is for local
+// development only. It never relaxes the SO PIN guard, the PIN and DEK
+// hop guards or the redirect policy.
+func WithInsecurePlaintextCredentials() Option {
+	return func(t *Transport) {
+		t.insecurePlaintextCredentials = true
+	}
+}
+
 // WithCredentials sets the username and password for auto-authentication.
 // The transport will automatically authenticate using the quicbaas_login tool
 // before making requests that require authentication.

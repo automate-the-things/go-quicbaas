@@ -328,6 +328,7 @@ func TestEmbeddingHandler_DoRequest_PropagatesHeaders(t *testing.T) {
 		WithHTTPClient(server.Client()),
 		WithBaseURL(server.URL),
 		WithAuthToken("test-token-123"),
+		WithInsecurePlaintextCredentials(),
 	)
 	require.NoError(t, err)
 

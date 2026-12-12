@@ -346,6 +346,7 @@ func TestTransport_AuthSession(t *testing.T) {
 
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second},
 		WithCredentials("alice", "s3cr3t"),
+		WithInsecurePlaintextCredentials(),
 	)
 	if err != nil {
 		t.Fatalf("New: %v", err)

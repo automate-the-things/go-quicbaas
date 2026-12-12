@@ -1961,6 +1961,9 @@ func createRESTTransport(address string, opts *clientOptions) (Transport, error)
 	if opts.tenantID != "" {
 		restOpts = append(restOpts, rest.WithDefaultTenant(opts.tenantID))
 	}
+	if opts.insecurePlaintextCredentials {
+		restOpts = append(restOpts, rest.WithInsecurePlaintextCredentials())
+	}
 
 	return rest.New(cfg, restOpts...)
 }
@@ -2053,6 +2056,9 @@ func createMCPTransport(address string, opts *clientOptions) (Transport, error) 
 	} else if opts.mcpUsername != "" && opts.mcpPassword != "" {
 		// Use credentials for auto-authentication
 		mcpOpts = append(mcpOpts, mcp.WithCredentials(opts.mcpUsername, opts.mcpPassword))
+	}
+	if opts.insecurePlaintextCredentials {
+		mcpOpts = append(mcpOpts, mcp.WithInsecurePlaintextCredentials())
 	}
 
 	return mcp.New(cfg, mcpOpts...)
