@@ -103,6 +103,7 @@
   import ClusterDashboard from './cluster/ClusterDashboard.svelte';
   import NodesView from './cluster/NodesView.svelte';
   import BackupView from './cluster/BackupView.svelte';
+  import CacheView from './cluster/CacheView.svelte';
   import ConnectionView from './settings/ConnectionView.svelte';
 
   // New session management views
@@ -183,6 +184,7 @@
     FlaskConical,
     ScrollText,
     SlidersHorizontal,
+    Gauge,
   } from 'lucide-svelte';
 
   // ---------------------------------------------------------------------------
@@ -302,6 +304,7 @@
         { id: 'cluster', label: 'Cluster',   icon: Server,    implemented: true },
         { id: 'nodes',   label: 'Nodes',     icon: Network,   implemented: true },
         { id: 'backup',  label: 'Backup',    icon: HardDrive, implemented: true },
+        { id: 'cache',   label: 'Cache',     icon: Gauge,     implemented: true },
       ],
     },
     {
@@ -861,6 +864,9 @@
             {:else if routerStore.name === 'backup'}
               <li class="text-base-content/40">Cluster</li>
               <li class="font-medium">Backup</li>
+            {:else if routerStore.name === 'cache'}
+              <li class="text-base-content/40">Cluster</li>
+              <li class="font-medium">Cache</li>
             {:else if routerStore.name === 'connection'}
               <li class="text-base-content/40">Settings</li>
               <li class="font-medium">Connection</li>
@@ -1287,6 +1293,10 @@
       {:else if routerStore.name === 'backup'}
         <div class="flex-1 overflow-y-auto">
           <BackupView />
+        </div>
+      {:else if routerStore.name === 'cache'}
+        <div class="flex-1 overflow-y-auto">
+          <CacheView />
         </div>
       {:else if routerStore.name === 'connection'}
         <div class="flex-1 overflow-y-auto">

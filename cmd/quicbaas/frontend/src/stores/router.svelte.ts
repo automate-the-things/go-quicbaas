@@ -136,6 +136,7 @@ export type RouteName =
   | 'cluster'
   | 'nodes'
   | 'backup'
+  | 'cache'
   | 'connection'
   | 'invite-activate'
   | 'not-found';
@@ -382,6 +383,9 @@ function matchPath(path: string, hash: string): Route {
   }
   if (path === '/backup') {
     return { name: 'backup', params: {}, hash };
+  }
+  if (path === '/cache') {
+    return { name: 'cache', params: {}, hash };
   }
   if (path === '/connection') {
     return { name: 'connection', params: {}, hash };
