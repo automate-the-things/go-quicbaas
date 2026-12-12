@@ -73,7 +73,7 @@ GOFMT ?= gofmt
 GOLINT = $(shell go env GOPATH)/bin/golangci-lint
 # GOLANGCI_VERSION, GOSEC_VERSION, GOVULNCHECK_VERSION, ACTIONLINT_VERSION,
 # SHELLCHECK_VERSION (with its tarball digests), SERENA_VERSION, GOPLS_VERSION,
-# GO_TOOL_DEPENDENCY_FLOORS (what gopls and gosec are built with),
+# GO_TOOL_DEPENDENCY_FLOORS (what gopls, gosec and gitleaks are built with),
 # SERENA_DEPENDENCY_FLOORS (what serena's own uv tool environment is built
 # with), OPENCODE_VERSION (with its tarball digests) and PROTOC_VERSION /
 # PROTOC_GEN_GO_VERSION / PROTOC_GEN_GO_GRPC_VERSION (with protoc's tarball
@@ -4473,8 +4473,6 @@ build-worker-image: ## Build the Software Factory worker image (quicbaas-softwar
 		--build-arg GH_SHA256_X86_64=$(GH_SHA256_X86_64) \
 		--build-arg GH_SHA256_AARCH64=$(GH_SHA256_AARCH64) \
 		--build-arg GITLEAKS_VERSION=$(GITLEAKS_VERSION) \
-		--build-arg GITLEAKS_SHA256_X86_64=$(GITLEAKS_SHA256_X86_64) \
-		--build-arg GITLEAKS_SHA256_AARCH64=$(GITLEAKS_SHA256_AARCH64) \
 		--build-arg PROTOC_VERSION=$(PROTOC_VERSION) \
 		--build-arg PROTOC_SHA256_X86_64=$(PROTOC_SHA256_X86_64) \
 		--build-arg PROTOC_SHA256_AARCH64=$(PROTOC_SHA256_AARCH64) \
