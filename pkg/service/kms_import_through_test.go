@@ -63,8 +63,12 @@ func realKMSManagerForTest(t *testing.T) (*kms.KMSService, func()) {
 func realKMSManagerWithKeyNamesForTest(t *testing.T, keyNames xkmssdk.StorageBackend) (*kms.KMSService, func()) {
 	t.Helper()
 
-	manager, _, cleanup := realKMSManagerWithKeyNameStoreForTest(t)
-	return manager, cleanup
+	if keyNames == nil {
+		var err error
+		keyNames, err = xkmssdk.NewMemoryBackend()
+		require.NoError(t, err)
+	}
+	return realKMSManagerOverKeyNamesForTest(t, keyNames), func() { dbxkms.Reset() }
 }
 
 // realKMSManagerWithKeyNameStoreForTest is realKMSManagerForTest that also
@@ -74,10 +78,19 @@ func realKMSManagerWithKeyNamesForTest(t *testing.T, keyNames xkmssdk.StorageBac
 func realKMSManagerWithKeyNameStoreForTest(t *testing.T) (*kms.KMSService, xkmssdk.StorageBackend, func()) {
 	t.Helper()
 
-	dbxkms.Reset()
-
 	keyNames, err := xkmssdk.NewMemoryBackend()
 	require.NoError(t, err)
+	manager, cleanup := realKMSManagerWithKeyNamesForTest(t, keyNames)
+	return manager, keyNames, cleanup
+}
+
+// realKMSManagerOverKeyNamesForTest resets the go-xkms registry to one
+// software backend and builds a KMS manager whose XKMSBackend keeps its key
+// records in keyNames.
+func realKMSManagerOverKeyNamesForTest(t *testing.T, keyNames xkmssdk.StorageBackend) *kms.KMSService {
+	t.Helper()
+
+	dbxkms.Reset()
 
 	keyStorage, err := xkmssdk.NewMemoryBackend()
 	require.NoError(t, err)
@@ -102,7 +115,7 @@ func realKMSManagerWithKeyNameStoreForTest(t *testing.T) (*kms.KMSService, xkmss
 		Logger:         newMockLogger(),
 	}))
 
-	return kmsManagerOverKeyNameStore(t, keyNames), keyNames, func() { dbxkms.Reset() }
+	return kmsManagerOverKeyNameStore(t, keyNames)
 }
 
 // kmsManagerOverKeyNameStore builds a KMS manager whose software XKMSBackend

@@ -538,9 +538,9 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 	}
 	attrs.CN = keyID
 
-	// go-xkms enforces exportability from its own key record, which it writes
-	// once, from these attributes, at generation; the quicbaas metadata below
-	// only mirrors it.
+	// The backend records exportability from these attributes when it
+	// generates the key, and ExportKey reads that record; the quicbaas
+	// metadata below only carries a copy.
 	attrs.Exportable = req.Exportable
 
 	// Set default KeyType if not specified.
