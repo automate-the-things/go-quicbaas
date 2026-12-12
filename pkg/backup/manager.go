@@ -314,47 +314,49 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 	// Serialize backup to buffer
 	var buf bytes.Buffer
 
-	// Apply compression
-	compressor, err := NewCompressor(backup.Compression)
-	if err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("create compressor", err)
-	}
-
-	compressedWriter, err := compressor.Compress(&buf)
-	if err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("create compressed writer", err)
-	}
-
-	// Apply encryption
+	// Compress, then encrypt: the stored object is encrypt(compress(payload)),
+	// which RestoreBackup and VerifyBackup undo as decompress(decrypt(object)).
 	encryptor, err := NewEncryptor(backup.Encryption, m.config.EncryptionKey)
 	if err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("create encryptor", err)
 	}
 
-	encryptedWriter, err := encryptor.Encrypt(compressedWriter)
+	encryptedWriter, err := encryptor.Encrypt(&buf)
 	if err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("create encrypted writer", err)
 	}
 
+	compressor, err := NewCompressor(backup.Compression)
+	if err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("create compressor", err)
+	}
+
+	compressedWriter, err := compressor.Compress(encryptedWriter)
+	if err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("create compressed writer", err)
+	}
+
 	// Write backup data
-	encoder := json.NewEncoder(encryptedWriter)
+	encoder := json.NewEncoder(compressedWriter)
 	if err := encoder.Encode(backup); err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewEncodeError("backup.CreateBackup", "backup", err)
 	}
 
-	if err := encryptedWriter.Close(); err != nil {
-		m.metrics.backupErrors.Inc()
-		return nil, api.NewOperationFailedError("close encrypted writer", err)
-	}
-
+	// Close the compressor first so its trailer reaches the encryptor, then the
+	// encryptor, which seals everything it buffered into buf.
 	if err := compressedWriter.Close(); err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("close compressed writer", err)
+	}
+
+	if err := encryptedWriter.Close(); err != nil {
+		m.metrics.backupErrors.Inc()
+		return nil, api.NewOperationFailedError("close encrypted writer", err)
 	}
 
 	// Compute checksum
@@ -1247,7 +1249,12 @@ func (m *BackupManager) deleteBackup(ctx context.Context, backupID string) error
 
 	// Delete metadata first, then data
 	if err := m.backend.DeleteWithContext(ctx, m.metadataKey(backupID)); err != nil {
-		m.logger.WithError(err).Warn("Failed to delete backup metadata")
+		// Keep the data while the metadata still lists the backup; only an already absent metadata object lets the data delete go on.
+		exists, existsErr := m.backend.Exists(ctx, m.metadataKey(backupID))
+		if existsErr != nil || exists {
+			return api.NewOperationFailedError("delete backup metadata", err)
+		}
+		m.logger.WithError(err).Warn("Backup metadata already absent, deleting backup data")
 	}
 
 	if err := m.backend.DeleteWithContext(ctx, m.dataKey(backupID)); err != nil {
