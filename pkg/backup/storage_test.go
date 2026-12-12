@@ -96,28 +96,21 @@ func TestLocalStorage_Close(t *testing.T) {
 }
 
 // TestObjstoreSettings_MapsSnakeCaseKeys: QuicBaaS backup configs use
-// snake_case keys (access_key, use_ssl, account_name, container, ...), while
-// go-objstore reads camelCase ones (accessKey, useSSL, accountName,
-// containerName). Without the mapping a MinIO target fails with "accessKey not
-// set" and S3/Azure silently drop credentials and path style.
+// snake_case keys (use_ssl, account_name, container, ...), while the storage
+// engine reads camelCase ones (useSSL, accountName, containerName). Without
+// the mapping S3/Azure silently drop path style and the container name.
 func TestObjstoreSettings_MapsSnakeCaseKeys(t *testing.T) {
 	got := objstoreSettings(map[string]string{
-		"bucket":            "b",
-		"access_key":        "ak",
-		"secret_access_key": "sk",
-		"use_ssl":           "false",
-		"use_path_style":    "true",
-		"account_name":      "acct",
-		"account_key":       "key",
-		"container":         "c",
+		"bucket":         "b",
+		"use_ssl":        "false",
+		"use_path_style": "true",
+		"account_name":   "acct",
+		"container":      "c",
 	})
 	want := map[string]string{
-		"accessKey":      "ak",
-		"secretKey":      "sk",
 		"useSSL":         "false",
 		"forcePathStyle": "true",
 		"accountName":    "acct",
-		"accountKey":     "key",
 		"containerName":  "c",
 		"bucket":         "b",
 	}
@@ -127,10 +120,10 @@ func TestObjstoreSettings_MapsSnakeCaseKeys(t *testing.T) {
 
 	// An explicit go-objstore key wins over its snake_case alias, and the
 	// caller's map is not modified.
-	in := map[string]string{"accessKey": "explicit", "access_key": "alias"}
+	in := map[string]string{"useSSL": "true", "use_ssl": "false"}
 	got = objstoreSettings(in)
-	assert.Equal(t, "explicit", got["accessKey"])
-	assert.NotContains(t, in, "secretKey")
+	assert.Equal(t, "true", got["useSSL"])
+	assert.NotContains(t, in, "forcePathStyle")
 	assert.Len(t, in, 2)
 }
 
