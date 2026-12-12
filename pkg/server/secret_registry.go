@@ -128,7 +128,7 @@ func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 				// Tenant-scoped: routes to the per-tenant barrier-backed
 				// CredentialService when the request context carries a tenant ID,
 				// falls back to the system-scoped Credential service otherwise.
-				// The tenant is go-qrdb's central binding, read through
+				// The tenant is the caller's authenticated tenant, read through
 				// credentialTenant: the system tenant is system scope and
 				// resolves from the system Credential service, the same store
 				// dynamic credentials are minted into.
