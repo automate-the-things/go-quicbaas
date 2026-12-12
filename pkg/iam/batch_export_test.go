@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // setupTestBatchManager creates a BatchManager with populated test data.
@@ -1449,10 +1451,7 @@ func TestBatchManager_ImportAll_NoItems(t *testing.T) {
 func TestAdminManager_CreateAssignment_InvalidRole(t *testing.T) {
 	adminStorage := NewMemoryAdminStorage()
 	impersonationStorage := NewMemoryImpersonationStorage()
-	auditLogger, err := NewAuditLogger(WithAuditStorage(NewMemoryAuditStorage()))
-	if err != nil {
-		t.Fatalf("NewAuditLogger failed: %v", err)
-	}
+	auditLogger := NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 
 	mgr, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         adminStorage,
@@ -1479,10 +1478,7 @@ func TestAdminManager_CreateAssignment_InvalidRole(t *testing.T) {
 func TestAdminManager_CreateAssignment_MissingUserID(t *testing.T) {
 	adminStorage := NewMemoryAdminStorage()
 	impersonationStorage := NewMemoryImpersonationStorage()
-	auditLogger, err := NewAuditLogger(WithAuditStorage(NewMemoryAuditStorage()))
-	if err != nil {
-		t.Fatalf("NewAuditLogger failed: %v", err)
-	}
+	auditLogger := NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 
 	mgr, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         adminStorage,
@@ -1509,10 +1505,7 @@ func TestAdminManager_CreateAssignment_MissingUserID(t *testing.T) {
 func TestAdminManager_CreateAssignment_MissingGrantedBy(t *testing.T) {
 	adminStorage := NewMemoryAdminStorage()
 	impersonationStorage := NewMemoryImpersonationStorage()
-	auditLogger, err := NewAuditLogger(WithAuditStorage(NewMemoryAuditStorage()))
-	if err != nil {
-		t.Fatalf("NewAuditLogger failed: %v", err)
-	}
+	auditLogger := NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 
 	mgr, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         adminStorage,
@@ -1547,10 +1540,7 @@ func TestAdminManager_CreateAssignment_MissingGrantedBy(t *testing.T) {
 func TestAdminManager_StartImpersonation_NoAuthenticatedCaller(t *testing.T) {
 	adminStorage := NewMemoryAdminStorage()
 	impersonationStorage := NewMemoryImpersonationStorage()
-	auditLogger, err := NewAuditLogger(WithAuditStorage(NewMemoryAuditStorage()))
-	if err != nil {
-		t.Fatalf("NewAuditLogger failed: %v", err)
-	}
+	auditLogger := NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 
 	mgr, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         adminStorage,
@@ -1577,10 +1567,7 @@ func TestAdminManager_StartImpersonation_NoAuthenticatedCaller(t *testing.T) {
 func TestAdminManager_StartImpersonation_MissingTargetUserID(t *testing.T) {
 	adminStorage := NewMemoryAdminStorage()
 	impersonationStorage := NewMemoryImpersonationStorage()
-	auditLogger, err := NewAuditLogger(WithAuditStorage(NewMemoryAuditStorage()))
-	if err != nil {
-		t.Fatalf("NewAuditLogger failed: %v", err)
-	}
+	auditLogger := NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 
 	mgr, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         adminStorage,
@@ -1604,10 +1591,7 @@ func TestAdminManager_StartImpersonation_MissingTargetUserID(t *testing.T) {
 func TestAdminManager_StartImpersonation_MissingReason(t *testing.T) {
 	adminStorage := NewMemoryAdminStorage()
 	impersonationStorage := NewMemoryImpersonationStorage()
-	auditLogger, err := NewAuditLogger(WithAuditStorage(NewMemoryAuditStorage()))
-	if err != nil {
-		t.Fatalf("NewAuditLogger failed: %v", err)
-	}
+	auditLogger := NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 
 	mgr, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         adminStorage,

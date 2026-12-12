@@ -1998,6 +1998,65 @@ func TestMemoryStorage_CreateUser_MintsWhenNoIDIsSupplied(t *testing.T) {
 	}
 }
 
+// TestMemoryStorage_DeleteTenant_CascadesToTenantRecords proves deleting a
+// tenant removes its users (and their email index), roles, policies and
+// apps, leaves another tenant's records alone, and refuses an unknown tenant.
+func TestMemoryStorage_DeleteTenant_CascadesToTenantRecords(t *testing.T) {
+	ctx := context.Background()
+	storage := NewMemoryStorage()
+	for _, id := range []string{"t1", "t2"} {
+		if err := storage.CreateTenant(ctx, &Tenant{ID: id, Name: id}); err != nil {
+			t.Fatalf("CreateTenant %s: %v", id, err)
+		}
+		if err := storage.CreateUser(ctx, &User{TenantID: id, Email: "u@" + id + ".test", Name: "U"}); err != nil {
+			t.Fatalf("CreateUser %s: %v", id, err)
+		}
+		if err := storage.CreateRole(ctx, &Role{ID: "r-" + id, TenantID: id, Name: "role"}); err != nil {
+			t.Fatalf("CreateRole %s: %v", id, err)
+		}
+		if err := storage.CreatePolicy(ctx, id, &Policy{Metadata: PolicyMetadata{Name: "p"}}); err != nil {
+			t.Fatalf("CreatePolicy %s: %v", id, err)
+		}
+		if err := storage.CreateApp(ctx, &Application{ClientID: "app-" + id, TenantID: id, Name: "app"}); err != nil {
+			t.Fatalf("CreateApp %s: %v", id, err)
+		}
+	}
+
+	if err := storage.DeleteTenant(ctx, "t1"); err != nil {
+		t.Fatalf("DeleteTenant: %v", err)
+	}
+
+	if _, err := storage.GetUserByEmail(ctx, "t1", "u@t1.test"); err == nil {
+		t.Error("t1 user survived its tenant")
+	}
+	if _, err := storage.GetRole(ctx, "t1", "r-t1"); err == nil {
+		t.Error("t1 role survived its tenant")
+	}
+	if _, err := storage.GetPolicy(ctx, "t1", "p"); err == nil {
+		t.Error("t1 policy survived its tenant")
+	}
+	if _, err := storage.GetApp(ctx, "app-t1"); err == nil {
+		t.Error("t1 app survived its tenant")
+	}
+
+	if _, err := storage.GetUserByEmail(ctx, "t2", "u@t2.test"); err != nil {
+		t.Errorf("t2 user: %v", err)
+	}
+	if _, err := storage.GetRole(ctx, "t2", "r-t2"); err != nil {
+		t.Errorf("t2 role: %v", err)
+	}
+	if _, err := storage.GetPolicy(ctx, "t2", "p"); err != nil {
+		t.Errorf("t2 policy: %v", err)
+	}
+	if _, err := storage.GetApp(ctx, "app-t2"); err != nil {
+		t.Errorf("t2 app: %v", err)
+	}
+
+	if err := storage.DeleteTenant(ctx, "t1"); err == nil {
+		t.Error("deleting a deleted tenant succeeded")
+	}
+}
+
 // =============================================================================
 // Helpers
 // =============================================================================
