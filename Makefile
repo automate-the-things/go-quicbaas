@@ -124,19 +124,6 @@ WITH_QUIC        ?= 1
 WITH_MCP         ?= 1
 
 # ------------------------------------------------------------------------------
-# WebSocket Messaging Protocols (default: enabled)
-# ------------------------------------------------------------------------------
-# These protocols run as subprotocols over the WebSocket transport layer.
-# WebSocket and Echo subprotocol are always included (core transport + testing).
-#
-# MQTT 3.1.1/5.0 over WebSocket
-WITH_MQTT        ?= 1
-# AMQP 0-9-1 over WebSocket
-WITH_AMQP        ?= 1
-# STOMP 1.2 over WebSocket
-WITH_STOMP       ?= 1
-
-# ------------------------------------------------------------------------------
 # Agent Orchestration (requires MCP)
 # ------------------------------------------------------------------------------
 # External Dependencies (default: disabled)
@@ -261,17 +248,6 @@ ifeq ($(WITH_QUIC),1)
 endif
 ifeq ($(WITH_MCP),1)
   BUILD_TAGS += mcp
-endif
-
-# WebSocket Messaging Protocols (subprotocols over WebSocket transport)
-ifeq ($(WITH_MQTT),1)
-  BUILD_TAGS += quicbaas_mqtt
-endif
-ifeq ($(WITH_AMQP),1)
-  BUILD_TAGS += quicbaas_amqp
-endif
-ifeq ($(WITH_STOMP),1)
-  BUILD_TAGS += quicbaas_stomp
 endif
 
 
@@ -1282,7 +1258,7 @@ TEST_TAGS := !integration $(strip $(BUILD_TAGS)) $(TEST_EXTRA_TAGS)
 
 # MINIMAL_TEST_TAGS: the pass that compiles the DISABLED-FEATURE side of the
 # tree -- the !rest / !quic / !mcp / !rag / !vector / !timeseries / !raft /
-# !otel / !l2_redis / !desktop / !quicbaas_{mqtt,amqp,stomp} stub and no-op
+# !otel / !l2_redis / !desktop stub and no-op
 # files, and the tests written to assert their behaviour. Nothing else
 # compiles them: a tag and its negation are mutually exclusive within one
 # `go test` invocation, so the maximal pass can never reach them.
@@ -1294,18 +1270,12 @@ TEST_TAGS := !integration $(strip $(BUILD_TAGS)) $(TEST_EXTRA_TAGS)
 # scripts/buildtagcover -list-negated computes the set from the constraints
 # themselves, so it stays true as files are added.
 #
-# Two worked cases from getting it wrong, because the criterion is easier to
+# One worked case from getting it wrong, because the criterion is easier to
 # apply than to derive:
 #
 #   codec_json  NO file is gated !codec_json, so it does not belong. Turning
 #               it off bought no stub coverage and broke pkg/sdlc's DAO with
 #               `codec "json" is not supported in this build` — go#304.
-#   quicbaas_*  TWO files each are gated on their negations, so they DO
-#               belong. An earlier attempt at this fix derived the set from
-#               `make build-minimal` instead, which leaves the messaging
-#               subprotocols ON, and would have deleted the only compilation
-#               those three stub pairs get. Caught in review; the measurement
-#               settled it.
 #
 # Both directions of getting it wrong are SILENT, which is why it is not a
 # literal list. Omit a tag and its stubs are compiled by nothing while the

@@ -492,7 +492,7 @@ record.
 
 ### Services and surfaces
 - [Messaging](docs/messaging/) · [Scheduler](docs/scheduler/) · [Object storage](docs/object-storage/) · [Parameter store](docs/parameter-store/) · [Time series](docs/timeseries/)
-- [Desktop GUI](docs/desktop-gui/) · [Observability](docs/observability/) · [Signal bridge](docs/signal-bridge/) · [WebSocket](docs/websocket/)
+- [Desktop GUI](docs/desktop-gui/) · [Observability](docs/observability/) · [Signal bridge](docs/signal-bridge/)
 
 ### Operations
 - [Bootstrap](docs/bootstrap/) — first-boot ceremony and trust bootstrap

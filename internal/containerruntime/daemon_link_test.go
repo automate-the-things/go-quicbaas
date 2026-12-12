@@ -47,7 +47,7 @@ func TestDaemonNeverLinksContainerRuntime(t *testing.T) {
 		"untagged":  "",
 		"unit tags": "hashicorpmetrics local canary otel l2_redis rest quic mcp rag codec_json raft vector timeseries",
 		"build-daemon tags": "hashicorpmetrics local raft timeseries qrdb_ts vector qrdb_vector rag rest quic mcp " +
-			"quicbaas_mqtt quicbaas_amqp quicbaas_stomp codec_json codec_yaml codec_toml codec_msgpack " +
+			"codec_json codec_yaml codec_toml codec_msgpack " +
 			"codec_bson codec_cbor codec_protobuf gms_pure_go",
 	}
 	for name, tags := range tagSets {

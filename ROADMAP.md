@@ -124,7 +124,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 
 ## Future
 - **identity-refactor** — the identity surface layered over go-qrdb's primitives; authentication on UI routes — [docs/SPEC.md](docs/SPEC.md) — open
-- **websocket** — the WebSocket server mounted on a listener — [docs/websocket/api.md](docs/websocket/api.md) — open
+- **websocket** — the WebSocket server mounted on a listener; the bridges left core for the quicbaas-plugins messaging-bridges module (#3352) — [docs/SPEC.md](docs/SPEC.md) — open
 - **tenant-agent** — a Tenant Agent: a tenant-level agent that works as the coordinator for its tenant; configuring a tenant creates its default Tenant Agent on its provider's default account — [milestone 33](../../milestone/33) — open
 - **provider-accounts** — one default model-provider account per frontier provider (Anthropic and OpenAI now, more later), its credential set at first login and never shown again — [#2470](../../issues/2470) — open
 - **agents** — users create their own agents, any name, each with its account and model — [#2471](../../issues/2471) — open
