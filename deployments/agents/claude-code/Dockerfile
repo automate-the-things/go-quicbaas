@@ -15,7 +15,7 @@ FROM golang:1.27.4-alpine AS gopls-builder
 ARG GOPLS_VERSION
 RUN go install "golang.org/x/tools/gopls@${GOPLS_VERSION}"
 
-FROM alpine:3.21 AS base
+FROM alpine:3.25 AS base
 ARG CLAUDE_CODE_VERSION
 ARG GOPLS_VERSION
 ARG SERENA_VERSION

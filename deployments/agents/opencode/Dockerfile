@@ -11,7 +11,7 @@ ARG OPENCODE_VERSION=v2.4.4
 ARG OPENCODE_SHA256_X86_64=c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c
 ARG SERENA_VERSION=v2.1.0
 
-FROM alpine:3.21 AS installer
+FROM alpine:3.25 AS installer
 ARG OPENCODE_VERSION
 ARG OPENCODE_SHA256_X86_64
 
@@ -56,7 +56,7 @@ RUN set -eu; \
 # gopls installed separately if needed at runtime
 
 # Runtime stage - minimal Alpine
-FROM alpine:3.21
+FROM alpine:3.25
 ARG OPENCODE_VERSION
 ARG SERENA_VERSION
 
