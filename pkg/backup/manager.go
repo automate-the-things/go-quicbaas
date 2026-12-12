@@ -32,8 +32,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
-
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -49,8 +47,8 @@ type BackupManager struct {
 	config  *Config
 	storage interfaces.Storage
 	raft    interfaces.RaftNode
-	backend common.Storage // go-objstore storage facade
-	prefix  string         // key prefix for backup storage
+	backend ObjectStore // backup object store (go-qrdb object-storage engine)
+	prefix  string      // key prefix for backup storage
 	logger  *logger.Logger
 	metrics *backupMetrics
 
@@ -124,7 +122,7 @@ func NewBackupManager(
 		return nil, api.NewOperationFailedError("create work directory", err)
 	}
 
-	// Create storage backend using go-objstore factory
+	// Create the backup object store through go-qrdb's object-storage engine
 	backend, err := NewStorageBackend(config)
 	if err != nil {
 		return nil, api.NewOperationFailedError("create storage backend", err)
@@ -370,7 +368,7 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 	backup.Checksum = ComputeChecksum(buf.Bytes())
 	backup.Size = int64(buf.Len())
 
-	// Upload to storage backend using go-objstore
+	// Upload to storage backend
 	if err := m.uploadBackup(ctx, backup, &buf); err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("upload backup", err)
@@ -487,7 +485,7 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 		"backup_id": backupID,
 	}).Info("Starting restore")
 
-	// Download backup using go-objstore
+	// Download backup
 	reader, err := m.downloadBackup(ctx, backupID)
 	if err != nil {
 		m.metrics.restoreErrors.Inc()
@@ -678,22 +676,33 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 		Errors:        make([]string, 0),
 	}
 
-	// Step 1: Load backup metadata from storage using go-objstore
+	// Step 1: Load backup metadata from storage
 	metadata, err := m.getBackupMetadata(ctx, backupID)
 	if err != nil {
 		result.Valid = false
 		result.ChecksumValid = false
+		// Metadata that was read but does not decode is a corrupt
+		// backup, not a storage failure: StorageError stays nil so
+		// callers do not retry or report the store as unreachable.
+		var decodeErr *api.DecodeError
+		if errors.As(err, &decodeErr) {
+			result.Message = "backup metadata is corrupt"
+			result.Errors = append(result.Errors, fmt.Sprintf("metadata error: %v", err))
+			return result, nil
+		}
 		result.Message = "Failed to load backup metadata"
+		result.StorageError = err
 		result.Errors = append(result.Errors, fmt.Sprintf("metadata error: %v", err))
 		return result, nil
 	}
 
-	// Step 2: Verify backup files exist using go-objstore
+	// Step 2: Verify backup files exist
 	reader, err := m.downloadBackup(ctx, backupID)
 	if err != nil {
 		result.Valid = false
 		result.ChecksumValid = false
 		result.Message = "Backup files not found or inaccessible"
+		result.StorageError = err
 		result.Errors = append(result.Errors, fmt.Sprintf("download error: %v", err))
 		return result, nil
 	}
@@ -705,6 +714,7 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 		result.Valid = false
 		result.ChecksumValid = false
 		result.Message = "Failed to read backup data"
+		result.StorageError = err
 		result.Errors = append(result.Errors, fmt.Sprintf("read error: %v", err))
 		return result, nil
 	}
@@ -871,7 +881,7 @@ func (m *BackupManager) ApplyRetentionPolicy(ctx context.Context) error {
 		"max_age":     policy.MaxAge,
 	}).Info("Applying retention policy")
 
-	// List all backups using go-objstore
+	// List all backups
 	backups, err := m.listBackups(ctx, 0, "")
 	if err != nil {
 		return &RetentionPolicyError{
@@ -1096,10 +1106,8 @@ func (m *BackupManager) Close() error {
 		}
 	}
 
-	// Clean up work directory
-	if err := os.RemoveAll(m.config.WorkDir); err != nil {
-		m.logger.WithError(err).Warn("Failed to clean up work directory")
-	}
+	// The work directory is never removed: an earlier release stored local
+	// backups there, and a storage path may reach into it.
 
 	m.logger.Info("Backup manager closed")
 
@@ -1188,7 +1196,7 @@ func readUint32(r io.Reader) (uint32, error) {
 	return uint32(buf[0])<<24 | uint32(buf[1])<<16 | uint32(buf[2])<<8 | uint32(buf[3]), nil
 }
 
-// Storage helper methods using go-objstore common.Storage directly
+// Storage helper methods over the backup ObjectStore
 
 // backupIDPattern accepts every ID the manager generates (backup-<uuid>) and every simple name, and nothing that path.Join could resolve outside the prefix.
 var backupIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -1266,8 +1274,13 @@ func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader
 	}
 
 	if err := m.backend.PutWithContext(ctx, m.metadataKey(backup.ID), bytes.NewReader(metadataBytes)); err != nil {
-		// Try to clean up data if metadata upload fails
-		if cleanupErr := m.backend.DeleteWithContext(ctx, m.dataKey(backup.ID)); cleanupErr != nil {
+		// Try to clean up data if metadata upload fails. The cleanup runs on
+		// a context of its own: the metadata Put may have failed because
+		// ctx was canceled, and a delete on that ctx would return at once
+		// and leave an orphan data object.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if cleanupErr := m.backend.DeleteWithContext(cctx, m.dataKey(backup.ID)); cleanupErr != nil {
 			m.logger.WithError(cleanupErr).Warn("Failed to clean up backup data after metadata upload failure")
 		}
 		return api.NewOperationFailedError("upload backup metadata", err)
