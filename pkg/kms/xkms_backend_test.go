@@ -697,7 +697,8 @@ func TestXKMSBackend_buildFullKeyID_ChaCha20(t *testing.T) {
 		metadata:    make(map[string]*KeyMetadata),
 	}
 
-	result := backend.buildFullKeyID("my-key", "CHACHA20-POLY1305")
+	alg := "CHACHA20-POLY1305"
+	result := backend.buildFullKeyID("my-key", alg)
 	assert.Equal(t, "software:encryption:chacha20-poly1305:my-key", result)
 }
 
@@ -915,7 +916,8 @@ func TestXKMSBackend_algorithmToKeyAttributes_ChaCha20(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs := backend.algorithmToKeyAttributes("test-key", "ChaCha20-Poly1305")
+	alg := "ChaCha20-Poly1305"
+	attrs := backend.algorithmToKeyAttributes("test-key", alg)
 	require.NotNil(t, attrs)
 	assert.Equal(t, xkmssdk.SymmetricChaCha20Poly1305, attrs.SymmetricAlgorithm)
 }
@@ -925,7 +927,8 @@ func TestXKMSBackend_algorithmToKeyAttributes_XChaCha20(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs := backend.algorithmToKeyAttributes("test-key", "XChaCha20-Poly1305")
+	alg := "XChaCha20-Poly1305"
+	attrs := backend.algorithmToKeyAttributes("test-key", alg)
 	require.NotNil(t, attrs)
 	assert.Equal(t, xkmssdk.SymmetricXChaCha20Poly1305, attrs.SymmetricAlgorithm)
 }
