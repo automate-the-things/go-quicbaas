@@ -143,5 +143,6 @@ func TestCombinedMCPServer_AnonymousCallerRefused(t *testing.T) {
 // are not refusals.
 func isAuthRefusal(err error) bool {
 	return stderrors.Is(err, mcptransport.ErrUnauthorized) ||
+		stderrors.Is(err, mcptransport.ErrAuthorizationRequired) ||
 		sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err)
 }

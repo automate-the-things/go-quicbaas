@@ -194,9 +194,12 @@ func classifySealedMCPRefusal(err error) error {
 	if err == nil {
 		return errors.New("an uncredentialed MCP session was served; MCP must refuse it with 401")
 	}
+	// mcp-go v1.6.0 reports a 401 as *AuthorizationRequiredError, which
+	// unwraps to ErrAuthorizationRequired; earlier releases returned
+	// ErrUnauthorized.
 	var oauthRequired *mcptransport.OAuthAuthorizationRequiredError
-	if errors.Is(err, mcptransport.ErrUnauthorized) || errors.As(err, &oauthRequired) ||
-		errors.Is(err, mcptransport.ErrOAuthAuthorizationRequired) {
+	if errors.Is(err, mcptransport.ErrUnauthorized) || errors.Is(err, mcptransport.ErrAuthorizationRequired) ||
+		errors.As(err, &oauthRequired) || errors.Is(err, mcptransport.ErrOAuthAuthorizationRequired) {
 		return nil
 	}
 	if errors.Is(err, mcptransport.ErrLegacySSEServer) || errors.Is(err, mcptransport.ErrSessionTerminated) {
