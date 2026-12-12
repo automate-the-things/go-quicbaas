@@ -1586,11 +1586,13 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 # down through the integration compose file. scripts/ci-buildx-builder_test.sh
 # proves the self-hosted image builder pins BuildKit by digest, is named per
 # job, and is removed at the end of every job that creates it, even on failure.
-check-ci-image-cache: ## Prove ci-image-cache.sh v6's ghcr.io pull/publish and forge paths against stub make, docker and curl
+check-ci-image-cache: ## Prove ci-image-cache.sh v6's ghcr.io pull/publish and forge paths against stub make, docker and curl, and that no image history or build file carries a runner variable as a build arg or ENV
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
 	@bash scripts/ci-buildx-builder_test.sh
+	@bash scripts/ci-image-history_test.sh
+	@bash scripts/ci-image-history.sh --tree .
 
 .PHONY: check-local-keygen
 # go-xkms owns keys and certificates for the whole stack; go-quicbaas composes
@@ -1850,6 +1852,37 @@ test-fips-shard: ## Run shard SHARD of SHARDS of the full unit suite under GODEB
 	printf "$(BLUE)FIPS shard $(SHARD) of $(SHARDS): %s packages$(NC)\n" "$$(printf '%s\n' "$$pkgs" | wc -l)"; \
 	$(FIPS_ONLY_ENV) $(GOTEST) -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
 
+# FIPS_EXCLUDE is what test-fips-gate leaves out of FIPS_PKGS: the packages
+# that refuse under fips140=only today. One `FIPS_EXCLUDE +=` line per package,
+# with its remediation issue in the comment. The list may only shrink: an entry
+# is removed when its fix lands. test-fips-gate fails on an entry that names no
+# package, and test/buildgates checks every entry.
+FIPS_EXCLUDE :=
+FIPS_EXCLUDE += ./pkg/api/grpc            # test CSRs use RSA keys under 2048 bits (#2846)
+FIPS_EXCLUDE += ./pkg/backup              # AES-GCM with caller-chosen nonces (#2846)
+FIPS_EXCLUDE += ./pkg/catalog             # AES-GCM with caller-chosen nonces (#2846)
+FIPS_EXCLUDE += ./pkg/iam                 # TOTP HMAC-SHA1 (#1660)
+FIPS_EXCLUDE += ./pkg/sdlc                # ed25519 test keys from a non-crypto/rand reader (#1660)
+FIPS_EXCLUDE += ./pkg/secrets             # AES-GCM with caller-chosen nonces, ChaCha20-Poly1305 (#2846)
+FIPS_EXCLUDE += ./pkg/security            # go-xkms symmetric AEAD with a caller-supplied nonce (#2846)
+FIPS_EXCLUDE += ./pkg/server              # AES-GCM with caller-chosen nonces; test RSA keys under 2048 bits (#2846)
+FIPS_EXCLUDE += ./pkg/service             # go-xkms symmetric AEAD; test RSA keys under 2048 bits (#2846)
+FIPS_EXCLUDE += ./pkg/signalbridge        # X25519 and SHA-1 (Signal primitives) (#1660)
+FIPS_EXCLUDE += ./pkg/xkms                # X25519 ECDH-ES (#1660)
+
+.PHONY: test-fips-gate
+test-fips-gate: ## Run the scoped FIPS gate: FIPS_PKGS minus FIPS_EXCLUDE under GODEBUG=fips140=only
+	@excl=""; \
+	if [ -n "$(strip $(FIPS_EXCLUDE))" ]; then \
+		excl=$$(go list $(FIPS_EXCLUDE)) || { echo "$(RED)$@: a FIPS_EXCLUDE entry names no package; remove or fix it$(NC)"; exit 1; }; \
+	fi; \
+	$(call go_packages,$(FIPS_PKGS),/proto$$); \
+	if [ -n "$$excl" ]; then pkgs=$$(printf '%s\n' "$$pkgs" | grep -vxF -e "$$excl"); fi; \
+	if [ -z "$$pkgs" ]; then echo "$(RED)$@: FIPS_EXCLUDE leaves no package to test$(NC)"; exit 1; fi; \
+	$(call shard_packages,); \
+	printf "$(BLUE)FIPS gate shard $(SHARD) of $(SHARDS): %s packages, %s excluded$(NC)\n" "$$(printf '%s\n' "$$pkgs" | wc -l)" "$$(printf '%s' "$$excl" | grep -c .)"; \
+	$(FIPS_ONLY_ENV) $(GOTEST) -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
+
 .PHONY: test-unit
 test-unit: test ## Alias for test (unit tests only)
 	@# This is now an alias for the test target which already excludes integration tests
@@ -2032,7 +2065,7 @@ FEATURE_PATHS_kms               := test/integration/kms/
 FEATURE_PATHS_lifecycle         := test/integration/lifecycle/
 FEATURE_PATHS_login             := test/integration/login/
 FEATURE_PATHS_mcp               := test/integration/mcp/
-FEATURE_PATHS_merge-result      := pkg/sdlc/merge_result_snapshot_integration_test.go
+FEATURE_PATHS_merge-result      := pkg/sdlc/merge_result_snapshot_integration_test.go pkg/sdlc/diff_guard_git_integration_test.go
 FEATURE_PATHS_messaging         := test/integration/messaging/
 FEATURE_PATHS_multiprotocol     := test/integration/multiprotocol/
 FEATURE_PATHS_observability     := test/integration/observability/
@@ -2042,7 +2075,7 @@ FEATURE_PATHS_orchestrator      := test/integration/orchestrator/ test/integrati
 FEATURE_PATHS_parameter_store   := test/integration/parameter_store/
 FEATURE_PATHS_placement         := test/integration/placement/ pkg/scheduler/placement/
 FEATURE_PATHS_project           := test/integration/project/
-FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go cmd/quicbaasd/sdlc_git_http_e2e_test.go
+FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go cmd/quicbaasd/sdlc_git_http_e2e_test.go cmd/quicbaasd/sdlc_train_e2e_test.go cmd/quicbaasd/sdlc_triage_e2e_test.go
 FEATURE_PATHS_raft              := test/integration/raft/
 FEATURE_PATHS_rag               := test/integration/rag/
 FEATURE_PATHS_registry          := test/integration/cli/registry_test.go pkg/registry/ sdk/go/client/registry/
@@ -2481,6 +2514,7 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	NODE3_HTTP_PORT=$${NODE3_HTTP##*:}; \
 	echo "$(YELLOW)Waiting for all 3 cluster nodes to become ready (up to 120s)...$(NC)"; \
 	NODE_URLS="https://localhost:$$NODE1_HTTP_PORT https://localhost:$$NODE2_HTTP_PORT https://localhost:$$NODE3_HTTP_PORT"; \
+	WAIT_STACK_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; export WAIT_STACK_CA; \
 	bash test/integration/wait_stack.sh ready "cluster nodes 1-3" 120 $$NODE_URLS || exit 1; \
 	echo "$(YELLOW)Granting host read access to node data dirs (test runner needs to walk SST files)...$(NC)"; \
 	docker run --rm -v "$$PWD/$$CLUSTER_DIR/cluster-data:/data" alpine sh -c \
@@ -2490,6 +2524,10 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	NODE4_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node4 8080); \
 	NODE4_HTTP_PORT=$${NODE4_HTTP##*:}; \
 	echo "$(YELLOW)Adding node4 to the Raft cluster via REST AddNode API (trying all nodes to find the leader)...$(NC)"; \
+	NODE4_IDENTITY=spki:$$(openssl x509 -in $$CLUSTER_DIR/cluster-certs/node4.crt -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1); \
+	WAIT_STACK_ADMIN_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt"; \
+	WAIT_STACK_ADMIN_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key"; \
+	export NODE4_IDENTITY WAIT_STACK_ADMIN_CERT WAIT_STACK_ADMIN_KEY; \
 	bash test/integration/wait_stack.sh add-node 45 $$NODE_URLS || exit 1; \
 	echo "$(YELLOW)Waiting for node4 to become ready (up to 90s)...$(NC)"; \
 	if ! bash test/integration/wait_stack.sh ready node4 90 https://localhost:$$NODE4_HTTP_PORT; then \
@@ -2509,6 +2547,10 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	QUICBAAS_NODE3_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node3" \
 	QUICBAAS_NODE4_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node4" \
 	QUICBAAS_CLUSTER_CONTAINERS="$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE ps -q quicbaas-node1 quicbaas-node2 quicbaas-node3 quicbaas-node4 | tr '\n' ' ')" \
+	QUICBAAS_INTEGRATION_CA_FILE="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt" \
+	QUICBAAS_TEST_PIV_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt" \
+	QUICBAAS_TEST_PIV_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key" \
+	QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt" \
 	$(GOTEST) -v -tags integration -timeout 900s ./test/integration/cluster/...; \
 	RESULT=$$?; \
 	echo "$(BLUE)Stopping cluster stack...$(NC)"; \
@@ -4423,16 +4465,20 @@ WORKER_IMAGE_REGISTRY ?=
 # dev caches (../handbook/software/conventions/devops.md section 2a). NEVER
 # given a value here -- an operator off the fleet leaves them unset and the
 # build behaves exactly as it always has. `export` with no value passes
-# through whatever the caller's environment or command line already set
-# (`make build-worker-image DEVCACHE_GOPROXY=http://...`), without writing a
-# host, port or path into this file.
+# through whatever the caller's environment or command line already set,
+# without writing a host, port or path into this file. Each reaches the build
+# as a BuildKit secret, and only when set: a build arg is recorded with its
+# value in the published image's history, a secret is in no layer and no
+# history entry.
 export DEVCACHE_GOPROXY
 export DEVCACHE_NPM_REGISTRY
+
+WORKER_COMMA := ,
 
 .PHONY: build-worker-image
 build-worker-image: ## Build the Software Factory worker image (quicbaas-software-factory-worker:<version>-cc<claude>-cx<codex>)
 	@echo "$(BLUE)Building the Software Factory worker image ($(WORKER_IMAGE_LOCAL_REF))...$(NC)"
-	$(DOCKER) build --pull \
+	DOCKER_BUILDKIT=1 $(DOCKER) build --pull \
 		--build-arg GO_VERSION=$(GO_VERSION) \
 		--build-arg GOLANGCI_VERSION=$(GOLANGCI_VERSION) \
 		--build-arg GOSEC_VERSION=$(GOSEC_VERSION) \
@@ -4451,6 +4497,9 @@ build-worker-image: ## Build the Software Factory worker image (quicbaas-softwar
 		--build-arg GH_VERSION=$(GH_VERSION) \
 		--build-arg GH_SHA256_X86_64=$(GH_SHA256_X86_64) \
 		--build-arg GH_SHA256_AARCH64=$(GH_SHA256_AARCH64) \
+		--build-arg GITLEAKS_VERSION=$(GITLEAKS_VERSION) \
+		--build-arg GITLEAKS_SHA256_X86_64=$(GITLEAKS_SHA256_X86_64) \
+		--build-arg GITLEAKS_SHA256_AARCH64=$(GITLEAKS_SHA256_AARCH64) \
 		--build-arg PROTOC_VERSION=$(PROTOC_VERSION) \
 		--build-arg PROTOC_SHA256_X86_64=$(PROTOC_SHA256_X86_64) \
 		--build-arg PROTOC_SHA256_AARCH64=$(PROTOC_SHA256_AARCH64) \
@@ -4484,8 +4533,8 @@ build-worker-image: ## Build the Software Factory worker image (quicbaas-softwar
 		--build-arg QUICBAAS_VERSION=$(VERSION) \
 		--build-arg AGENT_UID=$(WORKER_IMAGE_UID) \
 		--build-arg AGENT_GID=$(WORKER_IMAGE_GID) \
-		--build-arg DEVCACHE_GOPROXY \
-		--build-arg DEVCACHE_NPM_REGISTRY \
+		$(if $(DEVCACHE_GOPROXY),--secret id=devcache_goproxy$(WORKER_COMMA)env=DEVCACHE_GOPROXY) \
+		$(if $(DEVCACHE_NPM_REGISTRY),--secret id=devcache_npm_registry$(WORKER_COMMA)env=DEVCACHE_NPM_REGISTRY) \
 		-f $(WORKER_IMAGE_DIR)/Dockerfile \
 		--label $(DOCKER_RUN_LABEL) \
 		-t $(WORKER_IMAGE_REPO):$(WORKER_IMAGE_TAG) \
