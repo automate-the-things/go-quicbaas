@@ -212,3 +212,48 @@ func TestDynamicSecrets_ExpiryFollowsRequestedTTL(t *testing.T) {
 	require.NotNil(t, stored)
 	require.True(t, stored.ExpiresAt.Equal(resp.Lease.ExpiresAt), "stored %v, lease %v", stored.ExpiresAt, resp.Lease.ExpiresAt)
 }
+
+// A reaper may take over another node's expiry claim once it is stale, so the
+// expire hook can run twice for one lease: the first holder ran it and stopped
+// before the lease was marked revoked, and the taker runs it again. Both runs
+// succeed, the material goes on the first and stays gone, and the second run
+// neither trips over the missing credential record nor brings anything back.
+func TestDynamicSecrets_ExpireHookIdempotentUnderStaleClaimTakeover(t *testing.T) {
+	ctx := context.Background()
+	f := newMaterialFixture(t)
+	resp := f.generate(t, ctx, time.Second)
+	id := resp.Credential.CredentialID
+	require.Equal(t, 1, f.stores.materialCount())
+
+	held, err := f.leases.GetLease(ctx, resp.Lease.LeaseID)
+	require.NoError(t, err)
+	waitExpired(t, held)
+
+	// First holder of the claim.
+	require.NoError(t, f.svc.destroyExpiredCredential(ctx, held))
+	require.Zero(t, f.stores.materialCount(), "first hook run left the material")
+	stored, err := f.svc.loadCredential(ctx, id)
+	require.NoError(t, err)
+	require.Nil(t, stored, "first hook run left the credential record")
+
+	// The taker of the stale claim runs the hook again on the same lease.
+	again, err := f.leases.GetLease(ctx, resp.Lease.LeaseID)
+	require.NoError(t, err)
+	require.Nil(t, again.RevokedAt, "the takeover case is a lease not yet marked revoked")
+	require.NoError(t, f.svc.destroyExpiredCredential(ctx, again), "second hook run failed on the missing credential")
+	require.Zero(t, f.stores.materialCount(), "second hook run brought material back")
+	require.False(t, f.stores.has("", credstore.ReferenceName(id)), "second hook run brought the reference back")
+	stored, err = f.svc.loadCredential(ctx, id)
+	require.NoError(t, err)
+	require.Nil(t, stored, "second hook run brought the credential record back")
+
+	// The reaper then finishes the lease: the hook runs a third time and the
+	// lease ends revoked with nothing left behind.
+	n, _, err := f.leases.ReapExpired(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	reaped, err := f.leases.GetLease(ctx, resp.Lease.LeaseID)
+	require.NoError(t, err)
+	require.NotNil(t, reaped.RevokedAt, "the reaped lease is not revoked")
+	require.Zero(t, f.stores.materialCount())
+}
