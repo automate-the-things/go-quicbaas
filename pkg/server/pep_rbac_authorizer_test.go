@@ -17,12 +17,14 @@ package server
 
 import (
 	"context"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
@@ -81,4 +83,79 @@ func TestQRDBPEPRBACAuthorizer_Authorize_DelegatesToQRDB(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
+}
+
+// pausingRBACClient is an RBAC client double that decides through the
+// embedded client and, after the first allow, runs afterDecision once while
+// the caller still holds the decision open.
+type pausingRBACClient struct {
+	qrdbtransport.RBACClient
+	afterDecision func()
+}
+
+func (c *pausingRBACClient) Authorize(ctx context.Context, identity *qrdbtransport.Identity, resource, action string) error {
+	err := c.RBACClient.Authorize(ctx, identity, resource, action)
+	if err == nil && c.afterDecision != nil {
+		f := c.afterDecision
+		c.afterDecision = nil
+		f()
+	}
+	return err
+}
+
+// TestQRDBPEPRBACAuthorizer_AuthorizeAttributed_SyncWaitsForDecision checks
+// that an ABAC sync which starts between a decision and its attribution
+// waits for the attribution, so an allow names the policy of the set that
+// decided it. The decision pauses in the RBAC client double until either the
+// sync has finished (the sync did not wait) or the sync is queued for the
+// write lock (TryRLock fails only while a writer waits), so no sleep is
+// involved.
+func TestQRDBPEPRBACAuthorizer_AuthorizeAttributed_SyncWaitsForDecision(t *testing.T) {
+	const tenant = "acme"
+	s, _ := newABACTestServer(t, true)
+	storage := &abacTestPolicies{byTenant: map[string][]*iam.Policy{
+		tenant: {abacTestPolicy("grant-v1", tenant, "alice", "kv/**", iam.EffectAllow)},
+	}}
+	tenants := &abacTestTenants{tenants: []*iam.Tenant{{ID: tenant}}}
+	abacSync := newQRDBABACSync(s, tenants, storage)
+	require.NoError(t, abacSync.Sync(context.Background()))
+
+	double := &pausingRBACClient{RBACClient: s.GetQRDBNodeClient().RBAC()}
+	pep := &qrdbPEPRBACAuthorizer{server: s, rbac: double}
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), tenant)
+	subject := &iam.Subject{ID: "alice", TenantID: tenant}
+
+	// The next set replaces grant-v1 with an unrelated grant-v2.
+	storage.byTenant = map[string][]*iam.Policy{
+		tenant: {abacTestPolicy("grant-v2", tenant, "alice", "kv/**", iam.EffectAllow)},
+	}
+	syncDone := make(chan error, 1)
+	double.afterDecision = func() {
+		go func() { syncDone <- abacSync.Sync(context.Background()) }()
+		for {
+			select {
+			case err := <-syncDone:
+				// The sync ran to completion inside the decision: put
+				// its result back for the assertions below.
+				syncDone <- err
+				return
+			default:
+			}
+			if !s.abacPolicyMu.TryRLock() {
+				return // the sync waits for the write lock
+			}
+			s.abacPolicyMu.RUnlock()
+			runtime.Gosched()
+		}
+	}
+
+	policy, _, err := pep.AuthorizeAttributed(ctx, subject, "kv/orders", "read")
+	require.NoError(t, err)
+	assert.Equal(t, "grant-v1", policy,
+		"the allow must name the policy of the set that decided it")
+
+	require.NoError(t, <-syncDone)
+	policy, _, err = pep.AuthorizeAttributed(ctx, subject, "kv/orders", "read")
+	require.NoError(t, err)
+	assert.Equal(t, "grant-v2", policy, "after the sync the new set decides and is named")
 }

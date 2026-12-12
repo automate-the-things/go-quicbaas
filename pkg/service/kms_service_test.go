@@ -2334,7 +2334,7 @@ func TestKMSService_ClearKeySafety_EmptyKeyID(t *testing.T) {
 // Re-encryption Operations Tests
 // =============================================================================
 
-func TestKMSService_StartReencryption_Success(t *testing.T) {
+func TestKMSService_StartReencryption_NotImplemented(t *testing.T) {
 	mockMgr := newMockKMSManager()
 	logger := newMockLogger()
 
@@ -2349,11 +2349,11 @@ func TestKMSService_StartReencryption_Success(t *testing.T) {
 	}
 
 	resp, err := svc.StartReencryption(ctx, req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-
-	assert.NotEmpty(t, resp.OperationID)
-	assert.False(t, resp.StartedAt.IsZero())
+	assert.Nil(t, resp)
+	require.Error(t, err)
+	var qbErr *quicbaasErrors.QBError
+	require.True(t, stderrors.As(err, &qbErr), "error %v is not a QBError", err)
+	assert.Equal(t, quicbaasErrors.ErrNotImplemented, qbErr.Code)
 }
 
 func TestKMSService_GetReencryptionProgress_Success(t *testing.T) {
@@ -3062,7 +3062,17 @@ func TestKMSService_GetPublicKey_ServiceKeyMetadataType(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.Equal(t, KeyAlgECDSAP256, resp.Algorithm)
-	assert.Equal(t, uint64(3), resp.Version)
+	// An unversioned request returns the base key, labelled version 1.
+	assert.Equal(t, uint64(1), resp.Version)
+
+	// The current version (3) still comes from the service metadata: a
+	// version beyond it is not found.
+	_, err = svc.GetPublicKey(systemTenantCtx(), &GetPublicKeyRequest{
+		KeyID:   "svc-meta-key",
+		Version: 4,
+	})
+	require.Error(t, err)
+	assert.True(t, IsNotFound(err), "got %v", err)
 }
 
 func TestKMSService_BackendStatus_UnavailableBackendPath(t *testing.T) {
@@ -3291,6 +3301,77 @@ func TestGetCompletedGracePeriodVersions_FiltersByKeyID(t *testing.T) {
 	assert.True(t, found)
 }
 
+// The grace-history lookup reads every page: a matching job on the second
+// page is found, and an error on a later page is returned.
+func TestGetCompletedGracePeriodVersions_ReadsEveryPage(t *testing.T) {
+	now := time.Now()
+	other, _ := json.Marshal(gracePeriodPayload{KeyID: "key-other", Version: 1})
+	match, _ := json.Marshal(gracePeriodPayload{KeyID: "key-a", Version: 7})
+	all := make([]*scheduler.Job, 0, 151)
+	for i := 0; i < 150; i++ {
+		all = append(all, &scheduler.Job{ID: uint64(i + 1), Payload: other, LastRun: now})
+	}
+	all = append(all, &scheduler.Job{ID: 151, Payload: match, LastRun: now})
+
+	page := func(failSecond bool) func(context.Context, *scheduler.JobQuery) ([]*scheduler.Job, string, error) {
+		return func(_ context.Context, query *scheduler.JobQuery) ([]*scheduler.Job, string, error) {
+			require.Equal(t, 100, query.Limit)
+			if query.Cursor == "" {
+				return all[:100], "page-2", nil
+			}
+			require.Equal(t, "page-2", query.Cursor)
+			if failSecond {
+				return nil, "", stderrors.New("page read failed")
+			}
+			return all[100:], "", nil
+		}
+	}
+
+	adapter := &SchedulerAdapter{scheduler: &covMockSchedulerEngine{listJobsFn: page(false)}}
+	result, err := adapter.GetCompletedGracePeriodVersions(systemTenantCtx(), "key-a")
+	require.NoError(t, err)
+	_, found := result[7]
+	assert.True(t, found, "the version on the second page must be found")
+
+	adapter = &SchedulerAdapter{scheduler: &covMockSchedulerEngine{listJobsFn: page(true)}}
+	_, err = adapter.GetCompletedGracePeriodVersions(systemTenantCtx(), "key-a")
+	require.Error(t, err)
+}
+
+// A scheduler that answers the same next cursor again must not loop: the
+// lookup fails closed so RSA-PSS signing refuses instead of hanging.
+func TestGetCompletedGracePeriodVersions_RepeatedCursorFailsClosed(t *testing.T) {
+	match, _ := json.Marshal(gracePeriodPayload{KeyID: "key-a", Version: 7})
+	calls := 0
+	adapter := &SchedulerAdapter{scheduler: &covMockSchedulerEngine{
+		listJobsFn: func(_ context.Context, _ *scheduler.JobQuery) ([]*scheduler.Job, string, error) {
+			calls++
+			return []*scheduler.Job{{ID: uint64(calls), Payload: match, LastRun: time.Now()}}, "page-2", nil
+		},
+	}}
+	result, err := adapter.GetCompletedGracePeriodVersions(systemTenantCtx(), "key-a")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "page-2")
+	assert.Nil(t, result, "pages read before the error are discarded")
+	assert.LessOrEqual(t, calls, 3)
+}
+
+// A scheduler that answers a fresh cursor forever stops at the page cap.
+func TestGetCompletedGracePeriodVersions_EndlessCursorStopsAtPageCap(t *testing.T) {
+	other, _ := json.Marshal(gracePeriodPayload{KeyID: "key-other", Version: 1})
+	calls := 0
+	adapter := &SchedulerAdapter{scheduler: &covMockSchedulerEngine{
+		listJobsFn: func(_ context.Context, _ *scheduler.JobQuery) ([]*scheduler.Job, string, error) {
+			calls++
+			return []*scheduler.Job{{ID: uint64(calls), Payload: other}}, fmt.Sprintf("page-%d", calls+1), nil
+		},
+	}}
+	result, err := adapter.GetCompletedGracePeriodVersions(systemTenantCtx(), "key-a")
+	require.Error(t, err)
+	assert.Nil(t, result)
+	assert.Equal(t, maxGracePeriodVersionPages, calls)
+}
+
 func TestDEKStore_Operations(t *testing.T) {
 	t.Run("get returns false for missing entry", func(t *testing.T) {
 		store := newDEKStore()
@@ -3395,7 +3476,7 @@ func TestKMSService_SetVersionStatus(t *testing.T) {
 		disabledAt := time.Now()
 
 		// Set version status
-		svc.setVersionStatus(keyID, version, KeyStatusDisabled, &disabledAt)
+		require.NoError(t, svc.setVersionStatus(keyID, version, KeyStatusDisabled, &disabledAt))
 
 		// Get version status
 		status, disabledTime := svc.getVersionStatus(systemTenantCtx(), keyID, version)
@@ -3414,7 +3495,7 @@ func TestKMSService_SetVersionStatus(t *testing.T) {
 		keyID := "test-key-456"
 		version := uint64(1)
 
-		svc.setVersionStatus(keyID, version, KeyStatusEnabled, nil)
+		require.NoError(t, svc.setVersionStatus(keyID, version, KeyStatusEnabled, nil))
 
 		status, disabledTime := svc.getVersionStatus(systemTenantCtx(), keyID, version)
 		assert.Equal(t, KeyStatusEnabled, status)
@@ -5040,7 +5121,7 @@ func TestKMSService_VersionStatusTracking(t *testing.T) {
 		k := newTestKMSServiceForValidation()
 
 		// Set version as disabled
-		k.setVersionStatus("test-key", 1, KeyStatusDisabled, nil)
+		require.NoError(t, k.setVersionStatus("test-key", 1, KeyStatusDisabled, nil))
 
 		status, disabledAt := k.getVersionStatus(nil, "test-key", 1)
 		assert.Equal(t, KeyStatusDisabled, status)
@@ -5050,8 +5131,8 @@ func TestKMSService_VersionStatusTracking(t *testing.T) {
 	t.Run("different versions have independent statuses", func(t *testing.T) {
 		k := newTestKMSServiceForValidation()
 
-		k.setVersionStatus("test-key", 1, KeyStatusDisabled, nil)
-		k.setVersionStatus("test-key", 2, KeyStatusEnabled, nil)
+		require.NoError(t, k.setVersionStatus("test-key", 1, KeyStatusDisabled, nil))
+		require.NoError(t, k.setVersionStatus("test-key", 2, KeyStatusEnabled, nil))
 
 		status1, _ := k.getVersionStatus(nil, "test-key", 1)
 		status2, _ := k.getVersionStatus(nil, "test-key", 2)
@@ -5063,8 +5144,8 @@ func TestKMSService_VersionStatusTracking(t *testing.T) {
 	t.Run("different keys have independent statuses", func(t *testing.T) {
 		k := newTestKMSServiceForValidation()
 
-		k.setVersionStatus("key-a", 1, KeyStatusDisabled, nil)
-		k.setVersionStatus("key-b", 1, KeyStatusEnabled, nil)
+		require.NoError(t, k.setVersionStatus("key-a", 1, KeyStatusDisabled, nil))
+		require.NoError(t, k.setVersionStatus("key-b", 1, KeyStatusEnabled, nil))
 
 		statusA, _ := k.getVersionStatus(nil, "key-a", 1)
 		statusB, _ := k.getVersionStatus(nil, "key-b", 1)
@@ -5108,4 +5189,57 @@ func TestKMSValidationErrorTypes(t *testing.T) {
 // that do can stub this by redefining the method on a wrapped type.
 func (m *mockKMSManager) Signer(_ context.Context, _ string) (crypto.Signer, error) {
 	return nil, nil
+}
+
+// TestKMSService_GenerateKey_ManagerInvalidInputKeepsItsCode: the manager's
+// invalid-input class (an overlong key ID) reaches the caller as a client
+// validation error, not an internal one.
+func TestKMSService_GenerateKey_ManagerInvalidInputKeepsItsCode(t *testing.T) {
+	mockManager := newMockKMSManager()
+	mockManager.generateKeyFn = func(ctx context.Context, attrs *xkmssdk.KeyAttributes) (interface{}, error) {
+		return nil, &quicbaasErrors.QBError{Code: quicbaasErrors.ErrInvalidInput, Op: "KMSService.GenerateKey", Err: kms.ErrXKMSKeyIDTooLong}
+	}
+	svc := newKMSService(mockManager, newMockLogger())
+
+	resp, err := svc.GenerateKey(systemTenantCtx(), &GenerateKeyRequest{
+		Name: "test-key",
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
+		},
+		Usage: []KeyUsage{KeyUsageEncrypt},
+	})
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	var qbErr *quicbaasErrors.QBError
+	require.True(t, stderrors.As(err, &qbErr), "service error must be a QBError, got %T", err)
+	assert.Equal(t, quicbaasErrors.ErrInvalidInput, qbErr.Code)
+	require.ErrorIs(t, err, kms.ErrXKMSKeyIDTooLong)
+}
+
+// TestKMSService_RotateKey_ManagerInvalidInputKeepsItsCode: a rotation whose
+// versioned key ID exceeds the limit is a client validation error.
+func TestKMSService_RotateKey_ManagerInvalidInputKeepsItsCode(t *testing.T) {
+	mockManager := newMockKMSManager()
+	mockManager.keys["test-key"] = &mockKeyData{
+		keyID:   "test-key",
+		version: 1,
+		status:  "enabled",
+	}
+	mockManager.getKeyFn = func(ctx context.Context, keyID string) (interface{}, error) {
+		return &kms.KeyMetadata{KeyID: keyID, Version: 1, State: kms.KeyStateEnabled}, nil
+	}
+	mockManager.rotateKeyFn = func(ctx context.Context, keyID string) (interface{}, error) {
+		return nil, &quicbaasErrors.QBError{Code: quicbaasErrors.ErrInvalidInput, Op: "KMSService.RotateKey", Err: kms.ErrXKMSKeyIDTooLong}
+	}
+	svc := newKMSService(mockManager, newMockLogger())
+
+	resp, err := svc.RotateKey(systemTenantCtx(), &RotateKeyRequest{KeyID: "test-key"})
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	var qbErr *quicbaasErrors.QBError
+	require.True(t, stderrors.As(err, &qbErr), "service error must be a QBError, got %T", err)
+	assert.Equal(t, quicbaasErrors.ErrInvalidInput, qbErr.Code)
+	require.ErrorIs(t, err, kms.ErrXKMSKeyIDTooLong)
 }

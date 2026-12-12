@@ -36,15 +36,16 @@ const embeddingServiceMethodPrefix = "/quicbaas.embedding.v1.EmbeddingService/"
 var embeddingGRPCGrants = []struct {
 	method string
 	perm   string
-	other  string // the sibling embedding verb, which must not admit the call
+	others []string // grants that must not admit the call
 }{
-	{"EmbeddingGenerate", "embedding:embed", "embedding:list_models"},           // POST /generate
-	{"EmbeddingBatchGenerate", "embedding:embed", "embedding:list_models"},      // POST /batch
-	{"EmbeddingClearCache", "embedding:embed", "embedding:list_models"},         // DELETE /cache
-	{"EmbeddingListProviders", "embedding:list_models", "embedding:embed"},      // GET /providers
-	{"EmbeddingGetProviderInfo", "embedding:list_models", "embedding:embed"},    // GET /providers/{provider}
-	{"EmbeddingSetDefaultProvider", "embedding:list_models", "embedding:embed"}, // PUT /providers/default
-	{"EmbeddingGetCacheStats", "embedding:list_models", "embedding:embed"},      // GET /cache/stats
+	{"EmbeddingGenerate", "embedding:embed", []string{"embedding:list_models"}},      // POST /generate
+	{"EmbeddingBatchGenerate", "embedding:embed", []string{"embedding:list_models"}}, // POST /batch
+	// Cache flush and default-provider changes are operator actions (#3104).
+	{"EmbeddingClearCache", "admin:capabilities", []string{"embedding:embed", "embedding:list_models"}},         // DELETE /cache
+	{"EmbeddingListProviders", "embedding:list_models", []string{"embedding:embed"}},                            // GET /providers
+	{"EmbeddingGetProviderInfo", "embedding:list_models", []string{"embedding:embed"}},                          // GET /providers/{provider}
+	{"EmbeddingSetDefaultProvider", "admin:capabilities", []string{"embedding:embed", "embedding:list_models"}}, // PUT /providers/default
+	{"EmbeddingGetCacheStats", "embedding:list_models", []string{"embedding:embed"}},                            // GET /cache/stats
 }
 
 // TestEmbeddingGRPCPermissions_CoverEveryRPC pins the grant table to the
@@ -75,7 +76,7 @@ func TestUnaryAuthorizationInterceptor_EmbeddingGrant(t *testing.T) {
 					Scopes:   []string{c.perm},
 				},
 			}
-			interceptor := UnaryAuthorizationInterceptor(authorizer)
+			interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 			resp, err := interceptor(ctxWithBearer("good"), nil,
 				&grpc.UnaryServerInfo{FullMethod: fullMethod},
@@ -85,14 +86,14 @@ func TestUnaryAuthorizationInterceptor_EmbeddingGrant(t *testing.T) {
 			assert.Equal(t, c.perm, authorizer.lastPerm, "required permission for %s", fullMethod)
 		})
 
-		for _, granted := range []string{c.other, ""} {
+		for _, granted := range append(append([]string{}, c.others...), "") {
 			t.Run(c.method+"_denies_grant_"+granted, func(t *testing.T) {
 				authorizer := &fakeValidatorAuthorizer{
 					token:       "good",
 					grantedPerm: granted,
 					authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "automatethethings"},
 				}
-				interceptor := UnaryAuthorizationInterceptor(authorizer)
+				interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 				_, err := interceptor(ctxWithBearer("good"), nil,
 					&grpc.UnaryServerInfo{FullMethod: fullMethod},

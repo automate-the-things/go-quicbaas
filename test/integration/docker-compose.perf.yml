@@ -1,7 +1,6 @@
 version: '3.8'
 
-# QuicBaaS Performance Testing Environment
-# 3-node Raft cluster for performance testing
+# QuicBaaS performance environment: a 3-node Raft cluster.
 
 services:
   # Node 1 - Primary node
@@ -21,8 +20,7 @@ services:
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
       - QUICBAAS_SERVER_HOST=0.0.0.0
-      # Sealed-window (pre-unseal ceremony/unseal) listeners default to loopback;
-      # explicit opt-in so remote Shamir officers can reach the sealed surface.
+      # Sealed-window listeners default to loopback; this opts in so remote Shamir officers can reach them.
       - QUICBAAS_SERVER_SEALED_BIND_HOST=0.0.0.0
       - QUICBAAS_SERVER_ENABLE_TCP=true
       - QUICBAAS_SERVER_ENABLE_REST=true
@@ -32,7 +30,7 @@ services:
     networks:
       - quicbaas-perf-network
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/v1/health/live"]
+      test: ["CMD", "curl", "-fsS", "--cacert", "/data/certs/ca-chain.crt", "https://localhost:8080/api/v1/health/live"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -55,8 +53,7 @@ services:
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
       - QUICBAAS_SERVER_HOST=0.0.0.0
-      # Sealed-window (pre-unseal ceremony/unseal) listeners default to loopback;
-      # explicit opt-in so remote Shamir officers can reach the sealed surface.
+      # Sealed-window listeners default to loopback; this opts in so remote Shamir officers can reach them.
       - QUICBAAS_SERVER_SEALED_BIND_HOST=0.0.0.0
       - QUICBAAS_SERVER_ENABLE_TCP=true
       - QUICBAAS_SERVER_ENABLE_REST=true
@@ -68,7 +65,7 @@ services:
     depends_on:
       - quicbaas-perf-node1
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/v1/health/live"]
+      test: ["CMD", "curl", "-fsS", "--cacert", "/data/certs/ca-chain.crt", "https://localhost:8080/api/v1/health/live"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -91,8 +88,7 @@ services:
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
       - QUICBAAS_SERVER_HOST=0.0.0.0
-      # Sealed-window (pre-unseal ceremony/unseal) listeners default to loopback;
-      # explicit opt-in so remote Shamir officers can reach the sealed surface.
+      # Sealed-window listeners default to loopback; this opts in so remote Shamir officers can reach them.
       - QUICBAAS_SERVER_SEALED_BIND_HOST=0.0.0.0
       - QUICBAAS_SERVER_ENABLE_TCP=true
       - QUICBAAS_SERVER_ENABLE_REST=true
@@ -105,7 +101,7 @@ services:
       - quicbaas-perf-node1
       - quicbaas-perf-node2
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/v1/health/live"]
+      test: ["CMD", "curl", "-fsS", "--cacert", "/data/certs/ca-chain.crt", "https://localhost:8080/api/v1/health/live"]
       interval: 10s
       timeout: 5s
       retries: 3

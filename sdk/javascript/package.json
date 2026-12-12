@@ -22,11 +22,11 @@
   "scripts": {
     "build": "rollup -c",
     "build:dev": "rollup -c --watch",
-    "test": "jest --testPathIgnorePatterns=integration",
-    "test:watch": "jest --watch --testPathIgnorePatterns=integration",
-    "test:coverage": "jest --coverage --testPathIgnorePatterns=integration",
-    "test:integration": "jest --testPathPattern=integration --testTimeout=30000",
-    "test:integration:scheduler": "jest --testPathPattern=integration/scheduler --testTimeout=30000",
+    "test": "node scripts/jest.cjs --testPathIgnorePatterns=integration",
+    "test:watch": "node scripts/jest.cjs --watch --testPathIgnorePatterns=integration",
+    "test:coverage": "node scripts/jest.cjs --coverage --testPathIgnorePatterns=integration",
+    "test:integration": "node scripts/jest.cjs --testPathPattern=integration --testTimeout=30000",
+    "test:integration:scheduler": "node scripts/jest.cjs --testPathPattern=integration/scheduler --testTimeout=30000",
     "lint": "eslint --max-warnings 0 src test",
     "lint:fix": "eslint src test --fix",
     "format": "prettier --write 'src/**/*.js' 'test/**/*.js'",
@@ -55,7 +55,7 @@
   },
   "homepage": "https://github.com/jeremyhahn/go-quicbaas#readme",
   "devDependencies": {
-    "@babel/core": "^7.24.0",
+    "@babel/core": "^7.29.17",
     "@babel/preset-env": "^7.24.0",
     "@rollup/plugin-babel": "^6.0.4",
     "@rollup/plugin-commonjs": "^25.0.7",
@@ -66,7 +66,7 @@
     "jest-environment-jsdom": "^29.7.0",
     "jsdoc": "^4.0.2",
     "prettier": "^3.2.5",
-    "rollup": "^4.12.0"
+    "rollup": "^4.70.1"
   },
   "engines": {
     "node": ">=18.0.0"

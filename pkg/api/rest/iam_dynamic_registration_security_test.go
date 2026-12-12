@@ -404,6 +404,52 @@ func TestDCRRegistration_TenantComesFromPrincipal(t *testing.T) {
 	assert.Empty(t, appsB, "a caller must not be able to name another tenant")
 }
 
+// TestDCRRegistration_TenantComesFromProjectedIdentity pins the unified API
+// server path (#2707): the qrdb-verified identity, projected by
+// projectQRDBIdentity as an authenticated Subject, is the initial access
+// token, and its tenant owns the new client. A tenant-less identity is still
+// refused with 401.
+func TestDCRRegistration_TenantComesFromProjectedIdentity(t *testing.T) {
+	const tenantA, tenantB = "tenant-projected-a", "tenant-projected-b"
+	handler, cleanup := dcrTenantHandler(t, tenantA, tenantB)
+	defer cleanup()
+
+	manager, err := handler.server.service.(interface {
+		GetAppManager(ctx context.Context) (*iam.AppManager, error)
+	}).GetAppManager(context.Background())
+	require.NoError(t, err)
+
+	serve := func(tenantID string, headerTenant string) *httptest.ResponseRecorder {
+		req := dcrRegisterRequest(`{"grant_types":["client_credentials"],"client_name":"projected"}`)
+		req = req.WithContext(qrdbsdk.WithIdentity(req.Context(), &qrdbsdk.Identity{Subject: "admin", TenantID: tenantID}))
+		if headerTenant != "" {
+			req.Header.Set("X-Tenant-ID", headerTenant)
+		}
+		w := httptest.NewRecorder()
+		handler.server.projectQRDBIdentity(http.HandlerFunc(handler.RegisterDynamicClient)).ServeHTTP(w, req)
+		return w
+	}
+
+	t.Run("verified identity tenant wins over header", func(t *testing.T) {
+		w := serve(tenantA, tenantB)
+		require.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
+
+		appsA, err := manager.ListApps(context.Background(), tenantA, iam.ListOptions{})
+		require.NoError(t, err)
+		assert.Len(t, appsA, 1)
+
+		appsB, err := manager.ListApps(context.Background(), tenantB, iam.ListOptions{})
+		require.NoError(t, err)
+		assert.Empty(t, appsB, "a caller must not be able to name another tenant")
+	})
+
+	t.Run("identity without tenant is refused", func(t *testing.T) {
+		w := serve("", "")
+		assert.Equal(t, http.StatusUnauthorized, w.Code, "body: %s", w.Body.String())
+		assert.Contains(t, w.Body.String(), "initial access token is required")
+	})
+}
+
 // -----------------------------------------------------------------------------
 // Route wiring: the create verb stays gated, the management verbs are the
 // deliberate (and narrowly scoped) pre-auth carve-out.

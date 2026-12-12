@@ -46,7 +46,6 @@ export type ViewID =
   | 'certificates'
   | 'trust'
   | 'crypto'
-  | 'dek'
   | 'dynamic-secrets'
   | 'barrier'
   | 'tenant-barrier'
@@ -91,7 +90,6 @@ const viewHashPaths: Partial<Record<ViewID, string>> = {
   certificates:  '/certificates',
   trust:         '/trust',
   crypto:        '/crypto',
-  dek:           '/dek',
   'dynamic-secrets': '/dynamic-secrets',
   barrier:       '/barrier',
   'tenant-barrier': '/tenant-barrier',
@@ -106,6 +104,10 @@ const viewHashPaths: Partial<Record<ViewID, string>> = {
   accounts:      '/accounts',
   // CLUSTER
   cluster:       '/cluster',
+  nodes:         '/nodes',
+  backup:        '/backup',
+  // SETTINGS
+  connection:    '/connection',
 };
 
 /**
@@ -143,7 +145,6 @@ const routeToViewID: Partial<Record<RouteName, ViewID>> = {
   certificates:     'certificates',
   trust:            'trust',
   crypto:           'crypto',
-  dek:              'dek',
   'dynamic-secrets': 'dynamic-secrets',
   barrier:          'barrier',
   'tenant-barrier': 'tenant-barrier',
@@ -158,6 +159,10 @@ const routeToViewID: Partial<Record<RouteName, ViewID>> = {
   accounts:         'accounts',
   // CLUSTER
   cluster:          'cluster',
+  nodes:            'nodes',
+  backup:           'backup',
+  // SETTINGS
+  connection:       'connection',
 };
 
 export interface NavState {

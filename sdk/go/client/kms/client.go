@@ -96,6 +96,13 @@ type Client interface {
 	UnwrapKey(ctx context.Context, req *UnwrapKeyRequest) (*UnwrapKeyResponse, error)
 }
 
+// PublicKeyVersionGetter is implemented by KMS clients that fetch the
+// public key of one version of an asymmetric key. Version 1 is the
+// original key; a rotation adds the next version.
+type PublicKeyVersionGetter interface {
+	GetPublicKeyVersion(ctx context.Context, keyID string, version int) (*GetPublicKeyResponse, error)
+}
+
 // GenerateKeyRequest is a request to generate a key.
 type GenerateKeyRequest struct {
 	Name      string
@@ -579,7 +586,8 @@ type getKeyRequest struct {
 
 // getPublicKeyRequest is the internal get public key request.
 type getPublicKeyRequest struct {
-	KeyID string `json:"key_id"`
+	KeyID   string `json:"key_id"`
+	Version int    `json:"version,omitempty"`
 }
 
 // listKeysRequest is the internal list keys request.
@@ -763,6 +771,23 @@ func (c *client) GetKey(ctx context.Context, keyID string) (*KeyInfo, error) {
 
 // GetPublicKey retrieves the public key for an asymmetric key.
 func (c *client) GetPublicKey(ctx context.Context, keyID string) (*GetPublicKeyResponse, error) {
+	return c.getPublicKey(ctx, keyID, 0)
+}
+
+var _ PublicKeyVersionGetter = (*client)(nil)
+
+// GetPublicKeyVersion fetches the public key of one version of an asymmetric
+// key. Version 1 is the original key; a rotation adds the next version.
+func (c *client) GetPublicKeyVersion(ctx context.Context, keyID string, version int) (*GetPublicKeyResponse, error) {
+	if version < 1 {
+		return nil, errors.NewInvalidInput("kms.GetPublicKeyVersion", "version must be at least 1")
+	}
+	return c.getPublicKey(ctx, keyID, version)
+}
+
+// getPublicKey fetches the public key of keyID; version 0 asks for the base
+// key, a version of 1 or more for that version's key.
+func (c *client) getPublicKey(ctx context.Context, keyID string, version int) (*GetPublicKeyResponse, error) {
 	if keyID == "" {
 		return nil, errors.NewInvalidInput("kms.GetPublicKey", "key ID is required")
 	}
@@ -772,7 +797,8 @@ func (c *client) GetPublicKey(ctx context.Context, keyID string) (*GetPublicKeyR
 	}
 
 	req := &getPublicKeyRequest{
-		KeyID: keyID,
+		KeyID:   keyID,
+		Version: version,
 	}
 
 	resp, err := c.transport.Request(ctx, serviceName, "GetPublicKey", req)
@@ -937,6 +963,9 @@ func (c *client) ImportKey(ctx context.Context, req *ImportKeyRequest) (*ImportK
 	case *ImportKeyResponse:
 		return r, nil
 	case *service.ImportKeyResponse:
+		if r.Metadata == nil {
+			return nil, errors.NewInternal("kms.ImportKey", "response carries no key metadata")
+		}
 		importResp := &ImportKeyResponse{
 			KeyID: r.Metadata.KeyID,
 		}
@@ -1056,6 +1085,9 @@ func (c *client) ListKeyVersions(ctx context.Context, keyID string) (*ListKeyVer
 				Status:    serviceStatusToSDKStatus(v.Status),
 				Algorithm: serviceAlgToSDKAlg(v.Algorithm),
 				CreatedAt: v.CreatedAt,
+			}
+			if v.DisabledAt != nil {
+				versions[i].DisabledAt = *v.DisabledAt
 			}
 		}
 		return &ListKeyVersionsResponse{

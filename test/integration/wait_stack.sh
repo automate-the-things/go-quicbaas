@@ -1,25 +1,5 @@
 #!/bin/bash
-# wait_stack.sh GATE [ARGS...] waits until one readiness gate of an integration
-# stack passes, probing every STEP seconds, and exits 1 naming the gate when its
-# timeout passes first. The Makefile's integration-test and
-# integration-test-cluster targets call it after `compose up` and stop on a
-# nonzero exit, so no test runs against a stack that never became ready.
-#
-#   grpc                 the gRPC port (50051) listens in test-node1..3
-#   mcp                  the MCP port (8888) listens in test-node1..3
-#   storage              the Floci, MinIO and Azurite healthchecks report healthy
-#   ollama               the local Ollama container answers `ollama list`
-#   ready NAME TIMEOUT URL...
-#                        every URL's /api/v1/health/ready answers 200
-#   add-node TIMEOUT URL...
-#                        one URL accepts AddNode for node4
-#
-# COMPOSE is the compose command with its project and file flags, e.g.
-# "docker compose -p quicbaas-integration -f docker-compose.integration.yml".
-# DOCKER is the docker binary. WAIT_TIMEOUT overrides the timeout, in seconds,
-# of the grpc, mcp, storage and ollama gates.
-#
-# Exercised without Docker by wait_stack_test.sh (`make check-workspace-script`).
+# wait_stack.sh GATE [ARGS...]: wait until one readiness gate of an integration stack passes, or exit 1 naming it.
 
 set -u
 
@@ -113,6 +93,25 @@ ports_ready() {
     [ "$ready" -eq 3 ]
 }
 
+# leader_ready succeeds when every integration node's /api/v1/health/ready
+# answers 200, which it does only once every raft shard has a leader.
+leader_ready() {
+    local ready=0
+    local down=
+    local node limit
+
+    for node in $NODES; do
+        # shellcheck disable=SC2086 # COMPOSE is a command with its flags.
+        if limit=$(probe_limit) && timeout "$limit" $COMPOSE exec -T "$node" sh -c "curl -ksf -o /dev/null https://localhost:8080/api/v1/health/ready" >/dev/null 2>&1; then
+            ready=$((ready + 1))
+        else
+            down="${down} ${node}"
+        fi
+    done
+    PROGRESS="${ready}/3 ready, not ready:${down}"
+    [ "$ready" -eq 3 ]
+}
+
 # storage_ready succeeds when every object-storage backend's Compose
 # healthcheck reports healthy. The Floci and MinIO images have no curl, so the
 # health is read from the engine, not probed inside the container.
@@ -160,7 +159,14 @@ http_status() {
         echo 000
         return 0
     fi
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$limit" -X "$method" "$@" "$url" 2>/dev/null) || code=000
+    # The nodes serve TLS only: WAIT_STACK_CA names the CA that verifies them.
+    # Verification is never turned off.
+    local ca=()
+    # A stack that publishes its CA in QUICBAAS_INTEGRATION_CA_FILE is verified
+    # against it when WAIT_STACK_CA is not set.
+    local cafile="${WAIT_STACK_CA:-${QUICBAAS_INTEGRATION_CA_FILE:-}}"
+    [ -z "$cafile" ] || ca=(--cacert "$cafile")
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$limit" ${ca[@]+"${ca[@]}"} -X "$method" "$@" "$url" 2>/dev/null) || code=000
     echo "${code:-000}"
 }
 
@@ -183,13 +189,20 @@ nodes_ready() {
 # node4_added URL... succeeds when one URL accepts AddNode for node4; only the
 # Raft leader does, so every node is tried.
 node4_added() {
-    local url code
+    local url code token
 
     PROGRESS="HTTP status"
     for url in "$@"; do
+        # AddNode needs admin:add_member: log in as the fixture admin first.
+        # The token is never printed; a failed login records its status.
+        if ! token=$(piv_token "$url"); then
+            PROGRESS="${PROGRESS} ${url}=login:${token}"
+            continue
+        fi
         code=$(http_status POST "${url}/api/v1/cluster/nodes" \
             -H 'Content-Type: application/json' \
-            -d '{"shard_id":1,"node_id":4,"address":"quicbaas-node4:63004"}')
+            -H "Authorization: Bearer ${token}" \
+            -d "{\"shard_id\":1,\"node_id\":4,\"address\":\"quicbaas-node4:63004\",\"identity\":\"${NODE4_IDENTITY}\"}")
         PROGRESS="${PROGRESS} ${url}=${code}"
         if [ "$code" = 200 ]; then
             echo "  AddNode accepted by ${url}"
@@ -199,8 +212,43 @@ node4_added() {
     return 1
 }
 
+# piv_token URL logs in at URL's /api/v1/iam/login/piv with the fixture admin
+# certificate (WAIT_STACK_ADMIN_CERT, WAIT_STACK_ADMIN_KEY) and prints the
+# access token; on failure it prints the HTTP status (000 for no answer) and
+# returns 1. The call is bounded by the time left.
+piv_token() {
+    local url=$1
+    local limit response status body token
+    local ca=()
+
+    if ! limit=$(probe_limit); then
+        echo 000
+        return 1
+    fi
+    local cafile="${WAIT_STACK_CA:-${QUICBAAS_INTEGRATION_CA_FILE:-}}"
+    [ -z "$cafile" ] || ca=(--cacert "$cafile")
+    response=$(curl -s --max-time "$limit" ${ca[@]+"${ca[@]}"} \
+        --cert "$WAIT_STACK_ADMIN_CERT" --key "$WAIT_STACK_ADMIN_KEY" \
+        -X POST -w '\n%{http_code}' "${url}/api/v1/iam/login/piv" 2>/dev/null) || {
+        echo 000
+        return 1
+    }
+    status=${response##*$'\n'}
+    body=${response%$'\n'*}
+    if [ "$status" != 200 ]; then
+        echo "${status:-000}"
+        return 1
+    fi
+    token=$(printf '%s' "$body" | grep -o '"access_token" *: *"[^"]*"' | cut -d'"' -f4)
+    if [ -z "$token" ]; then
+        echo "200-no-token"
+        return 1
+    fi
+    echo "$token"
+}
+
 usage() {
-    echo "usage: wait_stack.sh grpc|mcp|storage|ollama|ready NAME TIMEOUT URL...|add-node TIMEOUT URL..." >&2
+    echo "usage: wait_stack.sh grpc|mcp|storage|ollama|leader|ready NAME TIMEOUT URL...|add-node TIMEOUT URL..." >&2
     exit 2
 }
 
@@ -212,6 +260,7 @@ grpc) wait_for "the gRPC ports (50051) on test-node1..3" "${WAIT_TIMEOUT:-30}" 2
 mcp) wait_for "the MCP ports (8888) on test-node1..3" "${WAIT_TIMEOUT:-15}" 2 ports_ready 8888 ;;
 storage) wait_for "the storage backends (Floci, MinIO, Azurite)" "${WAIT_TIMEOUT:-30}" 2 storage_ready ;;
 ollama) wait_for "the local Ollama container" "${WAIT_TIMEOUT:-120}" 5 ollama_ready ;;
+leader) wait_for "a raft leader on test-node1..3 (/api/v1/health/ready)" "${WAIT_TIMEOUT:-120}" 3 leader_ready ;;
 ready)
     [ $# -ge 3 ] || usage
     name=$1
@@ -223,6 +272,12 @@ add-node)
     [ $# -ge 2 ] || usage
     timeout=$1
     shift
+    for var in NODE4_IDENTITY WAIT_STACK_ADMIN_CERT WAIT_STACK_ADMIN_KEY; do
+        if [ -z "${!var:-}" ]; then
+            echo "✗ add-node: ${var} is not set (AddNode needs node4's spki: identity and the fixture admin's certificate and key)" >&2
+            exit 1
+        fi
+    done
     wait_for "a node to accept AddNode for node4" "$timeout" 3 node4_added "$@"
     ;;
 *) usage ;;

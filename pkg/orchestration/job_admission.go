@@ -138,12 +138,16 @@ func (s *agentServiceImpl) concludeLoop(tenantID string, run *JobRun, status *Jo
 	ctx, cancel := context.WithTimeout(ContextWithTenant(context.Background(), tenantID), jobConcludeTimeout)
 	defer cancel()
 
+	// The conclusion is handed a copy of the run's lease (Lease never gives
+	// out the run's own pointer), and its release is published back.
+	lease := run.Lease()
 	err := s.concludeAttempt(ctx, tenantID, taskID, attemptConclusion{
 		status: status,
 		fault:  run.Fault(),
 		park:   run.Parked(),
-		lease:  run.Lease(),
+		lease:  lease,
 	})
+	run.publishLease(lease)
 	var concluded *AttemptConcludedError
 	switch {
 	case errors.As(err, &concluded):

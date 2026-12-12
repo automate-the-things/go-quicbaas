@@ -1657,7 +1657,7 @@ clients and use `/api/v1/iam/refresh`.
 - `quicbaas auth login` writes `access_token`, `refresh_token`, `expires_at`,
   and `token_type` into the `cli.TokenData` envelope at `~/.quicbaas/token` on
   every successful login, and prints no token to stdout unless `--show-token`
-  is passed (owner ruling on #58). `--save-token` is deprecated and ignored:
+  is passed. `--save-token` is deprecated and ignored:
   storing the credential is unconditional.
 - `loadStoredAuthToken()` resolves through `cli.TokenManager`: a token inside
   the skew window is renewed first and the rotated pair is written back.
@@ -2364,8 +2364,7 @@ a new tenant and become its first user through a WebAuthn ceremony. Configure
 it under `iam.self_service_registration`:
 
 - `enabled` defaults to `false`. Onboarding is then invite-only: a system
-  administrator provisions the tenant and its first admin (owner ruling
-  2026-09-01), and both endpoints answer 403.
+  administrator provisions the tenant and its first admin, and both endpoints answer 403.
 - `default_role` is one of `Admin`, `Operator`, `User`, `Auditor`, `Custodian`
   or `SO`, and defaults to `User`.
 
@@ -2550,7 +2549,7 @@ Users can request deletion of their personal data with a configurable grace peri
 #### Deletion Flow
 
 1. **Request Deletion**: User initiates deletion request
-2. **Grace Period**: Configurable waiting period (default: 30 days)
+2. **Grace Period**: Configurable waiting period of 1 to 90 days. A request that asks for 0 days or fewer gets the server default (`iam.gdpr.deletion_grace_period_days`, 30 when unset), and a request for more than 90 days is refused as invalid input. The request records the authenticated caller as `requested_by`, and a cancellation records it as `cancelled_by`
 3. **Cancellation Window**: User can cancel during grace period
 4. **Processing**: After grace period, deletion is executed
 5. **Completion**: Summary of deleted data provided
@@ -2639,7 +2638,7 @@ After processing, a summary is provided:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| Grace Period | 30 days | Time before deletion is executed |
+| Grace Period | 30 days (`iam.gdpr.deletion_grace_period_days`, at most 90) | Time before deletion is executed |
 | Export Download TTL | 7 days | How long export download links are valid |
 | Export Schema Version | 1.0 | Current export data schema version |
 

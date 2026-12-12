@@ -258,6 +258,42 @@ func TestIssuerURLFromConfig_PreservesExplicitHost(t *testing.T) {
 	}
 }
 
+// sharedBindConfig is a TLS node whose REST and gRPC listeners share bind.
+func sharedBindConfig(host, bind string) *config.Config {
+	cfg := &config.Config{}
+	cfg.Security.TLSEnabled = true
+	cfg.Server.Host = host
+	cfg.Server.REST.Enabled = true
+	cfg.Server.GRPC.Enabled = true
+	cfg.Server.REST.BindAddress = bind
+	cfg.Server.GRPC.BindAddress = bind
+	cfg.Server.REST.Port = 28084
+	return cfg
+}
+
+func TestIssuerURLFromConfig_UsesSharedBindHost(t *testing.T) {
+	cases := []struct{ name, host, bind, want string }{
+		{"loopback host, shared bind host", "127.0.0.1", "node1.internal", "https://node1.internal:28084"},
+		{"explicit host kept", "auth.example.com", "node1.internal", "https://auth.example.com:28084"},
+		{"wildcard bind keeps localhost", "127.0.0.1", "0.0.0.0", "https://localhost:28084"},
+		{"IP bind never becomes the issuer", "127.0.0.1", "10.0.0.5", "https://localhost:28084"},
+		{"IPv6 host is bracketed", "fd00::5", "0.0.0.0", "https://[fd00::5]:28084"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := issuerURLFromConfig(sharedBindConfig(tc.host, tc.bind))
+			if got != tc.want {
+				t.Fatalf("issuerURLFromConfig = %q, want %q", got, tc.want)
+			}
+			if tc.bind == "10.0.0.5" {
+				if _, _, err := webauthnDefaultsFromIssuer(got); err != nil {
+					t.Fatalf("webauthnDefaultsFromIssuer(%q): %v", got, err)
+				}
+			}
+		})
+	}
+}
+
 // TestIssuerURLFromConfig_UnsetPortUsesDefaultsLayer proves an unset REST
 // port falls back to the daemon's defaults-layer REST port, so the WebAuthn
 // origin cannot drift from the port the REST listener actually binds.

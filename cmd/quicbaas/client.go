@@ -124,8 +124,10 @@ func buildSDKClientOptionsWithToken(authToken string) ([]quicbaas.Option, error)
 		opts = append(opts, quicbaas.WithTenant(globalTenantID))
 	}
 
-	// Settle the transport from --transport and --address (selectTransport).
-	transport = selectTransport()
+	// Settle the transport from --transport and --address (selectTransport),
+	// and the address it dials: quic:// and mcp:// name the transport and are
+	// dropped here, before NewClient(address, ...) dials.
+	transport, address = selectTransport()
 
 	// Configure transport type
 	switch transport {
@@ -159,8 +161,8 @@ func buildSDKClientOptionsWithToken(authToken string) ([]quicbaas.Option, error)
 		}
 		opts = append(opts, quicbaas.WithEmbedded(es.service))
 		// Wire the qrdb sub-client to dispatch in-process against the
-		// embedded server's per-shard baasTransport (via the BaaS KV +
-		// Admin adapters) plus the bootstrap ceremony services. Without
+		// embedded server's qrdb node servicers (KV, Admin, User and
+		// Tenant) plus the bootstrap ceremony services. Without
 		// WithEmbeddedQRDB, the qrdb sub-client has no listener to dial
 		// in embedded mode and Security().Ceremony() / Security().Barrier()
 		// would fail with a "produced zero addresses" transport error.
@@ -211,31 +213,38 @@ func buildTLSConfig() (*tls.Config, error) {
 		}
 	}
 
-	// No CA cert available - return nil to let the SDK use system defaults
-	if caFile == "" {
+	clientPair := tlsCert != "" && tlsKey != ""
+
+	// Neither a CA cert nor a client identity - return nil to let the SDK
+	// use system defaults
+	if caFile == "" && !clientPair {
 		return nil, nil
 	}
 
-	// Load CA certificate pool
-	caCert, err := os.ReadFile(caFile)
-	if err != nil {
-		return nil, errors.Wrapf(err, errors.ErrConfiguration, "buildTLSConfig",
-			"failed to read CA certificate")
-	}
-
-	caCertPool := x509.NewCertPool()
-	if !caCertPool.AppendCertsFromPEM(caCert) {
-		return nil, errors.New(errors.ErrConfiguration, "buildTLSConfig",
-			"failed to parse CA certificate")
-	}
-
+	// With no CA cert the server is verified against the system roots
+	// (RootCAs nil); a client identity is still presented.
 	tlsCfg := &tls.Config{
-		RootCAs:    caCertPool,
 		MinVersion: tls.VersionTLS13,
 	}
 
+	if caFile != "" {
+		// Load CA certificate pool
+		caCert, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, errors.Wrapf(err, errors.ErrConfiguration, "buildTLSConfig",
+				"failed to read CA certificate")
+		}
+
+		caCertPool := x509.NewCertPool()
+		if !caCertPool.AppendCertsFromPEM(caCert) {
+			return nil, errors.New(errors.ErrConfiguration, "buildTLSConfig",
+				"failed to parse CA certificate")
+		}
+		tlsCfg.RootCAs = caCertPool
+	}
+
 	// Load client certificate if both cert and key are provided (mTLS)
-	if tlsCert != "" && tlsKey != "" {
+	if clientPair {
 		cert, err := tls.LoadX509KeyPair(tlsCert, tlsKey)
 		if err != nil {
 			return nil, errors.Wrapf(err, errors.ErrConfiguration, "buildTLSConfig",

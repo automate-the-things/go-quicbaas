@@ -9,8 +9,10 @@ QuicBaaS exposes six transports — REST, gRPC, QUIC, MCP, Unix, and
 **embedded**. The first five reach the server through a network
 listener. Embedded mode does not: the SDK client lives in the same
 process as `*server.Server`, and every method call resolves directly to
-in-memory state. go-qrdb itself is embedded only: it always runs inside
+in-memory state. go-qrdb itself is embedded today: it runs inside
 the server process, and no transport reaches a separate go-qrdb daemon.
+A dedicated go-qrdb or go-xkms cluster behind the same client is SPEC rows
+`remote-qrdb` and `remote-xkms`.
 
 Embedded mode is the foundation of:
 
@@ -108,11 +110,11 @@ wiring obvious instead of silent.
 ## The node path: servicers come straight off the qrdb engine
 
 An earlier design bridged the qrdb embedded transport onto a QuicBaaS
-`*baasTransport` through two adapter types, `BaasKVAdapter` and
+in-process transport (deleted) through two adapter types, `BaasKVAdapter` and
 `BaasAdminAdapter`, in a `pkg/server/baas_kv_admin_adapter.go`. **None
-of that exists any more.** `baasTransport`, the adapters, their
+of that exists any more.** That transport, the adapters, their
 constructors, `ShardedClient.EmbeddedTransportForShard`, and the
-`BaasTransportNotSupportedError` they returned were all removed once
+not-supported error they returned were all removed once
 standalone and clustered mode began embedding the real qrdb engine
 (see composition.md, Phases B and C). Do not
 reintroduce them.

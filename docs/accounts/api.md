@@ -314,8 +314,8 @@ Checked in this order (`account_materialize.go:319-433`):
 | Unknown account | 404 | `NotFound` |
 | Project fence: the account is scoped to another project | 403 | `PermissionDenied` |
 | The account is revoked, errored or held (`available_at` in the body) | 409 | `FailedPrecondition` |
-| The account's spend policy refuses | 500 (Known gap 15) | `Internal` |
-| A revoked delivery grant is presented | 409 | `Internal` (Known gap 14) |
+| The account's spend policy refuses | 409; 503 when the spend authority cannot decide | `ResourceExhausted` (spent window), `Unavailable` (breaker open or trial held), `FailedPrecondition` (provider limit); `Unavailable` when the authority cannot decide |
+| A revoked delivery grant is presented | 409 | `FailedPrecondition` |
 | The tenant secret cannot be read | 409, `fault_class: credential_not_found` | `FailedPrecondition` |
 | No secret resolver wired | 503 | `Unavailable` |
 
@@ -415,7 +415,7 @@ GET /api/v1/orchestrator/cost
                "total_tokens": 5200, "equivalent_micros": 36500, "billed_micros": 0,
                "policy_status": "none"}],
  "models": [{"engine": "claude", "model": "claude-opus-4-5-20251101", "total_tokens": 5200, "equivalent_micros": 36500}],
- "hosts": [{"host": "gpu-host.internal:9091", "total_tokens": 5200}],
+ "hosts": [{"host": "gpu-01.internal:9091", "total_tokens": 5200}],
  "measured_energy_entries": 0, "electricity_entries": 0}
 ```
 

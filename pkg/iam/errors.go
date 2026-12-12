@@ -128,7 +128,7 @@ var (
 	ErrTenantNotFound = &dberrors.QBError{
 		Code: dberrors.ErrNotFound,
 		Op:   "iam.tenant",
-		Err:  &IAMMessageError{Message: "tenant not found"},
+		Err:  &TenantAbsentError{},
 	}
 
 	// ErrTenantAlreadyExists is returned when attempting to create a duplicate tenant.

@@ -14,8 +14,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
@@ -61,6 +64,47 @@ func TestNodeAuditLogger_LogAsync_NilEventIsNoop(t *testing.T) {
 	l := newTestNodeAuditLogger()
 	// Must not panic.
 	l.LogAsync(nil)
+}
+
+// failingAuditSink is a NodeAuditLogger whose Emit never reaches its
+// durability boundary; every other method is the embedded ring buffer's.
+type failingAuditSink struct {
+	qrdbsdk.NodeAuditLogger
+}
+
+func (failingAuditSink) Emit(context.Context, qrdbsdk.NodeAuditEvent) error {
+	return &qrdbsdk.NodeAuditWriteError{Backend: "test-chain", Err: errors.New("disk full")}
+}
+
+func newFailingNodeAuditLogger() *NodeAuditLogger {
+	return NewNodeAuditLogger(failingAuditSink{qrdbsdk.NewAuditRingBuffer(10)})
+}
+
+// TestNodeAuditLogger_Log_SinkWriteErrorFailsClosed proves Log surfaces the
+// sink's write error instead of reporting an unrecorded event as recorded.
+func TestNodeAuditLogger_Log_SinkWriteErrorFailsClosed(t *testing.T) {
+	l := newFailingNodeAuditLogger()
+	err := l.Log(context.Background(), &iam.AuditEvent{TenantID: "t1", Action: "user.create"})
+	require.Error(t, err)
+	var writeErr *qrdbsdk.NodeAuditWriteError
+	require.ErrorAs(t, err, &writeErr)
+	assert.Equal(t, "test-chain", writeErr.Backend)
+}
+
+// TestNodeAuditLogger_LogAsync_SinkWriteErrorIsLogged proves LogAsync, which
+// cannot return the error, logs it rather than discarding it.
+func TestNodeAuditLogger_LogAsync_SinkWriteErrorIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	l := newFailingNodeAuditLogger()
+	l.LogAsync(&iam.AuditEvent{TenantID: "t1", Action: "user.create"})
+
+	out := buf.String()
+	assert.Contains(t, out, "audit event not recorded")
+	assert.Contains(t, out, "disk full")
 }
 
 // TestNodeAuditLogger_RoundTrip proves an event emitted via LogAsync
@@ -207,6 +251,37 @@ func TestNodeAuditLogger_GetEvent_FoundAndNotFound(t *testing.T) {
 	assert.ErrorAs(t, err, &notFound)
 }
 
+// TestNodeAuditLogger_SinkNativeEvent_HasStableID pins that an event another
+// emitter put on the shared chain (qrdb's authorization decision logger
+// stamps neither an iam_id nor a request ID) reads back under the SAME ID on
+// every read, so a listed event can be fetched by its ID and recognized in a
+// later read of the append-only chain.
+func TestNodeAuditLogger_SinkNativeEvent_HasStableID(t *testing.T) {
+	l := newTestNodeAuditLogger()
+	ctx := context.Background()
+	require.NoError(t, l.sink.Emit(ctx, qrdbsdk.NodeAuditEvent{
+		Timestamp: time.Now().UTC(),
+		Actor:     "auditor",
+		TenantID:  "t1",
+		Resource:  "audit",
+		Action:    "read",
+		Outcome:   "success",
+	}))
+
+	first, total, err := l.Query(ctx, &iam.AuditFilter{TenantID: "t1"})
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	second, _, err := l.Query(ctx, &iam.AuditFilter{TenantID: "t1"})
+	require.NoError(t, err)
+	require.Len(t, second, 1)
+	assert.NotEmpty(t, first[0].ID)
+	assert.Equal(t, first[0].ID, second[0].ID, "a chain event's ID must not change between reads")
+
+	got, err := l.GetEvent(ctx, "t1", first[0].ID)
+	require.NoError(t, err, "a listed event must be fetchable by its listed ID")
+	assert.Equal(t, first[0].ID, got.ID)
+}
+
 func TestNodeAuditLogger_AuditEventNotFound_MatchesIAMSentinel(t *testing.T) {
 	assert.True(t, errors.Is(&AuditEventNotFoundError{EventID: "x"}, iam.ErrAuditEventNotFound))
 
@@ -214,6 +289,19 @@ func TestNodeAuditLogger_AuditEventNotFound_MatchesIAMSentinel(t *testing.T) {
 	_, err := l.GetEvent(context.Background(), "t1", "nonexistent")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, iam.ErrAuditEventNotFound))
+}
+
+// TestAuditEventNotFoundError_ClassIsNotFound pins the error class a missing
+// audit event carries: not found, the class REST answers. A transport that
+// classifies by ErrorCode (MCP) then answers not found and keeps the message
+// naming the event, instead of sanitizing it to an internal error.
+func TestAuditEventNotFoundError_ClassIsNotFound(t *testing.T) {
+	_, err := newTestNodeAuditLogger().GetEvent(context.Background(), "t1", "nonexistent")
+	require.Error(t, err)
+
+	var classified interface{ ErrorCode() qberrors.ErrorCode }
+	require.True(t, errors.As(err, &classified), "a missing audit event must carry an error class")
+	assert.Equal(t, qberrors.ErrNotFound, classified.ErrorCode())
 }
 
 func TestNodeAuditLogger_DeleteOlderThan_IsNoop(t *testing.T) {

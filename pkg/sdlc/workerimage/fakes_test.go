@@ -44,19 +44,17 @@ func testPins() softwarefactoryworker.Pins {
 		Actionlint:             "v1.7.12", Shellcheck: "v0.11.0", ShellcheckSHA256X86_64: "8c3b", ShellcheckSHA256Aarch64: "12b3",
 		Opencode: "v1.18.32", OpencodeSHA256X86_64: "1ce4", OpencodeSHA256Aarch64: "abf3",
 		GH: "v2.103.3", GHSHA256X86_64: "9a9a", GHSHA256Aarch64: "8b8b",
+		Gitleaks: "v8.30.1", GitleaksSHA256X86_64: "7c7c", GitleaksSHA256Aarch64: "6d6d",
 		Protoc: "21.12", ProtocSHA256X86_64: "aaaa", ProtocSHA256Aarch64: "bbbb",
 		ProtocGenGo: "v1.36.12", ProtocGenGoGRPC: "v1.6.1",
 		Node: "v26.10.0", NodeSHA256X86_64: "cccc", NodeSHA256Aarch64: "dddd", Npm: "12.2.0",
-		Uv: "0.12.23", UvSHA256X86_64: "eeee", UvSHA256Aarch64: "ffff", NpmBundledDependencyFloors: "undici@6.28.1=sha512-YmJi",
+		Uv: "0.12.23", UvSHA256X86_64: "eeee", UvSHA256Aarch64: "ffff",
 		Pyright: "1.1.414", Typescript: "6.0.3", TypescriptLanguageServer: "6.0.1",
 		BashLanguageServer: "5.8.1", YamlLanguageServer: "1.24.0", RubyLsp: "0.26.11",
 		Clangd: "23.1.0", ClangdSHA256X86_64: "a1a1",
 		RustAnalyzer: "2026-10-05", RustAnalyzerSHA256X86_64: "b2b2", RustAnalyzerSHA256Aarch64: "c3c3",
 		Marksman: "2026-02-08", MarksmanSHA256X86_64: "d4d4", MarksmanSHA256Aarch64: "e5e5",
-		KotlinLsp:              "263.6379.0",
-		KotlinLspSHA256X86_64:  "ab8ca4455dc2fc5fe1a24db2bccc46c104254d2c465155c4251ee65df8f3f7cc",
-		KotlinLspSHA256Aarch64: "50999901ef8bcfa1e58561b6a8d782a72dea5620fcf92a64130807f8924a56fc",
-		OpenJDK:                "21"}
+		OpenJDK: "21"}
 }
 
 func testConfig() Config {
@@ -86,17 +84,21 @@ func labelsFor(claude, codex string) map[string]string {
 
 // fakeEngine is an image store in memory.
 type fakeEngine struct {
-	mu        sync.Mutex
-	images    map[string]*orchestration.ImageInfo
-	builds    []*orchestration.ImageBuildSpec
-	runs      []*orchestration.ImageRunSpec
-	tags      [][2]string
-	pushes    []string
-	pushAuth  []*orchestration.RegistryAuth
-	failProbe string
-	buildErr  error
-	pushErr   error
-	inspectFn func(ref string) (*orchestration.ImageInfo, error)
+	mu     sync.Mutex
+	images map[string]*orchestration.ImageInfo
+	builds []*orchestration.ImageBuildSpec
+	runs   []*orchestration.ImageRunSpec
+	tags   [][2]string
+	pushes []string
+	// released records each ReleaseImage ID, and pushesAtRelease how many
+	// pushes had run when it was released.
+	released        []string
+	pushesAtRelease []int
+	pushAuth        []*orchestration.RegistryAuth
+	failProbe       string
+	buildErr        error
+	pushErr         error
+	inspectFn       func(ref string) (*orchestration.ImageInfo, error)
 
 	// builtLabels overrides the labels a build produces.
 	builtLabels map[string]string
@@ -128,6 +130,13 @@ func (e *fakeEngine) BuildImage(_ context.Context, spec *orchestration.ImageBuil
 		e.hold(tag, id, labels)
 	}
 	return id, nil
+}
+
+func (e *fakeEngine) ReleaseImage(_ context.Context, id string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.released = append(e.released, id)
+	e.pushesAtRelease = append(e.pushesAtRelease, len(e.pushes))
 }
 
 func (e *fakeEngine) InspectImage(_ context.Context, ref string) (*orchestration.ImageInfo, error) {

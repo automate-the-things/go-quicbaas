@@ -461,6 +461,11 @@ func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *c
 	if operatorCfg != nil && operatorCfg.IAM.SPIFFETrustDomain != "" {
 		cfg.IAM.SPIFFETrustDomain = operatorCfg.IAM.SPIFFETrustDomain
 	}
+	// A retried init must still sign the operator's CSR: dropping the path
+	// would make the node generate (and write) the admin's private key.
+	if operatorCfg != nil && operatorCfg.Auth.BootstrapAdminCSRPath != "" {
+		cfg.Auth.BootstrapAdminCSRPath = operatorCfg.Auth.BootstrapAdminCSRPath
+	}
 	if f.hostname != "" {
 		cfg.Server.Host = f.hostname
 	}

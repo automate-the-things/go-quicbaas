@@ -14,6 +14,9 @@
 package main
 
 import (
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -46,8 +49,9 @@ func (e *EmbeddedQRDBWiringError) Unwrap() error {
 // Node path (qrdbNode is running): KV and Admin come directly from the node's
 // service graph via GetQRDBKVServicer/GetQRDBAdminServicer; the node's SDK
 // client provides barrier, ceremony, credential, and tenant servicers via
-// its embedded transport. This path no longer relies on the legacy BaasTransport
-// or EmbeddedTransportForShard/BaasKVAdapter/BaasAdminAdapter machinery.
+// its embedded transport. This path no longer relies on the former in-process
+// transport (deleted) or EmbeddedTransportForShard/BaasKVAdapter/
+// BaasAdminAdapter machinery.
 //
 // The function is safe to call only after the embedded server has been
 // started — the caller must hold a valid *embeddedServer reference.
@@ -60,7 +64,7 @@ func buildEmbeddedQRDBServicers(es *embeddedServer) (quicbaas.QRDBEmbeddedServic
 	// The node's KV and Admin servicers are the canonical service-layer
 	// implementations backed by the in-process engine. All barrier/ceremony/
 	// credential operations route through the node's SDK client embedded
-	// transport without any intermediate BaasTransport layer.
+	// transport, with no intermediate transport layer.
 	kv := es.server.GetQRDBKVServicer()
 	admin := es.server.GetQRDBAdminServicer()
 
@@ -73,6 +77,22 @@ func buildEmbeddedQRDBServicers(es *embeddedServer) (quicbaas.QRDBEmbeddedServic
 		Admin: admin,
 	}
 
+	// QRDBData(): KV, batch, transaction, MVCC and index resolve through
+	// the server's data registry for the default database, the keyspace the
+	// network data RPCs use; collections resolve through the node's own
+	// client. A node client without a data client would split the keyspace
+	// again, so that is a wiring error. The data client's embedded transport
+	// holds no resources (Close only marks it closed), so nothing closes it.
+	// The nil check keeps a nil *Client out of the interface, where it
+	// would not compare equal to nil.
+	if nc := es.server.GetQRDBNodeClient(); nc != nil {
+		dc, err := es.server.QRDBDataClient()
+		if err != nil {
+			return quicbaas.QRDBEmbeddedServicers{}, &EmbeddedQRDBWiringError{Stage: "qrdb data client", Cause: err}
+		}
+		servicers.Data = &nodeDataService{data: dc, collections: nc}
+	}
+
 	// Wire the user store and the unified-login UserAuthFactor service
 	// INSTANCE from the node. Enrollment of user-login factors
 	// (Security().Auth().Factors().Add) resolves the caller's subject to a
@@ -82,8 +102,36 @@ func buildEmbeddedQRDBServicers(es *embeddedServer) (quicbaas.QRDBEmbeddedServic
 	if userSvc := es.server.GetQRDBUserServicer(); userSvc != nil {
 		servicers.User = userSvc
 	}
+	if svc := es.server.GetQRDBEmbeddingServicer(); svc != nil {
+		servicers.Embedding = svc
+	}
+	if sink := es.server.GetQRDBAuditSink(); sink != nil {
+		servicers.Audit = sink
+	}
 	if uafSvc := es.server.GetQRDBUserAuthFactorServicer(); uafSvc != nil {
 		servicers.UserAuthFactor = uafSvc
+	}
+	// Wire the time-series service behind Search().QRDBTimeSeries(). The
+	// server hands out a proxy that resolves the node's servicer per call,
+	// so the surface comes online after Unseal instead of being captured
+	// as nil here.
+	servicers.TimeSeries = es.server.QRDBTimeSeriesServicer()
+
+	// Wire the node's rebalance service behind QRDBRebalance(), and its
+	// lease, watch and MVCC services, which QRDBMembership()'s manager,
+	// store and advertiser use. Each is nil while the node is sealed, and
+	// the SDK then refuses the accessor rather than calling a nil service.
+	if svc := es.server.GetQRDBRebalanceServicer(); svc != nil {
+		servicers.Rebalance = svc
+	}
+	if svc := es.server.GetQRDBLeaseServicer(); svc != nil {
+		servicers.Lease = svc
+	}
+	if svc := es.server.GetQRDBWatchServicer(); svc != nil {
+		servicers.Watch = svc
+	}
+	if svc := es.server.GetQRDBMVCCServicer(); svc != nil {
+		servicers.MVCC = svc
 	}
 
 	// Wire the server's tenant servicer so the SDK's TenantMgmt() and the
@@ -96,6 +144,13 @@ func buildEmbeddedQRDBServicers(es *embeddedServer) (quicbaas.QRDBEmbeddedServic
 	if tenantSvc := es.server.GetQRDBTenantServicer(); tenantSvc != nil {
 		servicers.Tenant = tenantSvc
 	}
+
+	// Wire go-qrdb's per-tenant DEK keyring so Security().TenantDEK() is
+	// served in-process by the node's own keyring service, the one its
+	// network transports serve. The servicer resolves the node's keyring per
+	// call, so a node sealed now serves DEK calls once it is unsealed, and
+	// fails closed until then.
+	servicers.DEK = es.server.QRDBDEKServicer()
 
 	// Wire ceremony and credential services from the node's bootstrap
 	// ceremony stack. These are the real services backed by the qrdb node.
@@ -122,6 +177,44 @@ func buildEmbeddedQRDBServicers(es *embeddedServer) (quicbaas.QRDBEmbeddedServic
 	return servicers, nil
 }
 
+// nodeDataService is QRDBData() on the embedded node: KV, batch,
+// transaction, MVCC and index resolve through the server's data
+// registry for the default database, the keyspace the network data
+// RPCs use; collections take an explicit database and resolve through
+// the node's own client.
+type nodeDataService struct {
+	data        *qrdbsdk.Client
+	collections *qrdbsdk.Client
+}
+
+var _ quicbaas.QRDBTenantResolvingData = (*nodeDataService)(nil)
+
+// ResolvesTenantPerCall declares that KV, batch, transaction, MVCC and index
+// resolve the call's tenant, through Server.QRDBDataClient's service registry.
+func (d *nodeDataService) ResolvesTenantPerCall() {}
+
+// KV returns the data client's KV client.
+func (d *nodeDataService) KV() quicbaas.QRDBKVClient { return d.data.KV() }
+
+// Batch returns the data client's batch client.
+func (d *nodeDataService) Batch() quicbaas.QRDBBatchClient { return d.data.Batch() }
+
+// Transaction returns the data client's transaction client.
+func (d *nodeDataService) Transaction() quicbaas.QRDBTransactionClient {
+	return d.data.Transaction()
+}
+
+// MVCC returns the data client's MVCC client.
+func (d *nodeDataService) MVCC() quicbaas.QRDBMVCCClient { return d.data.MVCC() }
+
+// Collections returns the node client's collection client.
+func (d *nodeDataService) Collections() quicbaas.QRDBCollectionClient {
+	return d.collections.Collections()
+}
+
+// Index returns the data client's index client.
+func (d *nodeDataService) Index() quicbaas.QRDBIndexClient { return d.data.Index() }
+
 // embeddedQRDBOption returns the SDK option that wires the in-process qrdb
 // sub-client. Returns a wrapped error when buildEmbeddedQRDBServicers
 // fails so the caller can surface the wiring failure to the user instead
@@ -138,11 +231,13 @@ func embeddedQRDBOption(es *embeddedServer) (quicbaas.Option, error) {
 // getServerForEmbeddedWiring is a compile-time assertion that *server.Server
 // exposes the accessor surface the CLI needs. This avoids the previous
 // dependency on server.NewBaasKVAdapter, server.NewBaasAdminAdapter,
-// sharded.EmbeddedTransportForShard, and baasTransport.
+// sharded.EmbeddedTransportForShard, and the legacy in-process transport.
 var _ interface {
 	GetQRDBKVServicer() quicbaas.QRDBKVServicer
 	GetQRDBAdminServicer() quicbaas.QRDBAdminServicer
 	GetQRDBUserServicer() quicbaas.QRDBUserServicer
+	GetQRDBEmbeddingServicer() qrdbservice.EmbeddingServicer
+	GetQRDBAuditSink() quicbaas.QRDBNodeAuditLogger
 	GetQRDBUserAuthFactorServicer() quicbaas.QRDBUserAuthFactorServicer
 	GetCeremonyServices() *server.CeremonyServices
 	GetDataPlaneBarrierService() server.BaasBarrierService

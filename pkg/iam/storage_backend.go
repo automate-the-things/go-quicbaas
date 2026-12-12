@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -86,6 +87,9 @@ type BackendStorage struct {
 
 	// logger receives operator-facing events; nil means they are dropped.
 	logger storageLogger
+
+	// tenantCreateMu serializes CreateTenant when kv has no PutIfAbsent.
+	tenantCreateMu sync.Mutex
 }
 
 // NewBackendStorage creates a new IAM storage backed by a KVStore.
@@ -182,6 +186,19 @@ func appTenantContext(ctx context.Context, tenantID string) context.Context {
 		return ctx
 	}
 	return tenantctx.WithTenant(ctx, tenantID)
+}
+
+// tenantCatalogContext scopes ctx to the system namespace, where the tenant
+// catalog lives.
+//
+// The IAM KVStore routes by the tenant bound to the context, so a tenant
+// record must not be addressed under whichever tenant the caller happens to
+// carry: a barrier tenant created from an unbound context (self-registration)
+// would be written in the shared store and then looked for in the tenant's
+// own store when its admin reads it. Every tenant record read and write goes
+// through the system namespace instead, so both sides meet.
+func tenantCatalogContext(ctx context.Context) context.Context {
+	return tenantctx.WithSystem(ctx)
 }
 
 // appTenantKey returns the key for app lookup by tenant.
@@ -346,24 +363,46 @@ func (s *BackendStorage) deleteAppsWithIndexes(ctx context.Context, appPrefix st
 // CreateTenant stores a new tenant.
 func (s *BackendStorage) CreateTenant(ctx context.Context, tenant *Tenant) error {
 	key := tenantKey(tenant.ID)
-
-	// Check if tenant already exists
-	_, err := s.get(ctx, key)
-	if err == nil {
-		return ErrAlreadyExists
-	}
+	ctx = tenantCatalogContext(ctx)
 
 	data, err := json.Marshal(tenant)
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.create", Err: err}
 	}
 
+	// The create is one atomic write when the store offers it, so two
+	// concurrent creates of one ID cannot both succeed and the second never
+	// overwrites the first (#2942).
+	if guarded, ok := s.kv.(putIfAbsentStore); ok {
+		created, err := guarded.PutIfAbsent(ctx, key, data)
+		if err != nil {
+			return err
+		}
+		if !created {
+			return ErrAlreadyExists
+		}
+		return nil
+	}
+
+	// A store without a create-if-absent primitive still gets the check, and
+	// creates in this process are serialized so they cannot interleave.
+	s.tenantCreateMu.Lock()
+	defer s.tenantCreateMu.Unlock()
+	if _, err := s.get(ctx, key); err == nil {
+		return ErrAlreadyExists
+	}
 	return s.put(ctx, key, data)
+}
+
+// putIfAbsentStore is the create-if-absent write a KV store may offer
+// alongside interfaces.KVStore. created is false when the key already exists.
+type putIfAbsentStore interface {
+	PutIfAbsent(ctx context.Context, key string, value []byte) (created bool, err error)
 }
 
 // GetTenant retrieves a tenant by ID.
 func (s *BackendStorage) GetTenant(ctx context.Context, id string) (*Tenant, error) {
-	data, err := s.get(ctx, tenantKey(id))
+	data, err := s.get(tenantCatalogContext(ctx), tenantKey(id))
 	if err != nil {
 		return nil, err
 	}
@@ -379,6 +418,7 @@ func (s *BackendStorage) GetTenant(ctx context.Context, id string) (*Tenant, err
 // UpdateTenant updates an existing tenant.
 func (s *BackendStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error {
 	key := tenantKey(tenant.ID)
+	ctx = tenantCatalogContext(ctx)
 
 	// Verify tenant exists
 	_, err := s.get(ctx, key)
@@ -403,7 +443,8 @@ func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 	key := tenantKey(id)
 
 	// Verify tenant exists
-	_, err := s.get(ctx, key)
+	cctx := tenantCatalogContext(ctx)
+	_, err := s.get(cctx, key)
 	if err != nil {
 		return err
 	}
@@ -465,8 +506,8 @@ func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 	// 6. Delete tenant quota (ignore not found)
 	_ = s.delete(ctx, tenantQuotaKey(id))
 
-	// 8. Finally delete the tenant record
-	return s.delete(ctx, key)
+	// 7. Finally delete the tenant record
+	return s.delete(cctx, key)
 }
 
 // ListTenants retrieves tenants with pagination.
@@ -542,7 +583,7 @@ func (s *BackendStorage) CountTenants(ctx context.Context, opts ListOptions) (in
 
 // TenantExists checks if a tenant exists.
 func (s *BackendStorage) TenantExists(ctx context.Context, id string) (bool, error) {
-	_, err := s.get(ctx, tenantKey(id))
+	_, err := s.get(tenantCatalogContext(ctx), tenantKey(id))
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return false, nil

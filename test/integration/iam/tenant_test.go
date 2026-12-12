@@ -141,7 +141,7 @@ func TestTenantIsolation(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
 	// The tenants are created and deleted as the system admin; the calls inside
-	// them go as the system admin acting in the URL's tenant (the tenant lift).
+	// each go as that tenant's own admin.
 	cluster := base.asSystemAdmin()
 
 	// Create two separate tenants
@@ -165,6 +165,11 @@ func TestTenantIsolation(t *testing.T) {
 		cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantB))
 	}()
 
+	// The system principal is refused a tenant's users, so each tenant's
+	// calls go as that tenant's own admin.
+	adminA := base.asTenantAdmin(t, tenantA)
+	adminB := base.asTenantAdmin(t, tenantB)
+
 	// Create a user in tenant A
 	userReq := map[string]interface{}{
 		"email":    generateUniqueEmail(),
@@ -175,14 +180,14 @@ func TestTenantIsolation(t *testing.T) {
 	var userA struct {
 		ID string `json:"id"`
 	}
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantA), userReq, &userA)
+	err := adminA.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantA), userReq, &userA)
 	require.NoError(t, err, "Failed to create user in tenant A")
 
 	// Verify user is not visible in tenant B
 	var usersB struct {
 		Users []map[string]interface{} `json:"users"`
 	}
-	err = cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantB), &usersB)
+	err = adminB.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantB), &usersB)
 	require.NoError(t, err, "Failed to list users in tenant B")
 
 	for _, user := range usersB.Users {
@@ -432,8 +437,8 @@ func TestTenantSettings(t *testing.T) {
 func TestTenantDeletionCascade(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The tenants are created and deleted as the system admin; the calls inside
-	// them go as the system admin acting in the URL's tenant (the tenant lift).
+	// The tenant is created and deleted as the system admin; the calls inside
+	// it go as the tenant's own admin.
 	cluster := base.asSystemAdmin()
 
 	tenantID := generateUniqueTenantID()
@@ -454,21 +459,13 @@ func TestTenantDeletionCascade(t *testing.T) {
 	var user struct {
 		ID string `json:"id"`
 	}
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), userReq, &user)
+	admin := base.asTenantAdmin(t, tenantID)
+	err := admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), userReq, &user)
 	require.NoError(t, err, "Failed to create user in tenant")
 	require.NotEmpty(t, user.ID, "User ID should not be empty")
 
-	// Create a group in the tenant
-	groupReq := map[string]interface{}{
-		"name":        "Cascade Test Group",
-		"description": "Group for cascade deletion testing",
-	}
-	var group struct {
-		ID string `json:"id"`
-	}
-	err = cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/groups", tenantID), groupReq, &group)
-	require.NoError(t, err, "Failed to create group in tenant")
-	require.NotEmpty(t, group.ID, "Group ID should not be empty")
+	// quicbaas keeps no groups of its own (identity is qrdb's), so the
+	// cascade covers the tenant's users only.
 
 	// Delete the tenant
 	err = cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
@@ -478,13 +475,13 @@ func TestTenantDeletionCascade(t *testing.T) {
 	err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
 	assert.NoError(t, err, "Deleted tenant should not be found")
 
-	// Verify users are deleted (tenant endpoint should return 404)
-	err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, user.ID))
-	assert.NoError(t, err, "User should be deleted with tenant")
-
-	// Verify groups are deleted (tenant endpoint should return 404)
-	err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/groups/%s", tenantID, group.ID))
-	assert.NoError(t, err, "Group should be deleted with tenant")
+	// Verify the deleted tenant's user is gone: its admin's request is
+	// refused, 401 (the token's tenant was deleted) or 404, never served.
+	resp, err := admin.doHTTPRequest(http.MethodGet, fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, user.ID), nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Contains(t, []int{http.StatusUnauthorized, http.StatusNotFound}, resp.StatusCode,
+		"User should be deleted with tenant")
 }
 
 // TestTenantValidation tests input validation for tenant creation.

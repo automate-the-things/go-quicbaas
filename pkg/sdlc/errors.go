@@ -84,6 +84,10 @@ var (
 	// the named secret resolved empty.
 	ErrWebhookSecretMissing = errors.New("sdlc: no webhook verification secret is configured")
 
+	// ErrWebhookPublicURLMissing indicates a binding asks for webhook
+	// deliveries on a node with no public webhook URL.
+	ErrWebhookPublicURLMissing = errors.New("sdlc: this node has no webhook public URL")
+
 	// ErrWebhookRepoMismatch indicates a delivery describes a repository other
 	// than the one the binding names.
 	// ErrWebhookRepoMismatch indicates a delivery describes a repository other
@@ -113,6 +117,19 @@ var (
 	// ErrUnsignedCommit is returned when a commit the attempt would publish
 	// is not signed by the attempt's signing key.
 	ErrUnsignedCommit = errors.New("sdlc: an outgoing commit is not signed by the attempt's key")
+
+	// ErrUntracedBrief is returned when a lane brief is asked for from a
+	// spec that names neither a SPEC row nor the owner's words.
+	ErrUntracedBrief = errors.New("sdlc: a lane brief names neither a SPEC row nor the owner's words")
+
+	// ErrBriefIncomplete is returned when a lane brief lacks a line the
+	// worker needs: turn budget, file map, expected edit, acceptance, or a
+	// resume reason on a resume.
+	ErrBriefIncomplete = errors.New("sdlc: a lane brief is missing a required line")
+
+	// ErrAttributionTrailer is returned when a commit the attempt would
+	// publish carries an AI attribution trailer in its message.
+	ErrAttributionTrailer = errors.New("sdlc: an outgoing commit carries an AI attribution trailer")
 
 	// ErrDeliveryAbsent indicates a lifecycle moment ran for a task whose
 	// attempt has no Delivery record, so Prepare never completed.
@@ -179,6 +196,75 @@ func (e *VersionConflictError) Error() string {
 // Unwrap returns the sentinel for errors.Is support.
 func (e *VersionConflictError) Unwrap() error { return ErrVersionConflict }
 
+// ProjectDeletingError refuses a bind of a project whose delete is in flight
+// (go-quicbaas#1303). The bind's binding is withdrawn before this returns, so
+// nothing is left on a project about to be deleted. It is a version conflict:
+// retrying after the delete settles either binds a project that survived, or
+// finds the project gone.
+type ProjectDeletingError struct {
+	TenantID  string
+	ProjectID string
+}
+
+// Error implements the error interface.
+func (e *ProjectDeletingError) Error() string {
+	return "sdlc: project " + e.ProjectID + " is being deleted; the bind was withdrawn, retry once the delete settles"
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *ProjectDeletingError) Unwrap() error { return ErrVersionConflict }
+
+// DeleteInProgressError refuses a project delete while another delete of the
+// same project holds a live fence (go-quicbaas#1303). It is a version
+// conflict: the caller retries once the other delete settles, and then finds
+// the project gone or deletes it.
+type DeleteInProgressError struct {
+	TenantID  string
+	ProjectID string
+}
+
+// Error implements the error interface.
+func (e *DeleteInProgressError) Error() string {
+	return "sdlc: project " + e.ProjectID + " is already being deleted; retry once that delete settles"
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *DeleteInProgressError) Unwrap() error { return ErrVersionConflict }
+
+// BindInProgressError refuses a bind or unbind while another bind or unbind
+// of the same project holds a live bind lease (go-quicbaas#1679). It is a
+// version conflict: the caller retries once the other settles.
+type BindInProgressError struct {
+	TenantID  string
+	ProjectID string
+}
+
+// Error implements the error interface.
+func (e *BindInProgressError) Error() string {
+	return "sdlc: project " + e.ProjectID + " is already being bound or unbound; retry once that settles"
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *BindInProgressError) Unwrap() error { return ErrVersionConflict }
+
+// BindWithdrawError reports a bind that had to withdraw its binding (a delete
+// of the project was in flight, or the fence could not be read) and could not.
+// The binding may still stand on a project that is being deleted; the cause
+// says why the withdrawal failed.
+type BindWithdrawError struct {
+	TenantID  string
+	ProjectID string
+	Cause     error
+}
+
+// Error implements the error interface.
+func (e *BindWithdrawError) Error() string {
+	return "sdlc: bind of project " + e.ProjectID + " could not be withdrawn from a delete in flight: " + e.Cause.Error()
+}
+
+// Unwrap returns the cause for errors.Is and errors.As support.
+func (e *BindWithdrawError) Unwrap() error { return e.Cause }
+
 // InvalidInputError reports a caller-supplied value that was refused.
 type InvalidInputError struct {
 	Field   string
@@ -192,6 +278,43 @@ func (e *InvalidInputError) Error() string {
 
 // Unwrap returns the sentinel for errors.Is support.
 func (e *InvalidInputError) Unwrap() error { return ErrInvalidInput }
+
+// ProfileConflictError reports a binding whose settings leave a link of its
+// SDLC profile's artifact chain off. It is a refused input, so it unwraps
+// to ErrInvalidInput and every transport answers it as one.
+type ProfileConflictError struct {
+	Profile SDLCProfile
+	Stage   ArtifactStage
+	Field   string
+	Want    string
+}
+
+// Error implements the error interface.
+func (e *ProfileConflictError) Error() string {
+	return "sdlc: invalid " + e.Field + ": the " + string(e.Profile) + " profile requires " + e.Want +
+		" (artifact chain link " + string(e.Stage) + ")"
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *ProfileConflictError) Unwrap() error { return ErrInvalidInput }
+
+// ProfileStrategyRefusedError reports a branching strategy the binding's
+// profile does not admit (owner decision F4: the ai-native profile admits
+// github-flow and trunk-based).
+type ProfileStrategyRefusedError struct {
+	Profile  SDLCProfile
+	Strategy string
+	Admitted []string
+}
+
+// Error implements the error interface.
+func (e *ProfileStrategyRefusedError) Error() string {
+	return "sdlc: invalid strategy: the " + string(e.Profile) + " profile does not admit strategy " +
+		strconv.Quote(e.Strategy) + "; it admits " + strings.Join(e.Admitted, " and ")
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *ProfileStrategyRefusedError) Unwrap() error { return ErrInvalidInput }
 
 // RepoURLRefusedError reports a repository URL outside the operator's
 // allowlist of forge hosts.
@@ -492,6 +615,22 @@ func (e *WebhookSecretMissingError) Error() string {
 // Unwrap returns the sentinel for errors.Is support.
 func (e *WebhookSecretMissingError) Unwrap() error { return ErrWebhookSecretMissing }
 
+// WebhookPublicURLMissingError reports a binding that asks for webhook
+// deliveries on a node that takes none: sdlc.webhook.public_url is unset, so
+// there is no origin a forge could deliver to (go-quicbaas#2225).
+type WebhookPublicURLMissingError struct {
+	ProjectID string
+}
+
+// Error implements the error interface.
+func (e *WebhookPublicURLMissingError) Error() string {
+	return "sdlc: project " + e.ProjectID + " names a webhook secret, but this node takes no webhook deliveries: " +
+		"set sdlc.webhook.public_url, or drop the binding's webhook secret to make it poll-only"
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *WebhookPublicURLMissingError) Unwrap() error { return ErrWebhookPublicURLMissing }
+
 // WebhookRepoMismatchError reports a delivery about a repository the binding
 // does not name.
 type WebhookRepoMismatchError struct {
@@ -682,6 +821,58 @@ func (e *UnsignedCommitError) Error() string {
 
 // Unwrap returns the sentinel for errors.Is support.
 func (e *UnsignedCommitError) Unwrap() error { return ErrUnsignedCommit }
+
+// UntracedBriefError reports a lane brief spec that traces to neither a
+// SPEC row nor the owner's words, so no brief is rendered from it.
+type UntracedBriefError struct {
+	// Objective is the spec's objective, naming the brief refused.
+	Objective string
+}
+
+// Error implements the error interface.
+func (e *UntracedBriefError) Error() string {
+	return "sdlc: lane brief " + strconv.Quote(e.Objective) + " names neither a SPEC row nor the owner's words"
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *UntracedBriefError) Unwrap() error { return ErrUntracedBrief }
+
+// MissingBriefLineError reports every required line a lane brief lacks, in
+// the order ValidateLaneBrief checks them.
+type MissingBriefLineError struct {
+	// Missing names each gap, e.g. "Turn budget" or "Expected edit".
+	Missing []string
+}
+
+// Error implements the error interface.
+func (e *MissingBriefLineError) Error() string {
+	return "sdlc: lane brief is missing a required line: " + strings.Join(e.Missing, ", ")
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *MissingBriefLineError) Unwrap() error { return ErrBriefIncomplete }
+
+// AttributionTrailerError reports an outgoing commit whose message carries an
+// AI attribution trailer (a Co-Authored-By naming an AI tool, or a "Generated
+// with" footer). The push is refused before it reaches the forge.
+type AttributionTrailerError struct {
+	TaskID string
+
+	// Commit is the first outgoing commit whose message matched.
+	Commit string
+
+	// Line is the offending message line, trimmed.
+	Line string
+}
+
+// Error implements the error interface.
+func (e *AttributionTrailerError) Error() string {
+	return "sdlc: task " + e.TaskID + ": commit " + e.Commit +
+		" carries an AI attribution trailer: " + strconv.Quote(e.Line)
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *AttributionTrailerError) Unwrap() error { return ErrAttributionTrailer }
 
 // TaskNotForgeIssueError reports a task the module was asked to act on that
 // did not originate from a forge issue.
@@ -1397,6 +1588,10 @@ type MergeResultConflictError struct {
 	// Output is what the merge said, verbatim. Error() renders a scrubbed
 	// tail of it; everything else that reads it must scrub it too.
 	Output string
+
+	// ExitCode is git's exit status for the merge that conflicted, as the
+	// run summary reports it. Error() does not render it.
+	ExitCode int
 }
 
 // Error implements the error interface. It names the branch, the base and the

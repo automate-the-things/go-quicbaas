@@ -18,11 +18,15 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
@@ -45,8 +49,12 @@ var federationSessionGrants = map[string]methodPermission{
 	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
 	"/quicbaas.iam.v1.FederationService/LinkAccount": {"tenants", "create"},
 	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"tenants", "read"},
+	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"users", "read"},
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
+	// Stricter than REST's route grant (users:update): REST's handler asks
+	// main's tenant-admin delete grant (tenants:delete) for another user's
+	// link and admits the verified owner; gRPC has no verified-self
+	// exemption, so it asks tenants:delete always.
 	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "delete"},
 	// GET /api/v1/iam/sessions
 	"/quicbaas.iam.v1.SessionService/ListSessions": {"users", "read"},
@@ -85,7 +93,7 @@ func TestFederationSessionGRPCAuthorization(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), nil, info, handler)
+			_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), federationSessionRequest(method), info, handler)
 			require.NoError(t, err)
 			assert.True(t, called, "a caller holding %s must reach the handler", grant)
 			assert.Equal(t, grant, authorizer.lastPerm)
@@ -100,7 +108,7 @@ func TestFederationSessionGRPCAuthorization(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), nil, info, handler)
+			_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), grantEnforcedRequest(method), info, handler)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
 			assert.NotEqual(t, (&UnmappedMethodError{Method: method}).Error(), status.Convert(err).Message(),
@@ -109,6 +117,155 @@ func TestFederationSessionGRPCAuthorization(t *testing.T) {
 			assert.False(t, called, "handler must not run when authorization denies")
 		})
 	}
+}
+
+// TestLinkAccountGRPC_UserEditorRefused pins that a user-profile editor
+// (users:update, no tenants:create) cannot link a credential to an account:
+// linking keeps main's tenant-admin grant (owner ruling 361c).
+func TestLinkAccountGRPC_UserEditorRefused(t *testing.T) {
+	authorizer := &fakeValidatorAuthorizer{
+		token:       "good",
+		grantedPerm: "users:update",
+		authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"},
+	}
+	called := false
+	handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
+	info := &grpc.UnaryServerInfo{FullMethod: "/quicbaas.iam.v1.FederationService/LinkAccount"}
+
+	_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), nil, info, handler)
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Equal(t, "tenants:create", authorizer.lastPerm)
+	assert.False(t, called, "a users:update caller must not reach LinkAccount")
+}
+
+// TestUnlinkAccountGRPC_UserEditorRefused pins that a user-profile editor
+// cannot remove a federated sign-in over gRPC: UnlinkAccount names the user
+// by a caller-supplied ID and gRPC has no verified-self exemption, so it asks
+// the tenant-admin grant.
+func TestUnlinkAccountGRPC_UserEditorRefused(t *testing.T) {
+	authorizer := &fakeValidatorAuthorizer{
+		token:       "good",
+		grantedPerm: "users:update",
+		authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"},
+	}
+	called := false
+	handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
+	info := &grpc.UnaryServerInfo{FullMethod: "/quicbaas.iam.v1.FederationService/UnlinkAccount"}
+
+	_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), nil, info, handler)
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Equal(t, "tenants:delete", authorizer.lastPerm)
+	assert.False(t, called, "a users:update caller must not reach UnlinkAccount")
+}
+
+// federationSessionRequest is a request for method that asks for nothing
+// beyond the method grant. The provider create and update field rules refuse a
+// request they cannot read, so those two get an empty request of their type.
+func federationSessionRequest(method string) interface{} {
+	switch method {
+	case "/quicbaas.iam.v1.FederationService/CreateProvider":
+		return &iampb.CreateProviderRequest{}
+	case "/quicbaas.iam.v1.FederationService/UpdateProvider":
+		return &iampb.UpdateProviderRequest{}
+	}
+	return nil
+}
+
+// TestFederationProviderGRPCLinkingNeedsPermission: a provider create or
+// update that sets allow_linking also needs federation_linking:manage, so a
+// caller holding only the method grant is refused before the handler runs,
+// and a caller holding both reaches it.
+func TestFederationProviderGRPCLinkingNeedsPermission(t *testing.T) {
+	assert.Equal(t, string(permission.FederationLinkingManage),
+		federationLinkingPermission.resource+":"+federationLinkingPermission.action)
+	cases := map[string]interface{}{
+		"/quicbaas.iam.v1.FederationService/CreateProvider": &iampb.CreateProviderRequest{TenantId: "t1", AllowLinking: true},
+		"/quicbaas.iam.v1.FederationService/UpdateProvider": &iampb.UpdateProviderRequest{TenantId: "t1", AllowLinking: true},
+	}
+	for method, req := range cases {
+		info := &grpc.UnaryServerInfo{FullMethod: method}
+		t.Run(method+"/method_grant_only", func(t *testing.T) {
+			authorizer := &fakeValidatorAuthorizer{
+				token:       "good",
+				grantedPerm: "tenants:create",
+				authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"},
+			}
+			called := false
+			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
+			_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), req, info, handler)
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.Equal(t, string(permission.FederationLinkingManage), authorizer.lastPerm)
+			assert.False(t, called)
+		})
+		t.Run(method+"/without_linking", func(t *testing.T) {
+			perms, err := grpcArgumentPermissions[method](federationSessionRequest(method))
+			require.NoError(t, err)
+			assert.Empty(t, perms)
+		})
+		t.Run(method+"/unreadable_request", func(t *testing.T) {
+			_, err := grpcArgumentPermissions[method](nil)
+			require.Error(t, err)
+		})
+	}
+}
+
+// TestFederationProviderGRPCIdentitySourceNeedsLinking proves an update that
+// changes the identity source of a link-enabled provider is refused unless the
+// request sets allow_linking, which makes the interceptor demand the linking
+// permission. The stored provider is not touched.
+func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
+	stored := func(linking bool) *iam.ExternalProvider {
+		return &iam.ExternalProvider{
+			ID: "p1", TenantID: "t1", Name: "okta", Type: iam.ProviderTypeOIDC,
+			ClientID: "client", IssuerURL: "https://issuer.example.com",
+			AllowLinking: linking, AllowedEmailDomains: []string{"example.com"},
+		}
+	}
+	issuerChange := func(allowLinking bool) *iampb.UpdateProviderRequest {
+		return &iampb.UpdateProviderRequest{
+			TenantId: "t1", ProviderId: "p1", Name: "okta", Enabled: true,
+			IssuerUrl: "https://other.example", AllowLinking: allowLinking,
+		}
+	}
+
+	t.Run("link-enabled provider without allow_linking is denied", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(true), nil)
+		_, err := srv.UpdateProvider(callerContext("t1"), issuerChange(false))
+		require.Error(t, err)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		mgr.AssertNotCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
+	})
+
+	t.Run("link-enabled provider with allow_linking is passed on", func(t *testing.T) {
+		// allow_linking also takes roles:assign, and re-pointing a
+		// link-enabled provider takes it too.
+		saved, err := runProviderUpdate(t, stored(true), false,
+			[]string{"tenants:create", "federation_linking:manage", "roles:assign"}, issuerChange(true))
+		require.NoError(t, err)
+		require.NotNil(t, saved, "the update must reach the manager")
+	})
+
+	t.Run("provider with linking off is updated", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(false), nil)
+		mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
+		_, err := srv.UpdateProvider(callerContext("t1"), issuerChange(false))
+		require.NoError(t, err)
+		mgr.AssertCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
+	})
+
+	t.Run("change outside the identity source is updated", func(t *testing.T) {
+		saved, err := runProviderUpdate(t, stored(true), false,
+			[]string{"tenants:create", "roles:assign"}, &iampb.UpdateProviderRequest{
+				TenantId: "t1", ProviderId: "p1", Name: "okta-renamed", Enabled: true,
+			})
+		require.NoError(t, err)
+		require.NotNil(t, saved, "the update must reach the manager")
+	})
 }
 
 func TestFederatedLoginGRPCStaysPublic(t *testing.T) {
@@ -125,7 +282,7 @@ func TestFederatedLoginGRPCStaysPublic(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-			_, err := UnaryAuthorizationInterceptor(authorizer)(context.Background(), nil,
+			_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(context.Background(), nil,
 				&grpc.UnaryServerInfo{FullMethod: method}, handler)
 			require.NoError(t, err)
 			assert.True(t, called, "an anonymous caller must reach the handler")

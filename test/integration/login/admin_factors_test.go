@@ -29,12 +29,13 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	webauthnclient "github.com/jeremyhahn/go-xkms/pkg/webauthn/client"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	webauthnclient "github.com/jeremyhahn/go-xkms/sdk/go/webauthnclient"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/fido2"
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 
 	"github.com/stretchr/testify/require"
 )
@@ -116,11 +117,15 @@ func (p *softwarePasskey) RegisterWebAuthn(opts fido2.WebAuthnRegistrationOption
 }
 
 // passkeyLogin runs the unified FIDO2 login with the software authenticator.
-func passkeyLogin(ctx context.Context, c quicbaas.Client, adapter *webauthnclient.SoftwareAdapter) (*quicbaas.FinishLoginResponse, error) {
+// The hint is the user's email, the only subject login key (docs/SPEC.md row
+// iam): it is what lets the relying party list the user's non-discoverable
+// credential in allowCredentials. A username hint resolves to no user, and the
+// ceremony falls back to discoverable, which a non-resident passkey cannot answer.
+func passkeyLogin(ctx context.Context, c quicbaas.Client, adapter *webauthnclient.SoftwareAdapter, email string) (*quicbaas.FinishLoginResponse, error) {
 	auth := c.Security().Auth()
 	begin, err := auth.BeginLogin(ctx, qrdbtransport.BeginLoginRequest{
 		Type:     qrdbtransport.FactorTypeFIDO2,
-		Hint:     adminSubject,
+		Hint:     email,
 		TenantID: systemTenantID,
 	})
 	if err != nil {
@@ -159,7 +164,10 @@ func signWith(key crypto.Signer) func(nonce []byte) ([]byte, error) {
 
 // A passkey the administrator enrolls through AdminFactors().Enroll is the
 // credential the unified login resolves to that administrator, on every
-// transport. Without a FIDO2 handler Enroll refuses before the server is asked.
+// transport but MCP. Without a FIDO2 handler Enroll refuses before the server
+// is asked. Passkeys stay off MCP: there the node refuses both the passkey
+// enrolment (it serves no xkms FIDO2 tool) and the passkey login (the unified
+// login tools are not permitted on MCP).
 func TestAdminFactors_PasskeyEnrollsThenLogsIn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -171,6 +179,34 @@ func TestAdminFactors_PasskeyEnrollsThenLogsIn(t *testing.T) {
 			defer c.Close()
 
 			adapter := webauthnclient.NewSoftwareAdapter()
+			if tr == transportMCP {
+				req := &quicbaas.AdminFactorEnrollRequest{
+					Factors:        []string{"fido2"},
+					Subject:        adminSubject,
+					TenantID:       systemTenantID,
+					RelyingPartyID: adminFactorRPID,
+					FIDO2Handler:   &softwarePasskey{adapter: adapter},
+				}
+				require.NoError(t, c.Security().Auth().AdminFactors().Preflight(ctx, req),
+					"[%s] fido2 preflight runs on the client", tr)
+				results, err := c.Security().Auth().AdminFactors().Enroll(ctx, req)
+				require.Equal(t, sdkerrors.CodeInvalidInput, sdkerrors.Code(err),
+					"[%s] passkey enrolment must be refused over MCP, got %v", tr, err)
+				require.ErrorContains(t, err, "mcp.callTool", "[%s]", tr)
+				require.ErrorContains(t, err, "tool 'xkms_fido2_beginAddCredential' not found", "[%s]", tr)
+				require.Empty(t, results, "[%s] nothing is enrolled over MCP", tr)
+
+				_, err = c.Security().Auth().BeginLogin(ctx, qrdbtransport.BeginLoginRequest{
+					Type:     qrdbtransport.FactorTypeFIDO2,
+					Hint:     adminSubject,
+					TenantID: systemTenantID,
+				})
+				require.Equal(t, sdkerrors.CodeForbidden, sdkerrors.Code(err),
+					"[%s] passkey login must be refused over MCP, got %v", tr, err)
+				require.ErrorContains(t, err,
+					"tool not permitted (no permission registration): quicbaas_login_begin", "[%s]", tr)
+				return
+			}
 			results, err := c.Security().Auth().AdminFactors().Enroll(ctx, &quicbaas.AdminFactorEnrollRequest{
 				Factors:        []string{"fido2"},
 				Subject:        adminSubject,
@@ -184,7 +220,13 @@ func TestAdminFactors_PasskeyEnrollsThenLogsIn(t *testing.T) {
 			credentialID := results[0].Enrollment.Metadata["credential_id"]
 			require.NotEmpty(t, credentialID, "[%s] the server must report the stored credential", tr)
 
-			finish, err := passkeyLogin(ctx, c, adapter)
+			// The login hint is the enrolled admin's email, read from the same
+			// user record the enrollment resolved adminSubject to.
+			admin := resolveEnrolledAdmin(ctx, t, c, tr)
+			require.Equal(t, adminSubject, admin.Username, "[%s] the admin certificate must resolve the enrolled admin", tr)
+			require.NotEmpty(t, admin.Email, "[%s] the enrolled admin must carry an email login key", tr)
+
+			finish, err := passkeyLogin(ctx, c, adapter, admin.Email)
 			require.NoError(t, err, "[%s] login with the enrolled passkey", tr)
 			require.NotEmpty(t, finish.Bearer, "[%s] login must mint a bearer", tr)
 			require.NotNil(t, finish.Identity, "[%s] login must resolve an identity", tr)
@@ -203,9 +245,35 @@ func TestAdminFactors_PasskeyEnrollsThenLogsIn(t *testing.T) {
 	}
 }
 
+// resolveEnrolledAdmin looks up the enrolled admin by the admin certificate.
+// The binding Enroll writes can take a moment before the lookup sees it, so
+// the helper retries NOT_FOUND for up to 10s and fails at once on any other
+// error.
+func resolveEnrolledAdmin(ctx context.Context, t *testing.T, c quicbaas.Client, tr loginTransport) *quicbaas.QRDBUser {
+	t.Helper()
+
+	leaf := loadAdminLeaf(t)
+	var admin *quicbaas.QRDBUser
+	err := helpers.Poll(ctx, 200*time.Millisecond, 10*time.Second, func(pctx context.Context) (bool, error) {
+		user, err := c.Security().Auth().UserByCertificate(pctx, leaf)
+		if err == nil {
+			admin = user
+			return true, nil
+		}
+		if sdkerrors.IsNotFound(err) {
+			return false, err
+		}
+		return false, &helpers.FinalPollError{Cause: err}
+	})
+	require.NoError(t, err, "[%s] resolve the enrolled admin", tr)
+	return admin
+}
+
 // A PIV key the administrator enrolls through AdminFactors().Enroll holds a
 // certificate the server CA signed, and the unified login accepts a nonce
-// signed by that key, on every transport. Any other key is refused.
+// signed by that key, on every transport but MCP. Any other key is refused.
+// Over MCP the enrolment succeeds and the slot holds the issued certificate,
+// but the login is refused: the unified login tools are not permitted on MCP.
 func TestAdminFactors_PIVEnrollsThenLogsIn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -242,6 +310,15 @@ func TestAdminFactors_PIVEnrollsThenLogsIn(t *testing.T) {
 			lookupKey := sha256.Sum256(slotCert.Raw)
 			slotMeta := map[string]string{"slot": metadata["slot"]}
 
+			if tr == transportMCP {
+				_, err = runSDKLogin(ctx, c, qrdbtransport.FactorTypePIV, adminSubject,
+					lookupKey[:], signWith(signer), slotMeta)
+				require.Equal(t, sdkerrors.CodeForbidden, sdkerrors.Code(err),
+					"[%s] PIV login must be refused over MCP, got %v", tr, err)
+				require.ErrorContains(t, err,
+					"tool not permitted (no permission registration): quicbaas_login_begin", "[%s]", tr)
+				return
+			}
 			res, err := runSDKLogin(ctx, c, qrdbtransport.FactorTypePIV, adminSubject,
 				lookupKey[:], signWith(signer), slotMeta)
 			require.NoError(t, err, "[%s] login with the enrolled PIV key", tr)

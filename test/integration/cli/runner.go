@@ -16,11 +16,10 @@
 package cli
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
+	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -30,11 +29,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	quicli "github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // clusterOpsTransportsToSkip defines which transports to skip for cluster operations
-// that still hardcode gRPC client usage (node, migrate, upgrade).
+// that still hardcode gRPC client usage (node, upgrade).
 // Rebalance commands now use the SDK transport layer and work with all transports.
 var clusterOpsTransportsToSkip = []Transport{TransportREST, TransportMCP, TransportQUIC, TransportUnix}
 
@@ -57,6 +57,37 @@ const (
 	integrationAdminCertPath = "/etc/quicbaas/certs/admin.crt"
 	integrationAdminKeyPath  = "/etc/quicbaas/certs/admin.key"
 )
+
+// runnerCAPath returns the CA the runner passes as --tls-ca: the file
+// helpers.IntegrationCAFileEnv names when that is set (a harness that starts
+// its own daemon), else the docker stack's in-container integrationCAPath.
+func runnerCAPath() string {
+	if p := os.Getenv(helpers.IntegrationCAFileEnv); p != "" {
+		return p
+	}
+	return integrationCAPath
+}
+
+// runnerAdminCertPaths returns the system admin's client certificate and key
+// the runner presents: QUICBAAS_TEST_PIV_CERT and QUICBAAS_TEST_PIV_KEY when
+// both are set (a harness that starts its own daemon), else the docker
+// stack's in-container integrationAdminCertPath and integrationAdminKeyPath.
+func runnerAdminCertPaths() (certPath, keyPath string) {
+	cert, key := os.Getenv("QUICBAAS_TEST_PIV_CERT"), os.Getenv("QUICBAAS_TEST_PIV_KEY")
+	if cert != "" && key != "" {
+		return cert, key
+	}
+	return integrationAdminCertPath, integrationAdminKeyPath
+}
+
+// presentsAdminClientCert reports whether a runner for transport presents
+// the fixture's admin client certificate. gRPC and Unix both speak gRPC to
+// the node's listeners, whose authentication chain admits the system admin
+// by that certificate; the go-qrdb gRPC sub-client behind Security().Barrier()
+// and the other qrdb verb groups carries no platform bearer.
+func presentsAdminClientCert(transport Transport) bool {
+	return transport == TransportGRPC || transport == TransportUnix
+}
 
 const (
 	// TransportGRPC uses gRPC protocol.
@@ -155,14 +186,15 @@ func NewTestRunner(t *testing.T, transport Transport, address string) *TestRunne
 	// Trust the integration cluster's CA explicitly. QuicBaaS bans
 	// InsecureSkipVerify and --tls-skip-verify everywhere; the integration
 	// test container mounts the cluster's CA at /etc/quicbaas/certs/ca.crt.
-	baseArgs = append(baseArgs, "--tls-ca", integrationCAPath)
+	baseArgs = append(baseArgs, "--tls-ca", runnerCAPath())
 
-	// The system admin's gRPC calls authenticate by the fixture's admin
-	// client certificate. Its tenant SAN is what binds the call's tenant on
-	// the unified server; with no certificate a tenant-scoped verb is
-	// refused (go-quicbaas#1699).
-	if transport == TransportGRPC {
-		baseArgs = append(baseArgs, "--tls-cert", integrationAdminCertPath, "--tls-key", integrationAdminKeyPath)
+	// The system admin's gRPC and Unix calls authenticate by the fixture's
+	// admin client certificate (the Unix runner speaks gRPC over the socket).
+	// Its tenant SAN is what binds the call's tenant on the unified server;
+	// with no certificate a tenant-scoped verb is refused (go-quicbaas#1699).
+	if presentsAdminClientCert(transport) {
+		adminCert, adminKey := runnerAdminCertPaths()
+		baseArgs = append(baseArgs, "--tls-cert", adminCert, "--tls-key", adminKey)
 	}
 
 	return &TestRunner{
@@ -255,34 +287,13 @@ func systemAdminSessionEnv() ([]string, error) {
 	}
 
 	tokenPath := filepath.Join(systemAdminSession.home, ".quicbaas", "token")
-	if err := writeSessionToken(tokenPath, bearer, expiresAt); err != nil {
+	// Concurrent tests share this HOME, so CLI processes may be reading the
+	// token while it is replaced; SaveToken renames a complete file over it.
+	if err := quicli.SaveToken(tokenPath, &quicli.TokenData{AccessToken: bearer, ExpiresAt: expiresAt, TokenType: "Bearer"}); err != nil {
 		return nil, err
 	}
 
 	return append(os.Environ(), "HOME="+systemAdminSession.home), nil
-}
-
-// writeSessionToken writes bearer at path in the session-envelope format the
-// CLI's token manager reads.
-func writeSessionToken(path, bearer string, expiresAt time.Time) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	payload := struct {
-		AccessToken  string    `json:"access_token"`
-		RefreshToken string    `json:"refresh_token"`
-		ExpiresAt    time.Time `json:"expires_at"`
-		TokenType    string    `json:"token_type"`
-	}{
-		AccessToken: bearer,
-		ExpiresAt:   expiresAt,
-		TokenType:   "Bearer",
-	}
-	data, err := json.Marshal(&payload)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0o600)
 }
 
 // IsSkipped returns true if the command should be skipped for this transport.
@@ -355,27 +366,23 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	}
 	args = append(args, cmd.Args...)
 
-	// The runner's process-kill deadline is slightly longer than the CLI's own
-	// timeout so the CLI gets the chance to emit a clean timeout error rather
-	// than being SIGKILLed mid-write.
-	ctx, cancel := context.WithTimeout(context.Background(), timeout+5*time.Second)
-	defer cancel()
-
-	// Run the command
-	execCmd := exec.CommandContext(ctx, r.binary, args...)
+	var env []string
 	if actsAsTenantAdmin {
-		execCmd.Env = r.tenantAdmin.env()
+		env = r.tenantAdmin.env()
 	} else if systemAdminEnv != nil {
-		execCmd.Env = systemAdminEnv
+		env = systemAdminEnv
 	}
+	env = commandEnv(env, cmd.Env)
 
-	var outBuf, errBuf bytes.Buffer
-	execCmd.Stdout = &outBuf
-	execCmd.Stderr = &errBuf
-
-	err = execCmd.Run()
-	stdout = outBuf.String()
-	stderr = errBuf.String()
+	// runWithDeadline kills the CLI slightly after its own timeout, so the
+	// CLI gets the chance to emit a clean timeout error, and bounds the wait
+	// for its output pipes. A call that runs past its deadline fails the test
+	// below, naming the command and the elapsed time.
+	var stdin io.Reader
+	if cmd.Stdin != "" {
+		stdin = strings.NewReader(cmd.Stdin)
+	}
+	stdout, stderr, _, err = runWithDeadline(timeout, r.binary, args, env, stdin)
 
 	r.t.Logf("[%s] %s %s", r.transport, r.binary, strings.Join(args, " "))
 	if stdout != "" {
@@ -383,6 +390,10 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	}
 	if stderr != "" {
 		r.t.Logf("[%s] stderr: %s", r.transport, stderr)
+	}
+	var cte *CallTimeoutError
+	if errors.As(err, &cte) {
+		r.t.Fatalf("[%s] %s: %v", r.transport, cmd.Name, err)
 	}
 
 	return stdout, stderr, err
@@ -426,6 +437,17 @@ func (r *TestRunner) RunAndAssert(cmd CommandDef) {
 // RunSuite executes a suite of commands with setup and cleanup.
 func (r *TestRunner) RunSuite(commands []CommandDef) {
 	r.t.Helper()
+
+	// The tenant admin's tenant is provisioned lazily by the first command
+	// and deleted by the cleanup of the t it was provisioned on. Provision it
+	// here, on the suite's t, so it lives until the suite ends: provisioned
+	// inside the first subtest it would be deleted when that subtest ends,
+	// and a deleted tenant id cannot be reused.
+	if r.tenantAdmin != nil {
+		if err := r.tenantAdmin.prepare(r.t); err != nil {
+			r.t.Fatalf("[%s] %v", r.transport, err)
+		}
+	}
 
 	for _, cmd := range commands {
 		// Run setup if present
@@ -524,6 +546,8 @@ func RunForAllTransports(t *testing.T, name string, fn func(t *testing.T, runner
 // Use this when certain transports don't support the test's functionality.
 func RunForTransports(t *testing.T, name string, excludeTransports []Transport, fn func(t *testing.T, runner *TestRunner)) {
 	configs := GetTransportConfigs()
+	// SharedTenantKey finds t here to share one tenant across the transports.
+	registerTransportParent(t)
 
 	for _, cfg := range configs {
 		if !cfg.Enabled {
@@ -641,7 +665,7 @@ func (r *TestRunner) RequireBackupAvailable() {
 }
 
 // RequireClusterOpsAvailable probes the server to verify that cluster management
-// operations (node add/remove, rebalance, migrate, upgrade) are available.
+// operations (node add/remove, rebalance, upgrade) are available.
 // If the server returns timeouts or "not implemented" errors for a basic node
 // list command, the test is skipped with a clear message.
 // This should be called at the start of any test that performs cluster

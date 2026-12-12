@@ -92,7 +92,7 @@ describe('McpBarrierClient tools', () => {
       tool: 'qrdb_barrier_shamir_initialize',
       args: { secret: 'pw', threshold: 2, total_shares: 3 },
       reply: { threshold: 2, total_shares: 3, share_count: 3 },
-      want: { shares: [], threshold: 2, total_shares: 3 },
+      want: { threshold: 2, total_shares: 3, share_count: 3 },
     },
     {
       name: 'unsealWithShare',
@@ -116,7 +116,7 @@ describe('McpBarrierClient tools', () => {
       tool: 'qrdb_barrier_rekey',
       args: { threshold: 3, total: 5 },
       reply: { threshold: 3, total_shares: 5, share_count: 5 },
-      want: { shares: [], threshold: 3, total_shares: 5 },
+      want: { threshold: 3, total_shares: 5, share_count: 5 },
     },
     {
       name: 'generateRecoveryKeys',
@@ -124,7 +124,7 @@ describe('McpBarrierClient tools', () => {
       tool: 'qrdb_barrier_recovery_generate',
       args: { threshold: 2, total: 4 },
       reply: { threshold: 2, total: 4, share_count: 4 },
-      want: { keys: [], threshold: 2, total: 4 },
+      want: { threshold: 2, total: 4, share_count: 4 },
     },
     {
       name: 'recoverWithKeys',
@@ -205,6 +205,50 @@ describe('McpBarrierClient tools', () => {
     toolError();
 
     await expect(new McpClient(endpoint).barrier.status()).rejects.toBeInstanceOf(McpError);
+  });
+
+  const soPINVerbs = [
+    [
+      'rekey',
+      'qrdb_barrier_rekey',
+      (c: McpClient, so_pin?: string) => c.barrier.rekey({ threshold: 2, total: 3, so_pin }),
+      { threshold: 2, total_shares: 3, share_count: 3 },
+    ],
+    [
+      'generateRecoveryKeys',
+      'qrdb_barrier_recovery_generate',
+      (c: McpClient, so_pin?: string) => c.barrier.generateRecoveryKeys({ threshold: 2, total: 3, so_pin }),
+      { threshold: 2, total: 3, share_count: 3 },
+    ],
+  ] as const;
+
+  it.each(soPINVerbs)('%s sends the SO PIN to %s over https', async (_name, tool, call, reply) => {
+    scriptServer(fetchMock, (msg) => jsonReply(toolText(msg.id as number, reply)));
+
+    await call(new McpClient(endpoint), 'so-pin-1234');
+
+    const calls = toolCalls(fetchMock);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].params?.name).toBe(tool);
+    expect(calls[0].params?.arguments).toEqual({ threshold: 2, total: 3, so_pin: 'so-pin-1234' });
+  });
+
+  it.each(soPINVerbs)('%s sends no SO PIN to %s when none is set', async (_name, tool, call, reply) => {
+    scriptServer(fetchMock, (msg) => jsonReply(toolText(msg.id as number, reply)));
+
+    await call(new McpClient(endpoint));
+
+    const calls = toolCalls(fetchMock);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].params?.name).toBe(tool);
+    expect(calls[0].params?.arguments).toEqual({ threshold: 2, total: 3 });
+  });
+
+  it.each(soPINVerbs)('%s refuses to send an SO PIN to %s over plaintext http', async (_name, _tool, call) => {
+    const err = await call(new McpClient(plainEndpoint), 'so-pin-1234').catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(SOPINRequiresTLSError);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
 });

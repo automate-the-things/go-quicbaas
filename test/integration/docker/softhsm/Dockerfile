@@ -1,8 +1,7 @@
-# Multi-stage build for SoftHSM v2
-# Based on Alpine 3.22.1 for minimal image size
+# SoftHSM v2 on Alpine 3.22.1.
 
 # Build stage
-FROM alpine:3.22.1 AS builder
+FROM alpine:3.25.0 AS builder
 
 # Install build dependencies
 RUN apk add --no-cache \
@@ -31,7 +30,7 @@ RUN git clone https://github.com/opendnssec/SoftHSMv2.git && \
     make install DESTDIR=/build/softhsm-install
 
 # Runtime stage
-FROM alpine:3.22.1
+FROM alpine:3.25.0
 
 # Install runtime dependencies only
 RUN apk add --no-cache \

@@ -16,6 +16,9 @@
 package mcp
 
 import (
+	"encoding/json"
+	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
@@ -42,6 +45,86 @@ func uint64Arg(args map[string]interface{}, key string) (uint64, error) {
 		return strconv.ParseUint(v, 10, 64)
 	}
 	return 0, nil
+}
+
+// idOrHashKeyArg reads the entity id of an entity KV tool call. An id
+// that is present must be a uint64: a decimal string ("9007199254740993"
+// keeps its exact value above 2^53) or an integral, non-negative number.
+// A string that is not a decimal uint64 ("abc", "18446744073709551616"),
+// a fractional or negative number, or a value of any other type is an
+// error, so the call never reaches the service with a guessed id. An
+// absent or empty id (or id 0) falls back to the hashed string key, as
+// before; with neither, the id is 0.
+func idOrHashKeyArg(entityType string, args map[string]interface{}) (uint64, error) {
+	switch v := args["id"].(type) {
+	case nil, float64, int, int64, uint64, string:
+		if f, ok := v.(float64); ok && f != math.Trunc(f) {
+			return 0, newIntArgError("id", fmt.Errorf("%v is not an integer", f))
+		}
+	default:
+		return 0, newIntArgError("id", fmt.Errorf("unsupported type %T", v))
+	}
+	id, err := uint64Arg(args, "id")
+	if err != nil {
+		return 0, newIntArgError("id", err)
+	}
+	if id != 0 {
+		return id, nil
+	}
+	if key, ok := args["key"].(string); ok && key != "" {
+		return hashStringKey(entityType, key), nil
+	}
+	return 0, nil
+}
+
+// expectedVersionArg reads the optional expectedVersion argument. Absent
+// or null is nil, which means an unconditional write. Any present value
+// must be a non-negative whole number (a JSON number or a decimal
+// string); anything else is refused, never read as 0.
+func expectedVersionArg(args map[string]interface{}) (*uint64, error) {
+	const key = "expectedVersion"
+	var (
+		version uint64
+		err     error
+	)
+	switch v := args[key].(type) {
+	case nil:
+		return nil, nil
+	case float64:
+		// float64(math.MaxUint64) rounds up to 2^64, so >= refuses it.
+		switch {
+		case math.IsNaN(v) || math.IsInf(v, 0):
+			err = fmt.Errorf("%v is not a finite number", v)
+		case v != math.Trunc(v):
+			err = fmt.Errorf("%v is not an integer", v)
+		case v < 0:
+			err = fmt.Errorf("%v is negative", v)
+		case v >= float64(math.MaxUint64):
+			err = fmt.Errorf("%v is out of range", v)
+		default:
+			version = uint64(v)
+		}
+	case int:
+		version, err = conv.SafeIntToUint64(v)
+	case int64:
+		version, err = conv.SafeInt64ToUint64(v)
+	case uint64:
+		version = v
+	case json.Number:
+		version, err = strconv.ParseUint(string(v), 10, 64)
+	case string:
+		if v == "" {
+			err = fmt.Errorf("empty string is not a version")
+		} else {
+			version, err = strconv.ParseUint(v, 10, 64)
+		}
+	default:
+		err = fmt.Errorf("unsupported type %T", v)
+	}
+	if err != nil {
+		return nil, newIntArgError(key, err)
+	}
+	return &version, nil
 }
 
 // newIntArgError is the invalid-input error for a whole-number tool

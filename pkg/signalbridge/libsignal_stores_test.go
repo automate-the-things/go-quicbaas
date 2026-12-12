@@ -177,7 +177,11 @@ func TestNoopKyberSerializer(t *testing.T) {
 // identity is loaded.
 func TestLibSignalAdapter_Decrypt_NoIdentity(t *testing.T) {
 	a := NewLibSignalAdapter()
-	if _, err := a.Decrypt(context.Background(), SignalAccount{}, InboundEnvelope{}); !IsKind(err, ErrKindInvalidInput) {
+	_, err := a.Decrypt(context.Background(), SignalAccount{}, InboundEnvelope{})
+	if fipsOnlyRefused(t, err) {
+		return
+	}
+	if !IsKind(err, ErrKindInvalidInput) {
 		t.Fatalf("want invalid_input, got %v", err)
 	}
 }
@@ -186,7 +190,9 @@ func TestLibSignalAdapter_Decrypt_NoIdentity(t *testing.T) {
 // type with a protocol error.
 func TestLibSignalAdapter_Decrypt_UnsupportedType(t *testing.T) {
 	a := NewLibSignalAdapter()
-	if _, err := a.GenerateIdentityKeyPair(); err != nil {
+	if _, err := a.GenerateIdentityKeyPair(); fipsOnlyRefused(t, err) {
+		return
+	} else if err != nil {
 		t.Fatalf("gen: %v", err)
 	}
 	env := InboundEnvelope{
@@ -204,7 +210,9 @@ func TestLibSignalAdapter_Decrypt_UnsupportedType(t *testing.T) {
 // envelope as a session-reset marker.
 func TestLibSignalAdapter_Decrypt_ResetMarker(t *testing.T) {
 	a := NewLibSignalAdapter()
-	if _, err := a.GenerateIdentityKeyPair(); err != nil {
+	if _, err := a.GenerateIdentityKeyPair(); fipsOnlyRefused(t, err) {
+		return
+	} else if err != nil {
 		t.Fatalf("gen: %v", err)
 	}
 	env := InboundEnvelope{

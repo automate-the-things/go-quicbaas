@@ -14,11 +14,14 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +31,8 @@ import (
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	mcptransport "github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
+
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -47,12 +52,15 @@ const MCPProtocolVersionHeader = "MCP-Protocol-Version"
 // tool-name derivation and argument/response transforms as the retired
 // hand-rolled JSON-RPC client. Only the wire engine changed.
 type Transport struct {
-	cfg      *transport.Config
-	client   *http.Client
-	baseURL  string
-	endpoint string
-	headers  map[string]string
-	closed   atomic.Bool
+	cfg    *transport.Config
+	client *http.Client
+	// baseTransport is the *http.Transport under client's SO PIN guard;
+	// Close closes its idle connections.
+	baseTransport *http.Transport
+	baseURL       string
+	endpoint      string
+	headers       map[string]string
+	closed        atomic.Bool
 
 	lastHealth atomic.Int64
 	requestID  atomic.Uint64
@@ -114,19 +122,54 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 		return nil, t.optionErr
 	}
 
+	// Build base URL and endpoint only if not explicitly set via options.
+	// It comes before the HTTP client, whose SO PIN guard names the
+	// endpoint's host as the only one a bound PIN may reach.
+	if t.baseURL == "" && t.endpoint == "" {
+		t.buildBaseURL()
+	}
+
 	// Build HTTP client if not provided via options
+	var base http.RoundTripper
+	var c *http.Client
 	if t.client == nil {
 		client, err := t.buildHTTPClient()
 		if err != nil {
 			return nil, err
 		}
-		t.client = client
+		c = client
+		base = client.Transport
+	} else {
+		// A supplied client gets the same guard on a shallow copy, keeping
+		// its Timeout, Jar and CheckRedirect and never mutating the
+		// caller's client.
+		copied := *t.client
+		c = &copied
+		base = c.Transport
 	}
-
-	// Build base URL and endpoint only if not explicitly set via options
-	if t.baseURL == "" && t.endpoint == "" {
-		t.buildBaseURL()
+	if base == nil {
+		base = http.DefaultTransport
+	} else if httpTransport, ok := base.(*http.Transport); ok {
+		t.baseTransport = httpTransport
 	}
+	// Guard an SO PIN bound by qrdbtransport.WithSOPIN the way go-qrdb's
+	// own MCP transport does: a PIN-bound request is refused before it is
+	// sent on any hop, redirects included, that is not https or names a
+	// host other than the endpoint's. Requests without a bound PIN pass
+	// through unchanged. A barrier or ceremony tool call whose so_pin comes
+	// from the request rather than from WithSOPIN is bound for that call by
+	// callBarrier, so it meets the same guard on every hop. A call that
+	// carries only a user PIN is marked by callBarrier and refused by the
+	// inner pinHopRoundTripper on the same hops, without the PIN ever going
+	// into the SO PIN header.
+	host := qrdbtransport.ConfiguredHost(t.endpoint)
+	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
+	// A request carrying a credential header (the bearer from
+	// WithAuthToken or login, or one set through SetHeader) never follows
+	// a redirect to http or to another host:port. c is the built client or
+	// the shallow copy, so the caller's client is never mutated.
+	c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
+	t.client = c
 
 	// Mark as healthy initially
 	t.lastHealth.Store(time.Now().UnixNano())
@@ -221,8 +264,10 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
+				// Name the attempt that led to this wait: without it the
+				// caller sees only the cancellation, not why it retried.
 				return nil, errors.Wrap(ctx.Err(), errors.CodeCanceled, "mcp.Request",
-					"request canceled during retry")
+					canceledDuringRetryMessage(lastErr))
 			case <-time.After(backoff):
 				backoff = minDuration(backoff*2, t.cfg.MaxRetryBackoff)
 			}
@@ -235,12 +280,24 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 
 		lastErr = err
 
-		if !errors.IsRetryable(err) {
+		// A failure after the caller's context is done cannot succeed on
+		// retry; return it as classified (canceled or timeout) instead of
+		// masking a deadline as "canceled during retry".
+		if !errors.IsRetryable(err) || ctx.Err() != nil {
 			return nil, err
 		}
 	}
 
 	return nil, lastErr
+}
+
+// canceledDuringRetryMessage is the message of the error returned when the
+// context ends while waiting to retry; it names the last attempt's error.
+func canceledDuringRetryMessage(lastErr error) string {
+	if lastErr == nil {
+		return "request canceled during retry"
+	}
+	return "request canceled during retry; last attempt: " + lastErr.Error()
 }
 
 // doRequest executes a single MCP request via JSON-RPC.
@@ -270,9 +327,40 @@ func applyTenantFromContext(ctx context.Context, arguments map[string]interface{
 	return arguments
 }
 
+// preserveEnvArgument puts the request's env map back into args with its keys
+// exactly as the caller gave them. The generic argument conversion rewrites
+// every nested map key to snake_case, which would turn an environment
+// variable FOO into foo; env keys are data, not field names. A request
+// without an env field, or with an empty one, leaves args unchanged.
+func preserveEnvArgument(reqBody interface{}, args map[string]interface{}) {
+	if reqBody == nil || args == nil {
+		return
+	}
+	raw, err := json.Marshal(reqBody)
+	if err != nil {
+		return
+	}
+	var carrier struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(raw, &carrier); err != nil || len(carrier.Env) == 0 {
+		return
+	}
+	env := make(map[string]interface{}, len(carrier.Env))
+	for k, v := range carrier.Env {
+		env[k] = v
+	}
+	args["env"] = env
+}
+
 func (t *Transport) doRequest(ctx context.Context, service, method string, reqBody interface{}) (interface{}, error) {
 	if t.closed.Load() {
 		return nil, errors.NewConnection("mcp.doRequest", "transport is closed")
+	}
+
+	// No MCP tool serves the TPM-policy verbs; refuse before any round trip.
+	if isMCPTPMPolicyService(service) {
+		return nil, newTPMPolicyUnsupportedError(method)
 	}
 
 	// Ensure MCP session is initialized
@@ -329,6 +417,16 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	if verb, ok := ollamaVerbs[method]; ok && isMCPOllamaService(service) {
 		return t.requestToolVerb(ctx, "mcp.ollama."+method, verb, reqBody)
 	}
+	// Health probes decode into the health client's response type.
+	if verb, ok := healthVerbs[method]; ok && isMCPHealthService(service) {
+		return t.requestToolVerb(ctx, "mcp.health."+method, verb, reqBody)
+	}
+
+	// Batch Execute decodes into the client type; the rest keep the generic
+	// path below.
+	if verb, ok := batchVerbs[method]; ok && isMCPBatchService(service) {
+		return t.requestToolVerb(ctx, "mcp.batch."+method, verb, reqBody)
+	}
 
 	// These KMS verbs decode into the client types; the rest keep the
 	// generic path below.
@@ -370,7 +468,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		}
 	}
 
-	// Likewise for the FIDO2 ceremony surface (xkms.fido2.* tools).
+	// Likewise for the FIDO2 ceremony surface (xkms_fido2_* tools).
 	if isFIDO2 {
 		if _, ok := fido2ToolName(method); !ok {
 			return nil, errors.NewUnimplemented("mcp.fido2."+method,
@@ -436,6 +534,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		arguments, err = th.transformRequest(method, reqBody)
 		if err != nil {
 			return nil, err
+		}
+		if method == "Query" || method == "TSQuery" {
+			toolName = timeseriesQueryTool(arguments)
 		}
 	} else if isEmbedding {
 		// Use embedding handler to transform SDK request to MCP arguments
@@ -530,13 +631,21 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		// that could never succeed -- a filtered listing came back as a
 		// required-field error instead of a session list.
 		arguments = applyTenantFromContext(ctx, t.convertToArguments(reqBody))
+		preserveEnvArgument(reqBody, arguments)
+	} else if isMCPKVService(service) {
+		arguments = t.kvArguments(method, reqBody)
 	} else {
 		// Convert request to tool arguments using generic conversion
 		arguments = t.convertToArguments(reqBody)
 	}
 
-	// Call the tool via JSON-RPC
-	result, err := t.callTool(ctx, toolName, arguments)
+	// Call the tool via JSON-RPC. Entity KV results carry uint64 IDs, so
+	// their numbers keep their exact tokens.
+	call := t.callTool
+	if isMCPKVService(service) || (isOrchestrator && method == "GetJobStatus") {
+		call = t.callToolExact
+	}
+	result, err := call(ctx, toolName, arguments)
 	if err != nil {
 		return nil, err
 	}
@@ -605,7 +714,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Transform response for TimeSeries service
 	if isTimeseries {
 		th := newTimeseriesHandler(t)
-		return th.transformResponse(method, result)
+		return th.transformResponse(method, reqBody, result)
 	}
 
 	// Transform response for Auth service
@@ -664,6 +773,18 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// client accepts.
 	if isMCPDEKService(service) {
 		return transformDEKResponse(method, result)
+	}
+
+	// Decode the entity KV verbs into the service responses the KV client
+	// accepts.
+	if isMCPKVService(service) {
+		return transformKVResponse(method, result)
+	}
+
+	// Decode the restore job status into the service response the backup
+	// client accepts.
+	if isMCPBackupService(service) {
+		return transformBackupResponse(method, result)
 	}
 
 	return result, nil
@@ -847,11 +968,11 @@ func (t *Transport) connect(ctx context.Context) error {
 	}
 
 	if err := mcpClient.Start(ctx); err != nil {
-		return &InitializationError{
+		return t.classifyInitError(&InitializationError{
 			Op:      "mcp.initialize",
 			Message: "failed to start MCP session",
 			Err:     err,
-		}
+		})
 	}
 
 	initReq := mcp.InitializeRequest{
@@ -865,11 +986,11 @@ func (t *Transport) connect(ctx context.Context) error {
 	result, err := mcpClient.Initialize(ctx, initReq)
 	if err != nil {
 		_ = mcpClient.Close()
-		return &InitializationError{
+		return t.classifyInitError(&InitializationError{
 			Op:      "mcp.initialize",
 			Message: "failed to initialize MCP session",
 			Err:     err,
-		}
+		})
 	}
 
 	t.serverInfo = &serverInfo{Name: result.ServerInfo.Name, Version: result.ServerInfo.Version}
@@ -877,6 +998,19 @@ func (t *Transport) connect(ctx context.Context) error {
 	t.lastHealth.Store(time.Now().UnixNano())
 
 	return nil
+}
+
+// classifyInitError returns a session-setup failure caused by the caller's
+// context being canceled or past its deadline as a CodeCanceled or
+// CodeTimeout QBError, the way convertHTTPError does for tool calls, so
+// errors.IsCanceled and errors.IsTimeout hold however far the request got.
+// The QBError wraps initErr, so errors.As still finds the
+// *InitializationError. Any other failure is returned unchanged.
+func (t *Transport) classifyInitError(initErr *InitializationError) error {
+	if stderrors.Is(initErr.Err, context.Canceled) || stderrors.Is(initErr.Err, context.DeadlineExceeded) {
+		return t.convertHTTPError(initErr, initErr.Op)
+	}
+	return initErr
 }
 
 // ensureRawTransport lazily constructs and starts the independent MCP
@@ -915,6 +1049,16 @@ func (t *Transport) ensureRawTransport(ctx context.Context) (mcptransport.Interf
 
 // callTool invokes an MCP tool via the negotiated mcpClient session.
 func (t *Transport) callTool(ctx context.Context, name string, arguments map[string]interface{}) (interface{}, error) {
+	return t.callToolDecoded(ctx, name, arguments, false)
+}
+
+// callToolExact is callTool with numbers in the result decoded as
+// json.Number, so integer tokens above 2^53 survive.
+func (t *Transport) callToolExact(ctx context.Context, name string, arguments map[string]interface{}) (interface{}, error) {
+	return t.callToolDecoded(ctx, name, arguments, true)
+}
+
+func (t *Transport) callToolDecoded(ctx context.Context, name string, arguments map[string]interface{}, exact bool) (interface{}, error) {
 	result, err := t.mcpClient.CallTool(ctx, mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Name:      name,
@@ -933,7 +1077,7 @@ func (t *Transport) callTool(ctx context.Context, name string, arguments map[str
 	t.lastHealth.Store(time.Now().UnixNano())
 
 	// Extract result from content
-	return t.extractContent(result.Content)
+	return decodeContent(result.Content, exact)
 }
 
 // sendRPC forwards a caller-owned JSON-RPC 2.0 request verbatim over the
@@ -1047,7 +1191,7 @@ func ToolName(service, method string) string {
 	}
 
 	// FIDO2 ceremony tools are likewise the xkms compatibility set
-	// (xkms.fido2.*).
+	// (xkms_fido2_*).
 	if isMCPFIDO2Service(service) {
 		if toolName, ok := fido2ToolName(method); ok {
 			return toolName
@@ -1085,6 +1229,11 @@ func ToolName(service, method string) string {
 			return verb.tool
 		}
 	}
+	if isMCPHealthService(service) {
+		if verb, ok := healthVerbs[method]; ok {
+			return verb.tool
+		}
+	}
 	if isMCPPromptsService(service) {
 		if verb, ok := promptVerbs[method]; ok {
 			return verb.tool
@@ -1101,11 +1250,15 @@ func ToolName(service, method string) string {
 	// All tool names use snake_case: quicbaas_<service>_<method_in_snake_case>
 	switch serviceName {
 	case "KV":
-		// Core KV operations are qrdb-mirror tools (canonical qrdb_*).
-		// Quicbaas-specific methods (ListEntityTypes, Watch, etc.) keep
-		// the quicbaas_ prefix.
+		// Core KV operations reach quicbaas's entity tools
+		// (entityType/id/data) under their quicbaas_kv_* names: on a full
+		// node the qrdb_* names are go-qrdb's own key/value tools, which
+		// take key/value (CA ruling 574). Quicbaas-specific methods
+		// (ListEntityTypes, Watch, etc.) keep the quicbaas_ prefix.
 		switch method {
-		case "Put", "Get", "Delete", "List", "Scan":
+		case "Put", "Get", "Delete", "List":
+			return "quicbaas_kv_" + strings.ToLower(method)
+		case "Scan":
 			return "qrdb_" + strings.ToLower(method)
 		default:
 			return "quicbaas_" + strings.ToLower(method)
@@ -1194,6 +1347,9 @@ func ToolName(service, method string) string {
 		}
 		return "quicbaas_rbac_" + camelToSnake(method)
 	case "Auth":
+		if toolName, ok := authSessionTools[method]; ok {
+			return toolName
+		}
 		switch method {
 		case "BeginLogin":
 			return "quicbaas_login_begin"
@@ -1274,26 +1430,30 @@ func mapEmbeddingMethodToTool(method string) string {
 // methods (HybridSearch, SearchByMetadata, GetStats, etc.) keep the
 // quicbaas_vector_ prefix.
 func mapVectorMethodToTool(method string) string {
+	// Every quicbaas.Vector method goes to quicbaas's quicbaas_vector_<verb>
+	// tools, which take string vector ids. The composed server leaves the
+	// qrdb_vector_<verb> names to go-qrdb's native tools (uint64 ids, a
+	// different result shape), so the SDK never calls them.
 	vectorToolMap := map[string]string{
-		"CreateNamespace":  "qrdb_vector_create_namespace",
-		"DeleteNamespace":  "qrdb_vector_delete_namespace",
-		"ListNamespaces":   "qrdb_vector_list_namespaces",
-		"GetNamespaceInfo": "qrdb_vector_get_namespace_info",
-		"Upsert":           "qrdb_vector_upsert",
-		"Get":              "qrdb_vector_get",
-		"Delete":           "qrdb_vector_delete",
-		"BatchUpsert":      "qrdb_vector_batch_upsert",
-		"BatchDelete":      "qrdb_vector_batch_delete",
-		"SearchSimilar":    "qrdb_vector_search_similar",
-		"SearchByID":       "qrdb_vector_search_by_id",
-		"RebuildIndex":     "qrdb_vector_rebuild_index",
-		"List":             "qrdb_vector_list",
-		"UpdateMetadata":   "qrdb_vector_update_metadata",
+		"CreateNamespace":  "quicbaas_vector_create_namespace",
+		"DeleteNamespace":  "quicbaas_vector_delete_namespace",
+		"ListNamespaces":   "quicbaas_vector_list_namespaces",
+		"GetNamespaceInfo": "quicbaas_vector_get_namespace_info",
+		"Upsert":           "quicbaas_vector_upsert",
+		"Get":              "quicbaas_vector_get",
+		"Delete":           "quicbaas_vector_delete",
+		"BatchUpsert":      "quicbaas_vector_batch_upsert",
+		"BatchDelete":      "quicbaas_vector_batch_delete",
+		"SearchSimilar":    "quicbaas_vector_search_similar",
+		"SearchByID":       "quicbaas_vector_search_by_id",
+		"RebuildIndex":     "quicbaas_vector_rebuild_index",
+		"List":             "quicbaas_vector_list",
+		"UpdateMetadata":   "quicbaas_vector_update_metadata",
 	}
 	if toolName, ok := vectorToolMap[method]; ok {
 		return toolName
 	}
-	// Quicbaas-specific vector methods fall through to the legacy prefix.
+	// Other quicbaas vector methods use the same prefix.
 	return "quicbaas_vector_" + camelToSnake(method)
 }
 
@@ -1335,6 +1495,13 @@ func camelToSnake(s string) string {
 // convertToArguments converts a request object to MCP tool arguments.
 // Field names are converted to snake_case to match MCP tool expectations.
 func (t *Transport) convertToArguments(req interface{}) map[string]interface{} {
+	return toolArguments(req, false)
+}
+
+// toolArguments converts req to tool arguments via a JSON round-trip with
+// snake_case keys. With exact set, numbers decode as json.Number, so an
+// integer above 2^53 keeps its token instead of rounding through float64.
+func toolArguments(req interface{}, exact bool) map[string]interface{} {
 	if req == nil {
 		return nil
 	}
@@ -1351,12 +1518,39 @@ func (t *Transport) convertToArguments(req interface{}) map[string]interface{} {
 	}
 
 	var args map[string]interface{}
-	if err := json.Unmarshal(data, &args); err != nil {
+	if err := decodeJSON(data, &args, exact); err != nil {
 		return nil
 	}
 
 	// Convert keys to snake_case for MCP tools
 	return convertKeysToSnakeCase(args)
+}
+
+// decodeJSON is json.Unmarshal; with exact set, numbers decode as
+// json.Number. Trailing data after the value is refused in both modes.
+func decodeJSON(data []byte, out interface{}, exact bool) error {
+	if !exact {
+		return json.Unmarshal(data, out)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(out); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return &trailingJSONError{Offset: dec.InputOffset()}
+	}
+	return nil
+}
+
+// trailingJSONError reports data after the one JSON value a tool text or
+// argument document may hold, as json.Unmarshal refuses it.
+type trailingJSONError struct {
+	Offset int64
+}
+
+func (e *trailingJSONError) Error() string {
+	return "mcp: invalid character after top-level JSON value at offset " + strconv.FormatInt(e.Offset, 10)
 }
 
 // convertKeysToSnakeCase recursively converts all map keys to snake_case.
@@ -1378,6 +1572,13 @@ func convertKeysToSnakeCase(m map[string]interface{}) map[string]interface{} {
 // return content items without the type field explicitly set. Just check
 // for the first item with non-empty text.
 func (t *Transport) extractContent(content []mcp.Content) (interface{}, error) {
+	return decodeContent(content, false)
+}
+
+// decodeContent decodes the first non-empty text item as JSON, answering the
+// raw text when it is not JSON. With exact set, numbers decode as
+// json.Number (see decodeJSON).
+func decodeContent(content []mcp.Content, exact bool) (interface{}, error) {
 	for _, item := range content {
 		text, ok := mcp.AsTextContent(item)
 		if !ok || text.Text == "" {
@@ -1385,7 +1586,7 @@ func (t *Transport) extractContent(content []mcp.Content) (interface{}, error) {
 		}
 		// Parse JSON from text
 		var result interface{}
-		if err := json.Unmarshal([]byte(text.Text), &result); err != nil {
+		if err := decodeJSON([]byte(text.Text), &result, exact); err != nil {
 			// Return raw text if not valid JSON
 			return text.Text, nil
 		}
@@ -1491,8 +1692,11 @@ func (t *Transport) Close() error {
 		}
 	}
 
-	// Close idle connections
-	if t.client != nil && t.client.Transport != nil {
+	// Close idle connections. The client's transport is the SO PIN guard,
+	// so close the *http.Transport under it directly.
+	if t.baseTransport != nil {
+		t.baseTransport.CloseIdleConnections()
+	} else if t.client != nil && t.client.Transport != nil {
 		if httpTransport, ok := t.client.Transport.(*http.Transport); ok {
 			httpTransport.CloseIdleConnections()
 		}

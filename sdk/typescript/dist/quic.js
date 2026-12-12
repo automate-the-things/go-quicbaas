@@ -199,57 +199,52 @@ export class QuicClient {
     connection;
     orchestrator;
     auth;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    data = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    vectors = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    timeseries = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    objects = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    rag = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    embeddings = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    messaging = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    scheduler = null;
+    data = unsupportedClient('quic', 'data', quicUnsupported);
+    vectors = unsupportedClient('quic', 'vectors', quicUnsupported);
+    timeseries = unsupportedClient('quic', 'timeseries', quicUnsupported);
+    objects = unsupportedClient('quic', 'objects', quicUnsupported);
+    rag = unsupportedClient('quic', 'rag', quicUnsupported);
+    embeddings = unsupportedClient('quic', 'embeddings', quicUnsupported);
+    messaging = unsupportedClient('quic', 'messaging', quicUnsupported);
+    scheduler = unsupportedClient('quic', 'scheduler', quicUnsupported);
     projects = unsupportedClient('quic', 'projects', quicUnsupported);
     sdlc = unsupportedClient('quic', 'sdlc', quicUnsupported);
     accounts = unsupportedClient('quic', 'accounts', quicUnsupported);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    agents = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    iam = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    kms = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    secrets = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ca = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    trust = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    crypto = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    dek = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    dynamicSecrets = null;
+    prompts = unsupportedClient('quic', 'prompts', quicUnsupported);
+    agents = unsupportedClient('quic', 'agents', quicUnsupported);
+    iam = unsupportedClient('quic', 'iam', quicUnsupported);
+    kms = unsupportedClient('quic', 'kms', quicUnsupported);
+    secrets = unsupportedClient('quic', 'secrets', quicUnsupported);
+    ca = unsupportedClient('quic', 'ca', quicUnsupported);
+    trust = unsupportedClient('quic', 'trust', quicUnsupported);
+    crypto = unsupportedClient('quic', 'crypto', quicUnsupported);
+    dek = unsupportedClient('quic', 'dek', quicUnsupported);
+    entities = unsupportedClient('quic', 'entities', quicUnsupported);
+    attestation = unsupportedClient('quic', 'attestation', quicUnsupported);
+    xkmsKeys = unsupportedClient('quic', 'xkmsKeys', quicUnsupported);
+    piv = unsupportedClient('quic', 'piv', quicUnsupported);
+    xkms = unsupportedClient('quic', 'xkms', quicUnsupported);
+    clusterNodes = unsupportedClient('quic', 'clusterNodes', quicUnsupported);
+    kmsAdmin = unsupportedClient('quic', 'kmsAdmin', quicUnsupported);
+    objectStorageAdmin = unsupportedClient('quic', 'objectStorageAdmin', quicUnsupported);
+    parameters = unsupportedClient('quic', 'parameters', quicUnsupported);
+    vectorAdmin = unsupportedClient('quic', 'vectorAdmin', quicUnsupported);
+    xkmsFido2 = unsupportedClient('quic', 'xkmsFido2', quicUnsupported);
+    registry = unsupportedClient('quic', 'registry', quicUnsupported);
+    cache = unsupportedClient('quic', 'cache', quicUnsupported);
+    dynamicSecrets = unsupportedClient('quic', 'dynamicSecrets', quicUnsupported);
     barrier;
-    // Per-tenant barrier is a REST-only surface; non-REST transports stub it.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    tenantBarrier = null;
+    tenantBarrier = unsupportedClient('quic', 'tenantBarrier', quicUnsupported);
     ceremony;
-    // cluster status/management is exposed over the REST transport; not wired here.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    cluster = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    seal = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    sshKeys = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ssh = null;
+    cluster = unsupportedClient('quic', 'cluster', quicUnsupported);
+    backups = unsupportedClient('quic', 'backups', quicUnsupported);
+    seal = unsupportedClient('quic', 'seal', quicUnsupported);
+    sshKeys = unsupportedClient('quic', 'sshKeys', quicUnsupported);
+    ssh = {
+        keys: this.sshKeys,
+        knownHosts: unsupportedClient('quic', 'ssh.knownHosts', quicUnsupported),
+        authorized: unsupportedClient('quic', 'ssh.authorized', quicUnsupported),
+    };
     constructor(endpoint, _config = {}) {
         this.connection = new QuicConnectionClient(endpoint);
         this.orchestrator = new QuicOrchestratorClient();

@@ -15,8 +15,13 @@ package orchestration
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -48,6 +53,56 @@ type ProjectStore interface {
 	// ListByTenant returns all projects owned by the given tenant.
 	ListByTenant(ctx context.Context, tenantID string) ([]*Project, error)
 }
+
+// ProjectDeleteSettler settles a Delete that returned an error. The
+// delete is guarded on the bytes it read, so moving the record to
+// different bytes means a delete still pending can never apply.
+type ProjectDeleteSettler interface {
+	// SettleDelete reports gone true when the record is absent. Otherwise
+	// it re-stamps the record with a guarded swap and reports gone false:
+	// from then on the pending delete cannot apply.
+	SettleDelete(ctx context.Context, tenantID, projectID string) (gone bool, err error)
+}
+
+var _ ProjectDeleteSettler = (*projectStore)(nil)
+
+// ProjectVersionedDeleter deletes a project only while its stored record
+// still carries the UpdatedAt the caller read (readAt). A record re-stamped
+// or updated since (by SettleDelete, say) is refused with *ProjectStoreError
+// and nothing is removed.
+type ProjectVersionedDeleter interface {
+	DeleteIfUnchanged(ctx context.Context, tenantID, projectID string, readAt time.Time) error
+}
+
+// ProjectDeletingMarker is implemented by a store that can move a project
+// into the deleting state before its workspace is torn down. MarkDeleting
+// refuses with *ProjectStoreError when the record no longer carries the
+// version the caller read (readAt), so a delete never tears down a project
+// changed since it read it; a record already deleting is accepted, so a
+// retried delete proceeds. It returns the version the record now carries,
+// on which the record delete is then guarded.
+type ProjectDeletingMarker interface {
+	MarkDeleting(ctx context.Context, tenantID, projectID string, readAt time.Time) (time.Time, error)
+}
+
+// ProjectDeletingError refuses an update of a project a delete has marked
+// deleting: its workspace is being torn down, so the change could never
+// apply to a live project. The caller finds the project gone once the
+// delete finishes, or retries a delete that stopped.
+type ProjectDeletingError struct {
+	TenantID  string
+	ProjectID string
+}
+
+// Error implements the error interface.
+func (e *ProjectDeletingError) Error() string {
+	return ErrProjectStore.Error() + ": project " + e.ProjectID + " is being deleted; it cannot be updated"
+}
+
+// Unwrap returns the store sentinel for errors.Is support.
+func (e *ProjectDeletingError) Unwrap() error { return ErrProjectStore }
+
+var _ ProjectVersionedDeleter = (*projectStore)(nil)
 
 // =============================================================================
 // Key-segment errors
@@ -153,6 +208,16 @@ type projectStore struct {
 	creator guardedCreator
 	deleter guardedDeleter
 
+	// swapper is kv's guarded swap, asserted once like the others. A failed
+	// record delete is settled with it (SettleDelete); nil means a failed
+	// delete cannot be settled here.
+	swapper guardedSwapper
+
+	// transactor is kv's guarded multi-key commit, asserted once like the
+	// others. A rename commits its record and its name with it, fenced on
+	// its name hold; nil means a rename is refused.
+	transactor guardedTransactor
+
 	// recordMu serializes the read-modify-write sequence on one project
 	// record. Writes to different projects proceed in parallel.
 	recordMu keyedMutex
@@ -162,6 +227,9 @@ type projectStore struct {
 	// acquired after recordMu and never held while acquiring recordMu, so the
 	// two locks cannot deadlock.
 	nameMu keyedMutex
+
+	// now is the store's clock; tests advance it to expire a rename hold.
+	now func() time.Time
 }
 
 // Compile-time interface satisfaction check.
@@ -174,7 +242,7 @@ var _ ProjectStore = (*projectStore)(nil)
 // one. There is no second implementation to keep in sync.
 func NewProjectStore(kv interfaces.KVStore, opts ...StoreOption) ProjectStore {
 	cfg := newStoreConfig(opts...)
-	store := &projectStore{kv: kv, auditor: cfg.auditor}
+	store := &projectStore{kv: kv, auditor: cfg.auditor, now: time.Now}
 	// Asserted once: the capabilities are static properties of the injected
 	// store, so probing them per call would ask the same question forever.
 	if creator, ok := kv.(guardedCreator); ok {
@@ -182,6 +250,12 @@ func NewProjectStore(kv interfaces.KVStore, opts ...StoreOption) ProjectStore {
 	}
 	if deleter, ok := kv.(guardedDeleter); ok {
 		store.deleter = deleter
+	}
+	if swapper, ok := kv.(guardedSwapper); ok {
+		store.swapper = swapper
+	}
+	if transactor, ok := kv.(guardedTransactor); ok {
+		store.transactor = transactor
 	}
 	return store
 }
@@ -326,7 +400,7 @@ func (s *projectStore) create(ctx context.Context, project *Project) error {
 	}
 
 	// STEP 2 — the name is the uniqueness decision, and the store makes it.
-	reserved, err := s.reserveName(ctx, nameKey, project)
+	reserved, _, err := s.reserveName(ctx, nameKey, project, project.ID)
 	if err != nil {
 		return s.discardRecord(ctx, recordKey, err)
 	}
@@ -416,59 +490,107 @@ func (s *projectStore) guarded() error {
 // on that predicate would kill a live rename about half the time it fired.
 //
 // The residue is therefore a crashed rename squatting its old name until
-// something with independent LIVENESS EVIDENCE clears it. That is the same
-// deferral the scheduler's firing mark already makes ("no prune horizon closes
-// that without a liveness signal proving no contender is still in flight"), and
-// it belongs to WP10's run-is-authority reaper: A RESERVATION WHOSE PROJECT IS
-// LIVE UNDER A DIFFERENT NAME, WITH NO CREATE OR RENAME IN FLIGHT, IS AN
-// INVARIANT VIOLATION AND IS WP10'S TO REAP. Stated here so WP10's implementer
-// finds the case from the code rather than from the plan.
+// something with independent liveness evidence clears it: a reservation whose
+// project is live under a different name, with no create or rename in flight,
+// is an invariant violation. No pass that clears it exists yet; until one
+// does, an operator can delete the name-index entry by hand.
 //
 // The cost, stated because it is real: one name per crashed rename is refused
 // until reaped. Bounded, visible — the caller gets a typed conflict naming the
 // squatter — and it errs toward refusing a name rather than handing one
 // project's name to another, which is the direction this whole family is chosen
-// for. A guarded swap would dissolve it by letting the reservation carry
-// pending/committed state (go-qrdb#56).
-func (s *projectStore) reserveName(ctx context.Context, nameKey string, project *Project) (bool, error) {
-	claimed, err := s.creator.PutIfAbsent(ctx, nameKey, []byte(project.ID))
+// for.
+//
+// A rename's reservation now carries pending/committed state: it writes hold,
+// a pendingNameHold unique to the call, and commits it to the bare project ID
+// with a guarded swap only after its record swap lands. A crash between the
+// two leaves a pending hold. When the record already carries the name, the
+// hold resolves itself: GetByName answers it, and the next rename or delete
+// releases it. When the swap never landed, the pending hold carries an expiry
+// (renameHoldTTL): until it passes, the hold refuses the name to every other
+// project and to further renames of this one; once it passes, the next rename
+// or create of the name clears it, and the start-up pass
+// ClearExpiredNameHolds clears it at boot.
+//
+// hold is the value to write: the bare project ID for create, a pending hold
+// for rename. It returns two answers. reserved reports that nameKey now names
+// this project. fresh reports that THIS call wrote the entry (a successful
+// PutIfAbsent, first try or after healing); it is false when the key already
+// held a committed entry for this project, written by another writer —
+// typically a concurrent rename of the same project on another node whose swap
+// has already landed. Only a fresh reservation is this call's to give back,
+// and the caller gives it back by deleting exactly hold. A PENDING hold for
+// this project that another call wrote is refused with a ProjectStoreError:
+// only its creator may land a rename to this name, so this call must not swap.
+func (s *projectStore) reserveName(ctx context.Context, nameKey string, project *Project, hold string) (reserved, fresh bool, err error) {
+	claimed, err := s.creator.PutIfAbsent(ctx, nameKey, []byte(hold))
 	if err != nil {
-		return false, &ProjectStoreError{Message: "failed to reserve project name: " + err.Error()}
+		return false, false, &ProjectStoreError{Message: "failed to reserve project name: " + err.Error()}
 	}
 	if claimed {
-		return true, nil
+		return true, true, nil
 	}
 
-	holder, err := s.nameOwner(ctx, nameKey)
+	holder, raw, err := s.nameOwner(ctx, nameKey)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	if holder == "" || holder == project.ID {
-		return holder == project.ID, nil
+	if holder == "" {
+		return false, false, nil
+	}
+	expired, err := s.expiredHold(ctx, project.TenantID, project.Name, raw)
+	if err != nil {
+		return false, false, err
+	}
+	if expired {
+		// A rename crashed before its swap landed and its hold has expired:
+		// clear exactly that hold and claim the name, both halves guarded.
+		removed, err := s.deleter.CompareAndDelete(ctx, nameKey, []byte(raw))
+		if err != nil {
+			return false, false, &ProjectStoreError{Message: "failed to clear an expired project name hold: " + err.Error()}
+		}
+		if !removed {
+			return false, false, nil
+		}
+		claimed, err = s.creator.PutIfAbsent(ctx, nameKey, []byte(hold))
+		if err != nil {
+			return false, false, &ProjectStoreError{Message: "failed to reserve project name: " + err.Error()}
+		}
+		return claimed, claimed, nil
+	}
+	if holder == project.ID {
+		if raw != project.ID {
+			// Another call's rename of this project to this name is in
+			// flight, or crashed before its record swap landed.
+			return false, false, &ProjectStoreError{Message: "project is being renamed by another writer; retry the update"}
+		}
+		// Committed for this project by another writer: reserved, but not
+		// fresh, so this call must never release it.
+		return true, false, nil
 	}
 
 	abandoned, err := s.reservationAbandoned(ctx, project.TenantID, holder)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if !abandoned {
-		return false, nil
+		return false, false, nil
 	}
 
 	// Both halves guarded: the delete removes only the exact reservation this
 	// caller observed, and the re-claim cannot overwrite whatever replaced it.
-	removed, err := s.deleter.CompareAndDelete(ctx, nameKey, []byte(holder))
+	removed, err := s.deleter.CompareAndDelete(ctx, nameKey, []byte(raw))
 	if err != nil {
-		return false, &ProjectStoreError{Message: "failed to clear an abandoned project name: " + err.Error()}
+		return false, false, &ProjectStoreError{Message: "failed to clear an abandoned project name: " + err.Error()}
 	}
 	if !removed {
-		return false, nil
+		return false, false, nil
 	}
-	claimed, err = s.creator.PutIfAbsent(ctx, nameKey, []byte(project.ID))
+	claimed, err = s.creator.PutIfAbsent(ctx, nameKey, []byte(hold))
 	if err != nil {
-		return false, &ProjectStoreError{Message: "failed to reserve project name: " + err.Error()}
+		return false, false, &ProjectStoreError{Message: "failed to reserve project name: " + err.Error()}
 	}
-	return claimed, nil
+	return claimed, claimed, nil
 }
 
 // reservationAbandoned reports whether a reservation names a project with no
@@ -491,6 +613,118 @@ func (s *projectStore) reservationAbandoned(ctx context.Context, tenantID, holde
 	return !exists, nil
 }
 
+// expiredHold reports whether raw, the value at the name key of name in
+// tenantID, is a rename's pending hold that may be cleared: its expiry has
+// passed and its rename never landed, meaning the holder's record is gone or
+// does not carry the name. A hold whose record already carries the name is a
+// landed rename's residue and stays; resolving it is the rename's own commit.
+func (s *projectStore) expiredHold(ctx context.Context, tenantID, name, raw string) (bool, error) {
+	holderID, pending, expiresAt := nameHolder(raw)
+	if !pending || s.now().Before(expiresAt) {
+		return false, nil
+	}
+	recordKey, keyErr := projectRecordKey(tenantID, holderID)
+	if keyErr != nil {
+		// The hold names a value that is not even a legal key segment, so no
+		// record can carry the name for it.
+		return true, nil
+	}
+	holder, err := s.load(ctx, recordKey, tenantID, holderID)
+	if err != nil {
+		var notFound *ProjectStoreNotFoundError
+		if errors.As(err, &notFound) {
+			return true, nil
+		}
+		return false, err
+	}
+	return holder.Name != name, nil
+}
+
+// ClearExpiredNameHolds is the start-up pass over the name index: it clears
+// every expired pending rename hold whose rename never landed, and returns how
+// many it removed. Each removal is a guarded delete of the exact hold it
+// re-read under the tenant's name lock, so it never removes a hold a live
+// rename has replaced, nor one whose expiry has not passed.
+func (s *projectStore) ClearExpiredNameHolds(ctx context.Context) (int, error) {
+	if s.deleter == nil {
+		return 0, &ProjectStoreError{Message: "clearing expired name holds requires a guarded delete"}
+	}
+
+	type candidate struct{ key, raw string }
+	var candidates []candidate
+	now := s.now()
+	err := s.kv.Scan(ctx, projectNameKeyspace, func(key string, value []byte) error {
+		raw := string(value)
+		if _, pending, expiresAt := nameHolder(raw); pending && !now.Before(expiresAt) {
+			candidates = append(candidates, candidate{key: key, raw: raw})
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, &ProjectStoreError{Message: "failed to scan the project name index: " + err.Error()}
+	}
+
+	// Every candidate is tried, and every failure is kept: one bad hold must
+	// neither stop the pass nor hide the others' failures.
+	cleared := 0
+	var failures []error
+	for _, c := range candidates {
+		removed, err := s.clearExpiredNameHold(ctx, c.key, c.raw)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if removed {
+			cleared++
+		}
+	}
+	if len(failures) > 0 {
+		return cleared, fmt.Errorf("%d of %d expired project name holds could not be cleared: %w",
+			len(failures), len(candidates), errors.Join(failures...))
+	}
+	return cleared, nil
+}
+
+// clearExpiredNameHold clears one start-up pass candidate under its tenant's
+// name lock, provided the key still holds raw and raw is still an expired
+// hold of a rename that never landed.
+func (s *projectStore) clearExpiredNameHold(ctx context.Context, key, raw string) (bool, error) {
+	// A name key is projectNameKeyspace + tenantID + keySeparator + name;
+	// neither segment may contain keySeparator, and the rebuild below
+	// rejects any key that does not have exactly that shape.
+	tenantID, name, ok := strings.Cut(strings.TrimPrefix(key, projectNameKeyspace), keySeparator)
+	if !ok || tenantID == "" {
+		return false, nil
+	}
+	if rebuilt, keyErr := projectNameIndexKey(tenantID, name); keyErr != nil || rebuilt != key {
+		return false, nil
+	}
+	scope, err := projectNameScope(tenantID)
+	if err != nil {
+		return false, &ProjectStoreError{Message: "failed to scope the expired project name hold " + key + ": " + err.Error()}
+	}
+
+	unlock := s.nameMu.lock(scope)
+	defer unlock()
+
+	_, current, err := s.nameOwner(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	if current != raw {
+		return false, nil
+	}
+	expired, err := s.expiredHold(ctx, tenantID, name, raw)
+	if err != nil || !expired {
+		return false, err
+	}
+	removed, err := s.deleter.CompareAndDelete(ctx, key, []byte(raw))
+	if err != nil {
+		return false, &ProjectStoreError{Message: "failed to clear an expired project name hold: " + err.Error()}
+	}
+	return removed, nil
+}
+
 // releaseNameReservation gives back a reservation this caller made, and returns
 // cause.
 //
@@ -500,8 +734,8 @@ func (s *projectStore) reservationAbandoned(ctx context.Context, tenantID, holde
 // (go-qrdb#41). CompareAndDelete releases only while the name still names this
 // project; a release that arrives late does nothing, which is exactly when it
 // must do nothing.
-func (s *projectStore) releaseNameReservation(ctx context.Context, nameKey, projectID string, cause error) error {
-	if _, err := s.deleter.CompareAndDelete(ctx, nameKey, []byte(projectID)); err != nil {
+func (s *projectStore) releaseNameReservation(ctx context.Context, nameKey, value string, cause error) error {
+	if _, err := s.deleter.CompareAndDelete(ctx, nameKey, []byte(value)); err != nil {
 		return &ProjectStoreError{
 			Message: cause.Error() + " (name reservation release failed: " + err.Error() + ")",
 		}
@@ -543,7 +777,7 @@ func (s *projectStore) GetByName(ctx context.Context, tenantID, name string) (*P
 		return nil, err
 	}
 
-	projectID, err := s.nameOwner(ctx, nameKey)
+	projectID, raw, err := s.nameOwner(ctx, nameKey)
 	if err != nil {
 		return nil, err
 	}
@@ -565,25 +799,37 @@ func (s *projectStore) GetByName(ctx context.Context, tenantID, name string) (*P
 		}
 		return nil, err
 	}
+	// A pending hold is a rename still in flight (or one that lost): the name
+	// is the project's only once its record carries it.
+	if raw != projectID && project.Name != name {
+		return nil, &ProjectStoreNotFoundError{TenantID: tenantID, Name: name}
+	}
 	return project, nil
 }
 
 // load reads and decodes one project record.
 func (s *projectStore) load(ctx context.Context, recordKey, tenantID, projectID string) (*Project, error) {
+	project, _, err := s.loadRaw(ctx, recordKey, tenantID, projectID)
+	return project, err
+}
+
+// loadRaw is load that also returns the exact bytes read, for a guarded
+// write or delete on them.
+func (s *projectStore) loadRaw(ctx context.Context, recordKey, tenantID, projectID string) (*Project, []byte, error) {
 	data, err := s.kv.Get(ctx, recordKey)
 	if err != nil {
 		if qerrors.IsNotFound(err) {
-			return nil, &ProjectStoreNotFoundError{TenantID: tenantID, ProjectID: projectID}
+			return nil, nil, &ProjectStoreNotFoundError{TenantID: tenantID, ProjectID: projectID}
 		}
-		return nil, &ProjectStoreError{Message: "failed to read project: " + err.Error()}
+		return nil, nil, &ProjectStoreError{Message: "failed to read project: " + err.Error()}
 	}
 	if data == nil {
-		return nil, &ProjectStoreNotFoundError{TenantID: tenantID, ProjectID: projectID}
+		return nil, nil, &ProjectStoreNotFoundError{TenantID: tenantID, ProjectID: projectID}
 	}
 
 	var project Project
 	if err := json.Unmarshal(data, &project); err != nil {
-		return nil, &ProjectStoreError{Message: "failed to unmarshal project: " + err.Error()}
+		return nil, nil, &ProjectStoreError{Message: "failed to unmarshal project: " + err.Error()}
 	}
 
 	// Defence in depth. The key already scopes the read to tenantID, so a
@@ -591,23 +837,92 @@ func (s *projectStore) load(ctx context.Context, recordKey, tenantID, projectID 
 	// corrupted or bypassed. Report it as absent rather than returning another
 	// tenant's data to this caller.
 	if project.TenantID != tenantID {
-		return nil, &ProjectStoreNotFoundError{TenantID: tenantID, ProjectID: projectID}
+		return nil, nil, &ProjectStoreNotFoundError{TenantID: tenantID, ProjectID: projectID}
 	}
 
-	return &project, nil
+	return &project, data, nil
 }
 
-// nameOwner returns the project ID holding a name reservation, or "" if the
-// name is free.
-func (s *projectStore) nameOwner(ctx context.Context, nameKey string) (string, error) {
+// nameOwner returns the project ID holding a name reservation and the exact
+// value stored for it, or two empty strings if the name is free. The value is
+// either the bare project ID (a committed entry) or a rename's pending hold
+// (see pendingNameHold); a guarded delete must name the value, not the holder.
+func (s *projectStore) nameOwner(ctx context.Context, nameKey string) (holder, raw string, err error) {
 	data, err := s.kv.Get(ctx, nameKey)
 	if err != nil {
 		if qerrors.IsNotFound(err) {
-			return "", nil
+			return "", "", nil
 		}
-		return "", &ProjectStoreError{Message: "failed to read project name index: " + err.Error()}
+		return "", "", &ProjectStoreError{Message: "failed to read project name index: " + err.Error()}
 	}
-	return string(data), nil
+	raw = string(data)
+	holder, _, _ = nameHolder(raw)
+	return holder, raw, nil
+}
+
+// renameHoldMarker marks a name-index value as a rename's pending hold.
+const renameHoldMarker = "renaming"
+
+// renameHoldTTL bounds a rename's pending hold. A rename's record swap is one
+// guarded write made right after the hold is taken, so a hold older than this
+// belongs to a rename that crashed before its swap landed.
+const renameHoldTTL = 2 * time.Minute
+
+// pendingNameHold is the name-index value a rename writes before its record
+// swap lands: projectID/renaming/expiry/token, unique to the call. The hold
+// carries its own expiry (UnixNano, base 10); once it passes, the hold is a
+// crashed rename's and may be cleared (expiredHold). A project ID can
+// never contain keySeparator (validateKeySegment), so no committed entry is
+// ever equal to a pending hold, and a guarded delete of the hold can remove
+// only the entry this call wrote — never another writer's committed entry
+// for the same project.
+func pendingNameHold(projectID, token string, expiresAt time.Time) string {
+	return projectID + keySeparator + renameHoldMarker + keySeparator +
+		strconv.FormatInt(expiresAt.UnixNano(), 10) + keySeparator + token
+}
+
+// nameHolder reads a name-index value: the project ID it names, and whether
+// it is a rename's pending hold rather than a committed entry, and when the
+// hold expires. Only the exact pendingNameHold shape is a pending hold, with
+// the expiry it carries. Any other value is returned whole, so a corrupt value
+// still fails key validation where it is used.
+func nameHolder(value string) (projectID string, pending bool, expiresAt time.Time) {
+	parts := strings.Split(value, keySeparator)
+	if len(parts) == 4 && parts[0] != "" && parts[1] == renameHoldMarker && parts[3] != "" {
+		nanos, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			return value, false, time.Time{}
+		}
+		return parts[0], true, time.Unix(0, nanos)
+	}
+	return value, false, time.Time{}
+}
+
+// newRenameToken returns a random token that makes one rename's pending hold
+// unique.
+func newRenameToken() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// releaseNameEntry removes nameKey's entry only when it names projectID,
+// deleting the exact value read so a hold another project wrote since is
+// left alone. A committed entry or a pending hold of this project both go:
+// a pending hold whose holder already carries the name is the residue of a
+// rename that crashed after its swap landed.
+func (s *projectStore) releaseNameEntry(ctx context.Context, nameKey, projectID string) error {
+	holder, raw, err := s.nameOwner(ctx, nameKey)
+	if err != nil {
+		return err
+	}
+	if holder != projectID {
+		return nil
+	}
+	_, err = s.deleter.CompareAndDelete(ctx, nameKey, []byte(raw))
+	return err
 }
 
 // =============================================================================
@@ -644,62 +959,191 @@ func (s *projectStore) update(ctx context.Context, project *Project) error {
 		return err
 	}
 
+	// Every update, a rename or not, ends in a guarded write: refuse a store
+	// that cannot guard one before choosing a path.
+	if s.swapper == nil {
+		return &ProjectStoreError{Message: "updating a project needs a store that can guard a write"}
+	}
+
 	unlockRecord := s.recordMu.lock(recordKey)
 	defer unlockRecord()
 
-	current, err := s.load(ctx, recordKey, project.TenantID, project.ID)
-	if err != nil {
-		return err
-	}
+	// The caller's own name and creation time, kept apart from the values a
+	// round adopts from the stored record, so a retry after a lost swap
+	// adopts them from the record it reloaded and not from a stale one.
+	requestedName := project.Name
+	requestedCreatedAt := project.CreatedAt
 
-	// An empty name means "leave the name alone". Adopting the stored name
-	// keeps the record and its index entry in agreement.
-	if project.Name == "" {
-		project.Name = current.Name
-	}
-	if project.CreatedAt.IsZero() {
-		project.CreatedAt = current.CreatedAt
-	}
-	project.UpdatedAt = time.Now().UTC()
-
-	if project.Name == current.Name {
-		if err := s.writeRecord(ctx, recordKey, project); err != nil {
+	// recordMu only serializes this process. Another node's MarkDeleting (or
+	// update) can land between the read below and the write, so the write is
+	// a compare-and-swap on the bytes this round read: a lost swap reloads
+	// and decides again, and a reload that finds the project deleting refuses
+	// (go-quicbaas#3109).
+	for round := 0; round < updateSwapRounds; round++ {
+		current, raw, err := s.loadRaw(ctx, recordKey, project.TenantID, project.ID)
+		if err != nil {
 			return err
 		}
-		return nil
+		// A delete has begun tearing the workspace down: no change may land
+		// on the record, or it would outlive its workspace (go-quicbaas#1679).
+		if current.Provisioning.State == ProvisioningStateDeleting {
+			return &ProjectDeletingError{TenantID: project.TenantID, ProjectID: project.ID}
+		}
+
+		// An empty name means "leave the name alone". Adopting the stored
+		// name keeps the record and its index entry in agreement.
+		project.Name = requestedName
+		if project.Name == "" {
+			project.Name = current.Name
+		}
+		project.CreatedAt = requestedCreatedAt
+		if project.CreatedAt.IsZero() {
+			project.CreatedAt = current.CreatedAt
+		}
+		project.UpdatedAt = time.Now().UTC()
+		if !project.UpdatedAt.After(current.UpdatedAt) {
+			project.UpdatedAt = current.UpdatedAt.Add(time.Nanosecond)
+		}
+
+		var swapped bool
+		if project.Name == current.Name {
+			swapped, err = s.swapRecord(ctx, recordKey, raw, project)
+		} else {
+			swapped, err = s.rename(ctx, recordKey, current.Name, raw, project)
+		}
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
+		}
 	}
-	return s.rename(ctx, recordKey, current.Name, project)
+	return &ProjectStoreError{Message: "project kept changing while it was being updated; retry the update"}
+}
+
+// updateSwapRounds bounds update's compare-and-swap retry, as
+// settleDeleteRounds bounds SettleDelete's.
+const updateSwapRounds = 8
+
+// swapRecord writes project over the record only if the record still holds
+// expected, the bytes the caller read. It reports false, with no error, when
+// another writer changed the record first. A store with no guarded swap is
+// refused with a ProjectStoreError: an unconditional write would overwrite a
+// change another node made after the read (a MarkDeleting, a rename), and
+// recordMu guards only this process.
+func (s *projectStore) swapRecord(ctx context.Context, recordKey string, expected []byte, project *Project) (bool, error) {
+	if s.swapper == nil {
+		return false, &ProjectStoreError{Message: "updating a project needs a store that can guard a write"}
+	}
+	encoded, perr := marshalProject(project)
+	if perr != nil {
+		return false, perr
+	}
+	swapped, err := s.swapper.CompareAndSwap(ctx, recordKey, expected, encoded)
+	if err != nil {
+		return false, &ProjectStoreError{Message: "failed to write project: " + err.Error()}
+	}
+	return swapped, nil
 }
 
 // rename re-points the tenant's name index at project while writing the new
 // record body. The tenant's name scope is held throughout so no other project
-// can claim the same name mid-sequence.
-func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, project *Project) error {
+// can claim the same name mid-sequence (in this process; across nodes the
+// guarded writes below decide).
+//
+// The new name is reserved with a pending hold unique to this call
+// (pendingNameHold), not the bare project ID. A lost or failed record swap
+// deletes exactly that hold, so it can never remove another writer's entry —
+// in particular the committed entry of a concurrent rename of the same
+// project to the same name whose swap landed. A won swap commits the hold to
+// the project ID with a guarded swap. A crash between the record swap and
+// that commit leaves the pending hold; see reserveName for what it costs.
+func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, expected []byte, project *Project) (bool, error) {
 	newNameKey, err := projectNameIndexKey(project.TenantID, project.Name)
 	if err != nil {
-		return err
+		return false, err
 	}
 	nameScope, err := projectNameScope(project.TenantID)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if err := s.guarded(); err != nil {
-		return err
+		return false, err
 	}
+	if s.transactor == nil {
+		return false, ErrNoTransaction
+	}
+
+	token, err := newRenameToken()
+	if err != nil {
+		return false, &ProjectStoreError{Message: "failed to make a rename token: " + err.Error()}
+	}
+	hold := pendingNameHold(project.ID, token, s.now().Add(renameHoldTTL))
 
 	unlockName := s.nameMu.lock(nameScope)
 	defer unlockName()
 
-	reserved, reserveErr := s.reserveName(ctx, newNameKey, project)
+	reserved, fresh, reserveErr := s.reserveName(ctx, newNameKey, project, hold)
 	if reserveErr != nil {
-		return reserveErr
+		return false, reserveErr
 	}
 	if !reserved {
-		return &ProjectAlreadyExistsError{TenantID: project.TenantID, Name: project.Name}
+		return false, &ProjectAlreadyExistsError{TenantID: project.TenantID, Name: project.Name}
 	}
-	if err := s.writeRecord(ctx, recordKey, project); err != nil {
-		return s.releaseNameReservation(ctx, newNameKey, project.ID, err)
+	encoded, perr := marshalProject(project)
+	if perr != nil {
+		if !fresh {
+			return false, perr
+		}
+		return false, s.releaseNameReservation(ctx, newNameKey, hold, perr)
+	}
+
+	// ONE transaction commits the renamed record and the name, fenced on the
+	// name still holding what this call found there — its own pending hold,
+	// or the entry another writer already committed for this project — and on
+	// the record still holding the bytes update read. If the hold expired
+	// while the rename stalled and another writer cleared or took the name,
+	// the compare fails and nothing is written: the record never carries a
+	// name it does not hold.
+	nameGuard := []byte(project.ID)
+	if fresh {
+		nameGuard = []byte(hold)
+	}
+	committed, err := s.transactor.CommitIfCurrent(ctx,
+		map[string][]byte{newNameKey: nameGuard, recordKey: expected},
+		map[string][]byte{recordKey: encoded, newNameKey: []byte(project.ID)},
+	)
+	if err != nil {
+		cause := &ProjectStoreError{Message: "failed to write project: " + err.Error()}
+		if !fresh {
+			return false, cause
+		}
+		return false, s.releaseNameReservation(ctx, newNameKey, hold, cause)
+	}
+	if !committed {
+		if !fresh {
+			// The name was another writer's commit for this project; the
+			// next round reloads and decides again.
+			return false, nil
+		}
+		_, raw, err := s.nameOwner(ctx, newNameKey)
+		if err != nil {
+			return false, err
+		}
+		if raw != hold {
+			// This call's hold is gone: it expired and another writer
+			// cleared it and may have claimed the name.
+			return false, &ProjectAlreadyExistsError{TenantID: project.TenantID, Name: project.Name}
+		}
+		// Another writer changed the record after update read it. Release
+		// the hold this call made — the delete names it exactly, so a
+		// committed entry another writer made is never removed — and let the
+		// next round reload and reserve again if the rename still applies.
+		if _, err := s.deleter.CompareAndDelete(ctx, newNameKey, []byte(hold)); err != nil {
+			return false, &ProjectStoreError{Message: "failed to release project name after a lost update: " + err.Error()}
+		}
+		return false, nil
 	}
 
 	// The old reservation is only removed once the rename is durable, so a
@@ -708,33 +1152,23 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, pr
 	if err != nil {
 		// A stored name that is not a valid key segment never had an index
 		// entry, so there is nothing to remove.
-		return nil
+		return true, nil
 	}
 	// GUARDED, for the reason releaseNameReservation gives: an unguarded delete
 	// here releases whatever holds the old name, which after a slow rename may
-	// be a DIFFERENT project that legitimately claimed it. CompareAndDelete
-	// releases only this project's own hold.
+	// be a DIFFERENT project that legitimately claimed it. releaseNameEntry
+	// deletes only the exact value it read, and only when it names this
+	// project — a committed entry, or the pending hold of an earlier rename
+	// that crashed after its swap landed.
 	//
 	// A crash between the record write above and this release leaves the old
 	// name reserved for a project that no longer answers to it. That residue is
 	// deliberately NOT auto-healed — see reserveName for why it cannot be, and
 	// whose job it is.
-	if _, err := s.deleter.CompareAndDelete(ctx, oldNameKey, []byte(project.ID)); err != nil {
-		return &ProjectStoreError{Message: "failed to release previous project name: " + err.Error()}
+	if err := s.releaseNameEntry(ctx, oldNameKey, project.ID); err != nil {
+		return true, &ProjectStoreError{Message: "failed to release previous project name: " + err.Error()}
 	}
-	return nil
-}
-
-// writeRecord marshals and stores a project record. It returns the concrete
-// error type so callers can hand the failure straight to
-// releaseNameReservation; callers must nil-check before returning it as an
-// error interface.
-func (s *projectStore) writeRecord(ctx context.Context, recordKey string, project *Project) *ProjectStoreError {
-	data, err := marshalProject(project)
-	if err != nil {
-		return err
-	}
-	return s.putRecord(ctx, recordKey, data)
+	return true, nil
 }
 
 // marshalProject encodes a project record.
@@ -746,26 +1180,82 @@ func marshalProject(project *Project) ([]byte, *ProjectStoreError) {
 	return data, nil
 }
 
-// putRecord stores an encoded project record.
-func (s *projectStore) putRecord(ctx context.Context, recordKey string, data []byte) *ProjectStoreError {
-	if err := s.kv.Put(ctx, recordKey, data); err != nil {
-		return &ProjectStoreError{Message: "failed to write project: " + err.Error()}
-	}
-	return nil
-}
-
 // =============================================================================
 // Delete
 // =============================================================================
 
 // Delete removes a project and releases its name reservation.
 func (s *projectStore) Delete(ctx context.Context, tenantID, projectID string) error {
-	err := s.remove(ctx, tenantID, projectID)
+	err := s.remove(ctx, tenantID, projectID, nil)
 	s.audit(ctx, AuditActionDelete, tenantID, projectID, err)
 	return err
 }
 
-func (s *projectStore) remove(ctx context.Context, tenantID, projectID string) error {
+// DeleteIfUnchanged deletes the project only while its record still carries
+// the UpdatedAt the caller read (readAt); see ProjectVersionedDeleter.
+func (s *projectStore) DeleteIfUnchanged(ctx context.Context, tenantID, projectID string, readAt time.Time) error {
+	err := s.remove(ctx, tenantID, projectID, &readAt)
+	s.audit(ctx, AuditActionDelete, tenantID, projectID, err)
+	return err
+}
+
+// MarkDeleting implements ProjectDeletingMarker. The record moves to the
+// deleting state only while it carries the version the caller read; the
+// swap is guarded on the bytes read, under the record lock, so no update
+// can slip between the check and the write. A record already deleting is
+// re-stamped from any version: it is a delete's own earlier mark, and a
+// retried delete must be able to finish it.
+func (s *projectStore) MarkDeleting(ctx context.Context, tenantID, projectID string, readAt time.Time) (time.Time, error) {
+	ctx = projectTenantContext(ctx, tenantID)
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, err
+	}
+	if err := s.ready(); err != nil {
+		return time.Time{}, err
+	}
+	if s.swapper == nil {
+		return time.Time{}, &ProjectStoreError{Message: "marking a project deleting needs a store that can guard a write"}
+	}
+	recordKey, err := projectRecordKey(tenantID, projectID)
+	if err != nil {
+		return time.Time{}, err
+	}
+
+	unlockRecord := s.recordMu.lock(recordKey)
+	defer unlockRecord()
+
+	current, raw, err := s.loadRaw(ctx, recordKey, tenantID, projectID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if current.Provisioning.State != ProvisioningStateDeleting && !current.UpdatedAt.Equal(readAt) {
+		return time.Time{}, &ProjectStoreError{Message: "project changed after the delete read it; retry the delete"}
+	}
+
+	next := *current
+	now := time.Now().UTC()
+	if !now.After(current.UpdatedAt) {
+		now = current.UpdatedAt.Add(time.Nanosecond)
+	}
+	next.UpdatedAt = now
+	next.Provisioning.State = ProvisioningStateDeleting
+	next.Provisioning.Error = ""
+	next.Provisioning.UpdatedAt = now
+	encoded, perr := marshalProject(&next)
+	if perr != nil {
+		return time.Time{}, perr
+	}
+	swapped, err := s.swapper.CompareAndSwap(ctx, recordKey, raw, encoded)
+	if err != nil {
+		return time.Time{}, &ProjectStoreError{Message: "failed to mark project deleting: " + err.Error()}
+	}
+	if !swapped {
+		return time.Time{}, &ProjectStoreError{Message: "project changed while it was being marked deleting; retry the delete"}
+	}
+	return now, nil
+}
+
+func (s *projectStore) remove(ctx context.Context, tenantID, projectID string, readAt *time.Time) error {
 	ctx = projectTenantContext(ctx, tenantID)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -788,13 +1278,28 @@ func (s *projectStore) remove(ctx context.Context, tenantID, projectID string) e
 	unlockRecord := s.recordMu.lock(recordKey)
 	defer unlockRecord()
 
-	current, err := s.load(ctx, recordKey, tenantID, projectID)
+	current, raw, err := s.loadRaw(ctx, recordKey, tenantID, projectID)
 	if err != nil {
 		return err
 	}
+	// A delete whose fence was taken over while it stalled must not remove a
+	// record another delete settled in place since: the bytes read here may
+	// postdate that settlement, the version the caller read before its fence
+	// does not.
+	if readAt != nil && !current.UpdatedAt.Equal(*readAt) {
+		return &ProjectStoreError{Message: "project changed after the delete read it; retry the delete"}
+	}
 
-	if err := s.kv.Delete(ctx, recordKey); err != nil {
+	// GUARDED on the bytes read, so a delete whose outcome is unknown can be
+	// settled: once SettleDelete moves the record to other bytes, the pending
+	// delete can never apply.
+	deleted, err := s.deleter.CompareAndDelete(ctx, recordKey, raw)
+	if err != nil {
 		return &ProjectStoreError{Message: "failed to delete project: " + err.Error()}
+	}
+	if !deleted {
+		// The record changed after the read; the name stays reserved.
+		return &ProjectStoreError{Message: "project changed while it was being deleted; retry the delete"}
 	}
 
 	// A leftover reservation would resolve to a missing record, which reads as
@@ -819,11 +1324,65 @@ func (s *projectStore) remove(ctx context.Context, tenantID, projectID string) e
 	// project and claims the name for its own; an unguarded delete here would
 	// then remove that LIVE project's reservation (go-qrdb#41). A false result
 	// means the name already belongs to someone else, which is a no-op success:
-	// this project's record is gone either way.
-	if _, err := s.deleter.CompareAndDelete(ctx, nameKey, []byte(projectID)); err != nil {
+	// this project's record is gone either way. releaseNameEntry deletes the
+	// exact value it read, so a pending hold this project left also goes.
+	if err := s.releaseNameEntry(ctx, nameKey, projectID); err != nil {
 		return &ProjectStoreError{Message: "failed to release project name: " + err.Error()}
 	}
 	return nil
+}
+
+// settleDeleteRounds bounds how often SettleDelete re-reads a record that
+// moved under its swap.
+const settleDeleteRounds = 8
+
+// SettleDelete implements ProjectDeleteSettler.
+func (s *projectStore) SettleDelete(ctx context.Context, tenantID, projectID string) (bool, error) {
+	ctx = projectTenantContext(ctx, tenantID)
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := s.ready(); err != nil {
+		return false, err
+	}
+	if s.swapper == nil || s.deleter == nil {
+		return false, &ProjectStoreError{Message: "settling a failed delete needs a store that can guard a write"}
+	}
+	recordKey, err := projectRecordKey(tenantID, projectID)
+	if err != nil {
+		return false, err
+	}
+
+	unlockRecord := s.recordMu.lock(recordKey)
+	defer unlockRecord()
+
+	for round := 0; round < settleDeleteRounds; round++ {
+		project, raw, err := s.loadRaw(ctx, recordKey, tenantID, projectID)
+		if err != nil {
+			var notFound *ProjectStoreNotFoundError
+			if errors.As(err, &notFound) {
+				return true, nil
+			}
+			return false, err
+		}
+		next := *project
+		next.UpdatedAt = time.Now().UTC()
+		if !next.UpdatedAt.After(project.UpdatedAt) {
+			next.UpdatedAt = project.UpdatedAt.Add(time.Nanosecond)
+		}
+		encoded, perr := marshalProject(&next)
+		if perr != nil {
+			return false, perr
+		}
+		swapped, err := s.swapper.CompareAndSwap(ctx, recordKey, raw, encoded)
+		if err != nil {
+			return false, &ProjectStoreError{Message: "failed to settle project delete: " + err.Error()}
+		}
+		if swapped {
+			return false, nil
+		}
+	}
+	return false, &ProjectStoreError{Message: "project kept changing while its failed delete was settled; retry the delete"}
 }
 
 // =============================================================================

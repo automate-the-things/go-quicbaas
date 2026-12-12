@@ -17,7 +17,10 @@
 package iam_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"testing"
 	"time"
@@ -78,31 +81,68 @@ type AuditQueryResponse struct {
 // counts its own events from auditBaseline does not count it.
 func setupTenantForAuditTests(t *testing.T, cluster *testCluster) (string, *testCluster) {
 	t.Helper()
+	tenantID := createAuditTenant(t, cluster)
+	auditor := cluster.asTenantAuditor(t, tenantID)
+	waitForAuditSetup(t, auditor, tenantID)
+	return tenantID, auditor
+}
+
+// sharedTenantForAuditTests is setupTenantForAuditTests on the package's
+// shared audit tenant (shared_tenant_test.go): the tenant and its auditor are
+// created by the first test that asks and reused by the rest. A test takes it
+// only when every assertion it makes is about objects it names uniquely or a
+// delta from an auditBaseline it reads first.
+func sharedTenantForAuditTests(t *testing.T, cluster *testCluster) (string, *testCluster) {
+	t.Helper()
+	shared := sharedTenantFor(t, cluster.httpEndpoint, "audit", func(t *testing.T) string {
+		return createAuditTenant(t, cluster)
+	})
+	auditor := shared.auditorView(t, cluster)
+	waitForAuditSetup(t, auditor, shared.id)
+	return shared.id, auditor
+}
+
+// createAuditTenant creates an audit test tenant as the fixture system admin
+// and returns its ID.
+func createAuditTenant(t *testing.T, cluster *testCluster) string {
+	t.Helper()
 	tenantID := generateUniqueTenantID()
 	createTenantReq := map[string]interface{}{
 		"id":   tenantID,
 		"name": "Audit Test Tenant",
 	}
 	require.NoError(t, cluster.asSystemAdmin().postJSON("/api/v1/tenants", createTenantReq, nil))
-	auditor := cluster.asTenantAuditor(t, tenantID)
+	return tenantID
+}
+
+// waitForAuditSetup waits until the auditor's own user_management setup
+// event is visible in tenantID's chain.
+func waitForAuditSetup(t *testing.T, auditor *testCluster, tenantID string) {
+	t.Helper()
 	waitForAuditEvents(t, auditor,
 		fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s&event_type=user_management", tenantID), 1)
-	return tenantID, auditor
 }
 
 // cleanupAuditTests cleans up test resources. Deleting a tenant is a
 // system-tenant route (tenants:delete), sent as the fixture system admin.
 func cleanupAuditTests(cluster *testCluster, tenantID string) {
+	if isSharedTenant(tenantID) {
+		// TestMain deletes the shared tenant after m.Run.
+		return
+	}
 	cluster.asSystemAdmin().deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
 }
 
-// waitForAuditEvents polls the audit query endpoint until at least min events
+// waitForAuditEvents polls the audit query endpoint until at least want events
 // are visible for the tenant (or the deadline expires) and returns the last
-// response. Audit events are written through DefaultAuditLogger.LogAsync — a
+// response. The response's total counts every event of the tenant, while its
+// page holds at most limit events (the endpoint defaults limit to 100), so the
+// wait requires total >= want and a page that is full up to the limit: a
+// shared tenant that already holds more events than one page still passes. Audit events are written through DefaultAuditLogger.LogAsync — a
 // buffered channel drained by a background worker — so an event emitted by
 // the request that just returned is only EVENTUALLY queryable. Asserting on
 // the first read races the async writer; polling matches the API contract.
-func waitForAuditEvents(t *testing.T, cluster *testCluster, path string, min int) AuditQueryResponse {
+func waitForAuditEvents(t *testing.T, cluster *testCluster, path string, want int) AuditQueryResponse {
 	t.Helper()
 	var resp AuditQueryResponse
 	require.Eventually(t, func() bool {
@@ -112,9 +152,9 @@ func waitForAuditEvents(t *testing.T, cluster *testCluster, path string, min int
 			return false
 		}
 		resp = attempt
-		return attempt.Total >= min && len(attempt.Events) >= min
+		return attempt.Total >= want && len(attempt.Events) >= min(want, attempt.Limit)
 	}, 15*time.Second, 200*time.Millisecond,
-		"at least %d audit event(s) should become visible at %s", min, path)
+		"at least %d audit event(s) should become visible at %s", want, path)
 	return resp
 }
 
@@ -133,7 +173,7 @@ func TestAuditEventQuery(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, auditor := setupTenantForAuditTests(t, cluster)
+	tenantID, auditor := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenantID)
 
 	// Query audit events for the tenant. The tenant creation just performed
@@ -162,7 +202,7 @@ func TestAuditEventQueryWithFilters(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, auditor := setupTenantForAuditTests(t, cluster)
+	tenantID, auditor := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenantID)
 
 	userEvents := fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s&event_type=user_management", tenantID)
@@ -227,7 +267,7 @@ func TestAuditEventQueryPagination(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, auditor := setupTenantForAuditTests(t, cluster)
+	tenantID, auditor := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenantID)
 
 	userEvents := fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s&event_type=user_management", tenantID)
@@ -274,7 +314,7 @@ func TestAuditEventQueryTimeRange(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, auditor := setupTenantForAuditTests(t, cluster)
+	tenantID, auditor := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenantID)
 
 	userEvents := fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s&event_type=user_management", tenantID)
@@ -340,7 +380,7 @@ func TestAuditEventGet(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, auditor := setupTenantForAuditTests(t, cluster)
+	tenantID, auditor := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenantID)
 
 	// Query events to get an event ID. Audit writes flow through
@@ -373,7 +413,7 @@ func TestAuditEventGetNotFound(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, auditor := setupTenantForAuditTests(t, cluster)
+	tenantID, auditor := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenantID)
 
 	// Try to get a non-existent event
@@ -411,30 +451,109 @@ func TestAuditEventDelete(t *testing.T) {
 	// Wait for the three user creation events to become queryable
 	waitForAuditEvents(t, auditor, userEvents, before+3)
 
-	// Get initial count of events
+	// Read every event in the tenant's chain before the delete. The limit
+	// is the endpoint's maximum so the ID set is the whole chain.
+	allEvents := fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s&limit=1000", tenantID)
 	var beforeResp AuditQueryResponse
-	err := auditor.getJSON(fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s", tenantID), &beforeResp)
-	require.NoError(t, err, "Should query events before delete")
-	initialCount := beforeResp.Total
+	require.NoError(t, auditor.getJSON(allEvents, &beforeResp), "Should query events before delete")
+	require.Len(t, beforeResp.Events, beforeResp.Total, "the before read should hold the whole chain")
+	require.NotEmpty(t, beforeResp.Events, "the chain should hold the user creation events")
 
-	// Delete events older than a future timestamp (should delete all)
+	// Send the audit delete the API serves: DELETE /api/v1/iam/audit with a
+	// future cut-off, which names every event in the chain.
 	futureTime := time.Now().Add(1 * time.Hour).UTC()
-	beforeParam := url.QueryEscape(futureTime.Format(time.RFC3339))
-	var deleteResp map[string]interface{}
-	err = auditor.getJSON(fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s&before=%s", tenantID, beforeParam), &deleteResp)
+	deletePath := fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s&before=%s",
+		tenantID, url.QueryEscape(futureTime.Format(time.RFC3339)))
 
-	// If the delete endpoint is properly implemented, we should make a DELETE request
-	// For now, let's test the endpoint exists and handles the request
-	// Note: The actual deletion would need a deleteJSON call with query params
+	// The auditor holds no audit_events:delete grant and is refused.
+	refusedResp, err := auditor.doHTTPRequest(http.MethodDelete, deletePath, nil)
+	require.NoError(t, err, "Should send the auditor's audit delete")
+	refusedBody, _ := io.ReadAll(refusedResp.Body)
+	refusedResp.Body.Close()
+	require.Equal(t, http.StatusForbidden, refusedResp.StatusCode,
+		"an auditor without audit_events:delete should be refused: %s", refusedBody)
 
-	// Query events after attempting delete to verify functionality
-	// (This test validates the endpoint exists and can be called)
+	// The first-boot super_admin holds audit_events:delete (pkg/server/iam_init.go),
+	// but its assignment is scoped to the system tenant, and the delete is
+	// tenant-scoped to the caller's own tenant (iam.ResolveRequestTenant)
+	// BEFORE the permission check. So the server refuses it on tenant scope:
+	// no principal can reach another tenant's audit chain, and the
+	// survival check below holds against both refusals.
+	superResp, err := cluster.asSystemAdmin().doHTTPRequest(http.MethodDelete, deletePath, nil)
+	require.NoError(t, err, "Should send the super_admin's audit delete")
+	superBody, _ := io.ReadAll(superResp.Body)
+	superResp.Body.Close()
+	require.Equal(t, http.StatusForbidden, superResp.StatusCode,
+		"the super_admin's delete of another tenant's chain should be refused: %s", superBody)
+	assert.Contains(t, string(superBody), "may not access tenant "+tenantID,
+		"the super_admin should be refused on tenant scope, not on permission")
+
+	// Every event read before the delete is still in the chain after it.
+	// The count may grow: each authorized request, these reads and the
+	// delete included, appends its authorization decision to the chain.
 	var afterResp AuditQueryResponse
-	err = auditor.getJSON(fmt.Sprintf("/api/v1/iam/audit?tenant_id=%s", tenantID), &afterResp)
-	require.NoError(t, err, "Should query events after delete attempt")
+	require.NoError(t, auditor.getJSON(allEvents, &afterResp), "Should query events after delete")
+	afterIDs := make(map[string]bool, len(afterResp.Events))
+	for _, ev := range afterResp.Events {
+		afterIDs[ev.ID] = true
+	}
+	for _, ev := range beforeResp.Events {
+		assert.True(t, afterIDs[ev.ID], "audit event %s should survive the delete", ev.ID)
+	}
+	assert.GreaterOrEqual(t, afterResp.Total, beforeResp.Total, "the audit delete should not reduce the event count")
 
-	// The count should remain the same or be less depending on whether delete was executed
-	assert.GreaterOrEqual(t, initialCount, afterResp.Total, "Event count should not increase")
+	// The authorized path: the first-boot super_admin deletes from its OWN
+	// (system) tenant's chain. With no tenant_id the delete resolves to the
+	// caller's tenant (iam.ResolveRequestTenant), and the super_admin's
+	// system-scoped assignment holds audit_events:delete, so the server runs the
+	// delete. The chain is append-only, so it erases nothing.
+	systemAdmin := cluster.asSystemAdmin()
+	// Events at or before the cut-off are already written, so the set read
+	// with it is stable while the chain grows with these requests.
+	readCutoff := time.Now().Add(-time.Second).UTC().Truncate(time.Second)
+	systemBefore := systemAuditEventIDs(t, systemAdmin, readCutoff)
+	require.NotEmpty(t, systemBefore, "the system chain should hold events before the delete")
+
+	systemDeletePath := "/api/v1/iam/audit?before=" + url.QueryEscape(futureTime.Format(time.RFC3339))
+	systemResp, err := systemAdmin.doHTTPRequest(http.MethodDelete, systemDeletePath, nil)
+	require.NoError(t, err, "Should send the super_admin's system-chain audit delete")
+	systemBody, _ := io.ReadAll(systemResp.Body)
+	systemResp.Body.Close()
+	require.Equal(t, http.StatusOK, systemResp.StatusCode,
+		"the super_admin's delete of its own chain should be authorized: %s", systemBody)
+	var systemDeleted struct {
+		DeletedCount *int `json:"deleted_count"`
+	}
+	require.NoError(t, json.Unmarshal(systemBody, &systemDeleted), "system audit delete response")
+	require.NotNil(t, systemDeleted.DeletedCount,
+		"the audit delete response should carry deleted_count: %s", systemBody)
+	assert.Zero(t, *systemDeleted.DeletedCount, "the append-only audit chain should delete nothing")
+
+	systemAfter := systemAuditEventIDs(t, systemAdmin, readCutoff)
+	for id := range systemBefore {
+		assert.True(t, systemAfter[id], "system audit event %s should survive the delete", id)
+	}
+}
+
+// systemAuditEventIDs reads, page by page, the IDs of every event in the
+// caller's own (system) tenant chain up to cutoff. The cut-off is in the
+// past, so the set does not move between pages or between reads.
+func systemAuditEventIDs(t *testing.T, systemAdmin *testCluster, cutoff time.Time) map[string]bool {
+	t.Helper()
+	const pageSize = 1000
+	ids := make(map[string]bool)
+	for offset := 0; ; offset += pageSize {
+		path := fmt.Sprintf("/api/v1/iam/audit?end_time=%s&limit=%d&offset=%d",
+			url.QueryEscape(cutoff.Format(time.RFC3339)), pageSize, offset)
+		var page AuditQueryResponse
+		require.NoError(t, systemAdmin.getJSON(path, &page), "Should query the system audit chain")
+		for _, ev := range page.Events {
+			ids[ev.ID] = true
+		}
+		if len(page.Events) < pageSize || offset+pageSize >= page.Total {
+			return ids
+		}
+	}
 }
 
 // TestAuditEventTenantIsolation tests that audit events are properly isolated between tenants.
@@ -443,7 +562,7 @@ func TestAuditEventTenantIsolation(t *testing.T) {
 	defer cluster.Close()
 
 	// Create two separate tenants, each with its own auditor
-	tenant1ID, auditor1 := setupTenantForAuditTests(t, cluster)
+	tenant1ID, auditor1 := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenant1ID)
 
 	tenant2ID, auditor2 := setupTenantForAuditTests(t, cluster)
@@ -513,7 +632,7 @@ func TestAuditEventGeneration(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, auditor := setupTenantForAuditTests(t, cluster)
+	tenantID, auditor := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenantID)
 
 	tests := []struct {
@@ -535,19 +654,6 @@ func TestAuditEventGeneration(t *testing.T) {
 				return cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, nil)
 			},
 			expectedEvent: "user_management",
-		},
-		{
-			name: "Group Creation",
-			operation: func() error {
-				createGroupReq := map[string]interface{}{
-					"name":        fmt.Sprintf("test-group-%d", time.Now().UnixNano()),
-					"description": "Test group for audit events",
-				}
-				// The group create acts in the test's tenant as the system admin
-				// (tenant lift, pkg/api/rest/tenant_target.go).
-				return cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/groups", tenantID), createGroupReq, nil)
-			},
-			expectedEvent: "group_management",
 		},
 		{
 			name: "Role Creation",
@@ -606,7 +712,7 @@ func TestAuditEventMissingTenantID(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, auditor := setupTenantForAuditTests(t, cluster)
+	tenantID, auditor := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenantID)
 
 	// Query without tenant_id
@@ -622,7 +728,7 @@ func TestAuditEventInvalidTimeFormat(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, auditor := setupTenantForAuditTests(t, cluster)
+	tenantID, auditor := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenantID)
 
 	// The handler should gracefully handle invalid time formats by ignoring
@@ -638,7 +744,7 @@ func TestAuditEventLargeLimit(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
 
-	tenantID, auditor := setupTenantForAuditTests(t, cluster)
+	tenantID, auditor := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenantID)
 
 	// Try to query with a very large limit

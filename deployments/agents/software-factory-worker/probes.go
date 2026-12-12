@@ -93,13 +93,6 @@ const ProbePidsLimit = 64
 //go:embed pids-limit-probe.py
 var pidsLimitProbeScript []byte
 
-// kotlinLspProbeScript starts the Kotlin language server and completes an LSP
-// initialize over stdio, fed to python3 on stdin. Python bounds every read by
-// one deadline, which a shell pipe into the server cannot.
-//
-//go:embed kotlin-lsp-probe.py
-var kotlinLspProbeScript []byte
-
 // The environment variables a probe reads its expectations from.
 const (
 	EnvExpectedClaudeCode      = "EXPECTED_CLAUDE_CODE_VERSION"
@@ -110,16 +103,12 @@ const (
 	EnvExpectedActionlint      = "EXPECTED_ACTIONLINT_VERSION"
 	EnvExpectedShellcheck      = "EXPECTED_SHELLCHECK_VERSION"
 	EnvExpectedOpencode        = "EXPECTED_OPENCODE_VERSION"
+	EnvExpectedGitleaks        = "EXPECTED_GITLEAKS_VERSION"
 	EnvExpectedProtoc          = "EXPECTED_PROTOC_VERSION"
 	EnvExpectedProtocGenGo     = "EXPECTED_PROTOC_GEN_GO_VERSION"
 	EnvExpectedProtocGenGoGRPC = "EXPECTED_PROTOC_GEN_GO_GRPC_VERSION"
 	EnvProbePidsLimit          = "PROBE_PIDS_LIMIT"
 	EnvExpectedOpenJDK         = "EXPECTED_OPENJDK_MAJOR"
-
-	// EnvExpectedNpmBundledFloors is the space-separated name@version floors
-	// npm's bundled packages must meet: NPM_BUNDLED_DEPENDENCY_FLOORS without
-	// the integrities, which only the build needs.
-	EnvExpectedNpmBundledFloors = "EXPECTED_NPM_BUNDLED_DEPENDENCY_FLOORS"
 
 	// EnvExpectedMemlockKiB is the locked-memory limit, in KiB as `ulimit -l`
 	// reports it, a Sandboxed probe must see. It is not set by ProbeEnv: this
@@ -144,6 +133,8 @@ func ProbeEnv(b Build) map[string]string {
 		EnvExpectedShellcheck: strings.TrimPrefix(b.Pins.Shellcheck, "v"),
 		// opencode reports "1.18.32", without the tag's "v".
 		EnvExpectedOpencode: strings.TrimPrefix(b.Pins.Opencode, "v"),
+		// gitleaks reports "8.30.1", without the tag's "v".
+		EnvExpectedGitleaks: strings.TrimPrefix(b.Pins.Gitleaks, "v"),
 		// protoc reports "libprotoc <version>", e.g. "libprotoc 36.2".
 		// protoc-gen-go reports its tag ("v1.36.12"); protoc-gen-go-grpc
 		// reports its version without the tag's "v".
@@ -154,19 +145,7 @@ func ProbeEnv(b Build) map[string]string {
 		// java -version reports `openjdk version "21.0.8" ...`: the major
 		// is checked, as Debian's archive moves the patch release.
 		EnvExpectedOpenJDK: b.Pins.OpenJDK,
-
-		EnvExpectedNpmBundledFloors: npmBundledFloorSpecs(b.Pins.NpmBundledDependencyFloors),
 	}
-}
-
-// npmBundledFloorSpecs drops the integrity from each name@version=integrity
-// floor, leaving the name@version pairs a probe compares installs with.
-func npmBundledFloorSpecs(floors string) string {
-	specs := strings.Fields(floors)
-	for i, floor := range specs {
-		specs[i], _, _ = strings.Cut(floor, "=")
-	}
-	return strings.Join(specs, " ")
 }
 
 // Probes are the checks, in the order they are run: cheapest and most
@@ -179,13 +158,11 @@ func Probes() []Probe {
 		{Name: "serena answers an MCP initialize", Script: serenaHandshakeProbe, NetworkNone: true},
 		{Name: "serena reads every baked-in language by symbol, offline from an empty HOME",
 			Script: serenaLanguageServersProbe, Sandboxed: true, NetworkNone: true, Stdin: serenaFixtureArchive},
-		{Name: "the Kotlin language server starts offline and answers an LSP initialize",
-			Script: kotlinLspProbe, Sandboxed: true, NetworkNone: true, Stdin: kotlinLspProbeScript},
 		{Name: "lint and scan a Go module", Script: lintProbe, NetworkNone: true},
 		{Name: "lint GitHub Actions workflows", Script: workflowLintProbe, NetworkNone: true},
 		{Name: "protoc generates Go and gRPC code for a proto importing the well-known types", Script: protocProbe, NetworkNone: true},
 		{Name: "cgo compiles against the OpenSSL and libusb headers", Script: cgoHeadersProbe, NetworkNone: true},
-		{Name: "npm's bundled dependencies meet their floors, and npm still globs", Script: npmBundledFloorsProbe, NetworkNone: true},
+		{Name: "npm, npx and corepack are absent; node still runs", Script: npmAbsentProbe, NetworkNone: true},
 		{Name: "full control of the container, under the production boundary", Script: fullControlProbe, Sandboxed: true},
 		{Name: "a fork past the pids limit fails cleanly", Script: pidsLimitProbe, Sandboxed: true,
 			PidsLimit: ProbePidsLimit, Stdin: pidsLimitProbeScript},
@@ -204,13 +181,14 @@ func Probes() []Probe {
 const toolchainProbe = `git --version; ssh -V; go version; make --version | head -1; rsync --version | head -1
 grep --version | head -1; cryptsetup --version
 pkg-config --exists webkit2gtk-4.1 || { echo "webkit2gtk-4.1 dev headers missing: make build cannot link the client"; exit 1; }
-case "$(npm config get omit)" in dev*) echo "npm omits devDependencies: NODE_ENV must not be production"; exit 1;; esac
+node -e "process.exit(typeof localStorage === 'undefined' ? 0 : 1)" || { echo "node defines a global localStorage that shadows jsdom's: NODE_OPTIONS must carry --no-experimental-webstorage"; exit 1; }
 claude --version | grep -qF "$EXPECTED_CLAUDE_CODE_VERSION" || { echo "claude is not $EXPECTED_CLAUDE_CODE_VERSION: $(claude --version)"; exit 1; }
+[ "${DISABLE_AUTOUPDATER:-}" = 1 ] || { echo "DISABLE_AUTOUPDATER is not 1: '${DISABLE_AUTOUPDATER:-}'"; exit 1; }
 codex --version | grep -qF "$EXPECTED_CODEX_VERSION" || { echo "codex is not $EXPECTED_CODEX_VERSION: $(codex --version)"; exit 1; }
 gemini --version | grep -qF "$EXPECTED_GEMINI_CLI_VERSION" || { echo "gemini is not $EXPECTED_GEMINI_CLI_VERSION: $(gemini --version)"; exit 1; }
-opencode --version | grep -qxF "$EXPECTED_OPENCODE_VERSION" || { echo "opencode is not the pinned $EXPECTED_OPENCODE_VERSION: $(opencode --version)"; exit 1; }
+[ "$(opencode --version | sed -e 's/^opencode //' -e 's/^v//')" = "$EXPECTED_OPENCODE_VERSION" ] || { echo "opencode is not the pinned $EXPECTED_OPENCODE_VERSION: $(opencode --version)"; exit 1; }
+[ "$(gitleaks version | sed -e 's/^v//')" = "$EXPECTED_GITLEAKS_VERSION" ] || { echo "gitleaks is not the pinned $EXPECTED_GITLEAKS_VERSION: $(gitleaks version)"; exit 1; }
 java -version 2>&1 | head -1 | grep -qF "\"$EXPECTED_OPENJDK_MAJOR." || { echo "java is not OpenJDK $EXPECTED_OPENJDK_MAJOR: $(java -version 2>&1 | head -1)"; exit 1; }
-command -v kotlin-lsp >/dev/null || { echo "kotlin-lsp is not on the PATH"; exit 1; }
 ssh-keygen -t ed25519 -N "" -f /tmp/signing-key -q
 git init -q /tmp/probe; cd /tmp/probe
 git -c user.name=worker -c user.email=worker@invalid -c gpg.format=ssh -c user.signingkey=/tmp/signing-key -c commit.gpgsign=true commit -q --allow-empty -m "the image can sign"
@@ -285,12 +263,6 @@ symbol_from bash greeter.sh greet || failed="$failed bash"
 symbol_from markdown greeting.md Greeting || failed="$failed markdown"
 symbol_from yaml greeting.yaml greeting || failed="$failed yaml"
 test -z "$failed" || { echo "serena read no symbol in:$failed"; exit 1; }`
-
-// kotlinLspProbe: the Kotlin language server the toolchain probe finds on the
-// PATH starts, offline and from an empty HOME, as the worker uid, and answers
-// an LSP initialize with its capabilities before shutting down
-// (go-quicbaas#1746). The script arrives on stdin (kotlin-lsp-probe.py).
-const kotlinLspProbe = `python3 -`
 
 // serenaFixtures are the fixture repositories serenaLanguageServersProbe
 // reads, one per language.
@@ -414,30 +386,15 @@ printf "%s\n" 'module example.com/cgoheaders' '' 'go 1.21' > go.mod
 printf "%s\n" 'package main' '' '// #cgo pkg-config: libcrypto libusb-1.0' '// #include <openssl/aes.h>' '// #include <libusb-1.0/libusb.h>' 'import "C"' '' 'func main() { println(C.AES_BLOCK_SIZE, C.libusb_get_version().major) }' > main.go
 CGO_ENABLED=1 GOFLAGS=-mod=mod go run . || { echo "a cgo program including openssl/aes.h and libusb-1.0/libusb.h did not build"; exit 1; }`
 
-// npmBundledFloorsProbe proves the build's replacement of npm's own
-// brace-expansion and undici took (toolchain.mk's
-// NPM_BUNDLED_DEPENDENCY_FLOORS): every copy of each floored package under
-// npm's node_modules is at or above its floor, since the trivy gate reads
-// every copy. Then npm itself runs on the replacements: undici loads, and
-// `npm pack` expands a brace glob in "files" (minimatch, through
-// brace-expansion) to exactly the files it names.
-const npmBundledFloorsProbe = `modules="$(npm root -g)/npm/node_modules"
-for floor in $EXPECTED_NPM_BUNDLED_DEPENDENCY_FLOORS; do
-  name="${floor%@*}"; want="${floor##*@}"
-  copies="$(find "$modules" -path "*/node_modules/$name/package.json")"
-  [ -n "$copies" ] || { echo "npm bundles no $name"; exit 1; }
-  for manifest in $copies; do
-    have="$(node -p 'require(process.argv[1]).version' "$manifest")"
-    [ "$(printf '%s\n%s\n' "$want" "$have" | sort -V | head -n 1)" = "$want" ] || { echo "$manifest is $name $have, below the floor $want"; exit 1; }
-  done
+// npmAbsentProbe proves the image ships without npm. The agent CLIs and the
+// language servers run on node, which stays; npm, npx and corepack are only
+// build tools, removed in the agent-CLI layer after the last global install,
+// so npm's own node_modules (and the copies it bundles) are not in the image.
+const npmAbsentProbe = `for tool in npm npx corepack; do
+  if command -v "$tool" >/dev/null 2>&1; then echo "$tool is on the PATH: the image must not carry npm"; exit 1; fi
 done
-node -e 'require(process.argv[1])' "$modules/undici"
-mkdir -p /tmp/npmprobe; cd /tmp/npmprobe
-printf '%s\n' '{"name": "npmprobe", "version": "1.0.0", "files": ["*.{js,md}"]}' > package.json
-touch index.js notes.md left-out.txt
-packed="$(npm pack --dry-run --json)"
-case "$packed" in *'"index.js"'*'"notes.md"'*) ;; *) echo "npm pack did not expand *.{js,md}: $packed"; exit 1;; esac
-case "$packed" in *left-out.txt*) echo "npm pack packed a file *.{js,md} excludes: $packed"; exit 1;; esac`
+[ ! -e /usr/local/lib/node_modules/npm ] || { echo "/usr/local/lib/node_modules/npm is still in the image"; exit 1; }
+node -e "process.exit(0)" || { echo "node does not run"; exit 1; }`
 
 // installProofPackage is the package fullControlProbe installs to prove a
 // worker can install one. It must be a package the image does not carry, or

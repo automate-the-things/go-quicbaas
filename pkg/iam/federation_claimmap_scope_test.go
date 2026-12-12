@@ -174,7 +174,7 @@ func TestFederationTokenScopes_SkipsEmpty(t *testing.T) {
 // End-to-end: a JIT-provisioned federated login carries the scopes resolved from
 // its IdP claim->scope mappings on the FederationResult.
 func TestProcessAuthentication_ScopesGranted(t *testing.T) {
-	manager, _, _, _, _, _ := setupTestFederationManager(t)
+	manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
 	provider := createTestProvider("tenant1", "okta")
@@ -186,6 +186,7 @@ func TestProcessAuthentication_ScopesGranted(t *testing.T) {
 	provider.ClaimMappings.GroupScopeMappings = []GroupScopeMapping{
 		{Group: "platform-admins", Scope: "admin.write"},
 	}
+	provider = persistTestProvider(t, providerStorage, provider)
 
 	claims := map[string]interface{}{
 		"sub":            "scope-user",

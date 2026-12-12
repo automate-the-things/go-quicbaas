@@ -23,6 +23,7 @@ import (
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // GetKVStore returns a KVStore for the given shard backed by the qrdb SDK.
@@ -64,7 +65,7 @@ func newSDKKVStore(client *qrdbsdk.Client, shardID uint64) interfaces.KVStore {
 		shardID: shardID,
 	}
 	if g, ok := client.KV().(transport.GuardedKVClient); ok {
-		return &guardedSDKKVStore{sdkKVStore: base, guarded: g}
+		return &guardedSDKKVStore{sdkKVStore: base, guarded: g, tx: client.Transaction()}
 	}
 	return &base
 }
@@ -72,6 +73,12 @@ func newSDKKVStore(client *qrdbsdk.Client, shardID uint64) interfaces.KVStore {
 // Put stores a key-value pair through the SDK client.
 func (s *sdkKVStore) Put(ctx context.Context, key string, value []byte) error {
 	return s.client.KV().Put(ctx, key, value)
+}
+
+// ExecuteBatch applies ops as one atomic qrdb batch on this store's shard.
+func (s *sdkKVStore) ExecuteBatch(ctx context.Context, ops []transport.Op) error {
+	_, err := s.client.Batch().ExecuteBatch(ctx, ops)
+	return err
 }
 
 // guardedSDKKVStore carries the guarded verbs as EXPLICIT FORWARDS
@@ -90,12 +97,20 @@ func (s *sdkKVStore) Put(ctx context.Context, key string, value []byte) error {
 type guardedSDKKVStore struct {
 	sdkKVStore
 	guarded transport.GuardedKVClient
+	tx      transport.TransactionClient
 }
 
 // CompareAndSwap replaces key's value with next only while it still holds
 // expected, arbitrated in the store. An absent key is left absent.
 func (s *guardedSDKKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	return s.guarded.CompareAndSwap(ctx, key, expected, next)
+}
+
+// CommitIfCurrent commits puts in one go-qrdb transaction that applies only
+// while every guard key still holds its value. committed=false means a guard
+// no longer matched and nothing was written.
+func (s *guardedSDKKVStore) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
+	return orchestration.CommitIfCurrent(ctx, s.tx, guards, puts)
 }
 
 // PutIfAbsent stores value only when key is absent, arbitrated in the store.

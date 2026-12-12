@@ -107,7 +107,7 @@ quicbaas iam invite activate-piv --tenant acme-corp --token "$TOKEN" --cert piv.
 The certificate must chain to a root the server trusts, and the server's
 validation is authoritative. FIDO2 activation is not on the CLI.
 
-**Known gap:** MCP serves no invite tools while an owner ruling is pending, so
+**Known gap:** MCP serves no invite tools while a decision is pending, so
 on `--transport mcp` both verbs fail with the SDK's error. Use any other
 transport.
 
@@ -130,7 +130,7 @@ quicbaas iam tenant barrier status --tenant acme-corp
 printf '%s' "$PP" | quicbaas iam tenant barrier init --tenant acme-corp \
     --strategy passphrase --passphrase-stdin
 printf '%s' "$PP" | quicbaas iam tenant barrier unseal --tenant acme-corp --passphrase-stdin
-quicbaas iam tenant barrier unseal-share --tenant acme-corp
+printf '%s' "$SHARE" | quicbaas iam tenant barrier unseal-share --tenant acme-corp --share-stdin
 quicbaas iam tenant barrier officer status --tenant acme-corp
 ```
 

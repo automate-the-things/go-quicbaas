@@ -172,8 +172,8 @@ func TestSDLCBindingConverters_ReviewerSurvivesTheWire(t *testing.T) {
 			Login:          "codex",
 			TokenSecretRef: "sdlc/reviewer/go-luks2/token",
 			StatusContext:  "quicbaas/review",
-			Endpoint:       "http://gpu-host.internal:11434",
-			HostAffinity:   "gpu-host",
+			Endpoint:       "http://gpu-01.internal:11434",
+			HostAffinity:   "gpu-01",
 		},
 		Discovery: "poll",
 	}
@@ -257,5 +257,15 @@ func TestSDLCBindingConverters_SlotAppendsSurviveTheWire(t *testing.T) {
 	}
 	if empty := sdlcBindingFromProto(sdlcBindingToProto(&sdlc.ProjectBinding{ProjectID: "p2"})); empty.WorkerPromptAppend != "" || empty.Reviewer.PromptAppend != "" {
 		t.Fatalf("the converters invented an append: %+v", empty)
+	}
+}
+
+func TestSDLCHandler_ProfileSurvivesTheWire(t *testing.T) {
+	back := sdlcBindingFromProto(sdlcBindingToProto(&sdlc.ProjectBinding{ProjectID: "p1", Profile: "ai-native"}))
+	if back.Profile != "ai-native" {
+		t.Fatalf("profile = %q, want ai-native: a rebind through gRPC would drop it", back.Profile)
+	}
+	if empty := sdlcBindingFromProto(sdlcBindingToProto(&sdlc.ProjectBinding{ProjectID: "p2"})); empty.Profile != "" {
+		t.Fatalf("the converters invented a profile: %q", empty.Profile)
 	}
 }

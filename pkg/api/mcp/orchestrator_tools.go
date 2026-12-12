@@ -154,6 +154,10 @@ func (r *ToolRegistry) registerAgentTools() {
 					"enum":        []string{"default", "required", "none"},
 					"description": "Sandbox policy selector. Empty defers to the server-side SandboxPolicy. Optional.",
 				},
+				"sandboxed": map[string]interface{}{
+					"type":        "boolean",
+					"description": "Deprecated: use sandbox_mode, which takes precedence. true requires a sandbox. Optional.",
+				},
 				"host_affinity": map[string]interface{}{
 					"type":        "string",
 					"description": "Pin the session to a specific fleet node daemon by Name or Host. Optional.",
@@ -332,7 +336,7 @@ func (r *ToolRegistry) registerAgentTools() {
 	r.addTool(ToolDefinition{
 		Name: "quicbaas_orchestrator_spend_policy_set",
 		Description: "Replace a tenant's own spend limits. Limits with no windows make the tenant unmetered. " +
-			"The limits are stored and reported against the tenant's usage; admission does not enforce them yet.",
+			"The limits are stored, reported against the tenant's usage, and enforced at admission: while one of the tenant's windows is spent, every project of the tenant is deferred until it frees up.",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -760,10 +764,34 @@ func (r *ToolRegistry) registerAgentTools() {
 					"type":        "string",
 					"description": "High-level description of the work to be orchestrated",
 				},
+				"tenant_id": map[string]interface{}{
+					"type":        "string",
+					"description": "Tenant ID. Optional; defaults to the caller's tenant, and may name only it.",
+				},
 				"lead": agentRefSchema("The Agent or pool the lead runs as (optional; unset takes the project's default lead)."),
+				"lead_agent_id": map[string]interface{}{
+					"type":        "string",
+					"description": "Registered fleet node the lead is pinned to (optional)",
+				},
 				"project_id": map[string]interface{}{
 					"type":        "string",
 					"description": "Project ID to scope the orchestration job (optional)",
+				},
+				"poll_interval": map[string]interface{}{
+					"type":        "string",
+					"description": "How often the job's loop polls its work, as a Go duration such as 30s (optional)",
+				},
+				"workflow_name": map[string]interface{}{
+					"type":        "string",
+					"description": "Registered workflow the job runs (optional)",
+				},
+				"task_id": map[string]interface{}{
+					"type":        "string",
+					"description": "Task the job is an attempt at (optional)",
+				},
+				"attempt": map[string]interface{}{
+					"type":        "integer",
+					"description": "1-based ordinal of the attempt at task_id (optional)",
 				},
 				"max_iterations": map[string]interface{}{
 					"type":        "integer",
@@ -1535,6 +1563,14 @@ func (r *ToolRegistry) executeAgentSpawn(ctx context.Context, args map[string]in
 	if err != nil {
 		return nil, err
 	}
+	// Environment variables reach the agent host process, where they could
+	// select its credentials; MCP does not accept them.
+	if env, ok := args["env"]; ok && env != nil {
+		return nil, &orchestration.AgentServiceError{
+			Sentinel: orchestration.ErrInvalidInput,
+			Message:  "env is not accepted over MCP",
+		}
+	}
 
 	backend := getString(args, "backend")
 	agentID, poolID := getString(args, "agent_id"), getString(args, "pool_id")
@@ -1551,15 +1587,18 @@ func (r *ToolRegistry) executeAgentSpawn(ctx context.Context, args map[string]in
 	gpuRequired := getBool(args, "gpu_required")
 
 	req := &orchestration.SpawnSessionRequest{
-		AgentID:            agentID,
-		PoolID:             poolID,
-		Role:               orchestration.AgentRole(getString(args, "role")),
-		Backend:            backend,
-		ProjectID:          projectID,
-		Model:              getString(args, "model"),
-		SystemPrompt:       getString(args, "system_prompt"),
-		PromptAppend:       getString(args, "prompt_append"),
-		WorkDir:            getString(args, "work_dir"),
+		AgentID:      agentID,
+		PoolID:       poolID,
+		Role:         orchestration.AgentRole(getString(args, "role")),
+		Backend:      backend,
+		ProjectID:    projectID,
+		Model:        getString(args, "model"),
+		SystemPrompt: getString(args, "system_prompt"),
+		PromptAppend: getString(args, "prompt_append"),
+		WorkDir:      getString(args, "work_dir"),
+		// Deprecated in favour of sandbox_mode, which takes precedence; the
+		// SDK still sends it, so a spawn that set it is not silently unsandboxed.
+		Sandboxed:          getBool(args, "sandboxed"),
 		HostAffinity:       hostAffinity,
 		HostAffinityStrict: getBool(args, "host_affinity_strict"),
 		GpuRequired:        gpuRequired,
@@ -1626,14 +1665,25 @@ func (r *ToolRegistry) executeAgentSpawn(ctx context.Context, args map[string]in
 		return nil, err
 	}
 
-	return marshalResult(map[string]interface{}{
+	result := map[string]interface{}{
 		"session_id": resp.SessionID,
 		"backend":    resp.Backend,
 		"model":      resp.Model,
 		"tenant_id":  tenantID,
 		"persistent": req.Persistent,
 		"timestamp":  time.Unix(0, resp.Timestamp).Format(time.RFC3339Nano),
-	})
+	}
+	// What the SDK's SpawnSessionResponse reads, omitted when empty as there.
+	if resp.ContainerID != "" {
+		result["container_id"] = resp.ContainerID
+	}
+	if resp.ResolvedAgentID != "" {
+		result["resolved_agent_id"] = resp.ResolvedAgentID
+	}
+	if len(resp.Failovers) > 0 {
+		result["failovers"] = resp.Failovers
+	}
+	return marshalResult(result)
 }
 
 // executeAgentPrompt backs the quicbaas_orchestrator_prompt tool.
@@ -2020,6 +2070,12 @@ func (r *ToolRegistry) executeAgentHealth(ctx context.Context, args map[string]i
 	if err != nil {
 		return nil, err
 	}
+	// Health reports sessions, so it is bound to the caller's tenant like
+	// every other orchestrator tool: an unbound call is refused.
+	ctx, _, err = orchestratorTenantContext(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 
 	report, err := agentSvc.HealthCheck(ctx)
 	if err != nil {
@@ -2289,12 +2345,37 @@ func (r *ToolRegistry) executeOrchestratorStartJob(ctx context.Context, args map
 		return nil, api.NewRequiredFieldError("description")
 	}
 
+	// A workflow file is a path on the daemon's own filesystem, and loading
+	// it registers a workflow for the tenant. A network caller may not name
+	// one: register the workflow with the create_workflow tool and start the
+	// job by workflow_name.
+	if getString(args, "workflow_file") != "" {
+		return nil, &orchestration.AgentServiceError{
+			Sentinel: orchestration.ErrInvalidInput,
+			Message:  "workflow_file is not accepted over MCP; register the workflow with quicbaas_orchestrator_create_workflow and pass workflow_name",
+		}
+	}
+
+	// The job is the caller's tenant's: tenant_id may name only that tenant,
+	// as on get_job_status, and the service's tenant guard reads it off the
+	// context (go-quicbaas#1644).
+	ctx, tenantID, err := orchestratorTenantContext(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+
 	req := &orchestration.StartJobRequest{
+		TenantID:      tenantID,
 		Description:   description,
 		Lead:          getAgentRef(args, "lead"),
+		LeadAgentID:   getString(args, "lead_agent_id"),
 		ProjectID:     getString(args, "project_id"),
 		MaxIterations: getInt(args, "max_iterations"),
+		PollInterval:  getString(args, "poll_interval"),
+		WorkflowName:  getString(args, "workflow_name"),
 		Runner:        getString(args, "runner"),
+		TaskID:        getString(args, "task_id"),
+		Attempt:       getInt(args, "attempt"),
 		PromptAppend:  getString(args, "prompt_append"),
 	}
 
@@ -2351,6 +2432,7 @@ func (r *ToolRegistry) executeOrchestratorGetJobStatus(ctx context.Context, args
 		"session_ids":     jobStatus.SessionIDs,
 		"stage":           jobStatus.Stage,
 		"runner":          jobStatus.Runner,
+		"prompt_append":   jobStatus.PromptAppend,
 
 		// Provenance: the same facts the REST and gRPC job shapes carry.
 		// The domain types serialize themselves — a hand-rolled map per
@@ -2363,6 +2445,7 @@ func (r *ToolRegistry) executeOrchestratorGetJobStatus(ctx context.Context, args
 		"readmit_allowed": jobStatus.ReadmitAllowed,
 		"delivery":        jobStatus.Delivery,
 		"verification":    jobStatus.Verification,
+		"events":          jobStatus.Events,
 
 		"timestamp": time.Now().Format(time.RFC3339Nano),
 	}
@@ -2377,7 +2460,7 @@ func (r *ToolRegistry) executeOrchestratorGetJobStatus(ctx context.Context, args
 		status["source"] = jobStatus.Source
 	}
 
-	return marshalResult(status)
+	return marshalEntityResult(status)
 }
 
 // executeOrchestratorTaskBlock handles the quicbaas_orchestrator_task_block tool.
@@ -2809,6 +2892,9 @@ func (r *ToolRegistry) executeTaskSubmitArtifacts(ctx context.Context, args map[
 		return nil, err
 	}
 
+	if err := orchestration.RefuseReservedArtifacts(body.Artifacts); err != nil {
+		return nil, err
+	}
 	if err := agentSvc.SubmitTaskArtifacts(ctx, tenantID, taskID, body.Artifacts); err != nil {
 		return nil, err
 	}

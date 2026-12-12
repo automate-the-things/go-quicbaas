@@ -102,6 +102,8 @@ EOF
 # URL under STUB_DOWN or while the stub clock is before STUB_UP_AT, else 200.
 cat >"$tmp/bin/curl" <<'EOF'
 #!/bin/sh
+printf '%s\n' "$*" >>"$STUB_CALLS"
+[ -z "${STUB_CURL_ARGS:-}" ] || echo "$*" >>"$STUB_CURL_ARGS"
 limit=
 prev=
 for url; do
@@ -115,6 +117,7 @@ echo "${limit:?curl ran without --max-time}" >>"$STUB_LIMITS"
 }
 case $url in
 "${STUB_DOWN:-none}"*) printf 503 ;;
+*/api/v1/iam/login/piv) printf '{"access_token":"stub-token"}\n200' ;;
 *) if [ "$(cat "$STUB_CLOCK")" -lt "${STUB_UP_AT:-0}" ]; then printf 503; else printf 200; fi ;;
 esac
 EOF
@@ -135,6 +138,7 @@ chmod +x "$tmp/bin/clock" "$tmp/bin/advance" "$tmp/bin/timeout" \
 run_gate() {
 	: >"$tmp/sleeps"
 	: >"$tmp/limits"
+	: >"$tmp/calls"
 	echo 0 >"$tmp/clock"
 	PATH="$tmp/bin:$PATH" \
 		COMPOSE="$tmp/bin/compose -p stub -f stub.yml" \
@@ -143,6 +147,7 @@ run_gate() {
 		STUB_CLOCK="$tmp/clock" \
 		STUB_LIMITS="$tmp/limits" \
 		STUB_SLEEPS="$tmp/sleeps" \
+		STUB_CALLS="$tmp/calls" \
 		bash "$script" "$@" >"$tmp/out" 2>&1
 }
 
@@ -175,7 +180,7 @@ expect_timeout() {
 	fi
 }
 
-urls="http://test-node1:8080 http://test-node2:8080 http://test-node3:8080"
+urls="https://test-node1:8080 https://test-node2:8080 https://test-node3:8080"
 
 # (i) gRPC: test-node2's port 50051 never listens.
 expect_ready gRPC grpc
@@ -197,27 +202,68 @@ expect_ready Ollama ollama
 STUB_DOWN=ollama WAIT_TIMEOUT=10 expect_timeout Ollama 2 \
 	"✗ Timeout after 10s waiting for the local Ollama container" ollama
 
+# (iv-b) Raft leader: test-node2's /api/v1/health/ready never answers 200.
+expect_ready leader leader
+STUB_DOWN=test-node2:https://localhost:8080/api/v1/health/ready WAIT_TIMEOUT=6 expect_timeout leader 2 \
+	"✗ Timeout after 6s waiting for a raft leader on test-node1..3 (/api/v1/health/ready): 2/3 ready, not ready: test-node2" leader
+
 # (v) Cluster readiness: node 2 answers 503.
 # shellcheck disable=SC2086 # urls is a list of URLs.
 expect_ready "cluster nodes" ready "cluster nodes 1-3" 6 $urls
 # shellcheck disable=SC2086
-STUB_DOWN=http://test-node2 expect_timeout "cluster nodes" 2 \
-	"✗ Timeout after 6s waiting for cluster nodes 1-3 to report /api/v1/health/ready: HTTP status http://test-node1:8080=200 http://test-node2:8080=503 http://test-node3:8080=200" \
+STUB_DOWN=https://test-node2 expect_timeout "cluster nodes" 2 \
+	"✗ Timeout after 6s waiting for cluster nodes 1-3 to report /api/v1/health/ready: HTTP status https://test-node1:8080=200 https://test-node2:8080=503 https://test-node3:8080=200" \
 	ready "cluster nodes 1-3" 6 $urls
+# The nodes serve TLS only: with WAIT_STACK_CA set every probe verifies them
+# with that CA, and none turns verification off.
+# shellcheck disable=SC2086
+WAIT_STACK_CA=/stub/ca.crt expect_ready "cluster nodes TLS" ready "cluster nodes 1-3" 6 $urls
+got=$(grep -c -- '--cacert /stub/ca.crt' "$tmp/calls")
+[ "$got" = 3 ] || fail "cluster nodes TLS: $got probes passed --cacert /stub/ca.crt, want 3"
+if grep -q -e ' -k ' -e '--insecure' "$tmp/calls"; then
+	fail "cluster nodes TLS: a probe turned certificate verification off"
+fi
 
-# (vi) AddNode: no node accepts it.
+# (vi) AddNode: the fixture admin logs in with PIV, then AddNode carries the
+# bearer and node4's spki: identity; no node accepts it when all are down.
+NODE4_IDENTITY=spki:0123abcd
+WAIT_STACK_ADMIN_CERT=/stub/admin.crt
+WAIT_STACK_ADMIN_KEY=/stub/admin.key
+export NODE4_IDENTITY WAIT_STACK_ADMIN_CERT WAIT_STACK_ADMIN_KEY
 # shellcheck disable=SC2086
-expect_ready AddNode add-node 6 $urls
-grep -q 'AddNode accepted by http://test-node1:8080' "$tmp/out" || fail "AddNode ready: the accepting node is not named"
+WAIT_STACK_CA=/stub/ca.crt expect_ready AddNode add-node 6 $urls
+grep -q 'AddNode accepted by https://test-node1:8080' "$tmp/out" || fail "AddNode ready: the accepting node is not named"
+grep -q -- '--cacert /stub/ca.crt --cert /stub/admin.crt --key /stub/admin.key -X POST .*https://test-node1:8080/api/v1/iam/login/piv$' "$tmp/calls" ||
+	fail "AddNode ready: no PIV login with the fixture admin certificate"
+grep -q -- '--cacert /stub/ca.crt -X POST .*-H Authorization: Bearer stub-token .*"identity":"spki:0123abcd".*https://test-node1:8080/api/v1/cluster/nodes$' "$tmp/calls" ||
+	fail "AddNode ready: AddNode did not carry the bearer token and node4's identity"
+if grep -q 'stub-token' "$tmp/out"; then
+	fail "AddNode ready: the access token was printed"
+fi
 # shellcheck disable=SC2086
-STUB_DOWN=http://test-node expect_timeout AddNode 2 \
-	"✗ Timeout after 6s waiting for a node to accept AddNode for node4: HTTP status http://test-node1:8080=503" \
+STUB_DOWN=https://test-node expect_timeout AddNode 2 \
+	"✗ Timeout after 6s waiting for a node to accept AddNode for node4: HTTP status https://test-node1:8080=login:503 https://test-node2:8080=login:503" \
 	add-node 6 $urls
+# Without node4's identity or the admin credential the gate refuses to start.
+for var in NODE4_IDENTITY WAIT_STACK_ADMIN_CERT WAIT_STACK_ADMIN_KEY; do
+	status=0
+	(
+		eval "$var="
+		# shellcheck disable=SC2086
+		run_gate add-node 6 $urls
+	) || status=$?
+	[ "$status" = 1 ] || fail "AddNode without $var: exit $status, want 1"
+	grep -qF "add-node: $var is not set" "$tmp/out" || fail "AddNode without $var: no message naming it"
+	[ ! -s "$tmp/calls" ] || fail "AddNode without $var: a request was sent"
+done
 
 # (vii) node4 readiness.
-STUB_DOWN=http://test-node4 expect_timeout node4 3 \
-	"✗ Timeout after 9s waiting for node4 to report /api/v1/health/ready: HTTP status http://test-node4:8080=503" \
-	ready node4 9 http://test-node4:8080
+STUB_DOWN=https://test-node4 expect_timeout node4 3 \
+	"✗ Timeout after 9s waiting for node4 to report /api/v1/health/ready: HTTP status https://test-node4:8080=503" \
+	ready node4 9 https://test-node4:8080
+WAIT_STACK_CA=/stub/ca.crt expect_ready "node4 TLS" ready node4 9 https://test-node4:8080
+grep -q -- '--cacert /stub/ca.crt .*https://test-node4:8080/api/v1/health/ready$' "$tmp/calls" ||
+	fail "node4 TLS: the readiness probe did not pass --cacert /stub/ca.crt"
 
 # expect_clock LABEL CLOCK LIMITS: the gate just run ended at stub time CLOCK,
 # and its probe calls received LIMITS, in order, each no more than the time
@@ -233,8 +279,8 @@ expect_clock() {
 # probes: node 1 answers after 5s, node 2's call gets the 1s left and is cut,
 # and node 3 is not called once no time is left.
 # shellcheck disable=SC2086
-STUB_DOWN=http://test-node2 STUB_PROBE_SECS=5 expect_timeout "slow nodes" 0 \
-	"✗ Timeout after 6s waiting for cluster nodes 1-3 to report /api/v1/health/ready: HTTP status http://test-node1:8080=200 http://test-node2:8080=000 http://test-node3:8080=000" \
+STUB_DOWN=https://test-node2 STUB_PROBE_SECS=5 expect_timeout "slow nodes" 0 \
+	"✗ Timeout after 6s waiting for cluster nodes 1-3 to report /api/v1/health/ready: HTTP status https://test-node1:8080=200 https://test-node2:8080=000 https://test-node3:8080=000" \
 	ready "cluster nodes 1-3" 6 $urls
 expect_clock "slow nodes" 6 "5 1"
 STUB_PROBE_SECS=3 WAIT_TIMEOUT=4 expect_timeout "slow gRPC" 0 \
@@ -244,14 +290,14 @@ expect_clock "slow gRPC" 4 "4 1"
 # (ix) A probe that would succeed only after the deadline is a timeout: node4
 # answers 200 from 7s, the second probe gets the 1s left and is cut at 6s.
 STUB_UP_AT=7 STUB_PROBE_SECS=2 expect_timeout "late node4" 1 \
-	"✗ Timeout after 6s waiting for node4 to report /api/v1/health/ready: HTTP status http://test-node4:8080=000" \
-	ready node4 6 http://test-node4:8080
+	"✗ Timeout after 6s waiting for node4 to report /api/v1/health/ready: HTTP status https://test-node4:8080=000" \
+	ready node4 6 https://test-node4:8080
 grep -qF '[2s] waiting for node4' "$tmp/out" || fail "late node4: the wait line does not print the elapsed 2s"
 expect_clock "late node4" 6 "5 1"
 # A call that overruns its limit and answers 200 at 8s is still a timeout.
 STUB_OVERRUN=99 STUB_PROBE_SECS=8 expect_timeout "overrun node4" 0 \
-	"✗ Timeout after 6s waiting for node4 to report /api/v1/health/ready: HTTP status http://test-node4:8080=200" \
-	ready node4 6 http://test-node4:8080
+	"✗ Timeout after 6s waiting for node4 to report /api/v1/health/ready: HTTP status https://test-node4:8080=200" \
+	ready node4 6 https://test-node4:8080
 
 # (x) Probes that succeed in time print ready with the real elapsed time.
 status=0
@@ -269,6 +315,21 @@ run_gate bogus || status=$?
 status=0
 run_gate ready node4 || status=$?
 [ "$status" = 2 ] || fail "ready without URLs: exit $status, want 2"
+
+# (xi-b) A TLS stack publishes its CA in QUICBAAS_INTEGRATION_CA_FILE: every
+# HTTP probe verifies the nodes against it with --cacert.
+: >"$tmp/curl-args"
+status=0
+QUICBAAS_INTEGRATION_CA_FILE="$tmp/ca.crt" STUB_CURL_ARGS="$tmp/curl-args" \
+	run_gate ready "cluster nodes 1-3" 6 $urls || status=$?
+[ "$status" = 0 ] || fail "TLS ready: exit $status, want 0; output: $(tail -n 2 "$tmp/out")"
+[ -s "$tmp/curl-args" ] || fail "TLS ready: curl never ran"
+while IFS= read -r args; do
+	case $args in
+	*"--cacert $tmp/ca.crt"*) ;;
+	*) fail "TLS ready: curl ran without --cacert: $args" ;;
+	esac
+done <"$tmp/curl-args"
 
 # (xii) Every Makefile call stops its target when the gate times out: each is
 # followed by `|| exit 1` or is the condition of an `if !` that exits 1.
