@@ -2045,6 +2045,12 @@ func (s *Server) startService() error {
 		s.qrdbClient = newNodeBackedShardedClient(node)
 		s.logger.Info("qrdb ShardedClient backed by real qrdb engine node")
 
+		// Cluster members trust each other's platform CA as a client CA:
+		// publish this node's bundle for the other members' listeners.
+		if s.isClusterMode() {
+			go s.runClusterClientCAPublisher()
+		}
+
 		// Populate s.ceremonyServices from the node's services so that the
 		// gRPC barrier/ceremony adapters and REST /api/v1/init/* routes can
 		// resolve the barrier and ceremony service without re-building the
@@ -2194,6 +2200,10 @@ func (s *Server) startService() error {
 	// at which point AttestContainer stops returning the typed
 	// not-configured error. This mirrors the DANE publisher seam above.
 	builder = builder.WithAttestationTrustAnchors(s.opts.attestationTrustAnchors)
+	builder = builder.WithAttestationVerifier(s.opts.attestationVerifier)
+	if s.opts.attestationVerifier != nil {
+		s.logger.Info("Attestation verifier attached to service builder: the Verifier verbs delegate to it")
+	}
 	if s.opts.containerAttestor != nil {
 		builder = builder.WithContainerAttestor(s.opts.containerAttestor)
 		s.logger.Info("Container attestor attached to service builder")

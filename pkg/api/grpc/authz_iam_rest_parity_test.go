@@ -50,6 +50,16 @@ var iamRESTParityGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/WithdrawConsent":  sharedGrant("/quicbaas.iam.v1.IAMService/WithdrawConsent"),
 	"/quicbaas.iam.v1.IAMService/GetConsent":       sharedGrant("/quicbaas.iam.v1.IAMService/GetConsent"),
 	"/quicbaas.iam.v1.IAMService/ListUserConsents": sharedGrant("/quicbaas.iam.v1.IAMService/ListUserConsents"),
+	// POST /api/v1/admin/assignments/
+	"/quicbaas.iam.v1.IAMService/CreateAdminAssignment": {"roles", "assign"},
+	// GET /api/v1/admin/assignments/{assignment_id}
+	"/quicbaas.iam.v1.IAMService/GetAdminAssignment": {"roles", "read"},
+	// PUT /api/v1/admin/assignments/{assignment_id}
+	"/quicbaas.iam.v1.IAMService/UpdateAdminAssignment": {"roles", "assign"},
+	// DELETE /api/v1/admin/assignments/{assignment_id}
+	"/quicbaas.iam.v1.IAMService/DeleteAdminAssignment": {"roles", "unassign"},
+	// GET /api/v1/admin/assignments/
+	"/quicbaas.iam.v1.IAMService/ListAdminAssignments": {"roles", "list"},
 	// POST .../users/{user_id}/gdpr/export has a REST route, but
 	// RequestExport is a deliberate exception: it stays unmapped on gRPC
 	// because the request starts export generation in the background with
@@ -109,25 +119,14 @@ func TestIAMGRPCRequestExportRefusedForTenantsCreate(t *testing.T) {
 	assert.Empty(t, authz.asked, "the authorizer must not be asked")
 }
 
-// TestIAMGRPCTenantUncheckedVerbsStayRefused pins the delegated-admin
-// assignment verbs, CheckAdminPermission, EndImpersonation,
-// GetActiveImpersonations, GetExportStatus, CancelDeletion and
-// GetDeletionStatus as unmapped and not public. Each handler looks its object
+// TestIAMGRPCTenantUncheckedVerbsStayRefused pins CheckAdminPermission,
+// EndImpersonation, GetActiveImpersonations, GetExportStatus, CancelDeletion
+// and GetDeletionStatus as unmapped and not public. Each handler looks its object
 // up by ID with no tenant check, so no grant is copied onto it: a caller
 // holding the REST route's grant is still refused, before the authorizer is
 // asked anything.
 func TestIAMGRPCTenantUncheckedVerbsStayRefused(t *testing.T) {
 	restGrants := map[string]string{
-		// POST /api/v1/admin/assignments/
-		"/quicbaas.iam.v1.IAMService/CreateAdminAssignment": "roles:assign",
-		// GET /api/v1/admin/assignments/{assignment_id}
-		"/quicbaas.iam.v1.IAMService/GetAdminAssignment": "roles:read",
-		// PUT /api/v1/admin/assignments/{assignment_id}
-		"/quicbaas.iam.v1.IAMService/UpdateAdminAssignment": "roles:assign",
-		// DELETE /api/v1/admin/assignments/{assignment_id}
-		"/quicbaas.iam.v1.IAMService/DeleteAdminAssignment": "roles:unassign",
-		// GET /api/v1/admin/assignments/
-		"/quicbaas.iam.v1.IAMService/ListAdminAssignments": "roles:list",
 		// POST /api/v1/admin/check-permission
 		"/quicbaas.iam.v1.IAMService/CheckAdminPermission": "permissions:resolve",
 		// POST /api/v1/admin/impersonation/{session_id}/end

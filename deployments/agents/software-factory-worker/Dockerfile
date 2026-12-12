@@ -161,22 +161,27 @@ ARG GO_TOOL_DEPENDENCY_FLOORS
 
 # DEVCACHE_GOPROXY is the fleet's Go module cache
 # (../handbook/software/conventions/devops.md section 2a). NO DEFAULT, and
-# NEVER an ENV: unset (the common case away from the fleet) must build exactly
-# as it did before the cache existed, and a value here would outlive the RUN
-# that needs it. It is turned into GOPROXY for the one RUN below that runs
-# `go install` / `go get` / `go build`, and nowhere else.
-ARG DEVCACHE_GOPROXY
-
+# NEVER a build arg or an ENV: a build arg is recorded with its value in the
+# image history, and unset (the common case away from the fleet) must build
+# exactly as it did before the cache existed. It arrives as the BuildKit
+# secret devcache_goproxy, passed only when set, and is turned into GOPROXY
+# for the one RUN below that runs `go install` / `go get` / `go build`, and
+# nowhere else.
 ENV CGO_ENABLED=0 GOBIN=/toolchain/bin
 
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_goproxy \
+    set -eux; \
     if [ -z "${GOLANGCI_VERSION:-}" ] || [ -z "${GOSEC_VERSION:-}" ] || [ -z "${GOVULNCHECK_VERSION:-}" ] || [ -z "${ACTIONLINT_VERSION:-}" ] || [ -z "${GOPLS_VERSION:-}" ] || [ -z "${GO_TOOL_DEPENDENCY_FLOORS:-}" ] || [ -z "${PROTOC_GEN_GO_VERSION:-}" ] || [ -z "${PROTOC_GEN_GO_GRPC_VERSION:-}" ]; then \
         echo "GOLANGCI_VERSION, GOSEC_VERSION, GOVULNCHECK_VERSION, ACTIONLINT_VERSION, GOPLS_VERSION, GO_TOOL_DEPENDENCY_FLOORS, PROTOC_GEN_GO_VERSION and PROTOC_GEN_GO_GRPC_VERSION are required build arguments." >&2; \
         echo "Build with 'make build-worker-image', which passes the Makefile's pins." >&2; \
         exit 1; \
     fi; \
+    { set +x; } 2>/dev/null; \
+    DEVCACHE_GOPROXY="$(cat /run/secrets/devcache_goproxy 2>/dev/null || :)"; \
     GOPROXY="${DEVCACHE_GOPROXY:+${DEVCACHE_GOPROXY%/}|https://proxy.golang.org|direct}"; \
     [ -z "${GOPROXY}" ] || export GOPROXY; \
+    unset DEVCACHE_GOPROXY; \
+    set -x; \
     go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_VERSION}"; \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
     go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"; \
@@ -730,7 +735,8 @@ RUN set -eux; \
 # `typescript` from its own prefix, where this install puts it.
 #
 # DEVCACHE_NPM_REGISTRY: the fleet's npm cache (devops.md section 2a). NO
-# DEFAULT and NEVER an ENV, for the same reason as the Go caches above.
+# DEFAULT and NEVER a build arg or an ENV, for the same reason as the Go
+# caches above: it arrives as the BuildKit secret devcache_npm_registry.
 # devcache-env (installed earlier in this stage) sets npm_config_registry
 # only when it is set and the cache answers; unset or unreachable, npm keeps
 # its own default registry. It is eval'd in every RUN that installs from npm.
@@ -746,15 +752,19 @@ ARG TYPESCRIPT_VERSION
 ARG TYPESCRIPT_LANGUAGE_SERVER_VERSION
 ARG BASH_LANGUAGE_SERVER_VERSION
 ARG YAML_LANGUAGE_SERVER_VERSION
-ARG DEVCACHE_NPM_REGISTRY
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -eux; \
     for pin in NPM_VERSION PYRIGHT_VERSION TYPESCRIPT_VERSION TYPESCRIPT_LANGUAGE_SERVER_VERSION BASH_LANGUAGE_SERVER_VERSION YAML_LANGUAGE_SERVER_VERSION; do \
         if [ -z "$(printenv "$pin")" ]; then \
             echo "$pin is a required build argument. Build with 'make build-worker-image', which passes the repository's pins." >&2; \
             exit 1; \
         fi; \
     done; \
+    { set +x; } 2>/dev/null; \
+    DEVCACHE_NPM_REGISTRY="$(cat /run/secrets/devcache_npm_registry 2>/dev/null || :)"; export DEVCACHE_NPM_REGISTRY; \
     eval "$(devcache-env)"; \
+    unset DEVCACHE_NPM_REGISTRY; \
+    set -x; \
     npm install -g "npm@${NPM_VERSION}"; \
     test "$(npm --version)" = "${NPM_VERSION}"; \
     npm install -g --prefix /opt/serena/language-servers \
@@ -805,16 +815,28 @@ RUN set -eux; \
 # prebuilt as the @lydell/node-pty-linux-* platform package. The npm and language-server installs
 # above need none either; the only script in their tree is fsevents, which is
 # macOS-only and never installed here.
+#
+# THE ABSENCE CHECK FORGETS THE SHELL'S COMMAND HASH FIRST. This RUN's shell
+# (dash) ran npm above and remembers /usr/local/bin/npm; dash's `command -v`
+# answers from that table without looking at the file, so after the removal
+# it still names the deleted path. `hash -r` empties the table, and the check
+# then searches the PATH as a fresh shell would. A tool it still finds is
+# printed with its file and the Debian package that owns it, if any.
 ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
 ARG GEMINI_CLI_VERSION
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -eux; \
     if [ -z "${CLAUDE_CODE_VERSION:-}" ] || [ -z "${CODEX_VERSION:-}" ] || [ -z "${GEMINI_CLI_VERSION:-}" ]; then \
         echo "CLAUDE_CODE_VERSION, CODEX_VERSION and GEMINI_CLI_VERSION are required build arguments." >&2; \
         echo "Build with 'make build-worker-image', which passes the Makefile's pins." >&2; \
         exit 1; \
     fi; \
+    { set +x; } 2>/dev/null; \
+    DEVCACHE_NPM_REGISTRY="$(cat /run/secrets/devcache_npm_registry 2>/dev/null || :)"; export DEVCACHE_NPM_REGISTRY; \
     eval "$(devcache-env)"; \
+    unset DEVCACHE_NPM_REGISTRY; \
+    set -x; \
     npm install -g --allow-scripts="@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
         "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" \
         "@google/gemini-cli@${GEMINI_CLI_VERSION}"; \
@@ -824,8 +846,14 @@ RUN set -eux; \
     gemini --version; \
     rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /root/.npm /root/.cache/node; \
     rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack; \
+    hash -r; \
     for tool in npm npx corepack; do \
-        if command -v "$tool" >/dev/null 2>&1; then echo "$tool is still on the PATH after its removal" >&2; exit 1; fi; \
+        if found="$(command -v "$tool")"; then \
+            echo "$tool is still on the PATH after its removal: $found" >&2; \
+            ls -l "$found" >&2 || :; \
+            dpkg -S "$(readlink -f "$found")" >&2 || :; \
+            exit 1; \
+        fi; \
     done; \
     node --version; \
     claude --version
@@ -898,6 +926,57 @@ RUN set -eux; \
     install -m 0755 "/tmp/$dir/bin/gh" /usr/local/bin/gh; \
     rm -rf "/tmp/$tarball" "/tmp/$dir"; \
     gh --version | head -n 1 | grep -qF "gh version ${GH_VERSION#v} "
+
+# GITLEAKS, the credential scanner the ai-native diff guard runs on every pushed
+# diff inside this image (pkg/sdlc/diff_guard.go; a missing scanner parks the
+# task). FROM THE RELEASE TARBALL, as gh above: the version and each
+# architecture's SHA-256 are the repository's pins (pkg/version/toolchain.mk:
+# GITLEAKS_VERSION, GITLEAKS_SHA256_*), the version CI runs, taken from the
+# release's gitleaks_<version>_checksums.txt and passed in with no default
+# here. The digest is CHECKED.
+ARG GITLEAKS_VERSION
+ARG GITLEAKS_SHA256_X86_64
+ARG GITLEAKS_SHA256_AARCH64
+RUN set -eux; \
+    if [ -z "${GITLEAKS_VERSION:-}" ] || [ -z "${GITLEAKS_SHA256_X86_64:-}" ] || [ -z "${GITLEAKS_SHA256_AARCH64:-}" ]; then \
+        echo "GITLEAKS_VERSION, GITLEAKS_SHA256_X86_64 and GITLEAKS_SHA256_AARCH64 are required build arguments." >&2; \
+        echo "Build with 'make build-worker-image', which passes the repository's pins." >&2; \
+        exit 1; \
+    fi; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+        x86_64) platform="linux_x64"; sum="$GITLEAKS_SHA256_X86_64" ;; \
+        aarch64) platform="linux_arm64"; sum="$GITLEAKS_SHA256_AARCH64" ;; \
+        *) echo "no pinned gitleaks release for $arch" >&2; exit 1 ;; \
+    esac; \
+    tarball="gitleaks_${GITLEAKS_VERSION#v}_${platform}.tar.gz"; \
+    curl -fsSL -o "/tmp/$tarball" "https://github.com/gitleaks/gitleaks/releases/download/${GITLEAKS_VERSION}/$tarball"; \
+    mkdir -p /tmp/gitleaks; \
+    echo "$sum  /tmp/$tarball" | sha256sum -c -; \
+    tar -xzf "/tmp/$tarball" -C "/tmp/gitleaks" gitleaks; \
+    install -m 0755 /tmp/gitleaks/gitleaks /usr/local/bin/gitleaks; \
+    rm -rf "/tmp/$tarball" /tmp/gitleaks; \
+    test "$(gitleaks version | sed -e 's/^v//')" = "${GITLEAKS_VERSION#v}"
+
+# THE GUARD'S OWN GITLEAKS CONFIG (image.go GitleaksGuardDir). The pushed-diff
+# guard passes --config and --gitleaks-ignore-path from here and scans with
+# this directory as its source, so a .gitleaks.toml or .gitleaksignore in the
+# worker's checkout is never read. gitleaks.toml extends gitleaks' built-in
+# rules and allowlists nothing; .gitleaksignore is empty. Root-owned, written
+# here because the image builds from an empty context. The build proves the
+# config parses.
+COPY <<'GITLEAKS_GUARD_TOML' /etc/quicbaas/gitleaks/gitleaks.toml
+# The ai-native pushed-diff guard's gitleaks configuration: the built-in
+# rules, nothing allowlisted.
+[extend]
+useDefault = true
+GITLEAKS_GUARD_TOML
+RUN set -eux; \
+    : > /etc/quicbaas/gitleaks/.gitleaksignore; \
+    chown -R root:root /etc/quicbaas/gitleaks; \
+    chmod 0755 /etc/quicbaas /etc/quicbaas/gitleaks; \
+    chmod 0644 /etc/quicbaas/gitleaks/gitleaks.toml /etc/quicbaas/gitleaks/.gitleaksignore; \
+    gitleaks dir --no-banner --exit-code 1 --config /etc/quicbaas/gitleaks/gitleaks.toml --gitleaks-ignore-path /etc/quicbaas/gitleaks /etc/quicbaas/gitleaks
 
 # RUBY-LSP, Ruby's language server: a gem, installed against Debian's ruby at
 # its pin (toolchain.mk RUBY_LSP_VERSION), into /usr/local/bin where serena
@@ -1353,6 +1432,7 @@ ARG GOPLS_VERSION
 ARG ACTIONLINT_VERSION
 ARG OPENCODE_VERSION
 ARG GH_VERSION
+ARG GITLEAKS_VERSION
 ARG PROTOC_VERSION
 ARG PROTOC_GEN_GO_VERSION
 ARG PROTOC_GEN_GO_GRPC_VERSION
@@ -1377,6 +1457,7 @@ LABEL org.opencontainers.image.title="QuicBaaS Software Factory Worker" \
       io.quicbaas.worker.shellcheck.version="${SHELLCHECK_VERSION}" \
       io.quicbaas.worker.opencode.version="${OPENCODE_VERSION}" \
       io.quicbaas.worker.gh.version="${GH_VERSION}" \
+      io.quicbaas.worker.gitleaks.version="${GITLEAKS_VERSION}" \
       io.quicbaas.worker.protoc.version="${PROTOC_VERSION}" \
       io.quicbaas.worker.protoc-gen-go.version="${PROTOC_GEN_GO_VERSION}" \
       io.quicbaas.worker.protoc-gen-go-grpc.version="${PROTOC_GEN_GO_GRPC_VERSION}" \
