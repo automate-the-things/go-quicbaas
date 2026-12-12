@@ -1,0 +1,17 @@
+# gitleaks configuration: the default rules, plus narrowly scoped
+# allowlists for test fixtures that only look like secrets.
+
+[extend]
+useDefault = true
+
+# KMS key IDs in the xkms backend's table tests have the shape
+# <backend>:<key-type>:<algorithm>:<name>, e.g.
+# "software:secret:chacha20-poly1305:my-key". generic-api-key reads the
+# "secret:" segment as an assignment and the rest as its value. They are
+# identifiers, not key material. Both the file and the line shape must match.
+[[allowlists]]
+description = "KMS key-ID fixtures in pkg/kms tests"
+condition = "AND"
+paths = ['''^pkg/kms/algorithms_test\.go$''']
+regexTarget = "line"
+regexes = ['''^\s*\{config\.BackendType\w+, "[\w-]+", "[A-Z0-9-]+", "(software|tpm2|pkcs11):(secret|encryption):[a-z0-9-]+:[\w-]+"\},$''']
