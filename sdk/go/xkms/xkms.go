@@ -508,6 +508,10 @@ const (
 var (
 	New         = xkmssdk.New
 	NewEmbedded = xkmssdk.NewEmbedded
+	// Get returns the process-global go-xkms service a started QuicBaaS
+	// server composed, with its configured backends (a device backend such
+	// as avr included).
+	Get = xkmssdk.Get
 )
 
 // Attested-peer verification primitive (go-xkms#273): a TPM quote from a
