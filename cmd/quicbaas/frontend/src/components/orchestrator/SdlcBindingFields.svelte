@@ -377,6 +377,22 @@
         bind:value={binding.maxReviewRounds}
       />
     </div>
+    <div>
+      <label class="label py-1" for="{idPrefix}-sdlc-open-pr-cap">
+        <span class="label-text text-xs">Open-PR Cap</span>
+      </label>
+      <input
+        id="{idPrefix}-sdlc-open-pr-cap"
+        type="number"
+        min="1"
+        step="1"
+        required
+        class="input input-bordered input-sm w-full"
+        placeholder="Required: max non-draft PRs open"
+        title="The most non-draft pull requests this repository may have open at once; verified work waits in its branch while the count is at the cap."
+        bind:value={binding.openPRCap}
+      />
+    </div>
   </div>
 
   <label
