@@ -326,3 +326,158 @@ func TestNodeAuditLogger_Close_DoesNotCloseSharedSink(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, total)
 }
+
+// queryFailingSink is a NodeAuditLogger whose Query always fails; every
+// other method is the embedded ring buffer's.
+type queryFailingSink struct {
+	qrdbsdk.NodeAuditLogger
+}
+
+func (queryFailingSink) Query(context.Context, qrdbsdk.NodeAuditFilter) (*qrdbsdk.NodeAuditPage, error) {
+	return nil, errors.New("chain unreadable")
+}
+
+// TestNodeAuditLogger_Query_SinkErrorIsReturned proves a sink read failure
+// reaches the caller of Query and GetEvent instead of an empty result.
+func TestNodeAuditLogger_Query_SinkErrorIsReturned(t *testing.T) {
+	l := NewNodeAuditLogger(queryFailingSink{qrdbsdk.NewAuditRingBuffer(10)})
+
+	events, total, err := l.Query(context.Background(), &AuditFilter{TenantID: "t1"})
+	require.Error(t, err)
+	assert.Nil(t, events)
+	assert.Zero(t, total)
+
+	got, err := l.GetEvent(context.Background(), "t1", "any")
+	require.Error(t, err)
+	assert.Nil(t, got)
+	var notFound *AuditEventNotFoundError
+	assert.False(t, errors.As(err, &notFound), "a read failure is not a not-found")
+}
+
+// TestNodeAuditLogger_Query_NilFilterTimeRangeAndPaging covers a nil
+// filter, the time window mapped onto the chain filter, the default page
+// size and an offset past the end.
+func TestNodeAuditLogger_Query_NilFilterTimeRangeAndPaging(t *testing.T) {
+	l := newTestNodeAuditLogger()
+	ctx := context.Background()
+	base := time.Now().Add(-time.Hour).UTC()
+	for i := 0; i < 3; i++ {
+		require.NoError(t, l.Log(ctx, &AuditEvent{
+			TenantID:  "t1",
+			Timestamp: base.Add(time.Duration(i) * time.Minute),
+			Action:    "read",
+			Outcome:   AuditOutcomeSuccess,
+		}))
+	}
+
+	all, total, err := l.Query(ctx, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 3, total)
+	assert.Len(t, all, 3)
+
+	start := base.Add(30 * time.Second)
+	end := base.Add(90 * time.Second)
+	windowed, total, err := l.Query(ctx, &AuditFilter{TenantID: "t1", StartTime: &start, EndTime: &end})
+	require.NoError(t, err)
+	assert.Equal(t, 1, total)
+	require.Len(t, windowed, 1)
+	assert.True(t, windowed[0].Timestamp.Equal(base.Add(time.Minute)))
+
+	past, total, err := l.Query(ctx, &AuditFilter{TenantID: "t1", Offset: 5})
+	require.NoError(t, err)
+	assert.Equal(t, 3, total)
+	assert.Empty(t, past)
+}
+
+// TestNodeAuditLogger_RoundTrip_EveryActorField proves every actor,
+// resource and request field survives the trip through the node chain.
+func TestNodeAuditLogger_RoundTrip_EveryActorField(t *testing.T) {
+	l := newTestNodeAuditLogger()
+	ctx := context.Background()
+	event := &AuditEvent{
+		TenantID:  "t1",
+		EventType: AuditEventAuthentication,
+		Category:  AuditCategoryAuthentication,
+		Action:    "login",
+		Outcome:   AuditOutcomeSuccess,
+		Actor: &AuditActor{
+			UserID:                "u1",
+			Username:              "alice",
+			Email:                 "alice@example.com",
+			SessionID:             "s1",
+			ClientID:              "c1",
+			ImpersonatingUserID:   "u2",
+			ImpersonatingUsername: "bob",
+			ServiceIdentity:       "spiffe://example.org/svc",
+			JTI:                   "jti-1",
+			Scopes:                []string{"read", "write"},
+			Roles:                 []string{"admin", "auditor"},
+		},
+		Resource:               &AuditResource{Type: "user", ID: "u9", Name: "carol"},
+		Details:                map[string]interface{}{"reason": "test"},
+		IPAddress:              "192.0.2.1",
+		UserAgent:              "agent/1",
+		ImpersonationSessionID: "imp-1",
+		CorrelationID:          "corr-1",
+	}
+	require.NoError(t, l.Log(ctx, event))
+
+	got, err := l.GetEvent(ctx, "t1", event.ID)
+	require.NoError(t, err)
+	assert.Equal(t, *event.Actor, *got.Actor)
+	assert.Equal(t, *event.Resource, *got.Resource)
+	assert.Equal(t, "test", got.Details["reason"])
+	assert.Equal(t, event.IPAddress, got.IPAddress)
+	assert.Equal(t, event.UserAgent, got.UserAgent)
+	assert.Equal(t, event.ImpersonationSessionID, got.ImpersonationSessionID)
+	assert.Equal(t, event.CorrelationID, got.CorrelationID)
+	assert.Equal(t, event.EventType, got.EventType)
+	assert.Equal(t, event.Category, got.Category)
+}
+
+// TestToNodeAuditEvent_ActorFallbacks proves the chain actor falls back
+// from user ID to username to client ID, and a resource without an ID
+// keeps only its type.
+func TestToNodeAuditEvent_ActorFallbacks(t *testing.T) {
+	byName := toNodeAuditEvent(&AuditEvent{Actor: &AuditActor{Username: "alice"}, Resource: &AuditResource{Type: "tenant"}})
+	assert.Equal(t, "alice", byName.Actor)
+	assert.Equal(t, "tenant", byName.Resource)
+	assert.Empty(t, byName.Role)
+
+	byClient := toNodeAuditEvent(&AuditEvent{Actor: &AuditActor{ClientID: "c1"}})
+	assert.Equal(t, "c1", byClient.Actor)
+	assert.Empty(t, byClient.Resource)
+
+	noActor := toNodeAuditEvent(&AuditEvent{})
+	assert.Empty(t, noActor.Actor)
+}
+
+// TestFromNodeAuditEvent_RoleAndIDFallbacks covers a sink-native event: the
+// chain role stands in for missing actor roles, the request ID for a
+// missing IAM ID, and a content hash when both are absent.
+func TestFromNodeAuditEvent_RoleAndIDFallbacks(t *testing.T) {
+	withRequest := fromNodeAuditEvent(&qrdbsdk.NodeAuditEvent{Role: "admin,ops", RequestID: "req-1", Resource: "db:orders"})
+	assert.Equal(t, "req-1", withRequest.ID)
+	assert.Equal(t, []string{"admin", "ops"}, withRequest.Actor.Roles)
+	assert.Equal(t, &AuditResource{Type: "db", ID: "orders"}, withRequest.Resource)
+	assert.Nil(t, withRequest.Details)
+
+	bare := fromNodeAuditEvent(&qrdbsdk.NodeAuditEvent{Action: "x", Attributes: map[string]any{"iam_id": 7}})
+	assert.Contains(t, bare.ID, "chain-")
+	assert.Nil(t, bare.Resource)
+}
+
+// TestNodeAuditContentID_UnencodableAttributeStillHashes proves an
+// attribute json cannot encode still yields a stable content ID.
+func TestNodeAuditContentID_UnencodableAttributeStillHashes(t *testing.T) {
+	ne := &qrdbsdk.NodeAuditEvent{Action: "x", Attributes: map[string]any{"ch": make(chan int)}}
+	first := nodeAuditContentID(ne)
+	assert.Contains(t, first, "chain-")
+	assert.Equal(t, first, nodeAuditContentID(ne))
+}
+
+// TestNodeAuditLogger_ErrorStrings pins the messages of the logger's errors.
+func TestNodeAuditLogger_ErrorStrings(t *testing.T) {
+	assert.Equal(t, "audit: nil event", (&NilAuditEventError{}).Error())
+	assert.Equal(t, "audit: event e1 not found", (&AuditEventNotFoundError{EventID: "e1"}).Error())
+}
