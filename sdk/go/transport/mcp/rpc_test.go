@@ -191,8 +191,9 @@ func TestIsSessionTerminated(t *testing.T) {
 // TestNotifyRPC_ForwardsParams verifies a notification's params object
 // reaches the server intact.
 func TestNotifyRPC_ForwardsParams(t *testing.T) {
-	// mcp-go's server consumes notifications/cancelled itself and never hands it to a registered handler, so the params are forwarded on a notification it dispatches.
-	const method = "notifications/quicbaas/forward_params"
+	// The method is one the server leaves to registered handlers: mcp-go
+	// handles notifications/cancelled itself and does not pass it on.
+	const method = "notifications/test/forwarded"
 	received := make(chan mcpgo.JSONRPCNotification, 1)
 	srv := mcpserver.NewMCPServer("TestServer", "1.0.0")
 	srv.AddNotificationHandler(method, func(_ context.Context, n mcpgo.JSONRPCNotification) {
@@ -219,7 +220,7 @@ func TestNotifyRPC_ForwardsParams(t *testing.T) {
 			t.Errorf("params = %+v, want reason=user", n.Params.AdditionalFields)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("server never received " + method)
+		t.Fatalf("server never received %s", method)
 	}
 }
 

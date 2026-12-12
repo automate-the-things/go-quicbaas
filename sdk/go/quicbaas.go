@@ -157,6 +157,12 @@ type Client interface {
 	SealStore() (QRDBSealStoreClient, error)
 	TenantMgmt() (QRDBTenantClient, error)
 
+	// go-qrdb's membership constructors and rebalance service (SPEC row
+	// `cluster`, #1649), over the lazily built qrdb sub-client. Membership
+	// reads and replica changes: ClusterMgmt().QRDBCluster().
+	QRDBMembership() (QRDBMembershipClient, error)
+	QRDBRebalance() (QRDBRebalanceClient, error)
+
 	// Registry returns the service registry client: lease-based
 	// service-instance endpoints (register, renew, deregister, resolve,
 	// watch), served by the server on every transport and scoped to the
@@ -473,6 +479,9 @@ const (
 	KeyUsageVerify  = kms.KeyUsageVerify
 	KeyUsageWrap    = kms.KeyUsageWrap
 	KeyUsageUnwrap  = kms.KeyUsageUnwrap
+
+	KeyUsageGenerateMAC = kms.KeyUsageGenerateMAC
+	KeyUsageVerifyMAC   = kms.KeyUsageVerifyMAC
 )
 
 // KMS extended type aliases
