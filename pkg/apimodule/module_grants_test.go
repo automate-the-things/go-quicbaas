@@ -215,8 +215,10 @@ func TestNewModule_RegistersRoleGrants_NewBrokerDataPlaneServices(t *testing.T) 
 // certificate, CA and PIV services belong to go-xkms's
 // ServiceModule (Phase 3); quicbaas must never re-register them. This row
 // (#1661) does register its own quicbaas.trustedca.v1.TrustedCAService
-// (grpcOnly), whose methods declare certs:generate and certs:read, so those
-// two permissions may now come from that one entry and from nothing else.
+// (grpcOnly), whose methods declare certs:generate and certs:read, and
+// serves TrustService over TCP (grpcOnly), whose CrossSignedRootPool
+// declares certs:read, so those two permissions may now come from those two
+// entries and from nothing else.
 // ca:create and piv:read stay absent from quicbaas's contribution.
 func TestNewModule_RegistersRoleGrants_XKMSWireServicesNotDuplicated(t *testing.T) {
 	for _, entry := range grpcRegistrations {
@@ -238,18 +240,19 @@ func TestNewModule_RegistersRoleGrants_XKMSWireServicesNotDuplicated(t *testing.
 			"%s must not be contributed by quicbaas's own module -- it is go-xkms's ServiceModule's canonical xkms.v1 surface now (Phase 3); reintroducing it here would duplicate that surface", perm)
 	}
 
-	// certs:generate and certs:read come only from the TrustedCAService
-	// entry: with it removed, quicbaas contributes neither.
+	// certs:generate comes only from the TrustedCAService entry, and
+	// certs:read only from it and TrustService (CrossSignedRootPool): with
+	// both removed, quicbaas contributes neither.
 	var without []grpcRegistration
-	found := false
+	found := 0
 	for _, entry := range grpcRegistrations {
-		if entry.desc == &pb.TrustedCAService_ServiceDesc {
-			found = true
+		if entry.desc == &pb.TrustedCAService_ServiceDesc || entry.desc == &pb.TrustService_ServiceDesc {
+			found++
 			continue
 		}
 		without = append(without, entry)
 	}
-	require.True(t, found, "TrustedCAService must be registered in grpcRegistrations")
+	require.Equal(t, 2, found, "TrustedCAService and TrustService must be registered in grpcRegistrations")
 
 	saved := grpcRegistrations
 	grpcRegistrations = without
@@ -260,7 +263,7 @@ func TestNewModule_RegistersRoleGrants_XKMSWireServicesNotDuplicated(t *testing.
 	for _, perm := range []string{"certs:generate", "certs:read"} {
 		_, ok := rest[perm]
 		assert.False(t, ok,
-			"%s must be contributed only by the TrustedCAService entry; any other quicbaas registration declaring it would duplicate go-xkms's xkms.v1 certificate surface", perm)
+			"%s must be contributed only by the TrustedCAService and TrustService entries; any other quicbaas registration declaring it would duplicate go-xkms's xkms.v1 certificate surface", perm)
 	}
 }
 

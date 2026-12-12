@@ -46,7 +46,6 @@ type testKMSService struct {
 	updateKeyStatusErr  error
 	importKeyReq        *service.ImportKeyRequest
 	importKeyResp       *service.ImportKeyResponse
-	unwrapKeyReq        *service.UnwrapKeyRequest
 }
 
 func (s *testKMSService) GetSupportedAlgorithms(_ context.Context) ([]string, error) {
@@ -216,8 +215,7 @@ func (s *testKMSService) ExportKey(_ context.Context, _ *service.ExportKeyReques
 	return &service.ExportKeyResponse{}, nil
 }
 
-func (s *testKMSService) UnwrapKey(_ context.Context, req *service.UnwrapKeyRequest) (*service.UnwrapKeyResponse, error) {
-	s.unwrapKeyReq = req
+func (s *testKMSService) UnwrapKey(_ context.Context, _ *service.UnwrapKeyRequest) (*service.UnwrapKeyResponse, error) {
 	return &service.UnwrapKeyResponse{}, nil
 }
 
@@ -358,7 +356,7 @@ func (m *testKMSManagerForOps) GenerateKey(_ context.Context, _ *xkmssdk.KeyAttr
 	}, nil
 }
 
-func (m *testKMSManagerForOps) ImportKey(_ context.Context, keyID string, _ []byte, algorithm string, _ bool) (interface{}, error) {
+func (m *testKMSManagerForOps) ImportKey(_ context.Context, keyID string, _ []byte, algorithm string) (interface{}, error) {
 	now := time.Now()
 	return &kms.KeyMetadata{
 		KeyID:     keyID,

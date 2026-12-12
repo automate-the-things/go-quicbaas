@@ -727,10 +727,10 @@ func (m *MockQuicBaaS) Registry() service.RegistryService {
 	return nil
 }
 
-// PIV returns the configured PIVService stub, or nil.
 // TrustedCA reports no go-xkms CA wired.
 func (m *MockQuicBaaS) TrustedCA() service.TrustedCAService { return nil }
 
+// PIV returns the configured PIVService stub, or nil.
 func (m *MockQuicBaaS) PIV() service.PIVService {
 	if m.PIVServiceFunc != nil {
 		return m.PIVServiceFunc()

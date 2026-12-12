@@ -474,34 +474,6 @@ func TestXKMSBackend_DeleteKey_NotAvailable(t *testing.T) {
 	assert.ErrorIs(t, err, ErrBackendNotReady)
 }
 
-// Symmetric keys are addressed under the secret key type only: a key go-xkms
-// holds under the encryption type alone is not a key of this backend, so it
-// cannot encrypt, and a key of the same name can still be created.
-func TestXKMSBackend_EncryptionTypedKeyIsNotUsed(t *testing.T) {
-	cleanup := initXKMSForTest(t)
-	defer cleanup()
-	backend, err := NewXKMSBackend(&XKMSBackendConfig{BackendType: config.BackendTypeSoftware, Logger: &mockLogger{}})
-	require.NoError(t, err)
-	ctx := context.Background()
-
-	encryptionTyped := backend.xkmsKeyAttributes("held-elsewhere", AlgAES256GCM)
-	encryptionTyped.KeyType = xkmssdk.KeyTypeEncryption
-	_, err = xkms.GenerateSymmetricKey(ctx, "software", encryptionTyped)
-	require.NoError(t, err)
-
-	_, err = backend.Encrypt(ctx, "held-elsewhere", []byte("plaintext"), nil)
-	require.Error(t, err, "a key held only under the encryption type must not encrypt")
-
-	_, err = backend.CreateKey(ctx, &xkmssdk.KeyAttributes{CN: "held-elsewhere", SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM})
-	require.NoError(t, err, "a key held only under the encryption type must not block CreateKey")
-
-	ciphertext, err := backend.Encrypt(ctx, "held-elsewhere", []byte("plaintext"), nil)
-	require.NoError(t, err)
-	plaintext, err := backend.Decrypt(ctx, "held-elsewhere", ciphertext, nil)
-	require.NoError(t, err)
-	assert.Equal(t, []byte("plaintext"), plaintext)
-}
-
 // =============================================================================
 // Encrypt Tests
 // =============================================================================
@@ -704,7 +676,7 @@ func TestXKMSBackend_buildFullKeyID_AES256GCM(t *testing.T) {
 	}
 
 	result := backend.buildFullKeyID("my-key", "AES-256-GCM")
-	assert.Equal(t, "software:secret:aes256-gcm:my-key", result)
+	assert.Equal(t, "software:encryption:aes256-gcm:my-key", result)
 }
 
 func TestXKMSBackend_buildFullKeyID_AES128GCM(t *testing.T) {
@@ -715,7 +687,7 @@ func TestXKMSBackend_buildFullKeyID_AES128GCM(t *testing.T) {
 	}
 
 	result := backend.buildFullKeyID("my-key", "AES-128-GCM")
-	assert.Equal(t, "software:secret:aes128-gcm:my-key", result)
+	assert.Equal(t, "software:encryption:aes128-gcm:my-key", result)
 }
 
 func TestXKMSBackend_buildFullKeyID_ChaCha20(t *testing.T) {
@@ -726,7 +698,7 @@ func TestXKMSBackend_buildFullKeyID_ChaCha20(t *testing.T) {
 	}
 
 	result := backend.buildFullKeyID("my-key", "CHACHA20-POLY1305")
-	assert.Equal(t, "software:secret:chacha20-poly1305:my-key", result)
+	assert.Equal(t, "software:encryption:chacha20-poly1305:my-key", result)
 }
 
 func TestXKMSBackend_buildFullKeyID_TPM2Backend(t *testing.T) {
@@ -737,7 +709,7 @@ func TestXKMSBackend_buildFullKeyID_TPM2Backend(t *testing.T) {
 	}
 
 	result := backend.buildFullKeyID("my-key", "AES-256-GCM")
-	assert.Equal(t, "tpm2:secret:aes256-gcm:my-key", result)
+	assert.Equal(t, "tpm2:encryption:aes256-gcm:my-key", result)
 }
 
 // =============================================================================
@@ -1636,7 +1608,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_KeyType(t *testing.T) {
 
 	// Symmetric key should have encryption key type
 	symAttrs := backend.algorithmToKeyAttributes("test-key", AlgAES256GCM)
-	assert.Equal(t, xkmssdk.KeyTypeSecret, symAttrs.KeyType)
+	assert.Equal(t, xkmssdk.KeyTypeEncryption, symAttrs.KeyType)
 
 	// Asymmetric signing key should have signing key type
 	rsaAttrs := backend.algorithmToKeyAttributes("test-key", AlgRSA4096)

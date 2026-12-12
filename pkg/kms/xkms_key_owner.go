@@ -203,8 +203,7 @@ func xkmsKeyOwnerRecord(identity string) string { return xkmsKeyOwnerRecordPrefi
 func (kb *XKMSBackend) xkmsKeyIdentity(attrs *kctypes.KeyAttributes) string {
 	algorithm := kb.attrsToAlgorithmString(attrs)
 	if attrs.SymmetricAlgorithm != "" {
-		// The same kid buildFullKeyID builds.
-		return string(kb.backendType) + ":" + symmetricKeyTypeSegment + ":" + kb.algorithmToKeyIDFormat(algorithm) + ":" + attrs.CN
+		return string(kb.backendType) + ":encryption:" + kb.algorithmToKeyIDFormat(algorithm) + ":" + attrs.CN
 	}
 	return string(kb.backendType) + ":signing:" + kb.signingAlgorithmToKeyIDFormat(algorithm) + ":" + attrs.CN
 }

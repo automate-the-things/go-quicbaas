@@ -428,12 +428,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestToolVerb(ctx, "mcp.batch."+method, verb, reqBody)
 	}
 
-	// Batch Execute decodes into the client type; the rest keep the generic
-	// path below.
-	if verb, ok := batchVerbs[method]; ok && isMCPBatchService(service) {
-		return t.requestToolVerb(ctx, "mcp.batch."+method, verb, reqBody)
-	}
-
 	// The Trust verbs adapt to the server's quicbaas_trust_* tool shapes
 	// (a PEM bundle in, PEM strings out).
 	if verb, ok := trustVerbs[method]; ok && isMCPTrustService(service) {
@@ -1211,13 +1205,14 @@ func ToolName(service, method string) string {
 		}
 	}
 
-	// PIV tools are the xkms compatibility set (xkms.piv.*) — dotted names
-	// the generic quicbaas_* derivation would never produce.
+	// The re-exported go-xkms CA maps to the server's xkms.ca.* tools.
 	if isMCPTrustedCAService(service) {
 		if toolName, ok := trustedCAToolName(method); ok {
 			return toolName
 		}
 	}
+	// PIV tools are the xkms compatibility set (xkms.piv.*) — dotted names
+	// the generic quicbaas_* derivation would never produce.
 	if isMCPPIVService(service) {
 		if toolName, ok := pivToolName(method); ok {
 			return toolName
