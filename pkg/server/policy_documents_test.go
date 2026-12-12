@@ -25,6 +25,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -128,8 +129,9 @@ func (f *fakePolicyKMS) GenerateKey(_ context.Context, attrs *xkmssdk.KeyAttribu
 }
 
 func TestKmsKeyProvisioner_Paths(t *testing.T) {
-	errMiss := errors.New("test: key not found")
+	errMiss := &qberrors.QBError{Code: qberrors.ErrNotFound, Op: "test", Err: kms.ErrKeyNotFound}
 	errGen := errors.New("test: generate failed")
+	errGet := errors.New("test: kms unreachable")
 	cases := []struct {
 		name     string
 		kms      *fakePolicyKMS
@@ -140,6 +142,7 @@ func TestKmsKeyProvisioner_Paths(t *testing.T) {
 		{"absent key generated", &fakePolicyKMS{getErrs: []error{errMiss}}, nil, 1},
 		{"concurrent creator won", &fakePolicyKMS{getErrs: []error{errMiss}, genErr: errGen}, nil, 1},
 		{"generate fails", &fakePolicyKMS{getErrs: []error{errMiss, errMiss}, genErr: errGen}, errGen, 1},
+		{"lookup fails otherwise", &fakePolicyKMS{getErrs: []error{errGet}}, errGet, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
