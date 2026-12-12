@@ -1320,7 +1320,7 @@ func (m *BackupManager) deleteBackup(ctx context.Context, backupID string) error
 	// Delete metadata first, then data
 	if err := m.backend.DeleteWithContext(ctx, m.metadataKey(backupID)); err != nil {
 		// Keep the data while the metadata still lists the backup; only an already absent metadata object lets the data delete go on.
-		exists, existsErr := m.backend.Exists(ctx, m.metadataKey(backupID))
+		exists, existsErr := m.objectExists(ctx, m.metadataKey(backupID))
 		if existsErr != nil || exists {
 			return api.NewOperationFailedError("delete backup metadata", err)
 		}
@@ -1332,6 +1332,22 @@ func (m *BackupManager) deleteBackup(ctx context.Context, backupID string) error
 	}
 
 	return nil
+}
+
+// objectExists reports whether the backup store holds an object at key.
+// The store has no existence call, so it lists the key as a prefix and
+// looks for an exact match.
+func (m *BackupManager) objectExists(ctx context.Context, key string) (bool, error) {
+	keys, err := m.backend.ListWithContext(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	for _, k := range keys {
+		if k == key {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // listBackups returns a list of available backups.
