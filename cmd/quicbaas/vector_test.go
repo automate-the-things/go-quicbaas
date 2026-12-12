@@ -863,8 +863,6 @@ func (m *mockSDKClientWithVector) Transaction() quicbaas.TransactionClient { ret
 
 func (m *mockSDKClientWithVector) Query() quicbaas.QueryClient { return nil }
 
-func (m *mockSDKClientWithVector) Cluster() quicbaas.ClusterClient { return nil }
-
 func (m *mockSDKClientWithVector) Health() quicbaas.HealthClient { return nil }
 
 func (m *mockSDKClientWithVector) Operations() quicbaas.OperationsClient { return nil }
@@ -1223,8 +1221,6 @@ func (m *testSDKClientForVector) Batch() quicbaas.BatchClient { return nil }
 func (m *testSDKClientForVector) Transaction() quicbaas.TransactionClient { return nil }
 
 func (m *testSDKClientForVector) Query() quicbaas.QueryClient { return nil }
-
-func (m *testSDKClientForVector) Cluster() quicbaas.ClusterClient { return nil }
 
 func (m *testSDKClientForVector) Health() quicbaas.HealthClient { return nil }
 

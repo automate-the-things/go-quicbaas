@@ -42,7 +42,6 @@ type CoreDataService interface {
 // ClusterManagementService provides cluster operations including health checks,
 // operational tasks, and cache management.
 type ClusterManagementService interface {
-	Cluster() ClusterClient
 	Health() HealthClient
 	Operations() OperationsClient
 	Cache() CacheClient
@@ -256,7 +255,6 @@ type clusterManagementService struct {
 	c *client
 }
 
-func (s *clusterManagementService) Cluster() ClusterClient       { return s.c.Cluster() }
 func (s *clusterManagementService) Health() HealthClient         { return s.c.Health() }
 func (s *clusterManagementService) Operations() OperationsClient { return s.c.Operations() }
 func (s *clusterManagementService) Cache() CacheClient           { return s.c.Cache() }

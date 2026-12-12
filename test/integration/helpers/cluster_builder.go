@@ -24,11 +24,10 @@ import (
 	"time"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
-// nodeStatusTimeout bounds one node's Cluster().Status call in FindLeader, so
+// nodeStatusTimeout bounds one node's membership read in FindLeader, so
 // a node that does not answer cannot use up the time of the nodes after it.
 // A caller polling FindLeader gives each poll this bound times the number
 // of nodes.
@@ -211,7 +210,7 @@ func (tc *TestCluster) FindLeader(ctx context.Context) (*TestNode, quicbaas.Clie
 		// Each node gets its own bound, so one that does not answer leaves
 		// the rest of ctx to the nodes after it.
 		nodeCtx, cancel := context.WithTimeout(ctx, nodeStatusTimeout)
-		status, err := client.Cluster().Status(nodeCtx)
+		status, err := shardView(nodeCtx, client, 1)
 		cancel()
 		if err != nil {
 			// A refused status says nothing about the leader: the caller's
@@ -282,7 +281,7 @@ func (tc *TestCluster) FindLeader(ctx context.Context) (*TestNode, quicbaas.Clie
 
 // leaderOf matches the leader a status names to a node of the cluster: the
 // member flagged as leader first, else the status' LeaderID.
-func (tc *TestCluster) leaderOf(status *cluster.ClusterStatus) (*TestNode, quicbaas.Client, bool) {
+func (tc *TestCluster) leaderOf(status *clusterView) (*TestNode, quicbaas.Client, bool) {
 	ids := make([]string, 0, len(status.Members)+1)
 	for _, member := range status.Members {
 		if member.IsLeader {

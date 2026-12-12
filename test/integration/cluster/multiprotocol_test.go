@@ -34,6 +34,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/qrdbcluster"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -906,42 +907,50 @@ func (c *embeddedClusterClient) Name() string {
 	return "Embedded"
 }
 
+// membership returns go-qrdb's membership client from the SDK client.
+func (c *embeddedClusterClient) membership() (qrdbcluster.Membership, error) {
+	clients, err := c.client.ClusterMgmt().QRDBCluster()
+	if err != nil {
+		return nil, err
+	}
+	if clients == nil || clients.Membership == nil {
+		return nil, ErrEmbeddedProtocolNotAvailable{}
+	}
+	return clients.Membership, nil
+}
+
 func (c *embeddedClusterClient) ClusterStatus(ctx context.Context) (*ClusterStatusResult, error) {
 	if c.client == nil {
 		return nil, ErrEmbeddedClientNotInitialized{}
 	}
 
-	// Use the Cluster() sub-client to get cluster status
-	clusterStatus, err := c.client.Cluster().Status(ctx)
+	// Read the system shard's members and leader from go-qrdb's
+	// membership service.
+	membership, err := c.membership()
+	if err != nil {
+		return nil, err
+	}
+	members, err := membership.Members(ctx, 1)
+	if err != nil {
+		return nil, err
+	}
+	leaderID, hasLeader, err := membership.Leader(ctx, 1)
 	if err != nil {
 		return nil, err
 	}
 
-	result := &ClusterStatusResult{
-		ClusterID: clusterStatus.ClusterID,
-		NodeCount: len(clusterStatus.Members),
-	}
-
-	for _, member := range clusterStatus.Members {
-		status := "unknown"
-		if member.Healthy {
-			status = "healthy"
-		} else {
-			status = "unhealthy"
+	result := &ClusterStatusResult{NodeCount: len(members)}
+	for _, member := range members {
+		status := "follower"
+		if hasLeader && member.ReplicaID == leaderID {
+			status = "leader"
 		}
-		// Convert string ID to uint64 if possible, otherwise use 0
-		var nodeID uint64
-		fmt.Sscanf(member.ID, "%d", &nodeID)
 		result.Nodes = append(result.Nodes, NodeInfo{
-			NodeID:  nodeID,
+			NodeID:  member.ReplicaID,
 			Address: member.Address,
 			Status:  status,
 		})
 	}
-
-	// Note: The SDK cluster.Client doesn't expose shard info directly in Status
-	// This would need to be fetched from a different API or the implementation
-	// would need to be extended
 
 	return result, nil
 }
@@ -962,13 +971,12 @@ func (c *embeddedClusterClient) AddNode(ctx context.Context, shardID, nodeID uin
 		return nil, ErrEmbeddedClientNotInitialized{}
 	}
 
-	// Use the Cluster() sub-client to add a node
-	err := c.client.Cluster().AddNode(ctx, &quicbaas.AddNodeRequest{
-		ShardID: shardID,
-		NodeID:  nodeID,
-		Address: address,
-	})
+	// Add the replica through go-qrdb's membership service.
+	membership, err := c.membership()
 	if err != nil {
+		return nil, err
+	}
+	if err := membership.AddReplica(ctx, shardID, nodeID, address, ""); err != nil {
 		return &AddNodeResult{
 			Success: false,
 			Message: err.Error(),
@@ -986,12 +994,12 @@ func (c *embeddedClusterClient) RemoveNode(ctx context.Context, shardID, nodeID 
 		return nil, ErrEmbeddedClientNotInitialized{}
 	}
 
-	// Use the Cluster() sub-client to remove a node
-	// The SDK RemoveNodeRequest uses NodeID as string, not uint64
-	err := c.client.Cluster().RemoveNode(ctx, &quicbaas.RemoveNodeRequest{
-		NodeID: strconv.FormatUint(nodeID, 10),
-	})
+	// Remove the replica through go-qrdb's membership service.
+	membership, err := c.membership()
 	if err != nil {
+		return nil, err
+	}
+	if err := membership.RemoveReplica(ctx, shardID, nodeID); err != nil {
 		return &RemoveNodeResult{
 			Success: false,
 			Message: err.Error(),

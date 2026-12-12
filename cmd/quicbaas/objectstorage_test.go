@@ -31,7 +31,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 )
 
 func TestEmbeddedServerFailedError_Error(t *testing.T) {
@@ -402,69 +401,6 @@ func TestRunObjectPutCommand_ValidFileValidMetadata(t *testing.T) {
 	err = runObjectPutCommand(cmd, []string{"bucket/key"})
 	assert.Error(t, err)
 }
-
-// =============================================================================
-// cluster.go coverage - printClusterStatusTableCLI with raft groups and nodes
-// =============================================================================
-
-// =============================================================================
-// rebalance.go coverage - followRebalanceProgressSDK
-// =============================================================================
-
-// mockClusterClientForRebalance implements cluster.Client for testing.
-type mockClusterClientForRebalance struct {
-	statusFunc      func(ctx context.Context) (*cluster.ClusterStatus, error)
-	nodesFunc       func(ctx context.Context) (*cluster.NodesResponse, error)
-	addNodeFunc     func(ctx context.Context, req *cluster.AddNodeRequest) error
-	removeNodeFunc  func(ctx context.Context, req *cluster.RemoveNodeRequest) error
-	rebalanceFunc   func(ctx context.Context, req *cluster.RebalanceClusterRequest) (*cluster.RebalanceClusterResponse, error)
-	getProgressFunc func(ctx context.Context, req *cluster.GetRebalanceProgressRequest) (*cluster.GetRebalanceProgressResponse, error)
-}
-
-func (m *mockClusterClientForRebalance) Status(ctx context.Context) (*cluster.ClusterStatus, error) {
-	if m.statusFunc != nil {
-		return m.statusFunc(ctx)
-	}
-	return nil, errors.New(errors.ErrUnimplemented, "mock", "not implemented")
-}
-
-func (m *mockClusterClientForRebalance) Nodes(ctx context.Context) (*cluster.NodesResponse, error) {
-	if m.nodesFunc != nil {
-		return m.nodesFunc(ctx)
-	}
-	return nil, errors.New(errors.ErrUnimplemented, "mock", "not implemented")
-}
-
-func (m *mockClusterClientForRebalance) AddNode(ctx context.Context, req *cluster.AddNodeRequest) error {
-	if m.addNodeFunc != nil {
-		return m.addNodeFunc(ctx, req)
-	}
-	return errors.New(errors.ErrUnimplemented, "mock", "not implemented")
-}
-
-func (m *mockClusterClientForRebalance) RemoveNode(ctx context.Context, req *cluster.RemoveNodeRequest) error {
-	if m.removeNodeFunc != nil {
-		return m.removeNodeFunc(ctx, req)
-	}
-	return errors.New(errors.ErrUnimplemented, "mock", "not implemented")
-}
-
-func (m *mockClusterClientForRebalance) RebalanceCluster(ctx context.Context, req *cluster.RebalanceClusterRequest) (*cluster.RebalanceClusterResponse, error) {
-	if m.rebalanceFunc != nil {
-		return m.rebalanceFunc(ctx, req)
-	}
-	return nil, errors.New(errors.ErrUnimplemented, "mock", "not implemented")
-}
-
-func (m *mockClusterClientForRebalance) GetRebalanceProgress(ctx context.Context, req *cluster.GetRebalanceProgressRequest) (*cluster.GetRebalanceProgressResponse, error) {
-	if m.getProgressFunc != nil {
-		return m.getProgressFunc(ctx, req)
-	}
-	return nil, errors.New(errors.ErrUnimplemented, "mock", "not implemented")
-}
-
-// Compile-time interface check.
-var _ cluster.Client = (*mockClusterClientForRebalance)(nil)
 
 // =============================================================================
 // Helper

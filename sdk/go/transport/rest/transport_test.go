@@ -960,17 +960,6 @@ func TestEndpointMapping(t *testing.T) {
 		// Capabilities methods
 		{"Capabilities", "Get", "/api/v1/server/capabilities", http.MethodGet},
 
-		// Cluster methods
-		{"Cluster", "Status", "/api/v1/cluster/status", http.MethodGet},
-		{"Cluster", "GetLeader", "/api/v1/cluster/leader/{shardID}", http.MethodGet},
-		{"Cluster", "Shards", "/api/v1/cluster/shards", http.MethodGet},
-		{"Cluster", "AddNode", "/api/v1/cluster/nodes", http.MethodPost},
-		{"Cluster", "RemoveNode", "/api/v1/cluster/nodes/{nodeID}", http.MethodDelete},
-		{"Cluster", "ListNodes", "/api/v1/cluster/nodes", http.MethodGet},
-		{"Cluster", "StartRebalance", "/api/v1/cluster/rebalance", http.MethodPost},
-		{"Cluster", "RebalanceStatus", "/api/v1/cluster/rebalance/status", http.MethodGet},
-		{"Cluster", "CustomCluster", "/api/v1/cluster/customcluster", http.MethodPost},
-
 		// Health methods
 		{"Health", "Check", "/health", http.MethodGet},
 		{"Health", "Health", "/health", http.MethodGet},
@@ -1327,9 +1316,9 @@ func TestHTTPMethods(t *testing.T) {
 			case http.MethodGet:
 				service, method = "Health", "Check"
 			case http.MethodPost:
-				service, method = "Cluster", "AddNode"
+				service, method = "KV", "BatchPut"
 			case http.MethodDelete:
-				service, method = "Cluster", "RemoveNode"
+				service, method = "KV", "Delete"
 			}
 
 			_, err = tr.Request(ctx, service, method, nil)
