@@ -17,10 +17,13 @@ package embedded
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,6 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
@@ -52,6 +56,11 @@ func uniqueID() uint64 {
 }
 
 func TestMain(m *testing.M) {
+	// The unsealed child runs only its own test, with no shared server.
+	if os.Getenv(unsealedChildEnv) == "1" {
+		os.Exit(m.Run())
+	}
+
 	if err := setupEmbeddedServer(); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to start embedded server: %v\n", err)
 		os.Exit(1)
@@ -90,8 +99,11 @@ func setupEmbeddedServer() error {
 	cfg.KMS.Enabled = true
 	cfg.Secrets.Enabled = true
 	cfg.Secrets.Versioning = config.SecretsVersioningConfig{Enabled: true}
+	// Secrets require a seal: the passphrase strategy, unsealed on startup.
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "passphrase"
 
-	srv, err := server.NewServer(cfg)
+	srv, err := server.NewServer(cfg, server.WithSealPassphrase([]byte("embedded-integration-test-passphrase")))
 	if err != nil {
 		os.RemoveAll(tempDir)
 		return &qberrors.WrappedMessageError{Message: "failed to create server", Cause: err}
@@ -746,6 +758,82 @@ func TestEmbedded_SecretsLifecycle(t *testing.T) {
 	// Verify deletion
 	_, err = client.Security().Secrets().Get(ctx, secretPath)
 	assert.Error(t, err, "Get after delete should fail")
+}
+
+// unsealedChildEnv marks the child process TestEmbedded_SecretsRefusedWithoutSeal
+// re-executes: go-qrdb runs one embedded node per process, so the unsealed
+// server cannot share the process with the suite's sealed one.
+const unsealedChildEnv = "QUICBAAS_EMBEDDED_UNSEALED_CHILD"
+
+// TestEmbedded_SecretsRefusedWithoutSeal starts an embedded server with
+// secrets on and no seal, in a child process of its own: the embedded SDK's
+// store and get are refused with the typed error naming the setting to change.
+func TestEmbedded_SecretsRefusedWithoutSeal(t *testing.T) {
+	if os.Getenv(unsealedChildEnv) == "1" {
+		runSecretsRefusedWithoutSeal(t)
+		return
+	}
+
+	const name = "TestEmbedded_SecretsRefusedWithoutSeal"
+	cmd := exec.Command(os.Args[0], "-test.run=^"+name+"$", "-test.count=1", "-test.v", "-test.timeout=5m")
+	cmd.Env = append(os.Environ(), unsealedChildEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "unsealed embedded child failed:\n%s", out)
+	require.Contains(t, string(out), "--- PASS: "+name, "unsealed embedded child did not run the test:\n%s", out)
+}
+
+func runSecretsRefusedWithoutSeal(t *testing.T) {
+	tempDir := t.TempDir()
+	raftPort, err := getFreePort()
+	require.NoError(t, err)
+
+	cfg := config.EmbeddedConfig()
+	cfg.IAM.SPIFFETrustDomain = helpers.SPIFFETrustDomain
+	cfg.Storage.DataDir = filepath.Join(tempDir, "data")
+	cfg.Storage.WALDir = filepath.Join(tempDir, "wal")
+	cfg.Raft.NodeID = 1
+	cfg.Raft.RaftAddress = "127.0.0.1:" + strconv.Itoa(raftPort)
+	cfg.Raft.ListenAddress = "127.0.0.1:" + strconv.Itoa(raftPort)
+	cfg.Logging.Level = "error"
+	cfg.Server.Embedded = true
+	cfg.KMS.Enabled = true
+	cfg.Secrets.Enabled = true
+	cfg.Secrets.Versioning = config.SecretsVersioningConfig{Enabled: true}
+	cfg.Seal.Enabled = false
+
+	srv, err := server.NewServer(cfg)
+	require.NoError(t, err, "create unsealed embedded server")
+	require.NoError(t, srv.Start(), "start unsealed embedded server")
+	defer srv.Shutdown(context.Background())
+
+	require.Eventually(t, srv.IsStarted, 30*time.Second, 100*time.Millisecond, "unsealed embedded server did not start")
+	// Wait for Raft leader election, as setupEmbeddedServer does.
+	time.Sleep(2 * time.Second)
+
+	svc := srv.Service()
+	require.NotNil(t, svc, "service is nil after server start")
+	client, err := quicbaas.NewClient("embedded://local", quicbaas.WithEmbedded(svc))
+	require.NoError(t, err, "create embedded SDK client")
+	defer client.Close()
+
+	ctx := context.Background()
+	secretPath := uniqueKey("secret-unsealed")
+	requireSealRefusal := func(op string, err error) {
+		t.Helper()
+		require.Error(t, err, "%s must be refused without a seal", op)
+		require.True(t,
+			stderrors.Is(err, secrets.ErrAtRestEncryptionRequired) || strings.Contains(err.Error(), "seal.enabled"),
+			"%s refusal must be the typed seal error naming seal.enabled, got: %v", op, err)
+	}
+
+	_, err = client.Security().Secrets().Store(ctx, &quicbaas.StoreSecretRequest{
+		Path: secretPath,
+		Data: map[string]interface{}{"password": "never-stored"},
+	})
+	requireSealRefusal("Store", err)
+
+	_, err = client.Security().Secrets().Get(ctx, secretPath)
+	requireSealRefusal("Get", err)
 }
 
 // TestEmbedded_SecretsLifecycle_ErrorHandling verifies that secrets operations

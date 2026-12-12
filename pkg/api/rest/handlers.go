@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
+	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/version"
@@ -1511,6 +1512,12 @@ func (s *Server) handleServiceError(w http.ResponseWriter, r *http.Request, err 
 			errMsg = qbErr.Err.Error()
 		} else {
 			errMsg = qbErr.Code.String()
+		}
+
+		// A secret refused for want of a seal names the setting to change and carries no request or server detail.
+		if stderrors.Is(err, secrets.ErrAtRestEncryptionRequired) {
+			RespondError(w, r, httpStatus, qbErr)
+			return
 		}
 
 		if !errors.DescribesRequest(qbErr.Code) {

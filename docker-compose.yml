@@ -31,6 +31,9 @@ services:
       - QUICBAAS_KMS_ENABLED=true
       - QUICBAAS_KMS_BACKEND=software
       - QUICBAAS_SECRETS_ENABLED=true
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=${QUICBAAS_SEAL_PASSPHRASE:?set QUICBAAS_SEAL_PASSPHRASE: secrets require a seal}
       # Passwordless auth: WebAuthn, OIDC or mTLS.
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_JWT_SECRET=test-jwt-secret-for-integration-tests-only
@@ -74,6 +77,9 @@ services:
       - QUICBAAS_KMS_ENABLED=true
       - QUICBAAS_KMS_BACKEND=software
       - QUICBAAS_SECRETS_ENABLED=true
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=${QUICBAAS_SEAL_PASSPHRASE:?set QUICBAAS_SEAL_PASSPHRASE: secrets require a seal}
       # Passwordless auth: WebAuthn, OIDC or mTLS.
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_JWT_SECRET=test-jwt-secret-for-integration-tests-only
@@ -119,6 +125,9 @@ services:
       - QUICBAAS_KMS_ENABLED=true
       - QUICBAAS_KMS_BACKEND=software
       - QUICBAAS_SECRETS_ENABLED=true
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=${QUICBAAS_SEAL_PASSPHRASE:?set QUICBAAS_SEAL_PASSPHRASE: secrets require a seal}
       # Passwordless auth: WebAuthn, OIDC or mTLS.
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_JWT_SECRET=test-jwt-secret-for-integration-tests-only

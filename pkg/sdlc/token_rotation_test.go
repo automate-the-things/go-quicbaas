@@ -1053,7 +1053,8 @@ func TestRotate_NilIdentityIsAVerificationFailureNotAPanic(t *testing.T) {
 // then revokes it without ever storing it.
 func TestRotate_FirstRotationThroughTheRealSecretsManager(t *testing.T) {
 	manager, err := secrets.NewManager(&secrets.ManagerOptions{
-		Backend: secrets.NewKVBackend(kvstore.NewMemory()),
+		AtRestEncrypted: true,
+		Backend:         secrets.NewKVBackend(kvstore.NewMemory()),
 	})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -2442,7 +2443,8 @@ func TestRecoverOrphan_RefusesARecordWithNoTokenValue(t *testing.T) {
 func TestRecoverOrphan_SweepsAPartiallyDestroyedPath(t *testing.T) {
 	raw := kvstore.NewMemory()
 	manager, err := secrets.NewManager(&secrets.ManagerOptions{
-		Backend: secrets.NewKVBackend(raw),
+		AtRestEncrypted: true,
+		Backend:         secrets.NewKVBackend(raw),
 	})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)

@@ -23,7 +23,7 @@ import (
 
 func newTestManagerForEnsure(t *testing.T) *Manager {
 	t.Helper()
-	m, err := NewManager(&ManagerOptions{Backend: NewMemoryBackend()})
+	m, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: NewMemoryBackend()})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}

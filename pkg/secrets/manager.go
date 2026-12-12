@@ -50,6 +50,9 @@ type Manager struct {
 	// will race between replicas.
 	locker qrdbsdk.Locker
 
+	// atRestEncrypted reports that the node's barrier encrypts what the backend stores; when false every secret write and read is refused.
+	atRestEncrypted bool
+
 	// ensureMu protects the process-local fallback path inside
 	// EnsureSecret. Keyed by secret path. Only used when locker == nil.
 	ensureMu sync.Map
@@ -69,6 +72,9 @@ type ManagerOptions struct {
 	// in single-process embedded deployments (e.g. unit tests); see the
 	// Manager.locker field docs for the consequences.
 	Locker qrdbsdk.Locker
+
+	// AtRestEncrypted must be true for the Manager to write or read secrets: the caller sets it only when a seal other than none protects the storage. The zero value refuses.
+	AtRestEncrypted bool
 }
 
 // NewManager creates a new secrets Manager with the specified options.
@@ -90,9 +96,10 @@ func NewManager(opts *ManagerOptions) (*Manager, error) {
 	}
 
 	m := &Manager{
-		backend: opts.Backend,
-		logger:  opts.Logger,
-		locker:  opts.Locker,
+		backend:         opts.Backend,
+		logger:          opts.Logger,
+		locker:          opts.Locker,
+		atRestEncrypted: opts.AtRestEncrypted,
 	}
 
 	if m.logger != nil {
@@ -100,6 +107,18 @@ func NewManager(opts *ManagerOptions) (*Manager, error) {
 	}
 
 	return m, nil
+}
+
+// requireAtRestEncryption refuses the operation when no seal protects stored secrets.
+func (m *Manager) requireAtRestEncryption(op string) error {
+	if m.atRestEncrypted {
+		return nil
+	}
+	return &errors.QBError{
+		Code: errors.ErrPreconditionFailed,
+		Op:   op,
+		Err:  ErrAtRestEncryptionRequired,
+	}
 }
 
 // ensureLockTTL is the TTL of the per-path lock held while EnsureSecret
@@ -110,6 +129,9 @@ const ensureLockTTL = 10 * time.Second
 
 // Store saves a secret at the specified path.
 func (m *Manager) Store(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) error {
+	if err := m.requireAtRestEncryption("Manager.Store"); err != nil {
+		return err
+	}
 	if err := validateStoreArgs(ctx, "Manager.Store", path, data); err != nil {
 		return err
 	}
@@ -137,6 +159,9 @@ type BackendWithOptions interface {
 // StoreWithOptions saves a secret with custom encryption options.
 // If opts.TenantID is empty, it will be auto-populated from the context.
 func (m *Manager) StoreWithOptions(ctx context.Context, path string, data map[string][]byte, metadata map[string]string, opts *interfaces.StoreOptions) error {
+	if err := m.requireAtRestEncryption("Manager.StoreWithOptions"); err != nil {
+		return err
+	}
 	if err := validateStoreArgs(ctx, "Manager.StoreWithOptions", path, data); err != nil {
 		return err
 	}
@@ -202,6 +227,9 @@ func (m *Manager) StoreWithOptions(ctx context.Context, path string, data map[st
 // fails with ErrVersionNotReported: the version a writer is told must come
 // from its own write (go-quicbaas#179).
 func (m *Manager) StoreVersion(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) (int, error) {
+	if err := m.requireAtRestEncryption("Manager.StoreVersion"); err != nil {
+		return 0, err
+	}
 	if err := validateStoreArgs(ctx, "Manager.StoreVersion", path, data); err != nil {
 		return 0, err
 	}
@@ -240,6 +268,9 @@ func (m *Manager) StoreVersion(ctx context.Context, path string, data map[string
 // name; every other backend ignores the options, as StoreWithOptions'
 // fallback does.
 func (m *Manager) StoreVersionWithOptions(ctx context.Context, path string, data map[string][]byte, metadata map[string]string, _ *interfaces.StoreOptions) (int, error) {
+	if err := m.requireAtRestEncryption("Manager.StoreVersionWithOptions"); err != nil {
+		return 0, err
+	}
 	if _, ok := m.backend.(BackendWithOptions); ok {
 		return 0, &errors.QBError{
 			Code: errors.ErrInternal,
@@ -281,6 +312,9 @@ func validateStoreArgs(ctx context.Context, op, path string, data map[string][]b
 
 // Get retrieves a secret from the specified path.
 func (m *Manager) Get(ctx context.Context, path string) (map[string][]byte, map[string]string, error) {
+	if err := m.requireAtRestEncryption("Manager.Get"); err != nil {
+		return nil, nil, err
+	}
 	if path == "" {
 		return nil, nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -341,6 +375,9 @@ func (m *Manager) Get(ctx context.Context, path string) (map[string][]byte, map[
 // copies: custody of secret material across the rest of its lifetime (mint
 // responses, transport headers) is the go-quicbaas#97 secure-buffer work.
 func (m *Manager) UseSecret(ctx context.Context, path, key string, fn func(value []byte) error) error {
+	if err := m.requireAtRestEncryption("Manager.UseSecret"); err != nil {
+		return err
+	}
 	// VALIDATED BEFORE THE BACKEND IS TOUCHED (review 982): a nil callback
 	// is malformed input on a credential-handling surface — a typed
 	// refusal, never a fetch-wipe-panic.
@@ -375,6 +412,9 @@ func (m *Manager) UseSecret(ctx context.Context, path, key string, fn func(value
 
 // GetVersion retrieves a specific version of a secret.
 func (m *Manager) GetVersion(ctx context.Context, path string, version int) (map[string][]byte, map[string]string, error) {
+	if err := m.requireAtRestEncryption("Manager.GetVersion"); err != nil {
+		return nil, nil, err
+	}
 	if path == "" {
 		return nil, nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -420,6 +460,9 @@ func (m *Manager) GetVersion(ctx context.Context, path string, version int) (map
 
 // List returns all secret paths matching the prefix.
 func (m *Manager) List(ctx context.Context, prefix string) ([]string, error) {
+	if err := m.requireAtRestEncryption("Manager.List"); err != nil {
+		return nil, err
+	}
 	if ctx.Err() != nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrTimeout,
@@ -571,6 +614,9 @@ func (m *Manager) ListVersions(ctx context.Context, path string) ([]*interfaces.
 
 // Rollback restores a previous version as the current version.
 func (m *Manager) Rollback(ctx context.Context, path string, version int) error {
+	if err := m.requireAtRestEncryption("Manager.Rollback"); err != nil {
+		return err
+	}
 	if path == "" {
 		return &errors.QBError{
 			Code: errors.ErrInvalidInput,
@@ -733,6 +779,9 @@ func (m *Manager) TenantIDFromContext(ctx context.Context) string {
 // it (for base64/hex/numeric encodings these are printable ASCII; for
 // raw encoding these are binary bytes).
 func (m *Manager) EnsureSecret(ctx context.Context, path string, spec *SecretSpec) (data []byte, generated bool, err error) {
+	if err := m.requireAtRestEncryption("Manager.EnsureSecret"); err != nil {
+		return nil, false, err
+	}
 	if path == "" {
 		return nil, false, &errors.QBError{
 			Code: errors.ErrInvalidInput,
