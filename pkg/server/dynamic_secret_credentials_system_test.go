@@ -58,7 +58,7 @@ func TestDynamicSecretCredentials_SystemTenantMintsAndResolves(t *testing.T) {
 func TestDynamicSecretCredentials_SystemTenantUsesSystemStore(t *testing.T) {
 	reg := buildTestBarrierRegistry(t)
 	system := &dscTrackingSystemStore{}
-	gen, err := credstore.NewGenerator(dynamicCredentialStores(reg, system, credentialTenant))
+	gen, err := credstore.NewGenerator(dynamicCredentialStores(reg, system, credentialTenantScope))
 	require.NoError(t, err)
 
 	_, err = gen.Generate(tenantctx.WithSystem(context.Background()), dscRole())

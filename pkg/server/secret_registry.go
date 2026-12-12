@@ -132,13 +132,15 @@ func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 				// credentialTenant: the system tenant is system scope and
 				// resolves from the system Credential service, the same store
 				// dynamic credentials are minted into.
+				// A call whose tenant does not resolve is refused before
+				// it is routed (refuseUnresolvedCredentialTenant).
 				reg.Register(qrdbsecret.NewCredentialResolver(
-					qrdbsecret.NewTenantScopedCredentialRetrieve(
+					refuseUnresolvedCredentialTenant(qrdbsecret.NewTenantScopedCredentialRetrieve(
 						br,
 						svcs.Credential,
 						credentialTenant,
 						slog.Default(),
-					),
+					)),
 				))
 			} else {
 				// System-scoped fallback: seal disabled or barrier registry not

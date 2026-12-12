@@ -68,16 +68,21 @@ func (a systemStoreAdapter) Delete(ctx context.Context, name string) error {
 // generated credential resolves where it was written: a call with a tenant
 // goes to that tenant's barrier, a call without one to the system credential
 // service. A tenant with no registered barrier is an error; it never falls
-// back to the system store. The tenant's credential service is built fresh
+// back to the system store, and neither does a call whose tenant lookup
+// fails. The tenant's credential service is built fresh
 // on every call, because a rekey can replace a tenant barrier.
 func dynamicCredentialStores(
 	br *qrdbsdk.BarrierRegistry,
 	system systemCredentialStore,
-	lookup func(context.Context) (string, bool),
+	lookup func(context.Context) (string, error),
 ) credstore.StoreFor {
 	return func(ctx context.Context) (credstore.Store, error) {
 		if lookup != nil && br != nil {
-			if tid, ok := lookup(ctx); ok && tid != "" {
+			tid, err := lookup(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if tid != "" {
 				tb, err := br.GetTenant(tid)
 				if err != nil {
 					return nil, err
@@ -100,20 +105,77 @@ func dynamicCredentialStores(
 	}
 }
 
-// credentialTenant is the tenant binding credential routing uses: the
-// caller's tenant, read as tenantctx.FromContext reads it. That is go-qrdb's
-// central tenant binding first, then the tenant of the authenticated go-qrdb
+// credentialTenantOp names the operation in a tenant refusal.
+const credentialTenantOp = "dynamic secrets credential store"
+
+// credentialTenantScope is the tenant credential routing uses: the caller's
+// tenant, read as tenantctx.FromContext reads it. That is go-qrdb's central
+// tenant binding first, then the tenant of the authenticated go-qrdb
 // identity. Both bindings are set by authentication, never supplied by the
 // request, and the result is the tenant the dynamic-secrets service scopes
-// its roles and leases to. The system tenant is system scope and goes to the
-// system credential service, never to a tenant barrier. A call with no
-// tenant reports none.
+// its roles and leases to.
+//
+// ("", nil) is system scope: the system tenant, or a call with no tenant at
+// all. Every other failure is returned, so a call is refused rather than
+// sent to the system credential service.
+func credentialTenantScope(ctx context.Context) (string, error) {
+	return resolveCredentialTenant(ctx, tenantctx.FromContext)
+}
+
+// resolveCredentialTenant reads the tenant through from. Only a
+// MissingTenantError on a context that carries no tenant binding at all
+// means system scope. A central binding that disagrees with the
+// authenticated identity's tenant is a CrossTenantError.
+func resolveCredentialTenant(ctx context.Context, from func(context.Context, string) (string, error)) (string, error) {
+	bound, hasBinding := tenantctx.Lookup(ctx)
+	identityTenant := ""
+	if identity := qrdbsdk.IdentityFromContext(ctx); identity != nil {
+		identityTenant = identity.TenantID
+	}
+	if hasBinding && identityTenant != "" &&
+		qrdbsdk.NormalizeTenantID(bound) != qrdbsdk.NormalizeTenantID(identityTenant) {
+		return "", &tenantctx.CrossTenantError{
+			Operation:    credentialTenantOp,
+			CallerTenant: identityTenant,
+			TargetTenant: bound,
+		}
+	}
+
+	tid, err := from(ctx, credentialTenantOp)
+	if err != nil {
+		var missing *tenantctx.MissingTenantError
+		if errors.As(err, &missing) && !hasBinding && identityTenant == "" {
+			return "", nil
+		}
+		return "", err
+	}
+	if tid == "" || tenantctx.IsSystem(tid) {
+		return "", nil
+	}
+	return tid, nil
+}
+
+// credentialTenant is credentialTenantScope in the shape go-qrdb's
+// tenant-scoped credential retrieve takes: a tenant, or none for system
+// scope. It is used only behind refuseUnresolvedCredentialTenant, which has
+// already refused a call whose tenant does not resolve.
 func credentialTenant(ctx context.Context) (string, bool) {
-	tid, err := tenantctx.FromContext(ctx, "dynamic secrets credential store")
-	if err != nil || tid == "" || tenantctx.IsSystem(tid) {
+	tid, err := credentialTenantScope(ctx)
+	if err != nil || tid == "" {
 		return "", false
 	}
 	return tid, true
+}
+
+// refuseUnresolvedCredentialTenant refuses a credential read whose tenant
+// does not resolve, before retrieve can route it to the system store.
+func refuseUnresolvedCredentialTenant(retrieve func(context.Context, string) ([]byte, error)) func(context.Context, string) ([]byte, error) {
+	return func(ctx context.Context, name string) ([]byte, error) {
+		if _, err := credentialTenantScope(ctx); err != nil {
+			return nil, err
+		}
+		return retrieve(ctx, name)
+	}
 }
 
 // registerDynamicSecretGenerators registers the production dynamic-secret
@@ -129,7 +191,7 @@ func (s *Server) registerDynamicSecretGenerators(gens *credentials.GeneratorRegi
 	if svcs == nil || svcs.Credential == nil {
 		return nil
 	}
-	gen, err := credstore.NewGenerator(dynamicCredentialStores(node.BarrierRegistry(), svcs.Credential, credentialTenant))
+	gen, err := credstore.NewGenerator(dynamicCredentialStores(node.BarrierRegistry(), svcs.Credential, credentialTenantScope))
 	if err != nil {
 		return err
 	}
