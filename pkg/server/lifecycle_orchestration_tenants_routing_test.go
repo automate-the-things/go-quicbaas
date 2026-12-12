@@ -19,8 +19,9 @@ import (
 	"context"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -30,7 +31,7 @@ import (
 // TenantExists must read the directory there, not in the caller's own scope,
 // where no tenant record is stored (#1605).
 func TestIAMTenantLister_TenantExistsUnderATenantBoundContext(t *testing.T) {
-	resolver := newFakeStoreResolver(kvstore.NewMemory())
+	resolver := newFakeStoreResolver(qrdbsdk.NewMemoryKVStore())
 	resolver.barrierTenant("acme")
 	manager := iam.NewDefaultTenantManager(iam.NewBackendStorage(newTenantRoutingKVStore(resolver)))
 	if _, err := manager.CreateTenant(tenantctx.WithSystem(context.Background()),
