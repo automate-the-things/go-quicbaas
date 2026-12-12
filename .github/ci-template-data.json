@@ -1,0 +1,73 @@
+{
+ "version": "ci-template v1.86.0",
+ "comment": "go-quicbaas: the jobs the template tests read (testdata/ci_data.py). Toolchain consumers are the three lint jobs, image, the unit split and lint-gates; integration-image builds FROM base and takes no toolchain; there is no soak, no schedule trigger and no publish-integration-image; unit-passes aggregates unit-pass's legs; the selector runs in lint, integration-image and the unit shards (make test and make race with GO_TEST_PKGS on a scoped pull request; the coverage job keeps the threshold for full runs).",
+ "consumers": [
+  "lint",
+  "lint-secure-analyzer",
+  "lint-vet",
+  "image",
+  "unit",
+  "coverage",
+  "unit-pass",
+  "lint-gates"
+ ],
+ "go_cache_saves": 4,
+ "class_jobs": [
+  "lint",
+  "lint-secure-analyzer",
+  "lint-vet",
+  "image",
+  "unit",
+  "coverage",
+  "unit-pass",
+  "lint-gates",
+  "integration-image",
+  "integration"
+ ],
+ "pool_jobs": [
+  "lint",
+  "lint-secure-analyzer",
+  "lint-vet",
+  "image",
+  "unit",
+  "coverage",
+  "unit-pass",
+  "lint-gates",
+  "integration-image",
+  "integration"
+ ],
+ "it_needs": {
+  "integration": [
+   "preflight",
+   "integration-image"
+  ]
+ },
+ "aggregators": [
+  "ci-gate",
+  "failure-issue",
+  "unit-passes"
+ ],
+ "audit_exempt": [
+  "queue-sweep"
+ ],
+ "selector_jobs": [
+  "lint",
+  "integration-image",
+  "unit"
+ ],
+ "go_scoped_jobs": [
+  "image",
+  "integration-image"
+ ],
+ "unit_job": "unit",
+ "it_family": false,
+ "soak": false,
+ "coverage_job": "coverage",
+ "cache_classes": {
+  "lint": "lint",
+  "image": "build",
+  "lint-gates": "lint"
+ },
+ "unit_selection": true,
+ "schedule": false
+}
