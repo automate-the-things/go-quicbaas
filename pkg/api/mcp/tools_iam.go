@@ -1585,6 +1585,11 @@ func (r *ToolRegistry) executeIAMUserCreate(ctx context.Context, args map[string
 		}
 	}
 
+	// The caller must hold every permission the named roles grant (#2866).
+	if err := r.authorizeRoleIDsCeiling(ctx, iamSvc, req.TenantID, req.Roles); err != nil {
+		return nil, err
+	}
+
 	resp, err := iamSvc.CreateUser(ctx, req)
 	if err != nil {
 		return nil, err
@@ -1671,6 +1676,12 @@ func (r *ToolRegistry) executeIAMUserUpdate(ctx context.Context, args map[string
 
 	if err := r.authorizeUserUpdateArguments(ctx, req); err != nil {
 		return nil, err
+	}
+	// The caller must hold every permission the new roles grant (#2866).
+	if req.Roles != nil {
+		if err := r.authorizeRoleIDsCeiling(ctx, iamSvc, req.TenantID, *req.Roles); err != nil {
+			return nil, err
+		}
 	}
 
 	resp, err := iamSvc.UpdateUser(ctx, req)
@@ -1821,6 +1832,79 @@ func (e *RoleAssignmentDeniedError) ErrorCode() qberrors.ErrorCode {
 	default:
 		return qberrors.ErrUnavailable
 	}
+}
+
+// RoleCeilingDeniedError is returned when a role definition or a user write
+// naming roles would grant a permission the caller does not hold in the target
+// tenant (#2866). Cause is the pkg/iam role-ceiling error; its text is fixed
+// and names no permission.
+type RoleCeilingDeniedError struct {
+	Cause error
+}
+
+func (e *RoleCeilingDeniedError) Error() string {
+	if e.Cause == nil {
+		return "role ceiling denied"
+	}
+	return e.Cause.Error()
+}
+
+// Unwrap returns the pkg/iam role-ceiling error.
+func (e *RoleCeilingDeniedError) Unwrap() error { return e.Cause }
+
+// ErrorCode classifies the refusal for toolErrorCode (ClassifiedError): a
+// refusal is forbidden, no identity unauthorized, and no authorizer
+// unavailable. Anything else is forbidden, so the check never fails open.
+func (e *RoleCeilingDeniedError) ErrorCode() qberrors.ErrorCode {
+	var unauthenticated *iam.RoleCeilingUnauthenticatedError
+	var unavailable *iam.RoleCeilingUnavailableError
+	switch {
+	case stderrors.As(e.Cause, &unauthenticated):
+		return qberrors.ErrUnauthorized
+	case stderrors.As(e.Cause, &unavailable):
+		return qberrors.ErrUnavailable
+	default:
+		return qberrors.ErrForbidden
+	}
+}
+
+// authorizeRoleCeiling refuses a role write whose permission set exceeds what
+// the caller holds in tenantID (#2866). iam.AuthorizeRoleCeiling decides it
+// with the caller's own identity bound to tenantID, through the same
+// authorizer the roles:assign check uses. An empty set asks nothing.
+func (r *ToolRegistry) authorizeRoleCeiling(ctx context.Context, tenantID string, permissions []string) error {
+	var authz qrdbsdk.Authorizer
+	if r.roleAssignAuthz != nil {
+		authz = r.roleAssignAuthz()
+	}
+	if err := iam.AuthorizeRoleCeiling(ctx, authz, qrdbsdk.IdentityFromContext(ctx), tenantID, permissions); err != nil {
+		return &RoleCeilingDeniedError{Cause: err}
+	}
+	return nil
+}
+
+// authorizeRoleIDsCeiling bounds binding the roles roleIDs names by the
+// caller's grants in tenantID. A role that does not exist is refused with the
+// lookup's own error before any ceiling is decided.
+func (r *ToolRegistry) authorizeRoleIDsCeiling(ctx context.Context, iamSvc service.IAMService, tenantID string, roleIDs []string) error {
+	if len(roleIDs) == 0 {
+		return nil
+	}
+	lookup := func(ctx context.Context, tenantID, roleID string) (*iam.Role, error) {
+		resp, err := iamSvc.GetRole(ctx, &service.IAMGetRoleRequest{TenantID: tenantID, RoleID: roleID})
+		if err != nil {
+			return nil, err
+		}
+		if resp == nil {
+			return nil, nil
+		}
+		return resp.Role, nil
+	}
+	permissions, err := iam.RolePermissions(ctx, lookup, tenantID, roleIDs)
+	if err != nil {
+		return err
+	}
+	return r.authorizeRoleCeiling(ctx, tenantID, permissions)
 }
 
 // SetRoleAssignmentAuthorizer installs the resolver of go-qrdb's RBAC
@@ -1995,6 +2079,11 @@ func (r *ToolRegistry) executeIAMRoleCreate(ctx context.Context, args map[string
 		}
 	}
 
+	// The caller must hold every permission the role grants (#2866).
+	if err := r.authorizeRoleCeiling(ctx, req.TenantID, req.Permissions); err != nil {
+		return nil, err
+	}
+
 	resp, err := iamSvc.CreateRole(ctx, req)
 	if err != nil {
 		return nil, err
@@ -2045,6 +2134,10 @@ func (r *ToolRegistry) executeIAMRoleUpdate(ctx context.Context, args map[string
 			}
 		}
 		req.Permissions = &perms
+		// The caller must hold every permission the role grants (#2866).
+		if err := r.authorizeRoleCeiling(ctx, req.TenantID, perms); err != nil {
+			return nil, err
+		}
 	}
 
 	resp, err := iamSvc.UpdateRole(ctx, req)
