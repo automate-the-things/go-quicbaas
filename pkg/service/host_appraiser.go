@@ -34,6 +34,18 @@ var (
 	ErrHostAppraiserNoStore = &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.NewHostAppraiser", Err: errHostAppraiserNoStore}
 
 	errHostAppraiserNoStore = stderrors.New("an attestation store is required")
+
+	// ErrHostAppraiserExternalVerifier is returned by every HostAppraiser
+	// verb (ReferencePCRs, ApproveLaunch, AppraiseHost) when the appraiser
+	// was built with an injected AttestationVerifier
+	// (WithAttestationVerifier). The host appraiser reads the in-tree
+	// AttestationStore, while the public Verifier verbs then write to the
+	// injected verifier: a revocation made through the verifier would not
+	// reach the in-tree store, so admission fails closed instead of
+	// trusting it.
+	ErrHostAppraiserExternalVerifier = &errors.QBError{Code: errors.ErrPreconditionFailed, Op: "service.HostAppraiser", Err: errHostAppraiserExternalVerifier}
+
+	errHostAppraiserExternalVerifier = stderrors.New("an injected attestation verifier owns the endorsements and reference values; the in-tree host appraisal would read a different store")
 )
 
 // hostAppraiser is the Verifier seen through orchestration's HostAppraiser
@@ -69,6 +81,9 @@ func NewHostAppraiser(store AttestationStore, opts ...AttestationOption) (orches
 // quoted bank only.
 func (a *hostAppraiser) ReferencePCRs(ctx context.Context, name string, bank crypto.Hash) ([]uint32, error) {
 	const op = "HostAppraiser.ReferencePCRs"
+	if a.svc.appraiser != nil {
+		return nil, ErrHostAppraiserExternalVerifier
+	}
 	record, err := a.svc.GetReferenceValues(ctx, &GetReferenceValuesRequest{Name: name})
 	if err != nil {
 		return nil, err
@@ -106,6 +121,9 @@ func (a *hostAppraiser) ReferencePCRs(ctx context.Context, name string, bank cry
 // cannot be read or are no longer endorsed, refuse the launch.
 func (a *hostAppraiser) ApproveLaunch(ctx context.Context, name string, pcr int, bank crypto.Hash, measurement []byte) error {
 	const op = "HostAppraiser.ApproveLaunch"
+	if a.svc.appraiser != nil {
+		return ErrHostAppraiserExternalVerifier
+	}
 	refused := &orchestration.LaunchNotApprovedError{ReferenceValues: name, PCR: pcr}
 	if name == "" || validateAttestationName(name) != nil {
 		return refused
@@ -149,6 +167,9 @@ func (a *hostAppraiser) ApproveLaunch(ctx context.Context, name string, pcr int,
 func (a *hostAppraiser) AppraiseHost(ctx context.Context, ev *orchestration.HostEvidence) (*orchestration.HostAppraisal, error) {
 	if ev == nil {
 		return nil, ErrAttestationNilRequest
+	}
+	if a.svc.appraiser != nil {
+		return nil, ErrHostAppraiserExternalVerifier
 	}
 	req := &AppraiseQuoteRequest{
 		Quote:           ev.Quoted,

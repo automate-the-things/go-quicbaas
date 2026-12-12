@@ -1793,6 +1793,10 @@ type ServiceBuilder interface {
 	// per-request anchors supplied in the verify options apply.
 	WithAttestationTrustAnchors(anchors []*x509.Certificate) ServiceBuilder
 
+	// WithAttestationVerifier sets the Verifier the attestation service's
+	// Verifier verbs delegate to. When nil, the in-tree appraisal answers.
+	WithAttestationVerifier(v AttestationVerifier) ServiceBuilder
+
 	// WithACMEService sets the composed ACME (RFC 8555) servicer that backs
 	// Security().ACME(). The servicer is built in pkg/server where the CA,
 	// qrdb KVStore (for ACME persistence) and the externally reachable base
@@ -1874,6 +1878,7 @@ type serviceBuilder struct {
 	servicePlane              ServicePlaneResolver
 	measuredLaunch            *MeasuredLaunchConfig
 	attestationTrustAnchors   []*x509.Certificate
+	attestationVerifier       AttestationVerifier
 	acmeService               ACMEServicer
 	catalogManager            catalog.CatalogManager
 	backendManager            catalog.BackendManager
@@ -1994,6 +1999,11 @@ func (b *serviceBuilder) WithMeasuredLaunch(cfg MeasuredLaunchConfig) ServiceBui
 
 func (b *serviceBuilder) WithAttestationTrustAnchors(anchors []*x509.Certificate) ServiceBuilder {
 	b.attestationTrustAnchors = anchors
+	return b
+}
+
+func (b *serviceBuilder) WithAttestationVerifier(v AttestationVerifier) ServiceBuilder {
+	b.attestationVerifier = v
 	return b
 }
 

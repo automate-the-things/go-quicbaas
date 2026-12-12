@@ -271,6 +271,24 @@ func isNilInterface(v interface{}) bool {
 	return false
 }
 
+// ErrMeasuredLaunchWithVerifier is returned when a service is built with
+// both WithMeasuredLaunch and WithAttestationVerifier. The measured-launch
+// runtime admits launches through the in-tree host appraiser, which reads
+// the in-tree AttestationStore, while the public Verifier verbs write to
+// the injected verifier: a revocation made through the verifier would not
+// be honoured at admission, so the combination is refused.
+var ErrMeasuredLaunchWithVerifier = stderrors.New("measured launch and an injected attestation verifier are exclusive: launch admission reads the in-tree attestation store")
+
+// checkAttestationVerifierWiring refuses a builder whose launch admission
+// and public Verifier verbs would use different trust stores. A typed-nil
+// verifier counts as none.
+func (b *serviceBuilder) checkAttestationVerifierWiring() error {
+	if b.measuredLaunch != nil && !isNilInterface(b.attestationVerifier) {
+		return ErrMeasuredLaunchWithVerifier
+	}
+	return nil
+}
+
 // newQuicBaaS creates a new QuicBaaS service from the builder.
 // This is called by ServiceBuilder.Build() in service.go.
 func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
@@ -624,6 +642,9 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	attestationStore := NewQRDBAttestationStore(func() (*qrdbsdk.Client, error) {
 		return svc.qrdbForShard(attestationShardID)
 	})
+	if err := b.checkAttestationVerifierWiring(); err != nil {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.newQuicBaaS", Err: err}
+	}
 	containerAttestor, measuredRuntime, attestorErr := b.resolveContainerAttestor(attestationStore, logger)
 	if attestorErr != nil {
 		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.newQuicBaaS", Err: attestorErr}
@@ -632,7 +653,8 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// instance: AttestContainer reads the launch bindings it records.
 	svc.measuredLaunchRuntime = measuredRuntime
 	svc.attestationService = NewAttestationService(b.attestationTrustAnchors, containerAttestor,
-		WithAttestationStore(attestationStore))
+		WithAttestationStore(attestationStore),
+		WithAttestationVerifier(b.attestationVerifier))
 
 	// The service registry is always wired. It resolves the platform shard's
 	// qrdb client per call, so a server whose store is not up yet answers
