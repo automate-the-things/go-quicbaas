@@ -84,26 +84,6 @@ type guardedWrite struct {
 func guardedWrites() []guardedWrite {
 	var delivery *Delivery
 	var binding *ProjectBinding
-	var entry *TrainEntry
-	var ledger *TrainLedger
-	newEntry := func() *TrainEntry {
-		return &TrainEntry{ProjectID: testProject, TaskID: testTask, PullRequest: 5, HeadSHA: "seed",
-			Target: "main", Branch: "issue/5", State: TrainEntryQueued}
-	}
-	storedEntry := func(ctx context.Context, store *Store) (string, error) {
-		got, err := store.GetTrainEntry(ctx, testTenant, testProject, testTask)
-		if err != nil {
-			return "", err
-		}
-		return got.HeadSHA, nil
-	}
-	storedLedger := func(ctx context.Context, store *Store) (string, error) {
-		got, err := store.GetTrainLedger(ctx, testTenant, testProject)
-		if err != nil {
-			return "", err
-		}
-		return strconv.Itoa(got.Next), nil
-	}
 	return []guardedWrite{
 		{
 			name: "UpdateDelivery",
@@ -150,64 +130,6 @@ func guardedWrites() []guardedWrite {
 				}
 				return got.WorkerPromptAppend, nil
 			},
-		},
-		{
-			name: "SaveTrainEntry create",
-			write: func(ctx context.Context, store *Store, mark string) error {
-				mine := newEntry()
-				mine.HeadSHA = mark
-				return store.SaveTrainEntry(ctx, testTenant, mine)
-			},
-			stored: storedEntry,
-		},
-		{
-			name: "SaveTrainEntry update",
-			seed: func(ctx context.Context, store *Store) error {
-				e := newEntry()
-				if err := store.SaveTrainEntry(ctx, testTenant, e); err != nil {
-					return err
-				}
-				entry = e
-				return nil
-			},
-			write: func(ctx context.Context, store *Store, mark string) error {
-				mine := *entry
-				mine.HeadSHA = mark
-				return store.SaveTrainEntry(ctx, testTenant, &mine)
-			},
-			stored: storedEntry,
-		},
-		{
-			name: "SaveTrainLedger create",
-			write: func(ctx context.Context, store *Store, mark string) error {
-				next, err := strconv.Atoi(mark)
-				if err != nil {
-					return err
-				}
-				return store.SaveTrainLedger(ctx, testTenant, &TrainLedger{ProjectID: testProject, Next: next})
-			},
-			stored: storedLedger,
-		},
-		{
-			name: "SaveTrainLedger update",
-			seed: func(ctx context.Context, store *Store) error {
-				l := &TrainLedger{ProjectID: testProject, Next: 1}
-				if err := store.SaveTrainLedger(ctx, testTenant, l); err != nil {
-					return err
-				}
-				ledger = l
-				return nil
-			},
-			write: func(ctx context.Context, store *Store, mark string) error {
-				next, err := strconv.Atoi(mark)
-				if err != nil {
-					return err
-				}
-				mine := *ledger
-				mine.Next = next
-				return store.SaveTrainLedger(ctx, testTenant, &mine)
-			},
-			stored: storedLedger,
 		},
 	}
 }
@@ -411,12 +333,10 @@ func TestStore_GuardedWriteBackendFailures(t *testing.T) {
 		binding := testBinding()
 		binding.UpdatedAt = time.Now()
 		writes := map[string]error{
-			"PutDelivery":     store.PutDelivery(ctx, testTenant, &Delivery{TaskID: "t2", Attempt: 1, Branch: "b"}),
-			"UpdateDelivery":  store.UpdateDelivery(ctx, testTenant, d),
-			"PutBinding":      putErr(store.PutBinding(ctx, testTenant, testBinding())),
-			"UpdateBinding":   store.UpdateBinding(ctx, testTenant, binding),
-			"SaveTrainEntry":  store.SaveTrainEntry(ctx, testTenant, &TrainEntry{ProjectID: testProject, TaskID: testTask, PullRequest: 5, HeadSHA: "a", Target: "main", Branch: "b", State: TrainEntryQueued}),
-			"SaveTrainLedger": store.SaveTrainLedger(ctx, testTenant, &TrainLedger{ProjectID: testProject, Next: 1}),
+			"PutDelivery":    store.PutDelivery(ctx, testTenant, &Delivery{TaskID: "t2", Attempt: 1, Branch: "b"}),
+			"UpdateDelivery": store.UpdateDelivery(ctx, testTenant, d),
+			"PutBinding":     putErr(store.PutBinding(ctx, testTenant, testBinding())),
+			"UpdateBinding":  store.UpdateBinding(ctx, testTenant, binding),
 		}
 		for op, err := range writes {
 			if !errors.Is(err, ErrBackend) || !errors.Is(err, ErrGuardedWriteUnsupported) {

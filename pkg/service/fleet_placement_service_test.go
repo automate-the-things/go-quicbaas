@@ -378,3 +378,154 @@ func TestFleetPlacementService_ConsentRefuses(t *testing.T) {
 		t.Fatalf("ListPlacementSpecs with no ledger bound: %v", err)
 	}
 }
+
+// recordFleetPlacementActuation writes one record the way the actuator does.
+func recordFleetPlacementActuation(t *testing.T, ledger orchestration.ActuationLedger, tenantID, spec, workID string) *orchestration.ActuationRecord {
+	t.Helper()
+	ctx := orchestration.ContextWithTenant(context.Background(), tenantID)
+	rec, stored, err := ledger.Record(ctx, orchestration.ActuationRecord{
+		TenantID: tenantID, SpecName: spec, SpecGeneration: 1, Role: "review", WorkID: workID,
+		FromHost: "h2", ToHost: "h1", FindingKind: orchestration.DriftHostNotAdmitted,
+		Outcome: orchestration.ActuationRelocated,
+	})
+	if err != nil || !stored {
+		t.Fatalf("Record(%s/%s/%s) = %v, %v", tenantID, spec, workID, stored, err)
+	}
+	return rec
+}
+
+func actuationIDs(records []*orchestration.ActuationRecord) []string {
+	ids := make([]string, 0, len(records))
+	for _, rec := range records {
+		ids = append(ids, rec.ID)
+	}
+	return ids
+}
+
+func sameActuationIDs(got []*orchestration.ActuationRecord, want []string) bool {
+	ids := actuationIDs(got)
+	if len(ids) != len(want) {
+		return false
+	}
+	for i := range ids {
+		if ids[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// The caller lists its own tenant's actuation records in id order, all of
+// them or one spec's, and never another tenant's.
+func TestFleetPlacementService_ListActuations(t *testing.T) {
+	t.Parallel()
+	svc, _ := newBoundFleetPlacement(t)
+	ledger, err := orchestration.NewActuationLedger(orchestration.NewMemoryTaskKV())
+	if err != nil {
+		t.Fatalf("NewActuationLedger: %v", err)
+	}
+	binder, ok := svc.(FleetPlacementActuationBinder)
+	if !ok {
+		t.Fatal("the fleet placement service does not bind an actuation ledger")
+	}
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+
+	empty, err := svc.ListActuations(acme, "", "")
+	wantFleetPlacementCode(t, "list before binding", err, errors.ErrUnavailable)
+	if empty != nil {
+		t.Fatalf("list before binding = %v, want nil", empty)
+	}
+	binder.BindFleetPlacementActuations(ledger)
+
+	empty, err = svc.ListActuations(acme, "", "")
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("list with no records = %#v, %v; want an empty, non-nil slice", empty, err)
+	}
+
+	r1 := recordFleetPlacementActuation(t, ledger, "acme", "reviews", "s1")
+	r2 := recordFleetPlacementActuation(t, ledger, "acme", "reviews", "s2")
+	r3 := recordFleetPlacementActuation(t, ledger, "acme", "builds", "s3")
+	recordFleetPlacementActuation(t, ledger, "globex", "reviews", "s1")
+	recordFleetPlacementActuation(t, ledger, "globex", "builds", "s9")
+
+	all := []string{r1.ID, r2.ID, r3.ID}
+	sort.Strings(all)
+	got, err := svc.ListActuations(acme, "", "")
+	if err != nil || !sameActuationIDs(got, all) {
+		t.Fatalf("list all = %v, %v; want %v in id order", actuationIDs(got), err, all)
+	}
+	for _, rec := range got {
+		if rec.TenantID != "acme" {
+			t.Fatalf("record %s tenant = %q, want acme", rec.ID, rec.TenantID)
+		}
+	}
+	got, err = svc.ListActuations(acme, "acme", "")
+	if err != nil || !sameActuationIDs(got, all) {
+		t.Fatalf("list all naming acme = %v, %v; want %v", actuationIDs(got), err, all)
+	}
+
+	reviews := []string{r1.ID, r2.ID}
+	sort.Strings(reviews)
+	got, err = svc.ListActuations(acme, "", "reviews")
+	if err != nil || !sameActuationIDs(got, reviews) {
+		t.Fatalf("list reviews = %v, %v; want %v", actuationIDs(got), err, reviews)
+	}
+	got, err = svc.ListActuations(acme, "", "builds")
+	if err != nil || !sameActuationIDs(got, []string{r3.ID}) {
+		t.Fatalf("list builds = %v, %v; want %s", actuationIDs(got), err, r3.ID)
+	}
+	got, err = svc.ListActuations(acme, "", "absent")
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("list absent spec = %#v, %v; want an empty, non-nil slice", got, err)
+	}
+
+	got, err = svc.ListActuations(acme, "globex", "")
+	var cross *tenantctx.CrossTenantError
+	if !stderrors.As(err, &cross) {
+		t.Fatalf("list naming another tenant = %v, want *tenantctx.CrossTenantError", err)
+	}
+	wantFleetPlacementCode(t, "list naming another tenant", err, errors.ErrForbidden)
+	if got != nil {
+		t.Fatalf("list naming another tenant returned %v", actuationIDs(got))
+	}
+	_, err = svc.ListActuations(context.Background(), "", "")
+	var missing *tenantctx.MissingTenantError
+	if !stderrors.As(err, &missing) {
+		t.Fatalf("list with no tenant = %v, want *tenantctx.MissingTenantError", err)
+	}
+}
+
+// With no actuation ledger bound the verb answers unavailable, never an
+// empty list, and the spec and consent verbs are unaffected.
+func TestFleetPlacementService_ActuationsUnbound(t *testing.T) {
+	t.Parallel()
+	svc, _ := newConsentFleetPlacement(t)
+	alice := fleetPlacementConsentSubject("alice", true)
+
+	got, err := svc.ListActuations(alice, "", "")
+	wantFleetPlacementCode(t, "list actuations unbound", err, errors.ErrUnavailable)
+	if !stderrors.Is(err, ErrFleetPlacementActuationsUnbound) {
+		t.Fatalf("list actuations unbound = %v, want ErrFleetPlacementActuationsUnbound", err)
+	}
+	if got != nil {
+		t.Fatalf("list actuations unbound returned %v", actuationIDs(got))
+	}
+	if _, err := svc.ListPlacementSpecs(alice, ""); err != nil {
+		t.Fatalf("ListPlacementSpecs with no actuation ledger: %v", err)
+	}
+	if _, err := svc.ListConsentRequests(alice, "", ""); err != nil {
+		t.Fatalf("ListConsentRequests with no actuation ledger: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		want errors.ErrorCode
+	}{
+		{"actuation not found", &orchestration.ActuationNotFoundError{TenantID: "acme", ID: "r"}, errors.ErrNotFound},
+		{"actuation incoherent", &orchestration.ActuationIncoherentError{TenantID: "acme", ID: "r"}, errors.ErrInternal},
+		{"actuation invalid", &orchestration.ActuationInvalidError{Field: "outcome", Reason: "is \"x\""}, errors.ErrInternal},
+	} {
+		wantFleetPlacementCode(t, tc.name, classifyFleetPlacementError("ListActuations", tc.err), tc.want)
+	}
+}
