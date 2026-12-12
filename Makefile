@@ -1447,19 +1447,11 @@ LINT_BUILD_TAGS := $(filter-out !integration,$(TEST_TAGS))
 #
 #   OPENVINO_BASE_URL=http://gpu-01:9000 OPENVINO_MODEL=qwen3-8b \
 #     go test -tags openvino_live -run TestOpenVINOBackend_Live ./pkg/orchestration/
-#
-# github_live drives a REAL GitHub scratch repository with live tokens
-# (cmd/quicbaasd/sdlc_train_github_e2e_test.go). It is exempt for the same
-# reason: no CI pass has the GITHUB_ITEST_* credentials, and a pass that
-# compiled it could not run it. Drive it with:
-#
-#   make integration-test-train-github
 TAG_GATE_EXEMPT := linux darwin windows unix ignore integration coverage production \
 	pkcs11 swtpm \
 	awskms gcpkms azurekv vault awss3 gcpstorage azureblob minio glacier azurearchive \
 	gpu \
-	openvino_live \
-	github_live
+	openvino_live
 
 # IAM_TEST_TAGS: retained alias for TEST_TAGS. IAM is now always compiled
 # (the 'iam' build tag was removed in phase C1-G), so no extra tag is needed
@@ -1589,6 +1581,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 check-ci-image-cache: ## Prove ci-image-cache.sh v6's ghcr.io pull/publish and forge paths against stub make, docker and curl, and that no image history or build file carries a runner variable as a build arg or ENV
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
+	@bash scripts/push-worker-image_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
 	@bash scripts/ci-buildx-builder_test.sh
 	@bash scripts/ci-image-history_test.sh
@@ -1852,6 +1845,37 @@ test-fips-shard: ## Run shard SHARD of SHARDS of the full unit suite under GODEB
 	printf "$(BLUE)FIPS shard $(SHARD) of $(SHARDS): %s packages$(NC)\n" "$$(printf '%s\n' "$$pkgs" | wc -l)"; \
 	$(FIPS_ONLY_ENV) $(GOTEST) -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
 
+# FIPS_EXCLUDE is what test-fips-gate leaves out of FIPS_PKGS: the packages
+# that refuse under fips140=only today. One `FIPS_EXCLUDE +=` line per package,
+# with its remediation issue in the comment. The list may only shrink: an entry
+# is removed when its fix lands. test-fips-gate fails on an entry that names no
+# package, and test/buildgates checks every entry.
+FIPS_EXCLUDE :=
+FIPS_EXCLUDE += ./pkg/api/grpc            # test CSRs use RSA keys under 2048 bits (#2846)
+FIPS_EXCLUDE += ./pkg/backup              # AES-GCM with caller-chosen nonces (#2846)
+FIPS_EXCLUDE += ./pkg/catalog             # AES-GCM with caller-chosen nonces (#2846)
+FIPS_EXCLUDE += ./pkg/iam                 # TOTP HMAC-SHA1 (#1660)
+FIPS_EXCLUDE += ./pkg/sdlc                # ed25519 test keys from a non-crypto/rand reader (#1660)
+FIPS_EXCLUDE += ./pkg/secrets             # AES-GCM with caller-chosen nonces, ChaCha20-Poly1305 (#2846)
+FIPS_EXCLUDE += ./pkg/security            # go-xkms symmetric AEAD with a caller-supplied nonce (#2846)
+FIPS_EXCLUDE += ./pkg/server              # AES-GCM with caller-chosen nonces; test RSA keys under 2048 bits (#2846)
+FIPS_EXCLUDE += ./pkg/service             # go-xkms symmetric AEAD; test RSA keys under 2048 bits (#2846)
+FIPS_EXCLUDE += ./pkg/signalbridge        # X25519 and SHA-1 (Signal primitives) (#1660)
+FIPS_EXCLUDE += ./pkg/xkms                # X25519 ECDH-ES (#1660)
+
+.PHONY: test-fips-gate
+test-fips-gate: ## Run the scoped FIPS gate: FIPS_PKGS minus FIPS_EXCLUDE under GODEBUG=fips140=only
+	@excl=""; \
+	if [ -n "$(strip $(FIPS_EXCLUDE))" ]; then \
+		excl=$$(go list $(FIPS_EXCLUDE)) || { echo "$(RED)$@: a FIPS_EXCLUDE entry names no package; remove or fix it$(NC)"; exit 1; }; \
+	fi; \
+	$(call go_packages,$(FIPS_PKGS),/proto$$); \
+	if [ -n "$$excl" ]; then pkgs=$$(printf '%s\n' "$$pkgs" | grep -vxF -e "$$excl"); fi; \
+	if [ -z "$$pkgs" ]; then echo "$(RED)$@: FIPS_EXCLUDE leaves no package to test$(NC)"; exit 1; fi; \
+	$(call shard_packages,); \
+	printf "$(BLUE)FIPS gate shard $(SHARD) of $(SHARDS): %s packages, %s excluded$(NC)\n" "$$(printf '%s\n' "$$pkgs" | wc -l)" "$$(printf '%s' "$$excl" | grep -c .)"; \
+	$(FIPS_ONLY_ENV) $(GOTEST) -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
+
 .PHONY: test-unit
 test-unit: test ## Alias for test (unit tests only)
 	@# This is now an alias for the test target which already excludes integration tests
@@ -2006,7 +2030,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	multiprotocol observability orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server session-attach signalbridge \
-	standalone storage storage-file tenantbarrier timeseries train-github transactions transport vector \
+	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
 	workerimage
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
@@ -2034,7 +2058,7 @@ FEATURE_PATHS_kms               := test/integration/kms/
 FEATURE_PATHS_lifecycle         := test/integration/lifecycle/
 FEATURE_PATHS_login             := test/integration/login/
 FEATURE_PATHS_mcp               := test/integration/mcp/
-FEATURE_PATHS_merge-result      := pkg/sdlc/merge_result_snapshot_integration_test.go pkg/sdlc/diff_guard_git_integration_test.go
+FEATURE_PATHS_merge-result      := pkg/sdlc/merge_result_snapshot_integration_test.go pkg/sdlc/diff_guard_git_integration_test.go pkg/sdlc/epic_branch_integration_test.go
 FEATURE_PATHS_messaging         := test/integration/messaging/
 FEATURE_PATHS_multiprotocol     := test/integration/multiprotocol/
 FEATURE_PATHS_observability     := test/integration/observability/
@@ -2044,7 +2068,7 @@ FEATURE_PATHS_orchestrator      := test/integration/orchestrator/ test/integrati
 FEATURE_PATHS_parameter_store   := test/integration/parameter_store/
 FEATURE_PATHS_placement         := test/integration/placement/ pkg/scheduler/placement/
 FEATURE_PATHS_project           := test/integration/project/
-FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go cmd/quicbaasd/sdlc_git_http_e2e_test.go cmd/quicbaasd/sdlc_train_e2e_test.go cmd/quicbaasd/sdlc_triage_e2e_test.go
+FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go cmd/quicbaasd/sdlc_git_http_e2e_test.go cmd/quicbaasd/sdlc_triage_e2e_test.go
 FEATURE_PATHS_raft              := test/integration/raft/
 FEATURE_PATHS_rag               := test/integration/rag/
 FEATURE_PATHS_registry          := test/integration/cli/registry_test.go pkg/registry/ sdk/go/client/registry/
@@ -2064,7 +2088,6 @@ FEATURE_PATHS_storage           := test/integration/storage/
 FEATURE_PATHS_storage-file      := pkg/storage/file/integration_test.go
 FEATURE_PATHS_tenantbarrier     := test/integration/tenantbarrier/
 FEATURE_PATHS_timeseries        := test/integration/timeseries/
-FEATURE_PATHS_train-github      := cmd/quicbaasd/sdlc_train_github_e2e_test.go
 FEATURE_PATHS_transactions      := test/integration/transactions/
 FEATURE_PATHS_transport         := test/integration/transport/
 FEATURE_PATHS_vector            := test/integration/vector/
@@ -2239,13 +2262,6 @@ integration-test-forge-github: ## Run the live GitHub forge suite (needs GITHUB_
 	@echo "$(YELLOW)Requires GITHUB_ITEST_TOKEN, _OWNER, _REPO, _REVIEWER_TOKEN against a SCRATCH repo$(NC)"
 	$(GOTEST) -tags integration -count=1 -v -timeout=15m -run 'TestLiveGitHub_' ./pkg/sdlc/
 	@echo "$(GREEN)✓ Live GitHub forge tests passed$(NC)"
-
-.PHONY: integration-test-train-github
-integration-test-train-github: ## Run the live GitHub merge-train e2e (needs GITHUB_ITEST_* env)
-	@echo "$(BLUE)Running the live GitHub merge-train e2e...$(NC)"
-	@echo "$(YELLOW)Requires GITHUB_ITEST_TOKEN, _OWNER, _REPO, _REVIEWER_TOKEN against a SCRATCH repo$(NC)"
-	$(GOTEST) -tags 'integration github_live $(strip $(INTEGRATION_BUILD_TAGS))' -count=1 -v -timeout=75m -run '^TestGitHubTrain_' ./cmd/quicbaasd/
-	@echo "$(GREEN)✓ Live GitHub merge-train e2e passed$(NC)"
 
 # The merge-result snapshot suite. It measures what the tree a verification
 # judges actually HOLDS, which needs real git against a real working tree:
@@ -4589,6 +4605,37 @@ push-worker-image: ## Scan, then push the worker image to WORKER_IMAGE_REGISTRY 
 	fi
 	@if ! command -v $(firstword $(TRIVY)) >/dev/null 2>&1; then \
 		echo "$(RED)trivy not found ($(TRIVY)): the scan gates the push; install it with 'make install-trivy' or set TRIVY=<path>$(NC)" >&2; \
+		exit 1; \
+	fi
+	@# A dev-cache build never ships: refuse any non-empty DEVCACHE_* in the
+	@# environment (as .github/workflows/worker-image.yml does before its build),
+	@# and an image whose history records a DEVCACHE_* or GO_BUILD_PROXY build
+	@# arg value (built through a cache before the caches became secrets). Only
+	@# the variable names are printed, never their values.
+	@set -f; \
+	bad=$$(env | while IFS== read -r n v; do \
+		case "$$n" in DEVCACHE_*) [ -z "$$v" ] || printf ' %s' "$$n" ;; esac; \
+	done); \
+	if [ -n "$$bad" ]; then \
+		echo "$(RED)push-worker-image refuses a dev-cache build:$$bad set. Unset every DEVCACHE_* variable, rebuild with 'make build-worker-image' and push again.$(NC)" >&2; \
+		exit 1; \
+	fi; \
+	hist=$$($(DOCKER) history --no-trunc --format '{{.CreatedBy}}' $(WORKER_IMAGE_LOCAL_REF)) || { \
+		echo "$(RED)cannot read the history of $(WORKER_IMAGE_LOCAL_REF); build it with 'make build-worker-image'$(NC)" >&2; \
+		exit 1; \
+	}; \
+	args=; \
+	for w in $$hist; do \
+		case "$$w" in "|"[0-9]*) args=1; continue ;; esac; \
+		[ -n "$$args" ] || continue; \
+		case "$$w" in *=*) ;; *) args=; continue ;; esac; \
+		n=$${w%%=*}; \
+		case "$$n" in DEVCACHE_*|GO_BUILD_PROXY) ;; *) continue ;; esac; \
+		[ -n "$${w#*=}" ] || continue; \
+		case " $$bad " in *" $$n "*) ;; *) bad="$$bad $$n" ;; esac; \
+	done; \
+	if [ -n "$$bad" ]; then \
+		echo "$(RED)push-worker-image refuses $(WORKER_IMAGE_LOCAL_REF): its history records the build arg$$bad with a value (a dev-cache build). Rebuild it with 'make build-worker-image' and no DEVCACHE_* set.$(NC)" >&2; \
 		exit 1; \
 	fi
 	@echo "$(BLUE)Scanning $(WORKER_IMAGE_LOCAL_REF) before it is published...$(NC)"
