@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 jobs:
   # Picks the pool the integration tests run on, with the same selector as ci.yml's `Balanced runner pool` step.
@@ -321,6 +321,10 @@ jobs:
             echo "::notice::runner selection: $why; this run's jobs take the GitHub-hosted default, ubuntu-latest (ci-template v1.54, ruling 1137)"
             emit "$HOSTED" "$HOSTED"
           fi
+
+      # v1.34: the full history for the changed-files diff. No credential is
+      # left in the checkout. CUSTOMIZE: scripts/docs-only.sh diffs the local
+      # history, so every event takes the full history.
 
   integration-test:
     name: Integration Tests

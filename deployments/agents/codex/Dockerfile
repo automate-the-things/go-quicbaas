@@ -1,7 +1,7 @@
 # Codex agent container: Alpine, Node.js, the codex CLI, gopls and Serena; non-root, workspace at /workspace.
 
 # Build gopls binary in an isolated Go stage
-FROM golang:1.27.4-alpine AS gopls-builder
+FROM golang:1.27.5-alpine AS gopls-builder
 RUN go install golang.org/x/tools/gopls@latest
 
 FROM alpine:3.25 AS base
