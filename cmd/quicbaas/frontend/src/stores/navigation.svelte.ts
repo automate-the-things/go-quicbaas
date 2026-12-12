@@ -65,6 +65,7 @@ export type ViewID =
   | 'cluster'
   | 'nodes'
   | 'backup'
+  | 'cache'
   | 'connection'
   | 'theme'
   | 'inference'
@@ -132,6 +133,7 @@ const viewHashPaths: Partial<Record<ViewID, string>> = {
   cluster:       '/cluster',
   nodes:         '/nodes',
   backup:        '/backup',
+  cache:         '/cache',
   // SETTINGS
   connection:    '/connection',
 };
@@ -201,6 +203,7 @@ const routeToViewID: Partial<Record<RouteName, ViewID>> = {
   cluster:          'cluster',
   nodes:            'nodes',
   backup:           'backup',
+  cache:            'cache',
   // SETTINGS
   connection:       'connection',
 };
