@@ -187,6 +187,7 @@ func sdlcParityBinding(forgeURL string) sdlcclient.ProjectBinding {
 			Name: "qwen", Agent: "qwen-reviewer", Login: "qwen-reviewer", TokenSecretRef: "qwen-tok",
 			CountsTowardMerge: &advisory,
 		}},
+		OpenPRCap: 3,
 	}
 }
 
@@ -265,6 +266,7 @@ func TestSDLCTransportParity_RoundTrip(t *testing.T) {
 		trip := runSDLCRoundTrip(t, sdlcclient.NewClient(tr), forgeURL)
 
 		assert.Equal(t, "qwen-reviewer", trip.Read.Reviewers[0].Login, "%s Binding reviewers", name)
+		assert.Equal(t, 3, trip.Read.OpenPRCap, "%s Binding open_pr_cap (SF-TR-01)", name)
 		assert.Contains(t, trip.Forges.Forges, "gitea", "%s ListForges", name)
 		assert.Equal(t, sdlcParityProject, trip.Delivery.ProjectID, "%s Delivery", name)
 		assert.Equal(t, "default", trip.Default.Profile, "%s Reviewer", name)
