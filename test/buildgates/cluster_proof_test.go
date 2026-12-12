@@ -452,3 +452,91 @@ func TestClusterDeploymentProofAuthenticatesAndPinsTheCommit(t *testing.T) {
 		}
 	}
 }
+
+type nightlyJob struct {
+	If    string   `yaml:"if"`
+	Needs []string `yaml:"needs"`
+	Steps []struct {
+		If   string         `yaml:"if"`
+		Uses string         `yaml:"uses"`
+		Run  string         `yaml:"run"`
+		With map[string]any `yaml:"with"`
+	} `yaml:"steps"`
+}
+
+func readNightlyJobs(t *testing.T) map[string]nightlyJob {
+	t.Helper()
+	var wf struct {
+		Jobs map[string]nightlyJob `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github", "workflows", "nightly.yml")), &wf); err != nil {
+		t.Fatalf("parse nightly.yml: %v", err)
+	}
+	if len(wf.Jobs) == 0 {
+		t.Fatal("nightly.yml has no jobs")
+	}
+	return wf.Jobs
+}
+
+// TestDeploymentProofRunsNightly: the nightly workflow runs the 3-node
+// deployment proof on every schedule and dispatch, fails the job when the
+// target fails, and keeps the log whether it passed or failed.
+func TestDeploymentProofRunsNightly(t *testing.T) {
+	jobs := readNightlyJobs(t)
+	job, ok := jobs["deployment-proof"]
+	if !ok {
+		t.Fatal("nightly.yml has no deployment-proof job")
+	}
+	if job.If != "" {
+		t.Errorf("deployment-proof runs only when %q; it must run on every schedule and dispatch", job.If)
+	}
+	run, upload := -1, -1
+	for i, step := range job.Steps {
+		if strings.Contains(step.Run, "make integration-test-cluster-failover") {
+			run = i
+			if !strings.Contains(step.Run, "set -o pipefail") {
+				t.Errorf("the proof step lacks set -o pipefail, so tee hides a failed proof")
+			}
+			if !strings.Contains(step.Run, "tee deployment-proof.log") {
+				t.Errorf("the proof step does not tee its output to deployment-proof.log")
+			}
+		}
+		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") {
+			upload = i
+			if step.If != "always()" {
+				t.Errorf("the upload step's if is %q, want always()", step.If)
+			}
+			if path, _ := step.With["path"].(string); !strings.Contains(path, "deployment-proof.log") {
+				t.Errorf("the upload step's path %q does not keep deployment-proof.log", path)
+			}
+		}
+	}
+	if run < 0 {
+		t.Fatal("deployment-proof has no step running make integration-test-cluster-failover")
+	}
+	if upload < run {
+		t.Errorf("no upload-artifact step after the proof step keeps deployment-proof.log")
+	}
+}
+
+// TestNightlyFailureIssueNeedsEveryJob: a failed nightly job is never
+// silent, because failure-issue needs every other job.
+func TestNightlyFailureIssueNeedsEveryJob(t *testing.T) {
+	jobs := readNightlyJobs(t)
+	issue, ok := jobs["failure-issue"]
+	if !ok {
+		t.Fatal("nightly.yml has no failure-issue job")
+	}
+	needs := make(map[string]bool, len(issue.Needs))
+	for _, name := range issue.Needs {
+		needs[name] = true
+	}
+	for name := range jobs {
+		if name == "failure-issue" {
+			continue
+		}
+		if !needs[name] {
+			t.Errorf("failure-issue does not need %s, so its failure opens no issue", name)
+		}
+	}
+}
