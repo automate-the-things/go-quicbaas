@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 func TestAuditEvent_Validate(t *testing.T) {
@@ -1613,7 +1615,7 @@ func TestGDPRManager_ProcessDeletion_EdgeCases(t *testing.T) {
 // =============================================================================
 
 func TestAdminManager_DeleteAssignment_CoverageEdgeCases(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, _ := createTestAdminManager(t)
 
 	t.Run("delete empty ID", func(t *testing.T) {
@@ -1651,7 +1653,7 @@ func TestAdminManager_DeleteAssignment_CoverageEdgeCases(t *testing.T) {
 // =============================================================================
 
 func TestAdminManager_EndImpersonation_CoverageEdgeCases(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, _ := createTestAdminManager(t)
 
 	t.Run("end empty session ID", func(t *testing.T) {

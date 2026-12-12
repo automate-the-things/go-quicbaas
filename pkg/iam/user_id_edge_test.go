@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // nonIDUserIDs are string user ids that do not name a uint64 Snowflake:
@@ -75,7 +76,7 @@ func TestAdminManager_StartImpersonation_AZeroTargetIsRefused(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = manager.CreateAssignment(context.Background(), CreateAdminAssignmentOptions{
+	_, err = manager.CreateAssignment(tenantctx.WithSystem(context.Background()), CreateAdminAssignmentOptions{
 		UserID:    30021,
 		AdminRole: AdminRoleSuperAdmin,
 		TenantIDs: []string{"tenant-1"},
@@ -105,7 +106,7 @@ func TestAdminManager_StartImpersonation_AnActorWithoutAUserIDIsRefused(t *testi
 
 	// A login name alone is not an actor: the acting admin is the verified
 	// uid claim, so a subject without one fails closed.
-	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+	ctx := auth.SubjectIntoContext(tenantctx.WithSystem(context.Background()), interfaces.Subject{
 		ID:            "30021",
 		Username:      "30021",
 		Authenticated: true,
@@ -125,7 +126,7 @@ func TestOAuthRefreshGrant_RefusesANonIDSubject(t *testing.T) {
 	t.Parallel()
 
 	provider, _ := newCeremonyProvider(t, nil)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	const clientID, clientSecret = "app_burnin_client", "s3cret-for-the-test"
 	require.NoError(t, provider.appStorage.CreateApp(ctx, &Application{
