@@ -15,6 +15,7 @@ package quicbaas
 
 import (
 	"crypto/tls"
+	stderrors "errors"
 	"strings"
 	"sync"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/backup"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/batch"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cache"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/capabilities"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/certificate"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
@@ -157,6 +159,12 @@ type Client interface {
 	CustodianGroup() (QRDBCustodianGroupClient, error)
 	Share() (QRDBShareClient, error)
 
+	// go-qrdb's membership constructors and rebalance service (SPEC row
+	// `cluster`, #1649), over the lazily built qrdb sub-client. Membership
+	// reads and replica changes: ClusterMgmt().QRDBCluster().
+	QRDBMembership() (QRDBMembershipClient, error)
+	QRDBRebalance() (QRDBRebalanceClient, error)
+
 	// Registry returns the service registry client: lease-based
 	// service-instance endpoints (register, renew, deregister, resolve,
 	// watch), served by the server on every transport and scoped to the
@@ -166,6 +174,11 @@ type Client interface {
 	// DataStore returns a KVStore suitable for constructing DAOs.
 	// Uses the QRDB transport layer.
 	DataStore() (QRDBKVStore, error)
+
+	// QRDBData returns go-qrdb's data services (KV, batch, transaction,
+	// MVCC, collection and index) as go-qrdb's own clients, carried on the
+	// transport this client was built with.
+	QRDBData() (QRDBDataService, error)
 
 	// Connection management
 	Transport() Transport
@@ -353,6 +366,24 @@ const (
 	QueryOpPrefix           = query.OpPrefix
 	QueryOpRange            = query.OpRange
 )
+
+// CapabilitiesClient is an alias for the capabilities.Client interface.
+type CapabilitiesClient = capabilities.Client
+
+// CapabilitiesReport is an alias for capabilities.Report.
+type CapabilitiesReport = capabilities.Report
+
+// CapabilitiesProvider is implemented by the client New returns. It is kept
+// apart from Client so code that implements Client itself need not change:
+// assert a Client to CapabilitiesProvider to read the capabilities report.
+type CapabilitiesProvider interface {
+	// Capabilities returns the client that reads the server's capabilities
+	// report.
+	Capabilities() CapabilitiesClient
+}
+
+// NewCapabilitiesClient returns a capabilities client over t.
+func NewCapabilitiesClient(t Transport) CapabilitiesClient { return capabilities.NewClient(t) }
 
 // ClusterClient is an alias for the cluster.Client interface.
 type ClusterClient = cluster.Client
@@ -1627,6 +1658,8 @@ const (
 
 	// AccountStatusError marks an account whose last refresh failed.
 	AccountStatusError = account.StatusError
+	// AccountStatusAwaitingCredential marks an account waiting for its first credential.
+	AccountStatusAwaitingCredential = account.StatusAwaitingCredential
 
 	// AccountRefreshNone marks a credential that never needs refreshing.
 	AccountRefreshNone = account.RefreshNone
@@ -1982,7 +2015,11 @@ func createEmbeddedTransport(opts *clientOptions) (Transport, error) {
 			"embedded service must implement service.QuicBaaS interface")
 	}
 
-	return embedded.New(svc)
+	var embeddedOpts []embedded.Option
+	if opts.tenantID != "" {
+		embeddedOpts = append(embeddedOpts, embedded.WithDefaultTenant(opts.tenantID))
+	}
+	return embedded.New(svc, embeddedOpts...)
 }
 
 // createMCPTransport creates an MCP (Model Context Protocol) transport.
@@ -2033,10 +2070,11 @@ func (c *client) Close() error {
 	}
 	c.closed = true
 
+	var terr error
 	if c.transport != nil {
-		return c.transport.Close()
+		terr = c.transport.Close()
 	}
-	return nil
+	return stderrors.Join(terr, c.closeQRDB())
 }
 
 // KV returns the KV client.
@@ -2110,6 +2148,14 @@ func (c *client) Query() QueryClient {
 	}
 	return c.queryClient
 }
+
+// Capabilities returns the client that reads the server's capabilities
+// report. It holds no state, so each call returns a fresh one.
+func (c *client) Capabilities() CapabilitiesClient {
+	return capabilities.NewClient(c.transport)
+}
+
+var _ CapabilitiesProvider = (*client)(nil)
 
 // Cluster returns the Cluster client.
 func (c *client) Cluster() ClusterClient {

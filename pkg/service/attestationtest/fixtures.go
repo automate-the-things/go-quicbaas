@@ -41,7 +41,7 @@ import (
 	cose "github.com/veraison/go-cose"
 	"github.com/veraison/swid"
 
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/sdk/go/evidence"
 )
 
 // FixtureError reports a fixture that could not be built.
@@ -307,6 +307,12 @@ type Quote struct {
 // SignQuote builds a TPMS_ATTEST of type quote over the SHA-256 bank values
 // pcrs with nonce as qualifying data, signed by ak, as TPM2_Quote produces.
 func SignQuote(ak *AttestationKey, pcrs map[uint32][]byte, nonce []byte) (*Quote, error) {
+	return SignQuoteAt(ak, pcrs, nonce, 1)
+}
+
+// SignQuoteAt is SignQuote with the TPM clock the quote reports, so a test
+// can order quotes the way a TPM's monotonic clock does.
+func SignQuoteAt(ak *AttestationKey, pcrs map[uint32][]byte, nonce []byte, clock uint64) (*Quote, error) {
 	indices := make([]uint32, 0, len(pcrs))
 	for idx := range pcrs {
 		indices = append(indices, idx)
@@ -323,7 +329,7 @@ func SignQuote(ak *AttestationKey, pcrs map[uint32][]byte, nonce []byte) (*Quote
 		Type:            tpm2.TPMSTAttestQuote,
 		QualifiedSigner: tpm2.TPM2BName{Buffer: []byte("ak")},
 		ExtraData:       tpm2.TPM2BData{Buffer: nonce},
-		ClockInfo:       tpm2.TPMSClockInfo{Clock: 1, Safe: true},
+		ClockInfo:       tpm2.TPMSClockInfo{Clock: clock, Safe: true},
 		Attested: tpm2.NewTPMUAttest(tpm2.TPMSTAttestQuote, &tpm2.TPMSQuoteInfo{
 			PCRSelect: tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{
 				Hash:      tpm2.TPMAlgSHA256,

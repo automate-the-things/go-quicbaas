@@ -398,10 +398,7 @@ func serveSessionEventsSSE(ctx context.Context, w http.ResponseWriter, r *http.R
 		return nil
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no") // disable proxy buffering
+	setStreamingResponseHeaders(w.Header(), sseContentType)
 	w.WriteHeader(http.StatusOK)
 	if _, err := fmt.Fprintf(w, "retry: %d\n\n", sessionSSERetryAdvice.Milliseconds()); err != nil {
 		return

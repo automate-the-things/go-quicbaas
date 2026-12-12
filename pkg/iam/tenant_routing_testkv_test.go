@@ -14,8 +14,10 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"strings"
+	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -36,6 +38,7 @@ var errTenantSealedTest = sealedError{}
 // memStore is a minimal in-memory interfaces.KVStore used as a per-tenant
 // backend in the routing test double.
 type memStore struct {
+	mu   sync.Mutex
 	data map[string][]byte
 }
 
@@ -44,11 +47,15 @@ func newMemStore() *memStore { return &memStore{data: make(map[string][]byte)} }
 func (m *memStore) Put(_ context.Context, key string, value []byte) error {
 	cp := make([]byte, len(value))
 	copy(cp, value)
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.data[key] = cp
 	return nil
 }
 
 func (m *memStore) Get(_ context.Context, key string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	v, ok := m.data[key]
 	if !ok {
 		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "memstore.get"}
@@ -59,22 +66,58 @@ func (m *memStore) Get(_ context.Context, key string) ([]byte, error) {
 }
 
 func (m *memStore) Delete(_ context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.data, key)
 	return nil
 }
 
+// PutIfAbsent stores value under key only when key holds nothing, as the
+// production tenant store's guarded create does.
+func (m *memStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	m.data[key] = append([]byte(nil), value...)
+	return true, nil
+}
+
+// CompareAndSwap replaces key's value with next only while it holds expected.
+func (m *memStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.data[key]
+	if !ok || !bytes.Equal(v, expected) {
+		return false, nil
+	}
+	m.data[key] = append([]byte(nil), next...)
+	return true, nil
+}
+
 func (m *memStore) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {
+	// fn may call back into the store, so it runs on a snapshot taken under
+	// the lock rather than under the lock itself.
+	m.mu.Lock()
+	snapshot := make(map[string][]byte)
 	for k, v := range m.data {
 		if strings.HasPrefix(k, prefix) {
-			if err := fn(k, v); err != nil {
-				return err
-			}
+			snapshot[k] = v
+		}
+	}
+	m.mu.Unlock()
+	for k, v := range snapshot {
+		if err := fn(k, v); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 func (m *memStore) List(_ context.Context, prefix string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var keys []string
 	for k := range m.data {
 		if strings.HasPrefix(k, prefix) {
@@ -85,11 +128,17 @@ func (m *memStore) List(_ context.Context, prefix string) ([]string, error) {
 }
 
 func (m *memStore) Exists(_ context.Context, key string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	_, ok := m.data[key]
 	return ok, nil
 }
 
-func (m *memStore) keyCount() int { return len(m.data) }
+func (m *memStore) keyCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.data)
+}
 
 // routingTestKV is an interfaces.KVStore that mirrors the production
 // tenantRoutingKVStore: it reads the tenant from context, routes to that
@@ -149,6 +198,22 @@ func (r *routingTestKV) Get(ctx context.Context, key string) ([]byte, error) {
 		return nil, err
 	}
 	return st.Get(ctx, key)
+}
+
+func (r *routingTestKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	st, err := r.resolve(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.PutIfAbsent(ctx, key, value)
+}
+
+func (r *routingTestKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	st, err := r.resolve(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.CompareAndSwap(ctx, key, expected, next)
 }
 
 func (r *routingTestKV) Delete(ctx context.Context, key string) error {

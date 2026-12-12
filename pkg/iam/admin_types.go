@@ -113,7 +113,7 @@ const (
 	// Audit permissions.
 	PermAuditRead   AdminPermission = "audit:read"
 	PermAuditExport AdminPermission = "audit:export"
-	PermAuditDelete AdminPermission = "audit:delete"
+	PermAuditDelete AdminPermission = "audit_events:delete"
 
 	// Session permissions.
 	PermSessionRead   AdminPermission = "session:read"
@@ -135,6 +135,31 @@ const (
 	PermAgentCacheWrite AdminPermission = "agent:cache:write"
 	PermAgentAdmin      AdminPermission = "agent:admin"
 )
+
+// legacyAdminPermissionNames maps a permission to the older names it was
+// stored under before a rename. These older names are matched for denials
+// only: a stored denial under an old name still denies, and an old name in
+// granted permissions never grants the renamed permission.
+var legacyAdminPermissionNames = map[AdminPermission][]AdminPermission{
+	PermAuditDelete: {"audit:delete"},
+}
+
+// permissionDenied reports whether denied holds perm, or one of the older
+// names perm was stored under before a rename.
+func permissionDenied(denied []AdminPermission, perm AdminPermission) bool {
+	legacy := legacyAdminPermissionNames[perm]
+	for _, d := range denied {
+		if d == perm {
+			return true
+		}
+		for _, old := range legacy {
+			if d == old {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // AdminAssignment represents a user's administrative assignment.
 type AdminAssignment struct {

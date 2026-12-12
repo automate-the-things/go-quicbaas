@@ -325,6 +325,12 @@ func (a *IAMServiceAdapter) GetUser(ctx context.Context, tenantID, userID string
 	return a.identityStore.GetUser(ctx, tenantID, id)
 }
 
+// GetUserByUsername looks up a user by username within the tenant, the same
+// store call the embedded transport makes for User.FindByUsername.
+func (a *IAMServiceAdapter) GetUserByUsername(ctx context.Context, tenantID, username string) (*iam.User, error) {
+	return a.identityStore.GetUserByUsername(ctx, tenantID, username)
+}
+
 // UpdateUser updates an existing user.
 func (a *IAMServiceAdapter) UpdateUser(ctx context.Context, user *iam.User) (*iam.User, error) {
 	if user == nil {
@@ -357,47 +363,20 @@ func (a *IAMServiceAdapter) UpdateUser(ctx context.Context, user *iam.User) (*ia
 	if user.Lifecycle != "" {
 		opts.Lifecycle = &user.Lifecycle
 	}
-
-	updated, err := a.identityStore.UpdateUser(ctx, user.TenantID, user.ID, opts)
-	if err != nil {
-		return nil, err
-	}
-
-	// Update roles if provided - get current roles first
-	currentUser, err := a.identityStore.GetUser(ctx, user.TenantID, user.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	// Simple update: if roles are different, update them
+	// Roles are replaced in the same single write as every other field, the
+	// path REST uses. IdentityStore.UpdateUser resolves every requested role
+	// before it writes anything, so a nonexistent role fails with the stored
+	// roles untouched. A read followed by separate revokes and assigns let two
+	// concurrent replacements interleave and leave a union neither asked for.
+	// An empty list sends no Roles option: the roles are left as they are.
 	if len(user.Roles) > 0 {
-		// Remove old roles not in new set
-		roleMap := make(map[string]bool)
-		for _, r := range user.Roles {
-			roleMap[r] = true
-		}
-		for _, oldRole := range currentUser.Roles {
-			if !roleMap[oldRole] {
-				if err := a.identityStore.RevokeRole(ctx, user.TenantID, user.ID, oldRole); err != nil {
-					return nil, err
-				}
-			}
-		}
-		// Add new roles not in old set
-		oldRoleMap := make(map[string]bool)
-		for _, r := range currentUser.Roles {
-			oldRoleMap[r] = true
-		}
-		for _, newRole := range user.Roles {
-			if !oldRoleMap[newRole] {
-				if err := a.identityStore.AssignRole(ctx, user.TenantID, user.ID, newRole); err != nil {
-					return nil, err
-				}
-			}
-		}
+		roles := append([]string(nil), user.Roles...)
+		opts.Roles = &roles
 	}
 
-	return updated, nil
+	// The returned user is the record that was written, so it carries the
+	// persisted roles.
+	return a.identityStore.UpdateUser(ctx, user.TenantID, user.ID, opts)
 }
 
 // ApproveUser moves a pending user to active through the identity store,
@@ -726,7 +705,7 @@ func (a *IAMServiceAdapter) ListAdminAssignments(ctx context.Context, opts iam.L
 	if a.adminManager == nil {
 		return nil, api.NewServiceNotConfiguredError("admin manager")
 	}
-	return a.adminManager.ListAssignments(ctx, opts)
+	return a.adminManager.ListAssignmentsForCaller(ctx, opts)
 }
 
 // CheckAdminPermission checks if an admin has a specific permission.

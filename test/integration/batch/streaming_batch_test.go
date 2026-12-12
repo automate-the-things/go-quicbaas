@@ -1213,13 +1213,13 @@ func dialStreaming(ctx context.Context) (*grpc.ClientConn, error) {
 	if err != nil {
 		return nil, &streamingDialError{Endpoint: endpoint, Step: "data-plane credentials", Cause: err}
 	}
-	conn, err := grpc.DialContext(ctx, endpoint,
+	conn, err := grpc.DialContext(ctx, endpoint, append([]grpc.DialOption{
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
 		grpc.WithPerRPCCredentials(perRPC),
 		grpc.WithDefaultCallOptions(grpc.WaitForReady(true)),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64*1024*1024)), // 64MB max message
-		grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(64*1024*1024)), // 64MB max message
-	)
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64 * 1024 * 1024)), // 64MB max message
+		grpc.WithDefaultCallOptions(grpc.MaxCallSendMsgSize(64 * 1024 * 1024)), // 64MB max message
+	}, helpers.LeaderRetryDialOptions()...)...)
 	if err != nil {
 		return nil, &streamingDialError{Endpoint: endpoint, Step: "dial", Cause: err}
 	}

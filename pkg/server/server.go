@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -27,6 +28,7 @@ import (
 
 	ggrpc "google.golang.org/grpc"
 
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
@@ -34,6 +36,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	clustercasdk "github.com/jeremyhahn/go-xkms/sdk/go/clusterca"
 	dane "github.com/jeremyhahn/go-xkms/sdk/go/dane"
+	xkmsspiffe "github.com/jeremyhahn/go-xkms/sdk/go/spiffe"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
@@ -58,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
+	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server/devcluster"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -102,6 +106,11 @@ type serverOptions struct {
 	// attestation with continuous re-attestation and quarantine. When nil,
 	// AttestContainer returns a typed not-configured error.
 	containerAttestor service.ContainerAttestor
+	measuredLaunch    *service.MeasuredLaunchConfig
+
+	// factoryProvenance, when set, makes the worker-image refresher publish
+	// the factory's signed provenance of every image it pushes.
+	factoryProvenance *workerimage.Provenance
 
 	// attestationTrustAnchors are the root certificates every attestation
 	// verification is anchored against. When empty, only the per-request
@@ -114,6 +123,15 @@ type serverOptions struct {
 	// go-xkms's, so one node serves all three across gRPC, unix, REST and
 	// MCP under a single authorizer. See module_host.go.
 	hostModules []qrdbsdk.ServiceModule
+
+	// spiffeTrustDomain, when set by WithSPIFFETrustDomain, overrides
+	// iam.spiffe_trust_domain for this node.
+	spiffeTrustDomain *string
+
+	// beforeJobRecovery runs during Start, after every module's hooks and
+	// executing host are in place and immediately before interrupted jobs
+	// are recovered. See WithBeforeJobRecovery.
+	beforeJobRecovery func(*Server) error
 }
 
 // ServerOption configures optional behavior on the Server during construction.
@@ -125,6 +143,19 @@ type ServerOption func(*serverOptions)
 // been initialized (Load or Init called) before being passed here.
 func WithCA(ca xkmssdk.TrustedCA) ServerOption {
 	return func(o *serverOptions) { o.externalCA = ca }
+}
+
+// WithSPIFFETrustDomain sets the SPIFFE trust domain this node issues and
+// accepts identities in, overriding iam.spiffe_trust_domain. NewServer
+// validates it with go-xkms's SPIFFE rules and refuses an invalid name; the
+// caller's config is not modified.
+func WithSPIFFETrustDomain(trustDomain string) ServerOption {
+	return func(o *serverOptions) { o.spiffeTrustDomain = &trustDomain }
+}
+
+// SPIFFETrustDomain reports the SPIFFE trust domain this node runs in.
+func (s *Server) SPIFFETrustDomain() string {
+	return s.config.IAM.SPIFFETrustDomain
 }
 
 // WithTLSCertificate returns a ServerOption that provides a pre-issued TLS
@@ -190,6 +221,33 @@ func WithContainerAttestor(attestor service.ContainerAttestor) ServerOption {
 	return func(o *serverOptions) { o.containerAttestor = attestor }
 }
 
+// WithMeasuredLaunch returns a ServerOption that fills the container
+// attestor seam with QuicBaaS's measured-launch runtime
+// (service.NewMeasuredLaunchRuntime): each launch is measured into the node
+// measurement log and extended through cfg.TPM, the HostTPM the host
+// supplies (go-trusted-platform implements it), and is admitted only under
+// default deny — a verified image signature, verified provenance and a
+// listing in the signed cluster manifest, or an audited allow-unsigned
+// grant. The Verifier's appraisal, endorsements and cluster manifest are
+// read from the server's own attestation store. It and
+// WithContainerAttestor are exclusive: the server refuses to start with
+// both.
+func WithMeasuredLaunch(cfg service.MeasuredLaunchConfig) ServerOption {
+	return func(o *serverOptions) { o.measuredLaunch = &cfg }
+}
+
+// WithFactoryProvenance returns a ServerOption that makes the software
+// factory's worker-image refresher sign the SLSA provenance of every image
+// it pushes with p.Signer (the factory's go-xkms image-signing key) and
+// publish it through p.Publisher as a DSSE referrer of the pushed digest,
+// the provenance a measured launch (WithMeasuredLaunch) requires. It needs
+// sdlc.worker_image.registry: a refresher without a registry pushes
+// nothing, and the server refuses to start the refresh with this option
+// and no registry.
+func WithFactoryProvenance(p workerimage.Provenance) ServerOption {
+	return func(o *serverOptions) { o.factoryProvenance = &p }
+}
+
 // WithAttestationTrustAnchors returns a ServerOption that sets the root
 // certificates every Security().Attestation() verification is anchored
 // against. Callers may still supply additional per-request anchors in the
@@ -198,10 +256,30 @@ func WithAttestationTrustAnchors(anchors []*x509.Certificate) ServerOption {
 	return func(o *serverOptions) { o.attestationTrustAnchors = anchors }
 }
 
+// WithBeforeJobRecovery sets a hook Start runs immediately before it
+// recovers interrupted orchestration jobs. It is the point where an
+// embedder registers the agent backends a recovered job needs: Service()
+// and SDLCService() are already set, but no recovered job has spawned yet,
+// so a resumed attempt finds its backend instead of escalating. An error
+// from the hook fails Start. The hook runs only when Orchestration is
+// enabled.
+func WithBeforeJobRecovery(fn func(*Server) error) ServerOption {
+	return func(o *serverOptions) { o.beforeJobRecovery = fn }
+}
+
 // Server orchestrates all QuicBaaS components.
 type Server struct {
 	config *config.Config
 	logger *logger.Logger
+
+	// abacAllowAttribution names the policy behind an ABAC allow on the
+	// PEP check path; the ABAC sync replaces it after every reload.
+	abacAllowAttribution atomic.Pointer[abacAllowAttribution]
+	// abacPolicyMu serializes an ABAC reload (the live policy set and its
+	// attribution, published together under the write lock) against a PEP
+	// decision and its attribution (read together under the read lock), so
+	// an allow names a policy from the set that decided it.
+	abacPolicyMu sync.RWMutex
 
 	// Functional options provided at construction time
 	opts serverOptions
@@ -244,15 +322,17 @@ type Server struct {
 
 	// Embedding manager - provides vector embedding generation via configurable providers
 	embeddingManager *embedding.Manager
+	qrdbEmbeddingSvc qrdbservice.EmbeddingServicer
 
 	// Ollama service - provides LLM embedding and model management via Ollama
 	ollamaService service.OllamaService
 
 	// Backup manager - handles backup and restore operations
 	backupManager *backup.BackupManager
-	// backupStorage provides the interfaces.Storage needed by the backup manager.
-	// Created during startBackupManager and closed during stopBackupManager.
-	backupStorage *backupStorageAdapter
+	// backupStorage is the backup manager's data store: the embedded qrdb
+	// node's live platform-shard keyspace. Created during startBackupManager
+	// and cleared during stopBackupManager.
+	backupStorage *backupLiveStorage
 
 	// Object storage catalog components
 	catalogManager catalog.CatalogManager
@@ -271,6 +351,10 @@ type Server struct {
 	// never wired serves no certificate operation, so swapping its CA would
 	// report a success that changes nothing.
 	caWired atomic.Bool
+	// caSettled is set once initializeCA has returned. Until then the go-xkms
+	// module's resolver yields no XKMS service, so the module cannot build
+	// and cache its KeystoreService before the node's CA is bound.
+	caSettled atomic.Bool
 
 	// xkmsKeyStorage is the file-backed XKMS key store created by
 	// initializeCA. startKMS reuses this same storage root so that the CA
@@ -286,6 +370,11 @@ type Server struct {
 	// and shared by every initXKMS call, so whichever registers the
 	// singleton wires the same store.
 	xkmsKeyVersions *xkmssdk.KeyVersionStore
+	// xkmsKeyVersionRouter is the storage under xkmsKeyVersions: it keeps
+	// every record node-local except the replicated OIDC signing key's,
+	// which it sends to the replicated shard KV once that key's backend is
+	// registered (useReplicatedOIDCSigningStore).
+	xkmsKeyVersionRouter *keyVersionRouter
 
 	// Fleet registry - shared between IAM enrollment (publisher on
 	// redeem) and orchestration (publisher on heartbeat + consumer for
@@ -328,6 +417,10 @@ type Server struct {
 	// tenant's barrier is unsealed; the boot migrations register here to
 	// reach the tenants that were sealed at boot.
 	tenantUnsealHooks service.TenantUnsealHooks
+	// tenantCreatedHooks is told by the tenant manager after every tenant it
+	// creates; per-tenant defaults register here to reach tenants created
+	// after startup, whatever their isolation.
+	tenantCreatedHooks tenantCreatedHooks
 	// tenantUnsealRouter is the tenant servicer the embedded node's native transports call, built in unifiedModuleServerOptions.
 	tenantUnsealRouter *tenantUnsealRouter
 
@@ -380,10 +473,6 @@ type Server struct {
 	// started by startOrchestration and stopped at shutdown.
 	orchSweeps *orchestrationSweeps
 
-	// orchContainerReaper is the orchestrator's sandbox-container reaper
-	// goroutine, started with the container runtime and stopped at shutdown.
-	orchContainerReaper *orchestrationSweeps
-
 	// orchWorkspaceSweep is the periodic sweep of concluded tasks' session
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
@@ -401,10 +490,10 @@ type Server struct {
 	// when the node has a container engine; see lifecycle_sdlc_worker_image.go.
 	sdlcWorkerImage *sdlcWorkerImageLoop
 
-	// orchContainerRuntime is the container engine the orchestration service
-	// spawns sandboxed sessions on, nil on a node without docker or podman.
-	// The worker image refresh builds on the same engine, so the image it
-	// builds is the image this node's workers run.
+	// orchContainerRuntime is the engine the worker image refresh builds,
+	// tags and pushes images on. It is nil on a node without docker or podman
+	// or with the refresh disabled. No session runs on it: sessions run in
+	// containers only on the co-located fleet node agent.
 	orchContainerRuntime *orchestration.ExecContainerRuntime
 
 	// gitProvisioner is the managed-workspace git path wireProjectWorkspaces
@@ -459,15 +548,29 @@ type Server struct {
 	// Created by initializeCA() and used by all transport layers.
 	tlsConfig *tls.Config
 
-	// Barrier management - uses the interfaces.BarrierManager abstraction
-	// backed by qrdb's StorageBarrier via the BarrierSealManager adapter.
-	barrierManager interfaces.BarrierManager
+	// operatorListenerCert is set by initializeCA when the listener serves an
+	// operator-provided certificate.
+	operatorListenerCert bool
+	// operatorListenerCAFile is the CA file the operator configured for that
+	// certificate, empty when none.
+	operatorListenerCAFile string
 
 	// dataPlaneBarrier is the concrete StorageBarrier used to encrypt the
 	// data-plane stores (KV, time-series, vector). Set during startService()
 	// when buildDataPlaneBarrierService succeeds. Nil when seal is disabled or
 	// the barrier could not be constructed — all stores fall back to plaintext.
-	dataPlaneBarrier *qrdbsdk.StorageBarrier
+	// It is published with Store by the lifecycle and read with one Load by
+	// the sealed-window probe, which native listener goroutines call
+	// concurrently with that publication.
+	dataPlaneBarrier atomic.Pointer[qrdbsdk.StorageBarrier]
+
+	// dataPlaneBarrierPending is set on a seal-disabled boot with a
+	// persistent DataDir before any native listener starts, and cleared by
+	// publishDataPlaneBarrier once dataPlaneBarrier holds the persistent
+	// barrier. While set the sealed-window probe reports sealed: the native
+	// transports are live before startService builds the barrier, and an
+	// unpublished barrier must not read as "no barrier, unsealed" (#2512).
+	dataPlaneBarrierPending atomic.Bool
 
 	// dataPlaneEncryptor is the single atrest.Encryptor built from
 	// dataPlaneBarrier. It is threaded into every persistent Pebble store
@@ -526,6 +629,18 @@ type Server struct {
 	// the exact servicer instances stored in ceremonyServices, keeping all
 	// transports on one barrier with no split-brain state.
 	bootstrapCeremonyClient *qrdbsdk.Client
+
+	// barrierServicer is the direct qrdb.v1 barrier servicer the barrier
+	// proxy (qrdb_barrier_servicer_proxy.go) serves. It is published where
+	// the servicer becomes available (sealed window, node seal services,
+	// bootstrap ceremony stack) while the listeners already run, so it is
+	// read and written atomically. Empty answers not-configured.
+	barrierServicer atomic.Pointer[barrierServicerRef]
+
+	// credentialServicer is the qrdb.v1 credential servicer the credential
+	// proxy serves on a seal-off node, published by startService while the
+	// listeners run, so it is read and written atomically. Empty answers not-configured.
+	credentialServicer atomic.Pointer[credentialServicerRef]
 
 	// tenantSDKClient is the in-process qrdb SDK client whose embedded
 	// transport carries the node's TenantServicer. It backs the per-tenant
@@ -591,7 +706,13 @@ type Server struct {
 	// (P5.2 of the login-plane plan). Retained here so Shutdown can close it
 	// after the node (no in-flight emit races the close) and so the audit
 	// read-back path can Query it directly.
-	qrdbAuditSink qrdbsdk.NodeAuditLogger
+	//
+	// Guarded by qrdbAuditSinkMu: the audit query proxy reads it on every
+	// request while node start, IAM init and node stop write it. Read and
+	// write it only through loadQRDBAuditSink, setQRDBAuditSink,
+	// ensureQRDBAuditSink and takeQRDBAuditSink.
+	qrdbAuditSink   qrdbsdk.NodeAuditLogger
+	qrdbAuditSinkMu sync.RWMutex
 
 	// raftClusterAdvertiser is the running Noise NK bootstrap server started
 	// during Raft cluster-TLS auto-enrollment on the first node of a new
@@ -729,7 +850,13 @@ type Server struct {
 	// State tracking
 	mu      sync.RWMutex
 	started bool
-	closed  bool
+	// ready is set, under mu, only when initialize returns successfully,
+	// after every component (storage, the service facade, IAM, gRPC and
+	// REST) is composed. started is raised on initialize's entry as its
+	// re-entry guard; ready is the readiness signal IsStarted reports
+	// (#2555).
+	ready  bool
+	closed bool
 
 	// initWG is held for the duration of initialize() (Storage -> ... ->
 	// REST, including initializeIAMComponents). Shutdown waits on it before
@@ -782,6 +909,23 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 			Op:   "server.NewServer",
 			Err:  err,
 		}
+	}
+
+	// A trust domain set through the SDK (WithSPIFFETrustDomain) passes
+	// go-xkms's SPIFFE validation and lands on this node's own copy of the
+	// config, so the caller's config is left as it was.
+	if options.spiffeTrustDomain != nil {
+		td, err := xkmsspiffe.ParseTrustDomain(*options.spiffeTrustDomain)
+		if err != nil {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "server.NewServer",
+				Err:  fmt.Errorf("WithSPIFFETrustDomain(%q): %w", *options.spiffeTrustDomain, err),
+			}
+		}
+		own := *cfg
+		own.IAM.SPIFFETrustDomain = td.Name()
+		cfg = &own
 	}
 
 	// Initialize logger from config
@@ -933,13 +1077,15 @@ func (s *Server) initialize() error {
 		s.mu.Unlock()
 		return api.NewServerStateError("server.initialize", "server is closed")
 	}
-	s.started = true
-	s.mu.Unlock()
-
 	// Held until every synchronous startup step below (through
 	// initializeIAMComponents) returns, so Shutdown cannot close storage
-	// while this is still writing to it -- see the initWG field doc.
+	// while this is still writing to it -- see the initWG field doc. The
+	// Add happens under s.mu, in the same critical section that checked
+	// s.closed: a Shutdown that sets closed after this point waits for
+	// initialize, and one that set it before is refused above.
 	s.initWG.Add(1)
+	s.started = true
+	s.mu.Unlock()
 	defer s.initWG.Done()
 
 	// Fail closed on an unrecognized server mode. An empty mode intentionally
@@ -1124,10 +1270,8 @@ func (s *Server) initialize() error {
 	}
 
 	// The orchestration plane, in the order orchestrationStartup documents.
-	for _, step := range s.orchestrationStartup() {
-		if err := step.run(); err != nil {
-			return err
-		}
+	if err := runStartupSteps(s.orchestrationStartup()); err != nil {
+		return err
 	}
 
 	if err := s.startGRPCServer(); err != nil {
@@ -1142,17 +1286,33 @@ func (s *Server) initialize() error {
 
 	// Log listener info only when not in embedded mode
 	if !s.config.Server.Embedded {
-		if s.config.Server.REST.Enabled {
-			s.logger.Infof("HTTP server listening on %s:%d", s.config.Server.Host, s.config.Server.REST.Port)
-		}
-		if s.grpcServer != nil {
-			s.logger.Infof("gRPC server listening on %s:%d", s.config.Server.Host, s.config.Server.GRPC.Port)
+		for _, line := range networkListenerLogLines(s.config) {
+			s.logger.Info(line)
 		}
 	} else {
 		s.logger.Info("Running in embedded mode - access via Server.Service()")
 	}
 
+	s.mu.Lock()
+	s.ready = true
+	s.mu.Unlock()
+
 	return nil
+}
+
+// networkListenerLogLines returns the listener lines Start logs for a
+// non-embedded node: one per network listener the configuration enables.
+// The in-process gRPC server always exists (it serves the Unix socket), so
+// it is not evidence of a network gRPC listener; server.grpc.enabled is.
+func networkListenerLogLines(cfg *config.Config) []string {
+	var lines []string
+	if cfg.Server.REST.Enabled {
+		lines = append(lines, fmt.Sprintf("HTTP server listening on %s:%d", cfg.Server.Host, cfg.Server.REST.Port))
+	}
+	if cfg.Server.GRPC.Enabled {
+		lines = append(lines, fmt.Sprintf("gRPC server listening on %s:%d", cfg.Server.Host, cfg.Server.GRPC.Port))
+	}
+	return lines
 }
 
 // Shutdown gracefully shuts down all server components in reverse order:
@@ -1275,7 +1435,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Stop the job sweep before the stores it reads leases and tasks
 		// from go away.
 		s.stopOrchestrationSweeps()
-		s.stopContainerReaper()
 		s.stopWorkspaceSweep()
 
 		// Nothing starts new jobs from here on, so the running ones can be
@@ -1687,6 +1846,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			}
 		}
 
+		// Last: free the process's embedded-node slot. It is held through
+		// the node close and the XKMS close above, so a successor Server
+		// cannot claim the slot and reach initializeCA while the shared
+		// crypto services are still being torn down.
+		currentNodeSlot().release(s)
+
 		duration := time.Since(startTime)
 		s.logger.Infof("Graceful shutdown completed in %v", duration)
 
@@ -1713,11 +1878,14 @@ func (s *Server) TriggerShutdown() {
 	})
 }
 
-// IsStarted returns true if the server has been started.
+// IsStarted reports whether the server is fully composed: it returns true
+// only once initialize has finished successfully (storage, the service
+// facade, IAM, gRPC and REST are all up). It is false while initialize is
+// still composing the server, so callers can use it as the readiness signal.
 func (s *Server) IsStarted() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.started
+	return s.ready
 }
 
 // IsClosed returns true if the server has been closed.
@@ -1861,6 +2029,62 @@ func (s *Server) GetEmbeddingManager() *embedding.Manager {
 	return s.embeddingManager
 }
 
+// GetQRDBEmbeddingServicer returns the go-qrdb embedding service the node
+// serves, or nil when vector support is not compiled.
+func (s *Server) GetQRDBEmbeddingServicer() qrdbservice.EmbeddingServicer {
+	return s.qrdbEmbeddingSvc
+}
+
+// GetQRDBAuditSink returns the node's go-qrdb audit sink, the logger that
+// backs go-qrdb's audit service. It is nil before the node starts.
+//
+// The server owns the sink. The returned handle is borrowed: it forwards
+// Emit and Query to the live sink, and its Close is a no-op, so a caller
+// that closes it does not stop auditing for the whole server.
+func (s *Server) GetQRDBAuditSink() qrdbsdk.NodeAuditLogger {
+	if s.loadQRDBAuditSink() == nil {
+		return nil
+	}
+	return newQRDBAuditSinkProxy(s)
+}
+
+// loadQRDBAuditSink returns the node's audit sink, or nil when none is
+// installed.
+func (s *Server) loadQRDBAuditSink() qrdbsdk.NodeAuditLogger {
+	s.qrdbAuditSinkMu.RLock()
+	defer s.qrdbAuditSinkMu.RUnlock()
+	return s.qrdbAuditSink
+}
+
+// setQRDBAuditSink installs l as the node's audit sink (nil clears it).
+func (s *Server) setQRDBAuditSink(l qrdbsdk.NodeAuditLogger) {
+	s.qrdbAuditSinkMu.Lock()
+	defer s.qrdbAuditSinkMu.Unlock()
+	s.qrdbAuditSink = l
+}
+
+// ensureQRDBAuditSink returns the node's audit sink, building it with
+// newQRDBAuditSink first when none is installed, so node start and IAM init
+// share one sink instance.
+func (s *Server) ensureQRDBAuditSink() qrdbsdk.NodeAuditLogger {
+	s.qrdbAuditSinkMu.Lock()
+	defer s.qrdbAuditSinkMu.Unlock()
+	if s.qrdbAuditSink == nil {
+		s.qrdbAuditSink = s.newQRDBAuditSink()
+	}
+	return s.qrdbAuditSink
+}
+
+// takeQRDBAuditSink clears the node's audit sink and returns the one that
+// was installed, for the caller to close.
+func (s *Server) takeQRDBAuditSink() qrdbsdk.NodeAuditLogger {
+	s.qrdbAuditSinkMu.Lock()
+	defer s.qrdbAuditSinkMu.Unlock()
+	sink := s.qrdbAuditSink
+	s.qrdbAuditSink = nil
+	return sink
+}
+
 // GetWatchBridge returns the WatchBridge (nil if not enabled).
 func (s *Server) GetWatchBridge() *watchbridge.WatchBridge {
 	return s.watchBridge
@@ -1898,18 +2122,6 @@ func (s *Server) UpdateCA(ca xkmssdk.TrustedCA) error {
 	return nil
 }
 
-// GetBarrierManager returns the barrier manager (nil if seal is not enabled).
-func (s *Server) GetBarrierManager() interfaces.BarrierManager {
-	return s.barrierManager
-}
-
-// SetBarrierManager sets the barrier manager on the server. This is used by
-// integration points that construct barrier managers externally (e.g., gRPC
-// seal service initialization).
-func (s *Server) SetBarrierManager(mgr interfaces.BarrierManager) {
-	s.barrierManager = mgr
-}
-
 // GetQRDBClient returns the sharded qrdb client (nil if not initialized).
 // Use ForShard(shardID) on the returned client to obtain a per-shard SDK client.
 func (s *Server) GetQRDBClient() *ShardedClient {
@@ -1925,8 +2137,8 @@ func (s *Server) GetQRDBClient() *ShardedClient {
 // Returns nil when the server has not yet been started or when no qrdb node was
 // constructed (e.g. test stubs with only a mock ShardedClient). Callers should
 // prefer GetQRDBNodeClient over GetQRDBClient().ForShard(1) for barrier/ceremony
-// operations so that the SDK client is used directly rather than via the
-// BaasTransport layer.
+// operations so that the SDK client is used directly rather than through a
+// per-shard transport.
 func (s *Server) GetQRDBNodeClient() *qrdbsdk.Client {
 	node := s.getQRDBNode()
 	if node == nil {
@@ -1961,6 +2173,33 @@ func (s *Server) GetQRDBAdminServicer() qrdbsdk.AdminServicer {
 		return nil
 	}
 	return svcs.Admin
+}
+
+// GetQRDBBackupServicer returns the embedded qrdb node's backup service, or nil when the node is absent.
+func (s *Server) GetQRDBBackupServicer() qrdbservice.BackupServicer {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil
+	}
+	svcs := node.Services()
+	if svcs == nil {
+		return nil
+	}
+	return svcs.Backup
+}
+
+// GetQRDBRebalanceServicer returns the embedded qrdb node's rebalance
+// service, or nil while the node is absent or sealed.
+func (s *Server) GetQRDBRebalanceServicer() qrdbservice.RebalanceServicer {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil
+	}
+	svcs := node.Services()
+	if svcs == nil {
+		return nil
+	}
+	return svcs.Rebalance
 }
 
 // GetQRDBUserServicer returns the qrdb user.UserServicer exposed by the
@@ -2122,6 +2361,7 @@ const (
 	startupOrchestration     = "orchestration"
 	startupEmbeddedFleetNode = "embedded_fleet_node"
 	startupSDLC              = "sdlc"
+	startupBeforeRecoverJobs = "before_recover_jobs"
 	startupRecoverJobs       = "recover_jobs"
 	startupTaskDispatcher    = "task_dispatcher"
 )
@@ -2143,7 +2383,9 @@ const (
 //     runner are built over the engine's services, and its backstop sweepers
 //     dispatch jobs — so it follows the embedded agent too.
 //   - Interrupted jobs are recovered once every module's hooks and every
-//     executing host are in place.
+//     executing host are in place. The WithBeforeJobRecovery hook runs just
+//     before, so an embedder's agent backends are registered before a
+//     recovered job spawns (go-quicbaas#2512).
 //   - The task dispatcher starts LAST, after recovery has re-acquired the
 //     leases of the jobs it resumed. Started with the engine, its first sweep
 //     raced recovery: it saw a task naming a job that "holds no live lease"
@@ -2162,6 +2404,9 @@ func (s *Server) orchestrationStartup() []startupStep {
 	add(s.config.Orchestration.Enabled, startupOrchestration, s.startOrchestration)
 	add(s.config.Server.EmbeddedFleetNode.Enabled, startupEmbeddedFleetNode, s.startEmbeddedFleetNode)
 	add(s.config.SDLC.Enabled, startupSDLC, s.startSDLC)
+	add(s.config.Orchestration.Enabled && s.opts.beforeJobRecovery != nil, startupBeforeRecoverJobs, func() error {
+		return s.opts.beforeJobRecovery(s)
+	})
 	add(s.config.Orchestration.Enabled, startupRecoverJobs, func() error {
 		s.recoverOrchestrationJobs()
 		return nil
@@ -2175,4 +2420,15 @@ func (s *Server) orchestrationStartup() []startupStep {
 		return nil
 	})
 	return steps
+}
+
+// runStartupSteps runs steps in order and returns the first error unchanged;
+// no step after a failing one runs.
+func runStartupSteps(steps []startupStep) error {
+	for _, step := range steps {
+		if err := step.run(); err != nil {
+			return err
+		}
+	}
+	return nil
 }

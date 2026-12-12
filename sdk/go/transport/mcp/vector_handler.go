@@ -145,15 +145,20 @@ func (h *vectorHandler) transformCreateNamespace(req interface{}) (map[string]in
 
 	args := map[string]interface{}{
 		"namespace":       sdkReq.Config.Namespace,
-		"dimensions":      sdkReq.Config.Dimensions,
+		"dimension":       sdkReq.Config.Dimensions,
 		"distance_metric": "cosine",
 	}
 
-	if sdkReq.Config.IndexType != "" {
-		args["index_type"] = string(sdkReq.Config.IndexType)
+	// The server's MCP tool requires a lower-case index_type; gRPC
+	// defaults an unset index type to HNSW, so MCP does the same.
+	indexType := strings.ToLower(string(sdkReq.Config.IndexType))
+	if indexType == "" {
+		indexType = "hnsw"
 	}
+	args["index_type"] = indexType
 	if len(sdkReq.Config.IndexParams) > 0 {
-		args["index_params"] = stringMapToInterface(sdkReq.Config.IndexParams)
+		// The tool's schema types index_config as an object of strings.
+		args["index_config"] = stringMapToInterface(sdkReq.Config.IndexParams)
 	}
 	if len(sdkReq.Config.Metadata) > 0 {
 		args["metadata"] = stringMapToInterface(sdkReq.Config.Metadata)
@@ -1060,6 +1065,11 @@ func parseMCPSearchResults(m map[string]interface{}) []*vector.SearchResult {
 				}
 				if vm, ok := rm["vector"].(map[string]interface{}); ok {
 					result.Vector = parseMCPVectorEntity(vm)
+				} else if _, ok := rm["id"]; ok {
+					// Flat result: the entity's id, namespace, metadata and
+					// values sit at the result's top level, with `vector`
+					// holding the values.
+					result.Vector = parseMCPVectorEntity(rm)
 				}
 				results = append(results, result)
 			}

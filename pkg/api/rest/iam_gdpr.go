@@ -38,7 +38,7 @@ func (h *IAMHandler) GrantConsent(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -133,7 +133,7 @@ func (h *IAMHandler) ListUserConsents(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -183,7 +183,7 @@ func (h *IAMHandler) GetConsent(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -239,7 +239,7 @@ func (h *IAMHandler) WithdrawConsent(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -319,7 +319,7 @@ func (h *IAMHandler) RequestDataExport(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -407,7 +407,7 @@ func (h *IAMHandler) GetExportStatus(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -472,7 +472,7 @@ func (h *IAMHandler) DownloadExport(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -559,6 +559,14 @@ func (h *IAMHandler) DownloadExport(w http.ResponseWriter, r *http.Request) {
 // ==================== Data Deletion ====================
 
 // RequestDeletion handles POST /api/v1/tenants/{tenant_id}/users/{user_id}/deletion - Request data deletion.
+//
+// grace_period_days passes through to the GDPR manager, which applies the
+// default to an omitted, zero or negative value and refuses one above
+// iam.MaxGracePeriodDays (400). requested_by, when present, must be a user
+// id; the request is always recorded as made by the authenticated caller's
+// own account, whatever the body names. A request without an authenticated
+// principal is refused 401, and one whose principal names no user account
+// 403.
 func (h *IAMHandler) RequestDeletion(w http.ResponseWriter, r *http.Request) {
 	tenantID := chi.URLParam(r, "tenant_id")
 	if tenantID == "" {
@@ -566,7 +574,7 @@ func (h *IAMHandler) RequestDeletion(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -599,16 +607,14 @@ func (h *IAMHandler) RequestDeletion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Default requested_by to user if not specified
-	requestedBy := userID
+	// A present requested_by must still be a user id, but it never names
+	// the requester: that is the authenticated caller, resolved below.
 	if req.RequestedBy != "" {
-		id, err := parseUserIDParam(req.RequestedBy)
-		if err != nil {
+		if _, err := parseUserIDParam(req.RequestedBy); err != nil {
 			RespondIAMError(w, r, http.StatusBadRequest,
 				NewIAMAPIError(ErrBadRequest, err.Error()))
 			return
 		}
-		requestedBy = id
 	}
 
 	// Get GDPR manager
@@ -632,6 +638,11 @@ func (h *IAMHandler) RequestDeletion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	requestedBy, ok := h.server.callerAccountID(w, r)
+	if !ok {
+		return
+	}
+
 	// Request deletion
 	deletionReq, err := manager.RequestDeletion(ctx, tenantID, userID, requestedBy, req.Reason, req.DeleteCategories, req.PreserveCategories, req.GracePeriodDays)
 	if err != nil {
@@ -650,7 +661,7 @@ func (h *IAMHandler) GetDeletionStatus(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -706,6 +717,11 @@ func (h *IAMHandler) GetDeletionStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // CancelDeletion handles DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/deletion/{deletion_id} - Cancel deletion.
+//
+// The cancellation is recorded as made by the authenticated caller's own
+// account; a cancelled_by query parameter is ignored. A request without an
+// authenticated principal is refused 401, and one whose principal names no
+// user account 403.
 func (h *IAMHandler) CancelDeletion(w http.ResponseWriter, r *http.Request) {
 	tenantID := chi.URLParam(r, "tenant_id")
 	if tenantID == "" {
@@ -713,7 +729,7 @@ func (h *IAMHandler) CancelDeletion(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -728,12 +744,6 @@ func (h *IAMHandler) CancelDeletion(w http.ResponseWriter, r *http.Request) {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "deletion ID is required"))
 		return
-	}
-
-	// Get cancelled_by from query parameter or default to user
-	cancelledBy := r.URL.Query().Get("cancelled_by")
-	if cancelledBy == "" {
-		cancelledBy = strconv.FormatUint(userID, 10)
 	}
 
 	// Get GDPR manager
@@ -756,6 +766,13 @@ func (h *IAMHandler) CancelDeletion(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrInternalError, "GDPR manager not initialized"))
 		return
 	}
+
+	// The canceller is the authenticated caller, never a query parameter.
+	callerID, ok := h.server.callerAccountID(w, r)
+	if !ok {
+		return
+	}
+	cancelledBy := strconv.FormatUint(callerID, 10)
 
 	// First verify the deletion belongs to the requested user
 	deletionReq, err := manager.GetDeletionStatus(ctx, deletionID)

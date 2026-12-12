@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -239,6 +238,7 @@ func (s *Server) startOrchestration() error {
 		SetFleetTelemetryStore(store *orchestration.FleetTelemetryStore)
 		SetAccountStore(store orchestration.AccountStore)
 		SetAccountCredentialGenerations(reader orchestration.AccountCredentialGenerationReader)
+		SetSpendAuthority(spend orchestration.SpendAuthority)
 		SetAccountCredentialLeaser(leases orchestration.AccountCredentialLeaser)
 		SetJobLifecyclePolicy(policy orchestration.JobLifecyclePolicy)
 		SetNode(node string)
@@ -289,6 +289,22 @@ func (s *Server) startOrchestration() error {
 		if projectStore == nil {
 			projectStore = orchestration.NewProjectStore(orchKV, orchStoreOpts...)
 		}
+		// Clear the name holds of renames that crashed before their swap
+		// landed and whose expiry has passed; never fails start-up.
+		if clearer, ok := projectStore.(interface {
+			ClearExpiredNameHolds(context.Context) (int, error)
+		}); ok {
+			clearCtx, cancelClear := context.WithTimeout(context.Background(), 30*time.Second)
+			cleared, clearErr := clearer.ClearExpiredNameHolds(clearCtx)
+			cancelClear()
+			if clearErr != nil {
+				// The error names how many expired holds failed out of how many
+				// were found; every failure is joined into it.
+				s.logger.Warn("Cleared " + strconv.Itoa(cleared) + " expired project name holds at startup; the rest could not be cleared and the next rename or create of each name clears it: " + clearErr.Error())
+			} else if cleared > 0 {
+				s.logger.Info("Cleared " + strconv.Itoa(cleared) + " expired project name holds left by crashed renames")
+			}
+		}
 		wirer.SetProjectAuthz(orchestration.NewProjectAuthz(projectStore))
 		s.logger.Info("Project authorization attached to orchestration service")
 
@@ -325,6 +341,21 @@ func (s *Server) startOrchestration() error {
 		}
 		wirer.SetTrustPolicy(trustPolicy)
 		s.logger.Infof("Agent trust policy: %s (integrity floor)", trustPolicy.String())
+		// Tenant overrides: each tenant's signed sandbox and trust documents
+		// tighten the two policies above; one that cannot be read or verified
+		// refuses that tenant's spawn.
+		if setter, setterOK := agentSvc.(interface {
+			SetTenantPolicyProvider(orchestration.TenantPolicyProvider)
+		}); setterOK {
+			provider, providerErr := s.tenantPolicyProvider()
+			if providerErr != nil {
+				return providerErr
+			}
+			if provider != nil {
+				setter.SetTenantPolicyProvider(provider)
+				s.logger.Info("Tenant sandbox and trust overrides read from signed policy documents")
+			}
+		}
 		// One manager over the projects root serves both halves of it: the
 		// managed project clones CreateProject provisions, and the named job
 		// workspaces a spawn on this daemon's own backend asks for
@@ -388,6 +419,11 @@ func (s *Server) startOrchestration() error {
 				SetFleetNodes(orchestration.FleetNodeLister)
 			}); fleetOK {
 				fleetWirer.SetFleetNodes(s.fleetRegistry)
+			}
+			// Fleet placement specs live in the same tenant-routed KV, and
+			// their drift is read against this registry and session store.
+			if bindErr := bindFleetPlacement(s.quicBaaSService, orchKV, s.fleetRegistry, store); bindErr != nil {
+				s.logger.Warnf("Fleet placement disabled: %v", bindErr)
 			}
 		}
 
@@ -512,51 +548,16 @@ func (s *Server) startOrchestration() error {
 			s.startOrchestrationSweeps(sweeper, leaseTTL/3)
 		}
 
-		// Wire container runtime if Docker/Podman is available.
-		containerRuntime, rtErr := orchestration.NewExecContainerRuntime(logAdapter)
-		if rtErr == nil {
-			s.orchContainerRuntime = containerRuntime
-			wirer.SetContainerRuntime(containerRuntime)
-			s.logger.Info("Container runtime attached to orchestration service")
-
-			// The shared per-tenant Go cache is the daemon's own mount, so no
-			// grant of the request mount policy may reach it.
-			goCache := orchestration.GoBuildCache{
-				Root: s.config.Orchestration.Sandbox.EffectiveGoCacheDir(s.config.Storage.DataDir),
-			}
-			if cacheErr := goCache.Validate(mountPolicy); cacheErr != nil {
-				return cacheErr
-			}
-			owner, ownerErr := orchestratorContainerOwner(s.config.Storage.DataDir)
-			if ownerErr != nil {
-				return ownerErr
-			}
-
-			// Give ACP backends access to the container runtime for sandboxed
-			// sessions, stamp their containers with this daemon's owner label
-			// and mount the shared Go cache into them.
-			for _, name := range []string{"claude", "codex", "opencode"} {
-				if b, ok := backends[name]; ok {
-					if acpBackend, ok := b.(*orchestration.ACPBackend); ok {
-						acpBackend.SetContainerRuntime(containerRuntime)
-						acpBackend.SetSandboxOwner(owner)
-						acpBackend.SetGoBuildCache(goCache)
-					}
-				}
-			}
-
-			// Nothing has spawned yet — jobs are recovered once every module
-			// has registered — so every container carrying this owner label
-			// is a previous run's orphan (go-quicbaas#750).
-			sweep, sweepErr := containerRuntime.SweepOwned(context.Background(), owner)
-			if sweepErr != nil {
-				return sweepErr
-			}
-			if len(sweep.Removed) > 0 {
-				s.logger.Infof("Swept %d orphaned worker container(s) left by a previous run", len(sweep.Removed))
-			}
-			if reapErr := s.startContainerReaper(containerRuntime, owner, backends); reapErr != nil {
-				return reapErr
+		// Sessions run in containers only on the fleet node agent co-located
+		// with this server, which holds the one in-process runtime. The
+		// orchestration service and its backends get no container engine: a
+		// sandboxed spawn is placed on the agent (resolveBackendForSpawn), and
+		// one left on a local backend fails closed under a Required policy.
+		// The worker image refresh keeps an engine for image builds alone,
+		// until those run in-process too.
+		if s.config.SDLC.WorkerImage.Enabled {
+			if engine, rtErr := orchestration.NewExecContainerRuntime(logAdapter); rtErr == nil {
+				s.orchContainerRuntime = engine
 			}
 		}
 
@@ -747,6 +748,7 @@ func (s *Server) startOrchestration() error {
 			// Shared with lifecycle_sdlc.go's attention inbox wiring — see
 			// Server.orchAccountStore.
 			s.orchAccountStore = accountStore
+			s.seedDefaultProviderAccounts(context.Background(), accountStore, accountProviders)
 			accountSecrets := orchestration.NewAccountSecretStore(s.secretsManager)
 			accountTokenOpts := []orchestration.AccountTokenManagerOption{
 				orchestration.WithAccountProviders(accountProviders),
@@ -863,6 +865,11 @@ func (s *Server) startOrchestration() error {
 			// rediscovers the same limit for itself.
 			wirer.SetAccountStore(accountStore)
 
+			// The cap, asked again before every turn of a pooled session
+			// (go-quicbaas#782), by the same authority the spawn and the
+			// remote release ask, so a session cannot outrun its window.
+			wirer.SetSpendAuthority(spendAuthority)
+
 			// And the authority a live session's credential is checked against
 			// before every job-runner turn (go-quicbaas#997): the same token
 			// manager that materializes the credential, so a rotation — an
@@ -907,26 +914,8 @@ func (s *Server) startOrchestration() error {
 			// session's credential was delivered under.
 			wirer.SetAccountCredentialLeaser(accountLeases)
 
-			// "claude-code" is an alias for the same program and is absent from
-			// the registrations above, so naming it here is a no-op today — the
-			// lookup simply misses. It is named anyway because the SDLC module
-			// demands a pooled account for it (orchestration.WorkerSpawnAccountAuto,
-			// go-quicbaas#235), and the two lists disagreeing in THIS direction
-			// is the expensive one: a backend the module pools and the server
-			// does not fails every worker spawn closed, with no configuration
-			// an operator could change to fix it.
-			for _, name := range []string{"claude", "claude-code", "opencode"} {
-				if b, ok := backends[name]; ok {
-					if acpBackend, ok := b.(*orchestration.ACPBackend); ok {
-						acpBackend.SetAccountResolver(accountResolver)
-						// Only for the spawn that resolved an account and then
-						// failed to dispatch: no Session exists to carry the
-						// grant, so the backend withdraws it itself.
-						acpBackend.SetAccountCredentialLeaser(accountLeases)
-					}
-				}
-			}
-			s.logger.Info("Pooled provider account resolver attached to claude/opencode orchestration backends (default strategy: least_usage, balanced on live sessions then recorded usage; static available)")
+			attached := attachAccountResolver(backends, accountResolver, accountLeases)
+			s.logger.Infof("Pooled provider account resolver attached to orchestration backends %v (default strategy: least_usage, balanced on live sessions then recorded usage; static available)", attached)
 		} else {
 			s.logger.Warn("No secrets manager attached; pooled provider accounts are disabled (spawns with account_id/account_auto will fail closed)")
 		}
@@ -1177,74 +1166,6 @@ func (s *Server) startOrchestrationSweeps(sweeper jobSweeper, interval time.Dura
 		}
 	}()
 	s.logger.Infof("Job reaper and stall detector started (sweep=%s)", interval)
-}
-
-// orchestratorContainerOwner is the owner label the orchestrator's own
-// in-process backends stamp on their sandbox containers. It is distinct from
-// the embedded agent's (its data directory, unprefixed): the two hold
-// different backend sets, and a reaper asking one set about the other's
-// sessions would reap live workers.
-func orchestratorContainerOwner(dataDir string) (string, error) {
-	abs, err := filepath.Abs(dataDir)
-	if err != nil {
-		return "", &ServerCauseError{Message: "orchestration: container owner from data dir", Cause: err}
-	}
-	return "orchestrator:" + abs, nil
-}
-
-// startContainerReaper runs the container reaper over the orchestrator's own
-// sandbox containers until shutdown. A container is reaped once none of
-// backends holds its session and it is past the grace period.
-func (s *Server) startContainerReaper(
-	rt *orchestration.ExecContainerRuntime,
-	owner string,
-	backends map[string]orchestration.AgentBackend,
-) error {
-	reaper, err := orchestration.NewContainerReaper(orchestration.ContainerReaperConfig{
-		Runtime: rt,
-		Owner:   owner,
-		Live: func(sessionID string) bool {
-			for _, b := range backends {
-				if holder, ok := b.(interface{ HoldsSession(string) bool }); ok && holder.HoldsSession(sessionID) {
-					return true
-				}
-			}
-			return false
-		},
-		Logger: &logger.LoggerAdapter{Logger: s.logger},
-	})
-	if err != nil {
-		return err
-	}
-	ctx, stop := context.WithCancel(context.Background())
-	loop := &orchestrationSweeps{stop: stop, done: make(chan struct{})}
-	s.orchContainerReaper = loop
-	go func() {
-		defer close(loop.done)
-		ticker := time.NewTicker(orchestration.DefaultContainerReapInterval)
-		defer ticker.Stop()
-		reaper.Run(ctx, ticker.C, func(sweep orchestration.ContainerSweep, err error) {
-			if err != nil && ctx.Err() == nil {
-				s.logger.WithError(err).Warn("orchestration: container reap failed")
-			}
-			if len(sweep.Removed) > 0 {
-				s.logger.Infof("Reaped %d worker container(s) no live session held", len(sweep.Removed))
-			}
-		})
-	}()
-	s.logger.Infof("Container reaper started (owner=%s interval=%s grace=%s)",
-		owner, orchestration.DefaultContainerReapInterval, orchestration.DefaultContainerReapGrace)
-	return nil
-}
-
-// stopContainerReaper stops the container reaper and waits for it.
-func (s *Server) stopContainerReaper() {
-	if s.orchContainerReaper == nil {
-		return
-	}
-	s.orchContainerReaper.stop()
-	<-s.orchContainerReaper.done
-	s.orchContainerReaper = nil
 }
 
 // stopOrchestrationSweeps stops the sweep and waits for it.

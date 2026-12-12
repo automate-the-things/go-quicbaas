@@ -280,12 +280,20 @@ func jobIf(job string) string {
 
 func TestOnlyLintRunsForADocsOnlyPullRequest(t *testing.T) {
 	_, jobs := ciJobs(t, readFile(t, ciWorkflowPath))
-	if cond := jobIf(jobs["lint"]); strings.Contains(cond, "docs_only") {
-		t.Errorf("the lint job is skipped on docs_only (if: %s). Lint is the one "+
-			"stage a docs-only pull request still runs.", cond)
+	// #3000: lint-secure-analyzer and lint-vet run the rest of make lint.
+	for _, name := range []string{"lint", "lint-secure-analyzer", "lint-vet"} {
+		job, ok := jobs[name]
+		if !ok {
+			t.Errorf("ci.yml has no %s job", name)
+			continue
+		}
+		if cond := jobIf(job); strings.Contains(cond, "docs_only") {
+			t.Errorf("the %s job is skipped on docs_only (if: %s). Lint is the one "+
+				"stage a docs-only pull request still runs.", name, cond)
+		}
 	}
 	tiers := gateChecks(jobs[gateJobName])
-	for _, name := range []string{"image", "unit", "coverage", "unit-passes", "integration"} {
+	for _, name := range []string{"image", "integration-image", "unit", "coverage", "unit-passes", "integration"} {
 		job, ok := jobs[name]
 		if !ok {
 			t.Errorf("ci.yml has no %s job", name)
@@ -298,9 +306,15 @@ func TestOnlyLintRunsForADocsOnlyPullRequest(t *testing.T) {
 		if nonGatingJobs[name] {
 			continue
 		}
-		if tiers[name] != "code" {
+		// Integration is the full tier (TestIntegrationRunsOnTheFullTierOnly);
+		// every other job here is gated as `code`.
+		want := "code"
+		if name == "integration" {
+			want = "full"
+		}
+		if tiers[name] != want {
 			t.Errorf("job %q skips on a docs-only pull request, so its check line "+
-				"in %s must be `code`, not %q", name, gateJobName, tiers[name])
+				"in %s must be `%s`, not %q", name, gateJobName, want, tiers[name])
 		}
 	}
 }
@@ -316,20 +330,44 @@ func TestLintBuildsTheToolchainImageAlone(t *testing.T) {
 		t.Fatalf("%s job has no %q step", job, name)
 		return ""
 	}
-	if lint := step("lint", "Build the toolchain image"); !strings.Contains(lint, "make docker-build-toolchain MODULE_ENV_FILE=") {
-		t.Errorf("the lint job must build the toolchain image alone (make docker-build-toolchain):\n%s", lint)
+	// #3000: the jobs make lint fans out to build the same image.
+	for _, job := range []string{"lint", "lint-secure-analyzer", "lint-vet"} {
+		if lint := step(job, "Build the toolchain image"); !strings.Contains(lint, "make docker-build-toolchain MODULE_ENV_FILE=") {
+			t.Errorf("the %s job must build the toolchain image alone (make docker-build-toolchain):\n%s", job, lint)
+		}
 	}
-	if image := step("image", "Build the devcontainer images"); !strings.Contains(image, "make docker-build MODULE_ENV_FILE=") {
-		t.Errorf("the image job must build both images (make docker-build): its stages scan the integration image:\n%s", image)
+	// ci-template v1.85.0: the image job builds the toolchain image alone
+	// (on a pool miss), and the integration-image job builds the integration
+	// image alone, once per run, for the integration shards.
+	if image := step("image", "Build the toolchain image"); !strings.Contains(image, "make docker-build-toolchain MODULE_ENV_FILE=") {
+		t.Errorf("the image job must build the toolchain image alone (make docker-build-toolchain):\n%s", image)
+	}
+	if it := step("integration-image", "Build the integration image once"); !strings.Contains(it, "make docker-build-integration-image MODULE_ENV_FILE=") {
+		t.Errorf("the integration-image job must build the integration image alone (make docker-build-integration-image):\n%s", it)
 	}
 }
 
-func TestIntegrationSkipsOnlyForADocsOnlyPullRequest(t *testing.T) {
+// TestIntegrationRunsOnTheFullTierOnly pins the integration job to the
+// ci-template's (v1.67) full tier: merge_group, a push to main and a dispatch
+// on main run it; a pull request runs it only when labelled ci:full, and a
+// docs-only pull request never. CI Gate checks it as `full`, so its skip
+// passes only when the full tier is not selected.
+// integrationNeedsSucceeded is the integration job's status function
+// (ci-template v1.85.2): it names the success of each need, so the shards
+// never skip silently on Actions' implicit success() up the needs chain.
+const integrationNeedsSucceeded = "!cancelled() && needs.preflight.result == 'success' && needs.integration-image.result == 'success'"
+
+func TestIntegrationRunsOnTheFullTierOnly(t *testing.T) {
 	_, jobs := ciJobs(t, readFile(t, ciWorkflowPath))
-	const cond = "if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && " + docsOnlySkip + " }}"
+	// v1.76 (item 412): a ci:full pull request also needs a changed file
+	// matching INTEGRATION_PATTERN (preflight's integration_paths).
+	const cond = "if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && " + fullTierIf + " && " + docsOnlySkip + " && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && " + integrationNeedsSucceeded + " }}"
 	if !strings.Contains(jobs["integration"], "\n    "+cond+"\n") {
-		t.Errorf("integration job lacks %q. It must skip for a docs-only pull "+
-			"request and run for every other change.", cond)
+		t.Errorf("integration job lacks %q. It runs on the full tier only: "+
+			"merge_group, a push or dispatch on main, and a pull request labelled ci:full.", cond)
+	}
+	if tier := gateChecks(jobs[gateJobName])["integration"]; tier != "full" {
+		t.Errorf("%s checks integration as %q, want full", gateJobName, tier)
 	}
 	needs := gateNeeds(t, jobs[gateJobName])
 	if missing([]string{"preflight"}, needs) != nil {

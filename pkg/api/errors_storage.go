@@ -569,6 +569,71 @@ func NewKeyDerivationNotImplementedError(op string) *dberrors.QBError {
 	}
 }
 
+// CompactionUnsupportedError indicates a backend has no compaction verb, so
+// a compaction request cannot run.
+type CompactionUnsupportedError struct {
+	// Backend is the backend the request named.
+	Backend string
+}
+
+// Error implements the error interface.
+func (e *CompactionUnsupportedError) Error() string {
+	return "compaction is not supported by backend " + e.Backend
+}
+
+// NewCompactionUnsupportedError creates a QBError for a compaction request
+// on a backend that has no compaction verb.
+func NewCompactionUnsupportedError(op, backend string) *dberrors.QBError {
+	return &dberrors.QBError{
+		Code: dberrors.ErrUnimplemented,
+		Op:   op,
+		Err:  &CompactionUnsupportedError{Backend: backend},
+	}
+}
+
+// GarbageCollectionDeleteUnsupportedError indicates a garbage collection
+// request asked to delete objects, which this build cannot do safely: each
+// node's catalog is local, so no node can prove an object on a shared backend
+// is orphaned.
+type GarbageCollectionDeleteUnsupportedError struct{}
+
+// Error implements the error interface.
+func (e *GarbageCollectionDeleteUnsupportedError) Error() string {
+	return "garbage collection runs only as a dry run: each node's catalog is local, so it cannot prove an object on a shared backend is orphaned"
+}
+
+// NewGarbageCollectionDeleteUnsupportedError creates a QBError for a garbage
+// collection request that is not a dry run.
+func NewGarbageCollectionDeleteUnsupportedError(op string) *dberrors.QBError {
+	return &dberrors.QBError{
+		Code: dberrors.ErrUnimplemented,
+		Op:   op,
+		Err:  &GarbageCollectionDeleteUnsupportedError{},
+	}
+}
+
+// GarbageCollectionAgeUnsupportedError indicates a garbage collection run
+// reached a backend that reports no object modification time, so no
+// orphan's age can be checked against the grace window.
+type GarbageCollectionAgeUnsupportedError struct {
+	Backend string
+}
+
+// Error implements the error interface.
+func (e *GarbageCollectionAgeUnsupportedError) Error() string {
+	return "garbage collection cannot read object ages on backend " + e.Backend + ": the object store reports no modification time"
+}
+
+// NewGarbageCollectionAgeUnsupportedError creates a QBError for a garbage
+// collection run on a backend that reports no object ages.
+func NewGarbageCollectionAgeUnsupportedError(op, backend string) *dberrors.QBError {
+	return &dberrors.QBError{
+		Code: dberrors.ErrUnimplemented,
+		Op:   op,
+		Err:  &GarbageCollectionAgeUnsupportedError{Backend: backend},
+	}
+}
+
 // EmptyPasswordError indicates an empty password was provided for key derivation.
 type EmptyPasswordError struct{}
 

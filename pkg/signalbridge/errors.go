@@ -109,6 +109,12 @@ const (
 	// ErrKindInternal indicates an unexpected invariant violation inside
 	// the package — a bug.
 	ErrKindInternal ErrKind = "internal"
+
+	// ErrKindUnavailableInFIPSOnlyMode indicates the operation needs a
+	// primitive that FIPS 140-only mode (GODEBUG=fips140=only) refuses:
+	// the Signal protocol's X25519/XEdDSA, or the SHA-1 of the RFC 6455
+	// websocket handshake. The bridge refuses up front instead of panicking.
+	ErrKindUnavailableInFIPSOnlyMode ErrKind = "unavailable_in_fips_only_mode"
 )
 
 // newError constructs an *Error with the given op, kind, and message.

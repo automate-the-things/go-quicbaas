@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // The liveness fixtures' user ids. A user id is a qrdb Snowflake rendered in
@@ -234,6 +236,73 @@ func TestTokenLiveness_GetUserError(t *testing.T) {
 	}
 	if live {
 		t.Fatalf("GetUser error must be fail-closed (not live)")
+	}
+}
+
+// TestTokenLiveness_DeletedTenantDeniesAsInactive pins that a token whose
+// tenant has been deleted is inactive, not a store failure: the tenant and its
+// accounts are gone, so the check answers (false, nil).
+func TestTokenLiveness_DeletedTenantDeniesAsInactive(t *testing.T) {
+	for name, lookupErr := range map[string]error{
+		"sentinel": ErrTenantNotFound,
+		"wrapped":  fmt.Errorf("get: %w", ErrTenantNotFound),
+		"typed":    NewTenantNotFoundError("tenant-a"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			provider, _, _, _, _ := createTestOIDCProvider(t)
+			provider.identityStore = NewIdentityStore(IdentityStoreOptions{
+				UserStorage: &lookupFailingUserStorage{UserStorage: NewMemoryStorage(), err: lookupErr},
+				RoleStorage: NewMemoryStorage(),
+			})
+
+			live, err := provider.TokenLiveness(context.Background(), "tenant-a", "", 40060, "", "jti-z")
+			if err != nil {
+				t.Fatalf("error = %v, want nil for a deleted tenant", err)
+			}
+			if live {
+				t.Fatalf("a deleted tenant's token must not be live")
+			}
+		})
+	}
+}
+
+// deletionTokenStorage is a token storage whose IsTokenRevoked reports err,
+// the way the tenant-routed revocation lookup reports a deleted tenant.
+type deletionTokenStorage struct {
+	*mockTokenStorage
+	err error
+}
+
+func (d *deletionTokenStorage) IsTokenRevoked(_ context.Context, _ string) (bool, error) {
+	return false, d.err
+}
+
+// TestTokenLiveness_DeletedTenantAtRevocationDeniesAsInactive pins that a
+// tenant deletion seen by the revocation lookup ends the token (inactive),
+// the same as when GetUser sees it, and is not reported as a store error.
+func TestTokenLiveness_DeletedTenantAtRevocationDeniesAsInactive(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"qrdb tenant deleted", &qrdbsdk.TenantDeletedError{TenantID: "tenant-a"}},
+		{"wrapped qrdb tenant deleted", fmt.Errorf("revoked: %w", &qrdbsdk.TenantDeletedError{TenantID: "tenant-a"})},
+		{"ErrTenantNotFound", ErrTenantNotFound},
+		{"typed tenant not found", NewTenantNotFoundError("tenant-a")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			provider, _, _, _, _ := createTestOIDCProvider(t)
+			provider.tokenService.storage = &deletionTokenStorage{mockTokenStorage: newMockTokenStorage(), err: tc.err}
+
+			live, err := provider.TokenLiveness(context.Background(), "tenant-a", "", 40070, "", "jti-del")
+			if err != nil {
+				t.Fatalf("error = %v, want nil (a deleted tenant is inactive, not a store error)", err)
+			}
+			if live {
+				t.Fatal("token of a deleted tenant reported live")
+			}
+		})
 	}
 }
 

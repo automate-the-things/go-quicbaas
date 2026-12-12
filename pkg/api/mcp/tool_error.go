@@ -18,6 +18,8 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -89,6 +91,9 @@ func ToolErrorResult(log *logger.Logger, tool string, err error) *mcpgo.CallTool
 // classification REST applies (qberrors.DescribesRequest). An error with no
 // class answers internal error, so it is sanitized like any server failure.
 func toolErrorMessage(log *logger.Logger, tool string, err error) string {
+	if caTenantRefusal(err) {
+		return err.Error()
+	}
 	var qbErr *qberrors.QBError
 	if qberrors.As(err, &qbErr) {
 		if qberrors.DescribesRequest(qbErr.Code) {
@@ -110,6 +115,9 @@ func toolErrorMessage(log *logger.Logger, tool string, err error) string {
 // toolErrorCode returns the MCP error code for err: the class of the coded
 // error it wraps, or the JSON-RPC internal-error code when it has none.
 func toolErrorCode(err error) int {
+	if caTenantRefusal(err) {
+		return toolErrorCodeOf(qberrors.ErrNotFound)
+	}
 	var qbErr *qberrors.QBError
 	if qberrors.As(err, &qbErr) {
 		return toolErrorCodeOf(qbErr.Code)
@@ -128,6 +136,19 @@ func toolErrorCode(err error) int {
 		return toolErrorCodeOf(code)
 	}
 	return mcptransport.JSONRPCInternalError
+}
+
+// caTenantRefusal reports whether err is a CA tenant refusal: a sign or issue
+// for another tenant's CA, or a revoke of a certificate another tenant
+// issued. Both are documented to look like a missing tenant, so they answer
+// not-found as on REST, and both render only the missing-tenant message.
+func caTenantRefusal(err error) bool {
+	var caErr *xkmsca.XKMSCATenantError
+	if stderrors.As(err, &caErr) {
+		return true
+	}
+	var certErr *service.CertificateTenantError
+	return stderrors.As(err, &certErr)
 }
 
 // agentCatalogClasses carries orchestration's catalog faults to the class
@@ -180,30 +201,39 @@ var domainSentinelClasses = []struct {
 	{orchestration.ErrWorkflowValidation, qberrors.ErrInvalidInput},
 	{orchestration.ErrWorkflowRetiredField, qberrors.ErrInvalidInput},
 	{orchestration.ErrInvalidInput, qberrors.ErrInvalidInput},
+	// gRPC answers codes.Unimplemented for the same refusal (server_inference.go convertInferError).
+	{orchestration.ErrInferUnsupported, qberrors.ErrUnimplemented},
 }
 
 // domainErrorClass classes a project or SDLC service error, reporting false
 // for any other error.
 func domainErrorClass(err error) (qberrors.ErrorCode, bool) {
 	var (
-		accessDenied  *service.ProjectAccessDeniedError
-		notFound      *service.ProjectNotFoundError
-		unresolved    *service.ProjectUnresolvedError
-		alreadyExists *service.ProjectAlreadyExistsError
-		bound         *service.ProjectBoundError
-		invalid       *service.ProjectInvalidError
-		roleInvalid   *service.ProjectRoleInvalidError
-		forge         *sdlc.ForgeNotRegisteredError
-		strategy      *sdlc.StrategyNotRegisteredError
-		redirectURI   *iam.InvalidRedirectURIError
-		appMetadata   *iam.AppMetadataError
-		auditDryRun   *iamsdk.AuditDeleteDryRunUnsupportedError
-		auditTypes    *iamsdk.AuditDeleteEventTypesUnsupportedError
+		accessDenied   *service.ProjectAccessDeniedError
+		notFound       *service.ProjectNotFoundError
+		unresolved     *service.ProjectUnresolvedError
+		alreadyExists  *service.ProjectAlreadyExistsError
+		bound          *service.ProjectBoundError
+		deleting       *sdlc.DeleteInProgressError
+		binding        *sdlc.BindInProgressError
+		invalid        *service.ProjectInvalidError
+		roleInvalid    *service.ProjectRoleInvalidError
+		forge          *sdlc.ForgeNotRegisteredError
+		strategy       *sdlc.StrategyNotRegisteredError
+		redirectURI    *iam.InvalidRedirectURIError
+		appMetadata    *iam.AppMetadataError
+		auditDryRun    *iamsdk.AuditDeleteDryRunUnsupportedError
+		auditTypes     *iamsdk.AuditDeleteEventTypesUnsupportedError
+		caSerial       *xkmsca.XKMSCAInvalidSerialError
+		caRequest      *xkmsca.XKMSCAInvalidRequestError
+		caNotFound     *xkmsca.XKMSCANotFoundError
+		unsupportedAlg *api.UnsupportedKeyAlgorithmError
 	)
 	switch {
 	case stderrors.As(err, &accessDenied):
 		return qberrors.ErrForbidden, true
-	case stderrors.As(err, &notFound), stderrors.As(err, &unresolved):
+	case stderrors.As(err, &notFound), stderrors.As(err, &unresolved),
+		stderrors.As(err, &caNotFound):
 		return qberrors.ErrNotFound, true
 	case stderrors.As(err, &alreadyExists):
 		return qberrors.ErrAlreadyExists, true
@@ -211,10 +241,19 @@ func domainErrorClass(err error) (qberrors.ErrorCode, bool) {
 		// The project still has an SDLC binding: the message names the
 		// unbind remedy, so it must reach the caller. REST answers 409.
 		return qberrors.ErrConflict, true
+	case stderrors.As(err, &deleting):
+		// Another delete of the project is in flight: retry once it settles.
+		return qberrors.ErrConflict, true
+	case stderrors.As(err, &binding):
+		// Another bind or unbind of the project is in flight: retry once it settles.
+		return qberrors.ErrConflict, true
 	case stderrors.As(err, &invalid), stderrors.As(err, &roleInvalid),
 		stderrors.As(err, &forge), stderrors.As(err, &strategy),
 		stderrors.As(err, &redirectURI), stderrors.As(err, &appMetadata),
-		stderrors.As(err, &auditDryRun), stderrors.As(err, &auditTypes):
+		stderrors.As(err, &auditDryRun), stderrors.As(err, &auditTypes),
+		stderrors.As(err, &caSerial), stderrors.As(err, &caRequest),
+		stderrors.As(err, &unsupportedAlg),
+		stderrors.Is(err, xkmsca.ErrXKMSCAMissingSerial):
 		return qberrors.ErrInvalidInput, true
 	}
 	for _, class := range domainSentinelClasses {

@@ -83,18 +83,64 @@ func TestRefresh_PromotesAStaleImageInLocalMode(t *testing.T) {
 
 func TestRefresh_SmokesEveryAgentThePromotionWouldRunPlusTheDefaultModel(t *testing.T) {
 	h := newHarness(t, testConfig())
-	h.r.Refresh(t.Context(), TriggerManual)
+	report := h.r.Refresh(t.Context(), TriggerManual)
+	if report.ImageID == "" {
+		t.Fatalf("report = %+v, want the built image ID", report)
+	}
 
 	var got []string
 	for _, req := range h.smoker.requests {
 		got = append(got, req.Backend+"/"+req.Model)
-		if req.Image != candidateTag || req.Host != "agent-04" || req.TenantID != "acme" || req.ProjectID != "p1" {
+		if req.Image != report.ImageID || req.Host != "agent-04" || req.TenantID != "acme" || req.ProjectID != "p1" {
 			t.Fatalf("smoke request = %+v", req)
 		}
 	}
 	want := []string{"claude/claude-opus-5-5", "codex/gpt-5.5"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("smokes = %v, want %v (the default model is not repeated)", got, want)
+	}
+}
+
+// smokerFunc adapts a function to Smoker.
+type smokerFunc func(ctx context.Context, req SmokeRequest) (string, error)
+
+func (f smokerFunc) Smoke(ctx context.Context, req SmokeRequest) (string, error) { return f(ctx, req) }
+
+// The smoke session runs on the agent's engine, which may hold a different
+// image under the candidate's tag (or pull one); only the built ID names
+// exactly the build the probes passed.
+func TestRefresh_SmokesTheBuiltImageIDNotTheTag(t *testing.T) {
+	h := newHarness(t, testConfig())
+	smoking := false
+	h.engine.inspectFn = func(ref string) (*orchestration.ImageInfo, error) {
+		info, ok := h.engine.images[ref]
+		if !ok {
+			return nil, &orchestration.ImageNotFoundError{Image: ref}
+		}
+		if ref == candidateTag && smoking {
+			return &orchestration.ImageInfo{ID: "sha256:someone-else", Labels: info.Labels}, nil
+		}
+		return info, nil
+	}
+	h.r.deps.Smoker = smokerFunc(func(ctx context.Context, req SmokeRequest) (string, error) {
+		smoking = true
+		defer func() { smoking = false }()
+		return h.smoker.Smoke(ctx, req)
+	})
+
+	report := h.r.Refresh(t.Context(), TriggerManual)
+
+	builtID := "sha256:built-" + candidateTag
+	if len(h.smoker.requests) == 0 {
+		t.Fatalf("no smokes ran: %+v", report)
+	}
+	for _, req := range h.smoker.requests {
+		if req.Image != builtID {
+			t.Fatalf("smoke image = %q, want the built ID %q (never the tag %q or sha256:someone-else)", req.Image, builtID, candidateTag)
+		}
+	}
+	if report.Outcome != OutcomePromoted {
+		t.Fatalf("outcome = %q (%s), want promoted", report.Outcome, report.Error)
 	}
 }
 
@@ -110,7 +156,7 @@ func TestRefresh_PublishesThenBindsTheDigestPinnedReference(t *testing.T) {
 	if report.Outcome != OutcomePromoted {
 		t.Fatalf("outcome = %s (%s)", report.Outcome, report.Error)
 	}
-	if !slices.Equal(h.engine.pushes, []string{remote}) || h.engine.pushAuth[0] == nil {
+	if !slices.Equal(h.engine.pushes, []string{remote + CandidateTagSuffix, remote}) || h.engine.pushAuth[1] == nil {
 		t.Fatalf("pushes = %v auth = %v", h.engine.pushes, h.engine.pushAuth)
 	}
 	if report.Digest != testDigest || report.Reference != remote+"@"+testDigest {
@@ -118,6 +164,27 @@ func TestRefresh_PublishesThenBindsTheDigestPinnedReference(t *testing.T) {
 	}
 	if got := h.agents.image("acme", "coder"); got != remote+"@"+testDigest {
 		t.Fatalf("worker image = %q, want the digest-pinned registry reference", got)
+	}
+}
+
+// A refresh pass releases the candidate's ID once it has pushed it, so the
+// engine's reference keeping the built image can go.
+func TestRefresh_ReleasesTheCandidateIDAfterItsPush(t *testing.T) {
+	cfg := testConfig()
+	cfg.Registry = "198.51.100.50:3000/jeremyhahn/software-factory-worker"
+	cfg.Credential = fakeCredential{}
+	h := newHarness(t, cfg)
+
+	report := h.r.Refresh(t.Context(), TriggerManual)
+
+	if report.Outcome != OutcomePromoted || report.ImageID == "" {
+		t.Fatalf("outcome = %s, image %q (%s)", report.Outcome, report.ImageID, report.Error)
+	}
+	if !slices.Equal(h.engine.released, []string{report.ImageID}) {
+		t.Fatalf("released = %v, want the candidate %s once", h.engine.released, report.ImageID)
+	}
+	if h.engine.pushesAtRelease[0] != len(h.engine.pushes) || len(h.engine.pushes) == 0 {
+		t.Fatalf("the candidate was released after %d of %d pushes", h.engine.pushesAtRelease[0], len(h.engine.pushes))
 	}
 }
 
@@ -189,6 +256,43 @@ func TestRefresh_ReusesACorrectlyLabelledCandidate(t *testing.T) {
 	if report.Outcome != OutcomePromoted {
 		t.Fatalf("outcome = %s (%s)", report.Outcome, report.Error)
 	}
+	if len(h.engine.released) != 0 {
+		t.Fatalf("released = %v, want nothing: the pass took no reference on a reused candidate", h.engine.released)
+	}
+}
+
+// builtCandidateID is the ID the fake engine gives the candidate a pass builds.
+const builtCandidateID = "sha256:built-" + candidateTag
+
+func TestRefresh_ReleasesABuiltCandidateALaterStepRefuses(t *testing.T) {
+	h := newHarness(t, testConfig())
+	h.engine.failProbe = softwarefactoryworker.Probes()[3].Name
+
+	report := h.r.Refresh(t.Context(), TriggerManual)
+
+	if len(h.engine.builds) != 1 || report.ImageID != builtCandidateID {
+		t.Fatalf("builds=%d id=%q, want the candidate built", len(h.engine.builds), report.ImageID)
+	}
+	assertUnchanged(t, h, report)
+	if !slices.Equal(h.engine.released, []string{builtCandidateID}) {
+		t.Fatalf("released = %v, want the built candidate %s once", h.engine.released, builtCandidateID)
+	}
+}
+
+func TestRefresh_NeverReleasesAReusedCandidateALaterStepRefuses(t *testing.T) {
+	h := newHarness(t, testConfig())
+	h.engine.hold(candidateTag, "sha256:earlier-build", labelsFor("2.1.280", "0.156.0"))
+	h.smoker.fail = map[string]bool{"codex": true}
+
+	report := h.r.Refresh(t.Context(), TriggerManual)
+
+	if len(h.engine.builds) != 0 || report.ImageID != "sha256:earlier-build" {
+		t.Fatalf("builds=%d id=%q, want the held candidate reused", len(h.engine.builds), report.ImageID)
+	}
+	assertUnchanged(t, h, report)
+	if len(h.engine.released) != 0 {
+		t.Fatalf("released = %v, want nothing: the pass took no reference on a reused candidate", h.engine.released)
+	}
 }
 
 // assertUnchanged fails when a failed pass touched a binding or published.
@@ -214,18 +318,22 @@ func TestRefresh_FailuresLeaveBindingsAlone(t *testing.T) {
 		cfg   func(*Config)
 		setup func(*harness)
 		want  error
+		// released, when set, is exactly what the pass must release: a
+		// candidate it built and a gate then refused.
+		released []string
 	}{
 		"registry unavailable": {setup: func(h *harness) { h.versions.err = errFake }, want: errFake},
 		"build fails":          {setup: func(h *harness) { h.engine.buildErr = errFake }, want: errFake},
 		"a probe fails": {setup: func(h *harness) {
 			h.engine.failProbe = softwarefactoryworker.Probes()[3].Name
 		}, want: ErrGate},
-		"a smoke fails":    {setup: func(h *harness) { h.smoker.fail = map[string]bool{"codex": true} }, want: ErrGate},
-		"labels are wrong": {setup: func(h *harness) { h.engine.builtLabels = labelsFor("2.1.280", "0.1.0") }, want: ErrGate},
+		"a smoke fails": {setup: func(h *harness) { h.smoker.fail = map[string]bool{"codex": true} }, want: ErrGate},
+		"labels are wrong": {setup: func(h *harness) { h.engine.builtLabels = labelsFor("2.1.280", "0.1.0") }, want: ErrGate,
+			released: []string{builtCandidateID}},
 		"no languages label": {setup: func(h *harness) {
 			h.engine.builtLabels = labelsFor("2.1.280", "0.156.0")
 			delete(h.engine.builtLabels, softwarefactoryworker.LabelLanguages)
-		}, want: ErrGate},
+		}, want: ErrGate, released: []string{builtCandidateID}},
 		"inspect is broken":     {setup: func(h *harness) { h.engine.inspectFn = brokenInspect }, want: errFake},
 		"push fails":            {cfg: withRegistry, setup: func(h *harness) { h.engine.pushErr = errFake }, want: errFake},
 		"credential unreadable": {cfg: withCredentialError, want: errFake},
@@ -242,6 +350,9 @@ func TestRefresh_FailuresLeaveBindingsAlone(t *testing.T) {
 			}
 			report := h.r.Refresh(t.Context(), TriggerManual)
 			assertUnchanged(t, h, report)
+			if tc.released != nil && !slices.Equal(h.engine.released, tc.released) {
+				t.Fatalf("released = %v, want %v", h.engine.released, tc.released)
+			}
 		})
 	}
 }
@@ -293,8 +404,63 @@ func TestRefresh_AFailedGatePublishesNothing(t *testing.T) {
 
 	h.r.Refresh(t.Context(), TriggerManual)
 
-	if len(h.engine.pushes) != 0 || len(h.engine.tags) != 0 {
-		t.Fatalf("an image that failed its gate was published: tags=%v pushes=%v", h.engine.tags, h.engine.pushes)
+	// Only the staging tag the smokes pulled from is pushed; the release
+	// tag never moves for a build that failed its gate.
+	for _, pushed := range h.engine.pushes {
+		if !strings.HasSuffix(pushed, CandidateTagSuffix) {
+			t.Fatalf("an image that failed its gate was published: tags=%v pushes=%v", h.engine.tags, h.engine.pushes)
+		}
+	}
+	if len(h.engine.pushes) != 1 {
+		t.Fatalf("pushes = %v, want the staged candidate alone", h.engine.pushes)
+	}
+}
+
+// TestRefresh_SmokesTheStagedCandidateByDigest is the agent-store contract:
+// an agent's in-process runtime has its own image store, so the smokes take
+// the candidate pushed under the staging tag, pinned by the digest that push
+// returned, never a local tag the agent cannot see.
+func TestRefresh_SmokesTheStagedCandidateByDigest(t *testing.T) {
+	cfg := testConfig()
+	withRegistry(&cfg)
+	h := newHarness(t, cfg)
+
+	report := h.r.Refresh(t.Context(), TriggerManual)
+	if report.Outcome != OutcomePromoted {
+		t.Fatalf("outcome = %s (%s)", report.Outcome, report.Error)
+	}
+	staged := cfg.Registry + ":0.11.0-alpha-cc2.1.280-cx0.156.0" + CandidateTagSuffix
+	if len(h.engine.pushes) == 0 || h.engine.pushes[0] != staged {
+		t.Fatalf("pushes = %v, want %s staged first", h.engine.pushes, staged)
+	}
+	if len(h.smoker.requests) == 0 {
+		t.Fatal("no smoke ran")
+	}
+	for _, req := range h.smoker.requests {
+		if req.Image != staged+"@"+testDigest {
+			t.Fatalf("smoke image = %q, want the staged candidate %s@%s", req.Image, staged, testDigest)
+		}
+	}
+}
+
+// With no registry nothing is pushed, and the smokes take the built image ID.
+func TestRefresh_LocalModeSmokesTheBuiltIDAndPushesNothing(t *testing.T) {
+	h := newHarness(t, testConfig())
+
+	report := h.r.Refresh(t.Context(), TriggerManual)
+	if report.Outcome != OutcomePromoted {
+		t.Fatalf("outcome = %s (%s)", report.Outcome, report.Error)
+	}
+	if len(h.engine.pushes) != 0 {
+		t.Fatalf("pushes = %v, want none in local mode", h.engine.pushes)
+	}
+	if len(h.smoker.requests) == 0 {
+		t.Fatal("no smoke ran")
+	}
+	for _, req := range h.smoker.requests {
+		if req.Image != report.ImageID {
+			t.Fatalf("smoke image = %q, want the built ID %q", req.Image, report.ImageID)
+		}
 	}
 }
 

@@ -124,6 +124,16 @@ const (
 	// an event via RecordAuditEvent (api/proto/iam/iam.proto).
 	AuditRecord qrdbsdk.Permission = "audit_events:record"
 
+	// AuditDelete ("audit_events:delete") authorizes calling the audit
+	// delete endpoint (REST DELETE /api/v1/iam/audit, MCP
+	// quicbaas_iam_audit_delete, embedded quicbaas.IAM.Audit/Delete). The
+	// chain is append-only, so the call erases nothing; the verb still
+	// gates it apart from audit:query (#1752). It lives in the
+	// "audit_events" family for the same reason AuditRecord does: go-qrdb
+	// owns "audit" and TestAll_DoesNotShadowAQRDBPermission forbids adding
+	// an action to it.
+	AuditDelete qrdbsdk.Permission = "audit_events:delete"
+
 	// The SDLC module's verbs. A binding attaches a forge repository and
 	// its review policy to an orchestration Project; the module then holds
 	// forge credentials and drives autonomous work against that repository,
@@ -206,6 +216,18 @@ const (
 	// thereby be able to extract every login in it.
 	AgentAccountMaterialize qrdbsdk.Permission = "agent_accounts:materialize"
 
+	// The agent runtime verbs ("agent:runtime:*") guard an enrolled
+	// daemon's own spawn server: start a session, prompt it, read its
+	// status, and run a stateless inference. They are spelled here exactly
+	// as orchestration.AgentScopeRuntime* spells them, and the
+	// tenant-scoped "agent-runtime" role (iam.FleetRuntimeGrant) names
+	// them. Registering them makes that role's grant a registry member
+	// like every other verb it holds (SPEC Authorization clean-up D6).
+	AgentRuntimeSpawn  qrdbsdk.Permission = "agent:runtime:spawn"
+	AgentRuntimePrompt qrdbsdk.Permission = "agent:runtime:prompt"
+	AgentRuntimeStatus qrdbsdk.Permission = "agent:runtime:status"
+	AgentRuntimeInfer  qrdbsdk.Permission = "agent:runtime:infer"
+
 	// SpendPolicyWrite ("spend_policy:write") authorizes REPLACING a tenant's
 	// own spend limits: the sliding token and dollar windows over every turn
 	// charged to the tenant, which defer the tenant's new work at admission
@@ -213,6 +235,17 @@ const (
 	// is its own family because go-qrdb owns the "orchestrator" family
 	// outright (TestAll_DoesNotShadowAQRDBPermission).
 	SpendPolicyWrite qrdbsdk.Permission = "spend_policy:write"
+
+	// FederationLinkingManage ("federation_linking:manage") authorizes
+	// turning on, or changing, a federation provider's account linking
+	// setting (AllowLinking). Linking lets a federated login attach to an
+	// existing local account, so it is administrative and held by Admin
+	// alone among the built-in roles. Creating and updating a provider
+	// otherwise stays on tenants:create; a request that sets or changes
+	// AllowLinking needs this permission as well, on every transport. It is
+	// its own family because go-qrdb owns the "tenants" family outright
+	// (TestAll_DoesNotShadowAQRDBPermission).
+	FederationLinkingManage qrdbsdk.Permission = "federation_linking:manage"
 
 	// SpendReportRead ("spend_report:read") authorizes READING a tenant's
 	// spend report: every project, task, job and session id under the
@@ -290,6 +323,10 @@ const (
 	// deregisters node facts and cordons, uncordons and drains nodes: it
 	// changes the pool every placement decides over.
 	PlacementManage qrdbsdk.Permission = "placement:manage"
+
+	// PlacementConsent ("placement:consent") answers a per-move placement
+	// consent request: agrees to or refuses moving work that holds custody.
+	PlacementConsent qrdbsdk.Permission = "placement:consent"
 )
 
 // Service registry permissions.
@@ -418,6 +455,12 @@ type contribution struct {
 	permission qrdbsdk.Permission
 	roles      []string
 	duty       duty
+
+	// noBuiltInRole marks a permission no built-in role holds: it is
+	// granted only through a tenant role that carries it (the agent runtime
+	// permissions come only from the "agent-runtime" role, SPEC D6). A
+	// marked entry declares no roles; every unmarked entry declares one.
+	noBuiltInRole bool
 
 	// scope is the permission's tenancy reach. go-qrdb#504 removed the
 	// implicit default: a contributed permission with no declared scope is
@@ -563,6 +606,21 @@ var contributions = []contribution{
 		// Security Officer's duties" classification.
 		duty: dutyOutsideSecurityOfficer,
 	},
+	{
+		// audit_events:delete is granted to Admin alone: calling the audit
+		// delete endpoint is an administrative act, never an operational or
+		// oversight one, so neither Operator nor Auditor holds it (the
+		// auditor must never act on the record it oversees). Self-scope:
+		// a caller reaches its own tenant's chain only, as the delete
+		// integration test pins (a super_admin is refused another tenant's
+		// chain on scope, not permission).
+		permission: AuditDelete,
+		scope:      scopeSelf,
+		roles:      []string{qrdbsdk.PermissionRoleAdmin},
+		// Not governance and no key material: the chain is append-only and
+		// the call erases nothing.
+		duty: dutyOutsideSecurityOfficer,
+	},
 	// SDLC bindings. Reads to Admin and Operator; bind and unbind to Admin
 	// alone — a change to a project that holds forge credentials and drives
 	// autonomous work is administrative, the same reasoning that keeps
@@ -623,6 +681,15 @@ var contributions = []contribution{
 		roles: []string{qrdbsdk.PermissionRoleAdmin},
 		duty:  dutyOutsideSecurityOfficer,
 	},
+	// The agent runtime verbs. The identity that exercises them is the
+	// tenant-scoped "agent-runtime" role an enrolled daemon holds
+	// (iam.FleetRuntimeGrant), not a built-in role. Among the built-ins
+	// Admin alone may drive a daemon's runtime by hand, as with
+	// agent_accounts:materialize. No key material, no module governance.
+	{permission: AgentRuntimeSpawn, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AgentRuntimePrompt, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AgentRuntimeStatus, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AgentRuntimeInfer, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	// spend_policy:write caps a whole tenant's consumption, so it is
 	// administrative, like sdlc:bind: Admin alone among the built-ins. It
 	// touches no key material and no module governance.
@@ -718,6 +785,14 @@ var contributions = []contribution{
 	{permission: PlacementRead, roles: []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	{permission: PlacementPlace, roles: []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	{permission: PlacementManage, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	// A consent grant lets custody-bearing work leave its host, so it is
+	// administrative and Admin's alone among the built-ins, like
+	// placement:manage. It touches no key material or module governance.
+	{permission: PlacementConsent, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	// Enabling federated account linking lets an external identity attach
+	// to an existing local account, so it is Admin's alone, like
+	// placement:manage. It touches no key material or module governance.
+	{permission: FederationLinkingManage, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 }
 
 // All returns every permission QuicBaaS contributes to qrdb's registry, in a

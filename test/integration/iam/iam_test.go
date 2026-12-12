@@ -65,6 +65,9 @@ type testCluster struct {
 	// the login, registration and OIDC ceremonies and the negative paths; the
 	// asSystemAdmin and asTenantAdmin views set it.
 	bearer func(ctx context.Context) (string, error)
+	// writeBearer, when set, supplies the bearer for a POST or PUT: the GDPR
+	// and MFA writes take tenants:create, which only the system admin holds.
+	writeBearer func(ctx context.Context) (string, error)
 }
 
 // TestMain sets up and tears down the test environment.
@@ -87,6 +90,8 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 
 	fmt.Println(">>> Tests completed")
+	// The shared tenants outlive the tests that use them (shared_tenant_test.go).
+	deleteSharedTenants()
 	// Cleanup
 	if srv != nil {
 		helpers.TeardownEmbeddedServer(srv)
@@ -312,8 +317,13 @@ func (tc *testCluster) Close() {
 	}
 }
 
-// isRetryableError checks if an error response indicates a transient Raft error.
+// isRetryableError checks if an error response indicates a transient Raft or
+// unavailable error.
 func isRetryableError(statusCode int, body string) bool {
+	// 503 is the server's "retry": a leader election or store stall, the request was not served.
+	if statusCode == http.StatusServiceUnavailable {
+		return true
+	}
 	if statusCode != http.StatusInternalServerError {
 		return false
 	}

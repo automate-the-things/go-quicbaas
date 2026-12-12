@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -26,6 +27,18 @@ import (
 )
 
 // handleCreateUser handles CreateUser requests.
+// createUserHandle turns the handle a caller sent into the one the server
+// accepts, mirroring mapUserCreateRequest in the REST SDK so a create over
+// gRPC stores the same handle as over REST. The CLI sends the email as the
+// handle: keep the part before "@" when there is one, then replace "." with
+// "_". An empty handle stays empty, so the server derives it from the email.
+func createUserHandle(username string) string {
+	if idx := strings.Index(username, "@"); idx > 0 {
+		username = username[:idx]
+	}
+	return strings.ReplaceAll(username, ".", "_")
+}
+
 func (h *iamHandler) handleCreateUser(ctx context.Context, client iampb.IAMServiceClient, req interface{}) (interface{}, error) {
 	reqMap, ok := toMap(req)
 	if !ok {
@@ -37,6 +50,7 @@ func (h *iamHandler) handleCreateUser(ctx context.Context, client iampb.IAMServi
 
 	email, _ := getString(requestData, "email")
 	username, _ := getString(requestData, "username")
+	username = createUserHandle(username)
 	displayName, _ := getString(requestData, "display_name")
 	roles, _ := getStringSlice(requestData, "roles")
 	metadata, _ := getStringMap(requestData, "metadata")
@@ -91,6 +105,57 @@ func (h *iamHandler) handleGetUser(ctx context.Context, client iampb.IAMServiceC
 	resp, err := client.GetUser(ctx, pbReq)
 	if err != nil {
 		return nil, convertGRPCError(err, "handleGetUser")
+	}
+
+	return convertProtoUserToSDK(resp), nil
+}
+
+// handleGetUserByEmail handles User.GetByEmail requests. The server's GetUser
+// resolves an id containing "@" by an exact, tenant-scoped email lookup
+// (IAMServiceAdapter.GetUser), so this is the same RPC, and the same
+// authorization, as User.Get.
+func (h *iamHandler) handleGetUserByEmail(ctx context.Context, client iampb.IAMServiceClient, req interface{}) (interface{}, error) {
+	reqMap, ok := toMap(req)
+	if !ok {
+		return nil, errors.NewInvalidInput("handleGetUserByEmail", "invalid request type")
+	}
+
+	tenantID, _ := getString(reqMap, "tenant_id")
+	email, _ := getString(reqMap, "email")
+	if email == "" {
+		return nil, errors.NewInvalidInput("handleGetUserByEmail", "email is required")
+	}
+	// GetUser treats an id without "@" as a numeric user ID, so a non-email
+	// must never reach it: GetByEmail("30001") would return user 30001.
+	if !strings.Contains(email, "@") {
+		return nil, errors.NewInvalidInput("handleGetUserByEmail", "email must contain @")
+	}
+
+	resp, err := client.GetUser(ctx, &iampb.GetUserRequest{TenantId: tenantID, UserId: email})
+	if err != nil {
+		return nil, convertGRPCError(err, "handleGetUserByEmail")
+	}
+
+	return convertProtoUserToSDK(resp), nil
+}
+
+// handleFindUserByUsername handles User.FindByUsername requests through the
+// tenant-scoped GetUserByUsername RPC, which carries GetUser's authorization.
+func (h *iamHandler) handleFindUserByUsername(ctx context.Context, client iampb.IAMServiceClient, req interface{}) (interface{}, error) {
+	reqMap, ok := toMap(req)
+	if !ok {
+		return nil, errors.NewInvalidInput("handleFindUserByUsername", "invalid request type")
+	}
+
+	tenantID, _ := getString(reqMap, "tenant_id")
+	username, _ := getString(reqMap, "username")
+	if username == "" {
+		return nil, errors.NewInvalidInput("handleFindUserByUsername", "username is required")
+	}
+
+	resp, err := client.GetUserByUsername(ctx, &iampb.GetUserByUsernameRequest{TenantId: tenantID, Username: username})
+	if err != nil {
+		return nil, convertGRPCError(err, "handleFindUserByUsername")
 	}
 
 	return convertProtoUserToSDK(resp), nil

@@ -37,6 +37,9 @@ import (
 type Engine interface {
 	ImageRunner
 	BuildImage(ctx context.Context, spec *orchestration.ImageBuildSpec) (string, error)
+	// ReleaseImage tells the engine the caller is done with an ID
+	// BuildImage returned, so the reference that kept it can go.
+	ReleaseImage(ctx context.Context, id string)
 	InspectImage(ctx context.Context, image string) (*orchestration.ImageInfo, error)
 	TagImage(ctx context.Context, source, target string) error
 	PushImage(ctx context.Context, image string, auth *orchestration.RegistryAuth) (string, error)
@@ -143,6 +146,12 @@ type Config struct {
 	// configuration.
 	Credential CredentialSource
 
+	// Provenance, when set, signs and publishes the factory's provenance of
+	// every pushed image as a DSSE referrer of its digest. It needs
+	// Registry. A failed publish fails the push, so no Agent is repointed
+	// to an image a measured launch would refuse.
+	Provenance *Provenance
+
 	// SmokeModel is the model the default Claude smoke asks, whatever the
 	// bindings name.
 	SmokeModel string
@@ -175,6 +184,11 @@ func (c Config) validate() error {
 		return &InvalidConfigError{Field: "smoke_model", Message: "the default Claude model is what every refresh must prove works"}
 	case c.UID < 0 || c.GID < 0:
 		return &InvalidConfigError{Field: "uid/gid", Message: "must not be negative"}
+	}
+	if c.Provenance != nil {
+		if err := c.Provenance.validate(c.Registry); err != nil {
+			return err
+		}
 	}
 	if err := softwarefactoryworker.ValidateVersion("base", c.Base); err != nil {
 		return err
@@ -389,15 +403,20 @@ func (r *Refresher) refreshStale(ctx context.Context, report *Report, uses []ima
 	}
 	localRef := r.cfg.Repository + ":" + build.Tag()
 	report.Candidate = localRef
-	imageID, err := r.candidate(ctx, build, localRef)
+	imageID, built, err := r.candidate(ctx, build, localRef)
 	if err != nil {
 		return err
+	}
+	if built {
+		// The pass is done with the ID it built on every return below. A
+		// reused candidate is never released: this pass took no reference.
+		defer r.deps.Engine.ReleaseImage(context.WithoutCancel(ctx), imageID)
 	}
 	report.ImageID = imageID
 	if err := r.gate(ctx, report, build, imageID, localRef, staleUses); err != nil {
 		return err
 	}
-	reference, digest, err := r.publish(ctx, imageID, build, localRef)
+	reference, digest, err := r.publish(ctx, imageID, build, localRef, built)
 	if err != nil {
 		return err
 	}
@@ -479,7 +498,7 @@ func (r *Refresher) publishImage(ctx context.Context, image string) (string, err
 		return "", err
 	}
 	remote := r.cfg.Registry + ":" + tagOf(image)
-	digest, err := r.push(ctx, info.ID, remote)
+	digest, err := r.release(ctx, info.ID, remote, false)
 	if err != nil {
 		return "", err
 	}
@@ -671,15 +690,14 @@ func versionBehind(have, latest string) bool {
 // candidate returns the ID of the image built for build, building it only
 // when this host does not already hold a correctly labelled one under its tag,
 // and proves the labels a later pass will decide by.
-func (r *Refresher) candidate(ctx context.Context, build softwarefactoryworker.Build, localRef string) (string, error) {
-	imageID := ""
+func (r *Refresher) candidate(ctx context.Context, build softwarefactoryworker.Build, localRef string) (imageID string, built bool, err error) {
 	held, err := r.deps.Engine.InspectImage(ctx, localRef)
 	switch {
 	case err == nil && softwarefactoryworker.AgentsFromLabels(held.Labels) == build.Agents:
 		imageID = held.ID
 		r.deps.Logger.Info("worker image: reusing the candidate already built", "tag", localRef, "image_id", imageID)
 	case err != nil && !errors.Is(err, orchestration.ErrImageNotFound):
-		return "", err
+		return "", false, err
 	default:
 		r.deps.Logger.Info("worker image: building", "tag", localRef)
 		imageID, err = r.deps.Engine.BuildImage(ctx, &orchestration.ImageBuildSpec{
@@ -689,27 +707,36 @@ func (r *Refresher) candidate(ctx context.Context, build softwarefactoryworker.B
 			Pull:       true,
 		})
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
+		built = true
+		// A gate below that refuses the image returns no ID, so nothing
+		// would release the reference this build took: release it here.
+		builtID := imageID
+		defer func() {
+			if err != nil {
+				r.deps.Engine.ReleaseImage(context.WithoutCancel(ctx), builtID)
+			}
+		}()
 	}
-	built, err := r.deps.Engine.InspectImage(ctx, imageID)
+	info, err := r.deps.Engine.InspectImage(ctx, imageID)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	var wrong []string
 	for key, want := range build.Labels() {
-		if built.Labels[key] != want {
-			wrong = append(wrong, key+"="+strconv.Quote(built.Labels[key])+" (want "+strconv.Quote(want)+")")
+		if info.Labels[key] != want {
+			wrong = append(wrong, key+"="+strconv.Quote(info.Labels[key])+" (want "+strconv.Quote(want)+")")
 		}
 	}
 	if len(wrong) > 0 {
 		slices.Sort(wrong)
-		return "", &GateError{Image: localRef, Failed: append([]string{"labels"}, wrong...)}
+		return "", false, &GateError{Image: localRef, Failed: append([]string{"labels"}, wrong...)}
 	}
-	if err := checkLanguages(localRef, built.Labels); err != nil {
-		return "", err
+	if err := checkLanguages(localRef, info.Labels); err != nil {
+		return "", false, err
 	}
-	return imageID, nil
+	return imageID, built, nil
 }
 
 // checkLanguages refuses an image whose languages label is missing, empty, or
@@ -762,8 +789,9 @@ func (r *Refresher) smokePlan(staleUses []imageUse) []smokeTarget {
 	return plan
 }
 
-// gate runs the probes against exactly imageID and the smokes against its tag,
-// then proves the tag still names the gated build.
+// gate runs the probes against exactly imageID and the smokes against the same
+// build (see stage), then proves the tag still names the gated build, because
+// local mode repoints Agents to the tag.
 func (r *Refresher) gate(ctx context.Context, report *Report, build softwarefactoryworker.Build,
 	imageID, localRef string, staleUses []imageUse) error {
 	probes, err := RunProbes(ctx, r.deps.Engine, imageID, build)
@@ -775,10 +803,19 @@ func (r *Refresher) gate(ctx context.Context, report *Report, build softwarefact
 		return &GateError{Image: localRef, Failed: failed}
 	}
 
+	plan := r.smokePlan(staleUses)
+	smokeRef := imageID
+	if len(plan) > 0 {
+		staged, err := r.stage(ctx, imageID, build, localRef)
+		if err != nil {
+			return err
+		}
+		smokeRef = staged
+	}
 	var failed []string
-	for _, target := range r.smokePlan(staleUses) {
+	for _, target := range plan {
 		name := target.use.Backend + "/" + cmp.Or(target.model, "(backend default)")
-		reply, err := r.smoke(ctx, target, localRef)
+		reply, err := r.smoke(ctx, target, smokeRef)
 		result := CheckResult{Name: name, Passed: err == nil, Detail: tail(reply)}
 		if err != nil {
 			result.Detail = tail(err.Error())
@@ -790,8 +827,9 @@ func (r *Refresher) gate(ctx context.Context, report *Report, build softwarefact
 		return &GateError{Image: localRef, Failed: failed}
 	}
 
-	// The smokes spawned by TAG; the probes ran by ID. They are the same build
-	// only if nothing retagged the candidate while the gate ran.
+	// The probes ran by ID, and the smokes by ID or by the staged digest:
+	// neither can name a substitute build. Local mode repoints the Agents to
+	// the tag, so the tag must still name the gated build at promotion.
 	after, err := r.deps.Engine.InspectImage(ctx, localRef)
 	if err != nil {
 		return err
@@ -802,7 +840,8 @@ func (r *Refresher) gate(ctx context.Context, report *Report, build softwarefact
 	return nil
 }
 
-// smoke runs one smoke on the agent that holds the candidate.
+// smoke runs one smoke of the candidate on the agent's host: its image ID,
+// or with a registry the staged candidate's digest-pinned reference.
 func (r *Refresher) smoke(ctx context.Context, target smokeTarget, image string) (string, error) {
 	host := r.cfg.SmokeHost
 	if host == "" {
@@ -818,15 +857,43 @@ func (r *Refresher) smoke(ctx context.Context, target smokeTarget, image string)
 	})
 }
 
+// CandidateTagSuffix names the staging tag a candidate is pushed under before
+// its smokes: the build's own tag, suffixed, so the release tag moves only
+// once the gate has passed.
+const CandidateTagSuffix = "-candidate"
+
+// stage makes the exact candidate reachable by the agent the smokes run on.
+// The candidate is built in this process's engine store, which an agent's
+// in-process runtime does not share, so with a registry configured it is
+// pushed under the staging tag and smoked by the digest that push returned:
+// the agent pulls that build and no other. With no registry (local mode) the
+// smokes take the built image ID, which only an agent on the same engine
+// holds and no engine can pull a substitute for.
+func (r *Refresher) stage(ctx context.Context, imageID string, build softwarefactoryworker.Build, localRef string) (string, error) {
+	if r.cfg.Registry == "" {
+		return imageID, nil
+	}
+	remote := r.cfg.Registry + ":" + build.Tag() + CandidateTagSuffix
+	digest, err := r.push(ctx, imageID, remote)
+	if err != nil {
+		return "", err
+	}
+	if digest == "" {
+		return "", &GateError{Image: localRef, Failed: []string{"the staged candidate " + remote + " has no digest to smoke"}}
+	}
+	r.deps.Logger.Info("worker image: staged candidate", "reference", remote, "digest", digest)
+	return remote + "@" + digest, nil
+}
+
 // publish returns the reference Agents are repointed to. With a registry it
 // is the pushed, digest-pinned reference and only exists once the push has
 // succeeded; without one it is the local tag.
-func (r *Refresher) publish(ctx context.Context, imageID string, build softwarefactoryworker.Build, localRef string) (string, string, error) {
+func (r *Refresher) publish(ctx context.Context, imageID string, build softwarefactoryworker.Build, localRef string, built bool) (string, string, error) {
 	if r.cfg.Registry == "" {
 		return localRef, "", nil
 	}
 	remote := r.cfg.Registry + ":" + build.Tag()
-	digest, err := r.push(ctx, imageID, remote)
+	digest, err := r.release(ctx, imageID, remote, built)
 	if err != nil {
 		return "", "", err
 	}
@@ -850,6 +917,31 @@ func (r *Refresher) push(ctx context.Context, imageID, remote string) (string, e
 		auth = credential
 	}
 	return r.deps.Engine.PushImage(ctx, remote, auth)
+}
+
+// release pushes imageID as remote, an image Agents are repointed to, and
+// publishes its signed factory provenance. A staged candidate goes through
+// push alone: it is not released, so it carries no provenance.
+func (r *Refresher) release(ctx context.Context, imageID, remote string, built bool) (string, error) {
+	digest, err := r.push(ctx, imageID, remote)
+	if err != nil {
+		return "", err
+	}
+	if !built {
+		// The factory signs provenance only for a build it observed. An
+		// image this pass did not build (a held local image or a reused
+		// candidate) is pushed without it, so a measured launch refuses it
+		// until a rebuild: the safe default.
+		if r.cfg.Provenance != nil {
+			r.deps.Logger.Warn("worker image: no factory provenance issued for an image this pass did not build",
+				"reference", remote, "digest", digest, "image_id", imageID)
+		}
+		return digest, nil
+	}
+	if err := r.publishProvenance(ctx, remote, digest); err != nil {
+		return "", err
+	}
+	return digest, nil
 }
 
 // repoint moves one Agent from the image it names to reference, and audits

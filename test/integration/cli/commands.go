@@ -20,6 +20,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -55,6 +56,28 @@ type CommandDef struct {
 
 	// RequiresUnseal indicates the server must be unsealed for this command
 	RequiresUnseal bool
+
+	// Env holds extra KEY=value entries for the CLI process, on top of the
+	// environment the runner would give it. It carries secrets (an SO PIN)
+	// that must stay off argv.
+	Env []string
+
+	// Stdin, when non-empty, is piped into the CLI process: answers to a
+	// prompt, kept off argv like Env.
+	Stdin string
+}
+
+// commandEnv returns the environment for a CLI process: base (nil means the
+// test process's own environment) with extra appended. It returns base
+// unchanged when there is nothing extra, so exec keeps its default.
+func commandEnv(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	if base == nil {
+		base = os.Environ()
+	}
+	return append(append([]string{}, base...), extra...)
 }
 
 // UniqueKey generates a unique key for test isolation.
@@ -210,137 +233,6 @@ func KMSDecryptCommand(keyName, ciphertext string) CommandDef {
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: kmsTransportsToSkip,
-	}
-}
-
-// =============================================================================
-// KMS DEK Commands
-// =============================================================================
-
-// dekTransportsToSkip defines which transports to skip for DEK operations.
-// DEK operations are supported via gRPC, Unix, and MCP transports.
-// REST and QUIC do not have DEK service implementations.
-var dekTransportsToSkip = []Transport{TransportREST, TransportQUIC}
-
-// KMSDEKCreateCommand returns a command to create a DEK.
-// DEK operations are supported via gRPC, Unix, and MCP transports.
-func KMSDEKCreateCommand(path, algorithm string) CommandDef {
-	// Server normalizes paths by removing trailing slashes
-	normalizedPath := strings.TrimSuffix(path, "/")
-	return CommandDef{
-		Name:           fmt.Sprintf("kms dek generate %s", path),
-		Args:           []string{"kms", "dek", "generate", path, "--algorithm", algorithm},
-		ExpectSuccess:  true,
-		ExpectOutput:   []string{normalizedPath},
-		Timeout:        10 * time.Second,
-		RequiresUnseal: true,
-		SkipTransports: dekTransportsToSkip,
-	}
-}
-
-// KMSDEKGetCommand returns a command to get a DEK.
-// DEK operations are supported via gRPC, Unix, and MCP transports.
-func KMSDEKGetCommand(path string) CommandDef {
-	return CommandDef{
-		Name:           fmt.Sprintf("kms dek get %s", path),
-		Args:           []string{"kms", "dek", "get", path},
-		ExpectSuccess:  true,
-		Timeout:        10 * time.Second,
-		RequiresUnseal: true,
-		SkipTransports: dekTransportsToSkip,
-	}
-}
-
-// KMSDEKListCommand returns a command to list DEKs.
-// DEK operations are supported via gRPC, Unix, and MCP transports.
-func KMSDEKListCommand(prefix string) CommandDef {
-	args := []string{"kms", "dek", "list"}
-	if prefix != "" {
-		args = append(args, "--prefix", prefix)
-	}
-	return CommandDef{
-		Name:           "kms dek list",
-		Args:           args,
-		ExpectSuccess:  true,
-		Timeout:        10 * time.Second,
-		RequiresUnseal: true,
-		SkipTransports: dekTransportsToSkip,
-	}
-}
-
-// KMSDEKRotateCommand returns a command to rotate a DEK.
-// DEK operations are supported via gRPC, Unix, and MCP transports.
-func KMSDEKRotateCommand(path string) CommandDef {
-	return CommandDef{
-		Name:           fmt.Sprintf("kms dek rotate %s", path),
-		Args:           []string{"kms", "dek", "rotate", path},
-		ExpectSuccess:  true,
-		Timeout:        10 * time.Second,
-		RequiresUnseal: true,
-		SkipTransports: dekTransportsToSkip,
-	}
-}
-
-// KMSDEKDeleteCommand returns a command to delete a DEK.
-// DEK operations are supported via gRPC, Unix, and MCP transports.
-func KMSDEKDeleteCommand(path string, force bool) CommandDef {
-	args := []string{"kms", "dek", "delete", path}
-	if force {
-		args = append(args, "--force")
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("kms dek delete %s", path),
-		Args:           args,
-		ExpectSuccess:  true,
-		Timeout:        10 * time.Second,
-		RequiresUnseal: true,
-		SkipTransports: dekTransportsToSkip,
-	}
-}
-
-// KMSDEKStatusCommand returns a command to get DEK status.
-// DEK operations are supported via gRPC, Unix, and MCP transports.
-func KMSDEKStatusCommand(path string) CommandDef {
-	return CommandDef{
-		Name:           fmt.Sprintf("kms dek status %s", path),
-		Args:           []string{"kms", "dek", "status", path},
-		ExpectSuccess:  true,
-		Timeout:        10 * time.Second,
-		RequiresUnseal: true,
-		SkipTransports: dekTransportsToSkip,
-	}
-}
-
-// KMSDEKSetDefaultCommand returns a command to set a default DEK.
-// DEK operations are supported via gRPC, Unix, and MCP transports.
-func KMSDEKSetDefaultCommand(path string) CommandDef {
-	return CommandDef{
-		Name:           fmt.Sprintf("kms dek set-default %s", path),
-		Args:           []string{"kms", "dek", "set-default", path},
-		ExpectSuccess:  true,
-		Timeout:        10 * time.Second,
-		RequiresUnseal: true,
-		SkipTransports: dekTransportsToSkip,
-	}
-}
-
-// KMSDEKSetSafetyCommand returns a command to set DEK safety limits.
-// DEK operations are supported via gRPC, Unix, and MCP transports.
-func KMSDEKSetSafetyCommand(path string, maxOps, maxBytes uint64) CommandDef {
-	args := []string{"kms", "dek", "set-safety", path}
-	if maxOps > 0 {
-		args = append(args, "--max-operations", fmt.Sprintf("%d", maxOps))
-	}
-	if maxBytes > 0 {
-		args = append(args, "--max-bytes", fmt.Sprintf("%d", maxBytes))
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("kms dek set-safety %s", path),
-		Args:           args,
-		ExpectSuccess:  true,
-		Timeout:        10 * time.Second,
-		RequiresUnseal: true,
-		SkipTransports: dekTransportsToSkip,
 	}
 }
 
@@ -1281,23 +1173,15 @@ func MsgChannelListCommand() CommandDef {
 	}
 }
 
-// MsgChannelListWithFilterCommand returns a command to list channels with filter.
-// Messaging operations are currently only supported via gRPC transport.
-func MsgChannelListWithFilterCommand(filter string, limit, offset int32) CommandDef {
-	args := []string{"msg", "list-channels"}
-	if filter != "" {
-		args = append(args, "--filter", filter)
-	}
-	if limit > 0 {
-		args = append(args, "--limit", fmt.Sprintf("%d", limit))
-	}
-	if offset > 0 {
-		args = append(args, "--offset", fmt.Sprintf("%d", offset))
-	}
+// MsgChannelListOutputCommand returns a command to list channels in the given
+// output format (list-channels has no filter or paging flags: --output is its
+// only flag), expecting each of expectOutput in the listing.
+func MsgChannelListOutputCommand(format string, expectOutput ...string) CommandDef {
 	return CommandDef{
-		Name:           "msg list-channels with filter",
-		Args:           args,
+		Name:           fmt.Sprintf("msg list-channels --output %s", format),
+		Args:           []string{"msg", "list-channels", "--output", format},
 		ExpectSuccess:  true,
+		ExpectOutput:   expectOutput,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: msgTransportsToSkip,
@@ -1442,20 +1326,15 @@ func MsgDedupStatsCommand(channelName string) CommandDef {
 	}
 }
 
-// MsgDedupStatsWithOptionsCommand returns a command to get dedup stats with options.
-// Messaging operations are currently only supported via gRPC transport.
-func MsgDedupStatsWithOptionsCommand(channelName string, reset bool, window string) CommandDef {
-	args := []string{"msg", "dedup-stats", channelName}
-	if reset {
-		args = append(args, "--reset")
-	}
-	if window != "" {
-		args = append(args, "--window", window)
-	}
+// MsgDedupStatsOutputCommand returns a command to get a channel's dedup stats
+// in the given output format (--output is dedup-stats' only flag), expecting
+// each of expectOutput in the output.
+func MsgDedupStatsOutputCommand(channelName, format string, expectOutput ...string) CommandDef {
 	return CommandDef{
-		Name:           fmt.Sprintf("msg dedup-stats %s with options", channelName),
-		Args:           args,
+		Name:           fmt.Sprintf("msg dedup-stats %s --output %s", channelName, format),
+		Args:           []string{"msg", "dedup-stats", channelName, "--output", format},
 		ExpectSuccess:  true,
+		ExpectOutput:   expectOutput,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
 		SkipTransports: msgTransportsToSkip,
@@ -1521,19 +1400,6 @@ func KMSKeySuite(keyName string) []CommandDef {
 		KMSKeyDisableCommand(keyName),
 		KMSKeyEnableCommand(keyName),
 		KMSKeyDeleteCommand(keyName, true),
-	}
-}
-
-// KMSDEKSuite returns all DEK commands for testing a complete DEK lifecycle.
-func KMSDEKSuite(dekPath string) []CommandDef {
-	return []CommandDef{
-		KMSDEKCreateCommand(dekPath, "AES-256-GCM"),
-		KMSDEKGetCommand(dekPath),
-		KMSDEKListCommand(""),
-		KMSDEKStatusCommand(dekPath),
-		KMSDEKRotateCommand(dekPath),
-		KMSDEKSetDefaultCommand(dekPath),
-		KMSDEKDeleteCommand(dekPath, true),
 	}
 }
 

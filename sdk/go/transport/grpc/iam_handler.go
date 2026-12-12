@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -58,6 +59,20 @@ func isIAMService(service string) bool {
 // iamHandler handles IAM service requests by converting between SDK types and protobuf types.
 type iamHandler struct {
 	conn *grpc.ClientConn
+	// timeout bounds a call whose context has no deadline; zero means
+	// defaultIAMCallTimeout.
+	timeout time.Duration
+}
+
+// defaultIAMCallTimeout bounds an IAM call whose caller set no deadline.
+const defaultIAMCallTimeout = 60 * time.Second
+
+// callTimeout returns the bound for a call whose context has no deadline.
+func (h *iamHandler) callTimeout() time.Duration {
+	if h.timeout > 0 {
+		return h.timeout
+	}
+	return defaultIAMCallTimeout
 }
 
 // newIAMHandler creates a new IAM handler.
@@ -67,6 +82,16 @@ func newIAMHandler(conn *grpc.ClientConn) *iamHandler {
 
 // handleRequest routes IAM requests to the appropriate handler.
 func (h *iamHandler) handleRequest(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+	// Every IAM call is bounded: a caller context without a deadline gets
+	// defaultIAMCallTimeout, so a server that never answers fails this one
+	// call with DeadlineExceeded instead of blocking its caller forever. A
+	// deadline the caller set is kept as it is.
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, h.callTimeout())
+		defer cancel()
+	}
+
 	switch {
 	case strings.HasPrefix(service, iamUserServicePrefix):
 		return h.handleUserRequest(ctx, method, req)
@@ -113,6 +138,10 @@ func (h *iamHandler) handleUserRequest(ctx context.Context, method string, req i
 		return h.handleCreateUser(ctx, client, req)
 	case "Get":
 		return h.handleGetUser(ctx, client, req)
+	case "GetByEmail":
+		return h.handleGetUserByEmail(ctx, client, req)
+	case "FindByUsername":
+		return h.handleFindUserByUsername(ctx, client, req)
 	case "Update":
 		return h.handleUpdateUser(ctx, client, req)
 	case "Delete":

@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/iamtest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -1157,7 +1158,7 @@ func TestAdapter91_ReconcileBuiltInRoles_Success(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, report)
 	assert.Equal(t, "tenant-1", report.TenantID)
-	assert.True(t, report.Changed())
+	assert.True(t, iam.RoleReconcileChanged(report))
 	require.Len(t, report.Roles, 1)
 	assert.Equal(t, "admin", report.Roles[0].Name)
 }
@@ -1565,7 +1566,9 @@ func TestAdapter91_AdminMethods(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			tt.run(t, context.Background(), createTestIAMAdapter91(t))
+			// The adapter passes the caller's context through; the gRPC auth
+			// interceptor binds the tenant, so bind the system tenant here.
+			tt.run(t, tenantctx.WithSystem(context.Background()), createTestIAMAdapter91(t))
 		})
 	}
 }

@@ -35,6 +35,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -125,6 +126,23 @@ func (ea *embeddedFleetNode) stop(ctx context.Context) error {
 // embeddedFleetNodeField guards the embeddedFleetNode pointer on the Server struct.
 // Stored as a field added below via the embedding approach.
 // We use a sync.Mutex-guarded pointer to keep the zero value safe.
+
+// embeddedMeasuredLaunchRuntime returns the measured-launch runtime the
+// service built (WithMeasuredLaunch) as the embedded node's container
+// runtime, or nil when there is none. The service's own instance is used,
+// not a fresh wrapper: AttestContainer reads the launch bindings recorded
+// on it.
+func (s *Server) embeddedMeasuredLaunchRuntime() orchestration.ContainerRuntime {
+	provider, ok := s.quicBaaSService.(service.MeasuredLaunchRuntimeProvider)
+	if !ok {
+		return nil
+	}
+	rt := provider.MeasuredLaunchRuntime()
+	if rt == nil {
+		return nil
+	}
+	return rt
+}
 
 // startEmbeddedFleetNode initialises and starts the in-process fleet node runtime.
 // Call order requirements (all enforced by the caller in lifecycle order):
@@ -249,11 +267,6 @@ func (s *Server) startEmbeddedFleetNode() error {
 		return &ServerCauseError{Message: "embedded agent: invalid sandbox security policy", Cause: securityErr}
 	}
 
-	backends, buildErr := buildEmbeddedFleetNodeBackends(cfg.Backends, cfg.OllamaURL, sandboxNetwork, sandboxSecurity, mcpResolver, log)
-	if buildErr != nil {
-		return buildErr
-	}
-
 	// Resolve the sandbox policy (how SandboxModeDefault is interpreted and
 	// whether an explicit Required is honored). Empty maps to opt-in.
 	sandboxPolicy, policyErr := orchestration.ParseSandboxPolicy(cfg.SandboxPolicy)
@@ -261,26 +274,38 @@ func (s *Server) startEmbeddedFleetNode() error {
 		return &ServerCauseError{Message: "embedded agent: invalid sandbox_policy", Cause: policyErr}
 	}
 
-	// Wire a container runtime when sandboxed sessions are reachable under the
-	// policy (preferred/required) or an explicit sandbox image is configured.
-	// The runtime lets the ACP backend's sandboxed spawn paths launch an
-	// interactive fleet node container; without it a Required spawn fails closed.
-	imageMap := buildEmbeddedFleetNodeImageMap(cfg)
-	var containerRuntime orchestration.ContainerRuntime
-	if sandboxPolicy != orchestration.SandboxPolicyOptIn || len(imageMap) > 0 {
-		rt, rtBuildErr := orchestration.NewExecContainerRuntime(log)
-		if rtBuildErr != nil {
-			log.Warnf("Embedded agent: container runtime unavailable; sandboxed sessions will fail: %v", rtBuildErr)
-		} else {
-			containerRuntime = rt
-			if cfg.AutoPull {
-				for backendName, image := range imageMap {
-					if pullErr := rt.Pull(context.Background(), image); pullErr != nil {
-						log.Warnf("Embedded agent: pre-pull of sandbox image %q (backend %s) failed: %v", image, backendName, pullErr)
-					}
-				}
+	// quicbaasd builds no container runtime (row #1682): containers run in
+	// the fleet node agent co-located with it, which holds the one in-process
+	// runtime and is enrolled against this server. Under a policy that puts
+	// sessions in containers this node keeps only the backends that spawn
+	// nothing, leaving the rest to that agent, and with nothing to sandbox it
+	// runs opt-in. An explicit Required spawn placed here still fails closed.
+	//
+	// The exception is a measured launch (WithMeasuredLaunch): the service
+	// built that runtime itself, and only launches through that instance are
+	// recorded where AttestContainer looks. This node then launches through
+	// it and keeps every backend and the configured policy.
+	measuredRuntime := s.embeddedMeasuredLaunchRuntime()
+	kinds := cfg.Backends
+	if sandboxPolicy != orchestration.SandboxPolicyOptIn && measuredRuntime == nil {
+		kinds = containerFreeEmbeddedBackends(kinds)
+		if len(kinds) == 0 {
+			if err := s.removeStaleEmbeddedRegistration(context.Background(), nodeID); err != nil {
+				return &ServerCauseError{Message: "embedded agent: remove the previous embedded registration", Cause: err}
 			}
+			log.Infof("Embedded agent: not started: sandbox policy %q puts every configured backend %v on the co-located fleet node agent",
+				sandboxPolicy, cfg.Backends)
+			return nil
 		}
+		log.Infof("Embedded agent: sandbox policy %q: sandboxed sessions run on the co-located fleet node agent; this node keeps %v",
+			sandboxPolicy, kinds)
+		sandboxPolicy = orchestration.SandboxPolicyOptIn
+	}
+	imageMap := buildEmbeddedFleetNodeImageMap(cfg)
+
+	backends, buildErr := buildEmbeddedFleetNodeBackends(kinds, cfg.OllamaURL, sandboxNetwork, sandboxSecurity, mcpResolver, log)
+	if buildErr != nil {
+		return buildErr
 	}
 
 	// The mount policy admits this daemon's OWN sockets root, which is
@@ -304,7 +329,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// Construct fleet node Runtime.
 	runtime, rtErr := fleet.NewRuntime(fleet.RuntimeConfig{
 		Backends:         backends,
-		ContainerRuntime: containerRuntime,
+		ContainerRuntime: measuredRuntime,
 		SandboxPolicy:    sandboxPolicy,
 		ImageMap:         imageMap,
 		ImageRegistry:    cfg.ImageRegistry,
@@ -413,7 +438,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 	spawnServer.SetIdentity(buildEmbeddedFleetNodeIdentity(nodeID, embeddedFleetNodeTenantID))
 
 	// Build the fleet registration.
-	caps := buildEmbeddedFleetNodeCapabilities(cfg.Backends, cfg.GPUAvailable)
+	caps := buildEmbeddedFleetNodeCapabilities(kinds, cfg.GPUAvailable)
 	effectiveHostAffinity := cfg.HostAffinity
 	if effectiveHostAffinity == "" {
 		effectiveHostAffinity = hostname
@@ -424,7 +449,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 		TenantID:     embeddedFleetNodeTenantID,
 		Name:         nodeID,
 		Host:         effectiveHostAffinity,
-		Backend:      primaryBackend(cfg.Backends),
+		Backend:      primaryBackend(kinds),
 		NodeType:     "embedded",
 		Kind:         orchestration.FleetNodeKindEmbedded,
 		Status:       orchestration.FleetNodeStatusIdle,
@@ -458,7 +483,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 	started = true
 
 	log.Infof("Embedded agent started: id=%s backends=%s host=%s gpu=%v",
-		nodeID, strings.Join(cfg.Backends, ","), effectiveHostAffinity, cfg.GPUAvailable)
+		nodeID, strings.Join(kinds, ","), effectiveHostAffinity, cfg.GPUAvailable)
 
 	return nil
 }
@@ -505,6 +530,30 @@ func (s *Server) stopEmbeddedFleetNode(ctx context.Context) {
 	s.logger.Infof("Embedded agent stopped: id=%s", ea.nodeID)
 }
 
+// removeStaleEmbeddedRegistration removes the embedded registration a
+// previous run on this host left in the fleet registry, when this run
+// registers none. An abrupt shutdown never deregisters, and an embedded
+// registration is exempt from heartbeat expiry, so placement would keep
+// choosing a backend nothing serves. A record of another kind under the
+// same id is not this node's and is left alone.
+func (s *Server) removeStaleEmbeddedRegistration(ctx context.Context, nodeID string) error {
+	node, err := s.fleetRegistry.GetFleetNode(ctx, embeddedFleetNodeTenantID, nodeID)
+	if errors.Is(err, orchestration.ErrFleetNodeNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if node.Kind != orchestration.FleetNodeKindEmbedded {
+		return nil
+	}
+	if err := s.fleetRegistry.RemoveFleetNode(ctx, embeddedFleetNodeTenantID, nodeID); err != nil &&
+		!errors.Is(err, orchestration.ErrFleetNodeNotFound) {
+		return err
+	}
+	return nil
+}
+
 // installEmbeddedBackendDialer registers the embedded fleet node's bufconn dialer
 // with the remote backend pool so the orchestrator dispatches RPCs in-process.
 // The registration is identified by nodeID and keyed to the bufListener.
@@ -544,6 +593,28 @@ func embeddedFleetNodeID(hostname string) string {
 	return fmt.Sprintf("embedded-%s", hostname)
 }
 
+// fleetNodeMCPEndpoint returns the node's own MCP endpoint for a listener
+// bound on host. A wildcard bind is reached on the loopback of its own
+// address family, and an IPv6 host is bracketed.
+func fleetNodeMCPEndpoint(host string, port int) string {
+	host = strings.TrimSpace(host)
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/mcp"
+}
+
+// embeddedFleetNodeMCPEndpoint returns the embedded fleet node's MCP
+// endpoint on the MCP listener's host: server.mcp.bind_address, or
+// server.host when it is unset.
+func embeddedFleetNodeMCPEndpoint(sc *config.ServerConfig) string {
+	return fleetNodeMCPEndpoint(sc.ResolveBindHost(strings.TrimSpace(sc.MCP.BindAddress)), sc.MCP.Port)
+}
+
 // buildEmbeddedFleetNodeMCPResolver constructs the QuicBaaS MCP preset resolver for
 // the embedded fleet node, or returns nil when MCP resolution is not available (MCP
 // disabled in config, the CA is down so no cert can be issued, or no SPIFFE
@@ -565,15 +636,7 @@ func (s *Server) buildEmbeddedFleetNodeMCPResolver(hostname string, log interfac
 		return nil
 	}
 
-	host := strings.TrimSpace(s.config.Server.MCP.BindAddress)
-	if host == "" {
-		host = strings.TrimSpace(s.config.Server.Host)
-	}
-	switch host {
-	case "", "0.0.0.0", "::", "[::]":
-		host = "127.0.0.1"
-	}
-	endpoint := fmt.Sprintf("https://%s:%d/mcp", host, s.config.Server.MCP.Port)
+	endpoint := embeddedFleetNodeMCPEndpoint(&s.config.Server)
 
 	issuer, err := service.NewXKMSFleetNodeCertIssuer(s.xkmsCA)
 	if err != nil {
@@ -733,6 +796,24 @@ func buildEmbeddedFleetNodeBackends(
 // explicit ImageMap wins; otherwise the convenience SandboxImage is applied to
 // every configured backend so a single operator setting sandboxes the whole
 // embedded fleet node. Returns an empty map when neither is set (raw-only operation).
+// containerFreeEmbeddedBackends keeps the configured backend kinds that spawn
+// no process and so never run in a container: an ollama backend is a client
+// of a server. Every other kind runs a CLI that a sandbox policy puts in a
+// container, which only the co-located fleet node agent can run. An empty
+// list is the ollama default buildEmbeddedFleetNodeBackends applies.
+func containerFreeEmbeddedBackends(kinds []string) []string {
+	if len(kinds) == 0 {
+		return []string{"ollama"}
+	}
+	var kept []string
+	for _, kind := range kinds {
+		if kind == "ollama" {
+			kept = append(kept, kind)
+		}
+	}
+	return kept
+}
+
 func buildEmbeddedFleetNodeImageMap(cfg config.EmbeddedFleetNodeConfig) map[string]string {
 	if len(cfg.ImageMap) > 0 {
 		out := make(map[string]string, len(cfg.ImageMap))

@@ -260,7 +260,8 @@ func (h *IAMHandler) CreatePolicy(w http.ResponseWriter, r *http.Request) {
 	// Answer with what was stored, not the caller's input.
 	created, err := engine.GetPolicy(ctx, tenantID, policy.Metadata.Name)
 	if err != nil {
-		h.server.handleServiceError(w, r, err)
+		// The policy is already stored, so a replay would conflict.
+		h.server.handleServiceError(w, r, iam.MarkReplayUnsafe(err))
 		return
 	}
 

@@ -273,8 +273,8 @@ func TestBuildQRDBRegisterOptions_AlwaysIncludesUserSurface(t *testing.T) {
 	s := &Server{}
 
 	opts := s.buildQRDBRegisterOptions()
-	if len(opts) != 2 {
-		t.Fatalf("expected exactly the 2 user-surface options on a bare server, got %d", len(opts))
+	if len(opts) != 6 {
+		t.Fatalf("expected exactly the 6 always-on proxy options (barrier, user, user-auth-factor, backup, dek, timeseries) on a bare server, got %d", len(opts))
 	}
 	for i, opt := range opts {
 		if opt == nil {

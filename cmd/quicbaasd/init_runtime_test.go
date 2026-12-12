@@ -592,6 +592,27 @@ func TestBuildInitConfig_NoOperatorTrustDomainLeavesItEmpty(t *testing.T) {
 		"init must not synthesize a SPIFFE trust domain")
 }
 
+// TestBuildInitConfig_PropagatesBootstrapAdminCSRPath: a retried init keeps
+// the operator's CSR, so the node signs it instead of generating admin.key.
+func TestBuildInitConfig_PropagatesBootstrapAdminCSRPath(t *testing.T) {
+	const configured = "/etc/quicbaas/operator-admin.csr"
+
+	prev := cfg
+	t.Cleanup(func() { cfg = prev })
+	cfg = config.Default()
+	cfg.Auth.BootstrapAdminCSRPath = configured
+
+	got := buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
+	assert.Equal(t, configured, got.Auth.BootstrapAdminCSRPath,
+		"init must sign the operator's CSR, not generate an admin key on the node")
+
+	cfg = config.Default()
+	cfg.Auth.BootstrapAdminCSRPath = ""
+	got = buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
+	assert.Equal(t, config.Default().Auth.BootstrapAdminCSRPath, got.Auth.BootstrapAdminCSRPath,
+		"no configured CSR leaves the default")
+}
+
 // requireTestTrustDomain sets the SPIFFE trust domain on the daemon's loaded
 // configuration for the duration of the test.
 //

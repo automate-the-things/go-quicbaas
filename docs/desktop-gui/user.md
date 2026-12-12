@@ -619,202 +619,131 @@ documents/report-backup.txt will be permanently removed.
 
 ### Purpose
 
-The Time-Series view ingests, queries, and manages time-series metrics when the time-series subsystem is enabled. Use this view to collect performance metrics, sensor data, or historical trends, then visualize and analyze them with flexible time-range queries and retention policies.
+The Time-Series view writes, queries, charts and manages time-series metrics when the time-series subsystem is enabled. Use it to record performance metrics or sensor data, query a metric over a time range with optional aggregation, plot the answer, download it as CSV, and set how long each metric is kept.
+
+The view talks to the REST API. In the desktop app's embedded mode the time-series client reports the subsystem as unsupported.
 
 ### Layout
 
-The page is structured as a tabbed interface:
+The page is a single screen: the **Metrics** list on the left, and the **Query** and **Retention** cards on the right, with the chart and the results table below. **Write Point** in the page header opens the write dialog.
 
-**Tabs** — "Ingest", "Query", "Visualize", "Settings"
+**Metrics list** — every known metric name. Click a name to select it as the query metric (this also loads its retention policy); the chart icon queries it at once, and the trash icon deletes its series after a confirmation.
 
-**Tab: Ingest**
-
-```
-Metric Name:    [cpu_usage________]
-Timestamp:      [2026-04-25 14:35:00]  (defaults to now)
-Tags:           [host: prod-01, region: us-west]
-Value:          [75.5]  (numeric value)
-Attributes:     [{"unit":"percent"}]  (optional JSON)
-
-                [Clear] [Ingest]
-```
-
-- **Metric Name** — e.g., `cpu_usage`, `memory_free`, `request_latency`
-- **Timestamp** — when the metric was recorded (defaults to current time)
-- **Tags** — key-value metadata for filtering (e.g., host, region, env)
-- **Value** — numeric metric value
-- **Attributes** — optional JSON for additional metadata
-
-**Tab: Query**
+**Query card**
 
 ```
-Metric Name:    [cpu_usage________]
-Time Range:     [2026-04-25 00:00 ▼] to [2026-04-25 23:59 ▼]
-                Preset: [Last Hour] [Last 24h] [Last 7d]
-Tags Filter:    [host=prod-01, region=us-west]  (optional)
-Aggregation:    [Average ▼]  (or Sum, Min, Max, P95, P99)
-Interval:       [1m ▼]  (bucket size: 1m, 5m, 1h, 1d)
+Metric:       [cpu.usage________]
+Range:        [1h] [24h] [7d]
+Start:        [2026-04-25 13:35]  (local time)
+End:          [2026-04-25 14:35]  (local time)
+Tag filter:   [host=web-01,region=eu]  (optional)
+Aggregation:  [none ▼]  Interval: [none ▼]
+Percentile:   [95]  (shown only for the percentile aggregation)
 
-                [Query]
-
-Results:
-
-Time             Value       Count
-───────────────────────────────────
-2026-04-25 14:00  72.3       60
-2026-04-25 14:01  73.1       60
-2026-04-25 14:02  75.5       60
+              [Query]
 ```
 
-- **Metric Name** — which metric to query
-- **Time Range** — start and end timestamps (with presets)
-- **Tags Filter** — optional constraint (e.g., only prod servers)
-- **Aggregation** — how to combine values in each interval (average, sum, max, etc.)
-- **Interval** — bucket size (1 minute, 5 minutes, etc.)
-- **Results** — table of time-bucketed values
+- **Range presets** — **1h**, **24h** and **7d** set the start to that long before now and the end to now. The range defaults to the last hour.
+- **Start / End** — local date and time; the view sends them as RFC 3339 UTC `start_time` / `end_time`.
+- **Tag filter** — `key=value` pairs separated by commas; only points carrying every listed tag match.
+- **Aggregation** — none, avg, sum, min, max, count or percentile. Percentile takes a value from 0 to 100 (default 95).
+- **Interval** — none, 1m, 5m, 1h or 1d buckets (`interval_seconds` 60, 300, 3600, 86400).
+- An aggregation without an interval answers a single value, which the view shows as a stat instead of a table.
 
-**Tab: Visualize**
+**Chart and results** — when the query answers points (or grouped results), a line chart plots value against time above the results table (timestamp, value, tags). **Download CSV** beside the results heading saves `<metric>-<start>.csv` with the columns `timestamp,metric,value,tags` (tags as `k=v;k2=v2`, RFC 4180 quoting).
 
-```
-Metric Name:    [cpu_usage________]
-Time Range:     [Last 7 days ▼]
-Chart Type:     [Line Chart ▼]  (or Bar, Heatmap, Scatter)
-
-[Line chart showing cpu_usage over 7 days with Y-axis: %, X-axis: Date/Time]
-
-Legend:
-  Average (line)
-  Max (shaded area)
-  Min (shaded area)
-
-[Download as CSV] [Download as PNG]
-```
-
-- Renders charts with optional legend
-- Export options for CSV and PNG
-
-**Tab: Settings**
+**Retention card** — for the selected metric, shows its policy (for example "keep 7 days") or "No policy set", and edits it:
 
 ```
-Time-Series Subsystem Status: ✓ Enabled
+Duration:                [30] [days ▼]  (hours or days)
+Resolution (seconds):    [60]  (optional)
+Downsample aggregation:  [none ▼]  (avg, sum, min, max, count)
 
-Retention Policy:     30 days
-Default Interval:     1 minute
-Storage Backend:      PebbleDB
-Compression:          ✓ Enabled
-Query Timeout:        30s
-
-[Save Settings]
+                         [Save]
 ```
 
-- Shows subsystem configuration
-- Retention policy controls how long metrics are kept
+**Save** stores the policy with `PUT /api/v1/timeseries/retention/{metric}`; the card loads it with `GET /api/v1/timeseries/retention/{metric}`. The card is disabled while the subsystem is disabled.
+
+**Write dialog** — metric name, timestamp, numeric value and optional tags (a JSON object such as `{"host":"web-01"}`).
+
+**Not provided by the view:** PNG export, chart types other than a line chart, a `group_by` control, and the subsystem's static settings (storage backend, compression, query timeout), which are daemon configuration.
 
 ### Lifecycle actions
 
 | Action | Icon | What it does | Backend endpoint |
 |--------|------|-------------|-----------------|
-| Ingest Metric | Upload | Records a single metric data point | `POST /api/v1/timeseries/ingest` |
-| Query Metrics | Search | Retrieves and aggregates metrics over a time range | `POST /api/v1/timeseries/query` |
-| Visualize Metrics | Chart | Renders a chart for visual analysis | — (client-side rendering; uses Query endpoint) |
-| Download Results | Download | Exports results as CSV or PNG | — (client-side export) |
+| Write Point | Plus | Records a single data point | `POST /api/v1/timeseries/write` |
+| List Metrics | — | Fills the Metrics list | `GET /api/v1/timeseries/metrics` |
+| Query | Search | Retrieves points, or aggregates them, over a time range | `POST /api/v1/timeseries/query` |
+| Delete Series | Trash | Deletes all data for a metric | `DELETE /api/v1/timeseries/series` (JSON body `{"metric": "..."}`) |
+| Load Retention | — | Shows the selected metric's retention policy | `GET /api/v1/timeseries/retention/{metric}` |
+| Save Retention | — | Sets the metric's retention policy | `PUT /api/v1/timeseries/retention/{metric}` (body `{"policy": {...}}`) |
+| Chart | — | Plots the query answer | — (client-side rendering of the query answer) |
+| Download CSV | Download | Exports the results as CSV | — (client-side export) |
 
 ### Walkthrough
 
-#### Ingest and query your first metric
+#### Write and query your first metric
 
-1. Open the Time-Series view (`#/data/timeseries`).
-2. Check the **Settings** tab to ensure the Time-Series subsystem is **Enabled**. If disabled:
+1. Open the Time-Series view (`#/timeseries`).
+2. If the subsystem is disabled, an info alert says so and the buttons are disabled:
 
 ```
-Time-Series subsystem is not enabled.
-Enable it in the daemon configuration:
-  [Enable] [View Docs]
+Time series storage is not enabled on this node. Start the daemon with
+QUICBAAS_TIMESERIES_ENABLED=true or set timeseries.enabled: true in the config file.
 ```
 
-3. Click the **Ingest** tab.
-4. In **Metric Name**, enter `cpu_usage`.
+3. Click **Write Point**.
+4. In **Metric Name**, enter `cpu.usage`.
 5. **Timestamp** defaults to now; leave it.
-6. In **Tags**, enter:
-
-```
-host: server-01
-region: us-west
-env: prod
-```
-
-7. In **Value**, enter `75.5`.
-8. Leave **Attributes** empty (optional).
-9. Click **Ingest**.
+6. In **Value**, enter `75.5`.
+7. In **Tags**, enter `{"host":"web-01"}`.
+8. Click **Write**.
 
 **Expected outcome:**
 
 ```
-✓ Tab resets
-✓ Success toast: "Metric ingested: cpu_usage"
+✓ The dialog closes
+✓ Success toast: "Data point written."
+✓ cpu.usage appears in the Metrics list
 ```
 
-10. Ingest a few more metrics to create a time series:
-    - Click **Ingest**, enter cpu_usage with Value 76.2 (timestamp ~1 minute later)
-    - Click **Ingest**, enter cpu_usage with Value 74.8 (timestamp ~2 minutes later)
-
-11. Click the **Query** tab.
-12. **Metric Name** defaults to "cpu_usage" (if you just ingested it).
-13. **Time Range** defaults to "Last 24 hours". Leave it.
-14. Leave **Tags Filter** empty (or enter `host=server-01` to filter).
-15. **Aggregation** defaults to "Average".
-16. **Interval** defaults to "1m" (one-minute buckets).
-17. Click **Query**.
+9. Write a few more points for `cpu.usage` with other values.
+10. Click `cpu.usage` in the Metrics list. The **Query** card's metric is set and the **Retention** card loads its policy.
+11. The range is the last hour; click **24h** for a wider one if needed.
+12. Optionally enter `host=web-01` in **Tag filter**, choose **avg** and **5m**.
+13. Click **Query**.
 
 **Expected outcome:**
 
 ```
-✓ Results table appears with bucketed data:
-  Time              Value       Count
-  ────────────────────────────────────
-  2026-04-25 14:35  75.5        1
-  2026-04-25 14:36  76.2        1
-  2026-04-25 14:37  74.8        1
+✓ A line chart of cpu.usage over the range appears
+✓ The results table lists each point (or 5-minute bucket) with its value and tags
 ```
 
-#### Visualize metrics
+#### Download and keep the data
 
-18. Click the **Visualize** tab.
-19. **Metric Name** is "cpu_usage" (persists from previous query).
-20. **Time Range** defaults to "Last 7 days".
-21. **Chart Type** defaults to "Line Chart".
-22. Click the chart area (or a refresh button if present) to render the visualization.
+14. Click **Download CSV**. The browser saves `cpu.usage-<start>.csv`.
+15. In the **Retention** card, enter `30`, choose **days**, and click **Save**.
 
 **Expected outcome:**
 
 ```
-✓ A line chart appears showing cpu_usage over the selected time range
-✓ Y-axis is labeled with the metric unit (%)
-✓ X-axis shows dates/times
-✓ Legend shows: Average (line), Max (shaded), Min (shaded)
-```
-
-23. Try changing **Chart Type** to "Bar" or "Heatmap" and observe the visualization update.
-24. Click **Download as CSV** to export the underlying data.
-
-**Expected outcome:**
-
-```
-✓ Browser downloads a file: timeseries-cpu_usage-2026-04-18-to-2026-04-25.csv
-✓ CSV contains columns: Time, Value, Count
+✓ Success toast: Retention for "cpu.usage" saved.
+✓ The card shows: cpu.usage: keep 30 days
 ```
 
 ### Troubleshooting
 
 | Error | Cause | Fix |
 |-------|-------|-----|
-| "Time-Series subsystem is not enabled" message | Feature is disabled in daemon config | Enable time-series: `quicbaas config set timeseries.enabled true` |
-| Ingest button is disabled | Required fields (Metric Name, Value) are empty | Fill in all required fields |
-| Query returns "No data found" | No metrics with that name in the time range | Ingest at least one metric first; check time range |
+| "Time series storage is not enabled" alert | Feature is disabled in daemon config | Start the daemon with `QUICBAAS_TIMESERIES_ENABLED=true` or set `timeseries.enabled: true` |
+| Write fails with "Tags must be valid JSON object" | The write dialog's tags are not a JSON object | Enter tags as `{"key":"value"}` |
+| Query returns "No data points found for the given criteria." | No points for that metric, tags and range | Write a point first; widen the range with a preset |
+| "Tag filter ... must be key=value." | A tag filter entry has no `=` | Use `key=value,key2=value2` |
 | Chart does not render | Visualization library failed to load | Refresh the page; check browser console for errors |
-| Export as PNG shows blank image | Browser could not capture the chart | Try export as CSV instead; take a screenshot manually |
-| Tags filter returns no results | Tag values do not match exactly | Check tag case-sensitivity; verify the tag exists in the data |
-| Query is slow for large time ranges | Too many data points to aggregate | Increase the **Interval** (e.g., 1h instead of 1m); reduce the time range |
+| Tag filter returns no results | Tag values do not match exactly | Check tag case-sensitivity; verify the tag exists in the data |
+| Query is slow for large time ranges | Too many data points | Choose an **Interval** (e.g., 1h) and an aggregation; reduce the time range |
 
 ### See also
 
@@ -1053,221 +982,149 @@ This action cannot be undone.
 
 ### Purpose
 
-The Embeddings view configures embedding providers (OpenAI, local models, etc.), sets a system default, enables or disables providers, and monitors embedding cache statistics. Use this view to manage which LLM embedders are available for RAG, vector search, and semantic operations.
+The Embeddings view lists the embedding providers from the server configuration (OpenAI, local models, etc.), sets a system default, enables or disables providers, shows provider details, monitors and clears the embedding cache, and generates test embeddings. Use this view to manage which LLM embedders are available for RAG, vector search, and semantic operations.
 
 ### Layout
 
-The page displays a list of embedding providers with configuration and status:
+The page displays the embedding providers, the embedding cache statistics and a Generate Embedding panel:
 
-**Header** — "Embeddings" title with "Configure embedding providers" subtitle. Controls:
+**Header** — "Embeddings" title with "Vector embedding generation and provider management" subtitle. Controls:
 
-- **Add Provider** button — registers a new embedding provider
-- **Default Provider indicator** — shows which provider is current default (marked with a star or badge)
+- **Refresh** button — reloads the provider list and the cache statistics
 
-**Providers List** — Table or card grid:
+**Providers List** — Table:
 
 ```
-Provider                   Status      Model               Enabled  Default   Actions
-────────────────────────────────────────────────────────────────────────────────────
-OpenAI                     ✓ OK        text-embedding-3-s  ✓        ★         [⋮]
-Local (Ollama)             ✓ OK        nomic-embed-text    ✓        —         [⋮]
-Cohere                     ⚠ Offline   embed-english-v3    ✗        —         [⋮]
-
-Cache Statistics:
-  Size: 1.2 GB / 5 GB (24%)
-  Entries: 12,450
-  Hit Rate: 87.3%
-
-[Clear Cache]
+Name                       Type     Model               Dimensions  Status       Enabled  Default   Actions
+──────────────────────────────────────────────────────────────────────────────────────────────────────────
+openai                     openai   text-embedding-3-s  1,536       available    ✓        default
+ollama                     ollama   nomic-embed-text    768         available    ✓                  [★]
+cohere                     cohere   embed-english-v3    1,024       unavailable  ✗                  [★]
 ```
 
-- **Status** — OK (green), Offline (gray), Error (red)
+- **Name** — click it to open the Provider Details Modal
+- **Status** — available (green), unavailable (red), anything else (yellow)
 - **Model** — embedding model identifier
 - **Enabled** — toggle to enable/disable provider
-- **Default** — star icon for the current default
-- **Cache stats** — shared across all providers
+- **Default** — badge on the current default
+- **Actions** — Star button that sets the provider as the default (hidden on the default)
 
-**Provider Details Modal** (on click):
+**Cache Statistics** — shared across all providers:
 
 ```
-Provider: OpenAI
-
-API Endpoint:   https://api.openai.com/v1/embeddings
-API Key:        [••••••••••••••••••] (masked)
-Model:          text-embedding-3-small
-Dimensions:     1536
-Max Input Length: 8000 tokens
-
-Last Test:      2026-04-25T14:30:00Z (success)
-
-[Test Connection] [Set as Default] [Edit] [Delete] [Close]
+Cache Statistics                                   [Clear Cache]
+  Entries:    12,450 / 50,000
+  Hit rate:   87.3%
+  Hits:       8,730
+  Misses:     1,270
+  Evictions:  12
+  Memory:     1.2 GB        (only when the server reports it)
 ```
+
+When the server has no embedding service configured, the card shows "Cache not configured" and Clear Cache is disabled. A disabled cache shows "Cache disabled".
+
+**Provider Details Modal** (click a provider name):
+
+```
+Provider openai
+
+Name:            openai
+Type:            openai
+Model:           text-embedding-3-small
+Dimensions:      1536
+Max tokens:      8191
+Max batch size:  100
+Status:          available (default)
+API URL:         https://api.openai.com/v1
+Rate limit/min:  3000             (when set)
+Timeout:         30s
+Avg latency:     120ms
+Success count:   4,210
+Error count:     3
+Last error:      ...              (when present)
+
+[Set as Default] [Enable/Disable] [Close]
+```
+
+Set as Default is hidden when the provider is already the default. The API key is never shown.
 
 ### Lifecycle actions
 
 | Action | Icon | What it does | Backend endpoint |
 |--------|------|-------------|-----------------|
-| Add Provider | Plus | Opens a form to register a new embedding provider | `POST /api/v1/embeddings/providers` |
-| Toggle Enable | Switch | Enables or disables a provider | `POST /api/v1/embeddings/providers/{name}/status` |
-| Set Default | Star | Marks a provider as the system default | `PUT /api/v1/embeddings/providers/{name}/default` |
-| Test Connection | Play | Validates provider connectivity and API key | (implicit in UI; no dedicated endpoint) |
-| Edit Provider | Edit | Modifies provider configuration (API key, model, etc.) | `PUT /api/v1/embeddings/providers/{name}` |
-| Delete Provider | Trash | Removes a provider; shows confirm modal if it is the default | `DELETE /api/v1/embeddings/providers/{name}` |
-| Clear Cache | Trash | Flushes the embedding cache to free memory | (client-side; clearing cache may invoke `POST /api/v1/embeddings/cache/clear`) |
+| Toggle Enable | Switch | Enables or disables a provider | `PUT /api/v1/embedding/providers/{name}/status` |
+| Set Default | Star | Marks a provider as the system default | `PUT /api/v1/embedding/providers/default` |
+| View details | Provider name | Opens the Provider Details Modal | `GET /api/v1/embedding/providers/{provider}` |
+| Cache stats | — | Loads the Cache Statistics card | `GET /api/v1/embedding/cache/stats` |
+| Clear Cache | Trash | Flushes the embedding cache after a confirmation | `DELETE /api/v1/embedding/cache` |
+| Add / Edit / Delete Provider, Test Connection | — | Not available in the GUI: no backend route; providers come from server configuration | — |
 
 ### Walkthrough
 
-#### Add a new embedding provider
+Open the Embeddings view (`#/embeddings`).
 
-1. Open the Embeddings view (`#/ai/embeddings`).
-2. Click **+ Add Provider** button.
-3. A form modal appears:
-
-```
-Register Embedding Provider
-
-Name:               [OpenAI_____]
-Type:               [OpenAI ▼]  (or Cohere, Ollama, Local, HuggingFace)
-API Endpoint:       [https://api.openai.com/v1/embeddings]
-API Key / Token:    [sk-proj-••••••••______________]
-Model:              [text-embedding-3-small ▼]
-
-Advanced:
-  Dimensions:       [1536]  (auto-detected)
-  Max Input Tokens: [8000]  (auto-detected)
-  Batch Size:       [100]
-
-                    [Test Connection] [Register] [Cancel]
-```
-
-4. Fill in the provider details:
-   - **Name**: `openai-prod`
-   - **Type**: OpenAI
-   - **API Endpoint**: (auto-filled for OpenAI)
-   - **API Key**: Enter your OpenAI API key
-   - **Model**: `text-embedding-3-small`
-
-5. Click **Test Connection** to verify the API key works.
-
-**Expected outcome:**
-
-```
-✓ Success message: "Connection test passed. Model supports 1536 dimensions."
-✓ Dimensions and Max Input Tokens auto-populate
-```
-
-6. Click **Register**.
-
-**Expected outcome:**
-
-```
-✓ Modal closes
-✓ Success toast: "Provider registered: openai-prod"
-✓ New provider appears in the list with status ✓ OK
-```
+Adding, editing or deleting a provider is not available in the GUI: no backend route; providers come from server configuration.
 
 #### Set a default provider
 
-7. The new provider appears in the list. To set it as the default, click its row's three-dot menu.
-8. Select **Set as Default**.
+1. In the providers list, click the **Star** button in the provider's Actions column (or **Set as Default** in its Provider Details Modal).
 
 **Expected outcome:**
 
 ```
-✓ Success toast: "Default provider changed to openai-prod"
-✓ Star icon appears next to the provider name
-✓ Other providers' stars disappear
+✓ Success toast: "openai-prod" set as default provider.
+✓ The default badge moves to the provider
+✓ The Star button disappears from that row
 ```
-
-9. Verify the change by checking the **Default Provider** indicator at the top of the page.
 
 #### Enable/disable a provider
 
-10. Click a provider's **Enabled** toggle to disable it.
+2. Click a provider's **Enabled** toggle to disable it.
 
 **Expected outcome:**
 
 ```
 ✓ Toggle switches off
-✓ Provider status grays out
+✓ Success toast: Provider "openai-prod" disabled.
 ✓ The provider is no longer available for new embedding operations
-✓ Existing cached embeddings remain (toggle re-enables them without recalculation)
 ```
 
-11. Toggle it back on to re-enable.
+3. Toggle it back on to re-enable.
 
 #### Manage cache
 
-12. Scroll down to see **Cache Statistics**:
+4. Scroll down to see **Cache Statistics**:
 
 ```
 Cache Statistics:
-  Size: 1.2 GB / 5 GB (24%)
-  Entries: 12,450
-  Hit Rate: 87.3%
+  Entries:   12,450 / 50,000
+  Hit rate:  87.3%
+  Hits:      8,730
+  Misses:    1,270
+  Evictions: 12
+  Memory:    1.2 GB
 ```
 
-13. Click **Clear Cache** to free memory (useful if cache is full or you want to force re-embedding).
+5. Click **Clear Cache** to free memory (useful if cache is full or you want to force re-embedding).
 
 **Expected outcome:**
 
 ```
 ✓ Confirm modal appears:
-  "Clear the embedding cache? This will free ~1.2 GB. New embeddings will be 
-   recalculated on next use."
+  "Clear the embedding cache? Cached embeddings are recalculated on next use."
   [Cancel] [Clear]
-  
+
 ✓ After clearing:
-  Success toast: "Cache cleared"
-  Cache size resets to 0 GB / 5 GB
-  Hit rate resets
-```
-
-#### Edit and delete providers
-
-14. Click a provider's three-dot menu and select **Edit**.
-15. A form pre-fills with the provider's current settings.
-16. Modify the API key or model (e.g., switch to `text-embedding-3-large`).
-17. Click **Save**.
-
-**Expected outcome:**
-
-```
-✓ Success toast: "Provider updated: openai-prod"
-✓ Provider details in the list update
-```
-
-18. To delete a provider, click its three-dot menu and select **Delete**.
-19. If it is the default, a warning appears:
-
-```
-Delete default provider?
-
-openai-prod is currently the default. If deleted, the system will 
-select a new default automatically.
-
-[Cancel] [Delete Anyway]
-```
-
-20. Click **Delete Anyway**.
-
-**Expected outcome:**
-
-```
-✓ Success toast: "Provider deleted: openai-prod"
-✓ Provider disappears from the list
-✓ Default switches to another provider (or "None" if all are deleted)
+  Success toast: "Cache cleared (12450 entries)."
+  The modal closes and the Cache Statistics reload
 ```
 
 ### Troubleshooting
 
 | Error | Cause | Fix |
 |-------|-------|-----|
-| Register button is disabled | API Key or required fields are empty | Fill in all required fields |
-| Test Connection fails with "401 Unauthorized" | API key is invalid or expired | Check your API key; regenerate if needed |
-| Test Connection fails with "Network error" | Provider endpoint is unreachable | Verify endpoint URL; check network connectivity; verify firewall rules |
+| Cache Statistics shows "Cache not configured" | The server has no embedding service configured | Configure an embedding provider in the server configuration |
 | Cannot set a provider as default | Provider is disabled (Enabled toggle is off) | Enable the provider first by toggling it on |
-| Cannot delete the only provider | System requires at least one provider | Add a new provider first; then delete the old one |
 | Cache clear is slow | Cache is very large (>10 GB) | Wait; this is normal for large caches |
 | Embedding operations still use old model after switching providers | Cache has old embeddings cached | Clear the cache after changing the default provider |
 
@@ -1562,7 +1419,7 @@ The Messaging view manages publish-subscribe channels and deduplication policies
 
 The page is structured as a tabbed interface:
 
-**Tabs** — "Channels", "Publish", "Subscribe", "Dedup Policies"
+**Tabs** — "Channels", "Publish", "Subscribe"
 
 **Tab: Channels**
 
@@ -1608,51 +1465,33 @@ Publish Status:
 - **Tags** — optional dedup keys
 - **Status** — shows result of publishing
 
-**Tab: Subscribe**
+**Subscribe**
 
 ```
-Channel:        [user-events________]
-Subscriber ID:  [sub_my-app________]  (auto-generated or custom)
+Channel:      [user-events ▼]
+Key prefix:   [orders/________]  (optional)
+Event types:  [x] PUT  [ ] DELETE
+              [ ] Delta mode
 
-                [Subscribe]
+              [Subscribe]
 
 Active Subscriptions:
 
-Subscription ID        Channel            Connected   Messages Received
-──────────────────────────────────────────────────────────────────────
-sub_my-app             user-events        ✓ Yes       156
-sub_analytics          user-events        ✓ Yes       156
-sub_old-service        order-notifications ✓ No        (offline)
-
-[View Messages] [Unsubscribe]  (per subscription)
+ID               Channel        Client ID        Created
+──────────────────────────────────────────────────────────────────
+sub_8f2c…        user-events    client_41a…      2026-12-03 10:14   [Unsubscribe]
 ```
 
-- Create new subscriptions
-- List and manage active subscriptions
+- **Channel** — one of the loaded channels; Subscribe stays disabled until one is chosen
+- **Key prefix**, **Event types** (PUT, DELETE) and **Delta mode** — optional; only the fields you set are sent
+- **Active Subscriptions** — ID, Channel, Client ID, Created and an Unsubscribe action, which asks for confirmation first
+- The list holds only the subscriptions created in this UI session. The browser does not receive messages: REST subscribe does not stream deliveries.
 
-**Tab: Dedup Policies**
+**Channel stats**
 
-```
-Channel:       [user-events________]
-Dedup Mode:    [Content Hash ▼]  (or Tag-based, Time Window, None)
+The View Stats action on a channel row shows the channel's subscribers and messages published, then its dedup stats: total messages, total duplicates and the top duplicates (message ID, count, last seen). When deduplication is not enabled for the channel it reads "Dedup not enabled for this channel.". The dedup policy is not configurable from the UI.
 
-Content Hash:
-  Algorithm:   [SHA256 ▼]
-  Window:      [5 min ▼]  (time window for dedup)
-
-Tag-based:
-  Dedup Tags:  [source, user_id________]
-  Window:      [1 hour ▼]
-
-              [Save Policy]
-
-Policy Statistics:
-  Duplicates Filtered (24h): 234
-  Dedup Efficiency: 15.8%
-```
-
-- Configure deduplication by content, tags, or time
-- View dedup statistics
+A stats summary above the channel list shows the service totals: channels, subscriptions, messages published and delivered, dedup hits, dropped messages and buffer utilization.
 
 ### Lifecycle actions
 
@@ -1663,8 +1502,10 @@ Policy Statistics:
 | Publish Message | Send | Publishes a message to a channel | `POST /api/v1/messaging/publish/{channel}` |
 | Subscribe | Check | Creates a subscription to a channel | `POST /api/v1/messaging/subscribe` |
 | Unsubscribe | X | Removes a subscription | `DELETE /api/v1/messaging/subscribe/{id}` |
-| Update Dedup Policy | Save | Configures deduplication rules | (dedup config is channel-level) |
-| View Channel Stats | Eye | Shows throughput, subscriber count, dedup stats | `GET /api/v1/messaging/stats/{channel}` |
+| Update Dedup Policy | — | Not available in the UI (no write route) | — |
+| View Channel Stats | Eye | Shows subscriber count and messages published | `GET /api/v1/messaging/stats/{channel}` |
+| View Dedup Stats | Eye | Shows dedup totals and top duplicates, or "Dedup not enabled for this channel." | `GET /api/v1/messaging/dedup/stats/{channel}` |
+| Service stats | — | Shows the service-wide stats summary | `GET /api/v1/messaging/stats` |
 
 ### Walkthrough
 
@@ -1774,21 +1615,22 @@ Message 3:
 }
 ```
 
-#### Configure deduplication
+#### Check deduplication
 
-21. Click the **Dedup Policies** tab.
-22. **Channel** defaults to "order-events".
-23. **Dedup Mode** defaults to "Content Hash".
-24. Leave **Algorithm** as "SHA256" and **Window** as "5 min".
-25. Click **Save Policy**.
+The dedup policy is not configurable from the UI; it is set on the server.
+
+21. In the Channels table, find "order-events".
+22. Click its **View Stats** action (Eye).
+23. Read **Subscribers** and **Messages published**.
+24. Read the **Deduplication** block.
+25. Click **Close**.
 
 **Expected outcome:**
 
 ```
-✓ Success toast: "Dedup policy updated"
-✓ Policy Statistics show (initially):
-  Duplicates Filtered (24h): 0
-  Dedup Efficiency: 0%
+✓ Channel stats modal shows subscribers and messages published
+✓ Deduplication shows total messages, total duplicates and the top duplicates,
+  or "Dedup not enabled for this channel."
 ```
 
 26. Publish the same message twice:

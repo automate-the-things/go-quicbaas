@@ -1,40 +1,29 @@
 ##############################################################################
-# Agent Runtime Integration Test Environment
-#
-# Brings up three services on a shared bridge network:
-#
-#   central   — single-node QuicBaaS cluster (enrollment + heartbeat endpoints)
-#   agent     — remote agent daemon under test
-#   ollama    — Ollama model server (model: qwen3:1.7b — fastest for CI)
-#
-# Usage:
-#   make integration-test-agent-runtime
-#
-# Environment variables:
-#   QUICBAAS_IMAGE  — QuicBaaS image tag (default: quicbaas:latest)
-#   OLLAMA_MODEL    — Ollama model to pull/use (default: qwen3:1.7b)
-##############################################################################
+############################################################################## Agent runtime integration test environment.
 
 services:
   central:
     image: ${QUICBAAS_IMAGE:-quicbaas:latest}
+    hostname: central
+    command: ["start", "--data-dir", "/data", "--http-port", "8080"]
     environment:
-      - QUICBAAS_MODE=standalone
-      - QUICBAAS_BIND=0.0.0.0:8080
-      - QUICBAAS_LOG_LEVEL=info
+      - QUICBAAS_SERVER_HOST=0.0.0.0
+      - QUICBAAS_LOGGING_LEVEL=info
     ports:
       - "8080"
+    volumes:
+      - fleet-runtime-central-data:/data
     networks:
       - agent-runtime-net
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8080/api/v1/health/ready || exit 1"]
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "--no-check-certificate", "https://localhost:8080/api/v1/health/ready"]
       interval: 5s
       timeout: 5s
       retries: 12
       start_period: 20s
 
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.21@sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd
     environment:
       - OLLAMA_HOST=0.0.0.0:11434
       - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-2}
@@ -61,10 +50,13 @@ services:
       ollama:
         condition: service_healthy
     environment:
-      - QUICBAAS_URL=http://central:8080
+      - QUICBAAS_URL=https://central:8080
+      - QUICBAAS_CA_FILE=/central-data/certs/ca-chain.crt
       - OLLAMA_URL=http://ollama:11434
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3:1.7b}
       - QUICBAAS_TEST_FILTER=${QUICBAAS_TEST_FILTER:-./test/integration/fleet_runtime/...}
+    volumes:
+      - fleet-runtime-central-data:/central-data:ro
     networks:
       - agent-runtime-net
     command: >
@@ -78,4 +70,6 @@ networks:
 
 volumes:
   agent-runtime-ollama-data:
+    driver: local
+  fleet-runtime-central-data:
     driver: local

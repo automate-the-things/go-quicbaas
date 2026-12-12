@@ -21,7 +21,6 @@ import (
 	"time"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
-	pepsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -355,6 +354,27 @@ func handleIAMUserCreate(ctx context.Context, svc service.QuicBaaS, req interfac
 		return nil, NewInvalidRequestTypeError("quicbaas.IAM.User", "Create",
 			"*iam.CreateUserRequest", typeNameOf(req))
 	}
+	// Creating a user with roles assigns them, and metadata becomes the
+	// user's ABAC attributes, which feed policy decisions just as roles do:
+	// a bound caller needs roles:assign for either, as on REST, gRPC and MCP
+	// (go-quicbaas#2068). An unbound context is the host process itself, as
+	// for every embedded IAM handler.
+	if len(sdkReq.Roles) > 0 || len(sdkReq.Metadata) > 0 {
+		// roles:assign is checked in the requested tenant: a tenant-scoped
+		// subject naming another tenant is refused here.
+		permTenant, err := requireSubjectTenant(ctx, "Create", tenantID)
+		if err != nil {
+			return nil, err
+		}
+		permCtx := ctx
+		if permTenant != "" {
+			permCtx = tenantctx.WithTenant(ctx, permTenant)
+		}
+		if err := requireSubjectPermission(permCtx, svc, "quicbaas.IAM.User", "Create",
+			adminResourceRoles, adminActionAssign); err != nil {
+			return nil, err
+		}
+	}
 	opts := iam.CreateUserOptions{
 		Email:       sdkReq.Email,
 		Username:    sdkReq.Username,
@@ -454,23 +474,49 @@ func handleIAMUserDelete(ctx context.Context, svc service.QuicBaaS, req interfac
 	return map[string]bool{"success": true}, nil
 }
 
+// defaultIAMUserPageSize matches the identity store's default page of users.
+const defaultIAMUserPageSize = 100
+
+// maxIAMUserPageSize caps a requested page of users, so the storage layer
+// never sees a limit large enough to overflow its offset arithmetic.
+const maxIAMUserPageSize = 1000
+
 func handleIAMUserList(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
 	store, err := identityStoreFor(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
 	tenantID, _ := iamRequestField(req, "TenantID")
-	limit := 0
-	if r, ok := req.(*iamsdk.ListUsersRequest); ok {
-		limit = r.PageSize
+	r, ok := iamRequestPayload[iamsdk.ListUsersRequest](req, "Request")
+	if !ok {
+		r = &iamsdk.ListUsersRequest{}
 	}
-	users, err := store.ListUsers(ctx, tenantID, iam.ListOptions{Limit: limit})
+	pageSize := r.PageSize
+	if pageSize <= 0 {
+		pageSize = defaultIAMUserPageSize
+	}
+	if pageSize > maxIAMUserPageSize {
+		pageSize = maxIAMUserPageSize
+	}
+	offset := 0
+	if r.PageToken != "" {
+		offset, err = strconv.Atoi(r.PageToken)
+		if err != nil || offset < 0 {
+			return nil, &InvalidPageTokenError{Service: iamUserService, Method: "List", Value: r.PageToken}
+		}
+	}
+	users, err := store.ListUsers(ctx, tenantID, iam.ListOptions{Limit: pageSize, Offset: offset})
 	if err != nil {
 		return nil, err
 	}
 	out := &iamsdk.ListUsersResponse{Users: make([]iamsdk.User, 0, len(users))}
 	for _, u := range users {
 		out.Users = append(out.Users, *userToSDK(u))
+	}
+	out.Pagination.PageSize = pageSize
+	if len(users) == pageSize {
+		out.Pagination.NextPageToken = strconv.Itoa(offset + len(users))
+		out.Pagination.HasMore = true
 	}
 	return out, nil
 }
@@ -722,7 +768,7 @@ func handleIAMRoleReconcile(ctx context.Context, svc service.QuicBaaS, req inter
 	out := &iamsdk.ReconcileRolesResponse{
 		TenantID: report.TenantID,
 		Roles:    make([]iamsdk.RoleReconcileResult, 0, len(report.Roles)),
-		Changed:  report.Changed(),
+		Changed:  iam.RoleReconcileChanged(report),
 	}
 	for _, r := range report.Roles {
 		out.Roles = append(out.Roles, iamsdk.RoleReconcileResult{
@@ -1249,25 +1295,6 @@ func handleIAMAppRotateSecret(ctx context.Context, svc service.QuicBaaS, req int
 		ClientID:     a.ClientID,
 		ClientSecret: a.ClientSecret,
 	}, nil
-}
-
-// =============================================================================
-// PEP handlers (quicbaas.IAM.PEP/*)
-// =============================================================================
-
-// handleIAMPEPCheck delegates to the PEP service when configured. The PEP
-// surface in the embedded build is intentionally minimal — production
-// authorisation goes via the gRPC PEP path; embedded callers receive a
-// "not configured" error when the PEP isn't wired so they can degrade.
-func handleIAMPEPCheck(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	_, ok := req.(*pepsdk.CheckRequest)
-	if !ok {
-		return nil, NewInvalidRequestTypeError("quicbaas.IAM.PEP", "Check",
-			"*iam.CheckRequest", typeNameOf(req))
-	}
-	// PEP enforcement requires a fully wired policy engine; embedded path
-	// surfaces a "not configured" envelope rather than silently allowing.
-	return nil, NewServiceNotConfiguredError("IAM.PEP")
 }
 
 // =============================================================================

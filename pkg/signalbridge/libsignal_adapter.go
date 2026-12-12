@@ -90,6 +90,9 @@ func (a *LibSignalAdapter) Serializer() *serialize.Serializer {
 
 // GenerateIdentityKeyPair implements ProtocolAdapter.
 func (a *LibSignalAdapter) GenerateIdentityKeyPair() (IdentityKeyPairMaterial, error) {
+	if err := fipsOnlyRefusal("signalbridge.LibSignalAdapter.GenerateIdentityKeyPair", "the Signal protocol's X25519/XEdDSA"); err != nil {
+		return IdentityKeyPairMaterial{}, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -109,6 +112,9 @@ func (a *LibSignalAdapter) GenerateIdentityKeyPair() (IdentityKeyPairMaterial, e
 
 // LoadIdentityKeyPair implements ProtocolAdapter.
 func (a *LibSignalAdapter) LoadIdentityKeyPair(serialized []byte, registrationID uint32) error {
+	if err := fipsOnlyRefusal("signalbridge.LibSignalAdapter.LoadIdentityKeyPair", "the Signal protocol's X25519/XEdDSA"); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -147,6 +153,9 @@ func (a *LibSignalAdapter) serializeIdentityKeyPair(ikp *identity.KeyPair) []byt
 
 // GeneratePreKeyBundle implements ProtocolAdapter.
 func (a *LibSignalAdapter) GeneratePreKeyBundle(account SignalAccount, numOneTime int, numKyber int) (PreKeyBundleUpload, error) {
+	if err := fipsOnlyRefusal("signalbridge.LibSignalAdapter.GeneratePreKeyBundle", "the Signal protocol's X25519/XEdDSA"); err != nil {
+		return PreKeyBundleUpload{}, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -242,6 +251,9 @@ func (a *LibSignalAdapter) GeneratePreKeyBundle(account SignalAccount, numOneTim
 // EventTranslator's group resolver callback.
 func (a *LibSignalAdapter) Encrypt(ctx context.Context, account SignalAccount, msg OutboundMessage, fetchBundle FetchBundleFunc) ([]OutboundEnvelope, error) {
 	const op = "signalbridge.LibSignalAdapter.Encrypt"
+	if err := fipsOnlyRefusal(op, "the Signal protocol's X25519/XEdDSA"); err != nil {
+		return nil, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -391,6 +403,9 @@ func (a *LibSignalAdapter) buildOutgoingSession(addr *protocol.SignalAddress, bu
 // Decrypt implements ProtocolAdapter.
 func (a *LibSignalAdapter) Decrypt(ctx context.Context, account SignalAccount, env InboundEnvelope) (InboundMessage, error) {
 	const op = "signalbridge.LibSignalAdapter.Decrypt"
+	if err := fipsOnlyRefusal(op, "the Signal protocol's X25519/XEdDSA"); err != nil {
+		return InboundMessage{}, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 

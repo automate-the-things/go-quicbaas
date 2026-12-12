@@ -184,7 +184,7 @@ func TestExecuteIAMGDPRDeletionRequest_WithCategories(t *testing.T) {
 	mock := newGDPRMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: log}
 
-	result, err := reg.executeIAMGDPRDeletionRequest(context.Background(), map[string]interface{}{
+	result, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":           "t1",
 		"user_id":             "30001",
 		"requested_by":        "50100",
@@ -203,7 +203,7 @@ func TestExecuteIAMGDPRDeletionCancel_Success(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// Create deletion request
-	delResult, err := reg.executeIAMGDPRDeletionRequest(context.Background(), map[string]interface{}{
+	delResult, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":    "t1",
 		"user_id":      "30001",
 		"requested_by": "50100",
@@ -216,7 +216,7 @@ func TestExecuteIAMGDPRDeletionCancel_Success(t *testing.T) {
 	require.True(t, ok)
 
 	// Cancel it
-	result, cancelErr := reg.executeIAMGDPRDeletionCancel(context.Background(), map[string]interface{}{
+	result, cancelErr := reg.executeIAMGDPRDeletionCancel(gdprCallerContext(50100), map[string]interface{}{
 		"deletion_id":  delID,
 		"cancelled_by": "admin",
 	})
@@ -234,7 +234,7 @@ func TestExecuteIAMGDPRDeletionProcess_GracePeriodActive(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// Create a deletion request (default 30-day grace period)
-	delResult, err := reg.executeIAMGDPRDeletionRequest(context.Background(), map[string]interface{}{
+	delResult, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":    "t1",
 		"user_id":      "30001",
 		"requested_by": "50100",
@@ -260,7 +260,7 @@ func TestExecuteIAMGDPRDeletionStatus_Success(t *testing.T) {
 	reg := &ToolRegistry{service: mock, logger: log}
 
 	// Create deletion request
-	delResult, err := reg.executeIAMGDPRDeletionRequest(context.Background(), map[string]interface{}{
+	delResult, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":    "t1",
 		"user_id":      "30001",
 		"requested_by": "50100",

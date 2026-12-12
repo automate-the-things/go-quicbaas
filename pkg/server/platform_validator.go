@@ -15,14 +15,21 @@ package server
 
 import (
 	"context"
+	"crypto"
+	"errors"
 	"strings"
 	"sync"
 
+	qrdbmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth/liveness"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/dpop"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -140,6 +147,9 @@ func (a *platformBearerAuthenticator) authenticateAuthorization(ctx context.Cont
 	// unaffected.
 	ac, err := validator.Validate(ctx, parts[1], "", "", "")
 	if err != nil {
+		if platformBearerStoreUnavailable(err) {
+			return nil, &qrdbmw.StoreUnavailableError{Err: err}
+		}
 		return nil, err
 	}
 	if err := enforcePlatformBearerCertificateBinding(ctx, ac.Confirmation); err != nil {
@@ -154,6 +164,43 @@ func (a *platformBearerAuthenticator) authenticateAuthorization(ctx context.Cont
 		TenantID:         ac.TenantID,
 		ScopePermissions: ac.Scopes,
 	}, ac.UserID), nil
+}
+
+// platformBearerStoreUnavailable reports whether the token could not be
+// checked because the store did not answer in time (a signing-key refresh
+// timeout or a liveness backend failure). The request is still refused, but
+// as unavailable so the caller retries, not as a bad credential.
+func platformBearerStoreUnavailable(err error) bool {
+	var liveness *platformtoken.LivenessCheckError
+	if errors.As(err, &liveness) && !livenessCauseIsNotFound(liveness.Cause) {
+		return true
+	}
+	var refresh *iam.SigningKeyRefreshTimeoutError
+	var unknownKID *iam.UnknownKIDRefreshTimeoutError
+	return errors.As(err, &refresh) || errors.As(err, &unknownKID)
+}
+
+// livenessCauseIsNotFound reports whether a liveness check failed because
+// the token's tenant, user or record no longer exists (or the tenant is
+// deleted or sealed). Such a bearer is refused as unauthenticated rather
+// than reported as a store outage.
+func livenessCauseIsNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if dberrors.IsNotFound(err) || iam.IsUserNotFound(err) {
+		return true
+	}
+	if errors.Is(err, qrdbtenant.ErrTenantNotFound) || errors.Is(err, qrdbtenant.ErrTenantSealed) ||
+		errors.Is(err, qrdbseal.ErrTenantNotFound) || errors.Is(err, qrdbseal.ErrTenantSealed) {
+		return true
+	}
+	var tenantNotFound *iam.TenantNotFoundError
+	var tenantDeleted *qrdbtenant.TenantDeletedError
+	var dekNotFound *qrdbseal.TenantDEKNotFoundError
+	var registryNotFound *qrdbservice.TenantNotFoundError
+	return errors.As(err, &tenantNotFound) || errors.As(err, &tenantDeleted) ||
+		errors.As(err, &dekNotFound) || errors.As(err, &registryNotFound)
 }
 
 func (a *platformBearerAuthenticator) resolveValidator(ctx context.Context) (*platformtoken.Validator, error) {
@@ -187,8 +234,9 @@ func (s *Server) platformOIDCProviderGetter(_ context.Context) (grpcOIDCProvider
 // buildPlatformValidator constructs a platform-token Validator for the qrdb
 // authenticator and the REST module fallback compatibility path. It wires the
 // IN-PROCESS IAM OIDC provider as both the live key source
-// (GetJWKS, covering key rotation and newly added tenant keys without an HTTP
-// fetch) and the liveness backend (TokenLiveness -> revocation + subject
+// (PublicKeyForKID on every lookup, covering key rotation, newly added tenant
+// keys and the end of an adopted key's trust without an HTTP fetch) and the
+// liveness backend (TokenLiveness -> revocation + subject
 // disablement).
 //
 // The builder is transport-agnostic (no rest/grpc tag): qrdb's central
@@ -240,7 +288,7 @@ func (s *Server) buildPlatformValidator(ctx context.Context) (*platformtoken.Val
 	validator, err := platformtoken.NewValidator(platformtoken.Options{
 		Issuer:           issuer,
 		Audience:         issuer,
-		KeySetFunc:       provider.GetJWKS,
+		KeyFunc:          platformKeyFunc(provider),
 		LivenessChecker:  liveness.NewChecker(provider),
 		ModeResolver:     newTenantModeResolver(provider, deploymentDefault),
 		LivenessCacheTTL: cacheTTL,
@@ -252,6 +300,21 @@ func (s *Server) buildPlatformValidator(ctx context.Context) (*platformtoken.Val
 		return nil, &GRPCAuthzError{Op: "construct platform validator", Cause: err}
 	}
 	return validator, nil
+}
+
+// platformKeyFunc resolves the bearer path's verification keys through the
+// provider on every lookup, so the provider's trust decisions (an adopted
+// legacy key's cutoff) hold there too; the provider's unknown kid becomes the
+// validator's.
+func platformKeyFunc(provider *iam.OIDCProvider) platformtoken.KeyFunc {
+	return func(ctx context.Context, kid string) (crypto.PublicKey, error) {
+		pub, err := provider.PublicKeyForKID(ctx, kid)
+		var unknown *iam.UnknownKeyIDError
+		if errors.As(err, &unknown) {
+			return nil, &platformtoken.UnknownKeyIDError{KID: kid}
+		}
+		return pub, err
+	}
 }
 
 // tenantAuthzModeResolver is the narrow accessor the per-tenant mode resolver

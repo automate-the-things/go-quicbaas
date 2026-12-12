@@ -56,5 +56,36 @@ export interface EmbeddingsClient {
     listProviders(req?: ListProvidersRequest): Promise<ListProvidersResponse>;
     setDefaultProvider(providerName: string): Promise<void>;
     setProviderStatus(name: string, enabled: boolean): Promise<SetProviderStatusResponse>;
+    getCacheStats(): Promise<EmbeddingCacheStats>;
+    clearCache(req?: ClearEmbeddingCacheRequest): Promise<ClearEmbeddingCacheResponse>;
+    getProvider(name: string): Promise<EmbeddingProviderDetails>;
+}
+export interface EmbeddingCacheStats {
+    enabled: boolean;
+    size: number;
+    capacity: number;
+    hits: number;
+    misses: number;
+    hit_rate: number;
+    evictions: number;
+    memory_bytes?: number;
+    compression_enabled: boolean;
+    compression_ratio?: number;
+    timestamp: string;
+}
+export interface ClearEmbeddingCacheRequest {
+    provider?: string;
+    all?: boolean;
+}
+export interface ClearEmbeddingCacheResponse {
+    entries_cleared: number;
+    provider?: string;
+    timestamp: string;
+}
+export interface EmbeddingProviderDetails extends EmbeddingProviderInfo {
+    timeout: string;
+    avg_latency: string;
+    last_error_time?: string;
+    timestamp: string;
 }
 //# sourceMappingURL=embedding_sdk.d.ts.map

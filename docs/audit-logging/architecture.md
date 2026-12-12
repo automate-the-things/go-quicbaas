@@ -12,7 +12,7 @@ The QuicBaaS IAM module includes comprehensive audit logging capabilities to tra
 - **Event Types**: Authentication, authorization, user/role/policy management, MFA, sessions, tenants, applications
 - **Categories**: Authentication, authorization, administration, security
 - **Outcomes**: Success, failure, denied
-- **Storage**: Thread-safe in-memory with configurable retention
+- **Storage**: go-qrdb's audit sink (docs/SPEC.md: "the audit sink is go-qrdb's") — an append-only, hash-chained, tamper-evident chain; no event is ever erased
 - **Async Logging**: Non-blocking logging for hot paths
 - **Query Capabilities**: Multi-criteria filtering, time ranges, pagination
 - **Tenant Isolation**: All events are tenant-scoped
@@ -105,14 +105,53 @@ for _, event := range events {
 }
 ```
 
-### Retention Management
+### Retention: Append-Only
+
+The audit chain is append-only. The node's logger delegates to go-qrdb's
+chain (`pkg/server/node_audit_logger.go`), and its `DeleteOlderThan` is a
+no-op that returns 0: "the chain is append-only and tamper-evident by
+design". No API call or administrator erases an event. The node's file
+sink does prune rotated files older than its retention period (90 days by
+default) at startup; see Compliance below for archiving.
 
 ```go
-// Delete events older than 90 days
-cutoff := time.Now().AddDate(0, 0, -90)
+// Always (0, nil): nothing is deleted.
 count, err := logger.DeleteOlderThan(ctx, tenantID, cutoff)
-fmt.Printf("Deleted %d old audit events\n", count)
 ```
+
+### Two audit surfaces
+
+A quicbaas node has two audit surfaces today:
+
+- **The quicbaas IAM audit store.** The `/api/v1/iam/audit` routes (and their
+  gRPC, MCP and embedded counterparts, `quicbaas.IAM.Audit`) record, query and
+  read quicbaas's own `AuditEvent` model. The store writes each event to the
+  node audit sink through `NodeAuditLogger` (`pkg/server/node_audit_logger.go`).
+  Fields that have no counterpart in the go-qrdb event ride in its attributes.
+  The routes run under the `audit:query`, `audit:read`, `audit_events:record`
+  and `audit_events:delete` permissions. The rest of this document describes
+  it.
+- **go-qrdb's audit service.** `Security().QRDBAudit()` returns go-qrdb's
+  `AuditClient` (`EmitAudit` / `QueryAudit`, permissions `audit:emit` and
+  `audit:query`). It is the one audit plane that capability modules emit onto.
+  On the node it is backed by the sink that `newQRDBAuditSink`
+  (`pkg/server/qrdb_node.go`) builds: a chained file logger under the data
+  directory, or an in-memory ring buffer when file audit is off. The embedded
+  SDK client reaches that sink through `QRDBEmbeddedServicers.Audit`, and every
+  query is confined to the caller's own tenant.
+
+The two surfaces are two API models over one store. On a node,
+`NodeAuditLogger` (built in `pkg/server/iam_init.go`) and go-qrdb's audit
+service both write to the same sink, the one `newQRDBAuditSink` builds. An
+event recorded through either surface lands on the same chain, and a query on
+either surface can return it, subject to that surface's filters and tenant
+scope.
+
+For export or evidence, query one surface only. Combining the results of both
+surfaces duplicates records. An event that one surface's model does not show
+is not missing from the chain.
+
+The quicbaas store stays until the owner rules on removing it.
 
 ## REST API
 
@@ -168,16 +207,20 @@ Response:
 GET /api/v1/iam/audit/{event_id}?tenant_id=tenant-123
 ```
 
-### Delete Old Events
+### Delete Old Events (append-only: deletes nothing)
 
 ```http
 DELETE /api/v1/iam/audit?tenant_id=tenant-123&before=2025-09-23T00:00:00Z
 Authorization: Bearer <admin_token>
 ```
 
-**Required Permission**: `audit:delete`
+**Required Permission**: `audit_events:delete`
 
-**Access Control**: This operation is restricted to administrators with the `audit:delete` permission. Only `super_admin` role holders have this permission by default. Tenant admins and audit admins do NOT have delete permissions to ensure audit trail integrity.
+The chain is append-only, so an authorized request erases no event and
+always answers `deleted_count: 0`. The endpoint stays so that a delete
+attempt is authorized and audited, and callers learn the contract.
+
+**Access Control**: This operation is restricted to administrators with the `audit_events:delete` permission. Only `super_admin` role holders have this permission by default. Tenant admins and audit admins do NOT have delete permissions to ensure audit trail integrity.
 
 | Admin Role | Can Delete Audit Events |
 |------------|------------------------|
@@ -190,7 +233,7 @@ Authorization: Bearer <admin_token>
 Response:
 ```json
 {
-  "deleted_count": 5432,
+  "deleted_count": 0,
   "before": "2025-09-23T00:00:00Z"
 }
 ```
@@ -199,7 +242,7 @@ Error Response (403 Forbidden):
 ```json
 {
   "error": "forbidden",
-  "error_description": "The audit:delete permission is required to delete audit events"
+  "error_description": "The audit_events:delete permission is required to delete audit events"
 }
 ```
 
@@ -211,18 +254,18 @@ The audit system uses the following permissions for access control:
 |------------|-------------|---------------|
 | `audit:read` | Query and view audit events | `super_admin`, `tenant_admin`, `audit_admin`, `read_only` |
 | `audit:export` | Export audit events to external systems | `super_admin`, `audit_admin` |
-| `audit:delete` | Delete audit events (retention cleanup) | `super_admin` only |
+| `audit_events:delete` | Call the delete endpoint (append-only: erases nothing) | `super_admin` only |
 
 ### Why Delete is Restricted
 
-The `audit:delete` permission is intentionally restricted to `super_admin` only:
+The `audit_events:delete` permission is intentionally restricted to `super_admin` only:
 
 1. **Audit Trail Integrity**: Audit logs provide a tamper-evident record of all security events
 2. **Compliance Requirements**: Regulations like SOC 2, HIPAA, and GDPR require audit log retention
 3. **Forensic Value**: Audit logs are critical for security incident investigation
 4. **Separation of Duties**: Tenant admins should not be able to cover their tracks
 
-To grant `audit:delete` to additional users, explicitly assign the permission:
+To grant `audit_events:delete` to additional users, explicitly assign the permission:
 
 ```go
 assignment := &iam.AdminAssignment{
@@ -262,6 +305,9 @@ tenant.Settings.AuditPolicy = &iam.AuditPolicy{
     LogPolicyChecks: true,
 }
 ```
+
+`retention_days` is policy metadata only: the chain is append-only, and no
+event is erased when it ages past the setting.
 
 ## Event Types
 
@@ -386,10 +432,12 @@ When limit is reached, oldest events are automatically evicted (FIFO).
 
 - REST list/query requires `audit:query`; the single-event read requires
   `audit:read` (both self-scoped, mapped by the REST PEP). The gRPC
-  `AuditService` methods carry no PEP mapping and are default-deny under
-  `RequireAuthz`
+  `AuditService` methods are mapped by the gRPC PEP onto the same self-scoped
+  permissions (`QueryAuditEvents` `audit:query`, `GetAuditEvent`
+  `audit:read`, `RecordAuditEvent` `audit_events:record`), and go-qrdb's
+  `AuditService/Query` onto `audit:query` in the caller's tenant
 - Export operations require `audit:export` permission
-- Deletion operations require `audit:delete` permission (super_admin only by default)
+- Deletion operations require `audit_events:delete` permission (super_admin only by default)
 - Audit events are immutable after creation
 - Sensitive data should not be logged in details
 - Every audit surface (Query/Get/Delete/Record, REST and gRPC alike) confines
@@ -403,31 +451,39 @@ When limit is reached, oldest events are automatically evicted (FIFO).
 
 ### Compliance
 
-- Retention periods should comply with regulatory requirements
+- The chain is append-only and no API call deletes events: `Delete` is a
+  no-op that is itself audited. The node's audit file sink
+  (`<data_dir>/audit/node-audit.log`) does rotate its files, though, and when
+  the node starts it deletes rotated files older than its retention period,
+  90 days by default. The node passes the sink no retention option
+  (`pkg/server/qrdb_node.go`), so that default applies. A deployment whose
+  retention requirement is longer must archive rotated audit files (or export
+  events) to durable storage before they age out
 - Authentication events help with SOC 2, ISO 27001 compliance
 - Authorization events support principle of least privilege auditing
 - Administrative actions provide audit trail for governance
-- Delete operations are themselves audited before execution
+- Delete attempts are themselves audited, and erase nothing
 
 ### Data Protection
 
 - Consider encrypting audit events at rest
-- Implement secure deletion (overwrite, not just unlink)
-- Export to secure, append-only storage for long-term retention
-- Protect against tampering (cryptographic signing)
+- The chain is append-only and hash-chained, so tampering is evident
+- Export to a SIEM for analysis, and archive rotated audit files to durable
+  storage for long-term retention: the sink deletes rotated files past its
+  retention period (90 days by default) at node startup
 
 ## Best Practices
 
 1. **Log Consistently**: Use helper methods for consistent event structure
 2. **Include Context**: Add relevant details to the Details field
 3. **Use Async for Hot Paths**: Avoid blocking critical paths
-4. **Set Retention Policies**: Configure appropriate retention periods
+4. **Plan for Growth**: Size storage for every event within the sink's retention period (90 days by default)
 5. **Monitor Storage**: Alert on storage growth or dropped events
-6. **Regular Cleanup**: Run retention cleanup jobs regularly
+6. **No Cleanup Jobs**: No API erases audit events, and the sink prunes its own rotated files; do not schedule another cleanup
 7. **Secure Access**: Restrict audit log access to administrators
-8. **Export for Analysis**: Integrate with SIEM for security monitoring
-9. **Protect Delete Access**: Only grant `audit:delete` to trusted super admins
-10. **Audit the Auditors**: Monitor who accesses and deletes audit logs
+8. **Archive and Export**: Archive rotated audit files to durable storage when your retention requirement is longer than the sink's retention, and integrate with a SIEM for security monitoring
+9. **Protect Delete Access**: Only grant `audit_events:delete` to trusted super admins
+10. **Audit the Auditors**: Monitor who accesses audit logs and who attempts deletes
 
 ## Examples
 
@@ -487,21 +543,21 @@ logger.LogAdminAction(ctx, tenantID,
 )
 ```
 
-### Audit Deletion with Logging
+### Audited Delete Attempt
 
 ```go
-// Before deleting, log the action itself
+// Log the attempt itself
 logger.LogAdminAction(ctx, tenantID,
     &iam.AuditActor{UserID: adminID, Email: adminEmail},
     &iam.AuditResource{Type: "audit", ID: tenantID},
     "delete_audit_events",
     map[string]interface{}{
         "before":     cutoffTime,
-        "permission": "audit:delete",
+        "permission": "audit_events:delete",
     },
 )
 
-// Then perform the deletion
+// The chain is append-only: this is a no-op and count is always 0
 count, err := logger.DeleteOlderThan(ctx, tenantID, cutoffTime)
 ```
 
@@ -513,14 +569,12 @@ count, err := logger.DeleteOlderThan(ctx, tenantID, cutoffTime)
 - Async queue depth
 - Storage utilization
 - Query latency
-- Retention cleanup duration
 - Dropped events (when async queue full)
 
 ### Alerts
 
 - High async queue depth (> 80% capacity)
 - Storage approaching limits
-- Retention cleanup failures
 - Unusual event patterns (e.g., spike in failed logins)
 - Unauthorized audit delete attempts
 
@@ -535,10 +589,8 @@ count, err := logger.DeleteOlderThan(ctx, tenantID, cutoffTime)
 
 ### High Memory Usage
 
-- Reduce max events per tenant
-- Decrease retention period
-- Implement storage backend (vs in-memory)
-- Run cleanup more frequently
+- Reduce the async queue buffer size
+- Audit events live in go-qrdb's on-disk chain, not in process memory; look elsewhere for the growth
 
 ### Slow Queries
 
@@ -550,7 +602,7 @@ count, err := logger.DeleteOlderThan(ctx, tenantID, cutoffTime)
 ### Audit Delete Permission Denied
 
 - Verify the user has `super_admin` role
-- Check if `audit:delete` is explicitly granted in the assignment
+- Check if `audit_events:delete` is explicitly granted in the assignment
 - Verify the assignment is active and not expired
 - Check tenant scope matches the target tenant
 

@@ -99,7 +99,8 @@ func TestIAMServer_ServiceError(t *testing.T) {
 			name:  "UpdateUser",
 			setup: func(svc *mockIAMService) { svc.On("UpdateUser", mock.Anything, mock.Anything).Return(nil, internal) },
 			call: func(srv *IAMServer) error {
-				_, err := srv.UpdateUser(ctx, &iampb.UpdateUserRequest{TenantId: "t-1", UserId: "10001", Email: "a@b.c"})
+				// An email change asks tenants:create of an authenticated caller.
+				_, err := srv.UpdateUser(authenticatedCallerContext("t-1"), &iampb.UpdateUserRequest{TenantId: "t-1", UserId: "10001", Email: "a@b.c"})
 				return err
 			},
 			want: codes.Internal,
@@ -480,10 +481,10 @@ func TestIAMServer_ServiceError(t *testing.T) {
 		{
 			name: "CancelDeletion",
 			setup: func(svc *mockIAMService) {
-				svc.On("CancelDeletion", mock.Anything, "del-1", "admin-1").Return(notFound)
+				svc.On("CancelDeletion", mock.Anything, "del-1", "30021").Return(notFound)
 			},
 			call: func(srv *IAMServer) error {
-				_, err := srv.CancelDeletion(ctx, &iampb.CancelDeletionRequest{DeletionId: "del-1", CancelledBy: "admin-1"})
+				_, err := srv.CancelDeletion(deletionCallerContext("t-1", 30021), &iampb.CancelDeletionRequest{DeletionId: "del-1", CancelledBy: "admin-1"})
 				return err
 			},
 			want: codes.NotFound,

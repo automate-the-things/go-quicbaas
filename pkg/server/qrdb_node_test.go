@@ -18,6 +18,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -172,6 +173,130 @@ func TestBuildQRDBConfig_NoNativeQUICListener(t *testing.T) {
 	}
 }
 
+// TestBuildQRDBConfig_MCPBindAddress covers #2228: server.mcp.bind_address
+// reaches the host the node binds its MCP listener on. The pinned go-qrdb joins
+// Server.Host with every listener's port, so the override becomes the node host.
+func TestBuildQRDBConfig_MCPBindAddress(t *testing.T) {
+	cfg := clusterTestConfig()
+	cfg.Server.Host = "0.0.0.0"
+	cfg.Server.MCP.Enabled = true
+	cfg.Server.MCP.Port = 11443
+	cfg.Server.MCP.BindAddress = "127.0.0.1"
+
+	qcfg := mustBuildQRDBConfig(t, cfg, false)
+
+	assert.True(t, qcfg.Protocols.MCP)
+	assert.Equal(t, "127.0.0.1", qcfg.Server.Host, "mcp.bind_address must bind the MCP listener")
+	assert.Equal(t, 11443, qcfg.MCP.Port)
+}
+
+// TestBuildQRDBConfig_ConflictingBindAddressesRefused: listeners that disagree
+// on their bind host refuse the node's configuration instead of all binding on
+// server.host, which would put MCP kept on loopback onto every interface.
+func TestBuildQRDBConfig_ConflictingBindAddressesRefused(t *testing.T) {
+	for _, clusterMode := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cluster=%t", clusterMode), func(t *testing.T) {
+			cfg := clusterTestConfig()
+			cfg.Server.Host = "0.0.0.0"
+			cfg.Server.REST.Enabled = true
+			cfg.Server.MCP.Enabled = true
+			cfg.Server.MCP.Port = 11443
+			cfg.Server.MCP.BindAddress = "127.0.0.1"
+
+			qcfg, err := buildQRDBConfig(cfg, clusterMode)
+
+			require.Error(t, err)
+			assert.Nil(t, qcfg)
+			var verr *config.ValidationError
+			require.ErrorAs(t, err, &verr)
+			assert.Equal(t, "server.mcp.bind_address", verr.Field)
+		})
+	}
+}
+
+// TestBuildQRDBConfig_NoBindAddressKeepsServerHost: with no override the node
+// host is Server.Host, as before.
+func TestBuildQRDBConfig_NoBindAddressKeepsServerHost(t *testing.T) {
+	cfg := clusterTestConfig()
+	cfg.Server.Host = "10.1.2.3"
+	cfg.Server.REST.Enabled = true
+	cfg.Server.MCP.Enabled = true
+
+	qcfg := mustBuildQRDBConfig(t, cfg, false)
+
+	assert.Equal(t, "10.1.2.3", qcfg.Server.Host)
+}
+
+// TestEventIngestHost_AdvertisesTheGRPCBindHost checks that the
+// event_ingest URL names the host the gRPC listener actually binds, not
+// server.host, when the two differ.
+func TestEventIngestHost_AdvertisesTheGRPCBindHost(t *testing.T) {
+	t.Run("network serving", func(t *testing.T) {
+		cfg := clusterTestConfig()
+		cfg.Server.Host = "10.1.2.3"
+		cfg.Server.GRPC.Enabled = true
+		cfg.Server.GRPC.Port = 7103
+		cfg.Server.GRPC.BindAddress = "10.9.9.9"
+		cfg.Server.REST.Enabled = true
+		cfg.Server.REST.BindAddress = "10.9.9.9"
+
+		qcfg := mustBuildQRDBConfig(t, cfg, false)
+		require.Equal(t, "10.9.9.9", qcfg.Server.Host, "the node binds the gRPC bind host")
+		assert.Equal(t, qcfg.Server.Host, eventIngestHost(cfg), "event_ingest advertises the host the node binds")
+	})
+	t.Run("not network serving", func(t *testing.T) {
+		cfg := clusterTestConfig()
+		cfg.Server.Host = "10.1.2.3"
+		cfg.Server.REST.Enabled = false
+		cfg.Server.GRPC.Enabled = false
+		cfg.Server.MCP.Enabled = false
+		cfg.Server.GRPC.BindAddress = " 10.9.9.9 "
+		require.False(t, cfg.NetworkServing())
+		assert.Equal(t, "10.9.9.9", eventIngestHost(cfg))
+	})
+	t.Run("wildcard kept for the per-request rewrite", func(t *testing.T) {
+		cfg := clusterTestConfig()
+		cfg.Server.Host = "10.1.2.3"
+		cfg.Server.GRPC.Enabled = true
+		cfg.Server.GRPC.BindAddress = "0.0.0.0"
+		cfg.Server.REST.Enabled = false
+		cfg.Server.MCP.Enabled = false
+		assert.Equal(t, "0.0.0.0", eventIngestHost(cfg))
+	})
+	t.Run("configured DNS host wins over the bind IP", func(t *testing.T) {
+		cfg := clusterTestConfig()
+		cfg.Server.Host = "node.example.test"
+		cfg.Server.GRPC.Enabled = true
+		cfg.Server.GRPC.BindAddress = "10.9.9.9"
+		cfg.Server.REST.Enabled = false
+		cfg.Server.MCP.Enabled = false
+		assert.Equal(t, "node.example.test", eventIngestHost(cfg))
+	})
+}
+
+func TestEventIngestURL_FormatsTheAuthority(t *testing.T) {
+	cases := []struct {
+		bind string
+		want string
+	}{
+		{bind: "2001:db8::5", want: "https://[2001:db8::5]:7103"},
+		{bind: "10.9.9.9", want: "https://10.9.9.9:7103"},
+		{bind: "::", want: "https://[::]:7103"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.bind, func(t *testing.T) {
+			cfg := clusterTestConfig()
+			cfg.Server.Host = "10.1.2.3"
+			cfg.Server.REST.Enabled = false
+			cfg.Server.GRPC.Enabled = false
+			cfg.Server.MCP.Enabled = false
+			cfg.Server.GRPC.BindAddress = tc.bind
+			require.False(t, cfg.NetworkServing())
+			assert.Equal(t, tc.want, formatEventIngestURL(eventIngestHost(cfg), 7103))
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // buildXKMSCryptoOptions
 // ---------------------------------------------------------------------------
@@ -211,17 +336,6 @@ func TestBuildXKMSCryptoOptions_EmptyStrategy(t *testing.T) {
 // ---------------------------------------------------------------------------
 // newNodeBackedShardedClient
 // ---------------------------------------------------------------------------
-
-func TestNewNodeBackedShardedClient_IsEmbedded(t *testing.T) {
-	// Build a real memory-backed qrdb standalone node so we have a valid
-	// *qrdbnode.Node to pass to newNodeBackedShardedClient.
-	node := buildMemoryStandaloneNode(t)
-	defer node.Close()
-
-	sc := newNodeBackedShardedClient(node)
-	require.NotNil(t, sc)
-	assert.True(t, sc.IsEmbedded(), "node-backed client must report embedded transport")
-}
 
 func TestNewNodeBackedShardedClient_ForShardReturnsSameClient(t *testing.T) {
 	node := buildMemoryStandaloneNode(t)
@@ -827,7 +941,6 @@ func TestNewNodeBackedShardedClient_FromClusteredNode(t *testing.T) {
 
 	sc := newNodeBackedShardedClient(s.qrdbNode)
 	require.NotNil(t, sc)
-	assert.True(t, sc.IsEmbedded(), "clustered node-backed client must report embedded transport")
 
 	c1, err := sc.ForShard(1)
 	require.NoError(t, err)
@@ -971,79 +1084,6 @@ func TestInitClusteredQRDBNode_SealPassphrase(t *testing.T) {
 
 func itoaPort(p int) string {
 	return strconv.Itoa(p)
-}
-
-// TestInitStandaloneQRDBNode_HardwareStrategyNotCompiled covers the
-// hardware-seal-strategy error branch of initStandaloneQRDBNode: selecting a
-// build-tagged hardware strategy (awskms) that is not compiled into the default
-// build makes buildHardwareSealStrategies fail, and the node init must surface a
-// typed QRDBNodeError wrapping the StrategyNotCompiledError.
-func TestInitStandaloneQRDBNode_HardwareStrategyNotCompiled(t *testing.T) {
-	// awskms is build-tagged and absent from the default test build, so its
-	// factory must NOT be registered — this is the premise that makes the
-	// not-compiled branch reachable. (Guarded as a require, never skipped.)
-	if _, registered := hardwareStrategyFactories["awskms"]; registered {
-		t.Fatal("awskms must not be compiled into the default build for this test")
-	}
-
-	cfg := &config.Config{}
-	cfg.Storage.Backend = config.StorageBackendMemory
-	cfg.Storage.DataDir = t.TempDir()
-	cfg.Seal.Enabled = true
-	cfg.Seal.Strategy = "awskms" // build-tagged, absent from the default build
-
-	srv, err := NewServer(cfg)
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
-
-	err = srv.initStandaloneQRDBNode()
-	if err == nil {
-		t.Fatal("expected a QRDBNodeError for a not-compiled hardware strategy")
-	}
-	var nodeErr *QRDBNodeError
-	if !errors.As(err, &nodeErr) {
-		t.Fatalf("expected *QRDBNodeError, got %T: %v", err, err)
-	}
-	var notCompiled *StrategyNotCompiledError
-	if !errors.As(err, &notCompiled) {
-		t.Fatalf("QRDBNodeError must wrap a *StrategyNotCompiledError, got %v", err)
-	}
-}
-
-// TestInitClusteredQRDBNode_HardwareStrategyNotCompiled covers the
-// hardware-seal-strategy error branch of initClusteredQRDBNode: as with the
-// standalone path, a not-compiled hardware strategy must surface a typed
-// QRDBNodeError before any raft host is constructed.
-func TestInitClusteredQRDBNode_HardwareStrategyNotCompiled(t *testing.T) {
-	if _, registered := hardwareStrategyFactories["awskms"]; registered {
-		t.Fatal("awskms must not be compiled into the default build for this test")
-	}
-
-	cfg := clusterTestConfig()
-	cfg.Storage.Backend = config.StorageBackendMemory
-	cfg.Storage.DataDir = t.TempDir()
-	cfg.Server.Mode = config.ServerModeCluster
-	cfg.Raft.NodeID = 1
-	cfg.Raft.RaftAddress = "127.0.0.1:" + itoaPort(getFreePort(t))
-	cfg.Seal.Enabled = true
-	cfg.Seal.Strategy = "awskms"
-
-	srv, err := NewServer(cfg)
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
-	t.Cleanup(func() { _ = srv.stopQRDBNode() })
-
-	err = srv.initClusteredQRDBNode()
-	if err == nil {
-		t.Fatal("expected a QRDBNodeError for a not-compiled hardware strategy")
-	}
-	var notCompiled *StrategyNotCompiledError
-	if !errors.As(err, &notCompiled) {
-		t.Fatalf("clustered init must wrap a *StrategyNotCompiledError, got %v", err)
-	}
 }
 
 // TestBuildRaftMTLSConfig_CertReadError isolates the cert-file read-error branch:

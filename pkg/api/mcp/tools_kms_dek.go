@@ -106,7 +106,7 @@ func (r *ToolRegistry) registerDEKTools() {
 
 	r.addTool(ToolDefinition{
 		Name:        "quicbaas_dek_rotate",
-		Description: "Rotate a DEK by generating a new version and scheduling re-encryption",
+		Description: "Rotate a DEK by generating a new version; existing data is not re-encrypted",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -224,7 +224,7 @@ func (r *ToolRegistry) registerDEKTools() {
 
 	r.addTool(ToolDefinition{
 		Name:        "quicbaas_dek_start_reencryption",
-		Description: "Start background re-encryption of data with a new DEK version after rotation",
+		Description: "Refused: re-encryption of existing data under a new DEK version is not implemented; nothing is rewritten",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -267,7 +267,7 @@ func (r *ToolRegistry) registerDEKTools() {
 
 	r.addTool(ToolDefinition{
 		Name:        "quicbaas_dek_get_reencryption_progress",
-		Description: "Get progress of an ongoing or completed re-encryption operation",
+		Description: "Get re-encryption state; no re-encryption runs, so it reports an idle state",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{

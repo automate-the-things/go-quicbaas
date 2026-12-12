@@ -1,8 +1,7 @@
-# Multi-stage build for SWTPM TPM 2.0 simulator
-# Based on Alpine 3.22.1 for minimal image size
+# SWTPM TPM 2.0 simulator on Alpine 3.22.1.
 
 # Build stage
-FROM alpine:3.22.1 AS builder
+FROM alpine:3.25.0 AS builder
 
 # Install build dependencies
 RUN apk add --no-cache \
@@ -43,7 +42,7 @@ RUN git clone https://github.com/stefanberger/swtpm.git && \
     make install DESTDIR=/build/swtpm-install
 
 # Runtime stage
-FROM alpine:3.22.1
+FROM alpine:3.25.0
 
 # Install runtime dependencies only
 RUN apk add --no-cache \

@@ -20,6 +20,8 @@ import (
 	"google.golang.org/grpc"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // fakeFederationServer implements FederationServiceServer.
@@ -137,4 +139,33 @@ func TestIAMFederation_ServerError(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestIAMFederation_RefusesExplicitEmailDomains: the gRPC provider messages
+// carry no allowed email domain list, so any explicit list, an empty one
+// included, is refused instead of being dropped.
+func TestIAMFederation_RefusesExplicitEmailDomains(t *testing.T) {
+	h := newFederationHandler(t, false)
+	const svc = "quicbaas.IAM.Federation"
+	refused := []struct {
+		name   string
+		method string
+		req    interface{}
+	}{
+		{"typed update with an empty list", "UpdateProvider", &cli.UpdateProviderOptions{TenantID: "t1", ProviderID: "pr1", AllowedEmailDomains: []string{}}},
+		{"map update with an empty list", "UpdateProvider", map[string]interface{}{"tenant_id": "t1", "provider_id": "pr1", "allowed_email_domains": []string{}}},
+		{"typed create with an empty list", "CreateProvider", &cli.CreateProviderOptions{TenantID: "t1", ProviderID: "pr1", Name: "Okta", AllowedEmailDomains: []string{}}},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := h.handleRequest(context.Background(), svc, tc.method, tc.req); !errors.IsInvalidInput(err) {
+				t.Fatalf("%s = %v, want invalid input", tc.method, err)
+			}
+		})
+	}
+	t.Run("typed update without a list succeeds", func(t *testing.T) {
+		if _, err := h.handleRequest(context.Background(), svc, "UpdateProvider", &cli.UpdateProviderOptions{TenantID: "t1", ProviderID: "pr1"}); err != nil {
+			t.Fatalf("UpdateProvider = %v, want success", err)
+		}
+	})
 }

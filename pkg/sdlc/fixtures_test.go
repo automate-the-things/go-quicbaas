@@ -155,6 +155,10 @@ func generateTestSSHHostKey() string {
 
 func testForgeType(name string) ForgeType { return ForgeType("fake-" + name) }
 
+// putErr drops the prior record PutBinding returns, for a caller that only
+// checks the write.
+func putErr(_ *ProjectBinding, err error) error { return err }
+
 func testBinding() *ProjectBinding {
 	return &ProjectBinding{
 		ProjectID: testProject,
@@ -942,6 +946,9 @@ func (f *fakeForge) CreatePullRequest(_ context.Context, _ RepoRef, spec PullReq
 	}
 	pr := &ForgePullRequest{Number: f.nextPR, Title: spec.Title, Body: spec.Body, State: "open", HeadRef: spec.HeadRef,
 		BaseRef: spec.BaseRef, URL: "http://forge.test/acme/api/pulls/" + strconv.Itoa(f.nextPR), HeadSHA: head,
+		// A real forge always reports the account that opened the pull
+		// request; the merge gate counts no approval without it.
+		Author: "quicbaas-agent",
 		// A fresh pull request with no conflict settles mergeable, as a real
 		// forge's check does; a test models a conflict by clearing it.
 		Mergeable: true}
@@ -991,6 +998,11 @@ func (f *fakeForge) GetPullRequest(_ context.Context, _ RepoRef, number int) (*F
 	}
 	copied := *pr
 	copied.Labels = append([]string(nil), f.prLabels[number]...)
+	// A real forge always reports who opened a pull request; a seeded
+	// fixture that names nobody was opened by the agent.
+	if copied.Author == "" {
+		copied.Author = "quicbaas-agent"
+	}
 	return &copied, nil
 }
 
@@ -1563,6 +1575,9 @@ type outgoingCommit struct {
 
 	// Time is the committer time (%ct); zero is testCommitTime.
 	Time time.Time
+
+	// Message is the commit's raw message (%B); empty is a clean message.
+	Message string
 }
 
 // testCommitTime is when a scripted commit was made unless it says otherwise.
@@ -1616,6 +1631,10 @@ type fakeContainer struct {
 	// one signed worker commit; one that models an unsigned worker commit
 	// lists it here.
 	outgoing []outgoingCommit
+
+	// outgoingCount, when set, is what "rev-list --count" answers for the
+	// pushed range instead of len(outgoing): a log that lost commits.
+	outgoingCount int
 
 	// logErr makes "git log" exit 128, which is git failing to answer rather
 	// than answering "unsigned".
@@ -1749,7 +1768,11 @@ type fakeContainer struct {
 	// logRange is the revision range the last "git log" named, which is how a
 	// test proves the signature check reads the ref being pushed.
 	logRange string
-	pushes   []pushedRef
+
+	// trailerRange is the revision range the last trailer "git log" named,
+	// which is how a test proves the trailer check reads the ref being pushed.
+	trailerRange string
+	pushes       []pushedRef
 
 	// diverged models a local branch that no longer descends from what the
 	// remote holds: a worker that rewrote a published commit. Git refuses a
@@ -1771,6 +1794,10 @@ type fakeContainer struct {
 	// (git ls-files, git grep). Nil means the container does not model them,
 	// and a probe is refused the way any unmodelled git subcommand is.
 	tree map[string]string
+
+	// shows is what "git show <ref>:<path>" answers, keyed "<ref>:<path>". An
+	// absent key exits 128 the way git does for a path the ref does not hold.
+	shows map[string]string
 
 	// origins is what "git remote get-url origin" answers, per directory. A
 	// clone records the URL it cloned from; a TEST overwrites one to model
@@ -1817,6 +1844,11 @@ type fakeContainer struct {
 	configs   []gitConfigSet
 	fetches   []fetchCall
 	checkouts []checkoutCall
+	lsRemotes []lsRemoteCall
+
+	// baseMissing makes "cat-file -e" fail, as in a checkout whose fetch did
+	// not bring the commit the binding's repository names for the base.
+	baseMissing bool
 
 	statusErr   error
 	commitErr   error
@@ -1860,6 +1892,16 @@ type fetchCall struct {
 	Dir    string
 	Remote string
 	Refs   []string
+	Config []string
+}
+
+// lsRemoteCall is one ls-remote: where it ran, what it asked and the
+// environment it ran with.
+type lsRemoteCall struct {
+	Dir    string
+	Remote string
+	Ref    string
+	Env    map[string]string
 	Config []string
 }
 
@@ -2034,6 +2076,27 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 			c.baseHead = "base-head-moved"
 		}
 		return &orchestration.ExecResult{}, nil
+	case "ls-remote":
+		// git ls-remote --exit-code <url> <ref>: the base as the remote holds
+		// it, which a fetch of a moving base would land on.
+		if len(args) < 3 {
+			return nil, &InvalidInputError{Field: "cmd", Message: "git ls-remote named no remote and ref"}
+		}
+		remote, ref := args[len(args)-2], args[len(args)-1]
+		c.lsRemotes = append(c.lsRemotes, lsRemoteCall{Dir: dir, Remote: remote, Ref: ref, Env: spec.Env, Config: config})
+		head := defaultBaseHead
+		switch {
+		case c.behindAfterFetch != nil:
+			head = "base-head-moved"
+		case c.baseHead != "":
+			head = c.baseHead
+		}
+		return &orchestration.ExecResult{Stdout: head + "\t" + ref + "\n"}, nil
+	case "cat-file":
+		if c.baseMissing {
+			return &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: Not a valid object name"}, nil
+		}
+		return &orchestration.ExecResult{}, nil
 	case "checkout":
 		if c.checkoutErr != nil {
 			return &orchestration.ExecResult{ExitCode: 1, Stderr: c.checkoutErr.Error()}, nil
@@ -2149,13 +2212,20 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		if c.logErr != nil {
 			return &orchestration.ExecResult{ExitCode: 128, Stderr: c.logErr.Error()}, nil
 		}
-		c.logConfig = config
-		c.logRange = args[len(args)-1]
 		outgoing := c.outgoing
 		if c.ahead && len(outgoing) == 0 {
 			outgoing = []outgoingCommit{{SHA: "worker-1", Status: "G", Signer: testSigningFingerprint}}
 		}
 		var out strings.Builder
+		if slices.Contains(args, verifyTrailersFormat) {
+			c.trailerRange = args[len(args)-1]
+			for _, commit := range outgoing {
+				out.WriteString(commit.SHA + "\x1f" + commit.Message + "\x1e")
+			}
+			return &orchestration.ExecResult{Stdout: out.String()}, nil
+		}
+		c.logConfig = config
+		c.logRange = args[len(args)-1]
 		for _, commit := range outgoing {
 			out.WriteString(commit.logLine() + "\n")
 		}
@@ -2167,6 +2237,15 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		// other would make every branch that is merely ahead look behind.
 		if strings.HasPrefix(args[len(args)-1], "HEAD..") {
 			return &orchestration.ExecResult{Stdout: itoa(c.behind) + "\n"}, nil
+		}
+		// The trailer check counts the commits it is about to read: the
+		// outgoing commits the trailer log answers with, unless a test
+		// models a log cut short by scripting a larger count.
+		if strings.Contains(args[len(args)-1], "..refs/heads/") && len(c.outgoing) > 0 {
+			if c.outgoingCount > 0 {
+				return &orchestration.ExecResult{Stdout: itoa(c.outgoingCount) + "\n"}, nil
+			}
+			return &orchestration.ExecResult{Stdout: itoa(len(c.outgoing)) + "\n"}, nil
 		}
 		if c.ahead {
 			return &orchestration.ExecResult{Stdout: "1\n"}, nil
@@ -2219,6 +2298,18 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		}
 		c.pushes = append(c.pushes, pushedRef{Branch: branch, RemoteBranch: remote, Args: append([]string(nil), args[1:]...)})
 		return &orchestration.ExecResult{}, nil
+	case "show":
+		if len(args) != 2 {
+			return nil, &InvalidInputError{Field: "cmd", Message: "this container models only git show <ref>:<path>"}
+		}
+		if content, ok := c.shows[args[1]]; ok {
+			return &orchestration.ExecResult{Stdout: content}, nil
+		}
+		ref, file, _ := strings.Cut(args[1], ":")
+		return &orchestration.ExecResult{
+			ExitCode: 128,
+			Stderr:   "fatal: path '" + file + "' does not exist in '" + ref + "'\n",
+		}, nil
 	case "ls-files":
 		if c.tree == nil {
 			return nil, &InvalidInputError{Field: "cmd", Message: "this container does not model git ls-files"}
@@ -2475,10 +2566,23 @@ func (c *fakeContainer) authenticate(url string, config []string) *orchestration
 				"fatal: Could not read from remote repository.",
 		}
 	case orchestration.CheckoutCredentialForgeToken:
+		scoped := ""
+		if scope, ok := credentialScope(url); ok {
+			scoped = "credential." + scope + ".helper="
+		}
 		for _, setting := range config {
 			if strings.HasPrefix(setting, "credential.helper=") && len(setting) > len("credential.helper=") {
 				return nil
 			}
+			if scoped != "" && strings.HasPrefix(setting, scoped) && len(setting) > len(scoped) {
+				return nil
+			}
+		}
+		// A clone that cleared every helper and offered none is an anonymous
+		// clone of a public repository (a context repository the binding's
+		// token was not authorised for), which a forge serves.
+		if len(config) == 1 && config[0] == "credential.helper=" {
+			return nil
 		}
 		return &orchestration.ExecResult{
 			ExitCode: 128,

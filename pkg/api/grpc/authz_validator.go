@@ -76,8 +76,13 @@ var _ GRPCValidatorAuthenticator = (*platformtoken.Validator)(nil)
 //   - *platformtoken.ConfigError        -> Internal (server misconfiguration: a
 //     missing liveness checker or replay cache is an operator error, not the
 //     caller's; the request is still DENIED);
+//   - a liveness check the store could not answer (platformtoken.IsStoreUnavailable:
+//     no leader, cluster not ready, a timeout or an unreachable store) ->
+//     Unavailable (this says nothing about the token, so the caller may retry;
+//     the request is still DENIED). Any other liveness failure, including a
+//     deleted tenant, is Unauthenticated;
 //   - every other error (invalid signature / issuer / audience / expiry / DPoP /
-//     missing-proof / liveness-backend failure) -> Unauthenticated.
+//     missing-proof) -> Unauthenticated.
 //
 // There is no allow path here: an unrecognised error still denies. The status
 // message is deliberately coarse so a caller cannot probe internal policy state.
@@ -93,6 +98,9 @@ func validatorGRPCStatus(err error) error {
 	var cfg *platformtoken.ConfigError
 	if errors.As(err, &cfg) {
 		return status.Error(codes.Internal, "authorization is misconfigured")
+	}
+	if platformtoken.IsStoreUnavailable(err) {
+		return status.Error(codes.Unavailable, "authorization store unavailable")
 	}
 	return status.Error(codes.Unauthenticated, "invalid or expired token")
 }

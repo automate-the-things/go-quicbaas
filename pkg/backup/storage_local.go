@@ -17,20 +17,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
-	"github.com/jeremyhahn/go-objstore/pkg/factory"
-
-	// Register local storage backend (always available).
-	_ "github.com/jeremyhahn/go-objstore/pkg/local"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 // LocalStorage implements StorageBackend for local filesystem storage.
@@ -187,10 +186,11 @@ func (s *LocalStorage) Close() error {
 	return nil
 }
 
-// NewStorageBackend creates a storage backend using go-objstore factory.
-// This returns go-objstore's common.Storage interface directly.
+// NewStorageBackend creates the backup object store. Storage goes through
+// go-qrdb's sdk/go object-storage engine, which resolves the provider and
+// keeps object keys verbatim.
 // Supported backends: local, s3, minio, gcs, azure, mock (for testing).
-func NewStorageBackend(config *Config) (common.Storage, error) {
+func NewStorageBackend(config *Config) (ObjectStore, error) {
 	backendType := strings.ToLower(config.StorageBackend)
 
 	// Handle mock backend for testing
@@ -212,24 +212,146 @@ func NewStorageBackend(config *Config) (common.Storage, error) {
 			config.StorageBackend+" (supported: "+strings.Join(supportedBackends, ", ")+")")
 	}
 
-	factoryType := backendType
-
-	// Create storage using go-objstore factory
-	storage, err := factory.NewStorage(factoryType, config.StorageConfig)
+	settings, err := objstoreBackendSettings(backendType, config.StorageConfig)
 	if err != nil {
+		return nil, err
+	}
+	store, err := objectstore.New(backendType, settings)
+	if err != nil {
+		var unsupported *qrdbsdk.ObjStoreUnsupportedProviderError
+		if errors.As(err, &unsupported) {
+			return nil, api.NewUnsupportedValueError("backup.NewStorageBackend", "storage backend",
+				backendType+" (not compiled into this build; build with its storage tag)")
+		}
 		return nil, api.NewOperationFailedError("create storage backend", err)
 	}
 
-	return storage, nil
+	return store, nil
 }
 
-// MockStorage implements both common.Storage and the backup-specific StorageBackend interface for testing.
+// objstoreKeyAliases maps the snake_case keys QuicBaaS backup configs use
+// (docs/backup-restore, the CLI, the integration suite) to the camelCase keys
+// go-objstore's backends read.
+var objstoreKeyAliases = map[string][]string{
+	"accessKey":      {"access_key", "access_key_id"},
+	"secretKey":      {"secret_key", "secret_access_key"},
+	"useSSL":         {"use_ssl"},
+	"forcePathStyle": {"use_path_style", "force_path_style"},
+	"accountName":    {"account_name"},
+	"accountKey":     {"account_key"},
+	"containerName":  {"container", "container_name"},
+}
+
+// azureUnsupportedKeys are the Azure credential keys go-objstore's Azure
+// backend does not read; objstoreBackendSettings refuses them.
+var azureUnsupportedKeys = []string{"connection_string", "connectionString", "sas_token", "sasToken"}
+
+// objstoreSettings returns a copy of settings with each go-objstore key set
+// from its first non-empty snake_case alias. An explicit go-objstore key
+// wins; settings itself is not modified.
+func objstoreSettings(settings map[string]string) map[string]string {
+	out := make(map[string]string, len(settings))
+	for k, v := range settings {
+		out[k] = v
+	}
+	for key, aliases := range objstoreKeyAliases {
+		if out[key] != "" {
+			continue
+		}
+		for _, alias := range aliases {
+			if v := settings[alias]; v != "" {
+				out[key] = v
+				break
+			}
+		}
+	}
+	return out
+}
+
+// sessionTokenKeys are the config keys that carry a temporary-credential
+// session token.
+var sessionTokenKeys = []string{"session_token", "aws_session_token", "sessionToken"}
+
+// objstoreBackendSettings returns the settings handed to go-objstore for
+// backendType: the snake_case keys mapped by objstoreSettings, then, for s3
+// and minio, two checks the storage library does not make itself.
+//
+//   - A session token next to static keys is refused: the library builds
+//     static credentials with an empty token, so the token would be dropped.
+//     For s3, without static keys the environment credential chain
+//     (including AWS_SESSION_TOKEN) is used; minio always needs static keys.
+//   - A bare endpoint (no scheme) gets http:// only when use_ssl is
+//     explicitly false, for s3 and minio alike; otherwise it stays bare so
+//     the storage library dials HTTPS. A use_ssl that is not a boolean is
+//     refused. An endpoint whose scheme contradicts an explicit use_ssl is
+//     refused.
+//
+// For azure, a connection string or SAS token is refused: the library reads
+// only account_name and account_key, so either would be silently ignored.
+//
+// The caller's map is never modified.
+func objstoreBackendSettings(backendType string, settings map[string]string) (map[string]string, error) {
+	out := objstoreSettings(settings)
+	if backendType == "azure" {
+		for _, key := range azureUnsupportedKeys {
+			if settings[key] != "" {
+				return nil, api.NewUnsupportedValueError("backup.NewStorageBackend", "storage config",
+					key+" (the storage library supports only account_name and account_key for azure)")
+			}
+		}
+	}
+	if backendType != "s3" && backendType != "minio" {
+		return out, nil
+	}
+
+	if out["accessKey"] != "" {
+		for _, key := range sessionTokenKeys {
+			if out[key] != "" {
+				hint := "omit the static keys to use the environment credential chain"
+				if backendType == "minio" {
+					hint = "minio requires static keys and does not support temporary credentials"
+				}
+				return nil, api.NewUnsupportedValueError("backup.NewStorageBackend", "storage config",
+					"session_token (temporary credentials are not supported by the storage library; "+hint+")")
+			}
+		}
+	}
+
+	useSSL, explicit := false, false
+	if raw := strings.TrimSpace(out["useSSL"]); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return nil, api.NewUnsupportedValueError("backup.NewStorageBackend", "storage config",
+				"use_ssl "+raw+" (want true or false)")
+		}
+		useSSL, explicit = v, true
+	}
+
+	endpoint := out["endpoint"]
+	if endpoint == "" {
+		return out, nil
+	}
+
+	if scheme, _, ok := strings.Cut(endpoint, "://"); ok {
+		scheme = strings.ToLower(scheme)
+		if explicit && ((useSSL && scheme == "http") || (!useSSL && scheme == "https")) {
+			return nil, api.NewUnsupportedValueError("backup.NewStorageBackend", "storage config",
+				"endpoint "+endpoint+" (its scheme contradicts use_ssl="+strconv.FormatBool(useSSL)+")")
+		}
+		return out, nil
+	}
+
+	if explicit && !useSSL {
+		out["endpoint"] = "http://" + endpoint
+	}
+	return out, nil
+}
+
+// MockStorage implements both ObjectStore and the backup-specific StorageBackend interface for testing.
 // It provides in-memory storage for unit tests.
 type MockStorage struct {
 	mu       sync.RWMutex
 	data     map[string][]byte
-	metadata map[string]*common.Metadata
-	policies map[string]common.LifecyclePolicy
 	settings map[string]string
 
 	// Backup-specific storage
@@ -240,14 +362,12 @@ type MockStorage struct {
 func NewMockStorage() *MockStorage {
 	return &MockStorage{
 		data:     make(map[string][]byte),
-		metadata: make(map[string]*common.Metadata),
-		policies: make(map[string]common.LifecyclePolicy),
 		settings: make(map[string]string),
 		backups:  make(map[string]*Backup),
 	}
 }
 
-// common.Storage interface implementation
+// object-store interface implementation
 
 // Configure configures the storage backend with the provided settings.
 func (s *MockStorage) Configure(settings map[string]string) error {
@@ -267,28 +387,17 @@ func (s *MockStorage) Put(key string, data io.Reader) error {
 
 // PutWithContext stores data with the given key using the provided context.
 func (s *MockStorage) PutWithContext(ctx context.Context, key string, data io.Reader) error {
-	return s.PutWithMetadata(ctx, key, data, nil)
-}
-
-// PutWithMetadata stores data with the given key and metadata.
-func (s *MockStorage) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	// Read all data
 	b, err := io.ReadAll(data)
 	if err != nil {
-		return api.NewReadError("backup.MockStorage.PutWithMetadata", "data", err)
+		return api.NewReadError("backup.MockStorage.PutWithContext", "data", err)
 	}
 
 	// Store data
 	s.data[key] = b
-
-	// Store metadata if provided
-	if metadata != nil {
-		s.metadata[key] = metadata
-	}
-
 	return nil
 }
 
@@ -310,46 +419,12 @@ func (s *MockStorage) GetWithContext(ctx context.Context, key string) (io.ReadCl
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
-// GetMetadata retrieves metadata for the given key (common.Storage interface).
-// For backup-specific metadata retrieval, use GetBackupMetadata instead.
-func (s *MockStorage) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	// Check if key exists
-	if _, ok := s.data[key]; !ok {
-		return nil, api.NewNotFoundError("key", key)
-	}
-
-	// Return metadata if it exists, otherwise return empty metadata
-	if metadata, ok := s.metadata[key]; ok {
-		return metadata, nil
-	}
-
-	return &common.Metadata{}, nil
-}
-
-// UpdateMetadata updates metadata for the given key.
-func (s *MockStorage) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	// Check if key exists
-	if _, ok := s.data[key]; !ok {
-		return api.NewNotFoundError("key", key)
-	}
-
-	s.metadata[key] = metadata
-	return nil
-}
-
-// Delete removes data for the given key (common.Storage interface).
+// Delete removes data for the given key (object-store interface).
 func (s *MockStorage) Delete(key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	delete(s.data, key)
-	delete(s.metadata, key)
 	delete(s.backups, key)
 	return nil
 }
@@ -368,7 +443,7 @@ func (s *MockStorage) Exists(ctx context.Context, key string) (bool, error) {
 	return ok, nil
 }
 
-// List returns all keys with the given prefix (common.Storage interface).
+// List returns all keys with the given prefix (object-store interface).
 func (s *MockStorage) List(prefix string) ([]string, error) {
 	return s.ListWithContext(context.Background(), prefix)
 }
@@ -389,120 +464,9 @@ func (s *MockStorage) ListWithContext(ctx context.Context, prefix string) ([]str
 	return keys, nil
 }
 
-// ListWithOptions returns keys with the given options.
-func (s *MockStorage) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	prefix := ""
-	if opts != nil && opts.Prefix != "" {
-		prefix = opts.Prefix
-	}
-
-	var keys []string
-	for key := range s.data {
-		if strings.HasPrefix(key, prefix) {
-			keys = append(keys, key)
-		}
-	}
-
-	sort.Strings(keys)
-
-	// Apply pagination
-	maxResults := 1000
-	if opts != nil && opts.MaxResults > 0 {
-		maxResults = opts.MaxResults
-	}
-
-	startIdx := 0
-	if opts != nil && opts.ContinueFrom != "" {
-		// Find the index after the continuation token
-		for i, key := range keys {
-			if key == opts.ContinueFrom {
-				startIdx = i + 1
-				break
-			}
-		}
-	}
-
-	endIdx := startIdx + maxResults
-	if endIdx > len(keys) {
-		endIdx = len(keys)
-	}
-
-	// Build ObjectInfo list
-	objects := make([]*common.ObjectInfo, 0, endIdx-startIdx)
-	for i := startIdx; i < endIdx; i++ {
-		key := keys[i]
-		meta := s.metadata[key]
-		if meta == nil {
-			meta = &common.Metadata{}
-		}
-		objects = append(objects, &common.ObjectInfo{
-			Key:      key,
-			Metadata: meta,
-		})
-	}
-
-	result := &common.ListResult{
-		Objects:   objects,
-		Truncated: endIdx < len(keys),
-	}
-
-	if result.Truncated {
-		result.NextToken = keys[endIdx-1]
-	}
-
-	return result, nil
-}
-
-// Archive archives the key to the destination archiver.
-func (s *MockStorage) Archive(key string, destination common.Archiver) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	data, ok := s.data[key]
-	if !ok {
-		return api.NewNotFoundError("key", key)
-	}
-
-	return destination.Put(key, bytes.NewReader(data))
-}
-
-// AddPolicy adds a lifecycle policy.
-func (s *MockStorage) AddPolicy(policy common.LifecyclePolicy) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.policies[policy.ID] = policy
-	return nil
-}
-
-// RemovePolicy removes a lifecycle policy by ID.
-func (s *MockStorage) RemovePolicy(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	delete(s.policies, id)
-	return nil
-}
-
-// GetPolicies returns all lifecycle policies.
-func (s *MockStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	policies := make([]common.LifecyclePolicy, 0, len(s.policies))
-	for _, policy := range s.policies {
-		policies = append(policies, policy)
-	}
-
-	return policies, nil
-}
-
 // Backup-specific interface methods for test compatibility.
 // These methods use the backup-specific types and may have overlapping functionality
-// with common.Storage methods but with different signatures.
+// with object-store methods but with different signatures.
 
 // Upload uploads a backup to storage.
 func (s *MockStorage) Upload(ctx context.Context, backup *Backup, reader io.Reader) error {
@@ -571,7 +535,6 @@ func (s *MockStorage) DeleteBackup(ctx context.Context, backupID string) error {
 
 	delete(s.backups, backupID)
 	delete(s.data, backupID)
-	delete(s.metadata, backupID)
 	return nil
 }
 

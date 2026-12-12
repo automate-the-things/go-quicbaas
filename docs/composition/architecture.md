@@ -274,11 +274,14 @@ kms:
     device: /dev/ttyUSB0
 ```
 
+An application that embeds the server through the Go SDK names the backend
+`quicbaas.KMSBackendAVR` and sets `KMSConfig.AVR` (`quicbaas.KMSAVRConfig`).
+
 ## Phase B: standalone mode embeds the real qrdb engine
 
 Since Phase B of the unified-engine refactor, **standalone mode** (the
 default `server.mode` when no Raft cluster is configured) no longer runs a
-no-op Raft node backed by quicbaas's own per-shard `baasTransport` stores.
+no-op Raft node backed by the per-shard stores of quicbaas's former in-process transport (deleted).
 Instead it calls `qrdbnode.NewStandaloneNode` to embed the real qrdb engine
 in-process.
 
@@ -286,10 +289,10 @@ in-process.
 
 | Before Phase B | After Phase B |
 |----------------|---------------|
-| `standaloneRaftNode` (no-op) + `baasTransport` per-shard Pebble stores | `qrdbnode.NewStandaloneNode` — real qrdb engine, no Raft SM |
+| `standaloneRaftNode` (no-op) + per-shard Pebble stores of the former in-process transport (deleted) | `qrdbnode.NewStandaloneNode` — real qrdb engine, no Raft SM |
 | quicbaas built its own `dataPlaneBarrier` + `atrest.Encryptor` (duplicate) | qrdb node owns the barrier + at-rest encryptor end-to-end |
 | `XKMSCryptoOptions` result was built but never passed anywhere | Result is passed as `serverOpts` to `NewStandaloneNode` — hardware crypto is live |
-| Per-shard `ShardedClient.ForShard` created new `baasTransport` clients | `ForShard` returns `node.Client()` — the same in-process embedded transport client for every shard ID |
+| Per-shard `ShardedClient.ForShard` created new clients of the former in-process transport (deleted) | `ForShard` returns `node.Client()` — the same in-process embedded transport client for every shard ID |
 
 ### How it works
 
@@ -339,14 +342,14 @@ per-tenant barriers actually apply to the quicbaas data plane.
 ## Phase C: clustered mode embeds the real qrdb Raft host
 
 Since Phase C, **clustered mode** (`server.mode = "cluster"`) no longer runs
-a no-op `standaloneRaftNode` + `baasTransport` stack. It calls
+a no-op `standaloneRaftNode` + former in-process transport (deleted) stack. It calls
 `qrdbnode.NewClusteredNode` to embed a real quicraft Raft host in-process.
 
 ### What changes (Phase C)
 
 | Before Phase C | After Phase C |
 |----------------|---------------|
-| `standaloneRaftNode` (no-op) + legacy `baasTransport` per-shard stores | `qrdbnode.NewClusteredNode` — real quicraft host, MVCC SM factory |
+| `standaloneRaftNode` (no-op) + per-shard stores of the former in-process transport (deleted) | `qrdbnode.NewClusteredNode` — real quicraft host, MVCC SM factory |
 | quicbaas built its own barrier + at-rest encryptor for cluster mode | qrdb node owns barrier + at-rest end-to-end |
 | No real Raft consensus | Full quicraft Raft consensus (multi-node or single-node-clustered) |
 | Ceremony/credential built separately via `buildBootstrapCeremonyServices` | Node's `Services().Ceremony` / `.Credential` wired for both modes |
@@ -385,19 +388,19 @@ and clustered), creates a `nodeBackedShardedClient`, and populates
 | `cfg.Discovery.Multicast.ClusterSecret` | `qcfg.Discovery.MulticastSecret` | HMAC secret for multicast |
 | `cfg.Raft.TLSCertFile` / `TLSKeyFile` / `TLSCAFile` | `quicraftconfig.MTLSConfig` | Loaded and passed via `WithRaftMTLS` |
 
-### `baasTransport` (deleted)
+### The former in-process transport (deleted)
 
-Phase E completed: the `baasTransport` type, its per-shard Pebble stores, the
+Phase E completed: the former in-process transport type (deleted), its per-shard Pebble stores, the
 `BaasKVAdapter` / `BaasAdminAdapter` service-layer adapters,
-`ShardedClient.EmbeddedTransportForShard`, and `BaasTransportNotSupportedError`
+`ShardedClient.EmbeddedTransportForShard`, and the transport's not-supported error
 are all gone from `pkg/server`. The only survivor of the `Baas*` naming is
 `pkg/server/interfaces_baas.go`, which is a set of type aliases onto the qrdb
 SDK (`BaasBarrierService = qrdbsdk.BarrierServicer`), not a transport.
 
-A few stale `baasTransport` mentions remain in Go comments
+No Go comment names the deleted type any more; the comments that once did
 (`lifecycle_databases.go`, `ceremony_wiring.go`, `lifecycle.go`,
-`cmd/quicbaas/client.go`); they describe a layer that no longer exists. Do not
-reintroduce it — see embedded-mode.md for the node-servicer
+`cmd/quicbaas/client.go`) now describe the qrdb node servicers. Do not
+reintroduce that layer — see embedded-mode.md for the node-servicer
 path that replaced it.
 
 ## Wire path: composer → qrdb server → SDK consumer
@@ -564,8 +567,14 @@ the host's own composition site instead.
 The route guard reports **only** conflicts a host module is party to. Overlap
 *between* the two already-mounted modules predates this seam and is nothing a
 downstream host can act on — reporting it here would newly fail a composition
-that boots today. (There is one such known overlap: `GET`/`POST
-/api/v1/tenants/`, tracked as issue #361.)
+that boots today. None remains: the last one, `GET`/`POST /api/v1/tenants/`
+(issue #361), is resolved by route ownership. QuicBaaS owns the
+`/api/v1/tenants/` subtree because `hostXKMSModule`
+(`pkg/server/qrdb_node.go`) wraps the mounted XKMS module with
+`apimodule.XKMSRouteExclusions` (`pkg/apimodule/route_precedence.go`), which
+excludes that subtree, `/api/v1/backups/` and `/api/v1/cluster/status` from it.
+`pkg/apimodule/module_http_xkms_collision_test.go` requires the two mounted
+modules to claim no route in common.
 
 **Not reporting an overlap is not the same as it being resolved.** Which of two
 overlapping surfaces serves a request must be a **stated precedence rule**,
@@ -578,6 +587,19 @@ another. Every remaining inter-module overlap is therefore a **defect to
 resolve**, and the precedence between built-in routes, `quicbaas`, `xkms` and a
 host module is to be written here rather than left to the mount sequence in
 `unifiedModuleServerOptions`.
+
+**The route guard's verdict does not depend on registration order.** It claims
+routes in a stated precedence, not in the mount sequence: the mounted modules
+(`quicbaas`, `xkms`) before every host module, and within each set the module
+whose name sorts first. So whichever order a composition declares its host
+modules in, the guard either passes or fails with the same error: the same
+fault when there are several, and the same `Owner` and `Module` in a
+`HostModuleRouteConflictError` (the owner is the claimant whose name sorts
+first). `pkg/server/module_host_order_test.go` runs the guard over every
+ordering of the module sets and requires a single outcome. A host-module overlap
+never reaches chi because construction fails, and the mounted modules have no
+overlap left to serve in mount order: the tenant routes are QuicBaaS's by the
+exclusions above, not by which module registered first.
 
 Every module route must be registered through the registrar's
 `Handle` (declaring its `resource:action` permission) or `HandlePublic`

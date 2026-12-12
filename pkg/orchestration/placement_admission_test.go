@@ -1,0 +1,165 @@
+// Copyright (c) 2025 Jeremy Hahn
+// SPDX-License-Identifier: AGPL-3.0-only
+
+package orchestration
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+// staticLoad is a FleetLoadReporter with a fixed answer.
+type staticLoad map[string]int
+
+func (l staticLoad) LiveJobsByHost() map[string]int { return l }
+
+// admissionNode is a healthy, measured node of tenant on host.
+func admissionNode(tenant, id, host string, width int, now time.Time) *FleetNode {
+	node := measuredNode(id, now)
+	node.TenantID, node.Host, node.MaxConcurrentJobs = tenant, host, width
+	return node
+}
+
+func newTestPlacementAdmission(t *testing.T, registry FleetRegistry, load FleetLoadReporter, now time.Time) *FleetPlacementAdmission {
+	t.Helper()
+	a, err := NewFleetPlacementAdmission(registry, defaultAdmission(t), load, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("NewFleetPlacementAdmission: %v", err)
+	}
+	return a
+}
+
+func wantAdmissionRefused(t *testing.T, err error) *PlacementAdmissionRefusedError {
+	t.Helper()
+	if !errors.Is(err, ErrPlacementAdmissionRefused) {
+		t.Fatalf("AdmitPlacement = %v, want ErrPlacementAdmissionRefused", err)
+	}
+	var refused *PlacementAdmissionRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("AdmitPlacement = %T, want *PlacementAdmissionRefusedError", err)
+	}
+	return refused
+}
+
+func TestPlacementAdmission_NewRefusesANilArgument(t *testing.T) {
+	t.Parallel()
+	registry := &staticFleetRegistry{}
+	admission := defaultAdmission(t)
+	load := staticLoad{}
+	if _, err := NewFleetPlacementAdmission(nil, admission, load, nil); err == nil {
+		t.Fatal("nil registry accepted")
+	}
+	if _, err := NewFleetPlacementAdmission(registry, nil, load, nil); err == nil {
+		t.Fatal("nil admission accepted")
+	}
+	if _, err := NewFleetPlacementAdmission(registry, admission, nil, nil); err == nil {
+		t.Fatal("nil load reporter accepted")
+	}
+	a, err := NewFleetPlacementAdmission(registry, admission, load, nil)
+	if err != nil || a.now == nil {
+		t.Fatalf("nil now = %v, %v; want time.Now", a, err)
+	}
+}
+
+func TestPlacementAdmission_AHealthyNodeWithRoomAdmits(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{
+		"tenant-a": {admissionNode("tenant-a", "n1", "host-b", 4, now)},
+	}}
+	a := newTestPlacementAdmission(t, registry, staticLoad{"host-b": 1}, now)
+	if err := a.AdmitPlacement(context.Background(), "tenant-a", "host-b"); err != nil {
+		t.Fatalf("AdmitPlacement = %v, want admitted", err)
+	}
+}
+
+func TestPlacementAdmission_OneAdmittingNodeOnTheHostIsEnough(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	stale := admissionNode("tenant-a", "n0", "host-b", 4, now)
+	stale.HostMetrics = nil
+	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{
+		"tenant-a": {stale, admissionNode("tenant-a", "n1", "host-b", 4, now)},
+	}}
+	a := newTestPlacementAdmission(t, registry, staticLoad{}, now)
+	if err := a.AdmitPlacement(context.Background(), "tenant-a", "host-b"); err != nil {
+		t.Fatalf("AdmitPlacement = %v, want admitted", err)
+	}
+}
+
+func TestPlacementAdmission_AnUnhealthyOrFullNodeIsRefusedWithItsReason(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	unhealthy := admissionNode("tenant-a", "n1", "host-b", 4, now)
+	unhealthy.HostMetrics = nil
+	cases := []struct {
+		name string
+		node *FleetNode
+		load staticLoad
+		want FleetAdmissionReason
+	}{
+		{"unhealthy", unhealthy, staticLoad{}, FleetAdmissionUnhealthy},
+		{"at width", admissionNode("tenant-a", "n1", "host-b", 2, now), staticLoad{"host-b": 2}, FleetAdmissionAtWidth},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{"tenant-a": {tc.node}}}
+			a := newTestPlacementAdmission(t, registry, tc.load, now)
+			refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-b"))
+			if len(refused.Refusals) != 1 || refused.Refusals[0].Reason != tc.want {
+				t.Fatalf("refusals = %+v, want one %s", refused.Refusals, tc.want)
+			}
+			if !strings.Contains(refused.Error(), string(tc.want)) {
+				t.Fatalf("error %q does not name %s", refused.Error(), tc.want)
+			}
+		})
+	}
+}
+
+func TestPlacementAdmission_AnUnknownHostIsRefused(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{
+		"tenant-a": {admissionNode("tenant-a", "n1", "host-b", 4, now)},
+	}}
+	a := newTestPlacementAdmission(t, registry, staticLoad{}, now)
+	refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-z"))
+	if refused.Reason != "no registered node" || len(refused.Refusals) != 0 {
+		t.Fatalf("refused = %+v, want no registered node", refused)
+	}
+	wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", ""))
+	wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "", "host-b"))
+}
+
+func TestPlacementAdmission_ARegistryErrorIsARefusal(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("registry down")
+	a := newTestPlacementAdmission(t, &erroringFleetRegistry{err: boom}, staticLoad{}, time.Now())
+	err := a.AdmitPlacement(context.Background(), "tenant-a", "host-b")
+	wantAdmissionRefused(t, err)
+	if !errors.Is(err, boom) {
+		t.Fatalf("AdmitPlacement = %v, want it to carry the registry's error", err)
+	}
+}
+
+func TestPlacementAdmission_AnotherTenantsNodeNeverAdmits(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	// A registry that leaks tenant-b's node into tenant-a's list still does
+	// not make host-b a destination for tenant-a.
+	registry := &staticFleetRegistry{byTenant: map[string][]*FleetNode{
+		"tenant-a": {admissionNode("tenant-b", "n1", "host-b", 4, now)},
+		"tenant-b": {admissionNode("tenant-b", "n1", "host-b", 4, now)},
+	}}
+	a := newTestPlacementAdmission(t, registry, staticLoad{}, now)
+	refused := wantAdmissionRefused(t, a.AdmitPlacement(context.Background(), "tenant-a", "host-b"))
+	if refused.Reason != "no registered node" {
+		t.Fatalf("refused = %+v, want no registered node", refused)
+	}
+	if err := a.AdmitPlacement(context.Background(), "tenant-b", "host-b"); err != nil {
+		t.Fatalf("tenant-b AdmitPlacement = %v, want admitted", err)
+	}
+}

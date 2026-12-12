@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The worker image ships without npm.** npm, npx and corepack are
+  removed after the agent CLIs and language servers are installed; node
+  stays. The image scan no longer reports npm's bundled tar. A project
+  build that runs npm cannot run in the worker image.
+
+- **One embedded go-qrdb node per process.** A second Server that tries to
+  build an embedded go-qrdb node while another one runs in the process is
+  refused with `EmbeddedNodeRunningError`, before it opens a seal or TPM
+  session. The CLI's concurrent first callers share one embedded server
+  (#1648).
+
 - **Module-credential and live-forge variables use forge-neutral names.**
   `make stage-gomodauth` reads the read token from `FORGE_READ_TOKEN`, and the
   key it looks up in the agent tokens file now defaults to `FORGE_READ_TOKEN`;
@@ -21,6 +32,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is unset, comments from the `company-agent` forge login count as owner
   rulings. A deployment whose administrative agent uses another login names
   it in `sdlc.rulers.default`.
+
+### Fixed
+
+- CLI and SDK vector commands over MCP accept string vector ids and report namespace details, as on the other transports.
+- PIV invite activation reports the activated user's ID on every transport.
+- Self-registration that requires approval or email verification no longer leaves the new account usable before it is approved.
+- An ABAC allow decision names the policy and rule the evaluator applied.
+- An MCP vector batch that mixes namespaces is rejected.
+- The MCP vector list returns the stored vectors, with paging.
+- The Go SDK's MCP transport decodes flat vector search results.
 
 ## [0.16.0-alpha] - 2026-10-18
 
@@ -4582,7 +4603,7 @@ v0.13.1-alpha (held; see Changed).
   (`GITEA_HTTP_ORIGIN`) land unreported. The one remaining lab value in the
   Makefile carries an inline waiver naming the release issue it must be gone
   by. Fleet hostnames, lab addresses and the owner's account name were
-  replaced with neutral fixtures (`agent-NN`, `gpu-host`, RFC 5737
+  replaced with neutral fixtures (`agent-NN`, `gpu-01`, RFC 5737
   addresses, `operator`) in the tests, comments and changelog that carried
   them.
 
@@ -4691,7 +4712,7 @@ v0.13.1-alpha (held; see Changed).
   variables a Gitea runner injects, so anywhere else it was written empty and
   the image's `go mod download` failed on `github.com/jeremyhahn/go-auth` with
   `unknown revision`. It now falls back to a Gitea read token from the
-  environment or from `~/.agent-identity/tokens.env`, against an overridable `GITEA_HTTP_ORIGIN`,
+  environment or from a tokens file in the agent's home directory, against an overridable `GITEA_HTTP_ORIGIN`,
   and refuses a value that is not token-shaped. `integration-test-seal`,
   `integration-test-tenantbarrier`, `integration-bench`, `test-e2e-docker` and
   `test-e2e-acp-docker` now stage the secret too, and every one of them empties

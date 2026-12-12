@@ -23,7 +23,7 @@ import (
 	"runtime"
 	"testing"
 
-	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/tpmsim"
@@ -35,7 +35,7 @@ var errIssuerRefused = errors.New("issuer refused")
 func TestProvision_IAKHasNoCertificateUntilEnrolled(t *testing.T) {
 	sim := tpmsim.Provision(t)
 
-	if _, err := sim.TPM.IAKCertificate(); !errors.Is(err, pkgtpm2.ErrIAKCertNotFound) {
+	if _, err := sim.TPM.IAKCertificate(); !errors.Is(err, xkmssdk.ErrTPMIAKCertNotFound) {
 		t.Fatalf("IAKCertificate before enrollment = %v, want ErrIAKCertNotFound", err)
 	}
 }
@@ -79,7 +79,7 @@ func TestSimulator_EnrollIAK_IssuerFailureFailsTheTest(t *testing.T) {
 	if !probe.fataled {
 		t.Fatal("an issuer failure must fail the test")
 	}
-	if _, err := sim.TPM.IAKCertificate(); !errors.Is(err, pkgtpm2.ErrIAKCertNotFound) {
+	if _, err := sim.TPM.IAKCertificate(); !errors.Is(err, xkmssdk.ErrTPMIAKCertNotFound) {
 		t.Fatalf("IAKCertificate after a failed enrollment = %v, want ErrIAKCertNotFound", err)
 	}
 }
