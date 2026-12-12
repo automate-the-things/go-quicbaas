@@ -19,6 +19,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
