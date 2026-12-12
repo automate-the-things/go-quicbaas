@@ -18,6 +18,7 @@ import (
 	"errors"
 	"log/slog"
 
+	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
@@ -65,11 +66,16 @@ func (a systemStoreAdapter) Delete(ctx context.Context, name string) error {
 
 // dynamicCredentialStores routes the credential generator's writes the way
 // go-qrdb's tenant-scoped credential retrieve routes its reads, so a
-// generated credential resolves where it was written: a call with a tenant
-// goes to that tenant's barrier, a call without one to the system credential
-// service. A tenant with no registered barrier is an error; it never falls
-// back to the system store. The tenant's credential service is built fresh
-// on every call, because a rekey can replace a tenant barrier.
+// generated credential resolves where it was written: a call with a
+// barrier-isolated tenant goes to that tenant's barrier, a call without a
+// tenant to the system credential service. A prefix- or keyspace-isolated
+// tenant has no barrier and keeps its data in the shared store, so its calls
+// use the system credential service with the caller's context, which is where
+// the credential API reads that tenant's credentials. A tenant that holds
+// barrier state on this node but has no barrier registered (not yet loaded or
+// unsealed) is an error; it never falls back to the system store. The
+// tenant's credential service is built fresh on every call, because a rekey
+// can replace a tenant barrier.
 func dynamicCredentialStores(
 	br *qrdbsdk.BarrierRegistry,
 	system systemCredentialStore,
@@ -78,19 +84,13 @@ func dynamicCredentialStores(
 	return func(ctx context.Context) (credstore.Store, error) {
 		if lookup != nil && br != nil {
 			if tid, ok := lookup(ctx); ok && tid != "" {
-				tb, err := br.GetTenant(tid)
+				store, barrierTenant, err := tenantBarrierStore(ctx, br, tid)
 				if err != nil {
 					return nil, err
 				}
-				svc, err := qrdbsdk.NewVersionedCredentialService(
-					&qrdbsdk.CredentialConfig{Strategy: qrdbsdk.CredentialStrategyBarrier},
-					tb.Barrier(),
-					slog.Default(),
-				)
-				if err != nil {
-					return nil, err
+				if barrierTenant {
+					return store, nil
 				}
-				return tenantCredentialStore{svc: svc}, nil
 			}
 		}
 		if system == nil {
@@ -98,6 +98,36 @@ func dynamicCredentialStores(
 		}
 		return systemStoreAdapter{svc: system}, nil
 	}
+}
+
+// tenantBarrierStore returns the credential store behind tenantID's barrier.
+// barrierTenant is false only when the registry holds no state at all for the
+// tenant, which is a tenant without barrier isolation; any other lookup
+// failure is returned, so a barrier tenant never resolves to the shared store.
+func tenantBarrierStore(ctx context.Context, br *qrdbsdk.BarrierRegistry, tid string) (store credstore.Store, barrierTenant bool, err error) {
+	tb, err := br.GetTenant(tid)
+	if err != nil {
+		if !errors.Is(err, qrdbseal.ErrTenantNotFound) {
+			return nil, true, err
+		}
+		hasState, stateErr := br.HasTenantState(ctx, tid)
+		if stateErr != nil {
+			return nil, true, errors.Join(err, stateErr)
+		}
+		if hasState {
+			return nil, true, err
+		}
+		return nil, false, nil
+	}
+	svc, err := qrdbsdk.NewVersionedCredentialService(
+		&qrdbsdk.CredentialConfig{Strategy: qrdbsdk.CredentialStrategyBarrier},
+		tb.Barrier(),
+		slog.Default(),
+	)
+	if err != nil {
+		return nil, true, err
+	}
+	return tenantCredentialStore{svc: svc}, true, nil
 }
 
 // credentialTenant is the tenant binding credential routing uses: the
