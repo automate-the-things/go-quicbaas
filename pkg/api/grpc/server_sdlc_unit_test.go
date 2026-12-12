@@ -124,6 +124,7 @@ func TestSDLCConverters_RoundTrip(t *testing.T) {
 		Verification:    []string{"make build", "make test"},
 		Review:          sdlc.ReviewPolicy{RequiredApprovals: 2, RequireIndependentReviewer: true, RequireGreenChecks: true, ChecksSettleWindow: time.Minute, Reviewers: map[string]string{"codex": "openai"}},
 		MaxReviewRounds: 4,
+		OpenPRCap:       5,
 		Ranking:         sdlc.RankingPolicy{DefaultPriority: 3, AnalyzerName: "declared", DeclaredDependents: []string{"web"}},
 		CreatedAt:       now, UpdatedAt: now,
 	}

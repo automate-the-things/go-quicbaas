@@ -138,6 +138,12 @@ func TestBuildWorkerImage_BuildsWithNoDevcacheVariablesSet(t *testing.T) {
 			t.Errorf("%s reached docker's environment as %q, want empty: nothing set it", name, v)
 		}
 	}
+	if strings.Contains(log, "--secret id=devcache_") {
+		t.Errorf("docker build was passed a dev-cache secret with no cache set: %s", log)
+	}
+	if strings.Contains(log, "--build-arg DEVCACHE_") || strings.Contains(log, "--build-arg=DEVCACHE_") {
+		t.Errorf("docker build was passed a dev-cache build argument: a build argument is recorded in the image history: %s", log)
+	}
 }
 
 // TestBuildWorkerImage_PassesEveryToolchainPin proves `make
