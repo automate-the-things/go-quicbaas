@@ -81,10 +81,11 @@ func runFakeTool(args []string) int {
 		}
 		return 0
 	case args[0] == "docker" && len(args) > 1 && args[1] == "build":
-		// A `--secret id=...,env=NAME` makes real docker read the
-		// secret's value from docker's own process environment. This
-		// fake stands in for that lookup, so a test can prove
-		// the Makefile actually exported the variable down to this process rather than merely naming it on the command line.
+		// A `--secret id=<id>,env=NAME` makes real docker read the secret's
+		// value from its own process environment. This fake stands in for
+		// that lookup, so a test can prove the Makefile actually exported
+		// the variable down to this process rather than merely naming it on
+		// the command line.
 		for _, name := range []string{"DEVCACHE_GOPROXY", "DEVCACHE_NPM_REGISTRY"} {
 			if v, ok := os.LookupEnv(name); ok {
 				fmt.Fprintln(logFile, "ENV "+name+"="+v)
