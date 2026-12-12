@@ -70,6 +70,7 @@ DELETE /api/v1/xkms/v1/ssh/keys/{scope}/{owner}/{name} permission keys:delete
 DELETE /api/v1/xkms/v1/ssh/known-hosts/{host} permission keys:delete
 DELETE /oauth2/register/{client_id} public -:-
 DELETE /v1/barrier/recovery permission seal:generate_recovery
+DELETE /v2/* public -:-
 GET /.well-known/jwks.json public -:-
 GET /.well-known/oauth-authorization-server public -:-
 GET /.well-known/oauth-protected-resource public -:-
@@ -307,12 +308,17 @@ GET /v1/barrier/recovery/status permission seal:status
 GET /v1/barrier/status permission tenant_barrier:status
 GET /v1/ceremony/officers permission ceremony:status
 GET /v1/ceremony/status permission ceremony:status
+GET /v2 public -:-
+GET /v2/* public -:-
 HEAD /acme/directory public -:-
 HEAD /acme/new-nonce public -:-
 HEAD /api/v1/objects/* permission objstore:head
 HEAD /api/v1/xkms/certs/{id} permission certs:read
+HEAD /v2 public -:-
+HEAD /v2/* public -:-
 PATCH /api/v1/tenants/{tenant_id}/entitlements permission tenants:set_entitlements
 PATCH /api/v1/tenants/{tenant_id}/quotas permission tenants:set_quotas
+PATCH /v2/* public -:-
 POST /acme/account/{id} public -:-
 POST /acme/authz/{id} public -:-
 POST /acme/cert/{id} public -:-
@@ -619,6 +625,7 @@ POST /v1/ceremony/officer-share/begin permission ceremony:claim_share_begin
 POST /v1/ceremony/officer-share/complete permission ceremony:claim_share_complete
 POST /v1/ceremony/sign-csr permission ceremony:sign_csr
 POST /v1/init/enroll-external-officer permission ceremony:enroll_custodian
+POST /v2/* public -:-
 PUT /api/v1/admin/assignments/{assignment_id} permission roles:assign
 PUT /api/v1/admin/object-backends/{name} permission roles:assign
 PUT /api/v1/admin/object-backends/{name}/status permission roles:assign
@@ -668,6 +675,7 @@ PUT /api/v1/vector/namespaces/{namespace}/vectors/{id} permission vector:upsert
 PUT /api/v1/vector/namespaces/{namespace}/vectors/{id}/metadata permission vector:update_metadata
 PUT /api/v1/xkms/piv/slots/{slot}/cert permission piv:write
 PUT /oauth2/register/{client_id} public -:-
+PUT /v2/* public -:-
 POST /api/v1/scheduler/nodes permission placement:manage
 GET /api/v1/scheduler/nodes permission placement:read
 GET /api/v1/scheduler/nodes/{id} permission placement:read
