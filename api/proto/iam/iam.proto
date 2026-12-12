@@ -39,9 +39,9 @@ service IAMService {
   rpc GetUser(GetUserRequest) returns (User) {
       option (qrdb.v1.permission) = "users:read";
   }
-  // UpdateUser mirrors REST PUT /api/v1/tenants/{tenant_id}/users/{user_id} and takes its tenants:create grant. A request naming roles or attributes also takes roles:assign, and a lifecycle write users:enable or users:disable.
+  // UpdateUser mirrors REST PUT /api/v1/tenants/{tenant_id}/users/{user_id} and takes its users:update grant. A request naming roles also takes roles:assign and roles:unassign, attributes roles:assign, an email, username or auth-method change tenants:create, and a lifecycle write users:enable or users:disable.
   rpc UpdateUser(UpdateUserRequest) returns (User) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "users:update";
   }
   // DeleteUser takes users:delete, the grant QRDBService's DeleteUser takes.
   rpc DeleteUser(DeleteUserRequest) returns (DeleteUserResponse) {
@@ -170,16 +170,26 @@ service IAMService {
   }
 
   // Delegated Administration
-  // CreateAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
-  rpc CreateAdminAssignment(CreateAdminAssignmentRequest) returns (AdminAssignment);
-  // GetAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
-  rpc GetAdminAssignment(GetAdminAssignmentRequest) returns (AdminAssignment);
-  // UpdateAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
-  rpc UpdateAdminAssignment(UpdateAdminAssignmentRequest) returns (AdminAssignment);
-  // DeleteAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
-  rpc DeleteAdminAssignment(DeleteAdminAssignmentRequest) returns (DeleteAdminAssignmentResponse);
-  // ListAdminAssignments carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
-  rpc ListAdminAssignments(ListAdminAssignmentsRequest) returns (AdminAssignmentList);
+  // CreateAdminAssignment mirrors REST POST /api/v1/admin/assignments/ and takes its roles:assign grant.
+  rpc CreateAdminAssignment(CreateAdminAssignmentRequest) returns (AdminAssignment) {
+      option (qrdb.v1.permission) = "roles:assign";
+  }
+  // GetAdminAssignment mirrors REST GET /api/v1/admin/assignments/{assignment_id} and takes its roles:read grant.
+  rpc GetAdminAssignment(GetAdminAssignmentRequest) returns (AdminAssignment) {
+      option (qrdb.v1.permission) = "roles:read";
+  }
+  // UpdateAdminAssignment mirrors REST PUT /api/v1/admin/assignments/{assignment_id} and takes its roles:assign grant.
+  rpc UpdateAdminAssignment(UpdateAdminAssignmentRequest) returns (AdminAssignment) {
+      option (qrdb.v1.permission) = "roles:assign";
+  }
+  // DeleteAdminAssignment mirrors REST DELETE /api/v1/admin/assignments/{assignment_id} and takes its roles:unassign grant.
+  rpc DeleteAdminAssignment(DeleteAdminAssignmentRequest) returns (DeleteAdminAssignmentResponse) {
+      option (qrdb.v1.permission) = "roles:unassign";
+  }
+  // ListAdminAssignments mirrors REST GET /api/v1/admin/assignments/ and takes its roles:list grant.
+  rpc ListAdminAssignments(ListAdminAssignmentsRequest) returns (AdminAssignmentList) {
+      option (qrdb.v1.permission) = "roles:list";
+  }
   // CheckAdminPermission carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
   rpc CheckAdminPermission(CheckAdminPermissionRequest) returns (CheckAdminPermissionResponse);
   // StartImpersonation mirrors REST POST /api/v1/admin/impersonation/start and takes its users:update grant.
@@ -192,21 +202,21 @@ service IAMService {
   rpc GetActiveImpersonations(GetActiveImpersonationsRequest) returns (ImpersonationSessionList);
 
   // GDPR Consent Management
-  // GrantConsent mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent and takes its tenants:create grant.
+  // GrantConsent mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent and takes its users:update grant.
   rpc GrantConsent(GrantConsentRequest) returns (Consent) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "users:update";
   }
-  // WithdrawConsent mirrors REST PUT /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}/withdraw and takes its tenants:create grant.
+  // WithdrawConsent mirrors REST PUT /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}/withdraw and takes its users:update grant.
   rpc WithdrawConsent(WithdrawConsentRequest) returns (WithdrawConsentResponse) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "users:update";
   }
-  // GetConsent mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose} and takes its tenants:read grant.
+  // GetConsent mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose} and takes its users:read grant.
   rpc GetConsent(GetConsentRequest) returns (Consent) {
-      option (qrdb.v1.permission) = "tenants:read";
+      option (qrdb.v1.permission) = "users:read";
   }
-  // ListUserConsents mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents and takes its tenants:read grant.
+  // ListUserConsents mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents and takes its users:read grant.
   rpc ListUserConsents(ListUserConsentsRequest) returns (ConsentList) {
-      option (qrdb.v1.permission) = "tenants:read";
+      option (qrdb.v1.permission) = "users:read";
   }
 
   // GDPR Data Export
@@ -217,9 +227,9 @@ service IAMService {
   rpc GenerateExport(GenerateExportRequest) returns (UserDataExport);
 
   // GDPR Data Deletion
-  // RequestDeletion mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion and takes its tenants:create grant.
+  // RequestDeletion mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion and takes its users:delete grant.
   rpc RequestDeletion(RequestDeletionRequest) returns (DataDeletionRequest) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "users:delete";
   }
   // CancelDeletion carries no permission option: its handler looks the deletion request up by ID with no tenant check, so it stays default-denied.
   rpc CancelDeletion(CancelDeletionRequest) returns (CancelDeletionResponse);
@@ -300,7 +310,7 @@ service FederationService {
       option (qrdb.v1.permission) = "tenants:delete";
   }
   rpc GetUserLinks(GetUserLinksRequest) returns (GetUserLinksResponse) {
-      option (qrdb.v1.permission) = "tenants:read";
+      option (qrdb.v1.permission) = "users:read";
   }
 }
 

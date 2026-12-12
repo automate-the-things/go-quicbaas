@@ -10,6 +10,13 @@
 #                                  for cli-N one line ^(TestA|TestB|...)$ of
 #                                  the Test funcs in that shard's cli files;
 #                                  for every other shard nothing
+#   shard_packages.sh --files SHARD
+#                                  print the test files of test/integration/cli
+#                                  that cli shard SHARD runs, one per line; for
+#                                  every other shard nothing
+#   shard_packages.sh --excluded   print the test files of test/integration/cli
+#                                  that no cli shard runs (cli_excluded), one
+#                                  per line
 #
 # The shards split the suite so each fits its own job limit (#3002):
 #   cli-1, cli-2, cli-3  the package ending /test/integration/cli, each running
@@ -27,7 +34,8 @@
 # a renamed package must not leave a green shard that ran nothing. Likewise
 # --run exits 1 when a listed cli file is missing or a cli shard's files hold
 # no Test func. test/buildgates/cli_shards_test.go checks that every cli Test
-# func falls in exactly one cli shard.
+# func falls in exactly one cli shard, and that every cli test FILE is listed
+# in exactly one cli shard's cli_files or named in cli_excluded.
 #
 # Run by the integration-test service (docker-compose.integration.yml) and by
 # run_packages.sh with QUICBAAS_TEST_SHARD; tested by shard_packages_test.sh and
@@ -37,7 +45,7 @@ set -eu
 SHARDS='cli-1 cli-2 cli-3 iam core secrets rest1 rest2'
 
 usage() {
-	echo "usage: shard_packages.sh SHARD < packages | shard_packages.sh --list | shard_packages.sh --run SHARD" >&2
+	echo "usage: shard_packages.sh SHARD < packages | shard_packages.sh --list | shard_packages.sh --run SHARD | shard_packages.sh --files SHARD | shard_packages.sh --excluded" >&2
 	echo "shards: $SHARDS (empty: every package)" >&2
 }
 
@@ -47,22 +55,25 @@ unknown() {
 }
 
 # cli_files prints the test files of test/integration/cli that cli shard $1
-# runs. Every file with exactly the integration build tag is in one list.
+# runs. A file with exactly the integration build tag is in one list; every
+# other cli test file is in cli_excluded.
 cli_files() {
 	case "$1" in
 	cli-1)
 		echo account_test.go attestation_measured_launch_test.go attestation_verifier_test.go \
 			barrier_start_config_test.go ca_test.go call_deadline_test.go \
-			ceremony_test.go cli_e2e_test.go credential_probe_test.go \
-			crypto_test.go fleet_test.go iam_audit_test.go \
+			ceremony_test.go cli_e2e_test.go command_output_test.go \
+			credential_probe_test.go \
+			crypto_test.go fleet_placement_consent_test.go fleet_test.go \
+			iam_audit_test.go \
 			iam_federation_test.go iam_tenant_test.go \
 			runner_admin_cert_test.go runner_trust_paths_test.go \
-			scheduler_test.go vector_test.go
+			scheduler_test.go session_token_write_test.go vector_test.go
 		;;
 	cli-2)
 		echo backup_test.go cache_test.go credential_test.go data_test.go \
-			iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
-			iam_invite_test.go kms_test.go rag_test.go registry_test.go
+			dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
+			iam_invite_test.go iam_user_ids_test.go kms_test.go rag_test.go registry_test.go
 		;;
 	cli-3)
 		echo barrier_ports_test.go barrier_test.go cluster_ops_test.go iam_mfa_test.go \
@@ -74,6 +85,20 @@ cli_files() {
 	esac
 }
 
+# cli_excluded prints the test files of test/integration/cli that no cli shard
+# runs. No CI job runs them, and none is added; each needs an Ollama model
+# backend:
+#   embedding_test.go, ollama_test.go  build tag `integration && ollama`;
+#       `ollama` is in no Makefile tag set, so they compile only on demand:
+#       go test -tags 'integration ollama' ./test/integration/cli/
+#   orchestrator_inference_ollama_test.go  build tag `integration && rag`;
+#       it compiles in every cli shard (rag is an integration build tag) but
+#       no -run pattern selects it; run on demand by
+#       make integration-test-orchestrator
+cli_excluded() {
+	echo embedding_test.go ollama_test.go orchestrator_inference_ollama_test.go
+}
+
 if [ $# -lt 1 ]; then
 	usage
 	exit 2
@@ -83,6 +108,29 @@ shard=$1
 
 if [ "$shard" = --list ]; then
 	echo "$SHARDS"
+	exit 0
+fi
+
+if [ "$shard" = --excluded ]; then
+	for f in $(cli_excluded); do
+		echo "$f"
+	done
+	exit 0
+fi
+
+if [ "$shard" = --files ]; then
+	if [ $# -lt 2 ]; then
+		usage
+		exit 2
+	fi
+	case "$2" in
+	'' | iam | core | secrets | rest1 | rest2) exit 0 ;;
+	cli-1 | cli-2 | cli-3) ;;
+	*) unknown "$2" ;;
+	esac
+	for f in $(cli_files "$2"); do
+		echo "$f"
+	done
 	exit 0
 fi
 

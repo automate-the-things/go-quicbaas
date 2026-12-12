@@ -3578,8 +3578,10 @@ func (k *kmsServiceImpl) ClearDEKSafety(ctx context.Context, req *ClearDEKSafety
 	}, nil
 }
 
-// StartReencryption starts a background re-encryption process.
-// This operation runs asynchronously and can be tracked using GetReencryptionProgress.
+// StartReencryption validates the request and the caller's tenant, then refuses
+// with ErrNotImplemented: re-encryption of existing ciphertext under a new key
+// version is not implemented, so no operation is started and progress is never
+// reported.
 func (k *kmsServiceImpl) StartReencryption(ctx context.Context, req *StartReencryptionRequest) (*StartReencryptionResponse, error) {
 	if req == nil {
 		return nil, NewError(errors.ErrInvalidInput, "kms.StartReencryption", "request is nil")
@@ -3596,181 +3598,12 @@ func (k *kmsServiceImpl) StartReencryption(ctx context.Context, req *StartReencr
 		return nil, NewError(errors.ErrInvalidInput, "kms.StartReencryption", "to_version must be greater than from_version")
 	}
 
-	// The operation covers only the caller's tenant's keys.
-	tenantID, err := prepareTenantContext(ctx)
-	if err != nil {
+	// The operation is scoped to the caller's tenant.
+	if _, err := prepareTenantContext(ctx); err != nil {
 		return nil, err
 	}
 
-	// Check if re-encryption is already in progress
-	k.reencryptionState.mu.Lock()
-	if k.reencryptionState.inProgress {
-		k.reencryptionState.mu.Unlock()
-		return nil, NewError(errors.ErrConflict, "kms.StartReencryption", "re-encryption is already in progress")
-	}
-
-	// Generate operation ID
-	operationID := fmt.Sprintf("reencrypt-%d", time.Now().UnixNano())
-	startedAt := time.Now()
-
-	// Count total keys to re-encrypt
-	keys, err := k.kmsManager.ListKeys(ctx, tenantListPrefix(tenantID))
-	if err != nil {
-		k.reencryptionState.mu.Unlock()
-		return nil, WrapError(err, errors.ErrInternal, "kms.StartReencryption", "failed to list keys for re-encryption")
-	}
-	totalKeys := uint64(len(keys))
-
-	// Set default batch size and concurrency
-	batchSize := req.BatchSize
-	if batchSize <= 0 {
-		batchSize = 100
-	}
-	concurrency := req.Concurrency
-	if concurrency <= 0 {
-		concurrency = 4
-	}
-
-	// Estimate completion time based on total keys and batch size
-	estimatedSeconds := float64(totalKeys) / float64(batchSize*concurrency)
-	if estimatedSeconds < 60 {
-		estimatedSeconds = 60 // Minimum 1 minute estimate
-	}
-	estimatedCompletion := startedAt.Add(time.Duration(estimatedSeconds) * time.Second)
-
-	// Create cancellation context for the re-encryption operation
-	reencryptCtx, cancelFunc := context.WithCancel(context.WithoutCancel(ctx)) // #nosec G118 -- cancelFunc stored in reencryptionState, called on cancellation
-
-	// Initialize re-encryption state
-	k.reencryptionState.tenantID = tenantID
-	k.reencryptionState.operationID = operationID
-	k.reencryptionState.inProgress = true
-	k.reencryptionState.status = "running"
-	k.reencryptionState.startedAt = startedAt
-	k.reencryptionState.estimatedCompletion = estimatedCompletion
-	k.reencryptionState.totalKeys = totalKeys
-	k.reencryptionState.processedKeys.Store(0)
-	k.reencryptionState.failedKeys.Store(0)
-	k.reencryptionState.errorMessage = ""
-	k.reencryptionState.cancelFunc = cancelFunc
-	k.reencryptionState.mu.Unlock()
-
-	// Start background re-encryption goroutine
-	go k.runReencryption(reencryptCtx, req, keys)
-
-	if k.logger != nil {
-		k.logger.WithFields(map[string]interface{}{
-			"operation_id":         operationID,
-			"from_version":         req.FromVersion,
-			"to_version":           req.ToVersion,
-			"total_keys":           totalKeys,
-			"batch_size":           batchSize,
-			"concurrency":          concurrency,
-			"estimated_completion": estimatedCompletion,
-		}).Info("Started re-encryption operation")
-	}
-
-	return &StartReencryptionResponse{
-		OperationID:         operationID,
-		Started:             true,
-		StartedAt:           startedAt,
-		TotalEntities:       int64(len(keys)),
-		EstimatedCompletion: estimatedCompletion,
-	}, nil
-}
-
-// runReencryption performs the actual re-encryption work in a background goroutine.
-func (k *kmsServiceImpl) runReencryption(ctx context.Context, req *StartReencryptionRequest, keys []interface{}) {
-	defer func() {
-		// Ensure we mark re-encryption as complete on exit
-		k.reencryptionState.mu.Lock()
-		if k.reencryptionState.status == "running" {
-			if k.reencryptionState.failedKeys.Load() > 0 {
-				k.reencryptionState.status = "completed_with_errors"
-			} else {
-				k.reencryptionState.status = "completed"
-			}
-		}
-		k.reencryptionState.inProgress = false
-		k.reencryptionState.mu.Unlock()
-	}()
-
-	batchSize := req.BatchSize
-	if batchSize <= 0 {
-		batchSize = 100
-	}
-
-	throttleRate := req.ThrottleRate
-	var throttleDelay time.Duration
-	if throttleRate > 0 {
-		throttleDelay = time.Second / time.Duration(throttleRate)
-	}
-
-	// Process keys in batches
-	for i := 0; i < len(keys); i += batchSize {
-		// Check for cancellation
-		select {
-		case <-ctx.Done():
-			k.reencryptionState.mu.Lock()
-			k.reencryptionState.status = "cancelled"
-			k.reencryptionState.errorMessage = "re-encryption was cancelled"
-			k.reencryptionState.mu.Unlock()
-			if k.logger != nil {
-				k.logger.Info("Re-encryption operation cancelled")
-			}
-			return
-		default:
-		}
-
-		// Calculate batch end index
-		end := i + batchSize
-		if end > len(keys) {
-			end = len(keys)
-		}
-
-		// Process batch
-		for j := i; j < end; j++ {
-			// Apply throttling if configured
-			if throttleDelay > 0 {
-				select {
-				case <-time.After(throttleDelay):
-				case <-ctx.Done():
-					k.reencryptionState.mu.Lock()
-					k.reencryptionState.status = "cancelled"
-					k.reencryptionState.errorMessage = "re-encryption was cancelled"
-					k.reencryptionState.mu.Unlock()
-					return
-				}
-			}
-
-			// Check for cancellation within batch
-			select {
-			case <-ctx.Done():
-				k.reencryptionState.mu.Lock()
-				k.reencryptionState.status = "cancelled"
-				k.reencryptionState.errorMessage = "re-encryption was cancelled"
-				k.reencryptionState.mu.Unlock()
-				return
-			default:
-			}
-
-			// Perform re-encryption for this key
-			// In a real implementation, this would:
-			// 1. Read data encrypted with old key version
-			// 2. Decrypt with old key
-			// 3. Re-encrypt with new key version
-			// 4. Store the re-encrypted data
-			k.reencryptionState.processedKeys.Add(1)
-		}
-	}
-
-	if k.logger != nil {
-		k.logger.WithFields(map[string]interface{}{
-			"operation_id":   k.reencryptionState.operationID,
-			"processed_keys": k.reencryptionState.processedKeys.Load(),
-			"failed_keys":    k.reencryptionState.failedKeys.Load(),
-		}).Info("Re-encryption operation completed")
-	}
+	return nil, NewError(errors.ErrNotImplemented, "kms.StartReencryption", "re-encryption of existing ciphertext is not implemented; no data was rewritten and the old version must not be retired on this basis")
 }
 
 // GetReencryptionProgress returns the current progress of the re-encryption operation.
@@ -3820,7 +3653,13 @@ func (k *kmsServiceImpl) GetReencryptionProgress(ctx context.Context, req *GetRe
 		progress.EstimatedCompletion = &estimatedCompletion
 	}
 
+	var path string
+	if req != nil {
+		path = req.Path
+	}
 	return &GetReencryptionProgressResponse{
+		Path:      path,
+		Status:    progress.Status,
 		Progress:  progress,
 		Timestamp: time.Now(),
 	}, nil

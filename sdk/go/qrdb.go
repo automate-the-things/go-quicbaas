@@ -57,6 +57,40 @@ type QRDBTransport = qrdbtransport.Transport
 // QRDBKVClient is a re-export of the qrdb KVClient interface.
 type QRDBKVClient = qrdbtransport.KVClient
 
+// QRDBGuardedKVClient is a re-export of the qrdb GuardedKVClient interface:
+// a KVClient that also offers PutIfAbsent, decided by the store.
+type QRDBGuardedKVClient = qrdbtransport.GuardedKVClient
+
+// QRDBCreateIfAbsent writes value under key only when the key is absent and
+// reports whether this call wrote it. created is true when this call stored
+// the value; false with a nil error means the key already existed and was
+// left as it was.
+//
+// The decision is made atomically by the store (in its state machine), so it
+// holds for every client across processes and nodes; it is never emulated by
+// Exists then Put. The call takes the kv put permission and passes the same
+// tenant guard as Put.
+//
+// kv is whatever QRDBData().KV() returns: the embedded seam, gRPC and Unix,
+// with or without an auth token, all carry the store-decided call. On REST,
+// QUIC and MCP the go-quicbaas server does not serve the call yet (issue
+// #3064). A kv without the store-decided call yields an Unimplemented error;
+// a nil kv or an empty key yields an InvalidInput error.
+func QRDBCreateIfAbsent(ctx context.Context, kv QRDBKVClient, key string, value []byte) (created bool, err error) {
+	if kv == nil {
+		return false, sdkerrors.NewInvalidInput("QRDBCreateIfAbsent", "kv client is nil")
+	}
+	if key == "" {
+		return false, sdkerrors.NewInvalidInput("QRDBCreateIfAbsent", "key is empty")
+	}
+	guarded, ok := kv.(QRDBGuardedKVClient)
+	if !ok {
+		return false, sdkerrors.NewUnimplemented("QRDBCreateIfAbsent",
+			"kv client does not offer the store-decided PutIfAbsent call")
+	}
+	return guarded.PutIfAbsent(ctx, key, value)
+}
+
 // QRDBAdminClient is a re-export of the qrdb AdminClient interface.
 type QRDBAdminClient = qrdbtransport.AdminClient
 
@@ -189,6 +223,36 @@ type QRDBListEmbeddingModelsResponse = qrdbtransport.ListEmbeddingModelsResponse
 
 // QRDBEmbeddingModelInfo is a re-export of the qrdb EmbeddingModelInfo type.
 type QRDBEmbeddingModelInfo = qrdbtransport.EmbeddingModelInfo
+
+// QRDBTenantDEKRequest is a re-export of the qrdb TenantDEKRequest type.
+type QRDBTenantDEKRequest = qrdbtransport.TenantDEKRequest
+
+// QRDBTenantDEKRetireRequest is a re-export of the qrdb TenantDEKRetireRequest type.
+type QRDBTenantDEKRetireRequest = qrdbtransport.TenantDEKRetireRequest
+
+// QRDBTenantDEKVersion is a re-export of the qrdb TenantDEKVersion type.
+type QRDBTenantDEKVersion = qrdbtransport.TenantDEKVersion
+
+// QRDBTenantDEKStatusResponse is a re-export of the qrdb TenantDEKStatusResponse type.
+type QRDBTenantDEKStatusResponse = qrdbtransport.TenantDEKStatusResponse
+
+// QRDBTenantDEKEncryptRequest is a re-export of the qrdb TenantDEKEncryptRequest type.
+type QRDBTenantDEKEncryptRequest = qrdbtransport.TenantDEKEncryptRequest
+
+// QRDBTenantDEKEncryptResponse is a re-export of the qrdb TenantDEKEncryptResponse type.
+type QRDBTenantDEKEncryptResponse = qrdbtransport.TenantDEKEncryptResponse
+
+// QRDBTenantDEKDecryptRequest is a re-export of the qrdb TenantDEKDecryptRequest type.
+type QRDBTenantDEKDecryptRequest = qrdbtransport.TenantDEKDecryptRequest
+
+// QRDBTenantDEKDecryptResponse is a re-export of the qrdb TenantDEKDecryptResponse type.
+type QRDBTenantDEKDecryptResponse = qrdbtransport.TenantDEKDecryptResponse
+
+// QRDBTenantDEKRewrapRequest is a re-export of the qrdb TenantDEKRewrapRequest type.
+type QRDBTenantDEKRewrapRequest = qrdbtransport.TenantDEKRewrapRequest
+
+// QRDBTenantDEKRewrapResponse is a re-export of the qrdb TenantDEKRewrapResponse type.
+type QRDBTenantDEKRewrapResponse = qrdbtransport.TenantDEKRewrapResponse
 
 // QRDBIndexClient is a re-export of the qrdb IndexClient interface.
 type QRDBIndexClient = qrdbtransport.IndexClient
@@ -587,6 +651,18 @@ type qrdbState struct {
 	once   sync.Once
 	client *qrdbsdk.Client
 	err    error
+	// transport is the network transport buildQRDBClient built client
+	// over; nil on the embedded path and for an injected client.
+	// go-qrdb's Client does not expose its transport, so it is kept here
+	// for the bearer client.
+	transport qrdbtransport.Transport
+	// bearer is a second client over transport, wrapped in
+	// qrdbBearerTransport, that the cluster and membership accessors use
+	// when a WithAuthToken bearer must ride gRPC metadata. It is built
+	// lazily and never closed itself: closing client closes transport.
+	bearerOnce sync.Once
+	bearer     *qrdbsdk.Client
+	bearerErr  error
 	// closed is set by Close; every qrdb accessor and the embedded
 	// time-series readers refuse once it is.
 	closed atomic.Bool
@@ -683,8 +759,8 @@ func (c *client) QRDBBackup() (QRDBBackupClient, error) {
 //     client configured with credentials gets Unimplemented instead of clients
 //     that would fail authentication. Without credentials the calls go out
 //     as go-qrdb makes them.
-//   - Embedded: Membership uses the supplied Admin servicer. Rebalance is nil,
-//     because QRDBEmbeddedServicers has no rebalance servicer.
+//   - Embedded: Membership uses the supplied Admin servicer. Rebalance is nil
+//     unless QRDBEmbeddedServicers.Rebalance is set.
 //
 // On any transport, Rebalance is nil when the transport has no rebalance
 // service.
@@ -710,10 +786,10 @@ func (c *client) QRDBCluster() (*qrdbcluster.Clients, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !network {
-		// The embedded transport implements RebalanceClient, but
-		// QRDBEmbeddedServicers has no rebalance servicer, so every call
-		// would fail with a nil-service error. Report it as absent.
+	if !network && c.opts.embeddedQRDB.Rebalance == nil {
+		// The embedded transport implements RebalanceClient, but without
+		// QRDBEmbeddedServicers.Rebalance every call would fail with a
+		// nil-service error. Report it as absent.
 		cl.Rebalance = nil
 	}
 	return cl, nil
@@ -830,7 +906,33 @@ func (c *client) buildQRDBClient() (*qrdbsdk.Client, error) {
 			return nil, connErr
 		}
 	}
-	return qrdbsdk.NewClient(t)
+	qc, err := qrdbsdk.NewClient(t)
+	if err != nil {
+		return nil, err
+	}
+	c.qrdb.transport = t
+	return qc, nil
+}
+
+// qrdbBearerClient returns the qrdb client whose every call carries the
+// WithAuthToken bearer as gRPC authorization metadata, built once over the
+// main client's transport. Only the gRPC and Unix sub-clients may use it.
+func (c *client) qrdbBearerClient(op string) (*QRDBClient, error) {
+	if _, err := c.qrdbClient(); err != nil {
+		return nil, err
+	}
+	c.qrdb.bearerOnce.Do(func() {
+		if c.qrdb.transport == nil {
+			c.qrdb.bearerErr = sdkerrors.NewInvalidInput(op,
+				"the qrdb sub-client has no network transport to carry the WithAuthToken bearer")
+			return
+		}
+		c.qrdb.bearer, c.qrdb.bearerErr = qrdbsdk.NewClient(&qrdbBearerTransport{
+			inner:  c.qrdb.transport,
+			bearer: "Bearer " + c.opts.authToken,
+		})
+	})
+	return c.qrdb.bearer, c.qrdb.bearerErr
 }
 
 // buildQRDBTransport constructs the go-qrdb transport that matches the active
@@ -1006,6 +1108,9 @@ func (c *client) buildQRDBEmbeddedClient() (*qrdbsdk.Client, error) {
 	if s.Credential != nil {
 		embOpts = append(embOpts, qrdbembedded.WithCredentialService(s.Credential))
 	}
+	if s.DEK != nil {
+		embOpts = append(embOpts, qrdbembedded.WithDEKService(s.DEK))
+	}
 	if s.Tenant != nil {
 		embOpts = append(embOpts, qrdbembedded.WithTenantService(s.Tenant))
 	}
@@ -1024,6 +1129,9 @@ func (c *client) buildQRDBEmbeddedClient() (*qrdbsdk.Client, error) {
 	if s.User != nil {
 		embOpts = append(embOpts, qrdbembedded.WithUserService(s.User))
 	}
+	if s.Role != nil {
+		embOpts = append(embOpts, qrdbembedded.WithRoleService(s.Role))
+	}
 	if s.Embedding != nil {
 		embOpts = append(embOpts, qrdbembedded.WithEmbeddingService(s.Embedding))
 	}
@@ -1035,6 +1143,18 @@ func (c *client) buildQRDBEmbeddedClient() (*qrdbsdk.Client, error) {
 	}
 	if s.Audit != nil {
 		embOpts = append(embOpts, qrdbembedded.WithAuditLogger(s.Audit))
+	}
+	if s.Rebalance != nil {
+		embOpts = append(embOpts, qrdbembedded.WithRebalanceService(s.Rebalance))
+	}
+	if s.Lease != nil {
+		embOpts = append(embOpts, qrdbembedded.WithLeaseService(s.Lease))
+	}
+	if s.Watch != nil {
+		embOpts = append(embOpts, qrdbembedded.WithWatchService(s.Watch))
+	}
+	if s.MVCC != nil {
+		embOpts = append(embOpts, qrdbembedded.WithMVCCService(s.MVCC))
 	}
 
 	t, err := qrdbembedded.New(s.KV, s.Admin, embOpts...)

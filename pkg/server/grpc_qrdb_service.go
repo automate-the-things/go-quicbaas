@@ -119,6 +119,10 @@ func (s *Server) buildQRDBRegisterOptions() []qrdbsdk.GRPCRegisterOption {
 		// The backup proxy resolves the node's own backup service per call, the one the node's TCP
 		// transports already serve, so the Unix socket and sealed-window servers carry the same backup surface.
 		qrdbgrpc.WithRegisterBackupService(newQRDBBackupServicerProxy(s)),
+		// The DEK proxy resolves the node's tenant DEK keyring service per
+		// call, so the TenantDEK RPCs serve once the node is unsealed and fail
+		// closed while it is absent or sealed.
+		qrdbgrpc.WithRegisterDEKService(newQRDBDEKServicerProxy(s)),
 		// The time-series registry backs the qrdb.v1 time-series RPCs that
 		// the SDK's Search().QRDBTimeSeries() calls. go-qrdb's handler
 		// resolves each RPC's servicer per (tenant, database) through it, as

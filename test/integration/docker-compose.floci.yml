@@ -37,7 +37,7 @@ services:
 
   # Fake GCS Server - Google Cloud Storage emulator
   fake-gcs-server:
-    image: fsouza/fake-gcs-server:latest
+    image: fsouza/fake-gcs-server:1.56.1@sha256:797ce226d62f947c009dc40246b30cfb456b8473d8241407f9d6f2c04e4d69ef
     ports:
       - "4443"
     command: ["-scheme", "http", "-port", "4443", "-external-url", "http://localhost:4443"]
@@ -51,7 +51,7 @@ services:
 
   # Azurite - Azure Storage emulator (Blob, Queue, Table)
   azurite:
-    image: mcr.microsoft.com/azure-storage/azurite:latest
+    image: mcr.microsoft.com/azure-storage/azurite:3.38.0@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec
     ports:
       - "10000"  # Blob service
       - "10001"  # Queue service

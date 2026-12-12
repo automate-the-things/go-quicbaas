@@ -50,8 +50,8 @@ type ClusterManagementService interface {
 	// QRDBCluster returns go-qrdb's cluster membership and rebalance
 	// clients. The caller's bearer rides each call over gRPC and Unix;
 	// with credentials set, REST, QUIC and MCP get Unimplemented. Rebalance
-	// is nil when the transport has no rebalance service (always on the
-	// embedded transport).
+	// is nil when the transport has no rebalance service (on the embedded
+	// transport unless QRDBEmbeddedServicers.Rebalance is set).
 	QRDBCluster() (*qrdbcluster.Clients, error)
 }
 
@@ -81,6 +81,11 @@ type SecurityService interface {
 	DynamicSecrets() DynamicSecretsClient
 	RBAC() RBACClient
 	SealStore() (QRDBSealStoreClient, error)
+
+	// TenantDEK exposes go-qrdb's per-tenant DEK keyring for the caller's
+	// tenant (status, rotate, retire, encrypt, decrypt, rewrap). Key
+	// material never leaves the server.
+	TenantDEK() (QRDBDEKClient, error)
 
 	// ACME exposes server-side challenge verifiers and the ACME protocol
 	// client (RFC 8555 + ARI + cross-sign + TPM enrollment).
@@ -477,6 +482,14 @@ func (c *client) credentialClient() (QRDBCredentialClient, error) {
 // SecurityService.QRDBAudit.
 func (s *securityService) QRDBAudit() (QRDBAuditClient, error) {
 	return s.c.qrdbAudit()
+}
+
+// TenantDEK returns the QRDB per-tenant DEK keyring client for the
+// caller's tenant. Every call carries the configured bearer, and an
+// embedded client binds the tenant named by WithTenant (see
+// client.qrdbTenantDEK).
+func (s *securityService) TenantDEK() (QRDBDEKClient, error) {
+	return s.c.qrdbTenantDEK()
 }
 
 // SecretResolver returns the unified secret resolver registry injected via
