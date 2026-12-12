@@ -51,6 +51,7 @@ type ToolRegistry struct {
 	// is online; nil during early boot and unit tests, in which case the
 	// barrier dispatcher returns BarrierServiceUnavailableError.
 	barrierSvc service.BarrierServicer
+
 	// ceremonySvc backs every quicbaas_ceremony_* tool. Wired
 	// post-construction via SetCeremonyService once the qrdb SDK
 	// CeremonyClient is online; nil during early boot and unit tests, in

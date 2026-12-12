@@ -73,16 +73,6 @@ type XKMSBackend struct {
 }
 
 // XKMSBackendConfig configures the XKMSBackend.
-// symmetricKeyType is the KeyType every symmetric key is generated and
-// addressed under. go-xkms's symmetric provider lists only "secret" keys as
-// symmetric, with their stored Exportable flag, and skips a symmetric key of
-// any other type, so go-xkms could neither list nor export it (#1768).
-const symmetricKeyType = kctypes.KeyTypeSecret
-
-// symmetricKeyTypeSegment is symmetricKeyType as the type segment of a
-// go-xkms kid ("backend:type:algo:keyname").
-var symmetricKeyTypeSegment = strings.ToLower(symmetricKeyType.String())
-
 type XKMSBackendConfig struct {
 	// BackendType is the type of go-xkms backend to use.
 	// Use config.BackendType constants (e.g., config.BackendTypeSoftware).
@@ -261,8 +251,7 @@ func (kb *XKMSBackend) CreateKey(ctx context.Context, attrs *kctypes.KeyAttribut
 
 	// Generate key using go-xkms
 	if isSymmetric {
-		// Generate symmetric key under the type every lookup here addresses.
-		xattrs.KeyType = symmetricKeyType
+		// Generate symmetric key
 		_, err := xkms.GenerateSymmetricKey(ctx, string(kb.backendType), &xattrs)
 		if err != nil {
 			return nil, api.NewSymmetricKeyGenerationError("XKMSBackend.CreateKey", err)
@@ -320,11 +309,8 @@ func (kb *XKMSBackend) ImportKey(ctx context.Context, keyID string, material []b
 		return nil, ErrKeyMaterialEmpty
 	}
 
-	// Build key attributes for the imported key. go-xkms records Exportable
-	// from these attributes at import and enforces it on export, so the flag
-	// has to reach it here; the metadata below only mirrors it (#1779).
+	// Build key attributes for the imported key
 	attrs := kb.xkmsKeyAttributes(keyID, algorithm)
-	attrs.Exportable = options["exportable"] == true
 	if err := kb.checkXKMSKeyStorage(attrs); err != nil {
 		return nil, err
 	}
@@ -353,18 +339,22 @@ func (kb *XKMSBackend) ImportKey(ctx context.Context, keyID string, material []b
 	// Build metadata
 	now := time.Now()
 	meta := &KeyMetadata{
-		KeyID:      keyID,
-		Algorithm:  algorithm,
-		State:      KeyStateEnabled,
-		Version:    1,
-		Exportable: attrs.Exportable,
-		Created:    now,
-		Updated:    now,
+		KeyID:     keyID,
+		Algorithm: algorithm,
+		State:     KeyStateEnabled,
+		Version:   1,
+		Created:   now,
+		Updated:   now,
 	}
 
 	// Extract options if provided
-	if desc, ok := options["description"].(string); ok {
-		meta.Description = desc
+	if options != nil {
+		if desc, ok := options["description"].(string); ok {
+			meta.Description = desc
+		}
+		if exp, ok := options["exportable"].(bool); ok {
+			meta.Exportable = exp
+		}
 	}
 
 	// Cache metadata
@@ -749,8 +739,8 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 	// Calculate new version
 	oldVersion := meta.Version
 	newVersion := oldVersion + 1
-	// The candidate is checked against the storage limits before it is
-	// generated, so a name too long to store is refused as such.
+
+	// Build attributes for the new versioned key
 	versionedKeyID := kb.buildVersionedKeyID(keyID, newVersion)
 	if err := checkXKMSKeyName(versionedKeyID); err != nil {
 		return nil, err
@@ -820,8 +810,15 @@ func (kb *XKMSBackend) buildVersionedKeyID(keyID string, version int) string {
 // returns ErrKeyNotFound when the key is not owned, and an ownership read
 // error unchanged.
 func (kb *XKMSBackend) checkOwnedXKMSKey(ctx context.Context, keyID, algorithm string) error {
-	_, err := kb.ownedXKMSKeyAttrs(ctx, keyID, algorithm, "")
-	return err
+	attrs := kb.xkmsKeyAttributes(keyID, algorithm)
+	owned, err := kb.ownsXKMSKey(ctx, attrs.CN, kb.xkmsKeyIdentity(attrs), kb.isSymmetricAlgorithm(algorithm))
+	if err != nil {
+		return err
+	}
+	if !owned {
+		return ErrKeyNotFound
+	}
+	return nil
 }
 
 // checkOwnedXKMSKeyVersion refuses version of keyID unless this backend wrote
@@ -832,42 +829,15 @@ func (kb *XKMSBackend) checkOwnedXKMSKey(ctx context.Context, keyID, algorithm s
 // returns ErrKeyNotFound when the version is not owned, and an ownership read
 // error unchanged.
 func (kb *XKMSBackend) checkOwnedXKMSKeyVersion(ctx context.Context, keyID string, version int, algorithm string) error {
-	_, err := kb.ownedXKMSKeyAttrs(ctx, kb.buildVersionedKeyID(keyID, version), algorithm, keyID)
-	return err
-}
-
-// ownedXKMSKeyAttrs returns the attributes of the identity this backend owns
-// for keyID, as a standalone key when parent is empty or as parent's version.
-// It returns ErrKeyNotFound when the identity is not owned.
-func (kb *XKMSBackend) ownedXKMSKeyAttrs(ctx context.Context, keyID, algorithm, parent string) (*kctypes.KeyAttributes, error) {
-	attrs := kb.xkmsKeyAttributes(keyID, algorithm)
-	owned, err := kb.ownsXKMSKeyAs(ctx, attrs.CN, kb.xkmsKeyIdentity(attrs), kb.isSymmetricAlgorithm(algorithm), parent)
+	attrs := kb.xkmsKeyAttributes(kb.buildVersionedKeyID(keyID, version), algorithm)
+	owned, err := kb.ownsXKMSKeyAs(ctx, attrs.CN, kb.xkmsKeyIdentity(attrs), kb.isSymmetricAlgorithm(algorithm), keyID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !owned {
-		return nil, ErrKeyNotFound
+		return ErrKeyNotFound
 	}
-	return attrs, nil
-}
-
-// symmetricKidFor returns the go-xkms key ID that encrypts and decrypts
-// actualKeyID, keyID itself or one of its versions. A literal name resolves
-// to its kid; an encoded name uses the identity its ownership record vouches
-// for.
-func (kb *XKMSBackend) symmetricKidFor(ctx context.Context, keyID, actualKeyID, algorithm string) (string, error) {
-	if _, encoded := decodeXKMSKeyName(xkmsKeyName(actualKeyID)); !encoded {
-		return kb.buildFullKeyID(actualKeyID, algorithm), nil
-	}
-	parent := ""
-	if actualKeyID != keyID {
-		parent = keyID
-	}
-	attrs, err := kb.ownedXKMSKeyAttrs(ctx, actualKeyID, algorithm, parent)
-	if err != nil {
-		return "", err
-	}
-	return kb.xkmsKeyIdentity(attrs), nil
+	return nil
 }
 
 // deleteXKMSKeyVersions deletes the rotated versions of keyID (2, 3, ...)
@@ -989,21 +959,7 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 	// key ID format validation issues with algorithms like ChaCha20-Poly1305
 	var attrs *kctypes.KeyAttributes
 	if meta != nil && meta.Algorithm != "" {
-		// The identity the key's record vouches for.
-		owned, err := kb.ownedXKMSKeyAttrs(ctx, keyID, meta.Algorithm, "")
-		if err != nil {
-			if exists && stderrors.Is(err, ErrKeyNotFound) {
-				kb.mu.Lock()
-				delete(kb.metadata, keyID)
-				kb.mu.Unlock()
-				// No material is deleted. A record left by an earlier delete
-				// whose release failed is dropped once its material is
-				// confirmed absent, so that retry still completes.
-				return kb.releaseStaleXKMSKeyRecords(ctx, keyID)
-			}
-			return fmt.Errorf("XKMSBackend.DeleteKey: %w", err)
-		}
-		attrs = owned
+		attrs = kb.xkmsKeyAttributes(keyID, meta.Algorithm)
 	} else {
 		// No algorithm is known. An encoded name is deleted only under the
 		// identity its record vouches for, so with none known there is no
@@ -1014,7 +970,7 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 		attrs = &kctypes.KeyAttributes{
 			CN:                 xkmsKeyName(keyID),
 			StoreType:          kctypes.StoreType(string(kb.backendType)),
-			KeyType:            symmetricKeyType,
+			KeyType:            kctypes.KeyTypeEncryption,
 			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
 		}
 	}
@@ -1050,11 +1006,9 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 	// Delete from go-xkms using attributes.
 	// go-xkms resolves the backend from attrs.Backend and falls back to its
 	// default backend, not to StoreType; delete from this backend.
-	// Only the identity ownedXKMSKeyAttrs verified is deleted; no other
-	// identity is ever tried.
 	del := *attrs
 	del.Backend = string(kb.backendType)
-	if err := goXKMSDeleteKey(ctx, &del); err != nil {
+	if err := xkms.DeleteKey(ctx, &del); err != nil {
 		if stderrors.Is(err, xkms.ErrKeyNotFound) || stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
 			// The material is already gone: this is the retry of a delete
 			// whose release failed, or the key never existed. The record,
@@ -1137,16 +1091,12 @@ func (kb *XKMSBackend) formatKeyID(keyID string) string {
 }
 
 // buildFullKeyID constructs the full key ID format expected by go-xkms for crypto operations.
-// Format: "backend:type:algo:keyname" (e.g., "software:secret:aes256-gcm:my-key").
+// Format: "backend:type:algo:keyname" (e.g., "software:encryption:aes256-gcm:my-key").
 func (kb *XKMSBackend) buildFullKeyID(keyID string, algorithm string) string {
 	// Map algorithm to go-xkms format
 	algoFormat := kb.algorithmToKeyIDFormat(algorithm)
-	return fmt.Sprintf("%s:%s:%s:%s", kb.backendType, symmetricKeyTypeSegment, algoFormat, xkmsKeyName(keyID))
+	return fmt.Sprintf("%s:encryption:%s:%s", kb.backendType, algoFormat, xkmsKeyName(keyID))
 }
-
-// goXKMSDeleteKey is the go-xkms delete DeleteKey calls; tests replace it to
-// inject a failed delete.
-var goXKMSDeleteKey = xkms.DeleteKey
 
 // buildSigningKeyID constructs the full key ID format for signing operations.
 // Format: "backend:signing:algo:keyname" (e.g., "software:signing:rsa:my-key").
@@ -1233,11 +1183,8 @@ func (kb *XKMSBackend) Encrypt(ctx context.Context, keyID string, plaintext, aad
 	}
 
 	// Build the full key ID with algorithm info for go-xkms
-	// Format: "backend:type:algo:keyname".
-	kid, err := kb.symmetricKidFor(ctx, keyID, actualKeyID, meta.Algorithm)
-	if err != nil {
-		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Encrypt", err)
-	}
+	// Format: "backend:type:algo:keyname"
+	kid := kb.buildFullKeyID(actualKeyID, meta.Algorithm)
 
 	// Use go-xkms encrypt
 	opts := &kctypes.EncryptOptions{
@@ -1308,11 +1255,8 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 	}
 
 	// Build the full key ID with algorithm info for go-xkms
-	// Format: "backend:type:algo:keyname".
-	kid, err := kb.symmetricKidFor(ctx, keyID, actualKeyID, meta.Algorithm)
-	if err != nil {
-		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
-	}
+	// Format: "backend:type:algo:keyname"
+	kid := kb.buildFullKeyID(actualKeyID, meta.Algorithm)
 
 	// Use go-xkms decrypt
 	opts := &kctypes.DecryptOptions{
@@ -1674,7 +1618,7 @@ func (kb *XKMSBackend) algorithmToKeyAttributes(keyID, algorithm string) *kctype
 	attrs := &kctypes.KeyAttributes{
 		CN:        keyID,
 		StoreType: kctypes.StoreType(string(kb.backendType)),
-		KeyType:   symmetricKeyType,
+		KeyType:   kctypes.KeyTypeEncryption,
 	}
 
 	alg := strings.ToUpper(algorithm)

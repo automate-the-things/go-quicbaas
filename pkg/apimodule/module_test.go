@@ -53,7 +53,7 @@ type stubKMSManager struct{}
 func (stubKMSManager) GenerateKey(context.Context, *xkmstypes.KeyAttributes) (interface{}, error) {
 	return nil, nil
 }
-func (stubKMSManager) ImportKey(context.Context, string, []byte, string, bool) (interface{}, error) {
+func (stubKMSManager) ImportKey(context.Context, string, []byte, string) (interface{}, error) {
 	return nil, nil
 }
 func (stubKMSManager) GetKey(context.Context, string) (interface{}, error)  { return nil, nil }
@@ -156,8 +156,8 @@ func TestModule_LifecycleNoOps(t *testing.T) {
 // ObjectStorageService, ObjectStorageAdmin, OllamaService), PromptService,
 // SecretsManagement, KeyManagement and Crypto (quicbaas-native because the
 // pinned go-xkms serves no quicbaas.kms.v1 name; DEKManagement is retired), and AttestationService (quicbaas-native because the
-// pinned go-xkms serves no Verifier RPCs), plus CertificateService/
-// TrustService/PIVService served to Unix-socket peers only (see module.go's
+// pinned go-xkms serves no Verifier RPCs), TrustService (gRPC only, every peer), plus
+// CertificateService/PIVService served to Unix-socket peers only (see module.go's
 // package doc and TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly),
 // each with a method
 // set identical to its generated service descriptor — the same wire surface
@@ -209,7 +209,7 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 		&pb.TrustedCAService_ServiceDesc,
 	}
 	info := server.GetServiceInfo()
-	require.Len(t, info, len(generated), "exactly the thirty-one quicbaas-native and broker services (TrustedCAService included; DEKManagement is retired) and the three Unix-only legacy xkms wrappers must be registered")
+	require.Len(t, info, len(generated), "exactly the thirty-two quicbaas-native and broker services (TrustService and TrustedCAService included; DEKManagement is retired) and the two Unix-only legacy xkms wrappers must be registered")
 
 	for _, desc := range generated {
 		svcInfo, ok := info[desc.ServiceName]
@@ -277,7 +277,7 @@ func TestModule_RegisterGRPC_ExcludesProxyPlanes(t *testing.T) {
 }
 
 // TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly proves
-// CertificateService, TrustService, PIVService, and TrustedCAService are registered for the
+// CertificateService and PIVService are registered for the
 // Unix SDK's legacy wire names and are unixOnly: unixPeerOnly refuses any
 // non-Unix peer with Unimplemented, so TCP callers keep using go-xkms's
 // canonical xkms.v1 surface (see module.go's package doc). Crypto is a plain
@@ -291,12 +291,13 @@ func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 	info := server.GetServiceInfo()
 
 	unixOnly := map[string]bool{}
+	grpcOnly := map[string]bool{}
 	for _, entry := range grpcRegistrations {
 		unixOnly[entry.desc.ServiceName] = entry.unixOnly
+		grpcOnly[entry.desc.ServiceName] = entry.grpcOnly
 	}
 	legacy := []string{
 		pb.CertificateService_ServiceDesc.ServiceName,
-		pb.TrustService_ServiceDesc.ServiceName,
 		pb.PIVService_ServiceDesc.ServiceName,
 	}
 	for _, name := range legacy {
@@ -305,9 +306,15 @@ func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 		assert.True(t, unixOnly[name], "service %s must be unixOnly: TCP callers use go-xkms's canonical surface", name)
 	}
 	assert.False(t, unixOnly[pb.Crypto_ServiceDesc.ServiceName], "Crypto is served to every peer: go-xkms serves no quicbaas.kms.v1 name")
-	_, ok := info[pb.TrustedCAService_ServiceDesc.ServiceName]
-	assert.True(t, ok, "TrustedCAService must be registered")
-	assert.False(t, unixOnly[pb.TrustedCAService_ServiceDesc.ServiceName], "TrustedCAService is served over TCP too: the SDK routes tenant-scoped CA/TCG requests to it")
+	for _, name := range []string{
+		pb.TrustService_ServiceDesc.ServiceName,
+		pb.TrustedCAService_ServiceDesc.ServiceName,
+	} {
+		_, ok := info[name]
+		assert.True(t, ok, "%s must be registered", name)
+		assert.False(t, unixOnly[name], "%s is served over TCP too: go-xkms's canonical surface has no equivalent", name)
+		assert.True(t, grpcOnly[name], "%s stays off QUIC", name)
+	}
 }
 
 // TestModule_RegisterGRPC_ServesAttestationVerifier proves the node's network

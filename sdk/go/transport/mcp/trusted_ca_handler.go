@@ -12,8 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // The re-exported go-xkms CAService (Security().TrustedCA()) over the MCP
-// transport: each method maps onto the go-xkms module's xkms_ca_* tool, which
-// the composed node mounts and which serves the same go-xkms CA as the REST
+// transport: each method maps onto the server's xkms.ca.* tool, which serves the same go-xkms CA as the REST
 // /api/v1/xkms/ca/* routes (#1330).
 
 package mcp
@@ -39,7 +38,7 @@ func isMCPTrustedCAService(service string) bool {
 }
 
 // tcgCAServiceName is the transport service name of the re-exported go-xkms
-// TCGCAService (Security().TCGCA()). Its verbs are the xkms_ca_tcg_* tools
+// TCGCAService (Security().TCGCA()). Its verbs are the xkms.ca.tcg.* tools
 // and share this handler's tables: no TCG method name is a CA method name
 // (#1330).
 const tcgCAServiceName = "quicbaas.TCGCA"
@@ -48,18 +47,18 @@ const tcgCAServiceName = "quicbaas.TCGCA"
 // tool names: mcptool.ToolName of each xkms.ca.* method, which the composed
 // node mounts.
 var trustedCAMethodTools = map[string]string{
-	"GetCABundle":       "xkms_ca_bundle",
-	"GetCACertificate":  "xkms_ca_certificate",
-	"SignCSR":           "xkms_ca_sign-csr",
-	"IssueCertificate":  "xkms_ca_issue",
-	"RevokeCertificate": "xkms_ca_revoke",
-	"GenerateCRL":       "xkms_ca_crl",
-	"IsRevoked":         "xkms_ca_is-revoked",
+	"GetCABundle":       "xkms.ca.getBundle",
+	"GetCACertificate":  "xkms.ca.getCert",
+	"SignCSR":           "xkms.ca.signCSR",
+	"IssueCertificate":  "xkms.ca.issueCert",
+	"RevokeCertificate": "xkms.ca.revokeCert",
+	"GenerateCRL":       "xkms.ca.generateCRL",
+	"IsRevoked":         "xkms.ca.isRevoked",
 	// go-xkms TCGCAService.
-	"IssueEKCertificate": "xkms_ca_tcg_issue-ek",
-	"IssueAKCertificate": "xkms_ca_tcg_issue-ak",
-	"SignTCGCSR":         "xkms_ca_tcg_sign-csr",
-	"EnrollDevice":       "xkms_ca_tcg_enroll",
+	"IssueEKCertificate": "xkms.ca.tcg.issueEKCert",
+	"IssueAKCertificate": "xkms.ca.tcg.issueAKCert",
+	"SignTCGCSR":         "xkms.ca.tcg.signCSR",
+	"EnrollDevice":       "xkms.ca.tcg.enroll",
 }
 
 // trustedCAToolName returns the MCP tool name for a CAService method and
@@ -90,9 +89,8 @@ var trustedCARequestTypes = map[string]func(interface{}) bool{
 	"EnrollDevice": func(r interface{}) bool { v, ok := r.(*xkmstransport.EnrollDeviceRequest); return ok && v != nil },
 }
 
-// trustedCATransformRequest converts a go-xkms CA request into the xkms_ca_*
-// tool arguments: the module's tools take the go-xkms request verbatim as one
-// JSON string argument, params_json.
+// trustedCATransformRequest converts a go-xkms CA request into the xkms.ca.*
+// tool arguments the tools' InputSchemas declare.
 func trustedCATransformRequest(method string, req interface{}) (map[string]interface{}, error) {
 	op := "mcp.trustedca." + method
 	check, ok := trustedCARequestTypes[method]
@@ -102,11 +100,21 @@ func trustedCATransformRequest(method string, req interface{}) (map[string]inter
 	if !check(req) {
 		return nil, errors.NewInvalidInput(op, "invalid request type, expected the go-xkms "+method+" request")
 	}
+	// The xkms.ca.* tools take the go-xkms request's fields as top-level
+	// arguments under the same JSON names (byte fields as base64), except
+	// csr_pem, which the signCSR tool takes as the PEM text itself.
 	data, err := json.Marshal(req)
 	if err != nil {
 		return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "failed to encode request")
 	}
-	return map[string]interface{}{"params_json": string(data)}, nil
+	args := map[string]interface{}{}
+	if err := json.Unmarshal(data, &args); err != nil {
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "failed to encode request")
+	}
+	if r, ok := req.(*xkmstransport.SignCSRRequest); ok {
+		args["csr_pem"] = string(r.CSRPEM)
+	}
+	return args, nil
 }
 
 // trustedCAResponseTypes builds each method's go-xkms response value.
@@ -124,7 +132,7 @@ var trustedCAResponseTypes = map[string]func() interface{}{
 	"EnrollDevice":       func() interface{} { return &xkmstransport.EnrollDeviceResponse{} },
 }
 
-// trustedCATransformResponse decodes an xkms_ca_* tool result (the server's
+// trustedCATransformResponse decodes an xkms.ca.* tool result (the server's
 // go-xkms response, JSON-encoded) into the go-xkms response type.
 func trustedCATransformResponse(method string, result interface{}) (interface{}, error) {
 	op := "mcp.trustedca." + method
