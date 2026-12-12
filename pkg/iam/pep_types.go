@@ -137,10 +137,12 @@ type PEPStats struct {
 // IAMClient represents a client for communicating with the IAM server.
 // This interface allows for different implementations (gRPC, HTTP, etc.).
 type IAMClient interface {
-	// FetchPolicies fetches all policies for a tenant; ctx bounds the call
+	// FetchPolicies fetches all policies for a tenant. ctx bounds the call:
+	// an implementation returns ctx.Err() once ctx is done.
 	FetchPolicies(ctx context.Context, tenantID string, patterns []string) ([]*Policy, error)
 
-	// Subscribe subscribes to policy updates for a tenant; ctx bounds the call
+	// Subscribe subscribes to policy updates for a tenant. ctx bounds the
+	// subscription: an implementation closes the channel once ctx is done.
 	Subscribe(ctx context.Context, tenantID string, patterns []string) (<-chan *PolicyUpdate, error)
 
 	// Close closes the client connection

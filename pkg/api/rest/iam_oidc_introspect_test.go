@@ -32,6 +32,8 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -227,8 +229,7 @@ func newIntrospectFixture(t *testing.T) *introspectFixture {
 		Scopes: iam.DefaultFleetRuntimeScopes(),
 	}))
 
-	auditLogger, err := iam.NewAuditLogger()
-	require.NoError(t, err)
+	auditLogger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)
