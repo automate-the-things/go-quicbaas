@@ -25,6 +25,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A binding must set its open-PR cap.** `ProjectBinding` gains the required
+  `open_pr_cap`: the most non-draft open pull requests the repository may hold
+  (SF-TR-01). It has no default. A bind without a positive value is refused on
+  `open_pr_cap` on every transport, and a binding stored before the field
+  existed is refused on its next write until its owner sets the cap. The
+  proto (field 23), the MCP bind schema, the Go and TypeScript SDKs, the CLI
+  binding view carry it (#2362).
+
+- **The retired `merge_train` binding setting is removed.** The merge train
+  is gone (SF-TR-01), and with it the binding's `merge_train` block, the
+  `MergeTrainPolicy` type in the module and the Go and TypeScript SDKs,
+  protobuf field 17 of `ProjectBinding` (now reserved), its MCP schema entry,
+  the CLI's "Merge train" row and the `train_ejected` label key. A client or
+  stored binding that still carries `merge_train` is read without error; the
+  field is dropped on the next write. The train's end-to-end tests go with
+  it, including the live GitHub one, its `integration-test-train-github`
+  target and the `github_live` build tag (#2362).
+
 - **The worker image ships without npm.** npm, npx and corepack are
   removed after the agent CLIs and language servers are installed; node
   stays. The image scan no longer reports npm's bundled tar. A project
