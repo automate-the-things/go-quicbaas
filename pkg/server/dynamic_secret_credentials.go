@@ -101,11 +101,16 @@ func dynamicCredentialStores(
 }
 
 // credentialTenant is the tenant binding credential routing uses: the
-// caller's tenant, except that the system tenant is system scope and goes
-// to the system credential service, never to a tenant barrier.
+// caller's tenant, read as tenantctx.FromContext reads it. That is go-qrdb's
+// central tenant binding first, then the tenant of the authenticated go-qrdb
+// identity. Both bindings are set by authentication, never supplied by the
+// request, and the result is the tenant the dynamic-secrets service scopes
+// its roles and leases to. The system tenant is system scope and goes to the
+// system credential service, never to a tenant barrier. A call with no
+// tenant reports none.
 func credentialTenant(ctx context.Context) (string, bool) {
-	tid, ok := tenantctx.Lookup(ctx)
-	if !ok || tid == "" || tenantctx.IsSystem(tid) {
+	tid, err := tenantctx.FromContext(ctx, "dynamic secrets credential store")
+	if err != nil || tid == "" || tenantctx.IsSystem(tid) {
 		return "", false
 	}
 	return tid, true
