@@ -170,7 +170,7 @@ func (a *SchedulerAdapter) UpdateJob(ctx context.Context, req *UpdateSchedulerJo
 	if err := schedulerRefuseReservedHandler("UpdateJob", req.Handler); err != nil {
 		return nil, err
 	}
-	if req.Handler != "" || req.Payload != nil || (tenantID != "" && !req.ExecuteAt.IsZero()) {
+	if req.Handler != "" || req.Payload != nil {
 		current, err := a.scheduler.GetJobWithTenant(ctx, req.JobID, tenantID)
 		if err != nil {
 			return nil, err
@@ -320,13 +320,6 @@ func (a *SchedulerAdapter) TriggerJob(ctx context.Context, req *TriggerScheduler
 	// Enforce tenant access on the returned job
 	if err := schedulerTenantEnforceAccess(tenantID, job.TargetTenantID, "TriggerJob"); err != nil {
 		return nil, err
-	}
-
-	// The KMS service runs a grace job at the deadline it set; a tenant
-	// cannot run it early, as UpdateJob cannot change its run time.
-	if tenantID != "" && job.Handler == schedulerServiceInternalHandler && time.Now().Before(job.ExecuteAt) {
-		return nil, NewError(errors.ErrForbidden, "scheduler.TriggerJob",
-			"a service-managed job cannot be triggered by a tenant before its run time")
 	}
 
 	if err := a.scheduler.TriggerJob(ctx, req.JobID, tenantID); err != nil {
