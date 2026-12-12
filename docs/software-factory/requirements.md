@@ -105,17 +105,19 @@ and threshold as configuration in qrdb, so a ruling changes a value, not code.
 | SF-VG-05 | Detect a diff that touches a security-review path, and require the `code-review` label on it | script: the lane verifier (lane-verify) | per lane | No | deterministic |
 | SF-VG-06 | Diagnose a failed gate and write the fix | coordinator, lane agent | per failure | Yes | agent |
 
-### Trains & PRs
+### Epic PRs
 
 | ID | Step | Performed today by | Frequency | Judgement needed | Class |
 |---|---|---|---|---|---|
-| SF-TR-01 | Group verified lanes into a train of 3 to 6 lanes by conflict surface, dependency and review need. Fewer lanes only for a release-blocker or a fix lane | coordinator | per train | No: conflict surface and dependencies can be computed | deterministic |
-| SF-TR-02 | Enforce the train cap: at most 3 open trains per project. Verified work waits in its branch | coordinator | per train | No | deterministic |
+| SF-TR-01 | Open one PR per epic, in place of trains. Enforce an open-PR cap per repository; verified work waits in its branch | coordinator | per epic | No | deterministic |
+| SF-TR-02 | Arm auto-merge and the merge queue on the PR, and never merge. Security review runs on the PR; nothing is refused before the push. Three failed review rounds escalate to the tenant's agent, never the owner | coordinator | per PR | No | deterministic |
 | SF-TR-03 | Build the train: a merge-tree precheck (any conflict refuses the whole train), signed no-fast-forward merges, and a backup ref | script: the train builder (train-build) | per train | No | deterministic |
 | SF-TR-04 | Land a lane that conflicts with its train or with main, using a fix lane on the train | coordinator, lane agent | per conflict | Yes | agent |
 | SF-TR-05 | Open the train PR. Its body lists the Closes lines, the docs files changed and the open questions. Label it `task:ready` and inherit `code-review`. Keep it draft until it is labelled. Refuse without a backup ref, and never force-push | script: the train PR opener (train-pr) | per train | No | deterministic |
 | SF-TR-06 | Arm native auto-merge on qualifying PRs. Hold `code-review` PRs until they are approved | script: the merge armer (arm-merge) | every status loop | No | deterministic |
 | SF-TR-07 | Update a behind or conflicting branch by merging main into it, never by rebase | coordinator | on conflict | No while the merge is clean | deterministic |
+
+`pkg/sdlc` moves to `pkg/orchestration` after the parity rows land.
 
 ### Review
 
@@ -145,9 +147,9 @@ and threshold as configuration in qrdb, so a ruling changes a value, not code.
 | ID | Step | Performed today by | Frequency | Judgement needed | Class |
 |---|---|---|---|---|---|
 | SF-MR-01 | Check the merge preconditions: the PR is open; the required check is green on the head; on `code-review` PRs the approval is current; no REQUEST_CHANGES stands; and the forge accepts the branch | coordinator | per merge pass | No | deterministic |
-| SF-MR-02 | Merge by hand, one PR per pass, by squash, pinned to the head commit, after a dry run | coordinator | per merge pass | No | deterministic |
+| SF-MR-02 | Arm auto-merge and the merge queue on the PR, pinned to the head commit; the merge queue merges and the factory never merges | coordinator | per merge pass | No | deterministic |
 | SF-MR-03 | Fast-forward the local main after each merge | coordinator | per merge | No | deterministic |
-| SF-MR-04 | Order merges by their re-verification cost | coordinator | per merge pass | No | deterministic |
+| SF-MR-04 | Order PRs into the merge queue: critical-path rows first, then by PR number | coordinator | per merge pass | No | deterministic |
 | SF-MR-05 | Run the stranded-work detector (the merge commit tree equals the branch tip tree), then delete the branch | coordinator | per merge | No | deterministic |
 | SF-MR-06 | Confirm that the closed issues closed, and release the claim | coordinator | per merge | No | deterministic |
 | SF-MR-07 | Tag a release on a green main on the forge, then run the post-tag consumer check | coordinator | per release | No for the mechanics | deterministic |
@@ -241,10 +243,10 @@ links the existing design where there is one.
 | SF-D-19 | When a lane or verify ends, the factory trims the project's shared build cache to three quarters of its ceiling, sparing entries used in the last 120 minutes. | SF-PL-07 | [storage-tiers.md](storage-tiers.md) |
 | SF-D-20 | The factory verifies a finished lane in the toolchain image on a build host. The checks are signatures against the key the forge publishes, the agent identity as author, no tool-attribution trailers, a clean merge into main, and the gates: lint, vet across build tags, build, race tests, coverage as CI measures it, coded sentinels and the feature integration targets. It keeps one log per gate. | SF-VG-01, SF-VG-02, SF-VG-03, SF-VG-04 | [../sdlc/architecture.md](../sdlc/architecture.md#verification-judges-the-merge-result-not-the-branch-tree) |
 | SF-D-21 | The factory puts the `code-review` label on a change that touches a security-review path or tags a release, and on no other change. | SF-IT-05, SF-VG-05 | [../sdlc/review.md](../sdlc/review.md) |
-| SF-D-22 | The factory groups verified lanes into trains of 3 to 6 by conflict surface (pairwise merge-tree), declared dependencies and review need. A train has fewer lanes only for a release-blocker or a fix lane. | SF-TR-01 | [../sdlc/merge-train.md](../sdlc/merge-train.md#building) |
-| SF-D-23 | The factory keeps at most 3 open trains per project. Verified work waits in its branch. | SF-TR-02 | [../sdlc/merge-train.md](../sdlc/merge-train.md#what-wakes-a-train) |
-| SF-D-24 | The factory builds a train with a merge-tree precheck that refuses the whole train on any conflict, then signed no-fast-forward merges. It pushes and verifies a backup ref before it opens the PR. | SF-TR-03, SF-RT-02 | [../sdlc/merge-train.md](../sdlc/merge-train.md#building) |
-| SF-D-25 | The factory opens the train PR with the Closes lines, the docs files changed and the open questions in its body. It labels the PR `task:ready`, inherits `code-review` from its issues, keeps it draft until it is labelled, and never force-pushes. | SF-TR-05 | [../sdlc/merge-train.md](../sdlc/merge-train.md) |
+| SF-D-22 | The factory lands every verified lane of an epic on the epic's one PR from `issue/<n>-<slug>`, opening the PR once and rewriting its body after; it creates no `train/` branch. A member PR found beside its epic PR is folded into the epic branch and closed with a pointer to the epic PR. | SF-TR-01 | [../sdlc/merge-train.md](../sdlc/merge-train.md#the-epic-pull-request) |
+| SF-D-23 | The factory keeps at most the repository's own cap of non-draft PRs open; drafts never count, and a cap of zero or less is refused and holds every PR draft (fail closed). A PR past the cap stays draft, and verified work waits in its branch. | SF-TR-01 | [../sdlc/merge-train.md](../sdlc/merge-train.md#the-open-pr-cap) |
+| SF-D-24 | The factory merges one branch into another (a member PR's branch into its epic branch) signed and no-fast-forward, never by a rewrite; a conflict refuses the merge and writes nothing. It refuses to open the epic PR unless a backup ref holds the head. | SF-TR-03, SF-RT-02 | [../sdlc/merge-train.md](../sdlc/merge-train.md#building) |
+| SF-D-25 | The factory opens the epic PR with the Closes lines, the docs files changed and the open questions in its body. It labels the PR `task:ready`, inherits `code-review` from its issues, keeps it draft until it is labelled, and never force-pushes. | SF-TR-05 | [../sdlc/merge-train.md](../sdlc/merge-train.md#the-epic-pull-request) |
 | SF-D-26 | On every pass, the factory arms native auto-merge on qualifying PRs and holds `code-review` PRs until they are approved. | SF-TR-06 | [../sdlc/merge-train.md](../sdlc/merge-train.md#landing) |
 | SF-D-27 | The factory updates a behind or conflicting branch by merging main into it, never by rebase. It wakes an agent only when that merge conflicts. | SF-TR-07 | [../sdlc/merge-train.md](../sdlc/merge-train.md#restart) |
 | SF-D-28 | The factory requests a review when the preconditions hold: the label, the base merged in, the claim held and CI green on the head. It re-requests review after any push that makes an approval stale. It never lets the author identity approve. | SF-RV-01, SF-RV-05, SF-RV-07 | [../sdlc/review.md](../sdlc/review.md) |
@@ -252,7 +254,7 @@ links the existing design where there is one.
 | SF-D-30 | The factory follows the required check on every train head. It treats a long pending run as a queue (no re-push, re-run or cancel) and a cancelled run as no verdict. | SF-CI-01, SF-CI-02 | [ci-failure-classification.md](../sdlc/ci-failure-classification.md#the-verdicts) |
 | SF-D-31 | The factory classifies a red run by signature. It re-runs only the failed jobs of a known infrastructure failure, within the re-run budget. For a code failure it wakes a fix worker in time to answer within 1 hour. | SF-CI-03 | [ci-failure-classification.md](../sdlc/ci-failure-classification.md#the-re-run-budget) |
 | SF-D-32 | The factory dispatches the batch suites on main after each merge. It files one issue per distinct real finding, deduplicated against the open issues by test and signature. | SF-CI-05, SF-CI-06 | — |
-| SF-D-33 | The factory merges a PR only when it is open, its required check is green on the head, its approval is current on a `code-review` PR, and no REQUEST_CHANGES stands. It merges one PR per pass, by squash, pinned to the head, after a dry run, in order of re-verification cost. | SF-MR-01, SF-MR-02, SF-MR-04 | [../sdlc/merge-train.md](../sdlc/merge-train.md#landing) |
+| SF-D-33 | The factory arms auto-merge and the merge queue on a PR only when it is open, its required check is green on the head, its approval is current on a `code-review` PR, and no REQUEST_CHANGES stands. The merge queue merges; the factory never merges. PRs enter the queue critical-path rows first, then by PR number. | SF-MR-01, SF-MR-02, SF-MR-04 | [../sdlc/merge-train.md](../sdlc/merge-train.md#landing) |
 | SF-D-34 | After each merge, the factory fast-forwards its mirror of main, confirms the closed issues and releases the claim. | SF-MR-03, SF-MR-06 | [../sdlc/architecture.md](../sdlc/architecture.md#outcomes-every-way-a-task-stops-and-what-reaches-the-issue) |
 | SF-D-35 | The factory tags a release on a green main when the release gate is met, then runs the post-tag consumer check. | SF-MR-07 | — |
 | SF-D-36 | The factory keeps each account's 5-hour and 7-day usage and reset times in qrdb. | SF-AC-01 | [../accounts/architecture.md](../accounts/architecture.md#the-consumption-ledger) |
