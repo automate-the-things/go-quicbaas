@@ -259,8 +259,7 @@ func (g *GiteaBackend) Capabilities() ForgeCapabilities {
 		SubmitReviews:            true,
 		CommitStatuses:           true,
 
-		// Gitea has no merge queue of any kind; the merge train is
-		// quicbaas's own (merge_train.go).
+		// Gitea has no merge queue of any kind.
 		NativeMergeQueue: false,
 	}
 }
