@@ -61,11 +61,6 @@ const (
 	// find it. A tenant job lives in the tenant's own namespace, which the
 	// platform scan of SystemJobsPrefix never reaches; one entry per job,
 	// "<prefix><tenantID>/<jobID>", with the tenant ID as its value. The
-	// value is a membership marker, never a summary of the job: the store
-	// has no atomic multi-key write, so a summary written beside the record
-	// could go stale (a backfill snapshot landing after a requeue, a failed
-	// record write whose cleanup also failed) and hide a pending job. The
-	// due scan reads every indexed record, and the record decides. The
 	// index lives in the reserved namespace, so a tenant cannot enumerate
 	// other tenants' jobs through it.
 	TenantJobIndexPrefix = "__sys:scheduler/tenant-jobs/"
@@ -595,16 +590,6 @@ func (s *Storage) GetJobsDueForExecution(ctx context.Context, before time.Time, 
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				// Keep only job records: the marker must open the "__sys:"
-				// namespace segment and be followed by a decimal job ID, so a key
-				// under the prefix that is not a job record is skipped.
-				i := strings.LastIndex(key, jobKeyMarker)
-				if i <= 0 || key[i-1] != ':' {
-					return nil
-				}
-				if _, err := strconv.ParseUint(key[i+len(jobKeyMarker):], 10, 64); err != nil {
-					return nil
-				}
 				var job scheduler.Job
 				if err := json.Unmarshal(value, &job); err != nil {
 					// Skip malformed entries
@@ -722,8 +707,9 @@ func (s *Storage) SaveExecution(ctx context.Context, exec *scheduler.JobExecutio
 		return &scheduler.ErrStorageError{Op: "SaveExecution.marshal", Cause: err}
 	}
 
-	// The execution is stored in its job's namespace ("" is the system
-	// keyspace), where GetExecutions reads the job's history.
+	// A tenant-owned job's executions live in that tenant's keyspace, where
+	// GetExecutions reads tenant history; system and delegated runs stay in
+	// the system keyspace.
 	key := keyForExecution(exec, exec.TenantID)
 
 	if err := s.kv.Put(ctx, key, data); err != nil {
@@ -779,9 +765,9 @@ func (s *Storage) GetExecutions(ctx context.Context, jobID uint64, tenantID stri
 // guess: an ID reissued after a restart is the key of a live job, and
 // CreateJob would overwrite it.
 //
-// It is also where the store opens, so it reconciles the tenant-job index
-// (reconcileTenantJobIndex) before the first due scan; a reconcile that fails
-// stops the engine from starting for the same reason.
+// It is also where the store opens, so it completes the one-time tenant-job
+// index backfill (reconcileTenantJobIndex) before the first due scan; a
+// backfill that fails stops the engine from starting for the same reason.
 func (s *Storage) InitializeJobIDCounter(ctx context.Context) error {
 	if err := s.ids.initialize(ctx); err != nil {
 		return err
