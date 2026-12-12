@@ -26,6 +26,7 @@ const binding: ProjectBinding = {
   strategy: 'github-flow',
   worker: { agent_id: 'claude-coder' },
   review: { required_approvals: 1, require_independent_reviewer: true, require_green_checks: true },
+  open_pr_cap: 3,
   ranking: {},
   rulers: ['lead-agent'],
 };

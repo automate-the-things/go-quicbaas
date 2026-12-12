@@ -548,7 +548,9 @@ func (s *Server) unifiedServerTLSConfig() *tls.Config {
 			if cfg == nil {
 				return nil, &UnifiedTLSNotReadyError{}
 			}
-			return cfg, nil
+			// In cluster mode, also trust every member's published platform
+			// CA, so a principal one member enrolled logs in at any member.
+			return s.clusterClientCAConfig(cfg), nil
 		},
 	}
 }

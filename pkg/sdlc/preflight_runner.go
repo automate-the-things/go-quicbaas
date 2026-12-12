@@ -75,7 +75,7 @@ type PreflightRunnerConfig struct {
 // whether each runs at all and the container_command validator runs it in the
 // worker's container — the same path a worker attempt's verification takes.
 // The session is spawned from the worker's own Agent and is never prompted, so
-// no model is spent and no agent turn is taken; the merge train runs its git
+// no model is spent and no agent turn is taken; branchMerger runs its git
 // the same way.
 type PreflightRunner struct {
 	bindings BindingReader
