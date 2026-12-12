@@ -701,3 +701,53 @@ func TestIAMIdentityUnlinkNonExistent(t *testing.T) {
 
 	})
 }
+
+// TestIAMIdentityLinkRefusedWhenLinkingDisabled links an identity through a
+// provider created without --allow-linking: every transport refuses it with the
+// same reason, before any IdP call, so the auth code need not be real.
+func TestIAMIdentityLinkRefusedWhenLinkingDisabled(t *testing.T) {
+	RunForTransports(t, "IAMIdentityLinkRefusedWhenLinkingDisabled", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+		if !runner.RequireIAMAvailable() {
+			return
+		}
+
+		tenantID := SharedTenantKey(t, "fed-linkoff-t")
+		providerID := UniqueKey("fed-linkoff-p")
+
+		runner.ActAsTenantAdmin(tenantID)
+
+		createProvider := IAMProviderCreateCustomCommand(tenantID, providerID, "Link Off Provider", "oidc",
+			"linkoff-client-id", "linkoff-client-secret", "https://idp.linkoff.example.com")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, createProvider) {
+			return
+		}
+		runner.RunAndAssert(createProvider)
+
+		userID := createTenantUserID(t, runner, tenantID, "fed-linkoff-u")
+
+		link := CommandDef{
+			Name: fmt.Sprintf("iam identity link %s via %s (linking off)", userID, providerID),
+			Args: []string{
+				"iam", "identity", "link",
+				"--tenant", tenantID,
+				"--user-id", userID,
+				"--provider-id", providerID,
+				"--auth-code", "not-a-real-code",
+			},
+			ExpectSuccess:  false,
+			Timeout:        10 * time.Second,
+			SkipTransports: iamTransportsToSkip,
+		}
+		stdout, stderr, err := runner.Run(link)
+		if !runner.IsSkipped(link) && !refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			require.Error(t, err, "link through a provider with linking off should fail")
+			combined := strings.ToLower(stdout + stderr)
+			assert.Contains(t, combined, "account linking is disabled",
+				"error should name the refusal, got: stdout=%s stderr=%s", stdout, stderr)
+		}
+
+		// Cleanup
+		runner.Run(IAMProviderDeleteCommand(tenantID, providerID))
+	})
+}
