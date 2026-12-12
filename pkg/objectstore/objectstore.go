@@ -69,8 +69,9 @@ var _ Store = (*QrdbStore)(nil)
 // always; s3, gcs, azure and minio only when built with their storage tag)
 // with the provider's settings. An untagged provider returns
 // *qrdbstorage.ObjStoreUnsupportedProviderError; the error is returned unwrapped.
-func New(provider string, settings map[string]string) (*QrdbStore, error) {
-	engine, err := qrdbstorage.NewObjStoreStorage(provider, settings)
+// opts carry the engine options, such as the object-store credential files.
+func New(provider string, settings map[string]string, opts ...qrdbstorage.ObjStoreOption) (*QrdbStore, error) {
+	engine, err := qrdbstorage.NewObjStoreStorage(provider, settings, opts...)
 	if err != nil {
 		return nil, err
 	}
