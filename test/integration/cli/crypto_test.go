@@ -751,6 +751,7 @@ func TestCryptoProbeAuthRefused(t *testing.T) {
 		want   bool
 	}{
 		{"mcp 401 at initialize", "", "Error: mcp.initialize: failed to initialize MCP session: transport error: unauthorized (401)", true},
+		{"mcp 401 at initialize, mcp-go v1.6", "", "Error: mcp.initialize: failed to initialize MCP session: transport error: authorization required", true},
 		{"rest 401", "", "Error: request failed: status 401: UNAUTHORIZED", true},
 		{"rest 403", "", "Error: request failed: status 403: FORBIDDEN", true},
 		{"grpc permission denied", "", "Error: rpc error: code = PermissionDenied desc = not allowed", true},

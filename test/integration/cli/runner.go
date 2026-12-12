@@ -613,6 +613,7 @@ var unavailableIndicators = []string{
 // a probe that met one must not skip the test or end it early.
 var authRefusalIndicators = []string{
 	"authentication required",
+	"authorization required", // mcp-go's 401 text from v1.6.0 on
 	"Unauthenticated",
 	"PermissionDenied",
 	"permission denied",
