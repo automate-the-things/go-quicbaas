@@ -795,14 +795,6 @@ the `kms dek` alias were retired.
 | `kms safety check` | Y | Y | Y | - | Y | U | Complete |
 | `kms safety report` | Y | Y | Y | - | Y | U | Complete |
 
-### Migrate Module
-
-| Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
-|---------|------|------|------|------|-----|-------|--------|
-| `migrate start` | Y | Y | Y | - | Y | B | Complete |
-| `migrate status` | Y | Y | Y | - | Y | B | Complete |
-| `migrate cancel` | Y | Y | Y | - | Y | U | Complete |
-
 ### Node Module
 
 | Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
