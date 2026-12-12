@@ -261,6 +261,17 @@ func newKMSService(kmsManager interfaces.KMSManager, logger interfaces.Logger) *
 	return svc
 }
 
+// DefaultKeyType returns the KeyType a key with these attributes is generated
+// under: KeyTypeEncryption for a symmetric key, KeyTypeSigning otherwise.
+// The KMS backend's key-owner proof keys symmetric keys by the encryption
+// type.
+func DefaultKeyType(attrs *kctypes.KeyAttributes) kctypes.KeyType {
+	if attrs.SymmetricAlgorithm != "" {
+		return kctypes.KeyTypeEncryption
+	}
+	return kctypes.KeyTypeSigning
+}
+
 // SetScheduler sets the scheduler for scheduling grace period jobs.
 // This must be called after both KMS and Scheduler services are initialized
 // to avoid circular dependencies.
@@ -527,18 +538,18 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 	}
 	attrs.CN = keyID
 
+	// The backend records exportability from these attributes when it
+	// generates the key, and ExportKey reads that record; the quicbaas
+	// metadata below only carries a copy.
+	attrs.Exportable = req.Exportable
+
 	// Set default KeyType if not specified.
 	// This is required by go-xkms for key generation.
 	// When requests come via JSON (e.g., QUIC protocol), the KeyType may be
 	// the zero value if not explicitly set in the request.
 	var zeroKeyType kctypes.KeyType
 	if attrs.KeyType == zeroKeyType {
-		// Determine KeyType based on algorithm: symmetric = encryption, asymmetric = signing
-		if attrs.SymmetricAlgorithm != "" {
-			attrs.KeyType = kctypes.KeyTypeEncryption
-		} else {
-			attrs.KeyType = kctypes.KeyTypeSigning
-		}
+		attrs.KeyType = DefaultKeyType(attrs)
 	}
 
 	// Call KMS manager to generate key
@@ -681,6 +692,11 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 		return nil, err
 	}
 
+	// Read the Exportable flag once behind a nil guard, as UnwrapKey does,
+	// so no later read can dereference a nil KeyAttributes.
+	attrs := req.KeyAttributes
+	exportable := attrs != nil && attrs.Exportable
+
 	// Extract tenant context for multi-tenant isolation
 	tenantID, err := prepareTenantContext(ctx)
 	if err != nil {
@@ -694,7 +710,7 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 	algorithm := attrsToAlgorithm(req.KeyAttributes)
 
 	// Call KMS manager to import key
-	keyMetadata, err := k.kmsManager.ImportKey(ctx, keyID, req.KeyMaterial, algorithm)
+	keyMetadata, err := k.kmsManager.ImportKey(ctx, keyID, req.KeyMaterial, algorithm, exportable)
 	if err != nil {
 		if k.metrics != nil {
 			k.metrics.errorsByType.With("kms_error", "import_key").Inc()
@@ -720,7 +736,7 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 			Status:             KeyStatusEnabled,
 			Usage:              req.Usage,
 			Version:            1,
-			Exportable:         req.KeyAttributes.Exportable,
+			Exportable:         exportable,
 			DeletionProtection: req.DeletionProtection,
 			CreatedAt:          time.Now(),
 			UpdatedAt:          time.Now(),
@@ -745,7 +761,7 @@ func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (
 	if kmsMeta, ok := keyMetadata.(*kms.KeyMetadata); ok {
 		kmsMeta.Name = req.Name
 		kmsMeta.Description = req.Description
-		kmsMeta.Exportable = req.KeyAttributes.Exportable
+		kmsMeta.Exportable = exportable
 		kmsMeta.DeletionProtection = req.DeletionProtection
 		kmsMeta.Tags = req.Tags
 		kmsMeta.Usage = serviceUsageToKMS(req.Usage)

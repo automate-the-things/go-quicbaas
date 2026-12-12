@@ -455,6 +455,11 @@ func (kb *XKMSBackend) rollbackUnclaimedXKMSKey(ctx context.Context, attrs *kcty
 	if delErr := kb.xkmsDeleteKey(cleanupCtx, &cleanup); delErr != nil && !errors.Is(delErr, xkms.ErrKeyNotFound) {
 		return errors.Join(claimErr, &XKMSKeyOwnershipError{Op: "roll back", Name: attrs.CN, Err: delErr})
 	}
+	// The exportability record is written before the claim; a key that was
+	// rolled back leaves none behind.
+	if forgetErr := kb.forgetXKMSKeyExportable(cleanupCtx, kb.xkmsKeyIdentity(attrs)); forgetErr != nil {
+		return errors.Join(claimErr, forgetErr)
+	}
 	return claimErr
 }
 
@@ -472,6 +477,9 @@ func (kb *XKMSBackend) releaseXKMSKey(ctx context.Context, attrs *kctypes.KeyAtt
 // has a record only when it was claimed as a rotated version of a parent key;
 // a standalone literal key has none, so false is reported for it.
 func (kb *XKMSBackend) releaseXKMSKeyIdentity(ctx context.Context, identity string) (bool, error) {
+	if err := kb.forgetXKMSKeyExportable(ctx, identity); err != nil {
+		return false, err
+	}
 	record := xkmsKeyOwnerRecord(identity)
 	ok, err := kb.keyNames.Exists(ctx, record)
 	if err != nil {

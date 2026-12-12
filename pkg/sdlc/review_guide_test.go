@@ -17,7 +17,6 @@ func asAINative(b *ProjectBinding) {
 	b.Verification = native.Verification
 	b.Review.RequireIndependentReviewer = native.Review.RequireIndependentReviewer
 	b.Review.RequireGreenChecks = native.Review.RequireGreenChecks
-	b.MergeTrain.Disabled = native.MergeTrain.Disabled
 	b.Readiness.RequireAcceptanceCriteria = native.Readiness.RequireAcceptanceCriteria
 	b.Readiness.SkipDependencies = native.Readiness.SkipDependencies
 }
