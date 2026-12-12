@@ -52,8 +52,9 @@ const (
 	// queue job carries it there). v5.15.2: on every `unlabeled` event too
 	// (v5.14.7 skipped every removal but `needs-owner`, so the newest suite
 	// lost the required check). The name's condition is the if's without
-	// always().
-	gateCond     = "github.event_name != 'merge_group' && github.event.pull_request.draft != true && (github.server_url != 'https://github.com' || github.event.pull_request.head.repo.full_name != github.repository)"
+	// always(). v5.20.0 (B2): and on the Claude route, where this gate
+	// carries the required check.
+	gateCond     = "github.event_name != 'merge_group' && github.event.pull_request.draft != true && (github.server_url != 'https://github.com' || github.event.pull_request.head.repo.full_name != github.repository || needs.runner.outputs.route == 'claude')"
 	gateNameExpr = "${{ " + gateCond + " && '" + codexGateName + "' || 'Code Review (not requested)' }}"
 	gateIfExpr   = "always() && " + gateCond
 	// reviewNameExpr is the review job's name (v5.13.0): the required name
@@ -62,23 +63,23 @@ const (
 	// event that is not cancelled. v5.15.2: every `unlabeled` event too, in
 	// both (only the guard step's if keeps v5.14.7's removal clause).
 	// v5.19.0: both only while the probe does not read the codex runner
-	// absent (norunnerCond's complement there).
-	reviewNameExpr = "${{ github.server_url == 'https://github.com' && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && needs.runner.outputs.codex_runner != 'absent' && '" + codexGateName + "' || 'Codex review' }}"
-	reviewIfPrefix = "!cancelled() && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && needs.runner.outputs.codex_runner != 'absent' && (github.server_url == 'https://github.com' || "
+	// absent; v5.20.0: only off the Claude route (the runner job's route,
+	// chosen or the runner absent), where the gate carries the name.
+	reviewNameExpr = "${{ github.server_url == 'https://github.com' && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && needs.runner.outputs.route != 'claude' && '" + codexGateName + "' || 'Codex review' }}"
+	reviewIfPrefix = "!cancelled() && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && needs.runner.outputs.route != 'claude' && (github.server_url == 'https://github.com' || "
 	// queueNameExpr and queueIf are the queue job's (v5.14.0): the required
 	// name on merge_group alone, and the job runs exactly then.
 	queueNameExpr = "${{ github.event_name == 'merge_group' && '" + codexGateName + "' || 'Code Review (merge queue only)' }}"
 	queueIf       = "github.event_name == 'merge_group'"
-	// norunnerCond is the norunner job's condition (v5.19.0): on GitHub, not
-	// merge_group, a non-draft head in this repository, the codex runner
-	// read absent. It excludes each other job's name condition: the
-	// review's by the runner clause (!= 'absent' there), the gate's by
-	// GitHub and a head in this repository (the gate's is a fork head or
-	// not GitHub), the queue's by merge_group. Its name is its if without
-	// !cancelled(), so a skipped norunner never carries the required name.
-	norunnerCond     = "github.server_url == 'https://github.com' && github.event_name != 'merge_group' && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && needs.runner.outputs.codex_runner == 'absent'"
-	norunnerNameExpr = "${{ " + norunnerCond + " && '" + codexGateName + "' || 'Code Review (codex runner present)' }}"
-	norunnerIfExpr   = "!cancelled() && " + norunnerCond
+	// norunnerCond is the norunner job's condition: on GitHub, not
+	// merge_group, a non-draft head in this repository, on the Claude route
+	// (v5.20.0; v5.19.0 read the codex runner absent). Since v5.20.0 the
+	// job starts the Claude review and never carries the required name
+	// (the gate does on that route), so its name is the literal
+	// norunnerName.
+	norunnerCond   = "github.server_url == 'https://github.com' && github.event_name != 'merge_group' && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && needs.runner.outputs.route == 'claude'"
+	norunnerName   = "Code Review (claude route)"
+	norunnerIfExpr = "!cancelled() && " + norunnerCond
 )
 
 // workflowJobs parses a workflow and returns its `jobs` mapping.
@@ -556,20 +557,20 @@ func gateHandoffProblems(body []byte) []string {
 		}
 	}
 	// v5.13.0 and v5.14.0: review, gate and queue each carry the name under
-	// a condition the others' exclude (checked below); v5.19.0: norunner
-	// too; no other job does.
-	if !slices.Equal(named, []string{"review", "gate", "queue", "norunner"}) {
-		problems = append(problems, fmt.Sprintf("jobs named %q are %v, want only review, gate, queue and norunner", codexGateName, named))
+	// a condition the others' exclude (checked below); v5.19.0's norunner
+	// no longer does (v5.20.0); no other job does.
+	if !slices.Equal(named, []string{"review", "gate", "queue"}) {
+		problems = append(problems, fmt.Sprintf("jobs named %q are %v, want only review, gate and queue", codexGateName, named))
 	}
 	norunner := mapValue(jobs, "norunner")
 	if norunner == nil {
 		problems = append(problems, "no norunner job")
 	} else {
-		if n := mapValue(norunner, "name"); n == nil || strings.Join(strings.Fields(n.Value), " ") != norunnerNameExpr {
-			problems = append(problems, "norunner name is not its clause: on GitHub, not merge_group, a non-draft head in this repository, the codex runner absent")
+		if n := mapValue(norunner, "name"); n == nil || n.Value != norunnerName {
+			problems = append(problems, "norunner name is not "+norunnerName)
 		}
 		if n := mapValue(norunner, "if"); n == nil || strings.Join(strings.Fields(n.Value), " ") != norunnerIfExpr {
-			problems = append(problems, "norunner if is not its name's clause after !cancelled()")
+			problems = append(problems, "norunner if is not its clause after !cancelled(): on GitHub, not merge_group, a non-draft head in this repository, on the Claude route")
 		}
 	}
 	queue := mapValue(jobs, "queue")
@@ -623,10 +624,10 @@ func gateHandoffProblems(body []byte) []string {
 		return append(problems, "no review job")
 	}
 	if n := mapValue(review, "name"); n == nil || strings.Join(strings.Fields(n.Value), " ") != reviewNameExpr {
-		problems = append(problems, "review job name is not Codex review or, on GitHub for a head in this repository with the codex runner not absent, "+codexGateName)
+		problems = append(problems, "review job name is not Codex review or, on GitHub for a head in this repository off the Claude route, "+codexGateName)
 	}
 	if n := mapValue(review, "if"); n == nil || !strings.HasPrefix(strings.Join(strings.Fields(n.Value), " "), reviewIfPrefix) {
-		problems = append(problems, "review if does not run the job on every non-draft GitHub event of a head in this repository while the codex runner is not absent")
+		problems = append(problems, "review if does not run the job on every non-draft GitHub event of a head in this repository off the Claude route")
 	}
 	g := mapValue(mapValue(review, "concurrency"), "group")
 	if g == nil || !strings.Contains(g.Value, "github.event.pull_request.number") ||
@@ -648,27 +649,28 @@ func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 	unlabeled := "      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')\n"
 	draftLine := "      && github.event.pull_request.draft != true\n"
 	gateName := "    name: >-\n      ${{ github.event_name != 'merge_group'\n      && github.event.pull_request.draft != true\n" +
-		"      && (github.server_url != 'https://github.com'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n" +
+		"      && (github.server_url != 'https://github.com'\n      || github.event.pull_request.head.repo.full_name != github.repository\n" +
+		"      || needs.runner.outputs.route == 'claude')\n" +
 		"      && 'Code Review (codex)' || 'Code Review (not requested)' }}\n"
-	needs := "    needs: [scope, review]\n    # v5.14.7 ran it on an `unlabeled` event only when `needs-owner` came\n" +
+	needs := "    # v5.20.0 (B2): on the Claude route too, so the required check is this gate's rules exactly.\n" +
+		"    needs: [scope, review, runner]\n    # v5.14.7 ran it on an `unlabeled` event only when `needs-owner` came\n" +
 		"    # off; since v5.15.2 (go-xkms #2518) every removal keeps the required\n    # check here.\n"
 	gateIf := "    if: >-\n      always() && github.event_name != 'merge_group'\n      && github.event.pull_request.draft != true\n" +
-		"      && (github.server_url != 'https://github.com'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n"
+		"      && (github.server_url != 'https://github.com'\n      || github.event.pull_request.head.repo.full_name != github.repository\n" +
+		"      || needs.runner.outputs.route == 'claude')\n"
 	gateHead := gateName + needs + gateIf
 	cancel := gateGroup + "\n      cancel-in-progress: true\n"
-	// v5.19.0: the review's name and if hold while the codex runner is not
-	// absent; norunner carries the name while it is.
-	runnerPresent := "      && needs.runner.outputs.codex_runner != 'absent'\n"
-	runnerAbsent := "      && needs.runner.outputs.codex_runner == 'absent'\n"
+	// v5.20.0: the review's name and if hold off the Claude route (v5.19.0:
+	// while the codex runner was not absent); norunner runs on it.
+	runnerPresent := "      && needs.runner.outputs.route != 'claude'\n"
+	runnerAbsent := "      && needs.runner.outputs.route == 'claude'\n"
 	reviewName := "      && github.event.pull_request.head.repo.full_name == github.repository\n" + runnerPresent +
 		"      && 'Code Review (codex)' || 'Codex review' }}\n"
 	reviewIf := "    if: >-\n      !cancelled()\n      && github.event.pull_request.draft != true\n      && github.event.pull_request.head.repo.full_name == github.repository\n" + runnerPresent
 	norunnerClause := "      && github.server_url == 'https://github.com'\n      && github.event_name != 'merge_group'\n" +
 		"      && github.event.pull_request.draft != true\n      && github.event.pull_request.head.repo.full_name == github.repository\n" + runnerAbsent
-	norunnerName := "    name: >-\n      ${{ github.server_url == 'https://github.com'\n      && github.event_name != 'merge_group'\n" +
-		"      && github.event.pull_request.draft != true\n      && github.event.pull_request.head.repo.full_name == github.repository\n" + runnerAbsent +
-		"      && 'Code Review (codex)' || 'Code Review (codex runner present)' }}\n"
-	norunnerIf := "    needs: runner\n    if: >-\n      !cancelled()\n" + norunnerClause
+	norunnerHead := "    name: " + norunnerName + "\n    needs: [runner, scope]\n"
+	norunnerIf := norunnerHead + "    if: >-\n      !cancelled()\n" + norunnerClause
 	queueHead := "      && 'Code Review (codex)' || 'Code Review (merge queue only)' }}\n    if: github.event_name == 'merge_group'\n"
 	nameAs := func(old, new string) string { return strings.Replace(gateName, old, new, 1) }
 	cases := map[string]struct {
@@ -739,7 +741,7 @@ func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 		},
 		"second job of the name": {
 			old: "\n  gate:\n", new: "\n  gate2:\n    name: Code Review (codex)\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'true'\n  gate:\n",
-			want: "want only review, gate, queue and norunner",
+			want: "want only review, gate and queue",
 		},
 		"continue on error": {
 			old: gateHead, new: gateHead + "    continue-on-error: true\n",
@@ -773,28 +775,14 @@ func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 			old: reviewIf, new: strings.Replace(reviewIf, runnerPresent, "", 1),
 			want: "review if does not run the job",
 		},
-		"norunner named while the runner is present": {
-			old: norunnerName, new: strings.Replace(norunnerName, runnerAbsent, runnerPresent, 1),
-			want: "norunner name is not its clause",
+		"norunner renamed": {
+			old: norunnerHead, new: strings.Replace(norunnerHead, norunnerName, "Code Review (claude)", 1),
+			want: "norunner name is not",
 		},
-		"norunner named on merge_group": {
-			old: norunnerName, new: strings.Replace(norunnerName, "      && github.event_name != 'merge_group'\n", "", 1),
-			want: "norunner name is not its clause",
-		},
-		"norunner named for a fork head": {
-			old: norunnerName, new: strings.Replace(norunnerName, "full_name == github.repository", "full_name != github.repository", 1),
-			want: "norunner name is not its clause",
-		},
-		"norunner named off GitHub": {
-			old: norunnerName, new: strings.Replace(norunnerName, "${{ github.server_url == 'https://github.com'\n      && ", "${{ ", 1),
-			want: "norunner name is not its clause",
-		},
-		"norunner named for a draft": {
-			old: norunnerName, new: strings.Replace(norunnerName, "draft != true", "draft == true", 1),
-			want: "norunner name is not its clause",
-		},
-		"norunner never named the gate": {
-			old: norunnerName, new: strings.Replace(norunnerName, "'Code Review (codex)'", "'Code Review (codex runner absent)'", 1),
+		// v5.20.0: on the Claude route the gate carries the required name;
+		// norunner carrying it too would post a second required check.
+		"norunner named the gate": {
+			old: norunnerHead, new: strings.Replace(norunnerHead, norunnerName, codexGateName, 1),
 			want: "jobs named",
 		},
 		"norunner runs while the runner is present": {
