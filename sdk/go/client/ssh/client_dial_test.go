@@ -80,8 +80,9 @@ func (d *dialTransport) Request(ctx context.Context, _, method string, req inter
 	case MethodListKnownHosts:
 		d.mu.Lock()
 		d.pinScopes = append(d.pinScopes, *req.(*ListKnownHostsRequest))
+		pins := d.pins
 		d.mu.Unlock()
-		return &ListKnownHostsResponse{Items: d.pins}, nil
+		return &ListKnownHostsResponse{Items: pins}, nil
 	}
 	return nil, errors.NewUnimplemented(method, "not served by the test transport")
 }
@@ -173,6 +174,27 @@ func serveSSHConn(c net.Conn, cfg *gossh.ServerConfig) {
 
 func pinFor(host string, key gossh.PublicKey) *Pin {
 	return &Pin{Host: host, Fingerprint: gossh.FingerprintSHA256(key)}
+}
+
+// setPins replaces the pins the transport serves, for a test that re-pins a
+// host while a session is open.
+func (d *dialTransport) setPins(pins ...*Pin) {
+	d.mu.Lock()
+	d.pins = pins
+	d.mu.Unlock()
+}
+
+// pinReads counts the known-host list requests the transport has served.
+func (d *dialTransport) pinReads() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	n := 0
+	for _, m := range d.methods {
+		if m == MethodListKnownHosts {
+			n++
+		}
+	}
+	return n
 }
 
 // TestSessionDialRunsWithServerHeldKey proves Dial opens a working session:
