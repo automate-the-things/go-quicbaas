@@ -4575,6 +4575,85 @@ jobs:
         if: ${{ always() && runner.environment == 'self-hosted' }}
         run: scripts/ci-buildx-builder.sh rm
 
+  # go-quicbaas (#3172): the per-tenant barrier suite
+  # (test/integration/tenantbarrier) needs the seal ENABLED, which the shared
+  # integration cluster runs without, so docker-compose.integration.yml keeps
+  # the package out of every shard (SEAL_LANE_PKGS_RE). This job runs it on
+  # its own seal-enabled single-node harness (make
+  # integration-test-tenantbarrier, test/integration/docker-compose.seal.yml)
+  # with the integration job's runner, tier, env, setup and teardown, under
+  # its own per-run compose project. It is not a matrix shard: the shards
+  # are shard_packages.sh's (ci_integration_shards_test.go). CI Gate needs it
+  # and checks it as `full`.
+  integration-seal:
+    name: Integration [seal harness] (tenantbarrier)
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    timeout-minutes: 60
+    needs: preflight   # v1.34
+    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration-seal,') }}
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-tenantbarrier
+    steps:
+      # No credential reaches a job (as in the integration job).
+      - name: Refuse injected forge credentials
+        shell: bash
+        run: |
+          found=0
+          for v in $(compgen -e); do
+            case "$v" in
+              GIT_CONFIG_COUNT|GIT_CONFIG_KEY_*|GIT_CONFIG_VALUE_*)
+                echo "::error::the job environment carries $v; no credential may reach this job"
+                found=1
+                ;;
+            esac
+          done
+          exit "$found"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Mask the LAN addresses
+        env:
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - name: Reap stale CI stacks
+        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
+
+      - name: Free runner disk
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - name: Validate the merge result, not the head alone
+        run: .github/scripts/ci-merge-base.sh "${{ github.event_name }}" "${{ github.base_ref }}" "${{ github.event.pull_request.base.sha }}"
+
+      - name: Write the module credential file
+        run: |
+          umask 077
+          : > "$RUNNER_TEMP/gomodauth.env"
+
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
+      - name: make integration-test-tenantbarrier (seal-enabled harness)
+        run: make integration-test-tenantbarrier MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" GO_BUILD_TAGS="$GO_BUILD_TAGS" COMPOSE_PROJECT_TENANTBARRIER="$IT_PROJECT"
+
+      - name: Tear down
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          docker compose -p "$IT_PROJECT" -f test/integration/docker-compose.seal.yml down --volumes --remove-orphans --rmi local ||
+            echo "integration-seal: stack teardown failed"
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
+
   # CUSTOMIZE: further stages run in the image job as steps of the same
   # shape (one `make` target in the toolchain image, `if: !cancelled()`). A
   # suite that needs its own runner or stack is a job of the integration
@@ -4712,7 +4791,7 @@ jobs:
     # Integration runs as package shards (test/integration/shard_packages.sh)
     # and gates: CI Gate needs every shard and checks the job as `full`; over
     # the matrix, needs.integration.result is failure if any shard fails.
-    needs: [preflight, toolchain, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration, gitleaks]
+    needs: [preflight, toolchain, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration, integration-seal, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -4847,6 +4926,8 @@ jobs:
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           # v1.67: integration is the full tier (merge_group, main, ci:full).
           check integration "${{ needs.integration.result }}" full
+          # go-quicbaas (#3172): the seal-enabled tenantbarrier harness, same tier.
+          check integration-seal "${{ needs.integration-seal.result }}" full
           # v1.80: gitleaks runs on pull_request and merge_group, so it is diff.
           check gitleaks    "${{ needs.gitleaks.result }}" diff
           exit $BAD
@@ -4859,7 +4940,7 @@ jobs:
   # kept so the file follows the template. needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration, gitleaks, ci-gate]
+    needs: [preflight, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration, integration-seal, gitleaks, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

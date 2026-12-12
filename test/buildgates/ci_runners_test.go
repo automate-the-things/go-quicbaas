@@ -454,7 +454,8 @@ func replaceJobRunner(t *testing.T, body, job, runsOn string) string {
 // jobRunners is every ci.yml job's exact runs-on: the hosted-only jobs
 // (publish-images and the unit-passes aggregator), the jobs that build or run
 // images (the Docker overflow class; since #2427 the unit shards, coverage and
-// the unit-pass legs too) and CI Gate.
+// the unit-pass legs too; integration-seal, the seal-enabled tenant-barrier
+// harness, is in that class like integration) and CI Gate.
 var jobRunners = map[string]string{
 	"preflight":            preflightRunner,
 	"publish-images":       hostedRunner,
@@ -470,6 +471,7 @@ var jobRunners = map[string]string{
 	"integration-image":    overflowRunnerDocker,
 	"lint-gates":           overflowRunnerDocker,
 	"integration":          overflowRunnerDocker,
+	"integration-seal":     overflowRunnerDocker,
 	"gitleaks":             hostedRunner,
 	"ci-gate":              overflowRunnerGate,
 }

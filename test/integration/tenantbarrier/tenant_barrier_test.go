@@ -30,8 +30,11 @@
 //	                           unseal(no key)→204, status(unsealed).
 //	2. Strategy passphrase   — requires volume pool. Tenant admin: init→204,
 //	                           status, seal, unseal, status.
-//	3. Strategy shamir       — requires volume pool. Tenant admin drives the
-//	                           full 3-of-5 quorum lifecycle.
+//	3. Strategy shamir       — requires volume pool. Tenant admin registers five
+//	                           officers; init returns metadata only (the shares
+//	                           stay sealed to the officers); each officer claims
+//	                           its share over mTLS; the claimed values drive the
+//	                           3-of-5 unseal quorum.
 //	4. Cross-tenant denial   — admin of tenant A is denied (403) on tenant B's
 //	                           barrier; the system admin reads both statuses (200).
 //	5. System/default tenant — mutations against the cluster's default tenant
@@ -52,6 +55,7 @@ package tenantbarrier
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -169,7 +173,7 @@ func TestTenantBarrier_Passphrase(t *testing.T) {
 			// body; we assert both the non-2xx status and the sentinel string.
 			status, _, body, err := initTenantBarrier(ctx, tenantID, bearer, tenantBarrierInitReq{
 				Strategy:   "passphrase",
-				Passphrase: passphrase,
+				Passphrase: []byte(passphrase),
 			})
 			require.NoErrorf(t, err, "init passphrase (no pool): network error")
 			assert.NotEqualf(t, http.StatusNoContent, status,
@@ -194,7 +198,7 @@ func TestTenantBarrier_Passphrase(t *testing.T) {
 	t.Run("init_passphrase_returns_204", func(t *testing.T) {
 		status, initResp, body, err := initTenantBarrier(ctx, tenantID, bearer, tenantBarrierInitReq{
 			Strategy:   "passphrase",
-			Passphrase: passphrase,
+			Passphrase: []byte(passphrase),
 		})
 		require.NoErrorf(t, err, "init passphrase: network error")
 		assert.Equalf(t, http.StatusNoContent, status,
@@ -267,12 +271,15 @@ func TestTenantBarrier_Passphrase(t *testing.T) {
 // TestTenantBarrier_Shamir exercises the full Shamir lifecycle under a
 // tenant-admin identity:
 //
-//   - init with M=3 N=5 returns exactly 5 shares and threshold=3
+//   - five officers register first (share indexes 1..5)
+//   - init with M=3 N=5 returns metadata only: threshold=3, total_shares=5,
+//     share_count=5, and no share bytes (the shares stay sealed to the officers)
 //   - status reports shamir_threshold=3, shamir_total=5, sealed=true
-//   - submitting threshold-1 (2) shares keeps the barrier sealed
-//   - submitting the 3rd share unseals the barrier (complete=true)
+//   - each officer claims its share over mTLS (once: a second claim is refused)
+//   - submitting threshold-1 (2) claimed shares keeps the barrier sealed
+//   - submitting the 3rd claimed share unseals the barrier (complete=true)
 //   - status after the threshold share reports unsealed
-//   - seal → unseal-share cycle works a second time
+//   - seal returns the barrier to sealed
 func TestTenantBarrier_Shamir(t *testing.T) {
 	poolAvailable := volumePoolAvailable(t)
 	t.Logf("volume pool available: %v", poolAvailable)
@@ -311,7 +318,17 @@ func TestTenantBarrier_Shamir(t *testing.T) {
 
 	var shares []string
 
-	t.Run("init_shamir_3_of_5_returns_200_with_shares", func(t *testing.T) {
+	officers := make([]*tenantOfficer, shamirTotal)
+	t.Run("register_5_officers", func(t *testing.T) {
+		for i := range officers {
+			o, csrPEM := newTenantOfficer(t, fmt.Sprintf("officer-%d", i+1))
+			idx := registerTenantOfficer(t, ctx, tenantID, bearer, o, csrPEM)
+			assert.Equalf(t, i+1, idx, "officer %s share_index", o.username)
+			officers[i] = o
+		}
+	})
+
+	t.Run("init_shamir_3_of_5_returns_metadata_only", func(t *testing.T) {
 		status, resp, body, err := initTenantBarrier(ctx, tenantID, bearer, tenantBarrierInitReq{
 			Strategy:  "shamir",
 			Threshold: shamirThreshold,
@@ -328,10 +345,15 @@ func TestTenantBarrier_Shamir(t *testing.T) {
 			"init response threshold must match requested value")
 		assert.Equalf(t, shamirTotal, resp.TotalShares,
 			"init response total_shares must match requested value")
-		require.Lenf(t, resp.Shares, shamirTotal,
-			"init response must contain exactly total_shares=%d shares; got %d; body=%s",
-			shamirTotal, len(resp.Shares), body)
-		shares = resp.Shares
+		assert.Equalf(t, shamirTotal, resp.ShareCount,
+			"init response share_count must equal total_shares (one share sealed per officer); body=%s", body)
+
+		var raw map[string]json.RawMessage
+		require.NoErrorf(t, json.Unmarshal(body, &raw), "init(shamir) body must be a JSON object; body=%s", body)
+		assert.NotContainsf(t, raw, "shares",
+			"init(shamir) must not return share bytes: the shares stay sealed to the officers; body=%s", body)
+		assert.NotContainsf(t, raw, "share_bytes",
+			"init(shamir) must not return share bytes: the shares stay sealed to the officers; body=%s", body)
 	})
 
 	t.Run("status_after_shamir_init_sealed", func(t *testing.T) {
@@ -346,8 +368,29 @@ func TestTenantBarrier_Shamir(t *testing.T) {
 			"status shamir_total must match init value")
 	})
 
+	t.Run("officers_claim_their_shares", func(t *testing.T) {
+		claimed := make([]string, 0, len(officers))
+		seen := make(map[string]string, len(officers))
+		for _, o := range officers {
+			require.NotNilf(t, o, "every officer must be registered before the claim")
+			v := claimTenantOfficerShare(t, ctx, tenantID, bearer, o)
+			if prev, dup := seen[v]; dup {
+				assert.Failf(t, "claimed shares must be distinct",
+					"officers %s and %s claimed the same share value", prev, o.username)
+			}
+			seen[v] = o.username
+			claimed = append(claimed, v)
+		}
+		shares = claimed
+
+		step, status, body, _ := tryClaimTenantOfficerShare(t, ctx, tenantID, bearer, officers[0])
+		assert.NotEqualf(t, http.StatusOK, status,
+			"a second claim by %s must be refused; step=%s status=%d body=%s",
+			officers[0].username, step, status, body)
+	})
+
 	// Guard: shares must be populated before proceeding.
-	require.NotEmptyf(t, shares, "shares must be populated by init sub-case")
+	require.NotEmptyf(t, shares, "shares must be claimed by the officers")
 
 	t.Run("submit_threshold_minus_1_shares_leaves_sealed", func(t *testing.T) {
 		// Submit the first (threshold-1) shares; each must leave the barrier sealed.
@@ -608,7 +651,7 @@ func TestTenantBarrier_VolumePoolAbsent(t *testing.T) {
 		t.Run("init_"+strategy+"_returns_error_with_pool_sentinel", func(t *testing.T) {
 			req := tenantBarrierInitReq{Strategy: strategy}
 			if strategy == "passphrase" {
-				req.Passphrase = "sentinel-test-passphrase"
+				req.Passphrase = []byte("sentinel-test-passphrase")
 			}
 			if strategy == "shamir" {
 				req.Threshold = 2

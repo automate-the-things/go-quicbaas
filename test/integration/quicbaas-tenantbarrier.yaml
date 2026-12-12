@@ -26,21 +26,22 @@ logging:
   format: json
 
 security:
-  # Same posture as the shared integration cluster (quicbaas.yaml): this
-  # suite authenticates through the PIV/mTLS login ceremonies, not the global
-  # default-deny scope gate. The refuse-to-start gate requires the explicit
-  # dev-mode acknowledgment when require_authz=false with network transports
-  # enabled. NEVER set insecure_dev_mode in production.
-  require_authz: false
-  insecure_dev_mode: true
+  # The default-deny scope -> RBAC gate is ON, as in production and as in the
+  # shared integration cluster (quicbaas.yaml). Every client of this stack
+  # presents a credential: the helpers in test/integration/helpers enrol the
+  # suite's principals and attach their bearers. Only the public routes
+  # (health, login and registration ceremonies) answer a request that carries
+  # none.
+  require_authz: true
   tls_enabled: true
   tls_cert_file: /etc/quicbaas/certs/node1.crt
   tls_key_file: /etc/quicbaas/certs/node1.key
   tls_ca_file: /etc/quicbaas/certs/ca.crt
 
 server:
-  # The suite drives REST (lifecycle matrix) + gRPC (system-admin write
-  # posture); QUIC/MCP/Unix are left disabled for a lean boot.
+  # All five transports are served: the suite drives REST (lifecycle matrix)
+  # and gRPC (system-admin write posture), and the CLI transport matrix runs
+  # on gRPC, REST, QUIC, MCP and the Unix socket.
   grpc:
     enabled: true
     port: 50051
@@ -48,11 +49,14 @@ server:
     enabled: true
     port: 8080
   quic:
-    enabled: false
+    enabled: true
+    port: 4433
   mcp:
-    enabled: false
+    enabled: true
+    port: 8888
   unix:
-    enabled: false
+    enabled: true
+    socket: /var/run/quicbaas/node1.sock
 
 # Authentication: PIV/mTLS bootstrap admin, identical to the shared cluster.
 auth:
