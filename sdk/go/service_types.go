@@ -99,28 +99,6 @@ type (
 )
 
 // =============================================================================
-
-type (
-	// ServiceClusterStatusRequest is a service-prefixed alias for service.ClusterStatusRequest.
-	ServiceClusterStatusRequest = pkgservice.ClusterStatusRequest
-
-	// ServiceClusterStatusResponse is a service-prefixed alias for service.ClusterStatusResponse.
-	ServiceClusterStatusResponse = pkgservice.ClusterStatusResponse
-
-	// ServiceGetLeaderRequest is a service-prefixed alias for service.GetLeaderRequest.
-	ServiceGetLeaderRequest = pkgservice.GetLeaderRequest
-
-	// ServiceGetLeaderResponse is a service-prefixed alias for service.GetLeaderResponse.
-	ServiceGetLeaderResponse = pkgservice.GetLeaderResponse
-
-	// ServiceNodeInfo is a service-prefixed alias for service.NodeInfo.
-	ServiceNodeInfo = pkgservice.NodeInfo
-
-	// ServiceShardInfo is a service-prefixed alias for service.ShardInfo.
-	ServiceShardInfo = pkgservice.ShardInfo
-)
-
-// =============================================================================
 // Entity Type (service-prefixed)
 // =============================================================================
 

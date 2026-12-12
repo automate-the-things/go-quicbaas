@@ -1625,14 +1625,6 @@ func TestGetIndexProgress_Success(t *testing.T) {
 func TestGetClusterStats_NilRequest(t *testing.T) {
 	srv, mockSvc := newMockTestServer(t)
 
-	// Mock ClusterStatus
-	mockSvc.On("ClusterStatus", mock.Anything, mock.Anything).
-		Return(&service.ClusterStatusResponse{
-			Nodes: []*service.NodeInfo{
-				{NodeID: 1, Address: "node1:5000", IsLeader: true},
-			},
-		}, nil)
-
 	// Mock ListNamespaces
 	mockSvc.On("ListNamespaces", mock.Anything, mock.Anything).
 		Return(&service.ListNamespacesResponse{
@@ -1650,15 +1642,6 @@ func TestGetClusterStats_NilRequest(t *testing.T) {
 
 func TestGetClusterStats_WithNamespaces(t *testing.T) {
 	srv, mockSvc := newMockTestServer(t)
-
-	// Mock ClusterStatus
-	mockSvc.On("ClusterStatus", mock.Anything, mock.Anything).
-		Return(&service.ClusterStatusResponse{
-			Nodes: []*service.NodeInfo{
-				{NodeID: 1, Address: "node1:5000", IsLeader: true},
-				{NodeID: 2, Address: "node2:5000", IsLeader: false},
-			},
-		}, nil)
 
 	// Mock ListNamespaces
 	mockSvc.On("ListNamespaces", mock.Anything, mock.Anything).
@@ -1702,33 +1685,11 @@ func TestGetClusterStats_WithNamespaces(t *testing.T) {
 
 	require.NoError(t, err)
 	require.NotNil(t, resp)
-	assert.Equal(t, int32(2), resp.TotalNodes)
+	assert.Equal(t, int32(1), resp.TotalNodes) // the embedded node is one per process
 	assert.Equal(t, int64(300), resp.TotalVectors)
 	assert.Equal(t, int32(2), resp.TotalNamespaces)
 	assert.Len(t, resp.NamespaceStats, 2)
 	assert.Len(t, resp.NodeStats, 1)
-	mockSvc.AssertExpectations(t)
-}
-
-func TestGetClusterStats_ClusterStatusError(t *testing.T) {
-	srv, mockSvc := newMockTestServer(t)
-
-	// Mock ClusterStatus to return error - should continue with defaults
-	mockSvc.On("ClusterStatus", mock.Anything, mock.Anything).
-		Return(nil, &errors.QBError{Code: errors.ErrInternal, Op: "ClusterStatus"})
-
-	// Mock ListNamespaces
-	mockSvc.On("ListNamespaces", mock.Anything, mock.Anything).
-		Return(&service.ListNamespacesResponse{
-			Namespaces: []*service.NamespaceInfo{},
-			TotalCount: 0,
-		}, nil)
-
-	resp, err := srv.GetClusterStats(tenantctx.WithSystem(context.Background()), &pb.GetClusterStatsRequest{})
-
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.Equal(t, int32(1), resp.TotalNodes) // Default to 1
 	mockSvc.AssertExpectations(t)
 }
 
@@ -1740,10 +1701,6 @@ func TestGetClusterStats_UnknownNodeAddressIsNotLoopback(t *testing.T) {
 	srv, mockSvc := newMockTestServer(t)
 	srv.address = ""
 
-	mockSvc.On("ClusterStatus", mock.Anything, mock.Anything).
-		Return(&service.ClusterStatusResponse{
-			Nodes: []*service.NodeInfo{{NodeID: 99, Address: "node99:5000"}},
-		}, nil)
 	mockSvc.On("ListNamespaces", mock.Anything, mock.Anything).
 		Return(&service.ListNamespacesResponse{Namespaces: []*service.NamespaceInfo{}}, nil)
 

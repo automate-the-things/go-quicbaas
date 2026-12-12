@@ -20,24 +20,26 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"testing"
+	"time"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
-// memberView is one replica of a shard as go-qrdb's membership service
+// MemberView is one replica of a shard as go-qrdb's membership service
 // reports it.
-type memberView struct {
+type MemberView struct {
 	ID       string
 	Address  string
 	IsLeader bool
 }
 
-// clusterView is a shard's members and leader. LeaderID is empty when the
+// ClusterView is a shard's members and leader. LeaderID is empty when the
 // shard has no leader.
-type clusterView struct {
+type ClusterView struct {
 	ShardID  uint64
 	LeaderID string
-	Members  []memberView
+	Members  []MemberView
 }
 
 // errNoClusterManagement reports a client without a cluster management
@@ -51,7 +53,7 @@ var errNoMembership = errors.New("the transport has no cluster membership servic
 // membership service, which the SDK re-exports from ClusterMgmt().
 // Errors wrap the cause, so an Unauthorized or Forbidden answer stays
 // detectable.
-func shardView(ctx context.Context, c quicbaas.Client, shardID uint64) (*clusterView, error) {
+func shardView(ctx context.Context, c quicbaas.Client, shardID uint64) (*ClusterView, error) {
 	mgmt := c.ClusterMgmt()
 	if mgmt == nil {
 		return nil, errNoClusterManagement
@@ -73,15 +75,15 @@ func shardView(ctx context.Context, c quicbaas.Client, shardID uint64) (*cluster
 		return nil, fmt.Errorf("shard %d leader: %w", shardID, err)
 	}
 
-	view := &clusterView{
+	view := &ClusterView{
 		ShardID: shardID,
-		Members: make([]memberView, 0, len(members)),
+		Members: make([]MemberView, 0, len(members)),
 	}
 	if hasLeader {
 		view.LeaderID = strconv.FormatUint(leaderID, 10)
 	}
 	for _, member := range members {
-		view.Members = append(view.Members, memberView{
+		view.Members = append(view.Members, MemberView{
 			ID:       strconv.FormatUint(member.ReplicaID, 10),
 			Address:  member.Address,
 			IsLeader: hasLeader && member.ReplicaID == leaderID,
@@ -93,8 +95,8 @@ func shardView(ctx context.Context, c quicbaas.Client, shardID uint64) (*cluster
 // shardViews reads each of the shards through shardView, once per shard. It
 // stops at the first error, so a node that cannot answer for every shard is
 // treated as unavailable.
-func shardViews(ctx context.Context, c quicbaas.Client, shardIDs []uint64) (map[uint64]*clusterView, error) {
-	views := make(map[uint64]*clusterView, len(shardIDs))
+func shardViews(ctx context.Context, c quicbaas.Client, shardIDs []uint64) (map[uint64]*ClusterView, error) {
+	views := make(map[uint64]*ClusterView, len(shardIDs))
 	for _, shardID := range shardIDs {
 		view, err := shardView(ctx, c, shardID)
 		if err != nil {
@@ -103,4 +105,43 @@ func shardViews(ctx context.Context, c quicbaas.Client, shardIDs []uint64) (map[
 		views[shardID] = view
 	}
 	return views, nil
+}
+
+// ShardView reads the shard's members and leader through go-qrdb's
+// membership service, for a test outside this package. It replaces the
+// removed QuicBaaS ClusterStatus RPC.
+func ShardView(ctx context.Context, c quicbaas.Client, shardID uint64) (*ClusterView, error) {
+	return shardView(ctx, c, shardID)
+}
+
+// OperatorClient opens an SDK client on endpoint as the tenant operator,
+// whose Operator role holds admin:status, the permission go-qrdb's
+// membership reads require. The client closes when the test ends. It must
+// be called from the test goroutine.
+func OperatorClient(t *testing.T, endpoint string) quicbaas.Client {
+	t.Helper()
+	return operatorClient(t, endpoint, tenantOperatorAuth.mustBearer(t, GetRESTEndpoints()[0]))
+}
+
+// OperatorClientAt is OperatorClient with the bearer logged in at loginURL,
+// the REST endpoint of the node at endpoint, so the node called is the node
+// that issued the bearer.
+func OperatorClientAt(t *testing.T, endpoint, loginURL string) quicbaas.Client {
+	t.Helper()
+	bearer, err := tenantOperatorAuth.bearerAt(context.Background(), GetRESTEndpoints()[0], loginURL)
+	if err != nil {
+		t.Fatalf("OperatorClientAt: %s bearer at %s: %v", tenantOperatorAuth.name, loginURL, err)
+	}
+	return operatorClient(t, endpoint, bearer)
+}
+
+func operatorClient(t *testing.T, endpoint, bearer string) quicbaas.Client {
+	t.Helper()
+	client, err := connectToNode(context.Background(), endpoint, 10*time.Second, 1, 500*time.Millisecond,
+		quicbaas.WithAuthToken(bearer))
+	if err != nil {
+		t.Fatalf("connect to %s: %v", endpoint, err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
 }

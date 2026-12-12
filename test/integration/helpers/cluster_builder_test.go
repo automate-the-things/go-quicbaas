@@ -111,7 +111,7 @@ func TestShardView_MapsMembersAndLeader(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint64(1), view.ShardID)
 	assert.Equal(t, "2", view.LeaderID)
-	assert.Equal(t, []memberView{{ID: "3"}, {ID: "1"}, {ID: "2", IsLeader: true}}, view.Members)
+	assert.Equal(t, []MemberView{{ID: "3"}, {ID: "1"}, {ID: "2", IsLeader: true}}, view.Members)
 }
 
 func TestShardView_NoLeaderLeavesLeaderIDEmpty(t *testing.T) {
@@ -128,9 +128,9 @@ func TestShardView_NoLeaderLeavesLeaderIDEmpty(t *testing.T) {
 
 func TestPopulateShardLeaders_PerShardViews(t *testing.T) {
 	shardMap := map[uint64]*ShardInfo{1: {ShardID: 1}, 2: {ShardID: 2}}
-	views := map[uint64]*clusterView{
-		1: {ShardID: 1, LeaderID: "2", Members: []memberView{{ID: "1"}, {ID: "2", IsLeader: true}}},
-		2: {ShardID: 2, Members: []memberView{{ID: "3"}}},
+	views := map[uint64]*ClusterView{
+		1: {ShardID: 1, LeaderID: "2", Members: []MemberView{{ID: "1"}, {ID: "2", IsLeader: true}}},
+		2: {ShardID: 2, Members: []MemberView{{ID: "3"}}},
 		9: {ShardID: 9, LeaderID: "1"},
 	}
 
