@@ -2208,6 +2208,17 @@ func (s *Server) startService() error {
 		builder = builder.WithContainerAttestor(s.opts.containerAttestor)
 		s.logger.Info("Container attestor attached to service builder")
 	}
+	servicePlane, err := s.composedServicePlaneRuntime()
+	if err != nil {
+		return fmt.Errorf("service plane: %w", err)
+	}
+	if servicePlane != nil {
+		resolve := s.servicePlaneResolver(*servicePlane)
+		builder = builder.WithServicePlane(resolve)
+		// Abandoned claims (a crash mid-verb, a lost settlement) are
+		// settled halted, so their owners can act on them again.
+		s.startServicePlaneRecovery(resolve)
+	}
 	if s.opts.measuredLaunch != nil {
 		builder = builder.WithMeasuredLaunch(*s.opts.measuredLaunch)
 		s.logger.Info("Measured launch attached to service builder")
@@ -2727,6 +2738,7 @@ func (s *Server) startGRPCServer() error {
 	s.registerTrustService(grpcServer, quicbaasService)
 	s.registerAttestationService(grpcServer, quicbaasService)
 	s.registerRegistryService(grpcServer)
+	s.registerServicesService(grpcServer)
 
 	// Register the FIDO2 (WebAuthn ceremony) and PIV gRPC services. The
 	// handlers delegate to the tenant-scoped FIDO2() and backend-scoped

@@ -15,12 +15,16 @@ package service
 
 import (
 	"context"
+	stderrors "errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -182,6 +186,61 @@ func TestSecretsService_WatchSecretsByPrefix_DetectsDeletedSecret(t *testing.T) 
 	assert.Equal(t, SecretChangeDeleted, change.ChangeType)
 	assert.NotZero(t, change.Version)
 	assert.False(t, change.Timestamp.IsZero())
+
+	cancel()
+	for range ch {
+	}
+}
+
+// A binding read that fails for one tick is not a deletion: the watch keeps
+// the bound workload's secret at its known version and emits nothing for it
+// until the binding reads again.
+func TestSecretsService_WatchSecretsByPrefix_BindingReadFailureKeepsTheSecret(t *testing.T) {
+	mockMgr := newMockSecretsManager()
+	svc := newSecretsService(mockMgr, newMockLogger())
+
+	const web = "spiffe://example.org/tenant/acme/svc/web"
+	const binding = "services/web/" + serviceBindingKey
+	const tls = "services/web/tls"
+
+	var listCalls atomic.Int64
+	mockMgr.listFn = func(ctx context.Context, prefix string) ([]string, error) {
+		listCalls.Add(1)
+		return []string{binding, tls}, nil
+	}
+	mockMgr.getFn = func(ctx context.Context, path string) (map[string][]byte, map[string]string, error) {
+		tick := listCalls.Load()
+		switch path {
+		case binding:
+			if tick == 2 {
+				return nil, nil, stderrors.New("storage unavailable")
+			}
+			return map[string][]byte{"data": []byte("b")}, map[string]string{serviceBindingMeta: web, "version": "1"}, nil
+		case tls:
+			if tick >= 4 {
+				return map[string][]byte{"data": []byte("tls-2")}, map[string]string{"version": "2"}, nil
+			}
+			return map[string][]byte{"data": []byte("tls-1")}, map[string]string{"version": "1"}, nil
+		}
+		return nil, nil, stderrors.New("unexpected path " + path)
+	}
+
+	base := tenantctx.WithSystem(context.Background())
+	ctx, cancel := context.WithCancel(auth.SubjectIntoContext(base, interfaces.Subject{ID: web, Authenticated: true}))
+	defer cancel()
+
+	ch, err := svc.WatchSecretsByPrefix(ctx, &WatchSecretsRequest{Prefix: "services/web/"})
+	require.NoError(t, err)
+
+	select {
+	case change := <-ch:
+		require.NotNil(t, change)
+		assert.Equal(t, SecretChangeUpdated, change.ChangeType, "the first event after the failed tick is %s for %s", change.ChangeType, change.Path)
+		assert.Equal(t, tls, change.Path)
+	case <-time.After(15 * time.Second):
+		t.Fatal("no change event after the binding read recovered")
+	}
+	require.GreaterOrEqual(t, listCalls.Load(), int64(4), "the update came after the failed tick")
 
 	cancel()
 	for range ch {

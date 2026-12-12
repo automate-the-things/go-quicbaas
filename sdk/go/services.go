@@ -53,6 +53,20 @@ type ClusterManagementService interface {
 	// is nil when the transport has no rebalance service (on the embedded
 	// transport unless QRDBEmbeddedServicers.Rebalance is set).
 	QRDBCluster() (*qrdbcluster.Clients, error)
+	Services() ServicesClient
+}
+
+// ComputeService groups the compute workloads the node runs for the
+// caller's tenant: the service plane's signed services.
+type ComputeService interface {
+	Services() ServicesClient
+}
+
+// ComputeProvider is implemented by the client New returns. It is kept
+// apart from Client so code that implements Client itself need not change:
+// assert a Client to ComputeProvider to reach Compute().Services().
+type ComputeProvider interface {
+	Compute() ComputeService
 }
 
 // SecurityService provides security and encryption operations including
@@ -261,6 +275,7 @@ func (s *clusterManagementService) Health() HealthClient         { return s.c.He
 func (s *clusterManagementService) Operations() OperationsClient { return s.c.Operations() }
 func (s *clusterManagementService) Cache() CacheClient           { return s.c.Cache() }
 func (s *clusterManagementService) Registry() RegistryClient     { return s.c.Registry() }
+func (s *clusterManagementService) Services() ServicesClient     { return s.c.Services() }
 
 // QRDBCluster delegates to the client's QRDBCluster.
 func (s *clusterManagementService) QRDBCluster() (*qrdbcluster.Clients, error) {
@@ -603,6 +618,17 @@ func (c *client) CoreData() CoreDataService {
 func (c *client) ClusterMgmt() ClusterManagementService {
 	return &clusterManagementService{c: c}
 }
+
+// Compute returns the ComputeService sub-interface: Compute().Services() is
+// the service plane client.
+func (c *client) Compute() ComputeService {
+	return &computeService{c: c}
+}
+
+// computeService delegates ComputeService methods to the underlying client.
+type computeService struct{ c *client }
+
+func (s *computeService) Services() ServicesClient { return s.c.Services() }
 
 // Security returns the SecurityService sub-interface providing organized
 // access to Auth, KMS, Secrets, Crypto, Certificate,
