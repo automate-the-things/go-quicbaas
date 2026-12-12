@@ -68,7 +68,8 @@ cli_files() {
 			iam_audit_test.go \
 			iam_federation_test.go iam_tenant_test.go \
 			runner_admin_cert_test.go runner_trust_paths_test.go \
-			scheduler_test.go session_token_write_test.go vector_test.go
+			scheduler_test.go session_token_write_test.go vector_test.go \
+			xkms_login_exchange_test.go
 		;;
 	cli-2)
 		echo backup_test.go cache_test.go credential_test.go data_test.go \
