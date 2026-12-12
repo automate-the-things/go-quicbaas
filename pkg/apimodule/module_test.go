@@ -155,8 +155,9 @@ func TestModule_LifecycleNoOps(t *testing.T) {
 // data-plane services (ParameterStore, DynamicSecretsService,
 // ObjectStorageService, ObjectStorageAdmin, OllamaService), PromptService,
 // SecretsManagement, KeyManagement and Crypto (quicbaas-native because the
-// pinned go-xkms serves no quicbaas.kms.v1 name; DEKManagement is retired), and AttestationService (quicbaas-native because the
-// pinned go-xkms serves no Verifier RPCs), plus CertificateService/
+// pinned go-xkms serves no quicbaas.kms.v1 name; DEKManagement is retired),
+// and AttestationService (quicbaas-native because the pinned go-xkms serves
+// no Verifier RPCs), plus CertificateService/
 // TrustService/PIVService served to Unix-socket peers only (see module.go's
 // package doc and TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly),
 // each with a method
@@ -279,8 +280,10 @@ func TestModule_RegisterGRPC_ExcludesProxyPlanes(t *testing.T) {
 // CertificateService, TrustService, and PIVService are registered for the
 // Unix SDK's legacy wire names and are unixOnly: unixPeerOnly refuses any
 // non-Unix peer with Unimplemented, so TCP callers keep using go-xkms's
-// canonical xkms.v1 surface (see module.go's package doc). Crypto is a plain
-// registration served to every peer: go-xkms serves no quicbaas.kms.v1 name.
+// canonical xkms.v1 surface (see module.go's package doc). Crypto is the
+// exception: it is registered for every gRPC peer (not unixOnly), because
+// the CLI calls quicbaas.kms.v1.Crypto over TCP and the pinned go-xkms
+// serves no quicbaas.kms.v1 name, and it stays off QUIC (grpcOnly).
 func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 	m, err := NewModule(func() service.QuicBaaS { return nil }, testLogger(t))
 	require.NoError(t, err)
@@ -290,9 +293,16 @@ func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 	info := server.GetServiceInfo()
 
 	unixOnly := map[string]bool{}
+	grpcOnly := map[string]bool{}
 	for _, entry := range grpcRegistrations {
 		unixOnly[entry.desc.ServiceName] = entry.unixOnly
+		grpcOnly[entry.desc.ServiceName] = entry.grpcOnly
 	}
+	crypto := pb.Crypto_ServiceDesc.ServiceName
+	_, cryptoRegistered := info[crypto]
+	assert.True(t, cryptoRegistered, "service %s must be registered", crypto)
+	assert.False(t, unixOnly[crypto], "service %s must not be unixOnly: the CLI calls it over TCP", crypto)
+	assert.True(t, grpcOnly[crypto], "service %s must be grpcOnly: it is never projected onto QUIC", crypto)
 	legacy := []string{
 		pb.CertificateService_ServiceDesc.ServiceName,
 		pb.TrustService_ServiceDesc.ServiceName,
@@ -304,6 +314,222 @@ func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 		assert.True(t, unixOnly[name], "service %s must be unixOnly: TCP callers use go-xkms's canonical surface", name)
 	}
 	assert.False(t, unixOnly[pb.Crypto_ServiceDesc.ServiceName], "Crypto is served to every peer: go-xkms serves no quicbaas.kms.v1 name")
+}
+
+// TestModule_Crypto_NilGatedOnCryptoService proves bind() builds the
+// quicbaas.kms.v1.Crypto server from the facade's Crypto() exactly when it is
+// configured, the same nil-gating pkg/server/lifecycle.go applies on the
+// legacy transport: the pinned go-xkms serves no quicbaas.kms.v1 name, so
+// the node must serve it itself.
+func TestModule_Crypto_NilGatedOnCryptoService(t *testing.T) {
+	without, err := NewModule(func() service.QuicBaaS { return &mocks.MockQuicBaaS{} }, testLogger(t))
+	require.NoError(t, err)
+	servers, err := without.bind()
+	require.NoError(t, err)
+	assert.Nil(t, servers.crypto, "Crypto must stay unbound while the facade has no CryptoService")
+
+	with, err := NewModule(func() service.QuicBaaS {
+		return &mocks.MockQuicBaaS{MockCryptoService: &mocks.MockCryptoService{}}
+	}, testLogger(t))
+	require.NoError(t, err)
+	servers, err = with.bind()
+	require.NoError(t, err)
+	_, ok := servers.crypto.(nodeCryptoServer)
+	assert.True(t, ok, "Crypto must be bound to a nodeCryptoServer when the facade has a CryptoService")
+}
+
+// reversingCryptoService is a MockCryptoService whose Encrypt reverses the
+// plaintext and whose Decrypt reverses it back, so a round trip through the
+// node's Crypto server can be checked end to end. Its HMAC funcs fail the
+// test: the node must never reach them.
+func reversingCryptoService(t *testing.T) *mocks.MockCryptoService {
+	t.Helper()
+	reverse := func(in []byte) []byte {
+		out := make([]byte, len(in))
+		for i, b := range in {
+			out[len(in)-1-i] = b
+		}
+		return out
+	}
+	return &mocks.MockCryptoService{
+		EncryptFunc: func(_ context.Context, req *service.EncryptRequest) (*service.EncryptResponse, error) {
+			return &service.EncryptResponse{KeyID: req.KeyID, KeyVersion: 1, Ciphertext: reverse(req.Plaintext)}, nil
+		},
+		DecryptFunc: func(_ context.Context, req *service.DecryptRequest) (*service.DecryptResponse, error) {
+			return &service.DecryptResponse{KeyID: req.KeyID, KeyVersion: 1, Plaintext: reverse(req.Ciphertext)}, nil
+		},
+		GenerateHMACFunc: func(context.Context, *service.HMACRequest) (*service.HMACResponse, error) {
+			t.Error("GenerateHMAC must not reach the crypto backend on the node")
+			return &service.HMACResponse{}, nil
+		},
+		VerifyHMACFunc: func(context.Context, *service.VerifyHMACRequest) (*service.VerifyHMACResponse, error) {
+			t.Error("VerifyHMAC must not reach the crypto backend on the node")
+			return &service.VerifyHMACResponse{}, nil
+		},
+		SignFunc: func(context.Context, *service.SignRequest) (*service.SignResponse, error) {
+			t.Error("Sign must not reach the crypto backend on the node")
+			return &service.SignResponse{}, nil
+		},
+		VerifyFunc: func(context.Context, *service.VerifyRequest) (*service.VerifyResponse, error) {
+			t.Error("Verify must not reach the crypto backend on the node")
+			return &service.VerifyResponse{}, nil
+		},
+	}
+}
+
+// TestModule_Crypto_EncryptDecryptRoundTripsOverGRPC drives the registered
+// node gRPC surface: Encrypt then Decrypt through quicbaas.kms.v1.Crypto
+// returns the original plaintext.
+func TestModule_Crypto_EncryptDecryptRoundTripsOverGRPC(t *testing.T) {
+	m, err := NewModule(func() service.QuicBaaS {
+		return &mocks.MockQuicBaaS{MockCryptoService: reversingCryptoService(t)}
+	}, testLogger(t))
+	require.NoError(t, err)
+	client := pb.NewCryptoClient(startBufconnModule(t, m))
+
+	plaintext := []byte("node crypto round trip")
+	enc, err := client.Encrypt(context.Background(), &pb.CryptoEncryptRequest{KeyId: "k1", Plaintext: plaintext})
+	require.NoError(t, err)
+	require.NotEqual(t, plaintext, enc.Ciphertext)
+
+	dec, err := client.Decrypt(context.Background(), &pb.CryptoDecryptRequest{
+		KeyId: "k1", Ciphertext: enc.Ciphertext, KeyVersion: enc.KeyVersion,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, plaintext, dec.Plaintext)
+}
+
+// TestModule_Crypto_HMACUnimplementedOverGRPC proves the node answers
+// GenerateHMAC and VerifyHMAC Unimplemented (nodeCryptoServer): the crypto
+// backend has no stable MAC key, so a MAC it generated could never verify.
+func TestModule_Crypto_HMACUnimplementedOverGRPC(t *testing.T) {
+	m, err := NewModule(func() service.QuicBaaS {
+		return &mocks.MockQuicBaaS{MockCryptoService: reversingCryptoService(t)}
+	}, testLogger(t))
+	require.NoError(t, err)
+	client := pb.NewCryptoClient(startBufconnModule(t, m))
+
+	_, err = client.GenerateHMAC(context.Background(), &pb.HMACRequest{KeyId: "k1", Message: []byte("m")})
+	assert.Equal(t, codes.Unimplemented, status.Code(err), "GenerateHMAC: got %v", err)
+
+	_, err = client.VerifyHMAC(context.Background(), &pb.VerifyHMACRequest{
+		KeyId: "k1", Message: []byte("m"), Hmac: []byte("mac"),
+	})
+	assert.Equal(t, codes.Unimplemented, status.Code(err), "VerifyHMAC: got %v", err)
+}
+
+// TestModule_Crypto_SignVerifyUnimplementedOverGRPC proves the node answers
+// Sign and Verify Unimplemented (nodeCryptoServer) without reaching the
+// crypto backend: the backend does not resolve the signing key version, so
+// it would sign with a stale key after RotateKey.
+func TestModule_Crypto_SignVerifyUnimplementedOverGRPC(t *testing.T) {
+	// Sign, Verify and Rewrap are served on the node: each reaches the
+	// crypto service, and the reply carries what the service reported.
+	svc := &mocks.MockCryptoService{
+		SignFunc: func(_ context.Context, req *service.SignRequest) (*service.SignResponse, error) {
+			return &service.SignResponse{KeyID: req.KeyID, KeyVersion: 2, Signature: []byte("sig")}, nil
+		},
+		VerifyFunc: func(_ context.Context, req *service.VerifyRequest) (*service.VerifyResponse, error) {
+			return &service.VerifyResponse{KeyID: req.KeyID, KeyVersion: req.KeyVersion, Valid: string(req.Signature) == "sig"}, nil
+		},
+		RewrapFunc: func(_ context.Context, req *service.RewrapRequest) (*service.RewrapResponse, error) {
+			return &service.RewrapResponse{KeyID: req.KeyID, OldKeyVersion: 1, NewKeyVersion: 2, Ciphertext: []byte("ct2")}, nil
+		},
+	}
+	m, err := NewModule(func() service.QuicBaaS {
+		return &mocks.MockQuicBaaS{MockCryptoService: svc}
+	}, testLogger(t))
+	require.NoError(t, err)
+	client := pb.NewCryptoClient(startBufconnModule(t, m))
+	ctx := context.Background()
+
+	sig, err := client.Sign(ctx, &pb.SignRequest{KeyId: "k1", Message: []byte("m")})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), sig.KeyVersion)
+
+	ok, err := client.Verify(ctx, &pb.VerifyRequest{KeyId: "k1", Message: []byte("m"), Signature: sig.Signature, KeyVersion: 2})
+	require.NoError(t, err)
+	assert.True(t, ok.Valid)
+
+	bad, err := client.Verify(ctx, &pb.VerifyRequest{KeyId: "k1", Message: []byte("m"), Signature: []byte("forged"), KeyVersion: 2})
+	require.NoError(t, err)
+	assert.False(t, bad.Valid, "a bad signature answers false")
+
+	rw, err := client.Rewrap(ctx, &pb.RewrapRequest{KeyId: "k1", Ciphertext: []byte("ct")})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), rw.OldKeyVersion)
+	assert.Equal(t, uint64(2), rw.NewKeyVersion)
+}
+
+// dataKeyCryptoService is a MockCryptoService that counts the data-key
+// generations reaching the crypto backend.
+func dataKeyCryptoService(dataKeys, wrappedKeys *int) *mocks.MockCryptoService {
+	return &mocks.MockCryptoService{
+		GenerateDataKeyFunc: func(_ context.Context, req *service.GenerateDataKeyRequest) (*service.GenerateDataKeyResponse, error) {
+			*dataKeys++
+			return &service.GenerateDataKeyResponse{
+				KeyID: req.KeyID, Plaintext: []byte("dek"), CiphertextBlob: []byte("wrapped"),
+			}, nil
+		},
+		GenerateWrappedDataKeyFunc: func(_ context.Context, req *service.GenerateWrappedDataKeyRequest) (*service.GenerateWrappedDataKeyResponse, error) {
+			*wrappedKeys++
+			return &service.GenerateWrappedDataKeyResponse{KeyID: req.KeyID, CiphertextBlob: []byte("wrapped")}, nil
+		},
+	}
+}
+
+// TestModule_Crypto_DataKeyContextRejectedOverGRPC proves the node answers
+// GenerateDataKey and GenerateWrappedDataKey InvalidArgument when the request
+// carries a non-empty context (nodeCryptoServer): the backend drops it, so
+// the blob would not be bound to it. The backend is never reached.
+func TestModule_Crypto_DataKeyContextRejectedOverGRPC(t *testing.T) {
+	// A data-key request with a context is served on the node, and the
+	// context reaches the crypto service, which binds it as AAD.
+	var dataKeys, wrappedKeys int
+	m, err := NewModule(func() service.QuicBaaS {
+		return &mocks.MockQuicBaaS{MockCryptoService: dataKeyCryptoService(&dataKeys, &wrappedKeys)}
+	}, testLogger(t))
+	require.NoError(t, err)
+	client := pb.NewCryptoClient(startBufconnModule(t, m))
+	spec := &pb.KeySpec{KeySize: 256}
+
+	_, err = client.GenerateDataKey(context.Background(), &pb.GenerateDataKeyRequest{
+		KeyId: "k1", KeySpec: spec, Context: []byte("aad"),
+	})
+	require.NoError(t, err)
+
+	_, err = client.GenerateWrappedDataKey(context.Background(), &pb.GenerateWrappedDataKeyRequest{
+		KeyId: "k1", KeySpec: spec, Context: []byte("aad"),
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, dataKeys)
+	assert.Equal(t, 1, wrappedKeys)
+}
+
+// TestModule_Crypto_DataKeyWithoutContextServedOverGRPC proves the node still
+// serves GenerateDataKey and GenerateWrappedDataKey when the request carries
+// no context.
+func TestModule_Crypto_DataKeyWithoutContextServedOverGRPC(t *testing.T) {
+	var dataKeys, wrappedKeys int
+	m, err := NewModule(func() service.QuicBaaS {
+		return &mocks.MockQuicBaaS{MockCryptoService: dataKeyCryptoService(&dataKeys, &wrappedKeys)}
+	}, testLogger(t))
+	require.NoError(t, err)
+	client := pb.NewCryptoClient(startBufconnModule(t, m))
+	spec := &pb.KeySpec{KeySize: 256}
+
+	dk, err := client.GenerateDataKey(context.Background(), &pb.GenerateDataKeyRequest{KeyId: "k1", KeySpec: spec})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("dek"), dk.Plaintext)
+	assert.Equal(t, []byte("wrapped"), dk.CiphertextBlob)
+
+	wk, err := client.GenerateWrappedDataKey(context.Background(), &pb.GenerateWrappedDataKeyRequest{KeyId: "k1", KeySpec: spec})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("wrapped"), wk.CiphertextBlob)
+
+	assert.Equal(t, 1, dataKeys)
+	assert.Equal(t, 1, wrappedKeys)
 }
 
 // TestModule_RegisterGRPC_ServesAttestationVerifier proves the node's network

@@ -53,8 +53,11 @@ RUN file quicbaasd && file quicbaas
 FROM alpine:3.24.1
 
 # Runtime dependencies, patched; the daemon runs worker and train containers through the docker CLI and needs git.
+# The build runs both, so an image without them fails here, not at the first SDLC job.
 RUN apk upgrade --no-cache && \
-    apk --no-cache add ca-certificates tzdata docker-cli git
+    apk --no-cache add ca-certificates tzdata docker-cli git && \
+    docker --version && \
+    git --version
 
 # Create non-root user
 RUN addgroup -g 1000 quicbaas && \
