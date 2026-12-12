@@ -476,8 +476,8 @@ func (s *KMSService) GetKey(ctx context.Context, keyID string) (interface{}, err
 }
 
 // KeyExportable reports whether the backend that holds keyID records it as
-// exportable. A backend that keeps its own key record (go-xkms) is asked
-// directly; any other backend answers from its own key metadata. Any error
+// exportable. A backend that keeps its own exportability record
+// (XKMSBackend) is asked directly; any other backend answers from its own key metadata. Any error
 // is returned with false, so a caller that cannot verify refuses export.
 func (s *KMSService) KeyExportable(ctx context.Context, keyID string) (bool, error) {
 	backend, err := s.getBackendByKeyID(ctx, keyID)

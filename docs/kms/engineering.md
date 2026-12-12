@@ -59,25 +59,41 @@ start** — it is never silently downgraded to software. Build tags are in
 
 ## Key Exportability
 
-go-xkms decides whether a key can be exported. It records the `Exportable`
-attribute in its own key record when the key is created, and refuses export of
-a key recorded as not exportable with `ErrBackendKeyNotExportable`. The
-`Exportable` flag in the quicbaas key metadata only mirrors that record.
+quicbaas decides whether a key can be exported, from a record its go-xkms
+backend keeps. `XKMSBackend` writes an exportability record per key
+(`quicbaas.xkms-key-exportable.v1/<identity>`) in its key-name store when it
+creates or imports the key, before it claims the key's name. The record is
+rolled back with the claim when the create or import fails and dropped when the
+key is deleted. It lives in the shared key-name store, so it survives a restart
+and every manager over the same store reads the same answer.
 
-Every path that creates a key therefore passes the flag to go-xkms:
+The record is quicbaas's own because go-xkms cannot answer the question for
+these keys: it lists symmetric `KeyTypeEncryption` keys through its PKCS#8
+lister without the `Exportable` flag, no go-xkms call reads its metadata record
+by key ID, and its `ExportKey` takes `Exportable` from the caller's attributes.
 
-| Operation | Source of the flag | Path to go-xkms |
+`KMSService.KeyExportable` (reached as `KMSManager.KeyExportable`) asks a
+backend that keeps such a record, and otherwise answers from the backend's key
+metadata. The quicbaas `ExportKey` asks it and refuses a key that is not
+exportable with `ErrForbidden`; it refuses with `ErrForbidden` too when the
+record cannot be read. The `Exportable` flag in the cached quicbaas key metadata
+does not decide export: it can be stale or rebuilt without the flag.
+
+Every path that creates a key therefore passes the flag to the backend:
+
+| Operation | Source of the flag | Path to the backend record |
 |---|---|---|
-| `GenerateKey` | `GenerateKeyRequest.Exportable` | copied into the `KeyAttributes` passed to `KMSManager.GenerateKey` |
-| `ImportKey` | `ImportKeyRequest.KeyAttributes.Exportable` | `KMSManager.ImportKey(..., exportable)` → backend option `exportable` → `XKMSBackend.ImportKey` sets `KeyAttributes.Exportable` before the go-xkms import |
+| `GenerateKey` | `GenerateKeyRequest.Exportable` | copied into the `KeyAttributes` passed to `KMSManager.GenerateKey`; `XKMSBackend` records it when it creates the key |
+| `ImportKey` | `ImportKeyRequest.KeyAttributes.Exportable` | `KMSManager.ImportKey(..., exportable)` → backend option `exportable` → `XKMSBackend.ImportKey` records it before the go-xkms import |
 | `UnwrapKey` | `UnwrapKeyRequest.KeyAttributes.Exportable` (absent means not exportable) | the same import path as `ImportKey` |
 
 The REST, gRPC and MCP import handlers that call `KMSManager.ImportKey`
 directly pass the request's flag the same way. Imported and unwrapped
 symmetric keys are stored as `KeyTypeEncryption`, the type `DefaultKeyType`
 gives generated symmetric keys, so they encrypt and decrypt like generated
-keys. The key type does not decide export: go-xkms refuses to export a key
-only when its record says `Exportable` is false.
+keys. The key type does not decide export: the quicbaas `ExportKey` refuses a
+key only when the backend's exportability record says it is not exportable, or
+cannot be read.
 
 ---
 
