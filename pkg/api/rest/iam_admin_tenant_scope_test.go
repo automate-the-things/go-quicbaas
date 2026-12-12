@@ -35,7 +35,7 @@ import (
 // way boot does.
 func seedRESTAssignment(t *testing.T, mgr *iam.AdminManager, userID uint64, tenant string) *iam.AdminAssignment {
 	t.Helper()
-	a, err := mgr.CreateAssignment(context.Background(), iam.CreateAdminAssignmentOptions{
+	a, err := mgr.CreateAssignment(tenantctx.WithSystem(context.Background()), iam.CreateAdminAssignmentOptions{
 		UserID:    userID,
 		AdminRole: iam.AdminRoleUserAdmin,
 		TenantIDs: []string{tenant},
@@ -93,7 +93,7 @@ func TestAdminAssignmentTenantScope_UpdateOtherTenantNotFound(t *testing.T) {
 		map[string]string{"assignment_id": other.ID}))
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 
-	after, err := mockSvc.adminManager.GetAssignment(context.Background(), other.ID)
+	after, err := mockSvc.adminManager.GetAssignment(tenantctx.WithSystem(context.Background()), other.ID)
 	require.NoError(t, err)
 	assert.Equal(t, iam.AdminRoleUserAdmin, after.AdminRole)
 
@@ -113,7 +113,7 @@ func TestAdminAssignmentTenantScope_DeleteOtherTenantNotFound(t *testing.T) {
 		map[string]string{"assignment_id": other.ID}))
 	assert.Equal(t, http.StatusNotFound, rr.Code)
 
-	_, err := mockSvc.adminManager.GetAssignment(context.Background(), other.ID)
+	_, err := mockSvc.adminManager.GetAssignment(tenantctx.WithSystem(context.Background()), other.ID)
 	require.NoError(t, err)
 
 	rr = httptest.NewRecorder()
@@ -137,7 +137,7 @@ func TestAdminAssignmentTenantScope_CreateForOtherTenantForbidden(t *testing.T) 
 	handler.CreateAdminAssignment(rr, assignmentTenantRequest("POST", "/api/v1/admin/assignments", body, "tenant_2", nil))
 	assert.Equal(t, http.StatusForbidden, rr.Code)
 
-	all, err := mockSvc.adminManager.ListAssignments(context.Background(), iam.ListAdminAssignmentsOptions{})
+	all, err := mockSvc.adminManager.ListAssignments(tenantctx.WithSystem(context.Background()), iam.ListAdminAssignmentsOptions{})
 	require.NoError(t, err)
 	assert.Empty(t, all)
 }

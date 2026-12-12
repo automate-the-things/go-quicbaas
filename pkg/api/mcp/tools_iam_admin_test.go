@@ -110,7 +110,7 @@ func TestExecuteIAMAdminAssignmentCreate_CrossTenantRefused(t *testing.T) {
 	})
 	requireMCPForbidden(t, err)
 
-	stored, err := mock.adminMgr.ListAssignments(context.Background(), iam.ListAdminAssignmentsOptions{})
+	stored, err := mock.adminMgr.ListAssignments(sysCtx(), iam.ListAdminAssignmentsOptions{})
 	require.NoError(t, err)
 	assert.Empty(t, stored)
 }
@@ -133,7 +133,7 @@ func TestExecuteIAMAdminAssignmentUpdate_CrossTenantRefused(t *testing.T) {
 	mock := newAdminMockWithManager(t)
 	reg := &ToolRegistry{service: mock, logger: newTestLogger(t)}
 
-	seeded, err := mock.adminMgr.CreateAssignment(context.Background(), iam.CreateAdminAssignmentOptions{
+	seeded, err := mock.adminMgr.CreateAssignment(sysCtx(), iam.CreateAdminAssignmentOptions{
 		UserID:    50001,
 		AdminRole: iam.AdminRoleUserAdmin,
 		TenantIDs: []string{"tenant-a"},
@@ -147,7 +147,7 @@ func TestExecuteIAMAdminAssignmentUpdate_CrossTenantRefused(t *testing.T) {
 	})
 	requireMCPForbidden(t, err)
 
-	after, err := mock.adminMgr.GetAssignment(context.Background(), seeded.ID)
+	after, err := mock.adminMgr.GetAssignment(sysCtx(), seeded.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"tenant-a"}, after.TenantIDs)
 }
