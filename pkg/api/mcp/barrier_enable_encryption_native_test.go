@@ -17,7 +17,6 @@ package mcp
 
 import (
 	"context"
-	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"

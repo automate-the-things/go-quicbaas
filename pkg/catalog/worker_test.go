@@ -325,7 +325,7 @@ func newMockStorage() *mockStorage {
 
 // LifecycleManager methods
 // Configure sets up the backend with the necessary credentials and settings.
-func (s *mockStorage) Configure(settings map[string]string, _ common.Credentials) error {
+func (s *mockStorage) Configure(settings map[string]string) error {
 	return nil
 }
 

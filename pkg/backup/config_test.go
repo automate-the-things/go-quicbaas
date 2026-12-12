@@ -1168,7 +1168,7 @@ func TestMockStorage_ConfigureCoverage(t *testing.T) {
 	err := storage.Configure(map[string]string{
 		"region": "us-east-1",
 		"bucket": "test-bucket",
-	}, common.Credentials{})
+	})
 	require.NoError(t, err)
 }
 
@@ -1323,7 +1323,7 @@ func TestMockStorage_Configure(t *testing.T) {
 		"key2": "value2",
 	}
 
-	err := storage.Configure(settings, common.Credentials{})
+	err := storage.Configure(settings)
 	require.NoError(t, err)
 
 	// Verify settings were stored

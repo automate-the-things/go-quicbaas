@@ -539,11 +539,7 @@ func (m *mockSDKClientForMCP) Barrier() (quicbaas.QRDBBarrierClient, error)     
 func (m *mockSDKClientForMCP) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error) { return nil, nil }
 func (m *mockSDKClientForMCP) SealStore() (quicbaas.QRDBSealStoreClient, error)      { return nil, nil }
 func (m *mockSDKClientForMCP) TenantMgmt() (quicbaas.QRDBTenantClient, error)        { return nil, nil }
-func (m *mockSDKClientForMCP) CustodianGroup() (quicbaas.QRDBCustodianGroupClient, error) {
-	return nil, nil
-}
-func (m *mockSDKClientForMCP) Share() (quicbaas.QRDBShareClient, error)          { return nil, nil }
-func (m *mockSDKClientForMCP) QRDBCluster() (*quicbaas.QRDBClusterClient, error) { return nil, nil }
+func (m *mockSDKClientForMCP) QRDBCluster() (*quicbaas.QRDBClusterClient, error)     { return nil, nil }
 func (m *mockSDKClientForMCP) QRDBMembership() (quicbaas.QRDBMembershipClient, error) {
 	return nil, nil
 }
