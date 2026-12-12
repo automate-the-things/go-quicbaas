@@ -16,6 +16,7 @@ package secrets
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -187,6 +188,47 @@ func TestFetch_WriteAsFiles(t *testing.T) {
 	passwordContent, err := os.ReadFile(filepath.Join(tmpDir, "database", "password"))
 	require.NoError(t, err)
 	assert.Equal(t, "secret123", string(passwordContent))
+}
+
+// TestFetch_WriteAsFiles_ValidatesOutputPath tests that a secret path or key
+// resolving outside the output directory is refused and writes nothing.
+func TestFetch_WriteAsFiles_ValidatesOutputPath(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	parent := filepath.Dir(out)
+
+	fetch := func(secret SecretData) (*FetchResult, error) {
+		fetcher, err := NewFetcher(&mockSecretsProvider{secrets: []SecretData{secret}}, FetchConfig{
+			Prefix:     "apps/",
+			OutputDir:  out,
+			Format:     OutputFormatFile,
+			CreateDirs: true,
+			FileMode:   0o600,
+			DirMode:    0o700,
+		})
+		require.NoError(t, err)
+		return fetcher.Fetch(context.Background())
+	}
+
+	refused := []SecretData{
+		{Path: "../escape", Data: map[string]string{"k": "v"}},
+		{Path: "apps/x", Data: map[string]string{"../../../k2": "v"}},
+	}
+	for _, secret := range refused {
+		_, err := fetch(secret)
+		require.Error(t, err, "secret %+v", secret)
+		var pathErr *OutputPathError
+		assert.True(t, errors.As(err, &pathErr), "secret %+v: %v", secret, err)
+	}
+	for _, name := range []string{"escape", "k2"} {
+		_, err := os.Stat(filepath.Join(parent, name))
+		assert.True(t, os.IsNotExist(err), "%s must not exist outside the output directory", name)
+	}
+
+	_, err := fetch(SecretData{Path: "apps/x", Data: map[string]string{"k": "v"}})
+	require.NoError(t, err)
+	content, err := os.ReadFile(filepath.Join(out, "apps", "x", "k"))
+	require.NoError(t, err)
+	assert.Equal(t, "v", string(content))
 }
 
 // TestFetch_WriteAsFiles_FlattenKeys tests writing with flattened keys.

@@ -3154,6 +3154,10 @@ func (b *backupService) RestoreBackup(ctx context.Context, req *RestoreBackupReq
 	// Restore backup using backup manager
 	err := b.svc.backupMgr.RestoreBackup(ctx, req.BackupID, opts)
 	if err != nil {
+		var invalidID *backup.InvalidBackupIDError
+		if stderrors.As(err, &invalidID) {
+			return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.RestoreBackup", Err: err}
+		}
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "service.RestoreBackup",
@@ -3184,6 +3188,10 @@ func (b *backupService) DeleteBackup(ctx context.Context, req *DeleteBackupReque
 	// Delete backup using backup manager
 	err := b.svc.backupMgr.DeleteBackup(ctx, req.BackupID)
 	if err != nil {
+		var invalidID *backup.InvalidBackupIDError
+		if stderrors.As(err, &invalidID) {
+			return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.DeleteBackup", Err: err}
+		}
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "service.DeleteBackup",
@@ -3213,6 +3221,10 @@ func (b *backupService) VerifyBackup(ctx context.Context, req *VerifyBackupReque
 	// Verify backup using backup manager
 	resultRaw, err := b.svc.backupMgr.VerifyBackup(ctx, req.BackupID)
 	if err != nil {
+		var invalidID *backup.InvalidBackupIDError
+		if stderrors.As(err, &invalidID) {
+			return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.VerifyBackup", Err: err}
+		}
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "service.VerifyBackup",
