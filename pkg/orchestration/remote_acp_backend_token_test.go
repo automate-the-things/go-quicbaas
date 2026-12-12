@@ -96,6 +96,11 @@ func TestRemoteACPBackend_AuthCtx_SetsBearerAndTenantMetadata(t *testing.T) {
 	}
 }
 
+// TestRemoteACPBackend_AuthCtx_NoTokenSourceSendsNoBearer pins the one shape
+// that may omit a token source: a ConnDialer backend (the in-process bufconn
+// path embedded agents and tests use). newTokenTestBackend always sets a
+// ConnDialer; a network-dialing backend without a token source cannot be
+// built (TestNewRemoteACPBackend_RefusesNetworkDialWithoutTokenSource).
 func TestRemoteACPBackend_AuthCtx_NoTokenSourceSendsNoBearer(t *testing.T) {
 	t.Parallel()
 	b := newTokenTestBackend(t, nil)
@@ -110,6 +115,48 @@ func TestRemoteACPBackend_AuthCtx_NoTokenSourceSendsNoBearer(t *testing.T) {
 	}
 	if got := md.Get("authorization"); len(got) != 0 {
 		t.Errorf("authorization = %v, want none", got)
+	}
+}
+
+// TestNewRemoteACPBackend_RefusesNetworkDialWithoutTokenSource: no RPC goes
+// out unauthenticated. A backend that dials the network (no ConnDialer) and
+// carries no token source would send every daemon RPC without a bearer, so the
+// constructor refuses it with a typed error; with a token source it builds.
+func TestNewRemoteACPBackend_RefusesNetworkDialWithoutTokenSource(t *testing.T) {
+	t.Parallel()
+	deps := func(ts RemoteTokenSource) RemoteACPBackendDeps {
+		return RemoteACPBackendDeps{
+			Registration: &FleetNode{
+				ID:       "token-agent",
+				TenantID: "token-tenant",
+				Name:     "token-agent",
+				Host:     "daemon.invalid:9443",
+				Backend:  "acp",
+				Kind:     FleetNodeKindDaemon,
+			},
+			Backend:     "acp",
+			Logger:      &peerTestLogger{},
+			TokenSource: ts,
+		}
+	}
+
+	b, err := NewRemoteACPBackend(deps(nil))
+	if !errors.Is(err, ErrRemoteBackendNoTokenSource) {
+		t.Fatalf("error = %v, want ErrRemoteBackendNoTokenSource", err)
+	}
+	if b != nil {
+		t.Fatal("no backend may be returned alongside an error")
+	}
+
+	b, err = NewRemoteACPBackend(deps(&stubTokenSource{token: &oauth2.Token{AccessToken: "t"}}))
+	if err != nil {
+		t.Fatalf("with a token source: %v", err)
+	}
+	if b.tokenSource == nil {
+		t.Fatal("backend dropped its token source")
+	}
+	if closeErr := b.CloseAll(); closeErr != nil {
+		t.Errorf("CloseAll: %v", closeErr)
 	}
 }
 
