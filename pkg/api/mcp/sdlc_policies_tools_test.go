@@ -17,18 +17,18 @@ package mcp
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 )
 
-// TestSDLCTools_ARebindKeepsTheTrainAndClustering is the MCP half of the
-// rebind regression for the throughput policies.
-func TestSDLCTools_ARebindKeepsTheTrainAndClustering(t *testing.T) {
+// TestSDLCTools_ARebindKeepsClustering is the MCP half of the rebind
+// regression for the clustering policy.
+func TestSDLCTools_ARebindKeepsClustering(t *testing.T) {
 	registry, forge := newMCPSDLCRegistry(t)
 	ctx := context.Background()
 	sent := profiledToolBinding(t, forge)
-	sent["merge_train"] = map[string]interface{}{"disabled": true, "max_size": 7}
 	sent["clustering"] = map[string]interface{}{"max_size": 3}
 
 	if _, err := registry.ExecuteTool(ctx, "sdlc_bind", map[string]interface{}{
@@ -47,26 +47,48 @@ func TestSDLCTools_ARebindKeepsTheTrainAndClustering(t *testing.T) {
 		t.Fatalf("rebind: %v", err)
 	}
 	got := rebound.(*sdlc.ProjectBinding)
-	if got.MergeTrain != (sdlc.MergeTrainPolicy{Disabled: true, MaxSize: 7}) || got.Clustering != (sdlc.ClusteringPolicy{MaxSize: 3}) {
-		t.Fatalf("after a rebind through MCP: %+v %+v", got.MergeTrain, got.Clustering)
+	if got.Clustering != (sdlc.ClusteringPolicy{MaxSize: 3}) {
+		t.Fatalf("after a rebind through MCP: %+v", got.Clustering)
+	}
+	if got.OpenPRCap != 3 {
+		t.Fatalf("after a rebind through MCP: open_pr_cap = %d, want 3 (SF-TR-01)", got.OpenPRCap)
 	}
 }
 
-// TestSDLCBindingSchema_DescribesTheTrainAndClustering keeps the tool's schema
-// honest: an agent reading it learns both policies exist.
-func TestSDLCBindingSchema_DescribesTheTrainAndClustering(t *testing.T) {
+// TestSDLCBindTool_RefusesABindingWithNoOpenPRCap (SF-TR-01): the cap has no
+// default, so a bind through MCP that names none is refused on open_pr_cap.
+func TestSDLCBindTool_RefusesABindingWithNoOpenPRCap(t *testing.T) {
+	registry, forge := newMCPSDLCRegistry(t)
+	sent := profiledToolBinding(t, forge)
+	delete(sent, "open_pr_cap")
+	_, err := registry.ExecuteTool(context.Background(), "sdlc_bind", map[string]interface{}{
+		"tenant_id": "tenant-a", "project_id": "p1", "binding": sent,
+	})
+	if err == nil || !strings.Contains(err.Error(), "open_pr_cap") {
+		t.Fatalf("sdlc_bind with no cap: err = %v, want a refusal naming open_pr_cap", err)
+	}
+}
+
+// TestSDLCBindingSchema_DescribesClusteringNotTheTrain keeps the tool's schema
+// honest: an agent reading it learns the clustering policy exists, and finds
+// no merge_train setting, which is retired with the merge train (SF-TR-01).
+func TestSDLCBindingSchema_DescribesClusteringNotTheTrain(t *testing.T) {
 	properties := sdlcBindingSchema["properties"].(map[string]interface{})
-	for _, key := range []string{"merge_train", "clustering"} {
-		block, ok := properties[key].(map[string]interface{})
-		if !ok {
-			t.Fatalf("the binding schema lacks %q", key)
+	if _, ok := properties["merge_train"]; ok {
+		t.Fatalf("the binding schema still describes the retired merge_train")
+	}
+	block, ok := properties["clustering"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("the binding schema lacks %q", "clustering")
+	}
+	fields := block["properties"].(map[string]interface{})
+	for _, key := range []string{"disabled", "max_size"} {
+		if _, ok := fields[key]; !ok {
+			t.Fatalf("clustering lacks %s", key)
 		}
-		fields := block["properties"].(map[string]interface{})
-		if _, ok := fields["disabled"]; !ok {
-			t.Fatalf("%q lacks disabled", key)
-		}
-		if _, ok := fields["max_size"]; !ok {
-			t.Fatalf("%q lacks max_size", key)
-		}
+	}
+	capField, ok := properties["open_pr_cap"].(map[string]interface{})
+	if !ok || capField["type"] != "integer" || capField["minimum"] != 1 {
+		t.Fatalf("the binding schema does not describe open_pr_cap as an integer of at least 1: %v", properties["open_pr_cap"])
 	}
 }
