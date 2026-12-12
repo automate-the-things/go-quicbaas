@@ -31,17 +31,13 @@ import (
 // PEP Test Helpers
 // =============================================================================
 
-// pepSetupTenant provisions a tenant for PEP tests, makes the runner act as
-// its admin, and registers a deferred cleanup.
-// Returns the tenant ID.
+// pepSetupTenant makes the runner act as admin of a tenant shared by the
+// transport subtests of the calling test, provisioned on first use and deleted
+// when the test ends. It returns the tenant ID.
 func pepSetupTenant(t *testing.T, runner *TestRunner, prefix string) string {
 	t.Helper()
-	tenantID := UniqueKey(prefix)
+	tenantID := SharedTenantKey(t, prefix)
 	runner.ActAsTenantAdmin(tenantID)
-	t.Cleanup(func() {
-		deleteCmd := IAMTenantDeleteCommand(tenantID)
-		runner.Run(deleteCmd)
-	})
 	return tenantID
 }
 
