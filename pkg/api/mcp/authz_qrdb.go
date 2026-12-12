@@ -192,7 +192,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 
 	// Cache (admin capabilities)
 	"quicbaas_cache_stats": toolPerm(qrdbsdk.PermissionAdminStatus),
-	"quicbaas_cache_clear": {"admin", "capabilities"},
+	// The flush acts on the cache every tenant shares: the Security
+	// Officer's cross-tenant shared-state permission (#1656).
+	"quicbaas_cache_clear": toolPerm(quicbaaspermission.SharedStateManage),
 
 	// Aggregate / time-series
 	"quicbaas_aggregate": {"timeseries", "aggregate"},

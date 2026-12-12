@@ -356,9 +356,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.v1.QuicBaaS/GetUpgradeStatus":     {"admin", "status"},
 
 	// ---- quicbaas.v1.QuicBaaS: cache (admin capabilities) ----
-	"/quicbaas.v1.QuicBaaS/GetCacheStats":     {"admin", "status"},
-	"/quicbaas.v1.QuicBaaS/GetCacheConfig":    {"admin", "status"},
-	"/quicbaas.v1.QuicBaaS/ClearCache":        {"admin", "capabilities"},
+	"/quicbaas.v1.QuicBaaS/GetCacheStats":  {"admin", "status"},
+	"/quicbaas.v1.QuicBaaS/GetCacheConfig": {"admin", "status"},
+	// The cache is one store every tenant shares, so its flush is a
+	// cross-tenant operation on shared state: the Security Officer's alone
+	// (permission.SharedStateManage, #1656).
+	"/quicbaas.v1.QuicBaaS/ClearCache":        {"shared_state", "manage"},
 	"/quicbaas.v1.QuicBaaS/UpdateCacheConfig": {"admin", "capabilities"},
 
 	// ---- quicbaas.v1.QuicBaaS: backup ----

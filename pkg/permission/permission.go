@@ -350,6 +350,19 @@ const (
 	ServiceRegistryRead qrdbsdk.Permission = "service_registry:read"
 )
 
+// Shared-state permissions.
+//
+// Some state belongs to no one tenant: the response cache is one store
+// whatever tenant filled it, so flushing it acts on every tenant at once. An
+// operation on such state is cross-tenant, and the Security Officer alone
+// holds it (SPEC row multi-tenancy, #1656). A tenant's Admin governs its own
+// tenant, not the state every tenant shares.
+const (
+	// SharedStateManage ("shared_state:manage") authorizes operations on
+	// state every tenant shares. The cache flush is the first.
+	SharedStateManage qrdbsdk.Permission = "shared_state:manage"
+)
+
 // duty states which of FIPS 140-3 AS10.03's separated duties a contributed
 // permission belongs to. It is a distinct type from qrdbsdk.PermissionDuty for
 // one reason: qrdb's zero value, PermissionDutyUndeclared, is a legitimate
@@ -655,6 +668,11 @@ var contributions = []contribution{
 	// module governance: outside the Security Officer's duties.
 	{permission: WorkerImageRead, roles: []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}, duty: dutyOutsideSecurityOfficer, scope: scopeCross},
 	{permission: WorkerImageRefresh, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeCross},
+	// Operations on state every tenant shares (the cache flush). Cross-tenant,
+	// so only a system-tenant identity exercises it, and held by the Security
+	// Officer alone: it is security governance of the platform, not a
+	// tenant's administration, and it touches no key material.
+	{permission: SharedStateManage, roles: []string{qrdbsdk.PermissionRoleSO}, duty: dutyGovernance, scope: scopeCross},
 	{
 		// agent_accounts:materialize releases a pooled login's plaintext
 		// credential envelope. Admin alone among the built-ins, by the same
