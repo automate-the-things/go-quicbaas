@@ -102,7 +102,6 @@ iam:
   spiffe_trust_domain: quicbaas.integration
   piv_login:
     enabled: true
-    ca_file: /etc/quicbaas/certs/ca.crt
     # The fixtures are ordinary PKI client certificates with no smartcard
     # attestation; tokens record attest_level=software. Never in a deployment.
     allow_unattested: true
