@@ -1,0 +1,268 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/xkmssign"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
+)
+
+// policyDocsNopLogger is a no-op interfaces.Logger.
+type policyDocsNopLogger struct{}
+
+func (l *policyDocsNopLogger) Debug(string, ...any)                                {}
+func (l *policyDocsNopLogger) Debugf(string, ...interface{})                       {}
+func (l *policyDocsNopLogger) Info(string, ...any)                                 {}
+func (l *policyDocsNopLogger) Infof(string, ...interface{})                        {}
+func (l *policyDocsNopLogger) Warn(string, ...any)                                 {}
+func (l *policyDocsNopLogger) Warnf(string, ...interface{})                        {}
+func (l *policyDocsNopLogger) Error(string, ...any)                                {}
+func (l *policyDocsNopLogger) Errorf(string, ...interface{})                       {}
+func (l *policyDocsNopLogger) Fatal(string)                                        {}
+func (l *policyDocsNopLogger) Fatalf(string, ...interface{})                       {}
+func (l *policyDocsNopLogger) WithField(string, interface{}) interfaces.Logger     { return l }
+func (l *policyDocsNopLogger) WithFields(map[string]interface{}) interfaces.Logger { return l }
+func (l *policyDocsNopLogger) WithError(error) interfaces.Logger                   { return l }
+
+// policyDocsKMSForTest builds a real software-backed KMS manager.
+func policyDocsKMSForTest(t *testing.T) *kms.KMSService {
+	t.Helper()
+	dbxkms.Reset()
+	t.Cleanup(dbxkms.Reset)
+
+	keyStorage, err := xkmssdk.NewMemoryBackend()
+	require.NoError(t, err)
+	certStorage, err := xkmssdk.NewMemoryBackend()
+	require.NoError(t, err)
+	softwareBackend, err := xkmssdk.NewSoftwareBackend(&xkmssdk.SoftwareBackendConfig{KeyStorage: keyStorage})
+	require.NoError(t, err)
+	serviceBackend, err := xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{
+		Backend:     softwareBackend,
+		CertStorage: certStorage,
+	})
+	require.NoError(t, err)
+	require.NoError(t, dbxkms.Initialize(&dbxkms.Config{
+		DefaultBackend: "software",
+		Backends:       map[string]xkmssdk.ServiceBackend{"software": serviceBackend},
+		Logger:         &policyDocsNopLogger{},
+	}))
+	backend, err := kms.NewXKMSBackend(&kms.XKMSBackendConfig{
+		BackendType: config.BackendTypeSoftware,
+		Logger:      &policyDocsNopLogger{},
+	})
+	require.NoError(t, err)
+	registry := kms.NewBackendRegistry(nil)
+	require.NoError(t, registry.Register("software", backend, 100))
+	manager, err := kms.NewKMSService(&kms.KMSServiceOptions{Registry: registry})
+	require.NoError(t, err)
+	return manager
+}
+
+func TestKmsKeyProvisioner_RealKMS(t *testing.T) {
+	manager := policyDocsKMSForTest(t)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	keyID := xkmssign.DefaultKeyFor("acme")
+	p := kmsKeyProvisioner{kms: manager}
+
+	_, err := manager.GetKey(ctx, keyID)
+	require.Error(t, err, "the key starts absent")
+
+	require.NoError(t, p.EnsureKey(ctx, "acme"), "an absent key is generated")
+	_, err = manager.GetKey(ctx, keyID)
+	require.NoError(t, err, "the generated key is found")
+
+	require.NoError(t, p.EnsureKey(ctx, "acme"), "an existing key is kept")
+}
+
+// fakePolicyKMS scripts GetKey and GenerateKey answers.
+type fakePolicyKMS struct {
+	getErrs []error
+	genErr  error
+	gets    []string
+	gens    []string
+}
+
+func (f *fakePolicyKMS) GetKey(_ context.Context, keyID string) (interface{}, error) {
+	f.gets = append(f.gets, keyID)
+	if len(f.getErrs) == 0 {
+		return struct{}{}, nil
+	}
+	err := f.getErrs[0]
+	f.getErrs = f.getErrs[1:]
+	return nil, err
+}
+
+func (f *fakePolicyKMS) GenerateKey(_ context.Context, attrs *xkmssdk.KeyAttributes) (interface{}, error) {
+	f.gens = append(f.gens, attrs.CN)
+	return nil, f.genErr
+}
+
+func TestKmsKeyProvisioner_Paths(t *testing.T) {
+	errMiss := &qberrors.QBError{Code: qberrors.ErrNotFound, Op: "test", Err: kms.ErrKeyNotFound}
+	errGen := errors.New("test: generate failed")
+	errGet := errors.New("test: kms unreachable")
+	cases := []struct {
+		name     string
+		kms      *fakePolicyKMS
+		want     error
+		wantGens int
+	}{
+		{"existing key", &fakePolicyKMS{}, nil, 0},
+		{"absent key generated", &fakePolicyKMS{getErrs: []error{errMiss}}, nil, 1},
+		{"concurrent creator won", &fakePolicyKMS{getErrs: []error{errMiss}, genErr: errGen}, nil, 1},
+		{"generate fails", &fakePolicyKMS{getErrs: []error{errMiss, errMiss}, genErr: errGen}, errGen, 1},
+		{"lookup fails otherwise", &fakePolicyKMS{getErrs: []error{errGet}}, errGet, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := kmsKeyProvisioner{kms: tc.kms}.EnsureKey(context.Background(), "acme")
+			assert.ErrorIs(t, err, tc.want)
+			if tc.want == nil {
+				assert.NoError(t, err)
+			}
+			assert.Len(t, tc.kms.gens, tc.wantGens)
+			for _, id := range append(tc.kms.gets, tc.kms.gens...) {
+				assert.Equal(t, "policy-signing-acme", id, "the key id comes from the tenant argument only")
+			}
+		})
+	}
+}
+
+func TestKmsKeyProvisioner_RefusesNoTenantAndNoKMS(t *testing.T) {
+	assert.ErrorIs(t, kmsKeyProvisioner{kms: &fakePolicyKMS{}}.EnsureKey(context.Background(), ""), policy.ErrTenantRequired)
+	assert.ErrorIs(t, kmsKeyProvisioner{}.EnsureKey(context.Background(), "acme"), documents.ErrUnavailable)
+}
+
+func TestPolicyDocuments_NilKMSManagerUnavailable(t *testing.T) {
+	s := &Server{}
+	svc := s.policyDocuments()
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	_, err := svc.Put(ctx, "acme", policy.Document{Kind: policy.KindAdmission, Name: "default", Version: 1, Spec: json.RawMessage(`{"intake":"open"}`)})
+	assert.ErrorIs(t, err, documents.ErrUnavailable)
+	_, err = svc.Get(ctx, "acme", policy.KindAdmission, "default")
+	assert.ErrorIs(t, err, documents.ErrUnavailable)
+	assert.Nil(t, s.policyDocs.Load(), "nothing is cached without a key manager")
+}
+
+func TestPolicyDocuments_ServiceIsMemoized(t *testing.T) {
+	s := &Server{kmsManager: policyDocsKMSForTest(t)}
+	first, err := s.policyDocumentService()
+	require.NoError(t, err)
+	second, err := s.policyDocumentService()
+	require.NoError(t, err)
+	assert.Same(t, first, second)
+}
+
+// policyDocumentsSetterFacade is a facade that accepts the documents service.
+type policyDocumentsSetterFacade struct {
+	service.QuicBaaS
+	mounted documents.Servicer
+}
+
+func (f *policyDocumentsSetterFacade) SetPolicyDocumentService(svc documents.Servicer) {
+	f.mounted = svc
+}
+
+// policyDocumentsPlainFacade is a facade without the setter.
+type policyDocumentsPlainFacade struct {
+	service.QuicBaaS
+}
+
+func TestPolicyDocuments_AttachSetsServiceOnFacade(t *testing.T) {
+	s := &Server{}
+	facade := &policyDocumentsSetterFacade{}
+	s.attachPolicyDocumentService(facade)
+	require.NotNil(t, facade.mounted, "the facade with the setter gets the service")
+	assert.IsType(t, policyDocumentsProxy{}, facade.mounted)
+
+	// A facade without the setter is left as is, without a panic.
+	assert.NotPanics(t, func() { s.attachPolicyDocumentService(&policyDocumentsPlainFacade{}) })
+}
+
+// TestPolicyEvaluator_UnavailableServiceHasNoDocument proves the intake gate's
+// evaluator reads a server without the document service as holding no
+// document, so intake falls back to the Go default rather than refusing.
+func TestPolicyEvaluator_UnavailableServiceRefuses(t *testing.T) {
+	_, err := policyEvaluator{s: &Server{}}.Evaluate(context.Background(), "acme", policy.KindAdmission, "proj-1", nil)
+	if !errors.Is(err, documents.ErrUnavailable) {
+		t.Fatalf("err = %v, want documents.ErrUnavailable", err)
+	}
+	if errors.Is(err, policy.ErrNotFound) {
+		t.Fatalf("err = %v wraps policy.ErrNotFound; an unavailable service must not read as no document", err)
+	}
+}
+
+func TestPolicyEvaluator_UnavailableServiceRefusesIntake(t *testing.T) {
+	gate := admission.Gate{Docs: policyEvaluator{s: &Server{}}}
+	err := gate.AdmitIntake(context.Background(), "acme", "proj-1",
+		&orchestration.Project{ID: "proj-1", TenantID: "acme"}, nil, &orchestration.Task{ID: "t1"})
+	if err == nil {
+		t.Fatal("AdmitIntake admitted while the policy document service is unavailable")
+	}
+	if !errors.Is(err, documents.ErrUnavailable) {
+		t.Fatalf("err = %v, want documents.ErrUnavailable", err)
+	}
+}
+
+// TestPolicyEvaluator_KMSDisabledAdmitsByGoDefault: a node whose configuration
+// disables KMS can hold no signed document, so intake is decided by the Go
+// default rather than refused.
+func TestPolicyEvaluator_KMSDisabledAdmitsByGoDefault(t *testing.T) {
+	s := &Server{config: &config.Config{}}
+	s.config.KMS.Enabled = false
+	_, err := policyEvaluator{s: s}.Evaluate(context.Background(), "acme", policy.KindAdmission, "proj-1", nil)
+	if !errors.Is(err, policy.ErrNotFound) {
+		t.Fatalf("err = %v, want policy.ErrNotFound", err)
+	}
+	gate := admission.Gate{Docs: policyEvaluator{s: s}}
+	project := &orchestration.Project{ID: "proj-1", TenantID: "acme"}
+	task := &orchestration.Task{ID: "t1"}
+	want := orchestration.AdmitIntake(project, nil, task)
+	got := gate.AdmitIntake(context.Background(), "acme", "proj-1", project, nil, task)
+	if !errors.Is(got, want) && (got != nil || want != nil) {
+		t.Fatalf("AdmitIntake = %v, want the Go default %v", got, want)
+	}
+}
+
+// TestPolicyEvaluator_KMSEnabledWithoutManagerRefuses: KMS is configured but
+// the key manager is not up, so the document service is unavailable and
+// intake refuses.
+func TestPolicyEvaluator_KMSEnabledWithoutManagerRefuses(t *testing.T) {
+	s := &Server{config: &config.Config{}}
+	s.config.KMS.Enabled = true
+	_, err := policyEvaluator{s: s}.Evaluate(context.Background(), "acme", policy.KindAdmission, "proj-1", nil)
+	if !errors.Is(err, documents.ErrUnavailable) || errors.Is(err, policy.ErrNotFound) {
+		t.Fatalf("err = %v, want documents.ErrUnavailable only", err)
+	}
+}

@@ -421,6 +421,9 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	if isPromptsService(service) {
 		return t.promptHandler.handleRequest(ctx, method, req)
 	}
+	if isPolicyDocumentsService(service) {
+		return t.requestPolicyDocument(ctx, method, req)
+	}
 	if isBatchService(service) {
 		return t.batchHandler.handleRequest(ctx, method, req)
 	}

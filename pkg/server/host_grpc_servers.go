@@ -68,6 +68,9 @@ func (s *Server) buildHostGRPCServers() *apimodule.HostGRPCServers {
 		built.Audit = s.buildAuditServer(getter)
 		built.PEP = s.buildPEPServer(getter)
 	}
+	// The documents service needs no IAM components: it is served whenever
+	// the host is, and answers Unavailable while it has no key manager.
+	built.PolicyDocuments = grpcapi.NewPolicyDocumentServer(s.policyDocuments(), s.logger)
 	return built
 }
 

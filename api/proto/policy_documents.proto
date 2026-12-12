@@ -1,0 +1,55 @@
+// QuicBaaS Policy Documents Protocol Buffer Definitions v1
+// A tenant's signed policy documents: put signs a document with the tenant's
+// own policy key and stores it; get reads it back verified.
+//
+// Copyright (c) 2026 QuicBaaS Project
+// Licensed under MIT License
+
+syntax = "proto3";
+
+package quicbaas.policydocs.v1;
+
+option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
+
+import "pkg/api/grpc/proto/qrdbv1/authz.proto";
+
+// =============================================================================
+// PolicyDocumentService — signed policy documents
+// =============================================================================
+
+service PolicyDocumentService {
+  // PutPolicyDocument signs the document with the tenant's policy key and
+  // stores it. A lower version than the stored one is refused.
+  rpc PutPolicyDocument(PutPolicyDocumentRequest) returns (PolicyDocumentResponse) {
+    option (qrdb.v1.permission) = "policy_documents:write";
+  }
+  // GetPolicyDocument reads a stored document back, verified.
+  rpc GetPolicyDocument(GetPolicyDocumentRequest) returns (PolicyDocumentResponse) {
+    option (qrdb.v1.permission) = "policy_documents:read";
+  }
+}
+
+message PutPolicyDocumentRequest {
+  string tenant_id = 1;
+  string kind = 2;
+  string name = 3;
+  uint64 version = 4;
+  // spec is the kind's JSON spec.
+  bytes spec = 5;
+}
+
+message GetPolicyDocumentRequest {
+  string tenant_id = 1;
+  string kind = 2;
+  string name = 3;
+}
+
+message PolicyDocumentResponse {
+  string tenant = 1;
+  string kind = 2;
+  string name = 3;
+  uint64 version = 4;
+  bytes spec = 5;
+  // key_id names the signing key; empty on get.
+  string key_id = 6;
+}

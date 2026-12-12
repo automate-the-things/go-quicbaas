@@ -306,6 +306,8 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 	// use, keeping barrier/ceremony behaviour symmetric across every
 	// transport.
 	barrierSvc, ceremonySvc := s.buildBarrierCeremonyServices()
+	// Signed policy documents: the same service gRPC and MCP serve.
+	restServer.SetPolicyDocumentService(s.policyDocuments())
 	restServer.SetBarrierService(barrierSvc)
 	restServer.SetCeremonyService(ceremonySvc)
 	restServer.SetTenantBarrierService(s.buildTenantBarrierService())

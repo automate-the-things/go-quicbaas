@@ -500,6 +500,9 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: "/api/v1/agent-pools/{poolID}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetAgentPool }},
 		{Method: "PUT", Pattern: "/api/v1/agent-pools/{poolID}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleUpdateAgentPool }},
 		{Method: "DELETE", Pattern: "/api/v1/agent-pools/{poolID}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleDeleteAgentPool }},
+		// A tenant's signed policy documents (handlers_policy_documents.go).
+		{Method: "PUT", Pattern: "/api/v1/policy-documents/{kind}/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandlePutPolicyDocument }},
+		{Method: "GET", Pattern: "/api/v1/policy-documents/{kind}/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetPolicyDocument }},
 		{Method: "GET", Pattern: "/api/v1/agent-pools/{poolID}/used-by", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleAgentPoolUsedBy }},
 		{Method: "POST", Pattern: "/api/v1/orchestrator/discover", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleOrchestratorDiscover }},
 		{Method: "GET", Pattern: "/api/v1/orchestrator/health", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleOrchestratorHealth }},

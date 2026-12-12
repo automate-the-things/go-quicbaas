@@ -1,0 +1,166 @@
+//go:build mcp
+
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+)
+
+// mcpPolicyDocs is a documents.Servicer that records the tenant it was
+// called with and answers err when set.
+type mcpPolicyDocs struct {
+	err    error
+	tenant string
+	docs   map[string]policy.Document
+}
+
+func (f *mcpPolicyDocs) Put(_ context.Context, tenant string, doc policy.Document) (policy.SignedDocument, error) {
+	f.tenant = tenant
+	if f.err != nil {
+		return policy.SignedDocument{}, f.err
+	}
+	if f.docs == nil {
+		f.docs = map[string]policy.Document{}
+	}
+	f.docs[string(doc.Kind)+"/"+doc.Name] = doc
+	return policy.SignedDocument{Document: doc, KeyID: "policy-signing-" + tenant}, nil
+}
+
+func (f *mcpPolicyDocs) Get(_ context.Context, tenant string, kind policy.Kind, name string) (policy.Document, error) {
+	f.tenant = tenant
+	if f.err != nil {
+		return policy.Document{}, f.err
+	}
+	d, ok := f.docs[string(kind)+"/"+name]
+	if !ok {
+		return policy.Document{}, policy.ErrNotFound
+	}
+	return d, nil
+}
+
+func policyDocsRegistry(t *testing.T, svc documents.Servicer) *ToolRegistry {
+	t.Helper()
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	r := NewToolRegistry(nil, log)
+	r.SetPolicyDocumentService(svc)
+	return r
+}
+
+// policyDocsResult decodes a tool result into a policyDocumentResult.
+func policyDocsResult(t *testing.T, v interface{}) policyDocumentResult {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	require.NoError(t, err)
+	var out policyDocumentResult
+	require.NoError(t, json.Unmarshal(raw, &out))
+	return out
+}
+
+func TestPolicyDocumentTools_Registered(t *testing.T) {
+	r := policyDocsRegistry(t, nil)
+	names := map[string]bool{}
+	for _, tool := range r.ListTools() {
+		names[tool.Name] = true
+	}
+	assert.True(t, names[policyDocumentsPutTool])
+	assert.True(t, names[policyDocumentsGetTool])
+}
+
+func TestPolicyDocumentTools_PutThenGet(t *testing.T) {
+	fake := &mcpPolicyDocs{}
+	r := policyDocsRegistry(t, fake)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	res, err := r.executePolicyDocumentTool(ctx, policyDocumentsPutTool, map[string]interface{}{
+		"kind": "admission", "name": "default", "version": float64(3), "spec": map[string]interface{}{"intake": "open"},
+	})
+	require.NoError(t, err)
+	put := policyDocsResult(t, res)
+	assert.Equal(t, "acme", fake.tenant)
+	assert.Equal(t, "acme", put.Tenant)
+	assert.Equal(t, uint64(3), put.Version)
+	assert.Equal(t, "policy-signing-acme", put.KeyID)
+
+	res, err = r.executePolicyDocumentTool(ctx, policyDocumentsGetTool, map[string]interface{}{"kind": "admission", "name": "default"})
+	require.NoError(t, err)
+	got := policyDocsResult(t, res)
+	assert.Empty(t, got.KeyID, "get carries no key id")
+	assert.JSONEq(t, `{"intake":"open"}`, string(got.Spec))
+}
+
+func TestPolicyDocumentTools_ArgumentRefusals(t *testing.T) {
+	fake := &mcpPolicyDocs{}
+	r := policyDocsRegistry(t, fake)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	cases := map[string]map[string]interface{}{
+		"missing kind":     {"name": "x", "spec": map[string]interface{}{}},
+		"missing name":     {"kind": "admission", "spec": map[string]interface{}{}},
+		"missing spec":     {"kind": "admission", "name": "x"},
+		"spec not object":  {"kind": "admission", "name": "x", "spec": "nope"},
+		"negative version": {"kind": "admission", "name": "x", "version": float64(-1), "spec": map[string]interface{}{}},
+		"fraction version": {"kind": "admission", "name": "x", "version": 1.5, "spec": map[string]interface{}{}},
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := r.executePolicyDocumentTool(ctx, policyDocumentsPutTool, args)
+			assert.Error(t, err)
+		})
+	}
+	_, err := r.executePolicyDocumentTool(ctx, policyDocumentsGetTool, map[string]interface{}{"kind": "admission"})
+	assert.Error(t, err, "get without a name")
+	assert.Empty(t, fake.tenant, "the service is never reached")
+}
+
+func TestPolicyDocumentTools_NilServiceUnavailable(t *testing.T) {
+	r := policyDocsRegistry(t, nil)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	_, err := r.executePolicyDocumentTool(ctx, policyDocumentsGetTool, map[string]interface{}{"kind": "admission", "name": "x"})
+	var unavailable *PolicyDocumentServiceUnavailableError
+	assert.True(t, errors.As(err, &unavailable), "got %v", err)
+	assert.ErrorIs(t, err, documents.ErrUnavailable)
+}
+
+func TestPolicyDocumentTools_RefusesAnotherTenant(t *testing.T) {
+	fake := &mcpPolicyDocs{}
+	r := policyDocsRegistry(t, fake)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	_, err := r.executePolicyDocumentTool(ctx, policyDocumentsPutTool, map[string]interface{}{
+		"tenant_id": "other", "kind": "admission", "name": "x", "spec": map[string]interface{}{},
+	})
+	assert.Error(t, err)
+	_, err = r.executePolicyDocumentTool(ctx, policyDocumentsGetTool, map[string]interface{}{"tenant_id": "other", "kind": "admission", "name": "x"})
+	assert.Error(t, err)
+	assert.Empty(t, fake.tenant, "the service is never reached")
+}
+
+func TestPolicyDocumentTools_ServiceErrorsPassThrough(t *testing.T) {
+	r := policyDocsRegistry(t, &mcpPolicyDocs{err: policy.ErrStaleVersion})
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	_, err := r.executePolicyDocumentTool(ctx, policyDocumentsPutTool, map[string]interface{}{"kind": "admission", "name": "x", "spec": map[string]interface{}{}})
+	assert.ErrorIs(t, err, policy.ErrStaleVersion)
+}

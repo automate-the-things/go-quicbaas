@@ -59,6 +59,7 @@ var brokerServiceDescs = []grpc.ServiceDesc{
 	pb.OrchestratorService_ServiceDesc,
 	pb.SDLCService_ServiceDesc,
 	pb.AgentCatalogService_ServiceDesc,
+	pb.PolicyDocumentService_ServiceDesc,
 	pb.MessagingService_ServiceDesc,
 	pb.SchedulerService_ServiceDesc,
 	pb.ParameterStore_ServiceDesc,
@@ -1081,6 +1082,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.agents.v1.AgentCatalogService/CreateAgentPool": {"agents", "write"},
 	"/quicbaas.agents.v1.AgentCatalogService/UpdateAgentPool": {"agents", "write"},
 	"/quicbaas.agents.v1.AgentCatalogService/DeleteAgentPool": {"agents", "write"},
+
+	// ---- quicbaas.policydocs.v1.PolicyDocumentService ----
+	// A tenant's signed policy documents, mirroring the REST rules for
+	// /api/v1/policy-documents/{kind}/{name} and the MCP policy_documents tools.
+	"/quicbaas.policydocs.v1.PolicyDocumentService/PutPolicyDocument": {"policy_documents", "write"},
+	"/quicbaas.policydocs.v1.PolicyDocumentService/GetPolicyDocument": {"policy_documents", "read"},
 
 	// ---- quicbaas.sdlc.v1.SDLCService ----
 	// The SDLC module's verbs, mirroring the REST rules for the binding,

@@ -412,6 +412,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestPrompt(ctx, method, reqBody)
 	}
 
+	// Policy documents are the closed quicbaas_policy_documents_* tool set.
+	if isMCPPolicyDocumentsService(service) {
+		return t.requestPolicyDocument(ctx, method, reqBody)
+	}
+
 	// Ollama's verbs decode into the client types; EmbedWithModel keeps the
 	// generic path below.
 	if verb, ok := ollamaVerbs[method]; ok && isMCPOllamaService(service) {
@@ -1236,6 +1241,11 @@ func ToolName(service, method string) string {
 	}
 	if isMCPPromptsService(service) {
 		if verb, ok := promptVerbs[method]; ok {
+			return verb.tool
+		}
+	}
+	if isMCPPolicyDocumentsService(service) {
+		if verb, ok := policyDocumentVerbs[method]; ok {
 			return verb.tool
 		}
 	}

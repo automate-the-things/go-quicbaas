@@ -1332,11 +1332,12 @@ func (m *testSDKClientForVector) QRDBMembership() (quicbaas.QRDBMembershipClient
 func (m *testSDKClientForVector) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error) {
 	return nil, nil
 }
-func (m *testSDKClientForVector) Project() quicbaas.ProjectClient { return nil }
-func (m *testSDKClientForVector) SDLC() quicbaas.SDLCClient       { return nil }
-func (m *testSDKClientForVector) Prompts() quicbaas.PromptsClient { return nil }
-func (m *testSDKClientForVector) Agents() quicbaas.AgentsClient   { return nil }
-func (m *testSDKClientForVector) Account() quicbaas.AccountClient { return nil }
+func (m *testSDKClientForVector) Project() quicbaas.ProjectClient                 { return nil }
+func (m *testSDKClientForVector) SDLC() quicbaas.SDLCClient                       { return nil }
+func (m *testSDKClientForVector) Prompts() quicbaas.PromptsClient                 { return nil }
+func (m *testSDKClientForVector) Agents() quicbaas.AgentsClient                   { return nil }
+func (m *testSDKClientForVector) PolicyDocuments() quicbaas.PolicyDocumentsClient { return nil }
+func (m *testSDKClientForVector) Account() quicbaas.AccountClient                 { return nil }
 
 func (m *testSDKClientForVector) Orchestrator() quicbaas.OrchestratorClient { return nil }
 

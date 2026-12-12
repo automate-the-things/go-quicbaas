@@ -114,11 +114,12 @@ func (m *mockClient) Close() error {
 	return nil
 }
 
-func (m *mockClient) Project() quicbaas.ProjectClient { return nil }
-func (m *mockClient) SDLC() quicbaas.SDLCClient       { return nil }
-func (m *mockClient) Prompts() quicbaas.PromptsClient { return nil }
-func (m *mockClient) Agents() quicbaas.AgentsClient   { return nil }
-func (m *mockClient) Account() quicbaas.AccountClient { return nil }
+func (m *mockClient) Project() quicbaas.ProjectClient                 { return nil }
+func (m *mockClient) SDLC() quicbaas.SDLCClient                       { return nil }
+func (m *mockClient) Prompts() quicbaas.PromptsClient                 { return nil }
+func (m *mockClient) Agents() quicbaas.AgentsClient                   { return nil }
+func (m *mockClient) PolicyDocuments() quicbaas.PolicyDocumentsClient { return nil }
+func (m *mockClient) Account() quicbaas.AccountClient                 { return nil }
 
 func (m *mockClient) Orchestrator() quicbaas.OrchestratorClient { return nil }
 

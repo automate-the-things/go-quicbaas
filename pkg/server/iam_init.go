@@ -34,6 +34,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -2136,6 +2137,10 @@ func (s *Server) registerIAMService(grpcServer *ggrpc.Server) {
 	if host.PEP != nil {
 		iampb.RegisterPEPServiceServer(grpcServer, host.PEP)
 		s.logger.Info("Registered PEP gRPC service")
+	}
+	if host.PolicyDocuments != nil {
+		pb.RegisterPolicyDocumentServiceServer(grpcServer, host.PolicyDocuments)
+		s.logger.Info("Registered policy documents gRPC service")
 	}
 
 	// Register Session service (in-memory storage fallback: see

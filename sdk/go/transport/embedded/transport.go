@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	sdkcapabilities "github.com/jeremyhahn/go-quicbaas/sdk/go/client/capabilities"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -585,6 +586,10 @@ var unaryHandlers = map[string]handlerFunc{
 	promptsServiceName + "/Put":       handlePromptPut,
 	promptsServiceName + "/Rollback":  handlePromptRollback,
 	promptsServiceName + "/Reset":     handlePromptReset,
+
+	// Policy documents
+	policydocuments.ServiceName + "/Put": handlePolicyDocumentPut,
+	policydocuments.ServiceName + "/Get": handlePolicyDocumentGet,
 
 	// Service registry
 	registryService + "/Register":   handleRegistryRegister,

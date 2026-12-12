@@ -196,6 +196,7 @@ GET /api/v1/orchestrator/workflows permission orchestrator:workflow_read
 GET /api/v1/orchestrator/workflows/{name} permission orchestrator:workflow_read
 GET /api/v1/parameters/ permission parameters:list
 GET /api/v1/parameters/* permission parameters:read
+GET /api/v1/policy-documents/{kind}/{name} permission policy_documents:read
 GET /api/v1/projects/ permission project:list
 GET /api/v1/projects/by-name/{name} permission project:read
 GET /api/v1/projects/{id} permission project:read
@@ -647,6 +648,7 @@ PUT /api/v1/orchestrator/cost-settings permission cost_settings:write
 PUT /api/v1/orchestrator/spend-policy permission spend_policy:write
 PUT /api/v1/orchestrator/workflows/{name} permission orchestrator:workflow_write
 PUT /api/v1/parameters/* permission parameters:write
+PUT /api/v1/policy-documents/{kind}/{name} permission policy_documents:write
 PUT /api/v1/projects/{id} permission project:update
 PUT /api/v1/projects/{id}/permissions/{node_id} permission project:grant
 PUT /api/v1/prompts/{set}/{name} permission prompts:write

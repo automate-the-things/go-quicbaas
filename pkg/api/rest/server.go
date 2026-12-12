@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/routing"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/clientip"
@@ -388,6 +389,9 @@ type Server struct {
 	// agent then skips event forwarding rather than dialing a wrong
 	// port. Wired by pkg/server lifecycle via SetEventIngestURL.
 	eventIngestURL string
+	// policyDocs serves a tenant's signed policy documents
+	// (handlers_policy_documents.go); nil answers 503.
+	policyDocs documents.Servicer
 
 	// fleetHeartbeatRecoverer, when set via SetFleetHeartbeatRecoverer,
 	// performs idempotent registry recovery when a heartbeat arrives for

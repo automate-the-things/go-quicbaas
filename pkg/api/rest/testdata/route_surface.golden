@@ -199,6 +199,7 @@ GET /api/v1/orchestrator/workflows
 GET /api/v1/orchestrator/workflows/{name}
 GET /api/v1/parameters/
 GET /api/v1/parameters/*
+GET /api/v1/policy-documents/{kind}/{name}
 GET /api/v1/projects/
 GET /api/v1/projects/by-name/{name}
 GET /api/v1/projects/{id}
@@ -657,6 +658,7 @@ PUT /api/v1/orchestrator/cost-settings
 PUT /api/v1/orchestrator/spend-policy
 PUT /api/v1/orchestrator/workflows/{name}
 PUT /api/v1/parameters/*
+PUT /api/v1/policy-documents/{kind}/{name}
 PUT /api/v1/projects/{id}
 PUT /api/v1/projects/{id}/permissions/{node_id}
 PUT /api/v1/prompts/{set}/{name}

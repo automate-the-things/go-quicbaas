@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/ollama"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
@@ -460,6 +461,14 @@ func (s *Server) startOrchestration() error {
 			return err
 		}
 		wirer.SetPromptResolver(resolver)
+
+		// Intake is decided through the policy engine: a project's signed
+		// admission document when it has one, the Go default otherwise.
+		if setter, ok := agentSvc.(interface {
+			SetIntakePolicy(policy orchestration.IntakePolicy)
+		}); ok {
+			setter.SetIntakePolicy(admission.Gate{Docs: policyEvaluator{s: s}})
+		}
 
 		// The project service verifies a Project.DefaultWorkflow against the
 		// same tenant-scoped registry, so a project can never name a workflow

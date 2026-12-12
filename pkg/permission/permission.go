@@ -161,6 +161,14 @@ const (
 	AgentsRead  qrdbsdk.Permission = "agents:read"
 	AgentsWrite qrdbsdk.Permission = "agents:write"
 
+	// PolicyDocumentsRead and PolicyDocumentsWrite govern a tenant's signed
+	// policy documents: reading one back verified, and signing and storing
+	// one with the tenant's own policy key. Their family is policy_documents,
+	// not policy, which go-qrdb owns outright
+	// (TestAll_DoesNotShadowAQRDBPermission).
+	PolicyDocumentsRead  qrdbsdk.Permission = "policy_documents:read"
+	PolicyDocumentsWrite qrdbsdk.Permission = "policy_documents:write"
+
 	// The prompt store (pkg/orchestration/prompts): a tenant's own and its
 	// projects' edits to the prompt sets every factory job resolves at launch
 	// (go-quicbaas#804). Reading and writing are Admin and Operator — tuning
@@ -643,6 +651,10 @@ var contributions = []contribution{
 	// module governance.
 	{permission: AgentsRead, roles: []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	{permission: AgentsWrite, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	// Signed policy documents: Admin and Operator read their own tenant's;
+	// only Admin signs and stores one. No cross-tenant or system reach.
+	{permission: PolicyDocumentsRead, roles: []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: PolicyDocumentsWrite, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	// The prompt store. Tenant-scoped: a tenant edits its own prompts and
 	// never another's. Revision history is oversight evidence, so the Auditor
 	// reads it beside Admin and Operator. No key material, no module

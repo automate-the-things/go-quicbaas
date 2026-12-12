@@ -204,6 +204,7 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 		&iampb.IAMService_ServiceDesc,
 		&iampb.AuditService_ServiceDesc,
 		&iampb.PEPService_ServiceDesc,
+		&pb.PolicyDocumentService_ServiceDesc,
 		&pb.CertificateService_ServiceDesc,
 		&pb.TrustService_ServiceDesc,
 		&pb.PIVService_ServiceDesc,
