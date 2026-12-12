@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
@@ -639,6 +641,38 @@ func (m *MemoryStorage) SwapUserRoles(ctx context.Context, tenantID string, user
 	// the record, so they move to the copy too.
 	u := *oldUser
 	u.Roles = slices.Clone(next)
+	u.Updated = time.Now()
+	m.users[key] = &u
+	if u.Email != "" {
+		m.usersByEmail[makeKey(u.TenantID, u.Email)] = &u
+	}
+	for _, tp := range u.PIVThumbprints() {
+		m.usersByPIVThumbprint[tp] = &u
+	}
+	return true, nil
+}
+
+// SwapUserRoleBindings implements UserRoleBindingsSwapper: under the store
+// lock it replaces the user's role bindings with next only when the stored
+// bindings equal prev.
+func (m *MemoryStorage) SwapUserRoleBindings(ctx context.Context, tenantID string, userID uint64, prev, next []qrdbsdk.RoleBinding) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	key := userKey{tenantID: tenantID, id: userID}
+	oldUser, exists := m.users[key]
+	if !exists {
+		return false, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.user.update"}
+	}
+	if !slices.Equal(oldUser.RoleBindings, prev) {
+		return false, nil
+	}
+
+	// Replace the record with a copy so a reader holding the old pointer
+	// never sees the bindings change under it. The secondary indexes point
+	// at the record, so they move to the copy too.
+	u := *oldUser
+	u.RoleBindings = slices.Clone(next)
 	u.Updated = time.Now()
 	m.users[key] = &u
 	if u.Email != "" {

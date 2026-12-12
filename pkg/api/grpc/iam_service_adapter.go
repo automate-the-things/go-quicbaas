@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -501,6 +503,21 @@ func (a *IAMServiceAdapter) AssignRole(ctx context.Context, tenantID string, use
 // RevokeRole revokes a role from a user.
 func (a *IAMServiceAdapter) RevokeRole(ctx context.Context, tenantID string, userID uint64, role string) error {
 	return a.identityStore.RevokeRole(ctx, tenantID, userID, role)
+}
+
+// ListUserRoleBindings returns the user's go-qrdb role bindings.
+func (a *IAMServiceAdapter) ListUserRoleBindings(ctx context.Context, tenantID string, userID uint64) ([]qrdbsdk.RoleBinding, error) {
+	return a.identityStore.ListUserRoleBindings(ctx, tenantID, userID)
+}
+
+// AddUserRoleBinding binds b to the user.
+func (a *IAMServiceAdapter) AddUserRoleBinding(ctx context.Context, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
+	return a.identityStore.AddUserRoleBinding(ctx, tenantID, userID, b)
+}
+
+// RemoveUserRoleBinding unbinds b from the user.
+func (a *IAMServiceAdapter) RemoveUserRoleBinding(ctx context.Context, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
+	return a.identityStore.RemoveUserRoleBinding(ctx, tenantID, userID, b)
 }
 
 // ReconcileBuiltInRoles converges a tenant's stored built-in roles onto the

@@ -431,6 +431,13 @@ type UpdateUserOptions struct {
 	// Roles is the list of role IDs assigned to the user
 	Roles *[]string
 
+	// RoleBindings, when non-nil, replaces the user's go-qrdb tenant-scoped
+	// role bindings; an empty slice clears them. A binding with a blank
+	// TenantID is bound in the user's own tenant. Every binding's role must
+	// exist in its tenant. go-qrdb's user update decides whether a binding in
+	// another tenant is allowed (only a system user may hold one).
+	RoleBindings *[]qrdbsdk.RoleBinding
+
 	// Lifecycle, when non-empty, transitions the account to that state. The
 	// move is checked against qrdb's transition table, so an illegal one is
 	// refused by the store rather than written.
@@ -501,6 +508,16 @@ type PartialUserUpdater interface {
 // back the role the revoke removed.
 type UserRolesSwapper interface {
 	SwapUserRoles(ctx context.Context, tenantID string, userID uint64, prev, next []string) (swapped bool, err error)
+}
+
+// UserRoleBindingsSwapper is implemented by user stores that can write a
+// user's role bindings conditionally: SwapUserRoleBindings replaces the stored
+// bindings with next only when they still equal prev (same bindings, same
+// order), and reports whether it did. A false result with a nil error means
+// another writer changed them since prev was read; the caller re-reads and
+// decides again.
+type UserRoleBindingsSwapper interface {
+	SwapUserRoleBindings(ctx context.Context, tenantID string, userID uint64, prev, next []qrdbsdk.RoleBinding) (swapped bool, err error)
 }
 
 // CreateRoleOptions contains options for creating a role.

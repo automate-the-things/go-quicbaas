@@ -173,7 +173,8 @@ case "$(cat "$work/err")" in
 esac
 for f in backup_test.go cache_test.go credential_test.go data_test.go \
 	dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
-	iam_invite_test.go iam_user_ids_test.go kms_test.go rag_test.go registry_test.go; do
+	iam_invite_test.go iam_user_ids_test.go iam_user_role_bindings_test.go \
+	kms_test.go rag_test.go registry_test.go; do
 	printf 'package cli\n\nfunc helper() {}\n' >"$work/fx/cli/$f"
 done
 rc=0

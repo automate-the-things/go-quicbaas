@@ -1,0 +1,302 @@
+package grpc
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
+
+	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+)
+
+// fakeRoleBindingIAMService is an iamService that also serves a user's role
+// bindings, kept in memory the way the identity store keeps them: a blank
+// binding tenant is the user's tenant, a duplicate add and an absent remove
+// are refused, and an unknown user is not found.
+type fakeRoleBindingIAMService struct {
+	*mockIAMService
+
+	mu       sync.Mutex
+	bindings map[string][]qrdbsdk.RoleBinding // key: tenant/user
+	writes   int
+}
+
+func bindingKey(tenantID string, userID uint64) string {
+	return tenantID + "/" + strconv.FormatUint(userID, 10)
+}
+
+func (f *fakeRoleBindingIAMService) user(tenantID string, userID uint64) ([]qrdbsdk.RoleBinding, string, error) {
+	key := bindingKey(tenantID, userID)
+	have, ok := f.bindings[key]
+	if !ok {
+		return nil, "", &errors.QBError{Code: errors.ErrNotFound, Op: "iam.user.get", Err: &iam.IAMMessageError{Message: "user not found"}}
+	}
+	return have, key, nil
+}
+
+func (f *fakeRoleBindingIAMService) ListUserRoleBindings(_ context.Context, tenantID string, userID uint64) ([]qrdbsdk.RoleBinding, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	have, _, err := f.user(tenantID, userID)
+	if err != nil {
+		return nil, err
+	}
+	return append([]qrdbsdk.RoleBinding(nil), have...), nil
+}
+
+func (f *fakeRoleBindingIAMService) AddUserRoleBinding(_ context.Context, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	have, key, err := f.user(tenantID, userID)
+	if err != nil {
+		return err
+	}
+	if b.TenantID == "" {
+		b.TenantID = tenantID
+	}
+	for _, h := range have {
+		if h.RoleID == b.RoleID && strings.EqualFold(h.TenantID, b.TenantID) {
+			return iam.ErrRoleBindingAlreadyBound
+		}
+	}
+	f.bindings[key] = append(have, b)
+	f.writes++
+	return nil
+}
+
+func (f *fakeRoleBindingIAMService) RemoveUserRoleBinding(_ context.Context, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	have, key, err := f.user(tenantID, userID)
+	if err != nil {
+		return err
+	}
+	if b.TenantID == "" {
+		b.TenantID = tenantID
+	}
+	next := make([]qrdbsdk.RoleBinding, 0, len(have))
+	found := false
+	for _, h := range have {
+		if h.RoleID == b.RoleID && strings.EqualFold(h.TenantID, b.TenantID) {
+			found = true
+			continue
+		}
+		next = append(next, h)
+	}
+	if !found {
+		return iam.ErrRoleBindingNotBound
+	}
+	f.bindings[key] = next
+	f.writes++
+	return nil
+}
+
+func newRoleBindingIAMServer(t *testing.T) (*IAMServer, *fakeRoleBindingIAMService) {
+	t.Helper()
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	svc := &fakeRoleBindingIAMService{
+		mockIAMService: &mockIAMService{},
+		bindings: map[string][]qrdbsdk.RoleBinding{
+			bindingKey("t1", 30001): {{RoleID: "viewer", TenantID: "t1"}},
+		},
+	}
+	srv := NewIAMServer(svc, log)
+	allowArgumentWrites(srv)
+	return srv, svc
+}
+
+func TestIAMServer_UserRoleBindings_ListAddRemove(t *testing.T) {
+	srv, svc := newRoleBindingIAMServer(t)
+	ctx := callerContext("t1")
+
+	list, err := srv.ListUserRoleBindings(ctx, &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "30001"})
+	require.NoError(t, err)
+	require.Len(t, list.RoleBindings, 1)
+	assert.Equal(t, "viewer", list.RoleBindings[0].RoleId)
+	assert.Equal(t, "t1", list.RoleBindings[0].TenantId)
+
+	add, err := srv.AddUserRoleBinding(ctx, &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor"})
+	require.NoError(t, err)
+	assert.True(t, add.Success)
+
+	_, err = srv.AddUserRoleBinding(ctx, &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor", BindingTenantId: "t1"})
+	assert.Equal(t, codes.AlreadyExists, status.Code(err), "a duplicate binding is refused")
+
+	list, err = srv.ListUserRoleBindings(ctx, &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "30001"})
+	require.NoError(t, err)
+	require.Len(t, list.RoleBindings, 2)
+	assert.Equal(t, "editor", list.RoleBindings[1].RoleId)
+	assert.Equal(t, "t1", list.RoleBindings[1].TenantId)
+
+	rm, err := srv.RemoveUserRoleBinding(ctx, &iampb.RemoveUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "viewer"})
+	require.NoError(t, err)
+	assert.True(t, rm.Success)
+
+	_, err = srv.RemoveUserRoleBinding(ctx, &iampb.RemoveUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "viewer"})
+	assert.Equal(t, codes.NotFound, status.Code(err), "an absent binding is not found")
+
+	list, err = srv.ListUserRoleBindings(ctx, &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "30001"})
+	require.NoError(t, err)
+	require.Len(t, list.RoleBindings, 1)
+	assert.Equal(t, "editor", list.RoleBindings[0].RoleId)
+	assert.Equal(t, 2, svc.writes)
+}
+
+func TestIAMServer_UserRoleBindings_EmptyListIsNotAnError(t *testing.T) {
+	srv, svc := newRoleBindingIAMServer(t)
+	svc.bindings[bindingKey("t1", 30002)] = nil
+
+	list, err := srv.ListUserRoleBindings(callerContext("t1"), &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "30002"})
+	require.NoError(t, err)
+	assert.Empty(t, list.RoleBindings)
+}
+
+func TestIAMServer_UserRoleBindings_UnknownUserNotFound(t *testing.T) {
+	srv, _ := newRoleBindingIAMServer(t)
+	_, err := srv.ListUserRoleBindings(callerContext("t1"), &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "39999"})
+	assert.Equal(t, codes.NotFound, status.Code(err))
+}
+
+func TestIAMServer_UserRoleBindings_ForeignBindingTenantDenied(t *testing.T) {
+	srv, svc := newRoleBindingIAMServer(t)
+	ctx := callerContext("t1")
+
+	_, err := srv.AddUserRoleBinding(ctx, &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor", BindingTenantId: "t2"})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	_, err = srv.RemoveUserRoleBinding(ctx, &iampb.RemoveUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "viewer", BindingTenantId: "t2"})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	assert.Zero(t, svc.writes, "nothing is written for a foreign binding tenant")
+	assert.Equal(t, []qrdbsdk.RoleBinding{{RoleID: "viewer", TenantID: "t1"}}, svc.bindings[bindingKey("t1", 30001)])
+}
+
+func TestIAMServer_UserRoleBindings_ForeignCallerTenantDenied(t *testing.T) {
+	srv, svc := newRoleBindingIAMServer(t)
+	ctx := callerContext("t2")
+
+	_, err := srv.ListUserRoleBindings(ctx, &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "30001"})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	_, err = srv.AddUserRoleBinding(ctx, &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor"})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	_, err = srv.RemoveUserRoleBinding(ctx, &iampb.RemoveUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "viewer"})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Zero(t, svc.writes)
+}
+
+func TestIAMServer_UserRoleBindings_InvalidArguments(t *testing.T) {
+	srv, svc := newRoleBindingIAMServer(t)
+	ctx := callerContext("t1")
+
+	for _, userID := range []string{"", "not-a-number"} {
+		_, err := srv.ListUserRoleBindings(ctx, &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: userID})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err), "list user_id %q", userID)
+		_, err = srv.AddUserRoleBinding(ctx, &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: userID, RoleId: "editor"})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err), "add user_id %q", userID)
+		_, err = srv.RemoveUserRoleBinding(ctx, &iampb.RemoveUserRoleBindingRequest{TenantId: "t1", UserId: userID, RoleId: "viewer"})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err), "remove user_id %q", userID)
+	}
+
+	_, err := srv.ListUserRoleBindings(ctx, &iampb.ListUserRoleBindingsRequest{UserId: "30001"})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err), "tenant_id is required")
+	_, err = srv.AddUserRoleBinding(ctx, &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: "30001"})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err), "role_id is required")
+	_, err = srv.RemoveUserRoleBinding(ctx, &iampb.RemoveUserRoleBindingRequest{TenantId: "t1", UserId: "30001"})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err), "role_id is required")
+	assert.Zero(t, svc.writes)
+}
+
+func TestIAMServer_UserRoleBindings_UnimplementedWithoutStore(t *testing.T) {
+	srv, _ := newTestIAMServer(t)
+	ctx := callerContext("t1")
+
+	_, err := srv.ListUserRoleBindings(ctx, &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "30001"})
+	assert.Equal(t, codes.Unimplemented, status.Code(err))
+	_, err = srv.AddUserRoleBinding(ctx, &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor"})
+	assert.Equal(t, codes.Unimplemented, status.Code(err))
+	_, err = srv.RemoveUserRoleBinding(ctx, &iampb.RemoveUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "viewer"})
+	assert.Equal(t, codes.Unimplemented, status.Code(err))
+}
+
+func iamMethodDescriptor(t *testing.T, name string) protoreflect.MethodDescriptor {
+	t.Helper()
+	d, err := protoregistry.GlobalFiles.FindDescriptorByName("quicbaas.iam.v1.IAMService")
+	require.NoError(t, err)
+	svc, ok := d.(protoreflect.ServiceDescriptor)
+	require.True(t, ok)
+	m := svc.Methods().ByName(protoreflect.Name(name))
+	require.NotNil(t, m, "IAMService has no %s", name)
+	return m
+}
+
+// TestIAMGRPCUserRoleBindingList_UsersRead pins the list to users:read on
+// both the proto option the unified server enforces and the legacy mapping.
+func TestIAMGRPCUserRoleBindingList_UsersRead(t *testing.T) {
+	const method = "/quicbaas.iam.v1.IAMService/ListUserRoleBindings"
+	perm, ok := protoPermissionOption(t, iamMethodDescriptor(t, "ListUserRoleBindings"))
+	require.True(t, ok)
+	assert.Equal(t, "users:read", perm)
+	mapped, ok := grpcMethodPermissions[method]
+	require.True(t, ok)
+	assert.Equal(t, methodPermission{resource: "users", action: "read"}, mapped)
+}
+
+// TestIAMGRPCUserRoleBindingWritesStayUnmapped pins Add and Remove as
+// default-denied, as AssignRole and RevokeRole are, until the owner rules on
+// their grant: no proto permission option, no legacy mapping, and the
+// interceptor refuses them before the handler or the authorizer is reached.
+func TestIAMGRPCUserRoleBindingWritesStayUnmapped(t *testing.T) {
+	const tenant = "tenant-a"
+	requests := map[string]interface{}{
+		"AddUserRoleBinding":    &iampb.AddUserRoleBindingRequest{TenantId: tenant, UserId: "1", RoleId: "tenant_admin"},
+		"RemoveUserRoleBinding": &iampb.RemoveUserRoleBindingRequest{TenantId: tenant, UserId: "1", RoleId: "tenant_admin"},
+	}
+	for name, req := range requests {
+		method := "/quicbaas.iam.v1.IAMService/" + name
+		t.Run(name, func(t *testing.T) {
+			_, hasOption := protoPermissionOption(t, iamMethodDescriptor(t, name))
+			assert.False(t, hasOption, "%s must carry no proto permission option", name)
+			_, mapped := grpcMethodPermissions[method]
+			assert.False(t, mapped, "%s must carry no grant", method)
+			assert.False(t, publicGRPCMethods[method], "%s must not be public", method)
+
+			authz := &grantSetAuthorizer{
+				token:    "tok",
+				subject:  "caller-1",
+				tenantID: tenant,
+				granted: map[string]bool{
+					"roles:assign":   true,
+					"roles:unassign": true,
+					"users:read":     true,
+					"users:update":   true,
+					"tenants:create": true,
+				},
+			}
+			called := false
+			handler := func(context.Context, interface{}) (interface{}, error) {
+				called = true
+				return "ok", nil
+			}
+			_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), req,
+				&grpc.UnaryServerInfo{FullMethod: method}, handler)
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.Equal(t, (&UnmappedMethodError{Method: method}).Error(), status.Convert(err).Message())
+			assert.False(t, called, "handler must not run")
+			assert.Empty(t, authz.asked, "the authorizer must not be asked")
+		})
+	}
+}

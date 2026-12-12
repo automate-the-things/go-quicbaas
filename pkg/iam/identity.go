@@ -27,6 +27,7 @@ import (
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 
 	"github.com/google/uuid"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // Email validation regex (RFC 5322 simplified).
@@ -636,6 +637,14 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 			}
 		}
 	}
+	// Role bindings are resolved the same way, each in its own tenant.
+	var roleBindings []qrdbsdk.RoleBinding
+	if opts.RoleBindings != nil {
+		roleBindings, err = s.resolveRoleBindings(ctx, tenantID, *opts.RoleBindings)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// Get existing user
 	user, err := s.userStorage.GetUser(ctx, tenantID, userID)
 	if err != nil {
@@ -710,6 +719,11 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 	if opts.Roles != nil {
 		fields |= UserFieldRoles
 		user.Roles = *opts.Roles
+	}
+
+	if opts.RoleBindings != nil {
+		fields |= UserFieldRoleBindings
+		user.RoleBindings = roleBindings
 	}
 
 	// An explicit lifecycle wins over the Enabled shorthand: a caller that

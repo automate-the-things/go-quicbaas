@@ -46,6 +46,9 @@ const (
 	IAMService_ListRoles_FullMethodName                 = "/quicbaas.iam.v1.IAMService/ListRoles"
 	IAMService_AssignRole_FullMethodName                = "/quicbaas.iam.v1.IAMService/AssignRole"
 	IAMService_RevokeRole_FullMethodName                = "/quicbaas.iam.v1.IAMService/RevokeRole"
+	IAMService_ListUserRoleBindings_FullMethodName      = "/quicbaas.iam.v1.IAMService/ListUserRoleBindings"
+	IAMService_AddUserRoleBinding_FullMethodName        = "/quicbaas.iam.v1.IAMService/AddUserRoleBinding"
+	IAMService_RemoveUserRoleBinding_FullMethodName     = "/quicbaas.iam.v1.IAMService/RemoveUserRoleBinding"
 	IAMService_ReconcileRoles_FullMethodName            = "/quicbaas.iam.v1.IAMService/ReconcileRoles"
 	IAMService_RegisterApp_FullMethodName               = "/quicbaas.iam.v1.IAMService/RegisterApp"
 	IAMService_GetApp_FullMethodName                    = "/quicbaas.iam.v1.IAMService/GetApp"
@@ -142,6 +145,14 @@ type IAMServiceClient interface {
 	ListRoles(ctx context.Context, in *ListRolesRequest, opts ...grpc.CallOption) (*ListRolesResponse, error)
 	AssignRole(ctx context.Context, in *AssignRoleRequest, opts ...grpc.CallOption) (*AssignRoleResponse, error)
 	RevokeRole(ctx context.Context, in *RevokeRoleRequest, opts ...grpc.CallOption) (*RevokeRoleResponse, error)
+	// A user's tenant-scoped go-qrdb role bindings. Listing them is a user
+	// read and carries users:read, as GetUser does. Adding and removing a
+	// binding grant or withdraw a role, so, like AssignRole and RevokeRole,
+	// they carry no permission option and stay default-denied until the
+	// owner rules on their grant.
+	ListUserRoleBindings(ctx context.Context, in *ListUserRoleBindingsRequest, opts ...grpc.CallOption) (*ListUserRoleBindingsResponse, error)
+	AddUserRoleBinding(ctx context.Context, in *AddUserRoleBindingRequest, opts ...grpc.CallOption) (*AddUserRoleBindingResponse, error)
+	RemoveUserRoleBinding(ctx context.Context, in *RemoveUserRoleBindingRequest, opts ...grpc.CallOption) (*RemoveUserRoleBindingResponse, error)
 	// ReconcileRoles converges a tenant's stored built-in roles onto the
 	// definitions the running build carries. It takes the role-create family
 	// rather than a verb of its own: a dedicated roles:reconcile would be absent
@@ -495,6 +506,36 @@ func (c *iAMServiceClient) RevokeRole(ctx context.Context, in *RevokeRoleRequest
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(RevokeRoleResponse)
 	err := c.cc.Invoke(ctx, IAMService_RevokeRole_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *iAMServiceClient) ListUserRoleBindings(ctx context.Context, in *ListUserRoleBindingsRequest, opts ...grpc.CallOption) (*ListUserRoleBindingsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListUserRoleBindingsResponse)
+	err := c.cc.Invoke(ctx, IAMService_ListUserRoleBindings_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *iAMServiceClient) AddUserRoleBinding(ctx context.Context, in *AddUserRoleBindingRequest, opts ...grpc.CallOption) (*AddUserRoleBindingResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AddUserRoleBindingResponse)
+	err := c.cc.Invoke(ctx, IAMService_AddUserRoleBinding_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *iAMServiceClient) RemoveUserRoleBinding(ctx context.Context, in *RemoveUserRoleBindingRequest, opts ...grpc.CallOption) (*RemoveUserRoleBindingResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RemoveUserRoleBindingResponse)
+	err := c.cc.Invoke(ctx, IAMService_RemoveUserRoleBinding_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -901,6 +942,14 @@ type IAMServiceServer interface {
 	ListRoles(context.Context, *ListRolesRequest) (*ListRolesResponse, error)
 	AssignRole(context.Context, *AssignRoleRequest) (*AssignRoleResponse, error)
 	RevokeRole(context.Context, *RevokeRoleRequest) (*RevokeRoleResponse, error)
+	// A user's tenant-scoped go-qrdb role bindings. Listing them is a user
+	// read and carries users:read, as GetUser does. Adding and removing a
+	// binding grant or withdraw a role, so, like AssignRole and RevokeRole,
+	// they carry no permission option and stay default-denied until the
+	// owner rules on their grant.
+	ListUserRoleBindings(context.Context, *ListUserRoleBindingsRequest) (*ListUserRoleBindingsResponse, error)
+	AddUserRoleBinding(context.Context, *AddUserRoleBindingRequest) (*AddUserRoleBindingResponse, error)
+	RemoveUserRoleBinding(context.Context, *RemoveUserRoleBindingRequest) (*RemoveUserRoleBindingResponse, error)
 	// ReconcileRoles converges a tenant's stored built-in roles onto the
 	// definitions the running build carries. It takes the role-create family
 	// rather than a verb of its own: a dedicated roles:reconcile would be absent
@@ -1069,6 +1118,15 @@ func (UnimplementedIAMServiceServer) AssignRole(context.Context, *AssignRoleRequ
 }
 func (UnimplementedIAMServiceServer) RevokeRole(context.Context, *RevokeRoleRequest) (*RevokeRoleResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RevokeRole not implemented")
+}
+func (UnimplementedIAMServiceServer) ListUserRoleBindings(context.Context, *ListUserRoleBindingsRequest) (*ListUserRoleBindingsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListUserRoleBindings not implemented")
+}
+func (UnimplementedIAMServiceServer) AddUserRoleBinding(context.Context, *AddUserRoleBindingRequest) (*AddUserRoleBindingResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AddUserRoleBinding not implemented")
+}
+func (UnimplementedIAMServiceServer) RemoveUserRoleBinding(context.Context, *RemoveUserRoleBindingRequest) (*RemoveUserRoleBindingResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RemoveUserRoleBinding not implemented")
 }
 func (UnimplementedIAMServiceServer) ReconcileRoles(context.Context, *ReconcileRolesRequest) (*ReconcileRolesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReconcileRoles not implemented")
@@ -1674,6 +1732,60 @@ func _IAMService_RevokeRole_Handler(srv interface{}, ctx context.Context, dec fu
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(IAMServiceServer).RevokeRole(ctx, req.(*RevokeRoleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _IAMService_ListUserRoleBindings_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListUserRoleBindingsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(IAMServiceServer).ListUserRoleBindings(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: IAMService_ListUserRoleBindings_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(IAMServiceServer).ListUserRoleBindings(ctx, req.(*ListUserRoleBindingsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _IAMService_AddUserRoleBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AddUserRoleBindingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(IAMServiceServer).AddUserRoleBinding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: IAMService_AddUserRoleBinding_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(IAMServiceServer).AddUserRoleBinding(ctx, req.(*AddUserRoleBindingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _IAMService_RemoveUserRoleBinding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveUserRoleBindingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(IAMServiceServer).RemoveUserRoleBinding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: IAMService_RemoveUserRoleBinding_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(IAMServiceServer).RemoveUserRoleBinding(ctx, req.(*RemoveUserRoleBindingRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2404,6 +2516,18 @@ var IAMService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RevokeRole",
 			Handler:    _IAMService_RevokeRole_Handler,
+		},
+		{
+			MethodName: "ListUserRoleBindings",
+			Handler:    _IAMService_ListUserRoleBindings_Handler,
+		},
+		{
+			MethodName: "AddUserRoleBinding",
+			Handler:    _IAMService_AddUserRoleBinding_Handler,
+		},
+		{
+			MethodName: "RemoveUserRoleBinding",
+			Handler:    _IAMService_RemoveUserRoleBinding_Handler,
 		},
 		{
 			MethodName: "ReconcileRoles",

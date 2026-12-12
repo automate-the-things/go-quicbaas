@@ -101,6 +101,16 @@ service IAMService {
   rpc ListRoles(ListRolesRequest) returns (ListRolesResponse);
   rpc AssignRole(AssignRoleRequest) returns (AssignRoleResponse);
   rpc RevokeRole(RevokeRoleRequest) returns (RevokeRoleResponse);
+  // A user's tenant-scoped go-qrdb role bindings. Listing them is a user
+  // read and carries users:read, as GetUser does. Adding and removing a
+  // binding grant or withdraw a role, so, like AssignRole and RevokeRole,
+  // they carry no permission option and stay default-denied until the
+  // owner rules on their grant.
+  rpc ListUserRoleBindings(ListUserRoleBindingsRequest) returns (ListUserRoleBindingsResponse) {
+      option (qrdb.v1.permission) = "users:read";
+  }
+  rpc AddUserRoleBinding(AddUserRoleBindingRequest) returns (AddUserRoleBindingResponse);
+  rpc RemoveUserRoleBinding(RemoveUserRoleBindingRequest) returns (RemoveUserRoleBindingResponse);
   // ReconcileRoles converges a tenant's stored built-in roles onto the
   // definitions the running build carries. It takes the role-create family
   // rather than a verb of its own: a dedicated roles:reconcile would be absent
@@ -820,6 +830,48 @@ message RevokeRoleRequest {
 }
 
 message RevokeRoleResponse {
+  bool success = 1;
+}
+
+// UserRoleBinding is one go-qrdb role binding of a user: the role and the
+// tenant it is bound in.
+message UserRoleBinding {
+  string role_id = 1;
+  string tenant_id = 2;
+}
+
+message ListUserRoleBindingsRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+}
+
+message ListUserRoleBindingsResponse {
+  repeated UserRoleBinding role_bindings = 1;
+}
+
+// AddUserRoleBindingRequest binds role_id to the user. binding_tenant_id
+// must be blank (the caller's tenant) or the caller's tenant.
+message AddUserRoleBindingRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+  string role_id = 3;
+  string binding_tenant_id = 4;
+}
+
+message AddUserRoleBindingResponse {
+  bool success = 1;
+}
+
+// RemoveUserRoleBindingRequest unbinds role_id from the user. binding_tenant_id
+// must be blank (the caller's tenant) or the caller's tenant.
+message RemoveUserRoleBindingRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+  string role_id = 3;
+  string binding_tenant_id = 4;
+}
+
+message RemoveUserRoleBindingResponse {
   bool success = 1;
 }
 

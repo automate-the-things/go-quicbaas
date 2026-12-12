@@ -223,6 +223,9 @@ func (h *IAMHandler) RegisterRoutes(router chi.Router) {
 			r.Delete("/{user_id}", h.DeleteUser)
 			r.Post("/{user_id}/roles", h.AssignRole)
 			r.Delete("/{user_id}/roles/{role}", h.RevokeRole)
+			r.Get("/{user_id}/role-bindings", h.ListUserRoleBindings)
+			r.Post("/{user_id}/role-bindings", h.AddUserRoleBinding)
+			r.Delete("/{user_id}/role-bindings/{role}", h.RemoveUserRoleBinding)
 
 			// User sessions (tenant-scoped). GET/DELETE on the collection are
 			// the parameterized admin surface the SDK Session List/RevokeAll
