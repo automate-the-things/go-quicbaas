@@ -28,7 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -43,47 +43,47 @@ func TestRESTKeyGeneration(t *testing.T) {
 
 	tests := []struct {
 		name              string
-		attrs             *kctypes.KeyAttributes
+		attrs             *xkmssdk.KeyAttributes
 		expectedAlgorithm service.KeyAlgorithm
 		usage             []service.KeyUsage
 	}{
 		// All 5 symmetric algorithms
 		{
 			name: "AES-128-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES128GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES128GCM,
 			},
 			expectedAlgorithm: service.KeyAlgAES128GCM,
 			usage:             []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		},
 		{
 			name: "AES-192-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES192GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES192GCM,
 			},
 			expectedAlgorithm: service.KeyAlgAES192GCM,
 			usage:             []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		},
 		{
 			name: "AES-256-GCM",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			expectedAlgorithm: service.KeyAlgAES256GCM,
 			usage:             []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		},
 		{
 			name: "ChaCha20-Poly1305",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricChaCha20Poly1305,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricChaCha20Poly1305,
 			},
 			expectedAlgorithm: service.KeyAlgChaCha20Poly1305,
 			usage:             []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		},
 		{
 			name: "XChaCha20-Poly1305",
-			attrs: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricXChaCha20Poly1305,
+			attrs: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricXChaCha20Poly1305,
 			},
 			expectedAlgorithm: service.KeyAlgXChaCha20Poly1305,
 			usage:             []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
@@ -91,18 +91,18 @@ func TestRESTKeyGeneration(t *testing.T) {
 		// Asymmetric algorithms
 		{
 			name: "RSA-4096",
-			attrs: &kctypes.KeyAttributes{
+			attrs: &xkmssdk.KeyAttributes{
 				KeyAlgorithm:  x509.RSA,
-				RSAAttributes: &kctypes.RSAAttributes{KeySize: 4096},
+				RSAAttributes: &xkmssdk.RSAAttributes{KeySize: 4096},
 			},
 			expectedAlgorithm: service.KeyAlgRSA4096,
 			usage:             []service.KeyUsage{service.KeyUsageSign, service.KeyUsageVerify},
 		},
 		{
 			name: "ECDSA-P256",
-			attrs: &kctypes.KeyAttributes{
+			attrs: &xkmssdk.KeyAttributes{
 				KeyAlgorithm:  x509.ECDSA,
-				ECCAttributes: &kctypes.ECCAttributes{Curve: elliptic.P256()},
+				ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
 			},
 			expectedAlgorithm: service.KeyAlgECDSAP256,
 			usage:             []service.KeyUsage{service.KeyUsageSign, service.KeyUsageVerify},
@@ -149,8 +149,8 @@ func TestRESTKeyRetrieval(t *testing.T) {
 	keyName := generateUniqueKeyName("rest-retrieval")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -205,8 +205,8 @@ func TestRESTKeyListing(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		req := &service.GenerateKeyRequest{
 			Name: fmt.Sprintf("%s-key-%d", prefix, i),
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -272,8 +272,8 @@ func TestRESTKeyRotation(t *testing.T) {
 	keyName := generateUniqueKeyName("rest-rotation")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -339,8 +339,8 @@ func TestRESTKeyDeletion(t *testing.T) {
 		keyName := generateUniqueKeyName("rest-delete")
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -386,8 +386,8 @@ func TestRESTKeyStatusUpdate(t *testing.T) {
 	keyName := generateUniqueKeyName("rest-status")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -445,8 +445,8 @@ func TestRESTEncryptionDecryption(t *testing.T) {
 	keyName := generateUniqueKeyName("rest-encrypt")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -571,8 +571,8 @@ func TestRESTKeyVersions(t *testing.T) {
 	keyName := generateUniqueKeyName("rest-versions")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 	}
@@ -629,8 +629,8 @@ func TestRESTHierarchicalKeys(t *testing.T) {
 	for _, path := range paths {
 		req := &service.GenerateKeyRequest{
 			Name: path,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -684,8 +684,8 @@ func TestRESTClusterConsistency(t *testing.T) {
 
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -732,8 +732,8 @@ func TestRESTClusterConsistency(t *testing.T) {
 
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -820,8 +820,8 @@ func TestRESTClusterConsistency(t *testing.T) {
 
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}

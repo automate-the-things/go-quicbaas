@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -576,6 +577,47 @@ func TestTransformIAMToolArguments(t *testing.T) {
 		if out["x"] != 1 {
 			t.Errorf("unknown = %v", out)
 		}
+	})
+}
+
+func TestIAMHandler_AdminAssignmentTenantIDsFromSDKRequest(t *testing.T) {
+	h := newIAMHandlerForTest(t)
+
+	assertTenantIDs := func(t *testing.T, args map[string]interface{}, want string) {
+		t.Helper()
+		got, ok := args["tenant_ids"].([]interface{})
+		if !ok || len(got) != 1 || got[0] != want {
+			t.Fatalf("expected top-level tenant_ids [%s], got %v", want, args["tenant_ids"])
+		}
+	}
+
+	t.Run("create", func(t *testing.T) {
+		args, err := h.transformRequest("quicbaas.IAM.Admin", "CreateAssignment", &iam.CreateAdminAssignmentRequest{
+			AdminID:   "u1",
+			RoleID:    "tenant_admin",
+			GrantedBy: "admin",
+			TenantID:  "ctx",
+			TenantIDs: []string{"t1"},
+		})
+		if err != nil {
+			t.Fatalf("transformRequest: %v", err)
+		}
+		assertTenantIDs(t, args, "t1")
+	})
+
+	t.Run("update", func(t *testing.T) {
+		// The SDK admin client sends a struct envelope; mirror its JSON shape.
+		args, err := h.transformRequest("quicbaas.IAM.Admin", "UpdateAssignment", &struct {
+			AssignmentID string                            `json:"assignment_id"`
+			Update       *iam.UpdateAdminAssignmentRequest `json:"update"`
+		}{
+			AssignmentID: "a1",
+			Update:       &iam.UpdateAdminAssignmentRequest{TenantIDs: []string{"t2"}},
+		})
+		if err != nil {
+			t.Fatalf("transformRequest: %v", err)
+		}
+		assertTenantIDs(t, args, "t2")
 	})
 }
 

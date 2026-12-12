@@ -49,20 +49,6 @@ func assignmentCaller(ctx context.Context) (tenant string, system bool, err erro
 	return tenant, tenantctx.IsSystem(tenant), nil
 }
 
-// assignmentWithinTenant reports whether a is wholly in tenant: it names at
-// least one tenant and every tenant it names is tenant.
-func assignmentWithinTenant(a *AdminAssignment, tenant string) bool {
-	if len(a.TenantIDs) == 0 {
-		return false
-	}
-	for _, tid := range a.TenantIDs {
-		if tid != tenant {
-			return false
-		}
-	}
-	return true
-}
-
 // checkAssignmentTenantIDs refuses ids unless they are non-empty and every
 // entry is caller. The refusal names the first offending tenant, or the
 // system tenant when ids is empty.
@@ -178,22 +164,4 @@ func (m *AdminManager) DeleteAssignmentForCaller(ctx context.Context, id string)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.deleteAssignment(ctx, id, check)
-}
-
-// ListAssignmentsForCaller lists assignments on behalf of the caller bound
-// to ctx. For a non-system caller, a TenantID filter naming another tenant
-// is refused with ErrForbidden, and the filter is always set to the
-// caller's tenant, so only assignments that apply to it are returned.
-func (m *AdminManager) ListAssignmentsForCaller(ctx context.Context, opts ListAdminAssignmentsOptions) ([]*AdminAssignment, error) {
-	tenant, system, err := assignmentCaller(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !system {
-		if opts.TenantID != "" && opts.TenantID != tenant {
-			return nil, assignmentCrossTenant(assignmentScopeOp, tenant, opts.TenantID)
-		}
-		opts.TenantID = tenant
-	}
-	return m.ListAssignments(ctx, opts)
 }
