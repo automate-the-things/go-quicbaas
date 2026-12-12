@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -87,6 +88,10 @@ func (s *Server) startDynamicSecrets() error {
 	if err != nil {
 		return err
 	}
+	if err := s.registerDynamicSecretGenerators(generators); err != nil {
+		_ = leaseManager.Close()
+		return err
+	}
 
 	// The reaper runs on the SERVER's lifetime, not a request's: it converts
 	// lapsed leases into tombstones and purges tombstones past retention.
@@ -96,9 +101,19 @@ func (s *Server) startDynamicSecrets() error {
 	if err := leaseManager.StartExpirationLoop(context.Background()); err != nil {
 		return err
 	}
+	// That loop runs with no tenant, so through the tenant-routed store it
+	// sees only the system store. Leases inside tenant barriers are reaped
+	// by a pass per tenant, under that tenant's context. The same pass
+	// retries each tenant's minted-credential cleanup records, which the
+	// tenant-less boot retry in NewDynamicSecretsHandler cannot see; it also
+	// runs once when the loop starts.
+	retrier, _ := handler.(service.MintCleanupRetrier)
+	reaperCtx, stopReaper := context.WithCancel(context.Background())
+	go s.runTenantLeaseReaper(reaperCtx, leaseManager, retrier, lease.DefaultExpirationCheckInterval)
 
 	s.mu.Lock()
 	s.leaseManager = leaseManager
+	s.stopTenantLeaseReaper = stopReaper
 	s.generatorRegistry = generators
 	s.mu.Unlock()
 
@@ -161,12 +176,58 @@ func (s *Server) stopDynamicSecrets() error {
 	s.mu.Lock()
 	leaseManager := s.leaseManager
 	s.leaseManager = nil
+	stopReaper := s.stopTenantLeaseReaper
+	s.stopTenantLeaseReaper = nil
 	s.mu.Unlock()
 
+	if stopReaper != nil {
+		stopReaper()
+	}
 	if leaseManager == nil {
 		return nil
 	}
 	return leaseManager.Close()
+}
+
+// runTenantLeaseReaper runs service.ReapTenantLeases and then
+// service.RetryTenantMintCleanups over every tenant the IAM tenant manager
+// knows (listed once per tick), each interval, until ctx is cancelled. The
+// cleanup retry also runs once before the first tick. A nil retrier skips
+// the cleanup retry.
+func (s *Server) runTenantLeaseReaper(ctx context.Context, leaseManager lease.LeaseManager, retrier service.MintCleanupRetrier, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	// Tenants are covered at start, not one interval after it.
+	s.retryTenantMintCleanups(ctx, retrier, s.agentMigrationTenants(ctx))
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		tenants := s.agentMigrationTenants(ctx)
+		if leaseManager != nil {
+			if _, err := service.ReapTenantLeases(ctx, leaseManager, tenants); err != nil {
+				s.logger.Warnf("dynamic secrets: tenant lease reap: %v", err)
+			}
+		}
+		s.retryTenantMintCleanups(ctx, retrier, tenants)
+	}
+}
+
+// retryTenantMintCleanups runs one per-tenant pass over the minted-credential
+// cleanup records. A failed record stays for the next tick.
+func (s *Server) retryTenantMintCleanups(ctx context.Context, retrier service.MintCleanupRetrier, tenants []string) {
+	if retrier == nil || ctx.Err() != nil {
+		return
+	}
+	n, err := service.RetryTenantMintCleanups(ctx, retrier, tenants)
+	if err != nil {
+		s.logger.Warnf("dynamic secrets: tenant minted-credential cleanup retry: %v", err)
+	}
+	if n > 0 {
+		s.logger.Infof("dynamic secrets: revoked %d minted credentials left awaiting cleanup", n)
+	}
 }
 
 // LeaseManager returns the lease manager dynamic secrets and the agent account

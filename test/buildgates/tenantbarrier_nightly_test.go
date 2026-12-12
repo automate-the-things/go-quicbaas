@@ -98,3 +98,37 @@ func TestSealLaneExclusionNamesItsJob(t *testing.T) {
 		t.Errorf("the SEAL_LANE_PKGS_RE exclusion does not name nightly.yml's tenantbarrier-integration job")
 	}
 }
+
+// TestTenantBarrierRunnerKeepsGoSum holds that the tenantbarrier-test service
+// in docker-compose.seal.yml keeps go.sum. The runner builds from the
+// integration Dockerfile, where go.sum is the integrity record and go runs
+// with -mod=readonly, so deleting go.sum stops `go test` before any test runs.
+func TestTenantBarrierRunnerKeepsGoSum(t *testing.T) {
+	// Other services write command: as a list, so only tenantbarrier-test is
+	// decoded into the typed struct.
+	var doc struct {
+		Services map[string]yaml.Node `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "docker-compose.seal.yml")), &doc); err != nil {
+		t.Fatalf("parse docker-compose.seal.yml: %v", err)
+	}
+	node, ok := doc.Services["tenantbarrier-test"]
+	if !ok {
+		t.Fatal("docker-compose.seal.yml has no tenantbarrier-test service")
+	}
+	var svc struct {
+		Build struct {
+			Dockerfile string `yaml:"dockerfile"`
+		} `yaml:"build"`
+		Command string `yaml:"command"`
+	}
+	if err := node.Decode(&svc); err != nil {
+		t.Fatalf("decode the tenantbarrier-test service: %v", err)
+	}
+	if svc.Build.Dockerfile != "test/integration/Dockerfile" {
+		t.Errorf("tenantbarrier-test builds from %q, want test/integration/Dockerfile", svc.Build.Dockerfile)
+	}
+	if strings.Contains(svc.Command, "rm -f go.sum") {
+		t.Errorf("tenantbarrier-test command deletes go.sum; under the integration Dockerfile go runs with -mod=readonly and needs it")
+	}
+}

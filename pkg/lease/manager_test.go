@@ -58,6 +58,188 @@ func newTestManagerOn(t *testing.T, store interfaces.KVStore, retention time.Dur
 	return mgr
 }
 
+// afterScanKV runs afterScan once, after the first Scan returns: it lets a
+// test change the store between the reaper's snapshot and its claim.
+type afterScanKV struct {
+	interfaces.KVStore
+	afterScan func()
+}
+
+// CompareAndSwap delegates to the wrapped store's compare-and-swap.
+func (s *afterScanKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	cas, ok := s.KVStore.(casStore)
+	if !ok {
+		return false, dberrors.Newf(dberrors.ErrInternal, "afterScanKV.CompareAndSwap", "wrapped store offers no compare-and-swap")
+	}
+	return cas.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (s *afterScanKV) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	err := s.KVStore.Scan(ctx, prefix, fn)
+	if s.afterScan != nil {
+		f := s.afterScan
+		s.afterScan = nil
+		f()
+	}
+	return err
+}
+
+// TestReapSkipsLeaseRenewedAfterSnapshot: a renewal that loaded the lease
+// before it lapsed and stored the new deadline after the reaper's snapshot
+// must survive the reap. The reaper claims expiry against the version it
+// observed, so the newer version is neither hooked nor revoked.
+func TestReapSkipsLeaseRenewedAfterSnapshot(t *testing.T) {
+	ctx := context.Background()
+	store := &afterScanKV{KVStore: kvstore.NewMemory()}
+	mgr := newTestManagerOn(t, store, 0)
+
+	lapsed := &Lease{LeaseID: "lease_renewed", SecretPath: "renewed", ExpiresAt: time.Now().Add(-time.Second), TTL: time.Minute, Renewable: true}
+	require.NoError(t, mgr.storeLease(ctx, "test", lapsed))
+
+	store.afterScan = func() {
+		renewed := *lapsed
+		renewed.ExpiresAt = time.Now().Add(time.Hour)
+		renewed.RenewCount = 1
+		require.NoError(t, mgr.storeLease(ctx, "test", &renewed))
+	}
+	var hooked []string
+	mgr.SetExpireHook(func(_ context.Context, l *Lease) error {
+		hooked = append(hooked, l.LeaseID)
+		return nil
+	})
+
+	revoked, _, err := mgr.ReapExpired(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, revoked, "the renewed lease is not reaped")
+	assert.Empty(t, hooked, "the expire hook does not run for a lease renewed after the snapshot")
+
+	got, err := mgr.Validate(ctx, lapsed.LeaseID)
+	require.NoError(t, err, "the renewed lease is still valid")
+	assert.Equal(t, 1, got.RenewCount)
+	assert.Empty(t, mgr.reapClaims, "no claim outlives the reap")
+
+	// The renewal is not blocked by a leftover claim.
+	_, err = mgr.RenewLease(ctx, lapsed.LeaseID, time.Hour)
+	require.NoError(t, err)
+}
+
+// TestRenewRefusedWhileExpiryClaimed: once the reaper has claimed a lease's
+// expiry, a renewal is refused as expired, and the destroy still revokes it.
+func TestRenewRefusedWhileExpiryClaimed(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTestManager(t)
+	lapsed := &Lease{LeaseID: "lease_claimed", SecretPath: "claimed", ExpiresAt: time.Now().Add(-time.Second), TTL: time.Minute, Renewable: true}
+	require.NoError(t, mgr.storeLease(ctx, "test", lapsed))
+
+	claimed, err := mgr.claimExpiry(ctx, "test", lapsed)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	_, err = mgr.RenewLease(ctx, lapsed.LeaseID, time.Hour)
+	assert.True(t, IsLeaseExpired(err), "renewal of a claimed lease is refused as expired, got %v", err)
+
+	revoked, err := mgr.revokeClaimed(ctx, "test", lapsed.LeaseID)
+	require.NoError(t, err)
+	assert.True(t, revoked)
+	mgr.releaseExpiryClaim(lapsed.LeaseID)
+
+	_, err = mgr.Validate(ctx, lapsed.LeaseID)
+	assert.True(t, IsLeaseRevoked(err), "got %v", err)
+}
+
+// TestRenewExpireCrossNodeRace runs one node's renewal against another node's
+// reaper over ONE shared store: the nodes share no leaseMu and no reapClaims,
+// only the store's compare-and-swap and the durable expiry claim. Each lease
+// ends one way only: renewed and never torn down, or torn down once, revoked,
+// and its renewal refused.
+func TestRenewExpireCrossNodeRace(t *testing.T) {
+	ctx := context.Background()
+	store := kvstore.NewMemory()
+	nodeA := newTestManagerOn(t, store, time.Hour)
+	nodeB := newTestManagerOn(t, store, time.Hour)
+
+	var hookMu sync.Mutex
+	hookRuns := make(map[string]int)
+	nodeB.SetExpireHook(func(_ context.Context, l *Lease) error {
+		hookMu.Lock()
+		hookRuns[l.LeaseID]++
+		hookMu.Unlock()
+		return nil
+	})
+
+	const iterations = 200
+	for i := 0; i < iterations; i++ {
+		id := "lease_race_" + strconv.Itoa(i)
+		ttl := 3 * time.Millisecond
+		lease := &Lease{LeaseID: id, SecretPath: "race/" + id, IssuedAt: time.Now(),
+			ExpiresAt: time.Now().Add(ttl), TTL: ttl, Renewable: true}
+		require.NoError(t, nodeA.storeLease(ctx, "test", lease))
+
+		var renewErr error
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			time.Sleep(time.Duration(i%7) * 500 * time.Microsecond)
+			_, renewErr = nodeA.RenewLease(ctx, id, time.Minute)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			time.Sleep(ttl)
+			_, _, _ = nodeB.ReapExpired(ctx)
+		}()
+		close(start)
+		wg.Wait()
+
+		// Settle: a lease the renewal did not keep alive has lapsed by now,
+		// and this reap takes it if the racing one did not.
+		time.Sleep(time.Until(lease.ExpiresAt) + time.Millisecond)
+		_, _, err := nodeB.ReapExpired(ctx)
+		require.NoError(t, err)
+
+		stored, err := nodeB.loadLease(ctx, "test", id)
+		require.NoError(t, err)
+		hookMu.Lock()
+		runs := hookRuns[id]
+		hookMu.Unlock()
+
+		if renewErr == nil {
+			require.Zerof(t, runs, "iteration %d: a renewed lease's material was torn down", i)
+			require.Nilf(t, stored.RevokedAt, "iteration %d: a renewed lease was revoked", i)
+		} else {
+			require.Equalf(t, 1, runs, "iteration %d: a lease whose renewal failed is torn down once (renew error %v)", i, renewErr)
+			require.NotNilf(t, stored.RevokedAt, "iteration %d: the torn-down lease is revoked", i)
+		}
+	}
+}
+
+// TestRevokeClaimedSkipsChangedLease: the destroy re-checks the stored lease;
+// a lease whose version moved since the claim is not revoked.
+func TestRevokeClaimedSkipsChangedLease(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTestManager(t)
+	lapsed := &Lease{LeaseID: "lease_moved", SecretPath: "moved", ExpiresAt: time.Now().Add(-time.Second), TTL: time.Minute}
+	require.NoError(t, mgr.storeLease(ctx, "test", lapsed))
+
+	claimed, err := mgr.claimExpiry(ctx, "test", lapsed)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	defer mgr.releaseExpiryClaim(lapsed.LeaseID)
+
+	moved := *lapsed
+	moved.ExpiresAt = time.Now().Add(time.Hour)
+	require.NoError(t, mgr.storeLease(ctx, "test", &moved))
+
+	revoked, err := mgr.revokeClaimed(ctx, "test", lapsed.LeaseID)
+	require.NoError(t, err)
+	assert.False(t, revoked)
+	_, err = mgr.Validate(ctx, lapsed.LeaseID)
+	assert.NoError(t, err)
+}
+
 // =============================================================================
 // Construction
 // =============================================================================
@@ -456,7 +638,43 @@ func TestRenewLease_StoreFault(t *testing.T) {
 
 	var storeErr *LeaseStoreError
 	require.ErrorAs(t, err, &storeErr)
-	assert.Equal(t, "put", storeErr.Operation)
+	// Review: "pkg/lease/manager.go:1084-1095 writeLease falls back to an
+	// unguarded Put when the lease store has no CompareAndSwap." The
+	// fallback is gone: a renewal always writes through the swap.
+	assert.Equal(t, "compare-and-swap", storeErr.Operation)
+}
+
+// noCASKV exposes only interfaces.KVStore, hiding the wrapped store's
+// CompareAndSwap.
+type noCASKV struct {
+	interfaces.KVStore
+}
+
+// TestWriteLease_StoreWithoutCASIsRefused shows that renew and revoke refuse
+// a store without compare-and-swap and leave the stored lease unchanged,
+// rather than falling back to an unguarded Put.
+func TestWriteLease_StoreWithoutCASIsRefused(t *testing.T) {
+	ctx := context.Background()
+	inner := kvstore.NewMemory()
+	mgr := newTestManagerOn(t, &noCASKV{KVStore: inner}, 0)
+
+	created, err := mgr.CreateLease(ctx, "p", time.Hour, nil)
+	require.NoError(t, err)
+
+	before, err := inner.Get(ctx, leaseKey(created.LeaseID))
+	require.NoError(t, err)
+
+	_, err = mgr.RenewLease(ctx, created.LeaseID, 2*time.Hour)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "compare-and-swap")
+
+	err = mgr.RevokeLease(ctx, created.LeaseID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "compare-and-swap")
+
+	after, err := inner.Get(ctx, leaseKey(created.LeaseID))
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a refused write must leave the stored lease unchanged")
 }
 
 // =============================================================================
