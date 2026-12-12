@@ -24,6 +24,7 @@ import (
 	"math/big"
 	"net"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // fixtureTrustDomain is the SPIFFE trust domain the integration fixture CA
@@ -223,6 +225,72 @@ func TestModule_UnifiedGRPC_AuthenticatedTenantIsNotReplacedByCert(t *testing.T)
 
 	_, err = client.GetJob(ctx, &pb.GetJobRequest{JobId: systemJob})
 	require.Error(t, err)
+}
+
+// dynamicSecretsTenantModule returns a unified module whose dynamic-secrets
+// generate handler records the tenant it sees, read as the service reads it,
+// and returns the lookup's error when there is none.
+func dynamicSecretsTenantModule(t *testing.T) (*Module, func() []string) {
+	t.Helper()
+	var (
+		mu   sync.Mutex
+		seen []string
+	)
+	ds := &mocks.MockDynamicSecretsService{
+		GenerateCredentialFunc: func(ctx context.Context, _ *service.GenerateCredentialRequest) (*service.GenerateCredentialResponse, error) {
+			tenantID, err := tenantctx.FromContext(ctx, "test.GenerateCredential")
+			if err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			seen = append(seen, tenantID)
+			mu.Unlock()
+			return &service.GenerateCredentialResponse{LeaseID: "lease-1"}, nil
+		},
+	}
+	m, err := NewModule(func() service.QuicBaaS { return &mocks.MockQuicBaaS{MockDynamicSecretsService: ds} },
+		testLogger(t), WithSPIFFETrustDomain(fixtureTrustDomain))
+	require.NoError(t, err)
+	return m, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), seen...)
+	}
+}
+
+func TestModule_UnifiedGRPC_DynamicSecretsGenerateSeesCallerTenant(t *testing.T) {
+	const tenantSPIFFE = "spiffe://quicbaas.integration/tenant/tenant-a/user/admin"
+	cases := []struct {
+		name  string
+		extra []grpc.UnaryServerInterceptor
+	}{
+		{"tenant_cert", nil},
+		{"tenant_cert_and_authenticated_identity", []grpc.UnaryServerInterceptor{qrdbAuthenticated("tenant-a")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, seen := dynamicSecretsTenantModule(t)
+			ca := newTestCA(t)
+			cert := ca.clientCert(t, tenantSPIFFE)
+			client := pb.NewDynamicSecretsServiceClient(startMTLSModule(t, m, ca, &cert, tc.extra...))
+
+			resp, err := client.GenerateCredential(context.Background(), &pb.GenerateCredentialRequest{RoleName: "app-token"})
+			require.NoError(t, err, "%s: generate failed", tc.name)
+			assert.Equal(t, "lease-1", resp.GetLeaseId(), "%s: unexpected lease", tc.name)
+			assert.Equal(t, []string{"tenant-a"}, seen(), "%s: the generate handler saw the wrong tenant", tc.name)
+		})
+	}
+}
+
+func TestModule_UnifiedGRPC_DynamicSecretsGenerateWithoutTenantIsRefused(t *testing.T) {
+	m, seen := dynamicSecretsTenantModule(t)
+	client := pb.NewDynamicSecretsServiceClient(startMTLSModule(t, m, newTestCA(t), nil))
+
+	_, err := client.GenerateCredential(context.Background(), &pb.GenerateCredentialRequest{RoleName: "app-token"})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Contains(t, status.Convert(err).Message(), "no tenant is bound to the request")
+	assert.Empty(t, seen(), "a call with no tenant reached the generate handler with a tenant")
 }
 
 // Without a pinned trust domain the module binds nothing from a certificate:
