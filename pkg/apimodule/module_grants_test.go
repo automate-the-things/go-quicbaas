@@ -210,6 +210,9 @@ func TestNewModule_RegistersRoleGrants_NewBrokerDataPlaneServices(t *testing.T) 
 // leaked back in. ca:create and piv:read are exclusive to
 // certificate.proto/piv.proto, so their absence is a clean signal.
 // AttestationService is mounted (module.go) because the pinned go-xkms serves no Verifier RPCs.
+// Crypto is mounted (module.go) because the pinned go-xkms serves no
+// quicbaas.kms.v1 name; its keys:* permissions live in kms.proto, which this
+// module already contributed through SecretsManagement.
 //
 // The guard is checked by service name too: the canonical xkms.v1
 // certificate, CA and PIV services belong to go-xkms's
