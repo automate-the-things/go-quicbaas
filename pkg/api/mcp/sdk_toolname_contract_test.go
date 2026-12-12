@@ -120,11 +120,6 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.Certificate", "GenerateCRL"}:      gapAmbiguous + "xkms.ca.generateCRL",
 	{"quicbaas.Certificate", "GetCABundle"}:      gapAmbiguous + "quicbaas_certificate_chain",
 
-	// --- Cluster -----------------------------------------------------------
-	{"quicbaas.Cluster", "AddNode"}:    gapNameDrift + "quicbaas_add_node",
-	{"quicbaas.Cluster", "RemoveNode"}: gapNameDrift + "quicbaas_remove_node",
-	{"quicbaas.Cluster", "Nodes"}:      gapNoTool,
-
 	// --- Crypto ------------------------------------------------------------
 	{"quicbaas.Crypto", "GenerateDataKey"}:        gapNameDrift + "quicbaas_crypto_datakey",
 	{"quicbaas.Crypto", "GenerateWrappedDataKey"}: gapNameDrift + "quicbaas_crypto_datakey_wrapped",
