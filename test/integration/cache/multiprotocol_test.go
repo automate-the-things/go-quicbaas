@@ -585,6 +585,9 @@ func isGRPCUnimplementedError(err error) bool {
 type restProtocolClient struct {
 	endpoint string
 	client   *http.Client
+	// soClient is the Security Officer's client: the cache flush needs
+	// shared_state:manage, which only that role holds.
+	soClient *http.Client
 }
 
 func (c *restProtocolClient) Name() string { return "REST" }
@@ -592,9 +595,11 @@ func (c *restProtocolClient) Name() string { return "REST" }
 func (c *restProtocolClient) Setup(t *testing.T, ctx context.Context) error {
 	c.endpoint = getRESTEndpoint()
 	// The cache routes require admin:status (stats, config read) and
-	// admin:capabilities (clear, config update). The tenant principal's
-	// Admin role holds both; the Operator role holds only admin:status.
+	// admin:capabilities (config update), which the tenant principal's Admin
+	// role holds. The flush acts on a store every tenant shares, so it needs
+	// shared_state:manage, held only by the Security Officer.
 	c.client = helpers.NewTenantHTTPClient(t, 30*time.Second)
+	c.soClient = helpers.NewSecurityOfficerHTTPClient(t, 30*time.Second)
 
 	// Verify endpoint is reachable
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
@@ -634,6 +639,7 @@ func (c *restProtocolClient) Setup(t *testing.T, ctx context.Context) error {
 
 func (c *restProtocolClient) Teardown(t *testing.T) error {
 	c.client = nil
+	c.soClient = nil
 	return nil
 }
 
@@ -703,7 +709,7 @@ func (c *restProtocolClient) ClearCache(ctx context.Context, cacheType string) e
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.client.Do(req)
+	resp, err := c.soClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -806,6 +812,9 @@ func (c *restProtocolClient) UpdateConfig(ctx context.Context, config *CacheConf
 type grpcProtocolClient struct {
 	conn   *grpc.ClientConn
 	client proto.QuicBaaSClient
+	// soCreds authenticate the cache flush as the Security Officer, the one
+	// role that holds shared_state:manage.
+	soCreds credentials.PerRPCCredentials
 }
 
 func (c *grpcProtocolClient) Name() string { return "gRPC" }
@@ -827,6 +836,7 @@ func (c *grpcProtocolClient) Setup(t *testing.T, ctx context.Context) error {
 	}
 	c.conn = conn
 	c.client = proto.NewQuicBaaSClient(conn)
+	c.soCreds = helpers.SecurityOfficerGRPCCredentials(t)
 
 	// Probe to verify cache stats feature is available
 	_, err = c.client.GetCacheStats(ctx, &proto.GetCacheStatsRequest{})
@@ -873,7 +883,7 @@ func (c *grpcProtocolClient) ClearCache(ctx context.Context, cacheType string) e
 	// Note: ClearCacheRequest has no fields in the current proto definition
 	// The cacheType parameter is ignored for proto-based clearing
 	_ = cacheType
-	_, err := c.client.ClearCache(ctx, req)
+	_, err := c.client.ClearCache(ctx, req, grpc.PerRPCCredentials(c.soCreds))
 	return err
 }
 
@@ -914,6 +924,9 @@ func (c *grpcProtocolClient) UpdateConfig(ctx context.Context, config *CacheConf
 type unixSocketProtocolClient struct {
 	conn   *grpc.ClientConn
 	client proto.QuicBaaSClient
+	// soCreds authenticate the cache flush as the Security Officer, the one
+	// role that holds shared_state:manage.
+	soCreds credentials.PerRPCCredentials
 }
 
 func (c *unixSocketProtocolClient) Name() string { return "UnixSocket" }
@@ -947,6 +960,7 @@ func (c *unixSocketProtocolClient) Setup(t *testing.T, ctx context.Context) erro
 	}
 	c.conn = conn
 	c.client = proto.NewQuicBaaSClient(conn)
+	c.soCreds = helpers.SecurityOfficerGRPCCredentials(t)
 
 	// Probe to verify cache stats feature is available
 	_, err = c.client.GetCacheStats(ctx, &proto.GetCacheStatsRequest{})
@@ -992,7 +1006,7 @@ func (c *unixSocketProtocolClient) ClearCache(ctx context.Context, cacheType str
 	req := &proto.ClearCacheRequest{}
 	// Note: ClearCacheRequest has no fields in the current proto definition
 	_ = cacheType
-	_, err := c.client.ClearCache(ctx, req)
+	_, err := c.client.ClearCache(ctx, req, grpc.PerRPCCredentials(c.soCreds))
 	return err
 }
 
