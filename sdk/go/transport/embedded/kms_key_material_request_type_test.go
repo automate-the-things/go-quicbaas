@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // keyMaterialKMS is a KMS double that records the import, export and unwrap
@@ -206,6 +207,7 @@ func TestEmbeddedKMS_UnwrapKey_ClientRequestReachesHandler(t *testing.T) {
 		Algorithm:         string(service.KeyAlgECDSAP384),
 		SourceKeyID:       "key-1",
 		SourceVersion:     4,
+		KeyAttributes:     &xkmssdk.KeyAttributes{Exportable: false},
 		Name:              "unwrapped",
 	}, kms.unwraps[0])
 }
