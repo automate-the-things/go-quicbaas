@@ -48,7 +48,8 @@ func (f *fakeWebAuthnManager) BeginInviteRegistration(_ context.Context, _, _ st
 }
 
 func (f *fakeWebAuthnManager) FinishRegistration(_ context.Context, _, _ string, _ map[string]interface{}) (*iam.AttestationResult, error) {
-	return nil, nil
+	// The ceremony verified credential "abc", the ID selfRegFinish sends and the adoption fixtures list.
+	return (*iam.AttestationResult)(nil).WithCredentialID("abc"), nil
 }
 
 func (f *fakeWebAuthnManager) FinishInviteRegistration(_ context.Context, _, _ string, _ map[string]interface{}) error {

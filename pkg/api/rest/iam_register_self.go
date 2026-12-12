@@ -608,7 +608,7 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 	// Only the finisher that created the tenant goes on: one that finds it
 	// already exists is refused before any account is touched. The storage
 	// create is not yet atomic (check, then put); a separate change makes it
-	// so.
+	// so. A failure after this point removes the tenant again (see tenantKept).
 	if err := refuseExistingTenant(err); err != nil {
 		if errors.Is(err, errRegistrationConflict) {
 			RespondIAMError(w, r, http.StatusConflict,
@@ -619,6 +619,19 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		h.server.handleServiceError(w, r, iam.MarkReplayUnsafe(err))
 		return
 	}
+	// From here on this finish owns the tenant it just created. Any failure
+	// removes it again, so the name is not left taken by a tenant nobody
+	// administers and a retry of the same registration gets the same ID. Only
+	// the three successful responses below and the adoption-conflict 409 keep it.
+	// A tenant that existed before this request was refused above and is never
+	// removed: the rollback runs only when tenantCreatedHere.
+	tenantCreatedHere := true
+	tenantKept := false
+	defer func() {
+		if tenantCreatedHere && !tenantKept {
+			h.rollBackSelfRegisteredTenant(ctx, tenantMgr, sess.tenantID)
+		}
+	}()
 
 	// Determine the initial user state. BOTH gates land on pending, and the
 	// decision has to be made here rather than corrected afterwards: qrdb's
@@ -652,8 +665,13 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		}
 		return lister.ListCredentials(ctx, sess.tenantID, sess.email)
 	}
-	createdUser, err := provisionRegistrant(ctx, identityStore, sess, userState, listCreds, enrolledCredentialID(req.Credential))
+	createdUser, err := provisionRegistrant(ctx, identityStore, sess, userState, listCreds, attestation.CredentialID())
 	if errors.Is(err, errRegistrationConflict) {
+		// The refusal keeps the tenant: the account it found is not this
+		// registration's, and DeleteTenant would remove it with the tenant.
+		// Any other provisioning failure falls through to the rollback, which
+		// removes the tenant this request created, so no orphan is left.
+		tenantKept = true
 		RespondIAMError(w, r, http.StatusConflict,
 			NewIAMAPIError(ErrRegistrationConflict, "the account is not this registration's"))
 		return
@@ -693,6 +711,7 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if cfg.RequireAdminApproval {
+		tenantKept = true
 		RespondJSON(w, r, http.StatusOK, &SelfRegisterFinishResponse{
 			Status:   "pending",
 			TenantID: sess.tenantID,
@@ -708,6 +727,7 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		// "unverified" that belonged to no vocabulary, and because the
 		// may-authenticate check excluded only "disabled", an account waiting on
 		// verification could log in anyway (#334).
+		tenantKept = true
 		RespondJSON(w, r, http.StatusOK, &SelfRegisterFinishResponse{
 			Status:   "verification_required",
 			TenantID: sess.tenantID,
@@ -765,6 +785,7 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	tenantKept = true
 	RespondJSON(w, r, http.StatusOK, &SelfRegisterFinishResponse{
 		Status:       "active",
 		TenantID:     sess.tenantID,
@@ -772,6 +793,16 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		AccessToken:  tokens.AccessToken,
 		RefreshToken: tokens.RefreshToken,
 	})
+}
+
+// rollBackSelfRegisteredTenant removes the tenant a failed finish created. It
+// runs on a context detached from the request, so a client that disconnects
+// cannot strand the tenant, and a failure is logged, never answered: the
+// response already reports the finish's own failure.
+func (h *IAMHandler) rollBackSelfRegisteredTenant(ctx context.Context, tenants TenantManager, tenantID string) {
+	if err := tenants.DeleteTenant(context.WithoutCancel(ctx), tenantID); err != nil {
+		h.server.logger.WithError(err).Error("iam.self_registration: could not remove the tenant of a failed finish")
+	}
 }
 
 // provisionRegistrant gives the registrant exactly one account in the new
@@ -790,7 +821,8 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 // an existing record is adopted only when it is provably the one this
 // ceremony made: it holds no role binding, its WebAuthn credentials are
 // exactly one and that one is enrolledID (the credential this finish
-// enrolled), and it does not already carry the self_registered attribute.
+// enrolled, as the verified ceremony reported it; the request body is never
+// consulted), and it does not already carry the self_registered attribute.
 // Anything else is errRegistrationConflict, and a lookup that fails refuses
 // the adoption (fail closed). The begin-time email check is not relied on: it
 // ran before the tenant existed, and nothing ties the account found here to
@@ -894,16 +926,6 @@ func requireCeremonyAccount(
 		return errRegistrationConflict
 	}
 	return nil
-}
-
-// enrolledCredentialID is the base64url id of the credential a finish request
-// enrolls: rawId, else id. It is empty when neither is a string.
-func enrolledCredentialID(credential map[string]interface{}) string {
-	if id, ok := credential["rawId"].(string); ok && id != "" {
-		return id
-	}
-	id, _ := credential["id"].(string)
-	return id
 }
 
 // adoptionLifecycle is the state an adopted account moves to when the

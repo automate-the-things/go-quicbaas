@@ -146,6 +146,10 @@ type AttestationResult struct {
 	aaguid string
 	format string
 	method string
+
+	// credentialID is the base64url ID of the credential the ceremony
+	// verified, as ListCredentials reports it. Empty when unknown.
+	credentialID string
 }
 
 // Level returns the proven attestation level.
@@ -182,6 +186,30 @@ func (r *AttestationResult) Method() string {
 		return ""
 	}
 	return r.method
+}
+
+// CredentialID returns the base64url ID of the credential the verified
+// ceremony enrolled (the form ListCredentials reports), or the empty string
+// when the ceremony recorded none. It is the ID a caller compares stored
+// credentials against; a client-supplied ID is never a substitute.
+func (r *AttestationResult) CredentialID() string {
+	if r == nil {
+		return ""
+	}
+	return r.credentialID
+}
+
+// WithCredentialID returns a copy of r that also carries the verified
+// credential ID. On a nil receiver it returns a result that carries only the
+// ID: every other accessor then answers as for nil, so it proves no level and
+// is not hardware.
+func (r *AttestationResult) WithCredentialID(id string) *AttestationResult {
+	out := &AttestationResult{}
+	if r != nil {
+		*out = *r
+	}
+	out.credentialID = id
+	return out
 }
 
 // IsHardware reports whether this result proves a hardware-backed key. A nil
