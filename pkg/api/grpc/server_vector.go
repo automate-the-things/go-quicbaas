@@ -1696,25 +1696,9 @@ func (s *Server) GetClusterStats(ctx context.Context, req *pb.GetClusterStatsReq
 		return nil, status.Error(codes.Unimplemented, "vector service not available")
 	}
 
-	// Get cluster status to determine node count and addresses
-	clusterReq := &service.ClusterStatusRequest{
-		IncludeDetails: true,
-	}
-	clusterResp, clusterErr := s.service.ClusterStatus(ctx, clusterReq)
-
-	// Calculate actual cluster size and build node address map
-	totalNodes := int32(1) // Default to single node
+	// The embedded node is one per process, so the cluster is this node.
+	totalNodes := int32(1)
 	nodeAddresses := make(map[uint64]string)
-	if clusterErr == nil && clusterResp != nil && len(clusterResp.Nodes) > 0 {
-		nodeCount, err := conv.SafeIntToInt32(len(clusterResp.Nodes))
-		if err != nil {
-			return nil, responseRangeError("total_nodes", err)
-		}
-		totalNodes = nodeCount
-		for _, node := range clusterResp.Nodes {
-			nodeAddresses[node.NodeID] = node.Address
-		}
-	}
 
 	// List all namespaces
 	listReq := &service.ListNamespacesRequest{

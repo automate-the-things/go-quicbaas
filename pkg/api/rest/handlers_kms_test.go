@@ -2441,39 +2441,6 @@ func TestHandleListDEKsError(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
-func TestHandleGetRebalancePlanNilResponse(t *testing.T) {
-	server, mockService, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	mockService.On("ClusterStatus", mock.Anything, mock.Anything).Return(nil, nil).Once()
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/cluster/rebalance/plan", nil)
-	w := httptest.NewRecorder()
-
-	server.HandleGetRebalancePlan(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
-	assert.Contains(t, w.Body.String(), "cluster status unavailable")
-}
-
-func TestHandleGetRebalancePlanServiceError(t *testing.T) {
-	server, mockService, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	mockService.On("ClusterStatus", mock.Anything, mock.Anything).Return(nil, &errors.QBError{
-		Code: errors.ErrInternal,
-		Op:   "ClusterStatus",
-		Err:  assert.AnError,
-	}).Once()
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/cluster/rebalance/plan", nil)
-	w := httptest.NewRecorder()
-
-	server.HandleGetRebalancePlan(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
-}
-
 // Signer returns a crypto.Signer for the given keyID. Tests that don't
 // exercise the signer path receive a nil signer and no error; tests
 // that do can stub this by redefining the method on a wrapped type.

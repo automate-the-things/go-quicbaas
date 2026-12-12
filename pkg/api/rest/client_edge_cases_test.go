@@ -475,30 +475,6 @@ func TestSecretClientMethods(t *testing.T) {
 	})
 }
 
-// TestClusterClientMethods tests the cluster client methods.
-func TestClusterClientMethods(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	t.Run("ClusterStatus success", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, "/api/v1/cluster/status", r.URL.Path)
-			// Return REST ClusterStatusResponse which has Healthy field
-			json.NewEncoder(w).Encode(ClusterStatusResponse{
-				Healthy:    true,
-				TotalNodes: 3,
-			})
-		}))
-		defer server.Close()
-
-		client, _ := NewRESTClient(server.URL, log)
-		resp, err := client.ClusterStatus(ctx)
-		require.NoError(t, err)
-		assert.True(t, resp.Healthy)
-		assert.Equal(t, 3, resp.NodeCount)
-	})
-}
-
 // TestKMSImportKeyClient tests KMSImportKey client method.
 func TestKMSImportKeyClient(t *testing.T) {
 	log := testLogger(t)

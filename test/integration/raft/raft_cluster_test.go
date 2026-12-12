@@ -33,29 +33,27 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
 
-// isStandaloneCluster queries the ClusterStatus API via a proto client to
-// determine whether the cluster is running in standalone/embedded mode. It
-// returns true when no node reports itself as leader, which indicates there
-// is no real Raft consensus and cross-node replication will not occur.
-func isStandaloneCluster(ctx context.Context, t *testing.T, client pb.QuicBaaSClient) bool {
+// isStandaloneCluster reads the platform shard's membership through
+// go-qrdb's membership service to determine whether the cluster is running
+// in standalone/embedded mode. It returns true when no member is the leader,
+// which indicates there is no real Raft consensus and cross-node replication
+// will not occur.
+func isStandaloneCluster(ctx context.Context, t *testing.T, endpoint string) bool {
 	t.Helper()
 
 	statusCtx, statusCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer statusCancel()
 
-	statusResp, err := client.ClusterStatus(statusCtx, &pb.ClusterStatusRequest{})
+	view, err := helpers.ShardView(statusCtx, helpers.OperatorClient(t, endpoint), 1)
 	if err != nil {
-		t.Logf("isStandaloneCluster: ClusterStatus returned error: %v (assuming standalone)", err)
+		t.Logf("isStandaloneCluster: membership read returned error: %v (assuming standalone)", err)
 		return true
 	}
-
-	for _, node := range statusResp.Nodes {
-		if node.IsLeader {
-			return false
-		}
+	if view.LeaderID != "" {
+		return false
 	}
 
-	t.Logf("isStandaloneCluster: no leader found among %d nodes (standalone mode)", len(statusResp.Nodes))
+	t.Logf("isStandaloneCluster: no leader found among %d members (standalone mode)", len(view.Members))
 	return true
 }
 
@@ -102,45 +100,27 @@ func TestRaftClusterFormation(t *testing.T) {
 	}
 }
 
-// TestRaftClusterLeaderElection verifies the ClusterStatus API returns a valid
-// response. In embedded/standalone mode, the server has no real Raft consensus,
-// so the response may contain 0 nodes and no leader. The test validates the API
-// is reachable and returns a well-formed response.
+// TestRaftClusterLeaderElection verifies go-qrdb's membership service returns
+// a valid view of the platform shard. In embedded/standalone mode, the server
+// has no real Raft consensus, so the view may contain no leader. The test
+// validates the service is reachable and returns a well-formed view.
 func TestRaftClusterLeaderElection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	endpoints := helpers.GetClusterEndpoints()
-	tlsCfg2, tlsErr2 := helpers.IntegrationTLSConfig()
-	require.NoError(t, tlsErr2, "load integration TLS config")
-	// ClusterStatus requires admin:status, which the Operator role holds.
-	conn, err := grpc.DialContext(ctx, endpoints[0],
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg2)),
-		grpc.WithBlock(),
-		grpc.WithPerRPCCredentials(helpers.TenantOperatorGRPCCredentials(t)),
-	)
-	require.NoError(t, err)
-	defer conn.Close()
+	// Membership reads require admin:status, which the Operator role holds.
+	view, err := helpers.ShardView(ctx, helpers.OperatorClient(t, endpoints[0]), 1)
+	require.NoError(t, err, "Failed to read the shard's membership")
+	require.NotNil(t, view, "Membership view must not be nil")
 
-	client := pb.NewQuicBaaSClient(conn)
-
-	// Get cluster status
-	statusReq := &pb.ClusterStatusRequest{}
-	statusResp, err := client.ClusterStatus(ctx, statusReq)
-	require.NoError(t, err, "Failed to get cluster status")
-	require.NotNil(t, statusResp, "Cluster status response must not be nil")
-
-	// In embedded mode, Nodes may be empty (no real Raft cluster).
-	// Log the actual state for diagnostics.
-	var leaderFound bool
-	for _, node := range statusResp.Nodes {
-		if node.IsLeader {
-			leaderFound = true
-			t.Logf("Leader found: Node ID %d at %s", node.NodeId, node.Address)
+	for _, member := range view.Members {
+		if member.IsLeader {
+			t.Logf("Leader found: member %s at %s", member.ID, member.Address)
 		}
 	}
 
-	t.Logf("Cluster has %d nodes, leader found: %v", len(statusResp.Nodes), leaderFound)
+	t.Logf("Shard has %d members, leader: %q", len(view.Members), view.LeaderID)
 }
 
 // TestRaftDataReplication tests that data written to one node is replicated
@@ -168,7 +148,7 @@ func TestRaftDataReplication(t *testing.T) {
 	client1 := pb.NewQuicBaaSClient(conn1)
 
 	// Detect standalone mode before writing data
-	standalone := isStandaloneCluster(ctx, t, client1)
+	standalone := isStandaloneCluster(ctx, t, endpoints[0])
 	if standalone {
 		t.Logf("Cluster is in standalone/embedded mode: cross-node replication is not available")
 	}

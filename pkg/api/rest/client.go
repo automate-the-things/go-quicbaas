@@ -1491,30 +1491,6 @@ func (c *RESTClient) TSQuery(ctx context.Context, req *cli.TSQueryRequest) (*cli
 	return &resp, nil
 }
 
-// ClusterStatus returns the current cluster status.
-func (c *RESTClient) ClusterStatus(ctx context.Context) (*cli.ClusterStatusResponse, error) {
-	var resp ClusterStatusResponse
-	if err := c.doRequest(ctx, http.MethodGet, "/api/v1/cluster/status", nil, &resp); err != nil {
-		return nil, err
-	}
-
-	// Convert LeaderID from string to uint64
-	var leaderID uint64
-	if resp.LeaderID != "" {
-		leaderID, _ = strconv.ParseUint(resp.LeaderID, 10, 64)
-	}
-
-	// Convert to CLI response
-	cliResp := &cli.ClusterStatusResponse{
-		Healthy:    resp.Healthy,
-		LeaderID:   leaderID,
-		NodeCount:  resp.TotalNodes,
-		ReadyNodes: resp.TotalNodes, // Assume all nodes are ready
-	}
-
-	return cliResp, nil
-}
-
 // Ping checks server connectivity and health.
 func (c *RESTClient) Ping(ctx context.Context) error {
 	var resp HealthResponse

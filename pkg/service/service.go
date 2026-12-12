@@ -64,9 +64,6 @@ type QuicBaaS interface {
 	// Query Operations - Secondary index queries and scans
 	QueryService
 
-	// Cluster Operations - Cluster management and topology
-	ClusterService
-
 	// Backup Operations - Backup and restore functionality
 	BackupService
 
@@ -455,77 +452,6 @@ type QueryService interface {
 	// Returns:
 	//   - error: ErrInvalidInput, ErrTimeout, ErrRaft
 	ScanIndex(ctx context.Context, req *ScanRequest, stream chan<- *ScanResponse) error
-}
-
-// =============================================================================
-// Cluster Service - Cluster Management and Topology
-// =============================================================================
-
-// ClusterService defines cluster management operations.
-type ClusterService interface {
-	// ClusterStatus returns the current state of all cluster nodes.
-	// Parameters:
-	//   - ctx: Request context with timeout and metadata
-	//   - req: Cluster status request (optional filters)
-	// Returns:
-	//   - ClusterStatusResponse: Contains cluster ID, nodes, shards, timestamp
-	//   - error: ErrTimeout, ErrRaft
-	ClusterStatus(ctx context.Context, req *ClusterStatusRequest) (*ClusterStatusResponse, error)
-
-	// GetLeader returns the current leader for a specific shard.
-	// Parameters:
-	//   - ctx: Request context with timeout and metadata
-	//   - req: Get leader request with shard ID
-	// Returns:
-	//   - GetLeaderResponse: Contains shard ID and leader node ID
-	//   - error: ErrLeaderNotAvailable, ErrTimeout
-	GetLeader(ctx context.Context, req *GetLeaderRequest) (*GetLeaderResponse, error)
-
-	// AddNode adds a node to a Raft shard.
-	// Parameters:
-	//   - ctx: Request context with timeout and metadata
-	//   - req: Add node request with shard ID, node ID, address
-	// Returns:
-	//   - AddNodeResponse: Contains success status and message
-	//   - error: ErrInvalidInput, ErrTimeout, ErrRaft
-	AddNode(ctx context.Context, req *AddNodeRequest) (*AddNodeResponse, error)
-
-	// RemoveNode removes a node from a Raft shard.
-	// Parameters:
-	//   - ctx: Request context with timeout and metadata
-	//   - req: Remove node request with shard ID and node ID
-	// Returns:
-	//   - RemoveNodeResponse: Contains success status and message
-	//   - error: ErrInvalidInput, ErrTimeout, ErrRaft
-	RemoveNode(ctx context.Context, req *RemoveNodeRequest) (*RemoveNodeResponse, error)
-
-	// CreateShard creates a new Raft shard with initial members.
-	// Parameters:
-	//   - ctx: Request context with timeout and metadata
-	//   - req: Create shard request with shard ID and initial members
-	// Returns:
-	//   - CreateShardResponse: Contains shard ID and status
-	//   - error: ErrInvalidInput, ErrAlreadyExists, ErrRaft
-	CreateShard(ctx context.Context, req *CreateShardRequest) (*CreateShardResponse, error)
-
-	// RebalanceCluster redistributes data across shards for better balance.
-	// This is an async operation that starts rebalancing in the background.
-	// Parameters:
-	//   - ctx: Request context with timeout and metadata
-	//   - req: Rebalance request with target distribution
-	// Returns:
-	//   - RebalanceClusterResponse: Contains operation ID for progress tracking
-	//   - error: ErrInvalidInput, ErrTimeout, ErrRaft
-	RebalanceCluster(ctx context.Context, req *RebalanceClusterRequest) (*RebalanceClusterResponse, error)
-
-	// GetRebalanceProgress returns the status of an ongoing rebalance operation.
-	// Parameters:
-	//   - ctx: Request context with timeout and metadata
-	//   - req: Get rebalance progress request with operation ID
-	// Returns:
-	//   - GetRebalanceProgressResponse: Contains progress percentage, status, metrics
-	//   - error: ErrNotFound, ErrTimeout
-	GetRebalanceProgress(ctx context.Context, req *GetRebalanceProgressRequest) (*GetRebalanceProgressResponse, error)
 }
 
 // =============================================================================
@@ -1161,100 +1087,6 @@ type (
 		Entities      []*Entity
 		TotalCount    uint64
 		NextPageToken string
-	}
-)
-
-// =============================================================================
-// Cluster Operations Types
-// =============================================================================
-
-// Cluster Operations Types.
-type (
-	ClusterStatusRequest struct {
-		IncludeDetails bool `json:"include_details"`
-	}
-	ClusterStatusResponse struct {
-		ClusterID string       `json:"cluster_id"`
-		Nodes     []*NodeInfo  `json:"nodes"`
-		Shards    []*ShardInfo `json:"shards"`
-		Timestamp int64        `json:"timestamp"`
-	}
-	NodeInfo struct {
-		NodeID        uint64       `json:"node_id"`
-		Address       string       `json:"address"`
-		IsLeader      bool         `json:"is_leader"`
-		HealthStatus  HealthStatus `json:"health_status"`
-		Version       string       `json:"version"`
-		UptimeSeconds uint64       `json:"uptime_seconds"`
-	}
-	ShardInfo struct {
-		ShardID  uint64       `json:"shard_id"`
-		LeaderID uint64       `json:"leader_id"`
-		Replicas []uint64     `json:"replicas"`
-		Status   HealthStatus `json:"status"`
-		DataSize uint64       `json:"data_size"`
-	}
-	GetLeaderRequest struct {
-		ShardID uint64 `json:"shard_id"`
-	}
-	GetLeaderResponse struct {
-		ShardID  uint64 `json:"shard_id"`
-		LeaderID uint64 `json:"leader_id"`
-		Address  string `json:"address"`
-	}
-	AddNodeRequest struct {
-		ShardID uint64
-		NodeID  uint64
-		Address string
-		// Identity is the replica's Raft member identity
-		// (spki:<sha256-hex>, as `qrdbd node-identity --cert` prints it),
-		// or "" to use the identity the cluster already committed for the
-		// replica or its host. A node no committed membership names needs it.
-		Identity string
-	}
-	AddNodeResponse struct {
-		Success bool
-		Message string
-	}
-	RemoveNodeRequest struct {
-		ShardID uint64
-		NodeID  uint64
-	}
-	RemoveNodeResponse struct {
-		Success bool
-		Message string
-	}
-	CreateShardRequest struct {
-		ShardID        uint64
-		InitialMembers map[uint64]string
-	}
-	CreateShardResponse struct {
-		ShardID  uint64
-		Status   string
-		LeaderID uint64
-	}
-	RebalanceClusterRequest struct {
-		TargetShardCount uint64 `json:"target_shard_count"`
-		Strategy         string `json:"strategy"`
-	}
-	RebalanceClusterResponse struct {
-		JobID               string  `json:"job_id"`
-		Progress            float64 `json:"progress"`
-		EstimatedCompletion int64   `json:"estimated_completion"`
-	}
-	GetRebalanceProgressRequest struct {
-		OperationID string `json:"operation_id"`
-	}
-	GetRebalanceProgressResponse struct {
-		OperationID    string  `json:"operation_id"`
-		Status         string  `json:"status"`   // pending, in_progress, completed, failed
-		Progress       float64 `json:"progress"` // 0-100
-		Message        string  `json:"message"`
-		ShardsMoved    int     `json:"shards_moved"`
-		TotalShards    int     `json:"total_shards"`
-		StartTime      int64   `json:"start_time"`
-		ElapsedSeconds float64 `json:"elapsed_seconds"`
-		Error          string  `json:"error,omitempty"`
 	}
 )
 

@@ -589,7 +589,7 @@ func VerifyShardDistribution(t *testing.T, tc *TestCluster, expectedShards []uin
 // populateShardLeaders assigns each shard's leader and replicas from its
 // membership view to the shard map. Views of shards outside the map are
 // ignored.
-func populateShardLeaders(shardMap map[uint64]*ShardInfo, views map[uint64]*clusterView) {
+func populateShardLeaders(shardMap map[uint64]*ShardInfo, views map[uint64]*ClusterView) {
 	for shardID, view := range views {
 		info, ok := shardMap[shardID]
 		if !ok || view == nil {

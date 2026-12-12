@@ -728,38 +728,6 @@ func TestRESTClient_EmptyKeyID(t *testing.T) {
 	}
 }
 
-// TestRESTClient_ClusterStatus tests cluster status.
-func TestRESTClient_ClusterStatus(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodGet, r.Method)
-		assert.Equal(t, "/api/v1/cluster/status", r.URL.Path)
-
-		resp := ClusterStatusResponse{
-			NodeID:     1,
-			Healthy:    true,
-			TotalNodes: 3,
-			Shards: []ShardInfo{
-				{ShardID: 1, LeaderID: 1, IsLeader: true, State: "healthy"},
-			},
-			Timestamp: time.Now(),
-		}
-		json.NewEncoder(w).Encode(resp)
-	}))
-	defer server.Close()
-
-	client, err := NewRESTClient(server.URL, log)
-	require.NoError(t, err)
-
-	resp, err := client.ClusterStatus(ctx)
-
-	require.NoError(t, err)
-	assert.True(t, resp.Healthy)
-	assert.Equal(t, 3, resp.NodeCount)
-}
-
 // TestRESTClient_Ping tests server connectivity.
 func TestRESTClient_Ping(t *testing.T) {
 	log := testLogger(t)
@@ -920,74 +888,6 @@ func TestTSQueryServerError(t *testing.T) {
 	resp, err := client.TSQuery(ctx, &cli.TSQueryRequest{Metric: ""})
 	require.Error(t, err)
 	assert.Nil(t, resp)
-}
-
-func TestClusterStatusSuccess(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodGet, r.Method)
-		assert.Equal(t, "/api/v1/cluster/status", r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(ClusterStatusResponse{
-			Healthy:    true,
-			LeaderID:   "42",
-			TotalNodes: 3,
-		})
-	}))
-	defer server.Close()
-
-	client, err := NewRESTClient(server.URL, log)
-	require.NoError(t, err)
-
-	resp, err := client.ClusterStatus(ctx)
-	require.NoError(t, err)
-	assert.True(t, resp.Healthy)
-	assert.Equal(t, uint64(42), resp.LeaderID)
-	assert.Equal(t, 3, resp.NodeCount)
-}
-
-func TestClusterStatusServerError(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		json.NewEncoder(w).Encode(ErrorResponse{Error: "cluster unavailable"})
-	}))
-	defer server.Close()
-
-	client, err := NewRESTClient(server.URL, log)
-	require.NoError(t, err)
-
-	resp, err := client.ClusterStatus(ctx)
-	require.Error(t, err)
-	assert.Nil(t, resp)
-}
-
-func TestClusterStatusEmptyLeaderID(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(ClusterStatusResponse{
-			Healthy:    false,
-			LeaderID:   "",
-			TotalNodes: 1,
-		})
-	}))
-	defer server.Close()
-
-	client, err := NewRESTClient(server.URL, log)
-	require.NoError(t, err)
-
-	resp, err := client.ClusterStatus(ctx)
-	require.NoError(t, err)
-	assert.False(t, resp.Healthy)
-	assert.Equal(t, uint64(0), resp.LeaderID)
 }
 
 func TestPingSuccess(t *testing.T) {
@@ -1513,25 +1413,6 @@ func TestDoRequestServerErrorWithNonJSONBody(t *testing.T) {
 	assert.Contains(t, err.Error(), "Bad Gateway")
 }
 
-func TestDoRequestWithInvalidResponseJSON(t *testing.T) {
-	log := testLogger(t)
-	ctx := context.Background()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("{invalid json"))
-	}))
-	defer server.Close()
-
-	client, err := NewRESTClient(server.URL, log)
-	require.NoError(t, err)
-
-	resp, err := client.ClusterStatus(ctx)
-	require.Error(t, err)
-	assert.Nil(t, resp)
-}
-
 // TestKMSEncryptWithContext tests KMSEncrypt with encryption context set.
 func TestKMSEncryptWithContext(t *testing.T) {
 	log := testLogger(t)
@@ -1630,4 +1511,23 @@ func TestKMSListKeysNegativeLimit(t *testing.T) {
 	resp, err := client.KMSListKeys(ctx, -1, "")
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
+}
+
+func TestDoRequestWithInvalidResponseJSON(t *testing.T) {
+	log := testLogger(t)
+	ctx := context.Background()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("{invalid json"))
+	}))
+	defer server.Close()
+
+	client, err := NewRESTClient(server.URL, log)
+	require.NoError(t, err)
+
+	resp, err := client.SchedulerGetStatus(ctx)
+	require.Error(t, err)
+	assert.Nil(t, resp)
 }

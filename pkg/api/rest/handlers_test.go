@@ -789,102 +789,6 @@ func TestHandleRangeQuery(t *testing.T) {
 	}
 }
 
-func TestHandleClusterStatus(t *testing.T) {
-	server, mockService, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	// Setup mock to return valid cluster status
-	mockService.ExpectedCalls = nil
-	mockService.On("ClusterStatus", mock.Anything, mock.Anything).Return(&service.ClusterStatusResponse{
-		ClusterID: "test-cluster",
-		Nodes: []*service.NodeInfo{
-			{NodeID: 1, Address: "127.0.0.1:9999", IsLeader: true, HealthStatus: service.HealthStatusHealthy},
-		},
-		Shards: []*service.ShardInfo{
-			{ShardID: 1, LeaderID: 1, Replicas: []uint64{1}, Status: service.HealthStatusHealthy},
-		},
-		Timestamp: 12345,
-	}, nil).Once()
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/cluster/status", nil)
-	w := httptest.NewRecorder()
-
-	server.GetRouter().ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code)
-
-	var resp ClusterStatusResponse
-	err := json.NewDecoder(w.Body).Decode(&resp)
-	require.NoError(t, err)
-	assert.NotNil(t, resp.Shards)
-}
-
-func TestHandleGetLeader(t *testing.T) {
-	server, mockService, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	tests := []struct {
-		name           string
-		path           string
-		setupMock      func(*testutil.MockQuicBaaS)
-		expectedStatus int
-		checkResponse  func(*testing.T, *httptest.ResponseRecorder)
-	}{
-		{
-			name: "get leader for valid shard",
-			path: "/api/v1/cluster/leader/1",
-			setupMock: func(m *testutil.MockQuicBaaS) {
-				m.ExpectedCalls = nil
-				m.On("GetLeader", mock.Anything, mock.Anything).Return(&service.GetLeaderResponse{
-					ShardID:  1,
-					LeaderID: 1,
-				}, nil).Once()
-			},
-			expectedStatus: http.StatusOK,
-			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
-				var resp LeaderResponse
-				err := json.NewDecoder(w.Body).Decode(&resp)
-				require.NoError(t, err)
-				assert.Equal(t, uint64(1), resp.ShardID)
-			},
-		},
-		{
-			name:           "invalid shard ID",
-			path:           "/api/v1/cluster/leader/invalid",
-			expectedStatus: http.StatusBadRequest,
-			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
-				var errResp ErrorResponse
-				err := json.NewDecoder(w.Body).Decode(&errResp)
-				require.NoError(t, err)
-				assert.Contains(t, errResp.Error, "invalid shard ID")
-			},
-		},
-		{
-			name:           "missing shard ID",
-			path:           "/api/v1/cluster/leader/",
-			expectedStatus: http.StatusNotFound,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if tt.setupMock != nil {
-				tt.setupMock(mockService)
-			}
-
-			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
-			w := httptest.NewRecorder()
-
-			server.GetRouter().ServeHTTP(w, req)
-
-			assert.Equal(t, tt.expectedStatus, w.Code)
-			if tt.checkResponse != nil {
-				tt.checkResponse(t, w)
-			}
-		})
-	}
-}
-
 func TestBuildEntityKey(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -2037,54 +1941,6 @@ func TestCov91_HandleDeleteParameter_MissingPath(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
-func TestCov91_HandleReplaceNode_InvalidShardID(t *testing.T) {
-	server, _, cleanup := setupMockServerWithFuncMock(t)
-	defer cleanup()
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("nodeId", "invalid")
-	body := `{"old_node_id": 1, "new_node_id": 2, "new_address": "localhost:9001"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/cluster/shards/invalid/replace", strings.NewReader(body))
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-	w := httptest.NewRecorder()
-	server.HandleReplaceNode(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestCov91_HandleReplaceNode_InvalidJSON(t *testing.T) {
-	server, _, cleanup := setupMockServerWithFuncMock(t)
-	defer cleanup()
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("nodeId", "1")
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/cluster/shards/1/replace", strings.NewReader("{bad"))
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-	w := httptest.NewRecorder()
-	server.HandleReplaceNode(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestCov91_HandleReplaceNode_ServiceError(t *testing.T) {
-	server, mockService, cleanup := setupMockServerWithFuncMock(t)
-	defer cleanup()
-
-	mockService.ClusterStatusFunc = func(ctx context.Context, req *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error) {
-		return nil, &errors.QBError{Code: errors.ErrInternal, Op: "ClusterStatus", Err: stderrors.New("cluster error")}
-	}
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("nodeId", "1")
-	body := `{"replacement_node_id": 2, "replacement_address": "localhost:9001"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/cluster/shards/1/replace", strings.NewReader(body))
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-	w := httptest.NewRecorder()
-	server.HandleReplaceNode(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
-}
-
 // =============================================================================
 // Ollama Handler - Additional Coverage
 // =============================================================================
@@ -2612,72 +2468,6 @@ func TestFormatVectorID_MetadataWithOriginalID(t *testing.T) {
 	metadata := map[string]string{MetadataKeyOriginalID: "my-doc-id"}
 	result := formatVectorID(42, metadata)
 	assert.Equal(t, "my-doc-id", result)
-}
-
-func TestHandleClusterShards_NilResponse(t *testing.T) {
-	server, mockService, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	mockService.On("ClusterStatus", mock.Anything, mock.Anything).Return(nil, nil)
-
-	rctx := chi.NewRouteContext()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/cluster/shards", nil)
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-	w := httptest.NewRecorder()
-
-	server.HandleClusterShards(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
-}
-
-func TestHandleClusterShards_ServiceError(t *testing.T) {
-	server, mockService, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	mockService.On("ClusterStatus", mock.Anything, mock.Anything).Return(nil, fmt.Errorf("cluster error"))
-
-	rctx := chi.NewRouteContext()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/cluster/shards", nil)
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-	w := httptest.NewRecorder()
-
-	server.HandleClusterShards(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
-}
-
-func TestHandleGetLeader_NilResponse(t *testing.T) {
-	server, mockService, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	mockService.On("GetLeader", mock.Anything, mock.Anything).Return(nil, nil)
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("shardID", "1")
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/cluster/shards/1/leader", nil)
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-	w := httptest.NewRecorder()
-
-	server.HandleGetLeader(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
-}
-
-func TestHandleGetLeader_ServiceError(t *testing.T) {
-	server, mockService, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	mockService.On("GetLeader", mock.Anything, mock.Anything).Return(nil, fmt.Errorf("raft error"))
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("shardID", "1")
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/cluster/shards/1/leader", nil)
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-	w := httptest.NewRecorder()
-
-	server.HandleGetLeader(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
 func TestPhase4HandlerGetCacheStatsNilManager(t *testing.T) {
@@ -3757,19 +3547,6 @@ func TestHandleGetTLSConfig_ReadBodyError(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
-func TestHandleAddNode_ReadBodyError(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/cluster/nodes", nil)
-	req.Body = io.NopCloser(&errorReader{})
-	w := httptest.NewRecorder()
-
-	server.HandleAddNode(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
 func TestHandleReplaceNode_ReadBodyError(t *testing.T) {
 	server, _, cleanup := setupMockServer(t)
 	defer cleanup()
@@ -3779,19 +3556,6 @@ func TestHandleReplaceNode_ReadBodyError(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	server.HandleReplaceNode(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestHandleStartRebalance_ReadBodyError(t *testing.T) {
-	server, _, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/cluster/rebalance", nil)
-	req.Body = io.NopCloser(&errorReader{})
-	w := httptest.NewRecorder()
-
-	server.HandleStartRebalance(w, req)
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
@@ -5112,53 +4876,6 @@ func TestHandlePutMissingData(t *testing.T) {
 	server.HandlePut(w, req)
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestHandleGetLeaderSuccess(t *testing.T) {
-	server, mockService, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	mockService.On("GetLeader", mock.Anything, mock.Anything).Return(&service.GetLeaderResponse{
-		ShardID:  1,
-		LeaderID: 123,
-		Address:  "10.0.0.1:5000",
-	}, nil).Once()
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/cluster/leader/1", nil)
-	w := httptest.NewRecorder()
-
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("shardID", "1")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-
-	server.HandleGetLeader(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code)
-}
-
-func TestHandleClusterShardsSuccess(t *testing.T) {
-	server, mockService, cleanup := setupMockServer(t)
-	defer cleanup()
-
-	mockService.On("ClusterStatus", mock.Anything, mock.Anything).Return(&service.ClusterStatusResponse{
-		ClusterID: "test-cluster",
-		Shards: []*service.ShardInfo{
-			{
-				ShardID:  1,
-				LeaderID: 123,
-				Replicas: []uint64{123, 124, 125},
-				Status:   service.HealthStatusHealthy,
-			},
-		},
-		Timestamp: time.Now().UnixNano(),
-	}, nil).Once()
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/cluster/shards", nil)
-	w := httptest.NewRecorder()
-
-	server.HandleClusterShards(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code)
 }
 
 func TestHandleCryptoEncryptMissingKeyID(t *testing.T) {

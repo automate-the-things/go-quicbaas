@@ -1111,23 +1111,6 @@ func TestRESTClientMock_Ping_Unhealthy(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestRESTClientMock_ClusterStatus_Success(t *testing.T) {
-	expectedResp := &ClusterStatusResponse{
-		Healthy:    true,
-		LeaderID:   "1",
-		TotalNodes: 3,
-	}
-
-	mock := newMockRoundTripper(http.StatusOK, expectedResp)
-	client := createTestClientWithMock(t, mock)
-
-	resp, err := client.ClusterStatus(context.Background())
-
-	require.NoError(t, err)
-	assert.True(t, resp.Healthy)
-	assert.Equal(t, uint64(1), resp.LeaderID)
-}
-
 // =============================================================================
 // HTTP Status Code Mapping Tests
 // =============================================================================

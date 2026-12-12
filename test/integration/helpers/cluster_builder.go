@@ -281,7 +281,7 @@ func (tc *TestCluster) FindLeader(ctx context.Context) (*TestNode, quicbaas.Clie
 
 // leaderOf matches the leader a status names to a node of the cluster: the
 // member flagged as leader first, else the status' LeaderID.
-func (tc *TestCluster) leaderOf(status *clusterView) (*TestNode, quicbaas.Client, bool) {
+func (tc *TestCluster) leaderOf(status *ClusterView) (*TestNode, quicbaas.Client, bool) {
 	ids := make([]string, 0, len(status.Members)+1)
 	for _, member := range status.Members {
 		if member.IsLeader {

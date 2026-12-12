@@ -128,35 +128,6 @@ func (m *mockQuicBaaSServer) Query(req *proto.QueryRequest, stream grpc.ServerSt
 	})
 }
 
-func (m *mockQuicBaaSServer) ClusterStatus(ctx context.Context, req *proto.ClusterStatusRequest) (*proto.ClusterStatusResponse, error) {
-	if m.clusterStatusFunc != nil {
-		return m.clusterStatusFunc(ctx, req)
-	}
-	return &proto.ClusterStatusResponse{
-		ClusterId: "test-cluster",
-		Nodes: []*proto.NodeInfo{
-			{
-				NodeId:       1,
-				Address:      "localhost:50051",
-				RaftAddress:  "localhost:9000",
-				IsLeader:     true,
-				HealthStatus: proto.HealthStatus_HEALTH_STATUS_HEALTHY,
-				Version:      "1.0.0",
-			},
-		},
-		Shards: []*proto.ShardInfo{
-			{
-				ShardId:     1,
-				LeaderId:    1,
-				Replicas:    []uint64{1},
-				EntityTypes: []string{"user"},
-				Status:      proto.HealthStatus_HEALTH_STATUS_HEALTHY,
-			},
-		},
-		Timestamp: time.Now().UnixNano(),
-	}, nil
-}
-
 func (m *mockQuicBaaSServer) Health(ctx context.Context, req *proto.HealthRequest) (*proto.HealthResponse, error) {
 	if m.healthFunc != nil {
 		return m.healthFunc(ctx, req)

@@ -30,85 +30,13 @@ import (
 // executeCreateShard Tests
 // =============================================================================
 
-func TestExecuteCreateShard_WithInitialMembers(t *testing.T) {
-	svc := &mockService{}
-	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
-	reg := NewToolRegistry(svc, log)
-
-	result, err := reg.ExecuteTool(context.Background(), "quicbaas_create_shard", map[string]interface{}{
-		"shardID": float64(1),
-		"initialMembers": map[string]interface{}{
-			"1": "localhost:8001",
-			"2": "localhost:8002",
-		},
-	})
-	require.NoError(t, err)
-	_ = result
-}
-
-func TestExecuteCreateShard_Error(t *testing.T) {
-	svc := &createShardErrorMock{}
-	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
-	reg := NewToolRegistry(svc, log)
-
-	_, err := reg.ExecuteTool(context.Background(), "quicbaas_create_shard", map[string]interface{}{
-		"shardID": float64(99),
-	})
-	require.Error(t, err)
-}
-
-type createShardErrorMock struct {
-	mockService
-}
-
-func (m *createShardErrorMock) CreateShard(_ context.Context, _ *service.CreateShardRequest) (*service.CreateShardResponse, error) {
-	return nil, errors.New("shard creation failed")
-}
-
 // =============================================================================
 // executeRebalanceCluster Tests
 // =============================================================================
 
-type rebalanceErrorMock struct {
-	mockService
-}
-
-func (m *rebalanceErrorMock) RebalanceCluster(_ context.Context, _ *service.RebalanceClusterRequest) (*service.RebalanceClusterResponse, error) {
-	return nil, errors.New("rebalance failed")
-}
-
-func TestExecuteRebalanceCluster_Error(t *testing.T) {
-	svc := &rebalanceErrorMock{}
-	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
-	reg := NewToolRegistry(svc, log)
-
-	_, err := reg.ExecuteTool(context.Background(), "quicbaas_rebalance_cluster", map[string]interface{}{
-		"targetShardCount": float64(3),
-		"strategy":         "balanced",
-	})
-	require.Error(t, err)
-}
-
 // =============================================================================
 // executeRebalanceStatus Tests
 // =============================================================================
-
-type rebalanceStatusErrorMock struct {
-	mockService
-}
-
-func (m *rebalanceStatusErrorMock) GetRebalanceProgress(_ context.Context, _ *service.GetRebalanceProgressRequest) (*service.GetRebalanceProgressResponse, error) {
-	return nil, errors.New("rebalance status failed")
-}
-
-func TestExecuteRebalanceStatus_Error(t *testing.T) {
-	svc := &rebalanceStatusErrorMock{}
-	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
-	reg := NewToolRegistry(svc, log)
-
-	_, err := reg.ExecuteTool(context.Background(), "quicbaas_rebalance_status", map[string]interface{}{})
-	require.Error(t, err)
-}
 
 // =============================================================================
 // executeBackupCreate Tests

@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -38,13 +39,13 @@ import (
 // the window.
 const simulatedFailureWindow = 5 * time.Second
 
-// noLeaderError is a cluster status that names no leader node.
+// noLeaderError is a membership view that names no leader.
 type noLeaderError struct {
 	nodes int
 }
 
 func (e *noLeaderError) Error() string {
-	return fmt.Sprintf("cluster status lists %d nodes and no leader", e.nodes)
+	return fmt.Sprintf("shard membership lists %d members and no leader", e.nodes)
 }
 
 // entityMismatchError is a read that returned data other than what was written.
@@ -57,20 +58,19 @@ func (e *entityMismatchError) Error() string {
 	return fmt.Sprintf("entity %s/%d does not hold the written data", e.entityType, e.id)
 }
 
-// grpcClusterHasLeader returns a holdSteady check that fails while the
-// cluster status read through client names no leader.
-func grpcClusterHasLeader(client pb.QuicBaaSClient) func(context.Context) error {
+// clusterHasLeader returns a holdSteady check that fails while the platform
+// shard's membership, read through go-qrdb's membership service, names no
+// leader.
+func clusterHasLeader(client quicbaas.Client) func(context.Context) error {
 	return func(ctx context.Context) error {
-		resp, err := client.ClusterStatus(ctx, &pb.ClusterStatusRequest{})
+		view, err := helpers.ShardView(ctx, client, 1)
 		if err != nil {
 			return err
 		}
-		for _, node := range resp.Nodes {
-			if node.IsLeader {
-				return nil
-			}
+		if view.LeaderID == "" {
+			return &noLeaderError{nodes: len(view.Members)}
 		}
-		return &noLeaderError{nodes: len(resp.Nodes)}
+		return nil
 	}
 }
 
@@ -206,28 +206,24 @@ func TestLeaderElectionAfterLeaderFailure(t *testing.T) {
 
 	client := pb.NewQuicBaaSClient(conn)
 
-	// Get initial leader with timeout
+	// Get initial leader with timeout. Membership reads require
+	// admin:status, which the Operator role holds.
+	sdkClient := helpers.OperatorClient(t, endpoints[0])
 	statusCtx, statusCancel := context.WithTimeout(ctx, 10*time.Second)
-	statusResp, err := client.ClusterStatus(statusCtx, &pb.ClusterStatusRequest{})
+	view, err := helpers.ShardView(statusCtx, sdkClient, 1)
 	statusCancel()
 	require.NoError(t, err)
 
-	var initialLeaderID uint64
-	for _, node := range statusResp.Nodes {
-		if node.IsLeader {
-			initialLeaderID = node.NodeId
-			break
-		}
-	}
-	require.NotZero(t, initialLeaderID, "No leader found in initial cluster status")
+	initialLeaderID := view.LeaderID
+	require.NotEmpty(t, initialLeaderID, "No leader found in initial shard membership")
 
-	t.Logf("Initial leader ID: %d", initialLeaderID)
+	t.Logf("Initial leader ID: %s", initialLeaderID)
 
 	// Simulate leader failure
 	// In real deployment, you'd kill the leader process
 	// Here we'll just wait and check that system is still operational
 
-	holdSteady(t, simulatedFailureWindow, "cluster status reports a leader", grpcClusterHasLeader(client))
+	holdSteady(t, simulatedFailureWindow, "shard membership reports a leader", clusterHasLeader(sdkClient))
 
 	// Verify cluster is still operational
 	// Try to perform operations
@@ -363,12 +359,14 @@ func TestNodeReplacement(t *testing.T) {
 
 	client := pb.NewQuicBaaSClient(conn)
 
-	// Get initial cluster status
+	// Get initial shard membership. Membership reads require admin:status,
+	// which the Operator role holds.
+	sdkClient := helpers.OperatorClient(t, endpoints[0])
 	statusCtx, statusCancel := context.WithTimeout(ctx, 10*time.Second)
-	initialStatus, err := client.ClusterStatus(statusCtx, &pb.ClusterStatusRequest{})
+	initialView, err := helpers.ShardView(statusCtx, sdkClient, 1)
 	statusCancel()
 	require.NoError(t, err)
-	initialNodeCount := len(initialStatus.Nodes)
+	initialNodeCount := len(initialView.Members)
 
 	t.Logf("Initial cluster has %d nodes", initialNodeCount)
 
@@ -396,11 +394,11 @@ func TestNodeReplacement(t *testing.T) {
 
 	// After replacement, cluster should still have same number of nodes
 	statusCtx2, statusCancel2 := context.WithTimeout(ctx, 10*time.Second)
-	finalStatus, err := client.ClusterStatus(statusCtx2, &pb.ClusterStatusRequest{})
+	finalView, err := helpers.ShardView(statusCtx2, sdkClient, 1)
 	statusCancel2()
 	require.NoError(t, err)
 
-	t.Logf("After replacement, cluster has %d nodes", len(finalStatus.Nodes))
+	t.Logf("After replacement, cluster has %d nodes", len(finalView.Members))
 
 	// Verify data is still accessible
 	getReq := &pb.GetRequest{

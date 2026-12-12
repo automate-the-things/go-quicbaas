@@ -168,7 +168,9 @@ import (
 // handlers_capabilities.go), authenticated with no RBAC permission.
 // PLUS 1 for the namespace-less vector index progress poll
 // (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
-const baseRouteTableSize = 684
+// MINUS 11 for the removed cluster status, shards, leader, nodes and
+// rebalance routes; go-qrdb's cluster services replace them.
+const baseRouteTableSize = 673
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder

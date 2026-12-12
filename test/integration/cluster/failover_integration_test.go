@@ -109,9 +109,10 @@ func TestFailoverScenarios(t *testing.T) {
 
 		// Simulate leader failover
 		t.Logf("Simulating leader failover...")
-		holdSteady(t, simulatedFailureWindow, "node keeps answering cluster status during the failover",
+		member := helpers.OperatorClient(t, endpoints[0])
+		holdSteady(t, simulatedFailureWindow, "node keeps answering membership reads during the failover",
 			func(ctx context.Context) error {
-				_, err := client.ClusterStatus(ctx, &pb.ClusterStatusRequest{})
+				_, err := helpers.ShardView(ctx, member, 1)
 				return err
 			})
 

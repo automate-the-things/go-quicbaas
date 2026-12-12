@@ -33,11 +33,6 @@ const (
 	QuicBaaS_Watch_FullMethodName                = "/quicbaas.v1.QuicBaaS/Watch"
 	QuicBaaS_Query_FullMethodName                = "/quicbaas.v1.QuicBaaS/Query"
 	QuicBaaS_ScanIndex_FullMethodName            = "/quicbaas.v1.QuicBaaS/ScanIndex"
-	QuicBaaS_ClusterStatus_FullMethodName        = "/quicbaas.v1.QuicBaaS/ClusterStatus"
-	QuicBaaS_GetLeader_FullMethodName            = "/quicbaas.v1.QuicBaaS/GetLeader"
-	QuicBaaS_AddNode_FullMethodName              = "/quicbaas.v1.QuicBaaS/AddNode"
-	QuicBaaS_RemoveNode_FullMethodName           = "/quicbaas.v1.QuicBaaS/RemoveNode"
-	QuicBaaS_CreateShard_FullMethodName          = "/quicbaas.v1.QuicBaaS/CreateShard"
 	QuicBaaS_Aggregate_FullMethodName            = "/quicbaas.v1.QuicBaaS/Aggregate"
 	QuicBaaS_TimeSeriesQuery_FullMethodName      = "/quicbaas.v1.QuicBaaS/TimeSeriesQuery"
 	QuicBaaS_TSWritePoint_FullMethodName         = "/quicbaas.v1.QuicBaaS/TSWritePoint"
@@ -71,8 +66,6 @@ const (
 	QuicBaaS_RevokeRole_FullMethodName           = "/quicbaas.v1.QuicBaaS/RevokeRole"
 	QuicBaaS_MigrateData_FullMethodName          = "/quicbaas.v1.QuicBaaS/MigrateData"
 	QuicBaaS_GetMigrationProgress_FullMethodName = "/quicbaas.v1.QuicBaaS/GetMigrationProgress"
-	QuicBaaS_RebalanceCluster_FullMethodName     = "/quicbaas.v1.QuicBaaS/RebalanceCluster"
-	QuicBaaS_GetRebalanceProgress_FullMethodName = "/quicbaas.v1.QuicBaaS/GetRebalanceProgress"
 	QuicBaaS_ReplaceNode_FullMethodName          = "/quicbaas.v1.QuicBaaS/ReplaceNode"
 	QuicBaaS_UpgradeNode_FullMethodName          = "/quicbaas.v1.QuicBaaS/UpgradeNode"
 	QuicBaaS_GetUpgradeStatus_FullMethodName     = "/quicbaas.v1.QuicBaaS/GetUpgradeStatus"
@@ -113,18 +106,6 @@ type QuicBaaSClient interface {
 	// ScanIndex performs a full index scan with optional filtering.
 	// Returns results via streaming for memory efficiency.
 	ScanIndex(ctx context.Context, in *ScanRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ScanResponse], error)
-	// ClusterStatus returns the current state of all cluster nodes.
-	// Includes information about leaders, followers, and health status.
-	ClusterStatus(ctx context.Context, in *ClusterStatusRequest, opts ...grpc.CallOption) (*ClusterStatusResponse, error)
-	// GetLeader returns the current leader for a specific shard.
-	// Useful for directing write operations to the appropriate node.
-	GetLeader(ctx context.Context, in *GetLeaderRequest, opts ...grpc.CallOption) (*GetLeaderResponse, error)
-	// AddNode adds a new node to a Raft shard.
-	AddNode(ctx context.Context, in *AddNodeRequest, opts ...grpc.CallOption) (*AddNodeResponse, error)
-	// RemoveNode removes a node from a Raft shard.
-	RemoveNode(ctx context.Context, in *RemoveNodeRequest, opts ...grpc.CallOption) (*RemoveNodeResponse, error)
-	// CreateShard creates a new Raft shard group.
-	CreateShard(ctx context.Context, in *CreateShardRequest, opts ...grpc.CallOption) (*CreateShardResponse, error)
 	// Aggregate performs time-series aggregation functions over a time range.
 	// Supports common aggregations: AVG, SUM, MIN, MAX, COUNT.
 	Aggregate(ctx context.Context, in *AggregateRequest, opts ...grpc.CallOption) (*AggregateResponse, error)
@@ -201,10 +182,6 @@ type QuicBaaSClient interface {
 	MigrateData(ctx context.Context, in *MigrateDataRequest, opts ...grpc.CallOption) (*MigrateDataResponse, error)
 	// GetMigrationProgress returns the current migration progress.
 	GetMigrationProgress(ctx context.Context, in *GetMigrationProgressRequest, opts ...grpc.CallOption) (*GetMigrationProgressResponse, error)
-	// RebalanceCluster initiates cluster rebalancing.
-	RebalanceCluster(ctx context.Context, in *RebalanceClusterRequest, opts ...grpc.CallOption) (*RebalanceClusterResponse, error)
-	// GetRebalanceProgress returns the current rebalance progress.
-	GetRebalanceProgress(ctx context.Context, in *GetRebalanceProgressRequest, opts ...grpc.CallOption) (*GetRebalanceProgressResponse, error)
 	// ReplaceNode replaces a failed node in the cluster.
 	ReplaceNode(ctx context.Context, in *ReplaceNodeRequest, opts ...grpc.CallOption) (*ReplaceNodeResponse, error)
 	// UpgradeNode initiates a rolling upgrade for a node.
@@ -344,56 +321,6 @@ func (c *quicBaaSClient) ScanIndex(ctx context.Context, in *ScanRequest, opts ..
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type QuicBaaS_ScanIndexClient = grpc.ServerStreamingClient[ScanResponse]
-
-func (c *quicBaaSClient) ClusterStatus(ctx context.Context, in *ClusterStatusRequest, opts ...grpc.CallOption) (*ClusterStatusResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ClusterStatusResponse)
-	err := c.cc.Invoke(ctx, QuicBaaS_ClusterStatus_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *quicBaaSClient) GetLeader(ctx context.Context, in *GetLeaderRequest, opts ...grpc.CallOption) (*GetLeaderResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(GetLeaderResponse)
-	err := c.cc.Invoke(ctx, QuicBaaS_GetLeader_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *quicBaaSClient) AddNode(ctx context.Context, in *AddNodeRequest, opts ...grpc.CallOption) (*AddNodeResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(AddNodeResponse)
-	err := c.cc.Invoke(ctx, QuicBaaS_AddNode_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *quicBaaSClient) RemoveNode(ctx context.Context, in *RemoveNodeRequest, opts ...grpc.CallOption) (*RemoveNodeResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(RemoveNodeResponse)
-	err := c.cc.Invoke(ctx, QuicBaaS_RemoveNode_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *quicBaaSClient) CreateShard(ctx context.Context, in *CreateShardRequest, opts ...grpc.CallOption) (*CreateShardResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CreateShardResponse)
-	err := c.cc.Invoke(ctx, QuicBaaS_CreateShard_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
 
 func (c *quicBaaSClient) Aggregate(ctx context.Context, in *AggregateRequest, opts ...grpc.CallOption) (*AggregateResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
@@ -737,26 +664,6 @@ func (c *quicBaaSClient) GetMigrationProgress(ctx context.Context, in *GetMigrat
 	return out, nil
 }
 
-func (c *quicBaaSClient) RebalanceCluster(ctx context.Context, in *RebalanceClusterRequest, opts ...grpc.CallOption) (*RebalanceClusterResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(RebalanceClusterResponse)
-	err := c.cc.Invoke(ctx, QuicBaaS_RebalanceCluster_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *quicBaaSClient) GetRebalanceProgress(ctx context.Context, in *GetRebalanceProgressRequest, opts ...grpc.CallOption) (*GetRebalanceProgressResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(GetRebalanceProgressResponse)
-	err := c.cc.Invoke(ctx, QuicBaaS_GetRebalanceProgress_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *quicBaaSClient) ReplaceNode(ctx context.Context, in *ReplaceNodeRequest, opts ...grpc.CallOption) (*ReplaceNodeResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ReplaceNodeResponse)
@@ -858,18 +765,6 @@ type QuicBaaSServer interface {
 	// ScanIndex performs a full index scan with optional filtering.
 	// Returns results via streaming for memory efficiency.
 	ScanIndex(*ScanRequest, grpc.ServerStreamingServer[ScanResponse]) error
-	// ClusterStatus returns the current state of all cluster nodes.
-	// Includes information about leaders, followers, and health status.
-	ClusterStatus(context.Context, *ClusterStatusRequest) (*ClusterStatusResponse, error)
-	// GetLeader returns the current leader for a specific shard.
-	// Useful for directing write operations to the appropriate node.
-	GetLeader(context.Context, *GetLeaderRequest) (*GetLeaderResponse, error)
-	// AddNode adds a new node to a Raft shard.
-	AddNode(context.Context, *AddNodeRequest) (*AddNodeResponse, error)
-	// RemoveNode removes a node from a Raft shard.
-	RemoveNode(context.Context, *RemoveNodeRequest) (*RemoveNodeResponse, error)
-	// CreateShard creates a new Raft shard group.
-	CreateShard(context.Context, *CreateShardRequest) (*CreateShardResponse, error)
 	// Aggregate performs time-series aggregation functions over a time range.
 	// Supports common aggregations: AVG, SUM, MIN, MAX, COUNT.
 	Aggregate(context.Context, *AggregateRequest) (*AggregateResponse, error)
@@ -946,10 +841,6 @@ type QuicBaaSServer interface {
 	MigrateData(context.Context, *MigrateDataRequest) (*MigrateDataResponse, error)
 	// GetMigrationProgress returns the current migration progress.
 	GetMigrationProgress(context.Context, *GetMigrationProgressRequest) (*GetMigrationProgressResponse, error)
-	// RebalanceCluster initiates cluster rebalancing.
-	RebalanceCluster(context.Context, *RebalanceClusterRequest) (*RebalanceClusterResponse, error)
-	// GetRebalanceProgress returns the current rebalance progress.
-	GetRebalanceProgress(context.Context, *GetRebalanceProgressRequest) (*GetRebalanceProgressResponse, error)
 	// ReplaceNode replaces a failed node in the cluster.
 	ReplaceNode(context.Context, *ReplaceNodeRequest) (*ReplaceNodeResponse, error)
 	// UpgradeNode initiates a rolling upgrade for a node.
@@ -996,21 +887,6 @@ func (UnimplementedQuicBaaSServer) Query(*QueryRequest, grpc.ServerStreamingServ
 }
 func (UnimplementedQuicBaaSServer) ScanIndex(*ScanRequest, grpc.ServerStreamingServer[ScanResponse]) error {
 	return status.Error(codes.Unimplemented, "method ScanIndex not implemented")
-}
-func (UnimplementedQuicBaaSServer) ClusterStatus(context.Context, *ClusterStatusRequest) (*ClusterStatusResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method ClusterStatus not implemented")
-}
-func (UnimplementedQuicBaaSServer) GetLeader(context.Context, *GetLeaderRequest) (*GetLeaderResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetLeader not implemented")
-}
-func (UnimplementedQuicBaaSServer) AddNode(context.Context, *AddNodeRequest) (*AddNodeResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method AddNode not implemented")
-}
-func (UnimplementedQuicBaaSServer) RemoveNode(context.Context, *RemoveNodeRequest) (*RemoveNodeResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method RemoveNode not implemented")
-}
-func (UnimplementedQuicBaaSServer) CreateShard(context.Context, *CreateShardRequest) (*CreateShardResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method CreateShard not implemented")
 }
 func (UnimplementedQuicBaaSServer) Aggregate(context.Context, *AggregateRequest) (*AggregateResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Aggregate not implemented")
@@ -1110,12 +986,6 @@ func (UnimplementedQuicBaaSServer) MigrateData(context.Context, *MigrateDataRequ
 }
 func (UnimplementedQuicBaaSServer) GetMigrationProgress(context.Context, *GetMigrationProgressRequest) (*GetMigrationProgressResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetMigrationProgress not implemented")
-}
-func (UnimplementedQuicBaaSServer) RebalanceCluster(context.Context, *RebalanceClusterRequest) (*RebalanceClusterResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method RebalanceCluster not implemented")
-}
-func (UnimplementedQuicBaaSServer) GetRebalanceProgress(context.Context, *GetRebalanceProgressRequest) (*GetRebalanceProgressResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetRebalanceProgress not implemented")
 }
 func (UnimplementedQuicBaaSServer) ReplaceNode(context.Context, *ReplaceNodeRequest) (*ReplaceNodeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReplaceNode not implemented")
@@ -1273,96 +1143,6 @@ func _QuicBaaS_ScanIndex_Handler(srv interface{}, stream grpc.ServerStream) erro
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type QuicBaaS_ScanIndexServer = grpc.ServerStreamingServer[ScanResponse]
-
-func _QuicBaaS_ClusterStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ClusterStatusRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(QuicBaaSServer).ClusterStatus(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: QuicBaaS_ClusterStatus_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(QuicBaaSServer).ClusterStatus(ctx, req.(*ClusterStatusRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _QuicBaaS_GetLeader_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetLeaderRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(QuicBaaSServer).GetLeader(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: QuicBaaS_GetLeader_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(QuicBaaSServer).GetLeader(ctx, req.(*GetLeaderRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _QuicBaaS_AddNode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(AddNodeRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(QuicBaaSServer).AddNode(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: QuicBaaS_AddNode_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(QuicBaaSServer).AddNode(ctx, req.(*AddNodeRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _QuicBaaS_RemoveNode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(RemoveNodeRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(QuicBaaSServer).RemoveNode(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: QuicBaaS_RemoveNode_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(QuicBaaSServer).RemoveNode(ctx, req.(*RemoveNodeRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _QuicBaaS_CreateShard_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(CreateShardRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(QuicBaaSServer).CreateShard(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: QuicBaaS_CreateShard_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(QuicBaaSServer).CreateShard(ctx, req.(*CreateShardRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
 
 func _QuicBaaS_Aggregate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(AggregateRequest)
@@ -1940,42 +1720,6 @@ func _QuicBaaS_GetMigrationProgress_Handler(srv interface{}, ctx context.Context
 	return interceptor(ctx, in, info, handler)
 }
 
-func _QuicBaaS_RebalanceCluster_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(RebalanceClusterRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(QuicBaaSServer).RebalanceCluster(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: QuicBaaS_RebalanceCluster_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(QuicBaaSServer).RebalanceCluster(ctx, req.(*RebalanceClusterRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _QuicBaaS_GetRebalanceProgress_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetRebalanceProgressRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(QuicBaaSServer).GetRebalanceProgress(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: QuicBaaS_GetRebalanceProgress_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(QuicBaaSServer).GetRebalanceProgress(ctx, req.(*GetRebalanceProgressRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _QuicBaaS_ReplaceNode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ReplaceNodeRequest)
 	if err := dec(in); err != nil {
@@ -2126,26 +1870,6 @@ var QuicBaaS_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _QuicBaaS_ListEntityTypes_Handler,
 		},
 		{
-			MethodName: "ClusterStatus",
-			Handler:    _QuicBaaS_ClusterStatus_Handler,
-		},
-		{
-			MethodName: "GetLeader",
-			Handler:    _QuicBaaS_GetLeader_Handler,
-		},
-		{
-			MethodName: "AddNode",
-			Handler:    _QuicBaaS_AddNode_Handler,
-		},
-		{
-			MethodName: "RemoveNode",
-			Handler:    _QuicBaaS_RemoveNode_Handler,
-		},
-		{
-			MethodName: "CreateShard",
-			Handler:    _QuicBaaS_CreateShard_Handler,
-		},
-		{
 			MethodName: "Aggregate",
 			Handler:    _QuicBaaS_Aggregate_Handler,
 		},
@@ -2268,14 +1992,6 @@ var QuicBaaS_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetMigrationProgress",
 			Handler:    _QuicBaaS_GetMigrationProgress_Handler,
-		},
-		{
-			MethodName: "RebalanceCluster",
-			Handler:    _QuicBaaS_RebalanceCluster_Handler,
-		},
-		{
-			MethodName: "GetRebalanceProgress",
-			Handler:    _QuicBaaS_GetRebalanceProgress_Handler,
 		},
 		{
 			MethodName: "ReplaceNode",
