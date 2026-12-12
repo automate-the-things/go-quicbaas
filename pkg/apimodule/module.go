@@ -60,32 +60,25 @@
 // dials directly, pkg/api/grpc/client_secrets*.go) — genuinely native, not a
 // wrapper over an xkms capability of the same shape.
 //
-// DEKManagement and KeyManagement ARE registered here too, nil-gated exactly
-// like the legacy transport (KMSManager() for KeyManagement, plus KMS() for
-// DEKManagement) and built with the same grpcapi constructors
-// (NewKMSServerWithService, NewDEKServer). DEKManagement is quicbaas-native:
-// the pinned go-xkms (see go.mod) serves no DEK surface at all, so without
-// this registration the node's TCP gRPC listener answers Unimplemented
-// "unknown service quicbaas.kms.v1.DEKManagement". KeyManagement is mounted
-// beside it because the same quicbaas SDK gRPC client (pkg/api/grpc
-// client_kms.go) drives keys through quicbaas.kms.v1.KeyManagement, a proto
-// name go-xkms does not register. Both carry a (qrdb.v1.permission) option on
-// every RPC (api/proto/kms.proto) and pass through the same unified-server
-// authz chain as every other service here; their permissions were already in
-// this module's derived set, because kms.proto also declares
-// SecretsManagement (module_grants.go reads options per proto file).
-// AttestationService is mounted beside KeyManagement/DEKManagement because the
+// KeyManagement IS registered here too, nil-gated exactly like the legacy
+// transport (on KMSManager()) and built with the same grpcapi constructor
+// (NewKMSServerWithService). It is quicbaas-native: the quicbaas SDK gRPC
+// client (pkg/api/grpc client_kms.go) drives keys through
+// quicbaas.kms.v1.KeyManagement, a proto name the pinned go-xkms (see go.mod)
+// does not register. It carries a (qrdb.v1.permission) option on every RPC
+// (api/proto/kms.proto) and passes through the same unified-server authz
+// chain as every other service here; its permissions were already in this
+// module's derived set, because kms.proto also declares SecretsManagement
+// (module_grants.go reads options per proto file). The path-addressed
+// DEKManagement service is retired and is not mounted: per-tenant DEKs live
+// in the go-qrdb tenant keyring, so the node answers "unknown service" for it.
+// AttestationService is mounted beside KeyManagement because the
 // pinned go-xkms serves only KeystoreService.AttestKey and none of the
 // Verifier RPCs (endorsements, reference values, AppraiseQuote) the CLI calls
-// by the quicbaas.attestation.v1 name.
-//
-// Crypto (quicbaas.kms.v1.Crypto, built with NewCryptoServer and gated on
-// the facade's Crypto(), as lifecycle.go does) is mounted for the same
-// reason: the CLI's KMS encrypt/decrypt (pkg/api/grpc client_kms.go,
-// client_crypto.go) calls that proto name, which go-xkms does not register,
-// so the node answered Unimplemented. Every RPC carries a
-// (qrdb.v1.permission) option in kms.proto, already in this module's
-// derived set, and passes the same authz chain.
+// by the quicbaas.attestation.v1 name. Crypto is mounted beside them too
+// because the pinned go-xkms serves no quicbaas.kms.v1 name, so the CLI's
+// encrypt/decrypt/wrap/unwrap/derive calls on quicbaas.kms.v1.Crypto would
+// otherwise reach the node as Unimplemented.
 //
 // CertificateService, TrustService, and PIVService (the quicbaas.v1
 // wrappers over the SAME composed go-xkms library, xkms.Get(), that go-xkms's
@@ -99,7 +92,8 @@
 // caller gets Unimplemented for these names exactly as before and uses
 // go-xkms's canonical surface instead. They never reach QUIC, no method of
 // theirs is public, and no permission or role grant is derived from them
-// (module_grants.go).
+// (module_grants.go). Crypto, mounted for every gRPC peer as said above,
+// stays off QUIC too (grpcOnly): the CLI reaches it over gRPC.
 //
 // FIDO2Service is the other xkms-backed surface registered here: quicbaas's
 // own tenant-scoped LOGIN ceremony (the WebAuthn analogue of the Login
@@ -425,7 +419,6 @@ type grpcServers struct {
 	ollama             pb.OllamaServiceServer
 	secretsManagement  pb.SecretsManagementServer
 	keyManagement      pb.KeyManagementServer
-	dekManagement      pb.DEKManagementServer
 	crypto             pb.CryptoServer
 	attestation        pb.AttestationServiceServer
 	vectorDB           pb.VectorDBServer
@@ -494,7 +487,9 @@ type grpcRegistration struct {
 	// grpcOnly keeps the service off the QUIC projection: QUIC's startup
 	// assertion refuses a unary method without a (qrdb.v1.permission)
 	// option, and IAMService leaves most of its RPCs unannotated
-	// (default-denied on gRPC and Unix).
+	// (default-denied on gRPC and Unix). Crypto is grpcOnly as well: the CLI
+	// reaches it over gRPC, and the quicbaas.v1 xkms wrapper names never
+	// reach QUIC.
 	grpcOnly bool
 	// unixOnly implies grpcOnly, and additionally serves the service to
 	// Unix-socket peers only (unixPeerOnly): a peer on any other network
@@ -525,8 +520,7 @@ var grpcRegistrations = []grpcRegistration{
 	{desc: &pb.OllamaService_ServiceDesc, capability: "ollama", pick: func(s *grpcServers) any { return s.ollama }},
 	{desc: &pb.SecretsManagement_ServiceDesc, capability: "secrets-management", pick: func(s *grpcServers) any { return s.secretsManagement }},
 	{desc: &pb.KeyManagement_ServiceDesc, capability: "key-management", pick: func(s *grpcServers) any { return s.keyManagement }},
-	{desc: &pb.DEKManagement_ServiceDesc, capability: "dek-management", pick: func(s *grpcServers) any { return s.dekManagement }},
-	{desc: &pb.Crypto_ServiceDesc, capability: "crypto", pick: func(s *grpcServers) any { return s.crypto }},
+	{desc: &pb.Crypto_ServiceDesc, capability: "crypto", pick: func(s *grpcServers) any { return s.crypto }, grpcOnly: true},
 	{desc: &pb.AttestationService_ServiceDesc, capability: "attestation", pick: func(s *grpcServers) any { return s.attestation }},
 	{desc: &pb.VectorDB_ServiceDesc, capability: "vector", pick: func(s *grpcServers) any { return s.vectorDB }},
 	{desc: &pb.VectorAdmin_ServiceDesc, capability: "vector-admin", pick: func(s *grpcServers) any { return s.vectorAdmin }},
@@ -605,7 +599,7 @@ func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
 // go-qrdb's QUIC frame transport. The QUIC server's registrar projects each
 // unary method, authorized by its (qrdb.v1.permission) option; it skips the
 // methods PublicGRPCMethods lists (QUIC is mTLS-only) and every streaming
-// method. Services marked grpcOnly (IAMService) are not projected.
+// method. Services marked grpcOnly (IAMService, Crypto) are not projected.
 func (m *Module) RegisterQUIC(reg grpc.ServiceRegistrar) {
 	for _, entry := range grpcRegistrations {
 		if entry.grpcOnly || entry.unixOnly {
@@ -820,9 +814,9 @@ func (m *Module) bind() (*grpcServers, error) {
 	// Unix-socket peers only (unixOnly in grpcRegistrations; see the
 	// package doc): the Unix SDK still calls these legacy wire names. They
 	// use the legacy constructors and lifecycle.go's nil-gating; TCP callers
-	// use go-xkms's canonical surface, and QUIC never projects them.
-	// Crypto and AttestationService are bound below: go-xkms serves no
-	// quicbaas.kms.v1 name and no Verifier RPCs.
+	// use go-xkms's canonical surface, and QUIC never projects them. Crypto
+	// is bound below, beside KeyManagement and DEKManagement, for every
+	// gRPC peer.
 	if secretsSvc := svc.Secrets(); secretsSvc != nil {
 		built.secretsManagement = grpcapi.NewSecretsServer(secretsSvc, m.log)
 	}
@@ -835,17 +829,12 @@ func (m *Module) bind() (*grpcServers, error) {
 	// PIVService is unconditional, as lifecycle.go's registerPIVService is.
 	built.piv = facade
 
-	// KeyManagement and DEKManagement are quicbaas-native here: the pinned
-	// go-xkms serves no DEK surface and no quicbaas.kms.v1 name (package
-	// doc). They are built exactly as pkg/server/lifecycle.go builds them for
-	// the legacy transport: KeyManagement gated on KMSManager(), and
-	// DEKManagement additionally on KMS().
+	// KeyManagement is quicbaas-native here: the pinned go-xkms serves no
+	// quicbaas.kms.v1 name (package doc). It is built exactly as
+	// pkg/server/lifecycle.go builds it for the legacy transport, gated on
+	// KMSManager(). DEKManagement is retired and not built.
 	if kmsMgr := svc.KMSManager(); kmsMgr != nil {
-		kmsSvc := svc.KMS()
-		built.keyManagement = grpcapi.NewKMSServerWithService(kmsMgr, kmsSvc, m.log)
-		if kmsSvc != nil {
-			built.dekManagement = grpcapi.NewDEKServer(kmsSvc, m.log)
-		}
+		built.keyManagement = grpcapi.NewKMSServerWithService(kmsMgr, svc.KMS(), m.log)
 	}
 
 	// Crypto is quicbaas-native for the same reason (package doc), built as
@@ -860,6 +849,17 @@ func (m *Module) bind() (*grpcServers, error) {
 	// the handlers (pkg/api/grpc/server_attestation.go).
 	if svc.Attestation() != nil {
 		built.attestation = facade
+	}
+
+	// Crypto is quicbaas-native for the same reason (package doc): the pinned
+	// go-xkms serves no quicbaas.kms.v1 name. It is gated on Crypto() exactly
+	// as pkg/server/lifecycle.go gates it on the legacy transport.
+	// For TCP gRPC peers nodeCryptoServer withholds GenerateHMAC/VerifyHMAC
+	// only (the crypto backend has no stable MAC key); Sign/Verify, Rewrap and
+	// context-bound data keys are served to them.
+	// Unix-socket peers are served every method as before (crypto_server.go).
+	if c := svc.Crypto(); c != nil {
+		built.crypto = nodeCryptoServer{CryptoServer: grpcapi.NewCryptoServer(c, m.log)}
 	}
 
 	// VectorDB and VectorAdmin are quicbaas-native here: go-qrdb registers no
