@@ -92,7 +92,7 @@ func TestProjectStore_BadInput(t *testing.T) {
 // renaming a project to a name already held by a sibling project in the same
 // tenant must surface ProjectAlreadyExistsError and must not mutate state.
 func TestProjectStore_Update_NameConflict(t *testing.T) {
-	store := NewInMemoryProjectStore()
+	store := NewProjectStore(newFakeTransactionKV())
 	ctx := context.Background()
 	if err := store.Create(ctx, newTestProject("p1", "tenant-1", "alpha")); err != nil {
 		t.Fatalf("create alpha: %v", err)

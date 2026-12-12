@@ -69,41 +69,6 @@ func TestConvertServiceToProtoKeyAlgorithm_AllCases(t *testing.T) {
 	}
 }
 
-func TestConvertServiceKeyAlgorithmToProto_AllCases(t *testing.T) {
-	tests := []struct {
-		name     string
-		input    service.KeyAlgorithm
-		expected pb.KeyAlgorithm
-	}{
-		{"AES128GCM", service.KeyAlgAES128GCM, pb.KeyAlgorithm_KEY_ALG_AES_128_GCM},
-		{"AES192GCM", service.KeyAlgAES192GCM, pb.KeyAlgorithm_KEY_ALG_AES_192_GCM},
-		{"AES256GCM", service.KeyAlgAES256GCM, pb.KeyAlgorithm_KEY_ALG_AES_256_GCM},
-		{"ChaCha20Poly1305", service.KeyAlgChaCha20Poly1305, pb.KeyAlgorithm_KEY_ALG_CHACHA20_POLY1305},
-		{"XChaCha20Poly1305", service.KeyAlgXChaCha20Poly1305, pb.KeyAlgorithm_KEY_ALG_XCHACHA20_POLY1305},
-		{"RSA2048", service.KeyAlgRSA2048, pb.KeyAlgorithm_KEY_ALG_RSA_2048},
-		{"RSA3072", service.KeyAlgRSA3072, pb.KeyAlgorithm_KEY_ALG_RSA_3072},
-		{"RSA4096", service.KeyAlgRSA4096, pb.KeyAlgorithm_KEY_ALG_RSA_4096},
-		{"ECDSA-P256", service.KeyAlgECDSAP256, pb.KeyAlgorithm_KEY_ALG_ECDSA_P256},
-		{"ECDSA-P384", service.KeyAlgECDSAP384, pb.KeyAlgorithm_KEY_ALG_ECDSA_P384},
-		{"ECDSA-P521", service.KeyAlgECDSAP521, pb.KeyAlgorithm_KEY_ALG_ECDSA_P521},
-		{"ED25519", service.KeyAlgEd25519, pb.KeyAlgorithm_KEY_ALG_ED25519},
-		{"ED448", service.KeyAlgEd448, pb.KeyAlgorithm_KEY_ALG_ED448},
-		{"X25519", service.KeyAlgX25519, pb.KeyAlgorithm_KEY_ALG_X25519},
-		{"X448", service.KeyAlgX448, pb.KeyAlgorithm_KEY_ALG_X448},
-		{"HMAC-SHA256", service.KeyAlgHMACSHA256, pb.KeyAlgorithm_KEY_ALG_HMAC_SHA256},
-		{"HMAC-SHA384", service.KeyAlgHMACSHA384, pb.KeyAlgorithm_KEY_ALG_HMAC_SHA384},
-		{"HMAC-SHA512", service.KeyAlgHMACSHA512, pb.KeyAlgorithm_KEY_ALG_HMAC_SHA512},
-		{"unknown", service.KeyAlgorithm("unknown"), pb.KeyAlgorithm_KEY_ALG_UNSPECIFIED},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := convertServiceKeyAlgorithmToProto(tt.input)
-			assert.Equal(t, tt.expected, result)
-		})
-	}
-}
-
 func TestConvertProtoToServiceKeyAlgorithm_AllCases(t *testing.T) {
 	tests := []struct {
 		name     string

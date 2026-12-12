@@ -93,7 +93,7 @@ func (m *mockKMSManager) GenerateKey(ctx context.Context, attrs *xkmssdk.KeyAttr
 	return m.keys[keyID], nil
 }
 
-func (m *mockKMSManager) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string) (interface{}, error) {
+func (m *mockKMSManager) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string, _ bool) (interface{}, error) {
 	if m.importKeyFn != nil {
 		return m.importKeyFn(ctx, keyID, material, algorithm)
 	}
@@ -467,6 +467,36 @@ func TestKMSService_ImportKey_Success(t *testing.T) {
 	assert.Equal(t, uint64(1), resp.Key.Version)
 	assert.Equal(t, KeyAlgAES256GCM, resp.Key.Algorithm)
 	assert.Equal(t, KeyStatusEnabled, resp.Key.Status)
+}
+
+// TestKMSService_ImportKey_NilKeyAttributesRefusedWithoutPanic pins that an
+// import request without attributes is refused through ImportKey itself,
+// without a panic, and never reaches the KMS manager.
+func TestKMSService_ImportKey_NilKeyAttributesRefusedWithoutPanic(t *testing.T) {
+	mockManager := newMockKMSManager()
+	managerCalled := false
+	mockManager.importKeyFn = func(ctx context.Context, keyID string, material []byte, algorithm string) (interface{}, error) {
+		managerCalled = true
+		t.Errorf("the KMS manager must not be called for a request without attributes")
+		return nil, stderrors.New("unexpected import")
+	}
+	svc := newKMSService(mockManager, newMockLogger())
+
+	var (
+		resp *ImportKeyResponse
+		err  error
+	)
+	require.NotPanics(t, func() {
+		resp, err = svc.ImportKey(systemTenantCtx(), &ImportKeyRequest{
+			Name:          "nil-attrs-key",
+			KeyMaterial:   make([]byte, 32),
+			KeyAttributes: nil,
+		})
+	})
+	require.Nil(t, resp)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "algorithm is required")
+	require.False(t, managerCalled, "the KMS manager was called")
 }
 
 func TestKMSService_ImportKey_NilRequest(t *testing.T) {
@@ -2334,7 +2364,7 @@ func TestKMSService_ClearKeySafety_EmptyKeyID(t *testing.T) {
 // Re-encryption Operations Tests
 // =============================================================================
 
-func TestKMSService_StartReencryption_Success(t *testing.T) {
+func TestKMSService_StartReencryption_NotImplemented(t *testing.T) {
 	mockMgr := newMockKMSManager()
 	logger := newMockLogger()
 
@@ -2349,11 +2379,11 @@ func TestKMSService_StartReencryption_Success(t *testing.T) {
 	}
 
 	resp, err := svc.StartReencryption(ctx, req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-
-	assert.NotEmpty(t, resp.OperationID)
-	assert.False(t, resp.StartedAt.IsZero())
+	assert.Nil(t, resp)
+	require.Error(t, err)
+	var qbErr *quicbaasErrors.QBError
+	require.True(t, stderrors.As(err, &qbErr), "error %v is not a QBError", err)
+	assert.Equal(t, quicbaasErrors.ErrNotImplemented, qbErr.Code)
 }
 
 func TestKMSService_GetReencryptionProgress_Success(t *testing.T) {

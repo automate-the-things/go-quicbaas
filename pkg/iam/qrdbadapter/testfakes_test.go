@@ -210,6 +210,9 @@ func (f *fakeUserServicer) UpdateUser(_ context.Context, req *qrdbsdk.UpdateUser
 	if req.CertBindings != nil {
 		u.CertBindings = append([]qrdbsdk.CertBinding(nil), req.CertBindings...)
 	}
+	if req.RoleBindings != nil {
+		u.RoleBindings = append([]qrdbsdk.RoleBinding(nil), req.RoleBindings...)
+	}
 	// LastAuth is a high-water mark: a value at or before the stored one writes
 	// nothing, so a delayed login cannot roll the account's last-seen backwards.
 	if req.LastAuth != nil && (u.LastAuth == nil || req.LastAuth.After(*u.LastAuth)) {
@@ -289,6 +292,7 @@ func cloneUser(u *qrdbsdk.User) *qrdbsdk.User {
 	cp.RoleIDs = append([]string(nil), u.RoleIDs...)
 	cp.AuthMethods = append([]string(nil), u.AuthMethods...)
 	cp.CertBindings = append([]qrdbsdk.CertBinding(nil), u.CertBindings...)
+	cp.RoleBindings = append([]qrdbsdk.RoleBinding(nil), u.RoleBindings...)
 	if u.Attributes != nil {
 		cp.Attributes = make(map[string]string, len(u.Attributes))
 		for k, v := range u.Attributes {

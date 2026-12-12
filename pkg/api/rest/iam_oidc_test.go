@@ -591,7 +591,7 @@ func TestCreateSessionWithDeviceInfo(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		// Will fail because session manager is not available
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -617,7 +617,7 @@ func TestCreateSessionWithDeviceInfo(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -639,7 +639,7 @@ func TestCreateSessionWithDeviceInfo(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
@@ -661,7 +661,7 @@ func TestCreateSessionWithDeviceInfo(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})

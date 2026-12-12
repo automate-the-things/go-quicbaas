@@ -142,8 +142,8 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 			t.baseTransport = httpTransport
 		}
 		c.Transport = qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: base}, "rest", qrdbtransport.ConfiguredHost(t.baseURL))
-		// Tenant verbs refuse plaintext and cross-host redirects; the caller's policy decides the rest.
-		c.CheckRedirect = tenantRedirectPolicy(c.CheckRedirect)
+		// A request carrying credentials refuses plaintext and cross-host redirects; the caller's policy decides the rest.
+		c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
 		t.client = &c
 	}
 
@@ -263,8 +263,8 @@ func (t *Transport) buildHTTPClient() (*http.Client, error) {
 	return &http.Client{
 		Transport: qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: httpTransport}, "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
 		Timeout:   timeout,
-		// Tenant verbs refuse plaintext and cross-host redirects; others keep net/http's default.
-		CheckRedirect: tenantRedirectPolicy(nil),
+		// A request carrying credentials refuses plaintext and cross-host redirects; others keep net/http's default.
+		CheckRedirect: credentialRedirectPolicy(nil),
 	}, nil
 }
 
@@ -313,7 +313,7 @@ var credentialHeaders = []string{
 }
 
 // hasCredentialHeader reports whether h carries any credential header. It is
-// the one rule secretHopRoundTripper and tenantRedirectPolicy share.
+// the one rule secretHopRoundTripper and credentialRedirectPolicy share.
 func hasCredentialHeader(h http.Header) bool {
 	for _, name := range credentialHeaders {
 		if h.Get(name) != "" {
@@ -447,6 +447,15 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	// {name} are substituted and responses are decoded into service types.
 	if isKMSService(service) {
 		return t.kmsHandler.handleRequest(ctx, method, req)
+	}
+
+	// The CLI's kms backend and safety verbs call their own services; route
+	// them to the /api/v1/kms backend and safety routes with typed replies.
+	if isKMSBackendService(service) {
+		return t.kmsHandler.handleBackendRequest(ctx, method, req)
+	}
+	if isKMSSafetyService(service) {
+		return t.kmsHandler.handleSafetyRequest(ctx, method, req)
 	}
 
 	// Route DEK requests through the DEK handler.
@@ -1477,6 +1486,8 @@ func (t *Transport) statusCodeToErrorCode(statusCode int) errors.ErrorCode {
 		return errors.CodeRateLimited
 	case http.StatusInternalServerError:
 		return errors.CodeInternal
+	case http.StatusNotImplemented:
+		return errors.CodeUnimplemented
 	case http.StatusBadGateway, http.StatusServiceUnavailable:
 		return errors.CodeUnavailable
 	case http.StatusGatewayTimeout:
@@ -1510,6 +1521,14 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 	// from a CheckRedirect policy reaches here wrapped in *url.Error, which
 	// is a net.Error: keep the guard's code (CodeForbidden, not retryable)
 	// instead of reporting a retryable network failure.
+	// The credential guards' plain errors (credentialRedirectPolicy on every
+	// request, secretHopRoundTripper on a marked one) are refusals too.
+	if stderrors.Is(err, ErrInsecureRedirect) {
+		return errors.Wrap(err, errors.CodeForbidden, op, "refused an insecure redirect")
+	}
+	if stderrors.Is(err, ErrPlaintextBearer) {
+		return errors.Wrap(err, errors.CodeForbidden, op, "refused to send credentials over plaintext")
+	}
 	var qbErr *errors.QBError
 	if stderrors.As(err, &qbErr) {
 		return errors.Wrap(err, qbErr.Code, op, "request refused before it was sent")
@@ -1560,7 +1579,11 @@ func (t *Transport) streamHTTPClient() *http.Client {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.streamClient == nil {
-		t.streamClient = &http.Client{Transport: t.client.Transport}
+		// Streams follow the same credential redirect policy as every other request.
+		t.streamClient = &http.Client{
+			Transport:     t.client.Transport,
+			CheckRedirect: credentialRedirectPolicy(t.client.CheckRedirect),
+		}
 	}
 	return t.streamClient
 }

@@ -651,8 +651,13 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 	previousEmail := ""
 	pendingEmail := ""
 
+	// fields names what this call changes, so a store that can write fields
+	// alone does not write back the rest of the copy read above.
+	var fields UserFields
+
 	// Apply updates
 	if opts.Email != nil {
+		fields |= UserFieldEmail
 		newEmail := strings.ToLower(strings.TrimSpace(*opts.Email))
 
 		// Check email uniqueness if changing
@@ -676,13 +681,16 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 	// assignment and ceremony subject resolves through, and a caller who sent
 	// both had one of them dropped without being told.
 	if opts.Name != nil {
+		fields |= UserFieldName
 		user.Name = strings.TrimSpace(*opts.Name)
 	}
 	if opts.Username != nil {
+		fields |= UserFieldUsername
 		user.Username = strings.TrimSpace(*opts.Username)
 	}
 
 	if opts.Attributes != nil {
+		fields |= UserFieldAttributes
 		user.Attributes = *opts.Attributes
 	}
 
@@ -691,6 +699,7 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 	// disabled, and enabling moves it to active. Writing a derived field
 	// directly is how a record ends up claiming to be locked and active at once.
 	if opts.Enabled != nil {
+		fields |= UserFieldLifecycle
 		if *opts.Enabled {
 			user.Lifecycle = LifecycleActive
 		} else {
@@ -699,6 +708,7 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 	}
 
 	if opts.Roles != nil {
+		fields |= UserFieldRoles
 		user.Roles = *opts.Roles
 	}
 
@@ -706,20 +716,25 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 	// named the state meant that state — provided it is one this surface may
 	// assert at all.
 	if opts.Lifecycle != nil {
+		fields |= UserFieldLifecycle
 		user.Lifecycle = *opts.Lifecycle
 	}
 
 	if opts.AuthMethods != nil {
+		fields |= UserFieldAuthMethods
 		user.AuthMethods = authMethods
 	}
 
 	if opts.PIVCertThumbprints != nil {
+		fields |= UserFieldCertBindings
 		user.SetPIVThumbprints(*opts.PIVCertThumbprints...)
 	} else if opts.PIVCertThumbprint != nil {
+		fields |= UserFieldCertBindings
 		user.SetPIVThumbprint(*opts.PIVCertThumbprint)
 	}
 
 	if opts.SPKICertThumbprint != nil {
+		fields |= UserFieldCertBindings
 		user.SetSPKIThumbprint(*opts.SPKICertThumbprint)
 	}
 
@@ -741,8 +756,20 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 		user.Email = pendingEmail
 	}
 
-	if err := s.userStorage.UpdateUser(ctx, user); err != nil {
-		return nil, api.NewOperationFailedError("update user", err)
+	var writeErr error
+	if p, ok := s.userStorage.(PartialUserUpdater); ok {
+		if fields != 0 {
+			var committed *User
+			committed, writeErr = p.UpdateUserFields(ctx, user, fields)
+			if writeErr == nil && committed != nil {
+				user = committed
+			}
+		}
+	} else {
+		writeErr = s.userStorage.UpdateUser(ctx, user)
+	}
+	if writeErr != nil {
+		return nil, api.NewOperationFailedError("update user", writeErr)
 	}
 
 	if previousEmail != "" {
@@ -1252,7 +1279,75 @@ func (s *IdentityStore) ReconcileBuiltInRoles(ctx context.Context, tenantID stri
 	return report, nil
 }
 
-// AssignRole assigns a role to a user.
+// roleSwapAttempts bounds how many times AssignRole and RevokeRole re-read and
+// retry a role-list swap another writer got to first.
+const roleSwapAttempts = 8
+
+// errRoleListContended is the cause when every swap attempt lost to a
+// concurrent role-list change. The caller may simply retry.
+var errRoleListContended = &dberrors.QBError{
+	Code: dberrors.ErrAborted,
+	Op:   "iam.user.roles",
+	Err:  &IAMMessageError{Message: "role list changed concurrently; retry"},
+}
+
+// writeUserRoles writes user's role list unconditionally. It is the path for a
+// store that does not implement UserRolesSwapper (updateUserRoles prefers the
+// swap). A store that implements PartialUserUpdater writes only that field, so
+// a disable, or an attribute or cert-binding change, made since user was read
+// is kept; but two concurrent role-list changes on such a store race and the
+// later write's list wins.
+func (s *IdentityStore) writeUserRoles(ctx context.Context, user *User) error {
+	if p, ok := s.userStorage.(PartialUserUpdater); ok {
+		_, err := p.UpdateUserFields(ctx, user, UserFieldRoles)
+		return err
+	}
+	return s.userStorage.UpdateUser(ctx, user)
+}
+
+// updateUserRoles reads the user, computes the new role list with edit, and
+// writes it. On a UserRolesSwapper store the write is conditional on the list
+// that was read: a lost swap re-reads and calls edit again on the fresh list
+// (so edit's already-assigned / not-assigned verdict is always made on what
+// is stored), up to roleSwapAttempts times. An error from edit is returned
+// as is; a write failure is wrapped as an "update user" operation failure.
+func (s *IdentityStore) updateUserRoles(ctx context.Context, tenantID string, userID uint64, edit func(roles []string) ([]string, error)) error {
+	swapper, canSwap := s.userStorage.(UserRolesSwapper)
+	for attempt := 1; ; attempt++ {
+		user, err := s.userStorage.GetUser(ctx, tenantID, userID)
+		if err != nil {
+			return err
+		}
+		prev := slices.Clone(user.Roles)
+		next, err := edit(slices.Clone(user.Roles))
+		if err != nil {
+			return err
+		}
+
+		if !canSwap {
+			user.Roles = next
+			user.Updated = time.Now().UTC()
+			if err := s.writeUserRoles(ctx, user); err != nil {
+				return api.NewOperationFailedError("update user", err)
+			}
+			return nil
+		}
+
+		swapped, err := swapper.SwapUserRoles(ctx, tenantID, userID, prev, next)
+		if err != nil {
+			return api.NewOperationFailedError("update user", err)
+		}
+		if swapped {
+			return nil
+		}
+		if attempt >= roleSwapAttempts {
+			return api.NewOperationFailedError("update user", errRoleListContended)
+		}
+	}
+}
+
+// AssignRole assigns a role to a user. Only the role list is written, so a
+// disable, or an attribute or binding change, made since the read is kept.
 func (s *IdentityStore) AssignRole(ctx context.Context, tenantID string, userID uint64, roleID string) error {
 	if err := validateTenantID(tenantID); err != nil {
 		return err
@@ -1264,35 +1359,26 @@ func (s *IdentityStore) AssignRole(ctx context.Context, tenantID string, userID 
 		return err
 	}
 
-	// Verify user and role exist
-	user, err := s.userStorage.GetUser(ctx, tenantID, userID)
-	if err != nil {
-		return err
-	}
-
-	if _, err := s.roleStorage.GetRole(ctx, tenantID, roleID); err != nil {
-		return err
-	}
-
-	// Check if role is already assigned
-	for _, rid := range user.Roles {
-		if rid == roleID {
-			return ErrRoleAlreadyAssigned
+	roleChecked := false
+	return s.updateUserRoles(ctx, tenantID, userID, func(roles []string) ([]string, error) {
+		// Verify the role exists (once: the user was just read).
+		if !roleChecked {
+			if _, err := s.roleStorage.GetRole(ctx, tenantID, roleID); err != nil {
+				return nil, err
+			}
+			roleChecked = true
 		}
-	}
-
-	// Assign role
-	user.Roles = append(user.Roles, roleID)
-	user.Updated = time.Now().UTC()
-
-	if err := s.userStorage.UpdateUser(ctx, user); err != nil {
-		return api.NewOperationFailedError("update user", err)
-	}
-
-	return nil
+		// Decided on the list just read, so a retry after a lost swap sees
+		// an assign that landed meanwhile.
+		if slices.Contains(roles, roleID) {
+			return nil, ErrRoleAlreadyAssigned
+		}
+		return append(roles, roleID), nil
+	})
 }
 
-// RevokeRole revokes a role from a user.
+// RevokeRole revokes a role from a user. Only the role list is written, so a
+// disable, or an attribute or binding change, made since the read is kept.
 func (s *IdentityStore) RevokeRole(ctx context.Context, tenantID string, userID uint64, roleID string) error {
 	if err := validateTenantID(tenantID); err != nil {
 		return err
@@ -1304,35 +1390,14 @@ func (s *IdentityStore) RevokeRole(ctx context.Context, tenantID string, userID 
 		return err
 	}
 
-	user, err := s.userStorage.GetUser(ctx, tenantID, userID)
-	if err != nil {
-		return err
-	}
-
-	// Check if role is assigned
-	found := false
-	newRoleIDs := make([]string, 0, len(user.Roles))
-	for _, rid := range user.Roles {
-		if rid == roleID {
-			found = true
-		} else {
-			newRoleIDs = append(newRoleIDs, rid)
+	return s.updateUserRoles(ctx, tenantID, userID, func(roles []string) ([]string, error) {
+		// Decided on the list just read, so a retry after a lost swap sees
+		// a revoke that landed meanwhile.
+		if !slices.Contains(roles, roleID) {
+			return nil, ErrRoleNotAssigned
 		}
-	}
-
-	if !found {
-		return ErrRoleNotAssigned
-	}
-
-	// Revoke role
-	user.Roles = newRoleIDs
-	user.Updated = time.Now().UTC()
-
-	if err := s.userStorage.UpdateUser(ctx, user); err != nil {
-		return api.NewOperationFailedError("update user", err)
-	}
-
-	return nil
+		return slices.DeleteFunc(roles, func(rid string) bool { return rid == roleID }), nil
+	})
 }
 
 // GetUserRoles retrieves all roles assigned to a user.

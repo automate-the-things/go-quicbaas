@@ -363,7 +363,6 @@ func (a *IAMServiceAdapter) UpdateUser(ctx context.Context, user *iam.User) (*ia
 	if user.Lifecycle != "" {
 		opts.Lifecycle = &user.Lifecycle
 	}
-
 	// Roles are replaced in the same single write as every other field, the
 	// path REST uses. IdentityStore.UpdateUser resolves every requested role
 	// before it writes anything, so a nonexistent role fails with the stored
@@ -706,7 +705,7 @@ func (a *IAMServiceAdapter) ListAdminAssignments(ctx context.Context, opts iam.L
 	if a.adminManager == nil {
 		return nil, api.NewServiceNotConfiguredError("admin manager")
 	}
-	return a.adminManager.ListAssignments(ctx, opts)
+	return a.adminManager.ListAssignmentsForCaller(ctx, opts)
 }
 
 // CheckAdminPermission checks if an admin has a specific permission.

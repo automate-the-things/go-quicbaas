@@ -123,7 +123,7 @@ func TestApproveUser_Authorization(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), nil, info, handler)
+			_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), nil, info, handler)
 			assert.Equal(t, "users:enable", authorizer.lastPerm)
 			assert.Equal(t, tc.allowed, called)
 			if tc.allowed {
@@ -133,4 +133,7 @@ func TestApproveUser_Authorization(t *testing.T) {
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
 		})
 	}
+
+	assert.Equal(t, methodPermission{"users", "update"}, grpcMethodPermissions["/quicbaas.iam.v1.IAMService/UpdateUser"],
+		"UpdateUser takes users:update, never users:enable; approving goes through ApproveUser")
 }
