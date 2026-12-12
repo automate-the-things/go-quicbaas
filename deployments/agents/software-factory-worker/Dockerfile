@@ -303,7 +303,7 @@ RUN set -eux; \
 # lands in the image with NO build context -- this Dockerfile is built with
 # `docker build --file -` and an EMPTY context directory (see
 # pkg/orchestration/container_image.go buildImageArgs), which rules out a
-# plain COPY from a build directory. Unconfigured -- no DEVCACHE_* build arg
+# plain COPY from a build directory. Unconfigured -- no DEVCACHE_* secret
 # set, or a cache that does not answer -- it changes nothing: every tool it
 # feeds keeps its default behaviour.
 #

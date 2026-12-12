@@ -999,7 +999,7 @@ jobs:
           # (InfoSec Y-3): the review workflow(s), the automerge workflow and every
           # release, publish or nightly workflow in .github/workflows/, and pr-closed
           # (ci-template v1.81), whose cancel job holds actions: write.
-          PROTECTED = ["code-review", "qwen-review", "automerge", "release", "nightly", "ci", "worker-image", "worker-image-variants", "toolchain-image", "pr-closed", "scans", "ci-budget"]
+          PROTECTED = ["code-review", "qwen-review", "automerge", "release", "nightly", "ci", "worker-image", "worker-image-variants", "toolchain-image", "agent-images", "pr-closed", "scans", "ci-budget"]
           # CI_FILE and GATE_JOB: the CI workflow and its gate job, whose `needs` list
           # on main must still name jobs that exist at the head (InfoSec Y-4).
           CI_FILE = ".github/workflows/ci.yml"
@@ -1820,7 +1820,7 @@ jobs:
           # (InfoSec Y-3): the review workflow(s), the automerge workflow and every
           # release, publish or nightly workflow in .github/workflows/, and pr-closed
           # (ci-template v1.81), whose cancel job holds actions: write.
-          PROTECTED = ["code-review", "qwen-review", "automerge", "release", "nightly", "ci", "worker-image", "worker-image-variants", "toolchain-image", "pr-closed", "scans", "ci-budget"]
+          PROTECTED = ["code-review", "qwen-review", "automerge", "release", "nightly", "ci", "worker-image", "worker-image-variants", "toolchain-image", "agent-images", "pr-closed", "scans", "ci-budget"]
           # CI_FILE and GATE_JOB: the CI workflow and its gate job, whose `needs` list
           # on main must still name jobs that exist at the head (InfoSec Y-4).
           CI_FILE = ".github/workflows/ci.yml"
