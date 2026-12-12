@@ -560,6 +560,9 @@ func TestIAMServer_CreateUser_Success(t *testing.T) {
 
 	svc.On("CreateUser", mock.Anything, mock.AnythingOfType("*iam.User")).
 		Return(&iam.User{ID: 30001, TenantID: "t1", Email: "user@test.com"}, nil)
+	// The role ceiling looks up the named role's permissions.
+	svc.On("GetRole", mock.Anything, "t1", "admin").
+		Return(&iam.Role{ID: "admin", TenantID: "t1", Permissions: []string{"kv:get"}}, nil)
 
 	resp, err := srv.CreateUser(authenticatedCallerContext("t1"), &iampb.CreateUserRequest{
 		TenantId:   "t1",
@@ -677,6 +680,9 @@ func TestIAMServer_UpdateUser_Success(t *testing.T) {
 
 	svc.On("UpdateUser", mock.Anything, mock.AnythingOfType("*iam.User")).
 		Return(&iam.User{ID: 30001, TenantID: "t1", Email: "updated@test.com"}, nil)
+	// The role ceiling looks up the named role's permissions.
+	svc.On("GetRole", mock.Anything, "t1", "viewer").
+		Return(&iam.Role{ID: "viewer", TenantID: "t1", Permissions: []string{"kv:get"}}, nil)
 	srv.SetRoleAuthorizer(allowAllRoleAuthorizer{})
 
 	resp, err := srv.UpdateUser(updateUserAuthzContext("t1"), &iampb.UpdateUserRequest{
@@ -736,7 +742,8 @@ func TestIAMServer_CreateRole_Success(t *testing.T) {
 	svc.On("CreateRole", mock.Anything, mock.AnythingOfType("*iam.Role")).
 		Return(&iam.Role{ID: "r1", TenantID: "t1", Name: "Admin"}, nil)
 
-	resp, err := srv.CreateRole(callerContext("t1"), &iampb.CreateRoleRequest{
+	// The role ceiling decides the permissions with the caller's identity.
+	resp, err := srv.CreateRole(authenticatedCallerContext("t1"), &iampb.CreateRoleRequest{
 		TenantId: "t1", Id: "r1", Name: "Admin", Description: "Admin role", Permissions: []string{"read", "write"},
 	})
 
@@ -764,7 +771,8 @@ func TestIAMServer_UpdateRole_Success(t *testing.T) {
 	svc.On("UpdateRole", mock.Anything, mock.AnythingOfType("*iam.Role")).
 		Return(&iam.Role{ID: "r1", TenantID: "t1", Name: "Updated"}, nil)
 
-	resp, err := srv.UpdateRole(callerContext("t1"), &iampb.UpdateRoleRequest{
+	// The role ceiling decides the permissions with the caller's identity.
+	resp, err := srv.UpdateRole(authenticatedCallerContext("t1"), &iampb.UpdateRoleRequest{
 		TenantId: "t1", RoleId: "r1", Name: "Updated", Description: "Updated desc", Permissions: []string{"read"},
 	})
 
@@ -802,8 +810,12 @@ func TestIAMServer_AssignRole_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
 
 	svc.On("AssignRole", mock.Anything, "t1", uint64(30001), "admin").Return(nil)
+	// The role ceiling looks up the role's permissions and decides them with
+	// the caller's identity.
+	svc.On("GetRole", mock.Anything, "t1", "admin").
+		Return(&iam.Role{ID: "admin", TenantID: "t1", Permissions: []string{"kv:get"}}, nil)
 
-	resp, err := srv.AssignRole(callerContext("t1"), &iampb.AssignRoleRequest{
+	resp, err := srv.AssignRole(authenticatedCallerContext("t1"), &iampb.AssignRoleRequest{
 		TenantId: "t1", UserId: "30001", Role: "admin",
 	})
 
