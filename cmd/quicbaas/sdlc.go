@@ -507,6 +507,7 @@ func formatSDLCBinding(binding *sdlcSDK.ProjectBinding, format string, w io.Writ
 		fmt.Fprintf(tw, "Trigger label:\t%s\n", orDash(binding.Forge.TriggerLabel))
 		fmt.Fprintf(tw, "Strategy:\t%s\n", orDash(binding.Strategy))
 		fmt.Fprintf(tw, "Profile:\t%s\n", profileLabel(binding.Profile))
+		fmt.Fprintf(tw, "Open-PR cap:\t%s\n", openPRCapLabel(binding.OpenPRCap))
 		fmt.Fprintf(tw, "Worker:\t%s\n", workerLabel(binding.Worker))
 		fmt.Fprintf(tw, "Worker prompt append:\t%s\n", promptAppendLabel(binding.WorkerPromptAppend))
 		fmt.Fprintf(tw, "Verification:\t%s\n", orDash(strings.Join(binding.Verification, "; ")))
@@ -640,6 +641,15 @@ func profileLabel(profile string) string {
 		return "standard"
 	}
 	return profile
+}
+
+// openPRCapLabel prints the repository's open-PR cap, or a dash when the
+// binding carries none (a binding without one is refused on the next bind).
+func openPRCapLabel(n int) string {
+	if n <= 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%d", n)
 }
 
 // triageLabel renders the triage row, saying plainly when it falls back to the

@@ -352,6 +352,24 @@ func TestFormatSDLCBinding_NamesTheProfile(t *testing.T) {
 	assert.Contains(t, out.String(), `"profile": "ai-native"`)
 }
 
+func TestFormatSDLCBinding_NamesTheOpenPRCap(t *testing.T) {
+	mc := &mockSDLCClient{}
+	binding, err := mc.Binding(context.Background(), "t", "proj-1")
+	require.NoError(t, err)
+	binding.OpenPRCap = 0
+	var out bytes.Buffer
+	require.NoError(t, formatSDLCBinding(binding, "table", &out))
+	assert.Regexp(t, `Open-PR cap:\s+-`, out.String())
+
+	binding.OpenPRCap = 3
+	out.Reset()
+	require.NoError(t, formatSDLCBinding(binding, "table", &out))
+	assert.Regexp(t, `Open-PR cap:\s+3`, out.String())
+	out.Reset()
+	require.NoError(t, formatSDLCBinding(binding, "json", &out))
+	assert.Contains(t, out.String(), `"open_pr_cap": 3`)
+}
+
 func TestSDLCCommand_Shape(t *testing.T) {
 	cmd := newSDLCCommand()
 	names := map[string]bool{}

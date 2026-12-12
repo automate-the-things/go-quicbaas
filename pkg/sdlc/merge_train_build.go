@@ -14,7 +14,6 @@
 package sdlc
 
 import (
-	"errors"
 	"strconv"
 	"strings"
 
@@ -93,113 +92,16 @@ func (b *containerTrainBuilder) Base() (string, error) {
 
 // Add implements trainBuilder.
 //
-// THE FETCH IS BY BRANCH AND THE HEAD IS CHECKED AFTER. A forge serves a
-// branch; whether it serves an arbitrary commit depends on server settings the
-// module does not control. So the branch is fetched and what arrived is
-// compared with the approved head: a branch that moved on is a change whose
-// approval no longer covers what would ride, and it is ejected for the gate to
-// judge again.
-//
-// A CONFLICT IS ABORTED, NEVER RESOLVED. Resolving it would put a line in the
-// train that no reviewer approved; the change is ejected with the conflicted
-// files named, and its worker merges the target into its own branch.
+// The car is merged by the signed no-fast-forward branch merge
+// (branch_merge.go), which records into the builder's own steps; a head it
+// refuses is the car ejected, for the same reason and in the same words.
 func (b *containerTrainBuilder) Add(car TrainCar) (string, *TrainEjection, error) {
-	if err := b.publisher.refreshCredential(); err != nil {
-		return "", nil, err
+	merger := &branchMerger{steps: &b.gitSteps, publisher: b.publisher, project: b.project, signing: b.signing, workDir: b.workDir}
+	head, refusal, err := merger.merge(branchMergeHead{Branch: car.Branch, HeadSHA: car.HeadSHA, Message: trainMergeMessage(car)})
+	if refusal != nil {
+		return "", &TrainEjection{Reason: TrainEjectReason(refusal.Reason), Detail: refusal.Detail}, err
 	}
-	fetch := credentialHelperArgs(b.project.Git.RepoURL)
-	fetch = append(fetch, "fetch", gitRemote, "refs/heads/"+car.Branch)
-	if _, err := b.run(b.workDir, fetch...); err != nil {
-		return "", nil, err
-	}
-	fetched, err := b.run(b.workDir, "rev-parse", "FETCH_HEAD")
-	if err != nil {
-		return "", nil, err
-	}
-	if got := strings.TrimSpace(fetched.Stdout); !strings.EqualFold(got, car.HeadSHA) {
-		return "", &TrainEjection{
-			Reason: TrainEjectHeadMoved,
-			Detail: "`" + car.Branch + "` is at " + shortSHA(got) + ", not the approved " + shortSHA(car.HeadSHA) + ".",
-		}, nil
-	}
-	if ejection, err := b.verifyCar(car); ejection != nil || err != nil {
-		return "", ejection, err
-	}
-	merge := gitConfigArgs(b.project, b.signing)
-	merge = append(merge, "merge", "--no-ff", "--no-edit", "-m", trainMergeMessage(car), car.HeadSHA)
-	result, err := b.probeEnv(b.workDir, signingEnv(b.signing), merge...)
-	if err != nil {
-		return "", nil, err
-	}
-	if !result.Succeeded() {
-		return b.abortConflict()
-	}
-	head, err := b.run(b.workDir, "rev-parse", "HEAD")
-	if err != nil {
-		return "", nil, err
-	}
-	return strings.TrimSpace(head.Stdout), nil, nil
-}
-
-// verifyCar checks the commits the car would bring onto the train — those its
-// approved head carries that the train does not yet — against the project's
-// trusted signing keys, before anything is merged.
-//
-// A CAR IS JUDGED BY ITS OWN COMMITS, AND ALONE. The same check runs again on
-// the whole branch when the train is pushed, but a refusal there names a
-// commit and not a change, so the whole train was abandoned and rebuilt,
-// identically, for ever (go-luks2 PR #210, 2026-09-25). Checked here, the one
-// change that carries an untrusted commit is ejected with the commit named and
-// the rest of the train rides on.
-//
-// Attribution trailers are judged per car for the same reason: the push
-// refuses a commit whose message carries one, so a car that brings one is
-// ejected here, named, and the rest of the train rides on.
-func (b *containerTrainBuilder) verifyCar(car TrainCar) (*TrainEjection, error) {
-	err := b.publisher.verifyRange(b.workDir, "HEAD.."+car.HeadSHA)
-	var unsigned *UnsignedCommitError
-	if !errors.As(err, &unsigned) {
-		if err != nil {
-			return nil, err
-		}
-		return b.verifyCarTrailers(car)
-	}
-	detail := "Commit `" + shortSHA(unsigned.Commit) + "` is not signed by a key this project trusts for it (git signature status " +
-		strconv.Quote(unsigned.Status)
-	if unsigned.Signer != "" {
-		detail += ", signer `" + unsigned.Signer + "`"
-	}
-	return &TrainEjection{Reason: TrainEjectUnsigned, Detail: detail + ")."}, nil
-}
-
-// verifyCarTrailers ejects a car bringing a commit whose message carries an AI
-// attribution trailer.
-func (b *containerTrainBuilder) verifyCarTrailers(car TrainCar) (*TrainEjection, error) {
-	err := b.publisher.verifyTrailersRange(b.workDir, "HEAD.."+car.HeadSHA)
-	var attributed *AttributionTrailerError
-	if !errors.As(err, &attributed) {
-		return nil, err
-	}
-	return &TrainEjection{Reason: TrainEjectAttribution,
-		Detail: "Commit `" + shortSHA(attributed.Commit) + "` carries an AI attribution trailer in its message."}, nil
-}
-
-// abortConflict names the conflicted files, aborts the merge so the train is
-// exactly as it was before this change, and answers the ejection.
-func (b *containerTrainBuilder) abortConflict() (string, *TrainEjection, error) {
-	conflicted, err := b.run(b.workDir, "diff", "--name-only", "--diff-filter=U")
-	if err != nil {
-		return "", nil, err
-	}
-	if _, err := b.run(b.workDir, "merge", "--abort"); err != nil {
-		return "", nil, err
-	}
-	files := strings.Fields(conflicted.Stdout)
-	detail := "The change conflicts with the target and the changes queued before it."
-	if len(files) > 0 {
-		detail += " Conflicted: `" + strings.Join(files, "`, `") + "`."
-	}
-	return "", &TrainEjection{Reason: TrainEjectConflict, Detail: detail}, nil
+	return head, nil, err
 }
 
 // Push implements trainBuilder.

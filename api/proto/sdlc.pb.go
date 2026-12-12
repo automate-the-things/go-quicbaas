@@ -673,7 +673,12 @@ type ProjectBinding struct {
 	// profile is the SDLC profile the binding is held to: empty for the
 	// standard profile, or "ai-native". A bind replaces the whole record, so
 	// a transport that did not carry it would drop the profile on a rebind.
-	Profile       string `protobuf:"bytes,22,opt,name=profile,proto3" json:"profile,omitempty"`
+	Profile string `protobuf:"bytes,22,opt,name=profile,proto3" json:"profile,omitempty"`
+	// open_pr_cap is the repository's cap on open non-draft pull requests
+	// (SF-TR-02); at the cap a new pull request stays draft. Required and
+	// positive, with no default. A bind replaces the whole record, so every
+	// transport carries it.
+	OpenPrCap     int32 `protobuf:"varint,23,opt,name=open_pr_cap,json=openPrCap,proto3" json:"open_pr_cap,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -860,6 +865,13 @@ func (x *ProjectBinding) GetProfile() string {
 		return x.Profile
 	}
 	return ""
+}
+
+func (x *ProjectBinding) GetOpenPrCap() int32 {
+	if x != nil {
+		return x.OpenPrCap
+	}
+	return 0
 }
 
 // PullRequest is the pull request an attempt opened.
@@ -5231,7 +5243,7 @@ const file_api_proto_sdlc_proto_rawDesc = "" +
 	"\bmax_size\x18\x02 \x01(\x05R\amaxSize\"I\n" +
 	"\x10ClusteringPolicy\x12\x1a\n" +
 	"\bdisabled\x18\x01 \x01(\bR\bdisabled\x12\x19\n" +
-	"\bmax_size\x18\x02 \x01(\x05R\amaxSize\"\xa8\b\n" +
+	"\bmax_size\x18\x02 \x01(\x05R\amaxSize\"\xc8\b\n" +
 	"\x0eProjectBinding\x12\x1d\n" +
 	"\n" +
 	"project_id\x18\x01 \x01(\tR\tprojectId\x123\n" +
@@ -5261,7 +5273,8 @@ const file_api_proto_sdlc_proto_rawDesc = "" +
 	"\x06rulers\x18\x13 \x03(\tR\x06rulers\x120\n" +
 	"\x14worker_prompt_append\x18\x14 \x01(\tR\x12workerPromptAppend\x120\n" +
 	"\x14triage_prompt_append\x18\x15 \x01(\tR\x12triagePromptAppend\x12\x18\n" +
-	"\aprofile\x18\x16 \x01(\tR\aprofile\"w\n" +
+	"\aprofile\x18\x16 \x01(\tR\aprofile\x12\x1e\n" +
+	"\vopen_pr_cap\x18\x17 \x01(\x05R\topenPrCap\"w\n" +
 	"\vPullRequest\x12\x16\n" +
 	"\x06number\x18\x01 \x01(\x05R\x06number\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12\x14\n" +

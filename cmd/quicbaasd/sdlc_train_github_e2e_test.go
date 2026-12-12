@@ -167,6 +167,7 @@ func registerGitHubTrainProject(t *testing.T, srv *server.Server, backend *e2eAg
 
 	_, err = srv.SDLCService().Bind(ctx, loopE2ETenant, &sdlc.ProjectBinding{
 		ProjectID: created.Project.ID,
+		OpenPRCap: 3,
 		Forge: sdlc.ForgeConfig{
 			Type: sdlc.ForgeGitHub, BaseURL: env.BaseURL, Owner: env.Owner, Repo: env.Repo,
 			TriggerLabel: githubTrainTrigger,

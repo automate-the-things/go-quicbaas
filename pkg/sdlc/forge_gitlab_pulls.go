@@ -177,6 +177,10 @@ type gitlabMergeRequest struct {
 	CreatedAt time.Time   `json:"created_at"`
 	UpdatedAt time.Time   `json:"updated_at"`
 	Labels    []string    `json:"labels"`
+
+	// MergeWhenPipelineSucceeds is whether auto-merge is set, which is what
+	// DisarmMerge cancels.
+	MergeWhenPipelineSucceeds bool `json:"merge_when_pipeline_succeeds"`
 }
 
 // changesOverflowed reports whether GitLab capped the merge request's
@@ -498,6 +502,10 @@ var gitlabMergeMethods = map[string][]string{
 type gitlabProject struct {
 	MergeMethod  string `json:"merge_method"`
 	SquashOption string `json:"squash_option"`
+
+	// MergeTrainsEnabled is whether ArmMerge joins the merge train rather
+	// than setting auto-merge.
+	MergeTrainsEnabled bool `json:"merge_trains_enabled"`
 }
 
 // MergePullRequest merges according to spec, refusing when the head has moved
@@ -579,6 +587,14 @@ func (g *GitLabBackend) MergePullRequest(ctx context.Context, repo RepoRef, numb
 // checkMergeMethod refuses a merge the project's settings would land some
 // other way than method asks.
 func (g *GitLabBackend) checkMergeMethod(ctx context.Context, repo RepoRef, method string, accepted []string) error {
+	_, err := g.mergeProject(ctx, repo, method, accepted)
+	return err
+}
+
+// mergeProject reads the project once and refuses, as checkMergeMethod
+// does, a merge its settings would land some other way; ArmMerge also reads
+// whether the project runs a merge train from the same answer.
+func (g *GitLabBackend) mergeProject(ctx context.Context, repo RepoRef, method string, accepted []string) (*gitlabProject, error) {
 	var project gitlabProject
 	if err := g.do(ctx, forgeRequest{
 		method:    http.MethodGet,
@@ -586,26 +602,111 @@ func (g *GitLabBackend) checkMergeMethod(ctx context.Context, repo RepoRef, meth
 		out:       &project,
 		operation: "GetProject",
 	}); err != nil {
-		return err
+		return nil, err
 	}
 	if !slices.Contains(accepted, project.MergeMethod) {
-		return &ForgeUnsupportedError{
+		return nil, &ForgeUnsupportedError{
 			Type:       ForgeGitLab,
 			Capability: "merge method " + method + " on a project configured for " + project.MergeMethod,
 		}
 	}
 	if method == "squash" && project.SquashOption == "never" {
-		return &ForgeUnsupportedError{Type: ForgeGitLab, Capability: "squash merge on a project that never squashes"}
+		return nil, &ForgeUnsupportedError{Type: ForgeGitLab, Capability: "squash merge on a project that never squashes"}
 	}
 	// A project that always squashes squashes whatever the request says, so
 	// a merge or rebase would land as something other than what was asked.
 	if method != "squash" && project.SquashOption == "always" {
-		return &ForgeUnsupportedError{
+		return nil, &ForgeUnsupportedError{
 			Type:       ForgeGitLab,
 			Capability: "merge method " + method + " on a project that always squashes",
 		}
 	}
-	return nil
+	return &project, nil
+}
+
+// ArmMerge adds the merge request to the project's merge train when it runs
+// one, and otherwise sets auto-merge; both carry expectedHead as "sha", so
+// GitLab refuses a moved head with 409 (plan #2364 S3). It never merges and
+// never asks GitLab to remove the source branch: the branch goes only after
+// the lost-work check.
+func (g *GitLabBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, spec MergeSpec, expectedHead string) error {
+	method := strings.ToLower(strings.TrimSpace(spec.Method))
+	accepted, ok := gitlabMergeMethods[method]
+	if !ok {
+		return &ForgeUnsupportedError{Type: ForgeGitLab, Capability: "merge method " + spec.Method}
+	}
+	if expectedHead == "" {
+		return &InvalidInputError{
+			Field:   "expected_head",
+			Message: "arming a merge must name the tree that was approved, or a later commit lands on an older review",
+		}
+	}
+	subject := repo.String() + "#" + strconv.Itoa(number)
+	pull, err := g.GetPullRequest(ctx, repo, number)
+	if err != nil {
+		return err
+	}
+	if mergeLanded(pull) {
+		return nil
+	}
+	if strings.EqualFold(pull.State, "closed") {
+		return &InvalidInputError{Field: "number", Message: subject + " is closed; a closed merge request is not armed"}
+	}
+	if pull.HeadSHA != expectedHead {
+		return &HeadMovedError{Subject: subject, Reviewed: shortSHA(expectedHead), Current: shortSHA(pull.HeadSHA)}
+	}
+	project, err := g.mergeProject(ctx, repo, method, accepted)
+	if err != nil {
+		return err
+	}
+
+	body := gitlabMergeBody(repo, pull, MergeSpec{
+		Method: spec.Method, CommitTitle: spec.CommitTitle, CommitMessage: spec.CommitMessage,
+	}, method, expectedHead)
+	body["auto_merge"] = true
+	req := forgeRequest{
+		method:    http.MethodPut,
+		path:      gitlabMergeRequestPath(repo, number) + "/merge",
+		operation: "ArmMerge",
+	}
+	if project.MergeTrainsEnabled {
+		req.method = http.MethodPost
+		req.path = gitlabProjectPath(repo) + "/merge_trains/merge_requests/" + strconv.Itoa(number)
+		body = map[string]any{"sha": expectedHead, "squash": method == "squash", "auto_merge": true}
+	} else {
+		body["merge_when_pipeline_succeeds"] = true
+		body["should_remove_source_branch"] = false
+	}
+	req.body = body
+	err = g.do(ctx, req)
+	var moved *HeadMovedError
+	if errors.As(err, &moved) || forgeStatusOf(err) == http.StatusConflict {
+		return g.headMoved(ctx, g, repo, number, expectedHead)
+	}
+	return err
+}
+
+// DisarmMerge cancels the merge request's auto-merge, which also takes it
+// off a merge train. A merge request with nothing set is left alone, so a
+// second call is a no-op.
+func (g *GitLabBackend) DisarmMerge(ctx context.Context, repo RepoRef, number int) error {
+	var mr gitlabMergeRequest
+	if err := g.do(ctx, forgeRequest{
+		method:    http.MethodGet,
+		path:      gitlabMergeRequestPath(repo, number),
+		out:       &mr,
+		operation: "GetPullRequest",
+	}); err != nil {
+		return err
+	}
+	if !mr.MergeWhenPipelineSucceeds {
+		return nil
+	}
+	return g.do(ctx, forgeRequest{
+		method:    http.MethodPost,
+		path:      gitlabMergeRequestPath(repo, number) + "/cancel_merge_when_pipeline_succeeds",
+		operation: "DisarmMerge",
+	})
 }
 
 // gitlabMergeBody renders the merge route's body.

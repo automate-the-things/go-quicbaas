@@ -1212,6 +1212,93 @@ func TestMergePullRequest_SendsTheApprovedHeadAsTheForgeSideGuard(t *testing.T) 
 	}
 }
 
+// TestGiteaArmMerge_PinsHeadAndSchedules proves ArmMerge schedules the merge
+// for when checks succeed, pinned to the reviewed head, never asking Gitea
+// to delete the branch; and that a moved head schedules nothing.
+func TestGiteaArmMerge_PinsHeadAndSchedules(t *testing.T) {
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const mergePath = "POST /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41/merge"
+	backend, fixture := newGiteaFixture(t)
+	fixture.respondJSON("GET /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41", http.StatusOK,
+		pullPayload(41, "issue/32-slug", "main", head, "open", false))
+	fixture.respondJSON(mergePath, http.StatusOK, nil)
+
+	spec := MergeSpec{Method: "squash", CommitTitle: "fix the thing", ExpectSourceDeleted: true}
+	if err := backend.ArmMerge(context.Background(), testRepo, 41, spec, head); err != nil {
+		t.Fatalf("ArmMerge: %v", err)
+	}
+	var bodies []string
+	for _, req := range fixture.requests {
+		if req.Method+" "+req.Path == mergePath {
+			bodies = append(bodies, req.Body)
+		}
+	}
+	if len(bodies) != 1 {
+		t.Fatalf("schedules = %d, want 1", len(bodies))
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(bodies[0]), &body); err != nil {
+		t.Fatalf("body %q: %v", bodies[0], err)
+	}
+	if body["head_commit_id"] != head || body["merge_when_checks_succeed"] != true || body["do"] != "squash" {
+		t.Errorf("body = %v, want the pinned head scheduled for when checks succeed", body)
+	}
+	if body["delete_branch_after_merge"] != false {
+		t.Errorf("delete_branch_after_merge = %v, want false whatever the spec says", body["delete_branch_after_merge"])
+	}
+
+	moved, movedFixture := newGiteaFixture(t)
+	movedFixture.respondJSON("GET /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41", http.StatusOK,
+		pullPayload(41, "issue/32-slug", "main", "9999999999999999999999999999999999999999", "open", false))
+	err := moved.ArmMerge(context.Background(), testRepo, 41, spec, head)
+	if !errors.Is(err, ErrHeadMoved) {
+		t.Fatalf("moved err = %v, want ErrHeadMoved", err)
+	}
+	for _, req := range movedFixture.requests {
+		if req.Method != http.MethodGet {
+			t.Errorf("moved head sent %s %s", req.Method, req.Path)
+		}
+	}
+
+	if err := backend.ArmMerge(context.Background(), testRepo, 41, MergeSpec{Method: "octopus"}, head); !errors.Is(err, ErrForgeUnsupported) {
+		t.Errorf("method err = %v, want ErrForgeUnsupported", err)
+	}
+	if err := backend.ArmMerge(context.Background(), testRepo, 41, spec, ""); !errors.Is(err, ErrInvalidInput) {
+		t.Errorf("no head err = %v, want ErrInvalidInput", err)
+	}
+}
+
+// TestGiteaDisarmMerge_Idempotent proves DisarmMerge cancels the scheduled
+// merge and that a second call, answered 404, is already disarmed.
+func TestGiteaDisarmMerge_Idempotent(t *testing.T) {
+	const cancelPath = "DELETE /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41/merge"
+	backend, fixture := newGiteaFixture(t)
+	fixture.respondJSON("GET /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41", http.StatusOK,
+		pullPayload(41, "issue/32-slug", "main", "abc123", "open", false))
+	fixture.respondJSON(cancelPath, http.StatusNoContent, nil)
+	if err := backend.DisarmMerge(context.Background(), testRepo, 41); err != nil {
+		t.Fatalf("DisarmMerge: %v", err)
+	}
+	fixture.respondJSON(cancelPath, http.StatusNotFound, map[string]string{"message": "not found"})
+	if err := backend.DisarmMerge(context.Background(), testRepo, 41); err != nil {
+		t.Fatalf("second DisarmMerge: %v", err)
+	}
+	cancels := 0
+	for _, req := range fixture.requests {
+		if req.Method+" "+req.Path == cancelPath {
+			cancels++
+		}
+	}
+	if cancels != 2 {
+		t.Errorf("cancels = %d, want 2", cancels)
+	}
+
+	missing, _ := newGiteaFixture(t)
+	if err := missing.DisarmMerge(context.Background(), testRepo, 41); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing pull err = %v, want ErrNotFound", err)
+	}
+}
+
 // TestMergePullRequest_RefusesAMethodGiteaDoesNotHave proves a merge is never
 // substituted.
 //

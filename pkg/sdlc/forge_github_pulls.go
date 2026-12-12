@@ -15,6 +15,7 @@ package sdlc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -517,6 +518,245 @@ func (g *GitHubBackend) MergePullRequest(ctx context.Context, repo RepoRef, numb
 		}
 	}
 	return deleteMergedSource(ctx, g, repo, merged, spec)
+}
+
+// =============================================================================
+// ArmMerge and DisarmMerge: GitHub's merge queue and auto-merge (plan #2364 S3)
+// =============================================================================
+//
+// REST v3 has no route to either, so both go through GraphQL beside REST on
+// the same token. Every mutation pins the head with expectedHeadOid, so
+// GitHub refuses one that has moved; nothing is armed unpinned.
+
+// githubGraphQLEndpoint is GitHub's GraphQL route for a REST root: a GitHub
+// Enterprise root ".../api/v3" maps to the same host's ".../api/graphql",
+// and https://api.github.com to https://api.github.com/graphql.
+func githubGraphQLEndpoint(baseURL string) string {
+	base := strings.TrimRight(baseURL, "/")
+	if strings.HasSuffix(base, "/api/v3") {
+		return strings.TrimSuffix(base, "/v3") + "/graphql"
+	}
+	return base + "/graphql"
+}
+
+// githubGraphQLError is a GraphQL answer that carried errors: HTTP 200 with
+// an "errors" array. It names GitHub's messages and never the credential.
+type githubGraphQLError struct {
+	Operation string
+	Messages  []string
+}
+
+// Error implements the error interface.
+func (e *githubGraphQLError) Error() string {
+	return "sdlc: github GraphQL " + e.Operation + ": " + strings.Join(e.Messages, "; ")
+}
+
+// githubGraphQL posts one GraphQL document and decodes its data into out.
+// operation is "github.GraphQLRead" for a read and the verb's name for a
+// mutation; each keys its own write policy, so a read replays and a
+// mutation that goes unanswered is never repeated.
+func (g *GitHubBackend) githubGraphQL(ctx context.Context, operation, query string, vars map[string]any, out any) error {
+	var answer struct {
+		Data   json.RawMessage `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	endpoint := githubGraphQLEndpoint(g.baseURL)
+	payload := map[string]any{"query": query, "variables": vars}
+	var req forgeRequest
+	switch operation {
+	case "ArmMerge":
+		req = forgeRequest{method: http.MethodPost, path: "/graphql", endpoint: endpoint, body: payload, out: &answer, operation: "ArmMerge"}
+	case "DisarmMerge":
+		req = forgeRequest{method: http.MethodPost, path: "/graphql", endpoint: endpoint, body: payload, out: &answer, operation: "DisarmMerge"}
+	default:
+		req = forgeRequest{method: http.MethodPost, path: "/graphql", endpoint: endpoint, body: payload, out: &answer, operation: "github.GraphQLRead"}
+	}
+	if err := g.do(ctx, req); err != nil {
+		return err
+	}
+	if len(answer.Errors) > 0 {
+		gqlErr := &githubGraphQLError{Operation: req.operation}
+		for _, e := range answer.Errors {
+			gqlErr.Messages = append(gqlErr.Messages, e.Message)
+		}
+		return gqlErr
+	}
+	if out == nil || len(answer.Data) == 0 || string(answer.Data) == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(answer.Data, out); err != nil {
+		return &IncompleteResponseError{Op: req.operation, Missing: "GraphQL data"}
+	}
+	return nil
+}
+
+// githubArmPull is what ArmMerge and DisarmMerge read of a pull request.
+type githubArmPull struct {
+	ID               string `json:"id"`
+	State            string `json:"state"`
+	HeadRefOid       string `json:"headRefOid"`
+	BaseRefName      string `json:"baseRefName"`
+	AutoMergeRequest *struct {
+		EnabledAt string `json:"enabledAt"`
+	} `json:"autoMergeRequest"`
+	MergeQueueEntry *struct {
+		ID string `json:"id"`
+	} `json:"mergeQueueEntry"`
+}
+
+const githubArmPullQuery = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      id state headRefOid baseRefName
+      autoMergeRequest { enabledAt }
+      mergeQueueEntry { id }
+    }
+  }
+}`
+
+const githubMergeQueueQuery = `query($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    mergeQueue(branch: $branch) { id configuration { mergeMethod } }
+  }
+}`
+
+const githubEnqueueMutation = `mutation($input: EnqueuePullRequestInput!) {
+  enqueuePullRequest(input: $input) { clientMutationId }
+}`
+
+const githubEnableAutoMergeMutation = `mutation($input: EnablePullRequestAutoMergeInput!) {
+  enablePullRequestAutoMerge(input: $input) { clientMutationId }
+}`
+
+const githubDequeueMutation = `mutation($input: DequeuePullRequestInput!) {
+  dequeuePullRequest(input: $input) { clientMutationId }
+}`
+
+const githubDisableAutoMergeMutation = `mutation($input: DisablePullRequestAutoMergeInput!) {
+  disablePullRequestAutoMerge(input: $input) { clientMutationId }
+}`
+
+// armPull reads the pull request over GraphQL; a pull request GitHub does
+// not report is NotFoundError.
+func (g *GitHubBackend) armPull(ctx context.Context, repo RepoRef, number int) (*githubArmPull, error) {
+	var data struct {
+		Repository *struct {
+			PullRequest *githubArmPull `json:"pullRequest"`
+		} `json:"repository"`
+	}
+	vars := map[string]any{"owner": repo.Owner, "name": repo.Repo, "number": number}
+	if err := g.githubGraphQL(ctx, "github.GraphQLRead", githubArmPullQuery, vars, &data); err != nil {
+		return nil, err
+	}
+	if data.Repository == nil || data.Repository.PullRequest == nil || data.Repository.PullRequest.ID == "" {
+		return nil, &NotFoundError{Entity: "pull request", ID: repo.String() + "#" + strconv.Itoa(number)}
+	}
+	return data.Repository.PullRequest, nil
+}
+
+// ArmMerge enqueues the pull request where its base has a merge queue and
+// enables auto-merge otherwise, both pinned to expectedHead. It never merges
+// and never deletes the branch. A queue that would land the pull request by
+// another method than spec.Method is refused rather than joined.
+func (g *GitHubBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, spec MergeSpec, expectedHead string) error {
+	method, ok := githubMergeMethods[strings.ToLower(strings.TrimSpace(spec.Method))]
+	if !ok {
+		return &ForgeUnsupportedError{Type: ForgeGitHub, Capability: "merge method " + spec.Method}
+	}
+	if expectedHead == "" {
+		return &InvalidInputError{
+			Field:   "expected_head",
+			Message: "arming a merge must name the tree that was approved, or a later commit lands on an older review",
+		}
+	}
+	subject := repo.String() + "#" + strconv.Itoa(number)
+	pull, err := g.armPull(ctx, repo, number)
+	if err != nil {
+		return err
+	}
+	switch pull.State {
+	case "MERGED":
+		return nil
+	case "CLOSED":
+		return &InvalidInputError{Field: "number", Message: subject + " is closed; a closed pull request is not armed"}
+	}
+	if pull.HeadRefOid != expectedHead {
+		return &HeadMovedError{Subject: subject, Reviewed: shortSHA(expectedHead), Current: shortSHA(pull.HeadRefOid)}
+	}
+
+	var queue struct {
+		Repository *struct {
+			MergeQueue *struct {
+				ID            string `json:"id"`
+				Configuration *struct {
+					MergeMethod string `json:"mergeMethod"`
+				} `json:"configuration"`
+			} `json:"mergeQueue"`
+		} `json:"repository"`
+	}
+	vars := map[string]any{"owner": repo.Owner, "name": repo.Repo, "branch": pull.BaseRefName}
+	if err := g.githubGraphQL(ctx, "github.GraphQLRead", githubMergeQueueQuery, vars, &queue); err != nil {
+		return err
+	}
+	graphMethod := strings.ToUpper(method)
+
+	var mutation string
+	var input map[string]any
+	if queue.Repository != nil && queue.Repository.MergeQueue != nil {
+		mq := queue.Repository.MergeQueue
+		if mq.Configuration != nil && mq.Configuration.MergeMethod != "" && mq.Configuration.MergeMethod != graphMethod {
+			return &ForgeUnsupportedError{
+				Type:       ForgeGitHub,
+				Capability: "merge method " + spec.Method + " on a merge queue that merges by " + strings.ToLower(mq.Configuration.MergeMethod),
+			}
+		}
+		if pull.MergeQueueEntry != nil {
+			return nil
+		}
+		mutation = githubEnqueueMutation
+		input = map[string]any{"pullRequestId": pull.ID, "expectedHeadOid": expectedHead}
+	} else {
+		mutation = githubEnableAutoMergeMutation
+		input = map[string]any{"pullRequestId": pull.ID, "expectedHeadOid": expectedHead, "mergeMethod": graphMethod}
+		if spec.CommitTitle != "" {
+			input["commitHeadline"] = spec.CommitTitle
+		}
+		if spec.CommitMessage != "" {
+			input["commitBody"] = spec.CommitMessage
+		}
+	}
+	err = g.githubGraphQL(ctx, "ArmMerge", mutation, map[string]any{"input": input}, nil)
+	var gqlErr *githubGraphQLError
+	if errors.As(err, &gqlErr) {
+		// GitHub refuses a pinned mutation whose head has moved; say so when
+		// the head did move, and otherwise report GitHub's own words.
+		if current, rerr := g.GetPullRequest(ctx, repo, number); rerr == nil && current.HeadSHA != expectedHead {
+			return &HeadMovedError{Subject: subject, Reviewed: shortSHA(expectedHead), Current: shortSHA(current.HeadSHA)}
+		}
+	}
+	return err
+}
+
+// DisarmMerge dequeues the pull request or disables its auto-merge. A pull
+// request with neither is left alone, so a second call is a no-op.
+func (g *GitHubBackend) DisarmMerge(ctx context.Context, repo RepoRef, number int) error {
+	pull, err := g.armPull(ctx, repo, number)
+	if err != nil {
+		return err
+	}
+	if pull.MergeQueueEntry != nil {
+		vars := map[string]any{"input": map[string]any{"id": pull.ID}}
+		if err := g.githubGraphQL(ctx, "DisarmMerge", githubDequeueMutation, vars, nil); err != nil {
+			return err
+		}
+	}
+	if pull.AutoMergeRequest != nil {
+		vars := map[string]any{"input": map[string]any{"pullRequestId": pull.ID}}
+		return g.githubGraphQL(ctx, "DisarmMerge", githubDisableAutoMergeMutation, vars, nil)
+	}
+	return nil
 }
 
 // githubMaxPullFiles is the most files GitHub's pull request files listing

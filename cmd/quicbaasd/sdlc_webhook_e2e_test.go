@@ -64,6 +64,7 @@ func bindGiteaProject(t *testing.T, srv *server.Server, repo string) string {
 	ctx := tenantctx.WithTenant(context.Background(), loopE2ETenant)
 	_, err := srv.SDLCService().Bind(ctx, loopE2ETenant, &sdlc.ProjectBinding{
 		ProjectID: projectID,
+		OpenPRCap: 3,
 		Forge: sdlc.ForgeConfig{
 			Type: sdlc.ForgeGitea, BaseURL: gitea.APIURL(), Owner: e2eOwner, Repo: e2eRepo,
 			TriggerLabel:     "task:ready",

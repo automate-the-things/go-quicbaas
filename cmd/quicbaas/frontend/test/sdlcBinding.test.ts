@@ -45,6 +45,7 @@ function fullBinding(): ProjectBinding {
       reviewers: { codex: 'gpt' },
     },
     max_review_rounds: 4,
+    open_pr_cap: 3,
     ranking: {
       default_priority: 5,
       analyzer_name: 'declared',
@@ -76,6 +77,7 @@ describe('bindingFormFrom', () => {
     expect(form.requireGreenChecks).toBe(true);
     expect(form.reviewers).toEqual([{ login: 'codex', family: 'gpt' }]);
     expect(form.maxReviewRounds).toBe(4);
+    expect(form.openPRCap).toBe(3);
     expect(form.rankingDefaultPriority).toBe(5);
     expect(form.rankingAnalyzerName).toBe('declared');
     expect(form.rankingDeclaredDependents).toBe('go-xkms, go-quicbaas');
@@ -90,6 +92,11 @@ describe('bindingFrom', () => {
   it('round-trips a full binding back onto the wire shape', () => {
     const wire = bindingFrom('proj-1', bindingFormFrom(fullBinding()));
     expect(wire).toEqual(fullBinding());
+    expect(wire.open_pr_cap).toBe(3);
+  });
+
+  it('opens an unbound project with no open-PR cap, so the operator must choose one', () => {
+    expect(emptyBindingForm().openPRCap).toBe(0);
   });
 
   it('omits the optional halves rather than sending empty values', () => {
@@ -195,6 +202,19 @@ describe('validateBindingForm', () => {
     const rounds = valid();
     rounds.maxReviewRounds = -1;
     expect(validateBindingForm(rounds, ['gitea'])).toMatch(/must not be negative/i);
+  });
+
+  it('refuses an open-PR cap below one or not whole, as the server does, and accepts 3', () => {
+    for (const cap of [0, -1, 1.5]) {
+      const form = valid();
+      form.openPRCap = cap;
+      expect(validateBindingForm(form, ['gitea'])).toBe(
+        'Open-PR cap must be a whole number of at least 1',
+      );
+    }
+    const form = valid();
+    form.openPRCap = 3;
+    expect(validateBindingForm(form, ['gitea'])).toBe('');
   });
 });
 

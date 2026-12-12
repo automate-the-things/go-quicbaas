@@ -173,6 +173,12 @@ export interface ProjectBinding {
   reviewers?: ReviewerConfig[];
   /** How many review rounds before escalation; zero takes the default. */
   max_review_rounds?: number;
+  /**
+   * The per-repository cap on open non-draft pull requests; drafts are not
+   * counted. The server refuses a bind without a positive cap: there is no
+   * default.
+   */
+  open_pr_cap?: number;
   ranking: RankingPolicy;
   /**
    * What provisioning writes to the forge and what conformance checks. Every

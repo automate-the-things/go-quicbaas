@@ -131,13 +131,13 @@ func init() {
 // Type reports the platform this adapter serves.
 func (g *GitHubBackend) Type() ForgeType { return ForgeGitHub }
 
-// Capabilities reports what GITHUB can do, measured against its REST API.
+// Capabilities reports what GITHUB can do, measured against its API.
 //
-// Every flag is true but one:
-//
-//   - NativeMergeQueue: GitHub's merge queue is configured through branch
-//     rulesets, and REST v3 publishes no route to enqueue a pull request or
-//     read its position. The merge train stays quicbaas's own.
+// Every flag is true. NativeMergeQueue holds because GitHub's merge queue
+// and auto-merge are reached through GraphQL, beside REST on the same token:
+// ArmMerge enqueues a pull request where its base has a merge queue and
+// enables auto-merge otherwise, both pinned to the reviewed head
+// (plan #2364 S3).
 //
 // CancelCheckRuns, RerunCheckRuns and CheckRunLogs hold for GitHub Actions
 // jobs, whose ids are their check runs' ids. A check run some other app
@@ -171,7 +171,7 @@ func (g *GitHubBackend) Capabilities() ForgeCapabilities {
 		SubmitReviews:            true,
 		CommitStatuses:           true,
 
-		NativeMergeQueue: false,
+		NativeMergeQueue: true,
 	}
 }
 

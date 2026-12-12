@@ -217,6 +217,7 @@ func putErr(_ *sdlc.ProjectBinding, err error) error { return err }
 func restBinding(id string) sdlc.ProjectBinding {
 	return sdlc.ProjectBinding{
 		ProjectID: id,
+		OpenPRCap: 3,
 		Forge: sdlc.ForgeConfig{Type: sdlc.ForgeGitea, BaseURL: sdlcRESTForge.APIURL(), Owner: "acme", Repo: id,
 			TriggerLabel: "task:ready", TokenSecretRef: "tok"},
 		Strategy:        sdlc.GitHubFlowName,

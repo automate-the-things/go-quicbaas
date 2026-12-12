@@ -77,7 +77,7 @@ func (f *fakeJobStarter) contextTenants() []string {
 // is DiscoveryBoth — the delivery path every binding had before the floor
 // existed.
 func deliveredTo(mode DiscoveryMode) *ProjectBinding {
-	return &ProjectBinding{ProjectID: testProject, Discovery: mode}
+	return &ProjectBinding{ProjectID: testProject, Discovery: mode, OpenPRCap: 3}
 }
 
 // sshAccessProject is a project on an SSH remote, which is the shape the

@@ -350,6 +350,7 @@ func profiledProtoBinding() *sdlc.ProjectBinding {
 	advisory, counted := false, true
 	return &sdlc.ProjectBinding{
 		ProjectID: "p1",
+		OpenPRCap: 3,
 		Reviewer: sdlc.ReviewerConfig{
 			Name: "codex", Agent: "codex-reviewer", Login: "codex",
 			TokenSecretRef: "codex-tok", StatusContext: "quicbaas/review"},

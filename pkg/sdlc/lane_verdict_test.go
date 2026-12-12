@@ -1,0 +1,284 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package sdlc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+)
+
+// fakeLaneGateVerifier records the criteria each Verify call got and answers
+// with the canned results.
+type fakeLaneGateVerifier struct {
+	results []orchestration.ValidationResult
+	passed  bool
+	err     error
+	calls   [][]orchestration.ReviewCriterion
+}
+
+func (f *fakeLaneGateVerifier) Verify(_ context.Context, criteria []orchestration.ReviewCriterion) ([]orchestration.ValidationResult, bool, error) {
+	f.calls = append(f.calls, criteria)
+	return f.results, f.passed, f.err
+}
+
+// TestSF_VG_04_LaneVerifyGates covers SF-VG-04 and SF-D-20 (plan #2361 seam
+// 2): the lane's gates run in order on the committed tip, the first refusing
+// gate ends the run, each gate that ran keeps its log, and an infrastructure
+// failure is an error rather than a verdict.
+func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
+	const (
+		base    = "origin/main"
+		mainRef = "origin/main"
+		tip     = "1111111111111111111111111111111111111111"
+		c2      = "2222222222222222222222222222222222222222"
+		tree    = "3333333333333333333333333333333333333333"
+		signers = "/work/.lane/allowed_signers"
+		agent   = "agent@example.test"
+		secret  = "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJ" + "zdWIiOiJsYW5lIn0" + "." + "c2lnbmF0dXJlLXZhbHVl" // split so a secret scanner does not flag the fixture
+	)
+	trusted, trustedFP := provenanceTestKey(t)
+	rangeSpec := base + ".." + tip
+
+	argvHead := []string{"git", "rev-parse", "HEAD"}
+	argvStatus := []string{"git", "status", "--porcelain=v1", "--untracked-files=all"}
+	argvCount := []string{"git", "rev-list", "--count", rangeSpec}
+	argvSig := []string{"git", "-c", "gpg.ssh.allowedSignersFile=" + signers, "log",
+		"--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec}
+	argvBody := []string{"git", "log", "--format=%H%x1f%B%x1e", rangeSpec}
+	argvMerge := []string{"git", "merge-tree", "--write-tree", "--name-only", "--no-messages", mainRef, tip}
+	key := func(argv []string) string { return strings.Join(argv, " ") }
+	sigLine := func(sha string) string {
+		return sha + "\x1fG\x1f" + agent + "\x1f" + trustedFP
+	}
+	cleanResults := func() map[string]*orchestration.ExecResult {
+		return map[string]*orchestration.ExecResult{
+			key(argvHead):   {Stdout: tip + "\n"},
+			key(argvStatus): {Stdout: ""},
+			key(argvCount):  {Stdout: "2\n"},
+			key(argvSig):    {Stdout: sigLine(tip) + "\n" + sigLine(c2) + "\n"},
+			key(argvBody): {Stdout: tip + "\x1ffeat: one\n\nRefs #1\n\x1e\n" +
+				c2 + "\x1ffeat: two\n\nRefs #1\n\x1e\n"},
+			key(argvMerge): {Stdout: tree + "\n"},
+		}
+	}
+	commands := []string{"make test", " ", "make lint"}
+	input := func() LaneVerifyInput {
+		return LaneVerifyInput{
+			TipSHA:             tip,
+			LaneBaseRef:        base,
+			MainRef:            mainRef,
+			AllowedSignersPath: signers,
+			AgentEmail:         agent,
+			TrustedSignerKeys:  []string{trusted},
+			Commands:           commands,
+		}
+	}
+	passing := func() *fakeLaneGateVerifier {
+		return &fakeLaneGateVerifier{passed: true, results: []orchestration.ValidationResult{
+			{Name: "make test", Passed: true, Message: "ok all tests"},
+			{Name: "make lint", Passed: true, Message: "lint clean"},
+		}}
+	}
+	ctx := context.Background()
+
+	t.Run("all gates pass in order", func(t *testing.T) {
+		r := &fakeProvenanceRunner{results: cleanResults()}
+		v := passing()
+		got, err := RunLaneVerifyGates(ctx, r, v, input())
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if !got.Passed || got.Gate != "" || got.Check != "" {
+			t.Fatalf("verdict = %+v, want pass", got)
+		}
+		wantGates := []LaneGateLog{
+			{Gate: LaneGateProvenance, Name: "provenance", Passed: true, Log: "passed"},
+			{Gate: LaneGateMergeTree, Name: "merge_tree", Passed: true, Log: "clean, tree " + tree},
+			{Gate: LaneGateProjectVerify, Name: "make test", Passed: true, Log: "ok all tests"},
+			{Gate: LaneGateProjectVerify, Name: "make lint", Passed: true, Log: "lint clean"},
+		}
+		if !reflect.DeepEqual(got.Gates, wantGates) {
+			t.Fatalf("gates = %+v\nwant %+v", got.Gates, wantGates)
+		}
+		wantCalls := [][]string{argvHead, argvStatus, argvCount, argvSig, argvBody, argvMerge}
+		if !reflect.DeepEqual(r.calls, wantCalls) {
+			t.Fatalf("calls = %q\nwant %q", r.calls, wantCalls)
+		}
+		if len(v.calls) != 1 || !reflect.DeepEqual(v.calls[0], verificationCriteria(commands)) {
+			t.Fatalf("verifier calls = %+v", v.calls)
+		}
+	})
+
+	t.Run("provenance refusal stops before merge-tree", func(t *testing.T) {
+		res := cleanResults()
+		res[key(argvStatus)] = &orchestration.ExecResult{Stdout: " M pkg/x.go\n"}
+		r := &fakeProvenanceRunner{results: res}
+		v := passing()
+		got, err := RunLaneVerifyGates(ctx, r, v, input())
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if got.Passed || got.Gate != LaneGateProvenance || got.Check != string(LaneProvenanceCleanClone) {
+			t.Fatalf("verdict = %+v", got)
+		}
+		if len(got.Gates) != 1 || got.Gates[0].Passed || !strings.HasPrefix(got.Gates[0].Log, "clean_clone at ") {
+			t.Fatalf("gates = %+v", got.Gates)
+		}
+		for _, c := range r.calls {
+			if key(c) == key(argvMerge) {
+				t.Fatal("merge-tree ran after a provenance refusal")
+			}
+		}
+		if len(v.calls) != 0 {
+			t.Fatal("verifier called after a provenance refusal")
+		}
+	})
+
+	t.Run("merge-tree conflict stops before the verifier", func(t *testing.T) {
+		res := cleanResults()
+		res[key(argvMerge)] = &orchestration.ExecResult{ExitCode: 1, Stdout: tree + "\npkg/a.go\npkg/b.go\n"}
+		v := passing()
+		got, err := RunLaneVerifyGates(ctx, &fakeProvenanceRunner{results: res}, v, input())
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if got.Passed || got.Gate != LaneGateMergeTree || got.Check != "conflict" {
+			t.Fatalf("verdict = %+v", got)
+		}
+		if got.Detail != "conflicts: pkg/a.go, pkg/b.go" {
+			t.Fatalf("detail = %q", got.Detail)
+		}
+		if len(got.Gates) != 2 || got.Gates[1].Log != got.Detail || got.Gates[1].Passed {
+			t.Fatalf("gates = %+v", got.Gates)
+		}
+		if len(v.calls) != 0 {
+			t.Fatal("verifier called after a merge conflict")
+		}
+	})
+
+	t.Run("a failed second command refuses with both logs", func(t *testing.T) {
+		v := &fakeLaneGateVerifier{passed: false, results: []orchestration.ValidationResult{
+			{Name: "make test", Passed: true, Message: "ok all tests"},
+			{Name: "make lint", Passed: false, ExitCode: 2, Message: "lint failed", Details: "x.go:1: unused token " + secret},
+		}}
+		got, err := RunLaneVerifyGates(ctx, &fakeProvenanceRunner{results: cleanResults()}, v, input())
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		summary := verificationSummary(v.results[1])
+		if got.Passed || got.Gate != LaneGateProjectVerify || got.Check != "make lint" || got.Detail != firstLine(summary) {
+			t.Fatalf("verdict = %+v", got)
+		}
+		if len(got.Gates) != 4 || got.Gates[2].Name != "make test" || !got.Gates[2].Passed ||
+			got.Gates[3].Name != "make lint" || got.Gates[3].Passed || got.Gates[3].ExitCode != 2 ||
+			got.Gates[3].Log != summary {
+			t.Fatalf("gates = %+v", got.Gates)
+		}
+		raw, _ := json.Marshal(got)
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("secret leaked into the verdict: %s", raw)
+		}
+	})
+
+	for name, cmds := range map[string][]string{"nil": nil, "all blank": {"", "  "}} {
+		t.Run("no commands refuses: "+name, func(t *testing.T) {
+			in := input()
+			in.Commands = cmds
+			v := passing()
+			got, err := RunLaneVerifyGates(ctx, &fakeProvenanceRunner{results: cleanResults()}, v, in)
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if got.Passed || got.Gate != LaneGateProjectVerify || got.Check != "no_commands" {
+				t.Fatalf("verdict = %+v", got)
+			}
+			if len(v.calls) != 0 {
+				t.Fatal("verifier called with no commands")
+			}
+		})
+	}
+
+	t.Run("a runner error on rev-parse is an error", func(t *testing.T) {
+		boom := errors.New("container gone")
+		r := &fakeProvenanceRunner{results: cleanResults(), errs: map[string]error{key(argvHead): boom}}
+		got, err := RunLaneVerifyGates(ctx, r, passing(), input())
+		if !errors.Is(err, boom) || !reflect.DeepEqual(got, LaneVerdict{}) {
+			t.Fatalf("verdict = %+v, err = %v", got, err)
+		}
+	})
+
+	t.Run("merge-tree exit 128 is a LaneMergeTreeError", func(t *testing.T) {
+		res := cleanResults()
+		res[key(argvMerge)] = &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: bad object"}
+		v := passing()
+		got, err := RunLaneVerifyGates(ctx, &fakeProvenanceRunner{results: res}, v, input())
+		var me *LaneMergeTreeError
+		if !errors.As(err, &me) || me.ExitCode != 128 || !reflect.DeepEqual(got, LaneVerdict{}) {
+			t.Fatalf("verdict = %+v, err = %v", got, err)
+		}
+		if len(v.calls) != 0 {
+			t.Fatal("verifier called after a merge-tree error")
+		}
+	})
+
+	t.Run("a verifier error is an error", func(t *testing.T) {
+		boom := errors.New("verifier down")
+		v := &fakeLaneGateVerifier{err: boom}
+		got, err := RunLaneVerifyGates(ctx, &fakeProvenanceRunner{results: cleanResults()}, v, input())
+		if !errors.Is(err, boom) || !reflect.DeepEqual(got, LaneVerdict{}) {
+			t.Fatalf("verdict = %+v, err = %v", got, err)
+		}
+	})
+
+	t.Run("passed with a short result list is an error", func(t *testing.T) {
+		v := &fakeLaneGateVerifier{passed: true, results: []orchestration.ValidationResult{
+			{Name: "make test", Passed: true},
+		}}
+		got, err := RunLaneVerifyGates(ctx, &fakeProvenanceRunner{results: cleanResults()}, v, input())
+		if err == nil || !reflect.DeepEqual(got, LaneVerdict{}) {
+			t.Fatalf("verdict = %+v, err = %v; want an error", got, err)
+		}
+	})
+
+	t.Run("nil runner is refused", func(t *testing.T) {
+		if _, err := RunLaneVerifyGates(ctx, nil, passing(), input()); err == nil {
+			t.Fatal("want an error")
+		}
+	})
+
+	t.Run("nil verifier is refused with no Exec", func(t *testing.T) {
+		r := &fakeProvenanceRunner{results: cleanResults()}
+		if _, err := RunLaneVerifyGates(ctx, r, nil, input()); err == nil || len(r.calls) != 0 {
+			t.Fatalf("err = %v, calls = %q", err, r.calls)
+		}
+	})
+
+	for _, ref := range []string{"-x", "", "  "} {
+		t.Run("main ref "+strings.TrimSpace(ref+" ")+" refused", func(t *testing.T) {
+			in := input()
+			in.MainRef = ref
+			r := &fakeProvenanceRunner{results: cleanResults()}
+			v := passing()
+			if _, err := RunLaneVerifyGates(ctx, r, v, in); err == nil || len(r.calls) != 0 || len(v.calls) != 0 {
+				t.Fatalf("err = %v, calls = %q", err, r.calls)
+			}
+		})
+	}
+}

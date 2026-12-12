@@ -1539,6 +1539,7 @@ func registerFactoryProject(t *testing.T, srv *server.Server, backend *e2eAgentB
 	}
 	_, bindErr := srv.SDLCService().Bind(ctx, loopE2ETenant, &sdlc.ProjectBinding{
 		ProjectID: projectID,
+		OpenPRCap: 3,
 		Forge: sdlc.ForgeConfig{
 			Type: loopE2EForge, BaseURL: "http://forge.e2e", Owner: e2eOwner, Repo: e2eRepo,
 			TriggerLabel:     "task:ready",
