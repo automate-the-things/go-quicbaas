@@ -343,13 +343,13 @@ func (b *SessionBinding) releaseSubscription(sessionID string, sub *sessionSubsc
 	sub.cancel()
 }
 
+// emitGUIEvent is wailsRuntime.EventsEmit; tests replace it.
+var emitGUIEvent = wailsRuntime.EventsEmit
+
 // forwardEvents drains the SDK event channel and republishes each event
 // to the Wails frontend. When the channel closes or ctx fires, the
 // subscription is removed from the registry — but only if the registry
 // still holds sub, so a replaced forwarder never tears down its successor.
-// emitGUIEvent is wailsRuntime.EventsEmit; tests replace it.
-var emitGUIEvent = wailsRuntime.EventsEmit
-
 func (b *SessionBinding) forwardEvents(ctx context.Context, sessionID string, sub *sessionSubscription, topic string, events <-chan *orchestratorSDK.SessionEventEnvelope) {
 	defer b.releaseSubscription(sessionID, sub)
 	for {
