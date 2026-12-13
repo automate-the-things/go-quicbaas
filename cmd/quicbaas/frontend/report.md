@@ -146,11 +146,16 @@ the Wails client. Sidebar ids map to routes through `routeToViewID`
 | Control (file:line) | SDK / path | Route | Registered | Status |
 |---|---|---|---|---|
 | Sidebar "Backup" `src/views/MainApp.svelte:271` → `ComingSoon` | none | backups exist at `routes.go:774-779` (`/api/v1/backups`) but no view calls them | — | ui-placeholder; follow-up row #2580 |
-| Sidebar "Connection" `src/views/MainApp.svelte:277` → `ComingSoon` | none | none (connection settings are client-local) | — | ui-placeholder; follow-up row #2581 (draft PR #2917) |
 
 Resolved: the sidebar "Nodes" entry (`src/views/MainApp.svelte:270`) is no
 longer a placeholder; it is now `NodesView` (#2685, row #2579), served (see
 [Routed views](#routed-views)).
+
+Resolved: Settings > Connection opens `src/views/settings/ConnectionView.svelte`.
+It shows the active transport and daemon address. In a browser, Apply opens
+the destination daemon’s REST UI at its own origin. The desktop UI applies
+the selected daemon transport and address through the existing Wails binding.
+No server route is required (#2581).
 
 ## SDK calls
 
@@ -425,7 +430,7 @@ Each follow-up names its row.
 
 1. **Nodes view: replace the ComingSoon placeholder with a cluster-nodes view.** Caller: sidebar "Nodes" `src/views/MainApp.svelte:270`. Needs: a view over the served `/api/v1/cluster/nodes` routes (`routes.go:355-358`); capability gating is #2576. Row: done: #2579, fixed by #2685.
 2. **Backup view: replace the ComingSoon placeholder with a backups view.** Caller: sidebar "Backup" `src/views/MainApp.svelte:271`. Needs: a view and TS SDK methods over the served `/api/v1/backups` routes (`routes.go:774-779`). Row: #2580.
-3. **Connection view: replace the ComingSoon placeholder with a connection-settings view.** Caller: sidebar "Connection" `src/views/MainApp.svelte:277`. Needs: a client-side view over the SDK's transport/address settings; no server route. Row: #2581.
+3. **Connection view: replace the ComingSoon placeholder with a connection-settings view.** Row: done in #2581. Capability gating is #2576.
 4. **Ceremony view: explain the pre-init state without a 503 round trip.** Caller: `CeremonyView.svelte:87`. Needs: nothing server-side; the 503 before `quicbaasd init` is by design. Record only. Row: record only (by design).
 5. **Deploy dialog: hide or explain Deploy when the transport is not Wails.** Caller: `DeployFleetNodeDialog.svelte:150`. Needs: a UI-side transport check (capability gating, #2576); no server route. Row: #2576.
 6. **Sessions: explain account rotation when the server has no rotation service.** Caller: `SessionDetail.svelte:173`. Needs: the view to show the 501 as "not configured" (capability gating, #2576). Row: #2576.

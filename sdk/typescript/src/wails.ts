@@ -341,8 +341,15 @@ class WailsConnectionClient implements ConnectionClient {
   private _address = '';
   private _transport = 'wails';
 
-  async connect(address: string, _transport?: string, _tenantID?: string): Promise<void> {
-    await connectionBinding().Connect(address);
+  async connect(address: string, transport = 'grpc', tenantID = ''): Promise<void> {
+    try {
+      await connectionBinding().Connect(address, transport, tenantID);
+    } catch (error) {
+      // The binding disconnects the previous client before opening a new one.
+      this._address = '';
+      this._connected = false;
+      throw error;
+    }
     this._address = address;
     this._connected = true;
   }

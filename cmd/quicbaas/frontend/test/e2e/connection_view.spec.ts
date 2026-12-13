@@ -1,43 +1,45 @@
 /**
- * connection_view.spec.ts
- *
- * Settings > Connection: the read-only view shows the REST transport and the
- * page origin (the daemon serving the UI), offers no address input or Apply
- * button, and its sidebar entry is no longer marked "soon".
- *
- * Runs in the chromium-no-backend project (daemon at QUICBAAS_UI_URL).
+ * Settings > Connection, using the authenticated browser and real daemon
+ * from the chromium-no-backend project's setup.
  */
+import { test, expect } from '@playwright/test';
 
-import { test, expect, type Page } from '@playwright/test';
+test('opens Connection from the sidebar and validates a daemon address', async ({ page }) => {
+  await page.goto('/ui/');
+  const connection = page.locator('aside nav').getByRole('button', { name: 'Connection', exact: true });
+  await connection.click();
+  await expect(connection).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('heading', { name: 'Connection', exact: true })).toBeVisible();
 
-test.use({ ignoreHTTPSErrors: true });
+  const { origin } = new URL(page.url());
+  const address = page.getByRole('textbox', { name: 'Daemon address' });
+  await expect(page.getByTestId('connection-address')).toHaveText(origin);
+  await expect(page.getByTestId('connection-transport')).toHaveText('rest');
+  await expect(address).toHaveValue(origin);
 
-async function navigateTo(page: Page, hash: string): Promise<void> {
-  await page.goto('/ui/', { waitUntil: 'networkidle' });
-  await page.evaluate((h: string) => { window.location.hash = h; }, hash);
-  await page.waitForLoadState('networkidle');
-}
+  await address.fill('https://daemon.example/api/v1');
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(page.getByRole('alert')).toContainText('HTTP or HTTPS origin');
+  await expect(page).toHaveURL(`${origin}/ui/#/connection`);
+});
 
-test.describe('Connection view', () => {
-  test('shows the current transport and the page origin', async ({ page }) => {
-    await navigateTo(page, '#/connection');
-    await expect(page.getByRole('heading', { name: 'Connection' })).toBeVisible({ timeout: 8_000 });
+test('opens the destination daemon UI with a fresh origin', async ({ page }) => {
+  await page.goto('/ui/#/connection');
+  const destination = new URL(page.url());
+  const isLoopback = ['localhost', '127.0.0.1'].includes(destination.hostname);
+  destination.hostname = isLoopback
+    ? (destination.hostname === 'localhost' ? '127.0.0.1' : 'localhost')
+    : 'quicbaas-connection-test.invalid';
 
-    const origin = await page.evaluate(() => window.location.origin);
-    await expect(page.getByTestId('connection-address')).toHaveText(origin);
-    await expect(page.getByTestId('connection-transport')).toHaveText('rest');
-  });
-
-  test('offers no address input and no Apply button', async ({ page }) => {
-    await navigateTo(page, '#/connection');
-    await expect(page.getByRole('heading', { name: 'Connection' })).toBeVisible({ timeout: 8_000 });
-    await expect(page.locator('#connection-address')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Apply' })).toHaveCount(0);
-  });
-
-  test('the Connection sidebar item has no "soon" badge', async ({ page }) => {
-    await page.goto('/ui/', { waitUntil: 'networkidle' });
-    const btn = page.locator('aside nav button', { hasText: 'Connection' }).first();
-    await expect(btn.locator('.badge', { hasText: 'soon' })).toHaveCount(0);
-  });
+  await page.getByRole('textbox', { name: 'Daemon address' }).fill(destination.origin);
+  destination.hash = '';
+  const navigation = page.waitForRequest(request =>
+    request.isNavigationRequest() && request.url() === destination.href,
+  );
+  await page.getByRole('button', { name: 'Apply' }).click({ noWaitAfter: true });
+  const request = await navigation;
+  expect((await request.allHeaders()).authorization).toBeUndefined();
+  if (isLoopback) {
+    await expect(page).toHaveURL(`${destination.origin}/ui/#/login`);
+  }
 });
