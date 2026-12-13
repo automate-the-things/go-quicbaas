@@ -16,7 +16,7 @@ served by the `/api/v1/projects/` pattern. This applies to projects,
 agent-accounts, tenants, users, roles, policies, kms/deks, secrets,
 vector/namespaces and objects.
 
-## Counts
+## Original audit counts
 
 Each count was taken with Serena `search_for_pattern` on
 `cmd/quicbaas/frontend/src` (multiline off) unless stated.
@@ -25,7 +25,7 @@ Each count was taken with Serena `search_for_pattern` on
 |---|---|---|---|
 | Routed views | 40 | 39 | `\{#if \|\{:else if ` with `routerStore.name ===` on `src/views/MainApp.svelte`; see [Routed views](#routed-views) |
 | Sidebar entries | 38 | 40 | `implemented:` over the nav list `src/views/MainApp.svelte:196-278` |
-| …of which `implemented: false` | 2 | 3 | same; backup :271, connection :277 (nodes :270 is now `implemented: true`) |
+| …of which `implemented: false` | 2 | 3 | same; Backup and Connection were placeholders at the time of the audit |
 | SDK call sites | 273 (255 via `getSDKClient`, 18 via standalone clients) | ~240 | see below |
 | Distinct SDK methods | 219 | 192 | hand count of the distinct `family.method` names in the [SDK calls](#sdk-calls) tables; a name is counted once per family (`orchestrator.listJobs` and `scheduler.listJobs` are two), and `…Page` variants count separately |
 | Client families used | 30 (26 via `getSDKClient` + barrier, ceremony, tenantBarrier, bootstrap) | 26 | family names from the call-site pattern; `Client` interface `sdk/typescript/src/interfaces.ts:1333-1430` has 30 families, `RestClient` adds `bootstrap` (`rest.ts:5368`) |
@@ -51,8 +51,8 @@ TenantBarrierView (8) and BootstrapView (4).
 Where mine differ from the issue:
 
 - **Sidebar 38, not 40.** The nav list (`MainApp.svelte:196-278`) has 38
-  entries, each with one `implemented:` flag. The issue's 3 placeholders are
-  now 2: the Nodes entry became a view.
+  entries, each with one `implemented:` flag. The Nodes entry had already
+  become a view by the time of the audit.
 - **Routed views 40, not 39.** The Nodes view (`NodesView`) was added by #2685
   after the issue was written.
 - **Call sites 273, not ~240.** The issue's figure left out the standalone
@@ -130,6 +130,7 @@ the Wails client. Sidebar ids map to routes through `routeToViewID`
 | 38 | accounts | `AccountsView` (`src/views/orchestrator/AccountsView.svelte`) | accounts | served | refuses (accounts) |
 | 39 | cluster | `ClusterDashboard` (`src/views/cluster/ClusterDashboard.svelte`) | cluster | served | refuses (cluster) |
 | 40 | nodes | `NodesView` (`src/views/cluster/NodesView.svelte`) | nodes | served | refuses (cluster) |
+| 41 | connection | `ConnectionView` (`src/views/settings/ConnectionView.svelte`) | connection | client-local, read-only (REST and page origin) | client-local, read-only (Wails IPC) |
 
 ## Raw fetch calls
 
@@ -143,10 +144,12 @@ the Wails client. Sidebar ids map to routes through `routeToViewID`
 
 ## Sidebar placeholders
 
+The table preserves the Backup finding from the original audit. The Connection
+entry now opens `ConnectionView` (#3113), listed under [Routed views](#routed-views).
+
 | Control (file:line) | SDK / path | Route | Registered | Status |
 |---|---|---|---|---|
 | Sidebar "Backup" `src/views/MainApp.svelte:271` → `ComingSoon` | none | backups exist at `routes.go:774-779` (`/api/v1/backups`) but no view calls them | — | ui-placeholder; follow-up row #2580 |
-| Sidebar "Connection" `src/views/MainApp.svelte:277` → `ComingSoon` | none | none (connection settings are client-local) | — | ui-placeholder; follow-up row #2581 (draft PR #2917) |
 
 Resolved: the sidebar "Nodes" entry (`src/views/MainApp.svelte:270`) is no
 longer a placeholder; it is now `NodesView` (#2685, row #2579), served (see
@@ -425,7 +428,7 @@ Each follow-up names its row.
 
 1. **Nodes view: replace the ComingSoon placeholder with a cluster-nodes view.** Caller: sidebar "Nodes" `src/views/MainApp.svelte:270`. Needs: a view over the served `/api/v1/cluster/nodes` routes (`routes.go:355-358`); capability gating is #2576. Row: done: #2579, fixed by #2685.
 2. **Backup view: replace the ComingSoon placeholder with a backups view.** Caller: sidebar "Backup" `src/views/MainApp.svelte:271`. Needs: a view and TS SDK methods over the served `/api/v1/backups` routes (`routes.go:774-779`). Row: #2580.
-3. **Connection view: replace the ComingSoon placeholder with a connection-settings view.** Caller: sidebar "Connection" `src/views/MainApp.svelte:277`. Needs: a client-side view over the SDK's transport/address settings; no server route. Row: #2581.
+3. **Connection view: allow editing transport and address.** PR #3113 replaced the sidebar placeholder with `ConnectionView` at `#/connection`. It displays the active SDK transport and daemon address when available, and `test/e2e/connection_view.spec.ts` covers the read-only view. The browser SDK uses REST at the page origin, and Wails uses in-process IPC. Editing remains open in #2581. The [issue plan](../../../docs/plans/2581.md) records the transport decision and the need for CORS before authentication on the unified listener for in-place cross-origin connections.
 4. **Ceremony view: explain the pre-init state without a 503 round trip.** Caller: `CeremonyView.svelte:87`. Needs: nothing server-side; the 503 before `quicbaasd init` is by design. Record only. Row: record only (by design).
 5. **Deploy dialog: hide or explain Deploy when the transport is not Wails.** Caller: `DeployFleetNodeDialog.svelte:150`. Needs: a UI-side transport check (capability gating, #2576); no server route. Row: #2576.
 6. **Sessions: explain account rotation when the server has no rotation service.** Caller: `SessionDetail.svelte:173`. Needs: the view to show the 501 as "not configured" (capability gating, #2576). Row: #2576.
