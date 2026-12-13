@@ -317,7 +317,7 @@ func (a qrdbTenantTokenAuthorizer) Authorize(_ context.Context, token, requiredP
 // through the server's own gRPC interceptor chain with the authorization gate
 // installed and no tenant injected, creates the named prefix-isolated
 // tenants, and returns a qrdb SDK client connected to it.
-func qrdbUnixAuthedDataServer(t *testing.T, tokens qrdbTenantTokenAuthorizer, tenants ...string) (context.Context, *qrdbsdk.Client) {
+func qrdbUnixAuthedDataServer(t *testing.T, tokens grpcapi.GRPCValidatorAuthorizer, tenants ...string) (context.Context, *qrdbsdk.Client) {
 	t.Helper()
 	srv := withTempServer(t)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "initStandaloneQRDBNode")
