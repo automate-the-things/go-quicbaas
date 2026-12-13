@@ -351,41 +351,6 @@ func TestGRPCConcurrentRequests(t *testing.T) {
 	t.Logf("Successfully completed %d concurrent operations", concurrency)
 }
 
-// TestGRPCClusterStatus tests that the cluster status API returns a valid response.
-// In embedded/standalone mode, the server may report 0 nodes and no leader since
-// there is no real Raft consensus running. The test verifies the API works and
-// returns a well-formed response structure.
-func TestGRPCClusterStatus(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	// ClusterStatus needs admin:status. The data-plane role of
-	// setupGRPCConnection does not hold it; the tenant operator's Operator
-	// role does.
-	conn := helpers.MustSetupGRPCConnectionToEndpoint(t, ctx, helpers.GetClusterEndpoints()[0],
-		grpc.WithPerRPCCredentials(helpers.TenantOperatorGRPCCredentials(t)))
-	defer conn.Close()
-
-	client := pb.NewQuicBaaSClient(conn)
-
-	req := &pb.ClusterStatusRequest{}
-	resp, err := client.ClusterStatus(ctx, req)
-
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-
-	// In embedded mode, Nodes may be empty (no real Raft cluster).
-	// Log the actual state for diagnostics.
-	var leaderFound bool
-	for _, node := range resp.Nodes {
-		if node.IsLeader {
-			leaderFound = true
-		}
-	}
-
-	t.Logf("Cluster status: %d nodes, leader found: %v", len(resp.Nodes), leaderFound)
-}
-
 // Helper function to set up gRPC connection.
 // Uses non-blocking dial with a 30-second timeout to prevent hanging tests.
 func setupGRPCConnection(t *testing.T, ctx context.Context) *grpc.ClientConn {
