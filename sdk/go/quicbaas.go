@@ -18,6 +18,7 @@ import (
 	stderrors "errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/spend"
 
@@ -84,6 +85,9 @@ type Client interface {
 	AI() AIService
 	BarrierCeremonyMgmt() BarrierCeremonyService
 	TenantMgmtService() TenantService
+
+	// Compute operations: the OCI image registry (Compute().Images())
+	Compute() ComputeService
 
 	// Core data operations (backward compatible)
 	KV() KVClient
@@ -158,6 +162,12 @@ type Client interface {
 	TenantMgmt() (QRDBTenantClient, error)
 	CustodianGroup() (QRDBCustodianGroupClient, error)
 	Share() (QRDBShareClient, error)
+
+	// go-qrdb's membership constructors and rebalance service (SPEC row
+	// `cluster`, #1649), over the lazily built qrdb sub-client. Membership
+	// reads and replica changes: ClusterMgmt().QRDBCluster().
+	QRDBMembership() (QRDBMembershipClient, error)
+	QRDBRebalance() (QRDBRebalanceClient, error)
 
 	// Registry returns the service registry client: lease-based
 	// service-instance endpoints (register, renew, deregister, resolve,
@@ -475,6 +485,9 @@ const (
 	KeyUsageVerify  = kms.KeyUsageVerify
 	KeyUsageWrap    = kms.KeyUsageWrap
 	KeyUsageUnwrap  = kms.KeyUsageUnwrap
+
+	KeyUsageGenerateMAC = kms.KeyUsageGenerateMAC
+	KeyUsageVerifyMAC   = kms.KeyUsageVerifyMAC
 )
 
 // KMS extended type aliases
@@ -1767,6 +1780,15 @@ type client struct {
 	acmeTransportCached      Transport
 	acmeTransportErr         error
 
+	// OCI registry client for Compute().Images() (lazily initialized).
+	imagesOnce   sync.Once
+	imagesClient *ImagesClient
+	imagesErr    error
+	// imagesClosed is set by Close. images() then fails, and the transport
+	// guard makes an *ImagesClient obtained before Close fail every request
+	// instead of sending it.
+	imagesClosed atomic.Bool
+
 	// M10 — extended security service (lazily initialized).
 	securityOnce sync.Once
 	security     *securityService
@@ -2068,6 +2090,15 @@ func (c *client) Close() error {
 	if c.transport != nil {
 		terr = c.transport.Close()
 	}
+
+	// The image-registry client sends over this client's transport, which
+	// Close has closed above. As with qrdb, running the Once waits for an
+	// initialization in progress and makes any later Images() call fail.
+	// Setting imagesClosed first disables a client that was already built.
+	c.imagesClosed.Store(true)
+	c.imagesOnce.Do(func() {
+		c.imagesErr = errImagesClientClosed()
+	})
 	return stderrors.Join(terr, c.closeQRDB())
 }
 

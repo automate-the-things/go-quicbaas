@@ -1,7 +1,7 @@
 # The repository's toolchain pins, the only copy; the Makefile, the devcontainer and the worker image read them.
 
 # The Go toolchain the projects this factory builds pin in their go.mod.
-GO_VERSION := 1.27.4
+GO_VERSION := 1.27.5
 
 # golangci-lint pin. Held at v2.14.0: v2.15.0's errcheck reports discarded
 # error-channel receives the tree has not been swept for; bump with that sweep.
@@ -21,13 +21,13 @@ GOVULNCHECK_VERSION := v1.10.0
 SERENA_VERSION := v2.1.0
 GOPLS_VERSION := v0.24.0
 # Dependency floors for the Go tools the worker image ships, so `trivy image` finds no fixable CVE in them.
-GO_TOOL_DEPENDENCY_FLOORS := golang.org/x/mod@v0.43.0 golang.org/x/net@v0.63.0 golang.org/x/text@v0.44.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0
+GO_TOOL_DEPENDENCY_FLOORS := github.com/klauspost/compress@v1.20.5 golang.org/x/crypto@v0.60.0 golang.org/x/mod@v0.43.0 golang.org/x/net@v0.63.0 golang.org/x/text@v0.44.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0
 # trivy, which `make security` ends with.
 TRIVY_VERSION := v0.77.0
 TRIVY_SHA256_X86_64 := c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
 TRIVY_SHA256_AARCH64 := fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 # The devcontainer base image by multi-arch index digest; change it with GO_VERSION.
-GO_IMAGE_DIGEST := sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9
+GO_IMAGE_DIGEST := sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
 # Workflow linting: actionlint skips every SC rule without shellcheck; the shellcheck SHA-256s change with its version.
 ACTIONLINT_VERSION := v1.7.12
 # Held at v0.11.0: v0.12.0 adds SC2337 (grep -q in a pipe under pipefail), which
@@ -46,6 +46,9 @@ OPENCODE_SHA256_AARCH64 := dabc62db332545a43a8fa176fefd99294527ddf44d882772a6a9b
 GH_VERSION := v2.106.1
 GH_SHA256_X86_64 := 1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
 GH_SHA256_AARCH64 := b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024
+# gitleaks, the credential scanner the worker image carries for the ai-native diff guard; the version CI runs.
+# The image builds it from source with GO_TOOL_DEPENDENCY_FLOORS: the release binaries link vulnerable modules.
+GITLEAKS_VERSION := v8.30.1
 # protoc, so a project with .proto files regenerates code inside the worker image.
 PROTOC_VERSION := 36.2
 PROTOC_SHA256_X86_64 := 121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278
@@ -56,13 +59,11 @@ PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 # Dependency floors for Serena's Python tool environment, applied through `uv tool install --overrides`.
 SERENA_DEPENDENCY_FLOORS := filelock>=4.2.1
 
-# Node.js, for the claude and codex CLIs, the npm-built language servers and frontend builds.
+# Node.js, for the agent CLIs and the npm-installed language servers; npm itself is a build tool, removed from the image.
 NODE_VERSION := v26.14.0
 NODE_SHA256_X86_64 := 9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 NODE_SHA256_AARCH64 := 99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
 NPM_VERSION := 12.2.3
-# Optional floors for packages npm bundles; empty when absent.
-NPM_BUNDLED_DEPENDENCY_FLOORS := tar@7.5.24=sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==
 UV_VERSION := 0.13.13
 UV_SHA256_X86_64 := f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
 UV_SHA256_AARCH64 := 0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e

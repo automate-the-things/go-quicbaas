@@ -516,8 +516,21 @@ func TestInitSignCSR_HappyPath(t *testing.T) {
 	csrPath := filepath.Join(dir, "alice.csr")
 	require.NoError(t, os.WriteFile(csrPath, []byte("-----BEGIN CERTIFICATE REQUEST-----\nx\n-----END CERTIFICATE REQUEST-----\n"), 0o600))
 
-	fc := &fakeCeremonyClient{}
+	called := false
+	fc := &fakeCeremonyClient{
+		signCSRFunc: func(ctx context.Context, _ *qrdbtransport.SignCSRInitRequest) (*qrdbtransport.SignCSRInitResponse, error) {
+			// The SO PIN travels only in the request's SOPin; the
+			// transport scopes it to the ceremony call, so the outer
+			// ctx must not carry it.
+			_, ok, err := qrdbtransport.SOPINFromContext(ctx)
+			assert.NoError(t, err)
+			assert.False(t, ok, "the SO PIN must not be bound to the outer call context")
+			called = true
+			return &qrdbtransport.SignCSRInitResponse{CertPEM: "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n"}, nil
+		},
+	}
 	defer withFakeCeremony(fc)()
+	t.Cleanup(func() { assert.True(t, called, "signCSRFunc must run") })
 
 	cmd := newInitSignCSRCommand()
 	cmd.SetArgs([]string{
