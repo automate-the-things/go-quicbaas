@@ -2063,7 +2063,11 @@ func (s *Server) startService() error {
 		// gRPC barrier/ceremony adapters and REST /api/v1/init/* routes can
 		// resolve the barrier and ceremony service without re-building the
 		// stack.
-		if svcs := node.Services(); svcs != nil && svcs.Barrier != nil {
+		// go-qrdb sets a Barrier service on a seal-disabled node too, so the
+		// seal layer is taken only when this node was built sealed; a
+		// seal-disabled boot falls through to the data-plane barrier.
+		sealOn := s.nodeSealEnabled || (s.config != nil && s.config.Seal.Enabled)
+		if svcs := node.Services(); sealOn && svcs != nil && svcs.Barrier != nil {
 			s.ceremonyServices = &CeremonyServices{
 				Barrier:    svcs.Barrier,
 				Credential: svcs.Credential,
@@ -2072,9 +2076,9 @@ func (s *Server) startService() error {
 			s.publishBarrierServicer(svcs.Barrier)
 			s.logger.Info("Node barrier/ceremony/credential services wired from qrdb node")
 		} else {
-			// Seal is disabled: the node exposes no seal-layer services and
-			// its embedded transport carries no Barrier/Ceremony/Credential
-			// servicers (qrdb wires them only when cfg.Seal.Enabled). Build
+			// Seal is disabled: the node's seal-layer services, if any, are a
+			// seal-disabled barrier this boot does not serve, and its embedded
+			// transport carries no Ceremony/Credential servicers. Build
 			// the bootstrap ceremony stack (manual credential + ceremony
 			// service) plus an in-process qrdb SDK client over it so every
 			// transport — REST, gRPC, QUIC, MCP, Unix, and the SDK embedded

@@ -773,6 +773,12 @@ type Server struct {
 	// closed independently.
 	sealTPM2Backend *xkmssdk.TPM2Backend
 
+	// nodeSealEnabled records whether the qrdb node was built with its seal
+	// layer enabled: the config's seal.enabled, or the init marker's barrier
+	// strategy (buildQRDBConfig). go-qrdb sets a Barrier service on every
+	// node, seal-disabled ones included, so the node's services cannot tell.
+	nodeSealEnabled bool
+
 	// Service facade - used by all API servers
 	quicBaaSService service.QuicBaaS
 
