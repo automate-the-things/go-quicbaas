@@ -5173,6 +5173,7 @@ jobs:
   # success only when every shard succeeded. trivy fs and fips are in
   # nightly.yml (v1.9, devops.md §8a: the alpha regime).
   ci-gate:
+    # Revert Red Main checks this job's push status on the merge's parent.
     name: CI Gate
     # v1.43: GitHub-hosted, like every job but the unit split; it needs no
     # Docker.
