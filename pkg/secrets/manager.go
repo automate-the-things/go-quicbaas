@@ -17,6 +17,7 @@ package secrets
 import (
 	"context"
 	stderrors "errors"
+	"strconv"
 	"sync"
 	"time"
 
@@ -205,7 +206,45 @@ func (m *Manager) StoreVersion(ctx context.Context, path string, data map[string
 	if err := validateStoreArgs(ctx, "Manager.StoreVersion", path, data); err != nil {
 		return 0, err
 	}
+	release, err := m.acquireWriteLock(ctx, path)
+	if err != nil {
+		return 0, &errors.QBError{Code: errors.ErrUnavailable, Op: "Manager.StoreVersion", Err: err}
+	}
+	defer release()
+	return m.storeVersionLocked(ctx, path, data, metadata)
+}
 
+// StoreVersionIfCurrent stores a new version of path only while the
+// secret's current version is still expected, the version the caller read
+// its payload and metadata from. A versioned write that committed after
+// that read fails the call with ErrVersionConflict (code Conflict) instead
+// of being overwritten by the caller's stale payload. The check and the
+// store run under the per-path write lock every StoreVersion takes, so no
+// versioned write through a Manager sharing the lock can land between them.
+func (m *Manager) StoreVersionIfCurrent(ctx context.Context, path string, expected int, data map[string][]byte, metadata map[string]string) (int, error) {
+	const op = "Manager.StoreVersionIfCurrent"
+	if err := validateStoreArgs(ctx, op, path, data); err != nil {
+		return 0, err
+	}
+	release, err := m.acquireWriteLock(ctx, path)
+	if err != nil {
+		return 0, &errors.QBError{Code: errors.ErrUnavailable, Op: op, Err: err}
+	}
+	defer release()
+
+	_, current, err := m.Get(ctx, path)
+	if err != nil {
+		return 0, err
+	}
+	if current["version"] != strconv.Itoa(expected) {
+		return 0, &errors.QBError{Code: errors.ErrConflict, Op: op, Err: ErrVersionConflict}
+	}
+	return m.storeVersionLocked(ctx, path, data, metadata)
+}
+
+// storeVersionLocked is StoreVersion's write, run with the path's write
+// lock held.
+func (m *Manager) storeVersionLocked(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) (int, error) {
 	backend, ok := m.backend.(VersionedBackend)
 	if !ok {
 		return 0, &errors.QBError{
@@ -907,6 +946,34 @@ func (m *Manager) acquireEnsureLock(ctx context.Context, path string) (func(), e
 // path in the process-local ensureMu map, creating one on first use.
 // Each unique path gets its own mutex so EnsureSecret calls for
 // unrelated paths do not block each other.
+// acquireWriteLock obtains the per-path lock that serializes versioned
+// writes (StoreVersion, StoreVersionIfCurrent). Like acquireEnsureLock it
+// prefers the distributed Locker and falls back to a process-local mutex;
+// its keys never collide with EnsureSecret's, which writes under its own
+// lock.
+func (m *Manager) acquireWriteLock(ctx context.Context, path string) (func(), error) {
+	if m.locker != nil {
+		lockKey := "secrets/write/" + path
+		acquired, err := m.locker.Lock(ctx, qrdbsdk.LockOptions{
+			Key: lockKey,
+			TTL: ensureLockTTL,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return func() {
+			if unlockErr := m.locker.Unlock(context.Background(), lockKey, acquired.FencingToken); unlockErr != nil && m.logger != nil {
+				m.logger.WithField("path", path).
+					WithField("error", unlockErr.Error()).
+					Warn("StoreVersion: failed to release distributed write lock")
+			}
+		}, nil
+	}
+	mu := m.processLocalMutexFor("write\x00" + path)
+	mu.Lock()
+	return func() { mu.Unlock() }, nil
+}
+
 func (m *Manager) processLocalMutexFor(path string) *sync.Mutex {
 	if v, ok := m.ensureMu.Load(path); ok {
 		mu, ok := v.(*sync.Mutex)

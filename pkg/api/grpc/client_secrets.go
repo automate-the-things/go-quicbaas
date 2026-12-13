@@ -18,6 +18,7 @@ import (
 	"time"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -248,7 +249,7 @@ func (c *Client) SetRotationPolicy(ctx context.Context, req *service.SetRotation
 		}
 	}
 
-	policy, err := convertSecretRotationPolicy(req.Policy)
+	policy, err := clientSecretRotationPolicy(req.Policy)
 	if err != nil {
 		return nil, err
 	}
@@ -293,6 +294,36 @@ func (c *Client) GetRotationPolicy(ctx context.Context, req *service.GetRotation
 		SecretID:  pbResp.SecretId,
 		Policy:    convertProtoSecretRotationPolicy(pbResp.Policy),
 		Timestamp: time.Unix(pbResp.Timestamp, 0),
+	}, nil
+}
+
+
+// clientSecretRotationPolicy converts a caller's rotation policy to its
+// wire form. The wire carries whole seconds and an int32 retention count,
+// so an interval with a fractional second, a negative interval, or a count
+// outside int32 is the caller's input error, refused before the RPC rather
+// than stored as a different policy.
+func clientSecretRotationPolicy(policy *service.SecretRotationPolicy) (*pb.SecretRotationPolicy, error) {
+	if policy == nil {
+		return nil, nil
+	}
+	if policy.Interval < 0 || policy.Interval%time.Second != 0 {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "Client.SetRotationPolicy",
+			Err:  &api.InvalidInputError{Message: "rotation interval must be a non-negative whole number of seconds"},
+		}
+	}
+	retainVersions, err := clientInt32("retain_versions", policy.RetainVersions)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.SecretRotationPolicy{
+		Enabled:         policy.Enabled,
+		IntervalSeconds: int64(policy.Interval / time.Second),
+		NextRotation:    policy.NextRotation.Unix(),
+		RetainVersions:  retainVersions,
+		RotationLambda:  policy.RotationLambda,
 	}, nil
 }
 
