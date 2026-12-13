@@ -171,11 +171,11 @@ func newRelayHarness(t *testing.T) *relayHarness {
 			Kind: orchestration.FleetNodeKindDaemon, Status: orchestration.FleetNodeStatusRunning,
 			Capabilities: []string{"acp", orchestration.FleetNodeTraitSigningRelay},
 		},
-		Backend:      "acp",
-		Logger:       &testLogger{t: t},
-		ConnDialer:   h.dial,
-		SigningTrait: func() string { return orchestration.SigningAgentTrait("0123456789abcdef0123456789abcdef") },
-		SigningAudit: h.audit,
+		Backend:           "acp",
+		Logger:            &testLogger{t: t},
+		InProcessListener: h.listener,
+		SigningTrait:      func() string { return orchestration.SigningAgentTrait("0123456789abcdef0123456789abcdef") },
+		SigningAudit:      h.audit,
 	})
 	if err != nil {
 		t.Fatal(err)
