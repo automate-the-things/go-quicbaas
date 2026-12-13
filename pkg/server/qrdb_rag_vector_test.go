@@ -554,6 +554,11 @@ func (f *fakeRAGVectors) DeleteVectors(_ context.Context, _ string, ids []uint64
 	return nil
 }
 
+// DeleteVector implements qrdbrag.VectorStore; a missing ID is not an error.
+func (f *fakeRAGVectors) DeleteVector(ctx context.Context, namespace string, id uint64) error {
+	return f.DeleteVectors(ctx, namespace, []uint64{id})
+}
+
 func (f *fakeRAGVectors) UpsertVector(ctx context.Context, req *qrdbrag.UpsertVecRequest) (*qrdbrag.UpsertVecResponse, error) {
 	if f.upsertHook != nil {
 		f.upsertHook(ctx, req.ID)
@@ -1543,4 +1548,26 @@ func TestQRDBRAG_ColonInIDsIsRefused(t *testing.T) {
 		require.ErrorAs(t, err, &del, "delete %q/%q", tc.namespace, tc.docID)
 		require.ErrorAs(t, del.Cause, &invalid, "delete %q/%q", tc.namespace, tc.docID)
 	}
+}
+
+
+// TestQRDBRAG_RemoveChunksKeepsTheDocumentRecord: go-qrdb v0.58.7's delete
+// calls RemoveChunks first and removes the document record itself, so
+// RemoveChunks removes every chunk key and vector but leaves the record, and
+// a second call (the retry) finds nothing more to remove.
+func TestQRDBRAG_RemoveChunksKeepsTheDocumentRecord(t *testing.T) {
+	svc, vec, kv := qrdbRAGTestStores()
+	qrdbRAGTestIngest(t, svc, qrdbRAGTwoParagraphs)
+	require.NotEmpty(t, qrdbRAGTestVectorIDs(vec))
+	ing := &qrdbRAGIngestor{kv: kv, vectors: vec, locks: &qrdbRAGDocLocks{}}
+
+	for range 2 {
+		require.NoError(t, ing.RemoveChunks(context.Background(), "docs", "doc-1"))
+		assert.Empty(t, qrdbRAGTestKeys(kv, qrdbRAGChunkKey("docs", "doc-1", 0)))
+		assert.Empty(t, qrdbRAGTestKeys(kv, qrdbRAGChunkKey("docs", "doc-1", 1)))
+		assert.Empty(t, qrdbRAGTestVectorIDs(vec))
+		assert.NotEmpty(t, qrdbRAGTestKeys(kv, qrdbRAGDocMetaKey("docs", "doc-1")), "the document record stays")
+	}
+	var invalid *qrdbRAGInvalidIDError
+	require.ErrorAs(t, ing.RemoveChunks(context.Background(), "docs", "a:b"), &invalid)
 }

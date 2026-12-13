@@ -1240,7 +1240,6 @@ func (a *qrdbRAGIngestor) ingest(ctx context.Context, req *qrdbservice.IngestDoc
 	}, nil
 }
 
-
 // RemoveChunks removes every chunk vector and chunk key the document's write
 // journal records, and what is stored under its key prefix, but leaves the
 // document record (and its journal entry): go-qrdb's service removes that
