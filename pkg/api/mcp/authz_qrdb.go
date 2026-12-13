@@ -257,19 +257,22 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_orchestrator_cost_settings_set": toolPerm(quicbaaspermission.CostSettingsWrite),
 	// The tenant AI agent catalog, mirroring /api/v1/agents and
 	// /api/v1/agent-pools: reads agents:read, every change agents:write.
-	"quicbaas_agents_list":         toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agents_get":          toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agents_used_by":      toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agents_create":       toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agents_update":       toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agents_delete":       toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agent_pools_list":    toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agent_pools_get":     toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agent_pools_used_by": toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agent_pools_create":  toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agent_pools_update":  toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agent_pools_delete":  toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_orchestrator_close":  {"orchestrator", "close"},
+	// Signed policy documents of the caller's own tenant.
+	"quicbaas_policy_documents_get": toolPerm(quicbaaspermission.PolicyDocumentsRead),
+	"quicbaas_policy_documents_put": toolPerm(quicbaaspermission.PolicyDocumentsWrite),
+	"quicbaas_agents_list":          toolPerm(quicbaaspermission.AgentsRead),
+	"quicbaas_agents_get":           toolPerm(quicbaaspermission.AgentsRead),
+	"quicbaas_agents_used_by":       toolPerm(quicbaaspermission.AgentsRead),
+	"quicbaas_agents_create":        toolPerm(quicbaaspermission.AgentsWrite),
+	"quicbaas_agents_update":        toolPerm(quicbaaspermission.AgentsWrite),
+	"quicbaas_agents_delete":        toolPerm(quicbaaspermission.AgentsWrite),
+	"quicbaas_agent_pools_list":     toolPerm(quicbaaspermission.AgentsRead),
+	"quicbaas_agent_pools_get":      toolPerm(quicbaaspermission.AgentsRead),
+	"quicbaas_agent_pools_used_by":  toolPerm(quicbaaspermission.AgentsRead),
+	"quicbaas_agent_pools_create":   toolPerm(quicbaaspermission.AgentsWrite),
+	"quicbaas_agent_pools_update":   toolPerm(quicbaaspermission.AgentsWrite),
+	"quicbaas_agent_pools_delete":   toolPerm(quicbaaspermission.AgentsWrite),
+	"quicbaas_orchestrator_close":   {"orchestrator", "close"},
 	// Rotation closes the session's agent process and reconstitutes it against
 	// a newly selected pooled credential — a spawn's authority, not a close's.
 	// Mirrors the gRPC canon (RotateSessionAccount), the REST PEP rule
@@ -640,8 +643,8 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_crypto_datakey_wrapped": {"keys", "wrap"},
 	"quicbaas_crypto_random":          {"keys", "derive"},
 
-	// Per-path DEK management -> keys, taken from the
-	// quicbaas.kms.v1.DEKManagement gRPC block verbatim.
+	// Per-path DEK management -> keys. The tools stay served while the REST
+	// "/api/v1/kms/deks/" routes (pkg/api/rest/routes.go) do.
 	"quicbaas_dek_create":                    {"keys", "create"},
 	"quicbaas_dek_get":                       {"keys", "get"},
 	"quicbaas_dek_status":                    {"keys", "get"},

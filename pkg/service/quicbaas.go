@@ -49,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/registry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	schedulerhandlers "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers"
@@ -195,6 +196,7 @@ type quicBaaS struct {
 	agentService              orchestration.AgentService
 	sdlcService               *SDLCService
 	promptService             atomic.Pointer[PromptService]
+	policyDocumentService     atomic.Pointer[policyDocumentsHolder]
 	messagingService          messaging.Service
 	databaseService           DatabaseService
 	schedulerEngine           interfaces.SchedulerEngine
@@ -268,6 +270,24 @@ func isNilInterface(v interface{}) bool {
 		return rv.IsNil()
 	}
 	return false
+}
+
+// ErrMeasuredLaunchWithVerifier is returned when a service is built with
+// both WithMeasuredLaunch and WithAttestationVerifier. The measured-launch
+// runtime admits launches through the in-tree host appraiser, which reads
+// the in-tree AttestationStore, while the public Verifier verbs write to
+// the injected verifier: a revocation made through the verifier would not
+// be honoured at admission, so the combination is refused.
+var ErrMeasuredLaunchWithVerifier = stderrors.New("measured launch and an injected attestation verifier are exclusive: launch admission reads the in-tree attestation store")
+
+// checkAttestationVerifierWiring refuses a builder whose launch admission
+// and public Verifier verbs would use different trust stores. A typed-nil
+// verifier counts as none.
+func (b *serviceBuilder) checkAttestationVerifierWiring() error {
+	if b.measuredLaunch != nil && !isNilInterface(b.attestationVerifier) {
+		return ErrMeasuredLaunchWithVerifier
+	}
+	return nil
 }
 
 // newQuicBaaS creates a new QuicBaaS service from the builder.
@@ -586,6 +606,9 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 		if kmsImpl, ok := svc.kmsService.(*kmsServiceImpl); ok {
 			crypto.kmsSvc = kmsImpl
 			crypto.authzEnabled = true
+			// The AEAD limits SetKeySafety configures live in the KMS
+			// service's tracker; Crypto must count against the same one.
+			crypto.safetyTracker = kmsImpl.GetSafetyTracker()
 		}
 	}
 
@@ -620,6 +643,9 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	attestationStore := NewQRDBAttestationStore(func() (*qrdbsdk.Client, error) {
 		return svc.qrdbForShard(attestationShardID)
 	})
+	if err := b.checkAttestationVerifierWiring(); err != nil {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.newQuicBaaS", Err: err}
+	}
 	containerAttestor, measuredRuntime, attestorErr := b.resolveContainerAttestor(attestationStore, logger)
 	if attestorErr != nil {
 		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.newQuicBaaS", Err: attestorErr}
@@ -628,7 +654,8 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// instance: AttestContainer reads the launch bindings it records.
 	svc.measuredLaunchRuntime = measuredRuntime
 	svc.attestationService = NewAttestationService(b.attestationTrustAnchors, containerAttestor,
-		WithAttestationStore(attestationStore))
+		WithAttestationStore(attestationStore),
+		WithAttestationVerifier(b.attestationVerifier))
 
 	// The service registry is always wired. It resolves the platform shard's
 	// qrdb client per call, so a server whose store is not up yet answers
@@ -3151,6 +3178,10 @@ func (b *backupService) RestoreBackup(ctx context.Context, req *RestoreBackupReq
 	// Restore backup using backup manager
 	err := b.svc.backupMgr.RestoreBackup(ctx, req.BackupID, opts)
 	if err != nil {
+		var invalidID *backup.InvalidBackupIDError
+		if stderrors.As(err, &invalidID) {
+			return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.RestoreBackup", Err: err}
+		}
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "service.RestoreBackup",
@@ -3181,6 +3212,10 @@ func (b *backupService) DeleteBackup(ctx context.Context, req *DeleteBackupReque
 	// Delete backup using backup manager
 	err := b.svc.backupMgr.DeleteBackup(ctx, req.BackupID)
 	if err != nil {
+		var invalidID *backup.InvalidBackupIDError
+		if stderrors.As(err, &invalidID) {
+			return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.DeleteBackup", Err: err}
+		}
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "service.DeleteBackup",
@@ -3210,6 +3245,10 @@ func (b *backupService) VerifyBackup(ctx context.Context, req *VerifyBackupReque
 	// Verify backup using backup manager
 	resultRaw, err := b.svc.backupMgr.VerifyBackup(ctx, req.BackupID)
 	if err != nil {
+		var invalidID *backup.InvalidBackupIDError
+		if stderrors.As(err, &invalidID) {
+			return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.VerifyBackup", Err: err}
+		}
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "service.VerifyBackup",
@@ -5416,6 +5455,27 @@ func (s *quicBaaS) Prompts() *PromptService {
 // SetPromptService attaches the prompt service.
 func (s *quicBaaS) SetPromptService(svc *PromptService) {
 	s.promptService.Store(svc)
+}
+
+// policyDocumentsHolder boxes the documents Servicer so an interface value
+// can sit behind an atomic.Pointer.
+type policyDocumentsHolder struct {
+	servicer documents.Servicer
+}
+
+// PolicyDocuments returns the signed policy documents service, or nil when
+// none is mounted. It is not on the QuicBaaS interface: the embedded SDK
+// transport reaches it through an optional interface on the facade.
+func (s *quicBaaS) PolicyDocuments() documents.Servicer {
+	if holder := s.policyDocumentService.Load(); holder != nil {
+		return holder.servicer
+	}
+	return nil
+}
+
+// SetPolicyDocumentService mounts the signed policy documents service.
+func (s *quicBaaS) SetPolicyDocumentService(svc documents.Servicer) {
+	s.policyDocumentService.Store(&policyDocumentsHolder{servicer: svc})
 }
 
 // SetProjectBindingReader wires the SDLC binding store project deletes are
