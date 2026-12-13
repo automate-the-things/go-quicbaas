@@ -3681,7 +3681,22 @@ type sessionEventSubscription struct {
 // end — the server finished the stream, or the caller cancelled ctx — rather
 // than a failure the subscriber must see.
 func streamEnded(ctx context.Context, err error) bool {
-	return ctx.Err() != nil || stderrors.Is(err, io.EOF) || stderrors.Is(err, transport.ErrStreamClosed)
+	if ctx.Err() != nil {
+		return true
+	}
+	var reconnect streamReconnectFailure
+	if stderrors.As(err, &reconnect) && reconnect.StreamReconnectFailed() {
+		return false
+	}
+	return stderrors.Is(err, io.EOF) || stderrors.Is(err, transport.ErrStreamClosed)
+}
+
+// streamReconnectFailure is implemented by a transport error reporting that
+// a dropped stream could not be resumed (the REST transport's
+// SessionStreamReconnectError). Its final cause may be io.EOF, which is still
+// a failure the subscriber must see, not a clean end.
+type streamReconnectFailure interface {
+	StreamReconnectFailed() bool
 }
 
 // fail delivers err as the subscription's last value, unless ctx ends first.
