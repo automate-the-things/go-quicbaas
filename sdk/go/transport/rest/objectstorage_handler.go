@@ -72,14 +72,43 @@ func objectStorageInvalidRequest(method string) error {
 		"invalid request type, expected *objectstorage."+method+"Request")
 }
 
-// objectStorageKeyPath is the object route for key, each path segment
-// escaped.
-func objectStorageKeyPath(key string) string {
+// objectStorageKeyPath is the object route for key on the HTTP method,
+// each path segment escaped. It refuses a key whose route the server
+// dispatches to another handler, so the request never reaches the wrong
+// operation: on GET and PUT a key ending in /policy reaches the object
+// policy routes, and on GET the keys by-tag and by-tenant/<tenant> reach
+// the listing routes.
+func objectStorageKeyPath(op, method, key string) (string, error) {
 	segments := splitPathSegments(key)
 	for i, s := range segments {
 		segments[i] = url.PathEscape(s)
 	}
-	return objectStorageObjectsPath + joinPathSegments(segments)
+	if objectStorageKeyCollides(method, segments) {
+		return "", errors.NewInvalidInput("rest.objectstorage."+op,
+			"object key "+strconv.Quote(key)+" names a server route other than the object on the REST API")
+	}
+	return objectStorageObjectsPath + joinPathSegments(segments), nil
+}
+
+// objectStorageKeyCollides reports whether the escaped key segments, sent
+// with method, match a server object route other than the object itself.
+func objectStorageKeyCollides(method string, segments []string) bool {
+	n := len(segments)
+	switch method {
+	case http.MethodGet, http.MethodPut:
+		if n > 1 && segments[n-1] == "policy" {
+			return true
+		}
+	}
+	if method == http.MethodGet {
+		if n == 1 && segments[0] == "by-tag" {
+			return true
+		}
+		if n == 2 && segments[0] == "by-tenant" {
+			return true
+		}
+	}
+	return false
 }
 
 // objectStorageTenantHeaders carries the request's tenant, when it names one.
@@ -133,7 +162,10 @@ func handleObjectStoragePutObject(t *Transport, ctx context.Context, req interfa
 		headers["X-Checksum-SHA256"] = hex.EncodeToString(r.Checksum)
 	}
 
-	endpoint := objectStorageKeyPath(r.Key)
+	endpoint, err := objectStorageKeyPath("PutObject", http.MethodPut, r.Key)
+	if err != nil {
+		return nil, err
+	}
 	if len(r.Tags) > 0 {
 		tags, err := json.Marshal(r.Tags)
 		if err != nil {
@@ -158,7 +190,10 @@ func handleObjectStorageGetObject(t *Transport, ctx context.Context, req interfa
 	if !ok || r == nil {
 		return nil, objectStorageInvalidRequest("GetObject")
 	}
-	endpoint := objectStorageKeyPath(r.Key)
+	endpoint, err := objectStorageKeyPath("GetObject", http.MethodGet, r.Key)
+	if err != nil {
+		return nil, err
+	}
 	if r.IncludeMetadata {
 		endpoint += "?metadata=true"
 	}
@@ -185,8 +220,12 @@ func handleObjectStorageDeleteObject(t *Transport, ctx context.Context, req inte
 	if !ok || r == nil {
 		return nil, objectStorageInvalidRequest("DeleteObject")
 	}
+	endpoint, err := objectStorageKeyPath("DeleteObject", http.MethodDelete, r.Key)
+	if err != nil {
+		return nil, err
+	}
 	var resp objectstorage.DeleteObjectResponse
-	if err := t.doJSONRequestWithHeaders(ctx, http.MethodDelete, objectStorageKeyPath(r.Key), nil, &resp,
+	if err := t.doJSONRequestWithHeaders(ctx, http.MethodDelete, endpoint, nil, &resp,
 		objectStorageTenantHeaders(r.TenantID)); err != nil {
 		return nil, err
 	}
@@ -198,7 +237,11 @@ func handleObjectStorageHeadObject(t *Transport, ctx context.Context, req interf
 	if !ok || r == nil {
 		return nil, objectStorageInvalidRequest("HeadObject")
 	}
-	raw, err := t.doRawRequestAnyStatus(ctx, http.MethodHead, objectStorageKeyPath(r.Key), nil,
+	endpoint, err := objectStorageKeyPath("HeadObject", http.MethodHead, r.Key)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := t.doRawRequestAnyStatus(ctx, http.MethodHead, endpoint, nil,
 		objectStorageTenantHeaders(r.TenantID))
 	if err != nil {
 		return nil, err
