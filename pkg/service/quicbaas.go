@@ -488,6 +488,11 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 		svc.kmsService = kmsImpl
 	}
 
+	// schedulerStarted is true only once SchedulerEngine.Start has
+	// succeeded: an engine that failed to start runs no job, so nothing may
+	// rely on it to perform a deadline.
+	schedulerStarted := false
+
 	// Initialize Scheduler if enabled
 	if b.config.EnableScheduler && svc.kvStoreProvider != nil {
 		schedulerConfig := &scheduler.SchedulerConfig{
@@ -587,6 +592,8 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 				if logger != nil {
 					logger.Errorf("Scheduler failed to start: %v", err)
 				}
+			} else {
+				schedulerStarted = true
 			}
 
 			if logger != nil {
@@ -626,7 +633,7 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			svc.secretsService = secretsImpl
 			// Rotation policies are performed by a scheduler system job,
 			// so a cluster rotates each due secret exactly once.
-			if engine, ok := svc.schedulerEngine.(*scheduler.SchedulerEngine); ok && engine != nil {
+			if engine, ok := svc.schedulerEngine.(*scheduler.SchedulerEngine); ok && engine != nil && schedulerStarted {
 				if err := registerSecretsRotation(engine, secretsImpl, b.secretsRotationScanInterval); err != nil {
 					// The scheduler is already running and Build returns no
 					// handle to close: stop it here, or its polling goroutine
