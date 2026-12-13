@@ -115,6 +115,7 @@ func (s *Server) startDynamicSecrets() error {
 	s.leaseManager = leaseManager
 	s.stopTenantLeaseReaper = stopReaper
 	s.generatorRegistry = generators
+	s.dynamicCredentialLeases, _ = handler.(service.DynamicCredentialLeaseValidator)
 	s.mu.Unlock()
 
 	if s.quicBaaSService != nil {

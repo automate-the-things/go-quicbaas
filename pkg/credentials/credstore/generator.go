@@ -142,11 +142,14 @@ func (g *Generator) Generate(ctx context.Context, role *credentials.Role) (*cred
 		return nil, err
 	}
 
-	idRaw := make([]byte, idBytes)
-	if _, err := rand.Read(idRaw); err != nil {
-		return nil, fmt.Errorf("credstore: generate: credential id: %w", err)
+	id, reserved := credentials.ReservedCredentialID(ctx)
+	if !reserved {
+		idRaw := make([]byte, idBytes)
+		if _, err := rand.Read(idRaw); err != nil {
+			return nil, fmt.Errorf("credstore: generate: credential id: %w", err)
+		}
+		id = hex.EncodeToString(idRaw)
 	}
-	id := hex.EncodeToString(idRaw)
 
 	secret := make([]byte, cfg.length)
 	if _, err := rand.Read(secret); err != nil {

@@ -133,20 +133,29 @@ func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 				// resolves from the system Credential service, the same store
 				// dynamic credentials are minted into.
 				// A call whose tenant does not resolve is refused before
-				// it is routed (refuseUnresolvedCredentialTenant).
+				// it is routed (refuseUnresolvedCredentialTenant), and a
+				// generated credential is read only while its lease is
+				// active (enforceDynamicCredentialLease).
 				reg.Register(qrdbsecret.NewCredentialResolver(
-					refuseUnresolvedCredentialTenant(qrdbsecret.NewTenantScopedCredentialRetrieve(
-						br,
-						svcs.Credential,
-						credentialTenant,
-						slog.Default(),
+					refuseUnresolvedCredentialTenant(enforceDynamicCredentialLease(
+						s.dynamicCredentialLeaseValidator,
+						qrdbsecret.NewTenantScopedCredentialRetrieve(
+							br,
+							svcs.Credential,
+							credentialTenant,
+							slog.Default(),
+						),
 					)),
 				))
 			} else {
 				// System-scoped fallback: seal disabled or barrier registry not
 				// yet built (sealed state). Uses the system credential service
 				// directly, matching the pre-tenant-routing behaviour.
-				reg.Register(qrdbsecret.CredentialResolverFromServicer(svcs.Credential))
+				// A generated credential is read only while its lease is
+				// active.
+				reg.Register(qrdbsecret.NewCredentialResolver(
+					enforceDynamicCredentialLease(s.dynamicCredentialLeaseValidator, svcs.Credential.CredentialRetrieve),
+				))
 			}
 		}
 	}

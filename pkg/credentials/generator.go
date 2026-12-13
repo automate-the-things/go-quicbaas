@@ -58,6 +58,25 @@ type CredentialGenerator interface {
 // it generates in its own store. For such a generator the dynamic secrets
 // service hands Credential.Data to the caller once, in the generate response,
 // and never persists it: its stored record carries the IDs and times only.
+// reservedCredentialIDKey is the context key of a reserved credential ID.
+type reservedCredentialIDKey struct{}
+
+// WithReservedCredentialID asks the generator to mint its credential under
+// id. The dynamic-secrets service reserves the ID, and writes a cleanup
+// record naming it, before it calls Generate, so material minted by a
+// process that stops before the lease is written can still be found and
+// revoked.
+func WithReservedCredentialID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, reservedCredentialIDKey{}, id)
+}
+
+// ReservedCredentialID returns the credential ID reserved for this Generate
+// call, if there is one. A generator that mints its own IDs uses it.
+func ReservedCredentialID(ctx context.Context) (string, bool) {
+	id, ok := ctx.Value(reservedCredentialIDKey{}).(string)
+	return id, ok && id != ""
+}
+
 type MaterialKeeper interface {
 	// KeepsMaterial reports whether the generator keeps the material itself.
 	KeepsMaterial() bool
