@@ -73,14 +73,19 @@ type IAMHeartbeatRecovererDeps struct {
 	// operators can audit which fleet nodes the central re-published after a
 	// restart. Required.
 	Logger recoverLogger
+
+	// TrustDomain is the operator's configured SPIFFE trust domain. A peer
+	// certificate whose SAN names another domain is refused.
+	TrustDomain string
 }
 
 // IAMHeartbeatRecoverer implements FleetHeartbeatRecoverer using the
 // request's mTLS peer certificate to re-publish a missing fleet node into
 // the fleet registry. Safe for concurrent callers.
 type IAMHeartbeatRecoverer struct {
-	registrar iam.FleetRegistrar
-	logger    recoverLogger
+	registrar   iam.FleetRegistrar
+	logger      recoverLogger
+	trustDomain string
 }
 
 // Compile-time interface satisfaction check.
@@ -97,8 +102,9 @@ func NewIAMHeartbeatRecoverer(deps IAMHeartbeatRecovererDeps) (*IAMHeartbeatReco
 		return nil, ErrHeartbeatRecoverNoLogger
 	}
 	return &IAMHeartbeatRecoverer{
-		registrar: deps.Registrar,
-		logger:    deps.Logger,
+		registrar:   deps.Registrar,
+		logger:      deps.Logger,
+		trustDomain: deps.TrustDomain,
 	}, nil
 }
 
@@ -144,7 +150,7 @@ func (h *IAMHeartbeatRecoverer) Recover(ctx context.Context, r *http.Request, te
 	}
 	// The SPIFFE SAN must name the OU's tenant and the agent kind (#1388).
 	// A certificate with no tenant SAN is refused, as enrolment refuses it.
-	if err := assertCertAuthenticatesInto(peer, certTenant); err != nil {
+	if err := assertCertAuthenticatesInto(peer, certTenant, h.trustDomain); err != nil {
 		h.logger.Warnf("agent heartbeat recover: %v: agent=%s tenant=%s", err, nodeID, tenantID)
 		return false
 	}

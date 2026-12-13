@@ -231,8 +231,9 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 		// runtime condition — the original 404 path remains as a
 		// safety net.
 		recoverer, recErr := restapi.NewIAMHeartbeatRecoverer(restapi.IAMHeartbeatRecovererDeps{
-			Registrar: registrar,
-			Logger:    s.logger,
+			Registrar:   registrar,
+			Logger:      s.logger,
+			TrustDomain: s.config.IAM.SPIFFETrustDomain,
 		})
 		if recErr != nil {
 			s.logger.Warnf("agent heartbeat recoverer disabled: %v", recErr)
