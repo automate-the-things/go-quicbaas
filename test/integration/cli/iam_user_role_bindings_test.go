@@ -102,9 +102,9 @@ func countRoleBindings(bindings []map[string]interface{}, roleID, tenantID strin
 
 // TestIAMUserRoleBindingLifecycle lists, adds, removes and re-lists a user's
 // role bindings through the CLI on every IAM transport, with the
-// already-bound, unknown-role, other-tenant and not-bound refusals. gRPC and
-// Unix leave add and remove unmapped, so there the test asserts the refusal
-// of add and ends.
+// already-bound, unknown-role, other-tenant and not-bound refusals. On gRPC
+// and Unix, which map no grant for role create, the test asserts that refusal
+// and creates the fixture role through REST, as it does for MCP.
 func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 	RunForTransportsAsTenantAdmin(t, "IAMUserRoleBindingLifecycle", "rb-tenant", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -116,27 +116,17 @@ func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 			return
 		}
 
-		// gRPC and unix map no grant for CreateRole, AddUserRoleBinding or
-		// RemoveUserRoleBinding (pkg/api/grpc/authz_mapping.go): there the
-		// role create and the binding writes are refused for having no
-		// permission mapping, and the list, which is mapped, is served.
-		if runner.transport == TransportGRPC || runner.transport == TransportUnix {
-			roleID := UniqueKey("rb-role")
-			expectGRPCUnmappedRefusal(t, runner, roleBindingRoleCreateCommand(tenantID, roleID))
-			bindings := listRoleBindings(t, runner, tenantID, userID)
-			require.Zero(t, countRoleBindings(bindings, roleID, ""),
-				"[%s] a new user should hold no binding to %s: %v", runner.transport, roleID, bindings)
-			expectGRPCUnmappedRefusal(t, runner, roleBindingAddCommand(tenantID, userID, roleID, "", false))
-			expectGRPCUnmappedRefusal(t, runner, roleBindingRemoveCommand(tenantID, userID, roleID, false))
-			return
-		}
-
 		var roleID string
-		if runner.transport == TransportMCP {
+		if runner.transport == TransportMCP || runner.transport == TransportGRPC || runner.transport == TransportUnix {
 			// MCP's IAM tools confine tenant_id to the caller's own tenant,
 			// so the system admin cannot create a role in the test tenant
-			// over MCP. The fixture role is created through REST; every
-			// role-binding verb below still runs over MCP as the tenant admin.
+			// over MCP; gRPC and unix map no grant for IAMService CreateRole
+			// (pkg/api/grpc/authz_mapping.go), so there role create is
+			// refused for having no permission mapping. The fixture role is
+			// created through REST; every role-binding verb below still runs
+			// over the transport under test as the tenant admin (gRPC and
+			// unix map add and remove to roles:assign and roles:unassign).
+			expectGRPCUnmappedRefusal(t, runner, roleBindingRoleCreateCommand(tenantID, UniqueKey("rb-role")))
 			roleID = UniqueKey("rb-role")
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
