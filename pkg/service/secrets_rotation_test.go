@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
@@ -451,6 +452,28 @@ func TestSecretsService_RotationPolicyRoundTripKeepsRetention(t *testing.T) {
 		}
 	}
 	assert.Len(t, live, 3, "rotations keep the retained versions plus the current one")
+}
+
+// TestSecretsService_RotationPolicyWithLambdaIsRefused: the scheduled
+// rotation runs no custom function, so a policy naming rotation_lambda is
+// refused when set and nothing is stored that the job would then perform
+// without the function.
+func TestSecretsService_RotationPolicyWithLambdaIsRefused(t *testing.T) {
+	t.Parallel()
+	svc, mgr := newRotationTestService(t)
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	_, err := svc.StoreSecret(acme, &StoreSecretRequest{SecretID: "db/fn", Name: "db/fn", Data: []byte("v1")})
+	require.NoError(t, err)
+
+	_, err = svc.SetRotationPolicy(acme, &SetRotationPolicyRequest{SecretID: "db/fn", Policy: &SecretRotationPolicy{
+		Enabled: true, Interval: time.Hour, RotationLambda: "arn:aws:lambda:us-east-1:000000000000:function:rotate",
+	}})
+	require.Error(t, err)
+	assert.Equal(t, qberrors.ErrInvalidInput, qberrors.Code(err))
+
+	_, meta, err := mgr.Get(context.Background(), "tenant/acme/db/fn")
+	require.NoError(t, err)
+	assert.Empty(t, meta[secretRotationEnabledKey], "no policy is stored")
 }
 
 // The facade built with a running scheduler and a secrets manager registers

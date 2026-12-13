@@ -976,6 +976,11 @@ func (s *secretsService) ListSecretVersions(ctx context.Context, req *ListSecret
 	// Return the original (unscoped) secret ID in each version
 	versions := make([]*SecretVersion, 0, len(versionMetadata))
 	for _, vm := range versionMetadata {
+		// A pruned version (the creation-time tombstone retention keeps)
+		// reads and rolls back as not-found, so it is not listed.
+		if vm.Pruned {
+			continue
+		}
 		versionNumber, err := backendSecretVersion("secrets.ListSecretVersions", vm.Version)
 		if err != nil {
 			if s.metrics != nil {
@@ -989,8 +994,8 @@ func (s *secretsService) ListSecretVersions(ctx context.Context, req *ListSecret
 			CreatedAt: vm.CreatedAt,
 			CreatedBy: vm.CreatedBy,
 		}
-		// A destroyed or pruned version is listed as history, marked
-		// deleted: its write time stays, its data is gone.
+		// A destroyed version is listed as history, marked deleted: its
+		// write time stays, its data is gone.
 		if vm.Deleted {
 			version.DeletedAt = vm.DeletedAt
 		}
@@ -1677,6 +1682,17 @@ func (s *secretsService) validateSetRotationPolicyRequest(req *SetRotationPolicy
 			Code: errors.ErrInvalidInput,
 			Op:   "secrets.validateSetRotationPolicyRequest",
 			Err:  &api.InvalidInputError{Message: "interval must be positive when rotation is enabled"},
+		}
+	}
+
+	// The scheduled rotation re-encrypts the current value; it runs no
+	// custom function. A policy that names one is refused rather than
+	// stored and silently not performed.
+	if req.Policy.RotationLambda != "" {
+		return &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "secrets.validateSetRotationPolicyRequest",
+			Err:  &api.InvalidInputError{Message: "rotation_lambda is not supported: scheduled rotation runs no custom rotation function"},
 		}
 	}
 
