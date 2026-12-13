@@ -183,7 +183,7 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 	// mismatch: it authenticates into no tenant, and the issuer never mints
 	// one, so enrolling it would hand credentials to an identity nothing can
 	// authorize.
-	if err := assertCertAuthenticatesInto(peer, req.TenantID); err != nil {
+	if err := assertCertAuthenticatesInto(peer, req.TenantID, s.config.SPIFFETrustDomain); err != nil {
 		respondFleetEnrollError(w, r, http.StatusForbidden, "tenant_mismatch", err.Error())
 		return
 	}
@@ -574,8 +574,11 @@ func registerMTLSApp(ctx context.Context, log interface {
 // conditions refuse the certificate.
 //
 // A malformed SAN fails closed, exactly as qrdb's authenticator does with it.
-func assertCertAuthenticatesInto(peer *x509.Certificate, tenantID string) error {
-	id, err := qrdbsdk.TenantFromCert(peer, "")
+//
+// trustDomain is the operator's configured SPIFFE trust domain: a service SAN
+// from any other domain is refused, as normal authentication refuses it.
+func assertCertAuthenticatesInto(peer *x509.Certificate, tenantID, trustDomain string) error {
+	id, err := qrdbsdk.TenantFromCert(peer, trustDomain)
 	switch {
 	case err == nil:
 		if id.TenantID != tenantID {
