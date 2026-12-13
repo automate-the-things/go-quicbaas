@@ -21,6 +21,7 @@
 package grpc
 
 import (
+	"bytes"
 	"context"
 	"math"
 	"testing"
@@ -69,10 +70,19 @@ func (f *fakeObjectStorageServer) GetObject(_ context.Context, req *pb.GetObject
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &pb.GetObjectResponse{
+	resp := &pb.GetObjectResponse{
 		Key: req.Key, Value: []byte("data"), ContentType: "text/plain", Checksum: []byte{3},
-		Size: 4, Version: 2, Tags: map[string]string{"k": "v"}, Found: true,
-	}, nil
+		Size: 4, Version: 2, Found: true,
+	}
+	if req.Key == osLargeKey {
+		resp.Value = osLargeValue
+		resp.Size = int64(len(osLargeValue))
+	}
+	// Like the server, tags go back only when metadata is asked for.
+	if req.GetIncludeMetadata() {
+		resp.Tags = map[string]string{"k": "v"}
+	}
+	return resp, nil
 }
 
 func (f *fakeObjectStorageServer) DeleteObject(_ context.Context, req *pb.DeleteObjectRequest) (*pb.DeleteObjectResponse, error) {
@@ -100,8 +110,13 @@ func (f *fakeObjectStorageServer) ListObjects(_ context.Context, req *pb.ListObj
 	if f.err != nil {
 		return nil, f.err
 	}
+	info := osInfo("docs:a")
+	// Like the server, tags go back only when metadata is asked for.
+	if !req.GetIncludeMetadata() {
+		info.Tags = nil
+	}
 	return &pb.ListObjectsResponse{
-		Objects: []*pb.ObjectInfo{osInfo("docs:a")}, NextCursor: "next", HasMore: true, Total: 9,
+		Objects: []*pb.ObjectInfo{info}, NextCursor: "next", HasMore: true, Total: 9,
 	}, nil
 }
 
@@ -207,13 +222,13 @@ func TestObjectStorageHandler_AllVerbs(t *testing.T) {
 	})
 
 	list, err := client.ListObjects(ctx, &objectstorage.ListObjectsRequest{
-		Prefix: "docs:", TenantID: "acme", Limit: 10, Cursor: "c1",
+		Prefix: "docs:", TenantID: "acme", Limit: 10, Cursor: "c1", IncludeTags: true,
 	})
 	if err != nil {
 		t.Fatalf("ListObjects: %v", err)
 	}
 	assertProtoEqual(t, "ListObjects", fake.listReq, &pb.ListObjectsRequest{
-		Prefix: "docs:", TenantId: "acme", Limit: 10, Cursor: "c1",
+		Prefix: "docs:", TenantId: "acme", Limit: 10, Cursor: "c1", IncludeMetadata: true,
 	})
 	assertDeepEqual(t, "ListObjects", list, &objectstorage.ListObjectsResponse{
 		Objects: []*objectstorage.ObjectSummary{osSummary("docs:a")}, NextCursor: "next", HasMore: true, TotalCount: 9,
@@ -233,27 +248,82 @@ func TestObjectStorageHandler_AllVerbs(t *testing.T) {
 	})
 }
 
-// The server sends only keys for a tenant listing without metadata; each key
-// still reaches the caller as an object.
-func TestObjectStorageHandler_ListByTenantKeysOnly(t *testing.T) {
-	client := newObjectStorageClientFor(t, &fakeObjectStorageServer{keysOnly: true})
+// A tenant listing without tags still returns each object's size, version and
+// times: the SDK asks the server for summaries on every call and drops only
+// the tags.
+func TestObjectStorageHandler_ListByTenantSummariesWithoutTags(t *testing.T) {
+	fake := &fakeObjectStorageServer{}
+	client := newObjectStorageClientFor(t, fake)
 	resp, err := client.ListByTenant(context.Background(), &objectstorage.ListByTenantRequest{TenantID: "acme"})
 	if err != nil {
 		t.Fatalf("ListByTenant: %v", err)
 	}
-	assertDeepEqual(t, "ListByTenant", resp.Objects, []*objectstorage.ObjectSummary{{Key: "docs:a"}})
+	if !fake.tenantReq.GetIncludeMetadata() {
+		t.Fatal("the tenant listing must ask the server for summaries")
+	}
+	want := osSummary("docs:a")
+	want.Tags = nil
+	assertDeepEqual(t, "ListByTenant", resp.Objects, []*objectstorage.ObjectSummary{want})
 }
 
-// Asked for metadata, a reply with keys but no objects is refused: a summary
-// made from the key alone would show zero size and version and no tags as the
-// object's metadata.
+// A reply with keys but no objects is refused, with or without tags: a
+// summary made from the key alone would show zero size and version as the
+// object's.
 func TestObjectStorageHandler_ListByTenantMetadataNeverFabricated(t *testing.T) {
 	client := newObjectStorageClientFor(t, &fakeObjectStorageServer{keysOnly: true})
-	resp, err := client.ListByTenant(context.Background(), &objectstorage.ListByTenantRequest{TenantID: "acme", IncludeTags: true})
-	if !sdkerrors.IsUnimplemented(err) {
-		t.Fatalf("got %v (%+v), want an unimplemented error", err, resp)
+	for _, includeTags := range []bool{false, true} {
+		resp, err := client.ListByTenant(context.Background(), &objectstorage.ListByTenantRequest{TenantID: "acme", IncludeTags: includeTags})
+		if !sdkerrors.IsUnimplemented(err) {
+			t.Fatalf("IncludeTags %v: got %v (%+v), want an unimplemented error", includeTags, err, resp)
+		}
 	}
 }
+
+// Without the metadata bit the server sends no tags on get or list, and the
+// SDK reports none; with it, both carry the object's tags.
+func TestObjectStorageHandler_TagsFollowTheMetadataBit(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeObjectStorageServer{}
+	client := newObjectStorageClientFor(t, fake)
+
+	get, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:a"})
+	if err != nil {
+		t.Fatalf("GetObject: %v", err)
+	}
+	if fake.getReq.GetIncludeMetadata() || get.Tags != nil {
+		t.Fatalf("GetObject without metadata: sent %v, tags %v", fake.getReq.GetIncludeMetadata(), get.Tags)
+	}
+	list, err := client.ListObjects(ctx, &objectstorage.ListObjectsRequest{Prefix: "docs:"})
+	if err != nil {
+		t.Fatalf("ListObjects: %v", err)
+	}
+	if fake.listReq.GetIncludeMetadata() || list.Objects[0].Tags != nil {
+		t.Fatalf("ListObjects without tags: sent %v, tags %v", fake.listReq.GetIncludeMetadata(), list.Objects[0].Tags)
+	}
+	list, err = client.ListObjects(ctx, &objectstorage.ListObjectsRequest{Prefix: "docs:", IncludeTags: true})
+	if err != nil {
+		t.Fatalf("ListObjects: %v", err)
+	}
+	assertDeepEqual(t, "ListObjects tags", list.Objects[0].Tags, map[string]string{"k": "v"})
+}
+
+// An object above gRPC's default 4 MiB receive limit, which the node accepts
+// on upload, downloads over the same client.
+func TestObjectStorageHandler_GetObjectAboveDefaultReceiveLimit(t *testing.T) {
+	client := newObjectStorageClientFor(t, &fakeObjectStorageServer{})
+	got, err := client.GetObject(context.Background(), &objectstorage.GetObjectRequest{Key: osLargeKey})
+	if err != nil {
+		t.Fatalf("GetObject of %d bytes: %v", len(osLargeValue), err)
+	}
+	if !bytes.Equal(got.Value, osLargeValue) {
+		t.Fatalf("GetObject returned %d bytes, want the %d stored", len(got.Value), len(osLargeValue))
+	}
+}
+
+// osLargeKey names the fake's object of osLargeValue, 5 MiB.
+const osLargeKey = "docs:large"
+
+var osLargeValue = bytes.Repeat([]byte("0123456789abcdef"), 5<<20/16)
 
 // TestObjectStorageHandler_ListLimitOnTheWire proves both list verbs put a
 // limit outside the proto's int32 range on the wire clamped (a negative one

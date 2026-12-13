@@ -122,6 +122,12 @@ func osPutObject(ctx context.Context, client pb.ObjectStorageServiceClient, req 
 	}, nil
 }
 
+// osGetObjectMaxMsgSize lets a download carry any object the node's gRPC
+// server accepts on upload (a 10 MiB message) plus the reply's metadata and
+// framing; gRPC's default 4 MiB receive limit would refuse an object the same
+// client could store.
+const osGetObjectMaxMsgSize = 10<<20 + 1<<20
+
 func osGetObject(ctx context.Context, client pb.ObjectStorageServiceClient, req interface{}) (interface{}, error) {
 	r, ok := req.(*objectstorage.GetObjectRequest)
 	if !ok || r == nil {
@@ -131,7 +137,7 @@ func osGetObject(ctx context.Context, client pb.ObjectStorageServiceClient, req 
 		Key:             r.Key,
 		TenantId:        r.TenantID,
 		IncludeMetadata: r.IncludeMetadata,
-	})
+	}, grpc.MaxCallRecvMsgSize(osGetObjectMaxMsgSize))
 	if err != nil {
 		return nil, convertGRPCError(err, "grpc.objectstorage.GetObject")
 	}
@@ -201,10 +207,11 @@ func osListObjects(ctx context.Context, client pb.ObjectStorageServiceClient, re
 		return nil, osInvalidRequest("ListObjects")
 	}
 	resp, err := client.ListObjects(ctx, &pb.ListObjectsRequest{
-		Prefix:   r.Prefix,
-		TenantId: r.TenantID,
-		Limit:    wireInt32(r.Limit),
-		Cursor:   r.Cursor,
+		Prefix:          r.Prefix,
+		TenantId:        r.TenantID,
+		Limit:           wireInt32(r.Limit),
+		Cursor:          r.Cursor,
+		IncludeMetadata: r.IncludeTags,
 	})
 	if err != nil {
 		return nil, convertGRPCError(err, "grpc.objectstorage.ListObjects")
@@ -226,23 +233,25 @@ func osListByTenant(ctx context.Context, client pb.ObjectStorageServiceClient, r
 		TenantId:        r.TenantID,
 		Limit:           wireInt32(r.Limit),
 		Cursor:          r.Cursor,
-		IncludeMetadata: r.IncludeTags,
+		IncludeMetadata: true,
 	})
 	if err != nil {
 		return nil, convertGRPCError(err, "grpc.objectstorage.ListByTenant")
 	}
+	// The SDK's summaries carry size, version and times on every call;
+	// IncludeTags decides the tags alone. The wire's metadata bit asks for
+	// both, so it is always set and the tags are dropped when not wanted.
 	objects := osObjectSummariesFromProto(resp.GetObjects())
 	if len(objects) == 0 && len(resp.GetKeys()) > 0 {
-		// Asked for metadata, a server that sends keys only has none to
-		// give; a summary made from the key alone would report zero size
-		// and version and no tags as if they were the object's.
-		if r.IncludeTags {
-			return nil, errors.NewUnimplemented("grpc.objectstorage.ListByTenant",
-				"the server returned no object metadata for the tenant listing")
-		}
-		// Without metadata the server sends keys only.
-		for _, key := range resp.GetKeys() {
-			objects = append(objects, &objectstorage.ObjectSummary{Key: key})
+		// A server that sends keys only has no summaries to give; one made
+		// from the key alone would report zero size and version as the
+		// object's.
+		return nil, errors.NewUnimplemented("grpc.objectstorage.ListByTenant",
+			"the server returned no object metadata for the tenant listing")
+	}
+	if !r.IncludeTags {
+		for _, o := range objects {
+			o.Tags = nil
 		}
 	}
 	return &objectstorage.ListByTenantResponse{
