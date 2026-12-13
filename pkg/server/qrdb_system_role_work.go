@@ -50,6 +50,17 @@ func withSystemRoleWork(ctx context.Context) context.Context {
 	return context.WithValue(ctx, systemRoleWorkKey{}, true)
 }
 
+// systemRoleWorkIn marks ctx as system role work in tenantID: go-qrdb acts
+// in the tenant the context binds (an unbound context is the system tenant)
+// and refuses work in any other, so the work is bound to the tenant whose
+// roles it writes, never lifted across tenants.
+func systemRoleWorkIn(ctx context.Context, tenantID string) context.Context {
+	if tenantID != "" {
+		ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
+	}
+	return withSystemRoleWork(ctx)
+}
+
 // isSystemRoleWork reports whether ctx is system role work: marked as such
 // and carrying no principal. A context carrying a principal is that
 // principal's work, whatever its mark, and is checked as such.
@@ -97,22 +108,25 @@ func wrapSystemRoles(store *iam.IdentityStore) systemRoles {
 
 // GetRoleByName implements qrdbsdk.RoleNameResolver.
 func (r systemRoles) GetRoleByName(ctx context.Context, tenantID, name string) (*qrdbsdk.Role, error) {
-	return r.RoleAdapter.GetRoleByName(withSystemRoleWork(ctx), tenantID, name)
+	return r.RoleAdapter.GetRoleByName(systemRoleWorkIn(ctx, tenantID), tenantID, name)
 }
 
 // CreateRole implements qrdbsdk.FirstBootRoleCreator.
 func (r systemRoles) CreateRole(ctx context.Context, req *qrdbsdk.CreateRoleRequest) (*qrdbsdk.Role, error) {
-	return r.RoleAdapter.CreateRole(withSystemRoleWork(ctx), req)
+	if req == nil {
+		return r.RoleAdapter.CreateRole(withSystemRoleWork(ctx), req)
+	}
+	return r.RoleAdapter.CreateRole(systemRoleWorkIn(ctx, req.TenantID), req)
 }
 
 // SeedBuiltInRoles implements iam.TenantRoleSeeder.
 func (r systemRoles) SeedBuiltInRoles(ctx context.Context, tenantID string) error {
-	return r.RoleAdapter.SeedBuiltInRoles(withSystemRoleWork(ctx), tenantID)
+	return r.RoleAdapter.SeedBuiltInRoles(systemRoleWorkIn(ctx, tenantID), tenantID)
 }
 
 // DeleteBuiltInRoles implements iam.TenantRoleSeeder.
 func (r systemRoles) DeleteBuiltInRoles(ctx context.Context, tenantID string) error {
-	return r.RoleAdapter.DeleteBuiltInRoles(withSystemRoleWork(ctx), tenantID)
+	return r.RoleAdapter.DeleteBuiltInRoles(systemRoleWorkIn(ctx, tenantID), tenantID)
 }
 
 // systemRoleService returns the in-process role service when ctx is system
