@@ -206,17 +206,32 @@ func TestTenantBarrier_Passphrase(t *testing.T) {
 		assert.Nilf(t, initResp, "init(passphrase) must not return a share body")
 	})
 
-	t.Run("status_after_init_initialized_sealed_passphrase", func(t *testing.T) {
-		// After init the barrier is sealed (awaiting unseal with the passphrase).
+	t.Run("status_after_init_initialized_unsealed_passphrase", func(t *testing.T) {
+		// go-qrdb's TenantBarrier.Initialize seals the new root key and leaves
+		// the barrier unsealed, so init needs no unseal before first use.
 		st := assertBarrierStatus(t, ctx, tenantID, bearer,
-			true, /* sealed — init leaves the barrier sealed */
-			true, /* initialized */
+			false, /* unsealed — init leaves the barrier unsealed */
+			true,  /* initialized */
 			"passphrase",
 		)
 		assert.Equalf(t, tenantID, st.TenantID, "status tenant_id mismatch")
 		assert.Falsef(t, st.HardwareBacked, "passphrase strategy must not be hardware backed")
 		assert.Zerof(t, st.ShamirThreshold, "passphrase strategy must have zero shamir_threshold")
 		assert.Zerof(t, st.ShamirTotal, "passphrase strategy must have zero shamir_total")
+	})
+
+	t.Run("seal_returns_204", func(t *testing.T) {
+		status, body, err := sealTenantBarrier(ctx, tenantID, bearer)
+		require.NoErrorf(t, err, "seal: network error")
+		assert.Equalf(t, http.StatusNoContent, status, "seal must return 204; body=%s", body)
+	})
+
+	t.Run("status_after_seal_sealed_passphrase", func(t *testing.T) {
+		assertBarrierStatus(t, ctx, tenantID, bearer,
+			true, /* sealed */
+			true, /* initialized */
+			"passphrase",
+		)
 	})
 
 	t.Run("unseal_with_passphrase_returns_204", func(t *testing.T) {
@@ -230,20 +245,6 @@ func TestTenantBarrier_Passphrase(t *testing.T) {
 		assertBarrierStatus(t, ctx, tenantID, bearer,
 			false, /* unsealed */
 			true,  /* initialized */
-			"passphrase",
-		)
-	})
-
-	t.Run("seal_returns_204", func(t *testing.T) {
-		status, body, err := sealTenantBarrier(ctx, tenantID, bearer)
-		require.NoErrorf(t, err, "seal: network error")
-		assert.Equalf(t, http.StatusNoContent, status, "seal must return 204; body=%s", body)
-	})
-
-	t.Run("status_after_seal_sealed_passphrase", func(t *testing.T) {
-		assertBarrierStatus(t, ctx, tenantID, bearer,
-			true, /* sealed */
-			true, /* initialized */
 			"passphrase",
 		)
 	})
