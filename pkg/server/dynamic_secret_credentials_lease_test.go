@@ -388,3 +388,87 @@ func TestDynamicSecretCredentials_PreUpgradeStaticDynamicNameResolves(t *testing
 	_, err = guarded.CredentialRetrieveVersion(ctx, minted, 1)
 	require.Error(t, err, "a minted credential's version was read directly after its lease expired")
 }
+
+// A credential minted and resolved through the same node follows a graph
+// replacement on both sides: after the system credential service is
+// replaced, the next mint is written to the new service and resolves from
+// it, the replaced service gets no further call, and the barrier registry is
+// asked on every tenant read.
+func TestCredentialRetrieveFrom_MintAndResolveAcrossAGraphReplacement(t *testing.T) {
+	reg := buildTestBarrierRegistry(t)
+	first, second := newDSCMapCredentials(), newDSCMapCredentials()
+	var mu sync.Mutex
+	current := first
+	readRegistryCalls := 0
+	currentStore := func() systemCredentialStore {
+		mu.Lock()
+		defer mu.Unlock()
+		return current
+	}
+	gen, err := credstore.NewGenerator(dynamicCredentialStoresFrom(
+		func() *qrdbsdk.BarrierRegistry { return reg },
+		currentStore,
+		credentialTenantScope,
+	))
+	require.NoError(t, err)
+	leases := newDSCLeases()
+	resolve := enforceDynamicCredentialLease(
+		func() service.DynamicCredentialLeaseValidator { return leases },
+		credentialRetrieveFrom(
+			func() *qrdbsdk.BarrierRegistry {
+				mu.Lock()
+				defer mu.Unlock()
+				readRegistryCalls++
+				return reg
+			},
+			func() qrdbsecret.CredentialRetriever {
+				mu.Lock()
+				defer mu.Unlock()
+				if current == nil {
+					return nil
+				}
+				return current
+			},
+		),
+	)
+
+	system := tenantctx.WithSystem(context.Background())
+	mintAndResolve := func(store *dscMapCredentials) {
+		t.Helper()
+		cred, err := gen.Generate(system, dscRole())
+		require.NoError(t, err)
+		leases.activate(cred.CredentialID)
+		name := credstore.ReferenceName(cred.CredentialID)
+		require.True(t, store.holds(name), "the mint did not reach the current system credential service")
+		v, err := resolve(system, name)
+		require.NoError(t, err)
+		require.NotEmpty(t, v)
+	}
+
+	mintAndResolve(first)
+	firstCalls := first.callCount()
+
+	mu.Lock()
+	current = second
+	mu.Unlock()
+	mintAndResolve(second)
+	require.Equal(t, firstCalls, first.callCount(), "the replaced system credential service was used after the swap")
+	require.Equal(t, 2, second.callCount(), "the current system credential service did not serve the mint and the read")
+
+	mu.Lock()
+	readRegistryCalls = 0
+	mu.Unlock()
+	tenant := tenantctx.WithTenant(context.Background(), "tenant-unregistered")
+	_, _ = resolve(tenant, "static-secret")
+	_, _ = resolve(tenant, "static-secret")
+	mu.Lock()
+	require.Equal(t, 2, readRegistryCalls, "the barrier registry was not resolved on each tenant read")
+	mu.Unlock()
+	require.Equal(t, 2, second.callCount(), "a tenant read reached the system credential service")
+
+	mu.Lock()
+	current = nil
+	mu.Unlock()
+	_, err = resolve(system, "static-secret")
+	require.ErrorIs(t, err, qrdbsecret.ErrNilSystemCredentialService)
+}
