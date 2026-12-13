@@ -1039,7 +1039,7 @@ Check:
 
 ```bash
 curl http://node1:18080/health
-curl http://node1:18080/v1/cluster/status
+curl http://node1:18080/status
 journalctl -u quicbaas -f
 ```
 
@@ -1084,7 +1084,7 @@ journalctl -u quicbaas -f
 
 ```bash
 # 1. Identify node with most recent data
-curl http://node1:18080/v1/cluster/status | jq .last_applied
+curl http://node1:18080/status | jq '.shards[].last_applied'
 
 # 2. Start node with highest last_applied FIRST
 systemctl start quicbaas
