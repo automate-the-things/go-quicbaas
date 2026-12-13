@@ -109,7 +109,14 @@ var _ qrdbserver.ModuleAuthFallback = (*Module)(nil)
 // after its own authenticators found no identity; the returned identity is
 // finalized and authorized by qrdb's single enrichment + authorizer path.
 // While the REST engine is still composing, authentication fails closed.
+//
+// A request that presented a verified client certificate yields no identity
+// here: the certificate decides, and a bearer token never replaces a
+// certificate qrdb's own authenticators refused.
 func (m *Module) AuthenticateHTTP(r *http.Request) (*qrdbsdk.Identity, error) {
+	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 {
+		return nil, nil
+	}
 	if m.resolveREST == nil {
 		return nil, &SurfaceComposingError{Surface: "authentication"}
 	}
