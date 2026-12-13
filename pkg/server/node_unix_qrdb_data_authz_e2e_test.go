@@ -69,6 +69,7 @@ func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T)
 		}
 		token, _, err := provider.IssueSessionToken(ctx, iam.SessionIdentity{
 			Subject:    user.Username,
+			UserID:     user.ID,
 			TenantID:   qrdbsdk.SystemTenantID,
 			AuthMethod: "mtls",
 		})
