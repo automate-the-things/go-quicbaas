@@ -1518,9 +1518,16 @@ type DynamicCredentialLeaseValidator interface {
 
 var _ DynamicCredentialLeaseValidator = (*dynamicSecretsHandler)(nil)
 
+// ErrNotGeneratedCredential is ValidateCredentialLease's answer for an ID
+// this service never minted: a credential stored by hand under a name that
+// only looks generated is read as any other credential.
+var ErrNotGeneratedCredential = stderrors.New("not a generated credential")
+
 // ValidateCredentialLease returns nil only while the credential's lease is
-// active: a credential with no record, no lease, or a lease that is revoked
-// or past its ExpiresAt is refused, whether or not the reaper has run.
+// active: a credential still being issued, with no lease, or with a lease
+// that is revoked or past its ExpiresAt is refused, whether or not the reaper
+// has run. An ID with neither a credential nor an issuance record was never
+// minted here, and is answered with ErrNotGeneratedCredential.
 func (s *dynamicSecretsHandler) ValidateCredentialLease(ctx context.Context, credentialID string) error {
 	ctx = bindCallerTenant(ctx)
 	if credentialID == "" {
@@ -1533,6 +1540,19 @@ func (s *dynamicSecretsHandler) ValidateCredentialLease(ctx context.Context, cre
 	record, err := s.loadCredential(ctx, credentialID)
 	if err != nil {
 		return err
+	}
+	if record == nil {
+		// The issuance record is written before the material and the
+		// credential record is deleted only after the material: material
+		// this service minted always has one of the two. With neither, the
+		// name belongs to a credential stored under it by hand.
+		pending, err := s.store.Get(ctx, MintCleanupPrefix+credentialID)
+		if err != nil && !errors.IsNotFound(err) {
+			return api.NewStorageOperationError("dynamicSecretsHandler.ValidateCredentialLease", "read issuance record", err)
+		}
+		if err != nil || len(pending) == 0 {
+			return ErrNotGeneratedCredential
+		}
 	}
 	if record == nil || record.LeaseID == "" {
 		return api.NewNotFoundByNameError("dynamicSecretsHandler.ValidateCredentialLease", "credential", credentialID)

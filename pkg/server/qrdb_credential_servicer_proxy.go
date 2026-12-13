@@ -53,7 +53,7 @@ func (s *Server) publishCredentialServicer(cs qrdbsdk.ServiceCredentialServicer)
 		s.credentialServicer.Store(nil)
 		return
 	}
-	s.credentialServicer.Store(&credentialServicerRef{servicer: cs})
+	s.credentialServicer.Store(&credentialServicerRef{servicer: s.guardCredentialServicer(cs)})
 }
 
 // servicer returns the credential servicer published at the time of the
