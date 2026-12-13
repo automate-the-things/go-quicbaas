@@ -204,7 +204,7 @@ func ObjectGetRawCommand(key string) CommandDef {
 // Object Delete Command Definitions
 // =============================================================================
 
-// ObjectDeleteCommand returns a command to delete an object (soft delete).
+// ObjectDeleteCommand returns a command to delete an object permanently.
 func ObjectDeleteCommand(key string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object delete %s", key),
