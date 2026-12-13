@@ -25,7 +25,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	webauthnclient "github.com/jeremyhahn/go-xkms/pkg/webauthn/client"
+	"github.com/jeremyhahn/go-xkms/sdk/go/webauthnclient"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
