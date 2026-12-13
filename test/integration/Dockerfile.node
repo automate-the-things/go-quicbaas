@@ -3,7 +3,7 @@
 ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
 
 # Stage 1: build the node and CLI binaries.
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 ARG BUILD_TAGS
 # COVER=1 builds the daemon with coverage instrumentation, written to GOCOVERDIR.
