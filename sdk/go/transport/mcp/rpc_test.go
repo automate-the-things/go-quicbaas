@@ -191,12 +191,12 @@ func TestIsSessionTerminated(t *testing.T) {
 // TestNotifyRPC_ForwardsParams verifies a notification's params object
 // reaches the server intact.
 func TestNotifyRPC_ForwardsParams(t *testing.T) {
+	// The method is one the server leaves to registered handlers: mcp-go
+	// handles notifications/cancelled itself and does not pass it on.
+	const method = "notifications/test/forwarded"
 	received := make(chan mcpgo.JSONRPCNotification, 1)
 	srv := mcpserver.NewMCPServer("TestServer", "1.0.0")
-	// notifications/progress, not notifications/cancelled: since mcp-go
-	// v1.6.0 the server consumes cancelled itself and never calls a
-	// registered handler for it.
-	srv.AddNotificationHandler("notifications/progress", func(_ context.Context, n mcpgo.JSONRPCNotification) {
+	srv.AddNotificationHandler(method, func(_ context.Context, n mcpgo.JSONRPCNotification) {
 		received <- n
 	})
 	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
@@ -211,7 +211,7 @@ func TestNotifyRPC_ForwardsParams(t *testing.T) {
 	if _, err := tr.CallRPC(ctx, "initialize", rpcInitializeParams(t)); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
-	if err := tr.NotifyRPC(ctx, "notifications/progress", json.RawMessage(`{"progressToken":7,"progress":1,"reason":"user"}`)); err != nil {
+	if err := tr.NotifyRPC(ctx, method, json.RawMessage(`{"requestId":7,"reason":"user"}`)); err != nil {
 		t.Fatalf("NotifyRPC: %v", err)
 	}
 	select {
@@ -220,7 +220,7 @@ func TestNotifyRPC_ForwardsParams(t *testing.T) {
 			t.Errorf("params = %+v, want reason=user", n.Params.AdditionalFields)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("server never received notifications/progress")
+		t.Fatalf("server never received %s", method)
 	}
 }
 

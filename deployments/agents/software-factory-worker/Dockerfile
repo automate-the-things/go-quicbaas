@@ -815,6 +815,13 @@ RUN --mount=type=secret,id=devcache_npm_registry \
 # prebuilt as the @lydell/node-pty-linux-* platform package. The npm and language-server installs
 # above need none either; the only script in their tree is fsevents, which is
 # macOS-only and never installed here.
+#
+# THE ABSENCE CHECK FORGETS THE SHELL'S COMMAND HASH FIRST. This RUN's shell
+# (dash) ran npm above and remembers /usr/local/bin/npm; dash's `command -v`
+# answers from that table without looking at the file, so after the removal
+# it still names the deleted path. `hash -r` empties the table, and the check
+# then searches the PATH as a fresh shell would. A tool it still finds is
+# printed with its file and the Debian package that owns it, if any.
 ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
 ARG GEMINI_CLI_VERSION
@@ -839,8 +846,14 @@ RUN --mount=type=secret,id=devcache_npm_registry \
     gemini --version; \
     rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /root/.npm /root/.cache/node; \
     rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack; \
+    hash -r; \
     for tool in npm npx corepack; do \
-        if command -v "$tool" >/dev/null 2>&1; then echo "$tool is still on the PATH after its removal" >&2; exit 1; fi; \
+        if found="$(command -v "$tool")"; then \
+            echo "$tool is still on the PATH after its removal: $found" >&2; \
+            ls -l "$found" >&2 || :; \
+            dpkg -S "$(readlink -f "$found")" >&2 || :; \
+            exit 1; \
+        fi; \
     done; \
     node --version; \
     claude --version
