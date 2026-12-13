@@ -268,35 +268,28 @@ func (s *SessionServer) RevokeSession(ctx context.Context, req *iampb.RevokeSess
 // access and refresh credentials in the tenant, then deletes the caller's
 // session records. A login keeps no session record, so deleting the records
 // alone would leave its bearer and refresh credential usable. Without a
-// credential or bearer revoker it refuses, rather than report a logout that left
+// credential revoker it refuses, rather than report a logout that left
 // credentials usable, and a revocation failure leaves the records in place.
+// The credential revoker's sweep is the one subject-wide pass: the reported
+// count is the credentials it ended plus the session records deleted.
 func (s *SessionServer) RevokeAllSessions(ctx context.Context, req *iampb.RevokeAllSessionsRequest) (*iampb.RevokeAllSessionsResponse, error) {
 	tenantID, userID, err := s.callerSessionScope(ctx, req.TenantId, req.UserId)
 	if err != nil {
 		return nil, err
 	}
 
-	if s.credentials == nil && s.bearers == nil {
-		return nil, status.Error(codes.Unavailable, "credential revocation not available")
+	if s.credentials == nil {
+		return nil, status.Error(codes.FailedPrecondition, "credential revocation is not configured")
 	}
-	if s.credentials != nil {
-		// callerSessionScope already refused an unauthenticated caller, and the
-		// scope it resolved is the caller's own tenant and account.
-		// Credentials are owned by the account's immutable uid, which
-		// callerSessionScope resolved: the subject string differs by login
-		// method and can name another account.
-		if _, err := s.credentials.RevokeSubjectCredentials(ctx, tenantID, userID); err != nil {
-			s.logger.WithError(err).Error("Failed to revoke login credentials")
-			return nil, status.Error(codes.Internal, "failed to revoke login credentials")
-		}
-	}
-	count := 0
-	if s.bearers != nil {
-		bearers, err := s.revokeCallerBearers(ctx, tenantID, "")
-		if err != nil {
-			return nil, err
-		}
-		count += bearers
+	// callerSessionScope already refused an unauthenticated caller, and the
+	// scope it resolved is the caller's own tenant and account. Credentials
+	// are owned by the account's immutable uid, which callerSessionScope
+	// resolved: the subject string differs by login method and can name
+	// another account.
+	count, err := s.credentials.RevokeSubjectCredentials(ctx, tenantID, userID)
+	if err != nil {
+		s.logger.WithError(err).Error("Failed to revoke login credentials")
+		return nil, status.Error(codes.Internal, "failed to revoke login credentials")
 	}
 
 	revoked, err := s.sessionService.RevokeAllSessions(ctx, tenantID, userID)

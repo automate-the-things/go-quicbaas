@@ -44,11 +44,13 @@ type revokeCall struct {
 }
 
 // recordingCredentialRevoker is a CredentialRevoker that records each call and
-// returns err. It lives in this file, which has no build constraint, because
-// session tests built under the integration tag use it too.
+// answers count and err. It lives in this file, which has no build
+// constraint, because session tests built under the integration tag use it
+// too.
 type recordingCredentialRevoker struct {
 	mu    sync.Mutex
 	calls []revokeCall
+	count int
 	err   error
 }
 
@@ -56,7 +58,7 @@ func (r *recordingCredentialRevoker) RevokeSubjectCredentials(_ context.Context,
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, revokeCall{tenantID: tenantID, uid: uid})
-	return len(r.calls), r.err
+	return r.count, r.err
 }
 
 // credentialsFixture builds a SessionServer whose caller is credentialsSubject
@@ -98,13 +100,13 @@ func TestSessionServer_RevokeAllRevokesCallerCredentials(t *testing.T) {
 	require.Error(t, err, "the caller's session record must be deleted")
 }
 
-// TestSessionServer_RevokeAllWithoutRevokerIsUnavailable proves logout-all
+// TestSessionServer_RevokeAllWithoutRevokerRefuses proves logout-all
 // refuses, and deletes nothing, when it cannot end the caller's credentials.
-func TestSessionServer_RevokeAllWithoutRevokerIsUnavailable(t *testing.T) {
+func TestSessionServer_RevokeAllWithoutRevokerRefuses(t *testing.T) {
 	server, storage := credentialsFixture(t, nil)
 
 	_, err := server.RevokeAllSessions(sessionCallerContext(credentialsTenant, credentialsSubject), &iampb.RevokeAllSessionsRequest{})
-	require.Equal(t, codes.Unavailable, status.Code(err), "err = %v", err)
+	require.Equal(t, codes.FailedPrecondition, status.Code(err), "err = %v", err)
 	requireSessionKept(t, storage, credentialsSessionID)
 }
 
