@@ -23,22 +23,22 @@ export default defineConfig({
     setupFiles: ['./test/setup.ts'],
     include: ['test/**/*.test.ts'],
     maxWorkers: MAX_WORKERS,
-    minWorkers: 1,
     // Node 26 defines its own localStorage/sessionStorage globals, which shadow
     // jsdom's window.localStorage (it reads undefined). Turn Node's off in the
     // workers so the tests see jsdom's storage (only on a Node that has the flag).
-    poolOptions: {
-      forks: { execArgv: nodeWebstorageOff },
-      threads: { execArgv: nodeWebstorageOff },
-    },
+    // Vitest 4+ takes execArgv at the top level for every pool (poolOptions and
+    // minWorkers were removed).
+    execArgv: nodeWebstorageOff,
     alias: {
       $lib: '/src/lib',
       $stores: '/src/stores',
       $components: '/src/components',
     },
     // Ensure the svelte package resolves to the browser build, not the SSR build.
-    deps: {
-      inline: [/svelte/, /@testing-library\/svelte/],
+    server: {
+      deps: {
+        inline: [/svelte/, /@testing-library\/svelte/],
+      },
     },
   },
   resolve: {
