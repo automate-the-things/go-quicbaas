@@ -1277,6 +1277,14 @@ func (s *BackendStorage) DeleteAuthCode(ctx context.Context, code string) error 
 
 // StoreToken stores a token.
 func (s *BackendStorage) StoreToken(ctx context.Context, token *Token) error {
+	if token.UserID == 0 {
+		// A pre-owner record that is written again gets its owner filled in.
+		if owner := tokenOwner(token); owner != 0 {
+			owned := *token
+			owned.UserID = owner
+			token = &owned
+		}
+	}
 	data, err := json.Marshal(token)
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.token.store", Err: err}
@@ -1600,11 +1608,29 @@ func (s *BackendStorage) ListTokensByOwner(ctx context.Context, tenantID string,
 	return tokens, nil
 }
 
-// tokenOwnedBy reports whether token was issued to account uid in tenantID:
-// Token.UserID is the only owner record. A token with no UserID has no
-// owner and is never attributed to an account.
+// tokenOwnedBy reports whether token was issued to account uid in tenantID,
+// by its recorded owner (see tokenOwner). A token with no owner, such as a
+// service-account token, is never attributed to an account.
 func tokenOwnedBy(token *Token, tenantID string, uid uint64) bool {
-	return token != nil && token.TenantID == tenantID && token.UserID == uid
+	return token != nil && uid != 0 && token.TenantID == tenantID && tokenOwner(token) == uid
+}
+
+// tokenOwner returns the account uid a token was issued to. Token.UserID is
+// the owner record. A refresh token written before that field existed
+// carries its owner only in the login session it renews: when the frozen
+// session names a login (its sid) and an account, that account owns it, as
+// prepareRefreshCredential would have recorded. Zero means no owner.
+func tokenOwner(token *Token) uint64 {
+	if token.UserID != 0 {
+		return token.UserID
+	}
+	if token.TokenType != TokenTypeRefresh {
+		return 0
+	}
+	if sess := token.Session; sess != nil && sess.SessionID != "" {
+		return sess.UserID
+	}
+	return 0
 }
 
 // RevokeUserTokens revokes all tokens for a user.

@@ -56,7 +56,9 @@ func (e *CredentialRevocationError) Unwrap() error {
 // the account with qrdb user id uid holds in tenantID, which is what logging
 // out everywhere has to end: a login keeps no session record, so deleting
 // session records alone leaves its bearer and refresh credential usable.
-// Credentials are matched on Token.UserID only and not by subject, because
+// Credentials are matched on their recorded owner (Token.UserID, or for a
+// refresh token written before that field, the account of the login session
+// it renews) and not by subject, because
 // each login method puts a different subject on them (the decimal uid for a
 // hardware login, the ceremony subject for a session login), and a subject
 // string can name another account. A token with no recorded owner (a

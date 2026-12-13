@@ -1259,8 +1259,8 @@ func (m *MemoryStorage) ListTokensByUser(ctx context.Context, userID string) ([]
 }
 
 // ListTokensByOwner lists the tokens issued to account uid in tenantID,
-// matched on Token.UserID alone. A token with no recorded owner, such as a
-// service-account token, is never listed for any account.
+// matched on the recorded owner (see tokenOwner). A token with no owner,
+// such as a service-account token, is never listed for any account.
 func (m *MemoryStorage) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
 	if uid == 0 {
 		return nil, dberrors.New(dberrors.ErrInvalidInput, "iam.MemoryStorage.ListTokensByOwner", "uid is required")
