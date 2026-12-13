@@ -971,6 +971,34 @@ func capabilityContains(caps []string, backend string) bool {
 	return false
 }
 
+// daemonTLSConfig is the TLS a remote backend dials its daemon with: the
+// daemon's certificate must verify against this server's CA chain (the CA
+// that enrolls fleet daemons), or, when that file cannot be read, against the
+// system roots. It never skips verification, so the bearer token a remote
+// backend carries goes only to a daemon whose certificate verified.
+func (p *remoteBackendPool) daemonTLSConfig() *tls.Config {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if p.caCertPath == "" {
+		return cfg
+	}
+	pemBytes, err := os.ReadFile(p.caCertPath)
+	if err != nil {
+		if p.logger != nil {
+			p.logger.Warnf("remote resolver: daemon CA chain %s unreadable, verifying daemons against the system roots: %v", p.caCertPath, err)
+		}
+		return cfg
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pemBytes) {
+		if p.logger != nil {
+			p.logger.Warnf("remote resolver: daemon CA chain %s holds no certificate, verifying daemons against the system roots", p.caCertPath)
+		}
+		return cfg
+	}
+	cfg.RootCAs = roots
+	return cfg
+}
+
 // backendFor returns a cached *RemoteACPBackend for the (daemon, backend)
 // pair, or constructs one on first use.
 //
@@ -1015,8 +1043,10 @@ func (p *remoteBackendPool) backendFor(
 	// client tries to hit /oauth2/token. Skip the token source for embedded
 	// agents; only remote daemon backends need OAuth2 bearer tokens.
 	var tokenSource orchestration.RemoteTokenSource
+	var daemonTLS *tls.Config
 	if !isEmbedded {
 		tokenSource = p.newTokenSource()
+		daemonTLS = p.daemonTLSConfig()
 	}
 
 	built, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
@@ -1025,8 +1055,10 @@ func (p *remoteBackendPool) backendFor(
 		TokenSource:  tokenSource,
 		Logger:       p.logger,
 		Auditor:      p.auditor,
-		SigningTrait: p.localSigningTrait,
-		SigningAudit: p.signingAudit,
+
+		ClientTLSConfig: daemonTLS,
+		SigningTrait:    p.localSigningTrait,
+		SigningAudit:    p.signingAudit,
 
 		InProcessListener: inProcess,
 	})
