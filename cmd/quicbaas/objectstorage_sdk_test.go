@@ -316,8 +316,10 @@ func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 	assert.Equal(t, "ns:a", del.Key)
 	assert.True(t, del.Deleted)
 	assert.Equal(t, ts, del.DeletedAt.AsTime())
-	assert.False(t, del.Permanent)
-	assert.Nil(t, objectDeleteRespToProto(&objectstorage.DeleteObjectResponse{}).DeletedAt)
+	assert.True(t, del.Permanent, "the service's delete is irreversible")
+	missing := objectDeleteRespToProto(&objectstorage.DeleteObjectResponse{})
+	assert.Nil(t, missing.DeletedAt)
+	assert.False(t, missing.Permanent)
 
 	head := objectHeadRespToProto(&objectstorage.HeadObjectResponse{
 		Key: "ns:a", Exists: true, Size: 4, Checksum: []byte{3}, ContentType: "a/b", Version: 4,
@@ -378,4 +380,17 @@ func TestObjectCommands_UseRootTLSFlags(t *testing.T) {
 	for _, name := range []string{"tls", "tls-ca", "tls-cert", "tls-key"} {
 		assert.Nil(t, cmd.PersistentFlags().Lookup(name), "object command must not shadow root flag --%s", name)
 	}
+}
+
+// The delete verb reports the service's deletion as permanent and never
+// promises that the object can be recovered.
+func TestObjectSDK_DeleteReportsPermanentDeletion(t *testing.T) {
+	useFakeObjectSDK(t, &fakeObjectSDK{})
+
+	var runErr error
+	out := captureStdoutOutput(func() { runErr = runObjectDeleteCommand(nil, []string{"ns:obj"}) })
+	require.NoError(t, runErr)
+	assert.Contains(t, out, "Object deleted successfully: ns:obj")
+	assert.Contains(t, out, "Deletion type: permanent")
+	assert.NotContains(t, out, "recoverable")
 }
