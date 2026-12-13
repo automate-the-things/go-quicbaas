@@ -1163,8 +1163,12 @@ const deleteRoleCascadePage = 256
 // DeleteRole deletes a role from the tenant.
 //
 // Before the role is deleted, it is stripped from every holder the user
-// store lists, page by page. A failure partway, listing or updating, returns
-// at once and leaves the role in place, so a retry re-runs the cascade.
+// store lists, page by page: from the legacy role list of the tenant's users,
+// and from every binding to it in that tenant, held by the tenant's users or
+// by system-tenant users (who can hold bindings into other tenants). So a role
+// recreated later with the same ID grants nothing. A failure partway, listing
+// or updating, returns at once and leaves the role in place, so a retry
+// re-runs the cascade.
 //
 // Known gap (go-quicbaas#435): a role deleted through the embedded qrdb
 // node's own role surface never reaches this method, so holders keep the
@@ -1177,6 +1181,25 @@ func (s *IdentityStore) DeleteRole(ctx context.Context, tenantID, roleID string)
 		return err
 	}
 
+	if err := s.stripRoleFromTenant(ctx, tenantID, tenantID, roleID); err != nil {
+		return err
+	}
+	if !strings.EqualFold(tenantID, SystemTenantID) {
+		if err := s.stripRoleFromTenant(ctx, SystemTenantID, tenantID, roleID); err != nil {
+			return err
+		}
+	}
+
+	if err := s.roleStorage.DeleteRole(ctx, tenantID, roleID); err != nil {
+		return api.NewOperationFailedError("delete role", err)
+	}
+
+	return nil
+}
+
+// stripRoleFromTenant strips roleID of roleTenantID from every user listed in
+// listTenantID, page by page.
+func (s *IdentityStore) stripRoleFromTenant(ctx context.Context, listTenantID, roleTenantID, roleID string) error {
 	// Strip the role from every holder before deleting it. Stripping a role
 	// leaves the user in the listing, so the offset must advance past each
 	// page; DeleteTenant keeps Offset at 0 only because it deletes the users
@@ -1191,7 +1214,7 @@ func (s *IdentityStore) DeleteRole(ctx context.Context, tenantID, roleID string)
 	// and are passed over without a write.
 	offset, anchor := 0, uint64(0)
 	for {
-		users, err := s.userStorage.ListUsers(ctx, tenantID, ListOptions{
+		users, err := s.userStorage.ListUsers(ctx, listTenantID, ListOptions{
 			Limit:  deleteRoleCascadePage,
 			Offset: offset,
 		})
@@ -1202,40 +1225,49 @@ func (s *IdentityStore) DeleteRole(ctx context.Context, tenantID, roleID string)
 			offset, anchor = 0, 0
 			continue
 		}
-		if err := s.stripRoleFromUsers(ctx, users, roleID); err != nil {
+		if err := s.stripRoleFromUsers(ctx, users, roleTenantID, roleID); err != nil {
 			return err
 		}
 		if len(users) < deleteRoleCascadePage {
-			break
+			return nil
 		}
 		offset += len(users) - 1
 		anchor = users[len(users)-1].ID
 	}
-
-	if err := s.roleStorage.DeleteRole(ctx, tenantID, roleID); err != nil {
-		return api.NewOperationFailedError("delete role", err)
-	}
-
-	return nil
 }
 
-// stripRoleFromUsers removes roleID from each user that holds it and saves
-// the change. Users that do not hold the role are left untouched.
-func (s *IdentityStore) stripRoleFromUsers(ctx context.Context, users []*User, roleID string) error {
+// stripRoleFromUsers removes roleID of roleTenantID from each listed user
+// that holds it and saves the change. The legacy role list names roles of the
+// user's own tenant, so it is stripped only for users of roleTenantID; the
+// bindings stripped are those naming roleID in roleTenantID. Users that hold
+// neither are left untouched.
+//
+// A user whose legacy list changes is written whole, with the matching
+// bindings removed from the same copy so the write cannot put them back. A
+// user whose bindings alone match is written through updateUserRoleBindings,
+// which re-reads the bindings and writes only over what it read.
+func (s *IdentityStore) stripRoleFromUsers(ctx context.Context, users []*User, roleTenantID, roleID string) error {
 	for _, user := range users {
-		if !slices.Contains(user.Roles, roleID) {
-			continue
+		matches := func(b qrdbsdk.RoleBinding) bool {
+			return b.RoleID == roleID && strings.EqualFold(roleBindingTenant(b, user.TenantID), roleTenantID)
 		}
-		newRoleIDs := make([]string, 0, len(user.Roles)-1)
-		for _, rid := range user.Roles {
-			if rid != roleID {
-				newRoleIDs = append(newRoleIDs, rid)
+		inList := strings.EqualFold(user.TenantID, roleTenantID) && slices.Contains(user.Roles, roleID)
+		inBindings := slices.ContainsFunc(user.RoleBindings, matches)
+		switch {
+		case inList:
+			user.Roles = slices.DeleteFunc(slices.Clone(user.Roles), func(rid string) bool { return rid == roleID })
+			user.RoleBindings = slices.DeleteFunc(slices.Clone(user.RoleBindings), matches)
+			user.Updated = time.Now().UTC()
+			if err := s.userStorage.UpdateUser(ctx, user); err != nil {
+				return api.NewOperationFailedError("update user "+strconv.FormatUint(user.ID, 10), err)
 			}
-		}
-		user.Roles = newRoleIDs
-		user.Updated = time.Now().UTC()
-		if err := s.userStorage.UpdateUser(ctx, user); err != nil {
-			return api.NewOperationFailedError("update user "+strconv.FormatUint(user.ID, 10), err)
+		case inBindings:
+			err := s.updateUserRoleBindings(ctx, user.TenantID, user.ID, func(bindings []qrdbsdk.RoleBinding) ([]qrdbsdk.RoleBinding, error) {
+				return slices.DeleteFunc(bindings, matches), nil
+			})
+			if err != nil {
+				return api.NewOperationFailedError("update user "+strconv.FormatUint(user.ID, 10), err)
+			}
 		}
 	}
 	return nil
