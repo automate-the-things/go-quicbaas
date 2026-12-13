@@ -565,11 +565,17 @@ func (g *GitHubBackend) githubGraphQL(ctx context.Context, operation, query stri
 	endpoint := githubGraphQLEndpoint(g.baseURL)
 	payload := map[string]any{"query": query, "variables": vars}
 	// A mutation keys its own write policy by its verb's name; anything else
-	// is a read, which replays.
-	if operation != "ArmMerge" && operation != "DisarmMerge" {
-		operation = "github.GraphQLRead"
+	// is a read, which replays. Each request names its operation literally so
+	// the write-policy table can be checked against every request.
+	var req forgeRequest
+	switch operation {
+	case "ArmMerge":
+		req = forgeRequest{method: http.MethodPost, path: "/graphql", endpoint: endpoint, body: payload, out: &answer, operation: "ArmMerge"}
+	case "DisarmMerge":
+		req = forgeRequest{method: http.MethodPost, path: "/graphql", endpoint: endpoint, body: payload, out: &answer, operation: "DisarmMerge"}
+	default:
+		req = forgeRequest{method: http.MethodPost, path: "/graphql", endpoint: endpoint, body: payload, out: &answer, operation: "github.GraphQLRead"}
 	}
-	req := forgeRequest{method: http.MethodPost, path: "/graphql", endpoint: endpoint, body: payload, out: &answer, operation: operation}
 	if err := g.do(ctx, req); err != nil {
 		return err
 	}
