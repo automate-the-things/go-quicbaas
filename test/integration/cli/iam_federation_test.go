@@ -703,8 +703,11 @@ func TestIAMIdentityUnlinkNonExistent(t *testing.T) {
 }
 
 // TestIAMIdentityLinkRefusedWhenLinkingDisabled links an identity through a
-// provider created without --allow-linking: every transport refuses it with the
-// same reason, before any IdP call, so the auth code need not be real.
+// provider created without --allow-linking. The provider and the link run as
+// the system admin (both take tenants:create); the user is created by the
+// tenant admin. On REST the link reaches the manager, which refuses it before
+// any IdP call, so the auth code need not be real. gRPC, Unix and MCP refuse
+// the system admin's provider create for another tenant first.
 func TestIAMIdentityLinkRefusedWhenLinkingDisabled(t *testing.T) {
 	RunForTransports(t, "IAMIdentityLinkRefusedWhenLinkingDisabled", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
