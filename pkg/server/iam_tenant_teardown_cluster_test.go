@@ -91,6 +91,9 @@ func (f *teardownClusterFixture) provision(ctx context.Context, t *testing.T, id
 // username and email index entries) through the qrdb user store.
 func (f *teardownClusterFixture) seedUsers(ctx context.Context, t *testing.T, id string, n int) {
 	t.Helper()
+	// Seeding is the tenant's own work: go-qrdb confines a caller with no
+	// identity to the tenant bound to its context, the system one when none is.
+	ctx = qrdbsdk.ContextWithTenant(ctx, id)
 	for i := 0; i < n; i++ {
 		u := &iam.User{
 			TenantID: id,
