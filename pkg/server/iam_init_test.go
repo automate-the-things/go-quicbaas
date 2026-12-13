@@ -94,7 +94,7 @@ func mustGenerateECKey(t *testing.T) *ecdsa.PrivateKey {
 // mustIssueSelfSignedCert issues a self-signed certificate with the
 // supplied private key, common name, and validity window. Returned as
 // PEM bytes.
-func mustIssueSelfSignedCert(t *testing.T, priv *ecdsa.PrivateKey, commonName string, notBefore, notAfter time.Time) []byte {
+func mustIssueSelfSignedCert(t *testing.T, priv *ecdsa.PrivateKey, commonName string, notBefore, notAfter time.Time, opts ...func(*x509.Certificate)) []byte {
 	t.Helper()
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(time.Now().UnixNano()),
@@ -103,6 +103,9 @@ func mustIssueSelfSignedCert(t *testing.T, priv *ecdsa.PrivateKey, commonName st
 		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
+	}
+	for _, opt := range opts {
+		opt(tmpl)
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
 	if err != nil {
