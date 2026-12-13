@@ -11,7 +11,7 @@ ARG CLAUDE_CODE_VERSION=2.1.336
 ARG GOPLS_VERSION=v0.24.0
 ARG SERENA_VERSION=v2.1.0
 
-FROM golang:1.27.4-alpine AS gopls-builder
+FROM golang:1.27.5-alpine AS gopls-builder
 ARG GOPLS_VERSION
 RUN go install "golang.org/x/tools/gopls@${GOPLS_VERSION}"
 

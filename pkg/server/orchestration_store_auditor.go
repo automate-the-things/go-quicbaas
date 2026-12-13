@@ -62,9 +62,11 @@ func (s *Server) auditLoggerForStores() iam.AuditLogger {
 
 // RecordStoreEvent appends one store mutation to the audit trail.
 //
-// The write is asynchronous: a store mutation must not block on audit I/O, and
-// LogAsync already buffers and persists through the same BackendAuditStorage
-// the IAM subsystem uses.
+// The write is asynchronous: a store mutation must not block on audit I/O.
+// The server's logger is iam.NodeAuditLogger, whose LogAsync stamps the
+// event's ID and timestamp and emits it onto the embedded qrdb node's audit
+// chain, the same sink every IAM event is recorded on. Emit does not block,
+// and a failed write is logged as a warning, not returned to the store.
 func (a *orchestrationStoreAuditor) RecordStoreEvent(ctx context.Context, event orchestration.StoreAuditEvent) {
 	logger := a.resolve()
 	if logger == nil {
