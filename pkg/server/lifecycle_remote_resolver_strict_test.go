@@ -16,9 +16,10 @@ package server
 import (
 	"context"
 	"errors"
-	"google.golang.org/grpc/test/bufconn"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
