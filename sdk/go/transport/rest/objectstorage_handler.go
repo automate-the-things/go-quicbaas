@@ -79,8 +79,15 @@ func objectStorageInvalidRequest(method string) error {
 // policy routes, and on GET the keys by-tag and by-tenant/<tenant> reach
 // the listing routes.
 func objectStorageKeyPath(op, method, key string) (string, error) {
-	segments := splitPathSegments(key)
+	// Every segment of the key goes on the URL as it is: an empty or dot
+	// segment (a leading, trailing or doubled slash, "." or "..") would be
+	// dropped or resolved on the way and name a different object.
+	segments := strings.Split(key, "/")
 	for i, s := range segments {
+		if s == "" || s == "." || s == ".." {
+			return "", errors.NewInvalidInput("rest.objectstorage."+op,
+				"object key "+strconv.Quote(key)+" has an empty or dot path segment")
+		}
 		segments[i] = url.PathEscape(s)
 	}
 	if objectStorageKeyCollides(method, segments) {
