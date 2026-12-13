@@ -128,15 +128,13 @@ func qrdbUnixDataServerAt(t *testing.T, bindTenant bool, serverTLS *tls.Config, 
 	dir, err := os.MkdirTemp("", "qb1652")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "q.sock")
-	lis, err := net.Listen("unix", sock)
+	network, addr := "unix", filepath.Join(dir, "q.sock")
 	if overTCP {
-		_ = lis.Close()
-		lis, err = net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-		sock = lis.Addr().String()
+		network, addr = "tcp", "127.0.0.1:0"
 	}
+	lis, err := net.Listen(network, addr)
 	require.NoError(t, err)
+	sock := lis.Addr().String()
 	u, st, err := srv.grpcServerInterceptors()
 	require.NoError(t, err)
 	if bindTenant {
@@ -369,6 +367,14 @@ func (qrdbUnixAllowRBAC) Authorize(context.Context, *qrdbsdk.Identity, string, s
 // tenants, and returns a qrdb SDK client connected to it.
 func qrdbUnixAuthedDataServer(t *testing.T, tokens grpcapi.GRPCValidatorAuthorizer, tenants ...string) (context.Context, *qrdbsdk.Client) {
 	t.Helper()
+	ctx, cl, _ := qrdbUnixAuthedDataSocket(t, tokens, tenants...)
+	return ctx, cl
+}
+
+// qrdbUnixAuthedDataSocket is qrdbUnixAuthedDataServer that also returns the
+// socket path, for tests that call the service's methods directly.
+func qrdbUnixAuthedDataSocket(t *testing.T, tokens grpcapi.GRPCValidatorAuthorizer, tenants ...string) (context.Context, *qrdbsdk.Client, string) {
+	t.Helper()
 	srv := withTempServer(t)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "initStandaloneQRDBNode")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
@@ -408,7 +414,7 @@ func qrdbUnixAuthedDataServer(t *testing.T, tokens grpcapi.GRPCValidatorAuthoriz
 	cl, err := qrdbsdk.NewClient(tr)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cl.Close() })
-	return ctx, cl
+	return ctx, cl, sock
 }
 
 // TestServer_QRDBServiceOnUnixSocket_IsolatesAuthenticatedTenants proves two
