@@ -369,3 +369,13 @@ func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 	assert.Equal(t, []string{"ns:a"}, withoutMeta.Keys)
 	assert.Empty(t, withoutMeta.Objects)
 }
+
+// TestObjectCommands_UseRootTLSFlags checks that the object command group does
+// not register its own TLS flags, so the root --tls, --tls-ca, --tls-cert and
+// --tls-key flags reach the SDK client.
+func TestObjectCommands_UseRootTLSFlags(t *testing.T) {
+	cmd := newObjectStorageCommands()
+	for _, name := range []string{"tls", "tls-ca", "tls-cert", "tls-key"} {
+		assert.Nil(t, cmd.PersistentFlags().Lookup(name), "object command must not shadow root flag --%s", name)
+	}
+}

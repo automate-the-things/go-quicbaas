@@ -42,12 +42,6 @@ var (
 	// Common flags.
 	objectOutputFormat string
 
-	// TLS flags.
-	objectTLSEnabled bool
-	objectTLSCert    string
-	objectTLSKey     string
-	objectTLSCA      string
-
 	// Connection flags.
 	objectMaxRetries   int
 	objectRetryBackoff time.Duration
@@ -114,11 +108,7 @@ multi-tenancy, replication, archival, and policy-based lifecycle management.`,
 	// Add persistent flags for all object commands.
 	cmd.PersistentFlags().StringVar(&objectOutputFormat, "output", "table", "Output format (json, yaml, table, raw)")
 
-	// TLS flags.
-	cmd.PersistentFlags().BoolVar(&objectTLSEnabled, "tls", false, "Enable TLS")
-	cmd.PersistentFlags().StringVar(&objectTLSCert, "tls-cert", "", "TLS client certificate file")
-	cmd.PersistentFlags().StringVar(&objectTLSKey, "tls-key", "", "TLS client key file")
-	cmd.PersistentFlags().StringVar(&objectTLSCA, "tls-ca", "", "TLS CA certificate file")
+	// TLS comes from the root --tls, --tls-ca, --tls-cert and --tls-key flags.
 
 	// Connection flags.
 	cmd.PersistentFlags().IntVar(&objectMaxRetries, "max-retries", 3, "Maximum number of retry attempts")
@@ -1223,10 +1213,10 @@ func createObjectStorageGRPCClient() (*grpc.Client, error) {
 	// Add TLS configuration. QuicBaaS bans insecure TLS — explicit CA
 	// trust required (via --tls-ca or mTLS via --tls-cert/--tls-key).
 	switch {
-	case objectTLSEnabled && objectTLSCert != "" && objectTLSKey != "":
-		opts = append(opts, grpc.WithTLS(objectTLSCert, objectTLSKey, objectTLSCA))
-	case objectTLSEnabled && objectTLSCA != "":
-		opt, err := grpcCAOnlyTLSOption(objectTLSCA)
+	case tlsCert != "" && tlsKey != "":
+		opts = append(opts, grpc.WithTLS(tlsCert, tlsKey, tlsCA))
+	case tlsCA != "":
+		opt, err := grpcCAOnlyTLSOption(tlsCA)
 		if err != nil {
 			return nil, errors.Wrapf(err, errors.ErrConfiguration,
 				"createObjectStorageGRPCClient", "failed to load --tls-ca")
