@@ -17,7 +17,14 @@ package helpers
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,16 +32,43 @@ import (
 	"google.golang.org/grpc/credentials"
 )
 
-const (
-	// securityOfficerName names the Security Officer in its errors.
-	securityOfficerName = "security officer"
-	// securityOfficerPrincipal is the Security Officer's certificate and
-	// user name.
-	securityOfficerPrincipal = "security-officer"
-)
+// securityOfficerName names the Security Officer in its errors.
+const securityOfficerName = "security officer"
+
+// securityOfficerPrincipal is the Security Officer's certificate and user
+// name. Suite processes may run against one cluster at once and the user
+// lives in the system tenant they share, so each process enrols its own
+// Security Officer under a name with a random suffix.
+var securityOfficerPrincipal = "security-officer-" + randomFixtureSuffix()
+
+// randomFixtureSuffix returns 8 random hex digits.
+func randomFixtureSuffix() string {
+	b := make([]byte, 4)
+	_, _ = rand.Read(b) // crypto/rand.Read never returns an error.
+	return hex.EncodeToString(b)
+}
+
+// securityOfficerSteps are the cluster calls enrolling and releasing the
+// Security Officer make that are not plain REST requests, so the helper's own
+// tests can stand them in.
+type securityOfficerSteps struct {
+	// systemBearer logs in as the system admin at baseURL.
+	systemBearer func(ctx context.Context, baseURL string) (string, error)
+	// enrollUser creates and activates a PIV user in tenantID.
+	enrollUser func(ctx context.Context, baseURL, tenantID, principal, adminBearer string) (userID string, certPEM, keyPEM []byte, err error)
+}
+
+// securityOfficerLive are the steps against a real cluster.
+var securityOfficerLive = securityOfficerSteps{
+	systemBearer: func(ctx context.Context, baseURL string) (string, error) {
+		bearer, _, err := authPIV(ctx, baseURL, pivCertPath(), pivKeyPath(), pivCAFile())
+		return bearer, err
+	},
+	enrollUser: enrollTenantPIVUser,
+}
 
 // securityOfficerAuth memoises the Security Officer of each cluster.
-var securityOfficerAuth = newPrincipalRegistry(securityOfficerName, enrollSecurityOfficer, loginWithPIVCA)
+var securityOfficerAuth = newPrincipalRegistry(securityOfficerName, securityOfficerLive.enroll, loginWithPIVCA)
 
 // SecurityOfficerGRPCCredentials returns per-RPC credentials that send the
 // Security Officer's bearer of the first REST endpoint's cluster on every
@@ -55,34 +89,131 @@ func NewSecurityOfficerHTTPClient(t *testing.T, timeout time.Duration) *http.Cli
 	return securityOfficerAuth.httpClient(t, timeout)
 }
 
-// ReleaseSecurityOfficer forgets the Security Officer enrolled for each
-// cluster. Its user lives in the system tenant, which is never deleted.
+// ReleaseSecurityOfficer deletes the Security Officer user enrolled in each
+// cluster and forgets it. Its tenant is the system tenant, which stays.
 func ReleaseSecurityOfficer() error {
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
-	return securityOfficerAuth.release(ctx, forgetTenant)
+	return securityOfficerAuth.releaseEach(ctx, "delete user", securityOfficerLive.deleteEnrolled)
 }
 
-// enrollSecurityOfficer has the system admin enrol a PIV user in the system
-// tenant and bind it to go-qrdb's built-in SO role. The system admin holds
-// only the Admin role, which does not hold the shared-state permission.
-func enrollSecurityOfficer(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
+// enroll has the system admin enrol a PIV user in the system tenant and bind
+// it to go-qrdb's built-in SO role. The system admin holds only the Admin
+// role, which does not hold the shared-state permission. A failure after the
+// user is created deletes the user again.
+func (st securityOfficerSteps) enroll(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
 	tenantID := qrdbsdk.SystemTenantID
 
-	systemBearer, _, err := authPIV(ctx, baseURL, pivCertPath(), pivKeyPath(), pivCAFile())
+	systemBearer, err := st.systemBearer(ctx, baseURL)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: "system admin login", TenantID: tenantID, Cause: err}
 	}
 
-	userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, securityOfficerPrincipal, systemBearer)
+	userID, certPEM, keyPEM, err := st.enrollUser(ctx, baseURL, tenantID, securityOfficerPrincipal, systemBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
 	}
 
-	binding := map[string]interface{}{"role_id": qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameSO)}
-	if _, err := postJSON(ctx, baseURL+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/roles", systemBearer, binding); err != nil {
-		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: "bind SO role to user " + userID, TenantID: tenantID, Cause: err}
+	if step, err := bindSecurityOfficerRole(ctx, baseURL, systemBearer, userID); err != nil {
+		cause := err
+		if derr := deleteSystemUser(ctx, baseURL, systemBearer, userID); derr != nil {
+			cause = errors.Join(err, &PrincipalAuthError{Principal: securityOfficerName, Step: "roll back user " + userID, TenantID: tenantID, Cause: derr})
+		}
+		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: step, TenantID: tenantID, Cause: cause}
 	}
 
-	return &enrolledPrincipal{tenantID: tenantID, certPEM: certPEM, keyPEM: keyPEM}, nil
+	return &enrolledPrincipal{tenantID: tenantID, userID: userID, certPEM: certPEM, keyPEM: keyPEM}, nil
+}
+
+// deleteEnrolled deletes the Security Officer user principal names, as the
+// system admin of the cluster at baseURL.
+func (st securityOfficerSteps) deleteEnrolled(ctx context.Context, baseURL string, principal *enrolledPrincipal) error {
+	if principal.userID == "" {
+		return nil
+	}
+	systemBearer, err := st.systemBearer(ctx, baseURL)
+	if err != nil {
+		return err
+	}
+	return deleteSystemUser(ctx, baseURL, systemBearer, principal.userID)
+}
+
+// bindSecurityOfficerRole binds the system tenant's stored Security Officer
+// role to userID and, on failure, names the step that failed. The role is
+// looked up by name rather than derived: a cluster upgraded from an earlier
+// release keeps the role under the ID it was first stored with.
+func bindSecurityOfficerRole(ctx context.Context, baseURL, systemBearer, userID string) (string, error) {
+	tenantID := qrdbsdk.SystemTenantID
+	roleID, err := systemRoleIDByName(ctx, baseURL, systemBearer, qrdbsdk.RoleNameSO)
+	if err != nil {
+		return "resolve SO role", err
+	}
+	binding := map[string]interface{}{"role_id": roleID}
+	bindURL := baseURL + "/api/v1/tenants/" + url.PathEscape(tenantID) + "/users/" + url.PathEscape(userID) + "/roles"
+	if _, err := postJSON(ctx, bindURL, systemBearer, binding); err != nil {
+		return "bind SO role " + roleID + " to user " + userID, err
+	}
+	return "", nil
+}
+
+// SystemRoleNotFoundError reports that the system tenant stores no role with
+// the name asked for.
+type SystemRoleNotFoundError struct {
+	// Name is the role name looked up.
+	Name string
+}
+
+func (e *SystemRoleNotFoundError) Error() string {
+	return "the system tenant has no role named " + e.Name
+}
+
+// systemRoleIDByName returns the stored ID of the system tenant's role called
+// name.
+func systemRoleIDByName(ctx context.Context, baseURL, bearer, name string) (string, error) {
+	rolesURL := baseURL + "/api/v1/tenants/" + url.PathEscape(qrdbsdk.SystemTenantID) + "/roles?limit=1000"
+	body, err := getJSON(ctx, rolesURL, bearer)
+	if err != nil {
+		return "", err
+	}
+	var list struct {
+		Roles []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"roles"`
+	}
+	if err := json.Unmarshal(body, &list); err != nil {
+		return "", &AuthError{Op: "decode roles", URL: rolesURL, Cause: err}
+	}
+	for _, role := range list.Roles {
+		if role.Name == name && role.ID != "" {
+			return role.ID, nil
+		}
+	}
+	return "", &SystemRoleNotFoundError{Name: name}
+}
+
+// deleteSystemUser deletes userID from the system tenant. A user that no
+// longer exists is not an error.
+func deleteSystemUser(ctx context.Context, baseURL, systemBearer, userID string) error {
+	endpoint := strings.TrimRight(baseURL, "/") + "/api/v1/tenants/" + url.PathEscape(qrdbsdk.SystemTenantID) + "/users/" + url.PathEscape(userID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return &AuthError{Op: "build request", URL: endpoint, Cause: err}
+	}
+	req.Header.Set("Authorization", "Bearer "+systemBearer)
+
+	resp, err := NewHTTPClient(tenantSetupTimeout).Do(req)
+	if err != nil {
+		return &AuthError{Op: "DELETE", URL: endpoint, Cause: err}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound || (resp.StatusCode >= 200 && resp.StatusCode <= 299) {
+		return nil
+	}
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return &AuthError{Op: "read response", URL: endpoint, Cause: err}
+	}
+	return &AuthBadStatusError{URL: endpoint, Status: resp.StatusCode, Body: string(respBody)}
 }

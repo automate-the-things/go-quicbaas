@@ -62,8 +62,11 @@ func (e *PrincipalAuthError) Unwrap() error { return e.Cause }
 // the client cert it logs in with and its bearer at each node.
 type enrolledPrincipal struct {
 	tenantID string
-	certPEM  []byte
-	keyPEM   []byte
+	// userID is the principal's user when its release deletes the user
+	// rather than its tenant, and empty otherwise.
+	userID  string
+	certPEM []byte
+	keyPEM  []byte
 	// tokens holds the principal's bearer per REST endpoint it logged in at.
 	// All nodes sign and verify with one replicated key
 	// (pkg/server/iam_init.go), so a bearer is good at every node of its
@@ -290,13 +293,23 @@ func (r *principalRegistry) adopt(baseURLs []string, loginURL, tenantID string, 
 // one it deleted, so a second release deletes nothing. A principal whose
 // delete fails is kept and its failure returned as a *PrincipalAuthError.
 func (r *principalRegistry) release(ctx context.Context, deleteTenant tenantDeleter) error {
+	return r.releaseEach(ctx, "delete tenant", func(ctx context.Context, baseURL string, principal *enrolledPrincipal) error {
+		return deleteTenant(ctx, baseURL, principal.tenantID)
+	})
+}
+
+// releaseEach runs remove for every enrolled principal and forgets each one
+// it removed, so a second release removes nothing. A principal whose remove
+// fails is kept and its failure returned as a *PrincipalAuthError naming
+// step.
+func (r *principalRegistry) releaseEach(ctx context.Context, step string, remove func(ctx context.Context, baseURL string, principal *enrolledPrincipal) error) error {
 	r.Lock()
 	defer r.Unlock()
 
 	var errs []error
 	for baseURL, principal := range r.principals {
-		if err := deleteTenant(ctx, baseURL, principal.tenantID); err != nil {
-			errs = append(errs, &PrincipalAuthError{Principal: r.name, Step: "delete tenant", TenantID: principal.tenantID, Cause: err})
+		if err := remove(ctx, baseURL, principal); err != nil {
+			errs = append(errs, &PrincipalAuthError{Principal: r.name, Step: step, TenantID: principal.tenantID, Cause: err})
 			continue
 		}
 		delete(r.principals, baseURL)
