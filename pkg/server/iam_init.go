@@ -418,7 +418,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// idempotently constructed here in case IAM init runs before the qrdb
 	// node wiring populates it (unifiedModuleServerOptions,
 	// qrdb_node.go) — both paths share the exact same sink instance.
-	auditLogger := NewNodeAuditLogger(s.ensureQRDBAuditSink())
+	auditLogger := iam.NewNodeAuditLogger(s.ensureQRDBAuditSink())
 
 	// Create session storage (WebAuthn sessions) and extended session manager.
 	// Both route through the per-tenant KVStore so a barrier-isolated tenant's
@@ -1295,7 +1295,21 @@ func linkGuardAdmins(m *iam.AdminManager) iam.LinkTargetAdminLister {
 	if m == nil {
 		return nil
 	}
-	return m
+	return systemAdminLister{m: m}
+}
+
+// systemAdminLister lets the federation link guard see every admin grant a
+// link target holds, system-scope grants included, whatever tenant the
+// login runs in: AdminManager.ListAssignments confines a tenant caller to
+// its own tenant's assignments, which would hide exactly the privileged
+// grants the guard exists to find.
+type systemAdminLister struct {
+	m *iam.AdminManager
+}
+
+// ListAssignments lists as the system tenant.
+func (l systemAdminLister) ListAssignments(ctx context.Context, opts iam.ListAdminAssignmentsOptions) ([]*iam.AdminAssignment, error) {
+	return l.m.ListAssignments(tenantctx.WithSystem(ctx), opts)
 }
 
 // reportUnusableAdministrators names every system super-admin grant and why it
@@ -1697,7 +1711,7 @@ func (s *Server) waitForAdminAssignmentsCheck(ctx context.Context, c *iamCompone
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
-		assignments, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{
+		assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{
 			ActiveOnly: true,
 			// UNLIMITED, and filtered to the role first-boot grants.
 			//
