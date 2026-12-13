@@ -275,6 +275,13 @@ var WithFactoryProvenance = server.WithFactoryProvenance
 // verify options; these are the deployment-wide defaults.
 var WithAttestationTrustAnchors = server.WithAttestationTrustAnchors
 
+// WithAttestationVerifier registers the attestation Verifier (endorsement
+// and reference-values CRUD and quote appraisal) the Verifier verbs of
+// Security().Attestation() delegate to on every transport. The go-xkms
+// Verifier is supplied through it; when none is registered, or v is nil,
+// the in-tree appraisal answers.
+var WithAttestationVerifier = server.WithAttestationVerifier
+
 // =============================================================================
 // Configuration Factory Functions
 // =============================================================================

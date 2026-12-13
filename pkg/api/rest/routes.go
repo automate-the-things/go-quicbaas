@@ -135,6 +135,11 @@ const (
 	// itself, carries no platform-token gate on the legacy listener, and is
 	// therefore Public here too.
 	GroupACMEDirectory
+	// GroupOCIRegistry routes are the OCI distribution API (/v2), mounted at
+	// the router root as the OCI spec places it. The registry authenticates
+	// every request itself (mTLS identity and attestation), so the routes
+	// carry no platform-token gate and are Public here.
+	GroupOCIRegistry
 	// GroupDocs routes serve the embedded API documentation (Swagger UI +
 	// OpenAPI spec), mounted at the router root with no authorization
 	// wrapper.
@@ -177,6 +182,7 @@ var routeGroupMounts = map[RouteGroup]string{
 	GroupOIDCDiscovery:  "/.well-known",
 	GroupOAuth2Core:     "/oauth2",
 	GroupACMEDirectory:  "/acme",
+	GroupOCIRegistry:    "/v2",
 	GroupDocs:           "/docs",
 	GroupUIMount:        "/ui",
 }
@@ -500,6 +506,9 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: "/api/v1/agent-pools/{poolID}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetAgentPool }},
 		{Method: "PUT", Pattern: "/api/v1/agent-pools/{poolID}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleUpdateAgentPool }},
 		{Method: "DELETE", Pattern: "/api/v1/agent-pools/{poolID}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleDeleteAgentPool }},
+		// A tenant's signed policy documents (handlers_policy_documents.go).
+		{Method: "PUT", Pattern: "/api/v1/policy-documents/{kind}/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandlePutPolicyDocument }},
+		{Method: "GET", Pattern: "/api/v1/policy-documents/{kind}/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetPolicyDocument }},
 		{Method: "GET", Pattern: "/api/v1/agent-pools/{poolID}/used-by", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleAgentPoolUsedBy }},
 		{Method: "POST", Pattern: "/api/v1/orchestrator/discover", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleOrchestratorDiscover }},
 		{Method: "GET", Pattern: "/api/v1/orchestrator/health", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleOrchestratorHealth }},
@@ -887,10 +896,30 @@ func Routes() []RouteSpec {
 	specs = append(specs, oauth2CoreRouteSpecs()...)
 	specs = append(specs, apiAuthPublicRouteSpecs()...)
 	specs = append(specs, acmeDirectoryRouteSpecs()...)
+	specs = append(specs, ociRegistryRouteSpecs()...)
 	specs = append(specs, docsRouteSpecs()...)
 	specs = append(specs, uiMountRouteSpecs()...)
 
 	return specs
+}
+
+// ociRegistryRouteSpecs is the OCI distribution API (/v2) at the router
+// root, with the methods the OCI distribution spec uses. Every route is
+// Public on the platform-token surface: HandleOCIRegistry forwards to the
+// registry handler, which authenticates each request itself (mTLS identity
+// and attestation), and answers 503 UNAVAILABLE while none is set.
+func ociRegistryRouteSpecs() []RouteSpec {
+	oci := func(s *Server) http.HandlerFunc { return s.HandleOCIRegistry }
+	return []RouteSpec{
+		{Method: "GET", Pattern: "/v2", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "HEAD", Pattern: "/v2", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "GET", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "HEAD", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "POST", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "PUT", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "PATCH", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "DELETE", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+	}
 }
 
 // moduleExcludedPathPrefixes lists the Routes() patterns that must NOT be

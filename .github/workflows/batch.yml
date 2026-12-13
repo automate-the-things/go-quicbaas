@@ -8,7 +8,7 @@ permissions:
 
 env:
   # In lockstep with ci-template's GO_VERSION.
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
   # The unit suite's tags: `make test`'s TEST_TAGS with the default WITH_* features.
   FUZZ_TAGS: 'hashicorpmetrics,local,raft,timeseries,qrdb_ts,vector,qrdb_vector,rag,rest,quic,mcp,quicbaas_mqtt,quicbaas_amqp,quicbaas_stomp,codec_json,codec_yaml,codec_toml,codec_msgpack,codec_bson,codec_cbor,codec_protobuf,gms_pure_go,canary,otel,l2_redis'  # CUSTOMIZE
   # The same set; ci.yml's race job compiles untagged, so this job covers the tagged race build.

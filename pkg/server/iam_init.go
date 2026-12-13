@@ -34,6 +34,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -418,7 +419,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// idempotently constructed here in case IAM init runs before the qrdb
 	// node wiring populates it (unifiedModuleServerOptions,
 	// qrdb_node.go) — both paths share the exact same sink instance.
-	auditLogger := NewNodeAuditLogger(s.ensureQRDBAuditSink())
+	auditLogger := iam.NewNodeAuditLogger(s.ensureQRDBAuditSink())
 
 	// Create session storage (WebAuthn sessions) and extended session manager.
 	// Both route through the per-tenant KVStore so a barrier-isolated tenant's
@@ -2136,6 +2137,10 @@ func (s *Server) registerIAMService(grpcServer *ggrpc.Server) {
 	if host.PEP != nil {
 		iampb.RegisterPEPServiceServer(grpcServer, host.PEP)
 		s.logger.Info("Registered PEP gRPC service")
+	}
+	if host.PolicyDocuments != nil {
+		pb.RegisterPolicyDocumentServiceServer(grpcServer, host.PolicyDocuments)
+		s.logger.Info("Registered policy documents gRPC service")
 	}
 
 	// Register Session service (in-memory storage fallback: see
