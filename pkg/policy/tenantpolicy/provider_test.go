@@ -114,6 +114,44 @@ func TestNewRefusesNilStore(t *testing.T) {
 	}
 }
 
+
+// TestUnverifiedProviderRefusesStoredDocument pins the KMS-disabled node: a
+// tenant without documents defers to the server policy, and one with a
+// stored sandbox or trust document has its lookup refused, so the spawn
+// cannot run under a weaker policy than the tenant required.
+func TestUnverifiedProviderRefusesStoredDocument(t *testing.T) {
+	if _, err := NewUnverified(nil); !errors.Is(err, ErrNoStore) {
+		t.Fatalf("NewUnverified(nil) error = %v, want ErrNoStore", err)
+	}
+	_, store, r := newProvider(t)
+	p, err := NewUnverified(r)
+	if err != nil {
+		t.Fatalf("NewUnverified: %v", err)
+	}
+	ctx := context.Background()
+	if sp, err := p.LookupSandboxPolicy(ctx, "acme"); sp != nil || err != nil {
+		t.Fatalf("LookupSandboxPolicy with none stored = %v, %v; want nil, nil", sp, err)
+	}
+	if tp, err := p.LookupTrustPolicy(ctx, "acme"); tp != nil || err != nil {
+		t.Fatalf("LookupTrustPolicy with none stored = %v, %v; want nil, nil", tp, err)
+	}
+	putSigned(t, store, policy.KindSandbox, `{"policy":"required"}`)
+	putSigned(t, store, policy.KindTrust, `{"policy":"pinned"}`)
+	if _, err := p.LookupSandboxPolicy(ctx, "acme"); !errors.Is(err, ErrUnverifiable) {
+		t.Fatalf("LookupSandboxPolicy with one stored error = %v, want ErrUnverifiable", err)
+	}
+	if _, err := p.LookupTrustPolicy(ctx, "acme"); !errors.Is(err, ErrUnverifiable) {
+		t.Fatalf("LookupTrustPolicy with one stored error = %v, want ErrUnverifiable", err)
+	}
+	if got := p.TrustPolicy("acme"); got == nil || *got != orchestration.TrustPolicyMeasured {
+		t.Fatalf("TrustPolicy = %v, want the strictest", got)
+	}
+	r.err = errors.New("store down")
+	if _, err := p.LookupSandboxPolicy(ctx, "acme"); err == nil {
+		t.Fatal("LookupSandboxPolicy on an unreadable store succeeded")
+	}
+}
+
 func TestLookupAbsentDocumentDefers(t *testing.T) {
 	p, _, r := newProvider(t)
 	ctx := context.Background()
