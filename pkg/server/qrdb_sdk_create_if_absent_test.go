@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // TestServer_SDKCreateIfAbsent_TheNodeDecidesForEveryClient proves #3064:
@@ -143,4 +144,44 @@ func TestServer_SDKCreateIfAbsent_LostReplyLeavesTheOutcomeUnknown(t *testing.T)
 	again, err := quicbaassdk.QRDBCreateIfAbsent(ctx, data.KV(), key, []byte("first"))
 	require.NoError(t, err)
 	require.False(t, again, "a retry after the lost reply is told false although the first call stored")
+}
+
+// unguardedNodeKV exposes only the plain KV verbs of a node client, as a KV
+// client without go-qrdb's guarded writes does.
+type unguardedNodeKV struct {
+	qrdbtransport.KVClient
+}
+
+// TestServer_SDKCreateIfAbsent_RefusalsBeforeDispatchWriteNothing proves the
+// errors QRDBCreateIfAbsent returns before it sends a request leave no doubt:
+// a nil client or an empty key (InvalidInput) and a client without guarded
+// writes (Unimplemented) report no create, and the node holds no value under
+// the key.
+func TestServer_SDKCreateIfAbsent_RefusalsBeforeDispatchWriteNothing(t *testing.T) {
+	ctx, emb, addr, clientTLS := server.QRDBGRPCDataNode(t)
+	c, err := quicbaassdk.NewClient(addr, quicbaassdk.WithTLSConfig(clientTLS))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	data, err := c.QRDBData()
+	require.NoError(t, err)
+
+	const key = "row1652/create-if-absent/refused"
+	created, err := quicbaassdk.QRDBCreateIfAbsent(ctx, nil, key, []byte("v"))
+	require.False(t, created)
+	require.True(t, sdkerrors.IsInvalidInput(err), "nil kv: %v", err)
+
+	created, err = quicbaassdk.QRDBCreateIfAbsent(ctx, data.KV(), "", []byte("v"))
+	require.False(t, created)
+	require.True(t, sdkerrors.IsInvalidInput(err), "empty key: %v", err)
+
+	unguarded := unguardedNodeKV{KVClient: data.KV()}
+	_, guarded := quicbaassdk.QRDBKVClient(unguarded).(quicbaassdk.QRDBGuardedKVClient)
+	require.False(t, guarded)
+	created, err = quicbaassdk.QRDBCreateIfAbsent(ctx, unguarded, key, []byte("v"))
+	require.False(t, created)
+	require.True(t, sdkerrors.IsUnimplemented(err), "unguarded kv: %v", err)
+
+	exists, err := emb.KV().Exists(ctx, key)
+	require.NoError(t, err)
+	require.False(t, exists, "a call refused before dispatch writes nothing")
 }

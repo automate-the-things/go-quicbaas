@@ -74,9 +74,11 @@ every call that returns without an error is told the store's decision: at
 most one is told `true`, the others are told `false`, and the key holds the
 winner's value.
 
-A call that returns an error, such as a deadline or a transport failure,
-leaves its outcome unknown. The node may have committed the write and lost
-the reply: the key then holds this caller's value, no caller was told
+InvalidInput and Unimplemented are returned before any request is sent:
+the call wrote nothing. Any other error, such as a deadline, a cancellation
+or a transport failure, may come after the request reached the store, and
+then leaves the outcome unknown. The node may have committed the write and
+lost the reply: the key then holds this caller's value, no caller was told
 `true`, and a retry is told `false`. After such an error, read the key to
 learn whether it holds the value written.
 
