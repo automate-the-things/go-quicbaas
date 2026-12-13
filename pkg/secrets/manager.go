@@ -719,6 +719,42 @@ func (m *Manager) PruneVersions(ctx context.Context, path string, keep int) (int
 	return removed, nil
 }
 
+// PruneVersionsIfCurrent prunes as PruneVersions does only while path's
+// current record is expected (see ConditionalVersionPruner). A backend that
+// cannot check that within its prune fails with ErrPruneUnsupported, so
+// retention is never applied over a write it did not read.
+func (m *Manager) PruneVersionsIfCurrent(ctx context.Context, path string, expected ReadVersion, keep int) (int, error) {
+	pruner, ok := m.backend.(ConditionalVersionPruner)
+	if !ok {
+		return 0, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "Manager.PruneVersionsIfCurrent",
+			Err:  ErrPruneUnsupported,
+		}
+	}
+	removed, err := pruner.PruneVersionsIfCurrent(ctx, path, expected, keep)
+	if err != nil {
+		code := errors.ErrInternal
+		switch {
+		case stderrors.Is(err, ErrWriteConflict):
+			code = errors.ErrConflict
+		case stderrors.Is(err, ErrSecretNotFound):
+			code = errors.ErrNotFound
+		case stderrors.Is(err, ErrInvalidPath), stderrors.Is(err, ErrVersionMustBePositive):
+			code = errors.ErrInvalidInput
+		}
+		return 0, &errors.QBError{Code: code, Op: "Manager.PruneVersionsIfCurrent", Err: err}
+	}
+	if removed > 0 && m.logger != nil {
+		m.logger.WithFields(map[string]interface{}{
+			"path":    path,
+			"removed": removed,
+			"kept":    keep,
+		}).Info("Secret versions pruned")
+	}
+	return removed, nil
+}
+
 // enforceRetention prunes path to the configured MaxVersions after a
 // successful write. The write already succeeded, so a failed prune is
 // logged and retried by the next write rather than reported.

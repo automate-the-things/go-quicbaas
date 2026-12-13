@@ -56,7 +56,7 @@ func rotationKeep(metadata map[string]string) int {
 // secretsVersionPruner is the Manager surface a rotation uses to bound the
 // versions each scheduled rotation adds.
 type secretsVersionPruner interface {
-	PruneVersions(ctx context.Context, path string, keep int) (int, error)
+	PruneVersionsIfCurrent(ctx context.Context, path string, expected secrets.ReadVersion, keep int) (int, error)
 }
 
 // SecretsRotationScanError is returned when the secrets rotation scan cannot
@@ -240,7 +240,13 @@ func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data 
 	// recreation that lands between the read and the write wins, and the
 	// rotation stores nothing.
 	expected := secrets.ReadVersion{Version: read, Data: data, Metadata: metadata}
-	newVersion, err := storer.StoreVersionIfCurrent(ctx, path, expected, data, newMetadata)
+	// A rotation replaces the material: every value is regenerated, so a
+	// value disclosed before the rotation is no longer the secret after it.
+	rotated, err := rotatedSecretMaterial(data)
+	if err != nil {
+		return &SecretRotationMaterialError{Path: path, Cause: err}
+	}
+	newVersion, err := storer.StoreVersionIfCurrent(ctx, path, expected, rotated, newMetadata)
 	if err != nil {
 		return err
 	}
@@ -252,7 +258,7 @@ func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data 
 	// has landed since, that writer's version and retention stand, and the
 	// rotation prunes nothing. The write already holds, so a failed prune
 	// is logged and the next rotation retries it.
-	s.pruneAfterRotation(ctx, path, newVersion)
+	s.pruneAfterRotation(ctx, path, secrets.ReadVersion{Version: newVersion, Data: rotated, Metadata: newMetadata})
 	if s.logger != nil {
 		s.logger.WithFields(map[string]interface{}{
 			"secret_id":     path,
@@ -266,30 +272,34 @@ func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data 
 // pruneAfterRotation prunes a rotated secret to its retention, only while
 // the version the rotation wrote is still the current one, and with the
 // retention that version carries.
-func (s *secretsService) pruneAfterRotation(ctx context.Context, path string, written int) {
+func (s *secretsService) pruneAfterRotation(ctx context.Context, path string, written secrets.ReadVersion) {
 	pruner, ok := s.secretsManager.(secretsVersionPruner)
 	if !ok {
 		return
 	}
-	_, current, err := s.secretsManager.Get(ctx, path)
-	if err != nil {
-		return
-	}
-	if v, verr := strconv.Atoi(current[secretVersionKey]); verr != nil || v != written {
+	// The prune carries the record the rotation wrote (its version, data
+	// and metadata, so another lifetime does not match) and that record's
+	// retention into the backend, which checks the record within the
+	// prune's own guarded mutation: when another write (a policy change on
+	// another node) has landed, that writer's version and retention stand,
+	// and the rotation prunes nothing.
+	_, perr := pruner.PruneVersionsIfCurrent(ctx, path, written, rotationKeep(written.Metadata))
+	switch {
+	case perr == nil, stderrors.Is(perr, secrets.ErrPruneUnsupported):
+	case stderrors.Is(perr, secrets.ErrWriteConflict):
 		if s.logger != nil {
 			s.logger.WithFields(map[string]interface{}{
 				"secret_id":       path,
-				"rotated_version": written,
-				"current_version": current[secretVersionKey],
+				"rotated_version": written.Version,
 			}).Debug("Rotated secret was written again before its prune; the prune is skipped")
 		}
-		return
-	}
-	if _, perr := pruner.PruneVersions(ctx, path, rotationKeep(current)); perr != nil && !stderrors.Is(perr, secrets.ErrPruneUnsupported) && s.logger != nil {
-		s.logger.WithFields(map[string]interface{}{
-			"secret_id": path,
-			"error":     perr.Error(),
-		}).Warn("Rotated secret's old versions not pruned")
+	default:
+		if s.logger != nil {
+			s.logger.WithFields(map[string]interface{}{
+				"secret_id": path,
+				"error":     perr.Error(),
+			}).Warn("Rotated secret's old versions not pruned")
+		}
 	}
 }
 

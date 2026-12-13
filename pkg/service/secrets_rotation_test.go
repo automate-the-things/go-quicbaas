@@ -87,7 +87,8 @@ func TestSecretsService_RotateDueSecretsPerformsDuePolicies(t *testing.T) {
 
 	data, meta, err := mgr.Get(context.Background(), "tenant/acme/db/due")
 	require.NoError(t, err)
-	assert.Equal(t, dataBefore, data, "a rotation keeps the value")
+	assert.NotEqual(t, dataBefore, data, "a rotation replaces the value")
+	assert.Len(t, data["data"], len(dataBefore["data"]), "the new value has the old one's length")
 	assert.Equal(t, "scheduled", meta["rotation_reason"])
 	assert.NotEmpty(t, meta["rotation_last"])
 	next, err := time.Parse(time.RFC3339, meta["rotation_next"])
@@ -157,7 +158,7 @@ func TestSecretsService_RepeatedRotationsStayBounded(t *testing.T) {
 			}
 			value, meta, err := mgr.Get(context.Background(), path)
 			require.NoError(t, err)
-			assert.Equal(t, valueBefore, value, "the current version keeps the value")
+			assert.NotEqual(t, valueBefore, value, "every rotation replaced the value")
 			assert.Equal(t, "scheduled", meta["rotation_reason"])
 		})
 	}

@@ -174,6 +174,17 @@ func (mb *MemoryBackend) storeVersion(ctx context.Context, path string, expected
 // and that tombstone. The store tracks the latest version number
 // separately, so numbering continues past the removed versions.
 func (mb *MemoryBackend) PruneVersions(ctx context.Context, path string, keep int) (int, error) {
+	return mb.pruneVersions(ctx, path, keep, nil)
+}
+
+// PruneVersionsIfCurrent prunes as PruneVersions does only while the path's
+// current record is expected; otherwise it removes nothing and returns
+// ErrWriteConflict.
+func (mb *MemoryBackend) PruneVersionsIfCurrent(ctx context.Context, path string, expected ReadVersion, keep int) (int, error) {
+	return mb.pruneVersions(ctx, path, keep, &expected)
+}
+
+func (mb *MemoryBackend) pruneVersions(ctx context.Context, path string, keep int, expected *ReadVersion) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -190,6 +201,15 @@ func (mb *MemoryBackend) PruneVersions(ctx context.Context, path string, keep in
 	store, exists := mb.secrets[path]
 	if !exists || len(store.versions) == 0 {
 		return 0, ErrSecretNotFound
+	}
+	if expected != nil {
+		last := store.versions[len(store.versions)-1]
+		if store.latest != expected.Version || store.deleted {
+			return 0, staleReadError(*expected, store.latest, store.deleted, false)
+		}
+		if last.Deleted || !expected.holds(last.Data, last.Metadata) {
+			return 0, staleReadError(*expected, store.latest, false, true)
+		}
 	}
 	// Retained: the newest keep entries that can be rolled back to, and the
 	// latest entry. A soft-deleted entry keeps its payload, but GetVersion and
