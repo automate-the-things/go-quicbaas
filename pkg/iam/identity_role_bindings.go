@@ -111,9 +111,12 @@ func (s *IdentityStore) updateUserRoleBindings(ctx context.Context, tenantID str
 }
 
 // resolveRoleBinding validates b, fills a blank TenantID with the user's
-// tenant, and checks the role exists in that tenant. It adds no tenant rule
-// of its own: whether the user may hold a binding in another tenant is
-// go-qrdb's decision at the user update.
+// tenant, and checks the role exists and belongs to that tenant. Ownership is
+// checked on the returned record, because the role store looks a role up by
+// its global ID: a role that exists only in another tenant is refused with
+// ErrRoleNotFound, the same error an absent role gives, so its existence is
+// not revealed. It adds no tenant rule of its own: whether the user may hold
+// a binding in another tenant is go-qrdb's decision at the user update.
 func (s *IdentityStore) resolveRoleBinding(ctx context.Context, userTenantID string, b qrdbsdk.RoleBinding) (qrdbsdk.RoleBinding, error) {
 	if err := validateRoleID(b.RoleID); err != nil {
 		return qrdbsdk.RoleBinding{}, err
@@ -122,8 +125,12 @@ func (s *IdentityStore) resolveRoleBinding(ctx context.Context, userTenantID str
 	if err := validateTenantID(b.TenantID); err != nil {
 		return qrdbsdk.RoleBinding{}, err
 	}
-	if _, err := s.GetRole(ctx, b.TenantID, b.RoleID); err != nil {
+	role, err := s.GetRole(ctx, b.TenantID, b.RoleID)
+	if err != nil {
 		return qrdbsdk.RoleBinding{}, err
+	}
+	if role == nil || !strings.EqualFold(role.TenantID, b.TenantID) {
+		return qrdbsdk.RoleBinding{}, ErrRoleNotFound
 	}
 	return b, nil
 }
