@@ -1403,16 +1403,22 @@ func workflowFromSDK(workflow *orchestratorSDK.WorkflowDefinition) *orchestratio
 	}
 }
 
-// workflowTenantContext scopes ctx to tenantID, defaulting to the "default"
-// tenant exactly as ListWorkflows does. Every embedded orchestrator handler
+// workflowTenantContext resolves the request's tenant against the caller
+// (orchestratorTenantContext), so a caller reads or changes the workflow
+// registry only of a tenant it may act for. A platform caller that names no
+// tenant gets the "default" tenant, exactly as ListWorkflows does. Every embedded orchestrator handler
 // whose request carries a tenant calls the service through it, so the
 // tenant-routed KV resolves its backend from the context (the #820 class, see
 // handleOrchestratorGetSpendReport): the SDK client hands in a bare context.
-func workflowTenantContext(ctx context.Context, tenantID string) context.Context {
-	if tenantID == "" {
-		tenantID = "default"
+func workflowTenantContext(ctx context.Context, op, tenantID string) (context.Context, error) {
+	scoped, err := orchestratorTenantContext(ctx, op, tenantID)
+	if err != nil {
+		return ctx, err
 	}
-	return orchestration.ContextWithTenant(ctx, tenantID)
+	if tenantID == "" && orchestration.TenantFromContext(scoped) == tenantctx.SystemTenantID {
+		return orchestration.ContextWithTenant(tenantctx.WithTenant(ctx, "default"), "default"), nil
+	}
+	return scoped, nil
 }
 
 // orchestratorCallerTenant is the caller-tenant resolver orchestratorTenantContext
@@ -1470,7 +1476,11 @@ func handleOrchestratorCreateWorkflow(ctx context.Context, svc service.QuicBaaS,
 		return nil, orchestration.ErrInvalidInput
 	}
 	definition := workflowFromSDK(r.Definition)
-	if err := agentSvc.RegisterWorkflow(workflowTenantContext(ctx, r.TenantID), definition); err != nil {
+	wctx, err := workflowTenantContext(ctx, "quicbaas.Orchestrator/CreateWorkflow", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	if err := agentSvc.RegisterWorkflow(wctx, definition); err != nil {
 		return nil, err
 	}
 	return workflowToSDK(definition), nil
@@ -1486,7 +1496,11 @@ func handleOrchestratorGetWorkflow(ctx context.Context, svc service.QuicBaaS, re
 	if agentSvc == nil {
 		return nil, NewUnknownMethodError("quicbaas.Orchestrator", "GetWorkflow")
 	}
-	definition, err := agentSvc.GetWorkflow(workflowTenantContext(ctx, r.TenantID), r.Name)
+	wctx, err := workflowTenantContext(ctx, "quicbaas.Orchestrator/GetWorkflow", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	definition, err := agentSvc.GetWorkflow(wctx, r.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -1509,7 +1523,11 @@ func handleOrchestratorUpdateWorkflow(ctx context.Context, svc service.QuicBaaS,
 	definition := workflowFromSDK(r.Definition)
 	// The request name wins over the embedded name, as on REST and gRPC.
 	definition.Name = r.Name
-	if err := agentSvc.UpdateWorkflow(workflowTenantContext(ctx, r.TenantID), definition); err != nil {
+	wctx, err := workflowTenantContext(ctx, "quicbaas.Orchestrator/UpdateWorkflow", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	if err := agentSvc.UpdateWorkflow(wctx, definition); err != nil {
 		return nil, err
 	}
 	return workflowToSDK(definition), nil
@@ -1525,7 +1543,11 @@ func handleOrchestratorDeleteWorkflow(ctx context.Context, svc service.QuicBaaS,
 	if agentSvc == nil {
 		return nil, NewUnknownMethodError("quicbaas.Orchestrator", "DeleteWorkflow")
 	}
-	if err := agentSvc.DeleteWorkflow(workflowTenantContext(ctx, r.TenantID), r.Name); err != nil {
+	wctx, err := workflowTenantContext(ctx, "quicbaas.Orchestrator/DeleteWorkflow", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	if err := agentSvc.DeleteWorkflow(wctx, r.Name); err != nil {
 		return nil, err
 	}
 	return nil, nil
