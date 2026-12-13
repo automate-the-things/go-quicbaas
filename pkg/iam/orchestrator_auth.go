@@ -224,7 +224,6 @@ type ServiceAccountStore interface {
 	// PutServiceAccount persists a service account.
 	PutServiceAccount(ctx context.Context, account *ServiceAccount) error
 
-
 	// GetServiceAccount retrieves a service account by ID.
 	GetServiceAccount(ctx context.Context, accountID string) (*ServiceAccount, error)
 

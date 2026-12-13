@@ -954,7 +954,7 @@ func TestAuthenticateServiceAccount_SurfacesStoreFailures(t *testing.T) {
 	// A missing record still fails closed and opaquely.
 	notFound := &lookupFailingStore{
 		fullServiceAccountStore: newFullInMemoryServiceAccountStore(),
-		lookupErr:           &ServiceAccountNotFoundError{AccountID: "client_id=client-id"},
+		lookupErr:               &ServiceAccountNotFoundError{AccountID: "client_id=client-id"},
 	}
 	notFoundSvc, err := NewOrchestratorAuthService(notFound, &orchestratorTestLogger{})
 	if err != nil {
