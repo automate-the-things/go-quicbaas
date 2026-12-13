@@ -26,8 +26,8 @@ import (
 // is refused Unauthenticated; a user with no role is refused PermissionDenied
 // on every one; a user whose only role grants the method's declared
 // permission is authorized for it, which the node's audit sink records as a
-// success decision for that user and permission; and a user whose only role
-// grants a different permission is refused the method.
+// success decision for that user and permission; and every user whose only
+// role grants a different permission is refused the method.
 func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T) {
 	socket := shortTTUnixSocketPath(t)
 	sink := qrdbsdk.NewAuditRingBuffer(4096)
@@ -130,16 +130,20 @@ func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T)
 	for _, m := range methods {
 		want := qrdbProtoPermission(t, m)
 
-		// A user holding only another permission is refused this method.
-		other := perms[(slices.Index(perms, want)+1)%len(perms)]
-		err := qrdbInvoke(granted[other].as, t, conn, m)
-		require.Equal(t, codes.PermissionDenied, status.Code(err),
-			"%s (needs %s) for a user granted only %s: %v", m, want, other, err)
+		// Every user holding only another permission is refused this method.
+		for _, other := range perms {
+			if other == want {
+				continue
+			}
+			err := qrdbInvoke(granted[other].as, t, conn, m)
+			require.Equal(t, codes.PermissionDenied, status.Code(err),
+				"%s (needs %s) for a user granted only %s: %v", m, want, other, err)
+		}
 
 		// A user holding only this method's permission is authorized for it.
 		g := granted[want]
 		before := authorized(g.actor, want)
-		err = qrdbInvoke(g.as, t, conn, m)
+		err := qrdbInvoke(g.as, t, conn, m)
 		require.NotContains(t, []codes.Code{codes.PermissionDenied, codes.Unauthenticated, codes.Unavailable}, status.Code(err),
 			"%s for a user granted only %s: %v", m, want, err)
 		require.Greater(t, authorized(g.actor, want), before,
