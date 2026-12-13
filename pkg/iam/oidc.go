@@ -921,8 +921,38 @@ func (p *OIDCProvider) ValidateAccessToken(ctx context.Context, tokenString stri
 	if revoked {
 		return nil, &TokenRevokedError{}
 	}
+	if err := p.checkAccessTokenGeneration(ctx, claims); err != nil {
+		return nil, err
+	}
 
 	return claims, nil
+}
+
+// checkAccessTokenGeneration refuses an account's access token minted from a
+// revocation generation older than the account's current one: a token minted
+// while the account was being logged out everywhere can escape the sweep's
+// listing, and its record still carries the generation it was minted from.
+// Every access token naming an account is stored, so once the account has a
+// generation a token without a record is refused as well.
+func (p *OIDCProvider) checkAccessTokenGeneration(ctx context.Context, claims *Claims) error {
+	if claims.UserID == 0 || claims.TenantID == "" {
+		return nil
+	}
+	current, err := p.tokenService.currentRevocationGeneration(ctx, claims.TenantID, claims.UserID)
+	if err != nil {
+		return &TokenRevocationCheckError{Cause: err}
+	}
+	if current == nil || *current == 0 {
+		return nil
+	}
+	record, err := p.tokenService.storage.GetToken(ctx, claims.JTI)
+	if err != nil && !dberrors.IsNotFound(err) {
+		return &TokenRevocationCheckError{Cause: err}
+	}
+	if record == nil || record.TenantID != claims.TenantID || tokenGeneration(record) < *current {
+		return &TokenRevokedError{}
+	}
+	return nil
 }
 
 // ValidateAccessTokenWithDPoP validates an access token (signature, issuer

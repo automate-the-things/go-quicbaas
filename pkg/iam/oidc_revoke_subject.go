@@ -78,6 +78,16 @@ func (p *OIDCProvider) RevokeSubjectCredentials(ctx context.Context, tenantID st
 	}
 	storage := p.tokenService.storage
 
+	// Move the account's revocation generation on before the sweep. A refresh
+	// that read the old generation and stores its successor after the sweep
+	// listed the account's tokens leaves a record stamped with the old
+	// generation, which validation and refresh then refuse.
+	if gens, ok := storage.(AccountRevocationGenerations); ok {
+		if _, err := gens.BumpAccountRevocationGeneration(withTokenTenant(ctx, tenantID), tenantID, uid); err != nil {
+			return 0, &CredentialRevocationError{Op: "fence", Cause: err}
+		}
+	}
+
 	tokens, err := storage.ListTokensByOwner(withTokenTenant(ctx, tenantID), tenantID, uid)
 	if err != nil {
 		return 0, &CredentialRevocationError{Op: "list", Cause: err}

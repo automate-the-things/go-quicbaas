@@ -237,6 +237,18 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	if !stored.Expires.IsZero() && !time.Now().Before(stored.Expires) {
 		return nil, &SessionRefreshRejectedError{Reason: "refresh token expired"}
 	}
+	// Read the account's revocation generation once, before anything is
+	// minted, and stamp it on everything this renewal stores. A credential
+	// from before the account's last logout-all is refused, and if that
+	// logout lands while this renewal runs, what the renewal stores carries
+	// the old generation and is refused in turn.
+	generation, err := p.tokenService.currentRevocationGeneration(ctx, stored.TenantID, tokenOwner(stored))
+	if err != nil {
+		return nil, &TokenRevocationCheckError{Cause: err}
+	}
+	if generation != nil && tokenGeneration(stored) < *generation {
+		return nil, &SessionRefreshRejectedError{Reason: "refresh token revoked"}
+	}
 
 	session := TokenSessionContext{}
 	if stored.Session != nil {
@@ -319,9 +331,10 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 		// so the renewed bearer asserts exactly what the login proved. A
 		// session that proved nothing carries nothing here and renews the same
 		// way.
-		AttestLevel:  session.AttestLevel,
-		AttestAAGUID: session.AttestAAGUID,
-		Confirmation: cnf,
+		AttestLevel:          session.AttestLevel,
+		AttestAAGUID:         session.AttestAAGUID,
+		Confirmation:         cnf,
+		RevocationGeneration: generation,
 	}
 	accessToken, err := p.tokenService.GenerateAccessToken(ctx, claims)
 	if err != nil {
@@ -352,6 +365,7 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	// Listed before the write: a store that fails part-way may still have
 	// persisted the record.
 	minted = append(minted, successor.JTI)
+	successor.RevocationGeneration = generation
 	if err := p.tokenService.storeRefreshCredential(ctx, successor); err != nil {
 		abandon()
 		return nil, err
@@ -469,6 +483,13 @@ func (s *TokenService) prepareRefreshCredential(opts SessionRefreshOptions, abso
 // storeRefreshCredential persists a prepared refresh record under its own
 // tenant.
 func (s *TokenService) storeRefreshCredential(ctx context.Context, record *Token) error {
+	if record.RevocationGeneration == nil {
+		gen, err := s.currentRevocationGeneration(ctx, record.TenantID, tokenOwner(record))
+		if err != nil {
+			return &SessionRefreshStorageError{Cause: err}
+		}
+		record.RevocationGeneration = gen
+	}
 	if err := s.storage.StoreToken(withTokenTenant(ctx, record.TenantID), record); err != nil {
 		return &SessionRefreshStorageError{Cause: err}
 	}

@@ -228,18 +228,27 @@ func (s *TokenService) GenerateAccessToken(ctx context.Context, claims *Claims) 
 		return "", dberrors.Wrapf(err, dberrors.ErrInternal, "iam.TokenService.GenerateAccessToken", "failed to sign token")
 	}
 
+	gen := claims.RevocationGeneration
+	if gen == nil {
+		gen, err = s.currentRevocationGeneration(ctx, claims.TenantID, claims.UserID)
+		if err != nil {
+			return "", dberrors.Wrapf(err, dberrors.ErrStorage, "iam.TokenService.GenerateAccessToken", "failed to read revocation generation")
+		}
+	}
+
 	// Store token metadata
 	tokenMeta := &Token{
-		JTI:       claims.JTI,
-		Subject:   claims.Subject,
-		TenantID:  claims.TenantID,
-		UserID:    claims.UserID,
-		SessionID: claims.SessionID,
-		Scopes:    parseScopes(claims.Scope),
-		Expires:   claims.ExpiresAt.Time,
-		Issued:    claims.IssuedAt.Time,
-		TokenType: TokenTypeAccess,
-		ClientID:  claims.ClientID,
+		RevocationGeneration: gen,
+		JTI:                  claims.JTI,
+		Subject:              claims.Subject,
+		TenantID:             claims.TenantID,
+		UserID:               claims.UserID,
+		SessionID:            claims.SessionID,
+		Scopes:               parseScopes(claims.Scope),
+		Expires:              claims.ExpiresAt.Time,
+		Issued:               claims.IssuedAt.Time,
+		TokenType:            TokenTypeAccess,
+		ClientID:             claims.ClientID,
 	}
 
 	// Store under the TOKEN's tenant, not whatever tenant happens to be on the
@@ -255,6 +264,24 @@ func (s *TokenService) GenerateAccessToken(ctx context.Context, claims *Claims) 
 	}
 
 	return tokenString, nil
+}
+
+// currentRevocationGeneration reads the account's revocation generation for a
+// token record to be stamped with. It answers nil for a token with no owning
+// account, or when the store keeps no generations.
+func (s *TokenService) currentRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (*uint64, error) {
+	if uid == 0 || tenantID == "" {
+		return nil, nil
+	}
+	gens, ok := s.storage.(AccountRevocationGenerations)
+	if !ok {
+		return nil, nil
+	}
+	gen, err := gens.AccountRevocationGeneration(withTokenTenant(ctx, tenantID), tenantID, uid)
+	if err != nil {
+		return nil, err
+	}
+	return &gen, nil
 }
 
 // resolveEffectivePermissions returns the subject's qrdb-resolved effective
