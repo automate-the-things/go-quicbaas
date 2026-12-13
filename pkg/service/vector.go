@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"sync"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 	qbErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 )
@@ -506,7 +508,10 @@ func (v *vectorService) initMetrics() {
 
 // loadNamespaces loads existing namespaces and initializes vector indexes.
 func (v *vectorService) loadNamespaces() error {
-	ctx := context.Background()
+	// Startup loads the system tenant's namespaces (the index key below is
+	// the system scope), so the reads run as the system tenant: tenant-scoped
+	// storage refuses a context that binds none.
+	ctx := tenantctx.WithSystem(context.Background())
 
 	namespaces, err := v.storage.ListNamespaces(ctx)
 	if err != nil {
@@ -649,8 +654,26 @@ func (v *vectorService) ensureIndex(ctx context.Context, tenantID, namespace str
 // walks (IndexPassIncompleteError) is returned, and the caller must then not
 // publish the index, which does not hold the namespace's set.
 func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, index interfaces.VectorIndex) (int, error) {
+	if full, ok := v.storage.(vectorFullScanner); ok {
+		// One verified read: every live vector once, at its current
+		// embedding, and no deleted one, whatever the stored count says.
+		// Offset pages would each reread the namespace.
+		vecs, err := full.ScanAllVectors(ctx, namespace, &interfaces.VectorScanOptions{IncludeVectors: true})
+		if err != nil {
+			return 0, fmt.Errorf("scan vectors of namespace %q: %w", namespace, err)
+		}
+		for i, vec := range vecs {
+			if err := ctx.Err(); err != nil {
+				return i, err
+			}
+			if err := index.Insert(vec.ID, vec.Embedding); err != nil {
+				return i, fmt.Errorf("insert vector %d into the index of namespace %q: %w", vec.ID, namespace, err)
+			}
+		}
+		return len(vecs), nil
+	}
 	opts := &interfaces.VectorScanOptions{Limit: indexPassPageSize, IncludeVectors: true}
-	loaded := make(map[uint64]struct{})
+	loaded := make(map[uint64][]float32) // ID -> the embedding indexed
 	var walk map[uint64]struct{}
 	grew := true
 	quiet := 0 // consecutive walks that inserted no new ID
@@ -715,14 +738,22 @@ func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, 
 			}
 			for _, vec := range page {
 				walk[vec.ID] = struct{}{}
-				if _, seen := loaded[vec.ID]; seen {
-					continue
+				if prev, seen := loaded[vec.ID]; seen {
+					if slices.Equal(prev, vec.Embedding) {
+						continue
+					}
+					// Overwritten since an earlier walk read it: the
+					// latest embedding replaces the indexed one.
+					if err := index.Delete(vec.ID); err != nil {
+						return len(loaded), fmt.Errorf("replace vector %d in the index of namespace %q: %w", vec.ID, namespace, err)
+					}
 				}
 				if err := index.Insert(vec.ID, vec.Embedding); err != nil {
 					return len(loaded), fmt.Errorf("insert vector %d into the index of namespace %q: %w", vec.ID, namespace, err)
 				}
-				loaded[vec.ID] = struct{}{}
-				grew = true
+				_, seen := loaded[vec.ID]
+				loaded[vec.ID] = slices.Clone(vec.Embedding)
+				grew = grew || !seen
 			}
 			offset += len(page)
 			// A short page ends the walk; so does an offset past the count
