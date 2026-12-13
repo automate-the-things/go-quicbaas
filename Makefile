@@ -2736,8 +2736,6 @@ integration-test-tenantbarrier: ## Run per-tenant barrier integration tests agai
 	@COMPOSE_FILE="test/integration/docker-compose.seal.yml"; \
 	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_TENANTBARRIER)"; \
 	trap '$(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
-	echo "$(YELLOW)Issuing integration mTLS/PIV fixtures through the QuicBaaS CA...$(NC)"; \
-	$(GOCMD) run ./test/integration/certfixture/cmd test/integration/certs; \
 	echo "$(YELLOW)Cleaning up any previous tenantbarrier containers...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local 2>/dev/null || true; \
 	trap '$(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
