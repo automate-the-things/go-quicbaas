@@ -338,12 +338,18 @@ func createGRPCClient() (*grpc.Client, error) {
 // the global timeout, the TLS option, and, when the user has a stored session,
 // its platform bearer as "authorization" metadata so calls pass the server's
 // default-deny authentication gate. With no session it adds no bearer and the
-// server's error tells the user to log in.
+// server's error tells the user to log in. A non-empty --tenant travels as
+// "x-tenant-id" metadata.
 func grpcClientOptions() []grpc.ClientOption {
 	opts := []grpc.ClientOption{grpc.WithTimeout(globalTimeout)}
 	opts = append(opts, grpcTLSOption()...)
 	if token := loadStoredAuthToken(); token != "" {
 		opts = append(opts, grpc.WithMetadata("authorization", "Bearer "+token))
+	}
+	// --tenant names the tenant the call acts for; the server accepts only
+	// the caller's own tenant and refuses any other.
+	if globalTenantID != "" {
+		opts = append(opts, grpc.WithMetadata("x-tenant-id", globalTenantID))
 	}
 	return opts
 }

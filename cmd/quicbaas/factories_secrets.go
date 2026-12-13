@@ -229,6 +229,9 @@ func (c *mcpSecretsClient) StoreSecret(ctx context.Context, req *service.StoreSe
 	if len(req.Metadata) > 0 {
 		args["metadata"] = req.Metadata
 	}
+	if globalTenantID != "" {
+		args["tenant_id"] = globalTenantID
+	}
 
 	result, err := c.callTool(ctx, "quicbaas_secrets_store", args)
 	if err != nil {
@@ -243,6 +246,9 @@ func (c *mcpSecretsClient) GetSecret(ctx context.Context, req *service.GetSecret
 	}
 	if req.Version > 0 {
 		args["version"] = req.Version
+	}
+	if globalTenantID != "" {
+		args["tenant_id"] = globalTenantID
 	}
 
 	result, err := c.callTool(ctx, "quicbaas_secrets_get", args)
