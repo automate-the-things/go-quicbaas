@@ -171,7 +171,9 @@ import (
 // public because the registry authenticates each request itself.
 // PLUS 1 for the namespace-less vector index progress poll
 // (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
-const baseRouteTableSize = 692
+// PLUS 2 for signed policy documents put and get
+// (PUT and GET /api/v1/policy-documents/{kind}/{name}).
+const baseRouteTableSize = 694
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
