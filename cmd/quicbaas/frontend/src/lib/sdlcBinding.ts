@@ -247,9 +247,10 @@ export interface BindingFormState {
   reviewerProfiles: ReviewerProfileRow[];
   maxReviewRounds: number;
   /**
-   * openPRCap is the per-repository cap on open non-draft pull requests;
-   * drafts are not counted. It has no default: the server refuses a bind
-   * without a positive cap.
+   * openPRCap is the most non-draft pull requests the repository may have
+   * open at once (SF-TR-01). The module has no default: a binding without a
+   * positive cap is refused, so an unbound project's form starts at 0 and
+   * the operator sets it.
    */
   openPRCap: number;
   rankingDefaultPriority: number;
@@ -295,7 +296,6 @@ export function emptyBindingForm(): BindingFormState {
     reviewers: [],
     reviewerProfiles: [],
     maxReviewRounds: 3,
-    // No default cap: the operator chooses one, and the form refuses zero.
     openPRCap: 0,
     rankingDefaultPriority: 0,
     rankingAnalyzerName: '',
@@ -338,7 +338,7 @@ export function bindingFormFrom(binding: ProjectBinding): BindingFormState {
       .map((login) => ({ login, family: reviewers[login] ?? '' })),
     reviewerProfiles: reviewerProfilesFrom(binding),
     maxReviewRounds: binding.max_review_rounds ?? empty.maxReviewRounds,
-    openPRCap: binding.open_pr_cap ?? 0,
+    openPRCap: binding.open_pr_cap ?? empty.openPRCap,
     rankingDefaultPriority: binding.ranking?.default_priority ?? 0,
     rankingAnalyzerName: binding.ranking?.analyzer_name ?? '',
     rankingDeclaredDependents: (binding.ranking?.declared_dependents ?? []).join(', '),
@@ -427,7 +427,7 @@ export function validateBindingForm(form: BindingFormState, availableForges: str
   }
   if (form.maxReviewRounds < 0) return 'Max review rounds must not be negative.';
   if (!Number.isInteger(form.openPRCap) || form.openPRCap < 1) {
-    return 'Open-PR cap must be a whole number of at least 1';
+    return 'The open-PR cap must be at least one; it is how many non-draft pull requests the repository may have open.';
   }
   for (const row of form.reviewers) {
     if (row.login.trim() === '' || row.family.trim() === '') {
@@ -540,7 +540,7 @@ export function bindingFrom(projectID: string, form: BindingFormState, base?: Pr
       reviewers: rowsToRecord(form.reviewers.map((row) => ({ key: row.login, value: row.family }))),
     },
     max_review_rounds: form.maxReviewRounds > 0 ? form.maxReviewRounds : undefined,
-    open_pr_cap: form.openPRCap,
+    open_pr_cap: form.openPRCap > 0 ? form.openPRCap : undefined,
     rulers: form.rulers.length > 0 ? [...form.rulers] : undefined,
     ranking: {
       default_priority: form.rankingDefaultPriority !== 0 ? form.rankingDefaultPriority : undefined,

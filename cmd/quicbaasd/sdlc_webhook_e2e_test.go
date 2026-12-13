@@ -64,15 +64,15 @@ func bindGiteaProject(t *testing.T, srv *server.Server, repo string) string {
 	ctx := tenantctx.WithTenant(context.Background(), loopE2ETenant)
 	_, err := srv.SDLCService().Bind(ctx, loopE2ETenant, &sdlc.ProjectBinding{
 		ProjectID: projectID,
-		OpenPRCap: 3,
 		Forge: sdlc.ForgeConfig{
 			Type: sdlc.ForgeGitea, BaseURL: gitea.APIURL(), Owner: e2eOwner, Repo: e2eRepo,
 			TriggerLabel:     "task:ready",
 			WebhookSecretRef: e2eWebhookRef, TokenSecretRef: e2eTokenRef,
 		},
-		Strategy: sdlc.GitHubFlowName,
-		Worker:   orchestration.AgentRefTo(loopE2EWorkerAgent),
-		Review:   sdlc.ReviewPolicy{RequiredApprovals: 1},
+		Strategy:  sdlc.GitHubFlowName,
+		Worker:    orchestration.AgentRefTo(loopE2EWorkerAgent),
+		Review:    sdlc.ReviewPolicy{RequiredApprovals: 1},
+		OpenPRCap: 3,
 	}, service.BindOptions{})
 	require.NoError(t, err)
 

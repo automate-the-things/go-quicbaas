@@ -1376,12 +1376,18 @@ func (h *iamRESTHandler) handleIdentityRequest(ctx context.Context, method strin
 	switch method {
 	case "LinkIdentity":
 		// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links
-		// Server expects LinkAccountOptions: {"provider_id": "...", "external_id": "...", "access_token": "..."}
+		// Server expects LinkAccountOptions: {"provider_id": "...", "external_id": "...", "access_token": "..."};
+		// access_token may come from auth_code.
 		linkBody := map[string]interface{}{
 			"provider_id": getString(reqMap, "provider_id"),
 			"external_id": getString(reqMap, "external_id"),
 		}
-		if token := getString(reqMap, "access_token"); token != "" {
+		token := getString(reqMap, "access_token")
+		if token == "" {
+			// The CLI's auth code is the external token, as gRPC and the embedded transport pass it.
+			token = getString(reqMap, "auth_code")
+		}
+		if token != "" {
 			linkBody["access_token"] = token
 		}
 		return h.doRequest(ctx, http.MethodPost, basePath, linkBody)

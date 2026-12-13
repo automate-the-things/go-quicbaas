@@ -73,7 +73,7 @@ GOFMT ?= gofmt
 GOLINT = $(shell go env GOPATH)/bin/golangci-lint
 # GOLANGCI_VERSION, GOSEC_VERSION, GOVULNCHECK_VERSION, ACTIONLINT_VERSION,
 # SHELLCHECK_VERSION (with its tarball digests), SERENA_VERSION, GOPLS_VERSION,
-# GO_TOOL_DEPENDENCY_FLOORS (what gopls and gosec are built with),
+# GO_TOOL_DEPENDENCY_FLOORS (what gopls, gosec and gitleaks are built with),
 # SERENA_DEPENDENCY_FLOORS (what serena's own uv tool environment is built
 # with), OPENCODE_VERSION (with its tarball digests) and PROTOC_VERSION /
 # PROTOC_GEN_GO_VERSION / PROTOC_GEN_GO_GRPC_VERSION (with protoc's tarball
@@ -1447,19 +1447,11 @@ LINT_BUILD_TAGS := $(filter-out !integration,$(TEST_TAGS))
 #
 #   OPENVINO_BASE_URL=http://gpu-01:9000 OPENVINO_MODEL=qwen3-8b \
 #     go test -tags openvino_live -run TestOpenVINOBackend_Live ./pkg/orchestration/
-#
-# github_live drives a REAL GitHub scratch repository with live tokens
-# (cmd/quicbaasd/sdlc_train_github_e2e_test.go). It is exempt for the same
-# reason: no CI pass has the GITHUB_ITEST_* credentials, and a pass that
-# compiled it could not run it. Drive it with:
-#
-#   make integration-test-train-github
 TAG_GATE_EXEMPT := linux darwin windows unix ignore integration coverage production \
 	pkcs11 swtpm \
 	awskms gcpkms azurekv vault awss3 gcpstorage azureblob minio glacier azurearchive \
 	gpu \
-	openvino_live \
-	github_live
+	openvino_live
 
 # IAM_TEST_TAGS: retained alias for TEST_TAGS. IAM is now always compiled
 # (the 'iam' build tag was removed in phase C1-G), so no extra tag is needed
@@ -2038,7 +2030,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	multiprotocol observability orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server session-attach signalbridge \
-	standalone storage storage-file tenantbarrier timeseries train-github transactions transport vector \
+	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
 	workerimage
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
@@ -2066,7 +2058,7 @@ FEATURE_PATHS_kms               := test/integration/kms/
 FEATURE_PATHS_lifecycle         := test/integration/lifecycle/
 FEATURE_PATHS_login             := test/integration/login/
 FEATURE_PATHS_mcp               := test/integration/mcp/
-FEATURE_PATHS_merge-result      := pkg/sdlc/merge_result_snapshot_integration_test.go pkg/sdlc/diff_guard_git_integration_test.go
+FEATURE_PATHS_merge-result      := pkg/sdlc/merge_result_snapshot_integration_test.go pkg/sdlc/diff_guard_git_integration_test.go pkg/sdlc/epic_branch_integration_test.go
 FEATURE_PATHS_messaging         := test/integration/messaging/
 FEATURE_PATHS_multiprotocol     := test/integration/multiprotocol/
 FEATURE_PATHS_observability     := test/integration/observability/
@@ -2076,7 +2068,7 @@ FEATURE_PATHS_orchestrator      := test/integration/orchestrator/ test/integrati
 FEATURE_PATHS_parameter_store   := test/integration/parameter_store/
 FEATURE_PATHS_placement         := test/integration/placement/ pkg/scheduler/placement/
 FEATURE_PATHS_project           := test/integration/project/
-FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go cmd/quicbaasd/sdlc_git_http_e2e_test.go cmd/quicbaasd/sdlc_train_e2e_test.go cmd/quicbaasd/sdlc_triage_e2e_test.go cmd/quicbaasd/sdlc_loop_e2e_armmerge_test.go
+FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go cmd/quicbaasd/sdlc_git_http_e2e_test.go cmd/quicbaasd/sdlc_triage_e2e_test.go cmd/quicbaasd/sdlc_loop_e2e_armmerge_test.go
 FEATURE_PATHS_raft              := test/integration/raft/
 FEATURE_PATHS_rag               := test/integration/rag/
 FEATURE_PATHS_registry          := test/integration/cli/registry_test.go pkg/registry/ sdk/go/client/registry/
@@ -2096,7 +2088,6 @@ FEATURE_PATHS_storage           := test/integration/storage/
 FEATURE_PATHS_storage-file      := pkg/storage/file/integration_test.go
 FEATURE_PATHS_tenantbarrier     := test/integration/tenantbarrier/
 FEATURE_PATHS_timeseries        := test/integration/timeseries/
-FEATURE_PATHS_train-github      := cmd/quicbaasd/sdlc_train_github_e2e_test.go
 FEATURE_PATHS_transactions      := test/integration/transactions/
 FEATURE_PATHS_transport         := test/integration/transport/
 FEATURE_PATHS_vector            := test/integration/vector/
@@ -2271,13 +2262,6 @@ integration-test-forge-github: ## Run the live GitHub forge suite (needs GITHUB_
 	@echo "$(YELLOW)Requires GITHUB_ITEST_TOKEN, _OWNER, _REPO, _REVIEWER_TOKEN against a SCRATCH repo$(NC)"
 	$(GOTEST) -tags integration -count=1 -v -timeout=15m -run 'TestLiveGitHub_' ./pkg/sdlc/
 	@echo "$(GREEN)✓ Live GitHub forge tests passed$(NC)"
-
-.PHONY: integration-test-train-github
-integration-test-train-github: ## Run the live GitHub merge-train e2e (needs GITHUB_ITEST_* env)
-	@echo "$(BLUE)Running the live GitHub merge-train e2e...$(NC)"
-	@echo "$(YELLOW)Requires GITHUB_ITEST_TOKEN, _OWNER, _REPO, _REVIEWER_TOKEN against a SCRATCH repo$(NC)"
-	$(GOTEST) -tags 'integration github_live $(strip $(INTEGRATION_BUILD_TAGS))' -count=1 -v -timeout=75m -run '^TestGitHubTrain_' ./cmd/quicbaasd/
-	@echo "$(GREEN)✓ Live GitHub merge-train e2e passed$(NC)"
 
 # The merge-result snapshot suite. It measures what the tree a verification
 # judges actually HOLDS, which needs real git against a real working tree:
@@ -4499,8 +4483,6 @@ build-worker-image: ## Build the Software Factory worker image (quicbaas-softwar
 		--build-arg GH_SHA256_X86_64=$(GH_SHA256_X86_64) \
 		--build-arg GH_SHA256_AARCH64=$(GH_SHA256_AARCH64) \
 		--build-arg GITLEAKS_VERSION=$(GITLEAKS_VERSION) \
-		--build-arg GITLEAKS_SHA256_X86_64=$(GITLEAKS_SHA256_X86_64) \
-		--build-arg GITLEAKS_SHA256_AARCH64=$(GITLEAKS_SHA256_AARCH64) \
 		--build-arg PROTOC_VERSION=$(PROTOC_VERSION) \
 		--build-arg PROTOC_SHA256_X86_64=$(PROTOC_SHA256_X86_64) \
 		--build-arg PROTOC_SHA256_AARCH64=$(PROTOC_SHA256_AARCH64) \
@@ -5238,11 +5220,19 @@ test-ollama-coverage: ## Run Ollama tests with coverage report
 # =============================================================================
 
 .PHONY: test-rag
-test-rag: ## Run RAG unit tests (pkg/rag + REST handlers)
+# pkg/rag/watcher and the REST and MCP RAG handlers build only under the rag,
+# rest and mcp tags, so every line passes TEST_TAGS: untagged, go test compiled
+# the !rag stub and skipped them all (#2067).
+test-rag: ## Run RAG unit tests (pkg/rag + REST, MCP, gRPC and embedded transports)
 	@echo "$(BLUE)Running RAG unit tests...$(NC)"
-	go test -v -race -count=1 ./pkg/rag/...
-	go test -v -race -count=1 -run "TestHandleRAG" ./pkg/api/rest/...
-	go test -v -race -count=1 -run "TestRAG" ./pkg/api/mcp/...
+	go test -v -race -count=1 -tags '$(TEST_TAGS)' ./pkg/rag/...
+	go test -v -race -count=1 -tags '$(TEST_TAGS)' -run "TestHandleRAG" ./pkg/api/rest/...
+	go test -v -race -count=1 -tags '$(TEST_TAGS)' -run "TestRAG|TestHandleRAGQuery_|TestExecuteRAGQuery_|TestExecuteRAGBuildContext_" ./pkg/api/mcp/...
+	go test -v -race -count=1 -tags '$(TEST_TAGS)' -run "TestRAG" ./pkg/api/grpc/
+	go test -v -race -count=1 -tags '$(TEST_TAGS)' -run "TestRegisterRAGService" ./pkg/server/
+	# The embedded RAG routes build only under the rag tag (#1611).
+	cd sdk/go && CGO_ENABLED=1 go test -v -race -count=1 -tags rag -run "TestEmbeddedRAG" ./transport/embedded/
+	cd sdk/go && CGO_ENABLED=1 go test -v -race -count=1 -tags rag -run "TestRAGHandler_RoundTrip" ./transport/grpc/
 	@echo "$(GREEN)✓ RAG unit tests passed$(NC)"
 
 .PHONY: test-rag-coverage
@@ -5742,6 +5732,8 @@ test-sdk-go: ## Run Go SDK unit tests (excludes integration tests)
 	@echo "$(BLUE)Running Go SDK unit tests...$(NC)"
 	@cd sdk/go || exit 1; $(call go_packages,./...,/test/); \
 	CGO_ENABLED=1 $(TEST_CPU_ENV) go test -v -race -count=1 $(TEST_CPU_FLAGS) $$pkgs
+	@# go-qrdb builds its RAG client only under qrdb_vector, so the re-export of it (qrdb_rag.go and the REST and MCP adapters, #1672) needs a tagged pass.
+	cd sdk/go && CGO_ENABLED=1 $(TEST_CPU_ENV) go test -race -count=1 $(TEST_CPU_FLAGS) -tags qrdb_vector -run 'QRDBRAG' . ./transport/rest/ ./transport/mcp/
 	@echo "$(GREEN)✓ Go SDK unit tests passed$(NC)"
 
 .PHONY: test-sdk-go-coverage

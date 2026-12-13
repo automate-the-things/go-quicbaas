@@ -14,7 +14,6 @@
 package sdlc
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -86,6 +85,11 @@ func TestProjectBinding_ValidateRefusesEachMissingPart(t *testing.T) {
 		},
 		"module prefix is fine":    {func(b *ProjectBinding) { b.Modules.RewritePrefix = "https://github.com/acme/" }, nil, ""},
 		"no module prefix is fine": {func(b *ProjectBinding) { b.Modules.RewritePrefix = "" }, nil, ""},
+		// SF-TR-01: the open-PR cap is the repository's own number and has
+		// no default, so a missing, zero or negative cap is refused.
+		"no open-PR cap":       {func(b *ProjectBinding) { b.OpenPRCap = 0 }, ErrInvalidInput, "open_pr_cap"},
+		"negative open-PR cap": {func(b *ProjectBinding) { b.OpenPRCap = -3 }, ErrInvalidInput, "open_pr_cap"},
+		"open-PR cap of one":   {func(b *ProjectBinding) { b.OpenPRCap = 1 }, nil, ""},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -108,43 +112,6 @@ func TestProjectBinding_ValidateRefusesEachMissingPart(t *testing.T) {
 				t.Fatalf("error %q does not name %q", err.Error(), tc.field)
 			}
 		})
-	}
-}
-
-// TestSF_TR_02_BindingRefusesMissingOpenPRCap: the open-PR cap is a
-// per-repository setting with no built-in number (owner ruling F11), so a
-// binding without a positive cap is refused, and the cap survives JSON.
-func TestSF_TR_02_BindingRefusesMissingOpenPRCap(t *testing.T) {
-	for _, bad := range []int{0, -1} {
-		binding := testBinding()
-		binding.OpenPRCap = bad
-		var invalid *InvalidInputError
-		if err := binding.Validate(); !errors.As(err, &invalid) || invalid.Field != "open_pr_cap" {
-			t.Fatalf("cap %d: err=%v, want an invalid open_pr_cap", bad, err)
-		}
-	}
-	for _, good := range []int{1, 110} {
-		binding := testBinding()
-		binding.OpenPRCap = good
-		if err := binding.Validate(); err != nil {
-			t.Fatalf("cap %d: unexpected refusal: %v", good, err)
-		}
-	}
-	binding := testBinding()
-	binding.OpenPRCap = 7
-	raw, err := json.Marshal(binding)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), `"open_pr_cap":7`) {
-		t.Fatalf("json %s does not carry open_pr_cap", raw)
-	}
-	var back ProjectBinding
-	if err := json.Unmarshal(raw, &back); err != nil {
-		t.Fatal(err)
-	}
-	if back.OpenPRCap != 7 {
-		t.Fatalf("open_pr_cap after a json round trip = %d, want 7", back.OpenPRCap)
 	}
 }
 

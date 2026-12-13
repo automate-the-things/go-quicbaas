@@ -76,10 +76,6 @@ const (
 	// one pull request covers both, and the issue it names in its comment
 	// carries the work.
 	LabelClustered = "clustered"
-
-	// LabelTrainEjected marks a pull request the merge train ejected: its
-	// change failed on top of the target, or no longer merged into it.
-	LabelTrainEjected = "train_ejected"
 )
 
 // ForgeConfig names the repository a project delivers to and how the module
@@ -456,11 +452,6 @@ type ProjectBinding struct {
 	// a caller is ignored.
 	ProvisionedWebhookURL string `json:"provisioned_webhook_url,omitempty"`
 
-	// MergeTrain decides whether approved pull requests land through the
-	// project's merge train rather than one at a time. The zero value is ON
-	// with DefaultMergeTrainMaxSize; see MergeTrainPolicy and TrainEnabled.
-	MergeTrain MergeTrainPolicy `json:"merge_train,omitempty"`
-
 	// Clustering decides whether triage adopts related ready issues as one
 	// task and one pull request. The zero value is ON with
 	// DefaultClusterMaxSize; see ClusteringPolicy.
@@ -481,13 +472,15 @@ type ProjectBinding struct {
 	// profile on a rebind.
 	Profile SDLCProfile `json:"profile,omitempty"`
 
-	// OpenPRCap is the repository's cap on open non-draft pull requests
-	// (SF-TR-02): at the cap a new pull request stays draft, and drafts do
-	// not count. It is a per-repository setting with no built-in number
-	// (owner ruling F11), so Validate refuses a binding without a positive
-	// value; there is no default and no path for a binding written before
-	// the field. A bind replaces the whole record, so every transport
-	// carries it.
+	// OpenPRCap is the largest number of open, non-draft pull requests the
+	// repository may hold (SF-TR-01): a pull request opened or marked ready
+	// at the cap stays draft, and verified work waits in its branch. See
+	// OpenPRCapPolicy.
+	//
+	// REQUIRED, AND THERE IS NO DEFAULT. The number is the repository's own
+	// decision, so Validate refuses a binding without a positive cap rather
+	// than guessing one, and a binding stored before the field existed is
+	// refused on its next write until it names its cap.
 	OpenPRCap int `json:"open_pr_cap"`
 
 	// Epoch identifies this binding of the project: the store draws it at
@@ -581,17 +574,14 @@ func (b *ProjectBinding) Validate() error {
 	if err := b.Onboarding.Validate(); err != nil {
 		return err
 	}
-	if err := b.MergeTrain.Validate(); err != nil {
+	if err := b.Clustering.Validate(); err != nil {
 		return err
 	}
-	if err := b.Clustering.Validate(); err != nil {
+	if err := b.OpenPRCapPolicy().Validate(); err != nil {
 		return err
 	}
 	if err := validateRulerList("rulers", b.Rulers); err != nil {
 		return err
-	}
-	if b.OpenPRCap <= 0 {
-		return &InvalidInputError{Field: "open_pr_cap", Message: "is required and must be positive: the repository's cap on open non-draft pull requests has no default"}
 	}
 	if err := b.validateProfile(); err != nil {
 		return err
