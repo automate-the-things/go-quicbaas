@@ -27,24 +27,23 @@ echo "  Base URL: ${OPENAI_BASE_URL:-https://api.openai.com}"
 MCP_URL="${QUICBAAS_MCP_ADDRESS:-$(echo "${QUICBAAS_ADDRESS}" | sed 's|https://|http://|; s|:[0-9]*$||'):11443/mcp}"
 echo "  MCP URL: ${MCP_URL}"
 
-# Build MCP server configuration with QuicBaaS and optionally Serena
-# Serena runs as an MCP server over stdio for the workspace. It is registered
-# only when an MCP initialize request sent with exactly these arguments answers.
+# Serena runs as an MCP server over stdio for the workspace; opencode starts it
+# when a session connects. OpenCode reads MCP servers from the "mcp" section of
+# its own configuration: a local server's command is the executable and its
+# arguments. The image build checks opencode debug config lists it and that it
+# answers an MCP initialize request started with these arguments.
 SERENA_MCP_ARGS="start-mcp-server --transport stdio --project /workspace"
-SERENA_INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"entrypoint","version":"0"}}}'
-SERENA_BLOCK=""
-# shellcheck disable=SC2086 # SERENA_MCP_ARGS is split into its arguments.
-if command -v serena >/dev/null 2>&1 \
-    && printf '%s\n' "${SERENA_INIT}" | timeout 120 serena ${SERENA_MCP_ARGS} 2>/dev/null | head -c 2000 | grep -q '"name":"Serena"'; then
+SERENA_MCP=""
+if command -v serena >/dev/null 2>&1; then
     echo "  Serena MCP server: available"
-    # shellcheck disable=SC2086
-    SERENA_ARGS_JSON=$(printf '"%s", ' ${SERENA_MCP_ARGS})
-    SERENA_BLOCK=$(cat <<SERENA_EOF
+    # shellcheck disable=SC2086 # SERENA_MCP_ARGS is split into its arguments.
+    SERENA_ARGS_JSON=$(printf ', "%s"' ${SERENA_MCP_ARGS})
+    SERENA_MCP=$(cat <<SERENA_EOF
 ,
     "serena": {
-      "type": "stdio",
-      "command": "serena",
-      "args": [${SERENA_ARGS_JSON%, }]
+      "type": "local",
+      "command": ["serena"${SERENA_ARGS_JSON}],
+      "enabled": true
     }
 SERENA_EOF
 )
@@ -61,7 +60,7 @@ cat > "${MCP_CONFIG}" <<EOF
       "headers": {
         "Content-Type": "application/json"
       }
-    }${SERENA_BLOCK}
+    }
   }
 }
 EOF
@@ -76,7 +75,11 @@ cat > "${OPENCODE_CONFIG}" <<EOF
     }
   },
   "mcp": {
-    "configPath": "/workspace/.mcp.json"
+    "quicbaas": {
+      "type": "remote",
+      "url": "${MCP_URL}",
+      "enabled": true
+    }${SERENA_MCP}
   }
 }
 EOF
@@ -89,7 +92,7 @@ echo "Starting OpenCode agent..."
 AGENT_ID="$(hostname)-$(date +%s)"
 TENANT_ID="${QUICBAAS_TENANT_ID:-default}"
 
-if [ -n "${QUICBAAS_ADDRESS}" ]; then
+if [ -n "${QUICBAAS_ADDRESS}" ] && [ "${QUICBAAS_FLEET_REGISTRATION:-true}" != "false" ]; then
     echo "Registering fleet node: ${AGENT_ID}"
     curl -sf -X POST "${QUICBAAS_ADDRESS}/api/v1/fleet?tenant_id=${TENANT_ID}" \
         -H "Content-Type: application/json" \

@@ -80,8 +80,11 @@ RUN set -eu; \
     rm -f /tmp/serena-overrides.txt; \
     command -v serena
 
-# Copy gopls binary from builder stage
+# Copy gopls binary from builder stage, with the Go toolchain it loads
+# workspace packages through.
 COPY --from=gopls-builder /go/bin/gopls /usr/local/bin/gopls
+COPY --from=gopls-builder /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:${PATH}"
 
 # Create non-root agent user
 RUN addgroup -g 1001 agent \
@@ -99,6 +102,21 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 USER agent
 
 WORKDIR /workspace
+
+# Image validation, as the agent user. gopls loads a small Go module through
+# the image's go toolchain and finds its symbol, and Serena answers an MCP
+# initialize request started the way the entrypoint registers it, on that module.
+RUN set -eu; \
+    fixture="$(mktemp -d)"; \
+    printf 'module example.com/fixture\n\ngo 1.21\n' > "$fixture/go.mod"; \
+    printf 'package fixture\n\nfunc Answer() int { return 42 }\n' > "$fixture/fixture.go"; \
+    cd "$fixture"; \
+    gopls workspace_symbol Answer | grep -q 'Answer Function'; \
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"image-validation","version":"0"}}}' \
+        | timeout 120 serena start-mcp-server --transport stdio --project "$fixture" 2>/dev/null \
+        | head -c 2000 | grep -q '"name":"Serena"'; \
+    cd /; \
+    rm -rf "$fixture" /home/agent/.serena /home/agent/.cache
 
 # Environment variables - secrets injected at runtime, never baked in
 ENV ANTHROPIC_BASE_URL="" \
