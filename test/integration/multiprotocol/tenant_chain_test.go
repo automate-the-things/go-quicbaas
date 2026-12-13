@@ -34,12 +34,19 @@ func asTenant(c cli.CommandDef, tenantID string) cli.CommandDef {
 	return c
 }
 
-// refusedForbidden reports whether out carries the forbidden error code. The
-// SDK's typed errors print it as FORBIDDEN; the CLI's gRPC secrets client (on
-// the gRPC and Unix transports) returns go-qrdb's QRDBError, which prints the
-// same code as "<op>: forbidden: <message>".
-func refusedForbidden(out string) bool {
-	return strings.Contains(out, "FORBIDDEN") || strings.Contains(out, "grpc: forbidden: ")
+// refusedForbidden reports whether out, the output of a call of family on
+// transport tr, carries the forbidden error code. The SDK's typed errors print
+// it as FORBIDDEN, and every case must print that form except one: on the gRPC
+// and Unix transports the CLI's secrets verbs use the go-qrdb gRPC client, not
+// the SDK, and its QRDBError prints the same code as "grpc: forbidden: <message>".
+// That form is accepted only there; anywhere else it would mean the CLI took
+// the wrong client.
+func refusedForbidden(tr cli.Transport, family, out string) bool {
+	if strings.Contains(out, "FORBIDDEN") {
+		return true
+	}
+	goQRDBSecrets := family == "secrets" && (tr == cli.TransportGRPC || tr == cli.TransportUnix)
+	return goQRDBSecrets && strings.Contains(out, "grpc: forbidden: ")
 }
 
 // tenantFamily is a tenant-scoped verb family: a write of a value under a
@@ -133,7 +140,7 @@ func TestCrossTenantRefusal_EveryTransport(t *testing.T) {
 					cross := asTenant(f.get(key), tenantA)
 					stdout, stderr, err = runOther(f.operator, cross)
 					require.Error(t, err, "[%s] %s was not refused: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
-					require.True(t, refusedForbidden(stdout+stderr), "[%s] %s was not refused with the forbidden code: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
+					require.True(t, refusedForbidden(tr, f.name, stdout+stderr), "[%s] %s was not refused with the forbidden code: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
 					require.NotContains(t, stdout+stderr, value, "[%s] %s leaked tenant A's value: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
 
 					// (c) Tenant B's admin or, for a family that needs it, tenant
@@ -141,7 +148,7 @@ func TestCrossTenantRefusal_EveryTransport(t *testing.T) {
 					cross = asTenant(f.put(key, cli.UniqueKey("intruder")), tenantA)
 					stdout, stderr, err = runOther(f.operator, cross)
 					require.Error(t, err, "[%s] %s was not refused: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
-					require.True(t, refusedForbidden(stdout+stderr), "[%s] %s was not refused with the forbidden code: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
+					require.True(t, refusedForbidden(tr, f.name, stdout+stderr), "[%s] %s was not refused with the forbidden code: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
 
 					// (d) Tenant A's value is unchanged.
 					stdout, stderr, err = runOwner(f.operator, get)
