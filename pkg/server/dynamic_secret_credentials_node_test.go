@@ -24,11 +24,14 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials/credstore"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 func TestDynamicSecretCredentials_SealEnabledNodeRegistersAndResolves(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	srv := buildSealEnabledNodeServer(t)
+	leases := newDSCLeases()
+	attachDSCLeases(srv, leases)
 	gens := credentials.NewGeneratorRegistry()
 	require.NoError(t, srv.registerDynamicSecretGenerators(gens))
 	require.Equal(t, []string{credstore.GeneratorType}, gens.List())
@@ -38,6 +41,7 @@ func TestDynamicSecretCredentials_SealEnabledNodeRegistersAndResolves(t *testing
 	cred, err := gen.Generate(ctx, dscRole())
 	require.NoError(t, err)
 	ref := cred.Data["reference"]
+	leases.activate(cred.CredentialID)
 
 	registry := srv.buildSecretRegistry()
 	require.True(t, dscResolvesTo(t, func() (*qrdbsecret.SecretValue, error) { return registry.Resolve(ctx, ref) }, cred.Data["value"]),

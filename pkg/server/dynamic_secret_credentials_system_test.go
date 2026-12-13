@@ -33,6 +33,8 @@ import (
 // seal-enabled node.
 func TestDynamicSecretCredentials_SystemTenantMintsAndResolves(t *testing.T) {
 	srv := buildSealEnabledNodeServer(t)
+	leases := newDSCLeases()
+	attachDSCLeases(srv, leases)
 	gens := credentials.NewGeneratorRegistry()
 	require.NoError(t, srv.registerDynamicSecretGenerators(gens))
 
@@ -43,6 +45,7 @@ func TestDynamicSecretCredentials_SystemTenantMintsAndResolves(t *testing.T) {
 	cred, err := gen.Generate(ctx, dscRole())
 	require.NoError(t, err, "the system tenant cannot mint a dynamic credential")
 	ref := cred.Data["reference"]
+	leases.activate(cred.CredentialID)
 
 	registry := srv.buildSecretRegistry()
 	require.True(t, dscResolvesTo(t, func() (*qrdbsecret.SecretValue, error) { return registry.Resolve(ctx, ref) }, cred.Data["value"]),

@@ -1584,15 +1584,14 @@ func TestDynamicSecretsService_GenerateCredential_GetGeneratorError(t *testing.T
 	})
 	require.NoError(t, err)
 
-	// Manually add a role with a generator type that doesn't exist
-	svc.mu.Lock()
-	svc.credentialRoles["test-role"] = &credentials.Role{
+	// Store a role with a generator type that doesn't exist: the store, not
+	// the cache, is what a generate reads the role from.
+	require.NoError(t, svc.storeRole(context.Background(), &credentials.Role{
 		Name:          "test-role",
 		GeneratorType: "nonexistent",
 		DefaultTTL:    time.Hour,
 		MaxTTL:        2 * time.Hour,
-	}
-	svc.mu.Unlock()
+	}))
 
 	_, err = svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{
 		RoleName: "test-role",

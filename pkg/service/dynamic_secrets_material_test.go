@@ -104,8 +104,13 @@ func newMaterialStores() *materialStores {
 	return &materialStores{data: map[string]map[string][]byte{}, deletes: map[string]int{}}
 }
 
+// storeFor routes as the server's credential store router does: the system
+// binding is the system store, keyed "" here.
 func (f *materialStores) storeFor(ctx context.Context) (credstore.Store, error) {
 	tid, _ := tenantctx.Lookup(ctx)
+	if tenantctx.IsSystem(tid) {
+		tid = ""
+	}
 	return &materialStore{f: f, tenant: tid}, nil
 }
 
