@@ -28,18 +28,18 @@ import (
 // --tenant flag. The runner puts its tenant admin's own --tenant before
 // c.Args and the CLI keeps the last occurrence, so the call goes out as the
 // runner's tenant admin naming tenantID.
+func asTenant(c cli.CommandDef, tenantID string) cli.CommandDef {
+	c.Name = c.Name + " as " + tenantID
+	c.Args = append([]string{"--tenant", tenantID}, c.Args...)
+	return c
+}
+
 // refusedForbidden reports whether out carries the forbidden error code. The
 // SDK's typed errors print it as FORBIDDEN; the CLI's gRPC secrets client (on
 // the gRPC and Unix transports) returns go-qrdb's QRDBError, which prints the
 // same code as "<op>: forbidden: <message>".
 func refusedForbidden(out string) bool {
 	return strings.Contains(out, "FORBIDDEN") || strings.Contains(out, "grpc: forbidden: ")
-}
-
-func asTenant(c cli.CommandDef, tenantID string) cli.CommandDef {
-	c.Name = c.Name + " as " + tenantID
-	c.Args = append([]string{"--tenant", tenantID}, c.Args...)
-	return c
 }
 
 // tenantFamily is a tenant-scoped verb family: a write of a value under a
