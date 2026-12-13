@@ -2,19 +2,42 @@ package sdlc
 
 import "time"
 
-const (
-	// RedResponseDeadline is how long a red head may wait for an answer
-	// (SF-CI-04: a red PR is answered within 1 hour).
-	RedResponseDeadline = time.Hour
+// ResponseDeadlines are how long a head may wait for an answer. They are
+// configuration, never constants (plan 2360: caps and thresholds are
+// configuration): the caller passes the project's values, and a zero field
+// takes the SPEC's default from DefaultResponseDeadlines.
+type ResponseDeadlines struct {
+	// Red is how long a red head may wait for an answer (SF-CI-04).
+	Red time.Duration
+	// Changes is how long a request for changes may wait for an answer
+	// (SF-RV-03).
+	Changes time.Duration
+	// ChangesDefect is the age at which an unanswered request for changes
+	// makes the PR a defect (SF-RV-03, SF-D-29).
+	ChangesDefect time.Duration
+}
 
-	// ChangesResponseDeadline is how long a request for changes may wait for
-	// an answer (SF-RV-03: every REQUEST_CHANGES is answered within 2 hours).
-	ChangesResponseDeadline = 2 * time.Hour
+// DefaultResponseDeadlines are the SPEC's values: a red PR is answered
+// within 1 hour (SF-CI-04), every REQUEST_CHANGES within 2 hours, and one
+// unanswered for 24 hours is a defect (SF-RV-03, SF-D-29).
+func DefaultResponseDeadlines() ResponseDeadlines {
+	return ResponseDeadlines{Red: time.Hour, Changes: 2 * time.Hour, ChangesDefect: 24 * time.Hour}
+}
 
-	// ChangesDefectDeadline is the age at which an unanswered request for
-	// changes makes the PR a defect (SF-RV-03, SF-D-29).
-	ChangesDefectDeadline = 24 * time.Hour
-)
+// resolved fills every zero or negative field from the defaults.
+func (d ResponseDeadlines) resolved() ResponseDeadlines {
+	def := DefaultResponseDeadlines()
+	if d.Red <= 0 {
+		d.Red = def.Red
+	}
+	if d.Changes <= 0 {
+		d.Changes = def.Changes
+	}
+	if d.ChangesDefect <= 0 {
+		d.ChangesDefect = def.ChangesDefect
+	}
+	return d
+}
 
 // ResponseDueKind names what a head owes an answer to.
 type ResponseDueKind string
@@ -35,19 +58,21 @@ type ResponseDue struct {
 	Since   time.Time
 	// Overdue is set when the answer is strictly past its deadline.
 	Overdue bool
-	// Defect is set when a request for changes is strictly past
-	// ChangesDefectDeadline.
+	// Defect is set when a request for changes is strictly past the
+	// ChangesDefect deadline.
 	Defect bool
 }
 
 // EvaluateResponseDeadlines reports what headSHA owes an answer to at now:
 // a red head first, then an outstanding request for changes. It is pure: no
 // forge call and no clock read. A newer head is the answer, so records bound
-// to any other head never count. Inputs are not modified.
-func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []ReviewRecord, now time.Time) []ResponseDue {
+// to any other head never count. Inputs are not modified. limits are the
+// project's deadlines; a zero field takes its default.
+func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []ReviewRecord, now time.Time, limits ResponseDeadlines) []ResponseDue {
 	if headSHA == "" {
 		return nil
 	}
+	limits = limits.resolved()
 	var due []ResponseDue
 
 	var redSince time.Time
@@ -64,7 +89,7 @@ func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []R
 			Kind:    ResponseDueRed,
 			HeadSHA: headSHA,
 			Since:   redSince,
-			Overdue: now.Sub(redSince) > RedResponseDeadline,
+			Overdue: now.Sub(redSince) > limits.Red,
 		})
 	}
 
@@ -83,8 +108,8 @@ func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []R
 			Kind:    ResponseDueChangesRequested,
 			HeadSHA: headSHA,
 			Since:   changesSince,
-			Overdue: age > ChangesResponseDeadline,
-			Defect:  age > ChangesDefectDeadline,
+			Overdue: age > limits.Changes,
+			Defect:  age > limits.ChangesDefect,
 		})
 	}
 	return due
