@@ -210,7 +210,12 @@ func handleObjectStorageGetObject(t *Transport, ctx context.Context, req interfa
 	if err != nil {
 		return nil, err
 	}
+	tags, err := objectStorageTags("GetObject", raw.Header)
+	if err != nil {
+		return nil, err
+	}
 	return &objectstorage.GetObjectResponse{
+		Tags:        tags,
 		Key:         r.Key,
 		Value:       raw.Body,
 		ContentType: raw.Header.Get("Content-Type"),
@@ -261,6 +266,10 @@ func handleObjectStorageHeadObject(t *Transport, ctx context.Context, req interf
 	if raw.StatusCode >= http.StatusBadRequest {
 		return nil, t.parseErrorResponse(raw.StatusCode, raw.Body)
 	}
+	tags, err := objectStorageTags("HeadObject", raw.Header)
+	if err != nil {
+		return nil, err
+	}
 	size, _ := strconv.ParseInt(raw.Header.Get("Content-Length"), 10, 64)
 	replicas, _ := strconv.Atoi(raw.Header.Get("X-Replica-Count"))
 	tenantID := raw.Header.Get(objectStorageTenantHeader)
@@ -278,6 +287,7 @@ func handleObjectStorageHeadObject(t *Transport, ctx context.Context, req interf
 		Status:       raw.Header.Get("X-Object-Status"),
 		ModifiedAt:   objectStorageLastModified(raw.Header),
 		ReplicaCount: replicas,
+		Tags:         tags,
 	}, nil
 }
 
@@ -314,6 +324,24 @@ func handleObjectStorageListByTenant(t *Transport, ctx context.Context, req inte
 		return nil, err
 	}
 	return &resp, nil
+}
+
+// objectStorageTagsHeader carries an object's tags on get and head, as a JSON
+// object.
+const objectStorageTagsHeader = "X-Object-Tags"
+
+// objectStorageTags decodes the object's tags; an object without tags has no
+// header and decodes as nil.
+func objectStorageTags(op string, h http.Header) (map[string]string, error) {
+	encoded := h.Get(objectStorageTagsHeader)
+	if encoded == "" {
+		return nil, nil
+	}
+	var tags map[string]string
+	if err := json.Unmarshal([]byte(encoded), &tags); err != nil {
+		return nil, errors.Wrap(err, errors.CodeInternal, "rest.objectstorage."+op, "failed to decode the object tags")
+	}
+	return tags, nil
 }
 
 // objectStorageETag decodes the hex checksum the server sends as the ETag.

@@ -133,3 +133,29 @@ func TestSDKRESTObjectKeysWithEmptyOrDotSegmentsNeverReachAnotherObject(t *testi
 	require.NoError(t, err, "docs:a must survive")
 	assert.Equal(t, []byte("object a"), got.Value)
 }
+
+// A tagged object's tags reach the SDK on get with metadata and on head over
+// the real route; a get without metadata carries none.
+func TestSDKRESTObjectGetAndHeadCarryTags(t *testing.T) {
+	client, svc := newObjectRouteSDKClient(t)
+	ctx := context.Background()
+	svcCtx := tenantctx.WithTenant(ctx, objectRouteTenant)
+	tags := map[string]string{"env": "prod", "note": "line one\nline \"two\" é"}
+
+	_, err := svc.PutObject(svcCtx, &service.PutObjectRequest{Key: "docs:tagged", Value: []byte("tagged"), Tags: tags})
+	require.NoError(t, err)
+
+	got, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:tagged", IncludeMetadata: true})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("tagged"), got.Value)
+	assert.Equal(t, tags, got.Tags, "get with metadata")
+
+	plain, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:tagged"})
+	require.NoError(t, err)
+	assert.Empty(t, plain.Tags, "get without metadata")
+
+	head, err := client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: "docs:tagged"})
+	require.NoError(t, err)
+	require.True(t, head.Exists)
+	assert.Equal(t, tags, head.Tags, "head")
+}
