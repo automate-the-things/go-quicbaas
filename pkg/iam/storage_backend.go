@@ -1106,6 +1106,22 @@ func (s *BackendStorage) ListApps(ctx context.Context, tenantID string, opts Lis
 	return apps, nil
 }
 
+// CountTenantAppIndex counts the tenant's application index entries,
+// including any whose record cannot be read, which ListApps skips. The
+// self-registration discard reads it so a live application never passes
+// as absent.
+func (s *BackendStorage) CountTenantAppIndex(ctx context.Context, tenantID string) (int, error) {
+	appCtx := appTenantContext(ctx, tenantID)
+	values, err := s.list(appCtx, KeyPrefixTenant+tenantID+KeyPrefixApp)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return len(values), nil
+}
+
 // ValidateClientSecret validates a client secret against the stored digest.
 //
 // Only the current PBKDF2-HMAC-SHA256 form is verified; a pre-#37 bcrypt

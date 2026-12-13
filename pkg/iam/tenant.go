@@ -591,7 +591,13 @@ func (m *DefaultTenantManager) DiscardSelfRegistration(ctx context.Context, tena
 	if err := m.checkSelfRegistrationResidue(ctx, tenantID); err != nil {
 		return err
 	}
-	return m.deprovisionTenant(ctx, tenantID)
+	// The committed discard fences new users, roles and applications
+	// (CheckQuota), and the residue is checked again just before anything is
+	// destroyed. The registrant is already gone, so no user is swept: a user
+	// that appeared after the check refuses the removal instead.
+	return m.deprovisionTenantWith(ctx, tenantID, deprovisionOptions{
+		beforeDestroy: func() error { return m.checkSelfRegistrationResidue(ctx, tenantID) },
+	})
 }
 
 // checkSelfRegistrationResidue refuses the removal of a registration's tenant
@@ -620,7 +626,17 @@ func (m *DefaultTenantManager) checkSelfRegistrationResidue(ctx context.Context,
 			return &SelfRegistrationTenantHoldsDataError{TenantID: tenantID, What: "users"}
 		}
 	}
-	if apps, ok := m.storage.(interface {
+	if idx, ok := m.storage.(tenantAppIndexCounter); ok {
+		// The raw index, not ListApps: a listing skips a record it cannot
+		// read, and a live application must never pass as absent.
+		n, err := idx.CountTenantAppIndex(ctx, tenantID)
+		if err != nil {
+			return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DiscardSelfRegistration", "failed to read tenant application index")
+		}
+		if n > 0 {
+			return &SelfRegistrationTenantHoldsDataError{TenantID: tenantID, What: "applications"}
+		}
+	} else if apps, ok := m.storage.(interface {
 		ListApps(ctx context.Context, tenantID string, opts ListOptions) ([]*Application, error)
 	}); ok {
 		list, err := apps.ListApps(ctx, tenantID, ListOptions{Limit: 1})
@@ -631,7 +647,26 @@ func (m *DefaultTenantManager) checkSelfRegistrationResidue(ctx context.Context,
 			return &SelfRegistrationTenantHoldsDataError{TenantID: tenantID, What: "applications"}
 		}
 	}
+	// A registration creates no policy, so any policy, even one stored
+	// in a form that no longer decodes, is someone else's.
+	if pols, ok := m.storage.(interface {
+		ListPolicies(ctx context.Context, tenantID string, opts ListOptions) ([]*Policy, error)
+	}); ok {
+		list, err := pols.ListPolicies(ctx, tenantID, ListOptions{Limit: 1})
+		if err != nil && !dberrors.IsNotFound(err) {
+			return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DiscardSelfRegistration", "failed to list tenant policies")
+		}
+		if len(list) > 0 {
+			return &SelfRegistrationTenantHoldsDataError{TenantID: tenantID, What: "policies"}
+		}
+	}
 	return nil
+}
+
+// tenantAppIndexCounter counts a tenant's application index entries,
+// including any whose record cannot be read.
+type tenantAppIndexCounter interface {
+	CountTenantAppIndex(ctx context.Context, tenantID string) (int, error)
 }
 
 // RecordSelfRegistrant writes userID as the registrant of registration
@@ -1145,6 +1180,21 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 // engine-side tenant, in that order. DeleteTenant and the fenced
 // DiscardSelfRegistration share it.
 func (m *DefaultTenantManager) deprovisionTenant(ctx context.Context, id string) error {
+	return m.deprovisionTenantWith(ctx, id, deprovisionOptions{sweepUsers: true})
+}
+
+// deprovisionOptions shapes one tenant removal.
+type deprovisionOptions struct {
+	// sweepUsers deprovisions every user the tenant holds first. The
+	// self-registration discard leaves it off: it removed its one account
+	// itself and must never remove anyone else's.
+	sweepUsers bool
+	// beforeDestroy, when set, runs after the users step and before the
+	// first destructive step; an error stops the removal unchanged.
+	beforeDestroy func() error
+}
+
+func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id string, opts deprovisionOptions) error {
 	// Deprovision the tenant's users through the routed (qrdb-backed) user
 	// store so each user's broker profile and IDMap
 	// records are purged — state the legacy BackendStorage cascade no longer
@@ -1152,7 +1202,7 @@ func (m *DefaultTenantManager) deprovisionTenant(ctx context.Context, id string)
 	// empty page signals the end) rather than assuming a single page. Fail the
 	// tenant delete on any per-user deprovision error (fail-closed, consistent
 	// with the DEK / database / engine steps below).
-	if m.userStorage != nil {
+	if opts.sweepUsers && m.userStorage != nil {
 		const userPage = 1000
 		for {
 			users, listErr := m.userStorage.ListUsers(ctx, id, ListOptions{Limit: userPage})
@@ -1171,6 +1221,12 @@ func (m *DefaultTenantManager) deprovisionTenant(ctx context.Context, id string)
 			if len(users) < userPage {
 				break
 			}
+		}
+	}
+
+	if opts.beforeDestroy != nil {
+		if err := opts.beforeDestroy(); err != nil {
+			return err
 		}
 	}
 
@@ -1289,9 +1345,44 @@ func (m *DefaultTenantManager) ListTenants(ctx context.Context, opts ListOptions
 	return tenants, nil
 }
 
+// checkTenantNotDiscarding refuses a write into a tenant whose unfinished
+// self-registration cleanup has claimed or committed its discard. Every
+// user, role and application create passes CheckQuota, so nothing new lands
+// in a tenant that cleanup is about to remove.
+func (m *DefaultTenantManager) checkTenantNotDiscarding(ctx context.Context, tenantID string) error {
+	tenant, err := m.storage.GetTenant(ctx, tenantID)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return NewTenantNotFoundError(tenantID)
+		}
+		return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CheckQuota", "failed to get tenant")
+	}
+	if reg := tenant.SelfRegistration; reg != nil {
+		switch reg.State {
+		case SelfRegistrationDiscarding, SelfRegistrationDiscarded:
+			return &TenantDiscardingError{TenantID: tenantID}
+		}
+	}
+	return nil
+}
+
+// TenantDiscardingError refuses a write into a tenant whose unfinished
+// self-registration is being discarded: cleanup removes the tenant and
+// everything in it.
+type TenantDiscardingError struct {
+	TenantID string
+}
+
+func (e *TenantDiscardingError) Error() string {
+	return fmt.Sprintf("tenant %q is being removed: its self-registration was abandoned", e.TenantID)
+}
+
 // CheckQuota verifies that a resource increment would not exceed quota limits.
 func (m *DefaultTenantManager) CheckQuota(ctx context.Context, tenantID string, resource string) error {
 	if err := validateTenantIDPattern(tenantID); err != nil {
+		return err
+	}
+	if err := m.checkTenantNotDiscarding(ctx, tenantID); err != nil {
 		return err
 	}
 
