@@ -84,12 +84,14 @@ func objectGetRespToProto(r *objectstorage.GetObjectResponse) *pb.GetObjectRespo
 	}
 }
 
-// objectDeleteRespToProto leaves Permanent false: the SDK request carries no
-// permanent flag and the server never reads it.
+// objectDeleteRespToProto marks a successful deletion permanent: the
+// service's DeleteObject removes every backend copy and the catalog entry and
+// keeps no recoverable tombstone.
 func objectDeleteRespToProto(r *objectstorage.DeleteObjectResponse) *pb.DeleteObjectResponse {
 	return &pb.DeleteObjectResponse{
 		Key:       r.Key,
 		Deleted:   r.Success,
+		Permanent: r.Success,
 		DeletedAt: nanosToTimestamp(r.Timestamp),
 	}
 }
