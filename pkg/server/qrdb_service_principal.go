@@ -28,6 +28,13 @@ var quicbaasServicePrincipalPermissions = []qrdbperm.Permission{
 	qrdbperm.RolesUpdate,
 	qrdbperm.RolesDelete,
 	qrdbperm.RolesList,
+	// The IAM server resolves a user's effective (unioned) permissions when
+	// it issues the user a bearer: platform work no end user is behind.
+	qrdbperm.PermissionsResolve,
+	// Certificate login (PIV, operator mTLS) runs before any caller is
+	// authenticated: the login resolves the presenter's verified certificate
+	// to its user, in the tenant the certificate names.
+	qrdbperm.UsersGetByCertThumbprint,
 	qrdbperm.VectorNamespaceCreate,
 	qrdbperm.VectorNamespaceUpdate,
 	qrdbperm.VectorNamespaceDelete,

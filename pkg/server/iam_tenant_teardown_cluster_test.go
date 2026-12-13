@@ -62,7 +62,7 @@ func newTeardownClusterFixture(t *testing.T) *teardownClusterFixture {
 
 	storage := iam.NewMemoryStorage()
 	users := qrdbadapter.NewQRDBUserStorage(nodeUserServicer{svc: node.UserService()})
-	roles := iam.NewQRDBRoleStorage(nodeRoleClient{rc: node.Client().Roles()})
+	roles := iam.NewQRDBRoleStorage(newNodeRoleClient(node))
 	c, _ := buildTestIAMComponentsOver(t, storage, users, roles)
 	auditLogger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 	c.auditLogger = auditLogger
