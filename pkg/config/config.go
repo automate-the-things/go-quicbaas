@@ -967,6 +967,14 @@ type SDLCConfig struct {
 	// Default: sdlc.DefaultTrainSweepInterval (5m). Zero takes the default.
 	TrainSweepInterval time.Duration `mapstructure:"train_sweep_interval"`
 
+	// SecurityScanSweepInterval is how often the weekly security scan pass
+	// visits every project whose binding opts in and files the week's scan
+	// issue where the repository has none. It files at most once per project
+	// per ISO week; the interval bounds how late in the week that comes.
+	//
+	// Default: sdlc.DefaultSecurityScanSweepInterval (1h). Zero takes the default.
+	SecurityScanSweepInterval time.Duration `mapstructure:"security_scan_sweep_interval"`
+
 	// WorkerImage configures the scheduled, gated refresh of the Software
 	// Factory worker image (pkg/sdlc/workerimage).
 	WorkerImage SDLCWorkerImage `mapstructure:"worker_image"`
@@ -1342,6 +1350,7 @@ var SDLCKeys = []string{
 	"sdlc.review_sweep_interval",
 	"sdlc.unblock_sweep_interval",
 	"sdlc.train_sweep_interval",
+	"sdlc.security_scan_sweep_interval",
 	"sdlc.webhook.max_body",
 	"sdlc.webhook.public_url",
 	"sdlc.forge.read_timeout",
