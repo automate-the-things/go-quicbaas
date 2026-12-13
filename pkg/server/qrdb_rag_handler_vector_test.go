@@ -198,7 +198,7 @@ func TestQRDBRAG_SDKMCPThroughGoQRDBTools(t *testing.T) {
 	svc, vec, kv := qrdbRAGTestStores()
 	qrdbRAGTestBindKV(t, svc, kv)
 	ms := qrdbapimcp.NewServer(nil, nil, "", qrdbapimcp.WithRAG(svc)).MCPServer()
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(ms)
+	httpSrv := httptest.NewServer(mcpserver.NewStreamableHTTPServer(ms))
 	t.Cleanup(httpSrv.Close)
 	tr, err := sdkmcp.New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
 	require.NoError(t, err)

@@ -259,10 +259,10 @@ func TestQRDBRAG_DeleteUnknownDocumentIsNotFound(t *testing.T) {
 	assert.Equal(t, "nope", nf.ID)
 }
 
-// A metadata read that fails is not a missing document: the delete
+// A write journal read that fails is not a missing document: the delete
 // reports a delete error, not "not found", and neither the delete nor a
-// re-ingest touches the stored chunks while the metadata is unreadable.
-func TestQRDBRAG_MetadataReadFailureIsNotAbsence(t *testing.T) {
+// re-ingest touches the stored chunks while the journal is unreadable.
+func TestQRDBRAG_JournalReadFailureIsNotAbsence(t *testing.T) {
 	svc, vec, kv := qrdbRAGTestStores()
 	ctx := context.Background()
 	qrdbRAGTestIngest(t, svc, qrdbRAGTwoParagraphs)
@@ -270,7 +270,7 @@ func TestQRDBRAG_MetadataReadFailureIsNotAbsence(t *testing.T) {
 	idsBefore := qrdbRAGTestVectorIDs(vec)
 
 	kv.mu.Lock()
-	kv.failGet = map[string]error{qrdbRAGDocMetaKey("docs", "doc-1"): errors.New("fake kv: get refused")}
+	kv.failGet = map[string]error{qrdbRAGJournalPrefix("docs", "doc-1"): errors.New("fake kv: scan refused")}
 	kv.mu.Unlock()
 
 	_, err := svc.DeleteDocument(ctx, &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
@@ -410,7 +410,7 @@ func TestQRDBRAG_DeleteAndIngestOfOneDocumentDoNotInterleave(t *testing.T) {
 	var fired atomic.Bool
 	kv.mu.Lock()
 	kv.getHook = func(key string) {
-		if key != metaKey || !fired.CompareAndSwap(false, true) {
+		if key != qrdbRAGJournalPrefix("docs", "doc-1") || !fired.CompareAndSwap(false, true) {
 			return
 		}
 		close(paused)
@@ -469,7 +469,7 @@ func TestQRDBRAG_DeleteAndIngestOfOneDocumentDoNotInterleave(t *testing.T) {
 	}
 	var chunkKeys []string
 	for _, k := range qrdbRAGTestKeys(kv, "rag:docs:doc-1:") {
-		if k != metaKey && k != qrdbRAGCleanupKey("docs", "doc-1") {
+		if k != metaKey {
 			chunkKeys = append(chunkKeys, k)
 		}
 	}
@@ -652,14 +652,29 @@ func (f *fakeRAGKV) Delete(_ context.Context, key string) error {
 	return nil
 }
 
-func (f *fakeRAGKV) Scan(_ context.Context, prefix string) (map[string][]byte, error) {
+// Scan is a read of its prefix: failGet keyed by the prefix fails it, and
+// getHook and getCtxHook are called with the prefix after the read.
+func (f *fakeRAGKV) Scan(ctx context.Context, prefix string) (map[string][]byte, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	out := map[string][]byte{}
-	for k, v := range f.m {
-		if strings.HasPrefix(k, prefix) {
-			out[k] = v
+	err, failed := f.failGet[prefix]
+	if !failed {
+		for k, v := range f.m {
+			if strings.HasPrefix(k, prefix) {
+				out[k] = v
+			}
 		}
+	}
+	hook, ctxHook := f.getHook, f.getCtxHook
+	f.mu.Unlock()
+	if hook != nil {
+		hook(prefix)
+	}
+	if ctxHook != nil {
+		ctxHook(ctx, prefix)
+	}
+	if failed {
+		return nil, err
 	}
 	return out, nil
 }
@@ -772,12 +787,11 @@ func TestQRDBRAG_LostLeaseCancelsTheMutation(t *testing.T) {
 	svc := newQRDBRAGServiceOver(&fakeRAGEmbedder{}, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec, leases)
 	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
 
-	metaKey := qrdbRAGDocMetaKey("docs", "doc-1")
 	var fired atomic.Bool
 	var cause atomic.Value
 	kv.mu.Lock()
 	kv.getCtxHook = func(ctx context.Context, key string) {
-		if key != metaKey || !fired.CompareAndSwap(false, true) {
+		if key != qrdbRAGJournalPrefix("docs", "doc-1") || !fired.CompareAndSwap(false, true) {
 			return
 		}
 		qrdbRAGTestLeaseRecord(t, kv, time.Now().Add(time.Hour))
@@ -804,14 +818,13 @@ func qrdbRAGShortLeaseNode(vec *fakeRAGVectors, kv *fakeRAGKV) qrdbservice.RAGSe
 	return newQRDBRAGServiceOver(&fakeRAGEmbedder{}, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec, leases)
 }
 
-// qrdbRAGTestHoldOnMeta pauses the first Get of doc-1's meta key until its
-// context ends (5s cap) and records the context's cause.
+// qrdbRAGTestHoldOnMeta pauses the first read of doc-1's write journal until
+// its context ends (5s cap) and records the context's cause.
 func qrdbRAGTestHoldOnMeta(kv *fakeRAGKV, cause *atomic.Value) {
-	metaKey := qrdbRAGDocMetaKey("docs", "doc-1")
 	var fired atomic.Bool
 	kv.mu.Lock()
 	kv.getCtxHook = func(ctx context.Context, key string) {
-		if key != metaKey || !fired.CompareAndSwap(false, true) {
+		if key != qrdbRAGJournalPrefix("docs", "doc-1") || !fired.CompareAndSwap(false, true) {
 			return
 		}
 		select {
@@ -952,7 +965,7 @@ func TestQRDBRAG_ExpiredLeaseTakeoverDoesNotInterleave(t *testing.T) {
 		return nil
 	}
 	kv.getCtxHook = func(ctx context.Context, key string) {
-		if key != metaKey || !fired.CompareAndSwap(false, true) {
+		if key != qrdbRAGJournalPrefix("docs", "doc-1") || !fired.CompareAndSwap(false, true) {
 			return
 		}
 		select {
@@ -1154,7 +1167,7 @@ func TestQRDBRAG_InterruptedGrowingReingestRetryShrinks(t *testing.T) {
 	assert.Equal(t, []string{qrdbRAGChunkKey("docs", "doc-1", 0)}, qrdbRAGTestKeys(kv, "rag:docs:doc-1:0"))
 	assert.Len(t, qrdbRAGTestKeys(kv, "rag:docs:doc-1:1"), 0)
 	assert.Len(t, qrdbRAGTestKeys(kv, "rag:docs:doc-1:2"), 0)
-	assert.Empty(t, qrdbRAGTestKeys(kv, qrdbRAGCleanupKey("docs", "doc-1")))
+	assert.Empty(t, qrdbRAGTestKeys(kv, qrdbRAGJournalPrefix("docs", "doc-1")+qrdbRAGJournalKV+"rag:docs:doc-1:1"), "the stale entry left the journal")
 	assert.Len(t, qrdbRAGTestVectorIDs(vec), 1)
 }
 

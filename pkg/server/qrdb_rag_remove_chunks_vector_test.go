@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,15 +29,19 @@ func (d *cancellingVectorDeleter) DeleteVectors(_ context.Context, _ string, ids
 	return nil
 }
 
-// A stored chunk count is not trusted: cleanup of a huge range deletes in
-// bounded batches and stops at the first cancellation check after cancel.
-func TestQRDBRAGRemoveChunks_BatchesAndStopsOnCancel(t *testing.T) {
+// A long write journal is removed in bounded batches, and removal stops at
+// the first cancellation check after cancel.
+func TestQRDBRAGRemoveJournaled_BatchesAndStopsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	cause := errors.New("cleanup cancelled")
 	deleter := &cancellingVectorDeleter{cancel: cancel, cancelAfter: 2, cause: cause}
+	entries := map[string]int64{}
+	for i := 0; i < 5000; i++ {
+		entries[qrdbRAGJournalVector+strconv.Itoa(i)] = int64(i)
+	}
 
-	err := qrdbRAGRemoveChunks(ctx, nil, deleter, "ns", "doc", 0, 1<<40)
+	_, err := qrdbRAGRemoveJournaled(ctx, nil, deleter, "ns", "doc", entries)
 	require.ErrorIs(t, err, cause)
 	require.Len(t, deleter.sizes, 2)
 	for _, n := range deleter.sizes {
