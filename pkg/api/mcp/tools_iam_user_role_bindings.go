@@ -21,13 +21,9 @@ import (
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
-
-// roleBindingTenantOp names the tenant check on a binding's tenant.
-const roleBindingTenantOp = "mcp.iam.role_binding"
 
 // identityStoreAccessor is implemented by services that expose the IAM
 // identity store directly (the production service does; REST reaches it the
@@ -131,36 +127,42 @@ func (r *ToolRegistry) executeIAMUserListRoleBindings(ctx context.Context, args 
 }
 
 func (r *ToolRegistry) executeIAMUserAddRoleBinding(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	return r.changeUserRoleBinding(ctx, args, func(s *iam.IdentityStore, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
+	return r.changeUserRoleBinding(ctx, args, roleAssignmentAction, func(s *iam.IdentityStore, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
 		return s.AddUserRoleBinding(ctx, tenantID, userID, b)
 	})
 }
 
 func (r *ToolRegistry) executeIAMUserRemoveRoleBinding(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	return r.changeUserRoleBinding(ctx, args, func(s *iam.IdentityStore, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
+	return r.changeUserRoleBinding(ctx, args, "unassign", func(s *iam.IdentityStore, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
 		return s.RemoveUserRoleBinding(ctx, tenantID, userID, b)
 	})
 }
 
 // changeUserRoleBinding resolves the arguments shared by add and remove and
-// applies change. The binding tenant goes through the same caller-tenant
-// check as tenant_id: over MCP a binding may name only the caller's tenant.
-func (r *ToolRegistry) changeUserRoleBinding(ctx context.Context, args map[string]interface{},
+// applies change. The caller's stored grant of roles:action in the user's
+// tenant is rechecked before the write, as REST does, so a token that still
+// carries a revoked grant is refused. The binding tenant is passed through as
+// asked (blank is the user's tenant): whether the user may hold a binding in
+// another tenant is go-qrdb's rule at the store.
+func (r *ToolRegistry) changeUserRoleBinding(ctx context.Context, args map[string]interface{}, action string,
 	change func(*iam.IdentityStore, string, uint64, qrdbsdk.RoleBinding) error) (interface{}, error) {
 	userID, err := getUserID(args)
 	if err != nil {
 		return nil, err
 	}
-	bindingTenant, err := tenantctx.Target(ctx, roleBindingTenantOp, getString(args, "binding_tenant_id"))
-	if err != nil {
+	tenantID := getString(args, "tenant_id")
+	if err := r.authorizeUserWrite(ctx, tenantID, roleAssignmentResource, action); err != nil {
 		return nil, err
 	}
 	store, err := r.getIdentityStore(ctx)
 	if err != nil {
 		return nil, err
 	}
-	tenantID := getString(args, "tenant_id")
 	roleID := getString(args, "role_id")
+	bindingTenant := getString(args, "binding_tenant_id")
+	if bindingTenant == "" {
+		bindingTenant = tenantID
+	}
 	if err := change(store, tenantID, userID, qrdbsdk.RoleBinding{RoleID: roleID, TenantID: bindingTenant}); err != nil {
 		return nil, err
 	}
