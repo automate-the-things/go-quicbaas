@@ -472,6 +472,7 @@ var jobRunners = map[string]string{
 	"integration":          overflowRunnerDocker,
 	"gitleaks":             hostedRunner,
 	"ci-gate":              overflowRunnerGate,
+	"queue-sweep":          hostedRunner, // ci-template v1.86.0: API calls only
 }
 
 // jobRunnerProblems lists each ci.yml job whose runs-on is not its jobRunners
@@ -1716,11 +1717,27 @@ func TestRunnerSelect_OverflowWaitIsStrict(t *testing.T) {
 	}
 }
 
+// TestRunnerSelect_DellsFull: ci-template v1.85.2 counts the Dells full when
+// bigdisk is at C1, when bigdisk-docker plus this run's RUN_D jobs passes
+// C2, or when any self-hosted job of this repository is queued; the v1.62
+// WAIT_LIMIT overflow is gone (a queued job already sends the run hosted).
+// The behavioural cases cannot reach every boundary, so the rule is pinned.
+func TestRunnerSelect_DellsFull(t *testing.T) {
+	_, run := selectorStep(t)
+	const want = `{ [ "$S1" -lt "$C1" ] && [ $((S2 + 10#$RUN_D)) -le "$C2" ] && [ "$SQ" -eq 0 ]; } || sfull=1`
+	if strings.Count(run, want) != 1 {
+		t.Errorf("step %q does not count the Dells full exactly once by %s (ci-template v1.85.2)", selectorStepName, want)
+	}
+	if strings.Contains(run, "WAIT_LIMIT") {
+		t.Errorf("step %q still reads WAIT_LIMIT (removed in ci-template v1.85.2)", selectorStepName)
+	}
+}
+
 // TestCIHeaderNamesTemplateVersion: ci.yml's first line names the
-// ci-template version its rules follow, v1.85.1.
+// ci-template version its rules follow, v1.86.0.
 func TestCIHeaderNamesTemplateVersion(t *testing.T) {
 	first, _, _ := strings.Cut(string(readCI(t)), "\n")
-	if !strings.HasPrefix(first, "# ci-template: v1.85.1 ") {
-		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.85.1 ")
+	if !strings.HasPrefix(first, "# ci-template: v1.86.0 ") {
+		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.86.0 ")
 	}
 }
