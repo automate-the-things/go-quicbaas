@@ -1386,7 +1386,7 @@ func formatObjectDeleteResponse(resp *pb.DeleteObjectResponse) error {
 			if resp.Permanent {
 				fmt.Println("Deletion type: permanent")
 			} else {
-				fmt.Println("Deletion type: soft delete (recoverable)")
+				fmt.Println("Deletion type: catalog entry removed; a backend copy may remain")
 			}
 			if resp.DeletedAt != nil {
 				fmt.Printf("Deleted at: %s\n", resp.DeletedAt.AsTime().Format(time.RFC3339))
