@@ -57,6 +57,38 @@ func TestValidateSDLCFirstResponder_AcceptsAConfiguredTenant(t *testing.T) {
 	}
 }
 
+// signalOnly makes the first tenant a Signal-only tenant with one recipient,
+// sent from a configured account.
+func signalOnly(f *SDLCFirstResponder) {
+	f.Tenants[0].SlackWebhookSecret = ""
+	f.Tenants[0].SignalRecipients = []SDLCFirstResponderSignalRecipient{{ACI: "aci-ops", Subject: "ops"}}
+	f.Signal = SDLCFirstResponderSignal{GoSignalURL: "https://signal.example", StatePath: "/var/lib/quicbaas/signal"}
+}
+
+func TestValidateSDLCFirstResponder_AcceptsSignalAloneAndBesideSlack(t *testing.T) {
+	signal := sdlcFirstResponderConfig()
+	signalOnly(&signal.SDLC.FirstResponder)
+	both := sdlcFirstResponderConfig()
+	signalOnly(&both.SDLC.FirstResponder)
+	both.SDLC.FirstResponder.Tenants[0].SlackWebhookSecret = "slack-webhook"
+	for name, cfg := range map[string]*Config{"signal only": signal, "signal and slack": both} {
+		v := NewValidator()
+		v.validateSDLC(&cfg.SDLC)
+		if err := v.Errors(); err != nil {
+			t.Fatalf("%s: refused: %v", name, err)
+		}
+	}
+}
+
+func TestValidateSDLCFirstResponder_SlackOnlyNeedsNoSignalAccount(t *testing.T) {
+	cfg := sdlcFirstResponderConfig()
+	v := NewValidator()
+	v.validateSDLC(&cfg.SDLC)
+	if err := v.Errors(); err != nil {
+		t.Fatalf("a Slack-only first responder was refused for its unset Signal account: %v", err)
+	}
+}
+
 func TestValidateSDLCFirstResponder_Refuses(t *testing.T) {
 	cases := map[string]struct {
 		mutate func(*SDLCFirstResponder)
@@ -69,8 +101,28 @@ func TestValidateSDLCFirstResponder_Refuses(t *testing.T) {
 			"sdlc.first_responder.tenants[0].tenant_id"},
 		"tenant twice": {func(f *SDLCFirstResponder) { f.Tenants = append(f.Tenants, f.Tenants[0]) },
 			"sdlc.first_responder.tenants[1].tenant_id"},
-		"no slack secret": {func(f *SDLCFirstResponder) { f.Tenants[0].SlackWebhookSecret = "" },
-			"sdlc.first_responder.tenants[0].slack_webhook_secret"},
+		"no channel": {func(f *SDLCFirstResponder) { f.Tenants[0].SlackWebhookSecret = "" },
+			"'sdlc.first_responder.tenants[0]': needs a channel"},
+		"signal recipient without aci": {func(f *SDLCFirstResponder) {
+			signalOnly(f)
+			f.Tenants[0].SignalRecipients[0].ACI = ""
+		}, "sdlc.first_responder.tenants[0].signal_recipients[0].aci"},
+		"signal recipient without subject": {func(f *SDLCFirstResponder) {
+			signalOnly(f)
+			f.Tenants[0].SignalRecipients[0].Subject = " "
+		}, "sdlc.first_responder.tenants[0].signal_recipients[0].subject"},
+		"signal recipients without go-signal": {func(f *SDLCFirstResponder) {
+			signalOnly(f)
+			f.Signal.GoSignalURL = ""
+		}, "sdlc.first_responder.signal.go_signal_url"},
+		"plain-http go-signal": {func(f *SDLCFirstResponder) {
+			signalOnly(f)
+			f.Signal.GoSignalURL = "http://signal.example"
+		}, "'sdlc.first_responder.signal.go_signal_url': must be an https URL"},
+		"signal recipients without an account": {func(f *SDLCFirstResponder) {
+			signalOnly(f)
+			f.Signal.StatePath = ""
+		}, "sdlc.first_responder.signal.state_path"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

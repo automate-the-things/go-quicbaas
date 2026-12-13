@@ -346,8 +346,16 @@ sdlc:
     enabled: false                  # env: QUICBAAS_SDLC_FIRST_RESPONDER_ENABLED
     interval: 1m                    # per-tenant sweep; at least 5s. env: ..._INTERVAL
     tenants:                        # file-only; one notifier per tenant
-      - tenant_id: example-tenant
+      - tenant_id: example-tenant   # each tenant needs Slack, Signal, or both
         slack_webhook_secret: notify/slack   # a tenant secret holding the https webhook URL
+        signal_recipients:          # preferred: end-to-end encrypted, so it alone gets details
+          - aci: 00000000-0000-0000-0000-000000000000  # the recipient's Signal ACI
+            subject: alice          # their QuicBaaS username or login email; sent only
+                                    # while their stored roles grant sdlc:read in the tenant
+    signal:                         # the account Signal is sent from; needed with signal_recipients
+      go_signal_url: https://signal.example.test   # https only
+      state_path: /var/lib/quicbaas/first-responder-signal  # from `quicbaas signalbridge register`
+      ca_file: ""                   # PEM trusted for go-signal; empty uses system roots
   surfacing:                        # the Blocked hook's post to the issue
     retry_attempts: 5
     retry_interval: 2m

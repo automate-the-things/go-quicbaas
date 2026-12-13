@@ -22,9 +22,11 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/notify"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/signalbridge"
 )
 
 // =============================================================================
@@ -39,14 +41,36 @@ import (
 // one tenant's operators: a shared Slack webhook would carry every tenant's
 // items to one tenant's room.
 //
-// Slack is the channel wired so far. Its webhook URL is the credential, so it
-// is a tenant secret read on each delivery, never a value in the config file.
+// Signal (lifecycle_sdlc_first_responder_signal.go) is the preferred channel
+// and Slack the other; a tenant has either or both. Slack's webhook URL is the
+// credential, so it is a tenant secret read on each delivery, never a value in
+// the config file.
 
 // sdlcFirstResponders is the running first responder loop and the means to
 // stop it.
 type sdlcFirstResponders struct {
 	stop context.CancelFunc
 	wg   sync.WaitGroup
+	// release frees what the responders send through (the Signal client),
+	// after they have stopped; nil when there is nothing to free.
+	release func()
+}
+
+// sdlcFirstResponderDeps is what the responders are built from.
+type sdlcFirstResponderDeps struct {
+	// Attention is the module's attention inbox. Required.
+	Attention sdlc.AttentionLister
+	// Secrets resolves each tenant's Slack webhook secret. Required when a
+	// tenant names one.
+	Secrets orchestration.AccountSecretResolver
+	// SlackClient posts to Slack; nil means a new client.
+	SlackClient *http.Client
+	// Signal sends the Signal messages, and Recipients decides who may
+	// receive them. Both required when a tenant lists signal_recipients.
+	Signal     signalbridge.NotifySender
+	Recipients notify.RecipientAuthorizer
+	// OnSweep is called after each sweep; nil for none.
+	OnSweep func(tenantID string, result sdlc.FirstResponderSweep, err error)
 }
 
 // secretSlackChannel is a Slack channel whose webhook URL is a tenant secret,
@@ -89,16 +113,10 @@ func (c *secretSlackChannel) Deliver(ctx context.Context, n notify.Notification)
 }
 
 // newSDLCFirstResponders builds one first responder per configured tenant,
-// keyed by tenant ID. client is the Slack HTTP client; nil means a new one.
-// onSweep is called after each sweep.
-func newSDLCFirstResponders(cfg config.SDLCFirstResponder, attention sdlc.AttentionLister,
-	secrets orchestration.AccountSecretResolver, client *http.Client,
-	onSweep func(tenantID string, result sdlc.FirstResponderSweep, err error)) (map[string]*sdlc.FirstResponder, error) {
-	if attention == nil {
+// keyed by tenant ID, each notifying over its own Signal and Slack channels.
+func newSDLCFirstResponders(cfg config.SDLCFirstResponder, deps sdlcFirstResponderDeps) (map[string]*sdlc.FirstResponder, error) {
+	if deps.Attention == nil {
 		return nil, errors.New("the first responder needs the attention inbox")
-	}
-	if secrets == nil {
-		return nil, errors.New("the first responder reads each tenant's Slack webhook from its secrets, and this node has no secrets service")
 	}
 	responders := make(map[string]*sdlc.FirstResponder, len(cfg.Tenants))
 	for i, tenant := range cfg.Tenants {
@@ -109,20 +127,39 @@ func newSDLCFirstResponders(cfg config.SDLCFirstResponder, attention sdlc.Attent
 		if _, dup := responders[tenantID]; dup {
 			return nil, fmt.Errorf("sdlc.first_responder.tenants[%d] names tenant %s a second time", i, tenantID)
 		}
-		if err := orchestration.ValidateAccountSecretRef(tenant.SlackWebhookSecret); err != nil {
-			return nil, fmt.Errorf("sdlc.first_responder.tenants[%d].slack_webhook_secret: %w", i, err)
+		var channels []notify.Channel
+		if len(tenant.SignalRecipients) > 0 {
+			if deps.Signal == nil || deps.Recipients == nil {
+				return nil, fmt.Errorf("sdlc.first_responder.tenants[%d] lists signal_recipients, and no Signal account is configured", i)
+			}
+			channel, err := newSDLCSignalChannel(tenant.SignalRecipients, deps.Signal, deps.Recipients)
+			if err != nil {
+				return nil, fmt.Errorf("sdlc.first_responder.tenants[%d]: %w", i, err)
+			}
+			channels = append(channels, channel)
 		}
-		dispatcher, err := notify.NewDispatcher(notify.DispatcherConfig{Channels: []notify.Channel{
-			&secretSlackChannel{secrets: secrets, tenantID: tenantID, ref: tenant.SlackWebhookSecret, client: client},
-		}})
+		if tenant.SlackWebhookSecret != "" {
+			if deps.Secrets == nil {
+				return nil, errors.New("the first responder reads each tenant's Slack webhook from its secrets, and this node has no secrets service")
+			}
+			if err := orchestration.ValidateAccountSecretRef(tenant.SlackWebhookSecret); err != nil {
+				return nil, fmt.Errorf("sdlc.first_responder.tenants[%d].slack_webhook_secret: %w", i, err)
+			}
+			channels = append(channels, &secretSlackChannel{secrets: deps.Secrets, tenantID: tenantID,
+				ref: tenant.SlackWebhookSecret, client: deps.SlackClient})
+		}
+		if len(channels) == 0 {
+			return nil, fmt.Errorf("sdlc.first_responder.tenants[%d] has no channel: name a slack_webhook_secret or signal_recipients", i)
+		}
+		dispatcher, err := notify.NewDispatcher(notify.DispatcherConfig{Channels: channels})
 		if err != nil {
 			return nil, fmt.Errorf("tenant %s: %w", tenantID, err)
 		}
 		responder, err := sdlc.NewFirstResponder(sdlc.FirstResponderConfig{
-			Attention: attention,
+			Attention: deps.Attention,
 			Notifier:  dispatcher,
 			Interval:  cfg.Interval,
-			OnSweep:   onSweep,
+			OnSweep:   deps.OnSweep,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("tenant %s: %w", tenantID, err)
@@ -142,11 +179,33 @@ func (s *Server) startSDLCFirstResponders(attention sdlc.AttentionLister) error 
 		s.logger.Info("sdlc: first responder disabled (sdlc.first_responder.enabled=false)")
 		return nil
 	}
-	responders, err := newSDLCFirstResponders(cfg, attention, s.workerImageSecrets(), nil, s.logSDLCFirstResponderSweep)
+	deps := sdlcFirstResponderDeps{
+		Attention: attention,
+		Secrets:   s.workerImageSecrets(),
+		OnSweep:   s.logSDLCFirstResponderSweep,
+	}
+	var release func()
+	if usesSDLCSignal(cfg) {
+		recipients, err := newSDLCRecipientAuthorizer(s.capturedNodeAuthorizer, s.sdlcIdentityStore)
+		if err != nil {
+			return &SDLCInitError{Component: "first responder", Cause: err}
+		}
+		client, err := newSDLCSignalClient(context.Background(), cfg.Signal, logger.NewAdapter(s.logger))
+		if err != nil {
+			return &SDLCInitError{Component: "first responder", Cause: err}
+		}
+		deps.Signal, deps.Recipients = client, recipients
+		release = func() { _ = client.Close() }
+	}
+	responders, err := newSDLCFirstResponders(cfg, deps)
 	if err != nil {
+		if release != nil {
+			release()
+		}
 		return &SDLCInitError{Component: "first responder", Cause: err}
 	}
 	s.runSDLCFirstResponders(responders)
+	s.sdlcFirstResponders.release = release
 	return nil
 }
 
@@ -189,5 +248,8 @@ func (s *Server) stopSDLCFirstResponders() {
 	}
 	s.sdlcFirstResponders.stop()
 	s.sdlcFirstResponders.wg.Wait()
+	if s.sdlcFirstResponders.release != nil {
+		s.sdlcFirstResponders.release()
+	}
 	s.sdlcFirstResponders = nil
 }
