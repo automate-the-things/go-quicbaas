@@ -109,7 +109,6 @@ func TestStartJob_APublicStartOnATaskWithAnOpenAttemptIsRefused(t *testing.T) {
 	}
 }
 
-
 // TestStartJob_ATaskBoundStartRunsInTheTasksProject: a task-bound job runs in
 // its task's project. A request naming another project is refused before the
 // task is claimed or any intake policy is asked; an omitted or matching
