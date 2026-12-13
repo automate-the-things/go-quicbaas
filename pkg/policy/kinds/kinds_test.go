@@ -51,7 +51,7 @@ func TestNewRegistersEveryKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, k := range []policy.Kind{
-		policy.KindAdmission, policy.KindSandbox, policy.KindMount, policy.KindNetwork, policy.KindTrust,
+		policy.KindIntake, policy.KindSandbox, policy.KindMount, policy.KindNetwork, policy.KindTrust,
 		policy.KindCommunication, policy.KindRole, policy.KindLifecycle, policy.KindSpend,
 	} {
 		if !e.Has(k) {
