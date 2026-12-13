@@ -660,6 +660,36 @@ func (m *DefaultTenantManager) checkSelfRegistrationResidue(ctx context.Context,
 			return &SelfRegistrationTenantHoldsDataError{TenantID: tenantID, What: "policies"}
 		}
 	}
+	return m.checkTenantDatabaseEmpty(ctx, tenantID)
+}
+
+// TenantDataProber reports whether a tenant's databases hold any
+// application rows. A database.TenantProvisioner implements it so that a
+// self-registration discard can tell an empty tenant database from one that
+// someone has written to.
+type TenantDataProber interface {
+	TenantHoldsData(ctx context.Context, tenantID string) (bool, error)
+}
+
+// checkTenantDatabaseEmpty refuses the removal while the tenant's databases
+// hold application rows. A registration writes none, so any row is someone
+// else's. A provisioner that cannot answer, or a probe that fails, refuses
+// too: the tenant is kept rather than destroyed unseen.
+func (m *DefaultTenantManager) checkTenantDatabaseEmpty(ctx context.Context, tenantID string) error {
+	if m.provisioner == nil {
+		return nil
+	}
+	prober, ok := m.provisioner.(TenantDataProber)
+	if !ok {
+		return &SelfRegistrationTenantHoldsDataError{TenantID: tenantID, What: "unverifiable tenant database"}
+	}
+	holds, err := prober.TenantHoldsData(ctx, tenantID)
+	if err != nil {
+		return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DiscardSelfRegistration", "failed to probe tenant database")
+	}
+	if holds {
+		return &SelfRegistrationTenantHoldsDataError{TenantID: tenantID, What: "database rows"}
+	}
 	return nil
 }
 

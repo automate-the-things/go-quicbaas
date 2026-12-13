@@ -159,3 +159,105 @@ func TestSelfRegistrationDiscardFencesTenantWrites(t *testing.T) {
 		requireFenced("after the discard is committed")
 	})
 }
+
+// Once cleanup claims the discard, a policy create through the policy
+// engine is refused like a user, role or application create, and nothing
+// is stored.
+func TestSelfRegistrationDiscardFencesPolicyWrites(t *testing.T) {
+	ctx := context.Background()
+	s := NewBackendStorage(qrdbsdk.NewMemoryKVStore())
+	seedSelfRegTenant(t, s, true)
+	mgr := NewDefaultTenantManager(s)
+	engine := NewPolicyEngine(PolicyEngineOptions{Storage: s, Quota: mgr})
+	policy := func(name string) *Policy {
+		return &Policy{
+			APIVersion: "v1",
+			Kind:       "Policy",
+			Metadata:   PolicyMetadata{Name: name, Tenant: selfRegClaimTenant},
+			Spec: PolicySpec{
+				Subjects: SubjectSelector{Authenticated: true},
+				Rules: []Rule{{
+					Name: "allow-read", Effect: EffectAllow, Priority: 100,
+					Actions: []string{"read"}, Resources: []string{"/test/*"},
+				}},
+			},
+		}
+	}
+	if err := engine.CreatePolicy(ctx, selfRegClaimTenant, policy("before")); err != nil {
+		t.Fatalf("CreatePolicy before the discard: %v", err)
+	}
+	if err := engine.DeletePolicy(ctx, selfRegClaimTenant, "before"); err != nil {
+		t.Fatalf("DeletePolicy: %v", err)
+	}
+
+	claimAt(t, mgr, SelfRegistrationDiscarding, "discard-a", time.Now())
+	var fenced *TenantDiscardingError
+	if err := engine.CreatePolicy(ctx, selfRegClaimTenant, policy("late")); !errors.As(err, &fenced) {
+		t.Fatalf("CreatePolicy during the discard = %v, want TenantDiscardingError", err)
+	}
+	if got, err := s.GetPolicy(ctx, selfRegClaimTenant, "late"); err == nil && got != nil {
+		t.Fatalf("a fenced policy create was stored: %+v", got)
+	}
+}
+
+// residueProvisioner is a tenant database provisioner that may answer the
+// data probe; it records whether anything was deprovisioned.
+type residueProvisioner struct {
+	holds         bool
+	probeErr      error
+	deprovisioned bool
+}
+
+func (p *residueProvisioner) ProvisionTenant(context.Context, string) error { return nil }
+
+func (p *residueProvisioner) DeprovisionTenant(context.Context, string) error {
+	p.deprovisioned = true
+	return nil
+}
+
+type probingResidueProvisioner struct{ *residueProvisioner }
+
+func (p probingResidueProvisioner) TenantHoldsData(context.Context, string) (bool, error) {
+	return p.holds, p.probeErr
+}
+
+// Rows in the tenant's databases hold the tenant: a registration writes
+// none. A provisioner that cannot be probed, or a probe that fails, keeps
+// the tenant too.
+func TestSelfRegistrationDiscardRefusesTenantWithApplicationData(t *testing.T) {
+	cases := []struct {
+		name     string
+		prov     func(*residueProvisioner) any
+		base     residueProvisioner
+		wantWhat string
+	}{
+		{"rows", func(p *residueProvisioner) any { return probingResidueProvisioner{p} }, residueProvisioner{holds: true}, "database rows"},
+		{"probe fails", func(p *residueProvisioner) any { return probingResidueProvisioner{p} }, residueProvisioner{probeErr: errors.New("probe down")}, ""},
+		{"no probe", func(p *residueProvisioner) any { return p }, residueProvisioner{}, "unverifiable tenant database"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := NewBackendStorage(qrdbsdk.NewMemoryKVStore())
+			seedSelfRegTenant(t, s, true)
+			mgr := NewDefaultTenantManager(s)
+			p := tc.base
+			mgr.provisioner = tc.prov(&p).(interface {
+				ProvisionTenant(context.Context, string) error
+				DeprovisionTenant(context.Context, string) error
+			})
+
+			fence := claimAt(t, mgr, SelfRegistrationDiscarding, "discard-a", time.Now())
+			err := mgr.DiscardSelfRegistration(ctx, selfRegClaimTenant, fence)
+			if tc.wantWhat != "" {
+				requireHoldsData(t, err, tc.wantWhat)
+			} else if err == nil {
+				t.Fatal("discard succeeded although the tenant database could not be probed")
+			}
+			requireTenantKept(t, mgr)
+			if p.deprovisioned {
+				t.Fatal("the tenant database was deprovisioned by a refused discard")
+			}
+		})
+	}
+}

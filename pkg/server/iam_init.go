@@ -389,6 +389,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		RBACAuthorizer: newQRDBPEPRBACAuthorizer(s),
 		ABACSync:       newQRDBABACSync(s, tenantManager, backendStorage),
 		Simulator:      newQRDBPolicySimulator(),
+		Quota:          tenantManager,
 	})
 	// Initial ABAC load: post-unseal, now that the IAM policy store is
 	// readable and the qrdb node is already live (initializeIAMComponents
