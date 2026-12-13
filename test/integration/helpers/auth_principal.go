@@ -103,7 +103,14 @@ func newPrincipalRegistry(name string, enroll principalEnroller, login certLogin
 // loginWithPIVCA is the certLogin of the compose stack: the PIV login route,
 // trusting the integration CA.
 func loginWithPIVCA(ctx context.Context, baseURL string, certPEM, keyPEM []byte) (string, int, error) {
-	return postLoginWithCert(ctx, baseURL, certPEM, keyPEM, pivCAFile())
+	var bearer string
+	var expiresIn int
+	err := retryUntilNodeTrusts(ctx, baseURL, func() error {
+		var opErr error
+		bearer, expiresIn, opErr = postLoginWithCert(ctx, baseURL, certPEM, keyPEM, pivCAFile())
+		return opErr
+	})
+	return bearer, expiresIn, err
 }
 
 // bearer returns the principal's bearer for the cluster at baseURL, enrolling

@@ -19,7 +19,7 @@ var lintFanOutJobs = []struct {
 	job, prefix string
 	passes      []string
 }{
-	{"lint-secure-analyzer", "secure-analyzer-", []string{"maximal", "standard", "lean", "minimal", "desktop", "integration", "self-test"}},
+	{"lint-secure-analyzer", "secure-analyzer-", []string{"maximal", "standard", "lean", "minimal", "desktop", "integration", "self-test-planted", "self-test-hardware", "self-test-clean"}},
 	{"lint-vet", "vet-integration-", []string{"tree", "hardware", "sdk"}},
 }
 
