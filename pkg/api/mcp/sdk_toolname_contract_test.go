@@ -155,6 +155,12 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	// SDK collapses ObjectStorageAdmin to the quicbaas_object_ prefix.
 	{"quicbaas.ObjectTransfer", "FetchObject"}: gapNameDrift + "quicbaas_object_transfer_fetch",
 
+	// --- OCI registry --------------------------------------------------------
+	// The /v2 distribution exchange carries raw blob and manifest bytes. It is
+	// served over REST, QUIC and gRPC (and Unix through gRPC); MCP tool results
+	// are text, so no MCP tool exists for it.
+	{"quicbaas.ociregistry.v1.OCIRegistryService", "Exchange"}: gapNoTool,
+
 	// --- Ollama ------------------------------------------------------------
 	{"quicbaas.Ollama", "EmbedWithModel"}: gapAmbiguous + "quicbaas_ollama_embed",
 

@@ -146,6 +146,17 @@ func TestBuildEmbeddedQRDBServicers_EndToEnd(t *testing.T) {
 	}
 	assert.Equal(t, es.server.GetQRDBEmbeddingServicer() != nil, servicers.Embedding != nil,
 		"the embedding servicer is wired exactly when the node serves one")
+
+	// The rebalance service and membership's lease, watch and MVCC services
+	// are the node's own, so QRDBRebalance and QRDBMembership work over the
+	// embedded transport.
+	assert.Equal(t, es.server.GetQRDBRebalanceServicer(), servicers.Rebalance, "rebalance")
+	assert.Equal(t, es.server.GetQRDBLeaseServicer(), servicers.Lease, "lease")
+	assert.Equal(t, es.server.GetQRDBWatchServicer(), servicers.Watch, "watch")
+	assert.Equal(t, es.server.GetQRDBMVCCServicer(), servicers.MVCC, "MVCC")
+	if es.server.GetQRDBRebalanceServicer() != nil {
+		assert.NotNil(t, servicers.Rebalance, "an unsealed node serves rebalance")
+	}
 }
 
 // TestEmbeddedQRDBOption_EndToEnd verifies the SDK option helper returns a

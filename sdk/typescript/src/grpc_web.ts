@@ -424,7 +424,6 @@ export class GrpcWebClient implements Client {
   readonly ceremony: CeremonyClient;
   readonly cluster = grpcWebNotImplementedClient<ClusterClient>('cluster');
   readonly backups = grpcWebNotImplementedClient<BackupClient>('backups');
-  readonly seal = grpcWebNotImplementedClient<Client['seal']>('seal');
   readonly sshKeys = grpcWebNotImplementedClient<SSHKeysClient>('sshKeys');
   readonly ssh: SSHClient = {
     keys: this.sshKeys,
