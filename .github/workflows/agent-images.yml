@@ -100,7 +100,11 @@ jobs:
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${REPO}:${TAG} exists but names no sha256 digest"; exit 1; }
             echo "${REPO}:${TAG} is already published at ${digest}; pushing nothing"
             { echo "exists=true"; echo "digest=$digest"; } >> "$GITHUB_OUTPUT"
-          elif grep -qiE 'not found|manifest unknown|name unknown' "$err"; then
+          # Missing is a registry answer only: buildx's own 404 line for exactly
+          # this reference, or the registry's MANIFEST_UNKNOWN / NAME_UNKNOWN code.
+          # Anything else (a credential helper's "executable file not found", a
+          # transport or an authentication error) says nothing about the tag.
+          elif grep -qxF "ERROR: ${REPO}:${TAG}: not found" "$err" || grep -qiE 'manifest[ _]unknown|name[ _]unknown' "$err"; then
             cat "$err" >&2
             echo "${REPO}:${TAG} is not published yet"
             echo "exists=false" >> "$GITHUB_OUTPUT"
