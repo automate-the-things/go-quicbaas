@@ -15190,7 +15190,7 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\x19PROVIDER_TYPE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12PROVIDER_TYPE_OIDC\x10\x01\x12\x16\n" +
 	"\x12PROVIDER_TYPE_SAML\x10\x02\x12\x18\n" +
-	"\x14PROVIDER_TYPE_OAUTH2\x10\x032\xd74\n" +
+	"\x14PROVIDER_TYPE_OAUTH2\x10\x032\xfe4\n" +
 	"\n" +
 	"IAMService\x12a\n" +
 	"\fCreateTenant\x12$.quicbaas.iam.v1.CreateTenantRequest\x1a\x17.quicbaas.iam.v1.Tenant\"\x12\xc2\xf3\x18\x0etenants:create\x12Y\n" +
@@ -15233,9 +15233,9 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\n" +
 	"RevokeRole\x12\".quicbaas.iam.v1.RevokeRoleRequest\x1a#.quicbaas.iam.v1.RevokeRoleResponse\x12\x83\x01\n" +
 	"\x14ListUserRoleBindings\x12,.quicbaas.iam.v1.ListUserRoleBindingsRequest\x1a-.quicbaas.iam.v1.ListUserRoleBindingsResponse\"\x0e\xc2\xf3\x18\n" +
-	"users:read\x12m\n" +
-	"\x12AddUserRoleBinding\x12*.quicbaas.iam.v1.AddUserRoleBindingRequest\x1a+.quicbaas.iam.v1.AddUserRoleBindingResponse\x12v\n" +
-	"\x15RemoveUserRoleBinding\x12-.quicbaas.iam.v1.RemoveUserRoleBindingRequest\x1a..quicbaas.iam.v1.RemoveUserRoleBindingResponse\x12s\n" +
+	"users:read\x12\x7f\n" +
+	"\x12AddUserRoleBinding\x12*.quicbaas.iam.v1.AddUserRoleBindingRequest\x1a+.quicbaas.iam.v1.AddUserRoleBindingResponse\"\x10\xc2\xf3\x18\froles:assign\x12\x8a\x01\n" +
+	"\x15RemoveUserRoleBinding\x12-.quicbaas.iam.v1.RemoveUserRoleBindingRequest\x1a..quicbaas.iam.v1.RemoveUserRoleBindingResponse\"\x12\xc2\xf3\x18\x0eroles:unassign\x12s\n" +
 	"\x0eReconcileRoles\x12&.quicbaas.iam.v1.ReconcileRolesRequest\x1a'.quicbaas.iam.v1.ReconcileRolesResponse\"\x10\xc2\xf3\x18\froles:create\x12d\n" +
 	"\vRegisterApp\x12#.quicbaas.iam.v1.RegisterAppRequest\x1a\x1c.quicbaas.iam.v1.Application\"\x12\xc2\xf3\x18\x0etenants:create\x12X\n" +
 	"\x06GetApp\x12\x1e.quicbaas.iam.v1.GetAppRequest\x1a\x1c.quicbaas.iam.v1.Application\"\x10\xc2\xf3\x18\ftenants:read\x12`\n" +

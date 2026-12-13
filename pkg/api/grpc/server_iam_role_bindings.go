@@ -8,7 +8,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // userRoleBindingService serves a user's tenant-scoped go-qrdb role
@@ -21,8 +20,6 @@ type userRoleBindingService interface {
 }
 
 var _ userRoleBindingService = (*IAMServiceAdapter)(nil)
-
-const userRoleBindingOp = "grpc.IAM.role_binding"
 
 func (s *IAMServer) userRoleBindings() (userRoleBindingService, error) {
 	svc, ok := s.iamService.(userRoleBindingService)
@@ -52,18 +49,14 @@ func userRoleBindingTarget(ctx context.Context, tenantID, userID string) (string
 	return tenant, uid, nil
 }
 
-// userRoleBinding builds the binding a write names. The binding tenant must
-// be blank (the caller's tenant) or the caller's tenant: no transport binds
-// a role in another tenant.
-func userRoleBinding(ctx context.Context, tenant, roleID, bindingTenantID string) (qrdbsdk.RoleBinding, error) {
+// userRoleBinding builds the binding a write names. The binding tenant is
+// passed through as asked (blank is the user's tenant): whether the user may
+// hold a binding in another tenant is go-qrdb's rule at the store.
+func userRoleBinding(roleID, bindingTenantID string) (qrdbsdk.RoleBinding, error) {
 	if roleID == "" {
 		return qrdbsdk.RoleBinding{}, status.Error(codes.InvalidArgument, "role_id is required")
 	}
-	bound, err := tenantctx.Target(tenantctx.WithTenant(ctx, tenant), userRoleBindingOp, bindingTenantID)
-	if err != nil {
-		return qrdbsdk.RoleBinding{}, convertIAMError(err)
-	}
-	return qrdbsdk.RoleBinding{RoleID: roleID, TenantID: bound}, nil
+	return qrdbsdk.RoleBinding{RoleID: roleID, TenantID: bindingTenantID}, nil
 }
 
 // ListUserRoleBindings returns the user's role bindings (users:read).
@@ -92,8 +85,7 @@ func (s *IAMServer) ListUserRoleBindings(ctx context.Context, req *iampb.ListUse
 	return &iampb.ListUserRoleBindingsResponse{RoleBindings: out}, nil
 }
 
-// AddUserRoleBinding binds a role to the user. It carries no grant and is
-// default-denied by the authorization gate until the owner rules on one.
+// AddUserRoleBinding binds a role to the user (roles:assign).
 func (s *IAMServer) AddUserRoleBinding(ctx context.Context, req *iampb.AddUserRoleBindingRequest) (*iampb.AddUserRoleBindingResponse, error) {
 	s.logger.WithFields(map[string]interface{}{
 		"tenant_id": req.TenantId,
@@ -105,7 +97,7 @@ func (s *IAMServer) AddUserRoleBinding(ctx context.Context, req *iampb.AddUserRo
 	if err != nil {
 		return nil, err
 	}
-	b, err := userRoleBinding(ctx, tenant, req.RoleId, req.BindingTenantId)
+	b, err := userRoleBinding(req.RoleId, req.BindingTenantId)
 	if err != nil {
 		return nil, err
 	}
@@ -119,9 +111,7 @@ func (s *IAMServer) AddUserRoleBinding(ctx context.Context, req *iampb.AddUserRo
 	return &iampb.AddUserRoleBindingResponse{Success: true}, nil
 }
 
-// RemoveUserRoleBinding unbinds a role from the user. It carries no grant
-// and is default-denied by the authorization gate until the owner rules on
-// one.
+// RemoveUserRoleBinding unbinds a role from the user (roles:unassign).
 func (s *IAMServer) RemoveUserRoleBinding(ctx context.Context, req *iampb.RemoveUserRoleBindingRequest) (*iampb.RemoveUserRoleBindingResponse, error) {
 	s.logger.WithFields(map[string]interface{}{
 		"tenant_id": req.TenantId,
@@ -133,7 +123,7 @@ func (s *IAMServer) RemoveUserRoleBinding(ctx context.Context, req *iampb.Remove
 	if err != nil {
 		return nil, err
 	}
-	b, err := userRoleBinding(ctx, tenant, req.RoleId, req.BindingTenantId)
+	b, err := userRoleBinding(req.RoleId, req.BindingTenantId)
 	if err != nil {
 		return nil, err
 	}

@@ -171,16 +171,15 @@ func TestIAMServer_UserRoleBindings_UnknownUserNotFound(t *testing.T) {
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
-func TestIAMServer_UserRoleBindings_ForeignBindingTenantDenied(t *testing.T) {
+func TestIAMServer_UserRoleBindings_BindingTenantPassedThrough(t *testing.T) {
 	srv, svc := newRoleBindingIAMServer(t)
 	ctx := callerContext("t1")
 
 	_, err := srv.AddUserRoleBinding(ctx, &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor", BindingTenantId: "t2"})
-	assert.Equal(t, codes.PermissionDenied, status.Code(err))
-	_, err = srv.RemoveUserRoleBinding(ctx, &iampb.RemoveUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "viewer", BindingTenantId: "t2"})
-	assert.Equal(t, codes.PermissionDenied, status.Code(err))
-
-	assert.Zero(t, svc.writes, "nothing is written for a foreign binding tenant")
+	require.NoError(t, err, "the binding tenant is go-qrdb's rule, not the transport's")
+	assert.Contains(t, svc.bindings[bindingKey("t1", 30001)], qrdbsdk.RoleBinding{RoleID: "editor", TenantID: "t2"})
+	_, err = srv.RemoveUserRoleBinding(ctx, &iampb.RemoveUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor", BindingTenantId: "t2"})
+	require.NoError(t, err)
 	assert.Equal(t, []qrdbsdk.RoleBinding{{RoleID: "viewer", TenantID: "t1"}}, svc.bindings[bindingKey("t1", 30001)])
 }
 
@@ -254,49 +253,52 @@ func TestIAMGRPCUserRoleBindingList_UsersRead(t *testing.T) {
 	assert.Equal(t, methodPermission{resource: "users", action: "read"}, mapped)
 }
 
-// TestIAMGRPCUserRoleBindingWritesStayUnmapped pins Add and Remove as
-// default-denied, as AssignRole and RevokeRole are, until the owner rules on
-// their grant: no proto permission option, no legacy mapping, and the
-// interceptor refuses them before the handler or the authorizer is reached.
-func TestIAMGRPCUserRoleBindingWritesStayUnmapped(t *testing.T) {
+// TestIAMGRPCUserRoleBindingWritesMapped pins Add and Remove to
+// roles:assign and roles:unassign on both the proto option and the legacy
+// mapping, and drives the real interceptor: a caller holding the grant
+// reaches the handler, one without it is refused before it.
+func TestIAMGRPCUserRoleBindingWritesMapped(t *testing.T) {
 	const tenant = "tenant-a"
-	requests := map[string]interface{}{
-		"AddUserRoleBinding":    &iampb.AddUserRoleBindingRequest{TenantId: tenant, UserId: "1", RoleId: "tenant_admin"},
-		"RemoveUserRoleBinding": &iampb.RemoveUserRoleBindingRequest{TenantId: tenant, UserId: "1", RoleId: "tenant_admin"},
+	cases := map[string]struct {
+		req  interface{}
+		perm string
+	}{
+		"AddUserRoleBinding":    {&iampb.AddUserRoleBindingRequest{TenantId: tenant, UserId: "1", RoleId: "tenant_admin"}, "roles:assign"},
+		"RemoveUserRoleBinding": {&iampb.RemoveUserRoleBindingRequest{TenantId: tenant, UserId: "1", RoleId: "tenant_admin"}, "roles:unassign"},
 	}
-	for name, req := range requests {
+	for name, tc := range cases {
 		method := "/quicbaas.iam.v1.IAMService/" + name
 		t.Run(name, func(t *testing.T) {
-			_, hasOption := protoPermissionOption(t, iamMethodDescriptor(t, name))
-			assert.False(t, hasOption, "%s must carry no proto permission option", name)
-			_, mapped := grpcMethodPermissions[method]
-			assert.False(t, mapped, "%s must carry no grant", method)
-			assert.False(t, publicGRPCMethods[method], "%s must not be public", method)
+			perm, hasOption := protoPermissionOption(t, iamMethodDescriptor(t, name))
+			require.True(t, hasOption, "%s must carry a proto permission option", name)
+			assert.Equal(t, tc.perm, perm)
+			mapped, ok := grpcMethodPermissions[method]
+			require.True(t, ok, "%s must be mapped", method)
+			assert.Equal(t, tc.perm, mapped.resource+":"+mapped.action)
 
-			authz := &grantSetAuthorizer{
-				token:    "tok",
-				subject:  "caller-1",
-				tenantID: tenant,
-				granted: map[string]bool{
-					"roles:assign":   true,
-					"roles:unassign": true,
-					"users:read":     true,
-					"users:update":   true,
-					"tenants:create": true,
-				},
+			for _, granted := range []bool{true, false} {
+				authz := &grantSetAuthorizer{
+					token:    "tok",
+					subject:  "caller-1",
+					tenantID: tenant,
+					granted:  map[string]bool{tc.perm: granted, "users:read": true, "users:update": true},
+				}
+				called := false
+				handler := func(context.Context, interface{}) (interface{}, error) {
+					called = true
+					return "ok", nil
+				}
+				_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("tok"), tc.req,
+					&grpc.UnaryServerInfo{FullMethod: method}, handler)
+				if granted {
+					require.NoError(t, err)
+					assert.True(t, called, "a caller holding %s reaches the handler", tc.perm)
+					continue
+				}
+				require.Error(t, err)
+				assert.Equal(t, codes.PermissionDenied, status.Code(err))
+				assert.False(t, called, "a caller without %s must not reach the handler", tc.perm)
 			}
-			called := false
-			handler := func(context.Context, interface{}) (interface{}, error) {
-				called = true
-				return "ok", nil
-			}
-			_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), req,
-				&grpc.UnaryServerInfo{FullMethod: method}, handler)
-			require.Error(t, err)
-			assert.Equal(t, codes.PermissionDenied, status.Code(err))
-			assert.Equal(t, (&UnmappedMethodError{Method: method}).Error(), status.Convert(err).Message())
-			assert.False(t, called, "handler must not run")
-			assert.Empty(t, authz.asked, "the authorizer must not be asked")
 		})
 	}
 }
