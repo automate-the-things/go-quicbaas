@@ -297,7 +297,6 @@ func (c *Client) GetRotationPolicy(ctx context.Context, req *service.GetRotation
 	}, nil
 }
 
-
 // clientSecretRotationPolicy converts a caller's rotation policy to its
 // wire form. The wire carries whole seconds and an int32 retention count,
 // so an interval with a fractional second, a negative interval, or a count
