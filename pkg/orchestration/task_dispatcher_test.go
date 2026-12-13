@@ -268,7 +268,7 @@ func TestTaskDispatcher_AnIntakeRefusalSpendsNoSlot(t *testing.T) {
 	f := newDispatcherFixture(t, 1, pendingTask("t-new", 10, 100), started)
 	f.spawner.errFor = func(task *Task) error {
 		if task.ID == "t-new" {
-			return &wrappedParked{msg: "intake policy closed"}
+			return &wrappedParkedError{msg: "intake policy closed"}
 		}
 		return nil
 	}
@@ -283,12 +283,12 @@ func TestTaskDispatcher_AnIntakeRefusalSpendsNoSlot(t *testing.T) {
 	}
 }
 
-// wrappedParked is an intake refusal as the policy gate answers it: it
+// wrappedParkedError is an intake refusal as the policy gate answers it: it
 // unwraps to ErrProjectParked.
-type wrappedParked struct{ msg string }
+type wrappedParkedError struct{ msg string }
 
-func (e *wrappedParked) Error() string { return e.msg }
-func (e *wrappedParked) Unwrap() error { return ErrProjectParked }
+func (e *wrappedParkedError) Error() string { return e.msg }
+func (e *wrappedParkedError) Unwrap() error { return ErrProjectParked }
 
 // =============================================================================
 // Construction

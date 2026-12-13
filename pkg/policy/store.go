@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -133,7 +134,7 @@ func sameContents(a, b Document) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return string(ra) == string(rb), nil
+	return bytes.Equal(ra, rb), nil
 }
 
 // Get reads, verifies and returns tenant's document kind/name. An absent
