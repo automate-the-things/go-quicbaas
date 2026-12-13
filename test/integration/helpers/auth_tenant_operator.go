@@ -82,11 +82,10 @@ func AdoptTenantOperator(loginURL, tenantID string, certPEM, keyPEM []byte) {
 	tenantOperatorAuth.adopt(GetRESTEndpoints(), loginURL, tenantID, certPEM, keyPEM)
 }
 
-// enrollTenantOperator has the system admin enrol a PIV user in this suite
-// process's tenant (the tenant principal's, provisioned first if it is not
-// yet) and bind it to go-qrdb's built-in Operator role. The tenant's own admin
-// cannot: every tenant-nested IAM write requires tenants:create, a
-// cross-scope permission only a system-tenant identity holds (go-quicbaas#2342).
+// enrollTenantOperator has the tenant's own admin enrol a PIV user in this
+// suite process's tenant (the tenant principal's, provisioned first if it is
+// not yet) holding go-qrdb's built-in Operator role. The system admin cannot:
+// the system tenant has no reach into another tenant's users or roles.
 func enrollTenantOperator(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
 	adminBearer, err := tenantPrincipalAuth.bearer(ctx, baseURL)
 	if err != nil {
