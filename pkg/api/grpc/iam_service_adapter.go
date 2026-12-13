@@ -253,12 +253,13 @@ func (a *IAMServiceAdapter) DeleteTenant(ctx context.Context, id string) error {
 	return a.tenantManager.DeleteTenant(ctx, id)
 }
 
-// ListTenants lists all tenants with pagination. The total is a continuation
-// bound: it exceeds offset plus the page length exactly when more tenants follow.
+// ListTenants lists all tenants with pagination. The total is the number
+// of tenants.
 func (a *IAMServiceAdapter) ListTenants(ctx context.Context, limit, offset int) ([]*iam.Tenant, int, error) {
 	opts := iam.ListOptions{
-		Limit:  lookaheadLimit(limit),
-		Offset: offset,
+		// Every match is listed so the total is an exact count; pageOf cuts
+		// the requested page from it.
+		Limit: 0,
 	}
 
 	tenants, err := a.tenantManager.ListTenants(ctx, opts)
@@ -266,7 +267,7 @@ func (a *IAMServiceAdapter) ListTenants(ctx context.Context, limit, offset int) 
 		return nil, 0, err
 	}
 
-	tenants, total := trimLookahead(tenants, limit, offset)
+	tenants, total := pageOf(tenants, limit, offset)
 	return tenants, total, nil
 }
 
@@ -411,13 +412,13 @@ func (a *IAMServiceAdapter) DeleteUser(ctx context.Context, tenantID, userID str
 	return a.identityStore.DeleteUser(ctx, tenantID, id)
 }
 
-// ListUsers lists users with pagination and optional filters. The total is a
-// continuation bound: it exceeds offset plus the page length exactly when more
-// users follow.
+// ListUsers lists users with pagination and optional filters. The total is the
+// number of matching users.
 func (a *IAMServiceAdapter) ListUsers(ctx context.Context, tenantID string, limit, offset int, filters map[string]string) ([]*iam.User, int, error) {
 	opts := iam.ListOptions{
-		Limit:  lookaheadLimit(limit),
-		Offset: offset,
+		// Every match is listed so the total is an exact count; pageOf cuts
+		// the requested page from it.
+		Limit:  0,
 		Filter: make(map[string]interface{}),
 	}
 
@@ -434,7 +435,7 @@ func (a *IAMServiceAdapter) ListUsers(ctx context.Context, tenantID string, limi
 		return nil, 0, err
 	}
 
-	users, total := trimLookahead(users, limit, offset)
+	users, total := pageOf(users, limit, offset)
 	return users, total, nil
 }
 
@@ -483,12 +484,13 @@ func (a *IAMServiceAdapter) DeleteRole(ctx context.Context, tenantID, roleID str
 	return a.identityStore.DeleteRole(ctx, tenantID, roleID)
 }
 
-// ListRoles lists roles with pagination. The total is a continuation bound: it
-// exceeds offset plus the page length exactly when more roles follow.
+// ListRoles lists roles with pagination. The total is the number of
+// roles.
 func (a *IAMServiceAdapter) ListRoles(ctx context.Context, tenantID string, limit, offset int) ([]*iam.Role, int, error) {
 	opts := iam.ListOptions{
-		Limit:  lookaheadLimit(limit),
-		Offset: offset,
+		// Every match is listed so the total is an exact count; pageOf cuts
+		// the requested page from it.
+		Limit: 0,
 	}
 
 	roles, err := a.identityStore.ListRoles(ctx, tenantID, opts)
@@ -496,28 +498,26 @@ func (a *IAMServiceAdapter) ListRoles(ctx context.Context, tenantID string, limi
 		return nil, 0, err
 	}
 
-	roles, total := trimLookahead(roles, limit, offset)
+	roles, total := pageOf(roles, limit, offset)
 	return roles, total, nil
 }
 
-// lookaheadLimit asks the store for one item past the page, so the caller
-// learns whether another page exists. A limit of 0 lists everything.
-func lookaheadLimit(limit int) int {
-	if limit > 0 {
-		return limit + 1
+// pageOf cuts the requested page from every matching item and returns the
+// number of matching items as the total the IAM list RPCs report. A limit of
+// 0 returns everything from offset on.
+func pageOf[T any](all []T, limit, offset int) ([]T, int) {
+	total := len(all)
+	if offset < 0 {
+		offset = 0
 	}
-	return limit
-}
-
-// trimLookahead cuts a lookahead result to the page and returns the total
-// the IAM list RPCs report: larger than offset plus the page length exactly
-// when more items follow, which is how a client knows to ask for the next
-// page. It is a lower bound on the item count, not an exact count.
-func trimLookahead[T any](items []T, limit, offset int) ([]T, int) {
-	if limit > 0 && len(items) > limit {
-		return items[:limit], offset + limit + 1
+	if offset >= total {
+		return []T{}, total
 	}
-	return items, offset + len(items)
+	end := total
+	if limit > 0 && offset+limit < total {
+		end = offset + limit
+	}
+	return all[offset:end], total
 }
 
 // AssignRole assigns a role to a user.
@@ -575,13 +575,13 @@ func (a *IAMServiceAdapter) DeleteApp(ctx context.Context, tenantID, clientID st
 	return a.appManager.DeleteAppInTenant(ctx, tenantID, clientID)
 }
 
-// ListApps lists applications with pagination. The total is a continuation
-// bound: it exceeds offset plus the page length exactly when more
-// applications follow.
+// ListApps lists applications with pagination. The total is the number of
+// applications.
 func (a *IAMServiceAdapter) ListApps(ctx context.Context, tenantID string, limit, offset int) ([]*iam.Application, int, error) {
 	opts := iam.ListOptions{
-		Limit:  lookaheadLimit(limit),
-		Offset: offset,
+		// Every match is listed so the total is an exact count; pageOf cuts
+		// the requested page from it.
+		Limit: 0,
 	}
 
 	apps, err := a.appManager.ListApps(ctx, tenantID, opts)
@@ -589,7 +589,7 @@ func (a *IAMServiceAdapter) ListApps(ctx context.Context, tenantID string, limit
 		return nil, 0, err
 	}
 
-	apps, total := trimLookahead(apps, limit, offset)
+	apps, total := pageOf(apps, limit, offset)
 	return apps, total, nil
 }
 
@@ -649,8 +649,9 @@ func (a *IAMServiceAdapter) DeletePolicy(ctx context.Context, tenantID, policyNa
 // follow.
 func (a *IAMServiceAdapter) ListPolicies(ctx context.Context, tenantID string, limit, offset int) ([]*iam.Policy, int, error) {
 	opts := iam.ListOptions{
-		Limit:  lookaheadLimit(limit),
-		Offset: offset,
+		// Every match is listed so the total is an exact count; pageOf cuts
+		// the requested page from it.
+		Limit: 0,
 	}
 
 	policies, err := a.policyEngine.ListPolicies(ctx, tenantID, opts)
@@ -658,7 +659,7 @@ func (a *IAMServiceAdapter) ListPolicies(ctx context.Context, tenantID string, l
 		return nil, 0, err
 	}
 
-	policies, total := trimLookahead(policies, limit, offset)
+	policies, total := pageOf(policies, limit, offset)
 	return policies, total, nil
 }
 
