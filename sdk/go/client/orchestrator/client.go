@@ -1830,6 +1830,10 @@ type WorkflowDefinition struct {
 	Mode        WorkflowMode     `json:"mode"`
 	Agents      []AgentRoleSpec  `json:"agents"`
 	Settings    WorkflowSettings `json:"settings,omitempty"`
+
+	// ProjectID scopes the workflow to a project of the tenant; empty leaves
+	// it unscoped.
+	ProjectID string `json:"project_id,omitempty"`
 }
 
 // CreateWorkflowRequest is a request to register a new workflow definition.
