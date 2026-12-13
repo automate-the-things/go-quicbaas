@@ -61,9 +61,14 @@ RUN apk add --no-cache \
     && node --version \
     && npm --version
 
-# Install Claude Code CLI globally
+# Install Claude Code CLI globally at its pin; the build fails unless the
+# installed CLI reports that version.
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-    && claude --version
+    && installed="$(claude --version | sed -n 's/^\([0-9][0-9.]*\).*/\1/p')" \
+    && if [ "$installed" != "${CLAUDE_CODE_VERSION}" ]; then \
+        echo "claude reports version '$installed', not the pin ${CLAUDE_CODE_VERSION}." >&2; \
+        exit 1; \
+    fi
 
 # Install Serena MCP server for semantic code navigation via LSP, at its pinned
 # tag. uv resolves it with each SERENA_DEPENDENCY_FLOORS requirement overriding
@@ -94,9 +99,10 @@ RUN addgroup -g 1001 agent \
 RUN mkdir -p /workspace /home/agent/.claude \
     && chown -R agent:agent /workspace /home/agent
 
-# Copy entrypoint script
+# Copy the entrypoint and the configuration script it sources
 COPY --chown=agent:agent entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+COPY --chown=agent:agent configure.sh /usr/local/bin/agent-configure.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/agent-configure.sh
 
 # Switch to non-root user
 USER agent

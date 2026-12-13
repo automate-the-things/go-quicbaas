@@ -119,9 +119,10 @@ RUN mkdir -p /workspace /home/agent/.config/opencode /home/agent/.opencode \
 # Make the AI SDK available globally via NODE_PATH
 ENV NODE_PATH=/opt/opencode-providers/node_modules
 
-# Copy entrypoint script
+# Copy the entrypoint and the configuration script it sources
 COPY --chown=agent:agent entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+COPY --chown=agent:agent configure.sh /usr/local/bin/agent-configure.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/agent-configure.sh
 
 # Switch to non-root user
 USER agent
@@ -130,7 +131,10 @@ WORKDIR /workspace
 
 # Image validation, as the agent user. Serena answers an MCP initialize request
 # started the way the entrypoint registers it, on a small module, and opencode
-# debug config lists the Serena server the entrypoint writes to its configuration.
+# debug config resolves the configuration the configuration script writes: the
+# OpenAI provider's base URL, the Serena server, and QuicBaaS at the https MCP
+# URL of a TLS address. The configuration is generated alone, without the
+# fleet registration.
 RUN set -eu; \
     fixture="$(mktemp -d)"; \
     printf 'module example.com/fixture\n\ngo 1.21\n' > "$fixture/go.mod"; \
@@ -139,10 +143,12 @@ RUN set -eu; \
     printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"image-validation","version":"0"}}}' \
         | timeout 120 serena start-mcp-server --transport stdio --project "$fixture" 2>/dev/null \
         | head -c 2000 | grep -q '"name":"Serena"'; \
-    OPENAI_API_KEY=image-validation QUICBAAS_ADDRESS=http://127.0.0.1:9 QUICBAAS_FLEET_REGISTRATION=false \
-        /usr/local/bin/entrypoint.sh debug config > "$fixture/config.json"; \
+    OPENAI_API_KEY=image-validation OPENAI_BASE_URL=https://openai.invalid/v1 QUICBAAS_ADDRESS=https://quicbaas.invalid:8443 \
+        sh -c '. /usr/local/bin/agent-configure.sh >/dev/null; exec opencode "$@"' sh debug config > "$fixture/config.json"; \
     grep -q '"serena"' "$fixture/config.json"; \
     grep -q 'start-mcp-server' "$fixture/config.json"; \
+    grep -q 'https://openai.invalid/v1' "$fixture/config.json"; \
+    grep -q 'https://quicbaas.invalid:11443/mcp' "$fixture/config.json"; \
     cd /; \
     rm -rf "$fixture" /workspace/.mcp.json /home/agent/.config/opencode/config.json /home/agent/.serena /home/agent/.cache
 
