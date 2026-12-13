@@ -989,6 +989,9 @@ func (s *reviewRun) spawnRequest(ctx context.Context) (*orchestration.SpawnSessi
 		return nil, err
 	}
 	applySessionTelemetry(req, s.binding.Telemetry, s.job.TenantID)
+	if err := applyManagedSettings(req, s.binding.ManagedSettings); err != nil {
+		return nil, err
+	}
 	// Create is false and stays false: the branch exists — the author pushed
 	// it — and the reviewer reads it rather than cutting anything.
 	//

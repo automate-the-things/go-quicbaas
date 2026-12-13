@@ -890,6 +890,9 @@ func (s *triageRun) spawnRequest(ctx context.Context) (*orchestration.SpawnSessi
 	// already-stated grant alone and that is the whole opt-out.
 	req.ExtraArgs = append(req.ExtraArgs, "--permission-mode", orchestration.WorkerPermissionMode)
 	applySessionTelemetry(req, s.binding.Telemetry, s.job.TenantID)
+	if err := applyManagedSettings(req, s.binding.ManagedSettings); err != nil {
+		return nil, err
+	}
 	workspace, err := s.runner.access.Open(ctx, req, workspacePlan{
 		TenantID: s.job.TenantID,
 		Project:  project,

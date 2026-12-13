@@ -1031,6 +1031,9 @@ func (s *runnerRun) spawnRequest(ctx context.Context) (*orchestration.SpawnSessi
 		}
 	}
 	applySessionTelemetry(req, s.attempt.binding.Telemetry, s.job.TenantID)
+	if err := applyManagedSettings(req, s.attempt.binding.ManagedSettings); err != nil {
+		return nil, err
+	}
 	// SigningScopeDelivery, which is the whole of what makes this container
 	// different from the reviewer's and triage's: its agent serves the commit
 	// signing key as well as the access key, because this worker commits,

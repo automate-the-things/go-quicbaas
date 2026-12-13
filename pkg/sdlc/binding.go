@@ -398,6 +398,11 @@ type ProjectBinding struct {
 	// SessionTelemetryPolicy.
 	Telemetry SessionTelemetryPolicy `json:"telemetry,omitempty"`
 
+	// ManagedSettings are what this project's agent sessions are never
+	// allowed to do, whatever the repository or the session's grant says.
+	// Empty adds nothing to the engine's grant. See ManagedSettingsPolicy.
+	ManagedSettings ManagedSettingsPolicy `json:"managed_settings,omitzero"`
+
 	// MaxReviewRounds bounds how many times review may send the work back
 	// before the task is escalated to a person. Zero takes
 	// DefaultMaxReviewRounds.
@@ -560,6 +565,9 @@ func (b *ProjectBinding) Validate() error {
 		return err
 	}
 	if err := b.Telemetry.Validate(); err != nil {
+		return err
+	}
+	if err := b.ManagedSettings.Validate(); err != nil {
 		return err
 	}
 	if err := b.Discovery.Validate(); err != nil {

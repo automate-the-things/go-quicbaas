@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -813,6 +814,14 @@ type SpawnSessionRequest struct {
 	ContainerConfig *ContainerSpec    `json:"container_config,omitempty"` // full container spec override
 	Persistent      bool              `json:"persistent,omitempty"`       // persistent session with context across prompts
 	ExtraArgs       []string          `json:"extra_args,omitempty"`       // Additional CLI args for the agent command
+
+	// ManagedSettings is a Claude Code settings document the session runs
+	// under, set by the engine from the project's policy and never by an API
+	// caller (it has no JSON name). ApplyWorkerSpawnEnvironment hands it to
+	// the CLI as --settings once the backend is known, and only to a backend
+	// that reads Claude Code settings: the flag kills any other CLI at exec.
+	// See ManagedSettingsArgs.
+	ManagedSettings json.RawMessage `json:"-"`
 
 	// Keep marks a session bound to no job as one the operator means to keep,
 	// and is persisted on its record (SessionRecord.Keep). Reconciliation
