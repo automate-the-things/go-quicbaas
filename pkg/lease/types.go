@@ -74,6 +74,11 @@ type Lease struct {
 	// Renewable indicates whether this lease can be renewed.
 	Renewable bool `json:"renewable"`
 
+	// MaxTTL caps the lease's life from IssuedAt: a renewal never sets
+	// ExpiresAt past IssuedAt+MaxTTL. Zero means no cap beyond MaxLeaseTTL
+	// per renewal.
+	MaxTTL time.Duration `json:"max_ttl,omitempty"`
+
 	// RevokedAt is the timestamp when the lease was revoked (nil if not revoked).
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 
@@ -134,6 +139,10 @@ type LeaseOptions struct {
 	// MaxRenewals is the maximum number of times the lease can be renewed.
 	// A value of 0 means unlimited renewals.
 	MaxRenewals int
+
+	// MaxTTL caps the lease's life from issuance, renewals included. Zero
+	// means no cap.
+	MaxTTL time.Duration
 
 	// Metadata contains additional key-value data to store with the lease.
 	Metadata map[string]string
