@@ -8,7 +8,7 @@ on:
     - cron: '5 4 * * *'
 
 env:
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 jobs:
   # The root module under fips140=only, over two shards from `make test-fips-shard`.

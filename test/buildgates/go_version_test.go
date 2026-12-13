@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path"
+	"go/version"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -34,6 +35,14 @@ func toolchainGoVersion(t *testing.T) string {
 	}
 	t.Fatalf("%s: no %q line", mk, prefix)
 	return ""
+}
+
+
+// Go 1.27.5 is the minimum patched toolchain adopted in this release.
+func TestGoToolchainPatchFloor(t *testing.T) {
+	if got := toolchainGoVersion(t); version.Compare("go"+got, "go1.27.5") < 0 {
+		t.Errorf("toolchain Go version = %s, want at least 1.27.5", got)
+	}
 }
 
 // goVersionProblems reports each Go version in a go.mod or Dockerfile body
