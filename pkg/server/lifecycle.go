@@ -2200,6 +2200,7 @@ func (s *Server) startService() error {
 	// at which point AttestContainer stops returning the typed
 	// not-configured error. This mirrors the DANE publisher seam above.
 	builder = builder.WithAttestationTrustAnchors(s.opts.attestationTrustAnchors)
+	builder = builder.WithAttestationVerifier(s.opts.attestationVerifier)
 	if s.opts.containerAttestor != nil {
 		builder = builder.WithContainerAttestor(s.opts.containerAttestor)
 		s.logger.Info("Container attestor attached to service builder")
