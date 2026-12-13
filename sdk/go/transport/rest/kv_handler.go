@@ -26,7 +26,17 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
+
+// setNamedTenant names the tenant bound on the request's context
+// (transport.ContextWithTenant) in the X-Tenant-ID header. The server
+// accepts only the caller's own tenant there and refuses any other.
+func setNamedTenant(req *http.Request) {
+	if tenantID := transport.TenantFromContext(req.Context()); tenantID != "" {
+		req.Header.Set("X-Tenant-ID", tenantID)
+	}
+}
 
 // kvHandler handles KV-specific request/response conversions for REST transport.
 type kvHandler struct {
@@ -93,6 +103,7 @@ func (h *kvHandler) handlePut(ctx context.Context, req interface{}) (interface{}
 	for k, v := range h.transport.headers {
 		httpReq.Header.Set(k, v)
 	}
+	setNamedTenant(httpReq)
 
 	// Execute request
 	resp, err := h.transport.client.Do(httpReq)
@@ -158,6 +169,7 @@ func (h *kvHandler) handleGet(ctx context.Context, req interface{}) (interface{}
 	for k, v := range h.transport.headers {
 		httpReq.Header.Set(k, v)
 	}
+	setNamedTenant(httpReq)
 
 	// Execute request
 	resp, err := h.transport.client.Do(httpReq)
