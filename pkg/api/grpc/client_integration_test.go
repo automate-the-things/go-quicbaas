@@ -33,13 +33,12 @@ import (
 // mockQuicBaaSServer is a mock implementation of the QuicBaaS gRPC server for testing
 type mockQuicBaaSServer struct {
 	proto.UnimplementedQuicBaaSServer
-	putFunc           func(context.Context, *proto.PutRequest) (*proto.PutResponse, error)
-	getFunc           func(context.Context, *proto.GetRequest) (*proto.GetResponse, error)
-	deleteFunc        func(context.Context, *proto.DeleteRequest) (*proto.DeleteResponse, error)
-	listFunc          func(*proto.ListRequest, grpc.ServerStreamingServer[proto.ListResponse]) error
-	queryFunc         func(*proto.QueryRequest, grpc.ServerStreamingServer[proto.QueryResponse]) error
-	clusterStatusFunc func(context.Context, *proto.ClusterStatusRequest) (*proto.ClusterStatusResponse, error)
-	healthFunc        func(context.Context, *proto.HealthRequest) (*proto.HealthResponse, error)
+	putFunc    func(context.Context, *proto.PutRequest) (*proto.PutResponse, error)
+	getFunc    func(context.Context, *proto.GetRequest) (*proto.GetResponse, error)
+	deleteFunc func(context.Context, *proto.DeleteRequest) (*proto.DeleteResponse, error)
+	listFunc   func(*proto.ListRequest, grpc.ServerStreamingServer[proto.ListResponse]) error
+	queryFunc  func(*proto.QueryRequest, grpc.ServerStreamingServer[proto.QueryResponse]) error
+	healthFunc func(context.Context, *proto.HealthRequest) (*proto.HealthResponse, error)
 }
 
 func (m *mockQuicBaaSServer) Put(ctx context.Context, req *proto.PutRequest) (*proto.PutResponse, error) {
