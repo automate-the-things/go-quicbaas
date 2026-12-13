@@ -289,6 +289,9 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+    # SEAL_LANE_PKGS_RE drops the seal-lane packages (tenantbarrier) from this
+    # run: they need the seal-enabled harness (docker-compose.seal.yml), and
+    # nightly.yml's tenantbarrier-integration job runs them there.
     # CMD_E2E_PKGS adds the integration-tagged suites beside their binary (cmd/quicbaasd).
     command: >
       bash -c "
