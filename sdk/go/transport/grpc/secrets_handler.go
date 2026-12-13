@@ -387,6 +387,10 @@ func rotationPolicyToProto(op string, p *secretsclient.RotationPolicy) (*pb.Secr
 		return nil, errors.NewInvalidInput(op,
 			"retain versions must be between 0 and 2147483647")
 	}
+	retain, err := int32ToProto(op, "retain versions", p.RetainVersions)
+	if err != nil {
+		return nil, err
+	}
 	var next int64
 	if !p.NextRotation.IsZero() {
 		next = p.NextRotation.Unix()
@@ -395,7 +399,7 @@ func rotationPolicyToProto(op string, p *secretsclient.RotationPolicy) (*pb.Secr
 		Enabled:         p.Enabled,
 		IntervalSeconds: int64(p.Interval / time.Second),
 		NextRotation:    next,
-		RetainVersions:  int32(p.RetainVersions), //nolint:gosec // range-checked above
+		RetainVersions:  retain,
 		RotationLambda:  p.RotationLambda,
 	}, nil
 }
