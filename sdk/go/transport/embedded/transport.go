@@ -67,11 +67,16 @@ func (t *Transport) callTenant(ctx context.Context, op string) (context.Context,
 	named := transport.TenantFromContext(ctx)
 	identity := qrdbsdk.IdentityFromContext(ctx)
 	subjectTenant := ""
-	if subject, ok := auth.SubjectFromContext(ctx); ok {
+	subject, subjectOK := auth.SubjectFromContext(ctx)
+	if subjectOK {
 		subjectTenant = subject.TenantID
 	}
 
-	if identity != nil && identity.TenantID == "" {
+	// An authenticated caller with no tenant is refused unless the call itself
+	// binds one: neither the transport's default tenant nor the platform
+	// delegation inProcessTenant grants an unbound context may stand in for
+	// the tenant its credential does not name.
+	if (identity != nil && identity.TenantID == "") || (subjectOK && subjectTenant == "" && !boundOK && named == "") {
 		return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
 			Err: &tenantctx.MissingTenantError{Operation: op}}
 	}
@@ -721,7 +726,12 @@ func inProcessTenant(ctx context.Context) context.Context {
 	if tenantID := transport.TenantFromContext(ctx); tenantID != "" {
 		return tenantctx.WithTenant(ctx, tenantID)
 	}
-	if subject, ok := auth.SubjectFromContext(ctx); ok && subject.TenantID != "" {
+	if subject, ok := auth.SubjectFromContext(ctx); ok {
+		if subject.TenantID == "" {
+			// An authenticated subject without a tenant is never the
+			// platform caller (callTenant refuses it first).
+			return ctx
+		}
 		return tenantctx.WithTenant(ctx, subject.TenantID)
 	}
 	// A caller that carries only a go-qrdb identity (qrdbsdk.WithIdentity)

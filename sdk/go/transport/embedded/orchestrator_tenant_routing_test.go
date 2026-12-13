@@ -175,11 +175,11 @@ func TestTransport_SubjectTenantWinsOverTheDefaultTenant(t *testing.T) {
 		assert.False(t, ran, "a conflicting call reached the handler")
 	})
 
-	t.Run("subject without a tenant falls back to the default", func(t *testing.T) {
+	t.Run("subject without a tenant does not take the default", func(t *testing.T) {
 		bound, ran = "", false
 		_, err := tr.Request(orchSubjectCtx(""), "test.SubjectProbe", "Record", struct{}{})
-		require.NoError(t, err)
-		assert.Equal(t, "beta", bound)
+		require.Error(t, err)
+		assert.False(t, ran, "a tenantless subject reached the handler")
 	})
 
 	t.Run("the default orchestrator call of a subject reads the subject's tasks", func(t *testing.T) {

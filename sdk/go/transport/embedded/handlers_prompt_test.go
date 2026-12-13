@@ -19,6 +19,8 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	pt "github.com/jeremyhahn/go-quicbaas/pkg/testutil/prompttest"
@@ -55,7 +57,7 @@ func tenantCharter() prompt.Address {
 func TestPromptEmbedded_RoundTripsEveryVerb(t *testing.T) {
 	f := pt.New(t)
 	client := newPromptClient(t, f.Service)
-	ctx := pt.Context()
+	ctx := promptTenantSubject()
 	addr := tenantCharter()
 
 	first, err := client.Put(ctx, &prompt.PutRequest{Address: addr, Content: "First.\nSTOP:\n", Note: "one"})
@@ -119,7 +121,7 @@ func TestPromptEmbedded_RoundTripsEveryVerb(t *testing.T) {
 func TestPromptEmbedded_KeepsTheRefusalClass(t *testing.T) {
 	f := pt.New(t)
 	client := newPromptClient(t, f.Service)
-	ctx := pt.Context()
+	ctx := promptTenantSubject()
 	addr := tenantCharter()
 
 	if _, err := client.Put(ctx, &prompt.PutRequest{Address: addr, Content: "No marker.\n", Note: "n"}); !errors.IsInvalidInput(err) {
@@ -244,7 +246,7 @@ func TestPromptEmbedded_OmittedTenantIsTheBoundOne(t *testing.T) {
 
 	// The writes landed in the bound tenant: naming it explicitly reads them.
 	named := tenantCharter()
-	history, err := client.History(pt.Context(), &named)
+	history, err := client.History(promptTenantSubject(), &named)
 	if err != nil || len(history.Revisions) != 4 {
 		t.Fatalf("History of the named tenant = %+v, %v", history, err)
 	}
@@ -254,14 +256,14 @@ func TestPromptEmbedded_OmittedTenantIsTheBoundOne(t *testing.T) {
 }
 
 // TestPromptEmbedded_ExplicitTenantIsHonoured proves a named tenant is
-// passed on unchanged: a call bound to no tenant (the system fallback) that
-// names one writes in it, not in the system tenant.
+// passed on unchanged: a call bound to no tenant whose subject belongs to the
+// named tenant writes in it, not in the system tenant.
 func TestPromptEmbedded_ExplicitTenantIsHonoured(t *testing.T) {
 	f := pt.New(t)
 	client := newPromptClient(t, f.Service)
 	addr := tenantCharter()
 
-	view, err := client.Put(pt.Context(), &prompt.PutRequest{Address: addr, Content: "Named.\nSTOP:\n", Note: "named"})
+	view, err := client.Put(promptTenantSubject(), &prompt.PutRequest{Address: addr, Content: "Named.\nSTOP:\n", Note: "named"})
 	if err != nil || view.TenantID != pt.Tenant {
 		t.Fatalf("Put = %+v, %v", view, err)
 	}
@@ -269,6 +271,16 @@ func TestPromptEmbedded_ExplicitTenantIsHonoured(t *testing.T) {
 	if got, err := client.Get(bound, &prompt.GetRequest{Address: prompt.Address{Scope: "tenant", Set: pt.Set, Name: pt.Charter}}); err != nil || got.Content != "Named.\nSTOP:\n" {
 		t.Fatalf("Get in the bound tenant = %+v, %v", got, err)
 	}
+}
+
+
+// promptTenantSubject is the prompt fixture's author authenticated in the
+// fixture's tenant. An authenticated subject without a tenant is refused by
+// the embedded transport unless the call binds one.
+func promptTenantSubject() context.Context {
+	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+		ID: pt.Author, TenantID: pt.Tenant, Authenticated: true,
+	})
 }
 
 // TestPromptTenant_RefusesAContextWithNoTenant proves the resolver refuses an
