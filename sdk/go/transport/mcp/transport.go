@@ -1106,7 +1106,7 @@ func (t *Transport) sendRPC(ctx context.Context, method string, params interface
 
 	resp, err := raw.SendRequest(ctx, req)
 	if err != nil {
-		return nil, t.convertHTTPError(err, "mcp.sendRPC")
+		return nil, t.convertHTTPError(markMissingSession(raw, err), "mcp.sendRPC")
 	}
 
 	if resp.Error != nil {
