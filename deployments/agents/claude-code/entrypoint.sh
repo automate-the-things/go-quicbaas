@@ -35,15 +35,23 @@ MCP_URL="${QUICBAAS_MCP_ADDRESS:-$(echo "${QUICBAAS_ADDRESS}" | sed 's|https://|
 echo "  MCP URL: ${MCP_URL}"
 
 # Build MCP server configuration with QuicBaaS and optionally Serena
+# Serena runs as an MCP server over stdio for the workspace. It is registered
+# only when an MCP initialize request sent with exactly these arguments answers.
+SERENA_MCP_ARGS="start-mcp-server --transport stdio --project /workspace"
+SERENA_INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"entrypoint","version":"0"}}}'
 SERENA_BLOCK=""
-if command -v serena >/dev/null 2>&1; then
+# shellcheck disable=SC2086 # SERENA_MCP_ARGS is split into its arguments.
+if command -v serena >/dev/null 2>&1 \
+    && printf '%s\n' "${SERENA_INIT}" | timeout 120 serena ${SERENA_MCP_ARGS} 2>/dev/null | head -c 2000 | grep -q '"name":"Serena"'; then
     echo "  Serena MCP server: available"
-    SERENA_BLOCK=$(cat <<'SERENA_EOF'
+    # shellcheck disable=SC2086
+    SERENA_ARGS_JSON=$(printf '"%s", ' ${SERENA_MCP_ARGS})
+    SERENA_BLOCK=$(cat <<SERENA_EOF
 ,
     "serena": {
       "type": "stdio",
       "command": "serena",
-      "args": ["--workspace", "/workspace"]
+      "args": [${SERENA_ARGS_JSON%, }]
     }
 SERENA_EOF
 )
