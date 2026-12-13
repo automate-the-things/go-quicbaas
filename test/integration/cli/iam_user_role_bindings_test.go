@@ -16,12 +16,15 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 func roleBindingRoleCreateCommand(tenantID, roleID string) CommandDef {
@@ -128,19 +131,35 @@ func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 			return
 		}
 
-		stdout, stderr, err := runner.Run(roleBindingRoleCreateCommand(tenantID, UniqueKey("rb-role")))
-		require.NoError(t, err, "[%s] role create should succeed: stdout=%s stderr=%s", runner.transport, stdout, stderr)
-		var role map[string]interface{}
-		require.NoError(t, json.Unmarshal([]byte(stdout), &role),
-			"[%s] role create JSON output should parse: stdout=%s stderr=%s", runner.transport, stdout, stderr)
-		roleID, _ := role["id"].(string)
-		require.NotEmpty(t, roleID, "[%s] role create output should carry an id: %s", runner.transport, stdout)
+		var roleID string
+		if runner.transport == TransportMCP {
+			// MCP's IAM tools confine tenant_id to the caller's own tenant,
+			// so the system admin cannot create a role in the test tenant
+			// over MCP. The fixture role is created through REST; every
+			// role-binding verb below still runs over MCP as the tenant admin.
+			roleID = UniqueKey("rb-role")
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			baseURL := helpers.GetRESTEndpoints()[0]
+			bearer, err := helpers.AuthSystemAdminContext(ctx, baseURL)
+			require.NoError(t, err, "[%s] system admin login should succeed", runner.transport)
+			require.NoError(t, helpers.CreateTenantRole(ctx, baseURL, tenantID, roleID, "Role binding test role", bearer),
+				"[%s] fixture role create through REST should succeed", runner.transport)
+		} else {
+			stdout, stderr, err := runner.Run(roleBindingRoleCreateCommand(tenantID, UniqueKey("rb-role")))
+			require.NoError(t, err, "[%s] role create should succeed: stdout=%s stderr=%s", runner.transport, stdout, stderr)
+			var role map[string]interface{}
+			require.NoError(t, json.Unmarshal([]byte(stdout), &role),
+				"[%s] role create JSON output should parse: stdout=%s stderr=%s", runner.transport, stdout, stderr)
+			roleID, _ = role["id"].(string)
+			require.NotEmpty(t, roleID, "[%s] role create output should carry an id: %s", runner.transport, stdout)
+		}
 
 		bindings := listRoleBindings(t, runner, tenantID, userID)
 		require.Zero(t, countRoleBindings(bindings, roleID, ""),
 			"[%s] a new user should hold no binding to %s: %v", runner.transport, roleID, bindings)
 
-		stdout, stderr, err = runner.Run(roleBindingAddCommand(tenantID, userID, roleID, "", true))
+		stdout, stderr, err := runner.Run(roleBindingAddCommand(tenantID, userID, roleID, "", true))
 		require.NoError(t, err, "[%s] role-binding add should succeed: stdout=%s stderr=%s", runner.transport, stdout, stderr)
 
 		bindings = listRoleBindings(t, runner, tenantID, userID)
