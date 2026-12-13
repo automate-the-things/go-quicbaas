@@ -182,8 +182,8 @@ env:
   CONFIG_APPROVERS: '^(jeremyhahn|automatethethings-agent\[bot\]|dept-software-agent\[bot\])$'
   # Here also the workflow pin tests in test/buildgates (the workflow testdata is under .github/).
   CONFIG_ONLY_PATHS: '^(\.github/.+|\.changelog/.+\.md|(.+/)?changelog\.d/[^/]+\.md|test/buildgates/(automerge|ci_gate|ci_image_registry|ci_integration_shards|ci_runners|code_review_gate|code_review_protected|docs_only|worker_image|worker_image_variants)_test\.go)$'
-  # Here also the worker-image workflows, which publish the worker images CI runs on.
-  CONFIG_ONLY_EXCLUDE: '^(\.github/(workflows/([^/]*(review|automerge|release|publish|deploy|sign|nightly)[^/]*|cd([-_.][^/]*)?\.ya?ml|worker-image(-variants)?\.ya?ml)|actions/.+|scripts/.+|allowed_signers|CODEOWNERS)|(.+/)?\.goreleaser[^/]*|(.+/)?[^/]*release[^/]*\.(ya?ml|json|toml))$'
+  # Here also the worker, toolchain and agent image workflows, which publish images.
+  CONFIG_ONLY_EXCLUDE: '^(\.github/(workflows/([^/]*(review|automerge|release|publish|deploy|sign|nightly)[^/]*|cd([-_.][^/]*)?\.ya?ml|(worker-image(-variants)?|toolchain-image|agent-images)\.ya?ml)|actions/.+|scripts/.+|allowed_signers|CODEOWNERS)|(.+/)?\.goreleaser[^/]*|(.+/)?[^/]*release[^/]*\.(ya?ml|json|toml))$'
   # code-review.yml and automerge.yml leave the class (empty this value) when the template rollout is complete.
   CONFIG_ONLY_KEEP: '^\.github/workflows/(code-review|automerge)\.yml$'
   # v5.14.7: an added or removed workflow line (comment lines aside; an edited line is both) that takes a config-only
