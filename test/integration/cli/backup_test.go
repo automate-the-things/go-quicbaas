@@ -650,6 +650,26 @@ func TestBackupDeleteWithOutputFormats(t *testing.T) {
 	})
 }
 
+// TestBackupDeleteValidatesBackupID pins that backup delete rejects an ID that is not a single name on every transport and leaves existing backups in place.
+func TestBackupDeleteValidatesBackupID(t *testing.T) {
+	RunForAllTransports(t, "BackupDeleteValidatesBackupID", func(t *testing.T, runner *TestRunner) {
+		runner.RequireBackupAvailable()
+
+		backupName := UniqueKey("validate-backup")
+		backupID := runBackupCreate(t, runner, BackupCreateCommand(backupName), backupName)
+		runner.RunAndAssert(BackupVerifyCommand(backupID))
+
+		for _, id := range []string{"..", "x/../" + backupID} {
+			runner.RunAndAssert(BackupDeleteInvalidIDCommand(id))
+		}
+
+		// The backup is still there and intact.
+		runner.RunAndAssert(BackupVerifyCommand(backupID))
+
+		runner.RunAndAssert(BackupDeleteCommand(backupID, true))
+	})
+}
+
 // =============================================================================
 // Backup Verify Tests
 // =============================================================================
