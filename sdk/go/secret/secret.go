@@ -57,7 +57,6 @@ var (
 	NewConfigProcessor                = qrdbsecret.NewConfigProcessor
 	WithFailClosed                    = qrdbsecret.WithFailClosed
 	CredentialResolverFromServicer    = qrdbsecret.CredentialResolverFromServicer
-	NewTenantScopedCredentialRetrieve = qrdbsecret.NewTenantScopedCredentialRetrieve
 )
 
 // Resolved-strategy constants.

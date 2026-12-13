@@ -84,7 +84,12 @@ func CreateStorageBackendByType(backendType string, config map[string]string) (c
 	// Create storage using go-objstore factory.
 	// The factory registers backends by their canonical names (e.g., "local"),
 	// so we pass the backend type directly without remapping.
-	storage, err := factory.NewStorage(backendType, config)
+	clean, creds, release, err := common.ExtractCredentialSettings(config)
+	if err != nil {
+		return nil, api.NewOperationFailedError("create storage backend", err)
+	}
+	defer func() { _ = release() }()
+	storage, err := factory.NewStorage(backendType, clean, creds)
 	if err != nil {
 		return nil, api.NewOperationFailedError("create storage backend", err)
 	}
@@ -122,7 +127,7 @@ func NewMemoryStorage() *MemoryStorage {
 }
 
 // Configure configures the storage backend.
-func (m *MemoryStorage) Configure(_ map[string]string) error {
+func (m *MemoryStorage) Configure(_ map[string]string, _ common.Credentials) error {
 	return nil
 }
 
