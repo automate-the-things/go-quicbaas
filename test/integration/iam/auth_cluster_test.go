@@ -54,6 +54,11 @@ func (tc *testCluster) asTenantAdmin(t *testing.T, tenantID string) *testCluster
 	t.Helper()
 	session := sharedTenantAdmin(tenantID)
 	if session == nil {
+		// A tenant whose first owner the system tenant already invited cannot
+		// be provisioned again; that owner holds the built-in Admin role.
+		if _, owned := tenantOwners.Load(tc.httpEndpoint + "|" + tenantID); owned {
+			return tc.asResolver(t, tenantID)
+		}
 		session = helpers.TenantAdmin(t, tc.httpEndpoint, tenantID)
 	}
 	view := *tc
