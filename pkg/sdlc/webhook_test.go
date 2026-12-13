@@ -590,7 +590,6 @@ func TestWebhookIngest_AFailedReviewDispatchIsReported(t *testing.T) {
 	}
 }
 
-
 // TestWebhookIngest_APushDisarmsTheMerge proves a pull-request update undoes
 // any merge arming before anything else acts, even on a poll-only project,
 // so a commit pushed after ArmMerge is never landed unreviewed by a forge
