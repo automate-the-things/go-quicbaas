@@ -42,6 +42,28 @@ var quicbaasServicePrincipalPermissions = []qrdbperm.Permission{
 	qrdbperm.VectorGetIndexStats,
 	qrdbperm.VectorCompact,
 	qrdbperm.VectorGetCompactProg,
+	// The platform's own stores on the node's key-value space: the scheduler's
+	// job store, the OIDC signing-key store, the IAM and catalog records.
+	qrdbperm.KVPut,
+	qrdbperm.KVGet,
+	qrdbperm.KVDelete,
+	qrdbperm.KVList,
+	qrdbperm.KVExists,
+	qrdbperm.KVRange,
+	qrdbperm.BatchExecute,
+	qrdbperm.TransactionExecute,
+	qrdbperm.WatchWatch,
+	qrdbperm.WatchWatchPrefix,
+	qrdbperm.LeaseGrant,
+	qrdbperm.LeaseRevoke,
+	qrdbperm.LeaseKeepAlive,
+	qrdbperm.LeaseTTL,
+	qrdbperm.LeaseList,
+	qrdbperm.LocksAcquire,
+	qrdbperm.LocksRelease,
+	qrdbperm.LocksExtend,
+	qrdbperm.LocksStatus,
+	qrdbperm.LocksList,
 }
 
 var registerServicePrincipalGrantOnce sync.Once
@@ -65,6 +87,26 @@ func nodeServiceContext(node *qrdbnode.Node) serviceContextFunc {
 		return nil
 	}
 	return node.ServiceContext
+}
+
+
+// bindServicePrincipalWhenAnonymous is the context binder of the node's
+// embedded client (qrdbnode.WithContextBinder). A call that already carries
+// an identity -- an end user's, a delegation's, the service principal's --
+// keeps it. A call that carries none is quicbaas's own in-process work
+// (the scheduler's sweeps, the OIDC signing-key store, boot-time loads):
+// go-qrdb refuses an embedded call with no identity, so it runs as the
+// service principal, holding exactly quicbaasServicePrincipalPermissions.
+// Before the node is published (no node yet) the context passes unchanged.
+func (s *Server) bindServicePrincipalWhenAnonymous(ctx context.Context) (context.Context, error) {
+	if qrdbsdk.IdentityFromContext(ctx) != nil {
+		return ctx, nil
+	}
+	node := s.getQRDBNode()
+	if node == nil {
+		return ctx, nil
+	}
+	return node.ServiceContext(ctx)
 }
 
 // serviceRoleClient runs every call of the wrapped RoleClient as the
