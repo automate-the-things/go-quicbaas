@@ -34,6 +34,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -91,7 +92,8 @@ func (k *introspectMemKV) Get(_ context.Context, key string) ([]byte, error) {
 	defer k.mu.RUnlock()
 	v, ok := k.data[key]
 	if !ok {
-		return nil, &iam.IAMMessageError{Message: "not found"}
+		// A missing key is a typed not-found, as the real stores answer it.
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "introspectMemKV.Get", Err: &dberrors.MessageError{Message: "not found"}}
 	}
 	cp := make([]byte, len(v))
 	copy(cp, v)
