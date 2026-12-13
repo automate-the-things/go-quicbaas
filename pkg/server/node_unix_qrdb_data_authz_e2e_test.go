@@ -25,11 +25,13 @@ import (
 // socket with bearers minted by the real issuance path. A call with no bearer
 // is refused Unauthenticated; a user with no role is refused PermissionDenied
 // on every one; a user whose only role grants the method's declared
-// permission gets past authorization, and the same user is refused a method
-// that needs another permission.
+// permission is authorized for it, which the node's audit sink records as a
+// success decision for that user and permission; and a user whose only role
+// grants a different permission is refused the method.
 func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T) {
 	socket := shortTTUnixSocketPath(t)
-	srv := startTTNetworkNodeUnix(t, socket, withRequireAuthz)
+	sink := qrdbsdk.NewAuditRingBuffer(4096)
+	srv := startTTNetworkNodeUnix(t, socket, withRequireAuthz, func(s *Server) { s.qrdbAuditSink = sink })
 	requireNodeServesUnixSocket(t, srv, socket)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
@@ -48,7 +50,7 @@ func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T)
 
 	// bearer creates an active system-tenant user holding only the given
 	// permissions, through a role of its own, and mints its session bearer.
-	bearer := func(name string, perms ...string) context.Context {
+	bearer := func(name string, perms ...string) (context.Context, string) {
 		t.Helper()
 		user, err := identities.CreateUser(ctx, qrdbsdk.SystemTenantID, iam.CreateUserOptions{
 			Email:     name + "@example.com",
@@ -71,7 +73,18 @@ func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T)
 			AuthMethod: "mtls",
 		})
 		require.NoError(t, err, "issue a bearer for %s", name)
-		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
+		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token), user.Username
+	}
+
+	// authorized counts the node's success decisions for actor on perm.
+	authorized := func(actor, perm string) int {
+		t.Helper()
+		page, err := sink.Query(ctx, qrdbsdk.NodeAuditFilter{
+			Action: "auth.authorize", Outcome: "success", Actor: actor, Resource: perm, Limit: 1000,
+		})
+		require.NoError(t, err)
+		require.Empty(t, page.Next, "one page holds every decision for %s on %s", actor, perm)
+		return len(page.Events)
 	}
 
 	conn := dialTTNodeUnix(t, srv, socket)
@@ -88,7 +101,7 @@ func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T)
 		return last(a) - last(b)
 	})
 
-	norole := bearer("dataauthz-norole")
+	norole, _ := bearer("dataauthz-norole")
 	for _, m := range methods {
 		err := qrdbInvoke(ctx, t, conn, m)
 		require.Equal(t, codes.Unauthenticated, status.Code(err), "%s with no bearer: %v", m, err)
@@ -96,24 +109,40 @@ func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T)
 		require.Equal(t, codes.PermissionDenied, status.Code(err), "%s for a user with no role: %v", m, err)
 	}
 
-	granted := map[string]context.Context{}
+	// One user per declared permission, holding only that permission.
+	type grantee struct {
+		as    context.Context
+		actor string
+	}
+	granted := map[string]grantee{}
+	var perms []string
 	for _, m := range methods {
 		want := qrdbProtoPermission(t, m)
-		as, ok := granted[want]
-		if !ok {
-			as = bearer("dataauthz-"+strings.NewReplacer(":", "-", "_", "-").Replace(want), want)
-			granted[want] = as
+		if _, ok := granted[want]; ok {
+			continue
 		}
-		err := qrdbInvoke(as, t, conn, m)
-		require.NotContains(t, []codes.Code{codes.PermissionDenied, codes.Unauthenticated}, status.Code(err),
-			"%s for a user granted only %s: %v", m, want, err)
+		as, actor := bearer("dataauthz-"+strings.NewReplacer(":", "-", "_", "-").Replace(want), want)
+		granted[want] = grantee{as: as, actor: actor}
+		perms = append(perms, want)
+	}
+	require.Greater(t, len(perms), 1)
 
-		other := slices.IndexFunc(methods, func(o string) bool {
-			return qrdbProtoPermission(t, o) != want && o != "Compact" && o != "RestoreToRevision"
-		})
-		require.GreaterOrEqual(t, other, 0)
-		err = qrdbInvoke(as, t, conn, methods[other])
+	for _, m := range methods {
+		want := qrdbProtoPermission(t, m)
+
+		// A user holding only another permission is refused this method.
+		other := perms[(slices.Index(perms, want)+1)%len(perms)]
+		err := qrdbInvoke(granted[other].as, t, conn, m)
 		require.Equal(t, codes.PermissionDenied, status.Code(err),
-			"%s for a user granted only %s: %v", methods[other], want, err)
+			"%s (needs %s) for a user granted only %s: %v", m, want, other, err)
+
+		// A user holding only this method's permission is authorized for it.
+		g := granted[want]
+		before := authorized(g.actor, want)
+		err = qrdbInvoke(g.as, t, conn, m)
+		require.NotContains(t, []codes.Code{codes.PermissionDenied, codes.Unauthenticated, codes.Unavailable}, status.Code(err),
+			"%s for a user granted only %s: %v", m, want, err)
+		require.Greater(t, authorized(g.actor, want), before,
+			"the node records a success decision for %s on %s", g.actor, want)
 	}
 }
