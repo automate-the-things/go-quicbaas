@@ -433,6 +433,7 @@ type grpcServers struct {
 	certificate        pb.CertificateServiceServer
 	trust              pb.TrustServiceServer
 	piv                pb.PIVServiceServer
+	services           pb.ServicesServiceServer
 	ociRegistry        pb.OCIRegistryServiceServer
 }
 
@@ -536,6 +537,7 @@ var grpcRegistrations = []grpcRegistration{
 	{desc: &pb.AgentCatalogService_ServiceDesc, capability: "agent-catalog", pick: func(s *grpcServers) any { return s.agentCatalog }},
 	{desc: &pb.SDLCService_ServiceDesc, capability: "sdlc", pick: func(s *grpcServers) any { return s.sdlc }},
 	{desc: &pb.RegistryService_ServiceDesc, capability: "registry", pick: func(s *grpcServers) any { return s.registry }},
+	{desc: &pb.ServicesService_ServiceDesc, capability: "services", pick: func(s *grpcServers) any { return s.services }},
 	// Exchange carries /v2 over gRPC; HTTP/3 clients reach /v2 directly.
 	{desc: &pb.OCIRegistryService_ServiceDesc, capability: "oci-registry", pick: func(s *grpcServers) any { return s.ociRegistry }, grpcOnly: true},
 	{desc: &iampb.FederationService_ServiceDesc, capability: "federation", hostPick: func(h HostGRPCServers) any { return h.Federation }},
@@ -894,6 +896,7 @@ func (m *Module) bind() (*grpcServers, error) {
 	// resolves its binding service per call and answers Unavailable while
 	// the module is disabled.
 	built.registry = grpcapi.NewRegistryServer(svc.Registry())
+	built.services = grpcapi.NewServicesServer(svc.Services())
 	built.sdlc = grpcapi.NewSDLCServer(svc, m.log)
 
 	// OCIRegistryService carries /v2 exchanges into the REST server's
