@@ -2416,6 +2416,11 @@ integration-test-multiprotocol: build-daemon build-cli ## Run multiprotocol inte
 	@echo "$(BLUE)Running multiprotocol integration tests...$(NC)"
 	$(GOTEST) -v -tags integration -timeout=15m ./test/integration/multiprotocol/...
 
+.PHONY: integration-test-ociregistry
+integration-test-ociregistry: build-daemon build-cli ## Run the OCI registry E2E (CLI image push/pull/referrers over REST, gRPC, QUIC and Unix; 401/403 gates)
+	@echo "$(BLUE)Running OCI registry integration tests...$(NC)"
+	$(GOTEST) -v -tags integration -timeout=15m -run 'TestOCIRegistry' ./test/integration/multiprotocol/...
+
 .PHONY: integration-test-gui
 integration-test-gui: test-e2e ## Run GUI Playwright tests — alias for test-e2e
 
