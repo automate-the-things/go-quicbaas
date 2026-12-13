@@ -1064,20 +1064,22 @@ func (s *IdentityStore) GetRole(ctx context.Context, tenantID, roleID string) (*
 	return role, nil
 }
 
-// RoleNames returns the names of the roles user is bound to, in assignment
-// order and without repeats. It is what the OIDC `groups` claim carries: the
-// account record holds no group list of its own, so the groups a token states
-// are the roles the identity store binds the user to.
+// RoleNames returns the names of the roles user holds in their own tenant,
+// through the legacy role list or a role binding (see EffectiveRoleIDs), in
+// that order and without repeats. It is what the OIDC `groups` claim carries:
+// the account record holds no group list of its own, so the groups a token
+// states are the roles the identity store binds the user to.
 //
 // A bound role that no longer exists is skipped — it grants nothing, so it
 // names nothing. Any other lookup failure is returned, because a claim built
 // from a partial read would under-state the account without saying so.
 func (s *IdentityStore) RoleNames(ctx context.Context, user *User) ([]string, error) {
-	if user == nil || len(user.Roles) == 0 {
+	roleIDs := EffectiveRoleIDs(user)
+	if len(roleIDs) == 0 {
 		return nil, nil
 	}
-	names := make([]string, 0, len(user.Roles))
-	for _, roleID := range user.Roles {
+	names := make([]string, 0, len(roleIDs))
+	for _, roleID := range roleIDs {
 		role, err := s.GetRole(ctx, user.TenantID, roleID)
 		if err != nil {
 			if dberrors.IsNotFound(err) {
