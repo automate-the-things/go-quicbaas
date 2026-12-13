@@ -268,6 +268,7 @@ served by go-xkms's module and documented there:
 - `quicbaas_agents_*` — agent definitions
 - `quicbaas_agent_account_*` — agent accounts and their sessions
 - `quicbaas_agent_pools_*` — agent pools
+- `quicbaas_policy_documents_*` — a tenant's signed policy documents (put, get)
 - `prompt_get`, `prompt_put`, `prompt_list`, `prompt_history`, `prompt_diff`,
   `prompt_effective`, `prompt_reset`, `prompt_rollback` — the prompt store
 

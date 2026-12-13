@@ -166,11 +166,16 @@ import (
 // under scheduler:read and scheduler:trigger.
 // PLUS 1 for the capabilities report (GET /api/v1/server/capabilities,
 // handlers_capabilities.go), authenticated with no RBAC permission.
+// PLUS 8 for the OCI distribution API (GET and HEAD /v2; GET, HEAD, POST,
+// PUT, PATCH and DELETE /v2/*, ociRegistryRouteSpecs, go-quicbaas#1684),
+// public because the registry authenticates each request itself.
 // PLUS 1 for the namespace-less vector index progress poll
 // (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
+// PLUS 2 for signed policy documents put and get
+// (PUT and GET /api/v1/policy-documents/{kind}/{name}).
 // MINUS 2 for the system init-shamir routes (POST /api/v1/barrier/shamir/initialize
 // and POST /v1/barrier/shamir/initialize), removed by #1830.
-const baseRouteTableSize = 682
+const baseRouteTableSize = 692
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
@@ -292,6 +297,19 @@ func TestRoutes_PublicRoutes(t *testing.T) {
 		"POST /acme/revoke-cert":         {},
 		"POST /acme/key-change":          {},
 		"GET /acme/ca-bundle":            {},
+
+		// OCI distribution API (GroupOCIRegistry): public on the
+		// platform-token surface because the registry authenticates every
+		// request itself (mTLS identity and attestation), and answers 503
+		// UNAVAILABLE while no registry handler is composed.
+		"GET /v2":      {},
+		"HEAD /v2":     {},
+		"GET /v2/*":    {},
+		"HEAD /v2/*":   {},
+		"POST /v2/*":   {},
+		"PUT /v2/*":    {},
+		"PATCH /v2/*":  {},
+		"DELETE /v2/*": {},
 
 		// Forge webhook ingress. PUBLIC AT THE PEP LAYER BY NECESSITY: a
 		// forge holds no platform identity and can present none, so an

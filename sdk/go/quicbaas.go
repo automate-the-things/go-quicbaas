@@ -18,6 +18,7 @@ import (
 	stderrors "errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/spend"
 
@@ -47,6 +48,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/operations"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/project"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
@@ -84,6 +86,9 @@ type Client interface {
 	AI() AIService
 	BarrierCeremonyMgmt() BarrierCeremonyService
 	TenantMgmtService() TenantService
+
+	// Compute operations: the OCI image registry (Compute().Images())
+	Compute() ComputeService
 
 	// Core data operations (backward compatible)
 	KV() KVClient
@@ -137,6 +142,9 @@ type Client interface {
 	// Prompt sets (a tenant's prompt overrides at the tenant and project
 	// scopes)
 	Prompts() PromptsClient
+
+	// PolicyDocuments returns the client for a tenant's signed policy documents.
+	PolicyDocuments() PolicyDocumentsClient
 
 	// Agents operations: the tenant's AI agent catalog — the named Agents
 	// (runtime + model + provider) every role slot references, and the
@@ -481,6 +489,9 @@ const (
 	KeyUsageVerify  = kms.KeyUsageVerify
 	KeyUsageWrap    = kms.KeyUsageWrap
 	KeyUsageUnwrap  = kms.KeyUsageUnwrap
+
+	KeyUsageGenerateMAC = kms.KeyUsageGenerateMAC
+	KeyUsageVerifyMAC   = kms.KeyUsageVerifyMAC
 )
 
 // KMS extended type aliases
@@ -1576,6 +1587,9 @@ type SDLCClient = sdlc.Client
 // PromptsClient is an alias for the prompt.Client interface.
 type PromptsClient = prompt.Client
 
+// PolicyDocumentsClient is an alias for the policydocuments.Client interface.
+type PolicyDocumentsClient = policydocuments.Client
+
 // AgentsClient is an alias for the agents.Client interface.
 type AgentsClient = agents.Client
 
@@ -1765,6 +1779,7 @@ type client struct {
 	projectClient            ProjectClient
 	sdlcClient               SDLCClient
 	promptsClient            PromptsClient
+	policyDocumentsClient    PolicyDocumentsClient
 	agentsClient             AgentsClient
 	accountClient            AccountClient
 	qrdb                     qrdbState
@@ -1772,6 +1787,15 @@ type client struct {
 	acmeTransportOnce        sync.Once
 	acmeTransportCached      Transport
 	acmeTransportErr         error
+
+	// OCI registry client for Compute().Images() (lazily initialized).
+	imagesOnce   sync.Once
+	imagesClient *ImagesClient
+	imagesErr    error
+	// imagesClosed is set by Close. images() then fails, and the transport
+	// guard makes an *ImagesClient obtained before Close fail every request
+	// instead of sending it.
+	imagesClosed atomic.Bool
 
 	// M10 — extended security service (lazily initialized).
 	securityOnce sync.Once
@@ -2074,6 +2098,15 @@ func (c *client) Close() error {
 	if c.transport != nil {
 		terr = c.transport.Close()
 	}
+
+	// The image-registry client sends over this client's transport, which
+	// Close has closed above. As with qrdb, running the Once waits for an
+	// initialization in progress and makes any later Images() call fail.
+	// Setting imagesClosed first disables a client that was already built.
+	c.imagesClosed.Store(true)
+	c.imagesOnce.Do(func() {
+		c.imagesErr = errImagesClientClosed()
+	})
 	return stderrors.Join(terr, c.closeQRDB())
 }
 
@@ -2698,6 +2731,24 @@ func (c *client) Prompts() PromptsClient {
 	return c.promptsClient
 }
 
+// PolicyDocuments returns the client for a tenant's signed policy documents.
+func (c *client) PolicyDocuments() PolicyDocumentsClient {
+	c.mu.RLock()
+	if c.policyDocumentsClient != nil {
+		c.mu.RUnlock()
+		return c.policyDocumentsClient
+	}
+	c.mu.RUnlock()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.policyDocumentsClient == nil {
+		c.policyDocumentsClient = newPolicyDocumentsClient(c.transport)
+	}
+	return c.policyDocumentsClient
+}
+
 // Agents returns the client for the tenant AI agent catalog: Agents and the
 // pools role slots fail over along.
 func (c *client) Agents() AgentsClient {
@@ -2772,5 +2823,8 @@ func newOrchestratorClient(t Transport) OrchestratorClient     { return orchestr
 func newProjectClient(t Transport) ProjectClient               { return project.NewClient(t) }
 func newSDLCClient(t Transport) SDLCClient                     { return sdlc.NewClient(t) }
 func newPromptsClient(t Transport) PromptsClient               { return prompt.NewClient(t) }
-func newAgentsClient(t Transport) AgentsClient                 { return agents.NewClient(t) }
-func newAccountClient(t Transport) AccountClient               { return account.NewClient(t) }
+func newPolicyDocumentsClient(t Transport) PolicyDocumentsClient {
+	return policydocuments.NewClient(t)
+}
+func newAgentsClient(t Transport) AgentsClient   { return agents.NewClient(t) }
+func newAccountClient(t Transport) AccountClient { return account.NewClient(t) }
