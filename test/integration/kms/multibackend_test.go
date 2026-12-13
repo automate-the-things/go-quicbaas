@@ -31,7 +31,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	grpcclient "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -150,8 +150,8 @@ func TestGRPCBackendOperations(t *testing.T) {
 		genReq := &service.GenerateKeyRequest{
 			Name:        keyName,
 			Description: "Backend verification test",
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -196,8 +196,8 @@ func TestMultiBackendKeyRouting(t *testing.T) {
 		genReq := &service.GenerateKeyRequest{
 			Name:        keyName,
 			Description: "Multi-backend routing test - symmetric key",
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -225,9 +225,9 @@ func TestMultiBackendKeyRouting(t *testing.T) {
 		genReq := &service.GenerateKeyRequest{
 			Name:        keyName,
 			Description: "Multi-backend routing test - asymmetric key",
-			KeyAttributes: &kctypes.KeyAttributes{
+			KeyAttributes: &xkmssdk.KeyAttributes{
 				KeyAlgorithm:  x509.ECDSA,
-				ECCAttributes: &kctypes.ECCAttributes{Curve: elliptic.P256()},
+				ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
 			},
 			Usage: []service.KeyUsage{service.KeyUsageSign, service.KeyUsageVerify},
 		}
@@ -274,8 +274,8 @@ func TestBackendFailoverBehavior(t *testing.T) {
 
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
@@ -358,8 +358,8 @@ func TestBackendCapabilities(t *testing.T) {
 		keyName := generateUniqueKeyName("cap-encrypt")
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
 
@@ -388,8 +388,8 @@ func TestBackendCapabilities(t *testing.T) {
 		keyName := generateUniqueKeyName("cap-generate")
 		genReq := &service.GenerateKeyRequest{
 			Name: keyName,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 			Usage: []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt},
 		}
 

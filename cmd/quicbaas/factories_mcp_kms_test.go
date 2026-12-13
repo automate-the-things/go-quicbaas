@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -724,8 +724,8 @@ func TestMCPKMSClientMethods(t *testing.T) {
 			Name:        "test-key",
 			Description: "test desc",
 			Exportable:  true,
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 		})
 		assert.NoError(t, err)
@@ -737,8 +737,8 @@ func TestMCPKMSClientMethods(t *testing.T) {
 			Name:        "imported",
 			Description: "test import",
 			KeyMaterial: []byte("key-data"),
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 		})
 		assert.NoError(t, err)
@@ -961,7 +961,7 @@ func TestMCPKMSClientTransportError(t *testing.T) {
 
 	t.Run("GenerateKeyError", func(t *testing.T) {
 		_, err := client.KMSGenerateKey(ctx, &service.GenerateKeyRequest{
-			KeyAttributes: &kctypes.KeyAttributes{SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 		})
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "transport error")
@@ -969,7 +969,7 @@ func TestMCPKMSClientTransportError(t *testing.T) {
 
 	t.Run("ImportKeyError", func(t *testing.T) {
 		_, err := client.KMSImportKey(ctx, &service.ImportKeyRequest{
-			KeyAttributes: &kctypes.KeyAttributes{SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+			KeyAttributes: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 		})
 		assert.Error(t, err)
 	})

@@ -26,7 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -1948,7 +1948,7 @@ func TestExecuteCryptoDecrypt_InvalidClientType(t *testing.T) {
 func TestExecuteCryptoDataKey_InvalidClientType(t *testing.T) {
 	req := &service.GenerateDataKeyRequest{
 		KeyID:         "test-key",
-		KeyAttributes: &kctypes.KeyAttributes{SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+		KeyAttributes: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 	}
 
 	// Pass nil as client - will fail on type assertion
@@ -2078,7 +2078,7 @@ func TestExecuteCryptoDataKey_Success(t *testing.T) {
 
 	req := &service.GenerateDataKeyRequest{
 		KeyID:         "test-key",
-		KeyAttributes: &kctypes.KeyAttributes{SymmetricAlgorithm: kctypes.SymmetricAES256GCM},
+		KeyAttributes: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
 	}
 
 	resp, err := executeCryptoDataKey(context.Background(), mockClient, req)
