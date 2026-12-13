@@ -102,13 +102,8 @@ func requireStreamInvalidRequestType(t *testing.T, s recvStream) {
 // =============================================================================
 
 type mockQuicBaaS struct {
-	addNodeFunc           func(ctx context.Context, req *service.AddNodeRequest) (*service.AddNodeResponse, error)
-	clusterStatusFunc     func(ctx context.Context, req *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error)
 	writePointFunc        func(ctx context.Context, req *service.WritePointRequest) (*service.WritePointResponse, error)
 	tsQueryFunc           func(ctx context.Context, req *service.TSQueryRequest) (*service.TSQueryResponse, error)
-	removeNodeFunc        func(ctx context.Context, req *service.RemoveNodeRequest) (*service.RemoveNodeResponse, error)
-	rebalanceFunc         func(ctx context.Context, req *service.RebalanceClusterRequest) (*service.RebalanceClusterResponse, error)
-	rebalanceProgressFunc func(ctx context.Context, req *service.GetRebalanceProgressRequest) (*service.GetRebalanceProgressResponse, error)
 	putFunc               func(ctx context.Context, req *service.PutRequest) (*service.PutResponse, error)
 	getFunc               func(ctx context.Context, req *service.GetRequest) (*service.GetResponse, error)
 	deleteFunc            func(ctx context.Context, req *service.DeleteRequest) (*service.DeleteResponse, error)
@@ -247,50 +242,6 @@ func (m *mockQuicBaaS) ScanIndex(ctx context.Context, req *service.ScanRequest, 
 	stream <- &service.ScanResponse{Entities: []*service.Entity{{ID: 1}}}
 	close(stream)
 	return nil
-}
-
-// Cluster operations
-func (m *mockQuicBaaS) ClusterStatus(ctx context.Context, req *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error) {
-	if m.clusterStatusFunc != nil {
-		return m.clusterStatusFunc(ctx, req)
-	}
-	return &service.ClusterStatusResponse{ClusterID: "test"}, nil
-}
-
-func (m *mockQuicBaaS) GetLeader(ctx context.Context, req *service.GetLeaderRequest) (*service.GetLeaderResponse, error) {
-	return &service.GetLeaderResponse{LeaderID: 1}, nil
-}
-
-func (m *mockQuicBaaS) AddNode(ctx context.Context, req *service.AddNodeRequest) (*service.AddNodeResponse, error) {
-	if m.addNodeFunc != nil {
-		return m.addNodeFunc(ctx, req)
-	}
-	return &service.AddNodeResponse{Success: true}, nil
-}
-
-func (m *mockQuicBaaS) RemoveNode(ctx context.Context, req *service.RemoveNodeRequest) (*service.RemoveNodeResponse, error) {
-	if m.removeNodeFunc != nil {
-		return m.removeNodeFunc(ctx, req)
-	}
-	return &service.RemoveNodeResponse{Success: true}, nil
-}
-
-func (m *mockQuicBaaS) CreateShard(ctx context.Context, req *service.CreateShardRequest) (*service.CreateShardResponse, error) {
-	return &service.CreateShardResponse{ShardID: 1}, nil
-}
-
-func (m *mockQuicBaaS) RebalanceCluster(ctx context.Context, req *service.RebalanceClusterRequest) (*service.RebalanceClusterResponse, error) {
-	if m.rebalanceFunc != nil {
-		return m.rebalanceFunc(ctx, req)
-	}
-	return &service.RebalanceClusterResponse{JobID: "job1"}, nil
-}
-
-func (m *mockQuicBaaS) GetRebalanceProgress(ctx context.Context, req *service.GetRebalanceProgressRequest) (*service.GetRebalanceProgressResponse, error) {
-	if m.rebalanceProgressFunc != nil {
-		return m.rebalanceProgressFunc(ctx, req)
-	}
-	return &service.GetRebalanceProgressResponse{Status: "completed"}, nil
 }
 
 // Backup operations
