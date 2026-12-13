@@ -66,6 +66,16 @@ func (r *RoleRBAC) ListPermissions(_ context.Context, identity *qrdbtransport.Id
 	return out, nil
 }
 
+// ListOwnPermissions returns every permission the roles of the caller bound
+// to ctx (CallerContext) grant; an unauthenticated caller is refused.
+func (r *RoleRBAC) ListOwnPermissions(ctx context.Context) ([]qrdbtransport.PermissionInfo, error) {
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		return nil, &NotAuthorizedError{Subject: "anonymous", Permission: "authenticated"}
+	}
+	return r.ListPermissions(ctx, identity)
+}
+
 // Authorize permits the action only when a role of identity lists the exact
 // "resource:action" permission.
 func (r *RoleRBAC) Authorize(_ context.Context, identity *qrdbtransport.Identity, resource, action string) error {
