@@ -175,6 +175,7 @@ import (
 // DELETE .../role-bindings/{role}, iam_user_role_bindings.go, go-quicbaas#1689)
 // under users:read, roles:assign and roles:unassign.
 const baseRouteTableSize = 695
+
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
 // on every entry.
