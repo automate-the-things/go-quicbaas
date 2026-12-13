@@ -116,6 +116,7 @@ module owns besides the delivery.
 | `review`, `reviewer`, `reviewers` | The review gate, the default review seat and the alternate profiles | [review.md](review.md) |
 | `modules` | How the worker reaches private Go modules | [below](#modulesrewrite_prefix--private-go-modules-resolve-at-the-forge) |
 | `telemetry` | Where the project's agent sessions export OpenTelemetry metrics and events | [below](#telemetry--agent-sessions-export-opentelemetry) |
+| `managed_settings` | Claude Code permission rules every agent session of the project is denied | [below](#managed_settings--what-agent-sessions-may-never-do) |
 | `max_review_rounds` | Review rounds before escalation to a person; zero takes 3 | [review.md](review.md) |
 | `ranking` | The project's contribution to task ordering | [Issue priority](architecture.md#issue-priority-blast-radius-shifted-by-priority-labels) |
 | `triage`, `triage_prompt_append`, `triage_may_close` | The triage Agent (empty takes `sdlc.triage_agent`, then the worker), its prompt material, and whether it may close an already-done issue | [triage.md](triage.md) |
@@ -317,6 +318,33 @@ recorded with the session; a collector that needs authentication is reached
 over the network (a private address, an mTLS sidecar). Merge-train and
 preflight sessions are never prompted and export nothing. An empty policy
 sets nothing.
+
+### `managed_settings` — what agent sessions may never do
+
+`managed_settings.deny` lists Claude Code permission rules the project's
+worker, reviewer and triage sessions are refused, whatever the repository or
+the session's grant says:
+
+```json
+"managed_settings": {"deny": ["Read(./.env)", "Bash(curl *)", "WebFetch"]}
+```
+
+The engine renders them into a settings document,
+`{"permissions":{"deny":[...]}}`, and hands it to the session as
+`--settings`. Claude Code loads that above the checkout's own
+`.claude/settings*.json` and the agent configuration directory's
+`settings.json`, unions permission rules across them and lets a deny rule win
+over an allow rule, so neither the repository under work nor anything the
+agent edits can widen what the session may do. The list is deny only: it
+narrows the grant the engine states per isolation and never widens it.
+
+A rule is `Tool` or `Tool(specifier)`: a tool name (`Bash`, `Read`,
+`WebFetch`, `mcp__server__tool`) and an optional non-empty specifier. A
+project states at most 256 rules, each at most 1024 bytes and each once; a
+binding with a malformed rule is refused. Only the backends that run Claude
+Code (`claude`, `claude-code`) are handed the document: another CLI does not
+take `--settings` and would fail at exec, so a project relying on these
+rules runs its seats on Claude Code. An empty policy adds nothing.
 
 ## Configuration
 
