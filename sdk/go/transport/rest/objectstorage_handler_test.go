@@ -324,3 +324,55 @@ func TestIsObjectStorageServiceREST(t *testing.T) {
 		t.Error("quicbaas.ObjectStorageAdmin: want false")
 	}
 }
+
+// A key whose route the server dispatches to another handler is refused
+// before it is sent: on GET and PUT a key ending in /policy would reach the
+// object policy routes, and on GET by-tag and by-tenant/<tenant> would reach
+// the listings. The same keys on verbs the server routes to the object, and
+// keys that only resemble a route, are sent.
+func TestObjectStorageRESTRefusesKeysThatNameOtherRoutes(t *testing.T) {
+	var seen []objectStorageSeen
+	client := newObjectStorageRESTClient(t, fakeObjectsServer(t, &seen))
+	ctx := context.Background()
+
+	for _, key := range []string{"docs:a/policy", "a/b/policy"} {
+		_, err := client.PutObject(ctx, &objectstorage.PutObjectRequest{Key: key, Value: []byte("x")})
+		if !sdkerrors.IsInvalidInput(err) {
+			t.Errorf("PutObject %q: got %v, want an invalid-input error", key, err)
+		}
+		_, err = client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: key})
+		if !sdkerrors.IsInvalidInput(err) {
+			t.Errorf("GetObject %q: got %v, want an invalid-input error", key, err)
+		}
+	}
+	for _, key := range []string{"by-tag", "by-tenant/tenant-b"} {
+		_, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: key})
+		if !sdkerrors.IsInvalidInput(err) {
+			t.Errorf("GetObject %q: got %v, want an invalid-input error", key, err)
+		}
+	}
+	if len(seen) != 0 {
+		t.Fatalf("refused requests reached the server: %+v", seen)
+	}
+
+	sent := []struct{ method, key string }{
+		{http.MethodDelete, "docs:a/policy"},
+		{http.MethodHead, "docs:a/policy"},
+		{http.MethodPut, "by-tag"},
+		{http.MethodPut, "by-tenant/tenant-b"},
+		{http.MethodGet, "policy"},
+		{http.MethodGet, "docs:a/policy-v2"},
+		{http.MethodGet, "by-tenant/tenant-b/x"},
+	}
+	for _, s := range sent {
+		if objectStorageKeyCollides(s.method, splitPathSegments(s.key)) {
+			t.Errorf("%s %q: refused, want it sent to the object route", s.method, s.key)
+		}
+	}
+	if _, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a/policy"}); err != nil {
+		t.Errorf("DeleteObject docs:a/policy: %v", err)
+	}
+	if len(seen) != 1 || seen[0].path != "/api/v1/objects/docs:a/policy" {
+		t.Errorf("DeleteObject docs:a/policy: server saw %+v", seen)
+	}
+}
