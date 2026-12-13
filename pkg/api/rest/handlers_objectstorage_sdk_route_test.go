@@ -106,3 +106,30 @@ func TestSDKRESTObjectKeysNeverReachOtherObjectRoutes(t *testing.T) {
 	_, err = svc.GetObject(svcCtx, &service.GetObjectRequest{Key: "docs:a"})
 	require.NoError(t, err, "docs:a must be untouched")
 }
+
+// A key with an empty or dot segment is refused before the URL is built: the
+// path would otherwise lose the segment and name another object, so a put or
+// delete of "/docs:a" would overwrite or delete docs:a.
+func TestSDKRESTObjectKeysWithEmptyOrDotSegmentsNeverReachAnotherObject(t *testing.T) {
+	client, svc := newObjectRouteSDKClient(t)
+	ctx := context.Background()
+	svcCtx := tenantctx.WithTenant(ctx, objectRouteTenant)
+
+	_, err := svc.PutObject(svcCtx, &service.PutObjectRequest{Key: "docs:a", Value: []byte("object a")})
+	require.NoError(t, err)
+
+	for _, key := range []string{"/docs:a", "docs:a/", "x//docs:a", "x/../docs:a", "./docs:a"} {
+		_, err = client.PutObject(ctx, &objectstorage.PutObjectRequest{Key: key, Value: []byte("replaced")})
+		require.True(t, sdkerrors.IsInvalidInput(err), "PutObject %q: got %v", key, err)
+		_, err = client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: key})
+		require.True(t, sdkerrors.IsInvalidInput(err), "DeleteObject %q: got %v", key, err)
+		_, err = client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: key})
+		require.True(t, sdkerrors.IsInvalidInput(err), "GetObject %q: got %v", key, err)
+		_, err = client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: key})
+		require.True(t, sdkerrors.IsInvalidInput(err), "HeadObject %q: got %v", key, err)
+	}
+
+	got, err := svc.GetObject(svcCtx, &service.GetObjectRequest{Key: "docs:a"})
+	require.NoError(t, err, "docs:a must survive")
+	assert.Equal(t, []byte("object a"), got.Value)
+}
