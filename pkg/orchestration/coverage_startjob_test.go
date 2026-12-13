@@ -135,7 +135,6 @@ func TestStartJob_RejectedWorkflowFileRefusesTheJob(t *testing.T) {
 	}
 }
 
-
 // TestStartJob_WorkflowFileWithoutALoaderRefusesTheJob pins that a service
 // with no workflow loader refuses a job that names a workflow file, rather
 // than running it without the requested definition's role restrictions.

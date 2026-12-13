@@ -308,6 +308,28 @@ func (l *KVSessionEventLog) Range(ctx context.Context, tenantID, sessionID strin
 	return out, 0, nil
 }
 
+// EventAt reads the event at seq with a single point read, returning nil when
+// no event holds that sequence. Unlike Range it does not scan the session's
+// prefix, so a caller that needs only one event (the boot pass checking a
+// closed session's ending) costs one read however long the transcript is.
+func (l *KVSessionEventLog) EventAt(ctx context.Context, tenantID, sessionID string, seq uint64) (*SessionEvent, error) {
+	raw, err := l.kv.Get(ctx, l.eventKey(tenantID, sessionID, seq))
+	if err != nil {
+		if qerrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if raw == nil {
+		return nil, nil
+	}
+	var ev SessionEvent
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return nil, &SessionLogError{Op: "unmarshal event", Cause: err}
+	}
+	return &ev, nil
+}
+
 // LatestSequence implements SessionEventLog.
 func (l *KVSessionEventLog) LatestSequence(ctx context.Context, tenantID, sessionID string) (uint64, error) {
 	// The meta record's LatestSequence is a HINT, not the tail: Append rolls

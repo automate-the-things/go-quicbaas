@@ -862,15 +862,11 @@ func sessionLogEnding(
 	if err != nil {
 		return "", false, err
 	}
-	events, _, err := log.Range(ctx, tenantID, sessionID, latest, 0)
+	last, err := sessionEventAt(ctx, log, tenantID, sessionID, latest)
 	if err != nil {
 		return "", false, err
 	}
-	if len(events) == 0 {
-		return "", false, nil
-	}
-	last := events[len(events)-1]
-	if last.Kind != KindSessionClosed {
+	if last == nil || last.Kind != KindSessionClosed {
 		return "", false, nil
 	}
 	if last.Closed == nil {
@@ -879,6 +875,30 @@ func sessionLogEnding(
 		return "", true, nil
 	}
 	return SessionConclusionReason(last.Closed.Reason), true, nil
+}
+
+// sessionEventPointReader is a SessionEventLog that can read one event by
+// sequence without scanning the session (KVSessionEventLog.EventAt).
+type sessionEventPointReader interface {
+	EventAt(ctx context.Context, tenantID, sessionID string, seq uint64) (*SessionEvent, error)
+}
+
+// sessionEventAt returns the event at seq, or nil when none holds it. A log
+// with a point read answers in one read; any other log pages a single event.
+func sessionEventAt(
+	ctx context.Context, log SessionEventLog, tenantID, sessionID string, seq uint64,
+) (*SessionEvent, error) {
+	if seq == 0 {
+		return nil, nil
+	}
+	if reader, ok := log.(sessionEventPointReader); ok {
+		return reader.EventAt(ctx, tenantID, sessionID, seq)
+	}
+	events, _, err := log.Range(ctx, tenantID, sessionID, seq, 1)
+	if err != nil || len(events) == 0 || events[0].Sequence != seq {
+		return nil, err
+	}
+	return events[0], nil
 }
 
 func sessionLogEnded(ctx context.Context, log SessionEventLog, tenantID, sessionID string) (bool, error) {
