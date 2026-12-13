@@ -84,13 +84,11 @@ func policyDocumentsOf(svc service.QuicBaaS, method string) (documents.Servicer,
 	return servicer, nil
 }
 
-// policyDocumentTenant resolves the tenant a call acts in: an omitted tenant
-// is the one the call is bound to, a named tenant passes on unchanged.
+// policyDocumentTenant resolves the tenant a call acts in: the tenant the
+// call is bound to. An omitted tenant is the bound one; a named tenant that
+// differs from it is refused before the documents service is reached.
 func policyDocumentTenant(ctx context.Context, method, requested string) (string, error) {
-	if requested != "" {
-		return requested, nil
-	}
-	return tenantctx.FromContext(ctx, "embedded."+policydocuments.ServiceName+"."+method)
+	return tenantctx.Target(ctx, "embedded."+policydocuments.ServiceName+"."+method, requested)
 }
 
 func handlePolicyDocumentPut(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {

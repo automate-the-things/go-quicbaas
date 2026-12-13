@@ -75,7 +75,7 @@ func newPolicyDocumentsClient(t *testing.T, facade service.QuicBaaS) policydocum
 func TestPolicyDocumentsEmbedded_RoundTrip(t *testing.T) {
 	fake := &fakeDocuments{}
 	client := newPolicyDocumentsClient(t, policyDocumentsFacade{docs: fake})
-	ctx := context.Background()
+	ctx := tenantctx.WithTenant(context.Background(), "t1")
 	put, err := client.Put(ctx, &policydocuments.PutRequest{
 		TenantID: "t1", Kind: "admission", Name: "n", Version: 2, Spec: json.RawMessage(`{"intake":"open"}`),
 	})
@@ -106,6 +106,29 @@ func TestPolicyDocumentsEmbedded_OmittedTenantIsBound(t *testing.T) {
 	}
 }
 
+// TestPolicyDocumentsEmbedded_RefusesOtherTenant pins that a request naming
+// a tenant other than the bound one is refused on both verbs before the
+// documents service is called.
+func TestPolicyDocumentsEmbedded_RefusesOtherTenant(t *testing.T) {
+	fake := &fakeDocuments{}
+	client := newPolicyDocumentsClient(t, policyDocumentsFacade{docs: fake})
+	ctx := tenantctx.WithTenant(context.Background(), "bound")
+	_, err := client.Put(ctx, &policydocuments.PutRequest{TenantID: "other", Kind: "admission", Name: "n", Version: 1, Spec: json.RawMessage(`{}`)})
+	if sdkerrors.Code(err) != sdkerrors.CodeForbidden {
+		t.Errorf("put into another tenant: %v, want forbidden", err)
+	}
+	_, err = client.Get(ctx, &policydocuments.GetRequest{TenantID: "other", Kind: "admission", Name: "n"})
+	if sdkerrors.Code(err) != sdkerrors.CodeForbidden {
+		t.Errorf("get from another tenant: %v, want forbidden", err)
+	}
+	if _, err := client.Get(context.Background(), &policydocuments.GetRequest{TenantID: "other", Kind: "admission", Name: "n"}); err == nil {
+		t.Error("an unbound call naming a tenant must be refused")
+	}
+	if fake.tenant != "" {
+		t.Errorf("the documents service was called with tenant %q", fake.tenant)
+	}
+}
+
 func TestPolicyDocumentsEmbedded_MapsErrors(t *testing.T) {
 	cases := []struct {
 		err  error
@@ -126,7 +149,7 @@ func TestPolicyDocumentsEmbedded_MapsErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.err.Error(), func(t *testing.T) {
 			client := newPolicyDocumentsClient(t, policyDocumentsFacade{docs: &fakeDocuments{err: fmt.Errorf("wrapped: %w", tc.err)}})
-			_, err := client.Get(context.Background(), &policydocuments.GetRequest{TenantID: "t1", Kind: "admission", Name: "n"})
+			_, err := client.Get(tenantctx.WithTenant(context.Background(), "t1"), &policydocuments.GetRequest{TenantID: "t1", Kind: "admission", Name: "n"})
 			if got := sdkerrors.Code(err); got != tc.code {
 				t.Errorf("code = %v, want %v (%v)", got, tc.code, err)
 			}
