@@ -128,9 +128,12 @@ func TestTenantBarrier_None(t *testing.T) {
 		)
 	})
 
-	t.Run("unseal_none_no_key_required_returns_204", func(t *testing.T) {
-		// none strategy: unseal accepts an empty key.
-		status, body, err := unsealTenantBarrier(ctx, tenantID, bearer, nil)
+	t.Run("unseal_none_any_key_returns_204", func(t *testing.T) {
+		// none strategy: the key is not used to decrypt anything, but go-qrdb
+		// v0.30.1-alpha's TenantService.TenantBarrierUnseal rejects empty key
+		// material for every strategy ("no derived credential fallback"), so
+		// the caller supplies a placeholder.
+		status, body, err := unsealTenantBarrier(ctx, tenantID, bearer, encodedKey("none-strategy-placeholder"))
 		require.NoErrorf(t, err, "unseal(none): network error")
 		assert.Equalf(t, http.StatusNoContent, status,
 			"unseal(none) must return 204; body=%s", body)
