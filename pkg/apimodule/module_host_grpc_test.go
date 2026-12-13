@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
@@ -103,6 +104,7 @@ func TestModule_NodeMountedServices_ContributeTheirPermissions(t *testing.T) {
 		"tenants:create", "tenants:read", "tenants:delete",
 		"audit:query", "audit:read",
 		"permissions:resolve",
+		"policy_documents:read", "policy_documents:write",
 	} {
 		_, ok := set[perm]
 		assert.True(t, ok, "the gRPC registrations must contribute %s", perm)
@@ -214,6 +216,38 @@ func TestModule_ServesTheHostPEPService(t *testing.T) {
 	_, err = iampb.NewPEPServiceClient(startBufconnModule(t, nilPEP)).
 		Check(context.Background(), &iampb.CheckRequest{})
 	assert.Equal(t, codes.Unavailable, status.Code(err), "nil PEP: got %v", err)
+}
+
+// hostPolicyDocsServer stands in for the host-built PolicyDocumentService.
+type hostPolicyDocsServer struct {
+	pb.UnimplementedPolicyDocumentServiceServer
+}
+
+func (hostPolicyDocsServer) GetPolicyDocument(context.Context, *pb.GetPolicyDocumentRequest) (*pb.PolicyDocumentResponse, error) {
+	return &pb.PolicyDocumentResponse{Name: "host-policy-docs"}, nil
+}
+
+func TestModule_ServesTheHostPolicyDocumentService(t *testing.T) {
+	composed := &mocks.MockQuicBaaS{}
+	m, err := NewModule(func() service.QuicBaaS { return composed }, testLogger(t),
+		WithHostGRPCServers(func() (HostGRPCServers, error) {
+			return HostGRPCServers{PolicyDocuments: hostPolicyDocsServer{}}, nil
+		}))
+	require.NoError(t, err)
+
+	resp, err := pb.NewPolicyDocumentServiceClient(startBufconnModule(t, m)).
+		GetPolicyDocument(context.Background(), &pb.GetPolicyDocumentRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, "host-policy-docs", resp.GetName(), "the host's PolicyDocumentService must answer")
+
+	nilDocs, err := NewModule(func() service.QuicBaaS { return composed }, testLogger(t),
+		WithHostGRPCServers(func() (HostGRPCServers, error) {
+			return HostGRPCServers{Session: hostSessionServer{}}, nil
+		}))
+	require.NoError(t, err)
+	_, err = pb.NewPolicyDocumentServiceClient(startBufconnModule(t, nilDocs)).
+		GetPolicyDocument(context.Background(), &pb.GetPolicyDocumentRequest{})
+	assert.Equal(t, codes.Unavailable, status.Code(err), "nil PolicyDocuments: got %v", err)
 }
 
 // TestModule_IAMInviteMethodsArePublic pins that the four IAMService invite
