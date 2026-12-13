@@ -9,7 +9,9 @@ package tenantbarrier
 // TestDynamicSecretsCredentialRoleRefusedWithoutSeal). This node has the
 // credential service, so the end-to-end generate, store, revoke and
 // bad-config cases run here over REST as a tenant admin (dynamic_secrets:* is
-// tenant-only). The same cases run through the CLI on all five transports in
+// tenant-only), each in a tenant whose barrier is initialized (strategy none)
+// and unsealed first, so a generated credential is stored in that tenant's
+// own barrier. The same cases run through the CLI on all five transports in
 // dynamic_secrets_cli_test.go. No test logs a secret value.
 
 import (
@@ -49,7 +51,10 @@ type dynamicLeaseList struct {
 func dynamicTenant(t *testing.T, prefix string) (string, string) {
 	t.Helper()
 	tenantID := fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
-	return tenantID, tenantAdminBearer(t, tenantID)
+	bearer := tenantAdminBearer(t, tenantID)
+	initNoneBarrier(t, tenantID, bearer)
+	assertBarrierStatus(t, dynamicCtx(t), tenantID, bearer, false, true, "none")
+	return tenantID, bearer
 }
 
 func dynamicCtx(t *testing.T) context.Context {
