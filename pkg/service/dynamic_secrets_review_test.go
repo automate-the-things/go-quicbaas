@@ -489,3 +489,45 @@ func TestDynamicSecrets_ListRolesServesARoleRecreatedElsewhere(t *testing.T) {
 	}
 	require.True(t, found)
 }
+
+// ValidateCredentialLease tells a name the service never minted from a
+// generated credential: an ID with neither a credential nor an issuance
+// record answers ErrNotGeneratedCredential, so a credential stored by hand
+// under a dynamic-* name keeps resolving, while a minted credential, active,
+// revoked or still being issued, is always answered on its lease.
+func TestDynamicSecrets_ValidateCredentialLeaseAnswersNeverMinted(t *testing.T) {
+	f := newMaterialFixture(t)
+	bg := context.Background()
+	sys := tenantctx.WithSystem(bg)
+
+	require.ErrorIs(t, f.svc.ValidateCredentialLease(sys, "config"), ErrNotGeneratedCredential,
+		"an ID the service never minted was answered as a generated credential")
+
+	resp, err := f.svc.GenerateCredential(bg, &GenerateCredentialRequest{RoleName: "app-token"})
+	require.NoError(t, err)
+	id := resp.Credential.CredentialID
+	require.NoError(t, f.svc.ValidateCredentialLease(sys, id))
+
+	require.NoError(t, f.svc.leaseManager.RevokeLease(sys, resp.Lease.LeaseID))
+	err = f.svc.ValidateCredentialLease(sys, id)
+	require.Error(t, err, "a credential was valid after its lease was revoked")
+	require.NotErrorIs(t, err, ErrNotGeneratedCredential, "a revoked credential was answered as never minted")
+
+	inner := newDSStore()
+	slow := newStallingPrefixKV(inner, CredentialPrefix)
+	g := newMaterialFixtureOver(t, slow)
+	done := make(chan error, 1)
+	go func() {
+		_, err := g.svc.GenerateCredential(bg, &GenerateCredentialRequest{RoleName: "app-token"})
+		done <- err
+	}()
+	slow.waitStalled(t)
+	minted := mintedNames(g)
+	require.Len(t, minted, 1)
+	pending := strings.TrimPrefix(minted[0], credstore.ReferenceName(""))
+	err = g.svc.ValidateCredentialLease(sys, pending)
+	require.Error(t, err, "an issuance with no lease yet was valid")
+	require.NotErrorIs(t, err, ErrNotGeneratedCredential, "an issuance in flight was answered as never minted")
+	close(slow.release)
+	require.NoError(t, <-done)
+}

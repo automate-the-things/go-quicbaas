@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
@@ -33,12 +34,23 @@ import (
 // dscLeases is a lease validator that accepts only the credentials it holds
 // as active, and records the tenant each check ran in.
 type dscLeases struct {
-	mu      sync.Mutex
-	active  map[string]bool
-	tenants []string
+	mu          sync.Mutex
+	active      map[string]bool
+	neverMinted map[string]bool
+	tenants     []string
 }
 
-func newDSCLeases() *dscLeases { return &dscLeases{active: map[string]bool{}} }
+func newDSCLeases() *dscLeases {
+	return &dscLeases{active: map[string]bool{}, neverMinted: map[string]bool{}}
+}
+
+// markNeverMinted makes id answer service.ErrNotGeneratedCredential, as the
+// service answers for a name it never minted.
+func (l *dscLeases) markNeverMinted(id string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.neverMinted[id] = true
+}
 
 func (l *dscLeases) activate(id string) {
 	l.mu.Lock()
@@ -57,6 +69,9 @@ func (l *dscLeases) ValidateCredentialLease(ctx context.Context, credentialID st
 	defer l.mu.Unlock()
 	tid, _ := tenantctx.Lookup(ctx)
 	l.tenants = append(l.tenants, tid)
+	if l.neverMinted[credentialID] {
+		return service.ErrNotGeneratedCredential
+	}
 	if !l.active[credentialID] {
 		return errors.New("lease expired")
 	}
@@ -327,4 +342,49 @@ func TestQRDBCredentialServicerProxy_ExpiredLeaseRefusesDirectReads(t *testing.T
 
 	srv.publishCredentialServicer(fake)
 	requireDirectReadsFollowTheLease(t, newQRDBCredentialServicerProxy(srv), fake, leases, name)
+}
+
+// A credential stored before the upgrade under a name that only looks
+// generated (credential://dynamic-config) was never minted, so it resolves
+// to its stored value through credential:// and the direct read paths, while
+// a minted credential with an expired lease under the same validator is
+// still refused.
+func TestDynamicSecretCredentials_PreUpgradeStaticDynamicNameResolves(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	leases := newDSCLeases()
+	leases.markNeverMinted("config")
+	srv := &Server{}
+	attachDSCLeases(srv, leases)
+
+	fake := newDSCMapCredentials()
+	static := credstore.ReferenceName("config")
+	require.Equal(t, "dynamic-config", static)
+	require.NoError(t, fake.CredentialStore(ctx, static, []byte("stored")))
+	minted := credstore.ReferenceName("cred-1")
+	require.NoError(t, fake.CredentialStore(ctx, minted, []byte("minted")))
+
+	retrieve := enforceDynamicCredentialLease(srv.dynamicCredentialLeaseValidator, fake.CredentialRetrieve)
+	v, err := retrieve(ctx, static)
+	require.NoError(t, err, "a pre-upgrade credential under a dynamic-* name stopped resolving")
+	require.Equal(t, []byte("stored"), v)
+	registry := qrdbsecret.NewResolverRegistry()
+	registry.Register(qrdbsecret.NewCredentialResolver(retrieve))
+	require.True(t, dscResolvesTo(t, func() (*qrdbsecret.SecretValue, error) {
+		return registry.Resolve(ctx, "credential://dynamic-config")
+	}, "stored"), "credential://dynamic-config did not resolve to its stored value")
+
+	guarded := srv.guardCredentialServicer(fake)
+	v, err = guarded.CredentialRetrieve(ctx, static)
+	require.NoError(t, err)
+	require.Equal(t, []byte("stored"), v)
+	v, err = guarded.CredentialRetrieveVersion(ctx, static, 1)
+	require.NoError(t, err)
+	require.Equal(t, []byte("stored"), v)
+
+	_, err = retrieve(ctx, minted)
+	require.Error(t, err, "a minted credential with an expired lease resolved")
+	_, err = guarded.CredentialRetrieve(ctx, minted)
+	require.Error(t, err, "a minted credential with an expired lease was read directly")
+	_, err = guarded.CredentialRetrieveVersion(ctx, minted, 1)
+	require.Error(t, err, "a minted credential's version was read directly after its lease expired")
 }
