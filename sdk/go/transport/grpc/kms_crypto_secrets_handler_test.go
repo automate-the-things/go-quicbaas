@@ -19,9 +19,10 @@ import (
 
 	"google.golang.org/grpc"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	dekclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	secretsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -61,39 +62,26 @@ func TestKMSCryptoSecretsServiceClassifiers(t *testing.T) {
 // KMS: KeyManagement / DEKManagement fakes
 // =============================================================================
 
-// fakeKeyManagementServer implements the KeyManagement proto service. It
-// records the most recent GenerateKey request so the test can assert the
-// correct proto message was produced from the SDK struct.
+// fakeKeyManagementServer implements the go-xkms xkms.v1 KeystoreService the
+// node serves for KMS keys. It records the most recent GenerateKey request so
+// the test can assert the correct proto message was produced from the SDK
+// struct.
 type fakeKeyManagementServer struct {
-	pb.UnimplementedKeyManagementServer
-	fail        bool
-	lastGenName string
-	lastGenAlg  pb.KeyAlgorithm
+	xkmssdk.ProtoUnimplementedKeystoreServiceServer
+	fail             bool
+	lastGenName      string
+	lastGenAlgorithm string
 }
 
-func (f *fakeKeyManagementServer) GenerateKey(_ context.Context, req *pb.GenerateKeyRequest) (*pb.GenerateKeyResponse, error) {
+func (f *fakeKeyManagementServer) GenerateKey(_ context.Context, req *xkmssdk.ProtoGenerateKeyRequest) (*xkmssdk.ProtoGenerateKeyResponse, error) {
 	if err := failErr(f.fail); err != nil {
 		return nil, err
 	}
-	f.lastGenName = req.Name
-	if req.KeySpec != nil {
-		f.lastGenAlg = req.KeySpec.Algorithm
-	}
-	return &pb.GenerateKeyResponse{
-		Key: &pb.KeyHandle{
-			KeyId:     "key-123",
-			Version:   1,
-			Algorithm: pb.KeyAlgorithm_KEY_ALG_AES_256_GCM,
-			Status:    pb.KeyStatus_KEY_STATUS_ENABLED,
-		},
-		Metadata: &pb.KeyMetadata{
-			KeyId:     "key-123",
-			Name:      req.Name,
-			Algorithm: pb.KeyAlgorithm_KEY_ALG_AES_256_GCM,
-			Status:    pb.KeyStatus_KEY_STATUS_ENABLED,
-			Version:   1,
-		},
-		Timestamp: 1,
+	f.lastGenName = req.GetKeyId()
+	f.lastGenAlgorithm = req.GetAlgorithm()
+	return &xkmssdk.ProtoGenerateKeyResponse{
+		KeyId:   "key-123",
+		KeyType: req.GetKeyType(),
 	}, nil
 }
 
@@ -101,7 +89,7 @@ func newKMSHandlerWithServer(t *testing.T, fail bool) (*kmsHandler, *fakeKeyMana
 	t.Helper()
 	fake := &fakeKeyManagementServer{fail: fail}
 	srv := newHandlerServer(t, func(s *grpc.Server) {
-		pb.RegisterKeyManagementServer(s, fake)
+		xkmssdk.ProtoRegisterKeystoreServiceServer(s, fake)
 	})
 	h, err := newKMSHandler(srv.dial(t))
 	if err != nil {
@@ -111,7 +99,7 @@ func newKMSHandlerWithServer(t *testing.T, fail bool) (*kmsHandler, *fakeKeyMana
 }
 
 func TestKMSHandler_GenerateKey_Success(t *testing.T) {
-	h, fake := newKMSHandlerWithServer(t, false)
+	h, fake := newGenerateRecordingKMSHandler(t)
 
 	resp, err := h.handleRequest(context.Background(), "quicbaas.KMS", "GenerateKey",
 		&kmsclient.GenerateKeyRequest{
@@ -123,13 +111,14 @@ func TestKMSHandler_GenerateKey_Success(t *testing.T) {
 		t.Fatalf("GenerateKey: unexpected error: %v", err)
 	}
 
-	// The handler must hit the KeyManagement proto service, not the generic
-	// fallback. Assert the fake recorded the converted request.
-	if fake.lastGenName != "my-key" {
-		t.Errorf("server saw name %q, want %q", fake.lastGenName, "my-key")
+	// GenerateKey goes to quicbaas.kms.v1 KeyManagement, the path that keeps
+	// the key's description, tags and owner (#2217). Assert the fake
+	// recorded the converted request.
+	if fake.got == nil || fake.got.Name != "my-key" {
+		t.Fatalf("server saw request %+v, want name my-key", fake.got)
 	}
-	if fake.lastGenAlg != pb.KeyAlgorithm_KEY_ALG_AES_256_GCM {
-		t.Errorf("server saw algorithm %v, want AES_256_GCM", fake.lastGenAlg)
+	if fake.got.GetKeySpec().GetAlgorithm() != pb.KeyAlgorithm_KEY_ALG_AES_256_GCM {
+		t.Errorf("server saw algorithm %v, want AES-256-GCM", fake.got.GetKeySpec().GetAlgorithm())
 	}
 
 	// The response must round-trip as the canonical service type the SDK
@@ -138,8 +127,8 @@ func TestKMSHandler_GenerateKey_Success(t *testing.T) {
 	if !ok {
 		t.Fatalf("unexpected response type %T", resp)
 	}
-	if gen.Metadata == nil || gen.Metadata.KeyID != "key-123" {
-		t.Errorf("response metadata = %+v, want KeyID key-123", gen.Metadata)
+	if gen.Metadata == nil || gen.Metadata.KeyID != "key-m" {
+		t.Errorf("response metadata = %+v, want KeyID key-m", gen.Metadata)
 	}
 }
 
@@ -170,39 +159,6 @@ func TestKMSHandler_UnimplementedMethod(t *testing.T) {
 func TestNewKMSHandler_NilConn(t *testing.T) {
 	if _, err := newKMSHandler(nil); err == nil {
 		t.Fatal("expected error wrapping a nil connection")
-	}
-}
-
-// fakeDEKManagementServer implements the DEKManagement proto service.
-type fakeDEKManagementServer struct {
-	pb.UnimplementedDEKManagementServer
-	lastPath string
-}
-
-func (f *fakeDEKManagementServer) CreateDEK(_ context.Context, req *pb.CreateDEKRequest) (*pb.CreateDEKResponse, error) {
-	f.lastPath = req.Path
-	return &pb.CreateDEKResponse{
-		Dek:       &pb.DEKMetadata{Path: req.Path, Version: 1},
-		Timestamp: 1,
-	}, nil
-}
-
-func TestKMSHandler_CreateDEK_Success_ViaDEKService(t *testing.T) {
-	fake := &fakeDEKManagementServer{}
-	srv := newHandlerServer(t, func(s *grpc.Server) {
-		pb.RegisterDEKManagementServer(s, fake)
-	})
-	h, err := newKMSHandler(srv.dial(t))
-	if err != nil {
-		t.Fatalf("newKMSHandler: %v", err)
-	}
-
-	if _, err := h.handleRequest(context.Background(), "quicbaas.DEK", "CreateDEK",
-		&dekclient.CreateDEKRequest{Path: "/dek/a", Algorithm: "AES-256-GCM"}); err != nil {
-		t.Fatalf("CreateDEK: unexpected error: %v", err)
-	}
-	if fake.lastPath != "/dek/a" {
-		t.Errorf("server saw path %q, want %q", fake.lastPath, "/dek/a")
 	}
 }
 

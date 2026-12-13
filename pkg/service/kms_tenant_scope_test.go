@@ -479,40 +479,41 @@ func TestKMSService_GenerateKey_TenantNamePrefixInsideTenant(t *testing.T) {
 // when the test inspects it; cleanup cancels it.
 func startOwnerReencryption(t *testing.T, svc *kmsServiceImpl) {
 	t.Helper()
-	_, err := svc.StartReencryption(tenantctx.WithTenant(context.Background(), scopeOwnerTenant), &StartReencryptionRequest{
-		FromVersion:  1,
-		ToVersion:    2,
-		ThrottleRate: 1,
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		svc.reencryptionState.mu.Lock()
-		defer svc.reencryptionState.mu.Unlock()
-		svc.reencryptionState.cancelFunc()
-	})
+	// StartReencryption refuses every request, so the owner's operation is
+	// placed in the state directly to exercise the tenant scoping of the
+	// progress and cancel verbs.
+	svc.reencryptionState.mu.Lock()
+	defer svc.reencryptionState.mu.Unlock()
+	svc.reencryptionState.tenantID = scopeOwnerTenant
+	svc.reencryptionState.operationID = "reencrypt-owner"
+	svc.reencryptionState.inProgress = true
+	svc.reencryptionState.status = "running"
+	svc.reencryptionState.cancelFunc = func() {}
 }
 
-func TestKMSService_StartReencryption_ListsOnlyTheCallersKeys(t *testing.T) {
+func TestKMSService_StartReencryption_RefusedForEveryTenant(t *testing.T) {
 	cases := []struct {
-		name       string
-		ctx        context.Context
-		wantPrefix string
+		name string
+		ctx  context.Context
 	}{
-		{name: "tenant lists its own keys", ctx: tenantctx.WithTenant(context.Background(), scopeOwnerTenant), wantPrefix: tenantListPrefix(scopeOwnerTenant)},
-		{name: "system scope keeps its reach", ctx: systemTenantCtx(), wantPrefix: ""},
+		{name: "tenant is refused", ctx: tenantctx.WithTenant(context.Background(), scopeOwnerTenant)},
+		{name: "system scope is refused", ctx: systemTenantCtx()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := newTenantScopeKMS(t)
 			mgr := svc.kmsManager.(*mockKMSManager)
-			var gotPrefix string
-			mgr.listKeysFn = func(_ context.Context, prefix string) ([]interface{}, error) {
-				gotPrefix = prefix
+			listCalled := false
+			mgr.listKeysFn = func(_ context.Context, _ string) ([]interface{}, error) {
+				listCalled = true
 				return nil, nil
 			}
-			_, err := svc.StartReencryption(tc.ctx, &StartReencryptionRequest{FromVersion: 1, ToVersion: 2})
-			require.NoError(t, err)
-			require.Equal(t, tc.wantPrefix, gotPrefix)
+			resp, err := svc.StartReencryption(tc.ctx, &StartReencryptionRequest{FromVersion: 1, ToVersion: 2})
+			require.Nil(t, resp)
+			var qbErr *quicbaasErrors.QBError
+			require.True(t, stderrors.As(err, &qbErr), "error %v is not a QBError", err)
+			require.Equal(t, quicbaasErrors.ErrNotImplemented, qbErr.Code)
+			require.False(t, listCalled, "StartReencryption must not list keys")
 		})
 	}
 

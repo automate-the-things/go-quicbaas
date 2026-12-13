@@ -135,6 +135,11 @@ const (
 	// itself, carries no platform-token gate on the legacy listener, and is
 	// therefore Public here too.
 	GroupACMEDirectory
+	// GroupOCIRegistry routes are the OCI distribution API (/v2), mounted at
+	// the router root as the OCI spec places it. The registry authenticates
+	// every request itself (mTLS identity and attestation), so the routes
+	// carry no platform-token gate and are Public here.
+	GroupOCIRegistry
 	// GroupDocs routes serve the embedded API documentation (Swagger UI +
 	// OpenAPI spec), mounted at the router root with no authorization
 	// wrapper.
@@ -177,6 +182,7 @@ var routeGroupMounts = map[RouteGroup]string{
 	GroupOIDCDiscovery:  "/.well-known",
 	GroupOAuth2Core:     "/oauth2",
 	GroupACMEDirectory:  "/acme",
+	GroupOCIRegistry:    "/v2",
 	GroupDocs:           "/docs",
 	GroupUIMount:        "/ui",
 }
@@ -226,6 +232,8 @@ type RouteSpec struct {
 // authorization contract the REST PEP mapper computed for a route the LAST
 // time the freeze was regenerated, before the mapper was deleted (see the
 // package-level provenance comment in routes_permissions_generated.go).
+// Entries guarded by a registered permission are written with permEntry, so
+// their resource and action come from the constant.
 type frozenPermission struct {
 	auth     RouteAuth
 	resource string
@@ -325,6 +333,7 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: "/api/v1/barrier/status", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierStatus }},
 		{Method: "POST", Pattern: "/api/v1/barrier/unseal", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierUnseal }},
 		{Method: "POST", Pattern: "/api/v1/batch/delete", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBatchDelete }},
+		{Method: "POST", Pattern: "/api/v1/batch/execute", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBatchExecute }},
 		{Method: "POST", Pattern: "/api/v1/batch/get", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBatchGet }},
 		{Method: "POST", Pattern: "/api/v1/batch/put", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBatchPut }},
 		{Method: "POST", Pattern: "/api/v1/bootstrap/auto", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBootstrapAuto }},
@@ -578,6 +587,8 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "POST", Pattern: "/api/v1/scheduler/jobs/{id}/resume", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleResumeSchedulerJob }},
 		{Method: "POST", Pattern: "/api/v1/scheduler/jobs/{id}/trigger", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleTriggerSchedulerJob }},
 		{Method: "GET", Pattern: "/api/v1/scheduler/status", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetSchedulerStatus }},
+		{Method: "GET", Pattern: "/api/v1/scheduler/remote-runs", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListRemoteRuns }},
+		{Method: "POST", Pattern: "/api/v1/scheduler/remote-runs/complete", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleCompleteRemoteRun }},
 		{Method: "POST", Pattern: "/api/v1/scheduler/nodes", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleRegisterPlacementNode }},
 		{Method: "GET", Pattern: "/api/v1/scheduler/nodes", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListPlacementNodes }},
 		{Method: "GET", Pattern: "/api/v1/scheduler/nodes/{id}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetPlacementNode }},
@@ -676,6 +687,7 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: "/api/v1/vector/namespaces/{namespace}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetNamespaceInfo }},
 		{Method: "PUT", Pattern: "/api/v1/vector/namespaces/{namespace}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleUpdateNamespace }},
 		{Method: "GET", Pattern: "/api/v1/vector/namespaces/{namespace}/index/progress", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetIndexProgress }},
+		{Method: "GET", Pattern: "/api/v1/vector/index/progress", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetIndexProgress }},
 		{Method: "POST", Pattern: "/api/v1/vector/namespaces/{namespace}/index/rebuild", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleRebuildIndex }},
 		{Method: "POST", Pattern: "/api/v1/vector/namespaces/{namespace}/search/by-id/{id}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleSearchByID }},
 		{Method: "POST", Pattern: "/api/v1/vector/namespaces/{namespace}/search/similar", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleSearchSimilar }},
@@ -881,10 +893,30 @@ func Routes() []RouteSpec {
 	specs = append(specs, oauth2CoreRouteSpecs()...)
 	specs = append(specs, apiAuthPublicRouteSpecs()...)
 	specs = append(specs, acmeDirectoryRouteSpecs()...)
+	specs = append(specs, ociRegistryRouteSpecs()...)
 	specs = append(specs, docsRouteSpecs()...)
 	specs = append(specs, uiMountRouteSpecs()...)
 
 	return specs
+}
+
+// ociRegistryRouteSpecs is the OCI distribution API (/v2) at the router
+// root, with the methods the OCI distribution spec uses. Every route is
+// Public on the platform-token surface: HandleOCIRegistry forwards to the
+// registry handler, which authenticates each request itself (mTLS identity
+// and attestation), and answers 503 UNAVAILABLE while none is set.
+func ociRegistryRouteSpecs() []RouteSpec {
+	oci := func(s *Server) http.HandlerFunc { return s.HandleOCIRegistry }
+	return []RouteSpec{
+		{Method: "GET", Pattern: "/v2", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "HEAD", Pattern: "/v2", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "GET", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "HEAD", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "POST", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "PUT", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "PATCH", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+		{Method: "DELETE", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+	}
 }
 
 // moduleExcludedPathPrefixes lists the Routes() patterns that must NOT be
