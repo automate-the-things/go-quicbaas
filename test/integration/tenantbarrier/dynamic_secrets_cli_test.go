@@ -6,16 +6,23 @@
 // so these cases run here and not on the shared cluster. The same cases run
 // over REST in dynamic_secrets_test.go.
 //
+// Each positive case first initializes its tenant's own barrier (strategy
+// none, which leaves it initialized and unsealed) as the tenant admin of the
+// runner's own session, and checks its status on every transport, so every
+// generation runs against an initialized, unsealed tenant barrier.
+//
 // No assertion message or log line names a generated value: the generate
 // and retrieve commands redact their stdout, and the messages name only IDs.
 package tenantbarrier
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,6 +64,49 @@ func cliCreateRole(t *testing.T, runner *cli.TestRunner, role string, config ...
 	})
 }
 
+// cliInitializedBarriers records the tenants whose barrier cliTenantBarrier
+// initialized: the transport subtests of one test share one tenant, and a
+// barrier is initialized once.
+var cliInitializedBarriers = struct {
+	sync.Mutex
+	tenants map[string]bool
+}{tenants: make(map[string]bool)}
+
+// cliTenantBarrier initializes the barrier of the runner's tenant with the
+// none strategy, once per tenant, as the tenant admin, with a bearer from the
+// session the runner provisioned the tenant with, then checks on this
+// transport that the barrier is initialized and unsealed with strategy none.
+// Call it after the runner's first command, which provisions the tenant, and
+// before the first generation.
+func cliTenantBarrier(t *testing.T, runner *cli.TestRunner) {
+	t.Helper()
+	tenantID := runner.TenantAdminID()
+	require.NotEmptyf(t, tenantID, "%s: the runner acts as a tenant admin", t.Name())
+
+	ctx, cancel := context.WithTimeout(context.Background(), restTimeout)
+	defer cancel()
+	bearer, err := runner.TenantAdminBearer(ctx)
+	require.NoErrorf(t, err, "%s: tenant-admin bearer of tenant %s", t.Name(), tenantID)
+	require.NotEmptyf(t, bearer, "%s: tenant-admin bearer of tenant %s is not empty", t.Name(), tenantID)
+
+	func() {
+		cliInitializedBarriers.Lock()
+		defer cliInitializedBarriers.Unlock()
+		if cliInitializedBarriers.tenants[tenantID] {
+			return
+		}
+		initNoneBarrier(t, tenantID, bearer)
+		cliInitializedBarriers.tenants[tenantID] = true
+		t.Cleanup(func() {
+			cliInitializedBarriers.Lock()
+			delete(cliInitializedBarriers.tenants, tenantID)
+			cliInitializedBarriers.Unlock()
+		})
+	}()
+
+	assertBarrierStatus(t, ctx, tenantID, bearer, false, true, "none")
+}
+
 // cliGenerate generates a credential from role through the CLI and checks
 // that it has an ID, a lease, a value and its credential:// reference.
 func cliGenerate(t *testing.T, runner *cli.TestRunner, role string) cliCredential {
@@ -95,6 +145,7 @@ func TestDynamicSecretsCLI_CredentialGenerate(t *testing.T) {
 		func(t *testing.T, runner *cli.TestRunner) {
 			role := cli.UniqueKey("dsc-gen")
 			cliCreateRole(t, runner, role)
+			cliTenantBarrier(t, runner)
 
 			first := cliGenerate(t, runner, role)
 			second := cliGenerate(t, runner, role)
@@ -118,6 +169,7 @@ func TestDynamicSecretsCLI_CredentialHexConfig(t *testing.T) {
 		func(t *testing.T, runner *cli.TestRunner) {
 			role := cli.UniqueKey("dsc-hex")
 			cliCreateRole(t, runner, role, "length=48", "encoding=hex")
+			cliTenantBarrier(t, runner)
 
 			c := cliGenerate(t, runner, role)
 			require.Equalf(t, 96, len(c.Value), "%s: 48 bytes of credential %s hex-encode to 96 characters", t.Name(), c.ID)
@@ -132,6 +184,7 @@ func TestDynamicSecretsCLI_CredentialLivesInStoreUntilRevoked(t *testing.T) {
 		func(t *testing.T, runner *cli.TestRunner) {
 			role := cli.UniqueKey("dsc-store")
 			cliCreateRole(t, runner, role)
+			cliTenantBarrier(t, runner)
 
 			c := cliGenerate(t, runner, role)
 			name := "dynamic-" + c.ID
