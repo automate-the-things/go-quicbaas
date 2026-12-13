@@ -170,7 +170,7 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	// Writes go to the first container, which serves them through the Raft leader; a Put
 	// that returns nil is a write the cluster acknowledged.
 	pollUntil(t, clusterSettleTimeout, "cluster has a leader before the writes",
-		func(ctx context.Context) (bool, error) { return clusterHasLeader(members[0])(ctx) == nil, nil })
+		func(ctx context.Context) (bool, error) { return shardHasLeader(members[0])(ctx) == nil, nil })
 	// Every cluster member must be a container this test crashes: a member it
 	// leaves running keeps a live copy and would mask lost writes on the others.
 	pollUntil(t, clusterSettleTimeout, "every cluster member is a named container",
@@ -243,7 +243,7 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 
 	for n, member := range members {
 		pollUntil(t, sigkillRecoveryTimeout, fmt.Sprintf("node %d sees a leader after SIGKILL", n+1),
-			func(ctx context.Context) (bool, error) { return clusterHasLeader(member)(ctx) == nil, nil })
+			func(ctx context.Context) (bool, error) { return shardHasLeader(member)(ctx) == nil, nil })
 	}
 
 	for n, client := range clients {

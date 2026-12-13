@@ -25,22 +25,16 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // systemAdminRPCs is the set of cluster RPCs whose permission go-qrdb
-// registers for the system tenant only (add_member, remove_member,
-// start_shard and the rebalance verbs). The system admin calls these; every
-// other RPC of a cluster connection is called as the tenant operator, whose
-// Operator role holds the entity verbs and admin:status.
-var systemAdminRPCs = map[string]struct{}{
-	pb.QuicBaaS_AddNode_FullMethodName:              {},
-	pb.QuicBaaS_RemoveNode_FullMethodName:           {},
-	pb.QuicBaaS_CreateShard_FullMethodName:          {},
-	pb.QuicBaaS_RebalanceCluster_FullMethodName:     {},
-	pb.QuicBaaS_GetRebalanceProgress_FullMethodName: {},
-}
+// registers for the system tenant only, keyed by full method name. The
+// QuicBaaS RPCs that needed it (add node, remove node, create shard and the
+// rebalance verbs) went with QuicBaaS's own cluster service, so the set is
+// empty; every RPC of a cluster connection is called as the tenant operator,
+// whose Operator role holds the entity verbs and admin:status.
+var systemAdminRPCs = map[string]struct{}{}
 
 // systemAdminRoutes is systemAdminRPCs for REST: the method and the first
 // four path segments of each route the system admin calls.
