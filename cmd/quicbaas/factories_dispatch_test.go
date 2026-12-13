@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
@@ -247,8 +247,8 @@ func TestMCPKMSClient_KMSGenerateKey_AllBranches(t *testing.T) {
 	t.Run("WithSymmetricAlgorithm", func(t *testing.T) {
 		c := &mcpKMSClient{sdk: newTestSDKClient(keyResp, nil)}
 		resp, err := c.KMSGenerateKey(ctx, &service.GenerateKeyRequest{
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 		})
 		require.NoError(t, err)
@@ -259,7 +259,7 @@ func TestMCPKMSClient_KMSGenerateKey_AllBranches(t *testing.T) {
 	t.Run("WithKeyAlgorithm", func(t *testing.T) {
 		c := &mcpKMSClient{sdk: newTestSDKClient(keyResp, nil)}
 		resp, err := c.KMSGenerateKey(ctx, &service.GenerateKeyRequest{
-			KeyAttributes: &kctypes.KeyAttributes{
+			KeyAttributes: &xkmssdk.KeyAttributes{
 				KeyAlgorithm: x509.RSA,
 			},
 		})
@@ -370,8 +370,8 @@ func TestMCPKMSClient_KMSImportKey_AllBranches(t *testing.T) {
 			WrappingKeyID: "wrapper-1",
 			Name:          "imported",
 			Description:   "An imported key",
-			KeyAttributes: &kctypes.KeyAttributes{
-				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			KeyAttributes: &xkmssdk.KeyAttributes{
+				SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			},
 		})
 		require.NoError(t, err)
@@ -382,7 +382,7 @@ func TestMCPKMSClient_KMSImportKey_AllBranches(t *testing.T) {
 		c := &mcpKMSClient{sdk: newTestSDKClient(importResp, nil)}
 		resp, err := c.KMSImportKey(ctx, &service.ImportKeyRequest{
 			KeyMaterial: []byte("key-data"),
-			KeyAttributes: &kctypes.KeyAttributes{
+			KeyAttributes: &xkmssdk.KeyAttributes{
 				KeyAlgorithm: x509.RSA,
 			},
 		})
