@@ -16,8 +16,7 @@
 package cluster
 
 import (
-	"io"
-	"net/http"
+	"context"
 	"testing"
 	"time"
 
@@ -28,25 +27,24 @@ import (
 
 // TestClusterCrossNodeToken proves that every node signs and verifies with
 // one replicated key (pkg/server/iam_init.go): a bearer issued at the first
-// node is accepted, as is, by a protected REST call at the second node.
+// node is accepted, as is, by a protected call at the second node. The call
+// is go-qrdb's membership read, which needs admin:status.
 func TestClusterCrossNodeToken(t *testing.T) {
-	endpoints := helpers.GetRESTEndpoints()
-	require.GreaterOrEqual(t, len(endpoints), 2,
+	rest := helpers.GetRESTEndpoints()
+	nodes := helpers.GetClusterEndpoints()
+	require.GreaterOrEqual(t, len(rest), 2,
 		"cross-node token verification needs at least two REST endpoints")
+	require.GreaterOrEqual(t, len(nodes), 2,
+		"cross-node token verification needs at least two node endpoints")
 
-	// Issued at endpoints[0]: the helpers log in at the first REST endpoint.
-	bearer := helpers.TenantOperatorBearer(t)
-	require.NotEmpty(t, bearer)
+	// OperatorClient logs in at the first REST endpoint, so the bearer is
+	// issued at the first node and presented, unchanged, to the second.
+	client := helpers.OperatorClient(t, nodes[1])
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
-		endpoints[1]+"/api/v1/cluster/status", nil)
-	require.NoError(t, err)
-	req.Header.Set("Authorization", "Bearer "+bearer)
-
-	resp, err := helpers.NewHTTPClient(30 * time.Second).Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	require.Equal(t, http.StatusOK, resp.StatusCode,
-		"node %s refused a bearer issued at node %s: %s", endpoints[1], endpoints[0], body)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	view, err := helpers.ShardView(ctx, client, 1)
+	require.NoError(t, err,
+		"node %s refused a bearer issued at node %s", nodes[1], rest[0])
+	require.NotEmpty(t, view.Members, "node %s returned no shard members", nodes[1])
 }

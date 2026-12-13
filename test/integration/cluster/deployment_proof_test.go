@@ -49,6 +49,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -83,13 +84,11 @@ type dpState struct {
 	operatorKeyPath  string
 }
 
-// dpStatusView is the part of GET /api/v1/cluster/status these tests read.
-type dpStatusView struct {
-	Members []uint64 `json:"members"`
-	Shards  []struct {
-		ShardID  uint64 `json:"shard_id"`
-		LeaderID uint64 `json:"leader_id"`
-	} `json:"shards"`
+// dpShard is the platform shard's members and leader (0 for none) as one
+// node reports them through go-qrdb's membership service.
+type dpShard struct {
+	members []uint64
+	leader  uint64
 }
 
 // dpVersionView is the part of GET /api/v1/version these tests read, with the
@@ -131,13 +130,13 @@ func TestDeploymentProof_OneBuildFormsAndServes(t *testing.T) {
 
 	// Formation: three distinct members and one agreed leader among them.
 	// Every node lists members 1, 2 and 3 (the compose QUICBAAS_RAFT_NODE_ID
-	// values); the status's own node_id is not the responding node's.
+	// values).
 	ids := []uint64{1, 2, 3}
-	statusClient := newTenantOperatorRESTClient(t, deploymentProofRequestTimeout)
+	members := dpOperatorClients(t, urls)
 	for _, url := range urls {
-		status, err := dpStatus(t.Context(), statusClient, url)
-		require.NoError(t, err, "cluster status of %s", url)
-		require.ElementsMatch(t, ids, status.Members, "node %s does not list the three members", url)
+		shard, err := dpPlatformShard(t.Context(), members[url])
+		require.NoError(t, err, "platform shard membership of %s", url)
+		require.ElementsMatch(t, ids, shard.members, "node %s does not list the three members", url)
 	}
 	formed, _ := dpWaitForLeader(t, urls, 0)
 	require.Contains(t, ids, formed, "the leader must be one of the three nodes")
@@ -271,13 +270,47 @@ func dpGetJSON(ctx context.Context, client *http.Client, url string, out any) er
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-// dpStatus reads GET /api/v1/cluster/status from one node.
-func dpStatus(ctx context.Context, client *http.Client, url string) (*dpStatusView, error) {
-	var status dpStatusView
-	if err := dpGetJSON(ctx, client, url+"/api/v1/cluster/status", &status); err != nil {
+// dpPlatformShard reads the platform shard's members and leader through
+// go-qrdb's membership service, on the node the client is connected to.
+func dpPlatformShard(ctx context.Context, client quicbaas.Client) (*dpShard, error) {
+	view, err := helpers.ShardView(ctx, client, shards.PlatformShardID)
+	if err != nil {
 		return nil, err
 	}
-	return &status, nil
+	shard := &dpShard{members: make([]uint64, 0, len(view.Members))}
+	for _, member := range view.Members {
+		id, err := strconv.ParseUint(member.ID, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("member ID %q: %w", member.ID, err)
+		}
+		shard.members = append(shard.members, id)
+	}
+	if view.LeaderID != "" {
+		if shard.leader, err = strconv.ParseUint(view.LeaderID, 10, 64); err != nil {
+			return nil, fmt.Errorf("leader ID %q: %w", view.LeaderID, err)
+		}
+	}
+	return shard, nil
+}
+
+// dpOperatorClients opens one SDK client per node URL as the tenant
+// operator, whose Operator role holds admin:status, the permission
+// membership reads need. Node N's URL is QUICBAAS_NODE<N>_URL and its SDK
+// endpoint is the Nth of helpers.GetClusterEndpoints. Each client logs in at
+// its own node, so a stopped node 1 does not stop the others' logins.
+func dpOperatorClients(t *testing.T, urls []string) map[string]quicbaas.Client {
+	t.Helper()
+	endpoints := helpers.GetClusterEndpoints()
+	clients := make(map[string]quicbaas.Client, len(urls))
+	for i, url := range dpNodeURLs(t) {
+		for _, want := range urls {
+			if want == url {
+				require.Less(t, i, len(endpoints), "no SDK endpoint for node %s", url)
+				clients[url] = helpers.OperatorClientAt(t, endpoints[i], url)
+			}
+		}
+	}
+	return clients
 }
 
 // dpVersion reads GET /api/v1/version from one node.
@@ -294,24 +327,17 @@ func dpVersion(ctx context.Context, url string) (*dpVersionView, error) {
 // returns the leader's ID and the URL of the node reporting that ID as its own.
 func dpWaitForLeader(t *testing.T, urls []string, former uint64) (leaderID uint64, leaderURL string) {
 	t.Helper()
-	// The node ID in /api/v1/cluster/status is not the responding node's, so
-	// the leader's URL comes from the compose mapping, never from that field.
+	// The leader's URL comes from the compose mapping of node IDs to URLs.
 	ids := dpNodeIDs(t)
-	// /api/v1/cluster/status needs admin:status, which the tenant operator holds.
-	client := newTenantOperatorRESTClient(t, deploymentProofRequestTimeout)
+	members := dpOperatorClients(t, urls)
 	pollUntil(t, 90*time.Second, "agreed platform-shard leader", func(ctx context.Context) (bool, error) {
 		var agreed uint64
 		for _, url := range urls {
-			status, err := dpStatus(ctx, client, url)
+			shard, err := dpPlatformShard(ctx, members[url])
 			if err != nil {
 				return false, err
 			}
-			var id uint64
-			for _, shard := range status.Shards {
-				if shard.ShardID == shards.PlatformShardID {
-					id = shard.LeaderID
-				}
-			}
+			id := shard.leader
 			if id == 0 || id == former || (agreed != 0 && id != agreed) {
 				return false, nil
 			}
