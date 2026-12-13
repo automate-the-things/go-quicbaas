@@ -765,6 +765,7 @@ func (eb *EncryptedBackend) ListVersions(ctx context.Context, path string) ([]*V
 			CreatedBy: entry.CreatedBy,
 			Deleted:   entry.Deleted,
 			DeletedAt: entry.DeletedAt,
+			Pruned:    entry.isPrunedTombstone(),
 		}
 	}
 

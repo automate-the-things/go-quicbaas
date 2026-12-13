@@ -413,6 +413,7 @@ func (mb *MemoryBackend) ListVersions(ctx context.Context, path string) ([]*Vers
 			CreatedBy: entry.CreatedBy,
 			Deleted:   entry.Deleted,
 			DeletedAt: entry.DeletedAt,
+			Pruned:    isMemoryTombstone(entry),
 		}
 	}
 

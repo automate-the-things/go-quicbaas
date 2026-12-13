@@ -262,7 +262,9 @@ The write is conditional on the version the scan read
 between the read and the write wins, and the rotation stores nothing. A policy
 enabled without a `rotation_next` (the MCP tool declares none) gets its first
 deadline one interval out; an enabled policy with no deadline at all is due on
-the next scan, which schedules one.
+the next scan, which schedules one. The job runs no custom rotation function:
+`SetRotationPolicy` refuses a policy that names a `rotation_lambda`
+(InvalidInput) rather than store one it would not perform.
 
 It is a system job, so a cluster performs each due rotation exactly once. A
 secret that cannot be read (deleted or disabled) is not rotated; a failed

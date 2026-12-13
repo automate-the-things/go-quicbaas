@@ -828,6 +828,7 @@ func (b *KVBackend) ListVersions(ctx context.Context, path string) ([]*VersionMe
 			CreatedAt: entry.CreatedAt,
 			CreatedBy: entry.CreatedBy,
 			Deleted:   entry.Destroyed || entry.Pruned,
+			Pruned:    entry.Pruned,
 		}
 		if entry.DeletedAt != nil {
 			vm.DeletedAt = entry.DeletedAt

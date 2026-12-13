@@ -134,6 +134,34 @@ func TestSecretsService_PrunedVersionIsNotFound(t *testing.T) {
 	}
 }
 
+// TestSecretsService_ListSecretVersionsOmitsPrunedVersions: with MaxVersions
+// 1 every older version is pruned, the earliest kept only as the backend's
+// creation-time tombstone; the public list carries the live version alone,
+// on all three backends.
+func TestSecretsService_ListSecretVersionsOmitsPrunedVersions(t *testing.T) {
+	for name, b := range prunedSecretBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			svc := newSecretsService(newPrunedSecretsManager(t, b), newMockLogger())
+			ctx := tenantctx.WithSystem(context.Background())
+
+			_, err := svc.StoreSecret(ctx, &StoreSecretRequest{SecretID: "db-password", Name: "db-password", Data: []byte("one")})
+			require.NoError(t, err)
+			for _, v := range []string{"two", "three"} {
+				_, err = svc.RotateSecret(ctx, &RotateSecretRequest{SecretID: "db-password", NewData: []byte(v)})
+				require.NoError(t, err)
+			}
+
+			resp, err := svc.ListSecretVersions(ctx, &ListSecretVersionsRequest{SecretID: "db-password"})
+			require.NoError(t, err)
+			got := make([]uint64, 0, len(resp.Versions))
+			for _, v := range resp.Versions {
+				got = append(got, v.Version)
+			}
+			require.Equal(t, []uint64{3}, got, "only the live version is listed")
+		})
+	}
+}
+
 func TestSecretsService_VersionedReadPrunedBeforeHistoryIsNotFound(t *testing.T) {
 	for name, b := range prunedSecretBackends(t) {
 		t.Run(name, func(t *testing.T) {

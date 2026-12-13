@@ -210,6 +210,12 @@ type VersionMetadata struct {
 
 	// DeletedAt is when this version was destroyed (nil if not destroyed).
 	DeletedAt *time.Time
+
+	// Pruned marks a version retention removed: a backend keeps the
+	// earliest one as a creation-time tombstone (Deleted, no payload) for
+	// timestamp calculations only. It is never a read or rollback target,
+	// so the service leaves it out of the public version list.
+	Pruned bool
 }
 
 // Common errors returned by Backend implementations.

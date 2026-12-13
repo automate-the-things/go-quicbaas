@@ -627,6 +627,7 @@ func (m *Manager) ListVersions(ctx context.Context, path string) ([]*interfaces.
 			CreatedBy: v.CreatedBy,
 			Deleted:   v.Deleted,
 			DeletedAt: v.DeletedAt,
+			Pruned:    v.Pruned,
 		}
 	}
 
