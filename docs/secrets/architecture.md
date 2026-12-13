@@ -248,8 +248,7 @@ their own and take read / write of the policy sub-resource on the same family.
 (`rotation_enabled`, `rotation_interval`, `rotation_next`,
 `rotation_retain_versions`). The `secrets.rotation` scheduler system job
 (`pkg/scheduler/handlers/secrets_rotation.go`, `pkg/service/secrets_rotation.go`)
-performs it: every scan interval (`Config.SecretsRotationScanInterval`, default
-5 minutes, a whole number of seconds) the job lists every tenant's secrets and,
+performs it: every 5 minutes (an internal cadence, not a configuration setting) the job lists every tenant's secrets and,
 for each enabled policy whose `rotation_next` has passed:
 
 - writes the current value as a new version, under the owning tenant's context
