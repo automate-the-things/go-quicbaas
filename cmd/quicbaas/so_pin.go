@@ -37,8 +37,9 @@ import (
 )
 
 const (
-	// barrierSOPINEnv names the environment variable that carries the SO
-	// PIN when --so-pin-stdin is not used.
+	// barrierSOPINEnv names the second environment variable that carries
+	// the SO PIN when --so-pin-stdin is not used; soPINEnv, read first,
+	// wins when both are set.
 	barrierSOPINEnv = "QUICBAAS_BARRIER_SO_PIN"
 
 	// soPINFlag is the argv flag of the SO PIN. Only the init ceremony
@@ -58,8 +59,10 @@ const (
 
   --so-pin-stdin       standard input (preferred: it keeps the PIN out of
                        the process list and shell history)
+  ` + soPINEnv + `
   ` + barrierSOPINEnv + `
-                       environment variable
+                       environment variables, in that order: the first
+                       one set wins
 
 There is no argv form of the PIN: a PIN on the command line is visible in
 'ps' and the shell history (#226).`
@@ -72,7 +75,8 @@ func addSOPINFlags(cmd *cobra.Command) {
 }
 
 // resolveSOPIN returns the SO PIN from the first source that supplies one:
-// --so-pin-stdin, then QUICBAAS_BARRIER_SO_PIN. It returns a nil buffer
+// --so-pin-stdin, then QUICBAAS_SO_PIN, then QUICBAAS_BARRIER_SO_PIN (the
+// order soPINInput gives the other barrier verbs). It returns a nil buffer
 // when neither does; whether a PIN is needed is the server's call, made
 // against its PIN backend.
 func resolveSOPIN(cmd *cobra.Command, op string) (*secure.Buffer, error) {
@@ -85,8 +89,10 @@ func resolveSOPIN(cmd *cobra.Command, op string) (*secure.Buffer, error) {
 	if fromStdin {
 		return readSOPIN(cmd.InOrStdin(), op, passphraseReadTimeout())
 	}
-	if fromEnv := os.Getenv(barrierSOPINEnv); fromEnv != "" {
-		return protectExposedPassphrase(fromEnv, op)
+	for _, env := range soPINInput(nil).envs {
+		if fromEnv := os.Getenv(env); fromEnv != "" {
+			return protectExposedPassphrase(fromEnv, op)
+		}
 	}
 	return nil, nil
 }
@@ -98,8 +104,8 @@ func readSOPIN(r io.Reader, op string, limit time.Duration) (*secure.Buffer, err
 	br, cleanup, err := boundedReader(r, time.Now().Add(limit))
 	if err != nil {
 		return nil, errors.Wrapf(err, errors.ErrInvalidInput, op,
-			"--%s cannot be bounded by a timeout on %s; supply the SO PIN in %s",
-			soPINStdinFlag, runtime.GOOS, barrierSOPINEnv)
+			"--%s cannot be bounded by a timeout on %s; supply the SO PIN in %s or %s",
+			soPINStdinFlag, runtime.GOOS, soPINEnv, barrierSOPINEnv)
 	}
 	defer cleanup()
 	return readPassphraseLimited(br, op)
