@@ -361,6 +361,44 @@ func TestQRDBRAG_EmbeddedBindsSDKTenant(t *testing.T) {
 	srv.tmu.Unlock()
 }
 
+// A client built WithTenant runs every verb as that tenant when the call's
+// context binds none, and a context binding still wins.
+func TestQRDBRAG_EmbeddedUsesClientTenant(t *testing.T) {
+	srv := &tenantRAGServicer{tenants: map[string]string{}}
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: stubKVService{}, Admin: stubAdminService{}, RAG: srv})
+	require.NoError(t, WithTenant("rag1672-tenant-d")(c.opts))
+	t.Cleanup(func() { _ = c.Close() })
+
+	rc, err := QRDBRAG(c)
+	require.NoError(t, err)
+	call := func(ctx context.Context) {
+		t.Helper()
+		_, err := rc.RAGIngestDocument(ctx, &QRDBRAGIngestRequest{DocumentID: "d", Text: "hello", Namespace: "ns"})
+		require.NoError(t, err)
+		_, err = rc.RAGQuery(ctx, &QRDBRAGQueryRequest{Query: "q", Namespace: "ns", TopK: 1})
+		require.NoError(t, err)
+		_, err = rc.RAGDeleteDocument(ctx, &QRDBRAGDeleteDocumentRequest{DocumentID: "d", Namespace: "ns"})
+		require.NoError(t, err)
+		_, err = rc.RAGListDocuments(ctx, &QRDBRAGListDocumentsRequest{Namespace: "ns"})
+		require.NoError(t, err)
+	}
+	verbs := []string{"ingest", "query", "delete", "list"}
+
+	call(context.Background())
+	srv.tmu.Lock()
+	for _, verb := range verbs {
+		assert.Equal(t, "rag1672-tenant-d", srv.tenants[verb], verb)
+	}
+	srv.tmu.Unlock()
+
+	call(qbtransport.ContextWithTenant(context.Background(), "rag1672-tenant-b"))
+	srv.tmu.Lock()
+	for _, verb := range verbs {
+		assert.Equal(t, "rag1672-tenant-b", srv.tenants[verb], verb)
+	}
+	srv.tmu.Unlock()
+}
+
 // ragAdapterTransport is a quicbaas transport with its own go-qrdb RAG adapter.
 type ragAdapterTransport struct {
 	Transport
