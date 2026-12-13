@@ -463,7 +463,7 @@ func TestQuicBaaS_SecretsRotationJobRotatesADuePolicy(t *testing.T) {
 	svc := createTestService(t, func(b *serviceBuilder) {
 		b.config.EnableScheduler = true
 		b.config.SchedulerTickInterval = 10 * time.Millisecond
-		b.config.SecretsRotationScanInterval = time.Second
+		b.secretsRotationScanInterval = time.Second
 		b.kvStoreProvider = func(_ uint64) interface{} { return schedulerKV }
 		b.secretsManager = mgr
 	})

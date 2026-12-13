@@ -579,7 +579,7 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			// so a bad value leaves no running scheduler behind a failed
 			// construction.
 			if b.secretsManager != nil {
-				if _, err := schedulerhandlers.SecretsRotationJob(b.config.SecretsRotationScanInterval); err != nil {
+				if _, err := schedulerhandlers.SecretsRotationJob(b.secretsRotationScanInterval); err != nil {
 					return nil, err
 				}
 			}
@@ -627,7 +627,7 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			// Rotation policies are performed by a scheduler system job,
 			// so a cluster rotates each due secret exactly once.
 			if engine, ok := svc.schedulerEngine.(*scheduler.SchedulerEngine); ok && engine != nil {
-				if err := registerSecretsRotation(engine, secretsImpl, b.config.SecretsRotationScanInterval); err != nil {
+				if err := registerSecretsRotation(engine, secretsImpl, b.secretsRotationScanInterval); err != nil {
 					// The scheduler is already running and Build returns no
 					// handle to close: stop it here, or its polling goroutine
 					// and persisted jobs outlive the failed construction.

@@ -1977,17 +1977,17 @@ func TestNewQuicBaaS_BadSecretsRotationIntervalFailsBeforeTheSchedulerStarts(t *
 	kvStore := &covMockKVStore{}
 	builder := &serviceBuilder{
 		config: &ServiceConfig{
-			NodeID:                      1,
-			Version:                     "1.0.0",
-			RequestTimeout:              5 * time.Second,
-			MaxConcurrentRequests:       100,
-			EnableScheduler:             true,
-			SecretsRotationScanInterval: 500 * time.Millisecond,
+			NodeID:                1,
+			Version:               "1.0.0",
+			RequestTimeout:        5 * time.Second,
+			MaxConcurrentRequests: 100,
+			EnableScheduler:       true,
 		},
-		raftNode:       &mockRaftNode{},
-		logger:         createTestLogger(t),
-		secretsManager: &covMockSecretsManager{},
-		qrdbClient:     newSvcBoostMockQRDBProvider(nil, nil),
+		secretsRotationScanInterval: 500 * time.Millisecond,
+		raftNode:                    &mockRaftNode{},
+		logger:                      createTestLogger(t),
+		secretsManager:              &covMockSecretsManager{},
+		qrdbClient:                  newSvcBoostMockQRDBProvider(nil, nil),
 		kvStoreProvider: func(_ uint64) interface{} {
 			return kvStore
 		},
