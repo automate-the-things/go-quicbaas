@@ -2393,6 +2393,7 @@ func (s *Server) startService() error {
 	if err := s.attachPromptService(svc); err != nil {
 		return err
 	}
+	s.attachPolicyDocumentService(svc)
 
 	// Tenant barrier lifecycle is owned by the qrdb node's TenantServicer.
 	// When the qrdb node is initialized (initStandaloneQRDBNode/initClusteredQRDBNode),
@@ -2713,6 +2714,9 @@ func (s *Server) startGRPCServer() error {
 
 	// Register Ollama service (no-op when rag build tag is not set)
 	s.registerOllamaService(grpcServer)
+
+	// Register RAG service (no-op when rag build tag is not set)
+	s.registerRAGService(grpcServer)
 
 	// Register CertificateService (CA) gRPC handlers. They live on the same
 	// *grpcapi.Server that backs QuicBaaS and delegate to service.Certificate()
