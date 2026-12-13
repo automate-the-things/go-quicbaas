@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -240,4 +241,43 @@ func TestRoleBinding_WholeRecordStore(t *testing.T) {
 	got, err = store.ListUserRoleBindings(ctx, rbTenant, user.ID)
 	require.NoError(t, err)
 	assert.Empty(t, got)
+}
+
+// TestRoleBinding_RoleOfAnotherTenantIsRefused_QRDBRoleStorage drives the
+// production role adapter, which looks a role up by its global ID: a role
+// that exists only in tenant2 must not be bindable in the user's tenant,
+// through either the single add or the bulk update, and nothing is written.
+func TestRoleBinding_RoleOfAnotherTenantIsRefused_QRDBRoleStorage(t *testing.T) {
+	ctx := context.Background()
+	users := &fieldRecordingUserStorage{mockUserStorage: newMockUserStorage()}
+	fc := &fakeRoleClient{getResp: &qrdbtransport.Role{ID: "other-role", Name: "other", TenantID: "tenant2"}}
+	store := NewIdentityStore(IdentityStoreOptions{
+		UserStorage: users,
+		RoleStorage: NewQRDBRoleStorage(&fakeRoleResolver{client: fc}),
+		Tenants:     &mockIdentityTenantManager{},
+	})
+	user, err := store.CreateUser(ctx, rbTenant, CreateUserOptions{Email: "xt@example.com", Username: "xtuser"})
+	require.NoError(t, err)
+	users.writes = nil
+
+	err = store.AddUserRoleBinding(ctx, rbTenant, user.ID, qrdbsdk.RoleBinding{RoleID: "other-role"})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrRoleNotFound), "want ErrRoleNotFound, got %v", err)
+	assert.Equal(t, "other-role", fc.gotGet)
+
+	bindings := []qrdbsdk.RoleBinding{{RoleID: "other-role"}}
+	_, err = store.UpdateUser(ctx, rbTenant, user.ID, UpdateUserOptions{RoleBindings: &bindings})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrRoleNotFound), "want ErrRoleNotFound, got %v", err)
+
+	assert.Empty(t, users.writes)
+	got, err := store.ListUserRoleBindings(ctx, rbTenant, user.ID)
+	require.NoError(t, err)
+	assert.Empty(t, got)
+
+	// The same role named in its own tenant is accepted.
+	require.NoError(t, store.AddUserRoleBinding(ctx, rbTenant, user.ID, qrdbsdk.RoleBinding{RoleID: "other-role", TenantID: "tenant2"}))
+	got, err = store.ListUserRoleBindings(ctx, rbTenant, user.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []qrdbsdk.RoleBinding{{RoleID: "other-role", TenantID: "tenant2"}}, got)
 }
