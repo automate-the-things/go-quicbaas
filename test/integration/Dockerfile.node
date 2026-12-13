@@ -82,7 +82,9 @@ COPY test/integration/node-entrypoint.sh /usr/local/bin/node-entrypoint.sh
 RUN chmod +x /usr/local/bin/quicbaasd /usr/local/bin/quicbaas /usr/local/bin/node-entrypoint.sh
 
 # The node config is tracked, so it is baked in rather than bind-mounted.
-COPY test/integration/quicbaas.yaml /etc/quicbaas/quicbaas.yaml
+# NODE_CONFIG picks another tracked config, such as the seal harness's.
+ARG NODE_CONFIG=test/integration/quicbaas.yaml
+COPY ${NODE_CONFIG} /etc/quicbaas/quicbaas.yaml
 
 ENV QUICBAAS_LOG_LEVEL=info \
     QUICBAAS_LOG_FORMAT=json \

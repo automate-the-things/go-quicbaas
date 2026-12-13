@@ -113,6 +113,8 @@ services:
       dockerfile: test/integration/Dockerfile.node
       args:
         BUILD_TAGS: "${BUILD_TAGS:-local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio}"
+        # The seal-enabled config is baked into the image: a CI runner's Docker daemon cannot see the checkout to bind-mount it.
+        NODE_CONFIG: test/integration/quicbaas-tenantbarrier.yaml
       secrets:
         - gomodauth
     hostname: test-node1
@@ -128,7 +130,6 @@ services:
       - QUICBAAS_SEAL_PASSPHRASE=tenantbarrier-integration-test-passphrase
     volumes:
       - tenantbarrier-data:/data
-      - ./quicbaas-tenantbarrier.yaml:/etc/quicbaas/quicbaas.yaml:ro
       - ./certs:/etc/quicbaas/certs:ro
       # Unix socket directory, shared with the test container for the CLI's Unix transport.
       - tenantbarrier-sockets:/var/run/quicbaas
