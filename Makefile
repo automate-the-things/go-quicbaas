@@ -2029,7 +2029,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	fleet-enrollment fleet-runtime forge-gitea forge-github iam init kms lifecycle login mcp merge-result messaging \
 	multiprotocol observability orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
-	seal-hardware secrets secrets-resolver server session-attach signalbridge \
+	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
 	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
 	workerimage
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
@@ -2081,6 +2081,7 @@ FEATURE_PATHS_seal-hardware     := test/integration/seal/
 FEATURE_PATHS_secrets           := test/integration/secrets/
 FEATURE_PATHS_secrets-resolver  := test/integration/secrets-resolver/
 FEATURE_PATHS_server            := test/integration/server/
+FEATURE_PATHS_services          := test/integration/services/
 FEATURE_PATHS_session-attach    := test/integration/session_attach/
 FEATURE_PATHS_signalbridge      := test/integration/signalbridge/ pkg/signalbridge/
 FEATURE_PATHS_standalone        := test/integration/standalone/
@@ -5220,11 +5221,19 @@ test-ollama-coverage: ## Run Ollama tests with coverage report
 # =============================================================================
 
 .PHONY: test-rag
-test-rag: ## Run RAG unit tests (pkg/rag + REST handlers)
+# pkg/rag/watcher and the REST and MCP RAG handlers build only under the rag,
+# rest and mcp tags, so every line passes TEST_TAGS: untagged, go test compiled
+# the !rag stub and skipped them all (#2067).
+test-rag: ## Run RAG unit tests (pkg/rag + REST, MCP, gRPC and embedded transports)
 	@echo "$(BLUE)Running RAG unit tests...$(NC)"
-	go test -v -race -count=1 ./pkg/rag/...
-	go test -v -race -count=1 -run "TestHandleRAG" ./pkg/api/rest/...
-	go test -v -race -count=1 -run "TestRAG" ./pkg/api/mcp/...
+	go test -v -race -count=1 -tags '$(TEST_TAGS)' ./pkg/rag/...
+	go test -v -race -count=1 -tags '$(TEST_TAGS)' -run "TestHandleRAG" ./pkg/api/rest/...
+	go test -v -race -count=1 -tags '$(TEST_TAGS)' -run "TestRAG|TestHandleRAGQuery_|TestExecuteRAGQuery_|TestExecuteRAGBuildContext_" ./pkg/api/mcp/...
+	go test -v -race -count=1 -tags '$(TEST_TAGS)' -run "TestRAG" ./pkg/api/grpc/
+	go test -v -race -count=1 -tags '$(TEST_TAGS)' -run "TestRegisterRAGService" ./pkg/server/
+	# The embedded RAG routes build only under the rag tag (#1611).
+	cd sdk/go && CGO_ENABLED=1 go test -v -race -count=1 -tags rag -run "TestEmbeddedRAG" ./transport/embedded/
+	cd sdk/go && CGO_ENABLED=1 go test -v -race -count=1 -tags rag -run "TestRAGHandler_RoundTrip" ./transport/grpc/
 	@echo "$(GREEN)✓ RAG unit tests passed$(NC)"
 
 .PHONY: test-rag-coverage
@@ -5661,6 +5670,10 @@ bench-registry: ## Run service registry benchmarks
 integration-test-registry: ## Run service registry CLI integration tests (all transports, in the devcontainer)
 	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestServiceRegistry ./test/integration/cli/..."
 
+.PHONY: integration-test-services
+integration-test-services: ## Run service plane integration tests (a real node started WithServicePlane, in the devcontainer)
+	@$(MAKE) integration-test QUICBAAS_TEST_FILTER="./test/integration/services/..."
+
 .PHONY: test-attestation
 test-attestation: ## Run attestation Verifier unit tests (service, every transport, SDK, CLI)
 	@echo "$(BLUE)Running attestation unit tests...$(NC)"
@@ -5724,6 +5737,8 @@ test-sdk-go: ## Run Go SDK unit tests (excludes integration tests)
 	@echo "$(BLUE)Running Go SDK unit tests...$(NC)"
 	@cd sdk/go || exit 1; $(call go_packages,./...,/test/); \
 	CGO_ENABLED=1 $(TEST_CPU_ENV) go test -v -race -count=1 $(TEST_CPU_FLAGS) $$pkgs
+	@# go-qrdb builds its RAG client only under qrdb_vector, so the re-export of it (qrdb_rag.go and the REST and MCP adapters, #1672) needs a tagged pass.
+	cd sdk/go && CGO_ENABLED=1 $(TEST_CPU_ENV) go test -race -count=1 $(TEST_CPU_FLAGS) -tags qrdb_vector -run 'QRDBRAG' . ./transport/rest/ ./transport/mcp/
 	@echo "$(GREEN)✓ Go SDK unit tests passed$(NC)"
 
 .PHONY: test-sdk-go-coverage
