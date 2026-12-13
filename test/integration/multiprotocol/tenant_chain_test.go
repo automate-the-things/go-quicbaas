@@ -16,6 +16,7 @@
 package multiprotocol
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,14 @@ import (
 // --tenant flag. The runner puts its tenant admin's own --tenant before
 // c.Args and the CLI keeps the last occurrence, so the call goes out as the
 // runner's tenant admin naming tenantID.
+// refusedForbidden reports whether out carries the forbidden error code. The
+// SDK's typed errors print it as FORBIDDEN; the CLI's gRPC secrets client (on
+// the gRPC and Unix transports) returns go-qrdb's QRDBError, which prints the
+// same code as "<op>: forbidden: <message>".
+func refusedForbidden(out string) bool {
+	return strings.Contains(out, "FORBIDDEN") || strings.Contains(out, "grpc: forbidden: ")
+}
+
 func asTenant(c cli.CommandDef, tenantID string) cli.CommandDef {
 	c.Name = c.Name + " as " + tenantID
 	c.Args = append([]string{"--tenant", tenantID}, c.Args...)
@@ -124,7 +133,7 @@ func TestCrossTenantRefusal_EveryTransport(t *testing.T) {
 					cross := asTenant(f.get(key), tenantA)
 					stdout, stderr, err = runOther(f.operator, cross)
 					require.Error(t, err, "[%s] %s was not refused: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
-					require.Contains(t, stdout+stderr, "FORBIDDEN", "[%s] %s: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
+					require.True(t, refusedForbidden(stdout+stderr), "[%s] %s was not refused with the forbidden code: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
 					require.NotContains(t, stdout+stderr, value, "[%s] %s leaked tenant A's value: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
 
 					// (c) Tenant B's admin or, for a family that needs it, tenant
@@ -132,7 +141,7 @@ func TestCrossTenantRefusal_EveryTransport(t *testing.T) {
 					cross = asTenant(f.put(key, cli.UniqueKey("intruder")), tenantA)
 					stdout, stderr, err = runOther(f.operator, cross)
 					require.Error(t, err, "[%s] %s was not refused: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
-					require.Contains(t, stdout+stderr, "FORBIDDEN", "[%s] %s: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
+					require.True(t, refusedForbidden(stdout+stderr), "[%s] %s was not refused with the forbidden code: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
 
 					// (d) Tenant A's value is unchanged.
 					stdout, stderr, err = runOwner(f.operator, get)
