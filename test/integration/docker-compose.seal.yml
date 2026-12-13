@@ -108,7 +108,7 @@ services:
   # a CI runner's Docker daemon cannot see the checkout's paths.
   tenantbarrier-certs-init:
     # The tenantbarrier-test image: one build, one tag.
-    image: quicbaas-tenantbarrier-test:local
+    image: ${TENANTBARRIER_TEST_IMAGE:-quicbaas-tenantbarrier-test:local}
     pull_policy: never
     user: "0:0"
     working_dir: /workspace/go-quicbaas
@@ -176,7 +176,7 @@ services:
       secrets:
         - gomodauth
     # Tagged so tenantbarrier-certs-init runs the same image.
-    image: quicbaas-tenantbarrier-test:local
+    image: ${TENANTBARRIER_TEST_IMAGE:-quicbaas-tenantbarrier-test:local}
     hostname: tenantbarrier-test
     user: "0:0"
     mem_limit: 4g
