@@ -82,8 +82,9 @@ func (a *qrdbScopedAuthorizer) take() []string {
 
 // qrdbUnixDataMethods is every qrdb.v1.QRDBService data RPC the platform
 // serves on the Unix socket under its authorization gate. The tests check it
-// against the methods the gate actually guards, so a method served but
-// missing here, or listed but no longer served, fails them.
+// against the data RPCs the service descriptor declares, so a method declared
+// but neither listed here nor named unsupported, or listed but no longer
+// declared, fails them.
 var qrdbUnixDataMethods = []string{
 	"Put", "PutIfAbsent", "CompareAndSwap", "Get", "Delete", "CompareAndDelete", "List", "Scan",
 	"PutWithLease", "GetRevision", "GetAtRevision", "Range", "Compact", "CurrentRevision", "RestoreToRevision",
@@ -220,9 +221,11 @@ func TestServer_QRDBServiceOnUnixSocket_GrantsOnlyTheProtoPermission(t *testing.
 
 // TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC proves every data RPC
 // the Unix socket serves is under the platform's authorization gate with the
-// permission go-qrdb declares for it: the methods the gate guards are exactly
-// qrdbUnixDataMethods, a token without the permission is refused, and a token
-// holding only that permission gets past the gate.
+// permission go-qrdb declares for it: every QRDBService method whose declared
+// permission names a data resource is either unsupported and refused, or in
+// qrdbUnixDataMethods and refused to a token without the permission after the
+// gate asks for exactly that permission; a token holding only that permission
+// gets past the gate.
 func TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC(t *testing.T) {
 	authz := &qrdbScopedAuthorizer{grants: map[string]map[string]bool{"tok-none": {}}, tenants: map[string]string{}}
 	ctx, _, sock := qrdbUnixAuthedDataSocket(t, authz, "acme")
@@ -233,10 +236,16 @@ func TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC(t *testing.T) {
 		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok)
 	}
 
-	// The data RPCs are the methods whose declared permission names a data
-	// resource; the gate guards a method when it asks the validator for it.
+	// The data RPCs are derived from the service descriptor, independently of
+	// what the gate does: every method whose declared permission names a data
+	// resource. Each is either served, and listed in qrdbUnixDataMethods, or
+	// unsupported on the socket and listed here; an unsupported method is
+	// refused without the validator being asked.
 	dataResources := []string{"kv", "mvcc", "transaction", "batch", "index", "collections"}
-	var guarded []string
+	unsupported := []string{
+		"SQLQuery", // the gate maps no SQL RPC, so it default-denies it
+	}
+	var expected []string
 	authz.take()
 	for _, m := range qrdbServiceMethods(t) {
 		perm, _ := proto.GetExtension(qrdbServiceMethod(t, m).Options(), qrdbv1.E_Permission).(string)
@@ -244,15 +253,24 @@ func TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC(t *testing.T) {
 		if !slices.Contains(dataResources, resource) {
 			continue
 		}
-		_ = qrdbInvoke(as("tok-none"), t, conn, m)
-		if len(authz.take()) > 0 {
-			guarded = append(guarded, m)
+		err := qrdbInvoke(as("tok-none"), t, conn, m)
+		require.Equal(t, codes.PermissionDenied, status.Code(err), "%s with a token holding nothing: %v", m, err)
+		asked := authz.take()
+		if slices.Contains(unsupported, m) {
+			require.Empty(t, asked, "unsupported %s is refused without asking the validator", m)
+			continue
 		}
+		require.Equal(t, []string{perm}, asked, "%s asks the validator for its declared permission", m)
+		expected = append(expected, m)
 	}
-	slices.Sort(guarded)
+	for _, m := range unsupported {
+		_, err := protoregistry.GlobalFiles.FindDescriptorByName(protoreflect.FullName("qrdb.v1.QRDBService." + m))
+		require.NoError(t, err, "unsupported %s is a QRDBService method", m)
+	}
+	slices.Sort(expected)
 	listed := slices.Clone(qrdbUnixDataMethods)
 	slices.Sort(listed)
-	require.Equal(t, listed, guarded, "the data RPCs the gate guards on the Unix socket")
+	require.Equal(t, listed, expected, "the data RPCs the Unix socket serves under the gate")
 
 	for _, m := range qrdbUnixDataMethods {
 		t.Run(m, func(t *testing.T) {
