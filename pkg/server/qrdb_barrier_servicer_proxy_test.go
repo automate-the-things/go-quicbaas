@@ -479,13 +479,16 @@ func loopbackTLSConfigs(t *testing.T) (*tls.Config, *tls.Config) {
 		t.Fatalf("generate key: %v", err)
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "qrdb-barrier-gate-test"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "qrdb-barrier-gate-test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		// localhost, as the server's own certificate names it
+		// (server_cert_sans.go): gRPC verifies a unix:// target against it.
+		DNSNames:              []string{"localhost"},
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 	}

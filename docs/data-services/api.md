@@ -57,6 +57,12 @@ in-process client), exactly one is told `true`, every other is told `false`,
 and the key holds the winner's value. `CompareAndSwap` and
 `CompareAndDelete` are decided the same way.
 
+Over a Unix socket with TLS (`WithUnix` and `WithTLSConfig`), `QRDBData()`
+dials gRPC's `unix://` target, whose TLS name is `localhost`: the client
+checks the server's certificate against `localhost`, which the server's
+certificate always names. A certificate that does not name it is not
+refused at once: each call waits until its timeout (`WithTimeout`) ends it.
+
 ### `quicbaas.KV` — SDK package `sdk/go/client/kv`
 
 Dedicated transport handlers: rest=yes, grpc=yes, mcp=no; embedded routes registered: 6; MCP tools registered server-side: 0.
