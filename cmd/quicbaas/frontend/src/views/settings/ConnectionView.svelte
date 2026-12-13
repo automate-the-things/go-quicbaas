@@ -14,11 +14,13 @@
 -->
 
 <!--
-  ConnectionView shows, read-only, the transport and daemon address this UI's
-  SDK client uses. The UI always talks to the daemon that serves it, so the
-  address is the page's origin. Only REST works in a browser today, so the
-  other transports are listed but disabled. Under Wails the transport is
-  'wails'.
+  ConnectionView shows the transport and daemon address this UI's SDK client
+  uses, and lets the user switch to another daemon. In a browser the address
+  is the page's origin: the session this page holds was issued by that daemon
+  and its bearer never goes to another origin, so switching loads the web UI
+  the other daemon serves (which runs its own login). Only REST works in a
+  browser today, so the other transports are listed but disabled. Under Wails
+  the transport is 'wails' (in-process) and there is no address to change.
 -->
 <script lang="ts">
   import PageHeader from '../../components/core/PageHeader.svelte';
@@ -26,6 +28,14 @@
   import { Settings } from 'lucide-svelte';
   import { connectionStore } from '../../stores/connection.svelte.ts';
   import { activeConnection } from '../../stores/sdkClient.ts';
+  import { parseDaemonAddress, daemonUIURL } from '../../lib/daemonAddress.ts';
+
+  interface Props {
+    /** Loads the given URL; replaced in tests. */
+    navigateTo?: (url: string) => void;
+  }
+
+  let { navigateTo = (url: string) => { window.location.assign(url); } }: Props = $props();
 
   const UNAVAILABLE = 'not available in the browser yet';
   const BROWSER_STUBS = ['grpc-web', 'quic', 'mcp'];
@@ -34,6 +44,34 @@
 
   const active = activeConnection();
   const isWails = active.transport === 'wails';
+
+  let transport = $state(active.transport);
+  let address = $state(active.address);
+  let error = $state('');
+  let notice = $state('');
+
+  function onSwitch(e: SubmitEvent): void {
+    e.preventDefault();
+    error = '';
+    notice = '';
+    const parsed = parseDaemonAddress(address);
+    if (!parsed.ok) {
+      error = parsed.error;
+      return;
+    }
+    if (parsed.origin === active.address) {
+      notice = 'This UI is already connected to that daemon.';
+      return;
+    }
+    navigateTo(daemonUIURL(parsed.origin));
+  }
+
+  function onReset(): void {
+    address = active.address;
+    transport = active.transport;
+    error = '';
+    notice = '';
+  }
 </script>
 
 <div class="p-6 space-y-6">
@@ -59,22 +97,52 @@
     </div>
   </div>
 
-  <div class="card bg-base-200 shadow-sm">
+  <form class="card bg-base-200 shadow-sm" data-testid="connection-form" onsubmit={onSwitch}>
     <div class="card-body py-4 gap-4">
+      <h2 class="card-title text-base">Change</h2>
       <label class="form-control w-full max-w-lg">
         <span class="label-text mb-1">Transport</span>
-        <select id="connection-transport" class="select select-bordered select-sm" disabled>
+        <select id="connection-transport" class="select select-bordered select-sm" bind:value={transport} disabled={isWails}>
           {#if isWails}
-            <option value="wails" selected>wails</option>
+            <option value="wails">wails</option>
           {:else}
-            <option value="rest" selected>rest</option>
+            <option value="rest">rest</option>
             {#each BROWSER_STUBS as t (t)}
               <option value={t} disabled>{t} ({UNAVAILABLE})</option>
             {/each}
           {/if}
         </select>
       </label>
-      <p class="text-xs text-base-content/60" data-testid="connection-note">This UI talks to the daemon that serves it.</p>
+      {#if !isWails}
+        <label class="form-control w-full max-w-lg">
+          <span class="label-text mb-1">Daemon address</span>
+          <input
+            id="connection-address"
+            class="input input-bordered input-sm font-mono"
+            type="text"
+            autocomplete="url"
+            placeholder="https://quicbaas.example:8443"
+            bind:value={address}
+            aria-invalid={error !== ''}
+            aria-describedby="connection-note"
+          />
+        </label>
+        {#if error}
+          <p class="text-sm text-error" role="alert" data-testid="connection-error">{error}</p>
+        {/if}
+        {#if notice}
+          <p class="text-sm text-info" role="status" data-testid="connection-notice">{notice}</p>
+        {/if}
+        <div class="flex gap-2">
+          <button type="submit" class="btn btn-primary btn-sm">Switch</button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick={onReset}>Reset</button>
+        </div>
+        <p id="connection-note" class="text-xs text-base-content/60" data-testid="connection-note">
+          Switching opens the web UI of the daemon at that address; you sign in there. This session stays with the daemon that issued it.
+        </p>
+      {:else}
+        <p id="connection-note" class="text-xs text-base-content/60" data-testid="connection-note">The desktop app talks to its daemon in-process.</p>
+      {/if}
     </div>
-  </div>
+  </form>
 </div>
