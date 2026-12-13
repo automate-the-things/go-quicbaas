@@ -136,15 +136,14 @@ func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 				// it is routed (refuseUnresolvedCredentialTenant), and a
 				// generated credential is read only while its lease is
 				// active (enforceDynamicCredentialLease).
+				// The barrier registry and system credential service are
+				// read from the node on every call, as the generator reads
+				// them, so a graph replacement never leaves reads on the
+				// store it replaced.
 				reg.Register(qrdbsecret.NewCredentialResolver(
 					refuseUnresolvedCredentialTenant(enforceDynamicCredentialLease(
 						s.dynamicCredentialLeaseValidator,
-						qrdbsecret.NewTenantScopedCredentialRetrieve(
-							br,
-							svcs.Credential,
-							credentialTenant,
-							slog.Default(),
-						),
+						s.currentCredentialRetrieve,
 					)),
 				))
 			} else {
@@ -179,4 +178,23 @@ func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 // returned to obtain a fully-populated registry.
 func (s *Server) GetSecretRegistry() *qrdbsecret.ResolverRegistry {
 	return s.secretRegistry
+}
+
+// currentCredentialRetrieve reads name through the node's barrier registry
+// and system credential service as they are at the time of the call.
+func (s *Server) currentCredentialRetrieve(ctx context.Context, name string) ([]byte, error) {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil, qrdbsecret.ErrNilSystemCredentialService
+	}
+	svcs := node.Services()
+	if svcs == nil || svcs.Credential == nil {
+		return nil, qrdbsecret.ErrNilSystemCredentialService
+	}
+	return qrdbsecret.NewTenantScopedCredentialRetrieve(
+		node.BarrierRegistry(),
+		svcs.Credential,
+		credentialTenant,
+		slog.Default(),
+	)(ctx, name)
 }
