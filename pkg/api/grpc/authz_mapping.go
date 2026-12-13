@@ -60,6 +60,7 @@ var brokerServiceDescs = []grpc.ServiceDesc{
 	pb.OrchestratorService_ServiceDesc,
 	pb.SDLCService_ServiceDesc,
 	pb.AgentCatalogService_ServiceDesc,
+	pb.PolicyDocumentService_ServiceDesc,
 	pb.MessagingService_ServiceDesc,
 	pb.SchedulerService_ServiceDesc,
 	pb.ParameterStore_ServiceDesc,
@@ -1100,6 +1101,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.agents.v1.AgentCatalogService/UpdateAgentPool": {"agents", "write"},
 	"/quicbaas.agents.v1.AgentCatalogService/DeleteAgentPool": {"agents", "write"},
 
+	// ---- quicbaas.policydocs.v1.PolicyDocumentService ----
+	// A tenant's signed policy documents, mirroring the REST rules for
+	// /api/v1/policy-documents/{kind}/{name} and the MCP policy_documents tools.
+	"/quicbaas.policydocs.v1.PolicyDocumentService/PutPolicyDocument": {"policy_documents", "write"},
+	"/quicbaas.policydocs.v1.PolicyDocumentService/GetPolicyDocument": {"policy_documents", "read"},
+
 	// ---- quicbaas.sdlc.v1.SDLCService ----
 	// The SDLC module's verbs, mirroring the REST rules for the binding,
 	// delivery and forges routes and the MCP sdlc_* tools. ListForges is
@@ -1242,6 +1249,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.ollama.v1.OllamaService/Embed":          {"ollama", "embed"},
 	"/quicbaas.ollama.v1.OllamaService/EmbedBatch":     {"ollama", "embed"},
 	"/quicbaas.ollama.v1.OllamaService/EmbedWithModel": {"ollama", "embed"},
+
+	// ---- quicbaas.rag.v1.RAGService ----
+	// rag:query, as REST /api/v1/rag/{query,context} and the MCP RAG tools
+	// require (#1611: one RAG service on every transport).
+	"/quicbaas.rag.v1.RAGService/Query":        {"rag", "query"},
+	"/quicbaas.rag.v1.RAGService/BuildContext": {"rag", "query"},
 
 	// ---- quicbaas.embedding.v1.EmbeddingService ----
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGenerate":           {"embedding", "embed"},
@@ -1450,6 +1463,16 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/UpdateDocument":    {"collections", "update"},
 	"/qrdb.v1.QRDBService/DeleteDocument":    {"collections", "delete"},
 	"/qrdb.v1.QRDBService/ListDocuments":     {"collections", "list"},
+
+	// ---- qrdb.v1.QRDBService: RAG ----
+	// Served on the Unix socket with the in-process RAG servicer. Each entry
+	// is the permission qrdb.proto declares in the method's
+	// (qrdb.v1.permission) option, and the one REST requires for the same
+	// verb (pkg/api/rest/testdata/route_permissions_rag.golden).
+	"/qrdb.v1.QRDBService/RAGIngestDocument": {"rag", "ingest"},
+	"/qrdb.v1.QRDBService/RAGQuery":          {"rag", "query"},
+	"/qrdb.v1.QRDBService/RAGDeleteDocument": {"rag", "delete_document"},
+	"/qrdb.v1.QRDBService/RAGListDocuments":  {"rag", "list_documents"},
 
 	// ---- qrdb.v1.UserAuthFactorService (user-login factor surface) ----
 	// Registered as a separate proto service by qrdbsdk.RegisterGRPCService
