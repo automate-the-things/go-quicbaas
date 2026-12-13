@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
 // mcpPolicyDocs is a documents.Servicer that records the tenant it was
@@ -163,4 +165,43 @@ func TestPolicyDocumentTools_ServiceErrorsPassThrough(t *testing.T) {
 	ctx := tenantctx.WithTenant(context.Background(), "acme")
 	_, err := r.executePolicyDocumentTool(ctx, policyDocumentsPutTool, map[string]interface{}{"kind": "admission", "name": "x", "spec": map[string]interface{}{}})
 	assert.ErrorIs(t, err, policy.ErrStaleVersion)
+}
+
+// TestPolicyDocumentTools_ErrorsAreClassified pins that a policy refusal
+// leaves the tool handler with its MCP class, not as an internal failure: a
+// caller can tell a document to create from a stale write, a bad request or
+// an outage to retry.
+func TestPolicyDocumentTools_ErrorsAreClassified(t *testing.T) {
+	cases := []struct {
+		err  error
+		code int
+	}{
+		{policy.ErrNotFound, mcptransport.MCPResourceNotFound},
+		{policy.ErrStaleVersion, mcptransport.MCPPreconditionFailed},
+		{policy.ErrInvalidSpec, mcptransport.MCPInvalidInput},
+		{policy.ErrUnknownKind, mcptransport.MCPInvalidInput},
+		{policy.ErrWrongTenant, mcptransport.MCPPermissionDenied},
+		{documents.ErrUnavailable, mcptransport.MCPServiceUnavailable},
+	}
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	for _, tc := range cases {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			r := policyDocsRegistry(t, &mcpPolicyDocs{err: fmt.Errorf("wrapped: %w", tc.err)})
+			_, err := r.executePolicyDocumentTool(ctx, policyDocumentsGetTool, map[string]interface{}{"kind": "intake", "name": "x"})
+			require.Error(t, err)
+			result := ToolErrorResult(nil, policyDocumentsGetTool, err)
+			toolErr, ok := result.StructuredContent.(mcptransport.ToolError)
+			require.True(t, ok, "structured content %T", result.StructuredContent)
+			assert.Equal(t, tc.code, toolErr.Code)
+			assert.NotEqual(t, mcptransport.JSONRPCInternalError, toolErr.Code)
+		})
+	}
+	// The unavailable service, wired as nil, is classified the same way.
+	_, err := policyDocsRegistry(t, nil).executePolicyDocumentTool(ctx, policyDocumentsGetTool, map[string]interface{}{"kind": "intake", "name": "x"})
+	toolErr := ToolErrorResult(nil, policyDocumentsGetTool, err).StructuredContent.(mcptransport.ToolError)
+	assert.Equal(t, mcptransport.MCPServiceUnavailable, toolErr.Code)
+	// A version that is not a whole number is a bad request.
+	_, err = policyDocsRegistry(t, &mcpPolicyDocs{}).executePolicyDocumentTool(ctx, policyDocumentsPutTool, map[string]interface{}{"kind": "intake", "name": "x", "version": -1.0, "spec": map[string]interface{}{}})
+	toolErr = ToolErrorResult(nil, policyDocumentsPutTool, err).StructuredContent.(mcptransport.ToolError)
+	assert.Equal(t, mcptransport.MCPInvalidInput, toolErr.Code)
 }

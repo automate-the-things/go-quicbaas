@@ -18,7 +18,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"math"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
@@ -47,10 +47,10 @@ func (e *PolicyDocumentServiceUnavailableError) Unwrap() error {
 
 // errPolicyDocumentVersion is answered for a version that is not a
 // non-negative whole number.
-var errPolicyDocumentVersion = errors.New("policy documents: version must be a non-negative integer")
+var errPolicyDocumentVersion = fmt.Errorf("%w: policy documents: version must be a non-negative integer", policy.ErrInvalidDoc)
 
 // errPolicyDocumentSpec is answered for a spec that is not a JSON object.
-var errPolicyDocumentSpec = errors.New("policy documents: spec must be a JSON object")
+var errPolicyDocumentSpec = fmt.Errorf("%w: policy documents: spec must be a JSON object", policy.ErrInvalidSpec)
 
 func policyDocumentToolSchema(required []string, properties map[string]interface{}) map[string]interface{} {
 	properties["tenant_id"] = map[string]interface{}{"type": "string", "description": "Tenant whose documents to act on; only the caller's own tenant is allowed. Optional."}
