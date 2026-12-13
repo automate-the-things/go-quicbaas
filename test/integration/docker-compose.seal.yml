@@ -104,6 +104,20 @@ services:
 
   # Per-tenant barrier lane (make integration-test-tenantbarrier): a seal-enabled single-node daemon, since the shared cluster has no seal section.
 
+  # Per-run mTLS and PIV material from QuicBaaS's own CA, written to a named volume, never bind-mounted:
+  # a CI runner's Docker daemon cannot see the checkout's paths.
+  tenantbarrier-certs-init:
+    # The tenantbarrier-test image: one build, one tag.
+    image: quicbaas-tenantbarrier-test:local
+    pull_policy: never
+    user: "0:0"
+    working_dir: /workspace/go-quicbaas
+    command: ["go", "run", "./test/integration/certfixture/cmd", "/etc/quicbaas/certs"]
+    volumes:
+      - tenantbarrier-certs:/etc/quicbaas/certs
+    networks:
+      - seal-test-network
+
   # Seal-enabled single-node quicbaasd under test.
   tenantbarrier-node:
     build:
@@ -130,13 +144,16 @@ services:
       - QUICBAAS_SEAL_PASSPHRASE=tenantbarrier-integration-test-passphrase
     volumes:
       - tenantbarrier-data:/data
-      - ./certs:/etc/quicbaas/certs:ro
+      - tenantbarrier-certs:/etc/quicbaas/certs:ro
       # Unix socket directory, shared with the test container for the CLI's Unix transport.
       - tenantbarrier-sockets:/var/run/quicbaas
     # Standalone mode, no Raft.
     command: ["/usr/local/bin/quicbaasd", "start", "--config", "/etc/quicbaas/quicbaas.yaml", "--data-dir", "/data"]
     networks:
       - seal-test-network
+    depends_on:
+      tenantbarrier-certs-init:
+        condition: service_completed_successfully
     healthcheck:
       # Readiness, including the seal auto-unseal, so the runner never races the barrier.
       test: ["CMD", "curl", "-ksf", "https://localhost:8080/api/v1/health/ready"]
@@ -158,6 +175,8 @@ services:
         BUILD_TAGS: "${BUILD_TAGS:-local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio}"
       secrets:
         - gomodauth
+    # Tagged so tenantbarrier-certs-init runs the same image.
+    image: quicbaas-tenantbarrier-test:local
     hostname: tenantbarrier-test
     user: "0:0"
     mem_limit: 4g
@@ -183,13 +202,15 @@ services:
       - QUICBAAS_UNIX_SOCKET=/var/run/quicbaas/node1.sock
     volumes:
       # PIV and mTLS fixture bundle, with the fixture CA under ca-keystore/.
-      - ./certs:/etc/quicbaas/certs
+      - tenantbarrier-certs:/etc/quicbaas/certs
       # The node's Unix socket directory.
       - tenantbarrier-sockets:/var/run/quicbaas
     working_dir: /workspace/go-quicbaas
     networks:
       - seal-test-network
     depends_on:
+      tenantbarrier-certs-init:
+        condition: service_completed_successfully
       tenantbarrier-node:
         condition: service_healthy
     command: >
@@ -207,6 +228,7 @@ networks:
 volumes:
   tenantbarrier-data:
   tenantbarrier-sockets:
+  tenantbarrier-certs:
 
 # Module fetch credentials for the image builds.
 secrets:
