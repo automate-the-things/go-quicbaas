@@ -674,16 +674,11 @@ Data migration operations for QuicBaaS.
 
 ### Overview
 
-Commands for managing data migration between storage systems with support for verification, rate limiting, and progress tracking.
+Commands for moving keys between key prefixes of the one datastore, the embedded go-qrdb node, with support for verification, rate limiting, and progress tracking. The CLI builds no store of its own: it reads and writes the node's KV through the SDK's `QRDBData()` (gRPC or Unix socket).
 
 #### Storage URLs
 
-Storage URLs use the format: `scheme://path`
-
-Supported schemes:
-- `pebble://path/to/storage` - PebbleDB storage
-- `memory://` - In-memory storage
-- `file://path/to/storage` - File-based storage (using pebble)
+Storage URLs use the format: `qrdb://<key prefix>`. The prefix is stripped from source keys and prepended to destination keys; `qrdb://` alone is the whole default database. Any other scheme (`memory://`, `pebble://`, `file://`) is refused: it would be a second store beside the node.
 
 ### Commands
 
@@ -711,27 +706,27 @@ quicbaas migrate start --source <url> --dest <url>
 
 ```bash
 # Basic migration
-quicbaas migrate start --source pebble://./data/old --dest pebble://./data/new
+quicbaas migrate start --source qrdb://app/v1/ --dest qrdb://app/v2/
 
 # Migration with verification and rate limiting
 quicbaas migrate start \
-  --source pebble://./data/old \
-  --dest pebble://./data/new \
+  --source qrdb://app/v1/ \
+  --dest qrdb://app/v2/ \
   --verify \
   --rate-limit 10240 \
   --batch-size 1000
 
 # Migration with automatic source deletion
 quicbaas migrate start \
-  --source pebble://./data/old \
-  --dest pebble://./data/new \
+  --source qrdb://app/v1/ \
+  --dest qrdb://app/v2/ \
   --verify \
   --delete-source
 
 # Follow migration progress
 quicbaas migrate start \
-  --source pebble://./data/old \
-  --dest pebble://./data/new \
+  --source qrdb://app/v1/ \
+  --dest qrdb://app/v2/ \
   --follow
 ```
 

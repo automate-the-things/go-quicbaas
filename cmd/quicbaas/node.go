@@ -338,8 +338,9 @@ func getNodeManager() (*NodeReplacementManager, error) {
 		return currentNodeManager, nil
 	}
 
-	// Create storage backend
-	storage, err := createStorageFromURL("memory://")
+	// Node replacement state lives on the one datastore, the embedded
+	// go-qrdb node, under its own key prefix.
+	storage, err := createStorageFromURL(nodeStoreScheme + "://" + nodeReplacementKeyPrefix)
 	if err != nil {
 		return nil, api.NewOperationFailedError("create storage", err)
 	}

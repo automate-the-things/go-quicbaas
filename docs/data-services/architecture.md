@@ -9,6 +9,16 @@ This document provides a deep dive into the GenericDAO architecture, implementat
 
 The DAO (Data Access Object) layer provides a type-safe abstraction over QuicBaaS's key-value storage, enabling CRUD operations and pagination without requiring direct KVStore interaction.
 
+## One datastore
+
+Every store QuicBaaS composes is the embedded go-qrdb node. The CLI opens no
+store of its own: `quicbaas cache warm`, `quicbaas migrate start` and the node
+replacement manager read and write the node's KV through the SDK's
+`QRDBData()` (`cmd/quicbaas/node_store.go`), with keys under a prefix
+(`qrdb://<key prefix>`). No non-test code imports QuicBaaS's own in-memory or
+file stores (`pkg/storage/memory`, `pkg/storage/file`);
+`TestOneDatastore_NoSecondStoreInTheComposition` holds it.
+
 ## Architecture Layers
 
 ```

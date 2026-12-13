@@ -16,11 +16,9 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"os"
-	"sort"
 	"strings"
 	"time"
 
@@ -30,8 +28,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/storage"
-	"github.com/jeremyhahn/go-quicbaas/pkg/storage/memory"
 )
 
 var (
@@ -683,143 +679,17 @@ func initializeCacheWarmerDependencies() (*cache.CacheManager, cache.StorageRead
 	return cacheManager, storageReader, cleanup, nil
 }
 
-// openStorageForWarming opens the storage for cache warming operations.
-// Uses in-memory storage as the default backend, wrapped with an adapter
-// that implements the cache.StorageReader interface.
+// openStorageForWarming opens the store cache warming reads: the embedded
+// go-qrdb node's KV, the one datastore, reached through the SDK's
+// QRDBData(). The CLI builds no store of its own.
 func openStorageForWarming() (cache.StorageReader, error) {
 	if cfg == nil {
 		return nil, errors.Newf(errors.ErrConfiguration, "cache warm", "configuration not initialized")
 	}
 
-	// Use in-memory storage for cache warming
-	memStorage := memory.New(log)
-	return &memoryStorageReaderAdapter{storage: memStorage}, nil
-}
-
-// memoryStorageReaderAdapter adapts MemoryStorage to the cache.StorageReader interface.
-// It provides the NewIterator method required by StorageReader by using MemoryStorage.Scan
-// to build a sorted snapshot of keys and values.
-type memoryStorageReaderAdapter struct {
-	storage *memory.MemoryStorage
-}
-
-// Get retrieves the value for the given key.
-func (a *memoryStorageReaderAdapter) Get(key []byte) ([]byte, error) {
-	return a.storage.Get(key)
-}
-
-// NewIterator creates a new iterator over the memory storage with the given options.
-func (a *memoryStorageReaderAdapter) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
-	var lower, upper []byte
-	if opts != nil {
-		lower = opts.LowerBound
-		upper = opts.UpperBound
-	}
-
-	// Use Scan to get a sorted snapshot of the data
-	pairs, err := a.storage.Scan(lower, upper)
+	store, err := openNodeStore("")
 	if err != nil {
-		return &memoryIterator{err: err}
+		return nil, errors.Wrapf(err, errors.ErrUnavailable, "cache warm", "open the qrdb node store")
 	}
-
-	return &memoryIterator{
-		pairs: pairs,
-		pos:   -1,
-	}
-}
-
-// Close releases resources held by the adapter.
-func (a *memoryStorageReaderAdapter) Close() error {
-	return a.storage.Close()
-}
-
-// memoryIterator implements storage.Iterator over a sorted slice of key-value pairs.
-type memoryIterator struct {
-	pairs [][2][]byte
-	pos   int
-	err   error
-}
-
-// SeekToFirst positions the iterator at the first key.
-func (it *memoryIterator) SeekToFirst() bool {
-	if it.err != nil || len(it.pairs) == 0 {
-		return false
-	}
-	it.pos = 0
-	return true
-}
-
-// SeekToLast positions the iterator at the last key.
-func (it *memoryIterator) SeekToLast() bool {
-	if it.err != nil || len(it.pairs) == 0 {
-		return false
-	}
-	it.pos = len(it.pairs) - 1
-	return true
-}
-
-// Seek positions the iterator at the first key >= target.
-func (it *memoryIterator) Seek(target []byte) bool {
-	if it.err != nil || len(it.pairs) == 0 {
-		return false
-	}
-	idx := sort.Search(len(it.pairs), func(i int) bool {
-		return bytes.Compare(it.pairs[i][0], target) >= 0
-	})
-	if idx >= len(it.pairs) {
-		it.pos = len(it.pairs)
-		return false
-	}
-	it.pos = idx
-	return true
-}
-
-// Next advances the iterator to the next key-value pair.
-func (it *memoryIterator) Next() bool {
-	if it.err != nil {
-		return false
-	}
-	it.pos++
-	return it.pos < len(it.pairs)
-}
-
-// Prev moves the iterator to the previous key-value pair.
-func (it *memoryIterator) Prev() bool {
-	if it.err != nil {
-		return false
-	}
-	it.pos--
-	return it.pos >= 0
-}
-
-// Valid reports whether the iterator is positioned at a valid entry.
-func (it *memoryIterator) Valid() bool {
-	return it.err == nil && it.pos >= 0 && it.pos < len(it.pairs)
-}
-
-// Key returns the key at the current iterator position.
-func (it *memoryIterator) Key() []byte {
-	if !it.Valid() {
-		return nil
-	}
-	return it.pairs[it.pos][0]
-}
-
-// Value returns the value at the current iterator position.
-func (it *memoryIterator) Value() []byte {
-	if !it.Valid() {
-		return nil
-	}
-	return it.pairs[it.pos][1]
-}
-
-// Error returns any accumulated error encountered during iteration.
-func (it *memoryIterator) Error() error {
-	return it.err
-}
-
-// Close releases all resources held by the iterator.
-func (it *memoryIterator) Close() error {
-	it.pairs = nil
-	return nil
+	return store, nil
 }
