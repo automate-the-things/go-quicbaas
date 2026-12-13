@@ -190,6 +190,12 @@ describe('CeremonyView', () => {
     await waitFor(() => {
       expect(screen.getByTestId('ceremony-claim-share')).toBeInTheDocument();
     });
+    // The forms render before the ceremony client resolves; the Claim
+    // Certificate block renders only once it has, so wait for it before
+    // submitting (a submit before then reports "ceremony client not ready").
+    await waitFor(() => {
+      expect(screen.getByTestId('ceremony-claim-challenge')).toBeInTheDocument();
+    });
     const form = screen.getByTestId('ceremony-claim-share');
     const usernameInput = within(form).getByLabelText(/^Username$/i);
     const challengeInput = within(form).getByLabelText(/^Challenge$/i);
@@ -226,6 +232,12 @@ describe('CeremonyView', () => {
     render(CeremonyView);
     await waitFor(() => {
       expect(screen.getByTestId('ceremony-enroll-form')).toBeInTheDocument();
+    });
+    // The forms render before the ceremony client resolves; the Claim
+    // Certificate block renders only once it has, so wait for it before
+    // submitting (a submit before then reports "ceremony client not ready").
+    await waitFor(() => {
+      expect(screen.getByTestId('ceremony-claim-challenge')).toBeInTheDocument();
     });
     const form = screen.getByTestId('ceremony-enroll-form') as HTMLFormElement;
     await fireEvent.input(within(form).getByLabelText(/Username/i), {
