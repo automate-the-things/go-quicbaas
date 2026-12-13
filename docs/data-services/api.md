@@ -50,10 +50,14 @@ go-quicbaas wraps none of them; the go-qrdb SDK client (`*QRDBClient`) is
 the service. Permissions are go-qrdb's.
 
 Over a Unix socket with TLS (`WithUnix` and `WithTLSConfig`), `QRDBData()`
-dials gRPC's `unix://` target, whose TLS name is `localhost`: the client
-checks the server's certificate against `localhost`, which the server's
-certificate always names. A certificate that does not name it is not
-refused at once: each call waits until its timeout (`WithTimeout`) ends it.
+dials gRPC's `unix://` target, whose default TLS verification name is
+`localhost`. The certificate the server issues itself names `localhost`;
+an operator certificate (`security.tls_cert_file` and `security.tls_key_file`) is served as
+it is and may not. Against such a certificate, set `ServerName` in the
+`tls.Config` passed to `WithTLSConfig` to a DNS name the certificate
+carries; the client then verifies the certificate against that name. A
+certificate that names neither is not refused at once: each call waits
+until its timeout (`WithTimeout`) ends it.
 
 #### `QRDBCreateIfAbsent`
 

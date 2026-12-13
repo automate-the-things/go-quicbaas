@@ -470,25 +470,33 @@ func TestNodeBarrierServerOptions_NativeGRPCGatedBySealedBarrier(t *testing.T) {
 }
 
 // loopbackTLSConfigs returns a server TLS config with an in-memory
-// self-signed certificate for 127.0.0.1 and a client config that trusts
-// exactly that certificate.
+// self-signed certificate for 127.0.0.1 and localhost and a client config
+// that trusts exactly that certificate.
 func loopbackTLSConfigs(t *testing.T) (*tls.Config, *tls.Config) {
+	t.Helper()
+	// localhost, as the server's own certificate names it
+	// (server_cert_sans.go): gRPC verifies a unix:// target against it.
+	return namedTLSConfigs(t, "localhost")
+}
+
+// namedTLSConfigs is loopbackTLSConfigs for a certificate whose DNS names
+// are dnsNames, such as an operator certificate that does not name
+// localhost.
+func namedTLSConfigs(t *testing.T, dnsNames ...string) (*tls.Config, *tls.Config) {
 	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "qrdb-barrier-gate-test"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		// localhost, as the server's own certificate names it
-		// (server_cert_sans.go): gRPC verifies a unix:// target against it.
-		DNSNames:              []string{"localhost"},
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "qrdb-barrier-gate-test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:              dnsNames,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 	}

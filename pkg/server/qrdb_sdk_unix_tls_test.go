@@ -15,6 +15,7 @@
 package server_test
 
 import (
+	"crypto/tls"
 	"testing"
 	"time"
 
@@ -47,5 +48,38 @@ func TestServer_SDKQRDBDataOverTLSUnixSocket(t *testing.T) {
 	require.Equal(t, "v", string(got))
 	got, err = data.KV().Get(ctx, "row1652/unix-tls")
 	require.NoError(t, err)
+	require.Equal(t, "v", string(got))
+}
+
+// TestServer_SDKQRDBDataOverTLSUnixSocket_OperatorCertificateName proves a
+// client reaches a Unix socket whose certificate does not name localhost,
+// as an operator certificate may not, by setting tls.Config.ServerName to a
+// name the certificate carries; without it, gRPC verifies against
+// localhost and the call fails.
+func TestServer_SDKQRDBDataOverTLSUnixSocket_OperatorCertificateName(t *testing.T) {
+	const name = "qrdb.operator.example"
+	ctx, emb, sock, clientTLS := server.QRDBUnixTLSDataNodeNamed(t, name)
+	require.NoError(t, emb.KV().Put(ctx, "row1652/unix-tls-named", []byte("v")))
+
+	dial := func(t *testing.T, cfg *tls.Config) quicbaassdk.QRDBDataService {
+		t.Helper()
+		c, err := quicbaassdk.NewClient(sock,
+			quicbaassdk.WithUnix(sock),
+			quicbaassdk.WithTLSConfig(cfg),
+			quicbaassdk.WithTimeout(2*time.Second))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+		data, err := c.QRDBData()
+		require.NoError(t, err, "QRDBData over the TLS Unix socket")
+		return data
+	}
+
+	_, err := dial(t, clientTLS.Clone()).KV().Get(ctx, "row1652/unix-tls-named")
+	require.Error(t, err, "a certificate that does not name localhost fails the default verification")
+
+	named := clientTLS.Clone()
+	named.ServerName = name
+	got, err := dial(t, named).KV().Get(ctx, "row1652/unix-tls-named")
+	require.NoError(t, err, "ServerName set to a name on the certificate")
 	require.Equal(t, "v", string(got))
 }

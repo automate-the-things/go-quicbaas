@@ -95,6 +95,17 @@ func QRDBUnixTLSDataNode(t *testing.T) (context.Context, *qrdbsdk.Client, string
 	return ctx, emb, sock, clientTLS
 }
 
+// QRDBUnixTLSDataNodeNamed is QRDBUnixTLSDataNode with a server certificate
+// whose only DNS name is name, as an operator certificate may be: it does
+// not name localhost.
+func QRDBUnixTLSDataNodeNamed(t *testing.T, name string) (context.Context, *qrdbsdk.Client, string, *tls.Config) {
+	t.Helper()
+	serverTLS, clientTLS := namedTLSConfigs(t, name)
+	srv, ctx, _, sock := qrdbUnixDataServerAt(t, true, serverTLS, false)
+	emb, _ := qrdbEmbeddedDataClient(t, srv)
+	return ctx, emb, sock, clientTLS
+}
+
 // qrdbUnixDataClient serves the node's qrdb service on a Unix socket
 // through the server's own gRPC interceptor chain and returns a qrdb SDK
 // client connected to it.
