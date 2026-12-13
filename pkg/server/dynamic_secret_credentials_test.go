@@ -230,3 +230,33 @@ func TestDynamicSecretCredentials_NoSystemStoreIsAnError(t *testing.T) {
 	_, err := storeFor(context.Background())
 	require.ErrorIs(t, err, errNoSystemCredentialStore)
 }
+
+// TestDynamicSecretCredentials_NilRegistryRefusesATenant: with a system
+// credential service but no barrier registry, a tenant-bound generate and
+// revoke are refused and never reach the system store; a system call still
+// does.
+func TestDynamicSecretCredentials_NilRegistryRefusesATenant(t *testing.T) {
+	system := &dscTrackingSystemStore{}
+	gen, err := credstore.NewGenerator(dynamicCredentialStores(nil, system, credentialTenantScope))
+	require.NoError(t, err)
+	ctxA := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+	_, err = gen.Generate(ctxA, dscRole())
+	require.ErrorIs(t, err, errNoTenantBarrierRegistry)
+	storeFor := dynamicCredentialStores(nil, system, credentialTenantScope)
+	_, err = storeFor(ctxA)
+	require.ErrorIs(t, err, errNoTenantBarrierRegistry, "revoke resolves its store the same way")
+	system.mu.Lock()
+	calls := system.calls
+	system.mu.Unlock()
+	require.Zero(t, calls, "a tenant call reached the system store")
+
+	st, err := storeFor(tenantctx.WithSystem(context.Background()))
+	require.NoError(t, err)
+	require.IsType(t, systemStoreAdapter{}, st)
+}
+
+func TestDynamicSecretCredentials_NilLookupIsRefused(t *testing.T) {
+	_, err := dynamicCredentialStores(nil, &dscTrackingSystemStore{}, nil)(context.Background())
+	require.ErrorIs(t, err, errNoCredentialTenantLookup)
+}

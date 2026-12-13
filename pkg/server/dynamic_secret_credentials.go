@@ -29,6 +29,14 @@ import (
 // no system credential service.
 var errNoSystemCredentialStore = errors.New("dynamic secrets: no system credential service")
 
+// errNoTenantBarrierRegistry refuses a tenant call when the node has no
+// barrier registry: it is never routed to the system store instead.
+var errNoTenantBarrierRegistry = errors.New("dynamic secrets: no tenant barrier registry for a tenant call")
+
+// errNoCredentialTenantLookup refuses every call when no tenant lookup is
+// configured: the caller's tenant cannot be told apart from system scope.
+var errNoCredentialTenantLookup = errors.New("dynamic secrets: no tenant lookup for credential routing")
+
 // systemCredentialStore is the part of go-qrdb's service-layer credential
 // service the credential generator writes through for a call with no tenant.
 type systemCredentialStore interface {
@@ -77,26 +85,33 @@ func dynamicCredentialStores(
 	lookup func(context.Context) (string, error),
 ) credstore.StoreFor {
 	return func(ctx context.Context) (credstore.Store, error) {
-		if lookup != nil && br != nil {
-			tid, err := lookup(ctx)
+		// The caller is resolved first, whatever is configured: a named
+		// tenant never reaches the system store, even when the barrier
+		// registry is missing.
+		if lookup == nil {
+			return nil, errNoCredentialTenantLookup
+		}
+		tid, err := lookup(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if tid != "" {
+			if br == nil {
+				return nil, errNoTenantBarrierRegistry
+			}
+			tb, err := br.GetTenant(tid)
 			if err != nil {
 				return nil, err
 			}
-			if tid != "" {
-				tb, err := br.GetTenant(tid)
-				if err != nil {
-					return nil, err
-				}
-				svc, err := qrdbsdk.NewVersionedCredentialService(
-					&qrdbsdk.CredentialConfig{Strategy: qrdbsdk.CredentialStrategyBarrier},
-					tb.Barrier(),
-					slog.Default(),
-				)
-				if err != nil {
-					return nil, err
-				}
-				return tenantCredentialStore{svc: svc}, nil
+			svc, err := qrdbsdk.NewVersionedCredentialService(
+				&qrdbsdk.CredentialConfig{Strategy: qrdbsdk.CredentialStrategyBarrier},
+				tb.Barrier(),
+				slog.Default(),
+			)
+			if err != nil {
+				return nil, err
 			}
+			return tenantCredentialStore{svc: svc}, nil
 		}
 		if system == nil {
 			return nil, errNoSystemCredentialStore
