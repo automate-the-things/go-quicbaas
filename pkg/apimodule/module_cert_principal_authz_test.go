@@ -226,8 +226,8 @@ func TestCertPrincipal_EnrolledCertificateIsAuthorized(t *testing.T) {
 }
 
 // TestCertPrincipal_UnenrolledCertificateIsRefused reproduces the live defect:
-// with no record for the certificate's subject the principal holds no roles,
-// and go-qrdb refuses every control-plane call. It is the neutralization guard
+// with no record for the certificate's subject, go-qrdb refuses the
+// certificate and every control-plane call. It is the neutralization guard
 // for the enrollment — remove it and this is what the fleet gets.
 func TestCertPrincipal_UnenrolledCertificateIsRefused(t *testing.T) {
 	cert := agentPeerCert(t, certPrincipalTenant, certPrincipalCN)
@@ -235,8 +235,10 @@ func TestCertPrincipal_UnenrolledCertificateIsRefused(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, heartbeatRequest(cert, ""))
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403 for a certificate principal holding no grant (body: %s)",
+	// The required mTLS binding policy refuses a certificate that names no
+	// enrolled account at authentication, before any authorization: 401.
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 for a certificate naming no enrolled account (body: %s)",
 			w.Code, w.Body.String())
 	}
 }
@@ -246,16 +248,19 @@ func TestCertPrincipal_UnenrolledCertificateIsRefused(t *testing.T) {
 // bearer for a DIFFERENT application — one holding the full agent runtime
 // grant — is still refused: the certificate decides who the caller is, and the
 // module's bearer fallback is not consulted at all when qrdb's own chain
-// authenticates. No scope from a token another principal was issued can reach
-// this decision.
+// authenticates, nor when it refuses the certificate. No scope from a token
+// another principal was issued can reach this decision.
 func TestCertPrincipal_ABearerNeverEscalatesACertificatePrincipal(t *testing.T) {
 	cert := agentPeerCert(t, certPrincipalTenant, certPrincipalCN)
 	handler := certPrincipalHandler(t, map[string]*user.User{})
 
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, heartbeatRequest(cert, "other-app-token"))
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403: another principal's bearer must not authorize a certificate principal (body: %s)",
+	// The required mTLS binding policy refuses the unbound certificate at
+	// authentication (401), and the module's bearer fallback never stands in
+	// for a refused certificate.
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401: another principal's bearer must not authorize a certificate principal (body: %s)",
 			w.Code, w.Body.String())
 	}
 }
