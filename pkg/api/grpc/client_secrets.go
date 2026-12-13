@@ -205,6 +205,97 @@ func (c *Client) ListSecretVersions(ctx context.Context, req *service.ListSecret
 	}, nil
 }
 
+// GetSecretVersion retrieves one version of a secret, payload included. The
+// proto carries the payload beside the version metadata, so it is copied into
+// the returned SecretVersion's Data.
+func (c *Client) GetSecretVersion(ctx context.Context, req *service.GetSecretVersionRequest) (*service.GetSecretVersionResponse, error) {
+	if req == nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "Client.GetSecretVersion",
+			Err:  ErrRequestNil,
+		}
+	}
+
+	secretsClient := pb.NewSecretsManagementClient(c.conn)
+
+	pbResp, err := secretsClient.GetSecretVersion(ctx, &pb.GetSecretVersionRequest{
+		SecretId: req.SecretID,
+		Version:  req.Version,
+	})
+	if err != nil {
+		return nil, convertError(err)
+	}
+
+	version := convertProtoSecretVersion(pbResp.Version)
+	if version != nil {
+		version.Data = pbResp.Data
+	}
+
+	return &service.GetSecretVersionResponse{
+		Version:   version,
+		Timestamp: time.Unix(pbResp.Timestamp, 0),
+	}, nil
+}
+
+// SetRotationPolicy sets or updates the automatic rotation policy of a secret.
+func (c *Client) SetRotationPolicy(ctx context.Context, req *service.SetRotationPolicyRequest) (*service.SetRotationPolicyResponse, error) {
+	if req == nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "Client.SetRotationPolicy",
+			Err:  ErrRequestNil,
+		}
+	}
+
+	policy, err := convertSecretRotationPolicy(req.Policy)
+	if err != nil {
+		return nil, err
+	}
+
+	secretsClient := pb.NewSecretsManagementClient(c.conn)
+
+	pbResp, err := secretsClient.SetRotationPolicy(ctx, &pb.SetRotationPolicyRequest{
+		SecretId: req.SecretID,
+		Policy:   policy,
+	})
+	if err != nil {
+		return nil, convertError(err)
+	}
+
+	return &service.SetRotationPolicyResponse{
+		SecretID:  pbResp.SecretId,
+		Policy:    convertProtoSecretRotationPolicy(pbResp.Policy),
+		Timestamp: time.Unix(pbResp.Timestamp, 0),
+	}, nil
+}
+
+// GetRotationPolicy retrieves the current rotation policy of a secret.
+func (c *Client) GetRotationPolicy(ctx context.Context, req *service.GetRotationPolicyRequest) (*service.GetRotationPolicyResponse, error) {
+	if req == nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "Client.GetRotationPolicy",
+			Err:  ErrRequestNil,
+		}
+	}
+
+	secretsClient := pb.NewSecretsManagementClient(c.conn)
+
+	pbResp, err := secretsClient.GetRotationPolicy(ctx, &pb.GetRotationPolicyRequest{
+		SecretId: req.SecretID,
+	})
+	if err != nil {
+		return nil, convertError(err)
+	}
+
+	return &service.GetRotationPolicyResponse{
+		SecretID:  pbResp.SecretId,
+		Policy:    convertProtoSecretRotationPolicy(pbResp.Policy),
+		Timestamp: time.Unix(pbResp.Timestamp, 0),
+	}, nil
+}
+
 // RollbackSecret rolls back to a previous version.
 func (c *Client) RollbackSecret(ctx context.Context, req *service.RollbackSecretRequest) (*service.RollbackSecretResponse, error) {
 	if req == nil {

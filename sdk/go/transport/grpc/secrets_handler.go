@@ -63,21 +63,24 @@ func newSecretsHandler(conn *grpc.ClientConn) (*secretsHandler, error) {
 type secretsHandlerFunc func(h *secretsHandler, ctx context.Context, req interface{}) (interface{}, error)
 
 // secretsHandlerMap maps method names to handler functions for O(1) dispatch.
-// Verbs without a SecretsManagement proto / pkg/api/grpc Client analogue
-// (GetVersion, SetRotationPolicy, GetRotationPolicy) return a clear
-// unimplemented error rather than falling through to the untyped conn.Invoke
-// path.
+// Every SecretsClient verb has an entry (pinned by
+// TestSecretsHandler_ServesEverySecretsClientMethod); an unknown verb returns
+// a clear unimplemented error rather than falling through to the untyped
+// conn.Invoke path.
 var secretsHandlerMap = map[string]secretsHandlerFunc{
-	"Store":        (*secretsHandler).handleStore,
-	"Ensure":       (*secretsHandler).handleEnsure,
-	"Get":          (*secretsHandler).handleGet,
-	"GetData":      (*secretsHandler).handleGetData,
-	"List":         (*secretsHandler).handleList,
-	"Delete":       (*secretsHandler).handleDelete,
-	"ListVersions": (*secretsHandler).handleListVersions,
-	"Rotate":       (*secretsHandler).handleRotate,
-	"Rollback":     (*secretsHandler).handleRollback,
-	"UpdateStatus": (*secretsHandler).handleUpdateStatus,
+	"Store":             (*secretsHandler).handleStore,
+	"Ensure":            (*secretsHandler).handleEnsure,
+	"Get":               (*secretsHandler).handleGet,
+	"GetData":           (*secretsHandler).handleGetData,
+	"List":              (*secretsHandler).handleList,
+	"Delete":            (*secretsHandler).handleDelete,
+	"ListVersions":      (*secretsHandler).handleListVersions,
+	"Rotate":            (*secretsHandler).handleRotate,
+	"Rollback":          (*secretsHandler).handleRollback,
+	"UpdateStatus":      (*secretsHandler).handleUpdateStatus,
+	"GetVersion":        (*secretsHandler).handleGetVersion,
+	"SetRotationPolicy": (*secretsHandler).handleSetRotationPolicy,
+	"GetRotationPolicy": (*secretsHandler).handleGetRotationPolicy,
 }
 
 // handleRequest routes a secrets request to the appropriate handler based on
@@ -86,8 +89,7 @@ func (h *secretsHandler) handleRequest(ctx context.Context, _ string, method str
 	handler, ok := secretsHandlerMap[method]
 	if !ok {
 		return nil, errors.NewUnimplemented("secretsHandler.handleRequest",
-			"method not exposed by SecretsManagement gRPC proto: "+method+
-				" (use the REST transport for this verb)")
+			"unknown secrets method: "+method)
 	}
 	return handler(h, ctx, req)
 }
@@ -303,4 +305,55 @@ func (h *secretsHandler) handleUpdateStatus(ctx context.Context, req interface{}
 		SecretID: sdkReq.SecretID,
 		Status:   service.SecretStatus(sdkReq.Status),
 	})
+}
+
+// handleGetVersion retrieves one version of a secret, payload included. The
+// SDK client accepts the *service.GetSecretVersionResponse type directly.
+func (h *secretsHandler) handleGetVersion(ctx context.Context, req interface{}) (interface{}, error) {
+	sdkReq, ok := req.(*secretsclient.GetSecretVersionRequest)
+	if !ok {
+		return nil, errors.NewInvalidInput("secretsHandler.handleGetVersion",
+			"invalid request type, expected *secrets.GetSecretVersionRequest")
+	}
+	if sdkReq.Version <= 0 {
+		return nil, errors.NewInvalidInput("secretsHandler.handleGetVersion",
+			"version must be positive")
+	}
+	return h.client.GetSecretVersion(ctx, &service.GetSecretVersionRequest{
+		SecretID: sdkReq.SecretID,
+		Version:  uint64(sdkReq.Version),
+	})
+}
+
+// handleSetRotationPolicy sets a secret's automatic rotation policy. The SDK
+// client accepts the *service.SetRotationPolicyResponse type directly.
+func (h *secretsHandler) handleSetRotationPolicy(ctx context.Context, req interface{}) (interface{}, error) {
+	sdkReq, ok := req.(*secretsclient.SetRotationPolicyRequest)
+	if !ok {
+		return nil, errors.NewInvalidInput("secretsHandler.handleSetRotationPolicy",
+			"invalid request type, expected *secrets.SetRotationPolicyRequest")
+	}
+	svcReq := &service.SetRotationPolicyRequest{SecretID: sdkReq.SecretID}
+	if p := sdkReq.Policy; p != nil {
+		svcReq.Policy = &service.SecretRotationPolicy{
+			Enabled:        p.Enabled,
+			Interval:       p.Interval,
+			NextRotation:   p.NextRotation,
+			RetainVersions: p.RetainVersions,
+			RotationLambda: p.RotationLambda,
+		}
+	}
+	return h.client.SetRotationPolicy(ctx, svcReq)
+}
+
+// handleGetRotationPolicy retrieves a secret's rotation policy. The SDK client
+// sends an unexported getRotationPolicyRequest{SecretID} and accepts the
+// *service.GetRotationPolicyResponse type directly.
+func (h *secretsHandler) handleGetRotationPolicy(ctx context.Context, req interface{}) (interface{}, error) {
+	secretID, ok := stringFieldByName(req, "SecretID")
+	if !ok {
+		return nil, errors.NewInvalidInput("secretsHandler.handleGetRotationPolicy",
+			"invalid request type, expected struct with SecretID field")
+	}
+	return h.client.GetRotationPolicy(ctx, &service.GetRotationPolicyRequest{SecretID: secretID})
 }
