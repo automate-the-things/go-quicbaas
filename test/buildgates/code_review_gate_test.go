@@ -54,7 +54,8 @@ const (
 	// lost the required check). The name's condition is the if's without
 	// always(). v5.20.0 (B2): and on the Claude route, where this gate
 	// carries the required check.
-	gateCond     = "github.event_name != 'merge_group' && github.event.pull_request.draft != true && (github.server_url != 'https://github.com' || github.event.pull_request.head.repo.full_name != github.repository || needs.runner.outputs.route == 'claude')"
+	// v5.20.5: the gate also carries every GitHub event that is not a round or carry; the review job runs only on one.
+	gateCond     = "github.event_name != 'merge_group' && github.event.pull_request.draft != true && (github.server_url != 'https://github.com' || github.event.pull_request.head.repo.full_name != github.repository || needs.runner.outputs.route == 'claude' || !(github.event.action == 'ready_for_review' || github.event.action == 'synchronize' || (github.event.action == 'labeled' && github.event.label.name == 'code-review') || (github.event.action == 'unlabeled' && github.event.label.name == 'needs-owner')))"
 	gateNameExpr = "${{ " + gateCond + " && '" + codexGateName + "' || 'Code Review (not requested)' }}"
 	gateIfExpr   = "always() && " + gateCond
 	// reviewNameExpr is the review job's name (v5.13.0): the required name
@@ -65,8 +66,8 @@ const (
 	// v5.19.0: both only while the probe does not read the codex runner
 	// absent; v5.20.0: only off the Claude route (the runner job's route,
 	// chosen or the runner absent), where the gate carries the name.
-	reviewNameExpr = "${{ github.server_url == 'https://github.com' && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && needs.runner.outputs.route != 'claude' && '" + codexGateName + "' || 'Codex review' }}"
-	reviewIfPrefix = "!cancelled() && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && needs.runner.outputs.route != 'claude' && (github.server_url == 'https://github.com' || "
+	reviewNameExpr = "${{ github.server_url == 'https://github.com' && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && needs.runner.outputs.route != 'claude' && (github.event.action == 'ready_for_review' || github.event.action == 'synchronize' || (github.event.action == 'labeled' && github.event.label.name == 'code-review') || (github.event.action == 'unlabeled' && github.event.label.name == 'needs-owner')) && '" + codexGateName + "' || 'Codex review' }}"
+	reviewIfPrefix = "!cancelled() && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && needs.runner.outputs.route != 'claude' && (github.server_url != 'https://github.com' || github.event.action == 'ready_for_review' || github.event.action == 'synchronize' || (github.event.action == 'labeled' && github.event.label.name == 'code-review') || (github.event.action == 'unlabeled' && github.event.label.name == 'needs-owner')) && (github.server_url == 'https://github.com' || "
 	// queueNameExpr and queueIf are the queue job's (v5.14.0): the required
 	// name on merge_group alone, and the job runs exactly then.
 	queueNameExpr = "${{ github.event_name == 'merge_group' && '" + codexGateName + "' || 'Code Review (merge queue only)' }}"
@@ -650,14 +651,20 @@ func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 	draftLine := "      && github.event.pull_request.draft != true\n"
 	gateName := "    name: >-\n      ${{ github.event_name != 'merge_group'\n      && github.event.pull_request.draft != true\n" +
 		"      && (github.server_url != 'https://github.com'\n      || github.event.pull_request.head.repo.full_name != github.repository\n" +
-		"      || needs.runner.outputs.route == 'claude')\n" +
+		"      || needs.runner.outputs.route == 'claude'\n" +
+		"      || !(github.event.action == 'ready_for_review' || github.event.action == 'synchronize'\n" +
+		"      || (github.event.action == 'labeled' && github.event.label.name == 'code-review')\n" +
+		"      || (github.event.action == 'unlabeled' && github.event.label.name == 'needs-owner')))\n" +
 		"      && 'Code Review (codex)' || 'Code Review (not requested)' }}\n"
 	needs := "    # v5.20.0 (B2): on the Claude route too, so the required check is this gate's rules exactly.\n" +
 		"    needs: [scope, review, runner]\n    # v5.14.7 ran it on an `unlabeled` event only when `needs-owner` came\n" +
 		"    # off; since v5.15.2 (go-xkms #2518) every removal keeps the required\n    # check here.\n"
 	gateIf := "    if: >-\n      always() && github.event_name != 'merge_group'\n      && github.event.pull_request.draft != true\n" +
 		"      && (github.server_url != 'https://github.com'\n      || github.event.pull_request.head.repo.full_name != github.repository\n" +
-		"      || needs.runner.outputs.route == 'claude')\n"
+		"      || needs.runner.outputs.route == 'claude'\n" +
+		"      || !(github.event.action == 'ready_for_review' || github.event.action == 'synchronize'\n" +
+		"      || (github.event.action == 'labeled' && github.event.label.name == 'code-review')\n" +
+		"      || (github.event.action == 'unlabeled' && github.event.label.name == 'needs-owner')))\n"
 	gateHead := gateName + needs + gateIf
 	cancel := gateGroup + "\n      cancel-in-progress: true\n"
 	// v5.20.0: the review's name and if hold off the Claude route (v5.19.0:
@@ -665,6 +672,9 @@ func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 	runnerPresent := "      && needs.runner.outputs.route != 'claude'\n"
 	runnerAbsent := "      && needs.runner.outputs.route == 'claude'\n"
 	reviewName := "      && github.event.pull_request.head.repo.full_name == github.repository\n" + runnerPresent +
+		"      && (github.event.action == 'ready_for_review' || github.event.action == 'synchronize'\n" +
+		"      || (github.event.action == 'labeled' && github.event.label.name == 'code-review')\n" +
+		"      || (github.event.action == 'unlabeled' && github.event.label.name == 'needs-owner'))\n" +
 		"      && 'Code Review (codex)' || 'Codex review' }}\n"
 	reviewIf := "    if: >-\n      !cancelled()\n      && github.event.pull_request.draft != true\n      && github.event.pull_request.head.repo.full_name == github.repository\n" + runnerPresent
 	norunnerClause := "      && github.server_url == 'https://github.com'\n      && github.event_name != 'merge_group'\n" +

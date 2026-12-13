@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -161,6 +162,14 @@ func (s *Server) SetCAService(svc xkmsca.Servicer) {
 	}
 }
 
+// SetPolicyDocumentService wires the signed policy documents service behind
+// the quicbaas_policy_documents_* tools. Passing nil takes them offline.
+func (s *Server) SetPolicyDocumentService(svc documents.Servicer) {
+	if s.tools != nil {
+		s.tools.SetPolicyDocumentService(svc)
+	}
+}
+
 // SetTenantGovernance installs the mcpTenantGovernancer used by the
 // qrdb_tenant_update_quotas and qrdb_tenant_update_entitlements MCP tools.
 // Lifecycle wiring calls this once the iam.DefaultTenantManager is online.
@@ -178,5 +187,13 @@ func (s *Server) SetTenantGovernance(g mcpTenantGovernancer) {
 func (s *Server) SetCallerGrantAuthorizer(a qrdbsdk.Authorizer) {
 	if s.tools != nil {
 		s.tools.SetCallerGrantAuthorizer(a)
+	}
+}
+
+// SetRAGIngestRoot sets the directory the RAG index tools validate their
+// path input against (rag.ingest_root). Empty makes them refuse every path.
+func (s *Server) SetRAGIngestRoot(root string) {
+	if s.tools != nil {
+		s.tools.SetRAGIngestRoot(root)
 	}
 }
