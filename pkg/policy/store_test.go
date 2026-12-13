@@ -273,6 +273,40 @@ func TestStoreStaleVersionRefused(t *testing.T) {
 	}
 }
 
+// A stored document that fails verification is not overwritten: its version
+// floor stays in force, and the refused write leaves the stored bytes intact.
+func TestStorePutKeepsStoredDocumentThatFailsVerification(t *testing.T) {
+	ctx := context.Background()
+	s, r := newStore(t)
+	v2 := doc(KindSpend, `{"max":5}`)
+	v2.Version = 2
+	if err := s.Put(ctx, "acme", mustSign(t, v2)); err != nil {
+		t.Fatalf("Put v2: %v", err)
+	}
+	kv, _ := r.Resolve(ctx, "acme")
+	raw, err := kv.Get(ctx, "policy/spend/cap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sd SignedDocument
+	if err := json.Unmarshal(raw, &sd); err != nil {
+		t.Fatal(err)
+	}
+	sd.Signature[0] ^= 0xff
+	unverifiable, _ := json.Marshal(sd)
+	if err := kv.Put(ctx, "policy/spend/cap", unverifiable); err != nil {
+		t.Fatal(err)
+	}
+	v1 := doc(KindSpend, `{"max":500}`)
+	if err := s.Put(ctx, "acme", mustSign(t, v1)); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("Put v1 over an unverifiable v2 = %v, want ErrBadSignature", err)
+	}
+	after, err := kv.Get(ctx, "policy/spend/cap")
+	if err != nil || !bytes.Equal(after, unverifiable) {
+		t.Fatalf("stored bytes after a refused Put changed: %v", err)
+	}
+}
+
 func TestStoreAbsentIsNotFound(t *testing.T) {
 	s, _ := newStore(t)
 	if l, err := s.Get(context.Background(), "acme", KindSpend, "cap"); !errors.Is(err, ErrNotFound) || l != nil {

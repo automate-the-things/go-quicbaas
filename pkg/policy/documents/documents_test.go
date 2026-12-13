@@ -154,6 +154,28 @@ func TestPutThenGetRoundTrip(t *testing.T) {
 	}
 }
 
+// A spec whose top level is not a JSON object is refused before a key is
+// provisioned or anything is signed: a null spend spec would otherwise be
+// signed as an unmetered policy.
+func TestPutRefusesNonObjectSpecBeforeKeys(t *testing.T) {
+	for _, spec := range []string{``, `null`, ` null `, `[]`, `5`, `"open"`, `{`} {
+		t.Run(spec, func(t *testing.T) {
+			keys := &fakeKeys{}
+			svc := newService(t, keys)
+			d := policy.Document{Kind: policy.KindSpend, Name: "cap", Version: 1, Spec: json.RawMessage(spec)}
+			if _, err := svc.Put(context.Background(), "acme", d); !errors.Is(err, policy.ErrInvalidDoc) {
+				t.Fatalf("Put spec %q = %v, want ErrInvalidDoc", spec, err)
+			}
+			if len(keys.calls) != 0 {
+				t.Fatalf("EnsureKey called %v for a refused spec", keys.calls)
+			}
+			if _, err := svc.Get(context.Background(), "acme", policy.KindSpend, "cap"); !errors.Is(err, policy.ErrNotFound) {
+				t.Fatalf("Get after a refused Put = %v, want ErrNotFound", err)
+			}
+		})
+	}
+}
+
 func TestPutAndGetRefusals(t *testing.T) {
 	errEnsure := errors.New("test: ensure key failed")
 	cases := []struct {

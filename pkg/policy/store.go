@@ -95,22 +95,26 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 		}
 		return nil
 	}
-	// Only a stored document that still verifies holds the version floor;
-	// one that does not is replaced by the verified document.
-	if cur, lerr := s.decode(ctx, tenant, d.Kind, d.Name, raw); lerr == nil {
-		switch {
-		case d.Version < cur.doc.Version:
-			return fmt.Errorf("%w: %s/%s version %d, stored %d", ErrStaleVersion, d.Kind, d.Name, d.Version, cur.doc.Version)
-		case d.Version == cur.doc.Version:
-			same, err := sameContents(d, cur.doc)
-			if err != nil {
-				return err
-			}
-			if same {
-				return nil
-			}
-			return fmt.Errorf("%w: %s/%s version %d already holds different contents", ErrStaleVersion, d.Kind, d.Name, d.Version)
+	// The stored document holds the version floor. One that does not decode
+	// or verify is left intact and the write refused: replacing it would
+	// drop its version protection (a peer with another key, or a transient
+	// verifier failure, could otherwise overwrite a newer policy).
+	cur, lerr := s.decode(ctx, tenant, d.Kind, d.Name, raw)
+	if lerr != nil {
+		return fmt.Errorf("policy: stored %s/%s does not verify, so it is kept: %w", d.Kind, d.Name, lerr)
+	}
+	switch {
+	case d.Version < cur.doc.Version:
+		return fmt.Errorf("%w: %s/%s version %d, stored %d", ErrStaleVersion, d.Kind, d.Name, d.Version, cur.doc.Version)
+	case d.Version == cur.doc.Version:
+		same, err := sameContents(d, cur.doc)
+		if err != nil {
+			return err
 		}
+		if same {
+			return nil
+		}
+		return fmt.Errorf("%w: %s/%s version %d already holds different contents", ErrStaleVersion, d.Kind, d.Name, d.Version)
 	}
 	swapped, err := atomicKV.CompareAndSwap(ctx, key, raw, out)
 	if err != nil {
