@@ -45,7 +45,7 @@ export { default as BatchClient } from './clients/batch.js';
 export { default as TransactionClient, CompareTarget, CompareResult, TxnOpType } from './clients/transaction.js';
 export { default as QueryClient, Operator, eq, neq, gt, gte, lt, lte, between, prefix } from './clients/query.js';
 export { default as AuthClient } from './clients/auth.js';
-export { default as ClusterClient, NodeState, RebalanceStrategy, RebalanceStatus } from './clients/cluster.js';
+export { default as ClusterClient, ShardHealth } from './clients/cluster.js';
 export { default as HealthClient, HealthStatus } from './clients/health.js';
 export { default as OperationsClient, MigrationStatus, UpgradeStatus, ReplaceNodeStatus } from './clients/operations.js';
 export { default as KMSClient, KeyAlgorithm, KeyStatus, KeyUsage } from './clients/kms.js';
