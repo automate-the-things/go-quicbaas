@@ -79,7 +79,7 @@ func tenantOwner(t *testing.T, tc *testCluster, tenantID string) pivUser {
 // owner invite from the system admin.
 func tenantOwnerCreator(t *testing.T, tc *testCluster, tenantID string) *testCluster {
 	t.Helper()
-	if sharedTenantAdmin(tenantID) != nil {
+	if sharedTenantAdmin(tenantID) != nil || helpers.CachedTenantAdmin(tc.httpEndpoint, tenantID) != nil {
 		return tc.asTenantAdmin(t, tenantID)
 	}
 	return tc.asSystemAdmin()
