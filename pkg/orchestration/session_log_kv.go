@@ -177,21 +177,87 @@ func (l *KVSessionEventLog) Append(ctx context.Context, event *SessionEvent) err
 	// at) lives on the metadata record this block is already rewriting, so
 	// doing it anywhere else would mean a second read-modify-write of the same
 	// key under the same lock.
-	if meta, metaErr := l.GetMeta(ctx, event.TenantID, event.SessionID); metaErr == nil {
+	//
+	// Non-fatal on write failure: the event is durable, and LatestSequence
+	// derives the tail from the stored events (the meta value is only a
+	// starting hint), so a stale record cannot steer a later append onto
+	// this event's sequence. The next successful append repairs it.
+	_ = l.rollMeta(ctx, event)
+
+	l.fanout.publish(event.TenantID, event.SessionID, event)
+	return nil
+}
+
+// maxMetaRollAttempts bounds rollMeta's compare-and-swap retry. Each loss
+// means another writer replaced the record in between; the record is re-read
+// and the roll re-applied to it.
+const maxMetaRollAttempts = 8
+
+// rollMeta rolls the session's metadata forward to event, when the session
+// has metadata registered.
+//
+// THE WRITE IS GUARDED AGAINST THE VERSION READ. The append mutex is local to
+// one process, and the event key's create-if-absent guard protects only that
+// key: a node that stored an ordinary event and read OPEN metadata can pause
+// while another node finds that event (tailFrom), appends the ending and
+// closes the record. An unconditional replacement would then write the stale
+// open snapshot back and reopen the terminal gate to ordinary events. Where
+// the store can compare-and-swap, the record is replaced only if it is still
+// the bytes this roll read; on a loss it is re-read, so a concurrent close (and
+// any other field another writer set) is kept. A record another writer has
+// already rolled to this event's sequence or past it is left alone.
+func (l *KVSessionEventLog) rollMeta(ctx context.Context, event *SessionEvent) error {
+	key := l.metaKey(event.TenantID, event.SessionID)
+	swapper, guarded := l.kv.(guardedSwapper)
+	for attempt := 0; attempt < maxMetaRollAttempts; attempt++ {
+		raw, meta, err := l.readMeta(ctx, event.TenantID, event.SessionID)
+		if err != nil {
+			return err
+		}
+		if meta.LatestSequence >= event.Sequence {
+			return nil
+		}
 		durable := meta.LatestSequence
 		meta.LatestSequence = event.Sequence
 		meta.EventCount = event.Sequence // monotonic = dense, so count == latest
 		meta.LastActivity = event.Timestamp
 		l.applyRetention(ctx, meta, event, durable)
-		// Non-fatal on write failure: the event is durable, and LatestSequence
-		// derives the tail from the stored events (the meta value is only a
-		// starting hint), so a stale record cannot steer a later append onto
-		// this event's sequence. The next successful append repairs it.
-		_ = l.PutMeta(ctx, meta)
+		if !guarded {
+			return l.PutMeta(ctx, meta)
+		}
+		next, err := json.Marshal(meta)
+		if err != nil {
+			return err
+		}
+		swapped, err := swapper.CompareAndSwap(ctx, key, raw, next)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
+		}
 	}
+	return &SessionLogError{Op: "roll meta " + event.SessionID, Cause: ErrSessionLogGap}
+}
 
-	l.fanout.publish(event.TenantID, event.SessionID, event)
-	return nil
+// readMeta returns the stored metadata record together with the exact bytes
+// it was decoded from, the expected value of a guarded replacement.
+func (l *KVSessionEventLog) readMeta(ctx context.Context, tenantID, sessionID string) ([]byte, *SessionMeta, error) {
+	raw, err := l.kv.Get(ctx, l.metaKey(tenantID, sessionID))
+	if err != nil {
+		if qerrors.IsNotFound(err) {
+			return nil, nil, ErrSessionLogNotFound
+		}
+		return nil, nil, err
+	}
+	if raw == nil {
+		return nil, nil, ErrSessionLogNotFound
+	}
+	var meta SessionMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return nil, nil, &SessionLogError{Op: fmt.Sprintf("unmarshal meta %s/%s", tenantID, sessionID), Cause: err}
+	}
+	return raw, &meta, nil
 }
 
 // Range implements SessionEventLog.
