@@ -35,7 +35,7 @@ var agentImageNames = []string{"claude-code", "codex", "opencode"}
 
 // agentImageSteps are the agent job's steps the tests select, in the order the
 // job must run them: the resolve step, then the existence check, the build,
-// every scan, the push and the `current` move. A renamed or removed step fails
+// every scan, the push, the default-branch check and the `current` move. A renamed or removed step fails
 // the tests, so no gate can drop out of the path unnoticed.
 var agentImageSteps = []string{
 	"Resolve the pins and the agent tag",
@@ -45,6 +45,7 @@ var agentImageSteps = []string{
 	"Scan every layer tarball for secrets",
 	"Scan the image for vulnerabilities",
 	"Push and check the digest resolves",
+	"Check the default branch still wants this tag",
 	"Move current to this agent image",
 }
 
@@ -227,7 +228,7 @@ func TestAgentImagesStepOrder(t *testing.T) {
 		}
 		return out
 	}
-	existing, build, secret, layer, vuln, push, move := agentImageSteps[1], agentImageSteps[2], agentImageSteps[3], agentImageSteps[4], agentImageSteps[5], agentImageSteps[6], agentImageSteps[7]
+	existing, build, secret, layer, vuln, push, wanted, move := agentImageSteps[1], agentImageSteps[2], agentImageSteps[3], agentImageSteps[4], agentImageSteps[5], agentImageSteps[6], agentImageSteps[7], agentImageSteps[8]
 	for _, c := range []struct {
 		name  string
 		names []string
@@ -242,6 +243,8 @@ func TestAgentImagesStepOrder(t *testing.T) {
 		{"push before the layer secret scan", moved(push, layer)},
 		{"push before the vulnerability scan", moved(push, vuln)},
 		{"move current before push", moved(move, push)},
+		{"move current before the default-branch check", moved(move, wanted)},
+		{"no default-branch check", without(wanted)},
 		{"no vulnerability scan", without(vuln)},
 		{"no push step", without(push)},
 	} {
@@ -373,6 +376,7 @@ func agentWants(t *testing.T, agent string) agentWant {
 type agentCase struct {
 	name, agent                           string
 	tag, gh, trivy, push, resolve         string
+	def                                   string
 	wantPass, wantBuild, wantPush, wantGh bool
 	wantFailStep, wantCurrent             string
 }
@@ -534,6 +538,50 @@ case "$ref" in
 esac
 `
 
+// agentMovedTree is the agent context's tree on the default branch after a
+// later commit changed it (FAKE_DEFAULT=tree-moved).
+const agentMovedTree = "4444444444444444444444444444444444444444"
+
+// fakeAgentGh stands in for gh in the agent job. A packages API call goes to
+// fakeVariantGh (installed beside it as gh-packages); a contents call on the
+// default branch answers the deployments/agents listing with
+// FAKE_DEFAULT_TREE as the agent's tree and a raw pin file with the clone's
+// own file. FAKE_DEFAULT=tree-moved changes that tree and pin-moved the pin.
+const fakeAgentGh = `#!/usr/bin/env bash
+set -eu
+for a in "$@"; do
+  case "$a" in /users/*|/orgs/*) exec "$(dirname "$0")/gh-packages" "$@" ;; esac
+done
+echo "gh $*" >> "$FAKE_LOG"
+[ "$1" = api ] || { echo "fake gh: unexpected $*" >&2; exit 2; }
+raw="" path=""
+shift
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -H) [ "$2" = "Accept: application/vnd.github.raw" ] || { echo "fake gh: unexpected header $2" >&2; exit 2; }; raw=1; shift 2 ;;
+    repos/*) path="$1"; shift ;;
+    *) echo "fake gh: unexpected argument $1" >&2; exit 2 ;;
+  esac
+done
+prefix="repos/${GITHUB_REPOSITORY}/contents/"
+case "$path" in "$prefix"*"?ref=main") ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
+file="${path#"$prefix"}"; file="${file%"?ref=main"}"
+if [ -z "$raw" ]; then
+  [ "$file" = deployments/agents ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+  tree="$FAKE_DEFAULT_TREE"
+  [ "${FAKE_DEFAULT:-}" != tree-moved ] || tree=` + agentMovedTree + `
+  printf '[{"name":"README.md","type":"file","sha":"%s"},{"name":"%s","type":"dir","sha":"%s"},{"name":"other","type":"dir","sha":"%s"}]\n' \
+    "5555555555555555555555555555555555555555" "$AGENT" "$tree" "6666666666666666666666666666666666666666"
+  exit 0
+fi
+[ -f "$file" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+if [ "${FAKE_DEFAULT:-}" = pin-moved ]; then
+  sed -E 's/^((CLAUDE_CODE|CODEX)_VERSION=|OPENCODE_VERSION := v)[0-9]+/\199/' "$file"
+else
+  cat "$file"
+fi
+`
+
 func runAgentJob(t *testing.T, c agentCase) agentResult {
 	t.Helper()
 	for _, tool := range []string{"bash", "jq", "tar", "grep", "sed", "git"} {
@@ -570,7 +618,13 @@ func runAgentJob(t *testing.T, c agentCase) agentResult {
 	}
 	write(filepath.Join(bin, "docker"), []byte(fakeAgentDocker), 0o755)
 	write(filepath.Join(bin, "trivy"), []byte(fakeAgentTrivy), 0o755)
-	write(filepath.Join(bin, "gh"), []byte(fakeVariantGh), 0o755)
+	write(filepath.Join(bin, "gh"), []byte(fakeAgentGh), 0o755)
+	write(filepath.Join(bin, "gh-packages"), []byte(fakeVariantGh), 0o755)
+	treeOut, err := exec.Command("git", "-C", root, "rev-parse", "HEAD:deployments/agents/"+c.agent).Output()
+	if err != nil {
+		t.Fatalf("git rev-parse HEAD:deployments/agents/%s: %v", c.agent, err)
+	}
+	defaultTree := strings.TrimSpace(string(treeOut))
 	imageTar, logPath, summary := filepath.Join(dir, "image.tar"), filepath.Join(dir, "calls.log"), filepath.Join(dir, "summary.md")
 	write(imageTar, agentImageTar(t, c.trivy == "layer"), 0o644)
 	write(logPath, nil, 0o644)
@@ -578,9 +632,10 @@ func runAgentJob(t *testing.T, c agentCase) agentResult {
 
 	outputs := map[string]map[string]string{}
 	exprs := map[string]func() string{
-		"${{ matrix.agent }}":                       func() string { return c.agent },
-		"${{ secrets.GITHUB_TOKEN }}":               func() string { return "fake-token" },
-		"${{ github.event.repository.owner.type }}": func() string { return "User" },
+		"${{ matrix.agent }}":                           func() string { return c.agent },
+		"${{ secrets.GITHUB_TOKEN }}":                   func() string { return "fake-token" },
+		"${{ github.event.repository.owner.type }}":     func() string { return "User" },
+		"${{ github.event.repository.default_branch }}": func() string { return "main" },
 		"${{ steps.push.outputs.digest || steps.existing.outputs.digest }}": func() string {
 			if d := outputs["push"]["digest"]; d != "" {
 				return d
@@ -628,6 +683,9 @@ func runAgentJob(t *testing.T, c agentCase) agentResult {
 			"GITHUB_OUTPUT=" + ghOut,
 			"GITHUB_STEP_SUMMARY=" + summary,
 			"GITHUB_REPOSITORY_OWNER=Owner",
+			"GITHUB_REPOSITORY=Owner/repo",
+			"FAKE_DEFAULT_TREE=" + defaultTree,
+			"FAKE_DEFAULT=" + c.def,
 			"FAKE_LOG=" + logPath,
 			"FAKE_STATE=" + state,
 			"FAKE_IMAGE_TAR=" + imageTar,
@@ -686,7 +744,7 @@ func runAgentJob(t *testing.T, c agentCase) agentResult {
 }
 
 func TestAgentImagesPublishPath(t *testing.T) {
-	existing, secret, layer, vuln, push := agentImageSteps[1], agentImageSteps[3], agentImageSteps[4], agentImageSteps[5], agentImageSteps[6]
+	existing, secret, layer, vuln, push, wanted := agentImageSteps[1], agentImageSteps[3], agentImageSteps[4], agentImageSteps[5], agentImageSteps[6], agentImageSteps[7]
 	var cases []agentCase
 	for _, a := range agentImageNames {
 		cases = append(cases,
@@ -707,6 +765,9 @@ func TestAgentImagesPublishPath(t *testing.T) {
 		agentCase{name: "layer secret scan fails", agent: "opencode", tag: "absent", trivy: "layer", wantBuild: true, wantFailStep: layer},
 		agentCase{name: "push fails", agent: "claude-code", tag: "absent", push: "fail", wantBuild: true, wantPush: true, wantFailStep: push},
 		agentCase{name: "pushed digest does not resolve", agent: "claude-code", tag: "absent", resolve: "bad", wantBuild: true, wantPush: true, wantFailStep: push},
+		agentCase{name: "rerun of an older tag", agent: "codex", tag: "present", def: "tree-moved", wantFailStep: wanted},
+		agentCase{name: "pin moved on the default branch", agent: "opencode", tag: "absent", def: "pin-moved", wantBuild: true, wantPush: true, wantFailStep: wanted},
+		agentCase{name: "claude-code pin moved on the default branch", agent: "claude-code", tag: "present", def: "pin-moved", wantFailStep: wanted},
 		agentCase{name: "push reports no digest", agent: "claude-code", tag: "absent", push: "nodigest", wantBuild: true, wantPush: true, wantFailStep: push},
 		agentCase{name: "tag moved after the push", agent: "claude-code", tag: "absent", resolve: "moved", wantBuild: true, wantPush: true, wantFailStep: push},
 	)
@@ -728,7 +789,7 @@ func TestAgentImagesPublishPath(t *testing.T) {
 					pushes = append(pushes, line)
 				case strings.HasPrefix(line, "docker buildx imagetools create "):
 					creates = append(creates, line)
-				case strings.HasPrefix(line, "gh "):
+				case strings.HasPrefix(line, "gh ") && strings.Contains(line, "/packages/"):
 					ghCalls = append(ghCalls, line)
 				}
 			}

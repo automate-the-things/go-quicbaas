@@ -206,6 +206,32 @@ jobs:
           [ "$digest" = "$pushed" ] || { echo "::error::${REPO}:${TAG} resolves to '${digest}', not the pushed ${pushed}"; exit 1; }
           echo "digest=$pushed" >> "$GITHUB_OUTPUT"
 
+      - name: Check the default branch still wants this tag
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # A rerun builds its original commit: move current only while the
+          # default branch's agent context and pin still make this very tag.
+          api="repos/${GITHUB_REPOSITORY}/contents"
+          tree="$(gh api "${api}/deployments/agents?ref=${DEFAULT_BRANCH}" | jq -r --arg a "$AGENT" '.[] | select(.name == $a and .type == "dir") | .sha')"
+          [[ "$tree" =~ ^[0-9a-f]{40,64}$ ]] || { echo "::error::${DEFAULT_BRANCH} has no git tree for deployments/agents/${AGENT} (got '${tree}')"; exit 1; }
+          semver='^[0-9]+\.[0-9]+\.[0-9]+$'
+          vsemver='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          case "$AGENT" in
+            claude-code) file=deployments/agents/software-factory-worker/versions.lock key=CLAUDE_CODE_VERSION sep='=' re="$semver" p=cc ;;
+            codex) file=deployments/agents/software-factory-worker/versions.lock key=CODEX_VERSION sep='=' re="$semver" p=cx ;;
+            opencode) file=pkg/version/toolchain.mk key=OPENCODE_VERSION sep=' := ' re="$vsemver" p=oc ;;
+            *) echo "::error::unknown agent '${AGENT}'"; exit 1 ;;
+          esac
+          v="$(gh api -H 'Accept: application/vnd.github.raw' "${api}/${file}?ref=${DEFAULT_BRANCH}" | sed -n "s/^${key}${sep}//p" | tail -n 1)"
+          [[ "$v" =~ $re ]] || { echo "::error::${file} on ${DEFAULT_BRANCH} has no valid ${key} (got '${v}')"; exit 1; }
+          want="${p}${v}-t${tree:0:12}"
+          [ "$want" = "$TAG" ] || { echo "::error::${DEFAULT_BRANCH} now makes tag ${want}, not ${TAG}; leaving current alone"; exit 1; }
+          echo "${DEFAULT_BRANCH} still makes ${TAG}"
+
       - name: Move current to this agent image
         env:
           REPO: ${{ steps.resolve.outputs.repo }}
