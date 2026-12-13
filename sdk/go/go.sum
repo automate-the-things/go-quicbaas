@@ -392,8 +392,8 @@ github.com/jeremyhahn/go-xkms/sdk/go v0.49.1-alpha h1:K2w/iTFxHNBCw5eDhdXE/80DdP
 github.com/jeremyhahn/go-xkms/sdk/go v0.49.1-alpha/go.mod h1:ZgZ2siZBDednVXmcxFvsAjdK9Wg0MIngFIP+V2v3Jl8=
 github.com/jeremyhahn/go-xkms/xkey v0.49.1-alpha h1:VWoPKXkDWwTNoq+JRUsjRQGWfJOaHoXNLFjw8JrKEwI=
 github.com/jeremyhahn/go-xkms/xkey v0.49.1-alpha/go.mod h1:Pu3mcAJi5oWbIG8tt6D9BLD0neIlcf4pGZZogH0608c=
-github.com/jeremyhahn/trusted-firmware/sdk/go v0.3.0-alpha h1:H6oOW5ie+5jLNB/l21DUZgByK5jPbJV6gPrO6yrpQUA=
-github.com/jeremyhahn/trusted-firmware/sdk/go v0.3.0-alpha/go.mod h1:g/g63MFhR5vIdjhhjZYDxwwNSTESjFP8Rn6xo9QWKpM=
+github.com/jeremyhahn/trusted-firmware/sdk/go v0.5.2-alpha h1:0OzE4sWxXxjQhPRNv4DrW54TS13325CvAod3wnWUEok=
+github.com/jeremyhahn/trusted-firmware/sdk/go v0.5.2-alpha/go.mod h1:k9DYY/mxO9b5ncpu8VcyxKaykD+VmLL/TpsFBGfIqhE=
 github.com/jeroenrinzema/psql-wire v0.18.0 h1:w8VZLCbyzx5UHQb3zojTBWYuOd9L2TlgrboD5jpsC4E=
 github.com/jeroenrinzema/psql-wire v0.18.0/go.mod h1:i7+aXJyIrgcXmbTkij68LdFs03w2f9kt18HIUo+eXmY=
 github.com/jmespath/go-jmespath v0.4.0 h1:BEgLn5cpjn8UN1mAw4NjwDrS35OdebyEtFe+9YPoQUg=
@@ -657,8 +657,8 @@ go.uber.org/multierr v1.11.0/go.mod h1:20+QtiLqy0Nd6FdQB9TLXag12DsQkrbs3htMFfDN8
 go.yaml.in/yaml/v2 v2.4.4 h1:tuyd0P+2Ont/d6e2rl3be67goVK4R6deVxCUX5vyPaQ=
 go.yaml.in/yaml/v2 v2.4.4/go.mod h1:gMZqIpDtDqOfM0uNfy0SkpRhvUryYH0Z6wdMYcacYXQ=
 go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
-go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
-go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
+go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
+go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
 golang.org/x/arch v0.30.0 h1:sB9h+1gRGa2+LauFSV0tm8bK1J2yo1bx6/Uyi/P6DTU=
 golang.org/x/arch v0.30.0/go.mod h1:0X+GdSIP+kL5wPmpK7sdkEVTt2XoYP0cSjQSbZBwOi8=
 golang.org/x/crypto v0.0.0-20190308221718-c2843e01d9a2/go.mod h1:djNgcEr1/C05ACkg1iLfiJU5Ep61QUkGW8qpdssI0+w=

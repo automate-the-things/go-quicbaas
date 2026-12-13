@@ -12,7 +12,7 @@ require (
 	github.com/go-webauthn/webauthn v0.17.4 // held: v0.18.2 is not in the lane module cache (#1597)
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/jeremyhahn/go-qrdb v0.30.1-alpha // held: #1389; v0.58.7-alpha raises go-enclave to v0.12.0-alpha, where IAM MFA's enclave.NewMemoryEnclaveFromString is gone.
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.30.1-alpha // held: #1389; v0.58.7-alpha replaces the CLI's single-call BarrierUnseal transport with begin/submit quorum calls.
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.30.1-alpha // held: #1389; v0.58.7-alpha drops BarrierUnsealWithShares from the transport, which the CLI's barrier unseal-shares command calls.
 	github.com/jeremyhahn/go-quicbaas v0.16.1-alpha
 	github.com/jeremyhahn/go-xkms v0.49.1-alpha // held: #1389; v0.67.0-alpha raises go-enclave to v0.12.0-alpha, where IAM MFA's enclave.NewMemoryEnclaveFromString is gone.
 	github.com/jeremyhahn/go-xkms/sdk/go v0.49.1-alpha // held: #1389; v0.67.0-alpha raises go-enclave to v0.12.0-alpha, where IAM MFA's enclave.NewMemoryEnclaveFromString is gone.
@@ -159,7 +159,7 @@ require (
 	github.com/jeremyhahn/go-objstore v0.3.0-alpha // indirect; held: #1389; v0.9.2-alpha raises go-enclave to v0.11.1-alpha, where IAM MFA's enclave.NewMemoryEnclaveFromString is gone.
 	github.com/jeremyhahn/go-quicraft v0.15.0-alpha // indirect; held: #1389; v1.0.0-rc.2 raises go-enclave to v0.12.0-alpha, where IAM MFA's enclave.NewMemoryEnclaveFromString is gone.
 	github.com/jeremyhahn/go-truststrap v0.4.0-alpha // indirect; held: #1389; v0.7.1-alpha raises go-enclave to v0.10.0-alpha, where go-libsignal v0.3.1-alpha's MemoryEnclave.Open is gone.
-	github.com/jeremyhahn/trusted-firmware/sdk/go v0.3.0-alpha // indirect
+	github.com/jeremyhahn/trusted-firmware/sdk/go v0.5.2-alpha // indirect
 	github.com/jeroenrinzema/psql-wire v0.18.0 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
@@ -247,7 +247,7 @@ require (
 	go.opentelemetry.io/otel/sdk/metric v1.45.0 // indirect
 	go.opentelemetry.io/otel/trace v1.45.0 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
-	go.yaml.in/yaml/v3 v3.0.5 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/arch v0.30.0 // indirect
 	golang.org/x/exp v0.0.0-20260529124908-c761662dc8c9 // indirect
 	golang.org/x/mod v0.43.0 // indirect
