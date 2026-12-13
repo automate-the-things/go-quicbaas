@@ -65,7 +65,7 @@ func TestRegistrationClaim_CleanupAfterFinishCompletedKeepsTenant(t *testing.T) 
 	fence := claimFor(t, svc, iam.SelfRegistrationFinishing, "finish-A", time.Time{})
 
 	// ...cleanup on another node reaches it before the finish completes...
-	err := discardUnfinishedTenant(ctx, svc.tenants, svc.store, claimRaceTenant, "")
+	err := discardUnfinishedTenant(ctx, svc.tenants, svc.store, unfinishedRegistration{tenantID: claimRaceTenant, holder: ""})
 	var held *SelfRegistrationClaimHeldError
 	require.True(t, errors.As(err, &held), "cleanup must report the registration held, got %v", err)
 
@@ -82,8 +82,39 @@ func TestRegistrationClaim_CleanupAfterFinishCompletedKeepsTenant(t *testing.T) 
 	assert.Equal(t, iam.LifecycleActive, kept[0].Lifecycle)
 
 	// Once finished, a later cleanup finds nothing to discard.
-	require.NoError(t, discardUnfinishedTenant(ctx, svc.tenants, svc.store, claimRaceTenant, ""))
+	require.NoError(t, discardUnfinishedTenant(ctx, svc.tenants, svc.store, unfinishedRegistration{tenantID: claimRaceTenant, holder: ""}))
 	assert.Equal(t, []string{claimRaceTenant}, tenantIDs(t, handler))
+}
+
+// A cleanup bound to an earlier registration of the same tenant ID never
+// claims the later one: the registration it read is gone, so it discards
+// nothing, and the begin records the registrant it created on the record.
+func TestRegistrationClaim_StaleCleanupLeavesALaterRegistration(t *testing.T) {
+	ctx := context.Background()
+	handler := setupSelfRegHandler(t, brokerSelfRegConfig())
+	svc := handler.server.service.(*selfRegService)
+	newXKMSCeremony(svc, true)
+	restart(t, selfRegBegin(t, handler, "Acme Inc", "jane@acme.example"))
+	users := usersIn(t, handler, claimRaceTenant)
+	require.Len(t, users, 1)
+	tenant, err := svc.tenants.GetTenant(ctx, claimRaceTenant)
+	require.NoError(t, err)
+	require.NotNil(t, tenant.SelfRegistration)
+	require.NotEmpty(t, tenant.SelfRegistration.ID, "begin names the registration")
+	assert.Equal(t, users[0].ID, tenant.SelfRegistration.RegistrantID, "begin records its registrant")
+
+	err = discardUnfinishedTenant(ctx, svc.tenants, svc.store, unfinishedRegistration{
+		tenantID:       claimRaceTenant,
+		registrationID: "an-earlier-registration",
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{claimRaceTenant}, tenantIDs(t, handler), "the later registration's tenant is kept")
+	assert.Len(t, usersIn(t, handler, claimRaceTenant), 1, "the later registration's account is kept")
+	tenant, err = svc.tenants.GetTenant(ctx, claimRaceTenant)
+	require.NoError(t, err)
+	require.NotNil(t, tenant.SelfRegistration)
+	assert.Empty(t, tenant.SelfRegistration.State, "the stale cleanup took no claim")
 }
 
 // A finish that reaches a registration cleanup has claimed is refused before
@@ -148,7 +179,7 @@ func TestRegistrationClaim_ManagerWithoutClaimFailsClosed(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, w.Code, "finish body: %s", w.Body.String())
 	assert.Zero(t, boundCount(ceremony), "no credential is bound without a claim")
 
-	err := discardUnfinishedTenant(ctx, claimlessTenants{TenantManager: svc.tenants}, svc.store, claimRaceTenant, "")
+	err := discardUnfinishedTenant(ctx, claimlessTenants{TenantManager: svc.tenants}, svc.store, unfinishedRegistration{tenantID: claimRaceTenant, holder: ""})
 	var claimErr *iam.SelfRegistrationClaimError
 	require.True(t, errors.As(err, &claimErr), "cleanup without a claim must refuse, got %v", err)
 	assert.Equal(t, iam.SelfRegistrationClaimUnsupported, claimErr.Reason)
