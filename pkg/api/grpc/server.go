@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/routing"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 )
@@ -259,8 +260,34 @@ func (p protocol) IsJSON() bool {
 	return p == protocolJSON
 }
 
+// namedTenantMetadataKey is the incoming metadata key a caller names the
+// tenant it acts for with.
+const namedTenantMetadataKey = "x-tenant-id"
+
+// namedTenantContext resolves the tenant the caller names in x-tenant-id
+// metadata as tenantctx.ContextForTarget allows: the caller's own tenant runs
+// the call in the caller's tenant; any other tenant, for every caller
+// including the system tenant, is refused with PermissionDenied. A call that
+// names no tenant runs on ctx unchanged.
+func namedTenantContext(ctx context.Context, op string) (context.Context, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	values := md.Get(namedTenantMetadataKey)
+	if len(values) == 0 || values[0] == "" {
+		return ctx, nil
+	}
+	ctx, _, err := tenantctx.ContextForTarget(ctx, op, values[0])
+	if err != nil {
+		return ctx, toProtoError(err)
+	}
+	return ctx, nil
+}
+
 // Put stores a key-value pair with optional consistency guarantees.
 func (s *Server) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.Put")
+	if err != nil {
+		return nil, err
+	}
 	ctx, endSpan := startGRPCSpan(ctx, "grpc.Put", map[string]interface{}{
 		"entity_type": req.EntityType,
 		"id":          req.Id,
@@ -323,6 +350,10 @@ func (s *Server) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse, 
 
 // Get retrieves a value by key with configurable consistency.
 func (s *Server) Get(ctx context.Context, req *pb.GetRequest) (*pb.GetResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.Get")
+	if err != nil {
+		return nil, err
+	}
 	ctx, endSpan := startGRPCSpan(ctx, "grpc.Get", map[string]interface{}{
 		"entity_type": req.EntityType,
 		"id":          req.Id,

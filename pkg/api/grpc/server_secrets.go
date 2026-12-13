@@ -42,6 +42,10 @@ func NewSecretsServer(secretsSvc service.SecretsService, log *logger.Logger) *Se
 
 // StoreSecret stores a secret with optional metadata and encryption.
 func (s *SecretsServer) StoreSecret(ctx context.Context, req *pb.StoreSecretRequest) (*pb.StoreSecretResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.StoreSecret")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.Debug("Processing StoreSecret request")
 
 	if req.Name == "" {
@@ -82,6 +86,10 @@ func (s *SecretsServer) StoreSecret(ctx context.Context, req *pb.StoreSecretRequ
 
 // GetSecret retrieves the latest version of a secret.
 func (s *SecretsServer) GetSecret(ctx context.Context, req *pb.GetSecretRequest) (*pb.GetSecretResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.GetSecret")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithField("secret_id", req.SecretId).Debug("Processing GetSecret request")
 
 	if req.SecretId == "" {
