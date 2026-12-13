@@ -463,6 +463,18 @@ func (eb *EncryptedBackend) storeVersion(ctx context.Context, path string, expec
 // and the prune stores nothing and reports nothing pruned (the next write
 // prunes again).
 func (eb *EncryptedBackend) PruneVersions(ctx context.Context, path string, keep int) (int, error) {
+	return eb.pruneVersions(ctx, path, keep, nil)
+}
+
+// PruneVersionsIfCurrent prunes as PruneVersions does only while the path's
+// current record is expected, checked against the history the prune
+// publishes over: a write that lands in between (a newer retention policy)
+// wins, and the prune removes nothing and returns ErrWriteConflict.
+func (eb *EncryptedBackend) PruneVersionsIfCurrent(ctx context.Context, path string, expected ReadVersion, keep int) (int, error) {
+	return eb.pruneVersions(ctx, path, keep, &expected)
+}
+
+func (eb *EncryptedBackend) pruneVersions(ctx context.Context, path string, keep int, expected *ReadVersion) (int, error) {
 	if path == "" {
 		return 0, ErrInvalidPath
 	}
@@ -479,6 +491,11 @@ func (eb *EncryptedBackend) PruneVersions(ctx context.Context, path string, keep
 	versions, observedRaw, err := eb.loadVersionsRaw(ctx, path)
 	if err != nil {
 		return 0, err
+	}
+	if expected != nil {
+		if err := eb.checkReadVersion(ctx, versions, *expected); err != nil {
+			return 0, err
+		}
 	}
 	// Retained: the newest keep entries that can be rolled back to, and the
 	// latest entry. A soft-deleted entry keeps its payload, but GetVersion and

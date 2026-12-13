@@ -67,6 +67,11 @@ type kvCurrentEntry struct {
 	// write that observed the old lifetime loses its CAS. Pointers written
 	// before it existed carry none, which a recreation also changes.
 	Generation string `json:"generation,omitempty"`
+	// PruneFloor is the lowest version a guarded prune left readable: every
+	// version below it was claimed by that prune and reads as absent,
+	// whether or not its record has been reclaimed yet. Writers carry it
+	// forward with the rest of the pointer.
+	PruneFloor int `json:"prune_floor,omitempty"`
 }
 
 // newPointerGeneration draws a fresh path lifetime for kvCurrentEntry.
@@ -352,6 +357,21 @@ func (b *KVBackend) storeVersion(ctx context.Context, path string, expected *Rea
 // than the pointer this read makes a concurrent write harmless: it adds a
 // newer version, never one this prune removes.
 func (b *KVBackend) PruneVersions(ctx context.Context, path string, keep int) (int, error) {
+	return b.pruneVersions(ctx, path, keep, nil)
+}
+
+// PruneVersionsIfCurrent prunes as PruneVersions does only while the path's
+// current record is expected. The check is part of the prune's guarded
+// mutation: the prune claims the versions it removes by a compare-and-swap
+// of the very pointer it checked, recording them below the pointer's prune
+// floor, so a write that lands after the check (another node's retention
+// policy) fails that swap and the prune removes nothing, and a write that
+// lands after the claim follows a prune that already took effect.
+func (b *KVBackend) PruneVersionsIfCurrent(ctx context.Context, path string, expected ReadVersion, keep int) (int, error) {
+	return b.pruneVersions(ctx, path, keep, &expected)
+}
+
+func (b *KVBackend) pruneVersions(ctx context.Context, path string, keep int, expected *ReadVersion) (int, error) {
 	if path == "" {
 		return 0, ErrInvalidPath
 	}
@@ -375,12 +395,27 @@ func (b *KVBackend) PruneVersions(ctx context.Context, path string, keep int) (i
 	lock.Lock()
 	defer lock.Unlock()
 
-	cur, err := b.loadCurrent(ctx, path)
+	cur, curRaw, err := b.loadCurrentRaw(ctx, path)
 	if err != nil {
 		return 0, err
 	}
 	if cur.Version == 0 {
+		if expected != nil {
+			return 0, staleReadError(*expected, 0, false, false)
+		}
 		return 0, ErrSecretNotFound
+	}
+	if expected != nil {
+		if cur.Version != expected.Version || cur.Deleted {
+			return 0, staleReadError(*expected, cur.Version, cur.Deleted, false)
+		}
+		storedData, storedMetadata, getErr := b.getVersion(ctx, path, cur.Version)
+		if getErr != nil {
+			return 0, getErr
+		}
+		if !expected.holds(storedData, storedMetadata) {
+			return 0, staleReadError(*expected, cur.Version, false, true)
+		}
 	}
 	if cur.Version <= keep {
 		return 0, nil
@@ -410,31 +445,7 @@ func (b *KVBackend) PruneVersions(ctx context.Context, path string, keep int) (i
 	// can never publish, and its writer's unwind tolerates NotFound.
 	// Uncommitted records at or above the oldest retained one are neither
 	// counted nor deleted.
-	byVersion := make(map[int]kvVersionRecord, len(records))
-	for _, r := range records {
-		byVersion[r.version] = r
-	}
-	committed := make(map[int]bool, len(records))
-	for step := cur.Version; ; {
-		r, ok := byVersion[step]
-		if !ok {
-			break
-		}
-		committed[step] = true
-		prev := r.entry.Prev
-		if prev == 0 {
-			for _, older := range records {
-				if older.version < step {
-					committed[older.version] = true
-				}
-			}
-			break
-		}
-		if prev >= step {
-			break
-		}
-		step = prev
-	}
+	committed := committedVersions(records, cur.Version)
 	var live []kvVersionRecord
 	for _, r := range records {
 		if !r.destroyed && committed[r.version] {
@@ -475,12 +486,28 @@ func (b *KVBackend) PruneVersions(ctx context.Context, path string, keep int) (i
 	// lifetime's records, so this prune deletes nothing. A recreation after
 	// this check replaces the records, so the scanned bytes no longer match
 	// and every delete below is refused.
-	after, err := b.loadCurrent(ctx, path)
-	if err != nil {
-		return 0, err
-	}
-	if after.Version == 0 || after.Generation != cur.Generation || after.Version < cur.Version {
-		return 0, nil
+	if expected != nil {
+		// The claim: the pointer this prune checked, with every doomed
+		// version below its prune floor. From here those versions read as
+		// absent; the deletes below only reclaim their records.
+		claimed := *cur
+		if oldestRetained > claimed.PruneFloor {
+			claimed.PruneFloor = oldestRetained
+		}
+		if err := b.writeCurrent(ctx, path, &claimed, curRaw); err != nil {
+			if errors.Is(err, ErrWriteConflict) {
+				return 0, staleReadError(*expected, cur.Version, false, false)
+			}
+			return 0, err
+		}
+	} else {
+		after, err := b.loadCurrent(ctx, path)
+		if err != nil {
+			return 0, err
+		}
+		if after.Version == 0 || after.Generation != cur.Generation || after.Version < cur.Version {
+			return 0, nil
+		}
 	}
 	pruned := 0
 	for _, d := range doomed {
@@ -513,6 +540,87 @@ type kvVersionRecord struct {
 	raw       []byte
 	entry     kvEntry
 	destroyed bool
+}
+
+// committedVersions reports which of a path's scanned records are committed
+// history under a pointer at curVersion. Not every record is: a writer that
+// has reserved a version but not yet published its pointer holds a record
+// that may still be unwound, and a writer that lost publication leaves one
+// until it unwinds (or forever, if it crashed). The pointer's chain is
+// walked from curVersion through each record's Prev (the version it
+// replaced), following tombstones too, stopping at an absent record or at a
+// Prev that is 0 or does not descend. A record on the chain is committed; a
+// record inside a link's gap was displaced and is not; any other record at
+// or below curVersion is committed.
+func committedVersions(records []kvVersionRecord, curVersion int) map[int]bool {
+	byVersion := make(map[int]kvVersionRecord, len(records))
+	for _, r := range records {
+		byVersion[r.version] = r
+	}
+	// The chain: the pointer's record and each record it replaced, as far
+	// as the records reach. Each link (Prev, version) proves that no
+	// version strictly between the two was the pointer's when the newer one
+	// was reserved; a record in such a gap is a reservation that was
+	// displaced, never published (its pointer swap expects a version the
+	// pointer had already moved past).
+	type link struct{ prev, version int }
+	var chain []link
+	onChain := make(map[int]bool)
+	for step := curVersion; ; {
+		r, ok := byVersion[step]
+		if !ok {
+			break
+		}
+		onChain[step] = true
+		prev := r.entry.Prev
+		if prev == 0 || prev >= step {
+			break
+		}
+		chain = append(chain, link{prev: prev, version: step})
+		step = prev
+	}
+	committed := make(map[int]bool, len(records))
+	for _, r := range records {
+		if r.version > curVersion {
+			continue
+		}
+		if onChain[r.version] {
+			committed[r.version] = true
+			continue
+		}
+		skipped := false
+		for _, l := range chain {
+			if l.prev < r.version && r.version < l.version {
+				skipped = true
+				break
+			}
+		}
+		// A record below the chain's reach (a gap a prune, a destroy or
+		// a record written before Prev existed left) has no evidence
+		// against it and counts as committed, the old rule.
+		if !skipped {
+			committed[r.version] = true
+		}
+	}
+	return committed
+}
+
+// versionVisible reports whether version is public history under the
+// pointer cur: at or below the pointer, not claimed by a prune, and
+// committed (a reservation that never became the pointer's version, or was
+// displaced before it could, is not a version of the secret).
+func (b *KVBackend) versionVisible(ctx context.Context, path string, cur *kvCurrentEntry, version int) (bool, error) {
+	if version > cur.Version || version < cur.PruneFloor {
+		return false, nil
+	}
+	if version == cur.Version {
+		return true, nil
+	}
+	records, err := b.scanVersionRecords(ctx, path, cur.Version)
+	if err != nil {
+		return false, &SecretsCauseError{Message: "enumerate version history", Cause: err}
+	}
+	return committedVersions(records, cur.Version)[version], nil
 }
 
 // scanVersionRecords enumerates the version records that exist for path,
@@ -644,6 +752,22 @@ func (b *KVBackend) GetVersion(ctx context.Context, path string, version int) (m
 	}
 	if version <= 0 {
 		return nil, nil, ErrVersionMustBePositive
+	}
+	// Only committed history is readable by number: a reservation above or
+	// beside the pointer's chain, or a version a guarded prune claimed, is
+	// absent even while its record remains.
+	cur, err := b.loadCurrent(ctx, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if cur.Version != 0 {
+		visible, err := b.versionVisible(ctx, path, cur, version)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !visible {
+			return nil, nil, ErrVersionNotFound
+		}
 	}
 	return b.getVersion(ctx, path, version)
 }
@@ -820,9 +944,24 @@ func (b *KVBackend) ListVersions(ctx context.Context, path string) ([]*VersionMe
 	if err != nil {
 		return nil, &SecretsCauseError{Message: "list version entry", Cause: err}
 	}
+	// The listing is the committed history: a reservation that has not
+	// become (or never will become) the pointer's version is no version of
+	// the secret, and a version a guarded prune claimed is gone, except the
+	// earliest record, which the prune keeps as the creation tombstone.
+	committed := committedVersions(records, cur.Version)
 	var versions []*VersionMetadata
-	for _, r := range records {
+	for i, r := range records {
+		if !committed[r.version] {
+			continue
+		}
+		claimed := r.version < cur.PruneFloor
+		if claimed && i != 0 {
+			continue
+		}
 		entry := r.entry
+		if claimed {
+			entry.Pruned = true
+		}
 		vm := &VersionMetadata{
 			Version:   entry.Version,
 			CreatedAt: entry.CreatedAt,
@@ -858,6 +997,11 @@ func (b *KVBackend) Rollback(ctx context.Context, path string, version int) erro
 		return ErrSecretNotFound
 	}
 	if version > cur.Version {
+		return ErrVersionNotFound
+	}
+	if visible, err := b.versionVisible(ctx, path, cur, version); err != nil {
+		return err
+	} else if !visible {
 		return ErrVersionNotFound
 	}
 

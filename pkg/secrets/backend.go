@@ -99,6 +99,21 @@ type VersionPruner interface {
 	PruneVersions(ctx context.Context, path string, keep int) (int, error)
 }
 
+// ConditionalVersionPruner is a VersionPruner whose prune can be made
+// conditional on the record its caller wrote, so retention computed from
+// one policy is never applied over a newer write (another node's policy
+// change): the check is part of the prune's guarded mutation.
+type ConditionalVersionPruner interface {
+	VersionPruner
+
+	// PruneVersionsIfCurrent prunes as PruneVersions does only while the
+	// path's current, undeleted record is expected (its number, data and
+	// metadata, so a destroyed and recreated lifetime does not match).
+	// Otherwise it removes nothing and returns ErrWriteConflict wrapping a
+	// *StaleVersionError.
+	PruneVersionsIfCurrent(ctx context.Context, path string, expected ReadVersion, keep int) (int, error)
+}
+
 // ReadVersion is the record a conditional write supersedes, as its writer
 // read it. The version number alone does not name a record: Destroy lets a
 // path's versions restart at 1, so a secret destroyed and recreated up to
