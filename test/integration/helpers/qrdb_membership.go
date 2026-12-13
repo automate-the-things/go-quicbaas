@@ -135,6 +135,35 @@ func OperatorClientAt(t *testing.T, endpoint, loginURL string) quicbaas.Client {
 	return operatorClient(t, endpoint, bearer)
 }
 
+// OperatorClientAtWithin is OperatorClientAt for a node that is still
+// starting, such as right after a container restart: until within has passed
+// it logs in at loginURL and connects to endpoint, waiting 2 seconds between
+// failed attempts, and fails the test with the attempt count and the last
+// error when the deadline passes. The client closes when the test ends.
+func OperatorClientAtWithin(t *testing.T, endpoint, loginURL string, within time.Duration) quicbaas.Client {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	var lastErr error
+	for attempt := 1; ; attempt++ {
+		bearer, err := tenantOperatorAuth.bearerAt(context.Background(), GetRESTEndpoints()[0], loginURL)
+		if err != nil {
+			lastErr = fmt.Errorf("%s bearer at %s: %w", tenantOperatorAuth.name, loginURL, err)
+		} else {
+			client, err := connectToNode(context.Background(), endpoint, 10*time.Second, 1, 500*time.Millisecond,
+				quicbaas.WithAuthToken(bearer))
+			if err == nil {
+				t.Cleanup(func() { _ = client.Close() })
+				return client
+			}
+			lastErr = fmt.Errorf("connect to %s: %w", endpoint, err)
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("OperatorClientAtWithin: no client within %v after %d attempts: %v", within, attempt, lastErr)
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
 func operatorClient(t *testing.T, endpoint, bearer string) quicbaas.Client {
 	t.Helper()
 	client, err := connectToNode(context.Background(), endpoint, 10*time.Second, 1, 500*time.Millisecond,

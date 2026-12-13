@@ -115,8 +115,9 @@ func containerGRPCClients(t *testing.T, containers []string) []pb.QuicBaaSClient
 
 // containerSDKClients opens an SDK client on the gRPC port of each container
 // for go-qrdb's membership reads, with each bearer logged in at the
-// container's REST port, as containerGRPCClients does.
-func containerSDKClients(t *testing.T, containers []string) []quicbaas.Client {
+// container's REST port, as containerGRPCClients does. Each client is retried
+// until within has passed, so a container that is still starting can be named.
+func containerSDKClients(t *testing.T, containers []string, within time.Duration) []quicbaas.Client {
 	t.Helper()
 	rest, err := url.Parse(helpers.GetRESTEndpoints()[0])
 	require.NoError(t, err, "parse the first REST endpoint")
@@ -124,7 +125,7 @@ func containerSDKClients(t *testing.T, containers []string) []quicbaas.Client {
 	for i, name := range containers {
 		port := containerHostPort(t, name, "50051/tcp")
 		loginURL := rest.Scheme + "://localhost:" + containerHostPort(t, name, "8080/tcp")
-		clients[i] = helpers.OperatorClientAt(t, "localhost:"+port, loginURL)
+		clients[i] = helpers.OperatorClientAtWithin(t, "localhost:"+port, loginURL, within)
 	}
 	return clients
 }
@@ -165,7 +166,7 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	require.GreaterOrEqual(t, len(containers), sigkillClusterVoters, "%s must name every joined node container", clusterContainersEnv)
 
 	clients := containerGRPCClients(t, containers)
-	members := containerSDKClients(t, containers)
+	members := containerSDKClients(t, containers, clusterSettleTimeout)
 
 	// Writes go to the first container, which serves them through the Raft leader; a Put
 	// that returns nil is a write the cluster acknowledged.
@@ -234,7 +235,7 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	runDocker(t, append([]string{"kill", "-s", "KILL"}, containers...)...)
 	runDocker(t, append([]string{"start"}, containers...)...)
 	clients = containerGRPCClients(t, containers)
-	members = containerSDKClients(t, containers)
+	members = containerSDKClients(t, containers, sigkillRecoveryTimeout)
 	// docker start can publish new host ports: point the suite's node URLs
 	// at the restarted containers so later tests do not dial the old ports.
 	urlsAfter := containerRESTURLs(t, containers)
