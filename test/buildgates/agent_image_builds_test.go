@@ -328,82 +328,328 @@ echo "curl $url" >> "$FAKE_LOG"; : > "$out"`,
 	}
 }
 
-// fakeSerenaMCP answers an MCP initialize request only when started as a
-// stdio MCP server for /workspace, the way serena start-mcp-server does.
-const fakeSerenaMCP = `echo "serena $*" >> "$FAKE_LOG"
-[ "$*" = "start-mcp-server --transport stdio --project /workspace" ] || { echo "usage: serena start-mcp-server" >&2; exit 2; }
-read -r req
-case "$req" in *'"method":"initialize"'*) ;; *) exit 1 ;; esac
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"Serena","version":"0"}}}'`
-
-// agentSerenaRegistration returns the entrypoint's Serena registration: from
-// SERENA_MCP_ARGS to the end of the if that sets SERENA_BLOCK.
-func agentSerenaRegistration(t *testing.T, path string) string {
-	t.Helper()
-	body := readFile(t, path)
-	start := strings.Index(body, "SERENA_MCP_ARGS=")
-	if start < 0 {
-		t.Fatalf("%s: no SERENA_MCP_ARGS", path)
+// agentRehome moves the absolute paths an agent's entrypoint and image
+// validation write under root, so they run in a scratch directory.
+func agentRehome(s, root string) string {
+	for _, p := range []string{"/workspace/.mcp.json", "/workspace/.claude.json", "/home/agent/"} {
+		s = strings.ReplaceAll(s, p, root+p)
 	}
-	end := strings.Index(body[start:], "\nfi\n")
-	if end < 0 {
-		t.Fatalf("%s: the Serena registration has no end", path)
-	}
-	return body[start : start+end+len("\nfi\n")]
+	return s
 }
 
-// TestAgentEntrypointsRegisterSerenaMCP runs each entrypoint's Serena
-// registration: it sends an MCP initialize request with the arguments it
-// registers and registers Serena with exactly those arguments only when the
-// server answers.
-func TestAgentEntrypointsRegisterSerenaMCP(t *testing.T) {
-	wantArgs := []string{"start-mcp-server", "--transport", "stdio", "--project", "/workspace"}
+// agentScratch makes the directories an agent image has: /workspace and the
+// agent user's home with each agent's config directory, under a new root.
+func agentScratch(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, d := range []string{"bin", "workspace", "home/agent/.claude", "home/agent/.codex", "home/agent/.config/opencode"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// agentEntrypointAt writes an agent's entrypoint, rehomed under root, to
+// root/entrypoint.sh and returns its path.
+func agentEntrypointAt(t *testing.T, agent, root string) string {
+	t.Helper()
+	path := filepath.Join(root, "entrypoint.sh")
+	body := agentRehome(readFile(t, filepath.Join(repoRoot, "deployments", "agents", agent, "entrypoint.sh")), root)
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// agentRunShell runs script under sh in root with the fakes (name -> sh body)
+// first on PATH, HOME the agent user's home under root, and env set.
+func agentRunShell(t *testing.T, root string, fakes, env map[string]string, script string, args ...string) ([]string, string, error) {
+	t.Helper()
+	bin, logPath := filepath.Join(root, "bin"), filepath.Join(root, "calls.log")
+	for name, body := range fakes {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("sh", append([]string{"-c", script, "sh"}, args...)...)
+	cmd.Dir = filepath.Join(root, "workspace")
+	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + filepath.Join(root, "home", "agent"), "FAKE_LOG=" + logPath}
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	out, err := cmd.CombinedOutput()
+	logBody, _ := os.ReadFile(logPath)
+	var log []string
+	for _, l := range strings.Split(strings.TrimSpace(string(logBody)), "\n") {
+		if l != "" {
+			log = append(log, l)
+		}
+	}
+	return log, string(out), err
+}
+
+// fakeAgentCLI logs the agent's argv as name<TAB>arg<TAB>arg...
+func fakeAgentCLI(name string) string {
+	return `{ printf '%s' ` + name + `; for a in "$@"; do printf '\t%s' "$a"; done; echo; } >> "$FAKE_LOG"`
+}
+
+// agentSerenaArgs are the arguments Serena is registered with: a stdio MCP
+// server for the workspace.
+var agentSerenaArgs = []string{"start-mcp-server", "--transport", "stdio", "--project", "/workspace"}
+
+// agentJSON reads a JSON file the entrypoint wrote.
+func agentJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(readFile(t, path)), v); err != nil {
+		t.Fatalf("%s is not JSON: %v\n%s", path, err, readFile(t, path))
+	}
+}
+
+// TestAgentEntrypointsRegisterSerena runs each entrypoint with and without
+// serena on PATH. It registers Serena in the configuration its agent reads,
+// in that agent's format and with the stdio arguments, starts no Serena
+// server itself, and registers in the fleet unless told not to.
+func TestAgentEntrypointsRegisterSerena(t *testing.T) {
+	type claudeServer struct {
+		Type    string   `json:"type"`
+		Command string   `json:"command"`
+		Args    []string `json:"args"`
+	}
 	for _, agent := range agentImageNames {
-		t.Run(agent, func(t *testing.T) {
-			path := filepath.Join(repoRoot, "deployments", "agents", agent, "entrypoint.sh")
-			script := agentSerenaRegistration(t, path) + `printf 'BLOCK<<%s>>' "$SERENA_BLOCK"` + "\n"
-			for _, c := range []struct {
-				name, serena string
-				register     bool
-			}{
-				{"answers", fakeSerenaMCP, true},
-				{"does not answer", `echo "serena $*" >> "$FAKE_LOG"; cat > /dev/null`, false},
-			} {
-				t.Run(c.name, func(t *testing.T) {
-					fakes := map[string]string{"serena": c.serena}
-					log, out, err := agentRunStep(t, script, fakes, nil)
-					if err != nil {
-						t.Fatalf("registration failed: %v\n%s", err, out)
+		cli := map[string]string{"claude-code": "claude", "codex": "codex", "opencode": "opencode"}[agent]
+		for _, c := range []struct {
+			name           string
+			serena, fleet  bool
+			wantFleetCalls bool
+		}{
+			{"serena", true, false, false},
+			{"no serena", false, false, false},
+			{"fleet registration", true, true, true},
+		} {
+			t.Run(agent+"/"+c.name, func(t *testing.T) {
+				root := agentScratch(t)
+				fakes := map[string]string{
+					cli:        fakeAgentCLI(cli),
+					"curl":     `echo "curl $*" >> "$FAKE_LOG"`,
+					"hostname": `echo agent-host`,
+					// The heartbeat loop's sleep ends the loop, so no process outlives the run.
+					"sleep": `kill "$PPID"`,
+				}
+				if c.serena {
+					fakes["serena"] = `echo "serena $*" >> "$FAKE_LOG"`
+				}
+				env := map[string]string{"QUICBAAS_ADDRESS": "http://127.0.0.1:9", "OPENAI_API_KEY": "test-key"}
+				if !c.fleet {
+					env["QUICBAAS_FLEET_REGISTRATION"] = "false"
+				}
+				log, out, err := agentRunShell(t, root, fakes, env, `exec sh "`+agentEntrypointAt(t, agent, root)+`" "$@"`, "--version")
+				if err != nil {
+					t.Fatalf("entrypoint failed: %v\n%s", err, out)
+				}
+				var argv [][]string
+				var fleetCalls int
+				for _, l := range log {
+					switch {
+					case strings.HasPrefix(l, "serena "):
+						t.Errorf("the entrypoint started serena: %q", l)
+					case strings.HasPrefix(l, "curl -sf -X POST http://127.0.0.1:9/api/v1/fleet?"):
+						fleetCalls++
+					case strings.HasPrefix(l, cli+"\t") || l == cli:
+						argv = append(argv, strings.Split(l, "\t")[1:])
 					}
-					if want := "serena " + strings.Join(wantArgs, " "); len(log) != 1 || log[0] != want {
-						t.Errorf("serena started as %q, want one start as %q", log, want)
+				}
+				if (fleetCalls > 0) != c.wantFleetCalls {
+					t.Errorf("fleet registrations %d, want registration %v\n%q", fleetCalls, c.wantFleetCalls, log)
+				}
+				if len(argv) != 1 {
+					t.Fatalf("%s ran %q, want once\n%s", cli, argv, out)
+				}
+				wantArgv := []string{"--version"}
+				switch agent {
+				case "claude-code":
+					var cfg struct {
+						MCPServers map[string]claudeServer `json:"mcpServers"`
 					}
-					_, rest, _ := strings.Cut(out, "BLOCK<<")
-					block, ok := strings.CutSuffix(strings.TrimSpace(rest), ">>")
-					if !ok {
-						t.Fatalf("no SERENA_BLOCK printed\n%s", out)
+					agentJSON(t, filepath.Join(root, "workspace", ".mcp.json"), &cfg)
+					s, ok := cfg.MCPServers["serena"]
+					if ok != c.serena {
+						t.Fatalf("serena registered %v, want %v: %+v", ok, c.serena, cfg.MCPServers)
 					}
-					block = strings.TrimSpace(block)
-					if !c.register {
-						if block != "" {
-							t.Errorf("registered serena that did not answer: %q", block)
+					if c.serena && (s.Type != "stdio" || s.Command != "serena" || strings.Join(s.Args, " ") != strings.Join(agentSerenaArgs, " ")) {
+						t.Errorf("serena registered as %+v, want stdio serena %q", s, agentSerenaArgs)
+					}
+				case "codex":
+					if c.serena {
+						if len(argv[0]) != 5 || argv[0][0] != "-c" || argv[0][1] != `mcp_servers.serena.command="serena"` || argv[0][2] != "-c" {
+							t.Fatalf("codex argv %q, want the Serena server as -c mcp_servers overrides", argv[0])
 						}
-						return
+						value, ok := strings.CutPrefix(argv[0][3], "mcp_servers.serena.args=")
+						var args []string
+						if !ok || json.Unmarshal([]byte(value), &args) != nil || strings.Join(args, " ") != strings.Join(agentSerenaArgs, " ") {
+							t.Errorf("codex override %q, want mcp_servers.serena.args=%q", argv[0][3], agentSerenaArgs)
+						}
+						argv[0] = argv[0][4:]
 					}
-					var cfg map[string]struct {
-						Type    string   `json:"type"`
-						Command string   `json:"command"`
-						Args    []string `json:"args"`
+				case "opencode":
+					var cfg struct {
+						MCP map[string]json.RawMessage `json:"mcp"`
 					}
-					if err := json.Unmarshal([]byte("{"+strings.TrimPrefix(block, ",")+"}"), &cfg); err != nil {
-						t.Fatalf("serena block is not JSON: %v\n%s", err, block)
+					agentJSON(t, filepath.Join(root, "home", "agent", ".config", "opencode", "config.json"), &cfg)
+					for name, raw := range cfg.MCP {
+						var s struct {
+							Type    string   `json:"type"`
+							Command []string `json:"command"`
+							URL     string   `json:"url"`
+						}
+						if err := json.Unmarshal(raw, &s); err != nil || (s.Type != "local" && s.Type != "remote") {
+							t.Errorf("opencode mcp.%s is %s, want a local or remote server", name, raw)
+						}
 					}
-					s := cfg["serena"]
-					if s.Type != "stdio" || s.Command != "serena" || strings.Join(s.Args, " ") != strings.Join(wantArgs, " ") {
-						t.Errorf("serena registered as %+v, want stdio serena %q", s, wantArgs)
+					raw, ok := cfg.MCP["serena"]
+					if ok != c.serena {
+						t.Fatalf("serena registered %v, want %v: %s", ok, c.serena, readFile(t, filepath.Join(root, "home", "agent", ".config", "opencode", "config.json")))
 					}
-				})
+					if c.serena {
+						var s struct {
+							Type    string   `json:"type"`
+							Command []string `json:"command"`
+							Enabled bool     `json:"enabled"`
+						}
+						_ = json.Unmarshal(raw, &s)
+						want := append([]string{"serena"}, agentSerenaArgs...)
+						if s.Type != "local" || !s.Enabled || strings.Join(s.Command, " ") != strings.Join(want, " ") {
+							t.Errorf("opencode mcp.serena is %s, want an enabled local server running %q", raw, want)
+						}
+					}
+				}
+				if strings.Join(argv[0], " ") != strings.Join(wantArgv, " ") {
+					t.Errorf("%s argv %q, want %q", cli, argv[0], wantArgv)
+				}
+			})
+		}
+	}
+}
+
+// fakeValidationSerena answers an MCP initialize request when started as a
+// stdio MCP server for a project directory that exists.
+const fakeValidationSerena = `echo "serena $*" >> "$FAKE_LOG"
+[ "$1 $2 $3 $4" = "start-mcp-server --transport stdio --project" ] && [ $# -eq 5 ] && [ -d "$5" ] || exit 2
+read -r req
+case "$req" in *'"method":"initialize"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"Serena","version":"0"}}}'`
+
+// fakeValidationGopls finds a function of the module in its working
+// directory, loading it through the go command as gopls does.
+const fakeValidationGopls = `echo "gopls $*" >> "$FAKE_LOG"
+command -v go >/dev/null 2>&1 || { echo "gopls: go command not found" >&2; exit 1; }
+[ "$1" = workspace_symbol ] && grep -q '^module ' go.mod && grep -q "^func $2(" *.go || exit 1
+echo "fixture.go:3:6-12 $2 Function"`
+
+// fakeValidationCodex lists the MCP servers its -c overrides set, as codex
+// mcp list --json does.
+const fakeValidationCodex = `echo "codex $*" >> "$FAKE_LOG"
+args=""
+while [ $# -gt 0 ]; do
+	case "$1" in -c) case "$2" in mcp_servers.serena.args=*) args="${2#mcp_servers.serena.args=}" ;; esac; shift ;; mcp) break ;; esac
+	shift
+done
+[ "$1 $2 $3" = "mcp list --json" ] || exit 2
+if [ -n "$args" ]; then printf '[{"name": "serena", "transport": {"type": "stdio", "command": "serena", "args": %s}}]\n' "$args"; else echo '[]'; fi`
+
+// TestAgentImagesValidateAtBuild runs each Dockerfile's image validation,
+// as the agent user: Serena answers an MCP initialize request started with
+// the entrypoint's arguments on a fixture module, gopls finds a symbol of that
+// module through the image's go toolchain, and the agent CLI lists the Serena
+// server its entrypoint registers. Each check fails the validation when it
+// does not hold.
+func TestAgentImagesValidateAtBuild(t *testing.T) {
+	for _, agent := range agentImageNames {
+		path := filepath.Join(repoRoot, "deployments", "agents", agent, "Dockerfile")
+		body := readFile(t, path)
+		script := agentRunScript(t, path, "image-validation")
+		if u, v := strings.Index(body, "\nUSER agent\n"), strings.Index(body, "image-validation"); u < 0 || v < u {
+			t.Errorf("%s: the image validation does not run as the agent user", path)
+		}
+		goImage := agent != "opencode"
+		if goImage && (!strings.Contains(body, "COPY --from=gopls-builder /usr/local/go /usr/local/go") || !strings.Contains(body, `ENV PATH="/usr/local/go/bin:${PATH}"`)) {
+			t.Errorf("%s: the runtime image does not carry the Go toolchain on PATH", path)
+		}
+		fakes := func() map[string]string {
+			f := map[string]string{
+				"serena":   fakeValidationSerena,
+				"curl":     `echo "curl $*" >> "$FAKE_LOG"`,
+				"hostname": `echo agent-host`,
+				"codex":    fakeValidationCodex,
+				"opencode": `echo "opencode $*" >> "$FAKE_LOG"; [ "$1 $2" = "debug config" ] && cat "$HOME/.config/opencode/config.json"`,
 			}
-		})
+			if goImage {
+				f["gopls"], f["go"] = fakeValidationGopls, `exit 0`
+			}
+			return f
+		}
+		cases := []struct {
+			name   string
+			change func(map[string]string)
+			pass   bool
+		}{
+			{"validates", func(map[string]string) {}, true},
+			{"serena does not answer", func(f map[string]string) { f["serena"] = `cat > /dev/null; exit 0` }, false},
+		}
+		if goImage {
+			cases = append(cases, struct {
+				name   string
+				change func(map[string]string)
+				pass   bool
+			}{"no go toolchain", func(f map[string]string) { delete(f, "go") }, false})
+		}
+		switch agent {
+		case "codex":
+			cases = append(cases, struct {
+				name   string
+				change func(map[string]string)
+				pass   bool
+			}{"codex lists no serena", func(f map[string]string) { f["codex"] = `echo '[]'` }, false})
+		case "opencode":
+			cases = append(cases, struct {
+				name   string
+				change func(map[string]string)
+				pass   bool
+			}{"opencode config has no serena", func(f map[string]string) { f["opencode"] = `echo '{"mcp": {}}'` }, false})
+		}
+		for _, c := range cases {
+			t.Run(agent+"/"+c.name, func(t *testing.T) {
+				root := agentScratch(t)
+				entry := agentEntrypointAt(t, agent, root)
+				run := strings.ReplaceAll(agentRehome(script, root), "/usr/local/bin/entrypoint.sh", entry)
+				f := fakes()
+				c.change(f)
+				log, out, err := agentRunShell(t, root, f, nil, run)
+				if c.pass != (err == nil) {
+					t.Fatalf("validation passed %v, want %v: %v\n%s\n%q", err == nil, c.pass, err, out, log)
+				}
+				if !c.pass {
+					return
+				}
+				var serenaStarts []string
+				for _, l := range log {
+					if strings.HasPrefix(l, "serena ") {
+						serenaStarts = append(serenaStarts, l)
+					}
+				}
+				want := "serena " + strings.Join(agentSerenaArgs[:len(agentSerenaArgs)-1], " ") + " "
+				if len(serenaStarts) != 1 || !strings.HasPrefix(serenaStarts[0], want) {
+					t.Errorf("validation started serena as %q, want once as %q<fixture>", serenaStarts, want)
+				}
+				if goImage && !strings.Contains(strings.Join(log, "\n"), "gopls workspace_symbol Answer") {
+					t.Errorf("validation did not look up a symbol with gopls: %q", log)
+				}
+				for _, leftover := range []string{"workspace/.mcp.json", "home/agent/.codex/config.json", "home/agent/.config/opencode/config.json"} {
+					if _, err := os.Stat(filepath.Join(root, leftover)); err == nil {
+						t.Errorf("validation left %s in the image", leftover)
+					}
+				}
+			})
+		}
 	}
 }

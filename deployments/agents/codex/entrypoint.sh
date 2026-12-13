@@ -21,27 +21,17 @@ echo "Configuring Codex agent..."
 echo "  QuicBaaS address: ${QUICBAAS_ADDRESS}"
 echo "  Base URL: ${OPENAI_BASE_URL:-https://api.openai.com}"
 
-# Build MCP server configuration with QuicBaaS and optionally Serena
-# Serena runs as an MCP server over stdio for the workspace. It is registered
-# only when an MCP initialize request sent with exactly these arguments answers.
+# Serena runs as an MCP server over stdio for the workspace; codex starts it
+# when a session connects. Codex reads MCP servers from its own configuration,
+# so the server is passed as -c mcp_servers overrides on the codex command line.
+# The image build checks codex lists it and that it answers an MCP initialize
+# request started with these arguments.
 SERENA_MCP_ARGS="start-mcp-server --transport stdio --project /workspace"
-SERENA_INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"entrypoint","version":"0"}}}'
-SERENA_BLOCK=""
-# shellcheck disable=SC2086 # SERENA_MCP_ARGS is split into its arguments.
-if command -v serena >/dev/null 2>&1 \
-    && printf '%s\n' "${SERENA_INIT}" | timeout 120 serena ${SERENA_MCP_ARGS} 2>/dev/null | head -c 2000 | grep -q '"name":"Serena"'; then
+if command -v serena >/dev/null 2>&1; then
     echo "  Serena MCP server: available"
-    # shellcheck disable=SC2086
+    # shellcheck disable=SC2086 # SERENA_MCP_ARGS is split into its arguments.
     SERENA_ARGS_JSON=$(printf '"%s", ' ${SERENA_MCP_ARGS})
-    SERENA_BLOCK=$(cat <<SERENA_EOF
-,
-    "serena": {
-      "type": "stdio",
-      "command": "serena",
-      "args": [${SERENA_ARGS_JSON%, }]
-    }
-SERENA_EOF
-)
+    set -- -c 'mcp_servers.serena.command="serena"' -c "mcp_servers.serena.args=[${SERENA_ARGS_JSON%, }]" "$@"
 else
     echo "  Serena MCP server: not available (skipped)"
 fi
@@ -56,7 +46,7 @@ cat > "${MCP_CONFIG}" <<EOF
       "headers": {
         "Content-Type": "application/json"
       }
-    }${SERENA_BLOCK}
+    }
   }
 }
 EOF
@@ -80,7 +70,7 @@ echo "Starting Codex agent..."
 AGENT_ID="$(hostname)-$(date +%s)"
 TENANT_ID="${QUICBAAS_TENANT_ID:-default}"
 
-if [ -n "${QUICBAAS_ADDRESS}" ]; then
+if [ -n "${QUICBAAS_ADDRESS}" ] && [ "${QUICBAAS_FLEET_REGISTRATION:-true}" != "false" ]; then
     echo "Registering fleet node: ${AGENT_ID}"
     curl -sf -X POST "${QUICBAAS_ADDRESS}/api/v1/fleet?tenant_id=${TENANT_ID}" \
         -H "Content-Type: application/json" \
