@@ -792,6 +792,11 @@ func (c *sdkOrchestratorClient) UpdateWorkflow(ctx context.Context, req *orchest
 	return c.sdk.Orchestrator().UpdateWorkflow(ctx, req)
 }
 
+// GetWorkflow returns the tenant's workflow definition of the given name.
+func (c *sdkOrchestratorClient) GetWorkflow(ctx context.Context, req *orchestratorSDK.GetWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+	return c.sdk.Orchestrator().GetWorkflow(ctx, req)
+}
+
 // StartJob starts an autonomous orchestration job.
 func (c *sdkOrchestratorClient) StartJob(ctx context.Context, req *orchestratorSDK.StartJobRequest) (*orchestratorSDK.StartJobResponse, error) {
 	return c.sdk.Orchestrator().StartJob(ctx, req)

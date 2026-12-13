@@ -1274,6 +1274,7 @@ func workflowToSDK(workflow *orchestration.WorkflowDefinition) *orchestratorSDK.
 	return &orchestratorSDK.WorkflowDefinition{
 		Name:        workflow.Name,
 		Description: workflow.Description,
+		ProjectID:   workflow.ProjectID,
 		Mode:        orchestratorSDK.WorkflowMode(workflow.Mode),
 		Agents:      agents,
 		Settings: orchestratorSDK.WorkflowSettings{
@@ -1357,6 +1358,7 @@ func workflowFromSDK(workflow *orchestratorSDK.WorkflowDefinition) *orchestratio
 	return &orchestration.WorkflowDefinition{
 		Name:        workflow.Name,
 		Description: workflow.Description,
+		ProjectID:   workflow.ProjectID,
 		Mode:        orchestration.WorkflowMode(workflow.Mode),
 		Agents:      agents,
 		Settings: orchestration.WorkflowSettings{

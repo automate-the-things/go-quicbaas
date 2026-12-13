@@ -204,6 +204,9 @@ func (m *mockOrchestratorClient) ListWorkflows(ctx context.Context, req *orchest
 
 // GetWorkflow satisfies orchestratorSDK.Client.
 func (m *mockOrchestratorClient) GetWorkflow(ctx context.Context, req *orchestratorSDK.GetWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+	if m.getWorkflowFn != nil {
+		return m.getWorkflowFn(ctx, req)
+	}
 	return &orchestratorSDK.WorkflowDefinition{}, nil
 }
 

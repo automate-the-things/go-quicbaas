@@ -15,12 +15,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"reflect"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -1805,8 +1807,11 @@ assigns work items to agents, executes them, and reviews the results.
 The control loop runs server-side. This command polls for status updates
 and displays state transitions in real-time.
 
-Use --workflow to select a canned workflow by name, or --workflow-file
-to provide a custom workflow YAML definition.
+Use --workflow to select a registered workflow by name, or --workflow-file
+to register a workflow YAML definition from this machine and run it. A file
+never replaces a registered workflow: when its name is already registered
+with a different definition the run is refused; update the registered
+workflow explicitly (the UpdateWorkflow API) or rename the file's workflow.
 
 Press Ctrl+C to cancel the running job.
 
@@ -1826,7 +1831,7 @@ Examples:
 	cmd.Flags().StringVar(&orchProjectID, "project", "", "Project ID to scope the job")
 	cmd.Flags().IntVar(&orchJobMaxIterations, "max-iterations", 10, "Maximum re-delegation iterations")
 	cmd.Flags().StringVar(&orchJobPollInterval, "poll-interval", "5s", "Interval between status polls")
-	cmd.Flags().StringVar(&orchWorkflowName, "workflow", "", "Use a canned workflow by name (e.g. software-dev)")
+	cmd.Flags().StringVar(&orchWorkflowName, "workflow", "", "Use a registered workflow by name (e.g. software-dev)")
 	cmd.Flags().StringVar(&orchWorkflowFile, "workflow-file", "", "Path to a custom workflow YAML file")
 	cmd.Flags().StringVar(&orchJobRunner, "runner", "", "Job runner driving the job's states (default: workflow)")
 	cmd.Flags().StringVar(&orchVerbosity, "verbosity", "info", "Display verbosity (info, verbose, debug)")
@@ -1837,13 +1842,23 @@ Examples:
 
 // runOrchRun executes the run command.
 // registerWorkflowFile reads a workflow YAML file on this machine, registers
-// its definition for the tenant (replacing one of the same name) and returns
-// the name a job starts by. The daemon never reads a caller-named path: a
-// remote start-job naming a workflow_file is refused.
+// its definition for the tenant and returns the name a job starts by. The
+// daemon never reads a caller-named path: a remote start-job naming a
+// workflow_file is refused.
+//
+// A file never replaces a registered workflow another job or caller may
+// share. When the name is already registered, the registered definition is
+// reused only if it equals the file's; otherwise the run is refused.
+//
+// The raw document is checked for retired fields first, and every field must
+// map onto the definition: an unknown field is refused, never dropped.
 func registerWorkflowFile(ctx context.Context, client OrchestratorClient, tenantID, path string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("read workflow file %q: %w", path, err)
+	}
+	if err := orchestration.RefuseRetiredWorkflowFields(path, raw); err != nil {
+		return "", err
 	}
 	var doc map[string]interface{}
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
@@ -1854,7 +1869,9 @@ func registerWorkflowFile(ctx context.Context, client OrchestratorClient, tenant
 		return "", fmt.Errorf("parse workflow file %q: %w", path, err)
 	}
 	var def orchestratorSDK.WorkflowDefinition
-	if err := json.Unmarshal(asJSON, &def); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(asJSON))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&def); err != nil {
 		return "", fmt.Errorf("parse workflow file %q: %w", path, err)
 	}
 	if def.Name == "" {
@@ -1862,12 +1879,99 @@ func registerWorkflowFile(ctx context.Context, client OrchestratorClient, tenant
 	}
 	_, err = client.CreateWorkflow(ctx, &orchestratorSDK.CreateWorkflowRequest{TenantID: tenantID, Definition: &def})
 	if sdkerrors.IsAlreadyExists(err) || sdkerrors.IsConflict(err) {
-		_, err = client.UpdateWorkflow(ctx, &orchestratorSDK.UpdateWorkflowRequest{TenantID: tenantID, Name: def.Name, Definition: &def})
+		err = reuseRegisteredWorkflow(ctx, client, tenantID, path, &def)
 	}
 	if err != nil {
 		return "", fmt.Errorf("register workflow file %q: %w", path, err)
 	}
 	return def.Name, nil
+}
+
+// reuseRegisteredWorkflow accepts a registered workflow of the file's name only
+// when its definition equals the file's.
+func reuseRegisteredWorkflow(ctx context.Context, client OrchestratorClient, tenantID, path string, def *orchestratorSDK.WorkflowDefinition) error {
+	registered, err := client.GetWorkflow(ctx, &orchestratorSDK.GetWorkflowRequest{TenantID: tenantID, Name: def.Name})
+	if err != nil {
+		return fmt.Errorf("read registered workflow %q: %w", def.Name, err)
+	}
+	same, err := sameWorkflowDefinition(registered, def)
+	if err != nil {
+		return err
+	}
+	if !same {
+		return fmt.Errorf("workflow %q is already registered with a different definition; "+
+			"update it explicitly through the UpdateWorkflow API or rename the workflow in %q", def.Name, path)
+	}
+	return nil
+}
+
+// sameWorkflowDefinition compares two definitions by their JSON form, with
+// empty values pruned so an absent field and its zero value compare equal.
+func sameWorkflowDefinition(a, b *orchestratorSDK.WorkflowDefinition) (bool, error) {
+	ca, err := canonicalWorkflowJSON(a)
+	if err != nil {
+		return false, err
+	}
+	cb, err := canonicalWorkflowJSON(b)
+	if err != nil {
+		return false, err
+	}
+	return reflect.DeepEqual(ca, cb), nil
+}
+
+func canonicalWorkflowJSON(def *orchestratorSDK.WorkflowDefinition) (interface{}, error) {
+	if def == nil {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(def)
+	if err != nil {
+		return nil, fmt.Errorf("encode workflow %q: %w", def.Name, err)
+	}
+	var generic interface{}
+	if err := json.Unmarshal(encoded, &generic); err != nil {
+		return nil, fmt.Errorf("encode workflow %q: %w", def.Name, err)
+	}
+	return pruneEmptyJSON(generic), nil
+}
+
+// pruneEmptyJSON drops null, false, zero, empty-string, empty-array and
+// empty-object members so equivalent definitions share one form.
+func pruneEmptyJSON(value interface{}) interface{} {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		out := make(map[string]interface{}, len(v))
+		for key, member := range v {
+			if pruned := pruneEmptyJSON(member); pruned != nil {
+				out[key] = pruned
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, 0, len(v))
+		for _, member := range v {
+			out = append(out, pruneEmptyJSON(member))
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	case string:
+		if v == "" {
+			return nil
+		}
+	case bool:
+		if !v {
+			return nil
+		}
+	case float64:
+		if v == 0 {
+			return nil
+		}
+	}
+	return value
 }
 
 func runOrchRun(cmd *cobra.Command, args []string) error {
