@@ -394,7 +394,7 @@ func MigrateCancelWithRollbackCommand() CommandDef {
 func MigrateStartMissingSourceCommand() CommandDef {
 	return CommandDef{
 		Name:           "migrate start missing source",
-		Args:           []string{"migrate", "start", "--dest", "memory://"},
+		Args:           []string{"migrate", "start", "--dest", "qrdb://itest/migrate/dst/"},
 		ExpectSuccess:  false,
 		Timeout:        10 * time.Second,
 		SkipTransports: clusterOpsTransportsToSkip,
@@ -405,7 +405,7 @@ func MigrateStartMissingSourceCommand() CommandDef {
 func MigrateStartMissingDestCommand() CommandDef {
 	return CommandDef{
 		Name:           "migrate start missing dest",
-		Args:           []string{"migrate", "start", "--source", "memory://"},
+		Args:           []string{"migrate", "start", "--source", "qrdb://itest/migrate/dst/"},
 		ExpectSuccess:  false,
 		Timeout:        10 * time.Second,
 		SkipTransports: clusterOpsTransportsToSkip,
@@ -416,7 +416,7 @@ func MigrateStartMissingDestCommand() CommandDef {
 func MigrateStartInvalidURLCommand() CommandDef {
 	return CommandDef{
 		Name:           "migrate start invalid url",
-		Args:           []string{"migrate", "start", "--source", "invalid-url", "--dest", "memory://"},
+		Args:           []string{"migrate", "start", "--source", "invalid-url", "--dest", "qrdb://itest/migrate/dst/"},
 		ExpectSuccess:  false,
 		Timeout:        10 * time.Second,
 		SkipTransports: clusterOpsTransportsToSkip,
@@ -1002,8 +1002,8 @@ func TestMigrateStart(t *testing.T) {
 	RunForAllTransports(t, "MigrateStart", func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
 
-		sourceURL := "memory://"
-		destURL := "memory://"
+		sourceURL := "qrdb://itest/migrate/src/"
+		destURL := "qrdb://itest/migrate/dst/"
 
 		cmd := MigrateStartCommand(sourceURL, destURL)
 		runner.RunAndAssert(cmd)
@@ -1015,8 +1015,8 @@ func TestMigrateStartWithOptions(t *testing.T) {
 	RunForAllTransports(t, "MigrateStartWithOptions", func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
 
-		sourceURL := "memory://"
-		destURL := "memory://"
+		sourceURL := "qrdb://itest/migrate/src/"
+		destURL := "qrdb://itest/migrate/dst/"
 
 		cmd := MigrateStartWithOptionsCommand(sourceURL, destURL, 500, 2, true, 1024)
 		runner.RunAndAssert(cmd)
@@ -1297,8 +1297,8 @@ func TestMigrationLifecycle(t *testing.T) {
 	RunForAllTransports(t, "MigrationLifecycle", func(t *testing.T, runner *TestRunner) {
 		runner.RequireClusterOpsAvailable()
 
-		sourceURL := "memory://"
-		destURL := "memory://"
+		sourceURL := "qrdb://itest/migrate/src/"
+		destURL := "qrdb://itest/migrate/dst/"
 
 		// Start migration
 		startCmd := MigrateStartCommand(sourceURL, destURL)
