@@ -323,6 +323,10 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 	restServer.SetBootstrapService(service.NewBootstrapService(nil))
 	s.logger.Info("Bootstrap service wired into REST server")
 
+	// Serve the OCI distribution registry at /v2 over the object-storage
+	// service (503 until it can be built).
+	s.wireOCIRegistry(restServer)
+
 	// Keep the module's qrdb ModuleAuthFallback seam wired for compatibility
 	// with qrdb's module extension contract. The node-level authenticator is the
 	// normal platform-bearer path for every transport; this fallback remains a
