@@ -58,10 +58,10 @@ func (e *entityMismatchError) Error() string {
 	return fmt.Sprintf("entity %s/%d does not hold the written data", e.entityType, e.id)
 }
 
-// clusterHasLeader returns a holdSteady check that fails while the platform
+// shardHasLeader returns a holdSteady check that fails while the platform
 // shard's membership, read through go-qrdb's membership service, names no
 // leader.
-func clusterHasLeader(client quicbaas.Client) func(context.Context) error {
+func shardHasLeader(client quicbaas.Client) func(context.Context) error {
 	return func(ctx context.Context) error {
 		view, err := helpers.ShardView(ctx, client, 1)
 		if err != nil {
@@ -223,7 +223,7 @@ func TestLeaderElectionAfterLeaderFailure(t *testing.T) {
 	// In real deployment, you'd kill the leader process
 	// Here we'll just wait and check that system is still operational
 
-	holdSteady(t, simulatedFailureWindow, "shard membership reports a leader", clusterHasLeader(sdkClient))
+	holdSteady(t, simulatedFailureWindow, "shard membership reports a leader", shardHasLeader(sdkClient))
 
 	// Verify cluster is still operational
 	// Try to perform operations
