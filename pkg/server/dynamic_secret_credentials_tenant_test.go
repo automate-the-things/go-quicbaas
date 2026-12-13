@@ -53,7 +53,6 @@ func TestCredentialTenantScope_Resolves(t *testing.T) {
 		ctx  context.Context
 		want string
 	}{
-		{"no tenant anywhere is system scope", bg, ""},
 		{"the system binding is system scope", tenantctx.WithSystem(bg), ""},
 		{"the central binding", tenantctx.WithTenant(bg, "tenant-a"), "tenant-a"},
 		{"the identity alone", dscIdentity(bg, "tenant-a"), "tenant-a"},
@@ -83,6 +82,7 @@ func TestCredentialTenantScope_RefusesWhatIsNotAConfirmedMissingTenant(t *testin
 		{"the system binding present and an error", tenantctx.WithSystem(bg), dscFromFails(other), other},
 		{"an identity present and a missing-tenant error", dscIdentity(bg, "tenant-a"), dscFromFails(missing), missing},
 		{"no binding and another error", bg, dscFromFails(other), other},
+		{"no binding and a missing-tenant error", bg, dscFromFails(missing), missing},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,9 +92,10 @@ func TestCredentialTenantScope_RefusesWhatIsNotAConfirmedMissingTenant(t *testin
 		})
 	}
 
-	t.Run("no binding and a missing-tenant error is system scope", func(t *testing.T) {
-		tid, err := resolveCredentialTenant(bg, dscFromFails(missing))
-		require.NoError(t, err)
+	t.Run("no tenant anywhere is refused, never system scope", func(t *testing.T) {
+		tid, err := credentialTenantScope(bg)
+		var missingErr *tenantctx.MissingTenantError
+		require.ErrorAs(t, err, &missingErr)
 		require.Empty(t, tid)
 	})
 }
@@ -134,6 +135,7 @@ func TestDynamicSecretCredentials_UnresolvedTenantNeverWritesSystemStore(t *test
 		{"a binding present and an error", tenantctx.WithTenant(bg, "tenant-a"), func(ctx context.Context) (string, error) {
 			return resolveCredentialTenant(ctx, dscFromFails(errors.New("tenant source unavailable")))
 		}},
+		{"no tenant and no identity", bg, credentialTenantScope},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -148,11 +150,11 @@ func TestDynamicSecretCredentials_UnresolvedTenantNeverWritesSystemStore(t *test
 		})
 	}
 
-	t.Run("no tenant anywhere still goes to the system store", func(t *testing.T) {
+	t.Run("an explicit system binding goes to the system store", func(t *testing.T) {
 		system := &dscTrackingSystemStore{}
 		gen, err := credstore.NewGenerator(dynamicCredentialStores(reg, system, credentialTenantScope))
 		require.NoError(t, err)
-		_, err = gen.Generate(bg, dscRole())
+		_, err = gen.Generate(tenantctx.WithSystem(bg), dscRole())
 		require.NoError(t, err)
 		system.mu.Lock()
 		defer system.mu.Unlock()

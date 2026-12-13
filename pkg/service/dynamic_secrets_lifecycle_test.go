@@ -46,6 +46,18 @@ func (r *tenantRoutedDSStore) resolve(ctx context.Context) interfaces.KVStore {
 	return r.storeOf(tenantID)
 }
 
+// PutIfAbsent routes the guarded create to the tenant's store: a role is
+// created only through it.
+func (r *tenantRoutedDSStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	creator, ok := r.resolve(ctx).(interface {
+		PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+	})
+	if !ok {
+		return false, stderrors.New("tenantRoutedDSStore: tenant store offers no guarded create")
+	}
+	return creator.PutIfAbsent(ctx, key, value)
+}
+
 // CompareAndSwap routes the swap to the tenant's store, as Put routes a
 // write: the lease manager writes renewals and revocations only through a
 // swap.
