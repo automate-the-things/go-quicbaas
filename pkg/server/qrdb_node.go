@@ -1017,6 +1017,7 @@ func (s *Server) initStandaloneQRDBNode() error {
 	// Build the hardware seal strategy ONCE up front (single TPM open) so its
 	// open TPM2 backend can be shared with both the embedded node's barrier
 	// (WithSealStrategy below) and the PIN backend (inside buildXKMSCryptoOptions).
+	s.nodeSealEnabled = qcfg.Seal.Enabled
 	if err := s.buildSealStrategyOnce(qcfg.Seal.Enabled); err != nil {
 		return err
 	}
@@ -1254,6 +1255,7 @@ func (s *Server) initClusteredQRDBNode() error {
 	// Build the hardware seal strategy ONCE up front (single TPM open) so its
 	// open TPM2 backend can be shared with both the clustered node's barrier
 	// (WithSealStrategy below) and the PIN backend (inside buildXKMSCryptoOptions).
+	s.nodeSealEnabled = qcfg.Seal.Enabled
 	if err := s.buildSealStrategyOnce(qcfg.Seal.Enabled); err != nil {
 		return err
 	}
