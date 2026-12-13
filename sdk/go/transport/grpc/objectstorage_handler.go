@@ -232,8 +232,15 @@ func osListByTenant(ctx context.Context, client pb.ObjectStorageServiceClient, r
 		return nil, convertGRPCError(err, "grpc.objectstorage.ListByTenant")
 	}
 	objects := osObjectSummariesFromProto(resp.GetObjects())
-	if len(objects) == 0 {
-		// The server sends keys only unless it was asked for metadata.
+	if len(objects) == 0 && len(resp.GetKeys()) > 0 {
+		// Asked for metadata, a server that sends keys only has none to
+		// give; a summary made from the key alone would report zero size
+		// and version and no tags as if they were the object's.
+		if r.IncludeTags {
+			return nil, errors.NewUnimplemented("grpc.objectstorage.ListByTenant",
+				"the server returned no object metadata for the tenant listing")
+		}
+		// Without metadata the server sends keys only.
 		for _, key := range resp.GetKeys() {
 			objects = append(objects, &objectstorage.ObjectSummary{Key: key})
 		}
