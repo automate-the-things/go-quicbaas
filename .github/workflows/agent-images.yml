@@ -197,10 +197,14 @@ jobs:
           TAG: ${{ steps.resolve.outputs.tag }}
         run: |
           set -euo pipefail
-          docker push "${REPO}:${TAG}"
+          pushlog="$(mktemp)"
+          docker push "${REPO}:${TAG}" | tee "$pushlog"
+          # Promote by the digest this push reported, never by a later lookup alone.
+          pushed="$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$pushlog" | tail -n 1)"
+          [[ "$pushed" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::docker push of ${REPO}:${TAG} reported no digest"; exit 1; }
           digest="$(docker buildx imagetools inspect "${REPO}:${TAG}" --format '{{json .Manifest}}' | jq -r .digest)"
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${REPO}:${TAG} does not resolve"; exit 1; }
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          [ "$digest" = "$pushed" ] || { echo "::error::${REPO}:${TAG} resolves to '${digest}', not the pushed ${pushed}"; exit 1; }
+          echo "digest=$pushed" >> "$GITHUB_OUTPUT"
 
       - name: Move current to this agent image
         env:

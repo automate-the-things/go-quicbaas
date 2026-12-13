@@ -472,11 +472,17 @@ func agentImageTar(t *testing.T, leak bool) []byte {
 	})
 }
 
+// agentMovedDigest is the digest the tag names when another writer moved it
+// between the push and the lookup.
+const agentMovedDigest = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+
 // fakeAgentDocker stands in for docker in the agent job. It is
 // fakeVariantDocker plus the answers only the agent tests model: before a
 // push, FAKE_TAG=ref-not-found answers with buildx's 404 line for the
 // reference and FAKE_TAG=helper with a credential helper that is missing;
-// push reports the pushed digest the way docker push does.
+// push reports the pushed digest the way docker push does (no digest line
+// under FAKE_PUSH=nodigest), and FAKE_RESOLVE=moved makes the lookup after
+// the push name another valid digest, as if another writer moved the tag.
 const fakeAgentDocker = `#!/usr/bin/env bash
 set -eu
 echo "docker $*" >> "$FAKE_LOG"
@@ -486,6 +492,7 @@ case "$1" in
   push)
     if [ "${FAKE_PUSH:-}" = fail ]; then echo "push failed" >&2; exit 1; fi
     touch "$st/pushed"
+    if [ "${FAKE_PUSH:-}" = nodigest ]; then echo "${2##*:}: pushed"; exit 0; fi
     echo "${2##*:}: digest: $FAKE_PUSHED_DIGEST size: 1234"
     exit 0 ;;
   save)
@@ -509,7 +516,11 @@ case "$ref" in
     printf '{"digest":"%s"}\n' "$(cat "$st/current")" ;;
   *)
     if [ -f "$st/pushed" ]; then
-      if [ "${FAKE_RESOLVE:-}" = bad ]; then echo '{"digest":"null"}'; else printf '{"digest":"%s"}\n' "$FAKE_PUSHED_DIGEST"; fi
+      case "${FAKE_RESOLVE:-}" in
+        bad) echo '{"digest":"null"}' ;;
+        moved) printf '{"digest":"%s"}\n' "$FAKE_MOVED_DIGEST" ;;
+        *) printf '{"digest":"%s"}\n' "$FAKE_PUSHED_DIGEST" ;;
+      esac
     else
       case "$FAKE_TAG" in
         present) printf '{"digest":"%s"}\n' "$FAKE_EXISTING_DIGEST" ;;
@@ -622,6 +633,7 @@ func runAgentJob(t *testing.T, c agentCase) agentResult {
 			"FAKE_IMAGE_TAR=" + imageTar,
 			"FAKE_PUSHED_DIGEST=" + variantPushedDigest,
 			"FAKE_EXISTING_DIGEST=" + variantExistingDigest,
+			"FAKE_MOVED_DIGEST=" + agentMovedDigest,
 			"FAKE_TAG=" + c.tag,
 			"FAKE_GH=" + c.gh,
 			"FAKE_TRIVY=" + c.trivy,
@@ -695,6 +707,8 @@ func TestAgentImagesPublishPath(t *testing.T) {
 		agentCase{name: "layer secret scan fails", agent: "opencode", tag: "absent", trivy: "layer", wantBuild: true, wantFailStep: layer},
 		agentCase{name: "push fails", agent: "claude-code", tag: "absent", push: "fail", wantBuild: true, wantPush: true, wantFailStep: push},
 		agentCase{name: "pushed digest does not resolve", agent: "claude-code", tag: "absent", resolve: "bad", wantBuild: true, wantPush: true, wantFailStep: push},
+		agentCase{name: "push reports no digest", agent: "claude-code", tag: "absent", push: "nodigest", wantBuild: true, wantPush: true, wantFailStep: push},
+		agentCase{name: "tag moved after the push", agent: "claude-code", tag: "absent", resolve: "moved", wantBuild: true, wantPush: true, wantFailStep: push},
 	)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -761,8 +775,13 @@ func TestAgentImagesPublishPath(t *testing.T) {
 				if !strings.Contains(r.summary, line) {
 					t.Errorf("step summary %q does not carry %q", r.summary, line)
 				}
-			} else if len(creates) != 0 {
-				t.Errorf("current moved %q, want no move\n%s", creates, r.output)
+			} else {
+				if len(creates) != 0 {
+					t.Errorf("current moved %q, want no move\n%s", creates, r.output)
+				}
+				if strings.Contains(r.summary, "AGENT-IMAGE-DIGEST") {
+					t.Errorf("step summary %q carries a digest line, want none", r.summary)
+				}
 			}
 			if c.wantGh {
 				want := "gh api /users/Owner/packages/container/quicbaas-agent-" + c.agent + " --silent"
