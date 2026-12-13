@@ -970,6 +970,44 @@ type SDLCConfig struct {
 	// WorkerImage configures the scheduled, gated refresh of the Software
 	// Factory worker image (pkg/sdlc/workerimage).
 	WorkerImage SDLCWorkerImage `mapstructure:"worker_image"`
+
+	// FirstResponder configures the first responder: the loop that pushes
+	// every new attention inbox item to the tenant's operators.
+	FirstResponder SDLCFirstResponder `mapstructure:"first_responder"`
+}
+
+// SDLCFirstResponder configures the first responder (sdlc.FirstResponder):
+// for each tenant it names, the daemon sweeps the attention inbox and sends
+// each new item through that tenant's notification channels.
+//
+// Default: disabled. A tenant is notified only once an operator names where
+// its notifications go.
+type SDLCFirstResponder struct {
+	// Enabled runs the first responder for every tenant in Tenants.
+	Enabled bool `mapstructure:"enabled"`
+
+	// Interval is the time between sweeps of one tenant's inbox.
+	//
+	// Default: sdlc.DefaultFirstResponderInterval (1m). Zero takes the
+	// default; below sdlc.MinFirstResponderInterval (5s) is refused.
+	Interval time.Duration `mapstructure:"interval"`
+
+	// Tenants are the tenants whose operators are notified, each with its
+	// own channels. Required, and each tenant named once, when Enabled.
+	Tenants []SDLCFirstResponderTenant `mapstructure:"tenants"`
+}
+
+// SDLCFirstResponderTenant is one tenant's notification channels.
+type SDLCFirstResponderTenant struct {
+	// TenantID names the tenant. Required.
+	TenantID string `mapstructure:"tenant_id"`
+
+	// SlackWebhookSecret names the tenant secret that holds the Slack
+	// incoming-webhook URL (an https URL). The URL is the credential, so it
+	// lives in the tenant's secrets, never in this file; it is read on each
+	// delivery, so a rotated webhook takes effect without a restart.
+	// Required: Slack is the one channel wired so far.
+	SlackWebhookSecret string `mapstructure:"slack_webhook_secret"`
 }
 
 // SDLCWorkerImage configures the worker image refresh: how often it looks for
@@ -1326,6 +1364,22 @@ var SDLCWorkerImageKeys = []string{
 // environment variables (QUICBAAS_SDLC_WORKER_IMAGE_*).
 func BindSDLCWorkerImageEnv(v *viper.Viper) {
 	for _, key := range SDLCWorkerImageKeys {
+		_ = v.BindEnv(key)
+	}
+}
+
+// SDLCFirstResponderKeys are the first responder's scalar configuration
+// keys, bound to the environment by BindSDLCFirstResponderEnv for the reason
+// SDLCLabelReconcileKeys gives. The tenant list is set in the file.
+var SDLCFirstResponderKeys = []string{
+	"sdlc.first_responder.enabled",
+	"sdlc.first_responder.interval",
+}
+
+// BindSDLCFirstResponderEnv binds the first responder keys to their
+// environment variables (QUICBAAS_SDLC_FIRST_RESPONDER_*).
+func BindSDLCFirstResponderEnv(v *viper.Viper) {
+	for _, key := range SDLCFirstResponderKeys {
 		_ = v.BindEnv(key)
 	}
 }

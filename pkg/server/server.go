@@ -486,6 +486,10 @@ type Server struct {
 	// lifecycle_sdlc_backstop.go.
 	sdlcBackstops *sdlcBackstops
 
+	// sdlcFirstResponders is the first responder loop, one goroutine per
+	// configured tenant; see lifecycle_sdlc_first_responder.go.
+	sdlcFirstResponders *sdlcFirstResponders
+
 	// sdlcWorkerImage is the worker image refresh loop, started by startSDLC
 	// when the node has a container engine; see lifecycle_sdlc_worker_image.go.
 	sdlcWorkerImage *sdlcWorkerImageLoop

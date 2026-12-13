@@ -1016,6 +1016,45 @@ func (v *Validator) validateSDLC(cfg *SDLCConfig) {
 			"a single post allowed more than a day is not a deadline; zero takes the default")
 	}
 	v.validateSDLCWorkerImage(&cfg.WorkerImage)
+	v.validateSDLCFirstResponder(&cfg.FirstResponder)
+}
+
+// SDLCFirstResponderMinInterval mirrors sdlc.MinFirstResponderInterval: the
+// shortest sweep interval the first responder accepts.
+const SDLCFirstResponderMinInterval = 5 * time.Second
+
+// validateSDLCFirstResponder validates the first responder when it is
+// enabled: a sweep interval it accepts, and each tenant named once with
+// somewhere to send its notifications. The secret reference's own shape is
+// checked where it is resolved, at startup, against the one rule every
+// tenant secret reference follows.
+func (v *Validator) validateSDLCFirstResponder(cfg *SDLCFirstResponder) {
+	if !cfg.Enabled {
+		return
+	}
+	if cfg.Interval < 0 || (cfg.Interval > 0 && cfg.Interval < SDLCFirstResponderMinInterval) {
+		v.addError("sdlc.first_responder.interval", "must be at least 5s; zero takes the default (1m)")
+	}
+	if len(cfg.Tenants) == 0 {
+		v.addError("sdlc.first_responder.tenants", "an enabled first responder needs at least one tenant to notify")
+		return
+	}
+	seen := make(map[string]struct{}, len(cfg.Tenants))
+	for i, tenant := range cfg.Tenants {
+		key := "sdlc.first_responder.tenants[" + strconv.Itoa(i) + "]"
+		id := strings.TrimSpace(tenant.TenantID)
+		if id == "" {
+			v.addError(key+".tenant_id", "is required")
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			v.addError(key+".tenant_id", "names tenant "+id+" a second time")
+		}
+		seen[id] = struct{}{}
+		if strings.TrimSpace(tenant.SlackWebhookSecret) == "" {
+			v.addError(key+".slack_webhook_secret", "must name the tenant secret holding the Slack webhook URL")
+		}
+	}
 }
 
 // validateSDLCWorkerImageCredential validates the push credential: a registry
