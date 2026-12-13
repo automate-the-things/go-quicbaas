@@ -1379,11 +1379,16 @@ func (m *DefaultTenantManager) ListTenants(ctx context.Context, opts ListOptions
 // self-registration cleanup has claimed or committed its discard. Every
 // user, role and application create passes CheckQuota, so nothing new lands
 // in a tenant that cleanup is about to remove.
+//
+// A tenant with no catalog record has no self-registration to discard: the
+// engine-provisioned system tenant is one, and its first application (the
+// orchestrator's own client) is created at boot before any record exists.
+// The quota read below already answers such a tenant with no limit.
 func (m *DefaultTenantManager) checkTenantNotDiscarding(ctx context.Context, tenantID string) error {
 	tenant, err := m.storage.GetTenant(ctx, tenantID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
-			return NewTenantNotFoundError(tenantID)
+			return nil
 		}
 		return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CheckQuota", "failed to get tenant")
 	}
