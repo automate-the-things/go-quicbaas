@@ -32,6 +32,7 @@
   import { attentionStore } from '../stores/attentionStore.svelte.ts';
   import { parkedCountByProject } from '../lib/attention.ts';
   import { formatRelative } from '../lib/time.ts';
+  import type { ClusterStatusResponse } from '@quicbaas/sdk';
   import { getSDKClient } from '../stores/sdkClient.ts';
   import { navigate } from '../stores/navigation.svelte.ts';
   import StatCard from '../components/core/StatCard.svelte';
@@ -414,16 +415,8 @@
   );
 
   // ---------------------------------------------------------------------------
-  // Cluster status panel (reuses /api/v1/cluster/status)
+  // Cluster status panel (go-qrdb's GET /status on this node)
   // ---------------------------------------------------------------------------
-
-  interface ClusterStatusResponse {
-    node_id: number;
-    total_nodes?: number;
-    shards?: Array<{ shard_id: number; leader_id: number; state: string }>;
-    healthy: boolean;
-    timestamp: string;
-  }
 
   let clusterStatus: ClusterStatusResponse | null = $state(null);
 
@@ -444,15 +437,19 @@
     return () => { clearInterval(interval); };
   });
 
-  const clusterMode = $derived.by((): string => {
-    if (!clusterStatus) return '—';
-    if (!clusterStatus.shards || clusterStatus.shards.length === 0) return 'standalone';
-    return 'raft';
-  });
-
   const nodeCount = $derived.by((): number => {
     if (!clusterStatus) return 0;
-    return clusterStatus.total_nodes ?? (clusterStatus.node_id !== 0 ? 1 : 0);
+    // Distinct member addresses across every shard this node hosts.
+    const addrs = new Set<string>();
+    for (const shard of clusterStatus.shards ?? []) {
+      for (const addr of Object.values(shard.nodes ?? {})) addrs.add(addr);
+    }
+    return addrs.size;
+  });
+
+  const clusterMode = $derived.by((): string => {
+    if (!clusterStatus) return '—';
+    return nodeCount > 1 ? 'raft' : 'standalone';
   });
 
   // ---------------------------------------------------------------------------

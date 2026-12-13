@@ -285,8 +285,8 @@ Registered lines are in `pkg/api/rest/routes.go` unless another file is named.
 | SchedulerView:54; SystemDashboard:291; providers.ts:458 | scheduler.listJobs | GET `/api/v1/scheduler/jobs` | :570 | served |
 | SchedulerView:127 / :157 / :258 | scheduler.createJob / deleteJob / updateJob | POST / DELETE / PUT | :571/:572/:574 | served |
 | SchedulerView:179 / :201 / :204 | scheduler.triggerJob / resumeJob / pauseJob | POST `…/{id}/trigger` / `resume` / `pause` | :579/:578/:577 | served |
-| ClusterDashboard:77; SystemDashboard:435 | cluster.status | GET `/api/v1/cluster/status` (`rest.ts:4867`) | :364 | served |
-| NodesView:62 | cluster.listNodes | GET `/api/v1/cluster/nodes` (`rest.ts:4873`) | :355 | served |
+| ClusterDashboard; SystemDashboard | cluster.status | go-qrdb GET `/status` | go-qrdb | served |
+| NodesView | cluster.peers | go-qrdb GET `/peers` | go-qrdb | served |
 
 ### Security
 
@@ -347,7 +347,7 @@ Registered lines are in `pkg/api/rest/routes.go` unless another file is named.
 | Vector CreateNamespace / ListNamespaces "no" (`docs/vector/api.md:44,56`) | cleared for the UI | TS paths `rest.ts:1598,1613` hit `routes.go:673/674` via the bare alias |
 | Secrets list/get/store/delete/rotate "no" (`docs/secrets/api.md:41-51`) | cleared for the UI | TS paths `rest.ts:3695-3786` hit `routes.go:621-628` |
 | CA GenerateCRL / IsRevoked "no" (`docs/certificate-authority/api.md:53,58`) | cleared for the UI | TS SDK uses `/api/v1/xkms/ca/crl` (`rest.ts:4034`) and `/api/v1/xkms/ca/revoked/{serial}` (`rest.ts:4056`), registered `routes.go:699/702` |
-| Cluster Nodes / Rebalance "no" (`docs/cluster/api.md:42-43`) | cleared for the UI | ClusterDashboard still calls only `cluster.status` (`ClusterDashboard.svelte:77`, `routes.go:364`); the Nodes view now calls `cluster.listNodes` (`NodesView.svelte:62`, GET `routes.go:355` via the bare alias), served; `Rebalance` has no UI caller |
+| Cluster Nodes / Rebalance "no" (`docs/cluster/api.md:42-43`) | cleared for the UI | QuicBaaS's own cluster routes are removed; ClusterDashboard calls `cluster.status` and the Nodes view `cluster.peers`, both answered by go-qrdb's node routes; rebalance has no UI caller |
 | Liveness / readiness "no" (`docs/observability/api.md:39,41`) | cleared for the UI | the UI fetches `/api/v1/health/live` and `/ready`, `routes.go:392/393` |
 | Ceremony officers | confirmed `not-configured` before init | `CeremonyView.svelte:100` maps 503 to the notice at :335 |
 | Tenant barrier routes | cleared | all five calls registered at `routes_iam.go:109-113` |

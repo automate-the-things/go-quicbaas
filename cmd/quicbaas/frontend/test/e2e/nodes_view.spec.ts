@@ -1,18 +1,17 @@
 /**
  * nodes_view.spec.ts
  *
- * Cluster > Nodes lists the cluster's members from GET /api/v1/cluster/nodes.
+ * Cluster > Nodes lists the cluster's members from go-qrdb's GET /peers.
  * The spec runs against the real e2e daemon: each test reads that endpoint
  * once with authFetch and checks that the view shows exactly what the daemon
- * reports (the rows, the shard-leader badges, the "not reported" version and
- * uptime cells, and the Total card). A 503 is the gated state (an alert with
- * Retry) and an empty list is the "No nodes reported" state.
+ * reports (one row per replica across shards, the shard-leader badges and
+ * the Total card). A 503 is the gated state (an alert with Retry) and no
+ * peers is the "No nodes reported" state.
  *
  * A multi-node list cannot be produced on the single shared e2e daemon, so
- * the two-node rendering (a leader and a follower, with their "not reported"
- * cells) is covered by the unit test test/NodesView.test.ts. The first test
- * opens #/nodes directly; the second reaches the view through the sidebar's
- * Nodes button.
+ * the two-node rendering (a leader and a follower) is covered by the unit
+ * test test/NodesView.test.ts. The first test opens #/nodes directly; the
+ * second reaches the view through the sidebar's Nodes button.
  */
 
 import { test, expect, type Page } from '@playwright/test';
@@ -20,23 +19,23 @@ import { serverBase, authFetch } from './fixtures/_http.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
-interface NodeRow {
-  node_id: number;
-  address: string;
-  raft_address: string;
-  is_leader: boolean;
-  version?: string;
-  uptime_seconds?: number;
+interface PeersBody {
+  shards: Array<{
+    shard_id: number;
+    leader_id: number;
+    peers: Array<{ replica_id: number; address: string; is_leader: boolean }> | null;
+  }> | null;
 }
 
-interface NodesBody {
-  nodes: NodeRow[] | null;
-  total_count: number;
+/** Member is one replica folded across every shard /peers lists it in. */
+interface Member {
+  address: string;
+  leads: boolean;
 }
 
 interface NodesRead {
   status: number;
-  body: NodesBody | null;
+  body: Member[] | null;
 }
 
 async function navigateTo(page: Page, hash: string): Promise<void> {
@@ -46,15 +45,24 @@ async function navigateTo(page: Page, hash: string): Promise<void> {
 }
 
 async function readNodes(): Promise<NodesRead> {
-  const res = await authFetch(`${serverBase()}/api/v1/cluster/nodes`);
+  const res = await authFetch(`${serverBase()}/peers`);
   if (res.ok) {
-    const body = (await res.json()) as NodesBody;
-    return { status: res.status, body: { ...body, nodes: body.nodes ?? [] } };
+    const body = (await res.json()) as PeersBody;
+    const members = new Map<string, Member>();
+    for (const shard of body.shards ?? []) {
+      for (const peer of shard.peers ?? []) {
+        const key = `${peer.replica_id}@${peer.address}`;
+        const m = members.get(key) ?? { address: peer.address, leads: false };
+        m.leads = m.leads || peer.is_leader;
+        members.set(key, m);
+      }
+    }
+    return { status: res.status, body: Array.from(members.values()) };
   }
   if (res.status === 503) {
     return { status: 503, body: null };
   }
-  throw new Error(`GET /api/v1/cluster/nodes answered ${res.status}: ${await res.text().catch(() => '')}`);
+  throw new Error(`GET /peers answered ${res.status}: ${await res.text().catch(() => '')}`);
 }
 
 async function expectViewMatchesDaemon(page: Page, read: NodesRead): Promise<void> {
@@ -70,8 +78,7 @@ async function expectViewMatchesDaemon(page: Page, read: NodesRead): Promise<voi
     return;
   }
 
-  const body = read.body;
-  const nodes = body.nodes ?? [];
+  const nodes = read.body;
   if (nodes.length === 0) {
     await expect(table.locator('tbody tr')).toHaveCount(1, { timeout: 8_000 });
     await expect(page.getByText('No nodes reported')).toBeVisible();
@@ -79,14 +86,9 @@ async function expectViewMatchesDaemon(page: Page, read: NodesRead): Promise<voi
     return;
   }
 
-  const leaders = nodes.filter((n) => n.is_leader).length;
-  const notReported = nodes.reduce(
-    (c, n) => c + (n.version ? 0 : 1) + ((n.uptime_seconds ?? 0) > 0 ? 0 : 1),
-    0,
-  );
+  const leaders = nodes.filter((n) => n.leads).length;
   await expect(table.locator('tbody tr')).toHaveCount(nodes.length, { timeout: 8_000 });
   await expect(table.locator('tbody td', { hasText: 'Shard leader' })).toHaveCount(leaders);
-  await expect(table.locator('tbody td', { hasText: 'not reported' })).toHaveCount(notReported);
   for (const n of nodes) {
     await expect(table.locator('tbody td', { hasText: n.address }).first()).toBeVisible();
   }
@@ -94,7 +96,7 @@ async function expectViewMatchesDaemon(page: Page, read: NodesRead): Promise<voi
     page
       .locator('.stat', { has: page.locator('.stat-title', { hasText: /^Total$/ }) })
       .locator('.stat-value'),
-  ).toHaveText(String(body.total_count));
+  ).toHaveText(String(nodes.length));
   await expect(table.getByRole('columnheader', { name: 'Health' })).toHaveCount(0);
   test.info().annotations.push({ type: 'nodes-state', description: `${nodes.length} node(s)` });
 }

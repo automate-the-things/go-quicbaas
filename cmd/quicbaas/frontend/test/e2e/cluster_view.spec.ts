@@ -1,30 +1,30 @@
 /**
- * Cluster view (#/cluster) — reads the cluster status against a real daemon
+ * Cluster view (#/cluster) — reads go-qrdb's node status against a real daemon
  * and checks that the dashboard shows what the server reports. Read-only.
  *
  * Flows (serial):
  *   (a) renders: h1 "Cluster", the spinner is gone, no load error.
  *   (b) mode: the mode badge and the "Mode" stat equal the mode derived from
- *       the status body (no shards → standalone, else raft), with its sentence.
+ *       the status body (at most one distinct member address → standalone,
+ *       else raft), with its sentence.
  *   (c) identity: "Node ID" and "Shards" stats match the body; the health
- *       icon's aria-label matches `healthy`.
+ *       icon's aria-label matches every shard reporting `healthy`.
  *   (d) detail: raft → "Raft shards" table has one row per shard; standalone →
- *       "standalone mode" and "Node count: <n>".
+ *       "standalone mode" and "Node count: <n>", n = distinct member addresses.
  *   (e) reload: after a page reload the same mode and Node ID render.
  *
- * Verified selectors (src/views/cluster/ClusterDashboard.svelte):
- *   - h1 "Cluster" (PageHeader, 106)
- *   - load error .alert.alert-error role=alert with "Retry" (108-113); spinner (115-118)
- *   - span.badge "standalone" + "Single-node mode — no Raft peers configured." (122-124),
- *     or "raft" + "Multi-node Raft consensus active." (125-127); mode rule (91-94)
- *   - svg[aria-label="Cluster healthy"] / svg[aria-label="Cluster not fully healthy"] (129-133)
- *   - StatCards div.stat (.stat-title/.stat-value): "Mode", "Node ID" ('—' for 0), "Shards" (137-154)
- *   - table[aria-label="Raft shards"] (157-176)
- *   - "standalone mode" and "Node count: <n>", n = total_nodes ?? (node_id !== 0 ? 1 : 0)
- *     (100-102, 177-191)
+ * Selectors (src/views/cluster/ClusterDashboard.svelte):
+ *   - h1 "Cluster" (PageHeader)
+ *   - load error .alert.alert-error role=alert with "Retry"; spinner
+ *   - span.badge "standalone" + "Single-node mode — no Raft peers configured.",
+ *     or "raft" + "Multi-node Raft consensus active."
+ *   - svg[aria-label="Cluster healthy"] / svg[aria-label="Cluster not fully healthy"]
+ *   - StatCards div.stat (.stat-title/.stat-value): "Mode", "Node ID" ('—' when empty), "Shards"
+ *   - table[aria-label="Raft shards"]
+ *   - "standalone mode" and "Node count: <n>"
  *
- * REST endpoints (sdk/typescript/src/rest.ts):
- *   - GET /api/v1/cluster/status (4867-4871) — the probe and the expected values.
+ * REST endpoint: go-qrdb's GET /status (RestClusterClient.status) — the probe
+ * and the expected values.
  *
  * Gated state: a 503 from the probe makes the spec assert the role=alert
  * error with its "Retry" button and annotate 'gated'; later tests return
@@ -50,15 +50,13 @@ async function gotoCluster(page: Page): Promise<void> {
 }
 
 interface ClusterStatus {
-  node_id: number;
+  node_id: string;
   raft_address?: string;
-  total_nodes?: number;
-  shards?: Array<{ shard_id: number; leader_id: number; state: string }>;
-  healthy: boolean;
-  timestamp?: string;
+  shard_count: number;
+  shards?: Array<{ shard_id: number; leader_id: number; nodes?: Record<string, string>; health: string }> | null;
 }
 
-const STATUS_URL = `${serverBase()}/api/v1/cluster/status`;
+const STATUS_URL = `${serverBase()}/status`;
 
 // null = not probed yet; true = the status endpoint answered 503.
 let gated: boolean | null = null;
@@ -74,7 +72,7 @@ async function probeStatus(): Promise<boolean> {
     status = (await resp.json()) as ClusterStatus;
   } else {
     const body = await resp.text().catch(() => '');
-    throw new Error(`GET cluster/status answered ${resp.status}: ${body}`);
+    throw new Error(`GET /status answered ${resp.status}: ${body}`);
   }
   return gated;
 }
@@ -96,12 +94,21 @@ async function openOrEarlyReturn(page: Page): Promise<boolean> {
   return false;
 }
 
+/** nodeCount is the number of distinct member addresses across shards. */
+function nodeCount(s: ClusterStatus): number {
+  const addrs = new Set<string>();
+  for (const shard of s.shards ?? []) {
+    for (const addr of Object.values(shard.nodes ?? {})) addrs.add(addr);
+  }
+  return addrs.size;
+}
+
 function expectedMode(s: ClusterStatus): 'standalone' | 'raft' {
-  return !s.shards || s.shards.length === 0 ? 'standalone' : 'raft';
+  return nodeCount(s) > 1 ? 'raft' : 'standalone';
 }
 
 function expectedNodeId(s: ClusterStatus): string {
-  return s.node_id === 0 ? '—' : String(s.node_id);
+  return s.node_id === '' ? '—' : s.node_id;
 }
 
 function statValue(page: Page, title: string): Locator {
@@ -129,7 +136,7 @@ test.describe.serial('Cluster — the dashboard shows the server cluster status'
       await assertGatedState(page);
       test.info().annotations.push({
         type: 'gated',
-        description: 'GET /api/v1/cluster/status answered 503: the view shows its error alert with "Retry".',
+        description: 'GET /status answered 503: the view shows its error alert with "Retry".',
       });
       return;
     }
@@ -157,8 +164,9 @@ test.describe.serial('Cluster — the dashboard shows the server cluster status'
     const s = status as ClusterStatus;
 
     await expect(statValue(page, 'Node ID')).toHaveText(expectedNodeId(s));
-    await expect(statValue(page, 'Shards')).toHaveText(String(s.shards?.length ?? 0));
-    const healthLabel = s.healthy ? 'Cluster healthy' : 'Cluster not fully healthy';
+    await expect(statValue(page, 'Shards')).toHaveText(String(s.shard_count));
+    const healthy = (s.shards ?? []).every((shard) => shard.health === 'healthy');
+    const healthLabel = healthy ? 'Cluster healthy' : 'Cluster not fully healthy';
     await expect(page.locator(`[aria-label="${healthLabel}"]`)).toBeVisible();
   });
 
@@ -174,8 +182,7 @@ test.describe.serial('Cluster — the dashboard shows the server cluster status'
       await expect(table.locator('tbody tr')).toHaveCount(s.shards?.length ?? 0);
     } else {
       await expect(page.getByText('standalone mode').first()).toBeVisible();
-      const n = s.total_nodes ?? (s.node_id !== 0 ? 1 : 0);
-      await expect(page.getByText(`Node count: ${n}`)).toBeVisible();
+      await expect(page.getByText(`Node count: ${nodeCount(s)}`)).toBeVisible();
     }
   });
 
