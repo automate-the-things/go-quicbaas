@@ -39,7 +39,7 @@ require (
 	github.com/jeremyhahn/go-signal v0.2.0-alpha // held: #1389; v0.2.3-alpha raises go-qrdb to v0.47.0-alpha and go-enclave to v0.8.0-alpha, where go-libsignal v0.3.1-alpha's MemoryEnclave.Open is gone.
 	github.com/jeremyhahn/go-xkms v0.49.1-alpha // held: #1389; v0.66.0-alpha removes the SSH migration's ssh.NewFileStorage and EmbeddedOptions.Backend in favor of DAO-backed stores.
 	github.com/jeremyhahn/go-xkms/sdk/go v0.49.1-alpha // held: #1389; v0.66.0-alpha takes a DAO factory in NewKeyVersionStore, where the in-memory crypto manager passes a storage backend.
-	github.com/jeremyhahn/trusted-firmware/sdk/go v0.3.0-alpha
+	github.com/jeremyhahn/trusted-firmware/sdk/go v0.5.2-alpha
 	github.com/klauspost/compress v1.20.4
 	github.com/lestrrat-go/jwx/v2 v2.1.7
 	github.com/mark3labs/mcp-go v1.6.0
@@ -328,7 +328,7 @@ require (
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
 	gitlab.com/yawning/secp256k1-voi v0.0.0-20230925100816-f2616030848b // indirect
-	go.bug.st/serial v1.6.4 // indirect
+	go.bug.st/serial v1.8.0 // indirect
 	go.etcd.io/etcd/api/v3 v3.7.2 // indirect
 	go.mongodb.org/mongo-driver v1.17.10 // indirect
 	go.mongodb.org/mongo-driver/v2 v2.8.0 // indirect
@@ -342,7 +342,7 @@ require (
 	go.opentelemetry.io/otel/sdk/metric v1.47.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.11.0 // indirect
 	go.uber.org/atomic v1.12.0 // indirect
-	go.yaml.in/yaml/v3 v3.0.5 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/arch v0.30.0 // indirect
 	golang.org/x/exp v0.0.0-20260529124908-c761662dc8c9 // indirect
 	golang.org/x/sync v0.25.0 // indirect
