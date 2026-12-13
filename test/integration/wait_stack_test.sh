@@ -225,7 +225,8 @@ if grep -q -e ' -k ' -e '--insecure' "$tmp/calls"; then
 fi
 
 # (vi) AddNode: the fixture admin logs in with PIV, then AddNode carries the
-# bearer and node4's spki: identity; no node accepts it when all are down.
+# bearer and node4's spki: identity to go-qrdb's membership add; no node
+# accepts it when all are down.
 NODE4_IDENTITY=spki:0123abcd
 WAIT_STACK_ADMIN_CERT=/stub/admin.crt
 WAIT_STACK_ADMIN_KEY=/stub/admin.key
@@ -235,7 +236,7 @@ WAIT_STACK_CA=/stub/ca.crt expect_ready AddNode add-node 6 $urls
 grep -q 'AddNode accepted by https://test-node1:8080' "$tmp/out" || fail "AddNode ready: the accepting node is not named"
 grep -q -- '--cacert /stub/ca.crt --cert /stub/admin.crt --key /stub/admin.key -X POST .*https://test-node1:8080/api/v1/iam/login/piv$' "$tmp/calls" ||
 	fail "AddNode ready: no PIV login with the fixture admin certificate"
-grep -q -- '--cacert /stub/ca.crt -X POST .*-H Authorization: Bearer stub-token .*"identity":"spki:0123abcd".*https://test-node1:8080/api/v1/cluster/nodes$' "$tmp/calls" ||
+grep -q -- '--cacert /stub/ca.crt -X POST .*-H Authorization: Bearer stub-token .*"replica_id":4,.*"identity":"spki:0123abcd".*https://test-node1:8080/membership/add$' "$tmp/calls" ||
 	fail "AddNode ready: AddNode did not carry the bearer token and node4's identity"
 if grep -q 'stub-token' "$tmp/out"; then
 	fail "AddNode ready: the access token was printed"
