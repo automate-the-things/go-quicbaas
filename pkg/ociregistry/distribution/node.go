@@ -98,8 +98,6 @@ func NewNodeRegistryHandler(cfg NodeRegistryConfig) (http.Handler, error) {
 
 	regCfg := ociregistry.DefaultRegistryConfig()
 	regCfg.TLS.Enabled = false // the node's REST listener terminates TLS
-	regCfg.Storage.Encrypted = false
-	regCfg.Encryption.EncryptByDefault = false
 	regCfg.Attestation.RequireAttestation = !cfg.AllowUnattested
 	reg, err := ociregistry.NewRegistry(regCfg, logger, ociregistry.WithStorage(storage), ociregistry.WithAttestor(attestor))
 	if err != nil {

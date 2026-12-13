@@ -48,7 +48,7 @@ func (r *Registry) PutBlob(ctx context.Context, name, digest string, content []b
 	if r.storage == nil {
 		return StorageNotConfiguredError{Op: "PutBlob"}
 	}
-	return r.storeBlobAtRest(ctx, name, digest, content)
+	return r.storeLinkedBlob(ctx, name, digest, content)
 }
 
 // GetBlob returns the bytes at the supplied digest in repository name. A
@@ -71,7 +71,7 @@ func (r *Registry) GetBlob(ctx context.Context, name, digest string) ([]byte, er
 	if !linked {
 		return nil, BlobNotFoundError{Digest: digest}
 	}
-	return r.readBlob(ctx, digest)
+	return r.storage.GetBlob(ctx, digest)
 }
 
 // BlobSize returns the length of the blob at digest in repository name
@@ -128,11 +128,6 @@ func (r *Registry) PutManifest(ctx context.Context, name, reference, mediaType s
 	}
 	if r.storage == nil {
 		return "", StorageNotConfiguredError{Op: "PutManifest"}
-	}
-	// A registry that encrypts at rest and has no KMS refuses before it
-	// parses or stores anything.
-	if r.config.Encryption.EncryptByDefault && r.encryptor == nil {
-		return "", EncryptionNotConfiguredError{Reference: refJoin(name, reference)}
 	}
 	digest := sha256Digest(content)
 	// A digest reference names content: the body must hash to it, or a
@@ -201,7 +196,7 @@ func (r *Registry) publishManifest(ctx context.Context, name, reference string, 
 // digest ref's lock and, when tagRef is set, the tag ref's.
 func (r *Registry) publishManifestLocked(ctx context.Context, name, tagRef string, manifest *ImageManifest, body []byte) (string, error) {
 	digest := sha256Digest(body)
-	if err := r.storeBlobAtRest(ctx, name, digest, body); err != nil {
+	if err := r.storeLinkedBlob(ctx, name, digest, body); err != nil {
 		return "", err
 	}
 	manifest.ContentDigest = digest
@@ -727,7 +722,7 @@ func (r *Registry) manifestBody(ctx context.Context, m *ImageManifest) ([]byte, 
 	if m.ContentDigest == "" {
 		return encodeOCIManifest(m)
 	}
-	body, err := r.readBlob(ctx, m.ContentDigest)
+	body, err := r.storage.GetBlob(ctx, m.ContentDigest)
 	if err != nil {
 		return nil, err
 	}
