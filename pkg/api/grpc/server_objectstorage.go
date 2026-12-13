@@ -291,9 +291,10 @@ func (s *objectStorageServer) ListByTenant(ctx context.Context, req *pb.ListByTe
 	}
 
 	svcReq := &service.ListByTenantRequest{
-		TenantID: req.TenantId,
-		Limit:    int(req.Limit),
-		Cursor:   req.Cursor,
+		TenantID:    req.TenantId,
+		Limit:       int(req.Limit),
+		Cursor:      req.Cursor,
+		IncludeTags: req.IncludeMetadata,
 	}
 
 	resp, err := s.service.ListByTenant(ctx, svcReq)
@@ -306,12 +307,21 @@ func (s *objectStorageServer) ListByTenant(ctx context.Context, req *pb.ListByTe
 		keys[i] = obj.Key
 	}
 
-	return &pb.ListByTenantResponse{
+	out := &pb.ListByTenantResponse{
 		Keys:       keys,
 		NextCursor: resp.NextCursor,
 		HasMore:    resp.HasMore,
 		Total:      resp.TotalCount,
-	}, nil
+	}
+	// With include_metadata each object's summary, tags included, goes
+	// with its key.
+	if req.IncludeMetadata {
+		out.Objects = make([]*pb.ObjectInfo, len(resp.Objects))
+		for i, obj := range resp.Objects {
+			out.Objects[i] = objectSummaryToProto(obj)
+		}
+	}
+	return out, nil
 }
 
 // =============================================================================

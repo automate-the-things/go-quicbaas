@@ -111,7 +111,9 @@ func (f *fakeObjectStorageServer) ListByTenant(_ context.Context, req *pb.ListBy
 		return nil, f.err
 	}
 	resp := &pb.ListByTenantResponse{Keys: []string{"docs:a"}, NextCursor: "next", HasMore: true, Total: 1}
-	if !f.keysOnly {
+	// Like the server, objects go with the keys only when metadata is asked
+	// for; keysOnly is a server that never sends them.
+	if req.GetIncludeMetadata() && !f.keysOnly {
 		resp.Objects = []*pb.ObjectInfo{osInfo("docs:a")}
 	}
 	return resp, nil
@@ -240,6 +242,17 @@ func TestObjectStorageHandler_ListByTenantKeysOnly(t *testing.T) {
 		t.Fatalf("ListByTenant: %v", err)
 	}
 	assertDeepEqual(t, "ListByTenant", resp.Objects, []*objectstorage.ObjectSummary{{Key: "docs:a"}})
+}
+
+// Asked for metadata, a reply with keys but no objects is refused: a summary
+// made from the key alone would show zero size and version and no tags as the
+// object's metadata.
+func TestObjectStorageHandler_ListByTenantMetadataNeverFabricated(t *testing.T) {
+	client := newObjectStorageClientFor(t, &fakeObjectStorageServer{keysOnly: true})
+	resp, err := client.ListByTenant(context.Background(), &objectstorage.ListByTenantRequest{TenantID: "acme", IncludeTags: true})
+	if !sdkerrors.IsUnimplemented(err) {
+		t.Fatalf("got %v (%+v), want an unimplemented error", err, resp)
+	}
 }
 
 // TestObjectStorageHandler_ListLimitOnTheWire proves both list verbs put a
