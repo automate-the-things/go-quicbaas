@@ -11,6 +11,10 @@ PROJECT="${E2E_PROJECT:-chromium-no-backend}"
 BACKEND="${E2E_BACKEND:-ollama}"
 OLLAMA_URL="${E2E_OLLAMA_URL:-http://ollama:11434}"
 
+# First boot issues the admin certificate under a SPIFFE trust domain and
+# refuses to start without one.
+export QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN="${QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN:-quicbaas.e2e.test}"
+
 rm -rf "$DATA_DIR" && mkdir -p "$DATA_DIR"
 rm -f "$SOCK" "$LOG"
 
