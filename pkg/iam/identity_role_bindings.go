@@ -110,6 +110,32 @@ func (s *IdentityStore) updateUserRoleBindings(ctx context.Context, tenantID str
 	}
 }
 
+// EffectiveRoleIDs returns the IDs of the roles user holds in their own
+// tenant: user.Roles followed by the RoleID of each binding bound in the
+// user's tenant, duplicates dropped and first-seen order kept. It is nil for
+// a nil user. A binding into another tenant is not a role of the token's
+// tenant and is left out.
+func EffectiveRoleIDs(user *User) []string {
+	if user == nil {
+		return nil
+	}
+	var ids []string
+	add := func(id string) {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range user.Roles {
+		add(id)
+	}
+	for _, b := range user.RoleBindings {
+		if strings.EqualFold(roleBindingTenant(b, user.TenantID), user.TenantID) {
+			add(b.RoleID)
+		}
+	}
+	return ids
+}
+
 // resolveRoleBinding validates b, fills a blank TenantID with the user's
 // tenant, and checks the role exists and belongs to that tenant. Ownership is
 // checked on the returned record, because the role store looks a role up by
