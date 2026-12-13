@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"sync"
 	"time"
@@ -105,6 +106,18 @@ func (bm *BatchManager) ImportAll(ctx context.Context, req *BatchImportRequest) 
 	return result, nil
 }
 
+// rejectNilBatchItems refuses a batch holding a nil entry before any work
+// starts, naming the entry's index, rather than letting the submitter
+// dereference it.
+func rejectNilBatchItems[T any](field string, items []*T) error {
+	for i, item := range items {
+		if item == nil {
+			return fieldValidationError(fmt.Sprintf("%s[%d]", field, i), "entry is empty")
+		}
+	}
+	return nil
+}
+
 // mergeResult merges a sub-result into the main result.
 func (bm *BatchManager) mergeResult(result *BatchImportResult, subResult *BatchImportResult, itemType string) {
 	if subResult == nil {
@@ -129,6 +142,9 @@ func (bm *BatchManager) ImportUsers(ctx context.Context, tenantID string, users 
 	}
 
 	if err := opts.Validate(); err != nil {
+		return nil, err
+	}
+	if err := rejectNilBatchItems("users", users); err != nil {
 		return nil, err
 	}
 
@@ -372,6 +388,9 @@ func (bm *BatchManager) ImportRoles(ctx context.Context, tenantID string, roles 
 	if err := opts.Validate(); err != nil {
 		return nil, err
 	}
+	if err := rejectNilBatchItems("roles", roles); err != nil {
+		return nil, err
+	}
 
 	startTime := time.Now()
 	batchSize := bm.getBatchSize(opts)
@@ -537,6 +556,9 @@ func (bm *BatchManager) ImportPolicies(ctx context.Context, tenantID string, pol
 	}
 
 	if err := opts.Validate(); err != nil {
+		return nil, err
+	}
+	if err := rejectNilBatchItems("policies", policies); err != nil {
 		return nil, err
 	}
 
