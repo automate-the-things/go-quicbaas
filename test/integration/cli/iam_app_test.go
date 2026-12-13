@@ -29,21 +29,14 @@ import (
 // Helper Functions
 // =============================================================================
 
-// createTestTenant provisions a tenant for use in IAM app tests, makes the
-// runner act as its admin, and returns the tenant ID.
-// The caller is responsible for cleaning up the tenant after the test.
+// createTestTenant makes the runner act as admin of a tenant shared by the
+// transport subtests of the calling test, provisioned on first use and deleted
+// when the test ends. It returns the tenant ID.
 func createTestTenant(t *testing.T, runner *TestRunner, prefix string) string {
 	t.Helper()
-	tenantID := UniqueKey(prefix)
+	tenantID := SharedTenantKey(t, prefix)
 	runner.ActAsTenantAdmin(tenantID)
 	return tenantID
-}
-
-// deleteTestTenant deletes a tenant (best-effort cleanup).
-func deleteTestTenant(t *testing.T, runner *TestRunner, tenantID string) {
-	t.Helper()
-	cmd := IAMTenantDeleteCommand(tenantID)
-	_, _, _ = runner.Run(cmd)
 }
 
 // registerAppJSON registers an app using --output json and returns the parsed JSON map.
@@ -114,7 +107,6 @@ func TestIAMAppLifecycle(t *testing.T) {
 
 		// Create tenant
 		tenantID := createTestTenant(t, runner, "app-lifecycle")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		appName := UniqueKey("lifecycle-app")
 
@@ -174,7 +166,6 @@ func TestIAMAppRegister(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-register")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		appName := UniqueKey("register-app")
 		cmd := IAMAppRegisterCommand(tenantID, appName)
@@ -204,7 +195,6 @@ func TestIAMAppRegisterWithRedirectURI(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-redirect")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		appName := UniqueKey("redirect-app")
 		redirectURI := "https://example.com/callback"
@@ -228,7 +218,6 @@ func TestIAMAppRegisterJSON(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-register-json")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		appName := UniqueKey("json-app")
 		// Tenants are isolated: the system admin may not act for this test tenant.
@@ -264,7 +253,6 @@ func TestIAMAppGet(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-get")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		appName := UniqueKey("get-app")
 		// Tenants are isolated: the system admin may not act for this test tenant.
@@ -292,7 +280,6 @@ func TestIAMAppGetJSON(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-get-json")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		appName := UniqueKey("getjson-app")
 		// Tenants are isolated: the system admin may not act for this test tenant.
@@ -339,7 +326,6 @@ func TestIAMAppUpdate(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-update")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		appName := UniqueKey("update-app")
 		// Tenants are isolated: the system admin may not act for this test tenant.
@@ -386,7 +372,6 @@ func TestIAMAppUpdateRedirectURI(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-update-uri")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		appName := UniqueKey("uri-app")
 		// Tenants are isolated: the system admin may not act for this test tenant.
@@ -453,7 +438,6 @@ func TestIAMAppDelete(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-delete")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		appName := UniqueKey("delete-app")
 		// Tenants are isolated: the system admin may not act for this test tenant.
@@ -494,7 +478,6 @@ func TestIAMAppList(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-list")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		// Register two apps
 		app1Name := UniqueKey("list-app-1")
@@ -528,7 +511,6 @@ func TestIAMAppListJSON(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-list-json")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		// Register two apps
 		app1Name := UniqueKey("listjson-app-1")
@@ -580,7 +562,6 @@ func TestIAMAppRotateSecret(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-rotate")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		appName := UniqueKey("rotate-app")
 		// Tenants are isolated: the system admin may not act for this test tenant.
@@ -627,7 +608,6 @@ func TestIAMAppGetNonExistent(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-get-noexist")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		nonExistentClientID := "non-existent-client-id-00000000"
 		getCmd := CommandDef{
@@ -660,7 +640,6 @@ func TestIAMAppDeleteNonExistent(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-del-noexist")
-		defer deleteTestTenant(t, runner, tenantID)
 
 		nonExistentClientID := "non-existent-client-id-99999999"
 		deleteCmd := CommandDef{

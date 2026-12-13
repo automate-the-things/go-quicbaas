@@ -696,6 +696,9 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdksrv.ServerOption
 	}
 	// Compose go-qrdb's embedding service on REST, gRPC, QUIC, Unix and MCP.
 	serverOpts = append(serverOpts, s.qrdbEmbeddingServerOptions()...)
+	// Compose go-qrdb's RAG service on REST, gRPC, QUIC, Unix and MCP, over
+	// the embedding service above.
+	serverOpts = append(serverOpts, s.qrdbRAGServerOptions()...)
 
 	module, err := s.newQuicBaaSModule()
 	if err != nil {

@@ -174,7 +174,9 @@ import (
 // MINUS 21 for the routes of the RPCs go-qrdb v0.58.7 deleted (unseal share,
 // rekey, recovery recover, root token, claim cert, officer share, external
 // officer enrollment and tenant unseal share, across their mounts).
-const baseRouteTableSize = 671
+// PLUS 2 for signed policy documents put and get
+// (PUT and GET /api/v1/policy-documents/{kind}/{name}).
+const baseRouteTableSize = 673
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
