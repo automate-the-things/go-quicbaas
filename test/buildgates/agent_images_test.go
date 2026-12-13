@@ -318,6 +318,53 @@ var agentOutputExpr = regexp.MustCompile(`\$\{\{ steps\.([a-z_-]+)\.outputs\.([a
 
 // runAgentJob runs the selected steps of the agent job against a fake docker,
 // trivy and gh, honouring the not-published `if:` the way the runner does.
+// fakeAgentTrivy is a trivy that scans only an image the job built (a
+// `docker build -t REF` in the call log) and reports its finding the way
+// trivy does: FAKE_TRIVY=secret is a secret, vuln a HIGH and vuln-low a LOW
+// vulnerability. A finding is reported only by its scanner and, for a
+// vulnerability, only when --severity lists its severity; a reported finding
+// exits with the --exit-code the scan sets (0 when it sets none).
+const fakeAgentTrivy = `#!/usr/bin/env bash
+set -eu
+echo "trivy $*" >> "$FAKE_LOG"
+code=0 severity="" scanners="" target="" prev=""
+for a in "$@"; do
+  case "$prev" in
+    --exit-code) code="$a" ;;
+    --severity) severity="$a" ;;
+    --scanners) scanners="$a" ;;
+  esac
+  prev="$a" target="$a"
+done
+case "$1" in
+  image)
+    if ! grep -q -F -- " -t $target " "$FAKE_LOG"; then echo "fake trivy: no image $target was built" >&2; exit 2; fi
+    found=""
+    case "$scanners:${FAKE_TRIVY:-}" in
+      secret:secret) found="secret found" ;;
+      vuln:vuln) found="HIGH" ;;
+      vuln:vuln-low) found="LOW" ;;
+      secret:*|vuln:*) ;;
+      *) echo "fake trivy: unexpected $*" >&2; exit 2 ;;
+    esac
+    if [ "$scanners" = vuln ] && [ -n "$found" ] && [ -n "$severity" ]; then
+      case ",$severity," in *",$found,"*) ;; *) found="" ;; esac
+    fi
+    if [ -n "$found" ]; then echo "$found" >&2; exit "$code"; fi
+    exit 0 ;;
+  fs)
+    out=""
+    while [ $# -gt 0 ]; do if [ "$1" = --output ]; then out="$2"; fi; shift; done
+    if [ "${FAKE_TRIVY:-}" = layer ]; then
+      printf '%s\n' '{"SchemaVersion":2,"Results":[{"Target":"1/leak.txt","Secrets":[{"RuleID":"aws-access-key-id"}]}]}' > "$out"
+    else
+      printf '%s\n' '{"SchemaVersion":2,"Results":[]}' > "$out"
+    fi
+    exit 0 ;;
+esac
+echo "fake trivy: unexpected $*" >&2; exit 2
+`
+
 func runAgentJob(t *testing.T, c agentCase) agentResult {
 	t.Helper()
 	for _, tool := range []string{"bash", "jq", "tar", "grep", "sed", "git"} {
@@ -353,7 +400,7 @@ func runAgentJob(t *testing.T, c agentCase) agentResult {
 		}
 	}
 	write(filepath.Join(bin, "docker"), []byte(fakeVariantDocker), 0o755)
-	write(filepath.Join(bin, "trivy"), []byte(fakeVariantTrivy), 0o755)
+	write(filepath.Join(bin, "trivy"), []byte(fakeAgentTrivy), 0o755)
 	write(filepath.Join(bin, "gh"), []byte(fakeVariantGh), 0o755)
 	imageTar, logPath, summary := filepath.Join(dir, "image.tar"), filepath.Join(dir, "calls.log"), filepath.Join(dir, "summary.md")
 	write(imageTar, variantImageTar(t), 0o644)
@@ -476,6 +523,7 @@ func TestAgentImagesPublishPath(t *testing.T) {
 			agentCase{name: a + "/new tag", agent: a, tag: "absent", wantPass: true, wantBuild: true, wantPush: true, wantCurrent: variantPushedDigest},
 			agentCase{name: a + "/existing tag", agent: a, tag: "present", wantPass: true, wantCurrent: variantExistingDigest},
 			agentCase{name: a + "/vulnerability scan fails", agent: a, tag: "absent", trivy: "vuln", wantBuild: true, wantFailStep: vuln},
+			agentCase{name: a + "/low vulnerability below the gate", agent: a, tag: "absent", trivy: "vuln-low", wantPass: true, wantBuild: true, wantPush: true, wantCurrent: variantPushedDigest},
 		)
 	}
 	cases = append(cases,
@@ -495,9 +543,11 @@ func TestAgentImagesPublishPath(t *testing.T) {
 			if c.wantPass != (r.failedStep == "") || (!c.wantPass && r.failedStep != c.wantFailStep) {
 				t.Fatalf("job failed at step %q, want failure at %q (pass=%v)\n%s", r.failedStep, c.wantFailStep, c.wantPass, r.output)
 			}
-			var builds, pushes, creates, ghCalls []string
+			var builds, pushes, creates, ghCalls, scans []string
 			for _, line := range r.log {
 				switch {
+				case strings.HasPrefix(line, "trivy image "):
+					scans = append(scans, line)
 				case strings.HasPrefix(line, "docker build "):
 					builds = append(builds, line)
 				case strings.HasPrefix(line, "docker push "):
@@ -523,6 +573,17 @@ func TestAgentImagesPublishPath(t *testing.T) {
 				}
 			} else if len(builds) != 0 {
 				t.Errorf("builds %q, want none\n%s", builds, r.output)
+			}
+			ref := w.repo + ":" + w.tag
+			var wantScans []string
+			if c.wantBuild {
+				wantScans = append(wantScans, "trivy image --scanners secret --image-config-scanners secret --exit-code 1 --no-progress "+ref)
+			}
+			if c.wantBuild && c.wantFailStep != secret && c.wantFailStep != layer {
+				wantScans = append(wantScans, "trivy image --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 --no-progress "+ref)
+			}
+			if strings.Join(scans, "\n") != strings.Join(wantScans, "\n") {
+				t.Errorf("image scans\n%s\nwant, of the built image %s,\n%s", strings.Join(scans, "\n"), ref, strings.Join(wantScans, "\n"))
 			}
 			if c.wantPush {
 				if len(pushes) != 1 || pushes[0] != "docker push "+w.repo+":"+w.tag {
@@ -550,6 +611,51 @@ func TestAgentImagesPublishPath(t *testing.T) {
 				}
 			} else if len(ghCalls) != 0 {
 				t.Errorf("gh calls %q, want none", ghCalls)
+			}
+		})
+	}
+}
+
+// TestFakeAgentTrivyHonoursScan holds the fake trivy the publish-path test
+// runs to what trivy does with a scan's arguments: it refuses a target that
+// was not built, reports a vulnerability only at a --severity it lists, and
+// exits with the scan's --exit-code on a finding.
+func TestFakeAgentTrivyHonoursScan(t *testing.T) {
+	dir := t.TempDir()
+	trivy, logPath := filepath.Join(dir, "trivy"), filepath.Join(dir, "calls.log")
+	if err := os.WriteFile(trivy, []byte(fakeAgentTrivy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, []byte("docker build -t repo:built .\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, finding string
+		args          []string
+		want          int
+	}{
+		{"finding, exit code 1", "vuln", []string{"--scanners", "vuln", "--severity", "CRITICAL,HIGH", "--exit-code", "1", "repo:built"}, 1},
+		{"finding, exit code 3", "vuln", []string{"--scanners", "vuln", "--exit-code", "3", "repo:built"}, 3},
+		{"finding, exit code 0", "vuln", []string{"--scanners", "vuln", "--exit-code", "0", "repo:built"}, 0},
+		{"finding, no exit code", "secret", []string{"--scanners", "secret", "repo:built"}, 0},
+		{"secret finding, exit code 1", "secret", []string{"--scanners", "secret", "--exit-code", "1", "repo:built"}, 1},
+		{"finding below the severity", "vuln-low", []string{"--scanners", "vuln", "--severity", "CRITICAL,HIGH", "--exit-code", "1", "repo:built"}, 0},
+		{"finding at the severity", "vuln-low", []string{"--scanners", "vuln", "--severity", "LOW", "--exit-code", "1", "repo:built"}, 1},
+		{"other scanner's finding", "secret", []string{"--scanners", "vuln", "--exit-code", "1", "repo:built"}, 0},
+		{"image not built", "", []string{"--scanners", "vuln", "--exit-code", "1", "repo:other"}, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cmd := exec.Command("bash", append([]string{trivy, "image"}, c.args...)...)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "FAKE_LOG=" + logPath, "FAKE_TRIVY=" + c.finding}
+			out, err := cmd.CombinedOutput()
+			got := 0
+			if ee, ok := err.(*exec.ExitError); ok {
+				got = ee.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got != c.want {
+				t.Errorf("trivy image %q exited %d, want %d\n%s", c.args, got, c.want, out)
 			}
 		})
 	}
