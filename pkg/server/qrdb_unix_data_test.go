@@ -85,6 +85,17 @@ func QRDBGRPCDataNode(t *testing.T) (context.Context, *qrdbsdk.Client, string, *
 	return ctx, emb, addr, clientTLS
 }
 
+// QRDBGRPCDataNodeWith is QRDBGRPCDataNode with outer run around every unary
+// call before the server's own interceptors, so a test can act on a call
+// after the node has handled it, such as holding its reply.
+func QRDBGRPCDataNodeWith(t *testing.T, outer ggrpc.UnaryServerInterceptor) (context.Context, *qrdbsdk.Client, string, *tls.Config) {
+	t.Helper()
+	serverTLS, clientTLS := loopbackTLSConfigs(t)
+	srv, ctx, _, addr := qrdbUnixDataServerAt(t, true, serverTLS, true, outer)
+	emb, _ := qrdbEmbeddedDataClient(t, srv)
+	return ctx, emb, addr, clientTLS
+}
+
 // QRDBUnixTLSDataNode is QRDBGRPCDataNode on a Unix socket: the node's qrdb
 // service is served with TLS on a socket, whose path it returns.
 func QRDBUnixTLSDataNode(t *testing.T) (context.Context, *qrdbsdk.Client, string, *tls.Config) {
@@ -129,7 +140,9 @@ func qrdbUnixDataServer(t *testing.T, bindTenant bool) (*Server, context.Context
 // returns a nil go-qrdb client (the go-qrdb Unix transport speaks
 // plaintext); with overTCP it listens on a loopback TCP address instead of
 // the socket and returns that address.
-func qrdbUnixDataServerAt(t *testing.T, bindTenant bool, serverTLS *tls.Config, overTCP bool) (*Server, context.Context, *qrdbsdk.Client, string) {
+//
+// outer, if given, run before every other unary interceptor.
+func qrdbUnixDataServerAt(t *testing.T, bindTenant bool, serverTLS *tls.Config, overTCP bool, outer ...ggrpc.UnaryServerInterceptor) (*Server, context.Context, *qrdbsdk.Client, string) {
 	t.Helper()
 	srv := withTempServer(t)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "initStandaloneQRDBNode")
@@ -160,6 +173,7 @@ func qrdbUnixDataServerAt(t *testing.T, bindTenant bool, serverTLS *tls.Config, 
 			},
 		}, st...)
 	}
+	u = append(slices.Clone(outer), u...)
 	opts := []ggrpc.ServerOption{ggrpc.ChainUnaryInterceptor(u...), ggrpc.ChainStreamInterceptor(st...)}
 	if serverTLS != nil {
 		opts = append(opts, ggrpc.Creds(credentials.NewTLS(serverTLS)))

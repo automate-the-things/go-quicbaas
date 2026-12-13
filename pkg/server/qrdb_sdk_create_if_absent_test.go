@@ -18,10 +18,13 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
+	ggrpc "google.golang.org/grpc"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -91,45 +94,53 @@ func TestServer_SDKCreateIfAbsent_TheNodeDecidesForEveryClient(t *testing.T) {
 	}
 }
 
-// lostReplyKV is a guarded KV client whose PutIfAbsent reaches the node and
-// then loses the reply: the caller sees its deadline expire, as when a reply
-// is still in flight when the context ends.
-type lostReplyKV struct {
-	qrdbtransport.GuardedKVClient
-}
-
-func (k lostReplyKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	if _, err := k.GuardedKVClient.PutIfAbsent(ctx, key, value); err != nil {
-		return false, err
-	}
-	return false, context.DeadlineExceeded
-}
-
 // TestServer_SDKCreateIfAbsent_LostReplyLeavesTheOutcomeUnknown proves the
-// limit of the acknowledgement: when the node commits a create but its reply
-// is lost, the caller gets a transport error, not true, and a retry is told
-// false, while the key holds the caller's value. Only a call that returns
-// without error says whether it stored.
+// limit of the acknowledgement where a reply can be lost: the node commits a
+// create and holds its reply until the caller's deadline has expired. The
+// caller gets an error, not true; the key holds the caller's value; and a
+// retry is told false. Only a call that returns without error says whether
+// it stored.
 func TestServer_SDKCreateIfAbsent_LostReplyLeavesTheOutcomeUnknown(t *testing.T) {
-	ctx, emb, addr, clientTLS := server.QRDBGRPCDataNode(t)
+	const key = "row1652/create-if-absent/lost-reply"
+	var hold atomic.Bool
+	hold.Store(true)
+	committed := make(chan error, 1)
+	holdReply := func(ctx context.Context, req any, info *ggrpc.UnaryServerInfo, handler ggrpc.UnaryHandler) (any, error) {
+		if info.FullMethod != "/qrdb.v1.QRDBService/PutIfAbsent" || !hold.CompareAndSwap(true, false) {
+			return handler(ctx, req)
+		}
+		// The node handles the call with a context the caller's deadline
+		// cannot end, so the write commits; the reply then waits until the
+		// caller has given up on it.
+		resp, err := handler(context.WithoutCancel(ctx), req)
+		committed <- err
+		<-ctx.Done()
+		return resp, err
+	}
+	ctx, emb, addr, clientTLS := server.QRDBGRPCDataNodeWith(t, holdReply)
 	c, err := quicbaassdk.NewClient(addr, quicbaassdk.WithTLSConfig(clientTLS))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 	data, err := c.QRDBData()
 	require.NoError(t, err)
-	g, ok := data.KV().(qrdbtransport.GuardedKVClient)
-	require.True(t, ok, "QRDBData().KV() = %T, want the guarded write verbs", data.KV())
 
-	const key = "row1652/create-if-absent/lost-reply"
-	created, err := quicbaassdk.QRDBCreateIfAbsent(ctx, lostReplyKV{g}, key, []byte("first"))
-	require.ErrorIs(t, err, context.DeadlineExceeded, "the lost reply surfaces as the transport error")
+	callCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	created, err := quicbaassdk.QRDBCreateIfAbsent(callCtx, data.KV(), key, []byte("first"))
+	require.Error(t, err, "the caller's deadline ends the call before the reply")
 	require.False(t, created, "a call that failed acknowledges nothing")
+	select {
+	case werr := <-committed:
+		require.NoError(t, werr, "the node committed the create whose reply was held")
+	case <-ctx.Done():
+		t.Fatal("the node never handled the create")
+	}
 
 	got, err := emb.KV().Get(ctx, key)
 	require.NoError(t, err)
-	require.Equal(t, "first", string(got), "the node committed the create whose reply was lost")
+	require.Equal(t, "first", string(got), "the key holds the value of the call that failed")
 
 	again, err := quicbaassdk.QRDBCreateIfAbsent(ctx, data.KV(), key, []byte("first"))
 	require.NoError(t, err)
-	require.False(t, again, "a retry after a lost reply is told false although the first call stored")
+	require.False(t, again, "a retry after the lost reply is told false although the first call stored")
 }
