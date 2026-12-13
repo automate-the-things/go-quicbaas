@@ -15,13 +15,11 @@ package server
 
 import (
 	"context"
-	"log/slog"
 
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // ErrKMSUnavailableError is returned by the lazy kms:// resolver when the
@@ -115,35 +113,17 @@ func (c *lazyKMSSecretsClient) EnsureSecret(ctx context.Context, secretID string
 func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 	reg := qrdbsecret.NewResolverRegistry()
 
-	// 1. credential:// — tenant-scoped when a BarrierRegistry is present;
-	// falls back to system-scoped when the node has no barrier registry
-	// (seal disabled, or sealed state before Unseal completes).
+	// 1. credential:// — the node's credential service. go-qrdb routes every
+	// credential operation to the caller's own tenant store (the platform's
+	// for a system principal, the tenant's barrier-backed store otherwise), so
+	// no tenant routing is layered on here (go-qrdb #1185).
 	//
 	// Guard against a nil qrdbNode (test-stub / external-CA path where the
 	// node is not built): no credential resolver is registered in that case,
 	// so credential:// URIs fall through to the literal strategy.
 	if node := s.getQRDBNode(); node != nil {
 		if svcs := node.Services(); svcs != nil && svcs.Credential != nil {
-			br := node.BarrierRegistry()
-			if br != nil {
-				// Tenant-scoped: routes to the per-tenant barrier-backed
-				// CredentialService when the request context carries a tenant ID,
-				// falls back to the system-scoped Credential service otherwise.
-				// The tenant is go-qrdb's central binding (tenantctx.Lookup).
-				reg.Register(qrdbsecret.NewCredentialResolver(
-					qrdbsecret.NewTenantScopedCredentialRetrieve(
-						br,
-						svcs.Credential,
-						tenantctx.Lookup,
-						slog.Default(),
-					),
-				))
-			} else {
-				// System-scoped fallback: seal disabled or barrier registry not
-				// yet built (sealed state). Uses the system credential service
-				// directly, matching the pre-tenant-routing behaviour.
-				reg.Register(qrdbsecret.CredentialResolverFromServicer(svcs.Credential))
-			}
+			reg.Register(qrdbsecret.CredentialResolverFromServicer(svcs.Credential))
 		}
 	}
 
