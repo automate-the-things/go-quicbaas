@@ -2072,7 +2072,7 @@ func (s *Server) startService() error {
 		if svcs := node.Services(); svcs != nil && svcs.Barrier != nil {
 			s.ceremonyServices = &CeremonyServices{
 				Barrier:    svcs.Barrier,
-				Credential: svcs.Credential,
+				Credential: s.guardCredentialServicer(svcs.Credential),
 				Ceremony:   svcs.Ceremony,
 			}
 			s.publishBarrierServicer(svcs.Barrier)
@@ -2140,6 +2140,8 @@ func (s *Server) startService() error {
 				}
 			}
 
+			// Every direct credential read checks a generated credential's lease.
+			bootstrapServices.Credential = s.guardCredentialServicer(bootstrapServices.Credential)
 			bootstrapClient, clientErr := newBootstrapCeremonyClient(
 				s.GetQRDBKVServicer(), s.GetQRDBAdminServicer(), bootstrapServices, s.pinBackend)
 			if clientErr != nil {

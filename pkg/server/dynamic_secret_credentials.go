@@ -243,37 +243,106 @@ var errNoDynamicCredentialLeases = errors.New("dynamic secrets: no lease validat
 // checked on every read, so a credential is unreadable from the moment its
 // lease expires or is revoked, before the reaper deletes the material. The
 // caller's tenant is resolved strictly, as for minting, and bound for the
-// lease lookup. Any other name is passed to retrieve unchanged.
+// lease lookup. Any other name, and a dynamic-<id> name the service never
+// minted (a credential stored under it by hand), is passed to retrieve
+// unchanged.
 func enforceDynamicCredentialLease(
 	validator func() service.DynamicCredentialLeaseValidator,
 	retrieve func(context.Context, string) ([]byte, error),
 ) func(context.Context, string) ([]byte, error) {
-	prefix := credstore.ReferenceName("")
 	return func(ctx context.Context, name string) ([]byte, error) {
-		credentialID, dynamic := strings.CutPrefix(name, prefix)
-		if !dynamic {
-			return retrieve(ctx, name)
-		}
-		tid, err := credentialTenantScope(ctx)
-		if err != nil {
-			return nil, err
-		}
-		var v service.DynamicCredentialLeaseValidator
-		if validator != nil {
-			v = validator()
-		}
-		if v == nil {
-			return nil, errNoDynamicCredentialLeases
-		}
-		lctx := tenantctx.WithSystem(ctx)
-		if tid != "" {
-			lctx = tenantctx.WithTenant(ctx, tid)
-		}
-		if err := v.ValidateCredentialLease(lctx, credentialID); err != nil {
+		if err := checkDynamicCredentialLease(ctx, validator, credentialReadTenantScope, credentialTenantScope, name); err != nil {
 			return nil, err
 		}
 		return retrieve(ctx, name)
 	}
+}
+
+// systemCredentialScope is the scope of a read through the node's own
+// credential service: the system store, whatever tenant the caller carries.
+func systemCredentialScope(context.Context) (string, error) { return "", nil }
+
+// checkDynamicCredentialLease returns nil when name may be read from the
+// store readScope resolves for ctx: it is not a generated credential's name,
+// the service never minted it in that store's tenant, or its lease is active
+// now. A generated credential is also refused when strictScope (the tenant
+// resolution minting uses; nil for none) does not resolve, so the caller's
+// tenant is never guessed for one.
+func checkDynamicCredentialLease(
+	ctx context.Context,
+	validator func() service.DynamicCredentialLeaseValidator,
+	readScope, strictScope func(context.Context) (string, error),
+	name string,
+) error {
+	credentialID, dynamic := strings.CutPrefix(name, credstore.ReferenceName(""))
+	if !dynamic {
+		return nil
+	}
+	tid, err := readScope(ctx)
+	if err != nil {
+		return err
+	}
+	var strictErr error
+	if strictScope != nil {
+		_, strictErr = strictScope(ctx)
+	}
+	var v service.DynamicCredentialLeaseValidator
+	if validator != nil {
+		v = validator()
+	}
+	if v == nil {
+		if strictErr != nil {
+			return strictErr
+		}
+		return errNoDynamicCredentialLeases
+	}
+	lctx := tenantctx.WithSystem(ctx)
+	if tid != "" {
+		lctx = tenantctx.WithTenant(ctx, tid)
+	}
+	err = v.ValidateCredentialLease(lctx, credentialID)
+	if errors.Is(err, service.ErrNotGeneratedCredential) {
+		return nil
+	}
+	if strictErr != nil {
+		return strictErr
+	}
+	return err
+}
+
+// leaseGuardedCredentialServicer is the node's system credential service as
+// every direct credential API serves it (the qrdb protocol servers through
+// the credential proxy, gRPC, MCP and the sealed-window REST routes): a
+// generated credential's value and its versions are readable only while its
+// lease is active, as through credential://.
+type leaseGuardedCredentialServicer struct {
+	qrdbsdk.ServiceCredentialServicer
+	validator func() service.DynamicCredentialLeaseValidator
+}
+
+// guardCredentialServicer wraps cs in the lease check; nil stays nil.
+func (s *Server) guardCredentialServicer(cs qrdbsdk.ServiceCredentialServicer) qrdbsdk.ServiceCredentialServicer {
+	if cs == nil {
+		return nil
+	}
+	if _, guarded := cs.(*leaseGuardedCredentialServicer); guarded {
+		return cs
+	}
+	return &leaseGuardedCredentialServicer{ServiceCredentialServicer: cs, validator: s.dynamicCredentialLeaseValidator}
+}
+
+func (g *leaseGuardedCredentialServicer) CredentialRetrieve(ctx context.Context, name string) ([]byte, error) {
+	if err := checkDynamicCredentialLease(ctx, g.validator, systemCredentialScope, nil, name); err != nil {
+		return nil, err
+	}
+	return g.ServiceCredentialServicer.CredentialRetrieve(ctx, name)
+}
+
+func (g *leaseGuardedCredentialServicer) CredentialRetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
+	if err := checkDynamicCredentialLease(ctx, g.validator, systemCredentialScope, nil, name); err != nil {
+		return nil, err
+	}
+	return g.ServiceCredentialServicer.CredentialRetrieveVersion(ctx, name, version)
 }
 
 // dynamicCredentialLeaseValidator is the dynamic-secrets service's lease
