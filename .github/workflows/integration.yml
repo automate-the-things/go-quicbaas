@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 jobs:
   # Picks the pool the integration tests run on, with the same selector as ci.yml's `Balanced runner pool` step.
