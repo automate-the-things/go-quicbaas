@@ -99,4 +99,3 @@ func TestRevertRedMainFollowsCI(t *testing.T) {
 	}
 	t.Fatal("revert job has no REVERT_STEPS")
 }
-

@@ -37,7 +37,6 @@ func toolchainGoVersion(t *testing.T) string {
 	return ""
 }
 
-
 // Go 1.27.5 is the minimum patched toolchain adopted in this release.
 func TestGoToolchainPatchFloor(t *testing.T) {
 	if got := toolchainGoVersion(t); version.Compare("go"+got, "go1.27.5") < 0 {
