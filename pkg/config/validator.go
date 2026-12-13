@@ -1040,6 +1040,7 @@ func (v *Validator) validateSDLCFirstResponder(cfg *SDLCFirstResponder) {
 		return
 	}
 	seen := make(map[string]struct{}, len(cfg.Tenants))
+	usesSignal := false
 	for i, tenant := range cfg.Tenants {
 		key := "sdlc.first_responder.tenants[" + strconv.Itoa(i) + "]"
 		id := strings.TrimSpace(tenant.TenantID)
@@ -1051,9 +1052,38 @@ func (v *Validator) validateSDLCFirstResponder(cfg *SDLCFirstResponder) {
 			v.addError(key+".tenant_id", "names tenant "+id+" a second time")
 		}
 		seen[id] = struct{}{}
-		if strings.TrimSpace(tenant.SlackWebhookSecret) == "" {
-			v.addError(key+".slack_webhook_secret", "must name the tenant secret holding the Slack webhook URL")
+		if strings.TrimSpace(tenant.SlackWebhookSecret) == "" && len(tenant.SignalRecipients) == 0 {
+			v.addError(key, "needs a channel: slack_webhook_secret, signal_recipients, or both")
 		}
+		for j, recipient := range tenant.SignalRecipients {
+			rkey := key + ".signal_recipients[" + strconv.Itoa(j) + "]"
+			if strings.TrimSpace(recipient.ACI) == "" {
+				v.addError(rkey+".aci", "is required")
+			}
+			if strings.TrimSpace(recipient.Subject) == "" {
+				v.addError(rkey+".subject", "must name the QuicBaaS user the ACI belongs to")
+			}
+		}
+		if len(tenant.SignalRecipients) > 0 {
+			usesSignal = true
+		}
+	}
+	if usesSignal {
+		v.validateSDLCFirstResponderSignal(&cfg.Signal)
+	}
+}
+
+// validateSDLCFirstResponderSignal checks the Signal account a tenant's
+// signal_recipients are sent from.
+func (v *Validator) validateSDLCFirstResponderSignal(cfg *SDLCFirstResponderSignal) {
+	raw := strings.TrimSpace(cfg.GoSignalURL)
+	if raw == "" {
+		v.addError("sdlc.first_responder.signal.go_signal_url", "is required when a tenant lists signal_recipients")
+	} else if u, err := url.Parse(raw); err != nil || u.Scheme != "https" || u.Host == "" {
+		v.addError("sdlc.first_responder.signal.go_signal_url", "must be an https URL")
+	}
+	if strings.TrimSpace(cfg.StatePath) == "" {
+		v.addError("sdlc.first_responder.signal.state_path", "must name the directory of the account registered with `quicbaas signalbridge register`")
 	}
 }
 

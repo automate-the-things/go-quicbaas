@@ -995,6 +995,39 @@ type SDLCFirstResponder struct {
 	// Tenants are the tenants whose operators are notified, each with its
 	// own channels. Required, and each tenant named once, when Enabled.
 	Tenants []SDLCFirstResponderTenant `mapstructure:"tenants"`
+
+	// Signal is the go-signal account the first responder sends from.
+	// Required when any tenant lists signal_recipients.
+	Signal SDLCFirstResponderSignal `mapstructure:"signal"`
+}
+
+// SDLCFirstResponderSignal is the Signal account the first responder sends
+// from: an account registered with `quicbaas signalbridge register`, whose
+// state directory this node reads at start. Use an account of its own: two
+// processes sending from one account race on its sessions.
+type SDLCFirstResponderSignal struct {
+	// GoSignalURL is the go-signal server's base URL. Required, https.
+	GoSignalURL string `mapstructure:"go_signal_url"`
+
+	// StatePath is the directory holding the registered account's
+	// state.json. Required.
+	StatePath string `mapstructure:"state_path"`
+
+	// CAFile is a PEM bundle trusted for go-signal's certificate. Empty
+	// trusts the system roots.
+	CAFile string `mapstructure:"ca_file"`
+}
+
+// SDLCFirstResponderSignalRecipient is one person a tenant's notifications
+// are sent to over Signal. The recipient receives them only while the
+// QuicBaaS subject holds sdlc:read in the tenant on its stored roles.
+type SDLCFirstResponderSignalRecipient struct {
+	// ACI is the recipient's Signal account identifier. Required.
+	ACI string `mapstructure:"aci"`
+
+	// Subject is the QuicBaaS user the ACI belongs to: a username, or the
+	// email the user logs in with. Required.
+	Subject string `mapstructure:"subject"`
 }
 
 // SDLCFirstResponderTenant is one tenant's notification channels.
@@ -1006,8 +1039,14 @@ type SDLCFirstResponderTenant struct {
 	// incoming-webhook URL (an https URL). The URL is the credential, so it
 	// lives in the tenant's secrets, never in this file; it is read on each
 	// delivery, so a rotated webhook takes effect without a restart.
-	// Required: Slack is the one channel wired so far.
+	// Optional; a tenant needs this or SignalRecipients, or both.
 	SlackWebhookSecret string `mapstructure:"slack_webhook_secret"`
+
+	// SignalRecipients are the people the tenant's notifications are sent
+	// to over Signal, the preferred channel: it is end-to-end encrypted, so
+	// it alone carries an item's details. Each is checked against the
+	// permission system on every delivery.
+	SignalRecipients []SDLCFirstResponderSignalRecipient `mapstructure:"signal_recipients"`
 }
 
 // SDLCWorkerImage configures the worker image refresh: how often it looks for

@@ -89,8 +89,8 @@ func TestSDLCFirstResponders_NotifyEachTenantOverItsOwnSlack(t *testing.T) {
 		{TenantID: "tenant-b", SlackWebhookSecret: "notify/slack"},
 	}}
 	swept := make(chan string, 4)
-	responders, err := newSDLCFirstResponders(cfg, inbox, secrets, hookA.Client(),
-		func(tenantID string, _ sdlc.FirstResponderSweep, _ error) { swept <- tenantID })
+	responders, err := newSDLCFirstResponders(cfg, sdlcFirstResponderDeps{Attention: inbox, Secrets: secrets,
+		SlackClient: hookA.Client(), OnSweep: func(tenantID string, _ sdlc.FirstResponderSweep, _ error) { swept <- tenantID }})
 	if err != nil {
 		t.Fatalf("newSDLCFirstResponders: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestNewSDLCFirstResponders_Refuses(t *testing.T) {
 			{TenantID: "t1", SlackWebhookSecret: "notify/slack"},
 		}}
 	}
-	if _, err := newSDLCFirstResponders(good(), inbox, secrets, nil, nil); err != nil {
+	if _, err := newSDLCFirstResponders(good(), sdlcFirstResponderDeps{Attention: inbox, Secrets: secrets}); err != nil {
 		t.Fatalf("a good configuration was refused: %v", err)
 	}
 	cases := map[string]struct {
@@ -162,6 +162,16 @@ func TestNewSDLCFirstResponders_Refuses(t *testing.T) {
 			c.Tenants[0].SlackWebhookSecret = "tenant/t1/notify/slack"
 			return c
 		}, inbox, secrets},
+		"no channel": {func() config.SDLCFirstResponder {
+			c := good()
+			c.Tenants[0].SlackWebhookSecret = ""
+			return c
+		}, inbox, secrets},
+		"signal recipients without a signal account": {func() config.SDLCFirstResponder {
+			c := good()
+			c.Tenants[0].SignalRecipients = []config.SDLCFirstResponderSignalRecipient{{ACI: "aci-ops", Subject: "ops"}}
+			return c
+		}, inbox, secrets},
 		"interval below the minimum": {func() config.SDLCFirstResponder {
 			c := good()
 			c.Interval = time.Second
@@ -170,7 +180,7 @@ func TestNewSDLCFirstResponders_Refuses(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := newSDLCFirstResponders(tc.cfg(), tc.inbox, tc.secrets, nil, nil); err == nil {
+			if _, err := newSDLCFirstResponders(tc.cfg(), sdlcFirstResponderDeps{Attention: tc.inbox, Secrets: tc.secrets}); err == nil {
 				t.Fatal("built, want a refusal")
 			}
 		})
