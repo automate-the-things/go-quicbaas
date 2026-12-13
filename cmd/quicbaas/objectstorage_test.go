@@ -1545,23 +1545,27 @@ func TestObjectFormatStorageSizeCoverage(t *testing.T) {
 // Object Storage Command Factory Error Tests
 // =============================================================================
 
+// failObjectSDKFactory makes objectSDKClientFactory, the factory the
+// put/get/delete/head/list/list-by-tenant verbs use, fail for the test, and
+// returns the error it fails with.
+func failObjectSDKFactory(t *testing.T) error {
+	t.Helper()
+	orig := objectSDKClientFactory
+	t.Cleanup(func() { objectSDKClientFactory = orig })
+	want := errors.New(errors.ErrUnavailable, "test", "connection refused")
+	objectSDKClientFactory = func() (quicbaas.ObjectStorageClient, error) { return nil, want }
+	return want
+}
+
 func TestRunObjectPutCommand_FactoryError(t *testing.T) {
-	origFactory := objectStorageClientFactory
-	defer func() { objectStorageClientFactory = origFactory }()
-
-	testErr := &errors.QBError{
-		Code: errors.ErrUnavailable,
-		Op:   "test",
-		Err:  errors.New(errors.ErrUnavailable, "test", "connection refused"),
-	}
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return nil, testErr
-	}
-
 	cmd := newObjectPutCommand()
-	objectFile = ""
-	err := runObjectPutCommand(cmd, []string{"bucket/key"})
-	assert.Error(t, err)
+	want := failObjectSDKFactory(t)
+	origFile := objectFile
+	t.Cleanup(func() { objectFile = origFile })
+	objectFile = filepath.Join(t.TempDir(), "data.bin")
+	require.NoError(t, os.WriteFile(objectFile, []byte("x"), 0600))
+
+	assert.ErrorIs(t, runObjectPutCommand(cmd, []string{"bucket/key"}), want)
 }
 
 func TestRunObjectPutCommand_NoData(t *testing.T) {
@@ -1604,55 +1608,29 @@ func TestRunObjectPutCommand_BadMetadataJSON(t *testing.T) {
 }
 
 func TestRunObjectGetCommand_FactoryError(t *testing.T) {
-	origFactory := objectStorageClientFactory
-	defer func() { objectStorageClientFactory = origFactory }()
-
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return nil, &errors.QBError{Code: errors.ErrUnavailable, Op: "test", Err: errors.New(errors.ErrUnavailable, "test", "fail")}
-	}
-
 	cmd := newObjectGetCommand()
-	err := runObjectGetCommand(cmd, []string{"bucket/key"})
-	assert.Error(t, err)
+	want := failObjectSDKFactory(t)
+	assert.ErrorIs(t, runObjectGetCommand(cmd, []string{"bucket/key"}), want)
 }
 
 func TestRunObjectDeleteCommand_FactoryError(t *testing.T) {
-	origFactory := objectStorageClientFactory
-	defer func() { objectStorageClientFactory = origFactory }()
-
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return nil, &errors.QBError{Code: errors.ErrUnavailable, Op: "test", Err: errors.New(errors.ErrUnavailable, "test", "fail")}
-	}
-
 	cmd := newObjectDeleteCommand()
-	err := runObjectDeleteCommand(cmd, []string{"bucket/key"})
-	assert.Error(t, err)
+	want := failObjectSDKFactory(t)
+	t.Cleanup(func() { objectDeletePermanent = false })
+	objectDeletePermanent = true
+	assert.ErrorIs(t, runObjectDeleteCommand(cmd, []string{"bucket/key"}), want)
 }
 
 func TestRunObjectHeadCommand_FactoryError(t *testing.T) {
-	origFactory := objectStorageClientFactory
-	defer func() { objectStorageClientFactory = origFactory }()
-
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return nil, &errors.QBError{Code: errors.ErrUnavailable, Op: "test", Err: errors.New(errors.ErrUnavailable, "test", "fail")}
-	}
-
 	cmd := newObjectHeadCommand()
-	err := runObjectHeadCommand(cmd, []string{"bucket/key"})
-	assert.Error(t, err)
+	want := failObjectSDKFactory(t)
+	assert.ErrorIs(t, runObjectHeadCommand(cmd, []string{"bucket/key"}), want)
 }
 
 func TestRunObjectListCommand_FactoryError(t *testing.T) {
-	origFactory := objectStorageClientFactory
-	defer func() { objectStorageClientFactory = origFactory }()
-
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return nil, &errors.QBError{Code: errors.ErrUnavailable, Op: "test", Err: errors.New(errors.ErrUnavailable, "test", "fail")}
-	}
-
 	cmd := newObjectListCommand()
-	err := runObjectListCommand(cmd, []string{"test-namespace"})
-	assert.Error(t, err)
+	want := failObjectSDKFactory(t)
+	assert.ErrorIs(t, runObjectListCommand(cmd, []string{"test-namespace"}), want)
 }
 
 func TestRunObjectListByTagCommand_FactoryError(t *testing.T) {
@@ -1669,16 +1647,9 @@ func TestRunObjectListByTagCommand_FactoryError(t *testing.T) {
 }
 
 func TestRunObjectListByTenantCommand_FactoryError(t *testing.T) {
-	origFactory := objectStorageClientFactory
-	defer func() { objectStorageClientFactory = origFactory }()
-
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return nil, &errors.QBError{Code: errors.ErrUnavailable, Op: "test", Err: errors.New(errors.ErrUnavailable, "test", "fail")}
-	}
-
 	cmd := newObjectListByTenantCommand()
-	err := runObjectListByTenantCommand(cmd, []string{})
-	assert.Error(t, err)
+	want := failObjectSDKFactory(t)
+	assert.ErrorIs(t, runObjectListByTenantCommand(cmd, []string{}), want)
 }
 
 func TestRunObjectCopyCommand_FactoryError(t *testing.T) {
@@ -2072,78 +2043,75 @@ func saveAndRestoreObjectGlobals(t *testing.T) func() {
 // to its default value.
 // =============================================================================
 
+// errObjectRPC is the failure the fake SDK client returns for the RPC
+// failure tests below.
+var errObjectRPC = errors.New(errors.ErrUnavailable, "rpc", "server unavailable")
+
 func TestObjectStorage91_PutCommand_RPCFailure(t *testing.T) {
 	restore := saveAndRestoreObjectGlobals(t)
 	defer restore()
 
 	tmpFile := filepath.Join(t.TempDir(), "testdata.txt")
-	err := os.WriteFile(tmpFile, []byte("test content"), 0600)
-	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(tmpFile, []byte("test content"), 0600))
 
-	client := newDeadGRPCClient(t)
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return client, nil
-	}
-
-	// Create command first (registers flags, resets globals to defaults).
 	cmd := newObjectPutCommand()
-
-	// Set globals AFTER command creation so they are not reset.
+	fake := &fakeObjectSDK{err: errObjectRPC}
+	useFakeObjectSDK(t, fake)
 	objectFile = tmpFile
 	objectContentType = "text/plain"
 	globalTenantID = "tenant-1"
 	objectTags = map[string]string{"env": "test"}
 	globalTimeout = 500 * time.Millisecond
 
-	err = runObjectPutCommand(cmd, []string{"bucket/key"})
-	assert.Error(t, err, "RPC call to dead server should fail")
+	require.ErrorIs(t, runObjectPutCommand(cmd, []string{"bucket/key"}), errObjectRPC)
+	require.NotNil(t, fake.putReq)
+	assert.Equal(t, "bucket:key", fake.putReq.Key)
+	assert.Equal(t, []byte("test content"), fake.putReq.Value)
+	assert.Equal(t, "text/plain", fake.putReq.ContentType)
+	assert.Equal(t, "tenant-1", fake.putReq.TenantID)
+	assert.Equal(t, map[string]string{"env": "test"}, fake.putReq.Tags)
 }
 
+// --metadata is ignored when --tags is set: the tags are sent as given.
 func TestObjectStorage91_PutCommand_MetadataWithExistingTags(t *testing.T) {
 	restore := saveAndRestoreObjectGlobals(t)
 	defer restore()
 
 	tmpFile := filepath.Join(t.TempDir(), "testdata.txt")
-	err := os.WriteFile(tmpFile, []byte("data"), 0600)
-	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(tmpFile, []byte("data"), 0600))
 
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return nil, errors.New(errors.ErrUnavailable, "test", "mock error")
-	}
-
-	// Create command first, then set globals.
 	cmd := newObjectPutCommand()
+	fake := &fakeObjectSDK{err: errObjectRPC}
+	useFakeObjectSDK(t, fake)
 	objectFile = tmpFile
 	objectMetadata = `{"key1":"val1"}`
 	objectTags = map[string]string{"existing": "tag"}
 	globalTimeout = 500 * time.Millisecond
 
-	err = runObjectPutCommand(cmd, []string{"bucket/key"})
-	assert.Error(t, err)
+	require.ErrorIs(t, runObjectPutCommand(cmd, []string{"bucket/key"}), errObjectRPC)
+	require.NotNil(t, fake.putReq)
+	assert.Equal(t, map[string]string{"existing": "tag"}, fake.putReq.Tags)
 }
 
+// Without --tags, --metadata JSON becomes the object's tags.
 func TestObjectStorage91_PutCommand_MetadataWithoutTags(t *testing.T) {
 	restore := saveAndRestoreObjectGlobals(t)
 	defer restore()
 
 	tmpFile := filepath.Join(t.TempDir(), "testdata.txt")
-	err := os.WriteFile(tmpFile, []byte("data"), 0600)
-	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(tmpFile, []byte("data"), 0600))
 
-	client := newDeadGRPCClient(t)
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return client, nil
-	}
-
-	// Create command first, then set globals.
 	cmd := newObjectPutCommand()
+	fake := &fakeObjectSDK{err: errObjectRPC}
+	useFakeObjectSDK(t, fake)
 	objectFile = tmpFile
 	objectMetadata = `{"key1":"val1"}`
 	objectTags = nil
 	globalTimeout = 500 * time.Millisecond
 
-	err = runObjectPutCommand(cmd, []string{"bucket/key"})
-	assert.Error(t, err)
+	require.ErrorIs(t, runObjectPutCommand(cmd, []string{"bucket/key"}), errObjectRPC)
+	require.NotNil(t, fake.putReq)
+	assert.Equal(t, map[string]string{"key1": "val1"}, fake.putReq.Tags)
 }
 
 func TestObjectStorage91_PutCommand_InvalidMetadataJSON(t *testing.T) {
@@ -2151,21 +2119,20 @@ func TestObjectStorage91_PutCommand_InvalidMetadataJSON(t *testing.T) {
 	defer restore()
 
 	tmpFile := filepath.Join(t.TempDir(), "testdata.txt")
-	err := os.WriteFile(tmpFile, []byte("data"), 0600)
-	require.NoError(t, err)
-
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return newDeadGRPCClient(t), nil
-	}
+	require.NoError(t, os.WriteFile(tmpFile, []byte("data"), 0600))
 
 	cmd := newObjectPutCommand()
+	fake := &fakeObjectSDK{}
+	useFakeObjectSDK(t, fake)
 	objectFile = tmpFile
 	objectMetadata = `{invalid-json}`
 	objectTags = nil
 	globalTimeout = 500 * time.Millisecond
 
-	err = runObjectPutCommand(cmd, []string{"bucket/key"})
-	assert.Error(t, err, "invalid metadata JSON should return error")
+	err := runObjectPutCommand(cmd, []string{"bucket/key"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid metadata JSON")
+	assert.Nil(t, fake.putReq, "nothing is sent when the metadata does not parse")
 }
 
 func TestObjectStorage91_PutCommand_NoData(t *testing.T) {
@@ -2185,65 +2152,60 @@ func TestObjectStorage91_GetCommand_RPCFailure(t *testing.T) {
 	restore := saveAndRestoreObjectGlobals(t)
 	defer restore()
 
-	client := newDeadGRPCClient(t)
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return client, nil
-	}
-
 	cmd := newObjectGetCommand()
+	fake := &fakeObjectSDK{err: errObjectRPC}
+	useFakeObjectSDK(t, fake)
 	globalTenantID = "tenant-1"
 	objectIncludeMeta = true
 	globalTimeout = 500 * time.Millisecond
 
-	err := runObjectGetCommand(cmd, []string{"bucket/key"})
-	assert.Error(t, err, "RPC call to dead server should fail")
+	require.ErrorIs(t, runObjectGetCommand(cmd, []string{"bucket/key"}), errObjectRPC)
+	require.NotNil(t, fake.getReq)
+	assert.Equal(t, "bucket:key", fake.getReq.Key)
+	assert.Equal(t, "tenant-1", fake.getReq.TenantID)
 }
 
 func TestObjectStorage91_DeleteCommand_RPCFailure(t *testing.T) {
 	restore := saveAndRestoreObjectGlobals(t)
 	defer restore()
 
-	client := newDeadGRPCClient(t)
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return client, nil
-	}
-
 	cmd := newObjectDeleteCommand()
+	fake := &fakeObjectSDK{err: errObjectRPC}
+	useFakeObjectSDK(t, fake)
 	globalTenantID = "tenant-1"
-	objectDeleteSource = true
+	objectDeletePermanent = true
 	globalTimeout = 500 * time.Millisecond
 
-	err := runObjectDeleteCommand(cmd, []string{"bucket/key"})
-	assert.Error(t, err)
+	require.ErrorIs(t, runObjectDeleteCommand(cmd, []string{"bucket/key"}), errObjectRPC)
+	require.NotNil(t, fake.deleteReq)
+	assert.Equal(t, "bucket:key", fake.deleteReq.Key)
+	assert.Equal(t, "tenant-1", fake.deleteReq.TenantID)
+	assert.True(t, fake.deleteReq.Permanent)
 }
 
 func TestObjectStorage91_HeadCommand_RPCFailure(t *testing.T) {
 	restore := saveAndRestoreObjectGlobals(t)
 	defer restore()
 
-	client := newDeadGRPCClient(t)
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return client, nil
-	}
-
 	cmd := newObjectHeadCommand()
+	fake := &fakeObjectSDK{err: errObjectRPC}
+	useFakeObjectSDK(t, fake)
 	globalTenantID = "tenant-1"
 	globalTimeout = 500 * time.Millisecond
 
-	err := runObjectHeadCommand(cmd, []string{"bucket/key"})
-	assert.Error(t, err)
+	require.ErrorIs(t, runObjectHeadCommand(cmd, []string{"bucket/key"}), errObjectRPC)
+	require.NotNil(t, fake.headReq)
+	assert.Equal(t, "bucket:key", fake.headReq.Key)
+	assert.Equal(t, "tenant-1", fake.headReq.TenantID)
 }
 
 func TestObjectStorage91_ListCommand_RPCFailure(t *testing.T) {
 	restore := saveAndRestoreObjectGlobals(t)
 	defer restore()
 
-	client := newDeadGRPCClient(t)
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return client, nil
-	}
-
 	cmd := newObjectListCommand()
+	fake := &fakeObjectSDK{err: errObjectRPC}
+	useFakeObjectSDK(t, fake)
 	objectPrefix = "images/"
 	globalTenantID = "tenant-1"
 	objectLimit = 50
@@ -2251,8 +2213,13 @@ func TestObjectStorage91_ListCommand_RPCFailure(t *testing.T) {
 	objectIncludeMeta = true
 	globalTimeout = 500 * time.Millisecond
 
-	err := runObjectListCommand(cmd, []string{"mybucket"})
-	assert.Error(t, err)
+	require.ErrorIs(t, runObjectListCommand(cmd, []string{"mybucket"}), errObjectRPC)
+	require.NotNil(t, fake.listReq)
+	assert.Equal(t, "mybucket:images/", fake.listReq.Prefix)
+	assert.Equal(t, "tenant-1", fake.listReq.TenantID)
+	assert.Equal(t, 50, fake.listReq.Limit)
+	assert.Equal(t, "cursor-abc", fake.listReq.Cursor)
+	assert.True(t, fake.listReq.IncludeTags)
 }
 
 func TestObjectStorage91_ListByTagCommand_RPCFailure(t *testing.T) {
@@ -2291,20 +2258,20 @@ func TestObjectStorage91_ListByTenantCommand_RPCFailure(t *testing.T) {
 	restore := saveAndRestoreObjectGlobals(t)
 	defer restore()
 
-	client := newDeadGRPCClient(t)
-	objectStorageClientFactory = func() (*grpc.Client, error) {
-		return client, nil
-	}
-
 	cmd := newObjectListByTenantCommand()
+	fake := &fakeObjectSDK{err: errObjectRPC}
+	useFakeObjectSDK(t, fake)
 	globalTenantID = "tenant-123"
 	objectLimit = 100
 	objectCursor = ""
 	objectIncludeMeta = true
 	globalTimeout = 500 * time.Millisecond
 
-	err := runObjectListByTenantCommand(cmd, []string{})
-	assert.Error(t, err)
+	require.ErrorIs(t, runObjectListByTenantCommand(cmd, []string{}), errObjectRPC)
+	require.NotNil(t, fake.byTenantRq)
+	assert.Equal(t, "tenant-123", fake.byTenantRq.TenantID)
+	assert.Equal(t, 100, fake.byTenantRq.Limit)
+	assert.True(t, fake.byTenantRq.IncludeTags)
 }
 
 func TestObjectStorage91_CopyCommand_RPCFailure(t *testing.T) {
@@ -2797,3 +2764,4 @@ func TestRebalance91_DisplayProgressSDK_Table(t *testing.T) {
 	err := displayRebalanceProgressSDK(resp, "table")
 	assert.NoError(t, err)
 }
+

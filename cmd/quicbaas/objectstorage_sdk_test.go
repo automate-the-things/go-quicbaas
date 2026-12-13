@@ -46,7 +46,8 @@ type fakeObjectSDK struct {
 	listReq    *objectstorage.ListObjectsRequest
 	byTenantRq *objectstorage.ListByTenantRequest
 
-	getResp *objectstorage.GetObjectResponse
+	getResp    *objectstorage.GetObjectResponse
+	deleteResp *objectstorage.DeleteObjectResponse
 }
 
 func (f *fakeObjectSDK) PutObject(_ context.Context, req *objectstorage.PutObjectRequest) (*objectstorage.PutObjectResponse, error) {
@@ -73,7 +74,10 @@ func (f *fakeObjectSDK) DeleteObject(_ context.Context, req *objectstorage.Delet
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &objectstorage.DeleteObjectResponse{Key: req.Key, Success: true}, nil
+	if f.deleteResp != nil {
+		return f.deleteResp, nil
+	}
+	return &objectstorage.DeleteObjectResponse{Key: req.Key, Success: true, Permanent: req.Permanent}, nil
 }
 
 func (f *fakeObjectSDK) HeadObject(_ context.Context, req *objectstorage.HeadObjectRequest) (*objectstorage.HeadObjectResponse, error) {
@@ -124,6 +128,9 @@ func useFakeObjectSDK(t *testing.T, fake *fakeObjectSDK) {
 	objectFile, objectContentType, objectTags, objectMetadata = "", "", nil, ""
 	objectIncludeMeta, objectOutputPath, objectPrefix = false, "", ""
 	objectLimit, objectCursor, objectOutputFormat = 0, "", "table"
+	origPermanent := objectDeletePermanent
+	t.Cleanup(func() { objectDeletePermanent = origPermanent })
+	objectDeletePermanent = true
 }
 
 func TestObjectSDK_PutPassesKeyValueAndTenant(t *testing.T) {
@@ -186,6 +193,7 @@ func TestObjectSDK_DeleteHeadListListByTenant(t *testing.T) {
 	require.NotNil(t, fake.deleteReq)
 	assert.Equal(t, "ns:obj", fake.deleteReq.Key)
 	assert.Equal(t, "tenant-a", fake.deleteReq.TenantID)
+	assert.True(t, fake.deleteReq.Permanent)
 
 	require.NoError(t, runObjectHeadCommand(nil, []string{"ns:obj"}))
 	require.NotNil(t, fake.headReq)
@@ -194,7 +202,7 @@ func TestObjectSDK_DeleteHeadListListByTenant(t *testing.T) {
 
 	require.NoError(t, runObjectListCommand(nil, []string{"ns"}))
 	require.NotNil(t, fake.listReq)
-	assert.Equal(t, "docs/", fake.listReq.Prefix)
+	assert.Equal(t, "ns:docs/", fake.listReq.Prefix)
 	assert.Equal(t, "tenant-a", fake.listReq.TenantID)
 	assert.Equal(t, 7, fake.listReq.Limit)
 	assert.Equal(t, "c1", fake.listReq.Cursor)
@@ -225,26 +233,114 @@ func TestObjectSDK_FactoryErrorPropagates(t *testing.T) {
 	assert.ErrorIs(t, runObjectListByTenantCommand(nil, nil), want)
 }
 
-// The SDK delete has no permanent mode, so `object delete --permanent` is
-// refused rather than accepted and ignored; migrate keeps its own
-// --delete-source flag.
-func TestObjectSDK_DeleteRefusesPermanent(t *testing.T) {
-	cmd := newObjectDeleteCommand()
-	err := cmd.ParseFlags([]string{"--permanent"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unknown flag: --permanent")
+// The server keeps no soft-deleted copy, so `object delete` needs
+// --permanent: without it the verb is refused before any client is built,
+// and with it the request asks for a permanent delete.
+func TestObjectSDK_DeleteNeedsPermanent(t *testing.T) {
+	fake := &fakeObjectSDK{}
+	useFakeObjectSDK(t, fake)
+	built := 0
+	objectSDKClientFactory = func() (quicbaas.ObjectStorageClient, error) {
+		built++
+		return fake, nil
+	}
 
+	require.NotNil(t, newObjectDeleteCommand().Flags().Lookup("permanent"))
 	assert.NotNil(t, newObjectMigrateCommand().Flags().Lookup("delete-source"))
+
+	objectDeletePermanent = false
+	err := runObjectDeleteCommand(nil, []string{"bucket/obj"})
+	require.ErrorIs(t, err, errObjectSoftDeleteUnsupported)
+	assert.Contains(t, err.Error(), "pass --permanent")
+	assert.Zero(t, built, "no client is built for a refused delete")
+	assert.Nil(t, fake.deleteReq)
+
+	objectDeletePermanent = true
+	require.NoError(t, runObjectDeleteCommand(nil, []string{"bucket/obj"}))
+	require.NotNil(t, fake.deleteReq)
+	assert.Equal(t, "bucket:obj", fake.deleteReq.Key)
+	assert.True(t, fake.deleteReq.Permanent)
 }
 
-// The server lists by tenant and prefix only, so `object list` takes no
-// namespace argument: a positional argument is refused, and a bucket is
-// listed with --prefix.
-func TestObjectSDK_ListRefusesNamespaceArgument(t *testing.T) {
+// `object list [bucket]` takes the bucket as a positional argument and
+// lists the catalog prefix bucket:prefix.
+func TestObjectSDK_ListTakesBucketArgument(t *testing.T) {
 	cmd := newObjectListCommand()
-	require.Error(t, cmd.Args(cmd, []string{"mybucket"}))
+	require.NoError(t, cmd.Args(cmd, []string{"mybucket"}))
 	require.NoError(t, cmd.Args(cmd, nil))
+	require.Error(t, cmd.Args(cmd, []string{"a", "b"}))
 	assert.NotNil(t, cmd.Flags().Lookup("prefix"))
+
+	fake := &fakeObjectSDK{}
+	useFakeObjectSDK(t, fake)
+	objectPrefix = "images/"
+	require.NoError(t, runObjectListCommand(nil, []string{"mybucket"}))
+	require.NotNil(t, fake.listReq)
+	assert.Equal(t, "mybucket:images/", fake.listReq.Prefix)
+
+	objectPrefix = "mybucket/images/"
+	require.NoError(t, runObjectListCommand(nil, nil))
+	assert.Equal(t, "mybucket:images/", fake.listReq.Prefix)
+}
+
+func TestObjectKeyArgAndListPrefix(t *testing.T) {
+	assert.Equal(t, "ns:obj", objectKeyArg("ns:obj"))
+	assert.Equal(t, "ns:a/b", objectKeyArg("ns:a/b"))
+	assert.Equal(t, "bucket:a/b.txt", objectKeyArg("bucket/a/b.txt"))
+	assert.Equal(t, "plain", objectKeyArg("plain"))
+
+	assert.Equal(t, "", objectListPrefix("", ""))
+	assert.Equal(t, "b:docs/", objectListPrefix("", "b/docs/"))
+	assert.Equal(t, "b:docs/", objectListPrefix("b", "docs/"))
+	assert.Equal(t, "b:docs/", objectListPrefix("b:", "/docs/"))
+	assert.Equal(t, "b:", objectListPrefix("b", ""))
+}
+
+// --max-retries and --retry-backoff reach the SDK client: the object client
+// is built with one option beyond the root options (WithRetry), negative
+// values are refused before any client is built, and the client is built once.
+func TestObjectSDK_RetryFlagsReachClient(t *testing.T) {
+	origAddr, origRetries, origBackoff := address, objectMaxRetries, objectRetryBackoff
+	origNew, origClient := objectSDKNewClient, objectSDKClient
+	origTransport, origTimeout := transport, globalTimeout
+	t.Cleanup(func() {
+		address, objectMaxRetries, objectRetryBackoff = origAddr, origRetries, origBackoff
+		objectSDKNewClient, objectSDKClient = origNew, origClient
+		transport, globalTimeout = origTransport, origTimeout
+	})
+	address, transport, globalTimeout = "127.0.0.1:1", "grpc", 0
+	objectSDKClient = nil
+
+	calls := 0
+	var gotOpts []quicbaas.Option
+	want := errors.New("stop before dialing")
+	objectSDKNewClient = func(_ string, opts ...quicbaas.Option) (quicbaas.Client, error) {
+		calls++
+		gotOpts = opts
+		return nil, want
+	}
+
+	objectMaxRetries, objectRetryBackoff = -1, 0
+	_, err := createSDKObjectStorageClient()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--max-retries cannot be negative")
+	objectMaxRetries, objectRetryBackoff = 0, -time.Second
+	_, err = createSDKObjectStorageClient()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--retry-backoff cannot be negative")
+	assert.Zero(t, calls)
+
+	objectMaxRetries, objectRetryBackoff = 0, 5*time.Millisecond
+	base, err := buildSDKClientOptions()
+	require.NoError(t, err)
+	_, err = createSDKObjectStorageClient()
+	require.ErrorIs(t, err, want)
+	assert.Equal(t, 1, calls)
+	assert.Len(t, gotOpts, len(base)+1)
+
+	address = ""
+	_, err = createSDKObjectStorageClient()
+	require.ErrorIs(t, err, ErrEmptyAddress)
 }
 
 // TestObjectSDK_ListByTenantRequiresExplicitTenant pins that list-by-tenant
@@ -316,7 +412,9 @@ func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 	assert.Equal(t, "ns:a", del.Key)
 	assert.True(t, del.Deleted)
 	assert.Equal(t, ts, del.DeletedAt.AsTime())
-	assert.True(t, del.Permanent, "the service's delete is irreversible")
+	assert.False(t, del.Permanent, "permanent only when the server says so")
+	assert.True(t, objectDeleteRespToProto(&objectstorage.DeleteObjectResponse{Success: true, Permanent: true}).Permanent)
+	assert.False(t, objectDeleteRespToProto(&objectstorage.DeleteObjectResponse{Permanent: true}).Permanent)
 	missing := objectDeleteRespToProto(&objectstorage.DeleteObjectResponse{})
 	assert.Nil(t, missing.DeletedAt)
 	assert.False(t, missing.Permanent)
@@ -382,9 +480,9 @@ func TestObjectCommands_UseRootTLSFlags(t *testing.T) {
 	}
 }
 
-// The delete verb reports the service's deletion as permanent and never
-// promises that the object can be recovered.
-func TestObjectSDK_DeleteReportsPermanentDeletion(t *testing.T) {
+// The delete verb reports what the server did: a permanent delete when
+// every copy was removed, and never a recoverable soft delete otherwise.
+func TestObjectSDK_DeleteReportsServerOutcome(t *testing.T) {
 	useFakeObjectSDK(t, &fakeObjectSDK{})
 
 	var runErr error
@@ -392,5 +490,12 @@ func TestObjectSDK_DeleteReportsPermanentDeletion(t *testing.T) {
 	require.NoError(t, runErr)
 	assert.Contains(t, out, "Object deleted successfully: ns:obj")
 	assert.Contains(t, out, "Deletion type: permanent")
+	assert.NotContains(t, out, "recoverable")
+
+	useFakeObjectSDK(t, &fakeObjectSDK{deleteResp: &objectstorage.DeleteObjectResponse{Key: "ns:obj", Success: true}})
+	out = captureStdoutOutput(func() { runErr = runObjectDeleteCommand(nil, []string{"ns:obj"}) })
+	require.NoError(t, runErr)
+	assert.NotContains(t, out, "Deletion type: permanent")
+	assert.Contains(t, out, "backend copy may remain")
 	assert.NotContains(t, out, "recoverable")
 }
