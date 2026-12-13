@@ -101,16 +101,20 @@ service IAMService {
   rpc ListRoles(ListRolesRequest) returns (ListRolesResponse);
   rpc AssignRole(AssignRoleRequest) returns (AssignRoleResponse);
   rpc RevokeRole(RevokeRoleRequest) returns (RevokeRoleResponse);
-  // A user's tenant-scoped go-qrdb role bindings. Listing them is a user
-  // read and carries users:read, as GetUser does. Adding and removing a
-  // binding grant or withdraw a role, so, like AssignRole and RevokeRole,
-  // they carry no permission option and stay default-denied until the
-  // owner rules on their grant.
+  // A user's tenant-scoped go-qrdb role bindings, served on all six
+  // transports (docs/SPEC.md, go-sdk). Listing them is a user read and
+  // carries users:read, as GetUser does. Adding and removing a binding carry
+  // roles:assign and roles:unassign, the grants the REST routes of the same
+  // operations take.
   rpc ListUserRoleBindings(ListUserRoleBindingsRequest) returns (ListUserRoleBindingsResponse) {
       option (qrdb.v1.permission) = "users:read";
   }
-  rpc AddUserRoleBinding(AddUserRoleBindingRequest) returns (AddUserRoleBindingResponse);
-  rpc RemoveUserRoleBinding(RemoveUserRoleBindingRequest) returns (RemoveUserRoleBindingResponse);
+  rpc AddUserRoleBinding(AddUserRoleBindingRequest) returns (AddUserRoleBindingResponse) {
+      option (qrdb.v1.permission) = "roles:assign";
+  }
+  rpc RemoveUserRoleBinding(RemoveUserRoleBindingRequest) returns (RemoveUserRoleBindingResponse) {
+      option (qrdb.v1.permission) = "roles:unassign";
+  }
   // ReconcileRoles converges a tenant's stored built-in roles onto the
   // definitions the running build carries. It takes the role-create family
   // rather than a verb of its own: a dedicated roles:reconcile would be absent

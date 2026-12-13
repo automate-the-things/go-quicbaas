@@ -168,10 +168,6 @@ var iamServiceRefusedMethods = map[string]string{
 	"/quicbaas.iam.v1.IAMService/AssignRole": "role assignment awaits an owner decision on its grant",
 	"/quicbaas.iam.v1.IAMService/RevokeRole": "role assignment awaits an owner decision on its grant",
 
-	// Role-binding writes, unmapped as AssignRole and RevokeRole are.
-	"/quicbaas.iam.v1.IAMService/AddUserRoleBinding":    "a role-binding write is role assignment, which awaits an owner decision on its grant",
-	"/quicbaas.iam.v1.IAMService/RemoveUserRoleBinding": "a role-binding write is role assignment, which awaits an owner decision on its grant",
-
 	// CheckAdminPermission, the parallel admin-assignment engine's check.
 	"/quicbaas.iam.v1.IAMService/CheckAdminPermission": "the parallel admin-assignment engine, which the authorization row removes",
 
@@ -436,10 +432,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// Mirror QRDBService GetUser/GetUserByUsername (users:read).
 	"/quicbaas.iam.v1.IAMService/GetUser":           {"users", "read"},
 	"/quicbaas.iam.v1.IAMService/GetUserByUsername": {"users", "read"},
-	// Listing a user's role bindings is a user read. AddUserRoleBinding and
-	// RemoveUserRoleBinding stay unmapped (default-denied), as AssignRole and
-	// RevokeRole do, until the owner rules on their grant.
-	"/quicbaas.iam.v1.IAMService/ListUserRoleBindings": {"users", "read"},
+	// Listing a user's role bindings is a user read; adding and removing one
+	// take the REST routes' roles:assign and roles:unassign (docs/SPEC.md
+	// go-sdk: all six transports).
+	"/quicbaas.iam.v1.IAMService/ListUserRoleBindings":  {"users", "read"},
+	"/quicbaas.iam.v1.IAMService/AddUserRoleBinding":    {"roles", "assign"},
+	"/quicbaas.iam.v1.IAMService/RemoveUserRoleBinding": {"roles", "unassign"},
 	// Mirror QRDBService ListUsers (users:list).
 	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
 	// Mirror QRDBService DeleteUser (users:delete).

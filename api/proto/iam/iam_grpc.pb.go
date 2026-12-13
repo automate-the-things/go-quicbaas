@@ -145,11 +145,11 @@ type IAMServiceClient interface {
 	ListRoles(ctx context.Context, in *ListRolesRequest, opts ...grpc.CallOption) (*ListRolesResponse, error)
 	AssignRole(ctx context.Context, in *AssignRoleRequest, opts ...grpc.CallOption) (*AssignRoleResponse, error)
 	RevokeRole(ctx context.Context, in *RevokeRoleRequest, opts ...grpc.CallOption) (*RevokeRoleResponse, error)
-	// A user's tenant-scoped go-qrdb role bindings. Listing them is a user
-	// read and carries users:read, as GetUser does. Adding and removing a
-	// binding grant or withdraw a role, so, like AssignRole and RevokeRole,
-	// they carry no permission option and stay default-denied until the
-	// owner rules on their grant.
+	// A user's tenant-scoped go-qrdb role bindings, served on all six
+	// transports (docs/SPEC.md, go-sdk). Listing them is a user read and
+	// carries users:read, as GetUser does. Adding and removing a binding carry
+	// roles:assign and roles:unassign, the grants the REST routes of the same
+	// operations take.
 	ListUserRoleBindings(ctx context.Context, in *ListUserRoleBindingsRequest, opts ...grpc.CallOption) (*ListUserRoleBindingsResponse, error)
 	AddUserRoleBinding(ctx context.Context, in *AddUserRoleBindingRequest, opts ...grpc.CallOption) (*AddUserRoleBindingResponse, error)
 	RemoveUserRoleBinding(ctx context.Context, in *RemoveUserRoleBindingRequest, opts ...grpc.CallOption) (*RemoveUserRoleBindingResponse, error)
@@ -942,11 +942,11 @@ type IAMServiceServer interface {
 	ListRoles(context.Context, *ListRolesRequest) (*ListRolesResponse, error)
 	AssignRole(context.Context, *AssignRoleRequest) (*AssignRoleResponse, error)
 	RevokeRole(context.Context, *RevokeRoleRequest) (*RevokeRoleResponse, error)
-	// A user's tenant-scoped go-qrdb role bindings. Listing them is a user
-	// read and carries users:read, as GetUser does. Adding and removing a
-	// binding grant or withdraw a role, so, like AssignRole and RevokeRole,
-	// they carry no permission option and stay default-denied until the
-	// owner rules on their grant.
+	// A user's tenant-scoped go-qrdb role bindings, served on all six
+	// transports (docs/SPEC.md, go-sdk). Listing them is a user read and
+	// carries users:read, as GetUser does. Adding and removing a binding carry
+	// roles:assign and roles:unassign, the grants the REST routes of the same
+	// operations take.
 	ListUserRoleBindings(context.Context, *ListUserRoleBindingsRequest) (*ListUserRoleBindingsResponse, error)
 	AddUserRoleBinding(context.Context, *AddUserRoleBindingRequest) (*AddUserRoleBindingResponse, error)
 	RemoveUserRoleBinding(context.Context, *RemoveUserRoleBindingRequest) (*RemoveUserRoleBindingResponse, error)
