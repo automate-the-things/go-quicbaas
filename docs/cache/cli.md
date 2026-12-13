@@ -343,9 +343,7 @@ Cached entries cleared: 1,234
 ## Warm the Cache
 
 Pre-load cache entries from storage so the first real request does not pay the
-miss. The storage read is the one datastore, the embedded go-qrdb node's KV,
-reached through the SDK's `QRDBData()` (gRPC or Unix socket); the CLI opens no
-store of its own. Implemented by `CacheWarmer` (`pkg/cache/warmer.go:70`); the command is
+miss. Implemented by `CacheWarmer` (`pkg/cache/warmer.go:70`); the command is
 registered by `newCacheWarmCommand` (`cmd/quicbaas/cache.go:216`).
 
 ### Usage

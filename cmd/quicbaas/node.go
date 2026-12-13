@@ -338,13 +338,6 @@ func getNodeManager() (*NodeReplacementManager, error) {
 		return currentNodeManager, nil
 	}
 
-	// Node replacement state lives on the one datastore, the embedded
-	// go-qrdb node, under its own key prefix.
-	storage, err := createStorageFromURL(nodeStoreScheme + "://" + nodeReplacementKeyPrefix)
-	if err != nil {
-		return nil, api.NewOperationFailedError("create storage", err)
-	}
-
 	// Get default configuration values
 	defaults := DefaultNodeReplacementConfig()
 
@@ -386,7 +379,7 @@ func getNodeManager() (*NodeReplacementManager, error) {
 	}
 
 	// Create node manager
-	nodeMgr, err := NewNodeReplacementManager(storage, config, asInterfaceLogger(log))
+	nodeMgr, err := NewNodeReplacementManager(config, asInterfaceLogger(log))
 	if err != nil {
 		return nil, api.NewOperationFailedError("create node manager", err)
 	}

@@ -9,16 +9,6 @@ This document provides a deep dive into the GenericDAO architecture, implementat
 
 The DAO (Data Access Object) layer provides a type-safe abstraction over QuicBaaS's key-value storage, enabling CRUD operations and pagination without requiring direct KVStore interaction.
 
-## One datastore
-
-Every store QuicBaaS composes is the embedded go-qrdb node. The CLI opens no
-store of its own: `quicbaas cache warm`, `quicbaas migrate start` and the node
-replacement manager read and write the node's KV through the SDK's
-`QRDBData()` (`cmd/quicbaas/node_store.go`), with keys under a prefix
-(`qrdb://<key prefix>`). No non-test code imports QuicBaaS's own in-memory or
-file stores (`pkg/storage/memory`, `pkg/storage/file`);
-`TestOneDatastore_NoSecondStoreInTheComposition` holds it.
-
 ## Architecture Layers
 
 ```
@@ -1927,8 +1917,9 @@ The platform shard hosts the platform database which stores:
 - Shard allocation state
 - Global platform configuration
 
-Access to the platform shard requires the `db:admin` role, enforced by
-`GuardPlatformShard` at gRPC and REST transport layers.
+No transport takes a caller-chosen shard ID as an authorization input:
+platform data is reached only through the services that own it, each gated by
+go-qrdb's `Authorizer` on a registered permission.
 
 ### Tenant Shards (100+)
 
@@ -1962,10 +1953,11 @@ IsTenantShard(id)   bool  // id >= 100
 
 ### Access Control
 
-Two enforcement points prevent unauthorized access to the platform shard:
-
-1. **gRPC interceptor** (`pkg/api/grpc/interceptor_shard.go`): Checks `GuardPlatformShard` on the shard ID from request metadata.
-2. **REST middleware** (`pkg/api/rest/middleware_shard.go`): Same guard on the `X-Shard-ID` header.
+`pkg/shards` classifies a shard ID (`TierForShard`). The gRPC interceptor and
+REST middleware that once guarded the platform shard on an `x-shard-id` header
+and trusted an `x-roles` header as admin were never wired into a server and
+were deleted (SPEC Authorization clean-up D3); a caller-supplied role is never
+an authorization input.
 
 ```go
 func GuardPlatformShard(id uint64, hasAdminRole bool) error

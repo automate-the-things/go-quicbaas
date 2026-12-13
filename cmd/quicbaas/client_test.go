@@ -100,12 +100,16 @@ func (m *mockClient) DataStore() (quicbaas.QRDBKVStore, error) { return nil, nil
 
 func (m *mockClient) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService       { return nil }
 func (m *mockClient) TenantMgmtService() quicbaas.TenantService                  { return nil }
+func (m *mockClient) Compute() quicbaas.ComputeService                           { return nil }
 func (m *mockClient) Barrier() (quicbaas.QRDBBarrierClient, error)               { return nil, nil }
 func (m *mockClient) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error)      { return nil, nil }
 func (m *mockClient) SealStore() (quicbaas.QRDBSealStoreClient, error)           { return nil, nil }
 func (m *mockClient) TenantMgmt() (quicbaas.QRDBTenantClient, error)             { return nil, nil }
 func (m *mockClient) CustodianGroup() (quicbaas.QRDBCustodianGroupClient, error) { return nil, nil }
 func (m *mockClient) Share() (quicbaas.QRDBShareClient, error)                   { return nil, nil }
+func (m *mockClient) QRDBCluster() (*quicbaas.QRDBClusterClient, error)          { return nil, nil }
+func (m *mockClient) QRDBMembership() (quicbaas.QRDBMembershipClient, error)     { return nil, nil }
+func (m *mockClient) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error)       { return nil, nil }
 func (m *mockClient) Close() error {
 	m.closed = true
 	return nil
@@ -787,10 +791,6 @@ func TestLoadMCPAuthToken_ExpiredTokenFile(t *testing.T) {
 	token := loadStoredAuthToken()
 	assert.Empty(t, token, "should return empty for expired token")
 }
-
-// --------------------------------------------------------------------------
-// memoryStorageReaderAdapter.NewIterator error path (closed storage)
-// --------------------------------------------------------------------------
 
 // TestBuildSDKClientOptions_TenantScopesTheClient proves --tenant reaches the
 // SDK.

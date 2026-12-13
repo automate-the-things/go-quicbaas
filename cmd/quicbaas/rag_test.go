@@ -98,6 +98,7 @@ func (m *mockRAGSDKClient) DataStore() (quicbaas.QRDBKVStore, error) { return ni
 
 func (m *mockRAGSDKClient) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService  { return nil }
 func (m *mockRAGSDKClient) TenantMgmtService() quicbaas.TenantService             { return nil }
+func (m *mockRAGSDKClient) Compute() quicbaas.ComputeService                      { return nil }
 func (m *mockRAGSDKClient) Barrier() (quicbaas.QRDBBarrierClient, error)          { return nil, nil }
 func (m *mockRAGSDKClient) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error) { return nil, nil }
 func (m *mockRAGSDKClient) SealStore() (quicbaas.QRDBSealStoreClient, error)      { return nil, nil }
@@ -105,7 +106,10 @@ func (m *mockRAGSDKClient) TenantMgmt() (quicbaas.QRDBTenantClient, error)      
 func (m *mockRAGSDKClient) CustodianGroup() (quicbaas.QRDBCustodianGroupClient, error) {
 	return nil, nil
 }
-func (m *mockRAGSDKClient) Share() (quicbaas.QRDBShareClient, error) { return nil, nil }
+func (m *mockRAGSDKClient) Share() (quicbaas.QRDBShareClient, error)               { return nil, nil }
+func (m *mockRAGSDKClient) QRDBCluster() (*quicbaas.QRDBClusterClient, error)      { return nil, nil }
+func (m *mockRAGSDKClient) QRDBMembership() (quicbaas.QRDBMembershipClient, error) { return nil, nil }
+func (m *mockRAGSDKClient) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error)   { return nil, nil }
 
 func (m *mockRAGSDKClient) RAG() quicbaas.RAGClient {
 	if m.ragClient != nil {
@@ -577,37 +581,4 @@ func TestRunRAGContextCommand_ClientError(t *testing.T) {
 	err = runRAGContextCommand(cmd, []string{})
 
 	require.Error(t, err)
-}
-
-// --------------------------------------------------------------------------
-// memoryIteratorAdapter tests (covers SeekToFirst, SeekToLast, Seek,
-// Next, Prev, Valid, Key, Value, Error, Close)
-// --------------------------------------------------------------------------
-
-// --------------------------------------------------------------------------
-// memorySnapshotAdapter tests (covers Get, NewIterator, Close)
-// --------------------------------------------------------------------------
-
-// --------------------------------------------------------------------------
-// snapshotIteratorAdapter tests (covers SeekToFirst, SeekToLast, Seek,
-// Next, Prev, Valid, Key, Value, Error, Close)
-// --------------------------------------------------------------------------
-
-// --------------------------------------------------------------------------
-// createStorageFromURL edge cases
-// --------------------------------------------------------------------------
-
-func TestCreateStorageFromURL_InvalidScheme(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	_, err := createStorageFromURL("unknown://path")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported storage scheme")
-}
-
-func TestCreateStorageFromURL_EmptyURL(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	_, err := createStorageFromURL("")
-	assert.Error(t, err)
 }

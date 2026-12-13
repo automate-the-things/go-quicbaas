@@ -84,10 +84,11 @@ host is compromised and unreadable is better than available. Do not use it to
 ### Rotate the barrier key
 
 ```bash
-quicbaas barrier rekey
+printf '%s\n' "$SO_PIN" | quicbaas barrier rekey --threshold 3 --total 5 --so-pin-file -
 ```
 
-Rekey re-wraps the barrier under new key material. Do it on a schedule, and do
+`--threshold` and `--total` (the M-of-N of the new share set) are required on
+every rekey; repeat the current values to keep the layout. Rekey re-wraps the barrier under new key material. Do it on a schedule, and do
 it after any event that might have exposed the unseal credential. Redistribute
 new Shamir shares as part of the same operation, not afterwards.
 
