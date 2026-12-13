@@ -17,6 +17,26 @@ webhook. Tasks, Jobs and Sessions are the orchestrator's on every transport;
 readmitting a blocked task is `orchestrator:task_readmit`. The REST table
 below is the authoritative list.
 
+### Transports
+
+Every transport serves the same verbs with the same permissions. Each row
+names the test that fails when a verb the Go SDK declares (`sdlc.Client`,
+`sdk/go/client/sdlc/client.go`) stops reaching the module on it.
+`TestSDLCTransportParity_RoundTrip` (`pkg/apimodule/module_sdlc_parity_test.go`)
+also drives one round trip through the real server on REST, gRPC, Unix, MCP
+and the embedded transport and requires the same answer from each.
+
+| transport | how it reaches the module | parity test |
+|---|---|---|
+| REST | `/api/v1/sdlc/...` on the REST router ([REST](#rest)) | `sdk/go/transport/rest/sdlc_parity_test.go` `TestSDLCRESTHandler_CarriesEveryVerb` |
+| gRPC | `quicbaas.sdlc.v1.SDLCService` ([gRPC / Unix](#grpc--unix)) | `sdk/go/transport/grpc/sdlc_parity_test.go` `TestSDLCGRPCHandler_CarriesEveryVerb` |
+| Unix | the gRPC service over a Unix domain socket, delegated verbatim | `sdk/go/transport/unix/transport_sdlc_parity_test.go` `TestUnixSDLCParity` |
+| QUIC | the REST router over HTTP/3 | `sdk/go/transport/quic/transport_sdlc_parity_test.go` `TestQUICSDLCParity` |
+| MCP | the `sdlc_*` tools ([MCP](#mcp)) | `sdk/go/transport/mcp/sdlc_parity_test.go` `TestSDLCMCPHandler_CarriesEveryVerb` |
+| embedded | in-process calls on the node's service facade | `sdk/go/transport/embedded/sdlc_parity_test.go` `TestSDLCEmbeddedHandlers_CarryEveryVerb` |
+| Go SDK | `client.SDLC()` on any of the transports above ([Go SDK](#go-sdk)) | the six transport rows above, and `pkg/apimodule/module_sdlc_parity_test.go` `TestSDLCTransportParity_RoundTrip` |
+| CLI | `quicbaas sdlc`, through the Go SDK ([cli.md](cli.md)) | still to come: the CLI parity suite is plan slice 11 |
+
 ### Permissions
 
 | permission | roles | verbs |
