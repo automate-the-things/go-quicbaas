@@ -108,8 +108,9 @@ func (s *objectStorageServer) GetObject(ctx context.Context, req *pb.GetObjectRe
 	}
 
 	svcReq := &service.GetObjectRequest{
-		Key:      req.Key,
-		TenantID: req.TenantId,
+		Key:             req.Key,
+		TenantID:        req.TenantId,
+		IncludeMetadata: req.IncludeMetadata,
 	}
 
 	resp, err := s.service.GetObject(ctx, svcReq)
@@ -212,10 +213,11 @@ func (s *objectStorageServer) ListObjects(ctx context.Context, req *pb.ListObjec
 	}
 
 	svcReq := &service.ListObjectsRequest{
-		Prefix:   req.Prefix,
-		TenantID: req.TenantId,
-		Limit:    int(req.Limit),
-		Cursor:   req.Cursor,
+		Prefix:      req.Prefix,
+		TenantID:    req.TenantId,
+		Limit:       int(req.Limit),
+		Cursor:      req.Cursor,
+		IncludeTags: req.IncludeMetadata,
 	}
 
 	resp, err := s.service.ListObjects(ctx, svcReq)
