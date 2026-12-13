@@ -7,3 +7,7 @@
 # commit exists under two hashes (the original and its signed copy).
 d69cdfd37e151d5f23f6756baf2b78d6ef47ebeb:pkg/server/qrdb_unix_data_authz_test.go:generic-api-key:92
 b69d40138ee42e50efe866c00d2b167de8440fe3:pkg/server/qrdb_unix_data_authz_test.go:generic-api-key:92
+
+# A barrier parity test once used the root-token fixture "hvs.root-1650";
+# generic-api-key read it as a key. The test now uses "root-1650".
+c62cb5a1e1468219ef137e44b02429e9c51dd44e:pkg/server/barrier_transport_parity_test.go:generic-api-key:385
