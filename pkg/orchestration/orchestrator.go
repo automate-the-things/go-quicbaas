@@ -5857,17 +5857,22 @@ func (s *agentServiceImpl) startJob(ctx context.Context, req *StartJobRequest, j
 
 	// A workflow file is a request-level convenience: it registers the
 	// definition with the loader so the envelope's name-based resolution
-	// finds it.
+	// finds it. A file the loader rejects (a removed mode such as canned, a
+	// missing role) refuses the job before anything starts: running on with
+	// another inferred workflow would drop the requested definition's role
+	// restrictions.
 	if req.WorkflowFile != "" && s.workflowLoader != nil {
 		wf, wfErr := s.workflowLoader.LoadFromFile(tenantID, req.WorkflowFile)
-		if wfErr == nil {
-			if req.WorkflowName == "" {
-				req.WorkflowName = wf.Name
-			}
-			s.logger.Infof("orchestration: loaded workflow from file %q (name=%s)", req.WorkflowFile, wf.Name)
-		} else {
-			s.logger.Warnf("orchestration: failed to load workflow file %q: %s", req.WorkflowFile, wfErr.Error())
+		if wfErr != nil {
+			return nil, fmt.Errorf("%w: %w", &AgentServiceError{
+				Sentinel: ErrInvalidInput,
+				Message:  fmt.Sprintf("workflow file %q", req.WorkflowFile),
+			}, wfErr)
 		}
+		if req.WorkflowName == "" {
+			req.WorkflowName = wf.Name
+		}
+		s.logger.Infof("orchestration: loaded workflow from file %q (name=%s)", req.WorkflowFile, wf.Name)
 	}
 
 	lead, err := s.jobLead(ctx, tenantID, req)
