@@ -68,9 +68,17 @@ func QRDBCreateIfAbsent(ctx context.Context, kv QRDBKVClient, key string, value 
 Writes `value` under `key` only when the key is absent. `kv` is what
 `QRDBData().KV()` returns. The store decides atomically, in its state
 machine, so the outcome holds for every client across processes and nodes;
-the call never runs `Exists` then `Put`. Of several clients racing one key
-(other processes over gRPC, the in-process client), exactly one is told
-`true`, every other is told `false`, and the key holds the winner's value.
+the call never runs `Exists` then `Put`. Of several clients racing one
+initially absent key (other processes over gRPC, the in-process client),
+every call that returns without an error is told the store's decision: at
+most one is told `true`, the others are told `false`, and the key holds the
+winner's value.
+
+A call that returns an error, such as a deadline or a transport failure,
+leaves its outcome unknown. The node may have committed the write and lost
+the reply: the key then holds this caller's value, no caller was told
+`true`, and a retry is told `false`. After such an error, read the key to
+learn whether it holds the value written.
 
 - `true`, nil: this call stored the value.
 - `false`, nil: the key already existed and was left as it was.

@@ -15,6 +15,7 @@
 package server_test
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -88,4 +89,47 @@ func TestServer_SDKCreateIfAbsent_TheNodeDecidesForEveryClient(t *testing.T) {
 			require.False(t, again, "round %d: client %d was told a create of a present key landed", round, i)
 		}
 	}
+}
+
+// lostReplyKV is a guarded KV client whose PutIfAbsent reaches the node and
+// then loses the reply: the caller sees its deadline expire, as when a reply
+// is still in flight when the context ends.
+type lostReplyKV struct {
+	qrdbtransport.GuardedKVClient
+}
+
+func (k lostReplyKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if _, err := k.GuardedKVClient.PutIfAbsent(ctx, key, value); err != nil {
+		return false, err
+	}
+	return false, context.DeadlineExceeded
+}
+
+// TestServer_SDKCreateIfAbsent_LostReplyLeavesTheOutcomeUnknown proves the
+// limit of the acknowledgement: when the node commits a create but its reply
+// is lost, the caller gets a transport error, not true, and a retry is told
+// false, while the key holds the caller's value. Only a call that returns
+// without error says whether it stored.
+func TestServer_SDKCreateIfAbsent_LostReplyLeavesTheOutcomeUnknown(t *testing.T) {
+	ctx, emb, addr, clientTLS := server.QRDBGRPCDataNode(t)
+	c, err := quicbaassdk.NewClient(addr, quicbaassdk.WithTLSConfig(clientTLS))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	data, err := c.QRDBData()
+	require.NoError(t, err)
+	g, ok := data.KV().(qrdbtransport.GuardedKVClient)
+	require.True(t, ok, "QRDBData().KV() = %T, want the guarded write verbs", data.KV())
+
+	const key = "row1652/create-if-absent/lost-reply"
+	created, err := quicbaassdk.QRDBCreateIfAbsent(ctx, lostReplyKV{g}, key, []byte("first"))
+	require.ErrorIs(t, err, context.DeadlineExceeded, "the lost reply surfaces as the transport error")
+	require.False(t, created, "a call that failed acknowledges nothing")
+
+	got, err := emb.KV().Get(ctx, key)
+	require.NoError(t, err)
+	require.Equal(t, "first", string(got), "the node committed the create whose reply was lost")
+
+	again, err := quicbaassdk.QRDBCreateIfAbsent(ctx, data.KV(), key, []byte("first"))
+	require.NoError(t, err)
+	require.False(t, again, "a retry after a lost reply is told false although the first call stored")
 }
