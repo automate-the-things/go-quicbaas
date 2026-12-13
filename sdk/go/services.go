@@ -56,15 +56,9 @@ type ClusterManagementService interface {
 	Services() ServicesClient
 }
 
-// ComputeService groups the compute workloads the node runs for the
-// caller's tenant: the service plane's signed services.
-type ComputeService interface {
-	Services() ServicesClient
-}
-
-// ComputeProvider is implemented by the client New returns. It is kept
-// apart from Client so code that implements Client itself need not change:
-// assert a Client to ComputeProvider to reach Compute().Services().
+// ComputeProvider is implemented by every Client (Client embeds Compute):
+// assert a Client to ComputeProvider, or call Compute directly, to reach
+// Compute().Services().
 type ComputeProvider interface {
 	Compute() ComputeService
 }
@@ -619,15 +613,7 @@ func (c *client) ClusterMgmt() ClusterManagementService {
 	return &clusterManagementService{c: c}
 }
 
-// Compute returns the ComputeService sub-interface: Compute().Services() is
-// the service plane client.
-func (c *client) Compute() ComputeService {
-	return &computeService{c: c}
-}
-
-// computeService delegates ComputeService methods to the underlying client.
-type computeService struct{ c *client }
-
+// Services returns the service plane client (Compute().Services()).
 func (s *computeService) Services() ServicesClient { return s.c.Services() }
 
 // Security returns the SecurityService sub-interface providing organized
