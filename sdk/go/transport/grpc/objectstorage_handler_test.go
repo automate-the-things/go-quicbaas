@@ -351,3 +351,108 @@ func TestObjectStatusFromProto(t *testing.T) {
 		}
 	}
 }
+
+// The upload's per-object replication, archive and retention overrides reach
+// the server, field for field.
+func TestObjectStorageHandler_PutCarriesPolicies(t *testing.T) {
+	fake := &fakeObjectStorageServer{}
+	client := newObjectStorageClientFor(t, fake)
+
+	_, err := client.PutObject(context.Background(), &objectstorage.PutObjectRequest{
+		Key: "docs:a", Value: []byte("data"), TenantID: "acme",
+		ReplicationPolicy: &objectstorage.ReplicationPolicy{
+			Enabled: true, MinReplicas: 3, TargetStores: []string{"s3-east", "s3-west"},
+			Mode: objectstorage.ReplicationModeQuorum, Priority: 8,
+		},
+		ArchivePolicy: &objectstorage.ArchivePolicy{
+			Enabled: true, ArchiveAfterDays: 30, TargetStore: "glacier", DeleteFromPrimary: true, CompressionLevel: 6,
+		},
+		RetentionPolicy: &objectstorage.RetentionPolicy{Enabled: true, RetentionDays: 365, MaxVersions: 5},
+	})
+	if err != nil {
+		t.Fatalf("PutObject: %v", err)
+	}
+	assertProtoEqual(t, "PutObject", fake.putReq, &pb.PutObjectRequest{
+		Key: "docs:a", Value: []byte("data"), TenantId: "acme",
+		ReplicationPolicy: &pb.ReplicationPolicy{
+			Enabled: true, MinReplicas: 3, TargetStores: []string{"s3-east", "s3-west"},
+			Mode: pb.ReplicationMode_REPLICATION_MODE_QUORUM, Priority: 8,
+		},
+		ArchivePolicy: &pb.ArchivePolicy{
+			Enabled: true, ArchiveAfterDays: 30, TargetStore: "glacier", DeleteFromPrimary: true, CompressionLevel: 6,
+		},
+		RetentionPolicy: &pb.RetentionPolicy{Enabled: true, RetentionDays: 365, MaxVersions: 5},
+	})
+
+	for mode, want := range map[objectstorage.ReplicationMode]pb.ReplicationMode{
+		"":                                 pb.ReplicationMode_REPLICATION_MODE_UNSPECIFIED,
+		objectstorage.ReplicationModeSync:  pb.ReplicationMode_REPLICATION_MODE_SYNC,
+		objectstorage.ReplicationModeAsync: pb.ReplicationMode_REPLICATION_MODE_ASYNC,
+	} {
+		_, err := client.PutObject(context.Background(), &objectstorage.PutObjectRequest{
+			Key: "docs:a", Value: []byte("data"), ReplicationPolicy: &objectstorage.ReplicationPolicy{Mode: mode},
+		})
+		if err != nil {
+			t.Fatalf("PutObject mode %q: %v", mode, err)
+		}
+		if got := fake.putReq.GetReplicationPolicy().GetMode(); got != want {
+			t.Errorf("mode %q sent %v, want %v", mode, got, want)
+		}
+	}
+}
+
+// An override the proto cannot carry exactly is refused before the upload,
+// never stored without it.
+func TestObjectStorageHandler_PutRefusesPoliciesItCannotCarry(t *testing.T) {
+	cases := map[string]struct {
+		req   *objectstorage.PutObjectRequest
+		check func(error) bool
+	}{
+		"unknown replication mode": {
+			&objectstorage.PutObjectRequest{ReplicationPolicy: &objectstorage.ReplicationPolicy{Mode: "eventual"}},
+			sdkerrors.IsInvalidInput,
+		},
+		"negative min replicas": {
+			&objectstorage.PutObjectRequest{ReplicationPolicy: &objectstorage.ReplicationPolicy{MinReplicas: -1}},
+			sdkerrors.IsInvalidInput,
+		},
+		"priority past int32": {
+			&objectstorage.PutObjectRequest{ReplicationPolicy: &objectstorage.ReplicationPolicy{Priority: math.MaxInt32 + 1}},
+			sdkerrors.IsInvalidInput,
+		},
+		"negative archive days": {
+			&objectstorage.PutObjectRequest{ArchivePolicy: &objectstorage.ArchivePolicy{ArchiveAfterDays: -1}},
+			sdkerrors.IsInvalidInput,
+		},
+		"compression level past int32": {
+			&objectstorage.PutObjectRequest{ArchivePolicy: &objectstorage.ArchivePolicy{CompressionLevel: math.MaxInt32 + 1}},
+			sdkerrors.IsInvalidInput,
+		},
+		"negative retention days": {
+			&objectstorage.PutObjectRequest{RetentionPolicy: &objectstorage.RetentionPolicy{RetentionDays: -1}},
+			sdkerrors.IsInvalidInput,
+		},
+		"negative max versions": {
+			&objectstorage.PutObjectRequest{RetentionPolicy: &objectstorage.RetentionPolicy{MaxVersions: -1}},
+			sdkerrors.IsInvalidInput,
+		},
+		"retention delete-after time": {
+			&objectstorage.PutObjectRequest{RetentionPolicy: &objectstorage.RetentionPolicy{Enabled: true, DeleteAfter: osTime.Unix()}},
+			sdkerrors.IsUnimplemented,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeObjectStorageServer{}
+			client := newObjectStorageClientFor(t, fake)
+			tc.req.Key, tc.req.Value = "docs:a", []byte("data")
+			_, err := client.PutObject(context.Background(), tc.req)
+			if !tc.check(err) {
+				t.Errorf("got %v, want the upload refused", err)
+			}
+			if fake.putReq != nil {
+				t.Errorf("a refused upload reached the server: %v", fake.putReq)
+			}
+		})
+	}
+}

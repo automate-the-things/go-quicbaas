@@ -15,6 +15,8 @@ package grpc
 
 import (
 	"context"
+	"math"
+	"strconv"
 	"strings"
 
 	"google.golang.org/grpc"
@@ -81,15 +83,30 @@ func osPutObject(ctx context.Context, client pb.ObjectStorageServiceClient, req 
 	if !ok || r == nil {
 		return nil, osInvalidRequest("PutObject")
 	}
+	replication, err := osReplicationPolicyToProto(r.ReplicationPolicy)
+	if err != nil {
+		return nil, err
+	}
+	archive, err := osArchivePolicyToProto(r.ArchivePolicy)
+	if err != nil {
+		return nil, err
+	}
+	retention, err := osRetentionPolicyToProto(r.RetentionPolicy)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := client.PutObject(ctx, &pb.PutObjectRequest{
-		Key:           r.Key,
-		Value:         r.Value,
-		ContentType:   r.ContentType,
-		TenantId:      r.TenantID,
-		ShardId:       r.ShardID,
-		Tags:          r.Tags,
-		TargetBackend: r.TargetBackend,
-		Checksum:      r.Checksum,
+		Key:               r.Key,
+		Value:             r.Value,
+		ContentType:       r.ContentType,
+		TenantId:          r.TenantID,
+		ShardId:           r.ShardID,
+		Tags:              r.Tags,
+		TargetBackend:     r.TargetBackend,
+		Checksum:          r.Checksum,
+		ReplicationPolicy: replication,
+		ArchivePolicy:     archive,
+		RetentionPolicy:   retention,
 	})
 	if err != nil {
 		return nil, convertGRPCError(err, "grpc.objectstorage.PutObject")
@@ -257,4 +274,97 @@ func osObjectStatusFromProto(s pb.ObjectStatus) string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimPrefix(s.String(), objectStatusProtoPrefix))
+}
+
+// osPutPolicyOp is the operation the per-object upload policy errors name.
+const osPutPolicyOp = "grpc.objectstorage.PutObject"
+
+// osPolicyInt32 is v as the proto's int32, refusing a value the field cannot
+// carry rather than clamping it.
+func osPolicyInt32(field string, v int) (int32, error) {
+	if v < 0 || v > math.MaxInt32 {
+		return 0, errors.NewInvalidInput(osPutPolicyOp,
+			field+" must be between 0 and "+strconv.Itoa(math.MaxInt32)+", got "+strconv.Itoa(v))
+	}
+	return int32(v), nil
+}
+
+// osReplicationPolicyToProto converts the upload's replication override; nil
+// stays nil so the namespace policy applies.
+func osReplicationPolicyToProto(p *objectstorage.ReplicationPolicy) (*pb.ReplicationPolicy, error) {
+	if p == nil {
+		return nil, nil
+	}
+	mode := pb.ReplicationMode_REPLICATION_MODE_UNSPECIFIED
+	if p.Mode != "" {
+		v, ok := pb.ReplicationMode_value["REPLICATION_MODE_"+strings.ToUpper(string(p.Mode))]
+		if !ok {
+			return nil, errors.NewInvalidInput(osPutPolicyOp, "unknown replication mode "+strconv.Quote(string(p.Mode)))
+		}
+		mode = pb.ReplicationMode(v)
+	}
+	minReplicas, err := osPolicyInt32("replication min replicas", p.MinReplicas)
+	if err != nil {
+		return nil, err
+	}
+	priority, err := osPolicyInt32("replication priority", p.Priority)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.ReplicationPolicy{
+		Enabled:      p.Enabled,
+		MinReplicas:  minReplicas,
+		TargetStores: p.TargetStores,
+		Mode:         mode,
+		Priority:     priority,
+	}, nil
+}
+
+// osArchivePolicyToProto converts the upload's archive override; nil stays
+// nil so the namespace policy applies.
+func osArchivePolicyToProto(p *objectstorage.ArchivePolicy) (*pb.ArchivePolicy, error) {
+	if p == nil {
+		return nil, nil
+	}
+	afterDays, err := osPolicyInt32("archive after days", p.ArchiveAfterDays)
+	if err != nil {
+		return nil, err
+	}
+	level, err := osPolicyInt32("archive compression level", p.CompressionLevel)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.ArchivePolicy{
+		Enabled:           p.Enabled,
+		ArchiveAfterDays:  afterDays,
+		TargetStore:       p.TargetStore,
+		DeleteFromPrimary: p.DeleteFromPrimary,
+		CompressionLevel:  level,
+	}, nil
+}
+
+// osRetentionPolicyToProto converts the upload's retention override; nil
+// stays nil so the namespace policy applies. The proto has no delete-after
+// time, so a policy that sets one is refused rather than stored without it.
+func osRetentionPolicyToProto(p *objectstorage.RetentionPolicy) (*pb.RetentionPolicy, error) {
+	if p == nil {
+		return nil, nil
+	}
+	if p.DeleteAfter != 0 {
+		return nil, errors.NewUnimplemented(osPutPolicyOp,
+			"a retention delete-after time is not carried by the gRPC upload; use retention days")
+	}
+	days, err := osPolicyInt32("retention days", p.RetentionDays)
+	if err != nil {
+		return nil, err
+	}
+	versions, err := osPolicyInt32("retention max versions", p.MaxVersions)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.RetentionPolicy{
+		Enabled:       p.Enabled,
+		RetentionDays: days,
+		MaxVersions:   versions,
+	}, nil
 }
