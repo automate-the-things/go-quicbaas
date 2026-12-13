@@ -20,7 +20,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // The agent Dockerfiles' install steps, run under sh with fakes for the tools
@@ -365,23 +367,47 @@ func agentEntrypointAt(t *testing.T, agent, root string) string {
 	return path
 }
 
-// agentRunShell runs script under sh in root with the fakes (name -> sh body)
-// first on PATH, HOME the agent user's home under root, and env set.
-func agentRunShell(t *testing.T, root string, fakes, env map[string]string, script string, args ...string) ([]string, string, error) {
+// agentUtilities are the system utilities the entrypoints, configuration
+// scripts and image validations run, besides the fakes a test gives.
+var agentUtilities = []string{"sh", "cat", "sed", "grep", "head", "tail", "tr", "cut", "mktemp", "rm", "mkdir", "cp", "mv", "ls", "env", "timeout", "dirname", "basename", "chmod", "touch", "wc", "id", "printf", "test", "seq"}
+
+// agentShellCmd prepares script to run under sh in root: PATH holds the fakes
+// (name -> sh body) and then only agentUtilities, HOME is the agent user's
+// home under root, and env is set. The fakes append to the log at the path it
+// returns as well.
+func agentShellCmd(t *testing.T, root string, fakes, env map[string]string, script string, args ...string) (*exec.Cmd, string) {
 	t.Helper()
-	bin, logPath := filepath.Join(root, "bin"), filepath.Join(root, "calls.log")
+	bin, tools, logPath := filepath.Join(root, "bin"), filepath.Join(root, "tools"), filepath.Join(root, "calls.log")
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range agentUtilities {
+		if path, err := exec.LookPath(name); err == nil {
+			if err := os.Symlink(path, filepath.Join(tools, name)); err != nil && !os.IsExist(err) {
+				t.Fatal(err)
+			}
+		}
+	}
 	for name, body := range fakes {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("sh", append([]string{"-c", script, "sh"}, args...)...)
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(shell, append([]string{"-c", script, "sh"}, args...)...)
 	cmd.Dir = filepath.Join(root, "workspace")
-	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + filepath.Join(root, "home", "agent"), "FAKE_LOG=" + logPath}
+	cmd.Env = []string{"PATH=" + bin + ":" + tools, "HOME=" + filepath.Join(root, "home", "agent"), "FAKE_LOG=" + logPath}
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
-	out, err := cmd.CombinedOutput()
+	return cmd, logPath
+}
+
+// agentLog reads the lines the fakes logged.
+func agentLog(logPath string) []string {
 	logBody, _ := os.ReadFile(logPath)
 	var log []string
 	for _, l := range strings.Split(strings.TrimSpace(string(logBody)), "\n") {
@@ -389,12 +415,22 @@ func agentRunShell(t *testing.T, root string, fakes, env map[string]string, scri
 			log = append(log, l)
 		}
 	}
-	return log, string(out), err
+	return log
 }
 
-// fakeAgentCLI logs the agent's argv as name<TAB>arg<TAB>arg...
+// agentRunShell runs script as agentShellCmd prepares it and returns the
+// fakes' log, the combined output and the error.
+func agentRunShell(t *testing.T, root string, fakes, env map[string]string, script string, args ...string) ([]string, string, error) {
+	t.Helper()
+	cmd, logPath := agentShellCmd(t, root, fakes, env, script, args...)
+	out, err := cmd.CombinedOutput()
+	return agentLog(logPath), string(out), err
+}
+
+// fakeAgentCLI logs the agent's argv as name<TAB>arg<TAB>arg..., in one
+// write so that the fleet loop's fakes logging meanwhile do not split it.
 func fakeAgentCLI(name string) string {
-	return `{ printf '%s' ` + name + `; for a in "$@"; do printf '\t%s' "$a"; done; echo; } >> "$FAKE_LOG"`
+	return `line=` + name + `; tab=$(printf '\t'); for a in "$@"; do line="$line$tab$a"; done; printf '%s\n' "$line" >> "$FAKE_LOG"`
 }
 
 // agentSerenaArgs are the arguments Serena is registered with: a stdio MCP
@@ -425,39 +461,49 @@ func TestAgentEntrypointsRegisterSerena(t *testing.T) {
 		for _, c := range []struct {
 			name   string
 			serena bool
+			token  string
 		}{
-			{"serena", true},
-			{"no serena", false},
+			{"serena", true, "test-token"},
+			{"no serena", false, ""},
 		} {
 			t.Run(agent+"/"+c.name, func(t *testing.T) {
 				root := agentScratch(t)
 				fakes := map[string]string{
 					cli: fakeAgentCLI(cli),
-					// The registry answers the registration with the node's ID.
-					"curl":     `echo "curl $*" >> "$FAKE_LOG"; case "$*" in *"-X POST"*"/api/v1/fleet?"*) echo '{"node":{"id":"node-1"}}' ;; esac`,
+					"curl":     fakeAgentRegistry,
 					"hostname": `echo agent-host`,
-					// The heartbeat loop's sleep ends the loop, so no process outlives the run.
-					"sleep": `kill "$PPID"`,
+					"sleep":    fakeAgentSleep,
 				}
 				if c.serena {
 					fakes["serena"] = `echo "serena $*" >> "$FAKE_LOG"`
 				}
-				env := map[string]string{"QUICBAAS_ADDRESS": "http://127.0.0.1:9", "OPENAI_API_KEY": "test-key"}
+				env := agentEnv(t, map[string]string{"OPENAI_API_KEY": "test-key"})
+				if c.token != "" {
+					env["QUICBAAS_MCP_TOKEN"] = c.token
+				}
 				log, out, err := agentRunShell(t, root, fakes, env, `exec sh "`+agentEntrypointAt(t, agent, root)+`" "$@"`, "--version")
 				if err != nil {
 					t.Fatalf("entrypoint failed: %v\n%s", err, out)
 				}
 				var argv [][]string
-				var fleetCalls int
+				var fleetCalls, initializes int
 				for _, l := range log {
 					switch {
 					case strings.HasPrefix(l, "serena "):
 						t.Errorf("the entrypoint started serena: %q", l)
-					case strings.HasPrefix(l, "curl -sf -X POST http://127.0.0.1:9/api/v1/fleet?"):
+					case strings.HasPrefix(l, "curl ") && strings.Contains(l, "-X POST https://127.0.0.1:9/api/v1/fleet?"):
 						fleetCalls++
+					case strings.HasPrefix(l, "curl ") && strings.Contains(l, "-X POST https://127.0.0.1:11443/mcp") && strings.Contains(l, `"method":"initialize"`):
+						initializes++
+						if auth := "Authorization: Bearer " + c.token; c.token != "" && !strings.Contains(l, auth) {
+							t.Errorf("the initialize request has no %q: %q", auth, l)
+						}
 					case strings.HasPrefix(l, cli+"\t") || l == cli:
 						argv = append(argv, strings.Split(l, "\t")[1:])
 					}
+				}
+				if initializes != 1 {
+					t.Errorf("MCP initialize requests %d, want 1\n%q", initializes, log)
 				}
 				if fleetCalls != 1 {
 					t.Errorf("fleet registrations %d, want 1\n%q", fleetCalls, log)
@@ -475,6 +521,17 @@ func TestAgentEntrypointsRegisterSerena(t *testing.T) {
 						MCPServers map[string]claudeServer `json:"mcpServers"`
 					}
 					agentJSON(t, filepath.Join(root, "workspace", ".mcp.json"), &cfg)
+					var quicbaas struct {
+						MCPServers map[string]struct {
+							URL     string            `json:"url"`
+							Headers map[string]string `json:"headers"`
+						} `json:"mcpServers"`
+					}
+					agentJSON(t, filepath.Join(root, "workspace", ".mcp.json"), &quicbaas)
+					q := quicbaas.MCPServers["quicbaas"]
+					if q.URL != "https://127.0.0.1:11443/mcp" || (c.token != "") != (q.Headers["Authorization"] == "Bearer ${QUICBAAS_MCP_TOKEN}") {
+						t.Errorf("claude quicbaas server %+v, want https on 11443 with the token's Authorization header %v", q, c.token != "")
+					}
 					s, ok := cfg.MCPServers["serena"]
 					if ok != c.serena {
 						t.Fatalf("serena registered %v, want %v: %+v", ok, c.serena, cfg.MCPServers)
@@ -484,10 +541,17 @@ func TestAgentEntrypointsRegisterSerena(t *testing.T) {
 					}
 				case "codex":
 					// QuicBaaS is a native streamable HTTP server on the MCP port of QUICBAAS_ADDRESS.
-					if len(argv[0]) < 2 || argv[0][0] != "-c" || argv[0][1] != `mcp_servers.quicbaas.url="http://127.0.0.1:11443/mcp"` {
+					if len(argv[0]) < 2 || argv[0][0] != "-c" || argv[0][1] != `mcp_servers.quicbaas.url="https://127.0.0.1:11443/mcp"` {
 						t.Fatalf("codex argv %q, want the QuicBaaS server as the first -c mcp_servers override", argv[0])
 					}
 					argv[0] = argv[0][2:]
+					if c.token != "" {
+						// codex reads the bearer token from the environment variable.
+						if len(argv[0]) < 2 || argv[0][0] != "-c" || argv[0][1] != `mcp_servers.quicbaas.bearer_token_env_var="QUICBAAS_MCP_TOKEN"` {
+							t.Fatalf("codex argv %q, want the QuicBaaS bearer token override", argv[0])
+						}
+						argv[0] = argv[0][2:]
+					}
 					if c.serena {
 						if len(argv[0]) != 5 || argv[0][0] != "-c" || argv[0][1] != `mcp_servers.serena.command="serena"` || argv[0][2] != "-c" {
 							t.Fatalf("codex argv %q, want the Serena server as -c mcp_servers overrides", argv[0])
@@ -514,6 +578,14 @@ func TestAgentEntrypointsRegisterSerena(t *testing.T) {
 							t.Errorf("opencode mcp.%s is %s, want a local or remote server", name, raw)
 						}
 					}
+					var q struct {
+						URL     string            `json:"url"`
+						Headers map[string]string `json:"headers"`
+					}
+					_ = json.Unmarshal(cfg.MCP["quicbaas"], &q)
+					if q.URL != "https://127.0.0.1:11443/mcp" || (c.token != "") != (q.Headers["Authorization"] == "Bearer {env:QUICBAAS_MCP_TOKEN}") {
+						t.Errorf("opencode mcp.quicbaas is %s, want https on 11443 with the token's Authorization header %v", cfg.MCP["quicbaas"], c.token != "")
+					}
 					raw, ok := cfg.MCP["serena"]
 					if ok != c.serena {
 						t.Fatalf("serena registered %v, want %v: %s", ok, c.serena, readFile(t, filepath.Join(root, "home", "agent", ".config", "opencode", "config.json")))
@@ -536,6 +608,205 @@ func TestAgentEntrypointsRegisterSerena(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// fakeAgentRegistry is curl against a recording QuicBaaS: the MCP listener
+// answers initialize (unless MCP_FAIL is set), the fleet registry fails the
+// first REG_FAILS registrations and assigns node-N to the Nth, touching
+// $FAKE_LOG.until on the UNTIL_REG-th, and answers 404 to heartbeats of the
+// node HB_404 and 200 to the others.
+const fakeAgentRegistry = `echo "curl $*" >> "$FAKE_LOG"
+case "$*" in
+*/heartbeat*)
+	case "$*" in *"/fleet/${HB_404:-none}/heartbeat"*) printf 404 ;; *) printf 200 ;; esac ;;
+*"-X DELETE"*) ;;
+*"/api/v1/fleet?"*)
+	n=$(( $(cat "$FAKE_LOG.reg" 2>/dev/null || echo 0) + 1 ))
+	echo "$n" > "$FAKE_LOG.reg"
+	[ "$n" -gt "${REG_FAILS:-0}" ] || exit 22
+	echo "{\"node\":{\"id\":\"node-$n\"}}"
+	[ "$n" != "${UNTIL_REG:-}" ] || touch "$FAKE_LOG.until" ;;
+*/mcp*)
+	[ -z "${MCP_FAIL:-}" ] || exit 7
+	echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"QuicBaaS","version":"0"}}}' ;;
+esac`
+
+// fakeAgentSleep logs the delay asked for and sleeps briefly instead.
+const fakeAgentSleep = `echo "sleep $*" >> "$FAKE_LOG"; exec "$REAL_SLEEP" 0.05`
+
+// fakeLifecycleCLI is an agent CLI that, when UNTIL_REG is set, runs until
+// the registry has made that registration, and exits with CLI_STATUS.
+const fakeLifecycleCLI = `echo "cli $*" >> "$FAKE_LOG"
+i=0
+while [ -n "${UNTIL_REG:-}" ] && [ ! -e "$FAKE_LOG.until" ] && [ "$i" -lt 200 ]; do "$REAL_SLEEP" 0.05; i=$((i + 1)); done
+exit "${CLI_STATUS:-0}"`
+
+// agentEnv is the environment an entrypoint test runs with: QuicBaaS at an
+// https address, REAL_SLEEP for the fakes, and extra.
+func agentEnv(t *testing.T, extra map[string]string) map[string]string {
+	t.Helper()
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"QUICBAAS_ADDRESS": "https://127.0.0.1:9", "REAL_SLEEP": sleep, "OPENAI_API_KEY": "test-key"}
+	for k, v := range extra {
+		env[k] = v
+	}
+	return env
+}
+
+// agentCLIName is the command each agent image runs.
+var agentCLIName = map[string]string{"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
+
+// agentFleetCalls sorts the curl calls of a log into fleet registrations,
+// heartbeats and deregistrations (each as the node it names), and sleeps.
+func agentFleetCalls(log []string) (registrations int, heartbeats, deregistrations, sleeps []string) {
+	for _, l := range log {
+		switch {
+		case strings.HasPrefix(l, "sleep "):
+			sleeps = append(sleeps, strings.TrimPrefix(l, "sleep "))
+		case !strings.HasPrefix(l, "curl "):
+		case strings.Contains(l, "/heartbeat"):
+			node, _, _ := strings.Cut(strings.SplitAfter(l, "/api/v1/fleet/")[1], "/")
+			heartbeats = append(heartbeats, node)
+		case strings.Contains(l, "-X DELETE"):
+			node, _, _ := strings.Cut(strings.SplitAfter(l, "/api/v1/fleet/")[1], "?")
+			deregistrations = append(deregistrations, node)
+		case strings.Contains(l, "-X POST https://127.0.0.1:9/api/v1/fleet?"):
+			registrations++
+		}
+	}
+	return registrations, heartbeats, deregistrations, sleeps
+}
+
+// TestAgentEntrypointsSuperviseFleetNode runs each entrypoint against a
+// recording registry. It checks the MCP listener before starting the agent and
+// fails when the listener does not answer; it retries a failed registration
+// with backoff and registers again when a heartbeat finds the registry no
+// longer knows the node; and when the agent exits it deregisters the node it
+// holds and exits with the agent's status.
+func TestAgentEntrypointsSuperviseFleetNode(t *testing.T) {
+	cases := []struct {
+		name          string
+		env           map[string]string
+		wantStatus    int
+		registrations int
+		deregister    string
+		sleeps        []string
+		agentRuns     bool
+	}{
+		{"exit deregisters", map[string]string{"CLI_STATUS": "3"}, 3, 1, "node-1", nil, true},
+		{"registration retried", map[string]string{"REG_FAILS": "2", "UNTIL_REG": "3"}, 0, 3, "node-3", []string{"1", "2"}, true},
+		{"unknown node registers again", map[string]string{"HB_404": "node-1", "UNTIL_REG": "2"}, 0, 2, "node-2", []string{"30"}, true},
+		{"MCP listener does not answer", map[string]string{"MCP_FAIL": "1", "QUICBAAS_MCP_CHECK_ATTEMPTS": "2"}, 1, 0, "", []string{"1"}, false},
+	}
+	for _, agent := range agentImageNames {
+		for _, c := range cases {
+			t.Run(agent+"/"+c.name, func(t *testing.T) {
+				root := agentScratch(t)
+				fakes := map[string]string{
+					agentCLIName[agent]: fakeLifecycleCLI,
+					"curl":              fakeAgentRegistry,
+					"hostname":          `echo agent-host`,
+					"sleep":             fakeAgentSleep,
+				}
+				log, out, err := agentRunShell(t, root, fakes, agentEnv(t, c.env), `exec sh "`+agentEntrypointAt(t, agent, root)+`"`)
+				status := 0
+				if ee, ok := err.(*exec.ExitError); ok {
+					status = ee.ExitCode()
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if status != c.wantStatus {
+					t.Errorf("entrypoint exited %d, want %d\n%s", status, c.wantStatus, out)
+				}
+				ran := false
+				for _, l := range log {
+					ran = ran || strings.HasPrefix(l, "cli ")
+				}
+				if ran != c.agentRuns {
+					t.Errorf("agent ran %v, want %v\n%q", ran, c.agentRuns, log)
+				}
+				registrations, _, deregistrations, sleeps := agentFleetCalls(log)
+				if registrations != c.registrations {
+					t.Errorf("registrations %d, want %d\n%q", registrations, c.registrations, log)
+				}
+				var wantDereg []string
+				if c.deregister != "" {
+					wantDereg = []string{c.deregister}
+				}
+				if strings.Join(deregistrations, " ") != strings.Join(wantDereg, " ") {
+					t.Errorf("deregistered %q, want %q\n%q", deregistrations, wantDereg, log)
+				}
+				if len(sleeps) < len(c.sleeps) || strings.Join(sleeps[:len(c.sleeps)], " ") != strings.Join(c.sleeps, " ") {
+					t.Errorf("slept %q, want first %q", sleeps, c.sleeps)
+				}
+			})
+		}
+	}
+}
+
+// TestAgentEntrypointsForwardTermination terminates each entrypoint while
+// its agent runs: the agent gets the signal, and the entrypoint waits for it,
+// deregisters the node and exits with the agent's status.
+func TestAgentEntrypointsForwardTermination(t *testing.T) {
+	for _, agent := range agentImageNames {
+		t.Run(agent, func(t *testing.T) {
+			root := agentScratch(t)
+			ready := filepath.Join(root, "agent-ready")
+			fakes := map[string]string{
+				agentCLIName[agent]: `trap 'echo "cli TERM" >> "$FAKE_LOG"; exit 143' TERM
+touch "` + ready + `"
+while :; do "$REAL_SLEEP" 0.05; done`,
+				"curl":     fakeAgentRegistry,
+				"hostname": `echo agent-host`,
+				"sleep":    fakeAgentSleep,
+			}
+			cmd, logPath := agentShellCmd(t, root, fakes, agentEnv(t, nil), `exec sh "`+agentEntrypointAt(t, agent, root)+`"`)
+			var out strings.Builder
+			cmd.Stdout, cmd.Stderr = &out, &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				if _, err := os.Stat(ready); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					_ = cmd.Process.Kill()
+					t.Fatalf("the agent did not start\n%s", out.String())
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			// Give the entrypoint time to install its signal forwarding.
+			time.Sleep(200 * time.Millisecond)
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			select {
+			case err = <-done:
+			case <-time.After(10 * time.Second):
+				_ = cmd.Process.Kill()
+				t.Fatalf("the entrypoint did not exit after SIGTERM\n%s", out.String())
+			}
+			ee, ok := err.(*exec.ExitError)
+			if !ok || ee.ExitCode() != 143 {
+				t.Errorf("entrypoint ended with %v, want exit status 143\n%s", err, out.String())
+			}
+			log := agentLog(logPath)
+			if !strings.Contains(strings.Join(log, "\n"), "cli TERM") {
+				t.Errorf("the agent did not get SIGTERM\n%q", log)
+			}
+			if _, _, deregistrations, _ := agentFleetCalls(log); strings.Join(deregistrations, " ") != "node-1" {
+				t.Errorf("deregistered %q, want node-1\n%q", deregistrations, log)
+			}
+		})
 	}
 }
 
