@@ -203,16 +203,15 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 			"%s must be owned by the quicbaas module (go-qrdb barrier), not %q", key, got.module)
 	}
 
-	// go-xkms v0.30 registers GET /api/v1/cluster/status too. The composed
-	// node's cluster view is quicbaas's: its handler reports every hosted
-	// shard in the shape the quicbaas SDK and UI decode, so the composer
-	// hands it to quicbaas explicitly. /api/v1/cluster/members has no
-	// quicbaas counterpart and must stay with xkms — the exclusion is exact,
-	// not a subtree.
+	// go-xkms v0.30 registers GET /api/v1/cluster/status. QuicBaaS's own
+	// cluster service, which answered there, is removed: a composed node's
+	// membership is go-qrdb's membership service, which the quicbaas SDK
+	// re-exports, so neither module serves the path. /api/v1/cluster/members
+	// has no quicbaas counterpart and must stay with xkms — the exclusion is
+	// exact, not a subtree.
 	clusterStatus, ok := registered["GET /api/v1/cluster/status"]
-	require.True(t, ok, "the composed unified surface must serve GET /api/v1/cluster/status")
-	require.Equal(t, "quicbaas", clusterStatus.module,
-		"GET /api/v1/cluster/status must be owned by the quicbaas module, not %q", clusterStatus.module)
+	require.False(t, ok,
+		"GET /api/v1/cluster/status must stay unmounted; the %q module serves it", clusterStatus.module)
 	clusterMembers, ok := registered["GET /api/v1/cluster/members"]
 	require.True(t, ok, "the xkms cluster members route must stay mounted")
 	require.Equal(t, "xkms", clusterMembers.module)
@@ -265,10 +264,10 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 
 // TestRouteExcludingModule_XKMSBarrierCollisionIsReal is the non-vacuousness
 // proof for the wrapper above: registered WITHOUT the composer's route
-// precedence, the go-xkms module claims GET /api/v1/cluster/status and the
-// /api/v1/tenants/ and /api/v1/backups/ subtrees, which the quicbaas module
-// also serves, and
-// co-hosting both unwrapped resolves those paths to xkms's handlers.
+// precedence, the go-xkms module claims GET /api/v1/cluster/status, which
+// the composer keeps unmounted, and the /api/v1/tenants/ and /api/v1/backups/
+// subtrees, which the quicbaas module also serves; co-hosting both unwrapped
+// resolves those paths to xkms's handlers.
 //
 // It also pins that go-xkms no longer claims the canonical /api/v1/barrier/*
 // surface (the server-side half of go-quicbaas#405): that exclusion was

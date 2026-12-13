@@ -53,7 +53,3 @@ func TestRegisterDebugRoutes_RouteEndpoint(t *testing.T) {
 	assert.NotNil(t, srv)
 	assert.NotNil(t, srv.GetRouter())
 }
-
-// ---------------------------------------------------------------------------
-// Regression tests: HandleClusterStatus must include node_id (Issue 4 fix)
-// ---------------------------------------------------------------------------
