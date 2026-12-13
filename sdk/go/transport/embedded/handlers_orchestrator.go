@@ -163,8 +163,11 @@ func handleOrchestratorGetSessionConversation(ctx context.Context, svc service.Q
 	if err != nil {
 		return nil, err
 	}
+	// The history keys are built from the request's tenant, so it carries the
+	// resolved one: an omitted tenant_id is the caller's own tenant, never the
+	// system namespace ReadSessionHistory maps an empty tenant to.
 	page, err := orchestration.ReadSessionHistory(tctx, accessor.SessionEventLog(), &orchestration.SessionHistoryRequest{
-		TenantID:  r.TenantID,
+		TenantID:  orchestration.TenantFromContext(tctx),
 		SessionID: r.SessionID,
 		Cursor:    r.Cursor,
 		Limit:     r.Limit,
@@ -1419,26 +1422,32 @@ var orchestratorCallerTenant = tenantctx.FromContext
 // orchestratorTenantContext binds the request's tenant on both context keys:
 // tenantctx, which the tenant-routed store reads first
 // (pkg/server/tenant_kvstore.go tenantFromAnyContext), and the orchestration
-// key, which the service guards read. A caller bound to one tenant may not
-// name another. The system binding is the in-process platform caller, which
-// can already name any tenant through transport.ContextWithTenant, so it may
-// act for the tenant the request names. Only a context with no tenant bound at
-// all (the resolver reports a MissingTenantError and tenantctx.Lookup finds no
-// binding) is treated as that system caller, as Transport.Request's
-// inProcessTenant binds it for a bare context; only a handler called directly
-// sees one. Any other resolver error is returned.
+// key, which the service guards read.
+//
+// Every caller with a tenant follows tenantctx.Target: it may name only its
+// own tenant, and the system tenant gets no cross-tenant lift through a
+// request field (go-quicbaas#1150), exactly as the session-history handler.
+// The one trusted delegation is the in-process platform caller, which can
+// already name any tenant through transport.ContextWithTenant: the context
+// Transport.Request marks for a call with no tenant source at all
+// (isPlatformCaller), or a context with no tenant bound at all, which only a
+// handler called directly sees (the resolver reports a MissingTenantError and
+// tenantctx.Lookup finds no binding). That caller acts for the tenant the
+// request names. Any other resolver error is returned.
 func orchestratorTenantContext(ctx context.Context, op, requested string) (context.Context, error) {
 	caller, err := orchestratorCallerTenant(ctx, op)
+	platform := isPlatformCaller(ctx)
 	if err != nil {
 		var missing *tenantctx.MissingTenantError
 		if _, bound := tenantctx.Lookup(ctx); bound || !errors.As(err, &missing) {
 			return ctx, err
 		}
 		caller = tenantctx.SystemTenantID
+		platform = true
 	}
 	tenantID := caller
 	if requested != "" && requested != caller {
-		if !tenantctx.IsSystem(caller) {
+		if !platform {
 			return ctx, &pkgerrors.QBError{Code: pkgerrors.ErrForbidden, Op: op,
 				Err: &tenantctx.CrossTenantError{Operation: op, CallerTenant: caller, TargetTenant: requested}}
 		}
