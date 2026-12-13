@@ -403,6 +403,10 @@ type ProjectBinding struct {
 	// Empty adds nothing to the engine's grant. See ManagedSettingsPolicy.
 	ManagedSettings ManagedSettingsPolicy `json:"managed_settings,omitzero"`
 
+	// SecurityScan says whether this project's repository gets a weekly
+	// security scan issue. Empty scans nothing. See SecurityScanPolicy.
+	SecurityScan SecurityScanPolicy `json:"security_scan,omitzero"`
+
 	// MaxReviewRounds bounds how many times review may send the work back
 	// before the task is escalated to a person. Zero takes
 	// DefaultMaxReviewRounds.
@@ -568,6 +572,9 @@ func (b *ProjectBinding) Validate() error {
 		return err
 	}
 	if err := b.ManagedSettings.Validate(); err != nil {
+		return err
+	}
+	if err := b.SecurityScan.Validate(); err != nil {
 		return err
 	}
 	if err := b.Discovery.Validate(); err != nil {
