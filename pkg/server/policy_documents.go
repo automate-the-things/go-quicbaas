@@ -140,7 +140,6 @@ func (p policyEvaluator) Evaluate(ctx context.Context, tenant string, kind polic
 	return svc.Evaluate(ctx, tenant, kind, name, input)
 }
 
-
 // Present reports whether tenant's store holds a document of kind and name,
 // without verifying it (the intake gate's check for a retired kind).
 func (p policyEvaluator) Present(ctx context.Context, tenant string, kind policy.Kind, name string) (bool, error) {

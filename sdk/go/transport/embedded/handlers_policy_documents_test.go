@@ -184,7 +184,6 @@ func TestPolicyDocumentsEmbedded_RefusesWrongRequestType(t *testing.T) {
 	}
 }
 
-
 // policyDocumentsAuthorizer grants only the permissions it names; an
 // operator holds policy_documents:read alone.
 type policyDocumentsAuthorizer struct {

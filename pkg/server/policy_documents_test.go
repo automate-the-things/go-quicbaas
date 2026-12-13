@@ -284,7 +284,6 @@ func TestPolicyEvaluator_KMSDisabledRefusesStoredDocument(t *testing.T) {
 	}
 }
 
-
 // TestPolicyEvaluator_RetiredAdmissionDocumentRefuses: a project's intake
 // document stored under the retired admission kind keeps refusing work after
 // intake got its own kind, instead of reading as an absent policy.

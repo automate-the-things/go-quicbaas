@@ -96,7 +96,6 @@ func (g Gate) AdmitIntake(ctx context.Context, tenantID, projectID string, proje
 	return nil
 }
 
-
 // refuseLegacy refuses the work when the project's intake document is still
 // stored under the admission kind it had before intake had its own, or when
 // the store cannot say whether one is. nil means none is stored (or the gate

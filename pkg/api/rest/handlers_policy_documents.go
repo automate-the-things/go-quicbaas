@@ -18,6 +18,7 @@ package rest
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -83,6 +84,13 @@ func (s *Server) HandlePutPolicyDocument(w http.ResponseWriter, r *http.Request)
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, policyDocumentMaxBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
+		RespondError(w, r, http.StatusBadRequest, errPolicyDocumentBody)
+		return
+	}
+	// The body is one JSON value and nothing after it: trailing data, a
+	// second value or a body past the limit is refused before the document
+	// is signed or stored.
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		RespondError(w, r, http.StatusBadRequest, errPolicyDocumentBody)
 		return
 	}

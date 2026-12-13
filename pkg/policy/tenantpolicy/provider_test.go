@@ -114,7 +114,6 @@ func TestNewRefusesNilStore(t *testing.T) {
 	}
 }
 
-
 // TestUnverifiedProviderRefusesStoredDocument pins the KMS-disabled node: a
 // tenant without documents defers to the server policy, and one with a
 // stored sandbox or trust document has its lookup refused, so the spawn
