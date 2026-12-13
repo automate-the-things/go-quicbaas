@@ -752,12 +752,9 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdksrv.ServerOption
 
 	// Route precedence: the composer decides who owns a path when both
 	// modules carry it (see apimodule.XKMSRouteExclusions). QuicBaaS owns
-	// GET /api/v1/cluster/status, which go-xkms registers too: the quicbaas
-	// handler reports every shard the composed node hosts, in the shape
-	// quicbaas's SDK clients and UI decode; and the /api/v1/tenants/ control
-	// plane. go-xkms no longer registers /api/v1/barrier/* in a host
-	// composition, so quicbaas's barrier surface (go-quicbaas#405) needs no
-	// exclusion.
+	// the /api/v1/tenants/ subtree. go-xkms registers no cluster, backup or
+	// barrier route in a host composition, so quicbaas's cluster status,
+	// backup and barrier surfaces (go-quicbaas#405) need no exclusion.
 	hostedXKMSModule, err := s.hostXKMSModule(xkmsModule)
 	if err != nil {
 		return nil, err
