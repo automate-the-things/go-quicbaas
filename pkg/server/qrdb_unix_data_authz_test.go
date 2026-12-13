@@ -33,7 +33,7 @@ import (
 )
 
 // qrdbScopedAuthorizer is a stand-in for the platform-token validator that
-// decides scope: every known bearer is the row1652-acme tenant and holds only
+// decides scope: every known bearer is the acme tenant and holds only
 // the permissions granted to it. It records each permission the gate asks.
 type qrdbScopedAuthorizer struct {
 	mu     sync.Mutex
@@ -56,7 +56,7 @@ func (a *qrdbScopedAuthorizer) Authorize(_ context.Context, token, requiredPerm,
 	return &platformtoken.AuthorizedContext{
 		Subject:  "row1652-" + token,
 		Username: token,
-		TenantID: "row1652-acme",
+		TenantID: "acme",
 		Scopes:   []string{requiredPerm},
 	}, nil
 }
@@ -89,7 +89,7 @@ func qrdbProtoPermission(t *testing.T, method string) string {
 // serves a token that holds only it.
 func TestServer_QRDBServiceOnUnixSocket_GrantsOnlyTheProtoPermission(t *testing.T) {
 	authz := &qrdbScopedAuthorizer{grants: map[string]map[string]bool{"tok-none": {}}}
-	ctx, cl := qrdbUnixAuthedDataServer(t, authz, "row1652-acme")
+	ctx, cl := qrdbUnixAuthedDataServer(t, authz, "acme")
 	guarded, ok := cl.KV().(qrdbtransport.GuardedKVClient)
 	require.True(t, ok)
 	db := tenant.DefaultDatabase
