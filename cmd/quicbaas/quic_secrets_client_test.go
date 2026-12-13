@@ -17,8 +17,15 @@ package main
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 )
+
+// testQUICOrigin is the origin newQUICTestRequest's URL belongs to.
+var testQUICOrigin = &url.URL{Scheme: "https", Host: "example.invalid"}
 
 // recordingRoundTripper is a stub base transport that records the request
 // it was handed and answers 200 without touching the network.
@@ -45,7 +52,7 @@ func newQUICTestRequest(t *testing.T) *http.Request {
 
 func TestQUICBearerRoundTripperSetsStoredToken(t *testing.T) {
 	base := &recordingRoundTripper{}
-	rt := &bearerRoundTripper{base: base, token: "tok-123"}
+	rt := &bearerRoundTripper{base: base, token: "tok-123", origin: testQUICOrigin}
 	req := newQUICTestRequest(t)
 
 	resp, err := rt.RoundTrip(req)
@@ -70,7 +77,7 @@ func TestQUICBearerRoundTripperSetsStoredToken(t *testing.T) {
 
 func TestQUICBearerRoundTripperEmptyTokenSendsNoHeader(t *testing.T) {
 	base := &recordingRoundTripper{}
-	rt := &bearerRoundTripper{base: base, token: ""}
+	rt := &bearerRoundTripper{base: base, token: "", origin: testQUICOrigin}
 	req := newQUICTestRequest(t)
 
 	resp, err := rt.RoundTrip(req)
@@ -86,7 +93,7 @@ func TestQUICBearerRoundTripperEmptyTokenSendsNoHeader(t *testing.T) {
 
 func TestQUICBearerRoundTripperKeepsExistingAuthorization(t *testing.T) {
 	base := &recordingRoundTripper{}
-	rt := &bearerRoundTripper{base: base, token: "tok-123"}
+	rt := &bearerRoundTripper{base: base, token: "tok-123", origin: testQUICOrigin}
 	req := newQUICTestRequest(t)
 	req.Header.Set("Authorization", "Bearer caller-token")
 
@@ -103,11 +110,112 @@ func TestQUICBearerRoundTripperKeepsExistingAuthorization(t *testing.T) {
 
 func TestQUICBearerRoundTripperForwardsCloseIdleConnections(t *testing.T) {
 	base := &recordingRoundTripper{}
-	client := &http.Client{Transport: &bearerRoundTripper{base: base, token: "tok-123"}}
+	client := &http.Client{Transport: &bearerRoundTripper{base: base, token: "tok-123", origin: testQUICOrigin}}
 
 	client.CloseIdleConnections()
 
 	if !base.closed {
 		t.Fatal("CloseIdleConnections did not reach the base transport")
+	}
+}
+
+func TestQUICBearerRoundTripperOmitsTokenForOtherOrigin(t *testing.T) {
+	base := &recordingRoundTripper{}
+	rt := &bearerRoundTripper{base: base, token: "tok-123", origin: testQUICOrigin}
+	for _, target := range []string{
+		"https://attacker.invalid/api/v1/secrets",
+		"http://example.invalid/api/v1/secrets",
+		"https://example.invalid:8443/api/v1/secrets",
+	} {
+		req, err := http.NewRequest(http.MethodGet, target, nil)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("round trip %s: %v", target, err)
+		}
+		_ = resp.Body.Close()
+		if got := base.got.Header.Get("Authorization"); got != "" {
+			t.Fatalf("%s got Authorization %q, want none", target, got)
+		}
+	}
+}
+
+func TestQUICBearerRoundTripperNilOriginSendsNoToken(t *testing.T) {
+	base := &recordingRoundTripper{}
+	rt := &bearerRoundTripper{base: base, token: "tok-123"}
+	resp, err := rt.RoundTrip(newQUICTestRequest(t))
+	if err != nil {
+		t.Fatalf("round trip: %v", err)
+	}
+	_ = resp.Body.Close()
+	if got := base.got.Header.Get("Authorization"); got != "" {
+		t.Fatalf("Authorization = %q, want none without an origin", got)
+	}
+}
+
+// TestQUICClientRefusesCrossOriginRedirect runs two origins: the configured
+// one redirects to the other, which must never be reached nor see the token.
+func TestQUICClientRefusesCrossOriginRedirect(t *testing.T) {
+	var otherHits atomic.Int32
+	var otherAuth atomic.Value
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherHits.Add(1)
+		otherAuth.Store(r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer other.Close()
+	var homeAuth atomic.Value
+	home := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		homeAuth.Store(r.Header.Get("Authorization"))
+		if r.URL.Path == "/same" {
+			http.Redirect(w, r, "/landed", http.StatusFound)
+			return
+		}
+		if r.URL.Path == "/landed" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.Redirect(w, r, other.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer home.Close()
+
+	origin, err := url.Parse(home.URL)
+	if err != nil {
+		t.Fatalf("parse origin: %v", err)
+	}
+	client := &http.Client{
+		Transport:     &bearerRoundTripper{base: http.DefaultTransport, token: "tok-123", origin: origin},
+		CheckRedirect: sameOriginRedirect(origin),
+	}
+
+	resp, err := client.Post(home.URL+"/api/v1/secrets", "application/json", strings.NewReader(`{"value":"s3cret"}`))
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("cross-origin redirect was followed, want an error")
+	}
+	if !strings.Contains(err.Error(), "cross-origin redirect") {
+		t.Fatalf("error = %v, want a cross-origin redirect refusal", err)
+	}
+	if n := otherHits.Load(); n != 0 {
+		t.Fatalf("other origin was reached %d times, want 0", n)
+	}
+	if got := homeAuth.Load(); got != "Bearer tok-123" {
+		t.Fatalf("home origin Authorization = %v, want the bearer", got)
+	}
+
+	// A same-origin redirect is still followed and keeps the bearer.
+	homeAuth.Store("")
+	resp, err = client.Get(home.URL + "/same")
+	if err != nil {
+		t.Fatalf("same-origin redirect: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Request.URL.Path != "/landed" {
+		t.Fatalf("same-origin redirect ended at %s with %d", resp.Request.URL.Path, resp.StatusCode)
+	}
+	if got := homeAuth.Load(); got != "Bearer tok-123" {
+		t.Fatalf("same-origin redirect Authorization = %v, want the bearer", got)
 	}
 }

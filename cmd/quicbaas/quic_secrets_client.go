@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/quic-go/quic-go/http3"
@@ -139,15 +140,23 @@ func newQUICRESTClient(component string) (*rest.RESTClient, error) {
 		tlsCfg.NextProtos = []string{alpnHTTP3}
 	}
 
+	baseURL := quicBaseURL(address)
+	origin, err := url.Parse(baseURL)
+	if err != nil || origin.Host == "" {
+		return nil, errors.Newf(errors.ErrConfiguration, "newQUICRESTClient",
+			"invalid QUIC server address %q", address)
+	}
 	httpClient := &http.Client{
 		Transport: &bearerRoundTripper{
-			base:  &http3.Transport{TLSClientConfig: tlsCfg},
-			token: loadStoredAuthToken(),
+			base:   &http3.Transport{TLSClientConfig: tlsCfg},
+			token:  loadStoredAuthToken(),
+			origin: origin,
 		},
-		Timeout: globalTimeout,
+		CheckRedirect: sameOriginRedirect(origin),
+		Timeout:       globalTimeout,
 	}
 
-	restClient, err := rest.NewRESTClient(quicBaseURL(address), log, rest.WithHTTPClient(httpClient))
+	restClient, err := rest.NewRESTClient(baseURL, log, rest.WithHTTPClient(httpClient))
 	if err != nil {
 		return nil, errors.Wrapf(err, errors.ErrUnavailable, "newQUICRESTClient",
 			"failed to create QUIC client for server %s", address)
@@ -157,17 +166,46 @@ func newQUICRESTClient(component string) (*rest.RESTClient, error) {
 }
 
 // bearerRoundTripper sets "Authorization: Bearer <token>" on each request
-// that has none, so the QUIC REST client authenticates with the stored
-// session token. pkg/api/rest.RESTClient never sets Authorization itself.
+// to the configured origin that has none, so the QUIC REST client
+// authenticates with the stored session token. pkg/api/rest.RESTClient never
+// sets Authorization itself. The token is bound to origin: a request to any
+// other scheme or host (a redirect target, say) never carries it, and a nil
+// origin sends it nowhere.
 type bearerRoundTripper struct {
-	base  http.RoundTripper
-	token string
+	base   http.RoundTripper
+	token  string
+	origin *url.URL
 }
 
-// RoundTrip clones req and adds the bearer header when a token is set and
-// req carries no Authorization header; otherwise req passes through as is.
+// sameOrigin reports whether u has the scheme and host of origin.
+func sameOrigin(origin, u *url.URL) bool {
+	if origin == nil || u == nil {
+		return false
+	}
+	return strings.EqualFold(origin.Scheme, u.Scheme) && strings.EqualFold(origin.Host, u.Host)
+}
+
+// sameOriginRedirect refuses a redirect whose target is not origin, so a
+// request carrying secret material or the session bearer is never replayed
+// to another server.
+func sameOriginRedirect(origin *url.URL) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if !sameOrigin(origin, req.URL) {
+			return errors.Newf(errors.ErrForbidden, "sameOriginRedirect",
+				"refusing cross-origin redirect to %s://%s", req.URL.Scheme, req.URL.Host)
+		}
+		if len(via) >= 10 {
+			return errors.Newf(errors.ErrUnavailable, "sameOriginRedirect", "stopped after 10 redirects")
+		}
+		return nil
+	}
+}
+
+// RoundTrip clones req and adds the bearer header when a token is set, req
+// targets the configured origin and carries no Authorization header;
+// otherwise req passes through as is.
 func (b *bearerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if b.token == "" || req.Header.Get("Authorization") != "" {
+	if b.token == "" || req.Header.Get("Authorization") != "" || !sameOrigin(b.origin, req.URL) {
 		return b.base.RoundTrip(req)
 	}
 	authed := req.Clone(req.Context())
