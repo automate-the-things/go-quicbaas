@@ -1,0 +1,166 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package server
+
+import (
+	"context"
+	"time"
+
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
+	qrdbperm "github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
+)
+
+// System role work is the role writing no caller is behind: first-boot
+// creating the system tenant's built-in roles, and a new tenant's built-in
+// roles being seeded, provisioned or rolled back. Those roles carry every
+// permission the build registers, which no principal is meant to be able to
+// grant: go-qrdb's grant guard refuses a role create or update carrying a
+// permission the calling principal does not hold, and the service principal
+// holds only the role verbs themselves.
+//
+// go-qrdb's answer is that system work runs with no principal at all against
+// the node's in-process role service, which the grant guard passes through
+// (role.NewGrantGuard). That is the path go-xkms's first-boot takes. On an
+// embedded node, quicbaas's system role work takes the same path; everything
+// else keeps running as the service principal through the node's client.
+
+// systemRoleWorkKey marks a context as system role work.
+type systemRoleWorkKey struct{}
+
+// withSystemRoleWork marks ctx as system role work.
+func withSystemRoleWork(ctx context.Context) context.Context {
+	return context.WithValue(ctx, systemRoleWorkKey{}, true)
+}
+
+// isSystemRoleWork reports whether ctx is system role work: marked as such
+// and carrying no principal. A context carrying a principal is that
+// principal's work, whatever its mark, and is checked as such.
+func isSystemRoleWork(ctx context.Context) bool {
+	marked, _ := ctx.Value(systemRoleWorkKey{}).(bool)
+	return marked && auth.IdentityFromContext(ctx) == nil
+}
+
+// systemRoleServiceFunc returns the node's in-process role service, or nil
+// when there is none (no embedded node, or a sealed one).
+type systemRoleServiceFunc func() role.RoleServicer
+
+// nodeSystemRoleService returns the in-process role service of node, read on
+// each call, or nil when there is no embedded node.
+func nodeSystemRoleService(node *qrdbnode.Node) systemRoleServiceFunc {
+	if node == nil {
+		return nil
+	}
+	return func() role.RoleServicer {
+		svcs := node.Services()
+		if svcs == nil {
+			return nil
+		}
+		return svcs.Role
+	}
+}
+
+// systemRoles runs every role call of the wrapped adapter as system role
+// work. It is handed only to first-boot, the tenant role seeder and the
+// tenant provisioner, which write a tenant's built-in roles.
+type systemRoles struct {
+	*qrdbadapter.RoleAdapter
+}
+
+var (
+	_ qrdbsdk.RoleNameResolver     = systemRoles{}
+	_ qrdbsdk.FirstBootRoleCreator = systemRoles{}
+	_ iam.TenantRoleSeeder         = systemRoles{}
+)
+
+// wrapSystemRoles wraps the role adapter of store as system role work.
+func wrapSystemRoles(store *iam.IdentityStore) systemRoles {
+	return systemRoles{RoleAdapter: qrdbadapter.WrapRole(store)}
+}
+
+// GetRoleByName implements qrdbsdk.RoleNameResolver.
+func (r systemRoles) GetRoleByName(ctx context.Context, tenantID, name string) (*qrdbsdk.Role, error) {
+	return r.RoleAdapter.GetRoleByName(withSystemRoleWork(ctx), tenantID, name)
+}
+
+// CreateRole implements qrdbsdk.FirstBootRoleCreator.
+func (r systemRoles) CreateRole(ctx context.Context, req *qrdbsdk.CreateRoleRequest) (*qrdbsdk.Role, error) {
+	return r.RoleAdapter.CreateRole(withSystemRoleWork(ctx), req)
+}
+
+// SeedBuiltInRoles implements iam.TenantRoleSeeder.
+func (r systemRoles) SeedBuiltInRoles(ctx context.Context, tenantID string) error {
+	return r.RoleAdapter.SeedBuiltInRoles(withSystemRoleWork(ctx), tenantID)
+}
+
+// DeleteBuiltInRoles implements iam.TenantRoleSeeder.
+func (r systemRoles) DeleteBuiltInRoles(ctx context.Context, tenantID string) error {
+	return r.RoleAdapter.DeleteBuiltInRoles(withSystemRoleWork(ctx), tenantID)
+}
+
+// systemRoleService returns the in-process role service when ctx is system
+// role work and the node has one, or nil.
+func (c *serviceRoleClient) systemRoleService(ctx context.Context) role.RoleServicer {
+	if c.system == nil || !isSystemRoleWork(ctx) {
+		return nil
+	}
+	return c.system()
+}
+
+// roleFromService converts a role of the in-process role service to the
+// transport form the role client returns, as go-qrdb's embedded transport
+// does.
+func roleFromService(rl *role.Role) *transport.Role {
+	if rl == nil {
+		return nil
+	}
+	return &transport.Role{
+		ID:                 rl.ID,
+		Name:               rl.Name,
+		TenantID:           rl.TenantID,
+		Permissions:        permissionStrings(rl.Permissions),
+		System:             rl.System,
+		CreatedAt:          rl.CreatedAt.Format(time.RFC3339),
+		UpdatedAt:          rl.UpdatedAt.Format(time.RFC3339),
+		RetiredPermissions: permissionStrings(rl.RetiredPermissions),
+	}
+}
+
+func permissionStrings(perms []qrdbperm.Permission) []string {
+	if perms == nil {
+		return nil
+	}
+	out := make([]string, len(perms))
+	for i, p := range perms {
+		out[i] = p.String()
+	}
+	return out
+}
+
+func servicePermissions(ss []string) []qrdbperm.Permission {
+	if ss == nil {
+		return nil
+	}
+	out := make([]qrdbperm.Permission, len(ss))
+	for i, s := range ss {
+		out[i] = qrdbperm.Permission(s)
+	}
+	return out
+}

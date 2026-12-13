@@ -311,7 +311,9 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// the BackendStorage. This mirrors the KVStore-seam tenant routing: the
 	// IdentityStore needs no interface change, it just sees a different
 	// RoleStorage.
-	roleStorage := iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(s.qrdbClient).withServiceContext(nodeServiceContext(s.getQRDBNode())))
+	roleStorage := iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(s.qrdbClient).
+		withServiceContext(nodeServiceContext(s.getQRDBNode())).
+		withSystemRoleService(nodeSystemRoleService(s.getQRDBNode())))
 
 	// Route user persistence to qrdb's canonical UserServicer (via the embedded
 	// node) so the broker and the qrdb policy decision point share ONE user
@@ -354,7 +356,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// tenant created at runtime carries the identical role set — same names,
 	// same deterministic IDs, same live permission projection. Without this a
 	// fresh tenant has zero roles and cannot hold a user at all (#269).
-	tenantManager.SetRoleSeeder(qrdbadapter.WrapRole(identityStore))
+	tenantManager.SetRoleSeeder(wrapSystemRoles(identityStore))
 
 	// Copy the system prompt set into every new tenant after its roles, so a
 	// tenant's prompts are its own versioned records from the start
@@ -1366,7 +1368,7 @@ func reportUnusableAdministrators(ctx context.Context, c *iamComponents, assignm
 // enrolls through the PIV path or a later ceremony.
 func (s *Server) firstBootDependencies(c *iamComponents) (*qrdbsdk.FirstBootDependencies, *qrdbadapter.UserAdapter, error) {
 	users := qrdbadapter.WrapUser(c.identityStore)
-	roles := qrdbadapter.WrapRole(c.identityStore)
+	roles := wrapSystemRoles(c.identityStore)
 	deps := &qrdbsdk.FirstBootDependencies{
 		Tenants: qrdbadapter.WrapTenant(c.tenantManager),
 		Roles:   roles,

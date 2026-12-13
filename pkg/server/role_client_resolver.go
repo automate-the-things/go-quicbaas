@@ -34,6 +34,9 @@ type platformRoleClientResolver struct {
 	// bind, when set, binds the embedded node's service principal: the
 	// platform role store is quicbaas's own store.
 	bind serviceContextFunc
+	// system, when set, is the node's in-process role service that system
+	// role work runs against (see isSystemRoleWork).
+	system systemRoleServiceFunc
 }
 
 // newPlatformRoleClientResolver builds the resolver from the server's
@@ -51,6 +54,13 @@ func (r *platformRoleClientResolver) withServiceContext(bind serviceContextFunc)
 	return r
 }
 
+// withSystemRoleService makes system role work run against the node's
+// in-process role service (system); nil leaves it on the service principal.
+func (r *platformRoleClientResolver) withSystemRoleService(system systemRoleServiceFunc) *platformRoleClientResolver {
+	r.system = system
+	return r
+}
+
 // RoleClient returns the qrdb RoleClient for the platform shard. The platform
 // shard is the canonical IAM shard (qbshards.PlatformShardID); roles are a
 // platform-control-plane concept and are not sharded per tenant.
@@ -63,7 +73,7 @@ func (r *platformRoleClientResolver) RoleClient(_ context.Context) (transport.Ro
 		return nil, &ShardClientError{ShardID: qbshards.PlatformShardID, Cause: err}
 	}
 	if r.bind != nil {
-		return &serviceRoleClient{inner: client.Roles(), bind: r.bind}, nil
+		return &serviceRoleClient{inner: client.Roles(), bind: r.bind, system: r.system}, nil
 	}
 	return client.Roles(), nil
 }
