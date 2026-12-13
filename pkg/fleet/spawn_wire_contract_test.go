@@ -15,15 +15,12 @@ package fleet
 
 import (
 	"context"
-	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -367,17 +364,9 @@ func newContractBoundary(
 			Kind:     orchestration.FleetNodeKindDaemon,
 			Status:   orchestration.FleetNodeStatusRunning,
 		},
-		Backend: "acp",
-		Logger:  &testLogger{t: t},
-		ConnDialer: func(_ context.Context, target string) (*grpc.ClientConn, error) {
-			return grpc.NewClient(
-				"passthrough:///"+target,
-				grpc.WithTransportCredentials(insecure.NewCredentials()),
-				grpc.WithContextDialer(func(_ context.Context, _ string) (net.Conn, error) {
-					return lis.Dial()
-				}),
-			)
-		},
+		Backend:           "acp",
+		Logger:            &testLogger{t: t},
+		InProcessListener: lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
