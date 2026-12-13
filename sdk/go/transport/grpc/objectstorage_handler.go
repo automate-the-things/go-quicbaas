@@ -20,6 +20,9 @@ import (
 	"strings"
 
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
@@ -161,8 +164,59 @@ func osGetObject(ctx context.Context, client pb.ObjectStorageServiceClient, req 
 		Checksum:    resp.GetChecksum(),
 		Version:     resp.GetVersion(),
 		Tags:        resp.GetTags(),
-		TenantID:    resp.GetTenantId(),
+		TenantID:    osStringField(resp, "tenant_id"),
+		CreatedAt:   osTimestampField(resp, "created_at"),
+		ModifiedAt:  osTimestampField(resp, "modified_at"),
+		Backend:     osStringField(resp, "backend"),
 	}, nil
+}
+
+// The owner, timestamps, backend and replica count of the object replies
+// are read by field name, not through generated accessors: the SDK module
+// requires a released root module whose generated types may predate those
+// fields, and Go ignores the SDK's replace directive in a consumer's build.
+// A field the linked generated type lacks reads as its zero value.
+
+// osField returns the value of m's field name, and whether m sets it.
+func osField(m proto.Message, name protoreflect.Name) (protoreflect.Value, protoreflect.FieldDescriptor, bool) {
+	msg := m.ProtoReflect()
+	fd := msg.Descriptor().Fields().ByName(name)
+	if fd == nil || fd.IsList() || fd.IsMap() || !msg.Has(fd) {
+		return protoreflect.Value{}, nil, false
+	}
+	return msg.Get(fd), fd, true
+}
+
+// osStringField returns m's string field name, or "".
+func osStringField(m proto.Message, name protoreflect.Name) string {
+	v, fd, ok := osField(m, name)
+	if !ok || fd.Kind() != protoreflect.StringKind {
+		return ""
+	}
+	return v.String()
+}
+
+// osInt32Field returns m's int32 field name, or 0.
+func osInt32Field(m proto.Message, name protoreflect.Name) int {
+	v, fd, ok := osField(m, name)
+	if !ok || fd.Kind() != protoreflect.Int32Kind {
+		return 0
+	}
+	return int(v.Int())
+}
+
+// osTimestampField returns m's google.protobuf.Timestamp field name as Unix
+// nanoseconds, or 0.
+func osTimestampField(m proto.Message, name protoreflect.Name) int64 {
+	v, fd, ok := osField(m, name)
+	if !ok || fd.Kind() != protoreflect.MessageKind {
+		return 0
+	}
+	ts, isTS := v.Message().Interface().(*timestamppb.Timestamp)
+	if !isTS {
+		return 0
+	}
+	return timestampToUnixNano(ts)
 }
 
 func osDeleteObject(ctx context.Context, client pb.ObjectStorageServiceClient, req interface{}) (interface{}, error) {
@@ -171,8 +225,9 @@ func osDeleteObject(ctx context.Context, client pb.ObjectStorageServiceClient, r
 		return nil, osInvalidRequest("DeleteObject")
 	}
 	resp, err := client.DeleteObject(ctx, &pb.DeleteObjectRequest{
-		Key:      r.Key,
-		TenantId: r.TenantID,
+		Key:       r.Key,
+		TenantId:  r.TenantID,
+		Permanent: r.Permanent,
 	})
 	if err != nil {
 		return nil, convertGRPCError(err, "grpc.objectstorage.DeleteObject")
@@ -181,6 +236,7 @@ func osDeleteObject(ctx context.Context, client pb.ObjectStorageServiceClient, r
 		Key:       resp.GetKey(),
 		Success:   resp.GetDeleted(),
 		Timestamp: timestampToUnixNano(resp.GetDeletedAt()),
+		Permanent: resp.GetPermanent(),
 	}, nil
 }
 
@@ -203,10 +259,12 @@ func osHeadObject(ctx context.Context, client pb.ObjectStorageServiceClient, req
 		Size:        resp.GetSize(),
 		Checksum:    resp.GetChecksum(),
 		Version:     resp.GetVersion(),
-		Tags:        resp.GetTags(),
-		TenantID:    resp.GetTenantId(),
-		Status:      osObjectStatusFromProto(resp.GetStatus()),
-		ModifiedAt:  timestampToUnixNano(resp.GetModifiedAt()),
+		Tags:         resp.GetTags(),
+		TenantID:     osStringField(resp, "tenant_id"),
+		Status:       osObjectStatusFromProto(resp.GetStatus()),
+		ModifiedAt:   timestampToUnixNano(resp.GetModifiedAt()),
+		Backend:      osStringField(resp, "backend"),
+		ReplicaCount: osInt32Field(resp, "replica_count"),
 	}, nil
 }
 

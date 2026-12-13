@@ -665,10 +665,19 @@ message GetObjectResponse {
   // found indicates if the object exists.
   bool found = 9;
 
-  // tenant_id is the tenant that owns the object.
-  string tenant_id = 10;
+  reserved 10 to 15;
 
-  reserved 11 to 15;
+  // tenant_id is the tenant that owns the object.
+  string tenant_id = 16;
+
+  // created_at is when the object was created.
+  google.protobuf.Timestamp created_at = 17;
+
+  // modified_at is when the object was last modified.
+  google.protobuf.Timestamp modified_at = 18;
+
+  // backend is the storage backend serving the object.
+  string backend = 19;
 }
 
 // DeleteObjectRequest removes an object from storage.
@@ -766,10 +775,16 @@ message HeadObjectResponse {
   // tier is the current storage tier.
   StorageTier tier = 10;
 
-  // tenant_id is the tenant that owns the object.
-  string tenant_id = 11;
+  reserved 11 to 15;
 
-  reserved 12 to 15;
+  // tenant_id is the tenant that owns the object.
+  string tenant_id = 16;
+
+  // backend is the storage backend holding the object.
+  string backend = 17;
+
+  // replica_count is the number of replicas of the object.
+  int32 replica_count = 18;
 }
 
 // =============================================================================

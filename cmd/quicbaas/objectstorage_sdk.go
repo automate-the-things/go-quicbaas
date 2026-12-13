@@ -15,11 +15,13 @@ package main
 
 import (
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 )
@@ -32,14 +34,82 @@ type ObjectSDKClientFactory func() (quicbaas.ObjectStorageClient, error)
 // objectSDKClientFactory is overridden in tests.
 var objectSDKClientFactory ObjectSDKClientFactory = createSDKObjectStorageClient
 
-// createSDKObjectStorageClient returns the object-storage client of the SDK
-// client bound to the active --transport and the stored session token.
+// objectSDKClient is the SDK client the object verbs share for the life of
+// the process. It is built apart from the shared SDK client because its
+// retry policy comes from the object command's --max-retries and
+// --retry-backoff flags.
+var (
+	objectSDKClientMu sync.Mutex
+	objectSDKClient   quicbaas.Client
+)
+
+// objectSDKNewClient creates the object verbs' SDK client; tests override it.
+var objectSDKNewClient = quicbaas.NewClient
+
+// createSDKObjectStorageClient returns the object-storage client of an SDK
+// client bound to the active --transport and the stored session token, with
+// the retry policy of --max-retries and --retry-backoff. Reads retry under
+// that policy; every transport sends a put or delete once.
 func createSDKObjectStorageClient() (quicbaas.ObjectStorageClient, error) {
-	sdk, err := sdkClientFactory()
+	objectSDKClientMu.Lock()
+	defer objectSDKClientMu.Unlock()
+	if objectSDKClient != nil {
+		return objectSDKClient.ObjectStorage(), nil
+	}
+	if address == "" {
+		return nil, ErrEmptyAddress
+	}
+	opts, err := buildObjectSDKClientOptions()
 	if err != nil {
 		return nil, err
 	}
-	return sdk.ObjectStorage(), nil
+	client, err := objectSDKNewClient(address, opts...)
+	if err != nil {
+		return nil, errors.Wrapf(err, errors.ErrUnavailable, "createSDKObjectStorageClient", "failed to create SDK client")
+	}
+	objectSDKClient = client
+	return client.ObjectStorage(), nil
+}
+
+// buildObjectSDKClientOptions is the shared SDK client's options followed by
+// the object command's retry policy.
+func buildObjectSDKClientOptions() ([]quicbaas.Option, error) {
+	if objectMaxRetries < 0 {
+		return nil, errors.Newf(errors.ErrInvalidInput, "object", "--max-retries cannot be negative: %d", objectMaxRetries)
+	}
+	if objectRetryBackoff < 0 {
+		return nil, errors.Newf(errors.ErrInvalidInput, "object", "--retry-backoff cannot be negative: %s", objectRetryBackoff)
+	}
+	opts, err := buildSDKClientOptions()
+	if err != nil {
+		return nil, err
+	}
+	return append(opts, quicbaas.WithRetry(objectMaxRetries, objectRetryBackoff)), nil
+}
+
+// objectKeyArg converts the CLI's documented bucket/key spelling to the
+// catalog's namespace:path key: the first slash becomes the colon. A key
+// that already has a colon is canonical and passes unchanged, as does a
+// key with no slash, which the server validates.
+func objectKeyArg(key string) string {
+	if strings.Contains(key, ":") {
+		return key
+	}
+	if bucket, path, ok := strings.Cut(key, "/"); ok {
+		return bucket + ":" + path
+	}
+	return key
+}
+
+// objectListPrefix builds the catalog prefix of object list from its
+// optional positional bucket and --prefix. With a bucket the prefix is
+// bucket:prefix; without one, --prefix takes the same bucket/key
+// translation as a key.
+func objectListPrefix(bucket, prefix string) string {
+	if bucket == "" {
+		return objectKeyArg(prefix)
+	}
+	return strings.TrimSuffix(bucket, ":") + ":" + strings.TrimPrefix(prefix, "/")
 }
 
 // nanosToTimestamp converts Unix nanoseconds to a protobuf timestamp; zero
@@ -81,17 +151,20 @@ func objectGetRespToProto(r *objectstorage.GetObjectResponse) *pb.GetObjectRespo
 		Version:     r.Version,
 		Tags:        r.Tags,
 		Found:       true,
+		TenantId:    r.TenantID,
+		CreatedAt:   nanosToTimestamp(r.CreatedAt),
+		ModifiedAt:  nanosToTimestamp(r.ModifiedAt),
+		Backend:     r.Backend,
 	}
 }
 
-// objectDeleteRespToProto marks a successful deletion permanent: the
-// service's DeleteObject removes every backend copy and the catalog entry and
-// keeps no recoverable tombstone.
+// objectDeleteRespToProto reports the server's outcome: Permanent only when
+// the server removed every backend copy.
 func objectDeleteRespToProto(r *objectstorage.DeleteObjectResponse) *pb.DeleteObjectResponse {
 	return &pb.DeleteObjectResponse{
 		Key:       r.Key,
 		Deleted:   r.Success,
-		Permanent: r.Success,
+		Permanent: r.Success && r.Permanent,
 		DeletedAt: nanosToTimestamp(r.Timestamp),
 	}
 }
@@ -107,6 +180,10 @@ func objectHeadRespToProto(r *objectstorage.HeadObjectResponse) *pb.HeadObjectRe
 		ModifiedAt:  nanosToTimestamp(r.ModifiedAt),
 		Tags:        r.Tags,
 		Status:      objectStatusToProto(r.Status),
+		TenantId:    r.TenantID,
+		Backend:     r.Backend,
+		// A replica count is bounded by the replication factor.
+		ReplicaCount: int32(r.ReplicaCount), //nolint:gosec // see above
 	}
 }
 

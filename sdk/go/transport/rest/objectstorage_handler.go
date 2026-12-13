@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -65,7 +66,37 @@ func (t *Transport) handleObjectStorageRequest(ctx context.Context, method strin
 		return nil, errors.New(errors.CodeUnimplemented, "rest.objectstorage."+method,
 			"ObjectStorage method is not served by the REST API")
 	}
-	return handler(t, ctx, req)
+	if err := t.refusePlaintextObjectRequest(method); err != nil {
+		return nil, err
+	}
+	// The mark makes secretHopRoundTripper refuse any hop, the first one
+	// included, that would carry the session token over plaintext http.
+	return handler(t, withTenantBearerHop(ctx), req)
+}
+
+// refusePlaintextObjectRequest refuses, before anything is sent, an object
+// request to a remote server over anything but https: the request carries
+// the object and the session token. A loopback address is not remote; its
+// credentials are still refused over plaintext by the bearer-hop guard.
+func (t *Transport) refusePlaintextObjectRequest(method string) error {
+	u, err := url.Parse(t.baseURL)
+	if err != nil {
+		return errors.Wrap(err, errors.CodeInvalidInput, "rest.objectstorage."+method, "invalid base URL")
+	}
+	if u.Scheme == "https" || isLoopbackHost(u.Hostname()) {
+		return nil
+	}
+	return errors.New(errors.CodeForbidden, "rest.objectstorage."+method,
+		"refusing to send an object request over "+u.Scheme+" to "+u.Host+": object operations need https")
+}
+
+// isLoopbackHost reports whether host is localhost or a loopback IP.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func objectStorageInvalidRequest(method string) error {

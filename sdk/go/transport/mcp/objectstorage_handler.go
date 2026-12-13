@@ -42,6 +42,21 @@ func isMCPObjectStorageService(service string) bool {
 	return trimServiceName(service) == "ObjectStorage"
 }
 
+// mcpObjectStorageMutations are the ObjectStorage verbs sent at most once:
+// replaying either after a lost reply can undo a later write to the key.
+var mcpObjectStorageMutations = map[string]bool{
+	"PutObject":    true,
+	"DeleteObject": true,
+	"Put":          true,
+	"Delete":       true,
+}
+
+// isMCPObjectStorageMutation reports whether service and method name an
+// object put or delete.
+func isMCPObjectStorageMutation(service, method string) bool {
+	return isMCPObjectStorageService(service) && mcpObjectStorageMutations[method]
+}
+
 // objectStorageMethodToTool maps ObjectStorage SDK method names onto
 // quicbaasd MCP tool names.
 var objectStorageMethodToTool = map[string]string{
@@ -324,6 +339,9 @@ func (h *objectStorageHandler) transformDelete(req interface{}) (map[string]inte
 	}
 	args := map[string]interface{}{"key": r.Key}
 	putStringArg(args, "tenant_id", r.TenantID)
+	if r.Permanent {
+		args["permanent"] = true
+	}
 	return args, nil
 }
 
@@ -337,6 +355,7 @@ func (h *objectStorageHandler) decodeDelete(resp interface{}) (interface{}, erro
 		Success:   getResultBool(m, "success"),
 		Size:      getResultInt64(m, "size"),
 		Timestamp: getResultInt64(m, "timestamp"),
+		Permanent: getResultBool(m, "permanent"),
 	}, nil
 }
 
