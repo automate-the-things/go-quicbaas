@@ -40,9 +40,22 @@ import (
 var objectStorageTransportsToSkip = []Transport{TransportGRPC, TransportREST, TransportQUIC, TransportUnix, TransportMCP}
 
 // objectStorageSDKTransportsToSkip covers object put, get, delete, head, list
-// and list-by-tenant, which the SDK gRPC, REST, Unix (gRPC-backed), MCP and
-// embedded transports serve. The SDK QUIC transport has no object handler yet.
-var objectStorageSDKTransportsToSkip = []Transport{TransportQUIC}
+// and list-by-tenant, which every SDK transport serves: gRPC, REST, QUIC (which
+// carries the REST object routes), Unix (gRPC-backed), MCP and embedded.
+var objectStorageSDKTransportsToSkip []Transport
+
+// skipUnlessObjectCommandsRun skips the transport subtest before any setup
+// when this transport skips one of cmds, so a test that mixes the migrated SDK
+// verbs with verbs that still skip every transport never stores an object it
+// cannot go on to check.
+func skipUnlessObjectCommandsRun(t *testing.T, runner *TestRunner, cmds ...CommandDef) {
+	t.Helper()
+	for _, cmd := range cmds {
+		if runner.IsSkipped(cmd) {
+			t.Skipf("%q is not supported on transport %s", cmd.Name, runner.transport)
+		}
+	}
+}
 
 // =============================================================================
 // Object Put Command Definitions
@@ -208,7 +221,7 @@ func ObjectGetRawCommand(key string) CommandDef {
 func ObjectDeleteCommand(key string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object delete %s", key),
-		Args:           []string{"object", "delete", key},
+		Args:           []string{"object", "delete", key, "--permanent"},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
@@ -216,14 +229,15 @@ func ObjectDeleteCommand(key string) CommandDef {
 	}
 }
 
-// ObjectDeleteRefusesPermanentCommand returns a command that passes the removed
-// --permanent flag to object delete; the CLI refuses it before any transport is used.
-func ObjectDeleteRefusesPermanentCommand(key string) CommandDef {
+// ObjectDeleteNeedsPermanentCommand returns a command that deletes an object
+// without --permanent; the server keeps no soft-deleted copy, so the CLI
+// refuses the delete before any transport is used.
+func ObjectDeleteNeedsPermanentCommand(key string) CommandDef {
 	return CommandDef{
-		Name:          fmt.Sprintf("object delete %s refuses --permanent", key),
-		Args:          []string{"object", "delete", key, "--permanent"},
+		Name:          fmt.Sprintf("object delete %s needs --permanent", key),
+		Args:          []string{"object", "delete", key},
 		ExpectSuccess: false,
-		ExpectError:   []string{"unknown flag: --permanent"},
+		ExpectError:   []string{"pass --permanent"},
 		Timeout:       10 * time.Second,
 	}
 }
@@ -232,7 +246,7 @@ func ObjectDeleteRefusesPermanentCommand(key string) CommandDef {
 func ObjectDeleteWithTenantCommand(key, tenantID string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object delete %s with tenant", key),
-		Args:           []string{"object", "delete", key, "--tenant", tenantID},
+		Args:           []string{"object", "delete", key, "--permanent", "--tenant", tenantID},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
@@ -244,7 +258,7 @@ func ObjectDeleteWithTenantCommand(key, tenantID string) CommandDef {
 func ObjectDeleteJSONCommand(key string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object delete %s json", key),
-		Args:           []string{"object", "delete", key, "--output", "json"},
+		Args:           []string{"object", "delete", key, "--permanent", "--output", "json"},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
@@ -300,7 +314,7 @@ func ObjectHeadJSONCommand(key string) CommandDef {
 func ObjectListCommand(namespace string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s", namespace),
-		Args:           []string{"object", "list", "--prefix", namespace + "/"},
+		Args:           []string{"object", "list", namespace},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
@@ -312,7 +326,7 @@ func ObjectListCommand(namespace string) CommandDef {
 func ObjectListWithPrefixCommand(namespace, prefix string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s prefix=%s", namespace, prefix),
-		Args:           []string{"object", "list", "--prefix", namespace + "/" + prefix},
+		Args:           []string{"object", "list", namespace, "--prefix", prefix},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
@@ -324,7 +338,7 @@ func ObjectListWithPrefixCommand(namespace, prefix string) CommandDef {
 func ObjectListWithLimitCommand(namespace string, limit int32) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s limit=%d", namespace, limit),
-		Args:           []string{"object", "list", "--prefix", namespace + "/", "--limit", fmt.Sprintf("%d", limit)},
+		Args:           []string{"object", "list", namespace, "--limit", fmt.Sprintf("%d", limit)},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
@@ -336,7 +350,7 @@ func ObjectListWithLimitCommand(namespace string, limit int32) CommandDef {
 func ObjectListWithCursorCommand(namespace, cursor string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s with cursor", namespace),
-		Args:           []string{"object", "list", "--prefix", namespace + "/", "--cursor", cursor},
+		Args:           []string{"object", "list", namespace, "--cursor", cursor},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
@@ -348,7 +362,7 @@ func ObjectListWithCursorCommand(namespace, cursor string) CommandDef {
 func ObjectListWithTenantCommand(namespace, tenantID string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s with tenant", namespace),
-		Args:           []string{"object", "list", "--prefix", namespace + "/", "--tenant", tenantID},
+		Args:           []string{"object", "list", namespace, "--tenant", tenantID},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
@@ -360,7 +374,7 @@ func ObjectListWithTenantCommand(namespace, tenantID string) CommandDef {
 func ObjectListWithMetadataCommand(namespace string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s with metadata", namespace),
-		Args:           []string{"object", "list", "--prefix", namespace + "/", "--include-metadata"},
+		Args:           []string{"object", "list", namespace, "--include-metadata"},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
@@ -372,7 +386,7 @@ func ObjectListWithMetadataCommand(namespace string) CommandDef {
 func ObjectListJSONCommand(namespace string) CommandDef {
 	return CommandDef{
 		Name:           fmt.Sprintf("object list %s json", namespace),
-		Args:           []string{"object", "list", "--prefix", namespace + "/", "--output", "json"},
+		Args:           []string{"object", "list", namespace, "--output", "json"},
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		RequiresUnseal: true,
@@ -983,14 +997,14 @@ func ObjectDeleteMissingKeyCommand() CommandDef {
 	}
 }
 
-// ObjectListRefusesNamespaceArgCommand tests that object list refuses a
-// positional namespace argument (the namespace is a --prefix now).
-func ObjectListRefusesNamespaceArgCommand() CommandDef {
+// ObjectListRefusesTwoBucketsCommand tests that object list takes at most one
+// positional bucket.
+func ObjectListRefusesTwoBucketsCommand() CommandDef {
 	return CommandDef{
-		Name:          "object list refuses namespace argument",
-		Args:          []string{"object", "list", "some-namespace"},
+		Name:          "object list refuses two buckets",
+		Args:          []string{"object", "list", "bucket-a", "bucket-b"},
 		ExpectSuccess: false,
-		ExpectError:   []string{"unknown command"},
+		ExpectError:   []string{"accepts at most 1 arg"},
 		Timeout:       10 * time.Second,
 	}
 }
@@ -1102,8 +1116,8 @@ func TestObjectStorageErrors(t *testing.T) {
 		runner.RunAndAssert(ObjectDeleteMissingKeyCommand())
 	})
 
-	RunForAllTransports(t, "ListRefusesNamespaceArg", func(t *testing.T, runner *TestRunner) {
-		runner.RunAndAssert(ObjectListRefusesNamespaceArgCommand())
+	RunForAllTransports(t, "ListRefusesTwoBuckets", func(t *testing.T, runner *TestRunner) {
+		runner.RunAndAssert(ObjectListRefusesTwoBucketsCommand())
 	})
 
 	RunForAllTransports(t, "CopyMissingArgs", func(t *testing.T, runner *TestRunner) {
@@ -1337,6 +1351,9 @@ func TestObjectStorageCopy(t *testing.T) {
 		namespace := fmt.Sprintf("test-ns-copy-%d", time.Now().UnixNano())
 		sourceKey := fmt.Sprintf("%s/source-obj", namespace)
 		destKey := fmt.Sprintf("%s/dest-obj", namespace)
+		skipUnlessObjectCommandsRun(t, runner,
+			ObjectPutCommand(sourceKey, ""), ObjectCopyCommand(sourceKey, destKey),
+			ObjectGetCommand(destKey), ObjectDeleteCommand(sourceKey))
 
 		tempDir := t.TempDir()
 		testFile := filepath.Join(tempDir, "test-copy.txt")
@@ -1375,6 +1392,9 @@ func TestObjectStorageCopy(t *testing.T) {
 		namespace := fmt.Sprintf("test-ns-copy-notags-%d", time.Now().UnixNano())
 		sourceKey := fmt.Sprintf("%s/source-notags", namespace)
 		destKey := fmt.Sprintf("%s/dest-notags", namespace)
+		skipUnlessObjectCommandsRun(t, runner,
+			ObjectPutWithTagsCommand(sourceKey, "", nil), ObjectCopyWithoutTagsCommand(sourceKey, destKey),
+			ObjectDeleteCommand(sourceKey))
 
 		tempDir := t.TempDir()
 		testFile := filepath.Join(tempDir, "test-copy-notags.txt")
@@ -1405,7 +1425,7 @@ func TestObjectStorageCopy(t *testing.T) {
 
 // TestObjectStorageDelete tests object deletion.
 func TestObjectStorageDelete(t *testing.T) {
-	RunForAllTransports(t, "SoftDelete", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransports(t, "PermanentDelete", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-del-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/test-delete", namespace)
 
@@ -1422,16 +1442,20 @@ func TestObjectStorageDelete(t *testing.T) {
 		}
 		require.NoError(t, err)
 
-		// Soft delete
+		// Delete with --permanent; the CLI prints the outcome the server reports.
 		deleteCmd := ObjectDeleteCommand(key)
 		stdout, _, err := runner.Run(deleteCmd)
 		require.NoError(t, err)
 		assert.Contains(t, stdout, "deleted")
+		assert.Contains(t, stdout, "Deletion type: permanent")
+
+		// The object is gone.
+		runner.RunAndAssert(ObjectGetNotFoundCommand(key))
 	})
 
-	RunForAllTransports(t, "DeleteRefusesPermanent", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransports(t, "DeleteNeedsPermanent", func(t *testing.T, runner *TestRunner) {
 		key := fmt.Sprintf("test-ns-perm-del-%d/test-perm-delete", time.Now().UnixNano())
-		runner.RunAndAssert(ObjectDeleteRefusesPermanentCommand(key))
+		runner.RunAndAssert(ObjectDeleteNeedsPermanentCommand(key))
 	})
 
 	RunForAllTransports(t, "DeleteJSON", func(t *testing.T, runner *TestRunner) {
@@ -1458,6 +1482,8 @@ func TestObjectStorageDelete(t *testing.T) {
 		var result map[string]interface{}
 		err = json.Unmarshal([]byte(stdout), &result)
 		require.NoError(t, err)
+		assert.Equal(t, true, result["deleted"])
+		assert.Equal(t, true, result["permanent"])
 	})
 }
 
@@ -1614,6 +1640,9 @@ func TestObjectStorageVerify(t *testing.T) {
 	RunForAllTransports(t, "Verify", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-verify-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/test-verify", namespace)
+		skipUnlessObjectCommandsRun(t, runner,
+			ObjectPutCommand(key, ""), ObjectVerifyCommand(key), ObjectVerifyJSONCommand(key),
+			ObjectDeleteCommand(key))
 
 		tempDir := t.TempDir()
 		testFile := filepath.Join(tempDir, "test-verify.txt")
@@ -1675,9 +1704,10 @@ func TestObjectStorageOutputFormats(t *testing.T) {
 
 // TestObjectStorageMultiTenant tests multi-tenant operations.
 func TestObjectStorageMultiTenant(t *testing.T) {
-	RunForAllTransports(t, "MultiTenant", func(t *testing.T, runner *TestRunner) {
+	// The owner is the provisioned admin of a tenant of this test; a second
+	// tenant's admin then tries to read, list and delete the owner's object.
+	RunForTransportsAsTenantAdmin(t, "MultiTenant", "objtenant", objectStorageSDKTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-tenant-%d", time.Now().UnixNano())
-		tenantID := fmt.Sprintf("tenant-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/tenant-obj", namespace)
 
 		tempDir := t.TempDir()
@@ -1685,27 +1715,47 @@ func TestObjectStorageMultiTenant(t *testing.T) {
 		err := os.WriteFile(testFile, []byte("tenant data"), 0600)
 		require.NoError(t, err)
 
-		// Put with tenant
-		putCmd := ObjectPutWithTenantCommand(key, testFile, tenantID)
+		// The owner stores, reads and lists the object in its own tenant.
+		putCmd := ObjectPutCommand(key, testFile)
 		_, _, err = runner.Run(putCmd)
 		if runner.IsSkipped(putCmd) {
 			return
 		}
 		require.NoError(t, err)
 
-		// Get with tenant
-		getCmd := ObjectGetWithTenantCommand(key, tenantID)
-		_, _, err = runner.Run(getCmd)
+		stdout, _, err := runner.Run(ObjectGetCommand(key))
 		require.NoError(t, err)
+		assert.Contains(t, stdout, "tenant data")
 
-		// List by tenant
-		listCmd := ObjectListByTenantCommand(tenantID)
-		_, _, err = runner.Run(listCmd)
+		stdout, _, err = runner.Run(ObjectListCommand(namespace))
 		require.NoError(t, err)
+		assert.Contains(t, stdout, "tenant-obj")
 
-		// Cleanup
-		deleteCmd := ObjectDeleteWithTenantCommand(key, tenantID)
-		runner.Run(deleteCmd)
+		stdout, _, err = runner.Run(ObjectListByTenantCommand(runner.TenantAdminID()))
+		require.NoError(t, err)
+		assert.Contains(t, stdout, "tenant-obj")
+
+		// A second tenant's admin can neither read, list nor delete it.
+		other := startTenantAdminSession(t, UniqueKey("objother"))
+		runner.AsTenantOperator(other, func() {
+			runner.RunAndAssert(ObjectGetNotFoundCommand(key))
+
+			stdout, _, err := runner.Run(ObjectListCommand(namespace))
+			require.NoError(t, err)
+			assert.NotContains(t, stdout, "tenant-obj")
+
+			_, _, err = runner.Run(ObjectDeleteCommand(key))
+			require.Error(t, err, "a second tenant deleted the owner's object")
+		})
+
+		// The owner's object survived and the owner deletes it.
+		stdout, _, err = runner.Run(ObjectGetCommand(key))
+		require.NoError(t, err)
+		assert.Contains(t, stdout, "tenant data")
+
+		stdout, _, err = runner.Run(ObjectDeleteCommand(key))
+		require.NoError(t, err)
+		assert.Contains(t, stdout, "deleted")
 	})
 }
 
@@ -1716,6 +1766,9 @@ func TestObjectStorageListByTag(t *testing.T) {
 		tagKey := "env"
 		tagValue := fmt.Sprintf("test-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/tagged-obj", namespace)
+		skipUnlessObjectCommandsRun(t, runner,
+			ObjectPutWithTagsCommand(key, "", nil), ObjectListByTagCommand(tagKey, tagValue),
+			ObjectListByTagJSONCommand(tagKey, tagValue), ObjectDeleteCommand(key))
 
 		tempDir := t.TempDir()
 		testFile := filepath.Join(tempDir, "tagged.txt")
@@ -1756,15 +1809,15 @@ func TestObjectStorageListByTag(t *testing.T) {
 // =============================================================================
 
 // ObjectStorageCRUDSuite returns commands for testing basic CRUD operations.
+// Every command is one of the SDK verbs, so each one's prerequisite (the put)
+// runs on every transport the suite runs on.
 func ObjectStorageCRUDSuite(namespace, testFilePath string) []CommandDef {
 	key := fmt.Sprintf("%s/crud-test", namespace)
-	destKey := fmt.Sprintf("%s/crud-copy", namespace)
 	return []CommandDef{
 		ObjectPutCommand(key, testFilePath),
 		ObjectGetCommand(key),
 		ObjectHeadCommand(key),
-		ObjectCopyCommand(key, destKey),
-		ObjectDeleteCommand(destKey),
+		ObjectListCommand(namespace),
 		ObjectDeleteCommand(key),
 	}
 }
@@ -1796,7 +1849,7 @@ func ObjectStorageErrorSuite() []CommandDef {
 		ObjectPutMissingKeyCommand(),
 		ObjectGetMissingKeyCommand(),
 		ObjectDeleteMissingKeyCommand(),
-		ObjectListRefusesNamespaceArgCommand(),
+		ObjectListRefusesTwoBucketsCommand(),
 		ObjectCopyMissingArgsCommand(),
 		ObjectListByTagMissingTagCommand(),
 		ObjectListByTenantMissingTenantCommand(),
@@ -1806,7 +1859,6 @@ func ObjectStorageErrorSuite() []CommandDef {
 // ObjectStorageFullSuite returns a comprehensive test suite.
 func ObjectStorageFullSuite(namespace, testFilePath string) []CommandDef {
 	key := namespace + "/full-test"
-	copyKey := namespace + "/full-copy"
 
 	suite := []CommandDef{
 		// Put operations
@@ -1833,11 +1885,6 @@ func ObjectStorageFullSuite(namespace, testFilePath string) []CommandDef {
 		ObjectListJSONCommand(namespace),
 	)
 
-	// Copy operations
-	suite = append(suite,
-		ObjectCopyCommand(key, copyKey),
-	)
-
 	// Metadata operations
 	suite = append(suite,
 		ObjectMetadataGetCommand(key),
@@ -1859,7 +1906,6 @@ func ObjectStorageFullSuite(namespace, testFilePath string) []CommandDef {
 	suite = append(suite,
 		ObjectDeleteCommand(key),
 		ObjectDeleteCommand(key+"-json"),
-		ObjectDeleteCommand(copyKey),
 	)
 
 	return suite
