@@ -17,7 +17,9 @@ import (
 	"bytes"
 	"context"
 	stderrors "errors"
+	"math"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -125,7 +127,7 @@ func TestSecretsHandler_ServesEverySecretsClientMethod(t *testing.T) {
 		"SetRotationPolicy": func() error {
 			return c.SetRotationPolicy(ctx, &secretsclient.SetRotationPolicyRequest{
 				SecretID: "app/db",
-				Policy:   &secretsclient.RotationPolicy{Enabled: true, Interval: time.Hour},
+				Policy:   &secretsclient.RotationPolicy{Interval: time.Hour},
 			})
 		},
 		"GetRotationPolicy": func() error { _, err := c.GetRotationPolicy(ctx, "app/db"); return err },
@@ -213,7 +215,7 @@ func TestSecretsHandler_RotationPolicy_RoundTrip(t *testing.T) {
 
 	err := c.SetRotationPolicy(ctx, &secretsclient.SetRotationPolicyRequest{
 		SecretID: "app/db",
-		Policy:   &secretsclient.RotationPolicy{Enabled: true, Interval: 2 * time.Hour, RetainVersions: 5, RotationLambda: "fn"},
+		Policy:   &secretsclient.RotationPolicy{Interval: 2 * time.Hour, RetainVersions: 5, RotationLambda: "fn"},
 	})
 	if err != nil {
 		t.Fatalf("SetRotationPolicy: %v", err)
@@ -222,7 +224,93 @@ func TestSecretsHandler_RotationPolicy_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetRotationPolicy: %v", err)
 	}
-	if !got.Enabled || got.Interval != 2*time.Hour || got.RetainVersions != 5 || got.RotationLambda != "fn" {
+	if got.Enabled || got.Interval != 2*time.Hour || got.RetainVersions != 5 || got.RotationLambda != "fn" {
 		t.Errorf("GetRotationPolicy = %+v", got)
+	}
+}
+
+// TestSecretsHandler_SetRotationPolicy_RefusesWhatTheServerCannotHonour pins
+// that SetRotationPolicy over gRPC never acknowledges a policy the server
+// would not keep as asked: an enabled policy (no executor performs rotation
+// yet) is Unimplemented, and a fractional-second interval or a retention
+// count outside int32 is InvalidInput, all before any RPC (go-quicbaas#3439).
+func TestSecretsHandler_SetRotationPolicy_RefusesWhatTheServerCannotHonour(t *testing.T) {
+	called := false
+	c := newSecretsParityClient(t, &mocks.MockSecretsService{
+		SetRotationPolicyFunc: func(_ context.Context, req *service.SetRotationPolicyRequest) (*service.SetRotationPolicyResponse, error) {
+			called = true
+			return &service.SetRotationPolicyResponse{SecretID: req.SecretID, Policy: req.Policy}, nil
+		},
+	})
+	ctx := context.Background()
+	set := func(p *secretsclient.RotationPolicy) error {
+		return c.SetRotationPolicy(ctx, &secretsclient.SetRotationPolicyRequest{SecretID: "app/db", Policy: p})
+	}
+
+	if err := set(&secretsclient.RotationPolicy{Enabled: true, Interval: time.Hour}); !errors.IsUnimplemented(err) {
+		t.Errorf("enabled policy: error = %v, want Unimplemented", err)
+	}
+	if err := set(&secretsclient.RotationPolicy{Interval: 1500 * time.Millisecond}); !errors.IsInvalidInput(err) {
+		t.Errorf("1500ms interval: error = %v, want InvalidInput", err)
+	}
+	if strconv.IntSize == 64 {
+		if err := set(&secretsclient.RotationPolicy{Interval: time.Hour, RetainVersions: math.MaxInt32 + 1}); !errors.IsInvalidInput(err) {
+			t.Errorf("oversized RetainVersions: error = %v, want InvalidInput", err)
+		}
+	}
+	if called {
+		t.Error("a refused policy reached the server")
+	}
+}
+
+// TestSecretsHandler_TypedNilRequests pins that a typed nil request handed
+// straight to the transport is refused with InvalidInput, not a panic.
+func TestSecretsHandler_TypedNilRequests(t *testing.T) {
+	h := &secretsHandler{}
+	if _, err := h.handleGetVersion(context.Background(), (*secretsclient.GetSecretVersionRequest)(nil)); !errors.IsInvalidInput(err) {
+		t.Errorf("handleGetVersion(typed nil) error = %v, want InvalidInput", err)
+	}
+	if _, err := h.handleSetRotationPolicy(context.Background(), (*secretsclient.SetRotationPolicyRequest)(nil)); !errors.IsInvalidInput(err) {
+		t.Errorf("handleSetRotationPolicy(typed nil) error = %v, want InvalidInput", err)
+	}
+}
+
+// TestSecretsHandler_GetVersion_DisabledIsForbidden pins that the server's
+// Forbidden for a disabled version reaches the SDK caller as Forbidden, with
+// no payload.
+func TestSecretsHandler_GetVersion_DisabledIsForbidden(t *testing.T) {
+	c := newSecretsParityClient(t, &mocks.MockSecretsService{
+		GetSecretVersionFunc: func(context.Context, *service.GetSecretVersionRequest) (*service.GetSecretVersionResponse, error) {
+			return nil, &pkgerrors.QBError{Code: pkgerrors.ErrForbidden, Op: "secrets.GetSecretVersion", Err: stderrors.New("secret is disabled")}
+		},
+	})
+	info, err := c.GetVersion(context.Background(), &secretsclient.GetSecretVersionRequest{SecretID: "app/db", Version: 2})
+	if !errors.IsForbidden(err) {
+		t.Fatalf("GetVersion error = %v, want Forbidden", err)
+	}
+	if info != nil {
+		t.Errorf("GetVersion of a disabled version returned %+v", info)
+	}
+}
+
+// TestSecretsHandler_GetVersion_CreatedAtIsTheServers pins that GetVersion
+// carries the server's stored creation time, the same on every read.
+func TestSecretsHandler_GetVersion_CreatedAtIsTheServers(t *testing.T) {
+	created := time.Unix(1_700_000_000, 0)
+	c := newSecretsParityClient(t, &mocks.MockSecretsService{
+		GetSecretVersionFunc: func(_ context.Context, req *service.GetSecretVersionRequest) (*service.GetSecretVersionResponse, error) {
+			return &service.GetSecretVersionResponse{
+				Version: &service.SecretVersion{SecretID: req.SecretID, Version: req.Version, Data: []byte("p"), CreatedAt: created},
+			}, nil
+		},
+	})
+	for i := 0; i < 2; i++ {
+		info, err := c.GetVersion(context.Background(), &secretsclient.GetSecretVersionRequest{SecretID: "app/db", Version: 1})
+		if err != nil {
+			t.Fatalf("GetVersion: %v", err)
+		}
+		if !info.CreatedAt.Equal(created) {
+			t.Errorf("read %d: CreatedAt = %v, want %v", i, info.CreatedAt, created)
+		}
 	}
 }
