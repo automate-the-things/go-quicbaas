@@ -1,0 +1,173 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package service
+
+import (
+	"context"
+	stderrors "errors"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+)
+
+// afterWriteSecretsManager runs after just once, right after a conditional
+// write: another writer landing between a rotation's write and its prune.
+type afterWriteSecretsManager struct {
+	*secrets.Manager
+	after func()
+}
+
+func (m *afterWriteSecretsManager) StoreVersionIfCurrent(ctx context.Context, path string, expected secrets.ReadVersion, data map[string][]byte, metadata map[string]string) (int, error) {
+	v, err := m.Manager.StoreVersionIfCurrent(ctx, path, expected, data, metadata)
+	if after := m.after; after != nil && err == nil {
+		m.after = nil
+		after()
+	}
+	return v, err
+}
+
+// A rotation policy is written over the version it read: an update landing
+// between the read and the write is kept, and the policy is applied on top.
+func TestSecretsService_SetRotationPolicyKeepsAnInterleavedUpdate(t *testing.T) {
+	t.Parallel()
+	const path = "tenant/acme/db/policy"
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	require.NoError(t, err)
+	wrapped := &interleavingSecretsManager{Manager: mgr}
+	svc := newSecretsService(wrapped, newMockLogger())
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	storeWithPolicy(t, svc, acme, "db/policy", nil)
+
+	sys := tenantctx.WithSystem(context.Background())
+	wrapped.before = func() {
+		require.NoError(t, mgr.Store(sys, path, map[string][]byte{"data": []byte("updated")}, map[string]string{}))
+	}
+	_, err = svc.SetRotationPolicy(acme, &SetRotationPolicyRequest{SecretID: "db/policy", Policy: &SecretRotationPolicy{
+		Enabled: true, Interval: time.Hour, RetainVersions: 3,
+	}})
+	require.NoError(t, err)
+
+	data, meta, err := mgr.Get(sys, path)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("updated"), data["data"], "the interleaved update is not overwritten")
+	assert.Equal(t, "true", meta[secretRotationEnabledKey], "the policy is applied over the update")
+}
+
+// A node with no scheduler refuses to enable a rotation policy, which it
+// would store and never perform; disabling one is still allowed.
+func TestSecretsService_SetRotationPolicyRefusedWithoutScheduler(t *testing.T) {
+	t.Parallel()
+	svc, mgr := newRotationTestService(t)
+	svc.rotationUnscheduled = true
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	storeWithPolicy(t, svc, acme, "db/unscheduled", nil)
+
+	_, err := svc.SetRotationPolicy(acme, &SetRotationPolicyRequest{SecretID: "db/unscheduled", Policy: &SecretRotationPolicy{
+		Enabled: true, Interval: time.Hour,
+	}})
+	require.Error(t, err)
+	assert.Equal(t, qberrors.ErrPreconditionFailed, qberrors.Code(err))
+	var notScheduled *SecretRotationNotScheduledError
+	assert.True(t, stderrors.As(err, &notScheduled))
+	_, meta, err := mgr.Get(context.Background(), "tenant/acme/db/unscheduled")
+	require.NoError(t, err)
+	assert.Empty(t, meta[secretRotationEnabledKey], "no policy is stored")
+
+	_, err = svc.SetRotationPolicy(acme, &SetRotationPolicyRequest{SecretID: "db/unscheduled", Policy: &SecretRotationPolicy{
+		Enabled: false, Interval: time.Hour,
+	}})
+	require.NoError(t, err, "a disabled policy needs no scheduler")
+}
+
+// The facade built without a scheduler marks its secrets service so that
+// enabling a policy is refused.
+func TestQuicBaaS_SecretsWithoutSchedulerRefuseRotationPolicies(t *testing.T) {
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	require.NoError(t, err)
+	svc := createTestService(t, func(b *serviceBuilder) {
+		b.config.EnableScheduler = false
+		b.secretsManager = mgr
+	})
+	t.Cleanup(func() { _ = svc.Close() })
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	_, err = svc.Secrets().StoreSecret(acme, &StoreSecretRequest{SecretID: "db/x", Name: "db/x", Data: []byte("v")})
+	require.NoError(t, err)
+	_, err = svc.Secrets().SetRotationPolicy(acme, &SetRotationPolicyRequest{SecretID: "db/x", Policy: &SecretRotationPolicy{
+		Enabled: true, Interval: time.Hour,
+	}})
+	require.Error(t, err)
+	assert.Equal(t, qberrors.ErrPreconditionFailed, qberrors.Code(err))
+}
+
+// A rotation prunes only after its own write: when another write lands
+// between the rotation's write and its prune, nothing is pruned, so that
+// writer's retention stands.
+func TestSecretsService_RotationPruneSkippedAfterAnInterleavedWrite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		interleave bool
+		wantLive   int
+	}{
+		{name: "no interleaved write prunes to the retention", interleave: false, wantLive: 2},
+		{name: "an interleaved write skips the prune", interleave: true, wantLive: 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const path = "tenant/acme/db/pruned"
+			mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+			require.NoError(t, err)
+			wrapped := &afterWriteSecretsManager{Manager: mgr}
+			svc := newSecretsService(wrapped, newMockLogger())
+			acme := tenantctx.WithTenant(context.Background(), "acme")
+			start := time.Now().UTC().Truncate(time.Second)
+			policy := &SecretRotationPolicy{Enabled: true, Interval: time.Hour, NextRotation: start.Add(-time.Minute), RetainVersions: 1}
+			storeWithPolicy(t, svc, acme, "db/pruned", policy)
+			for i := 0; i < 2; i++ {
+				_, err = svc.SetRotationPolicy(acme, &SetRotationPolicyRequest{SecretID: "db/pruned", Policy: policy})
+				require.NoError(t, err)
+			}
+			if tc.interleave {
+				wrapped.after = func() {
+					_, err := svc.SetRotationPolicy(acme, &SetRotationPolicyRequest{SecretID: "db/pruned", Policy: &SecretRotationPolicy{
+						Enabled: true, Interval: time.Hour, NextRotation: start.Add(time.Hour), RetainVersions: 10,
+					}})
+					require.NoError(t, err)
+				}
+			}
+
+			data, meta, err := mgr.Get(context.Background(), path)
+			require.NoError(t, err)
+			sysCtx := secretsRotationWriteContext(auth.NewSystemContext(context.Background()), path)
+			require.NoError(t, svc.rotateDueSecret(sysCtx, path, data, meta, start))
+
+			versions, err := mgr.ListVersions(context.Background(), path)
+			require.NoError(t, err)
+			live := 0
+			for _, v := range versions {
+				if !v.Deleted {
+					live++
+				}
+			}
+			assert.Equal(t, tc.wantLive, live)
+		})
+	}
+}
