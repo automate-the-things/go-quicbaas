@@ -20,22 +20,18 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/go-chi/chi/v5"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-// roleBindingTenantOp names the tenant check on a binding's tenant.
-const roleBindingTenantOp = "rest.IAM.role_binding"
-
-// roleBindingTarget resolves the tenant the user and its binding live in:
-// tenant_id from the URL (through urlTenantData), the user ID, and the
-// binding's tenant, which must be blank or that same tenant. It writes the
-// error response and returns ok=false on any refusal.
+// roleBindingTarget resolves the user's tenant, tenant_id from the URL
+// (through urlTenantData), and the user ID. It writes the error response and
+// returns ok=false on any refusal.
 func (h *IAMHandler) roleBindingTarget(w http.ResponseWriter, r *http.Request) (context.Context, string, uint64, bool) {
 	if chi.URLParam(r, "tenant_id") == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
@@ -53,15 +49,20 @@ func (h *IAMHandler) roleBindingTarget(w http.ResponseWriter, r *http.Request) (
 	return ctx, tenantID, userID, true
 }
 
-// roleBindingTenant checks a requested binding tenant against the URL's
-// tenant: blank means that tenant, and any other tenant is refused.
-func (h *IAMHandler) roleBindingTenant(w http.ResponseWriter, r *http.Request, ctx context.Context, tenantID, requested string) (string, bool) {
-	bindingTenant, err := tenantctx.Target(tenantctx.WithTenant(ctx, tenantID), roleBindingTenantOp, requested)
+// roleBindingRoleParam returns the {role} route parameter decoded exactly
+// once. chi routes on the escaped path when the URL has one (an escaped "/"
+// in a role ID sets RawPath), so the parameter is still escaped there and is
+// unescaped here; otherwise chi already matched the decoded path.
+func roleBindingRoleParam(r *http.Request) (string, bool) {
+	role := chi.URLParam(r, "role")
+	if r.URL.RawPath == "" {
+		return role, true
+	}
+	decoded, err := url.PathUnescape(role)
 	if err != nil {
-		h.server.handleServiceError(w, r, err)
 		return "", false
 	}
-	return bindingTenant, true
+	return decoded, true
 }
 
 // roleBindingStore returns the identity store, writing the error response
@@ -111,8 +112,10 @@ func (h *IAMHandler) ListUserRoleBindings(w http.ResponseWriter, r *http.Request
 }
 
 // AddUserRoleBinding handles POST /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings
-// with body {"role_id", "binding_tenant_id"}. The binding tenant must be blank
-// or the URL's tenant; the caller's stored roles:assign grant is rechecked.
+// with body {"role_id", "binding_tenant_id"}. A blank binding tenant is the
+// URL's tenant; any other is passed to the store, where go-qrdb decides
+// whether the user may hold it. The caller's stored roles:assign grant is
+// rechecked.
 func (h *IAMHandler) AddUserRoleBinding(w http.ResponseWriter, r *http.Request) {
 	ctx, tenantID, userID, ok := h.roleBindingTarget(w, r)
 	if !ok {
@@ -141,11 +144,6 @@ func (h *IAMHandler) AddUserRoleBinding(w http.ResponseWriter, r *http.Request) 
 			NewIAMAPIError(ErrBadRequest, "role_id is required"))
 		return
 	}
-	bindingTenant, ok := h.roleBindingTenant(w, r, ctx, tenantID, req.BindingTenantID)
-	if !ok {
-		return
-	}
-
 	store, ok := h.roleBindingStore(w, r, ctx)
 	if !ok {
 		return
@@ -153,7 +151,7 @@ func (h *IAMHandler) AddUserRoleBinding(w http.ResponseWriter, r *http.Request) 
 	if !h.authorizeUserWrite(w, r, tenantID, roleAssignmentResource, roleAssignmentAction) {
 		return
 	}
-	binding := qrdbsdk.RoleBinding{RoleID: req.RoleID, TenantID: bindingTenant}
+	binding := qrdbsdk.RoleBinding{RoleID: req.RoleID, TenantID: req.BindingTenantID}
 	if err := store.AddUserRoleBinding(ctx, tenantID, userID, binding); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
@@ -163,23 +161,26 @@ func (h *IAMHandler) AddUserRoleBinding(w http.ResponseWriter, r *http.Request) 
 
 // RemoveUserRoleBinding handles DELETE
 // /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings/{role}, the
-// binding tenant from the binding_tenant_id query (blank or the URL's
-// tenant). The caller's stored roles:unassign grant is rechecked.
+// binding tenant from the binding_tenant_id query (blank is the URL's
+// tenant), the role ID from the path decoded once. The caller's stored
+// roles:unassign grant is rechecked.
 func (h *IAMHandler) RemoveUserRoleBinding(w http.ResponseWriter, r *http.Request) {
 	ctx, tenantID, userID, ok := h.roleBindingTarget(w, r)
 	if !ok {
 		return
 	}
-	roleID := chi.URLParam(r, "role")
+	roleID, ok := roleBindingRoleParam(r)
+	if !ok {
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, "invalid role ID escape"))
+		return
+	}
 	if roleID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "role ID is required"))
 		return
 	}
-	bindingTenant, ok := h.roleBindingTenant(w, r, ctx, tenantID, r.URL.Query().Get("binding_tenant_id"))
-	if !ok {
-		return
-	}
+	bindingTenant := r.URL.Query().Get("binding_tenant_id")
 
 	store, ok := h.roleBindingStore(w, r, ctx)
 	if !ok {

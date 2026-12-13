@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -136,7 +138,6 @@ func TestIAMUserRoleBindings_AddRefusals(t *testing.T) {
 		{"unknown role", "11", `{"role_id":"ghost"}`, http.StatusNotFound},
 		{"role_id required", "11", `{}`, http.StatusBadRequest},
 		{"invalid JSON", "11", `{`, http.StatusBadRequest},
-		{"binding tenant of another tenant", "11", `{"role_id":"admin","binding_tenant_id":"tenant2"}`, http.StatusForbidden},
 		{"non-numeric user", "abc", `{"role_id":"admin"}`, http.StatusBadRequest},
 	}
 	for _, tc := range cases {
@@ -150,17 +151,61 @@ func TestIAMUserRoleBindings_AddRefusals(t *testing.T) {
 	}
 }
 
-func TestIAMUserRoleBindings_RemoveOtherTenantBindingForbidden(t *testing.T) {
+// TestIAMUserRoleBindings_BindingTenantPassedThrough proves the handler
+// passes a binding tenant other than the URL's to the store, where go-qrdb
+// decides whether the user may hold it, so a stored cross-tenant binding
+// can be listed and removed.
+func TestIAMUserRoleBindings_BindingTenantPassedThrough(t *testing.T) {
 	server, memStorage, handler := setupRoleBindingTest(t)
 
 	w := httptest.NewRecorder()
-	handler.AddUserRoleBinding(w, roleBindingAddRequest(server, "11", `{"role_id":"admin"}`))
+	handler.AddUserRoleBinding(w, roleBindingAddRequest(server, "11", `{"role_id":"admin","binding_tenant_id":"tenant2"}`))
 	require.Equal(t, http.StatusNoContent, w.Code, "body: %s", w.Body.String())
+	assert.Equal(t, []qrdbsdk.RoleBinding{{RoleID: "admin", TenantID: "tenant2"}}, listRoleBindings(t, server, handler))
+
+	w = httptest.NewRecorder()
+	handler.RemoveUserRoleBinding(w, roleBindingRemoveRequest(server, "11", "admin", ""))
+	assert.Equal(t, http.StatusNotFound, w.Code, "the tenant1 binding is not held: %s", w.Body.String())
 
 	w = httptest.NewRecorder()
 	handler.RemoveUserRoleBinding(w, roleBindingRemoveRequest(server, "11", "admin", "binding_tenant_id=tenant2"))
-	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
-	assert.Len(t, storedRoleBindings(t, memStorage), 1)
+	require.Equal(t, http.StatusNoContent, w.Code, "body: %s", w.Body.String())
+	assert.Empty(t, storedRoleBindings(t, memStorage))
+}
+
+// TestIAMUserRoleBindings_EscapedRoleIDRoundTrip proves a role ID the SDK
+// path-escapes on DELETE is decoded exactly once by the router and handler:
+// an added binding is removed through its escaped path.
+func TestIAMUserRoleBindings_EscapedRoleIDRoundTrip(t *testing.T) {
+	server, memStorage, handler := setupRoleBindingTest(t)
+	router := chi.NewRouter()
+	const base = "/api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings"
+	router.Post(base, func(w http.ResponseWriter, r *http.Request) {
+		handler.AddUserRoleBinding(w, withRoleAssignCaller(server, r))
+	})
+	router.Delete(base+"/{role}", func(w http.ResponseWriter, r *http.Request) {
+		handler.RemoveUserRoleBinding(w, withRoleAssignCaller(server, r))
+	})
+
+	for _, roleID := range []string{"r/1", "p%1", "r 1"} {
+		t.Run(roleID, func(t *testing.T) {
+			require.NoError(t, memStorage.CreateRole(context.Background(), &iam.Role{ID: roleID, TenantID: "tenant1", Name: roleID}))
+			body, err := json.Marshal(map[string]string{"role_id": roleID})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant1/users/11/role-bindings", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.Equal(t, http.StatusNoContent, w.Code, "add: %s", w.Body.String())
+			require.Equal(t, []qrdbsdk.RoleBinding{{RoleID: roleID, TenantID: "tenant1"}}, storedRoleBindings(t, memStorage))
+
+			req = httptest.NewRequest(http.MethodDelete, "/api/v1/tenants/tenant1/users/11/role-bindings/"+url.PathEscape(roleID), nil)
+			w = httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.Equal(t, http.StatusNoContent, w.Code, "remove: %s", w.Body.String())
+			assert.Empty(t, storedRoleBindings(t, memStorage))
+		})
+	}
 }
 
 func TestIAMUserRoleBindings_NonNumericUser(t *testing.T) {
