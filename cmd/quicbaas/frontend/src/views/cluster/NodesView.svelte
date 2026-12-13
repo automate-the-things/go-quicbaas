@@ -14,12 +14,11 @@
 -->
 
 <!--
-  NodesView lists the members of the Raft cluster from GET
-  /api/v1/cluster/nodes: address, Raft address, whether it leads any Raft
-  shard (several nodes can, one per shard), and the version and
-  uptime when the daemon reports them. The endpoint's health field is not
-  shown: the daemon fills it from Raft membership, not from a liveness
-  check. Read-only: no node is added or removed from here.
+  NodesView lists the members of the Raft cluster from go-qrdb's GET /peers:
+  one row per replica with its Raft address, the shards it belongs to and the
+  shards it leads (several replicas can lead, one per shard). go-qrdb reports
+  no liveness, version or uptime per peer, so none is shown. Read-only: no
+  member is added or removed from here.
 -->
 <script lang="ts">
   import PageHeader from '../../components/core/PageHeader.svelte';
@@ -29,26 +28,31 @@
   import { getSDKClient } from '../../stores/sdkClient.ts';
   import { authStore } from '../../stores/auth.svelte.ts';
   import { Network, Server, Crown } from 'lucide-svelte';
-  import type { ClusterNodeInfo, ListClusterNodesResponse } from '@quicbaas/sdk';
+  import type { ClusterPeersResponse } from '@quicbaas/sdk';
   import type { Component } from 'svelte';
 
-  const NODE_COLUMNS: Column<ClusterNodeInfo>[] = [
-    { key: 'node_id', label: 'Node ID', sortable: true },
-    { key: 'address', label: 'Address', sortable: true },
-    { key: 'raft_address', label: 'Raft address', sortable: true },
-    { key: 'is_leader', label: 'Role', sortable: true },
-    { key: 'version', label: 'Version', sortable: true },
-    { key: 'uptime_seconds', label: 'Uptime', sortable: true },
+  /** ClusterMember is one replica as /peers reports it across every shard. */
+  interface ClusterMember {
+    replica_id: number;
+    address: string;
+    shards: number[];
+    leads: number[];
+  }
+
+  const NODE_COLUMNS: Column<ClusterMember>[] = [
+    { key: 'replica_id', label: 'Replica ID', sortable: true },
+    { key: 'address', label: 'Raft address', sortable: true },
+    { key: 'shards', label: 'Shards', sortable: false },
+    { key: 'leads', label: 'Role', sortable: false },
   ];
 
   const UNAVAILABLE = 'Cluster nodes are not available over this connection';
-  const NOT_REPORTED = 'not reported';
 
   // PageHeader takes a Svelte 5 Component; lucide-svelte's icon classes do not
   // match that signature in the type checker, though they render the same.
   const HEADER_ICON = Network as unknown as Component<{ class?: string }>;
 
-  let result = $state<ListClusterNodesResponse | null>(null);
+  let result = $state<ClusterPeersResponse | null>(null);
   let loading = $state(false);
   let error = $state<string | null>(null);
 
@@ -59,7 +63,7 @@
       const client = await getSDKClient();
       if (forSession !== authStore.sessionKey) return;
       if (!client.cluster) { result = null; error = UNAVAILABLE; return; }
-      const resp = await client.cluster.listNodes();
+      const resp = await client.cluster.peers();
       // An answer for a session that has since been replaced belongs to the
       // principal who asked for it, not to whoever is signed in now.
       if (forSession !== authStore.sessionKey) return;
@@ -81,23 +85,35 @@
     void load(forSession);
   });
 
-  const nodes = $derived(result?.nodes ?? []);
-  const leaderIDs = $derived(nodes.filter((n) => n.is_leader).map((n) => n.node_id).sort((a, b) => a - b));
-
-  /** formatUptime renders seconds as `Xd Yh`, `Yh Zm` or `Zm`. */
-  function formatUptime(seconds: number): string {
-    const total = Math.max(0, Math.floor(seconds || 0));
-    const days = Math.floor(total / 86400);
-    const hours = Math.floor((total % 86400) / 3600);
-    const minutes = Math.floor((total % 3600) / 60);
-    if (days > 0) return `${days}d ${hours}h`;
-    if (hours > 0) return `${hours}h ${minutes}m`;
-    return `${minutes}m`;
+  /** members folds the per-shard peer lists into one entry per replica. */
+  function members(resp: ClusterPeersResponse | null): ClusterMember[] {
+    const byKey = new Map<string, ClusterMember>();
+    for (const shard of resp?.shards ?? []) {
+      for (const peer of shard.peers ?? []) {
+        const key = `${peer.replica_id}@${peer.address}`;
+        let m = byKey.get(key);
+        if (!m) {
+          m = { replica_id: peer.replica_id, address: peer.address, shards: [], leads: [] };
+          byKey.set(key, m);
+        }
+        m.shards.push(shard.shard_id);
+        if (peer.is_leader) m.leads.push(shard.shard_id);
+      }
+    }
+    const list = Array.from(byKey.values());
+    for (const m of list) {
+      m.shards.sort((a, b) => a - b);
+      m.leads.sort((a, b) => a - b);
+    }
+    return list.sort((a, b) => a.replica_id - b.replica_id || a.address.localeCompare(b.address));
   }
+
+  const nodes = $derived(members(result));
+  const leaderIDs = $derived(nodes.filter((n) => n.leads.length > 0).map((n) => n.replica_id));
 </script>
 
 <div class="p-6 space-y-6">
-  <PageHeader title="Nodes" subtitle="Raft cluster membership and which nodes lead a shard. Liveness, version and uptime are not measured by the daemon and show as not reported when absent." icon={HEADER_ICON} />
+  <PageHeader title="Nodes" subtitle="Raft cluster membership and which replicas lead a shard, as go-qrdb reports its peers." icon={HEADER_ICON} />
 
   {#if error}
     <div class="alert alert-error text-sm flex items-center justify-between" role="alert">
@@ -112,31 +128,29 @@
     </div>
   {:else if result}
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-      <StatCard label="Total" value={String(result.total_count)} icon={Server} />
-      <StatCard label="Shard leaders" value={String(leaderIDs.length)} description={leaderIDs.length > 0 ? `Nodes ${leaderIDs.join(', ')}` : 'No shard leader reported'} icon={Crown} />
+      <StatCard label="Total" value={String(nodes.length)} icon={Server} />
+      <StatCard label="Shard leaders" value={String(leaderIDs.length)} description={leaderIDs.length > 0 ? `Replicas ${leaderIDs.join(', ')}` : 'No shard leader reported'} icon={Crown} />
     </div>
 
     <DataTable
       columns={NODE_COLUMNS}
       rows={nodes}
-      rowKey={(node: ClusterNodeInfo) => node.node_id}
+      rowKey={(node: ClusterMember) => `${node.replica_id}@${node.address}`}
       ariaLabel="Cluster nodes"
       emptyTitle="No nodes reported"
     >
-      {#snippet row(node: ClusterNodeInfo)}
+      {#snippet row(node: ClusterMember)}
         <tr class="hover">
-          <td class="font-mono text-xs">{node.node_id}</td>
+          <td class="font-mono text-xs">{node.replica_id}</td>
           <td class="font-mono text-xs">{node.address}</td>
-          <td class="font-mono text-xs">{node.raft_address}</td>
+          <td class="font-mono text-xs">{node.shards.join(', ')}</td>
           <td>
-            {#if node.is_leader}
-              <span class="badge badge-primary badge-xs">Shard leader</span>
+            {#if node.leads.length > 0}
+              <span class="badge badge-primary badge-xs" title={`Leads shard ${node.leads.join(', ')}`}>Shard leader</span>
             {:else}
               <span class="text-xs text-base-content/60">Follower</span>
             {/if}
           </td>
-          <td class={node.version ? 'font-mono text-xs' : 'text-xs text-base-content/60'}>{node.version ? node.version : NOT_REPORTED}</td>
-          <td class={node.uptime_seconds > 0 ? 'text-xs' : 'text-xs text-base-content/60'}>{node.uptime_seconds > 0 ? formatUptime(node.uptime_seconds) : NOT_REPORTED}</td>
         </tr>
       {/snippet}
     </DataTable>

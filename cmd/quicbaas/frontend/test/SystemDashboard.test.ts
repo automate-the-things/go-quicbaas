@@ -548,10 +548,10 @@ describe('SystemDashboard — #85 overview dashboard sections', () => {
           }),
         );
       }
-      if (url.includes('/api/v1/cluster/status')) {
+      if (url.endsWith('/status')) {
         return Promise.resolve(
           new Response(
-            JSON.stringify({ node_id: 1, total_nodes: 1, shards: [], healthy: true, timestamp: new Date().toISOString() }),
+            JSON.stringify({ node_id: '1', raft_address: '127.0.0.1:7000', is_leader: true, leader_id: 1, shard_count: 0, is_draining: false, shards: [] }),
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           ),
         );

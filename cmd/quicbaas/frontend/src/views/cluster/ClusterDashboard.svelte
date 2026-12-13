@@ -14,10 +14,10 @@
 -->
 
 <!--
-  ClusterDashboard shows the current consensus mode, node identity, and shard
-  count from the /api/v1/cluster/status endpoint. In standalone mode (no Raft
-  peers configured) it surfaces the standalone badge so operators know the
-  node is running in single-node mode rather than in a degraded cluster.
+  ClusterDashboard shows the consensus mode, node identity and shard health
+  from go-qrdb's GET /status on this node. When every shard has this node as
+  its only member it surfaces the standalone badge so operators know the node
+  is running in single-node mode rather than in a degraded cluster.
 -->
 <script lang="ts">
   import PageHeader from '../../components/core/PageHeader.svelte';
@@ -26,33 +26,13 @@
   import StatCard from '../../components/core/StatCard.svelte';
   import { getSDKClient } from '../../stores/sdkClient.ts';
   import { Server, Network, HardDrive, CheckCircle, AlertTriangle } from 'lucide-svelte';
-  import { formatDateTime } from '../../lib/time.ts';
+  import type { ClusterShard, ClusterStatusResponse } from '@quicbaas/sdk';
 
-  // ---------------------------------------------------------------------------
-  // Wire shape returned by GET /api/v1/cluster/status
-  // ---------------------------------------------------------------------------
-
-  /** ShardStatus is one Raft shard as the status endpoint reports it. */
-  interface ShardStatus {
-    shard_id: number;
-    leader_id: number;
-    state: string;
-  }
-
-  interface ClusterStatusResponse {
-    node_id: number;
-    raft_address: string;
-    leader_id?: string;
-    total_nodes?: number;
-    shards?: ShardStatus[];
-    healthy: boolean;
-    timestamp: string;
-  }
-
-  const SHARD_COLUMNS: Column<ShardStatus>[] = [
+  const SHARD_COLUMNS: Column<ClusterShard>[] = [
     { key: 'shard_id', label: 'Shard', sortable: true },
     { key: 'leader_id', label: 'Leader', sortable: true },
-    { key: 'state', label: 'State', sortable: true },
+    { key: 'nodes', label: 'Members', sortable: false },
+    { key: 'health', label: 'Health', sortable: true },
   ];
 
   // ---------------------------------------------------------------------------
@@ -74,7 +54,7 @@
       // Use the authenticated SDK cluster client so the bearer token is
       // attached (a raw fetch omitted it and 401'd under default-deny authz).
       const client = await getSDKClient();
-      status = (await client.cluster.status()) as ClusterStatusResponse;
+      status = await client.cluster.status();
     } catch (e) {
       error = e instanceof Error ? e.message : 'Failed to load cluster status';
     } finally {
@@ -88,17 +68,26 @@
   // Derived display helpers
   // ---------------------------------------------------------------------------
 
-  function clusterMode(s: ClusterStatusResponse): string {
-    if (!s.shards || s.shards.length === 0) return 'standalone';
-    return 'raft';
+  /** memberCount is the number of members a shard reports. */
+  function memberCount(shard: ClusterShard): number {
+    return Object.keys(shard.nodes ?? {}).length;
   }
 
-  function shardCount(s: ClusterStatusResponse): number {
-    return s.shards?.length ?? 0;
-  }
-
+  /** nodeCount is the number of distinct member addresses across shards. */
   function nodeCount(s: ClusterStatusResponse): number {
-    return s.total_nodes ?? (s.node_id !== 0 ? 1 : 0);
+    const addrs = new Set<string>();
+    for (const shard of s.shards ?? []) {
+      for (const addr of Object.values(shard.nodes ?? {})) addrs.add(addr);
+    }
+    return addrs.size;
+  }
+
+  function clusterMode(s: ClusterStatusResponse): string {
+    return nodeCount(s) > 1 ? 'raft' : 'standalone';
+  }
+
+  function healthy(s: ClusterStatusResponse): boolean {
+    return (s.shards ?? []).every((shard) => shard.health === 'healthy');
   }
 </script>
 
@@ -126,7 +115,7 @@
         <span class="badge badge-success badge-sm">raft</span>
         <span class="text-sm text-base-content/60">Multi-node Raft consensus active.</span>
       {/if}
-      {#if status.healthy}
+      {#if healthy(status)}
         <CheckCircle class="h-4 w-4 text-success" aria-label="Cluster healthy" />
       {:else}
         <AlertTriangle class="h-4 w-4 text-warning" aria-label="Cluster not fully healthy" />
@@ -142,13 +131,13 @@
       />
       <StatCard
         label="Node ID"
-        value={status.node_id === 0 ? '—' : String(status.node_id)}
+        value={status.node_id === '' ? '—' : status.node_id}
         icon={Network}
         variant="primary"
       />
       <StatCard
         label="Shards"
-        value={String(shardCount(status))}
+        value={String(status.shard_count)}
         icon={HardDrive}
       />
     </div>
@@ -158,17 +147,18 @@
       <DataTable
         columns={SHARD_COLUMNS}
         rows={(status.shards ?? [])}
-        rowKey={(shard: ShardStatus) => shard.shard_id}
+        rowKey={(shard: ClusterShard) => shard.shard_id}
         ariaLabel="Raft shards"
         emptyTitle="No shards reported."
       >
-        {#snippet row(shard: ShardStatus)}
+        {#snippet row(shard: ClusterShard)}
           <tr class="hover">
             <td class="font-mono text-xs">{shard.shard_id}</td>
-            <td class="font-mono text-xs">{shard.leader_id}</td>
+            <td class="font-mono text-xs">{shard.leader_id === 0 ? '—' : shard.leader_id}</td>
+            <td class="font-mono text-xs">{memberCount(shard)}</td>
             <td>
-              <span class="badge badge-xs" class:badge-success={shard.state === 'healthy'} class:badge-warning={shard.state !== 'healthy'}>
-                {shard.state}
+              <span class="badge badge-xs" class:badge-success={shard.health === 'healthy'} class:badge-warning={shard.health !== 'healthy'}>
+                {shard.health}
               </span>
             </td>
           </tr>
@@ -179,13 +169,13 @@
         <div class="card-body py-4 gap-2">
           <p class="text-sm text-base-content/60">
             This node is running in <strong>standalone mode</strong>. Raft clustering is supported
-            but no peer nodes have been joined. To form a multi-node cluster, add nodes via
-            <code class="font-mono text-xs">POST /api/v1/cluster/nodes</code> or configure
+            but no peer nodes have been joined. To form a multi-node cluster, add members through
+            go-qrdb's <code class="font-mono text-xs">POST /membership/add</code> or configure
             peer addresses in the daemon configuration file.
           </p>
           <p class="text-sm text-base-content/40">
             Node count: {nodeCount(status)} &nbsp;&bull;&nbsp;
-            Timestamp: {formatDateTime(status.timestamp)}
+            Shards: {status.shard_count}
           </p>
         </div>
       </div>
