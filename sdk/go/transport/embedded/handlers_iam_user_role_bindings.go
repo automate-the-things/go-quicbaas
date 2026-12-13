@@ -42,6 +42,9 @@ func handleIAMUserListRoleBindings(ctx context.Context, svc service.QuicBaaS, re
 	if err != nil {
 		return nil, err
 	}
+	if tenantID, err = authorizeIAMUserRoleBindings(ctx, svc, method, tenantID, adminResourceUsers, adminActionRead); err != nil {
+		return nil, err
+	}
 	bindings, err := store.ListUserRoleBindings(ctx, tenantID, id)
 	if err != nil {
 		return nil, err
@@ -54,7 +57,7 @@ func handleIAMUserListRoleBindings(ctx context.Context, svc service.QuicBaaS, re
 
 // handleIAMUserAddRoleBinding serves quicbaas.IAM.User/AddRoleBinding.
 func handleIAMUserAddRoleBinding(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	store, tenantID, userID, binding, err := iamUserRoleBindingRequest(ctx, svc, req, "AddRoleBinding")
+	store, tenantID, userID, binding, err := iamUserRoleBindingRequest(ctx, svc, req, "AddRoleBinding", adminActionAssign)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +69,7 @@ func handleIAMUserAddRoleBinding(ctx context.Context, svc service.QuicBaaS, req 
 
 // handleIAMUserRemoveRoleBinding serves quicbaas.IAM.User/RemoveRoleBinding.
 func handleIAMUserRemoveRoleBinding(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
-	store, tenantID, userID, binding, err := iamUserRoleBindingRequest(ctx, svc, req, "RemoveRoleBinding")
+	store, tenantID, userID, binding, err := iamUserRoleBindingRequest(ctx, svc, req, "RemoveRoleBinding", adminActionUnassign)
 	if err != nil {
 		return nil, err
 	}
@@ -77,19 +80,35 @@ func handleIAMUserRemoveRoleBinding(ctx context.Context, svc service.QuicBaaS, r
 }
 
 // iamUserRoleBindingRequest reads TenantID, UserID, RoleID and the optional
-// BindingTenantID of an add or remove request. A binding may name only the
-// user's own tenant: a blank BindingTenantID resolves to TenantID, and any
-// other tenant is refused with a forbidden *tenantctx.CrossTenantError before
-// the store is called.
-func iamUserRoleBindingRequest(ctx context.Context, svc service.QuicBaaS, req interface{}, method string) (*iam.IdentityStore, string, uint64, qrdbsdk.RoleBinding, error) {
+// BindingTenantID of an add or remove request and authorizes it: a
+// tenant-scoped subject may only name its own tenant as the user's, and a
+// bound subject needs roles:action there. The binding tenant is passed
+// through as asked (blank is the user's tenant): whether the user may hold a
+// binding in another tenant is go-qrdb's rule at the store.
+func iamUserRoleBindingRequest(ctx context.Context, svc service.QuicBaaS, req interface{}, method, action string) (*iam.IdentityStore, string, uint64, qrdbsdk.RoleBinding, error) {
 	store, tenantID, userID, roleID, err := iamUserRoleRequest(ctx, svc, req, method)
 	if err != nil {
 		return nil, "", 0, qrdbsdk.RoleBinding{}, err
 	}
-	requested, _ := iamRequestField(req, "BindingTenantID")
-	bindingTenant, err := tenantctx.Target(tenantctx.WithTenant(ctx, tenantID), iamUserService+"/"+method, requested)
-	if err != nil {
+	if tenantID, err = authorizeIAMUserRoleBindings(ctx, svc, method, tenantID, adminResourceRoles, action); err != nil {
 		return nil, "", 0, qrdbsdk.RoleBinding{}, err
 	}
+	bindingTenant, _ := iamRequestField(req, "BindingTenantID")
 	return store, tenantID, userID, qrdbsdk.RoleBinding{RoleID: roleID, TenantID: bindingTenant}, nil
+}
+
+// authorizeIAMUserRoleBindings authorizes a role-binding call on a user of
+// tenantID. A tenant-scoped subject naming another tenant is refused, and a
+// bound subject must hold resource:action in the user's tenant. An unbound
+// context is the host process itself, as for every embedded IAM handler.
+// It returns the tenant to act in.
+func authorizeIAMUserRoleBindings(ctx context.Context, svc service.QuicBaaS, method, tenantID, resource, action string) (string, error) {
+	tenant, err := requireSubjectTenant(ctx, method, tenantID)
+	if err != nil {
+		return "", err
+	}
+	if err := requireSubjectPermission(tenantctx.WithTenant(ctx, tenant), svc, iamUserService, method, resource, action); err != nil {
+		return "", err
+	}
+	return tenant, nil
 }

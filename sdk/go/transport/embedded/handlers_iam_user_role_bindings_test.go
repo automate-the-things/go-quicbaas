@@ -22,7 +22,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
@@ -117,33 +119,104 @@ func TestEmbeddedIAMUserRoleBinding_UnknownRole(t *testing.T) {
 	assert.Empty(t, bindings)
 }
 
-func TestEmbeddedIAMUserRoleBinding_CrossTenantRefused(t *testing.T) {
-	client, store, svc := newRoleBindingClient(t)
+func TestEmbeddedIAMUserRoleBinding_BindingTenantPassedThrough(t *testing.T) {
+	client, store, _ := newRoleBindingClient(t)
 	ctx := context.Background()
 	userID := createTestUser(t, store, iam.LifecycleActive)
-	role, err := store.CreateRole(ctx, "t-1", iam.CreateRoleOptions{Name: "auditor"})
+	role, err := store.CreateRole(ctx, "t-2", iam.CreateRoleOptions{Name: "auditor"})
 	require.NoError(t, err)
 
-	err = client.Add(ctx, "t-1", userID, iamsdk.RoleBinding{RoleID: role.ID, TenantID: "t-2"})
-	var cross *tenantctx.CrossTenantError
-	assert.True(t, errors.As(err, &cross), "a binding in another tenant must be refused, got %v", err)
+	require.NoError(t, client.Add(ctx, "t-1", userID, iamsdk.RoleBinding{RoleID: role.ID, TenantID: "t-2"}),
+		"the binding tenant is go-qrdb's rule, not the transport's")
 	bindings, err := client.List(ctx, "t-1", userID)
 	require.NoError(t, err)
-	assert.Empty(t, bindings, "a refused binding must not be written")
+	require.Len(t, bindings, 1)
+	assert.Equal(t, "t-2", bindings[0].TenantID)
 
-	require.NoError(t, client.Add(ctx, "t-1", userID, iamsdk.RoleBinding{RoleID: role.ID}))
-	err = client.Remove(ctx, "t-1", userID, iamsdk.RoleBinding{RoleID: role.ID, TenantID: "t-2"})
-	cross = nil
-	assert.True(t, errors.As(err, &cross), "removing a binding in another tenant must be refused, got %v", err)
+	require.NoError(t, client.Remove(ctx, "t-1", userID, iamsdk.RoleBinding{RoleID: role.ID, TenantID: "t-2"}))
 	bindings, err = client.List(ctx, "t-1", userID)
 	require.NoError(t, err)
-	assert.Len(t, bindings, 1, "a refused remove must leave the binding")
+	assert.Empty(t, bindings)
+}
 
-	_, err = handleIAMUserAddRoleBinding(ctx, svc, &roleBindingTestRequest{
-		TenantID: "t-1", UserID: userID, RoleID: role.ID, BindingTenantID: "t-2",
-	})
-	cross = nil
-	assert.True(t, errors.As(err, &cross), "the handler must refuse another tenant, got %v", err)
+// roleBindingAuthorizer grants users:read, roles:assign and roles:unassign
+// to the subjects it names, in their own tenant only, and every other
+// permission to everyone.
+type roleBindingAuthorizer struct {
+	granted map[string]bool
+}
+
+func (a roleBindingAuthorizer) Authorize(ctx context.Context, subject *iam.Subject, resource, action string) error {
+	guarded := (resource == adminResourceUsers && action == adminActionRead) ||
+		(resource == adminResourceRoles && (action == adminActionAssign || action == adminActionUnassign))
+	if !guarded {
+		return nil
+	}
+	if tenant, ok := tenantctx.Lookup(ctx); !a.granted[subject.ID] || !ok || tenant != subject.TenantID {
+		return errors.New(resource + ":" + action + " not granted")
+	}
+	return nil
+}
+
+// TestEmbeddedIAMUserRoleBinding_SubjectAuthorization proves a bound
+// subject needs users:read to list and roles:assign / roles:unassign to add
+// and remove, in the user's tenant, and that a refused write leaves the
+// stored bindings unchanged.
+func TestEmbeddedIAMUserRoleBinding_SubjectAuthorization(t *testing.T) {
+	base, store := newIAMTestService()
+	svc := &mockQuicBaaSForIAMWithPolicy{
+		mockQuicBaaSForIAM: base,
+		policy: iam.NewPolicyEngine(iam.PolicyEngineOptions{
+			RBACAuthorizer: roleBindingAuthorizer{granted: map[string]bool{"admin": true}},
+		}),
+	}
+	ctx := context.Background()
+	userID := createTestUser(t, store, iam.LifecycleActive)
+	id, err := strconv.ParseUint(userID, 10, 64)
+	require.NoError(t, err)
+	kept, err := store.CreateRole(ctx, "t-1", iam.CreateRoleOptions{Name: "kept"})
+	require.NoError(t, err)
+	extra, err := store.CreateRole(ctx, "t-1", iam.CreateRoleOptions{Name: "extra"})
+	require.NoError(t, err)
+	require.NoError(t, store.AddUserRoleBinding(ctx, "t-1", id, iamsdk.RoleBinding{RoleID: kept.ID}))
+
+	bound := func(subjectID, tenant string) context.Context {
+		return auth.SubjectIntoContext(ctx, interfaces.Subject{ID: subjectID, TenantID: tenant})
+	}
+	stored := func() []iamsdk.RoleBinding {
+		b, err := store.ListUserRoleBindings(ctx, "t-1", id)
+		require.NoError(t, err)
+		return b
+	}
+	before := stored()
+	denied := func(t *testing.T, err error) {
+		t.Helper()
+		var pd *PermissionDeniedError
+		require.True(t, errors.As(err, &pd), "expected *PermissionDeniedError, got %T: %v", err, err)
+		assert.Equal(t, before, stored(), "a refused call must leave the bindings unchanged")
+	}
+	for _, callerCtx := range map[string]context.Context{
+		"ungranted subject":         bound("plain", "t-1"),
+		"subject of another tenant": bound("admin", "t-2"),
+	} {
+		_, err := handleIAMUserListRoleBindings(callerCtx, svc, &roleBindingTestRequest{TenantID: "t-1", UserID: userID})
+		denied(t, err)
+		_, err = handleIAMUserAddRoleBinding(callerCtx, svc, &roleBindingTestRequest{TenantID: "t-1", UserID: userID, RoleID: extra.ID})
+		denied(t, err)
+		_, err = handleIAMUserRemoveRoleBinding(callerCtx, svc, &roleBindingTestRequest{TenantID: "t-1", UserID: userID, RoleID: kept.ID})
+		denied(t, err)
+	}
+
+	admin := bound("admin", "t-1")
+	_, err = handleIAMUserListRoleBindings(admin, svc, &roleBindingTestRequest{TenantID: "t-1", UserID: userID})
+	require.NoError(t, err)
+	_, err = handleIAMUserAddRoleBinding(admin, svc, &roleBindingTestRequest{TenantID: "t-1", UserID: userID, RoleID: extra.ID})
+	require.NoError(t, err)
+	_, err = handleIAMUserRemoveRoleBinding(admin, svc, &roleBindingTestRequest{TenantID: "t-1", UserID: userID, RoleID: kept.ID})
+	require.NoError(t, err)
+	after := stored()
+	require.Len(t, after, 1)
+	assert.Equal(t, extra.ID, after[0].RoleID)
 }
 
 func TestEmbeddedIAMUserRoleBinding_BadUserID(t *testing.T) {
