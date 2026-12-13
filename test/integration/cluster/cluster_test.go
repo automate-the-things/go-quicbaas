@@ -17,7 +17,7 @@
 package cluster
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -132,34 +132,26 @@ func TestRaftLeaderElection(t *testing.T) {
 		return
 	}
 
-	nodes := getNodeURLs()
-	client := newTenantOperatorRESTClient(t, 10*time.Second)
+	endpoints := helpers.GetClusterEndpoints()
 
 	var leaderFound bool
 	var leaderID string
 
-	for i, nodeURL := range nodes {
-		resp, err := client.Get(nodeURL + "/api/v1/cluster/status")
+	// Membership reads go through go-qrdb's membership service, as the
+	// tenant operator, whose Operator role holds admin:status.
+	for i, endpoint := range endpoints {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		view, err := helpers.ShardView(ctx, helpers.OperatorClient(t, endpoint), 1)
+		cancel()
 		if err != nil {
-			t.Logf("Warning: Failed to get cluster status from node %d: %v", i+1, err)
-			continue
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
+			t.Logf("Warning: Failed to read shard membership from node %d: %v", i+1, err)
 			continue
 		}
 
-		var status map[string]interface{}
-		if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
-			t.Logf("Warning: Failed to decode cluster status from node %d: %v", i+1, err)
-			continue
-		}
-
-		if lid, ok := status["leader_id"].(string); ok && lid != "" {
+		if view.LeaderID != "" {
 			leaderFound = true
-			leaderID = lid
-			t.Logf("Raft leader elected: node %s (reported by node %d)", leaderID, i+1)
+			leaderID = view.LeaderID
+			t.Logf("Raft leader elected: replica %s (reported by node %d)", leaderID, i+1)
 			break
 		}
 	}
@@ -179,38 +171,26 @@ func TestClusterMembership(t *testing.T) {
 		return
 	}
 
-	nodes := getNodeURLs()
-	expectedMembers := len(nodes)
-	client := newTenantOperatorRESTClient(t, 10*time.Second)
+	endpoints := helpers.GetClusterEndpoints()
+	expectedMembers := len(endpoints)
 
-	// Try to get cluster membership from each node
-	for i, nodeURL := range nodes {
-		resp, err := client.Get(nodeURL + "/api/v1/cluster/status")
+	// Try to read shard 1's membership from each node
+	for i, endpoint := range endpoints {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		view, err := helpers.ShardView(ctx, helpers.OperatorClient(t, endpoint), 1)
+		cancel()
 		if err != nil {
-			t.Logf("Warning: Failed to get cluster status from node %d: %v", i+1, err)
-			continue
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
+			t.Logf("Warning: Failed to read shard membership from node %d: %v", i+1, err)
 			continue
 		}
 
-		var status map[string]interface{}
-		if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
-			t.Logf("Warning: Failed to decode cluster status from node %d: %v", i+1, err)
-			continue
-		}
-
-		if members, ok := status["members"].([]interface{}); ok {
-			memberCount := len(members)
-			if memberCount < expectedMembers {
-				t.Errorf("Incomplete cluster membership: expected %d members, got %d (from node %d)",
-					expectedMembers, memberCount, i+1)
-			} else {
-				t.Logf("Cluster membership verified: %d members (from node %d)", memberCount, i+1)
-				return // Success
-			}
+		memberCount := len(view.Members)
+		if memberCount < expectedMembers {
+			t.Errorf("Incomplete cluster membership: expected %d members, got %d (from node %d)",
+				expectedMembers, memberCount, i+1)
+		} else {
+			t.Logf("Cluster membership verified: %d members (from node %d)", memberCount, i+1)
+			return // Success
 		}
 	}
 

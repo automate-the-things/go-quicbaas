@@ -163,34 +163,21 @@ func TestE2ELeaderElection(t *testing.T) {
 	nodes := getNodeURLs()
 	waitForQuorumReady(t, nodes)
 
-	// Check cluster status to verify leader
-	statusURL := fmt.Sprintf("%s/api/v1/cluster/status", nodes[0])
-	resp, err := e2eHTTPClient.Get(statusURL)
+	// Read shard 1's membership through go-qrdb's membership service: a
+	// running Raft cluster has members and a leader among them.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	view, err := helpers.ShardView(ctx, helpers.OperatorClient(t, helpers.GetClusterEndpoints()[0]), 1)
 	if err != nil {
-		t.Fatalf("Failed to get cluster status: %v", err)
+		t.Fatalf("Failed to read shard membership: %v", err)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("Cluster status failed with status %d: %s", resp.StatusCode, string(body))
+	if len(view.Members) == 0 {
+		t.Fatal("No members found in shard membership")
 	}
-
-	var statusResp map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&statusResp); err != nil {
-		t.Fatalf("Failed to decode cluster status: %v", err)
+	if view.LeaderID == "" {
+		t.Fatal("Shard membership reports no leader")
 	}
-
-	// Verify we have members/nodes
-	if members, ok := statusResp["members"].([]interface{}); ok && len(members) > 0 {
-		t.Logf("SUCCESS: Cluster has %d members", len(members))
-	} else if totalNodes, ok := statusResp["total_nodes"].(float64); ok && totalNodes > 0 {
-		t.Logf("SUCCESS: Cluster has %d nodes", int(totalNodes))
-	} else if shards, ok := statusResp["shards"].([]interface{}); ok && len(shards) > 0 {
-		t.Logf("SUCCESS: Cluster has %d shards (node is active)", len(shards))
-	} else {
-		t.Error("No nodes found in cluster status")
-	}
+	t.Logf("SUCCESS: Shard has %d members, leader %s", len(view.Members), view.LeaderID)
 }
 
 // TestE2EHealthChecks validates health check endpoints

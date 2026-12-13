@@ -37,13 +37,10 @@ import (
 var systemAdminRPCs = map[string]struct{}{}
 
 // systemAdminRoutes is systemAdminRPCs for REST: the method and the first
-// four path segments of each route the system admin calls.
-var systemAdminRoutes = map[string]struct{}{
-	http.MethodPost + " /api/v1/cluster/nodes":     {},
-	http.MethodDelete + " /api/v1/cluster/nodes":   {},
-	http.MethodPost + " /api/v1/cluster/shards":    {},
-	http.MethodPost + " /api/v1/cluster/rebalance": {},
-}
+// four path segments of each route the system admin calls. The routes that
+// needed it (add and remove node, create shard, rebalance) went with
+// QuicBaaS's own cluster service, so the set is empty.
+var systemAdminRoutes = map[string]struct{}{}
 
 // routeDepth is the number of path segments that name a cluster route.
 const routeDepth = 4
