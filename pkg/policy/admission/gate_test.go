@@ -44,7 +44,7 @@ func TestGate_AsksForTheProjectsAdmissionDocument(t *testing.T) {
 		t.Fatalf("allowed: %v", err)
 	}
 	req, ok := docs.input.(Request)
-	if docs.tenant != "acme" || docs.kind != policy.KindAdmission || docs.name != "proj-1" || !ok || req.Task != task || req.ProjectID != "proj-1" {
+	if docs.tenant != "acme" || docs.kind != policy.KindIntake || docs.name != "proj-1" || !ok || req.Task != task || req.ProjectID != "proj-1" {
 		t.Errorf("asked tenant=%q kind=%q name=%q input=%+v", docs.tenant, docs.kind, docs.name, docs.input)
 	}
 }

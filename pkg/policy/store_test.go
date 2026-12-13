@@ -280,7 +280,6 @@ func TestStoreAbsentIsNotFound(t *testing.T) {
 	}
 }
 
-
 // TestStoreEqualVersionOnlyForIdenticalContents pins that the version rises
 // with every change: an equal-version retry of identical contents succeeds
 // and an equal version with changed contents is stale.

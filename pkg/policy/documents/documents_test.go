@@ -91,7 +91,7 @@ func newService(t *testing.T, keys KeyProvisioner) *Service {
 }
 
 func admission(version uint64) policy.Document {
-	return policy.Document{Kind: policy.KindAdmission, Name: "default", Version: version, Spec: json.RawMessage(`{"intake":"open"}`)}
+	return policy.Document{Kind: policy.KindIntake, Name: "default", Version: version, Spec: json.RawMessage(`{"intake":"open"}`)}
 }
 
 func TestNewRefusesNil(t *testing.T) {
@@ -138,18 +138,18 @@ func TestPutThenGetRoundTrip(t *testing.T) {
 	if len(keys.calls) != 1 || keys.calls[0] != "acme" {
 		t.Fatalf("EnsureKey calls = %v, want [acme]", keys.calls)
 	}
-	got, err := svc.Get(ctx, "acme", policy.KindAdmission, "default")
+	got, err := svc.Get(ctx, "acme", policy.KindIntake, "default")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if got.Tenant != "acme" || got.Version != 1 || got.Kind != policy.KindAdmission || got.Name != "default" {
+	if got.Tenant != "acme" || got.Version != 1 || got.Kind != policy.KindIntake || got.Name != "default" {
 		t.Fatalf("Get = %+v", got)
 	}
 	var spec bytes.Buffer
 	if err := json.Compact(&spec, got.Spec); err != nil || spec.String() != `{"intake":"open"}` {
 		t.Fatalf("Get spec = %s (%v)", got.Spec, err)
 	}
-	if _, err := svc.Get(ctx, "other", policy.KindAdmission, "default"); !errors.Is(err, policy.ErrNotFound) {
+	if _, err := svc.Get(ctx, "other", policy.KindIntake, "default"); !errors.Is(err, policy.ErrNotFound) {
 		t.Fatalf("other tenant Get = %v, want ErrNotFound", err)
 	}
 }
@@ -168,7 +168,7 @@ func TestPutAndGetRefusals(t *testing.T) {
 		{name: "tenant required", tenant: "", doc: admission(1), want: policy.ErrTenantRequired},
 		{name: "iam kind", tenant: "acme", doc: policy.Document{Kind: "iam", Name: "x", Version: 1, Spec: json.RawMessage(`{}`)}, want: policy.ErrIAMKind},
 		{name: "unknown kind", tenant: "acme", doc: policy.Document{Kind: "no-such-kind", Name: "x", Version: 1, Spec: json.RawMessage(`{}`)}, want: policy.ErrUnknownKind},
-		{name: "invalid spec", tenant: "acme", doc: policy.Document{Kind: policy.KindAdmission, Name: "x", Version: 1, Spec: json.RawMessage(`{"bogus":1}`)}, want: policy.ErrInvalidSpec},
+		{name: "invalid spec", tenant: "acme", doc: policy.Document{Kind: policy.KindIntake, Name: "x", Version: 1, Spec: json.RawMessage(`{"bogus":1}`)}, want: policy.ErrInvalidSpec},
 		{name: "stale version", tenant: "acme", doc: admission(1), seed: func() *policy.Document { d := admission(2); return &d }(), want: policy.ErrStaleVersion},
 		{name: "ensure key error unchanged", tenant: "acme", doc: admission(1), keysErr: errEnsure, want: errEnsure},
 	}
@@ -210,8 +210,8 @@ func TestGetRefusals(t *testing.T) {
 		kind   policy.Kind
 		want   error
 	}{
-		{"not found", "acme", policy.KindAdmission, policy.ErrNotFound},
-		{"tenant required", "", policy.KindAdmission, policy.ErrTenantRequired},
+		{"not found", "acme", policy.KindIntake, policy.ErrNotFound},
+		{"tenant required", "", policy.KindIntake, policy.ErrTenantRequired},
 		{"iam kind", "acme", "iam", policy.ErrIAMKind},
 	}
 	for _, tc := range cases {

@@ -22,7 +22,7 @@ import "testing"
 func TestPolicyDocuments_PutGetAcrossTransports(t *testing.T) {
 	RunForAllTransports(t, "PolicyDocumentsPutGet", func(t *testing.T, runner *TestRunner) {
 		name := UniqueKey("policy-doc")
-		runner.RunAndAssert(PolicyPutCommand("admission", name, 1, `{"intake":"open"}`))
-		runner.RunAndAssert(PolicyGetCommand("admission", name, `"intake"`, `"open"`))
+		runner.RunAndAssert(PolicyPutCommand("intake", name, 1, `{"intake":"open"}`))
+		runner.RunAndAssert(PolicyGetCommand("intake", name, `"intake"`, `"open"`))
 	})
 }

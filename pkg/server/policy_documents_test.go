@@ -19,6 +19,7 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -168,9 +169,9 @@ func TestPolicyDocuments_NilKMSManagerUnavailable(t *testing.T) {
 	s := &Server{}
 	svc := s.policyDocuments()
 	ctx := tenantctx.WithTenant(context.Background(), "acme")
-	_, err := svc.Put(ctx, "acme", policy.Document{Kind: policy.KindAdmission, Name: "default", Version: 1, Spec: json.RawMessage(`{"intake":"open"}`)})
+	_, err := svc.Put(ctx, "acme", policy.Document{Kind: policy.KindIntake, Name: "default", Version: 1, Spec: json.RawMessage(`{"intake":"open"}`)})
 	assert.ErrorIs(t, err, documents.ErrUnavailable)
-	_, err = svc.Get(ctx, "acme", policy.KindAdmission, "default")
+	_, err = svc.Get(ctx, "acme", policy.KindIntake, "default")
 	assert.ErrorIs(t, err, documents.ErrUnavailable)
 	assert.Nil(t, s.policyDocs.Load(), "nothing is cached without a key manager")
 }
@@ -214,7 +215,7 @@ func TestPolicyDocuments_AttachSetsServiceOnFacade(t *testing.T) {
 // evaluator reads a server without the document service as holding no
 // document, so intake falls back to the Go default rather than refusing.
 func TestPolicyEvaluator_UnavailableServiceRefuses(t *testing.T) {
-	_, err := policyEvaluator{s: &Server{}}.Evaluate(context.Background(), "acme", policy.KindAdmission, "proj-1", nil)
+	_, err := policyEvaluator{s: &Server{}}.Evaluate(context.Background(), "acme", policy.KindIntake, "proj-1", nil)
 	if !errors.Is(err, documents.ErrUnavailable) {
 		t.Fatalf("err = %v, want documents.ErrUnavailable", err)
 	}
@@ -235,17 +236,25 @@ func TestPolicyEvaluator_UnavailableServiceRefusesIntake(t *testing.T) {
 	}
 }
 
-// TestPolicyEvaluator_KMSDisabledAdmitsByGoDefault: a node whose configuration
-// disables KMS can hold no signed document, so intake is decided by the Go
-// default rather than refused.
+// oneStoreResolver answers the same in-memory store for every tenant.
+type oneStoreResolver struct{ kv qrdbsdk.KVStore }
+
+func (r oneStoreResolver) Resolve(context.Context, string) (qrdbsdk.KVStore, error) {
+	return r.kv, nil
+}
+
+// TestPolicyEvaluator_KMSDisabledAdmitsByGoDefault: on a node whose
+// configuration disables KMS, a project whose store holds no document is
+// decided by the Go default.
 func TestPolicyEvaluator_KMSDisabledAdmitsByGoDefault(t *testing.T) {
 	s := &Server{config: &config.Config{}}
 	s.config.KMS.Enabled = false
-	_, err := policyEvaluator{s: s}.Evaluate(context.Background(), "acme", policy.KindAdmission, "proj-1", nil)
+	eval := policyEvaluator{s: s, stores: oneStoreResolver{kv: qrdbsdk.NewMemoryKVStore()}}
+	_, err := eval.Evaluate(context.Background(), "acme", policy.KindIntake, "proj-1", nil)
 	if !errors.Is(err, policy.ErrNotFound) {
 		t.Fatalf("err = %v, want policy.ErrNotFound", err)
 	}
-	gate := admission.Gate{Docs: policyEvaluator{s: s}}
+	gate := admission.Gate{Docs: eval}
 	project := &orchestration.Project{ID: "proj-1", TenantID: "acme"}
 	task := &orchestration.Task{ID: "t1"}
 	want := orchestration.AdmitIntake(project, nil, task)
@@ -255,13 +264,44 @@ func TestPolicyEvaluator_KMSDisabledAdmitsByGoDefault(t *testing.T) {
 	}
 }
 
+// TestPolicyEvaluator_KMSDisabledRefusesStoredDocument: a document stored by
+// a peer, or before KMS was disabled, cannot be verified on this node, so
+// intake for an open project is refused rather than admitted by default.
+func TestPolicyEvaluator_KMSDisabledRefusesStoredDocument(t *testing.T) {
+	s := &Server{config: &config.Config{}}
+	s.config.KMS.Enabled = false
+	kv := qrdbsdk.NewMemoryKVStore()
+	require.NoError(t, kv.Put(context.Background(), "policy/intake/proj-1", []byte(`{"document":{}}`)))
+	eval := policyEvaluator{s: s, stores: oneStoreResolver{kv: kv}}
+	_, err := eval.Evaluate(context.Background(), "acme", policy.KindIntake, "proj-1", nil)
+	if !errors.Is(err, documents.ErrUnavailable) || errors.Is(err, policy.ErrNotFound) {
+		t.Fatalf("err = %v, want documents.ErrUnavailable only", err)
+	}
+	gate := admission.Gate{Docs: eval}
+	project := &orchestration.Project{ID: "proj-1", TenantID: "acme"}
+	if err := gate.AdmitIntake(context.Background(), "acme", "proj-1", project, nil, &orchestration.Task{ID: "t1"}); err == nil {
+		t.Fatal("AdmitIntake admitted an open project whose stored policy cannot be verified")
+	}
+}
+
+// TestPolicyEvaluator_KMSDisabledWithoutStoreRefuses: absence cannot be
+// confirmed without the tenant store, so intake refuses.
+func TestPolicyEvaluator_KMSDisabledWithoutStoreRefuses(t *testing.T) {
+	s := &Server{config: &config.Config{}}
+	s.config.KMS.Enabled = false
+	_, err := policyEvaluator{s: s}.Evaluate(context.Background(), "acme", policy.KindIntake, "proj-1", nil)
+	if !errors.Is(err, documents.ErrUnavailable) || errors.Is(err, policy.ErrNotFound) {
+		t.Fatalf("err = %v, want documents.ErrUnavailable only", err)
+	}
+}
+
 // TestPolicyEvaluator_KMSEnabledWithoutManagerRefuses: KMS is configured but
 // the key manager is not up, so the document service is unavailable and
 // intake refuses.
 func TestPolicyEvaluator_KMSEnabledWithoutManagerRefuses(t *testing.T) {
 	s := &Server{config: &config.Config{}}
 	s.config.KMS.Enabled = true
-	_, err := policyEvaluator{s: s}.Evaluate(context.Background(), "acme", policy.KindAdmission, "proj-1", nil)
+	_, err := policyEvaluator{s: s}.Evaluate(context.Background(), "acme", policy.KindIntake, "proj-1", nil)
 	if !errors.Is(err, documents.ErrUnavailable) || errors.Is(err, policy.ErrNotFound) {
 		t.Fatalf("err = %v, want documents.ErrUnavailable only", err)
 	}

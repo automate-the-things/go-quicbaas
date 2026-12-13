@@ -38,7 +38,7 @@ func TestEvaluate_AdmissionGateDecidesFromSignedDocument(t *testing.T) {
 		t.Fatalf("no document: %v, want the Go default to admit", err)
 	}
 
-	closed := policy.Document{Kind: policy.KindAdmission, Name: "proj-1", Version: 1, Spec: json.RawMessage(`{"intake":"closed"}`)}
+	closed := policy.Document{Kind: policy.KindIntake, Name: "proj-1", Version: 1, Spec: json.RawMessage(`{"intake":"closed"}`)}
 	if _, err := svc.Put(ctx, "acme", closed); err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestEvaluate_AdmissionGateDecidesFromSignedDocument(t *testing.T) {
 		t.Fatalf("closed intake: %v, want a RefusedError that is ErrProjectParked", err)
 	}
 
-	decision, err := svc.Evaluate(ctx, "acme", policy.KindAdmission, "other", admissionpolicy.Request{TenantID: "acme", ProjectID: "other"})
+	decision, err := svc.Evaluate(ctx, "acme", policy.KindIntake, "other", admissionpolicy.Request{TenantID: "acme", ProjectID: "other"})
 	if !errors.Is(err, policy.ErrNotFound) || decision.Allow {
 		t.Errorf("absent document: %+v, %v, want ErrNotFound", decision, err)
 	}

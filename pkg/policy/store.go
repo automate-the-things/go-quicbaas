@@ -253,3 +253,28 @@ func kvGet(ctx context.Context, kv qrdbsdk.KVStore, key string) ([]byte, bool, e
 func storeKey(kind Kind, name string) string {
 	return storeKeyspace + string(kind) + "/" + name
 }
+
+// Present reports whether tenant's store holds a document kind/name, without
+// verifying it. It serves a node that cannot verify documents (no key
+// manager): absence there is still decided by the store, and a present
+// document the node cannot verify must refuse, never read as absent.
+func Present(ctx context.Context, resolver qrdbsdk.TenantStoreResolver, tenant string, kind Kind, name string) (bool, error) {
+	if resolver == nil {
+		return false, ErrNoResolver
+	}
+	if tenant == "" {
+		return false, ErrTenantRequired
+	}
+	if err := checkName(kind, name); err != nil {
+		return false, err
+	}
+	kv, err := resolver.Resolve(ctx, tenant)
+	if err != nil {
+		return false, fmt.Errorf("policy: resolve store for %q: %w", tenant, err)
+	}
+	_, found, err := kvGet(ctx, kv, storeKey(kind, name))
+	if err != nil {
+		return false, fmt.Errorf("policy: read %s/%s: %w", kind, name, err)
+	}
+	return found, nil
+}

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/crypto"
@@ -107,13 +108,30 @@ func (p policyDocumentsProxy) Get(ctx context.Context, tenant string, kind polic
 // through the document service, built on first use. While the service is
 // unavailable, Evaluate answers an error wrapping documents.ErrUnavailable, so
 // the intake gate refuses rather than admitting by the Go default. A node
-// whose configuration disables KMS can hold no signed document (Put needs a
-// key manager), so every input is decided as having none: policy.ErrNotFound.
-type policyEvaluator struct{ s *Server }
+// whose configuration disables KMS cannot verify a document, but one may
+// still be stored (written by a peer or before a configuration change): the
+// store is read, and only a confirmed absence is policy.ErrNotFound; a
+// present document refuses with documents.ErrUnavailable.
+type policyEvaluator struct {
+	s *Server
+	// stores overrides the server's tenant store resolver (tests).
+	stores qrdbsdk.TenantStoreResolver
+}
 
 func (p policyEvaluator) Evaluate(ctx context.Context, tenant string, kind policy.Kind, name string, input any) (policy.Decision, error) {
 	if p.s.config != nil && !p.s.config.KMS.Enabled {
-		return policy.Decision{}, fmt.Errorf("%w: %s/%s: KMS is disabled, so no signed policy document exists", policy.ErrNotFound, kind, name)
+		stores := p.stores
+		if stores == nil {
+			stores = p.s.liveTenantStoreResolver()
+		}
+		present, err := policy.Present(ctx, stores, tenant, kind, name)
+		if err != nil {
+			return policy.Decision{}, fmt.Errorf("%w: policy document %s/%s: %w", documents.ErrUnavailable, kind, name, err)
+		}
+		if !present {
+			return policy.Decision{}, fmt.Errorf("%w: %s/%s", policy.ErrNotFound, kind, name)
+		}
+		return policy.Decision{}, fmt.Errorf("%w: a signed policy document %s/%s is stored, but KMS is disabled on this node, so it cannot be verified", documents.ErrUnavailable, kind, name)
 	}
 	svc, err := p.s.policyDocumentService()
 	if err != nil {
