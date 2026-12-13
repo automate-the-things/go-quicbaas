@@ -269,7 +269,7 @@ func (p *tenantProvisioner) dependencies(mode service.IAMTenantAdminEnrollment, 
 		return qrdbsdk.BootstrapDependencies{}, provisionSeamUnavailable("identity store")
 	}
 
-	roles := qrdbadapter.WrapRole(p.identity)
+	roles := wrapSystemRoles(p.identity)
 	deps := qrdbsdk.BootstrapDependencies{
 		Tenants: qrdbadapter.WrapTenant(p.tenants),
 		Roles:   roles,

@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	qrdbperm "github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -68,12 +69,29 @@ func nodeServiceContext(node *qrdbnode.Node) serviceContextFunc {
 
 // serviceRoleClient runs every call of the wrapped RoleClient as the
 // service principal.
+//
+// System role work (see isSystemRoleWork) does not run as the service
+// principal: when the node has an in-process role service, it runs there
+// with no principal, which is go-qrdb's path for system work.
 type serviceRoleClient struct {
-	inner transport.RoleClient
-	bind  serviceContextFunc
+	inner  transport.RoleClient
+	bind   serviceContextFunc
+	system systemRoleServiceFunc
 }
 
 func (c *serviceRoleClient) CreateRole(ctx context.Context, req *transport.CreateRoleRequest) (*transport.Role, error) {
+	if svc := c.systemRoleService(ctx); svc != nil && req != nil {
+		rl, err := svc.CreateRole(ctx, &role.CreateRoleRequest{
+			ID:          req.ID,
+			Name:        req.Name,
+			TenantID:    req.TenantID,
+			Permissions: servicePermissions(req.Permissions),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return roleFromService(rl), nil
+	}
 	ctx, err := c.bind(ctx)
 	if err != nil {
 		return nil, err
@@ -82,6 +100,13 @@ func (c *serviceRoleClient) CreateRole(ctx context.Context, req *transport.Creat
 }
 
 func (c *serviceRoleClient) GetRole(ctx context.Context, id string) (*transport.Role, error) {
+	if svc := c.systemRoleService(ctx); svc != nil {
+		rl, err := svc.GetRole(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return roleFromService(rl), nil
+	}
 	ctx, err := c.bind(ctx)
 	if err != nil {
 		return nil, err
@@ -90,6 +115,13 @@ func (c *serviceRoleClient) GetRole(ctx context.Context, id string) (*transport.
 }
 
 func (c *serviceRoleClient) GetRoleByName(ctx context.Context, req *transport.GetRoleByNameRequest) (*transport.Role, error) {
+	if svc := c.systemRoleService(ctx); svc != nil && req != nil {
+		rl, err := svc.GetRoleByName(ctx, req.TenantID, req.Name)
+		if err != nil {
+			return nil, err
+		}
+		return roleFromService(rl), nil
+	}
 	ctx, err := c.bind(ctx)
 	if err != nil {
 		return nil, err
@@ -98,6 +130,17 @@ func (c *serviceRoleClient) GetRoleByName(ctx context.Context, req *transport.Ge
 }
 
 func (c *serviceRoleClient) UpdateRole(ctx context.Context, req *transport.UpdateRoleRequest) (*transport.Role, error) {
+	if svc := c.systemRoleService(ctx); svc != nil && req != nil {
+		rl, err := svc.UpdateRole(ctx, &role.UpdateRoleRequest{
+			ID:          req.ID,
+			Name:        req.Name,
+			Permissions: servicePermissions(req.Permissions),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return roleFromService(rl), nil
+	}
 	ctx, err := c.bind(ctx)
 	if err != nil {
 		return nil, err
@@ -106,6 +149,9 @@ func (c *serviceRoleClient) UpdateRole(ctx context.Context, req *transport.Updat
 }
 
 func (c *serviceRoleClient) DeleteRole(ctx context.Context, id string) error {
+	if svc := c.systemRoleService(ctx); svc != nil {
+		return svc.DeleteRole(ctx, id)
+	}
 	ctx, err := c.bind(ctx)
 	if err != nil {
 		return err
@@ -114,6 +160,21 @@ func (c *serviceRoleClient) DeleteRole(ctx context.Context, id string) error {
 }
 
 func (c *serviceRoleClient) ListRoles(ctx context.Context, req *transport.ListRolesRequest) (*transport.ListRolesResponse, error) {
+	if svc := c.systemRoleService(ctx); svc != nil && req != nil {
+		resp, err := svc.ListRoles(ctx, &role.ListRolesRequest{
+			TenantID: req.TenantID,
+			Page:     req.Page,
+			PageSize: req.PageSize,
+		})
+		if err != nil {
+			return nil, err
+		}
+		roles := make([]*transport.Role, len(resp.Roles))
+		for i, rl := range resp.Roles {
+			roles[i] = roleFromService(rl)
+		}
+		return &transport.ListRolesResponse{Roles: roles, Total: resp.Total, HasMore: resp.HasMore}, nil
+	}
 	ctx, err := c.bind(ctx)
 	if err != nil {
 		return nil, err
