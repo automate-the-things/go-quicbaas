@@ -217,8 +217,8 @@ Critical: Multiple nodes failed, no quorum.
 
 ```bash
 # 1. Identify node with most recent data
-curl http://node1:18080/v1/cluster/status | jq .last_applied
-curl http://node2:18080/v1/cluster/status | jq .last_applied
+curl http://node1:18080/status | jq '.shards[].last_applied'
+curl http://node2:18080/status | jq '.shards[].last_applied'
 
 # 2. Start node with highest last_applied FIRST
 systemctl start quicbaas
@@ -504,7 +504,7 @@ Check health:
 
 ```bash
 curl http://localhost:18080/v1/health/live
-curl http://localhost:18080/v1/cluster/status
+curl http://localhost:18080/status
 ```
 
 Report issues with:
