@@ -574,6 +574,33 @@ type Token struct {
 	// access token minted from it, so a renewal can never silently downgrade
 	// assurance (acr/amr/mfa) or drop the sender-constraint (cnf.jkt).
 	Session *TokenSessionContext `json:"session,omitempty" yaml:"session,omitempty"`
+
+	// RevocationGeneration is the owning account's revocation generation when
+	// the token was minted. Logging the account out everywhere moves the
+	// generation on before it sweeps, so a token minted from an older
+	// generation is refused even when a racing mint escaped the sweep. Nil for
+	// a record written before generations existed, which reads as zero.
+	RevocationGeneration *uint64 `json:"rgen,omitempty" yaml:"rgen,omitempty"`
+}
+
+// AccountRevocationGenerations keeps a durable per-account revocation
+// generation. A token store implements it so that logout-all can fence
+// credentials minted concurrently with its sweep.
+type AccountRevocationGenerations interface {
+	// AccountRevocationGeneration returns the account's current generation;
+	// zero when the account was never logged out everywhere.
+	AccountRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (uint64, error)
+	// BumpAccountRevocationGeneration moves the account's generation on and
+	// returns the new value.
+	BumpAccountRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (uint64, error)
+}
+
+// tokenGeneration returns the generation a token record was stamped with.
+func tokenGeneration(t *Token) uint64 {
+	if t == nil || t.RevocationGeneration == nil {
+		return 0
+	}
+	return *t.RevocationGeneration
 }
 
 // TokenSessionContext is the frozen authentication context of a login session.

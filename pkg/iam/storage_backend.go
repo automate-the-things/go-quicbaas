@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -208,6 +209,12 @@ func appTenantKey(tenantID, clientID string) string {
 // resolving a token in another.
 func tokenKey(tenantID, jti string) string {
 	return KeyPrefixIAM + "token:" + tenantID + ":" + jti
+}
+
+// revocationGenerationKey returns the key of an account's revocation
+// generation.
+func revocationGenerationKey(tenantID string, uid uint64) string {
+	return KeyPrefixIAM + "revgen:" + tenantID + ":" + strconv.FormatUint(uid, 10)
 }
 
 // tokenValueKey returns the key for token lookup by value.
@@ -1575,6 +1582,39 @@ func (s *BackendStorage) ListTokensByUser(ctx context.Context, userID string) ([
 	}
 
 	return tokens, nil
+}
+
+// AccountRevocationGeneration returns the account's revocation generation;
+// zero when none was ever recorded.
+func (s *BackendStorage) AccountRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (uint64, error) {
+	data, err := s.get(ctx, revocationGenerationKey(tenantID, uid))
+	if dberrors.IsNotFound(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	gen, err := strconv.ParseUint(string(data), 10, 64)
+	if err != nil {
+		return 0, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.revocationGeneration.get", Err: err}
+	}
+	return gen, nil
+}
+
+// BumpAccountRevocationGeneration moves the account's revocation generation
+// on. Two concurrent bumps may land on the same value; either way the stored
+// generation is above every generation read before the bump, which is all
+// the fence needs.
+func (s *BackendStorage) BumpAccountRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (uint64, error) {
+	cur, err := s.AccountRevocationGeneration(ctx, tenantID, uid)
+	if err != nil {
+		return 0, err
+	}
+	next := cur + 1
+	if err := s.put(ctx, revocationGenerationKey(tenantID, uid), []byte(strconv.FormatUint(next, 10))); err != nil {
+		return 0, err
+	}
+	return next, nil
 }
 
 // ListTokensByOwner lists the tokens issued to account uid in tenantID,

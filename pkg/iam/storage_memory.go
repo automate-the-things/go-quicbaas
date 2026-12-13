@@ -30,6 +30,10 @@ import (
 type MemoryStorage struct {
 	mu sync.RWMutex
 
+	// revocationGenerations holds each account's revocation generation,
+	// keyed by tenant and uid.
+	revocationGenerations map[string]uint64
+
 	// logger receives operator-facing events; nil means they are dropped.
 	logger storageLogger
 
@@ -1256,6 +1260,25 @@ func (m *MemoryStorage) ListTokensByUser(ctx context.Context, userID string) ([]
 	}
 
 	return result, nil
+}
+
+// AccountRevocationGeneration returns the account's revocation generation.
+func (m *MemoryStorage) AccountRevocationGeneration(_ context.Context, tenantID string, uid uint64) (uint64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.revocationGenerations[revocationGenerationKey(tenantID, uid)], nil
+}
+
+// BumpAccountRevocationGeneration moves the account's revocation generation on.
+func (m *MemoryStorage) BumpAccountRevocationGeneration(_ context.Context, tenantID string, uid uint64) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.revocationGenerations == nil {
+		m.revocationGenerations = make(map[string]uint64)
+	}
+	key := revocationGenerationKey(tenantID, uid)
+	m.revocationGenerations[key]++
+	return m.revocationGenerations[key], nil
 }
 
 // ListTokensByOwner lists the tokens issued to account uid in tenantID,
