@@ -115,6 +115,7 @@ module owns besides the delivery.
 | `verification` | Shell commands that must pass before review, run in the worker's checkout | [Verification](architecture.md#verification-judges-the-merge-result-not-the-branch-tree) |
 | `review`, `reviewer`, `reviewers` | The review gate, the default review seat and the alternate profiles | [review.md](review.md) |
 | `modules` | How the worker reaches private Go modules | [below](#modulesrewrite_prefix--private-go-modules-resolve-at-the-forge) |
+| `telemetry` | Where the project's agent sessions export OpenTelemetry metrics and events | [below](#telemetry--agent-sessions-export-opentelemetry) |
 | `max_review_rounds` | Review rounds before escalation to a person; zero takes 3 | [review.md](review.md) |
 | `ranking` | The project's contribution to task ordering | [Issue priority](architecture.md#issue-priority-blast-radius-shifted-by-priority-labels) |
 | `triage`, `triage_prompt_append`, `triage_may_close` | The triage Agent (empty takes `sdlc.triage_agent`, then the worker), its prompt material, and whether it may close an already-done issue | [triage.md](triage.md) |
@@ -288,6 +289,34 @@ A prefix that is not `https://<host>/<owner>/` is refused at bind time. A
 project whose `git.repo_url` carries no owner segment to derive the target
 from is refused at spawn, before a worker is charged. An empty policy injects
 nothing, so a project with no private modules gets the image's Go untouched.
+
+### `telemetry` — agent sessions export OpenTelemetry
+
+`telemetry.endpoint` names an OTLP collector; the project's worker, reviewer
+and triage sessions then export their metrics and events to it. The agent
+runtime does the exporting: Claude Code behind `CLAUDE_CODE_ENABLE_TELEMETRY`,
+any OpenTelemetry SDK behind the standard `OTEL_*` variables. Nothing is
+relayed through the daemon.
+
+```json
+"telemetry": {"endpoint": "https://otel.example.com:4318", "protocol": "http/protobuf"}
+```
+
+| Variable | Value |
+| --- | --- |
+| `CLAUDE_CODE_ENABLE_TELEMETRY` | `1` |
+| `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | `otlp` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `protocol`: `grpc`, `http/protobuf` (the default) or `http/json` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `endpoint` |
+| `OTEL_RESOURCE_ATTRIBUTES` | `quicbaas.project_id`, `quicbaas.session_role` (`coding`, `review`, `triage`) and `quicbaas.tenant_id`, percent-encoded |
+
+Prompt text and tool input stay out: `OTEL_LOG_USER_PROMPTS` and
+`OTEL_LOG_TOOL_DETAILS` are never set. The endpoint must be an https URL
+with no credentials, query or fragment, because the spawn environment is
+recorded with the session; a collector that needs authentication is reached
+over the network (a private address, an mTLS sidecar). Merge-train and
+preflight sessions are never prompted and export nothing. An empty policy
+sets nothing.
 
 ## Configuration
 

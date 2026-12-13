@@ -393,6 +393,11 @@ type ProjectBinding struct {
 	// Empty for a project with none. See ModulePolicy.
 	Modules ModulePolicy `json:"modules,omitempty"`
 
+	// Telemetry says where this project's agent sessions export their
+	// OpenTelemetry metrics and events. Empty exports nothing. See
+	// SessionTelemetryPolicy.
+	Telemetry SessionTelemetryPolicy `json:"telemetry,omitempty"`
+
 	// MaxReviewRounds bounds how many times review may send the work back
 	// before the task is escalated to a person. Zero takes
 	// DefaultMaxReviewRounds.
@@ -552,6 +557,9 @@ func (b *ProjectBinding) Validate() error {
 		return &InvalidInputError{Field: "max_review_rounds", Message: "must not be negative"}
 	}
 	if err := b.Modules.Validate(); err != nil {
+		return err
+	}
+	if err := b.Telemetry.Validate(); err != nil {
 		return err
 	}
 	if err := b.Discovery.Validate(); err != nil {

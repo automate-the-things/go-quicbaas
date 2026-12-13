@@ -889,6 +889,7 @@ func (s *triageRun) spawnRequest(ctx context.Context) (*orchestration.SpawnSessi
 	// here rather than derived, because ApplyWorkerSpawnEnvironment leaves an
 	// already-stated grant alone and that is the whole opt-out.
 	req.ExtraArgs = append(req.ExtraArgs, "--permission-mode", orchestration.WorkerPermissionMode)
+	applySessionTelemetry(req, s.binding.Telemetry, s.job.TenantID)
 	workspace, err := s.runner.access.Open(ctx, req, workspacePlan{
 		TenantID: s.job.TenantID,
 		Project:  project,
