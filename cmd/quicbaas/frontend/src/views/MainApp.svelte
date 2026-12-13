@@ -48,8 +48,10 @@
   import TasksView from './orchestrator/TasksView.svelte';
   import AttentionView from './orchestrator/AttentionView.svelte';
   import AttentionBanner from '../components/orchestrator/AttentionBanner.svelte';
+  import AccountSetupBanner from '../components/orchestrator/AccountSetupBanner.svelte';
   import TaskDetailView from './orchestrator/TaskDetailView.svelte';
   import WorkflowsView from './orchestrator/WorkflowsView.svelte';
+  import PromptsView from './orchestrator/PromptsView.svelte';
   import EventStreamView from './orchestrator/EventStreamView.svelte';
   import CostView from './orchestrator/CostView.svelte';
   import InferenceView from './orchestrator/InferenceView.svelte';
@@ -81,7 +83,6 @@
   import CertificatesView from './security/CertificatesView.svelte';
   import TrustView from './security/TrustView.svelte';
   import CryptoView from './security/CryptoView.svelte';
-  import DEKView from './security/DEKView.svelte';
   import DynamicSecretsView from './security/DynamicSecretsView.svelte';
   import BarrierView from './security/BarrierView.svelte';
   import TenantBarrierView from './security/TenantBarrierView.svelte';
@@ -162,9 +163,9 @@
     FileBadge,
     ShieldCheck,
     Binary,
-    KeySquare,
     Timer,
     Inbox,
+    FileText,
   } from 'lucide-svelte';
 
   // ---------------------------------------------------------------------------
@@ -217,6 +218,7 @@
         { id: 'sessions',      label: 'Sessions',     icon: Terminal,      implemented: true },
         { id: 'tasks',         label: 'Tasks',        icon: ClipboardList, implemented: true },
         { id: 'workflows',     label: 'Workflows',    icon: Workflow,      implemented: true },
+        { id: 'prompts',       label: 'Prompts',      icon: FileText,      implemented: true },
         { id: 'events',        label: 'Live Events',  icon: Radio,         implemented: true },
         { id: 'costs',         label: 'Cost Tracking',icon: DollarSign,    implemented: true },
         { id: 'inference',     label: 'Inference',    icon: Sparkles,      implemented: true },
@@ -256,7 +258,6 @@
         { id: 'certificates', label: 'Certificates', icon: FileBadge,  implemented: true },
         { id: 'trust',     label: 'Trust',     icon: ShieldCheck, implemented: true },
         { id: 'crypto',    label: 'Crypto Console', icon: Binary, implemented: true },
-        { id: 'dek',       label: 'DEKs',      icon: KeySquare, implemented: true },
         { id: 'dynamic-secrets', label: 'Dynamic Secrets', icon: Timer, implemented: true },
         { id: 'barrier',   label: 'Barrier',   icon: Lock,     implemented: true },
         { id: 'tenant-barrier', label: 'Tenant Barrier', icon: LockKeyhole, implemented: true },
@@ -697,6 +698,9 @@
             {:else if routerStore.name === 'workflows'}
               <li class="text-base-content/40">{FACTORY_CRUMB}</li>
               <li class="font-medium">Workflows</li>
+            {:else if routerStore.name === 'prompts'}
+              <li class="text-base-content/40">{FACTORY_CRUMB}</li>
+              <li class="font-medium">Prompts</li>
             {:else if routerStore.name === 'events'}
               <li class="text-base-content/40">{FACTORY_CRUMB}</li>
               <li class="font-medium">Live Events</li>
@@ -748,9 +752,6 @@
             {:else if routerStore.name === 'crypto'}
               <li class="text-base-content/40">Security</li>
               <li class="font-medium">Crypto Console</li>
-            {:else if routerStore.name === 'dek'}
-              <li class="text-base-content/40">Security</li>
-              <li class="font-medium">DEKs</li>
             {:else if routerStore.name === 'dynamic-secrets'}
               <li class="text-base-content/40">Security</li>
               <li class="font-medium">Dynamic Secrets</li>
@@ -938,6 +939,8 @@
            sealed) render above every routed view — the same banner, whatever
            page the operator happens to be on. -->
       <AttentionBanner />
+      <!-- First login: default provider accounts awaiting their credential. -->
+      <AccountSetupBanner />
 
       <!-- Hash router drives all view rendering. URL is the single source of truth.
            'login' / 'register' / 'invite-activate' never reach this router: they
@@ -1013,6 +1016,11 @@
       {:else if routerStore.name === 'workflows'}
         <div class="flex-1 overflow-y-auto">
           <WorkflowsView />
+        </div>
+
+      {:else if routerStore.name === 'prompts'}
+        <div class="flex-1 overflow-y-auto">
+          <PromptsView />
         </div>
 
       {:else if routerStore.name === 'events'}
@@ -1098,11 +1106,6 @@
       {:else if routerStore.name === 'crypto'}
         <div class="flex-1 overflow-y-auto">
           <CryptoView />
-        </div>
-
-      {:else if routerStore.name === 'dek'}
-        <div class="flex-1 overflow-y-auto">
-          <DEKView />
         </div>
 
       {:else if routerStore.name === 'dynamic-secrets'}

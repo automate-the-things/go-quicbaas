@@ -53,3 +53,6 @@ the shared connection — see `engineering.md`.
 The same Svelte frontend is served as an embedded web UI. It reaches the server
 over REST rather than through Wails bindings, so in that mode the applicable
 surface is [`../multiprotocol-api/api.md`](../multiprotocol-api/api.md).
+
+Which of the TypeScript SDK client's operations a console screen calls, and
+which none does, is listed family by family in [`coverage.md`](coverage.md).

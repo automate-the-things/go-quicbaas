@@ -482,7 +482,7 @@
       await client.projects.updateProject(
         updateProjectRequestFrom(orchestratorStore.activeTenantID, project, editForm),
       );
-      if (bindingVisible && client.sdlc) {
+      if (bindingVisible) {
         if (bindingEnabled) {
           await client.sdlc.bind(
             orchestratorStore.activeTenantID,

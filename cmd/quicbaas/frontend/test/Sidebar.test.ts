@@ -70,6 +70,7 @@ const navItems = [
   { viewId: 'sessions'      as const, expectedHash: '#/sessions',      label: 'Sessions' },
   { viewId: 'tasks'         as const, expectedHash: '#/tasks',         label: 'Tasks' },
   { viewId: 'workflows'     as const, expectedHash: '#/workflows',     label: 'Workflows' },
+  { viewId: 'prompts'       as const, expectedHash: '#/prompts',       label: 'Prompts' },
   { viewId: 'events'        as const, expectedHash: '#/events',        label: 'Live Events' },
   { viewId: 'costs'         as const, expectedHash: '#/cost',          label: 'Cost Tracking' },
   // DATA section
@@ -100,6 +101,7 @@ const hashToRouteName = [
   { hash: '#/sessions',      routeName: 'sessions' },
   { hash: '#/tasks',         routeName: 'tasks' },
   { hash: '#/workflows',     routeName: 'workflows' },
+  { hash: '#/prompts',       routeName: 'prompts' },
   { hash: '#/events',        routeName: 'events' },
   { hash: '#/cost',          routeName: 'cost' },
   // DATA routes
@@ -131,6 +133,7 @@ const hashToActiveViewID = [
   { hash: '#/sessions',      viewId: 'sessions' },
   { hash: '#/tasks',         viewId: 'tasks' },
   { hash: '#/workflows',     viewId: 'workflows' },
+  { hash: '#/prompts',       viewId: 'prompts' },
   { hash: '#/events',        viewId: 'events' },
   { hash: '#/cost',          viewId: 'costs' },
   // DATA routes

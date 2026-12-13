@@ -112,6 +112,46 @@ Subsequent logins use the same credentials (or any user provisioned via the
 IAM API / GUI). Sessions persist as JWTs in `localStorage`; logging out
 clears the token and reloads the login view.
 
+### Session identity before the bearer
+
+The web UI reconciles the session identity before it attaches a bearer. The
+access and refresh tokens live in `localStorage`, which every tab of the
+origin shares, so the credential in storage can belong to a login this tab did
+not make: a sibling tab may have signed in as someone else, signed out, or
+renewed the same login.
+
+Every SDK request takes its bearer from one token factory: `getSDKClient` in
+`cmd/quicbaas/frontend/src/stores/sdkClient.ts` passes
+`getValidAccessToken` (`src/stores/auth.svelte.ts`) as the client's `token`.
+`getValidAccessToken` calls `reconcileSessionIdentity()` first and reads the
+token only after it. The other paths to a bearer reconcile too:
+`refreshAccessToken`, which the 401 replay in `src/stores/authFetch.ts`
+renews through, reconciles at its entry, and `validateSession` reconciles
+before it reads the token and again before it commits its verdict.
+
+`reconcileSessionIdentity` asks two questions:
+
+1. Is the stored credential the one this tab's session generation was
+   established with? A renewal this tab made updated both together, so it
+   matches and nothing moves.
+2. If not, is it still the same login? The server's `sid` claim is stable
+   across a renewal and new for every login. A matching, non-empty `sid` is a
+   sibling's renewal: the tab keeps its caches and its generation. Anything
+   else, including a token without a `sid`, is another session: the
+   generation moves and `announceSessionScopeChange()` tells every store
+   registered with `onSessionScopeChange` to drop what it holds.
+
+A store snapshots its scope before an SDK call. When a sibling's login moved
+the generation while the call was out, the response no longer matches the
+current scope and the store discards it, so nothing fetched under one
+session is committed under another. A sibling's sign-out leaves no token, and
+the factory attaches none.
+
+`cmd/quicbaas/frontend/test/crossTabSession.test.ts` holds this ("the token
+factory reconciles the session before attaching a bearer"), and
+`test/buildgates/console_session_test.go` holds that the factory reconciles
+before it reads the token.
+
 ## Development
 
 ```bash
@@ -152,14 +192,13 @@ The seal/barrier system is the foundation - nothing else works without it. We im
 6. **SDK gaps** - Add recovery key + root token operations to Go SDK seal client
 
 #### What Already Exists (keep, extend):
-- `pkg/seal/barrier_seal_manager.go` - delegates to go-qrdb BarrierClient
 - `pkg/service/seal_service.go` - service layer with request/response types
 - `pkg/api/rest/handlers_seal.go` - REST handlers
 - `pkg/api/grpc/server_seal_methods.go` - gRPC handlers
 - `Security().Barrier()` - the go-qrdb `BarrierClient` re-export; the SDK seal client was removed (#1559)
 - `cmd/quicbaas/barrier.go` - barrier CLI commands; the CLI seal command was removed (#1559)
 - `pkg/config/config.go` - SealConfig struct
-- `pkg/server/lifecycle.go` - initBarrier() server integration
+- The barrier is go-qrdb's, served through `Security().Barrier()`; go-quicbaas has no seal manager of its own (#1650)
 
 #### Reference Files (go-qrdb):
 - `<go-qrdb-checkout>/cmd/qrdb/bindings_seal.go` - GUI seal bindings pattern

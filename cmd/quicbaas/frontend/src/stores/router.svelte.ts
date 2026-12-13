@@ -46,7 +46,6 @@
  *   #/certificates   → Certificates / Certificate Authority
  *   #/trust          → Trust composition (cross-sign / AIA / DANE)
  *   #/crypto         → Crypto console (encrypt/decrypt/sign/verify/hash/random/datakey)
- *   #/dek            → Data Encryption Keys (create/rotate/reencrypt)
  *   #/dynamic-secrets → Dynamic Secrets (roles, credential leases)
  *   #/barrier        → Barrier (encryption barrier; replaces #/seal)
  *   #/ceremony       → Multi-officer key ceremony
@@ -75,6 +74,7 @@ export type RouteName =
   | 'tasks'
   | 'task-detail'
   | 'workflows'
+  | 'prompts'
   | 'events'
   | 'cost'
   | 'kv'
@@ -94,7 +94,6 @@ export type RouteName =
   | 'certificates'
   | 'trust'
   | 'crypto'
-  | 'dek'
   | 'dynamic-secrets'
   | 'barrier'
   | 'tenant-barrier'
@@ -218,6 +217,9 @@ function matchPath(path: string, hash: string): Route {
   if (path === '/workflows') {
     return { name: 'workflows', params: {}, hash };
   }
+  if (path === '/prompts') {
+    return { name: 'prompts', params: {}, hash };
+  }
   // /events is canonical; /live-events is a bookmark-friendly alias
   // that resolves to the same Live Events stream view.
   if (path === '/events' || path === '/live-events') {
@@ -267,9 +269,6 @@ function matchPath(path: string, hash: string): Route {
   }
   if (path === '/crypto') {
     return { name: 'crypto', params: {}, hash };
-  }
-  if (path === '/dek') {
-    return { name: 'dek', params: {}, hash };
   }
   if (path === '/dynamic-secrets') {
     return { name: 'dynamic-secrets', params: {}, hash };
@@ -501,7 +500,6 @@ export function routeSecrets(): void { navigateTo('/secrets'); }
 export function routeCertificates(): void { navigateTo('/certificates'); }
 export function routeTrust(): void { navigateTo('/trust'); }
 export function routeCrypto(): void { navigateTo('/crypto'); }
-export function routeDEK(): void { navigateTo('/dek'); }
 export function routeDynamicSecrets(): void { navigateTo('/dynamic-secrets'); }
 export function routeBarrier(): void { navigateTo('/barrier'); }
 export function routeTenantBarrier(): void { navigateTo('/tenant-barrier'); }

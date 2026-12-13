@@ -17,7 +17,7 @@
   IAMView renders a tabbed operator console for Identity and Access Management.
 
   Tabs:
-    Users     — user table for a tenant: create / edit / disable / delete / assign role.
+    Users     — user table for a tenant: create / edit / disable / delete / assign role / GDPR consents.
     Tenants   — tenant list: create / edit / delete.
     Roles     — role list per tenant: create / edit / delete.
     Policies  — ABAC policy list per tenant: create / edit / delete.
@@ -42,8 +42,12 @@
     UpdateRoleRequest,
     CreatePolicyRequest,
     UpdatePolicyRequest,
+    ConsentPurpose,
+    UserConsent,
+    DataExportRequest,
+    DeletionRequest,
   } from '@quicbaas/sdk';
-  import { ShieldCheck, UserPlus, Pencil, Trash2, UserCheck, ToggleLeft, RefreshCw } from 'lucide-svelte';
+  import { ShieldCheck, UserPlus, Pencil, Trash2, UserCheck, ToggleLeft, RefreshCw, FileCheck, Download } from 'lucide-svelte';
   import EmptyState from '../../components/core/EmptyState.svelte';
   import { routerStore, routeIAMTab } from '../../stores/router.svelte.ts';
   import { formatDateTime } from '../../lib/time.ts';
@@ -209,6 +213,50 @@
   let assignRoleID = $state('');
   let assignRoleError: string | null = $state(null);
   let assigningRole = $state(false);
+  // The role UUIDs the user holds, as shown in the dialog; a revoke removes
+  // its role from this list without mutating the users-table row.
+  let userRoleIDs: string[] = $state([]);
+  // The role UUID whose revoke is in flight, if any.
+  let revokingRoleID: string | null = $state(null);
+
+  // ---------------------------------------------------------------------------
+  // Consents dialog state
+  // ---------------------------------------------------------------------------
+
+  const consentPurposes: ConsentPurpose[] = [
+    'marketing',
+    'analytics',
+    'personalization',
+    'third_party',
+    'data_processing',
+    'data_retention',
+    'functional',
+  ];
+
+  let userForConsents: IAMUser | null = $state(null);
+  let userConsents: UserConsent[] = $state([]);
+  let consentsLoading = $state(false);
+  let consentsError: string | null = $state(null);
+  let grantPurpose: ConsentPurpose | '' = $state('');
+  let grantVersion = $state('');
+  let grantingConsent = $state(false);
+  // The purpose whose withdraw is in flight, if any.
+  let withdrawingPurpose: ConsentPurpose | null = $state(null);
+
+  // ---------------------------------------------------------------------------
+  // Data export and deletion (GDPR) dialog state
+  // ---------------------------------------------------------------------------
+
+  // The SDK has no list route for a user's GDPR requests, so the dialog keeps
+  // the latest export and deletion of each user it has requested or polled.
+  let latestExports: Record<string, DataExportRequest> = $state({});
+  let latestDeletions: Record<string, DeletionRequest> = $state({});
+  let userForGDPR: IAMUser | null = $state(null);
+  let gdprError: string | null = $state(null);
+  // The GDPR action in flight, if any.
+  let gdprBusy: 'export' | 'export-status' | 'download' | 'delete' | 'delete-status' | 'cancel' | null = $state(null);
+  let confirmingDeletion = $state(false);
+  let deletionReason = $state('');
 
   // ---------------------------------------------------------------------------
   // Create Tenant dialog state
@@ -499,6 +547,8 @@
 
   function openAssignRole(user: IAMUser): void {
     userForRole = user;
+    userRoleIDs = [...(user.roles ?? [])];
+    revokingRoleID = null;
     assignRoleID = '';
     assignRoleError = null;
     // Populate the roles dropdown if it hasn't been loaded yet (the roles
@@ -529,6 +579,207 @@
     } finally {
       assigningRole = false;
     }
+  }
+
+  /** The role's name, resolved as the Users table does; the UUID if unknown. */
+  function roleNameOf(roleID: string): string {
+    return roles.find((r) => r.id === roleID)?.name ?? roleID;
+  }
+
+  async function revokeRole(roleID: string): Promise<void> {
+    if (!userForRole) return;
+    const user = userForRole;
+    assignRoleError = null;
+    revokingRoleID = roleID;
+    try {
+      const client = await getSDKClient();
+      // The server's {role} path parameter is the role ID (UUID), not its name.
+      await client.iam.revokeRoleFromUser(selectedTenantID, user.id, roleID);
+      showToast({ message: `Role "${roleNameOf(roleID)}" revoked from "${user.username}"`, type: 'success' });
+      userRoleIDs = userRoleIDs.filter((id) => id !== roleID);
+      void loadUsers();
+    } catch (e) {
+      assignRoleError = e instanceof Error ? e.message : 'Failed to revoke role';
+    } finally {
+      revokingRoleID = null;
+    }
+  }
+
+  async function loadUserConsents(user: IAMUser): Promise<void> {
+    consentsLoading = true;
+    try {
+      const client = await getSDKClient();
+      const list = await client.iam.listUserConsents(selectedTenantID, user.id);
+      // Drop a response that lands after the dialog closed or moved to another user.
+      if (userForConsents?.id === user.id) {
+        userConsents = list ?? [];
+      }
+    } catch (e) {
+      if (userForConsents?.id === user.id) {
+        consentsError = e instanceof Error ? e.message : 'Failed to load consents';
+      }
+    } finally {
+      consentsLoading = false;
+    }
+  }
+
+  function openConsents(user: IAMUser): void {
+    userForConsents = user;
+    userConsents = [];
+    consentsError = null;
+    grantPurpose = '';
+    grantVersion = '';
+    withdrawingPurpose = null;
+    void loadUserConsents(user);
+  }
+
+  function closeConsents(): void {
+    userForConsents = null;
+    consentsError = null;
+  }
+
+  async function submitGrantConsent(): Promise<void> {
+    if (!userForConsents) return;
+    const user = userForConsents;
+    consentsError = null;
+    const version = grantVersion.trim();
+    if (!grantPurpose || !version) {
+      consentsError = 'A purpose and a version are required';
+      return;
+    }
+    const purpose = grantPurpose;
+    grantingConsent = true;
+    try {
+      const client = await getSDKClient();
+      await client.iam.grantConsent(selectedTenantID, user.id, { purpose, version });
+      showToast({ message: `Consent "${purpose}" granted for "${user.username}"`, type: 'success' });
+      grantPurpose = '';
+      grantVersion = '';
+      await loadUserConsents(user);
+    } catch (e) {
+      consentsError = e instanceof Error ? e.message : 'Failed to grant consent';
+    } finally {
+      grantingConsent = false;
+    }
+  }
+
+  async function withdrawUserConsent(purpose: ConsentPurpose): Promise<void> {
+    if (!userForConsents) return;
+    const user = userForConsents;
+    consentsError = null;
+    withdrawingPurpose = purpose;
+    try {
+      const client = await getSDKClient();
+      await client.iam.withdrawConsent(selectedTenantID, user.id, purpose);
+      showToast({ message: `Consent "${purpose}" withdrawn for "${user.username}"`, type: 'success' });
+      await loadUserConsents(user);
+    } catch (e) {
+      consentsError = e instanceof Error ? e.message : 'Failed to withdraw consent';
+    } finally {
+      withdrawingPurpose = null;
+    }
+  }
+
+  function openGDPR(user: IAMUser): void {
+    userForGDPR = user;
+    gdprError = null;
+    gdprBusy = null;
+    confirmingDeletion = false;
+    deletionReason = '';
+  }
+
+  function closeGDPR(): void {
+    userForGDPR = null;
+    gdprError = null;
+    confirmingDeletion = false;
+  }
+
+  // runGDPR runs one GDPR action for the open user, showing its error in the dialog.
+  async function runGDPR(kind: NonNullable<typeof gdprBusy>, fallback: string, action: (user: IAMUser) => Promise<void>): Promise<void> {
+    if (!userForGDPR) return;
+    const user = userForGDPR;
+    gdprError = null;
+    gdprBusy = kind;
+    try {
+      await action(user);
+    } catch (e) {
+      if (userForGDPR?.id === user.id) {
+        gdprError = e instanceof Error ? e.message : fallback;
+      }
+    } finally {
+      gdprBusy = null;
+    }
+  }
+
+  function requestUserExport(): Promise<void> {
+    return runGDPR('export', 'Failed to request the export', async (user) => {
+      const client = await getSDKClient();
+      const req = await client.iam.requestDataExport(selectedTenantID, user.id);
+      latestExports = { ...latestExports, [user.id]: req };
+      showToast({ message: `Data export requested for "${user.username}"`, type: 'success' });
+    });
+  }
+
+  function refreshUserExport(): Promise<void> {
+    return runGDPR('export-status', 'Failed to load the export status', async (user) => {
+      const current = latestExports[user.id];
+      if (!current) return;
+      const client = await getSDKClient();
+      const req = await client.iam.getExportStatus(selectedTenantID, user.id, current.id);
+      latestExports = { ...latestExports, [user.id]: req };
+    });
+  }
+
+  function downloadUserExport(): Promise<void> {
+    return runGDPR('download', 'Failed to download the export', async (user) => {
+      const current = latestExports[user.id];
+      if (!current) return;
+      const client = await getSDKClient();
+      const data = await client.iam.downloadExport(selectedTenantID, user.id, current.id);
+      if (typeof URL.createObjectURL === 'function') {
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = `export-${user.username}-${current.id}.json`;
+        a.click();
+        URL.revokeObjectURL(href);
+      }
+      showToast({ message: `Data export of "${user.username}" downloaded`, type: 'success' });
+    });
+  }
+
+  function requestUserDeletion(): Promise<void> {
+    return runGDPR('delete', 'Failed to request the deletion', async (user) => {
+      const client = await getSDKClient();
+      const reason = deletionReason.trim();
+      const req = await client.iam.requestDeletion(selectedTenantID, user.id, reason ? { reason } : undefined);
+      latestDeletions = { ...latestDeletions, [user.id]: req };
+      confirmingDeletion = false;
+      deletionReason = '';
+      showToast({ message: `Data deletion requested for "${user.username}"`, type: 'success' });
+    });
+  }
+
+  function refreshUserDeletion(): Promise<void> {
+    return runGDPR('delete-status', 'Failed to load the deletion status', async (user) => {
+      const current = latestDeletions[user.id];
+      if (!current) return;
+      const client = await getSDKClient();
+      const req = await client.iam.getDeletionStatus(selectedTenantID, user.id, current.id);
+      latestDeletions = { ...latestDeletions, [user.id]: req };
+    });
+  }
+
+  function cancelUserDeletion(): Promise<void> {
+    return runGDPR('cancel', 'Failed to cancel the deletion', async (user) => {
+      const current = latestDeletions[user.id];
+      if (!current) return;
+      const client = await getSDKClient();
+      const req = await client.iam.cancelDeletion(selectedTenantID, user.id, current.id);
+      latestDeletions = { ...latestDeletions, [user.id]: req };
+      showToast({ message: `Data deletion of "${user.username}" cancelled`, type: 'success' });
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -990,6 +1241,22 @@
                   <UserCheck class="h-3 w-3" />
                 </button>
                 <button
+                  class="btn btn-ghost btn-xs"
+                  title={`Consents of ${user.username}`}
+                  aria-label={`Consents of ${user.username}`}
+                  onclick={() => openConsents(user)}
+                >
+                  <FileCheck class="h-3 w-3" />
+                </button>
+                <button
+                  class="btn btn-ghost btn-xs"
+                  title={`Data export and deletion of ${user.username}`}
+                  aria-label={`Data export and deletion of ${user.username}`}
+                  onclick={() => openGDPR(user)}
+                >
+                  <Download class="h-3 w-3" />
+                </button>
+                <button
                   class="btn btn-ghost btn-xs text-error"
                   title={`Delete user ${user.username}`}
                   aria-label={`Delete user ${user.username}`}
@@ -1275,9 +1542,26 @@
 {#if userForRole}
   <div class="modal modal-open" role="dialog" aria-modal="true" aria-label="Assign role dialog">
     <div class="modal-box max-w-sm">
-      <h3 class="text-base font-semibold mb-4">Assign Role to <span class="font-mono text-primary">{userForRole.username}</span></h3>
+      <h3 class="text-base font-semibold mb-4">Roles of <span class="font-mono text-primary">{userForRole.username}</span></h3>
       {#if assignRoleError}
         <div class="alert alert-error text-sm mb-3" role="alert">{assignRoleError}</div>
+      {/if}
+      {#if userRoleIDs.length === 0}
+        <p class="text-sm text-base-content/50 mb-3">No roles assigned</p>
+      {:else}
+        <ul class="mb-3 flex flex-col gap-1" aria-label="Current roles">
+          {#each userRoleIDs as roleID (roleID)}
+            <li class="flex items-center justify-between gap-2">
+              <span class="badge badge-sm badge-ghost">{roleNameOf(roleID)}</span>
+              <button
+                class="btn btn-ghost btn-xs text-error"
+                aria-label={`Revoke role ${roleNameOf(roleID)} from ${userForRole.username}`}
+                disabled={revokingRoleID === roleID}
+                onclick={() => revokeRole(roleID)}
+              >{revokingRoleID === roleID ? 'Revoking…' : 'Revoke'}</button>
+            </li>
+          {/each}
+        </ul>
       {/if}
       <div class="form-control">
         <label class="label label-text" for="assign-role-select">Role</label>
@@ -1303,6 +1587,148 @@
       </div>
     </div>
     <div class="modal-backdrop" role="none" onclick={() => { userForRole = null; }} onkeydown={() => { userForRole = null; }}></div>
+  </div>
+{/if}
+
+<!-- =========================================================================
+     CONSENTS DIALOG
+     ========================================================================= -->
+{#if userForConsents}
+  <div class="modal modal-open" role="dialog" aria-modal="true" aria-label="Consents dialog">
+    <div class="modal-box max-w-lg">
+      <h3 class="text-base font-semibold mb-4">Consents of <span class="font-mono text-primary">{userForConsents.username}</span></h3>
+      {#if consentsError}
+        <div class="alert alert-error text-sm mb-3" role="alert">{consentsError}</div>
+      {/if}
+      {#if consentsLoading && userConsents.length === 0}
+        <div class="flex items-center gap-2 py-2 mb-3">
+          <span class="loading loading-spinner loading-xs"></span>
+          <span class="text-sm text-base-content/50">Loading consents…</span>
+        </div>
+      {:else if userConsents.length === 0}
+        <p class="text-sm text-base-content/50 mb-3">No consents recorded</p>
+      {:else}
+        <table class="table table-xs mb-3" aria-label="User consents">
+          <thead>
+            <tr><th>Purpose</th><th>Status</th><th>Version</th><th>Granted / withdrawn</th><th><span class="sr-only">Actions</span></th></tr>
+          </thead>
+          <tbody>
+            {#each userConsents as c (c.purpose)}
+              <tr>
+                <td class="font-mono">{c.purpose}</td>
+                <td><span class="badge badge-xs {c.status === 'granted' ? 'badge-success' : 'badge-ghost'}">{c.status}</span></td>
+                <td class="font-mono">{c.version}</td>
+                <td class="text-xs text-base-content/50">{c.status === 'withdrawn' && c.withdrawn_at ? formatDateTime(c.withdrawn_at) : c.granted_at ? formatDateTime(c.granted_at) : '—'}</td>
+                <td>
+                  {#if c.status === 'granted'}
+                    <button
+                      class="btn btn-ghost btn-xs text-error"
+                      aria-label={`Withdraw consent ${c.purpose} of ${userForConsents.username}`}
+                      disabled={withdrawingPurpose === c.purpose}
+                      onclick={() => withdrawUserConsent(c.purpose)}
+                    >{withdrawingPurpose === c.purpose ? 'Withdrawing…' : 'Withdraw'}</button>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+      <div class="grid grid-cols-2 gap-2">
+        <div class="form-control">
+          <label class="label label-text" for="grant-consent-purpose">Purpose</label>
+          <select id="grant-consent-purpose" class="select select-bordered select-sm" bind:value={grantPurpose}>
+            <option value="">— select a purpose —</option>
+            {#each consentPurposes as p (p)}
+              <option value={p}>{p}</option>
+            {/each}
+          </select>
+        </div>
+        <div class="form-control">
+          <label class="label label-text" for="grant-consent-version">Version</label>
+          <input id="grant-consent-version" class="input input-bordered input-sm" type="text" placeholder="e.g. 2026-01" bind:value={grantVersion} />
+        </div>
+      </div>
+      <div class="modal-action">
+        <button class="btn btn-ghost btn-sm" onclick={closeConsents}>Close</button>
+        <button class="btn btn-primary btn-sm" disabled={grantingConsent || !grantPurpose || !grantVersion.trim()} onclick={submitGrantConsent}>{grantingConsent ? 'Granting…' : 'Grant'}</button>
+      </div>
+    </div>
+    <div class="modal-backdrop" role="none" onclick={closeConsents} onkeydown={closeConsents}></div>
+  </div>
+{/if}
+
+{#if userForGDPR}
+  {@const gdprExport = latestExports[userForGDPR.id]}
+  {@const gdprDeletion = latestDeletions[userForGDPR.id]}
+  <div class="modal modal-open" role="dialog" aria-modal="true" aria-label="Data export and deletion dialog">
+    <div class="modal-box max-w-xl">
+      <h3 class="text-base font-semibold mb-4">Data export and deletion of <span class="font-mono text-primary">{userForGDPR.username}</span></h3>
+      {#if gdprError}
+        <div class="alert alert-error text-sm mb-3" role="alert">{gdprError}</div>
+      {/if}
+
+      <section class="mb-4" aria-label="Data export">
+        <h4 class="text-sm font-semibold mb-2">Data export</h4>
+        {#if gdprExport}
+          <p class="text-sm mb-2" data-testid="gdpr-export-status">
+            Export <span class="font-mono">{gdprExport.id}</span>: <span class="badge badge-sm">{gdprExport.status}</span>
+            <span class="text-base-content/50">requested {formatDateTime(gdprExport.requested_at)}</span>
+          </p>
+        {:else}
+          <p class="text-sm text-base-content/50 mb-2">No export requested in this session</p>
+        {/if}
+        <div class="flex gap-2">
+          <button class="btn btn-primary btn-sm" disabled={gdprBusy !== null} onclick={requestUserExport}>{gdprBusy === 'export' ? 'Requesting…' : 'Request export'}</button>
+          {#if gdprExport}
+            <button class="btn btn-ghost btn-sm" disabled={gdprBusy !== null} onclick={refreshUserExport}>{gdprBusy === 'export-status' ? 'Refreshing…' : 'Refresh export status'}</button>
+            {#if gdprExport.status === 'completed'}
+              <button class="btn btn-ghost btn-sm" disabled={gdprBusy !== null} onclick={downloadUserExport}>{gdprBusy === 'download' ? 'Downloading…' : 'Download export'}</button>
+            {/if}
+          {/if}
+        </div>
+      </section>
+
+      <section aria-label="Data deletion">
+        <h4 class="text-sm font-semibold mb-2">Data deletion</h4>
+        {#if gdprDeletion}
+          <p class="text-sm mb-2" data-testid="gdpr-deletion-status">
+            Deletion <span class="font-mono">{gdprDeletion.id}</span>: <span class="badge badge-sm">{gdprDeletion.status}</span>
+            {#if gdprDeletion.grace_period_ends_at}
+              <span class="text-base-content/50">grace period ends {formatDateTime(gdprDeletion.grace_period_ends_at)}</span>
+            {/if}
+          </p>
+        {:else}
+          <p class="text-sm text-base-content/50 mb-2">No deletion requested in this session</p>
+        {/if}
+        {#if confirmingDeletion}
+          <div class="alert alert-warning text-sm mb-2">This queues the deletion of all of the user's data.</div>
+          <div class="form-control mb-2">
+            <label class="label label-text" for="gdpr-deletion-reason">Reason</label>
+            <input id="gdpr-deletion-reason" class="input input-bordered input-sm" type="text" bind:value={deletionReason} />
+          </div>
+          <div class="flex gap-2">
+            <button class="btn btn-ghost btn-sm" onclick={() => (confirmingDeletion = false)}>Keep data</button>
+            <button class="btn btn-error btn-sm" disabled={gdprBusy !== null} onclick={requestUserDeletion}>{gdprBusy === 'delete' ? 'Requesting…' : 'Confirm deletion'}</button>
+          </div>
+        {:else}
+          <div class="flex gap-2">
+            <button class="btn btn-error btn-outline btn-sm" disabled={gdprBusy !== null} onclick={() => (confirmingDeletion = true)}>Request deletion</button>
+            {#if gdprDeletion}
+              <button class="btn btn-ghost btn-sm" disabled={gdprBusy !== null} onclick={refreshUserDeletion}>{gdprBusy === 'delete-status' ? 'Refreshing…' : 'Refresh deletion status'}</button>
+              {#if gdprDeletion.status === 'pending'}
+                <button class="btn btn-ghost btn-sm" disabled={gdprBusy !== null} onclick={cancelUserDeletion}>{gdprBusy === 'cancel' ? 'Cancelling…' : 'Cancel deletion'}</button>
+              {/if}
+            {/if}
+          </div>
+        {/if}
+      </section>
+
+      <div class="modal-action">
+        <button class="btn btn-ghost btn-sm" onclick={closeGDPR}>Close</button>
+      </div>
+    </div>
+    <div class="modal-backdrop" role="none" onclick={closeGDPR} onkeydown={closeGDPR}></div>
   </div>
 {/if}
 

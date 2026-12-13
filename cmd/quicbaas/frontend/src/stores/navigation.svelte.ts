@@ -30,6 +30,7 @@ export type ViewID =
   | 'sessions'
   | 'tasks'
   | 'workflows'
+  | 'prompts'
   | 'events'
   | 'costs'
   | 'kv'
@@ -46,7 +47,6 @@ export type ViewID =
   | 'certificates'
   | 'trust'
   | 'crypto'
-  | 'dek'
   | 'dynamic-secrets'
   | 'barrier'
   | 'tenant-barrier'
@@ -72,6 +72,7 @@ const viewHashPaths: Partial<Record<ViewID, string>> = {
   sessions:      '/sessions',
   tasks:         '/tasks',
   workflows:     '/workflows',
+  prompts:       '/prompts',
   events:        '/events',
   costs:         '/cost',
   kv:            '/kv',
@@ -91,7 +92,6 @@ const viewHashPaths: Partial<Record<ViewID, string>> = {
   certificates:  '/certificates',
   trust:         '/trust',
   crypto:        '/crypto',
-  dek:           '/dek',
   'dynamic-secrets': '/dynamic-secrets',
   barrier:       '/barrier',
   'tenant-barrier': '/tenant-barrier',
@@ -128,6 +128,7 @@ const routeToViewID: Partial<Record<RouteName, ViewID>> = {
   tasks:            'tasks',
   'task-detail':    'tasks',
   workflows:        'workflows',
+  prompts:          'prompts',
   events:           'events',
   cost:             'costs',
   kv:               'kv',
@@ -147,7 +148,6 @@ const routeToViewID: Partial<Record<RouteName, ViewID>> = {
   certificates:     'certificates',
   trust:            'trust',
   crypto:           'crypto',
-  dek:              'dek',
   'dynamic-secrets': 'dynamic-secrets',
   barrier:          'barrier',
   'tenant-barrier': 'tenant-barrier',

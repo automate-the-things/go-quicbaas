@@ -386,6 +386,300 @@ describe('IAMView', () => {
   });
 
   // -------------------------------------------------------------------------
+  // #2372: the Roles dialog lists the user's roles and revokes them.
+  // -------------------------------------------------------------------------
+
+  describe('Roles dialog — revoke', () => {
+    function stubRevoke(
+      revokeRoleFromUser: ReturnType<typeof vi.fn>,
+      users: IAMUser[] = mockUsers,
+    ): ReturnType<typeof vi.fn> {
+      const listUsers = vi.fn().mockResolvedValue({ users, count: users.length });
+      mockGetSDKClient.mockResolvedValue({
+        iam: {
+          listUsers,
+          listTenants: vi.fn().mockResolvedValue({ tenants: mockTenants, count: 1 }),
+          listRoles: vi.fn().mockResolvedValue({ roles: mockRoles, count: 2 }),
+          listPolicies: vi.fn().mockResolvedValue({ policies: mockPolicies, count: 1 }),
+          assignRoleToUser: vi.fn().mockResolvedValue(undefined),
+          revokeRoleFromUser,
+        },
+      });
+      return listUsers;
+    }
+
+    async function openRolesDialog(username: string): Promise<HTMLElement> {
+      render(IAMView);
+      const open = await screen.findByRole('button', { name: `Assign role to ${username}` });
+      await fireEvent.click(open);
+      return screen.getByRole('dialog', { name: /Assign role dialog/i });
+    }
+
+    it('lists the user\'s roles by name', async () => {
+      stubRevoke(vi.fn().mockResolvedValue(undefined));
+      const dialog = await openRolesDialog('alice');
+      expect(dialog.querySelector('h3')?.textContent).toBe('Roles of alice');
+      const list = screen.getByRole('list', { name: 'Current roles' });
+      expect(list.textContent).toContain('admin');
+      expect(list.textContent).not.toContain('role-1');
+      expect(screen.getByRole('button', { name: 'Revoke role admin from alice' })).toBeInTheDocument();
+    });
+
+    it('revokes the role by its UUID and shows the success toast', async () => {
+      const revoke = vi.fn().mockResolvedValue(undefined);
+      const listUsers = stubRevoke(revoke);
+      await openRolesDialog('alice');
+      const callsBefore = listUsers.mock.calls.length;
+      await fireEvent.click(screen.getByRole('button', { name: 'Revoke role admin from alice' }));
+
+      await waitFor(() => {
+        expect(revoke).toHaveBeenCalledWith('acme', 'user-1', 'role-1');
+        expect(mockShowToast).toHaveBeenCalledWith({ message: 'Role "admin" revoked from "alice"', type: 'success' });
+        expect(screen.queryByRole('button', { name: 'Revoke role admin from alice' })).not.toBeInTheDocument();
+        expect(listUsers.mock.calls.length).toBeGreaterThan(callsBefore);
+      });
+    });
+
+    it('shows the error and keeps the role when the revoke is rejected', async () => {
+      stubRevoke(vi.fn().mockRejectedValue(new Error('revoke denied')));
+      const dialog = await openRolesDialog('alice');
+      await fireEvent.click(screen.getByRole('button', { name: 'Revoke role admin from alice' }));
+
+      await waitFor(() => {
+        expect(dialog.querySelector('[role="alert"]')?.textContent).toBe('revoke denied');
+      });
+      const button = screen.getByRole('button', { name: 'Revoke role admin from alice' });
+      expect(button).not.toBeDisabled();
+      expect(mockShowToast).not.toHaveBeenCalled();
+    });
+
+    it('shows "No roles assigned" for a user with no roles', async () => {
+      stubRevoke(vi.fn(), [{ ...mockUsers[0], roles: [] }]);
+      const dialog = await openRolesDialog('alice');
+      expect(dialog.textContent).toContain('No roles assigned');
+      expect(screen.queryByRole('button', { name: /^Revoke role/ })).not.toBeInTheDocument();
+    });
+  });
+
+  describe('Consents dialog', () => {
+    const granted = {
+      id: 'c-1', user_id: 'user-1', tenant_id: 'acme', purpose: 'marketing', status: 'granted',
+      version: 'v1', granted_at: '2026-01-02T03:04:05Z', created: '2026-01-02T03:04:05Z', updated: '2026-01-02T03:04:05Z',
+    };
+    const withdrawn = {
+      id: 'c-2', user_id: 'user-1', tenant_id: 'acme', purpose: 'analytics', status: 'withdrawn',
+      version: 'v2', granted_at: '2026-01-01T00:00:00Z', withdrawn_at: '2026-02-01T00:00:00Z',
+      created: '2026-01-01T00:00:00Z', updated: '2026-02-01T00:00:00Z',
+    };
+
+    function stubConsents(overrides: Record<string, ReturnType<typeof vi.fn>>): void {
+      mockGetSDKClient.mockResolvedValue({
+        iam: {
+          listUsers: vi.fn().mockResolvedValue({ users: mockUsers, count: mockUsers.length }),
+          listTenants: vi.fn().mockResolvedValue({ tenants: mockTenants, count: 1 }),
+          listRoles: vi.fn().mockResolvedValue({ roles: mockRoles, count: 2 }),
+          listPolicies: vi.fn().mockResolvedValue({ policies: mockPolicies, count: 1 }),
+          listUserConsents: vi.fn().mockResolvedValue([granted, withdrawn]),
+          grantConsent: vi.fn().mockResolvedValue(granted),
+          withdrawConsent: vi.fn().mockResolvedValue({ ...granted, status: 'withdrawn' }),
+          ...overrides,
+        },
+      });
+    }
+
+    async function openConsentsDialog(username: string): Promise<HTMLElement> {
+      render(IAMView);
+      const open = await screen.findByRole('button', { name: `Consents of ${username}` });
+      await fireEvent.click(open);
+      return screen.getByRole('dialog', { name: /Consents dialog/i });
+    }
+
+    it('opens from the user row and lists the user\'s consents', async () => {
+      const list = vi.fn().mockResolvedValue([granted, withdrawn]);
+      stubConsents({ listUserConsents: list });
+      const dialog = await openConsentsDialog('alice');
+      expect(dialog.querySelector('h3')?.textContent).toBe('Consents of alice');
+      const table = await screen.findByRole('table', { name: 'User consents' });
+      expect(list).toHaveBeenCalledWith('acme', 'user-1');
+      expect(table.textContent).toContain('marketing');
+      expect(table.textContent).toContain('granted');
+      expect(table.textContent).toContain('v1');
+      expect(table.textContent).toContain('analytics');
+      expect(table.textContent).toContain('withdrawn');
+      expect(screen.getByRole('button', { name: 'Withdraw consent marketing of alice' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Withdraw consent analytics of alice' })).not.toBeInTheDocument();
+    });
+
+    it('shows "No consents recorded" for a user with none', async () => {
+      stubConsents({ listUserConsents: vi.fn().mockResolvedValue([]) });
+      const dialog = await openConsentsDialog('alice');
+      await waitFor(() => expect(dialog.textContent).toContain('No consents recorded'));
+    });
+
+    it('grants a consent with the purpose and version, toasts and reloads', async () => {
+      const list = vi.fn().mockResolvedValue([]);
+      const grant = vi.fn().mockResolvedValue(granted);
+      stubConsents({ listUserConsents: list, grantConsent: grant });
+      await openConsentsDialog('alice');
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+      await fireEvent.change(screen.getByLabelText('Purpose'), { target: { value: 'marketing' } });
+      await fireEvent.input(screen.getByLabelText('Version'), { target: { value: 'v1' } });
+      await fireEvent.click(screen.getByRole('button', { name: 'Grant' }));
+
+      await waitFor(() => {
+        expect(grant).toHaveBeenCalledWith('acme', 'user-1', { purpose: 'marketing', version: 'v1' });
+        expect(mockShowToast).toHaveBeenCalledWith({ message: 'Consent "marketing" granted for "alice"', type: 'success' });
+        expect(list).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it('withdraws a granted consent by its purpose, toasts and reloads', async () => {
+      const list = vi.fn().mockResolvedValue([granted]);
+      const withdraw = vi.fn().mockResolvedValue({ ...granted, status: 'withdrawn' });
+      stubConsents({ listUserConsents: list, withdrawConsent: withdraw });
+      await openConsentsDialog('alice');
+      await fireEvent.click(await screen.findByRole('button', { name: 'Withdraw consent marketing of alice' }));
+
+      await waitFor(() => {
+        expect(withdraw).toHaveBeenCalledWith('acme', 'user-1', 'marketing');
+        expect(mockShowToast).toHaveBeenCalledWith({ message: 'Consent "marketing" withdrawn for "alice"', type: 'success' });
+        expect(list).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it('shows the SDK error in the dialog when the withdraw is rejected', async () => {
+      stubConsents({
+        listUserConsents: vi.fn().mockResolvedValue([granted]),
+        withdrawConsent: vi.fn().mockRejectedValue(new Error('withdraw denied')),
+      });
+      const dialog = await openConsentsDialog('alice');
+      await fireEvent.click(await screen.findByRole('button', { name: 'Withdraw consent marketing of alice' }));
+
+      await waitFor(() => {
+        expect(dialog.querySelector('[role="alert"]')?.textContent).toBe('withdraw denied');
+      });
+      expect(mockShowToast).not.toHaveBeenCalled();
+    });
+
+    it('shows the SDK error in the dialog when the list fails', async () => {
+      stubConsents({ listUserConsents: vi.fn().mockRejectedValue(new Error('consents unavailable')) });
+      const dialog = await openConsentsDialog('alice');
+      await waitFor(() => {
+        expect(dialog.querySelector('[role="alert"]')?.textContent).toBe('consents unavailable');
+      });
+    });
+  });
+
+  describe('Data export and deletion dialog (#2372)', () => {
+    const pendingExport = {
+      id: 'exp-1', user_id: 'user-1', tenant_id: 'acme', requested_by: 'user-1', format: 'json',
+      status: 'pending', requested_at: '2026-01-02T03:04:05Z',
+    };
+    const completedExport = { ...pendingExport, status: 'completed', completed_at: '2026-01-02T04:00:00Z' };
+    const pendingDeletion = {
+      id: 'del-1', user_id: 'user-1', tenant_id: 'acme', requested_by: 'user-1', status: 'pending',
+      requested_at: '2026-01-02T03:04:05Z', grace_period_ends_at: '2026-02-01T03:04:05Z',
+    };
+
+    function stubGDPR(overrides: Record<string, ReturnType<typeof vi.fn>>): void {
+      mockGetSDKClient.mockResolvedValue({
+        iam: {
+          listUsers: vi.fn().mockResolvedValue({ users: mockUsers, count: mockUsers.length }),
+          listTenants: vi.fn().mockResolvedValue({ tenants: mockTenants, count: 1 }),
+          listRoles: vi.fn().mockResolvedValue({ roles: mockRoles, count: 2 }),
+          listPolicies: vi.fn().mockResolvedValue({ policies: mockPolicies, count: 1 }),
+          requestDataExport: vi.fn().mockResolvedValue(pendingExport),
+          getExportStatus: vi.fn().mockResolvedValue(completedExport),
+          downloadExport: vi.fn().mockResolvedValue({ export_metadata: {} }),
+          requestDeletion: vi.fn().mockResolvedValue(pendingDeletion),
+          getDeletionStatus: vi.fn().mockResolvedValue(pendingDeletion),
+          cancelDeletion: vi.fn().mockResolvedValue({ ...pendingDeletion, status: 'cancelled' }),
+          ...overrides,
+        },
+      });
+    }
+
+    async function openGDPRDialog(username: string): Promise<HTMLElement> {
+      render(IAMView);
+      const open = await screen.findByRole('button', { name: `Data export and deletion of ${username}` });
+      await fireEvent.click(open);
+      return screen.getByRole('dialog', { name: /Data export and deletion dialog/i });
+    }
+
+    it('opens from the user row with no request yet', async () => {
+      stubGDPR({});
+      const dialog = await openGDPRDialog('alice');
+      expect(dialog.querySelector('h3')?.textContent).toBe('Data export and deletion of alice');
+      expect(dialog.textContent).toContain('No export requested in this session');
+      expect(dialog.textContent).toContain('No deletion requested in this session');
+    });
+
+    it('requests an export for the user and shows its status', async () => {
+      const request = vi.fn().mockResolvedValue(pendingExport);
+      stubGDPR({ requestDataExport: request });
+      const dialog = await openGDPRDialog('alice');
+      await fireEvent.click(screen.getByRole('button', { name: 'Request export' }));
+      await waitFor(() => {
+        expect(request).toHaveBeenCalledWith('acme', 'user-1');
+        expect(dialog.querySelector('[data-testid="gdpr-export-status"]')?.textContent).toContain('pending');
+      });
+      expect(screen.queryByRole('button', { name: 'Download export' })).not.toBeInTheDocument();
+    });
+
+    it('polls the export status and downloads a ready export', async () => {
+      const status = vi.fn().mockResolvedValue(completedExport);
+      const download = vi.fn().mockResolvedValue({ export_metadata: {} });
+      stubGDPR({ getExportStatus: status, downloadExport: download });
+      await openGDPRDialog('alice');
+      await fireEvent.click(screen.getByRole('button', { name: 'Request export' }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Refresh export status' }));
+      await waitFor(() => expect(status).toHaveBeenCalledWith('acme', 'user-1', 'exp-1'));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Download export' }));
+      await waitFor(() => {
+        expect(download).toHaveBeenCalledWith('acme', 'user-1', 'exp-1');
+        expect(mockShowToast).toHaveBeenCalledWith({ message: 'Data export of "alice" downloaded', type: 'success' });
+      });
+    });
+
+    it('requests a deletion only after the confirm step', async () => {
+      const del = vi.fn().mockResolvedValue(pendingDeletion);
+      stubGDPR({ requestDeletion: del });
+      const dialog = await openGDPRDialog('alice');
+      await fireEvent.click(screen.getByRole('button', { name: 'Request deletion' }));
+      expect(del).not.toHaveBeenCalled();
+      await fireEvent.click(screen.getByRole('button', { name: 'Confirm deletion' }));
+      await waitFor(() => {
+        expect(del).toHaveBeenCalledWith('acme', 'user-1', undefined);
+        expect(dialog.querySelector('[data-testid="gdpr-deletion-status"]')?.textContent).toContain('pending');
+      });
+    });
+
+    it('cancels a pending deletion', async () => {
+      const cancel = vi.fn().mockResolvedValue({ ...pendingDeletion, status: 'cancelled' });
+      stubGDPR({ cancelDeletion: cancel });
+      const dialog = await openGDPRDialog('alice');
+      await fireEvent.click(screen.getByRole('button', { name: 'Request deletion' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Confirm deletion' }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Cancel deletion' }));
+      await waitFor(() => {
+        expect(cancel).toHaveBeenCalledWith('acme', 'user-1', 'del-1');
+        expect(dialog.querySelector('[data-testid="gdpr-deletion-status"]')?.textContent).toContain('cancelled');
+      });
+      expect(screen.queryByRole('button', { name: 'Cancel deletion' })).not.toBeInTheDocument();
+    });
+
+    it('shows the SDK error in the dialog when the export request is rejected', async () => {
+      stubGDPR({ requestDataExport: vi.fn().mockRejectedValue(new Error('export denied')) });
+      const dialog = await openGDPRDialog('alice');
+      await fireEvent.click(screen.getByRole('button', { name: 'Request export' }));
+      await waitFor(() => {
+        expect(dialog.querySelector('[role="alert"]')?.textContent).toBe('export denied');
+      });
+      expect(mockShowToast).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Issue #573: built-in roles are seeded once and never reconciled, so a
   // permission rename in the server build strands every existing tenant. The
   // Roles tab must surface that drift and offer the repair.

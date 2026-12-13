@@ -117,6 +117,10 @@ type serverOptions struct {
 	// anchors supplied in the verify options apply.
 	attestationTrustAnchors []*x509.Certificate
 
+	// attestationVerifier, when set, answers the attestation Verifier verbs
+	// (endorsements, reference values, AppraiseQuote) on every transport.
+	attestationVerifier service.AttestationVerifier
+
 	// hostModules are capability modules a downstream host (e.g.
 	// go-trusted-platform) mounts via WithModule. They are appended to the
 	// unified qrdb node's module set after quicbaas's own module and
@@ -254,6 +258,17 @@ func WithFactoryProvenance(p workerimage.Provenance) ServerOption {
 // verify options; these are the deployment-wide defaults.
 func WithAttestationTrustAnchors(anchors []*x509.Certificate) ServerOption {
 	return func(o *serverOptions) { o.attestationTrustAnchors = anchors }
+}
+
+// WithAttestationVerifier returns a ServerOption that registers the
+// attestation Verifier: endorsement and reference-values CRUD and quote
+// appraisal. The go-xkms Verifier is supplied through it.
+//
+// Once a verifier is registered, the Verifier verbs of
+// Security().Attestation() delegate to it on every transport. Until then,
+// or when v is nil, the in-tree appraisal answers.
+func WithAttestationVerifier(v service.AttestationVerifier) ServerOption {
+	return func(o *serverOptions) { o.attestationVerifier = v }
 }
 
 // WithBeforeJobRecovery sets a hook Start runs immediately before it
@@ -554,10 +569,6 @@ type Server struct {
 	// operatorListenerCAFile is the CA file the operator configured for that
 	// certificate, empty when none.
 	operatorListenerCAFile string
-
-	// Barrier management - uses the interfaces.BarrierManager abstraction
-	// backed by qrdb's StorageBarrier via the BarrierSealManager adapter.
-	barrierManager interfaces.BarrierManager
 
 	// dataPlaneBarrier is the concrete StorageBarrier used to encrypt the
 	// data-plane stores (KV, time-series, vector). Set during startService()
@@ -2124,18 +2135,6 @@ func (s *Server) UpdateCA(ca xkmssdk.TrustedCA) error {
 	}
 	s.adoptCA(ca)
 	return nil
-}
-
-// GetBarrierManager returns the barrier manager (nil if seal is not enabled).
-func (s *Server) GetBarrierManager() interfaces.BarrierManager {
-	return s.barrierManager
-}
-
-// SetBarrierManager sets the barrier manager on the server. This is used by
-// integration points that construct barrier managers externally (e.g., gRPC
-// seal service initialization).
-func (s *Server) SetBarrierManager(mgr interfaces.BarrierManager) {
-	s.barrierManager = mgr
 }
 
 // GetQRDBClient returns the sharded qrdb client (nil if not initialized).

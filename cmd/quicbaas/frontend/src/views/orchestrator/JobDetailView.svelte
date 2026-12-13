@@ -63,6 +63,7 @@
   import { ChevronLeft, X, RotateCcw, Radio, RadioTower, ExternalLink, GitPullRequest, ClipboardList, Terminal, Bot, GitBranch, CheckCircle2, XCircle } from 'lucide-svelte';
   import { formatDateTime, formatTimeOnly, toMillis } from '../../lib/time.ts';
   import { issueRef } from '../../lib/tasks.ts';
+  import { jobPromptLines } from '../../lib/prompts.ts';
   import type { GetSpendReportResponse } from '@quicbaas/sdk';
   import {
     SPEND_UNATTRIBUTED_LEVEL,
@@ -103,6 +104,8 @@
   // ---------------------------------------------------------------------------
 
   const job = $derived(orchestratorStore.selectedJob);
+  /** promptLines are the prompt versions the job ran with, one line each. */
+  const promptLines = $derived(job ? jobPromptLines(job) : []);
 
   // The runner decides the whole layout. A record written before runners
   // existed names none, which the engine reads as the workflow runner.
@@ -932,6 +935,27 @@
               </summary>
               <pre class="mt-2 whitespace-pre-wrap break-words font-mono text-xs bg-base-200 rounded p-2">{job.prompt_append}</pre>
             </details>
+          {/if}
+
+          <!--
+            The exact prompt versions the job ran with, resolved once at
+            launch: each opens the Prompts page at that layer and version.
+          -->
+          {#if promptLines.length > 0}
+            <div class="mb-4 space-y-1" data-testid="job-prompts">
+              <div class="text-xs font-medium text-base-content/60">Prompts</div>
+              <ul class="space-y-0.5">
+                {#each promptLines as line (line.key)}
+                  <li class="font-mono text-xs">
+                    {#if line.href !== null}
+                      <a class="link link-hover" href={line.href}>{line.label}</a>
+                    {:else}
+                      <span>{line.label}</span>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            </div>
           {/if}
 
           <!-- Sessions the job holds: the lead first, then every worker. -->
