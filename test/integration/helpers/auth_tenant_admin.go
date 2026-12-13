@@ -101,10 +101,6 @@ func TenantAdmin(t *testing.T, baseURL, tenantID string) *TenantAdminSession {
 	return session
 }
 
-// ProvisionTestTenant has the system admin provision tenantID and registers a
-// t.Cleanup that deletes it, again as the system admin, when t ends.
-//
-// ProvisionTestTenant calls t.Fatal if the tenant cannot be provisioned.
 // CachedTenantAdmin returns the session TenantAdmin holds for tenantID at
 // baseURL, or nil when TenantAdmin has not provisioned that tenant. A tenant
 // TenantAdmin provisioned already has its active owner, so the system tenant
@@ -115,6 +111,10 @@ func CachedTenantAdmin(baseURL, tenantID string) *TenantAdminSession {
 	return provisionedTenants.sessions[strings.TrimRight(baseURL, "/")+"|"+tenantID]
 }
 
+// ProvisionTestTenant has the system admin provision tenantID and registers a
+// t.Cleanup that deletes it, again as the system admin, when t ends.
+//
+// ProvisionTestTenant calls t.Fatal if the tenant cannot be provisioned.
 func ProvisionTestTenant(t *testing.T, baseURL, tenantID string) *ProvisionedTenant {
 	t.Helper()
 	tenant, err := provisionTestTenant(t, baseURL, tenantID)
