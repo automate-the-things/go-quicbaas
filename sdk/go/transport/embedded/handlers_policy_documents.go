@@ -17,7 +17,11 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"strings"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -91,6 +95,18 @@ func policyDocumentTenant(ctx context.Context, method, requested string) (string
 	return tenantctx.Target(ctx, "embedded."+policydocuments.ServiceName+"."+method, requested)
 }
 
+// requirePolicyDocumentPermission checks the route-equivalent permission
+// (policy_documents:read or policy_documents:write, as the REST routes do)
+// for a subject-bound call before the documents service is reached. A call
+// with no bound subject is the host's own and is not checked.
+func requirePolicyDocumentPermission(ctx context.Context, svc service.QuicBaaS, method string, perm qrdbsdk.Permission) error {
+	resource, action, ok := strings.Cut(string(perm), ":")
+	if !ok {
+		return NewPermissionDeniedError(policydocuments.ServiceName, method, "malformed permission "+string(perm))
+	}
+	return requireSubjectPermission(ctx, svc, policydocuments.ServiceName, method, resource, action)
+}
+
 func handlePolicyDocumentPut(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
 	r, ok := req.(*policydocuments.PutRequest)
 	if !ok || r == nil {
@@ -102,6 +118,9 @@ func handlePolicyDocumentPut(ctx context.Context, svc service.QuicBaaS, req inte
 	}
 	tenantID, err := policyDocumentTenant(ctx, "Put", r.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := requirePolicyDocumentPermission(ctx, svc, "Put", permission.PolicyDocumentsWrite); err != nil {
 		return nil, err
 	}
 	signed, err := servicer.Put(ctx, tenantID, policy.Document{
@@ -126,6 +145,9 @@ func handlePolicyDocumentGet(ctx context.Context, svc service.QuicBaaS, req inte
 	}
 	tenantID, err := policyDocumentTenant(ctx, "Get", r.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := requirePolicyDocumentPermission(ctx, svc, "Get", permission.PolicyDocumentsRead); err != nil {
 		return nil, err
 	}
 	doc, err := servicer.Get(ctx, tenantID, policy.Kind(r.Kind), r.Name)

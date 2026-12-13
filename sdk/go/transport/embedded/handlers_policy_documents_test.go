@@ -19,6 +19,9 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -178,5 +181,74 @@ func TestPolicyDocumentsEmbedded_RefusesWrongRequestType(t *testing.T) {
 		if _, err := tr.Request(context.Background(), policydocuments.ServiceName, method, "wrong"); err == nil {
 			t.Errorf("%s with a wrong request type must be refused", method)
 		}
+	}
+}
+
+
+// policyDocumentsAuthorizer grants only the permissions it names; an
+// operator holds policy_documents:read alone.
+type policyDocumentsAuthorizer struct {
+	granted map[string]bool
+}
+
+func (a policyDocumentsAuthorizer) Authorize(_ context.Context, _ *iam.Subject, resource, action string) error {
+	if a.granted[resource+":"+action] {
+		return nil
+	}
+	return fmt.Errorf("%s:%s not granted", resource, action)
+}
+
+func newPolicyDocumentsAuthzClient(t *testing.T, fake *fakeDocuments, granted ...string) policydocuments.Client {
+	t.Helper()
+	set := map[string]bool{}
+	for _, g := range granted {
+		set[g] = true
+	}
+	return newPolicyDocumentsClient(t, policyDocumentsAuthzFacade{
+		policyDocumentsFacade: policyDocumentsFacade{docs: fake},
+		engine:                iam.NewPolicyEngine(iam.PolicyEngineOptions{RBACAuthorizer: policyDocumentsAuthorizer{granted: set}}),
+	})
+}
+
+type policyDocumentsAuthzFacade struct {
+	policyDocumentsFacade
+	engine *iam.PolicyEngine
+}
+
+func (f policyDocumentsAuthzFacade) GetPolicyEngine(context.Context) (*iam.PolicyEngine, error) {
+	return f.engine, nil
+}
+
+// TestPolicyDocumentsEmbedded_SubjectNeedsPermission pins that a
+// subject-bound put without policy_documents:write is refused before the
+// signer is reached, and that a get needs policy_documents:read.
+func TestPolicyDocumentsEmbedded_SubjectNeedsPermission(t *testing.T) {
+	fake := &fakeDocuments{}
+	client := newPolicyDocumentsAuthzClient(t, fake, "policy_documents:read")
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t1"), interfaces.Subject{
+		ID: "7", UserID: 7, TenantID: "t1", Roles: []string{"operator"}, Authenticated: true,
+	})
+	_, err := client.Put(ctx, &policydocuments.PutRequest{Kind: "sandbox", Name: "default", Version: 1, Spec: json.RawMessage(`{}`)})
+	if err == nil {
+		t.Fatal("put without policy_documents:write succeeded")
+	}
+	if fake.tenant != "" {
+		t.Fatalf("a denied put reached the documents service (tenant %q)", fake.tenant)
+	}
+	fake.stored = policy.Document{Tenant: "t1", Kind: "sandbox", Name: "default", Version: 1, Spec: json.RawMessage(`{}`)}
+	if _, err := client.Get(ctx, &policydocuments.GetRequest{Kind: "sandbox", Name: "default"}); err != nil {
+		t.Fatalf("get with policy_documents:read: %v", err)
+	}
+
+	none := &fakeDocuments{}
+	if _, err := newPolicyDocumentsAuthzClient(t, none).Get(ctx, &policydocuments.GetRequest{Kind: "sandbox", Name: "default"}); err == nil {
+		t.Fatal("get without policy_documents:read succeeded")
+	}
+	if none.tenant != "" {
+		t.Fatalf("a denied get reached the documents service (tenant %q)", none.tenant)
+	}
+	writer := &fakeDocuments{}
+	if _, err := newPolicyDocumentsAuthzClient(t, writer, "policy_documents:write").Put(ctx, &policydocuments.PutRequest{Kind: "sandbox", Name: "default", Version: 1, Spec: json.RawMessage(`{}`)}); err != nil {
+		t.Fatalf("put with policy_documents:write: %v", err)
 	}
 }
