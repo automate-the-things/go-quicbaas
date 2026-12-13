@@ -100,7 +100,9 @@ func (v *tenantWebAuthnVerifier) BeginChallenge(ctx context.Context, tenantID st
 	if err != nil {
 		return nil, nil, time.Time{}, err
 	}
-	return verifier.BeginChallenge(ctx, tenantID, factorType, hint)
+	// The ceremony reads the login tenant's user records: it acts in that
+	// tenant, as go-qrdb's own login binds the session's tenant.
+	return verifier.BeginChallenge(qrdbsdk.ContextWithTenant(ctx, tenantID), tenantID, factorType, hint)
 }
 
 // VerifyTenant verifies a WebAuthn assertion against the EXACT login tenant's
@@ -114,7 +116,7 @@ func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID stri
 	if err != nil {
 		return err
 	}
-	return verifier.Verify(ctx, factor, challenge)
+	return verifier.Verify(qrdbsdk.ContextWithTenant(ctx, tenantID), factor, challenge)
 }
 
 // Verify is the non-tenant fallback entry point. WebAuthn verification REQUIRES
