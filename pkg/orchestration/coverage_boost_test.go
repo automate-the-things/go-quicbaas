@@ -788,6 +788,7 @@ func TestRemoteACPBackend_DialFailure(t *testing.T) {
 		Registration: newDaemonRegistration(),
 		Backend:      "acp",
 		Logger:       &agentTestLogger{},
+		TokenSource:  testBearerTokenSource(),
 		ConnDialer:   failDialer,
 	})
 	if err != nil {

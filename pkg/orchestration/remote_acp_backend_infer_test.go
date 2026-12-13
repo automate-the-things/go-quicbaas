@@ -86,6 +86,7 @@ func newInferBackend(t *testing.T, dialer func(ctx context.Context, target strin
 		Registration: reg,
 		Backend:      "ollama",
 		ConnDialer:   dialer,
+		TokenSource:  testBearerTokenSource(),
 		Logger:       &agentTestLogger{},
 	})
 	if err != nil {

@@ -571,6 +571,7 @@ func TestRemoteACPBackend_PromptEmptyStreamFails(t *testing.T) {
 		Registration: newDaemonRegistration(),
 		Backend:      "acp",
 		Logger:       &agentTestLogger{},
+		TokenSource:  testBearerTokenSource(),
 		ConnDialer: func(ctx context.Context, target string) (*grpc.ClientConn, error) {
 			return grpc.NewClient(
 				"passthrough:///"+target,
@@ -668,6 +669,7 @@ func TestRemoteACPBackend_ReusesConnectionAcrossCalls(t *testing.T) {
 		Registration: newDaemonRegistration(),
 		Backend:      "acp",
 		Logger:       &agentTestLogger{},
+		TokenSource:  testBearerTokenSource(),
 		ConnDialer:   reuseDialer,
 	})
 	if err != nil {

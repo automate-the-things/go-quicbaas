@@ -254,6 +254,7 @@ func TestAgentTransportLoss_MidPromptIsAnInterruption(t *testing.T) {
 		Registration: newDaemonRegistration(),
 		Backend:      "acp",
 		Logger:       &agentTestLogger{},
+		TokenSource:  testBearerTokenSource(),
 		ConnDialer: func(_ context.Context, target string) (*grpc.ClientConn, error) {
 			return grpc.NewClient("passthrough:///"+target,
 				grpc.WithTransportCredentials(insecure.NewCredentials()),
