@@ -191,6 +191,9 @@ func (m *mockOrchestratorClient) InferenceStream(ctx context.Context, req *orche
 
 // CreateWorkflow satisfies orchestratorSDK.Client.
 func (m *mockOrchestratorClient) CreateWorkflow(ctx context.Context, req *orchestratorSDK.CreateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+	if m.createWorkflowFn != nil {
+		return m.createWorkflowFn(ctx, req)
+	}
 	return &orchestratorSDK.WorkflowDefinition{}, nil
 }
 
@@ -206,6 +209,9 @@ func (m *mockOrchestratorClient) GetWorkflow(ctx context.Context, req *orchestra
 
 // UpdateWorkflow satisfies orchestratorSDK.Client.
 func (m *mockOrchestratorClient) UpdateWorkflow(ctx context.Context, req *orchestratorSDK.UpdateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+	if m.updateWorkflowFn != nil {
+		return m.updateWorkflowFn(ctx, req)
+	}
 	return &orchestratorSDK.WorkflowDefinition{}, nil
 }
 
