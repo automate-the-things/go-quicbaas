@@ -122,9 +122,14 @@ go-xkms's own type or value.
 
 Still open on the row:
 
-- The QuicBaaS node does not serve the go-xkms ACME API yet, and
-  `Security().ACME()` still goes to `quicbaas.ACME` above. The switch is part of
-  the removal that needs the owner's word.
+- The node serves go-xkms's RFC 8555 handlers (`NewACMERestService`) at
+  `/acme/*` on its REST listener (`pkg/server/acme.go`,
+  `pkg/api/rest/routes_iam.go`). That is the only transport the ACME protocol
+  has: go-xkms serves RFC 8555 over HTTP only and carries its ACME admin
+  operations on the other transports. The node does not serve go-xkms's ACME
+  admin server (`pkg/acme/api/server`). `Security().ACME()` still goes to
+  `quicbaas.ACME` above. Switching it is part of the removal that needs the
+  owner's word.
 - go-xkms v0.49.1-alpha has no enrolment admission hook, endorsement-approval
   hook or post-issuance enrolment event, and its challenge verifier does not
   receive the POST payload (#1940 part 2). These wait on the go-xkms pin bump.
