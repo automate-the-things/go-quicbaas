@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
@@ -39,6 +40,8 @@ import (
 
 // mockAgentService implements orchestration.AgentService for testing.
 type mockAgentService struct {
+	// registeredTenants records the tenant each RegisterWorkflow ran under.
+	registeredTenants []string
 	// listJobs is what ListJobs answers with; listJobsFilter records the
 	// narrowing it was asked for, so a transport that drops the caller's
 	// filter is caught rather than silently listing the whole tenant.
@@ -380,7 +383,8 @@ func (m *mockAgentService) GetWorkflow(_ context.Context, name string) (*orchest
 	return nil, &orchestration.WorkflowNotFoundError{Name: name}
 }
 
-func (m *mockAgentService) RegisterWorkflow(_ context.Context, def *orchestration.WorkflowDefinition) error {
+func (m *mockAgentService) RegisterWorkflow(ctx context.Context, def *orchestration.WorkflowDefinition) error {
+	m.registeredTenants = append(m.registeredTenants, orchestration.TenantFromContext(ctx))
 	return nil
 }
 
@@ -1410,6 +1414,43 @@ func TestHandleOrchestratorCreateWorkflow_Success(t *testing.T) {
 	server.HandleOrchestratorCreateWorkflow(rec, req)
 
 	assert.Equal(t, http.StatusCreated, rec.Code)
+}
+
+// A caller registers a workflow only in its own tenant: a body naming
+// another tenant is refused before the registry is touched, and a body that
+// names none, or the caller's own, registers under the caller's tenant.
+func TestHandleOrchestratorCreateWorkflow_BodyTenantIsResolvedAgainstTheCaller(t *testing.T) {
+	for _, c := range []struct {
+		bodyTenant string
+		wantCode   int
+		want       []string
+	}{
+		{"other", http.StatusForbidden, nil},
+		{tenantctx.SystemTenantID, http.StatusForbidden, nil},
+		{"acme", http.StatusCreated, []string{"acme"}},
+		{"", http.StatusCreated, []string{"acme"}},
+	} {
+		t.Run("body="+c.bodyTenant, func(t *testing.T) {
+			server, agentSvc, cleanup := setupOrchestratorMockServer(t)
+			defer cleanup()
+
+			bodyBytes, err := json.Marshal(map[string]interface{}{
+				"name":      "wf",
+				"tenant_id": c.bodyTenant,
+				"definition": map[string]interface{}{
+					"name": "wf", "mode": "autonomous", "agents": []interface{}{},
+				},
+			})
+			require.NoError(t, err)
+			req := tenantRequest("acme", http.MethodPost, "/api/v1/orchestrator/workflows", bytes.NewReader(bodyBytes))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			server.HandleOrchestratorCreateWorkflow(rec, req)
+
+			assert.Equal(t, c.wantCode, rec.Code, rec.Body.String())
+			assert.Equal(t, c.want, agentSvc.registeredTenants)
+		})
+	}
 }
 
 func TestHandleOrchestratorCreateWorkflow_MissingName(t *testing.T) {

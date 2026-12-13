@@ -273,7 +273,6 @@ func TestPromptEmbedded_ExplicitTenantIsHonoured(t *testing.T) {
 	}
 }
 
-
 // promptTenantSubject is the prompt fixture's author authenticated in the
 // fixture's tenant. An authenticated subject without a tenant is refused by
 // the embedded transport unless the call binds one.

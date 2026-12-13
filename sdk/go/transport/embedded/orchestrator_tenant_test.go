@@ -104,7 +104,6 @@ func TestEmbeddedOrchestrator_IdentityOnlyCallerStaysInItsTenant(t *testing.T) {
 	}
 }
 
-
 // An authenticated subject that carries no tenant is refused through
 // Transport.Request whatever tenant it names, also when the transport has a
 // default tenant: neither the default nor the in-process platform delegation
@@ -140,6 +139,84 @@ func TestEmbeddedOrchestrator_TenantlessSubjectIsRefused(t *testing.T) {
 				require.True(t, errors.As(err, &qbErr), "want a QBError, got %T: %v", err, err)
 				assert.Equal(t, sdkerrors.CodeForbidden, qbErr.Code)
 				assert.Empty(t, witness.seen, "a tenantless subject reached the service")
+			})
+		}
+	}
+}
+
+// workflowTenantRecorder records the tenant every workflow registry call
+// reaches the service with.
+type workflowTenantRecorder struct {
+	*fakeAgentService
+	seen []string
+}
+
+func (w *workflowTenantRecorder) record(ctx context.Context) {
+	w.seen = append(w.seen, orchestration.TenantFromContext(ctx))
+}
+
+func (w *workflowTenantRecorder) RegisterWorkflow(ctx context.Context, def *orchestration.WorkflowDefinition) error {
+	w.record(ctx)
+	return nil
+}
+
+func (w *workflowTenantRecorder) UpdateWorkflow(ctx context.Context, def *orchestration.WorkflowDefinition) error {
+	w.record(ctx)
+	return nil
+}
+
+func (w *workflowTenantRecorder) DeleteWorkflow(ctx context.Context, name string) error {
+	w.record(ctx)
+	return nil
+}
+
+func (w *workflowTenantRecorder) GetWorkflow(ctx context.Context, name string) (*orchestration.WorkflowDefinition, error) {
+	w.record(ctx)
+	return &orchestration.WorkflowDefinition{Name: name}, nil
+}
+
+// The workflow registry verbs resolve the request's tenant against the
+// caller: an acme caller cannot register, change, read or delete another
+// tenant's workflow, and one that names no tenant, or its own, reaches acme.
+func TestEmbeddedOrchestrator_WorkflowRegistryStaysInTheCallersTenant(t *testing.T) {
+	def := &orchestratorSDK.WorkflowDefinition{Name: "wf"}
+	methods := []struct {
+		method string
+		req    func(tenantID string) any
+	}{
+		{"CreateWorkflow", func(id string) any { return &orchestratorSDK.CreateWorkflowRequest{TenantID: id, Definition: def} }},
+		{"UpdateWorkflow", func(id string) any {
+			return &orchestratorSDK.UpdateWorkflowRequest{TenantID: id, Name: "wf", Definition: def}
+		}},
+		{"GetWorkflow", func(id string) any { return &orchestratorSDK.GetWorkflowRequest{TenantID: id, Name: "wf"} }},
+		{"DeleteWorkflow", func(id string) any { return &orchestratorSDK.DeleteWorkflowRequest{TenantID: id, Name: "wf"} }},
+	}
+	for _, m := range methods {
+		for _, c := range []struct{ requested, want string }{
+			{"other", ""}, {tenantctx.SystemTenantID, ""}, {"acme", "acme"}, {"", "acme"},
+		} {
+			t.Run(m.method+"/requested="+c.requested, func(t *testing.T) {
+				rec := &workflowTenantRecorder{fakeAgentService: &fakeAgentService{}}
+				tr, err := New(&orchMock{
+					mockQuicBaaS: &mockQuicBaaS{},
+					agent:        rec,
+					proj:         &fakeProjectService{},
+					admin:        &fakeFleetAdminService{},
+				})
+				require.NoError(t, err)
+				ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+					ID: "alice", Username: "alice", TenantID: "acme", Authenticated: true,
+				})
+				_, err = tr.Request(ctx, "quicbaas.Orchestrator", m.method, m.req(c.requested))
+				if c.want == "" {
+					require.Error(t, err)
+					var crossTenant *tenantctx.CrossTenantError
+					assert.True(t, errors.As(err, &crossTenant), "want a cross-tenant refusal, got %v", err)
+					assert.Empty(t, rec.seen, "a refused call reached the workflow registry")
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, []string{c.want}, rec.seen)
 			})
 		}
 	}
