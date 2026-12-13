@@ -502,7 +502,7 @@ func (a *UserAdapter) GetUserByUsername(ctx context.Context, tenantID, username 
 	}
 	u, err := a.store.GetUserByUsername(ctx, tenantID, username)
 	if err != nil {
-		if errors.Is(err, iam.ErrUserNotFound) {
+		if iam.IsUserNotFound(err) {
 			return nil, &qrdbsdk.UserNotFoundError{Lookup: tenantID + "/" + username}
 		}
 		return nil, err
