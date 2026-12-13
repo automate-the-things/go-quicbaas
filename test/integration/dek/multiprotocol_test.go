@@ -17,7 +17,10 @@ package dek
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
@@ -775,6 +779,20 @@ func testDEKSafety(t *testing.T, ctx context.Context, protocol dekProtocol, pref
 		t.Logf("[%s] Set safety limits for DEK: %s", protocol.Name(), path)
 	})
 
+	// Rotation is the interlock's remedy, not one of the uses it caps: a DEK
+	// under safety limits rotates, and its new version's usage starts at zero.
+	t.Run("rotate under safety limits resets usage", func(t *testing.T) {
+		rotated, err := protocol.RotateDEK(ctx, &service.RotateDEKRequest{Path: path})
+		require.NoError(t, err, "RotateDEK under safety limits failed for %s", protocol.Name())
+		assert.Equal(t, rotated.OldVersion+1, rotated.NewVersion)
+
+		status, err := protocol.GetDEKStatus(ctx, &service.GetDEKStatusRequest{Path: path})
+		require.NoError(t, err, "GetDEKStatus failed for %s", protocol.Name())
+		require.NotNil(t, status.DEK)
+		assert.Equal(t, rotated.NewVersion, status.DEK.Version)
+		assert.Zero(t, status.DEK.UsageCount, "rotation starts the new version's usage at zero")
+	})
+
 	t.Run("clear safety limits", func(t *testing.T) {
 		clearSafetyReq := &service.ClearDEKSafetyRequest{Path: path}
 		resp, err := protocol.ClearDEKSafety(ctx, clearSafetyReq)
@@ -835,7 +853,10 @@ func testDEKReencryption(t *testing.T, ctx context.Context, protocol dekProtocol
 	rotateResp, err := protocol.RotateDEK(ctx, rotateReq)
 	require.NoError(t, err)
 
-	t.Run("start reencryption", func(t *testing.T) {
+	// Re-encryption of existing ciphertext is not implemented: the service
+	// refuses every valid StartReencryption with ErrNotImplemented, and the
+	// protocol must surface that refusal, never a started job.
+	t.Run("start reencryption is refused", func(t *testing.T) {
 		startReq := &service.StartReencryptionRequest{
 			Path:        path,
 			FromVersion: createResp.DEK.Version,
@@ -844,32 +865,39 @@ func testDEKReencryption(t *testing.T, ctx context.Context, protocol dekProtocol
 			Concurrency: 2,
 		}
 		resp, err := protocol.StartReencryption(ctx, startReq)
-		if err != nil {
-			// Re-encryption might not be implemented or might fail if no data to re-encrypt
-			t.Logf("[%s] StartReencryption returned error (may be expected): %v", protocol.Name(), err)
-			return
-		}
-		assert.NotNil(t, resp)
-		assert.NotEmpty(t, resp.OperationID)
-		assert.True(t, resp.Started)
-
-		t.Logf("[%s] Started re-encryption: operation=%s", protocol.Name(), resp.OperationID)
+		require.Error(t, err, "[%s] StartReencryption must be refused", protocol.Name())
+		assert.Nil(t, resp, "[%s] a refused StartReencryption must carry no response", protocol.Name())
+		assert.True(t, isReencryptionRefusal(err),
+			"[%s] StartReencryption error = %v, want the unsupported-operation refusal", protocol.Name(), err)
 	})
 
-	t.Run("get reencryption progress", func(t *testing.T) {
+	// With no job ever started, progress reports idle for the requested path.
+	t.Run("get reencryption progress is idle", func(t *testing.T) {
 		progressReq := &service.GetReencryptionProgressRequest{
 			Path:    path,
 			Verbose: true,
 		}
 		resp, err := protocol.GetReencryptionProgress(ctx, progressReq)
-		if err != nil {
-			// Progress might not be available if no re-encryption is running
-			t.Logf("[%s] GetReencryptionProgress returned error (may be expected): %v", protocol.Name(), err)
-			return
-		}
-		assert.NotNil(t, resp)
-		t.Logf("[%s] Re-encryption progress: status=%s", protocol.Name(), resp.Status)
+		require.NoError(t, err, "[%s] GetReencryptionProgress", protocol.Name())
+		require.NotNil(t, resp, "[%s] GetReencryptionProgress returned no response", protocol.Name())
+		assert.Equal(t, "idle", resp.Status, "[%s] progress status", protocol.Name())
+		assert.Equal(t, path, resp.Path, "[%s] progress path", protocol.Name())
 	})
+}
+
+// isReencryptionRefusal reports whether err is the unsupported-operation
+// refusal: a not-implemented / unimplemented error code over the SDK and gRPC
+// transports, or HTTP 501 from the REST test client, which reports only the
+// status line.
+func isReencryptionRefusal(err error) bool {
+	if err == nil {
+		return false
+	}
+	var qbErr *qberrors.QBError
+	if stderrors.As(err, &qbErr) {
+		return qbErr.Code == qberrors.ErrNotImplemented || qbErr.Code == qberrors.ErrUnimplemented
+	}
+	return strings.HasPrefix(err.Error(), fmt.Sprintf("status %d:", http.StatusNotImplemented))
 }
 
 // =============================================================================

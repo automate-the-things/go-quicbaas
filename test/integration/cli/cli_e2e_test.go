@@ -79,6 +79,8 @@ func runCommand(ctx context.Context, binary string, args ...string) (string, err
 // admin is the suite's interim principal; narrower sessions per command group
 // are planned (see TestRunner.Authenticate). A login that fails is returned
 // as the command's error: the command does not go out with no credential.
+// Its output is assembled by commandOutput, so a failing command shows its
+// stderr even when it also printed to stdout.
 func runCommandAs(ctx context.Context, admin *tenantAdminSession, binary string, args ...string) (string, error) {
 	fullArgs := append([]string{"--tls-ca", integrationCAPath}, args...)
 	fullArgs = defaultGRPCTransport(fullArgs)
@@ -94,18 +96,39 @@ func runCommandAs(ctx context.Context, admin *tenantAdminSession, binary string,
 		env = systemAdminEnv
 	}
 	cmd := exec.CommandContext(ctx, binary, fullArgs...)
+	cmd.WaitDelay = callWaitDelay
 	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
-	output := stdout.String()
-	if output == "" {
-		output = stderr.String()
-	}
 
-	return strings.TrimSpace(output), err
+	return commandOutput(stdout.String(), stderr.String(), err), err
+}
+
+// commandOutput assembles what runCommandAs returns. On success it is the
+// trimmed stdout, or the trimmed stderr when stdout is empty, so callers that
+// parse the output see exactly what the command printed. On failure it is the
+// trimmed stdout followed by a newline, "stderr: " and the trimmed stderr
+// whenever stderr is non-empty, so the error a step reports is never hidden by
+// partial stdout.
+func commandOutput(stdout, stderr string, err error) string {
+	out := strings.TrimSpace(stdout)
+	errOut := strings.TrimSpace(stderr)
+	if err == nil {
+		if out == "" {
+			return errOut
+		}
+		return out
+	}
+	if errOut == "" {
+		return out
+	}
+	if out == "" {
+		return "stderr: " + errOut
+	}
+	return out + "\nstderr: " + errOut
 }
 
 // defaultGRPCTransport appends "--transport grpc" when the argument list
@@ -828,21 +851,26 @@ func TestCLIConcurrentDataOperations(t *testing.T) {
 	numKeys := 5
 
 	// Create keys concurrently
-	errChan := make(chan error, numKeys)
+	type putResult struct {
+		key    string
+		output string
+		err    error
+	}
+	resChan := make(chan putResult, numKeys)
 	for i := 0; i < numKeys; i++ {
 		go func(idx int) {
 			key := fmt.Sprintf("%s-key%d", prefix, idx)
 			value := fmt.Sprintf("value%d", idx)
-			_, err := runCommand(ctx, binary, "data", "put", entityType, key, value,
+			output, err := runCommand(ctx, binary, "data", "put", entityType, key, value,
 				"--address", serverAddr)
-			errChan <- err
+			resChan <- putResult{key: key, output: output, err: err}
 		}(i)
 	}
 
 	// Wait for all operations
 	for i := 0; i < numKeys; i++ {
-		err := <-errChan
-		require.NoError(t, err, "Concurrent put should succeed")
+		res := <-resChan
+		require.NoError(t, res.err, "Concurrent put of %s should succeed; output:\n%s", res.key, res.output)
 	}
 
 	// Clean up
@@ -1026,8 +1054,13 @@ func TestCLIIAMUserOperations(t *testing.T) {
 	binary := skipIfNoBinary(t)
 	skipIfIAMDisabled(t, binary)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	// Each command gets its own 30 s bound, so a slow step is reported at
+	// that step instead of starving the steps after it of their time.
+	stepCtx := func() context.Context {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		t.Cleanup(cancel)
+		return ctx
+	}
 
 	// IAM operations must use REST transport - gRPC can't marshal plain Go structs
 	// Use the base REST host:port without http:// prefix (CLI adds scheme based on transport)
@@ -1037,7 +1070,7 @@ func TestCLIIAMUserOperations(t *testing.T) {
 	tenantID := fmt.Sprintf("cli-user-test-%d", time.Now().UnixNano())
 
 	// Clean up any leftover tenant from a previous run
-	_, _ = runCommand(ctx, binary, "iam", "tenant", "delete", tenantID,
+	_, _ = runCommand(stepCtx(), binary, "iam", "tenant", "delete", tenantID,
 		"--yes", "--address", serverAddr, "--transport", "rest")
 
 	// Provision the tenant first - required for user operations - and act as
@@ -1047,7 +1080,7 @@ func TestCLIIAMUserOperations(t *testing.T) {
 
 	// Create user - email is a positional argument, not a flag
 	// CLI: quicbaas iam user create <email> --tenant <tenant> --name <name>
-	output, err := runCommandAs(ctx, admin, binary, "iam", "user", "create", email,
+	output, err := runCommandAs(stepCtx(), admin, binary, "iam", "user", "create", email,
 		"--tenant", tenantID,
 		"--name", "Test User",
 		"--address", serverAddr,
@@ -1061,7 +1094,7 @@ func TestCLIIAMUserOperations(t *testing.T) {
 	t.Logf("Parsed user ID: %s", userID)
 
 	// Get user info - user-id is a positional argument (not email)
-	output, err = runCommandAs(ctx, admin, binary, "iam", "user", "get", userID,
+	output, err = runCommandAs(stepCtx(), admin, binary, "iam", "user", "get", userID,
 		"--tenant", tenantID,
 		"--address", serverAddr,
 		"--output", "json",
@@ -1070,7 +1103,7 @@ func TestCLIIAMUserOperations(t *testing.T) {
 	t.Logf("IAM user get output: %s", output)
 
 	// List users
-	output, err = runCommandAs(ctx, admin, binary, "iam", "user", "list",
+	output, err = runCommandAs(stepCtx(), admin, binary, "iam", "user", "list",
 		"--tenant", tenantID,
 		"--address", serverAddr,
 		"--transport", "rest")
@@ -1078,7 +1111,7 @@ func TestCLIIAMUserOperations(t *testing.T) {
 	t.Logf("IAM user list output: %s", output)
 
 	// Delete user - user-id is a positional argument (not email)
-	output, err = runCommandAs(ctx, admin, binary, "iam", "user", "delete", userID,
+	output, err = runCommandAs(stepCtx(), admin, binary, "iam", "user", "delete", userID,
 		"--tenant", tenantID,
 		"--yes",
 		"--address", serverAddr,
@@ -1124,15 +1157,15 @@ func TestCLIIAMRoleOperations(t *testing.T) {
 	_, _ = runCommand(ctx, binary, "iam", "tenant", "delete", tenantID,
 		"--yes", "--address", serverAddr, "--transport", "rest")
 
-	// Provision the tenant first - required for role operations - and act as
-	// its admin for the tenant-scoped verbs, as a production caller does.
-	// The tenant is deleted when the test ends.
-	admin := startTenantAdminSession(t, tenantID)
+	// Provision the tenant first, as role operations require. Role writes
+	// take tenants:create, which is system-tenant only, so the role verbs
+	// run as the system admin. The tenant is deleted when the test ends.
+	startTenantAdminSession(t, tenantID)
 
 	// Create role - name is a positional argument
 	// CLI: quicbaas iam role create <name> --tenant <tenant> --name <display_name>
 	// Note: The server generates the actual role ID
-	output, err := runCommandAs(ctx, admin, binary, "iam", "role", "create", roleName,
+	output, err := runCommand(ctx, binary, "iam", "role", "create", roleName,
 		"--tenant", tenantID,
 		"--name", "Test Role",
 		"--description", "Test role for integration tests",
@@ -1147,7 +1180,7 @@ func TestCLIIAMRoleOperations(t *testing.T) {
 	t.Logf("Parsed role ID: %s", roleID)
 
 	// Get role info - uses the server-generated ID
-	output, err = runCommandAs(ctx, admin, binary, "iam", "role", "get", roleID,
+	output, err = runCommand(ctx, binary, "iam", "role", "get", roleID,
 		"--tenant", tenantID,
 		"--address", serverAddr,
 		"--output", "json",
@@ -1156,7 +1189,7 @@ func TestCLIIAMRoleOperations(t *testing.T) {
 	t.Logf("IAM role get output: %s", output)
 
 	// List roles
-	output, err = runCommandAs(ctx, admin, binary, "iam", "role", "list",
+	output, err = runCommand(ctx, binary, "iam", "role", "list",
 		"--tenant", tenantID,
 		"--address", serverAddr,
 		"--transport", "rest")
@@ -1164,7 +1197,7 @@ func TestCLIIAMRoleOperations(t *testing.T) {
 	t.Logf("IAM role list output: %s", output)
 
 	// Delete role - uses the server-generated ID
-	output, err = runCommandAs(ctx, admin, binary, "iam", "role", "delete", roleID,
+	output, err = runCommand(ctx, binary, "iam", "role", "delete", roleID,
 		"--tenant", tenantID,
 		"--yes",
 		"--address", serverAddr,

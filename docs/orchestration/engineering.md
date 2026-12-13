@@ -897,7 +897,7 @@ resp, err := client.SpawnChildJob(ctx, &pb.SpawnChildJobRequest{
             RequiredBackend: "claude",
         },
     },
-    HostAffinity:       "gpu-host-02",
+    HostAffinity:       "gpu-02",
     GPURequired:        true,
     HostAffinityStrict: false,
 })
@@ -3224,7 +3224,12 @@ how the third seam is reached for a workflow job:
 | Workflow | `WorkflowSettings.Hooks` | Selects the hook set per workflow; see the table above. |
 
 Per-moment bounds are `orchestration.stage_timeouts.{prepare,reviewable,complete,cleanup,blocked}`;
-a zero bound takes `orchestration.DefaultStageTimeouts`.
+a zero bound takes `orchestration.DefaultStageTimeouts`. The operator's policy
+(these bounds, the `ExecutionGuard` allowlist and `agent_config_dir`) has one
+source: `JobRun.Policy` reads it from the agent service the job runs over
+(`JobLifecyclePolicyProvider`, which the daemon's agent service satisfies), and
+validators are judged through the engine's registry. `JobRunConfig` carries
+neither (#724).
 
 **A job that is an attempt at a Task.** `JobConfig.TaskID` names the Task the
 job is an attempt at, and it is an accounting relationship only: it is the
@@ -3286,7 +3291,7 @@ image); revisit it when that pin moves a major version.
 nothing implements that: `handleDecompose` runs unconditionally and a
 workflow with no `lead` role is refused at validation, so a `canned` workflow
 is decomposed like any other and says nothing about it. Whether it is built
-or removed is an owner decision, tracked as issue #619.
+or removed is open, tracked as issue #619.
 
 #### Constrained
 

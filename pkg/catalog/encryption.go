@@ -17,10 +17,8 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -518,19 +516,16 @@ func (m *encryptionManager) encryptAES128GCM(plaintext, key []byte) ([]byte, []b
 		return nil, nil, NewEncryptionError("create cipher", err)
 	}
 
-	gcm, err := cipher.NewGCM(block)
+	// The random-nonce construction is the FIPS 140-approved one: the module
+	// draws the nonce itself and prefixes it to the output. Splitting it off
+	// keeps the stored (ciphertext, nonce) format unchanged.
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, nil, NewEncryptionError("create GCM", err)
 	}
 
-	// Generate random nonce
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, nil, NewEncryptionError("generate nonce", err)
-	}
-
-	// Encrypt the data
-	ciphertext := gcm.Seal(nil, nonce, plaintext, nil)
+	// Encrypt the data under a fresh random nonce
+	ciphertext, nonce := sealRandomNonce(gcm, plaintext)
 
 	return ciphertext, nonce, nil
 }
@@ -583,19 +578,45 @@ func (m *encryptionManager) decryptAES128GCM(ciphertext, key, nonce []byte) ([]b
 		return nil, NewDecryptionError("create cipher", err)
 	}
 
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, NewDecryptionError("create GCM", err)
 	}
 
-	if len(nonce) != gcm.NonceSize() {
-		return nil, NewInvalidNonceError(gcm.NonceSize(), len(nonce))
+	if len(nonce) != gcmStandardNonceSize {
+		return nil, NewInvalidNonceError(gcmStandardNonceSize, len(nonce))
 	}
 
-	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
+	plaintext, err := openRandomNonce(gcm, nonce, ciphertext)
 	if err != nil {
 		return nil, NewDecryptionError("decrypt", err)
 	}
 
 	return plaintext, nil
+}
+
+// gcmStandardNonceSize is the size of the nonce AES-GCM stores beside each
+// ciphertext.
+const gcmStandardNonceSize = 12
+
+// sealRandomNonce seals plaintext with an AEAD from cipher.NewGCMWithRandomNonce
+// and splits its nonce||ciphertext||tag output into ciphertext||tag and the
+// nonce.
+func sealRandomNonce(gcm cipher.AEAD, plaintext []byte) (ciphertext, nonce []byte) {
+	// #nosec G407 -- random nonce is generated inside Seal by NewGCMWithRandomNonce
+	out := gcm.Seal(nil, nil, plaintext, nil)
+	// Three-index slices cap each part at its own end, so an append to one
+	// part reallocates instead of writing into the part after it.
+	n := len(out)
+	return out[gcmStandardNonceSize:n:n], out[:gcmStandardNonceSize:gcmStandardNonceSize]
+}
+
+// openRandomNonce joins a stored nonce and ciphertext||tag into the
+// nonce||ciphertext||tag layout and opens it with an AEAD from
+// cipher.NewGCMWithRandomNonce.
+func openRandomNonce(gcm cipher.AEAD, nonce, ciphertext []byte) ([]byte, error) {
+	sealed := make([]byte, 0, len(nonce)+len(ciphertext))
+	sealed = append(sealed, nonce...)
+	sealed = append(sealed, ciphertext...)
+	return gcm.Open(nil, nil, sealed, nil)
 }

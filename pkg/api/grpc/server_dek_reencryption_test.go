@@ -126,6 +126,34 @@ func TestDEKServer_StartReencryption_ServiceError(t *testing.T) {
 	mockSvc.AssertExpectations(t)
 }
 
+func TestDEKServer_StartReencryption_NotImplementedIsUnimplemented(t *testing.T) {
+	srv, mockSvc := setupTestDEKServer(t)
+	ctx := context.Background()
+
+	mockSvc.On("StartReencryption", mock.Anything, mock.Anything).Return(
+		(*service.StartReencryptionResponse)(nil),
+		&dberrors.QBError{
+			Code: dberrors.ErrNotImplemented,
+			Op:   "kms.StartReencryption",
+			Err:  &dberrors.MessageError{Message: "re-encryption of existing ciphertext is not implemented"},
+		})
+
+	req := &pb.StartReencryptionRequest{
+		Path:        "/test/keys",
+		FromVersion: 1,
+		ToVersion:   2,
+	}
+
+	resp, err := srv.StartReencryption(ctx, req)
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	st, ok := status.FromError(err)
+	require.True(t, ok)
+	assert.Equal(t, codes.Unimplemented, st.Code())
+	mockSvc.AssertExpectations(t)
+}
+
 func TestDEKServer_StartReencryption_LargeEntityCount(t *testing.T) {
 	srv, mockSvc := setupTestDEKServer(t)
 	ctx := context.Background()

@@ -10,9 +10,16 @@
  *   4. The Kind selector exposes both cert and pubkey.
  *   5. URL contract: page hits /api/v1/init/* and never /api/v1/ceremony/*.
  *   6. Enroll-external-officer form submits to /api/v1/init/enroll-external-officer.
+ *   7. Listing officers never renders a 404 banner.
+ *
+ * The spec runs against the real e2e daemon (first-booted and unsealed by
+ * global-setup.ts). It reads the daemon's own answers with authFetch and
+ * observes the page's requests with page.on('request') and
+ * page.waitForRequest; it never intercepts them.
  */
 
 import { test, expect, type Page, type Request } from '@playwright/test';
+import { serverBase, authFetch } from './fixtures/_http.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -22,35 +29,42 @@ async function gotoCeremony(page: Page): Promise<void> {
   await page.waitForLoadState('networkidle');
 }
 
-async function installLegacyURLGuard(page: Page): Promise<void> {
-  await page.route('**/api/v1/ceremony/**', (route, request) => {
-    throw new Error(`forbidden legacy URL hit: ${request.url()}`);
+// watchLegacyURLs records every request the page issues against the retired
+// /api/v1/seal/* and /api/v1/ceremony/* paths. Each test ends by asserting
+// the returned list is empty.
+function watchLegacyURLs(page: Page): string[] {
+  const hits: string[] = [];
+  page.on('request', (r: Request) => {
+    if (/\/api\/v1\/(seal|ceremony)\//.test(r.url())) hits.push(r.url());
   });
-  await page.route('**/api/v1/seal/**', (route, request) => {
-    throw new Error(`forbidden legacy URL hit: ${request.url()}`);
-  });
+  return hits;
 }
 
 test.describe('Security > Ceremony', () => {
 
   test('1. #/ceremony renders the "Ceremony" heading', async ({ page }) => {
-    await installLegacyURLGuard(page);
+    const legacy = watchLegacyURLs(page);
     await gotoCeremony(page);
     await expect(
       page.getByRole('heading', { name: 'Ceremony', exact: true }),
     ).toBeVisible();
+    expect(legacy, 'legacy URL hit').toEqual([]);
   });
 
   test('2. sidebar exposes "Ceremony" under SECURITY', async ({ page }) => {
-    await installLegacyURLGuard(page);
+    const legacy = watchLegacyURLs(page);
     await page.goto('./', { waitUntil: 'networkidle' });
     await expect(
       page.locator('aside nav button', { hasText: 'Ceremony' }),
     ).toBeVisible();
+    expect(legacy, 'legacy URL hit').toEqual([]);
   });
 
   test('3. officer list (or service-unavailable empty state), claim challenge, claim share, and enroll forms are all visible', async ({ page }) => {
-    await installLegacyURLGuard(page);
+    const legacy = watchLegacyURLs(page);
+    // Ask the daemon first, so the UI check below matches its real answer.
+    const res = await authFetch(`${serverBase()}/api/v1/init/officers`);
+    const resText = await res.text();
     await gotoCeremony(page);
     // The Pending Officers card renders ONE of two surfaces depending on
     // whether the daemon's ceremony facade is wired:
@@ -62,24 +76,34 @@ test.describe('Security > Ceremony', () => {
     const officerList = page.getByTestId('ceremony-officer-list');
     const serviceUnavailable = page.getByTestId('ceremony-service-unavailable');
     await expect(officerList.or(serviceUnavailable)).toBeVisible();
+    // The surface shown is the one the daemon's answer calls for.
+    if (res.status === 200) {
+      await expect(officerList).toBeVisible();
+    } else if (res.status === 503) {
+      await expect(serviceUnavailable).toBeVisible();
+    } else {
+      throw new Error(`GET /api/v1/init/officers: unexpected ${res.status} ${resText}`);
+    }
     await expect(page.getByTestId('ceremony-claim-challenge')).toBeVisible();
     await expect(page.getByTestId('ceremony-claim-share')).toBeVisible();
     await expect(page.getByTestId('ceremony-enroll-form')).toBeVisible();
+    expect(legacy, 'legacy URL hit').toEqual([]);
   });
 
   test('4. Kind selector exposes cert and pubkey', async ({ page }) => {
-    await installLegacyURLGuard(page);
+    const legacy = watchLegacyURLs(page);
     await gotoCeremony(page);
     const kindSelect = page.getByLabel(/^Kind$/);
     await expect(kindSelect).toBeVisible();
     const options = await kindSelect.locator('option').allTextContents();
     expect(options).toEqual(expect.arrayContaining(['cert', 'pubkey']));
+    expect(legacy, 'legacy URL hit').toEqual([]);
   });
 
   test('5. URL contract: page hits /api/v1/init/officers and never /api/v1/ceremony/*', async ({ page }) => {
     const seenURLs: string[] = [];
     page.on('request', (req: Request) => { seenURLs.push(req.url()); });
-    await installLegacyURLGuard(page);
+    const legacy = watchLegacyURLs(page);
 
     await gotoCeremony(page);
 
@@ -94,6 +118,7 @@ test.describe('Security > Ceremony', () => {
 
     const hitLegacyCeremony = seenURLs.some((u) => u.includes('/api/v1/ceremony/'));
     expect(hitLegacyCeremony).toBeFalsy();
+    expect(legacy, 'legacy URL hit').toEqual([]);
   });
 
   /**
@@ -109,7 +134,10 @@ test.describe('Security > Ceremony', () => {
    * that's still the typed-error path, not a 404.
    */
   test('7. listing officers never renders a 404 banner (404 was the regression)', async ({ page }) => {
-    await installLegacyURLGuard(page);
+    const legacy = watchLegacyURLs(page);
+    // The daemon itself must not answer 404 for the officers list.
+    const res = await authFetch(`${serverBase()}/api/v1/init/officers`);
+    expect(res.status, `GET /api/v1/init/officers: ${res.status}`).not.toBe(404);
     await gotoCeremony(page);
 
     // The Pending Officers heading lives at the top of the first card. Find
@@ -128,15 +156,11 @@ test.describe('Security > Ceremony', () => {
     await expect(officersCard).not.toContainText(/\b404\b/);
     // And no "Not Found" text from a chi default-404 envelope either.
     await expect(officersCard).not.toContainText(/Not Found/i);
+    expect(legacy, 'legacy URL hit').toEqual([]);
   });
 
   test('6. enroll-external-officer form submits to /api/v1/init/enroll-external-officer', async ({ page }) => {
-    const submittedURLs: string[] = [];
-    await page.route('**/api/v1/init/enroll-external-officer', async (route) => {
-      submittedURLs.push(route.request().url());
-      await route.continue();
-    });
-    await installLegacyURLGuard(page);
+    const legacy = watchLegacyURLs(page);
 
     await gotoCeremony(page);
     await page.waitForLoadState('networkidle');
@@ -148,9 +172,19 @@ test.describe('Security > Ceremony', () => {
     await form
       .getByLabel(/^Material \(/i)
       .fill('-----BEGIN CERTIFICATE-----\nE2E\n-----END CERTIFICATE-----');
+    const posted = page.waitForRequest(
+      (r) => r.url().includes('/api/v1/init/enroll-external-officer') && r.method() === 'POST',
+      { timeout: 10_000 },
+    );
     await form.getByRole('button', { name: /Enroll Officer/i }).click();
+    const request = await posted;
     await page.waitForLoadState('networkidle');
 
-    expect(submittedURLs.some((u) => u.includes('/api/v1/init/enroll-external-officer'))).toBeTruthy();
+    expect(request.url()).toContain('/api/v1/init/enroll-external-officer');
+    test.info().annotations.push({
+      type: 'enroll-status',
+      description: String((await request.response())?.status()),
+    });
+    expect(legacy, 'legacy URL hit').toEqual([]);
   });
 });

@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/qrdbnode"
 )
@@ -53,7 +55,7 @@ func node(t *testing.T) *qrdbnode.Node {
 func newClusteredFixture(t *testing.T) *ClusteredStorage {
 	t.Helper()
 	n := node(t)
-	storage, err := NewClusteredStorage(newMockKVStore(), n.Transaction, n.KV)
+	storage, err := NewClusteredStorage(&swappingKV{mockKVStore: newMockKVStore()}, n.Transaction, n.KV)
 	if err != nil {
 		t.Fatalf("NewClusteredStorage: %v", err)
 	}
@@ -556,7 +558,7 @@ func TestClaimFiring_AdvancedJobIsNotCountedAsStranded(t *testing.T) {
 func TestDeleteJob_JobDeletionFailureLeavesTheMark(t *testing.T) {
 	kv := newMockKVStore()
 	n := node(t)
-	storage, err := NewClusteredStorage(kv, n.Transaction, n.KV)
+	storage, err := NewClusteredStorage(&swappingKV{mockKVStore: kv}, n.Transaction, n.KV)
 	if err != nil {
 		t.Fatalf("NewClusteredStorage: %v", err)
 	}
@@ -581,6 +583,54 @@ func TestDeleteJob_JobDeletionFailureLeavesTheMark(t *testing.T) {
 	if won {
 		t.Error("the mark must remain when the job could not be deleted — " +
 			"removing it while the job is live would let two nodes claim one firing")
+	}
+}
+
+// markDeleteFailReader is a claim-mark reader whose Delete fails with err;
+// every other call reaches the embedded client.
+type markDeleteFailReader struct {
+	transport.KVClient
+	err error
+}
+
+func (r markDeleteFailReader) Delete(ctx context.Context, key string, opts ...transport.WriteOption) error {
+	return r.err
+}
+
+func TestDeleteJob_ClaimMarkDeletionLeaderLossIsReplayUnsafe(t *testing.T) {
+	n := node(t)
+	storage, err := NewClusteredStorage(&swappingKV{mockKVStore: newMockKVStore()}, n.Transaction,
+		markDeleteFailReader{KVClient: n.KV, err: &transport.NotLeaderError{ShardID: 1}})
+	if err != nil {
+		t.Fatalf("NewClusteredStorage: %v", err)
+	}
+	jobID := jobIDs.next()
+	ctx := context.Background()
+
+	if won, err := storage.ClaimFiring(ctx, firingClaimAt(jobID, time.Unix(1_700_000_000, 0), "node-A")); err != nil || !won {
+		t.Fatalf("seeding a mark: won=%v err=%v", won, err)
+	}
+
+	err = storage.DeleteJob(ctx, jobID, "")
+	if err == nil {
+		t.Fatal("a failed claim-mark deletion must surface")
+	}
+	// The job is already gone: a replayed deletion cannot redo it, so a
+	// leader loss here is terminal, never a retryable answer.
+	var m interface{ ReplayUnsafe() bool }
+	if !errors.As(err, &m) || !m.ReplayUnsafe() {
+		t.Errorf("DeleteJob error %v is not replay-unsafe", err)
+	}
+	var notLeader *transport.NotLeaderError
+	if !errors.As(err, &notLeader) {
+		t.Errorf("DeleteJob error %v does not carry the leader loss", err)
+	}
+	var storageErr *scheduler.ErrStorageError
+	if !errors.As(err, &storageErr) {
+		t.Fatalf("DeleteJob error %v is not a storage error", err)
+	}
+	if storageErr.Op != "DeleteJob.claim_mark" {
+		t.Errorf("storage error Op = %q, want DeleteJob.claim_mark", storageErr.Op)
 	}
 }
 

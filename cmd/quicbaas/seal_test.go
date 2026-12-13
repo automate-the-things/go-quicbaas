@@ -15,6 +15,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"strings"
@@ -219,7 +220,7 @@ func TestInitializeCacheWarmerDeps_ConfigNilPath(t *testing.T) {
 	defer func() { cfg = origCfg }()
 	cfg = nil
 
-	_, _, _, err := initializeCacheWarmerDependencies()
+	_, _, _, err := initializeCacheWarmerDependencies(context.Background())
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "configuration not initialized")
 }
@@ -235,7 +236,7 @@ func TestInitializeCacheWarmerDeps_LoggerNilPath(t *testing.T) {
 	cfg = &config.Config{}
 	log = nil
 
-	_, _, _, err := initializeCacheWarmerDependencies()
+	_, _, _, err := initializeCacheWarmerDependencies(context.Background())
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "logger not initialized")
 }
@@ -735,7 +736,7 @@ func TestInitializeCacheWarmerDependencies_NilConfig(t *testing.T) {
 	cfg = nil
 	defer func() { cfg = origCfg }()
 
-	manager, reader, cleanupFn, err := initializeCacheWarmerDependencies()
+	manager, reader, cleanupFn, err := initializeCacheWarmerDependencies(context.Background())
 	assert.Error(t, err)
 	assert.Nil(t, manager)
 	assert.Nil(t, reader)
@@ -751,7 +752,7 @@ func TestInitializeCacheWarmerDependencies_NilLogger(t *testing.T) {
 	log = nil
 	defer func() { log = origLog }()
 
-	manager, reader, cleanupFn, err := initializeCacheWarmerDependencies()
+	manager, reader, cleanupFn, err := initializeCacheWarmerDependencies(context.Background())
 	assert.Error(t, err)
 	assert.Nil(t, manager)
 	assert.Nil(t, reader)
@@ -767,7 +768,7 @@ func TestOpenStorageForWarming_NilConfig(t *testing.T) {
 	cfg = nil
 	defer func() { cfg = origCfg }()
 
-	reader, err := openStorageForWarming()
+	reader, _, err := openStorageForWarming(context.Background())
 	assert.Error(t, err)
 	assert.Nil(t, reader)
 	assert.Contains(t, err.Error(), "configuration not initialized")

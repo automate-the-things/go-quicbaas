@@ -19,6 +19,8 @@ import (
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/qrdbcluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/quic"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
@@ -45,6 +47,12 @@ type ClusterManagementService interface {
 	Operations() OperationsClient
 	Cache() CacheClient
 	Registry() RegistryClient
+	// QRDBCluster returns go-qrdb's cluster membership and rebalance
+	// clients. The caller's bearer rides each call over gRPC and Unix;
+	// with credentials set, REST, QUIC and MCP get Unimplemented. Rebalance
+	// is nil when the transport has no rebalance service (always on the
+	// embedded transport).
+	QRDBCluster() (*qrdbcluster.Clients, error)
 }
 
 // SecurityService provides security and encryption operations including
@@ -74,6 +82,11 @@ type SecurityService interface {
 	RBAC() RBACClient
 	SealStore() (QRDBSealStoreClient, error)
 
+	// TenantDEK exposes go-qrdb's per-tenant DEK keyring for the caller's
+	// tenant (status, rotate, retire, encrypt, decrypt, rewrap). Key
+	// material never leaves the server.
+	TenantDEK() (QRDBDEKClient, error)
+
 	// ACME exposes server-side challenge verifiers and the ACME protocol
 	// client (RFC 8555 + ARI + cross-sign + TPM enrollment).
 	ACME() ACMEService
@@ -89,6 +102,11 @@ type SecurityService interface {
 	// seam. It is always non-nil; AttestContainer reports a typed
 	// not-configured error until an embedder registers an attestor.
 	Attestation() AttestationService
+
+	// TPMPolicy returns the go-xkms TPM-policy client: named policies,
+	// their PCR captures and approvals, and the objects assigned to them,
+	// served on every transport. It is always non-nil.
+	TPMPolicy() XKMSTPMPolicyService
 
 	// SSH exposes SSH key, known-hosts, and authorized-keys management.
 	// This is the single canonical SDK entry point for the SSH surface —
@@ -116,6 +134,14 @@ type SecurityService interface {
 	// transport returns NotImplementedError.
 	Credentials() (QRDBCredentialClient, error)
 
+	// QRDBAudit returns go-qrdb's audit service (EmitAudit / QueryAudit,
+	// permissions audit:emit and audit:query), the one audit plane that
+	// capability modules emit onto. It is not the quicbaas IAM audit store
+	// behind /api/v1/iam/audit. It answers Unavailable when the transport
+	// has no audit surface (on the embedded transport, when
+	// QRDBEmbeddedServicers.Audit is nil).
+	QRDBAudit() (QRDBAuditClient, error)
+
 	// SecretResolver returns the unified secret resolver registry populated
 	// during server initialization. It dispatches credential://, kms://, and
 	// remote-kms:// resolution in registration order. Returns
@@ -136,6 +162,20 @@ type IdentityService interface {
 type SearchService interface {
 	Vector() VectorClient
 	TimeSeries() TimeSeriesClient
+
+	// QRDBTimeSeries returns go-qrdb's own time-series client
+	// (QRDBTimeSeriesClient, a re-export of go-qrdb's TimeSeriesClient):
+	// write, query, aggregate, delete and retention straight against the
+	// go-qrdb node, over the transport the client was built with. The
+	// go-qrdb client is built lazily on first use; its build error is
+	// returned here.
+	//
+	// Over REST the verbs ride the SDK's own REST transport, so they carry
+	// the platform bearer set by WithAuthToken; every other transport, and a
+	// client wired WithEmbeddedQRDB, keeps the qrdb sub-client. An embedded
+	// client whose time-series servicer implements
+	// QRDBTimeSeriesContextReader reads retention and lists metrics through it.
+	QRDBTimeSeries() (QRDBTimeSeriesClient, error)
 }
 
 // StorageService provides object storage, backup, and parameter store operations.
@@ -145,6 +185,10 @@ type StorageService interface {
 	ObjectStorageAdmin() ObjectStorageAdminClient
 	ObjectTransfer() ObjectTransferClient
 	ParameterStore() ParameterStoreClient
+	// QRDBBackup returns go-qrdb's own backup service (BackupClient),
+	// re-exported through the SDK. The QRDB transport is lazily initialized
+	// on first call.
+	QRDBBackup() (QRDBBackupClient, error)
 }
 
 // AsyncService provides asynchronous processing operations including
@@ -218,6 +262,11 @@ func (s *clusterManagementService) Operations() OperationsClient { return s.c.Op
 func (s *clusterManagementService) Cache() CacheClient           { return s.c.Cache() }
 func (s *clusterManagementService) Registry() RegistryClient     { return s.c.Registry() }
 
+// QRDBCluster delegates to the client's QRDBCluster.
+func (s *clusterManagementService) QRDBCluster() (*qrdbcluster.Clients, error) {
+	return s.c.QRDBCluster()
+}
+
 // securityService delegates SecurityService methods to the underlying client.
 // The new Auth() returns an AuthService that composes the existing AuthClient
 // plus FIDO2/PIV/Devices/Factors sub-services. ACME(), Trust(), and
@@ -234,6 +283,8 @@ type securityService struct {
 
 	attestationOnce sync.Once
 	attestationSvc  AttestationService
+	tpmPolicyOnce   sync.Once
+	tpmPolicySvc    XKMSTPMPolicyService
 
 	sshOnce     sync.Once
 	sshSvc      SSHService
@@ -321,6 +372,10 @@ func (s *securityService) SSH() SSHService {
 // own HTTP/3 client: go-qrdb's REST transport dials TCP, which a node serving
 // only its QUIC (UDP) listener refuses (go-quicbaas#2533). An embedded QRDB
 // takes precedence over the REST, QUIC and MCP shortcuts.
+//
+// Over gRPC and Unix the barrier verbs keep go-qrdb's gRPC sub-client, and
+// each call carries the platform bearer set by WithAuthToken as outgoing
+// authorization metadata, the way the SDK's own gRPC transport sends it.
 func (s *securityService) Barrier() (QRDBBarrierClient, error) {
 	if s.c.opts == nil || s.c.opts.embeddedQRDB == nil {
 		if rt, ok := s.c.transport.(*rest.Transport); ok {
@@ -337,33 +392,104 @@ func (s *securityService) Barrier() (QRDBBarrierClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return qrdbClient.Barrier(), nil
+	bc := qrdbClient.Barrier()
+	if s.c.opts != nil && s.c.opts.embeddedQRDB == nil && s.c.opts.authToken != "" && qrdbSubClientSpeaksGRPC(s.c.opts.transportType) {
+		return &qrdbBearerBarrierClient{inner: bc, bearer: "Bearer " + s.c.opts.authToken}, nil
+	}
+	return bc, nil
 }
 
-// Ceremony returns the QRDB CeremonyClient. The QRDB transport is
-// lazily initialized on first call (delegated to client.qrdbClient).
+// Ceremony returns the QRDB CeremonyClient. It rides the SDK transport the
+// way Barrier does, so every ceremony call carries the platform bearer set
+// by WithAuthToken: over REST and QUIC through the SDK's REST ceremony
+// client, over MCP through the SDK MCP transport itself, and over gRPC and
+// Unix through go-qrdb's gRPC sub-client with the bearer added as outgoing
+// authorization metadata. An embedded QRDB keeps go-qrdb's client.
 //
-// Over MCP, Ceremony, and likewise Credentials, SealStore, TenantMgmt,
-// CustodianGroup and Share, still use go-qrdb's MCP sub-client, which carries
-// no platform bearer, so a node whose /mcp gate requires one refuses its
-// initialize with 401. Only Barrier rides the SDK's own MCP transport; moving
-// the rest is tracked on go-quicbaas#2556.
+// SealStore, TenantMgmt, CustodianGroup and Share still use
+// go-qrdb's sub-client, which carries no platform bearer over REST, QUIC
+// and MCP; moving them is tracked on go-quicbaas#2556.
 func (s *securityService) Ceremony() (QRDBCeremonyClient, error) {
-	qrdbClient, err := s.c.qrdbClient()
-	if err != nil {
-		return nil, err
-	}
-	return qrdbClient.Ceremony(), nil
+	return s.c.ceremonyClient()
 }
 
-// Credentials returns the QRDB CredentialClient. The QRDB transport
-// is lazily initialized on first call (delegated to client.qrdbClient).
-func (s *securityService) Credentials() (QRDBCredentialClient, error) {
-	qrdbClient, err := s.c.qrdbClient()
+// ceremonyClient selects the ceremony client in the same order as
+// securityService.Barrier: an embedded QRDB first, then the SDK's own REST,
+// QUIC and MCP transports, then go-qrdb's sub-client, wrapped to send the
+// platform bearer when it speaks gRPC.
+func (c *client) ceremonyClient() (QRDBCeremonyClient, error) {
+	if c.opts == nil || c.opts.embeddedQRDB == nil {
+		if rt, ok := c.transport.(*rest.Transport); ok {
+			return rt.Ceremony(), nil
+		}
+		if qt, ok := c.transport.(*quic.Transport); ok {
+			return qt.Transport.Ceremony(), nil
+		}
+		if mt, ok := c.transport.(*mcp.Transport); ok {
+			return mt, nil
+		}
+	}
+	qrdbClient, err := c.qrdbClient()
 	if err != nil {
 		return nil, err
 	}
-	return qrdbClient.Credentials(), nil
+	cc := qrdbClient.Ceremony()
+	if c.opts != nil && c.opts.embeddedQRDB == nil && c.opts.authToken != "" && qrdbSubClientSpeaksGRPC(c.opts.transportType) {
+		return &qrdbBearerCeremonyClient{inner: cc, bearer: "Bearer " + c.opts.authToken}, nil
+	}
+	return cc, nil
+}
+
+// Credentials returns the QRDB CredentialClient. It rides the SDK transport
+// the way Ceremony does, so every credential call carries the platform
+// bearer set by WithAuthToken: over REST and QUIC through the SDK's REST
+// credential client, over MCP through the SDK MCP transport's
+// qrdb_credential_* tool client, and over gRPC and Unix through go-qrdb's
+// gRPC sub-client with the bearer added as outgoing authorization metadata.
+// An embedded QRDB keeps go-qrdb's client.
+func (s *securityService) Credentials() (QRDBCredentialClient, error) {
+	return s.c.credentialClient()
+}
+
+// credentialClient selects the credential client in the same order as
+// ceremonyClient: an embedded QRDB first, then the SDK's own REST, QUIC and
+// MCP transports, then go-qrdb's sub-client, wrapped to send the platform
+// bearer when it speaks gRPC.
+func (c *client) credentialClient() (QRDBCredentialClient, error) {
+	if c.opts == nil || c.opts.embeddedQRDB == nil {
+		if rt, ok := c.transport.(*rest.Transport); ok {
+			return rt.Credentials(), nil
+		}
+		if qt, ok := c.transport.(*quic.Transport); ok {
+			return qt.Transport.Credentials(), nil
+		}
+		if mt, ok := c.transport.(*mcp.Transport); ok {
+			return mt.QRDBCredentials(), nil
+		}
+	}
+	qrdbClient, err := c.qrdbClient()
+	if err != nil {
+		return nil, err
+	}
+	cc := qrdbClient.Credentials()
+	if c.opts != nil && c.opts.embeddedQRDB == nil && c.opts.authToken != "" && qrdbSubClientSpeaksGRPC(c.opts.transportType) {
+		return &qrdbBearerCredentialClient{inner: cc, bearer: "Bearer " + c.opts.authToken}, nil
+	}
+	return cc, nil
+}
+
+// QRDBAudit returns go-qrdb's audit service client. See
+// SecurityService.QRDBAudit.
+func (s *securityService) QRDBAudit() (QRDBAuditClient, error) {
+	return s.c.qrdbAudit()
+}
+
+// TenantDEK returns the QRDB per-tenant DEK keyring client for the
+// caller's tenant. Every call carries the configured bearer, and an
+// embedded client binds the tenant named by WithTenant (see
+// client.qrdbTenantDEK).
+func (s *securityService) TenantDEK() (QRDBDEKClient, error) {
+	return s.c.qrdbTenantDEK()
 }
 
 // SecretResolver returns the unified secret resolver registry injected via
@@ -395,6 +521,10 @@ type searchService struct {
 func (s *searchService) Vector() VectorClient         { return s.c.Vector() }
 func (s *searchService) TimeSeries() TimeSeriesClient { return s.c.TimeSeries() }
 
+func (s *searchService) QRDBTimeSeries() (QRDBTimeSeriesClient, error) {
+	return s.c.qrdbTimeSeries()
+}
+
 // storageService delegates StorageService methods to the underlying client.
 type storageService struct {
 	c *client
@@ -407,6 +537,9 @@ func (s *storageService) ObjectStorageAdmin() ObjectStorageAdminClient {
 }
 func (s *storageService) ObjectTransfer() ObjectTransferClient { return s.c.ObjectTransfer() }
 func (s *storageService) ParameterStore() ParameterStoreClient { return s.c.ParameterStore() }
+func (s *storageService) QRDBBackup() (QRDBBackupClient, error) {
+	return s.c.QRDBBackup()
+}
 
 // asyncService delegates AsyncService methods to the underlying client.
 type asyncService struct {
@@ -435,11 +568,7 @@ type barrierCeremonyService struct {
 }
 
 func (s *barrierCeremonyService) Ceremony() (QRDBCeremonyClient, error) {
-	qrdbClient, err := s.c.qrdbClient()
-	if err != nil {
-		return nil, err
-	}
-	return qrdbClient.Ceremony(), nil
+	return s.c.ceremonyClient()
 }
 
 func (s *barrierCeremonyService) CustodianGroup() (QRDBCustodianGroupClient, error) {
@@ -597,6 +726,69 @@ func (c *client) Share() (QRDBShareClient, error) {
 	return qrdbClient.Shares(), nil
 }
 
+// qrdbTimeSeries returns go-qrdb's TimeSeriesClient for this client.
+// Search().QRDBTimeSeries() is its public entry point. Each transport
+// authenticates the time-series verbs as follows:
+//
+//   - REST: the verbs ride the SDK's own REST transport, which sends the
+//     platform bearer set by WithAuthToken on every request; go-qrdb's REST
+//     sub-client cannot add an Authorization header (go-quicbaas#2500).
+//   - QUIC: the embedded REST adapter over HTTP/3, carrying the bearer, as
+//     Security().Barrier() does; go-qrdb's REST sub-client would dial TCP
+//     without it.
+//   - MCP: the verbs call go-qrdb's native qrdb_ts_* tools through the SDK's
+//     own MCP session, which carries WithMCPAuthToken or the configured login
+//     credentials. No second MCP session is opened.
+//   - gRPC and Unix: the verbs use the lazily built go-qrdb sub-client, whose
+//     transports install no bearer interceptor; when WithAuthToken is set the
+//     client is wrapped so every RPC carries `authorization: Bearer <token>`
+//     metadata. client.Close() closes the sub-client.
+//   - WithEmbeddedQRDB: qrdb calls dispatch in-process. An embedded client
+//     whose time-series servicer implements QRDBTimeSeriesContextReader reads
+//     retention and lists metrics through it, in the caller's scope.
+//
+// Any other selection without its concrete transport (REST, QUIC or MCP
+// without one, or no options) is refused with InvalidInput rather than
+// dialed through an unauthenticated go-qrdb client.
+func (c *client) qrdbTimeSeries() (QRDBTimeSeriesClient, error) {
+	if c.qrdb.closed.Load() {
+		return nil, errQRDBClientClosed()
+	}
+	embedded := c.opts != nil && c.opts.embeddedQRDB != nil
+	if !embedded {
+		switch t := c.transport.(type) {
+		case *rest.Transport:
+			return t.QRDBTimeSeries(), nil
+		case *mcp.Transport:
+			return t.QRDBTimeSeries(), nil
+		case *quic.Transport:
+			return t.Transport.QRDBTimeSeries(), nil
+		}
+		if c.opts == nil || (c.opts.transportType != TransportGRPC &&
+			c.opts.transportType != TransportUnix &&
+			c.opts.transportType != TransportEmbedded) {
+			return nil, sdkerrors.NewInvalidInput("Search().QRDBTimeSeries",
+				"the selected transport has no authenticated time-series adapter")
+		}
+	}
+	qrdbClient, err := c.qrdbClient()
+	if err != nil {
+		return nil, err
+	}
+	ts := qrdbClient.TimeSeries()
+	if embedded {
+		if scoped, ok := c.opts.embeddedQRDB.TimeSeries.(QRDBTimeSeriesContextReader); ok {
+			return &embeddedQRDBTimeSeries{QRDBTimeSeriesClient: ts, scoped: scoped, closed: &c.qrdb.closed}, nil
+		}
+		return ts, nil
+	}
+	if c.opts != nil && c.opts.authToken != "" &&
+		(c.opts.transportType == TransportGRPC || c.opts.transportType == TransportUnix) {
+		return &qrdbTimeSeriesBearer{next: ts, token: c.opts.authToken}, nil
+	}
+	return ts, nil
+}
+
 // =============================================================================
 // go-xkms Sub-Interface Re-exports
 // =============================================================================
@@ -628,6 +820,11 @@ type XKMSBarrierService = xkmstransport.BarrierService
 // XKMSPIVService is a re-export of the go-xkms PIVService interface
 // for Personal Identity Verification operations.
 type XKMSPIVService = xkmstransport.PIVService
+
+// XKMSTPMPolicyService is a re-export of the go-xkms TPMPolicyService
+// interface: named TPM policies, their approvals and the objects bound to
+// them.
+type XKMSTPMPolicyService = xkmstransport.TPMPolicyService
 
 // XKMSFIDO2Service is a re-export of the go-xkms FIDO2Service interface
 // for FIDO2/WebAuthn operations.

@@ -56,13 +56,19 @@ func (h *IAMHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
 
 	userID, ok := requireUserIDParam(w, r)
 	if !ok {
+		return
+	}
+	// An admin-created session carries mfa_verified, device trust and expiry
+	// straight from the request body: it keeps the tenant-admin grant for
+	// every caller (owner ruling 361c).
+	if !h.server.authorizePermissionInTenant(w, r, tenantID, "tenants", "create") {
 		return
 	}
 
@@ -204,7 +210,7 @@ func (h *IAMHandler) ListUserSessions(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -306,7 +312,7 @@ func (h *IAMHandler) RevokeAllUserSessions(w http.ResponseWriter, r *http.Reques
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}

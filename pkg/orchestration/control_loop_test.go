@@ -76,6 +76,15 @@ type controlLoopMockService struct {
 
 	// SessionStatus behavior
 	sessionState SessionState
+
+	// lifecyclePolicy is the operator's policy the service answers for, as
+	// the daemon's agent service does; the zero value is the everything-
+	// refusing guard with the default stage bounds.
+	lifecyclePolicy JobLifecyclePolicy
+}
+
+func (m *controlLoopMockService) JobLifecyclePolicy() JobLifecyclePolicy {
+	return m.lifecyclePolicy
 }
 
 func (m *controlLoopMockService) DiscoverProjects(_ context.Context, _ *DiscoverProjectsRequest) (*DiscoverProjectsResponse, error) {
@@ -446,14 +455,14 @@ type jobLaunch struct {
 	Agents AgentService
 	Logger interfaces.Logger
 
-	// Workflow is the definition a workflow job runs. Hooks and Policy are
-	// what the envelope installs on the run: the hook set it resolved from
-	// the workflow, and the operator's policy. A launch that must prove the
-	// resolution itself goes through agentServiceImpl.launchJob, which is
-	// where production does it.
+	// Workflow is the definition a workflow job runs. Hooks is what the
+	// envelope installs on the run: the hook set it resolved from the
+	// workflow. The operator's policy is the agent service's to answer for
+	// (controlLoopMockService.lifecyclePolicy), as in production. A launch
+	// that must prove the resolution itself goes through
+	// agentServiceImpl.launchJob, which is where production does it.
 	Workflow *WorkflowDefinition
 	Hooks    JobLifecycleHooks
-	Policy   *JobLifecyclePolicy
 
 	// Leases, Node and LeaseTTL give the run its lease store, the node it
 	// runs on and the lease TTL. A nil store leaves the job unleased.
@@ -520,7 +529,6 @@ func (l jobLaunch) newRun(t *testing.T) *JobRun {
 		Node:     l.Node,
 		LeaseTTL: l.LeaseTTL,
 		Hooks:    l.Hooks,
-		Policy:   l.Policy,
 	})
 
 	run.StartState = entryStateFor(workflowRunner{})
@@ -3238,7 +3246,7 @@ func TestFilterFleetNodesByHostAffinity(t *testing.T) {
 
 	agents := []*FleetNode{
 		{ID: "a1", Name: "general-1", Host: "alpha", Backend: "ollama", Status: FleetNodeStatusIdle},
-		{ID: "a2", Name: "gpu-host", Host: "gpu-host.local", Backend: "ollama", Status: FleetNodeStatusIdle},
+		{ID: "a2", Name: "gpu-01", Host: "gpu-01.local", Backend: "ollama", Status: FleetNodeStatusIdle},
 		{ID: "a3", Name: "general-2", Host: "beta", Backend: "ollama", Status: FleetNodeStatusIdle},
 	}
 	tests := []struct {
@@ -3246,7 +3254,7 @@ func TestFilterFleetNodesByHostAffinity(t *testing.T) {
 		affinity string
 		wantIDs  []string
 	}{
-		{name: "name match", affinity: "gpu-host", wantIDs: []string{"a2"}},
+		{name: "name match", affinity: "gpu-01", wantIDs: []string{"a2"}},
 		{name: "host field match", affinity: "beta", wantIDs: []string{"a3"}},
 		{name: "no match returns the full list", affinity: "nonexistent-host", wantIDs: []string{"a1", "a2", "a3"}},
 	}
@@ -3274,13 +3282,13 @@ func TestControlLoop_HostAffinityFromWorkflow_FiltersAgents(t *testing.T) {
 
 	agents := []*FleetNode{
 		{ID: "a-generic", Name: "generic-node", Host: "server-x", Backend: "ollama", Status: FleetNodeStatusIdle},
-		{ID: "a-gpu", Name: "gpu-host", Host: "gpu-host.cluster", Backend: "ollama", Status: FleetNodeStatusIdle},
+		{ID: "a-gpu", Name: "gpu-01", Host: "gpu-01.cluster", Backend: "ollama", Status: FleetNodeStatusIdle},
 	}
 
 	item := &WorkItem{
 		Title:        "GPU task",
 		Backend:      "ollama",
-		HostAffinity: "gpu-host",
+		HostAffinity: "gpu-01",
 	}
 
 	agentID, _, _ := cl.matchFleetNodeForTask(item, agents, newTestBackends())

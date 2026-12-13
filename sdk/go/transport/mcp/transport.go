@@ -164,6 +164,11 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// into the SO PIN header.
 	host := qrdbtransport.ConfiguredHost(t.endpoint)
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
+	// A request carrying a credential header (the bearer from
+	// WithAuthToken or login, or one set through SetHeader) never follows
+	// a redirect to http or to another host:port. c is the built client or
+	// the shallow copy, so the caller's client is never mutated.
+	c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
 	t.client = c
 
 	// Mark as healthy initially
@@ -322,9 +327,40 @@ func applyTenantFromContext(ctx context.Context, arguments map[string]interface{
 	return arguments
 }
 
+// preserveEnvArgument puts the request's env map back into args with its keys
+// exactly as the caller gave them. The generic argument conversion rewrites
+// every nested map key to snake_case, which would turn an environment
+// variable FOO into foo; env keys are data, not field names. A request
+// without an env field, or with an empty one, leaves args unchanged.
+func preserveEnvArgument(reqBody interface{}, args map[string]interface{}) {
+	if reqBody == nil || args == nil {
+		return
+	}
+	raw, err := json.Marshal(reqBody)
+	if err != nil {
+		return
+	}
+	var carrier struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(raw, &carrier); err != nil || len(carrier.Env) == 0 {
+		return
+	}
+	env := make(map[string]interface{}, len(carrier.Env))
+	for k, v := range carrier.Env {
+		env[k] = v
+	}
+	args["env"] = env
+}
+
 func (t *Transport) doRequest(ctx context.Context, service, method string, reqBody interface{}) (interface{}, error) {
 	if t.closed.Load() {
 		return nil, errors.NewConnection("mcp.doRequest", "transport is closed")
+	}
+
+	// No MCP tool serves the TPM-policy verbs; refuse before any round trip.
+	if isMCPTPMPolicyService(service) {
+		return nil, newTPMPolicyUnsupportedError(method)
 	}
 
 	// Ensure MCP session is initialized
@@ -381,6 +417,16 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	if verb, ok := ollamaVerbs[method]; ok && isMCPOllamaService(service) {
 		return t.requestToolVerb(ctx, "mcp.ollama."+method, verb, reqBody)
 	}
+	// Health probes decode into the health client's response type.
+	if verb, ok := healthVerbs[method]; ok && isMCPHealthService(service) {
+		return t.requestToolVerb(ctx, "mcp.health."+method, verb, reqBody)
+	}
+
+	// Batch Execute decodes into the client type; the rest keep the generic
+	// path below.
+	if verb, ok := batchVerbs[method]; ok && isMCPBatchService(service) {
+		return t.requestToolVerb(ctx, "mcp.batch."+method, verb, reqBody)
+	}
 
 	// These KMS verbs decode into the client types; the rest keep the
 	// generic path below.
@@ -422,7 +468,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		}
 	}
 
-	// Likewise for the FIDO2 ceremony surface (xkms.fido2.* tools).
+	// Likewise for the FIDO2 ceremony surface (xkms_fido2_* tools).
 	if isFIDO2 {
 		if _, ok := fido2ToolName(method); !ok {
 			return nil, errors.NewUnimplemented("mcp.fido2."+method,
@@ -488,6 +534,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		arguments, err = th.transformRequest(method, reqBody)
 		if err != nil {
 			return nil, err
+		}
+		if method == "Query" || method == "TSQuery" {
+			toolName = timeseriesQueryTool(arguments)
 		}
 	} else if isEmbedding {
 		// Use embedding handler to transform SDK request to MCP arguments
@@ -582,6 +631,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		// that could never succeed -- a filtered listing came back as a
 		// required-field error instead of a session list.
 		arguments = applyTenantFromContext(ctx, t.convertToArguments(reqBody))
+		preserveEnvArgument(reqBody, arguments)
 	} else if isMCPKVService(service) {
 		arguments = t.kvArguments(method, reqBody)
 	} else {
@@ -592,7 +642,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Call the tool via JSON-RPC. Entity KV results carry uint64 IDs, so
 	// their numbers keep their exact tokens.
 	call := t.callTool
-	if isMCPKVService(service) {
+	if isMCPKVService(service) || (isOrchestrator && method == "GetJobStatus") {
 		call = t.callToolExact
 	}
 	result, err := call(ctx, toolName, arguments)
@@ -664,7 +714,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Transform response for TimeSeries service
 	if isTimeseries {
 		th := newTimeseriesHandler(t)
-		return th.transformResponse(method, result)
+		return th.transformResponse(method, reqBody, result)
 	}
 
 	// Transform response for Auth service
@@ -729,6 +779,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// accepts.
 	if isMCPKVService(service) {
 		return transformKVResponse(method, result)
+	}
+
+	// Decode the restore job status into the service response the backup
+	// client accepts.
+	if isMCPBackupService(service) {
+		return transformBackupResponse(method, result)
 	}
 
 	return result, nil
@@ -1135,7 +1191,7 @@ func ToolName(service, method string) string {
 	}
 
 	// FIDO2 ceremony tools are likewise the xkms compatibility set
-	// (xkms.fido2.*).
+	// (xkms_fido2_*).
 	if isMCPFIDO2Service(service) {
 		if toolName, ok := fido2ToolName(method); ok {
 			return toolName
@@ -1170,6 +1226,11 @@ func ToolName(service, method string) string {
 	}
 	if isMCPOllamaService(service) {
 		if verb, ok := ollamaVerbs[method]; ok {
+			return verb.tool
+		}
+	}
+	if isMCPHealthService(service) {
+		if verb, ok := healthVerbs[method]; ok {
 			return verb.tool
 		}
 	}
@@ -1286,6 +1347,9 @@ func ToolName(service, method string) string {
 		}
 		return "quicbaas_rbac_" + camelToSnake(method)
 	case "Auth":
+		if toolName, ok := authSessionTools[method]; ok {
+			return toolName
+		}
 		switch method {
 		case "BeginLogin":
 			return "quicbaas_login_begin"
@@ -1366,26 +1430,30 @@ func mapEmbeddingMethodToTool(method string) string {
 // methods (HybridSearch, SearchByMetadata, GetStats, etc.) keep the
 // quicbaas_vector_ prefix.
 func mapVectorMethodToTool(method string) string {
+	// Every quicbaas.Vector method goes to quicbaas's quicbaas_vector_<verb>
+	// tools, which take string vector ids. The composed server leaves the
+	// qrdb_vector_<verb> names to go-qrdb's native tools (uint64 ids, a
+	// different result shape), so the SDK never calls them.
 	vectorToolMap := map[string]string{
-		"CreateNamespace":  "qrdb_vector_create_namespace",
-		"DeleteNamespace":  "qrdb_vector_delete_namespace",
-		"ListNamespaces":   "qrdb_vector_list_namespaces",
-		"GetNamespaceInfo": "qrdb_vector_get_namespace_info",
-		"Upsert":           "qrdb_vector_upsert",
-		"Get":              "qrdb_vector_get",
-		"Delete":           "qrdb_vector_delete",
-		"BatchUpsert":      "qrdb_vector_batch_upsert",
-		"BatchDelete":      "qrdb_vector_batch_delete",
-		"SearchSimilar":    "qrdb_vector_search_similar",
-		"SearchByID":       "qrdb_vector_search_by_id",
-		"RebuildIndex":     "qrdb_vector_rebuild_index",
-		"List":             "qrdb_vector_list",
-		"UpdateMetadata":   "qrdb_vector_update_metadata",
+		"CreateNamespace":  "quicbaas_vector_create_namespace",
+		"DeleteNamespace":  "quicbaas_vector_delete_namespace",
+		"ListNamespaces":   "quicbaas_vector_list_namespaces",
+		"GetNamespaceInfo": "quicbaas_vector_get_namespace_info",
+		"Upsert":           "quicbaas_vector_upsert",
+		"Get":              "quicbaas_vector_get",
+		"Delete":           "quicbaas_vector_delete",
+		"BatchUpsert":      "quicbaas_vector_batch_upsert",
+		"BatchDelete":      "quicbaas_vector_batch_delete",
+		"SearchSimilar":    "quicbaas_vector_search_similar",
+		"SearchByID":       "quicbaas_vector_search_by_id",
+		"RebuildIndex":     "quicbaas_vector_rebuild_index",
+		"List":             "quicbaas_vector_list",
+		"UpdateMetadata":   "quicbaas_vector_update_metadata",
 	}
 	if toolName, ok := vectorToolMap[method]; ok {
 		return toolName
 	}
-	// Quicbaas-specific vector methods fall through to the legacy prefix.
+	// Other quicbaas vector methods use the same prefix.
 	return "quicbaas_vector_" + camelToSnake(method)
 }
 

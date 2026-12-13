@@ -880,6 +880,13 @@ func (t *Transport) requestKMSPublicKey(ctx context.Context, req interface{}) (i
 	if err != nil {
 		return nil, err
 	}
+	// An optional version asks for that version's key; 0 is the base key.
+	var v struct {
+		Version int `json:"version"`
+	}
+	if err := readKMSRequest(req, &v); err == nil && v.Version > 0 {
+		arguments["version"] = v.Version
+	}
 	result, err := t.callTool(ctx, kmsPublicKeyTool, arguments)
 	if err != nil {
 		return nil, err

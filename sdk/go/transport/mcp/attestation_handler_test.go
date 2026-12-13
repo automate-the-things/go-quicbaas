@@ -210,6 +210,55 @@ func TestAttestationMCPHandler_TransformAttestContainerRequest(t *testing.T) {
 	}
 }
 
+func TestAttestationMCPHandler_TransformAttestContainerResponse(t *testing.T) {
+	h := newAttestationHandler()
+	b64 := base64.StdEncoding.EncodeToString
+	base := make([]byte, 32)
+	result := map[string]interface{}{
+		"attested":           true,
+		"measured":           true,
+		"measurement_pcr":    float64(16),
+		"pcr_bank":           "sha256",
+		"launch_measurement": b64([]byte("launch")),
+		"event_log":          b64([]byte("events")),
+		"pcrs":               map[string]interface{}{"7": b64([]byte{0x01}), "16": b64([]byte{0x02}), "not-a-pcr": b64([]byte{0x03})},
+		"measurement_log": []interface{}{
+			map[string]interface{}{"sequence": float64(0), "kind": "anchor", "base": b64(base), "pcr": float64(16), "bank": "sha256", "measurement": "", "chain": "chain-0"},
+			map[string]interface{}{"sequence": float64(1), "kind": "launch", "image": "alpine@sha256:abc", "pcr": float64(16), "bank": "sha256", "measurement": b64([]byte("launch")), "recorded_at": "2026-08-09T11:00:00Z", "chain": "chain-1"},
+		},
+	}
+	out, err := h.transformAttestContainerResponse(result)
+	if err != nil {
+		t.Fatalf("transformAttestContainerResponse: %v", err)
+	}
+	resp, ok := out.(*attestationclient.AttestContainerResponse)
+	if !ok {
+		t.Fatalf("response type = %T", out)
+	}
+	if resp.PCRBank != "sha256" || string(resp.LaunchMeasurement) != "launch" || string(resp.EventLog) != "events" {
+		t.Fatalf("pcr_bank/launch_measurement/event_log not decoded: %+v", resp)
+	}
+	if len(resp.PCRs) != 2 || resp.PCRs[7][0] != 0x01 || resp.PCRs[16][0] != 0x02 {
+		t.Fatalf("PCRs = %v, want 7 and 16 decoded and the bad key skipped", resp.PCRs)
+	}
+	if len(resp.MeasurementLog) != 2 {
+		t.Fatalf("measurement log has %d entries, want 2", len(resp.MeasurementLog))
+	}
+	anchor, launch := resp.MeasurementLog[0], resp.MeasurementLog[1]
+	if anchor.Kind != "anchor" || len(anchor.Base) != 32 || anchor.Chain != "chain-0" {
+		t.Fatalf("anchor entry = %+v", anchor)
+	}
+	if launch.Sequence != 1 || launch.Kind != "launch" || string(launch.Measurement) != "launch" ||
+		launch.RecordedAt != "2026-08-09T11:00:00Z" || launch.Chain != "chain-1" || launch.PCR != 16 {
+		t.Fatalf("launch entry = %+v", launch)
+	}
+
+	result["measurement_log"] = map[string]interface{}{"sequence": "not-a-list"}
+	if _, err := h.transformAttestContainerResponse(result); err == nil {
+		t.Fatal("a malformed measurement_log must be an error, not dropped")
+	}
+}
+
 func TestAttestationMCPHandler_TransformResponses(t *testing.T) {
 	h := newAttestationHandler()
 
