@@ -27,6 +27,7 @@ import (
 	"time"
 
 	ggrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -840,14 +841,14 @@ type Server struct {
 	// are the ones the concluded-workspace sweep consults.
 	sessionWorkspaces *orchestration.WorkspaceManager
 
-	// embeddedDialerRegistry maps FleetNode.Host → bufconn dialer
+	// embeddedDialerRegistry maps FleetNode.Host → in-memory listener
 	// for embedded agents. The remote backend pool consults this registry
 	// before attempting a real TCP dial.
 	embeddedDialerRegistry *EmbeddedDialerRegistry
 
-	// embeddedBackendDialers caches per-agent ConnDialer closures keyed by
+	// embeddedBackendDialers caches per-agent in-memory listeners keyed by
 	// agentID. Used internally by installEmbeddedBackendDialer.
-	embeddedBackendDialers map[string]func(context.Context, string) (*ggrpc.ClientConn, error)
+	embeddedBackendDialers map[string]*bufconn.Listener
 
 	// Shutdown coordination
 	shutdownChan chan struct{}
