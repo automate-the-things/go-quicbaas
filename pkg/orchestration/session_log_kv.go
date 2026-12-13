@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,7 @@ import (
 //
 //	sessions/{tenant}/{session}/meta            → JSON-encoded SessionMeta
 //	sessions/{tenant}/{session}/events/{seq:020d} → JSON-encoded SessionEvent
+//	sessions/{tenant}/{session}/floor           → decimal retention floor
 //
 // The 20-digit zero-padded sequence suffix guarantees lexical order matches
 // numeric order up to 10^20 events per session — far beyond any plausible
@@ -171,6 +173,20 @@ func (l *KVSessionEventLog) Append(ctx context.Context, event *SessionEvent) err
 		return &SessionLogAppendError{SessionID: event.SessionID, Sequence: event.Sequence, Cause: err}
 	}
 
+	// A SEQUENCE RETENTION FREED IS NOT FREE. The create-if-absent guard only
+	// sees whether the key exists now: another node can append this sequence
+	// and prune it between this append's tail read and its write, and the
+	// write would then put a different event back into pruned history under a
+	// sequence already published. Retention raises the durable floor before it
+	// deletes anything, so a stored sequence below the floor is withdrawn and
+	// the caller retries at the true tail.
+	if l.creator != nil {
+		if _, floor, fErr := l.readFloor(ctx, event.TenantID, event.SessionID); fErr == nil && event.Sequence < floor {
+			_ = l.kv.Delete(ctx, l.eventKey(event.TenantID, event.SessionID, event.Sequence))
+			return ErrSessionLogGap
+		}
+	}
+
 	// Update meta's rolling fields if the session has meta registered, and
 	// prune the transcript to the tenant's retention bound in the same pass:
 	// the bookkeeping the prune needs (which sequence each retained turn began
@@ -218,6 +234,9 @@ func (l *KVSessionEventLog) rollMeta(ctx context.Context, event *SessionEvent) e
 			return nil
 		}
 		durable := meta.LatestSequence
+		if err := l.recoverTurnStarts(ctx, meta, durable, event.Sequence); err != nil {
+			return err
+		}
 		meta.LatestSequence = event.Sequence
 		meta.EventCount = event.Sequence // monotonic = dense, so count == latest
 		meta.LastActivity = event.Timestamp
@@ -238,6 +257,26 @@ func (l *KVSessionEventLog) rollMeta(ctx context.Context, event *SessionEvent) e
 		}
 	}
 	return &SessionLogError{Op: "roll meta " + event.SessionID, Cause: ErrSessionLogGap}
+}
+
+// recoverTurnStarts records the prompt boundaries among the events stored
+// above the metadata's tail (durable) and below seq: events whose own
+// metadata roll failed. Without them a later prompt would become the first
+// recorded turn and the session's oldest sequence, and retention, which
+// prunes from there, would never reach the earlier prompts. In the healthy
+// case the range is empty and nothing is read; a read that fails leaves the
+// tail where it is, so the next append retries the recovery.
+func (l *KVSessionEventLog) recoverTurnStarts(ctx context.Context, meta *SessionMeta, durable, seq uint64) error {
+	for s := durable + 1; s < seq; s++ {
+		ev, err := l.EventAt(ctx, meta.TenantID, meta.SessionID, s)
+		if err != nil {
+			return err
+		}
+		if ev != nil && ev.Kind == KindPromptSubmitted {
+			meta.TurnStarts = append(meta.TurnStarts, s)
+		}
+	}
+	return nil
 }
 
 // readMeta returns the stored metadata record together with the exact bytes
@@ -471,6 +510,69 @@ func (l *KVSessionEventLog) eventsPrefix(tenantID, sessionID string) string {
 	return fmt.Sprintf("%s/%s/%s/events/", l.keyPrefix, logTenant(tenantID), sessionID)
 }
 
+// floorKey is the KV key of the session's retention floor: every sequence
+// below it has been pruned, or is about to be. Retention only ever raises it
+// and nothing but DeleteSession removes it, so it outlives the events it
+// covers.
+func (l *KVSessionEventLog) floorKey(tenantID, sessionID string) string {
+	return fmt.Sprintf("%s/%s/%s/floor", l.keyPrefix, logTenant(tenantID), sessionID)
+}
+
+// readFloor returns the stored retention floor and its exact bytes; a session
+// that was never pruned has floor 0 and no bytes.
+func (l *KVSessionEventLog) readFloor(ctx context.Context, tenantID, sessionID string) ([]byte, uint64, error) {
+	raw, err := l.kv.Get(ctx, l.floorKey(tenantID, sessionID))
+	if err != nil {
+		if qerrors.IsNotFound(err) {
+			return nil, 0, nil
+		}
+		return nil, 0, err
+	}
+	if raw == nil {
+		return nil, 0, nil
+	}
+	floor, err := strconv.ParseUint(string(raw), 10, 64)
+	if err != nil {
+		return nil, 0, &SessionLogError{Op: fmt.Sprintf("parse retention floor %s/%s", tenantID, sessionID), Cause: err}
+	}
+	return raw, floor, nil
+}
+
+// raiseFloor stores floor as the session's retention floor unless a higher
+// one is already stored. Where the store can guard writes, a concurrent raise
+// is never lowered: the write is create-if-absent or compare-and-swap against
+// the value read.
+func (l *KVSessionEventLog) raiseFloor(ctx context.Context, tenantID, sessionID string, floor uint64) error {
+	key := l.floorKey(tenantID, sessionID)
+	next := []byte(strconv.FormatUint(floor, 10))
+	swapper, guarded := l.kv.(guardedSwapper)
+	for attempt := 0; attempt < maxMetaRollAttempts; attempt++ {
+		raw, current, err := l.readFloor(ctx, tenantID, sessionID)
+		if err != nil {
+			return err
+		}
+		if current >= floor {
+			return nil
+		}
+		var stored bool
+		switch {
+		case raw == nil && l.creator != nil:
+			stored, err = l.creator.PutIfAbsent(ctx, key, next)
+		case raw != nil && guarded:
+			stored, err = swapper.CompareAndSwap(ctx, key, raw, next)
+		default:
+			return l.kv.Put(ctx, key, next)
+		}
+		if err != nil {
+			return err
+		}
+		if stored {
+			return nil
+		}
+	}
+	return &SessionLogError{Op: "raise retention floor " + sessionID, Cause: ErrSessionLogGap}
+}
+
 // metaKey is the KV key for the session's metadata record.
 func (l *KVSessionEventLog) metaKey(tenantID, sessionID string) string {
 	return fmt.Sprintf("%s/%s/%s/meta", l.keyPrefix, logTenant(tenantID), sessionID)
@@ -552,10 +654,12 @@ func sinceDuration(t time.Time) time.Duration {
 // The caller holds the per-session append lock and writes the metadata record
 // afterwards; this mutates meta in place and never writes it itself.
 func (l *KVSessionEventLog) applyRetention(ctx context.Context, meta *SessionMeta, event *SessionEvent, durable uint64) {
-	if event.Kind != KindPromptSubmitted {
+	if event.Kind == KindPromptSubmitted {
+		meta.TurnStarts = append(meta.TurnStarts, event.Sequence)
+	}
+	if len(meta.TurnStarts) == 0 {
 		return
 	}
-	meta.TurnStarts = append(meta.TurnStarts, event.Sequence)
 	if meta.OldestSequence == 0 {
 		meta.OldestSequence = meta.TurnStarts[0]
 	}
@@ -573,6 +677,20 @@ func (l *KVSessionEventLog) applyRetention(ctx context.Context, meta *SessionMet
 	from := meta.OldestSequence
 	if from == 0 {
 		from = 1
+	}
+	// The floor goes up BEFORE any key is freed: a writer on another node that
+	// validated one of these sequences before the prune, and stores it only
+	// after, reads the floor and withdraws (see Append).
+	if end := min(cutoff, durable+1); end > from {
+		if err := l.raiseFloor(ctx, meta.TenantID, meta.SessionID, end); err != nil {
+			l.reportRetention(&SessionRetentionError{
+				TenantID:  meta.TenantID,
+				SessionID: meta.SessionID,
+				Sequence:  from,
+				Cause:     err,
+			})
+			return
+		}
 	}
 	for seq := from; seq < cutoff; seq++ {
 		if seq > durable {
@@ -637,7 +755,7 @@ func (l *KVSessionEventLog) DeleteSession(ctx context.Context, tenantID, session
 	// event's sequence from, so removing it first would let a concurrent
 	// append restart at sequence 1 and land on top of events this call has not
 	// deleted yet.
-	keys = append(keys, l.metaKey(tenantID, sessionID))
+	keys = append(keys, l.floorKey(tenantID, sessionID), l.metaKey(tenantID, sessionID))
 	for _, key := range keys {
 		if err := l.kv.Delete(ctx, key); err != nil && !qerrors.IsNotFound(err) {
 			return &SessionTranscriptDeleteError{
