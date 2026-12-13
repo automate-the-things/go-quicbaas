@@ -30,6 +30,7 @@ import (
 
 	ggrpc "google.golang.org/grpc"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -953,6 +954,31 @@ var writeFirstBootBannerFn = func(w interface{ WriteString(string) (int, error) 
 	}
 }
 
+// reportUnusableReenteredAdmin maps go-qrdb's first-boot refusal of a
+// bootstrap admin who cannot log in onto BootstrapAdminUnusableError, the
+// error a re-entered first boot reports for such an admin. go-qrdb's
+// certificate-binding check refuses that admin before quicbaas's own check
+// runs; what is refused is unchanged, only the error names the account's
+// lifecycle. Any other error, or a failed lookup, is returned as it was.
+func (s *Server) reportUnusableReenteredAdmin(ctx context.Context, c *iamComponents, err error) error {
+	var bindErr *qrdbsdk.AdminCertBindingRequiredError
+	if !errors.As(err, &bindErr) || bindErr.Reason != firstboot.AdminBindingCannotAuthenticate {
+		return err
+	}
+	user, lookupErr := c.identityStore.GetUserByUsername(ctx, qrdbsdk.SystemTenantID, bootstrapAdminUsername)
+	if lookupErr != nil || user == nil || user.CanAuthenticate() {
+		return err
+	}
+	return &FirstBootBootstrapError{
+		Op: "verify re-entered bootstrap admin",
+		Cause: &BootstrapAdminUnusableError{
+			UserID:    user.ID,
+			Email:     user.Email,
+			Lifecycle: user.Lifecycle,
+		},
+	}
+}
+
 // firstBootBootstrap detects a fresh installation (zero admin assignments) and
 // runs qrdb's canonical first-boot: system tenant, built-in roles, platform
 // admin user, and — the point of this function — the admin's mTLS enrollment.
@@ -1077,7 +1103,7 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) (retE
 	// state the operator never asked for.
 	result, err := s.runBootstrapSystem(ctx, deps)
 	if err != nil {
-		return err
+		return s.reportUnusableReenteredAdmin(ctx, c, err)
 	}
 
 	// Look up the bootstrap admin user first-boot just created (or confirmed
