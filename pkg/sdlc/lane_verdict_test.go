@@ -61,7 +61,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	argvCount := []string{"git", "rev-list", "--count", rangeSpec}
 	argvSig := []string{"git", "-c", "gpg.ssh.allowedSignersFile=" + signers, "log",
 		"--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec}
-	argvBody := []string{"git", "log", "--format=%H%x1f%B%x1e", rangeSpec}
+	argvBody := []string{"git", "log", "-z", "--format=%H%x1f%B", rangeSpec}
 	argvMerge := []string{"git", "merge-tree", "--write-tree", "--name-only", "--no-messages", mainRef, tip}
 	key := func(argv []string) string { return strings.Join(argv, " ") }
 	sigLine := func(sha string) string {
@@ -73,8 +73,8 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 			key(argvStatus): {Stdout: ""},
 			key(argvCount):  {Stdout: "2\n"},
 			key(argvSig):    {Stdout: sigLine(tip) + "\n" + sigLine(c2) + "\n"},
-			key(argvBody): {Stdout: tip + "\x1ffeat: one\n\nRefs #1\n\x1e\n" +
-				c2 + "\x1ffeat: two\n\nRefs #1\n\x1e\n"},
+			key(argvBody): {Stdout: tip + "\x1ffeat: one\n\nRefs #1\n\x00" +
+				c2 + "\x1ffeat: two\n\nRefs #1\n\x00"},
 			key(argvMerge): {Stdout: tree + "\n"},
 		}
 	}
