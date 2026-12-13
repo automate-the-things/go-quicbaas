@@ -76,6 +76,12 @@ func (e *LaneProvenanceError) Error() string {
 // author email and signing key fingerprint.
 const laneProvenanceSigFormat = "--format=%H%x1f%G?%x1f%ae%x1f%GF"
 
+// laneProvenanceBodyFormat is read with -z: git ends each commit's record
+// with a NUL, which no commit message can carry, so no message can move a
+// line of itself out of the record the trailer check reads. Each record is
+// the full SHA, a unit separator and the raw message.
+const laneProvenanceBodyFormat = "--format=%H%x1f%B"
+
 // VerifyLaneProvenance runs SF-VG-02 in the lane's job container: the clone
 // must be clean at the tip, and every commit of base..tip must be signed good
 // by a trusted key, authored by the agent identity and free of AI-attribution
@@ -185,28 +191,18 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 
 	// SF-VG-02 no tool-attribution trailers: the publisher's own rule, with
 	// the footer pattern never tested against the subject line.
-	bodyCmd := []string{"git", "log", verifyTrailersFormat, rangeSpec}
+	bodyCmd := []string{"git", "log", "-z", laneProvenanceBodyFormat, rangeSpec}
 	bodyOut, err := runLaneProvenance(ctx, runner, bodyCmd)
 	if err != nil {
 		return LaneProvenanceVerdict{}, err
 	}
-	records := strings.Split(bodyOut, "\x1e")
-	complete := 0
-	for _, record := range records {
-		if strings.Contains(record, "\x1f") {
-			complete++
-		}
-	}
-	if complete != want {
+	records, malformed := splitLaneCommitBodies(bodyOut)
+	if malformed || len(records) != want {
 		return LaneProvenanceVerdict{}, &LaneProvenanceError{Command: strings.Join(bodyCmd, " "),
-			Stderr: "log incomplete: " + strconv.Itoa(complete) + " of " + strconv.Itoa(want) + " commits read"}
+			Stderr: "log incomplete: " + strconv.Itoa(len(records)) + " of " + strconv.Itoa(want) + " commits read"}
 	}
 	for _, record := range records {
-		sha, body, found := strings.Cut(record, "\x1f")
-		if !found {
-			continue
-		}
-		sha = strings.TrimSpace(sha)
+		sha, body := record[0], record[1]
 		for i, line := range strings.Split(body, "\n") {
 			if isToolCoAuthor(line) || (i > 0 && generatedFooter.MatchString(line)) {
 				return LaneProvenanceVerdict{Check: LaneProvenanceAttributionTrailer, Commit: sha,
@@ -219,6 +215,24 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 
 // runLaneProvenance runs one argv and returns its stdout; an Exec error is
 // wrapped and a non-zero exit is a *LaneProvenanceError.
+// splitLaneCommitBodies splits `git log -z` output into (SHA, message)
+// pairs. Every record must open with a full SHA and a unit separator; one
+// that does not makes the whole read malformed, never a record to skip.
+func splitLaneCommitBodies(out string) (records [][2]string, malformed bool) {
+	for _, record := range strings.Split(out, "\x00") {
+		if strings.TrimSpace(record) == "" {
+			continue
+		}
+		sha, body, found := strings.Cut(record, "\x1f")
+		sha = strings.TrimSpace(sha)
+		if !found || !isFullHexSHA(sha) {
+			return records, true
+		}
+		records = append(records, [2]string{sha, body})
+	}
+	return records, false
+}
+
 func runLaneProvenance(ctx context.Context, runner LaneCommandRunner, argv []string) (string, error) {
 	cmd := strings.Join(argv, " ")
 	res, err := runner.Exec(ctx, argv)

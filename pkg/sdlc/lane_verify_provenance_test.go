@@ -67,7 +67,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	argvCount := []string{"git", "rev-list", "--count", rangeSpec}
 	argvSig := []string{"git", "-c", "gpg.ssh.allowedSignersFile=" + signers, "log",
 		"--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec}
-	argvBody := []string{"git", "log", "--format=%H%x1f%B%x1e", rangeSpec}
+	argvBody := []string{"git", "log", "-z", "--format=%H%x1f%B", rangeSpec}
 	key := func(argv []string) string { return strings.Join(argv, " ") }
 
 	sigLine := func(sha, g, email, fp string) string {
@@ -80,8 +80,8 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 			key(argvCount):  {Stdout: "2\n"},
 			key(argvSig): {Stdout: sigLine(tip, "G", agent, trustedFP) + "\n" +
 				sigLine(c2, "G", " Agent@Example.TEST ", trustedFP) + "\n"},
-			key(argvBody): {Stdout: tip + "\x1ffeat: one\n\nRefs #1\n\x1e\n" +
-				c2 + "\x1ffeat: two\n\nRefs #1\n\x1e\n"},
+			key(argvBody): {Stdout: tip + "\x1ffeat: one\n\nRefs #1\n\x00" +
+				c2 + "\x1ffeat: two\n\nRefs #1\n\x00"},
 		}
 	}
 	input := func() LaneProvenanceInput {
@@ -112,8 +112,8 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	t.Run("a human co-author passes", func(t *testing.T) {
 		res := cleanResults()
 		res[key(argvBody)] = &orchestration.ExecResult{Stdout: tip +
-			"\x1ffeat: one\n\nCo-Authored-By: Jane Doe <jane@example.test>\nRefs #1\n\x1e\n" +
-			c2 + "\x1ffeat: two\n\x1e\n"}
+			"\x1ffeat: one\n\nCo-Authored-By: Jane Doe <jane@example.test>\nRefs #1\n\x00" +
+			c2 + "\x1ffeat: two\n\x00"}
 		v, err := VerifyLaneProvenance(context.Background(), &fakeProvenanceRunner{results: res}, input())
 		if err != nil || !v.Passed {
 			t.Fatalf("verdict = %+v, err = %v; want pass", v, err)
@@ -160,12 +160,16 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 				sigLine(c2, "G", agent, trustedFP) + "\n"}
 		}, LaneProvenanceSignature, tip, 4},
 		{"co-author naming Claude", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip + "\x1ffeat: one\n\x1e\n" +
-				c2 + "\x1ffeat: two\n\nCo-Authored-By: Claude <noreply@example.test>\n\x1e\n"}
+			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip + "\x1ffeat: one\n\x00" +
+				c2 + "\x1ffeat: two\n\nCo-Authored-By: Claude <noreply@example.test>\n\x00"}
 		}, LaneProvenanceAttributionTrailer, c2, 5},
 		{"generated-with footer", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip +
-				"\x1ffeat: one\n\nGenerated with Claude Code\n\x1e\n" + c2 + "\x1ffeat: two\n\x1e\n"}
+				"\x1ffeat: one\n\nGenerated with Claude Code\n\x00" + c2 + "\x1ffeat: two\n\x00"}
+		}, LaneProvenanceAttributionTrailer, tip, 5},
+		{"a record separator in the message hides no trailer", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip +
+				"\x1ffeat: one\n\x1e\nCo-Authored-By: Claude <noreply@example.test>\n\x00" + c2 + "\x1ffeat: two\n\x00"}
 		}, LaneProvenanceAttributionTrailer, tip, 5},
 	}
 	for _, tc := range refusals {
@@ -206,7 +210,11 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(c2, "G", agent, trustedFP) + "\n"}
 		}},
 		{"fewer body records than counted", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvBody)] = &orchestration.ExecResult{Stdout: c2 + "\x1ffeat: two\n\x1e\n"}
+			m[key(argvBody)] = &orchestration.ExecResult{Stdout: c2 + "\x1ffeat: two\n\x00"}
+		}},
+		{"a body record with no SHA is malformed, not skipped", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip + "\x1ffeat: one\n\x00" +
+				"Co-Authored-By: Claude <noreply@example.test>\n\x00" + c2 + "\x1ffeat: two\n\x00"}
 		}},
 		{"count not an integer", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvCount)] = &orchestration.ExecResult{Stdout: "two\n"}
