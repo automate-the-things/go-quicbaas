@@ -472,6 +472,57 @@ func agentImageTar(t *testing.T, leak bool) []byte {
 	})
 }
 
+// fakeAgentDocker stands in for docker in the agent job. It is
+// fakeVariantDocker plus the answers only the agent tests model: before a
+// push, FAKE_TAG=ref-not-found answers with buildx's 404 line for the
+// reference and FAKE_TAG=helper with a credential helper that is missing;
+// push reports the pushed digest the way docker push does.
+const fakeAgentDocker = `#!/usr/bin/env bash
+set -eu
+echo "docker $*" >> "$FAKE_LOG"
+st="$FAKE_STATE"
+case "$1" in
+  build) exit 0 ;;
+  push)
+    if [ "${FAKE_PUSH:-}" = fail ]; then echo "push failed" >&2; exit 1; fi
+    touch "$st/pushed"
+    echo "${2##*:}: digest: $FAKE_PUSHED_DIGEST size: 1234"
+    exit 0 ;;
+  save)
+    out=""
+    while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out="$2"; fi; shift; done
+    cp "$FAKE_IMAGE_TAR" "$out"; exit 0 ;;
+  buildx) ;;
+  *) echo "fake docker: unexpected $*" >&2; exit 2 ;;
+esac
+[ "$2" = imagetools ] || { echo "fake docker: unexpected $*" >&2; exit 2; }
+case "$3" in
+  create)
+    for a in "$@"; do case "$a" in *@sha256:*) printf '%s' "${a#*@}" > "$st/current" ;; esac; done
+    exit 0 ;;
+  inspect) ref="$4" ;;
+  *) echo "fake docker: unexpected $*" >&2; exit 2 ;;
+esac
+case "$ref" in
+  *:current)
+    [ -f "$st/current" ] || { echo "manifest unknown" >&2; exit 1; }
+    printf '{"digest":"%s"}\n' "$(cat "$st/current")" ;;
+  *)
+    if [ -f "$st/pushed" ]; then
+      if [ "${FAKE_RESOLVE:-}" = bad ]; then echo '{"digest":"null"}'; else printf '{"digest":"%s"}\n' "$FAKE_PUSHED_DIGEST"; fi
+    else
+      case "$FAKE_TAG" in
+        present) printf '{"digest":"%s"}\n' "$FAKE_EXISTING_DIGEST" ;;
+        absent) echo "ERROR: manifest unknown" >&2; exit 1 ;;
+        ref-not-found) echo "ERROR: $ref: not found" >&2; exit 1 ;;
+        helper) echo 'ERROR: error getting credentials - err: exec: "docker-credential-desktop": executable file not found in $PATH' >&2; exit 1 ;;
+        denied) echo "denied: denied" >&2; exit 1 ;;
+        *) echo "connection reset" >&2; exit 1 ;;
+      esac
+    fi ;;
+esac
+`
+
 func runAgentJob(t *testing.T, c agentCase) agentResult {
 	t.Helper()
 	for _, tool := range []string{"bash", "jq", "tar", "grep", "sed", "git"} {
@@ -506,7 +557,7 @@ func runAgentJob(t *testing.T, c agentCase) agentResult {
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(bin, "docker"), []byte(fakeVariantDocker), 0o755)
+	write(filepath.Join(bin, "docker"), []byte(fakeAgentDocker), 0o755)
 	write(filepath.Join(bin, "trivy"), []byte(fakeAgentTrivy), 0o755)
 	write(filepath.Join(bin, "gh"), []byte(fakeVariantGh), 0o755)
 	imageTar, logPath, summary := filepath.Join(dir, "image.tar"), filepath.Join(dir, "calls.log"), filepath.Join(dir, "summary.md")
@@ -638,6 +689,8 @@ func TestAgentImagesPublishPath(t *testing.T) {
 		agentCase{name: "denied, package exists", agent: "codex", tag: "denied", gh: "200", wantGh: true, wantFailStep: existing},
 		agentCase{name: "denied, packages API 403", agent: "codex", tag: "denied", gh: "403", wantGh: true, wantFailStep: existing},
 		agentCase{name: "other lookup error", agent: "codex", tag: "other", wantFailStep: existing},
+		agentCase{name: "registry not found for the ref", agent: "codex", tag: "ref-not-found", wantPass: true, wantBuild: true, wantPush: true, wantCurrent: variantPushedDigest},
+		agentCase{name: "credential helper not found", agent: "codex", tag: "helper", wantFailStep: existing},
 		agentCase{name: "image secret scan fails", agent: "opencode", tag: "absent", trivy: "secret", wantBuild: true, wantFailStep: secret},
 		agentCase{name: "layer secret scan fails", agent: "opencode", tag: "absent", trivy: "layer", wantBuild: true, wantFailStep: layer},
 		agentCase{name: "push fails", agent: "claude-code", tag: "absent", push: "fail", wantBuild: true, wantPush: true, wantFailStep: push},
