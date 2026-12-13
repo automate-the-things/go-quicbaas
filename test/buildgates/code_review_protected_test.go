@@ -199,6 +199,7 @@ func TestCodeReviewProtectedWorkflows(t *testing.T) {
 		line := protectedListRe.FindString(review)
 		for name, c := range map[string]struct{ drop, want string }{
 			"worker-image dropped": {`"worker-image", `, "worker-image.yml"},
+			"agent-images dropped": {`"agent-images"`, "agent-images.yml"},
 			"ci dropped":           {`"ci", `, "ci.yml"},
 		} {
 			t.Run(name, func(t *testing.T) {
