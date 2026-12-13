@@ -103,3 +103,44 @@ func TestEmbeddedOrchestrator_IdentityOnlyCallerStaysInItsTenant(t *testing.T) {
 		}
 	}
 }
+
+
+// An authenticated subject that carries no tenant is refused through
+// Transport.Request whatever tenant it names, also when the transport has a
+// default tenant: neither the default nor the in-process platform delegation
+// stands in for the tenant its credential lacks, and the service is never
+// reached.
+func TestEmbeddedOrchestrator_TenantlessSubjectIsRefused(t *testing.T) {
+	for _, defaultTenant := range []string{"", "acme"} {
+		for _, requested := range []string{"", "acme", "other", tenantctx.SystemTenantID} {
+			t.Run("default="+defaultTenant+"/requested="+requested, func(t *testing.T) {
+				witness := &tenantWitnessAgentService{
+					fakeAgentService: &fakeAgentService{},
+					log:              orchestration.NewMemorySessionEventLog(),
+				}
+				opts := []Option{}
+				if defaultTenant != "" {
+					opts = append(opts, WithDefaultTenant(defaultTenant))
+				}
+				tr, err := New(&orchMock{
+					mockQuicBaaS: &mockQuicBaaS{},
+					agent:        witness,
+					proj:         &fakeProjectService{},
+					admin:        &fakeFleetAdminService{},
+				}, opts...)
+				require.NoError(t, err)
+
+				ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+					ID: "ghost", Username: "ghost", Authenticated: true,
+				})
+				_, err = tr.Request(ctx, "quicbaas.Orchestrator", "ListTasks",
+					&orchestratorSDK.ListTasksRequest{TenantID: requested})
+				require.Error(t, err, "a tenantless subject reached tenant %q", requested)
+				var qbErr *sdkerrors.QBError
+				require.True(t, errors.As(err, &qbErr), "want a QBError, got %T: %v", err, err)
+				assert.Equal(t, sdkerrors.CodeForbidden, qbErr.Code)
+				assert.Empty(t, witness.seen, "a tenantless subject reached the service")
+			})
+		}
+	}
+}
