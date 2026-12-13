@@ -19,9 +19,9 @@ import (
 	"sync"
 	"testing"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
