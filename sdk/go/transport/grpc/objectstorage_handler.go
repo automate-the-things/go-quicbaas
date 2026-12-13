@@ -253,12 +253,12 @@ func osHeadObject(ctx context.Context, client pb.ObjectStorageServiceClient, req
 		return nil, convertGRPCError(err, "grpc.objectstorage.HeadObject")
 	}
 	return &objectstorage.HeadObjectResponse{
-		Key:         resp.GetKey(),
-		Exists:      resp.GetExists(),
-		ContentType: resp.GetContentType(),
-		Size:        resp.GetSize(),
-		Checksum:    resp.GetChecksum(),
-		Version:     resp.GetVersion(),
+		Key:          resp.GetKey(),
+		Exists:       resp.GetExists(),
+		ContentType:  resp.GetContentType(),
+		Size:         resp.GetSize(),
+		Checksum:     resp.GetChecksum(),
+		Version:      resp.GetVersion(),
 		Tags:         resp.GetTags(),
 		TenantID:     osStringField(resp, "tenant_id"),
 		Status:       osObjectStatusFromProto(resp.GetStatus()),

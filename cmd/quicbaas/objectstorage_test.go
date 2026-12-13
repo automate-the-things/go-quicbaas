@@ -2764,4 +2764,3 @@ func TestRebalance91_DisplayProgressSDK_Table(t *testing.T) {
 	err := displayRebalanceProgressSDK(resp, "table")
 	assert.NoError(t, err)
 }
-

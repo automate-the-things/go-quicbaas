@@ -73,7 +73,7 @@ var (
 
 	// objectDeletePermanent is object delete's --permanent.
 	objectDeletePermanent bool
-	objectSync         bool
+	objectSync            bool
 
 	// Archive flags.
 	objectTargetStore       string
