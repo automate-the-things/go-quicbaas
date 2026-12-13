@@ -72,7 +72,8 @@ func newRoleBindingToolFixture(t *testing.T) (*ToolRegistry, *iam.IdentityStore,
 		store:              store,
 	}
 	reg := NewToolRegistry(svc, log)
-	return reg, store, tenantctx.WithTenant(ctx, "acme"), fmt.Sprintf("%d", user.ID)
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
+	return reg, store, withCaller(tenantctx.WithTenant(ctx, "acme")), fmt.Sprintf("%d", user.ID)
 }
 
 func rbListJSON(t *testing.T, reg *ToolRegistry, ctx context.Context, userID string) string {
@@ -132,20 +133,53 @@ func TestMCPRoleBinding_AddUnknownRoleRefused(t *testing.T) {
 func TestMCPRoleBinding_CrossTenantRefused(t *testing.T) {
 	reg, _, ctx, userID := newRoleBindingToolFixture(t)
 	for _, tool := range []string{rbToolAdd, rbToolRemove, rbToolList} {
-		for _, args := range []map[string]interface{}{
-			{"tenant_id": "acme", "user_id": userID, "role_id": "auditor", "binding_tenant_id": "other"},
-			{"tenant_id": "other", "user_id": userID, "role_id": "viewer"},
-		} {
-			if tool == rbToolList && args["binding_tenant_id"] != nil {
-				continue
-			}
-			_, err := reg.ExecuteTool(ctx, tool, args)
-			require.Error(t, err, "%s %v", tool, args)
-			var cross *tenantctx.CrossTenantError
-			assert.True(t, errors.As(err, &cross), "%s: want *tenantctx.CrossTenantError, got %T: %v", tool, err, err)
-		}
+		_, err := reg.ExecuteTool(ctx, tool, map[string]interface{}{"tenant_id": "other", "user_id": userID, "role_id": "viewer"})
+		require.Error(t, err, tool)
+		var cross *tenantctx.CrossTenantError
+		assert.True(t, errors.As(err, &cross), "%s: want *tenantctx.CrossTenantError, got %T: %v", tool, err, err)
 	}
 	assert.JSONEq(t, `{"role_bindings":[]}`, rbListJSON(t, reg, ctx, userID))
+}
+
+// TestMCPRoleBinding_BindingTenantPassedThrough proves the tool passes the
+// binding tenant to the store as asked: whether the user may hold a binding
+// in another tenant is go-qrdb's rule, so a stored cross-tenant binding can
+// be listed and removed.
+func TestMCPRoleBinding_BindingTenantPassedThrough(t *testing.T) {
+	reg, _, ctx, userID := newRoleBindingToolFixture(t)
+	args := map[string]interface{}{"tenant_id": "acme", "user_id": userID, "role_id": "auditor", "binding_tenant_id": "other"}
+	out, err := reg.ExecuteTool(ctx, rbToolAdd, args)
+	require.NoError(t, err)
+	assert.Equal(t, "other", out.(map[string]interface{})["binding_tenant_id"])
+	assert.JSONEq(t, `{"role_bindings":[{"roleID":"auditor","tenantID":"other"}]}`, rbListJSON(t, reg, ctx, userID))
+	_, err = reg.ExecuteTool(ctx, rbToolRemove, args)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"role_bindings":[]}`, rbListJSON(t, reg, ctx, userID))
+}
+
+// TestMCPRoleBinding_WritesRecheckStoredGrant proves add and remove recheck
+// the caller's stored roles:assign / roles:unassign grant in the user's
+// tenant before the write: a token that still carries a revoked grant is
+// refused and the bindings stay as stored.
+func TestMCPRoleBinding_WritesRecheckStoredGrant(t *testing.T) {
+	reg, _, ctx, userID := newRoleBindingToolFixture(t)
+	_, err := reg.ExecuteTool(ctx, rbToolAdd, map[string]interface{}{"tenant_id": "acme", "user_id": userID, "role_id": "viewer"})
+	require.NoError(t, err)
+
+	revoked := &rolesAssignAuthorizer{}
+	reg.SetRoleAssignmentAuthorizer(resolveTo(revoked))
+	for _, tc := range []struct{ tool, role, perm string }{
+		{rbToolAdd, "editor", "roles:assign"},
+		{rbToolRemove, "viewer", "roles:unassign"},
+	} {
+		revoked.asked = nil
+		_, err := reg.ExecuteTool(ctx, tc.tool, map[string]interface{}{"tenant_id": "acme", "user_id": userID, "role_id": tc.role})
+		var denied *RoleAssignmentDeniedError
+		require.ErrorAs(t, err, &denied, tc.tool)
+		assert.Equal(t, []string{tc.perm}, revoked.asked)
+		assert.Equal(t, "acme", revoked.tenant)
+	}
+	assert.JSONEq(t, `{"role_bindings":[{"roleID":"viewer","tenantID":"acme"}]}`, rbListJSON(t, reg, ctx, userID))
 }
 
 func TestMCPRoleBinding_NonNumericUserIDRefused(t *testing.T) {
@@ -162,7 +196,8 @@ func TestMCPRoleBinding_NonNumericUserIDRefused(t *testing.T) {
 
 func TestMCPRoleBinding_ServiceWithoutIdentityStoreRefused(t *testing.T) {
 	reg := newIAMTestRegistry(&mockIAMService{})
-	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
+	ctx := withCaller(tenantctx.WithTenant(context.Background(), "acme"))
 	for _, tool := range []string{rbToolList, rbToolAdd, rbToolRemove} {
 		_, err := reg.ExecuteTool(ctx, tool, map[string]interface{}{
 			"tenant_id": "acme", "user_id": "30001", "role_id": "viewer",
