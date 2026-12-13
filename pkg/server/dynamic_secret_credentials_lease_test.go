@@ -193,3 +193,138 @@ func TestDynamicCredentialStoresFrom_ResolvesTheCurrentGraphPerCall(t *testing.T
 	require.Equal(t, 2, registryCalls, "the barrier registry was not resolved on each tenant call")
 	mu.Unlock()
 }
+
+// dscMapCredentials is a credential service over a map of names to their
+// versions: it stores, retrieves and deletes, and counts every call that
+// reaches it. Other servicer methods are not implemented.
+type dscMapCredentials struct {
+	qrdbsdk.ServiceCredentialServicer
+	mu       sync.Mutex
+	versions map[string][][]byte
+	calls    int
+}
+
+func newDSCMapCredentials() *dscMapCredentials {
+	return &dscMapCredentials{versions: map[string][][]byte{}}
+}
+
+func (m *dscMapCredentials) callCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.calls
+}
+
+func (m *dscMapCredentials) holds(name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.versions[name]) > 0
+}
+
+func (m *dscMapCredentials) CredentialStore(_ context.Context, name string, value []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	m.versions[name] = append(m.versions[name], append([]byte(nil), value...))
+	return nil
+}
+
+func (m *dscMapCredentials) CredentialDelete(_ context.Context, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	delete(m.versions, name)
+	return nil
+}
+
+func (m *dscMapCredentials) CredentialRetrieve(_ context.Context, name string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	vs := m.versions[name]
+	if len(vs) == 0 {
+		return nil, errors.New("credential not found")
+	}
+	return append([]byte(nil), vs[len(vs)-1]...), nil
+}
+
+func (m *dscMapCredentials) CredentialRetrieveVersion(_ context.Context, name string, version uint64) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	vs := m.versions[name]
+	if version == 0 || version > uint64(len(vs)) {
+		return nil, errors.New("credential version not found")
+	}
+	return append([]byte(nil), vs[version-1]...), nil
+}
+
+// dscDirectReadFixture is a credential service holding a generated
+// credential at two versions and a static credential.
+func dscDirectReadFixture(t *testing.T) (*dscMapCredentials, string) {
+	t.Helper()
+	ctx := context.Background()
+	fake := newDSCMapCredentials()
+	name := credstore.ReferenceName("cred-1")
+	require.NoError(t, fake.CredentialStore(ctx, name, []byte("first")))
+	require.NoError(t, fake.CredentialStore(ctx, name, []byte("second")))
+	require.NoError(t, fake.CredentialStore(ctx, "static-secret", []byte("static")))
+	return fake, name
+}
+
+// requireDirectReadsFollowTheLease reads the generated credential name and
+// the static credential through cs: both reads answer while the lease is
+// active, and after it expires both direct reads are refused before the
+// store is reached, though the material is still stored.
+func requireDirectReadsFollowTheLease(t *testing.T, cs qrdbsdk.ServiceCredentialServicer, fake *dscMapCredentials, leases *dscLeases, name string) {
+	t.Helper()
+	ctx := tenantctx.WithSystem(context.Background())
+
+	leases.activate("cred-1")
+	v, err := cs.CredentialRetrieve(ctx, name)
+	require.NoError(t, err)
+	require.Equal(t, []byte("second"), v)
+	v, err = cs.CredentialRetrieveVersion(ctx, name, 1)
+	require.NoError(t, err)
+	require.Equal(t, []byte("first"), v)
+
+	leases.expire("cred-1")
+	before := fake.callCount()
+	_, err = cs.CredentialRetrieve(ctx, name)
+	require.Error(t, err, "a direct read answered after the lease expired")
+	_, err = cs.CredentialRetrieveVersion(ctx, name, 2)
+	require.Error(t, err, "a direct version read answered after the lease expired")
+	require.Equal(t, before, fake.callCount(), "a read of an expired credential reached the store")
+	require.True(t, fake.holds(name), "the fixture lost the material the lease check must hide")
+
+	v, err = cs.CredentialRetrieve(ctx, "static-secret")
+	require.NoError(t, err, "a static credential read was gated on a lease")
+	require.Equal(t, []byte("static"), v)
+}
+
+// The node's credential service, as the direct credential APIs serve it,
+// refuses a generated credential's value and versions once its lease has
+// expired, while the material is still stored.
+func TestGuardCredentialServicer_ExpiredLeaseRefusesDirectReads(t *testing.T) {
+	srv := &Server{}
+	leases := newDSCLeases()
+	attachDSCLeases(srv, leases)
+	fake, name := dscDirectReadFixture(t)
+
+	guarded := srv.guardCredentialServicer(fake)
+	requireDirectReadsFollowTheLease(t, guarded, fake, leases, name)
+	require.Same(t, guarded, srv.guardCredentialServicer(guarded), "a guarded servicer was wrapped twice")
+	require.Nil(t, srv.guardCredentialServicer(nil))
+}
+
+// The qrdb protocol credential proxy serves the published credential service
+// with the lease check: an expired generated credential is refused on both
+// direct read paths.
+func TestQRDBCredentialServicerProxy_ExpiredLeaseRefusesDirectReads(t *testing.T) {
+	srv := &Server{}
+	leases := newDSCLeases()
+	attachDSCLeases(srv, leases)
+	fake, name := dscDirectReadFixture(t)
+
+	srv.publishCredentialServicer(fake)
+	requireDirectReadsFollowTheLease(t, newQRDBCredentialServicerProxy(srv), fake, leases, name)
+}
