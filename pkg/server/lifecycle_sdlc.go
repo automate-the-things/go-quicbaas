@@ -853,6 +853,11 @@ func (s *Server) startSDLC() error {
 	// The backstops start last, for the same reason: all three start work
 	// through the engine that runs this module's own runners.
 	s.startSDLCBackstops(triageJobs, reviewFloor, unblock, trainJobs)
+	// The first responder reads the attention inbox the module serves, so it
+	// too starts once the module is live.
+	if err := s.startSDLCFirstResponders(sdlcService.Attention()); err != nil {
+		return err
+	}
 	// The worker image refresh rebinds projects through the binding service,
 	// and smokes candidates through the engine, so it too starts once both
 	// are live.
@@ -942,6 +947,7 @@ func (s *Server) stopSDLC() {
 	// whose stores are on their way down.
 	s.stopSDLCLabelReconcile()
 	s.stopSDLCBackstops()
+	s.stopSDLCFirstResponders()
 	s.stopSDLCWorkerImage()
 	sdlcModule.live.CompareAndSwap(s.sdlc, nil)
 	s.sdlc = nil

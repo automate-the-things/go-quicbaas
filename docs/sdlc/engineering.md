@@ -342,6 +342,12 @@ sdlc:
     pass_timeout: 1h
     smoke_model: claude-opus-5-5
     smoke_host: ""
+  first_responder:                  # pushes each new attention inbox item to operators
+    enabled: false                  # env: QUICBAAS_SDLC_FIRST_RESPONDER_ENABLED
+    interval: 1m                    # per-tenant sweep; at least 5s. env: ..._INTERVAL
+    tenants:                        # file-only; one notifier per tenant
+      - tenant_id: example-tenant
+        slack_webhook_secret: notify/slack   # a tenant secret holding the https webhook URL
   surfacing:                        # the Blocked hook's post to the issue
     retry_attempts: 5
     retry_interval: 2m
