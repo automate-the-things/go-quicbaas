@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -212,4 +213,84 @@ func TestConcurrentRoleBindingRemoveAndAdd_QRDBAdapter(t *testing.T) {
 			t.Fatalf("round %d: bindings = %v, want %s removed and %s added", i, got, roleA, roleB)
 		}
 	}
+}
+
+// readHookUserServicer runs onRead once, after the first GetUser read that
+// follows arming, and before that read is returned: it lets a test start a
+// second writer between a swap's read and its write.
+type readHookUserServicer struct {
+	*lockedUserServicer
+	armed  atomic.Bool
+	onRead func()
+}
+
+func (h *readHookUserServicer) GetUser(ctx context.Context, id uint64) (*qrdbsdk.User, error) {
+	u, err := h.lockedUserServicer.GetUser(ctx, id)
+	if h.armed.CompareAndSwap(true, false) {
+		h.onRead()
+	}
+	return u, err
+}
+
+// swapAgainstBulkWrite seeds a user bound to role-a, then swaps [role-a] for
+// [role-a role-b] while, between the swap's read and its write, a second
+// writer replaces the bindings with [role-c] through write. The second writer
+// is the later one, so the stored bindings must end as [role-c]: if its write
+// landed between the swap's compare and the swap's write, the swap's stale
+// copy would win.
+func swapAgainstBulkWrite(t *testing.T, write func(ctx context.Context, users *QRDBUserStorage, u *iam.User) error) {
+	t.Helper()
+	ctx := context.Background()
+	bindA := qrdbsdk.RoleBinding{RoleID: "role-a", TenantID: testTenant}
+	bindB := qrdbsdk.RoleBinding{RoleID: "role-b", TenantID: testTenant}
+	bulk := []qrdbsdk.RoleBinding{{RoleID: "role-c", TenantID: testTenant}}
+
+	fake := newFakeUserServicer()
+	svc := &readHookUserServicer{lockedUserServicer: &lockedUserServicer{svc: fake}}
+	seeded := fake.seed(&qrdbsdk.User{Username: "bulk", Email: "bulk@example.com", TenantID: testTenant, RoleBindings: []qrdbsdk.RoleBinding{bindA}})
+	users := newTestUserStorage(t, svc)
+	bulkUser, err := users.GetUser(ctx, testTenant, seeded.ID)
+	if err != nil {
+		t.Fatalf("GetUser: %v", err)
+	}
+	bulkUser.RoleBindings = slices.Clone(bulk)
+
+	done := make(chan error, 1)
+	svc.onRead = func() {
+		go func() { done <- write(ctx, users, bulkUser) }()
+		select {
+		case err := <-done:
+			done <- err
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	svc.armed.Store(true)
+
+	swapped, err := users.SwapUserRoleBindings(ctx, testTenant, seeded.ID, []qrdbsdk.RoleBinding{bindA}, []qrdbsdk.RoleBinding{bindA, bindB})
+	if err != nil || !swapped {
+		t.Fatalf("swap = (%v, %v), want (true, nil)", swapped, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("bulk write: %v", err)
+	}
+
+	svc.mu.Lock()
+	got := slices.Clone(fake.users[seeded.ID].RoleBindings)
+	svc.mu.Unlock()
+	if !slices.Equal(got, bulk) {
+		t.Fatalf("stored bindings = %v, want %v (the bulk write came last)", got, bulk)
+	}
+}
+
+func TestSwapUserRoleBindings_BulkReplacementWaitsForTheSwap(t *testing.T) {
+	swapAgainstBulkWrite(t, func(ctx context.Context, users *QRDBUserStorage, u *iam.User) error {
+		_, err := users.UpdateUserFields(ctx, u, iam.UserFieldRoleBindings)
+		return err
+	})
+}
+
+func TestSwapUserRoleBindings_FullUpdateWaitsForTheSwap(t *testing.T) {
+	swapAgainstBulkWrite(t, func(ctx context.Context, users *QRDBUserStorage, u *iam.User) error {
+		return users.UpdateUser(ctx, u)
+	})
 }

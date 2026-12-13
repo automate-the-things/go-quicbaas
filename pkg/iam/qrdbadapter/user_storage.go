@@ -19,6 +19,7 @@ import (
 	"hash/maphash"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -288,6 +289,13 @@ func (s *QRDBUserStorage) UpdateUser(ctx context.Context, u *iam.User) error {
 		return iam.ErrUserNotFound
 	}
 
+	// A full replacement always writes the role list and the bindings, so it
+	// holds the user's stripe: a swap's read, compare and write cannot
+	// interleave with it.
+	mu := roleSwapLock(u.TenantID, core.ID)
+	mu.Lock()
+	defer mu.Unlock()
+
 	tctx := qrdbsdk.ContextWithTenant(ctx, u.TenantID)
 	if _, err := svc.UpdateUser(tctx, &qrdbsdk.UpdateUserRequest{
 		ID:           core.ID,
@@ -312,8 +320,21 @@ func (s *QRDBUserStorage) UpdateUser(ctx context.Context, u *iam.User) error {
 // every field left out keeps the value the store holds: a role revoked or an
 // account disabled since u was read is not written back. LastAuth is never
 // sent from here. It returns the record qrdb committed, or u when qrdb
-// returns none.
+// returns none. A write that names the role list or the bindings holds the
+// user's stripe (see roleSwapLocks), so it cannot land between a swap's
+// compare and its write.
 func (s *QRDBUserStorage) UpdateUserFields(ctx context.Context, u *iam.User, fields iam.UserFields) (*iam.User, error) {
+	if fields&(iam.UserFieldRoles|iam.UserFieldRoleBindings) != 0 {
+		mu := roleSwapLock(u.TenantID, u.ID)
+		mu.Lock()
+		defer mu.Unlock()
+	}
+	return s.updateUserFields(ctx, u, fields)
+}
+
+// updateUserFields is UpdateUserFields without the stripe: the swaps call it
+// while they already hold the user's stripe.
+func (s *QRDBUserStorage) updateUserFields(ctx context.Context, u *iam.User, fields iam.UserFields) (*iam.User, error) {
 	svc, err := s.servicer(ctx)
 	if err != nil {
 		return nil, err
@@ -366,11 +387,14 @@ func (s *QRDBUserStorage) UpdateUserFields(ctx context.Context, u *iam.User, fie
 	return ToIAMUser(*updated), nil
 }
 
-// roleSwapLocks serialises SwapUserRoles per user. The qrdb UpdateUser request
-// carries no precondition, so the compare and the write are made atomic here:
-// the servicer is in-process (see UserServicerResolver), and every role-list
-// write that goes through SwapUserRoles in this process holds the user's
-// stripe for its read, compare and write. The locks are package-level so two
+// roleSwapLocks serialises role-list and binding writes per user. The qrdb
+// UpdateUser request carries no precondition, so within this process the
+// compare and the write are made atomic here: every in-process write of a
+// user's role list or bindings (SwapUserRoles, SwapUserRoleBindings,
+// UpdateUserFields naming either field, and the full replacement UpdateUser)
+// holds the user's stripe, so a swap's read, compare and write cannot
+// interleave with one. Across server processes the store needs a conditional
+// update, which the pinned go-qrdb does not offer. The locks are package-level so two
 // adapters over the same servicer share them; a fixed stripe count keeps the
 // memory bounded however many users are touched.
 var (
@@ -381,7 +405,7 @@ var (
 func roleSwapLock(tenantID string, userID uint64) *sync.Mutex {
 	var h maphash.Hash
 	h.SetSeed(roleSwapSeed)
-	_, _ = h.WriteString(tenantID)
+	_, _ = h.WriteString(strings.ToLower(tenantID))
 	_ = h.WriteByte(0)
 	_, _ = h.WriteString(strconv.FormatUint(userID, 10))
 	return &roleSwapLocks[h.Sum64()%uint64(len(roleSwapLocks))]
@@ -406,7 +430,7 @@ func (s *QRDBUserStorage) SwapUserRoles(ctx context.Context, tenantID string, us
 		return false, nil
 	}
 	cur.Roles = slices.Clone(next)
-	if _, err := s.UpdateUserFields(ctx, cur, iam.UserFieldRoles); err != nil {
+	if _, err := s.updateUserFields(ctx, cur, iam.UserFieldRoles); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -434,7 +458,7 @@ func (s *QRDBUserStorage) SwapUserRoleBindings(ctx context.Context, tenantID str
 		return false, nil
 	}
 	cur.RoleBindings = slices.Clone(next)
-	if _, err := s.UpdateUserFields(ctx, cur, iam.UserFieldRoleBindings); err != nil {
+	if _, err := s.updateUserFields(ctx, cur, iam.UserFieldRoleBindings); err != nil {
 		return false, err
 	}
 	return true, nil
