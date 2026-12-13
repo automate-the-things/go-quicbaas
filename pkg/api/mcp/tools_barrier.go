@@ -729,7 +729,12 @@ func startBarrierEnableEncryption(ctx context.Context, svc service.BarrierServic
 	// The migration must outlive the tool call; WithoutCancel keeps the
 	// caller's principal on the context for the tenant binding.
 	go func() {
-		defer opts.Credentials.Secret.Destroy()
+		// Credentials carry a secret only when the caller gave a passphrase.
+		defer func() {
+			if opts.Credentials.Secret != nil {
+				opts.Credentials.Secret.Destroy()
+			}
+		}()
 		resultCh <- svc.EnableEncryption(migrationCtx, tenantID, opts)
 	}()
 
