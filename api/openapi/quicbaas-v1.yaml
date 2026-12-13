@@ -40,8 +40,6 @@ tags:
     description: CRUD operations on entities
   - name: Queries
     description: Index-based query operations
-  - name: Cluster
-    description: Cluster management and status
   - name: Health
     description: Health checks and monitoring
 
@@ -225,57 +223,6 @@ paths:
                 $ref: '#/components/schemas/QueryResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
-        '500':
-          $ref: '#/components/responses/InternalError'
-
-  /cluster/status:
-    get:
-      tags:
-        - Cluster
-      summary: Get cluster status
-      description: Returns the current status of all cluster nodes and Raft groups
-      operationId: getClusterStatus
-      parameters:
-        - name: include_metrics
-          in: query
-          description: Include detailed metrics in the response
-          schema:
-            type: boolean
-            default: false
-      responses:
-        '200':
-          description: Cluster status
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ClusterStatusResponse'
-        '500':
-          $ref: '#/components/responses/InternalError'
-
-  /cluster/leader/{shardID}:
-    get:
-      tags:
-        - Cluster
-      summary: Get shard leader
-      description: Returns the leader node for a specific Raft shard
-      operationId: getShardLeader
-      parameters:
-        - name: shardID
-          in: path
-          required: true
-          description: Raft shard ID
-          schema:
-            type: integer
-            format: uint64
-      responses:
-        '200':
-          description: Leader information
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LeaderResponse'
-        '404':
-          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -592,104 +539,6 @@ components:
           default: 100
         page_token:
           type: string
-
-    ClusterStatusResponse:
-      type: object
-      properties:
-        cluster_id:
-          type: string
-          description: Unique cluster identifier
-          example: "quicbaas-cluster-1"
-        nodes:
-          type: array
-          items:
-            $ref: '#/components/schemas/NodeInfo'
-        shards:
-          type: array
-          items:
-            $ref: '#/components/schemas/ShardInfo'
-        timestamp:
-          type: string
-          format: date-time
-
-    NodeInfo:
-      type: object
-      properties:
-        node_id:
-          type: integer
-          format: uint64
-          example: 1
-        address:
-          type: string
-          example: "localhost:8080"
-        raft_address:
-          type: string
-          example: "localhost:63001"
-        is_leader:
-          type: boolean
-          example: true
-        health_status:
-          type: string
-          enum: [healthy, degraded, unhealthy, unknown]
-          example: "healthy"
-        version:
-          type: string
-          example: "1.0.0"
-        uptime_seconds:
-          type: integer
-          format: uint64
-          example: 86400
-        metrics:
-          type: object
-          additionalProperties:
-            type: number
-
-    ShardInfo:
-      type: object
-      properties:
-        shard_id:
-          type: integer
-          format: uint64
-          example: 1
-        leader_id:
-          type: integer
-          format: uint64
-          example: 1
-        replicas:
-          type: array
-          items:
-            type: integer
-            format: uint64
-          example: [1, 2, 3]
-        entity_types:
-          type: array
-          items:
-            type: string
-          example: ["user", "sensor"]
-        status:
-          type: string
-          enum: [healthy, degraded, unhealthy, unknown]
-          example: "healthy"
-
-    LeaderResponse:
-      type: object
-      properties:
-        shard_id:
-          type: integer
-          format: uint64
-          example: 1
-        leader_id:
-          type: integer
-          format: uint64
-          example: 1
-        leader_address:
-          type: string
-          example: "localhost:63001"
-        term:
-          type: integer
-          format: uint64
-          description: Current Raft term
-          example: 42
 
     HealthResponse:
       type: object
