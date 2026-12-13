@@ -43,6 +43,11 @@ type objectStorageSeen struct {
 
 var osModified = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 
+// osOwner is the owning tenant the fake server reports on get and head; the
+// requests name another tenant, so a reply carrying the requested tenant
+// instead fails.
+const osOwner = "tenant-owner"
+
 func newObjectStorageRESTClient(t *testing.T, handler http.HandlerFunc) objectstorage.Client {
 	t.Helper()
 	server := httptest.NewServer(handler)
@@ -92,6 +97,7 @@ func fakeObjectsServer(t *testing.T, seen *[]objectStorageSeen) http.HandlerFunc
 			w.Header().Set("Content-Type", "text/plain")
 			w.Header().Set("ETag", `"0a0b"`)
 			w.Header().Set("X-Object-Version", "2")
+			w.Header().Set("X-Tenant-ID", osOwner)
 			w.Header().Set("Last-Modified", osModified.Format(http.TimeFormat))
 			_, _ = w.Write([]byte("data"))
 		case r.Method == http.MethodHead:
@@ -101,7 +107,7 @@ func fakeObjectsServer(t *testing.T, seen *[]objectStorageSeen) http.HandlerFunc
 			w.Header().Set("X-Object-Version", "2")
 			w.Header().Set("X-Object-Status", "active")
 			w.Header().Set("X-Replica-Count", "2")
-			w.Header().Set("X-Tenant-ID", "acme")
+			w.Header().Set("X-Tenant-ID", osOwner)
 			w.Header().Set("Last-Modified", osModified.Format(http.TimeFormat))
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodDelete:
@@ -154,7 +160,7 @@ func TestObjectStorageRESTRoutes(t *testing.T) {
 	})
 	check("GetObject reply", get, &objectstorage.GetObjectResponse{
 		Key: "docs:a/b", Value: []byte("data"), ContentType: "text/plain", Size: 4, Checksum: []byte{0x0a, 0x0b},
-		Version: 2, TenantID: "acme", ModifiedAt: osModified.UnixNano(),
+		Version: 2, TenantID: osOwner, ModifiedAt: osModified.UnixNano(),
 	})
 
 	del, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a/b", TenantID: "acme"})
@@ -175,7 +181,7 @@ func TestObjectStorageRESTRoutes(t *testing.T) {
 	})
 	check("HeadObject reply", head, &objectstorage.HeadObjectResponse{
 		Key: "docs:a/b", Exists: true, ContentType: "text/plain", Size: 4, Checksum: []byte{0x0a, 0x0b},
-		Version: 2, TenantID: "acme", Status: "active", ModifiedAt: osModified.UnixNano(), ReplicaCount: 2,
+		Version: 2, TenantID: osOwner, Status: "active", ModifiedAt: osModified.UnixNano(), ReplicaCount: 2,
 	})
 
 	wantSummary := []*objectstorage.ObjectSummary{{

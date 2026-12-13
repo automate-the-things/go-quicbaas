@@ -1534,7 +1534,9 @@ type GetObjectResponse struct {
 	// metadata contains full metadata (if requested).
 	Metadata *ObjectMetadata `protobuf:"bytes,8,opt,name=metadata,proto3" json:"metadata,omitempty"`
 	// found indicates if the object exists.
-	Found         bool `protobuf:"varint,9,opt,name=found,proto3" json:"found,omitempty"`
+	Found bool `protobuf:"varint,9,opt,name=found,proto3" json:"found,omitempty"`
+	// tenant_id is the tenant that owns the object.
+	TenantId      string `protobuf:"bytes,10,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1630,6 +1632,13 @@ func (x *GetObjectResponse) GetFound() bool {
 		return x.Found
 	}
 	return false
+}
+
+func (x *GetObjectResponse) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
 }
 
 // DeleteObjectRequest removes an object from storage.
@@ -1891,7 +1900,9 @@ type HeadObjectResponse struct {
 	// status is the object's lifecycle status.
 	Status ObjectStatus `protobuf:"varint,9,opt,name=status,proto3,enum=quicbaas.objectstorage.v1.ObjectStatus" json:"status,omitempty"`
 	// tier is the current storage tier.
-	Tier          StorageTier `protobuf:"varint,10,opt,name=tier,proto3,enum=quicbaas.objectstorage.v1.StorageTier" json:"tier,omitempty"`
+	Tier StorageTier `protobuf:"varint,10,opt,name=tier,proto3,enum=quicbaas.objectstorage.v1.StorageTier" json:"tier,omitempty"`
+	// tenant_id is the tenant that owns the object.
+	TenantId      string `protobuf:"bytes,11,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1994,6 +2005,13 @@ func (x *HeadObjectResponse) GetTier() StorageTier {
 		return x.Tier
 	}
 	return StorageTier_STORAGE_TIER_UNSPECIFIED
+}
+
+func (x *HeadObjectResponse) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
 }
 
 // ListObjectsRequest retrieves objects in a namespace.
@@ -6825,7 +6843,7 @@ const file_api_proto_objectstorage_proto_rawDesc = "" +
 	"\x10include_metadata\x18\x03 \x01(\bR\x0fincludeMetadata\x12\x18\n" +
 	"\aversion\x18\x04 \x01(\x04R\aversion\x12\x1d\n" +
 	"\n" +
-	"timeout_ms\x18\x05 \x01(\x03R\ttimeoutMsJ\x04\b\x06\x10\v\"\x90\x03\n" +
+	"timeout_ms\x18\x05 \x01(\x03R\ttimeoutMsJ\x04\b\x06\x10\v\"\xad\x03\n" +
 	"\x11GetObjectResponse\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value\x12!\n" +
@@ -6835,11 +6853,12 @@ const file_api_proto_objectstorage_proto_rawDesc = "" +
 	"\aversion\x18\x06 \x01(\x04R\aversion\x12J\n" +
 	"\x04tags\x18\a \x03(\v26.quicbaas.objectstorage.v1.GetObjectResponse.TagsEntryR\x04tags\x12E\n" +
 	"\bmetadata\x18\b \x01(\v2).quicbaas.objectstorage.v1.ObjectMetadataR\bmetadata\x12\x14\n" +
-	"\x05found\x18\t \x01(\bR\x05found\x1a7\n" +
+	"\x05found\x18\t \x01(\bR\x05found\x12\x1b\n" +
+	"\ttenant_id\x18\n" +
+	" \x01(\tR\btenantId\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\n" +
-	"\x10\x10\"\xa1\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\v\x10\x10\"\xa1\x01\n" +
 	"\x13DeleteObjectRequest\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x1c\n" +
@@ -6858,7 +6877,7 @@ const file_api_proto_objectstorage_proto_rawDesc = "" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\x04R\aversion\x12\x1d\n" +
 	"\n" +
-	"timeout_ms\x18\x04 \x01(\x03R\ttimeoutMsJ\x04\b\x05\x10\v\"\xf1\x03\n" +
+	"timeout_ms\x18\x04 \x01(\x03R\ttimeoutMsJ\x04\b\x05\x10\v\"\x8e\x04\n" +
 	"\x12HeadObjectResponse\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x16\n" +
 	"\x06exists\x18\x02 \x01(\bR\x06exists\x12\x12\n" +
@@ -6871,10 +6890,11 @@ const file_api_proto_objectstorage_proto_rawDesc = "" +
 	"\x04tags\x18\b \x03(\v27.quicbaas.objectstorage.v1.HeadObjectResponse.TagsEntryR\x04tags\x12?\n" +
 	"\x06status\x18\t \x01(\x0e2'.quicbaas.objectstorage.v1.ObjectStatusR\x06status\x12:\n" +
 	"\x04tier\x18\n" +
-	" \x01(\x0e2&.quicbaas.objectstorage.v1.StorageTierR\x04tier\x1a7\n" +
+	" \x01(\x0e2&.quicbaas.objectstorage.v1.StorageTierR\x04tier\x12\x1b\n" +
+	"\ttenant_id\x18\v \x01(\tR\btenantId\x1a7\n" +
 	"\tTagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\v\x10\x10\"\xac\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\f\x10\x10\"\xac\x02\n" +
 	"\x12ListObjectsRequest\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x16\n" +
 	"\x06prefix\x18\x02 \x01(\tR\x06prefix\x12\x1b\n" +

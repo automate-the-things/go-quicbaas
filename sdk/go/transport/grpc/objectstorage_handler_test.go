@@ -24,6 +24,7 @@ import (
 	"bytes"
 	"context"
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -72,7 +73,7 @@ func (f *fakeObjectStorageServer) GetObject(_ context.Context, req *pb.GetObject
 	}
 	resp := &pb.GetObjectResponse{
 		Key: req.Key, Value: []byte("data"), ContentType: "text/plain", Checksum: []byte{3},
-		Size: 4, Version: 2, Found: true,
+		Size: 4, Version: 2, Found: true, TenantId: osOwnerTenant,
 	}
 	if req.Key == osLargeKey {
 		resp.Value = osLargeValue
@@ -101,7 +102,7 @@ func (f *fakeObjectStorageServer) HeadObject(_ context.Context, req *pb.HeadObje
 	return &pb.HeadObjectResponse{
 		Key: req.Key, Exists: true, Size: 4, Checksum: []byte{3}, ContentType: "text/plain",
 		Version: 2, ModifiedAt: timestamppb.New(osTime), Tags: map[string]string{"k": "v"},
-		Status: pb.ObjectStatus_OBJECT_STATUS_PENDING_DELETE,
+		Status: pb.ObjectStatus_OBJECT_STATUS_PENDING_DELETE, TenantId: osOwnerTenant,
 	}, nil
 }
 
@@ -132,6 +133,129 @@ func (f *fakeObjectStorageServer) ListByTenant(_ context.Context, req *pb.ListBy
 		resp.Objects = []*pb.ObjectInfo{osInfo("docs:a")}
 	}
 	return resp, nil
+}
+
+// osOwnerTenant is the tenant the fake server reports as an object's owner.
+const osOwnerTenant = "tenant-owner"
+
+// The owner of an object read is the one the server reports, not the tenant
+// the request named: a request that names none (the tenant then comes from
+// authentication) still learns the owner.
+func TestObjectStorageHandler_ReadsReportTheServersOwner(t *testing.T) {
+	ctx := context.Background()
+	client := newObjectStorageClientFor(t, &fakeObjectStorageServer{})
+
+	got, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:a"})
+	if err != nil {
+		t.Fatalf("GetObject: %v", err)
+	}
+	if got.TenantID != osOwnerTenant {
+		t.Errorf("GetObject TenantID = %q, want the server's owner %q", got.TenantID, osOwnerTenant)
+	}
+	head, err := client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: "docs:a", TenantID: "requested"})
+	if err != nil {
+		t.Fatalf("HeadObject: %v", err)
+	}
+	if head.TenantID != osOwnerTenant {
+		t.Errorf("HeadObject TenantID = %q, want the server's owner %q", head.TenantID, osOwnerTenant)
+	}
+}
+
+// unavailableObjectStorageServer answers every verb Unavailable and counts
+// the calls, as a server whose replies are lost.
+type unavailableObjectStorageServer struct {
+	pb.UnimplementedObjectStorageServiceServer
+
+	mu    sync.Mutex
+	calls map[string]int
+}
+
+func (u *unavailableObjectStorageServer) record(verb string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.calls[verb]++
+	return status.Error(codes.Unavailable, "reply lost")
+}
+
+func (u *unavailableObjectStorageServer) count(verb string) int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.calls[verb]
+}
+
+func (u *unavailableObjectStorageServer) PutObject(context.Context, *pb.PutObjectRequest) (*pb.PutObjectResponse, error) {
+	return nil, u.record("PutObject")
+}
+
+func (u *unavailableObjectStorageServer) DeleteObject(context.Context, *pb.DeleteObjectRequest) (*pb.DeleteObjectResponse, error) {
+	return nil, u.record("DeleteObject")
+}
+
+func (u *unavailableObjectStorageServer) GetObject(context.Context, *pb.GetObjectRequest) (*pb.GetObjectResponse, error) {
+	return nil, u.record("GetObject")
+}
+
+func (u *unavailableObjectStorageServer) HeadObject(context.Context, *pb.HeadObjectRequest) (*pb.HeadObjectResponse, error) {
+	return nil, u.record("HeadObject")
+}
+
+func (u *unavailableObjectStorageServer) ListObjects(context.Context, *pb.ListObjectsRequest) (*pb.ListObjectsResponse, error) {
+	return nil, u.record("ListObjects")
+}
+
+// Put and delete are sent once even when the transport retries: a replay
+// after a lost reply could overwrite or delete a later write. Reads are
+// retried as configured.
+func TestObjectStorageHandler_MutationsAreNeverReplayed(t *testing.T) {
+	ctx := context.Background()
+	fake := &unavailableObjectStorageServer{calls: map[string]int{}}
+	hs := newHandlerServer(t, func(s *grpc.Server) {
+		pb.RegisterObjectStorageServiceServer(s, fake)
+	})
+	const maxRetries = 2
+	client := objectstorage.NewClient(&Transport{cfg: &transport.Config{
+		Timeout: 5 * time.Second, MaxRetries: maxRetries,
+		RetryBackoff: time.Millisecond, MaxRetryBackoff: time.Millisecond,
+	}, conn: hs.dial(t)})
+
+	calls := map[string]func() error{
+		"PutObject": func() error {
+			_, err := client.PutObject(ctx, &objectstorage.PutObjectRequest{Key: "docs:a", Value: []byte("x")})
+			return err
+		},
+		"DeleteObject": func() error {
+			_, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a"})
+			return err
+		},
+		"GetObject": func() error {
+			_, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:a"})
+			return err
+		},
+		"HeadObject": func() error {
+			_, err := client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: "docs:a"})
+			return err
+		},
+		"ListObjects": func() error {
+			_, err := client.ListObjects(ctx, &objectstorage.ListObjectsRequest{Prefix: "docs:"})
+			return err
+		},
+	}
+	want := map[string]int{
+		"PutObject": 1, "DeleteObject": 1,
+		"GetObject": maxRetries + 1, "HeadObject": maxRetries + 1, "ListObjects": maxRetries + 1,
+	}
+	for verb, call := range calls {
+		err := call()
+		if err == nil {
+			t.Fatalf("%s: expected the Unavailable error", verb)
+		}
+		if !sdkerrors.IsUnavailable(err) {
+			t.Errorf("%s: got %v, want a typed Unavailable error", verb, err)
+		}
+		if got := fake.count(verb); got != want[verb] {
+			t.Errorf("%s reached the server %d times, want %d", verb, got, want[verb])
+		}
+	}
 }
 
 func osInfo(key string) *pb.ObjectInfo {
@@ -198,7 +322,7 @@ func TestObjectStorageHandler_AllVerbs(t *testing.T) {
 	assertProtoEqual(t, "GetObject", fake.getReq, &pb.GetObjectRequest{Key: "docs:a", TenantId: "acme", IncludeMetadata: true})
 	assertDeepEqual(t, "GetObject", get, &objectstorage.GetObjectResponse{
 		Key: "docs:a", Value: []byte("data"), ContentType: "text/plain", Size: 4, Checksum: []byte{3},
-		Version: 2, Tags: map[string]string{"k": "v"}, TenantID: "acme",
+		Version: 2, Tags: map[string]string{"k": "v"}, TenantID: osOwnerTenant,
 	})
 
 	del, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "acme"})
@@ -217,7 +341,7 @@ func TestObjectStorageHandler_AllVerbs(t *testing.T) {
 	assertProtoEqual(t, "HeadObject", fake.headReq, &pb.HeadObjectRequest{Key: "docs:a", TenantId: "acme"})
 	assertDeepEqual(t, "HeadObject", head, &objectstorage.HeadObjectResponse{
 		Key: "docs:a", Exists: true, ContentType: "text/plain", Size: 4, Checksum: []byte{3},
-		Version: 2, Tags: map[string]string{"k": "v"}, TenantID: "acme", Status: "pending_delete",
+		Version: 2, Tags: map[string]string{"k": "v"}, TenantID: osOwnerTenant, Status: "pending_delete",
 		ModifiedAt: osTime.UnixNano(),
 	})
 

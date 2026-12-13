@@ -665,7 +665,10 @@ message GetObjectResponse {
   // found indicates if the object exists.
   bool found = 9;
 
-  reserved 10 to 15;
+  // tenant_id is the tenant that owns the object.
+  string tenant_id = 10;
+
+  reserved 11 to 15;
 }
 
 // DeleteObjectRequest removes an object from storage.
@@ -763,7 +766,10 @@ message HeadObjectResponse {
   // tier is the current storage tier.
   StorageTier tier = 10;
 
-  reserved 11 to 15;
+  // tenant_id is the tenant that owns the object.
+  string tenant_id = 11;
+
+  reserved 12 to 15;
 }
 
 // =============================================================================

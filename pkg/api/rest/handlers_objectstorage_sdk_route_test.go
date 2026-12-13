@@ -140,7 +140,7 @@ func TestSDKRESTObjectGetAndHeadCarryTags(t *testing.T) {
 	client, svc := newObjectRouteSDKClient(t)
 	ctx := context.Background()
 	svcCtx := tenantctx.WithTenant(ctx, objectRouteTenant)
-	tags := map[string]string{"env": "prod", "note": "line one\nline \"two\" é"}
+	tags := map[string]string{"env": "prod", "note": "line one\nline \"two\" é", "del": "a\x7fb"}
 
 	_, err := svc.PutObject(svcCtx, &service.PutObjectRequest{Key: "docs:tagged", Value: []byte("tagged"), Tags: tags})
 	require.NoError(t, err)
@@ -158,4 +158,38 @@ func TestSDKRESTObjectGetAndHeadCarryTags(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, head.Exists)
 	assert.Equal(t, tags, head.Tags, "head")
+}
+
+// The owner of an object read over REST is the one the service resolved: the
+// request names no tenant, the caller's tenant comes from authentication, and
+// get and head still report it.
+func TestSDKRESTObjectReadsReportTheOwner(t *testing.T) {
+	client, svc := newObjectRouteSDKClient(t)
+	ctx := context.Background()
+
+	_, err := svc.PutObject(tenantctx.WithTenant(ctx, objectRouteTenant),
+		&service.PutObjectRequest{Key: "docs:owned", Value: []byte("owned")})
+	require.NoError(t, err)
+
+	got, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:owned"})
+	require.NoError(t, err)
+	assert.Equal(t, objectRouteTenant, got.TenantID, "get")
+	head, err := client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: "docs:owned"})
+	require.NoError(t, err)
+	assert.Equal(t, objectRouteTenant, head.TenantID, "head")
+}
+
+// Naming another tenant on HEAD is an authorization refusal, reported as one
+// over the real route, never as an internal error.
+func TestSDKRESTObjectHeadOfAnotherTenantIsForbidden(t *testing.T) {
+	client, svc := newObjectRouteSDKClient(t)
+	ctx := context.Background()
+
+	_, err := svc.PutObject(tenantctx.WithTenant(ctx, "tenant-b"),
+		&service.PutObjectRequest{Key: "docs:theirs", Value: []byte("theirs")})
+	require.NoError(t, err)
+
+	_, err = client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: "docs:theirs", TenantID: "tenant-b"})
+	require.Error(t, err)
+	assert.True(t, sdkerrors.IsForbidden(err), "HeadObject naming tenant-b: got %v", err)
 }

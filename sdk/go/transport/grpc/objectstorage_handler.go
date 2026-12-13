@@ -49,6 +49,15 @@ func newObjectStorageHandler(conn *grpc.ClientConn) *objectStorageHandler {
 	return &objectStorageHandler{conn: conn}
 }
 
+// objectStorageMutations are the verbs sent once, never replayed: the server
+// cannot tell a replay from a new request, so after a lost reply a retried
+// delete could remove an object written since, and a retried put could
+// overwrite one.
+var objectStorageMutations = map[string]bool{
+	"PutObject":    true,
+	"DeleteObject": true,
+}
+
 // objectStorageMethod handles one ObjectStorage verb.
 type objectStorageMethod func(ctx context.Context, client pb.ObjectStorageServiceClient, req interface{}) (interface{}, error)
 
@@ -152,7 +161,7 @@ func osGetObject(ctx context.Context, client pb.ObjectStorageServiceClient, req 
 		Checksum:    resp.GetChecksum(),
 		Version:     resp.GetVersion(),
 		Tags:        resp.GetTags(),
-		TenantID:    r.TenantID,
+		TenantID:    resp.GetTenantId(),
 	}, nil
 }
 
@@ -195,7 +204,7 @@ func osHeadObject(ctx context.Context, client pb.ObjectStorageServiceClient, req
 		Checksum:    resp.GetChecksum(),
 		Version:     resp.GetVersion(),
 		Tags:        resp.GetTags(),
-		TenantID:    r.TenantID,
+		TenantID:    resp.GetTenantId(),
 		Status:      osObjectStatusFromProto(resp.GetStatus()),
 		ModifiedAt:  timestampToUnixNano(resp.GetModifiedAt()),
 	}, nil
