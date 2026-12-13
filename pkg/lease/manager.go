@@ -407,6 +407,12 @@ func NewManager(config *ManagerConfig) (*Manager, error) {
 		return nil, errors.InvalidInput("lease.NewManager", "logger cannot be nil")
 	}
 
+	// Renewal, revocation and the expiry claim are all compare-and-swaps,
+	// so a store without one could issue grants it can never revoke or reap.
+	if _, ok := config.Store.(casStore); !ok {
+		return nil, errors.InvalidInput("lease.NewManager", "store offers no compare-and-swap")
+	}
+
 	checkInterval := config.ExpirationCheckInterval
 	if checkInterval <= 0 {
 		checkInterval = DefaultExpirationCheckInterval
@@ -530,7 +536,23 @@ func (m *Manager) CreateLease(ctx context.Context, path string, ttl time.Duratio
 		RenewCount:  0,
 		MaxRenewals: opts.MaxRenewals,
 		Renewable:   opts.Renewable,
+		MaxTTL:      opts.MaxTTL,
 		Metadata:    opts.Metadata,
+	}
+	if opts.MaxTTL > 0 && ttl > opts.MaxTTL {
+		// A first grant longer than the max TTL is clamped like a renewal.
+		lease.ExpiresAt = now.Add(opts.MaxTTL)
+		lease.TTL = opts.MaxTTL
+	}
+
+	// A grant is issued only on a store that can later renew, revoke and
+	// reap it, and that is asked of the store the lease is written to, the
+	// caller's tenant's: a compare-and-swap against the new lease's key,
+	// which holds nothing yet, swaps nothing on a capable store and is an
+	// error on one that cannot arbitrate.
+	if err := m.probeCompareAndSwap(ctx, "Manager.CreateLease", leaseID); err != nil {
+		m.metrics.leasesCreated.With("error").Inc()
+		return nil, err
 	}
 
 	if err := m.storeLease(ctx, "Manager.CreateLease", lease); err != nil {
@@ -622,7 +644,15 @@ func (m *Manager) RenewLease(ctx context.Context, leaseID string, increment time
 			step = lease.TTL
 		}
 
-		lease.ExpiresAt = time.Now().Add(step)
+		next := time.Now().Add(step)
+		if lease.MaxTTL > 0 {
+			// The renewal is clamped to the max TTL the grant was issued
+			// with, on every attempt of this loop.
+			if limit := lease.IssuedAt.Add(lease.MaxTTL); next.After(limit) {
+				next = limit
+			}
+		}
+		lease.ExpiresAt = next
 		lease.RenewCount++
 
 		_, swapped, err := m.writeLease(ctx, "Manager.RenewLease", raw, lease)
@@ -1102,6 +1132,23 @@ func (m *Manager) swapLease(ctx context.Context, op string, expectedRaw []byte, 
 		return nil, false, NewLeaseStoreError(op, "compare-and-swap", next.LeaseID, err)
 	}
 	return data, swapped, nil
+}
+
+// probeCompareAndSwap asks the store that would hold leaseID's record for a
+// compare-and-swap on its key before the lease is written. The key holds
+// nothing, so a capable store swaps nothing; a store that cannot arbitrate,
+// such as a tenant store without the capability behind a tenant-routed
+// store, answers with an error and the grant is refused.
+func (m *Manager) probeCompareAndSwap(ctx context.Context, op, leaseID string) error {
+	cas, ok := m.store.(casStore)
+	if !ok {
+		return errors.Newf(errors.ErrInternal, op, "lease store offers no compare-and-swap")
+	}
+	probe := []byte("lease-cas-probe")
+	if _, err := cas.CompareAndSwap(ctx, leaseKey(leaseID), probe, probe); err != nil {
+		return NewLeaseStoreError(op, "compare-and-swap", leaseID, err)
+	}
+	return nil
 }
 
 // purgeLease removes a lease record outright. Only the reaper calls it, and

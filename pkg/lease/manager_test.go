@@ -354,7 +354,7 @@ func TestCreateLease_BadInput(t *testing.T) {
 
 func TestCreateLease_StoreFault(t *testing.T) {
 	store := newFaultKV()
-	store.putErr = &dberrors.MessageError{Message: "kv unavailable"}
+	store.putOnly = &dberrors.MessageError{Message: "kv unavailable"}
 	mgr := newTestManagerOn(t, store, 0)
 
 	lease, err := mgr.CreateLease(context.Background(), "p", time.Minute, nil)
@@ -364,6 +364,30 @@ func TestCreateLease_StoreFault(t *testing.T) {
 	var storeErr *LeaseStoreError
 	require.ErrorAs(t, err, &storeErr)
 	assert.Equal(t, "put", storeErr.Operation)
+}
+
+// TestCreateLease_StoreThatCannotSwapIsRefusedBeforeTheGrant: the review
+// asked that a store unable to arbitrate, such as a tenant store behind a
+// tenant-routed store, be refused before a grant is issued. The swap fails
+// for the key the lease would be written to, so CreateLease returns the
+// store's error and writes no lease.
+func TestCreateLease_StoreThatCannotSwapIsRefusedBeforeTheGrant(t *testing.T) {
+	ctx := context.Background()
+	store := newFaultKV()
+	store.casErr = &dberrors.MessageError{Message: "tenant store is not atomic"}
+	mgr := newTestManagerOn(t, store, 0)
+
+	lease, err := mgr.CreateLease(ctx, "p", time.Minute, nil)
+	require.Error(t, err)
+	assert.Nil(t, lease)
+
+	var storeErr *LeaseStoreError
+	require.ErrorAs(t, err, &storeErr)
+	assert.Equal(t, "compare-and-swap", storeErr.Operation)
+
+	keys, err := store.inner.List(ctx, "")
+	require.NoError(t, err)
+	assert.Empty(t, keys, "a refused grant must write no lease")
 }
 
 func TestCreateLease_CancelledContext(t *testing.T) {
@@ -650,31 +674,48 @@ type noCASKV struct {
 	interfaces.KVStore
 }
 
-// TestWriteLease_StoreWithoutCASIsRefused shows that renew and revoke refuse
-// a store without compare-and-swap and leave the stored lease unchanged,
-// rather than falling back to an unguarded Put.
-func TestWriteLease_StoreWithoutCASIsRefused(t *testing.T) {
+// TestNewManager_StoreWithoutCASIsRefused: renewal, revocation and the
+// expiry claim are swaps, so a store without compare-and-swap is refused
+// when the manager is built, before it could issue a grant it can never
+// revoke.
+func TestNewManager_StoreWithoutCASIsRefused(t *testing.T) {
+	mgr, err := NewManager(&ManagerConfig{
+		Store:  &noCASKV{KVStore: kvstore.NewMemory()},
+		Logger: testLogger(t),
+	})
+	require.Error(t, err)
+	assert.Nil(t, mgr)
+	assert.True(t, dberrors.IsInvalidInput(err), "want invalid-input, got %v", err)
+	assert.Contains(t, err.Error(), "compare-and-swap")
+}
+
+// TestRenewLease_ClampedToMaxTTL: a renewal never extends a lease past
+// IssuedAt+MaxTTL, and a first grant longer than MaxTTL is clamped too.
+func TestRenewLease_ClampedToMaxTTL(t *testing.T) {
 	ctx := context.Background()
-	inner := kvstore.NewMemory()
-	mgr := newTestManagerOn(t, &noCASKV{KVStore: inner}, 0)
+	mgr := newTestManager(t)
 
-	created, err := mgr.CreateLease(ctx, "p", time.Hour, nil)
+	opts := DefaultLeaseOptions()
+	opts.Renewable = true
+	opts.MaxTTL = 90 * time.Minute
+
+	created, err := mgr.CreateLease(ctx, "p", time.Hour, opts)
 	require.NoError(t, err)
+	assert.Equal(t, 90*time.Minute, created.MaxTTL)
 
-	before, err := inner.Get(ctx, leaseKey(created.LeaseID))
+	renewed, err := mgr.RenewLease(ctx, created.LeaseID, 2*time.Hour)
 	require.NoError(t, err)
+	limit := created.IssuedAt.Add(90 * time.Minute)
+	assert.False(t, renewed.ExpiresAt.After(limit), "renewal past max TTL: %v > %v", renewed.ExpiresAt, limit)
+	assert.WithinDuration(t, limit, renewed.ExpiresAt, time.Second)
 
-	_, err = mgr.RenewLease(ctx, created.LeaseID, 2*time.Hour)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "compare-and-swap")
-
-	err = mgr.RevokeLease(ctx, created.LeaseID)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "compare-and-swap")
-
-	after, err := inner.Get(ctx, leaseKey(created.LeaseID))
+	stored, err := mgr.GetLease(ctx, created.LeaseID)
 	require.NoError(t, err)
-	assert.Equal(t, before, after, "a refused write must leave the stored lease unchanged")
+	assert.WithinDuration(t, limit, stored.ExpiresAt, time.Second)
+
+	long, err := mgr.CreateLease(ctx, "q", 2*time.Hour, opts)
+	require.NoError(t, err)
+	assert.WithinDuration(t, long.IssuedAt.Add(90*time.Minute), long.ExpiresAt, time.Second)
 }
 
 // =============================================================================
