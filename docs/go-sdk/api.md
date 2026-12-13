@@ -1254,6 +1254,43 @@ err = deks.SetDEKSafety(ctx, &quicbaas.SetDEKSafetyRequest{
 
 ---
 
+## QRDBDEKClient
+
+The re-export of go-qrdb's DEK service (`transport.DEKClient`): the caller's
+per-tenant data encryption keyring, a versioned set of AES-256-GCM keys that
+never leave the server (#1653).
+
+`client.Security().TenantDEK()` returns it on all six transports. gRPC, Unix
+and embedded reach the go-qrdb SDK client's `DEK()`; REST, QUIC and MCP reach
+the same go-qrdb service through the server. Every call acts on the caller's
+own tenant: go-qrdb refuses a request that names another tenant with
+`PermissionDenied`, from the system tenant too, and authorizes each verb with
+its own `dek` permission. An embedded client binds the tenant named by
+`WithTenant` and refuses a call that resolves no tenant. A client built by
+`NewClientWithTransport` returns `Unimplemented`.
+
+| Method | Description |
+|--------|-------------|
+| `TenantDEKStatus(ctx, *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error)` | Returns the keyring's versions; never a key |
+| `TenantDEKRotate(ctx, *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error)` | Adds a key version and makes it current; earlier versions still decrypt |
+| `TenantDEKRetire(ctx, *QRDBTenantDEKRetireRequest) (*QRDBTenantDEKStatusResponse, error)` | Destroys an old version's key; refuses the current version |
+| `TenantDEKEncrypt(ctx, *QRDBTenantDEKEncryptRequest) (*QRDBTenantDEKEncryptResponse, error)` | Seals plaintext under the current version |
+| `TenantDEKDecrypt(ctx, *QRDBTenantDEKDecryptRequest) (*QRDBTenantDEKDecryptResponse, error)` | Opens a ciphertext sealed for the caller's tenant |
+| `TenantDEKRewrap(ctx, *QRDBTenantDEKRewrapRequest) (*QRDBTenantDEKRewrapResponse, error)` | Re-seals a ciphertext under the current version without returning its plaintext |
+
+The keyring does not know where ciphertexts are stored: rewrap everything
+sealed under a version before retiring it.
+
+```go
+dek, err := client.Security().TenantDEK()
+if err != nil {
+    return err
+}
+status, err := dek.TenantDEKRotate(ctx, &quicbaas.QRDBTenantDEKRequest{})
+```
+
+---
+
 ## CryptoClient
 
 Provides encryption/decryption as a service.
