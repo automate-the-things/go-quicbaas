@@ -181,11 +181,6 @@ func EvaluateMergeGate(c MergeCandidate) MergeGateDecision {
 	return decision
 }
 
-// judgeRequiredChecks sorts the required contexts by their state on head:
-// missing (no run, or only skipped runs), pending (a run not finished) or red
-// (a finished run that did not succeed). Names match case-insensitively
-// after trimming, and a context listed twice is judged once. anyRequired reports
-// whether a non-empty context was required at all.
 // OrderForQueue returns the merge candidates in the order they enter the
 // merge queue (SF-MR-04, SF-D-33, plan #2364 S2): the rank of each PR's row
 // issue first, higher before lower, where the rank is
@@ -224,6 +219,11 @@ func OrderForQueue(candidates []MergeCandidate, inputs PriorityInputs, rowIssues
 	return out
 }
 
+// judgeRequiredChecks sorts the required contexts by their state on head:
+// missing (no run, or only skipped runs), pending (a run not finished) or red
+// (a finished run that did not succeed). Names match case-insensitively
+// after trimming, and a context listed twice is judged once. anyRequired reports
+// whether a non-empty context was required at all.
 func judgeRequiredChecks(required []string, checks []CheckRecord, head string) (missing, pending, red []string, anyRequired bool) {
 	seen := make(map[string]bool, len(required))
 	for _, raw := range required {

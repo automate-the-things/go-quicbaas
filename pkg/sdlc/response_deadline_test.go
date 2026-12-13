@@ -21,7 +21,6 @@ func reviewAt(reviewer string, verdict ReviewVerdict, head string, age time.Dura
 	return ReviewRecord{Reviewer: reviewer, Verdict: verdict, HeadSHA: head, SubmittedAt: deadlineNow.Add(-age)}
 }
 
-
 // TestResponseDeadlines_AreConfiguration proves the deadlines are the
 // caller's: a configured value moves each verdict, and a zero field takes
 // the SPEC's default.

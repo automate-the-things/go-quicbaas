@@ -386,7 +386,6 @@ func matchRepo(binding *ProjectBinding, delivered RepoRef) error {
 	return &WebhookRepoMismatchError{ProjectID: binding.ProjectID, Configured: configured, Delivered: delivered}
 }
 
-
 // disarmOnPush undoes any merge arming on the pull request a pull-request
 // update delivery names. DisarmMerge is idempotent, so a pull request with
 // nothing armed costs one read. A forge that cannot arm at all, or a pull
