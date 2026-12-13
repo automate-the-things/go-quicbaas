@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/common/safeconv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
@@ -171,19 +172,18 @@ func objectDeleteRespToProto(r *objectstorage.DeleteObjectResponse) *pb.DeleteOb
 
 func objectHeadRespToProto(r *objectstorage.HeadObjectResponse) *pb.HeadObjectResponse {
 	return &pb.HeadObjectResponse{
-		Key:         r.Key,
-		Exists:      r.Exists,
-		Size:        r.Size,
-		Checksum:    r.Checksum,
-		ContentType: r.ContentType,
-		Version:     r.Version,
-		ModifiedAt:  nanosToTimestamp(r.ModifiedAt),
-		Tags:        r.Tags,
-		Status:      objectStatusToProto(r.Status),
-		TenantId:    r.TenantID,
-		Backend:     r.Backend,
-		// A replica count is bounded by the replication factor.
-		ReplicaCount: int32(r.ReplicaCount), //nolint:gosec // see above
+		Key:          r.Key,
+		Exists:       r.Exists,
+		Size:         r.Size,
+		Checksum:     r.Checksum,
+		ContentType:  r.ContentType,
+		Version:      r.Version,
+		ModifiedAt:   nanosToTimestamp(r.ModifiedAt),
+		Tags:         r.Tags,
+		Status:       objectStatusToProto(r.Status),
+		TenantId:     r.TenantID,
+		Backend:      r.Backend,
+		ReplicaCount: safeconv.IntToInt32(r.ReplicaCount),
 	}
 }
 
