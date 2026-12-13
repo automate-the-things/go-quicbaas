@@ -2533,6 +2533,12 @@ type StorageConfig struct {
 	BlockSize             int    `mapstructure:"block_size"`
 	TargetFileSize        int64  `mapstructure:"target_file_size"`
 	CompressionType       string `mapstructure:"compression_type"`
+
+	// DEKKeyDir is the directory of 32-byte per-tenant key files for the
+	// software key-wrap provider of the tenant DEK keyring; each file is named
+	// by its key reference, which defaults to the tenant ID. Empty (the
+	// default) leaves the DEK service unconfigured.
+	DEKKeyDir string `mapstructure:"dek_key_dir"`
 }
 
 // SecurityConfig contains security and encryption settings.

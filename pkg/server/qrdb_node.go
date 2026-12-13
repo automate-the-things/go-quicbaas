@@ -688,6 +688,12 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdksrv.ServerOption
 	s.tenantUnsealRouter = s.newNodeTenantRouter(s.rawQRDBTenantServicer)
 	serverOpts = append(serverOpts, qrdbserver.WithTenantService(s.tenantUnsealRouter))
 	serverOpts = append(serverOpts, s.nodeBarrierServerOptions(sealEnabled)...)
+	// The tenant DEK keyring's software key-wrap provider reads its key files
+	// from an operator-set directory; without one the DEK service stays
+	// unconfigured.
+	if s.config != nil && s.config.Storage.DEKKeyDir != "" {
+		serverOpts = append(serverOpts, qrdbserver.WithDEKKeyDir(s.config.Storage.DEKKeyDir))
+	}
 	// Compose go-qrdb's embedding service on REST, gRPC, QUIC, Unix and MCP.
 	serverOpts = append(serverOpts, s.qrdbEmbeddingServerOptions()...)
 
