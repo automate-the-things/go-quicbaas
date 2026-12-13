@@ -256,6 +256,71 @@ func TestAgentImagesStepOrder(t *testing.T) {
 	}
 }
 
+// agentTriggerCtx is the expression context of an agent-images run.
+func agentTriggerCtx(event, ref, conclusion, runEvent string) map[string]any {
+	return map[string]any{"github": map[string]any{
+		"event_name": event,
+		"ref":        ref,
+		"ref_name":   ref[strings.LastIndex(ref, "/")+1:],
+		"event": map[string]any{
+			"repository":   map[string]any{"default_branch": "main"},
+			"workflow_run": map[string]any{"conclusion": conclusion, "event": runEvent},
+		},
+	}}
+}
+
+// TestAgentImagesTrigger checks that a dispatch publishes only from the full
+// default-branch ref, never from a same-named tag or another branch, and a
+// workflow_run only after a successful scheduled worker-image run.
+func TestAgentImagesTrigger(t *testing.T) {
+	_, job := agentImagesDoc(t)
+	ifNode := mapValue(job, "if")
+	if ifNode == nil {
+		t.Fatalf("the %s job has no if:", agentImageJob)
+	}
+	cases := []struct {
+		name                         string
+		event, ref, conclusion, from string
+		want                         bool
+	}{
+		{"dispatch on refs/heads/main", "workflow_dispatch", "refs/heads/main", "", "", true},
+		{"dispatch on refs/tags/main", "workflow_dispatch", "refs/tags/main", "", "", false},
+		{"dispatch on refs/heads/other", "workflow_dispatch", "refs/heads/other", "", "", false},
+		{"workflow_run success from schedule", "workflow_run", "refs/heads/main", "success", "schedule", true},
+		{"workflow_run success from push", "workflow_run", "refs/heads/main", "success", "push", false},
+		{"workflow_run failure from schedule", "workflow_run", "refs/heads/main", "failure", "schedule", false},
+	}
+	runs := func(expr string, event, ref, conclusion, from string) (bool, error) {
+		v, err := ghEval(expr, agentTriggerCtx(event, ref, conclusion, from))
+		return ghTruthy(v), err
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := runs(ifNode.Value, c.event, c.ref, c.conclusion, c.from)
+			if err != nil {
+				t.Fatalf("if: %q: %v", ifNode.Value, err)
+			}
+			if got != c.want {
+				t.Errorf("if: %q runs=%v, want %v", ifNode.Value, got, c.want)
+			}
+		})
+	}
+	t.Run("mutation: short ref name", func(t *testing.T) {
+		const fixed = "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+		if strings.Count(ifNode.Value, fixed) != 1 {
+			t.Fatalf("if: %q holds %q %d times, want once", ifNode.Value, fixed, strings.Count(ifNode.Value, fixed))
+		}
+		mutated := strings.Replace(ifNode.Value, fixed, "github.ref_name == github.event.repository.default_branch", 1)
+		got, err := runs(mutated, "workflow_dispatch", "refs/tags/main", "", "")
+		if err != nil {
+			t.Fatalf("if: %q: %v", mutated, err)
+		}
+		if !got {
+			t.Errorf("the short-name condition %q skips a dispatch on refs/tags/main; the test cannot tell it from the fix", mutated)
+		}
+	})
+}
+
 // agentPin reads KEY<sep>value from a pin file the way the workflow's pin() does.
 func agentPin(t *testing.T, path, key, sep string) string {
 	t.Helper()
