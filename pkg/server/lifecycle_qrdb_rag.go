@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strconv"
 	"strings"
@@ -165,11 +166,14 @@ func newQRDBRAGServiceOver(emb qrdbrag.EmbedProvider, vec qrdbrag.VectorStore, k
 	}
 }
 
-// The node never computes go-qrdb's key layout. go-qrdb's Ingestor writes a
-// document's chunk entries, metadata and chunk vectors through the node's
-// fenced stores, so the node records each key and vector ID as go-qrdb writes
-// it, in a write journal of its own, and a delete or a shrinking re-ingest
-// removes exactly what the journal recorded.
+// go-qrdb's Ingestor writes a document's chunk entries, metadata and chunk
+// vectors through the node's fenced stores, so the node records each key and
+// vector ID as go-qrdb writes it, in a write journal of its own. The journal
+// lives in the tenant's database, which the KV service also exposes, so it is
+// only a hint: a delete or a shrinking re-ingest removes a journaled key or
+// vector only when it is one of the document's own (go-qrdb's layout below),
+// and it also removes what is stored under the document's own key prefix, so a
+// document go-qrdb's own ingestor wrote, which has no journal, is removed too.
 
 // qrdbRAGJournalPrefix is the node's own key prefix (not a go-qrdb key) under
 // which a document's write journal is kept: one entry per KV key ("k:" and
@@ -179,6 +183,83 @@ func newQRDBRAGServiceOver(emb qrdbrag.EmbedProvider, vec qrdbrag.VectorStore, k
 // document's prefix never covers another's.
 func qrdbRAGJournalPrefix(namespace, docID string) string {
 	return "ragwrites:" + namespace + ":" + docID + ":"
+}
+
+// go-qrdb v0.30.1-alpha keeps its document layout unexported (rag.chunkKVKey,
+// rag.docMetaKVKey, rag.chunkVectorID). The node uses it to check that a
+// target it removes belongs to the document, and to find a document's stored
+// chunks; TestQRDBRAG_KeyFormatsMatchGoQRDBIngestorExactly pins it to what
+// go-qrdb's Ingestor writes.
+
+// qrdbRAGDocKeyPrefix prefixes every KV key go-qrdb writes for a document.
+// IDs with a colon are refused, so one document's prefix never covers
+// another's.
+func qrdbRAGDocKeyPrefix(namespace, docID string) string {
+	return "rag:" + namespace + ":" + docID + ":"
+}
+
+// qrdbRAGChunkKey is go-qrdb's rag.chunkKVKey: the KV key of chunk i.
+func qrdbRAGChunkKey(namespace, docID string, i int) string {
+	return qrdbRAGDocKeyPrefix(namespace, docID) + strconv.Itoa(i)
+}
+
+// qrdbRAGDocMetaKey is go-qrdb's rag.docMetaKVKey: a document's metadata.
+func qrdbRAGDocMetaKey(namespace, docID string) string {
+	return qrdbRAGDocKeyPrefix(namespace, docID) + "meta"
+}
+
+// qrdbRAGChunkVectorID is go-qrdb's rag.chunkVectorID: FNV-64a over the
+// namespace, the document ID and the ordinal, NUL-separated.
+func qrdbRAGChunkVectorID(namespace, docID string, i int) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(namespace))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(docID))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strconv.Itoa(i)))
+	return h.Sum64()
+}
+
+// qrdbRAGChunkOrdinal returns the ordinal of key when key is one of the
+// document's chunk keys, exactly as go-qrdb writes it.
+func qrdbRAGChunkOrdinal(namespace, docID, key string) (int, bool) {
+	rest, ok := strings.CutPrefix(key, qrdbRAGDocKeyPrefix(namespace, docID))
+	if !ok || rest == "" || len(rest) > 9 {
+		return 0, false
+	}
+	for _, r := range rest {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+	}
+	i, err := strconv.Atoi(rest)
+	if err != nil || strconv.Itoa(i) != rest {
+		return 0, false
+	}
+	return i, true
+}
+
+// qrdbRAGStoredEntries reconstructs a document's write entries from what is
+// stored under its own key prefix: each chunk key, the metadata, and each
+// stored chunk's vector. It finds a document go-qrdb's own ingestor wrote,
+// which has no journal, and what a lost journal entry left behind.
+func qrdbRAGStoredEntries(ctx context.Context, kv qrdbrag.KVStore, namespace, docID string) (map[string]int64, error) {
+	keys, err := kv.Scan(ctx, qrdbRAGDocKeyPrefix(namespace, docID))
+	if err != nil {
+		return nil, fmt.Errorf("read stored document: %w", err)
+	}
+	out := map[string]int64{}
+	for key := range keys {
+		if key == qrdbRAGDocMetaKey(namespace, docID) {
+			out[qrdbRAGJournalKV+key] = 0
+			continue
+		}
+		if i, ok := qrdbRAGChunkOrdinal(namespace, docID, key); ok {
+			out[qrdbRAGJournalKV+key] = 0
+			out[qrdbRAGJournalVector+strconv.FormatUint(qrdbRAGChunkVectorID(namespace, docID, i), 10)] = 0
+		}
+	}
+	return out, nil
 }
 
 const (
@@ -299,6 +380,19 @@ func (j *qrdbRAGJournal) stale() map[string]int64 {
 	return out
 }
 
+// untouched returns the entries this ingest did not write.
+func (j *qrdbRAGJournal) untouched(entries map[string]int64) map[string]int64 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	out := map[string]int64{}
+	for e, seq := range entries {
+		if !j.touched[e] {
+			out[e] = seq
+		}
+	}
+	return out
+}
+
 // qrdbRAGJournalFrom returns the journal of the ingest ctx belongs to, or nil.
 func qrdbRAGJournalFrom(ctx context.Context) *qrdbRAGJournal {
 	j, _ := ctx.Value(qrdbRAGJournalKey{}).(*qrdbRAGJournal)
@@ -311,26 +405,53 @@ func qrdbRAGJournalFrom(ctx context.Context) *qrdbRAGJournal {
 // last. A key or vector already gone is not a failure, so a retry after a
 // partial removal finishes it. It returns how many vectors were removed.
 func qrdbRAGRemoveJournaled(ctx context.Context, kv qrdbrag.KVStore, vectors qrdbRAGVectorDeleter, namespace, docID string, entries map[string]int64) (int, error) {
-	var ids []uint64
+	// Only the document's own keys and chunk vectors are removed: an entry
+	// naming anything else (the journal is tenant-writable) is dropped with
+	// its journal entry, and nothing it names is touched.
+	meta := qrdbRAGDocMetaKey(namespace, docID)
 	type kvEntry struct {
 		key string
 		seq int64
 	}
 	var keys []kvEntry
+	owned := map[uint64]bool{}
 	for e, seq := range entries {
-		switch {
-		case strings.HasPrefix(e, qrdbRAGJournalVector):
-			id, err := strconv.ParseUint(strings.TrimPrefix(e, qrdbRAGJournalVector), 10, 64)
-			if err != nil {
-				return 0, fmt.Errorf("decode write journal entry %q: %w", e, err)
-			}
-			ids = append(ids, id)
-		case strings.HasPrefix(e, qrdbRAGJournalKV):
-			keys = append(keys, kvEntry{key: strings.TrimPrefix(e, qrdbRAGJournalKV), seq: seq})
+		key, ok := strings.CutPrefix(e, qrdbRAGJournalKV)
+		if !ok {
+			continue
+		}
+		if key == meta {
+			keys = append(keys, kvEntry{key: key, seq: seq})
+			continue
+		}
+		if i, ok := qrdbRAGChunkOrdinal(namespace, docID, key); ok {
+			keys = append(keys, kvEntry{key: key, seq: seq})
+			owned[qrdbRAGChunkVectorID(namespace, docID, i)] = true
 		}
 	}
+	var ids []uint64
+	for e := range entries {
+		raw, ok := strings.CutPrefix(e, qrdbRAGJournalVector)
+		if !ok {
+			continue
+		}
+		id, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || !owned[id] {
+			continue
+		}
+		ids = append(ids, id)
+	}
 	slices.Sort(ids)
-	slices.SortFunc(keys, func(a, b kvEntry) int { return cmp.Compare(a.seq, b.seq) })
+	// The metadata goes last, so a failed delete leaves the document listed.
+	slices.SortFunc(keys, func(a, b kvEntry) int {
+		if (a.key == meta) != (b.key == meta) {
+			if a.key == meta {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(cmp.Compare(a.seq, b.seq), cmp.Compare(a.key, b.key))
+	})
 	for start := 0; start < len(ids); start += qrdbRAGRemoveBatch {
 		if err := context.Cause(ctx); err != nil {
 			return 0, err
@@ -983,6 +1104,17 @@ func (s *qrdbRAGService) deleteDocument(ctx context.Context, req *qrdbservice.De
 	if err != nil {
 		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
 	}
+	// A document go-qrdb's own ingestor wrote has no journal: what is stored
+	// under its key prefix is the document.
+	stored, err := qrdbRAGStoredEntries(ctx, s.kv, req.Namespace, req.DocumentID)
+	if err != nil {
+		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
+	}
+	for e, seq := range stored {
+		if _, ok := entries[e]; !ok {
+			entries[e] = seq
+		}
+	}
 	if len(entries) == 0 {
 		return nil, &qrdbservice.RAGDocumentNotFoundError{ID: req.DocumentID, Namespace: req.Namespace}
 	}
@@ -1066,6 +1198,12 @@ func (a *qrdbRAGIngestor) ingest(ctx context.Context, req *qrdbservice.IngestDoc
 	if err != nil {
 		return nil, fmt.Errorf("document %q: %w", req.DocumentID, err)
 	}
+	// What is stored under the document's key prefix counts as written by an
+	// earlier ingest, journaled or not (go-qrdb's own ingestor journals nothing).
+	stored, err := qrdbRAGStoredEntries(ctx, a.kv, req.Namespace, req.DocumentID)
+	if err != nil {
+		return nil, fmt.Errorf("document %q: %w", req.DocumentID, err)
+	}
 	inner := a.kv
 	if f, ok := a.kv.(qrdbRAGFencedKV); ok {
 		inner = f.KVStore
@@ -1086,7 +1224,13 @@ func (a *qrdbRAGIngestor) ingest(ctx context.Context, req *qrdbservice.IngestDoc
 	}
 	// The new chunks and metadata are written; drop what only the earlier
 	// version had.
-	if _, err := qrdbRAGRemoveJournaled(ctx, a.kv, a.vectors, req.Namespace, req.DocumentID, j.stale()); err != nil {
+	stale := j.stale()
+	for e := range j.untouched(stored) {
+		if _, ok := stale[e]; !ok {
+			stale[e] = 0
+		}
+	}
+	if _, err := qrdbRAGRemoveJournaled(ctx, a.kv, a.vectors, req.Namespace, req.DocumentID, stale); err != nil {
 		return nil, fmt.Errorf("document %q re-ingested, but its stale chunks were not removed: %w", req.DocumentID, err)
 	}
 	return &qrdbservice.RAGIngestResult{

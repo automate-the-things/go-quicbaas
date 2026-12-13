@@ -38,7 +38,8 @@ func TestQRDBRAGRemoveJournaled_BatchesAndStopsOnCancel(t *testing.T) {
 	deleter := &cancellingVectorDeleter{cancel: cancel, cancelAfter: 2, cause: cause}
 	entries := map[string]int64{}
 	for i := 0; i < 5000; i++ {
-		entries[qrdbRAGJournalVector+strconv.Itoa(i)] = int64(i)
+		entries[qrdbRAGJournalKV+qrdbRAGChunkKey("ns", "doc", i)] = int64(i)
+		entries[qrdbRAGJournalVector+strconv.FormatUint(qrdbRAGChunkVectorID("ns", "doc", i), 10)] = int64(i)
 	}
 
 	_, err := qrdbRAGRemoveJournaled(ctx, nil, deleter, "ns", "doc", entries)
