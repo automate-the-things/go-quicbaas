@@ -76,8 +76,8 @@ func addSOPINFlags(cmd *cobra.Command) {
 // when neither does; whether a PIN is needed is the server's call, made
 // against its PIN backend.
 func resolveSOPIN(cmd *cobra.Command, op string) (*secure.Buffer, error) {
-	// A command without the flag registered has no stdin path; that falls
-	// through to the env and the flag, as resolvePassphrase does.
+	// A command without the stdin flag registered has no stdin path; it
+	// falls through to the environment (there is no argv flag, #226).
 	fromStdin, err := cmd.Flags().GetBool(soPINStdinFlag)
 	if err != nil {
 		fromStdin = false
