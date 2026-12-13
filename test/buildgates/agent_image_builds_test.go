@@ -331,6 +331,7 @@ echo "curl $url" >> "$FAKE_LOG"; : > "$out"`,
 // agentRehome moves the absolute paths an agent's entrypoint and image
 // validation write under root, so they run in a scratch directory.
 func agentRehome(s, root string) string {
+	s = strings.ReplaceAll(s, "/usr/local/bin/agent-configure.sh", root+"/configure.sh")
 	for _, p := range []string{"/workspace/.mcp.json", "/workspace/.claude.json", "/home/agent/"} {
 		s = strings.ReplaceAll(s, p, root+p)
 	}
@@ -355,9 +356,11 @@ func agentScratch(t *testing.T) string {
 func agentEntrypointAt(t *testing.T, agent, root string) string {
 	t.Helper()
 	path := filepath.Join(root, "entrypoint.sh")
-	body := agentRehome(readFile(t, filepath.Join(repoRoot, "deployments", "agents", agent, "entrypoint.sh")), root)
-	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
+	for name, dst := range map[string]string{"entrypoint.sh": path, "configure.sh": filepath.Join(root, "configure.sh")} {
+		body := agentRehome(readFile(t, filepath.Join(repoRoot, "deployments", "agents", agent, name)), root)
+		if err := os.WriteFile(dst, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return path
 }

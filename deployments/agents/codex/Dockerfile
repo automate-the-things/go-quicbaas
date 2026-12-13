@@ -61,9 +61,14 @@ RUN apk add --no-cache \
     && node --version \
     && npm --version
 
-# Codex CLI, installed globally at its pin.
+# Codex CLI, installed globally at its pin; the build fails unless the
+# installed CLI reports that version.
 RUN npm install -g "@openai/codex@${CODEX_VERSION}" \
-    && codex --version
+    && installed="$(codex --version | sed -n 's/^codex-cli \([0-9][0-9.]*\).*/\1/p')" \
+    && if [ "$installed" != "${CODEX_VERSION}" ]; then \
+        echo "codex reports version '$installed', not the pin ${CODEX_VERSION}." >&2; \
+        exit 1; \
+    fi
 
 # Install Serena MCP server for semantic code navigation via LSP, at its pinned
 # tag. uv resolves it with each SERENA_DEPENDENCY_FLOORS requirement overriding
@@ -94,9 +99,10 @@ RUN addgroup -g 1001 agent \
 RUN mkdir -p /workspace /home/agent/.codex \
     && chown -R agent:agent /workspace /home/agent
 
-# Copy entrypoint script
+# Copy the entrypoint and the configuration script it sources
 COPY --chown=agent:agent entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+COPY --chown=agent:agent configure.sh /usr/local/bin/agent-configure.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/agent-configure.sh
 
 # Switch to non-root user
 USER agent
@@ -106,7 +112,9 @@ WORKDIR /workspace
 # Image validation, as the agent user. gopls loads a small Go module through
 # the image's go toolchain and finds its symbol, Serena answers an MCP
 # initialize request started the way the entrypoint registers it, on that module,
-# and codex lists the Serena server the entrypoint passes it.
+# and codex lists the Serena and QuicBaaS servers the configuration passes it,
+# QuicBaaS at the https MCP URL of a TLS address. The configuration is
+# generated alone, without the fleet registration.
 RUN set -eu; \
     fixture="$(mktemp -d)"; \
     printf 'module example.com/fixture\n\ngo 1.21\n' > "$fixture/go.mod"; \
@@ -116,10 +124,12 @@ RUN set -eu; \
     printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"image-validation","version":"0"}}}' \
         | timeout 120 serena start-mcp-server --transport stdio --project "$fixture" 2>/dev/null \
         | head -c 2000 | grep -q '"name":"Serena"'; \
-    QUICBAAS_ADDRESS=http://127.0.0.1:9 QUICBAAS_FLEET_REGISTRATION=false \
-        /usr/local/bin/entrypoint.sh mcp list --json > "$fixture/servers.json"; \
+    QUICBAAS_ADDRESS=https://quicbaas.invalid:8443 \
+        sh -c '. /usr/local/bin/agent-configure.sh >/dev/null; exec codex "$@"' sh mcp list --json > "$fixture/servers.json"; \
     grep -q '"serena"' "$fixture/servers.json"; \
     grep -q 'start-mcp-server' "$fixture/servers.json"; \
+    grep -q '"quicbaas"' "$fixture/servers.json"; \
+    grep -q 'https://quicbaas.invalid:11443/mcp' "$fixture/servers.json"; \
     cd /; \
     rm -rf "$fixture" /workspace/.mcp.json /home/agent/.codex/config.json /home/agent/.serena /home/agent/.cache
 
