@@ -162,10 +162,6 @@ func TestIAMPolicyLifecycle(t *testing.T) {
 
 		// Apply
 		applyCmd := IAMPolicyApplyCommand(policyFile)
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, applyCmd) {
-			return
-		}
 		stdout, stderr, err := runner.Run(applyCmd)
 		if runner.IsSkipped(applyCmd) {
 			return
@@ -216,10 +212,6 @@ func TestIAMPolicyApply(t *testing.T) {
 		policyFile := writeTempPolicyFile(t, tenantID, policyName)
 
 		applyCmd := IAMPolicyApplyCommand(policyFile)
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, applyCmd) {
-			return
-		}
 		stdout, stderr, err := runner.Run(applyCmd)
 		if runner.IsSkipped(applyCmd) {
 			return
@@ -253,10 +245,6 @@ func TestIAMPolicyApplyJSON(t *testing.T) {
 			ExpectSuccess:  true,
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
-		}
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, applyJSONCmd) {
-			return
 		}
 		stdout, stderr, err := runner.Run(applyJSONCmd)
 		if runner.IsSkipped(applyJSONCmd) {
@@ -318,10 +306,6 @@ func TestIAMPolicyGet(t *testing.T) {
 
 		// Apply first
 		applyCmd := IAMPolicyApplyCommand(policyFile)
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, applyCmd) {
-			return
-		}
 		stdout, stderr, err := runner.Run(applyCmd)
 		if runner.IsSkipped(applyCmd) {
 			return
@@ -357,10 +341,6 @@ func TestIAMPolicyGetJSON(t *testing.T) {
 
 		// Apply first
 		applyCmd := IAMPolicyApplyCommand(policyFile)
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, applyCmd) {
-			return
-		}
 		stdout, stderr, err := runner.Run(applyCmd)
 		if runner.IsSkipped(applyCmd) {
 			return
@@ -441,10 +421,6 @@ func TestIAMPolicyList(t *testing.T) {
 
 		// Apply both
 		applyCmd1 := IAMPolicyApplyCommand(policyFile1)
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, applyCmd1) {
-			return
-		}
 		stdout, stderr, err := runner.Run(applyCmd1)
 		if runner.IsSkipped(applyCmd1) {
 			return
@@ -489,10 +465,6 @@ func TestIAMPolicyListJSON(t *testing.T) {
 
 		// Apply both
 		applyCmd1 := IAMPolicyApplyCommand(policyFile1)
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, applyCmd1) {
-			return
-		}
 		stdout, stderr, err := runner.Run(applyCmd1)
 		if runner.IsSkipped(applyCmd1) {
 			return
@@ -548,10 +520,6 @@ func TestIAMPolicyDelete(t *testing.T) {
 
 		// Apply
 		applyCmd := IAMPolicyApplyCommand(policyFile)
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, applyCmd) {
-			return
-		}
 		stdout, stderr, err := runner.Run(applyCmd)
 		if runner.IsSkipped(applyCmd) {
 			return
@@ -621,10 +589,6 @@ func TestIAMPolicyValidateValid(t *testing.T) {
 		policyFile := writeTempPolicyFile(t, tenantID, policyName)
 
 		validateCmd := IAMPolicyValidateCommand(policyFile)
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, validateCmd) {
-			return
-		}
 		stdout, stderr, err := runner.Run(validateCmd)
 		if runner.IsSkipped(validateCmd) {
 			return
@@ -689,10 +653,6 @@ func TestIAMPolicyTest(t *testing.T) {
 
 		// Apply the policy that allows read on keys/**
 		applyCmd := IAMPolicyApplyCommand(policyFile)
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, applyCmd) {
-			return
-		}
 		stdout, stderr, err := runner.Run(applyCmd)
 		if runner.IsSkipped(applyCmd) {
 			return
@@ -733,10 +693,6 @@ func TestIAMPolicyTestDeny(t *testing.T) {
 
 		// Apply the policy
 		applyCmd := IAMPolicyApplyCommand(policyFile)
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, applyCmd) {
-			return
-		}
 		stdout, stderr, err := runner.Run(applyCmd)
 		if runner.IsSkipped(applyCmd) {
 			return
@@ -784,10 +740,6 @@ func TestIAMPolicyTestJSON(t *testing.T) {
 
 		// Apply
 		applyCmd := IAMPolicyApplyCommand(policyFile)
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, applyCmd) {
-			return
-		}
 		stdout, stderr, err := runner.Run(applyCmd)
 		if runner.IsSkipped(applyCmd) {
 			return

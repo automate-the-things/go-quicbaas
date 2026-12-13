@@ -22,8 +22,9 @@ import (
 )
 
 // crossTenantRefusers lists the transports that refuse a system admin who acts
-// for another tenant: gRPC, the Unix socket and MCP.
-var crossTenantRefusers = []Transport{TransportGRPC, TransportUnix, TransportMCP}
+// for another tenant: every one. REST refuses it too: the system tenant reaches
+// another tenant only for the tenant's lifecycle and its first owner invite.
+var crossTenantRefusers = []Transport{TransportGRPC, TransportUnix, TransportMCP, TransportREST}
 
 // expectCrossTenantRefusal runs cmd, a system-admin command for another tenant,
 // only on a transport in refusers (crossTenantRefusers when none is given). It
