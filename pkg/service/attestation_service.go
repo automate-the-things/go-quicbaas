@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	stderrors "errors"
+	"reflect"
 	"time"
 
 	xkmsattestation "github.com/jeremyhahn/go-xkms/pkg/attestation"
@@ -403,10 +404,29 @@ func WithAttestationClock(now func() time.Time) AttestationOption {
 }
 
 // WithAttestationVerifier injects the Verifier the service's Verifier verbs
-// delegate to (endorsements, reference values, AppraiseQuote). A nil v
-// leaves the in-tree appraisal answering.
+// delegate to (endorsements, reference values, AppraiseQuote). A nil v,
+// including a typed nil such as a nil *Adapter, leaves the in-tree
+// appraisal answering.
 func WithAttestationVerifier(v AttestationVerifier) AttestationOption {
+	v = NormalizeAttestationVerifier(v)
 	return func(s *attestationService) { s.appraiser = v }
+}
+
+// NormalizeAttestationVerifier returns v, or nil when v is nil or a typed
+// nil: an interface holding a nil pointer, map, slice, func or channel.
+// A typed nil compares non-nil but would panic on its first call, so every
+// WithAttestationVerifier option treats it as no verifier.
+func NormalizeAttestationVerifier(v AttestationVerifier) AttestationVerifier {
+	if v == nil {
+		return nil
+	}
+	switch rv := reflect.ValueOf(v); rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		if rv.IsNil() {
+			return nil
+		}
+	}
+	return v
 }
 
 // NewAttestationService creates an AttestationService.

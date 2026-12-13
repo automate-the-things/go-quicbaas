@@ -15,6 +15,11 @@ package grpc
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"sync"
 	"testing"
 
@@ -102,7 +107,19 @@ func TestServer_AttestationVerifierInjected(t *testing.T) {
 	assert.Equal(t, "golden", result.ReferenceValues)
 	assert.Equal(t, "injected-signer", result.Signer)
 
-	e, err := srv.PutEndorsement(ctx, &pb.PutEndorsementRequest{Name: "anchor", Kind: "reference-signer"})
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+
+	// An endorsement the in-tree checks reject (a reference signer with no
+	// key) never reaches the injected verifier: the service validates
+	// before it delegates, so the fake's verb list below does not show it.
+	_, err = srv.PutEndorsement(ctx, &pb.PutEndorsementRequest{Name: "anchor", Kind: "reference-signer"})
+	require.Error(t, err)
+
+	e, err := srv.PutEndorsement(ctx, &pb.PutEndorsementRequest{Name: "anchor", Kind: "reference-signer", PublicKeyPem: keyPEM})
 	require.NoError(t, err)
 	assert.Equal(t, "anchor", e.Name)
 	assert.Equal(t, []byte("injected-key"), e.PublicKeyPem)

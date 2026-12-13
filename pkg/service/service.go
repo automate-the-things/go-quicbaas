@@ -1988,7 +1988,7 @@ func (b *serviceBuilder) WithAttestationTrustAnchors(anchors []*x509.Certificate
 }
 
 func (b *serviceBuilder) WithAttestationVerifier(v AttestationVerifier) ServiceBuilder {
-	b.attestationVerifier = v
+	b.attestationVerifier = NormalizeAttestationVerifier(v)
 	return b
 }
 

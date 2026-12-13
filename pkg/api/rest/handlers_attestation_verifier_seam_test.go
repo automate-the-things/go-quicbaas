@@ -17,7 +17,12 @@ package rest
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"sync"
 	"testing"
@@ -106,8 +111,19 @@ func TestAttestationVerifierREST_InjectedVerifier(t *testing.T) {
 	assert.Equal(t, "golden", result.ReferenceValues)
 	assert.Equal(t, "injected-signer", result.Signer)
 
+	// An endorsement the in-tree checks reject (a reference signer with no
+	// key) is refused as invalid input and never reaches the injected
+	// verifier: the fake's verb list below does not show it.
 	w = serveJSON(t, h, http.MethodPut, "/api/v1/attestation/endorsements/anchor",
 		map[string]string{"kind": "reference-signer"})
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	w = serveJSON(t, h, http.MethodPut, "/api/v1/attestation/endorsements/anchor",
+		map[string]any{"kind": "reference-signer", "public_key_pem": pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var e service.Endorsement
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &e))
