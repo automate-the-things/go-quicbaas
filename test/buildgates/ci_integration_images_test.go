@@ -127,8 +127,8 @@ func TestIntegrationTestPrebuiltBuildsNothing(t *testing.T) {
 // builder of its own.
 func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	const (
-		uploadPin   = "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f"
-		downloadPin = "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
+		uploadPin   = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+		downloadPin = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
 		artifact    = "integration-test-image-${{ github.run_attempt }}"
 		hosted      = "runner.environment == 'github-hosted'"
 		shardMake   = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
