@@ -1320,9 +1320,12 @@ func (s *BackendStorage) GetToken(ctx context.Context, jti string) (*Token, erro
 	// Resolve via the tenant-scoped key (tenant from context, set by the
 	// handler from the JWT tenant_id claim) with a legacy global fallback.
 	tenantID := contextTenant(ctx)
-	// The token lives only under its tenant-scoped key (an empty tenant still
-	// has a distinct scoped key, e.g. "__iam:token::<jti>").
+	// The token lives under its tenant-scoped key (an empty tenant still has
+	// a distinct scoped key, e.g. "__iam:token::<jti>").
 	data, err := s.get(ctx, tokenKey(tenantID, jti))
+	if dberrors.IsNotFound(err) {
+		return s.getLegacyToken(ctx, tenantID, jti, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1332,6 +1335,35 @@ func (s *BackendStorage) GetToken(ctx context.Context, jti string) (*Token, erro
 		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.token.get", Err: err}
 	}
 
+	return &token, nil
+}
+
+// legacyTokenKey returns the global key a token record had before records
+// were scoped by tenant.
+func legacyTokenKey(jti string) string {
+	return KeyPrefixIAM + "token:" + jti
+}
+
+// getLegacyToken reads a token record still stored under its pre-tenant
+// global key. Such a row keeps its revoked flag: without this read, a
+// revoked, unexpired legacy token would read as absent, and absent means
+// not revoked. The row is used only when it belongs to tenantID; otherwise
+// notFound is returned, so another tenant's row never answers.
+func (s *BackendStorage) getLegacyToken(ctx context.Context, tenantID, jti string, notFound error) (*Token, error) {
+	data, err := s.get(ctx, legacyTokenKey(jti))
+	if dberrors.IsNotFound(err) {
+		return nil, notFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var token Token
+	if err := json.Unmarshal(data, &token); err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.token.get", Err: err}
+	}
+	if token.TenantID != tenantID {
+		return nil, notFound
+	}
 	return &token, nil
 }
 
