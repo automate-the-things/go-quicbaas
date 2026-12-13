@@ -14,6 +14,7 @@ func TestRevertRedMainFollowsCI(t *testing.T) {
 	var ci struct {
 		Name string
 		Jobs map[string]struct {
+			Name  string
 			Steps []struct{ Name string }
 		}
 	}
@@ -57,6 +58,10 @@ func TestRevertRedMainFollowsCI(t *testing.T) {
 	}
 	for _, step := range job.Steps {
 		if pattern := step.Env["REVERT_STEPS"]; pattern != "" {
+			wantContext := ci.Name + " / " + ci.Jobs["ci-gate"].Name + " (push)"
+			if got := step.Env["GATE_CONTEXT"]; got != wantContext {
+				t.Errorf("revert GATE_CONTEXT = %q, want %q", got, wantContext)
+			}
 			if strings.TrimSpace(step.Run) == "" {
 				t.Fatal("revert step has no script")
 			}
