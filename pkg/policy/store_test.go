@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	qkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -276,6 +277,112 @@ func TestStoreAbsentIsNotFound(t *testing.T) {
 	s, _ := newStore(t)
 	if l, err := s.Get(context.Background(), "acme", KindSpend, "cap"); !errors.Is(err, ErrNotFound) || l != nil {
 		t.Fatalf("Get absent = %v, %v, want ErrNotFound", l, err)
+	}
+}
+
+
+// TestStoreEqualVersionOnlyForIdenticalContents pins that the version rises
+// with every change: an equal-version retry of identical contents succeeds
+// and an equal version with changed contents is stale.
+func TestStoreEqualVersionOnlyForIdenticalContents(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newStore(t)
+	v1 := doc(KindSpend, `{"max":5}`)
+	if err := s.Put(ctx, "acme", mustSign(t, v1)); err != nil {
+		t.Fatalf("Put v1: %v", err)
+	}
+	if err := s.Put(ctx, "acme", mustSign(t, v1)); err != nil {
+		t.Fatalf("identical retry at v1 = %v, want nil", err)
+	}
+	changed := doc(KindSpend, `{"max":500}`)
+	if err := s.Put(ctx, "acme", mustSign(t, changed)); !errors.Is(err, ErrStaleVersion) {
+		t.Fatalf("changed contents at v1 = %v, want ErrStaleVersion", err)
+	}
+	got, err := s.Get(ctx, "acme", KindSpend, "cap")
+	if err != nil || !bytes.Equal(got.Document().Spec, v1.Spec) {
+		t.Fatalf("stored document = %+v, %v", got, err)
+	}
+}
+
+// racingKV runs before once, just before the first guarded write, standing
+// in for a concurrent writer that commits between the read and the write.
+type racingKV struct {
+	qkvstore.AtomicKVStore
+	before func()
+	ran    bool
+}
+
+func (r *racingKV) race() {
+	if !r.ran {
+		r.ran = true
+		r.before()
+	}
+}
+
+func (r *racingKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	r.race()
+	return r.AtomicKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (r *racingKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	r.race()
+	return r.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+type fixedResolver struct{ kv qrdbsdk.KVStore }
+
+func (f fixedResolver) Resolve(context.Context, string) (qrdbsdk.KVStore, error) { return f.kv, nil }
+
+// TestStoreConcurrentWriteLosesAsStale pins that a write is guarded against
+// the record it read: when another writer commits a newer version in
+// between, the older write is refused and the newer one is kept, on both
+// creation and replacement.
+func TestStoreConcurrentWriteLosesAsStale(t *testing.T) {
+	ctx := context.Background()
+	for _, existing := range []bool{false, true} {
+		var mem qkvstore.AtomicKVStore = qrdbsdk.NewMemoryKVStore()
+		kv := &racingKV{AtomicKVStore: mem}
+		s, err := NewStore(fixedResolver{kv: kv}, newEngine(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if existing {
+			kv.ran = true
+			if err := s.Put(ctx, "acme", mustSign(t, doc(KindSpend, `{"max":1}`))); err != nil {
+				t.Fatalf("Put v1: %v", err)
+			}
+			kv.ran = false
+		}
+		newer := doc(KindSpend, `{"max":9}`)
+		newer.Version = 3
+		kv.before = func() {
+			raw, _ := json.Marshal(mustSign(t, newer))
+			if err := mem.Put(ctx, storeKey(KindSpend, "cap"), raw); err != nil {
+				t.Fatalf("concurrent write: %v", err)
+			}
+		}
+		older := doc(KindSpend, `{"max":5}`)
+		older.Version = 2
+		if err := s.Put(ctx, "acme", mustSign(t, older)); !errors.Is(err, ErrStaleVersion) {
+			t.Fatalf("existing=%v: racing Put = %v, want ErrStaleVersion", existing, err)
+		}
+		got, err := s.Get(ctx, "acme", KindSpend, "cap")
+		if err != nil || got.Document().Version != 3 {
+			t.Fatalf("existing=%v: stored = %+v, %v, want the concurrent v3", existing, got, err)
+		}
+	}
+}
+
+// plainKV hides the atomic verbs of a store.
+type plainKV struct{ qrdbsdk.KVStore }
+
+func TestStoreRefusesStoreWithoutAtomicWrites(t *testing.T) {
+	s, err := NewStore(fixedResolver{kv: plainKV{qrdbsdk.NewMemoryKVStore()}}, newEngine(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(context.Background(), "acme", mustSign(t, doc(KindSpend, `{"max":1}`))); !errors.Is(err, qkvstore.ErrAtomicWriteUnsupported) {
+		t.Fatalf("Put on a non-atomic store = %v", err)
 	}
 }
 

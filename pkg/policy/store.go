@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	qkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -48,8 +49,14 @@ func NewStore(resolver qrdbsdk.TenantStoreResolver, e *Engine) (*Store, error) {
 }
 
 // Put verifies sd for tenant and stores it under policy/<kind>/<name>. A
-// document that does not verify, or whose version is lower than the stored
-// document's, is refused and nothing is written.
+// document that does not verify is refused and nothing is written. The
+// version must rise with every change: a lower version, or the stored version
+// with different contents, is ErrStaleVersion, while the stored version with
+// identical contents is an idempotent retry that writes nothing. The write is
+// guarded atomically against the record read (a create only while the key is
+// absent, a replacement only while it still holds the bytes read), so two
+// concurrent writers cannot commit out of version order: the loser is
+// ErrStaleVersion. A store without atomic writes is refused.
 func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error {
 	l, err := s.engine.Load(ctx, tenant, sd)
 	if err != nil {
@@ -63,27 +70,70 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 	if err != nil {
 		return fmt.Errorf("policy: resolve store for %q: %w", tenant, err)
 	}
+	atomicKV, ok := kv.(qkvstore.AtomicKVStore)
+	if !ok {
+		return fmt.Errorf("policy: store for %q: %w", tenant, qkvstore.ErrAtomicWriteUnsupported)
+	}
 	key := storeKey(d.Kind, d.Name)
 	raw, found, err := kvGet(ctx, kv, key)
 	if err != nil {
 		return fmt.Errorf("policy: read %s/%s: %w", d.Kind, d.Name, err)
-	}
-	if found {
-		// Only a stored document that still verifies holds the version
-		// floor; one that does not is replaced by the verified document.
-		if cur, lerr := s.decode(ctx, tenant, d.Kind, d.Name, raw); lerr == nil && d.Version < cur.doc.Version {
-			return fmt.Errorf("%w: %s/%s version %d, stored %d", ErrStaleVersion, d.Kind, d.Name, d.Version, cur.doc.Version)
-		}
 	}
 	// The verified document is stored, not the caller's value.
 	out, err := json.Marshal(SignedDocument{Document: d, KeyID: sd.KeyID, Signature: sd.Signature})
 	if err != nil {
 		return err
 	}
-	if err := kv.Put(ctx, key, out); err != nil {
+	if !found {
+		stored, err := atomicKV.PutIfAbsent(ctx, key, out)
+		if err != nil {
+			return fmt.Errorf("policy: write %s/%s: %w", d.Kind, d.Name, err)
+		}
+		if !stored {
+			return fmt.Errorf("%w: %s/%s was created by a concurrent write", ErrStaleVersion, d.Kind, d.Name)
+		}
+		return nil
+	}
+	// Only a stored document that still verifies holds the version floor;
+	// one that does not is replaced by the verified document.
+	if cur, lerr := s.decode(ctx, tenant, d.Kind, d.Name, raw); lerr == nil {
+		switch {
+		case d.Version < cur.doc.Version:
+			return fmt.Errorf("%w: %s/%s version %d, stored %d", ErrStaleVersion, d.Kind, d.Name, d.Version, cur.doc.Version)
+		case d.Version == cur.doc.Version:
+			same, err := sameContents(d, cur.doc)
+			if err != nil {
+				return err
+			}
+			if same {
+				return nil
+			}
+			return fmt.Errorf("%w: %s/%s version %d already holds different contents", ErrStaleVersion, d.Kind, d.Name, d.Version)
+		}
+	}
+	swapped, err := atomicKV.CompareAndSwap(ctx, key, raw, out)
+	if err != nil {
 		return fmt.Errorf("policy: write %s/%s: %w", d.Kind, d.Name, err)
 	}
+	if !swapped {
+		return fmt.Errorf("%w: %s/%s changed under a concurrent write", ErrStaleVersion, d.Kind, d.Name)
+	}
 	return nil
+}
+
+// sameContents reports whether two verified documents carry the same
+// contents, comparing their canonical JSON (the signature is excluded: a
+// re-signed identical document is the same decision).
+func sameContents(a, b Document) (bool, error) {
+	ra, err := json.Marshal(a)
+	if err != nil {
+		return false, err
+	}
+	rb, err := json.Marshal(b)
+	if err != nil {
+		return false, err
+	}
+	return string(ra) == string(rb), nil
 }
 
 // Get reads, verifies and returns tenant's document kind/name. An absent
