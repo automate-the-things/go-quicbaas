@@ -1,7 +1,9 @@
-# Known false positives, one per line, as file:rule:line (any commit).
+# Known false positives, one per line, as commit:file:rule:line, so each
+# entry ignores one finding in one commit and nothing else.
 #
-# The Unix socket authz test passed the test tenant name "row1652-acme" to
-# its helper; generic-api-key read it as a key. The test now names the
-# tenant "acme", which the rule does not flag; this entry covers the commit
-# that added the test, whose content cannot change.
-pkg/server/qrdb_unix_data_authz_test.go:generic-api-key:92
+# The commit that added the Unix socket authz test passed the test tenant
+# name "row1652-acme" to its helper; generic-api-key read it as a key. The
+# test now names the tenant "acme", which the rule does not flag. The
+# commit exists under two hashes (the original and its signed copy).
+d69cdfd37e151d5f23f6756baf2b78d6ef47ebeb:pkg/server/qrdb_unix_data_authz_test.go:generic-api-key:92
+b69d40138ee42e50efe866c00d2b167de8440fe3:pkg/server/qrdb_unix_data_authz_test.go:generic-api-key:92
