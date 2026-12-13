@@ -106,6 +106,7 @@ var qrdbDataSurfaceMethods = map[string]bool{
 	"RestoreToRevision": true,
 	// Transaction, batch
 	"Transaction": true, "Batch": true,
+	"ImportBegin": true, "ImportAppend": true, "ImportCommit": true, "ImportAbort": true,
 	// Index
 	"IndexCreate": true, "IndexDrop": true, "IndexQuery": true,
 	"IndexScan": true, "IndexList": true,
@@ -120,7 +121,7 @@ var qrdbDataSurfaceMethods = map[string]bool{
 // method to the permission qrdb itself declares in the method's
 // (qrdb.v1.permission) proto option.
 func TestQRDBGRPCPermissions_DataMethodsMatchQRDBProto(t *testing.T) {
-	require.Len(t, qrdbDataSurfaceMethods, 31)
+	require.Len(t, qrdbDataSurfaceMethods, 35)
 	sd := qrdbServiceDescriptor(t, "qrdb.v1.QRDBService")
 	for name := range qrdbDataSurfaceMethods {
 		md := sd.Methods().ByName(protoreflect.Name(name))
