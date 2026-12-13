@@ -167,10 +167,9 @@ test.describe('Security > Tenant Barrier', () => {
 
   test('6. seeded tenant shows uninitialized barrier init block', async ({ page }) => {
     const tenantID = tenant?.id;
-    if (!tenantID) {
-      test.skip(true, 'seeded tenant not available — beforeAll may have failed');
-      return;
-    }
+    // beforeAll seeds the tenant; a failed seed is a failure, never a skip.
+    expect(tenantID, 'beforeAll seeds a tenant').toBeTruthy();
+    if (!tenantID) return;
 
     await gotoTenantBarrier(page);
 
@@ -205,10 +204,9 @@ test.describe('Security > Tenant Barrier', () => {
 
   test('7. "none" strategy init submits POST .../barrier/init via picker', async ({ page }) => {
     const tenantID = tenant?.id;
-    if (!tenantID) {
-      test.skip(true, 'seeded tenant not available — beforeAll may have failed');
-      return;
-    }
+    // beforeAll seeds the tenant; a failed seed is a failure, never a skip.
+    expect(tenantID, 'beforeAll seeds a tenant').toBeTruthy();
+    if (!tenantID) return;
 
     await gotoTenantBarrier(page);
 

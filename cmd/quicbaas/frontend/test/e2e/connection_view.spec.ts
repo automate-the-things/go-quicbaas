@@ -60,9 +60,12 @@ test.describe('Connection view', () => {
     // The same daemon under another spelling of its host is a different
     // origin: the switch must land on that origin's /ui/ Connection view,
     // never send this page's session there. A trailing dot names the same
-    // host for DNS; an IP literal is reached again as localhost.
+    // host for DNS; localhost and 127.0.0.1 name each other.
     const origin = new URL(await page.evaluate(() => window.location.origin));
-    const otherHost = /^[0-9.]+$/.test(origin.hostname) ? 'localhost' : `${origin.hostname}.`;
+    const otherHost =
+      origin.hostname === 'localhost' ? '127.0.0.1'
+        : origin.hostname === '127.0.0.1' ? 'localhost'
+          : `${origin.hostname}.`;
     const target = `${origin.protocol}//${otherHost}${origin.port ? `:${origin.port}` : ''}`;
     await input.fill(target);
     await page.getByRole('button', { name: 'Switch' }).click();
