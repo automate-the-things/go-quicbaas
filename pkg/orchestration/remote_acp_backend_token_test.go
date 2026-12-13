@@ -20,7 +20,7 @@ import (
 
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -68,7 +68,7 @@ func newTokenTestBackend(t *testing.T, ts RemoteTokenSource) *RemoteACPBackend {
 		TokenSource: ts,
 		ConnDialer: func(_ context.Context, _ string) (*grpc.ClientConn, error) {
 			return grpc.NewClient("passthrough:///daemon.invalid:9443",
-				grpc.WithTransportCredentials(insecure.NewCredentials()))
+				grpc.WithTransportCredentials(credentials.NewTLS(testDaemonTLS(t))))
 		},
 	})
 	if err != nil {
@@ -153,9 +153,10 @@ func TestNewRemoteACPBackend_RefusesNetworkDialWithoutTokenSource(t *testing.T) 
 				Backend:  "acp",
 				Kind:     FleetNodeKindDaemon,
 			},
-			Backend:     "acp",
-			Logger:      &peerTestLogger{},
-			TokenSource: ts,
+			Backend:         "acp",
+			Logger:          &peerTestLogger{},
+			TokenSource:     ts,
+			ClientTLSConfig: testDaemonTLS(t),
 		}
 	}
 

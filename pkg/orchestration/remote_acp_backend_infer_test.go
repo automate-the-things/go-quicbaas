@@ -8,15 +8,12 @@ package orchestration
 import (
 	"context"
 	"errors"
-	"net"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
-	"google.golang.org/grpc/test/bufconn"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
@@ -54,20 +51,7 @@ func (s *inferDaemonServer) Infer(_ *proto.InferRequest, stream grpc.ServerStrea
 // inferDaemonServer. Returns a dialer closure and a cleanup function.
 func startInferBufconnDaemon(t *testing.T, svc *inferDaemonServer) func(ctx context.Context, target string) (*grpc.ClientConn, error) {
 	t.Helper()
-	lis := bufconn.Listen(1 << 20)
-	srv := grpc.NewServer()
-	proto.RegisterFleetRuntimeServer(srv, svc)
-	go func() { _ = srv.Serve(lis) }()
-	t.Cleanup(func() { srv.Stop() })
-	return func(ctx context.Context, target string) (*grpc.ClientConn, error) {
-		return grpc.NewClient(
-			"passthrough:///"+target,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-			grpc.WithContextDialer(func(_ context.Context, _ string) (net.Conn, error) {
-				return lis.Dial()
-			}),
-		)
-	}
+	return startTLSBufconnDaemon(t, svc).dialer()
 }
 
 // newInferBackend constructs a RemoteACPBackend wired to the given dialer.

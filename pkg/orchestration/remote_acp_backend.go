@@ -89,6 +89,15 @@ var (
 	// token source.
 	ErrRemoteBackendNoTokenSource = errors.New("remote_acp_backend: a network-dialing backend requires a bearer token source")
 
+	// ErrRemoteBackendInsecureTransport is returned by NewRemoteACPBackend when
+	// a backend that carries a TokenSource would dial the daemon itself without
+	// a verifying ClientTLSConfig (none, or one with InsecureSkipVerify): its
+	// bearer token would cross the network in the clear, or to a peer nobody
+	// verified. A backend with its own ConnDialer is held to the same rule at
+	// every RPC, where gRPC refuses to send the token over a transport that is
+	// not secure.
+	ErrRemoteBackendInsecureTransport = errors.New("remote_acp_backend: a bearer token is sent only over verified TLS")
+
 	// ErrRemoteBackendDialerConflict is returned by NewRemoteACPBackend when
 	// both InProcessListener and ConnDialer are set: the backend could not say
 	// which one its RPCs travel over.
@@ -235,8 +244,10 @@ type RemoteACPBackendDeps struct {
 	// TokenSource. It may not be combined with ConnDialer.
 	InProcessListener *bufconn.Listener
 
-	// ClientTLSConfig is used for mTLS to the daemon. When nil and ConnDialer
-	// is also nil, the backend dials plaintext — only safe for tests.
+	// ClientTLSConfig is the TLS the backend dials the daemon with. A backend
+	// with a TokenSource and no ConnDialer requires one that verifies the
+	// daemon (ErrRemoteBackendInsecureTransport); only an InProcessListener
+	// backend, which carries no token, dials without it.
 	ClientTLSConfig *tls.Config
 
 	// ConnDialer, when non-nil, replaces the default grpc.NewClient path.
@@ -334,6 +345,8 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 		dialer = inProcessDialer(deps.InProcessListener)
 	} else if deps.TokenSource == nil {
 		return nil, ErrRemoteBackendNoTokenSource
+	} else if deps.ConnDialer == nil && (deps.ClientTLSConfig == nil || deps.ClientTLSConfig.InsecureSkipVerify) {
+		return nil, ErrRemoteBackendInsecureTransport
 	}
 
 	pool := newGRPCConnPool(grpcConnPoolConfig{
@@ -1046,8 +1059,38 @@ func (b *RemoteACPBackend) client(ctx context.Context) (proto.FleetRuntimeClient
 	if err != nil {
 		return nil, err
 	}
-	return proto.NewFleetRuntimeClient(conn), nil
+	if b.tokenSource == nil {
+		return proto.NewFleetRuntimeClient(conn), nil
+	}
+	return proto.NewFleetRuntimeClient(secureOnlyConn{conn}), nil
 }
+
+// secureOnlyConn makes every RPC of a token-carrying backend demand a secure
+// transport. Its call credential adds nothing to the request; it only reports
+// RequireTransportSecurity, so gRPC refuses the RPC before any header, the
+// bearer token included, is written to a connection without privacy and
+// integrity. That holds for a connection a ConnDialer built as well as for
+// the pool's own.
+type secureOnlyConn struct {
+	cc grpc.ClientConnInterface
+}
+
+func (c secureOnlyConn) Invoke(ctx context.Context, method string, args, reply any, opts ...grpc.CallOption) error {
+	return c.cc.Invoke(ctx, method, args, reply, append([]grpc.CallOption{grpc.PerRPCCredentials(requireSecureTransport{})}, opts...)...)
+}
+
+func (c secureOnlyConn) NewStream(ctx context.Context, desc *grpc.StreamDesc, method string, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+	return c.cc.NewStream(ctx, desc, method, append([]grpc.CallOption{grpc.PerRPCCredentials(requireSecureTransport{})}, opts...)...)
+}
+
+// requireSecureTransport is the call credential secureOnlyConn attaches.
+type requireSecureTransport struct{}
+
+func (requireSecureTransport) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	return nil, nil
+}
+
+func (requireSecureTransport) RequireTransportSecurity() bool { return true }
 
 // authCtx decorates the RPC context with tenant metadata and (when
 // configured) an OAuth2 bearer token. Both are passed in gRPC metadata
