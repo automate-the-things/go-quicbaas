@@ -73,7 +73,8 @@ func NewPermissionRecipientAuthorizer(cfg PermissionRecipientAuthorizerConfig) (
 }
 
 // MayReceive reports whether subjectID holds sdlc:read in tenantID on its
-// stored roles. A subject with no roles, or one go-qrdb denies, answers
+// stored roles, asking go-qrdb with tenantID bound as the target tenant. A
+// subject with no roles, or one go-qrdb denies, answers
 // false with a nil error; a failed role lookup or a check that cannot
 // decide answers false with an error.
 func (a *PermissionRecipientAuthorizer) MayReceive(ctx context.Context, tenantID, subjectID string) (bool, error) {
@@ -91,7 +92,10 @@ func (a *PermissionRecipientAuthorizer) MayReceive(ctx context.Context, tenantID
 	if len(roles) == 0 {
 		return false, nil
 	}
-	err = a.authz.Authorize(ctx, &qrdbsdk.Identity{
+	// The node resolves a self-scope permission against the target tenant
+	// bound to the context; without it the target is the system tenant and
+	// every recipient is denied.
+	err = a.authz.Authorize(qrdbsdk.ContextWithTenant(ctx, tenantID), &qrdbsdk.Identity{
 		Subject:  subjectID,
 		TenantID: tenantID,
 		Roles:    append([]string(nil), roles...),

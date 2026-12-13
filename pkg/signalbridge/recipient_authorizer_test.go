@@ -47,12 +47,15 @@ type recordingNodeAuthorizer struct {
 	deny     map[string]error
 	calls    int
 	got      []qrdbsdk.Identity
+	targets  []string
 	resource string
 	action   string
 }
 
-func (f *recordingNodeAuthorizer) Authorize(_ context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+func (f *recordingNodeAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
 	f.calls++
+	target, _ := qrdbsdk.TenantFromContext(ctx)
+	f.targets = append(f.targets, target)
 	f.got = append(f.got, *identity)
 	f.resource = resource
 	f.action = action
@@ -109,6 +112,11 @@ func TestPermissionRecipientAuthorizer_AllowsAHolder(t *testing.T) {
 	}
 	if got := authz.resource + ":" + authz.action; got != string(permission.SDLCRead) {
 		t.Fatalf("permission = %q, want %q", got, permission.SDLCRead)
+	}
+	// go-qrdb resolves sdlc:read (self-scope) against the context's target
+	// tenant; an unbound context targets the system tenant and denies.
+	if len(authz.targets) != 1 || authz.targets[0] != "tenant-1" {
+		t.Fatalf("target tenants = %v, want the recipient's tenant bound to the context", authz.targets)
 	}
 }
 
