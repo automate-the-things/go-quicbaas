@@ -16,9 +16,9 @@ func TestSignaturesUsesTheBaseWorkflowAndRegistry(t *testing.T) {
 			Types    []string
 		}
 		Permissions map[string]string
-		Jobs map[string]struct {
+		Jobs        map[string]struct {
 			Permissions map[string]string
-			Steps []struct {
+			Steps       []struct {
 				With map[string]string
 				Run  string
 			}
