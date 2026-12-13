@@ -797,10 +797,12 @@ type ForgeBackend interface {
 
 	// ArmMerge hands a pull request to the forge to merge once its checks
 	// pass (plan #2364 S3, SF-D-26): on a base branch with a merge queue the
-	// pull request is enqueued, otherwise auto-merge is enabled. Both are
-	// PINNED to expectedHead, so the forge refuses when the head has moved;
-	// a head already past expectedHead is HeadMovedError and nothing is
-	// armed. ArmMerge never merges itself and never asks the forge to delete
+	// pull request is enqueued, otherwise auto-merge is enabled. The pin to
+	// expectedHead holds AT ARM TIME: a head already past expectedHead is
+	// HeadMovedError and nothing is armed. It does not hold after: a forge's
+	// auto-merge can stay enabled across a later push, so the webhook
+	// ingestor calls DisarmMerge on every pull-request update delivery and
+	// only a head reviewed again is re-armed. ArmMerge never merges itself and never asks the forge to delete
 	// the source branch, whatever spec.ExpectSourceDeleted says: the branch
 	// goes only after the lost-work check. A pull request already merged is
 	// nil; a closed one is InvalidInputError. A forge that cannot pin the
