@@ -22,15 +22,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// testStorage implements common.Storage for testing.
+// testStorage implements objectstore.Store for testing.
 type testStorage struct {
 	data         map[string][]byte
-	metadata     map[string]*common.Metadata
 	listError    error
 	putError     error
 	getError     error
@@ -44,8 +42,7 @@ type testStorage struct {
 
 func newTestStorage() *testStorage {
 	return &testStorage{
-		data:     make(map[string][]byte),
-		metadata: make(map[string]*common.Metadata),
+		data: make(map[string][]byte),
 	}
 }
 
@@ -66,18 +63,6 @@ func (s *testStorage) PutWithContext(_ context.Context, key string, data io.Read
 	return s.Put(key, data)
 }
 
-func (s *testStorage) PutWithMetadata(_ context.Context, key string, data io.Reader, meta *common.Metadata) error {
-	if err := s.Put(key, data); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if meta != nil {
-		s.metadata[key] = meta
-	}
-	return nil
-}
-
 func (s *testStorage) Get(key string) (io.ReadCloser, error) {
 	if s.getError != nil {
 		return nil, s.getError
@@ -95,22 +80,6 @@ func (s *testStorage) GetWithContext(_ context.Context, key string) (io.ReadClos
 	return s.Get(key)
 }
 
-func (s *testStorage) GetMetadata(_ context.Context, key string) (*common.Metadata, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if meta, ok := s.metadata[key]; ok {
-		return meta, nil
-	}
-	return &common.Metadata{}, nil
-}
-
-func (s *testStorage) UpdateMetadata(_ context.Context, key string, meta *common.Metadata) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.metadata[key] = meta
-	return nil
-}
-
 func (s *testStorage) Delete(key string) error {
 	if s.deleteError != nil {
 		return s.deleteError
@@ -118,7 +87,6 @@ func (s *testStorage) Delete(key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.data, key)
-	delete(s.metadata, key)
 	return nil
 }
 
@@ -165,29 +133,7 @@ func (s *testStorage) ListWithContext(ctx context.Context, prefix string) ([]str
 	return s.List(prefix)
 }
 
-func (s *testStorage) ListWithOptions(_ context.Context, opts *common.ListOptions) (*common.ListResult, error) {
-	prefix := ""
-	if opts != nil {
-		prefix = opts.Prefix
-	}
-	keys, err := s.List(prefix)
-	if err != nil {
-		return nil, err
-	}
-	objects := make([]*common.ObjectInfo, 0, len(keys))
-	for _, key := range keys {
-		objects = append(objects, &common.ObjectInfo{Key: key})
-	}
-	return &common.ListResult{Objects: objects}, nil
-}
-
-func (s *testStorage) Archive(key string, _ common.Archiver) error {
-	return errors.New("archive not supported")
-}
-
-func (s *testStorage) AddPolicy(_ common.LifecyclePolicy) error       { return nil }
-func (s *testStorage) RemovePolicy(_ string) error                    { return nil }
-func (s *testStorage) GetPolicies() ([]common.LifecyclePolicy, error) { return nil, nil }
+func (s *testStorage) RemovePolicy(_ string) error { return nil }
 
 func (s *testStorage) Close() error {
 	if s.closeError != nil {

@@ -22,6 +22,9 @@ package tenantpolicy
 import (
 	"context"
 	"errors"
+	"fmt"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
@@ -35,10 +38,28 @@ const DocumentName = "default"
 // ErrNoStore is New's answer for a nil store.
 var ErrNoStore = errors.New("tenantpolicy: no policy store")
 
+// ErrUnverifiable is the lookup error of an Unverified provider for a tenant
+// that has a document stored: the node cannot verify it, so the spawn is
+// refused rather than run under the server policy alone.
+var ErrUnverifiable = errors.New("tenantpolicy: a signed policy document is stored, but this node has no KMS to verify it")
+
 // Provider answers the orchestrator's tenant sandbox and trust overrides from
 // the signed policy store.
 type Provider struct {
 	store *policy.Store
+	// presence, set only on an Unverified provider, is read for whether a
+	// document is stored; its contents are never trusted.
+	presence qrdbsdk.TenantStoreResolver
+}
+
+// NewUnverified returns a Provider for a node that cannot verify documents
+// (KMS disabled): a confirmed absence defers to the server policy, and a
+// stored document, or a store that cannot be read, refuses the spawn.
+func NewUnverified(stores qrdbsdk.TenantStoreResolver) (*Provider, error) {
+	if stores == nil {
+		return nil, ErrNoStore
+	}
+	return &Provider{presence: stores}, nil
 }
 
 var (
@@ -59,6 +80,16 @@ func New(store *policy.Store) (*Provider, error) {
 // tenant has none (or no tenant is named).
 func (p *Provider) read(ctx context.Context, tenantID string, kind policy.Kind) (*policy.Loaded, error) {
 	if tenantID == "" {
+		return nil, nil
+	}
+	if p.store == nil {
+		present, err := policy.Present(ctx, p.presence, tenantID, kind, DocumentName)
+		if err != nil {
+			return nil, err
+		}
+		if present {
+			return nil, fmt.Errorf("%w: %s/%s", ErrUnverifiable, kind, DocumentName)
+		}
 		return nil, nil
 	}
 	l, err := p.store.Get(ctx, tenantID, kind, DocumentName)
