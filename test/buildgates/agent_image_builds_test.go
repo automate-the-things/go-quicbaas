@@ -412,7 +412,8 @@ func agentJSON(t *testing.T, path string, v any) {
 // TestAgentEntrypointsRegisterSerena runs each entrypoint with and without
 // serena on PATH. It registers Serena in the configuration its agent reads,
 // in that agent's format and with the stdio arguments, starts no Serena
-// server itself, and registers in the fleet unless told not to.
+// server itself, and registers in the fleet under the node ID the registry
+// returns; codex also gets QuicBaaS as a native -c mcp_servers override.
 func TestAgentEntrypointsRegisterSerena(t *testing.T) {
 	type claudeServer struct {
 		Type    string   `json:"type"`
@@ -422,19 +423,18 @@ func TestAgentEntrypointsRegisterSerena(t *testing.T) {
 	for _, agent := range agentImageNames {
 		cli := map[string]string{"claude-code": "claude", "codex": "codex", "opencode": "opencode"}[agent]
 		for _, c := range []struct {
-			name           string
-			serena, fleet  bool
-			wantFleetCalls bool
+			name   string
+			serena bool
 		}{
-			{"serena", true, false, false},
-			{"no serena", false, false, false},
-			{"fleet registration", true, true, true},
+			{"serena", true},
+			{"no serena", false},
 		} {
 			t.Run(agent+"/"+c.name, func(t *testing.T) {
 				root := agentScratch(t)
 				fakes := map[string]string{
-					cli:        fakeAgentCLI(cli),
-					"curl":     `echo "curl $*" >> "$FAKE_LOG"`,
+					cli: fakeAgentCLI(cli),
+					// The registry answers the registration with the node's ID.
+					"curl":     `echo "curl $*" >> "$FAKE_LOG"; case "$*" in *"-X POST"*"/api/v1/fleet?"*) echo '{"node":{"id":"node-1"}}' ;; esac`,
 					"hostname": `echo agent-host`,
 					// The heartbeat loop's sleep ends the loop, so no process outlives the run.
 					"sleep": `kill "$PPID"`,
@@ -443,9 +443,6 @@ func TestAgentEntrypointsRegisterSerena(t *testing.T) {
 					fakes["serena"] = `echo "serena $*" >> "$FAKE_LOG"`
 				}
 				env := map[string]string{"QUICBAAS_ADDRESS": "http://127.0.0.1:9", "OPENAI_API_KEY": "test-key"}
-				if !c.fleet {
-					env["QUICBAAS_FLEET_REGISTRATION"] = "false"
-				}
 				log, out, err := agentRunShell(t, root, fakes, env, `exec sh "`+agentEntrypointAt(t, agent, root)+`" "$@"`, "--version")
 				if err != nil {
 					t.Fatalf("entrypoint failed: %v\n%s", err, out)
@@ -462,8 +459,11 @@ func TestAgentEntrypointsRegisterSerena(t *testing.T) {
 						argv = append(argv, strings.Split(l, "\t")[1:])
 					}
 				}
-				if (fleetCalls > 0) != c.wantFleetCalls {
-					t.Errorf("fleet registrations %d, want registration %v\n%q", fleetCalls, c.wantFleetCalls, log)
+				if fleetCalls != 1 {
+					t.Errorf("fleet registrations %d, want 1\n%q", fleetCalls, log)
+				}
+				if !strings.Contains(out, "Registered as node-1") {
+					t.Errorf("the entrypoint did not take the node ID the registry returned:\n%s", out)
 				}
 				if len(argv) != 1 {
 					t.Fatalf("%s ran %q, want once\n%s", cli, argv, out)
@@ -483,6 +483,11 @@ func TestAgentEntrypointsRegisterSerena(t *testing.T) {
 						t.Errorf("serena registered as %+v, want stdio serena %q", s, agentSerenaArgs)
 					}
 				case "codex":
+					// QuicBaaS is a native streamable HTTP server on the MCP port of QUICBAAS_ADDRESS.
+					if len(argv[0]) < 2 || argv[0][0] != "-c" || argv[0][1] != `mcp_servers.quicbaas.url="http://127.0.0.1:11443/mcp"` {
+						t.Fatalf("codex argv %q, want the QuicBaaS server as the first -c mcp_servers override", argv[0])
+					}
+					argv[0] = argv[0][2:]
 					if c.serena {
 						if len(argv[0]) != 5 || argv[0][0] != "-c" || argv[0][1] != `mcp_servers.serena.command="serena"` || argv[0][2] != "-c" {
 							t.Fatalf("codex argv %q, want the Serena server as -c mcp_servers overrides", argv[0])
@@ -553,19 +558,23 @@ echo "fixture.go:3:6-12 $2 Function"`
 // mcp list --json does.
 const fakeValidationCodex = `echo "codex $*" >> "$FAKE_LOG"
 args=""
+url=""
 while [ $# -gt 0 ]; do
-	case "$1" in -c) case "$2" in mcp_servers.serena.args=*) args="${2#mcp_servers.serena.args=}" ;; esac; shift ;; mcp) break ;; esac
+	case "$1" in -c) case "$2" in mcp_servers.serena.args=*) args="${2#mcp_servers.serena.args=}" ;; mcp_servers.quicbaas.url=*) url="${2#mcp_servers.quicbaas.url=}" ;; esac; shift ;; mcp) break ;; esac
 	shift
 done
 [ "$1 $2 $3" = "mcp list --json" ] || exit 2
-if [ -n "$args" ]; then printf '[{"name": "serena", "transport": {"type": "stdio", "command": "serena", "args": %s}}]\n' "$args"; else echo '[]'; fi`
+servers=""
+if [ -n "$url" ]; then servers="{\"name\": \"quicbaas\", \"transport\": {\"type\": \"streamable_http\", \"url\": $url}}"; fi
+if [ -n "$args" ]; then servers="${servers:+$servers, }{\"name\": \"serena\", \"transport\": {\"type\": \"stdio\", \"command\": \"serena\", \"args\": $args}}"; fi
+printf '[%s]\n' "$servers"`
 
 // TestAgentImagesValidateAtBuild runs each Dockerfile's image validation,
 // as the agent user: Serena answers an MCP initialize request started with
 // the entrypoint's arguments on a fixture module, gopls finds a symbol of that
 // module through the image's go toolchain, and the agent CLI lists the Serena
-// server its entrypoint registers. Each check fails the validation when it
-// does not hold.
+// and QuicBaaS servers its configuration script registers. Each check fails
+// the validation when it does not hold.
 func TestAgentImagesValidateAtBuild(t *testing.T) {
 	for _, agent := range agentImageNames {
 		path := filepath.Join(repoRoot, "deployments", "agents", agent, "Dockerfile")
@@ -612,7 +621,14 @@ func TestAgentImagesValidateAtBuild(t *testing.T) {
 				name   string
 				change func(map[string]string)
 				pass   bool
-			}{"codex lists no serena", func(f map[string]string) { f["codex"] = `echo '[]'` }, false})
+			}{"codex lists no serena", func(f map[string]string) { f["codex"] = `echo '[]'` }, false},
+				struct {
+					name   string
+					change func(map[string]string)
+					pass   bool
+				}{"codex lists no quicbaas", func(f map[string]string) {
+					f["codex"] = `echo '[{"name": "serena", "transport": {"type": "stdio", "command": "serena", "args": ["start-mcp-server"]}}]'`
+				}, false})
 		case "opencode":
 			cases = append(cases, struct {
 				name   string
