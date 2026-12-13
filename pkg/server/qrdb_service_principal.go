@@ -184,7 +184,9 @@ func (c *serviceRoleClient) ListRoles(ctx context.Context, req *transport.ListRo
 
 // AssignRole, UnassignRole, ListPermissions, ResolvePermissions and the
 // built-in reconcilers keep the caller's identity: the service principal
-// holds no grant for them.
+// holds no grant for them. System role work reconciling one tenant's
+// built-in roles runs on the in-process role service, in the tenant its
+// context binds.
 func (c *serviceRoleClient) AssignRole(ctx context.Context, userID uint64, roleID string) error {
 	return c.inner.AssignRole(ctx, userID, roleID)
 }
@@ -202,7 +204,33 @@ func (c *serviceRoleClient) ResolvePermissions(ctx context.Context, req *transpo
 }
 
 func (c *serviceRoleClient) ReconcileBuiltInRoles(ctx context.Context, req *transport.ReconcileRolesRequest) (*transport.ReconcileRolesResponse, error) {
+	if svc := c.systemRoleService(ctx); svc != nil && req != nil {
+		report, err := svc.ReconcileBuiltInRoles(ctx, req.TenantID)
+		if err != nil {
+			return nil, err
+		}
+		return reconcileFromService(report), nil
+	}
 	return c.inner.ReconcileBuiltInRoles(ctx, req)
+}
+
+// reconcileFromService converts a reconcile report of the in-process role
+// service to the transport form the role client returns.
+func reconcileFromService(report *role.ReconcileReport) *transport.ReconcileRolesResponse {
+	if report == nil {
+		return nil
+	}
+	resp := &transport.ReconcileRolesResponse{TenantID: report.TenantID}
+	for _, r := range report.Roles {
+		resp.Roles = append(resp.Roles, transport.RoleReconcileResult{
+			RoleID:  r.RoleID,
+			Name:    r.Name,
+			Created: r.Created,
+			Added:   permissionStrings(r.Added),
+			Removed: permissionStrings(r.Removed),
+		})
+	}
+	return resp
 }
 
 func (c *serviceRoleClient) ReconcileBuiltInRolesAllTenants(ctx context.Context) (*transport.ReconcileAllTenantsRolesResponse, error) {

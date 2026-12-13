@@ -39,11 +39,11 @@ const revokedRoleWriter = "kv-writer"
 func revokedRoleToken(t *testing.T, f attributeDenyFixture) *qrdbsdk.Identity {
 	t.Helper()
 	ctx := context.Background()
-	roles := iam.NewIdentityStore(iam.IdentityStoreOptions{
-		UserStorage: iam.NewMemoryStorage(),
-		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(newNodeBackedShardedClient(f.s.qrdbNode))),
-	})
-	_, err := roles.CreateRole(tenantAdminContext("acme"), "acme", iam.CreateRoleOptions{
+	// The fixture tenant holds no built-in roles, so no tenant principal
+	// can write a role yet: the node defines the role as system role work
+	// in that tenant.
+	roles := newNodeRoleStore(t, f.s.qrdbNode)
+	_, err := roles.CreateRole(systemRoleWorkIn(ctx, "acme"), "acme", iam.CreateRoleOptions{
 		ID: revokedRoleWriter, Name: revokedRoleWriter, Permissions: []string{"kv:put"},
 	})
 	require.NoError(t, err)
