@@ -15,6 +15,7 @@ package rest
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -222,7 +223,7 @@ func handleObjectStorageGetObject(t *Transport, ctx context.Context, req interfa
 		Size:        int64(len(raw.Body)),
 		Checksum:    objectStorageETag(raw.Header),
 		Version:     objectStorageVersion(raw.Header),
-		TenantID:    r.TenantID,
+		TenantID:    raw.Header.Get(objectStorageTenantHeader),
 		ModifiedAt:  objectStorageLastModified(raw.Header),
 	}, nil
 }
@@ -273,9 +274,6 @@ func handleObjectStorageHeadObject(t *Transport, ctx context.Context, req interf
 	size, _ := strconv.ParseInt(raw.Header.Get("Content-Length"), 10, 64)
 	replicas, _ := strconv.Atoi(raw.Header.Get("X-Replica-Count"))
 	tenantID := raw.Header.Get(objectStorageTenantHeader)
-	if tenantID == "" {
-		tenantID = r.TenantID
-	}
 	return &objectstorage.HeadObjectResponse{
 		Key:          r.Key,
 		Exists:       true,
@@ -327,7 +325,8 @@ func handleObjectStorageListByTenant(t *Transport, ctx context.Context, req inte
 }
 
 // objectStorageTagsHeader carries an object's tags on get and head, as a JSON
-// object.
+// object, base64-encoded (standard alphabet, padded) so every tag byte is
+// header-safe.
 const objectStorageTagsHeader = "X-Object-Tags"
 
 // objectStorageTags decodes the object's tags; an object without tags has no
@@ -337,8 +336,12 @@ func objectStorageTags(op string, h http.Header) (map[string]string, error) {
 	if encoded == "" {
 		return nil, nil
 	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, errors.Wrap(err, errors.CodeInternal, "rest.objectstorage."+op, "failed to decode the object tags")
+	}
 	var tags map[string]string
-	if err := json.Unmarshal([]byte(encoded), &tags); err != nil {
+	if err := json.Unmarshal(raw, &tags); err != nil {
 		return nil, errors.Wrap(err, errors.CodeInternal, "rest.objectstorage."+op, "failed to decode the object tags")
 	}
 	return tags, nil

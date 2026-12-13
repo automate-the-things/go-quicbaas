@@ -184,6 +184,13 @@ func (t *Transport) returnConn(conn *grpc.ClientConn) {
 
 // Request sends a unary request and returns the response.
 func (t *Transport) Request(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+	if isObjectStorageService(service) && objectStorageMutations[method] {
+		resp, err := t.doRequest(ctx, service, method, req)
+		if err != nil {
+			return nil, typedError(err)
+		}
+		return resp, nil
+	}
 	return t.requestWithRetry(ctx, service, method, req)
 }
 

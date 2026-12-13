@@ -127,6 +127,7 @@ func (s *objectStorageServer) GetObject(ctx context.Context, req *pb.GetObjectRe
 		Version:     resp.Version,
 		Tags:        resp.Tags,
 		Found:       true,
+		TenantId:    resp.TenantID,
 	}, nil
 }
 
@@ -195,6 +196,7 @@ func (s *objectStorageServer) HeadObject(ctx context.Context, req *pb.HeadObject
 		ModifiedAt:  timestamppb.New(time.Unix(0, resp.ModifiedAt)),
 		Tags:        resp.Tags,
 		Status:      stringToObjectStatus(resp.Status),
+		TenantId:    resp.TenantID,
 	}, nil
 }
 
