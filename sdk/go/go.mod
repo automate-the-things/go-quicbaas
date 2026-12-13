@@ -11,11 +11,11 @@ require (
 	github.com/go-jose/go-jose/v4 v4.1.6 // held: v4.1.7 released 2026-10-30, under 7 days old (#1704)
 	github.com/go-webauthn/webauthn v0.17.4 // held: v0.18.2 is not in the lane module cache (#1597)
 	github.com/golang-jwt/jwt/v5 v5.3.1
-	github.com/jeremyhahn/go-qrdb v0.30.1-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.30.1-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
+	github.com/jeremyhahn/go-qrdb v0.30.1-alpha // held: v0.58.7-alpha uses the quorum API in place of the barrier rekey, recovery and root-token calls pkg/service uses. Port those calls in #1389.
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.30.1-alpha // held: v0.58.7-alpha removes NewTenantScopedCredentialRetrieve, used by pkg/server and re-exported by sdk/go/secret. Port tenant-scoped credential routing in #1389.
 	github.com/jeremyhahn/go-quicbaas v0.16.1-alpha
-	github.com/jeremyhahn/go-xkms v0.49.1-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
-	github.com/jeremyhahn/go-xkms/sdk/go v0.49.1-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
+	github.com/jeremyhahn/go-xkms v0.49.1-alpha // held: v0.67.0-alpha changes NewKeyVersionStore to take a DAO factory, while QuicBaaS passes a storage backend. Port the storage callers in #1389.
+	github.com/jeremyhahn/go-xkms/sdk/go v0.49.1-alpha // held: v0.67.0-alpha removes NewObjectStorageLocal and other symbols re-exported by sdk/go/xkms. Resolve the removed exports in #1389.
 	github.com/mark3labs/mcp-go v1.6.0
 	github.com/quic-go/quic-go v0.63.0 // held: v0.64.0 released 2026-10-16, under 7 days old (#1704)
 	github.com/stretchr/testify v1.12.1
@@ -146,15 +146,15 @@ require (
 	github.com/hashicorp/vault/api v1.23.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jackc/pgx/v5 v5.11.0 // indirect
-	github.com/jeremyhahn/go-auth v0.4.0-alpha // indirect
-	github.com/jeremyhahn/go-blockstore v0.4.0-alpha // indirect
+	github.com/jeremyhahn/go-auth v0.4.0-alpha // indirect; held: v0.5.3-alpha requires go-enclave v0.12.0-alpha, which breaks the pinned go-libsignal's MemoryEnclave.Open call. Move the stack together in #1389.
+	github.com/jeremyhahn/go-blockstore v0.4.0-alpha // indirect; held: v0.6.0-alpha requires go-enclave v0.12.0-alpha and go-luks2 v1.0.3-rc.1. The enclave upgrade breaks the pinned go-libsignal's MemoryEnclave.Open call. Move the stack together in #1389.
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // indirect
-	github.com/jeremyhahn/go-enclave v0.6.1-alpha // indirect
+	github.com/jeremyhahn/go-enclave v0.6.1-alpha // indirect; held: v0.13.0-alpha lacks MemoryEnclave.Open, which the pinned go-libsignal calls. Upgrade the enclave consumers together in #1389.
 	github.com/jeremyhahn/go-frost v0.3.1-alpha // indirect
-	github.com/jeremyhahn/go-luks2 v0.2.0-alpha // indirect
-	github.com/jeremyhahn/go-objstore v0.3.0-alpha // indirect
-	github.com/jeremyhahn/go-quicraft v0.15.0-alpha // indirect; hold lifted: go-qrdb v0.25.1-alpha declares the at-rest choice for in-process nodes (database.NewRaftWAL: barrier, or WithoutEncryption when seal is off), go-qrdb#566 — the real-node tests in pkg/scheduler/placement start a clustered in-process node on quicraft v0.15.0-alpha.
-	github.com/jeremyhahn/go-truststrap v0.4.0-alpha // indirect
+	github.com/jeremyhahn/go-luks2 v0.2.0-alpha // indirect; held: v1.0.3-rc.1 removes Lock and ReadHeader used by the pinned go-blockstore. Upgrade go-blockstore with it in #1389.
+	github.com/jeremyhahn/go-objstore v0.3.0-alpha // indirect; held: v0.9.2-alpha removes pkg/minio and requires a credential handle in factory.NewStorage. Port the storage backends with the stack upgrade (#1389).
+	github.com/jeremyhahn/go-quicraft v0.15.0-alpha // indirect; held: v1.0.0-rc.2 requires go-enclave v0.12.0-alpha, which breaks the pinned go-libsignal's MemoryEnclave.Open call. Move the stack together in #1389.
+	github.com/jeremyhahn/go-truststrap v0.4.0-alpha // indirect; held: v0.7.1-alpha requires go-enclave v0.10.0-alpha, which breaks the pinned go-libsignal's MemoryEnclave.Open call. Move the stack together in #1389.
 	github.com/jeremyhahn/trusted-firmware/sdk/go v0.3.0-alpha // indirect
 	github.com/jeroenrinzema/psql-wire v0.18.0 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
