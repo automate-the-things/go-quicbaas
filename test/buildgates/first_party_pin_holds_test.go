@@ -39,4 +39,3 @@ func TestFirstPartyPinHoldsNameTheBlockingRelease(t *testing.T) {
 		}
 	}
 }
-
