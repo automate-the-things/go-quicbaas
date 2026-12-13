@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
@@ -38,6 +39,32 @@ func isMCPPolicyDocumentsService(service string) bool {
 	return svc == "PolicyDocuments"
 }
 
+// policyDocumentArgs builds a tool's arguments. A put carries its version as
+// a decimal string and its spec as the spec's JSON text: the MCP layer decodes
+// a JSON number argument through float64, which would round a revision or a
+// spec integer above 2^53 before it is signed.
+func policyDocumentArgs(op string, verb promptVerb, req interface{}) (map[string]interface{}, error) {
+	put, ok := req.(*policydocuments.PutRequest)
+	if !ok {
+		return verb.args(op, req)
+	}
+	if put == nil {
+		return nil, errors.NewInvalidInput(op, "invalid request type")
+	}
+	args := map[string]interface{}{
+		"kind":    put.Kind,
+		"name":    put.Name,
+		"version": strconv.FormatUint(put.Version, 10),
+	}
+	if put.TenantID != "" {
+		args["tenant_id"] = put.TenantID
+	}
+	if len(put.Spec) > 0 {
+		args["spec"] = string(put.Spec)
+	}
+	return args, nil
+}
+
 // policyDocumentVerbs is the closed policy documents tool set. The SDK
 // request's JSON names are the tool's argument names, so the prompt verb
 // shape applies unchanged.
@@ -54,11 +81,13 @@ func (t *Transport) requestPolicyDocument(ctx context.Context, method string, re
 	if !ok {
 		return nil, errors.NewUnimplemented(op, "policy documents method is not exposed by the MCP tool set")
 	}
-	arguments, err := verb.args(op, req)
+	arguments, err := policyDocumentArgs(op, verb, req)
 	if err != nil {
 		return nil, err
 	}
-	result, err := t.callTool(ctx, verb.tool, arguments)
+	// The result is decoded with exact numbers, so a version or spec integer
+	// above 2^53 keeps its token when it is re-encoded below.
+	result, err := t.callToolExact(ctx, verb.tool, arguments)
 	if err != nil {
 		return nil, err
 	}

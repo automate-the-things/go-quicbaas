@@ -20,6 +20,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
@@ -62,8 +64,8 @@ func policyDocumentToolSchema(required []string, properties map[string]interface
 var policyDocumentToolDefinitions = []ToolDefinition{
 	{Name: policyDocumentsPutTool, Description: "Sign a policy document with the tenant's own policy key and store it. A lower version than the stored one is refused.",
 		InputSchema: policyDocumentToolSchema([]string{"spec"}, map[string]interface{}{
-			"version": map[string]interface{}{"type": "integer", "minimum": 0, "description": "Document version."},
-			"spec":    map[string]interface{}{"type": "object", "description": "The kind's JSON spec."},
+			"version": map[string]interface{}{"type": []string{"integer", "string"}, "minimum": 0, "description": "Document version: an integer, or a decimal string, which keeps a version above 2^53 exact."},
+			"spec":    map[string]interface{}{"type": []string{"object", "string"}, "description": "The kind's JSON spec: an object, or a string holding the object's JSON text, which keeps its integer tokens exact."},
 		})},
 	{Name: policyDocumentsGetTool, Description: "Read a stored policy document back, verified.",
 		InputSchema: policyDocumentToolSchema(nil, map[string]interface{}{})},
@@ -135,7 +137,7 @@ func (r *ToolRegistry) executePolicyDocumentTool(ctx context.Context, name strin
 		if err != nil {
 			return nil, err
 		}
-		return marshalResult(policyDocumentToResult(doc))
+		return marshalEntityResult(policyDocumentToResult(doc))
 	}
 	version, err := policyDocumentVersion(args["version"])
 	if err != nil {
@@ -145,12 +147,9 @@ func (r *ToolRegistry) executePolicyDocumentTool(ctx context.Context, name strin
 	if !ok || rawSpec == nil {
 		return nil, api.NewRequiredFieldError("spec")
 	}
-	if _, isObject := rawSpec.(map[string]interface{}); !isObject {
-		return nil, errPolicyDocumentSpec
-	}
-	spec, err := json.Marshal(rawSpec)
+	spec, err := policyDocumentSpec(rawSpec)
 	if err != nil {
-		return nil, errPolicyDocumentSpec
+		return nil, err
 	}
 	sd, err := svc.Put(ctx, tenantID, policy.Document{
 		Kind:    policy.Kind(kind),
@@ -164,7 +163,7 @@ func (r *ToolRegistry) executePolicyDocumentTool(ctx context.Context, name strin
 	}
 	out := policyDocumentToResult(sd.Document)
 	out.KeyID = sd.KeyID
-	return marshalResult(out)
+	return marshalEntityResult(out)
 }
 
 // policyDocumentVersion reads the optional version argument.
@@ -173,7 +172,9 @@ func policyDocumentVersion(v interface{}) (uint64, error) {
 	case nil:
 		return 0, nil
 	case float64:
-		if n < 0 || n != math.Trunc(n) || n > math.MaxUint64 {
+		// A float64 is exact only up to 2^53; a larger version must come as a
+		// decimal string or a json.Number.
+		if n < 0 || n != math.Trunc(n) || n > 1<<53 {
 			return 0, errPolicyDocumentVersion
 		}
 		return uint64(n), nil
@@ -189,13 +190,43 @@ func policyDocumentVersion(v interface{}) (uint64, error) {
 		return uint64(n), nil
 	case uint64:
 		return n, nil
+	case string:
+		return parsePolicyDocumentVersion(n)
 	case json.Number:
-		u, err := json.Number(n).Int64()
-		if err != nil || u < 0 {
-			return 0, errPolicyDocumentVersion
-		}
-		return uint64(u), nil
+		return parsePolicyDocumentVersion(n.String())
 	default:
 		return 0, errPolicyDocumentVersion
+	}
+}
+
+// parsePolicyDocumentVersion parses a decimal uint64 version token.
+func parsePolicyDocumentVersion(s string) (uint64, error) {
+	u, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return 0, errPolicyDocumentVersion
+	}
+	return u, nil
+}
+
+// policyDocumentSpec answers the spec argument's JSON text. A string holds
+// the spec's JSON text as sent, so its integer tokens are kept exact; an
+// object is re-encoded (its numbers have already passed through float64).
+// Either must be a JSON object.
+func policyDocumentSpec(v interface{}) (json.RawMessage, error) {
+	switch spec := v.(type) {
+	case string:
+		trimmed := strings.TrimSpace(spec)
+		if !strings.HasPrefix(trimmed, "{") || !json.Valid([]byte(trimmed)) {
+			return nil, errPolicyDocumentSpec
+		}
+		return json.RawMessage(trimmed), nil
+	case map[string]interface{}:
+		raw, err := json.Marshal(spec)
+		if err != nil {
+			return nil, errPolicyDocumentSpec
+		}
+		return raw, nil
+	default:
+		return nil, errPolicyDocumentSpec
 	}
 }

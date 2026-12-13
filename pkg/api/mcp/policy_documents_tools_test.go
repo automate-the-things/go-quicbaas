@@ -115,6 +115,54 @@ func TestPolicyDocumentTools_PutThenGet(t *testing.T) {
 	assert.JSONEq(t, `{"intake":"open"}`, string(got.Spec))
 }
 
+// A version above 2^53 and MaxUint64 sent as decimal strings, and a spec sent
+// as JSON text, are stored and answered exactly: no token passes through
+// float64 on the way in or out.
+func TestPolicyDocumentTools_ExactNumbers(t *testing.T) {
+	for _, version := range []string{"9007199254740993", "18446744073709551615"} {
+		t.Run(version, func(t *testing.T) {
+			fake := &mcpPolicyDocs{}
+			r := policyDocsRegistry(t, fake)
+			ctx := tenantctx.WithTenant(context.Background(), "acme")
+			spec := `{"limit":9007199254740993,"max":18446744073709551615}`
+			res, err := r.executePolicyDocumentTool(ctx, policyDocumentsPutTool, map[string]interface{}{
+				"kind": "spend", "name": "cap", "version": version, "spec": spec,
+			})
+			require.NoError(t, err)
+			stored := fake.docs["spend/cap"]
+			assert.Equal(t, version, fmt.Sprint(stored.Version))
+			assert.Equal(t, spec, string(stored.Spec))
+			for _, out := range []interface{}{res, func() interface{} {
+				got, err := r.executePolicyDocumentTool(ctx, policyDocumentsGetTool, map[string]interface{}{"kind": "spend", "name": "cap"})
+				require.NoError(t, err)
+				return got
+			}()} {
+				text, err := json.Marshal(out)
+				require.NoError(t, err)
+				assert.Contains(t, string(text), `"version":`+version)
+				assert.Contains(t, string(text), `"limit":9007199254740993`)
+				assert.Contains(t, string(text), `"max":18446744073709551615`)
+			}
+		})
+	}
+	r := policyDocsRegistry(t, &mcpPolicyDocs{})
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	for name, args := range map[string]map[string]interface{}{
+		"float above 2^53":     {"version": float64(1 << 60)},
+		"version overflow":     {"version": "18446744073709551616"},
+		"version not decimal":  {"version": "1e3"},
+		"spec text not object": {"spec": `[1]`},
+		"spec text invalid":    {"spec": `{"a":`},
+	} {
+		args["kind"], args["name"] = "spend", "cap"
+		if _, ok := args["spec"]; !ok {
+			args["spec"] = `{}`
+		}
+		_, err := r.executePolicyDocumentTool(ctx, policyDocumentsPutTool, args)
+		assert.True(t, errors.Is(err, policy.ErrInvalidDoc) || errors.Is(err, policy.ErrInvalidSpec), "%s: %v", name, err)
+	}
+}
+
 func TestPolicyDocumentTools_ArgumentRefusals(t *testing.T) {
 	fake := &mcpPolicyDocs{}
 	r := policyDocsRegistry(t, fake)

@@ -14,9 +14,12 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"math"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
@@ -43,8 +46,8 @@ func TestPolicyDocumentsMCP_RoutesBothVerbs(t *testing.T) {
 				})
 			},
 			map[string]interface{}{
-				"tenant_id": "t1", "kind": "admission", "name": "n", "version": float64(2),
-				"spec": map[string]interface{}{"intake": "open"},
+				"tenant_id": "t1", "kind": "admission", "name": "n", "version": "2",
+				"spec": `{"intake":"open"}`,
 			}},
 		{"quicbaas_policy_documents_get",
 			func(c policydocuments.Client) (*policydocuments.Document, error) {
@@ -74,6 +77,44 @@ func TestPolicyDocumentsMCP_RoutesBothVerbs(t *testing.T) {
 			var spec map[string]interface{}
 			if err := json.Unmarshal(doc.Spec, &spec); err != nil || spec["intake"] != "open" {
 				t.Errorf("spec = %s (%v)", doc.Spec, err)
+			}
+		})
+	}
+}
+
+// TestPolicyDocumentsMCP_ExactNumbers proves a revision above 2^53 and
+// MaxUint64 reach the tool as exact decimal strings, the spec as its JSON text
+// unchanged, and that the answer's version and spec integers decode exactly.
+func TestPolicyDocumentsMCP_ExactNumbers(t *testing.T) {
+	const spec = `{"limit":9007199254740993,"max":18446744073709551615}`
+	for _, version := range []uint64{9007199254740993, math.MaxUint64} {
+		token := strconv.FormatUint(version, 10)
+		t.Run(token, func(t *testing.T) {
+			tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+				wantTool: "quicbaas_policy_documents_put",
+				assertArgs: func(t *testing.T, args map[string]interface{}) {
+					if args["version"] != token || args["spec"] != spec {
+						t.Errorf("tool arguments = %v, want version %s and spec %s", args, token, spec)
+					}
+				},
+				result: map[string]interface{}{
+					"tenant": "t1", "kind": "spend", "name": "cap", "version": json.Number(token),
+					"spec": json.RawMessage(spec), "key_id": "k1",
+				},
+			})
+			defer cleanup()
+			doc, err := policydocuments.NewClient(tr).Put(context.Background(), &policydocuments.PutRequest{
+				Kind: "spend", Name: "cap", Version: version, Spec: json.RawMessage(spec),
+			})
+			if err != nil {
+				t.Fatalf("put: %v", err)
+			}
+			if doc.Version != version {
+				t.Errorf("version = %d, want %d", doc.Version, version)
+			}
+			var buf bytes.Buffer
+			if err := json.Compact(&buf, doc.Spec); err != nil || buf.String() != spec {
+				t.Errorf("spec = %s (%v), want %s", doc.Spec, err, spec)
 			}
 		})
 	}
