@@ -1,0 +1,98 @@
+package mcp
+
+import (
+	"context"
+	stderrors "errors"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+)
+
+// namedTenantSecrets records the tenant each reached call runs in and the
+// tenant a store request carries.
+type namedTenantSecrets struct {
+	service.SecretsService
+	reached     []string
+	storeTenant string
+}
+
+func (s *namedTenantSecrets) StoreSecret(ctx context.Context, req *service.StoreSecretRequest) (*service.StoreSecretResponse, error) {
+	tenantID, _ := tenantctx.Lookup(ctx)
+	s.reached = append(s.reached, tenantID)
+	s.storeTenant = req.TenantID
+	return &service.StoreSecretResponse{SecretID: "s1", Version: 1, Timestamp: time.Now()}, nil
+}
+
+func (s *namedTenantSecrets) GetSecret(ctx context.Context, _ *service.GetSecretRequest) (*service.GetSecretResponse, error) {
+	tenantID, _ := tenantctx.Lookup(ctx)
+	s.reached = append(s.reached, tenantID)
+	return &service.GetSecretResponse{SecretID: "s1", Version: 1}, nil
+}
+
+// namedTenantService serves the recording secrets service.
+type namedTenantService struct {
+	*mockService
+	secrets *namedTenantSecrets
+}
+
+func (s *namedTenantService) Secrets() service.SecretsService { return s.secrets }
+
+// TestSecretsTools_NamedTenant checks quicbaas_secrets_store and
+// quicbaas_secrets_get run in the caller's tenant when tenant_id names it or
+// is omitted, and refuse any other tenant with an ErrForbidden error before
+// the service is reached.
+func TestSecretsTools_NamedTenant(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
+	require.NoError(t, err)
+
+	cases := []struct {
+		name    string
+		caller  string
+		named   string
+		refused bool
+	}{
+		{name: "own tenant", caller: "tenant-a", named: "tenant-a"},
+		{name: "no tenant named", caller: "tenant-a", named: ""},
+		{name: "system names itself", caller: tenantctx.SystemTenantID, named: tenantctx.SystemTenantID},
+		{name: "tenant names another", caller: "tenant-b", named: "tenant-a", refused: true},
+		{name: "tenant names system", caller: "tenant-a", named: tenantctx.SystemTenantID, refused: true},
+		{name: "system names a tenant", caller: tenantctx.SystemTenantID, named: "tenant-a", refused: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			secrets := &namedTenantSecrets{}
+			registry := NewToolRegistry(&namedTenantService{mockService: &mockService{}, secrets: secrets}, log)
+			ctx := tenantctx.WithTenant(context.Background(), tc.caller)
+
+			store := map[string]interface{}{"name": "s1", "data": "dg=="}
+			get := map[string]interface{}{"secret_id": "s1"}
+			if tc.named != "" {
+				store["tenant_id"] = tc.named
+				get["tenant_id"] = tc.named
+			}
+			_, storeErr := registry.ExecuteTool(ctx, "quicbaas_secrets_store", store)
+			_, getErr := registry.ExecuteTool(ctx, "quicbaas_secrets_get", get)
+
+			if tc.refused {
+				for _, err := range []error{storeErr, getErr} {
+					var qbErr *errors.QBError
+					require.True(t, stderrors.As(err, &qbErr), "err = %v", err)
+					assert.Equal(t, errors.ErrForbidden, qbErr.Code)
+				}
+				assert.Empty(t, secrets.reached, "the service is not reached")
+				return
+			}
+			require.NoError(t, storeErr)
+			require.NoError(t, getErr)
+			assert.Equal(t, []string{tc.caller, tc.caller}, secrets.reached)
+			assert.Equal(t, tc.named, secrets.storeTenant)
+		})
+	}
+}
