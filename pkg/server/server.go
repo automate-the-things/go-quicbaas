@@ -60,6 +60,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
@@ -338,6 +339,9 @@ type Server struct {
 	// Embedding manager - provides vector embedding generation via configurable providers
 	embeddingManager *embedding.Manager
 	qrdbEmbeddingSvc qrdbservice.EmbeddingServicer
+	// go-qrdb RAG service composed over qrdbEmbeddingSvc and the node's
+	// per-(tenant, database) registry; nil when no embedding upstream resolves
+	qrdbRAGSvc qrdbservice.RAGServicer
 
 	// Ollama service - provides LLM embedding and model management via Ollama
 	ollamaService service.OllamaService
@@ -805,6 +809,9 @@ type Server struct {
 	// hostGRPC memoizes the host-built gRPC servers (hostGRPCServers) that
 	// the Unix-socket gRPC server and the quicbaas module share.
 	hostGRPC atomic.Pointer[apimodule.HostGRPCServers]
+	// policyDocs memoizes the signed policy documents service
+	// (policy_documents.go); nil until a key manager exists to build it.
+	policyDocs atomic.Pointer[documents.Service]
 	// iamReady is set once attachIAMComponents has finished, whether or not
 	// the deployment configures IAM. hostGRPCServers builds nothing before
 	// it, so no listener caches servers over missing IAM components.
@@ -2103,6 +2110,13 @@ func (s *Server) takeQRDBAuditSink() qrdbsdk.NodeAuditLogger {
 	sink := s.qrdbAuditSink
 	s.qrdbAuditSink = nil
 	return sink
+}
+
+// GetQRDBRAGServicer returns the go-qrdb RAG service the node serves, built
+// over its go-qrdb embedding service, or nil when vector support is not
+// compiled or no embedding upstream resolves.
+func (s *Server) GetQRDBRAGServicer() qrdbservice.RAGServicer {
+	return s.qrdbRAGSvc
 }
 
 // GetWatchBridge returns the WatchBridge (nil if not enabled).
