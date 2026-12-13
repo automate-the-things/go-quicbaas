@@ -1447,19 +1447,33 @@ func (s *BackendStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, 
 // DeleteExpiredTokens removes expired tokens.
 func (s *BackendStorage) DeleteExpiredTokens(ctx context.Context) error {
 	prefix := KeyPrefixIAM + "token:"
-	values, err := s.list(ctx, prefix)
-	if err != nil {
+	type scanned struct {
+		key  string
+		data []byte
+	}
+	var entries []scanned
+	if err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+		entries = append(entries, scanned{key: key, data: append([]byte(nil), value...)})
+		return nil
+	}); err != nil {
 		return err
 	}
 
 	now := time.Now()
-	for _, data := range values {
+	for _, entry := range entries {
 		var token Token
-		if err := json.Unmarshal(data, &token); err != nil {
+		if err := json.Unmarshal(entry.data, &token); err != nil {
 			continue
 		}
 		if token.Expires.Before(now) {
-			_ = s.delete(ctx, tokenKey(token.TenantID, token.JTI))
+			// Delete the row the scan found, which for a record written
+			// before the upgrade is its legacy global key, as well as the
+			// tenant-scoped key; deleting only the latter left every expired
+			// legacy row to be scanned again on each run.
+			_ = s.delete(ctx, entry.key)
+			if scoped := tokenKey(token.TenantID, token.JTI); scoped != entry.key {
+				_ = s.delete(ctx, scoped)
+			}
 			// Also clean up the value index for refresh tokens. It is keyed by
 			// the token's ValueHash — deleting tokenValueKey(JTI), as this once
 			// did, matched nothing and leaked an entry per expired token. BOTH
