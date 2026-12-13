@@ -21,6 +21,32 @@ func reviewAt(reviewer string, verdict ReviewVerdict, head string, age time.Dura
 	return ReviewRecord{Reviewer: reviewer, Verdict: verdict, HeadSHA: head, SubmittedAt: deadlineNow.Add(-age)}
 }
 
+
+// TestResponseDeadlines_AreConfiguration proves the deadlines are the
+// caller's: a configured value moves each verdict, and a zero field takes
+// the SPEC's default.
+func TestResponseDeadlines_AreConfiguration(t *testing.T) {
+	if got := (ResponseDeadlines{}).resolved(); got != DefaultResponseDeadlines() {
+		t.Fatalf("zero deadlines resolved to %+v, want the defaults", got)
+	}
+	want := ResponseDeadlines{Red: time.Hour, Changes: 2 * time.Hour, ChangesDefect: 24 * time.Hour}
+	if got := DefaultResponseDeadlines(); got != want {
+		t.Fatalf("defaults = %+v, want the SPEC's 1h / 2h / 24h", got)
+	}
+
+	checks := []CheckRecord{failedCheck("unit", deadlineHead, 20*time.Minute)}
+	reviews := []ReviewRecord{reviewAt("bot", VerdictRequestChanges, deadlineHead, 3*time.Hour)}
+	tight := ResponseDeadlines{Red: 10 * time.Minute, Changes: time.Hour, ChangesDefect: 2 * time.Hour}
+	got := EvaluateResponseDeadlines(deadlineHead, checks, reviews, deadlineNow, tight)
+	if len(got) != 2 || !got[0].Overdue || !got[1].Overdue || !got[1].Defect {
+		t.Fatalf("tight deadlines = %+v, want the red head overdue and the request for changes a defect", got)
+	}
+	got = EvaluateResponseDeadlines(deadlineHead, checks, reviews, deadlineNow, ResponseDeadlines{})
+	if len(got) != 2 || got[0].Overdue || !got[1].Overdue || got[1].Defect {
+		t.Fatalf("default deadlines = %+v, want only the request for changes overdue", got)
+	}
+}
+
 func TestSF_CI_04_RedHeadDeadline(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -78,7 +104,7 @@ func TestSF_CI_04_RedHeadDeadline(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := EvaluateResponseDeadlines(tc.head, tc.checks, nil, deadlineNow)
+			got := EvaluateResponseDeadlines(tc.head, tc.checks, nil, deadlineNow, ResponseDeadlines{})
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("EvaluateResponseDeadlines = %+v, want %+v", got, tc.want)
 			}
@@ -150,7 +176,7 @@ func TestSF_RV_03_RequestChangesDeadlines(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := EvaluateResponseDeadlines(tc.head, nil, tc.reviews, deadlineNow)
+			got := EvaluateResponseDeadlines(tc.head, nil, tc.reviews, deadlineNow, ResponseDeadlines{})
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("EvaluateResponseDeadlines = %+v, want %+v", got, tc.want)
 			}
@@ -170,7 +196,7 @@ func TestSF_RV_03_RedComesFirstAndInputsUntouched(t *testing.T) {
 	checksBefore := append([]CheckRecord(nil), checks...)
 	reviewsBefore := append([]ReviewRecord(nil), reviews...)
 
-	got := EvaluateResponseDeadlines(deadlineHead, checks, reviews, deadlineNow)
+	got := EvaluateResponseDeadlines(deadlineHead, checks, reviews, deadlineNow, ResponseDeadlines{})
 	want := []ResponseDue{
 		{Kind: ResponseDueRed, HeadSHA: deadlineHead, Since: deadlineNow.Add(-2 * time.Hour), Overdue: true},
 		{Kind: ResponseDueChangesRequested, HeadSHA: deadlineHead, Since: deadlineNow.Add(-3 * time.Hour), Overdue: true},

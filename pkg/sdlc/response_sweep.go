@@ -20,9 +20,9 @@ import (
 )
 
 // PullResponseDue is one overdue answer an open pull request owes: its
-// head is red past RedResponseDeadline (SF-CI-04), or a request for changes
-// on it is past ChangesResponseDeadline, and a defect past
-// ChangesDefectDeadline (SF-RV-03, SF-D-29).
+// head is red past its Red deadline (SF-CI-04), or a request for changes on
+// it is past its Changes deadline, and a defect past its ChangesDefect
+// deadline (SF-RV-03, SF-D-29).
 type PullResponseDue struct {
 	Repo    RepoRef
 	Number  int
@@ -39,8 +39,9 @@ type PullResponseDue struct {
 // pass calls it and acts on the result. A project whose discovery does not
 // admit sweeps costs no forge call. A reviewer's own status context is not
 // a red head (its request for changes is counted from the reviews), and an
-// advisory reviewer's request for changes owes nothing.
-func ResponseDeadlineStep(ctx context.Context, tenantID string, forge ForgeBackend, binding *ProjectBinding, now time.Time) ([]PullResponseDue, error) {
+// advisory reviewer's request for changes owes nothing. limits are the
+// project's deadlines; a zero field takes its default.
+func ResponseDeadlineStep(ctx context.Context, tenantID string, forge ForgeBackend, binding *ProjectBinding, now time.Time, limits ResponseDeadlines) ([]PullResponseDue, error) {
 	if forge == nil {
 		return nil, &InvalidInputError{Field: "forge", Message: "a forge backend is required"}
 	}
@@ -93,7 +94,7 @@ func ResponseDeadlineStep(ctx context.Context, tenantID string, forge ForgeBacke
 		}
 		reviews = advisory.Binding(reviews)
 
-		for _, answer := range EvaluateResponseDeadlines(pr.HeadSHA, checks, reviews, now) {
+		for _, answer := range EvaluateResponseDeadlines(pr.HeadSHA, checks, reviews, now, limits) {
 			if !answer.Overdue {
 				continue
 			}

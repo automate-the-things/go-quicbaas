@@ -57,7 +57,7 @@ func changesRequested(id int64, reviewer, sha string, age time.Duration) ForgeRe
 
 func runResponseStep(t *testing.T, forge *fakeForge, binding *ProjectBinding) []PullResponseDue {
 	t.Helper()
-	got, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow)
+	got, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow, ResponseDeadlines{})
 	if err != nil {
 		t.Fatalf("ResponseDeadlineStep: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestResponseDeadlineStep_ForgeFailuresAreTypedAndNameTheCall(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			forge, binding := newResponseRig()
 			tc.arrange(forge)
-			_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow)
+			_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow, ResponseDeadlines{})
 			var sweepErr *ReviewSweepError
 			if !errors.As(err, &sweepErr) {
 				t.Fatalf("want a ReviewSweepError, got %v", err)
@@ -247,11 +247,11 @@ func TestResponseDeadlineStep_RefusesAMissingForgeOrBinding(t *testing.T) {
 	forge, binding := newResponseRig()
 	for name, call := range map[string]func() error{
 		"nil forge": func() error {
-			_, err := ResponseDeadlineStep(context.Background(), testTenant, nil, binding, responseNow)
+			_, err := ResponseDeadlineStep(context.Background(), testTenant, nil, binding, responseNow, ResponseDeadlines{})
 			return err
 		},
 		"nil binding": func() error {
-			_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, nil, responseNow)
+			_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, nil, responseNow, ResponseDeadlines{})
 			return err
 		},
 	} {
@@ -268,7 +268,7 @@ func TestResponseDeadlineStep_ACancelledContextStops(t *testing.T) {
 	forge, binding := newResponseRig()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := ResponseDeadlineStep(ctx, testTenant, forge, binding, responseNow); !errors.Is(err, context.Canceled) {
+	if _, err := ResponseDeadlineStep(ctx, testTenant, forge, binding, responseNow, ResponseDeadlines{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("want context.Canceled, got %v", err)
 	}
 }
