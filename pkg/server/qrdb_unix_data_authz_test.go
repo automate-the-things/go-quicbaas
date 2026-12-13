@@ -15,14 +15,19 @@ package server
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	qrdbv1 "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
+	ggrpc "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -33,12 +38,14 @@ import (
 )
 
 // qrdbScopedAuthorizer is a stand-in for the platform-token validator that
-// decides scope: every known bearer is the acme tenant and holds only
-// the permissions granted to it. It records each permission the gate asks.
+// decides scope: every known bearer is the acme tenant, unless tenants names
+// another for it, and holds only the permissions granted to it. It records
+// each permission the gate asks.
 type qrdbScopedAuthorizer struct {
-	mu     sync.Mutex
-	grants map[string]map[string]bool
-	asked  []string
+	mu      sync.Mutex
+	grants  map[string]map[string]bool
+	tenants map[string]string
+	asked   []string
 }
 
 // Authorize grants requiredPerm only when the token holds it.
@@ -53,10 +60,14 @@ func (a *qrdbScopedAuthorizer) Authorize(_ context.Context, token, requiredPerm,
 	if !held[requiredPerm] {
 		return nil, &platformtoken.ScopeDeniedError{Required: requiredPerm}
 	}
+	tenantID := "acme"
+	if id, ok := a.tenants[token]; ok {
+		tenantID = id
+	}
 	return &platformtoken.AuthorizedContext{
 		Subject:  "row1652-" + token,
 		Username: token,
-		TenantID: "acme",
+		TenantID: tenantID,
 		Scopes:   []string{requiredPerm},
 	}, nil
 }
@@ -69,14 +80,75 @@ func (a *qrdbScopedAuthorizer) take() []string {
 	return asked
 }
 
-// qrdbProtoPermission returns the permission go-qrdb declares in the
-// (qrdb.v1.permission) option of a qrdb.v1.QRDBService method.
-func qrdbProtoPermission(t *testing.T, method string) string {
+// qrdbUnixDataMethods is every qrdb.v1.QRDBService data RPC the platform
+// serves on the Unix socket under its authorization gate. The tests check it
+// against the methods the gate actually guards, so a method served but
+// missing here, or listed but no longer served, fails them.
+var qrdbUnixDataMethods = []string{
+	"Put", "PutIfAbsent", "CompareAndSwap", "Get", "Delete", "CompareAndDelete", "List", "Scan",
+	"PutWithLease", "GetRevision", "GetAtRevision", "Range", "Compact", "CurrentRevision", "RestoreToRevision",
+	"Transaction", "Batch", "BatchImport",
+	"IndexCreate", "IndexDrop", "IndexQuery", "IndexScan", "IndexList",
+	"CreateCollection", "GetCollectionInfo", "ListCollections", "DropCollection",
+	"InsertDocument", "GetDocument", "UpdateDocument", "DeleteDocument", "ListDocuments",
+}
+
+// qrdbServiceMethod returns the descriptor of a qrdb.v1.QRDBService method.
+func qrdbServiceMethod(t *testing.T, method string) protoreflect.MethodDescriptor {
 	t.Helper()
 	d, err := protoregistry.GlobalFiles.FindDescriptorByName("qrdb.v1.QRDBService")
 	require.NoError(t, err)
 	md := d.(protoreflect.ServiceDescriptor).Methods().ByName(protoreflect.Name(method))
 	require.NotNil(t, md, "QRDBService has no method %s", method)
+	return md
+}
+
+// qrdbServiceMethods returns the names of every qrdb.v1.QRDBService method.
+func qrdbServiceMethods(t *testing.T) []string {
+	t.Helper()
+	d, err := protoregistry.GlobalFiles.FindDescriptorByName("qrdb.v1.QRDBService")
+	require.NoError(t, err)
+	ms := d.(protoreflect.ServiceDescriptor).Methods()
+	names := make([]string, 0, ms.Len())
+	for i := range ms.Len() {
+		names = append(names, string(ms.Get(i).Name()))
+	}
+	return names
+}
+
+// qrdbInvoke calls a qrdb.v1.QRDBService method with an empty request and
+// returns the call's error: for a streaming method, the first error the
+// stream reports.
+func qrdbInvoke(ctx context.Context, t *testing.T, conn *ggrpc.ClientConn, method string) error {
+	t.Helper()
+	md := qrdbServiceMethod(t, method)
+	in, err := protoregistry.GlobalTypes.FindMessageByName(md.Input().FullName())
+	require.NoError(t, err)
+	out, err := protoregistry.GlobalTypes.FindMessageByName(md.Output().FullName())
+	require.NoError(t, err)
+	full := "/qrdb.v1.QRDBService/" + method
+	if !md.IsStreamingClient() && !md.IsStreamingServer() {
+		return conn.Invoke(ctx, full, in.New().Interface(), out.New().Interface())
+	}
+	desc := &ggrpc.StreamDesc{StreamName: method, ClientStreams: md.IsStreamingClient(), ServerStreams: md.IsStreamingServer()}
+	cs, err := conn.NewStream(ctx, desc, full)
+	if err != nil {
+		return err
+	}
+	if err := cs.SendMsg(in.New().Interface()); err != nil && !md.IsStreamingClient() {
+		return err
+	}
+	if err := cs.CloseSend(); err != nil {
+		return err
+	}
+	return cs.RecvMsg(out.New().Interface())
+}
+
+// qrdbProtoPermission returns the permission go-qrdb declares in the
+// (qrdb.v1.permission) option of a qrdb.v1.QRDBService method.
+func qrdbProtoPermission(t *testing.T, method string) string {
+	t.Helper()
+	md := qrdbServiceMethod(t, method)
 	perm, ok := proto.GetExtension(md.Options(), qrdbv1.E_Permission).(string)
 	require.True(t, ok && perm != "", "%s carries no qrdb.v1.permission option", method)
 	return perm
@@ -142,6 +214,68 @@ func TestServer_QRDBServiceOnUnixSocket_GrantsOnlyTheProtoPermission(t *testing.
 			err = tc.call(as(tok))
 			require.NoError(t, err, "a token holding only %s", want)
 			require.Equal(t, []string{want}, authz.take(), "the permission the gate asks for %s", tc.method)
+		})
+	}
+}
+
+// TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC proves every data RPC
+// the Unix socket serves is under the platform's authorization gate with the
+// permission go-qrdb declares for it: the methods the gate guards are exactly
+// qrdbUnixDataMethods, a token without the permission is refused, and a token
+// holding only that permission gets past the gate.
+func TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC(t *testing.T) {
+	authz := &qrdbScopedAuthorizer{grants: map[string]map[string]bool{"tok-none": {}}, tenants: map[string]string{}}
+	ctx, _, sock := qrdbUnixAuthedDataSocket(t, authz, "acme")
+	conn, err := ggrpc.NewClient("unix://"+sock, ggrpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	as := func(tok string) context.Context {
+		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok)
+	}
+
+	// The data RPCs are the methods whose declared permission names a data
+	// resource; the gate guards a method when it asks the validator for it.
+	dataResources := []string{"kv", "mvcc", "transaction", "batch", "index", "collections"}
+	var guarded []string
+	authz.take()
+	for _, m := range qrdbServiceMethods(t) {
+		perm, _ := proto.GetExtension(qrdbServiceMethod(t, m).Options(), qrdbv1.E_Permission).(string)
+		resource, _, _ := strings.Cut(perm, ":")
+		if !slices.Contains(dataResources, resource) {
+			continue
+		}
+		_ = qrdbInvoke(as("tok-none"), t, conn, m)
+		if len(authz.take()) > 0 {
+			guarded = append(guarded, m)
+		}
+	}
+	slices.Sort(guarded)
+	listed := slices.Clone(qrdbUnixDataMethods)
+	slices.Sort(listed)
+	require.Equal(t, listed, guarded, "the data RPCs the gate guards on the Unix socket")
+
+	for _, m := range qrdbUnixDataMethods {
+		t.Run(m, func(t *testing.T) {
+			want := qrdbProtoPermission(t, m)
+			authz.take()
+
+			err := qrdbInvoke(as("tok-none"), t, conn, m)
+			require.Equal(t, codes.PermissionDenied, status.Code(err), "a token without %s: %v", want, err)
+			require.Equal(t, []string{want}, authz.take(), "the permission the gate asks for %s", m)
+
+			tok := "tok-raw-" + m
+			authz.mu.Lock()
+			authz.grants[tok] = map[string]bool{want: true}
+			if m == "Compact" {
+				// Compaction is store-global: past the gate, the service
+				// serves it to the system tenant only.
+				authz.tenants[tok] = qrdbsdk.SystemTenantID
+			}
+			authz.mu.Unlock()
+			err = qrdbInvoke(as(tok), t, conn, m)
+			require.NotContains(t, []codes.Code{codes.PermissionDenied, codes.Unauthenticated}, status.Code(err),
+				"a token holding only %s: %v", want, err)
+			require.Equal(t, []string{want}, authz.take(), "the permission the gate asks for %s", m)
 		})
 	}
 }
