@@ -664,7 +664,30 @@ func CheckFleetNodeCertIdentity(leaf *x509.Certificate, tenantID string) error {
 	if id.TenantID != tenantID || id.Kind != qrdbsdk.SpiffeKindService {
 		return &FleetNodeCertKindUnavailableError{TenantID: tenantID, CertificateTenant: id.TenantID, Kind: id.Kind}
 	}
+	// Enrollment reads the tenant from the subject OU too, so a leaf whose
+	// issuer dropped or rewrote it would install and then fail to enroll.
+	var ou string
+	if len(leaf.Subject.OrganizationalUnit) > 0 {
+		ou = strings.TrimSpace(leaf.Subject.OrganizationalUnit[0])
+	}
+	if ou != tenantID {
+		return &FleetNodeCertOUError{TenantID: tenantID, OU: ou}
+	}
 	return nil
+}
+
+// FleetNodeCertOUError reports an issued fleet node certificate whose subject
+// OU does not name the tenant it was requested for.
+type FleetNodeCertOUError struct {
+	// TenantID is the tenant the node was being deployed into.
+	TenantID string
+	// OU is the first subject OU of the issued certificate; empty when it
+	// had none.
+	OU string
+}
+
+func (e *FleetNodeCertOUError) Error() string {
+	return fmt.Sprintf("agent cert issuer: the issued fleet node certificate's subject OU is %q, want tenant %q", e.OU, e.TenantID)
 }
 
 // UnexpectedPEMTypeError indicates a PEM block had an unexpected type when a
