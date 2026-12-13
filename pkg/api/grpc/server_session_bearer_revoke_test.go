@@ -76,21 +76,33 @@ func TestRevokeOtherSessions_FoundRevokesOtherBearers(t *testing.T) {
 	assert.Equal(t, int32(2), resp.RevokedCount)
 }
 
-func TestRevokeAllSessions_RevokesBearers(t *testing.T) {
+// Logout-all reports the credentials the revoker ended plus the session
+// records it deleted, and makes no second subject-wide bearer pass.
+func TestRevokeAllSessions_UsesTheRevokerCount(t *testing.T) {
 	srv, svc := newTestSessionServer(t)
 	svc.CreateTestSession("tenant-1", 10001)
-	revoker := &fakeBearerRevoker{count: 2}
-	srv = srv.WithBearerRevoker(revoker)
+	credentials := &recordingCredentialRevoker{count: 5}
+	bearers := &fakeBearerRevoker{count: 7}
+	srv = srv.WithCredentialRevoker(credentials).WithBearerRevoker(bearers)
 
 	resp, err := srv.RevokeAllSessions(sessionOwnerContext("tenant-1", 10001), &iampb.RevokeAllSessionsRequest{
 		TenantId: "tenant-1",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 1, revoker.calls)
-	assert.Equal(t, "tenant-1", revoker.tenant)
-	assert.Equal(t, "10001", revoker.subject)
-	assert.Equal(t, "", revoker.keep)
-	assert.Equal(t, int32(1+2), resp.RevokedCount)
+	assert.Equal(t, []revokeCall{{tenantID: "tenant-1", uid: 10001}}, credentials.calls)
+	assert.Equal(t, 0, bearers.calls, "logout-all must make one subject-wide pass")
+	assert.Equal(t, int32(5+1), resp.RevokedCount)
+}
+
+// Without a credential revoker, logout-all refuses even when a bearer
+// revoker is configured: a bearer pass alone leaves refresh credentials.
+func TestRevokeAllSessions_BearerRevokerAloneRefuses(t *testing.T) {
+	svc := NewMemorySessionService()
+	svc.CreateTestSession("tenant-1", 10001)
+	srv := NewSessionServer(svc, userIDCallerAccounts{}, newTestSessionLogger()).WithBearerRevoker(&fakeBearerRevoker{})
+
+	_, err := srv.RevokeAllSessions(sessionOwnerContext("tenant-1", 10001), &iampb.RevokeAllSessionsRequest{TenantId: "tenant-1"})
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err), "err = %v", err)
 }
 
 func TestRevokeOtherSessions_NoBearerRevokerRefuses(t *testing.T) {
