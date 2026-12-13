@@ -292,6 +292,15 @@ Each slice is one lane (≤ ~150 turns), lands green and leaves main shippable.
 | P4 | `ConsentLedger` (raise/answer/get), `placement:consent`, list/answer verbs on all transports | Guarded-create race (one request, answer survives a re-raise). Generation change voids a grant. Unreadable ledger refuses. `By` taken from the subject |
 | P5 | `Actuator`, `ActuationLedger`, `Relocator` over strict-affinity re-spawn, admission check, reconciler wiring. Fungible moves first; consented moves behind a granted request | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |
 
+## Attested capabilities
+
+A required capability may name an attested attribute of the host: its
+platform class, processor generation or TCB level. go-xkms's Verifier writes
+these from the host's appraised evidence, and placement reads them with the
+attestation result. A capability a host states about itself at registration
+never satisfies an attested requirement, and a host whose result is no longer
+affirming stops matching it.
+
 ## Open questions
 
 For the owner or the CA. None is decided here.
