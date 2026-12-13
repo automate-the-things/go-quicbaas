@@ -89,13 +89,33 @@ func TestUserRoleBindingClient_List(t *testing.T) {
 		}
 	})
 
-	t.Run("empty replies", func(t *testing.T) {
-		for _, resp := range []interface{}{nil, &userRoleBindingsResponse{}, map[string]interface{}{}} {
+	t.Run("missing list is an error", func(t *testing.T) {
+		for _, resp := range []interface{}{
+			nil,
+			&userRoleBindingsResponse{},
+			userRoleBindingsResponse{},
+			map[string]interface{}{},
+			map[string]interface{}{"role_bindings": nil},
+		} {
+			var c roleBindingCapture
+			client := NewUserRoleBindingClient(roleBindingTransport(t, &c, resp, nil))
+			got, err := client.List(context.Background(), "tenant-1", "user-1")
+			if err == nil || got != nil {
+				t.Errorf("reply %#v: got %+v, %v; want nil and an error", resp, got, err)
+			}
+		}
+	})
+
+	t.Run("present empty list is empty", func(t *testing.T) {
+		for _, resp := range []interface{}{
+			map[string]interface{}{"role_bindings": []interface{}{}},
+			&userRoleBindingsResponse{RoleBindings: []RoleBinding{}},
+		} {
 			var c roleBindingCapture
 			client := NewUserRoleBindingClient(roleBindingTransport(t, &c, resp, nil))
 			got, err := client.List(context.Background(), "tenant-1", "user-1")
 			if err != nil || got == nil || len(got) != 0 {
-				t.Errorf("reply %#v: got %+v, %v", resp, got, err)
+				t.Errorf("reply %#v: got %+v, %v; want a non-nil empty list", resp, got, err)
 			}
 		}
 	})
