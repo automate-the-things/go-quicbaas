@@ -248,6 +248,54 @@ func TestIssueClient_CarriesTheTenantSPIFFESAN(t *testing.T) {
 	}
 }
 
+
+// =============================================================================
+// IssueWorkload
+// =============================================================================
+
+// A workload credential carries the service-kind SPIFFE ID the OCI registry's
+// mTLS gate accepts, and is valid for client authentication.
+func TestIssueWorkload_CarriesTheServiceSPIFFEID(t *testing.T) {
+	a := openTestAuthority(t)
+	pool := trustPool(t, a)
+
+	issued, err := a.IssueWorkload(context.Background(), WorkloadFixture{Name: "pusher", TenantID: "acme"})
+	if err != nil {
+		t.Fatalf("IssueWorkload: %v", err)
+	}
+
+	cert := issued.Certificate
+	want := "spiffe://" + trustDomain + "/tenant/acme/svc/pusher"
+	var uris []string
+	for _, u := range cert.URIs {
+		uris = append(uris, u.String())
+	}
+	if len(uris) != 1 || uris[0] != want {
+		t.Fatalf("URI SANs = %v, want [%s]", uris, want)
+	}
+	if _, err := cert.Verify(x509.VerifyOptions{
+		Roots:     pool,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err != nil {
+		t.Fatalf("workload leaf is not a client credential of the authority: %v", err)
+	}
+	if len(issued.PrivateKeyPEM) == 0 {
+		t.Error("IssueWorkload returned no private key")
+	}
+}
+
+// A workload credential without a name or a tenant is refused rather than
+// issued without the identity the gate needs.
+func TestIssueWorkload_RefusesMissingNameOrTenant(t *testing.T) {
+	a := openTestAuthority(t)
+	if _, err := a.IssueWorkload(context.Background(), WorkloadFixture{TenantID: "acme"}); !errors.Is(err, ErrNoCommonName) {
+		t.Errorf("no name: error = %v, want ErrNoCommonName", err)
+	}
+	if _, err := a.IssueWorkload(context.Background(), WorkloadFixture{Name: "pusher"}); !errors.Is(err, ErrNoTenant) {
+		t.Errorf("no tenant: error = %v, want ErrNoTenant", err)
+	}
+}
+
 // A tenant-scoped credential from an authority with no trust domain is refused.
 // It would carry no tenant SAN, and login derives the tenant from that SAN, so
 // issuing one would hand back a credential that cannot log in.
