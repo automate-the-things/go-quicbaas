@@ -34,8 +34,14 @@ func (f *fakeForge) ArmMerge(_ context.Context, _ RepoRef, number int, _ MergeSp
 	return nil
 }
 
-// DisarmMerge is idempotent and has nothing to undo.
-func (f *fakeForge) DisarmMerge(context.Context, RepoRef, int) error { return nil }
+// DisarmMerge is idempotent and has nothing to undo; it records the pull
+// request it was asked about so a test can see a push disarm it.
+func (f *fakeForge) DisarmMerge(_ context.Context, _ RepoRef, number int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.disarmed = append(f.disarmed, number)
+	return f.disarmErr
+}
 
 func (s *stubForge) ArmMerge(context.Context, RepoRef, int, MergeSpec, string) error { return nil }
 func (s *stubForge) DisarmMerge(context.Context, RepoRef, int) error                 { return nil }

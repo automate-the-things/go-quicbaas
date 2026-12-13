@@ -267,6 +267,15 @@ func (i *WebhookIngestor) Ingest(ctx context.Context, delivery WebhookDelivery) 
 	if err := matchRepo(binding, event.Repo); err != nil {
 		return nil, err
 	}
+	// A PUSH DISARMS, WHATEVER THE DISCOVERY MODE. ArmMerge pins the head
+	// only when it arms: a forge's auto-merge can stay armed across a later
+	// push, and would then land a commit nobody reviewed once its checks
+	// pass. So every pull-request update undoes any arming, and the merge
+	// gate re-arms only a head that is reviewed again. A disarm that fails
+	// fails the delivery, so the forge retries it.
+	if err := disarmOnPush(ctx, forge, binding, event); err != nil {
+		return nil, err
+	}
 	result := &WebhookIngestResult{TenantID: tenantID, ProjectID: binding.ProjectID, Event: event}
 	// THE MODE IS ASKED AFTER THE DELIVERY IS PROVEN, never before: an
 	// unsigned or misrouted delivery is refused whatever the project's mode,
@@ -375,4 +384,20 @@ func matchRepo(binding *ProjectBinding, delivered RepoRef) error {
 		return nil
 	}
 	return &WebhookRepoMismatchError{ProjectID: binding.ProjectID, Configured: configured, Delivered: delivered}
+}
+
+
+// disarmOnPush undoes any merge arming on the pull request a pull-request
+// update delivery names. DisarmMerge is idempotent, so a pull request with
+// nothing armed costs one read. A forge that cannot arm at all, or a pull
+// request the forge no longer has, has nothing armed to undo.
+func disarmOnPush(ctx context.Context, forge ForgeBackend, binding *ProjectBinding, event *ForgeEvent) error {
+	if event.Kind != EventPullRequestUpdated || event.PullRequestNumber <= 0 {
+		return nil
+	}
+	err := forge.DisarmMerge(ctx, binding.Repo(), event.PullRequestNumber)
+	if err == nil || errors.Is(err, ErrForgeUnsupported) || errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
 }

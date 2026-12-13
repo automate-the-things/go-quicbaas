@@ -589,3 +589,70 @@ func TestWebhookIngest_AFailedReviewDispatchIsReported(t *testing.T) {
 		t.Fatal("a failed review dispatch was swallowed")
 	}
 }
+
+
+// TestWebhookIngest_APushDisarmsTheMerge proves a pull-request update undoes
+// any merge arming before anything else acts, even on a poll-only project,
+// so a commit pushed after ArmMerge is never landed unreviewed by a forge
+// whose auto-merge outlives the push.
+func TestWebhookIngest_APushDisarmsTheMerge(t *testing.T) {
+	ctx := context.Background()
+	rig := newWebhookRig(t)
+	rig.forge.parseEvent = &ForgeEvent{Kind: EventPullRequestUpdated, Repo: testRepoRef, PullRequestNumber: 41}
+	if _, err := rig.ingestor.Ingest(ctx, delivery()); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	if got := rig.forge.disarmed; len(got) != 1 || got[0] != 41 {
+		t.Fatalf("disarmed = %v, want #41 disarmed by its push", got)
+	}
+
+	// Opening a pull request, or any delivery that is not a push, arms
+	// nothing and disarms nothing.
+	rig.forge.parseEvent = &ForgeEvent{Kind: EventPullRequestOpened, Repo: testRepoRef, PullRequestNumber: 42}
+	if _, err := rig.ingestor.Ingest(ctx, delivery()); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	if got := rig.forge.disarmed; len(got) != 1 {
+		t.Fatalf("disarmed = %v, want only the push to disarm", got)
+	}
+
+	// A forge that cannot arm, or a pull request that is gone, has nothing
+	// to undo; any other failure fails the delivery so the forge retries.
+	for _, cause := range []error{&ForgeUnsupportedError{}, ErrNotFound} {
+		rig.forge.disarmErr = cause
+		rig.forge.parseEvent = &ForgeEvent{Kind: EventPullRequestUpdated, Repo: testRepoRef, PullRequestNumber: 41}
+		if _, err := rig.ingestor.Ingest(ctx, delivery()); err != nil {
+			t.Fatalf("Ingest with disarm %v: %v", cause, err)
+		}
+	}
+	rig.forge.disarmErr = errors.New("forge is down")
+	before := len(rig.reviews.requests())
+	if _, err := rig.ingestor.Ingest(ctx, delivery()); err == nil {
+		t.Fatal("a failed disarm was swallowed")
+	}
+	if len(rig.reviews.requests()) != before {
+		t.Fatal("a push whose disarm failed still dispatched a review")
+	}
+}
+
+// TestWebhookIngest_APushDisarmsOnAPollOnlyProject: the disarm is a safety
+// step, not discovery, so a project that ignores deliveries still has it.
+func TestWebhookIngest_APushDisarmsOnAPollOnlyProject(t *testing.T) {
+	rig := newWebhookRig(t)
+	binding, err := rig.store.GetBinding(context.Background(), testTenant, testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding.Discovery = DiscoveryPoll
+	if _, err := rig.store.PutBinding(context.Background(), testTenant, binding); err != nil {
+		t.Fatal(err)
+	}
+	rig.forge.parseEvent = &ForgeEvent{Kind: EventPullRequestUpdated, Repo: testRepoRef, PullRequestNumber: 41}
+	result, err := rig.ingestor.Ingest(context.Background(), delivery())
+	if err != nil || result.Ignored != DiscoveryPoll {
+		t.Fatalf("Ingest = %+v, %v; want the delivery ignored by a poll-only project", result, err)
+	}
+	if got := rig.forge.disarmed; len(got) != 1 || got[0] != 41 {
+		t.Fatalf("disarmed = %v, want #41 disarmed even on a poll-only project", got)
+	}
+}
