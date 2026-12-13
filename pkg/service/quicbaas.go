@@ -638,6 +638,8 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 					}
 					return nil, err
 				}
+			} else {
+				secretsImpl.rotationUnscheduled = true
 			}
 		}
 	}

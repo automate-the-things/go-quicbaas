@@ -242,7 +242,10 @@ type interleavingSecretsManager struct {
 }
 
 func (m *interleavingSecretsManager) StoreVersionIfCurrent(ctx context.Context, path string, expected secrets.ReadVersion, data map[string][]byte, metadata map[string]string) (int, error) {
-	m.before()
+	if before := m.before; before != nil {
+		m.before = nil
+		before()
+	}
 	return m.Manager.StoreVersionIfCurrent(ctx, path, expected, data, metadata)
 }
 
