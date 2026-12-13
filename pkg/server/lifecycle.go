@@ -2418,6 +2418,7 @@ func (s *Server) startService() error {
 	if err := s.attachPromptService(svc); err != nil {
 		return err
 	}
+	s.attachPolicyDocumentService(svc)
 
 	// Tenant barrier lifecycle is owned by the qrdb node's TenantServicer.
 	// When the qrdb node is initialized (initStandaloneQRDBNode/initClusteredQRDBNode),
