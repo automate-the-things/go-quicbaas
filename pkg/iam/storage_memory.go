@@ -123,8 +123,9 @@ func (m *MemoryStorage) CreateTenant(ctx context.Context, tenant *Tenant) error 
 	}
 
 	// Create a copy to avoid external modifications
-	t := *tenant
-	m.tenants[tenant.ID] = &t
+	// Store a copy that shares no pointer with the caller's tenant, so the
+	// caller cannot change the stored registration claim outside the lock.
+	m.tenants[tenant.ID] = copySelfRegTenant(tenant)
 
 	// Initialize BaaS-layer IAM quotas (0 means unlimited).
 	// Engine-level quotas (users, roles, storage) are owned by qrdb TenantServicer.
@@ -222,11 +223,13 @@ func (m *MemoryStorage) ListTenants(ctx context.Context, opts ListOptions) ([]*T
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	// Each listed tenant is a copy that shares no pointer with the stored
+	// record, and the list is in ID order so offset pages are stable.
 	var result []*Tenant
 	for _, tenant := range m.tenants {
-		t := *tenant
-		result = append(result, &t)
+		result = append(result, copySelfRegTenant(tenant))
 	}
+	slices.SortFunc(result, func(a, b *Tenant) int { return cmp.Compare(a.ID, b.ID) })
 
 	// Apply pagination
 	start := opts.Offset
@@ -939,6 +942,10 @@ func (m *MemoryStorage) ListPolicies(ctx context.Context, tenantID string, opts 
 		}
 	}
 
+	// Map iteration order is random; sort by name, unique within the
+	// tenant, so offset pages list every policy exactly once.
+	slices.SortFunc(result, func(a, b *Policy) int { return cmp.Compare(a.Metadata.Name, b.Metadata.Name) })
+
 	// Apply pagination
 	start := opts.Offset
 	if start >= len(result) {
@@ -1035,6 +1042,10 @@ func (m *MemoryStorage) ListApps(ctx context.Context, tenantID string, opts List
 			result = append(result, &a)
 		}
 	}
+
+	// Map iteration order is random; sort by client ID so offset pages list
+	// every application exactly once.
+	slices.SortFunc(result, func(a, b *Application) int { return cmp.Compare(a.ClientID, b.ClientID) })
 
 	// Apply pagination
 	start := opts.Offset
