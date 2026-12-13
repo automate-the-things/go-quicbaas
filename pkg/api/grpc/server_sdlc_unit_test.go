@@ -124,6 +124,7 @@ func TestSDLCConverters_RoundTrip(t *testing.T) {
 		Verification:    []string{"make build", "make test"},
 		Review:          sdlc.ReviewPolicy{RequiredApprovals: 2, RequireIndependentReviewer: true, RequireGreenChecks: true, ChecksSettleWindow: time.Minute, Reviewers: map[string]string{"codex": "openai"}},
 		MaxReviewRounds: 4,
+		OpenPRCap:       5,
 		Ranking:         sdlc.RankingPolicy{DefaultPriority: 3, AnalyzerName: "declared", DeclaredDependents: []string{"web"}},
 		CreatedAt:       now, UpdatedAt: now,
 	}
@@ -350,7 +351,6 @@ func profiledProtoBinding() *sdlc.ProjectBinding {
 	advisory, counted := false, true
 	return &sdlc.ProjectBinding{
 		ProjectID: "p1",
-		OpenPRCap: 3,
 		Reviewer: sdlc.ReviewerConfig{
 			Name: "codex", Agent: "codex-reviewer", Login: "codex",
 			TokenSecretRef: "codex-tok", StatusContext: "quicbaas/review"},

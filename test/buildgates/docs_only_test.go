@@ -361,7 +361,7 @@ func TestIntegrationRunsOnTheFullTierOnly(t *testing.T) {
 	_, jobs := ciJobs(t, readFile(t, ciWorkflowPath))
 	// v1.76 (item 412): a ci:full pull request also needs a changed file
 	// matching INTEGRATION_PATTERN (preflight's integration_paths).
-	const cond = "if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && " + fullTierIf + " && " + docsOnlySkip + " && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && " + integrationNeedsSucceeded + " }}"
+	const cond = "if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && " + fullTierIf + " && " + docsOnlySkip + " && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && needs.integration-image.outputs.it_shards != '[]' && " + integrationNeedsSucceeded + " }}"
 	if !strings.Contains(jobs["integration"], "\n    "+cond+"\n") {
 		t.Errorf("integration job lacks %q. It runs on the full tier only: "+
 			"merge_group, a push or dispatch on main, and a pull request labelled ci:full.", cond)

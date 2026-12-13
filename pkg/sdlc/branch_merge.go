@@ -21,136 +21,151 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
-// mergeRefusalReason says why a head was not merged onto a branch. Its values
-// are the train's ejection reasons, so the train maps one to the other by
-// conversion.
+// =============================================================================
+// Merging a branch into a branch — git, in a job's container
+// =============================================================================
+//
+// THE DAEMON RUNS NO GIT, here as everywhere. Every command below is an
+// argument vector executed in the job's own container, in the checkout the
+// shared seam made there (checkout.go), signing against the project's agent
+// exactly as a worker's commit does (publish.go). It is how a member pull
+// request's branch is folded into its epic branch (SF-TR-03): start from the
+// epic branch, merge the member's approved head on top, and push.
+//
+// A MERGE, NEVER A REBASE OR A SQUASH (SF-TR-07). The merged head stays an
+// ancestor of the result, so every lane's signed commits survive unchanged
+// and nothing was rewritten to get there.
+
+// mergeRefusalReason names why a branch was not merged.
 type mergeRefusalReason string
 
 const (
-	// mergeRefusedHeadMoved: the branch is no longer at the approved head.
+	// mergeRefusedHeadMoved: the branch no longer carries the approved head.
 	mergeRefusedHeadMoved mergeRefusalReason = "head_moved"
 
-	// mergeRefusedUnsigned: a commit the head brings is not signed by a key
-	// the project trusts for it.
+	// mergeRefusedConflict: the branch does not merge cleanly; the merge was
+	// aborted and a fix lane resolves it (SF-TR-04).
+	mergeRefusedConflict mergeRefusalReason = "conflict"
+
+	// mergeRefusedUnsigned: a commit to be merged is not signed by a key the
+	// project trusts for it.
 	mergeRefusedUnsigned mergeRefusalReason = "unsigned"
 
-	// mergeRefusedAttribution: a commit the head brings carries an AI
-	// attribution trailer in its message.
+	// mergeRefusedAttribution: a commit to be merged carries an AI
+	// attribution trailer.
 	mergeRefusedAttribution mergeRefusalReason = "attribution"
-
-	// mergeRefusedConflict: the head conflicts with the branch; the merge was
-	// aborted.
-	mergeRefusedConflict mergeRefusalReason = "conflict"
 )
 
-// mergeRefusal is a head the merge refused, and why, in words a person reads.
+// mergeRefusal is a merge that was refused, with the reason a person reads.
 type mergeRefusal struct {
 	Reason mergeRefusalReason
 	Detail string
 }
 
-// branchMergeHead is one approved head to merge: the branch it is fetched by,
-// the commit that was approved, and the merge commit's message.
-type branchMergeHead struct {
-	Branch  string
-	HeadSHA string
-	Message string
+// mergeSource is the branch to merge, at the head that was approved, and the
+// pull request it came from, which names the merge commit.
+type mergeSource struct {
+	PullRequest int
+	Title       string
+	Branch      string
+	HeadSHA     string
 }
 
-// branchMerger is the signed no-fast-forward merge of an approved head onto the
-// branch checked out in workDir.
+// branchMerger merges branches into the branch checked out in a job's
+// container.
 type branchMerger struct {
-	// steps is the caller's evidence: every command the merge runs is
-	// recorded there, so it is a pointer to the caller's, never a copy.
-	steps *gitSteps
+	gitSteps
 
-	// publisher refreshes the forge credential and verifies signatures and
-	// trailers.
+	// publisher pushes the result through the one path every publication
+	// takes, which verifies every outgoing commit's signature first.
 	publisher *publisher
 
-	// project is the project the branch belongs to.
+	// project supplies the commit identity and the repository URL.
 	project *orchestration.Project
 
-	// signing signs the merge commit.
+	// signing is the agent the merge commits are signed against.
 	signing *SigningSession
 
-	// workDir is the checkout the merge runs in.
+	// workDir is the checkout inside the container.
 	workDir string
+
+	// target is the branch merged into.
+	target string
 }
 
-// merge merges head onto the checked-out branch and answers the new head, or
-// the refusal, or an error. A refusal is never an error.
+// Base answers the commit the checkout started from: the target's tip.
+func (b *branchMerger) Base() (string, error) {
+	result, err := b.run(b.workDir, "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(result.Stdout), nil
+}
+
+// Merge merges one approved head into the target. It answers the target's new
+// head, or a refusal when the branch no longer carries the approved head, a
+// commit it brings is unsigned or attributed, or it does not merge cleanly.
 //
 // THE FETCH IS BY BRANCH AND THE HEAD IS CHECKED AFTER. A forge serves a
 // branch; whether it serves an arbitrary commit depends on server settings the
 // module does not control. So the branch is fetched and what arrived is
 // compared with the approved head: a branch that moved on is a change whose
-// approval no longer covers what would ride, and it is ejected for the gate to
-// judge again.
+// approval no longer covers what would be merged, and it is refused.
 //
 // A CONFLICT IS ABORTED, NEVER RESOLVED. Resolving it would put a line in the
-// train that no reviewer approved; the change is ejected with the conflicted
-// files named, and its worker merges the target into its own branch.
-func (m *branchMerger) merge(head branchMergeHead) (string, *mergeRefusal, error) {
-	if err := m.publisher.refreshCredential(); err != nil {
+// target that no reviewer approved; the merge is refused with the conflicted
+// files named, and a fix lane resolves it (SF-TR-04).
+func (b *branchMerger) Merge(src mergeSource) (string, *mergeRefusal, error) {
+	if err := b.publisher.refreshCredential(); err != nil {
 		return "", nil, err
 	}
-	fetch := credentialHelperArgs(m.project.Git.RepoURL)
-	fetch = append(fetch, "fetch", gitRemote, "refs/heads/"+head.Branch)
-	if _, err := m.steps.run(m.workDir, fetch...); err != nil {
+	fetch := credentialHelperArgs(b.project.Git.RepoURL)
+	fetch = append(fetch, "fetch", gitRemote, "refs/heads/"+src.Branch)
+	if _, err := b.run(b.workDir, fetch...); err != nil {
 		return "", nil, err
 	}
-	fetched, err := m.steps.run(m.workDir, "rev-parse", "FETCH_HEAD")
+	fetched, err := b.run(b.workDir, "rev-parse", "FETCH_HEAD")
 	if err != nil {
 		return "", nil, err
 	}
-	if got := strings.TrimSpace(fetched.Stdout); !strings.EqualFold(got, head.HeadSHA) {
+	if got := strings.TrimSpace(fetched.Stdout); !strings.EqualFold(got, src.HeadSHA) {
 		return "", &mergeRefusal{
 			Reason: mergeRefusedHeadMoved,
-			Detail: "`" + head.Branch + "` is at " + shortSHA(got) + ", not the approved " + shortSHA(head.HeadSHA) + ".",
+			Detail: "`" + src.Branch + "` is at " + shortSHA(got) + ", not the approved " + shortSHA(src.HeadSHA) + ".",
 		}, nil
 	}
-	if refusal, err := m.verifyHead(head); refusal != nil || err != nil {
+	if refusal, err := b.verifySource(src); refusal != nil || err != nil {
 		return "", refusal, err
 	}
-	merge := gitConfigArgs(m.project, m.signing)
-	merge = append(merge, "merge", "--no-ff", "--no-edit", "-m", head.Message, head.HeadSHA)
-	result, err := m.steps.probeEnv(m.workDir, signingEnv(m.signing), merge...)
+	merge := gitConfigArgs(b.project, b.signing)
+	merge = append(merge, "merge", "--no-ff", "--no-edit", "-m", mergeMessage(src), src.HeadSHA)
+	result, err := b.probeEnv(b.workDir, signingEnv(b.signing), merge...)
 	if err != nil {
 		return "", nil, err
 	}
 	if !result.Succeeded() {
-		return m.abortConflict()
+		return b.abortConflict()
 	}
-	merged, err := m.steps.run(m.workDir, "rev-parse", "HEAD")
+	head, err := b.run(b.workDir, "rev-parse", "HEAD")
 	if err != nil {
 		return "", nil, err
 	}
-	return strings.TrimSpace(merged.Stdout), nil, nil
+	return strings.TrimSpace(head.Stdout), nil, nil
 }
 
-// verifyHead checks the commits the head would bring onto the branch — those
-// its approved head carries that the branch does not yet — against the
-// project's trusted signing keys, before anything is merged.
-//
-// A CAR IS JUDGED BY ITS OWN COMMITS, AND ALONE. The same check runs again on
-// the whole branch when the train is pushed, but a refusal there names a
-// commit and not a change, so the whole train was abandoned and rebuilt,
-// identically, for ever (go-luks2 PR #210, 2026-09-25). Checked here, the one
-// change that carries an untrusted commit is ejected with the commit named and
-// the rest of the train rides on.
-//
-// Attribution trailers are judged per car for the same reason: the push
-// refuses a commit whose message carries one, so a car that brings one is
-// ejected here, named, and the rest of the train rides on.
-func (m *branchMerger) verifyHead(head branchMergeHead) (*mergeRefusal, error) {
-	err := m.publisher.verifyRange(m.workDir, "HEAD.."+head.HeadSHA)
+// verifySource checks the commits the merge would bring into the target —
+// those the approved head carries that the target does not yet — against the
+// project's signing policy before anything is merged. The publisher checks
+// the whole branch again when it is pushed, but a refusal there names a
+// commit and not a change; refusing here names the change.
+func (b *branchMerger) verifySource(src mergeSource) (*mergeRefusal, error) {
+	err := b.publisher.verifyRange(b.workDir, "HEAD.."+src.HeadSHA)
 	var unsigned *UnsignedCommitError
 	if !errors.As(err, &unsigned) {
 		if err != nil {
 			return nil, err
 		}
-		return m.verifyHeadTrailers(head)
+		return b.verifySourceTrailers(src)
 	}
 	detail := "Commit `" + shortSHA(unsigned.Commit) + "` is not signed by a key this project trusts for it (git signature status " +
 		strconv.Quote(unsigned.Status)
@@ -160,10 +175,10 @@ func (m *branchMerger) verifyHead(head branchMergeHead) (*mergeRefusal, error) {
 	return &mergeRefusal{Reason: mergeRefusedUnsigned, Detail: detail + ")."}, nil
 }
 
-// verifyHeadTrailers refuses a head bringing a commit whose message carries an
-// AI attribution trailer.
-func (m *branchMerger) verifyHeadTrailers(head branchMergeHead) (*mergeRefusal, error) {
-	err := m.publisher.verifyTrailersRange(m.workDir, "HEAD.."+head.HeadSHA)
+// verifySourceTrailers refuses a merge bringing a commit whose message carries
+// an AI attribution trailer.
+func (b *branchMerger) verifySourceTrailers(src mergeSource) (*mergeRefusal, error) {
+	err := b.publisher.verifyTrailersRange(b.workDir, "HEAD.."+src.HeadSHA)
 	var attributed *AttributionTrailerError
 	if !errors.As(err, &attributed) {
 		return nil, err
@@ -172,20 +187,36 @@ func (m *branchMerger) verifyHeadTrailers(head branchMergeHead) (*mergeRefusal, 
 		Detail: "Commit `" + shortSHA(attributed.Commit) + "` carries an AI attribution trailer in its message."}, nil
 }
 
-// abortConflict names the conflicted files, aborts the merge so the branch is
-// exactly as it was before this change, and answers the refusal.
-func (m *branchMerger) abortConflict() (string, *mergeRefusal, error) {
-	conflicted, err := m.steps.run(m.workDir, "diff", "--name-only", "--diff-filter=U")
+// abortConflict names the conflicted files, aborts the merge so the checkout
+// is back at the target's head, and answers the refusal.
+func (b *branchMerger) abortConflict() (string, *mergeRefusal, error) {
+	conflicted, err := b.run(b.workDir, "diff", "--name-only", "--diff-filter=U")
 	if err != nil {
 		return "", nil, err
 	}
-	if _, err := m.steps.run(m.workDir, "merge", "--abort"); err != nil {
+	if _, err := b.run(b.workDir, "merge", "--abort"); err != nil {
 		return "", nil, err
 	}
 	files := strings.Fields(conflicted.Stdout)
-	detail := "The change conflicts with the target and the changes queued before it."
+	detail := "The change conflicts with the target."
 	if len(files) > 0 {
 		detail += " Conflicted: `" + strings.Join(files, "`, `") + "`."
 	}
 	return "", &mergeRefusal{Reason: mergeRefusedConflict, Detail: detail}, nil
+}
+
+// Push publishes the target and answers the head pushed: a plain push, never
+// a force-push (SF-TR-07).
+func (b *branchMerger) Push() (string, error) {
+	return b.publisher.Push(publishPlan{WorkDir: b.workDir, Branch: b.target, Base: b.target})
+}
+
+// Target answers the branch the merger merges into and pushes.
+func (b *branchMerger) Target() string {
+	return b.target
+}
+
+// mergeMessage names the merge commit after the pull request it brings in.
+func mergeMessage(src mergeSource) string {
+	return "Merge #" + strconv.Itoa(src.PullRequest) + ": " + strings.TrimSpace(src.Title)
 }

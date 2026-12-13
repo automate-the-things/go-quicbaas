@@ -120,17 +120,6 @@ export interface RankingPolicy {
   declared_dependents?: string[];
 }
 
-/**
- * MergeTrainPolicy is a project's merge train: approved pull requests are
- * queued and landed together, CI running once per train. Absent or zero is ON
- * with the default size, for a project with a reviewer of its own.
- */
-export interface MergeTrainPolicy {
-  /** Merge approved pull requests one at a time instead. */
-  disabled?: boolean;
-  /** Changes per train; zero takes the default. */
-  max_size?: number;
-}
 
 /**
  * ClusteringPolicy is a project's issue clustering: related ready issues are
@@ -173,25 +162,21 @@ export interface ProjectBinding {
   reviewers?: ReviewerConfig[];
   /** How many review rounds before escalation; zero takes the default. */
   max_review_rounds?: number;
-  /**
-   * The per-repository cap on open non-draft pull requests; drafts are not
-   * counted. The server refuses a bind without a positive cap: there is no
-   * default.
-   */
-  open_pr_cap?: number;
   ranking: RankingPolicy;
   /**
    * What provisioning writes to the forge and what conformance checks. Every
    * field defaults, so a binding that omits this still onboards correctly.
    */
   onboarding?: OnboardingConfig;
-  /**
-   * The merge train. A bind REPLACES the whole record, so a client must write
-   * back what it read: dropping this would turn a disabled train back on.
-   */
-  merge_train?: MergeTrainPolicy;
   /** Issue clustering in triage. */
   clustering?: ClusteringPolicy;
+  /**
+   * The largest number of open, non-draft pull requests the repository may
+   * hold (SF-TR-01); a pull request opened or marked ready at the cap stays
+   * draft. The server refuses a bind without a positive value: the cap has
+   * no default.
+   */
+  open_pr_cap?: number;
   /**
    * Forge logins, beyond the repository owner and the node's configured
    * rulers, whose comment on a parked issue is an owner ruling. Each must be

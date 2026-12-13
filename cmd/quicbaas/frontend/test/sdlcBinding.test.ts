@@ -92,11 +92,6 @@ describe('bindingFrom', () => {
   it('round-trips a full binding back onto the wire shape', () => {
     const wire = bindingFrom('proj-1', bindingFormFrom(fullBinding()));
     expect(wire).toEqual(fullBinding());
-    expect(wire.open_pr_cap).toBe(3);
-  });
-
-  it('opens an unbound project with no open-PR cap, so the operator must choose one', () => {
-    expect(emptyBindingForm().openPRCap).toBe(0);
   });
 
   it('omits the optional halves rather than sending empty values', () => {
@@ -204,17 +199,29 @@ describe('validateBindingForm', () => {
     expect(validateBindingForm(rounds, ['gitea'])).toMatch(/must not be negative/i);
   });
 
-  it('refuses an open-PR cap below one or not whole, as the server does, and accepts 3', () => {
-    for (const cap of [0, -1, 1.5]) {
+  it('refuses a missing, zero, negative or fractional open-PR cap, as the module does (SF-TR-01)', () => {
+    for (const cap of [0, -1, 1.5, Number.NaN]) {
       const form = valid();
       form.openPRCap = cap;
-      expect(validateBindingForm(form, ['gitea'])).toBe(
-        'Open-PR cap must be a whole number of at least 1',
-      );
+      expect(validateBindingForm(form, ['gitea'])).toMatch(/open-PR cap must be at least one/i);
     }
-    const form = valid();
-    form.openPRCap = 3;
+    const one = valid();
+    one.openPRCap = 1;
+    expect(validateBindingForm(one, ['gitea'])).toBe('');
+  });
+
+  it('starts an unbound project with no cap, so the operator must set one', () => {
+    const form = emptyBindingForm();
+    expect(form.openPRCap).toBe(0);
+    form.baseUrl = 'https://git.example/api/v1';
+    form.owner = 'o';
+    form.repo = 'r';
+    form.tokenSecretRef = 'forge-token';
+    form.worker = 'pool:coders';
+    expect(validateBindingForm(form, ['gitea'])).toMatch(/open-PR cap/i);
+    form.openPRCap = 2;
     expect(validateBindingForm(form, ['gitea'])).toBe('');
+    expect(bindingFrom('proj-1', form).open_pr_cap).toBe(2);
   });
 });
 

@@ -1,5 +1,5 @@
-// Copyright (c) 2026 Jeremy Hahn
-// Copyright (c) 2026 Automate The Things, LLC
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
 //
 // This file is part of go-quicbaas.
 //
@@ -16,37 +16,22 @@ package sdlc
 import (
 	"context"
 	"errors"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
-// =============================================================================
-// Folding a stray member pull request into its epic (#2362 S2, SF-TR-03)
-// =============================================================================
-//
-// The owner's answer to plan Q3 is (b): a member pull request found beside
-// its epic is folded by a signed no-fast-forward merge of its branch into the
-// epic branch, then closed (never merged) with a pointer to the epic.
-
-const (
-	foldEpicBranch   = "issue/2362-epic-prs"
-	foldMemberBranch = "issue/2370-widget"
-	foldMemberSHA    = "abc123"
-)
-
-// foldForge answers only the calls FoldMemberPR may make: any other call
-// reaches the nil embedded ForgeBackend and panics, which proves the fold
-// never merges a pull request through the forge.
+// foldForge holds pull requests by number and records the fold's writes.
+// Every other ForgeBackend call reaches the nil embedded interface and
+// panics, so a fold that rebased, force-pushed or opened anything would fail.
 type foldForge struct {
 	ForgeBackend
-	pulls    map[int]*ForgePullRequest
-	comments map[int][]ForgeComment
-	posted   []int
+	pulls    map[int]ForgePullRequest
+	comments map[int][]string
 	closed   []int
-	log      *[]string
+	closeErr error
 }
 
 func (f *foldForge) GetPullRequest(_ context.Context, _ RepoRef, number int) (*ForgePullRequest, error) {
@@ -54,293 +39,293 @@ func (f *foldForge) GetPullRequest(_ context.Context, _ RepoRef, number int) (*F
 	if !ok {
 		return nil, errors.New("no such pull request")
 	}
-	clone := *pr
-	return &clone, nil
-}
-
-func (f *foldForge) ListPullRequestComments(_ context.Context, _ RepoRef, number int) ([]ForgeComment, error) {
-	return append([]ForgeComment(nil), f.comments[number]...), nil
+	return &pr, nil
 }
 
 func (f *foldForge) CommentOnPullRequest(_ context.Context, _ RepoRef, number int, body string) (*ForgeComment, error) {
-	*f.log = append(*f.log, "comment #"+strconv.Itoa(number))
-	f.posted = append(f.posted, number)
-	comment := ForgeComment{Body: body}
-	f.comments[number] = append(f.comments[number], comment)
-	return &comment, nil
+	if f.comments == nil {
+		f.comments = map[int][]string{}
+	}
+	f.comments[number] = append(f.comments[number], body)
+	return &ForgeComment{}, nil
 }
 
 func (f *foldForge) ClosePullRequest(_ context.Context, _ RepoRef, number int) error {
-	*f.log = append(*f.log, "close #"+strconv.Itoa(number))
-	f.closed = append(f.closed, number)
-	if pr, ok := f.pulls[number]; ok {
-		pr.State = "closed"
+	if f.closeErr != nil {
+		return f.closeErr
 	}
+	pr := f.pulls[number]
+	pr.State = "closed"
+	f.pulls[number] = pr
+	f.closed = append(f.closed, number)
 	return nil
 }
 
-// fakeFoldGit records the merges and pushes the fold asks for.
-type fakeFoldGit struct {
-	merges   []branchMergeHead
-	pushes   []string
-	refusal  *mergeRefusal
-	mergeErr error
-	pushErr  error
-	log      *[]string
+// fakeFoldMerger answers a scripted merge and records what was merged and
+// pushed.
+type fakeFoldMerger struct {
+	target  string
+	sha     string
+	refusal *mergeRefusal
+	merged  []mergeSource
+	pushes  int
 }
 
-func (g *fakeFoldGit) merge(head branchMergeHead) (string, *mergeRefusal, error) {
-	*g.log = append(*g.log, "merge "+head.Branch)
-	g.merges = append(g.merges, head)
-	if g.mergeErr != nil || g.refusal != nil {
-		return "", g.refusal, g.mergeErr
+func (m *fakeFoldMerger) Target() string { return m.target }
+
+func (m *fakeFoldMerger) Merge(src mergeSource) (string, *mergeRefusal, error) {
+	m.merged = append(m.merged, src)
+	if m.refusal != nil {
+		return "", m.refusal, nil
 	}
-	return "merged1", nil, nil
+	return m.sha, nil, nil
 }
 
-func (g *fakeFoldGit) push(branch string) (string, error) {
-	*g.log = append(*g.log, "push "+branch)
-	g.pushes = append(g.pushes, branch)
-	if g.pushErr != nil {
-		return "", g.pushErr
+func (m *fakeFoldMerger) Push() (string, error) {
+	m.pushes++
+	return m.sha, nil
+}
+
+const foldEpicBranch = "issue/2362-epic"
+
+func foldEpic() ForgePullRequest {
+	return ForgePullRequest{Number: 40, State: "open", HeadRef: foldEpicBranch, BaseRef: "main",
+		HeadRepo: epicRepo, URL: "https://forge.test/acme/widgets/pull/40"}
+}
+
+func foldMember() ForgePullRequest {
+	return ForgePullRequest{Number: 101, Title: "Fix the widget", State: "open", HeadRef: "issue/1-widget",
+		HeadSHA: "abc123", BaseRef: "main", HeadRepo: epicRepo}
+}
+
+func newFoldForge(prs ...ForgePullRequest) *foldForge {
+	f := &foldForge{pulls: map[int]ForgePullRequest{}}
+	for _, pr := range prs {
+		f.pulls[pr.Number] = pr
 	}
-	return "pushed1", nil
+	return f
 }
 
-func (g *fakeFoldGit) calls() int { return len(g.merges) + len(g.pushes) }
+// TestSF_TR_03_FoldMemberPRMergesClosesAndPointsInOnePass: one call merges
+// the member's branch at its head into the epic branch, pushes it, posts a
+// comment pointing to the epic PR and closes the member; a second call finds
+// it closed and does nothing.
+func TestSF_TR_03_FoldMemberPRMergesClosesAndPointsInOnePass(t *testing.T) {
+	ctx := context.Background()
+	forge := newFoldForge(foldEpic(), foldMember())
+	merger := &fakeFoldMerger{target: foldEpicBranch, sha: "merged1234567"}
 
-// newFoldFixture is an open epic #10 on the epic branch and an open member
-// #7 beside it, both from the project's own repository.
-func newFoldFixture() (*foldForge, *fakeFoldGit, *[]string) {
-	log := &[]string{}
-	forge := &foldForge{
-		pulls: map[int]*ForgePullRequest{
-			10: {Number: 10, Title: "Epic: PRs", State: "open", HeadRef: foldEpicBranch, HeadSHA: "epic0", BaseRef: "main", HeadRepo: epicRepo},
-			7:  {Number: 7, Title: "  Fix the widget\n", State: "open", HeadRef: foldMemberBranch, HeadSHA: foldMemberSHA, BaseRef: "main", HeadRepo: epicRepo},
-		},
-		comments: map[int][]ForgeComment{},
-		log:      log,
+	got, err := FoldMemberPR(ctx, forge, epicRepo, foldEpic(), 101, merger)
+	if err != nil {
+		t.Fatalf("FoldMemberPR: %v", err)
 	}
-	return forge, &fakeFoldGit{log: log}, log
+	if !got.Folded || got.Refusal != nil || got.NeedsFixLane || got.MergeSHA != "merged1234567" || got.Member != 101 || got.Epic != 40 {
+		t.Fatalf("result = %+v, want folded at merged1234567", got)
+	}
+	want := mergeSource{PullRequest: 101, Title: "Fix the widget", Branch: "issue/1-widget", HeadSHA: "abc123"}
+	if len(merger.merged) != 1 || merger.merged[0] != want || merger.pushes != 1 {
+		t.Fatalf("merged %+v pushed %d, want one merge of %+v and one push", merger.merged, merger.pushes, want)
+	}
+	if !slices.Equal(forge.closed, []int{101}) {
+		t.Fatalf("closed = %v, want [101]", forge.closed)
+	}
+	comments := forge.comments[101]
+	if len(comments) != 1 {
+		t.Fatalf("comments on #101 = %v, want one pointer", comments)
+	}
+	for _, part := range []string{"#40", "https://forge.test/acme/widgets/pull/40", "`issue/1-widget`", "`" + foldEpicBranch + "`", "no-fast-forward"} {
+		if !strings.Contains(comments[0], part) {
+			t.Errorf("pointer %q is missing %q", comments[0], part)
+		}
+	}
+	if len(forge.comments[40]) != 0 || slices.Contains(forge.closed, 40) {
+		t.Fatal("the epic pull request was commented on or closed")
+	}
+
+	again, err := FoldMemberPR(ctx, forge, epicRepo, foldEpic(), 101, merger)
+	if err != nil {
+		t.Fatalf("second FoldMemberPR: %v", err)
+	}
+	if again.Folded || again.Refusal != nil || len(merger.merged) != 1 || merger.pushes != 1 ||
+		len(forge.comments[101]) != 1 || len(forge.closed) != 1 {
+		t.Fatalf("second call = %+v, merges %d pushes %d comments %d closes %d; want a no-op",
+			again, len(merger.merged), merger.pushes, len(forge.comments[101]), len(forge.closed))
+	}
 }
 
-func foldPointerMarker(epic int) string {
-	return "<!-- quicbaas-sdlc:epic-fold epic=" + strconv.Itoa(epic) + " -->"
+// TestSF_TR_03_FoldMemberPRAlreadyMergedIsANoOp: a member that merged on its
+// own is not merged again or commented on.
+func TestSF_TR_03_FoldMemberPRAlreadyMergedIsANoOp(t *testing.T) {
+	member := foldMember()
+	member.State, member.Merged = "closed", true
+	forge := newFoldForge(foldEpic(), member)
+	merger := &fakeFoldMerger{target: foldEpicBranch, sha: "x"}
+	got, err := FoldMemberPR(context.Background(), forge, epicRepo, foldEpic(), 101, merger)
+	if err != nil || got.Folded || len(merger.merged) != 0 || len(forge.comments) != 0 || len(forge.closed) != 0 {
+		t.Fatalf("result %+v err %v merges %d, want a no-op", got, err, len(merger.merged))
+	}
 }
 
-// TestSF_TR_03_FoldMergesSignedNoFastForward drives the real folder over
-// the scripted container: the member's head is merged with a signed
-// --no-ff merge and the epic branch is pushed plainly, and nothing rewrites
-// history.
-func TestSF_TR_03_FoldMergesSignedNoFastForward(t *testing.T) {
+// TestSF_TR_04_FoldMemberPRConflictClosesNothingAndWakesAFixLane: a merge
+// that conflicts, or is refused for another reason, pushes, comments on and
+// closes nothing; only the conflict asks for a fix lane.
+func TestSF_TR_04_FoldMemberPRConflictClosesNothingAndWakesAFixLane(t *testing.T) {
+	for _, tc := range []struct {
+		reason  mergeRefusalReason
+		fixLane bool
+	}{
+		{mergeRefusedConflict, true},
+		{mergeRefusedHeadMoved, false},
+		{mergeRefusedUnsigned, false},
+		{mergeRefusedAttribution, false},
+	} {
+		t.Run(string(tc.reason), func(t *testing.T) {
+			forge := newFoldForge(foldEpic(), foldMember())
+			merger := &fakeFoldMerger{target: foldEpicBranch, refusal: &mergeRefusal{Reason: tc.reason, Detail: "Conflicted: `pkg/widget.go`."}}
+			got, err := FoldMemberPR(context.Background(), forge, epicRepo, foldEpic(), 101, merger)
+			if err != nil {
+				t.Fatalf("FoldMemberPR: %v", err)
+			}
+			if got.Folded || got.Refusal == nil || got.Refusal.Reason != string(tc.reason) || got.Refusal.Detail == "" {
+				t.Fatalf("result = %+v, want refused for %s", got, tc.reason)
+			}
+			if got.NeedsFixLane != tc.fixLane {
+				t.Fatalf("NeedsFixLane = %v, want %v", got.NeedsFixLane, tc.fixLane)
+			}
+			if merger.pushes != 0 || len(forge.comments) != 0 || len(forge.closed) != 0 {
+				t.Fatalf("pushes %d comments %v closes %v, want none", merger.pushes, forge.comments, forge.closed)
+			}
+		})
+	}
+}
+
+// TestSF_TR_03_FoldMemberPRRefusalsWriteNothing: inputs that do not describe
+// a member beside its epic are refused before any merge or forge write.
+func TestSF_TR_03_FoldMemberPRRefusalsWriteNothing(t *testing.T) {
+	fork := foldMember()
+	fork.HeadRepo = RepoRef{Owner: "mallory", Repo: "widgets"}
+	fromEpic := foldMember()
+	fromEpic.HeadRef = foldEpicBranch
+	closedEpic := foldEpic()
+	closedEpic.State = "closed"
+	forkEpic := foldEpic()
+	forkEpic.HeadRepo = RepoRef{Owner: "mallory", Repo: "widgets"}
+
+	for _, tc := range []struct {
+		name   string
+		nilFge bool
+		repo   RepoRef
+		epic   ForgePullRequest
+		member ForgePullRequest
+		number int
+		target string
+		field  string
+	}{
+		{name: "no forge", nilFge: true, field: "forge"},
+		{name: "no repository", repo: RepoRef{}, field: "repo"},
+		{name: "epic closed", epic: closedEpic, field: "epic"},
+		{name: "epic from a fork", epic: forkEpic, field: "epic"},
+		{name: "member is the epic", number: 40, field: "member"},
+		{name: "merger off the epic branch", target: "main", field: "merger"},
+		{name: "member from a fork", member: fork, field: "member"},
+		{name: "member from the epic branch", member: fromEpic, field: "member"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, epic, member, number, target := epicRepo, foldEpic(), foldMember(), 101, foldEpicBranch
+			if tc.name == "no repository" {
+				repo = tc.repo
+			}
+			if tc.epic.Number != 0 {
+				epic = tc.epic
+			}
+			if tc.member.Number != 0 {
+				member = tc.member
+			}
+			if tc.number != 0 {
+				number = tc.number
+			}
+			if tc.target != "" {
+				target = tc.target
+			}
+			forge := newFoldForge(foldEpic(), member)
+			merger := &fakeFoldMerger{target: target, sha: "x"}
+			var backend ForgeBackend = forge
+			if tc.nilFge {
+				backend = nil
+			}
+			_, err := FoldMemberPR(context.Background(), backend, repo, epic, number, merger)
+			var invalid *InvalidInputError
+			if !errors.As(err, &invalid) || invalid.Field != tc.field {
+				t.Fatalf("err = %v, want InvalidInputError on %s", err, tc.field)
+			}
+			if len(merger.merged) != 0 || merger.pushes != 0 || len(forge.comments) != 0 || len(forge.closed) != 0 {
+				t.Fatal("a refused fold wrote")
+			}
+		})
+	}
+	if _, err := FoldMemberPR(context.Background(), newFoldForge(), epicRepo, foldEpic(), 101, nil); err == nil {
+		t.Fatal("a fold without a merger was accepted")
+	}
+}
+
+// TestSF_TR_03_FoldMemberPRCloseFailureIsAnError: the close is the fold's last
+// write; when it fails the call errors and the next pass retries it.
+func TestSF_TR_03_FoldMemberPRCloseFailureIsAnError(t *testing.T) {
+	cause := errors.New("the forge refused")
+	forge := newFoldForge(foldEpic(), foldMember())
+	forge.closeErr = cause
+	_, err := FoldMemberPR(context.Background(), forge, epicRepo, foldEpic(), 101, &fakeFoldMerger{target: foldEpicBranch, sha: "x"})
+	if !errors.Is(err, cause) {
+		t.Fatalf("err = %v, want the close failure", err)
+	}
+}
+
+// TestSF_TR_03_FoldMemberPRMergeIsSignedNoFastForward drives the fold through
+// the branch merger: the member's approved head is merged --no-ff with the
+// project's signing configuration, and the epic branch is pushed with a plain
+// push. Nothing is rebased, reset, amended or force-pushed, and no train ref
+// is named.
+func TestSF_TR_03_FoldMemberPRMergeIsSignedNoFastForward(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
-		"rev-parse FETCH_HEAD":                   {Stdout: foldMemberSHA + "\n"},
+		"rev-parse FETCH_HEAD":                   {Stdout: "abc123\n"},
 		"rev-parse HEAD":                         {Stdout: "merged1\n"},
 		"rev-parse refs/heads/" + foldEpicBranch: {Stdout: "merged1\n"},
 	}}
-	merger := signingScriptedMerger(git)
-	forge, _, _ := newFoldFixture()
-	result, err := FoldMemberPR(context.Background(), forge, epicRepo, &containerEpicFolder{merger: merger},
-		FoldMemberInput{Epic: 10, Member: 7})
-	if err != nil {
-		t.Fatalf("fold: %v", err)
+	merger := newScriptedBuilder(git)
+	merger.signing = &SigningSession{PublicKey: testSigningKey}
+	forge := newFoldForge(foldEpic(), foldMember())
+
+	got, err := FoldMemberPR(context.Background(), forge, epicRepo, foldEpic(), 101, merger)
+	if err != nil || !got.Folded || got.MergeSHA != "merged1" {
+		t.Fatalf("result %+v err %v, want folded at merged1", got, err)
 	}
-	if !result.Folded || result.EpicHead != "merged1" {
-		t.Fatalf("result = %+v, want folded at merged1", result)
-	}
-	mergeLine := "merge --no-ff --no-edit -m Merge #7: Fix the widget " + foldMemberSHA
-	found := false
+	var mergeSpec *orchestration.ExecSpec
 	for i, args := range git.ran {
-		if strings.Join(args, " ") != mergeLine {
-			continue
-		}
-		found = true
-		if !strings.Contains(strings.Join(git.specs[i].Cmd, " "), "commit.gpgsign=true") {
-			t.Fatalf("the merge was not signed: %v", git.specs[i].Cmd)
+		if len(args) > 0 && args[0] == "merge" {
+			mergeSpec = git.specs[i]
+			if !slices.Contains(args, "--no-ff") || args[len(args)-1] != "abc123" {
+				t.Fatalf("merge = %v, want a no-fast-forward merge of abc123", args)
+			}
 		}
 	}
-	if !found {
-		t.Fatalf("no %q in %v", mergeLine, git.ran)
+	if mergeSpec == nil {
+		t.Fatalf("no merge ran: %v", git.ran)
+	}
+	if cmd := strings.Join(mergeSpec.Cmd, " "); !strings.Contains(cmd, "commit.gpgsign=true") {
+		t.Fatalf("merge %q is not signed", cmd)
 	}
 	if !git.ranLine("push origin " + foldEpicBranch) {
-		t.Fatalf("the epic branch was not pushed: %v", git.ran)
+		t.Fatalf("ran %v, want a plain push of the epic branch", git.ran)
 	}
-	for _, forbidden := range []string{"rebase", "cherry-pick", "reset", "merge --squash", "merge --ff-only",
-		"push --force", "push -f", "commit --amend"} {
-		if git.ranLine(forbidden) {
-			t.Fatalf("the fold ran %q", forbidden)
+	for _, args := range git.ran {
+		line := strings.Join(args, " ")
+		for _, forbidden := range []string{"rebase", "reset", "--force", "push -f", "--amend", "cherry-pick", "train/", "queue/"} {
+			if strings.Contains(line, forbidden) {
+				t.Fatalf("the fold ran %q", line)
+			}
 		}
 	}
-}
-
-func TestSF_TR_03_FoldConflictClosesNothingAndWakesAFixLane(t *testing.T) {
-	forge, git, _ := newFoldFixture()
-	git.refusal = &mergeRefusal{Reason: mergeRefusedConflict, Detail: "pkg/widget.go conflicts"}
-	result, err := FoldMemberPR(context.Background(), forge, epicRepo, git, FoldMemberInput{Epic: 10, Member: 7})
-	if err != nil {
-		t.Fatalf("fold: %v", err)
-	}
-	if result.Folded || result.FoldRefusal != "conflict" || !result.WakeFixLane ||
-		!strings.Contains(result.Detail, "pkg/widget.go") {
-		t.Fatalf("result = %+v, want a conflict that wakes a fix lane", result)
-	}
-	if len(git.pushes) != 0 || len(forge.posted) != 0 || len(forge.closed) != 0 {
-		t.Fatalf("a conflicted fold wrote: pushes %v comments %v closes %v", git.pushes, forge.posted, forge.closed)
-	}
-}
-
-func TestEpicFold_OneCallFoldsClosesAndPoints(t *testing.T) {
-	forge, git, log := newFoldFixture()
-	result, err := FoldMemberPR(context.Background(), forge, epicRepo, git, FoldMemberInput{Epic: 10, Member: 7})
-	if err != nil {
-		t.Fatalf("fold: %v", err)
-	}
-	want := []string{"merge " + foldMemberBranch, "push " + foldEpicBranch, "comment #7", "close #7"}
-	if strings.Join(*log, "|") != strings.Join(want, "|") {
-		t.Fatalf("calls = %v, want %v", *log, want)
-	}
-	head := git.merges[0]
-	if head.Branch != foldMemberBranch || head.HeadSHA != foldMemberSHA || head.Message != "Merge #7: Fix the widget" {
-		t.Fatalf("merge head = %+v", head)
-	}
-	body := forge.comments[7][0].Body
-	for _, wantText := range []string{"#10", foldEpicBranch, foldPointerMarker(10)} {
-		if !strings.Contains(body, wantText) {
-			t.Fatalf("pointer %q does not carry %q", body, wantText)
-		}
-	}
-	if !result.Folded || result.AlreadyFolded || result.EpicHead != "pushed1" {
-		t.Fatalf("result = %+v, want folded at the pushed head", result)
-	}
-	if len(forge.comments[10]) != 0 || forge.pulls[10].State != "open" {
-		t.Fatal("the epic pull request was commented on or closed")
-	}
-}
-
-func TestEpicFold_SecondCallIsANoOp(t *testing.T) {
-	forge, git, _ := newFoldFixture()
-	in := FoldMemberInput{Epic: 10, Member: 7}
-	if _, err := FoldMemberPR(context.Background(), forge, epicRepo, git, in); err != nil {
-		t.Fatalf("first fold: %v", err)
-	}
-	again := &fakeFoldGit{log: git.log}
-	result, err := FoldMemberPR(context.Background(), forge, epicRepo, again, in)
-	if err != nil {
-		t.Fatalf("second fold: %v", err)
-	}
-	if !result.AlreadyFolded || result.Folded {
-		t.Fatalf("result = %+v, want already folded", result)
-	}
-	if again.calls() != 0 || len(forge.posted) != 1 || len(forge.closed) != 1 {
-		t.Fatalf("the second call acted: git %d, comments %v, closes %v", again.calls(), forge.posted, forge.closed)
-	}
-}
-
-func TestEpicFold_RetryPostsThePointerOnce(t *testing.T) {
-	forge, git, _ := newFoldFixture()
-	forge.comments[7] = []ForgeComment{{Body: "Folded.\n" + foldPointerMarker(10) + "\n"}}
-	result, err := FoldMemberPR(context.Background(), forge, epicRepo, git, FoldMemberInput{Epic: 10, Member: 7})
-	if err != nil {
-		t.Fatalf("fold: %v", err)
-	}
-	if !result.Folded || len(git.merges) != 1 || len(git.pushes) != 1 {
-		t.Fatalf("result = %+v, merges %d, pushes %d", result, len(git.merges), len(git.pushes))
-	}
-	if len(forge.posted) != 0 || len(forge.closed) != 1 || forge.closed[0] != 7 {
-		t.Fatalf("comments %v closes %v, want no second pointer and the member closed", forge.posted, forge.closed)
-	}
-}
-
-func TestEpicFold_OtherRefusalsCloseNothing(t *testing.T) {
-	for _, reason := range []mergeRefusalReason{mergeRefusedHeadMoved, mergeRefusedUnsigned, mergeRefusedAttribution} {
-		t.Run(string(reason), func(t *testing.T) {
-			forge, git, _ := newFoldFixture()
-			git.refusal = &mergeRefusal{Reason: reason, Detail: "why"}
-			result, err := FoldMemberPR(context.Background(), forge, epicRepo, git, FoldMemberInput{Epic: 10, Member: 7})
-			if err != nil {
-				t.Fatalf("fold: %v", err)
-			}
-			if result.Folded || result.WakeFixLane || result.FoldRefusal != string(reason) || result.Detail != "why" {
-				t.Fatalf("result = %+v", result)
-			}
-			if len(git.pushes) != 0 || len(forge.posted) != 0 || len(forge.closed) != 0 {
-				t.Fatalf("a refused fold wrote: pushes %v comments %v closes %v", git.pushes, forge.posted, forge.closed)
-			}
-		})
-	}
-}
-
-func TestEpicFold_PushErrorClosesNothing(t *testing.T) {
-	forge, git, _ := newFoldFixture()
-	git.pushErr = errors.New("push refused")
-	if _, err := FoldMemberPR(context.Background(), forge, epicRepo, git, FoldMemberInput{Epic: 10, Member: 7}); err == nil {
-		t.Fatal("a failed push was not reported")
-	}
-	if len(forge.posted) != 0 || len(forge.closed) != 0 {
-		t.Fatalf("a failed push wrote: comments %v closes %v", forge.posted, forge.closed)
-	}
-}
-
-func TestEpicFold_RefusesBadInput(t *testing.T) {
-	other := RepoRef{Owner: "fork", Repo: "widgets"}
-	cases := []struct {
-		name  string
-		nilF  bool
-		nilG  bool
-		repo  RepoRef
-		in    FoldMemberInput
-		setup func(f *foldForge)
-	}{
-		{name: "nil forge", nilF: true},
-		{name: "nil git", nilG: true},
-		{name: "blank repo", repo: RepoRef{Owner: " "}},
-		{name: "epic zero", in: FoldMemberInput{Epic: 0, Member: 7}},
-		{name: "member zero", in: FoldMemberInput{Epic: 10, Member: -1}},
-		{name: "epic is member", in: FoldMemberInput{Epic: 7, Member: 7}},
-		{name: "epic closed", setup: func(f *foldForge) { f.pulls[10].State = "closed" }},
-		{name: "epic merged", setup: func(f *foldForge) { f.pulls[10].Merged = true }},
-		{name: "epic in a fork", setup: func(f *foldForge) { f.pulls[10].HeadRepo = other }},
-		{name: "epic zero repo", setup: func(f *foldForge) { f.pulls[10].HeadRepo = RepoRef{} }},
-		{name: "member in a fork", setup: func(f *foldForge) { f.pulls[7].HeadRepo = other }},
-		{name: "member zero repo", setup: func(f *foldForge) { f.pulls[7].HeadRepo = RepoRef{} }},
-		{name: "member is the epic branch", setup: func(f *foldForge) { f.pulls[7].HeadRef = foldEpicBranch }},
-		{name: "member closed unfolded", setup: func(f *foldForge) { f.pulls[7].State = "closed" }},
-		{name: "member merged unfolded", setup: func(f *foldForge) { f.pulls[7].Merged = true }},
-		{name: "member folded into another epic", setup: func(f *foldForge) {
-			f.pulls[7].State = "closed"
-			f.comments[7] = []ForgeComment{{Body: foldPointerMarker(11)}}
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			forge, git, _ := newFoldFixture()
-			if tc.setup != nil {
-				tc.setup(forge)
-			}
-			repo := epicRepo
-			if tc.repo != (RepoRef{}) {
-				repo = tc.repo
-			}
-			in := FoldMemberInput{Epic: 10, Member: 7}
-			if tc.in != (FoldMemberInput{}) {
-				in = tc.in
-			}
-			var f ForgeBackend = forge
-			if tc.nilF {
-				f = nil
-			}
-			var g epicFoldGit = git
-			if tc.nilG {
-				g = nil
-			}
-			_, err := FoldMemberPR(context.Background(), f, repo, g, in)
-			var invalid *InvalidInputError
-			if !errors.As(err, &invalid) {
-				t.Fatalf("err = %v, want *InvalidInputError", err)
-			}
-			if git.calls() != 0 || len(forge.posted) != 0 || len(forge.closed) != 0 {
-				t.Fatalf("a refused input acted: git %d comments %v closes %v", git.calls(), forge.posted, forge.closed)
-			}
-		})
+	if !slices.Equal(forge.closed, []int{101}) {
+		t.Fatalf("closed = %v, want [101]", forge.closed)
 	}
 }

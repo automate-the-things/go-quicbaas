@@ -18,13 +18,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // =============================================================================
-// The train's git, as argument vectors
+// The merge's git, as argument vectors
 // =============================================================================
 //
 // The builder is driven against a scripted container: every command it runs is
@@ -88,53 +87,32 @@ func (g *scriptedGit) ranLine(prefix string) bool {
 	return false
 }
 
-// =============================================================================
-// The signed no-fast-forward branch merge
-// =============================================================================
-//
-// The same scripts and expectations as the train builder's cases: the merge
-// is the train's, moved, so what it proved there it proves here.
-
-// newScriptedMerger is a merger on the scripted container, with the steps it
-// records its evidence in.
-func newScriptedMerger(git *scriptedGit) (*branchMerger, *gitSteps) {
+func newScriptedBuilder(git *scriptedGit) *branchMerger {
 	project := testOrchProject()
-	steps := &gitSteps{exec: git.exec, taskID: "merge_train:proj-1"}
 	return &branchMerger{
-		steps: steps,
-		publisher: &publisher{exec: git.exec, project: project, taskID: "merge_train:proj-1",
+		gitSteps: gitSteps{exec: git.exec, taskID: "epic_fold:proj-1"},
+		publisher: &publisher{exec: git.exec, project: project, taskID: "epic_fold:proj-1",
 			admit: func() error { return nil }},
 		project: project,
 		workDir: "/workspace/api",
-	}, steps
-}
-
-// signingScriptedMerger is a scripted merger whose project signs with the
-// test key and trusts retiredSigningKey until testRetiredAt.
-func signingScriptedMerger(git *scriptedGit) *branchMerger {
-	merger, _ := newScriptedMerger(git)
-	merger.signing = &SigningSession{PublicKey: testSigningKey}
-	merger.publisher.signing = merger.signing
-	merger.project.Git.Signing.Retired = []orchestration.RetiredSigningKey{
-		{PublicKey: retiredSigningKey, RetiredAt: testRetiredAt},
+		target:  "issue/2362-epic",
 	}
-	return merger
 }
 
-var mergeHead = branchMergeHead{Branch: "issue/1-widget", HeadSHA: "abc123", Message: "Merge #101: Fix the widget"}
+var buildSource = mergeSource{PullRequest: 101, Title: "Fix the widget", Branch: "issue/1-widget", HeadSHA: "abc123"}
 
 func TestBranchMerge_AChangeIsMergedAtItsApprovedHead(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
 		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
 		"rev-parse HEAD":       {Stdout: "merged1\n"},
 	}}
-	merger, _ := newScriptedMerger(git)
-	commit, refusal, err := merger.merge(mergeHead)
+	builder := newScriptedBuilder(git)
+	commit, refusal, err := builder.Merge(buildSource)
 	if err != nil || refusal != nil {
-		t.Fatalf("merge = %q %+v %v", commit, refusal, err)
+		t.Fatalf("Add = %q %+v %v", commit, refusal, err)
 	}
 	if commit != "merged1" {
-		t.Fatalf("commit = %q, want the branch's new head", commit)
+		t.Fatalf("commit = %q, want the train's new head", commit)
 	}
 	if !git.ranLine("fetch origin refs/heads/issue/1-widget") {
 		t.Fatalf("the change's branch was not fetched: %v", git.ran)
@@ -151,7 +129,7 @@ func TestBranchMerge_AChangeIsMergedAtItsApprovedHead(t *testing.T) {
 	}
 	for _, forbidden := range []string{"rebase", "reset", "push --force", "commit --amend"} {
 		if git.ranLine(forbidden) {
-			t.Fatalf("the merge ran %q", forbidden)
+			t.Fatalf("the build ran %q", forbidden)
 		}
 	}
 }
@@ -160,8 +138,7 @@ func TestBranchMerge_ABranchThatMovedIsEjectedNotMerged(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
 		"rev-parse FETCH_HEAD": {Stdout: "def456\n"},
 	}}
-	merger, _ := newScriptedMerger(git)
-	_, refusal, err := merger.merge(mergeHead)
+	_, refusal, err := newScriptedBuilder(git).Merge(buildSource)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +146,7 @@ func TestBranchMerge_ABranchThatMovedIsEjectedNotMerged(t *testing.T) {
 		t.Fatalf("refusal = %+v, want head moved", refusal)
 	}
 	if git.ranLine("merge") {
-		t.Fatal("a head nobody approved was merged onto the branch")
+		t.Fatal("a head nobody approved was merged onto the train")
 	}
 }
 
@@ -179,8 +156,7 @@ func TestBranchMerge_AConflictIsAbortedAndNamed(t *testing.T) {
 		"merge --no-ff --no-edit -m Merge #101: Fix the widget abc123": {ExitCode: 1, Stdout: "CONFLICT (content)"},
 		"diff --name-only --diff-filter=U":                             {Stdout: "pkg/widget.go\ndocs/widget.md\n"},
 	}}
-	merger, _ := newScriptedMerger(git)
-	_, refusal, err := merger.merge(mergeHead)
+	_, refusal, err := newScriptedBuilder(git).Merge(buildSource)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,23 +165,22 @@ func TestBranchMerge_AConflictIsAbortedAndNamed(t *testing.T) {
 		t.Fatalf("refusal = %+v, want a conflict naming both files", refusal)
 	}
 	if !git.ranLine("merge --abort") {
-		t.Fatal("the conflicted merge was left on the branch")
+		t.Fatal("the conflicted merge was left in the train")
 	}
 }
 
 // TestBranchMerge_AMergeThatFailsForAnotherReasonIsAnError proves a failure
 // that is not a conflict is not blamed on the change: with nothing to abort,
-// the abort fails and the merge reports it.
+// the abort fails and the build reports it.
 func TestBranchMerge_AMergeThatFailsForAnotherReasonIsAnError(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
 		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
 		"merge --no-ff --no-edit -m Merge #101: Fix the widget abc123": {ExitCode: 128, Stderr: "error: gpg failed to sign the data"},
 		"merge --abort": {ExitCode: 128, Stderr: "fatal: There is no merge to abort"},
 	}}
-	merger, _ := newScriptedMerger(git)
-	_, refusal, err := merger.merge(mergeHead)
+	_, refusal, err := newScriptedBuilder(git).Merge(buildSource)
 	if refusal != nil || err == nil {
-		t.Fatalf("merge = %+v %v, want an error and no refusal", refusal, err)
+		t.Fatalf("Add = %+v %v, want an error and no refusal", refusal, err)
 	}
 }
 
@@ -213,124 +188,55 @@ func TestBranchMerge_AFailedFetchIsAnError(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
 		"fetch origin refs/heads/issue/1-widget": {ExitCode: 128, Stderr: "fatal: unable to access"},
 	}}
-	merger, _ := newScriptedMerger(git)
-	if _, refusal, err := merger.merge(mergeHead); err == nil || refusal != nil {
-		t.Fatalf("merge = %+v %v, want the fetch the forge refused reported", refusal, err)
+	if _, _, err := newScriptedBuilder(git).Merge(buildSource); err == nil {
+		t.Fatal("a fetch the forge refused was not reported")
 	}
 }
 
-func TestBranchMerge_ACarWithAnUntrustedCommitIsEjectedBeforeItIsMerged(t *testing.T) {
-	stranger := outgoingCommit{SHA: "0badc0ffee", Status: "U", Signer: "SHA256:stranger"}
+// TestBranchMerge_PushIsAPlainPushOfTheTarget proves SF-TR-07: the merged
+// branch is published by a plain push of the branch merged into, never a
+// force-push, and no train/ or queue/ branch is made.
+func TestBranchMerge_PushIsAPlainPushOfTheTarget(t *testing.T) {
 	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
-		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
-		carLogCommand:          {Stdout: stranger.logLine() + "\n"},
+		"rev-parse refs/heads/issue/2362-epic": {Stdout: "merged2\n"},
 	}}
-	_, refusal, err := signingScriptedMerger(git).merge(mergeHead)
+	builder := newScriptedBuilder(git)
+	head, err := builder.Push()
 	if err != nil {
-		t.Fatalf("merge: %v", err)
+		t.Fatalf("Push: %v", err)
 	}
-	if refusal == nil || refusal.Reason != mergeRefusedUnsigned {
-		t.Fatalf("refusal = %+v, want unsigned", refusal)
+	if head != "merged2" {
+		t.Fatalf("head = %q", head)
 	}
-	for _, want := range []string{"0badc0f", `"U"`, "SHA256:stranger"} {
-		if !strings.Contains(refusal.Detail, want) {
-			t.Fatalf("detail %q does not name %q", refusal.Detail, want)
+	if !git.ranLine("push origin issue/2362-epic") {
+		t.Fatalf("pushes = %v, want a plain push of issue/2362-epic", git.ran)
+	}
+	if git.ranLine("push --force") || git.ranLine("push -f") || git.ranLine("rebase") {
+		t.Fatal("the merge force-pushed or rebased")
+	}
+	for _, args := range git.ran {
+		if line := strings.Join(args, " "); strings.Contains(line, "train/") || strings.Contains(line, "queue/") {
+			t.Fatalf("command %q names a train branch", line)
 		}
 	}
-	if git.ranLine("merge") {
-		t.Fatal("a head with an untrusted commit was merged onto the branch")
+}
+
+func TestBranchMerge_PushRefusedByAdmissionPushesNothing(t *testing.T) {
+	git := &scriptedGit{}
+	builder := newScriptedBuilder(git)
+	builder.publisher.admit = func() error { return errors.New("the attempt no longer holds the branch") }
+	if _, err := builder.Push(); err == nil {
+		t.Fatal("a push admission refused was made")
+	}
+	if git.ranLine("push") {
+		t.Fatal("a refused push reached git push")
 	}
 }
 
-func TestBranchMerge_ACarSignedByTheRetiredKeyBeforeItsRetirementRides(t *testing.T) {
-	pre := outgoingCommit{SHA: "df8ae49c", Status: "G", Signer: retiredSigningFingerprint, Time: testRetiredAt.Add(-72 * time.Hour)}
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
-		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
-		"rev-parse HEAD":       {Stdout: "merged1\n"},
-		carLogCommand:          {Stdout: pre.logLine() + "\n"},
-	}}
-	commit, refusal, err := signingScriptedMerger(git).merge(mergeHead)
-	if err != nil || refusal != nil || commit != "merged1" {
-		t.Fatalf("merge = %q %+v %v, want the head merged", commit, refusal, err)
-	}
-}
-
-func TestBranchMerge_ACarWhoseCommitsGitCannotListIsAnError(t *testing.T) {
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
-		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
-		carLogCommand:          {ExitCode: 128, Stderr: "fatal: bad revision"},
-	}}
-	_, refusal, err := signingScriptedMerger(git).merge(mergeHead)
-	var cmdErr *PublishCommandError
-	if !errors.As(err, &cmdErr) || refusal != nil {
-		t.Fatalf("merge = %+v %v, want the listing failure reported, not a refusal", refusal, err)
-	}
-}
-
-func TestBranchMerge_ACarWithAnAttributionTrailerIsEjectedBeforeItIsMerged(t *testing.T) {
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
-		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
-		carTrailerLogCommand:   {Stdout: "abc123\x1fFix the widget\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n\x1e"},
-	}}
-	merger, _ := newScriptedMerger(git)
-	_, refusal, err := merger.merge(mergeHead)
-	if err != nil {
-		t.Fatalf("merge: %v", err)
-	}
-	if refusal == nil || refusal.Reason != mergeRefusedAttribution {
-		t.Fatalf("refusal = %+v, want attribution", refusal)
-	}
-	for _, want := range []string{"abc123", "an AI attribution trailer"} {
-		if !strings.Contains(refusal.Detail, want) {
-			t.Errorf("detail %q does not name %q", refusal.Detail, want)
-		}
-	}
-	// The trailer line is never published: it can carry a name or an address.
-	if strings.Contains(refusal.Detail, "Co-Authored-By") {
-		t.Errorf("detail %q quotes the trailer line", refusal.Detail)
-	}
-	if git.ranLine("merge") {
-		t.Fatal("a head with an attribution trailer was merged onto the branch")
-	}
-}
-
-func TestBranchMerge_ACleanCarRidesPastTheTrailerCheck(t *testing.T) {
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
-		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
-		carTrailerLogCommand:   {Stdout: "abc123\x1fFix the widget\n\nRefs #12\n\x1e"},
-		"rev-parse HEAD":       {Stdout: "merged1\n"},
-	}}
-	merger, _ := newScriptedMerger(git)
-	head, refusal, err := merger.merge(mergeHead)
-	if err != nil {
-		t.Fatalf("merge: %v", err)
-	}
-	if refusal != nil || head != "merged1" {
-		t.Fatalf("merge = %q, %+v; want merged1 and no refusal", head, refusal)
-	}
-	if !git.ranLine("log " + verifyTrailersFormat) {
-		t.Fatal("the head's commit messages were not checked for an attribution trailer")
-	}
-}
-
-// TestBranchMerge_EvidenceIsTheCallersSteps proves the merger records into
-// the steps its caller holds, not a copy: the caller's evidence shows the
-// fetch and the merge.
-func TestBranchMerge_EvidenceIsTheCallersSteps(t *testing.T) {
-	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{
-		"rev-parse FETCH_HEAD": {Stdout: "abc123\n"},
-		"rev-parse HEAD":       {Stdout: "merged1\n"},
-	}}
-	merger, steps := newScriptedMerger(git)
-	if _, refusal, err := merger.merge(mergeHead); err != nil || refusal != nil {
-		t.Fatalf("merge: %+v %v", refusal, err)
-	}
-	var fetched, merged bool
-	for _, step := range steps.steps {
-		fetched = fetched || strings.Contains(step.Command, "fetch origin refs/heads/issue/1-widget")
-		merged = merged || strings.Contains(step.Command, "merge --no-ff")
-	}
-	if !fetched || !merged {
-		t.Fatalf("the caller's steps = %+v, want the fetch and the merge", steps.steps)
+func TestBranchMerge_BaseIsTheCheckoutsHead(t *testing.T) {
+	git := &scriptedGit{answers: map[string]*orchestration.ExecResult{"rev-parse HEAD": {Stdout: "base9\n"}}}
+	base, err := newScriptedBuilder(git).Base()
+	if err != nil || base != "base9" {
+		t.Fatalf("Base = %q %v", base, err)
 	}
 }

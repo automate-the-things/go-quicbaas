@@ -282,7 +282,6 @@ func seedServiceAgents(t *testing.T, store orchestration.AgentCatalogStore, tena
 func sdlcTestBinding() *sdlc.ProjectBinding {
 	return &sdlc.ProjectBinding{
 		ProjectID: sdlcTestProject,
-		OpenPRCap: 3,
 		Forge: sdlc.ForgeConfig{
 			Type: sdlc.ForgeGitea, BaseURL: "http://forge.test", Owner: "acme", Repo: "api",
 			TriggerLabel: "task:ready", WebhookSecretRef: "wh", TokenSecretRef: "tok",
@@ -292,6 +291,7 @@ func sdlcTestBinding() *sdlc.ProjectBinding {
 		Verification:    []string{"make build", "make test"},
 		Review:          sdlc.ReviewPolicy{RequiredApprovals: 1},
 		MaxReviewRounds: 3,
+		OpenPRCap:       3,
 	}
 }
 

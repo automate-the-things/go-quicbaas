@@ -338,7 +338,7 @@
   </div>
 
   <!-- Review policy -->
-  <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
     <div>
       <label class="label py-1" for="{idPrefix}-sdlc-required-approvals">
         <span class="label-text text-xs">Required Approvals</span>
@@ -386,10 +386,12 @@
         type="number"
         min="1"
         step="1"
+        required
         class="input input-bordered input-sm w-full"
+        placeholder="Required: max non-draft PRs open"
+        title="The most non-draft pull requests this repository may have open at once; verified work waits in its branch while the count is at the cap."
         bind:value={binding.openPRCap}
       />
-      <p class="text-xs opacity-60 mt-1">Open non-draft pull requests allowed at once for this repository.</p>
     </div>
   </div>
 
