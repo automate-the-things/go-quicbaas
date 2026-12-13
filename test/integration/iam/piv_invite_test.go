@@ -30,10 +30,12 @@ import (
 )
 
 // TestCLIPIVInviteActivateThenCertLogin drives the PIV invite flow through
-// the CLI on every CLI transport: `iam user create --auth-methods piv` gives
-// a pending user and its invite token, `iam invite activate-piv` binds a
-// fixture-CA client certificate to it, and the user is then active, holds
-// the piv and mtls login methods, and logs in with that certificate.
+// the CLI on every CLI transport: `iam user create` gives a pending user and
+// its invite token, `iam invite activate-piv` binds a fixture-CA client
+// certificate to it, and the user is then active, holds the mtls login
+// method, and logs in with that certificate. The create verb has no
+// login-method selector: activation records mtls, which certificate login
+// requires.
 //
 // MCP and embedded are not covered: the embedded CLI starts a fresh
 // in-process server per command, so a multi-command flow cannot run there.
@@ -63,9 +65,8 @@ func TestCLIPIVInviteActivateThenCertLogin(t *testing.T) {
 			createOutput, err := cli.run("iam", "user", "create", email,
 				"--tenant", tenantID,
 				"--name", fmt.Sprintf("PIV Invite User %s", proto.name),
-				"--role", fixtureRoleID(tenantID),
-				"--auth-methods", "piv")
-			require.NoError(t, err, "user create --auth-methods piv via %s should succeed", proto.name)
+				"--role", fixtureRoleID(tenantID))
+			require.NoError(t, err, "user create via %s should succeed", proto.name)
 
 			var created createdUser
 			require.NoError(t, cli.unmarshalJSON(createOutput, &created), "user create via %s should print JSON", proto.name)
@@ -97,7 +98,6 @@ func TestCLIPIVInviteActivateThenCertLogin(t *testing.T) {
 			require.NoError(t, cli.unmarshalJSON(getOutput, &got), "user get via %s should print JSON", proto.name)
 			require.Equal(t, userID, got.ID)
 			assert.Equal(t, "active", got.Lifecycle, "an activated PIV user via %s must be active", proto.name)
-			assert.Contains(t, got.AuthMethods, "piv", "an activated PIV user via %s must hold piv", proto.name)
 			assert.Contains(t, got.AuthMethods, "mtls", "an activated PIV user via %s must hold mtls", proto.name)
 
 			bearer, err := helpers.LoginWithCert(ctx, getRESTEndpointForCLI(), certPEM, keyPEM)
