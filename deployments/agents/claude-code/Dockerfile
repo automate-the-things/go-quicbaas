@@ -10,15 +10,42 @@
 ARG CLAUDE_CODE_VERSION=2.1.336
 ARG GOPLS_VERSION=v0.24.0
 ARG SERENA_VERSION=v2.1.0
+ARG UV_VERSION=0.13.13
+ARG GO_TOOL_DEPENDENCY_FLOORS="github.com/klauspost/compress@v1.20.5 golang.org/x/crypto@v0.60.0 golang.org/x/mod@v0.43.0 golang.org/x/net@v0.63.0 golang.org/x/text@v0.44.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0"
+ARG SERENA_DEPENDENCY_FLOORS="filelock>=4.2.1"
 
 FROM golang:1.27.5-alpine AS gopls-builder
 ARG GOPLS_VERSION
-RUN go install "golang.org/x/tools/gopls@${GOPLS_VERSION}"
+ARG GO_TOOL_DEPENDENCY_FLOORS
+# gopls is built in a throwaway module: each GO_TOOL_DEPENDENCY_FLOORS module
+# already in its graph is raised to its floor, and golang.org/x/tools is held
+# at the version the gopls pin requires.
+RUN set -eu; \
+    if [ -z "${GOPLS_VERSION:-}" ] || [ -z "${GO_TOOL_DEPENDENCY_FLOORS:-}" ]; then \
+        echo "GOPLS_VERSION and GO_TOOL_DEPENDENCY_FLOORS are required build arguments." >&2; \
+        exit 1; \
+    fi; \
+    mkdir -p /tmp/build-gopls; \
+    cd /tmp/build-gopls; \
+    go mod init build.local/gopls; \
+    go get "golang.org/x/tools/gopls@${GOPLS_VERSION}"; \
+    held="$(go list -m -f '{{.Version}}' golang.org/x/tools)"; \
+    floors=""; \
+    for floor in ${GO_TOOL_DEPENDENCY_FLOORS}; do \
+        if go list -m "${floor%@*}" >/dev/null 2>&1; then floors="$floors $floor"; fi; \
+    done; \
+    if [ -n "$floors" ]; then go get $floors; fi; \
+    go mod edit -replace "golang.org/x/tools=golang.org/x/tools@${held}"; \
+    CGO_ENABLED=0 go build -trimpath -o /go/bin/gopls golang.org/x/tools/gopls; \
+    cd /; \
+    rm -rf /tmp/build-gopls
 
 FROM alpine:3.25 AS base
 ARG CLAUDE_CODE_VERSION
 ARG GOPLS_VERSION
 ARG SERENA_VERSION
+ARG UV_VERSION
+ARG SERENA_DEPENDENCY_FLOORS
 
 # Install Node.js 20 LTS, Python 3, and runtime dependencies
 RUN apk add --no-cache \
@@ -38,8 +65,20 @@ RUN apk add --no-cache \
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && claude --version
 
-# Install Serena MCP server for semantic code navigation via LSP, at its pinned tag
-RUN pip3 install --break-system-packages "git+https://github.com/oraios/serena@${SERENA_VERSION}"
+# Install Serena MCP server for semantic code navigation via LSP, at its pinned
+# tag. uv resolves it with each SERENA_DEPENDENCY_FLOORS requirement overriding
+# Serena's own pin of that dependency.
+RUN set -eu; \
+    if [ -z "${SERENA_VERSION:-}" ] || [ -z "${UV_VERSION:-}" ] || [ -z "${SERENA_DEPENDENCY_FLOORS:-}" ]; then \
+        echo "SERENA_VERSION, UV_VERSION and SERENA_DEPENDENCY_FLOORS are required build arguments." >&2; \
+        exit 1; \
+    fi; \
+    pip3 install --break-system-packages "uv==${UV_VERSION}"; \
+    printf '%s\n' ${SERENA_DEPENDENCY_FLOORS} > /tmp/serena-overrides.txt; \
+    uv pip install --system --break-system-packages --overrides /tmp/serena-overrides.txt \
+        "serena-agent @ git+https://github.com/oraios/serena@${SERENA_VERSION}"; \
+    rm -f /tmp/serena-overrides.txt; \
+    command -v serena
 
 # Copy gopls binary from builder stage
 COPY --from=gopls-builder /go/bin/gopls /usr/local/bin/gopls

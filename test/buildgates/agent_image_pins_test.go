@@ -37,8 +37,10 @@ var agentImagePinArgs = map[string]string{
 	"GOPLS_VERSION":       "toolchain.mk",
 	"SERENA_VERSION":      "toolchain.mk",
 	"OPENCODE_VERSION":    "toolchain.mk",
-	// The SHA-256 of the pinned opencode release tarball the image checks.
-	"OPENCODE_SHA256_X86_64": "toolchain.mk",
+	"UV_VERSION":          "toolchain.mk",
+	// The SHA-256 of each pinned opencode release tarball the image checks.
+	"OPENCODE_SHA256_X86_64":  "toolchain.mk",
+	"OPENCODE_SHA256_AARCH64": "toolchain.mk",
 }
 
 var (
@@ -207,29 +209,37 @@ func TestAgentImagePinGateRefusesUnpinned(t *testing.T) {
 	}
 }
 
+// agentOpencodeDigests are the opencode digest ARGs: one per architecture the
+// image builds on.
+var agentOpencodeDigests = []string{"OPENCODE_SHA256_X86_64", "OPENCODE_SHA256_AARCH64"}
+
 // agentOpencodeDigestProblems lists what the opencode Dockerfile lacks to
-// check its download: a RUN that runs sha256sum -c against
-// OPENCODE_SHA256_X86_64, and a check that fails when that ARG is empty.
+// check its download: a RUN that runs sha256sum -c against each
+// architecture's digest ARG, and a check that fails when that ARG is empty.
 func agentOpencodeDigestProblems(body string) []string {
-	var checks, emptyGuard bool
+	checks, emptyGuard := map[string]bool{}, map[string]bool{}
 	for _, raw := range joinContinuations(body) {
 		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "#") || line == "" {
 			continue
 		}
-		if strings.Contains(line, "sha256sum -c") && strings.Contains(line, "OPENCODE_SHA256_X86_64") {
-			checks = true
-		}
-		if strings.Contains(line, `-z "${OPENCODE_SHA256_X86_64`) {
-			emptyGuard = true
+		for _, d := range agentOpencodeDigests {
+			if strings.Contains(line, "sha256sum -c") && strings.Contains(line, d) {
+				checks[d] = true
+			}
+			if strings.Contains(line, `-z "${`+d) {
+				emptyGuard[d] = true
+			}
 		}
 	}
 	var problems []string
-	if !checks {
-		problems = append(problems, "no RUN checks the download with sha256sum -c against OPENCODE_SHA256_X86_64")
-	}
-	if !emptyGuard {
-		problems = append(problems, `no RUN fails when OPENCODE_SHA256_X86_64 is empty (-z "${OPENCODE_SHA256_X86_64...}")`)
+	for _, d := range agentOpencodeDigests {
+		if !checks[d] {
+			problems = append(problems, "no RUN checks the download with sha256sum -c against "+d)
+		}
+		if !emptyGuard[d] {
+			problems = append(problems, `no RUN fails when `+d+` is empty (-z "${`+d+`...}")`)
+		}
 	}
 	return problems
 }
@@ -242,7 +252,7 @@ func TestAgentImageOpencodeChecksDigest(t *testing.T) {
 		t.Errorf("%s: %s", path, p)
 	}
 	unchecked := "RUN curl -fsSL -o /tmp/o.tar.gz https://example.com/o.tar.gz && tar -xzf /tmp/o.tar.gz\n"
-	if len(agentOpencodeDigestProblems(unchecked)) != 2 {
+	if len(agentOpencodeDigestProblems(unchecked)) != 2*len(agentOpencodeDigests) {
 		t.Errorf("the digest check accepted an unchecked download: %q", unchecked)
 	}
 }
