@@ -17,6 +17,7 @@
 package iam
 
 import (
+	"context"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -1239,6 +1240,12 @@ func (t *Token) IsExpired() bool {
 	return time.Now().After(t.Expires)
 }
 
+// PolicyQuotaChecker is the tenant manager's write gate a policy create
+// passes before it is stored.
+type PolicyQuotaChecker interface {
+	CheckQuota(ctx context.Context, tenantID, resourceType string) error
+}
+
 // PolicyEngineOptions configures the policy engine.
 type PolicyEngineOptions struct {
 	Storage       PolicyStorage
@@ -1271,4 +1278,10 @@ type PolicyEngineOptions struct {
 	// enforcement state. Nil disables SimulatePolicy (returns
 	// ErrSimulatorUnavailable).
 	Simulator PolicySimulator
+
+	// Quota gates policy creates through the tenant manager's CheckQuota,
+	// which applies the tenant's policy limit and refuses writes into a
+	// tenant whose abandoned self-registration is being discarded. Nil
+	// disables the gate (embedded/test contexts with no tenant manager).
+	Quota PolicyQuotaChecker
 }
