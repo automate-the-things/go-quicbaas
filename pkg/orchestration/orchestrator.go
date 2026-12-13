@@ -4271,7 +4271,7 @@ func (s *agentServiceImpl) ListTasks(ctx context.Context, tenantID string, filte
 // ProjectAuthz helper is configured, the claiming agent must hold at least
 // the worker role in that project. Agents with the denied or observer role,
 // or agents absent from a scoped project's role matrix, are rejected with
-// ProjectAccessDeniedError. Empty FleetNodeRoles (legacy unscoped project) allows all.
+// ProjectAccessDeniedError. Empty FleetNodeRoles admits no agent.
 func (s *agentServiceImpl) ClaimTask(ctx context.Context, tenantID, taskID, agentID string) error {
 	if err := s.validateTenant(ctx); err != nil {
 		return err

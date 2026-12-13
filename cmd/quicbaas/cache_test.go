@@ -16,6 +16,7 @@ package main
 import (
 	"bytes"
 	"context"
+	stdErrors "errors"
 	"io"
 	"os"
 	"strings"
@@ -502,7 +503,7 @@ func TestCacheCommandHelp(t *testing.T) {
 		{
 			name:    "cache warm help",
 			command: "cache warm",
-			expect:  []string{"warm", "prefix", "storage"},
+			expect:  []string{"warm", "prefix", "node's store"},
 		},
 	}
 
@@ -1393,7 +1394,7 @@ func TestOpenStorageForWarmingValidation(t *testing.T) {
 		cfg = nil
 		dataDir = ""
 
-		_, err := openStorageForWarming()
+		_, _, err := openStorageForWarming(context.Background())
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "configuration not initialized")
 	})
@@ -1406,8 +1407,10 @@ func TestOpenStorageForWarmingValidation(t *testing.T) {
 		}
 		dataDir = ""
 
-		reader, err := openStorageForWarming()
-		assert.NoError(t, err)
+		useWarmTestClient(t, newWarmTestClient(t, nil))
+		reader, release, err := openStorageForWarming(context.Background())
+		require.NoError(t, err)
+		defer release()
 		assert.NotNil(t, reader)
 	})
 
@@ -1419,8 +1422,10 @@ func TestOpenStorageForWarmingValidation(t *testing.T) {
 		}
 		dataDir = "/tmp/test-data-dir-that-does-not-exist-abc123xyz"
 
-		reader, err := openStorageForWarming()
-		assert.NoError(t, err)
+		useWarmTestClient(t, newWarmTestClient(t, nil))
+		reader, release, err := openStorageForWarming(context.Background())
+		require.NoError(t, err)
+		defer release()
 		assert.NotNil(t, reader)
 	})
 }
@@ -2051,10 +2056,16 @@ func TestRunCacheWarmCommand_WithValidConfigButStorageErrorCovPlus(t *testing.T)
 	cacheOutputFmt = "json"
 	dataDir = tempDir
 
+	// The node's store is unreachable: warm returns the client's error.
+	origFactory := sdkClientFactory
+	sdkClientFactory = func() (quicbaas.Client, error) { return nil, stdErrors.New("node unreachable") }
+	t.Cleanup(func() { sdkClientFactory = origFactory })
+
 	cmd := &cobra.Command{}
 	err := runCacheWarmCommand(cmd, []string{})
 
-	require.NoError(t, err)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "node unreachable")
 }
 
 func TestInitializeCacheWarmerDependencies_NilConfigCovPlus(t *testing.T) {
@@ -2068,7 +2079,7 @@ func TestInitializeCacheWarmerDependencies_NilConfigCovPlus(t *testing.T) {
 	cfg = nil
 	log = createTestLoggerForCoveragePlus(t)
 
-	manager, reader, cleanup, err := initializeCacheWarmerDependencies()
+	manager, reader, cleanup, err := initializeCacheWarmerDependencies(context.Background())
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "configuration not initialized")
@@ -2088,7 +2099,7 @@ func TestInitializeCacheWarmerDependencies_NilLoggerCovPlus(t *testing.T) {
 	cfg = &config.Config{}
 	log = nil
 
-	manager, reader, cleanup, err := initializeCacheWarmerDependencies()
+	manager, reader, cleanup, err := initializeCacheWarmerDependencies(context.Background())
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "logger not initialized")
@@ -2105,7 +2116,7 @@ func TestOpenStorageForWarming_NilConfigCovPlus(t *testing.T) {
 
 	cfg = nil
 
-	reader, err := openStorageForWarming()
+	reader, _, err := openStorageForWarming(context.Background())
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "configuration not initialized")
@@ -2127,9 +2138,10 @@ func TestOpenStorageForWarming_NoDataDirCovPlus(t *testing.T) {
 	}
 	dataDir = ""
 
-	reader, err := openStorageForWarming()
-
+	useWarmTestClient(t, newWarmTestClient(t, nil))
+	reader, release, err := openStorageForWarming(context.Background())
 	require.NoError(t, err)
+	defer release()
 	assert.NotNil(t, reader)
 }
 
@@ -2152,15 +2164,11 @@ func TestOpenStorageForWarming_UsesDataDirFlagCovPlus(t *testing.T) {
 	dataDir = tmpDir
 	log = createTestLoggerForCoveragePlus(t)
 
-	reader, err := openStorageForWarming()
-
-	if err != nil {
-		assert.NotContains(t, err.Error(), "not configured")
-	} else if reader != nil {
-		if closer, ok := reader.(interface{ Close() error }); ok {
-			closer.Close()
-		}
-	}
+	useWarmTestClient(t, newWarmTestClient(t, nil))
+	reader, release, err := openStorageForWarming(context.Background())
+	require.NoError(t, err)
+	defer release()
+	assert.NotNil(t, reader)
 }
 
 // =============================================================================
