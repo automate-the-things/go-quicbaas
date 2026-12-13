@@ -786,6 +786,11 @@ type Server struct {
 	// startDynamicSecrets runs beside the lease manager's own loop.
 	stopTenantLeaseReaper context.CancelFunc
 
+	// dynamicCredentialLeases checks a generated credential's lease on every
+	// credential:// read of it. Nil until startDynamicSecrets runs, and a
+	// dynamic credential read is refused while it is nil.
+	dynamicCredentialLeases service.DynamicCredentialLeaseValidator
+
 	// generatorRegistry holds the dynamic secrets credential generators.
 	// Nil until startDynamicSecrets runs.
 	generatorRegistry *credentials.GeneratorRegistry
