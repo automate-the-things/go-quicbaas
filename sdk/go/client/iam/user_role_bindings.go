@@ -138,20 +138,18 @@ func (c *userRoleBindingClient) mutate(ctx context.Context, op, method, tenantID
 }
 
 // decodeUserRoleBindings reads the List reply, typed or a map from REST/MCP.
+// Every server sends the binding list, empty when the user holds none, so a
+// reply without it (nil, an empty body, or an incompatible shape) is a
+// malformed reply and an error, never an empty inventory.
 func decodeUserRoleBindings(op string, resp interface{}) ([]RoleBinding, error) {
+	var bindings []RoleBinding
 	switch r := resp.(type) {
-	case nil:
-		return []RoleBinding{}, nil
 	case *userRoleBindingsResponse:
-		if r == nil || r.RoleBindings == nil {
-			return []RoleBinding{}, nil
+		if r != nil {
+			bindings = r.RoleBindings
 		}
-		return r.RoleBindings, nil
 	case userRoleBindingsResponse:
-		if r.RoleBindings == nil {
-			return []RoleBinding{}, nil
-		}
-		return r.RoleBindings, nil
+		bindings = r.RoleBindings
 	case map[string]interface{}:
 		raw, err := json.Marshal(r)
 		if err != nil {
@@ -161,10 +159,13 @@ func decodeUserRoleBindings(op string, resp interface{}) ([]RoleBinding, error) 
 		if err := json.Unmarshal(raw, &out); err != nil {
 			return nil, errors.NewInternal(op, "unexpected role bindings response")
 		}
-		if out.RoleBindings == nil {
-			return []RoleBinding{}, nil
-		}
-		return out.RoleBindings, nil
+		bindings = out.RoleBindings
+	case nil:
+	default:
+		return nil, errors.NewInternal(op, "unexpected role bindings response")
 	}
-	return nil, errors.NewInternal(op, "unexpected role bindings response")
+	if bindings == nil {
+		return nil, errors.NewInternal(op, "role bindings response carries no role_bindings list")
+	}
+	return bindings, nil
 }
