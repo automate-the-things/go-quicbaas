@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -812,9 +813,12 @@ func (c *restProtocolClient) UpdateConfig(ctx context.Context, config *CacheConf
 type grpcProtocolClient struct {
 	conn   *grpc.ClientConn
 	client proto.QuicBaaSClient
-	// soCreds authenticate the cache flush as the Security Officer, the one
-	// role that holds shared_state:manage.
-	soCreds credentials.PerRPCCredentials
+	// soConn and soClient flush the cache as the Security Officer, the one
+	// role that holds shared_state:manage. The flush has its own connection
+	// so each call carries one principal's bearer: conn installs the
+	// tenant's.
+	soConn   *grpc.ClientConn
+	soClient proto.QuicBaaSClient
 }
 
 func (c *grpcProtocolClient) Name() string { return "gRPC" }
@@ -836,17 +840,27 @@ func (c *grpcProtocolClient) Setup(t *testing.T, ctx context.Context) error {
 	}
 	c.conn = conn
 	c.client = proto.NewQuicBaaSClient(conn)
-	c.soCreds = helpers.SecurityOfficerGRPCCredentials(t)
+
+	soConn, err := helpers.SetupGRPCConnectionToEndpoint(t, ctx, endpoint,
+		grpc.WithPerRPCCredentials(helpers.SecurityOfficerGRPCCredentials(t)))
+	if err != nil {
+		c.conn.Close()
+		return &qberrors.WrappedMessageError{Message: "failed to connect to gRPC endpoint " + endpoint + " as the Security Officer", Cause: err}
+	}
+	c.soConn = soConn
+	c.soClient = proto.NewQuicBaaSClient(soConn)
 
 	// Probe to verify cache stats feature is available
 	_, err = c.client.GetCacheStats(ctx, &proto.GetCacheStatsRequest{})
 	if err != nil {
 		if isGRPCUnimplementedError(err) {
 			c.conn.Close()
+			c.soConn.Close()
 			return &qberrors.WrappedMessageError{Message: "cache stats feature not available", Cause: err}
 		}
 		// Other errors might be transient, still return them to skip
 		c.conn.Close()
+		c.soConn.Close()
 		return &qberrors.WrappedMessageError{Message: "cache stats probe failed", Cause: err}
 	}
 
@@ -854,10 +868,14 @@ func (c *grpcProtocolClient) Setup(t *testing.T, ctx context.Context) error {
 }
 
 func (c *grpcProtocolClient) Teardown(t *testing.T) error {
+	var errs []error
 	if c.conn != nil {
-		return c.conn.Close()
+		errs = append(errs, c.conn.Close())
 	}
-	return nil
+	if c.soConn != nil {
+		errs = append(errs, c.soConn.Close())
+	}
+	return errors.Join(errs...)
 }
 
 func (c *grpcProtocolClient) GetStats(ctx context.Context) (*CacheStatsResult, error) {
@@ -883,7 +901,7 @@ func (c *grpcProtocolClient) ClearCache(ctx context.Context, cacheType string) e
 	// Note: ClearCacheRequest has no fields in the current proto definition
 	// The cacheType parameter is ignored for proto-based clearing
 	_ = cacheType
-	_, err := c.client.ClearCache(ctx, req, grpc.PerRPCCredentials(c.soCreds))
+	_, err := c.soClient.ClearCache(ctx, req)
 	return err
 }
 
@@ -924,9 +942,12 @@ func (c *grpcProtocolClient) UpdateConfig(ctx context.Context, config *CacheConf
 type unixSocketProtocolClient struct {
 	conn   *grpc.ClientConn
 	client proto.QuicBaaSClient
-	// soCreds authenticate the cache flush as the Security Officer, the one
-	// role that holds shared_state:manage.
-	soCreds credentials.PerRPCCredentials
+	// soConn and soClient flush the cache as the Security Officer, the one
+	// role that holds shared_state:manage. The flush has its own connection
+	// so each call carries one principal's bearer: conn installs the
+	// tenant's.
+	soConn   *grpc.ClientConn
+	soClient proto.QuicBaaSClient
 }
 
 func (c *unixSocketProtocolClient) Name() string { return "UnixSocket" }
@@ -949,28 +970,40 @@ func (c *unixSocketProtocolClient) Setup(t *testing.T, ctx context.Context) erro
 	tlsCfg.ServerName = "localhost"
 
 	// Create gRPC connection over unix socket
-	conn, err := grpc.DialContext(ctx,
-		"unix://"+socketPath,
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
-		grpc.WithDefaultCallOptions(grpc.WaitForReady(true)),
-		grpc.WithPerRPCCredentials(helpers.TenantGRPCCredentials(t)),
-	)
+	dial := func(creds credentials.PerRPCCredentials) (*grpc.ClientConn, error) {
+		return grpc.DialContext(ctx,
+			"unix://"+socketPath,
+			grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+			grpc.WithDefaultCallOptions(grpc.WaitForReady(true)),
+			grpc.WithPerRPCCredentials(creds),
+		)
+	}
+	conn, err := dial(helpers.TenantGRPCCredentials(t))
 	if err != nil {
 		return &qberrors.WrappedMessageError{Message: "failed to connect to unix socket", Cause: err}
 	}
 	c.conn = conn
 	c.client = proto.NewQuicBaaSClient(conn)
-	c.soCreds = helpers.SecurityOfficerGRPCCredentials(t)
+
+	soConn, err := dial(helpers.SecurityOfficerGRPCCredentials(t))
+	if err != nil {
+		c.conn.Close()
+		return &qberrors.WrappedMessageError{Message: "failed to connect to unix socket as the Security Officer", Cause: err}
+	}
+	c.soConn = soConn
+	c.soClient = proto.NewQuicBaaSClient(soConn)
 
 	// Probe to verify cache stats feature is available
 	_, err = c.client.GetCacheStats(ctx, &proto.GetCacheStatsRequest{})
 	if err != nil {
 		if isGRPCUnimplementedError(err) {
 			c.conn.Close()
+			c.soConn.Close()
 			return &qberrors.WrappedMessageError{Message: "cache stats feature not available", Cause: err}
 		}
 		// Other errors might be transient, still return them to skip
 		c.conn.Close()
+		c.soConn.Close()
 		return &qberrors.WrappedMessageError{Message: "cache stats probe failed", Cause: err}
 	}
 
@@ -978,10 +1011,14 @@ func (c *unixSocketProtocolClient) Setup(t *testing.T, ctx context.Context) erro
 }
 
 func (c *unixSocketProtocolClient) Teardown(t *testing.T) error {
+	var errs []error
 	if c.conn != nil {
-		return c.conn.Close()
+		errs = append(errs, c.conn.Close())
 	}
-	return nil
+	if c.soConn != nil {
+		errs = append(errs, c.soConn.Close())
+	}
+	return errors.Join(errs...)
 }
 
 func (c *unixSocketProtocolClient) GetStats(ctx context.Context) (*CacheStatsResult, error) {
@@ -1006,7 +1043,7 @@ func (c *unixSocketProtocolClient) ClearCache(ctx context.Context, cacheType str
 	req := &proto.ClearCacheRequest{}
 	// Note: ClearCacheRequest has no fields in the current proto definition
 	_ = cacheType
-	_, err := c.client.ClearCache(ctx, req, grpc.PerRPCCredentials(c.soCreds))
+	_, err := c.soClient.ClearCache(ctx, req)
 	return err
 }
 
