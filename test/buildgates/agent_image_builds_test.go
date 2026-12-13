@@ -469,7 +469,7 @@ func TestAgentEntrypointsRegisterSerena(t *testing.T) {
 			t.Run(agent+"/"+c.name, func(t *testing.T) {
 				root := agentScratch(t)
 				fakes := map[string]string{
-					cli: fakeAgentCLI(cli),
+					cli:        fakeAgentCLI(cli),
 					"curl":     fakeAgentRegistry,
 					"hostname": `echo agent-host`,
 					"sleep":    fakeAgentSleep,
