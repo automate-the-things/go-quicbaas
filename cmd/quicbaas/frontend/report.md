@@ -18,6 +18,7 @@ vector/namespaces and objects.
 
 ## Counts
 
+These counts describe the original audit, before the Connection view shipped.
 Each count was taken with Serena `search_for_pattern` on
 `cmd/quicbaas/frontend/src` (multiline off) unless stated.
 
@@ -67,6 +68,9 @@ Where mine differ from the issue:
 capability-gating follow-ups (#2576) will use it.
 
 ## Routed views
+
+The table records the original audit. The later Connection route is documented
+under [Sidebar placeholders](#sidebar-placeholders).
 
 Counting method: the Grep tool on `src/views/MainApp.svelte` for
 `\{#if \|\{:else if ` lines with `routerStore.name ===`. The dispatch runs from
@@ -143,14 +147,22 @@ the Wails client. Sidebar ids map to routes through `routeToViewID`
 
 ## Sidebar placeholders
 
+The table records the remaining placeholder from the original audit.
+
 | Control (file:line) | SDK / path | Route | Registered | Status |
 |---|---|---|---|---|
 | Sidebar "Backup" `src/views/MainApp.svelte:271` → `ComingSoon` | none | backups exist at `routes.go:774-779` (`/api/v1/backups`) but no view calls them | — | ui-placeholder; follow-up row #2580 |
-| Sidebar "Connection" `src/views/MainApp.svelte:277` → `ComingSoon` | none | none (connection settings are client-local) | — | ui-placeholder; follow-up row #2581 (draft PR #2917) |
 
 Resolved: the sidebar "Nodes" entry (`src/views/MainApp.svelte:270`) is no
 longer a placeholder; it is now `NodesView` (#2685, row #2579), served (see
 [Routed views](#routed-views)).
+
+PR #3113 replaced the Connection placeholder with `ConnectionView`
+(`src/views/settings/ConnectionView.svelte`, route `#/connection`). The view
+shows REST and the page origin in a browser, or the in-process Wails transport
+with no network address on desktop. It reads the settings from the SDK client
+store without calling a server route. `test/e2e/connection_view.spec.ts`
+covers the browser settings and the sidebar entry.
 
 ## SDK calls
 
@@ -425,7 +437,7 @@ Each follow-up names its row.
 
 1. **Nodes view: replace the ComingSoon placeholder with a cluster-nodes view.** Caller: sidebar "Nodes" `src/views/MainApp.svelte:270`. Needs: a view over the served `/api/v1/cluster/nodes` routes (`routes.go:355-358`); capability gating is #2576. Row: done: #2579, fixed by #2685.
 2. **Backup view: replace the ComingSoon placeholder with a backups view.** Caller: sidebar "Backup" `src/views/MainApp.svelte:271`. Needs: a view and TS SDK methods over the served `/api/v1/backups` routes (`routes.go:774-779`). Row: #2580.
-3. **Connection view: replace the ComingSoon placeholder with a connection-settings view.** Caller: sidebar "Connection" `src/views/MainApp.svelte:277`. Needs: a client-side view over the SDK's transport/address settings; no server route. Row: #2581.
+3. **Connection view: enable editing of SDK transport and address.** PR #3113 shipped the read-only view and removed the placeholder. Editing remains open in #2581. The [issue plan](../../../docs/plans/2581.md) records the required transport decision and the missing go-qrdb v0.30.1-alpha hook for CORS before authentication on the unified listener.
 4. **Ceremony view: explain the pre-init state without a 503 round trip.** Caller: `CeremonyView.svelte:87`. Needs: nothing server-side; the 503 before `quicbaasd init` is by design. Record only. Row: record only (by design).
 5. **Deploy dialog: hide or explain Deploy when the transport is not Wails.** Caller: `DeployFleetNodeDialog.svelte:150`. Needs: a UI-side transport check (capability gating, #2576); no server route. Row: #2576.
 6. **Sessions: explain account rotation when the server has no rotation service.** Caller: `SessionDetail.svelte:173`. Needs: the view to show the 501 as "not configured" (capability gating, #2576). Row: #2576.
