@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	qkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -21,8 +22,9 @@ const storeKeyspace = "policy/"
 var (
 	// ErrNotFound is returned by Store.Get when no document is stored.
 	ErrNotFound = errors.New("policy: document not found")
-	// ErrStaleVersion refuses a Put whose version is lower than the stored one.
-	ErrStaleVersion = errors.New("policy: version is older than the stored document")
+	// ErrStaleVersion refuses a Put whose version is lower than the stored
+	// one, or that skips past the stored revision plus one.
+	ErrStaleVersion = errors.New("policy: version is not the next revision of the stored document")
 	// ErrNoResolver refuses a store without a tenant store resolver.
 	ErrNoResolver = errors.New("policy: no tenant store resolver")
 	// ErrNoEngine refuses a store without an engine.
@@ -103,6 +105,11 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 	if lerr != nil {
 		return fmt.Errorf("policy: stored %s/%s does not verify, so it is kept: %w", d.Kind, d.Name, lerr)
 	}
+	// A change carries the revision its editor read plus one, so an editor
+	// that read an older revision cannot replace a change it never saw by
+	// naming a higher number. The same revision with the same contents is a
+	// retry, or a re-signing (key rotation): its envelope replaces the stored
+	// one under the same compare-and-swap guard.
 	switch {
 	case d.Version < cur.doc.Version:
 		return fmt.Errorf("%w: %s/%s version %d, stored %d", ErrStaleVersion, d.Kind, d.Name, d.Version, cur.doc.Version)
@@ -111,10 +118,15 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 		if err != nil {
 			return err
 		}
-		if same {
+		if !same {
+			return fmt.Errorf("%w: %s/%s version %d already holds different contents", ErrStaleVersion, d.Kind, d.Name, d.Version)
+		}
+		if bytes.Equal(out, raw) {
 			return nil
 		}
-		return fmt.Errorf("%w: %s/%s version %d already holds different contents", ErrStaleVersion, d.Kind, d.Name, d.Version)
+	case cur.doc.Version == math.MaxUint64 || d.Version > cur.doc.Version+1:
+		return fmt.Errorf("%w: %s/%s version %d does not follow stored %d: a change carries the revision it read plus one",
+			ErrStaleVersion, d.Kind, d.Name, d.Version, cur.doc.Version)
 	}
 	swapped, err := atomicKV.CompareAndSwap(ctx, key, raw, out)
 	if err != nil {

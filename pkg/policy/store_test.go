@@ -3,6 +3,8 @@ package policy
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"sync"
@@ -334,6 +336,98 @@ func TestStoreEqualVersionOnlyForIdenticalContents(t *testing.T) {
 	got, err := s.Get(ctx, "acme", KindSpend, "cap")
 	if err != nil || !bytes.Equal(got.Document().Spec, v1.Spec) {
 		t.Fatalf("stored document = %+v, %v", got, err)
+	}
+}
+
+// TestStoreChangeCarriesTheRevisionItRead pins that an editor who read
+// revision 1 cannot replace an intervening revision 2 by writing 3: a change
+// must name the stored revision plus one.
+func TestStoreChangeCarriesTheRevisionItRead(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewStore(fixedResolver{kv: qrdbsdk.NewMemoryKVStore()}, newEngine(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := func(n uint64, spec string) SignedDocument {
+		d := doc(KindSpend, spec)
+		d.Version = n
+		return mustSign(t, d)
+	}
+	if err := s.Put(ctx, "acme", v(1, `{"max":1}`)); err != nil {
+		t.Fatalf("Put v1: %v", err)
+	}
+	if err := s.Put(ctx, "acme", v(2, `{"max":2}`)); err != nil {
+		t.Fatalf("Put v2 (read v1): %v", err)
+	}
+	// An editor that read v2 elsewhere cannot skip to v4.
+	if err := s.Put(ctx, "acme", v(4, `{"max":4}`)); !errors.Is(err, ErrStaleVersion) {
+		t.Fatalf("Put v4 over v2 = %v, want ErrStaleVersion", err)
+	}
+	if err := s.Put(ctx, "acme", v(3, `{"max":3}`)); err != nil {
+		t.Fatalf("Put v3 (read v2): %v", err)
+	}
+	got, err := s.Get(ctx, "acme", KindSpend, "cap")
+	if err != nil || got.Document().Version != 3 {
+		t.Fatalf("stored = %+v, %v; want v3", got, err)
+	}
+}
+
+// rotatingKeys signs with the key generation gen and verifies any
+// generation, as a tenant key does across a rotation.
+type rotatingKeys struct{ gen string }
+
+func (k rotatingKeys) Sign(_ context.Context, tenant string, payload []byte) (string, []byte, error) {
+	m := hmac.New(sha256.New, []byte(tenant+"/"+k.gen))
+	m.Write(payload)
+	return k.gen, m.Sum(nil), nil
+}
+
+func (rotatingKeys) Verify(_ context.Context, tenant, keyID string, payload, sig []byte) error {
+	m := hmac.New(sha256.New, []byte(tenant+"/"+keyID))
+	m.Write(payload)
+	if !hmac.Equal(m.Sum(nil), sig) {
+		return errors.New("mismatch")
+	}
+	return nil
+}
+
+// TestStoreReSignReplacesTheEnvelope pins key rotation: the same revision
+// with the same contents, signed by the new key, replaces the stored
+// envelope instead of reporting success and keeping the old signature.
+func TestStoreReSignReplacesTheEnvelope(t *testing.T) {
+	ctx := context.Background()
+	mem := qrdbsdk.NewMemoryKVStore()
+	engine, err := NewEngine(rotatingKeys{}, limitEval{KindSpend})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewStore(fixedResolver{kv: mem}, engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signAs := func(gen string) SignedDocument {
+		sd, err := Sign(ctx, rotatingKeys{gen: gen}, doc(KindSpend, `{"max":1}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sd
+	}
+	if err := s.Put(ctx, "acme", signAs("old")); err != nil {
+		t.Fatalf("Put signed by old: %v", err)
+	}
+	if err := s.Put(ctx, "acme", signAs("new")); err != nil {
+		t.Fatalf("Put re-signed by new: %v", err)
+	}
+	raw, err := mem.Get(ctx, storeKey(KindSpend, "cap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored SignedDocument
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.KeyID != "new" {
+		t.Fatalf("stored key ID = %q, want the re-signed envelope's", stored.KeyID)
 	}
 }
 
