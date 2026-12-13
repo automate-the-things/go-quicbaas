@@ -1,0 +1,94 @@
+# revert-red-main v1.3 (2026-11-13): a timeout-minutes on its job (ruling 580), so a hung run ends itself.
+# revert-red-main v1.2 (2026-11-08, Tenant Agent m2101 item 2): AGENT_DOMAIN
+# and AGENT_LOGIN are repository Actions variables, as in automerge v13; no
+# login or domain is written here.
+#
+# revert-red-main v1.1 (2026-10-26, xkey-android #67): REVERT_STEPS names
+# ci.yml v1.27's `make lint-gates` step, a deterministic lint stage, so a
+# main that goes red in the lint-gates job reverts like one red in `make lint`.
+#
+# revert-red-main v1 (ci-template v1.23; owner item 101 as approved, Company
+# Agent m650 item 3, 2026-10-18): "red on main reverts the merge and reopens
+# the PR". Source of truth: software/templates/github-actions/revert-red-main.yml
+# in the handbook. Copy to .github/workflows/revert-red-main.yml beside ci.yml.
+#
+# A PR merges on the PR tier (lint, build, unit test, race); main then runs
+# the full tier (ci-standard.md §8). When main's full tier goes red because
+# of a merge, this workflow:
+#   1. opens a PR `revert/<sha12>` that reverts the merge commit onto main's
+#      tip, as the repository's own agent (AGENT_TOKEN). Every change reaches
+#      main through a PR (sdlc.md §2): nothing is pushed to main and nothing
+#      is force-pushed. automerge.yml merges it when its PR tier is green;
+#   2. puts the change back up for its author, as a draft so automerge does
+#      not merge it again before it is fixed. A merged PR cannot be reopened
+#      on Gitea, so a directly merged PR #N comes back as a new draft PR
+#      `reland/N` from its recorded head, titled "WIP: Reland #N: <title>". A
+#      merge train closes the PRs it carries without merging them, so each
+#      carried PR is reopened itself, its branch restored at the head the
+#      train recorded and its title prefixed "WIP: ";
+#   3. reopens the issues the merged PR closed, and comments on every PR it
+#      touched with the failing run. Every PR it puts back up carries, as the
+#      first line of its body, and every issue it reopens carries, as a
+#      comment, one line naming the red run and the failed job (Tenant Agent
+#      m700 Q1), so nobody has to find out why it came back.
+#
+# It reverts only a failure it can pin on the merge; anything else is left to
+# the coordinator:
+#   - the run is a push to main (not schedule, dispatch or a PR) whose
+#     conclusion is failure, read again from the API by run id;
+#   - a job failed in a step named in REVERT_STEPS, the deterministic stages.
+#     security, deps-check and trivy can turn red on main with no merge at
+#     fault (a new advisory, a new upstream release), so they never revert;
+#     neither does a failure in a setup step (checkout, image build, reap);
+#   - no failed job's log carries an INFRA_MARKERS line (a runner, Docker,
+#     disk or OOM fault: devops.md §10's "red job, zero findings" is a rerun);
+#   - the parent commit's `CI / CI Gate (push)` is success, so main was green
+#     before this merge and the merge is the culprit;
+#   - the merge is not itself a revert (head branch revert/*), and main does
+#     not already carry a revert of it.
+# A cancelled run never reaches it (conclusion cancelled, not failure).
+#
+# Runs only from the base branch's definition (workflow_run), like
+# automerge.yml; it fetches refs and runs no PR code. Gitea only: the
+# GitHub uses the factory's revert-first pass (sdlc.md §2d).
+
+name: Revert Red Main
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: revert-red-main
+  cancel-in-progress: false
+
+jobs:
+  revert:
+    timeout-minutes: 10
+    name: Revert a merge that turned main red
+    if: >-
+      github.server_url != 'https://github.com' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Revert, reland, report
+        env:
+          BOT: ${{ secrets.AGENT_TOKEN }}
+          REPO_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          GIT_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          SERVER: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          RED_RUN: ${{ github.event.workflow_run.id }}
+          AGENT_LOGIN: ${{ vars.AGENT_LOGIN }}
+          AGENT_DOMAIN: ${{ vars.AGENT_DOMAIN }}
+          GATE_CONTEXT: 'CI / CI Gate (push)'
+          # CUSTOMIZE: the step names of the repo's deterministic stages, an
+          # extended regex over ci.yml's step names. Add the repo's CUSTOMIZE
+          # lint, build, unit, race and integration-class steps; never a
+          # security, deps-check, trivy or setup step.
+          REVERT_STEPS: '^(make lint-core( \(affected packages, v1\.86\.0\))?|make lint-gates|Assert every build tag selects code|make build|make test-sdk-ts test-frontend test-sdk-js|make coverage-shard|make coverage-merge \(the threshold\)|make \$\{\{ matrix\.pass \}\}|make integration-test \(integration image\)|No direct go-objstore import outside the storage seam)$'
