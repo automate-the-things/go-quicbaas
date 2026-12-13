@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	grpcclient "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -53,8 +53,8 @@ func TestGRPCExportKey(t *testing.T) {
 	wrappingKeyName := generateUniqueKeyName("grpc-wrapping-key")
 	wrappingKeyReq := &service.GenerateKeyRequest{
 		Name: wrappingKeyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			Exportable:         false,
 		},
 	}
@@ -68,8 +68,8 @@ func TestGRPCExportKey(t *testing.T) {
 	exportableKeyName := generateUniqueKeyName("grpc-exportable-key")
 	exportableKeyReq := &service.GenerateKeyRequest{
 		Name: exportableKeyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			Exportable:         true,
 		},
 	}
@@ -163,8 +163,8 @@ func TestGRPCUnwrapKey(t *testing.T) {
 	wrappingKeyName := generateUniqueKeyName("grpc-unwrap-wrapping-key")
 	wrappingKeyReq := &service.GenerateKeyRequest{
 		Name: wrappingKeyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 	}
 
@@ -177,8 +177,8 @@ func TestGRPCUnwrapKey(t *testing.T) {
 	exportableKeyName := generateUniqueKeyName("grpc-export-for-unwrap")
 	exportableKeyReq := &service.GenerateKeyRequest{
 		Name: exportableKeyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			Exportable:         true,
 		},
 	}
@@ -292,8 +292,8 @@ func TestGRPCSetKeySafety(t *testing.T) {
 	keyName := generateUniqueKeyName("grpc-safety-test")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 	}
 
@@ -365,8 +365,8 @@ func TestGRPCClearKeySafety(t *testing.T) {
 	keyName := generateUniqueKeyName("grpc-clear-safety")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 	}
 
@@ -424,8 +424,8 @@ func TestGRPCSafetyCheck(t *testing.T) {
 	keyName := generateUniqueKeyName("grpc-safety-check")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 	}
 
@@ -836,8 +836,8 @@ func TestRESTExportKey(t *testing.T) {
 	wrappingKeyName := generateUniqueKeyName("rest-wrapping-key")
 	wrappingKeyReq := &service.GenerateKeyRequest{
 		Name: wrappingKeyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: EncryptDecryptUsage(),
 	}
@@ -853,8 +853,8 @@ func TestRESTExportKey(t *testing.T) {
 	exportableKeyName := generateUniqueKeyName("rest-exportable-key")
 	exportableKeyReq := &service.GenerateKeyRequest{
 		Name: exportableKeyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 			Exportable:         true,
 		},
 		Usage: EncryptDecryptUsage(),
@@ -972,8 +972,8 @@ func TestRESTKeySafety(t *testing.T) {
 	keyName := generateUniqueKeyName("rest-safety-test")
 	genReq := &service.GenerateKeyRequest{
 		Name: keyName,
-		KeyAttributes: &kctypes.KeyAttributes{
-			SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 		},
 		Usage: EncryptDecryptUsage(),
 	}
