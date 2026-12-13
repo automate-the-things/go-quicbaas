@@ -1997,10 +1997,10 @@ func saveAndRestoreObjectGlobals(t *testing.T) func() {
 	origFactory := objectStorageClientFactory
 	origOutputFormat := objectOutputFormat
 	origTimeout := globalTimeout
-	origTLSEnabled := objectTLSEnabled
-	origTLSCert := objectTLSCert
-	origTLSKey := objectTLSKey
-	origTLSCA := objectTLSCA
+	origTLSEnabled := tlsEnabled
+	origTLSCert := tlsCert
+	origTLSKey := tlsKey
+	origTLSCA := tlsCA
 	origMaxRetries := objectMaxRetries
 	origRetryBackoff := objectRetryBackoff
 	origFile := objectFile
@@ -2031,10 +2031,10 @@ func saveAndRestoreObjectGlobals(t *testing.T) func() {
 		objectStorageClientFactory = origFactory
 		objectOutputFormat = origOutputFormat
 		globalTimeout = origTimeout
-		objectTLSEnabled = origTLSEnabled
-		objectTLSCert = origTLSCert
-		objectTLSKey = origTLSKey
-		objectTLSCA = origTLSCA
+		tlsEnabled = origTLSEnabled
+		tlsCert = origTLSCert
+		tlsKey = origTLSKey
+		tlsCA = origTLSCA
 		objectMaxRetries = origMaxRetries
 		objectRetryBackoff = origRetryBackoff
 		objectFile = origFile
@@ -2566,20 +2566,26 @@ func TestObjectStorage91_LifecycleGetCommand_RPCFailure(t *testing.T) {
 // =============================================================================
 
 func TestObjectStorage91_CreateGRPCClient_TLSRequired(t *testing.T) {
-	origTLSEnabled := objectTLSEnabled
+	origTLSCert := tlsCert
+	origTLSKey := tlsKey
+	origTLSCA := tlsCA
 	origAddress := address
 	origTimeout := globalTimeout
 	origMaxRetries := objectMaxRetries
 	origRetryBackoff := objectRetryBackoff
 	defer func() {
-		objectTLSEnabled = origTLSEnabled
+		tlsCert = origTLSCert
+		tlsKey = origTLSKey
+		tlsCA = origTLSCA
 		address = origAddress
 		globalTimeout = origTimeout
 		objectMaxRetries = origMaxRetries
 		objectRetryBackoff = origRetryBackoff
 	}()
 
-	objectTLSEnabled = false
+	tlsCert = ""
+	tlsKey = ""
+	tlsCA = ""
 	address = "127.0.0.1:1"
 	globalTimeout = 100 * time.Millisecond
 	objectMaxRetries = 0
