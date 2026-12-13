@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // recordingIntakePolicy records each intake question and answers err.
@@ -61,6 +63,36 @@ func TestIntakePolicy_DecidesBothDispatchPaths(t *testing.T) {
 	}
 	if pol.calls != 2 || pol.projectID != "proj-2" || pol.runner == nil || pol.task != nil {
 		t.Errorf("unbound job asked %+v", pol)
+	}
+}
+
+// TestIntakePolicy_UnboundJobRefusesAnotherTenant proves an unbound job start
+// naming a tenant other than the authenticated caller's is refused before the
+// project or the intake policy is consulted, so the answer never depends on
+// another tenant's private policy.
+func TestIntakePolicy_UnboundJobRefusesAnotherTenant(t *testing.T) {
+	svc := newTestService(t)
+	pol := &recordingIntakePolicy{}
+	svc.SetIntakePolicy(pol)
+	runner := &fakeRunner{name: "intake-policy-cross-tenant"}
+	registerJobRunnerForTest(t, runner)
+	// The orchestration context carries the request's tenant, as the REST
+	// handler stamps it; the authenticated caller is acme.
+	ctx := ContextWithTenant(tenantctx.WithTenant(context.Background(), "acme"), "victim")
+	err := svc.admitUnboundJob(ctx, &StartJobRequest{TenantID: "victim", ProjectID: "proj-v", Runner: runner.Name()})
+	var cross *tenantctx.CrossTenantError
+	if !errors.As(err, &cross) {
+		t.Fatalf("cross-tenant unbound job: %v, want a forbidden refusal", err)
+	}
+	if pol.calls != 0 {
+		t.Errorf("the intake policy was asked %d times for another tenant", pol.calls)
+	}
+	if err := svc.admitUnboundJob(tenantctx.WithTenant(context.Background(), "acme"),
+		&StartJobRequest{TenantID: "acme", ProjectID: "proj-a", Runner: runner.Name()}); err != nil {
+		t.Fatalf("own-tenant unbound job: %v", err)
+	}
+	if pol.calls != 1 || pol.tenantID != "acme" {
+		t.Errorf("own-tenant job asked %+v", pol)
 	}
 }
 

@@ -274,6 +274,12 @@ func (s *agentServiceImpl) admitUnboundJob(ctx context.Context, req *StartJobReq
 	if tenantID == "" {
 		return nil
 	}
+	// The request's tenant is the caller's to name only when it is the
+	// authenticated tenant: it is checked before the project or the policy is
+	// read, so a job start never consults another tenant's record or policy.
+	if err := authorizeCallerTarget(ctx, "orchestration.StartJob", tenantID); err != nil {
+		return err
+	}
 	runner, ok := LookupJobRunner(ResolveJobRunnerName(req.Runner))
 	if !ok {
 		return nil
