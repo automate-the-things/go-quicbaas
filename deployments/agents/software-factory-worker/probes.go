@@ -242,16 +242,22 @@ printf "%s\n" '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
 //
 // It runs the way a lane does: under the production boundary, with no network
 // and a fresh, empty HOME per language — so a server serena would otherwise
-// download into ~/.serena on first use fails here, and so does one the image's
-// global settings (the ls_path entries in serena's config template) do not
-// point at. The fixtures (testdata/serena: one module, one function, one
+// download into $SERENA_HOME on first use fails here, and so does one the
+// image's global settings (the ls_path entries in serena's config template) do
+// not point at. Serena's TypeScript installation, where it pins tsserver for an
+// untrusted project, must be under $SERENA_HOME before any language runs. The fixtures (testdata/serena: one module, one function, one
 // caller per language) arrive on stdin as a tar stream. Every language is
 // tried before the probe fails, so one run names every broken server.
 const serenaLanguageServersProbe = `fixtures="$(mktemp -d)"
 tar -xf - -C "$fixtures"
+ts_lib="$SERENA_HOME/language_servers/static/TypeScriptLanguageServer/ts-lsp/node_modules/typescript/lib"
+if [ -z "$SERENA_HOME" ] || [ ! -d "$ts_lib" ]; then
+	echo "serena's TypeScript installation is missing: $ts_lib is not a directory, so serena cannot pin tsserver for an untrusted project"; exit 1
+fi
 symbol_from() {
 	lang="$1" file="$2" symbol="$3" home="$(mktemp -d)"
 	project="$fixtures/$lang"
+	touch "$home/marker"
 	if ! HOME="$home" serena project create "$project" --language "$lang" > "$home/create.log" 2>&1; then
 		echo "serena could not create a $lang project:"; tail -n 20 "$home/create.log"; return 1
 	fi
@@ -261,8 +267,11 @@ symbol_from() {
 	if ! grep -qF -- "- $symbol at line" "$home/index.log"; then
 		echo "the $lang language server did not return $symbol from $file:"; tail -n 20 "$home/index.log"; return 1
 	fi
-	if [ -n "$(find "$home" -path '*/language_servers/*' -type f | head -n 1)" ]; then
+	if [ -n "$(find "$home" -path '*/language_servers/*' -type f -newer "$home/marker" | head -n 1)" ]; then
 		echo "serena downloaded a $lang language server into the empty HOME instead of using the baked-in one"; return 1
+	fi
+	if [ -n "$(find -L "$SERENA_HOME/language_servers" -type f -newer "$home/marker" | head -n 1)" ]; then
+		echo "serena downloaded a $lang language server into $SERENA_HOME instead of using the baked-in one"; return 1
 	fi
 	echo "$lang: $symbol"
 }

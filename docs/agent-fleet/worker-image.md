@@ -69,9 +69,11 @@ reads symbols but cannot load a crate's dependencies. bash-language-server lints
 through the image's pinned shellcheck, which it finds on the `PATH` (its
 `SHELLCHECK_PATH` default); set `SHELLCHECK_PATH=` to turn that off.
 
-**The settings are global, not per-HOME.** When `~/.serena/serena_config.yml`
-does not exist, serena generates it from a template it ships. That is the case
-for every lane, because each lane starts with an empty HOME. The build replaces
+**The settings are global, not per-HOME.** Serena keeps its files under
+`$SERENA_HOME`, which the image sets to `/home/agent/.serena` for every session.
+It does not follow `HOME`, which the spawn sets to `/tmp`. When
+`$SERENA_HOME/serena_config.yml` does not exist, serena generates it from a
+template it ships. That is the case for every lane. The build replaces
 the template's empty `ls_specific_settings: {}` with the block in
 `/etc/serena/ls_specific_settings.yml`, which sets the `ls_path` of each server
 serena would otherwise download. gopls, rust-analyzer and ruby-lsp need no entry
@@ -83,10 +85,21 @@ cases:
 
 To override a server for one project, set `ls_specific_settings` in that
 project's `.serena/project.yml`. For each language it names, the project's entry
-replaces the global one. A HOME that
-already has a `serena_config.yml` keeps it, because serena never regenerates an
-existing file. In that case, copy the block from
+replaces the global one. A
+`$SERENA_HOME` that already has a `serena_config.yml` keeps it, because serena
+never regenerates an existing file. In that case, copy the block from
 `/etc/serena/ls_specific_settings.yml` into that file.
+
+**Serena's TypeScript installation is under `$SERENA_HOME`.** Projects are
+untrusted by default. For an untrusted project, serena pins tsserver from its
+own TypeScript installation at
+`$SERENA_HOME/language_servers/static/TypeScriptLanguageServer/ts-lsp`, and
+refuses every call when that installation is missing. The build copies the
+pinned `typescript` and `typescript-language-server` there from serena's server
+prefix, and asks serena's own code for the directory name. It then has serena
+read a symbol from a TypeScript file in an untrusted project, as the agent
+user. The build fails if serena cannot start the TypeScript server from that
+path.
 
 The probe `serena reads every baked-in language by symbol, offline from an empty
 HOME` (`probes.go`) checks this end to end. It runs sandboxed with no network
