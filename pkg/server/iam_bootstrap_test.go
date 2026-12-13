@@ -390,7 +390,8 @@ func TestFirstBootBootstrap_AdminCertCarriesSystemTenantSPIFFESAN(t *testing.T) 
 	cert, err := x509.ParseCertificate(block.Bytes)
 	require.NoError(t, err)
 
-	// The certificate must carry a SPIFFE URI SAN in the configured trust domain.
+	// The certificate must carry the system tenant's SPIFFE URI SAN for the
+	// admin user, and its OU[0] names that tenant.
 	require.NotEmpty(t, cert.URIs,
 		"the init-issued admin certificate must carry a SPIFFE URI SAN; without one no tenant can be resolved at login")
 	var spiffeURI string
@@ -401,10 +402,11 @@ func TestFirstBootBootstrap_AdminCertCarriesSystemTenantSPIFFESAN(t *testing.T) 
 		}
 	}
 	require.NotEmpty(t, spiffeURI, "expected a spiffe:// URI SAN, got %v", cert.URIs)
-	assert.Contains(t, spiffeURI, trustDomain,
-		"the SAN must be scoped to the configured trust domain")
-	assert.Contains(t, spiffeURI, qrdbsdk.SystemTenantID,
+	assert.Equal(t, "spiffe://"+qrdbsdk.SystemTenantID+"/user/admin", spiffeURI,
 		"the admin lives in the system tenant, so the SAN must name it")
+	require.NotEmpty(t, cert.Subject.OrganizationalUnit, "the admin certificate must carry an OU")
+	assert.Equal(t, qrdbsdk.SystemTenantID, cert.Subject.OrganizationalUnit[0],
+		"OU[0] must name the admin's tenant")
 
 	// The contract that actually matters: resolution with NO home-realm
 	// resolver — a freshly initialized node — must yield the system tenant.

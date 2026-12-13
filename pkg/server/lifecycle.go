@@ -878,6 +878,11 @@ func (s *Server) bindCAToXKMSService() {
 		trustDomain = s.config.IAM.SPIFFETrustDomain
 	}
 	x.SetCA(newTenantBoundXKMSCA(pc, trustDomain))
+	// The signing service stamps the caller's tenant SPIFFE SAN only when it
+	// knows the cluster trust domain.
+	if trustDomain != "" {
+		x.SetSPIFFETrustDomain(trustDomain)
+	}
 }
 
 // issueTLSCertFromExternalCA configures TLS using the externally injected CA.
