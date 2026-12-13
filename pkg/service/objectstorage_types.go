@@ -217,6 +217,10 @@ type DeleteObjectResponse struct {
 
 	// Timestamp is the deletion timestamp (Unix nanoseconds).
 	Timestamp int64
+
+	// Permanent reports that every backend copy was removed along with the
+	// catalog entry. It is false when a backend copy could not be deleted.
+	Permanent bool
 }
 
 // HeadObjectRequest contains parameters for retrieving object metadata.

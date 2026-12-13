@@ -1064,6 +1064,7 @@ func convertSvcDeleteObjectResponse(r *service.DeleteObjectResponse) *objclient.
 		Success:   r.Success,
 		Size:      r.Size,
 		Timestamp: r.Timestamp,
+		Permanent: r.Permanent,
 	}
 }
 

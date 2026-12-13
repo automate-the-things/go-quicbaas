@@ -803,6 +803,7 @@ func (r *ToolRegistry) executeObjectDelete(ctx context.Context, args map[string]
 		"success":   resp.Success,
 		"size":      resp.Size,
 		"timestamp": resp.Timestamp,
+		"permanent": resp.Permanent,
 	})
 }
 

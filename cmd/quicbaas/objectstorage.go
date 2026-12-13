@@ -70,6 +70,9 @@ var (
 	// Migrate/Replicate flags.
 	objectDestBackend  string
 	objectDeleteSource bool
+
+	// objectDeletePermanent is object delete's --permanent.
+	objectDeletePermanent bool
 	objectSync         bool
 
 	// Archive flags.
@@ -193,7 +196,7 @@ Examples:
 
 // runObjectPutCommand executes the put command.
 func runObjectPutCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	// Read object data from file or stdin.
 	var data []byte
@@ -278,7 +281,7 @@ Examples:
 
 // runObjectGetCommand executes the get command.
 func runObjectGetCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	client, err := objectSDKClientFactory()
 	if err != nil {
@@ -324,18 +327,31 @@ func newObjectDeleteCommand() *cobra.Command {
 		Long: `Delete an object from the distributed object storage system.
 
 Examples:
-  # Delete an object
-  quicbaas object delete mybucket/mykey`,
+  # Permanently delete an object
+  quicbaas object delete mybucket/mykey --permanent
+
+The server keeps no soft-deleted copy, so a delete without --permanent is
+refused before anything is deleted.`,
 		Args: cobra.ExactArgs(1),
 		RunE: runObjectDeleteCommand,
 	}
 
+	cmd.Flags().BoolVar(&objectDeletePermanent, "permanent", false, "Permanently delete (the server supports no soft delete)")
+
 	return cmd
 }
 
+// errObjectSoftDeleteUnsupported refuses a delete without --permanent: the
+// server removes every copy and keeps no recoverable one.
+var errObjectSoftDeleteUnsupported = errors.New(errors.ErrInvalidInput, "object delete",
+	"soft delete is not supported: the server removes every copy of the object; pass --permanent to delete it")
+
 // runObjectDeleteCommand executes the delete command.
 func runObjectDeleteCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
+	if !objectDeletePermanent {
+		return errObjectSoftDeleteUnsupported
+	}
 
 	client, err := objectSDKClientFactory()
 	if err != nil {
@@ -346,8 +362,9 @@ func runObjectDeleteCommand(cmd *cobra.Command, args []string) error {
 	defer cancel()
 
 	req := &objectstorage.DeleteObjectRequest{
-		Key:      key,
-		TenantID: globalTenantID,
+		Key:       key,
+		TenantID:  globalTenantID,
+		Permanent: true,
 	}
 
 	resp, err := client.DeleteObject(ctx, req)
@@ -379,7 +396,7 @@ Examples:
 
 // runObjectHeadCommand executes the head command.
 func runObjectHeadCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	client, err := objectSDKClientFactory()
 	if err != nil {
@@ -409,20 +426,24 @@ func runObjectHeadCommand(cmd *cobra.Command, args []string) error {
 // newObjectListCommand creates the list command.
 func newObjectListCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "list",
+		Use:   "list [bucket]",
 		Short: "List objects",
-		Long: `List the caller's tenant's objects with optional prefix filtering and pagination.
+		Long: `List the caller's tenant's objects, or those of one bucket, with optional
+prefix filtering and pagination.
 
 Examples:
   # List all objects
   quicbaas object list
 
   # List the objects of one bucket
-  quicbaas object list --prefix mybucket/
+  quicbaas object list mybucket
+
+  # List the objects of one bucket under a prefix
+  quicbaas object list mybucket --prefix images/
 
   # List with pagination
-  quicbaas object list --limit 50`,
-		Args: cobra.NoArgs,
+  quicbaas object list mybucket --limit 50`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: runObjectListCommand,
 	}
 
@@ -444,8 +465,13 @@ func runObjectListCommand(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
+	bucket := ""
+	if len(args) == 1 {
+		bucket = args[0]
+	}
+
 	req := &objectstorage.ListObjectsRequest{
-		Prefix:      objectPrefix,
+		Prefix:      objectListPrefix(bucket, objectPrefix),
 		TenantID:    globalTenantID,
 		Limit:       int(objectLimit),
 		Cursor:      objectCursor,

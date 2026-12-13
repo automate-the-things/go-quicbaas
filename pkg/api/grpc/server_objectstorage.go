@@ -128,6 +128,9 @@ func (s *objectStorageServer) GetObject(ctx context.Context, req *pb.GetObjectRe
 		Tags:        resp.Tags,
 		Found:       true,
 		TenantId:    resp.TenantID,
+		CreatedAt:   unixNanoTimestamp(resp.CreatedAt),
+		ModifiedAt:  unixNanoTimestamp(resp.ModifiedAt),
+		Backend:     resp.Backend,
 	}, nil
 }
 
@@ -159,6 +162,7 @@ func (s *objectStorageServer) DeleteObject(ctx context.Context, req *pb.DeleteOb
 		Key:       resp.Key,
 		Deleted:   resp.Success,
 		DeletedAt: timestamppb.New(time.Unix(0, resp.Timestamp)),
+		Permanent: resp.Permanent,
 	}, nil
 }
 
@@ -197,6 +201,9 @@ func (s *objectStorageServer) HeadObject(ctx context.Context, req *pb.HeadObject
 		Tags:        resp.Tags,
 		Status:      stringToObjectStatus(resp.Status),
 		TenantId:    resp.TenantID,
+		Backend:     resp.Backend,
+		// The wire type is int32; a replica count never approaches its range.
+		ReplicaCount: int32(resp.ReplicaCount), //nolint:gosec // bounded by the replication factor
 	}, nil
 }
 

@@ -696,10 +696,12 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	size := entry.Size
 
 	// Delete from all backends
+	permanent := true
 	allLocations := entry.GetAllLocations()
 	for _, loc := range allLocations {
 		backend, err := s.backendMgr.GetBackend(loc.Store)
 		if err != nil {
+			permanent = false
 			s.logger.WithFields(map[string]interface{}{
 				"key":   req.Key,
 				"store": loc.Store,
@@ -709,6 +711,7 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 		}
 
 		if err := backend.DeleteWithContext(ctx, loc.ObjectRef); err != nil {
+			permanent = false
 			s.logger.WithFields(map[string]interface{}{
 				"key":   req.Key,
 				"store": loc.Store,
@@ -740,6 +743,7 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 		Success:   true,
 		Size:      size,
 		Timestamp: time.Now().UnixNano(),
+		Permanent: permanent,
 	}, nil
 }
 
