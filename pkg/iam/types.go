@@ -115,6 +115,13 @@ type TenantSelfRegistration struct {
 	// LeaseUntil is when a held State lapses, so a holder that died does not
 	// pin the registration for ever.
 	LeaseUntil time.Time `json:"lease_until,omitzero"`
+	// ID names this one registration. It is random, written at begin and
+	// never changed, so a claim, finish or cleanup bound to it is refused by
+	// a later registration that reuses the tenant ID.
+	ID string `json:"id,omitempty"`
+	// RegistrantID is the pending account begin created for this
+	// registration. Cleanup removes no tenant that holds any other account.
+	RegistrantID uint64 `json:"registrant_id,omitempty"`
 }
 
 // The states of TenantSelfRegistration.State.

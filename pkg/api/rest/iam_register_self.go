@@ -194,6 +194,11 @@ type registrationSession struct {
 	// userID is the pending account begin created for the ceremony to enrol.
 	userID uint64
 
+	// registrationID names this registration on its tenant's record, so a
+	// claim or cleanup made for it never acts on a later registration that
+	// reused the tenant ID.
+	registrationID string
+
 	// reaper discards the tenant and account when the session expires
 	// unfinished; a finish that takes the session stops it.
 	reaper *time.Timer
@@ -812,22 +817,17 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		h.server.handleServiceError(w, r, iam.MarkReplayUnsafe(err))
 		return
 	}
-	// The account is active, which the sweep's discard keeps, so a failed
-	// re-read removes it directly: this finish holds the registration claim
-	// and the record is not yet cleared, so the account and tenant are this
-	// ceremony's own. It moves its own claim to discarding first, so a finish
-	// whose claim was taken over removes nothing. removeRegistration runs on
-	// a live context.
-	createdUser, ok := reread(func() {
-		fence, err := claimRegistration(ctx, tenantMgr, sess.tenantID, iam.SelfRegistrationDiscarding, sess.claimHolder)
-		if err == nil {
-			err = removeRegistration(ctx, tenantMgr, identityStore, sess, fence)
-		}
-		if err != nil {
-			h.server.logger.WithError(err).Error("iam.self_registration: discarding an incomplete registration failed")
-		}
-	})
-	if !ok {
+	// The account is active. A failed re-read does not show the tenant is
+	// safe to remove, so nothing is deleted: the registrant is told to retry
+	// sign-in, and the sweep, finding the recorded registrant active under a
+	// registration record not yet cleared, clears the record (the activation
+	// is reconciled from the store, not from this read).
+	createdUser, err := identityStore.GetUser(ctx, sess.tenantID, sess.userID)
+	if err != nil || createdUser == nil {
+		h.server.logger.WithError(err).Error("iam.self_registration: re-read after activation failed; the account is kept")
+		w.Header().Set("Retry-After", "1")
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
+			NewIAMAPIError(ErrInternalError, "registration completed but the account could not be read back; sign in to continue"))
 		return
 	}
 	// The account is active now, so a failed record write is not a reason to
@@ -1243,13 +1243,14 @@ func (h *IAMHandler) provisionRegistration(ctx context.Context, tenants iam.Tena
 	// barrier path is assigned internally by Phase 2.5b. The tenant carries
 	// the broker's record of the unfinished registration, so a restart that
 	// loses the session still finds the tenant to discard at its expiry.
+	sess.registrationID = newRegistrationClaimHolder()
 	if _, err := tenants.CreateTenant(ctx, iam.CreateTenantOptions{
 		ID:   sess.tenantID,
 		Name: sess.tenantName,
 		Settings: &iam.TenantSettings{
 			DisplayName: sess.tenantName,
 		},
-		SelfRegistration: &iam.TenantSelfRegistration{Expires: sess.expiresAt},
+		SelfRegistration: &iam.TenantSelfRegistration{Expires: sess.expiresAt, ID: sess.registrationID},
 	}); err != nil {
 		return err
 	}
@@ -1271,6 +1272,19 @@ func (h *IAMHandler) provisionRegistration(ctx context.Context, tenants iam.Tena
 		return err
 	}
 	sess.userID = user.ID
+
+	// The tenant record names the account this registration created, so
+	// cleanup removes no tenant that holds any other account. It fails
+	// closed: a registration whose account is not recorded is discarded.
+	recorder, ok := tenants.(iam.SelfRegistrationFencer)
+	if !ok {
+		h.discardRegistration(ctx, sess)
+		return &iam.SelfRegistrationClaimError{TenantID: sess.tenantID, Reason: iam.SelfRegistrationClaimUnsupported}
+	}
+	if err := recorder.RecordSelfRegistrant(context.WithoutCancel(ctx), sess.tenantID, sess.registrationID, sess.userID); err != nil {
+		h.discardRegistration(ctx, sess)
+		return err
+	}
 
 	// Grant roles: Admin@<their-tenant> always, plus the configured
 	// default_role. They are granted HERE, before the ceremony opens, because
@@ -1336,7 +1350,12 @@ func (h *IAMHandler) discardRegistrationTenant(ctx context.Context, tenants iam.
 	}
 	// The session's own holder, so a finish that claimed the registration
 	// moves its claim to discarding rather than being refused by itself.
-	return discardUnfinishedTenant(ctx, tenants, store, sess.tenantID, sess.claimHolder)
+	return discardUnfinishedTenant(ctx, tenants, store, unfinishedRegistration{
+		tenantID:       sess.tenantID,
+		registrationID: sess.registrationID,
+		registrantID:   sess.userID,
+		holder:         sess.claimHolder,
+	})
 }
 
 // removeRegistration deletes the registration's account and tenant, and

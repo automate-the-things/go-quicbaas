@@ -45,7 +45,7 @@ func TestRegistrationFence_StaleFinisherAfterTakeoverNeitherFinishesNorDeletes(t
 
 	// Claiming the registration back for its own discard is refused while
 	// the cleanup's lease is live, so it removes nothing either.
-	err = discardUnfinishedTenant(ctx, svc.tenants, svc.store, claimRaceTenant, "finish-A")
+	err = discardUnfinishedTenant(ctx, svc.tenants, svc.store, unfinishedRegistration{tenantID: claimRaceTenant, holder: "finish-A"})
 	var held *SelfRegistrationClaimHeldError
 	require.True(t, errors.As(err, &held), "the stale finisher's cleanup must see the registration held, got %v", err)
 	assert.Equal(t, []string{claimRaceTenant}, tenantIDs(t, handler), "the stale finisher deletes no tenant")

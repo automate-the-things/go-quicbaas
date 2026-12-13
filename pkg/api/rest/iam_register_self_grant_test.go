@@ -270,27 +270,26 @@ func TestRegisterSelfFinish_RereadFailureRefusesRegistration(t *testing.T) {
 
 			fault.mu.Lock()
 			fired := fault.fired
-			cleanupErrs := append([]error(nil), fault.cleanupCtxErrs...)
 			fault.mu.Unlock()
-			require.True(t, fired, "the post-grant re-read must be reached")
+			require.True(t, fired, "the post-activation re-read must be reached")
 
-			require.Equal(t, http.StatusInternalServerError, w.Code, "finish body: %s", w.Body.String())
-			assert.Contains(t, w.Body.String(), "registration could not read back the registered account")
-			assert.Empty(t, w.Header().Values("Set-Cookie"), "a refused registration must set no session cookie")
+			// A failed read is not proof the tenant is safe to remove: the
+			// finish answers a retryable error and deletes nothing.
+			require.Equal(t, http.StatusServiceUnavailable, w.Code, "finish body: %s", w.Body.String())
+			assert.NotEmpty(t, w.Header().Get("Retry-After"))
+			assert.Empty(t, w.Header().Values("Set-Cookie"), "an unread account must set no session cookie")
 
 			var body map[string]any
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-			assert.NotContains(t, body, "access_token", "a refused registration must mint no token")
-			assert.NotContains(t, body, "refresh_token", "a refused registration must mint no token")
+			assert.NotContains(t, body, "access_token", "an unread account must mint no token")
+			assert.NotContains(t, body, "refresh_token", "an unread account must mint no token")
 
-			_, err := svc.store.GetUserByEmail(context.Background(), tc.slug, tc.email)
-			assert.True(t, iam.IsUserNotFound(err),
-				"the account must be deleted when it cannot be read back, got %v", err)
-
-			require.NotEmpty(t, cleanupErrs, "the account cleanup must run")
-			for i, cerr := range cleanupErrs {
-				assert.NoError(t, cerr, "cleanup write %d must run on a live context", i)
-			}
+			user, err := svc.store.GetUserByEmail(context.Background(), tc.slug, tc.email)
+			require.NoError(t, err, "the activated account must be kept when it cannot be read back")
+			assert.Equal(t, iam.LifecycleActive, user.Lifecycle)
+			tenant, err := svc.tenants.GetTenant(context.Background(), tc.slug)
+			require.NoError(t, err, "the tenant must be kept")
+			assert.NotNil(t, tenant.SelfRegistration, "the record stays for the sweep to reconcile")
 		})
 	}
 }

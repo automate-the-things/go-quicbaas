@@ -128,7 +128,12 @@ func (s *registrationSweeper) settle(ctx context.Context, tenant *iam.Tenant) er
 		s.arm(ctx, tenant.ID, wait)
 		return nil
 	}
-	err := discardUnfinishedTenant(ctx, s.tenants, s.store, tenant.ID, "")
+	// The discard is bound to the registration whose expiry was just read, so
+	// a later registration that reused the tenant ID is never claimed.
+	err := discardUnfinishedTenant(ctx, s.tenants, s.store, unfinishedRegistration{
+		tenantID:       tenant.ID,
+		registrationID: tenant.SelfRegistration.ID,
+	})
 	var held *SelfRegistrationClaimHeldError
 	if errors.As(err, &held) {
 		// A finish or cleanup elsewhere holds the registration. Settle it
@@ -276,15 +281,16 @@ func newRegistrationClaimHolder() string {
 // claimRegistration takes the claim on the tenant's unfinished registration
 // through the tenant manager. A manager that cannot take it fails closed with
 // an "unsupported" claim error.
-func claimRegistration(ctx context.Context, tenants iam.TenantManager, tenantID, state, holder string) (iam.SelfRegistrationFence, error) {
+func claimRegistration(ctx context.Context, tenants iam.TenantManager, tenantID, registrationID, state, holder string) (iam.SelfRegistrationFence, error) {
 	claimer, ok := tenants.(iam.SelfRegistrationClaimer)
 	if !ok {
 		return iam.SelfRegistrationFence{}, &iam.SelfRegistrationClaimError{TenantID: tenantID, Reason: iam.SelfRegistrationClaimUnsupported}
 	}
 	tenant, err := claimer.ClaimSelfRegistration(context.WithoutCancel(ctx), tenantID, iam.SelfRegistrationClaim{
-		State:  state,
-		Holder: holder,
-		Lease:  registrationClaimLease,
+		State:          state,
+		Holder:         holder,
+		Lease:          registrationClaimLease,
+		RegistrationID: registrationID,
 	})
 	if err != nil {
 		return iam.SelfRegistrationFence{}, err
@@ -328,7 +334,7 @@ func registrationClaimLost(err error) bool {
 // nothing for this finish to discard. Any other error is a failure to claim.
 func (h *IAMHandler) claimRegistrationForFinish(ctx context.Context, tenants iam.TenantManager, sess *registrationSession) (refused bool, err error) {
 	sess.claimHolder = newRegistrationClaimHolder()
-	sess.claimFence, err = claimRegistration(ctx, tenants, sess.tenantID, iam.SelfRegistrationFinishing, sess.claimHolder)
+	sess.claimFence, err = claimRegistration(ctx, tenants, sess.tenantID, sess.registrationID, iam.SelfRegistrationFinishing, sess.claimHolder)
 	var claimErr *iam.SelfRegistrationClaimError
 	if errors.As(err, &claimErr) &&
 		(claimErr.Reason == iam.SelfRegistrationClaimFinished || claimErr.Reason == iam.SelfRegistrationClaimHeld) {
@@ -337,25 +343,43 @@ func (h *IAMHandler) claimRegistrationForFinish(ctx context.Context, tenants iam
 	return false, err
 }
 
+// unfinishedRegistration names the registration a cleanup removes.
+type unfinishedRegistration struct {
+	tenantID string
+	// registrationID binds the cleanup to one registration; empty matches
+	// whichever registration the record carries.
+	registrationID string
+	// registrantID is the account the caller's session created, used when
+	// the record names none (begin failed before recording it); zero when
+	// the caller has no session.
+	registrantID uint64
+	// holder names the cleanup's claim; empty takes a fresh one.
+	holder string
+}
+
 // discardUnfinishedTenant deletes an expired registration's account and
 // tenant, after verifying the tenant is the registration's own: the tenant's
-// record says self-registration created it, and it holds nothing but the
-// registrant's still-pending account. A tenant holding anything more is
-// reported and kept.
+// record says self-registration created it, and it holds no account but the
+// registrant the record names, still pending. A tenant holding any other
+// account, or any application, is reported and kept. A registrant that is
+// already active means the finish activated it but did not clear the record:
+// the record is cleared and nothing is deleted.
 //
-// It first claims the registration as discarding, under holder (a fresh one
-// when empty). The claim is a conditional write on the tenant record that a
-// finish on any node also takes before its ceremony, and it is what makes the
-// user check and the delete below one decision across nodes: a finish that
-// holds the claim is not deleted from under it, and a finish that comes later
-// is refused. A registration already finished is left alone; one held by a
-// live claim elsewhere is reported with *SelfRegistrationClaimHeldError; and a
-// store that cannot take the claim deletes nothing.
-func discardUnfinishedTenant(ctx context.Context, tenants iam.TenantManager, store *iam.IdentityStore, tenantID, holder string) error {
+// It first claims the registration as discarding, under reg.holder (a fresh
+// one when empty). The claim is a conditional write on the tenant record that
+// a finish on any node also takes before its ceremony, and it is what makes
+// the user check and the delete below one decision across nodes: a finish
+// that holds the claim is not deleted from under it, and a finish that comes
+// later is refused. A registration already finished, or replaced by another,
+// is left alone; one held by a live claim elsewhere is reported with
+// *SelfRegistrationClaimHeldError; and a store that cannot take the claim
+// deletes nothing.
+func discardUnfinishedTenant(ctx context.Context, tenants iam.TenantManager, store *iam.IdentityStore, reg unfinishedRegistration) error {
+	tenantID, holder := reg.tenantID, reg.holder
 	if holder == "" {
 		holder = newRegistrationClaimHolder()
 	}
-	fence, err := claimRegistration(ctx, tenants, tenantID, iam.SelfRegistrationDiscarding, holder)
+	fence, err := claimRegistration(ctx, tenants, tenantID, reg.registrationID, iam.SelfRegistrationDiscarding, holder)
 	if err != nil {
 		var claimErr *iam.SelfRegistrationClaimError
 		if errors.As(err, &claimErr) {
@@ -368,7 +392,11 @@ func discardUnfinishedTenant(ctx context.Context, tenants iam.TenantManager, sto
 		}
 		return err
 	}
-	sess := &registrationSession{tenantID: tenantID}
+	registrant := fence.RegistrantID
+	if registrant == 0 {
+		registrant = reg.registrantID
+	}
+	sess := &registrationSession{tenantID: tenantID, registrationID: fence.RegistrationID}
 	// A server without an identity store created no account to keep or
 	// remove; only the tenant is discarded.
 	if store != nil {
@@ -381,11 +409,31 @@ func discardUnfinishedTenant(ctx context.Context, tenants iam.TenantManager, sto
 		case len(users) > 1:
 			return &SelfRegistrationTenantInUseError{TenantID: tenantID}
 		case len(users) == 1:
-			if users[0].Lifecycle != iam.LifecyclePending {
+			if registrant == 0 || users[0].ID != registrant {
 				return &SelfRegistrationTenantInUseError{TenantID: tenantID}
+			}
+			if users[0].Lifecycle != iam.LifecyclePending {
+				return reconcileFinishedRegistration(ctx, tenants, tenantID, fence.RegistrationID, holder)
 			}
 			sess.userID = users[0].ID
 		}
 	}
-	return removeRegistration(ctx, tenants, store, sess, fence)
+	err = removeRegistration(ctx, tenants, store, sess, fence)
+	var holds *iam.SelfRegistrationTenantHoldsDataError
+	if errors.As(err, &holds) {
+		return &SelfRegistrationTenantInUseError{TenantID: tenantID}
+	}
+	return err
+}
+
+// reconcileFinishedRegistration clears the record of a registration whose
+// registrant the store shows active: the finish activated it and failed
+// before clearing the record. The cleanup's own claim is moved to finishing,
+// so the clear is fenced like a finish's.
+func reconcileFinishedRegistration(ctx context.Context, tenants iam.TenantManager, tenantID, registrationID, holder string) error {
+	fence, err := claimRegistration(ctx, tenants, tenantID, registrationID, iam.SelfRegistrationFinishing, holder)
+	if err != nil {
+		return err
+	}
+	return finishRegistration(ctx, tenants, &registrationSession{tenantID: tenantID, registrationID: registrationID, claimFence: fence})
 }
