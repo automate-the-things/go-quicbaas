@@ -18,7 +18,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -899,6 +901,19 @@ func (s *inMemoryServiceAccountStore) InsertServiceAccount(ctx context.Context, 
 	return nil
 }
 
+// cloneServiceAccount copies an account with its own scopes, metadata and
+// expiry, so a mutate callback that fails leaves the stored record untouched.
+func cloneServiceAccount(a *ServiceAccount) ServiceAccount {
+	out := *a
+	out.Scopes = slices.Clone(a.Scopes)
+	out.Metadata = maps.Clone(a.Metadata)
+	if a.ExpiresAt != nil {
+		exp := *a.ExpiresAt
+		out.ExpiresAt = &exp
+	}
+	return out
+}
+
 // UpdateServiceAccount runs mutate on a copy of the stored account and stores
 // the copy, all under the write lock.
 func (s *inMemoryServiceAccountStore) UpdateServiceAccount(
@@ -921,7 +936,7 @@ func (s *inMemoryServiceAccountStore) UpdateServiceAccount(
 		return nil, &ServiceAccountNotFoundError{AccountID: accountID}
 	}
 
-	updated := *current
+	updated := cloneServiceAccount(current)
 	if err := mutate(&updated); err != nil {
 		return nil, err
 	}
