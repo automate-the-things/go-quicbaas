@@ -1187,7 +1187,6 @@ func (s *secretsService) SetRotationPolicy(ctx context.Context, req *SetRotation
 	}, nil
 }
 
-
 // secretsConditionalStorer is the optional compare-and-store half of the
 // secrets manager: a store that lands only while the secret's current
 // version is the one the caller read (secrets.Manager).
