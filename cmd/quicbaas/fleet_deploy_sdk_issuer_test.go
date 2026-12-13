@@ -399,10 +399,12 @@ func serviceLeafPEMForTest(t *testing.T, tenant string) []byte {
 	require.NoError(t, err)
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "leaf"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		URIs:         []*url.URL{{Scheme: "spiffe", Host: "quicbaas.test", Path: "/tenant/" + tenant + "/svc/leaf"}},
+		// The CA stamps the tenant into the subject OU, as enrollment
+		// reads it there and the issuer refuses a leaf without it.
+		Subject:   pkix.Name{CommonName: "leaf", OrganizationalUnit: []string{tenant}},
+		NotBefore: time.Now().Add(-time.Hour),
+		NotAfter:  time.Now().Add(time.Hour),
+		URIs:      []*url.URL{{Scheme: "spiffe", Host: "quicbaas.test", Path: "/tenant/" + tenant + "/svc/leaf"}},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
 	require.NoError(t, err)
