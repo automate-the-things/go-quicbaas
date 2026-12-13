@@ -1,23 +1,25 @@
 /**
  * ConnectionView.test.ts
  *
- * Verifies that ConnectionView renders its page header and, read-only, the
- * transport and address of the daemon serving the page, lists the
- * browser-stub transports as disabled, and offers no way to switch daemons.
- * Also checks that the 'connection' view is reachable through navigation and
- * the hash router.
+ * Exercises browser and desktop connection settings and their hash route.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 
 import ConnectionView from '../src/views/settings/ConnectionView.svelte';
-import { setConnected } from '../src/stores/connection.svelte.ts';
+import { resetSDKClient } from '../src/stores/sdkClient.ts';
+import { setConnected, setDisconnected } from '../src/stores/connection.svelte.ts';
 import { navigate } from '../src/stores/navigation.svelte.ts';
 import { routerStore } from '../src/stores/router.svelte.ts';
 
 beforeEach(() => {
   setConnected(window.location.origin, 'rest');
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  resetSDKClient();
 });
 
 describe('ConnectionView', () => {
@@ -35,14 +37,45 @@ describe('ConnectionView', () => {
     expect(screen.getByTestId('connection-address').textContent).toBe(window.location.origin);
   });
 
-  it('is read-only: no address input, no Apply and no Reset, and shows the page origin', () => {
-    const { container } = render(ConnectionView);
-    expect(container.querySelector('#connection-address')).toBeNull();
-    expect(container.querySelector('input')).toBeNull();
-    expect(container.querySelector('form')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /reset/i })).toBeNull();
-    expect(screen.getByTestId('connection-address').textContent).toBe(window.location.origin);
+  it('validates a browser address before switching', async () => {
+    render(ConnectionView);
+    const address = screen.getByRole('textbox', { name: 'Daemon address' });
+    await fireEvent.input(address, { target: { value: 'https://user:secret@daemon.example/' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/HTTP or HTTPS origin/);
+    expect(screen.getByTestId('connection-address')).toHaveTextContent(window.location.origin);
+  });
+
+  it('changes the desktop daemon address and transport through Wails', async () => {
+    const connect = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('go', { main: { ConnectionBinding: { Connect: connect } } });
+    resetSDKClient();
+    setDisconnected();
+
+    render(ConnectionView);
+    await fireEvent.change(screen.getByRole('combobox', { name: 'Transport' }), {
+      target: { value: 'grpc' },
+    });
+    await fireEvent.input(screen.getByRole('textbox', { name: 'Daemon address' }), {
+      target: { value: 'daemon.example:9443' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    await waitFor(() => expect(screen.getByTestId('connection-transport')).toHaveTextContent('grpc'));
+    expect(screen.getByTestId('connection-address')).toHaveTextContent('daemon.example:9443');
+    expect(connect).toHaveBeenCalledWith('daemon.example:9443', 'grpc', '');
+
+    await fireEvent.change(screen.getByRole('combobox', { name: 'Transport' }), {
+      target: { value: 'rest' },
+    });
+    await fireEvent.input(screen.getByRole('textbox', { name: 'Daemon address' }), {
+      target: { value: 'https://other-daemon.example:9443' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    await waitFor(() => expect(screen.getByTestId('connection-transport')).toHaveTextContent('rest'));
+    expect(screen.getByTestId('connection-address')).toHaveTextContent('https://other-daemon.example:9443');
+    expect(connect).toHaveBeenLastCalledWith('https://other-daemon.example:9443', 'rest', '');
   });
 
   it('lists grpc-web as a disabled option', () => {
