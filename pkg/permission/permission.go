@@ -483,6 +483,15 @@ type contribution struct {
 	// asks for — "declare the scope you mean, even when it is
 	// PermissionScopeSelf".
 	scope scope
+
+	// securityOfficerOnly marks a permission only an identity holding the
+	// system tenant's Security Officer role may exercise. A role placement
+	// is not enough to keep it there: on a standard-posture installation
+	// first boot seeds the system Owner with every registered permission, so
+	// the effective authorization decision enforces the rule
+	// (SecurityOfficerOnly). A marked entry declares the Security Officer
+	// as its only role.
+	securityOfficerOnly bool
 }
 
 // contributions is the single source of truth for everything QuicBaaS adds to
@@ -672,7 +681,7 @@ var contributions = []contribution{
 	// so only a system-tenant identity exercises it, and held by the Security
 	// Officer alone: it is security governance of the platform, not a
 	// tenant's administration, and it touches no key material.
-	{permission: SharedStateManage, roles: []string{qrdbsdk.PermissionRoleSO}, duty: dutyGovernance, scope: scopeCross},
+	{permission: SharedStateManage, roles: []string{qrdbsdk.PermissionRoleSO}, duty: dutyGovernance, scope: scopeCross, securityOfficerOnly: true},
 	{
 		// agent_accounts:materialize releases a pooled login's plaintext
 		// credential envelope. Admin alone among the built-ins, by the same
@@ -821,6 +830,19 @@ func All() []qrdbsdk.Permission {
 		perms = append(perms, c.permission)
 	}
 	return perms
+}
+
+// SecurityOfficerOnly reports whether p may be exercised only by an identity
+// that holds the system tenant's Security Officer role, whatever other role
+// carries it. Holding the permission through any other role, the system
+// Owner's every-permission grant included, does not authorize it.
+func SecurityOfficerOnly(p qrdbsdk.Permission) bool {
+	for _, c := range contributions {
+		if c.permission == p {
+			return c.securityOfficerOnly
+		}
+	}
+	return false
 }
 
 // Register adds every QuicBaaS-contributed permission to qrdb's process-global

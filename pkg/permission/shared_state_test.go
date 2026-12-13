@@ -58,3 +58,20 @@ func TestSharedState_PermissionIsCrossTenantAndTheSecurityOfficersAlone(t *testi
 	require.NoError(t, err)
 	assert.Equal(t, qrdbsdk.PermissionScopeCross, got)
 }
+
+// Placement alone does not keep shared_state:manage with the Security
+// Officer: first boot seeds the standard-posture system Owner with every
+// registered permission. SecurityOfficerOnly names the permissions the
+// authorization decision reserves for the Security Officer role.
+func TestSecurityOfficerOnly_NamesSharedStateManageAlone(t *testing.T) {
+	assert.True(t, SecurityOfficerOnly(SharedStateManage))
+	for _, p := range []qrdbsdk.Permission{WorkerImageRefresh, AuditDelete, "kv:put", "admin:capabilities"} {
+		assert.Falsef(t, SecurityOfficerOnly(p), "%s is not reserved for the Security Officer", p)
+	}
+	for _, c := range contributions {
+		if c.securityOfficerOnly {
+			assert.Equalf(t, []string{qrdbsdk.PermissionRoleSO}, c.roles,
+				"%s is reserved for the Security Officer, so no other role may be placed on it", c.permission)
+		}
+	}
+}
