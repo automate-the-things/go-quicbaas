@@ -459,13 +459,12 @@ func (s *dynamicSecretsHandler) ListRoles(ctx context.Context, req *ListCredenti
 		if req.Prefix != "" && !strings.HasPrefix(role.Name, req.Prefix) {
 			return nil
 		}
+		// The durable record is the role as it is now: another node may
+		// have deleted and recreated it with a different policy, so the
+		// scanned record is returned and replaces the cached copy.
 		key := roleCacheKey(ctx, role.Name)
 		s.mu.Lock()
-		if cached, ok := s.credentialRoles[key]; ok {
-			role = cached
-		} else {
-			s.credentialRoles[key] = role
-		}
+		s.credentialRoles[key] = role
 		s.mu.Unlock()
 		roles = append(roles, role)
 		return nil
@@ -610,7 +609,7 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 	// between the mint and the end of this call leaves that record, and the
 	// mint-cleanup retry revokes the material it names unless the issuance
 	// completed.
-	reservedID, pendingKey, err := s.reserveMint(ctx, role.GeneratorType)
+	reservedID, pendingKey, pendingRaw, err := s.reserveMint(ctx, role.GeneratorType)
 	if err != nil {
 		s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
 		return nil, err
@@ -623,7 +622,7 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 	}
 	if credential.CredentialID != reservedID {
 		// The generator minted under its own ID: the record follows it.
-		pendingKey, err = s.moveReservedMint(ctx, role.GeneratorType, credential, pendingKey)
+		pendingKey, pendingRaw, err = s.moveReservedMint(ctx, role.GeneratorType, credential, pendingKey, pendingRaw)
 		if err != nil {
 			s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
 			s.cleanupMinted(ctx, generator, role.GeneratorType, credential)
@@ -677,13 +676,19 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 		return nil, err
 	}
 
-	// The issuance is complete: the lease and the credential record govern
-	// the material now. A record left by a failed delete is dropped by the
-	// retry, which finds the credential record and revokes nothing.
-	if err := s.store.Delete(ctx, pendingKey); err != nil {
-		s.logger.WithFields(map[string]interface{}{
-			"credential_id": credential.CredentialID,
-		}).WithError(err).Warn("Issuance record of a completed credential could not be deleted")
+	// The issuance completes only by winning its record from pending: a
+	// mint cleanup that claimed it first is revoking the material, so the
+	// issuance fails and its lease and credential record go too. A record
+	// left by a failed delete is completed, and the retry only drops it.
+	if err := s.completeIssuance(ctx, pendingKey, pendingRaw); err != nil {
+		s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
+		if derr := s.store.Delete(ctx, CredentialPrefix+credential.CredentialID); derr != nil {
+			s.logger.WithFields(map[string]interface{}{
+				"credential_id": credential.CredentialID,
+			}).WithError(derr).Warn("Credential record of a claimed issuance could not be deleted")
+		}
+		s.discardMinted(ctx, generator, credential, credLease.LeaseID)
+		return nil, api.NewOperationFailedError("complete issuance", err)
 	}
 
 	s.metrics.credentialsGenerated.With(role.GeneratorType, "success").Inc()
@@ -897,12 +902,23 @@ func (s *dynamicSecretsHandler) destroyExpiredCredential(ctx context.Context, l 
 		// manager): nothing to tear down.
 		return nil
 	}
-	// The reaper is a trusted background caller: a lease with no tenant is
-	// the system's, and the generator is told so explicitly.
-	if tenantID := l.Metadata[leaseMetaTenantID]; tenantID != "" {
-		ctx = tenantctx.WithTenant(ctx, tenantID)
-	} else if _, ok := tenantctx.Lookup(ctx); !ok {
+	// The reaper found and claimed the lease in the namespace bound to ctx,
+	// and that namespace is the one the credential is torn down in: the
+	// lease's own tenant field never rebinds it. A lease whose recorded
+	// tenant is not the scanned one is refused and left for an operator,
+	// as RetryMintCleanups leaves a cleanup record naming another tenant.
+	// A pass with no tenant is the system namespace, which the generator is
+	// told explicitly.
+	scanned, bound := tenantctx.Lookup(ctx)
+	if !bound {
 		ctx = tenantctx.WithSystem(ctx)
+	}
+	if mintScopeTenant(l.Metadata[leaseMetaTenantID]) != mintScopeTenant(scanned) {
+		return &tenantctx.CrossTenantError{
+			Operation:    "dynamic secrets expiry",
+			CallerTenant: scanned,
+			TargetTenant: l.Metadata[leaseMetaTenantID],
+		}
 	}
 	return s.destroyLeasedCredential(ctx, l.LeaseID)
 }
@@ -954,6 +970,76 @@ type mintCleanup struct {
 	// credential record shows that it did, and only after pendingMintGrace.
 	Pending    bool      `json:"pending,omitempty"`
 	ReservedAt time.Time `json:"reserved_at,omitempty"`
+
+	// Completed marks an issuance that won the record from pending: its
+	// lease and credential record govern the material, and the record is
+	// only left over. A cleanup that wins it from pending writes Pending
+	// false instead, and only then revokes the material, so an issuer and
+	// the cleanup never both act on one mint.
+	Completed bool `json:"completed,omitempty"`
+}
+
+// errIssuanceClaimed is returned by GenerateCredential when the mint-cleanup
+// retry claimed the issuance record before the issuer completed it: the
+// cleanup revokes the material, so the issuance fails.
+var errIssuanceClaimed = stderrors.New("dynamic secrets: the issuance was claimed by mint cleanup before it completed")
+
+// issuanceSwapper is the compare-and-swap the issuer and the mint cleanup
+// compete through for an issuance record.
+type issuanceSwapper interface {
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+}
+
+// swapIssuance moves the issuance record at key from the bytes from to next.
+// It reports false when the record no longer holds from.
+func (s *dynamicSecretsHandler) swapIssuance(ctx context.Context, key string, from []byte, next *mintCleanup) (bool, error) {
+	cas, ok := s.store.(issuanceSwapper)
+	if !ok {
+		return false, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "dynamicSecretsHandler.swapIssuance",
+			Err:  stderrors.New("dynamic secrets store offers no compare-and-swap"),
+		}
+	}
+	data, err := json.Marshal(next)
+	if err != nil {
+		return false, api.NewMarshalError(err)
+	}
+	swapped, err := cas.CompareAndSwap(ctx, key, from, data)
+	if err != nil {
+		return false, api.NewStorageOperationError("dynamicSecretsHandler.swapIssuance", "swap issuance record", err)
+	}
+	return swapped, nil
+}
+
+// completeIssuance moves the issuer's pending record to completed. It fails
+// with errIssuanceClaimed when the cleanup claimed the record first; a record
+// another node already marked completed (the cleanup found the credential
+// record) is the issuer's win too.
+func (s *dynamicSecretsHandler) completeIssuance(ctx context.Context, key string, pending []byte) error {
+	task := &mintCleanup{}
+	if err := json.Unmarshal(pending, task); err != nil {
+		return api.NewMarshalError(err)
+	}
+	done := *task
+	done.Pending = false
+	done.Completed = true
+	swapped, err := s.swapIssuance(ctx, key, pending, &done)
+	if err != nil {
+		return err
+	}
+	if !swapped {
+		current, gerr := s.store.Get(ctx, key)
+		now := &mintCleanup{}
+		if gerr != nil || current == nil || json.Unmarshal(current, now) != nil || !now.Completed {
+			return errIssuanceClaimed
+		}
+	}
+	if err := s.store.Delete(ctx, key); err != nil {
+		s.logger.WithFields(map[string]interface{}{"key": key}).WithError(err).
+			Warn("Issuance record of a completed credential could not be deleted")
+	}
+	return nil
 }
 
 // defaultPendingMintGrace is the pendingMintGrace of a handler: far longer
@@ -971,26 +1057,26 @@ func mintScopeTenant(tenantID string) string {
 
 // reserveMint reserves a credential ID and writes the issuance record naming
 // it, before anything is minted. Nothing is minted when the write fails.
-func (s *dynamicSecretsHandler) reserveMint(ctx context.Context, generatorType string) (string, string, error) {
+func (s *dynamicSecretsHandler) reserveMint(ctx context.Context, generatorType string) (string, string, []byte, error) {
 	raw := make([]byte, 16)
 	if _, err := rand.Read(raw); err != nil {
-		return "", "", &errors.QBError{
+		return "", "", nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "dynamicSecretsHandler.reserveMint",
 			Err:  fmt.Errorf("credential id: %w", err),
 		}
 	}
 	id := hex.EncodeToString(raw)
-	key, err := s.writeIssuanceRecord(ctx, generatorType, &credentials.Credential{CredentialID: id, Type: generatorType})
+	key, raw, err := s.writeIssuanceRecord(ctx, generatorType, &credentials.Credential{CredentialID: id, Type: generatorType})
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
-	return id, key, nil
+	return id, key, raw, nil
 }
 
 // writeIssuanceRecord writes the pending issuance record of credential, with
 // its secret data left out, and returns its key.
-func (s *dynamicSecretsHandler) writeIssuanceRecord(ctx context.Context, generatorType string, credential *credentials.Credential) (string, error) {
+func (s *dynamicSecretsHandler) writeIssuanceRecord(ctx context.Context, generatorType string, credential *credentials.Credential) (string, []byte, error) {
 	record := *credential
 	record.Data = nil
 	task := &mintCleanup{
@@ -1004,26 +1090,26 @@ func (s *dynamicSecretsHandler) writeIssuanceRecord(ctx context.Context, generat
 	}
 	data, err := json.Marshal(task)
 	if err != nil {
-		return "", api.NewMarshalError(err)
+		return "", nil, api.NewMarshalError(err)
 	}
 	key := MintCleanupPrefix + credential.CredentialID
 	if err := s.store.Put(ctx, key, data); err != nil {
-		return "", api.NewStorageOperationError("dynamicSecretsHandler.reserveMint", "write issuance record", err)
+		return "", nil, api.NewStorageOperationError("dynamicSecretsHandler.reserveMint", "write issuance record", err)
 	}
-	return key, nil
+	return key, data, nil
 }
 
 // moveReservedMint moves the issuance record to the ID a generator minted
 // under when it did not use the reserved one.
-func (s *dynamicSecretsHandler) moveReservedMint(ctx context.Context, generatorType string, credential *credentials.Credential, reservedKey string) (string, error) {
-	key, err := s.writeIssuanceRecord(ctx, generatorType, credential)
+func (s *dynamicSecretsHandler) moveReservedMint(ctx context.Context, generatorType string, credential *credentials.Credential, reservedKey string, reserved []byte) (string, []byte, error) {
+	key, raw, err := s.writeIssuanceRecord(ctx, generatorType, credential)
 	if err != nil {
-		return reservedKey, err
+		return reservedKey, reserved, err
 	}
 	if err := s.store.Delete(ctx, reservedKey); err != nil {
 		s.logger.WithError(err).Warn("Unused issuance record could not be deleted")
 	}
-	return key, nil
+	return key, raw, nil
 }
 
 // abandonReservedMint revokes whatever a failed Generate may have minted
@@ -1111,6 +1197,7 @@ func (s *dynamicSecretsHandler) RetryMintCleanups(ctx context.Context) (int, err
 	scanTenant := mintScopeTenant(scanned)
 	type scannedTask struct {
 		key  string
+		raw  []byte
 		task *mintCleanup
 	}
 	var tasks []scannedTask
@@ -1128,7 +1215,7 @@ func (s *dynamicSecretsHandler) RetryMintCleanups(ctx context.Context) (int, err
 			}).Warn("Skipping a minted credential cleanup record that does not match its key or tenant")
 			return nil
 		}
-		tasks = append(tasks, scannedTask{key: MintCleanupPrefix + credentialID, task: task})
+		tasks = append(tasks, scannedTask{key: MintCleanupPrefix + credentialID, raw: append([]byte(nil), value...), task: task})
 		return nil
 	})
 	if err != nil {
@@ -1138,7 +1225,12 @@ func (s *dynamicSecretsHandler) RetryMintCleanups(ctx context.Context) (int, err
 	settled := 0
 	var errs []error
 	for _, st := range tasks {
-		done, err := s.retryMintCleanup(ctx, st.key, st.task)
+		// A cancelled pass (the worker stopping) takes no further record.
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
+		done, err := s.retryMintCleanup(ctx, st.key, st.raw, st.task)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("credential %s: %w", st.task.Credential.CredentialID, err))
 			continue
@@ -1152,12 +1244,24 @@ func (s *dynamicSecretsHandler) RetryMintCleanups(ctx context.Context) (int, err
 
 // retryMintCleanup revokes one recorded credential, in the tenant it was
 // minted in, and deletes its record once the revoke succeeded.
-func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string, task *mintCleanup) (bool, error) {
+func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string, raw []byte, task *mintCleanup) (bool, error) {
 	// The scan's context, tenant and all, is kept: the record is settled in
 	// the namespace it was found in.
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mintCleanupTimeout)
+	cctx, cancel := context.WithTimeout(ctx, mintCleanupTimeout)
 	defer cancel()
 
+	if task.Completed {
+		// The issuance won its record: only the record is left over. The
+		// issuer deletes it itself; one it left is dropped once well past
+		// the grace, so an issuer still reading it back finds it.
+		if time.Since(task.ReservedAt) < 2*s.pendingMintGrace {
+			return false, nil
+		}
+		if err := s.store.Delete(cctx, key); err != nil {
+			return false, api.NewStorageOperationError("dynamicSecretsHandler.retryMintCleanup", "delete issuance record", err)
+		}
+		return true, nil
+	}
 	if task.Pending {
 		if time.Since(task.ReservedAt) < s.pendingMintGrace {
 			// An issuance may still be in flight.
@@ -1167,12 +1271,27 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 		if err != nil {
 			return false, err
 		}
+		// The cleanup acts only on a record it wins from pending, the
+		// same record the issuer must win to complete: an issuance that
+		// recorded its credential is completed for it, and any other is
+		// claimed, so the issuer fails rather than return material the
+		// cleanup revokes.
+		next := *task
+		next.Pending = false
+		next.Completed = record != nil
+		swapped, err := s.swapIssuance(cctx, key, raw, &next)
+		if err != nil {
+			return false, err
+		}
+		if !swapped {
+			// The issuer settled the record first; the next scan sees
+			// what it left.
+			return false, nil
+		}
 		if record != nil {
-			// The issuance completed and its lease governs the material:
-			// only the record is left over.
-			if err := s.store.Delete(cctx, key); err != nil {
-				return false, api.NewStorageOperationError("dynamicSecretsHandler.retryMintCleanup", "delete issuance record", err)
-			}
+			// The issuance recorded its credential and its lease governs
+			// the material: the record is completed for it, and left for
+			// the issuer, or a later pass, to drop.
 			return true, nil
 		}
 	}
@@ -1213,6 +1332,10 @@ func ReapTenantLeases(ctx context.Context, lm lease.LeaseManager, tenants []stri
 	revoked := 0
 	var errs []error
 	for _, tenantID := range tenants {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
 		if tenantID == "" {
 			continue
 		}
@@ -1244,6 +1367,11 @@ func RetryTenantMintCleanups(ctx context.Context, r MintCleanupRetrier, tenants 
 	settled := 0
 	var errs []error
 	for _, tenantID := range tenants {
+		// A cancelled pass (the worker stopping) starts no further tenant.
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
 		tctx := ctx
 		if tenantID != "" {
 			tctx = tenantctx.WithTenant(ctx, tenantID)

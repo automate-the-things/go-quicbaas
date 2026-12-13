@@ -280,3 +280,212 @@ func TestDynamicSecrets_ConcurrentRoleCreateHasOneWinner(t *testing.T) {
 		require.Equal(t, ttls[winner], got.Role.MaxTTL)
 	}
 }
+
+// stallingPrefixKV blocks the first write to a key under prefix until
+// released, then lets it through: an issuer that is slow at that step.
+type stallingPrefixKV struct {
+	interfaces.KVStore
+	prefix  string
+	skip    int // writes under prefix let through before the stall
+	seen    int
+	mu      sync.Mutex
+	once    sync.Once
+	stalled chan struct{}
+	release chan struct{}
+}
+
+func newStallingPrefixKV(inner interfaces.KVStore, prefix string) *stallingPrefixKV {
+	return &stallingPrefixKV{KVStore: inner, prefix: prefix, stalled: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (k *stallingPrefixKV) stall(key string) {
+	if !strings.HasPrefix(key, k.prefix) {
+		return
+	}
+	k.mu.Lock()
+	k.seen++
+	skipped := k.seen <= k.skip
+	k.mu.Unlock()
+	if skipped {
+		return
+	}
+	first := false
+	k.once.Do(func() { first = true })
+	if first {
+		close(k.stalled)
+		<-k.release
+	}
+}
+
+func (k *stallingPrefixKV) Put(ctx context.Context, key string, value []byte) error {
+	k.stall(key)
+	return k.KVStore.Put(ctx, key, value)
+}
+
+func (k *stallingPrefixKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	k.stall(key)
+	return k.KVStore.(issuanceSwapper).CompareAndSwap(ctx, key, expected, next)
+}
+
+func (k *stallingPrefixKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	k.stall(key)
+	return k.KVStore.(roleCreator).PutIfAbsent(ctx, key, value)
+}
+
+func (k *stallingPrefixKV) waitStalled(t *testing.T) {
+	t.Helper()
+	select {
+	case <-k.stalled:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("no write under %s was reached", k.prefix)
+	}
+}
+
+func mintedNames(f *materialFixture) []string {
+	f.stores.mu.Lock()
+	defer f.stores.mu.Unlock()
+	var minted []string
+	for name := range f.stores.data[""] {
+		minted = append(minted, name)
+	}
+	return minted
+}
+
+// A cleanup that claims the issuance record of a slow issuer revokes its
+// material, and the issuer, losing the record, fails rather than return a
+// lease over material that is gone; its lease and credential record go too.
+func TestDynamicSecrets_SlowIssuerLosesToTheCleanupClaim(t *testing.T) {
+	inner := newDSStore()
+	slow := newStallingPrefixKV(inner, CredentialPrefix)
+	f := newMaterialFixtureOver(t, slow)
+	bg := context.Background()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.svc.GenerateCredential(bg, &GenerateCredentialRequest{RoleName: "app-token"})
+		done <- err
+	}()
+	slow.waitStalled(t)
+	minted := mintedNames(f)
+	require.Len(t, minted, 1)
+
+	cleaner := f.secondNodeOver(t, inner)
+	cleaner.pendingMintGrace = 0
+	settled, err := cleaner.RetryMintCleanups(bg)
+	require.NoError(t, err)
+	require.Equal(t, 1, settled)
+	require.False(t, f.stores.has("", minted[0]), "the claimed mint was not revoked")
+
+	close(slow.release)
+	err = <-done
+	require.Error(t, err, "the issuer returned success over revoked material")
+	require.ErrorIs(t, err, errIssuanceClaimed)
+
+	credentialID := strings.TrimPrefix(minted[0], credstore.ReferenceName(""))
+	record, err := f.svc.loadCredential(bg, credentialID)
+	require.NoError(t, err)
+	require.Nil(t, record, "the losing issuer left its credential record")
+	leases, err := f.svc.ListLeases(bg, &ListLeasesRequest{})
+	require.NoError(t, err)
+	require.Empty(t, leases.Leases, "the losing issuer left an active lease")
+}
+
+// An issuer that recorded its credential before the cleanup reached its
+// record wins: the cleanup marks the issuance completed and revokes nothing,
+// and the issuer returns material that is still there.
+func TestDynamicSecrets_CleanupLeavesAnIssuanceThatRecordedItsCredential(t *testing.T) {
+	inner := newDSStore()
+	gate := newStallingPrefixKV(inner, MintCleanupPrefix)
+	// The reservation is the first write under the prefix: it goes
+	// through, and the completion stalls.
+	gate.skip = 1
+	f := newMaterialFixtureOver(t, gate)
+	bg := context.Background()
+
+	done := make(chan *GenerateCredentialResponse, 1)
+	errs := make(chan error, 1)
+	go func() {
+		resp, err := f.svc.GenerateCredential(bg, &GenerateCredentialRequest{RoleName: "app-token"})
+		errs <- err
+		done <- resp
+	}()
+	gate.waitStalled(t)
+
+	cleaner := f.secondNodeOver(t, inner)
+	cleaner.pendingMintGrace = 0
+	_, err := cleaner.RetryMintCleanups(bg)
+	require.NoError(t, err)
+	minted := mintedNames(f)
+	require.Len(t, minted, 1)
+	require.True(t, f.stores.has("", minted[0]), "the cleanup revoked an issuance that recorded its credential")
+
+	close(gate.release)
+	require.NoError(t, <-errs)
+	resp := <-done
+	require.True(t, f.stores.has("", credstore.ReferenceName(resp.Credential.CredentialID)))
+	require.NoError(t, f.svc.ValidateCredentialLease(tenantctx.WithSystem(bg), resp.Credential.CredentialID))
+}
+
+// A cancelled cleanup pass takes no record: the worker stopping never starts
+// a revoke against a store shutdown is about to close.
+func TestRetryMintCleanups_CancelledPassTakesNoRecord(t *testing.T) {
+	f := newMaterialFixture(t)
+	bg := context.Background()
+	st, err := f.stores.storeFor(bg)
+	require.NoError(t, err)
+	require.NoError(t, st.Put(bg, credstore.ReferenceName("cred-c"), []byte("v")))
+	data, err := json.Marshal(&mintCleanup{GeneratorType: credstore.GeneratorType, Credential: &credentials.Credential{CredentialID: "cred-c"}})
+	require.NoError(t, err)
+	require.NoError(t, f.kv.Put(bg, MintCleanupPrefix+"cred-c", data))
+
+	cancelled, cancel := context.WithCancel(bg)
+	cancel()
+	settled, err := f.svc.RetryMintCleanups(cancelled)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, settled)
+	settled, err = RetryTenantMintCleanups(cancelled, f.svc, []string{"tenant-a"})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, settled)
+	require.True(t, f.stores.has("", credstore.ReferenceName("cred-c")), "a cancelled pass revoked material")
+	_, err = f.kv.Get(bg, MintCleanupPrefix+"cred-c")
+	require.NoError(t, err, "a cancelled pass dropped a record")
+}
+
+// ListRoles serves the role as it is stored now: a role another node
+// deleted and recreated with another policy is listed with the new one, and
+// the node's cache follows.
+func TestDynamicSecrets_ListRolesServesARoleRecreatedElsewhere(t *testing.T) {
+	f := newMaterialFixture(t)
+	bg := context.Background()
+	other := f.secondNode(t)
+
+	listed, err := f.svc.ListRoles(bg, &ListCredentialRolesRequest{})
+	require.NoError(t, err)
+	require.NotEmpty(t, listed.Roles)
+	var before time.Duration
+	for _, r := range listed.Roles {
+		if r.Name == "app-token" {
+			before = r.MaxTTL
+		}
+	}
+	require.NotZero(t, before)
+
+	_, err = other.DeleteRole(bg, &DeleteCredentialRoleRequest{Name: "app-token"})
+	require.NoError(t, err)
+	recreated := before + time.Hour
+	_, err = other.CreateRole(bg, &CreateCredentialRoleRequest{
+		Name: "app-token", GeneratorType: credstore.GeneratorType, DefaultTTL: time.Minute, MaxTTL: recreated,
+	})
+	require.NoError(t, err)
+
+	listed, err = f.svc.ListRoles(bg, &ListCredentialRolesRequest{})
+	require.NoError(t, err)
+	found := false
+	for _, r := range listed.Roles {
+		if r.Name == "app-token" {
+			found = true
+			require.Equal(t, recreated, r.MaxTTL, "ListRoles served the role's obsolete policy")
+		}
+	}
+	require.True(t, found)
+}

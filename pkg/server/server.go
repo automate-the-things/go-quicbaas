@@ -784,7 +784,7 @@ type Server struct {
 
 	// stopTenantLeaseReaper stops the per-tenant lease expiry pass that
 	// startDynamicSecrets runs beside the lease manager's own loop.
-	stopTenantLeaseReaper context.CancelFunc
+	stopTenantLeaseReaper func()
 
 	// dynamicCredentialLeases checks a generated credential's lease on every
 	// credential:// read of it. Nil until startDynamicSecrets runs, and a

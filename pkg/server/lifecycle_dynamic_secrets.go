@@ -108,8 +108,7 @@ func (s *Server) startDynamicSecrets() error {
 	// tenant-less boot retry in NewDynamicSecretsHandler cannot see; it also
 	// runs once when the loop starts.
 	retrier, _ := handler.(service.MintCleanupRetrier)
-	reaperCtx, stopReaper := context.WithCancel(context.Background())
-	go s.runTenantLeaseReaper(reaperCtx, leaseManager, retrier, lease.DefaultExpirationCheckInterval)
+	stopReaper := s.startTenantLeaseReaper(leaseManager, retrier, lease.DefaultExpirationCheckInterval)
 
 	s.mu.Lock()
 	s.leaseManager = leaseManager
@@ -170,7 +169,8 @@ func composeDynamicSecrets(
 	return handler, leaseManager, generators, nil
 }
 
-// stopDynamicSecrets stops the lease reaper. The leases themselves are durable
+// stopDynamicSecrets stops the lease reaper and waits for its pass in flight
+// to return before the lease manager is closed. The leases themselves are durable
 // and deliberately survive: a lease that vanished on shutdown would let a
 // credential delivered before the restart look ungoverned after it.
 func (s *Server) stopDynamicSecrets() error {
@@ -188,6 +188,22 @@ func (s *Server) stopDynamicSecrets() error {
 		return nil
 	}
 	return leaseManager.Close()
+}
+
+// startTenantLeaseReaper runs runTenantLeaseReaper in the background and
+// returns its stop. Stopping cancels the reaper and waits for it to return,
+// so no pass is still using the store when shutdown closes it.
+func (s *Server) startTenantLeaseReaper(leaseManager lease.LeaseManager, retrier service.MintCleanupRetrier, interval time.Duration) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.runTenantLeaseReaper(ctx, leaseManager, retrier, interval)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 // runTenantLeaseReaper runs service.ReapTenantLeases and then

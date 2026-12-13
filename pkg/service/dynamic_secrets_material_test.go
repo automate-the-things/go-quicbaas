@@ -23,6 +23,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
@@ -307,7 +308,7 @@ func TestDynamicSecrets_MaterialExpiryUsesTheLeaseTenant(t *testing.T) {
 	require.Equal(t, "tenant-a", resp.Lease.Metadata["tenant_id"])
 
 	waitExpired(t, resp.Lease)
-	n, _, err := f.leases.ReapExpired(context.Background())
+	n, _, err := f.leases.ReapExpired(tenantctx.WithTenant(context.Background(), "tenant-a"))
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 
@@ -316,6 +317,40 @@ func TestDynamicSecrets_MaterialExpiryUsesTheLeaseTenant(t *testing.T) {
 	defer f.stores.mu.Unlock()
 	require.Equal(t, 1, f.stores.deletes["tenant-a"])
 	require.Zero(t, f.stores.deletes[""], "the expiry teardown reached the system store")
+}
+
+// The reaper's scanned tenant is authoritative: a lease whose recorded
+// tenant is another one is refused, in either direction, and nothing is torn
+// down in any namespace.
+func TestDynamicSecrets_MaterialExpiryRefusesALeaseOfAnotherTenant(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		issued context.Context
+		reaped context.Context
+		owner  string
+	}{
+		{"a tenant's lease in a system pass", tenantctx.WithTenant(context.Background(), "tenant-a"), context.Background(), "tenant-a"},
+		{"a tenant's lease in another tenant's pass", tenantctx.WithTenant(context.Background(), "tenant-a"), tenantctx.WithTenant(context.Background(), "tenant-b"), "tenant-a"},
+		{"a system lease in a tenant's pass", tenantctx.WithSystem(context.Background()), tenantctx.WithTenant(context.Background(), "tenant-b"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newMaterialFixture(t)
+			resp := f.generate(t, tc.issued, time.Second)
+			name := credstore.ReferenceName(resp.Credential.CredentialID)
+			require.True(t, f.stores.has(tc.owner, name))
+
+			waitExpired(t, resp.Lease)
+			n, _, _ := f.leases.ReapExpired(tc.reaped)
+			assert.Zero(t, n, "the lease is not revoked by a pass of another tenant")
+
+			assert.True(t, f.stores.has(tc.owner, name), "the material is left to its own tenant's pass")
+			f.stores.mu.Lock()
+			defer f.stores.mu.Unlock()
+			for tenant, deletes := range f.stores.deletes {
+				assert.Zero(t, deletes, "nothing is torn down in %q", tenant)
+			}
+		})
+	}
 }
 
 func TestDynamicSecrets_MaterialExpiryFailureRetries(t *testing.T) {
