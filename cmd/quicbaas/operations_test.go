@@ -105,8 +105,8 @@ func TestMigrateCommands(t *testing.T) {
 	t.Run("MigrateStartWithMemory", func(t *testing.T) {
 		cmd := newMigrateStartCommand()
 
-		migrateSourceURL = "memory://"
-		migrateDestURL = "memory://"
+		migrateSourceURL = "qrdb://src/"
+		migrateDestURL = "qrdb://dst/"
 		migrateBatchSize = 10
 		migrateConcurrency = 1
 		migrateVerify = false
@@ -133,8 +133,8 @@ func TestMigrateCommands(t *testing.T) {
 
 	t.Run("MigrateStatusJSONOutput", func(t *testing.T) {
 		// Create a migration manager using the local types
-		source, _ := createStorageFromURL("memory://")
-		dest, _ := createStorageFromURL("memory://")
+		source, _ := createStorageFromURL("qrdb://")
+		dest, _ := createStorageFromURL("qrdb://")
 		config := &MigrationConfig{
 			BatchSize:          10,
 			Concurrency:        1,
@@ -497,7 +497,7 @@ func TestStorageURLParsing(t *testing.T) {
 	}{
 		{
 			name:      "MemoryStorage",
-			url:       "memory://",
+			url:       "qrdb://",
 			expectErr: false,
 		},
 		{
@@ -576,7 +576,7 @@ func TestMemoryStorageAdapter(t *testing.T) {
 	testLog := createTestLogger(t)
 	log = testLog
 
-	storage, err := createStorageFromURL("memory://")
+	storage, err := createStorageFromURL("qrdb://")
 	require.NoError(t, err)
 	require.NotNil(t, storage)
 	defer storage.Close()

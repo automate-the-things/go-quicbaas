@@ -238,23 +238,20 @@ type NodeReplacementReport struct {
 
 // NodeReplacementManager manages node additions, removals, and replacements.
 type NodeReplacementManager struct {
-	storage interfaces.Storage
-	config  *NodeReplacementConfig
-	logger  interfaces.Logger
-	nodes   map[string]*NodeState
+	config *NodeReplacementConfig
+	logger interfaces.Logger
+	nodes  map[string]*NodeState
 }
 
 // NewNodeReplacementManager creates a new node replacement manager.
 func NewNodeReplacementManager(
-	storage interfaces.Storage,
 	config *NodeReplacementConfig,
 	logger interfaces.Logger,
 ) (*NodeReplacementManager, error) {
 	return &NodeReplacementManager{
-		storage: storage,
-		config:  config,
-		logger:  logger,
-		nodes:   make(map[string]*NodeState),
+		config: config,
+		logger: logger,
+		nodes:  make(map[string]*NodeState),
 	}, nil
 }
 
