@@ -135,6 +135,37 @@ func TestStartJob_RejectedWorkflowFileRefusesTheJob(t *testing.T) {
 	}
 }
 
+
+// TestStartJob_WorkflowFileWithoutALoaderRefusesTheJob pins that a service
+// with no workflow loader refuses a job that names a workflow file, rather
+// than running it without the requested definition's role restrictions.
+func TestStartJob_WorkflowFileWithoutALoaderRefusesTheJob(t *testing.T) {
+	svc := newMockBackendService(t)
+	svc.SetWorkflowLoader(nil)
+
+	path := filepath.Join(t.TempDir(), "wf.yaml")
+	if err := os.WriteFile(path, []byte(startJobTestWorkflowYAML), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	resp, err := svc.StartJob(context.Background(), &StartJobRequest{
+		TenantID:     "tenant-1",
+		Description:  "build via a file nobody loads",
+		WorkflowFile: path,
+	})
+	defer cancelAllJobs(svc)
+	if err == nil {
+		t.Fatalf("StartJob ran a job (%+v) from a workflow file with no loader", resp)
+	}
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("StartJob error = %v, want ErrInvalidInput", err)
+	}
+	started := 0
+	svc.jobs.Range(func(_, _ interface{}) bool { started++; return true })
+	if started != 0 {
+		t.Fatalf("%d job(s) started from an unloaded workflow file", started)
+	}
+}
+
 func TestStartJob_WorkflowNameNotFound(t *testing.T) {
 	svc := newMockBackendService(t)
 	svc.SetWorkflowLoader(NewWorkflowLoader())

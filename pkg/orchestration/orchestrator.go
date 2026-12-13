@@ -5861,7 +5861,13 @@ func (s *agentServiceImpl) startJob(ctx context.Context, req *StartJobRequest, j
 	// missing role) refuses the job before anything starts: running on with
 	// another inferred workflow would drop the requested definition's role
 	// restrictions.
-	if req.WorkflowFile != "" && s.workflowLoader != nil {
+	if req.WorkflowFile != "" && s.workflowLoader == nil {
+		return nil, &AgentServiceError{
+			Sentinel: ErrInvalidInput,
+			Message:  fmt.Sprintf("workflow file %q: this service has no workflow loader", req.WorkflowFile),
+		}
+	}
+	if req.WorkflowFile != "" {
 		wf, wfErr := s.workflowLoader.LoadFromFile(tenantID, req.WorkflowFile)
 		if wfErr != nil {
 			return nil, fmt.Errorf("%w: %w", &AgentServiceError{
