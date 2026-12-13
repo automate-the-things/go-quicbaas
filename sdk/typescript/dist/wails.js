@@ -170,8 +170,16 @@ class WailsConnectionClient {
     _connected = false;
     _address = '';
     _transport = 'wails';
-    async connect(address, _transport, _tenantID) {
-        await connectionBinding().Connect(address);
+    async connect(address, transport = 'grpc', tenantID = '') {
+        try {
+            await connectionBinding().Connect(address, transport, tenantID);
+        }
+        catch (error) {
+            // The binding disconnects the previous client before opening a new one.
+            this._address = '';
+            this._connected = false;
+            throw error;
+        }
         this._address = address;
         this._connected = true;
     }
