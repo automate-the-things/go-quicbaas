@@ -184,11 +184,9 @@ test('IAM > Users tab — Invite-User dialog submits and new user row appears', 
 // ---------------------------------------------------------------------------
 
 test('IAM > Users tab — Assign-Role dialog sends role_id and badge appears', async ({ page }) => {
-  // This test requires both a seeded role and the user created in Test 3.
-  if (!seededRole) {
-    test.skip(true, 'seededRole not available — beforeAll may have failed');
-    return;
-  }
+  // beforeAll seeds the role; a failed seed is a failure, never a skip.
+  expect(seededRole, 'beforeAll seeds a role').not.toBeNull();
+  if (!seededRole) return;
 
   // If the invite test didn't create a user (e.g. ran in isolation), fall back
   // to querying the first real user we can find in the system tenant.
@@ -201,10 +199,9 @@ test('IAM > Users tab — Assign-Role dialog sends role_id and badge appears', a
     const users = await listTestUsers(SYSTEM_TENANT_ID);
     targetUser = users[0];
   }
-  if (!targetUser) {
-    test.skip(true, 'no users available in system tenant');
-    return;
-  }
+  // The system tenant always holds the admin global-setup signed in as.
+  expect(targetUser, 'the system tenant has a user').toBeDefined();
+  if (!targetUser) return;
 
   await gotoIAM(page);
   await selectIAMTab(page, 'Users');
