@@ -89,7 +89,6 @@ func nodeServiceContext(node *qrdbnode.Node) serviceContextFunc {
 	return node.ServiceContext
 }
 
-
 // bindServicePrincipalWhenAnonymous is the context binder of the node's
 // embedded client (qrdbnode.WithContextBinder). A call that already carries
 // an identity -- an end user's, a delegation's, the service principal's --
