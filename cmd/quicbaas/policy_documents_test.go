@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
 )
 
@@ -168,6 +170,54 @@ func TestPolicyCommand_GetJSONCarriesSpec(t *testing.T) {
 	var spec map[string]interface{}
 	if err := json.Unmarshal(doc.Spec, &spec); err != nil || spec["intake"] != "open" || doc.Version != 3 {
 		t.Errorf("document = %+v", doc)
+	}
+}
+
+// An invalid output format is refused before the put reaches the client, so a
+// typo never reports failure after the policy has been applied.
+func TestPolicyCommand_InvalidOutputFormatNeverReachesClient(t *testing.T) {
+	fake := &fakePolicyDocuments{}
+	useFakePolicyDocuments(t, fake)
+	if _, err := runPolicyCommand("put", "intake", "default", "--spec", `{"intake":"closed"}`, "-o", "jsno"); err == nil {
+		t.Fatal("put with -o jsno succeeded")
+	}
+	if fake.put != nil {
+		t.Errorf("a put with an invalid output format reached the client: %+v", fake.put)
+	}
+	if _, err := runPolicyCommand("get", "intake", "default", "-o", "xml"); err == nil {
+		t.Fatal("get with -o xml succeeded")
+	}
+	if fake.get != nil {
+		t.Errorf("a get with an invalid output format reached the client: %+v", fake.get)
+	}
+}
+
+// YAML output renders the spec as a mapping a YAML consumer can address,
+// with integers kept exact.
+func TestPolicyCommand_YAMLRendersSpecAsMapping(t *testing.T) {
+	fake := &fakePolicyDocuments{}
+	useFakePolicyDocuments(t, fake)
+	out, err := runPolicyCommand("put", "spend", "cap", "--version", "18446744073709551615",
+		"--spec", `{"intake":"closed","limit":9007199254740993,"flag":"true","windows":[{"n":1}]}`, "-o", "yaml")
+	if err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	var doc struct {
+		Version uint64 `yaml:"version"`
+		KeyID   string `yaml:"key_id"`
+		Spec    struct {
+			Intake  string           `yaml:"intake"`
+			Limit   uint64           `yaml:"limit"`
+			Flag    string           `yaml:"flag"`
+			Windows []map[string]int `yaml:"windows"`
+		} `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("yaml output %q: %v", out, err)
+	}
+	if doc.Spec.Intake != "closed" || doc.Spec.Limit != 9007199254740993 || doc.Spec.Flag != "true" ||
+		len(doc.Spec.Windows) != 1 || doc.Spec.Windows[0]["n"] != 1 || doc.Version != 18446744073709551615 || doc.KeyID != "key-1" {
+		t.Errorf("yaml document = %+v from:\n%s", doc, out)
 	}
 }
 

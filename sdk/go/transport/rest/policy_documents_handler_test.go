@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 type policyDocumentCall struct {
@@ -84,6 +85,17 @@ func TestPolicyDocuments_GetOverRESTSurfacesNotFound(t *testing.T) {
 	tr, _ := newPolicyDocumentServer(t, http.StatusNotFound, `{"error":"policy document not found"}`)
 	_, err := policydocuments.NewClient(tr).Get(context.Background(), &policydocuments.GetRequest{Kind: "admission", Name: "x"})
 	require.Error(t, err)
+}
+
+// The server answers a stale write with 412, which the SDK reports as
+// CodePreconditionFailed: the same code gRPC, Unix, MCP and embedded give.
+func TestPolicyDocuments_StaleWriteOverRESTIsPreconditionFailed(t *testing.T) {
+	tr, _ := newPolicyDocumentServer(t, http.StatusPreconditionFailed, `{"error":"policy: stale document version"}`)
+	_, err := policydocuments.NewClient(tr).Put(context.Background(), &policydocuments.PutRequest{
+		Kind: "intake", Name: "default", Version: 1, Spec: json.RawMessage(`{"intake":"open"}`),
+	})
+	require.Error(t, err)
+	assert.Equal(t, sdkerrors.CodePreconditionFailed, sdkerrors.Code(err))
 }
 
 func TestPolicyDocuments_RESTRefusesWrongRequestType(t *testing.T) {

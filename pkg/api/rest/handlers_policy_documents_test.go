@@ -116,7 +116,7 @@ func TestPolicyDocuments_StatusMapping(t *testing.T) {
 	}{
 		{documents.ErrUnavailable, http.StatusServiceUnavailable},
 		{fmt.Errorf("%w: admission/x", policy.ErrNotFound), http.StatusNotFound},
-		{policy.ErrStaleVersion, http.StatusConflict},
+		{policy.ErrStaleVersion, http.StatusPreconditionFailed},
 		{policy.ErrWrongTenant, http.StatusForbidden},
 		{policy.ErrTenantRequired, http.StatusBadRequest},
 		{policy.ErrUnknownKind, http.StatusBadRequest},

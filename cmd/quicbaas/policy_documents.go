@@ -22,7 +22,9 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
 )
 
@@ -104,6 +106,11 @@ func newPolicyPutCommand() *cobra.Command {
 		Short: "Store a policy document; the server signs it",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// The output format is checked before the put: a typo must not
+			// report failure after the policy has been applied.
+			if _, err := cli.ParseOutputFormat(policyOutputFmt); err != nil {
+				return err
+			}
 			spec, err := readPolicySpec(policySpec, policyFile)
 			if err != nil {
 				return err
@@ -132,6 +139,9 @@ func newPolicyGetCommand() *cobra.Command {
 		Short: "Read a policy document",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if _, err := cli.ParseOutputFormat(policyOutputFmt); err != nil {
+				return err
+			}
 			return withPolicyDocumentsClient(func(ctx context.Context, client policydocuments.Client) error {
 				doc, err := client.Get(ctx, &policydocuments.GetRequest{
 					TenantID: globalTenantID, Kind: args[0], Name: args[1],
@@ -182,6 +192,13 @@ func withPolicyDocumentsClient(fn func(ctx context.Context, client policydocumen
 }
 
 func writePolicyDocument(doc *policydocuments.Document, format string, w io.Writer) error {
+	outputFmt, err := cli.ParseOutputFormat(format)
+	if err != nil {
+		return err
+	}
+	if outputFmt == cli.OutputFormatYAML {
+		return writePolicyDocumentYAML(doc, w)
+	}
 	if done, err := writeStructured(doc, format, w); done || err != nil {
 		return err
 	}
@@ -189,4 +206,48 @@ func writePolicyDocument(doc *policydocuments.Document, format string, w io.Writ
 	fmt.Fprintln(tw, "TENANT\tKIND\tNAME\tVERSION\tKEY_ID")
 	fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", doc.Tenant, doc.Kind, doc.Name, doc.Version, doc.KeyID)
 	return tw.Flush()
+}
+
+// policyDocumentYAML is the YAML view of a document: the spec is a decoded
+// YAML node (a mapping for an object spec), not the raw JSON bytes, so its
+// fields are addressable (spec.intake) and its integer tokens keep their
+// exact digits.
+type policyDocumentYAML struct {
+	Tenant  string     `yaml:"tenant"`
+	Kind    string     `yaml:"kind"`
+	Name    string     `yaml:"name"`
+	Version uint64     `yaml:"version"`
+	Spec    *yaml.Node `yaml:"spec"`
+	KeyID   string     `yaml:"key_id,omitempty"`
+}
+
+func writePolicyDocumentYAML(doc *policydocuments.Document, w io.Writer) error {
+	out := policyDocumentYAML{Tenant: doc.Tenant, Kind: doc.Kind, Name: doc.Name, Version: doc.Version, KeyID: doc.KeyID}
+	if len(doc.Spec) > 0 {
+		// JSON is YAML: decoding the spec into a node keeps its structure
+		// and its scalar tokens as written.
+		var node yaml.Node
+		if err := yaml.Unmarshal(doc.Spec, &node); err != nil {
+			return fmt.Errorf("policy document spec: %w", err)
+		}
+		if node.Kind == yaml.DocumentNode && len(node.Content) == 1 {
+			out.Spec = node.Content[0]
+			blockStyle(out.Spec)
+		}
+	}
+	return yaml.NewEncoder(w).Encode(out)
+}
+
+// blockStyle renders the node's collections in block style rather than the
+// JSON flow style they were decoded from; scalars keep their tags.
+func blockStyle(n *yaml.Node) {
+	if n.Kind == yaml.MappingNode || n.Kind == yaml.SequenceNode {
+		n.Style = 0
+	}
+	if n.Kind == yaml.ScalarNode && n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
+		n.Style = 0
+	}
+	for _, c := range n.Content {
+		blockStyle(c)
+	}
 }
