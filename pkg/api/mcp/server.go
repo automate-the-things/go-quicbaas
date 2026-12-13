@@ -181,3 +181,11 @@ func (s *Server) SetCallerGrantAuthorizer(authz qrdbsdk.Authorizer) {
 		s.tools.grantAuthorizer = authz
 	}
 }
+
+// SetRAGIngestRoot sets the directory the RAG index tools validate their
+// path input against (rag.ingest_root). Empty makes them refuse every path.
+func (s *Server) SetRAGIngestRoot(root string) {
+	if s.tools != nil {
+		s.tools.SetRAGIngestRoot(root)
+	}
+}
