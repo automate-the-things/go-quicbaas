@@ -160,9 +160,11 @@ func TestRAGIndexPass_FailingPassKeepsThePublishedIndex(t *testing.T) {
 	assert.Same(t, old, vs.indexes[vectorIndexKey("", "ns")], "a failed pass publishes nothing")
 }
 
-// TestRAGIndexPass_IncompleteLoadIsRefused gives up on a store whose listing
-// never returns some of the vectors it counts, with a typed error.
-func TestRAGIndexPass_IncompleteLoadIsRefused(t *testing.T) {
+// TestRAGIndexPass_OverReportedCountLoadsTheListedSet loads a namespace whose
+// stored count stays above the IDs it lists, as go-qrdb's raft state machine
+// reports after an overwrite (it counts every upsert): quiet walks in a row
+// end the load with every listed vector, and no error.
+func TestRAGIndexPass_OverReportedCountLoadsTheListedSet(t *testing.T) {
 	store := &shuffledStore{}
 	for id := uint64(1); id <= 10; id++ {
 		store.add(id)
@@ -171,15 +173,39 @@ func TestRAGIndexPass_IncompleteLoadIsRefused(t *testing.T) {
 	inner := vs.storage.(*vecMockStorage).getNamespaceInfoFn
 	vs.storage.(*vecMockStorage).getNamespaceInfoFn = func(ctx context.Context, ns string) (*interfaces.VectorNamespaceInfo, error) {
 		info, err := inner(ctx, ns)
-		info.VectorCount += 5 // five vectors the listing never shows
+		info.VectorCount += 5 // five overwrites counted as new vectors
 		return info, err
 	}
+	idx := &countingIndex{inserts: map[uint64]int{}}
+
+	loaded, err := vs.loadIndexVectors(context.Background(), "ns", idx)
+	require.NoError(t, err)
+	assert.Equal(t, 10, loaded)
+	for id := uint64(1); id <= 10; id++ {
+		assert.Equalf(t, 1, idx.inserts[id], "vector %d is indexed once", id)
+	}
+	assert.Empty(t, idx.deleted)
+}
+
+// TestRAGIndexPass_IncompleteLoadIsRefused gives up, with a typed error, on a
+// namespace that gains a vector during every walk, so no walk is quiet.
+func TestRAGIndexPass_IncompleteLoadIsRefused(t *testing.T) {
+	store := &shuffledStore{}
+	for id := uint64(1); id <= 10; id++ {
+		store.add(id)
+	}
+	next := uint64(10)
+	store.onScan = func(int) {
+		next++
+		store.add(next)
+	}
+	vs := newPassService(t, store)
 
 	_, err := vs.loadIndexVectors(context.Background(), "ns", &countingIndex{inserts: map[uint64]int{}})
 	var incomplete *IndexPassIncompleteError
 	require.ErrorAs(t, err, &incomplete)
-	assert.Equal(t, 10, incomplete.Loaded)
-	assert.Equal(t, uint64(15), incomplete.Stored)
+	assert.Equal(t, indexPassMaxRounds, incomplete.Walks)
+	assert.Equal(t, "ns", incomplete.Namespace)
 }
 
 // A store whose count stays the same while its IDs change (10 deleted, 11
