@@ -396,3 +396,102 @@ func TestEpicBranch_TheFoldPassFoldsEveryMemberBesideTheEpicPR(t *testing.T) {
 		t.Fatalf("a train branch exists: %s", trains)
 	}
 }
+
+// TestEpicBranch_ABehindBranchTakesMainByAMergeNeverARebase proves SF-TR-07
+// against real git: a behind epic branch takes main by a signed no-fast-forward
+// merge whose first parent is the branch's own tip, so the branch keeps its
+// reviewed commits and is never rewritten; an up to date branch is left alone;
+// and a member branch that conflicts with main pushes nothing and asks for a
+// fix lane (SF-TR-04).
+func TestEpicBranch_ABehindBranchTakesMainByAMergeNeverARebase(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatalf("git is required: %v", err)
+	}
+	ctx := context.Background()
+	repoRef := RepoRef{Owner: "acme", Repo: "widgets"}
+	branch, err := EpicBranch(IssueRef{Number: 2362, Title: "Epic PRs and trains"})
+	if err != nil {
+		t.Fatalf("EpicBranch: %v", err)
+	}
+
+	origin := epicGit{t: t, dir: t.TempDir()}
+	origin.git("init", "-q", "--bare", "-b", "main")
+	seed := epicGit{t: t, dir: t.TempDir()}
+	seed.git("init", "-q", "-b", "main")
+	seed.commit("README.md", "widgets\n", "init")
+	seed.git("remote", "add", "origin", origin.dir)
+	seed.git("push", "-q", "origin", "main")
+
+	push := func(name, file, content string) string {
+		lane := epicGit{t: t, dir: t.TempDir()}
+		lane.git("clone", "-q", origin.dir, ".")
+		lane.git("checkout", "-q", "-b", name, "origin/main")
+		tip := lane.commit(file, content, name+" slice")
+		lane.git("push", "-q", "origin", "HEAD:refs/heads/"+name)
+		return tip
+	}
+	epicTip := push(branch, "a.go", "package widgets\n\nconst A = 1\n")
+	clashTip := push("issue/5-clash", "README.md", "widgets, clashing\n")
+	// Main moves on after both branches were cut: both are now behind.
+	mainHead := seed.commit("README.md", "widgets v2\n", "main moves on")
+	seed.git("push", "-q", "origin", "main")
+
+	mergerOn := func(target string) *branchMerger {
+		checkout := epicGit{t: t, dir: t.TempDir()}
+		checkout.git("clone", "-q", origin.dir, ".")
+		checkout.git("checkout", "-q", target)
+		project := testOrchProject()
+		project.Git.RepoURL = origin.dir
+		return &branchMerger{
+			gitSteps:  gitSteps{exec: localGitExec, taskID: "branch_update:proj-1"},
+			publisher: &publisher{exec: localGitExec, project: project, taskID: "branch_update:proj-1", admit: func() error { return nil }},
+			project:   project,
+			workDir:   checkout.dir,
+			target:    target,
+		}
+	}
+
+	epicPR := ForgePullRequest{Number: 1, Title: "Epic PRs and trains", State: "open", HeadRef: branch, HeadSHA: epicTip,
+		BaseRef: "main", HeadRepo: repoRef, Mergeable: true}
+	got, err := UpdateBehindBranch(ctx, repoRef, "main", mainHead, epicPR, true, mergerOn(branch))
+	if err != nil {
+		t.Fatalf("UpdateBehindBranch: %v", err)
+	}
+	if !got.Updated || got.Refusal != nil || got.NeedsFixLane || got.PullRequest != 1 {
+		t.Fatalf("result = %+v, want the epic branch updated", got)
+	}
+	tip := origin.git("rev-parse", "refs/heads/"+branch)
+	if tip != got.HeadSHA {
+		t.Fatalf("origin's epic tip %s, want the pushed merge %s", tip, got.HeadSHA)
+	}
+	parents := strings.Fields(origin.git("rev-list", "--parents", "-n", "1", tip))
+	if len(parents) != 3 || parents[1] != epicTip || parents[2] != mainHead {
+		t.Fatalf("update commit parents %v, want [%s %s]: a merge onto the branch's own tip, never a rebase", parents[1:], epicTip, mainHead)
+	}
+	if subject := origin.git("log", "-1", "--format=%s", epicTip); subject != branch+" slice" {
+		t.Fatalf("the branch's own commit %s reads %q; it was rewritten", epicTip, subject)
+	}
+
+	upToDate := epicPR
+	upToDate.HeadSHA = tip
+	again, err := UpdateBehindBranch(ctx, repoRef, "main", mainHead, upToDate, false, mergerOn(branch))
+	if err != nil || again.Updated || again.Refusal != nil || origin.git("rev-parse", "refs/heads/"+branch) != tip {
+		t.Fatalf("up to date branch = %+v, %v; want a no-op", again, err)
+	}
+
+	clashPR := ForgePullRequest{Number: 5, Title: "Clash", State: "open", HeadRef: "issue/5-clash", HeadSHA: clashTip,
+		BaseRef: "main", HeadRepo: repoRef}
+	clash, err := UpdateBehindBranch(ctx, repoRef, "main", mainHead, clashPR, true, mergerOn("issue/5-clash"))
+	if err != nil {
+		t.Fatalf("UpdateBehindBranch on a conflict: %v", err)
+	}
+	if clash.Updated || clash.Refusal == nil || !clash.NeedsFixLane {
+		t.Fatalf("conflict result = %+v, want refused with a fix lane", clash)
+	}
+	if got := origin.git("rev-parse", "refs/heads/issue/5-clash"); got != clashTip {
+		t.Fatalf("a conflicting update pushed %s over %s", got, clashTip)
+	}
+	if trains := origin.git("for-each-ref", "refs/heads/train/", "refs/heads/queue/"); trains != "" {
+		t.Fatalf("a train branch exists: %s", trains)
+	}
+}
