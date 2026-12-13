@@ -25,9 +25,20 @@ package server
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
+
+	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -104,18 +115,68 @@ func TestBackendFor_CacheHit(t *testing.T) {
 	}
 }
 
-// TestRemoteBackendPool_NetworkBackendCarriesTokenSource: no RPC goes out
-// unauthenticated. A daemon reached over the network (no embedded bufconn
-// dialer) gets a backend that carries the central bearer token source.
-func TestRemoteBackendPool_NetworkBackendCarriesTokenSource(t *testing.T) {
+// authWitnessDaemon is a daemon that records the authorization metadata its
+// ListModels RPC arrives with.
+type authWitnessDaemon struct {
+	proto.UnimplementedFleetRuntimeServer
+
+	mu   sync.Mutex
+	auth []string
+}
+
+func (d *authWitnessDaemon) ListModels(ctx context.Context, req *proto.ListModelsRequest) (*proto.ListModelsResponse, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	d.mu.Lock()
+	d.auth = append([]string(nil), md.Get("authorization")...)
+	d.mu.Unlock()
+	return &proto.ListModelsResponse{Backend: req.GetBackend(), Models: []string{"m"}}, nil
+}
+
+func (d *authWitnessDaemon) authorization() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.auth
+}
+
+// TestRemoteBackendPool_NetworkBackendSendsTheBearerToken: no RPC goes out
+// unauthenticated. A daemon reached over the network (no embedded listener)
+// receives the central's bearer token on the RPC itself.
+func TestRemoteBackendPool_NetworkBackendSendsTheBearerToken(t *testing.T) {
 	t.Parallel()
 
-	reg := remoteDaemonReg("daemon-1", "10.0.0.9:9090")
+	tokenSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"central.jwt","token_type":"Bearer","expires_in":3600}`))
+	}))
+	t.Cleanup(tokenSrv.Close)
+	caPath := filepath.Join(t.TempDir(), "ca-chain.crt")
+	if err := os.WriteFile(caPath,
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tokenSrv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon := &authWitnessDaemon{}
+	grpcSrv := grpc.NewServer()
+	proto.RegisterFleetRuntimeServer(grpcSrv, daemon)
+	go func() { _ = grpcSrv.Serve(lis) }()
+	t.Cleanup(grpcSrv.Stop)
+
+	reg := remoteDaemonReg("daemon-1", lis.Addr().String())
 	pool := cachePool(reg)
+	pool.tokenURL = tokenSrv.URL + "/oauth2/token"
+	pool.caCertPath = caPath
 
 	remote := remoteBackendOrFail(t, pool, reg, "ollama")
-	if !remote.HasTokenSource() {
-		t.Fatal("a network daemon backend must carry a bearer token source")
+	t.Cleanup(func() { _ = remote.CloseAll() })
+	if _, err := remote.ListModels(cacheCtx()); err != nil {
+		t.Fatalf("ListModels: %v", err)
+	}
+	if got := daemon.authorization(); len(got) != 1 || got[0] != "Bearer central.jwt" {
+		t.Fatalf("the daemon RPC must carry the central bearer token, got authorization %q", got)
 	}
 }
 

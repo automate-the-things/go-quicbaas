@@ -18,6 +18,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	grpcstatus "google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -79,12 +81,18 @@ var (
 	ErrRemoteBackendToken = errors.New("remote_acp_backend: bearer token unavailable")
 
 	// ErrRemoteBackendNoTokenSource is returned by NewRemoteACPBackend when a
-	// backend that dials the network (no ConnDialer) is built without a
+	// backend that is not wired to an in-process listener is built without a
 	// TokenSource. Such a backend would send its daemon RPCs with no bearer
 	// token, so it is refused at construction: no RPC goes out unauthenticated.
-	// Only a ConnDialer backend (the in-process bufconn path for embedded
-	// agents, and tests) may omit the token source.
+	// A ConnDialer can dial anything, so it does not exempt a backend; only an
+	// InProcessListener (the bufconn path of embedded agents) may omit the
+	// token source.
 	ErrRemoteBackendNoTokenSource = errors.New("remote_acp_backend: a network-dialing backend requires a bearer token source")
+
+	// ErrRemoteBackendDialerConflict is returned by NewRemoteACPBackend when
+	// both InProcessListener and ConnDialer are set: the backend could not say
+	// which one its RPCs travel over.
+	ErrRemoteBackendDialerConflict = errors.New("remote_acp_backend: InProcessListener and ConnDialer are mutually exclusive")
 
 	// ErrRemoteBackendEmptyToken is the cause of a RemoteBackendTokenError
 	// whose token source answered without an access token.
@@ -216,11 +224,16 @@ type RemoteACPBackendDeps struct {
 	Backend string
 
 	// TokenSource supplies OAuth2 bearer tokens for daemon RPCs. It is
-	// required when the backend dials the network (ConnDialer nil):
-	// NewRemoteACPBackend refuses that shape without it
-	// (ErrRemoteBackendNoTokenSource). It may be nil only with a ConnDialer,
-	// the in-process bufconn path embedded agents and tests use.
+	// required unless the backend is wired to an InProcessListener:
+	// NewRemoteACPBackend refuses any other shape without it
+	// (ErrRemoteBackendNoTokenSource), a custom ConnDialer included.
 	TokenSource RemoteTokenSource
+
+	// InProcessListener, when non-nil, is the in-memory gRPC listener of an
+	// embedded fleet node: the backend dials it and nothing else, so its RPCs
+	// never leave the process. It is the only shape that may omit
+	// TokenSource. It may not be combined with ConnDialer.
+	InProcessListener *bufconn.Listener
 
 	// ClientTLSConfig is used for mTLS to the daemon. When nil and ConnDialer
 	// is also nil, the backend dials plaintext — only safe for tests.
@@ -308,15 +321,24 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 		return nil, newUnservedBackendError(deps.Registration, served)
 	}
 
-	// No RPC goes out unauthenticated: a backend that dials the network must
-	// carry a token source, or authMetadata would send its RPCs with no bearer.
-	if deps.ConnDialer == nil && deps.TokenSource == nil {
+	// No RPC goes out unauthenticated: a backend must carry a token source, or
+	// authMetadata would send its RPCs with no bearer. A ConnDialer is no
+	// exemption, because it can return a connection to any address; only an
+	// in-process listener, which the backend dials itself, is verifiably
+	// in-process.
+	dialer := deps.ConnDialer
+	if deps.InProcessListener != nil {
+		if deps.ConnDialer != nil {
+			return nil, ErrRemoteBackendDialerConflict
+		}
+		dialer = inProcessDialer(deps.InProcessListener)
+	} else if deps.TokenSource == nil {
 		return nil, ErrRemoteBackendNoTokenSource
 	}
 
 	pool := newGRPCConnPool(grpcConnPoolConfig{
 		TLSConfig: deps.ClientTLSConfig,
-		Dialer:    deps.ConnDialer,
+		Dialer:    dialer,
 		Logger:    deps.Logger,
 	})
 
@@ -332,11 +354,17 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 	}, nil
 }
 
-// HasTokenSource reports whether the backend carries a bearer token source.
-// Every backend that dials the network does (NewRemoteACPBackend refuses one
-// that does not); only a ConnDialer backend may report false.
-func (b *RemoteACPBackend) HasTokenSource() bool {
-	return b.tokenSource != nil
+// inProcessDialer dials lis and nothing else: the target is ignored, so the
+// connection can only reach the in-memory listener.
+func inProcessDialer(lis *bufconn.Listener) func(context.Context, string) (*grpc.ClientConn, error) {
+	return func(context.Context, string) (*grpc.ClientConn, error) {
+		return grpc.NewClient("passthrough:///bufconn",
+			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+				return lis.DialContext(ctx)
+			}),
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+		)
+	}
 }
 
 // Registration returns the backend's bound FleetNode. Exposed for

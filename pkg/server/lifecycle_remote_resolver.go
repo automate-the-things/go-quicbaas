@@ -34,7 +34,7 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
-	"google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
@@ -993,16 +993,17 @@ func (p *remoteBackendPool) backendFor(
 		return cached, true
 	}
 
-	// For embedded agents, use the bufconn dialer so RPCs stay in-process.
-	// The dialer is keyed by Host, which is the logical agent name set at
-	// registration time (e.g. the hostname or host-affinity tag) — the backend
-	// axis of the cache key above does not reach this lookup, so an embedded
-	// daemon serving several backends resolves the same dialer for each.
-	var connDialer func(ctx context.Context, target string) (*grpc.ClientConn, error)
+	// For embedded agents, use the in-memory listener so RPCs stay
+	// in-process. The listener is keyed by Host, which is the logical agent
+	// name set at registration time (e.g. the hostname or host-affinity tag) —
+	// the backend axis of the cache key above does not reach this lookup, so
+	// an embedded daemon serving several backends resolves the same listener
+	// for each.
+	var inProcess *bufconn.Listener
 	isEmbedded := false
 	if p.embeddedDialers != nil {
-		if d, ok := p.embeddedDialers.Lookup(reg.Host); ok {
-			connDialer = d
+		if lis, ok := p.embeddedDialers.Lookup(reg.Host); ok && lis != nil {
+			inProcess = lis
 			isEmbedded = true
 		}
 	}
@@ -1022,11 +1023,12 @@ func (p *remoteBackendPool) backendFor(
 		Registration: reg,
 		Backend:      backend,
 		TokenSource:  tokenSource,
-		ConnDialer:   connDialer,
 		Logger:       p.logger,
 		Auditor:      p.auditor,
 		SigningTrait: p.localSigningTrait,
 		SigningAudit: p.signingAudit,
+
+		InProcessListener: inProcess,
 	})
 	if err != nil {
 		p.logger.Warnf("remote resolver: build RemoteACPBackend failed: host=%s backend=%s err=%v",

@@ -756,11 +756,11 @@ func TestRemoteACPBackend_AuthCtxNoToken(t *testing.T) {
 
 	// nil TokenSource — exercises the authCtx base path without token injection.
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
-		TokenSource:  nil,
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
+		TokenSource:       nil,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -1073,10 +1073,10 @@ func TestRemoteACPBackend_RPCError(t *testing.T) {
 			t.Parallel()
 			daemon := startBufconnDaemon(t, tt.server)
 			backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-				Registration: newDaemonRegistration(),
-				Backend:      "acp",
-				Logger:       &agentTestLogger{},
-				ConnDialer:   daemon.dialer(),
+				Registration:      newDaemonRegistration(),
+				Backend:           "acp",
+				Logger:            &agentTestLogger{},
+				InProcessListener: daemon.lis,
 			})
 			if err != nil {
 				t.Fatalf("NewRemoteACPBackend: %v", err)

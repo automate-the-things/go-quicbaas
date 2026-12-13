@@ -16,11 +16,9 @@ package server
 import (
 	"context"
 	"errors"
+	"google.golang.org/grpc/test/bufconn"
 	"testing"
 	"time"
-
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -303,12 +301,11 @@ func TestBackendFor_EmbeddedDialer_SkipsTokenSource(t *testing.T) {
 
 	registry := NewEmbeddedDialerRegistry()
 
-	// Register a dialer that always returns an error — we're testing
-	// backend construction, not actual gRPC calls.
-	registry.Register("agent-02", func(ctx context.Context, _ string) (*grpc.ClientConn, error) {
-		return grpc.NewClient("passthrough:///noop",
-			grpc.WithTransportCredentials(insecure.NewCredentials()))
-	})
+	// Register an in-memory listener — we're testing backend construction,
+	// not actual gRPC calls.
+	lis := bufconn.Listen(1024 * 1024)
+	t.Cleanup(func() { _ = lis.Close() })
+	registry.Register("agent-02", lis)
 
 	embedded := &orchestration.FleetNode{
 		ID:      "embedded-host-abc",

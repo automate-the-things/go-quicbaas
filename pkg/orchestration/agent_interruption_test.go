@@ -81,10 +81,10 @@ func promptThroughDaemon(t *testing.T, promptErr error) error {
 	t.Helper()
 	daemon := startBufconnDaemon(t, &fakeDaemonServer{promptErr: promptErr})
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
