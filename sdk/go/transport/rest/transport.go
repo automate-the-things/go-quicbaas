@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -499,6 +500,10 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	// path.
 	if isServicesService(service) {
 		return t.handleServicesRequest(ctx, method, req)
+	}
+	// The OCI registry's /v2 exchange, sent as the /v2 request itself.
+	if service == images.ServiceName {
+		return t.handleOCIRegistryRequest(ctx, method, req)
 	}
 
 	// Route Async().Scheduler() — jobs and workload placement — through the
