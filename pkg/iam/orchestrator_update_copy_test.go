@@ -23,7 +23,7 @@ func TestServiceAccountStore_FailedUpdateLeavesTheStoredAccount(t *testing.T) {
 	}
 
 	failed := errors.New("refused")
-	_, err := store.UpdateServiceAccount(ctx, "sa-1", func(a *ServiceAccount) error {
+	_, err := atomicOf(t, store).UpdateServiceAccount(ctx, "sa-1", func(a *ServiceAccount) error {
 		a.Metadata["k"] = "changed"
 		a.Metadata["new"] = "x"
 		a.Scopes[0] = "admin"
