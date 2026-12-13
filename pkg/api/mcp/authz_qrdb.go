@@ -18,6 +18,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/authzmap"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 )
 
@@ -72,6 +73,18 @@ type qrdbToolResource struct {
 // the table cannot spell a permission go-qrdb does not know.
 func toolPerm(p qrdbsdk.Permission) qrdbToolResource {
 	return qrdbToolResource{resource: qrdbsdk.PermissionResource(p), action: qrdbsdk.PermissionAction(p)}
+}
+
+// iamOpPerm is the table entry for a tool that carries an in-tenant IAM
+// operation of pkg/authzmap: the grant its REST route and gRPC method take, so
+// the three transports cannot drift. An operation missing from the table is a
+// programming error, caught when the package loads.
+func iamOpPerm(op authzmap.Operation) qrdbToolResource {
+	p, ok := authzmap.For(op)
+	if !ok {
+		panic("mcp: authzmap has no permission for " + string(op))
+	}
+	return qrdbToolResource{resource: p.Resource, action: p.Action}
 }
 
 // qrdbToolExactMapping maps exact MCP tool names to the qrdb permission they
@@ -834,16 +847,17 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 
 	// Federation provider and account-link, gdpr and policy tools. By owner
 	// ruling each takes exactly its REST route's grant
-	// (pkg/api/rest/routes_permissions_generated.go), nothing wider. The
+	// (pkg/api/rest/routes_permissions_generated.go, or pkg/authzmap for the
+	// in-tenant IAM routes it lists), nothing wider. The
 	// federated login handshake and the erasure processing and export
 	// generation tools stay dead (authz_qrdb_unmapped.go), and so do the gdpr
 	// export-status, deletion-cancel and deletion-status tools: their handlers
 	// look the record up by ID with no tenant check. The provider create and
 	// update tools stay dead as well: they accept provider settings the REST
 	// route never sets (#2863).
-	"quicbaas_iam_federation_getprovider":    {"tenants", "read"},
-	"quicbaas_iam_federation_listproviders":  {"tenants", "read"},
-	"quicbaas_iam_federation_deleteprovider": {"tenants", "delete"},
+	"quicbaas_iam_federation_getprovider":    iamOpPerm(authzmap.ProviderRead),
+	"quicbaas_iam_federation_listproviders":  iamOpPerm(authzmap.ProviderList),
+	"quicbaas_iam_federation_deleteprovider": iamOpPerm(authzmap.ProviderDelete),
 	"quicbaas_iam_federation_linkaccount":    {"tenants", "create"},
 	"quicbaas_iam_federation_getuserlinks":   {"users", "read"},
 	"quicbaas_iam_federation_unlinkaccount":  {"users", "update"},
@@ -852,13 +866,13 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_gdpr_consent_get":          {"users", "read"},
 	"quicbaas_iam_gdpr_consent_list":         {"users", "read"},
 	"quicbaas_iam_gdpr_deletion_request":     {"users", "delete"},
-	"quicbaas_iam_policy_create":             {"tenants", "create"},
-	"quicbaas_iam_policy_get":                {"tenants", "read"},
-	"quicbaas_iam_policy_list":               {"tenants", "read"},
-	"quicbaas_iam_policy_update":             {"tenants", "create"},
-	"quicbaas_iam_policy_delete":             {"tenants", "delete"},
-	"quicbaas_iam_policy_test":               {"tenants", "create"},
-	"quicbaas_iam_policy_validate":           {"tenants", "create"},
+	"quicbaas_iam_policy_create":             iamOpPerm(authzmap.PolicyCreate),
+	"quicbaas_iam_policy_get":                iamOpPerm(authzmap.PolicyRead),
+	"quicbaas_iam_policy_list":               iamOpPerm(authzmap.PolicyList),
+	"quicbaas_iam_policy_update":             iamOpPerm(authzmap.PolicyUpdate),
+	"quicbaas_iam_policy_delete":             iamOpPerm(authzmap.PolicyDelete),
+	"quicbaas_iam_policy_test":               iamOpPerm(authzmap.PolicyTest),
+	"quicbaas_iam_policy_validate":           iamOpPerm(authzmap.PolicyValidate),
 
 	// get, list, revoke and revoke_all act only on the caller's own sessions
 	// and serve the SDK Auth session verbs, so they declare what the embedded
