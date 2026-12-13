@@ -670,6 +670,18 @@ func (g *GitLabBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, 
 		operation: "ArmMerge",
 	}
 	if project.MergeTrainsEnabled {
+		// The merge-train API takes only the head, the squash flag and
+		// auto_merge: the merge request's own "delete source branch" flag
+		// decides what happens to the branch. Clear it first, so the train
+		// never deletes a branch before the lost-work check.
+		if err := g.do(ctx, forgeRequest{
+			method:    http.MethodPut,
+			path:      gitlabMergeRequestPath(repo, number),
+			body:      map[string]any{"remove_source_branch": false},
+			operation: "ArmMerge",
+		}); err != nil {
+			return err
+		}
 		req.method = http.MethodPost
 		req.path = gitlabProjectPath(repo) + "/merge_trains/merge_requests/" + strconv.Itoa(number)
 		body = map[string]any{"sha": expectedHead, "squash": method == "squash", "auto_merge": true}
@@ -687,8 +699,13 @@ func (g *GitLabBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, 
 }
 
 // DisarmMerge cancels the merge request's auto-merge, which also takes it
-// off a merge train. A merge request with nothing set is left alone, so a
-// second call is a no-op.
+// off a merge train. The cancel is sent for every open merge request, not
+// only one whose merge_when_pipeline_succeeds reads true: that field does
+// not report every auto-merge strategy on every GitLab version, and a
+// disarm that read it as "nothing armed" would leave a train-queued merge
+// request armed. GitLab answers a merge request with nothing armed 405 or
+// 406, which is the idempotent no-op. A merged or closed merge request has
+// nothing to undo and is left alone.
 func (g *GitLabBackend) DisarmMerge(ctx context.Context, repo RepoRef, number int) error {
 	var mr gitlabMergeRequest
 	if err := g.do(ctx, forgeRequest{
@@ -699,14 +716,18 @@ func (g *GitLabBackend) DisarmMerge(ctx context.Context, repo RepoRef, number in
 	}); err != nil {
 		return err
 	}
-	if !mr.MergeWhenPipelineSucceeds {
+	if mr.State != "opened" {
 		return nil
 	}
-	return g.do(ctx, forgeRequest{
+	err := g.do(ctx, forgeRequest{
 		method:    http.MethodPost,
 		path:      gitlabMergeRequestPath(repo, number) + "/cancel_merge_when_pipeline_succeeds",
 		operation: "DisarmMerge",
 	})
+	if status := forgeStatusOf(err); status == http.StatusMethodNotAllowed || status == http.StatusNotAcceptable {
+		return nil
+	}
+	return err
 }
 
 // gitlabMergeBody renders the merge route's body.
