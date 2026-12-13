@@ -47,6 +47,36 @@ func TestOrchestratorGRPC_StartJob(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
+// startJobRecordingService counts the StartJob calls that reach the service.
+type startJobRecordingService struct {
+	grpcTestAgentService
+	calls int
+}
+
+func (s *startJobRecordingService) StartJob(ctx context.Context, req *orchestration.StartJobRequest) (*orchestration.StartJobResponse, error) {
+	s.calls++
+	return s.grpcTestAgentService.StartJob(ctx, req)
+}
+
+// A workflow_file names a path on the daemon's own disk: gRPC refuses it
+// before the service reads it, so no daemon-local file diagnostic reaches the
+// caller, whether the path exists or not.
+func TestOrchestratorGRPC_StartJob_RefusesAWorkflowFile(t *testing.T) {
+	svc := &startJobRecordingService{}
+	srv := NewOrchestratorServer(svc, createOrchestratorGRPCTestLogger())
+	ctx := tenantctx.WithTenant(context.Background(), "t1")
+
+	for _, path := range []string{"/etc/passwd", "/nonexistent/wf.yaml"} {
+		_, err := srv.StartJob(ctx, &pb.OrchestratorStartJobRequest{
+			TenantId: "t1", Description: "build the thing", WorkflowFile: path,
+		})
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		assert.NotContains(t, status.Convert(err).Message(), path)
+	}
+	assert.Zero(t, svc.calls, "the service never saw a workflow file")
+}
+
 func TestOrchestratorGRPC_GetJobStatus(t *testing.T) {
 	srv := NewOrchestratorServer(&grpcTestAgentService{}, createOrchestratorGRPCTestLogger())
 	ctx := tenantctx.WithTenant(context.Background(), "t1")

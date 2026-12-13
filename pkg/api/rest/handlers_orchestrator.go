@@ -867,6 +867,15 @@ func (s *Server) HandleOrchestratorStartJob(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// A workflow file is a path on the daemon's own filesystem: a network
+	// caller may not name one, and its load errors would describe that
+	// filesystem to the caller. Register the workflow and start the job by
+	// workflow_name.
+	if req.WorkflowFile != "" {
+		RespondBadRequest(w, r, "workflow_file is not accepted over REST; register the workflow with POST /api/v1/orchestrator/workflows and pass workflow_name")
+		return
+	}
+
 	if req.TenantID == "" {
 		req.TenantID = r.URL.Query().Get("tenant_id")
 	}

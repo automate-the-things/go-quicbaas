@@ -782,6 +782,16 @@ func (c *sdkOrchestratorClient) DecomposeTask(ctx context.Context, req *orchestr
 	return c.sdk.Orchestrator().DecomposeTask(ctx, req)
 }
 
+// CreateWorkflow registers a workflow definition for the tenant.
+func (c *sdkOrchestratorClient) CreateWorkflow(ctx context.Context, req *orchestratorSDK.CreateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+	return c.sdk.Orchestrator().CreateWorkflow(ctx, req)
+}
+
+// UpdateWorkflow replaces the tenant's workflow definition of the same name.
+func (c *sdkOrchestratorClient) UpdateWorkflow(ctx context.Context, req *orchestratorSDK.UpdateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+	return c.sdk.Orchestrator().UpdateWorkflow(ctx, req)
+}
+
 // StartJob starts an autonomous orchestration job.
 func (c *sdkOrchestratorClient) StartJob(ctx context.Context, req *orchestratorSDK.StartJobRequest) (*orchestratorSDK.StartJobResponse, error) {
 	return c.sdk.Orchestrator().StartJob(ctx, req)

@@ -34,6 +34,7 @@ import (
 	agentsSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/agents"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -1835,6 +1836,40 @@ Examples:
 }
 
 // runOrchRun executes the run command.
+// registerWorkflowFile reads a workflow YAML file on this machine, registers
+// its definition for the tenant (replacing one of the same name) and returns
+// the name a job starts by. The daemon never reads a caller-named path: a
+// remote start-job naming a workflow_file is refused.
+func registerWorkflowFile(ctx context.Context, client OrchestratorClient, tenantID, path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read workflow file %q: %w", path, err)
+	}
+	var doc map[string]interface{}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return "", fmt.Errorf("parse workflow file %q: %w", path, err)
+	}
+	asJSON, err := json.Marshal(doc)
+	if err != nil {
+		return "", fmt.Errorf("parse workflow file %q: %w", path, err)
+	}
+	var def orchestratorSDK.WorkflowDefinition
+	if err := json.Unmarshal(asJSON, &def); err != nil {
+		return "", fmt.Errorf("parse workflow file %q: %w", path, err)
+	}
+	if def.Name == "" {
+		return "", fmt.Errorf("workflow file %q: name is required", path)
+	}
+	_, err = client.CreateWorkflow(ctx, &orchestratorSDK.CreateWorkflowRequest{TenantID: tenantID, Definition: &def})
+	if sdkerrors.IsAlreadyExists(err) || sdkerrors.IsConflict(err) {
+		_, err = client.UpdateWorkflow(ctx, &orchestratorSDK.UpdateWorkflowRequest{TenantID: tenantID, Name: def.Name, Definition: &def})
+	}
+	if err != nil {
+		return "", fmt.Errorf("register workflow file %q: %w", path, err)
+	}
+	return def.Name, nil
+}
+
 func runOrchRun(cmd *cobra.Command, args []string) error {
 	description := args[0]
 
@@ -1863,9 +1898,17 @@ func runOrchRun(cmd *cobra.Command, args []string) error {
 		MaxIterations: orchJobMaxIterations,
 		PollInterval:  orchJobPollInterval,
 		WorkflowName:  orchWorkflowName,
-		WorkflowFile:  orchWorkflowFile,
 		Runner:        orchJobRunner,
 		PromptAppend:  promptAppend,
+	}
+	if orchWorkflowFile != "" {
+		name, err := registerWorkflowFile(ctx, client, globalTenantID, orchWorkflowFile)
+		if err != nil {
+			return formatError(err)
+		}
+		if req.WorkflowName == "" {
+			req.WorkflowName = name
+		}
 	}
 
 	resp, err := client.StartJob(ctx, req)
