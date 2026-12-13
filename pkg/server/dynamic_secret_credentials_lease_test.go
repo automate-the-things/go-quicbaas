@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
@@ -140,4 +141,55 @@ func TestDynamicSecretCredentials_ExpiredLeaseStopsResolving(t *testing.T) {
 	leases.expire(cred.CredentialID)
 	_, err = registry.Resolve(ctx, cred.Data["reference"])
 	require.Error(t, err, "credential %s resolved after its lease expired", cred.CredentialID)
+}
+
+// The credential stores are resolved on every call: after the node replaces
+// its service graph (a re-unseal or an encryption migration), a mint goes to
+// the current system credential service and barrier registry, never to the
+// ones captured when the generator was registered.
+func TestDynamicCredentialStoresFrom_ResolvesTheCurrentGraphPerCall(t *testing.T) {
+	reg := buildTestBarrierRegistry(t)
+	first, second := &dscTrackingSystemStore{}, &dscTrackingSystemStore{}
+	var mu sync.Mutex
+	current := first
+	registryCalls := 0
+	gen, err := credstore.NewGenerator(dynamicCredentialStoresFrom(
+		func() *qrdbsdk.BarrierRegistry {
+			mu.Lock()
+			defer mu.Unlock()
+			registryCalls++
+			return reg
+		},
+		func() systemCredentialStore {
+			mu.Lock()
+			defer mu.Unlock()
+			return current
+		},
+		credentialTenantScope,
+	))
+	require.NoError(t, err)
+
+	system := tenantctx.WithSystem(context.Background())
+	_, err = gen.Generate(system, dscRole())
+	require.NoError(t, err)
+
+	mu.Lock()
+	current = second
+	mu.Unlock()
+	_, err = gen.Generate(system, dscRole())
+	require.NoError(t, err)
+
+	first.mu.Lock()
+	require.Equal(t, 1, first.calls, "the replaced system credential service was written after the swap")
+	first.mu.Unlock()
+	second.mu.Lock()
+	require.Equal(t, 1, second.calls, "the current system credential service was not used")
+	second.mu.Unlock()
+
+	tenant := tenantctx.WithTenant(context.Background(), "tenant-unregistered")
+	_, _ = gen.Generate(tenant, dscRole())
+	_, _ = gen.Generate(tenant, dscRole())
+	mu.Lock()
+	require.Equal(t, 2, registryCalls, "the barrier registry was not resolved on each tenant call")
+	mu.Unlock()
 }
