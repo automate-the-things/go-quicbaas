@@ -463,11 +463,13 @@ func (s *Server) startOrchestration() error {
 		wirer.SetPromptResolver(resolver)
 
 		// Intake is decided through the policy engine: a project's signed
-		// admission document when it has one, the Go default otherwise.
+		// intake document when it has one, the Go default otherwise; one still
+		// stored under the retired admission kind refuses the work.
 		if setter, ok := agentSvc.(interface {
 			SetIntakePolicy(policy orchestration.IntakePolicy)
 		}); ok {
-			setter.SetIntakePolicy(admission.Gate{Docs: policyEvaluator{s: s}})
+			evaluator := policyEvaluator{s: s}
+			setter.SetIntakePolicy(admission.Gate{Docs: evaluator, Stored: evaluator})
 		}
 
 		// The project service verifies a Project.DefaultWorkflow against the

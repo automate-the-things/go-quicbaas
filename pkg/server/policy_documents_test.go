@@ -284,6 +284,29 @@ func TestPolicyEvaluator_KMSDisabledRefusesStoredDocument(t *testing.T) {
 	}
 }
 
+
+// TestPolicyEvaluator_RetiredAdmissionDocumentRefuses: a project's intake
+// document stored under the retired admission kind keeps refusing work after
+// intake got its own kind, instead of reading as an absent policy.
+func TestPolicyEvaluator_RetiredAdmissionDocumentRefuses(t *testing.T) {
+	s := &Server{config: &config.Config{}}
+	s.config.KMS.Enabled = false
+	kv := qrdbsdk.NewMemoryKVStore()
+	eval := policyEvaluator{s: s, stores: oneStoreResolver{kv: kv}}
+	gate := admission.Gate{Docs: eval, Stored: eval}
+	project := &orchestration.Project{ID: "proj-1", TenantID: "acme"}
+	task := &orchestration.Task{ID: "t1"}
+	if err := gate.AdmitIntake(context.Background(), "acme", "proj-1", project, nil, task); err != nil {
+		t.Fatalf("AdmitIntake with no documents = %v, want admitted", err)
+	}
+	require.NoError(t, kv.Put(context.Background(), "policy/admission/proj-1", []byte(`{"document":{}}`)))
+	err := gate.AdmitIntake(context.Background(), "acme", "proj-1", project, nil, task)
+	var refused *admission.RefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("AdmitIntake with a retired admission document = %v, want a RefusedError", err)
+	}
+}
+
 // TestPolicyEvaluator_KMSDisabledWithoutStoreRefuses: absence cannot be
 // confirmed without the tenant store, so intake refuses.
 func TestPolicyEvaluator_KMSDisabledWithoutStoreRefuses(t *testing.T) {

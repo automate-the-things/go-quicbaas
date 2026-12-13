@@ -33,8 +33,22 @@ type Documents interface {
 // project's ID. A
 // project with no document is decided by the Go default, intake open; a
 // document that is present but does not verify or evaluate refuses the work.
+//
+// Before intake had its own kind, its documents were stored under
+// policy.KindAdmission at the same name. When Stored is set and no intake
+// document exists, a document still stored there refuses the work until it
+// is re-signed as kind intake, so an existing closure never silently becomes
+// an absent policy.
 type Gate struct {
 	Docs Documents
+	// Stored reports whether a document is stored, verified or not.
+	Stored Presence
+}
+
+// Presence reports whether a tenant's store holds a document of kind and
+// name. The server's is policy.Present over the tenant store resolver.
+type Presence interface {
+	Present(ctx context.Context, tenant string, kind policy.Kind, name string) (bool, error)
 }
 
 var _ orchestration.IntakePolicy = Gate{}
@@ -70,11 +84,35 @@ func (g Gate) AdmitIntake(ctx context.Context, tenantID, projectID string, proje
 	// Any other error, an unavailable document service included, refuses.
 	switch {
 	case errors.Is(err, policy.ErrNotFound):
+		if legacyErr := g.refuseLegacy(ctx, tenantID, projectID); legacyErr != nil {
+			return legacyErr
+		}
 		return orchestration.AdmitIntake(project, runner, task)
 	case err != nil:
 		return fmt.Errorf("admission policy for project %s: %w", projectID, err)
 	case !decision.Allow:
 		return &RefusedError{TenantID: tenantID, ProjectID: projectID, Reason: decision.Reason}
+	}
+	return nil
+}
+
+
+// refuseLegacy refuses the work when the project's intake document is still
+// stored under the admission kind it had before intake had its own, or when
+// the store cannot say whether one is. nil means none is stored (or the gate
+// has no Stored to ask).
+func (g Gate) refuseLegacy(ctx context.Context, tenantID, projectID string) error {
+	if g.Stored == nil {
+		return nil
+	}
+	present, err := g.Stored.Present(ctx, tenantID, policy.KindAdmission, projectID)
+	if err != nil {
+		return fmt.Errorf("admission policy for project %s: %s/%s: %w", projectID, policy.KindAdmission, projectID, err)
+	}
+	if present {
+		return &RefusedError{TenantID: tenantID, ProjectID: projectID, Reason: fmt.Sprintf(
+			"an intake document is stored under the retired kind %s/%s; put it again as kind %s",
+			policy.KindAdmission, projectID, policy.KindIntake)}
 	}
 	return nil
 }

@@ -37,6 +37,19 @@ func (f *fakeDocs) Evaluate(_ context.Context, tenant string, kind policy.Kind, 
 	return f.decision, f.err
 }
 
+// fakeStored answers whether the retired admission document is stored.
+type fakeStored struct {
+	present bool
+	err     error
+}
+
+func (f fakeStored) Present(_ context.Context, _ string, kind policy.Kind, _ string) (bool, error) {
+	if kind != policy.KindAdmission {
+		return false, nil
+	}
+	return f.present, f.err
+}
+
 func TestGate_AsksForTheProjectsAdmissionDocument(t *testing.T) {
 	docs := &fakeDocs{decision: policy.Decision{Allow: true}}
 	task := &orchestration.Task{ID: "t1"}
@@ -68,6 +81,9 @@ func TestGate_Decisions(t *testing.T) {
 		{"allowing document admits", Gate{Docs: &fakeDocs{decision: policy.Decision{Allow: true}}}, open, false, false},
 		{"unverifiable document fails closed", Gate{Docs: &fakeDocs{err: policy.ErrBadSignature}}, open, false, true},
 		{"unavailable document service fails closed", Gate{Docs: &fakeDocs{err: errors.New("policy documents unavailable")}}, open, false, true},
+		{"absent intake, none under the retired kind admits", Gate{Docs: &fakeDocs{err: policy.ErrNotFound}, Stored: fakeStored{}}, open, false, false},
+		{"absent intake, a document under the retired kind refuses", Gate{Docs: &fakeDocs{err: policy.ErrNotFound}, Stored: fakeStored{present: true}}, open, true, true},
+		{"absent intake, an unreadable store fails closed", Gate{Docs: &fakeDocs{err: policy.ErrNotFound}, Stored: fakeStored{err: errors.New("store down")}}, open, false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
