@@ -38,6 +38,16 @@ func TestNoGoXKMSPkgImports(t *testing.T) {
 		"../../sdk/go/orchestration/*.go",
 		"../service/attestationtest/*.go",
 		"../service/attestation_verifier.go",
+		"../../cmd/quicbaas/*.go",
+		"../../test/integration/kms/*.go",
+		"../../test/integration/login/*.go",
+		"../../test/integration/iam/*.go",
+		"../../test/integration/scheduler/*.go",
+		"../kms/xkms_key_owner_test.go",
+		"../apimodule/*.go",
+		"../api/rest/handlers_ssh_test.go",
+		"../testutil/tpmsim/tpmsim_test.go",
+		"../../sdk/go/xkms/storage/*.go",
 	}
 	for _, pattern := range patterns {
 		files, err := filepath.Glob(pattern)
