@@ -14,6 +14,9 @@
 package buildgates
 
 import (
+	"archive/tar"
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -323,7 +326,9 @@ var agentOutputExpr = regexp.MustCompile(`\$\{\{ steps\.([a-z_-]+)\.outputs\.([a
 // trivy does: FAKE_TRIVY=secret is a secret, vuln a HIGH and vuln-low a LOW
 // vulnerability. A finding is reported only by its scanner and, for a
 // vulnerability, only when --severity lists its severity; a reported finding
-// exits with the --exit-code the scan sets (0 when it sets none).
+// exits with the --exit-code the scan sets (0 when it sets none). A trivy fs
+// scan reports a secret for each file beneath the scan root it is given that
+// holds agentLeakMarker, at its path relative to that root.
 const fakeAgentTrivy = `#!/usr/bin/env bash
 set -eu
 echo "trivy $*" >> "$FAKE_LOG"
@@ -355,15 +360,52 @@ case "$1" in
   fs)
     out=""
     while [ $# -gt 0 ]; do if [ "$1" = --output ]; then out="$2"; fi; shift; done
-    if [ "${FAKE_TRIVY:-}" = layer ]; then
-      printf '%s\n' '{"SchemaVersion":2,"Results":[{"Target":"1/leak.txt","Secrets":[{"RuleID":"aws-access-key-id"}]}]}' > "$out"
-    else
-      printf '%s\n' '{"SchemaVersion":2,"Results":[]}' > "$out"
-    fi
+    [ -d "$target" ] || { echo "fake trivy: no scan root $target" >&2; exit 2; }
+    grep -r -l -F -- fake-layer-secret-marker "$target" | sed "s|^$target/||" | sort \
+      | jq -R -s '{SchemaVersion: 2, Results: [split("\n")[] | select(. != "") | {Target: ., Secrets: [{RuleID: "aws-access-key-id"}]}]}' > "$out"
     exit 0 ;;
 esac
 echo "fake trivy: unexpected $*" >&2; exit 2
 `
+
+// agentLeakMarker is the content fakeAgentTrivy's fs scan reports as a secret.
+const agentLeakMarker = "fake-layer-secret-marker"
+
+// agentLeakPath is where agentImageTar puts the marker: in the image's second
+// layer, as the workflow extracts it beneath its scan root.
+const agentLeakPath = "2/etc/agent-token"
+
+// agentImageTar is a docker save archive with two layers. The second carries
+// etc/agent-token, holding agentLeakMarker when leak is set.
+func agentImageTar(t *testing.T, leak bool) []byte {
+	t.Helper()
+	pack := func(names []string, bodies map[string][]byte) []byte {
+		var buf bytes.Buffer
+		w := tar.NewWriter(&buf)
+		for _, name := range names {
+			if err := w.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(bodies[name])), Typeflag: tar.TypeReg}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write(bodies[name]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	token := []byte("no secret here\n")
+	if leak {
+		token = []byte(agentLeakMarker + "\n")
+	}
+	return pack([]string{"manifest.json", "c.json", "l1.tar", "l2.tar"}, map[string][]byte{
+		"manifest.json": []byte(`[{"Config":"c.json","Layers":["l1.tar","l2.tar"]}]`),
+		"c.json":        []byte(`{}`),
+		"l1.tar":        pack([]string{"hello.txt"}, map[string][]byte{"hello.txt": []byte("hello\n")}),
+		"l2.tar":        pack([]string{"etc/agent-token"}, map[string][]byte{"etc/agent-token": token}),
+	})
+}
 
 func runAgentJob(t *testing.T, c agentCase) agentResult {
 	t.Helper()
@@ -403,7 +445,7 @@ func runAgentJob(t *testing.T, c agentCase) agentResult {
 	write(filepath.Join(bin, "trivy"), []byte(fakeAgentTrivy), 0o755)
 	write(filepath.Join(bin, "gh"), []byte(fakeVariantGh), 0o755)
 	imageTar, logPath, summary := filepath.Join(dir, "image.tar"), filepath.Join(dir, "calls.log"), filepath.Join(dir, "summary.md")
-	write(imageTar, variantImageTar(t), 0o644)
+	write(imageTar, agentImageTar(t, c.trivy == "layer"), 0o644)
 	write(logPath, nil, 0o644)
 	write(summary, nil, 0o644)
 
@@ -658,5 +700,79 @@ func TestFakeAgentTrivyHonoursScan(t *testing.T) {
 				t.Errorf("trivy image %q exited %d, want %d\n%s", c.args, got, c.want, out)
 			}
 		})
+	}
+}
+
+// TestFakeAgentTrivyScansTheRoot checks the fake's trivy fs scan reports a
+// secret only for a marked file beneath the scan root it is given, at its path
+// relative to that root.
+func TestFakeAgentTrivyScansTheRoot(t *testing.T) {
+	dir := t.TempDir()
+	trivy := filepath.Join(dir, "trivy")
+	if err := os.WriteFile(trivy, []byte(fakeAgentTrivy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fakeAgentTrivy, agentLeakMarker) {
+		t.Fatalf("fakeAgentTrivy does not look for %q", agentLeakMarker)
+	}
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"marker in a later layer", map[string]string{"layers/1/hello.txt": "hello\n", "layers/2/etc/agent-token": agentLeakMarker + "\n"}, []string{agentLeakPath}},
+		{"later layer without the marker", map[string]string{"layers/1/hello.txt": "hello\n", "layers/2/etc/agent-token": "no secret\n"}, nil},
+		{"only the first layer", map[string]string{"layers/1/hello.txt": "hello\n"}, nil},
+		{"marker outside the scan root", map[string]string{"layers/1/hello.txt": "hello\n", "image/2/etc/agent-token": agentLeakMarker + "\n"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			work := t.TempDir()
+			for name, body := range c.files {
+				p := filepath.Join(work, name)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			report := filepath.Join(work, "secrets.json")
+			cmd := exec.Command("bash", trivy, "fs", "--scanners", "secret", "--exit-code", "0", "--format", "json", "--output", report, "--no-progress", filepath.Join(work, "layers"))
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "FAKE_LOG=" + filepath.Join(work, "calls.log")}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("trivy fs: %v\n%s", err, out)
+			}
+			var got struct {
+				Results []struct{ Target string }
+			}
+			if err := json.Unmarshal([]byte(readFile(t, report)), &got); err != nil {
+				t.Fatal(err)
+			}
+			var targets []string
+			for _, r := range got.Results {
+				targets = append(targets, r.Target)
+			}
+			if strings.Join(targets, ",") != strings.Join(c.want, ",") {
+				t.Errorf("trivy fs reported %q, want %q", targets, c.want)
+			}
+		})
+	}
+}
+
+// TestAgentLayerScanFindsLaterLayer runs the job on an image whose second
+// layer holds the marker and on one whose layers do not: the layer scan fails
+// on the first, naming the file in the second layer, and passes the second.
+func TestAgentLayerScanFindsLaterLayer(t *testing.T) {
+	layer := agentImageSteps[4]
+	leak := runAgentJob(t, agentCase{name: "leak", agent: "opencode", tag: "absent", trivy: "layer"})
+	if leak.failedStep != layer {
+		t.Fatalf("with the marker in layer 2 the job failed at %q, want %q\n%s", leak.failedStep, layer, leak.output)
+	}
+	if !strings.Contains(leak.output, "/etc/agent-token ("+agentLeakPath+")") {
+		t.Errorf("the layer scan did not name %s:\n%s", agentLeakPath, leak.output)
+	}
+	clean := runAgentJob(t, agentCase{name: "clean", agent: "opencode", tag: "absent"})
+	if clean.failedStep == layer {
+		t.Errorf("without the marker the layer scan failed:\n%s", clean.output)
 	}
 }
