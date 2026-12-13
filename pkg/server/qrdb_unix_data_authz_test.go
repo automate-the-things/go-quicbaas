@@ -199,6 +199,9 @@ func TestServer_QRDBServiceOnUnixSocket_GrantsOnlyTheProtoPermission(t *testing.
 	as := func(tok string) context.Context {
 		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok)
 	}
+	// Seed the key the Get case reads, so any one case can run on its own.
+	authz.grants["tok-seed"] = map[string]bool{qrdbProtoPermission(t, "Put"): true}
+	require.NoError(t, cl.KV().Put(as("tok-seed"), "row1652/authz", []byte("v")), "seed the key Get reads")
 	for _, tc := range cases {
 		t.Run(tc.method, func(t *testing.T) {
 			want := qrdbProtoPermission(t, tc.method)
