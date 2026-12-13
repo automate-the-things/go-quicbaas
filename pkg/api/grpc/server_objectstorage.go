@@ -26,6 +26,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
+	"github.com/jeremyhahn/go-quicbaas/pkg/common/safeconv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -191,19 +192,18 @@ func (s *objectStorageServer) HeadObject(ctx context.Context, req *pb.HeadObject
 	}
 
 	return &pb.HeadObjectResponse{
-		Key:         resp.Key,
-		Exists:      resp.Exists,
-		Size:        resp.Size,
-		Checksum:    resp.Checksum,
-		ContentType: resp.ContentType,
-		Version:     resp.Version,
-		ModifiedAt:  timestamppb.New(time.Unix(0, resp.ModifiedAt)),
-		Tags:        resp.Tags,
-		Status:      stringToObjectStatus(resp.Status),
-		TenantId:    resp.TenantID,
-		Backend:     resp.Backend,
-		// The wire type is int32; a replica count never approaches its range.
-		ReplicaCount: int32(resp.ReplicaCount), //nolint:gosec // bounded by the replication factor
+		Key:          resp.Key,
+		Exists:       resp.Exists,
+		Size:         resp.Size,
+		Checksum:     resp.Checksum,
+		ContentType:  resp.ContentType,
+		Version:      resp.Version,
+		ModifiedAt:   timestamppb.New(time.Unix(0, resp.ModifiedAt)),
+		Tags:         resp.Tags,
+		Status:       stringToObjectStatus(resp.Status),
+		TenantId:     resp.TenantID,
+		Backend:      resp.Backend,
+		ReplicaCount: safeconv.IntToInt32(resp.ReplicaCount),
 	}, nil
 }
 
