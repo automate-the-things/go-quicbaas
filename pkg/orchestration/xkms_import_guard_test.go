@@ -16,6 +16,7 @@ package orchestration
 import (
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -48,6 +49,104 @@ func TestNoGoXKMSPkgImports(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, found, "%s imports go-xkms pkg/", name)
 		}
+	}
+}
+
+// goXKMSComposerDir is the one tree that may wire go-xkms's pkg/ tree
+// directly: docs/00 L7 allows composer wiring in pkg/server only.
+const goXKMSComposerDir = "pkg/server/"
+
+// goXKMSPendingReexports lists the files outside pkg/server that still import
+// go-xkms pkg/ because go-xkms/sdk/go v0.49.1-alpha does not re-export what they
+// use (docs/18 V1, issue #2603). Each value names the missing re-export. The
+// list only shrinks: a file that stops importing go-xkms pkg/ fails
+// TestNoGoXKMSPkgImportsOutsideComposer until its entry is removed.
+var goXKMSPendingReexports = map[string]string{
+	"pkg/iam/oidc_keymanager.go":                                      "keyversion.BaseKeyID",
+	"pkg/iam/tenant_login_crossing_test.go":                           "webauthn memory stores",
+	"pkg/iam/webauthn_add_credential.go":                              "webauthn session account and handle helpers",
+	"pkg/iam/webauthn_add_credential_test.go":                         "webauthn.HandleFromUserID",
+	"pkg/iam/webauthn_credential_cascade_test.go":                     "webauthn memory stores and ErrCredentialNotFound",
+	"pkg/iam/webauthn_credentials.go":                                 "webauthn not-found predicates",
+	"pkg/iam/webauthn_credentials_test.go":                            "webauthn memory stores",
+	"pkg/iam/webauthn_factor_writethrough.go":                         "webauthn.UserStore, sentinels and UserIDFromHandle",
+	"pkg/iam/webauthn_factor_writethrough_test.go":                    "webauthn memory stores and UserStore",
+	"pkg/iam/webauthn_login_key_provenance_test.go":                   "webauthn mock authenticator and memory stores",
+	"pkg/iam/webauthn_module_credential_store_test.go":                "webauthn memory stores and ErrCredentialNotFound",
+	"pkg/iam/webauthn_registrant_deleting_test.go":                    "webauthn memory stores and UserStore",
+	"pkg/iam/webauthn_rename_ownership_test.go":                       "webauthn.UserIDFromHandle",
+	"pkg/iam/webauthn_writethrough_attestation_test.go":               "webauthn memory stores",
+	"pkg/iam/webauthn_xkms_factory.go":                                "webauthn.UserStore",
+	"pkg/kms/xkms_key_name.go":                                        "validation.ValidateKeyID",
+	"pkg/kms/xkms_key_name_test.go":                                   "validation.ValidateKeyID",
+	"pkg/security/encryption.go":                                      "types.GCMNonceModeRandom",
+	"pkg/service/attestation_service.go":                              "attestation.NewVerifier and its options",
+	"pkg/sshstore/migrate.go":                                         "ssh/scope kinds",
+	"pkg/sshstore/migrate_test.go":                                    "ssh/scope kinds",
+	"pkg/testutil/tpmsim/tpmsim.go":                                   "tpm2.ProvisionFresh, PlatformSRKAttributesFromConfig and store.NewFileCertStore",
+	"sdk/go/client/ssh/client.go":                                     "ssh/session.NewSession",
+	"sdk/go/client/ssh/client_dial_lifecycle_test.go":                 "ssh/session errors",
+	"sdk/go/client/ssh/session_dial.go":                               "ssh/session errors",
+	"sdk/go/transport/grpc/certificate_handler.go":                    "xkmsv1 keystore client",
+	"sdk/go/transport/grpc/certificate_happy_test.go":                 "xkmsv1 SignCSR messages",
+	"sdk/go/transport/rest/security_handler.go":                       "webauthn/http wire types",
+	"sdk/go/transport/rest/security_handler_test.go":                  "webauthn/http.HeaderSessionID",
+	"sdk/go/xkms/acme/acme.go":                                        "acme/entities tenant statuses",
+	"sdk/go/xkms/acme/client/ari_reexport_test.go":                    "acme/client and acme/entities",
+	"sdk/go/xkms/acme/client/client.go":                               "acme/client",
+	"sdk/go/xkms/acme/deviceattest01/deviceattest01.go":               "acme/challenges/device-attest-01",
+	"sdk/go/xkms/acme/deviceattest01/deviceattest01_reexport_test.go": "acme/challenges/device-attest-01",
+	"sdk/go/xkms/acme/eab.go":                                         "acme/entities EAB constants",
+	"sdk/go/xkms/acme/eab_reexport_test.go":                           "acme/entities EAB constants",
+	"sdk/go/xkms/acme/tpm_adapter_reexport_test.go":                   "acme/client errors",
+}
+
+// TestNoGoXKMSPkgImportsOutsideComposer checks docs/00 L3 across the
+// repository: outside pkg/server, a Go file (test files included) imports
+// go-xkms through go-xkms/sdk/go only, save the files listed in
+// goXKMSPendingReexports.
+func TestNoGoXKMSPkgImportsOutsideComposer(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	require.NoError(t, err)
+	importing := map[string]bool{}
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if path != root && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if strings.HasPrefix(rel, goXKMSComposerDir) {
+			return nil
+		}
+		found, err := goXKMSPkgImports(path, nil)
+		if err != nil {
+			return nil // a file go/parser rejects is not this guard's concern
+		}
+		if len(found) == 0 {
+			return nil
+		}
+		importing[rel] = true
+		if _, pending := goXKMSPendingReexports[rel]; !pending {
+			t.Errorf("%s imports %v; outside pkg/server go-xkms is imported through go-xkms/sdk/go only (docs/00 L3)", rel, found)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	for rel, missing := range goXKMSPendingReexports {
+		assert.True(t, importing[rel], "%s no longer imports go-xkms pkg/ (was waiting on %s): remove it from goXKMSPendingReexports", rel, missing)
 	}
 }
 
