@@ -2394,21 +2394,26 @@ jobs:
             echo "::notice title=toolchain-image::no published toolchain image for this content hash; the toolchain job builds it once for this run"
           fi
 
-  # v1.85.0: the run's one toolchain build, only when preflight found no image
-  # for this content hash on ghcr.io and the toolchain jobs run GitHub-hosted
-  # (a pool job builds from its host's cache: no artifact crosses the WAN,
-  # ruling 862). It hands the image to the run's jobs as a one-day artifact
-  # with its image id; it has no packages permission and publishes nothing
-  # (toolchain-image.yml publishes on a push to main). It skips on a draft
-  # docs-only pull request, where no toolchain job runs.
+  # v1.85.0: the run's one toolchain image, when the toolchain jobs run
+  # GitHub-hosted (a pool job builds from its host's cache: no artifact
+  # crosses the WAN). On a hit (preflight found main's image for this content
+  # hash on ghcr.io) it takes that image with the run's ONE registry pull; on
+  # a miss, or when that pull fails, it builds the image once. Either way it
+  # hands the image to the run's jobs as a one-day artifact with its image
+  # id, so no consumer pulls from the registry. It reads packages (the pull)
+  # and publishes nothing (toolchain-image.yml publishes on a push to main).
+  # A hit run spends this job's save and upload, about a miss run's, before
+  # the consumers start. It skips on a draft docs-only pull request, where no
+  # toolchain job runs.
   toolchain:
     name: Toolchain image [build once, hand to the jobs]
     needs: [preflight]   # v1.85.2: a list, as in every job
-    if: ${{ github.server_url == 'https://github.com' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.toolchain_hit == 'false' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') && !(github.event.pull_request.draft && needs.preflight.outputs.docs_only == 'true') }}
+    if: ${{ github.server_url == 'https://github.com' && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') && !(github.event.pull_request.draft && needs.preflight.outputs.docs_only == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30       # CUSTOMIZE: ceil(1.5 x a cold toolchain build's p95: 5.3 to 6.4 minutes, plus the save and upload)
+    timeout-minutes: 30       # CUSTOMIZE: ceil(1.5 x a cold toolchain build's p95: 5.3 to 6.4 minutes, plus the save and upload); a hit's one pull, save and upload fit well inside it
     permissions:
       contents: read
+      packages: read
     outputs:
       artifact: ${{ steps.save.outputs.artifact }}
       id: ${{ steps.save.outputs.id }}
@@ -2446,7 +2451,22 @@ jobs:
       - name: Wait for the freed disk (v1.86.0)
         run: scripts/ci-free-disk.sh wait
 
+      # The run's one registry pull, on a hit: main's image by the digest
+      # preflight resolved. A failed pull prints docker's error and falls
+      # through to the build below, in this job.
+      - name: Take main's toolchain image (one pull per run)
+        id: mainimg
+        if: ${{ needs.preflight.outputs.toolchain_hit == 'true' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+        run: |
+          if scripts/ci-image-cache.sh pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build the toolchain image once
+        if: ${{ steps.mainimg.outputs.hit != 'true' }}
         run: |
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
           make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
