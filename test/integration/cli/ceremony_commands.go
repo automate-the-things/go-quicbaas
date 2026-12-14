@@ -118,102 +118,6 @@ func CeremonyStatusFormatCommand(format string) CommandDef {
 }
 
 // =============================================================================
-// Ceremony Claim-Cert Commands
-// =============================================================================
-
-// CeremonyClaimCertCommand returns a claim-cert command with the standard
-// flag set. The --output flag is a FILE PATH on this verb (overriding the
-// parent's persistent format flag), so callers pass the desired cert output
-// path here.
-func CeremonyClaimCertCommand(username, csrKeyPath, outputPath string) CommandDef {
-	return CommandDef{
-		Name: fmt.Sprintf("ceremony claim-cert %s", username),
-		Args: []string{
-			"ceremony", "claim-cert",
-			"--username", username,
-			"--csr-key", csrKeyPath,
-			"--output", outputPath,
-		},
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: ceremonyTransportsToSkip,
-	}
-}
-
-// CeremonyClaimCertMissingFlagCommand returns a claim-cert command that is
-// missing one of the required flags. Used to drive required-flag validation
-// tests for the verb. The omittedFlag value identifies which flag to leave
-// out: "username", "csr-key", or "output".
-func CeremonyClaimCertMissingFlagCommand(omittedFlag string) CommandDef {
-	args := []string{"ceremony", "claim-cert"}
-	if omittedFlag != "username" {
-		args = append(args, "--username", "alice")
-	}
-	if omittedFlag != "csr-key" {
-		args = append(args, "--csr-key", "/tmp/nonexistent.key")
-	}
-	if omittedFlag != "output" {
-		args = append(args, "--output", "/tmp/nonexistent.crt")
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("ceremony claim-cert missing --%s", omittedFlag),
-		Args:           args,
-		ExpectSuccess:  false,
-		Timeout:        10 * time.Second,
-		SkipTransports: ceremonyTransportsToSkip,
-	}
-}
-
-// =============================================================================
-// Ceremony Claim-Share Commands
-// =============================================================================
-
-// CeremonyClaimShareCommand returns a claim-share command with the standard
-// flag set. Like claim-cert, --output here is a FILE PATH (the share JSON
-// destination), not the persistent format flag.
-func CeremonyClaimShareCommand(username, tlsCertPath, tlsKeyPath, outputPath string) CommandDef {
-	return CommandDef{
-		Name: fmt.Sprintf("ceremony claim-share %s", username),
-		Args: []string{
-			"ceremony", "claim-share",
-			"--username", username,
-			"--tls-cert", tlsCertPath,
-			"--tls-key", tlsKeyPath,
-			"--output", outputPath,
-		},
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: ceremonyTransportsToSkip,
-	}
-}
-
-// CeremonyClaimShareMissingFlagCommand returns a claim-share command that
-// is missing one of the required flags. omittedFlag is one of "username",
-// "tls-cert", "tls-key", or "output".
-func CeremonyClaimShareMissingFlagCommand(omittedFlag string) CommandDef {
-	args := []string{"ceremony", "claim-share"}
-	if omittedFlag != "username" {
-		args = append(args, "--username", "alice")
-	}
-	if omittedFlag != "tls-cert" {
-		args = append(args, "--tls-cert", "/tmp/nonexistent.crt")
-	}
-	if omittedFlag != "tls-key" {
-		args = append(args, "--tls-key", "/tmp/nonexistent.key")
-	}
-	if omittedFlag != "output" {
-		args = append(args, "--output", "/tmp/nonexistent.share.json")
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("ceremony claim-share missing --%s", omittedFlag),
-		Args:           args,
-		ExpectSuccess:  false,
-		Timeout:        10 * time.Second,
-		SkipTransports: ceremonyTransportsToSkip,
-	}
-}
-
-// =============================================================================
 // Ceremony Sign-CSR Commands
 // =============================================================================
 
@@ -262,125 +166,6 @@ func CeremonySignCSRMissingFlagCommand(omittedFlag string) CommandDef {
 }
 
 // =============================================================================
-// Ceremony Enroll-External-Officer Commands
-// =============================================================================
-
-// CeremonyEnrollExternalOfficerCertCommand returns an enroll-external-officer
-// command using a certificate (--cert) for the officer's external identity.
-// --cert and --pubkey are mutually exclusive; use this builder for the cert
-// variant.
-func CeremonyEnrollExternalOfficerCertCommand(username, certPath string, shareIndex int, authFactor string) CommandDef {
-	return CommandDef{
-		Name: fmt.Sprintf("ceremony enroll-external-officer %s (cert)", username),
-		Args: []string{
-			"ceremony", "enroll-external-officer",
-			"--username", username,
-			"--cert", certPath,
-			"--share-index", fmt.Sprintf("%d", shareIndex),
-			"--auth-factor", authFactor,
-		},
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: ceremonyTransportsToSkip,
-	}
-}
-
-// CeremonyEnrollExternalOfficerPubKeyCommand returns an enroll-external-
-// officer command using a public key (--pubkey) for the officer's external
-// identity. --cert and --pubkey are mutually exclusive; use this builder for
-// the pubkey variant.
-func CeremonyEnrollExternalOfficerPubKeyCommand(username, pubKeyPath string, shareIndex int, authFactor string) CommandDef {
-	return CommandDef{
-		Name: fmt.Sprintf("ceremony enroll-external-officer %s (pubkey)", username),
-		Args: []string{
-			"ceremony", "enroll-external-officer",
-			"--username", username,
-			"--pubkey", pubKeyPath,
-			"--share-index", fmt.Sprintf("%d", shareIndex),
-			"--auth-factor", authFactor,
-		},
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: ceremonyTransportsToSkip,
-	}
-}
-
-// CeremonyEnrollExternalOfficerMissingUsernameCommand returns an enroll
-// command that omits --username (the only flag whose absence is a pure
-// client-side validation failure independent of file I/O).
-func CeremonyEnrollExternalOfficerMissingUsernameCommand() CommandDef {
-	return CommandDef{
-		Name: "ceremony enroll-external-officer missing --username",
-		Args: []string{
-			"ceremony", "enroll-external-officer",
-			"--cert", "/tmp/nonexistent.crt",
-			"--share-index", "1",
-			"--auth-factor", "piv",
-		},
-		ExpectSuccess:  false,
-		Timeout:        10 * time.Second,
-		SkipTransports: ceremonyTransportsToSkip,
-	}
-}
-
-// CeremonyEnrollExternalOfficerBothCertAndPubKeyCommand returns an enroll
-// command that supplies both --cert and --pubkey, which is mutually exclusive
-// and must fail validation.
-func CeremonyEnrollExternalOfficerBothCertAndPubKeyCommand() CommandDef {
-	return CommandDef{
-		Name: "ceremony enroll-external-officer both --cert and --pubkey",
-		Args: []string{
-			"ceremony", "enroll-external-officer",
-			"--username", "alice",
-			"--cert", "/tmp/nonexistent.crt",
-			"--pubkey", "/tmp/nonexistent.pub",
-			"--share-index", "1",
-			"--auth-factor", "piv",
-		},
-		ExpectSuccess:  false,
-		Timeout:        10 * time.Second,
-		SkipTransports: ceremonyTransportsToSkip,
-	}
-}
-
-// CeremonyEnrollExternalOfficerNeitherCertNorPubKeyCommand returns an enroll
-// command that supplies neither --cert nor --pubkey, which is required and
-// must fail validation.
-func CeremonyEnrollExternalOfficerNeitherCertNorPubKeyCommand() CommandDef {
-	return CommandDef{
-		Name: "ceremony enroll-external-officer no --cert/--pubkey",
-		Args: []string{
-			"ceremony", "enroll-external-officer",
-			"--username", "alice",
-			"--share-index", "1",
-			"--auth-factor", "piv",
-		},
-		ExpectSuccess:  false,
-		Timeout:        10 * time.Second,
-		SkipTransports: ceremonyTransportsToSkip,
-	}
-}
-
-// CeremonyEnrollExternalOfficerInvalidAuthFactorCommand returns an enroll
-// command with an --auth-factor value outside the allowed set (mtls / webauthn
-// / piv). The CLI must reject this without contacting the server.
-func CeremonyEnrollExternalOfficerInvalidAuthFactorCommand() CommandDef {
-	return CommandDef{
-		Name: "ceremony enroll-external-officer invalid --auth-factor",
-		Args: []string{
-			"ceremony", "enroll-external-officer",
-			"--username", "alice",
-			"--cert", "/tmp/nonexistent.crt",
-			"--share-index", "1",
-			"--auth-factor", "not-a-real-factor",
-		},
-		ExpectSuccess:  false,
-		Timeout:        10 * time.Second,
-		SkipTransports: ceremonyTransportsToSkip,
-	}
-}
-
-// =============================================================================
 // Help / Group Discovery
 // =============================================================================
 
@@ -390,7 +175,7 @@ func CeremonyHelpCommand() CommandDef {
 		Name:           "ceremony --help",
 		Args:           []string{"ceremony", "--help"},
 		ExpectSuccess:  true,
-		ExpectOutput:   []string{"status", "claim-cert", "claim-share", "sign-csr", "enroll-external-officer"},
+		ExpectOutput:   []string{"status", "sign-csr"},
 		Timeout:        10 * time.Second,
 		SkipTransports: ceremonyTransportsToSkip,
 	}
@@ -401,11 +186,8 @@ func CeremonyHelpCommand() CommandDef {
 // test catches accidental flag deletions.
 func CeremonyVerbHelpCommand(verb string) CommandDef {
 	expect := map[string][]string{
-		"status":                  {"State", "ceremony"},
-		"claim-cert":              {"--username", "--csr-key", "--output"},
-		"claim-share":             {"--username", "--tls-cert", "--tls-key", "--output"},
-		"sign-csr":                {"--username", "--so-pin", "--csr", "--role"},
-		"enroll-external-officer": {"--username", "--cert", "--pubkey", "--share-index", "--auth-factor"},
+		"status":   {"State", "ceremony"},
+		"sign-csr": {"--username", "--so-pin", "--csr", "--role"},
 	}
 	return CommandDef{
 		Name:           fmt.Sprintf("ceremony %s --help", verb),

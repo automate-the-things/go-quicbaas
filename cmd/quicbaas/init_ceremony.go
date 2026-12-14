@@ -13,10 +13,10 @@
 
 // init_ceremony.go implements the two verbs that DRIVE the initialization
 // ceremony against a running daemon: officer registration and the ceremony
-// itself. Together with the existing claim verbs they complete go-qrdb's
-// Security Officer distribution model (docs/seal/shamir.md):
+// itself. They complete go-qrdb's Security Officer distribution model
+// (docs/seal/shamir.md):
 //
-//	register -> initialize -> claim-cert -> claim-share -> quorum unseal
+//	register -> initialize (one share sealed to each holder) -> quorum unseal
 //
 // None of this happens at `quicbaasd init` time. The M-of-N barrier is the
 // ceremony's job — go-qrdb's bootstrap orchestrator refuses to initialize a
@@ -105,9 +105,9 @@ func newInitInitializeCommand() *cobra.Command {
 
 With --threshold and one --so per officer this performs the M-of-N Shamir
 initialization: the barrier secret is split and ONE SHARE IS SEALED PER
-OFFICER into a memguard enclave inside the daemon. No share is returned by
-this call and no share is written to disk. Each officer then claims theirs
-live with 'quicbaas init claim-cert' followed by 'quicbaas init claim-share'.
+OFFICER to that officer's enrolled certificate inside the daemon. No share
+is returned by this call, travels on any request or response, or is
+written to disk.
 
 Register each officer first so their CSR is signed and bound:
   quicbaas init officer register --username alice --csr alice.csr
@@ -420,9 +420,7 @@ func formatCeremonyInitializeResponse(
 	}
 	if resp.ShareCount > 0 {
 		fmt.Fprintln(w)
-		fmt.Fprintln(w, "Shares are held in memory and released ONCE, to each officer:")
-		fmt.Fprintln(w, "  quicbaas init claim-cert   --username <name> --csr-key <key> --output <cert>")
-		fmt.Fprintln(w, "  quicbaas init claim-share  --username <name> --cert <cert> --key <key>")
+		fmt.Fprintln(w, "Each share is sealed to its enrolled holder; no share leaves the daemon.")
 	}
 	return nil
 }

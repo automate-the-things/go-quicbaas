@@ -20,11 +20,10 @@
 //
 // Verbs:
 //
+//	initialize               Run the initialization ceremony
 //	status                   Show the current ceremony state
-//	claim-cert               Two-step certificate claim (begin then complete)
-//	claim-share              Claim the officer's Shamir share (challenge-response)
+//	officer register|list    Manage Security Officer enrolment
 //	sign-csr                 SO-authorised CSR signing
-//	enroll-external-officer  Enrol an officer whose key material is held externally
 //
 // All commands route through the SDK CeremonyClient
 // (sdk/go.Client.BarrierCeremony()), which speaks to the
