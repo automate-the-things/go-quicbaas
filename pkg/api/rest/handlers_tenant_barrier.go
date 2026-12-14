@@ -266,7 +266,7 @@ func (s *Server) HandleTenantBarrierEnableEncryption(w http.ResponseWriter, r *h
 			s.handleServiceError(w, r, credErr)
 			return
 		}
-		defer creds.Secret.Destroy()
+		defer func() { _ = creds.Secret.Destroy() }()
 		opts.Credentials = creds
 	}
 
