@@ -26,12 +26,36 @@
 
 import type {
   AuthClient,
+  BackupClient,
   BarrierClient,
   CeremonyClient,
   Client,
+  ClusterClient,
   ConnectionClient,
+  DataClient,
+  IAMClient,
+  KMSClient,
+  ObjectsClient,
   OrchestratorClient,
+  SecretsClient,
+  SSHAuthorizedKeysClient,
+  SSHClient,
+  SSHKeysClient,
+  SSHKnownHostsClient,
+  TenantBarrierClient,
+  TimeSeriesClient,
+  VectorsClient,
 } from './interfaces.js';
+import type { AgentsClient } from './agents.js';
+import type { CAClient } from './ca.js';
+import type { CryptoClient } from './crypto.js';
+import type { DEKClient } from './dek.js';
+import type { DynamicSecretsClient } from './dynamicsecrets.js';
+import type { EmbeddingsClient } from './embedding_sdk.js';
+import type { MessagingClient } from './messaging_sdk.js';
+import type { RAGClient } from './rag.js';
+import type { SchedulerClient } from './scheduler_sdk.js';
+import type { TrustClient } from './trust.js';
 import type { AccountsClient } from './accounts.js';
 import type { PromptsClient } from './prompts.js';
 import type { ProjectsClient } from './projects.js';
@@ -350,59 +374,51 @@ export class QuicClient implements Client {
   readonly connection: ConnectionClient;
   readonly orchestrator: OrchestratorClient;
   readonly auth: AuthClient;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly data: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly vectors: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly timeseries: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly objects: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly rag: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly embeddings: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly messaging: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly scheduler: any = null;
+  readonly data = unsupportedClient<DataClient>('quic', 'data', quicUnsupported);
+  readonly vectors = unsupportedClient<VectorsClient>('quic', 'vectors', quicUnsupported);
+  readonly timeseries = unsupportedClient<TimeSeriesClient>('quic', 'timeseries', quicUnsupported);
+  readonly objects = unsupportedClient<ObjectsClient>('quic', 'objects', quicUnsupported);
+  readonly rag = unsupportedClient<RAGClient>('quic', 'rag', quicUnsupported);
+  readonly embeddings = unsupportedClient<EmbeddingsClient>('quic', 'embeddings', quicUnsupported);
+  readonly messaging = unsupportedClient<MessagingClient>('quic', 'messaging', quicUnsupported);
+  readonly scheduler = unsupportedClient<SchedulerClient>('quic', 'scheduler', quicUnsupported);
   readonly projects = unsupportedClient<ProjectsClient>('quic', 'projects', quicUnsupported);
   readonly sdlc = unsupportedClient<SdlcClient>('quic', 'sdlc', quicUnsupported);
   readonly accounts = unsupportedClient<AccountsClient>('quic', 'accounts', quicUnsupported);
   readonly prompts = unsupportedClient<PromptsClient>('quic', 'prompts', quicUnsupported);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly agents: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly iam: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly kms: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly secrets: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly ca: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly trust: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly crypto: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly dek: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly dynamicSecrets: any = null;
+  readonly agents = unsupportedClient<AgentsClient>('quic', 'agents', quicUnsupported);
+  readonly iam = unsupportedClient<IAMClient>('quic', 'iam', quicUnsupported);
+  readonly kms = unsupportedClient<KMSClient>('quic', 'kms', quicUnsupported);
+  readonly secrets = unsupportedClient<SecretsClient>('quic', 'secrets', quicUnsupported);
+  readonly ca = unsupportedClient<CAClient>('quic', 'ca', quicUnsupported);
+  readonly trust = unsupportedClient<TrustClient>('quic', 'trust', quicUnsupported);
+  readonly crypto = unsupportedClient<CryptoClient>('quic', 'crypto', quicUnsupported);
+  readonly dek = unsupportedClient<DEKClient>('quic', 'dek', quicUnsupported);
+  readonly entities = unsupportedClient<Client['entities']>('quic', 'entities', quicUnsupported);
+  readonly attestation = unsupportedClient<Client['attestation']>('quic', 'attestation', quicUnsupported);
+  readonly xkmsKeys = unsupportedClient<Client['xkmsKeys']>('quic', 'xkmsKeys', quicUnsupported);
+  readonly piv = unsupportedClient<Client['piv']>('quic', 'piv', quicUnsupported);
+  readonly xkms = unsupportedClient<Client['xkms']>('quic', 'xkms', quicUnsupported);
+  readonly clusterNodes = unsupportedClient<Client['clusterNodes']>('quic', 'clusterNodes', quicUnsupported);
+  readonly kmsAdmin = unsupportedClient<Client['kmsAdmin']>('quic', 'kmsAdmin', quicUnsupported);
+  readonly objectStorageAdmin = unsupportedClient<Client['objectStorageAdmin']>('quic', 'objectStorageAdmin', quicUnsupported);
+  readonly parameters = unsupportedClient<Client['parameters']>('quic', 'parameters', quicUnsupported);
+  readonly vectorAdmin = unsupportedClient<Client['vectorAdmin']>('quic', 'vectorAdmin', quicUnsupported);
+  readonly xkmsFido2 = unsupportedClient<Client['xkmsFido2']>('quic', 'xkmsFido2', quicUnsupported);
+  readonly registry = unsupportedClient<Client['registry']>('quic', 'registry', quicUnsupported);
+  readonly cache = unsupportedClient<Client['cache']>('quic', 'cache', quicUnsupported);
+  readonly dynamicSecrets = unsupportedClient<DynamicSecretsClient>('quic', 'dynamicSecrets', quicUnsupported);
   readonly barrier: BarrierClient;
-  // Per-tenant barrier is a REST-only surface; non-REST transports stub it.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly tenantBarrier: any = null;
+  readonly tenantBarrier = unsupportedClient<TenantBarrierClient>('quic', 'tenantBarrier', quicUnsupported);
   readonly ceremony: CeremonyClient;
-  // cluster status/management is exposed over the REST transport; not wired here.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly cluster: any = null;
-  readonly backups: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly seal: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly sshKeys: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly ssh: any = null;
+  readonly cluster = unsupportedClient<ClusterClient>('quic', 'cluster', quicUnsupported);
+  readonly backups = unsupportedClient<BackupClient>('quic', 'backups', quicUnsupported);
+  readonly sshKeys = unsupportedClient<SSHKeysClient>('quic', 'sshKeys', quicUnsupported);
+  readonly ssh: SSHClient = {
+    keys: this.sshKeys,
+    knownHosts: unsupportedClient<SSHKnownHostsClient>('quic', 'ssh.knownHosts', quicUnsupported),
+    authorized: unsupportedClient<SSHAuthorizedKeysClient>('quic', 'ssh.authorized', quicUnsupported),
+  };
 
   constructor(endpoint: string, _config: ClientConfig = {}) {
     this.connection = new QuicConnectionClient(endpoint);

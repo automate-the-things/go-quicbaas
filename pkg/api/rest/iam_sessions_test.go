@@ -54,7 +54,7 @@ func TestCreateSession(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "tenant ID is required")
@@ -73,7 +73,7 @@ func TestCreateSession(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "user ID is required")
@@ -92,7 +92,7 @@ func TestCreateSession(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "invalid request body")
@@ -112,7 +112,7 @@ func TestCreateSession(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "token_hash is required")
@@ -132,7 +132,7 @@ func TestCreateSession(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		handler.CreateSession(w, req)
+		handler.CreateSession(w, asTenantAdmin(handler, req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 		assert.Contains(t, w.Body.String(), "session manager not available")
@@ -768,7 +768,7 @@ func TestCreateSessionReadBodyErrorPath(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
-	handler.CreateSession(w, req)
+	handler.CreateSession(w, asTenantAdmin(handler, req))
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "failed to read request body")
@@ -943,7 +943,7 @@ func TestCreateSessionWithDeviceInfoPath(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
-	handler.CreateSession(w, req)
+	handler.CreateSession(w, asTenantAdmin(handler, req))
 
 	// Should fail with session manager not available, but parsing should succeed
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -968,7 +968,7 @@ func TestCreateSessionWithCustomIDPath(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
-	handler.CreateSession(w, req)
+	handler.CreateSession(w, asTenantAdmin(handler, req))
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
@@ -991,7 +991,7 @@ func TestCreateSessionWithInvalidExpiryPath(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
-	handler.CreateSession(w, req)
+	handler.CreateSession(w, asTenantAdmin(handler, req))
 
 	// Invalid date parsing should fall back to default expiry
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -1082,7 +1082,7 @@ func TestIAM91_CreateSession_MissingTenantID(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/api/v1/tenants//users/u1/sessions", strings.NewReader(`{}`))
 	req = withChiParams(req, map[string]string{"tenant_id": "", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.CreateSession(w, req)
+	handler.CreateSession(w, asTenantAdmin(handler, req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "tenant ID is required")
 }
@@ -1094,7 +1094,7 @@ func TestIAM91_CreateSession_MissingUserID(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/api/v1/tenants/t1/users//sessions", strings.NewReader(`{}`))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": ""})
 	w := httptest.NewRecorder()
-	handler.CreateSession(w, req)
+	handler.CreateSession(w, asTenantAdmin(handler, req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "user ID is required")
 }
@@ -1106,7 +1106,7 @@ func TestIAM91_CreateSession_InvalidJSON(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/api/v1/tenants/t1/users/u1/sessions", strings.NewReader("{bad"))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.CreateSession(w, req)
+	handler.CreateSession(w, asTenantAdmin(handler, req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "invalid request body")
 }
@@ -1118,7 +1118,7 @@ func TestIAM91_CreateSession_MissingTokenHash(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/api/v1/tenants/t1/users/u1/sessions", strings.NewReader(`{"token_hash":""}`))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.CreateSession(w, req)
+	handler.CreateSession(w, asTenantAdmin(handler, req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "token_hash is required")
 }
@@ -1131,7 +1131,7 @@ func TestIAM91_CreateSession_ServiceNotAvailable(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/api/v1/tenants/t1/users/u1/sessions", strings.NewReader(body))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.CreateSession(w, req)
+	handler.CreateSession(w, asTenantAdmin(handler, req))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 	assert.Contains(t, w.Body.String(), "session manager not available")
 }
@@ -1930,7 +1930,7 @@ func TestIAM91_BeginMFAEnrollment_MissingTenantID(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/mfa/enroll", nil)
 	req = withChiParams(req, map[string]string{"tenant_id": "", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.BeginMFAEnrollment(w, req)
+	handler.BeginMFAEnrollment(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -1941,7 +1941,7 @@ func TestIAM91_BeginMFAEnrollment_MissingUserID(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/mfa/enroll", nil)
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": ""})
 	w := httptest.NewRecorder()
-	handler.BeginMFAEnrollment(w, req)
+	handler.BeginMFAEnrollment(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -1953,7 +1953,7 @@ func TestIAM91_BeginMFAEnrollment_ServiceNotAvailable(t *testing.T) {
 	req.ContentLength = 0
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.BeginMFAEnrollment(w, req)
+	handler.BeginMFAEnrollment(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
@@ -1964,7 +1964,7 @@ func TestIAM91_CompleteMFAEnrollment_MissingIDs(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/mfa/verify", strings.NewReader(`{}`))
 	req = withChiParams(req, map[string]string{"tenant_id": "", "user_id": ""})
 	w := httptest.NewRecorder()
-	handler.CompleteMFAEnrollment(w, req)
+	handler.CompleteMFAEnrollment(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -1975,7 +1975,7 @@ func TestIAM91_CompleteMFAEnrollment_InvalidJSON(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/mfa/verify", strings.NewReader("{bad"))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.CompleteMFAEnrollment(w, req)
+	handler.CompleteMFAEnrollment(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -1986,7 +1986,7 @@ func TestIAM91_CompleteMFAEnrollment_MissingFields(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/mfa/verify", strings.NewReader(`{"enrollment_id":""}`))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.CompleteMFAEnrollment(w, req)
+	handler.CompleteMFAEnrollment(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "enrollment_id and code are required")
 }
@@ -1999,7 +1999,7 @@ func TestIAM91_CompleteMFAEnrollment_ServiceNotAvailable(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/mfa/verify", strings.NewReader(body))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.CompleteMFAEnrollment(w, req)
+	handler.CompleteMFAEnrollment(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
@@ -2010,7 +2010,7 @@ func TestIAM91_CancelMFAEnrollment_MissingIDs(t *testing.T) {
 	req := systemRequest(http.MethodDelete, "/mfa/enroll/e1", nil)
 	req = withChiParams(req, map[string]string{"tenant_id": "", "user_id": "", "enrollment_id": ""})
 	w := httptest.NewRecorder()
-	handler.CancelMFAEnrollment(w, req)
+	handler.CancelMFAEnrollment(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -2021,7 +2021,7 @@ func TestIAM91_CancelMFAEnrollment_ServiceNotAvailable(t *testing.T) {
 	req := systemRequest(http.MethodDelete, "/mfa/enroll/e1", nil)
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001", "enrollment_id": "e1"})
 	w := httptest.NewRecorder()
-	handler.CancelMFAEnrollment(w, req)
+	handler.CancelMFAEnrollment(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
@@ -2065,7 +2065,7 @@ func TestIAM91_DisableMFA_ServiceNotAvailable(t *testing.T) {
 	req := systemRequest(http.MethodDelete, "/mfa", nil)
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.DisableMFA(w, req)
+	handler.DisableMFA(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
@@ -2076,7 +2076,7 @@ func TestIAM91_BeginMFAChallenge_MissingIDs(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/mfa/challenge", strings.NewReader(`{}`))
 	req = withChiParams(req, map[string]string{"tenant_id": "", "user_id": ""})
 	w := httptest.NewRecorder()
-	handler.BeginMFAChallenge(w, req)
+	handler.BeginMFAChallenge(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -2087,7 +2087,7 @@ func TestIAM91_BeginMFAChallenge_InvalidJSON(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/mfa/challenge", strings.NewReader("{bad"))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.BeginMFAChallenge(w, req)
+	handler.BeginMFAChallenge(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -2098,7 +2098,7 @@ func TestIAM91_BeginMFAChallenge_MissingSessionToken(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/mfa/challenge", strings.NewReader(`{}`))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.BeginMFAChallenge(w, req)
+	handler.BeginMFAChallenge(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "session_token is required")
 }
@@ -2110,7 +2110,7 @@ func TestIAM91_BeginMFAChallenge_ServiceNotAvailable(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/mfa/challenge", strings.NewReader(`{"session_token":"tok"}`))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.BeginMFAChallenge(w, req)
+	handler.BeginMFAChallenge(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
@@ -2121,7 +2121,7 @@ func TestIAM91_VerifyMFAChallenge_MissingIDs(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/mfa/verify-challenge", strings.NewReader(`{}`))
 	req = withChiParams(req, map[string]string{"tenant_id": "", "user_id": ""})
 	w := httptest.NewRecorder()
-	handler.VerifyMFAChallenge(w, req)
+	handler.VerifyMFAChallenge(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -2132,7 +2132,7 @@ func TestIAM91_VerifyMFAChallenge_MissingFields(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/mfa/verify-challenge", strings.NewReader(`{}`))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.VerifyMFAChallenge(w, req)
+	handler.VerifyMFAChallenge(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "challenge_id and code are required")
 }
@@ -2145,7 +2145,7 @@ func TestIAM91_VerifyMFAChallenge_ServiceNotAvailable(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/mfa/verify-challenge", strings.NewReader(body))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.VerifyMFAChallenge(w, req)
+	handler.VerifyMFAChallenge(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
@@ -3233,7 +3233,7 @@ func TestIAM91_CreateSession_ManagerError(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/sessions", strings.NewReader(body))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.CreateSession(w, req)
+	handler.CreateSession(w, asTenantAdmin(handler, req))
 	assert.NotEqual(t, http.StatusBadRequest, w.Code)
 }
 
@@ -3246,7 +3246,7 @@ func TestIAM91_CreateSession_NilManager(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/sessions", strings.NewReader(body))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.CreateSession(w, req)
+	handler.CreateSession(w, asTenantAdmin(handler, req))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 	assert.Contains(t, w.Body.String(), "session manager not initialized")
 }
@@ -3261,7 +3261,7 @@ func TestIAM91_CreateSession_Success(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/sessions", strings.NewReader(body))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.CreateSession(w, req)
+	handler.CreateSession(w, asTenantAdmin(handler, req))
 	assert.Equal(t, http.StatusCreated, w.Code)
 }
 
@@ -3275,7 +3275,7 @@ func TestIAM91_CreateSession_ManagerCreateError(t *testing.T) {
 	req := systemRequest(http.MethodPost, "/sessions", strings.NewReader(body))
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.CreateSession(w, req)
+	handler.CreateSession(w, asTenantAdmin(handler, req))
 	assert.NotEqual(t, http.StatusCreated, w.Code)
 }
 
