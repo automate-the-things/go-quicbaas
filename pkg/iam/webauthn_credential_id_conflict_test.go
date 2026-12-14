@@ -9,7 +9,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // =============================================================================
@@ -63,10 +63,10 @@ func (f *uniqueFactorClient) AddAttested(ctx context.Context, userID uint64, fac
 // nilCredentialStore answers a credential lookup with neither a credential nor
 // an error: a store whose answer says nothing about who holds the ID.
 type nilCredentialStore struct {
-	xkmswebauthn.CredentialStore
+	xkmssdk.WebAuthnCredentialStore
 }
 
-func (nilCredentialStore) GetByCredentialID(context.Context, []byte) (*xkmswebauthn.Credential, error) {
+func (nilCredentialStore) GetByCredentialID(context.Context, []byte) (*xkmssdk.WebAuthnCredential, error) {
 	return nil, nil
 }
 
@@ -94,12 +94,12 @@ func fido2Record(id string, owner uint64, credID []byte) qrdbtransport.AuthFacto
 	}
 }
 
-func newConflictWriteThrough(t *testing.T, factors qrdbtransport.UserAuthFactorClient) (*webAuthnFactorWriteThrough, *xkmswebauthn.MemoryUserStore, xkmswebauthn.CredentialStore) {
+func newConflictWriteThrough(t *testing.T, factors qrdbtransport.UserAuthFactorClient) (*webAuthnFactorWriteThrough, xkmssdk.WebAuthnCredentialStore) {
 	t.Helper()
 	wt, users, creds := newTestWriteThrough(t, factors)
 	seedUser(t, users, 7, "bob@example.com", "bob's key")
 	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
-	return wt, users, creds
+	return wt, creds
 }
 
 // TestWriteThroughSave_RefusesFactorHeldByAnotherAccount: the factor store
@@ -111,7 +111,7 @@ func TestWriteThroughSave_RefusesFactorHeldByAnotherAccount(t *testing.T) {
 	credID := []byte{0x21, 0x22, 0x23}
 	factors := &uniqueFactorClient{}
 	factors.stored = []qrdbtransport.AuthFactorRecord{fido2Record("factor-bob", 7, credID)}
-	wt, _, creds := newConflictWriteThrough(t, factors)
+	wt, creds := newConflictWriteThrough(t, factors)
 
 	err := wt.Save(context.Background(), testCredential(42, credID))
 	var held *WebAuthnCredentialHeldError
@@ -121,7 +121,7 @@ func TestWriteThroughSave_RefusesFactorHeldByAnotherAccount(t *testing.T) {
 	if held.UserID != 42 || !held.Compensated {
 		t.Errorf("held = %+v, want UserID 42 and Compensated", held)
 	}
-	if _, gErr := creds.GetByCredentialID(context.Background(), credID); !errors.Is(gErr, xkmswebauthn.ErrCredentialNotFound) {
+	if _, gErr := creds.GetByCredentialID(context.Background(), credID); !errors.Is(gErr, errTestCredentialNotFound) {
 		t.Errorf("the refused registration's credential was not rolled back (lookup err = %v)", gErr)
 	}
 	if len(factors.removed) != 0 {
@@ -139,7 +139,7 @@ func TestWriteThroughSave_RefusesFactorHeldByAnotherAccount(t *testing.T) {
 func TestWriteThroughSave_RefusesCredentialHeldByAnotherAccount(t *testing.T) {
 	credID := []byte{0x31, 0x32, 0x33}
 	factors := &uniqueFactorClient{}
-	wt, _, creds := newConflictWriteThrough(t, factors)
+	wt, creds := newConflictWriteThrough(t, factors)
 	if err := wt.Save(context.Background(), testCredential(7, credID)); err != nil {
 		t.Fatalf("account 7's registration: %v", err)
 	}
@@ -176,8 +176,8 @@ func TestWriteThroughSave_SameAccountReRegistrationStaysIdempotent(t *testing.T)
 	factors := &uniqueFactorClient{}
 	// Three relying parties over one factor store: quicbaas's own surface and
 	// two composed ones, each with its own credential store.
-	surface := func() (*webAuthnFactorWriteThrough, xkmswebauthn.CredentialStore) {
-		wt, _, creds := newConflictWriteThrough(t, factors)
+	surface := func() (*webAuthnFactorWriteThrough, xkmssdk.WebAuthnCredentialStore) {
+		wt, creds := newConflictWriteThrough(t, factors)
 		return wt, creds
 	}
 	first, _ := surface()
@@ -196,7 +196,7 @@ func TestWriteThroughSave_SameAccountReRegistrationStaysIdempotent(t *testing.T)
 	if err := other.Save(context.Background(), testCredential(7, credID)); !errors.As(err, &held) {
 		t.Fatalf("another account registering the credential: err = %v, want *WebAuthnCredentialHeldError", err)
 	}
-	if _, err := otherCreds.GetByCredentialID(context.Background(), credID); !errors.Is(err, xkmswebauthn.ErrCredentialNotFound) {
+	if _, err := otherCreds.GetByCredentialID(context.Background(), credID); !errors.Is(err, errTestCredentialNotFound) {
 		t.Errorf("the refused account's credential was not rolled back (lookup err = %v)", err)
 	}
 	if len(factors.stored) != 1 || factors.stored[0].UserID != 42 {
@@ -215,7 +215,7 @@ func TestWriteThroughSave_OwnFactorOnAnotherSurfaceStaysIdempotent(t *testing.T)
 	credID := []byte{0x51, 0x52, 0x53}
 	factors := &uniqueFactorClient{}
 	factors.stored = []qrdbtransport.AuthFactorRecord{fido2Record("factor-alice", 42, credID)}
-	wt, _, creds := newConflictWriteThrough(t, factors)
+	wt, creds := newConflictWriteThrough(t, factors)
 
 	if err := wt.Save(context.Background(), testCredential(42, credID)); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -234,7 +234,7 @@ func TestWriteThroughSave_UnreadableFactorOwnerFailsClosed(t *testing.T) {
 	factors := &uniqueFactorClient{}
 	factors.stored = []qrdbtransport.AuthFactorRecord{fido2Record("factor-alice", 42, credID)}
 	factors.listErr = listErr
-	wt, _, creds := newConflictWriteThrough(t, factors)
+	wt, creds := newConflictWriteThrough(t, factors)
 
 	err := wt.Save(context.Background(), testCredential(42, credID))
 	var enrollErr *WebAuthnFactorEnrollError
@@ -244,7 +244,7 @@ func TestWriteThroughSave_UnreadableFactorOwnerFailsClosed(t *testing.T) {
 	if !enrollErr.Compensated {
 		t.Errorf("Compensated = false, want the new credential rolled back")
 	}
-	if _, gErr := creds.GetByCredentialID(context.Background(), credID); !errors.Is(gErr, xkmswebauthn.ErrCredentialNotFound) {
+	if _, gErr := creds.GetByCredentialID(context.Background(), credID); !errors.Is(gErr, errTestCredentialNotFound) {
 		t.Errorf("credential survived a refused registration (lookup err = %v)", gErr)
 	}
 }
@@ -256,14 +256,14 @@ func TestWriteThroughSave_FactorListingWithNoAnswerFailsClosed(t *testing.T) {
 	credID := []byte{0x65, 0x66}
 	factors := &nilListFactorClient{}
 	factors.stored = []qrdbtransport.AuthFactorRecord{fido2Record("factor-alice", 42, credID)}
-	wt, _, creds := newConflictWriteThrough(t, factors)
+	wt, creds := newConflictWriteThrough(t, factors)
 
 	err := wt.Save(context.Background(), testCredential(42, credID))
 	var enrollErr *WebAuthnFactorEnrollError
 	if !errors.As(err, &enrollErr) || !errors.Is(err, errNoFactorListing) {
 		t.Fatalf("Save err = %v, want a *WebAuthnFactorEnrollError carrying errNoFactorListing", err)
 	}
-	if _, gErr := creds.GetByCredentialID(context.Background(), credID); !errors.Is(gErr, xkmswebauthn.ErrCredentialNotFound) {
+	if _, gErr := creds.GetByCredentialID(context.Background(), credID); !errors.Is(gErr, errTestCredentialNotFound) {
 		t.Errorf("credential survived a refused registration (lookup err = %v)", gErr)
 	}
 }
@@ -273,9 +273,9 @@ func TestWriteThroughSave_FactorListingWithNoAnswerFailsClosed(t *testing.T) {
 // holds the ID, so the registration is refused before it writes.
 func TestWriteThroughSave_CredentialLookupWithNoAnswerFailsClosed(t *testing.T) {
 	factors := &uniqueFactorClient{}
-	users := xkmswebauthn.NewMemoryUserStore()
+	_, users, creds := newTestWriteThrough(t, factors)
 	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
-	inner := nilCredentialStore{CredentialStore: xkmswebauthn.NewMemoryCredentialStore()}
+	inner := nilCredentialStore{WebAuthnCredentialStore: creds}
 	wt, err := newWebAuthnFactorWriteThrough(inner, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
 	if err != nil {
 		t.Fatalf("newWebAuthnFactorWriteThrough: %v", err)

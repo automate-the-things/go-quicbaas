@@ -285,6 +285,10 @@ func newTestWriteThrough(t *testing.T, factors qrdbtransport.UserAuthFactorClien
 	return wt, users, creds
 }
 
+// errTestCredentialNotFound is go-xkms's credential-store not-found sentinel,
+// for test files that reach the WebAuthn types through the SDK aliases.
+var errTestCredentialNotFound = xkmswebauthn.ErrCredentialNotFound
+
 type tenantRoutedWebAuthnFactorClient struct {
 	qrdbtransport.UserAuthFactorClient
 	svc qrdbsdk.UserAuthFactorServicer
