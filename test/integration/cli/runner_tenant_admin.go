@@ -92,6 +92,11 @@ type tenantAdminSession struct {
 	// for a tenant of this subtest alone.
 	shared *sharedTenant
 
+	// reuseShared makes this session use the shared tenant's one admin
+	// session instead of logging in for a bearer of its own. Only callers
+	// that never log out, revoke sessions or change MFA set it.
+	reuseShared bool
+
 	// bearer is the bearer last written to tokenPath.
 	bearer string
 }
@@ -152,11 +157,16 @@ func (r *TestRunner) TenantAdminID() string {
 // UniqueKey(tenantPrefix). The messaging, scheduler, orchestrator and fleet
 // verbs are tenant-only: go-qrdb's ScopeTenantOnly refuses them to the system
 // tenant on purpose, so a test of them must act as a tenant admin. The tenant
-// is provisioned on the first command and deleted when the test ends (see
-// ActAsTenantAdmin).
+// is provisioned on the first command (see ActAsTenantAdmin).
+//
+// Its transport subtests also share one admin session, and so one bearer:
+// these tests never log out, revoke sessions or change MFA. A test that does
+// calls ActAsTenantAdmin(SharedTenantKey(...)) itself, and each of its
+// subtests logs in for a session of its own.
 func RunForTransportsAsTenantAdmin(t *testing.T, name, tenantPrefix string, excludeTransports []Transport, fn func(t *testing.T, runner *TestRunner)) {
 	RunForTransports(t, name, excludeTransports, func(t *testing.T, runner *TestRunner) {
 		runner.ActAsTenantAdmin(SharedTenantKey(t, tenantPrefix))
+		runner.tenantAdmin.reuseShared = true
 		fn(t, runner)
 	})
 }
@@ -197,6 +207,9 @@ type sharedTenant struct {
 
 	mu     sync.Mutex
 	tenant *helpers.ProvisionedTenant
+	// admin is the one admin session the subtests that set reuseShared
+	// share; nil until the first of them asks for it.
+	admin *helpers.TenantAdminSession
 }
 
 // registerTransportParent records t as a RunForTransports parent until t
@@ -320,6 +333,18 @@ func (s *sharedTenant) provision(baseURL string) (*helpers.ProvisionedTenant, er
 	return tenant, nil
 }
 
+// adminSession returns the shared tenant's one admin session, making it on
+// the first call. helpers.TenantAdminSession guards its cached bearer, so the
+// transport subtests can share it.
+func (s *sharedTenant) adminSession(baseURL string, tenant *helpers.ProvisionedTenant) *helpers.TenantAdminSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.admin == nil {
+		s.admin = helpers.NewTenantAdminSession(baseURL, tenant)
+	}
+	return s.admin
+}
+
 // startTenantAdminSession provisions tenantID now, deleting it when t ends,
 // and returns its admin's session for runCommandAs. It calls t.Fatal on any
 // failure.
@@ -348,9 +373,15 @@ func (s *tenantAdminSession) prepare(t *testing.T) error {
 			if err != nil {
 				return err
 			}
-			// A session of its own, so this subtest logs in for its own
-			// bearer and a logout in one transport leaves the next alone.
-			admin = helpers.NewTenantAdminSession(restEndpoints[0], tenant)
+			if s.reuseShared {
+				// RunForTransportsAsTenantAdmin: its subtests never log out
+				// or revoke, so they share the tenant's one session.
+				admin = s.shared.adminSession(restEndpoints[0], tenant)
+			} else {
+				// A session of its own, so this subtest logs in for its own
+				// bearer and a logout in one transport leaves the next alone.
+				admin = helpers.NewTenantAdminSession(restEndpoints[0], tenant)
+			}
 		} else {
 			admin = helpers.TenantAdmin(t, restEndpoints[0], s.tenantID)
 		}
