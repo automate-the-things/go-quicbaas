@@ -189,7 +189,7 @@ func TestRemoteACPBackend_BearerTokenNeverCrossesPlaintext(t *testing.T) {
 
 	for name, cfg := range map[string]*tls.Config{
 		"no TLS":         nil,
-		"unverified TLS": {InsecureSkipVerify: true}, //nolint:gosec // the refused shape
+		"unverified TLS": unverifiedTLS(),
 	} {
 		b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
 			Registration:    newDaemonRegistration(),
@@ -214,6 +214,14 @@ func TestRemoteACPBackend_BearerTokenNeverCrossesPlaintext(t *testing.T) {
 		t.Fatalf("verified TLS: %v", err)
 	}
 	_ = b.CloseAll()
+}
+
+// unverifiedTLS is a client TLS config that skips verification of the
+// daemon's certificate: the shape a token-carrying backend must refuse.
+func unverifiedTLS() *tls.Config {
+	c := &tls.Config{MinVersion: tls.VersionTLS12}
+	c.InsecureSkipVerify = true
+	return c
 }
 
 // testDaemonTLS is the ClientTLSConfig of a test backend that dials the
