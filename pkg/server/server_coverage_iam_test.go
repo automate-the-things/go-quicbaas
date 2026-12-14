@@ -156,7 +156,7 @@ func TestServer_BuildQRDBRegisterOptions_EmptyWhenNoServices(t *testing.T) {
 	opts := srv.buildQRDBRegisterOptions()
 	// The barrier, user, user-auth-factor, backup, DEK and time-series lazy proxies
 	// are always registered; the conditional credential/ceremony options are absent.
-	assert.Len(t, opts, 6, "only the always-on barrier/user-surface/backup/dek/timeseries proxy options expected when ceremonyServices is nil")
+	assert.Len(t, opts, 6+len(srv.qrdbRAGRegisterOptions()), "only the always-on barrier/user-surface/backup/dek/timeseries proxy options expected when ceremonyServices is nil")
 }
 
 func TestServer_RegisterQRDBService_RegistersWithoutPanic(t *testing.T) {

@@ -405,6 +405,19 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return registryResult(method, result)
 	}
 
+	// The service plane: signed manifests in, typed records out.
+	if isMCPServicesService(service) {
+		arguments, err := servicesArguments(method, reqBody)
+		if err != nil {
+			return nil, err
+		}
+		result, err := t.callTool(ctx, toolName, arguments)
+		if err != nil {
+			return nil, err
+		}
+		return servicesResult(method, result)
+	}
+
 	// The parameter store is a closed set of string-typed tools with typed
 	// answers; a method with no tool fails fast.
 	if isMCPParameterStoreService(service) {
@@ -418,6 +431,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// The Prompts surface is the closed prompt_* tool set with typed answers.
 	if isMCPPromptsService(service) {
 		return t.requestPrompt(ctx, method, reqBody)
+	}
+
+	// Policy documents are the closed quicbaas_policy_documents_* tool set.
+	if isMCPPolicyDocumentsService(service) {
+		return t.requestPolicyDocument(ctx, method, reqBody)
 	}
 
 	// Ollama's verbs decode into the client types; EmbedWithModel keeps the
@@ -1244,6 +1262,11 @@ func ToolName(service, method string) string {
 	}
 	if isMCPPromptsService(service) {
 		if verb, ok := promptVerbs[method]; ok {
+			return verb.tool
+		}
+	}
+	if isMCPPolicyDocumentsService(service) {
+		if verb, ok := policyDocumentVerbs[method]; ok {
 			return verb.tool
 		}
 	}
