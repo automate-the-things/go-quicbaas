@@ -107,3 +107,59 @@ func TestFleetPlacementSpecsMultiProtocol(t *testing.T) {
 		})
 	}
 }
+
+// TestFleetPlacementConsentsAndActuationsMultiProtocol lists the tenant's
+// consent requests and the placement moves the actuator recorded on every
+// transport, and checks each transport refuses an unknown state or outcome
+// and another tenant's list rather than answering it.
+func TestFleetPlacementConsentsAndActuationsMultiProtocol(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	stamp := strconv.FormatInt(time.Now().UnixNano(), 36)
+	bearer := helpers.AuthTenantPrincipal(t, restEndpoint(t))
+	for name, build := range transports(t, bearer) {
+		t.Run(name, func(t *testing.T) {
+			client, err := build()
+			if err != nil {
+				t.Fatalf("%s client: %v", name, err)
+			}
+			defer func() {
+				if err := client.Close(); err != nil {
+					t.Errorf("close %s client: %v", name, err)
+				}
+			}()
+			fleet := client.Orchestrator()
+
+			consents, err := fleet.ListFleetPlacementConsents(ctx, &orchestrator.ListFleetPlacementConsentsRequest{State: "pending"})
+			if err != nil || consents.Requests == nil || consents.Count != len(consents.Requests) {
+				t.Fatalf("ListFleetPlacementConsents: %+v, %v", consents, err)
+			}
+			for _, r := range consents.Requests {
+				if r.State != "pending" {
+					t.Fatalf("a pending list holds a %s request: %+v", r.State, r)
+				}
+			}
+			if _, err := fleet.ListFleetPlacementConsents(ctx, &orchestrator.ListFleetPlacementConsentsRequest{State: "maybe"}); err == nil {
+				t.Fatal("ListFleetPlacementConsents with an unknown state: want a refusal")
+			}
+
+			all, err := fleet.ListFleetPlacementActuations(ctx, &orchestrator.ListFleetPlacementActuationsRequest{})
+			if err != nil || all.Actuations == nil || all.Count != len(all.Actuations) {
+				t.Fatalf("ListFleetPlacementActuations: %+v, %v", all, err)
+			}
+			// No spec of this name was declared, so no move served it.
+			none, err := fleet.ListFleetPlacementActuations(ctx, &orchestrator.ListFleetPlacementActuationsRequest{
+				SpecName: "it-" + stamp + "-" + name + "-absent", Outcome: "moved",
+			})
+			if err != nil || none.Count != 0 || none.Actuations == nil {
+				t.Fatalf("ListFleetPlacementActuations of an undeclared spec: %+v, %v; want an empty list", none, err)
+			}
+			if _, err := fleet.ListFleetPlacementActuations(ctx, &orchestrator.ListFleetPlacementActuationsRequest{Outcome: "teleported"}); err == nil {
+				t.Fatal("ListFleetPlacementActuations with an unknown outcome: want a refusal")
+			}
+			if _, err := fleet.ListFleetPlacementActuations(ctx, &orchestrator.ListFleetPlacementActuationsRequest{TenantID: "it-other-" + stamp}); err == nil {
+				t.Fatal("ListFleetPlacementActuations of another tenant: want a refusal")
+			}
+		})
+	}
+}
