@@ -29,7 +29,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	webauthnclient "github.com/jeremyhahn/go-xkms/pkg/webauthn/client"
+	webauthnclient "github.com/jeremyhahn/go-xkms/sdk/go/webauthnclient"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
