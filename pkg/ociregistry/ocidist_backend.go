@@ -51,6 +51,45 @@ func (r *Registry) PutBlob(ctx context.Context, name, digest string, content []b
 	return r.storeLinkedBlob(ctx, name, digest, content)
 }
 
+// StageUploadPart stores one chunk of the open blob upload uploadID, so
+// the upload is not held in memory while it is open.
+func (r *Registry) StageUploadPart(ctx context.Context, uploadID string, index int, part []byte) error {
+	if err := r.checkState(); err != nil {
+		return err
+	}
+	if r.storage == nil {
+		return StorageNotConfiguredError{Op: "StageUploadPart"}
+	}
+	return r.storage.StoreUploadPart(ctx, uploadID, index, part)
+}
+
+// CommitUpload streams the parts staged for uploadID into the blob digest
+// names and links it to repository name. The parts stay stored: the
+// caller discards them.
+func (r *Registry) CommitUpload(ctx context.Context, name, uploadID string, parts int, digest string, size int64) error {
+	if err := r.checkState(); err != nil {
+		return err
+	}
+	if err := checkRepositoryName(name); err != nil {
+		return err
+	}
+	if r.storage == nil {
+		return StorageNotConfiguredError{Op: "CommitUpload"}
+	}
+	if err := r.storage.StoreBlobStream(ctx, digest, r.storage.uploadParts(ctx, uploadID, parts), size); err != nil {
+		return err
+	}
+	return r.storage.LinkBlob(ctx, name, digest)
+}
+
+// DiscardUpload deletes the parts staged for uploadID.
+func (r *Registry) DiscardUpload(ctx context.Context, uploadID string, parts int) error {
+	if r.storage == nil {
+		return StorageNotConfiguredError{Op: "DiscardUpload"}
+	}
+	return r.storage.DeleteUploadParts(ctx, uploadID, parts)
+}
+
 // GetBlob returns the bytes at the supplied digest in repository name. A
 // blob not linked to name is not found there, whatever other repository
 // holds it.

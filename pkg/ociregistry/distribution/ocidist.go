@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"net/http"
@@ -74,6 +75,8 @@ import (
 type OCIDistHandlers struct {
 	logger  *slog.Logger
 	backend OCIDistBackend
+	// stager is backend when it stages upload chunks; nil buffers them.
+	stager  OCIDistUploadStager
 	limits  OCIDistLimits
 	uploads sync.Map // uploadID -> *uploadSession
 	// inFlight is the number of upload bytes currently buffered across
@@ -247,14 +250,22 @@ type uploadSession struct {
 	// appending to an orphan and counting bytes nothing will ever
 	// subtract.
 	released bool
+	// parts, size and hashes describe a staged upload: the number of
+	// chunks the backend stores, their total length, and the running
+	// hash of their bytes under each accepted digest algorithm.
+	parts  int
+	size   int64
+	hashes map[string]hash.Hash
 }
 
 // NewOCIDistHandlers constructs handlers bound to a backend. Zero limit
 // fields take DefaultOCIDistLimits.
 func NewOCIDistHandlers(logger *slog.Logger, backend OCIDistBackend, limits OCIDistLimits) *OCIDistHandlers {
+	stager, _ := backend.(OCIDistUploadStager)
 	return &OCIDistHandlers{
 		logger:  logger,
 		backend: backend,
+		stager:  stager,
 		limits:  limits.withDefaults(),
 		now:     time.Now,
 	}
@@ -632,6 +643,10 @@ func (h *OCIDistHandlers) startUpload(w http.ResponseWriter, r *http.Request) {
 			writeBodyError(w, &UploadTooLargeError{Limit: h.limits.MaxBlobBytes}, "BLOB_UPLOAD_INVALID")
 			return
 		}
+		if h.stager != nil {
+			h.startStagedMonolithic(w, r, name, digest)
+			return
+		}
 		// The body is counted against the in-flight cap from before it is
 		// read until the backend has stored it.
 		limit := readLimit(r, h.limits.MaxBlobBytes)
@@ -665,7 +680,7 @@ func (h *OCIDistHandlers) startUpload(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err, "BLOB_UPLOAD_INVALID")
 		return
 	}
-	h.uploads.Store(id, &uploadSession{name: name, lastActive: h.now()})
+	h.uploads.Store(id, h.newSession(name))
 
 	w.Header().Set("Location", fmt.Sprintf("/v2/%s/blobs/uploads/%s", name, id))
 	w.Header().Set("Range", "0-0")
@@ -696,7 +711,7 @@ func (h *OCIDistHandlers) patchUpload(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err, "BLOB_UPLOAD_INVALID")
 		return
 	}
-	bufferedLen, err := h.appendReserved(vars["uuid"], sess, body, res, rng)
+	bufferedLen, err := h.appendTo(r.Context(), vars["uuid"], sess, body, res, rng)
 	var mismatch *RangeMismatchError
 	if errors.As(err, &mismatch) {
 		w.Header().Set("Location", fmt.Sprintf("/v2/%s/blobs/uploads/%s", sess.name, vars["uuid"]))
@@ -744,7 +759,7 @@ func (h *OCIDistHandlers) putUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(tail) > 0 {
-			if _, err := h.appendReserved(vars["uuid"], sess, tail, res, chunkRange{}); err != nil {
+			if _, err := h.appendTo(r.Context(), vars["uuid"], sess, tail, res, chunkRange{}); err != nil {
 				res.release()
 				writeBodyError(w, err, "BLOB_UPLOAD_INVALID")
 				return
@@ -761,8 +776,13 @@ func (h *OCIDistHandlers) putUpload(w http.ResponseWriter, r *http.Request) {
 		writeOCIError(w, http.StatusNotFound, "BLOB_UPLOAD_UNKNOWN", "no such upload")
 		return
 	}
-	err := h.commitBlob(r.Context(), sess.name, digest, buf)
-	h.inFlight.Add(-int64(len(buf)))
+	var err error
+	if h.stager != nil {
+		err = h.commitStaged(r.Context(), vars["uuid"], sess, digest)
+	} else {
+		err = h.commitBlob(r.Context(), sess.name, digest, buf)
+		h.inFlight.Add(-int64(len(buf)))
+	}
 	if err != nil {
 		h.writeCommitError(w, r, err)
 		return
@@ -964,6 +984,7 @@ func (h *OCIDistHandlers) releaseSession(uuid string, sess *uploadSession) []byt
 		return nil
 	}
 	h.inFlight.Add(-int64(len(buf)))
+	h.discardStaged(context.Background(), uuid, sess.parts)
 	return buf
 }
 
@@ -1087,6 +1108,7 @@ func (h *OCIDistHandlers) evictIdle() int {
 		})
 		if ok {
 			h.inFlight.Add(-int64(len(buf)))
+			h.discardStaged(context.Background(), id, sess.parts)
 			evicted++
 		}
 		return true
