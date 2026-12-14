@@ -1,6 +1,6 @@
 # Cluster — API
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-11-24
 > The capability on every transport, with permissions. Feature folder: `docs/cluster/`.
 
 
@@ -64,6 +64,40 @@ Dedicated transport handlers: rest=no, grpc=yes, mcp=no; embedded routes registe
 | `MigrateData` | `POST /api/v1/operations/migrate` | **no** | yes | MISSING | yes | — |
 | `ReplaceNode` | `POST /api/v1/operations/node/replace` | **no** | yes | MISSING | yes | — |
 | `UpgradeNode` | `POST /api/v1/operations/node/upgrade` | **no** | yes | MISSING | yes | — |
+
+### go-qrdb re-exports — `sdk/go` `Client` accessors
+
+These accessors return go-qrdb's own clients over the lazily built qrdb
+sub-client, the one `SealStore` and `TenantMgmt` use. QuicBaaS adds no logic
+between the caller and go-qrdb. The types are aliases declared in
+`sdk/go/qrdb_cluster.go`.
+
+| Accessor | go-qrdb type | REST / QUIC / MCP | gRPC / Unix | Embedded (`WithEmbeddedQRDB`) |
+|---|---|---|---|---|
+| `ClusterMgmt().QRDBCluster()` | `*qrdbcluster.Clients` (package `sdk/go/qrdbcluster`): `Membership` (go-qrdb's ClusterClient surface) and `Rebalance` | yes without credentials; with `WithAuthToken`, or over MCP `WithMCPAuthToken` / `WithMCPCredentials`, refused with `Unimplemented` | yes against a network-serving node; the `WithAuthToken` bearer rides each call as `authorization` metadata. A Unix-only server answers `Unimplemented` (no Admin servicer, see below) | yes; `Membership` goes to the Admin servicer; `Rebalance` is nil unless `QRDBEmbeddedServicers.Rebalance` is set |
+| `QRDBMembership()` | a membership-only `QRDBMembershipClient` view of the qrdb client (no KV or MVCC methods) | yes without credentials; with `WithAuthToken`, or over MCP `WithMCPAuthToken` / `WithMCPCredentials`, refused with InvalidInput (the transport cannot carry them to go-qrdb) | yes; the `WithAuthToken` bearer rides each call as `authorization` metadata, including the calls of the built manager, store, reconfigurer and advertiser | yes, with the `Lease`, `Watch` and `MVCC` servicers in `QRDBEmbeddedServicers` (the CLI wires the node's own); without any of them, refused with `CodeUnimplemented` |
+| `QRDBRebalance()` | `transport.RebalanceClient` (`QRDBRebalanceClient`) | yes without credentials; with `WithAuthToken`, or over MCP `WithMCPAuthToken` / `WithMCPCredentials`, refused with InvalidInput (the transport cannot carry them to go-qrdb) | yes against a network-serving node; the `WithAuthToken` bearer rides each call as `authorization` metadata. A Unix-only server answers `Unimplemented` (no Rebalance servicer, see below) | yes, over the `Rebalance` servicer in `QRDBEmbeddedServicers` (the CLI wires the node's own); without it, refused with `errors.QRDBRebalanceUnsupportedError` (`CodeUnimplemented`) |
+
+- Refused with a token: go-qrdb v0.30.1-alpha's REST, QUIC and MCP transports
+  take no auth option, so a `WithAuthToken` token there is refused with
+  InvalidInput rather than silently dropped. This follows the
+  `Search().QRDBTimeSeries` convention. Carrying the bearer there waits on a
+  go-qrdb transport option, which needs a pin bump.
+- Unix-only server: a node with network serving off serves the qrdb gRPC
+  service on its Unix socket only, and `registerQRDBService`
+  (`pkg/server/grpc_qrdb_service.go`) registers it with no Admin and no
+  Rebalance servicer (`qrdbsdk.RegisterGRPCService(grpcServer, nil, nil, ...)`).
+  `QRDBCluster()` and `QRDBRebalance()` calls over that socket therefore
+  return `Unimplemented`, as do the Admin calls of a `QRDBMembership()`
+  reconfigurer. Under network serving the embedded qrdb node owns both the
+  gRPC port and the Unix socket (`quicbaasServesUnixSocket`,
+  `pkg/server/lifecycle.go`), and this limit does not apply.
+- Embedded: no token is forwarded. With `WithEmbeddedQRDB` the calls stay in
+  process, so `WithAuthToken` neither rides them nor causes a refusal.
+- `TransportEmbedded` without `WithEmbeddedQRDB` fails all three accessors with
+  an InvalidInput error.
+- Membership managers are built over a network transport, or on the node
+  itself.
 
 
 

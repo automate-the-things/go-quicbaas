@@ -22,9 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
-
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 // reencryptMockCatalog implements CatalogManager for reencrypt testing.
@@ -158,7 +157,7 @@ func (m *reencryptMockCatalog) UpdateAccessTime(ctx context.Context, key string)
 func (m *reencryptMockCatalog) Close() error { return nil }
 func (m *reencryptMockCatalog) Sync() error  { return nil }
 
-// reencryptMockStorage implements common.Storage for reencrypt testing.
+// reencryptMockStorage implements objectstore.Store for reencrypt testing.
 type reencryptMockStorage struct {
 	data     map[string][]byte
 	mu       sync.RWMutex
@@ -199,7 +198,7 @@ func (s *reencryptMockStorage) PutWithContext(ctx context.Context, key string, r
 	return nil
 }
 
-// Stub implementations for other common.Storage methods
+// Stub implementations for other objectstore.Store methods
 func (s *reencryptMockStorage) Get(key string) (io.ReadCloser, error) {
 	return s.GetWithContext(context.Background(), key)
 }
@@ -220,56 +219,35 @@ func (s *reencryptMockStorage) SizeWithContext(ctx context.Context, key string) 
 	return 0, nil
 }
 
-// Additional stub implementations for common.Storage interface
+// Additional stub implementations for objectstore.Store interface
 func (s *reencryptMockStorage) Configure(settings map[string]string) error {
-	return nil
-}
-func (s *reencryptMockStorage) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
-	return s.PutWithContext(ctx, key, data)
-}
-func (s *reencryptMockStorage) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
-	return nil, nil
-}
-func (s *reencryptMockStorage) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
-	return nil
-}
-func (s *reencryptMockStorage) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
-	return nil, nil
-}
-func (s *reencryptMockStorage) Archive(key string, destination common.Archiver) error {
 	return nil
 }
 
 // LifecycleManager implementation
-func (s *reencryptMockStorage) AddPolicy(policy common.LifecyclePolicy) error {
-	return nil
-}
 func (s *reencryptMockStorage) RemovePolicy(id string) error {
 	return nil
-}
-func (s *reencryptMockStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
-	return nil, nil
 }
 
 // reencryptMockBackends implements BackendManager for reencrypt testing.
 type reencryptMockBackends struct {
-	backends map[string]common.Storage
+	backends map[string]objectstore.Store
 	mu       sync.RWMutex
 }
 
 func newReencryptMockBackends() *reencryptMockBackends {
 	return &reencryptMockBackends{
-		backends: make(map[string]common.Storage),
+		backends: make(map[string]objectstore.Store),
 	}
 }
 
-func (m *reencryptMockBackends) RegisterStorage(name string, storage common.Storage) {
+func (m *reencryptMockBackends) RegisterStorage(name string, storage objectstore.Store) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.backends[name] = storage
 }
 
-func (m *reencryptMockBackends) GetBackend(name string) (common.Storage, error) {
+func (m *reencryptMockBackends) GetBackend(name string) (objectstore.Store, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	backend, ok := m.backends[name]
@@ -296,7 +274,7 @@ func (m *reencryptMockBackends) RegisterBackend(name string, cfg *BackendConfig)
 	return nil
 }
 func (m *reencryptMockBackends) UnregisterBackend(name string) error { return nil }
-func (m *reencryptMockBackends) SelectBackend(criteria *SelectionCriteria) (string, common.Storage, error) {
+func (m *reencryptMockBackends) SelectBackend(criteria *SelectionCriteria) (string, objectstore.Store, error) {
 	return "", nil, nil
 }
 func (m *reencryptMockBackends) CheckHealth(ctx context.Context, name string) (*BackendHealth, error) {
