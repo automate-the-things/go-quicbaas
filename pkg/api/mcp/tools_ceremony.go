@@ -158,7 +158,6 @@ func (r *ToolRegistry) registerCeremonyTools() {
 			"properties": map[string]interface{}{},
 		},
 	})
-
 }
 
 // ceremonyToolNames enumerates every tool name owned by the ceremony surface.

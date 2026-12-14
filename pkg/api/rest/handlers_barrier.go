@@ -455,7 +455,7 @@ func (s *Server) HandleBarrierEnableEncryption(w http.ResponseWriter, r *http.Re
 			s.handleServiceError(w, r, credErr)
 			return
 		}
-		defer creds.Secret.Destroy()
+		defer func() { _ = creds.Secret.Destroy() }()
 		opts.Credentials = creds
 	}
 
@@ -523,7 +523,7 @@ func (s *Server) HandleBarrierWireEnableEncryption(w http.ResponseWriter, r *htt
 			s.handleServiceError(w, r, credErr)
 			return
 		}
-		defer creds.Secret.Destroy()
+		defer func() { _ = creds.Secret.Destroy() }()
 		opts.Credentials = creds
 	}
 

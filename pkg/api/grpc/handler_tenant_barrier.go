@@ -321,7 +321,7 @@ func (s *TenantBarrierGRPCServer) EnableEncryption(ctx context.Context, req *pb.
 		if credErr != nil {
 			return nil, status.Error(codes.Internal, credErr.Error())
 		}
-		defer creds.Secret.Destroy()
+		defer func() { _ = creds.Secret.Destroy() }()
 		opts.Credentials = creds
 	}
 

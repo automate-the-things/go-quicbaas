@@ -335,7 +335,7 @@ func (s *BarrierServer) BarrierEnableEncryption(ctx context.Context, req *pb.Bar
 		if credErr != nil {
 			return nil, status.Error(codes.Internal, credErr.Error())
 		}
-		defer creds.Secret.Destroy()
+		defer func() { _ = creds.Secret.Destroy() }()
 		opts.Credentials = creds
 	}
 
