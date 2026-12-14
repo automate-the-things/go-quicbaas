@@ -20,6 +20,7 @@ import (
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/qrdbcluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/quic"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
@@ -46,18 +47,18 @@ type ClusterManagementService interface {
 	Operations() OperationsClient
 	Cache() CacheClient
 	Registry() RegistryClient
+	// QRDBCluster returns go-qrdb's cluster membership and rebalance
+	// clients. The caller's bearer rides each call over gRPC and Unix;
+	// with credentials set, REST, QUIC and MCP get Unimplemented. Rebalance
+	// is nil when the transport has no rebalance service (on the embedded
+	// transport unless QRDBEmbeddedServicers.Rebalance is set).
+	QRDBCluster() (*qrdbcluster.Clients, error)
 	Services() ServicesClient
 }
 
-// ComputeService groups the compute workloads the node runs for the
-// caller's tenant: the service plane's signed services.
-type ComputeService interface {
-	Services() ServicesClient
-}
-
-// ComputeProvider is implemented by the client New returns. It is kept
-// apart from Client so code that implements Client itself need not change:
-// assert a Client to ComputeProvider to reach Compute().Services().
+// ComputeProvider is implemented by every Client (Client embeds Compute):
+// assert a Client to ComputeProvider, or call Compute directly, to reach
+// Compute().Services().
 type ComputeProvider interface {
 	Compute() ComputeService
 }
@@ -89,6 +90,11 @@ type SecurityService interface {
 	RBAC() RBACClient
 	SealStore() (QRDBSealStoreClient, error)
 
+	// TenantDEK exposes go-qrdb's per-tenant DEK keyring for the caller's
+	// tenant (status, rotate, retire, encrypt, decrypt, rewrap). Key
+	// material never leaves the server.
+	TenantDEK() (QRDBDEKClient, error)
+
 	// ACME exposes server-side challenge verifiers and the ACME protocol
 	// client (RFC 8555 + ARI + cross-sign + TPM enrollment).
 	ACME() ACMEService
@@ -104,6 +110,11 @@ type SecurityService interface {
 	// seam. It is always non-nil; AttestContainer reports a typed
 	// not-configured error until an embedder registers an attestor.
 	Attestation() AttestationService
+
+	// TPMPolicy returns the go-xkms TPM-policy client: named policies,
+	// their PCR captures and approvals, and the objects assigned to them,
+	// served on every transport. It is always non-nil.
+	TPMPolicy() XKMSTPMPolicyService
 
 	// SSH exposes SSH key, known-hosts, and authorized-keys management.
 	// This is the single canonical SDK entry point for the SSH surface —
@@ -260,6 +271,11 @@ func (s *clusterManagementService) Cache() CacheClient           { return s.c.Ca
 func (s *clusterManagementService) Registry() RegistryClient     { return s.c.Registry() }
 func (s *clusterManagementService) Services() ServicesClient     { return s.c.Services() }
 
+// QRDBCluster delegates to the client's QRDBCluster.
+func (s *clusterManagementService) QRDBCluster() (*qrdbcluster.Clients, error) {
+	return s.c.QRDBCluster()
+}
+
 // securityService delegates SecurityService methods to the underlying client.
 // The new Auth() returns an AuthService that composes the existing AuthClient
 // plus FIDO2/PIV/Devices/Factors sub-services. ACME(), Trust(), and
@@ -276,6 +292,8 @@ type securityService struct {
 
 	attestationOnce sync.Once
 	attestationSvc  AttestationService
+	tpmPolicyOnce   sync.Once
+	tpmPolicySvc    XKMSTPMPolicyService
 
 	sshOnce     sync.Once
 	sshSvc      SSHService
@@ -475,6 +493,14 @@ func (s *securityService) QRDBAudit() (QRDBAuditClient, error) {
 	return s.c.qrdbAudit()
 }
 
+// TenantDEK returns the QRDB per-tenant DEK keyring client for the
+// caller's tenant. Every call carries the configured bearer, and an
+// embedded client binds the tenant named by WithTenant (see
+// client.qrdbTenantDEK).
+func (s *securityService) TenantDEK() (QRDBDEKClient, error) {
+	return s.c.qrdbTenantDEK()
+}
+
 // SecretResolver returns the unified secret resolver registry injected via
 // WithSecretRegistry. Returns nil when the option was not provided (e.g.
 // pure network clients that have no access to the in-process server registry).
@@ -587,15 +613,7 @@ func (c *client) ClusterMgmt() ClusterManagementService {
 	return &clusterManagementService{c: c}
 }
 
-// Compute returns the ComputeService sub-interface: Compute().Services() is
-// the service plane client.
-func (c *client) Compute() ComputeService {
-	return &computeService{c: c}
-}
-
-// computeService delegates ComputeService methods to the underlying client.
-type computeService struct{ c *client }
-
+// Services returns the service plane client (Compute().Services()).
 func (s *computeService) Services() ServicesClient { return s.c.Services() }
 
 // Security returns the SecurityService sub-interface providing organized
@@ -814,6 +832,11 @@ type XKMSBarrierService = xkmstransport.BarrierService
 // XKMSPIVService is a re-export of the go-xkms PIVService interface
 // for Personal Identity Verification operations.
 type XKMSPIVService = xkmstransport.PIVService
+
+// XKMSTPMPolicyService is a re-export of the go-xkms TPMPolicyService
+// interface: named TPM policies, their approvals and the objects bound to
+// them.
+type XKMSTPMPolicyService = xkmstransport.TPMPolicyService
 
 // XKMSFIDO2Service is a re-export of the go-xkms FIDO2Service interface
 // for FIDO2/WebAuthn operations.

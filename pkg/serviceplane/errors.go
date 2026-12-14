@@ -39,6 +39,12 @@ var (
 	// ErrRollout marks a redeploy whose rollout did not complete: it was
 	// refused, rolled back, or its rollback failed.
 	ErrRollout = errors.New("serviceplane: the rollout did not complete")
+	// ErrLeftToExpire marks a revoke of a credential whose issuer is not
+	// reachable from this node: the credential is not revoked anywhere (never
+	// at another CA) and is left to expire. Undeploy and a renewal treat it as
+	// settled: the grant is dropped from the record, or the renewed
+	// credential kept, and the prior one runs out on its own.
+	ErrLeftToExpire = errors.New("serviceplane: the credential's issuer is not reachable from this node; it is not revoked anywhere and is left to expire")
 )
 
 // ManifestError names the manifest field that failed validation.

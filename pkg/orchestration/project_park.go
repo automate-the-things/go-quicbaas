@@ -168,6 +168,36 @@ func runnerFinishesStartedWork(runner JobRunner) bool {
 // task is the task the job is an attempt at, read BEFORE the spawn claim
 // charges it an attempt; nil for a job bound to no task, which is then judged
 // by its runner.
+// AdmitIntake is the intake gate admitIntake, exported for the service-policy
+// engine's admission kind (pkg/policy/admission). It decides exactly as the
+// agent service's dispatch paths do: nil admits, a *ProjectParkedError
+// refuses.
+func AdmitIntake(project *Project, runner JobRunner, task *Task) error {
+	return admitIntake(project, runner, task)
+}
+
+// IntakePolicy decides intake through the service-policy engine: the
+// tenant's signed admission document for the project, or the Go default
+// admitIntake when the project has none. nil admits. The production one is
+// pkg/policy/admission's Gate; it is set with SetIntakePolicy.
+type IntakePolicy interface {
+	AdmitIntake(ctx context.Context, tenantID, projectID string, project *Project, runner JobRunner, task *Task) error
+}
+
+// SetIntakePolicy routes the dispatch paths' intake decision through policy.
+// Unset or nil, they decide with the Go default.
+func (s *agentServiceImpl) SetIntakePolicy(policy IntakePolicy) {
+	s.intakePolicy = policy
+}
+
+// decideIntake is the dispatch paths' intake decision.
+func (s *agentServiceImpl) decideIntake(ctx context.Context, tenantID, projectID string, project *Project, runner JobRunner, task *Task) error {
+	if s.intakePolicy == nil {
+		return admitIntake(project, runner, task)
+	}
+	return s.intakePolicy.AdmitIntake(ctx, tenantID, projectID, project, runner, task)
+}
+
 func admitIntake(project *Project, runner JobRunner, task *Task) error {
 	if project == nil || !project.Parked {
 		return nil
@@ -223,7 +253,7 @@ func (s *agentServiceImpl) admitTaskDispatch(ctx context.Context, task *Task) er
 	if err != nil {
 		return err
 	}
-	if err := admitIntake(project, nil, task); err != nil {
+	if err := s.decideIntake(ctx, task.TenantID, task.ProjectID, project, nil, task); err != nil {
 		s.logger.Infof("orchestration: %s", err.Error())
 		return err
 	}
@@ -244,6 +274,12 @@ func (s *agentServiceImpl) admitUnboundJob(ctx context.Context, req *StartJobReq
 	if tenantID == "" {
 		return nil
 	}
+	// The request's tenant is the caller's to name only when it is the
+	// authenticated tenant: it is checked before the project or the policy is
+	// read, so a job start never consults another tenant's record or policy.
+	if err := authorizeCallerTarget(ctx, "orchestration.StartJob", tenantID); err != nil {
+		return err
+	}
 	runner, ok := LookupJobRunner(ResolveJobRunnerName(req.Runner))
 	if !ok {
 		return nil
@@ -252,7 +288,7 @@ func (s *agentServiceImpl) admitUnboundJob(ctx context.Context, req *StartJobReq
 	if err != nil {
 		return err
 	}
-	if err := admitIntake(project, runner, nil); err != nil {
+	if err := s.decideIntake(ctx, tenantID, req.ProjectID, project, runner, nil); err != nil {
 		s.logger.Infof("orchestration: %s", err.Error())
 		return err
 	}

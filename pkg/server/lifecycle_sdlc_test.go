@@ -252,6 +252,63 @@ func TestSDLCWebhookFailure_TellsAnAcceptedTriageFailureFromARefusal(t *testing.
 	}
 }
 
+func TestNewSDLCForgeTokenSources_OnePerConfiguredType(t *testing.T) {
+	sources, err := newSDLCForgeTokenSources(map[string]config.SDLCForgeTokenCommand{
+		"github": {Argv: []string{"/usr/local/bin/forge-token-helper", "--app", "pilot"}, AllowedBaseURLs: []string{"https://api.github.com"}},
+	})
+	if err != nil {
+		t.Fatalf("newSDLCForgeTokenSources: %v", err)
+	}
+	if len(sources) != 1 {
+		t.Fatalf("sources = %d, want 1", len(sources))
+	}
+	if _, ok := sources[sdlc.ForgeGitHub].(*sdlc.CommandTokenSource); !ok {
+		t.Fatalf("github source = %T, want *sdlc.CommandTokenSource", sources[sdlc.ForgeGitHub])
+	}
+}
+
+func TestNewSDLCForgeTokenSources_NoneIsNil(t *testing.T) {
+	sources, err := newSDLCForgeTokenSources(nil)
+	if err != nil || sources != nil {
+		t.Fatalf("newSDLCForgeTokenSources(nil) = %v, %v; want nil, nil", sources, err)
+	}
+}
+
+func TestNewSDLCForgeTokenGrants_MapsEachCommandsGrants(t *testing.T) {
+	grants := newSDLCForgeTokenGrants(map[string]config.SDLCForgeTokenCommand{
+		"github": {Grants: []config.SDLCForgeTokenGrant{{Tenant: "acme", BaseURL: "https://api.github.com", Repositories: []string{"acme/web"}}}},
+		"gitea":  {},
+	})
+	if !grants[sdlc.ForgeGitHub].AllowsAt("acme", "https://api.github.com", "acme", "web") {
+		t.Fatal("the github grant does not allow acme/web for tenant acme")
+	}
+	if grants[sdlc.ForgeGitHub].AllowsAt("other", "https://api.github.com", "acme", "web") {
+		t.Fatal("the github grant allows a tenant it does not name")
+	}
+	if !grants[sdlc.ForgeGitHub].AllowsAt("acme", "https://api.github.com", "acme", "web") {
+		t.Fatal("the github grant lost its base URL: acme/web on api.github.com is refused")
+	}
+	if grants[sdlc.ForgeGitHub].AllowsAt("acme", "https://ghes.example.com/api/v3", "acme", "web") {
+		t.Fatal("the github grant allows acme/web on an origin it does not name")
+	}
+	if grants[sdlc.ForgeGitea].AllowsAt("acme", "https://api.github.com", "acme", "web") {
+		t.Fatal("a command with no grants allows a binding")
+	}
+	if newSDLCForgeTokenGrants(nil) != nil {
+		t.Fatal("no commands should map to no grants")
+	}
+}
+
+func TestNewSDLCForgeTokenSources_RefusesARelativeCommand(t *testing.T) {
+	_, err := newSDLCForgeTokenSources(map[string]config.SDLCForgeTokenCommand{
+		"gitea": {Argv: []string{"forge-token-helper"}, AllowedBaseURLs: []string{"https://gitea.test"}},
+	})
+	var cfgErr *sdlc.ForgeTokenCommandConfigError
+	if !errors.As(err, &cfgErr) {
+		t.Fatalf("err = %v, want *sdlc.ForgeTokenCommandConfigError", err)
+	}
+}
+
 // runnerNames is what the registry holds, for a refusal that says what it
 // found instead of only what it wanted.
 func runnerNames() []string {

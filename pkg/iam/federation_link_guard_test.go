@@ -76,6 +76,11 @@ func plainLinkDirectory(u *User, roles ...*Role) stubLinkDirectory {
 	d := stubLinkDirectory{users: map[string]*User{}, roles: map[string]*Role{}}
 	if u != nil {
 		cp := *u
+		// A stored account always has a state; one the test left unset is
+		// stored active, the only state a link target may be in.
+		if cp.Lifecycle == "" {
+			cp.Lifecycle = LifecycleActive
+		}
 		for _, r := range roles {
 			cp.Roles = append(cp.Roles, r.ID)
 			d.roles[r.ID] = r
@@ -432,9 +437,10 @@ func newLinkByEmailHarness(t *testing.T, guard LinkTargetGuard) (*callbackHarnes
 	mustUpdateProvider(t, h)
 	h.manager.linkGuard = guard
 	user, err := h.identityStore.CreateUser(h.ctx, h.provider.TenantID, CreateUserOptions{
-		ID:       "alice",
-		Email:    "alice@acme.com",
-		Username: "alice",
+		Lifecycle: LifecycleActive,
+		ID:        "alice",
+		Email:     "alice@acme.com",
+		Username:  "alice",
 	})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
@@ -542,9 +548,10 @@ func newLinkAccountFixture(t *testing.T, claims string, domains []string) (*Defa
 		t.Fatalf("CreateProvider: %v", err)
 	}
 	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-		ID:       "user-guard",
-		Email:    "u@example.com",
-		Username: "uguard",
+		Lifecycle: LifecycleActive,
+		ID:        "user-guard",
+		Email:     "u@example.com",
+		Username:  "uguard",
 	})
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
@@ -1200,9 +1207,10 @@ func TestCallback_RoleSyncFailureRestoresRoles(t *testing.T) {
 	}
 	h.manager.linkGuard = accountLinkGuard{roles: []*Role{roleA}, mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}
 	user, err := h.identityStore.CreateUser(h.ctx, h.provider.TenantID, CreateUserOptions{
-		ID:       "alice",
-		Email:    "alice@acme.com",
-		Username: "alice",
+		Lifecycle: LifecycleActive,
+		ID:        "alice",
+		Email:     "alice@acme.com",
+		Username:  "alice",
 	})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
@@ -1238,9 +1246,10 @@ func TestLoginLink_RoleSyncCannotGrantAdministrativePermission(t *testing.T) {
 	}
 	h.manager.linkGuard = accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}
 	user, err := h.identityStore.CreateUser(h.ctx, h.provider.TenantID, CreateUserOptions{
-		ID:       "alice",
-		Email:    "alice@acme.com",
-		Username: "alice",
+		Lifecycle: LifecycleActive,
+		ID:        "alice",
+		Email:     "alice@acme.com",
+		Username:  "alice",
 	})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
@@ -1433,17 +1442,15 @@ func TestFederationCache_SameProviderIDTwoTenants(t *testing.T) {
 	// Updating tenant A's provider drops only tenant A's entries.
 	updated := *provA
 	updated.Scopes = []string{"openid", "email", "profile"}
-	if err := manager.UpdateProvider(ctx, &updated); err != nil {
+	if err := manager.UpdateProvider(ctx, withReadVersion(t, manager, &updated)); err != nil {
 		t.Fatalf("update A: %v", err)
 	}
-	keyA := providerCacheKey("tenant-a", "okta")
-	keyB := providerCacheKey("tenant-b", "okta")
+	cachedA, validatorCachedA := cachedForProvider(manager, "tenant-a", "okta")
+	keyB := providerCacheKey(provB)
 	manager.clientCacheMu.RLock()
-	_, cachedA := manager.clientCache[keyA]
 	_, cachedB := manager.clientCache[keyB]
 	manager.clientCacheMu.RUnlock()
 	manager.idTokenValidatorsMu.RLock()
-	_, validatorCachedA := manager.idTokenValidators[keyA]
 	keptB := manager.idTokenValidators[keyB]
 	manager.idTokenValidatorsMu.RUnlock()
 	if cachedA || validatorCachedA {
@@ -1634,9 +1641,10 @@ func TestCallback_IDNALookupLinksPunycodeUser(t *testing.T) {
 	mustUpdateProvider(t, h)
 	h.manager.linkGuard = accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}
 	user, err := h.identityStore.CreateUser(h.ctx, h.provider.TenantID, CreateUserOptions{
-		ID:       "alice",
-		Email:    "alice@xn--bcher-kva.example",
-		Username: "alice",
+		Lifecycle: LifecycleActive,
+		ID:        "alice",
+		Email:     "alice@xn--bcher-kva.example",
+		Username:  "alice",
 	})
 	if err != nil {
 		t.Fatalf("create user: %v", err)

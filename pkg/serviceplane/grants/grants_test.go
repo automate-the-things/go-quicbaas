@@ -197,11 +197,11 @@ func TestIdentity_IssuesAnX509SVIDAndRevokesIt(t *testing.T) {
 
 	ref, err := g.Grant(ctx, m, "")
 	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(ref, "spiffe://quicbaas.test/tenant/acme/svc/web#"), ref)
+	require.True(t, strings.HasPrefix(ref, "spiffe://quicbaas.test/tenant/acme/svc/web.default#"), ref)
 
 	cert := e.kept(t, "acme", "tenant/acme/services/web/svid")
 	require.Len(t, cert.URIs, 1)
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web", cert.URIs[0].String(), "the SVID carries the one SPIFFE ID")
+	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web.default", cert.URIs[0].String(), "the SVID carries the one SPIFFE ID")
 	assert.Empty(t, cert.DNSNames)
 	assert.Contains(t, cert.ExtKeyUsage, x509.ExtKeyUsageClientAuth)
 	assert.Contains(t, cert.ExtKeyUsage, x509.ExtKeyUsageServerAuth)
@@ -212,7 +212,7 @@ func TestIdentity_IssuesAnX509SVIDAndRevokesIt(t *testing.T) {
 	require.NoError(t, err, "the SVID passes the platform login rule")
 	assert.Equal(t, "acme", id.TenantID)
 	assert.Equal(t, qrdbsdk.SpiffeKindService, id.Kind)
-	assert.Equal(t, "web", id.Name)
+	assert.Equal(t, "web.default", id.Name, "the workload path is <name>.<namespace>, one segment")
 
 	again, err := g.Grant(ctx, m, ref)
 	require.NoError(t, err)
@@ -354,7 +354,7 @@ func TestName_RegistersInTheTenantsRegistry(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, "node-a.example:31001", got[0].Address, "the name points at the instance's endpoint")
 	assert.Equal(t, "web.acme.svc.example", got[0].Metadata["host"])
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web", got[0].Metadata["spiffe_id"])
+	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web.default", got[0].Metadata["spiffe_id"])
 
 	other, _, err := e.reg.Resolve(tenantctx.WithTenant(ctx, "globex"), "web")
 	require.NoError(t, err)
@@ -609,6 +609,48 @@ func TestDeploy_ExistingSecretAtCredentialPathIsRefused(t *testing.T) {
 	}
 }
 
+// F10: a tenant secret already at a reserved services/<name>/svid, tls or
+// binding name refuses the deploy with a ReservedSecretError naming the
+// conflict and its cleanup; once the tenant deletes it, the deploy goes
+// through.
+func TestDeploy_ReservedSecretNameIsRefusedUntilTheTenantDeletesIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path func(*serviceplane.Manifest) string
+	}{
+		{"svid", svidPath},
+		{"tls", tlsPath},
+		{"binding", bindingPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			rt := serviceplanetest.NewRuntime(t)
+			rt.Grants = e.grants
+			plane := rt.Plane(t)
+			ctx := context.Background()
+			acme := tenantctx.WithTenant(ctx, "acme")
+			m := serviceplanetest.Manifest("acme", "web")
+			require.NoError(t, e.secrets.Store(acme, tc.path(m), map[string][]byte{"data": []byte("the tenant's own")}, nil))
+
+			_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
+			var reserved *ReservedSecretError
+			require.ErrorAs(t, err, &reserved)
+			require.ErrorIs(t, err, ErrSecretsInUse)
+			assert.Equal(t, "services/web/", reserved.Namespace)
+			assert.Equal(t, "services/web/"+tc.name, reserved.Path)
+			assert.True(t, reserved.Reserved)
+			assert.Contains(t, err.Error(), "services/web/"+tc.name)
+			assert.Contains(t, err.Error(), "delete services/web/"+tc.name+" with the secrets API")
+
+			// The documented cleanup: the tenant deletes its secret.
+			require.NoError(t, e.secrets.Destroy(acme, tc.path(m)))
+			svc, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
+			require.NoError(t, err)
+			assert.Equal(t, serviceplane.StateRunning, svc.State)
+		})
+	}
+}
+
 func TestPlane_UndeployLeftoverSecretBlocksANewDeploy(t *testing.T) {
 	e := newEnv(t)
 	rt := serviceplanetest.NewRuntime(t)
@@ -711,9 +753,9 @@ func TestRBAC_BindsTheBuiltInRoleToTheIdentity(t *testing.T) {
 	require.NoError(t, err)
 	ref, err := g.Grant(ctx, m, "")
 	require.NoError(t, err)
-	assert.Equal(t, m.Role+"@spiffe://quicbaas.test/tenant/acme/svc/web", ref)
-	assert.Contains(t, e.roles.bound, "acme|spiffe://quicbaas.test/tenant/acme/svc/web|"+m.Role)
-	bound := e.roles.svids["acme|spiffe://quicbaas.test/tenant/acme/svc/web"]
+	assert.Equal(t, m.Role+"@spiffe://quicbaas.test/tenant/acme/svc/web.default", ref)
+	assert.Contains(t, e.roles.bound, "acme|spiffe://quicbaas.test/tenant/acme/svc/web.default|"+m.Role)
+	bound := e.roles.svids["acme|spiffe://quicbaas.test/tenant/acme/svc/web.default"]
 	require.NotNil(t, bound, "the principal is bound with the identity grant's SVID")
 	assert.Equal(t, e.kept(t, "acme", "tenant/acme/services/web/svid").SerialNumber, bound.SerialNumber)
 
@@ -721,9 +763,9 @@ func TestRBAC_BindsTheBuiltInRoleToTheIdentity(t *testing.T) {
 	moved.Role = "auditor"
 	ref2, err := g.Grant(ctx, &moved, ref)
 	require.NoError(t, err)
-	assert.Equal(t, "auditor@spiffe://quicbaas.test/tenant/acme/svc/web", ref2)
-	assert.Contains(t, e.roles.bound, "acme|spiffe://quicbaas.test/tenant/acme/svc/web|auditor")
-	assert.NotContains(t, e.roles.bound, "acme|spiffe://quicbaas.test/tenant/acme/svc/web|"+m.Role, "a role change unbinds the prior role")
+	assert.Equal(t, "auditor@spiffe://quicbaas.test/tenant/acme/svc/web.default", ref2)
+	assert.Contains(t, e.roles.bound, "acme|spiffe://quicbaas.test/tenant/acme/svc/web.default|auditor")
+	assert.NotContains(t, e.roles.bound, "acme|spiffe://quicbaas.test/tenant/acme/svc/web.default|"+m.Role, "a role change unbinds the prior role")
 
 	require.NoError(t, g.Revoke(ctx, &moved, ref2))
 	assert.Empty(t, e.roles.bound)
@@ -740,7 +782,7 @@ func TestIdentity_RenewsAnSVIDBeforeItExpires(t *testing.T) {
 	require.True(t, ok)
 	rbac := e.grant(serviceplane.GrantRBAC)
 	ctx := context.Background()
-	const principal = "acme|spiffe://quicbaas.test/tenant/acme/svc/web"
+	const principal = "acme|spiffe://quicbaas.test/tenant/acme/svc/web.default"
 
 	first, err := id.Grant(ctx, m, "")
 	require.NoError(t, err)
@@ -800,8 +842,8 @@ func TestSecrets_BindsTheNamespaceToTheIdentity(t *testing.T) {
 	assert.Equal(t, "services/web/", ref)
 	data, meta, err := e.secrets.Get(acme, "tenant/acme/services/web/binding")
 	require.NoError(t, err)
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web", string(data["spiffe_id"]))
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web", meta["bound_to"])
+	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web.default", string(data["spiffe_id"]))
+	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web.default", meta["bound_to"])
 
 	require.NoError(t, g.Revoke(ctx, m, ref))
 	_, _, err = e.secrets.Get(acme, "tenant/acme/services/web/binding")
@@ -837,6 +879,52 @@ func TestSecrets_ReservedNamespaceRefusesAnotherOwner(t *testing.T) {
 	assert.Equal(t, SPIFFEID("quicbaas.test", m), string(data["spiffe_id"]), "the binding is not handed over")
 	_, _, err = e.secrets.Get(acme, svidPath(m))
 	require.NoError(t, err, "the SVID stays in the reserved namespace")
+}
+
+// TestIdentity_NamespaceIsPartOfTheWorkloadPath: the workload path is
+// svc/<name>.<namespace>, one segment, and a redeploy into another namespace
+// reissues the SVID under the new identity and rebinds the namespace the
+// service held, while another service's binding is still refused.
+func TestIdentity_NamespaceIsPartOfTheWorkloadPath(t *testing.T) {
+	e := newEnv(t)
+	m := serviceplanetest.Manifest("acme", "web")
+	m.Namespace = "team-a"
+	ctx := context.Background()
+	acme := tenantctx.WithTenant(ctx, "acme")
+
+	const want = "spiffe://quicbaas.test/tenant/acme/svc/web.team-a"
+	require.Equal(t, want, SPIFFEID("quicbaas.test", m))
+
+	secretsRef, err := e.grant(serviceplane.GrantSecrets).Grant(ctx, m, "")
+	require.NoError(t, err)
+	idRef, err := e.grant(serviceplane.GrantIdentity).Grant(ctx, m, "")
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(idRef, want+"#"), "identity ref %q", idRef)
+	cert, err := storedSVID(acme, e.secrets, m)
+	require.NoError(t, err)
+	require.Len(t, cert.URIs, 1)
+	assert.Equal(t, want, cert.URIs[0].String())
+	tenant, err := qrdbsdk.TenantFromCert(cert, "quicbaas.test")
+	require.NoError(t, err)
+	assert.Equal(t, "acme", tenant.TenantID, "go-qrdb derives the service's tenant from its SVID")
+
+	moved := serviceplanetest.Manifest("acme", "web")
+	moved.Namespace = "team-b"
+	again, err := e.grant(serviceplane.GrantSecrets).Grant(ctx, moved, secretsRef)
+	require.NoError(t, err, "the namespace the service held follows it to its new identity")
+	assert.Equal(t, secretsRef, again)
+	data, _, err := e.secrets.Get(acme, bindingPath(moved))
+	require.NoError(t, err)
+	assert.Equal(t, SPIFFEID("quicbaas.test", moved), string(data["spiffe_id"]))
+	newID, err := e.grant(serviceplane.GrantIdentity).Grant(ctx, moved, idRef)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(newID, SPIFFEID("quicbaas.test", moved)+"#"), "the SVID is reissued under the new identity")
+
+	_, err = e.grant(serviceplane.GrantSecrets).Grant(ctx, m, "")
+	require.ErrorIs(t, err, ErrSecretsInUse, "a service that did not hold the namespace is refused")
+	other := serviceplanetest.Manifest("acme", "webx")
+	assert.False(t, sameServiceOtherNamespace("quicbaas.test", other, SPIFFEID("quicbaas.test", m)))
+	assert.False(t, sameServiceOtherNamespace("quicbaas.test", m, SPIFFEID("quicbaas.test", m)+"/x"))
 }
 
 func TestAll_RequiresEveryDependency(t *testing.T) {
@@ -1014,8 +1102,8 @@ func TestPlane_TwoTenantsDeployTheSameName(t *testing.T) {
 		require.NoError(t, gerr)
 		return string(data["spiffe_id"])
 	}
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web", binding("acme"))
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/globex/svc/web", binding("globex"))
+	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web.default", binding("acme"))
+	assert.Equal(t, "spiffe://quicbaas.test/tenant/globex/svc/web.default", binding("globex"))
 
 	require.NoError(t, plane.Undeploy(ctx, "acme", "web"))
 	assert.True(t, e.revoked(t, acmeSVID))
@@ -1023,7 +1111,7 @@ func TestPlane_TwoTenantsDeployTheSameName(t *testing.T) {
 	assert.Equal(t, globexSVID.SerialNumber, kept.SerialNumber, "globex keeps its SVID")
 	assert.False(t, e.revoked(t, kept), "globex's SVID is not revoked")
 	assert.Equal(t, globexTLS.SerialNumber, e.kept(t, "globex", "tenant/globex/services/web/tls").SerialNumber)
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/globex/svc/web", binding("globex"))
+	assert.Equal(t, "spiffe://quicbaas.test/tenant/globex/svc/web.default", binding("globex"))
 }
 
 // TestPlane_AFailedGrantRevokesTheOnesMade checks a refused role binding
@@ -1344,6 +1432,93 @@ func TestIdentity_AFailedPriorRevokeKeepsThePriorSVID(t *testing.T) {
 	assert.False(t, e.revoked(t, held))
 }
 
+// issuerSwapCA is an IssuerCA over two real CAs, "old" and "new": it signs
+// with the current one and revokes at the issuer a reference names.
+type issuerSwapCA struct {
+	cas     map[string]CA
+	current string
+	mu      sync.Mutex
+	issuer  map[string]string // hex serial -> issuer
+	revokes map[string]int    // issuer -> revokes
+}
+
+func (c *issuerSwapCA) SignCSR(ctx context.Context, csrPEM []byte, opts *xkmssdk.TrustedCASignOptions) (*x509.Certificate, error) {
+	cert, err := c.cas[c.current].SignCSR(ctx, csrPEM, opts)
+	if err == nil {
+		c.mu.Lock()
+		c.issuer[cert.SerialNumber.Text(16)] = c.current
+		c.mu.Unlock()
+	}
+	return cert, err
+}
+
+func (c *issuerSwapCA) Revoke(ctx context.Context, serial *big.Int, reason int) error {
+	return c.RevokeAt(ctx, c.current, serial, reason)
+}
+
+func (c *issuerSwapCA) IssuerOf(cert *x509.Certificate) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id, ok := c.issuer[cert.SerialNumber.Text(16)]
+	if !ok {
+		return "", &UnknownIssuerError{Issuer: "of " + cert.SerialNumber.Text(16)}
+	}
+	return id, nil
+}
+
+func (c *issuerSwapCA) RevokeAt(ctx context.Context, issuer string, serial *big.Int, reason int) error {
+	ca, ok := c.cas[issuer]
+	if !ok {
+		return &UnknownIssuerError{Issuer: issuer}
+	}
+	c.mu.Lock()
+	c.revokes[issuer]++
+	c.mu.Unlock()
+	return ca.Revoke(ctx, serial, reason)
+}
+
+// F12: a grant made with an IssuerCA records the issuer, and its revoke
+// reaches that issuer after the node's CA was replaced; an issuer the CA
+// does not keep is refused, never revoked at the current CA.
+func TestIdentity_RevokeReachesTheIssuerAfterTheCAIsReplaced(t *testing.T) {
+	e := newEnv(t)
+	m := serviceplanetest.Manifest("acme", "web")
+	id := e.grant(serviceplane.GrantIdentity).(*Identity)
+	ca := &issuerSwapCA{
+		cas:     map[string]CA{"old": e.ca, "new": xkmsca.New(t, "serviceplane grants new "+t.Name())},
+		current: "old",
+		issuer:  map[string]string{},
+		revokes: map[string]int{},
+	}
+	id.CA = ca
+	ctx := context.Background()
+
+	ref, err := id.Grant(ctx, m, "")
+	require.NoError(t, err)
+	held := e.kept(t, "acme", "tenant/acme/services/web/svid")
+	assert.Equal(t, SPIFFEID(trustDomain, m)+"#"+held.SerialNumber.Text(16)+"@old", ref)
+
+	// The node's CA is replaced: the revoke still goes to the issuer.
+	ca.current = "new"
+	require.NoError(t, id.Revoke(ctx, m, ref))
+	assert.True(t, e.revoked(t, held), "the SVID is revoked at the CA that issued it")
+	assert.Equal(t, map[string]int{"old": 1}, ca.revokes)
+
+	// An issuer the CA does not keep is refused.
+	err = id.Revoke(ctx, m, SPIFFEID(trustDomain, m)+"#"+held.SerialNumber.Text(16)+"@gone")
+	var unknown *UnknownIssuerError
+	require.ErrorAs(t, err, &unknown)
+	assert.Equal(t, "gone", unknown.Issuer)
+	assert.Equal(t, map[string]int{"old": 1}, ca.revokes, "nothing is revoked at another CA")
+
+	// A reference with an issuer is refused by a CA that keeps none.
+	id.CA = e.ca
+	require.ErrorAs(t, id.Revoke(ctx, m, ref), &unknown)
+	// An empty issuer is a malformed reference.
+	var bad *RefError
+	require.ErrorAs(t, id.Revoke(ctx, m, SPIFFEID(trustDomain, m)+"#"+held.SerialNumber.Text(16)+"@"), &bad)
+}
+
 // A renewal whose revoke of the prior leaf fails revokes the new leaf and
 // puts the prior one back in the store.
 func TestCertificate_AFailedPriorRevokeKeepsThePriorLeaf(t *testing.T) {
@@ -1368,6 +1543,80 @@ func TestCertificate_AFailedPriorRevokeKeepsThePriorLeaf(t *testing.T) {
 	require.Len(t, w.signed, 1)
 	assert.True(t, e.revoked(t, w.signed[0]), "the new leaf is revoked")
 	assert.False(t, e.revoked(t, held))
+}
+
+// goneIssuerCA answers a CA whose issuer "old" signed the first credential
+// and then went away (UpdateCA plus a restart with no record of it): the
+// current CA is "new" and RevokeAt("old") is refused with UnknownIssuerError.
+func goneIssuerCA(t *testing.T, e *env) *issuerSwapCA {
+	t.Helper()
+	return &issuerSwapCA{
+		cas:     map[string]CA{"old": e.ca, "new": xkmsca.New(t, "serviceplane grants new "+t.Name())},
+		current: "old",
+		issuer:  map[string]string{},
+		revokes: map[string]int{},
+	}
+}
+
+func TestIdentity_PriorRevokeAtAnUnknownIssuerLeavesItToExpire(t *testing.T) {
+	e := newEnv(t)
+	m := serviceplanetest.Manifest("acme", "web")
+	id := e.grant(serviceplane.GrantIdentity).(*Identity)
+	ca := goneIssuerCA(t, e)
+	id.CA = ca
+	ctx := context.Background()
+
+	prior, err := id.Grant(ctx, m, "")
+	require.NoError(t, err)
+	held := e.kept(t, "acme", "tenant/acme/services/web/svid")
+	require.True(t, strings.HasSuffix(prior, "@old"), prior)
+
+	// The CA is replaced and the old issuer is gone from this node.
+	delete(ca.cas, "old")
+	ca.current = "new"
+	id.Now = func() time.Time { return held.NotAfter.Add(time.Hour) }
+
+	ref, err := id.Grant(ctx, m, prior)
+	require.NoError(t, err, "a prior whose issuer is gone is left to expire")
+	assert.True(t, strings.HasSuffix(ref, "@new"), ref)
+	renewed := e.kept(t, "acme", "tenant/acme/services/web/svid")
+	assert.NotEqual(t, held.SerialNumber, renewed.SerialNumber, "the renewed SVID stays in the store")
+	assert.Equal(t, SPIFFEID(trustDomain, m)+"#"+renewed.SerialNumber.Text(16)+"@new", ref)
+	assert.Empty(t, ca.revokes, "nothing is revoked, at the current CA or any other")
+	assert.False(t, e.revoked(t, held))
+}
+
+func TestCertificate_PriorRevokeAtAnUnknownIssuerLeavesItToExpire(t *testing.T) {
+	e := newEnv(t)
+	m := serviceplanetest.Manifest("acme", "web")
+	g := e.grant(serviceplane.GrantCertificate).(*Certificate)
+	ca := goneIssuerCA(t, e)
+	g.CA = ca
+	g.ACME = &fakeACME{ca: ca}
+	ctx := context.Background()
+
+	prior, err := g.Grant(ctx, m, "")
+	require.NoError(t, err)
+	held := e.kept(t, "acme", "tenant/acme/services/web/tls")
+	require.True(t, strings.HasSuffix(prior, "@old"), prior)
+
+	delete(ca.cas, "old")
+	ca.current = "new"
+	g.Now = func() time.Time { return held.NotAfter.Add(time.Hour) }
+
+	ref, err := g.Grant(ctx, m, prior)
+	require.NoError(t, err, "a prior whose issuer is gone is left to expire")
+	renewed := e.kept(t, "acme", "tenant/acme/services/web/tls")
+	assert.NotEqual(t, held.SerialNumber, renewed.SerialNumber, "the renewed leaf stays in the store")
+	assert.Equal(t, renewed.SerialNumber.Text(16)+"@new", ref)
+	assert.Empty(t, ca.revokes, "nothing is revoked, at the current CA or any other")
+	assert.False(t, e.revoked(t, held))
+}
+
+func TestUnknownIssuerError_MatchesErrLeftToExpire(t *testing.T) {
+	err := errors.Join(errors.New("revoke"), &UnknownIssuerError{Issuer: "gone"})
+	assert.ErrorIs(t, err, serviceplane.ErrLeftToExpire)
+	assert.NotErrorIs(t, errors.New("other"), serviceplane.ErrLeftToExpire)
 }
 
 // A replacement registration that fails leaves the prior name registered.

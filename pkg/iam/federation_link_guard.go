@@ -206,6 +206,12 @@ func (g *linkTargetGuard) CheckLinkTarget(ctx context.Context, tenantID string, 
 	if stored == nil || stored.ID != user.ID {
 		return &linkTargetRefusalError{Reason: linkRefusalUnresolvable}
 	}
+	// Only an active account is a link target: a pending one may be a user a
+	// JIT login is still provisioning, which that login removes again if its
+	// own link is refused.
+	if stored.Lifecycle != LifecycleActive {
+		return &linkTargetRefusalError{Reason: linkRefusalUnresolvable}
+	}
 
 	if err := g.checkPrivilege(lookupCtx, tenantID, stored); err != nil {
 		return err
