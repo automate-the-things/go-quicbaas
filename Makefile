@@ -3716,8 +3716,8 @@ lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer s
 .PHONY: actionlint
 # actionlint with shellcheck over the workflows (ci-template v1.21 make lint;
 # both ship in the devcontainer toolchain image). ACTIONLINT_FILES names
-# ci.yml alone until release.yml's shellcheck findings are fixed.
-ACTIONLINT_FILES ?= .github/workflows/ci.yml
+# ci.yml and release.yml (go-quicbaas#3466).
+ACTIONLINT_FILES ?= .github/workflows/ci.yml .github/workflows/release.yml
 actionlint: ## Lint the GitHub Actions workflows with actionlint and shellcheck
 	@actionlint $(ACTIONLINT_FILES)
 
