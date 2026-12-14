@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -220,11 +222,30 @@ func NewStorageBackend(config *Config) (common.Storage, error) {
 	if err != nil {
 		return nil, err
 	}
-	storage, err := factory.NewStorage(factoryType, settings)
+	return newObjstoreStorage(factoryType, settings)
+}
+
+// newObjstoreStorage builds a go-objstore backend from settings. Its
+// credential entries move into protected-memory handles
+// (common.ExtractCredentialSettings), since go-objstore refuses a credential
+// in the plain settings; the handles are destroyed once the backend is built,
+// which never retains them. settings itself is not modified.
+func newObjstoreStorage(backendType string, settings map[string]string) (common.Storage, error) {
+	plain := make(map[string]string, len(settings))
+	for k, v := range settings {
+		plain[k] = v
+	}
+	clean, creds, release, err := common.ExtractCredentialSettings(plain)
+	if err != nil {
+		return nil, api.NewOperationFailedError("protect storage backend credentials", err)
+	}
+	storage, err := factory.NewStorage(backendType, clean, creds)
+	if rerr := release(); rerr != nil {
+		err = errors.Join(err, fmt.Errorf("release storage backend credentials: %w", rerr))
+	}
 	if err != nil {
 		return nil, api.NewOperationFailedError("create storage backend", err)
 	}
-
 	return storage, nil
 }
 
@@ -246,22 +267,20 @@ var objstoreKeyAliases = map[string][]string{
 var azureUnsupportedKeys = []string{"connection_string", "connectionString", "sas_token", "sasToken"}
 
 // objstoreSettings returns a copy of settings with each go-objstore key set
-// from its first non-empty snake_case alias. An explicit go-objstore key
-// wins; settings itself is not modified.
+// from its first non-empty snake_case alias, and the aliases dropped: each
+// value reaches go-objstore under one key, which its credential extraction
+// requires. An explicit go-objstore key wins; settings itself is not modified.
 func objstoreSettings(settings map[string]string) map[string]string {
 	out := make(map[string]string, len(settings))
 	for k, v := range settings {
 		out[k] = v
 	}
 	for key, aliases := range objstoreKeyAliases {
-		if out[key] != "" {
-			continue
-		}
 		for _, alias := range aliases {
-			if v := settings[alias]; v != "" {
+			if v := settings[alias]; v != "" && out[key] == "" {
 				out[key] = v
-				break
 			}
+			delete(out, alias)
 		}
 	}
 	return out
@@ -373,7 +392,7 @@ func NewMockStorage() *MockStorage {
 // common.Storage interface implementation
 
 // Configure configures the storage backend with the provided settings.
-func (s *MockStorage) Configure(settings map[string]string) error {
+func (s *MockStorage) Configure(settings map[string]string, _ common.Credentials) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
