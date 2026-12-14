@@ -1,0 +1,28 @@
+# Fixture-image handover for docker-compose.integration.yml (#3463).
+#
+# The integration stack's third-party fixture services pin their images by
+# digest in docker-compose.integration.yml. CI's integration-image job pulls
+# those pinned images once per run (make integration-fixture-images), tags
+# each as quicbaas-it-fixture-<service>:handover, and saves the tags into the
+# test-runner image artifact. A shard loads that artifact and runs
+# make integration-test IT_FIXTURES=1, which layers this file over the
+# integration compose file and starts the stack with up --pull never, so no
+# shard pulls from a third-party registry. A run without IT_FIXTURES=1 never
+# reads this file and pulls the pinned images as before.
+#
+# Every service here is in the Makefile's IT_FIXTURE_SERVICES and every
+# image is quicbaas-it-fixture-<service>:handover; test/buildgates checks
+# both against docker-compose.integration.yml.
+services:
+  floci:
+    image: quicbaas-it-fixture-floci:handover
+    pull_policy: never
+  minio:
+    image: quicbaas-it-fixture-minio:handover
+    pull_policy: never
+  azurite:
+    image: quicbaas-it-fixture-azurite:handover
+    pull_policy: never
+  fake-gcs-server:
+    image: quicbaas-it-fixture-fake-gcs-server:handover
+    pull_policy: never
