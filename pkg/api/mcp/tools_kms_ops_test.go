@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
 // testKMSService implements service.KMSService for testing.
@@ -726,7 +727,7 @@ func TestExecuteKMSBackendStatus_Success(t *testing.T) {
 	assert.Equal(t, "healthy", resultMap["status"])
 }
 
-func TestExecuteKMSEncrypt_NilKMSManager(t *testing.T) {
+func TestExecuteKMSEncrypt_NilCryptoService(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{
 		Level:     "error",
 		Format:    "json",
@@ -738,8 +739,8 @@ func TestExecuteKMSEncrypt_NilKMSManager(t *testing.T) {
 	mockSvc := &testQuicBaaSWithKMSOps{
 		MockQuicBaaS: &MockQuicBaaS{},
 		kmsSvc:       &testKMSService{},
-		cryptoSvc:    &testCryptoService{},
-		kmsManager:   nil, // nil KMS manager
+		cryptoSvc:    nil, // nil crypto service
+		kmsManager:   &testKMSManagerForOps{},
 	}
 	registry := NewToolRegistry(mockSvc, log)
 
@@ -750,10 +751,10 @@ func TestExecuteKMSEncrypt_NilKMSManager(t *testing.T) {
 
 	_, err = registry.ExecuteTool(context.Background(), "quicbaas_kms_encrypt", args)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "KMS manager not available")
+	assert.Equal(t, mcptransport.MCPServiceUnavailable, toolErrorCode(err))
 }
 
-func TestExecuteKMSDecrypt_NilKMSManager(t *testing.T) {
+func TestExecuteKMSDecrypt_NilCryptoService(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{
 		Level:     "error",
 		Format:    "json",
@@ -765,8 +766,8 @@ func TestExecuteKMSDecrypt_NilKMSManager(t *testing.T) {
 	mockSvc := &testQuicBaaSWithKMSOps{
 		MockQuicBaaS: &MockQuicBaaS{},
 		kmsSvc:       &testKMSService{},
-		cryptoSvc:    &testCryptoService{},
-		kmsManager:   nil, // nil KMS manager
+		cryptoSvc:    nil, // nil crypto service
+		kmsManager:   &testKMSManagerForOps{},
 	}
 	registry := NewToolRegistry(mockSvc, log)
 
@@ -777,7 +778,7 @@ func TestExecuteKMSDecrypt_NilKMSManager(t *testing.T) {
 
 	_, err = registry.ExecuteTool(context.Background(), "quicbaas_kms_decrypt", args)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "KMS manager not available")
+	assert.Equal(t, mcptransport.MCPServiceUnavailable, toolErrorCode(err))
 }
 
 func TestExecuteKMSBackendTest_NilKMSManager(t *testing.T) {
@@ -947,4 +948,50 @@ func TestExecuteKMSDecrypt_WithOptionalParams(t *testing.T) {
 	result, err := registry.ExecuteTool(context.Background(), "quicbaas_kms_decrypt", args)
 	require.NoError(t, err)
 	require.NotNil(t, result)
+}
+
+// TestExecuteKMSEncryptDecrypt_KeyNotFound checks that encrypt and decrypt
+// answer the crypto service's not-found as NOT_FOUND: another tenant's key
+// and a missing key both read as a key that does not exist.
+func TestExecuteKMSEncryptDecrypt_KeyNotFound(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{
+		Level:     "error",
+		Format:    "json",
+		Output:    "stdout",
+		Component: "mcp-test",
+	})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name string
+		tool string
+		op   string
+		args map[string]interface{}
+	}{
+		{
+			name: "encrypt",
+			tool: "quicbaas_kms_encrypt",
+			op:   "crypto.Encrypt",
+			args: map[string]interface{}{"key_id": "other-tenant-key", "plaintext": "SGVsbG8gV29ybGQ="},
+		},
+		{
+			name: "decrypt",
+			tool: "quicbaas_kms_decrypt",
+			op:   "crypto.Decrypt",
+			args: map[string]interface{}{"key_id": "other-tenant-key", "ciphertext": "ZW5jcnlwdGVkLWRhdGE="},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			notFound := &dberrors.QBError{Code: dberrors.ErrNotFound, Op: tt.op, Err: kms.ErrKeyNotFound}
+			mockSvc := newTestQuicBaaSWithKMSOps()
+			mockSvc.cryptoSvc = &testCryptoService{encryptErr: notFound, decryptErr: notFound}
+			registry := NewToolRegistry(mockSvc, log)
+
+			_, err := registry.ExecuteTool(context.Background(), tt.tool, tt.args)
+			require.Error(t, err)
+			assert.Equal(t, mcptransport.MCPResourceNotFound, toolErrorCode(err))
+		})
+	}
 }

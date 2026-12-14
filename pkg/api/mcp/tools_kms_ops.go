@@ -224,7 +224,7 @@ func (r *ToolRegistry) registerKMSOpTools() {
 }
 
 func (r *ToolRegistry) executeKMSEncrypt(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	kmsMgr, err := r.getKMSManager()
+	cryptoSvc, err := r.cryptoService()
 	if err != nil {
 		return nil, err
 	}
@@ -255,21 +255,22 @@ func (r *ToolRegistry) executeKMSEncrypt(ctx context.Context, args map[string]in
 		}
 	}
 
-	// Call KMS manager to encrypt
-	ciphertext, err := kmsMgr.Encrypt(ctx, keyID, plaintext, aad)
+	// Encrypt through the crypto service, which scopes the key to the
+	// caller's tenant and checks per-key authorization.
+	resp, err := cryptoSvc.Encrypt(ctx, &service.EncryptRequest{KeyID: keyID, Plaintext: plaintext, Context: aad})
 	if err != nil {
 		return nil, err
 	}
 
 	return marshalResult(map[string]interface{}{
 		"key_id":     keyID,
-		"ciphertext": base64.StdEncoding.EncodeToString(ciphertext),
+		"ciphertext": base64.StdEncoding.EncodeToString(resp.Ciphertext),
 		"timestamp":  time.Now().Unix(),
 	})
 }
 
 func (r *ToolRegistry) executeKMSDecrypt(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	kmsMgr, err := r.getKMSManager()
+	cryptoSvc, err := r.cryptoService()
 	if err != nil {
 		return nil, err
 	}
@@ -299,15 +300,16 @@ func (r *ToolRegistry) executeKMSDecrypt(ctx context.Context, args map[string]in
 		}
 	}
 
-	// Call KMS manager to decrypt
-	plaintext, err := kmsMgr.Decrypt(ctx, keyID, ciphertext, aad)
+	// Decrypt through the crypto service, which scopes the key to the
+	// caller's tenant and checks per-key authorization.
+	resp, err := cryptoSvc.Decrypt(ctx, &service.DecryptRequest{KeyID: keyID, Ciphertext: ciphertext, Context: aad})
 	if err != nil {
 		return nil, err
 	}
 
 	return marshalResult(map[string]interface{}{
 		"key_id":    keyID,
-		"plaintext": base64.StdEncoding.EncodeToString(plaintext),
+		"plaintext": base64.StdEncoding.EncodeToString(resp.Plaintext),
 		"timestamp": time.Now().Unix(),
 	})
 }
