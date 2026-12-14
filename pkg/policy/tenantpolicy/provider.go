@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/communication"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/lifecycle"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
@@ -73,6 +74,7 @@ var (
 	_ orchestration.TenantSandboxNetworkLookup = (*Provider)(nil)
 	_ orchestration.TenantMountLookup          = (*Provider)(nil)
 	_ orchestration.TenantCommandLookup        = (*Provider)(nil)
+	_ orchestration.TenantCommunicationLookup  = (*Provider)(nil)
 )
 
 // New returns a Provider reading from store.
@@ -236,4 +238,28 @@ func (p *Provider) DecideCommand(ctx context.Context, tenantID string, daemon or
 		return nil, err
 	}
 	return &orchestration.CommandDecision{Allow: d.Allow, Reason: d.Reason}, nil
+}
+
+// DecideCommunication decides an inter-agent message against the tenant's
+// signed communication document through the engine's communication
+// evaluator. It returns nil, nil when the tenant has no such document, and
+// the error that kept a stored one from being read or verified otherwise.
+func (p *Provider) DecideCommunication(ctx context.Context, tenantID, from, to, action string) (*orchestration.CommunicationDecision, error) {
+	if tenantID == "" {
+		return nil, nil
+	}
+	if p.store == nil {
+		// read answers presence for an Unverified provider: nil, nil for a
+		// confirmed absence, ErrUnverifiable for a stored document.
+		_, err := p.read(ctx, tenantID, policy.KindCommunication)
+		return nil, err
+	}
+	d, err := p.store.Evaluate(ctx, tenantID, policy.KindCommunication, DocumentName, communication.Request{From: from, To: to, Action: action})
+	if errors.Is(err, policy.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &orchestration.CommunicationDecision{Allow: d.Allow, Reason: d.Reason}, nil
 }
