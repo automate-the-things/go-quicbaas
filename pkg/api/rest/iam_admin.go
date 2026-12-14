@@ -70,6 +70,12 @@ func (h *IAMHandler) CreateAdminAssignment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// The assignment may govern only the caller's own tenant (#2745).
+	if err := iam.AuthorizeAdminAssignmentTenants(ctx, "rest.IAM.CreateAdminAssignment", opts.TenantIDs); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
 	// Create assignment
 	assignment, err := manager.CreateAssignment(ctx, opts)
 	if err != nil {
@@ -158,9 +164,21 @@ func (h *IAMHandler) ListAdminAssignments(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// A tenant caller lists only its own tenant's assignments (#2745).
+	const listOp = "rest.IAM.ListAdminAssignments"
+	opts, err = iam.ScopeAdminAssignmentList(ctx, listOp, opts)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
 	// List assignments
 	assignments, err := manager.ListAssignments(ctx, opts)
 	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+	if assignments, err = iam.FilterAdminAssignments(ctx, listOp, assignments); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
@@ -208,6 +226,10 @@ func (h *IAMHandler) GetAdminAssignment(w http.ResponseWriter, r *http.Request) 
 	// Get assignment
 	assignment, err := manager.GetAssignment(ctx, assignmentID)
 	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+	if err := iam.AuthorizeAdminAssignment(ctx, "rest.IAM.GetAdminAssignment", assignment); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
@@ -264,6 +286,18 @@ func (h *IAMHandler) UpdateAdminAssignment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// Both the stored assignment and the tenants it is moved to must be the
+	// caller's own (#2745).
+	if !h.authorizeAdminAssignmentByID(w, r, manager, "rest.IAM.UpdateAdminAssignment", assignmentID) {
+		return
+	}
+	if opts.TenantIDs != nil {
+		if err := iam.AuthorizeAdminAssignmentTenants(ctx, "rest.IAM.UpdateAdminAssignment", opts.TenantIDs); err != nil {
+			h.server.handleServiceError(w, r, err)
+			return
+		}
+	}
+
 	// Update assignment
 	assignment, err := manager.UpdateAssignment(ctx, assignmentID, opts)
 	if err != nil {
@@ -315,6 +349,10 @@ func (h *IAMHandler) DeleteAdminAssignment(w http.ResponseWriter, r *http.Reques
 	if manager == nil {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "admin manager not initialized"))
+		return
+	}
+
+	if !h.authorizeAdminAssignmentByID(w, r, manager, "rest.IAM.DeleteAdminAssignment", assignmentID) {
 		return
 	}
 
@@ -372,8 +410,19 @@ func (h *IAMHandler) GetUserAssignments(w http.ResponseWriter, r *http.Request) 
 		UserID: userID,
 	}
 
+	const userOp = "rest.IAM.GetUserAssignments"
+	opts, err = iam.ScopeAdminAssignmentList(ctx, userOp, opts)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
 	assignments, err := manager.ListAssignments(ctx, opts)
 	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+	if assignments, err = iam.FilterAdminAssignments(ctx, userOp, assignments); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
@@ -423,6 +472,12 @@ func (h *IAMHandler) CheckAdminPermission(w http.ResponseWriter, r *http.Request
 	if manager == nil {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "admin manager not initialized"))
+		return
+	}
+
+	// A tenant caller checks only in its own tenant (#2745).
+	if checkReq.TenantID, err = iam.ScopeAdminTenant(ctx, "rest.IAM.CheckAdminPermission", checkReq.TenantID); err != nil {
+		h.server.handleServiceError(w, r, err)
 		return
 	}
 
@@ -533,6 +588,17 @@ func (h *IAMHandler) StartImpersonation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// A tenant caller impersonates only in its own tenant (#2745).
+	if req.TenantID == "" {
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, "tenant_id is required"))
+		return
+	}
+	if opts.TenantID, err = iam.ScopeAdminTenant(ctx, "rest.IAM.StartImpersonation", req.TenantID); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
 	// Start impersonation
 	session, err := manager.StartImpersonation(ctx, &opts)
 	if err != nil {
@@ -588,6 +654,17 @@ func (h *IAMHandler) EndImpersonation(w http.ResponseWriter, r *http.Request) {
 	if manager == nil {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "admin manager not initialized"))
+		return
+	}
+
+	// The session must act in the caller's own tenant (#2745).
+	current, err := manager.GetImpersonationSession(ctx, sessionID)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+	if err := iam.AuthorizeImpersonationSession(ctx, "rest.IAM.EndImpersonation", current); err != nil {
+		h.server.handleServiceError(w, r, err)
 		return
 	}
 
@@ -654,6 +731,10 @@ func (h *IAMHandler) ListActiveImpersonations(w http.ResponseWriter, r *http.Req
 		h.server.handleServiceError(w, r, err)
 		return
 	}
+	if sessions, err = iam.FilterImpersonationSessions(ctx, "rest.IAM.ListActiveImpersonations", sessions); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
 
 	RespondJSON(w, r, http.StatusOK, userImpersonationsResponse{
 		UserID:   userID,
@@ -696,6 +777,10 @@ func (h *IAMHandler) ListImpersonations(w http.ResponseWriter, r *http.Request) 
 	// List impersonations
 	sessions, err := manager.ListImpersonations(ctx, activeOnly, adminUserID)
 	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+	if sessions, err = iam.FilterImpersonationSessions(ctx, "rest.IAM.ListImpersonations", sessions); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
@@ -745,4 +830,22 @@ func RegisterAdminRoutes(router chi.Router, handler *IAMHandler) {
 			r.Get("/impersonations", handler.ListActiveImpersonations)
 		})
 	})
+}
+
+
+// authorizeAdminAssignmentByID loads the assignment assignmentID names and
+// answers whether the caller may change it: every tenant it governs is the
+// caller's own, or the caller is the system (#2745). On false the refusal,
+// or the lookup error, has been written.
+func (h *IAMHandler) authorizeAdminAssignmentByID(w http.ResponseWriter, r *http.Request, manager *iam.AdminManager, op, assignmentID string) bool {
+	current, err := manager.GetAssignment(r.Context(), assignmentID)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return false
+	}
+	if err := iam.AuthorizeAdminAssignment(r.Context(), op, current); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return false
+	}
+	return true
 }
