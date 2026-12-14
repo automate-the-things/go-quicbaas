@@ -21,6 +21,7 @@ import (
 	"hash"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry"
 )
@@ -38,12 +39,21 @@ type OCIDistUploadStager interface {
 	CommitUpload(ctx context.Context, name, uploadID string, parts int, digest string, size int64) error
 	// DiscardUpload deletes the parts of uploadID.
 	DiscardUpload(ctx context.Context, uploadID string, parts int) error
+	// ListUploads returns every upload with parts staged, by upload ID,
+	// with the parts count DiscardUpload takes. It finds the parts of
+	// uploads no open session owns, such as those of a restarted node.
+	ListUploads(ctx context.Context) (map[string]int, error)
 }
 
 // newSession returns an open upload in repository name. When the backend
 // stages chunks, the session hashes the bytes as they arrive under every
 // accepted digest algorithm, so the digest the commit claims is checked
-// without reading the blob back.
+// without reading the blob back. The digest is named only by the closing
+// PUT, so each chunk is hashed under SHA-256 and SHA-512 alike. Where
+// the CPU accelerates SHA-256 and not SHA-512 this costs about three to
+// four times one SHA-256 pass per staged byte (on the order of 500 MB/s a
+// core; BenchmarkStagedSessionHashing measures it), in exchange for not
+// reading the staged parts back from the object store at commit.
 func (h *OCIDistHandlers) newSession(name string) *uploadSession {
 	sess := &uploadSession{name: name, lastActive: h.now()}
 	if h.stager != nil {
@@ -66,7 +76,8 @@ func (h *OCIDistHandlers) appendTo(ctx context.Context, uuid string, sess *uploa
 	}
 	n, err := h.appendStaged(ctx, uuid, sess, chunk, rng)
 	var mismatch *RangeMismatchError
-	if err != nil && !errors.As(err, &mismatch) {
+	var stagedFull *StagedBytesSaturatedError
+	if err != nil && !errors.As(err, &mismatch) && !errors.As(err, &stagedFull) {
 		// An upload that went over the blob cap, or whose chunk the
 		// backend did not store, is over: its parts are discarded.
 		h.releaseSession(uuid, sess)
@@ -94,6 +105,12 @@ func (h *OCIDistHandlers) appendStaged(ctx context.Context, uuid string, sess *u
 		sess.lastActive = h.now()
 		return int(sess.size), nil
 	}
+	// The chunk is counted against its namespace before it is staged; a
+	// namespace at its cap is refused without ending the upload, which
+	// may resume once the namespace's other uploads end.
+	if err := h.chargeStaged(sess, n); err != nil {
+		return 0, err
+	}
 	index := sess.parts
 	sess.parts++
 	if err := h.stager.StageUploadPart(ctx, uuid, index, chunk); err != nil {
@@ -114,7 +131,7 @@ func (h *OCIDistHandlers) commitStaged(ctx context.Context, uuid string, sess *u
 	sess.mu.Lock()
 	parts, size, hashes := sess.parts, sess.size, sess.hashes
 	sess.mu.Unlock()
-	defer h.discardStaged(context.WithoutCancel(ctx), uuid, parts)
+	defer h.discardStaged(context.WithoutCancel(ctx), uuid, sess)
 
 	algorithm, _, err := ociregistry.ParseDigest(digest)
 	if err != nil {
@@ -130,9 +147,15 @@ func (h *OCIDistHandlers) commitStaged(ctx context.Context, uuid string, sess *u
 	return h.stager.CommitUpload(ctx, sess.name, uuid, parts, digest, size)
 }
 
-// discardStaged deletes the parts staged for upload uuid. A failure is
-// logged: the upload is over either way.
-func (h *OCIDistHandlers) discardStaged(ctx context.Context, uuid string, parts int) {
+// discardStaged deletes the parts staged for upload uuid and returns the
+// bytes sess held against its namespace. A failure to delete is logged:
+// the upload is over either way, and the orphan sweep finds the parts.
+func (h *OCIDistHandlers) discardStaged(ctx context.Context, uuid string, sess *uploadSession) {
+	sess.mu.Lock()
+	parts, charged := sess.parts, sess.charged
+	sess.charged = 0
+	sess.mu.Unlock()
+	h.unchargeStaged(sess.name, charged)
 	if h.stager == nil || parts == 0 {
 		return
 	}
@@ -152,8 +175,10 @@ func (h *OCIDistHandlers) startStagedMonolithic(w http.ResponseWriter, r *http.R
 	}
 	sess := h.newSession(name)
 	ctx := r.Context()
+	h.monolithic.Store(id, struct{}{})
+	defer h.monolithic.Delete(id)
 	if err := h.stageBody(ctx, w, r, id, sess); err != nil {
-		h.discardStaged(context.WithoutCancel(ctx), id, sess.parts)
+		h.discardStaged(context.WithoutCancel(ctx), id, sess)
 		writeBodyError(w, err, "BLOB_UPLOAD_INVALID")
 		return
 	}
@@ -204,4 +229,122 @@ func (h *OCIDistHandlers) stageBody(ctx context.Context, w http.ResponseWriter, 
 			return rerr
 		}
 	}
+}
+
+// repositoryNamespace is the first segment of repository name: the unit
+// staged bytes are counted in. On a node it is the workload's tenant.
+func repositoryNamespace(name string) string {
+	ns, _, _ := strings.Cut(name, "/")
+	return ns
+}
+
+// chargeStaged counts n more bytes of sess, whose lock the caller holds,
+// against its namespace, or refuses them with a StagedBytesSaturatedError
+// when that would pass MaxStagedBytes.
+func (h *OCIDistHandlers) chargeStaged(sess *uploadSession, n int64) error {
+	ns := repositoryNamespace(sess.name)
+	h.stagedMu.Lock()
+	defer h.stagedMu.Unlock()
+	if h.staged[ns]+n > h.limits.MaxStagedBytes {
+		return &StagedBytesSaturatedError{Namespace: ns, Limit: h.limits.MaxStagedBytes}
+	}
+	if h.staged == nil {
+		h.staged = make(map[string]int64)
+	}
+	h.staged[ns] += n
+	sess.charged += n
+	return nil
+}
+
+// unchargeStaged returns n bytes of an upload in repository name to its
+// namespace.
+func (h *OCIDistHandlers) unchargeStaged(name string, n int64) {
+	if n == 0 {
+		return
+	}
+	ns := repositoryNamespace(name)
+	h.stagedMu.Lock()
+	defer h.stagedMu.Unlock()
+	if h.staged[ns] -= n; h.staged[ns] <= 0 {
+		delete(h.staged, ns)
+	}
+}
+
+// StagedBytesSaturatedError is returned when a chunk would take the bytes
+// staged across a namespace's open uploads past MaxStagedBytes.
+type StagedBytesSaturatedError struct {
+	Namespace string
+	Limit     int64
+}
+
+// Error implements the error interface.
+func (e *StagedBytesSaturatedError) Error() string {
+	return fmt.Sprintf("open uploads in %q exceed the %d staged byte limit; retry later", e.Namespace, e.Limit)
+}
+
+// sweepOrphansDue runs an orphan sweep when SessionIdle has passed since
+// the last; the first upload start of a process runs one at once.
+// Concurrent callers run it at most once.
+func (h *OCIDistHandlers) sweepOrphansDue(ctx context.Context) {
+	if h.stager == nil {
+		return
+	}
+	now := h.now().UnixNano()
+	last := h.lastOrphanSweep.Load()
+	if last != 0 && now-last < int64(h.limits.SessionIdle) {
+		return
+	}
+	if !h.lastOrphanSweep.CompareAndSwap(last, now) {
+		return
+	}
+	h.sweepOrphans(ctx)
+}
+
+// sweepOrphans deletes the staged parts of uploads that no session owns,
+// such as those a node held open when it stopped, and reports how many
+// uploads it discarded. Parts are deleted only when two sweeps at least
+// SessionIdle apart both find their upload without a session here and
+// with the same parts count: a live upload, on this node or on another
+// sharing the object store, stages a part or is evicted within that
+// window.
+func (h *OCIDistHandlers) sweepOrphans(ctx context.Context) int {
+	if h.stager == nil {
+		return 0
+	}
+	h.orphanMu.Lock()
+	defer h.orphanMu.Unlock()
+	uploads, err := h.stager.ListUploads(ctx)
+	if err != nil {
+		h.logger.Warn("registry upload parts not swept", "error", err)
+		return 0
+	}
+	unowned := make(map[string]int, len(uploads))
+	discarded := 0
+	for id, parts := range uploads {
+		if h.ownsUpload(id) {
+			continue
+		}
+		if seen, ok := h.orphans[id]; ok && seen == parts {
+			if err := h.stager.DiscardUpload(ctx, id, parts); err != nil {
+				h.logger.Warn("orphaned registry upload parts not discarded", "upload", id, "parts", parts, "error", err)
+				unowned[id] = parts
+				continue
+			}
+			discarded++
+			continue
+		}
+		unowned[id] = parts
+	}
+	h.orphans = unowned
+	return discarded
+}
+
+// ownsUpload reports whether upload id is open on this handler, chunked
+// or monolithic.
+func (h *OCIDistHandlers) ownsUpload(id string) bool {
+	if _, ok := h.uploads.Load(id); ok {
+		return true
+	}
+	_, ok := h.monolithic.Load(id)
+	return ok
 }

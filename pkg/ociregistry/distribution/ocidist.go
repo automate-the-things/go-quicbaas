@@ -87,6 +87,19 @@ type OCIDistHandlers struct {
 	sessions atomic.Int64
 	// lastSweep is the UnixNano time of the last idle sweep.
 	lastSweep atomic.Int64
+	// stagedMu guards staged, the bytes staged across the open uploads
+	// of each repository namespace; MaxStagedBytes is enforced on it.
+	stagedMu sync.Mutex
+	staged   map[string]int64
+	// monolithic holds the IDs of the monolithic uploads being staged;
+	// they own their parts though they are not in uploads.
+	monolithic sync.Map
+	// orphanMu guards orphans: the uploads the last orphan sweep found
+	// with parts staged and no session, with their parts count.
+	orphanMu sync.Mutex
+	orphans  map[string]int
+	// lastOrphanSweep is the UnixNano time of the last orphan sweep.
+	lastOrphanSweep atomic.Int64
 	// now is the clock idle eviction reads; tests substitute it.
 	now func() time.Time
 }
@@ -123,6 +136,11 @@ type OCIDistLimits struct {
 	// MaxSessions caps the number of open upload sessions, including
 	// sessions that have buffered no bytes.
 	MaxSessions int64
+	// MaxStagedBytes caps the bytes staged with the backend across the
+	// open uploads of one repository namespace: the first segment of the
+	// repository name, which a node scopes to the workload's tenant. One
+	// tenant's open uploads thus cannot fill the object store.
+	MaxStagedBytes int64
 }
 
 const (
@@ -132,11 +150,12 @@ const (
 	defaultMaxInFlightBytes int64 = 8 << 30
 	defaultSessionIdle            = 15 * time.Minute
 	defaultMaxSessions      int64 = 1024
+	defaultMaxStagedBytes   int64 = 16 << 30
 )
 
 // DefaultOCIDistLimits returns the limits used when a field is left zero:
-// 4 MiB manifests, 256 MiB chunks, 4 GiB per blob, 8 GiB in flight, and a
-// 15 minute idle window.
+// 4 MiB manifests, 256 MiB chunks, 4 GiB per blob, 8 GiB in flight, a 15
+// minute idle window, 1024 sessions and 16 GiB staged per namespace.
 func DefaultOCIDistLimits() OCIDistLimits {
 	return OCIDistLimits{
 		MaxManifestBytes: defaultMaxManifestBytes,
@@ -145,6 +164,7 @@ func DefaultOCIDistLimits() OCIDistLimits {
 		MaxInFlightBytes: defaultMaxInFlightBytes,
 		SessionIdle:      defaultSessionIdle,
 		MaxSessions:      defaultMaxSessions,
+		MaxStagedBytes:   defaultMaxStagedBytes,
 	}
 }
 
@@ -168,6 +188,9 @@ func (l OCIDistLimits) withDefaults() OCIDistLimits {
 	}
 	if l.MaxSessions <= 0 {
 		l.MaxSessions = d.MaxSessions
+	}
+	if l.MaxStagedBytes <= 0 {
+		l.MaxStagedBytes = d.MaxStagedBytes
 	}
 	return l
 }
@@ -256,6 +279,9 @@ type uploadSession struct {
 	parts  int
 	size   int64
 	hashes map[string]hash.Hash
+	// charged is the bytes this upload holds against its namespace's
+	// staged total; discardStaged returns them, once.
+	charged int64
 }
 
 // NewOCIDistHandlers constructs handlers bound to a backend. Zero limit
@@ -634,6 +660,7 @@ func (h *OCIDistHandlers) getBlob(w http.ResponseWriter, r *http.Request) {
 func (h *OCIDistHandlers) startUpload(w http.ResponseWriter, r *http.Request) {
 	name := mux.Vars(r)["name"]
 	h.sweepIdle()
+	h.sweepOrphansDue(r.Context())
 
 	// Spec § monolithic upload: clients may send the entire blob in
 	// the POST body along with ?digest= to commit immediately. It never
@@ -984,7 +1011,7 @@ func (h *OCIDistHandlers) releaseSession(uuid string, sess *uploadSession) []byt
 		return nil
 	}
 	h.inFlight.Add(-int64(len(buf)))
-	h.discardStaged(context.Background(), uuid, sess.parts)
+	h.discardStaged(context.Background(), uuid, sess)
 	return buf
 }
 
@@ -1108,7 +1135,7 @@ func (h *OCIDistHandlers) evictIdle() int {
 		})
 		if ok {
 			h.inFlight.Add(-int64(len(buf)))
-			h.discardStaged(context.Background(), id, sess.parts)
+			h.discardStaged(context.Background(), id, sess)
 			evicted++
 		}
 		return true
@@ -1216,13 +1243,14 @@ func writeBodyError(w http.ResponseWriter, err error, code string) {
 	var tooLarge *UploadTooLargeError
 	var saturated *UploadsSaturatedError
 	var sessionsFull *UploadSessionsSaturatedError
+	var stagedFull *StagedBytesSaturatedError
 	var unknown *UploadUnknownError
 	switch {
 	case errors.As(err, &unknown):
 		writeOCIError(w, http.StatusNotFound, "BLOB_UPLOAD_UNKNOWN", err.Error())
 	case errors.As(err, &tooLarge):
 		writeOCIError(w, http.StatusRequestEntityTooLarge, code, err.Error())
-	case errors.As(err, &saturated), errors.As(err, &sessionsFull):
+	case errors.As(err, &saturated), errors.As(err, &sessionsFull), errors.As(err, &stagedFull):
 		writeOCIError(w, http.StatusTooManyRequests, "TOOMANYREQUESTS", err.Error())
 	default:
 		writeOCIError(w, http.StatusBadRequest, code, err.Error())

@@ -102,6 +102,30 @@ func TestRegistry_CommitUploadStreamsStagedParts(t *testing.T) {
 	require.Error(t, reg.StageUploadPart(ctx, "../escape", 0, []byte("x")), "an upload ID that is not hex names no part")
 }
 
+// TestRegistry_ListUploadsFindsStagedParts checks that every upload with
+// parts staged is listed with the parts count that discards all of them.
+func TestRegistry_ListUploadsFindsStagedParts(t *testing.T) {
+	reg, _ := newObjectStoreRegistry(t)
+	ctx := context.Background()
+	const three = "0123456789abcdef0123456789abcdef"
+	const one = "fedcba9876543210fedcba9876543210"
+	for i := 0; i < 3; i++ {
+		require.NoError(t, reg.StageUploadPart(ctx, three, i, []byte("part")))
+	}
+	require.NoError(t, reg.StageUploadPart(ctx, one, 0, []byte("part")))
+
+	uploads, err := reg.ListUploads(ctx)
+	require.NoError(t, err)
+	require.Equal(t, map[string]int{three: 3, one: 1}, uploads)
+
+	for id, parts := range uploads {
+		require.NoError(t, reg.DiscardUpload(ctx, id, parts))
+	}
+	uploads, err = reg.ListUploads(ctx)
+	require.NoError(t, err)
+	require.Empty(t, uploads)
+}
+
 func mustDigest(t *testing.T, algorithm string, content []byte) string {
 	t.Helper()
 	d, err := ComputeDigest(algorithm, content)

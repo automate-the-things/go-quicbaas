@@ -337,6 +337,36 @@ func (s *QuicBaaSStorage) DeleteUploadParts(ctx context.Context, uploadID string
 	return first
 }
 
+// ListUploads returns every upload that has parts staged, by upload ID,
+// with the number of parts to discard it: one past its highest part
+// index.
+func (s *QuicBaaSStorage) ListUploads(ctx context.Context) (map[string]int, error) {
+	if s.closed.Load() {
+		return nil, RegistryClosedError{}
+	}
+	prefix := s.namespace + "/uploads/"
+	uploads := make(map[string]int)
+	cursor := ""
+	for {
+		keys, next, more, err := s.client.List(ctx, entityTypeUploadPart, prefix, 1000, cursor)
+		if err != nil {
+			return nil, ErrStorageError{Operation: "list_upload_parts", Key: prefix, Cause: err}
+		}
+		for _, key := range keys {
+			id, index, ok := strings.Cut(strings.TrimPrefix(key, prefix), "/")
+			n, err := strconv.Atoi(index)
+			if !ok || err != nil || n < 0 || id == "" || !isLowerHex(id) {
+				continue
+			}
+			uploads[id] = max(uploads[id], n+1)
+		}
+		if !more || next == "" {
+			return uploads, nil
+		}
+		cursor = next
+	}
+}
+
 // uploadParts reads the parts of upload uploadID in order, holding one
 // part in memory at a time.
 func (s *QuicBaaSStorage) uploadParts(ctx context.Context, uploadID string, parts int) io.Reader {

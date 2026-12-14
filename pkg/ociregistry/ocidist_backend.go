@@ -90,6 +90,15 @@ func (r *Registry) DiscardUpload(ctx context.Context, uploadID string, parts int
 	return r.storage.DeleteUploadParts(ctx, uploadID, parts)
 }
 
+// ListUploads returns the uploads that have parts staged, by upload ID,
+// with the number of parts DiscardUpload needs to delete them.
+func (r *Registry) ListUploads(ctx context.Context) (map[string]int, error) {
+	if r.storage == nil {
+		return nil, StorageNotConfiguredError{Op: "ListUploads"}
+	}
+	return r.storage.ListUploads(ctx)
+}
+
 // GetBlob returns the bytes at the supplied digest in repository name. A
 // blob not linked to name is not found there, whatever other repository
 // holds it.
