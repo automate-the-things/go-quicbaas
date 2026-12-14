@@ -175,7 +175,7 @@ func runDEKTenantCall[T any](cmd *cobra.Command, verb string,
 	return format(resp, dekOutputFmt, cmd.OutOrStdout())
 }
 
-// tenantDEKCiphertextFlag decodes the base64 --ciphertext flag of verb.
+// tenantDEKCiphertext decodes the base64 --ciphertext flag of verb.
 func tenantDEKCiphertext(cmd *cobra.Command, verb string) ([]byte, error) {
 	text := dekTenantCiphertext
 	switch {
@@ -300,7 +300,14 @@ func newDEKTenantDecryptCommand() *cobra.Command {
 			req := &qrdbtransport.TenantDEKDecryptRequest{Ciphertext: ct, AAD: tenantDEKAAD()}
 			return runDEKTenantCall(cmd, "decrypt", func(ctx context.Context, c quicbaas.QRDBDEKClient) (*qrdbtransport.TenantDEKDecryptResponse, error) {
 				return c.TenantDEKDecrypt(ctx, req)
-			}, formatTenantDEKDecrypt)
+			}, func(resp *qrdbtransport.TenantDEKDecryptResponse, format string, w io.Writer) error {
+				// The plaintext is wiped once it has been written, so it
+				// does not linger in process memory.
+				if resp != nil {
+					defer secure.Wipe(resp.Plaintext)
+				}
+				return formatTenantDEKDecrypt(resp, format, w)
+			})
 		},
 	}
 	cmd.Flags().StringVar(&dekTenantCiphertext, "ciphertext", "", "Base64 ciphertext from dek tenant encrypt (required)")

@@ -547,6 +547,20 @@ func runDEKTenantCLIWithStdin(t *testing.T, stdin string, args ...string) (strin
 	return out.String(), err
 }
 
+// TestDEKTenantDecrypt_WipesPlaintextAfterPrinting checks decrypt prints the
+// plaintext and then zeroes the response's plaintext bytes.
+func TestDEKTenantDecrypt_WipesPlaintextAfterPrinting(t *testing.T) {
+	plaintext := []byte("card 4111 1111")
+	fc := &fakeTenantDEKClient{plaintext: plaintext}
+	withFakeTenantDEK(t, fc, nil)
+
+	out, err := runDEKTenantCLI(t, "decrypt", "--ciphertext", "Y3Q6eA==")
+	require.NoError(t, err)
+	assert.Contains(t, out, "card 4111 1111")
+	assert.Equal(t, make([]byte, len(plaintext)), plaintext,
+		"the plaintext must be wiped after it is printed")
+}
+
 // dekTenantStdin returns a pointer to s, for a table case's stdin.
 func dekTenantStdin(s string) *string { return &s }
 
