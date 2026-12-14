@@ -17,10 +17,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // TestNewStores_UserAndCredentialRoundTrip: a user created through the
@@ -42,11 +43,13 @@ func TestNewStores_UserAndCredentialRoundTrip(t *testing.T) {
 		t.Fatalf("GetByEmail returned handle %x, want %x", got.WebAuthnID(), user.WebAuthnID())
 	}
 
-	cred := &webauthn.Credential{ID: []byte("cred-1"), UserID: user.WebAuthnID(), PublicKey: []byte("pk")}
+	cred := &xkmssdk.WebAuthnCredential{ID: []byte("cred-1"), UserID: user.WebAuthnID(), PublicKey: []byte("pk")}
 	if err := s.Credentials.Save(ctx, cred); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if err := s.Credentials.Save(ctx, cred); !errors.Is(err, webauthn.ErrCredentialAlreadyExists) {
+	// go-xkms/sdk/go at the pinned tag does not re-export
+	// webauthn.ErrCredentialAlreadyExists, so match its text (docs/00 L3).
+	if err := s.Credentials.Save(ctx, cred); err == nil || !strings.Contains(err.Error(), "credential already exists") {
 		t.Fatalf("second Save = %v, want ErrCredentialAlreadyExists", err)
 	}
 	listed, err := s.Credentials.GetByUserID(ctx, user.WebAuthnID())
