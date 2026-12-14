@@ -589,9 +589,9 @@ func (s *Server) initializeCA() error {
 		if revErr != nil {
 			return api.NewOperationFailedError("resolve cluster CA revocation store", revErr)
 		}
-		serialStorage, serr := xkmssdk.NewFileStorageBackend(filepath.Join(s.clusterCACacheDir(), "ca-serials"))
+		serialStorage, serr := s.clusterCASerialStore()
 		if serr != nil {
-			return api.NewOperationFailedError("create cluster CA serial storage", serr)
+			return api.NewOperationFailedError("resolve cluster CA serial store", serr)
 		}
 		xkmsCA, err = xkmssdk.NewTrustedCAFromMultiIdentityConfig(&xkmssdk.TrustedCAMultiIdentityParams{
 			Config:    s.clusterCAConfig,
