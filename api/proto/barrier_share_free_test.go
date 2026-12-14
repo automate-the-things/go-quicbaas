@@ -21,7 +21,7 @@ import (
 )
 
 // TestBarrierShareFreeResponses_DeclareNoShareMaterial pins the gRPC answers
-// of init-shamir, rekey and recovery generate to go-qrdb's share-free
+// of rekey and recovery generate to go-qrdb's share-free
 // responses (row #1650): go-qrdb seals each share to an enrolled officer and
 // returns only the quorum and share_count, so the wire declares no field that
 // could carry a share. Field 1 and the old share field's name stay in each

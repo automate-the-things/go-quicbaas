@@ -177,7 +177,6 @@ export class GrpcWebBarrierClient {
     async initialize(_req) { return notImpl('barrier.initialize'); }
     async unseal(_req) { return notImpl('barrier.unseal'); }
     async seal(_req) { return notImpl('barrier.seal'); }
-    async initializeShamir(_req) { return notImpl('barrier.initializeShamir'); }
     async unsealWithShare(_req) { return notImpl('barrier.unsealWithShare'); }
     async unsealWithShares(_req) { return notImpl('barrier.unsealWithShares'); }
     async rekey(_req) { return notImpl('barrier.rekey'); }
@@ -248,7 +247,6 @@ export class GrpcWebClient {
     ceremony;
     cluster = grpcWebNotImplementedClient('cluster');
     backups = grpcWebNotImplementedClient('backups');
-    seal = grpcWebNotImplementedClient('seal');
     sshKeys = grpcWebNotImplementedClient('sshKeys');
     ssh = {
         keys: this.sshKeys,

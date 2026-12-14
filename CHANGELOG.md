@@ -27,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, including the live GitHub one, its `integration-test-train-github`
   target and the `github_live` build tag (#2362).
 
+- **No barrier verb takes a PIN on argv (#226).** `quicbaas barrier init`,
+  `seal`, `rekey` and `recovery generate` no longer accept `--so-pin` or
+  `--user-pin`; either is refused as an unknown flag. Read the PINs with
+  `--so-pin-file` / `--user-pin-file` (a path, or `-` for standard input) or
+  from `QUICBAAS_SO_PIN` / `QUICBAAS_USER_PIN`; `seal` keeps
+  `--so-pin-stdin` and `QUICBAAS_BARRIER_SO_PIN`. `quicbaasd init` and the
+  `quicbaas init` ceremony verbs are unchanged.
+
 - **The worker image ships without npm.** npm, npx and corepack are
   removed after the agent CLIs and language servers are installed; node
   stays. The image scan no longer reports npm's bundled tar. A project

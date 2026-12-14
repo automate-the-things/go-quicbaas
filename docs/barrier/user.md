@@ -37,8 +37,9 @@ quicbaas barrier status
 # Passphrase strategy:
 quicbaas barrier init
 
-# Or split custody across officers:
-quicbaas barrier init-shamir
+# Or split custody across officers (at daemon init; the
+# `barrier init-shamir` verb was removed, #1830):
+quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3
 ```
 
 `status` is the verb to reach for first, every time. It answers initialised or

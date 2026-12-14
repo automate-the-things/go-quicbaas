@@ -790,7 +790,6 @@ export class WailsClient {
     ceremony = unsupportedClient('wails', 'ceremony', wailsUnsupported);
     cluster = unsupportedClient('wails', 'cluster', wailsUnsupported);
     backups = unsupportedClient('wails', 'backups', wailsUnsupported);
-    seal = unsupportedClient('wails', 'seal', wailsUnsupported);
     /**
      * sshKeys is the legacy backward-compat accessor.
      * Points to ssh.keys — the same WailsSSHKeysClient instance.
