@@ -28,6 +28,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -151,18 +152,27 @@ func TestSealedBoot_SDKDrivesBarrierAgainstSealedDaemon(t *testing.T) {
 
 	// Phase 1: the sealed-window REST listener comes up and serves the
 	// barrier status verb.
-	var baseURL string
+	var baseURL, lastProbe string
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("last sealed-window barrier status probe: %s", lastProbe)
+		}
+	})
 	sdkWaitFor(t, startErr, "the sealed-window REST listener to serve barrier status", func() bool {
 		addr := srv.RESTAddr()
 		if addr == nil {
+			lastProbe = "no REST listener yet"
 			return false
 		}
 		baseURL = "http://" + addr.String()
 		resp, getErr := http.Get(baseURL + "/v1/barrier/status")
 		if getErr != nil {
+			lastProbe = getErr.Error()
 			return false
 		}
 		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		lastProbe = fmt.Sprintf("%d %s", resp.StatusCode, body)
 		return resp.StatusCode == http.StatusOK
 	})
 	require.Nil(t, srv.GetQRDBNodeClient(), "sealed node has no SDK client yet")
