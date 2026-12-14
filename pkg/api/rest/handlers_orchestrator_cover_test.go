@@ -517,6 +517,21 @@ func TestHandleOrchestratorStartJob_IntakeRefusal(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "intake closed")
 }
 
+// A task-bound start naming another project than the task's is the caller's
+// to correct: 400, not 500.
+func TestHandleOrchestratorStartJob_TaskProjectMismatch(t *testing.T) {
+	server, agentSvc, cleanup := setupOrchestratorMockServer(t)
+	defer cleanup()
+	agentSvc.startJobFunc = func(context.Context, *orchestration.StartJobRequest) (*orchestration.StartJobResponse, error) {
+		return nil, &orchestration.AgentServiceError{Sentinel: orchestration.ErrTaskProjectMismatch, Message: "job project p2 differs from task t's project p1"}
+	}
+	w := httptest.NewRecorder()
+	server.HandleOrchestratorStartJob(w, orchReq(http.MethodPost, "/x?tenant_id=t1",
+		[]byte(`{"description":"do work"}`), nil))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "differs from task")
+}
+
 func TestHandleOrchestratorListBackends_Success(t *testing.T) {
 	server, _, cleanup := setupOrchestratorMockServer(t)
 	defer cleanup()

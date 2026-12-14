@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -561,8 +562,9 @@ var (
 
 	// ErrTaskProjectMismatch indicates a task-bound job request named a
 	// project other than the bound task's: the job runs in the task's
-	// project, and the intake policy consulted is that project's.
-	ErrTaskProjectMismatch = errors.New("agent: job project differs from the bound task's project")
+	// project, and the intake policy consulted is that project's. It is the
+	// caller's to correct, so it unwraps to ErrInvalidInput.
+	ErrTaskProjectMismatch = fmt.Errorf("agent: job project differs from the bound task's project: %w", ErrInvalidInput)
 
 	// ErrJobIDRequired indicates a job ID is required.
 	ErrJobIDRequired = errors.New("agent: job ID is required")

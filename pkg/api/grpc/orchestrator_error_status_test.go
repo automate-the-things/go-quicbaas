@@ -20,7 +20,31 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
 )
+
+// A task-bound job naming another project than the task's is the caller's to
+// correct, even wrapped in an AgentServiceError.
+func TestConvertOrchestratorError_TaskProjectMismatchIsInvalidArgument(t *testing.T) {
+	err := convertOrchestratorError(&orchestration.AgentServiceError{Sentinel: orchestration.ErrTaskProjectMismatch, Message: "job project p2 differs"})
+	if got := status.Code(err); got != codes.InvalidArgument {
+		t.Fatalf("code = %s (%v), want InvalidArgument", got, err)
+	}
+}
+
+// A closed intake policy and a parked project are deliberate refusals:
+// FailedPrecondition with the reason, never Internal.
+func TestConvertOrchestratorError_IntakeRefusalIsFailedPrecondition(t *testing.T) {
+	for _, in := range []error{
+		&admission.RefusedError{TenantID: "t1", ProjectID: "p1", Reason: "intake closed"},
+		&orchestration.ProjectParkedError{ProjectID: "p1"},
+	} {
+		err := convertOrchestratorError(in)
+		if got := status.Code(err); got != codes.FailedPrecondition {
+			t.Fatalf("%T: code = %s (%v), want FailedPrecondition", in, got, err)
+		}
+	}
+}
 
 func TestConvertOrchestratorError_OversizedPromptAppendIsInvalidArgument(t *testing.T) {
 	err := convertOrchestratorError(&orchestration.PromptAppendTooLargeError{Field: "prompt_append", Size: 70000, Limit: orchestration.MaxPromptAppendBytes})
