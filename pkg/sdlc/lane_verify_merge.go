@@ -79,7 +79,9 @@ func VerifyLaneMergeTree(ctx context.Context, runner LaneCommandRunner, baseRef,
 		return LaneMergeTreeVerdict{}, fmt.Errorf("sdlc: lane merge-tree: tip %q is not a full hex commit SHA", redactSecrets(tipSHA))
 	}
 
-	argv := []string{"git", "merge-tree", "--write-tree", "--name-only", "--no-messages", baseRef, tipSHA}
+	// Pinned as the provenance check is: no replace ref, graft, hook or
+	// fsmonitor the clone names changes the trees merged.
+	argv := laneProvenanceGit("merge-tree", "--write-tree", "--name-only", "--no-messages", baseRef, tipSHA)
 	res, err := runner.Exec(ctx, argv)
 	if err != nil {
 		return LaneMergeTreeVerdict{}, fmt.Errorf("sdlc: lane merge-tree: %w", err)

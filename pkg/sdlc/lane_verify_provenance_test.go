@@ -63,13 +63,20 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	_, otherFP := provenanceTestKey(t)
 	rangeSpec := base + ".." + tip
 
-	argvConfig := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "config", "--local", "--name-only", "--list"}
-	argvHead := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-parse", "HEAD"}
-	argvStatus := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "--porcelain=v1", "--untracked-files=all"}
-	argvCount := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-list", "--count", rangeSpec}
-	argvSig := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "gpg.format=ssh", "-c", "gpg.ssh.program=" + keygen,
-		"-c", "gpg.ssh.allowedSignersFile=" + signers, "log", "--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec}
-	argvBody := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "log", "-z", "--format=%H%x1f%B", rangeSpec}
+	// pinned is the prefix of every git argv the check runs: the replace
+	// refs, grafts, hooks and fsmonitor of the clone are all pinned off.
+	pinned := func(args ...string) []string {
+		return append([]string{"env", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null",
+			"git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
+	}
+	argvConfig := pinned("config", "--local", "--name-only", "--list")
+	argvShallow := pinned("rev-parse", "--is-shallow-repository")
+	argvHead := pinned("rev-parse", "HEAD")
+	argvStatus := pinned("status", "--porcelain=v1", "--untracked-files=all")
+	argvCount := pinned("rev-list", "--count", rangeSpec)
+	argvSig := pinned("-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+keygen,
+		"-c", "gpg.ssh.allowedSignersFile="+signers, "log", "--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec)
+	argvBody := pinned("log", "-z", "--format=%H%x1f%B", rangeSpec)
 	key := func(argv []string) string { return strings.Join(argv, " ") }
 
 	sigLine := func(sha, g, email, fp string) string {
@@ -77,10 +84,11 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	}
 	cleanResults := func() map[string]*orchestration.ExecResult {
 		return map[string]*orchestration.ExecResult{
-			key(argvConfig): {Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\nremote.origin.url\nremote.origin.fetch\nbranch.main.remote\nbranch.main.merge\n"},
-			key(argvHead):   {Stdout: strings.ToUpper(tip) + "\n"},
-			key(argvStatus): {Stdout: ""},
-			key(argvCount):  {Stdout: "2\n"},
+			key(argvConfig):  {Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\nremote.origin.url\nremote.origin.fetch\nbranch.main.remote\nbranch.main.merge\n"},
+			key(argvShallow): {Stdout: "false\n"},
+			key(argvHead):    {Stdout: strings.ToUpper(tip) + "\n"},
+			key(argvStatus):  {Stdout: ""},
+			key(argvCount):   {Stdout: "2\n"},
 			key(argvSig): {Stdout: sigLine(tip, "G", agent, trustedFP) + "\n" +
 				sigLine(c2, "G", " Agent@Example.TEST ", trustedFP) + "\n"},
 			key(argvBody): {Stdout: tip + "\x1ffeat: one\n\nRefs #1\n\x00" +
@@ -98,7 +106,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 		}
 	}
 
-	t.Run("clean tip passes with the six argv exact", func(t *testing.T) {
+	t.Run("clean tip passes with the seven argv exact", func(t *testing.T) {
 		r := &fakeProvenanceRunner{results: cleanResults()}
 		v, err := VerifyLaneProvenance(context.Background(), r, input())
 		if err != nil {
@@ -107,8 +115,24 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 		if !v.Passed || v.Check != "" {
 			t.Fatalf("verdict = %+v, want pass", v)
 		}
-		want := [][]string{argvConfig, argvHead, argvStatus, argvCount, argvSig, argvBody}
+		want := [][]string{argvConfig, argvShallow, argvHead, argvStatus, argvCount, argvSig, argvBody}
 		if !reflect.DeepEqual(r.calls, want) {
+			t.Fatalf("calls = %q\nwant %q", r.calls, want)
+		}
+	})
+
+	t.Run("a shallow clone is refused before any history is read", func(t *testing.T) {
+		res := cleanResults()
+		res[key(argvShallow)] = &orchestration.ExecResult{Stdout: "true\n"}
+		r := &fakeProvenanceRunner{results: res}
+		v, err := VerifyLaneProvenance(context.Background(), r, input())
+		if err != nil {
+			t.Fatalf("err = %v", err)
+		}
+		if v.Passed || v.Check != LaneProvenanceShallowClone {
+			t.Fatalf("verdict = %+v, want refused as a shallow clone", v)
+		}
+		if want := [][]string{argvConfig, argvShallow}; !reflect.DeepEqual(r.calls, want) {
 			t.Fatalf("calls = %q\nwant %q", r.calls, want)
 		}
 	})
@@ -133,48 +157,48 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	}{
 		{"HEAD not the tip", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvHead)] = &orchestration.ExecResult{Stdout: c2 + "\n"}
-		}, LaneProvenanceCleanClone, "", 2},
+		}, LaneProvenanceCleanClone, "", 3},
 		{"dirty file", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvStatus)] = &orchestration.ExecResult{Stdout: " M pkg/x.go\n"}
-		}, LaneProvenanceCleanClone, "", 3},
+		}, LaneProvenanceCleanClone, "", 4},
 		{"untracked file", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvStatus)] = &orchestration.ExecResult{Stdout: "?? scratch.txt\n"}
-		}, LaneProvenanceCleanClone, "", 3},
+		}, LaneProvenanceCleanClone, "", 4},
 		{"zero commits", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvCount)] = &orchestration.ExecResult{Stdout: "0\n"}
-		}, LaneProvenanceEmptyRange, "", 4},
+		}, LaneProvenanceEmptyRange, "", 5},
 		{"signature not good", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "G", agent, trustedFP) + "\n" +
 				sigLine(c2, "U", agent, trustedFP) + "\n"}
-		}, LaneProvenanceSignature, c2, 5},
+		}, LaneProvenanceSignature, c2, 6},
 		{"unsigned", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "N", agent, "") + "\n" +
 				sigLine(c2, "G", agent, trustedFP) + "\n"}
-		}, LaneProvenanceSignature, tip, 5},
+		}, LaneProvenanceSignature, tip, 6},
 		{"signer key not trusted", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "G", agent, trustedFP) + "\n" +
 				sigLine(c2, "G", agent, otherFP) + "\n"}
-		}, LaneProvenanceSignature, c2, 5},
+		}, LaneProvenanceSignature, c2, 6},
 		{"author not the agent", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "G", "human@example.test", trustedFP) + "\n" +
 				sigLine(c2, "G", agent, trustedFP) + "\n"}
-		}, LaneProvenanceAuthor, tip, 5},
+		}, LaneProvenanceAuthor, tip, 6},
 		{"signature checked before author", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "B", "human@example.test", trustedFP) + "\n" +
 				sigLine(c2, "G", agent, trustedFP) + "\n"}
-		}, LaneProvenanceSignature, tip, 5},
+		}, LaneProvenanceSignature, tip, 6},
 		{"co-author naming Claude", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip + "\x1ffeat: one\n\x00" +
 				c2 + "\x1ffeat: two\n\nCo-Authored-By: Claude <noreply@example.test>\n\x00"}
-		}, LaneProvenanceAttributionTrailer, c2, 6},
+		}, LaneProvenanceAttributionTrailer, c2, 7},
 		{"generated-with footer", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip +
 				"\x1ffeat: one\n\nGenerated with Claude Code\n\x00" + c2 + "\x1ffeat: two\n\x00"}
-		}, LaneProvenanceAttributionTrailer, tip, 6},
+		}, LaneProvenanceAttributionTrailer, tip, 7},
 		{"a record separator in the message hides no trailer", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip +
 				"\x1ffeat: one\n\x1e\nCo-Authored-By: Claude <noreply@example.test>\n\x00" + c2 + "\x1ffeat: two\n\x00"}
-		}, LaneProvenanceAttributionTrailer, tip, 6},
+		}, LaneProvenanceAttributionTrailer, tip, 7},
 	}
 	for _, tc := range refusals {
 		t.Run(tc.name, func(t *testing.T) {

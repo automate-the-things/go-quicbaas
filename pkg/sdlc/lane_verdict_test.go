@@ -57,25 +57,31 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	trusted, trustedFP := provenanceTestKey(t)
 	rangeSpec := base + ".." + tip
 
-	argvConfig := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "config", "--local", "--name-only", "--list"}
-	argvHead := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-parse", "HEAD"}
-	argvStatus := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "--porcelain=v1", "--untracked-files=all"}
-	argvCount := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-list", "--count", rangeSpec}
-	argvSig := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "gpg.format=ssh", "-c", "gpg.ssh.program=" + keygen,
-		"-c", "gpg.ssh.allowedSignersFile=" + signers, "log", "--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec}
-	argvBody := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "log", "-z", "--format=%H%x1f%B", rangeSpec}
-	argvMerge := []string{"git", "merge-tree", "--write-tree", "--name-only", "--no-messages", mainRef, tip}
+	pinned := func(args ...string) []string {
+		return append([]string{"env", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null",
+			"git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
+	}
+	argvConfig := pinned("config", "--local", "--name-only", "--list")
+	argvShallow := pinned("rev-parse", "--is-shallow-repository")
+	argvHead := pinned("rev-parse", "HEAD")
+	argvStatus := pinned("status", "--porcelain=v1", "--untracked-files=all")
+	argvCount := pinned("rev-list", "--count", rangeSpec)
+	argvSig := pinned("-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+keygen,
+		"-c", "gpg.ssh.allowedSignersFile="+signers, "log", "--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec)
+	argvBody := pinned("log", "-z", "--format=%H%x1f%B", rangeSpec)
+	argvMerge := pinned("merge-tree", "--write-tree", "--name-only", "--no-messages", mainRef, tip)
 	key := func(argv []string) string { return strings.Join(argv, " ") }
 	sigLine := func(sha string) string {
 		return sha + "\x1fG\x1f" + agent + "\x1f" + trustedFP
 	}
 	cleanResults := func() map[string]*orchestration.ExecResult {
 		return map[string]*orchestration.ExecResult{
-			key(argvConfig): {Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\nremote.origin.url\nremote.origin.fetch\nbranch.main.remote\nbranch.main.merge\n"},
-			key(argvHead):   {Stdout: tip + "\n"},
-			key(argvStatus): {Stdout: ""},
-			key(argvCount):  {Stdout: "2\n"},
-			key(argvSig):    {Stdout: sigLine(tip) + "\n" + sigLine(c2) + "\n"},
+			key(argvConfig):  {Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\nremote.origin.url\nremote.origin.fetch\nbranch.main.remote\nbranch.main.merge\n"},
+			key(argvShallow): {Stdout: "false\n"},
+			key(argvHead):    {Stdout: tip + "\n"},
+			key(argvStatus):  {Stdout: ""},
+			key(argvCount):   {Stdout: "2\n"},
+			key(argvSig):     {Stdout: sigLine(tip) + "\n" + sigLine(c2) + "\n"},
 			key(argvBody): {Stdout: tip + "\x1ffeat: one\n\nRefs #1\n\x00" +
 				c2 + "\x1ffeat: two\n\nRefs #1\n\x00"},
 			key(argvMerge): {Stdout: tree + "\n"},
@@ -121,7 +127,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		if !reflect.DeepEqual(got.Gates, wantGates) {
 			t.Fatalf("gates = %+v\nwant %+v", got.Gates, wantGates)
 		}
-		wantCalls := [][]string{argvConfig, argvHead, argvStatus, argvCount, argvSig, argvBody, argvMerge}
+		wantCalls := [][]string{argvConfig, argvShallow, argvHead, argvStatus, argvCount, argvSig, argvBody, argvMerge}
 		if !reflect.DeepEqual(r.calls, wantCalls) {
 			t.Fatalf("calls = %q\nwant %q", r.calls, wantCalls)
 		}

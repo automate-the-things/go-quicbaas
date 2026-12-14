@@ -116,7 +116,9 @@ func TestSF_VG_03_MergeTree(t *testing.T) {
 				if len(runner.calls) != 1 {
 					t.Fatalf("Exec called %d times, want 1", len(runner.calls))
 				}
-				wantArgv := []string{"git", "merge-tree", "--write-tree", "--name-only", "--no-messages", tc.base, tc.tip}
+				wantArgv := []string{"env", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null", "git", "--no-replace-objects",
+					"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+					"merge-tree", "--write-tree", "--name-only", "--no-messages", tc.base, tc.tip}
 				if !reflect.DeepEqual(runner.calls[0], wantArgv) {
 					t.Fatalf("argv = %q, want %q", runner.calls[0], wantArgv)
 				}
