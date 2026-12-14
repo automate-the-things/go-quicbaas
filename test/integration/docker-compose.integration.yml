@@ -453,8 +453,12 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
+    # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
+    # replaces the node-hardening anchor's, so it keeps /tmp.
+    tmpfs:
+      - /tmp
+      - /data
     volumes:
-      - test-data-node1:/data
       - ${QUICBAAS_COVDATA_DIR_NODE1:-/tmp/quicbaas-covdata-disabled-node1}:/covdata
       - test-logs-node1:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -577,8 +581,12 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
+    # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
+    # replaces the node-hardening anchor's, so it keeps /tmp.
+    tmpfs:
+      - /tmp
+      - /data
     volumes:
-      - test-data-node2:/data
       - ${QUICBAAS_COVDATA_DIR_NODE2:-/tmp/quicbaas-covdata-disabled-node2}:/covdata
       - test-logs-node2:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -703,8 +711,12 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
+    # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
+    # replaces the node-hardening anchor's, so it keeps /tmp.
+    tmpfs:
+      - /tmp
+      - /data
     volumes:
-      - test-data-node3:/data
       - ${QUICBAAS_COVDATA_DIR_NODE3:-/tmp/quicbaas-covdata-disabled-node3}:/covdata
       - test-logs-node3:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -810,8 +822,12 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
+    # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
+    # replaces the node-hardening anchor's, so it keeps /tmp.
+    tmpfs:
+      - /tmp
+      - /data
     volumes:
-      - test-data-selfreg:/data
       - quicbaas-sockets:/var/run/quicbaas
       - quicbaas-certs:/etc/quicbaas/certs:ro
     expose:
@@ -927,8 +943,12 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
+    # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
+    # replaces the node-hardening anchor's, so it keeps /tmp.
+    tmpfs:
+      - /tmp
+      - /data
     volumes:
-      - test-data-node4:/data
       - ${QUICBAAS_COVDATA_DIR_NODE4:-/tmp/quicbaas-covdata-disabled-node4}:/covdata
       - test-logs-node4:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -1041,8 +1061,12 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
+    # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
+    # replaces the node-hardening anchor's, so it keeps /tmp.
+    tmpfs:
+      - /tmp
+      - /data
     volumes:
-      - test-data-node5:/data
       - ${QUICBAAS_COVDATA_DIR_NODE5:-/tmp/quicbaas-covdata-disabled-node5}:/covdata
       - test-logs-node5:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -1082,19 +1106,8 @@ volumes:
   quicbaas-certs:
     driver: local
 
-  # Data volumes for cluster nodes
-  test-data-node1:
-    driver: local
-  test-data-node2:
-    driver: local
-  test-data-node3:
-    driver: local
-  test-data-node4:
-    driver: local
-  test-data-node5:
-    driver: local
-  test-data-selfreg:
-    driver: local
+  # Node data and WAL live on tmpfs (see each node's tmpfs list), so no data volume is declared; a restarted
+  # node comes back empty. The node-restart suite uses docker-compose.cluster.yml, which keeps its data on disk.
 
   # Log volumes
   test-logs-node1:
