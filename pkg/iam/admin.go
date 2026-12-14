@@ -154,7 +154,6 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 	if opts.GrantedBy == "" {
 		return nil, api.NewRequiredFieldError("granted_by")
 	}
-
 	// A non-system caller grants only within its own tenant.
 	callerTenant, system, err := callerAssignmentTenant(ctx)
 	if err != nil {
@@ -249,7 +248,6 @@ func (m *AdminManager) GetAssignment(ctx context.Context, id string) (*AdminAssi
 	if id == "" {
 		return nil, api.NewRequiredFieldError("assignment ID")
 	}
-
 	callerTenant, system, err := callerAssignmentTenant(ctx)
 	if err != nil {
 		return nil, err
@@ -275,11 +273,16 @@ func (m *AdminManager) GetAssignment(ctx context.Context, id string) (*AdminAssi
 func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts UpdateAdminAssignmentOptions) (*AdminAssignment, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.updateAssignment(ctx, id, opts, nil)
+}
 
+// updateAssignment applies opts to the stored assignment. The caller holds
+// m.mu. check, when non-nil, runs on the stored assignment right after it
+// is loaded and before anything is changed; its error is returned as is.
+func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts UpdateAdminAssignmentOptions, check func(*AdminAssignment) error) (*AdminAssignment, error) {
 	if id == "" {
 		return nil, api.NewRequiredFieldError("assignment ID")
 	}
-
 	callerTenant, system, err := callerAssignmentTenant(ctx)
 	if err != nil {
 		return nil, err
@@ -301,6 +304,11 @@ func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts Upd
 			if target, ok := tenantIDsWithinTenant(opts.TenantIDs, callerTenant); !ok {
 				return nil, crossTenantAssignmentError("iam.admin.assignment.update", callerTenant, target)
 			}
+		}
+	}
+	if check != nil {
+		if err := check(assignment); err != nil {
+			return nil, err
 		}
 	}
 
@@ -392,11 +400,16 @@ func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts Upd
 func (m *AdminManager) DeleteAssignment(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.deleteAssignment(ctx, id, nil)
+}
 
+// deleteAssignment removes the stored assignment. The caller holds m.mu.
+// check, when non-nil, runs on the stored assignment right after it is
+// loaded and before it is deleted; its error is returned as is.
+func (m *AdminManager) deleteAssignment(ctx context.Context, id string, check func(*AdminAssignment) error) error {
 	if id == "" {
 		return api.NewRequiredFieldError("assignment ID")
 	}
-
 	callerTenant, system, err := callerAssignmentTenant(ctx)
 	if err != nil {
 		return err
@@ -412,6 +425,11 @@ func (m *AdminManager) DeleteAssignment(ctx context.Context, id string) error {
 	}
 	if !system && !assignmentWithinTenant(assignment, callerTenant) {
 		return ErrAdminAssignmentNotFound
+	}
+	if check != nil {
+		if err := check(assignment); err != nil {
+			return err
+		}
 	}
 
 	auditID, err := generateAuditLogID()
@@ -461,12 +479,36 @@ func (m *AdminManager) ListAssignments(ctx context.Context, opts ListAdminAssign
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.ListAssignments")
+	if err != nil {
+		return nil, err
+	}
+	if !unconfined {
+		// A tenant caller lists its own tenant only: a filter naming another
+		// tenant is refused, and an empty filter names the caller's tenant.
+		if _, err := tenantctx.Target(ctx, "iam.admin.ListAssignments", opts.TenantID); err != nil {
+			return nil, err
+		}
+		opts.TenantID = caller
+	}
+
 	assignments, err := m.adminStorage.ListAssignments(ctx, opts)
 	if err != nil {
 		return nil, api.NewOperationFailedError("list assignments", err)
 	}
+	if unconfined {
+		return assignments, nil
+	}
 
-	return assignments, nil
+	// The storage filter matches an assignment that names the caller's
+	// tenant among others; only those wholly inside it are the caller's.
+	visible := assignments[:0]
+	for _, a := range assignments {
+		if assignmentWithinTenant(a, caller) {
+			visible = append(visible, a)
+		}
+	}
+	return visible, nil
 }
 
 // ListAssignmentsForCaller lists admin assignments bound to the caller's
@@ -896,6 +938,10 @@ func (m *AdminManager) EndImpersonation(ctx context.Context, sessionID string) e
 	if sessionID == "" {
 		return api.NewRequiredFieldError("session ID")
 	}
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.EndImpersonation")
+	if err != nil {
+		return err
+	}
 
 	// Get session for audit logging
 	session, err := m.impersonationStorage.GetImpersonationSession(ctx, sessionID)
@@ -904,6 +950,9 @@ func (m *AdminManager) EndImpersonation(ctx context.Context, sessionID string) e
 			return ErrImpersonationSessionNotFound
 		}
 		return api.NewOperationFailedError("get impersonation session", err)
+	}
+	if session, err = visibleSession(session, caller, unconfined); err != nil {
+		return err
 	}
 
 	// Check if session is already ended
@@ -975,14 +1024,23 @@ func (m *AdminManager) RecordImpersonatedOperation(ctx context.Context, sessionI
 	if operation == "" {
 		return api.NewRequiredFieldError("operation")
 	}
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.RecordImpersonatedOperation")
+	if err != nil {
+		return err
+	}
 
-	// Get session to validate and get details
+	// Get session to validate and get details. A session in another
+	// tenant is not found: a caller cannot count operations or write
+	// audit records against another tenant's session (#2745).
 	session, err := m.impersonationStorage.GetImpersonationSession(ctx, sessionID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return ErrImpersonationSessionNotFound
 		}
 		return api.NewOperationFailedError("get impersonation session", err)
+	}
+	if session, err = visibleSession(session, caller, unconfined); err != nil {
+		return err
 	}
 
 	// Check if session is still active
@@ -1050,27 +1108,39 @@ func (m *AdminManager) GetActiveImpersonations(ctx context.Context, adminUserID 
 	if adminUserID == 0 {
 		return nil, api.NewRequiredFieldError("admin_user_id")
 	}
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.GetActiveImpersonations")
+	if err != nil {
+		return nil, err
+	}
 
 	sessions, err := m.impersonationStorage.ListActiveImpersonations(ctx, adminUserID)
 	if err != nil {
 		return nil, api.NewOperationFailedError("list active impersonations", err)
 	}
 
-	return sessions, nil
+	return sessionsInTenant(sessions, caller, unconfined), nil
 }
 
 // ListImpersonations retrieves impersonation sessions with optional filters.
 func (m *AdminManager) ListImpersonations(ctx context.Context, activeOnly bool, adminUserID uint64) ([]*ImpersonationSession, error) {
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.ListImpersonations")
+	if err != nil {
+		return nil, err
+	}
 	sessions, err := m.impersonationStorage.ListImpersonations(ctx, activeOnly, adminUserID)
 	if err != nil {
 		return nil, api.NewOperationFailedError("list impersonations", err)
 	}
 
-	return sessions, nil
+	return sessionsInTenant(sessions, caller, unconfined), nil
 }
 
 // GetImpersonationSession retrieves an impersonation session by ID.
 func (m *AdminManager) GetImpersonationSession(ctx context.Context, sessionID string) (*ImpersonationSession, error) {
+	caller, unconfined, err := adminCallerScope(ctx, "iam.admin.GetImpersonationSession")
+	if err != nil {
+		return nil, err
+	}
 	session, err := m.impersonationStorage.GetImpersonationSession(ctx, sessionID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
@@ -1079,7 +1149,7 @@ func (m *AdminManager) GetImpersonationSession(ctx context.Context, sessionID st
 		return nil, api.NewOperationFailedError("get impersonation session", err)
 	}
 
-	return session, nil
+	return visibleSession(session, caller, unconfined)
 }
 
 // Helper functions

@@ -761,8 +761,8 @@ func (s *failingPutStatusKVStore) Put(_ context.Context, _ string, _ []byte) err
 }
 
 // TestKMSUpdateKeyStatus_FailedStatusWriteIsNotAcknowledged: a version status
-// that cannot be stored is reported as a storage error, and neither the
-// stored record nor the local cache changes.
+// that cannot be stored is reported as a storage error. A disable still fails
+// closed locally: the version reads disabled although the write failed.
 func TestKMSUpdateKeyStatus_FailedStatusWriteIsNotAcknowledged(t *testing.T) {
 	manager, cleanup := realKMSManagerForTest(t)
 	defer cleanup()
@@ -785,11 +785,5 @@ func TestKMSUpdateKeyStatus_FailedStatusWriteIsNotAcknowledged(t *testing.T) {
 
 	status, err := kmsSvc.getVersionStatusChecked(ctx, keyName, 1)
 	require.NoError(t, err)
-	require.Equal(t, KeyStatusEnabled, status)
-	kmsSvc.versionStatus.Range(func(key, value any) bool {
-		info, ok := value.(*versionStatusInfo)
-		require.True(t, ok)
-		require.NotEqual(t, KeyStatusDisabled, info.Status, "cache entry %v", key)
-		return true
-	})
+	require.Equal(t, KeyStatusDisabled, status, "a failed disable write must still fail closed locally")
 }

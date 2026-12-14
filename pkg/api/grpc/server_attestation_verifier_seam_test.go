@@ -25,6 +25,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -107,18 +109,16 @@ func TestServer_AttestationVerifierInjected(t *testing.T) {
 	assert.Equal(t, "golden", result.ReferenceValues)
 	assert.Equal(t, "injected-signer", result.Signer)
 
+	// The service checks the endorsement's shape before the hand-off: a
+	// reference-signer with no public key is invalid and never delegated.
+	_, err = srv.PutEndorsement(ctx, &pb.PutEndorsementRequest{Name: "anchor", Kind: "reference-signer"})
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "%v", err)
+
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	require.NoError(t, err)
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
-
-	// An endorsement the in-tree checks reject (a reference signer with no
-	// key) never reaches the injected verifier: the service validates
-	// before it delegates, so the fake's verb list below does not show it.
-	_, err = srv.PutEndorsement(ctx, &pb.PutEndorsementRequest{Name: "anchor", Kind: "reference-signer"})
-	require.Error(t, err)
-
 	e, err := srv.PutEndorsement(ctx, &pb.PutEndorsementRequest{Name: "anchor", Kind: "reference-signer", PublicKeyPem: keyPEM})
 	require.NoError(t, err)
 	assert.Equal(t, "anchor", e.Name)

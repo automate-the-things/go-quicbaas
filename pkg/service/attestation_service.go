@@ -18,7 +18,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	stderrors "errors"
-	"reflect"
 	"time"
 
 	xkmsattestation "github.com/jeremyhahn/go-xkms/pkg/attestation"
@@ -403,32 +402,31 @@ func WithAttestationClock(now func() time.Time) AttestationOption {
 	return func(s *attestationService) { s.now = now }
 }
 
-// WithAttestationVerifier injects the Verifier the service's Verifier verbs
-// delegate to (endorsements, reference values, AppraiseQuote). A nil v,
-// including a typed nil such as a nil *Adapter, leaves the in-tree
-// appraisal answering.
+// WithAttestationVerifier injects the Verifier the service's public
+// Verifier verbs delegate to: the endorsement and reference-values CRUD
+// verbs and AppraiseQuote. The service still validates names and request
+// shape, resolves the tenant of ctx (refusing a ctx with none) and wraps
+// the verifier's errors before and after each delegated call.
+//
+// The verifier answers only those public verbs. The in-tree host appraiser
+// (NewHostAppraiser: launch admission and host appraisal) reads the
+// in-tree AttestationStore, so it refuses with ErrHostAppraiserExternalVerifier
+// when built with a verifier, and a service built with both a verifier and
+// measured launch is refused (ErrMeasuredLaunchWithVerifier): admission
+// never trusts a store the public verbs no longer write.
+//
+// A nil v, or an interface holding a typed nil (for example a nil
+// *MyVerifier), is treated as no verifier: the in-tree appraisal answers.
 func WithAttestationVerifier(v AttestationVerifier) AttestationOption {
-	v = NormalizeAttestationVerifier(v)
+	if isNilInterface(v) {
+		v = nil
+	}
 	return func(s *attestationService) { s.appraiser = v }
 }
 
-// NormalizeAttestationVerifier returns v, or nil when v is nil or a typed
-// nil: an interface holding a nil pointer, map, slice, func or channel.
-// A typed nil compares non-nil but would panic on its first call, so every
-// WithAttestationVerifier option treats it as no verifier.
-func NormalizeAttestationVerifier(v AttestationVerifier) AttestationVerifier {
-	if v == nil {
-		return nil
-	}
-	switch rv := reflect.ValueOf(v); rv.Kind() {
-	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
-		if rv.IsNil() {
-			return nil
-		}
-	}
-	return v
-}
-
+// attestationVerifierSet reports whether v is a usable verifier: neither a
+// nil interface nor an interface holding a nil pointer (or other nil-able
+// value), which would otherwise panic on the first delegated call.
 // NewAttestationService creates an AttestationService.
 //
 // trustAnchors are the roots every verification is anchored against; callers
