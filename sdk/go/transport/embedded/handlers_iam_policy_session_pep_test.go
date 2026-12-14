@@ -143,6 +143,16 @@ func TestEmbeddedPEPCheck_Denied(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, resp.Allowed)
 	assert.Equal(t, iamsdk.EffectDeny, resp.Effect)
+	// The denial is the policy engine's: its authorizer was asked exactly once.
+	assert.Equal(t, int32(1), authz.calls.Load())
+}
+
+func TestHandleIAMPEPCheck_WrongRequestType(t *testing.T) {
+	svc := newPolicyVerbsService(t)
+
+	_, err := handleIAMPEPCheck(tenantCtx(policyConditionsTenant), svc, &iamsdk.CheckBatchRequest{})
+	var typeErr *InvalidRequestTypeError
+	require.ErrorAs(t, err, &typeErr)
 }
 
 func TestEmbeddedPEPCheckBatch_Success(t *testing.T) {
@@ -267,6 +277,7 @@ func TestEmbeddedPEPCheckBatch_WithoutStopOnDenyEvaluatesEveryCheck(t *testing.T
 func TestIAMPolicySessionPEPDispatchKeysRegistered(t *testing.T) {
 	for _, key := range []string{
 		"quicbaas.IAM.Policy/Simulate",
+		"quicbaas.IAM.PEP/Check",
 		"quicbaas.IAM.PEP/CheckBatch",
 	} {
 		_, ok := iamUnaryHandlers[key]

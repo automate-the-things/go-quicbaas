@@ -799,6 +799,11 @@ func handleOrchestratorSubmitTaskArtifacts(ctx context.Context, svc service.Quic
 			Metadata: a.Metadata,
 		}
 	}
+	// The run summary is the runner's to record: refuse it here as the
+	// gRPC and REST paths do, so no embedded caller can plant one.
+	if err := orchestration.RefuseReservedArtifacts(artifacts); err != nil {
+		return nil, err
+	}
 	if err := agentSvc.SubmitTaskArtifacts(ctx, r.TenantID, r.TaskID, artifacts); err != nil {
 		return nil, err
 	}
