@@ -73,7 +73,8 @@ cli_files() {
 	cli-2)
 		echo backup_test.go cache_test.go credential_test.go data_test.go \
 			dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
-			iam_invite_test.go iam_user_ids_test.go kms_test.go rag_test.go registry_test.go
+			iam_invite_test.go iam_user_ids_test.go kms_test.go plaintext_credentials_test.go \
+			rag_test.go registry_test.go
 		;;
 	cli-3)
 		echo barrier_ports_test.go barrier_test.go cluster_ops_test.go iam_mfa_test.go \
@@ -81,7 +82,7 @@ cli_files() {
 			messaging_test.go objectstorage_test.go \
 			orchestrator_inference_test.go orchestrator_test.go \
 			dynamic_secrets_test.go policy_documents_test.go secrets_test.go \
-			timeseries_test.go transaction_test.go
+			timeseries_test.go transaction_test.go main_test.go
 		;;
 	esac
 }
