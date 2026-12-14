@@ -26,17 +26,16 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
-// A fido2 factor stores the base64url text of the credential ID. One whose
-// Credential does not decode is refused at the seam, before any per-tenant
-// verifier is resolved, so the go-xkms verifier never sees it.
-func TestTenantWebAuthnVerifier_VerifyTenantRefusesUndecodableCredential(t *testing.T) {
+// A fido2 factor stores the raw credential-ID bytes. One with no Credential
+// is refused at the seam, before any per-tenant verifier is resolved, so the
+// go-xkms verifier never sees it.
+func TestTenantWebAuthnVerifier_VerifyTenantRefusesEmptyCredential(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		credential []byte
 	}{
-		{name: "not base64url", credential: []byte("not base64url!")},
-		{name: "padded std alphabet", credential: []byte("+/8=")},
-		{name: "empty", credential: nil},
+		{name: "nil", credential: nil},
+		{name: "empty", credential: []byte{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := newTenantWebAuthnVerifier()
@@ -58,18 +57,18 @@ func TestTenantWebAuthnVerifier_VerifyTenantRefusesUndecodableCredential(t *test
 	}
 }
 
-// A decodable Credential passes the seam; the caller's factor keeps its
-// base64url text (the verifier gets a copy).
+// A raw credential ID that is not base64url text passes the seam; the
+// caller's factor keeps its bytes (the verifier gets them unchanged).
 func TestTenantWebAuthnVerifier_VerifyTenantKeepsCallerFactor(t *testing.T) {
 	v := newTenantWebAuthnVerifier()
 	v.setFactory(buildLiveWebAuthnFactory(t))
 
-	text := base64.RawURLEncoding.EncodeToString([]byte{1, 2, 3, 4})
+	text := string([]byte{0xfb, 0xff, 0x00, 0x10, 0x7e})
 	factor := &qrdbauth.AuthFactor{Type: qrdbauth.AuthFactorFIDO2, Credential: []byte(text)}
 	err := v.VerifyTenant(context.Background(), "tenant-a", factor, qrdbtransport.VerifyChallenge{})
 	var refused *FIDO2CredentialEncodingError
 	if errors.As(err, &refused) {
-		t.Fatalf("a base64url Credential must pass the seam: %v", err)
+		t.Fatalf("a raw credential ID must pass the seam: %v", err)
 	}
 	if string(factor.Credential) != text {
 		t.Errorf("the caller's factor Credential = %q, want it unchanged %q", factor.Credential, text)

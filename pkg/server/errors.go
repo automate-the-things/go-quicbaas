@@ -178,11 +178,11 @@ func (e *NonTenantWebAuthnVerifyError) Error() string {
 }
 
 // FIDO2CredentialEncodingError is returned by the tenant-aware WebAuthn login
-// verifier when the fido2 factor's stored Credential is not the base64url
-// (unpadded, URL alphabet) text of a non-empty credential ID. The factor is
+// verifier when the fido2 factor carries no stored Credential (the raw
+// credential-ID bytes the pinned verifier compares). The factor is
 // refused before any relying-party verifier sees it.
 type FIDO2CredentialEncodingError struct {
-	// Cause is the decode failure; nil when the text decoded to zero bytes.
+	// Cause is the underlying failure, when there is one.
 	Cause error
 }
 
