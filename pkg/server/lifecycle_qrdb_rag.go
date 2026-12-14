@@ -31,6 +31,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbrag "github.com/jeremyhahn/go-qrdb/pkg/rag"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
@@ -38,6 +39,8 @@ import (
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // qrdbRAGMaxDocSize is the largest document go-qrdb's RAG ingestor accepts;
@@ -56,7 +59,7 @@ func (s *Server) qrdbRAGServerOptions() []qrdbsdk.ServerOption {
 		return nil
 	}
 	if s.qrdbRAGSvc == nil {
-		s.qrdbRAGSvc = newQRDBRAGService(qrdbservice.NewEmbedProviderAdapter(s.qrdbEmbeddingSvc), qrdbservice.NewRAGBinding())
+		s.qrdbRAGSvc = newQRDBRAGService(qrdbservice.NewEmbedProviderAdapter(s.qrdbEmbeddingSvc), qrdbservice.NewRAGBinding(), s.isClusterMode())
 	}
 	return []qrdbsdk.ServerOption{qrdbserver.WithRAG(s.qrdbRAGSvc)}
 }
@@ -122,14 +125,19 @@ func (p *qrdbRAGServicerProxy) Close() error { return nil }
 
 // newQRDBRAGService builds go-qrdb's RAG service over emb, with its vector
 // and KV stores scoped through binding.
-func newQRDBRAGService(emb qrdbrag.EmbedProvider, binding *qrdbservice.RAGBinding) qrdbservice.RAGServicer {
+// newQRDBRAGService builds the node's go-qrdb RAG service. A clustered node
+// refuses document ingest and delete (qrdbRAGClusteredMutationError) and
+// keeps query and list: see qrdbRAGService.clustered.
+func newQRDBRAGService(emb qrdbrag.EmbedProvider, binding *qrdbservice.RAGBinding, clustered bool) qrdbservice.RAGServicer {
 	vec := qrdbservice.NewScopedVectorStoreAdapter(binding)
 	store := qrdbservice.NewScopedRAGStore(binding)
-	// The lease serializes a document's delete and ingest across every node
-	// sharing the tenant's storage; the node lock only spares this node's
-	// callers the round trips.
+	// The lease serializes a document's delete and ingest across every
+	// service sharing the tenant's storage; the node lock only spares this
+	// node's callers the round trips.
 	leases := &qrdbRAGDocLeases{kv: qrdbRAGBindingLeaseKV(binding)}
-	return newQRDBRAGServiceOver(emb, vec, store, store, qrdbRAGScopedVectorDeleter{binding: binding}, leases)
+	svc := newQRDBRAGServiceOver(emb, vec, store, store, qrdbRAGScopedVectorDeleter{binding: binding}, leases).(*qrdbRAGService)
+	svc.clustered = clustered
+	return svc
 }
 
 // newQRDBRAGServiceOver builds go-qrdb's RAG service from its pipeline
@@ -1040,6 +1048,49 @@ type qrdbRAGService struct {
 	locks                   *qrdbRAGDocLocks // shared with the ingestor
 	leases                  *qrdbRAGDocLeases
 	closed                  atomic.Bool
+	// clustered refuses IngestDocument and DeleteDocument. The document
+	// lease's fence is a read before an unconditional write, so in a cluster
+	// a holder that stalls after the read can still commit a write after
+	// another node took the lease over; go-qrdb v0.30.1-alpha has no KV or
+	// vector write that checks a fencing token atomically. Until it has,
+	// a clustered node keeps the documents read-only.
+	clustered bool
+}
+
+// qrdbRAGClusteredMutationError refuses a document ingest or delete on a
+// clustered node, before any write, as FailedPrecondition.
+type qrdbRAGClusteredMutationError struct {
+	Op, Namespace, DocumentID string
+}
+
+func (e *qrdbRAGClusteredMutationError) Error() string {
+	return fmt.Sprintf("rag %s of document %q in namespace %q is unavailable on a clustered node: "+
+		"go-qrdb has no write fenced by the document lease, so documents are read-only in a cluster",
+		e.Op, e.DocumentID, e.Namespace)
+}
+
+// ErrorClass reports the refusal as FailedPrecondition: go-qrdb's
+// transports render an error by its class.
+func (e *qrdbRAGClusteredMutationError) ErrorClass() errclass.Class {
+	return errclass.FailedPrecondition
+}
+
+// GRPCStatus reports the refusal as FailedPrecondition to a status reader.
+func (e *qrdbRAGClusteredMutationError) GRPCStatus() *status.Status {
+	return status.New(codes.FailedPrecondition, e.Error())
+}
+
+// IngestDocument refuses on a clustered node and otherwise runs go-qrdb's
+// ingest, through the node's fenced, journaled ingestor.
+func (s *qrdbRAGService) IngestDocument(ctx context.Context, req *qrdbservice.IngestDocumentRequest) (*qrdbservice.IngestDocumentResponse, error) {
+	if s.clustered && !s.closed.Load() {
+		e := &qrdbRAGClusteredMutationError{Op: "ingest"}
+		if req != nil {
+			e.Namespace, e.DocumentID = req.Namespace, req.DocumentID
+		}
+		return nil, e
+	}
+	return s.RAGServicer.IngestDocument(ctx, req)
 }
 
 var (
@@ -1072,6 +1123,9 @@ func (s *qrdbRAGService) DeleteDocument(ctx context.Context, req *qrdbservice.De
 	}
 	if req == nil {
 		req = &qrdbservice.DeleteRAGDocumentRequest{}
+	}
+	if s.clustered {
+		return nil, &qrdbRAGClusteredMutationError{Op: "delete", Namespace: req.Namespace, DocumentID: req.DocumentID}
 	}
 	if err := qrdbRAGCheckIDs(req.Namespace, req.DocumentID); err != nil {
 		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
