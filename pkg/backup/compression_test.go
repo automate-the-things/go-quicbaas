@@ -29,6 +29,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -3455,7 +3456,7 @@ func TestMockStorage_Delete(t *testing.T) {
 func TestMockStorage_Configure_94(t *testing.T) {
 	mock := NewMockStorage()
 
-	err := mock.Configure(map[string]string{"key": "value"})
+	err := mock.Configure(map[string]string{"key": "value"}, common.Credentials{})
 	require.NoError(t, err)
 }
 
