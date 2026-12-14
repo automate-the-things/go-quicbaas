@@ -1251,8 +1251,7 @@ func (s *Server) startKMS() error {
 func kmsKeyOwnerStores(local xkmssdk.StorageBackend, replicated func() (xkmssdk.StorageBackend, error)) func(backendName string) (xkmssdk.StorageBackend, error) {
 	var shared xkmssdk.StorageBackend
 	return func(backendName string) (xkmssdk.StorageBackend, error) {
-		switch backendName {
-		case "software", "tpm2", "quantum":
+		if backendName != "" && kmsBackendNodeLocal(config.BackendType(backendName)) {
 			return local, nil
 		}
 		if shared != nil {

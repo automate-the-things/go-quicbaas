@@ -204,3 +204,42 @@ func TestNilAndEmptyArguments(t *testing.T) {
 		t.Fatalf("Verify empty keyID err = %v", err)
 	}
 }
+
+func TestVersionedKeyIDRoundTrip(t *testing.T) {
+	base := DefaultKeyFor("acme")
+	if got := VersionedKeyID(base, 1); got != base {
+		t.Fatalf("generation 1 = %q, want the bare key ID", got)
+	}
+	for _, v := range []int{1, 2, 17} {
+		gotBase, gotV, err := ParseVersionedKeyID(VersionedKeyID(base, v))
+		if err != nil || gotBase != base || gotV != v {
+			t.Fatalf("parse(%d) = %q, %d, %v", v, gotBase, gotV, err)
+		}
+	}
+	for _, bad := range []string{base + "#v", base + "#v1", base + "#v02", base + "#vx", base + "#v-3"} {
+		if _, _, err := ParseVersionedKeyID(bad); err == nil {
+			t.Fatalf("%q parsed", bad)
+		}
+	}
+}
+
+// Without versioned key operations, an envelope naming a later generation is
+// refused rather than checked against the base key.
+func TestVersionedEnvelopeNeedsVersionedOps(t *testing.T) {
+	ops := newFakeOps(t, DefaultKeyFor("acme"))
+	a := newAdapter(t, ops)
+	ctx := context.Background()
+	keyID, sig, err := a.Sign(ctx, "acme", []byte("p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Verify(ctx, "acme", keyID, []byte("p"), sig); err != nil {
+		t.Fatalf("generation 1 envelope: %v", err)
+	}
+	if err := a.Verify(ctx, "acme", VersionedKeyID(keyID, 2), []byte("p"), sig); !errors.Is(err, policy.ErrBadSignature) {
+		t.Fatalf("generation 2 envelope: %v, want ErrBadSignature", err)
+	}
+	if err := a.Verify(ctx, "acme", keyID+"#vx", []byte("p"), sig); !errors.Is(err, policy.ErrWrongTenant) {
+		t.Fatalf("malformed generation: %v, want ErrWrongTenant", err)
+	}
+}

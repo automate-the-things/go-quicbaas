@@ -23,6 +23,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
@@ -42,6 +43,23 @@ type policyKeyManager interface {
 // kmsKeyProvisioner creates a tenant's policy signing key on first use.
 type kmsKeyProvisioner struct {
 	kms policyKeyManager
+	// nodeLocalInCluster is set on a cluster node whose KMS backend keeps key
+	// material on the node alone (kmsBackendNodeLocal). The documents are
+	// replicated, so a key made here could not verify them on a peer, and a
+	// put on the peer would make different material under the same ID:
+	// EnsureKey refuses instead.
+	nodeLocalInCluster bool
+}
+
+// kmsBackendNodeLocal reports whether a KMS backend keeps its key material on
+// the node alone, as the KMS key owner stores treat it (kmsKeyOwnerStores);
+// the empty backend is the software default.
+func kmsBackendNodeLocal(backend config.BackendType) bool {
+	switch string(backend) {
+	case "", "software", "tpm2", "quantum":
+		return true
+	}
+	return false
 }
 
 var _ documents.KeyProvisioner = kmsKeyProvisioner{}
@@ -57,6 +75,9 @@ func (p kmsKeyProvisioner) EnsureKey(ctx context.Context, tenant string) error {
 	}
 	if tenant == "" {
 		return policy.ErrTenantRequired
+	}
+	if p.nodeLocalInCluster {
+		return fmt.Errorf("%w: this cluster's KMS backend keeps keys on each node, so a policy signing key made here could not verify the replicated documents on a peer; configure a cluster-shared KMS backend (kms.backend) for policy documents", documents.ErrUnavailable)
 	}
 	keyID := xkmssign.DefaultKeyFor(tenant)
 	if _, err := p.kms.GetKey(ctx, keyID); err == nil {
@@ -78,6 +99,44 @@ func (p kmsKeyProvisioner) EnsureKey(ctx context.Context, tenant string) error {
 		return nil
 	}
 	return genErr
+}
+
+// versionedKMS is the part of the KMS service that signs and verifies with a
+// specific key generation.
+type versionedKMS interface {
+	CurrentKeyVersion(ctx context.Context, keyID string) (int, error)
+	SignVersion(ctx context.Context, keyID string, version int, digest []byte, algorithm string) ([]byte, error)
+	VerifyVersion(ctx context.Context, keyID string, version int, digest, signature []byte, algorithm string) (bool, error)
+}
+
+// policyKeyOps is xkmssign.VersionedKeyOps over the KMS service: a policy
+// document is signed with its key's current generation, which a rotation
+// advances, and verified with the generation its envelope records.
+type policyKeyOps struct {
+	*crypto.MemoryCryptoManager
+	kms versionedKMS
+}
+
+var _ xkmssign.VersionedKeyOps = policyKeyOps{}
+
+func (o policyKeyOps) CurrentKeyVersion(ctx context.Context, keyID string) (int, error) {
+	return o.kms.CurrentKeyVersion(ctx, keyID)
+}
+
+func (o policyKeyOps) SignVersion(ctx context.Context, keyID string, version int, input []byte, hashAlgorithm string) ([]byte, error) {
+	digest, err := o.Hash(ctx, input, hashAlgorithm)
+	if err != nil {
+		return nil, err
+	}
+	return o.kms.SignVersion(ctx, keyID, version, digest, hashAlgorithm)
+}
+
+func (o policyKeyOps) VerifyVersion(ctx context.Context, keyID string, version int, input, signature []byte, hashAlgorithm string) (bool, error) {
+	digest, err := o.Hash(ctx, input, hashAlgorithm)
+	if err != nil {
+		return false, err
+	}
+	return o.kms.VerifyVersion(ctx, keyID, version, digest, signature, hashAlgorithm)
 }
 
 // policyDocumentsProxy resolves the documents service on every call, so the
@@ -154,7 +213,7 @@ func (s *Server) policyDocumentService() (*documents.Service, error) {
 	if s.kmsManager == nil {
 		return nil, documents.ErrUnavailable
 	}
-	adapter, err := xkmssign.New(crypto.NewMemoryCryptoManager(s.kmsManager), nil)
+	adapter, err := xkmssign.New(policyKeyOps{MemoryCryptoManager: crypto.NewMemoryCryptoManager(s.kmsManager), kms: s.kmsManager}, nil)
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}
@@ -166,7 +225,11 @@ func (s *Server) policyDocumentService() (*documents.Service, error) {
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}
-	svc, err := documents.New(store, adapter, kmsKeyProvisioner{kms: s.kmsManager})
+	provisioner := kmsKeyProvisioner{
+		kms:                s.kmsManager,
+		nodeLocalInCluster: s.config != nil && kmsBackendNodeLocal(s.config.KMS.Backend) && s.isClusterMode(),
+	}
+	svc, err := documents.New(store, adapter, provisioner)
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}

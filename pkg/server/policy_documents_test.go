@@ -26,6 +26,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
@@ -104,6 +105,54 @@ func TestKmsKeyProvisioner_RealKMS(t *testing.T) {
 	require.NoError(t, err, "the generated key is found")
 
 	require.NoError(t, p.EnsureKey(ctx, "acme"), "an existing key is kept")
+}
+
+// A re-signed policy after its key is rotated is signed with the rotated
+// generation, which its envelope records; the envelope signed before the
+// rotation still verifies with the generation it names.
+func TestPolicyKeyOps_ResignAfterRotationUsesCurrentGeneration(t *testing.T) {
+	manager := policyDocsKMSForTest(t)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	require.NoError(t, kmsKeyProvisioner{kms: manager}.EnsureKey(ctx, "acme"))
+	adapter, err := xkmssign.New(policyKeyOps{MemoryCryptoManager: crypto.NewMemoryCryptoManager(manager), kms: manager}, nil)
+	require.NoError(t, err)
+	baseID := xkmssign.DefaultKeyFor("acme")
+	payload := []byte(`{"kind":"intake"}`)
+
+	firstID, firstSig, err := adapter.Sign(ctx, "acme", payload)
+	require.NoError(t, err)
+	require.Equal(t, baseID, firstID, "generation 1 is the bare key ID")
+
+	_, err = manager.RotateKey(ctx, baseID)
+	require.NoError(t, err)
+
+	secondID, secondSig, err := adapter.Sign(ctx, "acme", payload)
+	require.NoError(t, err)
+	require.Equal(t, xkmssign.VersionedKeyID(baseID, 2), secondID, "the re-signed envelope names the rotated generation")
+
+	require.NoError(t, adapter.Verify(ctx, "acme", secondID, payload, secondSig))
+	require.NoError(t, adapter.Verify(ctx, "acme", firstID, payload, firstSig), "the older envelope verifies with its generation")
+	require.Error(t, adapter.Verify(ctx, "acme", firstID, payload, secondSig), "the rotated signature is not the original key's")
+	require.Error(t, adapter.Verify(ctx, "acme", secondID, payload, firstSig), "the original signature is not the rotated key's")
+}
+
+// On a cluster node whose KMS keeps keys on the node alone, no policy signing
+// key is made: a peer could not verify the replicated documents with it.
+func TestKmsKeyProvisioner_NodeLocalBackendInClusterRefuses(t *testing.T) {
+	fake := &fakePolicyKMS{}
+	err := kmsKeyProvisioner{kms: fake, nodeLocalInCluster: true}.EnsureKey(context.Background(), "acme")
+	require.ErrorIs(t, err, documents.ErrUnavailable)
+	require.Empty(t, fake.gets, "the KMS is not asked for the key")
+	require.Empty(t, fake.gens, "no node-local key is generated")
+}
+
+func TestKMSBackendNodeLocal(t *testing.T) {
+	for _, b := range []string{"", "software", "tpm2", "quantum"} {
+		require.True(t, kmsBackendNodeLocal(config.BackendType(b)), b)
+	}
+	for _, b := range []string{"pkcs11", "awskms", "vault", "gcpkms", "azurekv"} {
+		require.False(t, kmsBackendNodeLocal(config.BackendType(b)), b)
+	}
 }
 
 // fakePolicyKMS scripts GetKey and GenerateKey answers.

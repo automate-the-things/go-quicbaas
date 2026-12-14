@@ -11,6 +11,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -50,6 +52,47 @@ func DefaultKeyFor(tenant string) string {
 	return "tenant/" + tenant + "/" + KeyName(tenant)
 }
 
+// VersionedKeyOps is KeyOps that also signs and verifies with a specific
+// generation of a key, as the KMS service does after rotation. An Adapter
+// over VersionedKeyOps signs with the key's current generation and records it
+// in the envelope's key ID, so a re-signed document carries the rotated
+// material and an older envelope still verifies with the generation it
+// names.
+type VersionedKeyOps interface {
+	KeyOps
+	CurrentKeyVersion(ctx context.Context, keyID string) (int, error)
+	SignVersion(ctx context.Context, keyID string, version int, input []byte, hashAlgorithm string) ([]byte, error)
+	VerifyVersion(ctx context.Context, keyID string, version int, input, signature []byte, hashAlgorithm string) (bool, error)
+}
+
+// versionSeparator separates a key ID from the generation an envelope was
+// signed with. Generation 1 is written as the bare key ID, as envelopes
+// were before generations were recorded.
+const versionSeparator = "#v"
+
+// VersionedKeyID is the envelope key ID of keyID's generation version.
+func VersionedKeyID(keyID string, version int) string {
+	if version <= 1 {
+		return keyID
+	}
+	return keyID + versionSeparator + strconv.Itoa(version)
+}
+
+// ParseVersionedKeyID splits an envelope key ID into the key ID and the
+// generation it names; a bare key ID is generation 1.
+func ParseVersionedKeyID(envelopeKeyID string) (string, int, error) {
+	i := strings.LastIndex(envelopeKeyID, versionSeparator)
+	if i < 0 {
+		return envelopeKeyID, 1, nil
+	}
+	digits := envelopeKeyID[i+len(versionSeparator):]
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 2 || strconv.Itoa(n) != digits {
+		return "", 0, fmt.Errorf("xkmssign: malformed key generation in %q", envelopeKeyID)
+	}
+	return envelopeKeyID[:i], n, nil
+}
+
 // Adapter is a policy.Signer and policy.Verifier over a tenant's key.
 type Adapter struct {
 	ops    KeyOps
@@ -79,11 +122,26 @@ func (a *Adapter) Sign(ctx context.Context, tenant string, payload []byte) (stri
 		return "", nil, policy.ErrTenantRequired
 	}
 	keyID := a.keyFor(tenant)
-	sig, err := a.ops.Sign(ctx, keyID, payload, HashAlgorithm, false)
-	if err != nil {
-		return "", nil, fmt.Errorf("xkmssign: sign with %s: %w", keyID, err)
+	vops, ok := a.ops.(VersionedKeyOps)
+	if !ok {
+		sig, err := a.ops.Sign(ctx, keyID, payload, HashAlgorithm, false)
+		if err != nil {
+			return "", nil, fmt.Errorf("xkmssign: sign with %s: %w", keyID, err)
+		}
+		return keyID, sig, nil
 	}
-	return keyID, sig, nil
+	version, err := vops.CurrentKeyVersion(ctx, keyID)
+	if err != nil {
+		return "", nil, fmt.Errorf("xkmssign: current version of %s: %w", keyID, err)
+	}
+	if version < 1 {
+		version = 1
+	}
+	sig, err := vops.SignVersion(ctx, keyID, version, payload, HashAlgorithm)
+	if err != nil {
+		return "", nil, fmt.Errorf("xkmssign: sign with %s version %d: %w", keyID, version, err)
+	}
+	return VersionedKeyID(keyID, version), sig, nil
 }
 
 // Verify checks signature over payload with the tenant's key. A keyID other
@@ -94,10 +152,18 @@ func (a *Adapter) Verify(ctx context.Context, tenant, keyID string, payload, sig
 		return policy.ErrTenantRequired
 	}
 	want := a.keyFor(tenant)
-	if keyID != want {
+	base, version, err := ParseVersionedKeyID(keyID)
+	if err != nil || base != want {
 		return fmt.Errorf("%w: key %q is not tenant %q's key", policy.ErrWrongTenant, keyID, tenant)
 	}
-	ok, err := a.ops.Verify(ctx, keyID, payload, signature, HashAlgorithm)
+	var ok bool
+	if vops, versioned := a.ops.(VersionedKeyOps); versioned {
+		ok, err = vops.VerifyVersion(ctx, base, version, payload, signature, HashAlgorithm)
+	} else if version == 1 {
+		ok, err = a.ops.Verify(ctx, base, payload, signature, HashAlgorithm)
+	} else {
+		return fmt.Errorf("%w: key %s version %d cannot be verified without versioned key operations", policy.ErrBadSignature, base, version)
+	}
 	if err != nil {
 		return fmt.Errorf("xkmssign: verify with %s: %w", keyID, err)
 	}
