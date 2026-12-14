@@ -29,15 +29,21 @@ func kmsTenantCommand(name string, args ...string) CommandDef {
 	return CommandDef{Name: name, Args: args, Timeout: 10 * time.Second, RequiresUnseal: true}
 }
 
-// cliErrorCode returns the code of the error the CLI printed as
-// "Error: <CODE>: <message>", or "" when output carries no such line.
+// cliErrorCode returns the code of the error the CLI printed, upper-cased,
+// or "" when output carries no such line. It reads both shapes the CLI
+// prints: "Error: <CODE>: <message>" and the grpc client's
+// "Error: grpc: <code>: <message>".
 func cliErrorCode(output string) string {
 	i := strings.Index(output, "Error: ")
 	if i < 0 {
 		return ""
 	}
-	code, _, _ := strings.Cut(output[i+len("Error: "):], ":")
-	return strings.TrimSpace(code)
+	fields := strings.Split(output[i+len("Error: "):], ":")
+	code := strings.TrimSpace(fields[0])
+	if code == "grpc" && len(fields) > 1 {
+		code = strings.TrimSpace(fields[1])
+	}
+	return strings.ToUpper(code)
 }
 
 // kmsTenantVerbs returns every key verb that names a key by id, on id.
