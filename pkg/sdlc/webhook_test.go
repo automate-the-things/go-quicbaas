@@ -590,55 +590,144 @@ func TestWebhookIngest_AFailedReviewDispatchIsReported(t *testing.T) {
 	}
 }
 
-// TestWebhookIngest_APushDisarmsTheMerge proves a pull-request update undoes
-// any merge arming before anything else acts, even on a poll-only project,
-// so a commit pushed after ArmMerge is never landed unreviewed by a forge
-// whose auto-merge outlives the push.
-func TestWebhookIngest_APushDisarmsTheMerge(t *testing.T) {
+// fakeArmedMerges is an in-memory ArmedMergeRecords.
+type fakeArmedMerges struct {
+	records   map[int]ArmedMerge
+	readErr   error
+	forgetErr error
+	forgotten []int
+}
+
+func (f *fakeArmedMerges) ArmedMerge(_ context.Context, _, _ string, number int) (ArmedMerge, bool, error) {
+	if f.readErr != nil {
+		return ArmedMerge{}, false, f.readErr
+	}
+	record, ok := f.records[number]
+	return record, ok, nil
+}
+
+func (f *fakeArmedMerges) ForgetArmedMerge(_ context.Context, _, _ string, number int) error {
+	if f.forgetErr != nil {
+		return f.forgetErr
+	}
+	delete(f.records, number)
+	f.forgotten = append(f.forgotten, number)
+	return nil
+}
+
+// TestWebhookIngest_APushDisarmsTheFactorysArming proves a push to a pull
+// request the factory armed undoes that arming and drops its record, so a
+// commit pushed after ArmMerge is never landed unreviewed by a forge whose
+// auto-merge outlives the push.
+func TestWebhookIngest_APushDisarmsTheFactorysArming(t *testing.T) {
+	rig := newWebhookRig(t)
+	armed := &fakeArmedMerges{records: map[int]ArmedMerge{41: {Number: 41, Head: "aaa"}}}
+	rig.ingestor.SetArmedMergeRecords(armed)
+	rig.forge.parseEvent = &ForgeEvent{Kind: EventPullRequestUpdated, Repo: testRepoRef, PullRequestNumber: 41, HeadSHA: "bbb"}
+	result, err := rig.ingestor.Ingest(context.Background(), delivery())
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	if got := rig.forge.disarmed; len(got) != 1 || got[0] != 41 || !result.Disarmed || result.DisarmErr != nil {
+		t.Fatalf("disarmed = %v, result = %+v; want #41 disarmed by its push", got, result)
+	}
+	if _, still := armed.records[41]; still {
+		t.Fatal("the record of an undone arming was kept")
+	}
+}
+
+// TestWebhookIngest_APushLeavesArmingTheFactoryDidNotSet proves the disarm
+// touches only the factory's own arming: a pull request with no record (an
+// auto-merge a person set), a node with no records at all, and a delivery
+// that names the armed head itself disarm nothing. A delivery that is not a
+// push disarms nothing either.
+func TestWebhookIngest_APushLeavesArmingTheFactoryDidNotSet(t *testing.T) {
 	ctx := context.Background()
 	rig := newWebhookRig(t)
-	rig.forge.parseEvent = &ForgeEvent{Kind: EventPullRequestUpdated, Repo: testRepoRef, PullRequestNumber: 41}
+
+	rig.forge.parseEvent = &ForgeEvent{Kind: EventPullRequestUpdated, Repo: testRepoRef, PullRequestNumber: 41, HeadSHA: "bbb"}
 	if _, err := rig.ingestor.Ingest(ctx, delivery()); err != nil {
-		t.Fatalf("Ingest: %v", err)
-	}
-	if got := rig.forge.disarmed; len(got) != 1 || got[0] != 41 {
-		t.Fatalf("disarmed = %v, want #41 disarmed by its push", got)
+		t.Fatalf("Ingest with no records: %v", err)
 	}
 
-	// Opening a pull request, or any delivery that is not a push, arms
-	// nothing and disarms nothing.
-	rig.forge.parseEvent = &ForgeEvent{Kind: EventPullRequestOpened, Repo: testRepoRef, PullRequestNumber: 42}
-	if _, err := rig.ingestor.Ingest(ctx, delivery()); err != nil {
-		t.Fatalf("Ingest: %v", err)
-	}
-	if got := rig.forge.disarmed; len(got) != 1 {
-		t.Fatalf("disarmed = %v, want only the push to disarm", got)
-	}
-
-	// A forge that cannot arm, or a pull request that is gone, has nothing
-	// to undo; any other failure fails the delivery so the forge retries.
-	for _, cause := range []error{&ForgeUnsupportedError{}, ErrNotFound} {
-		rig.forge.disarmErr = cause
-		rig.forge.parseEvent = &ForgeEvent{Kind: EventPullRequestUpdated, Repo: testRepoRef, PullRequestNumber: 41}
-		if _, err := rig.ingestor.Ingest(ctx, delivery()); err != nil {
-			t.Fatalf("Ingest with disarm %v: %v", cause, err)
+	armed := &fakeArmedMerges{records: map[int]ArmedMerge{41: {Number: 41, Head: "aaa"}}}
+	rig.ingestor.SetArmedMergeRecords(armed)
+	for _, event := range []*ForgeEvent{
+		{Kind: EventPullRequestUpdated, Repo: testRepoRef, PullRequestNumber: 42, HeadSHA: "bbb"},
+		{Kind: EventPullRequestUpdated, Repo: testRepoRef, PullRequestNumber: 41, HeadSHA: "aaa"},
+		{Kind: EventPullRequestOpened, Repo: testRepoRef, PullRequestNumber: 41, HeadSHA: "bbb"},
+		{Kind: EventCheckRunUpdated, Repo: testRepoRef, PullRequestNumber: 41, HeadSHA: "bbb"},
+	} {
+		rig.forge.parseEvent = event
+		result, err := rig.ingestor.Ingest(ctx, delivery())
+		if err != nil {
+			t.Fatalf("Ingest %+v: %v", event, err)
+		}
+		if result.Disarmed {
+			t.Fatalf("%+v disarmed a merge", event)
 		}
 	}
-	rig.forge.disarmErr = errors.New("forge is down")
-	before := len(rig.reviews.requests())
-	if _, err := rig.ingestor.Ingest(ctx, delivery()); err == nil {
-		t.Fatal("a failed disarm was swallowed")
+	if got := rig.forge.disarmed; len(got) != 0 {
+		t.Fatalf("disarmed = %v, want nothing the factory did not arm", got)
 	}
-	if len(rig.reviews.requests()) != before {
-		t.Fatal("a push whose disarm failed still dispatched a review")
+	if _, still := armed.records[41]; !still {
+		t.Fatal("the factory's record was dropped by a delivery that did not move its head")
+	}
+}
+
+// TestWebhookIngest_AFailedDisarmDoesNotBlockIngest proves a disarm that
+// fails is carried in the result, keeps its record for the poll's retry,
+// and does not stop the delivery's review dispatch. A forge that cannot arm,
+// or a pull request that is gone, has nothing to undo: the record is
+// dropped and nothing is reported.
+func TestWebhookIngest_AFailedDisarmDoesNotBlockIngest(t *testing.T) {
+	ctx := context.Background()
+	rig := newWebhookRig(t)
+	armed := &fakeArmedMerges{records: map[int]ArmedMerge{41: {Number: 41, Head: "aaa"}}}
+	rig.ingestor.SetArmedMergeRecords(armed)
+	rig.forge.parseEvent = &ForgeEvent{Kind: EventPullRequestUpdated, Repo: testRepoRef, PullRequestNumber: 41, HeadSHA: "bbb"}
+
+	rig.forge.disarmErr = errors.New("FORBIDDEN")
+	before := len(rig.reviews.requests())
+	result, err := rig.ingestor.Ingest(ctx, delivery())
+	if err != nil {
+		t.Fatalf("a failed disarm failed the delivery: %v", err)
+	}
+	if result.DisarmErr == nil || result.Disarmed {
+		t.Fatalf("result = %+v, want the disarm failure carried", result)
+	}
+	if len(rig.reviews.requests()) == before {
+		t.Fatal("a push whose disarm failed dispatched no review")
+	}
+	if _, still := armed.records[41]; !still {
+		t.Fatal("the record of a failed disarm was dropped; the poll cannot retry it")
+	}
+
+	rig.forge.disarmErr = nil
+	armed.readErr = errors.New("store is down")
+	if result, err := rig.ingestor.Ingest(ctx, delivery()); err != nil || result.DisarmErr == nil {
+		t.Fatalf("Ingest = %+v, %v; want a failed record read carried, not returned", result, err)
+	}
+	armed.readErr = nil
+
+	for _, cause := range []error{&ForgeUnsupportedError{}, ErrNotFound} {
+		armed.records[41] = ArmedMerge{Number: 41, Head: "aaa"}
+		rig.forge.disarmErr = cause
+		result, err := rig.ingestor.Ingest(ctx, delivery())
+		if err != nil || result.DisarmErr != nil {
+			t.Fatalf("Ingest with disarm %v = %+v, %v", cause, result, err)
+		}
+		if _, still := armed.records[41]; still {
+			t.Fatalf("disarm %v: the record was kept though nothing is armed", cause)
+		}
 	}
 }
 
 // TestWebhookIngest_APushDisarmsOnAPollOnlyProject: the disarm is a safety
 // step, not discovery, so a delivery that does reach a project whose
-// discovery is poll-only still disarms. A project that gets no deliveries
-// at all is covered by ReconcileMergeArming on the poll and by ArmMerge's
-// stale-approval guard, not by this path.
+// discovery is poll-only still disarms the factory's arming. A project that
+// gets no deliveries at all is covered by ReconcileMergeArming on the poll
+// and by ArmMerge's stale-approval guard, not by this path.
 func TestWebhookIngest_APushDisarmsOnAPollOnlyProject(t *testing.T) {
 	rig := newWebhookRig(t)
 	binding, err := rig.store.GetBinding(context.Background(), testTenant, testProject)
@@ -649,6 +738,7 @@ func TestWebhookIngest_APushDisarmsOnAPollOnlyProject(t *testing.T) {
 	if _, err := rig.store.PutBinding(context.Background(), testTenant, binding); err != nil {
 		t.Fatal(err)
 	}
+	rig.ingestor.SetArmedMergeRecords(&fakeArmedMerges{records: map[int]ArmedMerge{41: {Number: 41, Head: "aaa"}}})
 	rig.forge.parseEvent = &ForgeEvent{Kind: EventPullRequestUpdated, Repo: testRepoRef, PullRequestNumber: 41}
 	result, err := rig.ingestor.Ingest(context.Background(), delivery())
 	if err != nil || result.Ignored != DiscoveryPoll {
