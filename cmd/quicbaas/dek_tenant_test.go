@@ -435,6 +435,38 @@ func TestDEKTenant_InvalidOutputMakesNoCall(t *testing.T) {
 	}
 }
 
+// TestDEKTenant_EmbeddedRefusesCiphertextVerbs pins that encrypt and rewrap
+// refuse the embedded transport, whose keyring is discarded on exit, before
+// any client is built.
+func TestDEKTenant_EmbeddedRefusesCiphertextVerbs(t *testing.T) {
+	origTransport := transport
+	transport = "embedded"
+	t.Cleanup(func() { transport = origTransport })
+
+	origFactory := sdkTenantDEKClientFactory
+	sdkTenantDEKClientFactory = func() (quicbaas.QRDBDEKClient, error) {
+		t.Error("the client factory must not run on the embedded transport")
+		return nil, nil
+	}
+	t.Cleanup(func() { sdkTenantDEKClientFactory = origFactory })
+
+	cases := []struct {
+		verb string
+		args []string
+	}{
+		{verb: "encrypt", args: []string{"encrypt", "--plaintext", "x"}},
+		{verb: "rewrap", args: []string{"rewrap", "--ciphertext", "Y3Q6eA=="}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.verb, func(t *testing.T) {
+			_, err := runDEKTenantCLI(t, tc.args...)
+			var refused *DEKTenantEmbeddedRefusedError
+			require.True(t, errors.As(err, &refused), "got %v", err)
+			assert.Equal(t, tc.verb, refused.Verb)
+		})
+	}
+}
+
 // TestDEKTenant_CiphertextSources pins that decrypt and rewrap take a
 // ciphertext too long for the command line from a file or stdin.
 func TestDEKTenant_CiphertextSources(t *testing.T) {
