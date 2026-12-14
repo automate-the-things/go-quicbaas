@@ -126,8 +126,17 @@ once a minute over every tenant's actuated specs. A move re-spawns the
 session pinned (strict affinity) to an admitted node on the destination and
 then closes the source. Agent work needs consent and its custody cannot move
 yet, so the sweep records it `custody_unavailable` and leaves it in place.
-The `ListPlacementActuations` verb is not wired yet
-([placement P5](placement.md#slices)).
+
+`GET /api/v1/fleet/placement-actuations` lists the tenant's actuation
+records under `placement:read`. The query takes `tenant_id`,
+`spec_name`, `work_id` and `outcome`; an unknown outcome is 400. It answers
+`{ "actuations": [ ... ], "count": 1 }`, each record with its `id`, the
+`spec_name` and `spec_generation` it served, `role`, `disposition`,
+`work_id`, `source_host`, `destination_host`, `outcome`,
+`consent_request_id`, `detail` and `recorded_at`. The same list is the gRPC
+`ListFleetPlacementActuations`, the MCP tool
+`quicbaas_fleet_placement_actuation_list`, the SDK's
+`ListFleetPlacementActuations` and `quicbaas fleet placement actuations`.
 
 `DELETE` answers `{ "name": "agents", "withdrawn": true }` and the list
 answers `{ "specs": [ ... ], "count": 1 }`.
