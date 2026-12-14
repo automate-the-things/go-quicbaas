@@ -4851,7 +4851,12 @@ jobs:
 
       - name: Hand the test-runner image to the run's jobs (#3002)
         if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        run: docker save "$IT_TEST_IMAGE" | gzip -1 > "$RUNNER_TEMP/handoff-it/it-test.tar.gz"
+        # The fixture images go with it (#3463), so a shard pulls nothing.
+        run: |
+          set -o pipefail
+          tags=$(make -s it-fixture-tags)
+          read -ra fixtures <<< "$tags"
+          docker save "$IT_TEST_IMAGE" "${fixtures[@]}" | gzip -1 > "$RUNNER_TEMP/handoff-it/it-test.tar.gz"
 
       - if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -4866,7 +4871,8 @@ jobs:
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-it"
-          docker image rm "$IT_IMAGE" "$IT_TEST_IMAGE" || true
+          read -ra fixtures <<< "$(make -s it-fixture-tags)"
+          docker image rm "$IT_IMAGE" "$IT_TEST_IMAGE" "${fixtures[@]}" || true
 
       - name: Remove the ci.slice image builder (self-hosted)
         if: ${{ always() && runner.environment == 'self-hosted' }}

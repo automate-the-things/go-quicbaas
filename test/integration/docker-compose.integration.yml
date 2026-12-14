@@ -63,7 +63,7 @@ services:
 
   # Floci: AWS services emulator (KMS, S3).
   floci:
-    image: floci/floci:2.2.0@sha256:e97cd0c1dc2aa14e7697fb5ef5018404c4d6345169dbd276315f0bed2c7b0520
+    image: ${IT_FLOCI_IMAGE:-floci/floci:2.2.0@sha256:e97cd0c1dc2aa14e7697fb5ef5018404c4d6345169dbd276315f0bed2c7b0520}
     hostname: floci
     environment:
       - AWS_DEFAULT_REGION=us-east-1
@@ -98,7 +98,7 @@ services:
 
   # Fake GCS Server - Google Cloud Storage emulator
   fake-gcs-server:
-    image: fsouza/fake-gcs-server:1.56.1@sha256:797ce226d62f947c009dc40246b30cfb456b8473d8241407f9d6f2c04e4d69ef
+    image: ${IT_FAKE_GCS_IMAGE:-fsouza/fake-gcs-server:1.56.1@sha256:797ce226d62f947c009dc40246b30cfb456b8473d8241407f9d6f2c04e4d69ef}
     hostname: fake-gcs-server
     command: ["-scheme", "http", "-port", "4443", "-external-url", "http://fake-gcs-server:4443"]
     networks:
@@ -113,7 +113,7 @@ services:
 
   # Azurite - Azure Storage emulator (Blob, Queue, Table)
   azurite:
-    image: mcr.microsoft.com/azure-storage/azurite:3.38.0@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec
+    image: ${IT_AZURITE_IMAGE:-mcr.microsoft.com/azure-storage/azurite:3.38.0@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec}
     hostname: azurite
     command: "azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --loose"
     networks:
@@ -141,7 +141,7 @@ services:
 
   minio:
     # Docker Hub's minio/minio is gone and quay.io/minio/minio needs auth.
-    image: cgr.dev/chainguard/minio:latest-dev@sha256:88df627ed94cddb2a0417f6248e6024cb614128fd213e1097c283b31f4170b73
+    image: ${IT_MINIO_IMAGE:-cgr.dev/chainguard/minio:latest-dev@sha256:88df627ed94cddb2a0417f6248e6024cb614128fd213e1097c283b31f4170b73}
     user: "0"
     hostname: minio
     command: server /data --console-address ":9001"
