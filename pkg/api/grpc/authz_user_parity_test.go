@@ -17,7 +17,7 @@ import (
 
 // userGrants is the grant of each quicbaas.iam.v1.IAMService user verb the
 // CLI calls over gRPC that is mapped by parity with the other gRPC user
-// surface. Unmapped, RequireAuthz refuses each one for every caller, so
+// surface, or, for delete, with REST. Unmapped, RequireAuthz refuses each one for every caller, so
 // `iam user create`, `iam user list` and `iam user delete` over gRPC fail
 // with "method not authorized".
 var userGrants = map[string]methodPermission{
@@ -25,8 +25,35 @@ var userGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/CreateUser": {"users", "create"},
 	// Mirrors /qrdb.v1.QRDBService/ListUsers (users:list).
 	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
-	// Mirrors /qrdb.v1.QRDBService/DeleteUser (users:delete).
-	"/quicbaas.iam.v1.IAMService/DeleteUser": {"users", "delete"},
+	// Mirrors REST DELETE .../users/{user_id} (tenants:delete), the stricter
+	// grant, so no transport is wider than another (#2865).
+	"/quicbaas.iam.v1.IAMService/DeleteUser": {"tenants", "delete"},
+	"/qrdb.v1.QRDBService/DeleteUser":        {"tenants", "delete"},
+}
+
+// TestUserGRPCDeleteRefusedForUsersDelete pins that users:delete alone no
+// longer opens either gRPC user delete (#2865): the caller is refused before
+// the handler runs, and the only grant asked is tenants:delete.
+func TestUserGRPCDeleteRefusedForUsersDelete(t *testing.T) {
+	for _, method := range []string{
+		"/quicbaas.iam.v1.IAMService/DeleteUser",
+		"/qrdb.v1.QRDBService/DeleteUser",
+	} {
+		t.Run(method, func(t *testing.T) {
+			authz := &grantSetAuthorizer{token: "tok", granted: map[string]bool{"users:delete": true}}
+			called := false
+			handler := func(context.Context, interface{}) (interface{}, error) {
+				called = true
+				return "ok", nil
+			}
+			_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), nil,
+				&grpc.UnaryServerInfo{FullMethod: method}, handler)
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.False(t, called, "handler must not run without tenants:delete")
+			assert.Equal(t, []string{"tenants:delete"}, authz.asked)
+		})
+	}
 }
 
 func TestUserGRPCResourceAndAction(t *testing.T) {
