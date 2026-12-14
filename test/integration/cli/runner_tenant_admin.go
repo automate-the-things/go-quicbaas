@@ -190,8 +190,12 @@ type sharedTenant struct {
 	owner    *testing.T
 	tenantID string
 
-	mu     sync.Mutex
-	tenant *helpers.ProvisionedTenant
+	mu sync.Mutex
+	// admin is the one admin session every transport subtest of the owner
+	// uses: it starts with the provisioning login's bearer and logs in
+	// again only when that nears expiry, so a transport subtest costs the
+	// cluster no login write of its own.
+	admin *helpers.TenantAdminSession
 }
 
 // registerTransportParent records t as a RunForTransports parent until t
@@ -268,15 +272,16 @@ func lookupSharedTenant(tenantID string) *sharedTenant {
 	return sharedTenants.tenants[tenantID]
 }
 
-// provision provisions the shared tenant on its first call and returns it.
+// provision provisions the shared tenant on its first call and returns its
+// admin session.
 // It runs in a subtest's goroutine, so it reports errors to the caller and
 // never fails the owning parent test; the tenant's deletion is registered on
 // the owner, so it outlives the subtest that provisioned it.
-func (s *sharedTenant) provision(baseURL string) (*helpers.ProvisionedTenant, error) {
+func (s *sharedTenant) provision(baseURL string) (*helpers.TenantAdminSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.tenant != nil {
-		return s.tenant, nil
+	if s.admin != nil {
+		return s.admin, nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), sharedTenantSetupTimeout)
@@ -311,8 +316,8 @@ func (s *sharedTenant) provision(baseURL string) (*helpers.ProvisionedTenant, er
 		}
 		owner.Logf("tenant %s: delete took %s", tenantID, time.Since(start))
 	})
-	s.tenant = tenant
-	return tenant, nil
+	s.admin = helpers.NewTenantAdminSession(baseURL, tenant)
+	return s.admin, nil
 }
 
 // startTenantAdminSession provisions tenantID now, deleting it when t ends,
@@ -339,13 +344,14 @@ func (s *tenantAdminSession) prepare(t *testing.T) error {
 		}
 		var admin *helpers.TenantAdminSession
 		if s.shared != nil {
-			tenant, err := s.shared.provision(restEndpoints[0])
+			shared, err := s.shared.provision(restEndpoints[0])
 			if err != nil {
 				return err
 			}
-			// A session of its own, so this subtest logs in for its own
-			// bearer and a logout in one transport leaves the next alone.
-			admin = helpers.NewTenantAdminSession(restEndpoints[0], tenant)
+			// The transports share the tenant's one admin session and its
+			// bearer: no test logs the tenant admin out, and a login per
+			// transport is a replicated write each (#3465).
+			admin = shared
 		} else {
 			admin = helpers.TenantAdmin(t, restEndpoints[0], s.tenantID)
 		}

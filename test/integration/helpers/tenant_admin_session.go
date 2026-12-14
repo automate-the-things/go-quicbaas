@@ -42,18 +42,26 @@ type TenantAdminSession struct {
 }
 
 // NewTenantAdminSession returns a session for tenant's admin against
-// baseURL. It logs in on the first Bearer call.
+// baseURL. It starts with the bearer ProvisionTenant obtained while it is
+// usable, and otherwise logs in on the first Bearer call.
 func NewTenantAdminSession(baseURL string, tenant *ProvisionedTenant) *TenantAdminSession {
 	return newTenantAdminSession(baseURL, tenant, LoginWithCertSession, time.Now)
 }
 
 func newTenantAdminSession(baseURL string, tenant *ProvisionedTenant, login tenantAdminLogin, now func() time.Time) *TenantAdminSession {
-	return &TenantAdminSession{
+	session := &TenantAdminSession{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		tenant:  tenant,
 		login:   login,
 		now:     now,
 	}
+	// Every login is a replicated write; the provisioning login's bearer
+	// serves until it nears expiry.
+	provisioned := pivCachedToken{Bearer: tenant.AdminBearer, ExpiresAt: tenant.AdminBearerExpiresAt}
+	if pivCachedTokenUsable(provisioned, now()) {
+		session.token = provisioned
+	}
+	return session
 }
 
 // Tenant is the provisioned tenant and its admin credential.

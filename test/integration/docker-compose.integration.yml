@@ -1080,19 +1080,41 @@ volumes:
   quicbaas-certs:
     driver: local
 
-  # Data volumes for cluster nodes
+  # Data volumes for cluster nodes: memory-backed (tmpfs), so a replicated,
+  # durable write does not wait on the runner's disk sync. On a runner whose
+  # disk syncs slowly every write cost about 40x more and the CLI shards ran
+  # 3-4x longer (#3465). No suite on this stack restarts a node and expects
+  # its data to survive; such a suite gives that node a disk volume of its own.
   test-data-node1:
     driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
   test-data-node2:
     driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
   test-data-node3:
     driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
   test-data-node4:
     driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
   test-data-node5:
     driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
   test-data-selfreg:
     driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
 
   # Log volumes
   test-logs-node1:
