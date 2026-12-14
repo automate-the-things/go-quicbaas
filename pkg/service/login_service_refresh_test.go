@@ -67,6 +67,7 @@ func TestLoginService_FinishLoginAttachesRefreshCredential(t *testing.T) {
 	got, err := svc.FinishLogin(context.Background(), &qrdbtransport.FinishLoginRequest{
 		SessionID: "s1",
 		Type:      qrdbtransport.FactorTypeFIDO2,
+		LookupKey: []byte("Y3JlZGVudGlhbC1pZA"),
 	})
 	if err != nil {
 		t.Fatalf("FinishLogin: %v", err)
@@ -129,6 +130,7 @@ func TestLoginService_FinishLoginFailsWhenRefreshIssuanceFails(t *testing.T) {
 	_, err := svc.FinishLogin(context.Background(), &qrdbtransport.FinishLoginRequest{
 		SessionID: "s1",
 		Type:      qrdbtransport.FactorTypeFIDO2,
+		LookupKey: []byte("Y3JlZGVudGlhbC1pZA"),
 	})
 
 	var issuance *LoginRefreshIssuanceError

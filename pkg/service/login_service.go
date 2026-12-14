@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"sync/atomic"
 	"time"
 
@@ -70,7 +71,9 @@ import (
 //
 //	PIV and WebAuthn (fido2) factors carry their own cryptographic proof
 //	(signature / assertion) which the node's FactorVerifiers validate; no
-//	peer certificate is required and their requests are forwarded unchanged.
+//	peer certificate is required. A PIV request is forwarded unchanged; a
+//	fido2 request has its base64url lookup key reduced to the raw credential
+//	id the fido2 factor is stored under.
 // =============================================================================
 
 // loginContextKey is the unexported type for login-related context keys so
@@ -339,9 +342,38 @@ func (s *LoginService) finishCeremony(ctx context.Context, req *qrdbtransport.Fi
 		}
 	}
 
-	// PIV / WebAuthn (fido2): the signature/assertion is the proof; the node's
-	// FactorVerifiers validate it. Forward the request unchanged.
+	// WebAuthn (fido2): a client presents the credential id in its base64url
+	// form (the assertion's rawId), while the fido2 factor stores, and qrdb
+	// indexes, the RAW id. Reduce the key to the raw bytes here, in the one
+	// facade every transport funnels through. There is exactly one encoding:
+	// a key that is not base64url is refused, and no fallback key rides along.
+	if req.Type == qrdbtransport.FactorTypeFIDO2 {
+		raw, err := fido2LookupKey(req.LookupKey)
+		if err != nil {
+			return nil, err
+		}
+		out := *req
+		out.LookupKey = raw
+		out.AltLookupKeys = nil
+		return s.client.FinishLogin(ctx, out)
+	}
+
+	// PIV: the signature is the proof; the node's FactorVerifiers validate
+	// it. Forward the request unchanged.
 	return s.client.FinishLogin(ctx, *req)
+}
+
+// fido2LookupKey decodes the base64url (unpadded) credential id a fido2 login
+// presents into the raw credential id the factor store is keyed on.
+func fido2LookupKey(presented []byte) ([]byte, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(string(presented))
+	if err != nil {
+		return nil, &FIDO2LookupKeyEncodingError{Cause: err}
+	}
+	if len(raw) == 0 {
+		return nil, &FIDO2LookupKeyEncodingError{}
+	}
+	return raw, nil
 }
 
 // withSessionRefresh attaches the renewal credential to a completed login.

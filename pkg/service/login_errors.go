@@ -33,6 +33,24 @@ func (e *MTLSPeerCertRequiredError) Error() string {
 	return "login: mtls factor requires a verified peer certificate; refusing client-supplied lookup key"
 }
 
+// FIDO2LookupKeyEncodingError is returned when a fido2 FinishLogin request's
+// lookup key is not an unpadded base64url credential id. The login is refused
+// before it reaches the node: the factor store is keyed on the raw id, and a
+// key that does not decode to one cannot name a factor.
+type FIDO2LookupKeyEncodingError struct {
+	// Cause is the decoding failure, nil for an empty key.
+	Cause error
+}
+
+func (e *FIDO2LookupKeyEncodingError) Error() string {
+	if e.Cause == nil {
+		return "login: fido2 lookup key is empty"
+	}
+	return "login: fido2 lookup key is not a base64url credential id: " + e.Cause.Error()
+}
+
+func (e *FIDO2LookupKeyEncodingError) Unwrap() error { return e.Cause }
+
 // LoginRequestNilError is returned when a nil request is passed to a login
 // facade method.
 type LoginRequestNilError struct {

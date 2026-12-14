@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -316,6 +317,40 @@ func (e *WebAuthnRegistrantDeletingError) Error() string {
 // read the registrant's account, so whether the account is being deleted is
 // unknown. The ceremony fails closed rather than risk enrolling a credential
 // for an account that is being torn down.
+// WebAuthnCredentialIDHeldError reports a WebAuthn registration refused because
+// its credential id is already bound to another account, in the xkms
+// credential store or in qrdb's fido2 factor store. A credential id names one
+// authenticator credential; binding it to a second account would let a login
+// that presents it resolve to whichever binding the store returns.
+type WebAuthnCredentialIDHeldError struct {
+	// CredentialID is the base64url WebAuthn credential id the registration
+	// was for.
+	CredentialID string
+
+	// UserID is the qrdb user id of the refused registrant.
+	UserID uint64
+
+	// Compensated reports whether a credential this registration had already
+	// written was removed again.
+	Compensated bool
+}
+
+// Error implements error.
+func (e *WebAuthnCredentialIDHeldError) Error() string {
+	if e == nil {
+		return "iam.webauthn.registration: the credential id is held by another account"
+	}
+	msg := "iam.webauthn.registration: refused, the credential id is held by another account (registrant user " +
+		strconv.FormatUint(e.UserID, 10) + ")"
+	if e.CredentialID != "" {
+		msg += " (credential " + e.CredentialID + ")"
+	}
+	if e.Compensated {
+		msg += "; the credential was rolled back"
+	}
+	return msg
+}
+
 type WebAuthnRegistrantLookupError struct {
 	// CredentialID is the base64url WebAuthn credential id the registration
 	// was for.
@@ -514,10 +549,16 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	// here, BEFORE the Save: refusing to enter a state whose compensation
 	// cannot be reasoned about costs the caller a retry, and getting it wrong
 	// costs them their authenticator.
-	_, getErr := s.GetByCredentialID(ctx, cred.ID)
+	existing, getErr := s.GetByCredentialID(ctx, cred.ID)
 	credentialExisted := getErr == nil
 	if getErr != nil && !errors.Is(getErr, xkmswebauthn.ErrCredentialNotFound) {
 		return &WebAuthnCredentialSnapshotError{CredentialID: lookupKey, Cause: getErr}
+	}
+	// A credential id another account already holds is refused before the
+	// write: the store's Save is an upsert, so writing would rebind the other
+	// account's credential to this registrant.
+	if credentialExisted && existing != nil && !bytes.Equal(existing.UserID, cred.UserID) {
+		return &WebAuthnCredentialIDHeldError{CredentialID: lookupKey, UserID: userID}
 	}
 
 	if saveErr := s.CredentialStore.Save(ctx, cred); saveErr != nil {
@@ -525,10 +566,24 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	}
 
 	enrollErr := s.enrollFactor(ctx, userID, lookupKey, cred, attestation)
-	// A factor that is already enrolled is the same authenticator re-running
-	// the ceremony: the login-resolvable factor exists, so the registration is
-	// complete.
-	if enrollErr == nil || isFactorAlreadyEnrolled(enrollErr) {
+	if isFactorAlreadyEnrolled(enrollErr) {
+		// The factor store already binds this credential id. It is the same
+		// authenticator re-running the ceremony only when the binding is this
+		// registrant's own active factor; any other holder is refused, and
+		// what this call wrote is rolled back.
+		heldErr := s.confirmFactorHolder(ctx, userID, lookupKey, cred.ID)
+		if heldErr != nil {
+			var held *WebAuthnCredentialIDHeldError
+			if errors.As(heldErr, &held) && !credentialExisted {
+				// The INNER delete: the factor belongs to someone else, so the
+				// decorator's Delete must not go looking for it to revoke.
+				held.Compensated = s.rollBackCredential(ctx, cred.ID, lookupKey)
+			}
+			return heldErr
+		}
+		enrollErr = nil
+	}
+	if enrollErr == nil {
 		return s.confirmRegistrantStanding(ctx, cred, lookupKey, userID, registrantExisted, credentialExisted)
 	}
 
@@ -537,20 +592,53 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 		// The INNER delete: the enrollment we are compensating for is the
 		// thing that failed, so there is no factor to revoke, and routing
 		// through the decorator's Delete would only go looking for one.
-		if delErr := s.CredentialStore.Delete(ctx, cred.ID); delErr != nil {
-			s.logger.Error("webauthn registration: failed to roll back the credential after a factor-enrollment failure",
-				"tenant_id", s.tenantID,
-				"credential_id", lookupKey,
-				"error", delErr)
-		} else {
-			compensated = true
-		}
+		compensated = s.rollBackCredential(ctx, cred.ID, lookupKey)
 	}
 	return &WebAuthnFactorEnrollError{
 		CredentialID: lookupKey,
 		Compensated:  compensated,
 		Cause:        enrollErr,
 	}
+}
+
+// confirmFactorHolder answers a duplicate signal from the factor store. It
+// returns nil when the registrant itself holds an active fido2 factor for the
+// raw credential id (an idempotent re-registration), a
+// *WebAuthnCredentialIDHeldError when it does not (another account holds the
+// id), and a *WebAuthnFactorEnrollError when the registrant's factors cannot
+// be listed, because a holder that cannot be read cannot be shown to be the
+// registrant.
+func (s *webAuthnFactorWriteThrough) confirmFactorHolder(ctx context.Context, userID uint64, lookupKey string, credID []byte) error {
+	list, err := s.factors.ListAuthFactors(ctx, &qrdbtransport.AuthFactorListRequest{UserID: userID})
+	if err != nil {
+		return &WebAuthnFactorEnrollError{CredentialID: lookupKey, Cause: err}
+	}
+	if list != nil {
+		for _, factor := range list.Factors {
+			if factor.UserID == userID &&
+				factor.Type == string(qrdbtransport.FactorTypeFIDO2) &&
+				factor.RevokedAt == nil &&
+				bytes.Equal(factor.Credential, credID) {
+				return nil
+			}
+		}
+	}
+	return &WebAuthnCredentialIDHeldError{CredentialID: lookupKey, UserID: userID}
+}
+
+// rollBackCredential removes, from the INNER store, a credential this
+// registration wrote and no factor of its own resolves to. It reports whether
+// the removal succeeded; a failure is logged, because the caller's typed error
+// is the only place left to say the credential is still there.
+func (s *webAuthnFactorWriteThrough) rollBackCredential(ctx context.Context, credID []byte, lookupKey string) bool {
+	if err := s.CredentialStore.Delete(ctx, credID); err != nil {
+		s.logger.Error("webauthn registration: failed to roll back the credential of a refused registration",
+			"tenant_id", s.tenantID,
+			"credential_id", lookupKey,
+			"error", err)
+		return false
+	}
+	return true
 }
 
 // registrantStanding reads the registrant's account and reports whether it
@@ -718,7 +806,7 @@ func (s *webAuthnFactorWriteThrough) revokeFactor(ctx context.Context, cred *xkm
 		if factor.Type != string(qrdbtransport.FactorTypeFIDO2) {
 			continue
 		}
-		if string(factor.Credential) != lookupKey {
+		if !bytes.Equal(factor.Credential, cred.ID) {
 			continue
 		}
 		if factor.RevokedAt != nil {
@@ -735,9 +823,9 @@ func (s *webAuthnFactorWriteThrough) revokeFactor(ctx context.Context, cred *xkm
 }
 
 // enrollFactor writes the fido2 auth factor the login resolver reads. The
-// Credential bytes are the base64url credential id — byte-identical to the
-// lookup key the login proof reduces to (cmd/quicbaas proveCanonicalFIDO2 and
-// go-xkms's WebAuthn factor verifier both key on that exact encoding).
+// Credential bytes are the RAW credential id, which is what qrdb's fido2 index
+// keys on: the login path reduces the base64url id a client presents to these
+// bytes before the lookup (service.LoginService.FinishLogin).
 func (s *webAuthnFactorWriteThrough) enrollFactor(
 	ctx context.Context,
 	userID uint64,
@@ -761,7 +849,7 @@ func (s *webAuthnFactorWriteThrough) enrollFactor(
 		UserID:     userID,
 		Type:       qrdbsdk.AuthFactorFIDO2,
 		Label:      s.factorLabel(ctx, cred.UserID),
-		Credential: []byte(lookupKey),
+		Credential: append([]byte(nil), cred.ID...),
 		Metadata:   s.factorMetadata(cred),
 		CreatedBy:  webAuthnFactorCreatedBy,
 	}, VerifiedAttestationFor(attestation, aaguidHex))
@@ -852,9 +940,10 @@ func (s *webAuthnFactorWriteThrough) factorMetadata(
 }
 
 // webAuthnCredentialLookupKey encodes a raw WebAuthn credential id into the
-// canonical base64url form used as the qrdb fido2 factor lookup key. It is the
-// SAME encoding the browser reports as rawId and the xkms credential store
-// uses for its KV key segment, so enrollment and login agree byte for byte.
+// canonical base64url form: the encoding the browser reports as rawId, the
+// xkms credential store uses for its KV key segment, and a login client
+// presents as its fido2 lookup key. It names a credential in logs and errors;
+// the fido2 factor itself stores the raw id.
 func webAuthnCredentialLookupKey(credentialID []byte) string {
 	return base64.RawURLEncoding.EncodeToString(credentialID)
 }
