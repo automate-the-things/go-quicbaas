@@ -116,8 +116,14 @@ stored spec at its new generation.
 `GET .../{name}/drift` is the read-only report of the role's work against the
 hosts the spec admits: `observed_work`, `admissible_hosts` and `findings`,
 each with a `kind`, the `host` and `work_id` it is about, and a `remedy`.
-Drift is reported and never acted on here; `actuate` is stored for the
-actuator, which is not built yet.
+Drift is reported and never acted on by this verb. A spec with `actuate`
+set is carried out by the placement actuator (`Actuator`,
+`pkg/orchestration/placement_actuation.go`), which consumes this report and
+writes an actuation record for every move it decides on (outcomes `moved`,
+`failed`, `admission_refused`, `awaiting_consent`, `consent_refused`,
+`custody_unavailable`). The server-side sweep that runs it, and the
+`ListPlacementActuations` verb, are not wired yet
+([placement P5](placement.md#slices)).
 
 `DELETE` answers `{ "name": "agents", "withdrawn": true }` and the list
 answers `{ "specs": [ ... ], "count": 1 }`.
