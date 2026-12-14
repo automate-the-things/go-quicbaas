@@ -942,21 +942,29 @@ func (m *Manager) acquireEnsureLock(ctx context.Context, path string) (func(), e
 	return func() { mu.Unlock() }, nil
 }
 
-// processLocalMutexFor returns the sync.Mutex associated with a given
-// path in the process-local ensureMu map, creating one on first use.
-// Each unique path gets its own mutex so EnsureSecret calls for
-// unrelated paths do not block each other.
+// writeLockTTL is the lease of the per-path write lock every versioned
+// write takes (acquireWriteLock). The lock is held for one read of the
+// current version and one backend write, so the lease is sized to that, not
+// to EnsureSecret's generate-and-store critical section. The backend write
+// carries no fencing token (no Backend accepts one): a write that outlives
+// the lease is no longer serialized against the next lock holder, and the
+// lease is long enough that only a stalled backend reaches it.
+const writeLockTTL = 30 * time.Second
+
 // acquireWriteLock obtains the per-path lock that serializes versioned
-// writes (StoreVersion, StoreVersionIfCurrent). Like acquireEnsureLock it
-// prefers the distributed Locker and falls back to a process-local mutex;
-// its keys never collide with EnsureSecret's, which writes under its own
-// lock.
+// writes (StoreVersion and StoreVersionIfCurrent, so Store, Rotate,
+// Rollback and status updates through them). Like acquireEnsureLock it
+// prefers the distributed Locker, whose Lock blocks until the lock is free
+// or ctx ends, and falls back to a process-local mutex. A Locker that fails
+// fails the write (the caller reports ErrUnavailable) rather than writing
+// unserialized. Its keys never collide with EnsureSecret's, which writes
+// under its own lock.
 func (m *Manager) acquireWriteLock(ctx context.Context, path string) (func(), error) {
 	if m.locker != nil {
 		lockKey := "secrets/write/" + path
 		acquired, err := m.locker.Lock(ctx, qrdbsdk.LockOptions{
 			Key: lockKey,
-			TTL: ensureLockTTL,
+			TTL: writeLockTTL,
 		})
 		if err != nil {
 			return nil, err
@@ -974,6 +982,10 @@ func (m *Manager) acquireWriteLock(ctx context.Context, path string) (func(), er
 	return func() { mu.Unlock() }, nil
 }
 
+// processLocalMutexFor returns the sync.Mutex associated with a given
+// path in the process-local ensureMu map, creating one on first use.
+// Each unique path gets its own mutex so EnsureSecret calls for
+// unrelated paths do not block each other.
 func (m *Manager) processLocalMutexFor(path string) *sync.Mutex {
 	if v, ok := m.ensureMu.Load(path); ok {
 		mu, ok := v.(*sync.Mutex)

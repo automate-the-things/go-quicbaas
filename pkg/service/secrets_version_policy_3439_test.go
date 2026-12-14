@@ -51,6 +51,21 @@ func TestSecretsService_GetSecretVersion_DisabledIsForbidden(t *testing.T) {
 	require.True(t, stderrors.As(err, &qbErr), "GetSecretVersion of a disabled version = %v, want a QBError", err)
 	require.Equal(t, errors.ErrForbidden, qbErr.Code)
 
+	// The version written before the secret was disabled still records
+	// status=enabled; it is refused too, on both read verbs, because the
+	// secret is disabled.
+	resp, err = svc.GetSecretVersion(ctx, &GetSecretVersionRequest{SecretID: "db", Version: 1})
+	require.Nil(t, resp)
+	require.True(t, stderrors.As(err, &qbErr), "GetSecretVersion of an older version of a disabled secret = %v, want a QBError", err)
+	require.Equal(t, errors.ErrForbidden, qbErr.Code)
+	got, err := svc.GetSecret(ctx, &GetSecretRequest{SecretID: "db", Version: 1})
+	require.Nil(t, got)
+	require.True(t, stderrors.As(err, &qbErr), "GetSecret of an older version of a disabled secret = %v, want a QBError", err)
+	require.Equal(t, errors.ErrForbidden, qbErr.Code)
+
+	// Re-enabled, the older version is readable again.
+	_, err = svc.UpdateSecretStatus(ctx, &UpdateSecretStatusRequest{SecretID: "db", Status: SecretStatusEnabled})
+	require.NoError(t, err)
 	enabled, err := svc.GetSecretVersion(ctx, &GetSecretVersionRequest{SecretID: "db", Version: 1})
 	require.NoError(t, err)
 	require.Equal(t, []byte("one"), enabled.Version.Data)
