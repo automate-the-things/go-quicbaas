@@ -3310,12 +3310,15 @@ func TestMarkExportFailed_NonexistentExport(t *testing.T) {
 }
 
 // =============================================================================
-// GDPR: markDeletionFailed tests
+// GDPR: a failed deletion is recorded failed
 // =============================================================================
 
+// TestMarkDeletionFailed_Success: a deletion whose erasure fails is recorded
+// failed, with the erasure's error and a completion time.
 func TestMarkDeletionFailed_Success(t *testing.T) {
 	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
+	manager.deps.SessionStorage = &failingSessionListStorage{SessionStorage: manager.deps.SessionStorage}
 	ctx := context.Background()
 
 	tenantID := "tenant-mark-deletion"
@@ -3326,21 +3329,27 @@ func TestMarkDeletionFailed_Success(t *testing.T) {
 	delReq, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "test reason", nil, nil, 30)
 	require.NoError(t, err)
 
-	manager.markDeletionFailed(delReq.ID, "test deletion failure")
+	_, err = manager.processDeletion(ctx, delReq.ID, time.Now().AddDate(0, 0, 31), false)
+	require.Error(t, err)
 
 	updated, err := manager.deps.DeletionStorage.GetDeletionRequest(ctx, delReq.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DeletionStatusFailed, updated.Status)
-	assert.Equal(t, "test deletion failure", updated.ErrorMessage)
+	assert.Contains(t, updated.ErrorMessage, errInjectedSessionList.Error())
 	assert.NotNil(t, updated.CompletedAt)
 }
 
+// TestMarkDeletionFailed_NonexistentDeletion: processing an unknown deletion
+// id reports the lookup failure without a panic and writes nothing.
 func TestMarkDeletionFailed_NonexistentDeletion(t *testing.T) {
 	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
 
-	// Should not panic on a nonexistent deletion
-	manager.markDeletionFailed("nonexistent-deletion-id", "should not crash")
+	summary, err := manager.ProcessDeletion(context.Background(), "nonexistent-deletion-id")
+	require.Error(t, err)
+	assert.Nil(t, summary)
+	_, err = manager.deps.DeletionStorage.GetDeletionRequest(context.Background(), "nonexistent-deletion-id")
+	assert.Error(t, err, "processing an unknown id must not create a deletion request")
 }
 
 // TestHandleCallback_RefusesReplacedProviderBeforeExchange checks that a login

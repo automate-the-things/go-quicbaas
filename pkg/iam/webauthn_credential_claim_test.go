@@ -131,7 +131,7 @@ func TestPasskeyRegistration_ConcurrentSameCredentialID(t *testing.T) {
 	var winner uint64
 	refused := 0
 	for uid, err := range errs {
-		var held *WebAuthnCredentialHeldError
+		var held *WebAuthnCredentialOwnedElsewhereError
 		switch {
 		case err == nil:
 			if winner != 0 {
@@ -157,23 +157,36 @@ func TestPasskeyRegistration_ConcurrentSameCredentialID(t *testing.T) {
 }
 
 // replacingCredentialStore lets another registration's write of the same
-// credential ID land right after this one's, the way a registration of that
-// ID on another node lands between this one's write and its rollback.
+// credential ID land after this one's write has been read back as its own
+// and before its rollback reads the record again, the way a registration of
+// that ID on another node lands between this one's write and its rollback.
 type replacingCredentialStore struct {
 	*stubCredentialStore
-	other *xkmswebauthn.Credential
+	other          *xkmswebauthn.Credential
+	saved          bool
+	readsAfterSave int
 }
 
 func (s *replacingCredentialStore) Save(ctx context.Context, cred *xkmswebauthn.Credential) error {
 	if err := s.stubCredentialStore.Save(ctx, cred); err != nil {
 		return err
 	}
-	if s.other != nil {
-		other := s.other
-		s.other = nil
-		return s.stubCredentialStore.Save(ctx, other)
-	}
+	s.saved = true
 	return nil
+}
+
+func (s *replacingCredentialStore) GetByCredentialID(ctx context.Context, credID []byte) (*xkmswebauthn.Credential, error) {
+	if s.saved && s.other != nil {
+		if s.readsAfterSave == 1 {
+			other := s.other
+			s.other = nil
+			if err := s.stubCredentialStore.Save(ctx, other); err != nil {
+				return nil, err
+			}
+		}
+		s.readsAfterSave++
+	}
+	return s.stubCredentialStore.GetByCredentialID(ctx, credID)
 }
 
 // TestPasskeyRollback_KeepsOtherRegistrationsRecord: a registration whose

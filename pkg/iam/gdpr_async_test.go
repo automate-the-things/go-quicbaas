@@ -15,7 +15,9 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -94,26 +96,45 @@ func TestMarkExportFailed_KeepsFinalStatus(t *testing.T) {
 	assert.Empty(t, updated.ErrorMessage)
 }
 
+// errInjectedSessionList is the storage failure injected into a deletion's
+// erasure.
+var errInjectedSessionList = errors.New("injected session list failure")
+
+// failingSessionListStorage cannot list a user's sessions, so a deletion's
+// erasure fails at its session sweep.
+type failingSessionListStorage struct {
+	SessionStorage
+}
+
+func (s *failingSessionListStorage) GetSessionsByUser(context.Context, string, uint64) ([]*Session, error) {
+	return nil, errInjectedSessionList
+}
+
+// TestProcessDeletionAsync_UnrecordedErrorMarksDeletionFailed: an error the
+// erasure returns is recorded on the request, which ends failed with that
+// error rather than left in processing.
 func TestProcessDeletionAsync_UnrecordedErrorMarksDeletionFailed(t *testing.T) {
 	t.Parallel()
 	manager := newCompletionFailingGDPRManager(t)
+	manager.deps.SessionStorage = &failingSessionListStorage{SessionStorage: manager.deps.SessionStorage}
 	ctx := context.Background()
 	createTestUser(t, manager.deps.UserStorage, "tenant-async-deletion", 53)
 
-	request, err := manager.deps.DeletionStorage.CreateDeletionRequest(ctx, CreateDeletionRequestOptions{
-		UserID: 53, TenantID: "tenant-async-deletion", RequestedBy: 53,
-	})
+	request, err := manager.RequestDeletion(ctx, "tenant-async-deletion", 53, 53, "test reason", nil, nil, 30)
 	require.NoError(t, err)
 
-	manager.processDeletionAsync(request.ID)
+	_, err = manager.processDeletion(ctx, request.ID, time.Now().AddDate(0, 0, 31), false)
+	require.Error(t, err)
 
 	updated, err := manager.deps.DeletionStorage.GetDeletionRequest(ctx, request.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DeletionStatusFailed, updated.Status)
-	assert.Contains(t, updated.ErrorMessage, "injected completion write failure")
+	assert.Contains(t, updated.ErrorMessage, errInjectedSessionList.Error())
 	assert.NotNil(t, updated.CompletedAt)
 }
 
+// TestMarkDeletionFailed_KeepsCancelledStatus: a cancelled deletion stays
+// cancelled when it is processed; the refusal writes no failed status over it.
 func TestMarkDeletionFailed_KeepsCancelledStatus(t *testing.T) {
 	t.Parallel()
 	manager, _ := createTestGDPRManager(t)
@@ -126,7 +147,8 @@ func TestMarkDeletionFailed_KeepsCancelledStatus(t *testing.T) {
 	request.Status = DeletionStatusCancelled
 	require.NoError(t, manager.deps.DeletionStorage.UpdateDeletionRequest(ctx, request))
 
-	manager.markDeletionFailed(request.ID, "must not overwrite")
+	_, err = manager.ProcessDeletion(ctx, request.ID)
+	require.Error(t, err)
 
 	updated, err := manager.deps.DeletionStorage.GetDeletionRequest(ctx, request.ID)
 	require.NoError(t, err)
