@@ -68,6 +68,17 @@ func (r nodeRoleClient) RoleClient(context.Context) (qrdbtransport.RoleClient, e
 	return r.rc, nil
 }
 
+// newNodeRoleClient wraps node's role client as platformRoleClientResolver
+// wraps it in production: calls run as the service principal, and system
+// role work runs on the node's in-process role service.
+func newNodeRoleClient(node *qrdbnode.Node) nodeRoleClient {
+	return nodeRoleClient{rc: &serviceRoleClient{
+		inner:  node.Client().Roles(),
+		bind:   nodeServiceContext(node),
+		system: nodeSystemRoleService(node),
+	}}
+}
+
 // passkeyFixture composes the invite-mode provisioner, the WebAuthn invite
 // activation and the login ceremony over one in-process qrdb node, wired as
 // iam_init.go and initStandaloneQRDBNode wire them.
@@ -94,7 +105,7 @@ func newPasskeyFixture(t *testing.T) *passkeyFixture {
 
 	storage := iam.NewMemoryStorage()
 	users := qrdbadapter.NewQRDBUserStorage(nodeUserServicer{svc: node.UserService()})
-	roles := iam.NewQRDBRoleStorage(nodeRoleClient{rc: node.Client().Roles()})
+	roles := iam.NewQRDBRoleStorage(newNodeRoleClient(node))
 	c, _ := buildTestIAMComponentsOver(t, storage, users, roles)
 	auditLogger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 	c.auditLogger = auditLogger

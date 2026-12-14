@@ -1575,6 +1575,10 @@ func (s *Server) pivLoginModuleOptions() *xkmssdk.ServiceModulePIVLoginOptions {
 		Enabled:         s.pivLoginModuleEnabled(),
 		TrustedIssuers:  s.config.IAM.PIVLogin.TrustedIssuers,
 		AllowUnattested: s.config.IAM.PIVLogin.AllowUnattested,
+		// go-xkms reads the login certificate's tenant under this pin
+		// (qrdb's TenantFromClientCert) and looks the user up in that tenant
+		// only; a production host must set it.
+		TrustDomain: s.config.IAM.SPIFFETrustDomain,
 	}
 }
 
