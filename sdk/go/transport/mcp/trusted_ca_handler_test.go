@@ -26,23 +26,23 @@ import (
 )
 
 // TestMapToToolName_TrustedCA pins the #1330 MCP re-export of the go-xkms
-// CAService: every method names the go-xkms module's canonical xkms_ca_* tool.
+// CAService: every method names the server's xkms.ca.* tool.
 func TestMapToToolName_TrustedCA(t *testing.T) {
 	tr := &Transport{}
-	// The go-xkms module's tool names: mcptool.ToolName of each xkms.ca.*
-	// method, which the composed node mounts.
+	// The server's /mcp registry names (pkg/api/mcp tools_xkms.go and
+	// tools_xkms_tcg.go).
 	want := map[string]string{
-		"GetCABundle":        "xkms_ca_bundle",
-		"GetCACertificate":   "xkms_ca_certificate",
-		"SignCSR":            "xkms_ca_sign-csr",
-		"IssueCertificate":   "xkms_ca_issue",
-		"RevokeCertificate":  "xkms_ca_revoke",
-		"GenerateCRL":        "xkms_ca_crl",
-		"IsRevoked":          "xkms_ca_is-revoked",
-		"IssueEKCertificate": "xkms_ca_tcg_issue-ek",
-		"IssueAKCertificate": "xkms_ca_tcg_issue-ak",
-		"SignTCGCSR":         "xkms_ca_tcg_sign-csr",
-		"EnrollDevice":       "xkms_ca_tcg_enroll",
+		"GetCABundle":        "xkms.ca.getBundle",
+		"GetCACertificate":   "xkms.ca.getCert",
+		"SignCSR":            "xkms.ca.signCSR",
+		"IssueCertificate":   "xkms.ca.issueCert",
+		"RevokeCertificate":  "xkms.ca.revokeCert",
+		"GenerateCRL":        "xkms.ca.generateCRL",
+		"IsRevoked":          "xkms.ca.isRevoked",
+		"IssueEKCertificate": "xkms.ca.tcg.issueEKCert",
+		"IssueAKCertificate": "xkms.ca.tcg.issueAKCert",
+		"SignTCGCSR":         "xkms.ca.tcg.signCSR",
+		"EnrollDevice":       "xkms.ca.tcg.enroll",
 	}
 	for method, name := range want {
 		if got := tr.mapToToolName(trustedCAServiceName, method); got != name {
@@ -58,27 +58,28 @@ func TestMapToToolName_TrustedCA(t *testing.T) {
 	}
 }
 
-// paramsJSON asserts the tool arguments are the go-xkms module's contract,
-// exactly one string argument params_json, and returns it decoded.
-func paramsJSON(t *testing.T, args map[string]interface{}) map[string]interface{} {
+// knownArgs asserts every tool argument is one the server's xkms.ca.* tool
+// reads.
+func knownArgs(t *testing.T, args map[string]interface{}, names ...string) {
 	t.Helper()
-	require.Len(t, args, 1, "the module's tools take exactly one argument: %v", args)
-	raw, ok := args["params_json"].(string)
-	require.True(t, ok, "params_json must be a string: %v", args)
-	var params map[string]interface{}
-	require.NoError(t, json.Unmarshal([]byte(raw), &params))
-	return params
+	allowed := map[string]bool{}
+	for _, n := range names {
+		allowed[n] = true
+	}
+	for k := range args {
+		assert.True(t, allowed[k], "argument %q is not in the tool's InputSchema", k)
+	}
 }
 
 // TestTCGCAEnrollDevice_OverMCP pins Security().TCGCA() on MCP: EnrollDevice
-// calls xkms_ca_tcg_enroll with the request in params_json, the packed CSR as
+// calls xkms.ca.tcg.enroll with the request's fields as arguments, the packed CSR as
 // base64, and decodes the
 // go-xkms response (#1330).
 func TestTCGCAEnrollDevice_OverMCP(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
-		wantTool: "xkms_ca_tcg_enroll",
+		wantTool: "xkms.ca.tcg.enroll",
 		assertArgs: func(t *testing.T, args map[string]interface{}) {
-			args = paramsJSON(t, args)
+			knownArgs(t, args, "common_name", "organization", "packed_csr", "tenant_id")
 			assert.Equal(t, "dev-1", args["common_name"])
 			assert.Equal(t, "Q1NS", args["packed_csr"])
 		},
@@ -96,16 +97,20 @@ func TestTCGCAEnrollDevice_OverMCP(t *testing.T) {
 }
 
 // TestTrustedCASignCSR_OverMCP drives Security().TrustedCA().SignCSR's wire
-// form end to end: the xkms_ca_sign-csr tool takes the go-xkms request verbatim
-// in params_json (csr_pem as base64), and the tool's result decodes into
+// form end to end: the xkms.ca.signCSR tool takes the go-xkms request's fields
+// as arguments (csr_pem as PEM text, attestation bytes as base64), and the tool's result decodes into
 // go-xkms's SignCSRResponse.
 func TestTrustedCASignCSR_OverMCP(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
-		wantTool: "xkms_ca_sign-csr",
+		wantTool: "xkms.ca.signCSR",
 		assertArgs: func(t *testing.T, args map[string]interface{}) {
-			args = paramsJSON(t, args)
-			assert.Equal(t, base64.StdEncoding.EncodeToString([]byte("-----BEGIN CERTIFICATE REQUEST-----")), args["csr_pem"])
+			knownArgs(t, args, "csr_pem", "profile", "validity_days", "tenant_id",
+				"attestation_format", "attestation_chain", "attestation_data",
+				"attestation_sig", "attestation_nonce")
+			// csr_pem is the PEM text; the attestation bytes stay base64.
+			assert.Equal(t, "-----BEGIN CERTIFICATE REQUEST-----", args["csr_pem"])
 			assert.Equal(t, "server", args["profile"])
+			assert.Equal(t, base64.StdEncoding.EncodeToString([]byte("NONCE")), args["attestation_nonce"])
 		},
 		// The server's go-xkms response, JSON-encoded ([]byte as base64).
 		result: map[string]interface{}{"certificate_pem": "TEVBRg==", "serial_number": "0a"},
@@ -113,7 +118,10 @@ func TestTrustedCASignCSR_OverMCP(t *testing.T) {
 	defer cleanup()
 
 	resp, err := tr.Request(context.Background(), trustedCAServiceName, "SignCSR",
-		&xkmstransport.SignCSRRequest{CSRPEM: []byte("-----BEGIN CERTIFICATE REQUEST-----"), Profile: "server"})
+		&xkmstransport.SignCSRRequest{
+			CSRPEM: []byte("-----BEGIN CERTIFICATE REQUEST-----"), Profile: "server",
+			AttestationNonce: []byte("NONCE"),
+		})
 	require.NoError(t, err)
 	out, ok := resp.(*xkmstransport.SignCSRResponse)
 	require.True(t, ok, "got %T", resp)
@@ -122,12 +130,12 @@ func TestTrustedCASignCSR_OverMCP(t *testing.T) {
 }
 
 // TestTrustedCAIsRevoked_OverMCP checks a second verb's arguments and result
-// on the xkms_ca_is-revoked tool.
+// on the xkms.ca.isRevoked tool.
 func TestTrustedCAIsRevoked_OverMCP(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
-		wantTool: "xkms_ca_is-revoked",
+		wantTool: "xkms.ca.isRevoked",
 		assertArgs: func(t *testing.T, args map[string]interface{}) {
-			args = paramsJSON(t, args)
+			knownArgs(t, args, "serial_number", "tenant_id")
 			assert.Equal(t, "0a", args["serial_number"])
 		},
 		result: map[string]interface{}{"revoked": true},
