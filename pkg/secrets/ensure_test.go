@@ -215,6 +215,55 @@ func TestEnsureSecret_AdoptsOperatorSecretFails(t *testing.T) {
 	}
 }
 
+// TestEnsureSecret_DisabledRefused pins that EnsureSecret refuses a
+// secret whose status is "disabled", as GetSecret does, and serves it
+// again once it is re-enabled.
+func TestEnsureSecret_DisabledRefused(t *testing.T) {
+	m := newTestManagerForEnsure(t)
+	ctx := context.Background()
+	path := "p/disabled"
+	spec := &SecretSpec{Length: 32, Encoding: EncodingBase64}
+
+	first, generated, err := m.EnsureSecret(ctx, path, spec)
+	if err != nil || !generated {
+		t.Fatalf("first EnsureSecret: generated=%v err=%v", generated, err)
+	}
+	want := append([]byte(nil), first...)
+
+	setStatus := func(status string) {
+		t.Helper()
+		data, meta, getErr := m.Get(ctx, path)
+		if getErr != nil {
+			t.Fatalf("Get: %v", getErr)
+		}
+		meta["status"] = status
+		if storeErr := m.Store(ctx, path, data, meta); storeErr != nil {
+			t.Fatalf("Store: %v", storeErr)
+		}
+	}
+
+	setStatus("disabled")
+	value, _, err := m.EnsureSecret(ctx, path, spec)
+	if value != nil {
+		t.Errorf("disabled secret returned a value")
+	}
+	if !errors.Is(err, ErrSecretDisabled) {
+		t.Fatalf("disabled secret: want ErrSecretDisabled, got %v", err)
+	}
+
+	setStatus("enabled")
+	value, generated, err = m.EnsureSecret(ctx, path, spec)
+	if err != nil {
+		t.Fatalf("re-enabled EnsureSecret: %v", err)
+	}
+	if generated {
+		t.Error("re-enabled secret must not be regenerated")
+	}
+	if string(value) != string(want) {
+		t.Error("re-enabled secret must return the first call's bytes")
+	}
+}
+
 // TestEnsureSecret_ConcurrentSamePath verifies that N goroutines
 // racing on the same path with no distributed locker configured all
 // receive the same stable bytes, and exactly one of them reports
