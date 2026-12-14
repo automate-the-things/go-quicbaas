@@ -35,15 +35,14 @@ func (c *Client) KMSGenerateKey(ctx context.Context, req *service.GenerateKeyReq
 		return nil, err
 	}
 
-	// Convert KeyAttributes to protobuf KeySpec
+	// Generate, list and delete all use quicbaas.kms.v1 KeyManagement, served by the tenant-aware KMS service.
 	alg, keySize, usage, exportable, err := convertKeyAttributesToProto(req.KeyAttributes)
 	if err != nil {
 		return nil, err
 	}
 
 	kmsClient := pb.NewKeyManagementClient(c.conn)
-
-	pbReq := &pb.GenerateKeyRequest{
+	pbResp, err := kmsClient.GenerateKey(ctx, &pb.GenerateKeyRequest{
 		Name:        req.Name,
 		Description: req.Description,
 		Tags:        req.Tags,
@@ -52,11 +51,9 @@ func (c *Client) KMSGenerateKey(ctx context.Context, req *service.GenerateKeyReq
 			Algorithm:  alg,
 			KeySize:    keySize,
 			Usage:      usage,
-			Exportable: exportable,
+			Exportable: exportable || req.Exportable,
 		},
-	}
-
-	pbResp, err := kmsClient.GenerateKey(ctx, pbReq)
+	})
 	if err != nil {
 		return nil, convertError(err)
 	}
@@ -492,6 +489,7 @@ func (c *Client) KMSUnwrapKey(ctx context.Context, req *service.UnwrapKeyRequest
 		Name:              req.Name,
 		SourceKeyId:       req.SourceKeyID,
 		SourceVersion:     req.SourceVersion,
+		Exportable:        req.KeyAttributes != nil && req.KeyAttributes.Exportable,
 	}
 
 	pbResp, err := kmsClient.UnwrapKey(ctx, pbReq)

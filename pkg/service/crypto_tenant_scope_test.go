@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -67,6 +68,30 @@ func newTenantScopeCrypto() *cryptoService {
 		},
 	}
 	kmsMgr := newMockKMSManager()
+	ownerKeyID := tenantScopedKeyID(scopeOwnerTenant, scopeKeyName)
+	kmsMgr.keys[ownerKeyID] = &mockKeyData{
+		keyID:     ownerKeyID,
+		algorithm: "AES-256-GCM",
+		version:   1,
+		status:    "enabled",
+		createdAt: time.Now(),
+	}
+	// Like the KMS manager, a key the store does not hold is kms.ErrKeyNotFound.
+	kmsMgr.getKeyFn = func(_ context.Context, keyID string) (interface{}, error) {
+		if err := ownerKeyOnly(keyID); err != nil {
+			return nil, err
+		}
+		key := kmsMgr.keys[keyID]
+		return &kms.KeyMetadata{
+			KeyID:     key.keyID,
+			Name:      key.keyID,
+			Algorithm: key.algorithm,
+			Version:   int(key.version),
+			State:     kms.KeyState(key.status),
+			Created:   key.createdAt,
+			Updated:   key.createdAt,
+		}, nil
+	}
 	kmsMgr.generateDataKeyFn = func(_ context.Context, attrs *xkmssdk.KeyAttributes, keyBytes int) ([]byte, []byte, error) {
 		if err := ownerKeyOnly(attrs.CN); err != nil {
 			return nil, nil, err
@@ -85,7 +110,7 @@ func cryptoScopeVerbs() map[string]cryptoScopeVerb {
 			return err
 		},
 		"Decrypt": func(svc *cryptoService, ctx context.Context, keyID string) error {
-			_, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: keyID, Ciphertext: data})
+			_, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: keyID, Ciphertext: data, KeyVersion: 1})
 			return err
 		},
 		"Rewrap": func(svc *cryptoService, ctx context.Context, keyID string) error {
