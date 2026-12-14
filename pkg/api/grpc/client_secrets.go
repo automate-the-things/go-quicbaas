@@ -300,7 +300,7 @@ func (c *Client) GetRotationPolicy(ctx context.Context, req *service.GetRotation
 // clientSecretRotationPolicy converts a caller's rotation policy to its
 // wire form. The wire carries whole seconds and an int32 retention count,
 // so an interval with a fractional second, a negative interval, or a count
-// outside int32 is the caller's input error, refused before the RPC rather
+// that is negative or outside int32 is the caller's input error, refused before the RPC rather
 // than stored as a different policy.
 func clientSecretRotationPolicy(policy *service.SecretRotationPolicy) (*pb.SecretRotationPolicy, error) {
 	if policy == nil {
@@ -313,14 +313,27 @@ func clientSecretRotationPolicy(policy *service.SecretRotationPolicy) (*pb.Secre
 			Err:  &api.InvalidInputError{Message: "rotation interval must be a non-negative whole number of seconds"},
 		}
 	}
+	if policy.RetainVersions < 0 {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "Client.SetRotationPolicy",
+			Err:  &api.InvalidInputError{Message: "retain_versions must not be negative"},
+		}
+	}
 	retainVersions, err := clientInt32("retain_versions", policy.RetainVersions)
 	if err != nil {
 		return nil, err
 	}
+	// A zero NextRotation is "not scheduled", 0 on the wire; its Unix()
+	// would be a large negative timestamp.
+	var nextRotation int64
+	if !policy.NextRotation.IsZero() {
+		nextRotation = policy.NextRotation.Unix()
+	}
 	return &pb.SecretRotationPolicy{
 		Enabled:         policy.Enabled,
 		IntervalSeconds: int64(policy.Interval / time.Second),
-		NextRotation:    policy.NextRotation.Unix(),
+		NextRotation:    nextRotation,
 		RetainVersions:  retainVersions,
 		RotationLambda:  policy.RotationLambda,
 	}, nil
