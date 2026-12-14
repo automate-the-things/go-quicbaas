@@ -231,6 +231,10 @@ kms:
 secrets:
   enabled: true
 
+# The OCI registry at /v2 runs over the node's object-storage service.
+object_storage:
+  enabled: true
+
 iam:
   enabled: true
   mode: primary
