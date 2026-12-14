@@ -124,6 +124,9 @@ func (c *QRDBDEKClient) TenantDEKEncrypt(ctx context.Context, req *qrdbtransport
 	if err := c.qrdbDEKDo(qrdbDEKSecretCtx(ctx, "TenantDEKEncrypt"), "TenantDEKEncrypt", http.MethodPost, "/v1/dek/encrypt", req, &resp); err != nil {
 		return nil, err
 	}
+	if len(resp.Ciphertext) == 0 {
+		return nil, errors.NewInternal(qrdbDEKOp+".TenantDEKEncrypt", "response carries no ciphertext")
+	}
 	return &resp, nil
 }
 
@@ -147,6 +150,9 @@ func (c *QRDBDEKClient) TenantDEKRewrap(ctx context.Context, req *qrdbtransport.
 	var resp qrdbtransport.TenantDEKRewrapResponse
 	if err := c.qrdbDEKDo(qrdbDEKSecretCtx(ctx, "TenantDEKRewrap"), "TenantDEKRewrap", http.MethodPost, "/v1/dek/rewrap", req, &resp); err != nil {
 		return nil, err
+	}
+	if len(resp.Ciphertext) == 0 {
+		return nil, errors.NewInternal(qrdbDEKOp+".TenantDEKRewrap", "response carries no ciphertext")
 	}
 	return &resp, nil
 }
