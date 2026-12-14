@@ -16,6 +16,10 @@ package qrdbadapter
 import (
 	"context"
 	"errors"
+	"hash/maphash"
+	"slices"
+	"strconv"
+	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -52,6 +56,8 @@ type QRDBUserStorage struct {
 
 // Compile-time interface check: QRDBUserStorage is a UserStorage.
 var _ iam.UserStorage = (*QRDBUserStorage)(nil)
+
+var _ iam.PartialUserUpdater = (*QRDBUserStorage)(nil)
 
 // NewQRDBUserStorage builds a qrdb-backed UserStorage. A nil resolver yields a
 // storage that fails every call with a typed configuration error rather than
@@ -292,12 +298,118 @@ func (s *QRDBUserStorage) UpdateUser(ctx context.Context, u *iam.User) error {
 		AuthMethods:  orEmptySlice(core.AuthMethods),
 		Attributes:   orEmptyMap(core.Attributes),
 		CertBindings: orEmptyCertBindings(core.CertBindings),
+		RoleBindings: orEmptyRoleBindings(core.RoleBindings),
 		Lifecycle:    core.Lifecycle,
 		LastAuth:     core.LastAuth,
 	}); err != nil {
 		return mapQRDBUserError("update", err)
 	}
 	return nil
+}
+
+// UpdateUserFields writes only the named fields of u. qrdb's UpdateUserRequest
+// is a partial update (an empty string or nil slice/map means no change), so
+// every field left out keeps the value the store holds: a role revoked or an
+// account disabled since u was read is not written back. LastAuth is never
+// sent from here. It returns the record qrdb committed, or u when qrdb
+// returns none.
+func (s *QRDBUserStorage) UpdateUserFields(ctx context.Context, u *iam.User, fields iam.UserFields) (*iam.User, error) {
+	svc, err := s.servicer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	core, err := FromIAMUser(u)
+	if err != nil {
+		return nil, err
+	}
+	if core.ID == 0 {
+		return nil, iam.ErrUserNotFound
+	}
+
+	req := &qrdbsdk.UpdateUserRequest{ID: core.ID}
+	if fields&iam.UserFieldUsername != 0 {
+		req.Username = core.Username
+	}
+	if fields&iam.UserFieldEmail != 0 {
+		req.Email = core.Email
+	}
+	if fields&iam.UserFieldName != 0 {
+		req.Name = core.Name
+	}
+	if fields&iam.UserFieldRoles != 0 {
+		req.RoleIDs = orEmptySlice(core.RoleIDs)
+	}
+	if fields&iam.UserFieldAuthMethods != 0 {
+		req.AuthMethods = orEmptySlice(core.AuthMethods)
+	}
+	if fields&iam.UserFieldAttributes != 0 {
+		req.Attributes = orEmptyMap(core.Attributes)
+	}
+	if fields&iam.UserFieldCertBindings != 0 {
+		req.CertBindings = orEmptyCertBindings(core.CertBindings)
+	}
+	if fields&iam.UserFieldRoleBindings != 0 {
+		req.RoleBindings = orEmptyRoleBindings(core.RoleBindings)
+	}
+	if fields&iam.UserFieldLifecycle != 0 {
+		req.Lifecycle = core.Lifecycle
+	}
+
+	tctx := qrdbsdk.ContextWithTenant(ctx, u.TenantID)
+	updated, err := svc.UpdateUser(tctx, req)
+	if err != nil {
+		return nil, mapQRDBUserError("update", err)
+	}
+	if updated == nil {
+		return u, nil
+	}
+	return ToIAMUser(*updated), nil
+}
+
+// roleSwapLocks serialises SwapUserRoles per user. The qrdb UpdateUser request
+// carries no precondition, so the compare and the write are made atomic here:
+// the servicer is in-process (see UserServicerResolver), and every role-list
+// write that goes through SwapUserRoles in this process holds the user's
+// stripe for its read, compare and write. The locks are package-level so two
+// adapters over the same servicer share them; a fixed stripe count keeps the
+// memory bounded however many users are touched.
+var (
+	roleSwapSeed  = maphash.MakeSeed()
+	roleSwapLocks [64]sync.Mutex
+)
+
+func roleSwapLock(tenantID string, userID uint64) *sync.Mutex {
+	var h maphash.Hash
+	h.SetSeed(roleSwapSeed)
+	_, _ = h.WriteString(tenantID)
+	_ = h.WriteByte(0)
+	_, _ = h.WriteString(strconv.FormatUint(userID, 10))
+	return &roleSwapLocks[h.Sum64()%uint64(len(roleSwapLocks))]
+}
+
+// SwapUserRoles implements iam.UserRolesSwapper: it writes next as the user's
+// role list only when the stored list still equals prev, reading and writing
+// under the user's lock stripe so two swaps cannot both pass the compare.
+func (s *QRDBUserStorage) SwapUserRoles(ctx context.Context, tenantID string, userID uint64, prev, next []string) (bool, error) {
+	if userID == 0 {
+		return false, ErrInvalidUserID
+	}
+	mu := roleSwapLock(tenantID, userID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	cur, err := s.GetUser(ctx, tenantID, userID)
+	if err != nil {
+		return false, err
+	}
+	if !slices.Equal(cur.Roles, prev) {
+		return false, nil
+	}
+	cur.Roles = slices.Clone(next)
+	if _, err := s.UpdateUserFields(ctx, cur, iam.UserFieldRoles); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // MarkUserDeleting claims the record for deletion.
@@ -351,7 +463,16 @@ func (s *QRDBUserStorage) DeleteUser(ctx context.Context, tenantID string, userI
 // the tenant is a user this listing returns. qrdb lists by page/pageSize, so
 // iam.OffsetWindow reads the page or two that hold the exact offset/limit
 // window.
+//
+// opts.Filter may carry "email" and "role" (string values). They are applied
+// before the offset/limit window, so the window counts matching users only.
+// qrdb cannot filter a listing, so the email filter reads the tenant's email
+// index and the role filter scans the tenant's pages. Any other filter key or
+// value type is refused as invalid input rather than ignored.
 func (s *QRDBUserStorage) ListUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, error) {
+	if len(opts.Filter) > 0 {
+		return s.listFilteredUsers(ctx, tenantID, opts)
+	}
 	svc, err := s.servicer(ctx)
 	if err != nil {
 		return nil, err
@@ -380,6 +501,116 @@ func (s *QRDBUserStorage) ListUsers(ctx context.Context, tenantID string, opts i
 	return out, nil
 }
 
+// userListFilterScanPageSize is the page size the role filter reads the
+// tenant's listing with.
+const userListFilterScanPageSize = 256
+
+// userListFilter is a parsed ListOptions.Filter.
+type userListFilter struct {
+	email    string
+	hasEmail bool
+	role     string
+	hasRole  bool
+}
+
+// parseUserListFilter accepts only the string-valued "email" and "role" keys.
+func parseUserListFilter(filter map[string]interface{}) (userListFilter, error) {
+	var f userListFilter
+	for key, value := range filter {
+		s, ok := value.(string)
+		if !ok {
+			return f, errUnsupportedUserListFilter()
+		}
+		switch key {
+		case "email":
+			f.email, f.hasEmail = s, true
+		case "role":
+			f.role, f.hasRole = s, true
+		default:
+			return f, errUnsupportedUserListFilter()
+		}
+	}
+	return f, nil
+}
+
+func errUnsupportedUserListFilter() error {
+	return &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.user.qrdb.list",
+		Err:  &iam.IAMMessageError{Message: "unsupported user list filter"},
+	}
+}
+
+// keep reports whether a tenant record passes the filter's role condition.
+func (f userListFilter) keep(core *qrdbsdk.User) bool {
+	if core == nil {
+		return false
+	}
+	return !f.hasRole || slices.Contains(core.RoleIDs, f.role)
+}
+
+// listFilteredUsers collects the tenant's records that match the filter, in
+// listing order, and then applies the offset/limit window to the matches.
+func (s *QRDBUserStorage) listFilteredUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, error) {
+	f, err := parseUserListFilter(opts.Filter)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := s.servicer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var matches []*qrdbsdk.User
+	if f.hasEmail {
+		normalized := qrdbsdk.NormalizeEmail(f.email)
+		if normalized == "" || tenantID == "" {
+			return []*iam.User{}, nil
+		}
+		core, err := svc.GetUserByEmail(qrdbsdk.ContextWithTenant(ctx, tenantID), tenantID, normalized)
+		if err != nil {
+			if isQRDBUserNotFound(err) {
+				return []*iam.User{}, nil
+			}
+			return nil, mapQRDBUserError("list", err)
+		}
+		if core != nil && core.TenantID == tenantID && f.keep(core) {
+			matches = append(matches, core)
+		}
+	} else {
+		for page := 1; ; page++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			resp, err := svc.ListUsers(ctx, &qrdbsdk.ListUsersRequest{
+				TenantID: tenantID,
+				Page:     page,
+				PageSize: userListFilterScanPageSize,
+			})
+			if err != nil {
+				return nil, mapQRDBUserError("list", err)
+			}
+			for _, core := range resp.Users {
+				if f.keep(core) {
+					matches = append(matches, core)
+				}
+			}
+			if len(resp.Users) < userListFilterScanPageSize {
+				break
+			}
+		}
+	}
+	start := min(max(opts.Offset, 0), len(matches))
+	end := len(matches)
+	if opts.Limit > 0 {
+		end = min(start+opts.Limit, len(matches))
+	}
+	out := make([]*iam.User, 0, end-start)
+	for _, core := range matches[start:end] {
+		out = append(out, ToIAMUser(*core))
+	}
+	return out, nil
+}
+
 // orEmptySlice forces a non-nil slice so qrdb's partial UpdateUser performs a
 // full replacement (a nil slice is skipped by qrdb; an empty slice clears it).
 func orEmptySlice(in []string) []string {
@@ -403,6 +634,16 @@ func orEmptyMap(in map[string]string) map[string]string {
 func orEmptyCertBindings(in []qrdbsdk.CertBinding) []qrdbsdk.CertBinding {
 	if in == nil {
 		return []qrdbsdk.CertBinding{}
+	}
+	return in
+}
+
+// orEmptyRoleBindings forces a non-nil slice: go-qrdb reads a nil RoleBindings
+// as "leave the stored set alone" and an empty one as "clear it", so a write
+// that names the field with no bindings clears them.
+func orEmptyRoleBindings(in []qrdbsdk.RoleBinding) []qrdbsdk.RoleBinding {
+	if in == nil {
+		return []qrdbsdk.RoleBinding{}
 	}
 	return in
 }

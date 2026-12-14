@@ -509,6 +509,9 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 	if req.Scopes != nil {
 		updated.Scopes = *req.Scopes
 	}
+	// updated keeps the Created and Updated read above: the manager refuses
+	// an update that does not carry the version it reads, and stamps
+	// Updated itself.
 
 	// An update that rebinds a provider which grants roles or already has
 	// linked accounts also takes roles:assign. The decision fails closed: an
@@ -789,7 +792,8 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "provider_id is required"))
 		return
 	}
-	if req.ExternalID == "" {
+	// The manager derives the external ID from the token's claims, so a request carrying the token needs no external_id.
+	if req.ExternalID == "" && req.AccessToken == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "external_id is required"))
 		return
@@ -848,6 +852,13 @@ func (h *IAMHandler) UnlinkAccount(w http.ResponseWriter, r *http.Request) {
 
 	userID, ok := requireUserIDParam(w, r)
 	if !ok {
+		return
+	}
+	// Removing a federated sign-in is a credential change: the route grant
+	// (users:update) admits the verified account owner, and another user's
+	// link takes main's tenant-admin delete grant (tenants:delete), so a
+	// user-profile editor (users:update) is still refused.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "delete") {
 		return
 	}
 
