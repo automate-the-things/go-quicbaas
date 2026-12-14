@@ -22,12 +22,12 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/graceperiod"
@@ -1878,13 +1878,22 @@ func errProviderUpdateEmailDomains() error {
 
 // typedProviderUpdateNamesEmailDomains reports whether a typed update request
 // carries an allowed_email_domains list; an empty non-nil list is dropped by
-// toMap, so it is checked on the typed value.
+// toMap, so it is checked on the typed value. The request type answers
+// through its NamesAllowedEmailDomains method (cli.UpdateProviderOptions has
+// one), so this transport takes no dependency on the server's packages.
 func typedProviderUpdateNamesEmailDomains(req interface{}) bool {
-	switch r := req.(type) {
-	case *cli.UpdateProviderOptions:
-		return r != nil && r.AllowedEmailDomains != nil
-	case cli.UpdateProviderOptions:
-		return r.AllowedEmailDomains != nil
+	type namesEmailDomains interface{ NamesAllowedEmailDomains() bool }
+	if r, ok := req.(namesEmailDomains); ok {
+		return r.NamesAllowedEmailDomains()
+	}
+	// A request passed by value is addressed so its pointer method answers.
+	v := reflect.ValueOf(req)
+	if v.IsValid() && v.Kind() == reflect.Struct {
+		p := reflect.New(v.Type())
+		p.Elem().Set(v)
+		if r, ok := p.Interface().(namesEmailDomains); ok {
+			return r.NamesAllowedEmailDomains()
+		}
 	}
 	return false
 }

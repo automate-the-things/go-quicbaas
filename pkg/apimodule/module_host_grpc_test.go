@@ -298,11 +298,6 @@ func (f *countingFederationManager) RegisterProvider(_ context.Context, _ *iam.E
 	return nil
 }
 
-// TestModule_FederationProviderSettings_RefusedWithoutAGrantChecker pins the
-// unified registration of FederationService: its interceptor binds no grant
-// checker, so provider settings that bind accounts (auto-provisioning,
-// linking, default roles, email domains) are refused before the manager is
-// called, while a provider without them still reaches it.
 // recordingAuthorizer is the policy input of the caller-grant tests: it
 // records every permission it is asked and allows only those in allow.
 type recordingAuthorizer struct {

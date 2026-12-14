@@ -419,7 +419,7 @@ func (s *BackendStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error
 	ctx = tenantCatalogContext(ctx)
 
 	// Verify tenant exists
-	_, err := s.get(tenantCatalogContext(ctx), key)
+	_, err := s.get(ctx, key)
 	if err != nil {
 		return err
 	}
@@ -429,7 +429,7 @@ func (s *BackendStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.update", Err: err}
 	}
 
-	return s.put(tenantCatalogContext(ctx), key, data)
+	return s.put(ctx, key, data)
 }
 
 // DeleteTenant removes a tenant and all associated BaaS-owned data (cascade
@@ -504,7 +504,7 @@ func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 	// 6. Delete tenant quota (ignore not found)
 	_ = s.delete(ctx, tenantQuotaKey(id))
 
-	// 8. Finally delete the tenant record
+	// 7. Finally delete the tenant record
 	return s.delete(cctx, key)
 }
 

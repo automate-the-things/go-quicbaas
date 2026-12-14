@@ -854,7 +854,11 @@ func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*
 // abandonedDeletionAfter is how long a request may stay processing before it
 // counts as abandoned by the server that claimed it. One sweep pass is
 // bounded well below it, so the sweep claims such a request again and
-// re-runs the erasure.
+// re-runs the erasure. A server slower than this may still be erasing when
+// another reclaims the request; the two runs overlap safely only because
+// every erasure step treats an already-deleted record (not found) as done,
+// so a resumed or doubled run converges on the same result. A step that
+// does not tolerate not-found must not be added to the erasure.
 const abandonedDeletionAfter = time.Hour
 
 // processDeletion claims and runs a deletion at now. With reclaim false it

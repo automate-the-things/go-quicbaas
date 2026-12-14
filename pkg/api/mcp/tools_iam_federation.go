@@ -74,13 +74,13 @@ type CallerGrantDeniedError struct {
 	Reason   string
 }
 
-// Error returns the error message.
 // ErrorCode classifies the refusal as forbidden, so a tool call answers
 // permission denied rather than an internal error.
 func (e *CallerGrantDeniedError) ErrorCode() qberrors.ErrorCode {
 	return qberrors.ErrForbidden
 }
 
+// Error returns the error message.
 func (e *CallerGrantDeniedError) Error() string {
 	return fmt.Sprintf("%s:%s denied: %s", e.Resource, e.Action, e.Reason)
 }
