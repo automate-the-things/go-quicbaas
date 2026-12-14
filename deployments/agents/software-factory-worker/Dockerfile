@@ -1239,6 +1239,49 @@ RUN set -eu; \
     chown "${AGENT_UID}:${AGENT_GID}" /workspace; \
     chown -R "${AGENT_UID}:${AGENT_GID}" "${GOPATH}"
 
+# SERENA'S HOME IS FIXED, NOT DERIVED FROM HOME. The spawn sets HOME=/tmp and
+# the probes hand each language a fresh HOME, so anything under the agent
+# user's own home would never be read through ~/.serena. SERENA_HOME is where
+# serena keeps serena_config.yml, its logs and its language-server resources
+# whatever HOME a session has. It is declared here, after the settings check
+# above, so that check still proves a config generated from a fresh HOME.
+ENV SERENA_HOME=/home/agent/.serena
+
+# SERENA'S TYPESCRIPT INSTALLATION, WHERE SERENA PINS TSSERVER FROM.
+#
+# A project is untrusted by default (serena's config template trusts no
+# project path), and for an untrusted project serena does
+# not let typescript-language-server pick a tsserver: it pins the one in its
+# own TypeScript installation, under
+# $SERENA_HOME/language_servers/static/TypeScriptLanguageServer/<install dir>,
+# and refuses every call when that installation's typescript/lib is missing.
+# The ls_path setting above does not change that path.
+#
+# A COPY, NOT A SECOND npm INSTALL: no download, and no second resolution of
+# the dependency tree. The two packages come from serena's own server prefix,
+# installed above at their pins, and the build asserts both versions.
+#
+# THE DIRECTORY NAME IS SERENA'S, so the build asks serena's own code for it
+# rather than spelling it a second time: a serena release that renames it
+# fails here instead of in the first TypeScript session.
+RUN set -eux; \
+    for pin in TYPESCRIPT_VERSION TYPESCRIPT_LANGUAGE_SERVER_VERSION; do \
+        if [ -z "$(printenv "$pin")" ]; then \
+            echo "$pin is a required build argument. Build with 'make build-worker-image', which passes the repository's pins." >&2; \
+            exit 1; \
+        fi; \
+    done; \
+    ts_lsp="$SERENA_HOME/language_servers/static/TypeScriptLanguageServer/ts-lsp"; \
+    mkdir -p "$ts_lsp/node_modules/.bin"; \
+    cp -a /opt/serena/language-servers/lib/node_modules/typescript /opt/serena/language-servers/lib/node_modules/typescript-language-server "$ts_lsp/node_modules/"; \
+    tsls_bin="$(node -p 'const bin = require(process.argv[1]).bin; typeof bin === "string" ? bin : bin["typescript-language-server"]' "$ts_lsp/node_modules/typescript-language-server/package.json")"; \
+    ln -s "../typescript-language-server/$tsls_bin" "$ts_lsp/node_modules/.bin/typescript-language-server"; \
+    test "$(node -p 'require(process.argv[1]).version' "$ts_lsp/node_modules/typescript/package.json")" = "${TYPESCRIPT_VERSION}"; \
+    test "$("$ts_lsp/node_modules/.bin/typescript-language-server" --version)" = "${TYPESCRIPT_LANGUAGE_SERVER_VERSION}"; \
+    /opt/uv/tools/serena-agent/bin/python -c 'import os, sys; from solidlsp.language_servers.typescript_language_server import _get_install_dir, DEFAULT_TYPESCRIPT_VERSION, DEFAULT_TYPESCRIPT_LANGUAGE_SERVER_VERSION; lib = os.path.join(_get_install_dir(os.path.join(os.environ["SERENA_HOME"], "language_servers", "static", "TypeScriptLanguageServer"), DEFAULT_TYPESCRIPT_VERSION, DEFAULT_TYPESCRIPT_LANGUAGE_SERVER_VERSION), "node_modules", "typescript", "lib"); os.path.isdir(lib) or sys.exit("serena pins tsserver from " + lib + ", which is not a directory; re-check the TypeScript installation")'; \
+    chown -R "${AGENT_UID}:${AGENT_GID}" "$SERENA_HOME"; \
+    chmod -R a+rX "$SERENA_HOME"
+
 # PASSWORDLESS SUDO, BECAUSE THE CONTAINER IS THE BOUNDARY AND NOTHING INSIDE
 # IT IS.
 #
@@ -1278,6 +1321,30 @@ RUN set -eu; \
 
 USER ${AGENT_UID}:${AGENT_GID}
 WORKDIR /workspace
+
+# SERENA STARTS THE TYPESCRIPT SERVER FROM ITS OWN INSTALLATION, as the uid the
+# spawn runs as, and reads a symbol through it; otherwise the build fails.
+#
+# The project stays untrusted, serena's default, so this run takes the tsserver
+# pin path a session takes. It runs under a temporary HOME and SERENA_HOME
+# whose language_servers links to the image's: a run against the real
+# SERENA_HOME would leave a generated serena_config.yml, with its random
+# auth_secret, in the image. Nothing may be downloaded into language_servers,
+# and SERENA_HOME must hold nothing else afterwards.
+RUN set -eux; \
+    t="$(mktemp -d)"; \
+    mkdir -p "$t/project" "$t/serena"; \
+    printf '%s\n' '{"compilerOptions":{"strict":true},"include":["*.ts"]}' > "$t/project/tsconfig.json"; \
+    printf '%s\n' 'export function greet(name: string): string {' '  return "Hello, " + name;' '}' > "$t/project/greeter.ts"; \
+    ln -s "$SERENA_HOME/language_servers" "$t/serena/language_servers"; \
+    touch "$t/marker"; \
+    HOME="$t" SERENA_HOME="$t/serena" serena project create "$t/project" --language typescript > "$t/create.log" 2>&1 || { tail -n 40 "$t/create.log" >&2; exit 1; }; \
+    HOME="$t" SERENA_HOME="$t/serena" timeout 300 serena project index-file "$t/project/greeter.ts" "$t/project" -v > "$t/index.log" 2>&1 || { tail -n 40 "$t/index.log" >&2; exit 1; }; \
+    grep -qF -- '- greet at line' "$t/index.log" || { echo "serena did not read greet through its TypeScript installation:" >&2; tail -n 40 "$t/index.log" >&2; exit 1; }; \
+    downloaded="$(find -L "$SERENA_HOME/language_servers" -type f -newer "$t/marker")"; \
+    test -z "$downloaded" || { echo "serena wrote into its language servers instead of using the installed ones: $downloaded" >&2; exit 1; }; \
+    rm -rf "$t"; \
+    test "$(ls -A "$SERENA_HOME")" = "language_servers" || { echo "SERENA_HOME holds more than language_servers:" >&2; ls -A "$SERENA_HOME" >&2; exit 1; }
 
 # THE SMOKE CHECK RUNS AS THE UID THE SPAWN WILL, and it fails the BUILD.
 #
