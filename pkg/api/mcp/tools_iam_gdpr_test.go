@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -54,7 +55,8 @@ func (m *gdprMockQuicBaaS) ResolveCallerAccount(_ context.Context, subject inter
 // gdprCallerContext authenticates the caller as the account accountID, as
 // the authorization layer leaves it for a tool handler.
 func gdprCallerContext(accountID uint64) context.Context {
-	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+	ctx := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: strconv.FormatUint(accountID, 10), TenantID: "t1"})
+	return auth.SubjectIntoContext(ctx, interfaces.Subject{
 		ID:            strconv.FormatUint(accountID, 10),
 		TenantID:      "t1",
 		Authenticated: true,
@@ -431,7 +433,7 @@ func TestExecuteIAMGDPRExportRequest_Success(t *testing.T) {
 func TestExecuteIAMGDPRDeletionRequest_Success(t *testing.T) {
 	log := newTestLogger(t)
 	mock := newGDPRMockWithManager(t)
-	reg := &ToolRegistry{service: mock, logger: log}
+	reg := &ToolRegistry{service: mock, logger: log, grantAuthorizer: &deletionGrantAuthorizer{allow: true}}
 
 	result, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":    "t1",
