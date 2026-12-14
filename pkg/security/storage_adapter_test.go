@@ -589,7 +589,9 @@ type minimalStorage struct {
 	deleteFunc func(key string) error
 }
 
-func (m *minimalStorage) Configure(settings map[string]string, _ common.Credentials) error { return nil }
+func (m *minimalStorage) Configure(settings map[string]string, _ common.Credentials) error {
+	return nil
+}
 func (m *minimalStorage) Put(key string, data io.Reader) error {
 	if m.putFunc != nil {
 		return m.putFunc(key, data)
