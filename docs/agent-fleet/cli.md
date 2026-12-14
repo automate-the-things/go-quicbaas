@@ -7,6 +7,7 @@
 ```
 quicbaas fleet register|list|status|remove|heartbeat   registry operations
 quicbaas fleet placement declare|get|list|withdraw|drift   placement specs
+quicbaas fleet placement consent list|answer           per-move consent requests
 quicbaas fleet serve                                   run the node daemon
 quicbaas fleet deploy|stop|start|undeploy              manage a node over SSH (deploy --local: this host)
 ```
@@ -43,10 +44,14 @@ Placement specs say where a role's work may run across the fleet's hosts
 | `fleet placement list` | | The tenant's specs. |
 | `fleet placement withdraw <name>` | | Removes the spec. |
 | `fleet placement drift <name>` | | The read-only drift report: work on hosts the spec does not admit, each with its remedy. |
+| `fleet placement consent list` | `--state pending\|granted\|refused` | The tenant's per-move consent requests (all states when `--state` is empty). The table shows ID, state, spec, generation, class, work, source host and the subject that answered. |
+| `fleet placement consent answer <id>` | `--grant` or `--refuse` (exactly one), `--reason` | Answers a pending request. The CLI sends no decider: the server records the authenticated subject as `by`. Both or neither of `--grant`/`--refuse` is refused before any call. |
 
 ```sh
 quicbaas fleet placement declare agents --role agent --hosts h1,h2 --tenant acme
 quicbaas fleet placement drift agents --tenant acme --output json
+quicbaas fleet placement consent list --state pending --tenant acme
+quicbaas fleet placement consent answer CONSENT_ID --grant --reason "maintenance window" --tenant acme
 ```
 
 ## fleet serve

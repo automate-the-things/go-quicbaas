@@ -33,7 +33,7 @@ func newTestTransport(t *testing.T, server *httptest.Server) *Transport {
 	tr, err := New(&transport.Config{
 		Address:    server.URL,
 		MaxRetries: 0, // Disable retries to keep error-path tests fast and deterministic.
-	})
+	}, WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}

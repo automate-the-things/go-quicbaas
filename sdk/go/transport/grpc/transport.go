@@ -32,6 +32,7 @@ import (
 
 	apigrpc "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -275,6 +276,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 		return handler.handleRequest(ctx, service, method, req)
 	}
 
+	// The Query service's Execute verb maps onto the QuicBaaS Query stream
+	// RPC (go-quicbaas#1612).
+	if isQueryService(service) {
+		return newQueryHandler(conn).handleRequest(ctx, method, req)
+	}
+
 	// Check if this is a Health service request and route through health handler.
 	// Health services use plain Go structs which don't implement proto.Message,
 	// so we need to convert them to protobuf types before calling gRPC.
@@ -371,6 +378,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 
 	// A tenant's prompt sets. Served here and, verbatim, on the Unix
 	// transport.
+	if isPolicyDocumentsService(service) {
+		return handlePolicyDocumentRequest(ctx, conn, method, req)
+	}
 	if isPromptsService(service) {
 		return handlePromptRequest(ctx, conn, method, req)
 	}
@@ -424,6 +434,16 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 	if isRegistryService(service) {
 		return handleRegistryRequest(ctx, conn, method, req)
 	}
+	// The service plane (#1687): SDK structs to the generated
+	// ServicesService types. This branch also serves the Unix transport.
+	if isServicesService(service) {
+		return handleServicesRequest(ctx, conn, method, req)
+	}
+
+	// The OCI registry's /v2 exchange, over the same connection.
+	if service == images.ServiceName {
+		return handleOCIRegistryRequest(ctx, conn, method, req)
+	}
 
 	// Peer object transfer. Its SDK types are plain Go structs, converted to
 	// the generated ObjectTransferService proto types. This branch also
@@ -452,6 +472,13 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 	if isPIVService(service) {
 		handler := newPIVHandler(conn)
 		return handler.handleRequest(ctx, service, method, req)
+	}
+
+	// TPM-policy verbs carry go-xkms wire structs too; go-xkms serves them
+	// on the xkms.v1 KeystoreService, and pbconv.TPMPolicyClient converts.
+	// This branch also serves the Unix transport.
+	if isTPMPolicyService(service) {
+		return newTPMPolicyHandler(conn).handleRequest(ctx, method, req)
 	}
 
 	// Check if this is an Operations service request and route through the
@@ -526,6 +553,16 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 
 	if isTimeSeriesService(service) {
 		return handleTimeSeriesRequest(ctx, conn, method, req)
+	}
+
+	// Backup and Cache: plain Go SDK structs converted to the generated
+	// QuicBaaS backup and cache RPC types. Served here and, verbatim, on the
+	// Unix transport.
+	if isBackupService(service) {
+		return handleBackupRequest(ctx, conn, method, req)
+	}
+	if isCacheService(service) {
+		return handleCacheRequest(ctx, conn, method, req)
 	}
 
 	// Build full method path for other services.
