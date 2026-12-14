@@ -73,9 +73,6 @@ func TestServer_QRDBServiceOnUnixSocket_HonoursDatabaseScope(t *testing.T) {
 	require.Error(t, err, "a client scoped to a missing database read %q from the system database", got)
 }
 
-// qrdbUnixDataClient serves the node's qrdb service on a Unix socket
-// through the server's own gRPC interceptor chain and returns a qrdb SDK
-// client connected to it.
 // QRDBGRPCDataNode exports a node serving qrdb data over gRPC with TLS on a
 // loopback address to the external test package (sdk/go imports
 // pkg/server): it returns a context, the in-process data client, the
@@ -83,27 +80,46 @@ func TestServer_QRDBServiceOnUnixSocket_HonoursDatabaseScope(t *testing.T) {
 func QRDBGRPCDataNode(t *testing.T) (context.Context, *qrdbsdk.Client, string, *tls.Config) {
 	t.Helper()
 	serverTLS, clientTLS := loopbackTLSConfigs(t)
-	srv, ctx, _, sock := qrdbUnixDataServerAt(t, true, serverTLS, true)
+	srv, ctx, _, addr := qrdbUnixDataServerAt(t, true, serverTLS, true)
 	emb, _ := qrdbEmbeddedDataClient(t, srv)
-	return ctx, emb, sock, clientTLS
+	return ctx, emb, addr, clientTLS
+}
+
+// QRDBGRPCDataNodeWith is QRDBGRPCDataNode with outer run around every unary
+// call before the server's own interceptors, so a test can act on a call
+// after the node has handled it, such as holding its reply.
+func QRDBGRPCDataNodeWith(t *testing.T, outer ggrpc.UnaryServerInterceptor) (context.Context, *qrdbsdk.Client, string, *tls.Config) {
+	t.Helper()
+	serverTLS, clientTLS := loopbackTLSConfigs(t)
+	srv, ctx, _, addr := qrdbUnixDataServerAt(t, true, serverTLS, true, outer)
+	emb, _ := qrdbEmbeddedDataClient(t, srv)
+	return ctx, emb, addr, clientTLS
 }
 
 // QRDBUnixTLSDataNode is QRDBGRPCDataNode on a Unix socket: the node's qrdb
-// data service listens on a socket with TLS, as quicbaasd's Unix listener
-// does (the same TLS-credentialed gRPC server as TCP). It returns the socket
-// path in place of the address.
+// service is served with TLS on a socket, whose path it returns.
 func QRDBUnixTLSDataNode(t *testing.T) (context.Context, *qrdbsdk.Client, string, *tls.Config) {
 	t.Helper()
 	serverTLS, clientTLS := loopbackTLSConfigs(t)
 	srv, ctx, _, sock := qrdbUnixDataServerAt(t, true, serverTLS, false)
 	emb, _ := qrdbEmbeddedDataClient(t, srv)
-	// gRPC verifies a unix:// target against the authority "localhost",
-	// which quicbaasd's certificate names; the loopback test certificate
-	// names only 127.0.0.1, so the client verifies that name instead.
-	clientTLS.ServerName = "127.0.0.1"
 	return ctx, emb, sock, clientTLS
 }
 
+// QRDBUnixTLSDataNodeNamed is QRDBUnixTLSDataNode with a server certificate
+// whose only DNS name is name, as an operator certificate may be: it does
+// not name localhost.
+func QRDBUnixTLSDataNodeNamed(t *testing.T, name string) (context.Context, *qrdbsdk.Client, string, *tls.Config) {
+	t.Helper()
+	serverTLS, clientTLS := namedTLSConfigs(t, name)
+	srv, ctx, _, sock := qrdbUnixDataServerAt(t, true, serverTLS, false)
+	emb, _ := qrdbEmbeddedDataClient(t, srv)
+	return ctx, emb, sock, clientTLS
+}
+
+// qrdbUnixDataClient serves the node's qrdb service on a Unix socket
+// through the server's own gRPC interceptor chain and returns a qrdb SDK
+// client connected to it.
 func qrdbUnixDataClient(t *testing.T, bindTenant bool) (context.Context, *qrdbsdk.Client) {
 	t.Helper()
 	_, ctx, cl := qrdbUnixDataServer(t, bindTenant)
@@ -120,11 +136,13 @@ func qrdbUnixDataServer(t *testing.T, bindTenant bool) (*Server, context.Context
 
 // qrdbUnixDataServerAt is qrdbUnixDataServer that also returns the Unix
 // socket path the node's qrdb data service listens on. With serverTLS set
-// the service speaks TLS and it returns a nil go-qrdb client (go-qrdb's Unix
-// transport speaks plaintext); with overTCP also set it listens on a
-// loopback TCP address instead, as the server's gRPC listener does, and
-// returns that address.
-func qrdbUnixDataServerAt(t *testing.T, bindTenant bool, serverTLS *tls.Config, overTCP bool) (*Server, context.Context, *qrdbsdk.Client, string) {
+// the service is served with TLS, as the server's gRPC listener is, and it
+// returns a nil go-qrdb client (the go-qrdb Unix transport speaks
+// plaintext); with overTCP it listens on a loopback TCP address instead of
+// the socket and returns that address.
+//
+// outer, if given, run before every other unary interceptor.
+func qrdbUnixDataServerAt(t *testing.T, bindTenant bool, serverTLS *tls.Config, overTCP bool, outer ...ggrpc.UnaryServerInterceptor) (*Server, context.Context, *qrdbsdk.Client, string) {
 	t.Helper()
 	srv := withTempServer(t)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "initStandaloneQRDBNode")
@@ -134,15 +152,13 @@ func qrdbUnixDataServerAt(t *testing.T, bindTenant bool, serverTLS *tls.Config, 
 	dir, err := os.MkdirTemp("", "qb1652")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "q.sock")
-	lis, err := net.Listen("unix", sock)
-	if serverTLS != nil && overTCP {
-		_ = lis.Close()
-		lis, err = net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-		sock = lis.Addr().String()
+	network, addr := "unix", filepath.Join(dir, "q.sock")
+	if overTCP {
+		network, addr = "tcp", "127.0.0.1:0"
 	}
+	lis, err := net.Listen(network, addr)
 	require.NoError(t, err)
+	sock := lis.Addr().String()
 	u, st, err := srv.grpcServerInterceptors()
 	require.NoError(t, err)
 	if bindTenant {
@@ -157,6 +173,7 @@ func qrdbUnixDataServerAt(t *testing.T, bindTenant bool, serverTLS *tls.Config, 
 			},
 		}, st...)
 	}
+	u = append(slices.Clone(outer), u...)
 	opts := []ggrpc.ServerOption{ggrpc.ChainUnaryInterceptor(u...), ggrpc.ChainStreamInterceptor(st...)}
 	if serverTLS != nil {
 		opts = append(opts, ggrpc.Creds(credentials.NewTLS(serverTLS)))
@@ -228,6 +245,49 @@ func TestServer_QRDBEmbeddedData_BatchSharesKeyspaceWithUnix(t *testing.T) {
 		require.NoError(t, err, "a Unix read of embedded batch key %s", key)
 		require.Equal(t, want, string(got), key)
 	}
+}
+
+// TestServer_QRDBTransaction_ServedOnUnixAndEmbedded proves go-qrdb's
+// transaction (the data model #1322 is served on: key-based compares) runs
+// against the one node over the Unix socket and through the embedded data
+// client, on one keyspace: a compare that holds applies the success ops, a
+// stale compare applies the failure ops instead.
+func TestServer_QRDBTransaction_ServedOnUnixAndEmbedded(t *testing.T) {
+	srv, ctx, unix := qrdbUnixDataServer(t, true)
+	emb, embCtx := qrdbEmbeddedDataClient(t, srv)
+
+	key := []byte("row1652/txn/k")
+	require.NoError(t, unix.KV().Put(ctx, string(key), []byte("v1")))
+
+	cas := func(expect, next string) *qrdbtransport.TransactionRequest {
+		return &qrdbtransport.TransactionRequest{
+			Compares: []qrdbtransport.Compare{{
+				Key: key, Target: qrdbtransport.CompareValue,
+				Result: qrdbtransport.CompareEqual, Value: []byte(expect),
+			}},
+			SuccessOps: []qrdbtransport.Op{{Type: qrdbtransport.OpPut, Key: key, Value: []byte(next)}},
+			FailureOps: []qrdbtransport.Op{{Type: qrdbtransport.OpPut, Key: []byte("row1652/txn/failed"), Value: []byte(expect)}},
+		}
+	}
+
+	resp, err := unix.Transaction().ExecuteTransaction(ctx, cas("v1", "v2"))
+	require.NoError(t, err, "Unix transaction")
+	require.True(t, resp.Succeeded, "Unix compare on the current value must hold")
+
+	resp, err = emb.Transaction().ExecuteTransaction(embCtx, cas("v2", "v3"))
+	require.NoError(t, err, "embedded transaction")
+	require.True(t, resp.Succeeded, "embedded compare must see the Unix write")
+
+	resp, err = unix.Transaction().ExecuteTransaction(ctx, cas("v1", "lost"))
+	require.NoError(t, err, "stale Unix transaction")
+	require.False(t, resp.Succeeded, "a stale compare must not hold")
+
+	got, err := unix.KV().Get(ctx, string(key))
+	require.NoError(t, err)
+	require.Equal(t, "v3", string(got), "a failed compare must not apply the success ops")
+	got, err = emb.KV().Get(embCtx, "row1652/txn/failed")
+	require.NoError(t, err, "a failed compare applies the failure ops")
+	require.Equal(t, "v1", string(got))
 }
 
 // TestServer_QRDBEmbeddedData_GuardedWritesThroughRegistry proves the guarded
@@ -319,11 +379,26 @@ func (a qrdbTenantTokenAuthorizer) Authorize(_ context.Context, token, requiredP
 	}, nil
 }
 
+// qrdbUnixAllowRBAC: the test checks tenant isolation, so RBAC allows every call.
+type qrdbUnixAllowRBAC struct{}
+
+func (qrdbUnixAllowRBAC) Authorize(context.Context, *qrdbsdk.Identity, string, string) error {
+	return nil
+}
+
 // qrdbUnixAuthedDataServer serves the node's qrdb service on a Unix socket
 // through the server's own gRPC interceptor chain with the authorization gate
 // installed and no tenant injected, creates the named prefix-isolated
 // tenants, and returns a qrdb SDK client connected to it.
-func qrdbUnixAuthedDataServer(t *testing.T, tokens qrdbTenantTokenAuthorizer, tenants ...string) (context.Context, *qrdbsdk.Client) {
+func qrdbUnixAuthedDataServer(t *testing.T, tokens grpcapi.GRPCValidatorAuthorizer, tenants ...string) (context.Context, *qrdbsdk.Client) {
+	t.Helper()
+	ctx, cl, _ := qrdbUnixAuthedDataSocket(t, tokens, tenants...)
+	return ctx, cl
+}
+
+// qrdbUnixAuthedDataSocket is qrdbUnixAuthedDataServer that also returns the
+// socket path, for tests that call the service's methods directly.
+func qrdbUnixAuthedDataSocket(t *testing.T, tokens grpcapi.GRPCValidatorAuthorizer, tenants ...string) (context.Context, *qrdbsdk.Client, string) {
 	t.Helper()
 	srv := withTempServer(t)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "initStandaloneQRDBNode")
@@ -347,8 +422,8 @@ func qrdbUnixAuthedDataServer(t *testing.T, tokens qrdbTenantTokenAuthorizer, te
 	// This is where grpcServerInterceptors installs the authorization gate
 	// when RequireAuthz is on: after the sealed-window and SO PIN gates,
 	// before the data-tenant guard and the database-scope interceptor.
-	u = slices.Insert(u, len(u)-2, grpcapi.UnaryAuthorizationInterceptor(tokens))
-	st = slices.Insert(st, len(st)-2, grpcapi.StreamAuthorizationInterceptor(tokens))
+	u = slices.Insert(u, len(u)-2, grpcapi.UnaryAuthorizationInterceptor(tokens, grpcapi.WithRBACAuthorizer(qrdbUnixAllowRBAC{})))
+	st = slices.Insert(st, len(st)-2, grpcapi.StreamAuthorizationInterceptor(tokens, grpcapi.WithRBACAuthorizer(qrdbUnixAllowRBAC{})))
 	gs := ggrpc.NewServer(ggrpc.ChainUnaryInterceptor(u...), ggrpc.ChainStreamInterceptor(st...))
 	srv.registerQRDBService(gs)
 	go func() { _ = gs.Serve(lis) }()
@@ -364,7 +439,7 @@ func qrdbUnixAuthedDataServer(t *testing.T, tokens qrdbTenantTokenAuthorizer, te
 	cl, err := qrdbsdk.NewClient(tr)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cl.Close() })
-	return ctx, cl
+	return ctx, cl, sock
 }
 
 // TestServer_QRDBServiceOnUnixSocket_IsolatesAuthenticatedTenants proves two
