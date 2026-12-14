@@ -43,9 +43,9 @@ service IAMService {
   rpc UpdateUser(UpdateUserRequest) returns (User) {
       option (qrdb.v1.permission) = "users:update";
   }
-  // DeleteUser mirrors REST DELETE /api/v1/tenants/{tenant_id}/users/{user_id} and takes its tenants:delete grant, the stricter one, so no transport is wider than another.
+  // DeleteUser takes users:delete, the grant QRDBService's DeleteUser takes.
   rpc DeleteUser(DeleteUserRequest) returns (DeleteUserResponse) {
-      option (qrdb.v1.permission) = "tenants:delete";
+      option (qrdb.v1.permission) = "users:delete";
   }
   // ListUsers takes users:list, the grant QRDBService's ListUsers takes.
   rpc ListUsers(ListUsersRequest) returns (ListUsersResponse) {
