@@ -311,7 +311,6 @@ func (a *Authority) IssueClient(ctx context.Context, f ClientFixture) (*Issued, 
 	})
 }
 
-
 // WorkloadFixture describes a workload (service) credential: the mTLS
 // identity a service presents, such as an OCI registry client.
 type WorkloadFixture struct {
