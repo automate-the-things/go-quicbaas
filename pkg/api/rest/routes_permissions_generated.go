@@ -201,7 +201,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/ollama/models":                                                               {auth: RouteAuthPermission, resource: "ollama", action: "model_list"},
 	"GET /api/v1/ollama/models/{model}":                                                       {auth: RouteAuthPermission, resource: "ollama", action: "model_info"},
 	"GET /api/v1/fleet":                                                                       {auth: RouteAuthPermission, resource: "orchestrator", action: "status"},
-	"GET /api/v1/fleet/placement-actuations":                                                 {auth: RouteAuthPermission, resource: "placement", action: "read"},
+	"GET /api/v1/fleet/placement-actuations":                                                  {auth: RouteAuthPermission, resource: "placement", action: "read"},
 	"GET /api/v1/fleet/placement-consents":                                                    {auth: RouteAuthPermission, resource: "placement", action: "read"},
 	"GET /api/v1/fleet/placements":                                                            {auth: RouteAuthPermission, resource: "placement", action: "read"},
 	"GET /api/v1/fleet/placements/{name}":                                                     {auth: RouteAuthPermission, resource: "placement", action: "read"},
