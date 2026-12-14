@@ -848,7 +848,7 @@ func TestGDPRManager_ProcessDeletion_EdgeCases(t *testing.T) {
 		require.NoError(t, err)
 
 		// Request deletion
-		request, err := manager.RequestDeletion(ctx, "tenant-1", user.ID, 30040, "Test", nil, nil, 1)
+		request, err := manager.RequestDeletion(withDeletionGrant(ctx), "tenant-1", user.ID, 30040, "Test", nil, nil, 1)
 		require.NoError(t, err)
 
 		// Set grace period to past time so we can process
@@ -881,7 +881,7 @@ func TestGDPRManager_ProcessDeletion_EdgeCases(t *testing.T) {
 		require.NoError(t, err)
 
 		// Request deletion with 30 day grace period
-		request, err := manager.RequestDeletion(ctx, "tenant-1", user.ID, 30040, "Test", nil, nil, 30)
+		request, err := manager.RequestDeletion(withDeletionGrant(ctx), "tenant-1", user.ID, 30040, "Test", nil, nil, 30)
 		require.NoError(t, err)
 
 		// Try to process immediately (should fail due to grace period)
