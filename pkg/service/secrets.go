@@ -357,8 +357,23 @@ func (s *secretsService) GetSecret(ctx context.Context, req *GetSecretRequest) (
 		}
 	}
 
-	// Check if secret is disabled
-	if statusStr, ok := metadata["status"]; ok && statusStr == string(SecretStatusDisabled) {
+	// Check if secret is disabled: a disabled secret refuses every version,
+	// not only the latest one that records the disabled status.
+	disabled := metadata["status"] == string(SecretStatusDisabled)
+	if !disabled && req.Version > 0 {
+		disabled, err = s.secretDisabled(ctx, scopedID, metadata)
+	}
+	if err != nil {
+		if s.metrics != nil {
+			s.metrics.operationErrors.With("get", "status_failed").Inc()
+		}
+		return nil, &errors.QBError{
+			Code: secretLookupCode(err),
+			Op:   "secrets.GetSecret",
+			Err:  &api.OperationFailedError{Operation: "read secret status", Cause: err},
+		}
+	}
+	if disabled {
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get", "disabled").Inc()
 		}
@@ -721,9 +736,22 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 		}
 	}
 
-	// A disabled version is refused as GetSecret refuses it: its payload
-	// never leaves the service.
-	if statusStr, ok := metadata["status"]; ok && statusStr == string(SecretStatusDisabled) {
+	// A disabled secret is refused as GetSecret refuses it: no version's
+	// payload leaves the service. The secret's status is that of its latest
+	// version, so an older version written while it was enabled is refused
+	// too.
+	disabled, err := s.secretDisabled(ctx, scopedID, metadata)
+	if err != nil {
+		if s.metrics != nil {
+			s.metrics.operationErrors.With("get_version", "status_failed").Inc()
+		}
+		return nil, &errors.QBError{
+			Code: secretLookupCode(err),
+			Op:   "secrets.GetSecretVersion",
+			Err:  &api.OperationFailedError{Operation: "read secret status", Cause: err},
+		}
+	}
+	if disabled {
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_version", "disabled").Inc()
 		}
@@ -775,8 +803,26 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 	}, nil
 }
 
-// secretVersionCreatedBy returns the principal recorded as the author of one
-// version of the secret at scopedID, "" when the version records none.
+// secretDisabled reports whether the secret at scopedID is disabled. A read
+// of version N carries version N's metadata, but the secret's status is the
+// one its latest version records: UpdateSecretStatus writes a new version and
+// leaves the earlier ones as they were. metadata, the metadata of the version
+// read, answers when it is disabled itself; otherwise the latest version's
+// status is read, and an error reading it fails closed.
+func (s *secretsService) secretDisabled(ctx context.Context, scopedID string, metadata map[string]string) (bool, error) {
+	if metadata["status"] == string(SecretStatusDisabled) {
+		return true, nil
+	}
+	_, latest, err := s.secretsManager.Get(ctx, scopedID)
+	if err != nil {
+		return false, err
+	}
+	return latest["status"] == string(SecretStatusDisabled), nil
+}
+
+// secretVersionRecord returns the backend's record of one version of the
+// secret at scopedID: its author and write time. A version the backend lists
+// no record for yields a record carrying only the version number.
 func (s *secretsService) secretVersionRecord(ctx context.Context, scopedID string, version int) (*interfaces.SecretVersionMetadata, error) {
 	versions, err := s.secretsManager.ListVersions(ctx, scopedID)
 	if err != nil {
