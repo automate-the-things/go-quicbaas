@@ -712,22 +712,21 @@ func (g *GitLabBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, 
 		return err
 	}
 
+	if project.MergeTrainsEnabled {
+		return g.armMergeTrain(ctx, repo, number, method, expectedHead)
+	}
 	body := gitlabMergeBody(repo, pull, MergeSpec{
 		Method: spec.Method, CommitTitle: spec.CommitTitle, CommitMessage: spec.CommitMessage,
 	}, method, expectedHead)
 	body["auto_merge"] = true
-	req := forgeRequest{
-		method:    http.MethodPut,
-		path:      gitlabMergeRequestPath(repo, number) + "/merge",
-		operation: "ArmMerge",
-	}
-	if project.MergeTrainsEnabled {
-		return g.armMergeTrain(ctx, repo, number, method, expectedHead)
-	}
 	body["merge_when_pipeline_succeeds"] = true
 	body["should_remove_source_branch"] = false
-	req.body = body
-	err = g.do(ctx, req)
+	err = g.do(ctx, forgeRequest{
+		method:    http.MethodPut,
+		path:      gitlabMergeRequestPath(repo, number) + "/merge",
+		body:      body,
+		operation: "ArmMerge",
+	})
 	var moved *HeadMovedError
 	if errors.As(err, &moved) || forgeStatusOf(err) == http.StatusConflict {
 		return g.headMoved(ctx, g, repo, number, expectedHead)
