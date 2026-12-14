@@ -76,6 +76,10 @@ var iamRESTParityGrants = map[string]methodPermission{
 	// PUT .../users/{user_id}; a request naming roles or attributes also
 	// takes roles:assign, a lifecycle write users:enable or users:disable.
 	"/quicbaas.iam.v1.IAMService/UpdateUser": {"tenants", "create"},
+	// DELETE .../users/{user_id} (#2865); QRDBService DeleteUser and MCP
+	// quicbaas_iam_user_delete take the same grant.
+	"/quicbaas.iam.v1.IAMService/DeleteUser": {"tenants", "delete"},
+	"/qrdb.v1.QRDBService/DeleteUser":        {"tenants", "delete"},
 }
 
 func TestIAMRESTParityGRPCResourceAndAction(t *testing.T) {

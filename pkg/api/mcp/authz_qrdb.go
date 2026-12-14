@@ -769,7 +769,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_user_get":         {"users", "read"},
 	"quicbaas_iam_user_list":        {"users", "list"},
 	"quicbaas_iam_user_update":      {"users", "update"},
-	"quicbaas_iam_user_delete":      {"users", "delete"},
+	// User delete takes tenants:delete, its REST route's grant, as gRPC
+	// IAMService and QRDBService DeleteUser do (#2865).
+	"quicbaas_iam_user_delete":      {"tenants", "delete"},
 	"quicbaas_iam_user_assign_role": {"roles", "assign"},
 	"quicbaas_iam_user_revoke_role": {"roles", "unassign"},
 
@@ -807,7 +809,11 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_app_get":           {"tenants", "read"},
 	"quicbaas_iam_app_list":          {"tenants", "list"},
 	"quicbaas_iam_app_update":        {"tenants", "update"},
-	"quicbaas_iam_app_rotate_secret": {"tenants", "update"},
+	// Rotating a client secret takes tenants:create, its REST route's grant
+	// (POST .../apps/{client_id}/rotate-secret), as gRPC RotateAppSecret does
+	// (#2865). tenants:create is cross-tenant: only the system tenant's Admin
+	// holds it in effect, while a tenant Admin holds tenants:update.
+	"quicbaas_iam_app_rotate_secret": {"tenants", "create"},
 	"quicbaas_iam_app_delete":        {"tenants", "delete"},
 
 	// Federation provider and account-link, gdpr and policy tools. By owner
