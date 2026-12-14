@@ -561,6 +561,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_fleet_placement_withdraw":       {"placement", "manage"},
 	"quicbaas_fleet_placement_drift":          {"placement", "read"},
 	"quicbaas_fleet_placement_consent_list":   {"placement", "read"},
+	"quicbaas_fleet_placement_actuation_list": {"placement", "read"},
 	"quicbaas_fleet_placement_consent_answer": {"placement", "consent"},
 
 	// PEP access checks -> permissions:resolve, matching the REST rules for
