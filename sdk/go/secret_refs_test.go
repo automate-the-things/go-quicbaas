@@ -62,6 +62,48 @@ func TestSecretResolverRegistry_KMSReadsStoredBytes(t *testing.T) {
 	}
 }
 
+// TestSecretResolverRegistry_KMSWipesIntermediateCopy checks that the copy
+// the SDK takes of a borrowed payload is zeroed once the SecretValue holds
+// its own copy, so Clear leaves no plaintext behind.
+func TestSecretResolverRegistry_KMSWipesIntermediateCopy(t *testing.T) {
+	var bufs [][]byte
+	orig := newSecretRefBuf
+	newSecretRefBuf = func(n int) []byte {
+		b := orig(n)
+		bufs = append(bufs, b)
+		return b
+	}
+	t.Cleanup(func() { newSecretRefBuf = orig })
+
+	stub := &secretRefStubClient{stored: map[string][]byte{"app/db/password": []byte("s3cret")}}
+	reg := NewSecretResolverRegistry(stub)
+	v, err := reg.Resolve(context.Background(), "kms://app/db/password")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(bufs) != 1 {
+		t.Errorf("buffers allocated = %d, want 1", len(bufs))
+	}
+	for i, b := range bufs {
+		if len(b) != 6 {
+			t.Errorf("buffer %d length = %d, want 6", i, len(b))
+		}
+		for _, c := range b {
+			if c != 0 {
+				t.Errorf("buffer %d = %q, want all zero bytes", i, b)
+				break
+			}
+		}
+	}
+	if got := v.String(); got != "s3cret" {
+		t.Errorf("value = %q, want %q", got, "s3cret")
+	}
+	if got := string(stub.stored["app/db/password"]); got != "s3cret" {
+		t.Errorf("stored payload = %q, want %q", got, "s3cret")
+	}
+	v.Clear()
+}
+
 func TestSecretResolverRegistry_KMSEnsure(t *testing.T) {
 	stub := &secretRefStubClient{ensured: []byte("ZW5zdXJlZA==")}
 	reg := NewSecretResolverRegistry(stub)

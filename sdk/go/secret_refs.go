@@ -60,11 +60,15 @@ var (
 	_ cfgsecrets.SecretsEnsurer = sdkSecretsAdapter{}
 )
 
+// newSecretRefBuf allocates the adapter's copy of a borrowed payload; tests replace it to observe the copy.
+var newSecretRefBuf = func(n int) []byte { return make([]byte, n) }
+
 // GetSecret returns a copy of the whole payload stored at secretID.
 func (a sdkSecretsAdapter) GetSecret(ctx context.Context, secretID string) ([]byte, error) {
 	var out []byte
 	err := a.c.GetWithBytes(ctx, secretID, "", func(b []byte) error {
-		out = append([]byte(nil), b...)
+		out = newSecretRefBuf(len(b))
+		copy(out, b)
 		return nil
 	})
 	if err != nil {
