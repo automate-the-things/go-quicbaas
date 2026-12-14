@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -70,6 +71,11 @@ type fleetPlacementConsentClient interface {
 	AnswerFleetPlacementConsent(ctx context.Context, req *orchestratorSDK.AnswerFleetPlacementConsentRequest) (*orchestratorSDK.FleetPlacementConsentRequest, error)
 }
 
+// fleetPlacementActuationClient is the read of the actuator's ledger.
+type fleetPlacementActuationClient interface {
+	ListFleetPlacementActuations(ctx context.Context, req *orchestratorSDK.ListFleetPlacementActuationsRequest) (*orchestratorSDK.ListFleetPlacementActuationsResponse, error)
+}
+
 func newFleetPlacementCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "placement",
@@ -87,7 +93,9 @@ Examples:
   quicbaas fleet placement withdraw agents
   quicbaas fleet placement consent list --state pending
   quicbaas fleet placement consent answer CONSENT_ID --grant --reason "maintenance window"
-  quicbaas fleet placement consent answer CONSENT_ID --refuse`,
+  quicbaas fleet placement consent answer CONSENT_ID --refuse
+  quicbaas fleet placement actuations
+  quicbaas fleet placement actuations agents --output json`,
 	}
 	declare := &cobra.Command{
 		Use:   "declare NAME",
@@ -112,6 +120,12 @@ Examples:
 		named("withdraw", "Withdraw a placement spec", runFleetPlacementWithdraw),
 		named("drift", "Report a spec's role work against the hosts it admits", runFleetPlacementDrift),
 		newFleetPlacementConsentCommand(),
+		&cobra.Command{
+			Use:   "actuations [SPEC]",
+			Short: "List the actuator's ledger: each move ordered, refused or failed",
+			Args:  cobra.MaximumNArgs(1),
+			RunE:  runFleetPlacementActuations,
+		},
 	)
 	return cmd
 }
@@ -194,6 +208,31 @@ func runFleetPlacementConsentAnswer(_ *cobra.Command, args []string) error {
 			TenantID: globalTenantID, ID: args[0], State: state, Reason: placementConsentReason,
 		})
 	})
+}
+
+// runFleetPlacementActuations lists the actuation ledger, of one spec when
+// SPEC is given.
+func runFleetPlacementActuations(_ *cobra.Command, args []string) error {
+	spec := ""
+	if len(args) == 1 {
+		spec = args[0]
+	}
+	client, err := orchestratorClientFactory()
+	if err != nil {
+		return formatError(err)
+	}
+	defer client.Close()
+	actuations, ok := client.(fleetPlacementActuationClient)
+	if !ok {
+		return formatError(errors.New(errors.ErrConfiguration, "fleet placement actuations", "the orchestrator client has no fleet placement actuation verbs"))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+	out, err := actuations.ListFleetPlacementActuations(ctx, &orchestratorSDK.ListFleetPlacementActuationsRequest{TenantID: globalTenantID, Spec: spec})
+	if err != nil {
+		return formatError(err)
+	}
+	return formatFleetPlacement(out, fleetOutputFmt, os.Stdout)
 }
 
 // withFleetPlacement opens the orchestrator client and runs fn on its
@@ -369,6 +408,11 @@ func formatFleetPlacement(v interface{}, format string, w io.Writer) error {
 		consentRow(out)
 		if out.Reason != "" {
 			fmt.Fprintf(tw, "\nReason:\t%s\n", out.Reason)
+		}
+	case *orchestratorSDK.ListFleetPlacementActuationsResponse:
+		fmt.Fprint(tw, "ID\tOUTCOME\tSPEC\tGENERATION\tROLE\tWORK\tFROM\tTO\tORDERED\tDETAIL\n")
+		for _, a := range out.Actuations {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n", a.ID, a.Outcome, a.SpecName, a.SpecGeneration, a.Role, a.WorkID, a.FromHost, a.ToHost, a.OrderedAt.UTC().Format(time.RFC3339), a.Detail)
 		}
 	default:
 		return errors.New(errors.ErrInternal, "fleet placement", fmt.Sprintf("no table for %T", v))
