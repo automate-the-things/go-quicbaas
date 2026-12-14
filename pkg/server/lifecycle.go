@@ -2045,6 +2045,12 @@ func (s *Server) startService() error {
 		s.qrdbClient = newNodeBackedShardedClient(node)
 		s.logger.Info("qrdb ShardedClient backed by real qrdb engine node")
 
+		// Cluster members trust each other's platform CA as a client CA:
+		// publish this node's bundle for the other members' listeners.
+		if s.isClusterMode() {
+			go s.runClusterClientCAPublisher()
+		}
+
 		// Populate s.ceremonyServices from the node's services so that the
 		// gRPC barrier/ceremony adapters and REST /api/v1/init/* routes can
 		// resolve the barrier and ceremony service without re-building the
@@ -2194,9 +2200,24 @@ func (s *Server) startService() error {
 	// at which point AttestContainer stops returning the typed
 	// not-configured error. This mirrors the DANE publisher seam above.
 	builder = builder.WithAttestationTrustAnchors(s.opts.attestationTrustAnchors)
+	builder = builder.WithAttestationVerifier(s.opts.attestationVerifier)
+	if s.opts.attestationVerifier != nil {
+		s.logger.Info("Attestation verifier attached to service builder: the Verifier verbs delegate to it")
+	}
 	if s.opts.containerAttestor != nil {
 		builder = builder.WithContainerAttestor(s.opts.containerAttestor)
 		s.logger.Info("Container attestor attached to service builder")
+	}
+	servicePlane, err := s.composedServicePlaneRuntime()
+	if err != nil {
+		return fmt.Errorf("service plane: %w", err)
+	}
+	if servicePlane != nil {
+		resolve := s.servicePlaneResolver(*servicePlane)
+		builder = builder.WithServicePlane(resolve)
+		// Abandoned claims (a crash mid-verb, a lost settlement) are
+		// settled halted, so their owners can act on them again.
+		s.startServicePlaneRecovery(resolve)
 	}
 	if s.opts.measuredLaunch != nil {
 		builder = builder.WithMeasuredLaunch(*s.opts.measuredLaunch)
@@ -2383,6 +2404,7 @@ func (s *Server) startService() error {
 	if err := s.attachPromptService(svc); err != nil {
 		return err
 	}
+	s.attachPolicyDocumentService(svc)
 
 	// Tenant barrier lifecycle is owned by the qrdb node's TenantServicer.
 	// When the qrdb node is initialized (initStandaloneQRDBNode/initClusteredQRDBNode),
@@ -2561,12 +2583,6 @@ func (s *Server) startGRPCServer() error {
 		kmsServer := grpcapi.NewKMSServerWithService(kmsMgr, kmsSvc, s.logger)
 		pb.RegisterKeyManagementServer(grpcServer, kmsServer)
 		s.logger.Info("Registered KMS gRPC service with service layer support")
-
-		if kmsSvc != nil {
-			dekServer := grpcapi.NewDEKServer(kmsSvc, s.logger)
-			pb.RegisterDEKManagementServer(grpcServer, dekServer)
-			s.logger.Info("Registered DEKManagement gRPC service")
-		}
 	}
 
 	// Register Secrets service (if enabled)
@@ -2710,6 +2726,9 @@ func (s *Server) startGRPCServer() error {
 	// Register Ollama service (no-op when rag build tag is not set)
 	s.registerOllamaService(grpcServer)
 
+	// Register RAG service (no-op when rag build tag is not set)
+	s.registerRAGService(grpcServer)
+
 	// Register CertificateService (CA) gRPC handlers. They live on the same
 	// *grpcapi.Server that backs QuicBaaS and delegate to service.Certificate()
 	// which composes the xkms TrustedCA, keeping the gRPC certificate surface
@@ -2723,6 +2742,7 @@ func (s *Server) startGRPCServer() error {
 	s.registerTrustService(grpcServer, quicbaasService)
 	s.registerAttestationService(grpcServer, quicbaasService)
 	s.registerRegistryService(grpcServer)
+	s.registerServicesService(grpcServer)
 
 	// Register the FIDO2 (WebAuthn ceremony) and PIV gRPC services. The
 	// handlers delegate to the tenant-scoped FIDO2() and backend-scoped

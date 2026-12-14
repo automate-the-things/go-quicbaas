@@ -130,6 +130,11 @@ type QuicBaaS interface {
 	// configured; a store that cannot be reached is reported per call.
 	Registry() RegistryService
 
+	// Services returns the service plane: signed service manifests and the
+	// seven lifecycle verbs. It is always non-nil; a node with no
+	// ServicePlaneRuntime answers ErrServicePlaneNotConfigured per call.
+	Services() ServicesService
+
 	// PIV returns the backend-scoped PIV composition service surfaced
 	// under Security().Auth().PIV(). Always configured: every verb
 	// delegates to the composed go-xkms service, whose typed errors
@@ -1773,6 +1778,10 @@ type ServiceBuilder interface {
 	// returns a typed not-configured error.
 	WithContainerAttestor(attestor ContainerAttestor) ServiceBuilder
 
+	// WithServicePlane sets the resolver of the node's service plane. When
+	// unset, every Services() verb answers ErrServicePlaneNotConfigured.
+	WithServicePlane(resolve ServicePlaneResolver) ServiceBuilder
+
 	// WithMeasuredLaunch fills the container attestor seam with the
 	// measured-launch runtime (NewMeasuredLaunchRuntime) over the
 	// Verifier's own store, extending through the host's HostTPM. It and
@@ -1783,6 +1792,10 @@ type ServiceBuilder interface {
 	// attestation verification is anchored against. When unset, only the
 	// per-request anchors supplied in the verify options apply.
 	WithAttestationTrustAnchors(anchors []*x509.Certificate) ServiceBuilder
+
+	// WithAttestationVerifier sets the Verifier the attestation service's
+	// Verifier verbs delegate to. When nil, the in-tree appraisal answers.
+	WithAttestationVerifier(v AttestationVerifier) ServiceBuilder
 
 	// WithACMEService sets the composed ACME (RFC 8555) servicer that backs
 	// Security().ACME(). The servicer is built in pkg/server where the CA,
@@ -1862,8 +1875,10 @@ type serviceBuilder struct {
 	caService                 interface{}
 	danePublisher             DANEPublisher
 	containerAttestor         ContainerAttestor
+	servicePlane              ServicePlaneResolver
 	measuredLaunch            *MeasuredLaunchConfig
 	attestationTrustAnchors   []*x509.Certificate
+	attestationVerifier       AttestationVerifier
 	acmeService               ACMEServicer
 	catalogManager            catalog.CatalogManager
 	backendManager            catalog.BackendManager
@@ -1967,6 +1982,11 @@ func (b *serviceBuilder) WithDANEPublisher(publisher DANEPublisher) ServiceBuild
 	return b
 }
 
+func (b *serviceBuilder) WithServicePlane(resolve ServicePlaneResolver) ServiceBuilder {
+	b.servicePlane = resolve
+	return b
+}
+
 func (b *serviceBuilder) WithContainerAttestor(attestor ContainerAttestor) ServiceBuilder {
 	b.containerAttestor = attestor
 	return b
@@ -1979,6 +1999,11 @@ func (b *serviceBuilder) WithMeasuredLaunch(cfg MeasuredLaunchConfig) ServiceBui
 
 func (b *serviceBuilder) WithAttestationTrustAnchors(anchors []*x509.Certificate) ServiceBuilder {
 	b.attestationTrustAnchors = anchors
+	return b
+}
+
+func (b *serviceBuilder) WithAttestationVerifier(v AttestationVerifier) ServiceBuilder {
+	b.attestationVerifier = v
 	return b
 }
 
