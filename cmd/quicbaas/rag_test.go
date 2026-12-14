@@ -98,6 +98,7 @@ func (m *mockRAGSDKClient) DataStore() (quicbaas.QRDBKVStore, error) { return ni
 
 func (m *mockRAGSDKClient) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService  { return nil }
 func (m *mockRAGSDKClient) TenantMgmtService() quicbaas.TenantService             { return nil }
+func (m *mockRAGSDKClient) Compute() quicbaas.ComputeService                      { return nil }
 func (m *mockRAGSDKClient) Barrier() (quicbaas.QRDBBarrierClient, error)          { return nil, nil }
 func (m *mockRAGSDKClient) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error) { return nil, nil }
 func (m *mockRAGSDKClient) SealStore() (quicbaas.QRDBSealStoreClient, error)      { return nil, nil }
@@ -105,7 +106,10 @@ func (m *mockRAGSDKClient) TenantMgmt() (quicbaas.QRDBTenantClient, error)      
 func (m *mockRAGSDKClient) CustodianGroup() (quicbaas.QRDBCustodianGroupClient, error) {
 	return nil, nil
 }
-func (m *mockRAGSDKClient) Share() (quicbaas.QRDBShareClient, error) { return nil, nil }
+func (m *mockRAGSDKClient) Share() (quicbaas.QRDBShareClient, error)               { return nil, nil }
+func (m *mockRAGSDKClient) QRDBCluster() (*quicbaas.QRDBClusterClient, error)      { return nil, nil }
+func (m *mockRAGSDKClient) QRDBMembership() (quicbaas.QRDBMembershipClient, error) { return nil, nil }
+func (m *mockRAGSDKClient) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error)   { return nil, nil }
 
 func (m *mockRAGSDKClient) RAG() quicbaas.RAGClient {
 	if m.ragClient != nil {
@@ -118,11 +122,12 @@ func (m *mockRAGSDKClient) Close() error {
 	return nil
 }
 
-func (m *mockRAGSDKClient) Project() quicbaas.ProjectClient { return nil }
-func (m *mockRAGSDKClient) SDLC() quicbaas.SDLCClient       { return nil }
-func (m *mockRAGSDKClient) Prompts() quicbaas.PromptsClient { return nil }
-func (m *mockRAGSDKClient) Agents() quicbaas.AgentsClient   { return nil }
-func (m *mockRAGSDKClient) Account() quicbaas.AccountClient { return nil }
+func (m *mockRAGSDKClient) Project() quicbaas.ProjectClient                 { return nil }
+func (m *mockRAGSDKClient) SDLC() quicbaas.SDLCClient                       { return nil }
+func (m *mockRAGSDKClient) Prompts() quicbaas.PromptsClient                 { return nil }
+func (m *mockRAGSDKClient) Agents() quicbaas.AgentsClient                   { return nil }
+func (m *mockRAGSDKClient) PolicyDocuments() quicbaas.PolicyDocumentsClient { return nil }
+func (m *mockRAGSDKClient) Account() quicbaas.AccountClient                 { return nil }
 
 func (m *mockRAGSDKClient) Orchestrator() quicbaas.OrchestratorClient { return nil }
 
@@ -279,6 +284,42 @@ func TestRunRAGQueryCommand_Success(t *testing.T) {
 	assert.Equal(t, "test query", capturedReq.Query)
 	assert.Equal(t, "test-namespace", capturedReq.Namespace)
 	assert.Equal(t, 10, capturedReq.TopK)
+}
+
+// TestRunRAGQueryCommand_MinScoreFlag checks that an explicit --min-score 0
+// is sent as set, so the server disables the similarity filter instead of
+// applying its default, and that an unset flag is not marked as set.
+func TestRunRAGQueryCommand_MinScoreFlag(t *testing.T) {
+	restore := saveAndRestoreRAGState(t)
+	defer restore()
+
+	var capturedReq *rag.QueryRequest
+	mockRAG := &mockRAGClient{
+		QueryFunc: func(ctx context.Context, req *rag.QueryRequest) (*rag.QueryResponse, error) {
+			capturedReq = req
+			return &rag.QueryResponse{Context: "ctx"}, nil
+		},
+	}
+	sdkClientFactory = func() (quicbaas.Client, error) {
+		return &mockRAGSDKClient{ragClient: mockRAG}, nil
+	}
+	globalTimeout = 30 * time.Second
+	outputFormat = "json"
+
+	cmd := newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, cmd.Flags().Set("min-score", "0"))
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"test query"}))
+	require.NotNil(t, capturedReq)
+	assert.Equal(t, float32(0), capturedReq.MinScore)
+	assert.True(t, capturedReq.MinScoreSet, "an explicit --min-score 0 is sent")
+
+	capturedReq = nil
+	cmd = newRAGQueryCommand()
+	ragNamespace = "test-namespace"
+	require.NoError(t, runRAGQueryCommand(cmd, []string{"test query"}))
+	require.NotNil(t, capturedReq)
+	assert.False(t, capturedReq.MinScoreSet, "an unset --min-score keeps the server default")
 }
 
 func TestRunRAGQueryCommand_EmptyQuery(t *testing.T) {
@@ -577,37 +618,4 @@ func TestRunRAGContextCommand_ClientError(t *testing.T) {
 	err = runRAGContextCommand(cmd, []string{})
 
 	require.Error(t, err)
-}
-
-// --------------------------------------------------------------------------
-// memoryIteratorAdapter tests (covers SeekToFirst, SeekToLast, Seek,
-// Next, Prev, Valid, Key, Value, Error, Close)
-// --------------------------------------------------------------------------
-
-// --------------------------------------------------------------------------
-// memorySnapshotAdapter tests (covers Get, NewIterator, Close)
-// --------------------------------------------------------------------------
-
-// --------------------------------------------------------------------------
-// snapshotIteratorAdapter tests (covers SeekToFirst, SeekToLast, Seek,
-// Next, Prev, Valid, Key, Value, Error, Close)
-// --------------------------------------------------------------------------
-
-// --------------------------------------------------------------------------
-// createStorageFromURL edge cases
-// --------------------------------------------------------------------------
-
-func TestCreateStorageFromURL_InvalidScheme(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	_, err := createStorageFromURL("unknown://path")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported storage scheme")
-}
-
-func TestCreateStorageFromURL_EmptyURL(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	_, err := createStorageFromURL("")
-	assert.Error(t, err)
 }

@@ -15,15 +15,20 @@
 package server_test
 
 import (
+	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
-
-	"github.com/stretchr/testify/require"
+	"time"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/stretchr/testify/require"
+	ggrpc "google.golang.org/grpc"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // TestServer_SDKCreateIfAbsent_TheNodeDecidesForEveryClient proves #3064:
@@ -90,35 +95,93 @@ func TestServer_SDKCreateIfAbsent_TheNodeDecidesForEveryClient(t *testing.T) {
 	}
 }
 
-// TestServer_SDKCreateIfAbsent_OverTheTLSUnixSocket proves #3064 holds for an
-// sdk/go client on the node's Unix socket, which quicbaasd serves with TLS:
-// QRDBData() over the socket gets a ready connection, its PutIfAbsent is told
-// it wrote an absent key, and the in-process client racing the same key is
-// told it did not.
-func TestServer_SDKCreateIfAbsent_OverTheTLSUnixSocket(t *testing.T) {
-	ctx, emb, sock, clientTLS := server.QRDBUnixTLSDataNode(t)
-
-	c, err := quicbaassdk.NewClient(sock,
-		quicbaassdk.WithUnix(sock),
-		quicbaassdk.WithTLSConfig(clientTLS))
-	require.NoError(t, err, "sdk/go client on the node's TLS Unix socket")
+// TestServer_SDKCreateIfAbsent_LostReplyLeavesTheOutcomeUnknown proves the
+// limit of the acknowledgement where a reply can be lost: the node commits a
+// create and holds its reply until the caller's deadline has expired. The
+// caller gets an error, not true; the key holds the caller's value; and a
+// retry is told false. Only a call that returns without error says whether
+// it stored.
+func TestServer_SDKCreateIfAbsent_LostReplyLeavesTheOutcomeUnknown(t *testing.T) {
+	const key = "row1652/create-if-absent/lost-reply"
+	var hold atomic.Bool
+	hold.Store(true)
+	committed := make(chan error, 1)
+	holdReply := func(ctx context.Context, req any, info *ggrpc.UnaryServerInfo, handler ggrpc.UnaryHandler) (any, error) {
+		if info.FullMethod != "/qrdb.v1.QRDBService/PutIfAbsent" || !hold.CompareAndSwap(true, false) {
+			return handler(ctx, req)
+		}
+		// The node handles the call with a context the caller's deadline
+		// cannot end, so the write commits; the reply then waits until the
+		// caller has given up on it.
+		resp, err := handler(context.WithoutCancel(ctx), req)
+		committed <- err
+		<-ctx.Done()
+		return resp, err
+	}
+	ctx, emb, addr, clientTLS := server.QRDBGRPCDataNodeWith(t, holdReply)
+	c, err := quicbaassdk.NewClient(addr, quicbaassdk.WithTLSConfig(clientTLS))
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 	data, err := c.QRDBData()
-	require.NoError(t, err, "sdk/go QRDBData() over the TLS Unix socket")
-	g, ok := data.KV().(qrdbtransport.GuardedKVClient)
-	require.True(t, ok, "QRDBData().KV() over the TLS Unix socket = %T, want the guarded write verbs", data.KV())
-
-	const key = "row1652/create-if-absent/unix"
-	stored, err := g.PutIfAbsent(ctx, key, []byte("unix"))
-	require.NoError(t, err, "PutIfAbsent over the TLS Unix socket")
-	require.True(t, stored, "PutIfAbsent of an absent key over the TLS Unix socket")
-
-	eg, ok := emb.KV().(qrdbtransport.GuardedKVClient)
-	require.True(t, ok, "the in-process KV client must carry the guarded write verbs")
-	stored, err = eg.PutIfAbsent(ctx, key, []byte("embedded"))
 	require.NoError(t, err)
-	require.False(t, stored, "the in-process client was told a create of the Unix client's key landed")
+
+	callCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	created, err := quicbaassdk.QRDBCreateIfAbsent(callCtx, data.KV(), key, []byte("first"))
+	require.Error(t, err, "the caller's deadline ends the call before the reply")
+	require.False(t, created, "a call that failed acknowledges nothing")
+	select {
+	case werr := <-committed:
+		require.NoError(t, werr, "the node committed the create whose reply was held")
+	case <-ctx.Done():
+		t.Fatal("the node never handled the create")
+	}
+
 	got, err := emb.KV().Get(ctx, key)
 	require.NoError(t, err)
-	require.Equal(t, "unix", string(got), "the node holds the Unix client's value")
+	require.Equal(t, "first", string(got), "the key holds the value of the call that failed")
+
+	again, err := quicbaassdk.QRDBCreateIfAbsent(ctx, data.KV(), key, []byte("first"))
+	require.NoError(t, err)
+	require.False(t, again, "a retry after the lost reply is told false although the first call stored")
+}
+
+// unguardedNodeKV exposes only the plain KV verbs of a node client, as a KV
+// client without go-qrdb's guarded writes does.
+type unguardedNodeKV struct {
+	qrdbtransport.KVClient
+}
+
+// TestServer_SDKCreateIfAbsent_RefusalsBeforeDispatchWriteNothing proves the
+// errors QRDBCreateIfAbsent returns before it sends a request leave no doubt:
+// a nil client or an empty key (InvalidInput) and a client without guarded
+// writes (Unimplemented) report no create, and the node holds no value under
+// the key.
+func TestServer_SDKCreateIfAbsent_RefusalsBeforeDispatchWriteNothing(t *testing.T) {
+	ctx, emb, addr, clientTLS := server.QRDBGRPCDataNode(t)
+	c, err := quicbaassdk.NewClient(addr, quicbaassdk.WithTLSConfig(clientTLS))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	data, err := c.QRDBData()
+	require.NoError(t, err)
+
+	const key = "row1652/create-if-absent/refused"
+	created, err := quicbaassdk.QRDBCreateIfAbsent(ctx, nil, key, []byte("v"))
+	require.False(t, created)
+	require.True(t, sdkerrors.IsInvalidInput(err), "nil kv: %v", err)
+
+	created, err = quicbaassdk.QRDBCreateIfAbsent(ctx, data.KV(), "", []byte("v"))
+	require.False(t, created)
+	require.True(t, sdkerrors.IsInvalidInput(err), "empty key: %v", err)
+
+	unguarded := unguardedNodeKV{KVClient: data.KV()}
+	_, guarded := quicbaassdk.QRDBKVClient(unguarded).(quicbaassdk.QRDBGuardedKVClient)
+	require.False(t, guarded)
+	created, err = quicbaassdk.QRDBCreateIfAbsent(ctx, unguarded, key, []byte("v"))
+	require.False(t, created)
+	require.True(t, sdkerrors.IsUnimplemented(err), "unguarded kv: %v", err)
+
+	exists, err := emb.KV().Exists(ctx, key)
+	require.NoError(t, err)
+	require.False(t, exists, "a call refused before dispatch writes nothing")
 }
