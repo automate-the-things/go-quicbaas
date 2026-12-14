@@ -14,6 +14,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/signal"
@@ -3068,7 +3069,7 @@ func TestRunDaemon_ServerStartErrorReleasesTheEmbeddedNode(t *testing.T) {
 // reinstated, this test kills the test binary instead of passing, which is
 // exactly the signal a reviewer needs.
 func TestSecureSubsystem_DoesNotInstallProcessKillingSignalHandler(t *testing.T) {
-	sec, err := secure.NewSecret([]byte("held across a SIGTERM"))
+	sec, err := secure.NewSecret(context.Background(), []byte("held across a SIGTERM"))
 	require.NoError(t, err)
 	t.Cleanup(sec.Destroy)
 

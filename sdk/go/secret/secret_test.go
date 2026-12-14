@@ -59,7 +59,7 @@ func TestStrategyConstants_AreTheGoQRDBValues(t *testing.T) {
 // reference and strategy it was given.
 func TestNewSecretValue_SealsAndKeepsMetadata(t *testing.T) {
 	plaintext := []byte("db-password")
-	value, err := secret.NewSecretValue("credential://db-password", plaintext, secret.StrategyCredential)
+	value, err := secret.NewSecretValue(ctx, "credential://db-password", plaintext, secret.StrategyCredential)
 	if err != nil {
 		t.Fatalf("NewSecretValue: %v", err)
 	}
@@ -79,15 +79,15 @@ func TestNewSecretValue_SealsAndKeepsMetadata(t *testing.T) {
 // TestNewSecretValue_EmptyValueHoldsNothing proves an empty plaintext yields a
 // value whose accessor reports empty, and that Clear leaves nothing behind.
 func TestNewSecretValue_EmptyValueHoldsNothing(t *testing.T) {
-	value, err := secret.NewSecretValue("literal://", nil, secret.StrategyLiteral)
+	value, err := secret.NewSecretValue(ctx, "literal://", nil, secret.StrategyLiteral)
 	if err != nil {
-		t.Fatalf("NewSecretValue(empty): %v", err)
+		t.Fatalf("NewSecretValue(ctx, empty): %v", err)
 	}
 	if len(value.Bytes()) != 0 {
 		t.Fatal("an empty value must report empty")
 	}
 
-	sealed, err := secret.NewSecretValue("literal://x", []byte("x"), secret.StrategyLiteral)
+	sealed, err := secret.NewSecretValue(ctx, "literal://x", []byte("x"), secret.StrategyLiteral)
 	if err != nil {
 		t.Fatalf("NewSecretValue: %v", err)
 	}
