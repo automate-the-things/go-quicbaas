@@ -228,6 +228,10 @@ func (m *manager) Put(ctx context.Context, entry *CatalogEntry) error {
 		return err
 	}
 
+	// Serialize with Update so a replacement cannot land between Update's
+	// read and its write and then be overwritten by the stale entry.
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.storage.PutEntry(ctx, entry)
 }
 
@@ -252,6 +256,9 @@ func (m *manager) Delete(ctx context.Context, key string) error {
 		return NewKeyEmptyError()
 	}
 
+	// Serialize with Update so an in-flight Update cannot restore the entry.
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.storage.DeleteEntry(ctx, key)
 }
 
@@ -557,6 +564,9 @@ func (m *manager) ListByPrefix(ctx context.Context, prefix string, opts *ListOpt
 	})
 	if err != nil {
 		return nil, err
+	}
+	if result.HasMore && len(result.Keys) > 0 {
+		result.NextCursor = result.Keys[len(result.Keys)-1]
 	}
 
 	if result.HasMore && len(result.Keys) > 0 {
