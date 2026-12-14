@@ -79,8 +79,9 @@ func TestGRPC_RequestDeletionNeverSelectsImmediateErasure(t *testing.T) {
 	})
 }
 
-// A deletion request filed for another user takes the permission DeleteUser
-// takes; erasing one's own account needs nothing more than the request.
+// A deletion request filed for another user takes tenants:delete (not
+// users:delete, which DeleteUser takes: an erasure removes every category of
+// the account's data); erasing one's own account needs nothing more.
 func TestIAMServer_RequestDeletion_OtherUserNeedsDeletePermission(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)

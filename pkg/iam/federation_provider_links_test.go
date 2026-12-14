@@ -584,6 +584,49 @@ func TestDeleteProvider_ProviderThatCanGainLinksTakesRolesAssign(t *testing.T) {
 	})
 }
 
+// TestDeleteProvider_GrantDecidedBeforeMarker pins that a provider able to
+// gain links has roles:assign decided before the deletion marker is set: a
+// caller without the grant never marks the provider, so it cannot block the
+// provider's link writes and logins, and the provider's stored record is not
+// written at all.
+func TestDeleteProvider_GrantDecidedBeforeMarker(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		allowLinking, autoProvision bool
+	}{
+		{name: "linking allowed", allowLinking: true},
+		{name: "auto-provisioning", autoProvision: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			providers := NewMemoryProviderStorage()
+			manager := newIncarnationTestManager(t, providers, NewMemoryFederationStorage(), time.Now())
+			ctx := context.Background()
+			provider := linksTestProvider("tenant1", "prov-1")
+			provider.AllowLinking, provider.AutoProvision = tc.allowLinking, tc.autoProvision
+			require.NoError(t, providers.CreateProvider(ctx, provider))
+			before, err := providers.GetProvider(ctx, "tenant1", "prov-1")
+			require.NoError(t, err)
+
+			var markedAtDecision []bool
+			decide := func(ctx context.Context, _, _ string) error {
+				stored, err := providers.GetProvider(ctx, "tenant1", "prov-1")
+				require.NoError(t, err)
+				markedAtDecision = append(markedAtDecision, stored.DeletePending)
+				return errors.New("denied")
+			}
+			err = manager.DeleteProvider(WithCallerGrantDecider(ctx, decide), "tenant1", "prov-1")
+			var grantErr *ProviderDeleteGrantError
+			require.ErrorAs(t, err, &grantErr)
+			assert.Equal(t, []bool{false}, markedAtDecision, "the grant is decided before the marker")
+
+			after, err := providers.GetProvider(ctx, "tenant1", "prov-1")
+			require.NoError(t, err)
+			assert.False(t, after.DeletePending)
+			assert.Equal(t, before, after, "a refused delete does not write the provider")
+		})
+	}
+}
+
 // TestDeleteProvider_GrantingDeciderHoldsRolesAssign pins that a context
 // whose bound decider grants roles:assign deletes a linked provider.
 func TestDeleteProvider_GrantingDeciderHoldsRolesAssign(t *testing.T) {

@@ -578,8 +578,9 @@ func (a *deleteGrantAuthorizer) made() []string {
 	return append([]string(nil), a.asked...)
 }
 
-// A deletion request filed for another user takes the permission DeleteUser
-// takes (tenants:delete); a request for one's own account needs no more.
+// A deletion request filed for another user takes tenants:delete (not
+// users:delete, which DeleteUser takes), decided in the request's tenant by
+// the GDPR manager; a request for one's own account needs no more.
 func TestRequestDeletion_OtherUserNeedsDeletePermission(t *testing.T) {
 	userParams := map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser}
 	body := map[string]interface{}{"reason": "user request"}

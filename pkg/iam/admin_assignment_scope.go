@@ -96,8 +96,9 @@ func (m *AdminManager) CreateAssignmentForCaller(ctx context.Context, opts Creat
 }
 
 // GetAssignmentForCaller returns an assignment on behalf of the caller bound
-// to ctx. A non-system caller sees only an assignment that applies to its
-// tenant; any other is reported as ErrAdminAssignmentNotFound.
+// to ctx. A non-system caller sees only an assignment wholly in its tenant,
+// the same reach as Update and Delete; any other, one shared with another
+// tenant included, is reported as ErrAdminAssignmentNotFound.
 func (m *AdminManager) GetAssignmentForCaller(ctx context.Context, id string) (*AdminAssignment, error) {
 	tenant, system, err := assignmentCaller(ctx)
 	if err != nil {
@@ -107,7 +108,7 @@ func (m *AdminManager) GetAssignmentForCaller(ctx context.Context, id string) (*
 	if err != nil {
 		return nil, err
 	}
-	if !system && !assignmentMatchesTenant(assignment, tenant) {
+	if !system && !assignmentWithinTenant(assignment, tenant) {
 		return nil, ErrAdminAssignmentNotFound
 	}
 	return assignment, nil

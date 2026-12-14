@@ -58,3 +58,20 @@ func RequireCallerGrant(ctx context.Context, resource, action string) error {
 	}
 	return decide(ctx, resource, action)
 }
+
+// withCallerGrantDecided returns ctx with resource:action recorded as already
+// granted to the caller, so a later RequireCallerGrant for it in the same
+// operation does not ask the decider again. Every other permission is still
+// decided by the decider bound in ctx, failing closed when none is bound.
+func withCallerGrantDecided(ctx context.Context, resource, action string) context.Context {
+	decide, _ := ctx.Value(callerGrantDeciderKey{}).(CallerGrantDecider)
+	return context.WithValue(ctx, callerGrantDeciderKey{}, CallerGrantDecider(func(ctx context.Context, r, a string) error {
+		if r == resource && a == action {
+			return nil
+		}
+		if decide == nil {
+			return &CallerGrantUndecidableError{Permission: r + ":" + a}
+		}
+		return decide(ctx, r, a)
+	}))
+}

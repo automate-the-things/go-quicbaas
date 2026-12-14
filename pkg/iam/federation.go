@@ -522,6 +522,28 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 		return ErrProviderNotFound
 	}
 
+	// A provider that can gain links takes roles:assign whatever links it
+	// has, so the grant is decided before the marker: a caller without it
+	// never marks the provider, and so never blocks its link writes and
+	// logins, even when clearing a marker would fail.
+	if provider.AllowLinking || provider.AutoProvision {
+		if err := RequireCallerGrant(ctx, providerDeleteGrantResource, providerDeleteGrantAction); err != nil {
+			err = &dberrors.QBError{
+				Code: dberrors.ErrForbidden,
+				Op:   "iam.federation.delete",
+				Err: &ProviderDeleteGrantError{
+					ProviderID: provider.ID,
+					Permission: providerDeleteGrantResource + ":" + providerDeleteGrantAction,
+					Cause:      err,
+				},
+			}
+			m.logProviderEvent(ctx, provider, "delete", false,
+				map[string]interface{}{"error": err.Error()})
+			return err
+		}
+		ctx = withCallerGrantDecided(ctx, providerDeleteGrantResource, providerDeleteGrantAction)
+	}
+
 	// The marker goes on the stored provider before the link check, so a
 	// link writer on any server whose provider check runs from here on
 	// refuses the provider.
@@ -551,7 +573,9 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 	}
 
 	// Removing linked accounts takes roles:assign from the caller, decided
-	// here so every transport that reaches this delete carries it.
+	// here so every transport that reaches this delete carries it (a
+	// provider that can gain links had it decided before the marker, and
+	// ctx remembers that decision).
 	granted, err := m.requireProviderDeleteGrant(ctx, provider)
 	if err != nil {
 		return refuse(err)
