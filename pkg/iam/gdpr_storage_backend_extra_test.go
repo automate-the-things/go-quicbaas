@@ -15,9 +15,11 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
 // GetConsent resolves the per-purpose index; DeleteConsent clears all indexes.
@@ -159,4 +161,132 @@ func TestBackendDeletionStorage_UpdateAndList(t *testing.T) {
 	if err != nil || len(none) != 0 {
 		t.Fatalf("ListDeletionRequests(offset 50) = %d, %v; want 0, nil", len(none), err)
 	}
+}
+
+// raceOnceKV loses the first compare-and-swap: just before it, another
+// writer stores the record with a different status.
+type raceOnceKV struct {
+	*routingTestKV
+	interfere func(ctx context.Context, key string)
+}
+
+func (k *raceOnceKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if f := k.interfere; f != nil {
+		k.interfere = nil
+		f(ctx, key)
+	}
+	return k.routingTestKV.CompareAndSwap(ctx, key, expected, next)
+}
+
+// plainKV has no compare-and-swap.
+type plainKV struct {
+	interfaces.KVStore
+}
+
+func TestBackendDeletionStorage_UpdateDeletionRequestIf(t *testing.T) {
+	ctx := context.Background()
+	isPending := func(c *DataDeletionRequest) bool { return c.Status == DeletionStatusPending }
+	newReq := func(t *testing.T, kv interfaces.KVStore) (*BackendDeletionStorage, *DataDeletionRequest) {
+		t.Helper()
+		store := NewBackendDeletionStorage(kv, nil)
+		req, err := store.CreateDeletionRequest(ctx, CreateDeletionRequestOptions{
+			UserID: 31001, TenantID: "acme", RequestedBy: 31040,
+		})
+		if err != nil {
+			t.Fatalf("CreateDeletionRequest: %v", err)
+		}
+		return store, req
+	}
+	statusOf := func(t *testing.T, store *BackendDeletionStorage, id string) DeletionStatus {
+		t.Helper()
+		got, err := store.GetDeletionRequest(ctx, id)
+		if err != nil {
+			t.Fatalf("GetDeletionRequest: %v", err)
+		}
+		return got.Status
+	}
+
+	t.Run("cond false leaves the record", func(t *testing.T) {
+		kv := newRoutingTestKV()
+		kv.barrierTenant("acme")
+		store, req := newReq(t, kv)
+		update := *req
+		update.Status = DeletionStatusCompleted
+		ok, err := store.UpdateDeletionRequestIf(ctx, &update, func(*DataDeletionRequest) bool { return false })
+		if ok || err != nil {
+			t.Fatalf("UpdateDeletionRequestIf = %v, %v; want false, nil", ok, err)
+		}
+		if s := statusOf(t, store, req.ID); s != DeletionStatusPending {
+			t.Fatalf("status = %v, want pending", s)
+		}
+	})
+
+	t.Run("cond true writes", func(t *testing.T) {
+		kv := newRoutingTestKV()
+		kv.barrierTenant("acme")
+		store, req := newReq(t, kv)
+		update := *req
+		update.Status = DeletionStatusProcessing
+		ok, err := store.UpdateDeletionRequestIf(ctx, &update, isPending)
+		if !ok || err != nil {
+			t.Fatalf("UpdateDeletionRequestIf = %v, %v; want true, nil", ok, err)
+		}
+		if s := statusOf(t, store, req.ID); s != DeletionStatusProcessing {
+			t.Fatalf("status = %v, want processing", s)
+		}
+	})
+
+	t.Run("lost swap keeps the other write", func(t *testing.T) {
+		inner := newRoutingTestKV()
+		inner.barrierTenant("acme")
+		kv := &raceOnceKV{routingTestKV: inner}
+		store, req := newReq(t, kv)
+		kv.interfere = func(ctx context.Context, key string) {
+			other := *req
+			other.Status = DeletionStatusCancelled
+			data, err := json.Marshal(&other)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if err := kv.Put(ctx, key, data); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+		}
+		update := *req
+		update.Status = DeletionStatusProcessing
+		ok, err := store.UpdateDeletionRequestIf(ctx, &update, isPending)
+		if ok || err != nil {
+			t.Fatalf("UpdateDeletionRequestIf = %v, %v; want false, nil", ok, err)
+		}
+		if s := statusOf(t, store, req.ID); s != DeletionStatusCancelled {
+			t.Fatalf("status = %v, want cancelled", s)
+		}
+	})
+
+	t.Run("store without compare-and-swap refuses", func(t *testing.T) {
+		inner := newRoutingTestKV()
+		inner.barrierTenant("acme")
+		store, req := newReq(t, &plainKV{KVStore: inner})
+		update := *req
+		update.Status = DeletionStatusProcessing
+		ok, err := store.UpdateDeletionRequestIf(ctx, &update, isPending)
+		if ok || err == nil {
+			t.Fatalf("UpdateDeletionRequestIf = %v, %v; want false, error", ok, err)
+		}
+		if s := statusOf(t, store, req.ID); s != DeletionStatusPending {
+			t.Fatalf("status = %v, want pending", s)
+		}
+	})
+
+	t.Run("missing id is not found", func(t *testing.T) {
+		kv := newRoutingTestKV()
+		kv.barrierTenant("acme")
+		store, req := newReq(t, kv)
+		missing := *req
+		missing.ID = encodeTenantID("acme", "does-not-exist")
+		ok, err := store.UpdateDeletionRequestIf(ctx, &missing, isPending)
+		if ok || !dberrors.IsNotFound(err) {
+			t.Fatalf("UpdateDeletionRequestIf(missing) = %v, %v; want false, NotFound", ok, err)
+		}
+	})
 }
