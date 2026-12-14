@@ -204,6 +204,15 @@ type ForgeCapabilities struct {
 	// request, and arming the platform's queue on that pull request is
 	// #2364's. The flag exists so that step need not first discover which
 	// platforms have a queue. Gitea has none.
+	//
+	// IT SAYS THE PLATFORM HAS A QUEUE, NOT THAT A GIVEN BASE MAY USE IT.
+	// GitHub's flag turned true with ArmMerge's GraphQL path (#2364 S3).
+	// ArmMerge still refuses, with ErrForgeUnsupported, a base whose
+	// protection does not withdraw a stale approval from a rule nobody may
+	// bypass. So a consumer that defers to the forge's queue when this flag
+	// is set must also treat that refusal as "merge by the factory's own
+	// gate" for that base, never as a stop: a project whose base lacks the
+	// guard keeps merging as it did before the flag changed.
 	NativeMergeQueue bool `json:"native_merge_queue"`
 }
 
