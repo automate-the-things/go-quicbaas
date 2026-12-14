@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -44,6 +45,10 @@ type fakeUserAuthFactorClient struct {
 	attested []qrdbsdk.VerifiedAttestation
 	addErr   error
 	addResp  *qrdbtransport.AuthFactorAddResponse
+	// existing, when non-nil, is the factor store's current content:
+	// ListAuthFactors answers each user's slice of it. Nil keeps the listing
+	// unexpected, so a test that never seeds it still fails loudly on a read.
+	existing []qrdbtransport.AuthFactorRecord
 }
 
 // addedRequests returns a snapshot of every AddAuthFactor request recorded.
@@ -136,8 +141,17 @@ func recorderOf(factors qrdbtransport.UserAuthFactorClient) AttestationRecorderR
 	return func() qrdbsdk.AttestationRecorder { return recorder }
 }
 
-func (f *fakeUserAuthFactorClient) ListAuthFactors(context.Context, *qrdbtransport.AuthFactorListRequest) (*qrdbtransport.AuthFactorListResponse, error) {
-	return nil, errors.New("ListAuthFactors not expected")
+func (f *fakeUserAuthFactorClient) ListAuthFactors(_ context.Context, req *qrdbtransport.AuthFactorListRequest) (*qrdbtransport.AuthFactorListResponse, error) {
+	if f.existing == nil {
+		return nil, errors.New("ListAuthFactors not expected")
+	}
+	out := &qrdbtransport.AuthFactorListResponse{}
+	for _, factor := range f.existing {
+		if factor.UserID == req.UserID {
+			out.Factors = append(out.Factors, factor)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeUserAuthFactorClient) GetAuthFactor(context.Context, *qrdbtransport.AuthFactorGetRequest) (*qrdbtransport.AuthFactorGetResponse, error) {
@@ -364,9 +378,10 @@ func TestWriteThroughSave_EnrollsLoginResolvableFactor(t *testing.T) {
 	if req.Type != string(qrdbtransport.FactorTypeFIDO2) {
 		t.Errorf("factor type = %q, want %q", req.Type, qrdbtransport.FactorTypeFIDO2)
 	}
-	wantKey := base64.RawURLEncoding.EncodeToString(credID)
-	if string(req.Credential) != wantKey {
-		t.Errorf("factor credential = %q, want the base64url credential id %q", req.Credential, wantKey)
+	// The factor holds the RAW credential id, the bytes qrdb's fido2 index
+	// keys on, never its base64url text.
+	if !bytes.Equal(req.Credential, credID) {
+		t.Errorf("factor credential = %x, want the raw credential id %x", req.Credential, credID)
 	}
 	if req.Label != "alice's yubikey" {
 		t.Errorf("factor label = %q, want the WebAuthn display name", req.Label)
@@ -413,7 +428,8 @@ func TestWriteThroughSave_TenantRoutedFactorResolvesForSameTenantOnly(t *testing
 		t.Fatalf("Save tenant A credential: %v", err)
 	}
 
-	lookupKey := []byte(webAuthnCredentialLookupKey(credID))
+	// qrdb's fido2 index keys on the RAW credential id the factor stores.
+	lookupKey := credID
 	login, err := factors.LoginAuthFactor(ctxA, &qrdbtransport.AuthFactorLoginRequest{
 		Type:      string(qrdbtransport.FactorTypeFIDO2),
 		LookupKey: lookupKey,
@@ -424,8 +440,8 @@ func TestWriteThroughSave_TenantRoutedFactorResolvesForSameTenantOnly(t *testing
 	if login.UserID != 42 {
 		t.Fatalf("tenant A login user id = %d, want 42", login.UserID)
 	}
-	if string(login.Factor.Credential) != string(lookupKey) {
-		t.Fatalf("tenant A factor credential = %q, want %q", login.Factor.Credential, lookupKey)
+	if !bytes.Equal(login.Factor.Credential, credID) {
+		t.Fatalf("tenant A factor credential = %x, want the raw credential id %x", login.Factor.Credential, credID)
 	}
 
 	if _, err := factors.LoginAuthFactor(ctxB, &qrdbtransport.AuthFactorLoginRequest{
@@ -488,22 +504,98 @@ func TestWriteThroughSave_UnknownUserStillEnrolls(t *testing.T) {
 // FactorAlreadyEnrolledError; the write-through treats that as success because
 // the login-resolvable factor already exists.
 func TestWriteThroughSave_IdempotentReRegistration(t *testing.T) {
+	credID := []byte{1, 2, 3}
 	factors := &fakeUserAuthFactorClient{
 		addErr: &qrdbtransport.FactorAlreadyEnrolledError{
 			Type:     qrdbtransport.FactorTypeFIDO2,
 			FactorID: "factor-1",
 		},
+		existing: []qrdbtransport.AuthFactorRecord{{
+			ID:         "factor-1",
+			UserID:     42,
+			Type:       string(qrdbtransport.FactorTypeFIDO2),
+			Credential: credID,
+		}},
 	}
 	wt, users, creds := newTestWriteThrough(t, factors)
 	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
 
-	credID := []byte{1, 2, 3}
 	if err := wt.Save(context.Background(), testCredential(42, credID)); err != nil {
 		t.Fatalf("a duplicate enrollment must not fail the ceremony: %v", err)
 	}
 	// The credential must NOT be compensated away — the factor is present.
 	if _, err := creds.GetByCredentialID(context.Background(), credID); err != nil {
 		t.Errorf("credential must survive an idempotent re-registration: %v", err)
+	}
+}
+
+// TestWriteThroughSave_RefusesCredentialIDEnrolledForAnotherAccount proves a
+// duplicate signal from the factor store is NOT read as success when the
+// factor holding the credential id belongs to a different account: the
+// registration is refused and the credential this call wrote is rolled back,
+// so the registrant gains no credential that resolves to someone else at login.
+func TestWriteThroughSave_RefusesCredentialIDEnrolledForAnotherAccount(t *testing.T) {
+	credID := []byte{9, 8, 7, 6}
+	factors := &fakeUserAuthFactorClient{
+		addErr: &qrdbtransport.FactorAlreadyEnrolledError{
+			Type:     qrdbtransport.FactorTypeFIDO2,
+			FactorID: "factor-of-bob",
+		},
+		existing: []qrdbtransport.AuthFactorRecord{{
+			ID:         "factor-of-bob",
+			UserID:     7,
+			Type:       string(qrdbtransport.FactorTypeFIDO2),
+			Credential: credID,
+		}},
+	}
+	wt, users, creds := newTestWriteThrough(t, factors)
+	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
+
+	err := wt.Save(context.Background(), testCredential(42, credID))
+	var held *WebAuthnCredentialIDHeldError
+	if !errors.As(err, &held) {
+		t.Fatalf("Save err = %v, want *WebAuthnCredentialIDHeldError", err)
+	}
+	if held.UserID != 42 || !held.Compensated {
+		t.Errorf("refusal = %+v, want user 42 with the credential rolled back", held)
+	}
+	if _, gErr := creds.GetByCredentialID(context.Background(), credID); !errors.Is(gErr, xkmswebauthn.ErrCredentialNotFound) {
+		t.Errorf("the refused registration's credential must be rolled back, lookup err = %v", gErr)
+	}
+}
+
+// TestWriteThroughSave_RefusesCredentialIDStoredForAnotherAccount proves a
+// credential id the credential store already holds for a different account is
+// refused BEFORE anything is written: the other account's credential is left
+// exactly as it was and no factor is enrolled.
+func TestWriteThroughSave_RefusesCredentialIDStoredForAnotherAccount(t *testing.T) {
+	credID := []byte{4, 4, 4, 4}
+	factors := &fakeUserAuthFactorClient{}
+	wt, users, creds := newTestWriteThrough(t, factors)
+	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
+	seedUser(t, users, 7, "bob@example.com", "bob's yubikey")
+	bobs := testCredential(7, credID)
+	if err := creds.Save(context.Background(), bobs); err != nil {
+		t.Fatalf("seed bob's credential: %v", err)
+	}
+
+	err := wt.Save(context.Background(), testCredential(42, credID))
+	var held *WebAuthnCredentialIDHeldError
+	if !errors.As(err, &held) {
+		t.Fatalf("Save err = %v, want *WebAuthnCredentialIDHeldError", err)
+	}
+	if held.Compensated {
+		t.Errorf("nothing was written, so nothing may be reported rolled back: %+v", held)
+	}
+	if n := len(factors.addedRequests()); n != 0 {
+		t.Errorf("a refused registration must enroll no factor, got %d", n)
+	}
+	stored, gErr := creds.GetByCredentialID(context.Background(), credID)
+	if gErr != nil {
+		t.Fatalf("bob's credential must survive: %v", gErr)
+	}
+	if !bytes.Equal(stored.UserID, testUserHandle(7)) {
+		t.Errorf("bob's credential was rebound to handle %x", stored.UserID)
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"errors"
 	"math/big"
 	"testing"
@@ -203,23 +204,63 @@ func TestLoginService_FinishLogin_PIV_ForwardsUnchanged(t *testing.T) {
 	}
 }
 
-// TestLoginService_FinishLogin_FIDO2_ForwardsUnchanged mirrors the PIV case for
-// the fido2/webauthn factor.
-func TestLoginService_FinishLogin_FIDO2_ForwardsUnchanged(t *testing.T) {
+// TestLoginService_FinishLogin_FIDO2_ReducesToRawCredentialID asserts a fido2
+// login's base64url lookup key reaches the node as the RAW credential id the
+// fido2 factor is stored under, with no fallback key alongside, while the proof
+// is forwarded unchanged.
+func TestLoginService_FinishLogin_FIDO2_ReducesToRawCredentialID(t *testing.T) {
 	fake := &fakeLoginClient{finishResp: &qrdbtransport.FinishLoginResponse{Bearer: "ok"}}
 	svc := NewLoginService(fake)
 
-	key := []byte("webauthn-credential-id")
+	rawID := []byte{0xfb, 0xff, 0x00, 0x01, 0x7e}
 	_, err := svc.FinishLogin(context.Background(), &qrdbtransport.FinishLoginRequest{
-		Type:      qrdbtransport.FactorTypeFIDO2,
-		LookupKey: key,
-		Signature: []byte("assertion"),
+		Type:          qrdbtransport.FactorTypeFIDO2,
+		LookupKey:     []byte(base64.RawURLEncoding.EncodeToString(rawID)),
+		AltLookupKeys: [][]byte{[]byte("smuggled")},
+		Signature:     []byte("assertion"),
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !bytes.Equal(fake.gotFinishReq.LookupKey, key) {
-		t.Fatalf("fido2 lookup key altered: got %x want %x", fake.gotFinishReq.LookupKey, key)
+	if !bytes.Equal(fake.gotFinishReq.LookupKey, rawID) {
+		t.Fatalf("fido2 lookup key = %x, want the raw credential id %x", fake.gotFinishReq.LookupKey, rawID)
+	}
+	if fake.gotFinishReq.AltLookupKeys != nil {
+		t.Fatalf("fido2 login must carry no fallback lookup keys, got %q", fake.gotFinishReq.AltLookupKeys)
+	}
+	if !bytes.Equal(fake.gotFinishReq.Signature, []byte("assertion")) {
+		t.Fatal("fido2 assertion altered")
+	}
+}
+
+// TestLoginService_FinishLogin_FIDO2_RefusesNonBase64URLKey asserts a fido2
+// lookup key in any other encoding (padded, standard alphabet, raw bytes) or
+// none at all is refused before the node is asked: there is one encoding, and
+// no fallback that tries another.
+func TestLoginService_FinishLogin_FIDO2_RefusesNonBase64URLKey(t *testing.T) {
+	rawID := []byte{0xfb, 0xff, 0x00, 0x01, 0x7e}
+	for name, key := range map[string][]byte{
+		"padded base64url": []byte(base64.URLEncoding.EncodeToString(rawID)),
+		"standard base64":  []byte(base64.RawStdEncoding.EncodeToString(rawID)),
+		"raw bytes":        rawID,
+		"empty":            nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeLoginClient{finishResp: &qrdbtransport.FinishLoginResponse{Bearer: "ok"}}
+			svc := NewLoginService(fake)
+			_, err := svc.FinishLogin(context.Background(), &qrdbtransport.FinishLoginRequest{
+				Type:      qrdbtransport.FactorTypeFIDO2,
+				LookupKey: key,
+				Signature: []byte("assertion"),
+			})
+			var encoding *FIDO2LookupKeyEncodingError
+			if !errors.As(err, &encoding) {
+				t.Fatalf("err = %v, want *FIDO2LookupKeyEncodingError", err)
+			}
+			if fake.gotFinishReq.Type != "" {
+				t.Fatal("a refused fido2 key must never reach the node")
+			}
+		})
 	}
 }
 

@@ -27,6 +27,7 @@ package quicbaas
 import (
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -1474,8 +1475,8 @@ func (c *pivTransportClient) GeneratePIVCSR(ctx context.Context, req *PIVGenerat
 //
 //	mtls : SHA-256(certificate DER)  — equals proveCanonicalMTLS' fingerprint
 //	piv  : SHA-256(slot certificate) — equals proveCanonicalPIV's cert hash
-//	fido2: WebAuthn credentialID     — equals proveCanonicalFIDO2's lookup key
-//	                                   and WebAuthnFactorVerifier's compare key
+//	fido2: raw WebAuthn credentialID — what the login facade reduces
+//	                                   proveCanonicalFIDO2's base64url key to
 //
 // This path is auth-critical and fails closed: when the credential lookup
 // key cannot be derived for the requested type, enrollment is rejected
@@ -1512,10 +1513,9 @@ func authFactorMethodParam(req *AuthFactorEnrollRequest, key string) string {
 //	mtls / piv: MethodParams["credential_sha256"] is the hex SHA-256 of the
 //	            certificate DER; decode it to the raw 32-byte key.
 //	fido2     : MethodParams["credential_id"] is the WebAuthn credentialID
-//	            (base64url) — stored as its raw string bytes, matching both
-//	            proveCanonicalFIDO2 (lookup key = []byte(credentialID)) and
-//	            WebAuthnFactorVerifier.Verify (compare credential_id ==
-//	            string(factor.Credential)).
+//	            (base64url) — decoded and stored as the RAW credential id,
+//	            the key the server's login facade reduces the presented
+//	            base64url id (proveCanonicalFIDO2's lookup key) to.
 func authFactorCredentialFor(factorType string, req *AuthFactorEnrollRequest) ([]byte, error) {
 	switch factorType {
 	case "mtls", "piv":
@@ -1539,7 +1539,18 @@ func authFactorCredentialFor(factorType string, req *AuthFactorEnrollRequest) ([
 			return nil, sdkerrors.NewInvalidInput("authfactors.Add",
 				"fido2 enrollment requires MethodParams[\"credential_id\"] (the WebAuthn credentialID) so login can resolve the factor")
 		}
-		return []byte(credID), nil
+		// The factor stores the RAW credential id, the bytes qrdb's fido2
+		// index keys on; the login facade reduces the presented base64url id
+		// to the same bytes.
+		raw, err := base64.RawURLEncoding.DecodeString(credID)
+		if err != nil {
+			return nil, sdkerrors.Wrap(err, sdkerrors.CodeInvalidInput, "authfactors.Add",
+				"credential_id is not an unpadded base64url WebAuthn credential id")
+		}
+		if len(raw) == 0 {
+			return nil, sdkerrors.NewInvalidInput("authfactors.Add", "credential_id decoded to empty bytes")
+		}
+		return raw, nil
 	default:
 		return nil, sdkerrors.NewInvalidInput("authfactors.Add", "unsupported factor type: "+factorType)
 	}

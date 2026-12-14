@@ -14,8 +14,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"os"
 	"sync/atomic"
 	"time"
@@ -114,7 +116,42 @@ func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID stri
 	if err != nil {
 		return err
 	}
+	challenge, err = bindWebAuthnCredentialID(factor, challenge)
+	if err != nil {
+		return err
+	}
 	return verifier.Verify(ctx, factor, challenge)
+}
+
+// webAuthnCredentialIDKey is the method-metadata key a fido2 login carries the
+// base64url credential id under.
+const webAuthnCredentialIDKey = "credential_id"
+
+// bindWebAuthnCredentialID checks the credential id a fido2 login presents
+// against the resolved factor. The login presents the id in base64url, the
+// factor stores the raw id, so the presented id is decoded and compared with
+// the stored bytes; there is no comparison in any other encoding. A mismatch
+// fails closed. On a match the id is dropped from the challenge handed on, so
+// the xkms verifier's own text comparison does not judge the raw bytes against
+// their base64url form. A nil factor is passed through for the xkms verifier's
+// typed refusal.
+func bindWebAuthnCredentialID(factor *qrdbsdk.AuthFactor, challenge qrdbtransport.VerifyChallenge) (qrdbtransport.VerifyChallenge, error) {
+	presented, ok := challenge.MethodMetadata[webAuthnCredentialIDKey]
+	if !ok || presented == "" || factor == nil {
+		return challenge, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(presented)
+	if err != nil || len(raw) == 0 || !bytes.Equal(raw, factor.Credential) {
+		return challenge, &WebAuthnCredentialIDMismatchError{FactorID: factor.ID}
+	}
+	meta := make(map[string]string, len(challenge.MethodMetadata)-1)
+	for k, val := range challenge.MethodMetadata {
+		if k != webAuthnCredentialIDKey {
+			meta[k] = val
+		}
+	}
+	challenge.MethodMetadata = meta
+	return challenge, nil
 }
 
 // Verify is the non-tenant fallback entry point. WebAuthn verification REQUIRES

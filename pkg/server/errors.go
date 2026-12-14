@@ -173,6 +173,19 @@ func (e *UnboundWebAuthnFactoryError) Error() string {
 	return "quicbaas/server: webauthn login verifier unavailable (per-tenant service factory not yet bound)"
 }
 
+// WebAuthnCredentialIDMismatchError is returned by the tenant-aware WebAuthn
+// login verifier when the credential id a login presents does not decode to
+// the raw credential id the resolved fido2 factor holds.
+type WebAuthnCredentialIDMismatchError struct {
+	// FactorID is the resolved factor the presented id was checked against.
+	FactorID string
+}
+
+// Error implements the error interface.
+func (e *WebAuthnCredentialIDMismatchError) Error() string {
+	return "quicbaas/server: webauthn login credential id does not match factor " + e.FactorID
+}
+
 // NonTenantWebAuthnVerifyError is returned by the tenant-aware WebAuthn login
 // verifier's non-tenant Verify entry point. WebAuthn verification requires the
 // login tenant's relying-party service, so the verifier refuses to verify on

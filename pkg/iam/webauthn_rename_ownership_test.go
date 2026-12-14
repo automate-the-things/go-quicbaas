@@ -495,7 +495,9 @@ func (f *renameFixture) factorCredentialIDs(t *testing.T) []string {
 	}
 	ids := make([]string, 0, len(resp.Factors))
 	for _, factor := range resp.Factors {
-		ids = append(ids, string(factor.Credential))
+		// The factor holds the raw credential id; render it the way the
+		// listings and login/begin name a credential, so the sets compare.
+		ids = append(ids, base64.RawURLEncoding.EncodeToString(factor.Credential))
 	}
 	sort.Strings(ids)
 	return ids
