@@ -118,6 +118,12 @@ type serverOptions struct {
 	// MCP under a single authorizer. See module_host.go.
 	hostModules []qrdbsdk.ServiceModule
 
+	// hostPermissions are the permission declarations a downstream host
+	// makes via WithPermissions: its own vocabulary, each permission's
+	// tenancy reach and its default built-in role grants. NewServer
+	// registers them before anything starts. See permission_vocabulary.go.
+	hostPermissions []PermissionDeclaration
+
 	// spiffeTrustDomain, when set by WithSPIFFETrustDomain, overrides
 	// iam.spiffe_trust_domain for this node.
 	spiffeTrustDomain *string
@@ -875,6 +881,18 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 	// deep inside node construction; catching the mistake here instead lets a
 	// downstream host see a typed error at its own composition site.
 	if err := validateHostModules(options.hostModules); err != nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "server.NewServer",
+			Err:  err,
+		}
+	}
+
+	// Register the host's permission vocabulary (WithPermissions) before any
+	// built-in role is seeded or reconciled, so every tenant's built-in roles
+	// carry the host's default grants and PEP Check decides the host's own
+	// permissions instead of refusing them as undeclared.
+	if err := registerHostPermissions(options.hostPermissions); err != nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
 			Op:   "server.NewServer",
