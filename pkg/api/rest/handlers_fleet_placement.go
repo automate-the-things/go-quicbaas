@@ -198,3 +198,26 @@ func (s *Server) HandleAnswerFleetPlacementConsent(w http.ResponseWriter, r *htt
 	}
 	RespondJSON(w, r, http.StatusOK, answered)
 }
+
+// ListFleetPlacementActuationsRESTResponse is the body of GET
+// /api/v1/fleet/placement-actuations.
+type ListFleetPlacementActuationsRESTResponse struct {
+	Actuations []*orchestration.ActuationRecord `json:"actuations"`
+	Count      int                              `json:"count"`
+}
+
+// HandleListFleetPlacementActuations lists the tenant's actuation records,
+// of one spec when the query names it.
+func (s *Server) HandleListFleetPlacementActuations(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.fleetPlacementSvc(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	records, err := svc.ListActuations(r.Context(), query.Get("tenant_id"), query.Get("spec"))
+	if err != nil {
+		s.respondPlacementError(w, r, err)
+		return
+	}
+	RespondJSON(w, r, http.StatusOK, ListFleetPlacementActuationsRESTResponse{Actuations: records, Count: len(records)})
+}
