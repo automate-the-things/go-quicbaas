@@ -430,6 +430,20 @@ func (s *Server) buildSealStrategyOnce(sealEnabled bool) error {
 	return nil
 }
 
+// closeUnownedSealStrategy closes the seal strategy buildSealStrategyOnce
+// built when no node took ownership of it: after a failed node build, or at
+// stop when no node was ever built. It is a no-op when no strategy is held.
+func (s *Server) closeUnownedSealStrategy() error {
+	if s.sealStrategy == nil {
+		return nil
+	}
+	strategy := s.sealStrategy
+	s.sealStrategy = nil
+	// Same instance as inside the strategy -- never closed separately.
+	s.sealTPM2Backend = nil
+	return strategy.Close()
+}
+
 // buildXKMSFactors returns the go-xkms auth-factor plugins that are registered
 // into qrdb's FactorRegistry via WithFactorRegistry. These plugins power the
 // CUSTODIAN enrollment/challenge/verify surface (qrdb's unified
@@ -962,6 +976,24 @@ func (s *Server) initStandaloneQRDBNode() error {
 	ctx := context.Background()
 	s.logger.Info("Standalone mode: constructing real qrdb engine via NewStandaloneNode")
 
+	// One embedded node per process. Claimed before the seal strategy is
+	// built, so a refused second Server never opens a TPM session.
+	if err := currentNodeSlot().claim(s); err != nil {
+		return &QRDBNodeError{Stage: "claim embedded node", Cause: err}
+	}
+	nodeBuilt := false
+	defer func() {
+		if !nodeBuilt {
+			// Close the seal strategy (possibly an open TPM session) before
+			// the slot is freed, so no second Server can claim the slot and
+			// open the TPM while this one still holds it.
+			if err := s.closeUnownedSealStrategy(); err != nil {
+				s.logger.WithError(err).Warn("close seal strategy after failed node build")
+			}
+			currentNodeSlot().release(s)
+		}
+	}()
+
 	qcfg, qcfgErr := buildQRDBConfig(s.config, false)
 	if qcfgErr != nil {
 		return &QRDBNodeError{Stage: "build qrdb config", Cause: qcfgErr}
@@ -1080,6 +1112,7 @@ func (s *Server) initStandaloneQRDBNode() error {
 		return &QRDBNodeError{Stage: "new standalone node", Cause: err}
 	}
 
+	nodeBuilt = true
 	s.setQRDBNode(node)
 	if s.tenantUnsealRouter != nil {
 		s.tenantUnsealRouter.bind()
@@ -1130,15 +1163,16 @@ func (s *Server) stopQRDBNode() error {
 	// required to be idempotent by the SealingStrategy contract, but
 	// staying off the node-owned path leaves a successful boot's teardown
 	// byte-for-byte as it was.
-	if node == nil && s.sealStrategy != nil {
-		strategy := s.sealStrategy
-		s.sealStrategy = nil
-		// Same instance as inside the strategy -- never closed separately.
-		s.sealTPM2Backend = nil
-		if err := strategy.Close(); err != nil && closeErr == nil {
+	if node == nil {
+		if err := s.closeUnownedSealStrategy(); err != nil && closeErr == nil {
 			closeErr = err
 		}
 	}
+
+	// The process's embedded-node slot stays held here: Shutdown releases
+	// it as its last step, after the process-global XKMS service this
+	// server may own is closed, so a successor never meets that service
+	// half torn down.
 
 	if closeErr != nil {
 		return &QRDBNodeError{Stage: "close", Cause: closeErr}
@@ -1174,6 +1208,23 @@ func (s *Server) stopQRDBNode() error {
 func (s *Server) initClusteredQRDBNode() error {
 	ctx := context.Background()
 	s.logger.Info("Cluster mode: constructing real qrdb clustered node via NewClusteredNode")
+
+	// One embedded node per process (see initStandaloneQRDBNode).
+	if err := currentNodeSlot().claim(s); err != nil {
+		return &QRDBNodeError{Stage: "claim embedded node", Cause: err}
+	}
+	nodeBuilt := false
+	defer func() {
+		if !nodeBuilt {
+			// Close the seal strategy (possibly an open TPM session) before
+			// the slot is freed, so no second Server can claim the slot and
+			// open the TPM while this one still holds it.
+			if err := s.closeUnownedSealStrategy(); err != nil {
+				s.logger.WithError(err).Warn("close seal strategy after failed node build")
+			}
+			currentNodeSlot().release(s)
+		}
+	}()
 
 	qcfg, qcfgErr := buildQRDBConfig(s.config, true)
 	if qcfgErr != nil {
@@ -1307,6 +1358,7 @@ func (s *Server) initClusteredQRDBNode() error {
 		return &QRDBNodeError{Stage: "new clustered node", Cause: err}
 	}
 
+	nodeBuilt = true
 	s.setQRDBNode(node)
 	if s.tenantUnsealRouter != nil {
 		s.tenantUnsealRouter.bind()

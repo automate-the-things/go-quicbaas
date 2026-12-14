@@ -201,7 +201,7 @@ claude --version | grep -qF "$EXPECTED_CLAUDE_CODE_VERSION" || { echo "claude is
 [ "${DISABLE_AUTOUPDATER:-}" = 1 ] || { echo "DISABLE_AUTOUPDATER is not 1: '${DISABLE_AUTOUPDATER:-}'"; exit 1; }
 codex --version | grep -qF "$EXPECTED_CODEX_VERSION" || { echo "codex is not $EXPECTED_CODEX_VERSION: $(codex --version)"; exit 1; }
 gemini --version | grep -qF "$EXPECTED_GEMINI_CLI_VERSION" || { echo "gemini is not $EXPECTED_GEMINI_CLI_VERSION: $(gemini --version)"; exit 1; }
-opencode --version | grep -qxF "$EXPECTED_OPENCODE_VERSION" || { echo "opencode is not the pinned $EXPECTED_OPENCODE_VERSION: $(opencode --version)"; exit 1; }
+[ "$(opencode --version | sed -e 's/^opencode //' -e 's/^v//')" = "$EXPECTED_OPENCODE_VERSION" ] || { echo "opencode is not the pinned $EXPECTED_OPENCODE_VERSION: $(opencode --version)"; exit 1; }
 java -version 2>&1 | head -1 | grep -qF "\"$EXPECTED_OPENJDK_MAJOR." || { echo "java is not OpenJDK $EXPECTED_OPENJDK_MAJOR: $(java -version 2>&1 | head -1)"; exit 1; }
 ssh-keygen -t ed25519 -N "" -f /tmp/signing-key -q
 git init -q /tmp/probe; cd /tmp/probe

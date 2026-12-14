@@ -56,31 +56,32 @@ func TestREST_SetAndGetParameter(t *testing.T) {
 	setBody, err := json.Marshal(setReq)
 	require.NoError(t, err)
 
-	req, err := http.NewRequest(http.MethodPut, base+"/api/v1/parameters"+path, bytes.NewReader(setBody))
+	// A qrdb leader election answers 503 leader_not_available, which is
+	// retryable; any other answer is checked as it stands.
+	status, body, _, err := helpers.DoWithLeaderRetry(client, func() (*http.Request, error) {
+		req, err := http.NewRequest(http.MethodPut, base+"/api/v1/parameters"+path, bytes.NewReader(setBody))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		return req, nil
+	}, 5, func() { time.Sleep(time.Second) })
 	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := client.Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-
-	assert.True(t, resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated,
-		"Expected 200 or 201, got %d", resp.StatusCode)
-
-	// Read response
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
+	require.True(t, status == http.StatusOK || status == http.StatusCreated,
+		"Expected 200 or 201, got %d: %s", status, body)
 
 	var setResp map[string]interface{}
 	require.NoError(t, json.Unmarshal(body, &setResp))
 	assert.Equal(t, path, setResp["path"])
-	assert.True(t, setResp["created"].(bool), "Expected created=true")
+	created, ok := setResp["created"].(bool)
+	require.True(t, ok, "Expected a boolean created field, got %s", body)
+	assert.True(t, created, "Expected created=true")
 
 	// Get parameter
-	req, err = http.NewRequest(http.MethodGet, base+"/api/v1/parameters"+path, nil)
+	req, err := http.NewRequest(http.MethodGet, base+"/api/v1/parameters"+path, nil)
 	require.NoError(t, err)
 
-	resp, err = client.Do(req)
+	resp, err := client.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
