@@ -1520,6 +1520,13 @@ func (r *ToolRegistry) executeIAMUserCreate(ctx context.Context, args map[string
 			}
 		}
 	}
+	// A create naming roles also needs roles:assign in the target tenant, as
+	// the REST and gRPC create do (go-quicbaas#2745).
+	if len(req.Roles) > 0 {
+		if err := r.requireTenantGrant(ctx, req.TenantID, "roles", "assign"); err != nil {
+			return nil, err
+		}
+	}
 
 	// Attributes are string-valued in the store. A value that is not a string is
 	// REFUSED, not dropped: accepting the request and persisting less than it
@@ -1595,6 +1602,12 @@ func (r *ToolRegistry) executeIAMUserUpdate(ctx context.Context, args map[string
 			}
 		}
 		req.Roles = &roles
+		// Any roles change, an emptied list included, needs roles:assign in
+		// the target tenant, as on REST and gRPC: users:update alone must not
+		// let a caller grant roles (go-quicbaas#2745).
+		if err := r.requireTenantGrant(ctx, req.TenantID, "roles", "assign"); err != nil {
+			return nil, err
+		}
 	}
 	// The CONVERTED map is what travels on, not the raw one. Validating the
 	// argument and then forwarding the untyped original left the service layer

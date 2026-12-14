@@ -396,6 +396,13 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Any roles change, an emptied list included, needs roles:assign in the
+	// target tenant, exactly as a create naming roles does: users:update
+	// alone must not let a caller grant roles (go-quicbaas#2745).
+	if req.Roles != nil && !h.server.authorizePermissionInTenant(w, r, tenantID, "roles", "assign") {
+		return
+	}
+
 	// Get identity store
 	identityStore, ok := h.server.service.(interface {
 		GetIdentityStore(ctx context.Context) (*iam.IdentityStore, error)

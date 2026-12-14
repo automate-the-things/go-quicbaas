@@ -232,3 +232,20 @@ func TestErrorMessages_NameTheOperationAndTenants(t *testing.T) {
 	assert.Contains(t, msg, "acme")
 	assert.Contains(t, msg, "globex")
 }
+
+// TestRequireSystem pins the platform-records rule (go-quicbaas#2745): only a
+// caller authenticated to the system tenant passes; a tenant's caller is
+// refused with a CrossTenantError and an unbound context with a
+// MissingTenantError, both as ErrForbidden.
+func TestRequireSystem(t *testing.T) {
+	require.NoError(t, RequireSystem(WithSystem(context.Background()), "op"))
+
+	cross := requireForbidden[*CrossTenantError](t, RequireSystem(WithTenant(context.Background(), "acme"), "op"))
+	assert.Equal(t, "acme", cross.CallerTenant)
+	assert.Equal(t, SystemTenantID, cross.TargetTenant)
+
+	identityOnly := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "u", TenantID: "acme"})
+	requireForbidden[*CrossTenantError](t, RequireSystem(identityOnly, "op"))
+
+	requireForbidden[*MissingTenantError](t, RequireSystem(context.Background(), "op"))
+}

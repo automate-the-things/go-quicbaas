@@ -111,7 +111,7 @@ func TestCreateAdminAssignment(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.CreateAdminAssignment(rr, req)
+	handler.CreateAdminAssignment(rr, asSystemCaller(req))
 
 	// Verify response
 	assert.Equal(t, http.StatusCreated, rr.Code)
@@ -153,7 +153,7 @@ func TestListAdminAssignments(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.ListAdminAssignments(rr, req)
+	handler.ListAdminAssignments(rr, asSystemCaller(req))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -189,7 +189,7 @@ func TestGetAdminAssignment(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.GetAdminAssignment(rr, req)
+	handler.GetAdminAssignment(rr, asSystemCaller(req))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -237,7 +237,7 @@ func TestUpdateAdminAssignment(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.UpdateAdminAssignment(rr, req)
+	handler.UpdateAdminAssignment(rr, asSystemCaller(req))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -274,7 +274,7 @@ func TestDeleteAdminAssignment(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.DeleteAdminAssignment(rr, req)
+	handler.DeleteAdminAssignment(rr, asSystemCaller(req))
 
 	// Verify response - should be 204 No Content
 	assert.Equal(t, http.StatusNoContent, rr.Code)
@@ -324,7 +324,7 @@ func TestGetUserAssignments(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.GetUserAssignments(rr, req)
+	handler.GetUserAssignments(rr, asSystemCaller(req))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -372,7 +372,7 @@ func TestCheckAdminPermission(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.CheckAdminPermission(rr, req)
+	handler.CheckAdminPermission(rr, asSystemCaller(req))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -871,7 +871,7 @@ func TestCreateAdminAssignment_InvalidJSON(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.CreateAdminAssignment(rr, req)
+	handler.CreateAdminAssignment(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -890,7 +890,7 @@ func TestGetAdminAssignment_NotFound(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.GetAdminAssignment(rr, req)
+	handler.GetAdminAssignment(rr, asSystemCaller(req))
 
 	// Verify response - should indicate not found
 	assert.True(t, rr.Code == http.StatusNotFound || rr.Code == http.StatusInternalServerError)
@@ -909,7 +909,7 @@ func TestGetAdminAssignment_MissingID(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.GetAdminAssignment(rr, req)
+	handler.GetAdminAssignment(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -929,7 +929,7 @@ func TestUpdateAdminAssignment_InvalidJSON(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.UpdateAdminAssignment(rr, req)
+	handler.UpdateAdminAssignment(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -948,7 +948,7 @@ func TestDeleteAdminAssignment_MissingID(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.DeleteAdminAssignment(rr, req)
+	handler.DeleteAdminAssignment(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -967,7 +967,7 @@ func TestGetUserAssignments_MissingUserID(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.GetUserAssignments(rr, req)
+	handler.GetUserAssignments(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -984,7 +984,7 @@ func TestCheckAdminPermission_InvalidJSON(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.CheckAdminPermission(rr, req)
+	handler.CheckAdminPermission(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)

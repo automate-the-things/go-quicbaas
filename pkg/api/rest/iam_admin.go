@@ -26,10 +26,28 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // CreateAdminAssignment handles POST /api/v1/admin/assignments - Create a new admin assignment.
+// requireSystemAdminCaller refuses every caller not authenticated to the
+// system tenant (tenantctx.RequireSystem). Delegated admin assignments are
+// platform records spanning tenants: a tenant's caller holding roles:assign
+// in its own tenant must not read them, nor grant itself or anyone
+// administration over another tenant (go-quicbaas#2745). On refusal it writes
+// the response and returns false.
+func (h *IAMHandler) requireSystemAdminCaller(w http.ResponseWriter, r *http.Request, op string) bool {
+	if err := tenantctx.RequireSystem(r.Context(), op); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return false
+	}
+	return true
+}
+
 func (h *IAMHandler) CreateAdminAssignment(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSystemAdminCaller(w, r, "rest.admin.CreateAssignment") {
+		return
+	}
 	ctx := r.Context()
 
 	// Read request body
@@ -95,6 +113,9 @@ func (h *IAMHandler) CreateAdminAssignment(w http.ResponseWriter, r *http.Reques
 
 // ListAdminAssignments handles GET /api/v1/admin/assignments - List admin assignments.
 func (h *IAMHandler) ListAdminAssignments(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSystemAdminCaller(w, r, "rest.admin.ListAssignments") {
+		return
+	}
 	ctx := r.Context()
 
 	// Parse query parameters
@@ -175,6 +196,9 @@ func (h *IAMHandler) ListAdminAssignments(w http.ResponseWriter, r *http.Request
 
 // GetAdminAssignment handles GET /api/v1/admin/assignments/{assignment_id} - Get a specific admin assignment.
 func (h *IAMHandler) GetAdminAssignment(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSystemAdminCaller(w, r, "rest.admin.GetAssignment") {
+		return
+	}
 	ctx := r.Context()
 
 	assignmentID := chi.URLParam(r, "assignment_id")
@@ -217,6 +241,9 @@ func (h *IAMHandler) GetAdminAssignment(w http.ResponseWriter, r *http.Request) 
 
 // UpdateAdminAssignment handles PUT /api/v1/admin/assignments/{assignment_id} - Update an admin assignment.
 func (h *IAMHandler) UpdateAdminAssignment(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSystemAdminCaller(w, r, "rest.admin.UpdateAssignment") {
+		return
+	}
 	ctx := r.Context()
 
 	assignmentID := chi.URLParam(r, "assignment_id")
@@ -288,6 +315,9 @@ func (h *IAMHandler) UpdateAdminAssignment(w http.ResponseWriter, r *http.Reques
 
 // DeleteAdminAssignment handles DELETE /api/v1/admin/assignments/{assignment_id} - Delete an admin assignment.
 func (h *IAMHandler) DeleteAdminAssignment(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSystemAdminCaller(w, r, "rest.admin.DeleteAssignment") {
+		return
+	}
 	ctx := r.Context()
 
 	assignmentID := chi.URLParam(r, "assignment_id")
@@ -339,6 +369,9 @@ func (h *IAMHandler) DeleteAdminAssignment(w http.ResponseWriter, r *http.Reques
 
 // GetUserAssignments handles GET /api/v1/admin/users/{user_id}/assignments - Get admin assignments for a user.
 func (h *IAMHandler) GetUserAssignments(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSystemAdminCaller(w, r, "rest.admin.GetUserAssignments") {
+		return
+	}
 	ctx := r.Context()
 
 	userID, ok := requireUserIDParam(w, r)
@@ -386,6 +419,9 @@ func (h *IAMHandler) GetUserAssignments(w http.ResponseWriter, r *http.Request) 
 
 // CheckAdminPermission handles POST /api/v1/admin/check - Check if an admin has a specific permission.
 func (h *IAMHandler) CheckAdminPermission(w http.ResponseWriter, r *http.Request) {
+	if !h.requireSystemAdminCaller(w, r, "rest.admin.CheckPermission") {
+		return
+	}
 	ctx := r.Context()
 
 	// Read request body

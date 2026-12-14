@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -847,7 +848,9 @@ func TestGetIAMService_NilIAMService(t *testing.T) {
 
 func TestExecuteIAMTool_Routes(t *testing.T) {
 	reg := newIAMTestRegistry(&mockIAMService{})
-	ctx := tenantctx.WithTenant(context.Background(), "t1")
+	reg.grantAuthorizer = &grantRecordingAuthorizer{grantRolesAssign: true}
+	ctx := qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), "t1"),
+		&qrdbsdk.Identity{Subject: "admin", TenantID: "t1"})
 
 	policyMap := map[string]interface{}{"name": "test-policy", "spec_yaml": "rules: []"}
 
@@ -1698,6 +1701,7 @@ func TestExecuteIAMUserCreate_RolesForwarded(t *testing.T) {
 		},
 	}
 	reg := newIAMTestRegistry(mock)
+	reg.grantAuthorizer = &grantRecordingAuthorizer{grantRolesAssign: true}
 
 	args := map[string]interface{}{
 		"tenant_id": "t1",
@@ -1706,7 +1710,7 @@ func TestExecuteIAMUserCreate_RolesForwarded(t *testing.T) {
 		"roles":     []interface{}{"role-a", "role-b"},
 	}
 
-	result, err := reg.executeIAMUserCreate(context.Background(), args)
+	result, err := reg.executeIAMUserCreate(qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), "t1"), &qrdbsdk.Identity{Subject: "admin", TenantID: "t1"}), args)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.NotNil(t, captured)
@@ -1722,6 +1726,7 @@ func TestExecuteIAMUserCreate_UnknownRoleError(t *testing.T) {
 		},
 	}
 	reg := newIAMTestRegistry(mock)
+	reg.grantAuthorizer = &grantRecordingAuthorizer{grantRolesAssign: true}
 
 	args := map[string]interface{}{
 		"tenant_id": "t1",
@@ -1730,7 +1735,7 @@ func TestExecuteIAMUserCreate_UnknownRoleError(t *testing.T) {
 		"roles":     []interface{}{"no-such-role"},
 	}
 
-	result, err := reg.executeIAMUserCreate(context.Background(), args)
+	result, err := reg.executeIAMUserCreate(qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), "t1"), &qrdbsdk.Identity{Subject: "admin", TenantID: "t1"}), args)
 	require.Error(t, err)
 	assert.Nil(t, result)
 	assert.True(t, dberrors.IsNotFound(err), "expected typed not-found, got %T: %v", err, err)
