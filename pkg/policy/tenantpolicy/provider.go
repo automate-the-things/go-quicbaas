@@ -11,8 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package tenantpolicy gives the orchestrator each tenant's sandbox, trust and
-// sandbox-network policy from the tenant's signed policy documents in its
+// Package tenantpolicy gives the orchestrator each tenant's sandbox, trust,
+// sandbox-network and mount policy from the tenant's signed policy documents in its
 // go-qrdb store, verified through the policy engine on every read. An override can only
 // tighten the server's policy (orchestration.ResolveSandboxMode and
 // ResolveTrustLevel decide that); a document that cannot be read or verified is
@@ -28,13 +28,14 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/trust"
 )
 
-// DocumentName names the one sandbox, trust and sandbox-network document per
-// tenant.
+// DocumentName names the one sandbox, trust, sandbox-network and mount
+// document per tenant.
 const DocumentName = "default"
 
 // ErrNoStore is New's answer for a nil store.
@@ -69,6 +70,7 @@ var (
 	_ orchestration.TenantTrustPolicyProvider  = (*Provider)(nil)
 	_ orchestration.TenantPolicyLookup         = (*Provider)(nil)
 	_ orchestration.TenantSandboxNetworkLookup = (*Provider)(nil)
+	_ orchestration.TenantMountLookup          = (*Provider)(nil)
 )
 
 // New returns a Provider reading from store.
@@ -156,6 +158,31 @@ func (p *Provider) DecideSandboxNetwork(ctx context.Context, tenantID string, ef
 		return nil, err
 	}
 	return &orchestration.SandboxNetworkDecision{Allow: d.Allow, Reason: d.Reason}, nil
+}
+
+// DecideMounts decides the mounts of one spawn request field against the
+// tenant's signed mount document through the engine's mount evaluator, which
+// authorizes them under the daemon's policy narrowed to the roots the
+// document keeps. It returns nil, nil when the tenant has no such document,
+// and the error that kept a stored one from being read or verified otherwise.
+func (p *Provider) DecideMounts(ctx context.Context, tenantID string, daemon *orchestration.MountPolicy, storageTenant, field string, mounts []orchestration.ContainerMount) (*orchestration.MountDecision, error) {
+	if tenantID == "" {
+		return nil, nil
+	}
+	if p.store == nil {
+		_, err := p.read(ctx, tenantID, policy.KindMount)
+		return nil, err
+	}
+	d, err := p.store.Evaluate(ctx, tenantID, policy.KindMount, DocumentName, mount.Request{
+		Daemon: daemon, TenantID: storageTenant, Field: field, Mounts: mounts,
+	})
+	if errors.Is(err, policy.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &orchestration.MountDecision{Allow: d.Allow, Reason: d.Reason}, nil
 }
 
 // SandboxPolicy satisfies orchestration.TenantPolicyProvider. The orchestrator
