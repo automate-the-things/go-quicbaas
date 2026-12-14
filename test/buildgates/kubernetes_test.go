@@ -24,7 +24,7 @@ import (
 
 var kubernetesDir = filepath.Join(repoRoot, "deployments", "kubernetes")
 
-const quicbaasdImage = "ghcr.io/jeremyhahn/quicbaasd"
+const quicbaasdImage = "ghcr.io/jeremyhahn/go-quicbaas/quicbaasd"
 
 // testTrustDomain stands in for the operator's SPIFFE trust domain.
 const testTrustDomain = "quicbaas.example.test"
