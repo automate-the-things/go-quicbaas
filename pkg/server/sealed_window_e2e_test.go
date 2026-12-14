@@ -274,7 +274,6 @@ func driveBarrierInitialize(t *testing.T, srv *Server) {
 	require.NoError(t, err, "first-boot ceremony initialize on the sealed daemon")
 }
 
-
 // sealedBootAdminCert returns a bootstrap admin certificate and the pool
 // that verifies it (PEM), for the first-boot ceremony's
 // bring-your-own-certificate path: the sealed-boot node is BYO-TLS with no
