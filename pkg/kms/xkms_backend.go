@@ -2217,6 +2217,43 @@ func (kb *XKMSBackend) VerifyVersion(ctx context.Context, keyID string, version 
 	return kb.verifyDigestWithPublicKey("XKMSBackend.VerifyVersion", signer.Public(), digest, signature, algorithm)
 }
 
+// SignVersion signs a pre-hashed digest with the given key version: version
+// 1 is the base key, a later version the material RotateKey created. A caller
+// that records the version it signed with can verify later with
+// VerifyVersion, after further rotations. A version the key does not have is
+// ErrKeyNotFound.
+func (kb *XKMSBackend) SignVersion(ctx context.Context, keyID string, version int, digest []byte, algorithm string) ([]byte, error) {
+	if !kb.IsAvailable(ctx) {
+		return nil, ErrBackendNotReady
+	}
+	if err := refuseReservedKeyName("XKMSBackend.SignVersion", keyID); err != nil {
+		return nil, err
+	}
+
+	meta, err := kb.GetKeyMetadata(ctx, keyID)
+	if err != nil {
+		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.SignVersion", err)
+	}
+	if version < 1 || version > meta.Version {
+		return nil, ErrKeyNotFound
+	}
+
+	signer, err := kb.ownedXKMSVersionSigner(ctx, keyID, version, meta.Algorithm)
+	if err != nil {
+		return nil, err
+	}
+
+	hash := kb.algorithmToHash(algorithm)
+	if kb.isEd25519Algorithm(meta.Algorithm) {
+		hash = crypto.Hash(0)
+	}
+	sig, err := signer.Sign(rand.Reader, digest, hash)
+	if err != nil {
+		return nil, api.NewSigningOperationError("XKMSBackend.SignVersion", err)
+	}
+	return sig, nil
+}
+
 // verifyDigestWithPublicKey checks a signature over an already hashed digest
 // with pub, without hashing again.
 func (kb *XKMSBackend) verifyDigestWithPublicKey(op string, pub crypto.PublicKey, digest, signature []byte, algorithm string) (bool, error) {

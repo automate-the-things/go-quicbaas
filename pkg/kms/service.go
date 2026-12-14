@@ -1542,6 +1542,50 @@ func (s *KMSService) VerifyVersion(ctx context.Context, keyID string, version in
 	return valid, nil
 }
 
+// VersionSignBackend is implemented by backends that sign with a specific
+// key version.
+type VersionSignBackend interface {
+	SignVersion(ctx context.Context, keyID string, version int, digest []byte, algorithm string) ([]byte, error)
+}
+
+// ErrVersionSignNotSupported means the key's backend cannot sign with a
+// specific key version.
+var ErrVersionSignNotSupported = stderrors.New("signing with a specific key version is not supported")
+
+// SignVersion signs a pre-hashed digest with the given key version. It never
+// falls back to Sign: a backend without VersionSignBackend is refused.
+func (s *KMSService) SignVersion(ctx context.Context, keyID string, version int, digest []byte, algorithm string) ([]byte, error) {
+	if keyID == "" {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.SignVersion", Err: ErrKeyIDEmpty}
+	}
+	if len(digest) == 0 {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.SignVersion", Err: ErrDigestEmpty}
+	}
+	if ctx.Err() != nil {
+		return nil, &errors.QBError{Code: errors.ErrTimeout, Op: "KMSService.SignVersion", Err: ctx.Err()}
+	}
+	if err := s.validateKeyForOperation(keyID, OpSign); err != nil {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.SignVersion", Err: err}
+	}
+	backend, err := s.getBackendByKeyID(ctx, keyID)
+	if err != nil {
+		return nil, api.NewBackendRoutingError("KMSService.SignVersion", err)
+	}
+	versionBackend, ok := backend.(VersionSignBackend)
+	if !ok {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.SignVersion", Err: ErrVersionSignNotSupported}
+	}
+	sig, err := versionBackend.SignVersion(ctx, keyID, version, digest, algorithm)
+	if err != nil {
+		code := errors.ErrInternal
+		if stderrors.Is(err, ErrKeyNotFound) {
+			code = errors.ErrNotFound
+		}
+		return nil, &errors.QBError{Code: code, Op: "KMSService.SignVersion", Err: err}
+	}
+	return sig, nil
+}
+
 // GenerateDataKey generates a new data encryption key.
 // attrs.CN specifies the KEK (key encryption key) to use for wrapping.
 // keyBytes specifies the size of the DEK in bytes.
