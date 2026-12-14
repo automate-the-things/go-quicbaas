@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
 )
 
 // tenantKeyringDEKServicer keeps one keyring per tenant and resolves the
@@ -472,4 +473,47 @@ func TestTenantDEK_EmbeddedTenantPrecedence(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTenantDEK_NewClientWithTransport: the transport installed by
+// NewClientWithTransport decides which tenant DEK client is used.
+func TestTenantDEK_NewClientWithTransport(t *testing.T) {
+	t.Run("rest", func(t *testing.T) {
+		mux, recorded := tenantDEKRecordingMux()
+		srv := httptest.NewTLSServer(mux)
+		t.Cleanup(srv.Close)
+
+		rt, err := rest.New(&transport.Config{Address: srv.URL, TLSConfig: stubTLSConfig(t, srv)})
+		require.NoError(t, err)
+		c := NewClientWithTransport(rt)
+		t.Cleanup(func() { _ = c.Close() })
+
+		keyring, err := c.Security().TenantDEK()
+		require.NoError(t, err)
+		exerciseTenantDEK(t, keyring)
+
+		got := make([]string, 0, len(recorded()))
+		for route := range recorded() {
+			got = append(got, route)
+		}
+		assert.ElementsMatch(t, []string{
+			"GET /v1/dek/status",
+			"POST /v1/dek/rotate",
+			"POST /v1/dek/retire",
+			"POST /v1/dek/encrypt",
+			"POST /v1/dek/decrypt",
+			"POST /v1/dek/rewrap",
+		}, got)
+	})
+	t.Run("mcp", func(t *testing.T) {
+		mt, err := mcp.New(&transport.Config{Address: "https://127.0.0.1:1"})
+		require.NoError(t, err)
+		c := NewClientWithTransport(mt)
+		t.Cleanup(func() { _ = c.Close() })
+
+		keyring, err := c.Security().TenantDEK()
+		require.NoError(t, err)
+		_, ok := keyring.(*mcp.QRDBDEKClient)
+		assert.True(t, ok, "keyring is %T, want *mcp.QRDBDEKClient", keyring)
+	})
 }

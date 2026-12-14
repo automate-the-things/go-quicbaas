@@ -79,7 +79,8 @@ func (b *qrdbContextDEKClient) TenantDEKRewrap(ctx context.Context, req *QRDBTen
 }
 
 // qrdbTenantDEK returns the tenant DEK keyring client for the active
-// transport, carrying the caller's identity on every call:
+// transport, carrying the caller's identity on every call. The installed
+// transport decides, whether NewClient or NewClientWithTransport installed it:
 //
 //   - REST and QUIC: the SDK's own REST transport (QUIC on its HTTP/3
 //     client) carries the call, so the bearer set by WithAuthToken is sent;
@@ -96,16 +97,12 @@ func (b *qrdbContextDEKClient) TenantDEKRewrap(ctx context.Context, req *QRDBTen
 //     any of them go-qrdb's keyring service would act on the system tenant.
 func (c *client) qrdbTenantDEK() (QRDBDEKClient, error) {
 	embedded := c.opts != nil && c.opts.embeddedQRDB != nil
-	if !embedded && c.opts != nil {
-		switch c.opts.transportType {
-		case TransportREST, TransportQUIC:
-			if rt, ok := c.transport.(interface{ QRDBDEK() *rest.QRDBDEKClient }); ok {
-				return rt.QRDBDEK(), nil
-			}
-		case TransportMCP:
-			if mt, ok := c.transport.(*qbmcp.Transport); ok {
-				return mt.QRDBDEK(), nil
-			}
+	if !embedded {
+		if rt, ok := c.transport.(interface{ QRDBDEK() *rest.QRDBDEKClient }); ok {
+			return rt.QRDBDEK(), nil
+		}
+		if mt, ok := c.transport.(*qbmcp.Transport); ok {
+			return mt.QRDBDEK(), nil
 		}
 	}
 	qrdb, err := c.qrdbClient()
