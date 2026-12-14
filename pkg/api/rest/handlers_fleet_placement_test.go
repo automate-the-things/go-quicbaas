@@ -335,7 +335,6 @@ func TestFleetPlacementREST_ConsentErrors(t *testing.T) {
 	}
 }
 
-
 func TestFleetPlacementREST_ListActuations(t *testing.T) {
 	s, _ := setupFleetPlacementServer(t)
 	w := callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x", "alice", "", nil)
