@@ -27,6 +27,7 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
@@ -415,4 +416,60 @@ func TestTenantDEK_EmbeddedWithoutTenantKeepsCallerContext(t *testing.T) {
 	st, err := keyring.TenantDEKStatus(qrdbsdk.ContextWithTenant(context.Background(), "acme"), &QRDBTenantDEKRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, "acme", st.TenantID)
+}
+
+// TestTenantDEK_EmbeddedTenantPrecedence: an embedded keyring call acts on the
+// call's own go-qrdb tenant, then the call's QuicBaaS SDK tenant, then the
+// client's WithTenant, and never touches another keyring.
+func TestTenantDEK_EmbeddedTenantPrecedence(t *testing.T) {
+	cases := []struct {
+		name       string
+		withTenant string
+		ctx        func(context.Context) context.Context
+		want       string
+	}{
+		{
+			name:       "go-qrdb tenant on the call wins over WithTenant",
+			withTenant: "acme",
+			ctx:        func(ctx context.Context) context.Context { return qrdbsdk.ContextWithTenant(ctx, "other") },
+			want:       "other",
+		},
+		{
+			name:       "SDK tenant on the call wins over WithTenant",
+			withTenant: "acme",
+			ctx:        func(ctx context.Context) context.Context { return transport.ContextWithTenant(ctx, "other") },
+			want:       "other",
+		},
+		{
+			name: "SDK tenant on the call is translated without WithTenant",
+			ctx:  func(ctx context.Context) context.Context { return transport.ContextWithTenant(ctx, "acme") },
+			want: "acme",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tenants := []string{"acme", "other", qrdbsdk.SystemTenantID}
+			svc := newTenantKeyringDEKServicer(tenants...)
+			c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{
+				KV:    stubKVService{},
+				Admin: stubAdminService{},
+				DEK:   svc,
+			})
+			if tc.withTenant != "" {
+				require.NoError(t, WithTenant(tc.withTenant)(c.opts))
+			}
+			keyring, err := c.Security().TenantDEK()
+			require.NoError(t, err)
+			rotated, err := keyring.TenantDEKRotate(tc.ctx(context.Background()), &QRDBTenantDEKRequest{})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, rotated.TenantID)
+			for _, id := range tenants {
+				want := uint64(1)
+				if id == tc.want {
+					want = 2
+				}
+				assert.EqualValues(t, want, svc.version(id), "keyring %q", id)
+			}
+		})
+	}
 }

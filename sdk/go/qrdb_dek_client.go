@@ -10,17 +10,21 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	qbmcp "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
 )
 
 // qrdbContextDEKClient forwards to a go-qrdb tenant DEK client after binding
-// the call's context: a bearer as outgoing gRPC authorization metadata, a
-// tenant under go-qrdb's tenant context key, or both.
+// the call's context: a bearer as outgoing gRPC authorization metadata, and,
+// for an embedded client, a tenant under go-qrdb's tenant context key. The
+// embedded tenant is, in order: the call's own go-qrdb tenant, the call's
+// QuicBaaS SDK tenant (transport.ContextWithTenant), then WithTenant's.
 type qrdbContextDEKClient struct {
-	inner  QRDBDEKClient
-	bearer string
-	tenant string
+	inner    QRDBDEKClient
+	bearer   string
+	tenant   string
+	embedded bool
 }
 
 var _ QRDBDEKClient = (*qrdbContextDEKClient)(nil)
@@ -28,6 +32,15 @@ var _ QRDBDEKClient = (*qrdbContextDEKClient)(nil)
 func (b *qrdbContextDEKClient) bind(ctx context.Context) context.Context {
 	if b.bearer != "" {
 		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", b.bearer)
+	}
+	if !b.embedded {
+		return ctx
+	}
+	if _, ok := qrdbsdk.TenantFromContext(ctx); ok {
+		return ctx
+	}
+	if t := transport.TenantFromContext(ctx); t != "" {
+		return qrdbsdk.ContextWithTenant(ctx, qrdbsdk.NormalizeTenantID(t))
 	}
 	if b.tenant != "" {
 		ctx = qrdbsdk.ContextWithTenant(ctx, b.tenant)
@@ -77,9 +90,10 @@ func (b *qrdbContextDEKClient) TenantDEKRewrap(ctx context.Context, req *QRDBTen
 //   - gRPC and Unix: go-qrdb's sub-client carries the call, and the bearer
 //     set by WithAuthToken rides each call as authorization metadata.
 //   - Embedded (WithEmbeddedQRDB): the call dispatches in-process, where no
-//     bearer exists, so the tenant named by WithTenant is bound under
-//     go-qrdb's tenant context key. Without it go-qrdb's keyring service
-//     would act on the system tenant.
+//     bearer exists, so a tenant is bound under go-qrdb's tenant context key:
+//     the call's own go-qrdb tenant if it has one, else the call's QuicBaaS
+//     SDK tenant (transport.ContextWithTenant), else WithTenant's. Without
+//     any of them go-qrdb's keyring service would act on the system tenant.
 func (c *client) qrdbTenantDEK() (QRDBDEKClient, error) {
 	embedded := c.opts != nil && c.opts.embeddedQRDB != nil
 	if !embedded && c.opts != nil {
@@ -103,10 +117,11 @@ func (c *client) qrdbTenantDEK() (QRDBDEKClient, error) {
 		return dek, nil
 	}
 	if embedded {
-		if c.opts.tenantID == "" {
-			return dek, nil
+		tenant := ""
+		if c.opts.tenantID != "" {
+			tenant = qrdbsdk.NormalizeTenantID(c.opts.tenantID)
 		}
-		return &qrdbContextDEKClient{inner: dek, tenant: qrdbsdk.NormalizeTenantID(c.opts.tenantID)}, nil
+		return &qrdbContextDEKClient{inner: dek, tenant: tenant, embedded: true}, nil
 	}
 	if c.opts.authToken != "" && qrdbSubClientSpeaksGRPC(c.opts.transportType) {
 		return &qrdbContextDEKClient{inner: dek, bearer: "Bearer " + c.opts.authToken}, nil
