@@ -1239,6 +1239,14 @@ func TestGiteaArmMerge_RefusesABaseThatKeepsStaleApprovals(t *testing.T) {
 		"protections forbidden":           {http.StatusForbidden, nil, false},
 		"glob rule guards the base":       {http.StatusOK, []map[string]any{giteaGuardRule("ma*", 2, true)}, true},
 		"legacy branch-name rule":         {http.StatusOK, []map[string]any{{"branch_name": "main", "required_approvals": 1, "dismiss_stale_approvals": true}}, true},
+		// Gitea glob syntax path.Match reads otherwise fails closed: an
+		// unguarded rule that may apply makes the base unguarded, and a
+		// guarded one vouches for nothing.
+		"unguarded double-star rule":   {http.StatusOK, []map[string]any{giteaGuardRule("main", 1, true), giteaGuardRule("**", 1, false)}, false},
+		"unguarded brace rule":         {http.StatusOK, []map[string]any{giteaGuardRule("main", 1, true), giteaGuardRule("{main,dev}", 0, true)}, false},
+		"unguarded class rule":         {http.StatusOK, []map[string]any{giteaGuardRule("main", 1, true), giteaGuardRule("[m]ain", 1, false)}, false},
+		"guarded brace rule alone":     {http.StatusOK, []map[string]any{giteaGuardRule("{main,dev}", 1, true)}, false},
+		"guarded brace rule beside it": {http.StatusOK, []map[string]any{giteaGuardRule("main", 1, true), giteaGuardRule("{main,dev}", 1, true)}, true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
