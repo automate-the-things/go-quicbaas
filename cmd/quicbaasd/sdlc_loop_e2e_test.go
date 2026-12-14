@@ -773,6 +773,11 @@ type e2eAgentBackend struct {
 	// the reviewer between rounds.
 	onPrompt func(prompt string)
 
+	// reply, when set, gives the turn's reply text for a prompt; an empty
+	// answer keeps the worker's "wrote WORK.md". A scenario uses it to speak
+	// as the triage agent, whose verdict is read from the reply.
+	reply func(prompt string) string
+
 	// runtime is the container runtime this backend's containers live in.
 	// The backend registers each container's checkout and signing socket
 	// with it at spawn, because those are what an exec into that container
@@ -838,6 +843,7 @@ func (b *e2eAgentBackend) Prompt(ctx context.Context, req *orchestration.PromptR
 	workDir := b.sessions[req.SessionID]
 	block := b.block
 	onPrompt := b.onPrompt
+	reply := b.reply
 	b.mu.Unlock()
 
 	if block != nil {
@@ -859,7 +865,13 @@ func (b *e2eAgentBackend) Prompt(ctx context.Context, req *orchestration.PromptR
 	if onPrompt != nil {
 		onPrompt(req.Prompt)
 	}
-	return &orchestration.PromptResponse{SessionID: req.SessionID, Content: []orchestration.ContentBlock{{Type: "text", Text: "wrote WORK.md"}}}, nil
+	text := "wrote WORK.md"
+	if reply != nil {
+		if said := reply(req.Prompt); said != "" {
+			text = said
+		}
+	}
+	return &orchestration.PromptResponse{SessionID: req.SessionID, Content: []orchestration.ContentBlock{{Type: "text", Text: text}}}, nil
 }
 
 func (b *e2eAgentBackend) Status(_ context.Context, sessionID string) (*orchestration.SessionStatus, error) {
@@ -1717,6 +1729,76 @@ func TestSDLCRunner_LabelledIssueBecomesBranchPullRequestReviewMerge(t *testing.
 	// The unlabelled issue is untouched.
 	require.Equal(t, []string{"bug"}, loopForge.issueLabels(72), "an issue without the trigger label was relabelled")
 	require.Empty(t, loopForge.commentsOn(72), "an issue without the trigger label was commented on")
+}
+
+// Triage through the daemon: neither issue carries the trigger label, so
+// nothing adopts either until triage judges them. The triage agent (the
+// binding's worker, as the binding names no triage agent) finds #81 ready and
+// #82 missing a fact. Triage labels #81 with the trigger, and that issue then
+// takes the whole loop to a merge; #82 gets the agent's question and nothing
+// else — no trigger label, no branch, no pull request.
+func TestSDLCRunner_TriageReadiesAnIssueThatThenMerges(t *testing.T) {
+	registerLoopForge(t)
+	repo := bareFactoryRepo(t)
+	loopForge.reset(repo)
+	// A label of the project's own, not the factory's: putIssue gives an
+	// issue with no labels the trigger.
+	loopForge.putIssue(81, "Fix the sprocket", "enhancement")
+	loopForge.putIssue(82, "Something is off", "bug")
+	loopForge.setVerdictOnOpen("APPROVED")
+
+	srv := startFactoryNodeWith(t, t.TempDir(), true, time.Hour, 1, func(cfg *config.Config) {
+		cfg.SDLC.TriageSweepInterval = 200 * time.Millisecond
+	})
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+	backend := newE2EBackend()
+	const question = "Which screen shows it, and what did you expect to see?"
+	backend.reply = func(prompt string) string {
+		switch {
+		case strings.Contains(prompt, "## The issue to triage: #81\n"):
+			return "The sprocket fix is specified well enough to start.\n" + sdlc.TriageDeclarationMarker + " ready"
+		case strings.Contains(prompt, "## The issue to triage: #82\n"):
+			return "The issue names no symptom.\n" + sdlc.TriageQuestionMarker + " " + question + "\n" +
+				sdlc.TriageDeclarationMarker + " needs-info"
+		}
+		return ""
+	}
+	registerFactoryProject(t, srv, backend, repo)
+
+	job := awaitJob(t, srv, orchestration.JobStateCompleted)
+	delivery, err := srv.SDLCService().Delivery(factoryCtx(), loopE2ETenant, taskOfJob(t, srv, job))
+	require.NoError(t, err)
+	require.Equal(t, "issue/81-fix-the-sprocket", delivery.Branch, "the delivered work is not the issue triage found ready")
+
+	// Triage judged #81 ready and put the trigger on it (adoption then
+	// swaps the trigger for the factory's own labels), and the loop took it
+	// to a merge.
+	triagedReady := false
+	for _, prompt := range backend.promptTexts() {
+		if strings.Contains(prompt, "## The issue to triage: #81\n") {
+			triagedReady = true
+		}
+	}
+	require.True(t, triagedReady, "#81 was adopted without being triaged")
+	require.Equal(t, delivery.HeadSHA, headOfBranch(t, repo, delivery.Branch))
+	prs := loopForge.pullRequests()
+	require.Len(t, prs, 1, "expected one pull request, for the issue triage found ready")
+	require.Equal(t, delivery.Branch, prs[0].HeadRef)
+	require.True(t, prs[0].Merged, "the pull request was not merged")
+	require.Contains(t, loopForge.issueLabels(81), "factory:merged")
+
+	// #82 was asked its question and was not handed to a worker.
+	require.Eventually(t, func() bool {
+		for _, comment := range loopForge.commentsOn(82) {
+			if strings.Contains(comment.Body, question) {
+				return true
+			}
+		}
+		return false
+	}, 30*time.Second, 50*time.Millisecond, "triage did not ask #82 its question: %+v", loopForge.commentsOn(82))
+	require.NotContains(t, loopForge.issueLabels(82), "task:ready", "a needs-info issue got the trigger label")
+	require.Empty(t, branchHeadOrEmpty(t, repo, "issue/82-something-is-off"), "a needs-info issue got a branch")
+	require.Len(t, loopForge.pullRequests(), 1, "a needs-info issue got a pull request")
 }
 
 // CI logs the classification e2e tests feed the pipeline, one per verdict of
