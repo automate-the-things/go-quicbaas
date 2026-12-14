@@ -1801,6 +1801,62 @@ func TestSDLCRunner_TriageReadiesAnIssueThatThenMerges(t *testing.T) {
 	require.Len(t, loopForge.pullRequests(), 1, "a needs-info issue got a pull request")
 }
 
+// TestSDLCRunner_BindOnboardsTheRepositoryAndUnbindOffboardsIt is row line
+// 2's onboarding through the daemon: binding a project provisions its
+// repository — the label vocabulary and one webhook to this node — and
+// leaves it conformant; onboarding again changes nothing; unbinding deletes
+// the webhook it provisioned and the binding with it.
+func TestSDLCRunner_BindOnboardsTheRepositoryAndUnbindOffboardsIt(t *testing.T) {
+	rig := startSeededFactory(t, func() {})
+	ctx := tenantctx.WithTenant(context.Background(), loopE2ETenant)
+	svc := rig.srv.SDLCService()
+
+	labelNames := func() []string {
+		labels, err := loopForge.Labels(ctx, sdlc.RepoRef{Owner: e2eOwner, Repo: e2eRepo})
+		require.NoError(t, err)
+		names := make([]string, 0, len(labels))
+		for _, label := range labels {
+			names = append(names, label.Name)
+		}
+		sort.Strings(names)
+		return names
+	}
+	webhooks := func() []sdlc.ForgeWebhook {
+		hooks, err := loopForge.Webhooks(ctx, sdlc.RepoRef{Owner: e2eOwner, Repo: e2eRepo})
+		require.NoError(t, err)
+		return hooks
+	}
+
+	// Bind provisioned the repository.
+	vocabulary := []string{"factory:escalated", "factory:in-progress", "factory:in-review", "factory:merged", "task:ready"}
+	require.Equal(t, vocabulary, labelNames(), "binding did not create the project's label vocabulary")
+	hooks := webhooks()
+	require.Len(t, hooks, 1, "binding did not provision exactly one webhook")
+	require.True(t, strings.HasPrefix(hooks[0].URL, "https://factory.e2e/"), "the webhook does not point at this node: %s", hooks[0].URL)
+	require.True(t, hooks[0].Active, "the provisioned webhook is inactive")
+	require.NotEmpty(t, hooks[0].Events, "the provisioned webhook subscribes to nothing")
+
+	conformance, err := svc.Conformance(ctx, loopE2ETenant, rig.projectID)
+	require.NoError(t, err)
+	require.True(t, conformance.Conformant, "a freshly onboarded repository is not conformant: %+v", conformance.Findings)
+	require.Equal(t, hooks[0].URL, conformance.WebhookURL, "conformance expects a delivery other than the one provisioned")
+
+	// Onboarding again is idempotent.
+	again, err := svc.Onboard(ctx, loopE2ETenant, rig.projectID)
+	require.NoError(t, err)
+	require.Empty(t, again.LabelsCreated, "a repeat onboarding created labels")
+	require.True(t, again.WebhookEnsured)
+	require.Equal(t, hooks[0].URL, again.WebhookURL)
+	require.Equal(t, vocabulary, labelNames())
+	require.Len(t, webhooks(), 1, "a repeat onboarding added a second webhook")
+
+	// Unbinding removes the delivery it provisioned and the binding.
+	require.NoError(t, svc.Unbind(ctx, loopE2ETenant, rig.projectID))
+	require.Empty(t, webhooks(), "unbinding left the provisioned webhook on the forge")
+	_, err = svc.Binding(ctx, loopE2ETenant, rig.projectID)
+	require.Error(t, err, "the binding outlived its unbind")
+}
+
 // CI logs the classification e2e tests feed the pipeline, one per verdict of
 // pkg/cifault. They are the shapes pkg/sdlc's checks triage tests pin.
 const (
