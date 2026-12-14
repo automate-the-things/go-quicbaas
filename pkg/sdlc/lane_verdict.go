@@ -77,6 +77,7 @@ type LaneVerifyInput struct {
 	LaneBaseRef        string
 	MainRef            string
 	AllowedSignersPath string
+	SSHKeygenPath      string
 	AgentEmail         string
 	TrustedSignerKeys  []string
 	Commands           []string
@@ -116,6 +117,7 @@ func RunLaneVerifyGates(ctx context.Context, runner LaneCommandRunner, verifier 
 		BaseRef:            in.LaneBaseRef,
 		TipSHA:             in.TipSHA,
 		AllowedSignersPath: in.AllowedSignersPath,
+		SSHKeygenPath:      in.SSHKeygenPath,
 		AgentEmail:         in.AgentEmail,
 		TrustedSignerKeys:  in.TrustedSignerKeys,
 	})

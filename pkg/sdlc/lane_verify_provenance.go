@@ -35,6 +35,10 @@ type LaneProvenanceInput struct {
 	// AllowedSignersPath is the absolute container path of the
 	// allowed_signers file holding TrustedSignerKeys.
 	AllowedSignersPath string
+	// SSHKeygenPath is the absolute container path of the ssh-keygen the
+	// image ships. Signatures are verified by it, named on the command
+	// line, never by a program the clone's config names.
+	SSHKeygenPath string
 	// AgentEmail is the agent identity every commit must be authored by.
 	AgentEmail string
 	// TrustedSignerKeys are authorized_keys lines; a commit signature must
@@ -46,6 +50,9 @@ type LaneProvenanceInput struct {
 type LaneProvenanceCheck string
 
 const (
+	// LaneProvenanceRepoConfig: the clone's own git config sets a key a
+	// fresh clone does not, so it could change what git runs or reports.
+	LaneProvenanceRepoConfig LaneProvenanceCheck = "repo_config"
 	// LaneProvenanceCleanClone: the clone is not at the tip, or has
 	// modified or untracked files.
 	LaneProvenanceCleanClone LaneProvenanceCheck = "clean_clone"
@@ -85,6 +92,50 @@ func (e *LaneProvenanceError) Error() string {
 	return msg
 }
 
+// laneProvenanceGit is the argv of a git command the check runs: hooks and
+// fsmonitor are pinned off on the command line, which outranks any config
+// file, so no program the clone names runs.
+func laneProvenanceGit(args ...string) []string {
+	return append([]string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
+}
+
+// laneCloneConfigKeys are the keys a fresh clone writes to its own config
+// without subsection; any other repository-local key is refused.
+var laneCloneConfigKeys = map[string]bool{
+	"core.repositoryformatversion": true,
+	"core.filemode":                true,
+	"core.bare":                    true,
+	"core.logallrefupdates":        true,
+	"core.ignorecase":              true,
+	"core.precomposeunicode":       true,
+	"core.symlinks":                true,
+	"extensions.objectformat":      true,
+}
+
+// laneCloneConfigAllowed reports whether a repository-local key, as
+// `git config --name-only --list` prints it, is one a fresh clone writes:
+// the core keys above, a remote's url and fetch, and a branch's remote and
+// merge. An include, a gpg, filter, diff or alias key, or a worktree config
+// extension, is not.
+func laneCloneConfigAllowed(key string) bool {
+	key = strings.TrimSpace(key)
+	first, last := strings.Index(key, "."), strings.LastIndex(key, ".")
+	if first <= 0 || last == len(key)-1 {
+		return false
+	}
+	if first == last {
+		return laneCloneConfigKeys[strings.ToLower(key)]
+	}
+	section, variable := strings.ToLower(key[:first]), strings.ToLower(key[last+1:])
+	switch section {
+	case "remote":
+		return variable == "url" || variable == "fetch"
+	case "branch":
+		return variable == "remote" || variable == "merge"
+	}
+	return false
+}
+
 // laneProvenanceSigFormat prints one line per commit: SHA, signature status,
 // author email and signing key fingerprint.
 const laneProvenanceSigFormat = "--format=%H%x1f%G?%x1f%ae%x1f%GF"
@@ -110,9 +161,11 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 	if !isFullHexSHA(in.TipSHA) {
 		return LaneProvenanceVerdict{}, fmt.Errorf("sdlc: lane provenance: tip %q is not a full hex commit SHA", redactSecrets(in.TipSHA))
 	}
-	p := in.AllowedSignersPath
-	if !path.IsAbs(p) || strings.TrimSpace(p) != p || strings.ContainsAny(p, "\r\n\x00") {
-		return LaneProvenanceVerdict{}, fmt.Errorf("sdlc: lane provenance: allowed signers path %q is not an absolute path", redactSecrets(p))
+	if err := laneContainerPath("allowed signers", in.AllowedSignersPath); err != nil {
+		return LaneProvenanceVerdict{}, err
+	}
+	if err := laneContainerPath("ssh-keygen", in.SSHKeygenPath); err != nil {
+		return LaneProvenanceVerdict{}, err
 	}
 	agent := strings.ToLower(strings.TrimSpace(in.AgentEmail))
 	if agent == "" {
@@ -129,8 +182,23 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 	}
 	rangeSpec := in.BaseRef + ".." + in.TipSHA
 
+	// The clone's own config could name the program that verifies a
+	// signature, rewrite what a log prints or include another file: refuse
+	// every key a fresh clone does not write before git reads anything else.
+	config, err := runLaneProvenance(ctx, runner, laneProvenanceGit("config", "--local", "--name-only", "--list"))
+	if err != nil {
+		return LaneProvenanceVerdict{}, err
+	}
+	for _, line := range strings.Split(config, "\n") {
+		key := strings.TrimSpace(line)
+		if key != "" && !laneCloneConfigAllowed(key) {
+			return LaneProvenanceVerdict{Check: LaneProvenanceRepoConfig,
+				Detail: "the clone's config sets " + truncateLaneStderr(redactSecrets(key))}, nil
+		}
+	}
+
 	// SF-VG-02 clean clone: the checkout is the tip itself.
-	head, err := runLaneProvenance(ctx, runner, []string{"git", "rev-parse", "HEAD"})
+	head, err := runLaneProvenance(ctx, runner, laneProvenanceGit("rev-parse", "HEAD"))
 	if err != nil {
 		return LaneProvenanceVerdict{}, err
 	}
@@ -140,7 +208,7 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 	}
 
 	// SF-VG-02 clean clone: nothing modified, staged or untracked.
-	status, err := runLaneProvenance(ctx, runner, []string{"git", "status", "--porcelain=v1", "--untracked-files=all"})
+	status, err := runLaneProvenance(ctx, runner, laneProvenanceGit("status", "--porcelain=v1", "--untracked-files=all"))
 	if err != nil {
 		return LaneProvenanceVerdict{}, err
 	}
@@ -153,7 +221,7 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 
 	// The exec layer keeps only the tail of a long stdout: count the commits
 	// first, and refuse to judge a log that carries fewer complete records.
-	countCmd := []string{"git", "rev-list", "--count", rangeSpec}
+	countCmd := laneProvenanceGit("rev-list", "--count", rangeSpec)
 	counted, err := runLaneProvenance(ctx, runner, countCmd)
 	if err != nil {
 		return LaneProvenanceVerdict{}, err
@@ -169,8 +237,10 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 	}
 
 	// SF-VG-02 signature, then author, per commit.
-	sigCmd := []string{"git", "-c", "gpg.ssh.allowedSignersFile=" + in.AllowedSignersPath, "log",
-		laneProvenanceSigFormat, rangeSpec}
+	// The verifier is pinned: ssh signatures, checked by the image's
+	// ssh-keygen against the trusted allowed_signers file.
+	sigCmd := laneProvenanceGit("-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+in.SSHKeygenPath,
+		"-c", "gpg.ssh.allowedSignersFile="+in.AllowedSignersPath, "log", laneProvenanceSigFormat, rangeSpec)
 	sigOut, err := runLaneProvenance(ctx, runner, sigCmd)
 	if err != nil {
 		return LaneProvenanceVerdict{}, err
@@ -204,7 +274,7 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 
 	// SF-VG-02 no tool-attribution trailers: the publisher's own rule, with
 	// the footer pattern never tested against the subject line.
-	bodyCmd := []string{"git", "log", "-z", laneProvenanceBodyFormat, rangeSpec}
+	bodyCmd := laneProvenanceGit("log", "-z", laneProvenanceBodyFormat, rangeSpec)
 	bodyOut, err := runLaneProvenance(ctx, runner, bodyCmd)
 	if err != nil {
 		return LaneProvenanceVerdict{}, err
@@ -226,8 +296,15 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 	return LaneProvenanceVerdict{Passed: true}, nil
 }
 
-// runLaneProvenance runs one argv and returns its stdout; an Exec error is
-// wrapped and a non-zero exit is a *LaneProvenanceError.
+// laneContainerPath refuses a container path that is not absolute or that
+// carries surrounding space or a line break.
+func laneContainerPath(name, p string) error {
+	if !path.IsAbs(p) || strings.TrimSpace(p) != p || strings.ContainsAny(p, "\r\n\x00") {
+		return fmt.Errorf("sdlc: lane provenance: %s path %q is not an absolute path", name, redactSecrets(p))
+	}
+	return nil
+}
+
 // splitLaneCommitBodies splits `git log -z` output into (SHA, message)
 // pairs. Every record must open with a full SHA and a unit separator; one
 // that does not makes the whole read malformed, never a record to skip.
@@ -246,6 +323,8 @@ func splitLaneCommitBodies(out string) (records [][2]string, malformed bool) {
 	return records, false
 }
 
+// runLaneProvenance runs one argv and returns its stdout; an Exec error is
+// wrapped and a non-zero exit is a *LaneProvenanceError.
 func runLaneProvenance(ctx context.Context, runner LaneCommandRunner, argv []string) (string, error) {
 	cmd := strings.Join(argv, " ")
 	res, err := runner.Exec(ctx, argv)
