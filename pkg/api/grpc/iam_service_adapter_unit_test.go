@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/iamtest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -1553,7 +1554,9 @@ func TestAdapter91_AdminMethods(t *testing.T) {
 			assert.Nil(t, result)
 		}},
 		{"EndImpersonation success", func(t *testing.T, ctx context.Context, a *IAMServiceAdapter) {
-			assert.NoError(t, a.EndImpersonation(ctx, "session-1"))
+			// The default session names no tenant, so only a system caller
+			// may end it (#2745).
+			assert.NoError(t, a.EndImpersonation(tenantctx.WithSystem(ctx), "session-1"))
 		}},
 		{"GetActiveImpersonations success", func(t *testing.T, ctx context.Context, a *IAMServiceAdapter) {
 			result, err := a.GetActiveImpersonations(ctx, 30021)
