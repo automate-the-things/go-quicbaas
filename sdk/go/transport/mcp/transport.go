@@ -420,6 +420,16 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestToolVerb(ctx, "mcp.parameterstore."+method, verb, reqBody)
 	}
 
+	// RAG is the closed quicbaas_rag_* tool set: string-typed arguments and
+	// typed answers.
+	if isMCPRAGService(service) {
+		verb, ok := ragVerbs[method]
+		if !ok {
+			return nil, newRAGUnsupportedError(method)
+		}
+		return t.requestToolVerb(ctx, "mcp.rag."+method, verb, reqBody)
+	}
+
 	// The Prompts surface is the closed prompt_* tool set with typed answers.
 	if isMCPPromptsService(service) {
 		return t.requestPrompt(ctx, method, reqBody)
