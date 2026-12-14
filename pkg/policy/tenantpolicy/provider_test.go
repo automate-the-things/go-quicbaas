@@ -375,3 +375,46 @@ func TestLookupStoreErrorRefuses(t *testing.T) {
 		t.Fatalf("LookupSandboxPolicy error = %v, want the resolver's", err)
 	}
 }
+
+// TestDecideCommandThroughTheEngine pins the lifecycle kind's caller: the
+// tenant's signed document keeps a subset of the daemon's allowlist, and a
+// command the daemon allows but the document does not is refused.
+func TestDecideCommandThroughTheEngine(t *testing.T) {
+	p, store, r := newProvider(t)
+	ctx := context.Background()
+	guard, err := orchestration.NewExecutionGuard([]string{"make test", "make lint"})
+	if err != nil {
+		t.Fatalf("NewExecutionGuard: %v", err)
+	}
+	daemon := orchestration.JobLifecyclePolicy{Guard: guard}
+
+	if d, err := p.DecideCommand(ctx, "acme", daemon, "c", "make lint"); d != nil || err != nil {
+		t.Fatalf("DecideCommand with none stored = %v, %v; want nil, nil", d, err)
+	}
+	if d, err := p.DecideCommand(ctx, "", daemon, "c", "make lint"); d != nil || err != nil {
+		t.Fatalf("DecideCommand for no tenant = %v, %v; want nil, nil", d, err)
+	}
+
+	putSigned(t, store, policy.KindLifecycle, `{"commands":["make test"]}`)
+	d, err := p.DecideCommand(ctx, "acme", daemon, "c", "make test")
+	if err != nil || d == nil || !d.Allow {
+		t.Fatalf("DecideCommand(make test) = %+v, %v; want allow", d, err)
+	}
+	d, err = p.DecideCommand(ctx, "acme", daemon, "c", "make lint")
+	if err != nil || d == nil || d.Allow || d.Reason == "" {
+		t.Fatalf("DecideCommand(make lint) = %+v, %v; want a deny with a reason", d, err)
+	}
+
+	unverified, err := NewUnverified(r)
+	if err != nil {
+		t.Fatalf("NewUnverified: %v", err)
+	}
+	if d, err := unverified.DecideCommand(ctx, "acme", daemon, "c", "make test"); d != nil || !errors.Is(err, ErrUnverifiable) {
+		t.Fatalf("unverified DecideCommand with one stored = %v, %v; want ErrUnverifiable", d, err)
+	}
+
+	r.err = errors.New("store unavailable")
+	if _, err := p.DecideCommand(ctx, "acme", daemon, "c", "make test"); !errors.Is(err, r.err) {
+		t.Fatalf("DecideCommand error = %v, want the resolver's", err)
+	}
+}
