@@ -17,6 +17,8 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -32,14 +34,17 @@ import (
 const goXKMSPkg = "github.com/jeremyhahn/go-xkms/pkg/"
 
 // goXKMSComposerDir is the one directory that may wire go-xkms pkg/ directly
-// (docs/00 L7: composer wiring lives in pkg/server only).
-const goXKMSComposerDir = "pkg/server/"
+// (docs/00 L7: composer wiring lives in pkg/server only). Its subdirectories
+// are not exempt: a package under pkg/server/ needs a waiver like any other.
+const goXKMSComposerDir = "pkg/server"
 
 // goXKMSPkgWaivers lists, per go-xkms pkg/ path (relative to goXKMSPkg), the
 // files outside pkg/server that still import it because go-xkms/sdk/go at the
 // pinned tag does not re-export what they use (issue #2603, docs/18 V1). The
 // list only shrinks: a file that stops importing its path fails the gate until
-// its entry is removed, and no file may be added.
+// its entry is removed, and no file may be added. A waiver is per file and
+// path, not per symbol: a waived file may use more symbols of a path it
+// already imports without failing the gate.
 var goXKMSPkgWaivers = map[string][]string{
 	"acme/challenges/device-attest-01": {
 		"sdk/go/xkms/acme/deviceattest01/deviceattest01.go",
@@ -140,7 +145,7 @@ var goXKMSPkgWaivers = map[string][]string{
 func TestGoXKMSImportedThroughSDKOnly(t *testing.T) {
 	found, err := goXKMSPkgImportsUnder(repoRoot)
 	require.NoError(t, err)
-	require.NotEmpty(t, found[goXKMSComposerDir+"xkms_module_resolver.go"],
+	require.NotEmpty(t, found[goXKMSComposerDir+"/xkms_module_resolver.go"],
 		"the walk must see the composer's go-xkms imports")
 	for _, problem := range goXKMSImportProblems(found, goXKMSPkgWaivers) {
 		t.Error(problem)
@@ -159,6 +164,10 @@ func TestGoXKMSImportProblems(t *testing.T) {
 			"pkg/a/a.go":      {goXKMSPkg + "tpm2"},
 			"pkg/server/s.go": {goXKMSPkg + "types"},
 		}, nil},
+		{"composer subdirectory", map[string][]string{
+			"pkg/a/a.go":          {goXKMSPkg + "tpm2"},
+			"pkg/server/sub/s.go": {goXKMSPkg + "types"},
+		}, []string{"pkg/server/sub/s.go imports " + goXKMSPkg + "types: import it through go-xkms/sdk/go (docs/00 L3)"}},
 		{"new importer", map[string][]string{
 			"pkg/a/a.go": {goXKMSPkg + "tpm2"},
 			"pkg/b/b.go": {goXKMSPkg + "tpm2"},
@@ -200,6 +209,31 @@ func TestGoXKMSPkgImportsOf(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestGoXKMSPkgImportsUnder(t *testing.T) {
+	root := t.TempDir()
+	src := "package p\nimport \"" + goXKMSPkg + "tpm2\"\n"
+	for _, rel := range []string{
+		"pkg/a/a.go",
+		"pkg/server/s.go",
+		".hidden/h.go",
+		"_skip/u.go",
+		"vendor/v/v.go",
+		"node_modules/n/n.go",
+		"pkg/a/testdata/t.go",
+	} {
+		file := filepath.Join(root, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(t, os.WriteFile(file, []byte(src), 0o600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, "pkg/a/clean.go"), []byte("package p\n"), 0o600))
+	found, err := goXKMSPkgImportsUnder(root)
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]string{
+		"pkg/a/a.go":      {goXKMSPkg + "tpm2"},
+		"pkg/server/s.go": {goXKMSPkg + "tpm2"},
+	}, found)
+}
+
 // goXKMSImportProblems reports every go-xkms pkg/ import outside the composer
 // directory that has no waiver, and every waiver whose import is gone.
 func goXKMSImportProblems(found, waivers map[string][]string) []string {
@@ -214,7 +248,7 @@ func goXKMSImportProblems(found, waivers map[string][]string) []string {
 	for _, file := range sortedKeys(found) {
 		for _, imported := range found[file] {
 			live[file+" "+imported] = true
-			if strings.HasPrefix(file, goXKMSComposerDir) || waived[file+" "+imported] {
+			if path.Dir(file) == goXKMSComposerDir || waived[file+" "+imported] {
 				continue
 			}
 			problems = append(problems, file+" imports "+imported+": import it through go-xkms/sdk/go (docs/00 L3)")
@@ -231,8 +265,9 @@ func goXKMSImportProblems(found, waivers map[string][]string) []string {
 }
 
 // goXKMSPkgImportsUnder maps every Go file under root (slash path relative to
-// root) to its go-xkms pkg/ imports. Hidden, vendor, node_modules and testdata
-// directories are skipped.
+// root) to its go-xkms pkg/ imports. As the go tool does, it skips hidden
+// (".") and "_"-prefixed directories, and also vendor, node_modules and
+// testdata.
 func goXKMSPkgImportsUnder(root string) (map[string][]string, error) {
 	found := map[string][]string{}
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
