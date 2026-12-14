@@ -25,8 +25,10 @@ var userGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/CreateUser": {"users", "create"},
 	// Mirrors /qrdb.v1.QRDBService/ListUsers (users:list).
 	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
-	// Mirrors /qrdb.v1.QRDBService/DeleteUser (users:delete).
-	"/quicbaas.iam.v1.IAMService/DeleteUser": {"users", "delete"},
+	// Mirrors REST DELETE .../users/{user_id} (tenants:delete), the stricter
+	// grant every transport takes for a user delete (#2865).
+	"/quicbaas.iam.v1.IAMService/DeleteUser": {"tenants", "delete"},
+	"/qrdb.v1.QRDBService/DeleteUser":        {"tenants", "delete"},
 }
 
 func TestUserGRPCResourceAndAction(t *testing.T) {

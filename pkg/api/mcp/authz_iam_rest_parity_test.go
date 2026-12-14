@@ -72,6 +72,10 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 		"quicbaas_iam_policy_delete":         {"tenants", "delete"},
 		"quicbaas_iam_policy_test":           {"tenants", "create"},
 		"quicbaas_iam_policy_validate":       {"tenants", "create"},
+		// DELETE .../users/{user_id} (#2865)
+		"quicbaas_iam_user_delete": {"tenants", "delete"},
+		// POST .../apps/{client_id}/rotate-secret (#2865)
+		"quicbaas_iam_app_rotate_secret": {"tenants", "create"},
 	}
 
 	for tool, expected := range want {

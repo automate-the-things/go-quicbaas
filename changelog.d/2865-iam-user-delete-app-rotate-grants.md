@@ -1,0 +1,3 @@
+### Security
+
+- Deleting a user and rotating an app's client secret now take the same grant on every transport, the stricter one REST already required. A user delete takes `tenants:delete` on gRPC (`IAMService/DeleteUser`, `QRDBService/DeleteUser`) and MCP (`quicbaas_iam_user_delete`), where it took `users:delete`. Rotating an app's client secret takes `tenants:create` on MCP (`quicbaas_iam_app_rotate_secret`), where it took `tenants:update`. Each built-in role that holds `users:delete` also holds `tenants:delete`. A tenant Admin, which holds `tenants:update` but not `tenants:create` for its tenant, can no longer rotate an app secret over MCP, the same as on REST and gRPC (#2865).
