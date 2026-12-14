@@ -27,10 +27,18 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
+// roleBindingRoleName names the fixture role after its unique ID. Every
+// transport subtest of one test shares a tenant (SharedTenantKey), and a role
+// name is unique within its tenant, so a fixed name would refuse the role
+// create of every transport after the first.
+func roleBindingRoleName(roleID string) string {
+	return "Role binding test role " + roleID
+}
+
 func roleBindingRoleCreateCommand(tenantID, roleID string) CommandDef {
 	return CommandDef{
 		Name:           "iam role create " + roleID,
-		Args:           []string{"iam", "role", "create", roleID, "--tenant", tenantID, "--name", "Role binding test role", "--output", "json"},
+		Args:           []string{"iam", "role", "create", roleID, "--tenant", tenantID, "--name", roleBindingRoleName(roleID), "--output", "json"},
 		ExpectSuccess:  true,
 		Timeout:        15 * time.Second,
 		SkipTransports: iamTransportsToSkip,
@@ -133,7 +141,7 @@ func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 			baseURL := helpers.GetRESTEndpoints()[0]
 			bearer, err := helpers.AuthSystemAdminContext(ctx, baseURL)
 			require.NoError(t, err, "[%s] system admin login should succeed", runner.transport)
-			require.NoError(t, helpers.CreateTenantRole(ctx, baseURL, tenantID, roleID, "Role binding test role", bearer),
+			require.NoError(t, helpers.CreateTenantRole(ctx, baseURL, tenantID, roleID, roleBindingRoleName(roleID), bearer),
 				"[%s] fixture role create through REST should succeed", runner.transport)
 		} else {
 			stdout, stderr, err := runner.Run(roleBindingRoleCreateCommand(tenantID, UniqueKey("rb-role")))
