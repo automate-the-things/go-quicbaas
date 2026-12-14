@@ -42,14 +42,15 @@ func TrustedCACertificateCommand() CommandDef {
 	return trustedCACommand("trusted-ca certificate", "certificate")
 }
 
-// TrustedCASignCSRCommand signs the PEM CSR at csrPath.
+// TrustedCASignCSRCommand signs the PEM CSR at csrPath under the client
+// profile: the server refuses a request that names no profile.
 func TrustedCASignCSRCommand(csrPath string) CommandDef {
-	return trustedCACommand("trusted-ca sign-csr", "sign-csr", "--csr", csrPath)
+	return trustedCACommand("trusted-ca sign-csr", "sign-csr", "--csr", csrPath, "--profile", "client")
 }
 
-// TrustedCAIssueCommand issues a certificate for commonName.
+// TrustedCAIssueCommand issues a client-profile certificate for commonName.
 func TrustedCAIssueCommand(commonName string) CommandDef {
-	return trustedCACommand("trusted-ca issue", "issue", "--common-name", commonName)
+	return trustedCACommand("trusted-ca issue", "issue", "--common-name", commonName, "--profile", "client")
 }
 
 // TrustedCARevokeCommand revokes serial.
