@@ -3,8 +3,13 @@
 # Hardening applied to each node.
 x-node-hardening: &node-hardening
   read_only: true
+  # /data holds the node's data and WAL. On tmpfs, a replicated write does not
+  # wait on the runner's disk sync, which on some runners made every write ~40x
+  # slower (#3465). No suite on this stack restarts a node and expects its data
+  # back; the SIGKILL durability proof runs on docker-compose.cluster.yml.
   tmpfs:
     - /tmp
+    - /data
   cap_drop:
     - ALL
   security_opt:
@@ -452,7 +457,6 @@ services:
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
     volumes:
-      - test-data-node1:/data
       - ${QUICBAAS_COVDATA_DIR_NODE1:-/tmp/quicbaas-covdata-disabled-node1}:/covdata
       - test-logs-node1:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -576,7 +580,6 @@ services:
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
     volumes:
-      - test-data-node2:/data
       - ${QUICBAAS_COVDATA_DIR_NODE2:-/tmp/quicbaas-covdata-disabled-node2}:/covdata
       - test-logs-node2:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -702,7 +705,6 @@ services:
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
     volumes:
-      - test-data-node3:/data
       - ${QUICBAAS_COVDATA_DIR_NODE3:-/tmp/quicbaas-covdata-disabled-node3}:/covdata
       - test-logs-node3:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -809,7 +811,6 @@ services:
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
     volumes:
-      - test-data-selfreg:/data
       - quicbaas-sockets:/var/run/quicbaas
       - quicbaas-certs:/etc/quicbaas/certs:ro
     expose:
@@ -926,7 +927,6 @@ services:
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
     volumes:
-      - test-data-node4:/data
       - ${QUICBAAS_COVDATA_DIR_NODE4:-/tmp/quicbaas-covdata-disabled-node4}:/covdata
       - test-logs-node4:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -1040,7 +1040,6 @@ services:
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
     volumes:
-      - test-data-node5:/data
       - ${QUICBAAS_COVDATA_DIR_NODE5:-/tmp/quicbaas-covdata-disabled-node5}:/covdata
       - test-logs-node5:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -1078,20 +1077,6 @@ networks:
 volumes:
   # Per-run mTLS/PIV material, produced by certs-init inside the stack.
   quicbaas-certs:
-    driver: local
-
-  # Data volumes for cluster nodes
-  test-data-node1:
-    driver: local
-  test-data-node2:
-    driver: local
-  test-data-node3:
-    driver: local
-  test-data-node4:
-    driver: local
-  test-data-node5:
-    driver: local
-  test-data-selfreg:
     driver: local
 
   # Log volumes
