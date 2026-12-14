@@ -68,6 +68,40 @@ func TestTenantAdminSession_ReusesBearerUntilExpiry(t *testing.T) {
 	require.Equal(t, 1, fake.logins)
 }
 
+func TestTenantAdminSession_StartsWithProvisioningBearer(t *testing.T) {
+	fake := &fakeTenantAdminLogin{clock: time.Unix(1_000_000, 0), lifetime: 15 * time.Minute}
+	tenant := &ProvisionedTenant{
+		TenantID: "acme", AdminCertPEM: []byte("cert"), AdminKeyPEM: []byte("key"),
+		AdminBearer:          "provisioned",
+		AdminBearerExpiresAt: fake.clock.Add(14 * time.Minute),
+	}
+	session := newTenantAdminSession("https://node:8443/", tenant, fake.login, fake.now)
+
+	bearer, expiresAt, err := session.BearerSession(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "provisioned", bearer, "the provisioning login's bearer is the session's first bearer")
+	require.Equal(t, tenant.AdminBearerExpiresAt, expiresAt)
+	require.Zero(t, fake.logins, "no second login while the provisioning bearer is usable")
+
+	// Once it nears expiry the session logs in with the certificate.
+	fake.clock = fake.clock.Add(14 * time.Minute)
+	renewed, err := session.Bearer(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "bearer-1", renewed)
+	require.Equal(t, 1, fake.logins)
+}
+
+func TestTenantAdminSession_LogsInWhenProvisioningBearerHasNoExpiry(t *testing.T) {
+	fake := &fakeTenantAdminLogin{clock: time.Unix(1_000_000, 0), lifetime: 15 * time.Minute}
+	tenant := &ProvisionedTenant{TenantID: "acme", AdminCertPEM: []byte("cert"), AdminKeyPEM: []byte("key"), AdminBearer: "provisioned"}
+	session := newTenantAdminSession("https://node:8443/", tenant, fake.login, fake.now)
+
+	bearer, err := session.Bearer(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "bearer-1", bearer)
+	require.Equal(t, 1, fake.logins)
+}
+
 func TestTenantAdminSession_RenewsExpiredBearer(t *testing.T) {
 	fake := &fakeTenantAdminLogin{clock: time.Unix(1_000_000, 0), lifetime: 15 * time.Minute}
 	session := newFakeSession(fake)
