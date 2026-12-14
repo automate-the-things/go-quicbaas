@@ -32,7 +32,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 
