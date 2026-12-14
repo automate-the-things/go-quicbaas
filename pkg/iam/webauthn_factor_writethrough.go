@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -312,6 +313,37 @@ func (e *WebAuthnRegistrantDeletingError) Error() string {
 	return msg
 }
 
+// WebAuthnCredentialHeldError reports that a WebAuthn registration was refused
+// because the credential id it presented is already held by another account:
+// the relying party's credential store records it under another user handle,
+// or the fido2 login factor qrdb holds for it belongs to another user.
+// Accepting it would store the authenticator for the registrant while it keeps
+// logging in as the other account, so the ceremony fails closed and rolls back
+// what it wrote. Re-registering a credential for the account that already holds
+// it is not refused.
+type WebAuthnCredentialHeldError struct {
+	// CredentialID is the base64url WebAuthn credential id the registration
+	// was for.
+	CredentialID string
+
+	// UserID is the registrant's qrdb user id, decoded from the credential's
+	// user handle. The account that holds the credential is not named.
+	UserID uint64
+}
+
+// Error implements error.
+func (e *WebAuthnCredentialHeldError) Error() string {
+	if e == nil {
+		return "iam.webauthn.registration: the credential is held by another account"
+	}
+	msg := "iam.webauthn.registration: refused, the credential is held by another account (registrant user " +
+		strconv.FormatUint(e.UserID, 10) + ")"
+	if e.CredentialID != "" {
+		msg += " (credential " + e.CredentialID + ")"
+	}
+	return msg
+}
+
 // WebAuthnRegistrantLookupError reports that a WebAuthn registration could not
 // read the registrant's account, so whether the account is being deleted is
 // unknown. The ceremony fails closed rather than risk enrolling a credential
@@ -514,10 +546,15 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	// here, BEFORE the Save: refusing to enter a state whose compensation
 	// cannot be reasoned about costs the caller a retry, and getting it wrong
 	// costs them their authenticator.
-	_, getErr := s.GetByCredentialID(ctx, cred.ID)
+	existing, getErr := s.GetByCredentialID(ctx, cred.ID)
 	credentialExisted := getErr == nil
 	if getErr != nil && !errors.Is(getErr, xkmswebauthn.ErrCredentialNotFound) {
 		return &WebAuthnCredentialSnapshotError{CredentialID: lookupKey, Cause: getErr}
+	}
+	// A credential stored for another account is refused before anything is
+	// written, so that account keeps its credential and nothing needs undoing.
+	if credentialExisted && existing != nil && !bytes.Equal(existing.UserID, cred.UserID) {
+		return &WebAuthnCredentialHeldError{CredentialID: lookupKey, UserID: userID}
 	}
 
 	if saveErr := s.CredentialStore.Save(ctx, cred); saveErr != nil {
@@ -526,9 +563,13 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 
 	enrollErr := s.enrollFactor(ctx, userID, lookupKey, cred, attestation)
 	// A factor that is already enrolled is the same authenticator re-running
-	// the ceremony: the login-resolvable factor exists, so the registration is
-	// complete.
-	if enrollErr == nil || isFactorAlreadyEnrolled(enrollErr) {
+	// the ceremony only when the registrant holds it: then the login-resolvable
+	// factor exists and the registration is complete. A factor another account
+	// holds is refused, and rolled back below like any failed enrollment.
+	if isFactorAlreadyEnrolled(enrollErr) {
+		enrollErr = s.confirmFactorHeldByRegistrant(ctx, userID, lookupKey)
+	}
+	if enrollErr == nil {
 		return s.confirmRegistrantStanding(ctx, cred, lookupKey, userID, registrantExisted, credentialExisted)
 	}
 
@@ -551,6 +592,31 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 		Compensated:  compensated,
 		Cause:        enrollErr,
 	}
+}
+
+// confirmFactorHeldByRegistrant answers an enrollment the factor store refused
+// as already enrolled. The store's refusal covers a factor held by any user, so
+// whose factor it is is read from the registrant's own factors: nil when the
+// registrant holds a fido2 factor for this credential (a re-registration), a
+// WebAuthnCredentialHeldError when it does not, and the read failure when the
+// listing cannot be read, so an unknown owner fails the registration closed.
+func (s *webAuthnFactorWriteThrough) confirmFactorHeldByRegistrant(ctx context.Context, userID uint64, lookupKey string) error {
+	list, err := s.factors.ListAuthFactors(ctx, &qrdbtransport.AuthFactorListRequest{UserID: userID})
+	if err != nil {
+		return err
+	}
+	if list != nil {
+		for _, factor := range list.Factors {
+			if factor.Type == string(qrdbtransport.FactorTypeFIDO2) && string(factor.Credential) == lookupKey {
+				return nil
+			}
+		}
+	}
+	s.logger.Warn("webauthn registration: refused, the credential's login factor belongs to another account",
+		"tenant_id", s.tenantID,
+		"credential_id", lookupKey,
+		"user_id", userID)
+	return &WebAuthnCredentialHeldError{CredentialID: lookupKey, UserID: userID}
 }
 
 // registrantStanding reads the registrant's account and reports whether it
