@@ -475,9 +475,13 @@ func TestTenantDeletionCascade(t *testing.T) {
 	err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
 	assert.NoError(t, err, "Deleted tenant should not be found")
 
-	// Verify users are deleted (tenant endpoint should return 404)
-	err = admin.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, user.ID))
-	assert.NoError(t, err, "User should be deleted with tenant")
+	// Verify the deleted tenant's user is gone: its admin's request is
+	// refused, 401 (the token's tenant was deleted) or 404, never served.
+	resp, err := admin.doHTTPRequest(http.MethodGet, fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, user.ID), nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Contains(t, []int{http.StatusUnauthorized, http.StatusNotFound}, resp.StatusCode,
+		"User should be deleted with tenant")
 }
 
 // TestTenantValidation tests input validation for tenant creation.

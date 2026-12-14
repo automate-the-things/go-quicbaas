@@ -15,12 +15,15 @@
 
 package cli
 
+import "strings"
+
 // init adds the IAM app, policy, provider, gdpr, mfa and role command groups
 // to systemAdminCommands. Their writes take tenants:create on the REST routes,
 // which go-qrdb registers ScopeCross (system tenant only), and by owner ruling
-// a tenant admin must not hold it. So these groups run as the system admin
-// even after ActAsTenantAdmin, like "iam tenant". The tenant is still
-// provisioned and deleted by the tenant-admin session.
+// a tenant admin must not hold it. So these groups' writes run as the system
+// admin even after ActAsTenantAdmin, like "iam tenant". Their reads in
+// tenantDataReads run as the tenant admin. The tenant is still provisioned
+// and deleted by the tenant-admin session.
 func init() {
 	for _, group := range []string{
 		"iam app",
@@ -32,4 +35,28 @@ func init() {
 	} {
 		systemAdminCommands[group] = true
 	}
+}
+
+// tenantDataReads holds the GDPR and MFA read commands, keyed by their args
+// joined with " " up to and including the verb. A GDPR or MFA read resolves
+// its tenant through urlTenantData (#2927), which refuses a system-principal
+// read of another tenant's records, so these run as the tenant admin even
+// though their groups are in systemAdminCommands.
+var tenantDataReads = map[string]bool{
+	"iam gdpr consent get":        true,
+	"iam gdpr consent list":       true,
+	"iam gdpr export status":      true,
+	"iam gdpr deletion status":    true,
+	"iam mfa status":              true,
+	"iam mfa backup-codes status": true,
+}
+
+// isTenantDataRead reports whether args start with a tenantDataReads prefix.
+func isTenantDataRead(args []string) bool {
+	for n := 3; n <= 4 && n <= len(args); n++ {
+		if tenantDataReads[strings.Join(args[:n], " ")] {
+			return true
+		}
+	}
+	return false
 }
