@@ -155,6 +155,34 @@ type ListFleetPlacementConsentsRESTResponse struct {
 	Count    int                                      `json:"count"`
 }
 
+// ListFleetPlacementActuationsRESTResponse is the body of GET
+// /api/v1/fleet/placement-actuations.
+type ListFleetPlacementActuationsRESTResponse struct {
+	Actuations []*orchestration.ActuationRecord `json:"actuations"`
+	Count      int                              `json:"count"`
+}
+
+// HandleListFleetPlacementActuations lists the moves the placement actuator
+// recorded for the tenant, filtered by the query's spec_name, work_id and
+// outcome.
+func (s *Server) HandleListFleetPlacementActuations(w http.ResponseWriter, r *http.Request) {
+	svc, ok := s.fleetPlacementSvc(w, r)
+	if !ok {
+		return
+	}
+	query := r.URL.Query()
+	records, err := svc.ListActuations(r.Context(), query.Get("tenant_id"), &orchestration.ActuationFilter{
+		SpecName: query.Get("spec_name"),
+		WorkID:   query.Get("work_id"),
+		Outcome:  orchestration.ActuationOutcome(query.Get("outcome")),
+	})
+	if err != nil {
+		s.respondPlacementError(w, r, err)
+		return
+	}
+	RespondJSON(w, r, http.StatusOK, ListFleetPlacementActuationsRESTResponse{Actuations: records, Count: len(records)})
+}
+
 // AnswerFleetPlacementConsentRESTRequest is the body of POST
 // /api/v1/fleet/placement-consents/{id}/answer. It has no answerer: the
 // answer is recorded as the authenticated subject's.

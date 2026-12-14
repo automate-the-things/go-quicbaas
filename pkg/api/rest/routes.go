@@ -469,6 +469,7 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "PUT", Pattern: "/api/v1/fleet/placements/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleDeclareFleetPlacementSpec }},
 		{Method: "DELETE", Pattern: "/api/v1/fleet/placements/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleWithdrawFleetPlacementSpec }},
 		{Method: "GET", Pattern: "/api/v1/fleet/placements/{name}/drift", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetFleetPlacementDrift }},
+		{Method: "GET", Pattern: "/api/v1/fleet/placement-actuations", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListFleetPlacementActuations }},
 		{Method: "GET", Pattern: "/api/v1/fleet/placement-consents", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListFleetPlacementConsents }},
 		{Method: "POST", Pattern: "/api/v1/fleet/placement-consents/{id}/answer", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleAnswerFleetPlacementConsent }},
 		{Method: "DELETE", Pattern: "/api/v1/fleet/{nodeID}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleRemoveFleetNode }},
