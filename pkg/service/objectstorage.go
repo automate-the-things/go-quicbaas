@@ -308,7 +308,6 @@ func (s *objectStorageService) PutObjectStream(ctx context.Context, req *PutObje
 // nil for PutObject, whose bytes are req.Value; otherwise the object is
 // size bytes read from body.
 func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequest, body io.Reader, size int64) (*PutObjectResponse, error) {
-
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.PutObject", req.TenantID)
 	if err != nil {
 		return nil, err
