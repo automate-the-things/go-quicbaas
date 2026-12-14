@@ -27,21 +27,23 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	ggrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 )
 
-// TestSealedBoot_GRPCServesQuicBaaSHealth pins the sealed-window gRPC surface
-// to the allowlist it is gated by: /quicbaas.v1.QuicBaaS/Health is on the
-// canonical sealed-window allowlist, so a node booted sealed (a shamir node
-// before its officers unseal it) must answer it on its gRPC listeners. The
-// sealed gRPC server used to register only the barrier/ceremony mirrors and
-// the qrdb.v1 surface, so the allowlisted verb failed with "unknown service
-// quicbaas.v1.QuicBaaS" on grpc and unix alike.
-func TestSealedBoot_GRPCServesQuicBaaSHealth(t *testing.T) {
+// TestSealedBoot_GRPCRefusesQuicBaaSHealth pins the sealed-window gRPC
+// surface to go-qrdb v0.58.7's sealed table: per the maintainer decision of
+// 2026-12-11 that release seals Health with the rest of the data plane
+// (sealedwindow.Table), so a node booted sealed (a shamir node before its
+// officers unseal it) answers /quicbaas.v1.QuicBaaS/Health with the
+// "barrier sealed" refusal on its gRPC listeners, and an off-allowlist verb
+// stays refused too.
+func TestSealedBoot_GRPCRefusesQuicBaaSHealth(t *testing.T) {
 	cfg := server.NewSealedBootTestConfig(t)
 	// The sealed-window gRPC server always serves TLS, the way the init
 	// matrix daemon does; the node issues its own server certificate.
@@ -73,9 +75,10 @@ func TestSealedBoot_GRPCServesQuicBaaSHealth(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	resp, err := pb.NewQuicBaaSClient(conn).Health(ctx, &pb.HealthRequest{})
-	require.NoError(t, err, "a sealed node must serve the allowlisted QuicBaaS Health verb")
-	assert.Equal(t, pb.HealthStatus_HEALTH_STATUS_HEALTHY, resp.GetStatus())
+	_, err = pb.NewQuicBaaSClient(conn).Health(ctx, &pb.HealthRequest{})
+	require.Error(t, err, "a sealed node must refuse QuicBaaS Health (go-qrdb v0.58.7 seals it)")
+	assert.Equal(t, codes.Unavailable, status.Code(err), "sealed Health refusal: %v", err)
+	assert.ErrorContains(t, err, "barrier sealed")
 
 	// Off the allowlist stays sealed: the registration adds the service, not
 	// its data plane.
