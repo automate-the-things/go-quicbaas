@@ -28,9 +28,9 @@ import (
 // QRDBDEKClient calls go-qrdb's tenant DEK keyring routes through this
 // transport, so the platform bearer and headers ride every call. go-qrdb's
 // own REST sub-client sets no Authorization header. The data verbs (encrypt,
-// decrypt, rewrap) refuse any hop that is not the configured https origin and
-// follow no redirect, and every verb refuses to send the bearer in plaintext
-// or across hosts.
+// decrypt, rewrap) and the mutating verbs (rotate, retire) refuse any hop that
+// is not the configured https origin and follow no redirect, and every verb
+// refuses to send the bearer in plaintext or across hosts.
 type QRDBDEKClient struct {
 	t *Transport
 }
@@ -56,6 +56,9 @@ func qrdbDEKCtx(ctx context.Context) context.Context { return withTenantBearerHo
 // qrdbDEKSecretCtx also marks ctx as carrying key-protected data (plaintext
 // in an encrypt request or a decrypt response, a ciphertext being rewrapped):
 // every hop must be the configured https origin, and no redirect is followed.
+// The mutating verbs (rotate, retire) use it too: a followed 303 would turn
+// the POST into a GET, and a status read would pass for a rotate or retire
+// that never ran.
 func qrdbDEKSecretCtx(ctx context.Context, verb string) context.Context {
 	return withSecretHop(withTenantBearerHop(ctx), verb)
 }
@@ -98,7 +101,7 @@ func (c *QRDBDEKClient) TenantDEKRotate(ctx context.Context, req *qrdbtransport.
 		return nil, qrdbDEKNilRequest("TenantDEKRotate")
 	}
 	var resp qrdbtransport.TenantDEKStatusResponse
-	if err := c.qrdbDEKDo(qrdbDEKCtx(ctx), "TenantDEKRotate", http.MethodPost, "/v1/dek/rotate", req, &resp); err != nil {
+	if err := c.qrdbDEKDo(qrdbDEKSecretCtx(ctx, "TenantDEKRotate"), "TenantDEKRotate", http.MethodPost, "/v1/dek/rotate", req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -110,7 +113,7 @@ func (c *QRDBDEKClient) TenantDEKRetire(ctx context.Context, req *qrdbtransport.
 		return nil, qrdbDEKNilRequest("TenantDEKRetire")
 	}
 	var resp qrdbtransport.TenantDEKStatusResponse
-	if err := c.qrdbDEKDo(qrdbDEKCtx(ctx), "TenantDEKRetire", http.MethodPost, "/v1/dek/retire", req, &resp); err != nil {
+	if err := c.qrdbDEKDo(qrdbDEKSecretCtx(ctx, "TenantDEKRetire"), "TenantDEKRetire", http.MethodPost, "/v1/dek/retire", req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
