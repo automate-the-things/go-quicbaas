@@ -150,7 +150,10 @@ one explicit list of environment variables and no DEK key appears in it.
   `sdk/go/qrdb_embedded_dek_test.go` and `cmd/quicbaas/embedded_qrdb_test.go`
   (rotation on a real node's keyring).
 - `TestDEKTenantKeyring` (`test/integration/cli/dek_tenant_test.go`) drives
-  `quicbaas dek tenant` on every enabled transport as a fresh tenant's admin.
+  `quicbaas dek tenant` on every enabled transport in a fresh tenant: the
+  tenant admin rotates and retires, and a tenant operator (go-qrdb's Operator
+  role) encrypts, decrypts and rewraps, since go-qrdb's Admin role holds no
+  data-encryption grant.
   It proves rotate, encrypt, decrypt and rewrap against the node's own
   keyring; that a wrong AAD is refused and the current version cannot be
   retired; and that after retirement a ciphertext under the retired version is
