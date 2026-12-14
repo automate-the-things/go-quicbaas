@@ -559,6 +559,11 @@ var (
 	// ErrTaskIDRequired indicates a task ID is required.
 	ErrTaskIDRequired = errors.New("agent: task ID is required")
 
+	// ErrTaskProjectMismatch indicates a task-bound job request named a
+	// project other than the bound task's: the job runs in the task's
+	// project, and the intake policy consulted is that project's.
+	ErrTaskProjectMismatch = errors.New("agent: job project differs from the bound task's project")
+
 	// ErrJobIDRequired indicates a job ID is required.
 	ErrJobIDRequired = errors.New("agent: job ID is required")
 

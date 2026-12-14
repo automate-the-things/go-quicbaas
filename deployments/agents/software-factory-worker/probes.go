@@ -103,6 +103,7 @@ const (
 	EnvExpectedActionlint      = "EXPECTED_ACTIONLINT_VERSION"
 	EnvExpectedShellcheck      = "EXPECTED_SHELLCHECK_VERSION"
 	EnvExpectedOpencode        = "EXPECTED_OPENCODE_VERSION"
+	EnvExpectedGitleaks        = "EXPECTED_GITLEAKS_VERSION"
 	EnvExpectedProtoc          = "EXPECTED_PROTOC_VERSION"
 	EnvExpectedProtocGenGo     = "EXPECTED_PROTOC_GEN_GO_VERSION"
 	EnvExpectedProtocGenGoGRPC = "EXPECTED_PROTOC_GEN_GO_GRPC_VERSION"
@@ -132,6 +133,8 @@ func ProbeEnv(b Build) map[string]string {
 		EnvExpectedShellcheck: strings.TrimPrefix(b.Pins.Shellcheck, "v"),
 		// opencode reports "1.18.32", without the tag's "v".
 		EnvExpectedOpencode: strings.TrimPrefix(b.Pins.Opencode, "v"),
+		// gitleaks reports "8.30.1", without the tag's "v".
+		EnvExpectedGitleaks: strings.TrimPrefix(b.Pins.Gitleaks, "v"),
 		// protoc reports "libprotoc <version>", e.g. "libprotoc 36.2".
 		// protoc-gen-go reports its tag ("v1.36.12"); protoc-gen-go-grpc
 		// reports its version without the tag's "v".
@@ -184,6 +187,7 @@ claude --version | grep -qF "$EXPECTED_CLAUDE_CODE_VERSION" || { echo "claude is
 codex --version | grep -qF "$EXPECTED_CODEX_VERSION" || { echo "codex is not $EXPECTED_CODEX_VERSION: $(codex --version)"; exit 1; }
 gemini --version | grep -qF "$EXPECTED_GEMINI_CLI_VERSION" || { echo "gemini is not $EXPECTED_GEMINI_CLI_VERSION: $(gemini --version)"; exit 1; }
 [ "$(opencode --version | sed -e 's/^opencode //' -e 's/^v//')" = "$EXPECTED_OPENCODE_VERSION" ] || { echo "opencode is not the pinned $EXPECTED_OPENCODE_VERSION: $(opencode --version)"; exit 1; }
+[ "$(gitleaks version | sed -e 's/^v//')" = "$EXPECTED_GITLEAKS_VERSION" ] || { echo "gitleaks is not the pinned $EXPECTED_GITLEAKS_VERSION: $(gitleaks version)"; exit 1; }
 java -version 2>&1 | head -1 | grep -qF "\"$EXPECTED_OPENJDK_MAJOR." || { echo "java is not OpenJDK $EXPECTED_OPENJDK_MAJOR: $(java -version 2>&1 | head -1)"; exit 1; }
 ssh-keygen -t ed25519 -N "" -f /tmp/signing-key -q
 git init -q /tmp/probe; cd /tmp/probe

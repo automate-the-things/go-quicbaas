@@ -60,6 +60,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
@@ -112,10 +113,19 @@ type serverOptions struct {
 	// the factory's signed provenance of every image it pushes.
 	factoryProvenance *workerimage.Provenance
 
+	// servicePlane is the application-supplied launcher, grants and
+	// manifest keyring of the service plane (WithServicePlane). The node
+	// supplies the store.
+	servicePlane *service.ServicePlaneRuntime
+
 	// attestationTrustAnchors are the root certificates every attestation
 	// verification is anchored against. When empty, only the per-request
 	// anchors supplied in the verify options apply.
 	attestationTrustAnchors []*x509.Certificate
+
+	// attestationVerifier, when set, answers the attestation Verifier verbs
+	// (endorsements, reference values, AppraiseQuote) on every transport.
+	attestationVerifier service.AttestationVerifier
 
 	// hostModules are capability modules a downstream host (e.g.
 	// go-trusted-platform) mounts via WithModule. They are appended to the
@@ -221,6 +231,16 @@ func WithContainerAttestor(attestor service.ContainerAttestor) ServerOption {
 	return func(o *serverOptions) { o.containerAttestor = attestor }
 }
 
+// WithServicePlane supplies the service plane's launcher, its grants (one per
+// grant kind, or none for the node to build the five from its own CA, secrets,
+// registry and IAM) and the keyring that verifies service manifests. The node
+// keeps the services in the platform shard of go-qrdb, every write arbitrated
+// by cas.Writer. Until this is set, every Services() verb answers
+// service.ErrServicePlaneNotConfigured on every transport.
+func WithServicePlane(rt service.ServicePlaneRuntime) ServerOption {
+	return func(o *serverOptions) { o.servicePlane = &rt }
+}
+
 // WithMeasuredLaunch returns a ServerOption that fills the container
 // attestor seam with QuicBaaS's measured-launch runtime
 // (service.NewMeasuredLaunchRuntime): each launch is measured into the node
@@ -254,6 +274,17 @@ func WithFactoryProvenance(p workerimage.Provenance) ServerOption {
 // verify options; these are the deployment-wide defaults.
 func WithAttestationTrustAnchors(anchors []*x509.Certificate) ServerOption {
 	return func(o *serverOptions) { o.attestationTrustAnchors = anchors }
+}
+
+// WithAttestationVerifier returns a ServerOption that registers the
+// attestation Verifier: endorsement and reference-values CRUD and quote
+// appraisal. The go-xkms Verifier is supplied through it.
+//
+// Once a verifier is registered, the Verifier verbs of
+// Security().Attestation() delegate to it on every transport. Until then,
+// or when v is nil, the in-tree appraisal answers.
+func WithAttestationVerifier(v service.AttestationVerifier) ServerOption {
+	return func(o *serverOptions) { o.attestationVerifier = v }
 }
 
 // WithBeforeJobRecovery sets a hook Start runs immediately before it
@@ -323,6 +354,9 @@ type Server struct {
 	// Embedding manager - provides vector embedding generation via configurable providers
 	embeddingManager *embedding.Manager
 	qrdbEmbeddingSvc qrdbservice.EmbeddingServicer
+	// go-qrdb RAG service composed over qrdbEmbeddingSvc and the node's
+	// per-(tenant, database) registry; nil when no embedding upstream resolves
+	qrdbRAGSvc qrdbservice.RAGServicer
 
 	// Ollama service - provides LLM embedding and model management via Ollama
 	ollamaService service.OllamaService
@@ -346,6 +380,10 @@ type Server struct {
 	// at startService() time. Keeping a reference allows UpdateCA() to swap
 	// the backing CA post-start without rebuilding the service.
 	caAdapter *caServiceAdapter
+	// serviceGrantIssuers keeps, by issuer ID, every CA the service plane's
+	// grants signed with, so a revoke after UpdateCA reaches the issuer.
+	serviceGrantIssuers     *serviceGrantIssuers
+	serviceGrantIssuersOnce sync.Once
 	// caWired is set once startService passes caAdapter to the service
 	// builder with WithCAService. UpdateCA reads it: an adapter that was
 	// never wired serves no certificate operation, so swapping its CA would
@@ -476,6 +514,9 @@ type Server struct {
 	// orchWorkspaceSweep is the periodic sweep of concluded tasks' session
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
+	// servicePlaneRecovery settles abandoned service claims, stopped at
+	// shutdown.
+	servicePlaneRecovery *orchestrationSweeps
 
 	// sdlcLabelSweeps is the SDLC module's forge-label reconciliation
 	// goroutine, started by startSDLC and stopped before the module detaches.
@@ -786,6 +827,9 @@ type Server struct {
 	// hostGRPC memoizes the host-built gRPC servers (hostGRPCServers) that
 	// the Unix-socket gRPC server and the quicbaas module share.
 	hostGRPC atomic.Pointer[apimodule.HostGRPCServers]
+	// policyDocs memoizes the signed policy documents service
+	// (policy_documents.go); nil until a key manager exists to build it.
+	policyDocs atomic.Pointer[documents.Service]
 	// iamReady is set once attachIAMComponents has finished, whether or not
 	// the deployment configures IAM. hostGRPCServers builds nothing before
 	// it, so no listener caches servers over missing IAM components.
@@ -1436,6 +1480,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// from go away.
 		s.stopOrchestrationSweeps()
 		s.stopWorkspaceSweep()
+		s.stopServicePlaneRecovery()
 
 		// Nothing starts new jobs from here on, so the running ones can be
 		// drained: they get a bounded window to conclude while the stores
@@ -2085,6 +2130,13 @@ func (s *Server) takeQRDBAuditSink() qrdbsdk.NodeAuditLogger {
 	return sink
 }
 
+// GetQRDBRAGServicer returns the go-qrdb RAG service the node serves, built
+// over its go-qrdb embedding service, or nil when vector support is not
+// compiled or no embedding upstream resolves.
+func (s *Server) GetQRDBRAGServicer() qrdbservice.RAGServicer {
+	return s.qrdbRAGSvc
+}
+
 // GetWatchBridge returns the WatchBridge (nil if not enabled).
 func (s *Server) GetWatchBridge() *watchbridge.WatchBridge {
 	return s.watchBridge
@@ -2111,12 +2163,24 @@ func (s *Server) GetCertificateAuthority() xkmssdk.TrustedCA {
 // takes effect. Returns UpdateCANotReadyError until startService has wired the
 // CA adapter into the certificate service, which it never does for a server
 // with TLS disabled and no external CA. Passing nil is a no-op.
+//
+// On a node whose service plane grants are built, a CA whose key the grants
+// cannot verify (ML-DSA) is refused here with *ServiceGrantCAKeyError and the
+// current CA kept, so no grant fails later for it. A node whose grants were
+// never built adopts any CA.
 func (s *Server) UpdateCA(ca xkmssdk.TrustedCA) error {
 	if ca == nil {
 		return nil
 	}
 	if s.caAdapter == nil || !s.caWired.Load() {
 		return UpdateCANotReadyError{}
+	}
+	// The set is read through its sync.Once: a bare read of the field would
+	// race with the plane building its grants. An empty set is inert.
+	if s.serviceGrantIssuerSet().attached() {
+		if err := serviceGrantKeySupported(ca.Public()); err != nil {
+			return err
+		}
 	}
 	s.adoptCA(ca)
 	return nil

@@ -18,47 +18,40 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
-// savedAuditEvent is one SaveEvent call and the result the real store gave.
+// savedAuditEvent is one Emit call and the result the real sink gave.
 type savedAuditEvent struct {
-	event *iam.AuditEvent
+	event qrdbsdk.NodeAuditEvent
 	err   error
 }
 
-// observedAuditStorage is the real in-memory store; it reports every save
-// so a test can wait for the async worker without sleeping.
+// observedAuditStorage is go-qrdb's in-memory audit ring; it reports every
+// emitted event so a test can see what reached the chain without sleeping.
 type observedAuditStorage struct {
-	*iam.MemoryAuditStorage
+	qrdbsdk.NodeAuditLogger
 	saved chan savedAuditEvent
 }
 
-func (s *observedAuditStorage) SaveEvent(ctx context.Context, event *iam.AuditEvent) error {
-	err := s.MemoryAuditStorage.SaveEvent(ctx, event)
+func (s *observedAuditStorage) Emit(ctx context.Context, event qrdbsdk.NodeAuditEvent) error {
+	err := s.NodeAuditLogger.Emit(ctx, event)
 	s.saved <- savedAuditEvent{event: event, err: err}
 	return err
 }
 
-// newRealAuditLogger returns the default iam audit logger, which validates
-// every event, over an observed in-memory store.
-func newRealAuditLogger(t *testing.T) (*iam.DefaultAuditLogger, *observedAuditStorage) {
+// newRealAuditLogger returns the node audit logger, the one production
+// uses, over an observed go-qrdb audit ring.
+func newRealAuditLogger(t *testing.T) (*iam.NodeAuditLogger, *observedAuditStorage) {
 	t.Helper()
-	storage := &observedAuditStorage{MemoryAuditStorage: iam.NewMemoryAuditStorage(), saved: make(chan savedAuditEvent, 16)}
-	logger, err := iam.NewAuditLogger(iam.WithAuditStorage(storage))
-	if err != nil {
-		t.Fatalf("NewAuditLogger: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := logger.Close(); err != nil {
-			t.Errorf("Close: %v", err)
-		}
-	})
-	return logger, storage
+	storage := &observedAuditStorage{NodeAuditLogger: qrdbsdk.NewAuditRingBuffer(100), saved: make(chan savedAuditEvent, 16)}
+	return iam.NewNodeAuditLogger(storage), storage
 }
 
-func newRealAuditClient(t *testing.T) (iamsdk.AuditClient, *iam.DefaultAuditLogger, *observedAuditStorage) {
+func newRealAuditClient(t *testing.T) (iamsdk.AuditClient, *iam.NodeAuditLogger, *observedAuditStorage) {
 	t.Helper()
 	logger, storage := newRealAuditLogger(t)
 	return newAuditClient(t, &mockQuicBaaSWithAudit{logger: logger}), logger, storage
@@ -98,8 +91,8 @@ func TestIAMAuditRecordAsync_RealLoggerStoresEvent(t *testing.T) {
 		if saved.err != nil {
 			t.Fatalf("the async worker could not store the event: %v", saved.err)
 		}
-		if saved.event.Category != iam.AuditCategoryAuthentication {
-			t.Fatalf("category = %q, want %q", saved.event.Category, iam.AuditCategoryAuthentication)
+		if got := saved.event.Attributes["iam_category"]; got != string(iam.AuditCategoryAuthentication) {
+			t.Fatalf("category = %v, want %q", got, iam.AuditCategoryAuthentication)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the async worker never stored the event")

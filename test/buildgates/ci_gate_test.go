@@ -68,6 +68,9 @@ var nonGatingJobs = map[string]bool{
 	// ci-template v1.81: the failure-issue job calls failure-issue.yml on a
 	// schedule run only; it is not in CI Gate's needs and is not required.
 	"failure-issue": true,
+	// ci-template v1.86.0: the merge queue sweep (merge_group only; it
+	// cancels superseded group runs) is outside the gate.
+	"queue-sweep": true,
 }
 
 // gateNeeds returns the jobs listed in the gate job's `needs: [...]` line.
@@ -704,7 +707,7 @@ var stageInvocations = []struct {
 		{role: "secure-analyzer integration-tagged", count: 1, cmd: regexp.MustCompile(`secure-analyzer\.sh integration-tagged `), tags: secureTags},
 		{role: "secure-analyzer hardware-unit", count: 1, cmd: regexp.MustCompile(`secure-analyzer\.sh hardware-unit `), tags: secureTags},
 		{role: "secure-analyzer hardware-integration", count: 1, cmd: regexp.MustCompile(`secure-analyzer\.sh hardware-integration `), tags: secureTags},
-		{role: "secure-analyzer self-test", count: 1, cmd: regexp.MustCompile(`scripts/secure-analyzer_test\.sh `), tags: selfTestTags},
+		{role: "secure-analyzer self-test", count: 3, cmd: regexp.MustCompile(`scripts/secure-analyzer_test\.sh `), tags: selfTestTags},
 		{role: "golangci-lint run", count: 1, cmd: regexp.MustCompile(`golangci-lint run `), tags: golangciTags},
 	}},
 	{target: "gosec", invocations: []stageInvocation{
