@@ -16,9 +16,9 @@ package sdlc
 import "time"
 
 // ResponseDeadlines are how long a head may wait for an answer. They are
-// configuration, never constants (plan 2360: caps and thresholds are
-// configuration): the caller passes the project's values, and a zero field
-// takes the SPEC's default from DefaultResponseDeadlines.
+// configuration, never constants: the caller passes the project's values,
+// and every field is required (a zero or negative field is refused by
+// Validate, never replaced by a built-in value).
 type ResponseDeadlines struct {
 	// Red is how long a red head may wait for an answer (SF-CI-04).
 	Red time.Duration
@@ -30,26 +30,22 @@ type ResponseDeadlines struct {
 	ChangesDefect time.Duration
 }
 
-// DefaultResponseDeadlines are the SPEC's values: a red PR is answered
-// within 1 hour (SF-CI-04), every REQUEST_CHANGES within 2 hours, and one
-// unanswered for 24 hours is a defect (SF-RV-03, SF-D-29).
-func DefaultResponseDeadlines() ResponseDeadlines {
-	return ResponseDeadlines{Red: time.Hour, Changes: 2 * time.Hour, ChangesDefect: 24 * time.Hour}
-}
-
-// resolved fills every zero or negative field from the defaults.
-func (d ResponseDeadlines) resolved() ResponseDeadlines {
-	def := DefaultResponseDeadlines()
-	if d.Red <= 0 {
-		d.Red = def.Red
+// Validate refuses a deadline that is not configured: every field must be
+// positive.
+func (d ResponseDeadlines) Validate() error {
+	for _, field := range []struct {
+		name  string
+		value time.Duration
+	}{
+		{"response_deadlines.red", d.Red},
+		{"response_deadlines.changes", d.Changes},
+		{"response_deadlines.changes_defect", d.ChangesDefect},
+	} {
+		if field.value <= 0 {
+			return &InvalidInputError{Field: field.name, Message: "a positive deadline must be configured"}
+		}
 	}
-	if d.Changes <= 0 {
-		d.Changes = def.Changes
-	}
-	if d.ChangesDefect <= 0 {
-		d.ChangesDefect = def.ChangesDefect
-	}
-	return d
+	return nil
 }
 
 // ResponseDueKind names what a head owes an answer to.
@@ -80,12 +76,14 @@ type ResponseDue struct {
 // a red head first, then an outstanding request for changes. It is pure: no
 // forge call and no clock read. A newer head is the answer, so records bound
 // to any other head never count. Inputs are not modified. limits are the
-// project's deadlines; a zero field takes its default.
-func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []ReviewRecord, now time.Time, limits ResponseDeadlines) []ResponseDue {
-	if headSHA == "" {
-		return nil
+// project's deadlines; limits that fail Validate are refused.
+func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []ReviewRecord, now time.Time, limits ResponseDeadlines) ([]ResponseDue, error) {
+	if err := limits.Validate(); err != nil {
+		return nil, err
 	}
-	limits = limits.resolved()
+	if headSHA == "" {
+		return nil, nil
+	}
 	var due []ResponseDue
 
 	var redSince time.Time
@@ -125,7 +123,7 @@ func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []R
 			Defect:  age > limits.ChangesDefect,
 		})
 	}
-	return due
+	return due, nil
 }
 
 // responseCheckRed is the failure rule for a finished check: neither success

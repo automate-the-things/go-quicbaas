@@ -40,13 +40,17 @@ type PullResponseDue struct {
 // admit sweeps costs no forge call. A reviewer's own status context is not
 // a red head (its request for changes is counted from the reviews), and an
 // advisory reviewer's request for changes owes nothing. limits are the
-// project's deadlines; a zero field takes its default.
+// project's deadlines; limits that fail Validate are refused before any
+// forge call.
 func ResponseDeadlineStep(ctx context.Context, tenantID string, forge ForgeBackend, binding *ProjectBinding, now time.Time, limits ResponseDeadlines) ([]PullResponseDue, error) {
 	if forge == nil {
 		return nil, &InvalidInputError{Field: "forge", Message: "a forge backend is required"}
 	}
 	if binding == nil {
 		return nil, &InvalidInputError{Field: "binding", Message: "a project binding is required"}
+	}
+	if err := limits.Validate(); err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -94,7 +98,11 @@ func ResponseDeadlineStep(ctx context.Context, tenantID string, forge ForgeBacke
 		}
 		reviews = advisory.Binding(reviews)
 
-		for _, answer := range EvaluateResponseDeadlines(pr.HeadSHA, checks, reviews, now, limits) {
+		answers, err := EvaluateResponseDeadlines(pr.HeadSHA, checks, reviews, now, limits)
+		if err != nil {
+			return nil, err
+		}
+		for _, answer := range answers {
 			if !answer.Overdue {
 				continue
 			}
