@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"hash"
+	"io"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -39,6 +40,9 @@ const (
 	// entityTypeBlobSize holds a blob's length in decimal, so its size
 	// is known without reading its content.
 	entityTypeBlobSize = "registry_blob_size"
+	// entityTypeUploadPart holds the chunks of a blob upload that is
+	// still open; they are streamed into the blob when it commits.
+	entityTypeUploadPart = "registry_upload_part"
 
 	// Default TTL for blobs (0 = no expiration).
 	defaultBlobTTL = 0
@@ -152,6 +156,8 @@ type QuicBaaSStorage struct {
 	client    QuicBaaSStorageClient
 	namespace string
 	closed    atomic.Bool
+	// blobLocks serialises the streamed writers of one digest.
+	blobLocks refLocker
 }
 
 // QuicBaaSStorageClient defines the QuicBaaS client interface for storage operations.
@@ -234,6 +240,161 @@ func (s *QuicBaaSStorage) StoreBlob(ctx context.Context, digest string, content 
 	}
 
 	return nil
+}
+
+// objectStreamer is the optional QuicBaaSStorageClient capability that
+// stores a value from a reader without holding it in memory.
+type objectStreamer interface {
+	PutStream(ctx context.Context, entityType, key string, r io.Reader, size int64) error
+}
+
+// StoreBlobStream stores the size bytes read from r as the blob digest
+// names. The bytes are hashed as they stream; content that does not hash
+// to digest is deleted and refused. A blob already stored is not
+// rewritten: its digest names the same bytes.
+func (s *QuicBaaSStorage) StoreBlobStream(ctx context.Context, digest string, r io.Reader, size int64) error {
+	if ctx == nil {
+		return NilContextError{Operation: "StoreBlobStream"}
+	}
+	if err := s.validateDigest(digest); err != nil {
+		return err
+	}
+	if s.closed.Load() {
+		return RegistryClosedError{}
+	}
+	streamer, ok := s.client.(objectStreamer)
+	if !ok {
+		content, err := io.ReadAll(io.LimitReader(r, size+1))
+		if err != nil {
+			return ErrStorageError{Operation: "store_blob", Key: digest, Cause: err}
+		}
+		return s.StoreBlob(ctx, digest, content)
+	}
+	// The size record is written only after the blob's bytes were
+	// verified, so its presence means the blob is already stored.
+	unlock := s.blobLocks.lock(digest)
+	defer unlock()
+	if _, found, err := s.getObject(ctx, entityTypeBlobSize, s.blobKey(digest)); err != nil {
+		return ErrStorageError{Operation: "blob_size", Key: digest, Cause: err}
+	} else if found {
+		return nil
+	}
+	algorithm, _, err := ParseDigest(digest)
+	if err != nil {
+		return err
+	}
+	h, err := NewDigestHash(algorithm)
+	if err != nil {
+		return err
+	}
+	key := s.blobKey(digest)
+	if err := streamer.PutStream(ctx, entityTypeBlob, key, io.TeeReader(r, h), size); err != nil {
+		return ErrStorageError{Operation: "store_blob", Key: digest, Cause: err}
+	}
+	if actual := algorithm + ":" + hex.EncodeToString(h.Sum(nil)); actual != digest {
+		if err := s.client.Delete(ctx, entityTypeBlob, key); err != nil {
+			return ErrStorageError{Operation: "delete_blob", Key: digest, Cause: err}
+		}
+		return DigestMismatchError{Expected: digest, Actual: actual}
+	}
+	return s.putBlobSize(ctx, digest, size)
+}
+
+// StoreUploadPart stores part index of the open upload uploadID.
+func (s *QuicBaaSStorage) StoreUploadPart(ctx context.Context, uploadID string, index int, part []byte) error {
+	key, err := s.uploadPartKey(uploadID, index)
+	if err != nil {
+		return err
+	}
+	if s.closed.Load() {
+		return RegistryClosedError{}
+	}
+	if err := s.client.Put(ctx, entityTypeUploadPart, key, part, 0); err != nil {
+		return ErrStorageError{Operation: "store_upload_part", Key: key, Cause: err}
+	}
+	return nil
+}
+
+// DeleteUploadParts removes the first parts parts of upload uploadID.
+func (s *QuicBaaSStorage) DeleteUploadParts(ctx context.Context, uploadID string, parts int) error {
+	var first error
+	for i := 0; i < parts; i++ {
+		key, err := s.uploadPartKey(uploadID, i)
+		if err != nil {
+			return err
+		}
+		if err := s.client.Delete(ctx, entityTypeUploadPart, key); err != nil && first == nil {
+			first = ErrStorageError{Operation: "delete_upload_part", Key: key, Cause: err}
+		}
+	}
+	return first
+}
+
+// uploadParts reads the parts of upload uploadID in order, holding one
+// part in memory at a time.
+func (s *QuicBaaSStorage) uploadParts(ctx context.Context, uploadID string, parts int) io.Reader {
+	return &uploadPartReader{ctx: ctx, s: s, id: uploadID, parts: parts}
+}
+
+func (s *QuicBaaSStorage) uploadPartKey(uploadID string, index int) (string, error) {
+	if uploadID == "" || !isLowerHex(uploadID) || index < 0 {
+		return "", UploadPartKeyError{UploadID: uploadID, Index: index}
+	}
+	return s.namespace + "/uploads/" + uploadID + "/" + strconv.Itoa(index), nil
+}
+
+// UploadPartKeyError reports an upload ID or part index that names no
+// upload part.
+type UploadPartKeyError struct {
+	UploadID string
+	Index    int
+}
+
+func (e UploadPartKeyError) Error() string {
+	return "ociregistry: invalid upload part " + strconv.Quote(e.UploadID) + "/" + strconv.Itoa(e.Index)
+}
+
+// UploadPartMissingError reports an upload part that is not stored.
+type UploadPartMissingError struct {
+	UploadID string
+	Index    int
+}
+
+func (e UploadPartMissingError) Error() string {
+	return "ociregistry: upload part " + e.UploadID + "/" + strconv.Itoa(e.Index) + " is missing"
+}
+
+type uploadPartReader struct {
+	ctx   context.Context
+	s     *QuicBaaSStorage
+	id    string
+	parts int
+	next  int
+	cur   []byte
+}
+
+func (r *uploadPartReader) Read(p []byte) (int, error) {
+	for len(r.cur) == 0 {
+		if r.next >= r.parts {
+			return 0, io.EOF
+		}
+		key, err := r.s.uploadPartKey(r.id, r.next)
+		if err != nil {
+			return 0, err
+		}
+		part, found, err := r.s.getObject(r.ctx, entityTypeUploadPart, key)
+		if err != nil {
+			return 0, ErrStorageError{Operation: "read_upload_part", Key: key, Cause: err}
+		}
+		if !found {
+			return 0, UploadPartMissingError{UploadID: r.id, Index: r.next}
+		}
+		r.cur = part
+		r.next++
+	}
+	n := copy(p, r.cur)
+	r.cur = r.cur[n:]
+	return n, nil
 }
 
 // putBlobSize writes the size record of the blob at digest.

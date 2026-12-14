@@ -32,6 +32,8 @@ type NodeRegistryConfig struct {
 	// media type is not an ocicrypt encrypted-layer media type. Off by
 	// default.
 	RequireEncryptedLayers bool
+	// Limits bounds uploads and listings; zero fields take the defaults.
+	Limits OCIDistLimits
 }
 
 // AttestorUnavailableError is the refusal of the attestor a node uses
@@ -120,5 +122,6 @@ func NewNodeRegistryHandler(cfg NodeRegistryConfig) (http.Handler, error) {
 		Identity:    identity,
 		Auth:        auth,
 		Attestation: &att,
+		Limits:      cfg.Limits,
 	})
 }

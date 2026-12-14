@@ -2,6 +2,7 @@ package distribution_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/tls"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry/distribution"
 )
 
@@ -173,6 +175,90 @@ func TestNodeRegistryHandler_SHA512ContentAddresses(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	rec = nodeServe(h, nodeRequest(t, http.MethodGet, "/v2/apps/web/referrers/sha384:"+strings.Repeat("a", 96), nil))
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+}
+
+// TestNodeRegistryHandler_UploadsStreamPastTheInFlightCap checks that blob
+// uploads stream to object storage rather than being held in memory: with
+// an in-flight cap smaller than the blob, a chunked and a monolithic upload
+// are stored and served, and no staged chunk outlives its upload, whether
+// it committed, was refused or was cancelled.
+func TestNodeRegistryHandler_UploadsStreamPastTheInFlightCap(t *testing.T) {
+	objects := newWireObjects(t)
+	h, err := distribution.NewNodeRegistryHandler(distribution.NodeRegistryConfig{
+		Objects:         objects,
+		TrustDomain:     "example.org",
+		AllowUnattested: true,
+		Limits:          distribution.OCIDistLimits{MaxChunkBytes: 512, MaxInFlightBytes: 1024},
+	})
+	require.NoError(t, err)
+	digestOf := func(b []byte) string {
+		sum := sha256.Sum256(b)
+		return "sha256:" + hex.EncodeToString(sum[:])
+	}
+	blob := func(seed string) []byte {
+		return bytes.Repeat([]byte(seed), 2000/len(seed)+1)[:2000]
+	}
+
+	// Chunked: four PATCHes, 2000 bytes in all, then the committing PUT.
+	chunked := blob("chunked layer ")
+	start := func() string {
+		rec := nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/apps/web/blobs/uploads/", nil))
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		return rec.Header().Get("Location")
+	}
+	patch := func(loc string, from int, chunk []byte) {
+		req := nodeRequest(t, http.MethodPatch, loc, chunk)
+		req.Header.Set("Content-Range", fmt.Sprintf("%d-%d", from, from+len(chunk)-1))
+		rec := nodeServe(h, req)
+		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+		require.Equal(t, fmt.Sprintf("0-%d", from+len(chunk)-1), rec.Header().Get("Range"))
+	}
+	loc := start()
+	for from := 0; from < len(chunked); from += 512 {
+		patch(loc, from, chunked[from:min(from+512, len(chunked))])
+	}
+	rec := nodeServe(h, nodeRequest(t, http.MethodPut, loc+"?digest="+digestOf(chunked), nil))
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	// Monolithic: the whole blob in the POST body.
+	whole := blob("monolithic layer ")
+	rec = nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/apps/web/blobs/uploads/?digest="+digestOf(whole), whole))
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	// Serving a blob holds it in memory under the same cap, so the bytes
+	// are read back through a handler on the same storage without it.
+	reader, err := distribution.NewNodeRegistryHandler(distribution.NodeRegistryConfig{
+		Objects:         objects,
+		TrustDomain:     "example.org",
+		AllowUnattested: true,
+	})
+	require.NoError(t, err)
+	for _, b := range [][]byte{chunked, whole} {
+		rec = nodeServe(reader, nodeRequest(t, http.MethodGet, "/v2/apps/web/blobs/"+digestOf(b), nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, b, rec.Body.Bytes())
+	}
+
+	// A commit whose digest is not the content's is refused, a cancelled
+	// upload is gone, and a monolithic body that does not match is refused.
+	loc = start()
+	patch(loc, 0, chunked[:512])
+	rec = nodeServe(h, nodeRequest(t, http.MethodPut, loc+"?digest="+digestOf(whole), nil))
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "DIGEST_INVALID")
+	loc = start()
+	patch(loc, 0, chunked[:512])
+	rec = nodeServe(h, nodeRequest(t, http.MethodDelete, loc, nil))
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	rec = nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/apps/web/blobs/uploads/?digest="+digestOf(chunked), whole))
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "DIGEST_INVALID")
+
+	client, err := ociregistry.NewObjectStoreClient(objects)
+	require.NoError(t, err)
+	parts, _, _, err := client.List(context.Background(), "registry_upload_part", "", 100, "")
+	require.NoError(t, err)
+	require.Empty(t, parts, "staged chunks outlived their uploads")
 }
 
 func TestNodeRegistryHandler_RefusesMissingConfig(t *testing.T) {

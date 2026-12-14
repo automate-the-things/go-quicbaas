@@ -20,7 +20,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"hash"
 	"hash/fnv"
+	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/metrics"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 var (
@@ -274,6 +277,37 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		}
 		return nil, err
 	}
+	return s.putObject(ctx, req, nil, int64(len(req.Value)))
+}
+
+// PutObjectStream stores the object req describes with its bytes read
+// from req.Body as they arrive, so a caller never holds the whole object:
+// the bytes go to the storage backend as they are read and the SHA-256
+// checksum is taken on the way. The object is catalogued, and so visible,
+// only once all req.Size bytes are written and match req.Checksum when it
+// is set; a short or long body, or a checksum mismatch, leaves nothing.
+func (s *objectStorageService) PutObjectStream(ctx context.Context, req *PutObjectStreamRequest) (*PutObjectResponse, error) {
+	start := time.Now()
+	defer func() {
+		if s.metrics != nil && s.metrics.operationDuration != nil {
+			s.metrics.operationDuration.WithLabelValues("put_object_stream").Observe(time.Since(start).Seconds())
+		}
+	}()
+	if err := req.Validate(); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object_stream", "invalid_input").Inc()
+		}
+		return nil, err
+	}
+	put := req.PutObjectRequest
+	put.Value = nil
+	return s.putObject(ctx, &put, req.Body, req.Size)
+}
+
+// putObject is PutObject and PutObjectStream after validation. body is
+// nil for PutObject, whose bytes are req.Value; otherwise the object is
+// size bytes read from body.
+func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequest, body io.Reader, size int64) (*PutObjectResponse, error) {
 
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.PutObject", req.TenantID)
 	if err != nil {
@@ -288,6 +322,30 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		return nil, err
 	}
 
+	// The catalog key and the object ref live in the caller's tenant
+	// namespace; the response carries the caller's unscoped key.
+	catalogKey := osTenantScopedKey(req.TenantID, req.Key)
+
+	// A streamed body is written and verified before the key's lock is
+	// taken: its reader may itself read objects from this service (the
+	// registry streams a blob from its staged chunks), and the write goes
+	// to an object ref no other put names, so only cataloguing it needs
+	// the lock.
+	var streamed *streamedWrite
+	if body != nil {
+		w, err := s.writeStream(ctx, req, catalogKey, body, size)
+		if err != nil {
+			return nil, err
+		}
+		streamed = w
+	}
+	// discardStreamed removes a streamed write the put then refuses.
+	discardStreamed := func() {
+		if streamed != nil {
+			s.discardBackendObject(ctx, streamed.target.backend, streamed.objectRef, "failed to clean up refused streamed object")
+		}
+	}
+
 	keyLock := s.keyLock(req.Key)
 	keyLock.Lock()
 	defer keyLock.Unlock()
@@ -297,78 +355,33 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 
 	s.logger.WithFields(map[string]interface{}{
 		"key":     req.Key,
-		"size":    len(req.Value),
+		"size":    size,
 		"tenant":  req.TenantID,
 		"backend": req.TargetBackend,
 	}).Debug("putting object")
 
-	// Resolve configuration for tenant/shard
-	// The registry scope is not a tenant: it resolves configuration and
-	// quotas like the system scope.
-	cfgTenant := req.TenantID
-	if cfgTenant == objectscope.RegistryScope {
-		cfgTenant = ""
-	}
-	cfg, err := s.configResolver.ResolveConfig(cfgTenant, req.ShardID)
-	if err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("put_object", "config_error").Inc()
+	var target *putTarget
+	var checksum [sha256.Size]byte
+	if streamed != nil {
+		target, checksum = streamed.target, streamed.checksum
+	} else {
+		t, err := s.resolvePutTarget(ctx, req, size)
+		if err != nil {
+			return nil, err
 		}
-		return nil, api.NewOperationFailedError("resolve config", err)
-	}
-
-	// Check quotas if tenant is specified
-	if cfgTenant != "" {
-		usage, _ := s.catalogMgr.GetTenantUsage(ctx, req.TenantID)
-		if usage == nil {
-			usage = &catalog.TenantUsage{TenantID: req.TenantID}
-		}
-		tenantUsage := &config.TenantUsage{
-			ObjectCount: usage.ObjectCount,
-			TotalBytes:  usage.TotalSize,
-		}
-		if err := s.configResolver.CheckQuotas(req.TenantID, int64(len(req.Value)), tenantUsage); err != nil {
-			if s.metrics != nil && s.metrics.operationErrors != nil {
-				s.metrics.operationErrors.WithLabelValues("put_object", "quota_exceeded").Inc()
-			}
-			return nil, &dberrors.QBError{
-				Code: dberrors.ErrResourceExhausted,
-				Op:   "objectstorage.PutObject",
-				Err:  err,
+		target = t
+		checksum = sha256.Sum256(req.Value)
+		if req.Checksum != nil {
+			// Verify client-provided checksum matches
+			if !bytes.Equal(checksum[:], req.Checksum) {
+				if s.metrics != nil && s.metrics.operationErrors != nil {
+					s.metrics.operationErrors.WithLabelValues("put_object", "checksum_mismatch").Inc()
+				}
+				return nil, api.NewChecksumMismatchError("objectstorage.PutObject")
 			}
 		}
 	}
-
-	// Select backend
-	backendName := req.TargetBackend
-	if backendName == "" {
-		backendName = cfg.PrimaryBackend
-	}
-
-	backend, err := s.backendMgr.GetBackend(backendName)
-	if err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("put_object", "backend_not_found").Inc()
-		}
-		return nil, api.NewBackendUnavailableError("objectstorage.PutObject", err)
-	}
-
-	// Compute checksum
-	checksum := sha256.Sum256(req.Value)
-	if req.Checksum != nil {
-		// Verify client-provided checksum matches
-		if !bytes.Equal(checksum[:], req.Checksum) {
-			if s.metrics != nil && s.metrics.operationErrors != nil {
-				s.metrics.operationErrors.WithLabelValues("put_object", "checksum_mismatch").Inc()
-			}
-			return nil, api.NewChecksumMismatchError("objectstorage.PutObject")
-		}
-	}
-
-	// Generate object reference for backend storage
-	// The catalog key and the object ref live in the caller's tenant
-	// namespace; the response carries the caller's unscoped key.
-	catalogKey := osTenantScopedKey(req.TenantID, req.Key)
+	cfg, backendName, backend := target.cfg, target.backendName, target.backend
 
 	// The entry this put replaces, if any; its backend copies are removed
 	// once the new entry is catalogued. Only a confirmed absence counts as
@@ -377,6 +390,7 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 	previous, prevErr := s.catalogMgr.Get(ctx, catalogKey)
 	if prevErr != nil {
 		if !catalog.IsNotFound(prevErr) {
+			discardStreamed()
 			if s.metrics != nil && s.metrics.operationErrors != nil {
 				s.metrics.operationErrors.WithLabelValues("put_object", "storage_error").Inc()
 			}
@@ -385,19 +399,24 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		previous = nil
 	}
 	if previous != nil && !tenantMayAccess(req.TenantID, previous.TenantID) {
+		discardStreamed()
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("put_object", "forbidden").Inc()
 		}
 		return nil, api.NewCrossTenantAccessError("objectstorage.PutObject")
 	}
-	objectRef := s.generateObjectRef(catalogKey)
 
-	// Write to backend
-	if err := backend.PutWithContext(ctx, objectRef, bytes.NewReader(req.Value)); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("put_object", "storage_error").Inc()
+	var objectRef string
+	if streamed != nil {
+		objectRef = streamed.objectRef
+	} else {
+		objectRef = s.generateObjectRef(catalogKey)
+		if err := backend.PutWithContext(ctx, objectRef, bytes.NewReader(req.Value)); err != nil {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("put_object", "storage_error").Inc()
+			}
+			return nil, api.NewStorageOperationError("objectstorage.PutObject", "write to backend", err)
 		}
-		return nil, api.NewStorageOperationError("objectstorage.PutObject", "write to backend", err)
 	}
 
 	// Generate object ID
@@ -405,7 +424,7 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 	now := time.Now().UnixNano()
 
 	// Create catalog entry
-	entry := catalog.NewCatalogEntry(catalogKey, int64(len(req.Value)), checksum[:])
+	entry := catalog.NewCatalogEntry(catalogKey, size, checksum[:])
 	entry.ObjectID = objectID
 	entry.ContentType = req.ContentType
 	entry.TenantID = req.TenantID
@@ -414,7 +433,7 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 	entry.PrimaryStore = catalog.StoreLocation{
 		Store:      backendName,
 		ObjectRef:  objectRef,
-		StoredSize: int64(len(req.Value)),
+		StoredSize: size,
 		Status:     catalog.LocationStatusActive,
 		SyncedAt:   now,
 	}
@@ -470,14 +489,14 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 			s.metrics.objectsPut.Inc()
 		}
 		if s.metrics.bytesWritten != nil {
-			s.metrics.bytesWritten.Add(float64(len(req.Value)))
+			s.metrics.bytesWritten.Add(float64(size))
 		}
 	}
 
 	s.logger.WithFields(map[string]interface{}{
 		"key":       req.Key,
 		"object_id": objectID,
-		"size":      len(req.Value),
+		"size":      size,
 		"backend":   backendName,
 	}).Info("object stored successfully")
 
@@ -485,11 +504,150 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		Key:       req.Key,
 		ObjectID:  objectID,
 		Checksum:  checksum[:],
-		Size:      int64(len(req.Value)),
+		Size:      size,
 		Backend:   backendName,
 		Version:   entry.Version,
 		CreatedAt: now,
 	}, nil
+}
+
+// putTarget is where a put stores its object: the configuration resolved
+// for the caller and the backend it selects.
+type putTarget struct {
+	cfg         *config.ResolvedObjectStoreConfig
+	backendName string
+	backend     objectstore.Store
+}
+
+// resolvePutTarget resolves the configuration of req's tenant and shard,
+// checks the tenant's quota for size more bytes and selects the backend.
+func (s *objectStorageService) resolvePutTarget(ctx context.Context, req *PutObjectRequest, size int64) (*putTarget, error) {
+	// The registry scope is not a tenant: it resolves configuration and
+	// quotas like the system scope.
+	cfgTenant := req.TenantID
+	if cfgTenant == objectscope.RegistryScope {
+		cfgTenant = ""
+	}
+	cfg, err := s.configResolver.ResolveConfig(cfgTenant, req.ShardID)
+	if err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "config_error").Inc()
+		}
+		return nil, api.NewOperationFailedError("resolve config", err)
+	}
+
+	// Check quotas if tenant is specified
+	if cfgTenant != "" {
+		usage, _ := s.catalogMgr.GetTenantUsage(ctx, req.TenantID)
+		if usage == nil {
+			usage = &catalog.TenantUsage{TenantID: req.TenantID}
+		}
+		tenantUsage := &config.TenantUsage{
+			ObjectCount: usage.ObjectCount,
+			TotalBytes:  usage.TotalSize,
+		}
+		if err := s.configResolver.CheckQuotas(req.TenantID, size, tenantUsage); err != nil {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("put_object", "quota_exceeded").Inc()
+			}
+			return nil, &dberrors.QBError{
+				Code: dberrors.ErrResourceExhausted,
+				Op:   "objectstorage.PutObject",
+				Err:  err,
+			}
+		}
+	}
+
+	// Select backend
+	backendName := req.TargetBackend
+	if backendName == "" {
+		backendName = cfg.PrimaryBackend
+	}
+	backend, err := s.backendMgr.GetBackend(backendName)
+	if err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "backend_not_found").Inc()
+		}
+		return nil, api.NewBackendUnavailableError("objectstorage.PutObject", err)
+	}
+	return &putTarget{cfg: cfg, backendName: backendName, backend: backend}, nil
+}
+
+// streamedWrite is a streamed body written to its backend and verified,
+// not yet catalogued.
+type streamedWrite struct {
+	target    *putTarget
+	objectRef string
+	checksum  [sha256.Size]byte
+}
+
+// writeStream writes size bytes of body to a new object ref of the
+// backend req selects, hashing them as they pass. A body that is not size
+// bytes long, or whose SHA-256 is not req.Checksum when that is set, is
+// deleted and refused. No lock of this service is held while body is
+// read.
+func (s *objectStorageService) writeStream(ctx context.Context, req *PutObjectRequest, catalogKey string, body io.Reader, size int64) (*streamedWrite, error) {
+	s.mu.RLock()
+	target, err := s.resolvePutTarget(ctx, req, size)
+	s.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	objectRef := s.generateObjectRef(catalogKey)
+	// One byte past size is read, so a body longer than declared is
+	// caught rather than silently cut.
+	digest := &streamDigest{hash: sha256.New()}
+	if err := target.backend.PutWithContext(ctx, objectRef, io.TeeReader(io.LimitReader(body, size+1), digest)); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "storage_error").Inc()
+		}
+		// A backend that failed part-way may hold a partial object.
+		s.discardBackendObject(ctx, target.backend, objectRef, "failed to clean up partial streamed object")
+		return nil, api.NewStorageOperationError("objectstorage.PutObject", "write to backend", err)
+	}
+	w := &streamedWrite{target: target, objectRef: objectRef}
+	copy(w.checksum[:], digest.hash.Sum(nil))
+	var refuse error
+	switch {
+	case digest.n != size:
+		refuse = &dberrors.QBError{
+			Code: dberrors.ErrInvalidInput,
+			Op:   "objectstorage.PutObjectStream",
+			Err:  &StreamSizeMismatchError{Declared: size, Read: digest.n},
+		}
+	case req.Checksum != nil && !bytes.Equal(w.checksum[:], req.Checksum):
+		refuse = api.NewChecksumMismatchError("objectstorage.PutObject")
+	}
+	if refuse != nil {
+		s.discardBackendObject(ctx, target.backend, objectRef, "failed to clean up refused streamed object")
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "checksum_mismatch").Inc()
+		}
+		return nil, refuse
+	}
+	return w, nil
+}
+
+// discardBackendObject deletes objectRef from backend, logging a failure
+// with msg.
+func (s *objectStorageService) discardBackendObject(ctx context.Context, backend objectstore.Store, objectRef, msg string) {
+	if err := backend.DeleteWithContext(ctx, objectRef); err != nil {
+		s.logger.WithError(err).WithField("object_ref", objectRef).Warn(msg)
+	}
+}
+
+// The service streams puts for callers that ask.
+var _ PutObjectStreamer = (*objectStorageService)(nil)
+
+// streamDigest hashes and counts the bytes a streamed put writes.
+type streamDigest struct {
+	hash hash.Hash
+	n    int64
+}
+
+func (d *streamDigest) Write(p []byte) (int, error) {
+	d.n += int64(len(p))
+	return d.hash.Write(p)
 }
 
 // GetObject retrieves an object by key.
