@@ -57,10 +57,12 @@ type Transport struct {
 	// baseTransport is the *http.Transport under client's SO PIN guard;
 	// Close closes its idle connections.
 	baseTransport *http.Transport
-	baseURL       string
-	endpoint      string
-	headers       map[string]string
-	closed        atomic.Bool
+	// insecurePlaintextCredentials allows credential headers over plaintext http (#3200).
+	insecurePlaintextCredentials bool
+	baseURL                      string
+	endpoint                     string
+	headers                      map[string]string
+	closed                       atomic.Bool
 
 	lastHealth atomic.Int64
 	requestID  atomic.Uint64
@@ -163,6 +165,12 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// inner pinHopRoundTripper on the same hops, without the PIN ever going
 	// into the SO PIN header.
 	host := qrdbtransport.ConfiguredHost(t.endpoint)
+	// A credential header never goes out over plaintext http unless the
+	// caller set WithInsecurePlaintextCredentials (#3200). The guard sits
+	// beneath the PIN guards, which keep their typed refusals first.
+	if !t.insecurePlaintextCredentials {
+		base = plaintextCredentialRoundTripper{base: base}
+	}
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
 	// A request carrying a credential header (the bearer from
 	// WithAuthToken or login, or one set through SetHeader) never follows
@@ -418,6 +426,16 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 			return nil, newParameterStoreUnsupportedError(method)
 		}
 		return t.requestToolVerb(ctx, "mcp.parameterstore."+method, verb, reqBody)
+	}
+
+	// RAG is the closed quicbaas_rag_* tool set: string-typed arguments and
+	// typed answers.
+	if isMCPRAGService(service) {
+		verb, ok := ragVerbs[method]
+		if !ok {
+			return nil, newRAGUnsupportedError(method)
+		}
+		return t.requestToolVerb(ctx, "mcp.rag."+method, verb, reqBody)
 	}
 
 	// The Prompts surface is the closed prompt_* tool set with typed answers.

@@ -1347,7 +1347,7 @@ func (v *qrdbRAGScopedVectors) BatchDeleteVectors(_ context.Context, req *qrdbse
 // production binding.
 func TestQRDBRAG_ScopesAreIsolated(t *testing.T) {
 	reg := &qrdbRAGScopedRegistry{kvs: map[qrdbRAGScopeKey]*fakeRAGKV{}, vec: map[qrdbRAGScopeKey]*qrdbRAGScopedVectors{}}
-	svc := newQRDBRAGService(&fakeRAGEmbedder{}, qrdbservice.NewRAGBinding())
+	svc := newQRDBRAGService(&fakeRAGEmbedder{}, qrdbservice.NewRAGBinding(), false)
 	binder, ok := svc.(qrdbservice.RAGRegistryBinder)
 	require.True(t, ok, "the node's RAG service binds no registry")
 	binder.BindRegistry(reg)
