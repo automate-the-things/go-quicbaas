@@ -2079,6 +2079,9 @@ const WorkDirCurrent = "."
 //   - container_config.mounts, the caller-supplied full container spec.
 //   - extra_mounts.
 //
+// Each field is authorized against the daemon's mount policy and then the
+// tenant's signed mount policy, which can only narrow it (authorizeMounts).
+//
 // The work directory and the container spec's mounts are authorized when the
 // spawn will actually be containerized, which is exactly when they become host
 // bind mounts; extra_mounts is authorized on every path, since it exists only
@@ -2093,7 +2096,7 @@ func (s *agentServiceImpl) authorizeSandboxMounts(
 	tenantID := StorageTenant(ctx)
 
 	if len(req.ExtraMounts) > 0 {
-		if err := s.mountPolicy.Authorize(tenantID, MountFieldExtraMounts, req.ExtraMounts); err != nil {
+		if err := s.authorizeMounts(ctx, tenantID, MountFieldExtraMounts, req.ExtraMounts); err != nil {
 			return err
 		}
 	}
@@ -2101,13 +2104,12 @@ func (s *agentServiceImpl) authorizeSandboxMounts(
 		return nil
 	}
 	if workDir != "" && workDir != WorkDirCurrent {
-		if err := s.mountPolicy.AuthorizeSource(tenantID, MountFieldWorkDir, workDir); err != nil {
+		if err := s.authorizeMounts(ctx, tenantID, MountFieldWorkDir, []ContainerMount{{Source: workDir}}); err != nil {
 			return err
 		}
 	}
 	if req.ContainerConfig != nil && len(req.ContainerConfig.Mounts) > 0 {
-		if err := s.mountPolicy.Authorize(
-			tenantID, MountFieldContainerConfig, req.ContainerConfig.Mounts); err != nil {
+		if err := s.authorizeMounts(ctx, tenantID, MountFieldContainerConfig, req.ContainerConfig.Mounts); err != nil {
 			return err
 		}
 	}

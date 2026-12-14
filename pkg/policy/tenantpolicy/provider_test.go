@@ -19,6 +19,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -308,6 +310,55 @@ func TestDecideSandboxNetworkRefusesUnverifiedDocument(t *testing.T) {
 	r2.err = errors.New("store unavailable")
 	if _, err := p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); !errors.Is(err, r2.err) {
 		t.Fatalf("DecideSandboxNetwork error = %v, want the resolver's", err)
+	}
+}
+
+// TestDecideMountsThroughTheEngine pins the mount kind's caller: the tenant's
+// signed document keeps a subset of the daemon's roots, and a mount under a
+// root it does not keep is refused.
+func TestDecideMountsThroughTheEngine(t *testing.T) {
+	p, store, _ := newProvider(t)
+	ctx := context.Background()
+	kept, dropped := t.TempDir(), t.TempDir()
+	for _, dir := range []string{kept, dropped} {
+		if err := os.Mkdir(filepath.Join(dir, "data"), 0o700); err != nil {
+			t.Fatalf("Mkdir: %v", err)
+		}
+	}
+	daemon := &orchestration.MountPolicy{AllowedRoots: []string{kept, dropped}}
+	at := func(root string) []orchestration.ContainerMount {
+		return []orchestration.ContainerMount{{Source: filepath.Join(root, "data"), Target: "/data"}}
+	}
+
+	if d, err := p.DecideMounts(ctx, "acme", daemon, "acme", orchestration.MountFieldExtraMounts, at(dropped)); d != nil || err != nil {
+		t.Fatalf("DecideMounts with none stored = %v, %v; want nil, nil", d, err)
+	}
+
+	spec, err := json.Marshal(map[string][]string{"allowed_roots": {kept}})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	putSigned(t, store, policy.KindMount, string(spec))
+	d, err := p.DecideMounts(ctx, "acme", daemon, "acme", orchestration.MountFieldExtraMounts, at(kept))
+	if err != nil || d == nil || !d.Allow {
+		t.Fatalf("DecideMounts under the kept root = %+v, %v; want allow", d, err)
+	}
+	d, err = p.DecideMounts(ctx, "acme", daemon, "acme", orchestration.MountFieldExtraMounts, at(dropped))
+	if err != nil || d == nil || d.Allow || d.Reason == "" {
+		t.Fatalf("DecideMounts under the dropped root = %+v, %v; want a deny with a reason", d, err)
+	}
+
+	r := newMemResolver()
+	unverified, err := NewUnverified(r)
+	if err != nil {
+		t.Fatalf("NewUnverified: %v", err)
+	}
+	if d, err := unverified.DecideMounts(ctx, "acme", daemon, "acme", orchestration.MountFieldExtraMounts, at(kept)); d != nil || err != nil {
+		t.Fatalf("unverified DecideMounts with none stored = %v, %v; want nil, nil", d, err)
+	}
+	r.err = errors.New("store unavailable")
+	if _, err := unverified.DecideMounts(ctx, "acme", daemon, "acme", orchestration.MountFieldExtraMounts, at(kept)); !errors.Is(err, r.err) {
+		t.Fatalf("unverified DecideMounts error = %v, want the resolver's", err)
 	}
 }
 

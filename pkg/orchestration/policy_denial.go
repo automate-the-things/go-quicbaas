@@ -23,9 +23,10 @@ import "errors"
 // same everywhere — 403 on REST, PermissionDenied on gRPC and QUIC,
 // "operation not allowed" on MCP — instead of collapsing into an opaque
 // Internal error that an operator cannot tell apart from a server fault. The
-// five denials are the axes SpawnSession resolves before any side effect:
+// six denials are the axes SpawnSession resolves before any side effect:
 //
 //   - MountNotAllowedError            host bind-mount source outside every root
+//   - TenantMountDeniedError          mount outside the roots the tenant keeps
 //   - SandboxModeViolationError       isolation level the policy forbids
 //   - TrustLevelViolationError        integrity tier below the operator's floor
 //   - SandboxNetworkNotAllowedError   network namespace the policy forbids
@@ -42,7 +43,9 @@ func IsPolicyDenial(err error) bool {
 	var trust *TrustLevelViolationError
 	var network *SandboxNetworkNotAllowedError
 	var tenantNetwork *TenantSandboxNetworkDeniedError
+	var tenantMount *TenantMountDeniedError
 	return errors.As(err, &mount) ||
+		errors.As(err, &tenantMount) ||
 		errors.As(err, &mode) ||
 		errors.As(err, &trust) ||
 		errors.As(err, &network) ||
