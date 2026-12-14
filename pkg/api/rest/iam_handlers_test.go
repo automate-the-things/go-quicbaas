@@ -731,7 +731,7 @@ func TestIAMHandler_ListRoles_Success(t *testing.T) {
 }
 
 func TestIAMHandler_CreateRole_Success(t *testing.T) {
-	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -741,6 +741,7 @@ func TestIAMHandler_CreateRole_Success(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant1/roles", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1"})
+	req = withRoleAssignCaller(server, req)
 	w := httptest.NewRecorder()
 
 	handler.CreateRole(w, req)
