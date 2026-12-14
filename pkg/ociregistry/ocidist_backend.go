@@ -157,6 +157,9 @@ func (r *Registry) PutManifest(ctx context.Context, name, reference, mediaType s
 			return "", InvalidManifestError{Reference: ref, Reason: "signature annotations are set only by the registry"}
 		}
 	}
+	if err := r.checkLayersEncrypted(ref, manifest); err != nil {
+		return "", err
+	}
 	// Every blob a pull of this manifest reads must already be in this
 	// repository: a manifest cannot reach another repository's blobs.
 	for _, d := range manifestBlobDigests(manifest) {

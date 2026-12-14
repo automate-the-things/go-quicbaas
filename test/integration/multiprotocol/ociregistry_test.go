@@ -86,10 +86,21 @@ func workloadCredential(t *testing.T, name string) []string {
 // attestation is required.
 func startRegistryDaemon(t *testing.T) *daemon {
 	t.Helper()
+	return startRegistryDaemonWith(t)
+}
+
+// startRegistryDaemonWith is startRegistryDaemon with settings appended to
+// the daemon's oci_registry block, each a "key: value" line.
+func startRegistryDaemonWith(t *testing.T, settings ...string) *daemon {
+	t.Helper()
 	require.NotNil(t, packageDaemon, "the package daemon is not running")
 	root, err := os.MkdirTemp("", "qbreg")
 	require.NoError(t, err)
-	d, err := startDaemon(root, packageDaemon.certsDir, "\noci_registry:\n  allow_unattested: true\n")
+	block := "\noci_registry:\n  allow_unattested: true\n"
+	for _, setting := range settings {
+		block += "  " + setting + "\n"
+	}
+	d, err := startDaemon(root, packageDaemon.certsDir, block)
 	t.Cleanup(func() {
 		if d != nil {
 			if t.Failed() {
@@ -236,6 +247,52 @@ func TestOCIRegistry_PushPullReferrers(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(out), &referrers), "[%s] filtered referrers output: %s", transport, out)
 			assert.Empty(t, referrers.Descriptors, "[%s] no referrer has the other artifact type", transport)
 			assert.True(t, referrers.FiltersApplied, "[%s] the registry applied the filter", transport)
+		})
+	}
+}
+
+// TestOCIRegistry_RequireEncryptedLayers drives a node whose registry has
+// oci_registry.require_encrypted_layers set with the CLI on every transport
+// that carries /v2: a manifest listing a plain layer is refused with
+// MANIFEST_INVALID and is not served, and a manifest whose layer is in the
+// ocicrypt encrypted-layer format is stored.
+func TestOCIRegistry_RequireEncryptedLayers(t *testing.T) {
+	d := startRegistryDaemonWith(t, "require_encrypted_layers: true")
+	credential := workloadCredential(t, "pusher")
+
+	for _, transport := range registryTransports {
+		t.Run(string(transport), func(t *testing.T) {
+			runner := cli.NewTestRunner(t, transport, d.address(transport))
+			dir := t.TempDir()
+			repo := "itest/" + cli.UniqueKey(string(transport))
+
+			layer := []byte("ocicrypt ciphertext for " + repo)
+			config := []byte(`{"architecture":"amd64","os":"linux"}`)
+			for _, blob := range [][]byte{layer, config} {
+				runImage(t, runner, transport, imageCommand("image blob push", credential,
+					"blob", "push", repo, "--file", writeTemp(t, dir, "blob", blob), "--output", "json"))
+			}
+			manifest := func(layerType string) string {
+				return writeTemp(t, dir, "manifest.json", []byte(fmt.Sprintf(`{"schemaVersion":2,"mediaType":%q,`+
+					`"config":{"mediaType":%q,"digest":%q,"size":%d},`+
+					`"layers":[{"mediaType":%q,"digest":%q,"size":%d}]}`,
+					ociManifestMediaType, ociConfigMediaType, sha256Digest(config), len(config),
+					layerType, sha256Digest(layer), len(layer))))
+			}
+
+			stdout, stderr, err := runner.Run(imageCommand("image manifest put (plain layer)", credential,
+				"manifest", "put", repo, "plain", "--file", manifest(ociLayerMediaType),
+				"--media-type", ociManifestMediaType, "--output", "json"))
+			require.Error(t, err, "[%s] a manifest listing a plain layer was stored: %s", transport, stdout)
+			assert.Contains(t, stderr, "MANIFEST_INVALID", "[%s] want MANIFEST_INVALID for a plain layer", transport)
+
+			_, _, err = runner.Run(imageCommand("image manifest get (refused)", credential,
+				"manifest", "get", repo, "plain", "--out", filepath.Join(dir, "refused.out")))
+			require.Error(t, err, "[%s] the refused manifest is served", transport)
+
+			runImage(t, runner, transport, imageCommand("image manifest put (encrypted layer)", credential,
+				"manifest", "put", repo, "enc", "--file", manifest(ociLayerMediaType+"+encrypted"),
+				"--media-type", ociManifestMediaType, "--output", "json"))
 		})
 	}
 }

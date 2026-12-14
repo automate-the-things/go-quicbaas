@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry/distribution"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -16,10 +17,11 @@ func init() {
 	server.SetOCIRegistryBuilder(nodeOCIRegistry)
 }
 
-func nodeOCIRegistry(objects service.ObjectStorageService, trustDomain string, allowUnattested bool) (http.Handler, error) {
+func nodeOCIRegistry(objects service.ObjectStorageService, trustDomain string, settings config.OCIRegistryConfig) (http.Handler, error) {
 	return distribution.NewNodeRegistryHandler(distribution.NodeRegistryConfig{
-		Objects:         objects,
-		TrustDomain:     trustDomain,
-		AllowUnattested: allowUnattested,
+		Objects:                objects,
+		TrustDomain:            trustDomain,
+		AllowUnattested:        settings.AllowUnattested,
+		RequireEncryptedLayers: settings.RequireEncryptedLayers,
 	})
 }

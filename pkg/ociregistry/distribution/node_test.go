@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -73,6 +74,49 @@ func TestNodeRegistryHandler_AllowUnattestedStoresBlobsInObjectStorage(t *testin
 	rec = nodeServe(h, nodeRequest(t, http.MethodGet, "/v2/apps/web/blobs/"+digest, nil))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, layer, rec.Body.Bytes())
+}
+
+// TestNodeRegistryHandler_RequireEncryptedLayers checks that a node with
+// RequireEncryptedLayers answers a /v2 manifest PUT that lists a plain layer
+// with 400 MANIFEST_INVALID and stores one whose layer is in the ocicrypt
+// encrypted-layer format.
+func TestNodeRegistryHandler_RequireEncryptedLayers(t *testing.T) {
+	h, err := distribution.NewNodeRegistryHandler(distribution.NodeRegistryConfig{
+		Objects:                newWireObjects(t),
+		TrustDomain:            "example.org",
+		AllowUnattested:        true,
+		RequireEncryptedLayers: true,
+	})
+	require.NoError(t, err)
+
+	digestOf := func(b []byte) string {
+		sum := sha256.Sum256(b)
+		return "sha256:" + hex.EncodeToString(sum[:])
+	}
+	layer := []byte("node registry layer ciphertext")
+	config := []byte(`{"os":"linux"}`)
+	for _, b := range [][]byte{layer, config} {
+		rec := nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/apps/web/blobs/uploads/?digest="+digestOf(b), b))
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	}
+	manifest := func(layerType string) []byte {
+		return []byte(fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",`+
+			`"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":%q,"size":%d},`+
+			`"layers":[{"mediaType":%q,"digest":%q,"size":%d}]}`,
+			digestOf(config), len(config), layerType, digestOf(layer), len(layer)))
+	}
+	put := func(tag, layerType string) *httptest.ResponseRecorder {
+		req := nodeRequest(t, http.MethodPut, "/v2/apps/web/manifests/"+tag, manifest(layerType))
+		req.Header.Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+		return nodeServe(h, req)
+	}
+
+	rec := put("plain", "application/vnd.oci.image.layer.v1.tar+gzip")
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "MANIFEST_INVALID")
+
+	rec = put("enc", "application/vnd.oci.image.layer.v1.tar+gzip+encrypted")
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 }
 
 func TestNodeRegistryHandler_RefusesMissingConfig(t *testing.T) {

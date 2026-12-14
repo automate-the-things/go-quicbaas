@@ -355,6 +355,9 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 	if err := validateImageDigests(ref, image); err != nil {
 		return err
 	}
+	if err := r.checkLayersEncrypted(ref, image.Manifest); err != nil {
+		return err
+	}
 	// Only the registry's signer sets the signature annotations.
 	image.Manifest.Annotations = withoutSignatureAnnotations(image.Manifest.Annotations)
 
