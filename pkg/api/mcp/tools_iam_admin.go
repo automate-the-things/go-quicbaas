@@ -685,7 +685,13 @@ func (r *ToolRegistry) executeIAMImpersonationStart(ctx context.Context, args ma
 		return nil, err
 	}
 
-	tenantID, err := iam.ScopeAdminTenant(ctx, "mcp.IAM.ImpersonationStart", getString(args, "tenant_id"))
+	// tenant_id is required, as the tool schema, REST and gRPC require it: a
+	// session names the tenant it acts in, for a system caller too (#2745).
+	requestedTenant := getString(args, "tenant_id")
+	if requestedTenant == "" {
+		return nil, api.NewRequiredFieldError("tenant_id")
+	}
+	tenantID, err := iam.ScopeAdminTenant(ctx, "mcp.IAM.ImpersonationStart", requestedTenant)
 	if err != nil {
 		return nil, err
 	}
