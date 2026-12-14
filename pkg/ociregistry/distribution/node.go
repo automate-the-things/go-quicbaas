@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry"
 )
@@ -60,18 +62,66 @@ func (unavailableAttestor) GenerateNonce(context.Context) ([]byte, error) {
 	return nonce, nil
 }
 
-// VerifiedWorkloadPolicy is the node's registry access policy: a request
-// is allowed when it carries a workload identity. The gates admit only a
-// SPIFFE workload ID of a verified client certificate in the pinned trust
-// domain, and, when attestation is required, only an attested one.
+// VerifiedWorkloadPolicy is the node's registry access policy. The
+// registry keeps every tenant's repositories in one store, so the policy
+// is what keeps them apart: a workload reaches only the repositories of
+// its own tenant, those whose first path component is the tenant of its
+// SPIFFE ID (spiffe://<td>/tenant/<tenant>/svc/<name>), for every action
+// (pull, push, delete). The version check (/v2/) is allowed to any
+// workload identity; the catalog, which would list every tenant's
+// repositories, and any other route that names no repository are refused.
+// The gates admit only a SPIFFE workload ID of a verified client
+// certificate in the pinned trust domain, and, when attestation is
+// required, only an attested one.
 type VerifiedWorkloadPolicy struct{}
 
-// Evaluate allows input whose client_id is a non-empty string.
+// Evaluate allows input whose client_id is a tenant-scoped SPIFFE ID and
+// whose repository belongs to that tenant, or whose requested path is the
+// version check.
 func (VerifiedWorkloadPolicy) Evaluate(_ context.Context, _ string, input map[string]any) (*ociregistry.PolicyDecision, error) {
-	if id, _ := input["client_id"].(string); id != "" {
-		return &ociregistry.PolicyDecision{Allow: true}, nil
+	id, _ := input["client_id"].(string)
+	if id == "" {
+		return deny("no workload identity"), nil
 	}
-	return &ociregistry.PolicyDecision{Allow: false, Reason: "no workload identity"}, nil
+	tenant, ok := workloadTenant(id)
+	if !ok {
+		return deny("the workload identity names no tenant"), nil
+	}
+	repo, _ := input["repository"].(string)
+	if repo == "" {
+		if requested, _ := input["requested"].(string); requested == "/v2" || requested == "/v2/" {
+			return &ociregistry.PolicyDecision{Allow: true}, nil
+		}
+		return deny("the request names no repository of the workload's tenant"), nil
+	}
+	if repo != tenant && !strings.HasPrefix(repo, tenant+"/") {
+		return deny("the repository is not in the workload's tenant"), nil
+	}
+	return &ociregistry.PolicyDecision{Allow: true}, nil
+}
+
+func deny(reason string) *ociregistry.PolicyDecision {
+	return &ociregistry.PolicyDecision{Allow: false, Reason: reason}
+}
+
+// workloadTenant returns the tenant of a canonical tenant-scoped SPIFFE ID,
+// spiffe://<td>/tenant/<tenant>/<kind>/<name>, and false for any other
+// string.
+func workloadTenant(id string) (string, bool) {
+	u, err := url.Parse(id)
+	if err != nil || u.Scheme != "spiffe" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	segs := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
+	if len(segs) != 4 || segs[0] != "tenant" {
+		return "", false
+	}
+	for _, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", false
+		}
+	}
+	return segs[1], true
 }
 
 // NewNodeRegistryHandler composes the registry a node serves at /v2: the

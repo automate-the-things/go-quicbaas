@@ -32,8 +32,14 @@ var registryTransports = []cli.Transport{
 	cli.TransportUnix,
 }
 
-// registryTenant is the tenant the test workload identity belongs to.
+// registryTenant is the tenant the test workload identity belongs to. A
+// workload reaches only the repositories under its tenant, so every test
+// repository is named <registryTenant>/<name>.
 const registryTenant = "itest-registry"
+
+// otherTenant is a second tenant, whose workload must be refused
+// registryTenant's repositories.
+const otherTenant = "itest-registry-other"
 
 const (
 	ociManifestMediaType = "application/vnd.oci.image.manifest.v1+json"
@@ -66,11 +72,17 @@ type registryReferrers struct {
 // t.TempDir() and returns the CLI flags that present it.
 func workloadCredential(t *testing.T, name string) []string {
 	t.Helper()
+	return workloadCredentialIn(t, registryTenant, name)
+}
+
+// workloadCredentialIn is workloadCredential for a workload of tenant.
+func workloadCredentialIn(t *testing.T, tenant, name string) []string {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	authority, err := helpers.FixtureAuthority(ctx)
 	require.NoError(t, err, "open the fixture CA")
-	issued, err := authority.IssueWorkload(ctx, certfixture.WorkloadFixture{Name: name, TenantID: registryTenant})
+	issued, err := authority.IssueWorkload(ctx, certfixture.WorkloadFixture{Name: name, TenantID: tenant})
 	require.NoError(t, err, "issue the workload credential")
 	dir := t.TempDir()
 	certPath, keyPath := filepath.Join(dir, name+".crt"), filepath.Join(dir, name+".key")
@@ -168,12 +180,13 @@ func writeTemp(t *testing.T, dir, name string, content []byte) string {
 func TestOCIRegistry_PushPullReferrers(t *testing.T) {
 	d := startRegistryDaemon(t)
 	credential := workloadCredential(t, "pusher")
+	intruder := workloadCredentialIn(t, otherTenant, "intruder")
 
 	for _, transport := range registryTransports {
 		t.Run(string(transport), func(t *testing.T) {
 			runner := cli.NewTestRunner(t, transport, d.address(transport))
 			dir := t.TempDir()
-			repo := "itest/" + cli.UniqueKey(string(transport))
+			repo := registryTenant + "/" + cli.UniqueKey(string(transport))
 
 			layer := []byte("layer bytes for " + repo)
 			config := []byte(`{"architecture":"amd64","os":"linux"}`)
@@ -216,6 +229,18 @@ func TestOCIRegistry_PushPullReferrers(t *testing.T) {
 			var tags []string
 			require.NoError(t, json.Unmarshal([]byte(out), &tags), "[%s] tags output: %s", transport, out)
 			assert.Equal(t, []string{"v1"}, tags, "[%s] tags", transport)
+
+			// A workload of another tenant is refused this tenant's
+			// repository: it can neither pull from it nor re-point its tag.
+			stdout, stderr, err := runner.Run(imageCommand("image blob pull (other tenant)", intruder,
+				"blob", "pull", repo, sha256Digest(layer), "--out", filepath.Join(dir, "intruder.out")))
+			require.Error(t, err, "[%s] another tenant's workload pulled the layer: %s", transport, stdout)
+			assert.Contains(t, stderr, "403", "[%s] want 403 for another tenant's pull", transport)
+			stdout, stderr, err = runner.Run(imageCommand("image manifest put (other tenant)", intruder,
+				"manifest", "put", repo, "v1", "--file", writeTemp(t, dir, "intruder.json", manifest),
+				"--media-type", ociManifestMediaType, "--output", "json"))
+			require.Error(t, err, "[%s] another tenant's workload re-pointed the tag: %s", transport, stdout)
+			assert.Contains(t, stderr, "403", "[%s] want 403 for another tenant's push", transport)
 
 			emptyConfig := []byte("{}")
 			runImage(t, runner, transport, imageCommand("image blob push (sbom config)", credential,
@@ -264,7 +289,7 @@ func TestOCIRegistry_RequireEncryptedLayers(t *testing.T) {
 		t.Run(string(transport), func(t *testing.T) {
 			runner := cli.NewTestRunner(t, transport, d.address(transport))
 			dir := t.TempDir()
-			repo := "itest/" + cli.UniqueKey(string(transport))
+			repo := registryTenant + "/" + cli.UniqueKey(string(transport))
 
 			layer := []byte("ocicrypt ciphertext for " + repo)
 			config := []byte(`{"architecture":"amd64","os":"linux"}`)
@@ -315,7 +340,7 @@ func TestOCIRegistry_DefaultNodeRequiresIdentityAndAttestation(t *testing.T) {
 			require.Error(t, err, "[%s] a caller without a workload identity was served: %s", transport, stdout)
 			assert.Contains(t, stderr, "401", "[%s] want 401 without a workload identity", transport)
 
-			stdout, stderr, err = runner.Run(imageCommand("image catalog (unattested workload)", credential, "catalog"))
+			stdout, stderr, err = runner.Run(imageCommand("image tags (unattested workload)", credential, "tags", registryTenant+"/unattested"))
 			require.Error(t, err, "[%s] an unattested workload was served: %s", transport, stdout)
 			assert.Contains(t, stderr, "403", "[%s] want 403 for an unattested workload", transport)
 		})

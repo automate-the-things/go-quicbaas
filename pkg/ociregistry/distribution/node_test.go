@@ -36,8 +36,14 @@ func nodeHandler(t *testing.T, allowUnattested bool) http.Handler {
 
 func nodeRequest(t *testing.T, method, target string, body []byte) *http.Request {
 	t.Helper()
+	return nodeRequestAs(t, nodeWorkloadID, method, target, body)
+}
+
+// nodeRequestAs is nodeRequest made by the workload id.
+func nodeRequestAs(t *testing.T, id, method, target string, body []byte) *http.Request {
+	t.Helper()
 	req := httptest.NewRequest(method, target, bytes.NewReader(body))
-	u, err := url.Parse(nodeWorkloadID)
+	u, err := url.Parse(id)
 	require.NoError(t, err)
 	req.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{URIs: []*url.URL{u}}}}}
 	return req
@@ -72,12 +78,64 @@ func TestNodeRegistryHandler_AllowUnattestedStoresBlobsInObjectStorage(t *testin
 	layer := []byte("node registry layer")
 	sum := sha256.Sum256(layer)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
-	rec = nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/apps/web/blobs/uploads/?digest="+digest, layer))
+	rec = nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/t1/web/blobs/uploads/?digest="+digest, layer))
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
-	rec = nodeServe(h, nodeRequest(t, http.MethodGet, "/v2/apps/web/blobs/"+digest, nil))
+	rec = nodeServe(h, nodeRequest(t, http.MethodGet, "/v2/t1/web/blobs/"+digest, nil))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, layer, rec.Body.Bytes())
+}
+
+// TestNodeRegistryHandler_TenantScopesRepositories checks that a workload
+// reaches only its own tenant's repositories: a workload of tenant t2 is
+// refused with 403 DENIED when it pulls, pushes to or deletes from a
+// repository of tenant t1, and is refused the catalog, while t1's own
+// workload is served.
+func TestNodeRegistryHandler_TenantScopesRepositories(t *testing.T) {
+	const otherID = "spiffe://example.org/tenant/t2/svc/intruder"
+	h := nodeHandler(t, true)
+	layer := []byte("tenant t1 layer")
+	sum := sha256.Sum256(layer)
+	digest := "sha256:" + hex.EncodeToString(sum[:])
+	rec := nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/t1/web/blobs/uploads/?digest="+digest, layer))
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",` +
+		`"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"` + digest + `","size":` + fmt.Sprint(len(layer)) + `},"layers":[]}`)
+	req := nodeRequest(t, http.MethodPut, "/v2/t1/web/manifests/latest", manifest)
+	req.Header.Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+	rec = nodeServe(h, req)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	refused := []struct{ method, target string }{
+		{http.MethodGet, "/v2/t1/web/blobs/" + digest},
+		{http.MethodHead, "/v2/t1/web/blobs/" + digest},
+		{http.MethodGet, "/v2/t1/web/manifests/latest"},
+		{http.MethodGet, "/v2/t1/web/tags/list"},
+		{http.MethodGet, "/v2/t1/web/referrers/" + digest},
+		{http.MethodPut, "/v2/t1/web/manifests/latest"},
+		{http.MethodDelete, "/v2/t1/web/manifests/latest"},
+		{http.MethodPost, "/v2/t1/web/blobs/uploads/"},
+		{http.MethodGet, "/v2/t1x/web/manifests/latest"},
+		{http.MethodGet, "/v2/_catalog"},
+	}
+	for _, c := range refused {
+		var body []byte
+		if c.method == http.MethodPut {
+			body = manifest
+		}
+		rec = nodeServe(h, nodeRequestAs(t, otherID, c.method, c.target, body))
+		require.Equal(t, http.StatusForbidden, rec.Code, "%s %s: %s", c.method, c.target, rec.Body.String())
+	}
+	// t2's own repository and the version check are served.
+	rec = nodeServe(h, nodeRequestAs(t, otherID, http.MethodGet, "/v2/", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = nodeServe(h, nodeRequestAs(t, otherID, http.MethodGet, "/v2/t2/web/tags/list", nil))
+	require.NotEqual(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+	// The tag t1 pushed still names t1's manifest, and t1 still reads it.
+	rec = nodeServe(h, nodeRequest(t, http.MethodGet, "/v2/t1/web/manifests/latest", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, manifest, rec.Body.Bytes())
 }
 
 // TestNodeRegistryHandler_RequireEncryptedLayers checks that a node with
@@ -100,7 +158,7 @@ func TestNodeRegistryHandler_RequireEncryptedLayers(t *testing.T) {
 	layer := []byte("node registry layer ciphertext")
 	config := []byte(`{"os":"linux"}`)
 	for _, b := range [][]byte{layer, config} {
-		rec := nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/apps/web/blobs/uploads/?digest="+digestOf(b), b))
+		rec := nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/t1/web/blobs/uploads/?digest="+digestOf(b), b))
 		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	}
 	manifest := func(layerType string) []byte {
@@ -110,7 +168,7 @@ func TestNodeRegistryHandler_RequireEncryptedLayers(t *testing.T) {
 			digestOf(config), len(config), layerType, digestOf(layer), len(layer)))
 	}
 	put := func(tag, layerType string) *httptest.ResponseRecorder {
-		req := nodeRequest(t, http.MethodPut, "/v2/apps/web/manifests/"+tag, manifest(layerType))
+		req := nodeRequest(t, http.MethodPut, "/v2/t1/web/manifests/"+tag, manifest(layerType))
 		req.Header.Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
 		return nodeServe(h, req)
 	}
@@ -137,19 +195,19 @@ func TestNodeRegistryHandler_SHA512ContentAddresses(t *testing.T) {
 	layer := []byte("sha512 layer")
 	config := []byte(`{"os":"linux"}`)
 	for _, b := range [][]byte{layer, config} {
-		rec := nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/apps/web/blobs/uploads/?digest="+digestOf(b), b))
+		rec := nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/t1/web/blobs/uploads/?digest="+digestOf(b), b))
 		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 		require.Equal(t, digestOf(b), rec.Header().Get("Docker-Content-Digest"))
 	}
-	rec := nodeServe(h, nodeRequest(t, http.MethodGet, "/v2/apps/web/blobs/"+digestOf(layer), nil))
+	rec := nodeServe(h, nodeRequest(t, http.MethodGet, "/v2/t1/web/blobs/"+digestOf(layer), nil))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, layer, rec.Body.Bytes())
 
 	// Content is checked under the algorithm its claimed digest names.
-	rec = nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/apps/web/blobs/uploads/?digest="+digestOf([]byte("other")), layer))
+	rec = nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/t1/web/blobs/uploads/?digest="+digestOf([]byte("other")), layer))
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), "DIGEST_INVALID")
-	rec = nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/apps/web/blobs/uploads/?digest=sha384:"+strings.Repeat("a", 96), layer))
+	rec = nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/t1/web/blobs/uploads/?digest=sha384:"+strings.Repeat("a", 96), layer))
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), "DIGEST_INVALID")
 
@@ -158,22 +216,22 @@ func TestNodeRegistryHandler_SHA512ContentAddresses(t *testing.T) {
 		`"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar","digest":%q,"size":%d}]}`,
 		digestOf(config), len(config), digestOf(layer), len(layer)))
 	ref := digestOf(manifest)
-	req := nodeRequest(t, http.MethodPut, "/v2/apps/web/manifests/"+ref, manifest)
+	req := nodeRequest(t, http.MethodPut, "/v2/t1/web/manifests/"+ref, manifest)
 	req.Header.Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
 	rec = nodeServe(h, req)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	require.Equal(t, ref, rec.Header().Get("Docker-Content-Digest"))
 
 	for _, method := range []string{http.MethodHead, http.MethodGet} {
-		rec = nodeServe(h, nodeRequest(t, method, "/v2/apps/web/manifests/"+ref, nil))
+		rec = nodeServe(h, nodeRequest(t, method, "/v2/t1/web/manifests/"+ref, nil))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.Equal(t, ref, rec.Header().Get("Docker-Content-Digest"), method)
 	}
 	require.Equal(t, manifest, rec.Body.Bytes())
 
-	rec = nodeServe(h, nodeRequest(t, http.MethodGet, "/v2/apps/web/referrers/"+ref, nil))
+	rec = nodeServe(h, nodeRequest(t, http.MethodGet, "/v2/t1/web/referrers/"+ref, nil))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	rec = nodeServe(h, nodeRequest(t, http.MethodGet, "/v2/apps/web/referrers/sha384:"+strings.Repeat("a", 96), nil))
+	rec = nodeServe(h, nodeRequest(t, http.MethodGet, "/v2/t1/web/referrers/sha384:"+strings.Repeat("a", 96), nil))
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 }
 
@@ -202,7 +260,7 @@ func TestNodeRegistryHandler_UploadsStreamPastTheInFlightCap(t *testing.T) {
 	// Chunked: four PATCHes, 2000 bytes in all, then the committing PUT.
 	chunked := blob("chunked layer ")
 	start := func() string {
-		rec := nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/apps/web/blobs/uploads/", nil))
+		rec := nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/t1/web/blobs/uploads/", nil))
 		require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 		return rec.Header().Get("Location")
 	}
@@ -222,7 +280,7 @@ func TestNodeRegistryHandler_UploadsStreamPastTheInFlightCap(t *testing.T) {
 
 	// Monolithic: the whole blob in the POST body.
 	whole := blob("monolithic layer ")
-	rec = nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/apps/web/blobs/uploads/?digest="+digestOf(whole), whole))
+	rec = nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/t1/web/blobs/uploads/?digest="+digestOf(whole), whole))
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
 	// Serving a blob holds it in memory under the same cap, so the bytes
@@ -234,7 +292,7 @@ func TestNodeRegistryHandler_UploadsStreamPastTheInFlightCap(t *testing.T) {
 	})
 	require.NoError(t, err)
 	for _, b := range [][]byte{chunked, whole} {
-		rec = nodeServe(reader, nodeRequest(t, http.MethodGet, "/v2/apps/web/blobs/"+digestOf(b), nil))
+		rec = nodeServe(reader, nodeRequest(t, http.MethodGet, "/v2/t1/web/blobs/"+digestOf(b), nil))
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.Equal(t, b, rec.Body.Bytes())
 	}
@@ -250,7 +308,7 @@ func TestNodeRegistryHandler_UploadsStreamPastTheInFlightCap(t *testing.T) {
 	patch(loc, 0, chunked[:512])
 	rec = nodeServe(h, nodeRequest(t, http.MethodDelete, loc, nil))
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-	rec = nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/apps/web/blobs/uploads/?digest="+digestOf(chunked), whole))
+	rec = nodeServe(h, nodeRequest(t, http.MethodPost, "/v2/t1/web/blobs/uploads/?digest="+digestOf(chunked), whole))
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), "DIGEST_INVALID")
 
