@@ -552,10 +552,11 @@ func verifyResults(results []pipeline.Result, minResults int, minScore float32) 
 
 // verifyTopKOrdering validates that results are ordered by score descending.
 func verifyTopKOrdering(results []pipeline.Result) error {
+	// Score is each result's own similarity; the ranked order is RankScore's.
 	for i := 1; i < len(results); i++ {
-		if results[i].Score > results[i-1].Score {
-			return fmt.Errorf("%w: results not ordered by score at index %d (%.4f > %.4f)",
-				ErrInvalidResult, i, results[i].Score, results[i-1].Score)
+		if results[i].RankScore > results[i-1].RankScore {
+			return fmt.Errorf("%w: results not ordered by rank score at index %d (%.4f > %.4f)",
+				ErrInvalidResult, i, results[i].RankScore, results[i-1].RankScore)
 		}
 	}
 	return nil

@@ -230,6 +230,7 @@ func init() {
 	rootCmd.AddCommand(newSDLCCommand())
 	rootCmd.AddCommand(newPromptsCommand())
 	rootCmd.AddCommand(newAgentsCommand())
+	rootCmd.AddCommand(newPolicyCommand())
 
 	// Add MCP command group (stdio bridge, tool discovery, tool invocation)
 	rootCmd.AddCommand(newMCPCommand())
