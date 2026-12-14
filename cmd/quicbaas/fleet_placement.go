@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -43,6 +44,7 @@ type fleetPlacementClient interface {
 	ListFleetPlacementSpecs(ctx context.Context, req *orchestratorSDK.ListFleetPlacementSpecsRequest) (*orchestratorSDK.ListFleetPlacementSpecsResponse, error)
 	WithdrawFleetPlacementSpec(ctx context.Context, req *orchestratorSDK.FleetPlacementSpecRequest) (*orchestratorSDK.WithdrawFleetPlacementSpecResponse, error)
 	GetFleetPlacementDrift(ctx context.Context, req *orchestratorSDK.FleetPlacementSpecRequest) (*orchestratorSDK.FleetPlacementDrift, error)
+	ListFleetPlacementActuations(ctx context.Context, req *orchestratorSDK.ListFleetPlacementActuationsRequest) (*orchestratorSDK.ListFleetPlacementActuationsResponse, error)
 }
 
 var (
@@ -53,6 +55,9 @@ var (
 	placementActuate      bool
 	placementGeneration   uint64
 	placementFile         string
+	actuationSpec         string
+	actuationWork         string
+	actuationOutcome      string
 )
 
 func newFleetPlacementCommand() *cobra.Command {
@@ -60,8 +65,10 @@ func newFleetPlacementCommand() *cobra.Command {
 		Use:   "placement",
 		Short: "Declare where a role's work may run across the fleet's hosts",
 		Long: `Placement specs say where a role's work may run across the fleet's hosts.
-The drift report compares the role's work with the hosts a spec admits; it is
-read-only. Design: docs/scheduler/.
+The drift report compares the role's work with the hosts a spec admits. A spec
+declared with --actuate lets the orchestrator move the role's work onto the
+hosts it admits; moves that need consent wait for it, and every move and its
+outcome is listed by actuations. Design: docs/agent-fleet/placement.md.
 
 Examples:
   quicbaas fleet placement declare agents --role agent --hosts h1,h2
@@ -69,6 +76,7 @@ Examples:
   quicbaas fleet placement declare agents --file agents.json
   quicbaas fleet placement list
   quicbaas fleet placement drift agents --output json
+  quicbaas fleet placement actuations --spec agents --outcome failed
   quicbaas fleet placement withdraw agents`,
 	}
 	declare := &cobra.Command{
@@ -81,9 +89,20 @@ Examples:
 	declare.Flags().StringSliceVar(&placementHosts, "hosts", nil, "Named hosts that carry the role")
 	declare.Flags().IntVar(&placementHostCount, "host-count", 0, "How many admissible hosts carry the role (instead of --hosts)")
 	declare.Flags().StringSliceVar(&placementCapabilities, "capability", nil, "Capability every host must have (repeatable)")
-	declare.Flags().BoolVar(&placementActuate, "actuate", false, "Let the actuator move work (reported only until it exists)")
+	declare.Flags().BoolVar(&placementActuate, "actuate", false, "Let the orchestrator move the role's work onto the admitted hosts")
 	declare.Flags().Uint64Var(&placementGeneration, "generation", 0, "Generation read; 0 creates")
 	declare.Flags().StringVar(&placementFile, "file", "", "Read the spec from a JSON or YAML file; flags given override it")
+
+	actuations := &cobra.Command{
+		Use:   "actuations",
+		Short: "List the placement moves the orchestrator made or tried, and their outcomes",
+		Args:  cobra.NoArgs,
+		RunE:  runFleetPlacementActuations,
+	}
+	actuations.Flags().StringVar(&actuationSpec, "spec", "", "Only the moves of this spec")
+	actuations.Flags().StringVar(&actuationWork, "work", "", "Only the moves of this piece of work")
+	actuations.Flags().StringVar(&actuationOutcome, "outcome", "",
+		"Only this outcome: moved, failed, admission_refused, awaiting_consent, consent_refused or custody_unavailable")
 
 	named := func(use, short string, run func(*cobra.Command, []string) error) *cobra.Command {
 		return &cobra.Command{Use: use + " NAME", Short: short, Args: cobra.ExactArgs(1), RunE: run}
@@ -93,6 +112,7 @@ Examples:
 		&cobra.Command{Use: "list", Short: "List the tenant's placement specs", Args: cobra.NoArgs, RunE: runFleetPlacementList},
 		named("withdraw", "Withdraw a placement spec", runFleetPlacementWithdraw),
 		named("drift", "Report a spec's role work against the hosts it admits", runFleetPlacementDrift),
+		actuations,
 	)
 	return cmd
 }
@@ -200,6 +220,14 @@ func runFleetPlacementDrift(_ *cobra.Command, args []string) error {
 	})
 }
 
+func runFleetPlacementActuations(_ *cobra.Command, _ []string) error {
+	return withFleetPlacement(func(ctx context.Context, c fleetPlacementClient) (interface{}, error) {
+		return c.ListFleetPlacementActuations(ctx, &orchestratorSDK.ListFleetPlacementActuationsRequest{
+			TenantID: globalTenantID, SpecName: actuationSpec, WorkID: actuationWork, Outcome: actuationOutcome,
+		})
+	})
+}
+
 func formatFleetPlacement(v interface{}, format string, w io.Writer) error {
 	outputFmt, err := cli.ParseOutputFormat(format)
 	if err != nil {
@@ -254,6 +282,12 @@ func formatFleetPlacement(v interface{}, format string, w io.Writer) error {
 			for _, f := range out.Findings {
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", f.Kind, f.Host, f.WorkID, f.Remedy.Action, strings.Join(f.Remedy.Destinations, ","))
 			}
+		}
+	case *orchestratorSDK.ListFleetPlacementActuationsResponse:
+		fmt.Fprint(tw, "RECORDED\tSPEC\tWORK\tFROM\tTO\tOUTCOME\tDETAIL\n")
+		for _, a := range out.Actuations {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", a.RecordedAt.UTC().Format(time.RFC3339),
+				a.SpecName, a.WorkID, a.SourceHost, a.DestinationHost, a.Outcome, a.Detail)
 		}
 	default:
 		return errors.New(errors.ErrInternal, "fleet placement", fmt.Sprintf("no table for %T", v))

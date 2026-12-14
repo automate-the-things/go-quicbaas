@@ -34,6 +34,12 @@ type fakePlacementClient struct {
 	tenant    string
 	closed    bool
 	withdrawn bool
+	moves     *orchestratorSDK.ListFleetPlacementActuationsRequest
+}
+
+func (f *fakePlacementClient) ListFleetPlacementActuations(_ context.Context, req *orchestratorSDK.ListFleetPlacementActuationsRequest) (*orchestratorSDK.ListFleetPlacementActuationsResponse, error) {
+	f.moves = req
+	return &orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: []*orchestratorSDK.FleetPlacementActuation{}}, nil
 }
 
 func (f *fakePlacementClient) Close() error { f.closed = true; return nil }
@@ -81,6 +87,7 @@ func runPlacement(t *testing.T, args ...string) error {
 	t.Helper()
 	placementRole, placementHosts, placementHostCount, placementCapabilities = "", nil, 0, nil
 	placementActuate, placementGeneration, placementFile = false, 0, ""
+	actuationSpec, actuationWork, actuationOutcome = "", "", ""
 	cmd := newFleetPlacementCommand()
 	cmd.SetArgs(args)
 	cmd.SetOut(&bytes.Buffer{})
@@ -118,6 +125,12 @@ func TestFleetPlacementCommands(t *testing.T) {
 	}
 	if err := runPlacement(t, "get"); err == nil {
 		t.Fatal("get with no name: want a usage error")
+	}
+	if err := runPlacement(t, "actuations", "--spec", "agents", "--work", "s1", "--outcome", "failed"); err != nil {
+		t.Fatalf("actuations: %v", err)
+	}
+	if m := fake.moves; m.TenantID != "acme" || m.SpecName != "agents" || m.WorkID != "s1" || m.Outcome != "failed" {
+		t.Fatalf("actuations asked for %+v", m)
 	}
 }
 
@@ -218,6 +231,10 @@ func TestFormatFleetPlacementTable(t *testing.T) {
 			Findings: []orchestratorSDK.FleetPlacementFinding{{Kind: "host_not_admitted", Host: "h2", WorkID: "s1",
 				Remedy: orchestratorSDK.FleetPlacementRemedy{Action: "move", Destinations: []string{"h1"}}}}},
 			[]string{"Observed work:", "host_not_admitted", "s1", "move"}},
+		{&orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: []*orchestratorSDK.FleetPlacementActuation{{
+			SpecName: "agents", WorkID: "s1", SourceHost: "h2", Outcome: "custody_unavailable",
+			RecordedAt: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)}}},
+			[]string{"OUTCOME", "2026-11-14T00:00:00Z", "h2", "custody_unavailable"}},
 	}
 	for _, tc := range cases {
 		var out bytes.Buffer
