@@ -395,6 +395,18 @@ func (s *Server) startOrchestration() error {
 				s.logger.Warnf("Fleet placement disabled: %v", bindErr)
 			}
 		}
+		// The placement sweep carries the specs out across the fleet.
+		if spawner, spawnOK := agentSvc.(orchestration.SessionSpawnCloser); spawnOK && s.iamComponents != nil && s.iamComponents.GetTenantManager() != nil {
+			tenants := &iamTenantLister{tenants: s.iamComponents.GetTenantManager()}
+			reconciler, sweepErr := newPlacementSweep(orchKV, s.fleetRegistry, store, spawner, s.config.Orchestration.HeartbeatTimeout, tenants)
+			if sweepErr != nil {
+				s.logger.Warnf("Fleet placement sweep disabled: %v", sweepErr)
+			} else {
+				s.startPlacementSweep(reconciler, orchestration.DefaultPlacementSweepInterval)
+			}
+		} else {
+			s.logger.Info("Fleet placement sweep not started: no tenant manager to enumerate tenants")
+		}
 
 		// Wire workflow loader backed by the QuicBaaS internal KV store. Workflow
 		// definitions are persisted under workflowKeyPrefix on shard 1 via the
@@ -1139,6 +1151,7 @@ func (s *Server) startOrchestrationSweeps(sweeper jobSweeper, interval time.Dura
 
 // stopOrchestrationSweeps stops the sweep and waits for it.
 func (s *Server) stopOrchestrationSweeps() {
+	s.stopPlacementSweep()
 	if s.orchSweeps == nil {
 		return
 	}

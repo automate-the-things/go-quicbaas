@@ -17,6 +17,7 @@ import (
 	"context"
 	stderrors "errors"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -224,4 +225,88 @@ func TestBindFleetPlacement_RefusesUnobservedRoleAndHostlessRemoteWork(t *testin
 			t.Fatalf("report = %+v, want only the hosted session observed and no findings", report)
 		}
 	})
+}
+
+
+type placementTenants []string
+
+func (p placementTenants) ListTenantIDs(context.Context) ([]string, error) { return p, nil }
+
+type refusingSpawnCloser struct{ spawns, closes int }
+
+func (r *refusingSpawnCloser) SpawnSession(context.Context, *orchestration.SpawnSessionRequest) (*orchestration.SpawnSessionResponse, error) {
+	r.spawns++
+	return nil, stderrors.New("no spawn expected")
+}
+
+func (r *refusingSpawnCloser) CloseSession(context.Context, *orchestration.CloseSessionRequest) (*orchestration.CloseSessionResponse, error) {
+	r.closes++
+	return nil, stderrors.New("no close expected")
+}
+
+// The server's sweep reads every tenant's actuated specs and records what it
+// did. Agent work is consent-gated and its custody cannot move yet, so the
+// drifted session is recorded custody_unavailable and left where it is.
+func TestFleetPlacementSweep_RecordsAgentWorkCustodyUnavailable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	if _, err := newPlacementSweep(orchestration.NewMemoryTaskKV(), orchestration.NewInMemoryFleetRegistry(),
+		orchestration.NewInMemoryAgentStore(), &refusingSpawnCloser{}, 0, nil); !stderrors.Is(err, orchestration.ErrPlacementReconcilerIncomplete) {
+		t.Fatalf("sweep without tenants = %v, want ErrPlacementReconcilerIncomplete", err)
+	}
+
+	registry := orchestration.NewInMemoryFleetRegistry()
+	if err := registry.RegisterFleetNode(ctx, &orchestration.FleetNode{
+		ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning,
+	}); err != nil {
+		t.Fatalf("RegisterFleetNode: %v", err)
+	}
+	sessions := orchestration.NewInMemoryAgentStore()
+	if err := sessions.PutSession(ctx, &orchestration.SessionRecord{
+		SessionID: "s2", TenantID: "acme", Backend: "bot", HostAffinity: "h9", Status: orchestration.SessionStateActive,
+	}); err != nil {
+		t.Fatalf("PutSession: %v", err)
+	}
+	kv := orchestration.NewMemoryTaskKV()
+	svc := service.NewFleetPlacementService(nil, nil)
+	if err := bindFleetPlacement(fleetPlacementFacade{svc}, kv, registry, sessions); err != nil {
+		t.Fatalf("bindFleetPlacement: %v", err)
+	}
+	acme := tenantctx.WithTenant(ctx, "acme")
+	if _, err := svc.DeclarePlacementSpec(acme, "", &orchestration.PlacementSpec{Name: "agents", Role: "agent", Hosts: []string{"h1"}, Actuate: true}); err != nil {
+		t.Fatalf("DeclarePlacementSpec: %v", err)
+	}
+
+	agents := &refusingSpawnCloser{}
+	reconciler, err := newPlacementSweep(kv, registry, sessions, agents, 0, placementTenants{"acme"})
+	if err != nil {
+		t.Fatalf("newPlacementSweep: %v", err)
+	}
+	records, err := reconciler.Sweep(ctx)
+	if err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if len(records) != 1 || records[0].WorkID != "s2" || records[0].Outcome != orchestration.ActuationCustodyUnavailable {
+		t.Fatalf("records = %+v, want s2 recorded custody_unavailable", records)
+	}
+	if agents.spawns != 0 || agents.closes != 0 {
+		t.Fatalf("spawns=%d closes=%d, want the session left where it is", agents.spawns, agents.closes)
+	}
+}
+
+// The sweep stops with the server and a stopped sweep stops again quietly.
+func TestFleetPlacementSweep_StartsAndStops(t *testing.T) {
+	t.Parallel()
+	reconciler, err := newPlacementSweep(orchestration.NewMemoryTaskKV(), orchestration.NewInMemoryFleetRegistry(),
+		orchestration.NewInMemoryAgentStore(), &refusingSpawnCloser{}, 0, placementTenants{})
+	if err != nil {
+		t.Fatalf("newPlacementSweep: %v", err)
+	}
+	srv := &Server{logger: buildTestLogger(t)}
+	srv.startPlacementSweep(reconciler, time.Millisecond)
+	srv.stopOrchestrationSweeps()
+	if srv.placementSweep != nil {
+		t.Fatal("placement sweep still set after stop")
+	}
+	srv.stopPlacementSweep()
 }

@@ -5113,7 +5113,7 @@ integration-test-iam: ## Run IAM integration tests
 .PHONY: test-fleet-placement
 test-fleet-placement: ## Run fleet placement spec + drift unit tests (store, inventory, report, service, server binding, REST, route tables)
 	@echo "$(BLUE)Running fleet placement unit tests...$(NC)"
-	GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -race -count=1 -tags '$(BUILD_TAGS)' ./pkg/orchestration/ -run 'Placement|Drift|FleetInventory|SessionWorkSource'
+	GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -race -count=1 -tags '$(BUILD_TAGS)' ./pkg/orchestration/ -run 'Placement|Drift|FleetInventory|SessionWorkSource|Actuat|Relocat|DestinationAdmission'
 	GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -race -count=1 -tags '$(BUILD_TAGS)' ./pkg/service/ ./pkg/server/ -run 'FleetPlacement'
 	GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -race -count=1 -tags '$(BUILD_TAGS)' ./pkg/api/rest/ -run 'FleetPlacement|Routes|RouteSurface|FrozenPermission|Authz|RouteLookup'
 	GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -race -count=1 -tags '$(BUILD_TAGS)' ./pkg/api/grpc/

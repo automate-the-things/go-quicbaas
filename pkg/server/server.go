@@ -440,6 +440,10 @@ type Server struct {
 	// started by startOrchestration and stopped at shutdown.
 	orchSweeps *orchestrationSweeps
 
+	// placementSweep carries fleet placement out; started with orchSweeps
+	// and stopped with it.
+	placementSweep *placementSweep
+
 	// orchWorkspaceSweep is the periodic sweep of concluded tasks' session
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
