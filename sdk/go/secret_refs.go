@@ -43,28 +43,65 @@ type ResolverRegistry = cfgsecrets.ResolverRegistry
 //
 // Known limit: the MCP transport refuses GetWithBytes, so plain "kms://"
 // references do not resolve over a client on the MCP transport.
+//
+// The copy the SDK takes of a stored payload is wiped once the resolved
+// SecretValue holds its own, so SecretValue.Clear leaves no plaintext copy
+// behind.
 func NewSecretResolverRegistry(c SecretsClient) *ResolverRegistry {
 	reg := cfgsecrets.NewResolverRegistry()
-	reg.Register(cfgsecrets.NewLocalKMSResolver(sdkSecretsAdapter{c: c}))
+	reg.Register(sdkKMSResolver{c: c})
 	return reg
+}
+
+// sdkKMSResolver resolves "kms://" references through the daemon's
+// LocalKMSResolver over a fresh sdkSecretsAdapter per call, and wipes the
+// adapter's copies of the stored payload once the SecretValue holds its
+// own, on success and on error.
+type sdkKMSResolver struct {
+	c SecretsClient
+}
+
+var _ cfgsecrets.SecretResolver = sdkKMSResolver{}
+
+// Scheme returns the scheme of the daemon's local KMS resolver.
+func (r sdkKMSResolver) Scheme() string {
+	return cfgsecrets.NewLocalKMSResolver(&sdkSecretsAdapter{c: r.c}).Scheme()
+}
+
+// CanResolve reports whether raw is a reference the local KMS resolver
+// handles.
+func (r sdkKMSResolver) CanResolve(raw string) bool {
+	return cfgsecrets.NewLocalKMSResolver(&sdkSecretsAdapter{c: r.c}).CanResolve(raw)
+}
+
+// Resolve resolves raw through the local KMS resolver and wipes every
+// buffer the adapter allocated for it before returning.
+func (r sdkKMSResolver) Resolve(ctx context.Context, raw string) (*SecretValue, error) {
+	a := &sdkSecretsAdapter{c: r.c}
+	defer a.wipe()
+	return cfgsecrets.NewLocalKMSResolver(a).Resolve(ctx, raw)
 }
 
 // sdkSecretsAdapter adapts the SDK secrets client to the config-secrets
 // SecretsClient and SecretsEnsurer interfaces.
 type sdkSecretsAdapter struct {
 	c SecretsClient
+	// held are the buffers GetSecret allocated in this resolution, wiped
+	// by wipe.
+	held [][]byte
 }
 
 var (
-	_ cfgsecrets.SecretsClient  = sdkSecretsAdapter{}
-	_ cfgsecrets.SecretsEnsurer = sdkSecretsAdapter{}
+	_ cfgsecrets.SecretsClient  = (*sdkSecretsAdapter)(nil)
+	_ cfgsecrets.SecretsEnsurer = (*sdkSecretsAdapter)(nil)
 )
 
 // newSecretRefBuf allocates the adapter's copy of a borrowed payload; tests replace it to observe the copy.
 var newSecretRefBuf = func(n int) []byte { return make([]byte, n) }
 
-// GetSecret returns a copy of the whole payload stored at secretID.
-func (a sdkSecretsAdapter) GetSecret(ctx context.Context, secretID string) ([]byte, error) {
+// GetSecret returns a copy of the whole payload stored at secretID. The
+// adapter keeps the copy so wipe can zero it.
+func (a *sdkSecretsAdapter) GetSecret(ctx context.Context, secretID string) ([]byte, error) {
 	var out []byte
 	err := a.c.GetWithBytes(ctx, secretID, "", func(b []byte) error {
 		out = newSecretRefBuf(len(b))
@@ -72,14 +109,24 @@ func (a sdkSecretsAdapter) GetSecret(ctx context.Context, secretID string) ([]by
 		return nil
 	})
 	if err != nil {
+		clear(out)
 		return nil, err
 	}
+	a.held = append(a.held, out)
 	return out, nil
+}
+
+// wipe zeroes every buffer GetSecret allocated and forgets them.
+func (a *sdkSecretsAdapter) wipe() {
+	for _, b := range a.held {
+		clear(b)
+	}
+	a.held = nil
 }
 
 // EnsureSecret returns the secret at secretID, generating it with the
 // given length and encoding on first access.
-func (a sdkSecretsAdapter) EnsureSecret(ctx context.Context, secretID string, length int, encoding string) ([]byte, error) {
+func (a *sdkSecretsAdapter) EnsureSecret(ctx context.Context, secretID string, length int, encoding string) ([]byte, error) {
 	resp, err := a.c.Ensure(ctx, &secrets.EnsureSecretRequest{
 		Path:     secretID,
 		Length:   length,
