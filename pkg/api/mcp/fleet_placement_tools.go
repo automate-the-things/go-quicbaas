@@ -88,13 +88,24 @@ func (r *ToolRegistry) registerFleetPlacementTools() {
 			"required": []string{"id", "state"},
 		},
 	})
+	r.addTool(ToolDefinition{
+		Name:        "quicbaas_fleet_placement_actuation_list",
+		Description: "List the moves the placement actuator recorded for a tenant and what came of each (moved, failed, admission_refused, awaiting_consent, consent_refused, custody_unavailable).",
+		InputSchema: map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+			"tenant_id": map[string]interface{}{"type": "string", "description": "Tenant; empty is the caller's"},
+			"spec_name": map[string]interface{}{"type": "string", "description": "Only the moves of this placement spec"},
+			"work_id":   map[string]interface{}{"type": "string", "description": "Only the moves of this piece of work"},
+			"outcome":   map[string]interface{}{"type": "string", "description": "Only moves with this outcome; empty is every outcome"},
+		}},
+	})
 }
 
 func isFleetPlacementTool(name string) bool {
 	switch name {
 	case "quicbaas_fleet_placement_declare", "quicbaas_fleet_placement_get", "quicbaas_fleet_placement_list",
 		"quicbaas_fleet_placement_withdraw", "quicbaas_fleet_placement_drift",
-		"quicbaas_fleet_placement_consent_list", "quicbaas_fleet_placement_consent_answer":
+		"quicbaas_fleet_placement_consent_list", "quicbaas_fleet_placement_consent_answer",
+		"quicbaas_fleet_placement_actuation_list":
 		return true
 	}
 	return false
@@ -140,6 +151,16 @@ func (r *ToolRegistry) executeFleetPlacementTool(ctx context.Context, name strin
 			State:  orchestration.ConsentState(getString(args, "state")),
 			Reason: getString(args, "reason"),
 		})
+	case "quicbaas_fleet_placement_actuation_list":
+		records, err := svc.ListActuations(ctx, tenant, &orchestration.ActuationFilter{
+			SpecName: getString(args, "spec_name"),
+			WorkID:   getString(args, "work_id"),
+			Outcome:  orchestration.ActuationOutcome(getString(args, "outcome")),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]interface{}{"actuations": records, "count": len(records)}, nil
 	}
 	return nil, api.NewUnknownToolError(name)
 }

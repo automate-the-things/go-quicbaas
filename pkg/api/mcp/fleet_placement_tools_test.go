@@ -83,6 +83,18 @@ func newFleetPlacementRegistry(t *testing.T) *ToolRegistry {
 	}); err != nil {
 		t.Fatalf("Raise: %v", err)
 	}
+	actuations, err := orchestration.NewActuationLedger(orchestration.NewMemoryTaskKV())
+	if err != nil {
+		t.Fatalf("NewActuationLedger: %v", err)
+	}
+	svc.(service.FleetPlacementActuationBinder).BindFleetPlacementActuations(actuations)
+	if _, err := actuations.Record(orchestration.ContextWithTenant(ctx, "acme"), &orchestration.ActuationRecord{
+		TenantID: "acme", SpecName: "agents", SpecGeneration: 1, Role: "agent",
+		Disposition: orchestration.PlacementNeedsConsent, WorkID: "s1", SourceHost: "h2",
+		Outcome: orchestration.ActuationCustodyUnavailable,
+	}); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
 	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
 	return NewToolRegistry(&fleetPlacementMockQuicBaaS{svc: svc}, log)
 }
@@ -236,7 +248,8 @@ func TestFleetPlacementToolsListedAndAuthorized(t *testing.T) {
 	}
 	for _, name := range []string{"quicbaas_fleet_placement_declare", "quicbaas_fleet_placement_get",
 		"quicbaas_fleet_placement_list", "quicbaas_fleet_placement_withdraw", "quicbaas_fleet_placement_drift",
-		"quicbaas_fleet_placement_consent_list", "quicbaas_fleet_placement_consent_answer"} {
+		"quicbaas_fleet_placement_consent_list", "quicbaas_fleet_placement_consent_answer",
+		"quicbaas_fleet_placement_actuation_list"} {
 		if !listed[name] || !isFleetPlacementTool(name) {
 			t.Errorf("%s: listed %v, dispatched %v", name, listed[name], isFleetPlacementTool(name))
 		}
@@ -244,6 +257,7 @@ func TestFleetPlacementToolsListedAndAuthorized(t *testing.T) {
 	for name, want := range map[string][2]string{
 		"quicbaas_fleet_placement_consent_list":   {"placement", "read"},
 		"quicbaas_fleet_placement_consent_answer": {"placement", "consent"},
+		"quicbaas_fleet_placement_actuation_list": {"placement", "read"},
 	} {
 		resource, action, ok := getToolQRDBPermission(name)
 		if !ok || resource != want[0] || action != want[1] {
@@ -291,5 +305,28 @@ func TestFleetPlacementDeclareSchemaMatchesSDKShape(t *testing.T) {
 	}
 	if spec.Name != "agents" || spec.TenantID != "acme" || spec.Generation != 1 {
 		t.Errorf("declared spec = name %q tenant %q generation %d, want agents acme 1", spec.Name, spec.TenantID, spec.Generation)
+	}
+}
+
+// The actuation list tool returns the tenant's records, filtered, and
+// refuses an unknown outcome.
+func TestFleetPlacementTools_ActuationList(t *testing.T) {
+	reg := newFleetPlacementRegistry(t)
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	out, err := reg.executeFleetPlacementTool(acme, "quicbaas_fleet_placement_actuation_list", map[string]interface{}{"work_id": "s1"})
+	if err != nil {
+		t.Fatalf("actuation list: %v", err)
+	}
+	listed := out.(map[string]interface{})
+	records := listed["actuations"].([]*orchestration.ActuationRecord)
+	if listed["count"] != 1 || len(records) != 1 || records[0].Outcome != orchestration.ActuationCustodyUnavailable {
+		t.Fatalf("actuation list = %v, want the one custody_unavailable record", listed)
+	}
+	out, err = reg.executeFleetPlacementTool(acme, "quicbaas_fleet_placement_actuation_list", map[string]interface{}{"outcome": "moved"})
+	if err != nil || out.(map[string]interface{})["count"] != 0 {
+		t.Fatalf("moved = %v, %v; want none", out, err)
+	}
+	if _, err := reg.executeFleetPlacementTool(acme, "quicbaas_fleet_placement_actuation_list", map[string]interface{}{"outcome": "teleported"}); err == nil {
+		t.Fatal("unknown outcome: want an error")
 	}
 }
