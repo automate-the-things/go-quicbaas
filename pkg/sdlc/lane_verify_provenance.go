@@ -56,6 +56,9 @@ const (
 	// LaneProvenanceCleanClone: the clone is not at the tip, or has
 	// modified or untracked files.
 	LaneProvenanceCleanClone LaneProvenanceCheck = "clean_clone"
+	// LaneProvenanceShallowClone: the clone is shallow, so its shallow file
+	// can hide commits of the range from every later check.
+	LaneProvenanceShallowClone LaneProvenanceCheck = "shallow_clone"
 	// LaneProvenanceEmptyRange: base..tip holds no commit.
 	LaneProvenanceEmptyRange LaneProvenanceCheck = "empty_range"
 	// LaneProvenanceSignature: a commit is not signed good by a trusted key.
@@ -95,8 +98,17 @@ func (e *LaneProvenanceError) Error() string {
 // laneProvenanceGit is the argv of a git command the check runs: hooks and
 // fsmonitor are pinned off on the command line, which outranks any config
 // file, so no program the clone names runs.
+//
+// History is pinned to the objects themselves. --no-replace-objects stops a
+// refs/replace/<sha> the lane wrote from standing in for a commit, which
+// would let a log print the replacement's signature, author and message
+// beside the real commit's SHA; GIT_GRAFT_FILE=/dev/null stops an
+// info/grafts file from rewriting a commit's parents and so hiding commits
+// from the range. A shallow clone, whose shallow file does the same, is
+// refused by the check itself.
 func laneProvenanceGit(args ...string) []string {
-	return append([]string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
+	return append([]string{"env", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null",
+		"git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
 }
 
 // laneCloneConfigKeys are the keys a fresh clone writes to its own config
@@ -195,6 +207,17 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 			return LaneProvenanceVerdict{Check: LaneProvenanceRepoConfig,
 				Detail: "the clone's config sets " + truncateLaneStderr(redactSecrets(key))}, nil
 		}
+	}
+
+	// A shallow file cuts a commit's parents as a graft does: refuse it, so
+	// no commit of the range is hidden from the count and the log.
+	shallow, err := runLaneProvenance(ctx, runner, laneProvenanceGit("rev-parse", "--is-shallow-repository"))
+	if err != nil {
+		return LaneProvenanceVerdict{}, err
+	}
+	if got := strings.TrimSpace(shallow); got != "false" {
+		return LaneProvenanceVerdict{Check: LaneProvenanceShallowClone,
+			Detail: "the clone is shallow (" + truncateLaneStderr(redactSecrets(got)) + ")"}, nil
 	}
 
 	// SF-VG-02 clean clone: the checkout is the tip itself.
