@@ -17,15 +17,38 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
+// pagedInts is a listing of all answered one page at a time, the way the
+// IAM storages answer a (limit, offset) listing: a negative offset reads
+// from the start, an offset past the end is an empty page and a limit of 0
+// is the rest of the listing.
+func pagedInts(all []int, limit, offset int) []int {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= len(all) {
+		return []int{}
+	}
+	end := len(all)
+	if limit > 0 && offset+limit < end {
+		end = offset + limit
+	}
+	return all[offset:end]
+}
+
 // TestPageOf_TotalIsTheMatchCount checks that the IAM list RPCs report the
-// number of matching records as the total, whatever page is asked for.
+// number of matching records as the total, whatever page is asked for: the
+// page is the storage's (limit, offset) answer, and the total is the count
+// countListing and scanListing take over the whole listing.
 func TestPageOf_TotalIsTheMatchCount(t *testing.T) {
 	all := make([]int, 200)
 	for i := range all {
 		all[i] = i
 	}
+	fetch := func(limit, offset int) ([]int, error) { return pagedInts(all, limit, offset), nil }
+	count := func(limit, offset int) (int, error) { return len(pagedInts(all, limit, offset)), nil }
 
 	cases := []struct {
 		name          string
@@ -42,8 +65,18 @@ func TestPageOf_TotalIsTheMatchCount(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			page, total := pageOf(all, tc.limit, tc.offset)
-			assert.Equal(t, 200, total, "the total is every matching record")
+			page, err := fetch(tc.limit, tc.offset)
+			require.NoError(t, err)
+			// The total is counted with the adapter's page size and with a
+			// page size that divides the listing unevenly and evenly.
+			for _, pageSize := range []int{listCountPageSize, 7, 10, 200} {
+				total, err := countListing(pageSize, count)
+				require.NoError(t, err)
+				assert.Equal(t, 200, total, "the total is every matching record (page size %d)", pageSize)
+				scanned, err := scanListing(pageSize, fetch)
+				require.NoError(t, err)
+				assert.Len(t, scanned, 200, "the scan holds every matching record (page size %d)", pageSize)
+			}
 			assert.Len(t, page, tc.wantLen)
 			if tc.wantFirst >= 0 {
 				assert.Equal(t, tc.wantFirst, page[0])

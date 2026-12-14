@@ -78,12 +78,12 @@ func TestWriteThroughSave_RefusesCredentialHeldByAnotherAccount(t *testing.T) {
 	wt := newHeldTestWriteThrough(t, inner, factors)
 
 	err := wt.Save(context.Background(), testCredential(42, credID))
-	var held *WebAuthnCredentialHeldError
+	var held *WebAuthnCredentialOwnedElsewhereError
 	if !errors.As(err, &held) {
-		t.Fatalf("error = %v, want *WebAuthnCredentialHeldError", err)
+		t.Fatalf("error = %v, want *WebAuthnCredentialOwnedElsewhereError", err)
 	}
-	if held.UserID != 42 || held.CredentialID != webAuthnCredentialLookupKey(credID) {
-		t.Errorf("held = %+v, want user 42 and the credential's lookup key", held)
+	if held.CredentialID != webAuthnCredentialLookupKey(credID) {
+		t.Errorf("held = %+v, want the credential's lookup key", held)
 	}
 	if held.Compensated {
 		t.Error("nothing was written, so nothing may be reported as rolled back")
@@ -118,9 +118,9 @@ func TestWriteThroughSave_RefusesFactorHeldByAnotherAccount(t *testing.T) {
 	wt := newHeldTestWriteThrough(t, inner, factors)
 
 	err := wt.Save(context.Background(), testCredential(42, credID))
-	var held *WebAuthnCredentialHeldError
+	var held *WebAuthnCredentialOwnedElsewhereError
 	if !errors.As(err, &held) {
-		t.Fatalf("error = %v, want *WebAuthnCredentialHeldError", err)
+		t.Fatalf("error = %v, want *WebAuthnCredentialOwnedElsewhereError", err)
 	}
 	if !held.Compensated {
 		t.Error("the credential this registration wrote must be reported as rolled back")
