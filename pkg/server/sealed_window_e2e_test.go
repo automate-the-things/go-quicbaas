@@ -243,6 +243,13 @@ func TestSealedBoot_EmbeddedRefusalHasNoSideEffects(t *testing.T) {
 // driveBarrierInitialize drives the sealed daemon's barrier unsealed through
 // its sealed-window REST listener, as an operator's first-boot initialize
 // does: BarrierInitialize seeds the root key and unseals in one step.
+// DriveFirstBootCeremony runs the sealed daemon's first-boot ceremony
+// Initialize for the server_test package's sealed-boot tests.
+func DriveFirstBootCeremony(t *testing.T, srv *Server) {
+	t.Helper()
+	driveBarrierInitialize(t, srv)
+}
+
 func driveBarrierInitialize(t *testing.T, srv *Server) {
 	t.Helper()
 	require.NotNil(t, srv.RESTAddr(), "sealed-window REST listener must be up")
