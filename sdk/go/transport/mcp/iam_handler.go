@@ -19,9 +19,11 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/graceperiod"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/policyfields"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/policyloaderror"
 	"gopkg.in/yaml.v3"
@@ -903,6 +905,28 @@ func transformIAMToolArguments(toolName string, args map[string]interface{}) map
 		if _, ok := args["requested_by"]; !ok {
 			if userID, ok := args["user_id"]; ok {
 				args["requested_by"] = userID
+			}
+		}
+		// The typed SDK sends RetainCategories as retain_categories; the
+		// server tool reads preserve_categories. An explicit
+		// preserve_categories wins.
+		if _, hasPreserve := args["preserve_categories"]; !hasPreserve {
+			if retain, ok := args["retain_categories"]; ok {
+				args["preserve_categories"] = retain
+			}
+		}
+		delete(args, "retain_categories")
+		// The typed SDK sends ScheduledFor (absolute time); the server tool
+		// reads grace_period_days. Translate it to whole days, rounded up so
+		// the window never ends before the requested time. A time not in the
+		// future sends nothing, and the server applies its default window.
+		if _, hasGrace := args["grace_period_days"]; !hasGrace {
+			if scheduledStr, ok := args["scheduled_for"].(string); ok && scheduledStr != "" {
+				if t, perr := time.Parse(time.RFC3339Nano, scheduledStr); perr == nil {
+					if days := graceperiod.DaysUntil(t, time.Now()); days > 0 {
+						args["grace_period_days"] = days
+					}
+				}
 			}
 		}
 	}
