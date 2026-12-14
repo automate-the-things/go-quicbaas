@@ -1082,6 +1082,9 @@ func (c *client) buildQRDBEmbeddedClient() (*qrdbsdk.Client, error) {
 	if s.PIN != nil {
 		embOpts = append(embOpts, qrdbembedded.WithPINBackend(s.PIN))
 	}
+	if s.RAG != nil {
+		embOpts = append(embOpts, qrdbembedded.WithRAGService(s.RAG))
+	}
 	if s.TimeSeries != nil {
 		embOpts = append(embOpts, qrdbembedded.WithTimeSeriesService(s.TimeSeries))
 	}
