@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# ci-image-cache.sh v9 (#3464): a failed `docker pull` no longer discards its
+# error. Both pull paths (ghcr.io by digest, and the forge) capture docker's
+# stderr and print it, on one line, in the failure line, so the job log names
+# the class of each miss (auth, rate limit, blob fetch, disk). No retry and no
+# longer timeout: the pull runs once, as in v8.
 # ci-image-cache.sh v8 (ci-template v1.85.3): `save` runs
 # scripts/ci-image-history.sh (v2) on the image before it writes the hand-off
 # file, as publish does before every push: a workflow artifact of a public
@@ -97,6 +102,19 @@ set -euo pipefail
 
 die() { echo "ci-image-cache: $*" >&2; exit 1; }
 
+# pull_error <text>: docker's error output for a failed pull, on one line
+# (v9, #3464): carriage returns dropped, trailing newlines trimmed, the other
+# line breaks joined with ' | ', cut at 2000 characters. Empty output says so,
+# so the failure line always names a cause or the absence of one.
+pull_error() {
+  local t=${1//$'\r'/}
+  while [[ $t == *$'\n' ]]; do t=${t%$'\n'}; done
+  t=${t//$'\n'/ | }
+  [ -n "$t" ] || t='docker printed no error'
+  [ "${#t}" -le 2000 ] || t="${t:0:2000}..."
+  printf '%s' "$t"
+}
+
 # v6: the github.com path, ghcr.io under the repository, for both image
 # families. It exits; the forge path below never runs on github.com.
 #
@@ -146,7 +164,7 @@ ghcr_digest() {
 ghcr() {
   # cfg is script-level: the EXIT trap reads it after this function unwinds
   # (v7; a local cfg ended every failure in `cfg: unbound variable`).
-  local cmd=${1:-} fam=toolchain local_tag repo path hash tag ref digest want got try
+  local cmd=${1:-} fam=toolchain local_tag repo path hash tag ref digest want got try err
   [ $# -gt 0 ] && shift
   case ${1:-} in toolchain|it) fam=$1; shift ;; esac
   local_tag=$(make -s "$fam-image") || die "make -s $fam-image failed"
@@ -241,9 +259,11 @@ ghcr() {
       fi
       printf '%s' "$GHCR_TOKEN" | DOCKER_CONFIG=$cfg docker login ghcr.io -u x-access-token --password-stdin >/dev/null 2>&1 \
         || { distrust; echo "ci-image-cache: the ghcr.io login failed; the job builds $local_tag"; exit 1; }
-      if ! DOCKER_CONFIG=$cfg docker pull -q "ghcr.io/$path@$digest" >/dev/null 2>&1; then
+      # v9: stderr is captured (stdout, the digest -q prints, is dropped) and
+      # printed in the failure line.
+      if ! err=$(DOCKER_CONFIG=$cfg docker pull -q "ghcr.io/$path@$digest" 2>&1 >/dev/null); then
         distrust
-        echo "ci-image-cache: the pull of ghcr.io/$path@$digest failed; the job builds $local_tag"
+        echo "ci-image-cache: the pull of ghcr.io/$path@$digest failed: $(pull_error "$err"); the job builds $local_tag"
         exit 1
       fi
       got=$(docker image inspect -f '{{.Id}}' "ghcr.io/$path@$digest" 2>/dev/null) || got=''
@@ -347,8 +367,8 @@ case ${1:-} in
       echo "ci-image-cache: the daemon holds $local_tag; no pull"
       exit 0
     fi
-    if ! DOCKER_CONFIG=$cfg docker pull -q "$remote" >/dev/null 2>&1; then
-      echo "ci-image-cache: $remote is not in the registry (or the pull failed); the job builds it"
+    if ! err=$(DOCKER_CONFIG=$cfg docker pull -q "$remote" 2>&1 >/dev/null); then
+      echo "ci-image-cache: $remote is not in the registry (or the pull failed): $(pull_error "$err"); the job builds it"
       exit 1
     fi
     digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$remote" 2>/dev/null || echo unknown)

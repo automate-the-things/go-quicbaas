@@ -36,7 +36,7 @@ printf '%s\n' '#!/usr/bin/env bash' \
   'exit 2' > "$bin/curl"
 # docker: logs its argv (never stdin); `image inspect` of the local tag hits
 # only with STUB_HAS_LOCAL=1 (with -f it prints the held image id, v6); login reads its stdin; pull succeeds unless
-# STUB_PULL=fail.
+# STUB_PULL=fail, and then prints STUB_PULL_ERR on stderr and a digest on stdout.
 printf '%s\n' '#!/usr/bin/env bash' \
   'echo "$*" >> "$STUB_LOG.docker"' \
   'case "$1 ${2:-}" in' \
@@ -46,7 +46,8 @@ printf '%s\n' '#!/usr/bin/env bash' \
   '    case "$*" in *" -f "*) echo "sha256:local" ;; esac; exit 0 ;;' \
   '  "manifest inspect") exit 1 ;;' \
   '  "login "*) cat > /dev/null; exit 0 ;;' \
-  '  "pull "*) [ "${STUB_PULL:-ok}" = ok ] && exit 0; exit 1 ;;' \
+  '  "pull "*) [ "${STUB_PULL:-ok}" = ok ] && exit 0' \
+  '    echo "sha256:stdout-not-an-error"; [ -z "${STUB_PULL_ERR:-}" ] || printf "%s" "$STUB_PULL_ERR" >&2; exit 1 ;;' \
   'esac' \
   'exit 0' > "$bin/docker"
 chmod +x "$bin/make" "$bin/docker" "$bin/curl"
@@ -63,7 +64,7 @@ run() {
 newcase() {
   export STUB_LOG="$work/log-$1"
   : > "$STUB_LOG.make"; : > "$STUB_LOG.docker"; : > "$STUB_LOG.curl"
-  unset STUB_HAS_LOCAL STUB_PULL STUB_TOKEN STUB_MANIFEST GITHUB_SERVER_URL GITHUB_REPOSITORY \
+  unset STUB_HAS_LOCAL STUB_PULL STUB_PULL_ERR STUB_TOKEN STUB_MANIFEST GITHUB_SERVER_URL GITHUB_REPOSITORY \
     GHCR_TOKEN CI_CACHE_CLASS CI_IMAGE_NAMESPACE CI_IMAGE_REGISTRY RELEASE_REGISTRY RELEASE_REGISTRY_USER \
     RELEASE_REGISTRY_TOKEN
   export STUB_DIGEST="$digest" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
@@ -206,6 +207,33 @@ export GITHUB_SERVER_URL=https://forge.example:3000
 run pull
 [ "$rc" = 1 ] || fail "(h no namespace) pull exited $rc, not 1"
 passed+=(h)
+
+# (j) #3464: a failed pull prints docker's error, on one line, in its failure
+# line, on the ghcr.io path and on the forge path; docker's stdout is not an
+# error; a pull with no stderr says so. Exactly one pull, no retry.
+perr=$'Error response from daemon: toomanyrequests: retry-after: 9s\r\nhead "https://ghcr.io/v2/x": EOF\n'
+pone='Error response from daemon: toomanyrequests: retry-after: 9s | head "https://ghcr.io/v2/x": EOF'
+github j
+export GHCR_TOKEN=secret-tok STUB_PULL=fail STUB_PULL_ERR="$perr"
+run pull
+[ "$rc" = 1 ] || fail "(j ghcr) pull exited $rc, not 1"
+[ "$out" = "ci-image-cache: the pull of $ghref failed: $pone; the job builds go-quicbaas-toolchain:abc123" ] \
+  || fail "(j ghcr) pull printed '$out'"
+n=0
+while IFS= read -r l; do [[ $l != "pull "* ]] || n=$((n + 1)); done < "$STUB_LOG.docker"
+[ "$n" = 1 ] || fail "(j ghcr) docker pull ran $n times, not once"
+github j
+export GHCR_TOKEN=secret-tok STUB_PULL=fail
+run pull
+[ "$rc" = 1 ] || fail "(j ghcr, no stderr) pull exited $rc, not 1"
+[[ $out == *"failed: docker printed no error; the job builds"* ]] || fail "(j ghcr, no stderr) pull printed '$out'"
+newcase j
+export GITHUB_SERVER_URL=https://forge.example:3000 CI_IMAGE_NAMESPACE=ns STUB_PULL=fail STUB_PULL_ERR="$perr"
+run pull
+[ "$rc" = 1 ] || fail "(j forge) pull exited $rc, not 1"
+[ "$out" = "ci-image-cache: forge.example:3000/ns/go-quicbaas-toolchain:abc123-main is not in the registry (or the pull failed): $pone; the job builds it" ] \
+  || fail "(j forge) pull printed '$out'"
+passed+=(j)
 
 # (i) ci.yml: eight pull steps, one in each job that builds the toolchain image
 # (lint, lint-secure-analyzer, lint-vet, image, lint-gates, unit, coverage, unit-pass;
