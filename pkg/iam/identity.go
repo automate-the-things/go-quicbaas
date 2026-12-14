@@ -27,6 +27,7 @@ import (
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 
 	"github.com/google/uuid"
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -1287,10 +1288,19 @@ func (s *IdentityStore) stripRoleFromUsers(ctx context.Context, users []*User, r
 }
 
 // isCrossTenantRefusal reports whether go-qrdb refused err as a cross-tenant
-// access anywhere in its chain. qrdbsdk.IsCrossTenantAccess alone looks only
-// at the first QRDBError it finds, and the storage adapters wrap go-qrdb's
-// refusal in one of their own (an internal error), so each link is checked.
+// access anywhere in its chain. go-qrdb's IAM routing refuses a caller acting
+// in one tenant that names another with *tenant.CrossTenantDeniedError (the
+// user list of a role delete made in a tenant's context, when it reaches the
+// system tenant), and other paths with the CrossTenantAccess code.
+// qrdbsdk.IsCrossTenantAccess alone looks only at the first QRDBError it
+// finds and knows nothing of CrossTenantDeniedError, and the storage adapters
+// wrap go-qrdb's refusal in one of their own (an internal error), so the
+// whole chain is checked for both.
 func isCrossTenantRefusal(err error) bool {
+	var denied *qrdbtenant.CrossTenantDeniedError
+	if errors.As(err, &denied) {
+		return true
+	}
 	for e := err; e != nil; e = errors.Unwrap(e) {
 		if qrdbsdk.IsCrossTenantAccess(e) {
 			return true
