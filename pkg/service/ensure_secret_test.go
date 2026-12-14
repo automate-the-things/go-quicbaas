@@ -88,9 +88,10 @@ func TestServiceEnsureSecret_GenerateThenRead(t *testing.T) {
 	}
 }
 
-// TestServiceEnsureSecret_PlainGetReadsEnsuredValue proves a plain GetSecret
-// returns the bytes EnsureSecret generated and stored under its own field.
-func TestServiceEnsureSecret_PlainGetReadsEnsuredValue(t *testing.T) {
+// TestServiceEnsureSecret_PlainGetDoesNotReturnEnsuredValue proves a plain
+// GetSecret does not return the bytes EnsureSecret generated and stored
+// under its own field.
+func TestServiceEnsureSecret_PlainGetDoesNotReturnEnsuredValue(t *testing.T) {
 	svc := newServiceForEnsureTest(t)
 	ctx := systemTenantCtx()
 
@@ -103,12 +104,17 @@ func TestServiceEnsureSecret_PlainGetReadsEnsuredValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureSecret: %v", err)
 	}
-	got, err := svc.GetSecret(ctx, &GetSecretRequest{SecretID: id})
-	if err != nil {
-		t.Fatalf("GetSecret after EnsureSecret: %v", err)
+	if len(ensured.Data) == 0 {
+		t.Fatal("EnsureSecret returned no value")
 	}
-	if string(got.Data) != string(ensured.Data) {
-		t.Fatalf("GetSecret returned %q, want the ensured %q", got.Data, ensured.Data)
+	// A value EnsureSecret generated belongs to EnsureSecret's caller only;
+	// a plain secrets read on the same path must not return it.
+	got, err := svc.GetSecret(ctx, &GetSecretRequest{SecretID: id})
+	if err == nil {
+		t.Fatalf("GetSecret after EnsureSecret returned %+v, want an error", got)
+	}
+	if got != nil && len(got.Data) != 0 {
+		t.Fatalf("GetSecret returned %q with its error, want no bytes", got.Data)
 	}
 }
 

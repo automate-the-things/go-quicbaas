@@ -221,7 +221,7 @@ func TestEnsureSecret_TenantNamespaceIsolated(t *testing.T) {
 // TestGetSecret_ReadsEnsuredSecretOnlyInOwnTenant pins that GetSecret returns
 // a value EnsureSecret created for the caller's tenant, and that another
 // tenant reading the same name never receives it.
-func TestGetSecret_ReadsEnsuredSecretOnlyInOwnTenant(t *testing.T) {
+func TestGetSecret_NeverReturnsEnsuredSecret(t *testing.T) {
 	svc := newServiceForScopeTest(t)
 	const (
 		owner = "automatethethings"
@@ -242,12 +242,14 @@ func TestGetSecret_ReadsEnsuredSecretOnlyInOwnTenant(t *testing.T) {
 		t.Fatalf("EnsureSecret returned no data")
 	}
 
+	// A value EnsureSecret generated belongs to EnsureSecret's caller only:
+	// a plain GetSecret refuses it even in the owning tenant.
 	got, err := svc.GetSecret(secretsScopeCtx(owner), &GetSecretRequest{SecretID: name})
-	if err != nil {
-		t.Fatalf("owner GetSecret of an ensured secret: %v", err)
+	if err == nil {
+		t.Fatalf("owner GetSecret of an ensured secret returned %+v, want an error", got)
 	}
-	if string(got.Data) != string(ensured.Data) {
-		t.Fatalf("owner GetSecret = %q, want the ensured value %q", got.Data, ensured.Data)
+	if got != nil && len(got.Data) != 0 {
+		t.Fatalf("owner GetSecret returned %q with its error, want no bytes", got.Data)
 	}
 
 	foreign, err := svc.GetSecret(secretsScopeCtx(other), &GetSecretRequest{SecretID: name})
