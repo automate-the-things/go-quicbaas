@@ -129,6 +129,16 @@ func TestKMSService_GetReencryptionProgress_Idle(t *testing.T) {
 	assert.Equal(t, "idle", resp.Progress.Status)
 	assert.False(t, resp.Progress.InProgress)
 	assert.Equal(t, float64(0), resp.Progress.PercentComplete)
+	assert.Equal(t, "idle", resp.Status)
+	assert.Empty(t, resp.Path)
+
+	resp, err = svc.GetReencryptionProgress(systemTenantCtx(), &GetReencryptionProgressRequest{Path: "app/orders"})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, "idle", resp.Status)
+	assert.Equal(t, "app/orders", resp.Path)
+	require.NotNil(t, resp.Progress)
+	assert.Equal(t, "idle", resp.Progress.Status)
 }
 
 func TestKMSService_GetReencryptionProgress_InProgress(t *testing.T) {
