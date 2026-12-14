@@ -20,9 +20,9 @@ const registrySecretLine = "CI_IMAGE_REGISTRY: ${{ runner.environment != 'github
 // prints unmasked. It is assembled so no file holds the forbidden form.
 const registryVarRead = "vars" + ".CI_IMAGE_REGISTRY"
 
-// registryPullSteps is the ci-template v1.77 pull steps, one in each of the
-// three jobs that build the toolchain image (lint, image, lint-gates).
-const registryPullSteps = 3
+// registryPullSteps is the registry pull steps, one in each job that builds
+// the toolchain image (lint, image, lint-gates, unit, coverage, unit-pass).
+const registryPullSteps = 6
 
 const (
 	registryPullStep = "Pull the toolchain image from the registry cache"
@@ -214,4 +214,62 @@ func TestTcachePermissionProblemsCatchesAMissingPackagesRead(t *testing.T) {
 	if len(problems) == 0 {
 		t.Error("tcachePermissionProblems found nothing wrong with packages: none")
 	}
+}
+
+// toolchainBuildProblems reports every ci.yml job whose "Build the toolchain
+// image" step is not gated on the registry cache: the job has no `id: tcache`
+// step before the build, or the build's `if:` does not skip it on a hit.
+func toolchainBuildProblems(t *testing.T, body string) []string {
+	t.Helper()
+	const buildStep = "Build the toolchain image"
+	const hitGuard = "steps.tcache.outputs.hit != 'true'"
+	var problems []string
+	order, jobs := ciJobs(t, body)
+	for _, job := range order {
+		pulled := false
+		for _, step := range ciSteps(jobs[job]) {
+			if stepName(step) != buildStep {
+				if hasTrimmedLine(step, "id: tcache") {
+					pulled = true
+				}
+				continue
+			}
+			if !pulled {
+				problems = append(problems, fmt.Sprintf("job %s: %q has no `id: tcache` pull step before it", job, buildStep))
+			}
+			gated := false
+			for _, line := range strings.Split(step, "\n") {
+				trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
+				if strings.HasPrefix(trimmed, "if:") && strings.Contains(trimmed, hitGuard) {
+					gated = true
+				}
+			}
+			if !gated {
+				problems = append(problems, fmt.Sprintf("job %s: %q runs on a cache hit; its if: lacks %s", job, buildStep, hitGuard))
+			}
+		}
+	}
+	return problems
+}
+
+// TestToolchainBuildsOnlyOnACacheMiss requires every toolchain image build in
+// ci.yml to follow the registry pull and to run only on a miss (#3003).
+func TestToolchainBuildsOnlyOnACacheMiss(t *testing.T) {
+	for _, p := range toolchainBuildProblems(t, string(readCI(t))) {
+		t.Error(p)
+	}
+}
+
+func TestToolchainBuildProblemsCatchesAnUngatedBuild(t *testing.T) {
+	body := string(readCI(t))
+	mutated := replaceAfter(body, "\n  coverage:\n", "&& steps.tcache.outputs.hit != 'true' ", "")
+	if mutated == body {
+		t.Fatal("the mutation changed nothing; the fixture text has moved")
+	}
+	for _, p := range toolchainBuildProblems(t, mutated) {
+		if strings.HasPrefix(p, "job coverage:") {
+			return
+		}
+	}
+	t.Error("toolchainBuildProblems found nothing wrong with the coverage job's ungated build")
 }
