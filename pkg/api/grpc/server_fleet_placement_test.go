@@ -331,3 +331,53 @@ func TestFleetPlacementConsentProtoRoundTrip(t *testing.T) {
 		t.Fatalf("ConsentMove has %d fields; map the new one in server_fleet_placement.go and this count", n)
 	}
 }
+
+// Every field of an actuation record crosses gRPC, and a list is filtered
+// and refused the way the service refuses it.
+func TestFleetPlacementActuationsOverGRPC(t *testing.T) {
+	srv := newFleetPlacementGRPCServer(t)
+	alice := fleetPlacementConsentGRPCSubject("alice")
+	if _, err := srv.ListFleetPlacementActuations(alice, &pb.ListFleetPlacementActuationsRequest{}); status.Code(err) != codes.Unavailable {
+		t.Fatalf("list on an unbound ledger = %v, want Unavailable", err)
+	}
+
+	ledger, err := orchestration.NewActuationLedger(orchestration.NewMemoryTaskKV())
+	if err != nil {
+		t.Fatalf("NewActuationLedger: %v", err)
+	}
+	svc, err := srv.fleetPlacementSvc()
+	if err != nil {
+		t.Fatalf("fleetPlacementSvc: %v", err)
+	}
+	svc.(service.FleetPlacementActuationBinder).BindFleetPlacementActuations(ledger)
+	stored, err := ledger.Record(orchestration.ContextWithTenant(context.Background(), "acme"), &orchestration.ActuationRecord{
+		TenantID: "acme", SpecName: "agents", SpecGeneration: 3, Role: "agent",
+		Disposition: orchestration.PlacementNeedsConsent, WorkID: "s1", SourceHost: "h2", DestinationHost: "h1",
+		Outcome: orchestration.ActuationAwaitingConsent, ConsentRequestID: "c1", Detail: "waiting",
+	})
+	if err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+
+	listed, err := srv.ListFleetPlacementActuations(alice, &pb.ListFleetPlacementActuationsRequest{WorkId: "s1", Outcome: "awaiting_consent"})
+	if err != nil || listed.GetCount() != 1 {
+		t.Fatalf("listed = %v, %v; want the one record", listed, err)
+	}
+	want := fleetPlacementActuationToProto(stored)
+	if got := listed.GetActuations()[0]; !proto.Equal(got, want) || got.GetRecordedAt() == nil || got.GetConsentRequestId() != "c1" {
+		t.Fatalf("record = %v, want %v", got, want)
+	}
+	if n := reflect.TypeOf(orchestration.ActuationRecord{}).NumField(); n != 13 {
+		t.Fatalf("ActuationRecord has %d fields; map the new one in server_fleet_placement.go and this count", n)
+	}
+	none, err := srv.ListFleetPlacementActuations(alice, &pb.ListFleetPlacementActuationsRequest{SpecName: "other"})
+	if err != nil || none.GetCount() != 0 || none.GetActuations() == nil && len(none.GetActuations()) != 0 {
+		t.Fatalf("other spec = %v, %v; want none", none, err)
+	}
+	if _, err := srv.ListFleetPlacementActuations(alice, &pb.ListFleetPlacementActuationsRequest{Outcome: "teleported"}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("unknown outcome = %v, want InvalidArgument", err)
+	}
+	if _, err := srv.ListFleetPlacementActuations(alice, &pb.ListFleetPlacementActuationsRequest{TenantId: "other"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("another tenant = %v, want PermissionDenied", err)
+	}
+}
