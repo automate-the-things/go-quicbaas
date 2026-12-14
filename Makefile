@@ -428,6 +428,17 @@ COMPOSE_PROJECT_INTEGRATION := $(or $(IT_PROJECT),$(COMPOSE_PROJECT)-integration
 # under this tag and certs-init runs it. CI's integration-image job builds it
 # once (make integration-images) and each shard loads it (IT_PREBUILT=1).
 IT_TEST_IMAGE ?= $(COMPOSE_PROJECT_INTEGRATION)-test:local
+# The stack's fixture images (#3463). The compose file pins each by digest
+# behind an IT_<SERVICE>_IMAGE variable. integration-images pulls each pinned
+# ref once and tags it quicbaas-it-fixture-<service>:handover; CI saves those
+# tags with the test-runner image, and an IT_PREBUILT=1 shard points the
+# variables at them and starts the stack with --pull never. The tag is fixed
+# because its content is the pinned digest.
+IT_FIXTURE_SERVICES := floci minio azurite fake-gcs-server
+it_fixture_tag = quicbaas-it-fixture-$(1):handover
+IT_FIXTURE_TAGS := $(foreach svc,$(IT_FIXTURE_SERVICES),$(call it_fixture_tag,$(svc)))
+# The compose variable each fixture service reads its image from.
+IT_FIXTURE_ENV := IT_FLOCI_IMAGE=$(call it_fixture_tag,floci) IT_MINIO_IMAGE=$(call it_fixture_tag,minio) IT_AZURITE_IMAGE=$(call it_fixture_tag,azurite) IT_FAKE_GCS_IMAGE=$(call it_fixture_tag,fake-gcs-server)
 COMPOSE_PROJECT_TEST := $(COMPOSE_PROJECT)-test
 COMPOSE_PROJECT_CACHE := $(COMPOSE_PROJECT)-cache
 COMPOSE_PROJECT_CLUSTER := $(COMPOSE_PROJECT)-cluster
@@ -1541,7 +1552,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 # down through the integration compose file. scripts/ci-buildx-builder_test.sh
 # proves the self-hosted image builder pins BuildKit by digest, is named per
 # job, and is removed at the end of every job that creates it, even on failure.
-check-ci-image-cache: ## Prove ci-image-cache.sh v6's ghcr.io pull/publish and forge paths against stub make, docker and curl, and that no image history or build file carries a runner variable as a build arg or ENV
+check-ci-image-cache: ## Prove ci-image-cache.sh v9's ghcr.io pull/publish and forge paths (a failed pull prints docker's error) against stub make, docker and curl, and that no image history or build file carries a runner variable as a build arg or ENV
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
 	@bash scripts/push-worker-image_test.sh
@@ -3050,9 +3061,11 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local 2>/dev/null || true; \
 	echo ""; \
 	set -o pipefail; \
+	UP_PULL="$(if $(filter 1,$(IT_PREBUILT)),--pull never)"; \
 	if [ "$(IT_PREBUILT)" = 1 ]; then \
-		echo "$(YELLOW)IT_PREBUILT=1: running the loaded images $(INTEGRATION_IMAGE) and $(IT_TEST_IMAGE), building none$(NC)"; \
-		for img in "$(INTEGRATION_IMAGE)" "$(IT_TEST_IMAGE)"; do \
+		echo "$(YELLOW)IT_PREBUILT=1: running the loaded images $(INTEGRATION_IMAGE), $(IT_TEST_IMAGE) and the fixtures $(IT_FIXTURE_TAGS), building and pulling none$(NC)"; \
+		export $(IT_FIXTURE_ENV); \
+		for img in "$(INTEGRATION_IMAGE)" "$(IT_TEST_IMAGE)" $(foreach t,$(IT_FIXTURE_TAGS),"$(t)"); do \
 			if ! $(DOCKER) image inspect "$$img" >/dev/null 2>&1; then \
 				echo "$(RED)IT_PREBUILT=1 but image $$img is not loaded$(NC)"; \
 				exit 1; \
@@ -3071,7 +3084,7 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	$(GOMODAUTH_CLEAR); \
 	echo ""; \
 	echo "$(YELLOW)Starting integration test cluster...$(NC)"; \
-	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d test-node1 test-node2 test-node3 test-selfreg floci minio azurite fake-gcs-server $$OLLAMA_UP_SERVICES; \
+	if ! $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d $$UP_PULL test-node1 test-node2 test-node3 test-selfreg floci minio azurite fake-gcs-server $$OLLAMA_UP_SERVICES; then echo "$(RED)docker compose up failed; its error is above$(NC)"; exit 1; fi; \
 	echo "$(YELLOW)Pre-building the shard's test binaries while the cluster starts...$(NC)"; \
 	PREBUILD_LOG=$$(mktemp); \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm -T --no-deps -e QUICBAAS_PREBUILD_ONLY=1 -e QUICBAAS_TEST_FILTER="$(QUICBAAS_TEST_FILTER)" -e QUICBAAS_TEST_SHARD="$(QUICBAAS_TEST_SHARD)" -e QUICBAAS_TEST_OLLAMA="$$OLLAMA_ENABLED" -e QUICBAAS_TEST_GPU="$$TEST_GPU" integration-test >"$$PREBUILD_LOG" 2>&1 & PREBUILD_PID=$$!; \
@@ -6197,12 +6210,24 @@ integration-test integration-bench cluster-down-integration integration-images: 
 # bare compose build; integration-test stays last. test/buildgates pins the
 # list to the compose file, so a new build: section cannot be left unbuilt.
 IT_BUILD_SERVICES := integration-test
+
+.PHONY: it-fixture-tags
+it-fixture-tags: ## Print the fixture images' handover tags (#3463), as CI saves them with the test-runner image
+	@echo $(IT_FIXTURE_TAGS)
+
 .PHONY: integration-images
 integration-images: ## Build the integration node image and the test-runner image (with its test binaries) once
 	@$(MAKE) --no-print-directory docker-build-integration-image
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@set -o pipefail; \
 	trap '$(GOMODAUTH_CLEAR)' EXIT; \
+	for svc in $(IT_FIXTURE_SERVICES); do \
+		ref=$$($(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml config --images $$svc) || exit 1; \
+		[ -n "$$ref" ] || { echo "$(RED)no image for fixture service $$svc in the compose file$(NC)" >&2; exit 1; }; \
+		echo "$(YELLOW)Pulling fixture $$ref as $(call it_fixture_tag,$$svc)...$(NC)"; \
+		$(DOCKER) pull -q "$$ref" >/dev/null || exit 1; \
+		$(DOCKER) tag "$$ref" "$(call it_fixture_tag,$$svc)" || exit 1; \
+	done; \
 	echo "$(YELLOW)Building $(IT_TEST_IMAGE) (build tags: $(INTEGRATION_BUILD_TAGS))...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml build --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" $(IT_BUILD_SERVICES)
 
