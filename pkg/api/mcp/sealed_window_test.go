@@ -57,8 +57,11 @@ func TestSealedWindowDeniesTool_SealedAdmitDenyTable(t *testing.T) {
 		{"qrdb_barrier_status", false},
 		{"qrdb_barrier_initialize", false},
 		{"qrdb_barrier_unseal", false},
-		{"qrdb_ceremony_status", false},
-		{"quicbaas_ceremony_list_officers", false},
+
+		// go-qrdb v0.58.7 dropped ceremony status from its sealed window, and
+		// quicbaas's ceremony officer list went with it.
+		{"qrdb_ceremony_status", true},
+		{"quicbaas_ceremony_list_officers", true},
 
 		// The strict ceremony model (sealedwindow.StrictCeremonyExclusions)
 		// withholds the ceremony verbs that MINT or DISTRIBUTE trust from
