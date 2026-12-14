@@ -428,6 +428,16 @@ COMPOSE_PROJECT_INTEGRATION := $(or $(IT_PROJECT),$(COMPOSE_PROJECT)-integration
 # under this tag and certs-init runs it. CI's integration-image job builds it
 # once (make integration-images) and each shard loads it (IT_PREBUILT=1).
 IT_TEST_IMAGE ?= $(COMPOSE_PROJECT_INTEGRATION)-test:local
+# The integration stack's third-party fixture services (#3463). CI's
+# integration-image job pulls their pinned images once per run (make
+# integration-fixture-images), tags each as quicbaas-it-fixture-<service>:handover
+# and saves the tags (make -s it-fixture-tags) into the test-runner artifact.
+# A shard loads them and runs make integration-test IT_FIXTURES=1, which layers
+# IT_FIXTURE_COMPOSE over the stack and starts it with up --pull never.
+IT_FIXTURE_SERVICES := floci minio azurite fake-gcs-server
+IT_FIXTURE_COMPOSE := test/integration/docker-compose.fixtures.yml
+IT_FIXTURE_TAGS := $(foreach s,$(IT_FIXTURE_SERVICES),quicbaas-it-fixture-$(s):handover)
+IT_FIXTURES ?= 0
 COMPOSE_PROJECT_TEST := $(COMPOSE_PROJECT)-test
 COMPOSE_PROJECT_CACHE := $(COMPOSE_PROJECT)-cache
 COMPOSE_PROJECT_CLUSTER := $(COMPOSE_PROJECT)-cluster
@@ -3034,6 +3044,18 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	TEST_GPU=$$GPU_AVAILABLE; \
 	OLLAMA_UP_SERVICES=""; \
 	if [ $$START_LOCAL_OLLAMA -eq 1 ]; then OLLAMA_UP_SERVICES="ollama ollama-setup"; fi; \
+	UP_PULL=""; \
+	if [ "$(IT_FIXTURES)" = 1 ]; then \
+		echo "$(YELLOW)IT_FIXTURES=1: running the loaded fixture images $(IT_FIXTURE_TAGS), pulling none (up --pull never)$(NC)"; \
+		for img in $(IT_FIXTURE_TAGS); do \
+			if ! $(DOCKER) image inspect "$$img" >/dev/null 2>&1; then \
+				echo "$(RED)IT_FIXTURES=1 but fixture image $$img is not loaded$(NC)"; \
+				exit 1; \
+			fi; \
+		done; \
+		COMPOSE_FILE="$$COMPOSE_FILE -f $(IT_FIXTURE_COMPOSE)"; \
+		UP_PULL="--pull never"; \
+	fi; \
 	echo "$(BLUE)  Ollama mode: enabled=$$OLLAMA_ENABLED gpu=$$TEST_GPU local-container=$$START_LOCAL_OLLAMA url=$$OLLAMA_URL$(NC)"; \
 	TORN_DOWN=0; \
 	PREBUILD_PID=; \
@@ -3070,7 +3092,13 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	$(GOMODAUTH_CLEAR); \
 	echo ""; \
 	echo "$(YELLOW)Starting integration test cluster...$(NC)"; \
-	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d test-node1 test-node2 test-node3 test-selfreg floci minio azurite fake-gcs-server $$OLLAMA_UP_SERVICES; \
+	if [ -n "$$UP_PULL" ] && [ -n "$$OLLAMA_UP_SERVICES" ]; then \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE pull $$OLLAMA_UP_SERVICES || exit 1; \
+	fi; \
+	if ! $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d $$UP_PULL test-node1 test-node2 test-node3 test-selfreg $(IT_FIXTURE_SERVICES) $$OLLAMA_UP_SERVICES; then \
+		echo "$(RED)  ✗ docker compose up failed (error above); the stack did not start, so no health wait$(NC)"; \
+		exit 1; \
+	fi; \
 	echo "$(YELLOW)Pre-building the shard's test binaries while the cluster starts...$(NC)"; \
 	PREBUILD_LOG=$$(mktemp); \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm -T --no-deps -e QUICBAAS_PREBUILD_ONLY=1 -e QUICBAAS_TEST_FILTER="$(QUICBAAS_TEST_FILTER)" -e QUICBAAS_TEST_SHARD="$(QUICBAAS_TEST_SHARD)" -e QUICBAAS_TEST_OLLAMA="$$OLLAMA_ENABLED" -e QUICBAAS_TEST_GPU="$$TEST_GPU" integration-test >"$$PREBUILD_LOG" 2>&1 & PREBUILD_PID=$$!; \
@@ -6181,8 +6209,8 @@ docker-build-toolchain: docker-build-toolchain-image ## Build the toolchain devc
 docker-build-integration-image: ## Build the integration devcontainer image, the integration stack's node image
 	@$(DEVCONTAINER_BUILD) integration
 
-integration-test integration-bench cluster-down-integration integration-images: export QUICBAAS_INTEGRATION_IMAGE = $(INTEGRATION_IMAGE)
-integration-test integration-bench cluster-down-integration integration-images: export IT_TEST_IMAGE := $(IT_TEST_IMAGE)
+integration-test integration-bench cluster-down-integration integration-images integration-fixture-images: export QUICBAAS_INTEGRATION_IMAGE = $(INTEGRATION_IMAGE)
+integration-test integration-bench cluster-down-integration integration-images integration-fixture-images: export IT_TEST_IMAGE := $(IT_TEST_IMAGE)
 
 # CI's integration-image job (#3002): build the integration node image and the
 # compose test-runner image, with every integration test binary pre-built in
@@ -6200,6 +6228,29 @@ integration-images: ## Build the integration node image and the test-runner imag
 	trap '$(GOMODAUTH_CLEAR)' EXIT; \
 	echo "$(YELLOW)Building $(IT_TEST_IMAGE) (build tags: $(INTEGRATION_BUILD_TAGS))...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml build --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" $(IT_BUILD_SERVICES)
+
+# CI's integration-image job (#3463): pull each fixture service's pinned image
+# once per run, as docker-compose.integration.yml names it, and tag it as the
+# handover tag docker-compose.fixtures.yml runs. A failed pull fails here, once,
+# with the registry's error, never as a shard's health timeout.
+.PHONY: integration-fixture-images
+integration-fixture-images: ## Pull the integration stack's third-party fixture images once and tag them for the shards
+	@$(MAKE) --no-print-directory stage-gomodauth
+	@set -e; \
+	for svc in $(IT_FIXTURE_SERVICES); do \
+		ref=$$($(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT_INTEGRATION) -f test/integration/docker-compose.integration.yml config --images $$svc); \
+		if [ -z "$$ref" ] || [ "$$(printf '%s\n' "$$ref" | wc -l)" -ne 1 ]; then \
+			echo "$(RED)compose names no single image for fixture service $$svc: '$$ref'$(NC)"; \
+			exit 1; \
+		fi; \
+		echo "$(YELLOW)Pulling $$svc: $$ref$(NC)"; \
+		$(DOCKER) pull "$$ref"; \
+		$(DOCKER) tag "$$ref" "quicbaas-it-fixture-$$svc:handover"; \
+	done
+
+.PHONY: it-fixture-tags
+it-fixture-tags: ## Print the fixture images' handover tags (CI saves them with the test-runner image)
+	@echo $(IT_FIXTURE_TAGS)
 
 .PHONY: docker-run
 docker-run: ## Run CMD in the toolchain compose service (e.g. CMD='make test'), building the image when it is missing

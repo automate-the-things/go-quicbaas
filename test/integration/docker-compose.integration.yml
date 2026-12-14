@@ -61,6 +61,13 @@ services:
         curl -s http://ollama:11434/api/tags | grep -q 'tinyllama' && echo 'tinyllama ready!' || echo 'tinyllama pull may still be in progress'
     restart: "no"
 
+  # Third-party fixture services: floci, fake-gcs-server, azurite and minio
+  # (#3463). Their images stay pinned by digest here. CI pulls them once per
+  # run (make integration-fixture-images) and hands them to every shard,
+  # which starts the stack with up --pull never on the handover tags of
+  # docker-compose.fixtures.yml; a new fixture service goes in both files
+  # and in the Makefile's IT_FIXTURE_SERVICES (test/buildgates checks it).
+  #
   # Floci: AWS services emulator (KMS, S3).
   floci:
     image: floci/floci:2.2.0@sha256:e97cd0c1dc2aa14e7697fb5ef5018404c4d6345169dbd276315f0bed2c7b0520
