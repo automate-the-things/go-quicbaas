@@ -1363,10 +1363,10 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/UpdateUser":              {"users", "update"},
 	// DeleteUser takes tenants:delete, as IAMService DeleteUser and the REST
 	// and MCP user delete do (#2865).
-	"/qrdb.v1.QRDBService/DeleteUser":              {"tenants", "delete"},
-	"/qrdb.v1.QRDBService/ListUsers":               {"users", "list"},
-	"/qrdb.v1.QRDBService/EnableUser":              {"users", "enable"},
-	"/qrdb.v1.QRDBService/DisableUser":             {"users", "disable"},
+	"/qrdb.v1.QRDBService/DeleteUser":  {"tenants", "delete"},
+	"/qrdb.v1.QRDBService/ListUsers":   {"users", "list"},
+	"/qrdb.v1.QRDBService/EnableUser":  {"users", "enable"},
+	"/qrdb.v1.QRDBService/DisableUser": {"users", "disable"},
 
 	// ---- qrdb.v1.QRDBService: backup ----
 	// The same permissions the quicbaas.v1 backup RPCs (above) and go-qrdb's

@@ -765,10 +765,10 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	//   delegated-admin assignments   -> roles:read / list / assign / unassign;
 	//   permission checks             -> permissions:resolve;
 	//   federation, gdpr and policies -> exactly their REST route's grant.
-	"quicbaas_iam_user_create":      {"users", "create"},
-	"quicbaas_iam_user_get":         {"users", "read"},
-	"quicbaas_iam_user_list":        {"users", "list"},
-	"quicbaas_iam_user_update":      {"users", "update"},
+	"quicbaas_iam_user_create": {"users", "create"},
+	"quicbaas_iam_user_get":    {"users", "read"},
+	"quicbaas_iam_user_list":   {"users", "list"},
+	"quicbaas_iam_user_update": {"users", "update"},
 	// User delete takes tenants:delete, its REST route's grant, as gRPC
 	// IAMService and QRDBService DeleteUser do (#2865).
 	"quicbaas_iam_user_delete":      {"tenants", "delete"},
@@ -805,10 +805,10 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// Provisioning creates the tenant and its first admin in one call.
 	"quicbaas_iam_tenant_provision": {"tenants", "create"},
 
-	"quicbaas_iam_app_register":      {"tenants", "create"},
-	"quicbaas_iam_app_get":           {"tenants", "read"},
-	"quicbaas_iam_app_list":          {"tenants", "list"},
-	"quicbaas_iam_app_update":        {"tenants", "update"},
+	"quicbaas_iam_app_register": {"tenants", "create"},
+	"quicbaas_iam_app_get":      {"tenants", "read"},
+	"quicbaas_iam_app_list":     {"tenants", "list"},
+	"quicbaas_iam_app_update":   {"tenants", "update"},
 	// Rotating a client secret takes tenants:create, its REST route's grant
 	// (POST .../apps/{client_id}/rotate-secret), as gRPC RotateAppSecret does
 	// (#2865). tenants:create is cross-tenant: only the system tenant's Admin
