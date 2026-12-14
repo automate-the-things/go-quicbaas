@@ -1,6 +1,6 @@
 # Data Encryption Keys — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-11-24
+> **Status: NORMATIVE** · Last verified: 2026-12-11
 > Implementation contract for the DEK surface. Feature folder:
 > `docs/data-encryption-keys/`.
 
@@ -146,7 +146,12 @@ one explicit list of environment variables and no DEK key appears in it.
   `TestTenantDEK_MCP_RefusesPlaintextHTTP` in `sdk/go/qrdb_dek_client_test.go`.
 - `make integration-test-dek` drives create, get, list, rotate, delete, status,
   set default, set and clear safety (rotating under the bound), start
-  re-encryption and progress over REST, gRPC and the unix socket.
+  re-encryption and progress over REST, gRPC and the unix socket, and the
+  embedded transport where it is available. `TestDEKReencryption_MultiProtocol`
+  (`test/integration/dek/multiprotocol_test.go`) proves the re-encryption
+  refusal against a running server: `StartReencryption` is refused with
+  not-implemented and returns no response, and progress reports the idle
+  state.
 - The keyring re-export is proven by `sdk/go/qrdb_dek_reexport_test.go`,
   `sdk/go/qrdb_embedded_dek_test.go` and `cmd/quicbaas/embedded_qrdb_test.go`
   (rotation on a real node's keyring).
@@ -159,9 +164,6 @@ one explicit list of environment variables and no DEK key appears in it.
   keyring; that a wrong AAD is refused and the current version cannot be
   retired; and that after retirement a ciphertext under the retired version is
   unreadable while its rewrapped copy opens.
-- The re-encryption refusal needs an integration test through a real barrier:
-  `StartReencryption` must refuse with not-implemented on every transport and
-  progress must report the idle state.
 - Any test that deletes a DEK must assert that data encrypted under it becomes
   unreadable. A test that only asserts the delete returned success proves
   nothing about the property the feature exists for.
