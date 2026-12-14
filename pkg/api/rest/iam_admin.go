@@ -832,7 +832,6 @@ func RegisterAdminRoutes(router chi.Router, handler *IAMHandler) {
 	})
 }
 
-
 // authorizeAdminAssignmentByID loads the assignment assignmentID names and
 // answers whether the caller may change it: every tenant it governs is the
 // caller's own, or the caller is the system (#2745). On false the refusal,
