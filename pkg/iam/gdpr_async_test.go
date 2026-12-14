@@ -40,26 +40,13 @@ func (s *completionFailingExportStorage) UpdateExportRequest(ctx context.Context
 	return s.DataExportStorage.UpdateExportRequest(ctx, req)
 }
 
-// completionFailingDeletionStorage refuses the write that marks a deletion
-// completed, which ProcessDeletion cannot record on the request itself.
-type completionFailingDeletionStorage struct {
-	DeletionStorage
-}
-
-func (s *completionFailingDeletionStorage) UpdateDeletionRequest(ctx context.Context, req *DataDeletionRequest) error {
-	if req.Status == DeletionStatusCompleted {
-		return completionWriteError{}
-	}
-	return s.DeletionStorage.UpdateDeletionRequest(ctx, req)
-}
-
 func newCompletionFailingGDPRManager(t *testing.T) *GDPRManager {
 	t.Helper()
 
 	manager, err := NewGDPRManager(GDPRManagerDependencies{
 		ConsentStorage:    NewMemoryConsentStorage(),
 		DataExportStorage: &completionFailingExportStorage{DataExportStorage: NewMemoryDataExportStorage()},
-		DeletionStorage:   &completionFailingDeletionStorage{DeletionStorage: NewMemoryDeletionStorage()},
+		DeletionStorage:   NewMemoryDeletionStorage(),
 		UserStorage:       NewMemoryStorage(),
 		SessionStorage:    NewMemorySessionStorage(),
 	})

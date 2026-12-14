@@ -86,17 +86,32 @@ const (
 type BackendStorage struct {
 	kv interfaces.KVStore
 
+	// creator is kv's guarded create, or nil when kv cannot decide a
+	// conditional create. Tenant creation needs it and refuses without it.
+	creator tenantCreator
+
 	// logger receives operator-facing events; nil means they are dropped.
 	logger storageLogger
+}
+
+// tenantCreator is a store that decides a conditional create itself:
+// PutIfAbsent stores value only when key is absent and reports whether it
+// did, so of two concurrent creates of one key exactly one stores.
+type tenantCreator interface {
+	PutIfAbsent(ctx context.Context, key string, value []byte) (stored bool, err error)
 }
 
 // NewBackendStorage creates a new IAM storage backed by a KVStore.
 // The KVStore abstracts the underlying storage (memory, PebbleDB, Raft).
 func NewBackendStorage(kv interfaces.KVStore, opts ...StorageOption) *BackendStorage {
 	o := applyStorageOptions(opts)
+	// The guarded create is a capability of the store, asserted once here
+	// and never emulated: a read followed by a write cannot decide a create.
+	creator, _ := kv.(tenantCreator)
 	return &BackendStorage{
-		kv:     kv,
-		logger: o.logger,
+		kv:      kv,
+		creator: creator,
+		logger:  o.logger,
 	}
 }
 
@@ -375,33 +390,29 @@ func (s *BackendStorage) deleteAppsWithIndexes(ctx context.Context, appPrefix st
 // second would overwrite the first's SelfRegistration); a kv without
 // PutIfAbsent is refused rather than raced with a get-then-put.
 func (s *BackendStorage) CreateTenant(ctx context.Context, tenant *Tenant) error {
-	key := tenantKey(tenant.ID)
-	ctx = tenantCatalogContext(ctx)
-
-	reserver, ok := s.kv.(tenantRecordCreator)
-	if !ok {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.create", Err: errTenantCreateUnsupported}
-	}
-
 	data, err := json.Marshal(tenant)
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.create", Err: err}
 	}
 
-	stored, err := reserver.PutIfAbsent(ctx, key, data)
+	if s.creator == nil {
+		return &dberrors.QBError{
+			Code: dberrors.ErrInternal,
+			Op:   "iam.tenant.create",
+			Err:  errTenantCreateUnsupported,
+		}
+	}
+
+	// The store decides the create once: of two concurrent creates of one
+	// id, exactly one stores and the other is told the id is taken.
+	stored, err := s.creator.PutIfAbsent(tenantCatalogContext(ctx), tenantKey(tenant.ID), data)
 	if err != nil {
-		return err
+		return &dberrors.QBError{Code: dberrors.ErrStorage, Op: "iam.tenant.create", Err: err}
 	}
 	if !stored {
 		return ErrAlreadyExists
 	}
 	return nil
-}
-
-// tenantRecordCreator is the kv capability CreateTenant requires to write a
-// new tenant record only when its key is absent.
-type tenantRecordCreator interface {
-	PutIfAbsent(ctx context.Context, key string, value []byte) (stored bool, err error)
 }
 
 // errTenantCreateUnsupported is CreateTenant's answer on a kv that cannot
@@ -552,7 +563,7 @@ func (s *BackendStorage) ListTenants(ctx context.Context, opts ListOptions) ([]*
 	// colon-separated segments. Sub-resource keys like settings, quotas, users
 	// and roles all contain additional ":" separators after the tenant ID.
 	var tenants []*Tenant
-	err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+	err := s.kv.Scan(tenantCatalogContext(ctx), prefix, func(key string, value []byte) error {
 		// Extract the portion after the prefix (the tenant ID portion)
 		suffix := strings.TrimPrefix(key, prefix)
 

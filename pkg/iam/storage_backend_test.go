@@ -48,14 +48,6 @@ func (m *mockKVStore) Get(_ context.Context, key string) ([]byte, error) {
 }
 
 // CompareAndSwap replaces key's value only while it still holds expected.
-func (m *mockKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
-	if _, ok := m.data[key]; ok {
-		return false, nil
-	}
-	m.data[key] = append([]byte(nil), value...)
-	return true, nil
-}
-
 func (m *mockKVStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
 	cur, ok := m.data[key]
 	if !ok || string(cur) != string(expected) {
@@ -94,6 +86,16 @@ func (m *mockKVStore) List(_ context.Context, prefix string) ([]string, error) {
 func (m *mockKVStore) Exists(_ context.Context, key string) (bool, error) {
 	_, ok := m.data[key]
 	return ok, nil
+}
+
+func (m *mockKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	valueCopy := make([]byte, len(value))
+	copy(valueCopy, value)
+	m.data[key] = valueCopy
+	return true, nil
 }
 
 // Compile-time check
@@ -1412,14 +1414,6 @@ func (m *mockKVStore91) Get(_ context.Context, key string) ([]byte, error) {
 }
 
 // CompareAndSwap replaces key's value only while it still holds expected.
-func (m *mockKVStore91) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
-	if _, ok := m.data[key]; ok {
-		return false, nil
-	}
-	m.data[key] = append([]byte(nil), value...)
-	return true, nil
-}
-
 func (m *mockKVStore91) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
 	cur, ok := m.data[key]
 	if !ok || string(cur) != string(expected) {
@@ -1458,6 +1452,16 @@ func (m *mockKVStore91) List(_ context.Context, prefix string) ([]string, error)
 func (m *mockKVStore91) Exists(_ context.Context, key string) (bool, error) {
 	_, ok := m.data[key]
 	return ok, nil
+}
+
+func (m *mockKVStore91) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	valueCopy := make([]byte, len(value))
+	copy(valueCopy, value)
+	m.data[key] = valueCopy
+	return true, nil
 }
 
 func TestBackendStorage_IncrementQuotaUsage_AllResources(t *testing.T) {

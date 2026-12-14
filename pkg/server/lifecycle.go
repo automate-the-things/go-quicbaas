@@ -1847,6 +1847,9 @@ func (s *Server) attachIAMComponents(svc service.QuicBaaS) error {
 	}
 
 	s.iamComponents = iamComponents
+	if gdpr := gdprManagerOf(iamComponents); gdpr != nil {
+		s.startGDPRDeletionSweep(gdpr)
+	}
 	svc.SetIAMProvider(iamComponents)
 	s.logger.Info("IAM components attached to service")
 
