@@ -834,7 +834,7 @@ func TestWebAuthnWriteThrough_CrossAccountRegistrationKeepsOriginal(t *testing.T
 		},
 		listResp: &qrdbtransport.AuthFactorListResponse{},
 	}
-	users := xkmswebauthn.NewMemoryUserStore()
+	users := webauthnstores.NewStores(t).Users
 	inner := newStubCredentialStore()
 	wt, err := newWebAuthnFactorWriteThrough(inner, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
 	if err != nil {
@@ -941,7 +941,7 @@ func TestWebAuthnWriteThrough_ConcurrentRegistrationsKeepWinnersCredential(t *te
 // call wrote, the rollback must leave the replacement in place.
 func TestWriteThroughSave_CompensationLeavesAReplacedCredential(t *testing.T) {
 	factors := &fakeUserAuthFactorClient{addErr: errors.New("factor store down")}
-	users := xkmswebauthn.NewMemoryUserStore()
+	users := webauthnstores.NewStores(t).Users
 	inner := newStubCredentialStore()
 	wt, err := newWebAuthnFactorWriteThrough(inner, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
 	if err != nil {
@@ -970,7 +970,7 @@ func TestWriteThroughSave_CompensationLeavesAReplacedCredential(t *testing.T) {
 // credential as it was before the ceremony, not the resubmitted one.
 func TestWriteThroughSave_FailedReRegistrationRestoresPrior(t *testing.T) {
 	factors := &fakeUserAuthFactorClient{addErr: errors.New("qrdb unavailable")}
-	users := xkmswebauthn.NewMemoryUserStore()
+	users := webauthnstores.NewStores(t).Users
 	inner := newStubCredentialStore()
 	wt, err := newWebAuthnFactorWriteThrough(inner, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
 	if err != nil {
