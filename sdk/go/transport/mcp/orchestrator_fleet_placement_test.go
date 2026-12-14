@@ -24,13 +24,14 @@ import (
 func TestFleetPlacementToolNames(t *testing.T) {
 	tr := &Transport{}
 	for method, want := range map[string]string{
-		"DeclareFleetPlacementSpec":   "quicbaas_fleet_placement_declare",
-		"GetFleetPlacementSpec":       "quicbaas_fleet_placement_get",
-		"ListFleetPlacementSpecs":     "quicbaas_fleet_placement_list",
-		"WithdrawFleetPlacementSpec":  "quicbaas_fleet_placement_withdraw",
-		"GetFleetPlacementDrift":      "quicbaas_fleet_placement_drift",
-		"ListFleetPlacementConsents":  "quicbaas_fleet_placement_consent_list",
-		"AnswerFleetPlacementConsent": "quicbaas_fleet_placement_consent_answer",
+		"DeclareFleetPlacementSpec":    "quicbaas_fleet_placement_declare",
+		"GetFleetPlacementSpec":        "quicbaas_fleet_placement_get",
+		"ListFleetPlacementSpecs":      "quicbaas_fleet_placement_list",
+		"WithdrawFleetPlacementSpec":   "quicbaas_fleet_placement_withdraw",
+		"GetFleetPlacementDrift":       "quicbaas_fleet_placement_drift",
+		"ListFleetPlacementConsents":   "quicbaas_fleet_placement_consent_list",
+		"AnswerFleetPlacementConsent":  "quicbaas_fleet_placement_consent_answer",
+		"ListFleetPlacementActuations": "quicbaas_fleet_placement_actuation_list",
 	} {
 		if got := tr.mapToToolName("quicbaas.Orchestrator", method); got != want {
 			t.Errorf("mapToToolName(%s) = %q, want %q", method, got, want)
@@ -84,5 +85,19 @@ func TestDecodeMCPFleetPlacement(t *testing.T) {
 	}
 	if _, err := orchestratorMCPTransforms["AnswerFleetPlacementConsent"]([]byte(`{`)); err == nil {
 		t.Fatal("an undecodable answer must be a failure, not an empty request")
+	}
+}
+
+// TestDecodeMCPFleetPlacementActuations decodes the actuation list envelope
+// the server's tool marshals from orchestration.ActuationRecord.
+func TestDecodeMCPFleetPlacementActuations(t *testing.T) {
+	got, err := orchestratorMCPTransforms["ListFleetPlacementActuations"]([]byte(`{"actuations":[{"id":"a1","tenant_id":"acme","spec_name":"agents","spec_generation":2,"role":"agent","disposition":"needs_consent","work_id":"s1","source_host":"h2","outcome":"custody_unavailable","recorded_at":"2026-11-01T10:00:00Z"}],"count":1}`))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	listed := got.(*orchestrator.ListFleetPlacementActuationsResponse)
+	if listed.Count != 1 || len(listed.Actuations) != 1 || listed.Actuations[0].Outcome != "custody_unavailable" ||
+		listed.Actuations[0].SpecGeneration != 2 || listed.Actuations[0].RecordedAt.IsZero() {
+		t.Fatalf("actuations = %+v", listed)
 	}
 }

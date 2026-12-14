@@ -260,6 +260,10 @@ type Client interface {
 	GetFleetPlacementDrift(ctx context.Context, req *FleetPlacementSpecRequest) (*FleetPlacementDrift, error)
 	// ListFleetPlacementConsents lists a tenant's per-move consent requests.
 	ListFleetPlacementConsents(ctx context.Context, req *ListFleetPlacementConsentsRequest) (*ListFleetPlacementConsentsResponse, error)
+
+	// ListFleetPlacementActuations lists a tenant's placement moves and
+	// their outcomes.
+	ListFleetPlacementActuations(ctx context.Context, req *ListFleetPlacementActuationsRequest) (*ListFleetPlacementActuationsResponse, error)
 	// AnswerFleetPlacementConsent grants or refuses a pending consent request.
 	AnswerFleetPlacementConsent(ctx context.Context, req *AnswerFleetPlacementConsentRequest) (*FleetPlacementConsentRequest, error)
 }

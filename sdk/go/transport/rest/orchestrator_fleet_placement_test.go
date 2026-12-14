@@ -125,3 +125,40 @@ func TestOrchestratorREST_FleetPlacementRoutes(t *testing.T) {
 		t.Fatalf("answer body = %s (%v), want only state and reason", got[len(want)-1].body, err)
 	}
 }
+
+// The actuation list reaches its route with its filters and decodes the
+// moves, and an empty answer decodes to an empty list.
+func TestOrchestratorREST_FleetPlacementActuations(t *testing.T) {
+	var uris []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uris = append(uris, r.Method+" "+r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("outcome") == "moved" {
+			_, _ = io.WriteString(w, `{"count":0}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"actuations":[{"id":"a1","tenant_id":"acme","spec_name":"agents","spec_generation":2,"role":"agent","disposition":"needs_consent","work_id":"s1","source_host":"h2","outcome":"custody_unavailable","recorded_at":"2026-11-14T00:00:00Z"}],"count":1}`)
+	}))
+	defer server.Close()
+	client := orchestrator.NewClient(newTestTransport(t, server))
+	ctx := context.Background()
+
+	listed, err := client.ListFleetPlacementActuations(ctx, &orchestrator.ListFleetPlacementActuationsRequest{
+		TenantID: "acme", SpecName: "agents", WorkID: "s1",
+	})
+	if err != nil || listed.Count != 1 || listed.Actuations[0].Outcome != "custody_unavailable" ||
+		listed.Actuations[0].SpecGeneration != 2 || listed.Actuations[0].RecordedAt.IsZero() {
+		t.Fatalf("ListActuations = %+v, %v", listed, err)
+	}
+	empty, err := client.ListFleetPlacementActuations(ctx, &orchestrator.ListFleetPlacementActuationsRequest{Outcome: "moved"})
+	if err != nil || empty.Count != 0 || empty.Actuations == nil {
+		t.Fatalf("ListActuations moved = %+v, %v; want an empty list", empty, err)
+	}
+	want := []string{
+		"GET /api/v1/fleet/placement-actuations?spec_name=agents&tenant_id=acme&work_id=s1",
+		"GET /api/v1/fleet/placement-actuations?outcome=moved",
+	}
+	if len(uris) != len(want) || uris[0] != want[0] || uris[1] != want[1] {
+		t.Fatalf("requests = %v, want %v", uris, want)
+	}
+}

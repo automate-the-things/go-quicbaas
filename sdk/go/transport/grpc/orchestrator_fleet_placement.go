@@ -139,6 +139,49 @@ func handleOrchestratorListFleetPlacementConsents(ctx context.Context, conn *grp
 	return out, nil
 }
 
+func handleOrchestratorListFleetPlacementActuations(ctx context.Context, conn *grpc.ClientConn, req interface{}) (interface{}, error) {
+	const op = "grpc.orchestrator.ListFleetPlacementActuations"
+	r, ok := req.(*orchestrator.ListFleetPlacementActuationsRequest)
+	if !ok || r == nil {
+		return nil, errors.NewInvalidInput(op, "invalid request type")
+	}
+	resp, err := pb.NewOrchestratorServiceClient(conn).ListFleetPlacementActuations(ctx,
+		&pb.ListFleetPlacementActuationsRequest{TenantId: r.TenantID, SpecName: r.SpecName, WorkId: r.WorkID, Outcome: r.Outcome})
+	if err != nil {
+		return nil, convertGRPCError(err, op)
+	}
+	out := &orchestrator.ListFleetPlacementActuationsResponse{
+		Actuations: make([]*orchestrator.FleetPlacementActuation, 0, len(resp.GetActuations())),
+		Count:      int(resp.GetCount()),
+	}
+	for _, a := range resp.GetActuations() {
+		out.Actuations = append(out.Actuations, fleetPlacementActuationFromProto(a))
+	}
+	return out, nil
+}
+
+// fleetPlacementActuationFromProto maps the wire record onto the SDK's.
+func fleetPlacementActuationFromProto(a *pb.FleetPlacementActuation) *orchestrator.FleetPlacementActuation {
+	out := &orchestrator.FleetPlacementActuation{
+		ID:               a.GetId(),
+		TenantID:         a.GetTenantId(),
+		SpecName:         a.GetSpecName(),
+		SpecGeneration:   a.GetSpecGeneration(),
+		Role:             a.GetRole(),
+		Disposition:      a.GetDisposition(),
+		WorkID:           a.GetWorkId(),
+		SourceHost:       a.GetSourceHost(),
+		DestinationHost:  a.GetDestinationHost(),
+		Outcome:          a.GetOutcome(),
+		ConsentRequestID: a.GetConsentRequestId(),
+		Detail:           a.GetDetail(),
+	}
+	if a.GetRecordedAt() != nil {
+		out.RecordedAt = a.GetRecordedAt().AsTime()
+	}
+	return out
+}
+
 func handleOrchestratorAnswerFleetPlacementConsent(ctx context.Context, conn *grpc.ClientConn, req interface{}) (interface{}, error) {
 	const op = "grpc.orchestrator.AnswerFleetPlacementConsent"
 	r, ok := req.(*orchestrator.AnswerFleetPlacementConsentRequest)
