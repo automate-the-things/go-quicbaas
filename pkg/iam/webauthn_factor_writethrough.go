@@ -14,10 +14,12 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -514,10 +516,15 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	// here, BEFORE the Save: refusing to enter a state whose compensation
 	// cannot be reasoned about costs the caller a retry, and getting it wrong
 	// costs them their authenticator.
-	_, getErr := s.GetByCredentialID(ctx, cred.ID)
+	existing, getErr := s.GetByCredentialID(ctx, cred.ID)
 	credentialExisted := getErr == nil
 	if getErr != nil && !errors.Is(getErr, xkmswebauthn.ErrCredentialNotFound) {
 		return &WebAuthnCredentialSnapshotError{CredentialID: lookupKey, Cause: getErr}
+	}
+	// A credential ID another account holds is refused before anything is
+	// written: saving it would rebind that account's passkey to this one.
+	if credentialExisted && (existing == nil || !bytes.Equal(existing.UserID, cred.UserID)) {
+		return &WebAuthnCredentialHeldError{CredentialID: lookupKey, UserID: userID}
 	}
 
 	if saveErr := s.CredentialStore.Save(ctx, cred); saveErr != nil {
@@ -525,11 +532,22 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	}
 
 	enrollErr := s.enrollFactor(ctx, userID, lookupKey, cred, attestation)
-	// A factor that is already enrolled is the same authenticator re-running
-	// the ceremony: the login-resolvable factor exists, so the registration is
-	// complete.
-	if enrollErr == nil || isFactorAlreadyEnrolled(enrollErr) {
+	if enrollErr == nil {
 		return s.confirmRegistrantStanding(ctx, cred, lookupKey, userID, registrantExisted, credentialExisted)
+	}
+	if isFactorAlreadyEnrolled(enrollErr) {
+		// An already enrolled factor is this account re-running the ceremony
+		// only when the factor is this account's own; then the registration
+		// is complete. A factor held by any other account refuses it, and the
+		// credential this call created is rolled back.
+		if s.holdsActiveFactor(ctx, userID, lookupKey) {
+			return s.confirmRegistrantStanding(ctx, cred, lookupKey, userID, registrantExisted, credentialExisted)
+		}
+		held := &WebAuthnCredentialHeldError{CredentialID: lookupKey, UserID: userID}
+		if !credentialExisted {
+			held.Compensated = s.CredentialStore.Delete(ctx, cred.ID) == nil
+		}
+		return held
 	}
 
 	compensated := false
@@ -872,4 +890,38 @@ func isFactorAlreadyEnrolled(err error) bool {
 		return true
 	}
 	return errors.Is(err, qrdbsdk.ErrFactorAlreadyExists)
+}
+
+// WebAuthnCredentialHeldError refuses a registration whose credential ID is
+// already held by another account (#2887). Compensated reports whether the
+// credential this registration wrote was removed again.
+type WebAuthnCredentialHeldError struct {
+	CredentialID string
+	UserID       uint64
+	Compensated  bool
+}
+
+// Error implements error.
+func (e *WebAuthnCredentialHeldError) Error() string {
+	return fmt.Sprintf("webauthn registration refused: credential %s is held by another account (user %d, rolled back: %t)",
+		e.CredentialID, e.UserID, e.Compensated)
+}
+
+// holdsActiveFactor reports whether userID itself holds an active fido2
+// factor for lookupKey. A factor store that reports the credential as
+// already enrolled is only the same account re-running the ceremony when
+// this answers true; a listing that fails answers false, so the
+// registration fails closed.
+func (s *webAuthnFactorWriteThrough) holdsActiveFactor(ctx context.Context, userID uint64, lookupKey string) bool {
+	list, err := s.factors.ListAuthFactors(ctx, &qrdbtransport.AuthFactorListRequest{UserID: userID})
+	if err != nil || list == nil {
+		return false
+	}
+	for _, factor := range list.Factors {
+		if factor.Type == string(qrdbtransport.FactorTypeFIDO2) && factor.RevokedAt == nil &&
+			string(factor.Credential) == lookupKey {
+			return true
+		}
+	}
+	return false
 }
