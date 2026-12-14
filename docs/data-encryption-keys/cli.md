@@ -90,9 +90,9 @@ quicbaas dek rotate /tenants/acme
 quicbaas dek rotate /tenants/acme --background
 ```
 
-Existing data stays readable under the previous version. Re-encryption of
-existing data is not implemented, so do not retire or delete the previous
-version while data uses it.
+Rotate replaces the key material and keeps no earlier version, so data
+encrypted under the earlier version cannot be decrypted after a rotate.
+Re-encryption of existing data is not implemented.
 
 ## delete
 
