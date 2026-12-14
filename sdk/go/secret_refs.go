@@ -41,8 +41,8 @@ type ResolverRegistry = cfgsecrets.ResolverRegistry
 // c.GetWithBytes; "kms://path?ensure=true&len=N&enc=E" generates the secret
 // on first access through c.Ensure.
 //
-// Known limit: the MCP transport refuses GetWithBytes, so plain "kms://"
-// references do not resolve over a client on the MCP transport.
+// Known limit: the MCP transport refuses both GetWithBytes and Ensure, so no
+// "kms://" reference resolves over a client on the MCP transport.
 //
 // The copy the SDK takes of a stored payload is wiped once the resolved
 // SecretValue holds its own, so SecretValue.Clear leaves no plaintext copy

@@ -62,6 +62,41 @@ func TestSecretsGetWithBytes_RefusedOverMCP(t *testing.T) {
 	}
 }
 
+// TestSecretsEnsure_RefusedOverMCP: Ensure is refused before any I/O, so the
+// server never stores a secret the client then reports as a failure.
+func TestSecretsEnsure_RefusedOverMCP(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	tr, err := New(&transport.Config{Address: server.URL})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer tr.Close()
+
+	resp, err := secretsclient.NewClient(tr).Ensure(context.Background(), &secretsclient.EnsureSecretRequest{
+		Path:     "svc/token",
+		Length:   32,
+		Encoding: "base64",
+	})
+	if err == nil {
+		t.Fatal("expected Ensure to be refused over MCP")
+	}
+	if resp != nil {
+		t.Errorf("resp = %v, want nil", resp)
+	}
+	if errors.Code(err) != errors.CodeUnimplemented {
+		t.Errorf("err = %v, want a CodeUnimplemented QBError", err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("server contacted %d times; the refusal must precede any I/O", n)
+	}
+}
+
 func TestIsSecretsGetData(t *testing.T) {
 	cases := []struct {
 		service, method string
