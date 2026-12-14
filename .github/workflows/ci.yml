@@ -51,7 +51,7 @@
 # v1.86.0 (delta port of v1.85.2, v1.85.3 and v1.86.0 onto the v1.85.1 port;
 # owner ruling 1926). go-quicbaas DATA: CI_COMPONENTS names the JavaScript
 # SDK (sdk/javascript/, the one tracked tree no Go package reads; sdk/go is a
-# go.mod replace target and sdk/typescript feeds the embedded frontend, so
+# go.mod replace target and Go tests read sdk/typescript's sources, so
 # both are Go); CI_AFFECTED_ALL_PATTERN names the docs Go tests read at run
 # time; CI_CORE_TAGS and CI_IT_SHARDS stay empty: CI passes no GO_BUILD_TAGS
 # (the Makefile composes its tag sets), and the integration shards are cut by
@@ -164,10 +164,10 @@
 # coverage, unit-pass, unit-passes, the build-tag assertion; Integration
 # through integration_paths) and runs the releasability test in the lint
 # job, as a docs-only PR does; CI Gate passes those skips as `code` on
-# CODE_SEL false. go-quicbaas: the image job, which also runs the web tests
-# (make test-sdk-ts test-frontend test-sdk-js), skips only when the diff
+# CODE_SEL false. go-quicbaas: the image job, which also runs the SDK tests
+# (make test-sdk-ts test-sdk-js), skips only when the diff
 # misses both CODE_PATTERN and WEB_PATTERN (preflight's web_paths), so a
-# JavaScript SDK lock-file bump runs the web tests and no Go tier. Under the
+# JavaScript SDK lock-file bump runs the SDK tests and no Go tier. Under the
 # queue ci:full no longer turns the lint-gates scope off (docs-only.sh never
 # read the label); a docs-only PR or one that misses CODE_PATTERN sets
 # integration_paths false. merge_group, push and schedule runs run every
@@ -476,7 +476,7 @@
 #     GO_BUILD_PROXY.
 #   - The test stage is the unit (sharded -race), coverage and unit-passes
 #     jobs (`code` in CI Gate), not a make coverage step in the image job.
-#   - The image job also runs the TypeScript, frontend and JavaScript SDK
+#   - The image job also runs the TypeScript and JavaScript SDK unit
 #     tests, and every job validates the merge result (#436).
 #   - in-toolchain-image.sh is v5 with go-quicbaas's own memory bound
 #     (IN_IMAGE_MEMORY: the tightest memory.max up the caller's cgroup, `none`
@@ -1131,10 +1131,10 @@ env:
   GO_BUILD_TAGS: ""
   # The Go toolchain the self-hosted bigdisk pool's setup-go installed
   # natively (no ci.yml job does since #2427). It is the toolchain image's Go:
-  # pkg/version/toolchain.mk `GO_VERSION := 1.27.4`, which
+  # pkg/version/toolchain.mk `GO_VERSION := 1.27.5`, which
   # build/docker/devcontainer/Dockerfile's `FROM golang:${GO_VERSION}-trixie`
   # builds from. Bump both together.
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
   # v1.23: the full tier (ci-standard.md §8). Every event but pull_request
   # (push to main, workflow_dispatch on main), and a PR labelled ci:full.
   # Steps read it as env.CI_FULL_TIER; a job-level `if:` cannot read env, so
@@ -1169,8 +1169,8 @@ env:
   # Dockerfile build stage or integration shard reads it; its tests are the
   # image job's test-sdk-js, selected by WEB_PATTERN), changelog.d/ and the
   # root *.md files; docs/ stays in (Go tests read docs/mcp-server/api.md and
-  # docs/deployment/production-checklist.md), as do sdk/go/, sdk/typescript/ (the
-  # frontend the binary embeds builds from it; Go tests read its sources) and
+  # docs/deployment/production-checklist.md), as do sdk/go/, sdk/typescript/ (Go
+  # tests read its sources) and
   # all of .github/ (test/buildgates reads the workflows). Any Go, proto, C or
   # make file and any Makefile or Dockerfile matches wherever it is. A new top
   # level path is added here, or no PR touching only it runs the code jobs.
@@ -3582,14 +3582,14 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make build GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
-      # CUSTOMIZE: the TypeScript SDK, frontend and JavaScript SDK unit tests
-      # (make test-sdk-ts, test-frontend, test-sdk-js) are a gate: make build
-      # only compiles them, and the web job that ran them is gone (Codex
-      # 5785). Their npm ci runs offline from the npm cache the toolchain
-      # image seeds from the three lockfiles, so the step needs no network.
-      - name: make test-sdk-ts test-frontend test-sdk-js
+      # CUSTOMIZE: the TypeScript and JavaScript SDK unit tests (make
+      # test-sdk-ts, test-sdk-js) are a gate: make build only compiles them,
+      # and the web job that ran them is gone. Their npm ci runs offline from
+      # the npm cache the toolchain image seeds from the SDK lockfiles, so the
+      # step needs no network.
+      - name: make test-sdk-ts test-sdk-js
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test-sdk-ts test-frontend test-sdk-js"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test-sdk-ts test-sdk-js"
 
       # v1.42 (ruling 742 (1)): `make security` (gosec, govulncheck, go mod
       # verify, trivy fs) and `trivy image (integration image)` left this job.
