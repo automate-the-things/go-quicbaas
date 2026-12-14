@@ -22,8 +22,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/id"
@@ -78,6 +80,10 @@ type ToolRegistry struct {
 	caSvc xkmsca.Servicer
 	// caMu guards caSvc: SetCAService may run while tools read it.
 	caMu sync.RWMutex
+	// policyDocs serves the quicbaas_policy_documents_* tools; nil answers
+	// PolicyDocumentServiceUnavailableError. policyDocsMu guards it.
+	policyDocs   documents.Servicer
+	policyDocsMu sync.RWMutex
 
 	// tenantGovernance backs qrdb_tenant_update_quotas and
 	// qrdb_tenant_update_entitlements. Wired post-construction via
@@ -98,15 +104,26 @@ type ToolRegistry struct {
 	// case those tools return UserAuthFactorServiceUnavailableError.
 	userAuthFactorSvc qrdbsdk.UserAuthFactorServicer
 
+	// roleAssignAuthz decides roles:assign for the quicbaas_iam_user_create
+	// and quicbaas_iam_user_update tools when they carry roles. Wired
+	// post-construction via SetRoleAssignmentAuthorizer; nil during early boot
+	// and unit tests, in which case a role-bearing call is refused.
+	roleAssignAuthz func() qrdbsdk.Authorizer
+
 	// xkmsHandlers is this registry's xkms.* dispatch table. Each entry is
 	// a method value bound to this registry, so the table must never be
 	// shared between registries. xkmsHandlersOnce builds it on first use,
 	// which keeps registries made as struct literals working too.
 	xkmsHandlersOnce sync.Once
 	xkmsHandlers     map[string]XKMSToolHandler
+
 	// grantAuthorizer decides further caller permissions a tool needs, such
 	// as roles:assign for a linked provider delete; nil decides none.
 	grantAuthorizer qrdbsdk.Authorizer
+
+	// ragIngestRoot is the directory the RAG index tools may read below;
+	// empty means they refuse every path.
+	ragIngestRoot string
 }
 
 // ToolDefinition describes an MCP tool.
@@ -238,6 +255,7 @@ func (r *ToolRegistry) registerTools() {
 	r.registerTrustTools()
 	r.registerAttestationTools()
 	r.registerRegistryTools()
+	r.registerServicesTools()
 
 	// Register Dynamic Secrets tools
 	r.registerDynamicSecretsTools()
@@ -254,6 +272,7 @@ func (r *ToolRegistry) registerTools() {
 	r.registerAccountTools()
 	r.registerCostSettingsTools()
 	r.registerAgentCatalogTools()
+	r.registerPolicyDocumentTools()
 	r.registerSSHTools()
 
 	// Register Scheduler tools
@@ -945,6 +964,11 @@ func (r *ToolRegistry) SetBarrierService(svc service.BarrierServicer) {
 	r.barrierSvc = svc
 }
 
+// SetRAGIngestRoot sets the directory the RAG index tools validate their
+// path input against. Every path must resolve inside it; an empty root
+// makes the tools refuse every path.
+func (r *ToolRegistry) SetRAGIngestRoot(root string) { r.ragIngestRoot = root }
+
 // SetCeremonyService installs the CeremonyServicer used by every
 // quicbaas_ceremony_* tool. Pass nil to take the surface offline; tools will
 // then return CeremonyServiceUnavailableError.
@@ -975,18 +999,19 @@ func (r *ToolRegistry) SetTenantGovernance(g mcpTenantGovernancer) {
 	r.tenantGovernance = g
 }
 
+// toolArgNames returns the sorted top-level argument names of a tool call,
+// never a value: an argument may carry a PIN, a share, a secret or a
+// credential under any name, so a log holds the names only. nil gives an
+// empty list.
+func toolArgNames(args map[string]interface{}) []string {
+	return slices.Sorted(maps.Keys(args))
+}
+
 // ExecuteTool executes a tool by name with the given arguments.
 func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
-	// Log the argument names only: a value can be a secret (a spawn's env,
-	// a password, a key).
-	argKeys := make([]string, 0, len(args))
-	for key := range args {
-		argKeys = append(argKeys, key)
-	}
-	sort.Strings(argKeys)
 	r.logger.WithFields(map[string]interface{}{
-		"tool":     name,
-		"arg_keys": argKeys,
+		"tool":      name,
+		"arg_names": toolArgNames(args),
 	}).Debug("Executing tool")
 
 	// Add timeout to context if not present
@@ -1361,6 +1386,9 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		if isAgentCatalogTool(name) {
 			return r.executeAgentCatalogTool(ctx, name, args)
 		}
+		if isPolicyDocumentTool(name) {
+			return r.executePolicyDocumentTool(ctx, name, args)
+		}
 
 		// Check if it's a scheduler placement tool
 		if isPlacementTool(name) {
@@ -1411,6 +1439,10 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		// Check if it's a service registry tool
 		if isRegistryTool(name) {
 			return r.executeRegistryTool(ctx, name, args)
+		}
+		// Check if it's a service plane tool
+		if isServicesTool(name) {
+			return r.executeServicesTool(ctx, name, args)
 		}
 
 		// Check if it's a Dynamic Secrets tool

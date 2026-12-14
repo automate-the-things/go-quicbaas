@@ -130,6 +130,10 @@ func convertSDKUsageToService(usage kmsclient.KeyUsage) service.KeyUsage {
 		return service.KeyUsageWrapKey
 	case kmsclient.KeyUsageUnwrap:
 		return service.KeyUsageWrapKey
+	case kmsclient.KeyUsageGenerateMAC:
+		return service.KeyUsageGenerateMAC
+	case kmsclient.KeyUsageVerifyMAC:
+		return service.KeyUsageVerifyMAC
 	default:
 		return service.KeyUsageEncrypt
 	}
@@ -191,10 +195,12 @@ func handleKMSImportKey(ctx context.Context, svc service.QuicBaaS, req interface
 			return nil, errors.NewInvalidInput("embedded.kms.ImportKey", fmt.Sprintf("unknown key usage %d", int(u)))
 		}
 	}
+	attrs := sdkAlgToKeyAttributes(sdkReq.Algorithm)
+	attrs.Exportable = sdkReq.Exportable
 	return kms.ImportKey(ctx, &service.ImportKeyRequest{
 		KeyMaterial:   sdkReq.KeyMaterial,
 		WrappingKeyID: sdkReq.WrappingKeyID,
-		KeyAttributes: sdkAlgToKeyAttributes(sdkReq.Algorithm),
+		KeyAttributes: attrs,
 		Name:          sdkReq.Name,
 		Description:   sdkReq.Description,
 		Usage:         convertSDKUsagesToService(sdkReq.Usage),
@@ -579,21 +585,22 @@ func handleKMSUnwrapKey(ctx context.Context, svc service.QuicBaaS, req interface
 	if !ok {
 		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "UnwrapKey", "*service.UnwrapKeyRequest or *kms.UnwrapKeyRequest", typeNameOf(req))
 	}
-	wrappingAlg, known := kmsWrappingAlgToService[sdkReq.WrappingAlgorithm]
+	wrapping, known := sdkReq.WrappingAlgorithm.ServiceName()
 	if !known {
 		return nil, errors.NewInvalidInput("embedded.kms.UnwrapKey", "unknown wrapping algorithm")
 	}
 	if sdkReq.SourceVersion < 0 {
-		return nil, errors.NewInvalidInput("embedded.kms.UnwrapKey", "source key version must not be negative")
+		return nil, errors.NewInvalidInput("embedded.kms.UnwrapKey", "source version must not be negative")
 	}
 	return kms.UnwrapKey(ctx, &service.UnwrapKeyRequest{
 		KeyID:             sdkReq.KeyID,
 		WrappedKey:        sdkReq.WrappedMaterial,
 		WrappingKeyID:     sdkReq.WrappingKeyID,
-		WrappingAlgorithm: wrappingAlg,
+		WrappingAlgorithm: wrapping,
 		Algorithm:         sdkReq.Algorithm.String(),
 		SourceKeyID:       sdkReq.SourceKeyID,
 		SourceVersion:     uint64(sdkReq.SourceVersion),
+		KeyAttributes:     &xkmssdk.KeyAttributes{Exportable: sdkReq.Exportable},
 		Name:              sdkReq.Name,
 	})
 }

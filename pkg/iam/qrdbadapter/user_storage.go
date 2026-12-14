@@ -16,6 +16,10 @@ package qrdbadapter
 import (
 	"context"
 	"errors"
+	"hash/maphash"
+	"slices"
+	"strconv"
+	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -52,6 +56,8 @@ type QRDBUserStorage struct {
 
 // Compile-time interface check: QRDBUserStorage is a UserStorage.
 var _ iam.UserStorage = (*QRDBUserStorage)(nil)
+
+var _ iam.PartialUserUpdater = (*QRDBUserStorage)(nil)
 
 // NewQRDBUserStorage builds a qrdb-backed UserStorage. A nil resolver yields a
 // storage that fails every call with a typed configuration error rather than
@@ -292,12 +298,118 @@ func (s *QRDBUserStorage) UpdateUser(ctx context.Context, u *iam.User) error {
 		AuthMethods:  orEmptySlice(core.AuthMethods),
 		Attributes:   orEmptyMap(core.Attributes),
 		CertBindings: orEmptyCertBindings(core.CertBindings),
+		RoleBindings: orEmptyRoleBindings(core.RoleBindings),
 		Lifecycle:    core.Lifecycle,
 		LastAuth:     core.LastAuth,
 	}); err != nil {
 		return mapQRDBUserError("update", err)
 	}
 	return nil
+}
+
+// UpdateUserFields writes only the named fields of u. qrdb's UpdateUserRequest
+// is a partial update (an empty string or nil slice/map means no change), so
+// every field left out keeps the value the store holds: a role revoked or an
+// account disabled since u was read is not written back. LastAuth is never
+// sent from here. It returns the record qrdb committed, or u when qrdb
+// returns none.
+func (s *QRDBUserStorage) UpdateUserFields(ctx context.Context, u *iam.User, fields iam.UserFields) (*iam.User, error) {
+	svc, err := s.servicer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	core, err := FromIAMUser(u)
+	if err != nil {
+		return nil, err
+	}
+	if core.ID == 0 {
+		return nil, iam.ErrUserNotFound
+	}
+
+	req := &qrdbsdk.UpdateUserRequest{ID: core.ID}
+	if fields&iam.UserFieldUsername != 0 {
+		req.Username = core.Username
+	}
+	if fields&iam.UserFieldEmail != 0 {
+		req.Email = core.Email
+	}
+	if fields&iam.UserFieldName != 0 {
+		req.Name = core.Name
+	}
+	if fields&iam.UserFieldRoles != 0 {
+		req.RoleIDs = orEmptySlice(core.RoleIDs)
+	}
+	if fields&iam.UserFieldAuthMethods != 0 {
+		req.AuthMethods = orEmptySlice(core.AuthMethods)
+	}
+	if fields&iam.UserFieldAttributes != 0 {
+		req.Attributes = orEmptyMap(core.Attributes)
+	}
+	if fields&iam.UserFieldCertBindings != 0 {
+		req.CertBindings = orEmptyCertBindings(core.CertBindings)
+	}
+	if fields&iam.UserFieldRoleBindings != 0 {
+		req.RoleBindings = orEmptyRoleBindings(core.RoleBindings)
+	}
+	if fields&iam.UserFieldLifecycle != 0 {
+		req.Lifecycle = core.Lifecycle
+	}
+
+	tctx := qrdbsdk.ContextWithTenant(ctx, u.TenantID)
+	updated, err := svc.UpdateUser(tctx, req)
+	if err != nil {
+		return nil, mapQRDBUserError("update", err)
+	}
+	if updated == nil {
+		return u, nil
+	}
+	return ToIAMUser(*updated), nil
+}
+
+// roleSwapLocks serialises SwapUserRoles per user. The qrdb UpdateUser request
+// carries no precondition, so the compare and the write are made atomic here:
+// the servicer is in-process (see UserServicerResolver), and every role-list
+// write that goes through SwapUserRoles in this process holds the user's
+// stripe for its read, compare and write. The locks are package-level so two
+// adapters over the same servicer share them; a fixed stripe count keeps the
+// memory bounded however many users are touched.
+var (
+	roleSwapSeed  = maphash.MakeSeed()
+	roleSwapLocks [64]sync.Mutex
+)
+
+func roleSwapLock(tenantID string, userID uint64) *sync.Mutex {
+	var h maphash.Hash
+	h.SetSeed(roleSwapSeed)
+	_, _ = h.WriteString(tenantID)
+	_ = h.WriteByte(0)
+	_, _ = h.WriteString(strconv.FormatUint(userID, 10))
+	return &roleSwapLocks[h.Sum64()%uint64(len(roleSwapLocks))]
+}
+
+// SwapUserRoles implements iam.UserRolesSwapper: it writes next as the user's
+// role list only when the stored list still equals prev, reading and writing
+// under the user's lock stripe so two swaps cannot both pass the compare.
+func (s *QRDBUserStorage) SwapUserRoles(ctx context.Context, tenantID string, userID uint64, prev, next []string) (bool, error) {
+	if userID == 0 {
+		return false, ErrInvalidUserID
+	}
+	mu := roleSwapLock(tenantID, userID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	cur, err := s.GetUser(ctx, tenantID, userID)
+	if err != nil {
+		return false, err
+	}
+	if !slices.Equal(cur.Roles, prev) {
+		return false, nil
+	}
+	cur.Roles = slices.Clone(next)
+	if _, err := s.UpdateUserFields(ctx, cur, iam.UserFieldRoles); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // MarkUserDeleting claims the record for deletion.
@@ -403,6 +515,16 @@ func orEmptyMap(in map[string]string) map[string]string {
 func orEmptyCertBindings(in []qrdbsdk.CertBinding) []qrdbsdk.CertBinding {
 	if in == nil {
 		return []qrdbsdk.CertBinding{}
+	}
+	return in
+}
+
+// orEmptyRoleBindings forces a non-nil slice: go-qrdb reads a nil RoleBindings
+// as "leave the stored set alone" and an empty one as "clear it", so a write
+// that names the field with no bindings clears them.
+func orEmptyRoleBindings(in []qrdbsdk.RoleBinding) []qrdbsdk.RoleBinding {
+	if in == nil {
+		return []qrdbsdk.RoleBinding{}
 	}
 	return in
 }
