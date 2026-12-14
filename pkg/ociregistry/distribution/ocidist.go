@@ -17,7 +17,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -404,20 +403,10 @@ func (h *OCIDistHandlers) listReferrers(w http.ResponseWriter, r *http.Request) 
 	_, _ = w.Write(body)
 }
 
-// validDigest reports whether d is a sha256 digest: "sha256:"
-// followed by 64 lowercase hex characters.
+// validDigest reports whether d is a digest of an algorithm the registry
+// accepts: the identifier it carries, then that algorithm's lowercase hex.
 func validDigest(d string) bool {
-	hexPart, ok := strings.CutPrefix(d, "sha256:")
-	if !ok || len(hexPart) != 64 {
-		return false
-	}
-	for i := 0; i < len(hexPart); i++ {
-		c := hexPart[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
+	return ociregistry.IsDigest(d)
 }
 
 func (h *OCIDistHandlers) headManifest(w http.ResponseWriter, r *http.Request) {
@@ -428,7 +417,7 @@ func (h *OCIDistHandlers) headManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", manifestContentType(mediaType))
-	w.Header().Set("Docker-Content-Digest", manifestDigest(body))
+	w.Header().Set("Docker-Content-Digest", manifestDigest(vars["reference"], body))
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
 	w.WriteHeader(http.StatusOK)
 }
@@ -441,7 +430,7 @@ func (h *OCIDistHandlers) getManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", manifestContentType(mediaType))
-	w.Header().Set("Docker-Content-Digest", manifestDigest(body))
+	w.Header().Set("Docker-Content-Digest", manifestDigest(vars["reference"], body))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", opaqueContentCSP)
 	w.WriteHeader(http.StatusOK)
@@ -788,15 +777,23 @@ func (h *OCIDistHandlers) putUpload(w http.ResponseWriter, r *http.Request) {
 // callers attest by digest; we MUST refuse to write content whose
 // hash doesn't match.
 func (h *OCIDistHandlers) commitBlob(ctx context.Context, name, digest string, content []byte) error {
-	want := strings.TrimPrefix(digest, "sha256:")
-	got := sha256.Sum256(content)
-	if hex.EncodeToString(got[:]) != want {
-		return &DigestMismatchError{Claimed: digest, Computed: "sha256:" + hex.EncodeToString(got[:])}
+	// The content is hashed under the algorithm the claimed digest names;
+	// an identifier the registry does not accept is refused.
+	algorithm, _, err := ociregistry.ParseDigest(digest)
+	if err != nil {
+		return err
+	}
+	got, err := ociregistry.ComputeDigest(algorithm, content)
+	if err != nil {
+		return err
+	}
+	if got != digest {
+		return &DigestMismatchError{Claimed: digest, Computed: got}
 	}
 	return h.backend.PutBlob(ctx, name, digest, content)
 }
 
-// DigestMismatchError reports uploaded content whose sha256 differs from
+// DigestMismatchError reports uploaded content whose digest differs from
 // the digest the client claimed.
 type DigestMismatchError struct {
 	Claimed  string
@@ -1218,9 +1215,19 @@ func newUploadID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func manifestDigest(body []byte) string {
-	sum := sha256.Sum256(body)
-	return "sha256:" + hex.EncodeToString(sum[:])
+// manifestDigest is the Docker-Content-Digest of a manifest served under
+// reference: its digest under the algorithm a digest reference names, or
+// under the default algorithm for a tag.
+func manifestDigest(reference string, body []byte) string {
+	algorithm := ociregistry.DefaultDigestAlgorithm
+	if a, _, err := ociregistry.ParseDigest(reference); err == nil {
+		algorithm = a
+	}
+	digest, err := ociregistry.ComputeDigest(algorithm, body)
+	if err != nil {
+		return ""
+	}
+	return digest
 }
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
