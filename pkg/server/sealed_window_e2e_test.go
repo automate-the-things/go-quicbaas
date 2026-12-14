@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -259,7 +260,8 @@ func driveBarrierInitialize(t *testing.T, srv *Server) {
 	)
 	require.NoError(t, err, "barrier initialize against the sealed-window REST listener")
 	defer func() { _ = resp.Body.Close() }()
-	require.Equal(t, http.StatusNoContent, resp.StatusCode, "barrier initialize must succeed")
+	respBody, _ := io.ReadAll(resp.Body)
+	require.Equal(t, http.StatusNoContent, resp.StatusCode, "barrier initialize must succeed: %s", respBody)
 }
 
 // TestSealedBoot_PinnedPortUnsealCompletesFullBoot is the deterministic #139
