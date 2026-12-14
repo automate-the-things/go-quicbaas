@@ -269,7 +269,8 @@ func (a *PIVActivator) commitActivation(ctx context.Context, tenantID, token str
 	user.Lifecycle = LifecycleActive
 	user.SetPIVThumbprints(qrdbsdk.ComputeSPKIThumbprint(cert), xkmssdk.PIVThumbprintSHA256(cert))
 	// go-xkms's certificate login admits the bound certificate only when the
-	// policy permits mtls; piv stays (CA Decision 103).
+	// policy permits piv, and go-qrdb's mTLS login only when it permits mtls;
+	// both are permitted (CA Decision 103).
 	user.permitCertificateLogin()
 	user.Updated = time.Now().UTC()
 	if err := a.userStorage.UpdateUser(ctx, user); err != nil {

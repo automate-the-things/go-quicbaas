@@ -95,7 +95,14 @@ func newPasskeyFixture(t *testing.T) *passkeyFixture {
 	srv := withTempServer(t)
 	srv.buildLoginSessionIssuer()
 	srv.buildLoginFactorVerifiers()
-	nodeOpts := []qrdbnode.NodeOption{qrdbnode.WithSessionIssuer(srv.loginSessionIssuer)}
+	// The node carries the service principal and anonymous-call binder
+	// production gives it (initQRDBNode): go-qrdb v0.58.7 refuses system
+	// role work on a node with no service principal.
+	nodeOpts := []qrdbnode.NodeOption{
+		qrdbnode.WithServicePrincipal(quicbaasServicePrincipal),
+		qrdbnode.WithContextBinder(srv.bindServicePrincipalWhenAnonymous),
+		qrdbnode.WithSessionIssuer(srv.loginSessionIssuer),
+	}
 	for _, v := range srv.loginFactorVerifiers {
 		nodeOpts = append(nodeOpts, qrdbnode.WithLoginFactorVerifier(v))
 	}

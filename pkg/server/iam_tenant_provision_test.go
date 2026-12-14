@@ -25,6 +25,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net/url"
 	"os"
 	"testing"
 	"time"
@@ -889,8 +890,9 @@ func newPIVChain(t *testing.T) (*x509.CertPool, []byte) {
 }
 
 // newPIVRootAndLeaf issues a self-signed root and a ClientAuth leaf under it,
-// returning the root and the leaf PEM.
-func newPIVRootAndLeaf(t *testing.T) (*x509.Certificate, []byte) {
+// returning the root and the leaf PEM. opts adjust the leaf template before
+// it is signed.
+func newPIVRootAndLeaf(t *testing.T, opts ...func(*x509.Certificate)) (*x509.Certificate, []byte) {
 	t.Helper()
 	now := time.Now()
 
@@ -920,7 +922,21 @@ func newPIVRootAndLeaf(t *testing.T) (*x509.Certificate, []byte) {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
+	for _, opt := range opts {
+		opt(leafTmpl)
+	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, root, &leafKey.PublicKey, rootKey)
 	require.NoError(t, err)
 	return root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+}
+
+// asSystemUser names a login certificate's principal as go-qrdb v0.58.7's
+// certificate-to-tenant rule (TenantFromClientCert) requires: the tenant in
+// the first Subject OU and the spiffe://<tenant>/user/<name> URI SAN, both
+// naming the system tenant.
+func asSystemUser(name string) func(*x509.Certificate) {
+	return func(c *x509.Certificate) {
+		c.Subject.OrganizationalUnit = []string{qrdbsdk.SystemTenantID}
+		c.URIs = []*url.URL{{Scheme: "spiffe", Host: qrdbsdk.SystemTenantID, Path: "/user/" + name}}
+	}
 }
