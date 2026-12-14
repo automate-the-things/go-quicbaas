@@ -338,14 +338,15 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 	// in-process listener, which the backend dials itself, is verifiably
 	// in-process.
 	dialer := deps.ConnDialer
-	if deps.InProcessListener != nil {
+	switch {
+	case deps.InProcessListener != nil:
 		if deps.ConnDialer != nil {
 			return nil, ErrRemoteBackendDialerConflict
 		}
 		dialer = inProcessDialer(deps.InProcessListener)
-	} else if deps.TokenSource == nil {
+	case deps.TokenSource == nil:
 		return nil, ErrRemoteBackendNoTokenSource
-	} else if deps.ConnDialer == nil && (deps.ClientTLSConfig == nil || deps.ClientTLSConfig.InsecureSkipVerify) {
+	case deps.ConnDialer == nil && (deps.ClientTLSConfig == nil || deps.ClientTLSConfig.InsecureSkipVerify):
 		return nil, ErrRemoteBackendInsecureTransport
 	}
 
