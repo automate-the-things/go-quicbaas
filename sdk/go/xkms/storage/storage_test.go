@@ -18,7 +18,7 @@ import (
 	"errors"
 	"testing"
 
-	xkmsoriginal "github.com/jeremyhahn/go-xkms/pkg/storage"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	xkmsstorage "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/storage"
 )
@@ -35,21 +35,21 @@ func TestErrorAliases(t *testing.T) {
 
 	t.Run("ErrNotFound", func(t *testing.T) {
 		t.Parallel()
-		if !errors.Is(xkmsstorage.ErrNotFound, xkmsoriginal.ErrNotFound) {
+		if !errors.Is(xkmsstorage.ErrNotFound, xkmssdk.ErrStorageNotFound) {
 			t.Errorf("ErrNotFound re-export does not match original")
 		}
 	})
 
 	t.Run("ErrAlreadyExists", func(t *testing.T) {
 		t.Parallel()
-		if !errors.Is(xkmsstorage.ErrAlreadyExists, xkmsoriginal.ErrAlreadyExists) {
+		if !errors.Is(xkmsstorage.ErrAlreadyExists, xkmssdk.ErrStorageAlreadyExists) {
 			t.Errorf("ErrAlreadyExists re-export does not match original")
 		}
 	})
 
 	t.Run("ErrClosed", func(t *testing.T) {
 		t.Parallel()
-		if !errors.Is(xkmsstorage.ErrClosed, xkmsoriginal.ErrClosed) {
+		if !errors.Is(xkmsstorage.ErrClosed, xkmssdk.ErrStorageClosed) {
 			t.Errorf("ErrClosed re-export does not match original")
 		}
 	})

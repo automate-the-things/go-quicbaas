@@ -16,6 +16,8 @@ package orchestration
 import (
 	"go/parser"
 	"go/token"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -95,4 +97,138 @@ func goXKMSPkgImports(name string, src any) ([]string, error) {
 		}
 	}
 	return found, nil
+}
+
+// goXKMSComposerDir is the one tree allowed to wire go-xkms pkg/ directly
+// (docs/00 L7: composer wiring lives in pkg/server only).
+const goXKMSComposerDir = "pkg/server/"
+
+// goXKMSPendingImporters lists the files outside pkg/server that still import
+// go-xkms pkg/ because go-xkms/sdk/go v0.49.1-alpha re-exports none of the
+// symbols they use (keyversion, webauthn, ssh/scope, ssh/session, attestation,
+// tpm2, webauthn/http, acme, xkmsv1 and validation). Each entry leaves this
+// list when the go-xkms pin carries its re-export (docs/18 V1, issue #2603).
+// The list only shrinks: a new importer fails TestGoXKMSPkgImportersArePending.
+var goXKMSPendingImporters = map[string]struct{}{
+	"pkg/iam/oidc_keymanager.go":                                      {},
+	"pkg/iam/tenant_login_crossing_test.go":                           {},
+	"pkg/iam/webauthn_add_credential.go":                              {},
+	"pkg/iam/webauthn_add_credential_test.go":                         {},
+	"pkg/iam/webauthn_credential_cascade_test.go":                     {},
+	"pkg/iam/webauthn_credentials.go":                                 {},
+	"pkg/iam/webauthn_credentials_test.go":                            {},
+	"pkg/iam/webauthn_factor_writethrough.go":                         {},
+	"pkg/iam/webauthn_factor_writethrough_test.go":                    {},
+	"pkg/iam/webauthn_login_key_provenance_test.go":                   {},
+	"pkg/iam/webauthn_module_credential_store_test.go":                {},
+	"pkg/iam/webauthn_registrant_deleting_test.go":                    {},
+	"pkg/iam/webauthn_rename_ownership_test.go":                       {},
+	"pkg/iam/webauthn_writethrough_attestation_test.go":               {},
+	"pkg/iam/webauthn_xkms_factory.go":                                {},
+	"pkg/kms/xkms_key_name.go":                                        {},
+	"pkg/kms/xkms_key_name_test.go":                                   {},
+	"pkg/security/encryption.go":                                      {},
+	"pkg/service/attestation_service.go":                              {},
+	"pkg/sshstore/migrate.go":                                         {},
+	"pkg/sshstore/migrate_test.go":                                    {},
+	"pkg/testutil/tpmsim/tpmsim.go":                                   {},
+	"sdk/go/client/ssh/client.go":                                     {},
+	"sdk/go/client/ssh/client_dial_lifecycle_test.go":                 {},
+	"sdk/go/client/ssh/session_dial.go":                               {},
+	"sdk/go/transport/grpc/certificate_handler.go":                    {},
+	"sdk/go/transport/grpc/certificate_happy_test.go":                 {},
+	"sdk/go/transport/rest/security_handler.go":                       {},
+	"sdk/go/transport/rest/security_handler_test.go":                  {},
+	"sdk/go/xkms/acme/acme.go":                                        {},
+	"sdk/go/xkms/acme/client/ari_reexport_test.go":                    {},
+	"sdk/go/xkms/acme/client/client.go":                               {},
+	"sdk/go/xkms/acme/deviceattest01/deviceattest01.go":               {},
+	"sdk/go/xkms/acme/deviceattest01/deviceattest01_reexport_test.go": {},
+	"sdk/go/xkms/acme/eab.go":                                         {},
+	"sdk/go/xkms/acme/eab_reexport_test.go":                           {},
+	"sdk/go/xkms/acme/tpm_adapter_reexport_test.go":                   {},
+}
+
+// TestGoXKMSPkgImportersArePending checks every Go file of the repository
+// (both modules) outside pkg/server: a file importing a go-xkms pkg/ path must
+// be on goXKMSPendingImporters, and every entry there must still import one.
+func TestGoXKMSPkgImportersArePending(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	require.NoError(t, err)
+	importers, err := goXKMSPkgImporters(root)
+	require.NoError(t, err)
+	for _, name := range importers {
+		_, pending := goXKMSPendingImporters[name]
+		assert.True(t, pending, "%s imports go-xkms pkg/: import go-xkms/sdk/go instead (docs/00 L3)", name)
+	}
+	found := make(map[string]struct{}, len(importers))
+	for _, name := range importers {
+		found[name] = struct{}{}
+	}
+	for name := range goXKMSPendingImporters {
+		_, still := found[name]
+		assert.True(t, still, "%s no longer imports go-xkms pkg/: remove it from goXKMSPendingImporters", name)
+	}
+}
+
+func TestGoXKMSPkgImporters(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, src string) {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(src), 0o600))
+	}
+	pkgImport := "package p\nimport _ \"github.com/jeremyhahn/go-xkms/pkg/tpm2\"\n"
+	write("pkg/a/a.go", pkgImport)
+	write("pkg/a/a_test.go", pkgImport)
+	write("pkg/b/b.go", "package p\nimport _ \"github.com/jeremyhahn/go-xkms/sdk/go\"\n")
+	write("pkg/server/s.go", pkgImport)
+	write("pkg/a/testdata/t.go", "not go")
+	write("vendor/v/v.go", pkgImport)
+	write(".hidden/h.go", pkgImport)
+	write("pkg/a/notes.txt", pkgImport)
+
+	got, err := goXKMSPkgImporters(root)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"pkg/a/a.go", "pkg/a/a_test.go"}, got)
+
+	write("pkg/c/c.go", "not go")
+	_, err = goXKMSPkgImporters(root)
+	require.Error(t, err)
+}
+
+// goXKMSPkgImporters returns, slash-separated and relative to root, the Go
+// files under root outside pkg/server that import a go-xkms pkg/ path. It
+// skips hidden, vendor, node_modules and testdata directories.
+func goXKMSPkgImporters(root string) ([]string, error) {
+	var importers []string
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if entry.IsDir() {
+			name := entry.Name()
+			if rel != "." && (strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" || name == "testdata" || rel+"/" == goXKMSComposerDir) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".go") {
+			return nil
+		}
+		found, err := goXKMSPkgImports(path, nil)
+		if err != nil {
+			return err
+		}
+		if len(found) > 0 {
+			importers = append(importers, rel)
+		}
+		return nil
+	})
+	return importers, err
 }
