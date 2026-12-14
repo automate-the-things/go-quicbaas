@@ -464,7 +464,7 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 
 	// Publish the digest record and then the reference, so the
 	// distribution API serves the pushed image by tag and by digest.
-	_, err = r.publishManifestLocked(ctx, name, tagRef, image.Manifest, body)
+	_, err = r.publishManifestLocked(ctx, name, tagRef, sha256Digest(body), image.Manifest, body)
 	return err
 }
 
@@ -778,7 +778,8 @@ func (r *Registry) List(ctx context.Context, opts RegistryListOptions) ([]*Image
 	)
 
 	// List reports tagged images: the digest record a push also writes
-	// (<repo>:sha256:<hex>) is the same image and is not listed again.
+	// (<repo>:<algorithm>:<hex>), or the record of a manifest the distribution
+	// API stored by digest, is the same image and is not listed again.
 	// Digest records are dropped before counting, so List keeps reading
 	// storage pages until it has opts.Limit tagged images or storage is
 	// exhausted.
@@ -800,7 +801,7 @@ func (r *Registry) List(ctx context.Context, opts RegistryListOptions) ([]*Image
 		}
 		for i := range res.Manifests {
 			m := res.Manifests[i]
-			if strings.Contains(m.Reference, ":sha256:") {
+			if _, _, ok := splitDigestKey(m.Reference); ok {
 				continue
 			}
 			out = append(out, &m)
