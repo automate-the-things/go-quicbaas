@@ -154,6 +154,9 @@ import (
 // PLUS 8 for the prompt store's verbs (/api/v1/prompts/{set}[/{name}...],
 // handlers_prompt.go, go-quicbaas#805) under prompts:read, prompts:history
 // and prompts:write.
+// PLUS 7 for the service plane (/api/v1/services, handlers_services.go,
+// #1687): deploy, redeploy, undeploy, start, stop, resume and restart
+// under services:deploy and services:control.
 // PLUS 5 for the fleet placement specs (/api/v1/fleet/placements[/{name}
 // [/drift]], handlers_fleet_placement.go, go-quicbaas#1681) under
 // placement:read and placement:manage.
@@ -175,7 +178,7 @@ import (
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
 // MINUS 2 for the system init-shamir routes (POST /api/v1/barrier/shamir/initialize
 // and POST /v1/barrier/shamir/initialize), removed by #1830.
-const baseRouteTableSize = 692
+const baseRouteTableSize = 699
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
