@@ -1,6 +1,7 @@
 package sdlc
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -21,28 +22,67 @@ func reviewAt(reviewer string, verdict ReviewVerdict, head string, age time.Dura
 	return ReviewRecord{Reviewer: reviewer, Verdict: verdict, HeadSHA: head, SubmittedAt: deadlineNow.Add(-age)}
 }
 
-// TestResponseDeadlines_AreConfiguration proves the deadlines are the
-// caller's: a configured value moves each verdict, and a zero field takes
-// the SPEC's default.
-func TestResponseDeadlines_AreConfiguration(t *testing.T) {
-	if got := (ResponseDeadlines{}).resolved(); got != DefaultResponseDeadlines() {
-		t.Fatalf("zero deadlines resolved to %+v, want the defaults", got)
-	}
-	want := ResponseDeadlines{Red: time.Hour, Changes: 2 * time.Hour, ChangesDefect: 24 * time.Hour}
-	if got := DefaultResponseDeadlines(); got != want {
-		t.Fatalf("defaults = %+v, want the SPEC's 1h / 2h / 24h", got)
-	}
+// specDeadlines are the SPEC's values (SF-CI-04: 1h; SF-RV-03: 2h, and a
+// defect at 24h), passed as a project's configuration.
+var specDeadlines = ResponseDeadlines{Red: time.Hour, Changes: 2 * time.Hour, ChangesDefect: 24 * time.Hour}
 
+// evaluate runs EvaluateResponseDeadlines with limits that must be valid.
+func evaluate(t *testing.T, head string, checks []CheckRecord, reviews []ReviewRecord, limits ResponseDeadlines) []ResponseDue {
+	t.Helper()
+	got, err := EvaluateResponseDeadlines(head, checks, reviews, deadlineNow, limits)
+	if err != nil {
+		t.Fatalf("EvaluateResponseDeadlines: %v", err)
+	}
+	return got
+}
+
+// TestResponseDeadlines_AreConfiguration proves the deadlines are the
+// caller's: a configured value moves each verdict.
+func TestResponseDeadlines_AreConfiguration(t *testing.T) {
 	checks := []CheckRecord{failedCheck("unit", deadlineHead, 20*time.Minute)}
 	reviews := []ReviewRecord{reviewAt("bot", VerdictRequestChanges, deadlineHead, 3*time.Hour)}
 	tight := ResponseDeadlines{Red: 10 * time.Minute, Changes: time.Hour, ChangesDefect: 2 * time.Hour}
-	got := EvaluateResponseDeadlines(deadlineHead, checks, reviews, deadlineNow, tight)
+	got := evaluate(t, deadlineHead, checks, reviews, tight)
 	if len(got) != 2 || !got[0].Overdue || !got[1].Overdue || !got[1].Defect {
 		t.Fatalf("tight deadlines = %+v, want the red head overdue and the request for changes a defect", got)
 	}
-	got = EvaluateResponseDeadlines(deadlineHead, checks, reviews, deadlineNow, ResponseDeadlines{})
+	got = evaluate(t, deadlineHead, checks, reviews, specDeadlines)
 	if len(got) != 2 || got[0].Overdue || !got[1].Overdue || got[1].Defect {
-		t.Fatalf("default deadlines = %+v, want only the request for changes overdue", got)
+		t.Fatalf("SPEC deadlines = %+v, want only the request for changes overdue", got)
+	}
+}
+
+// TestResponseDeadlines_UnconfiguredIsRefused proves there is no built-in
+// value: a zero or negative field is an InvalidInputError naming it, even
+// when nothing is due.
+func TestResponseDeadlines_UnconfiguredIsRefused(t *testing.T) {
+	cases := []struct {
+		name   string
+		limits ResponseDeadlines
+		field  string
+	}{
+		{"none", ResponseDeadlines{}, "response_deadlines.red"},
+		{"red zero", ResponseDeadlines{Changes: time.Hour, ChangesDefect: time.Hour}, "response_deadlines.red"},
+		{"changes negative", ResponseDeadlines{Red: time.Hour, Changes: -time.Hour, ChangesDefect: time.Hour}, "response_deadlines.changes"},
+		{"defect zero", ResponseDeadlines{Red: time.Hour, Changes: time.Hour}, "response_deadlines.changes_defect"},
+	}
+	checks := []CheckRecord{failedCheck("unit", deadlineHead, 20*time.Minute)}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, head := range []string{deadlineHead, ""} {
+				got, err := EvaluateResponseDeadlines(head, checks, nil, deadlineNow, tc.limits)
+				var invalid *InvalidInputError
+				if !errors.As(err, &invalid) || invalid.Field != tc.field {
+					t.Fatalf("head %q: err = %v, want InvalidInputError on %s", head, err, tc.field)
+				}
+				if got != nil {
+					t.Fatalf("head %q: got %+v with an error", head, got)
+				}
+			}
+		})
+	}
+	if err := specDeadlines.Validate(); err != nil {
+		t.Fatalf("SPEC deadlines refused: %v", err)
 	}
 }
 
@@ -103,7 +143,7 @@ func TestSF_CI_04_RedHeadDeadline(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := EvaluateResponseDeadlines(tc.head, tc.checks, nil, deadlineNow, ResponseDeadlines{})
+			got := evaluate(t, tc.head, tc.checks, nil, specDeadlines)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("EvaluateResponseDeadlines = %+v, want %+v", got, tc.want)
 			}
@@ -175,7 +215,7 @@ func TestSF_RV_03_RequestChangesDeadlines(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := EvaluateResponseDeadlines(tc.head, nil, tc.reviews, deadlineNow, ResponseDeadlines{})
+			got := evaluate(t, tc.head, nil, tc.reviews, specDeadlines)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("EvaluateResponseDeadlines = %+v, want %+v", got, tc.want)
 			}
@@ -195,7 +235,7 @@ func TestSF_RV_03_RedComesFirstAndInputsUntouched(t *testing.T) {
 	checksBefore := append([]CheckRecord(nil), checks...)
 	reviewsBefore := append([]ReviewRecord(nil), reviews...)
 
-	got := EvaluateResponseDeadlines(deadlineHead, checks, reviews, deadlineNow, ResponseDeadlines{})
+	got := evaluate(t, deadlineHead, checks, reviews, specDeadlines)
 	want := []ResponseDue{
 		{Kind: ResponseDueRed, HeadSHA: deadlineHead, Since: deadlineNow.Add(-2 * time.Hour), Overdue: true},
 		{Kind: ResponseDueChangesRequested, HeadSHA: deadlineHead, Since: deadlineNow.Add(-3 * time.Hour), Overdue: true},

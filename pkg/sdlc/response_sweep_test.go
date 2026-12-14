@@ -57,7 +57,7 @@ func changesRequested(id int64, reviewer, sha string, age time.Duration) ForgeRe
 
 func runResponseStep(t *testing.T, forge *fakeForge, binding *ProjectBinding) []PullResponseDue {
 	t.Helper()
-	got, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow, ResponseDeadlines{})
+	got, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow, specDeadlines)
 	if err != nil {
 		t.Fatalf("ResponseDeadlineStep: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestResponseDeadlineStep_ForgeFailuresAreTypedAndNameTheCall(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			forge, binding := newResponseRig()
 			tc.arrange(forge)
-			_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow, ResponseDeadlines{})
+			_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow, specDeadlines)
 			var sweepErr *ReviewSweepError
 			if !errors.As(err, &sweepErr) {
 				t.Fatalf("want a ReviewSweepError, got %v", err)
@@ -247,11 +247,11 @@ func TestResponseDeadlineStep_RefusesAMissingForgeOrBinding(t *testing.T) {
 	forge, binding := newResponseRig()
 	for name, call := range map[string]func() error{
 		"nil forge": func() error {
-			_, err := ResponseDeadlineStep(context.Background(), testTenant, nil, binding, responseNow, ResponseDeadlines{})
+			_, err := ResponseDeadlineStep(context.Background(), testTenant, nil, binding, responseNow, specDeadlines)
 			return err
 		},
 		"nil binding": func() error {
-			_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, nil, responseNow, ResponseDeadlines{})
+			_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, nil, responseNow, specDeadlines)
 			return err
 		},
 	} {
@@ -264,11 +264,24 @@ func TestResponseDeadlineStep_RefusesAMissingForgeOrBinding(t *testing.T) {
 	}
 }
 
+// TestResponseDeadlineStep_RefusesUnconfiguredDeadlines proves a project
+// without configured deadlines is refused before any forge call: a listing
+// that would fail is never reached.
+func TestResponseDeadlineStep_RefusesUnconfiguredDeadlines(t *testing.T) {
+	forge, binding := newResponseRig()
+	forge.listOpenPRsErr = errors.New("the forge was called")
+	_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow, ResponseDeadlines{Red: time.Hour, Changes: time.Hour})
+	var invalid *InvalidInputError
+	if !errors.As(err, &invalid) || invalid.Field != "response_deadlines.changes_defect" {
+		t.Fatalf("want an InvalidInputError on response_deadlines.changes_defect, got %v", err)
+	}
+}
+
 func TestResponseDeadlineStep_ACancelledContextStops(t *testing.T) {
 	forge, binding := newResponseRig()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := ResponseDeadlineStep(ctx, testTenant, forge, binding, responseNow, ResponseDeadlines{}); !errors.Is(err, context.Canceled) {
+	if _, err := ResponseDeadlineStep(ctx, testTenant, forge, binding, responseNow, specDeadlines); !errors.Is(err, context.Canceled) {
 		t.Fatalf("want context.Canceled, got %v", err)
 	}
 }
