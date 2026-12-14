@@ -51,21 +51,17 @@ their version.
 quicbaas dek rotate tenants/acme/records
 ```
 
-Rotation creates a new version. Existing records stay on the old one until you
-re-encrypt. Rotation alone therefore improves nothing about already-written
-data; it limits the exposure of *future* writes.
+Rotation creates a new version. Existing records stay on the old one. Rotation
+alone therefore improves nothing about already-written data; it limits the
+exposure of *future* writes.
 
-### Re-encrypt existing data onto the new version
+### Re-encryption is not implemented
 
-```bash
-quicbaas dek reencrypt tenants/acme/records
-quicbaas dek reencrypt-progress tenants/acme/records
-```
-
-This is **asynchronous**. `reencrypt` returns when the operation is accepted,
-not when it is done. Poll `reencrypt-progress` until it reports completion
-before you consider the old version retired — and certainly before you delete
-anything.
+`quicbaas dek reencrypt` is refused with not-implemented: the server validates
+the flags and the tenant, then rewrites nothing. Because rotation leaves old
+records on the old version, do not retire or delete that version while records
+still use it. To move a tenant keyring ciphertext to the current version, use
+`quicbaas dek tenant rewrap`.
 
 ### Engage the safety interlock
 
@@ -104,8 +100,9 @@ deliberate, audited step.
 ### Retire a DEK
 
 ```bash
-# 1. Rotate, re-encrypt, and confirm completion first.
-quicbaas dek reencrypt-progress tenants/acme/records
+# 1. Rotate, and confirm no data is still under the old version
+#    (re-encryption is not implemented).
+quicbaas dek rotate tenants/acme/records
 
 # 2. Then, if the key is genuinely unused:
 quicbaas dek clear-safety tenants/acme/records
@@ -170,8 +167,8 @@ quicbaas dek tenant retire --version 1
 |---|---|
 | Every DEK command fails | The barrier is sealed. `quicbaas barrier status`. |
 | Encryption refused with an AEAD limit error | The path-addressed DEK reached its safety bound. That is a different error from a permission denial — rotate the DEK, do not go looking for a missing grant. |
-| Re-encryption "finished" but records are still on the old version | `reencrypt` returned acceptance, not completion. Poll `reencrypt-progress`. |
-| Rotating did not protect old data | Correct. Rotation affects new writes; re-encryption moves old ones. |
+| `reencrypt` fails with not-implemented | Expected. Re-encryption of existing data is not implemented; nothing was rewritten. |
+| Rotating did not protect old data | Correct. Rotation affects new writes only; old records stay on the old version. |
 | Records unreadable after a delete | They were still encrypted under the deleted key. There is no recovery. |
 | `set-default` did not change anything visible | It affects writes that name no DEK. Existing records are unaffected. |
 

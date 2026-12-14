@@ -1226,8 +1226,8 @@ type is needed.
 | `SetDefaultDEK(ctx, path string) (*SetDefaultDEKResponse, error)` | Marks a DEK as the default for its path level |
 | `SetDEKSafety(ctx, *SetDEKSafetyRequest) error` | Sets a DEK's AEAD safety limits |
 | `ClearDEKSafety(ctx, path string) error` | Removes a DEK's custom AEAD safety limits |
-| `StartReencryption(ctx, *StartReencryptionRequest) (*StartReencryptionResponse, error)` | Starts background re-encryption to a new DEK version |
-| `GetReencryptionProgress(ctx, *GetReencryptionProgressRequest) (*ReencryptionProgressResponse, error)` | Returns re-encryption progress (`ReencryptionProgress`) |
+| `StartReencryption(ctx, *StartReencryptionRequest) (*StartReencryptionResponse, error)` | Returns a not-implemented error after validating the request; nothing is re-encrypted |
+| `GetReencryptionProgress(ctx, *GetReencryptionProgressRequest) (*ReencryptionProgressResponse, error)` | Reports the idle re-encryption state (`ReencryptionProgress`); no operation runs |
 
 **Example:**
 
