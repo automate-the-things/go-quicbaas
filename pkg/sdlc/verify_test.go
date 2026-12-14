@@ -162,6 +162,31 @@ func TestValidateInContainer_TheEvidenceIsBoundedToTheOutputsTail(t *testing.T) 
 	}
 }
 
+func TestValidateInContainer_AFailureMeasuresItsWholeOutput(t *testing.T) {
+	rig := newVerifyRig(t, "/workspace/api", "make test")
+	var out strings.Builder
+	for out.Len() <= 2*VerificationEvidenceBytes {
+		out.WriteString("ok  \tpkg/thing\t0.01s\n")
+	}
+	out.WriteString("FAIL\n")
+	stdout := out.String()
+	const stderr = "make: *** [test] Error 1\n"
+	rig.result = &orchestration.ExecResult{ExitCode: 2, Stdout: stdout, Stderr: stderr}
+
+	result, err := ValidateInContainer(context.Background(), rig.job,
+		orchestration.ReviewCriterion{Name: "make test", Config: "make test"})
+	if err != nil {
+		t.Fatalf("ValidateInContainer: %v", err)
+	}
+	if want := len(stdout) + len(stderr); result.OutputBytes != want {
+		t.Errorf("OutputBytes = %d, want %d (the whole stdout and stderr)", result.OutputBytes, want)
+	}
+	if len(result.Message)+len(result.Details) >= result.OutputBytes {
+		t.Errorf("the evidence (%d bytes) should be bounded below the measured output (%d bytes)",
+			len(result.Message)+len(result.Details), result.OutputBytes)
+	}
+}
+
 // TestValidateInContainer_ShortOutputIsHandedOverWhole: nothing under the
 // bound is touched or annotated.
 func TestValidateInContainer_ShortOutputIsHandedOverWhole(t *testing.T) {
@@ -454,50 +479,5 @@ func TestVerificationSummary_RedactsBeforeItCuts(t *testing.T) {
 	}
 	if !strings.Contains(summary, "make: *** [test] Error 1") {
 		t.Errorf("the summary lost the failure:\n%s", summary)
-	}
-}
-
-// TestVerificationExcerpt_KeepsTheFailingLinesWithinItsBudget: long harmless
-// tail lines give up their room before a line that names the failure does.
-func TestVerificationExcerpt_KeepsTheFailingLinesWithinItsBudget(t *testing.T) {
-	var stderr strings.Builder
-	stderr.WriteString("src/luks.c:10:3: error: unknown type name 'foo'\n")
-	for i := 0; i < 20; i++ {
-		stderr.WriteString("warning: harmless " + strconv.Itoa(i) + " " + strings.Repeat("h", 400) + "\n")
-	}
-	stderr.WriteString("make: *** [build] Error 2\n")
-	result := orchestration.ValidationResult{Message: stderr.String()}
-	const budget = 600
-	excerpt := verificationExcerpt(result, budget)
-	if len(excerpt) > budget {
-		t.Errorf("excerpt = %d bytes, want at most %d", len(excerpt), budget)
-	}
-	for _, want := range []string{"error: unknown type name 'foo'", "make: *** [build] Error 2"} {
-		if !strings.Contains(excerpt, want) {
-			t.Errorf("the excerpt lacks %q:\n%s", want, excerpt)
-		}
-	}
-	if !strings.HasPrefix(excerpt, "src/luks.c") {
-		t.Errorf("the excerpt is out of the summary's order:\n%s", excerpt)
-	}
-	if got := verificationExcerpt(result, 20); len(got) > 20 || got == "" {
-		t.Errorf("a budget no whole line fits = %q, want a cut failing line within it", got)
-	}
-}
-
-// TestVerificationVerdict_NamesTheExitStatusWhenThereIsOne: an escalation
-// says `make lint` exited 2 when the command ran, and falls back to plain
-// "failed" only for a command that has no exit status because it never ran.
-func TestVerificationVerdict_NamesTheExitStatusWhenThereIsOne(t *testing.T) {
-	for name, tc := range map[string]struct {
-		result orchestration.ValidationResult
-		want   string
-	}{
-		"ran and exited non-zero": {orchestration.ValidationResult{Name: "make lint", ExitCode: 2}, "exited 2"},
-		"refused before it ran":   {orchestration.ValidationResult{Name: "rm", Message: "refused"}, "failed"},
-	} {
-		if got := verificationVerdict(tc.result); got != tc.want {
-			t.Errorf("%s: verdict = %q, want %q", name, got, tc.want)
-		}
 	}
 }

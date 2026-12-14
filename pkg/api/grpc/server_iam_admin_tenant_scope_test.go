@@ -40,6 +40,11 @@ func TestIAMServer_AdminTenantScope(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	}
+	notFound := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		assert.Equal(t, codes.NotFound, status.Code(err))
+	}
 
 	t.Run("create naming another tenant or system scope is refused", func(t *testing.T) {
 		for _, tenants := range [][]string{{"t2"}, {"t1", "t2"}, nil} {
@@ -74,22 +79,22 @@ func TestIAMServer_AdminTenantScope(t *testing.T) {
 		assert.Equal(t, "other", resp.Id)
 	})
 
-	t.Run("get of another tenant's or a system assignment is refused", func(t *testing.T) {
+	t.Run("get of another tenant's or a system assignment answers not found", func(t *testing.T) {
 		for _, a := range []*iam.AdminAssignment{other, system} {
 			srv, svc := newTestIAMServer(t)
 			svc.On("GetAdminAssignment", mock.Anything, a.ID).Return(a, nil)
 			_, err := srv.GetAdminAssignment(callerContext("t1"), &iampb.GetAdminAssignmentRequest{Id: a.ID})
-			denied(t, err)
+			notFound(t, err)
 		}
 	})
 
-	t.Run("update and delete of another tenant's assignment are refused", func(t *testing.T) {
+	t.Run("update and delete of another tenant's assignment answer not found", func(t *testing.T) {
 		srv, svc := newTestIAMServer(t)
 		svc.On("GetAdminAssignment", mock.Anything, "other").Return(other, nil)
 		_, err := srv.UpdateAdminAssignment(callerContext("t1"), &iampb.UpdateAdminAssignmentRequest{Id: "other", Active: true})
-		denied(t, err)
+		notFound(t, err)
 		_, err = srv.DeleteAdminAssignment(callerContext("t1"), &iampb.DeleteAdminAssignmentRequest{Id: "other"})
-		denied(t, err)
+		notFound(t, err)
 		svc.AssertNotCalled(t, "UpdateAdminAssignment", mock.Anything, mock.Anything, mock.Anything)
 		svc.AssertNotCalled(t, "DeleteAdminAssignment", mock.Anything, mock.Anything)
 	})
@@ -143,7 +148,8 @@ func TestIAMServer_AdminTenantScope(t *testing.T) {
 }
 
 // TestIAMServiceAdapter_EndImpersonationTenantScope pins that a tenant caller
-// cannot end an impersonation session of another tenant (#2745).
+// cannot end an impersonation session of another tenant, which answers not
+// found (#2745).
 func TestIAMServiceAdapter_EndImpersonationTenantScope(t *testing.T) {
 	ended := 0
 	sessions := &adapter91MockImpersonationStorage{
@@ -164,7 +170,7 @@ func TestIAMServiceAdapter_EndImpersonationTenantScope(t *testing.T) {
 
 	err = adapter.EndImpersonation(callerContext("t1"), "s2")
 	require.Error(t, err)
-	assert.Equal(t, codes.PermissionDenied, status.Code(convertIAMError(err)))
+	assert.Equal(t, codes.NotFound, status.Code(convertIAMError(err)))
 	assert.Zero(t, ended)
 
 	require.NoError(t, adapter.EndImpersonation(callerContext("t2"), "s2"))

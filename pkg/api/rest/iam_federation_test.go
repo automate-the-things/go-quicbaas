@@ -44,6 +44,7 @@ type mockFederationManager struct {
 	beginLoginErr       error
 	handleCallbackErr   error
 	linkAccountErr      error
+	linkAccountToken    string
 	unlinkAccountErr    error
 	getUserLinksErr     error
 	beginLoginRedirect  *iam.LoginRedirect
@@ -186,6 +187,7 @@ func (m *mockFederationManager) HandleCallback(ctx context.Context, stateToken, 
 }
 
 func (m *mockFederationManager) LinkAccount(ctx context.Context, userID uint64, tenantID, providerID, externalToken string) error {
+	m.linkAccountToken = externalToken
 	if m.linkAccountErr != nil {
 		return m.linkAccountErr
 	}
@@ -1243,6 +1245,7 @@ func TestUnlinkAccount_Success(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -1298,6 +1301,7 @@ func TestUnlinkAccount_MissingProviderID(t *testing.T) {
 	rctx.URLParams.Add("tenant_id", "tenant123")
 	rctx.URLParams.Add("user_id", "10123")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -1808,6 +1812,7 @@ func TestUnlinkAccount_ServiceError(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -2478,6 +2483,7 @@ func TestUnlinkAccount_FederationManagerError(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -2673,6 +2679,7 @@ func TestUnlinkAccount_FederationManagerNotAvailable(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)

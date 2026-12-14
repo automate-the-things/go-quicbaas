@@ -17,6 +17,7 @@ import (
 	"context"
 	stderrors "errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -56,6 +57,9 @@ type IAMServer struct {
 	// a deletion request and its cancellation are recorded under. Nil
 	// refuses those calls.
 	callers service.CallerAccountResolver
+	// argumentAuthz resolves go-qrdb's authorizer for the permissions a user
+	// write's own arguments demand (SetArgumentAuthorizer).
+	argumentAuthz func() qrdbsdk.Authorizer
 }
 
 // IAMService defines the interface for IAM operations.
@@ -274,6 +278,105 @@ func (s *IAMServer) callerAccountID(ctx context.Context) (uint64, error) {
 	return userID, nil
 }
 
+// SetArgumentAuthorizer installs go-qrdb's authorizer, resolved per call
+// because the node builds it after the server, to decide the permissions a
+// user write's own arguments demand (roles, attributes, lifecycle). Without
+// one those writes are refused.
+func (s *IAMServer) SetArgumentAuthorizer(resolve func() qrdbsdk.Authorizer) {
+	s.argumentAuthz = resolve
+}
+
+// authorizeArguments asks go-qrdb's authorizer, in tenantID, for every
+// permission req's own arguments demand on top of fullMethod's descriptor
+// permission (grpcArgumentPermissionsFor). It lives in the handler so every
+// listener that serves this IAMServer enforces it, including the unified
+// module, which checks only the descriptor permission. It fails closed: a
+// request the table cannot read, a caller with no identity, and a missing
+// authorizer are each refused. The identity is go-qrdb's on the unified path
+// and, on the legacy path, the token-validated subject the interceptor bound.
+//
+// The token and the PDP must both allow (docs/authorization/architecture.md:31).
+// On the legacy path authorizeGRPCArguments already held each permission to
+// the token's scp. On the unified path nothing did, so each permission is
+// checked here against the identity's verified scope, with the validator's
+// wildcard rules, before the authorizer is asked. The scope is read from this
+// identity, before the authorizer's own copy drops it.
+//
+// The scope ceiling binds an identity a quicbaas token authenticated (marked
+// by auth.MarkTokenSubject) or one carrying token scopes; a token identity
+// with an empty scope list is refused. A go-qrdb certificate identity carries
+// no scope list, and the authorizer alone decides it.
+//
+// On the unified path the method's own permission (users:create,
+// users:update) is asked here too, first, under the same scope ceiling and
+// through the same authorizer. go-qrdb's descriptor check counts the scopes
+// granted at token issuance as grants, while the authorizer decides on the
+// user's current stored roles, so a grant revoked since issuance no longer
+// authorizes even a profile-only write. On the legacy path the interceptor
+// has already passed the method permission, and a request with no argument
+// permissions asks nothing more.
+func (s *IAMServer) authorizeArguments(ctx context.Context, fullMethod, tenantID string, req interface{}) error {
+	perms, err := grpcArgumentPermissionsFor(fullMethod, req)
+	if err != nil {
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity != nil {
+		resource, action, ok := grpcResourceAndAction(fullMethod)
+		if !ok {
+			return status.Error(codes.PermissionDenied, "permission denied")
+		}
+		perms = append([]string{resource + ":" + action}, perms...)
+	}
+	return s.authorizeStoredPermissions(ctx, identity, tenantID, perms)
+}
+
+// authorizeStoredPermissions asks go-qrdb's authorizer, in tenantID, for
+// each of perms on the caller's current stored grants, so a grant revoked
+// since the token was issued no longer authorizes. identity is go-qrdb's on
+// the unified path (held to its token scope first, as authorizeArguments
+// describes) and nil on the legacy path, where the token-validated subject
+// the interceptor bound is asked. It fails closed: a caller with no identity
+// and a missing authorizer are refused.
+func (s *IAMServer) authorizeStoredPermissions(ctx context.Context, identity *qrdbsdk.Identity, tenantID string, perms []string) error {
+	if len(perms) == 0 {
+		return nil
+	}
+	if identity != nil && (auth.IsTokenSubject(identity) || len(identity.ScopePermissions) > 0) {
+		scope := &platformtoken.AuthorizedContext{Scopes: identity.ScopePermissions}
+		for _, perm := range perms {
+			if !scope.HasScope(perm) {
+				return status.Error(codes.PermissionDenied, "permission denied")
+			}
+		}
+	}
+	if identity == nil {
+		subj, ok := auth.SubjectFromContext(ctx)
+		if !ok || !subj.Authenticated {
+			return status.Error(codes.Unauthenticated, "authentication required")
+		}
+		identity = &qrdbsdk.Identity{Subject: subj.ID, TenantID: subj.TenantID, Roles: subj.Roles}
+	}
+	var authz qrdbsdk.Authorizer
+	if s.argumentAuthz != nil {
+		authz = s.argumentAuthz()
+	}
+	if authz == nil {
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	tctx := qrdbsdk.ContextWithTenant(ctx, tenantID)
+	for _, perm := range perms {
+		resource, action, ok := strings.Cut(perm, ":")
+		if !ok {
+			return status.Error(codes.PermissionDenied, "permission denied")
+		}
+		if err := authz.Authorize(tctx, identity, resource, action); err != nil {
+			return rbacGRPCStatus(err)
+		}
+	}
+	return nil
+}
+
 // =============================================================================
 // Tenant Operations
 // =============================================================================
@@ -471,6 +574,9 @@ func (s *IAMServer) CreateUser(ctx context.Context, req *iampb.CreateUserRequest
 	if err := requireCallerTenant(ctx, "grpc.IAM", req.TenantId); err != nil {
 		return nil, err
 	}
+	if err := s.authorizeArguments(ctx, iampb.IAMService_CreateUser_FullMethodName, req.TenantId, req); err != nil {
+		return nil, err
+	}
 	if req.Email == "" {
 		return nil, status.Error(codes.InvalidArgument, "email is required")
 	}
@@ -573,6 +679,9 @@ func (s *IAMServer) UpdateUser(ctx context.Context, req *iampb.UpdateUserRequest
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
 	if err := requireCallerTenant(ctx, "grpc.IAM", req.TenantId); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeArguments(ctx, iampb.IAMService_UpdateUser_FullMethodName, req.TenantId, req); err != nil {
 		return nil, err
 	}
 	if req.UserId == "" {
@@ -2099,9 +2208,10 @@ func (s *IAMServer) GenerateExport(ctx context.Context, req *iampb.GenerateExpor
 
 // RequestDeletion creates a new data deletion request.
 //
-// grace_period_days passes through to the GDPR manager, which applies the
-// default to a zero or negative value and refuses one above
-// iam.MaxGracePeriodDays (InvalidArgument). requested_by must still be a
+// A negative grace_period_days is refused (InvalidArgument); an omitted or
+// zero value is handed to the GDPR manager as 0 and takes the manager's
+// configured default grace period, and the GDPR manager refuses
+// one above iam.MaxGracePeriodDays (InvalidArgument). requested_by must still be a
 // user id, but the request is always recorded as made by the authenticated
 // caller's own account.
 func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDeletionRequest) (*iampb.DataDeletionRequest, error) {
@@ -2135,18 +2245,26 @@ func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDelet
 	if err != nil {
 		return nil, err
 	}
-	// A grace period of zero makes the manager erase the user's data at once,
-	// which is ProcessDeletion's work and not this verb's. proto3 cannot tell
-	// an omitted grace_period_days from an explicit 0, so both take the
-	// default grace period, as an omitted field does over MCP; a negative
-	// value is refused.
+	// Erasing another user's account takes tenants:delete. The GDPR manager
+	// decides it itself, with the decider the authorization interceptor
+	// bound; the handler refuses early with the same decider. That decider
+	// authorizes the caller's token, which requireCallerTenant above has
+	// bound to req.TenantId, so the grant is decided in the request's tenant
+	// as over REST and MCP.
+	if requestedBy != userID {
+		if err := requireCallerGrant(ctx, "tenants", "delete"); err != nil {
+			return nil, err
+		}
+	}
+	// proto3 cannot tell an omitted grace_period_days from an explicit 0, so
+	// both are handed to the GDPR manager as 0, and the manager applies its
+	// configured default grace period, as it does over REST and MCP; a
+	// request never schedules the erasure to run at once. A negative value
+	// is refused.
 	if req.GracePeriodDays < 0 {
 		return nil, status.Error(codes.InvalidArgument, "grace_period_days must not be negative")
 	}
 	gracePeriodDays := int(req.GracePeriodDays)
-	if gracePeriodDays == 0 {
-		gracePeriodDays = iam.DefaultGracePeriodDays
-	}
 	deletionReq, err := s.iamService.RequestDeletion(
 		ctx,
 		req.TenantId,

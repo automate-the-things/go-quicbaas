@@ -444,25 +444,11 @@ func (r *ToolRegistry) executeIAMAdminAssignmentCreate(ctx context.Context, args
 		return nil, err
 	}
 
-	assignment, err := adminMgr.CreateAssignment(ctx, opts)
+	assignment, err := adminMgr.CreateAssignmentForCaller(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
 	return marshalResult(assignment)
-}
-
-// authorizedAdminAssignment loads an admin assignment and refuses it unless
-// it lies wholly in the caller's tenant; a system caller reaches every
-// assignment (#2745).
-func authorizedAdminAssignment(ctx context.Context, adminMgr *iam.AdminManager, op, id string) (*iam.AdminAssignment, error) {
-	assignment, err := adminMgr.GetAssignment(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if err := iam.AuthorizeAdminAssignment(ctx, op, assignment); err != nil {
-		return nil, err
-	}
-	return assignment, nil
 }
 
 func (r *ToolRegistry) executeIAMAdminAssignmentGet(ctx context.Context, args map[string]interface{}) (interface{}, error) {
@@ -471,7 +457,7 @@ func (r *ToolRegistry) executeIAMAdminAssignmentGet(ctx context.Context, args ma
 		return nil, err
 	}
 
-	assignment, err := authorizedAdminAssignment(ctx, adminMgr, "mcp.IAM.AdminAssignmentGet", getString(args, "assignment_id"))
+	assignment, err := adminMgr.GetAssignmentForCaller(ctx, getString(args, "assignment_id"))
 	if err != nil {
 		return nil, err
 	}
@@ -570,16 +556,7 @@ func (r *ToolRegistry) executeIAMAdminAssignmentUpdate(ctx context.Context, args
 		opts.Metadata = meta
 	}
 
-	if _, err := authorizedAdminAssignment(ctx, adminMgr, "mcp.IAM.AdminAssignmentUpdate", assignmentID); err != nil {
-		return nil, err
-	}
-	if opts.TenantIDs != nil {
-		if err := iam.AuthorizeAdminAssignmentTenants(ctx, "mcp.IAM.AdminAssignmentUpdate", opts.TenantIDs); err != nil {
-			return nil, err
-		}
-	}
-
-	assignment, err := adminMgr.UpdateAssignment(ctx, assignmentID, opts)
+	assignment, err := adminMgr.UpdateAssignmentForCaller(ctx, assignmentID, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -592,12 +569,7 @@ func (r *ToolRegistry) executeIAMAdminAssignmentDelete(ctx context.Context, args
 		return nil, err
 	}
 
-	assignmentID := getString(args, "assignment_id")
-	if _, err := authorizedAdminAssignment(ctx, adminMgr, "mcp.IAM.AdminAssignmentDelete", assignmentID); err != nil {
-		return nil, err
-	}
-
-	err = adminMgr.DeleteAssignment(ctx, assignmentID)
+	err = adminMgr.DeleteAssignmentForCaller(ctx, getString(args, "assignment_id"))
 	if err != nil {
 		return nil, err
 	}
@@ -644,7 +616,7 @@ func (r *ToolRegistry) executeIAMAdminAssignmentList(ctx context.Context, args m
 		return nil, err
 	}
 
-	assignments, err := adminMgr.ListAssignments(ctx, opts)
+	assignments, err := adminMgr.ListAssignmentsForCaller(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
