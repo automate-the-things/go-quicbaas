@@ -111,6 +111,46 @@ func TestPutObjectStream_RefusesAChecksumMismatch(t *testing.T) {
 	require.Error(t, err, "a refused stream left an object")
 }
 
+// TestPutObjectStream_VerifyGuardsTheKey checks that Verify runs once the
+// whole body is read and that a body it refuses never becomes visible
+// under the key: the object stored there before is still served.
+func TestPutObjectStream_VerifyGuardsTheKey(t *testing.T) {
+	svc, _, _, _ := createObjstoreTestService(t)
+	ctx := tenantctx.WithSystem(context.Background())
+	stored := []byte("the verified bytes")
+	_, err := svc.PutObject(ctx, &PutObjectRequest{Key: "test:guarded", Value: stored})
+	require.NoError(t, err)
+
+	errRefused := errors.New("refused by verify")
+	forged := []byte("bytes that fail verify")
+	body := &trickleReader{data: forged, step: 5}
+	_, err = svc.(PutObjectStreamer).PutObjectStream(ctx, &PutObjectStreamRequest{
+		PutObjectRequest: PutObjectRequest{Key: "test:guarded"},
+		Body:             body,
+		Size:             int64(len(forged)),
+		Verify: func() error {
+			assert.Empty(t, body.data, "verify ran before the body was read in full")
+			return errRefused
+		},
+	})
+	require.ErrorIs(t, err, errRefused)
+	got, err := svc.GetObject(ctx, &GetObjectRequest{Key: "test:guarded"})
+	require.NoError(t, err)
+	assert.Equal(t, stored, got.Value, "a refused stream replaced the stored object")
+
+	verified := []byte("bytes that pass verify")
+	_, err = svc.(PutObjectStreamer).PutObjectStream(ctx, &PutObjectStreamRequest{
+		PutObjectRequest: PutObjectRequest{Key: "test:guarded"},
+		Body:             bytes.NewReader(verified),
+		Size:             int64(len(verified)),
+		Verify:           func() error { return nil },
+	})
+	require.NoError(t, err)
+	got, err = svc.GetObject(ctx, &GetObjectRequest{Key: "test:guarded"})
+	require.NoError(t, err)
+	assert.Equal(t, verified, got.Value)
+}
+
 func TestPutObjectStreamRequest_Validate(t *testing.T) {
 	body := bytes.NewReader([]byte("x"))
 	for name, req := range map[string]*PutObjectStreamRequest{

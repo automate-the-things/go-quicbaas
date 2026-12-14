@@ -101,6 +101,12 @@ type PutObjectStreamRequest struct {
 
 	// Size is the object's length in bytes.
 	Size int64
+
+	// Verify, when set, is called once Body has yielded all Size bytes
+	// and before the object is catalogued; an error it returns refuses
+	// the object, which is then never visible under Key. A caller that
+	// hashes Body as it is read checks a digest other than SHA-256 here.
+	Verify func() error
 }
 
 // Validate checks a streamed put: a key, a body and a positive size (the

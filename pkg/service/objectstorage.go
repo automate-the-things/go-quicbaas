@@ -277,7 +277,7 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		}
 		return nil, err
 	}
-	return s.putObject(ctx, req, nil, int64(len(req.Value)))
+	return s.putObject(ctx, req, nil, int64(len(req.Value)), nil)
 }
 
 // PutObjectStream stores the object req describes with its bytes read
@@ -301,13 +301,13 @@ func (s *objectStorageService) PutObjectStream(ctx context.Context, req *PutObje
 	}
 	put := req.PutObjectRequest
 	put.Value = nil
-	return s.putObject(ctx, &put, req.Body, req.Size)
+	return s.putObject(ctx, &put, req.Body, req.Size, req.Verify)
 }
 
 // putObject is PutObject and PutObjectStream after validation. body is
 // nil for PutObject, whose bytes are req.Value; otherwise the object is
-// size bytes read from body.
-func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequest, body io.Reader, size int64) (*PutObjectResponse, error) {
+// size bytes read from body, refused when verify (if set) fails.
+func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequest, body io.Reader, size int64, verify func() error) (*PutObjectResponse, error) {
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.PutObject", req.TenantID)
 	if err != nil {
 		return nil, err
@@ -332,7 +332,7 @@ func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequ
 	// the lock.
 	var streamed *streamedWrite
 	if body != nil {
-		w, err := s.writeStream(ctx, req, catalogKey, body, size)
+		w, err := s.writeStream(ctx, req, catalogKey, body, size, verify)
 		if err != nil {
 			return nil, err
 		}
@@ -582,10 +582,10 @@ type streamedWrite struct {
 
 // writeStream writes size bytes of body to a new object ref of the
 // backend req selects, hashing them as they pass. A body that is not size
-// bytes long, or whose SHA-256 is not req.Checksum when that is set, is
-// deleted and refused. No lock of this service is held while body is
-// read.
-func (s *objectStorageService) writeStream(ctx context.Context, req *PutObjectRequest, catalogKey string, body io.Reader, size int64) (*streamedWrite, error) {
+// bytes long, whose SHA-256 is not req.Checksum when that is set, or that
+// verify (when set) refuses once the body is read, is deleted and
+// refused. No lock of this service is held while body is read.
+func (s *objectStorageService) writeStream(ctx context.Context, req *PutObjectRequest, catalogKey string, body io.Reader, size int64, verify func() error) (*streamedWrite, error) {
 	s.mu.RLock()
 	target, err := s.resolvePutTarget(ctx, req, size)
 	s.mu.RUnlock()
@@ -616,6 +616,8 @@ func (s *objectStorageService) writeStream(ctx context.Context, req *PutObjectRe
 		}
 	case req.Checksum != nil && !bytes.Equal(w.checksum[:], req.Checksum):
 		refuse = api.NewChecksumMismatchError("objectstorage.PutObject")
+	case verify != nil:
+		refuse = verify()
 	}
 	if refuse != nil {
 		s.discardBackendObject(ctx, target.backend, objectRef, "failed to clean up refused streamed object")

@@ -243,15 +243,18 @@ func (s *QuicBaaSStorage) StoreBlob(ctx context.Context, digest string, content 
 }
 
 // objectStreamer is the optional QuicBaaSStorageClient capability that
-// stores a value from a reader without holding it in memory.
+// stores a value from a reader without holding it in memory. verify is
+// called once r is read in full, before the value becomes visible under
+// key; an error it returns refuses the value.
 type objectStreamer interface {
-	PutStream(ctx context.Context, entityType, key string, r io.Reader, size int64) error
+	PutStream(ctx context.Context, entityType, key string, r io.Reader, size int64, verify func() error) error
 }
 
 // StoreBlobStream stores the size bytes read from r as the blob digest
-// names. The bytes are hashed as they stream; content that does not hash
-// to digest is deleted and refused. A blob already stored is not
-// rewritten: its digest names the same bytes.
+// names. The bytes are hashed as they stream and are made visible under
+// the blob's key only once they hash to digest: content that does not is
+// refused and never replaces or shadows the stored blob. A blob already
+// stored is not rewritten: its digest names the same bytes.
 func (s *QuicBaaSStorage) StoreBlobStream(ctx context.Context, digest string, r io.Reader, size int64) error {
 	if ctx == nil {
 		return NilContextError{Operation: "StoreBlobStream"}
@@ -287,15 +290,19 @@ func (s *QuicBaaSStorage) StoreBlobStream(ctx context.Context, digest string, r 
 	if err != nil {
 		return err
 	}
-	key := s.blobKey(digest)
-	if err := streamer.PutStream(ctx, entityTypeBlob, key, io.TeeReader(r, h), size); err != nil {
-		return ErrStorageError{Operation: "store_blob", Key: digest, Cause: err}
-	}
-	if actual := algorithm + ":" + hex.EncodeToString(h.Sum(nil)); actual != digest {
-		if err := s.client.Delete(ctx, entityTypeBlob, key); err != nil {
-			return ErrStorageError{Operation: "delete_blob", Key: digest, Cause: err}
+	var mismatch *DigestMismatchError
+	verify := func() error {
+		if actual := algorithm + ":" + hex.EncodeToString(h.Sum(nil)); actual != digest {
+			mismatch = &DigestMismatchError{Expected: digest, Actual: actual}
+			return *mismatch
 		}
-		return DigestMismatchError{Expected: digest, Actual: actual}
+		return nil
+	}
+	if err := streamer.PutStream(ctx, entityTypeBlob, s.blobKey(digest), io.TeeReader(r, h), size, verify); err != nil {
+		if mismatch != nil {
+			return *mismatch
+		}
+		return ErrStorageError{Operation: "store_blob", Key: digest, Cause: err}
 	}
 	return s.putBlobSize(ctx, digest, size)
 }

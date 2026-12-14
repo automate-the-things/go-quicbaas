@@ -48,6 +48,33 @@ func TestStoreBlobStream_VerifiesTheDigest(t *testing.T) {
 	require.Equal(t, int64(len(content)), size)
 }
 
+// TestStoreBlobStream_MismatchNeverTouchesTheBlobKey checks that bytes
+// streamed under a digest they do not hash to are refused before they are
+// visible under the blob's content-addressed key: a blob already stored
+// there (one written before size records existed, so the stream is not
+// skipped) is still served, for SHA-256 and SHA-512 digests alike.
+func TestStoreBlobStream_MismatchNeverTouchesTheBlobKey(t *testing.T) {
+	for _, algorithm := range []string{"sha256", "sha512"} {
+		t.Run(algorithm, func(t *testing.T) {
+			reg, _ := newObjectStoreRegistry(t)
+			ctx := context.Background()
+			content := bytes.Repeat([]byte("stored blob "), 50)
+			digest := mustDigest(t, algorithm, content)
+			require.NoError(t, reg.storage.client.Put(ctx, entityTypeBlob, reg.storage.blobKey(digest), content, 0))
+
+			forged := bytes.Repeat([]byte("forged blob "), 50)
+			err := reg.storage.StoreBlobStream(ctx, digest, bytes.NewReader(forged), int64(len(forged)))
+			var mismatch DigestMismatchError
+			require.True(t, errors.As(err, &mismatch), "%v", err)
+			require.Equal(t, digest, mismatch.Expected)
+
+			got, err := reg.storage.GetBlob(ctx, digest)
+			require.NoError(t, err, "a refused stream removed the stored blob")
+			require.Equal(t, content, got)
+		})
+	}
+}
+
 // TestRegistry_CommitUploadStreamsStagedParts checks that the parts staged
 // for an upload are streamed, in order, into the blob and linked to the
 // repository, and that discarding the upload deletes them.
