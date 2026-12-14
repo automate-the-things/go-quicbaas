@@ -276,6 +276,25 @@ func TestHandleRestoreBackup(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
 
+	t.Run("invalid backup ID answers 400", func(t *testing.T) {
+		server, mockService, cleanup := setupMockServer(t)
+		defer cleanup()
+
+		mockService.On("RestoreBackup", mock.Anything, mock.Anything).Return(nil,
+			errors.New(errors.ErrInvalidInput, "backup", "invalid backup ID")).Once()
+
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("id", "backup-001")
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/backups/backup-001/restore", strings.NewReader(`{}`))
+		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		w := httptest.NewRecorder()
+
+		server.HandleRestoreBackup(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+	})
+
 	t.Run("restore with target shards", func(t *testing.T) {
 		server, mockService, cleanup := setupMockServer(t)
 		defer cleanup()
@@ -361,6 +380,25 @@ func TestHandleDeleteBackup(t *testing.T) {
 		server.HandleDeleteBackup(w, req)
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
+	})
+
+	t.Run("invalid backup ID answers 400", func(t *testing.T) {
+		server, mockService, cleanup := setupMockServer(t)
+		defer cleanup()
+
+		mockService.On("DeleteBackup", mock.Anything, mock.Anything).Return(nil,
+			errors.New(errors.ErrInvalidInput, "backup", "invalid backup ID")).Once()
+
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("id", "backup-001")
+
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/backups/backup-001", nil)
+		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		w := httptest.NewRecorder()
+
+		server.HandleDeleteBackup(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
 	})
 }
 
@@ -463,6 +501,25 @@ func TestHandleVerifyBackup(t *testing.T) {
 		server.HandleVerifyBackup(w, req)
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
+	})
+
+	t.Run("invalid backup ID answers 400", func(t *testing.T) {
+		server, mockService, cleanup := setupMockServer(t)
+		defer cleanup()
+
+		mockService.On("VerifyBackup", mock.Anything, mock.Anything).Return(nil,
+			errors.New(errors.ErrInvalidInput, "backup", "invalid backup ID")).Once()
+
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("id", "backup-001")
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/backups/backup-001/verify", nil)
+		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		w := httptest.NewRecorder()
+
+		server.HandleVerifyBackup(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
 	})
 }
 
@@ -567,4 +624,34 @@ func TestHandleBackupStatus(t *testing.T) {
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 	})
+}
+
+func TestHandleBackupStatusValidatesBackupID(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"invalid backup ID answers 400", errors.New(errors.ErrInvalidInput, "backup", "invalid backup ID"), http.StatusBadRequest},
+		{"internal error answers 500", errors.New(errors.ErrInternal, "backup", "status check failed"), http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, mockService, cleanup := setupMockServer(t)
+			defer cleanup()
+
+			mockService.On("VerifyBackup", mock.Anything, mock.Anything).Return(nil, tc.err).Once()
+
+			rctx := chi.NewRouteContext()
+			rctx.URLParams.Add("id", "backup-001")
+
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/backups/backup-001/status", nil)
+			req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+			w := httptest.NewRecorder()
+
+			server.HandleBackupStatus(w, req)
+
+			assert.Equal(t, tc.status, w.Code)
+		})
+	}
 }

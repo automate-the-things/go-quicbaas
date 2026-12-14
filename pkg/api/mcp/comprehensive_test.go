@@ -48,6 +48,7 @@ type mockService struct {
 	trustSvc       service.TrustService
 	attestationSvc service.AttestationService
 	registrySvc    service.RegistryService
+	servicesSvc    service.ServicesService
 	pivSvc         service.PIVService
 	fido2Svc       service.FIDO2Service
 
@@ -512,6 +513,10 @@ func (m *mockService) Registry() service.RegistryService {
 }
 
 func (m *mockService) TrustedCA() service.TrustedCAService { return nil }
+
+func (m *mockService) Services() service.ServicesService {
+	return m.servicesSvc
+}
 
 func (m *mockService) PIV() service.PIVService {
 	return m.pivSvc
