@@ -127,7 +127,6 @@ func TestPutObjectStreamRequest_Validate(t *testing.T) {
 	require.NoError(t, (&PutObjectStreamRequest{PutObjectRequest: PutObjectRequest{Key: "test:k"}, Body: body, Size: 1}).Validate())
 }
 
-
 // readBackReader reads its content from the object service when it is
 // first read, the way the registry streams a blob from chunks it staged
 // as objects.
