@@ -154,7 +154,7 @@ func TestKmsKeyProvisioner_Paths(t *testing.T) {
 			}
 			assert.Len(t, tc.kms.gens, tc.wantGens)
 			for _, id := range append(tc.kms.gets, tc.kms.gens...) {
-				assert.Equal(t, "policy-signing-acme", id, "the key id comes from the tenant argument only")
+				assert.Equal(t, "tenant/acme/policy-signing-acme", id, "the key id comes from the tenant argument only")
 			}
 		})
 	}

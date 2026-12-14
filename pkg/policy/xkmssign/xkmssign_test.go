@@ -10,6 +10,8 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 )
@@ -85,6 +87,18 @@ func newEngine(t *testing.T, v policy.Verifier) *policy.Engine {
 	return eng
 }
 
+// The policy-signing key lives in the tenant's own KMS namespace, as the KMS
+// service scopes a non-system tenant's keys; the system tenant's is bare.
+func TestDefaultKeyForIsTenantScoped(t *testing.T) {
+	if got := DefaultKeyFor("acme"); got != "tenant/acme/policy-signing-acme" {
+		t.Errorf("DefaultKeyFor(acme) = %q, want tenant/acme/policy-signing-acme", got)
+	}
+	sys := qrdbsdk.SystemTenantID
+	if got := DefaultKeyFor(sys); got != KeyName(sys) {
+		t.Errorf("DefaultKeyFor(system) = %q, want the bare %q", got, KeyName(sys))
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	a := newAdapter(t, newFakeOps(t, DefaultKeyFor("acme")))
@@ -92,7 +106,7 @@ func TestRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sd.KeyID != "policy-signing-acme" {
+	if sd.KeyID != "tenant/acme/policy-signing-acme" {
 		t.Fatalf("keyID = %q", sd.KeyID)
 	}
 	eng := newEngine(t, a)
