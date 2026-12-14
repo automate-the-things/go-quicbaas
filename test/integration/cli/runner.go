@@ -399,6 +399,9 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	// for its output pipes. A call that runs past its deadline fails the test
 	// below, naming the command and the elapsed time.
 	stdout, stderr, _, err = runWithDeadline(timeout, r.binary, args, env, nil)
+	if actsAsTenantAdmin && endsTenantAdminSessions(cmd.Args) {
+		r.tenantAdmin.sessionsEnded()
+	}
 
 	r.t.Logf("[%s] %s %s", r.transport, r.binary, strings.Join(args, " "))
 	if stdout != "" {

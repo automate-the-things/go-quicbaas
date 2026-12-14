@@ -75,6 +75,11 @@ type ProvisionedTenant struct {
 	// AdminBearer is the admin's bearer from a PIV login with AdminCertPEM.
 	// The server binds it to TenantID.
 	AdminBearer string
+
+	// AdminBearerExpiresAt is when AdminBearer must no longer be used. A
+	// TenantAdminSession for this tenant starts with AdminBearer until then,
+	// so its first command needs no login of its own.
+	AdminBearerExpiresAt time.Time
 }
 
 // tenantProvisionRetryTimeout bounds ProvisionTenant's 503 retries when the
@@ -133,9 +138,10 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 
 	certPEM := []byte(resp.AdminCertPEM)
 	var bearer string
+	var expiresAt time.Time
 	err = retryUnavailable(ctx, func() error {
 		var loginErr error
-		bearer, loginErr = LoginWithCert(ctx, baseURL, certPEM, keyPEM)
+		bearer, expiresAt, loginErr = LoginWithCertSession(ctx, baseURL, certPEM, keyPEM)
 		return loginErr
 	})
 	if err != nil {
@@ -147,6 +153,8 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 		AdminCertPEM: certPEM,
 		AdminKeyPEM:  keyPEM,
 		AdminBearer:  bearer,
+
+		AdminBearerExpiresAt: expiresAt,
 	}, nil
 }
 
