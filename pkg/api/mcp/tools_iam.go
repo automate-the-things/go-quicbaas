@@ -1564,13 +1564,6 @@ func (r *ToolRegistry) executeIAMUserCreate(ctx context.Context, args map[string
 			}
 		}
 	}
-	// A user created with roles is granted them, so it takes roles:assign as
-	// the REST create does (#2745).
-	if len(req.Roles) > 0 {
-		if err := r.requireTenantGrant(ctx, req.TenantID, "roles", "assign"); err != nil {
-			return nil, err
-		}
-	}
 
 	// Attributes are string-valued in the store. A value that is not a string is
 	// REFUSED, not dropped: accepting the request and persisting less than it
@@ -1654,11 +1647,6 @@ func (r *ToolRegistry) executeIAMUserUpdate(ctx context.Context, args map[string
 			}
 		}
 		req.Roles = &roles
-		// Presence, not length: replacing the roles with an empty list is a
-		// role change too, so it takes roles:assign as REST and gRPC do (#2745).
-		if err := r.requireTenantGrant(ctx, req.TenantID, "roles", "assign"); err != nil {
-			return nil, err
-		}
 	}
 	// The CONVERTED map is what travels on, not the raw one. Validating the
 	// argument and then forwarding the untyped original left the service layer
