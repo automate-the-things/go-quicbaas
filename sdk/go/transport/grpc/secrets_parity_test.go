@@ -229,12 +229,12 @@ func TestSecretsHandler_RotationPolicy_RoundTrip(t *testing.T) {
 	}
 }
 
-// TestSecretsHandler_SetRotationPolicy_RefusesWhatTheServerCannotHonour pins
+// TestSecretsHandler_SetRotationPolicy_RefusesWhatTheWireCannotCarry pins
 // that SetRotationPolicy over gRPC never acknowledges a policy the server
-// would not keep as asked: an enabled policy (no executor performs rotation
-// yet) is Unimplemented, and a fractional-second interval or a retention
-// count outside int32 is InvalidInput, all before any RPC (go-quicbaas#3439).
-func TestSecretsHandler_SetRotationPolicy_RefusesWhatTheServerCannotHonour(t *testing.T) {
+// would not keep as asked: a fractional-second interval or a retention count
+// that is negative or outside int32 is InvalidInput before any RPC
+// (go-quicbaas#3439).
+func TestSecretsHandler_SetRotationPolicy_RefusesWhatTheWireCannotCarry(t *testing.T) {
 	called := false
 	c := newSecretsParityClient(t, &mocks.MockSecretsService{
 		SetRotationPolicyFunc: func(_ context.Context, req *service.SetRotationPolicyRequest) (*service.SetRotationPolicyResponse, error) {
@@ -247,8 +247,8 @@ func TestSecretsHandler_SetRotationPolicy_RefusesWhatTheServerCannotHonour(t *te
 		return c.SetRotationPolicy(ctx, &secretsclient.SetRotationPolicyRequest{SecretID: "app/db", Policy: p})
 	}
 
-	if err := set(&secretsclient.RotationPolicy{Enabled: true, Interval: time.Hour}); !errors.IsUnimplemented(err) {
-		t.Errorf("enabled policy: error = %v, want Unimplemented", err)
+	if err := set(&secretsclient.RotationPolicy{Interval: time.Hour, RetainVersions: -1}); !errors.IsInvalidInput(err) {
+		t.Errorf("negative RetainVersions: error = %v, want InvalidInput", err)
 	}
 	if err := set(&secretsclient.RotationPolicy{Interval: 1500 * time.Millisecond}); !errors.IsInvalidInput(err) {
 		t.Errorf("1500ms interval: error = %v, want InvalidInput", err)
@@ -265,6 +265,40 @@ func TestSecretsHandler_SetRotationPolicy_RefusesWhatTheServerCannotHonour(t *te
 
 // TestSecretsHandler_TypedNilRequests pins that a typed nil request handed
 // straight to the transport is refused with InvalidInput, not a panic.
+// TestSecretsHandler_SetRotationPolicy_EnabledIsStored pins that gRPC sends
+// an enabled rotation policy to the server as every other transport does,
+// and reads it back enabled (go-quicbaas#3439).
+func TestSecretsHandler_SetRotationPolicy_EnabledIsStored(t *testing.T) {
+	var stored *service.SecretRotationPolicy
+	c := newSecretsParityClient(t, &mocks.MockSecretsService{
+		SetRotationPolicyFunc: func(_ context.Context, req *service.SetRotationPolicyRequest) (*service.SetRotationPolicyResponse, error) {
+			stored = req.Policy
+			return &service.SetRotationPolicyResponse{SecretID: req.SecretID, Policy: req.Policy}, nil
+		},
+		GetRotationPolicyFunc: func(_ context.Context, req *service.GetRotationPolicyRequest) (*service.GetRotationPolicyResponse, error) {
+			return &service.GetRotationPolicyResponse{SecretID: req.SecretID, Policy: stored}, nil
+		},
+	})
+	ctx := context.Background()
+
+	if err := c.SetRotationPolicy(ctx, &secretsclient.SetRotationPolicyRequest{
+		SecretID: "app/db",
+		Policy:   &secretsclient.RotationPolicy{Enabled: true, Interval: time.Hour},
+	}); err != nil {
+		t.Fatalf("SetRotationPolicy(enabled): %v", err)
+	}
+	if stored == nil || !stored.Enabled {
+		t.Fatalf("server stored %+v, want an enabled policy", stored)
+	}
+	got, err := c.GetRotationPolicy(ctx, "app/db")
+	if err != nil {
+		t.Fatalf("GetRotationPolicy: %v", err)
+	}
+	if !got.Enabled || got.Interval != time.Hour {
+		t.Errorf("GetRotationPolicy = %+v, want enabled with a 1h interval", got)
+	}
+}
+
 func TestSecretsHandler_TypedNilRequests(t *testing.T) {
 	h := &secretsHandler{}
 	if _, err := h.handleGetVersion(context.Background(), (*secretsclient.GetSecretVersionRequest)(nil)); !errors.IsInvalidInput(err) {

@@ -16,7 +16,6 @@ package grpc
 import (
 	"context"
 	"encoding/json"
-	"math"
 	"strings"
 	"time"
 
@@ -310,8 +309,8 @@ func (h *secretsHandler) handleUpdateStatus(ctx context.Context, req interface{}
 	})
 }
 
-// handleGetVersion retrieves one version of a secret, payload included. The
-// SDK client accepts the *service.GetSecretVersionResponse type directly.
+// handleGetVersion retrieves one version of a secret, payload included, and
+// answers the SDK client with the *secrets.SecretVersionInfo it decodes.
 func (h *secretsHandler) handleGetVersion(ctx context.Context, req interface{}) (interface{}, error) {
 	sdkReq, ok := req.(*secretsclient.GetSecretVersionRequest)
 	if !ok || sdkReq == nil {
@@ -344,7 +343,7 @@ func (h *secretsHandler) handleGetVersion(ctx context.Context, req interface{}) 
 }
 
 // handleSetRotationPolicy sets a secret's automatic rotation policy. The SDK
-// client accepts the *service.SetRotationPolicyResponse type directly.
+// verb returns only an error, so the handler answers nil on success.
 func (h *secretsHandler) handleSetRotationPolicy(ctx context.Context, req interface{}) (interface{}, error) {
 	const op = "secretsHandler.handleSetRotationPolicy"
 	sdkReq, ok := req.(*secretsclient.SetRotationPolicyRequest)
@@ -366,26 +365,21 @@ func (h *secretsHandler) handleSetRotationPolicy(ctx context.Context, req interf
 }
 
 // rotationPolicyToProto converts an SDK rotation policy to its wire form,
-// refusing what the wire or the server cannot honour: an interval that is
-// not a whole number of seconds (the proto carries seconds, so it would be
-// stored shortened), a retention count outside int32, and an enabled policy,
-// which the server stores but no executor performs yet (ROADMAP: rotation
-// policies are performed, not only stored, #723).
+// refusing what the wire cannot carry: an interval that is not a whole
+// number of seconds (the proto carries seconds, so it would be stored
+// shortened), and a negative retention count or one outside int32. An
+// enabled policy is sent as every other transport sends it; the server
+// stores it.
 func rotationPolicyToProto(op string, p *secretsclient.RotationPolicy) (*pb.SecretRotationPolicy, error) {
 	if p == nil {
 		return nil, errors.NewInvalidInput(op, "rotation policy is required")
-	}
-	if p.Enabled {
-		return nil, errors.NewUnimplemented(op,
-			"enabled rotation policies are not performed by the server yet; store the policy disabled")
 	}
 	if p.Interval < 0 || p.Interval%time.Second != 0 {
 		return nil, errors.NewInvalidInput(op,
 			"rotation interval must be a non-negative whole number of seconds")
 	}
-	if p.RetainVersions < 0 || p.RetainVersions > math.MaxInt32 {
-		return nil, errors.NewInvalidInput(op,
-			"retain versions must be between 0 and 2147483647")
+	if p.RetainVersions < 0 {
+		return nil, errors.NewInvalidInput(op, "retain versions must not be negative")
 	}
 	retain, err := int32ToProto(op, "retain versions", p.RetainVersions)
 	if err != nil {
@@ -405,8 +399,8 @@ func rotationPolicyToProto(op string, p *secretsclient.RotationPolicy) (*pb.Secr
 }
 
 // handleGetRotationPolicy retrieves a secret's rotation policy. The SDK client
-// sends an unexported getRotationPolicyRequest{SecretID} and accepts the
-// *service.GetRotationPolicyResponse type directly.
+// sends an unexported getRotationPolicyRequest{SecretID} and is answered
+// with the *secrets.RotationPolicy it decodes.
 func (h *secretsHandler) handleGetRotationPolicy(ctx context.Context, req interface{}) (interface{}, error) {
 	secretID, ok := stringFieldByName(req, "SecretID")
 	if !ok {

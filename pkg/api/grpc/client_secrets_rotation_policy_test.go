@@ -30,6 +30,7 @@ func TestClientSecretRotationPolicy_RefusesUnrepresentable(t *testing.T) {
 	cases := map[string]*service.SecretRotationPolicy{
 		"fractional interval": {Interval: 1500 * time.Millisecond},
 		"negative interval":   {Interval: -time.Second},
+		"negative retain":     {Interval: time.Hour, RetainVersions: -1},
 	}
 	if strconv.IntSize == 64 {
 		cases["retain above int32"] = &service.SecretRotationPolicy{Interval: time.Hour, RetainVersions: math.MaxInt32 + 1}
@@ -50,5 +51,17 @@ func TestClientSecretRotationPolicy_RefusesUnrepresentable(t *testing.T) {
 	}
 	if got.GetIntervalSeconds() != 90 || got.GetRetainVersions() != 4 || got.GetRotationLambda() != "fn" {
 		t.Errorf("wire policy = %+v", got)
+	}
+	if got.GetNextRotation() != 0 {
+		t.Errorf("unscheduled policy NextRotation = %d, want 0", got.GetNextRotation())
+	}
+
+	next := time.Unix(1_900_000_000, 0)
+	scheduled, err := clientSecretRotationPolicy(&service.SecretRotationPolicy{Interval: time.Hour, NextRotation: next})
+	if err != nil {
+		t.Fatalf("scheduled policy: %v", err)
+	}
+	if scheduled.GetNextRotation() != next.Unix() {
+		t.Errorf("scheduled policy NextRotation = %d, want %d", scheduled.GetNextRotation(), next.Unix())
 	}
 }
