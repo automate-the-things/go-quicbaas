@@ -227,7 +227,6 @@ func TestBindFleetPlacement_RefusesUnobservedRoleAndHostlessRemoteWork(t *testin
 	})
 }
 
-
 type placementTenants []string
 
 func (p placementTenants) ListTenantIDs(context.Context) ([]string, error) { return p, nil }

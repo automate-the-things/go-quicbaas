@@ -77,7 +77,6 @@ func bindFleetPlacement(svc any, kv interfaces.KVStore, registry orchestration.F
 	return nil
 }
 
-
 // newPlacementSweep builds the reconciler that carries placement out: every
 // actuated spec of every tenant is read for drift, and the actuator moves what
 // it may. Destinations are admitted against the fleet registry with the
