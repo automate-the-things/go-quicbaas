@@ -11,9 +11,9 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package tenantpolicy gives the orchestrator each tenant's sandbox and trust
-// overrides from the tenant's signed policy documents in its go-qrdb store,
-// verified through the policy engine on every read. An override can only
+// Package tenantpolicy gives the orchestrator each tenant's sandbox, trust and
+// sandbox-network policy from the tenant's signed policy documents in its
+// go-qrdb store, verified through the policy engine on every read. An override can only
 // tighten the server's policy (orchestration.ResolveSandboxMode and
 // ResolveTrustLevel decide that); a document that cannot be read or verified is
 // an error, never a missing override.
@@ -28,11 +28,13 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/trust"
 )
 
-// DocumentName names the one sandbox and the one trust document per tenant.
+// DocumentName names the one sandbox, trust and sandbox-network document per
+// tenant.
 const DocumentName = "default"
 
 // ErrNoStore is New's answer for a nil store.
@@ -63,9 +65,10 @@ func NewUnverified(stores qrdbsdk.TenantStoreResolver) (*Provider, error) {
 }
 
 var (
-	_ orchestration.TenantPolicyProvider      = (*Provider)(nil)
-	_ orchestration.TenantTrustPolicyProvider = (*Provider)(nil)
-	_ orchestration.TenantPolicyLookup        = (*Provider)(nil)
+	_ orchestration.TenantPolicyProvider       = (*Provider)(nil)
+	_ orchestration.TenantTrustPolicyProvider  = (*Provider)(nil)
+	_ orchestration.TenantPolicyLookup         = (*Provider)(nil)
+	_ orchestration.TenantSandboxNetworkLookup = (*Provider)(nil)
 )
 
 // New returns a Provider reading from store.
@@ -128,6 +131,31 @@ func (p *Provider) LookupTrustPolicy(ctx context.Context, tenantID string) (*orc
 		return nil, err
 	}
 	return &tp, nil
+}
+
+// DecideSandboxNetwork decides effective, the network the operator resolved
+// for a spawn, against the tenant's signed sandbox-network document through
+// the engine's sandbox-network evaluator. It returns nil, nil when the tenant
+// has no such document, and the error that kept a stored one from being read
+// or verified otherwise.
+func (p *Provider) DecideSandboxNetwork(ctx context.Context, tenantID string, effective orchestration.SandboxNetwork, requested string) (*orchestration.SandboxNetworkDecision, error) {
+	if tenantID == "" {
+		return nil, nil
+	}
+	if p.store == nil {
+		// read answers presence for an Unverified provider: nil, nil for a
+		// confirmed absence, ErrUnverifiable for a stored document.
+		_, err := p.read(ctx, tenantID, policy.KindNetwork)
+		return nil, err
+	}
+	d, err := p.store.Evaluate(ctx, tenantID, policy.KindNetwork, DocumentName, network.Request{Effective: effective, Requested: requested})
+	if errors.Is(err, policy.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &orchestration.SandboxNetworkDecision{Allow: d.Allow, Reason: d.Reason}, nil
 }
 
 // SandboxPolicy satisfies orchestration.TenantPolicyProvider. The orchestrator

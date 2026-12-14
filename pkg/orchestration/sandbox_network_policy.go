@@ -13,7 +13,11 @@
 
 package orchestration
 
-import "strings"
+import (
+	"context"
+	"fmt"
+	"strings"
+)
 
 // This file is the ORCHESTRATOR-LAYER enforcement point for the sandbox network
 // dimension defined in sandbox_network.go. That file establishes the policy —
@@ -99,4 +103,59 @@ func containerConfigNetwork(req *SpawnSessionRequest) string {
 		return ""
 	}
 	return req.ContainerConfig.Network
+}
+
+// SandboxNetworkDecision is a tenant's signed sandbox-network policy's answer
+// for one spawn.
+type SandboxNetworkDecision struct {
+	// Allow reports whether the tenant's policy lists the network.
+	Allow bool
+
+	// Reason is the policy's explanation, for the denial message.
+	Reason string
+}
+
+// TenantSandboxNetworkLookup decides the network a sandboxed spawn runs in
+// against the tenant's signed sandbox-network policy. A nil decision with a
+// nil error means the tenant has no such policy and the operator's network
+// stands; an error refuses the spawn, since a policy that cannot be read or
+// verified is never treated as no policy.
+type TenantSandboxNetworkLookup interface {
+	DecideSandboxNetwork(ctx context.Context, tenantID string, effective SandboxNetwork, requested string) (*SandboxNetworkDecision, error)
+}
+
+// TenantSandboxNetworkDeniedError reports a spawn whose network, resolved from
+// operator configuration, is not one the tenant's signed sandbox-network
+// policy lists. A tenant policy only tightens: it never selects a network,
+// it refuses one.
+type TenantSandboxNetworkDeniedError struct {
+	// Network is the network the spawn would have run in.
+	Network SandboxNetwork
+
+	// Reason is the tenant policy's explanation.
+	Reason string
+}
+
+// Error implements the error interface.
+func (e *TenantSandboxNetworkDeniedError) Error() string {
+	return "sandbox network " + e.Network.String() + " not permitted by the tenant's sandbox-network policy: " + e.Reason
+}
+
+// authorizeTenantSandboxNetwork asks the tenant's signed sandbox-network
+// policy, when the registered tenant policy provider can answer, whether the
+// spawn may run in network. It runs on the same pre-side-effect chokepoint as
+// resolveSandboxNetwork, after it.
+func (s *agentServiceImpl) authorizeTenantSandboxNetwork(ctx context.Context, network SandboxNetwork, requested string) error {
+	lookup, ok := s.tenantPolicies.(TenantSandboxNetworkLookup)
+	if !ok {
+		return nil
+	}
+	decision, err := lookup.DecideSandboxNetwork(ctx, TenantFromContext(ctx), network, requested)
+	if err != nil {
+		return fmt.Errorf("orchestration: tenant sandbox-network policy: %w", err)
+	}
+	if decision == nil || decision.Allow {
+		return nil
+	}
+	return &TenantSandboxNetworkDeniedError{Network: network, Reason: decision.Reason}
 }
