@@ -292,7 +292,7 @@ func TestLC_StartKMS_Disabled(t *testing.T) {
 // the operator decision (2026-04-22) is "if compiled in, it's enabled".
 func TestLC_StartSecrets_Disabled(t *testing.T) {
 	t.Parallel()
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 	srv.config.Secrets.Enabled = false
 	assert.NoError(t, srv.startSecrets())
 	// always-on: manager is initialized regardless of the config flag
@@ -301,7 +301,7 @@ func TestLC_StartSecrets_Disabled(t *testing.T) {
 
 func TestLC_StartSecrets_Enabled(t *testing.T) {
 	t.Parallel()
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 	srv.config.Secrets.Enabled = true
 	assert.NoError(t, srv.startSecrets())
 	assert.NotNil(t, srv.secretsManager)

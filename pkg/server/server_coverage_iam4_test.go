@@ -64,7 +64,7 @@ func TestServer_StartKMS_DisabledIsNoOp(t *testing.T) {
 // =============================================================================
 
 func TestServer_StartSecrets_AlwaysInitializes(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 	srv.config.Secrets.Enabled = false // intentionally false — secrets is always-on
 	require.NoError(t, srv.startSecrets())
 	assert.NotNil(t, srv.secretsManager, "secrets manager must initialize even when config flag is false")
