@@ -47,7 +47,7 @@ if err != nil {
     return err
 }
 
-// The first rotate creates the keyring; each later one adds a version.
+// The first rotate (or encrypt) creates the keyring; each later rotate adds a version.
 status, err := dek.TenantDEKRotate(ctx, &quicbaas.QRDBTenantDEKRequest{})
 
 sealed, err := dek.TenantDEKEncrypt(ctx, &quicbaas.QRDBTenantDEKEncryptRequest{
@@ -73,7 +73,8 @@ sealed under a version before retiring it.
 A tenant's keyring is a list of versions, each with a creation time and,
 once retired, a retirement time.
 
-1. **No keyring**: a tenant that never rotated has no versions.
+1. **No keyring**: a tenant that never rotated or encrypted has no versions;
+   the first rotate or encrypt creates version 1.
 2. **Current**: each rotate adds a version and makes it current; encrypt
    seals under it.
 3. **Earlier**: a version that is no longer current still decrypts; rewrap
