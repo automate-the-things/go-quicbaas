@@ -213,14 +213,15 @@ on deploy revokes the grants already made and releases the name. Plan:
 **Built: the grants.** `pkg/serviceplane/grants` implements the five over
 go-xkms, the registry, IAM and secrets; `grants.All` builds them in plane
 order. The identity is
-`spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>`: its
+`spiffe://<tenant>/svc/<name>.<namespace>`: its
 workload path is `svc/<name>.<namespace>`, one segment, the manifest's
 `namespace` (`default` when it names none; a tenant's own manifest may not
-use one beginning `sys-` or `ext-`). It is under the operator trust domain
-`grants.Config.TrustDomain` (`iam.spiffe_trust_domain`) with the tenant in
-the path, the form the go-xkms CA stamps and go-qrdb's mTLS login derives
-the tenant from, so the SVID passes `TenantFromCert` like any workload's;
-the tenant as the trust domain awaits a maintainer decision. A redeploy into
+use one beginning `sys-` or `ext-`). The tenant is the SPIFFE trust
+domain, go-qrdb's canonical form (`spiffe://<tenant>/<kind>/<name>`) and
+the one the go-xkms x509-svid profile requires (the trust domain must be
+the subject's first OU, the tenant), so the SVID passes `TenantFromCert`
+like any workload's. `grants.Config.TrustDomain` (`iam.spiffe_trust_domain`)
+is the cluster's trust domain, still required, never the ID's authority. A redeploy into
 another namespace reissues the SVID and rebinds the secret namespace the
 service held. Its x509-svid
 (`ProfileNameX509SVID`) and the ACME leaf for `<name>.<tenant>.<domain>`
