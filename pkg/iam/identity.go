@@ -1170,7 +1170,10 @@ const deleteRoleCascadePage = 256
 // by system-tenant users (who can hold bindings into other tenants). So a role
 // recreated later with the same ID grants nothing. A failure partway, listing
 // or updating, returns at once and leaves the role in place, so a retry
-// re-runs the cascade.
+// re-runs the cascade. The one exception is a caller that go-qrdb refuses the
+// system tenant's user list (a tenant admin): that caller can write no
+// system-tenant user, so the system-tenant sweep is skipped and only the
+// tenant's own users are stripped.
 //
 // Known gap (go-quicbaas#435): a role deleted through the embedded qrdb
 // node's own role surface never reaches this method, so holders keep the
@@ -1221,6 +1224,14 @@ func (s *IdentityStore) stripRoleFromTenant(ctx context.Context, listTenantID, r
 			Offset: offset,
 		})
 		if err != nil {
+			if offset == 0 && !strings.EqualFold(listTenantID, roleTenantID) && isCrossTenantRefusal(err) {
+				// The caller cannot see listTenantID's users at all (a
+				// tenant admin's principal is refused the system tenant), so
+				// it cannot write their bindings either: there is nothing
+				// this caller can strip there. The role's own tenant is
+				// never skipped this way.
+				return nil
+			}
 			return api.NewOperationFailedError("list users at offset "+strconv.Itoa(offset), err)
 		}
 		if anchor != 0 && (len(users) == 0 || users[0].ID != anchor) {
@@ -1273,6 +1284,20 @@ func (s *IdentityStore) stripRoleFromUsers(ctx context.Context, users []*User, r
 		}
 	}
 	return nil
+}
+
+
+// isCrossTenantRefusal reports whether go-qrdb refused err as a cross-tenant
+// access anywhere in its chain. qrdbsdk.IsCrossTenantAccess alone looks only
+// at the first QRDBError it finds, and the storage adapters wrap go-qrdb's
+// refusal in one of their own (an internal error), so each link is checked.
+func isCrossTenantRefusal(err error) bool {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if qrdbsdk.IsCrossTenantAccess(e) {
+			return true
+		}
+	}
+	return false
 }
 
 // ListRoles returns a list of roles in the tenant.

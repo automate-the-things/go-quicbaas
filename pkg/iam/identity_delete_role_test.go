@@ -25,6 +25,10 @@ type cascadeFaultUserStorage struct {
 	// call with a non-zero offset, to interleave a concurrent change
 	// between cascade pages.
 	beforeListPastFirstPage func()
+	// refuseSystemList, when set, refuses every system-tenant list the way
+	// the qrdb adapter reports go-qrdb's cross-tenant refusal to a tenant
+	// admin: an internal error wrapping the CrossTenantAccess error.
+	refuseSystemList bool
 }
 
 func (f *cascadeFaultUserStorage) ListUsers(ctx context.Context, tenantID string, opts ListOptions) ([]*User, error) {
@@ -34,6 +38,13 @@ func (f *cascadeFaultUserStorage) ListUsers(ctx context.Context, tenantID string
 	}
 	if f.failListPastFirstPage && opts.Offset > 0 {
 		return nil, &dberrors.MessageError{Message: "simulated list failure"}
+	}
+	if f.refuseSystemList && strings.EqualFold(tenantID, SystemTenantID) {
+		return nil, &dberrors.QBError{
+			Code: dberrors.ErrInternal,
+			Op:   "iam.user.qrdb.list",
+			Err:  qrdbsdk.NewCrossTenantAccessError("list users", cascadeTenant, tenantID),
+		}
 	}
 	return f.mockUserStorage.ListUsers(ctx, tenantID, opts)
 }
@@ -242,6 +253,39 @@ func TestDeleteRole_ListFailureMidCascadeKeepsRoleForRetry(t *testing.T) {
 		t.Errorf("after retry, %d users still hold the deleted role", len(ids))
 	}
 	assertRoleExists(t, store, role.ID, false)
+}
+
+
+// TestDeleteRole_SystemListRefusedStripsTenantAndDeletes is the tenant
+// admin's delete: go-qrdb refuses the caller the system tenant's user list,
+// and the delete still strips the tenant's own holders and removes the role
+// instead of failing on a tenant the caller cannot write.
+func TestDeleteRole_SystemListRefusedStripsTenantAndDeletes(t *testing.T) {
+	store, users, role, all := newCascadeFixture(t, 3)
+	grantRole(t, users, all, role.ID)
+	users.refuseSystemList = true
+
+	if err := store.DeleteRole(context.Background(), cascadeTenant, role.ID); err != nil {
+		t.Fatalf("DeleteRole with the system list refused: %v", err)
+	}
+	if ids := holderIDs(t, users, role.ID); len(ids) != 0 {
+		t.Errorf("%d tenant users still hold the deleted role", len(ids))
+	}
+	assertRoleExists(t, store, role.ID, false)
+}
+
+// TestDeleteRole_TenantListRefusedKeepsRole: a refusal of the role's own
+// tenant's list is not skipped; the delete fails and the role stays.
+func TestDeleteRole_TenantListRefusedKeepsRole(t *testing.T) {
+	store, users, role, all := newCascadeFixture(t, 1)
+	grantRole(t, users, all, role.ID)
+	users.refuseSystemList = true
+
+	err := store.DeleteRole(context.Background(), SystemTenantID, role.ID)
+	if err == nil {
+		t.Fatal("DeleteRole in the system tenant succeeded, want the refused list")
+	}
+	assertRoleExists(t, store, role.ID, true)
 }
 
 func TestDeleteRole_UpdateFailureOnSecondPageKeepsRoleForRetry(t *testing.T) {
