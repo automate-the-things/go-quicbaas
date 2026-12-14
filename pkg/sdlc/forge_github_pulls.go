@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -544,6 +545,14 @@ func githubGraphQLEndpoint(baseURL string) string {
 type githubGraphQLError struct {
 	Operation string
 	Messages  []string
+	// Types are GitHub's error types ("NOT_FOUND", "FORBIDDEN", ...), one
+	// per error that carried one.
+	Types []string
+}
+
+// notFound reports whether GitHub said the object does not exist.
+func (e *githubGraphQLError) notFound() bool {
+	return slices.Contains(e.Types, "NOT_FOUND")
 }
 
 // Error implements the error interface.
@@ -560,6 +569,7 @@ func (g *GitHubBackend) githubGraphQL(ctx context.Context, operation, query stri
 		Data   json.RawMessage `json:"data"`
 		Errors []struct {
 			Message string `json:"message"`
+			Type    string `json:"type"`
 		} `json:"errors"`
 	}
 	endpoint := githubGraphQLEndpoint(g.baseURL)
@@ -583,6 +593,9 @@ func (g *GitHubBackend) githubGraphQL(ctx context.Context, operation, query stri
 		gqlErr := &githubGraphQLError{Operation: req.operation}
 		for _, e := range answer.Errors {
 			gqlErr.Messages = append(gqlErr.Messages, e.Message)
+			if e.Type != "" {
+				gqlErr.Types = append(gqlErr.Types, e.Type)
+			}
 		}
 		return gqlErr
 	}
@@ -607,6 +620,52 @@ type githubArmPull struct {
 	MergeQueueEntry *struct {
 		ID string `json:"id"`
 	} `json:"mergeQueueEntry"`
+	BaseRef *struct {
+		BranchProtectionRule *struct {
+			RequiresApprovingReviews     bool `json:"requiresApprovingReviews"`
+			RequiredApprovingReviewCount int  `json:"requiredApprovingReviewCount"`
+			DismissesStaleReviews        bool `json:"dismissesStaleReviews"`
+			RequireLastPushApproval      bool `json:"requireLastPushApproval"`
+		} `json:"branchProtectionRule"`
+		Rules *struct {
+			Nodes []struct {
+				Type       string `json:"type"`
+				Parameters *struct {
+					RequiredApprovingReviewCount int  `json:"requiredApprovingReviewCount"`
+					DismissStaleReviewsOnPush    bool `json:"dismissStaleReviewsOnPush"`
+					RequireLastPushApproval      bool `json:"requireLastPushApproval"`
+				} `json:"parameters"`
+			} `json:"nodes"`
+		} `json:"rules"`
+	} `json:"baseRef"`
+}
+
+// withdrawsStaleApproval reports whether the base branch's protection, a
+// classic rule or a ruleset, requires an approval and withdraws it when a
+// commit is pushed: by dismissing stale reviews or by requiring approval of
+// the latest push. Only then does an armed auto-merge wait for a review of
+// whatever head it would land.
+func (p *githubArmPull) withdrawsStaleApproval() bool {
+	if p.BaseRef == nil {
+		return false
+	}
+	if r := p.BaseRef.BranchProtectionRule; r != nil && r.RequiresApprovingReviews && r.RequiredApprovingReviewCount > 0 &&
+		(r.DismissesStaleReviews || r.RequireLastPushApproval) {
+		return true
+	}
+	if p.BaseRef.Rules == nil {
+		return false
+	}
+	for _, rule := range p.BaseRef.Rules.Nodes {
+		if rule.Type != "PULL_REQUEST" || rule.Parameters == nil {
+			continue
+		}
+		if rule.Parameters.RequiredApprovingReviewCount > 0 &&
+			(rule.Parameters.DismissStaleReviewsOnPush || rule.Parameters.RequireLastPushApproval) {
+			return true
+		}
+	}
+	return false
 }
 
 const githubArmPullQuery = `query($owner: String!, $name: String!, $number: Int!) {
@@ -615,6 +674,10 @@ const githubArmPullQuery = `query($owner: String!, $name: String!, $number: Int!
       id state headRefOid baseRefName
       autoMergeRequest { enabledAt }
       mergeQueueEntry { id }
+      baseRef {
+        branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount dismissesStaleReviews requireLastPushApproval }
+        rules(first: 100) { nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount dismissStaleReviewsOnPush requireLastPushApproval } } } }
+      }
     }
   }
 }`
@@ -642,7 +705,7 @@ const githubDisableAutoMergeMutation = `mutation($input: DisablePullRequestAutoM
 }`
 
 // armPull reads the pull request over GraphQL; a pull request GitHub does
-// not report is NotFoundError.
+// not report, or reports as a NOT_FOUND error, is NotFoundError.
 func (g *GitHubBackend) armPull(ctx context.Context, repo RepoRef, number int) (*githubArmPull, error) {
 	var data struct {
 		Repository *struct {
@@ -651,6 +714,10 @@ func (g *GitHubBackend) armPull(ctx context.Context, repo RepoRef, number int) (
 	}
 	vars := map[string]any{"owner": repo.Owner, "name": repo.Repo, "number": number}
 	if err := g.githubGraphQL(ctx, "github.GraphQLRead", githubArmPullQuery, vars, &data); err != nil {
+		var gqlErr *githubGraphQLError
+		if errors.As(err, &gqlErr) && gqlErr.notFound() {
+			return nil, &NotFoundError{Entity: "pull request", ID: repo.String() + "#" + strconv.Itoa(number)}
+		}
 		return nil, err
 	}
 	if data.Repository == nil || data.Repository.PullRequest == nil || data.Repository.PullRequest.ID == "" {
@@ -688,6 +755,9 @@ func (g *GitHubBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, 
 	if pull.HeadRefOid != expectedHead {
 		return &HeadMovedError{Subject: subject, Reviewed: shortSHA(expectedHead), Current: shortSHA(pull.HeadRefOid)}
 	}
+	if !pull.withdrawsStaleApproval() {
+		return staleApprovalUnguarded(ForgeGitHub, pull.BaseRefName)
+	}
 
 	var queue struct {
 		Repository *struct {
@@ -721,6 +791,10 @@ func (g *GitHubBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, 
 		mutation = githubEnqueueMutation
 		input = map[string]any{"pullRequestId": pull.ID, "expectedHeadOid": expectedHead}
 	} else {
+		if pull.AutoMergeRequest != nil {
+			// Already armed on this head: GitHub refuses a second enable.
+			return nil
+		}
 		mutation = githubEnableAutoMergeMutation
 		input = map[string]any{"pullRequestId": pull.ID, "expectedHeadOid": expectedHead, "mergeMethod": graphMethod}
 		if spec.CommitTitle != "" {

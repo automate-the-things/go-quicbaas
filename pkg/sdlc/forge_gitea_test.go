@@ -1212,6 +1212,68 @@ func TestMergePullRequest_SendsTheApprovedHeadAsTheForgeSideGuard(t *testing.T) 
 	}
 }
 
+// giteaProtectionsPath is the branch protection listing ArmMerge's
+// stale-approval guard reads.
+const giteaProtectionsPath = "GET /api/v1/repos/jeremyhahn/go-quicbaas/branch_protections"
+
+// giteaGuardRule is one Gitea branch protection rule.
+func giteaGuardRule(name string, approvals int, dismissStale bool) map[string]any {
+	return map[string]any{"rule_name": name, "required_approvals": approvals, "dismiss_stale_approvals": dismissStale}
+}
+
+// TestGiteaArmMerge_RefusesABaseThatKeepsStaleApprovals proves nothing is
+// scheduled unless every protection rule matching the base requires an
+// approval and dismisses stale approvals, a glob rule included.
+func TestGiteaArmMerge_RefusesABaseThatKeepsStaleApprovals(t *testing.T) {
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	cases := map[string]struct {
+		status int
+		rules  []map[string]any
+		armed  bool
+	}{
+		"no rule":                         {http.StatusOK, []map[string]any{}, false},
+		"only another branch's rule":      {http.StatusOK, []map[string]any{giteaGuardRule("release/*", 1, true)}, false},
+		"rule keeps stale approvals":      {http.StatusOK, []map[string]any{giteaGuardRule("main", 1, false)}, false},
+		"rule requires no approval":       {http.StatusOK, []map[string]any{giteaGuardRule("main", 0, true)}, false},
+		"a second matching rule lacks it": {http.StatusOK, []map[string]any{giteaGuardRule("main", 1, true), giteaGuardRule("ma*", 1, false)}, false},
+		"protections forbidden":           {http.StatusForbidden, nil, false},
+		"glob rule guards the base":       {http.StatusOK, []map[string]any{giteaGuardRule("ma*", 2, true)}, true},
+		"legacy branch-name rule":         {http.StatusOK, []map[string]any{{"branch_name": "main", "required_approvals": 1, "dismiss_stale_approvals": true}}, true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			backend, fixture := newGiteaFixture(t)
+			fixture.respondJSON("GET /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41", http.StatusOK,
+				pullPayload(41, "issue/32-slug", "main", head, "open", false))
+			if tc.rules != nil {
+				fixture.respondJSON(giteaProtectionsPath, tc.status, tc.rules)
+			} else {
+				fixture.respondJSON(giteaProtectionsPath, tc.status, map[string]string{"message": "forbidden"})
+			}
+			fixture.respondJSON("POST /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41/merge", http.StatusOK, nil)
+			err := backend.ArmMerge(context.Background(), testRepo, 41, MergeSpec{Method: "squash"}, head)
+			writes := 0
+			for _, req := range fixture.requests {
+				if req.Method != http.MethodGet {
+					writes++
+				}
+			}
+			if tc.armed {
+				if err != nil || writes != 1 {
+					t.Fatalf("err = %v with %d writes, want scheduled once", err, writes)
+				}
+				return
+			}
+			if !errors.Is(err, ErrForgeUnsupported) {
+				t.Errorf("err = %v, want ErrForgeUnsupported", err)
+			}
+			if writes != 0 {
+				t.Errorf("writes = %d, want none", writes)
+			}
+		})
+	}
+}
+
 // TestGiteaArmMerge_PinsHeadAndSchedules proves ArmMerge schedules the merge
 // for when checks succeed, pinned to the reviewed head, never asking Gitea
 // to delete the branch; and that a moved head schedules nothing.
@@ -1221,6 +1283,7 @@ func TestGiteaArmMerge_PinsHeadAndSchedules(t *testing.T) {
 	backend, fixture := newGiteaFixture(t)
 	fixture.respondJSON("GET /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41", http.StatusOK,
 		pullPayload(41, "issue/32-slug", "main", head, "open", false))
+	fixture.respondJSON(giteaProtectionsPath, http.StatusOK, []map[string]any{giteaGuardRule("main", 1, true)})
 	fixture.respondJSON(mergePath, http.StatusOK, nil)
 
 	spec := MergeSpec{Method: "squash", CommitTitle: "fix the thing", ExpectSourceDeleted: true}

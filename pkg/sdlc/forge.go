@@ -799,10 +799,17 @@ type ForgeBackend interface {
 	// pass (plan #2364 S3, SF-D-26): on a base branch with a merge queue the
 	// pull request is enqueued, otherwise auto-merge is enabled. The pin to
 	// expectedHead holds AT ARM TIME: a head already past expectedHead is
-	// HeadMovedError and nothing is armed. It does not hold after: a forge's
-	// auto-merge can stay enabled across a later push, so the webhook
-	// ingestor calls DisarmMerge on every pull-request update delivery and
-	// only a head reviewed again is re-armed. ArmMerge never merges itself and never asks the forge to delete
+	// HeadMovedError and nothing is armed. After that the forge itself must
+	// refuse an unreviewed head, so ArmMerge first verifies that the base
+	// branch requires an approval and withdraws it when a commit is pushed
+	// (stale approvals dismissed, or approval of the latest push required);
+	// a base without that guard is ForgeUnsupportedError and nothing is
+	// armed. A lost webhook or a poll-only project then leaves a pushed head
+	// waiting for review instead of merging it. On top of that guard the
+	// webhook ingestor calls DisarmMerge on every pull-request update
+	// delivery, and ReconcileMergeArming disarms, on each poll, any armed
+	// pull request whose head is no longer the one armed; only a head
+	// reviewed again is re-armed. ArmMerge never merges itself and never asks the forge to delete
 	// the source branch, whatever spec.ExpectSourceDeleted says: the branch
 	// goes only after the lost-work check. A pull request already merged is
 	// nil; a closed one is InvalidInputError. A forge that cannot pin the
@@ -943,6 +950,16 @@ type ForgeBackend interface {
 	// complete or not registered at all; declared in forge_onboarding.go.
 	ForgeOnboarding
 	ForgeCollaborators
+}
+
+// staleApprovalUnguarded is the refusal ArmMerge gives on a base branch
+// whose protection does not withdraw an approval when a commit is pushed:
+// arming there would let the forge land a head nobody reviewed.
+func staleApprovalUnguarded(forge ForgeType, base string) error {
+	return &ForgeUnsupportedError{
+		Type:       forge,
+		Capability: "arming a merge on " + base + ", whose protection does not require an approval that a push withdraws",
+	}
 }
 
 // =============================================================================

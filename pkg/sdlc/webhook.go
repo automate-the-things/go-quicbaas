@@ -272,7 +272,10 @@ func (i *WebhookIngestor) Ingest(ctx context.Context, delivery WebhookDelivery) 
 	// push, and would then land a commit nobody reviewed once its checks
 	// pass. So every pull-request update undoes any arming, and the merge
 	// gate re-arms only a head that is reviewed again. A disarm that fails
-	// fails the delivery, so the forge retries it.
+	// fails the delivery, so the forge retries it. This is the fast path,
+	// not the only one: ArmMerge arms only where the forge itself withdraws
+	// a stale approval, and ReconcileMergeArming disarms a moved head on the
+	// poll when a delivery is lost, late or never configured.
 	if err := disarmOnPush(ctx, forge, binding, event); err != nil {
 		return nil, err
 	}
