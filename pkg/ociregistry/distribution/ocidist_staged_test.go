@@ -142,6 +142,8 @@ func TestOCIDist_StagedBytesAreBoundedPerNamespace(t *testing.T) {
 // staged a part between the sweeps, are kept.
 func TestOCIDist_SweepDiscardsOrphanedUploadParts(t *testing.T) {
 	h, stager, root := newStagedHandlers(t, OCIDistLimits{SessionIdle: time.Minute})
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	h.now = func() time.Time { return now }
 	ctx := context.Background()
 	const abandoned = "0123456789abcdef0123456789abcdef"
 	const growing = "fedcba9876543210fedcba9876543210"
@@ -155,7 +157,13 @@ func TestOCIDist_SweepDiscardsOrphanedUploadParts(t *testing.T) {
 	assert.Equal(t, 0, h.sweepOrphans(ctx), "the first sweep only records the unowned uploads")
 	require.True(t, stager.staged(abandoned))
 
+	// One idle window later another node may still hold the session.
+	now = now.Add(time.Minute)
+	assert.Equal(t, 0, h.sweepOrphans(ctx), "parts unchanged for one idle window were discarded")
+	require.True(t, stager.staged(abandoned))
+
 	require.NoError(t, stager.StageUploadPart(ctx, growing, 1, []byte(" more")))
+	now = now.Add(time.Minute)
 	assert.Equal(t, 1, h.sweepOrphans(ctx))
 	assert.False(t, stager.staged(abandoned), "an upload no session owns kept its parts")
 	assert.True(t, stager.staged(growing), "an upload that staged a part between sweeps was discarded")
@@ -176,9 +184,13 @@ func TestOCIDist_OrphanSweepRunsOnUploadStarts(t *testing.T) {
 	startUploadFor(t, root, "t1/web")
 	require.True(t, stager.staged(abandoned), "a sweep inside the idle window discarded parts")
 
-	now = now.Add(2 * time.Minute)
+	now = now.Add(time.Minute)
 	startUploadFor(t, root, "t1/web")
-	assert.False(t, stager.staged(abandoned), "orphaned parts survived two sweeps")
+	require.True(t, stager.staged(abandoned), "parts unchanged for one idle window were discarded")
+
+	now = now.Add(time.Minute)
+	startUploadFor(t, root, "t1/web")
+	assert.False(t, stager.staged(abandoned), "orphaned parts survived two idle windows")
 }
 
 // BenchmarkStagedSessionHashing measures hashing a staged chunk under

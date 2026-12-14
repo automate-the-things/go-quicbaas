@@ -617,6 +617,11 @@ const (
 	ManifestAnnotationSignature = "org.letstrust.registry.signature"
 )
 
+// legacyAnnotationEncrypted is "true" on a manifest an earlier registry
+// pushed encrypted at rest; Pull refuses such an image with
+// SealedImageError.
+const legacyAnnotationEncrypted = "org.letstrust.registry.encrypted"
+
 // signatureAnnotations are the annotations only the registry's signer may
 // set: Push strips them from every incoming manifest, so a caller cannot
 // present an unsigned image as signed.
@@ -677,6 +682,9 @@ func (r *Registry) Pull(ctx context.Context, ref string, opts PullOptions) (*Ima
 	}
 	if manifest == nil {
 		return nil, ImageNotFoundError{Reference: ref}
+	}
+	if manifest.Annotations[legacyAnnotationEncrypted] == "true" {
+		return nil, SealedImageError{Reference: ref}
 	}
 	if opts.VerifySignature {
 		if err := r.verifyManifest(ctx, ref, manifest, opts.SigningKeyID); err != nil {

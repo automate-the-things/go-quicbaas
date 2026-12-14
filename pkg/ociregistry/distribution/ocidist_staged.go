@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry"
 )
@@ -182,7 +183,9 @@ func (h *OCIDistHandlers) startStagedMonolithic(w http.ResponseWriter, r *http.R
 		writeBodyError(w, err, "BLOB_UPLOAD_INVALID")
 		return
 	}
+	sess.mu.Lock()
 	sess.released = true
+	sess.mu.Unlock()
 	if err := h.commitStaged(ctx, id, sess, digest); err != nil {
 		h.writeCommitError(w, r, err)
 		return
@@ -302,11 +305,11 @@ func (h *OCIDistHandlers) sweepOrphansDue(ctx context.Context) {
 
 // sweepOrphans deletes the staged parts of uploads that no session owns,
 // such as those a node held open when it stopped, and reports how many
-// uploads it discarded. Parts are deleted only when two sweeps at least
-// SessionIdle apart both find their upload without a session here and
-// with the same parts count: a live upload, on this node or on another
-// sharing the object store, stages a part or is evicted within that
-// window.
+// uploads it discarded. Parts are deleted only when sweeps find their
+// upload without a session here and with the same parts count for at
+// least orphanMargin idle windows: a live upload, on this node or on
+// another sharing the object store, stages a part within one window, and
+// one more covers a session the other node has not yet evicted.
 func (h *OCIDistHandlers) sweepOrphans(ctx context.Context) int {
 	if h.stager == nil {
 		return 0
@@ -318,25 +321,44 @@ func (h *OCIDistHandlers) sweepOrphans(ctx context.Context) int {
 		h.logger.Warn("registry upload parts not swept", "error", err)
 		return 0
 	}
-	unowned := make(map[string]int, len(uploads))
+	now := h.now()
+	unowned := make(map[string]orphanSighting, len(uploads))
 	discarded := 0
 	for id, parts := range uploads {
 		if h.ownsUpload(id) {
 			continue
 		}
-		if seen, ok := h.orphans[id]; ok && seen == parts {
-			if err := h.stager.DiscardUpload(ctx, id, parts); err != nil {
-				h.logger.Warn("orphaned registry upload parts not discarded", "upload", id, "parts", parts, "error", err)
-				unowned[id] = parts
-				continue
-			}
-			discarded++
+		seen, ok := h.orphans[id]
+		if !ok || seen.parts != parts {
+			unowned[id] = orphanSighting{parts: parts, since: now}
 			continue
 		}
-		unowned[id] = parts
+		if now.Sub(seen.since) < orphanMargin*h.limits.SessionIdle {
+			unowned[id] = seen
+			continue
+		}
+		if err := h.stager.DiscardUpload(ctx, id, parts); err != nil {
+			h.logger.Warn("orphaned registry upload parts not discarded", "upload", id, "parts", parts, "error", err)
+			unowned[id] = seen
+			continue
+		}
+		discarded++
 	}
 	h.orphans = unowned
 	return discarded
+}
+
+// orphanMargin is how many idle windows an unowned upload's parts must stay
+// unchanged before a sweep discards them. Another node evicts its idle
+// sessions only when an upload starts there, so a session can outlive one
+// window there; the second window is the margin for it.
+const orphanMargin = 2
+
+// orphanSighting is an unowned upload an orphan sweep found: its parts
+// count, and when a sweep first saw it with that count.
+type orphanSighting struct {
+	parts int
+	since time.Time
 }
 
 // ownsUpload reports whether upload id is open on this handler, chunked

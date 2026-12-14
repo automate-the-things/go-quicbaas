@@ -63,10 +63,17 @@ func TestStoreBlobStream_MismatchNeverTouchesTheBlobKey(t *testing.T) {
 			require.NoError(t, reg.storage.client.Put(ctx, entityTypeBlob, reg.storage.blobKey(digest), content, 0))
 
 			forged := bytes.Repeat([]byte("forged blob "), 50)
-			err := reg.storage.StoreBlobStream(ctx, digest, bytes.NewReader(forged), int64(len(forged)))
+			// The stored blob object, not a size record, is what skips a
+			// stream: the forged bytes are never read.
+			require.NoError(t, reg.storage.StoreBlobStream(ctx, digest, bytes.NewReader(forged), int64(len(forged))))
+			unstored := mustDigest(t, algorithm, []byte("never stored"))
+			require.NoError(t, reg.storage.putBlobSize(ctx, unstored, int64(len(forged))), "a size record without its blob")
+			err := reg.storage.StoreBlobStream(ctx, unstored, bytes.NewReader(forged), int64(len(forged)))
+			_, gerr := reg.storage.GetBlob(ctx, unstored)
+			require.ErrorAs(t, gerr, &BlobNotFoundError{}, "a refused stream was stored")
 			var mismatch DigestMismatchError
 			require.True(t, errors.As(err, &mismatch), "%v", err)
-			require.Equal(t, digest, mismatch.Expected)
+			require.Equal(t, unstored, mismatch.Expected)
 
 			got, err := reg.storage.GetBlob(ctx, digest)
 			require.NoError(t, err, "a refused stream removed the stored blob")

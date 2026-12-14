@@ -169,6 +169,36 @@ func (e BlobNotFoundError) Error() string {
 	return fmt.Sprintf("registry: blob not found: %s", e.Digest)
 }
 
+// SealedBlobError is returned for a blob an earlier registry stored
+// encrypted at rest (a registry_blob_sealed record names its envelope) and
+// never stored in plain: this registry does not decrypt, so the blob is
+// served once it is pushed again. It unwraps to BlobNotFoundError.
+type SealedBlobError struct {
+	Digest string
+}
+
+func (e SealedBlobError) Error() string {
+	return fmt.Sprintf("registry: blob %s was stored encrypted by an earlier registry and cannot be read: push it again", e.Digest)
+}
+
+// Unwrap reports the blob as not found.
+func (e SealedBlobError) Unwrap() error {
+	return BlobNotFoundError{Digest: e.Digest}
+}
+
+// SealedImageError is returned by Pull for an image an earlier registry
+// pushed encrypted at rest (its manifest carries the
+// org.letstrust.registry.encrypted annotation): its layers are envelopes
+// this registry cannot decrypt, so the image is served once it is pushed
+// again.
+type SealedImageError struct {
+	Reference string
+}
+
+func (e SealedImageError) Error() string {
+	return fmt.Sprintf("registry: image %s was pushed encrypted by an earlier registry and cannot be read: push it again", e.Reference)
+}
+
 // ManifestNotFoundError is returned when an image manifest is not found.
 type ManifestNotFoundError struct {
 	Reference string

@@ -95,9 +95,10 @@ type OCIDistHandlers struct {
 	// they own their parts though they are not in uploads.
 	monolithic sync.Map
 	// orphanMu guards orphans: the uploads the last orphan sweep found
-	// with parts staged and no session, with their parts count.
+	// with parts staged and no session, with their parts count and when
+	// it was first seen.
 	orphanMu sync.Mutex
-	orphans  map[string]int
+	orphans  map[string]orphanSighting
 	// lastOrphanSweep is the UnixNano time of the last orphan sweep.
 	lastOrphanSweep atomic.Int64
 	// now is the clock idle eviction reads; tests substitute it.
