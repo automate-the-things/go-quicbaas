@@ -1667,6 +1667,11 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 	if networkErr != nil {
 		return nil, networkErr
 	}
+	// The tenant's signed sandbox-network policy can only refuse the network
+	// the operator configured, never pick another one.
+	if tenantNetworkErr := s.authorizeTenantSandboxNetwork(ctx, effectiveNetwork, containerConfigNetwork(req)); tenantNetworkErr != nil {
+		return nil, tenantNetworkErr
+	}
 
 	// The storage tier is resolved on the same pre-side-effect chokepoint, and
 	// for the same reason: a project whose record names a tier the daemon

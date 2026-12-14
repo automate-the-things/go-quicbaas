@@ -238,6 +238,79 @@ func TestLookupRefusesUnverifiedDocument(t *testing.T) {
 	}
 }
 
+// TestDecideSandboxNetworkThroughTheEngine pins the sandbox-network kind's
+// caller: the orchestrator's network decision is the engine's evaluation of
+// the tenant's signed document, and no document defers to the operator.
+func TestDecideSandboxNetworkThroughTheEngine(t *testing.T) {
+	p, store, _ := newProvider(t)
+	ctx := context.Background()
+
+	if d, err := p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); d != nil || err != nil {
+		t.Fatalf("DecideSandboxNetwork with none stored = %v, %v; want nil, nil", d, err)
+	}
+	if d, err := p.DecideSandboxNetwork(ctx, "", orchestration.SandboxNetworkBridge, ""); d != nil || err != nil {
+		t.Fatalf("DecideSandboxNetwork for no tenant = %v, %v; want nil, nil", d, err)
+	}
+
+	putSigned(t, store, policy.KindNetwork, `{"networks":["none"]}`)
+	d, err := p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkNone, "")
+	if err != nil || d == nil || !d.Allow {
+		t.Fatalf("DecideSandboxNetwork(none) = %+v, %v; want allow", d, err)
+	}
+	d, err = p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, "")
+	if err != nil || d == nil || d.Allow || d.Reason == "" {
+		t.Fatalf("DecideSandboxNetwork(bridge) = %+v, %v; want a deny with a reason", d, err)
+	}
+	d, err = p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkNone, "host")
+	if err != nil || d == nil || d.Allow {
+		t.Fatalf("DecideSandboxNetwork(requested host) = %+v, %v; want a deny", d, err)
+	}
+}
+
+func TestDecideSandboxNetworkRefusesUnverifiedDocument(t *testing.T) {
+	_, store, r := newProvider(t)
+	unverified, err := NewUnverified(r)
+	if err != nil {
+		t.Fatalf("NewUnverified: %v", err)
+	}
+	ctx := context.Background()
+	if d, err := unverified.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); d != nil || err != nil {
+		t.Fatalf("unverified DecideSandboxNetwork with none stored = %v, %v; want nil, nil", d, err)
+	}
+	putSigned(t, store, policy.KindNetwork, `{"networks":["bridge"]}`)
+	if d, err := unverified.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); d != nil || !errors.Is(err, ErrUnverifiable) {
+		t.Fatalf("unverified DecideSandboxNetwork with one stored = %v, %v; want ErrUnverifiable", d, err)
+	}
+
+	p, _, r2 := newProvider(t)
+	kv, err := r2.Resolve(ctx, "acme")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	raw, err := json.Marshal(policy.SignedDocument{
+		Document: policy.Document{
+			Kind: policy.KindNetwork, Name: DocumentName, Tenant: "acme", Version: 1,
+			Spec: json.RawMessage(`{"networks":["bridge"]}`),
+		},
+		KeyID:     "test",
+		Signature: []byte("forged"),
+	})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if err := kv.Put(ctx, "policy/"+string(policy.KindNetwork)+"/"+DocumentName, raw); err != nil {
+		t.Fatalf("kv.Put: %v", err)
+	}
+	if d, err := p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); d != nil || err == nil {
+		t.Fatalf("DecideSandboxNetwork on a forged document = %v, %v; want nil and an error", d, err)
+	}
+
+	r2.err = errors.New("store unavailable")
+	if _, err := p.DecideSandboxNetwork(ctx, "acme", orchestration.SandboxNetworkBridge, ""); !errors.Is(err, r2.err) {
+		t.Fatalf("DecideSandboxNetwork error = %v, want the resolver's", err)
+	}
+}
+
 func TestLookupStoreErrorRefuses(t *testing.T) {
 	p, _, r := newProvider(t)
 	ctx := context.Background()
