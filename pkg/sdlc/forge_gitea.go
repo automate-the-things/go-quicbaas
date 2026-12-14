@@ -1511,6 +1511,14 @@ func (g *GiteaBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, s
 // A rule matches by its name, which may be a glob, or by its branch name;
 // a base no rule matches has no guard. Requiring every matching rule to
 // carry the guard does not depend on which one Gitea applies.
+//
+// IT FAILS CLOSED ON A PATTERN IT CANNOT READ AS GITEA DOES. Gitea matches
+// rule names with its own glob, where `*` and `?` stop at `/` as they do in
+// path.Match, but `**`, `{a,b}`, character classes and escapes do not mean
+// what path.Match makes of them. A rule using any of those may apply to the
+// base without this check knowing: if that rule lacks the guard, the base
+// counts as unguarded; if it carries the guard, it adds nothing, since only
+// a rule known to match may vouch for the base.
 func (g *GiteaBackend) withdrawsStaleApproval(ctx context.Context, repo RepoRef, base string) (bool, error) {
 	var rules []giteaBranchProtection
 	if err := g.do(ctx, forgeRequest{
@@ -1530,16 +1538,35 @@ func (g *GiteaBackend) withdrawsStaleApproval(ctx context.Context, repo RepoRef,
 		if name == "" {
 			name = rule.BranchName
 		}
-		ok, err := path.Match(name, base)
-		if err != nil || !ok {
+		guarded := rule.RequiredApprovals > 0 && rule.DismissStaleApprovals
+		ok, faithful := giteaRuleMatches(name, base)
+		switch {
+		case !faithful && !guarded:
+			return false, nil
+		case !faithful || !ok:
 			continue
 		}
 		matched = true
-		if rule.RequiredApprovals <= 0 || !rule.DismissStaleApprovals {
+		if !guarded {
 			return false, nil
 		}
 	}
 	return matched, nil
+}
+
+// giteaRuleMatches matches a protection rule name against a branch. faithful
+// is false when the name uses glob syntax whose meaning in Gitea differs
+// from path.Match's (`**`, `{`, `[`, `\`), or does not parse: the answer
+// then says nothing about the rule Gitea applies.
+func giteaRuleMatches(name, branch string) (ok, faithful bool) {
+	if strings.Contains(name, "**") || strings.ContainsAny(name, "{}[]\\") {
+		return false, false
+	}
+	ok, err := path.Match(name, branch)
+	if err != nil {
+		return false, false
+	}
+	return ok, true
 }
 
 // DisarmMerge cancels a scheduled merge (DELETE .../pulls/N/merge). A pull
