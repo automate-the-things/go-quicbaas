@@ -44,6 +44,11 @@ type fakeUserAuthFactorClient struct {
 	attested []qrdbsdk.VerifiedAttestation
 	addErr   error
 	addResp  *qrdbtransport.AuthFactorAddResponse
+
+	// listed is what ListAuthFactors answers for the registrant, and listErr
+	// its failure; with neither set a listing is not expected.
+	listed  []qrdbtransport.AuthFactorRecord
+	listErr error
 }
 
 // addedRequests returns a snapshot of every AddAuthFactor request recorded.
@@ -136,8 +141,20 @@ func recorderOf(factors qrdbtransport.UserAuthFactorClient) AttestationRecorderR
 	return func() qrdbsdk.AttestationRecorder { return recorder }
 }
 
-func (f *fakeUserAuthFactorClient) ListAuthFactors(context.Context, *qrdbtransport.AuthFactorListRequest) (*qrdbtransport.AuthFactorListResponse, error) {
-	return nil, errors.New("ListAuthFactors not expected")
+func (f *fakeUserAuthFactorClient) ListAuthFactors(_ context.Context, req *qrdbtransport.AuthFactorListRequest) (*qrdbtransport.AuthFactorListResponse, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	if f.listed == nil {
+		return nil, errors.New("ListAuthFactors not expected")
+	}
+	var out []qrdbtransport.AuthFactorRecord
+	for _, rec := range f.listed {
+		if rec.UserID == req.UserID {
+			out = append(out, rec)
+		}
+	}
+	return &qrdbtransport.AuthFactorListResponse{Factors: out}, nil
 }
 
 func (f *fakeUserAuthFactorClient) GetAuthFactor(context.Context, *qrdbtransport.AuthFactorGetRequest) (*qrdbtransport.AuthFactorGetResponse, error) {
@@ -488,16 +505,24 @@ func TestWriteThroughSave_UnknownUserStillEnrolls(t *testing.T) {
 // FactorAlreadyEnrolledError; the write-through treats that as success because
 // the login-resolvable factor already exists.
 func TestWriteThroughSave_IdempotentReRegistration(t *testing.T) {
+	credID := []byte{1, 2, 3}
 	factors := &fakeUserAuthFactorClient{
 		addErr: &qrdbtransport.FactorAlreadyEnrolledError{
 			Type:     qrdbtransport.FactorTypeFIDO2,
 			FactorID: "factor-1",
 		},
+		// The registrant already holds the factor: the same account re-ran
+		// the ceremony.
+		listed: []qrdbtransport.AuthFactorRecord{{
+			ID:         "factor-1",
+			UserID:     42,
+			Type:       string(qrdbtransport.FactorTypeFIDO2),
+			Credential: webAuthnFactorCredential(credID),
+		}},
 	}
 	wt, users, creds := newTestWriteThrough(t, factors)
 	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
 
-	credID := []byte{1, 2, 3}
 	if err := wt.Save(context.Background(), testCredential(42, credID)); err != nil {
 		t.Fatalf("a duplicate enrollment must not fail the ceremony: %v", err)
 	}
