@@ -61,7 +61,7 @@ spec:
       # memory-backed volume.
       initContainers:
         - name: raft-key
-          image: ghcr.io/jeremyhahn/quicbaasd
+          image: ghcr.io/jeremyhahn/go-quicbaas/quicbaasd
           imagePullPolicy: IfNotPresent
           command:
             - /bin/sh
@@ -107,7 +107,7 @@ spec:
               mountPath: /etc/quicbaas/raft-node
       containers:
         - name: quicbaasd
-          image: ghcr.io/jeremyhahn/quicbaasd
+          image: ghcr.io/jeremyhahn/go-quicbaas/quicbaasd
           imagePullPolicy: IfNotPresent
           # The pod's ordinal names the replica: quicbaas-0 is Raft node 1.
           # go-quicraft admits a founding member only by its identity, so the
