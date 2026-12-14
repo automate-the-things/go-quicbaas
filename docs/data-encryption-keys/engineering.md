@@ -15,7 +15,7 @@ Two DEK surfaces reach users through `sdk/go`:
   node's own keyring is wired in (`QRDBEmbeddedServicers.DEK`, from
   `Server.GetQRDBDEKServicer`). Status, rotate, retire, encrypt, decrypt and
   rewrap; every call acts on the caller's own tenant. The CLI is
-  `quicbaas dek tenant`, and `kms://` secret references resolve through it.
+  `quicbaas dek tenant`.
   Over REST (`sdk/go/transport/rest/qrdb_dek_client.go`) every verb carries
   the tenant bearer-hop guard: the platform bearer is never sent on a non-https
   hop, nor across a redirect to http or to another host:port. Encrypt, decrypt

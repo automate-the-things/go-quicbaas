@@ -239,9 +239,6 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	if isSecretsGetData(service, method) {
 		return nil, newSecretsGetDataUnsupportedError()
 	}
-	if isSecretsEnsure(service, method) {
-		return nil, newSecretsEnsureUnsupportedError()
-	}
 	return t.requestWithRetry(ctx, service, method, req)
 }
 
