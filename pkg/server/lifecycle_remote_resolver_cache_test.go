@@ -377,10 +377,11 @@ func newPooledRemoteBackend(
 	t.Helper()
 
 	built, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: reg,
-		Backend:      backend,
-		Logger:       strictNoopLogger{},
-		TokenSource:  cachePool().newTokenSource(),
+		Registration:    reg,
+		Backend:         backend,
+		Logger:          strictNoopLogger{},
+		TokenSource:     cachePool().newTokenSource(),
+		ClientTLSConfig: cachePool().daemonTLSConfig(),
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend(backend=%q): %v", backend, err)
