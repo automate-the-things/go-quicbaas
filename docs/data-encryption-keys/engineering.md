@@ -146,8 +146,8 @@ one explicit list of environment variables and no DEK key appears in it.
   `TestTenantDEK_MCP_RefusesPlaintextHTTP` in `sdk/go/qrdb_dek_client_test.go`.
 - `make integration-test-dek` drives create, get, list, rotate, delete, status,
   set default, set and clear safety (rotating under the bound), start
-  re-encryption and progress over REST, gRPC and the unix socket, and the
-  embedded transport where it is available. `TestDEKReencryption_MultiProtocol`
+  re-encryption and progress over REST and the embedded transport where it is
+  available. `TestDEKReencryption_MultiProtocol`
   (`test/integration/dek/multiprotocol_test.go`) proves the re-encryption
   refusal against a running server: `StartReencryption` is refused with
   not-implemented and returns no response, and progress reports the idle

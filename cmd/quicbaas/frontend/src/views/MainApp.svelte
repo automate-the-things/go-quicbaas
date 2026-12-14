@@ -48,6 +48,7 @@
   import TasksView from './orchestrator/TasksView.svelte';
   import AttentionView from './orchestrator/AttentionView.svelte';
   import AttentionBanner from '../components/orchestrator/AttentionBanner.svelte';
+  import AccountSetupBanner from '../components/orchestrator/AccountSetupBanner.svelte';
   import TaskDetailView from './orchestrator/TaskDetailView.svelte';
   import WorkflowsView from './orchestrator/WorkflowsView.svelte';
   import EventStreamView from './orchestrator/EventStreamView.svelte';
@@ -81,7 +82,6 @@
   import CertificatesView from './security/CertificatesView.svelte';
   import TrustView from './security/TrustView.svelte';
   import CryptoView from './security/CryptoView.svelte';
-  import DEKView from './security/DEKView.svelte';
   import DynamicSecretsView from './security/DynamicSecretsView.svelte';
   import BarrierView from './security/BarrierView.svelte';
   import TenantBarrierView from './security/TenantBarrierView.svelte';
@@ -93,6 +93,7 @@
   import ClusterDashboard from './cluster/ClusterDashboard.svelte';
   import NodesView from './cluster/NodesView.svelte';
   import BackupView from './cluster/BackupView.svelte';
+  import ConnectionView from './settings/ConnectionView.svelte';
 
   // New session management views
   import SessionList from '../components/orchestrator/SessionList.svelte';
@@ -161,7 +162,6 @@
     FileBadge,
     ShieldCheck,
     Binary,
-    KeySquare,
     Timer,
     Inbox,
   } from 'lucide-svelte';
@@ -255,7 +255,6 @@
         { id: 'certificates', label: 'Certificates', icon: FileBadge,  implemented: true },
         { id: 'trust',     label: 'Trust',     icon: ShieldCheck, implemented: true },
         { id: 'crypto',    label: 'Crypto Console', icon: Binary, implemented: true },
-        { id: 'dek',       label: 'DEKs',      icon: KeySquare, implemented: true },
         { id: 'dynamic-secrets', label: 'Dynamic Secrets', icon: Timer, implemented: true },
         { id: 'barrier',   label: 'Barrier',   icon: Lock,     implemented: true },
         { id: 'tenant-barrier', label: 'Tenant Barrier', icon: LockKeyhole, implemented: true },
@@ -275,7 +274,7 @@
     {
       title: 'Settings',
       items: [
-        { id: 'connection', label: 'Connection', icon: Settings, implemented: false },
+        { id: 'connection', label: 'Connection', icon: Settings, implemented: true },
       ],
     },
   ];
@@ -747,9 +746,6 @@
             {:else if routerStore.name === 'crypto'}
               <li class="text-base-content/40">Security</li>
               <li class="font-medium">Crypto Console</li>
-            {:else if routerStore.name === 'dek'}
-              <li class="text-base-content/40">Security</li>
-              <li class="font-medium">DEKs</li>
             {:else if routerStore.name === 'dynamic-secrets'}
               <li class="text-base-content/40">Security</li>
               <li class="font-medium">Dynamic Secrets</li>
@@ -783,6 +779,9 @@
             {:else if routerStore.name === 'backup'}
               <li class="text-base-content/40">Cluster</li>
               <li class="font-medium">Backup</li>
+            {:else if routerStore.name === 'connection'}
+              <li class="text-base-content/40">Settings</li>
+              <li class="font-medium">Connection</li>
             {:else if activeViewLabel}
               <li class="font-medium">{activeViewLabel}</li>
             {/if}
@@ -934,6 +933,8 @@
            sealed) render above every routed view — the same banner, whatever
            page the operator happens to be on. -->
       <AttentionBanner />
+      <!-- First login: default provider accounts awaiting their credential. -->
+      <AccountSetupBanner />
 
       <!-- Hash router drives all view rendering. URL is the single source of truth.
            'login' / 'register' / 'invite-activate' never reach this router: they
@@ -1096,11 +1097,6 @@
           <CryptoView />
         </div>
 
-      {:else if routerStore.name === 'dek'}
-        <div class="flex-1 overflow-y-auto">
-          <DEKView />
-        </div>
-
       {:else if routerStore.name === 'dynamic-secrets'}
         <div class="flex-1 overflow-y-auto">
           <DynamicSecretsView />
@@ -1154,6 +1150,11 @@
       {:else if routerStore.name === 'backup'}
         <div class="flex-1 overflow-y-auto">
           <BackupView />
+        </div>
+
+      {:else if routerStore.name === 'connection'}
+        <div class="flex-1 overflow-y-auto">
+          <ConnectionView />
         </div>
 
       {:else}

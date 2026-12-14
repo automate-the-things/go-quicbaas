@@ -1,0 +1,5 @@
+# go-quicbaas: identity and tenancy (IAM, its API, the tenant context).
+^pkg/iam/
+^api/proto/iam/
+^pkg/tenantctx/
+^sdk/go/tenantctx/

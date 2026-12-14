@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // mapTargetResolver resolves only the (tenant, user) pairs it was built
@@ -62,7 +64,7 @@ func newTenantScopeTestManager(t *testing.T) *AdminManager {
 // matched every tenant, so the firstboot super_admin passed tenant-scoped
 // checks (impersonation included) for any tenant on the platform.
 func TestAdminManager_CheckPermission_EmptyTenantIDs(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, _ := createTestAdminManager(t)
 
 	// The firstboot super_admin's shape: nil TenantIDs, granted by
@@ -124,7 +126,7 @@ func TestAdminManager_CheckPermission_EmptyTenantIDs(t *testing.T) {
 // explicitly naming the target tenant; and no session is ever minted for
 // a target the identity resolver cannot place in the target tenant.
 func TestAdminManager_StartImpersonation_SystemPrincipalDenied(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager := newTenantScopeTestManager(t)
 
 	_, err := manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{
@@ -215,7 +217,7 @@ func (failingTargetResolver) GetUser(ctx context.Context, tenantID string, userI
 // not be performed" (a sealed store, cancellation, storage fault). Either
 // way, no session is minted.
 func TestAdminManager_StartImpersonation_ResolverErrorIsNotNotFound(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         NewMemoryAdminStorage(),
 		ImpersonationStorage: NewMemoryImpersonationStorage(),
@@ -246,7 +248,7 @@ func TestAdminManager_StartImpersonation_ResolverErrorIsNotNotFound(t *testing.T
 // cannot happen, so the path fails closed rather than minting a session
 // for an unverified principal (#357).
 func TestAdminManager_StartImpersonation_ResolverRequired(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         NewMemoryAdminStorage(),
 		ImpersonationStorage: NewMemoryImpersonationStorage(),
@@ -278,7 +280,7 @@ func TestAdminManager_StartImpersonation_ResolverRequired(t *testing.T) {
 // assignment appears under an unfiltered or system-tenant listing, never
 // under a customer tenant's (#357).
 func TestListAssignments_TenantFilter_EmptyTenantIDs(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	stores := map[string]AdminStorage{
 		"memory":  NewMemoryAdminStorage(),

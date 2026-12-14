@@ -46,7 +46,6 @@
  *   #/certificates   → Certificates / Certificate Authority
  *   #/trust          → Trust composition (cross-sign / AIA / DANE)
  *   #/crypto         → Crypto console (encrypt/decrypt/sign/verify/hash/random/datakey)
- *   #/dek            → Data Encryption Keys (create/rotate/reencrypt)
  *   #/dynamic-secrets → Dynamic Secrets (roles, credential leases)
  *   #/barrier        → Barrier (encryption barrier; replaces #/seal)
  *   #/ceremony       → Multi-officer key ceremony
@@ -94,7 +93,6 @@ export type RouteName =
   | 'certificates'
   | 'trust'
   | 'crypto'
-  | 'dek'
   | 'dynamic-secrets'
   | 'barrier'
   | 'tenant-barrier'
@@ -113,6 +111,7 @@ export type RouteName =
   | 'cluster'
   | 'nodes'
   | 'backup'
+  | 'connection'
   | 'invite-activate'
   | 'not-found';
 
@@ -267,9 +266,6 @@ function matchPath(path: string, hash: string): Route {
   if (path === '/crypto') {
     return { name: 'crypto', params: {}, hash };
   }
-  if (path === '/dek') {
-    return { name: 'dek', params: {}, hash };
-  }
   if (path === '/dynamic-secrets') {
     return { name: 'dynamic-secrets', params: {}, hash };
   }
@@ -323,6 +319,9 @@ function matchPath(path: string, hash: string): Route {
   }
   if (path === '/backup') {
     return { name: 'backup', params: {}, hash };
+  }
+  if (path === '/connection') {
+    return { name: 'connection', params: {}, hash };
   }
 
   // Parameterised: /sessions/:id
@@ -497,7 +496,6 @@ export function routeSecrets(): void { navigateTo('/secrets'); }
 export function routeCertificates(): void { navigateTo('/certificates'); }
 export function routeTrust(): void { navigateTo('/trust'); }
 export function routeCrypto(): void { navigateTo('/crypto'); }
-export function routeDEK(): void { navigateTo('/dek'); }
 export function routeDynamicSecrets(): void { navigateTo('/dynamic-secrets'); }
 export function routeBarrier(): void { navigateTo('/barrier'); }
 export function routeTenantBarrier(): void { navigateTo('/tenant-barrier'); }

@@ -329,69 +329,6 @@ service Crypto {
 }
 
 // =============================================================================
-// DEK (Data Encryption Key) Management Service
-// =============================================================================
-
-// DEKManagement handles Data Encryption Key lifecycle with hierarchical paths.
-// DEKs support multi-tenant isolation through path-based namespacing.
-service DEKManagement {
-  // CreateDEK creates a new Data Encryption Key at the specified path.
-  rpc CreateDEK(CreateDEKRequest) returns (CreateDEKResponse) {
-      option (qrdb.v1.permission) = "keys:create";
-  }
-
-  // GetDEK retrieves DEK metadata by path.
-  rpc GetDEK(GetDEKRequest) returns (GetDEKResponse) {
-      option (qrdb.v1.permission) = "keys:get";
-  }
-
-  // ListDEKs returns all DEKs matching the optional path prefix.
-  rpc ListDEKs(ListDEKsRequest) returns (ListDEKsResponse) {
-      option (qrdb.v1.permission) = "keys:list";
-  }
-
-  // RotateDEK creates a new version of an existing DEK.
-  rpc RotateDEK(RotateDEKRequest) returns (RotateDEKResponse) {
-      option (qrdb.v1.permission) = "keys:rotate";
-  }
-
-  // DeleteDEK removes a DEK (requires force or migration).
-  rpc DeleteDEK(DeleteDEKRequest) returns (DeleteDEKResponse) {
-      option (qrdb.v1.permission) = "keys:delete";
-  }
-
-  // GetDEKStatus retrieves detailed DEK status including AEAD usage.
-  rpc GetDEKStatus(GetDEKStatusRequest) returns (GetDEKStatusResponse) {
-      option (qrdb.v1.permission) = "keys:get";
-  }
-
-  // SetDefaultDEK marks a DEK as the default for its path level.
-  rpc SetDefaultDEK(SetDefaultDEKRequest) returns (SetDefaultDEKResponse) {
-      option (qrdb.v1.permission) = "keys:rotate";
-  }
-
-  // SetDEKSafety configures AEAD safety limits for a DEK.
-  rpc SetDEKSafety(SetDEKSafetyRequest) returns (SetDEKSafetyResponse) {
-      option (qrdb.v1.permission) = "keys:rotate";
-  }
-
-  // ClearDEKSafety removes custom AEAD safety limits from a DEK.
-  rpc ClearDEKSafety(ClearDEKSafetyRequest) returns (ClearDEKSafetyResponse) {
-      option (qrdb.v1.permission) = "keys:rotate";
-  }
-
-  // StartReencryption begins background re-encryption of data with new DEK version.
-  rpc StartReencryption(StartReencryptionRequest) returns (StartReencryptionResponse) {
-      option (qrdb.v1.permission) = "keys:rotate";
-  }
-
-  // GetReencryptionProgress returns the current progress of re-encryption operation.
-  rpc GetReencryptionProgress(GetReencryptionProgressRequest) returns (GetReencryptionProgressResponse) {
-      option (qrdb.v1.permission) = "keys:get";
-  }
-}
-
-// =============================================================================
 // Key Management Types
 // =============================================================================
 
@@ -465,6 +402,13 @@ enum HashAlgorithm {
   HASH_ALG_SHA3_512 = 6;
   HASH_ALG_BLAKE2B_256 = 7;
   HASH_ALG_BLAKE2B_512 = 8;
+}
+
+// SignaturePadding specifies the RSA signature padding scheme.
+enum SignaturePadding {
+  SIGNATURE_PADDING_UNSPECIFIED = 0;
+  SIGNATURE_PADDING_PKCS1V15 = 1;
+  SIGNATURE_PADDING_PSS = 2;
 }
 
 // WrappingAlgorithm specifies the algorithm used for key wrapping.
@@ -1295,6 +1239,15 @@ message SignRequest {
   // pre_hashed indicates message is already a hash digest (e.g., produced by a
   // crypto.Signer caller); the service signs it directly without hashing again.
   bool pre_hashed = 4;
+  // padding selects the RSA signature padding; UNSPECIFIED means PKCS#1 v1.5.
+  SignaturePadding padding = 5;
+  // pss_salt_length is the RSA-PSS salt length in bytes; 0 means equal to the
+  // hash length; -1 means automatic (the signer chooses, capped at the hash
+  // length in FIPS mode). Only valid with SIGNATURE_PADDING_PSS.
+  int32 pss_salt_length = 6;
+  // mgf1_hash is the RSA-PSS MGF1 hash; it must be UNSPECIFIED or equal to
+  // hash_algorithm. Only valid with SIGNATURE_PADDING_PSS.
+  HashAlgorithm mgf1_hash = 7;
 }
 
 message SignResponse {
@@ -1303,6 +1256,10 @@ message SignResponse {
   bytes signature = 3;
   HashAlgorithm hash_algorithm = 4;
   int64 timestamp = 5;
+  // The padding and salt the server applied; UNSPECIFIED from a server that
+  // predates them.
+  SignaturePadding padding = 6;
+  int32 pss_salt_length = 7;
 }
 
 message VerifyRequest {
@@ -1367,179 +1324,6 @@ message HashResponse {
   HashAlgorithm algorithm = 1;
   bytes hash = 2;
   int64 timestamp = 3;
-}
-
-// =============================================================================
-// DEK Management Types
-// =============================================================================
-
-// DEKMetadata contains non-sensitive metadata about a DEK.
-message DEKMetadata {
-  string path = 1;
-  KeyAlgorithm algorithm = 2;
-  uint64 version = 3;
-  string status = 4;
-  bool is_default = 5;
-  int64 created_at = 6;  // Unix timestamp
-  int64 rotated_at = 7;  // Unix timestamp (optional)
-  uint64 usage_count = 8;
-  uint64 bytes_used = 9;
-  uint64 max_usage_count = 10;
-  uint64 max_bytes_used = 11;
-  int32 warning_percent = 12;
-  string description = 13;
-  string backend_type = 14;
-  map<string, string> tags = 15;
-}
-
-// ReencryptionProgress tracks the progress of a background re-encryption operation.
-message ReencryptionProgress {
-  bool in_progress = 1;
-  int32 total_keys = 2;
-  int32 processed_keys = 3;
-  int32 failed_keys = 4;
-  int64 started_at = 5;  // Unix timestamp
-  int64 estimated_completion = 6;  // Unix timestamp
-}
-
-// =============================================================================
-// DEK Management Requests/Responses
-// =============================================================================
-
-message CreateDEKRequest {
-  string path = 1;
-  KeyAlgorithm algorithm = 2;
-  string description = 3;
-  uint64 max_operations = 4;
-  uint64 max_bytes = 5;
-  int32 warning_percent = 6;
-  map<string, string> tags = 7;
-}
-
-message CreateDEKResponse {
-  DEKMetadata dek = 1;
-  int64 timestamp = 2;
-}
-
-message GetDEKRequest {
-  string path = 1;
-}
-
-message GetDEKResponse {
-  DEKMetadata dek = 1;
-  int64 timestamp = 2;
-}
-
-message ListDEKsRequest {
-  string prefix = 1;
-  bool recursive = 2;
-  int32 limit = 3;
-  string cursor = 4;
-}
-
-message ListDEKsResponse {
-  repeated DEKMetadata deks = 1;
-  string next_cursor = 2;
-  bool has_more = 3;
-  int32 total_count = 4;
-  int64 timestamp = 5;
-}
-
-message RotateDEKRequest {
-  string path = 1;
-  bool background = 2;
-}
-
-message RotateDEKResponse {
-  string path = 1;
-  uint64 old_version = 2;
-  uint64 new_version = 3;
-  int64 timestamp = 4;
-}
-
-message DeleteDEKRequest {
-  string path = 1;
-  bool force = 2;
-  string migrate_to = 3;
-}
-
-message DeleteDEKResponse {
-  string path = 1;
-  bool deleted = 2;
-  int64 timestamp = 3;
-}
-
-message GetDEKStatusRequest {
-  string path = 1;
-}
-
-message GetDEKStatusResponse {
-  DEKMetadata dek = 1;
-  double usage_percent = 2;
-  string safety_status = 3; // "ok", "warning", "critical", "exceeded"
-  ReencryptionProgress reencryption_progress = 4;
-  int64 timestamp = 5;
-}
-
-message SetDefaultDEKRequest {
-  string path = 1;
-}
-
-message SetDefaultDEKResponse {
-  string path = 1;
-  string previous_default = 2;
-  int64 timestamp = 3;
-}
-
-message SetDEKSafetyRequest {
-  string path = 1;
-  uint64 max_operations = 2;
-  uint64 max_bytes = 3;
-  int32 warning_percent = 4;
-}
-
-message SetDEKSafetyResponse {
-  string path = 1;
-  int64 timestamp = 2;
-}
-
-message ClearDEKSafetyRequest {
-  string path = 1;
-}
-
-message ClearDEKSafetyResponse {
-  string path = 1;
-  int64 timestamp = 2;
-}
-
-message StartReencryptionRequest {
-  string path = 1;
-  uint64 from_version = 2;
-  uint64 to_version = 3;
-  int32 batch_size = 4;
-  bool force = 5;
-}
-
-message StartReencryptionResponse {
-  string operation_id = 1;
-  bool started = 2;
-  string path = 3;
-  int32 estimated_items = 4;
-  int64 timestamp = 5;
-}
-
-message GetReencryptionProgressRequest {
-  string path = 1;
-  string operation_id = 2;
-}
-
-message GetReencryptionProgressResponse {
-  string operation_id = 1;
-  string path = 2;
-  string status = 3;
-  ReencryptionProgress progress = 4;
-  string error = 5;
-  int64 timestamp = 6;
 }
 
 // EnsureSecretRequest is the request for SecretsManagement.EnsureSecret.

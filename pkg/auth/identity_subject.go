@@ -65,6 +65,17 @@ func MarkTokenSubject(identity *qrdbsdk.Identity, userID uint64) *qrdbsdk.Identi
 	return identity
 }
 
+// IsTokenSubject reports whether identity was authenticated by a quicbaas
+// bearer token, that is whether MarkTokenSubject marked it (with any user
+// id, including none). A go-qrdb certificate identity carries no mark.
+func IsTokenSubject(identity *qrdbsdk.Identity) bool {
+	if identity == nil {
+		return false
+	}
+	_, ok := identity.Metadata[identityUserIDKey]
+	return ok
+}
+
 // SubjectIDKindOf classifies a token's sub the way the login ceremony keyed
 // it: an email when it contains "@", which iam's username rule does not
 // admit, and a username otherwise. It never answers SubjectIDUserID, because

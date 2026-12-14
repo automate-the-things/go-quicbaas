@@ -102,11 +102,12 @@ claims, err = v.ValidateWithDPoP(ctx, bearer, dpopProof, r.Method, requestURI, r
 `platformtoken.Authorize(claims) *AuthorizedContext` projects validated claims into the
 identity a service authorizes on:
 
-- `AuthorizedContext.RequireScope("app.read")` / `RequireAnyScope(...)` — returns
+- `AuthorizedContext.RequireScope("app.read")` — returns
   `ScopeDeniedError` (map to 403) when the scope is absent. This is the scope→RBAC gate.
 - `AuthorizedContext.TenantID` — the value a service sets as its RLS tenant
   (e.g. `app.current_tenant`).
-- `Subject`, `Roles`, `Confirmation` — for audit and supplemental RBAC.
+- `Subject`, `Roles`, `Confirmation` — for audit; a role is judged by go-qrdb's
+  `Authorizer`, never by the token context itself.
 
 **Scope catalog convention:** scopes are `<svc>.<verb>`, e.g. `app.read`, `app.admin`. A
 token with no `<svc>.*` scope is denied.
@@ -313,8 +314,14 @@ backward-compatible config knobs support the posture without changing it when
 unset:
 
 - **Per-protocol `bind_address`** (`server.{rest,grpc,quic,mcp,unix}.bind_address`)
-  overrides the shared `server.host` for that listener only, so privileged
-  protocols can bind a private interface independently of any public-facing one.
+  overrides the shared `server.host` for that listener. On the embedded qrdb
+  node the REST, gRPC and MCP listeners share one bind host, so their overrides
+  must agree: every enabled one of the three must resolve to the same host, or
+  the validator refuses startup (see `ServerConfig.NodeListenHost`). The node's
+  HTTP/3 (QUIC) listener binds that same host as REST, so it cannot be placed
+  on a different interface from REST; the Unix listener has no bind host and
+  is placed by its socket path (`server.unix.socket`). The `quic` and `unix`
+  `bind_address` keys do not move those listeners.
   Empty (default) = use `server.host` for every listener (current behavior).
   Resolved via `ServerConfig.ResolveBindHost`.
 - **`security.require_mtls`** flips the server TLS client-auth posture from the

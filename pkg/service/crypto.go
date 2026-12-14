@@ -18,7 +18,10 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto"
 	stderrors "errors"
+	"fmt"
+	"strings"
 	"time"
 
 	types "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -848,20 +851,104 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 		hashAlg = "SHA256"
 	}
 
-	// Perform signing (message is not pre-hashed)
-	signature, err := t.cryptoManager.Sign(ctx, scopedKeyID, req.Message, hashAlg, req.PreHashed)
+	// An explicit padding signs a known key version: refuse when that
+	// version's stored status is not enabled.
+	refuseDisabled := func(version uint64) error {
+		if t.kmsSvc == nil {
+			return nil
+		}
+		status, err := t.kmsSvc.getVersionStatusChecked(ctx, scopedKeyID, version)
+		if err != nil {
+			// An unknown status fails closed: nothing is signed.
+			t.metrics.signOperationsTotal.With(req.KeyID, "error").Inc()
+			t.metrics.errorsByType.With("sign_error").Inc()
+			return err
+		}
+		if status != "" && status != KeyStatusEnabled {
+			t.metrics.signOperationsTotal.With(req.KeyID, "invalid").Inc()
+			t.metrics.errorsByType.With("validation_error").Inc()
+			return &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "crypto.Sign",
+				Err:  &api.InvalidInputError{Message: fmt.Sprintf("key version %d is not enabled", version)},
+			}
+		}
+		return nil
+	}
+
+	if req.Padding == SignaturePaddingPKCS1v15 {
+		if err := t.refuseNonRSAPKCS1v15(ctx, scopedKeyID); err != nil {
+			t.metrics.signOperationsTotal.With(req.KeyID, "invalid").Inc()
+			t.metrics.errorsByType.With("validation_error").Inc()
+			return nil, err
+		}
+	}
+	// PKCS#1 v1.5, explicit or by omitting the padding, signs with the base
+	// key material, version 1, so that version's status gates it.
+	if req.Padding == "" || req.Padding == SignaturePaddingPKCS1v15 {
+		if err := refuseDisabled(1); err != nil {
+			return nil, err
+		}
+	}
+
+	var signature []byte
+	keyVersion := uint64(1)
+	if req.Padding == SignaturePaddingPSS {
+		pssSigner, ok := t.kmsManager.(interfaces.PSSSigner)
+		if !ok {
+			t.metrics.signOperationsTotal.With(req.KeyID, "invalid").Inc()
+			t.metrics.errorsByType.With("validation_error").Inc()
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "crypto.Sign",
+				Err:  &api.InvalidInputError{Message: "RSA-PSS signing is not supported by this key manager"},
+			}
+		}
+		pssKeyVersion := t.keyVersion(ctx, scopedKeyID)
+		if err := refuseDisabled(pssKeyVersion); err != nil {
+			return nil, err
+		}
+		var pssVersion int
+		signature, pssVersion, err = t.signPSS(ctx, pssSigner, scopedKeyID, req, hashAlg)
+		if err == nil {
+			if pssVersion > 0 {
+				keyVersion = uint64(pssVersion)
+			}
+			// A rotation between the check and the signature: the version
+			// that signed must be enabled too, or the signature is dropped.
+			if pssVersion > 0 && keyVersion != pssKeyVersion {
+				if err := refuseDisabled(keyVersion); err != nil {
+					return nil, err
+				}
+			}
+		}
+	} else {
+		signature, err = t.cryptoManager.Sign(ctx, scopedKeyID, req.Message, hashAlg, req.PreHashed)
+	}
 	if err != nil {
 		t.metrics.signOperationsTotal.With(req.KeyID, "error").Inc()
 		t.metrics.errorsByType.With("sign_error").Inc()
+		var qbErr *errors.QBError
+		if stderrors.Is(err, kms.ErrPSSNotSupported) || stderrors.Is(err, kms.ErrPSSSaltLength) ||
+			stderrors.Is(err, kms.ErrPSSDigestLength) || stderrors.Is(err, kms.ErrPSSHash) ||
+			(stderrors.As(err, &qbErr) && qbErr.Code == errors.ErrInvalidInput) {
+			return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "crypto.Sign", Err: err}
+		}
 		return nil, keyOperationError(errors.ErrEncryption, "crypto.Sign", "sign data", err)
 	}
 
 	resp := &SignResponse{
 		KeyID:         req.KeyID,
-		KeyVersion:    1,
+		KeyVersion:    keyVersion,
 		Signature:     signature,
 		HashAlgorithm: req.HashAlgorithm,
+		Padding:       req.Padding,
 		Timestamp:     time.Now(),
+	}
+	// The reply confirms the scheme and salt applied, so a client checks
+	// a PSS signature without a public-key lookup.
+	if req.Padding == SignaturePaddingPSS {
+		resp.PSSSaltLength = req.PSSSaltLength
 	}
 
 	t.metrics.signOperationsTotal.With(req.KeyID, "success").Inc()
@@ -1351,7 +1438,131 @@ func (t *cryptoService) validateSignRequest(req *SignRequest) error {
 			Err:  &api.EmptyCollectionError{Field: "message"},
 		}
 	}
-	return nil
+	if !ValidSignHashAlgorithm(req.HashAlgorithm) {
+		return api.NewUnsupportedHashAlgorithmError("crypto.validateSignRequest", string(req.HashAlgorithm))
+	}
+	return validateSignPadding(req)
+}
+
+// validateSignPadding checks the RSA padding fields of a sign request.
+func validateSignPadding(req *SignRequest) error {
+	invalid := func(msg string) error {
+		return &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "crypto.validateSignRequest",
+			Err:  &api.InvalidInputError{Message: msg},
+		}
+	}
+	switch req.Padding {
+	case "", SignaturePaddingPKCS1v15:
+		if req.PSSSaltLength != 0 {
+			return invalid("pss_salt_length requires PSS padding")
+		}
+		if req.MGF1Hash != "" {
+			return invalid("mgf1_hash requires PSS padding")
+		}
+		// Explicit PKCS1V15 accepts only the hashes the signer maps exactly;
+		// the empty legacy padding keeps its wider hash set.
+		if req.Padding == SignaturePaddingPKCS1v15 {
+			hashAlg := req.HashAlgorithm
+			if hashAlg == "" {
+				hashAlg = HashAlgSHA256
+			}
+			if _, ok := pssCryptoHash(hashAlg); !ok {
+				return invalid("PKCS1V15 padding requires hash SHA256, SHA384 or SHA512, got " + string(hashAlg))
+			}
+		}
+		return nil
+	case SignaturePaddingPSS:
+		hashAlg := req.HashAlgorithm
+		if hashAlg == "" {
+			hashAlg = HashAlgSHA256
+		}
+		if _, ok := pssCryptoHash(hashAlg); !ok {
+			return invalid("PSS padding requires hash SHA256, SHA384 or SHA512, got " + string(hashAlg))
+		}
+		if req.PSSSaltLength < 0 && req.PSSSaltLength != PSSSaltLengthAuto {
+			return invalid("pss_salt_length must be 0, positive or -1 (automatic)")
+		}
+		if req.MGF1Hash != "" && req.MGF1Hash != hashAlg {
+			return invalid("mgf1_hash must equal the signing hash")
+		}
+		return nil
+	default:
+		return invalid("unsupported signature padding: " + string(req.Padding))
+	}
+}
+
+// pssCryptoHash maps the hash algorithms RSA-PSS signing supports.
+func pssCryptoHash(alg HashAlgorithm) (crypto.Hash, bool) {
+	switch alg {
+	case HashAlgSHA256:
+		return crypto.SHA256, true
+	case HashAlgSHA384:
+		return crypto.SHA384, true
+	case HashAlgSHA512:
+		return crypto.SHA512, true
+	default:
+		return 0, false
+	}
+}
+
+// signPSS hashes the message unless it is pre-hashed and signs the digest
+// with RSA-PSS through the key manager.
+func (t *cryptoService) signPSS(ctx context.Context, signer interfaces.PSSSigner, keyID string, req *SignRequest, hashAlg string) ([]byte, int, error) {
+	hash, ok := pssCryptoHash(HashAlgorithm(hashAlg))
+	if !ok {
+		return nil, 0, api.NewUnsupportedHashAlgorithmError("crypto.Sign", hashAlg)
+	}
+	digest := req.Message
+	if !req.PreHashed {
+		var err error
+		digest, err = t.cryptoManager.Hash(ctx, req.Message, hashAlg)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	return signer.SignPSS(ctx, keyID, digest, hash, req.PSSSaltLength)
+}
+
+// refuseNonRSAPKCS1v15 refuses an explicitly requested PKCS1V15 padding
+// unless the key manager reports the key as RSA. It fails closed: a missing
+// key manager or an unknown algorithm is invalid input, and a failed key
+// lookup is returned (a missing key as not found).
+func (t *cryptoService) refuseNonRSAPKCS1v15(ctx context.Context, scopedKeyID string) error {
+	if t.kmsManager == nil {
+		return &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "crypto.Sign",
+			Err:  &api.InvalidInputError{Message: "PKCS1V15 padding requires a key manager that reports the key algorithm"},
+		}
+	}
+	keyInfo, err := t.kmsManager.GetKey(ctx, scopedKeyID)
+	if err != nil {
+		return keyOperationError(errors.ErrInternal, "crypto.Sign", "look up key", err)
+	}
+	var algorithm string
+	switch info := keyInfo.(type) {
+	case *kms.KeyMetadata:
+		algorithm = info.Algorithm
+	case map[string]interface{}:
+		algorithm, _ = info["algorithm"].(string)
+	}
+	if algorithm == "" {
+		return &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "crypto.Sign",
+			Err:  &api.InvalidInputError{Message: "PKCS1V15 padding requires an RSA key, key algorithm unknown"},
+		}
+	}
+	if strings.HasPrefix(strings.ToUpper(algorithm), "RSA") {
+		return nil
+	}
+	return &errors.QBError{
+		Code: errors.ErrInvalidInput,
+		Op:   "crypto.Sign",
+		Err:  &api.InvalidInputError{Message: "PKCS1V15 padding requires an RSA key, got " + algorithm},
+	}
 }
 
 func (t *cryptoService) validateVerifyRequest(req *VerifyRequest) error {
