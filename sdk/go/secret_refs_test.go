@@ -171,6 +171,23 @@ func TestSecretResolverRegistry_LiteralVerbatim(t *testing.T) {
 	}
 }
 
+// TestSecretResolverRegistry_EmptyKMSPathErrors proves the bare kms:// is an
+// invalid reference, never returned as a literal credential.
+func TestSecretResolverRegistry_EmptyKMSPathErrors(t *testing.T) {
+	stub := &secretRefStubClient{stored: map[string][]byte{}}
+	reg := NewSecretResolverRegistry(stub)
+	v, err := reg.Resolve(context.Background(), "kms://")
+	if err == nil {
+		t.Fatalf("Resolve(\"kms://\") returned no error (value %v)", v)
+	}
+	if v != nil {
+		t.Fatalf("Resolve(\"kms://\") returned a value with its error")
+	}
+	if stub.ensureReq != nil {
+		t.Fatal("the secrets client saw an Ensure call")
+	}
+}
+
 // TestSecretResolverRegistry_REST_RefusesPlaintextHTTP proves kms://
 // resolution over REST never sends the bearer to, or reads a secret from,
 // a plain http:// origin, for both a read and an ensure reference.
