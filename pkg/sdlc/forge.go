@@ -204,6 +204,15 @@ type ForgeCapabilities struct {
 	// request, and arming the platform's queue on that pull request is
 	// #2364's. The flag exists so that step need not first discover which
 	// platforms have a queue. Gitea has none.
+	//
+	// IT SAYS THE PLATFORM HAS A QUEUE, NOT THAT A GIVEN BASE MAY USE IT.
+	// GitHub's flag turned true with ArmMerge's GraphQL path (#2364 S3).
+	// ArmMerge still refuses, with ErrForgeUnsupported, a base whose
+	// protection does not withdraw a stale approval from a rule nobody may
+	// bypass. So a consumer that defers to the forge's queue when this flag
+	// is set must also treat that refusal as "merge by the factory's own
+	// gate" for that base, never as a stop: a project whose base lacks the
+	// guard keeps merging as it did before the flag changed.
 	NativeMergeQueue bool `json:"native_merge_queue"`
 }
 
@@ -795,6 +804,32 @@ type ForgeBackend interface {
 	// degraded success.
 	MergePullRequest(ctx context.Context, repo RepoRef, number int, spec MergeSpec, expectedHead string) error
 
+	// ArmMerge hands a pull request to the forge to merge once its checks
+	// pass (plan #2364 S3, SF-D-26): on a base branch with a merge queue the
+	// pull request is enqueued, otherwise auto-merge is enabled. The pin to
+	// expectedHead holds AT ARM TIME: a head already past expectedHead is
+	// HeadMovedError and nothing is armed. After that the forge itself must
+	// refuse an unreviewed head, so ArmMerge first verifies that the base
+	// branch requires an approval and withdraws it when a commit is pushed
+	// (stale approvals dismissed, or approval of the latest push required);
+	// a base without that guard is ForgeUnsupportedError and nothing is
+	// armed. A lost webhook or a poll-only project then leaves a pushed head
+	// waiting for review instead of merging it. On top of that guard the
+	// webhook ingestor calls DisarmMerge on every pull-request update
+	// delivery, and ReconcileMergeArming disarms, on each poll, any armed
+	// pull request whose head is no longer the one armed; only a head
+	// reviewed again is re-armed. ArmMerge never merges itself and never asks the forge to delete
+	// the source branch, whatever spec.ExpectSourceDeleted says: the branch
+	// goes only after the lost-work check. A pull request already merged is
+	// nil; a closed one is InvalidInputError. A forge that cannot pin the
+	// head refuses with ForgeUnsupportedError: nothing is armed unpinned.
+	ArmMerge(ctx context.Context, repo RepoRef, number int, spec MergeSpec, expectedHead string) error
+
+	// DisarmMerge undoes ArmMerge: it dequeues the pull request or disables
+	// its auto-merge (plan #2364 S3, SF-D-26). It is idempotent: a pull
+	// request with nothing armed is left alone and the call is nil.
+	DisarmMerge(ctx context.Context, repo RepoRef, number int) error
+
 	// ListReviews returns EVERY review on one pull request, oldest first.
 	//
 	// WHOLE, AND A PREFIX IS A FAULT. The gate reduces these to each
@@ -924,6 +959,16 @@ type ForgeBackend interface {
 	// complete or not registered at all; declared in forge_onboarding.go.
 	ForgeOnboarding
 	ForgeCollaborators
+}
+
+// staleApprovalUnguarded is the refusal ArmMerge gives on a base branch
+// whose protection does not withdraw an approval when a commit is pushed:
+// arming there would let the forge land a head nobody reviewed.
+func staleApprovalUnguarded(forge ForgeType, base string) error {
+	return &ForgeUnsupportedError{
+		Type:       forge,
+		Capability: "arming a merge on " + base + ", whose protection does not require an approval that a push withdraws",
+	}
 }
 
 // =============================================================================

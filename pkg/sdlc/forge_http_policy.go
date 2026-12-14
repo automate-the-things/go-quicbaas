@@ -92,28 +92,36 @@ type forgeWritePolicy struct {
 //	CreateLabel         write     once        a second create is refused as a conflict
 //	gitea.MintToken     write     once        a second token is a live credential nobody holds
 //	gitea.RevokeToken   write     once        a replayed DELETE answers 404, which the method reports
+//	ArmMerge            write     once        a second enqueue or schedule is refused or doubles the entry;
+//	                                          the caller re-reads the pull request before arming again
+//	DisarmMerge         write     replay      dequeue and disable converge; the method reads what is armed
+//	                                          first, so a replay of a landed disarm finds nothing to undo
+//	github.GraphQLRead  write     replay      a GraphQL query is a read sent as POST
 var forgeWritePolicies = map[string]forgeWritePolicy{
-	"MergePullRequest":  {heavy: true, recovery: recoverReconcile},
-	"CreatePullRequest": {heavy: true, recovery: recoverReconcile},
-	"SetIssueLabels":    {recovery: recoverReplay},
-	"AddIssueLabels":    {recovery: recoverReplay},
-	"RemoveIssueLabel":  {recovery: recoverReplay},
-	"CloseIssue":        {recovery: recoverReplay},
-	"ClosePullRequest":  {recovery: recoverReplay},
-	"DeleteBranch":      {recovery: recoverReplay},
-	"SetCommitStatus":   {recovery: recoverReplay},
-	"UpdateWebhook":     {recovery: recoverReplay},
-	"DeleteWebhook":     {recovery: recoverReplay},
-	"CommentOnIssue":    {recovery: recoverUnconfirmed},
-	"CreateBranch":      {recovery: recoverUnconfirmed},
-	"CreateIssue":       {recovery: recoverUnconfirmed},
-	"SubmitReview":      {recovery: recoverUnconfirmed},
-	"RerunCheckRun":     {recovery: recoverUnconfirmed},
-	"CancelCheckRun":    {recovery: recoverUnconfirmed},
-	"CreateWebhook":     {recovery: recoverUnconfirmed},
-	"CreateLabel":       {recovery: recoverUnconfirmed},
-	"gitea.MintToken":   {recovery: recoverUnconfirmed},
-	"gitea.RevokeToken": {recovery: recoverUnconfirmed},
+	"ArmMerge":           {recovery: recoverUnconfirmed},
+	"DisarmMerge":        {recovery: recoverReplay},
+	"github.GraphQLRead": {recovery: recoverReplay},
+	"MergePullRequest":   {heavy: true, recovery: recoverReconcile},
+	"CreatePullRequest":  {heavy: true, recovery: recoverReconcile},
+	"SetIssueLabels":     {recovery: recoverReplay},
+	"AddIssueLabels":     {recovery: recoverReplay},
+	"RemoveIssueLabel":   {recovery: recoverReplay},
+	"CloseIssue":         {recovery: recoverReplay},
+	"ClosePullRequest":   {recovery: recoverReplay},
+	"DeleteBranch":       {recovery: recoverReplay},
+	"SetCommitStatus":    {recovery: recoverReplay},
+	"UpdateWebhook":      {recovery: recoverReplay},
+	"DeleteWebhook":      {recovery: recoverReplay},
+	"CommentOnIssue":     {recovery: recoverUnconfirmed},
+	"CreateBranch":       {recovery: recoverUnconfirmed},
+	"CreateIssue":        {recovery: recoverUnconfirmed},
+	"SubmitReview":       {recovery: recoverUnconfirmed},
+	"RerunCheckRun":      {recovery: recoverUnconfirmed},
+	"CancelCheckRun":     {recovery: recoverUnconfirmed},
+	"CreateWebhook":      {recovery: recoverUnconfirmed},
+	"CreateLabel":        {recovery: recoverUnconfirmed},
+	"gitea.MintToken":    {recovery: recoverUnconfirmed},
+	"gitea.RevokeToken":  {recovery: recoverUnconfirmed},
 }
 
 // forgeReadMethods are the HTTP methods that only read, and are therefore

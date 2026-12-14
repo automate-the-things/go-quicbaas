@@ -342,7 +342,7 @@ func TestE2E_ACandidateThatFailsItsProbesIsNeverPromoted(t *testing.T) {
 		ID: "claude-coder", Name: "claude-coder", Roles: []orchestration.AgentRole{orchestration.AgentRoleCoding},
 		Backend: "claude", Model: "claude-opus-5-5", Image: stale,
 	}}
-	bindings := &bindingsDouble{binding: &sdlc.ProjectBinding{ProjectID: "p1", Worker: orchestration.AgentRefTo(agents.agent.ID)}}
+	bindings := &bindingsDouble{binding: &sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Worker: orchestration.AgentRefTo(agents.agent.ID)}}
 	smoker := &smokeNever{}
 	audit := &auditLog{}
 	seen := &outcomes{}

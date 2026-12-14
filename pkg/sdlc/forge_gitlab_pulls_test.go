@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +40,14 @@ func gitlabMergeStub(t *testing.T, after string) (*GitLabBackend, *forgeStub) {
 		forgeRaw(http.StatusOK, stub.load(after)))
 	stub.fixture("GET "+glProject, http.StatusOK, "project.json")
 	return backend, stub
+}
+
+// gitlabArmGuard stubs the approval settings ArmMerge's stale-approval guard
+// reads: the project's reset_approvals_on_push and the merge request's
+// approvals_required.
+func gitlabArmGuard(stub *forgeStub, resetOnPush bool, required int) {
+	stub.json("GET "+glProject+"/approvals", http.StatusOK, map[string]any{"reset_approvals_on_push": resetOnPush})
+	stub.json("GET "+glMergeRequest+"/approvals", http.StatusOK, map[string]any{"approvals_required": required})
 }
 
 // TestGitLabBackend_GetPullRequest_ReadsAMergeRequest proves a merge request
@@ -385,6 +394,256 @@ func TestGitLabBackend_MergePullRequest_RefusesAMovedHead(t *testing.T) {
 			t.Errorf("merge attempts = %d, want exactly 1", n)
 		}
 	})
+}
+
+// TestGitLabArmMerge_AutoMergePinned proves a project without a merge train
+// has auto-merge set at the reviewed head, never removing the branch, and
+// that a moved head arms nothing.
+func TestGitLabArmMerge_AutoMergePinned(t *testing.T) {
+	backend, stub := gitlabMergeStub(t, "mr_open.json")
+	gitlabArmGuard(stub, true, 1)
+	stub.json("PUT "+glMerge, http.StatusOK, map[string]any{"iid": 5, "state": "opened"})
+
+	spec := MergeSpec{Method: "merge", CommitTitle: "Stop the drift", ExpectSourceDeleted: true}
+	if err := backend.ArmMerge(context.Background(), gitlabRepo, 5, spec, gitlabHeadSHA); err != nil {
+		t.Fatalf("ArmMerge: %v", err)
+	}
+	puts := stub.requests("PUT " + glMerge)
+	if len(puts) != 1 {
+		t.Fatalf("merge calls = %d, want 1", len(puts))
+	}
+	body := decodeBody(t, puts[0])
+	if body["sha"] != gitlabHeadSHA || body["auto_merge"] != true || body["merge_when_pipeline_succeeds"] != true {
+		t.Errorf("body = %v, want auto-merge pinned to the head", body)
+	}
+	if body["should_remove_source_branch"] != false {
+		t.Errorf("should_remove_source_branch = %v, want false whatever the spec says", body["should_remove_source_branch"])
+	}
+	if n := len(stub.requests("POST " + glProject + "/merge_trains/merge_requests/5")); n != 0 {
+		t.Errorf("train adds = %d, want none without a train", n)
+	}
+
+	moved, movedStub := gitlabMergeStub(t, "mr_open.json")
+	if err := moved.ArmMerge(context.Background(), gitlabRepo, 5, spec, gitlabMovedSHA); !errors.Is(err, ErrHeadMoved) {
+		t.Fatalf("moved err = %v, want ErrHeadMoved", err)
+	}
+	if writes := movedStub.writes(); len(writes) != 0 {
+		t.Errorf("writes = %v, want none", writes)
+	}
+
+	conflict, conflictStub := gitlabMergeStub(t, "mr_open.json")
+	gitlabArmGuard(conflictStub, true, 1)
+	conflictStub.json("PUT "+glMerge, http.StatusConflict, map[string]string{"message": "SHA does not match HEAD of source branch"})
+	if err := conflict.ArmMerge(context.Background(), gitlabRepo, 5, spec, gitlabHeadSHA); !errors.Is(err, ErrHeadMoved) {
+		t.Errorf("409 err = %v, want ErrHeadMoved", err)
+	}
+
+	if err := backend.ArmMerge(context.Background(), gitlabRepo, 5, MergeSpec{Method: "octopus"}, gitlabHeadSHA); !errors.Is(err, ErrForgeUnsupported) {
+		t.Errorf("method err = %v, want ErrForgeUnsupported", err)
+	}
+	if err := backend.ArmMerge(context.Background(), gitlabRepo, 5, spec, ""); !errors.Is(err, ErrInvalidInput) {
+		t.Errorf("no head err = %v, want ErrInvalidInput", err)
+	}
+}
+
+// TestGitLabArmMerge_MergeTrain proves a project with a merge train has the
+// merge request added to it at the reviewed head, not merged directly.
+func TestGitLabArmMerge_MergeTrain(t *testing.T) {
+	trainPath := "POST " + glProject + "/merge_trains/merge_requests/5"
+	keepBranch := "PUT " + glMergeRequest
+	// trainStub is a project with a merge train whose open merge request has
+	// its own delete-branch flag set or not.
+	trainStub := func(t *testing.T, removeSource bool) (*GitLabBackend, *forgeStub) {
+		t.Helper()
+		backend, stub := gitlabMergeStub(t, "mr_open.json")
+		gitlabArmGuard(stub, true, 1)
+		project := map[string]any{}
+		if err := json.Unmarshal([]byte(stub.load("project.json")), &project); err != nil {
+			t.Fatalf("project.json: %v", err)
+		}
+		project["merge_trains_enabled"] = true
+		stub.json("GET "+glProject, http.StatusOK, project)
+		mr := map[string]any{}
+		if err := json.Unmarshal([]byte(stub.load("mr_open.json")), &mr); err != nil {
+			t.Fatalf("mr_open.json: %v", err)
+		}
+		mr["force_remove_source_branch"] = removeSource
+		stub.json("GET "+glMergeRequest, http.StatusOK, mr)
+		stub.json(keepBranch, http.StatusOK, map[string]any{"iid": 5})
+		return backend, stub
+	}
+
+	t.Run("the flag is cleared before the train add", func(t *testing.T) {
+		backend, stub := trainStub(t, true)
+		stub.json(trainPath, http.StatusCreated, []any{})
+		if err := backend.ArmMerge(context.Background(), gitlabRepo, 5, MergeSpec{Method: "merge"}, gitlabHeadSHA); err != nil {
+			t.Fatalf("ArmMerge: %v", err)
+		}
+		adds := stub.requests(trainPath)
+		if len(adds) != 1 {
+			t.Fatalf("train adds = %d, want 1", len(adds))
+		}
+		body := decodeBody(t, adds[0])
+		if body["sha"] != gitlabHeadSHA || body["auto_merge"] != true {
+			t.Errorf("train body = %v, want the pinned head", body)
+		}
+		if body["should_remove_source_branch"] == true {
+			t.Errorf("train body = %v asks to remove the branch", body)
+		}
+		// The train API cannot say "keep the branch", so the merge request's
+		// own flag is cleared first: the branch goes only after the
+		// lost-work check.
+		updates := stub.requests(keepBranch)
+		if len(updates) != 1 {
+			t.Fatalf("merge request updates = %d, want the delete-branch flag cleared once", len(updates))
+		}
+		if update := decodeBody(t, updates[0]); update["remove_source_branch"] != false || len(update) != 1 {
+			t.Errorf("update body = %v, want only remove_source_branch=false", update)
+		}
+		if writes := stub.writes(); len(writes) != 2 || writes[0].Method != http.MethodPut {
+			t.Errorf("writes = %d, want the flag cleared before the train add", len(writes))
+		}
+		if n := len(stub.requests("PUT " + glMerge)); n != 0 {
+			t.Errorf("direct merges = %d, want none", n)
+		}
+	})
+
+	t.Run("a clear flag is left alone", func(t *testing.T) {
+		backend, stub := trainStub(t, false)
+		stub.json(trainPath, http.StatusCreated, []any{})
+		if err := backend.ArmMerge(context.Background(), gitlabRepo, 5, MergeSpec{Method: "merge"}, gitlabHeadSHA); err != nil {
+			t.Fatalf("ArmMerge: %v", err)
+		}
+		if n := len(stub.requests(keepBranch)); n != 0 {
+			t.Errorf("merge request updates = %d, want none", n)
+		}
+		if n := len(stub.requests(trainPath)); n != 1 {
+			t.Errorf("train adds = %d, want 1", n)
+		}
+	})
+
+	t.Run("a refused train add restores the flag", func(t *testing.T) {
+		backend, stub := trainStub(t, true)
+		stub.json(trainPath, http.StatusBadRequest, map[string]string{"message": "merge request is not mergeable"})
+		if err := backend.ArmMerge(context.Background(), gitlabRepo, 5, MergeSpec{Method: "merge"}, gitlabHeadSHA); err == nil {
+			t.Fatal("a refused train add was read as armed")
+		}
+		updates := stub.requests(keepBranch)
+		if len(updates) != 2 {
+			t.Fatalf("merge request updates = %d, want the flag cleared then restored", len(updates))
+		}
+		if first, last := decodeBody(t, updates[0]), decodeBody(t, updates[1]); first["remove_source_branch"] != false || last["remove_source_branch"] != true {
+			t.Errorf("updates = %v then %v, want false then true", first, last)
+		}
+	})
+
+	t.Run("a failed restore is reported with the refusal", func(t *testing.T) {
+		backend, stub := trainStub(t, true)
+		stub.json(trainPath, http.StatusBadRequest, map[string]string{"message": "merge request is not mergeable"})
+		stub.sequence(keepBranch,
+			forgeJSON(http.StatusOK, map[string]any{"iid": 5}),
+			forgeJSON(http.StatusForbidden, map[string]string{"message": "403 Forbidden"}))
+		err := backend.ArmMerge(context.Background(), gitlabRepo, 5, MergeSpec{Method: "merge"}, gitlabHeadSHA)
+		if err == nil || forgeStatusOf(err) == 0 {
+			t.Fatalf("err = %v, want the refusal and the failed restore", err)
+		}
+		if !strings.Contains(err.Error(), "403") {
+			t.Errorf("err = %v, want the failed restore named", err)
+		}
+	})
+}
+
+// TestGitLabArmMerge_RefusesAProjectThatKeepsStaleApprovals proves nothing
+// is armed unless the merge request needs an approval and the project
+// resets approvals on push, and that a GitLab without the approvals API has
+// no such guard.
+func TestGitLabArmMerge_RefusesAProjectThatKeepsStaleApprovals(t *testing.T) {
+	cases := map[string]func(stub *forgeStub){
+		"approvals survive a push": func(stub *forgeStub) { gitlabArmGuard(stub, false, 1) },
+		"no approval required":     func(stub *forgeStub) { gitlabArmGuard(stub, true, 0) },
+		"no approvals API": func(stub *forgeStub) {
+			stub.json("GET "+glProject+"/approvals", http.StatusNotFound, map[string]string{"message": "404 Not Found"})
+		},
+		"approvals API forbidden": func(stub *forgeStub) {
+			stub.json("GET "+glProject+"/approvals", http.StatusForbidden, map[string]string{"message": "403 Forbidden"})
+		},
+		"merge request approvals forbidden": func(stub *forgeStub) {
+			stub.json("GET "+glProject+"/approvals", http.StatusOK, map[string]any{"reset_approvals_on_push": true})
+			stub.json("GET "+glMergeRequest+"/approvals", http.StatusForbidden, map[string]string{"message": "403 Forbidden"})
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			backend, stub := gitlabMergeStub(t, "mr_open.json")
+			setup(stub)
+			err := backend.ArmMerge(context.Background(), gitlabRepo, 5, MergeSpec{Method: "merge"}, gitlabHeadSHA)
+			if !errors.Is(err, ErrForgeUnsupported) {
+				t.Fatalf("err = %v, want ErrForgeUnsupported", err)
+			}
+			if writes := stub.writes(); len(writes) != 0 {
+				t.Errorf("writes = %v, want none", writes)
+			}
+		})
+	}
+
+	backend, stub := gitlabMergeStub(t, "mr_open.json")
+	stub.json("GET "+glProject+"/approvals", http.StatusInternalServerError, map[string]string{"message": "boom"})
+	err := backend.ArmMerge(context.Background(), gitlabRepo, 5, MergeSpec{Method: "merge"}, gitlabHeadSHA)
+	if err == nil || errors.Is(err, ErrForgeUnsupported) {
+		t.Errorf("failed settings read err = %v, want the read's error", err)
+	}
+	if writes := stub.writes(); len(writes) != 0 {
+		t.Errorf("writes = %v, want none", writes)
+	}
+}
+
+// TestGitLabDisarmMerge_Idempotent proves DisarmMerge cancels an open merge
+// request's auto-merge, reads GitLab's "nothing armed" answer as the no-op,
+// and leaves a merged merge request alone.
+func TestGitLabDisarmMerge_Idempotent(t *testing.T) {
+	backend, stub := newGitLabStub(t)
+	stub.sequence("GET "+glMergeRequest,
+		forgeJSON(http.StatusOK, map[string]any{"iid": 5, "state": "opened", "sha": gitlabHeadSHA, "merge_when_pipeline_succeeds": true}),
+		forgeJSON(http.StatusOK, map[string]any{"iid": 5, "state": "opened", "sha": gitlabHeadSHA, "merge_when_pipeline_succeeds": false}),
+		forgeJSON(http.StatusOK, map[string]any{"iid": 5, "state": "merged", "sha": gitlabHeadSHA}))
+	cancel := "POST " + glMergeRequest + "/cancel_merge_when_pipeline_succeeds"
+	stub.sequence(cancel,
+		forgeJSON(http.StatusOK, map[string]any{"iid": 5}),
+		forgeJSON(http.StatusNotAcceptable, map[string]string{"message": "406 Not Acceptable"}))
+
+	for range 3 {
+		if err := backend.DisarmMerge(context.Background(), gitlabRepo, 5); err != nil {
+			t.Fatalf("DisarmMerge: %v", err)
+		}
+	}
+	if n := len(stub.requests(cancel)); n != 2 {
+		t.Errorf("cancels = %d, want one per open merge request and none for the merged one", n)
+	}
+}
+
+// TestGitLabDisarmMerge_TrainQueued proves a merge request on a merge train
+// is disarmed even when merge_when_pipeline_succeeds does not report it, as
+// on GitLab versions whose auto_merge state lives elsewhere.
+func TestGitLabDisarmMerge_TrainQueued(t *testing.T) {
+	backend, stub := newGitLabStub(t)
+	stub.json("GET "+glMergeRequest, http.StatusOK, map[string]any{
+		"iid": 5, "state": "opened", "sha": gitlabHeadSHA,
+		"merge_when_pipeline_succeeds": false, "detailed_merge_status": "merge_train",
+	})
+	cancel := "POST " + glMergeRequest + "/cancel_merge_when_pipeline_succeeds"
+	stub.json(cancel, http.StatusOK, map[string]any{"iid": 5})
+
+	if err := backend.DisarmMerge(context.Background(), gitlabRepo, 5); err != nil {
+		t.Fatalf("DisarmMerge: %v", err)
+	}
+	if n := len(stub.requests(cancel)); n != 1 {
+		t.Fatalf("cancels = %d, want the train-queued merge request taken off", n)
+	}
+
+	stub.json(cancel, http.StatusInternalServerError, map[string]string{"message": "boom"})
+	if err := backend.DisarmMerge(context.Background(), gitlabRepo, 5); err == nil {
+		t.Fatal("a failed cancel was read as disarmed")
+	}
 }
 
 // TestGitLabBackend_MergePullRequest_NotMergeableIsNotReady proves GitLab's

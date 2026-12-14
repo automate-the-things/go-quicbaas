@@ -1449,6 +1449,144 @@ func (g *GiteaBackend) MergePullRequest(ctx context.Context, repo RepoRef, numbe
 	return nil
 }
 
+// ArmMerge schedules the merge for when the pull request's checks succeed
+// (Gitea's merge_when_checks_succeed), pinned to expectedHead by
+// head_commit_id (plan #2364 S3). Gitea has no merge queue. It never asks
+// Gitea to delete the source branch: the branch goes only after the
+// lost-work check.
+func (g *GiteaBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, spec MergeSpec, expectedHead string) error {
+	method, err := g.giteaMergeMethod(spec.Method)
+	if err != nil {
+		return err
+	}
+	if expectedHead == "" {
+		return &InvalidInputError{
+			Field:   "expected_head",
+			Message: "arming a merge must name the tree that was approved, or a later commit lands on an older review",
+		}
+	}
+	subject := repo.String() + "#" + strconv.Itoa(number)
+	pull, err := g.GetPullRequest(ctx, repo, number)
+	if err != nil {
+		return err
+	}
+	if mergeLanded(pull) {
+		return nil
+	}
+	if strings.EqualFold(pull.State, "closed") {
+		return &InvalidInputError{Field: "number", Message: subject + " is closed; a closed pull request is not armed"}
+	}
+	if pull.HeadSHA != expectedHead {
+		return &HeadMovedError{Subject: subject, Reviewed: shortSHA(expectedHead), Current: shortSHA(pull.HeadSHA)}
+	}
+	guarded, err := g.withdrawsStaleApproval(ctx, repo, pull.BaseRef)
+	if err != nil {
+		return err
+	}
+	if !guarded {
+		return staleApprovalUnguarded(ForgeGitea, pull.BaseRef)
+	}
+	err = g.do(ctx, forgeRequest{
+		method: http.MethodPost,
+		path:   repoPath(repo) + "/pulls/" + strconv.Itoa(number) + "/merge",
+		body: map[string]any{
+			"do":                        method,
+			"merge_title_field":         spec.CommitTitle,
+			"merge_message_field":       spec.CommitMessage,
+			"merge_when_checks_succeed": true,
+			"delete_branch_after_merge": false,
+			"head_commit_id":            expectedHead,
+		},
+		operation: "ArmMerge",
+	})
+	var moved *HeadMovedError
+	if errors.As(err, &moved) || forgeStatusOf(err) == http.StatusConflict {
+		return g.headMoved(ctx, g, repo, number, expectedHead)
+	}
+	return err
+}
+
+// withdrawsStaleApproval reports whether the base branch is protected by
+// rules that all require an approval and dismiss stale approvals on push.
+// A rule matches by its name, which may be a glob, or by its branch name;
+// a base no rule matches has no guard. Requiring every matching rule to
+// carry the guard does not depend on which one Gitea applies.
+//
+// IT FAILS CLOSED ON A PATTERN IT CANNOT READ AS GITEA DOES. Gitea matches
+// rule names with its own glob, where `*` and `?` stop at `/` as they do in
+// path.Match, but `**`, `{a,b}`, character classes and escapes do not mean
+// what path.Match makes of them. A rule using any of those may apply to the
+// base without this check knowing: if that rule lacks the guard, the base
+// counts as unguarded; if it carries the guard, it adds nothing, since only
+// a rule known to match may vouch for the base.
+func (g *GiteaBackend) withdrawsStaleApproval(ctx context.Context, repo RepoRef, base string) (bool, error) {
+	var rules []giteaBranchProtection
+	if err := g.do(ctx, forgeRequest{
+		method:    http.MethodGet,
+		path:      repoPath(repo) + "/branch_protections",
+		out:       &rules,
+		operation: "ListBranchProtections",
+	}); err != nil {
+		if errors.Is(err, ErrNotFound) || forgeStatusOf(err) == http.StatusForbidden {
+			return false, nil
+		}
+		return false, err
+	}
+	matched := false
+	for _, rule := range rules {
+		name := rule.RuleName
+		if name == "" {
+			name = rule.BranchName
+		}
+		guarded := rule.RequiredApprovals > 0 && rule.DismissStaleApprovals
+		ok, faithful := giteaRuleMatches(name, base)
+		switch {
+		case !faithful && !guarded:
+			return false, nil
+		case !faithful || !ok:
+			continue
+		}
+		matched = true
+		if !guarded {
+			return false, nil
+		}
+	}
+	return matched, nil
+}
+
+// giteaRuleMatches matches a protection rule name against a branch. faithful
+// is false when the name uses glob syntax whose meaning in Gitea differs
+// from path.Match's (`**`, `{`, `[`, `\`), or does not parse: the answer
+// then says nothing about the rule Gitea applies.
+func giteaRuleMatches(name, branch string) (ok, faithful bool) {
+	if strings.Contains(name, "**") || strings.ContainsAny(name, "{}[]\\") {
+		return false, false
+	}
+	ok, err := path.Match(name, branch)
+	if err != nil {
+		return false, false
+	}
+	return ok, true
+}
+
+// DisarmMerge cancels a scheduled merge (DELETE .../pulls/N/merge). A pull
+// request with nothing scheduled answers 404 once the pull request itself
+// has read back, which is already disarmed.
+func (g *GiteaBackend) DisarmMerge(ctx context.Context, repo RepoRef, number int) error {
+	if _, err := g.GetPullRequest(ctx, repo, number); err != nil {
+		return err
+	}
+	err := g.do(ctx, forgeRequest{
+		method:    http.MethodDelete,
+		path:      repoPath(repo) + "/pulls/" + strconv.Itoa(number) + "/merge",
+		operation: "DisarmMerge",
+	})
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
 // shortSHA renders a commit for a human-readable error.
 func shortSHA(sha string) string {
 	if len(sha) <= 12 {
