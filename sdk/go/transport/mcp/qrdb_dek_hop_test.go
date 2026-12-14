@@ -21,10 +21,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -293,5 +295,87 @@ func TestDEKHop_RefusalIsForbidden(t *testing.T) {
 			bytes.Contains([]byte(err.Error()), []byte(b64(dekHopPlaintext))) {
 			t.Fatalf("%s refusal message carries the plaintext: %v", name, err)
 		}
+	}
+}
+
+// newDEKResultServer serves every DEK tool over https with the result
+// that result returns for the tool's name.
+func newDEKResultServer(t *testing.T, result func(tool string) *mcpgo.CallToolResult) *Transport {
+	t.Helper()
+	srv := mcpserver.NewMCPServer("TestServer", "1.0.0")
+	for _, name := range dekToolNames {
+		srv.AddTool(mcpgo.NewTool(name), func(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+			return result(req.Params.Name), nil
+		})
+	}
+	tlsSrv := httptest.NewTLSServer(mcpserver.NewStreamableHTTPServer(srv))
+	t.Cleanup(tlsSrv.Close)
+	return newDEKTransport(t, tlsSrv.URL, WithHTTPClient(tlsSrv.Client()))
+}
+
+// TestDEKHop_EmptyResultRefused pins that a tool result with no content
+// is an error, never a zero-valued response such as an empty ciphertext.
+func TestDEKHop_EmptyResultRefused(t *testing.T) {
+	tr := newDEKResultServer(t, func(string) *mcpgo.CallToolResult { return &mcpgo.CallToolResult{} })
+	c := tr.QRDBDEK()
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		call func() (interface{}, error)
+	}{
+		{"status", func() (interface{}, error) {
+			r, err := c.TenantDEKStatus(ctx, &qrdbtransport.TenantDEKRequest{TenantID: dekHopTenant})
+			return r, err
+		}},
+		{"rotate", func() (interface{}, error) {
+			r, err := c.TenantDEKRotate(ctx, &qrdbtransport.TenantDEKRequest{TenantID: dekHopTenant})
+			return r, err
+		}},
+		{"retire", func() (interface{}, error) {
+			r, err := c.TenantDEKRetire(ctx, &qrdbtransport.TenantDEKRetireRequest{TenantID: dekHopTenant, Version: 1})
+			return r, err
+		}},
+		{"encrypt", func() (interface{}, error) {
+			r, err := c.TenantDEKEncrypt(ctx, &qrdbtransport.TenantDEKEncryptRequest{TenantID: dekHopTenant, Plaintext: []byte(dekHopPlaintext)})
+			return r, err
+		}},
+		{"decrypt", func() (interface{}, error) {
+			r, err := c.TenantDEKDecrypt(ctx, &qrdbtransport.TenantDEKDecryptRequest{TenantID: dekHopTenant, Ciphertext: []byte(dekHopCiphertext)})
+			return r, err
+		}},
+		{"rewrap", func() (interface{}, error) {
+			r, err := c.TenantDEKRewrap(ctx, &qrdbtransport.TenantDEKRewrapRequest{TenantID: dekHopTenant, Ciphertext: []byte(dekHopCiphertext)})
+			return r, err
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := tc.call()
+			if err == nil {
+				t.Fatalf("%s: empty tool result accepted", tc.name)
+			}
+			if v := reflect.ValueOf(resp); v.IsValid() && !v.IsNil() {
+				t.Fatalf("%s: non-nil response %+v with error %v", tc.name, resp, err)
+			}
+		})
+	}
+}
+
+// TestDEKHop_MissingCiphertextRefused pins that an encrypt or rewrap
+// result without a ciphertext is an error.
+func TestDEKHop_MissingCiphertextRefused(t *testing.T) {
+	tr := newDEKResultServer(t, func(tool string) *mcpgo.CallToolResult {
+		if tool == "qrdb_dek_rewrap" {
+			return mcpgo.NewToolResultText(`{"from_version":1,"to_version":2}`)
+		}
+		return mcpgo.NewToolResultText(`{"version":1}`)
+	})
+	c := tr.QRDBDEK()
+	ctx := context.Background()
+	if _, err := c.TenantDEKEncrypt(ctx, &qrdbtransport.TenantDEKEncryptRequest{TenantID: dekHopTenant, Plaintext: []byte(dekHopPlaintext)}); err == nil {
+		t.Fatal("encrypt: result without a ciphertext accepted")
+	}
+	if _, err := c.TenantDEKRewrap(ctx, &qrdbtransport.TenantDEKRewrapRequest{TenantID: dekHopTenant, Ciphertext: []byte(dekHopCiphertext)}); err == nil {
+		t.Fatal("rewrap: result without a ciphertext accepted")
 	}
 }
