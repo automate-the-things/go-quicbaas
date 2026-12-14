@@ -17,7 +17,7 @@ import (
 
 // userGrants is the grant of each quicbaas.iam.v1.IAMService user verb the
 // CLI calls over gRPC that is mapped by parity with the other gRPC user
-// surface, or, for delete, with REST. Unmapped, RequireAuthz refuses each one for every caller, so
+// surface. Unmapped, RequireAuthz refuses each one for every caller, so
 // `iam user create`, `iam user list` and `iam user delete` over gRPC fail
 // with "method not authorized".
 var userGrants = map[string]methodPermission{
@@ -25,22 +25,22 @@ var userGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/CreateUser": {"users", "create"},
 	// Mirrors /qrdb.v1.QRDBService/ListUsers (users:list).
 	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
-	// Mirrors REST DELETE .../users/{user_id} (tenants:delete), the stricter
-	// grant, so no transport is wider than another (#2865).
-	"/quicbaas.iam.v1.IAMService/DeleteUser": {"tenants", "delete"},
-	"/qrdb.v1.QRDBService/DeleteUser":        {"tenants", "delete"},
+	// Mirror REST DELETE .../users/{user_id} (users:delete).
+	"/quicbaas.iam.v1.IAMService/DeleteUser": {"users", "delete"},
+	"/qrdb.v1.QRDBService/DeleteUser":        {"users", "delete"},
 }
 
-// TestUserGRPCDeleteRefusedForUsersDelete pins that users:delete alone no
-// longer opens either gRPC user delete (#2865): the caller is refused before
-// the handler runs, and the only grant asked is tenants:delete.
-func TestUserGRPCDeleteRefusedForUsersDelete(t *testing.T) {
+// TestUserGRPCDeleteRefusedForTenantsDelete pins that tenants:delete alone
+// does not open either gRPC user delete, which takes users:delete as its REST
+// twin does (#2865): the caller is refused before the handler runs, and the
+// only grant asked is users:delete.
+func TestUserGRPCDeleteRefusedForTenantsDelete(t *testing.T) {
 	for _, method := range []string{
 		"/quicbaas.iam.v1.IAMService/DeleteUser",
 		"/qrdb.v1.QRDBService/DeleteUser",
 	} {
 		t.Run(method, func(t *testing.T) {
-			authz := &grantSetAuthorizer{token: "tok", granted: map[string]bool{"users:delete": true}}
+			authz := &grantSetAuthorizer{token: "tok", granted: map[string]bool{"tenants:delete": true}}
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) {
 				called = true
@@ -50,8 +50,8 @@ func TestUserGRPCDeleteRefusedForUsersDelete(t *testing.T) {
 				&grpc.UnaryServerInfo{FullMethod: method}, handler)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
-			assert.False(t, called, "handler must not run without tenants:delete")
-			assert.Equal(t, []string{"tenants:delete"}, authz.asked)
+			assert.False(t, called, "handler must not run without users:delete")
+			assert.Equal(t, []string{"users:delete"}, authz.asked)
 		})
 	}
 }

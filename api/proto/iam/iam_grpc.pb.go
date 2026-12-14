@@ -105,7 +105,7 @@ type IAMServiceClient interface {
 	GetUser(ctx context.Context, in *GetUserRequest, opts ...grpc.CallOption) (*User, error)
 	// UpdateUser mirrors REST PUT /api/v1/tenants/{tenant_id}/users/{user_id} and takes its users:update grant. A request naming roles also takes roles:assign and roles:unassign, attributes roles:assign, an email, username or auth-method change tenants:create, and a lifecycle write users:enable or users:disable.
 	UpdateUser(ctx context.Context, in *UpdateUserRequest, opts ...grpc.CallOption) (*User, error)
-	// DeleteUser mirrors REST DELETE /api/v1/tenants/{tenant_id}/users/{user_id} and takes its tenants:delete grant, the stricter one, so no transport is wider than another.
+	// DeleteUser takes users:delete, the grant QRDBService's DeleteUser takes.
 	DeleteUser(ctx context.Context, in *DeleteUserRequest, opts ...grpc.CallOption) (*DeleteUserResponse, error)
 	// ListUsers takes users:list, the grant QRDBService's ListUsers takes.
 	ListUsers(ctx context.Context, in *ListUsersRequest, opts ...grpc.CallOption) (*ListUsersResponse, error)
@@ -902,7 +902,7 @@ type IAMServiceServer interface {
 	GetUser(context.Context, *GetUserRequest) (*User, error)
 	// UpdateUser mirrors REST PUT /api/v1/tenants/{tenant_id}/users/{user_id} and takes its users:update grant. A request naming roles also takes roles:assign and roles:unassign, attributes roles:assign, an email, username or auth-method change tenants:create, and a lifecycle write users:enable or users:disable.
 	UpdateUser(context.Context, *UpdateUserRequest) (*User, error)
-	// DeleteUser mirrors REST DELETE /api/v1/tenants/{tenant_id}/users/{user_id} and takes its tenants:delete grant, the stricter one, so no transport is wider than another.
+	// DeleteUser takes users:delete, the grant QRDBService's DeleteUser takes.
 	DeleteUser(context.Context, *DeleteUserRequest) (*DeleteUserResponse, error)
 	// ListUsers takes users:list, the grant QRDBService's ListUsers takes.
 	ListUsers(context.Context, *ListUsersRequest) (*ListUsersResponse, error)

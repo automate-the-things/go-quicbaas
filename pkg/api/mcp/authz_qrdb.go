@@ -797,13 +797,11 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	//   delegated-admin assignments   -> roles:read / list / assign / unassign;
 	//   permission checks             -> permissions:resolve;
 	//   federation, gdpr and policies -> exactly their REST route's grant.
-	"quicbaas_iam_user_create": {"users", "create"},
-	"quicbaas_iam_user_get":    {"users", "read"},
-	"quicbaas_iam_user_list":   {"users", "list"},
-	"quicbaas_iam_user_update": {"users", "update"},
-	// REST DELETE .../users/{user_id} and gRPC DeleteUser take
-	// tenants:delete, the stricter grant (#2865).
-	"quicbaas_iam_user_delete":      {"tenants", "delete"},
+	"quicbaas_iam_user_create":      {"users", "create"},
+	"quicbaas_iam_user_get":         {"users", "read"},
+	"quicbaas_iam_user_list":        {"users", "list"},
+	"quicbaas_iam_user_update":      {"users", "update"},
+	"quicbaas_iam_user_delete":      {"users", "delete"},
 	"quicbaas_iam_user_assign_role": {"roles", "assign"},
 	"quicbaas_iam_user_revoke_role": {"roles", "unassign"},
 	// A user's role bindings: listing reads the user, as user_get; adding and
