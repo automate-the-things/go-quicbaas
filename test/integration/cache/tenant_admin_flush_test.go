@@ -112,7 +112,8 @@ func TestTenantAdmin_CannotFlushTheSharedCache(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = client.Close() })
 
-		_, err = client.Cache().ClearCache(ctx, &quicbaas.ClearCacheRequest{})
+		// The SDK refuses an empty request locally, so the request must name what to clear for the server to decide it.
+		_, err = client.Cache().ClearCache(ctx, &quicbaas.ClearCacheRequest{All: true})
 		require.Error(t, err, "a tenant Admin's flush must be refused")
 		require.Truef(t, sdkerrors.IsForbidden(err), "refusal must be a permission denial, got %T: %v", err, err)
 		assertKept(t)
