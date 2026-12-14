@@ -42,7 +42,7 @@ func TestUnaryAuthorizationInterceptor_InjectsTenantContext(t *testing.T) {
 			Scopes:   []string{"kv:put"},
 		},
 	}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	var sawTenant string
 	handler := func(ctx context.Context, _ interface{}) (interface{}, error) {
@@ -75,7 +75,7 @@ func TestUnaryAuthorizationInterceptor_EmptyTenantNoContextKey(t *testing.T) {
 			Scopes:   []string{"kv:put"},
 		},
 	}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	var sawTenant string
 	handler := func(ctx context.Context, _ interface{}) (interface{}, error) {

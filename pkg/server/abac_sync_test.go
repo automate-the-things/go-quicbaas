@@ -27,11 +27,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -73,48 +71,6 @@ func (s *abacTestPolicies) ListPolicies(_ context.Context, tenantID string, _ ia
 		return nil, err
 	}
 	return s.byTenant[tenantID], nil
-}
-
-// newABACTestServer returns a Server holding a standalone in-memory qrdb
-// node. liveReload composes the node with WithABACLiveReload so it exposes
-// an ABACPolicyReloader.
-func newABACTestServer(t *testing.T, liveReload bool) (*Server, *qrdbnode.Node) {
-	t.Helper()
-	cfg := &qrdbsdk.DaemonConfig{}
-	cfg.Raft.DataDir = t.TempDir()
-	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
-		{Name: "default", Engine: "mvcc", Backend: "memory"},
-	}
-	var opts []qrdbnode.NodeOption
-	if liveReload {
-		opts = append(opts, qrdbnode.WithABACLiveReload())
-	}
-	node, err := qrdbnode.NewStandaloneNode(context.Background(), cfg, nil, opts...)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, node.Close()) })
-
-	s := &Server{}
-	s.setQRDBNode(node)
-	return s, node
-}
-
-// abacTestPolicy applies effect to every action on resource for user in
-// tenant.
-func abacTestPolicy(name, tenant, user, resource string, effect iam.Effect) *iam.Policy {
-	return &iam.Policy{
-		APIVersion: "abac.qrdb.io/v1",
-		Kind:       "Policy",
-		Metadata:   iam.PolicyMetadata{Name: name, Tenant: tenant},
-		Spec: iam.PolicySpec{
-			Subjects: iam.SubjectSelector{Users: []string{user}},
-			Rules: []iam.Rule{{
-				Name:      string(effect) + "-" + user,
-				Effect:    effect,
-				Actions:   []string{"*"},
-				Resources: []string{resource},
-			}},
-		},
-	}
 }
 
 func TestQRDBABACSync_Sync_NoNode(t *testing.T) {
@@ -253,7 +209,7 @@ func TestQRDBABACSync_allPolicies(t *testing.T) {
 // and the system policies in the system namespace, and each tenant's
 // policies in that tenant's own namespace.
 func TestQRDBABACSync_allPolicies_TenantRoutedStorage(t *testing.T) {
-	r := newFakeStoreResolver(kvstore.NewMemory())
+	r := newFakeStoreResolver(qrdbsdk.NewMemoryKVStore())
 	r.barrierTenant("acme")
 	bs := iam.NewBackendStorage(newTenantRoutingKVStore(r))
 	tm := iam.NewDefaultTenantManager(bs)

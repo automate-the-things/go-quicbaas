@@ -1916,7 +1916,11 @@ func isOrchConflictError(err error) bool {
 	// That is how go-quicbaas#945 stayed invisible for five days: the one verb
 	// that recovers a task told the operator nothing about why it had not.
 	var invalidState *orchestration.TaskInvalidStateError
-	return stderrors.Is(err, orchestration.ErrTaskLeased) ||
+	// A project whose intake is closed (parked, or closed by its signed intake
+	// policy) refuses new work: the caller's condition, answered with its
+	// reason, not a 500.
+	return stderrors.Is(err, orchestration.ErrProjectParked) ||
+		stderrors.Is(err, orchestration.ErrTaskLeased) ||
 		stderrors.As(err, &leased) ||
 		stderrors.As(err, &invalidState) ||
 		stderrors.Is(err, orchestration.ErrTaskAlreadyClaimed) ||
@@ -2232,6 +2236,10 @@ func (s *Server) HandleOrchestratorSubmitArtifacts(w http.ResponseWriter, r *htt
 	tenantID := r.URL.Query().Get("tenant_id")
 	ctx = orchestration.ContextWithTenant(ctx, tenantID)
 
+	if err := orchestration.RefuseReservedArtifacts(artifacts); err != nil {
+		handleOrchestratorError(w, r, err)
+		return
+	}
 	if err := agentSvc.SubmitTaskArtifacts(ctx, tenantID, taskID, artifacts); err != nil {
 		handleOrchestratorError(w, r, err)
 		return

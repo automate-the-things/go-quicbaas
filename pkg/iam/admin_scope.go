@@ -28,11 +28,13 @@ import (
 // scope, #357) and a session names the tenant it acts in. The REST, gRPC and
 // MCP handlers call the functions below before they reach the AdminManager,
 // so a caller of one tenant can neither read nor write a record that reaches
-// another tenant. A system-tenant caller administers every tenant. A context
+// another tenant. Naming another tenant answers ErrForbidden; an existing
+// record of another tenant answers not-found. A system-tenant caller administers every tenant. A context
 // with no tenant bound is refused (tenantctx.FromContext): an unknown caller
 // tenant is never read as system reach.
 
-// adminScopeDenied is the refusal for a record outside the caller's tenant.
+// adminScopeDenied is the refusal for a request naming a tenant outside the
+// caller's.
 // It carries errors.ErrForbidden, which every transport maps to 403 /
 // PermissionDenied.
 func adminScopeDenied(op, callerTenant, targetTenant string) error {
@@ -78,12 +80,30 @@ func AuthorizeAdminAssignmentTenants(ctx context.Context, op string, tenantIDs [
 
 // AuthorizeAdminAssignment checks that the caller may read or change an
 // existing assignment: every tenant it governs is the caller's own, or the
-// caller is the system. A nil assignment is refused.
+// caller is the system. An assignment that reaches another tenant, or the
+// system scope, answers ErrAdminAssignmentNotFound, as the AdminManager's
+// caller-scoped methods do, so its existence is not disclosed. A nil
+// assignment is refused.
 func AuthorizeAdminAssignment(ctx context.Context, op string, assignment *AdminAssignment) error {
 	if assignment == nil {
 		return api.NewRequiredFieldError("admin assignment")
 	}
-	return AuthorizeAdminAssignmentTenants(ctx, op, assignment.TenantIDs)
+	caller, system, err := adminCallerTenant(ctx, op)
+	if err != nil {
+		return err
+	}
+	if system {
+		return nil
+	}
+	if len(assignment.TenantIDs) == 0 {
+		return ErrAdminAssignmentNotFound
+	}
+	for _, tenantID := range assignment.TenantIDs {
+		if tenantID != caller {
+			return ErrAdminAssignmentNotFound
+		}
+	}
+	return nil
 }
 
 // ScopeAdminAssignmentList confines a listing to the caller's tenant. A system
@@ -141,7 +161,9 @@ func ScopeAdminTenant(ctx context.Context, op, requested string) (string, error)
 
 // AuthorizeImpersonationSession checks that the caller may read or end an
 // impersonation session: it acts in the caller's tenant, or the caller is the
-// system. A nil session is refused.
+// system. Another tenant's session answers ErrImpersonationSessionNotFound,
+// as the AdminManager does, so its existence is not disclosed. A nil session
+// is refused.
 func AuthorizeImpersonationSession(ctx context.Context, op string, session *ImpersonationSession) error {
 	if session == nil {
 		return api.NewRequiredFieldError("impersonation session")
@@ -153,7 +175,7 @@ func AuthorizeImpersonationSession(ctx context.Context, op string, session *Impe
 	if system || session.TenantID == caller {
 		return nil
 	}
-	return adminScopeDenied(op, caller, session.TenantID)
+	return ErrImpersonationSessionNotFound
 }
 
 // FilterImpersonationSessions keeps the sessions the caller may read
