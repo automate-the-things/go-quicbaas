@@ -17,6 +17,8 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"fmt"
+	"strings"
 	"time"
 
 	mcptransport "github.com/mark3labs/mcp-go/client/transport"
@@ -85,11 +87,33 @@ func (t *Transport) CallRPC(ctx context.Context, method string, params json.RawM
 // server rejected the request because it carried no live MCP session: the
 // Streamable HTTP server answers any non-"initialize" request without a
 // recognized Mcp-Session-Id with HTTP 404, which the MCP client surfaces as a
-// session-terminated error. The remedy is to send "initialize" again and
+// session-terminated error, and a request that carried no Mcp-Session-Id at
+// all with HTTP 400 "Missing session ID", which markMissingSession maps to the
+// same error. The remedy is to send "initialize" again and
 // retry; a caller that forwards another peer's frames (such as a stdio
 // bridge) uses this to recover from a session the server expired.
 func IsSessionTerminated(err error) bool {
 	return stderrors.Is(err, mcptransport.ErrSessionTerminated)
+}
+
+// missingSessionResponse is the status and body the Streamable HTTP server
+// answers a non-"initialize" request that carried no Mcp-Session-Id with
+// (mcp-go v1.8 and later, as the MCP spec requires); the MCP client returns
+// it as an untyped error.
+const missingSessionResponse = "status 400: Missing session ID"
+
+// markMissingSession wraps err with the MCP client's session-terminated
+// sentinel when raw holds no session and the server rejected the request for
+// carrying none, so IsSessionTerminated covers both ways the server reports
+// that the request had no live session.
+func markMissingSession(raw mcptransport.Interface, err error) error {
+	if err == nil || stderrors.Is(err, mcptransport.ErrSessionTerminated) {
+		return err
+	}
+	if raw.GetSessionId() == "" && strings.Contains(err.Error(), missingSessionResponse) {
+		return fmt.Errorf("%w: %w", mcptransport.ErrSessionTerminated, err)
+	}
+	return err
 }
 
 // NotifyRPC sends an opaque JSON-RPC 2.0 notification to the connected MCP
@@ -121,7 +145,7 @@ func (t *Transport) NotifyRPC(ctx context.Context, method string, params json.Ra
 		return err
 	}
 	if err := raw.SendNotification(ctx, notification); err != nil {
-		return t.convertHTTPError(err, "mcp.NotifyRPC")
+		return t.convertHTTPError(markMissingSession(raw, err), "mcp.NotifyRPC")
 	}
 
 	t.lastHealth.Store(time.Now().UnixNano())
