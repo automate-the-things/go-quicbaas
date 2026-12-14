@@ -101,3 +101,45 @@ func TestTenantAdminSession_RenewalFailureIsTyped(t *testing.T) {
 	require.Equal(t, "acme", provisionErr.TenantID)
 	require.ErrorIs(t, err, errLoginRefused)
 }
+
+func TestSeededTenantAdminSession_UsesTheProvisionBearer(t *testing.T) {
+	fake := &fakeTenantAdminLogin{clock: time.Unix(1_000_000, 0), lifetime: 15 * time.Minute}
+	tenant := &ProvisionedTenant{TenantID: "acme", AdminCertPEM: []byte("cert"), AdminKeyPEM: []byte("key"),
+		AdminBearer: "provision-bearer", AdminBearerExpiresAt: fake.clock.Add(15 * time.Minute)}
+	session := newSeededTenantAdminSession("https://node:8443/", tenant, fake.login, fake.now)
+
+	first, err := session.Bearer(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "provision-bearer", first, "the bearer ProvisionTenant obtained is used first")
+	require.Zero(t, fake.logins, "no second login for the same tenant admin")
+
+	fake.clock = fake.clock.Add(15 * time.Minute)
+	renewed, err := session.Bearer(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "bearer-1", renewed, "the provision bearer is renewed like any other once it nears expiry")
+}
+
+func TestSeededTenantAdminSession_LogsInWithoutAKnownExpiry(t *testing.T) {
+	fake := &fakeTenantAdminLogin{clock: time.Unix(1_000_000, 0), lifetime: 15 * time.Minute}
+	tenant := &ProvisionedTenant{TenantID: "acme", AdminCertPEM: []byte("cert"), AdminKeyPEM: []byte("key"),
+		AdminBearer: "provision-bearer"}
+	session := newSeededTenantAdminSession("https://node:8443/", tenant, fake.login, fake.now)
+
+	bearer, err := session.Bearer(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "bearer-1", bearer, "a bearer of unknown expiry is never handed out")
+}
+
+func TestTenantAdminSession_ForgetLogsInAgain(t *testing.T) {
+	fake := &fakeTenantAdminLogin{clock: time.Unix(1_000_000, 0), lifetime: 15 * time.Minute}
+	session := newFakeSession(fake)
+	first, err := session.Bearer(context.Background())
+	require.NoError(t, err)
+
+	session.Forget()
+	second, err := session.Bearer(context.Background())
+	require.NoError(t, err)
+
+	require.Equal(t, "bearer-1", first)
+	require.Equal(t, "bearer-2", second, "a forgotten bearer is never handed out again")
+}

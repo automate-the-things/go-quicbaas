@@ -50,6 +50,22 @@ func isSystemAdminCommand(args []string) bool {
 	return systemAdminCommands[args[0]+" "+args[1]]
 }
 
+// endsTenantAdminSessions reports whether args may revoke the acting admin's
+// own sessions (a logout, or an `iam session revoke` / `revoke-all`). The
+// transport subtests of one test share one admin bearer, so after such a
+// command the next one must log in again.
+func endsTenantAdminSessions(args []string) bool {
+	for i, arg := range args {
+		if arg == "logout" {
+			return true
+		}
+		if arg == "session" && i+1 < len(args) && strings.HasPrefix(args[i+1], "revoke") {
+			return true
+		}
+	}
+	return false
+}
+
 // TenantAdminModeError reports a step of ActAsTenantAdmin that failed.
 type TenantAdminModeError struct {
 	Step     string
@@ -114,6 +130,15 @@ func (s *tenantAdminSession) args() []string {
 // environment is inherited.
 func (s *tenantAdminSession) env() []string {
 	return append(os.Environ(), "HOME="+s.home)
+}
+
+// sessionsEnded drops the admin's bearer after a command that may have
+// revoked it, so the next command, on this transport or the next, logs in
+// again.
+func (s *tenantAdminSession) sessionsEnded() {
+	if s.admin != nil {
+		s.admin.Forget()
+	}
 }
 
 // ActAsTenantAdmin makes the runner act as the admin of tenantID, as a
@@ -190,8 +215,11 @@ type sharedTenant struct {
 	owner    *testing.T
 	tenantID string
 
-	mu     sync.Mutex
-	tenant *helpers.ProvisionedTenant
+	mu sync.Mutex
+	// admin is the provisioned tenant's admin session, shared by every
+	// transport subtest: it starts with the bearer provisioning logged in
+	// for, so no subtest logs in again until that bearer nears expiry.
+	admin *helpers.TenantAdminSession
 }
 
 // registerTransportParent records t as a RunForTransports parent until t
@@ -268,15 +296,16 @@ func lookupSharedTenant(tenantID string) *sharedTenant {
 	return sharedTenants.tenants[tenantID]
 }
 
-// provision provisions the shared tenant on its first call and returns it.
+// provision provisions the shared tenant on its first call and returns its
+// admin session.
 // It runs in a subtest's goroutine, so it reports errors to the caller and
 // never fails the owning parent test; the tenant's deletion is registered on
 // the owner, so it outlives the subtest that provisioned it.
-func (s *sharedTenant) provision(baseURL string) (*helpers.ProvisionedTenant, error) {
+func (s *sharedTenant) provision(baseURL string) (*helpers.TenantAdminSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.tenant != nil {
-		return s.tenant, nil
+	if s.admin != nil {
+		return s.admin, nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), sharedTenantSetupTimeout)
@@ -311,8 +340,8 @@ func (s *sharedTenant) provision(baseURL string) (*helpers.ProvisionedTenant, er
 		}
 		owner.Logf("tenant %s: delete took %s", tenantID, time.Since(start))
 	})
-	s.tenant = tenant
-	return tenant, nil
+	s.admin = helpers.NewSeededTenantAdminSession(baseURL, tenant)
+	return s.admin, nil
 }
 
 // startTenantAdminSession provisions tenantID now, deleting it when t ends,
@@ -339,13 +368,14 @@ func (s *tenantAdminSession) prepare(t *testing.T) error {
 		}
 		var admin *helpers.TenantAdminSession
 		if s.shared != nil {
-			tenant, err := s.shared.provision(restEndpoints[0])
+			// One admin session for every transport subtest of the test: a
+			// login is a replicated write, and no CLI test logs the tenant
+			// admin out.
+			shared, err := s.shared.provision(restEndpoints[0])
 			if err != nil {
 				return err
 			}
-			// A session of its own, so this subtest logs in for its own
-			// bearer and a logout in one transport leaves the next alone.
-			admin = helpers.NewTenantAdminSession(restEndpoints[0], tenant)
+			admin = shared
 		} else {
 			admin = helpers.TenantAdmin(t, restEndpoints[0], s.tenantID)
 		}

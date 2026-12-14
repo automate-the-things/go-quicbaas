@@ -56,6 +56,22 @@ func newTenantAdminSession(baseURL string, tenant *ProvisionedTenant, login tena
 	}
 }
 
+// NewSeededTenantAdminSession is NewTenantAdminSession that starts with the
+// bearer ProvisionTenant logged in for (tenant.AdminBearer, until
+// tenant.AdminBearerExpiresAt), so its first Bearer call needs no login of
+// its own: each login is a replicated write. The session and every holder of
+// tenant.AdminBearer then share one bearer, so a caller that logs it out must
+// not use this.
+func NewSeededTenantAdminSession(baseURL string, tenant *ProvisionedTenant) *TenantAdminSession {
+	return newSeededTenantAdminSession(baseURL, tenant, LoginWithCertSession, time.Now)
+}
+
+func newSeededTenantAdminSession(baseURL string, tenant *ProvisionedTenant, login tenantAdminLogin, now func() time.Time) *TenantAdminSession {
+	s := newTenantAdminSession(baseURL, tenant, login, now)
+	s.token = pivCachedToken{Bearer: tenant.AdminBearer, ExpiresAt: tenant.AdminBearerExpiresAt}
+	return s
+}
+
 // Tenant is the provisioned tenant and its admin credential.
 func (s *TenantAdminSession) Tenant() *ProvisionedTenant { return s.tenant }
 
@@ -83,4 +99,13 @@ func (s *TenantAdminSession) BearerSession(ctx context.Context) (string, time.Ti
 	}
 	s.token = pivCachedToken{Bearer: bearer, ExpiresAt: expiresAt}
 	return bearer, expiresAt, nil
+}
+
+// Forget drops the session's bearer, so the next Bearer call logs the admin
+// in again. A caller that revoked the admin's sessions calls it: the bearer
+// it held is no longer accepted.
+func (s *TenantAdminSession) Forget() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.token = pivCachedToken{}
 }
