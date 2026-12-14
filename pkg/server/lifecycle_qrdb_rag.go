@@ -135,7 +135,7 @@ func newQRDBRAGService(emb qrdbrag.EmbedProvider, binding *qrdbservice.RAGBindin
 	// service sharing the tenant's storage; the node lock only spares this
 	// node's callers the round trips.
 	leases := &qrdbRAGDocLeases{kv: qrdbRAGBindingLeaseKV(binding)}
-	svc := newQRDBRAGServiceOver(emb, vec, store, store, qrdbRAGScopedVectorDeleter{binding: binding}, leases).(*qrdbRAGService)
+	svc := newQRDBRAGServiceOver(emb, vec, store, store, qrdbRAGScopedVectorDeleter{binding: binding}, leases)
 	svc.clustered = clustered
 	return svc
 }
@@ -145,7 +145,7 @@ func newQRDBRAGService(emb qrdbrag.EmbedProvider, binding *qrdbservice.RAGBindin
 // vectors removes the pipeline's chunk vectors. The result wraps go-qrdb's
 // service with a complete delete, and its ingestor removes the chunks a
 // shrinking re-ingest leaves behind.
-func newQRDBRAGServiceOver(emb qrdbrag.EmbedProvider, vec qrdbrag.VectorStore, kv qrdbrag.KVStore, store *qrdbservice.ScopedRAGStore, vectors qrdbRAGVectorDeleter, leases *qrdbRAGDocLeases) qrdbservice.RAGServicer {
+func newQRDBRAGServiceOver(emb qrdbrag.EmbedProvider, vec qrdbrag.VectorStore, kv qrdbrag.KVStore, store *qrdbservice.ScopedRAGStore, vectors qrdbRAGVectorDeleter, leases *qrdbRAGDocLeases) *qrdbRAGService {
 	locks := &qrdbRAGDocLocks{}
 	// The mutations write through the fenced stores, which re-read the
 	// document lease before each write; with no lease store the fence passes.
