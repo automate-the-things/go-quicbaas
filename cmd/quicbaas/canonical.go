@@ -66,10 +66,10 @@ func newCanonicalCeremonyCmd() *cobra.Command {
 		Short: "Ceremony state-machine ops (status, sign-csr)",
 		Long: `Ceremony state-machine commands.
 
-Drives the initialisation ceremony state machine — issues officer
-certificates, distributes Shamir shares, signs operator CSRs, and
-enrols external officers. The verb set matches 'quicbaas init' (each
-verb routes to the same Security().Ceremony() SDK methods).
+Reads the initialisation ceremony state and signs operator CSRs.
+These verbs are a subset of 'quicbaas init' and route to the same
+Security().Ceremony() SDK methods; officer enrolment and the ceremony
+itself run through 'quicbaas init officer' and 'quicbaas init initialize'.
 
 Verbs:
   status                   Show the current ceremony state

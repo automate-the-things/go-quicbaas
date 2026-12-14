@@ -160,7 +160,8 @@ func TestRunInitInitialize_SendsThePlanToTheServer(t *testing.T) {
 	got := out.String()
 	assert.Contains(t, got, "enrolling")
 	assert.Contains(t, got, "3 generated")
-	assert.Contains(t, got, "claim-share")
+	assert.Contains(t, got, "sealed to its enrolled holder")
+	assert.NotContains(t, got, "claim-share", "the output must not name a verb the CLI no longer has")
 }
 
 // TestRunInitInitialize_RequiresPINs verifies both PINs are mandatory: the
