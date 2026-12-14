@@ -51,6 +51,10 @@ type FleetPlacementService interface {
 	// AnswerConsent grants or refuses one pending consent request. The
 	// answer's By is the authenticated principal, whatever the caller passed.
 	AnswerConsent(ctx context.Context, tenantID, requestID string, answer orchestration.ConsentAnswer) (*orchestration.PlacementConsentRequest, error)
+	// ListActuations returns the tenant's actuation records that match
+	// filter (all of them when filter is nil), ordered by when they were
+	// recorded. It never returns a nil slice.
+	ListActuations(ctx context.Context, tenantID string, filter *orchestration.ActuationFilter) ([]*orchestration.ActuationRecord, error)
 }
 
 // FleetPlacementProvider is implemented by a QuicBaaS that serves fleet
@@ -83,11 +87,22 @@ type FleetPlacementConsentBinder interface {
 	BindFleetPlacementConsent(ledger orchestration.ConsentLedger)
 }
 
+// ErrFleetPlacementActuationsUnbound is returned by ListActuations on a fleet
+// placement service the server has not bound to an actuation ledger yet.
+var ErrFleetPlacementActuationsUnbound = stderrors.New("fleet placement: not bound to an actuation ledger")
+
+// FleetPlacementActuationBinder binds a fleet placement service to the ledger
+// the placement actuator records its moves in.
+type FleetPlacementActuationBinder interface {
+	BindFleetPlacementActuations(ledger orchestration.ActuationLedger)
+}
+
 type fleetPlacementService struct {
-	mu       sync.RWMutex
-	specs    orchestration.PlacementStore
-	drift    *orchestration.DriftReporter
-	consents orchestration.ConsentLedger
+	mu         sync.RWMutex
+	specs      orchestration.PlacementStore
+	drift      *orchestration.DriftReporter
+	consents   orchestration.ConsentLedger
+	actuations orchestration.ActuationLedger
 }
 
 // NewFleetPlacementService returns a fleet placement service. With nil
@@ -260,6 +275,39 @@ func (s *fleetPlacementService) AnswerConsent(ctx context.Context, tenantID, req
 	return req, nil
 }
 
+// BindFleetPlacementActuations implements FleetPlacementActuationBinder.
+func (s *fleetPlacementService) BindFleetPlacementActuations(ledger orchestration.ActuationLedger) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.actuations = ledger
+}
+
+// ListActuations implements FleetPlacementService.
+func (s *fleetPlacementService) ListActuations(ctx context.Context, tenantID string, filter *orchestration.ActuationFilter) ([]*orchestration.ActuationRecord, error) {
+	const op = "ListActuations"
+	tenantID, err := tenantctx.Target(ctx, "fleet_placement."+op, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	ledger := s.actuations
+	s.mu.RUnlock()
+	if ledger == nil {
+		return nil, &errors.QBError{Code: errors.ErrUnavailable, Op: "FleetPlacementService." + op, Err: ErrFleetPlacementActuationsUnbound}
+	}
+	if orchestration.TenantFromContext(ctx) == "" {
+		ctx = orchestration.ContextWithTenant(ctx, tenantID)
+	}
+	records, err := ledger.List(ctx, tenantID, filter)
+	if err != nil {
+		return nil, classifyFleetPlacementError(op, err)
+	}
+	if records == nil {
+		records = []*orchestration.ActuationRecord{}
+	}
+	return records, nil
+}
+
 // fleetPlacementErrorCode maps the orchestration placement failures to the
 // codes the transports turn into statuses. The first match wins.
 var fleetPlacementErrorCode = []struct {
@@ -288,6 +336,7 @@ var fleetPlacementErrorCode = []struct {
 	{func(err error) bool { var e *orchestration.ConsentStaleError; return stderrors.As(err, &e) }, errors.ErrConflict},
 	// An incoherent request grants nothing and cannot be answered.
 	{func(err error) bool { var e *orchestration.ConsentIncoherentError; return stderrors.As(err, &e) }, errors.ErrPreconditionFailed},
+	{func(err error) bool { var e *orchestration.ActuationInvalidError; return stderrors.As(err, &e) }, errors.ErrInvalidInput},
 }
 
 // classifyFleetPlacementError wraps a store or reporter failure in a QBError
@@ -309,6 +358,7 @@ func classifyFleetPlacementError(op string, err error) error {
 }
 
 var (
-	_ FleetPlacementService = (*fleetPlacementService)(nil)
-	_ FleetPlacementBinder  = (*fleetPlacementService)(nil)
+	_ FleetPlacementService         = (*fleetPlacementService)(nil)
+	_ FleetPlacementBinder          = (*fleetPlacementService)(nil)
+	_ FleetPlacementActuationBinder = (*fleetPlacementService)(nil)
 )
