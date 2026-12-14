@@ -102,7 +102,7 @@ type IAMServiceClient interface {
 	GetUser(ctx context.Context, in *GetUserRequest, opts ...grpc.CallOption) (*User, error)
 	// UpdateUser mirrors REST PUT /api/v1/tenants/{tenant_id}/users/{user_id} and takes its tenants:create grant. A request naming roles or attributes also takes roles:assign, and a lifecycle write users:enable or users:disable.
 	UpdateUser(ctx context.Context, in *UpdateUserRequest, opts ...grpc.CallOption) (*User, error)
-	// DeleteUser takes users:delete, the grant QRDBService's DeleteUser takes.
+	// DeleteUser mirrors REST DELETE /api/v1/tenants/{tenant_id}/users/{user_id} and takes its tenants:delete grant, the stricter one, as QRDBService's DeleteUser and MCP do.
 	DeleteUser(ctx context.Context, in *DeleteUserRequest, opts ...grpc.CallOption) (*DeleteUserResponse, error)
 	// ListUsers takes users:list, the grant QRDBService's ListUsers takes.
 	ListUsers(ctx context.Context, in *ListUsersRequest, opts ...grpc.CallOption) (*ListUsersResponse, error)
@@ -861,7 +861,7 @@ type IAMServiceServer interface {
 	GetUser(context.Context, *GetUserRequest) (*User, error)
 	// UpdateUser mirrors REST PUT /api/v1/tenants/{tenant_id}/users/{user_id} and takes its tenants:create grant. A request naming roles or attributes also takes roles:assign, and a lifecycle write users:enable or users:disable.
 	UpdateUser(context.Context, *UpdateUserRequest) (*User, error)
-	// DeleteUser takes users:delete, the grant QRDBService's DeleteUser takes.
+	// DeleteUser mirrors REST DELETE /api/v1/tenants/{tenant_id}/users/{user_id} and takes its tenants:delete grant, the stricter one, as QRDBService's DeleteUser and MCP do.
 	DeleteUser(context.Context, *DeleteUserRequest) (*DeleteUserResponse, error)
 	// ListUsers takes users:list, the grant QRDBService's ListUsers takes.
 	ListUsers(context.Context, *ListUsersRequest) (*ListUsersResponse, error)
