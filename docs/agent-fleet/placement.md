@@ -3,8 +3,11 @@
 > **Status: DESIGN** · Last verified: 2026-11-13
 > The design for SPEC row `declarative-placement` (go-quicbaas#28, row issue
 > #1681), built by salvaging the archived wp13 placement and wp14 actuation
-> work (go-quicbaas#761) onto today's fleet code. P0 to P2 (the spec, its
-> store, the host inventory and the drift report) are built; the rest is not. Where a question needs the owner or the CA it is listed
+> work (go-quicbaas#761) onto today's fleet code. P0 to P4 (the spec, its
+> store, the host inventory, the drift report, the service verbs and the
+> consent ledger) are built, as is the core of P5 (the actuator and its
+> actuation ledger); the P5 wiring (relocator, destination admission adapter,
+> reconciler sweep, actuation list verb) is not. Where a question needs the owner or the CA it is listed
 > under [Open questions](#open-questions), not decided.
 
 Placement says **where a class of work may run**, reports where it actually
@@ -290,7 +293,7 @@ Each slice is one lane (≤ ~150 turns), lands green and leaves main shippable.
 | P3a | `PlacementService` (declare/get/list/withdraw/drift), `placement:read`/`write` contributions, REST + gRPC + embedded + SDK client | Service tests with error paths. Authz table tests (denied without the permission, cross-tenant refused). `make test-service`, `test-api-rest`, `test-api-grpc` and the SDK client's package target |
 | P3b | The same verbs on QUIC, MCP, Unix and the CLI. Docs in `api.md` / `cli.md` | Per-transport handler tests. Parity test across transports. A new `integration-test-fleet-placement` E2E over every transport (CI runs it, since it needs Docker) |
 | P4 | `ConsentLedger` (raise/answer/get), `placement:consent`, list/answer verbs on all transports | Guarded-create race (one request, answer survives a re-raise). Generation change voids a grant. Unreadable ledger refuses. `By` taken from the subject |
-| P5 | `Actuator`, `ActuationLedger`, `Relocator` over strict-affinity re-spawn, admission check, reconciler wiring. Fungible moves first; consented moves behind a granted request | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |
+| P5 | **Core landed on the row branch** (`placement_actuation.go`: `Actuator`, `ActuationLedger`, the `Relocator` and `PlacementDestinationAdmission` ports; consented moves only `WithConsentedMoves`, else `custody_unavailable`). Remaining: the `Relocator` over strict-affinity re-spawn, admission check, reconciler wiring. Fungible moves first; consented moves behind a granted request | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |
 
 ## Open questions
 
