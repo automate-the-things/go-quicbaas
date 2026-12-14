@@ -1,12 +1,12 @@
 # Agent Fleet — CLI Reference
 
-> **Status: NORMATIVE** · Last verified: 2026-11-15
+> **Status: NORMATIVE** · Last verified: 2026-12-14
 > Every `quicbaas fleet` verb, checked against `cmd/quicbaas/fleet*.go`.
 > Conflicts with this document are defects.
 
 ```
 quicbaas fleet register|list|status|remove|heartbeat   registry operations
-quicbaas fleet placement declare|get|list|withdraw|drift   placement specs
+quicbaas fleet placement declare|get|list|withdraw|drift|actuations   placement specs and moves
 quicbaas fleet serve                                   run the node daemon
 quicbaas fleet deploy|stop|start|undeploy              manage a node over SSH (deploy --local: this host)
 ```
@@ -34,19 +34,21 @@ tenant flag. `fleet` has the persistent flag `--output json|yaml|table`.
 Placement specs say where a role's work may run across the fleet's hosts
 (go-quicbaas#1681; [api.md](api.md#placement-specs), design in
 [docs/scheduler/](../scheduler/)). Every verb takes the spec's name except
-`list`; the tenant is `--tenant`.
+`list` and `actuations`; the tenant is `--tenant`.
 
 | Verb | Flags | Notes |
 |---|---|---|
-| `fleet placement declare <name>` | `--role`, `--hosts h1,h2` or `--host-count N`, `--capability` (repeatable), `--actuate`, `--generation`, `--file` | Creates (generation 0) or replaces the spec at the generation read. `--file` is a JSON or YAML spec with the REST body's names; flags given override it, and a file naming another spec is refused. |
+| `fleet placement declare <name>` | `--role`, `--hosts h1,h2` or `--host-count N`, `--capability` (repeatable), `--actuate`, `--generation`, `--file` | Creates (generation 0) or replaces the spec at the generation read. `--actuate` lets the orchestrator move the role's work onto the hosts the spec admits. `--file` is a JSON or YAML spec with the REST body's names; flags given override it, and a file naming another spec is refused. |
 | `fleet placement get <name>` | | One spec. |
 | `fleet placement list` | | The tenant's specs. |
 | `fleet placement withdraw <name>` | | Removes the spec. |
 | `fleet placement drift <name>` | | The read-only drift report: work on hosts the spec does not admit, each with its remedy. |
+| `fleet placement actuations` | `--spec`, `--work`, `--outcome` | The moves the orchestrator made or tried for an actuated spec, each with its source, destination and outcome (`moved`, `failed`, `admission_refused`, `awaiting_consent`, `consent_refused`, `custody_unavailable`). An unknown `--outcome` is refused. |
 
 ```sh
 quicbaas fleet placement declare agents --role agent --hosts h1,h2 --tenant acme
 quicbaas fleet placement drift agents --tenant acme --output json
+quicbaas fleet placement actuations --spec agents --outcome failed --tenant acme
 ```
 
 ## fleet serve
