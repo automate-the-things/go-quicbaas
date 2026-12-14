@@ -1497,7 +1497,7 @@ func sealSignKey(src *secret.SecretValue) (*secret.SecretValue, error) {
 		if len(key) < MinAuditSignKeyLen {
 			return newSignKeyTooShortError(len(key))
 		}
-		v, err := secret.NewSecretValue(src.Raw, key, src.Strategy)
+		v, err := secret.NewSecretValue(ctx, src.Raw, key, src.Strategy)
 		if err != nil {
 			return &AuditError{
 				Code:    ErrCodeAuditSignKeyRequired,

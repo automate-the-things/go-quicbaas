@@ -119,7 +119,7 @@ func newInteropRouter(t *testing.T, issuer string) (http.Handler, *iam.OIDCProvi
 	})
 	require.NoError(t, err)
 
-	secret, err := secure.NewSecret([]byte(interopSecret))
+	secret, err := secure.NewSecret(context.Background(), []byte(interopSecret))
 	require.NoError(t, err)
 	hashed, err := iam.HashClientSecret(secret)
 	secret.Destroy()
