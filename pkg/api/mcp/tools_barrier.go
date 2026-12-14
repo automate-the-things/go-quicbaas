@@ -732,7 +732,7 @@ func startBarrierEnableEncryption(ctx context.Context, svc service.BarrierServic
 		// Credentials carry a secret only when the caller gave a passphrase.
 		defer func() {
 			if opts.Credentials.Secret != nil {
-				opts.Credentials.Secret.Destroy()
+				_ = opts.Credentials.Secret.Destroy()
 			}
 		}()
 		resultCh <- svc.EnableEncryption(migrationCtx, tenantID, opts)
