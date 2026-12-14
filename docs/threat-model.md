@@ -1,165 +1,124 @@
-# Threat model: go-quicbaas
+# go-quicbaas threat model
 
-**Layer 4, the broker.** quicbaas:
+go-quicbaas is the platform's broker. It:
 
-- resolves credentials at the time they are used;
-- is the IAM front end (LDAP, PAM, TACACS+ and RADIUS through go-auth);
-- mints the platform token: a JWT whose `scp` carries the permissions resolved by qrdb;
-- is the agentic runtime: agent daemons, AI agents in sandboxes, and the orchestrator;
-- holds the LLM provider accounts, which are the platform's only outbound trust boundary.
+- resolves credentials at the moment they are used;
+- federates identity, through LDAP, PAM, TACACS+ and RADIUS;
+- mints the platform token;
+- runs the agentic runtime: agent daemons, AI agents in sandboxes, and an orchestrator;
+- holds the accounts for LLM providers.
 
-It has **no local RBAC**: every enforcement point calls `sdk/go/platformtoken` `(*Validator).Authorize`.
+It keeps no access-control rules of its own. Every enforcement point asks the platform's single authorisation point.
 
-**Status:** design-level. Code verification is owed.
+This threat model is built from the product design. It covers the product as an operator deploys it and as its users use it. A control marked **planned** is part of the design; do not rely on it until the release notes for your version say it is available.
+
+## Security properties the product provides
+
+- **Credentials resolved at use time.**
+  - Clients hold references, not secrets.
+  - The broker resolves a credential when it is used, through go-xkms key custody.
+- **Scoped, proof-of-possession tokens.**
+  - Platform tokens are short-lived JWTs.
+  - Their `scp` claim carries exactly the permissions resolved by the single authorisation point (go-qrdb).
+  - Each token is bound to a DPoP key.
+  - Any enforcement point can validate a token offline.
+- **The single authorisation point.** The broker has no local role rules, so every decision is made by one policy decision point.
+- **Sandboxed AI agents.** Each agent runs:
+  - in a container with a private network namespace;
+  - with deny-by-default bind mounts and read-only context repositories;
+  - under a per-job service account, with a tool list filtered to that job's scopes;
+  - with its tokens revoked when the job ends.
+- **Image trust tiers.** An image tier is refused, never downgraded. The tiers are:
+  - pinned: digest plus a detached signature;
+  - attested: a host TPM quote;
+  - measured: a PCR measurement.
+- **Per-tenant encryption** of stored LLM account credentials.
+- **Remote deploy without key exposure.** The deploy SSH key is held in go-xkms and never written to the operator's disk.
+- **Invite-only by default.** Self-service registration is off unless the operator turns it on.
 
 ## Scope
 
-- **In scope:**
-  - IAM authentication and backends;
-  - platform-token minting and validation (offline, exact match on `scp`, DPoP);
-  - `iam.self_service_registration`;
-  - the secret resolver schemes `kms://` and `remote-kms://`;
-  - agent daemons (`quicbaas agent serve`, gRPC `AgentRuntime`);
-  - AI-agent sandboxes and trust tiers;
-  - MCP (`tools/list` filtering);
-  - the scheduler;
-  - remote deploy;
-  - the LLM account store (`account_secret_store.go`, a per-tenant DEK);
-  - build and release (Makefile, bake).
-- **Out of scope:**
-  - the PDP itself (go-qrdb);
-  - the CA and KMS (go-xkms);
-  - the TP proxy (go-trusted-platform).
+### Deployment models
 
-## Assets
+- A broker service, alone or clustered with go-qrdb.
+- Agent daemons on worker hosts, enrolled with mutual TLS.
+- AI-agent sandboxes started by those daemons.
+- Identity backends: LDAP, PAM, TACACS+ and RADIUS.
+
+### Assets
 
 | Asset | Notes |
 |---|---|
-| B1: platform-token signing key and its JWKS | Whoever signs a token with any `scp` controls every PEP in quicbaas and TP. |
-| B2: IAM backend credentials | LDAP bind, RADIUS and TACACS+ shared secrets. |
-| B3: LLM provider OAuth refresh and access tokens, and static API keys | Refresh tokens rotate strictly and are anchored to the original login. |
-| B4: the broker's seal passphrase and the qrdb unlock path | |
-| B5: agent-job ServiceAccounts and short-lived OIDC tokens | Scoped by the workflow's `mcp_scopes`. |
-| B6: tenant source code and context repos | Mounted read-only into agent sandboxes. |
-| B7: the xkms-held SSH key used for remote deploy | — |
-| B8: scheduler jobs and payloads | Stored under bare `sys:scheduler/` (V24). |
+| The token signing key | Whoever holds it can mint any scope. |
+| Identity-backend credentials | LDAP bind credentials; RADIUS and TACACS+ shared secrets. |
+| LLM provider credentials | OAuth refresh and access tokens, and API keys. |
+| The broker's unseal material | — |
+| Per-job service accounts and short-lived tokens | — |
+| Tenant source code and context | Mounted into agent sandboxes. |
+| The deploy SSH key | Held in go-xkms. |
+| Scheduler jobs and their payloads | — |
 
-## Actors
+### Actors
 
 - **Legitimate:**
-  - tenants' users and admins;
+  - tenant users and administrators;
   - operators;
-  - agent daemons;
-  - AI agents (Claude Code, Codex, OpenCode, Ollama);
-  - TP and xkms as peers.
+  - agent daemons and the AI agents they run;
+  - peer platform services.
 - **Adversaries:**
-  - an external user attacking IAM;
+  - an external attacker against login;
   - a tenant attacking another tenant;
-  - **a prompt-injected AI agent**, steered by repo content, MCP tool output or issue text;
+  - an AI agent steered by prompt injection, through repository content, tool output or issue text;
   - a compromised agent host;
   - a malicious container image;
-  - an LLM vendor-side compromise;
-  - an attacker on the build host.
+  - a compromise at an LLM vendor.
 
-## Trust boundaries
+### Trust boundaries
 
-1. **User to quicbaas** over REST, gRPC and MCP: authentication.
-2. **quicbaas to the IAM backends** (LDAP, RADIUS, TACACS+, PAM).
-3. **quicbaas to qrdb and xkms**: SDK calls, plus the **V1** direct `pkg` imports.
-4. **Control plane to agent daemon** (mTLS, `OU=agents, O=<tenant>`).
-5. **Daemon to AI-agent sandbox**: container, private netns, bind-mount allowlist, a 0600 env-file.
-6. **AI agent to the outside world**: the LLM vendors. This is the only sanctioned outbound boundary.
-7. **Operator to remote host** (SSH deploy).
+1. **Users to the broker,** over REST, gRPC and MCP.
+2. **The broker to the identity backends.**
+3. **The broker to go-qrdb and go-xkms.**
+4. **The control plane to the agent daemons,** over mutual TLS with tenant-bound certificates.
+5. **A daemon to its AI-agent sandbox.**
+6. **An AI agent to its LLM vendor.** This is the only sanctioned outbound boundary.
+7. **The operator to a remote host,** for SSH deploy.
 
-## Entry points
+### Entry points
 
-- The login endpoints and the pre-auth invitation and registration routes.
+- The login endpoints, invitation redemption and registration.
 - Token minting.
-- `AgentRuntime`: Enroll, Spawn, Prompt, Status, Close, Infer, ListModels, Heartbeat.
+- The agent runtime operations: enroll, spawn, prompt, status, close, infer, list models and heartbeat.
 - The MCP listener.
 - Scheduler job submission.
-- Account onboarding: the OAuth PKCE callback and static-key paste.
+- LLM account onboarding: the OAuth PKCE callback and API-key entry.
 - Remote deploy.
-- `make` and bake for builds.
 
 ## Threats
 
-| ID | STRIDE | Threat | Existing control (design) | Gap / question | Risk |
+| ID | STRIDE | Threat | How the product mitigates it | Residual risk | What the operator must do |
 |---|---|---|---|---|---|
-| BA-1 | S/E | **Token signing key (B1) compromise or misuse.** | JWKS by kid; validators check `aud`, `exp` and the DPoP `cnf`. | Where the signing key lives. It should be an xkms key that never leaves the backend, not a file or a V28 local key. How kid rotation and revocation work. | H |
-| BA-2 | S | **DPoP proof replay** at offline validators. | `htm`/`htu` binding, `cnf` thumbprint. | Offline validation has no shared `jti` cache, so a captured proof can be replayed within its `iat` window to the same `htu`. Bound the window tightly, and add a per-PEP `jti` cache. | M |
-| BA-3 | E | **No revocation before `exp`.** A removed role or disabled user keeps access until expiry. | Short-lived tokens. | State the maximum TTL; push a revocation list or a minimum `iat` (not-before) to PEPs for disable events. | M |
-| BA-4 | S/I | **IAM backend weaknesses:** LDAP filter injection, LDAP without TLS, RADIUS on HMAC-MD5 (an interop surface under ruling 7), TACACS+ secret reuse, PAM on the broker host. | go-auth; FIPS ruling 7 restricts or disables interop algorithms under FIPS. | Escape usernames in LDAP filters; require LDAPS or StartTLS; keep RADIUS and TACACS+ on a management VLAN; lock accounts in the broker, not only in the backend. | M |
-| BA-5 | E | **Self-service registration**, if enabled, grants a role or an isolation mode the tenant did not intend. | `enabled: false` by default (invite-only); `require_admin_approval`, `default_role`, `allowed_isolation_modes`. | When it is enabled, `default_role` must not be able to name `admin`, `so` or `owner`. Validate the config at load. | M |
-| BA-6 | I/T | **System records under bare `sys:`** (scheduler jobs with payloads, KMS version status, DB records) are enumerable by a tenant prefix sweep and writable through MVCC restore. | — | **V24 (medium-high, LIVE).** See go-qrdb DB-3. | H |
-| BA-7 | I | **Parallel crypto outside xkms:** a local KMS, a crypto manager and `pkg/security/encryption.go`. | — | **V28, V29:** keys and algorithms outside the reviewed owner, without xkms policy, audit or rotation. | M |
-| BA-8 | E | **Direct import of xkms internals** skips SDK authorisation hooks. | — | **V1 (high):** 66 importers, 17 of them non-test. | H |
-| BA-9 | I | **An AI agent reads its own LLM credential** (B3), which is written into its env or config at spawn, and exfiltrates it under prompt injection. | 0600 env-file, never `-e`; per-tenant DEK at rest. | The env-file is 0600 *outside* the container, but the agent process inside reads the material by design. A refresh token handed to a sandbox gives long-lived account access, anchored to the original login. Prefer a broker-side inference proxy so the sandbox never holds B3; failing that, hand over access tokens only, never refresh tokens. | H |
-| BA-10 | E | **Prompt injection** through context repos, issue text or MCP tool output steers the agent to misuse its scoped token or tools. | Per-job ServiceAccount; `tools/list` filtered by scope; read-only context repos; tokens revoked at job end. | Scope filtering limits the damage, but anything inside `mcp_scopes` is reachable. Mark tools that write or reach outside the tenant as needing human approval; record tool calls in the chained audit. | H |
-| BA-11 | I | **Exfiltration through the sanctioned LLM egress.** A private netns blocks general egress, but the agent must reach its vendor. | Private netns by default; `host` only by operator config. | The vendor endpoint is an open channel for tenant code (B6). Pin vendor hosts in the egress filter, and state the data-handling terms per tenant. | M |
-| BA-12 | E | **Sandbox escape** through bind mounts (symlink TOCTOU), container privilege, or the host Docker socket. | Deny-by-default allowlist, symlink resolution in both the control plane and the daemon; a config digest folds the privilege flags into the trust tier. | Resolve mounts with `openat2(RESOLVE_NO_SYMLINKS)` or an fd-based mount, not path resolution followed by a mount. Make sure the Docker socket is never in the allowlist. | M |
-| BA-13 | S | **Cross-tenant agent daemon.** A daemon certificate for tenant A accepts spawns for tenant B. | `O=<tenant>` in the certificate. | Check that the control plane binds dispatch to the certificate's `O`, and that the CA refuses a CSR-chosen `O` (go-xkms KM-2). | M |
-| BA-14 | T | **Malicious or swapped container image.** | Tier 0 pinned: digest plus a detached signature checked by the xkms verifier. Tier 1 attested: host TPM quote. Tier 2 measured: PCR 16. A tier is refused, not downgraded. | Strong design. Check the signer key set and how it is rotated. | L |
-| BA-15 | T/R | **Scheduler double-fire on leader churn.** | CAS claim. | **V4.** Check whether the claim has landed. | M |
-| BA-16 | I | **MCP `tools/list` without authentication** discloses the tool registry. | Calls are refused. | go-quicbaas#1127. | L |
-| BA-17 | S | **Remote deploy trusts the target host key on first use.** | The SSH key is held in xkms and never lands on operator disk. | How the target host key is pinned. deployer-pin in TP is fail-closed with no TOFU; reuse it. | M |
-| BA-19 | T | **Build-host weakening:** bake's filesystem entitlement check off for every build; a gate that prints matches; a private module needed to build. | — | | M |
-| BA-20 | D | **Spawn flooding** through `AgentRuntime` exhausts the host. | Per-RPC IAM scopes. | Per-tenant quotas on concurrent spawns and inference. | L |
+| T1 | Spoofing, Elevation of privilege | The token signing key is stolen or misused. | Keys are published in a JWKS by key ID. Validators check `aud`, `exp` and the DPoP `cnf` claim. **Planned:** the signing key is held non-exportable in go-xkms, with a documented rotation procedure. | Whoever holds the key controls every enforcement point. | Rotate the signing key on schedule, and protect where the JWKS is published. |
+| T2 | Spoofing | A captured DPoP proof is replayed. | Each proof is bound to the HTTP method and URL (`htm`, `htu`), to the token's key thumbprint, and to a short `iat` window. **Planned:** a `jti` replay cache at each enforcement point. | Within the `iat` window, a captured proof and token could be replayed to the same URL. | Use TLS on every hop. Keep the proof window short. |
+| T3 | Elevation of privilege | A disabled user or a removed role keeps access until the token expires. | Short-lived tokens. **Planned:** a revocation floor (a minimum `iat`) pushed to enforcement points when an account is disabled. | Access lasts up to the token lifetime. | Keep token lifetimes short. |
+| T4 | Spoofing, Information disclosure | Weaknesses in the identity backends: LDAP injection, LDAP without TLS, weak RADIUS algorithms, shared-secret reuse. | Hardened backend clients. FIPS mode restricts or disables the older interoperability algorithms. **Planned:** escaping of user input in LDAP filters, and account lockout in the broker. | Protocols such as RADIUS rely on shared secrets by design. | Use LDAPS or StartTLS. Keep RADIUS and TACACS+ on a management network, with a unique secret per client. |
+| T5 | Elevation of privilege | Self-service registration grants an unintended role or isolation mode. | Off by default. When on, it offers administrator approval, a default role and allowed isolation modes. **Planned:** configuration that names a privileged default role is refused at load. | — | Keep the default role minimal and require administrator approval. |
+| T6 | Information disclosure | An AI agent reads the LLM credential it uses and exfiltrates it under prompt injection. | The credential is passed through a file readable only by its owner, never on the command line. It is encrypted at rest per tenant. **Planned:** an inference proxy in the broker, so the sandbox holds only a job-scoped token for the proxy and never the provider credential. | Until the proxy is in place, the agent process can read the credential it uses. | Prefer short-lived access tokens to long-lived keys. Set spend and rate limits at the vendor. |
+| T7 | Elevation of privilege | Prompt injection steers an agent to misuse its tools or token. | A per-job service account; the tool list filtered by scope; read-only context; tokens revoked when the job ends. **Planned:** per-call human approval for tools that write outside the tenant or send data out, and tool calls recorded in the audit log. | Anything within the job's scopes is reachable by a steered agent. | Grant each workflow the narrowest scopes. Review the actions an agent takes. |
+| T8 | Information disclosure | Data leaves through the sanctioned LLM egress. | A private network namespace by default. Host networking is only by operator configuration. **Planned:** egress pinned to the vendor hosts in the tenant's account configuration. | The vendor endpoint receives the context the agent sends. | Agree data-handling terms with each vendor. Do not enable host networking for sandboxes. |
+| T9 | Elevation of privilege | An agent escapes its sandbox through bind mounts, container privileges or a runtime socket. | A deny-by-default mount allowlist; symlinks resolved in both the control plane and the daemon; privilege flags folded into the trust-tier digest. **Planned:** mounts resolved by file descriptor rather than by path. | Container isolation depends on the host kernel and runtime. | Never allowlist the container runtime socket or sensitive host paths. Keep the runtime patched. Prefer rootless containers. |
+| T10 | Spoofing | An agent daemon of one tenant accepts work for another tenant. | Daemon certificates carry the tenant. **Planned:** dispatch is bound to the certificate's tenant, and the CA profile sets that field. | — | Run separate daemon hosts for tenants with different trust levels. |
+| T11 | Tampering | A malicious or swapped container image runs. | Image trust tiers (pinned, attested, measured); a tier is refused, never downgraded. | Trust rests on the signer key set. | Manage the signer keys in go-xkms, and remove retired signers. |
+| T12 | Tampering, Repudiation | A scheduled job fires twice when leadership changes. | **Planned:** a compare-and-swap claim, so each job fires once. | — | Make job handlers idempotent. |
+| T13 | Information disclosure | Tool discovery reveals the tool registry. | Every tool call needs a valid token and scope. **Planned:** discovery itself needs authentication. | The names of tools may be visible. | Do not expose the MCP listener publicly. |
+| T14 | Spoofing | Remote deploy connects to an impostor host. | The deploy key is held in go-xkms. **Planned:** target host keys pinned and checked fail-closed, with no trust on first use. | — | Register target host keys before the first deploy. |
+| T15 | Denial of service | Spawn or inference floods exhaust a host. | Every runtime call is checked against its scope. **Planned:** per-tenant quotas on concurrent spawns and on inference. | — | Set limits on the agent hosts. |
+| T16 | Information disclosure | The broker's own unseal material is exposed. | It unseals through the go-qrdb barrier strategies. | A passphrase strategy is open to offline guessing. | Use a hardware or Shamir strategy, and never pass unseal material through environment variables. |
 
-## Related boundary items
+## Out of scope
 
-- **Boundary violations:** V1, V4, V23, V24, V28, V29, V31, V34 (the TP SDK exposes quicbaas `kmspb`).
-
-## Recommendations (InfoSec proposes; Software applies)
-
-1. **Keep LLM credentials out of the sandbox.** Run an inference proxy in the broker that attaches B3 on the way out, so the sandbox holds a job-scoped token for the proxy only. Until it exists, hand over short-lived access tokens, never refresh tokens.
-2. **Hold the token-signing key in xkms** (non-exportable) and publish a rotation procedure. Add a per-PEP DPoP `jti` cache and a revocation floor (a minimum `iat`).
-3. **Close V24, V28, V29 and V1** (in that order of exposure): system records under `__sys:`, crypto through xkms, and SDK calls instead of `pkg` imports.
-4. **Gate dangerous tools.** Tools that write outside the tenant, push to a forge or send email need per-call human approval, whatever the scope says.
-5. **Pin deploy host keys** through deployer-pin (fail-closed), not TOFU.
-6. **Revert it:** scope `BUILDX_BAKE_ENTITLEMENTS_FS` to the one target that needs it.
-7. **Pin egress:** the agent netns may reach only the vendor hosts named in the tenant's account config.
-
-## Code verification owed
-
-- [ ] Where the token-signing key comes from and how kid rotation works (BA-1).
-- [ ] DPoP `iat` window and any `jti` handling in `platformtoken` (BA-2).
-- [ ] What spawn writes into the sandbox env and config from `account_secret_store.go` (BA-9).
-- [ ] Bind-mount resolution: path-based or fd-based (BA-12).
-- [ ] Dispatch bound to the certificate `O` (BA-13).
-- [ ] The state of the scheduler CAS claim (BA-15).
-- [ ] Remote-deploy host-key handling (BA-17).
-
-## Basis, method and common threats
-
-### Basis and limits
-
-- **These models are design-level:** they were built from the design documents, not from a read of the source code. Each ends with a list of code verification still owed.
-- **No secret values appear in any model.** Paths, shapes and evidence only.
-- **Unconfirmed items stay here.** A threat in a model is a hypothesis until it is verified.
-
-### Method
-
-- **Decomposition.** For each model: the assets, the actors, the trust boundaries and the entry points.
-- **Threats.** STRIDE per boundary crossing and per entry point. Each threat names its existing control (as the design states it), its gap, and a risk rating.
-- **Risk rating.** Impact × likelihood at the project's current stage (alpha, not yet exposed to customers unless stated):
-  - **H**: key or tenant-data compromise, or a cross-tenant break, reachable by a realistic actor;
-  - **M**: needs an insider, a prior foothold or an unusual configuration, or a lower-impact break;
-  - **L**: defence in depth, or hygiene.
-- **Recommendations** prefer go-enclave (in-memory material), go-xkms (keys and certificates), go-quicbaas (credentials resolved at use time) and go-trusted-platform (attestation decides who receives what).
-
-### Threats common to every model
-
-These hold for all ten models and are not repeated in each one.
-
-| ID | Threat | Evidence | Risk |
-|---|---|---|---|
-| C-1 | **Release tampering.** Releases are unsigned and replaceable, and a release tag has been moved once already. A consumer pinned by tag can receive different code. | | H |
-| C-2 | **Unsigned history on main.** The signatures rule was removed from the P1 rulesets, and one ruleset requires no signed commits. A forged or unsigned commit is not stopped at merge. | | M |
-| C-3 | **Review gate not enforced.** A required check that the ruleset does not require can be bypassed by merge. | Check every P1 ruleset the same way. | M |
-| C-4 | **Rewritten or hidden history still served.** Old lineages, blobs included, are still fetchable by SHA from GitHub, and fold refs sit outside the branch view. Secrets removed by a rewrite remain public. | | M |
-| C-5 | **CI host trust.** Host-local caches and shared builders written by PR jobs and read by main, and build entitlements on the host. | | M |
-| C-6 | **Agentic SDLC injection.** Lane briefs and self-check lists can quote text from fork PRs and review titles, so a crafted title becomes an instruction to a coding agent. | | M |
-| C-7 | **Dependency vulnerabilities and private modules.** Known-vulnerable modules, and builds that need private modules (reproducibility and exposure). | mcp-go SSRF | M |
-| C-8 | **Duplicated security primitives.** Parallel transports, storage engines, locked memory and SPKI-pin copies outside their owning project mean a fix in the owner does not reach the copy. | V23, V27, V31, V33, V41 | M |
-| C-9 | **FIPS posture drift.** FIPS is activated at runtime, so a non-FIPS curve or KDF can be selected silently when activation is missing. | | L |
+- The authorisation decision point itself (go-qrdb).
+- The CA and key service (go-xkms).
+- The platform's reverse proxy and attestation (go-trusted-platform).
+- The security of LLM vendors, and model behaviour outside the sandbox controls.
+- Security of the host operating system and physical security.
+- The build and release process of the product.
