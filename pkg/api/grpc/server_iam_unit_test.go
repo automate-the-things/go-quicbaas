@@ -360,7 +360,7 @@ func TestIAMServer_RequestDeletion_ServiceError(t *testing.T) {
 		mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Return(nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "test"})
 
-	_, err := srv.RequestDeletion(callerContext("t-1"), &iampb.RequestDeletionRequest{
+	_, err := srv.RequestDeletion(deletionCallerContext("t-1", 30021), &iampb.RequestDeletionRequest{
 		TenantId:    "t-1",
 		UserId:      "1",
 		RequestedBy: "30021",

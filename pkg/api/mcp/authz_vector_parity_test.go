@@ -63,6 +63,22 @@ var vectorToolPermissions = map[string]string{
 	"quicbaas_vector_admin_get_compaction_progress": "get_compaction_progress",
 	"quicbaas_vector_admin_export_vectors":          "list",
 	"quicbaas_vector_admin_import_vectors":          "batch_upsert",
+
+	// quicbaas_vector_<verb> twins: same permission as qrdb_vector_<verb>.
+	"quicbaas_vector_upsert":             "upsert",
+	"quicbaas_vector_batch_upsert":       "batch_upsert",
+	"quicbaas_vector_get":                "get",
+	"quicbaas_vector_delete":             "delete",
+	"quicbaas_vector_update_metadata":    "update_metadata",
+	"quicbaas_vector_batch_delete":       "batch_delete",
+	"quicbaas_vector_search_similar":     "search_similar",
+	"quicbaas_vector_search_by_id":       "search_by_id",
+	"quicbaas_vector_list":               "list",
+	"quicbaas_vector_list_namespaces":    "namespace_list",
+	"quicbaas_vector_create_namespace":   "namespace_create",
+	"quicbaas_vector_delete_namespace":   "namespace_delete",
+	"quicbaas_vector_get_namespace_info": "namespace_info",
+	"quicbaas_vector_rebuild_index":      "rebuild_index",
 }
 
 // TestVectorToolPermissionsMatchQRDB fails when a vector tool resolves to

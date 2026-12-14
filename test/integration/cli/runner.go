@@ -545,6 +545,8 @@ func RunForAllTransports(t *testing.T, name string, fn func(t *testing.T, runner
 // Use this when certain transports don't support the test's functionality.
 func RunForTransports(t *testing.T, name string, excludeTransports []Transport, fn func(t *testing.T, runner *TestRunner)) {
 	configs := GetTransportConfigs()
+	// SharedTenantKey finds t here to share one tenant across the transports.
+	registerTransportParent(t)
 
 	for _, cfg := range configs {
 		if !cfg.Enabled {

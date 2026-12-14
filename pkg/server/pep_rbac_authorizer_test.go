@@ -17,6 +17,7 @@ package server
 
 import (
 	"context"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -81,4 +82,61 @@ func TestQRDBPEPRBACAuthorizer_Authorize_DelegatesToQRDB(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
+}
+
+// TestQRDBPEPRBACAuthorizer_AuthorizeAttributed_SyncWaitsForDecision checks
+// that an ABAC sync which starts between a decision and its attribution
+// waits for the attribution, so an allow names the policy of the set that
+// decided it. The decision pauses in the test hook until either the sync has
+// finished (the sync did not wait) or the sync is queued for the write lock
+// (TryRLock fails only while a writer waits), so no sleep is involved.
+func TestQRDBPEPRBACAuthorizer_AuthorizeAttributed_SyncWaitsForDecision(t *testing.T) {
+	const tenant = "acme"
+	s, _ := newABACTestServer(t, true)
+	storage := &abacTestPolicies{byTenant: map[string][]*iam.Policy{
+		tenant: {abacTestPolicy("grant-v1", tenant, "alice", "kv/**", iam.EffectAllow)},
+	}}
+	tenants := &abacTestTenants{tenants: []*iam.Tenant{{ID: tenant}}}
+	abacSync := newQRDBABACSync(s, tenants, storage)
+	require.NoError(t, abacSync.Sync(context.Background()))
+
+	pep := newQRDBPEPRBACAuthorizer(s)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), tenant)
+	subject := &iam.Subject{ID: "alice", TenantID: tenant}
+
+	// The next set replaces grant-v1 with an unrelated grant-v2.
+	storage.byTenant = map[string][]*iam.Policy{
+		tenant: {abacTestPolicy("grant-v2", tenant, "alice", "kv/**", iam.EffectAllow)},
+	}
+	syncDone := make(chan error, 1)
+	t.Cleanup(func() { pepAfterDecisionHook = nil })
+	pepAfterDecisionHook = func() {
+		pepAfterDecisionHook = nil
+		go func() { syncDone <- abacSync.Sync(context.Background()) }()
+		for {
+			select {
+			case err := <-syncDone:
+				// The sync ran to completion inside the decision: put
+				// its result back for the assertions below.
+				syncDone <- err
+				return
+			default:
+			}
+			if !s.abacPolicyMu.TryRLock() {
+				return // the sync waits for the write lock
+			}
+			s.abacPolicyMu.RUnlock()
+			runtime.Gosched()
+		}
+	}
+
+	policy, _, err := pep.AuthorizeAttributed(ctx, subject, "kv/orders", "read")
+	require.NoError(t, err)
+	assert.Equal(t, "grant-v1", policy,
+		"the allow must name the policy of the set that decided it")
+
+	require.NoError(t, <-syncDone)
+	policy, _, err = pep.AuthorizeAttributed(ctx, subject, "kv/orders", "read")
+	require.NoError(t, err)
+	assert.Equal(t, "grant-v2", policy, "after the sync the new set decides and is named")
 }

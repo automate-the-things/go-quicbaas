@@ -18,6 +18,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // RBACAuthorizer is the SINGLE decision point PolicyEngine.Evaluate
@@ -36,6 +38,27 @@ type RBACAuthorizer interface {
 	// resource, and a non-nil error (denial or evaluation failure)
 	// otherwise.
 	Authorize(ctx context.Context, subject *Subject, resource, action string) error
+}
+
+// AllowAttributor is implemented by an RBACAuthorizer that can name the
+// policy behind an allow. Evaluate consults it only after Authorize allowed
+// the request, so it names the decider and never changes the decision.
+type AllowAttributor interface {
+	// AllowedBy returns the policy and rule that grant subject the action
+	// on resource, or empty strings when no policy does (an RBAC grant).
+	AllowedBy(ctx context.Context, subject *Subject, resource, action string) (policy, rule string)
+}
+
+// AttributedAuthorizer is implemented by an RBACAuthorizer that decides a
+// request and names the policy behind an allow in one step, against one
+// policy set. Evaluate prefers it over Authorize followed by AllowedBy,
+// which could see two different policy sets if the set is replaced
+// between the calls.
+type AttributedAuthorizer interface {
+	// AuthorizeAttributed returns nil and the policy and rule that grant
+	// the action on an allow (empty strings for an RBAC grant), or the
+	// denial error Authorize would return.
+	AuthorizeAttributed(ctx context.Context, subject *Subject, resource, action string) (policy, rule string, err error)
 }
 
 // ABACSync is the seam PolicyEngine drives after every policy CRUD mutation
@@ -375,18 +398,67 @@ func (e *PolicyEngine) Evaluate(ctx context.Context, req *CheckRequest) (*CheckR
 		}, nil
 	}
 
-	if authErr := rbac.Authorize(ctx, &req.Subject, req.Resource, req.Action); authErr != nil {
-		return &CheckResponse{
-			Allowed:          false,
-			Reason:           "denied: " + authErr.Error(),
-			EvaluationTimeNs: time.Since(startTime).Nanoseconds(),
-		}, nil
+	// An authorizer that decides and attributes in one step does both
+	// against the same policy set.
+	if attributed, ok := rbac.(AttributedAuthorizer); ok {
+		policy, rule, authErr := attributed.AuthorizeAttributed(ctx, &req.Subject, req.Resource, req.Action)
+		if authErr != nil {
+			resp := deniedCheckResponse(authErr)
+			resp.EvaluationTimeNs = time.Since(startTime).Nanoseconds()
+			return resp, nil
+		}
+		resp := &CheckResponse{
+			Allowed:       true,
+			Reason:        "allowed",
+			MatchedPolicy: policy,
+			MatchedRule:   rule,
+		}
+		if policy != "" {
+			resp.Reason = "allowed by policy '" + policy + "'"
+		}
+		resp.EvaluationTimeNs = time.Since(startTime).Nanoseconds()
+		return resp, nil
 	}
-	return &CheckResponse{
-		Allowed:          true,
-		Reason:           "allowed",
-		EvaluationTimeNs: time.Since(startTime).Nanoseconds(),
-	}, nil
+
+	if authErr := rbac.Authorize(ctx, &req.Subject, req.Resource, req.Action); authErr != nil {
+		resp := deniedCheckResponse(authErr)
+		resp.EvaluationTimeNs = time.Since(startTime).Nanoseconds()
+		return resp, nil
+	}
+	// qrdb's authorizer returns nil on an allow and names no policy; an
+	// authorizer that can name the policy behind the allow does so. An
+	// allow no policy names (an RBAC grant) leaves both empty.
+	resp := &CheckResponse{
+		Allowed: true,
+		Reason:  "allowed",
+	}
+	if attributor, ok := rbac.(AllowAttributor); ok {
+		resp.MatchedPolicy, resp.MatchedRule = attributor.AllowedBy(ctx, &req.Subject, req.Resource, req.Action)
+		if resp.MatchedPolicy != "" {
+			resp.Reason = "allowed by policy '" + resp.MatchedPolicy + "'"
+		}
+	}
+	resp.EvaluationTimeNs = time.Since(startTime).Nanoseconds()
+	return resp, nil
+}
+
+// deniedCheckResponse builds the denial Evaluate reports for authErr. When
+// an explicit ABAC deny rule decided the request, qrdb's authorizer returns
+// a *qrdbsdk.ABACPolicyDeniedError naming that policy and rule; the response
+// carries both. Any other error (an RBAC denial, an evaluation failure)
+// names no policy, so MatchedPolicy and MatchedRule stay empty. Only the
+// attribution comes from the error: the request is denied either way.
+func deniedCheckResponse(authErr error) *CheckResponse {
+	resp := &CheckResponse{
+		Allowed: false,
+		Reason:  "denied: " + authErr.Error(),
+	}
+	var denied *qrdbsdk.ABACPolicyDeniedError
+	if errors.As(authErr, &denied) {
+		resp.MatchedPolicy = denied.Policy
+		resp.MatchedRule = denied.Rule
+	}
+	return resp
 }
 
 // ClearCache clears the policy cache. Retained for API compatibility; qrdb's
