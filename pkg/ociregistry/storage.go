@@ -313,7 +313,6 @@ func (s *QuicBaaSStorage) StoreBlobStream(ctx context.Context, digest string, r 
 	return s.putBlobSize(ctx, digest, size)
 }
 
-
 // storedBlobSize reports whether the blob object at digest is stored, and
 // its size, read from the object's metadata when the client can, else from
 // its bytes.
