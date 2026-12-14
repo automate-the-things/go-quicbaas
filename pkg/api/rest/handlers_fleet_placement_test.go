@@ -334,3 +334,43 @@ func TestFleetPlacementREST_ConsentErrors(t *testing.T) {
 		assert.Equalf(t, http.StatusServiceUnavailable, w.Code, "%s answer: %s", label, w.Body.String())
 	}
 }
+
+
+func TestFleetPlacementREST_ListActuations(t *testing.T) {
+	s, _ := setupFleetPlacementServer(t)
+	w := callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x", "alice", "", nil)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, "an unbound ledger: %s", w.Body.String())
+
+	ledger, err := orchestration.NewActuationLedger(orchestration.NewMemoryTaskKV())
+	require.NoError(t, err)
+	binder, ok := s.service.(*mockQuicBaaSWithFleetPlacement).fleetPlacement.(service.FleetPlacementActuationBinder)
+	require.True(t, ok)
+	binder.BindFleetPlacementActuations(ledger)
+	ctx := orchestration.ContextWithTenant(context.Background(), "acme")
+	for _, outcome := range []orchestration.ActuationOutcome{orchestration.ActuationFailed, orchestration.ActuationMoved} {
+		_, err := ledger.Record(ctx, &orchestration.ActuationRecord{
+			TenantID: "acme", SpecName: "builds", SpecGeneration: 1, Role: "ci",
+			Disposition: orchestration.PlacementAutomatic, WorkID: "w1",
+			SourceHost: "h9", DestinationHost: "h1", Outcome: outcome,
+		})
+		require.NoError(t, err)
+	}
+
+	w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x?work_id=w1&outcome=moved", "alice", "", nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var listed ListFleetPlacementActuationsRESTResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &listed))
+	require.Equal(t, 1, listed.Count)
+	assert.Equal(t, orchestration.ActuationMoved, listed.Actuations[0].Outcome)
+	assert.Equal(t, "h1", listed.Actuations[0].DestinationHost)
+
+	w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x", "alice", "", nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &listed))
+	assert.Equal(t, 2, listed.Count)
+
+	w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x?outcome=teleported", "alice", "", nil)
+	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x?tenant_id=globex", "alice", "", nil)
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+}
