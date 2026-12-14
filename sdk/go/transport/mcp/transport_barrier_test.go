@@ -25,6 +25,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -103,6 +104,21 @@ func TestBarrierInitialize_ForwardsPINs(t *testing.T) {
 	args := got["qrdb_barrier_initialize"]
 	assertStringArg(t, "qrdb_barrier_initialize", args, "so_pin", testSOPIN)
 	assertStringArg(t, "qrdb_barrier_initialize", args, "user_pin", testUserPIN)
+}
+
+// TestBarrierInitialize_ForwardsStrategy pins that the strategy the caller
+// names reaches the server's barrier_strategy argument.
+func TestBarrierInitialize_ForwardsStrategy(t *testing.T) {
+	got := map[string]map[string]interface{}{}
+	tr, _ := newMultiToolMCPServerTLS(t, barrierPINToolNames, recordArgs(got, nil))
+
+	if err := tr.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
+		Secret: []byte("pw"), BarrierStrategy: "software", SOPin: testSOPIN, UserPin: testUserPIN,
+	}); err != nil {
+		t.Fatalf("BarrierInitialize: %v", err)
+	}
+	args := got["qrdb_barrier_initialize"]
+	assertStringArg(t, "qrdb_barrier_initialize", args, "barrier_strategy", "software")
 }
 
 func TestBarrierInitializeShamir_ForwardsPINs(t *testing.T) {
@@ -271,7 +287,7 @@ func TestBarrierStatus_EmptyResultIsError(t *testing.T) {
 		func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 			return mcpgo.NewToolResultText(""), nil
 		})
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	t.Cleanup(httpSrv.Close)
 	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
 	if err != nil {
