@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
 )
 
@@ -226,6 +227,69 @@ func TestNodeAuthorizerCapture_DecoratesWithSecurityOfficerOnly(t *testing.T) {
 	s, _ := newABACTestServer(t, false)
 	_, ok := s.capturedNodeAuthorizer().(*securityOfficerOnlyAuthorizer)
 	assert.True(t, ok, "the node's authorizer is decorated with securityOfficerOnlyAuthorizer")
+}
+
+// accountRoleStore is firstBootRoleStore plus the role identifiers each
+// system-tenant account holds now, as the identity store records them.
+type accountRoleStore struct {
+	*firstBootRoleStore
+	accounts map[uint64][]string
+	err      error
+}
+
+func (s *accountRoleStore) storedRoleIDs(_ context.Context, tenantID string, userID uint64) ([]string, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	if tenantID != qrdbsdk.SystemTenantID {
+		return nil, nil
+	}
+	return s.accounts[userID], nil
+}
+
+// scopedSystemCaller is the identity a platform bearer resolves to: the sub
+// and tenant, the scp the token was issued with and the verified uid of the
+// account, but no role identifiers.
+func scopedSystemCaller(subject string, userID uint64, scopes ...string) *qrdbsdk.Identity {
+	return auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: subject, TenantID: qrdbsdk.SystemTenantID, ScopePermissions: scopes}, userID)
+}
+
+// A Security Officer's session bearer reaches the node's authorizer carrying
+// the scp its roles granted at issuance and its account uid, not the role
+// identifiers. The inner decision admits it on the scope; the decoration
+// recognises the Security Officer through the roles the account holds now,
+// and never through the scope alone.
+func TestSecurityOfficerOnlyAuthorizer_ScopedBearerIsDecidedByStoredRoles(t *testing.T) {
+	base := newFirstBootRoleStore(t, "")
+	const officer, owner, orphan = uint64(125981124827549696), uint64(7), uint64(9)
+	store := &accountRoleStore{firstBootRoleStore: base, accounts: map[uint64][]string{
+		officer: {base.roleID(t, qrdbsdk.RoleNameSO)},
+		owner:   {base.roleID(t, qrdbsdk.RoleNameOwner)},
+	}}
+	inner := rbac.New(base)
+	authz := &securityOfficerOnlyAuthorizer{inner: inner, roles: func() qrdbsdk.RoleNameResolver { return store }}
+	ctx := tenant.WithTenantID(context.Background(), qrdbsdk.SystemTenantID)
+	scope := string(permission.SharedStateManage)
+
+	so := scopedSystemCaller("125981124827549696", officer, scope)
+	require.NoError(t, inner.Authorize(ctx, so, "shared_state", "manage"), "the inner decision admits the bearer on its scope")
+	assert.NoError(t, authz.Authorize(ctx, so, "shared_state", "manage"))
+
+	requireSecurityOfficerDenial(t, authz.Authorize(ctx, scopedSystemCaller("7", owner, scope), "shared_state", "manage"),
+		securityOfficerOnlyRoleMissing)
+	requireSecurityOfficerDenial(t, authz.Authorize(ctx, scopedSystemCaller("9", orphan, scope), "shared_state", "manage"),
+		securityOfficerOnlyRoleMissing)
+	// A token that names no account is decided on its role identifiers only.
+	requireSecurityOfficerDenial(t, authz.Authorize(ctx, scopedSystemCaller("app", 0, scope), "shared_state", "manage"),
+		securityOfficerOnlyRoleMissing)
+	// The role name in place of an identifier admits no one.
+	requireSecurityOfficerDenial(t, authz.Authorize(ctx, systemCaller("named", qrdbsdk.RoleNameSO, base.roleID(t, qrdbsdk.RoleNameOwner)), "shared_state", "manage"),
+		securityOfficerOnlyRoleMissing)
+
+	// An account store that cannot answer fails closed.
+	store.err = errors.New("identity store down")
+	var unresolved *SecurityOfficerRoleUnresolvedError
+	require.ErrorAs(t, authz.Authorize(ctx, so, "shared_state", "manage"), &unresolved)
 }
 
 type denyAuthorizer struct{ err error }

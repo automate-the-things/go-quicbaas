@@ -19,6 +19,8 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
 	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -111,12 +113,64 @@ func (a *securityOfficerOnlyAuthorizer) requireSecurityOfficer(ctx context.Conte
 	if err != nil {
 		return &SecurityOfficerRoleUnresolvedError{Cause: err}
 	}
-	for _, id := range ids {
-		if slices.Contains(identity.Roles, id) {
-			return nil
-		}
+	if holdsAny(identity.Roles, ids) {
+		return nil
+	}
+	// A platform bearer reaches the node's authorizer with the scp its
+	// account's roles granted at issuance and the account's verified uid, but
+	// no role identifiers (platformBearerAuthenticator), so the inner decision
+	// admits it on the scope alone. The scope never admits here: the roles
+	// the account holds now, read from the same store, decide.
+	stored, ok := resolver.(securityOfficerStoredRoles)
+	userID := auth.SubjectFromIdentity(identity).UserID
+	if !ok || userID == 0 {
+		return deny(identity.Subject, securityOfficerOnlyRoleMissing)
+	}
+	held, err := stored.storedRoleIDs(lookupCtx, qrdbsdk.SystemTenantID, userID)
+	if err != nil {
+		return &SecurityOfficerRoleUnresolvedError{Cause: err}
+	}
+	if holdsAny(held, ids) {
+		return nil
 	}
 	return deny(identity.Subject, securityOfficerOnlyRoleMissing)
+}
+
+// holdsAny reports whether held contains any of ids.
+func holdsAny(held, ids []string) bool {
+	for _, id := range ids {
+		if slices.Contains(held, id) {
+			return true
+		}
+	}
+	return false
+}
+
+// securityOfficerStoredRoles is the part of the role store that reads the
+// role identifiers an account in tenantID holds now.
+type securityOfficerStoredRoles interface {
+	storedRoleIDs(ctx context.Context, tenantID string, userID uint64) ([]string, error)
+}
+
+// securityOfficerRoleStore is the identity store as the Security Officer
+// check consults it: roles by name, and an account's current roles.
+type securityOfficerRoleStore struct {
+	*qrdbadapter.RoleAdapter
+	store *iam.IdentityStore
+}
+
+func (r securityOfficerRoleStore) storedRoleIDs(ctx context.Context, tenantID string, userID uint64) ([]string, error) {
+	user, err := r.store.GetUser(ctx, tenantID, userID)
+	if err != nil {
+		if iam.IsUserNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if user == nil {
+		return nil, nil
+	}
+	return user.Roles, nil
 }
 
 // securityOfficerRoleResolver returns the role store the IAM components
@@ -129,5 +183,5 @@ func (s *Server) securityOfficerRoleResolver() qrdbsdk.RoleNameResolver {
 	if store == nil {
 		return nil
 	}
-	return qrdbadapter.WrapRole(store)
+	return securityOfficerRoleStore{RoleAdapter: qrdbadapter.WrapRole(store), store: store}
 }
