@@ -132,12 +132,13 @@ type composeMount struct {
 
 // composeDataDirMounts maps each service of a compose file whose environment
 // sets QUICBAAS_STORAGE_DATA_DIR to its data directory and to the mounts of
-// that directory.
+// that directory, from its tmpfs list (type "tmpfs") and its volumes.
 func composeDataDirMounts(t *testing.T, path string) map[string][]composeMount {
 	t.Helper()
 	var doc struct {
 		Services map[string]struct {
 			Environment yaml.Node   `yaml:"environment"`
+			Tmpfs       yaml.Node   `yaml:"tmpfs"`
 			Volumes     []yaml.Node `yaml:"volumes"`
 		} `yaml:"services"`
 	}
@@ -151,6 +152,11 @@ func composeDataDirMounts(t *testing.T, path string) map[string][]composeMount {
 			continue
 		}
 		mounts := []composeMount{}
+		for _, target := range composeTmpfsTargets(svc.Tmpfs) {
+			if target == dataDir {
+				mounts = append(mounts, composeMount{Type: "tmpfs", Target: target})
+			}
+		}
 		for _, v := range svc.Volumes {
 			m, err := parseComposeMount(v)
 			if err != nil {
@@ -183,6 +189,24 @@ func composeEnvValue(env yaml.Node, key string) string {
 		}
 	}
 	return ""
+}
+
+// composeTmpfsTargets returns the directories of a service's tmpfs key, given
+// as one path or a list, each path optionally followed by ":options".
+func composeTmpfsTargets(tmpfs yaml.Node) []string {
+	var entries []*yaml.Node
+	switch tmpfs.Kind {
+	case yaml.ScalarNode:
+		entries = []*yaml.Node{&tmpfs}
+	case yaml.SequenceNode:
+		entries = tmpfs.Content
+	}
+	targets := make([]string, 0, len(entries))
+	for _, e := range entries {
+		target, _, _ := strings.Cut(e.Value, ":")
+		targets = append(targets, target)
+	}
+	return targets
 }
 
 // parseComposeMount reads one volumes entry. A short-syntax source that is a
