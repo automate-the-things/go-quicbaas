@@ -15,6 +15,7 @@ package quicbaas
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	qrdbdek "github.com/jeremyhahn/go-qrdb/pkg/dek"
@@ -121,7 +122,11 @@ func TestSecurityTenantDEK_WithoutServicerIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Security().TenantDEK(): %v", err)
 	}
-	if _, err := keyring.TenantDEKStatus(context.Background(), &qrdbtransport.TenantDEKRequest{}); err == nil {
+	_, err = keyring.TenantDEKStatus(qrdbsdk.ContextWithTenant(context.Background(), "acme"), &qrdbtransport.TenantDEKRequest{})
+	if err == nil {
 		t.Fatal("TenantDEKStatus without a DEK servicer = nil error, want a refusal")
+	}
+	if strings.Contains(err.Error(), "names no tenant") {
+		t.Fatalf("TenantDEKStatus refused for a missing tenant, not a missing servicer: %v", err)
 	}
 }

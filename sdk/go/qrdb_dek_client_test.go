@@ -634,6 +634,71 @@ func TestTenantDEK_EmbeddedWithoutAnyTenantIsRefused(t *testing.T) {
 	assert.Empty(t, inner.calls, "no call may reach go-qrdb without a tenant")
 }
 
+// TestTenantDEK_EmbeddedIdentityTenant pins that an embedded tenant DEK call
+// binds its authenticated identity's tenant, that the identity wins over
+// WithTenant, and that a conflicting go-qrdb binding or an identity with no
+// tenant is refused before any keyring is touched.
+func TestTenantDEK_EmbeddedIdentityTenant(t *testing.T) {
+	withIdentity := func(ctx context.Context, tenant string) context.Context {
+		return qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{Subject: "u", TenantID: tenant})
+	}
+	build := func(t *testing.T, withTenant string) (*tenantKeyringDEKServicer, QRDBDEKClient) {
+		t.Helper()
+		svc := newTenantKeyringDEKServicer("acme", "other", qrdbsdk.SystemTenantID)
+		c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{
+			KV:    stubKVService{},
+			Admin: stubAdminService{},
+			DEK:   svc,
+		})
+		if withTenant != "" {
+			require.NoError(t, WithTenant(withTenant)(c.opts))
+		}
+		keyring, err := c.Security().TenantDEK()
+		require.NoError(t, err)
+		return svc, keyring
+	}
+	assertOnly := func(t *testing.T, svc *tenantKeyringDEKServicer, rotated string) {
+		t.Helper()
+		for _, id := range []string{"acme", "other", qrdbsdk.SystemTenantID} {
+			want := uint64(1)
+			if id == rotated {
+				want = 2
+			}
+			assert.EqualValues(t, want, svc.version(id), "keyring %q", id)
+		}
+	}
+
+	t.Run("identity only binds its tenant", func(t *testing.T) {
+		svc, keyring := build(t, "")
+		rotated, err := keyring.TenantDEKRotate(withIdentity(context.Background(), "acme"), &QRDBTenantDEKRequest{})
+		require.NoError(t, err)
+		assert.Equal(t, "acme", rotated.TenantID)
+		assertOnly(t, svc, "acme")
+	})
+	t.Run("identity wins over WithTenant", func(t *testing.T) {
+		svc, keyring := build(t, "other")
+		rotated, err := keyring.TenantDEKRotate(withIdentity(context.Background(), "acme"), &QRDBTenantDEKRequest{})
+		require.NoError(t, err)
+		assert.Equal(t, "acme", rotated.TenantID)
+		assertOnly(t, svc, "acme")
+	})
+	t.Run("go-qrdb binding conflicting with the identity is refused", func(t *testing.T) {
+		svc, keyring := build(t, "")
+		ctx := qrdbsdk.ContextWithTenant(withIdentity(context.Background(), "acme"), "other")
+		_, err := keyring.TenantDEKRotate(ctx, &QRDBTenantDEKRequest{})
+		require.Error(t, err)
+		assert.Equal(t, errors.CodeForbidden, errors.Code(err))
+		assertOnly(t, svc, "")
+	})
+	t.Run("identity without a tenant is refused", func(t *testing.T) {
+		svc, keyring := build(t, "acme")
+		_, err := keyring.TenantDEKRotate(withIdentity(context.Background(), ""), &QRDBTenantDEKRequest{})
+		require.Error(t, err)
+		assert.Equal(t, errors.CodeForbidden, errors.Code(err))
+		assertOnly(t, svc, "")
+	})
+}
+
 // TestTenantDEK_NewClientWithTransport: the transport installed by
 // NewClientWithTransport decides which tenant DEK client is used.
 func TestTenantDEK_NewClientWithTransport(t *testing.T) {

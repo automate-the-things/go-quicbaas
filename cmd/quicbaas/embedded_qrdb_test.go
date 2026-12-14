@@ -189,7 +189,7 @@ func TestEmbeddedQRDBOption_TenantDEKServedByNodeKeyring(t *testing.T) {
 	keyring, err := client.Security().TenantDEK()
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID)
 	before, err := keyring.TenantDEKStatus(ctx, &quicbaas.QRDBTenantDEKRequest{})
 	require.NoError(t, err)
 
