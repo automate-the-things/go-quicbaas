@@ -156,6 +156,57 @@ func (s *OrchestratorServer) AnswerFleetPlacementConsent(ctx context.Context, re
 	return fleetPlacementConsentToProto(answered), nil
 }
 
+// ListFleetPlacementActuations lists the moves the placement actuator
+// recorded for the tenant, filtered by spec, work and outcome.
+func (s *OrchestratorServer) ListFleetPlacementActuations(ctx context.Context, req *pb.ListFleetPlacementActuationsRequest) (*pb.ListFleetPlacementActuationsResponse, error) {
+	svc, err := s.fleetPlacementSvc()
+	if err != nil {
+		return nil, err
+	}
+	records, err := svc.ListActuations(ctx, req.GetTenantId(), &orchestration.ActuationFilter{
+		SpecName: req.GetSpecName(),
+		WorkID:   req.GetWorkId(),
+		Outcome:  orchestration.ActuationOutcome(req.GetOutcome()),
+	})
+	if err != nil {
+		return nil, ToGRPCError(err)
+	}
+	out := &pb.ListFleetPlacementActuationsResponse{
+		Actuations: make([]*pb.FleetPlacementActuation, 0, len(records)),
+	}
+	for _, r := range records {
+		out.Actuations = append(out.Actuations, fleetPlacementActuationToProto(r))
+	}
+	out.Count = pageInt32(len(out.Actuations))
+	return out, nil
+}
+
+// fleetPlacementActuationToProto maps an actuation record to its message. A
+// zero time is left unset.
+func fleetPlacementActuationToProto(in *orchestration.ActuationRecord) *pb.FleetPlacementActuation {
+	if in == nil {
+		return nil
+	}
+	out := &pb.FleetPlacementActuation{
+		Id:               in.ID,
+		TenantId:         in.TenantID,
+		SpecName:         in.SpecName,
+		SpecGeneration:   in.SpecGeneration,
+		Role:             in.Role,
+		Disposition:      string(in.Disposition),
+		WorkId:           in.WorkID,
+		SourceHost:       in.SourceHost,
+		DestinationHost:  in.DestinationHost,
+		Outcome:          string(in.Outcome),
+		ConsentRequestId: in.ConsentRequestID,
+		Detail:           in.Detail,
+	}
+	if !in.RecordedAt.IsZero() {
+		out.RecordedAt = timestamppb.New(in.RecordedAt)
+	}
+	return out
+}
+
 // fleetPlacementConsentToProto maps a consent request to its message. A zero
 // time is left unset.
 func fleetPlacementConsentToProto(in *orchestration.PlacementConsentRequest) *pb.FleetPlacementConsentRequest {

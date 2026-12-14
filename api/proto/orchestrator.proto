@@ -320,6 +320,12 @@ service OrchestratorService {
     rpc AnswerFleetPlacementConsent(AnswerFleetPlacementConsentRequest) returns (FleetPlacementConsentRequest) {
         option (qrdb.v1.permission) = "placement:consent";
     }
+
+    // ListFleetPlacementActuations lists the moves the placement actuator
+    // recorded for the tenant, filtered by spec, work and outcome.
+    rpc ListFleetPlacementActuations(ListFleetPlacementActuationsRequest) returns (ListFleetPlacementActuationsResponse) {
+        option (qrdb.v1.permission) = "placement:read";
+    }
 }
 
 // =============================================================================
@@ -2692,4 +2698,38 @@ message AnswerFleetPlacementConsentRequest {
     string id = 2;
     string state = 3;
     string reason = 4;
+}
+
+// FleetPlacementActuation is one move the placement actuator decided on and
+// what came of it. outcome is moved, failed, admission_refused,
+// awaiting_consent, consent_refused or custody_unavailable;
+// destination_host is empty when no destination was chosen.
+message FleetPlacementActuation {
+    string id = 1;
+    string tenant_id = 2;
+    string spec_name = 3;
+    uint64 spec_generation = 4;
+    string role = 5;
+    string disposition = 6;
+    string work_id = 7;
+    string source_host = 8;
+    string destination_host = 9;
+    string outcome = 10;
+    string consent_request_id = 11;
+    string detail = 12;
+    google.protobuf.Timestamp recorded_at = 13;
+}
+
+// ListFleetPlacementActuationsRequest lists the tenant's actuation records;
+// each non-empty filter field must match.
+message ListFleetPlacementActuationsRequest {
+    string tenant_id = 1;
+    string spec_name = 2;
+    string work_id = 3;
+    string outcome = 4;
+}
+
+message ListFleetPlacementActuationsResponse {
+    repeated FleetPlacementActuation actuations = 1;
+    int32 count = 2;
 }
