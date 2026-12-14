@@ -48,7 +48,7 @@ func SetupGRPCConnectionToEndpoint(t *testing.T, ctx context.Context, endpoint s
 	dialOpts := append([]grpc.DialOption{
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
 		grpc.WithDefaultCallOptions(grpc.WaitForReady(true)),
-	}, opts...)
+	}, append(LeaderRetryDialOptions(), opts...)...)
 	conn, err := grpc.DialContext(ctx, endpoint, dialOpts...)
 	if err != nil {
 		return nil, err
