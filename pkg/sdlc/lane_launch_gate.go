@@ -41,6 +41,28 @@ type LaneLaunchPull struct {
 
 	// Issues are the issues the pull request's body closes.
 	Issues []int
+
+	// Continuable is set when a lane may run on this pull request's
+	// branch: it lives in the repository itself, one of the factory's
+	// identities opened it, and its head is no reserved branch. Every open
+	// pull request still counts toward the cap.
+	Continuable bool
+}
+
+// LaneLaunchSource is what LaneLaunchPullsFrom reads pull requests against.
+type LaneLaunchSource struct {
+	// Repo is the repository the pull requests are opened on, and RepoURL
+	// its web URL (blank when unknown), as ClosingIssueNumbers takes them.
+	Repo    RepoRef
+	RepoURL string
+
+	// Identities are the forge accounts the factory opens pull requests
+	// as. A pull request opened by anyone else is never continued.
+	Identities []string
+
+	// ReservedBranches are the branch names a lane never runs on: the
+	// default branch and every protected branch.
+	ReservedBranches []string
 }
 
 // LaneLaunchCandidate is the work a lane would launch for: its issue, the
@@ -81,9 +103,11 @@ type LaneLaunchDecision struct {
 //
 //  1. a red base admits only work labelled policy.MainFixLabel (SF-LN-03,
 //     admitOnBase);
-//  2. an open pull request whose body closes c.Issue or c.Epic makes the
-//     lane run on that pull request's branch, the lowest number winning
-//     (SF-LN-02); the cap does not apply, as no new pull request follows;
+//  2. an open, continuable pull request whose body closes c.Issue or c.Epic
+//     makes the lane run on that pull request's branch, the lowest number
+//     winning (SF-LN-02); the cap does not apply, as no new pull request
+//     follows. A pull request that is not continuable is never a branch
+//     the lane runs on;
 //  3. otherwise the open-PR cap over non-draft pulls refuses (SF-LN-03),
 //     counted by HoldDraftAtOpenPRCap; a cap that is not positive is an
 //     *InvalidInputError (F11, no default);
@@ -113,7 +137,7 @@ func GateLaneLaunch(policy LaneLaunchPolicy, base BaseState, pulls []LaneLaunchP
 	var found *LaneLaunchPull
 	for i := range pulls {
 		pull := &pulls[i]
-		if !laneLaunchPullCloses(*pull, c) {
+		if !pull.Continuable || !laneLaunchPullCloses(*pull, c) {
 			continue
 		}
 		if found == nil || pull.Number < found.Number {
@@ -158,24 +182,45 @@ func laneLaunchPullCloses(pull LaneLaunchPull, c LaneLaunchCandidate) bool {
 }
 
 // LaneLaunchPullsFrom reads the forge's open pull requests as the launch gate
-// sees them: number, head branch, draft state and the issues each body
-// closes (ClosingIssueNumbers over the body only). A merged pull request, or
+// sees them: number, head branch, draft state, the issues each body closes
+// (ClosingIssueNumbers over the body only) and whether a lane may continue
+// it. A pull request is continuable only when its head repository is
+// src.Repo (a fork's or an unknown head is not), its author is one of
+// src.Identities (compared case-insensitively) and its head branch is
+// neither blank nor one of src.ReservedBranches. A merged pull request, or
 // one whose State is not open (compared case-insensitively), is dropped. A
 // nil slice gives nil.
-func LaneLaunchPullsFrom(prs []ForgePullRequest, repo RepoRef, repoURL string) []LaneLaunchPull {
+func LaneLaunchPullsFrom(prs []ForgePullRequest, src LaneLaunchSource) []LaneLaunchPull {
 	if prs == nil {
 		return nil
+	}
+	identities := map[string]bool{}
+	for _, id := range src.Identities {
+		if id = strings.ToLower(strings.TrimSpace(id)); id != "" {
+			identities[id] = true
+		}
+	}
+	reserved := map[string]bool{}
+	for _, branch := range src.ReservedBranches {
+		if branch = strings.TrimSpace(branch); branch != "" {
+			reserved[branch] = true
+		}
 	}
 	pulls := make([]LaneLaunchPull, 0, len(prs))
 	for _, pr := range prs {
 		if pr.Merged || !strings.EqualFold(strings.TrimSpace(pr.State), "open") {
 			continue
 		}
+		head := strings.TrimSpace(pr.HeadRef)
+		continuable := sameRepo(pr.HeadRepo, src.Repo) &&
+			identities[strings.ToLower(strings.TrimSpace(pr.Author))] &&
+			head != "" && head == pr.HeadRef && !reserved[head]
 		pulls = append(pulls, LaneLaunchPull{
-			Number:  pr.Number,
-			HeadRef: pr.HeadRef,
-			Draft:   pr.Draft,
-			Issues:  ClosingIssueNumbers(repo, repoURL, pr.Body),
+			Number:      pr.Number,
+			HeadRef:     pr.HeadRef,
+			Draft:       pr.Draft,
+			Issues:      ClosingIssueNumbers(src.Repo, src.RepoURL, pr.Body),
+			Continuable: continuable,
 		})
 	}
 	return pulls
