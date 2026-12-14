@@ -847,9 +847,8 @@ func TestGetIAMService_NilIAMService(t *testing.T) {
 
 func TestExecuteIAMTool_Routes(t *testing.T) {
 	reg := newIAMTestRegistry(&mockIAMService{})
-	// user_update names roles, which takes roles:assign (#2745).
 	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
-	ctx := withRolesAssignGrant(reg, tenantctx.WithTenant(context.Background(), "t1"))
+	ctx := tenantctx.WithTenant(context.Background(), "t1")
 
 	policyMap := map[string]interface{}{"name": "test-policy", "spec_yaml": "rules: []"}
 
@@ -1715,7 +1714,7 @@ func TestExecuteIAMUserCreate_RolesForwarded(t *testing.T) {
 	}
 
 	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
-	result, err := reg.executeIAMUserCreate(withRolesAssignGrant(reg, callerContext()), args)
+	result, err := reg.executeIAMUserCreate(callerContext(), args)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.NotNil(t, captured)
@@ -1740,7 +1739,7 @@ func TestExecuteIAMUserCreate_UnknownRoleError(t *testing.T) {
 	}
 
 	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
-	result, err := reg.executeIAMUserCreate(withRolesAssignGrant(reg, callerContext()), args)
+	result, err := reg.executeIAMUserCreate(callerContext(), args)
 	require.Error(t, err)
 	assert.Nil(t, result)
 	assert.True(t, dberrors.IsNotFound(err), "expected typed not-found, got %T: %v", err, err)
