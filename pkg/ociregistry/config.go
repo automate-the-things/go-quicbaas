@@ -46,6 +46,12 @@ type RegistryConfig struct {
 
 	// MaxConcurrentPushes limits concurrent push operations
 	MaxConcurrentPushes int `yaml:"max_concurrent_pushes" json:"max_concurrent_pushes"`
+
+	// RequireEncryptedLayers refuses a manifest that lists a layer whose
+	// media type is not an ocicrypt encrypted-layer media type (one ending
+	// in +encrypted). Only the layer media types of the pushed manifest are
+	// read. Default: false.
+	RequireEncryptedLayers bool `yaml:"require_encrypted_layers" json:"require_encrypted_layers"`
 }
 
 // TLSConfig holds TLS configuration for the registry.

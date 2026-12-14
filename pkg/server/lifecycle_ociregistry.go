@@ -3,14 +3,16 @@ package server
 import (
 	"net/http"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
 // OCIRegistryBuilder builds the OCI registry handler a node serves at /v2
 // over its object-storage service, with workload identities pinned to
-// trustDomain. pkg/ociregistry reaches pkg/server through the SDK, so the
-// daemon injects distribution.NewNodeRegistryHandler here.
-type OCIRegistryBuilder func(objects service.ObjectStorageService, trustDomain string, allowUnattested bool) (http.Handler, error)
+// trustDomain and the node's oci_registry settings. pkg/ociregistry reaches
+// pkg/server through the SDK, so the daemon injects
+// distribution.NewNodeRegistryHandler here.
+type OCIRegistryBuilder func(objects service.ObjectStorageService, trustDomain string, settings config.OCIRegistryConfig) (http.Handler, error)
 
 // newOCIRegistryHandler is the injected builder; nil leaves /v2 unserved.
 var newOCIRegistryHandler OCIRegistryBuilder
@@ -34,5 +36,5 @@ func (s *Server) buildOCIRegistryHandler() (http.Handler, error) {
 	if trustDomain == "" {
 		return nil, nil
 	}
-	return newOCIRegistryHandler(objects, trustDomain, s.config.OCIRegistry.AllowUnattested)
+	return newOCIRegistryHandler(objects, trustDomain, s.config.OCIRegistry)
 }

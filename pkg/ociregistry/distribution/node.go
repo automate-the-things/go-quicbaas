@@ -28,6 +28,10 @@ type NodeRegistryConfig struct {
 	// AllowUnattested serves a verified workload identity without TPM
 	// attestation. Off by default: attestation is required.
 	AllowUnattested bool
+	// RequireEncryptedLayers refuses a manifest that lists a layer whose
+	// media type is not an ocicrypt encrypted-layer media type. Off by
+	// default.
+	RequireEncryptedLayers bool
 }
 
 // AttestorUnavailableError is the refusal of the attestor a node uses
@@ -99,6 +103,7 @@ func NewNodeRegistryHandler(cfg NodeRegistryConfig) (http.Handler, error) {
 	regCfg := ociregistry.DefaultRegistryConfig()
 	regCfg.TLS.Enabled = false // the node's REST listener terminates TLS
 	regCfg.Attestation.RequireAttestation = !cfg.AllowUnattested
+	regCfg.RequireEncryptedLayers = cfg.RequireEncryptedLayers
 	reg, err := ociregistry.NewRegistry(regCfg, logger, ociregistry.WithStorage(storage), ociregistry.WithAttestor(attestor))
 	if err != nil {
 		return nil, err
