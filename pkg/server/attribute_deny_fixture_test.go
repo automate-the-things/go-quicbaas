@@ -133,6 +133,24 @@ func newABACTestServer(t *testing.T, liveReload bool) (*Server, *qrdbnode.Node) 
 	return s, node
 }
 
+// callerContext binds no service principal: a call runs as its own caller.
+func callerContext(ctx context.Context) (context.Context, error) { return ctx, nil }
+
+// newNodeRoleStore wires an IdentityStore whose roles live in node's role
+// store as production wires it: system role work (seeding and reconciling a
+// tenant's built-in roles) runs against the node's in-process role service,
+// and every other call runs as its own caller.
+func newNodeRoleStore(t *testing.T, node *qrdbnode.Node) *iam.IdentityStore {
+	t.Helper()
+	sc := newNodeBackedShardedClient(node)
+	return iam.NewIdentityStore(iam.IdentityStoreOptions{
+		UserStorage: iam.NewMemoryStorage(),
+		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(sc).
+			withServiceContext(callerContext).
+			withSystemRoleService(nodeSystemRoleService(node))),
+	})
+}
+
 // abacTestPolicy applies effect to every action on resource for user in
 // tenant.
 func abacTestPolicy(name, tenant, user, resource string, effect iam.Effect) *iam.Policy {

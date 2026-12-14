@@ -66,6 +66,7 @@ import (
 	"github.com/spf13/cobra"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -364,8 +365,8 @@ func runBarrierInitCommand(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	soPIN, userPIN := pins.secret(0), pins.secret(1)
-	defer soPIN.Wipe()
-	defer userPIN.Wipe()
+	defer secure.Wipe(soPIN)
+	defer secure.Wipe(userPIN)
 	// The passphrase is borrowed straight out of the secure buffer for the
 	// duration of the call; every transport treats Secret as a borrow and
 	// retains nothing, and the deferred Destroy wipes it afterwards.
@@ -449,8 +450,8 @@ func runBarrierInitShamirCommand(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	soPIN, userPIN := pins.secret(0), pins.secret(1)
-	defer soPIN.Wipe()
-	defer userPIN.Wipe()
+	defer secure.Wipe(soPIN)
+	defer secure.Wipe(userPIN)
 	resp, err := client.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
 		Threshold:   barrierThreshold,
 		TotalShares: barrierTotalShares,
@@ -686,7 +687,7 @@ func runBarrierRecoveryGenerateCommand(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	soPIN := pins.secret(0)
-	defer soPIN.Wipe()
+	defer secure.Wipe(soPIN)
 	resp, err := client.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
 		Threshold: barrierThreshold,
 		SOPin:     soPIN,

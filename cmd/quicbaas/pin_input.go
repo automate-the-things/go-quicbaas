@@ -100,7 +100,8 @@ func (p resolvedPINs) secret(i int) qrdbtransport.Secret {
 	if err != nil {
 		return nil
 	}
-	return qrdbtransport.Secret(b)
+	// b is returned as the caller-owned Secret, which the caller wipes.
+	return b
 }
 
 // resolvePINs reads every input's PIN from its first source into protected

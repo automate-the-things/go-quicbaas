@@ -44,6 +44,7 @@ import (
 	"github.com/spf13/cobra"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -176,8 +177,8 @@ func runInitInitializeCommand(cmd *cobra.Command, _ []string) error {
 	// scopes it to this one ceremony call. Binding it to ctx would also put
 	// it on the handshake and login requests the transport makes first.
 	soPIN, userPIN := pins.secret(0), pins.secret(1)
-	defer soPIN.Wipe()
-	defer userPIN.Wipe()
+	defer secure.Wipe(soPIN)
+	defer secure.Wipe(userPIN)
 	resp, err := client.CeremonyInitialize(ctx, &qrdbtransport.CeremonyInitializeRequest{
 		SOPin:                  soPIN,
 		UserPin:                userPIN,
