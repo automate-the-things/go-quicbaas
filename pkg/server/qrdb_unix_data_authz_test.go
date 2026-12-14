@@ -88,7 +88,7 @@ func (a *qrdbScopedAuthorizer) take() []string {
 var qrdbUnixDataMethods = []string{
 	"Put", "PutIfAbsent", "CompareAndSwap", "Get", "Delete", "CompareAndDelete", "List", "Scan",
 	"PutWithLease", "GetRevision", "GetAtRevision", "Range", "Compact", "CurrentRevision", "RestoreToRevision",
-	"Transaction", "Batch", "BatchImport",
+	"Transaction", "Batch", "ImportBegin", "ImportAppend", "ImportCommit", "ImportAbort",
 	"IndexCreate", "IndexDrop", "IndexQuery", "IndexScan", "IndexList",
 	"CreateCollection", "GetCollectionInfo", "ListCollections", "DropCollection",
 	"InsertDocument", "GetDocument", "UpdateDocument", "DeleteDocument", "ListDocuments",
@@ -247,6 +247,10 @@ func TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC(t *testing.T) {
 	dataResources := []string{"kv", "mvcc", "transaction", "batch", "index", "collections"}
 	unsupported := []string{
 		"SQLQuery", // the gate maps no SQL RPC, so it default-denies it
+		// go-qrdb v0.58.7 declares mvcc:compact for this database-settings
+		// update; it is an admin call, not a data RPC, and the gate maps no
+		// admin route for it on the socket, so it default-denies it.
+		"DatabaseUpdateCompaction",
 	}
 	var expected []string
 	authz.take()

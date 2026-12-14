@@ -1550,7 +1550,6 @@ func TestQRDBRAG_ColonInIDsIsRefused(t *testing.T) {
 	}
 }
 
-
 // TestQRDBRAG_RemoveChunksKeepsTheDocumentRecord: go-qrdb v0.58.7's delete
 // calls RemoveChunks first and removes the document record itself, so
 // RemoveChunks removes every chunk key and vector but leaves the record, and
