@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	sdkcapabilities "github.com/jeremyhahn/go-quicbaas/sdk/go/client/capabilities"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -600,11 +601,24 @@ var unaryHandlers = map[string]handlerFunc{
 	promptsServiceName + "/Rollback":  handlePromptRollback,
 	promptsServiceName + "/Reset":     handlePromptReset,
 
+	// Policy documents
+	policydocuments.ServiceName + "/Put": handlePolicyDocumentPut,
+	policydocuments.ServiceName + "/Get": handlePolicyDocumentGet,
+
 	// Service registry
 	registryService + "/Register":   handleRegistryRegister,
 	registryService + "/Renew":      handleRegistryRenew,
 	registryService + "/Deregister": handleRegistryDeregister,
 	registryService + "/Resolve":    handleRegistryResolve,
+
+	// Service plane (#1687)
+	servicesService + "/Deploy":   servicesManifestHandler("Deploy", service.ServicesService.Deploy),
+	servicesService + "/Redeploy": handleServicesRedeploy,
+	servicesService + "/Undeploy": handleServicesUndeploy,
+	servicesService + "/Start":    servicesNameHandler("Start", service.ServicesService.Start),
+	servicesService + "/Stop":     servicesNameHandler("Stop", service.ServicesService.Stop),
+	servicesService + "/Resume":   servicesNameHandler("Resume", service.ServicesService.Resume),
+	servicesService + "/Restart":  servicesNameHandler("Restart", service.ServicesService.Restart),
 
 	// ObjectStorage operations
 	"quicbaas.ObjectStorage/PutObject":          handleObjPutObject,
