@@ -440,11 +440,29 @@ func (r *ToolRegistry) executeIAMAdminAssignmentCreate(ctx context.Context, args
 		}
 	}
 
+	if err := iam.AuthorizeAdminAssignmentTenants(ctx, "mcp.IAM.AdminAssignmentCreate", opts.TenantIDs); err != nil {
+		return nil, err
+	}
+
 	assignment, err := adminMgr.CreateAssignment(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
 	return marshalResult(assignment)
+}
+
+// authorizedAdminAssignment loads an admin assignment and refuses it unless
+// it lies wholly in the caller's tenant; a system caller reaches every
+// assignment (#2745).
+func authorizedAdminAssignment(ctx context.Context, adminMgr *iam.AdminManager, op, id string) (*iam.AdminAssignment, error) {
+	assignment, err := adminMgr.GetAssignment(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := iam.AuthorizeAdminAssignment(ctx, op, assignment); err != nil {
+		return nil, err
+	}
+	return assignment, nil
 }
 
 func (r *ToolRegistry) executeIAMAdminAssignmentGet(ctx context.Context, args map[string]interface{}) (interface{}, error) {
@@ -453,7 +471,7 @@ func (r *ToolRegistry) executeIAMAdminAssignmentGet(ctx context.Context, args ma
 		return nil, err
 	}
 
-	assignment, err := adminMgr.GetAssignment(ctx, getString(args, "assignment_id"))
+	assignment, err := authorizedAdminAssignment(ctx, adminMgr, "mcp.IAM.AdminAssignmentGet", getString(args, "assignment_id"))
 	if err != nil {
 		return nil, err
 	}
@@ -552,6 +570,15 @@ func (r *ToolRegistry) executeIAMAdminAssignmentUpdate(ctx context.Context, args
 		opts.Metadata = meta
 	}
 
+	if _, err := authorizedAdminAssignment(ctx, adminMgr, "mcp.IAM.AdminAssignmentUpdate", assignmentID); err != nil {
+		return nil, err
+	}
+	if opts.TenantIDs != nil {
+		if err := iam.AuthorizeAdminAssignmentTenants(ctx, "mcp.IAM.AdminAssignmentUpdate", opts.TenantIDs); err != nil {
+			return nil, err
+		}
+	}
+
 	assignment, err := adminMgr.UpdateAssignment(ctx, assignmentID, opts)
 	if err != nil {
 		return nil, err
@@ -565,7 +592,12 @@ func (r *ToolRegistry) executeIAMAdminAssignmentDelete(ctx context.Context, args
 		return nil, err
 	}
 
-	err = adminMgr.DeleteAssignment(ctx, getString(args, "assignment_id"))
+	assignmentID := getString(args, "assignment_id")
+	if _, err := authorizedAdminAssignment(ctx, adminMgr, "mcp.IAM.AdminAssignmentDelete", assignmentID); err != nil {
+		return nil, err
+	}
+
+	err = adminMgr.DeleteAssignment(ctx, assignmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -607,7 +639,16 @@ func (r *ToolRegistry) executeIAMAdminAssignmentList(ctx context.Context, args m
 		Offset:     offset,
 	}
 
+	opts, err = iam.ScopeAdminAssignmentList(ctx, "mcp.IAM.AdminAssignmentList", opts)
+	if err != nil {
+		return nil, err
+	}
+
 	assignments, err := adminMgr.ListAssignments(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	assignments, err = iam.FilterAdminAssignments(ctx, "mcp.IAM.AdminAssignmentList", assignments)
 	if err != nil {
 		return nil, err
 	}
@@ -629,10 +670,15 @@ func (r *ToolRegistry) executeIAMAdminCheckPermission(ctx context.Context, args 
 		return nil, err
 	}
 
+	checkTenant, err := iam.ScopeAdminTenant(ctx, "mcp.IAM.AdminCheckPermission", getString(args, "tenant_id"))
+	if err != nil {
+		return nil, err
+	}
+
 	req := &iam.AdminCheckRequest{
 		UserID:       userID,
 		Permission:   iam.AdminPermission(getString(args, "permission")),
-		TenantID:     getString(args, "tenant_id"),
+		TenantID:     checkTenant,
 		ResourceType: getString(args, "resource_type"),
 		ResourceID:   getString(args, "resource_id"),
 	}
@@ -667,9 +713,14 @@ func (r *ToolRegistry) executeIAMImpersonationStart(ctx context.Context, args ma
 		return nil, err
 	}
 
+	tenantID, err := iam.ScopeAdminTenant(ctx, "mcp.IAM.ImpersonationStart", getString(args, "tenant_id"))
+	if err != nil {
+		return nil, err
+	}
+
 	opts := &iam.StartImpersonationOptions{
 		TargetUserID: targetUserID,
-		TenantID:     getString(args, "tenant_id"),
+		TenantID:     tenantID,
 		Reason:       getString(args, "reason"),
 		Duration:     time.Duration(durationMinutes) * time.Minute,
 	}
@@ -687,7 +738,17 @@ func (r *ToolRegistry) executeIAMImpersonationEnd(ctx context.Context, args map[
 		return nil, err
 	}
 
-	err = adminMgr.EndImpersonation(ctx, getString(args, "session_id"))
+	// A session in another tenant is not the caller's to end (#2745).
+	sessionID := getString(args, "session_id")
+	session, err := adminMgr.GetImpersonationSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := iam.AuthorizeImpersonationSession(ctx, "mcp.IAM.ImpersonationEnd", session); err != nil {
+		return nil, err
+	}
+
+	err = adminMgr.EndImpersonation(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -709,6 +770,10 @@ func (r *ToolRegistry) executeIAMImpersonationList(ctx context.Context, args map
 	}
 
 	sessions, err := adminMgr.GetActiveImpersonations(ctx, adminUserID)
+	if err != nil {
+		return nil, err
+	}
+	sessions, err = iam.FilterImpersonationSessions(ctx, "mcp.IAM.ImpersonationList", sessions)
 	if err != nil {
 		return nil, err
 	}
