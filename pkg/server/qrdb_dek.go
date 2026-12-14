@@ -23,7 +23,9 @@ import (
 // is served by go-qrdb's keyring in-process, the same keyring the node's
 // network transports serve. Every call acts on the caller's own tenant.
 // Returns nil when the node is absent or its service graph is not yet built
-// (e.g. while sealed).
+// (e.g. while sealed). It does not check the server's seal state: a built
+// graph does not mean the server is unsealed, so callers that dispatch use
+// QRDBDEKServicer, which checks the seal on every call.
 func (s *Server) GetQRDBDEKServicer() qrdbservice.DEKServicer {
 	node := s.getQRDBNode()
 	if node == nil {
