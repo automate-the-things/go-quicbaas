@@ -19,6 +19,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,7 +110,63 @@ func TestDEKTenant_DataVerbs(t *testing.T) {
 		wantCalls []string
 		wantErr   string
 		check     func(t *testing.T, out string, fc *fakeTenantDEKClient)
+		// stdin, when set, is fed to the command as its standard input.
+		stdin *string
+		// argsFn, when set, builds args from a per-test temporary directory.
+		argsFn   func(t *testing.T, dir string) []string
+		checkErr func(t *testing.T, err error)
 	}{
+		{
+			name:      "encrypt --plaintext-stdin seals exactly the bytes read from stdin",
+			args:      []string{"encrypt", "--plaintext-stdin"},
+			stdin:     dekTenantStdin("card 4111"),
+			wantCalls: []string{"encrypt"},
+			check: func(t *testing.T, out string, fc *fakeTenantDEKClient) {
+				require.Len(t, fc.encryptReqs, 1)
+				assert.Equal(t, []byte("card 4111"), fc.encryptReqs[0].Plaintext)
+				assert.Equal(t, base64.StdEncoding.EncodeToString([]byte("ct:card 4111"))+"\n", out)
+			},
+		},
+		{
+			name: "encrypt --plaintext-file seals exactly the bytes of the file",
+			argsFn: func(t *testing.T, dir string) []string {
+				p := filepath.Join(dir, "p")
+				require.NoError(t, os.WriteFile(p, []byte("card 4111"), 0o600))
+				return []string{"encrypt", "--plaintext-file", p}
+			},
+			wantCalls: []string{"encrypt"},
+			check: func(t *testing.T, out string, fc *fakeTenantDEKClient) {
+				require.Len(t, fc.encryptReqs, 1)
+				assert.Equal(t, []byte("card 4111"), fc.encryptReqs[0].Plaintext)
+				assert.Equal(t, base64.StdEncoding.EncodeToString([]byte("ct:card 4111"))+"\n", out)
+			},
+		},
+		{
+			name:    "encrypt refuses --plaintext together with --plaintext-stdin",
+			args:    []string{"encrypt", "--plaintext", "x", "--plaintext-stdin"},
+			stdin:   dekTenantStdin("y"),
+			wantErr: "plaintext-stdin",
+			checkErr: func(t *testing.T, err error) {
+				assert.Contains(t, err.Error(), "[plaintext plaintext-stdin]")
+			},
+		},
+		{
+			name:    "encrypt with no plaintext source is refused as required",
+			args:    []string{"encrypt", "--aad", "order-42"},
+			wantErr: "is required",
+		},
+		{
+			name: "encrypt with a missing --plaintext-file fails before any call",
+			argsFn: func(t *testing.T, dir string) []string {
+				return []string{"encrypt", "--plaintext-file", filepath.Join(dir, "missing")}
+			},
+			wantErr: "cannot be read",
+			checkErr: func(t *testing.T, err error) {
+				var flagErr *DEKFlagInvalidError
+				require.ErrorAs(t, err, &flagErr)
+				assert.Equal(t, "plaintext-file", flagErr.Flag)
+			},
+		},
 		{
 			name:      "encrypt sends plaintext and aad and prints base64 ciphertext",
 			args:      []string{"encrypt", "--plaintext", "card 4111", "--aad", "order-42"},
@@ -218,12 +277,27 @@ func TestDEKTenant_DataVerbs(t *testing.T) {
 			fc := &fakeTenantDEKClient{err: tc.clientErr}
 			withFakeTenantDEK(t, fc, nil)
 
-			out, err := runDEKTenantCLI(t, tc.args...)
+			args := tc.args
+			if tc.argsFn != nil {
+				args = tc.argsFn(t, t.TempDir())
+			}
+			var (
+				out string
+				err error
+			)
+			if tc.stdin != nil {
+				out, err = runDEKTenantCLIWithStdin(t, *tc.stdin, args...)
+			} else {
+				out, err = runDEKTenantCLI(t, args...)
+			}
 			if tc.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantErr)
 				if tc.clientErr != nil {
 					assert.ErrorIs(t, err, tc.clientErr)
+				}
+				if tc.checkErr != nil {
+					tc.checkErr(t, err)
 				}
 			} else {
 				require.NoError(t, err)
@@ -277,6 +351,8 @@ func withFakeTenantDEK(t *testing.T, fc *fakeTenantDEKClient, factoryErr error) 
 		dekOutputFmt = origOutput
 		dekTenantRetireVersion = 0
 		dekTenantPlaintext = ""
+		dekTenantPlaintextStdin = false
+		dekTenantPlaintextFile = ""
 		dekTenantCiphertext = ""
 		dekTenantAAD = ""
 	})
@@ -292,6 +368,23 @@ func runDEKTenantCLI(t *testing.T, args ...string) (string, error) {
 	err := cmd.Execute()
 	return out.String(), err
 }
+
+// runDEKTenantCLIWithStdin is runDEKTenantCLI with stdin as the command's
+// standard input.
+func runDEKTenantCLIWithStdin(t *testing.T, stdin string, args ...string) (string, error) {
+	t.Helper()
+	cmd := newDEKCommand()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetIn(strings.NewReader(stdin))
+	cmd.SetArgs(append([]string{"tenant"}, args...))
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+// dekTenantStdin returns a pointer to s, for a table case's stdin.
+func dekTenantStdin(s string) *string { return &s }
 
 func tenantDEKResp(current uint64) *qrdbtransport.TenantDEKStatusResponse {
 	created := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
