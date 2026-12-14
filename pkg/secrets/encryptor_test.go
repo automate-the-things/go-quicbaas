@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"testing"
 	"time"
@@ -1404,6 +1405,23 @@ func TestDecryptAES128GCMAEAD_BadKeySize(t *testing.T) {
 	badKey := make([]byte, 7)
 	_, err := decryptAES128GCMAEAD(badKey, make([]byte, 12), []byte("ct"), make([]byte, 16), nil)
 	require.Error(t, err)
+}
+
+// TestDecryptAES128GCMAEADReadsPreFIPSCiphertext pins that ciphertext written
+// by the caller-supplied-nonce construction before FIPS 140-only support
+// still decrypts (the same vector as pkg/storage/encryption).
+func TestDecryptAES128GCMAEADReadsPreFIPSCiphertext(t *testing.T) {
+	sealed, err := hex.DecodeString("0102030405060708090a0b0c" +
+		"a8f54aa34f29b380e7acdb1289ffc5a1bc2a3882f87ae6f2a7ca09ebbe9e")
+	require.NoError(t, err)
+
+	nonce := sealed[:12]
+	ciphertext := sealed[12 : len(sealed)-16]
+	tag := sealed[len(sealed)-16:]
+
+	plaintext, err := decryptAES128GCMAEAD([]byte("0123456789abcdef"), nonce, ciphertext, tag, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "hello envelope", string(plaintext))
 }
 
 // TestDecryptAES128GCMAEAD_InvalidTag covers the GCM Open authentication

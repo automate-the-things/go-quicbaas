@@ -1311,8 +1311,13 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	assert.Equal(t, deletionID, cancelResult.ID)
 	assert.Equal(t, "cancelled", cancelResult.Status)
 	assert.NotNil(t, cancelResult.CancelledAt)
-	assert.Equal(t, result.RequestedBy, cancelResult.CancelledBy,
+	// The DELETE runs as the tenant admin (only POST and PUT carry the
+	// system admin's bearer), so the canceller is the tenant admin's
+	// account, not the requester.
+	assert.Equal(t, cluster.tenantAdminAccountID(t, tenantID), cancelResult.CancelledBy,
 		"Cancellation should record the authenticated caller")
+	_, err = strconv.ParseUint(cancelResult.CancelledBy, 10, 64)
+	assert.NoError(t, err, "Canceller should be an account id")
 	assert.NotEqual(t, userID, cancelResult.CancelledBy,
 		"Cancellation should not record the canceller named in the query")
 
