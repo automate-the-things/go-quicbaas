@@ -88,6 +88,7 @@ type mockAgentService struct {
 	completeTaskFunc     func(ctx context.Context, tenantID, taskID string, result *orchestration.TaskResult) error
 	updateWorkflowFunc   func(def *orchestration.WorkflowDefinition) error
 	deleteWorkflowFunc   func(name string) error
+	startJobFunc         func(ctx context.Context, req *orchestration.StartJobRequest) (*orchestration.StartJobResponse, error)
 }
 
 func (m *mockAgentService) DiscoverProjects(ctx context.Context, req *orchestration.DiscoverProjectsRequest) (*orchestration.DiscoverProjectsResponse, error) {
@@ -333,6 +334,9 @@ func (m *mockAgentService) RemoveFleetNode(ctx context.Context, tenantID, agentI
 }
 
 func (m *mockAgentService) StartJob(ctx context.Context, req *orchestration.StartJobRequest) (*orchestration.StartJobResponse, error) {
+	if m.startJobFunc != nil {
+		return m.startJobFunc(ctx, req)
+	}
 	return &orchestration.StartJobResponse{}, nil
 }
 
