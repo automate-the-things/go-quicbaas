@@ -280,8 +280,8 @@ func HashClientSecret(ctx context.Context, secret *secure.Secret) (string, error
 		if len(plaintext) == 0 {
 			return ErrSecretEmpty
 		}
-		//secure:unwiped injected-interface deriveSecretHash currently accepts the PBKDF2 secret as a string.
 		var derr error
+		//secure:unwiped injected-interface deriveSecretHash currently accepts the PBKDF2 secret as a string.
 		hashed, derr = deriveSecretHash(string(plaintext))
 		return derr
 	})

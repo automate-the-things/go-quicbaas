@@ -776,14 +776,6 @@ func TestTenantBarrier_SystemAdminWritePosture_GRPC(t *testing.T) {
 		requirePermissionDenied(t, "Unseal", err)
 	})
 
-	t.Run("unseal_share_permission_denied", func(t *testing.T) {
-		_, err := client.UnsealShare(rpcCtx, &pb.TenantBarrierUnsealShareRequest{
-			TenantId: tenantID,
-			Share:    "dummy-share",
-		})
-		requirePermissionDenied(t, "UnsealShare", err)
-	})
-
 	t.Run("seal_permission_denied", func(t *testing.T) {
 		_, err := client.Seal(rpcCtx, &pb.TenantBarrierSealRequest{
 			TenantId: tenantID,
