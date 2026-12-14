@@ -88,13 +88,22 @@ func (r *ToolRegistry) registerFleetPlacementTools() {
 			"required": []string{"id", "state"},
 		},
 	})
+	r.addTool(ToolDefinition{
+		Name:        "quicbaas_fleet_placement_actuation_list",
+		Description: "List a tenant's placement actuation records: one per move the actuator ordered and outcome (relocated, admission_refused, failed), optionally of one spec.",
+		InputSchema: map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+			"tenant_id": map[string]interface{}{"type": "string", "description": "Tenant; empty is the caller's"},
+			"spec":      map[string]interface{}{"type": "string", "description": "Spec name; empty is every spec"},
+		}},
+	})
 }
 
 func isFleetPlacementTool(name string) bool {
 	switch name {
 	case "quicbaas_fleet_placement_declare", "quicbaas_fleet_placement_get", "quicbaas_fleet_placement_list",
 		"quicbaas_fleet_placement_withdraw", "quicbaas_fleet_placement_drift",
-		"quicbaas_fleet_placement_consent_list", "quicbaas_fleet_placement_consent_answer":
+		"quicbaas_fleet_placement_consent_list", "quicbaas_fleet_placement_consent_answer",
+		"quicbaas_fleet_placement_actuation_list":
 		return true
 	}
 	return false
@@ -140,6 +149,12 @@ func (r *ToolRegistry) executeFleetPlacementTool(ctx context.Context, name strin
 			State:  orchestration.ConsentState(getString(args, "state")),
 			Reason: getString(args, "reason"),
 		})
+	case "quicbaas_fleet_placement_actuation_list":
+		records, err := svc.ListActuations(ctx, tenant, getString(args, "spec"))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]interface{}{"actuations": records, "count": len(records)}, nil
 	}
 	return nil, api.NewUnknownToolError(name)
 }
