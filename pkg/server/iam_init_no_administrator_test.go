@@ -509,7 +509,7 @@ func TestFirstBootBootstrap_ReEntersAfterAPostGrantFailureCannotHappen(t *testin
 	require.Equal(t, "bind bootstrap admin PIV cert", fb.Op,
 		"the test must fail at the intended step, not an earlier one")
 
-	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{})
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{})
 	require.NoError(t, err)
 	assert.Empty(t, assignments,
 		"a bootstrap that failed before it finished left a super-admin grant behind. "+
@@ -522,7 +522,7 @@ func TestFirstBootBootstrap_ReEntersAfterAPostGrantFailureCannotHappen(t *testin
 		"re-entry must complete rather than fail on the state boot 1 left behind")
 	assert.True(t, bannerCalled, "the restart did not resume bootstrap")
 
-	assignments, err = c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	assignments, err = c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	require.Len(t, assignments, 1, "the completed retry must leave exactly one grant")
 	assert.Equal(t, iam.AdminRoleSuperAdmin, assignments[0].AdminRole)
@@ -567,10 +567,10 @@ func TestFirstBootBootstrap_ReEntryReissuesTheAdminCredential(t *testing.T) {
 	// Now destroy the grant, exactly as an operator deleting the assignment (or a
 	// boot that failed before writing it) leaves the store. The user survives, so
 	// qrdb's first-boot itself has nothing to reissue.
-	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{})
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{})
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
-	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), assignments[0].ID))
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), assignments[0].ID))
 	banner = adminEnrollmentBanner{}
 
 	require.NoError(t, srv.firstBootBootstrap(ctx, c), "a re-entered first boot must deliver a credential")
@@ -590,7 +590,7 @@ func TestFirstBootBootstrap_ReEntryReissuesTheAdminCredential(t *testing.T) {
 		"the admin must be bound to the reissued certificate")
 	assert.NotEqual(t, firstThumb, admin.SPKIThumbprint())
 
-	after, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	after, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	assert.Len(t, after, 1, "a delivered re-entry completes with the grant")
 
@@ -631,7 +631,7 @@ func TestFirstBootBootstrap_CSRRetryRemovesTheStaleGeneratedKey(t *testing.T) {
 	_, err = tls.X509KeyPair(certPEM, operatorKeyPEM)
 	require.NoError(t, err, "admin.crt must be the certificate for the operator's key")
 
-	after, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	after, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	assert.Len(t, after, 1, "the CSR retry completes with the grant")
 }
@@ -687,10 +687,10 @@ func TestFirstBootBootstrap_ReEntryRefusesAnAdminWhoCannotLogIn(t *testing.T) {
 				iam.UpdateUserOptions{Lifecycle: &l})
 			require.NoError(t, err, "moving the admin to %s", lifecycle)
 
-			assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{})
+			assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{})
 			require.NoError(t, err)
 			require.Len(t, assignments, 1)
-			require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), assignments[0].ID))
+			require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), assignments[0].ID))
 			banner = adminEnrollmentBanner{}
 
 			err = srv.firstBootBootstrap(ctx, c)
@@ -700,7 +700,7 @@ func TestFirstBootBootstrap_ReEntryRefusesAnAdminWhoCannotLogIn(t *testing.T) {
 			assert.Equal(t, adminID, unusable.UserID)
 			assert.Equal(t, lifecycle, unusable.Lifecycle)
 
-			active, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+			active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 			require.NoError(t, err)
 			assert.Empty(t, active, "an admin nobody can log in as must not be granted super_admin")
 			admin, err = c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, adminID)
@@ -751,10 +751,10 @@ func TestFirstBootBootstrap_ReEntryFailsClosedWhenTheOldFactorCannotBeRevoked(t 
 	firstCert, err := parseCertLoginPEM(firstPEM)
 	require.NoError(t, err)
 
-	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{})
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{})
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
-	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), assignments[0].ID))
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), assignments[0].ID))
 	banner = adminEnrollmentBanner{}
 
 	normal := c.certLoginFactors
@@ -768,14 +768,14 @@ func TestFirstBootBootstrap_ReEntryFailsClosedWhenTheOldFactorCannotBeRevoked(t 
 	// The bound factor is revoked before the rebind, so its failure is the
 	// first one the boot meets.
 	assert.Equal(t, "revoke the bound admin login factor", bootErr.Op)
-	active, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	assert.Empty(t, active, "a failed revocation must stop the boot before the grant")
 	requireActiveCertFactor(t, factors, firstCert)
 
 	c.certLoginFactors = normal
 	require.NoError(t, srv.firstBootBootstrap(ctx, c), "the next boot retries the revocation")
-	active, err = c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	active, err = c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	assert.Len(t, active, 1)
 	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSCredentialKey(firstCert))
@@ -833,10 +833,10 @@ func bootOnceAndDropTheGrant(t *testing.T) (*Server, *iamComponents, *testutil.M
 	firstCert, err := parseCertLoginPEM(firstPEM)
 	require.NoError(t, err)
 
-	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{})
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{})
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
-	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), assignments[0].ID))
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), assignments[0].ID))
 	return srv, c, factors, firstCert
 }
 
@@ -860,7 +860,7 @@ func TestFirstBootBootstrap_ReEntryRevokesTheBoundFactorAListOmits(t *testing.T)
 	admin, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
 	require.NoError(t, err)
 	assert.NotEqual(t, qrdbsdk.ComputeSPKIThumbprint(firstCert), admin.SPKIThumbprint())
-	active, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	assert.Len(t, active, 1)
 }
@@ -915,7 +915,7 @@ func TestFirstBootBootstrap_ReEntryStopsWhenTheBoundFactorCannotBeRead(t *testin
 	var bootErr *FirstBootBootstrapError
 	require.ErrorAs(t, err, &bootErr)
 	assert.Equal(t, "revoke the bound admin login factor", bootErr.Op)
-	active, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	assert.Empty(t, active, "an unreadable bound factor must stop the boot before the grant")
 	admin, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
@@ -929,7 +929,7 @@ func TestFirstBootBootstrap_ReEntryStopsWhenTheBoundFactorCannotBeRead(t *testin
 	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError))
 	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(firstCert))
 	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError))
-	active, err = c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	active, err = c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	assert.Len(t, active, 1)
 }
@@ -954,7 +954,7 @@ func TestFirstBootBootstrap_ReEntryResolvesTheAdminByUsernameNotEmail(t *testing
 
 	require.NoError(t, srv.firstBootBootstrap(ctx, c))
 	assert.Equal(t, adminID, srv.bootstrapAdminUserID, "the re-entered boot must resolve the admin it verified")
-	active, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	require.Len(t, active, 1)
 	assert.Equal(t, adminID, active[0].UserID, "the grant must go to the bootstrap admin, not the address's new owner")
@@ -982,15 +982,15 @@ func TestFirstBootBootstrap_CALessReEntryStillCompletes(t *testing.T) {
 	require.NoError(t, srv.firstBootBootstrap(ctx, c))
 	assert.Empty(t, banner.CertPath, "no CA means no certificate is written")
 
-	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{})
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{})
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
-	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), assignments[0].ID))
+	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), assignments[0].ID))
 
 	require.NoError(t, srv.firstBootBootstrap(ctx, c),
 		"a CA-less re-entry must complete; there was never a bundle to deliver")
 
-	after, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	after, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	assert.Len(t, after, 1, "the re-entry must restore the administrator")
 }
@@ -1010,7 +1010,7 @@ func TestGrantFirstBootSuperAdmin_SystemScopedOnly(t *testing.T) {
 
 	require.NoError(t, srv.grantFirstBootSuperAdmin(ctx, c, adminID))
 
-	assignments, err := c.adminManager.ListAssignments(tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	require.Len(t, assignments, 1)
 	assert.Equal(t, iam.AdminRoleSuperAdmin, assignments[0].AdminRole)
@@ -1067,7 +1067,7 @@ func TestInitializeIAMComponents_SecondBootDoesNotReBootstrap(t *testing.T) {
 	require.Equal(t, 1, *banners, "first boot must announce the enrollment")
 
 	ctx := context.Background()
-	assignments, err := first.GetAdminManager().ListAssignments(ctx, iam.ListAdminAssignmentsOptions{
+	assignments, err := first.GetAdminManager().ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{
 		ActiveOnly: true,
 		AdminRole:  iam.AdminRoleSuperAdmin,
 	})
@@ -1089,7 +1089,7 @@ func TestInitializeIAMComponents_SecondBootDoesNotReBootstrap(t *testing.T) {
 		"the second boot re-ran first-boot; on a CA-backed deployment that path "+
 			"ends in a refused boot for a node that has a perfectly good administrator")
 
-	assignments, err = second.GetAdminManager().ListAssignments(ctx, iam.ListAdminAssignmentsOptions{
+	assignments, err = second.GetAdminManager().ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{
 		ActiveOnly: true,
 		AdminRole:  iam.AdminRoleSuperAdmin,
 	})
