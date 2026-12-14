@@ -39,6 +39,8 @@ import (
 	xkmscaprovider "github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	xkmsfilestore "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/storage/file"
+
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -336,12 +338,12 @@ func (s *Server) initializeCA() error {
 	// The resulting keyStorage is also stored on the Server so that startKMS
 	// can reuse it instead of creating a parallel key store under a different
 	// directory. One storage root = one KEK universe = no wrap/unwrap mismatch.
-	keyStorage, err := xkmssdk.NewFileStorageBackend(keysDir)
+	keyStorage, err := xkmsfilestore.New(keysDir)
 	if err != nil {
 		return api.NewOperationFailedError("create key storage", err)
 	}
 	s.xkmsKeyStorage = keyStorage
-	certFileStorage, err := xkmssdk.NewFileStorageBackend(certsDir)
+	certFileStorage, err := xkmsfilestore.New(certsDir)
 	if err != nil {
 		return api.NewOperationFailedError("create cert storage", err)
 	}
@@ -539,7 +541,7 @@ func (s *Server) initializeCA() error {
 	// Revocation state and the CRL derived from it are persisted beside the
 	// CA's certificates. go-xkms requires a durable store and has no in-memory
 	// fallback, so a revocation survives a restart.
-	revocationStorage, err := xkmssdk.NewFileStorageBackend(filepath.Join(dataDir, "revocations"))
+	revocationStorage, err := xkmsfilestore.New(filepath.Join(dataDir, "revocations"))
 	if err != nil {
 		return api.NewOperationFailedError("create CA revocation storage", err)
 	}
@@ -582,7 +584,7 @@ func (s *Server) initializeCA() error {
 		if revErr != nil {
 			return api.NewOperationFailedError("resolve cluster CA revocation store", revErr)
 		}
-		serialStorage, serr := xkmssdk.NewFileStorageBackend(filepath.Join(s.clusterCACacheDir(), "ca-serials"))
+		serialStorage, serr := xkmsfilestore.New(filepath.Join(s.clusterCACacheDir(), "ca-serials"))
 		if serr != nil {
 			return api.NewOperationFailedError("create cluster CA serial storage", serr)
 		}
@@ -1096,7 +1098,7 @@ func (s *Server) startKMS() error {
 	} else if dataDir := s.config.Storage.DataDir; dataDir != "" {
 		xkmsKeysDir := filepath.Join(dataDir, "xkms-keys")
 		var ksErr error
-		keyStorage, ksErr = xkmssdk.NewFileStorageBackend(xkmsKeysDir)
+		keyStorage, ksErr = xkmsfilestore.New(xkmsKeysDir)
 		if ksErr != nil {
 			return api.NewOperationFailedError("create KMS file key storage", ksErr)
 		}
@@ -3026,7 +3028,7 @@ func (s *Server) keyVersionStore() (*xkmssdk.KeyVersionStore, error) {
 	var backend xkmssdk.StorageBackend
 	var err error
 	if dataDir := s.config.Storage.DataDir; dataDir != "" {
-		backend, err = xkmssdk.NewFileStorageBackend(filepath.Join(dataDir, "key-versions"))
+		backend, err = xkmsfilestore.New(filepath.Join(dataDir, "key-versions"))
 	} else {
 		backend, err = xkmssdk.NewMemoryBackend()
 	}
