@@ -121,8 +121,12 @@ set is carried out by the placement actuator (`Actuator`,
 `pkg/orchestration/placement_actuation.go`), which consumes this report and
 writes an actuation record for every move it decides on (outcomes `moved`,
 `failed`, `admission_refused`, `awaiting_consent`, `consent_refused`,
-`custody_unavailable`). The server-side sweep that runs it, and the
-`ListPlacementActuations` verb, are not wired yet
+`custody_unavailable`). Every node with a tenant manager runs it as a sweep,
+once a minute over every tenant's actuated specs. A move re-spawns the
+session pinned (strict affinity) to an admitted node on the destination and
+then closes the source. Agent work needs consent and its custody cannot move
+yet, so the sweep records it `custody_unavailable` and leaves it in place.
+The `ListPlacementActuations` verb is not wired yet
 ([placement P5](placement.md#slices)).
 
 `DELETE` answers `{ "name": "agents", "withdrawn": true }` and the list

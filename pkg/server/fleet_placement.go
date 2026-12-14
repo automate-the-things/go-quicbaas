@@ -14,6 +14,9 @@
 package server
 
 import (
+	"context"
+	"time"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -72,4 +75,101 @@ func bindFleetPlacement(svc any, kv interfaces.KVStore, registry orchestration.F
 		consentBinder.BindFleetPlacementConsent(consents)
 	}
 	return nil
+}
+
+
+// newPlacementSweep builds the reconciler that carries placement out: every
+// actuated spec of every tenant is read for drift, and the actuator moves what
+// it may. Destinations are admitted against the fleet registry with the
+// default fleet admission, staleAfter as its stale bound and the agent
+// service's live load; a move respawns the session pinned to the destination
+// and then closes the source.
+//
+// Consent-gated moves are not enabled. Agent work is needs_consent, and its
+// custody cannot be relocated yet (open question 3 of
+// docs/agent-fleet/placement.md), so the sweep records it as
+// custody_unavailable and leaves it where it is.
+func newPlacementSweep(kv interfaces.KVStore, registry orchestration.FleetRegistry, sessions orchestration.AgentStore, agents orchestration.SessionSpawnCloser, staleAfter time.Duration, tenants orchestration.TenantLister) (*orchestration.PlacementReconciler, error) {
+	if tenants == nil {
+		return nil, orchestration.ErrPlacementReconcilerIncomplete
+	}
+	specs, err := orchestration.NewPlacementStore(kv)
+	if err != nil {
+		return nil, err
+	}
+	inventory, err := orchestration.NewFleetInventory(registry)
+	if err != nil {
+		return nil, err
+	}
+	work, err := orchestration.NewSessionWorkSourceForRoles(sessions, fleetPlacementSessionRole, "agent")
+	if err != nil {
+		return nil, err
+	}
+	drift, err := orchestration.NewDriftReporter(specs, inventory, work)
+	if err != nil {
+		return nil, err
+	}
+	records, err := orchestration.NewActuationLedger(kv)
+	if err != nil {
+		return nil, err
+	}
+	if staleAfter <= 0 {
+		staleAfter = orchestration.DefaultFleetHeartbeatTimeout
+	}
+	fleetAdmission, err := orchestration.NewDefaultFleetAdmission(staleAfter)
+	if err != nil {
+		return nil, err
+	}
+	load, _ := agents.(orchestration.FleetLoadReporter)
+	admission, err := orchestration.NewFleetDestinationAdmission(registry, fleetAdmission, load)
+	if err != nil {
+		return nil, err
+	}
+	relocator, err := orchestration.NewSessionRelocator(sessions, registry, agents)
+	if err != nil {
+		return nil, err
+	}
+	actuator, err := orchestration.NewActuator(relocator, admission, records)
+	if err != nil {
+		return nil, err
+	}
+	return orchestration.NewPlacementReconciler(specs, drift, actuator, tenants.ListTenantIDs)
+}
+
+// placementSweep is the running placement reconciler: stop ends it and done
+// closes when it has.
+type placementSweep struct {
+	stop context.CancelFunc
+	done chan struct{}
+}
+
+// startPlacementSweep runs the reconciler on its interval until shutdown. A
+// failed pass is a warning: the drift it would have acted on is acted on by
+// the next one.
+func (s *Server) startPlacementSweep(reconciler *orchestration.PlacementReconciler, interval time.Duration) {
+	if interval <= 0 {
+		interval = orchestration.DefaultPlacementSweepInterval
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	sweep := &placementSweep{stop: stop, done: make(chan struct{})}
+	s.placementSweep = sweep
+	go func() {
+		defer close(sweep.done)
+		reconciler.Run(ctx, interval, func(err error) {
+			if ctx.Err() == nil {
+				s.logger.WithError(err).Warn("fleet placement: sweep pass failed; it is retried on the next sweep")
+			}
+		})
+	}()
+	s.logger.Infof("Fleet placement sweep started (sweep=%s)", interval)
+}
+
+// stopPlacementSweep ends the sweep and waits for it.
+func (s *Server) stopPlacementSweep() {
+	if s.placementSweep == nil {
+		return
+	}
+	s.placementSweep.stop()
+	<-s.placementSweep.done
+	s.placementSweep = nil
 }
