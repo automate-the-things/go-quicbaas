@@ -39,6 +39,19 @@ type recordingFleetPlacementServer struct {
 	listed   *pb.ListFleetPlacementSpecsRequest
 	consents *pb.ListFleetPlacementConsentsRequest
 	answered *pb.AnswerFleetPlacementConsentRequest
+	moves    *pb.ListFleetPlacementActuationsRequest
+}
+
+func (s *recordingFleetPlacementServer) ListFleetPlacementActuations(_ context.Context, req *pb.ListFleetPlacementActuationsRequest) (*pb.ListFleetPlacementActuationsResponse, error) {
+	s.moves = req
+	return &pb.ListFleetPlacementActuationsResponse{
+		Actuations: []*pb.FleetPlacementActuation{{
+			Id: "a1", TenantId: req.GetTenantId(), SpecName: "agents", SpecGeneration: 2, Role: "agent",
+			Disposition: "needs_consent", WorkId: "s1", SourceHost: "h2", Outcome: "custody_unavailable",
+			RecordedAt: timestamppb.New(time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)),
+		}},
+		Count: 1,
+	}, nil
 }
 
 func (s *recordingFleetPlacementServer) ListFleetPlacementConsents(_ context.Context, req *pb.ListFleetPlacementConsentsRequest) (*pb.ListFleetPlacementConsentsResponse, error) {
@@ -190,4 +203,31 @@ func TestOrchestratorFleetPlacement_SpecProtoRoundTrip(t *testing.T) {
 	assert.Equal(t, 8, reflect.TypeOf(orchestrator.FleetPlacementDrift{}).NumField(), "map the new field here")
 	assert.Equal(t, 8, reflect.TypeOf(orchestrator.FleetPlacementConsentRequest{}).NumField(), "map the new field here")
 	assert.Equal(t, 5, reflect.TypeOf(orchestrator.FleetPlacementConsentMove{}).NumField(), "map the new field here")
+}
+
+// The actuation list carries its filters to the server and maps every field
+// of a record back.
+func TestOrchestratorFleetPlacement_ActuationsOverGRPC(t *testing.T) {
+	fake := &recordingFleetPlacementServer{}
+	srv := newHandlerServer(t, func(s *grpc.Server) { pb.RegisterOrchestratorServiceServer(s, fake) })
+	h := newOrchestratorHandler(srv.dial(t))
+	resp, err := h.handleRequest(context.Background(), "quicbaas.Orchestrator", "ListFleetPlacementActuations",
+		&orchestrator.ListFleetPlacementActuationsRequest{TenantID: "acme", SpecName: "agents", WorkID: "s1", Outcome: "custody_unavailable"})
+	require.NoError(t, err)
+	assert.Equal(t, "acme", fake.moves.GetTenantId())
+	assert.Equal(t, "agents", fake.moves.GetSpecName())
+	assert.Equal(t, "s1", fake.moves.GetWorkId())
+	assert.Equal(t, "custody_unavailable", fake.moves.GetOutcome())
+	listed := resp.(*orchestrator.ListFleetPlacementActuationsResponse)
+	require.Len(t, listed.Actuations, 1)
+	assert.Equal(t, &orchestrator.FleetPlacementActuation{
+		ID: "a1", TenantID: "acme", SpecName: "agents", SpecGeneration: 2, Role: "agent",
+		Disposition: "needs_consent", WorkID: "s1", SourceHost: "h2", Outcome: "custody_unavailable",
+		RecordedAt: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC),
+	}, listed.Actuations[0])
+	assert.Equal(t, 13, reflect.TypeOf(orchestrator.FleetPlacementActuation{}).NumField(), "map the new field here")
+
+	_, err = h.handleRequest(context.Background(), "quicbaas.Orchestrator", "ListFleetPlacementActuations",
+		&orchestrator.ListFleetPlacementConsentsRequest{})
+	assert.True(t, sdkerrors.IsInvalidInput(err), "wrong request type = %v, want invalid input", err)
 }

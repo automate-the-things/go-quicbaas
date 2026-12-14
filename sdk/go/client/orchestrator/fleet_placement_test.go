@@ -44,6 +44,10 @@ func TestFleetPlacement_VerbsReachTheTransport(t *testing.T) {
 		ListFleetPlacementConsents(ctx, nil); err != nil {
 		t.Fatalf("ListConsents: %v", err)
 	}
+	if _, err := NewClient(okTransport(t, "ListFleetPlacementActuations", &ListFleetPlacementActuationsResponse{})).
+		ListFleetPlacementActuations(ctx, nil); err != nil {
+		t.Fatalf("ListActuations: %v", err)
+	}
 	if _, err := NewClient(okTransport(t, "AnswerFleetPlacementConsent", &FleetPlacementConsentRequest{})).
 		AnswerFleetPlacementConsent(ctx, &AnswerFleetPlacementConsentRequest{ID: "c1", State: "granted"}); err != nil {
 		t.Fatalf("AnswerConsent granted: %v", err)
@@ -72,6 +76,7 @@ func TestFleetPlacement_RefusesBeforeTheTransport(t *testing.T) {
 	var nilCtx context.Context
 	_, cases["nil context"] = c.ListFleetPlacementSpecs(nilCtx, nil)
 	_, cases["consents nil context"] = c.ListFleetPlacementConsents(nilCtx, nil)
+	_, cases["actuations nil context"] = c.ListFleetPlacementActuations(nilCtx, nil)
 	for name, err := range cases {
 		if !errors.IsInvalidInput(err) {
 			t.Errorf("%s = %v, want invalid input", name, err)
