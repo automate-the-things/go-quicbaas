@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
 
@@ -30,8 +32,23 @@ type KeyOps interface {
 // ErrNilKeyOps is returned by New when ops is nil.
 var ErrNilKeyOps = errors.New("xkmssign: key operations are required")
 
-// DefaultKeyFor names the tenant's policy-signing key.
-func DefaultKeyFor(tenant string) string { return "policy-signing-" + tenant }
+// KeyName is the tenant's policy-signing key name as the tenant sees it
+// through its own KMS API.
+func KeyName(tenant string) string { return "policy-signing-" + tenant }
+
+// DefaultKeyFor is the KMS key ID of the tenant's policy-signing key: its
+// KeyName in the tenant's own KMS namespace, tenant/<tenant>/<name>, which is
+// how the KMS service scopes a non-system tenant's keys. Provisioning,
+// signing and verification all use it, so the tenant can inspect and rotate
+// the key through its KMS API and a platform key of the same bare name is
+// never adopted. The system tenant is platform-scoped: its ID is the bare
+// name.
+func DefaultKeyFor(tenant string) string {
+	if qrdbsdk.IsSystemTenant(tenant) {
+		return KeyName(tenant)
+	}
+	return "tenant/" + tenant + "/" + KeyName(tenant)
+}
 
 // Adapter is a policy.Signer and policy.Verifier over a tenant's key.
 type Adapter struct {
