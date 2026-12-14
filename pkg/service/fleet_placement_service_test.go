@@ -378,3 +378,77 @@ func TestFleetPlacementService_ConsentRefuses(t *testing.T) {
 		t.Fatalf("ListPlacementSpecs with no ledger bound: %v", err)
 	}
 }
+
+// recordFleetPlacementActuation records one move in tenant acme the way the
+// actuator does.
+func recordFleetPlacementActuation(t *testing.T, ledger orchestration.ActuationLedger, workID string, outcome orchestration.ActuationOutcome) *orchestration.ActuationRecord {
+	t.Helper()
+	ctx := orchestration.ContextWithTenant(context.Background(), "acme")
+	record, err := ledger.Record(ctx, &orchestration.ActuationRecord{
+		TenantID: "acme", SpecName: "builds", SpecGeneration: 1, Role: "ci",
+		Disposition: orchestration.PlacementAutomatic, WorkID: workID,
+		SourceHost: "h9", DestinationHost: "h1", Outcome: outcome,
+	})
+	if err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	return record
+}
+
+// The actuation records are listed by tenant and filtered by spec, work and
+// outcome; an unknown outcome is invalid input, another tenant forbidden and
+// an unbound ledger unavailable.
+func TestFleetPlacementService_ListActuations(t *testing.T) {
+	t.Parallel()
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	svc, _ := newBoundFleetPlacement(t)
+
+	_, err := svc.ListActuations(acme, "", nil)
+	wantFleetPlacementCode(t, "list on an unbound ledger", err, errors.ErrUnavailable)
+	if !stderrors.Is(err, ErrFleetPlacementActuationsUnbound) {
+		t.Fatalf("list on an unbound ledger = %v, want ErrFleetPlacementActuationsUnbound", err)
+	}
+
+	ledger, err := orchestration.NewActuationLedger(orchestration.NewMemoryTaskKV())
+	if err != nil {
+		t.Fatalf("NewActuationLedger: %v", err)
+	}
+	binder, ok := svc.(FleetPlacementActuationBinder)
+	if !ok {
+		t.Fatal("the fleet placement service does not bind an actuation ledger")
+	}
+	binder.BindFleetPlacementActuations(ledger)
+
+	empty, err := svc.ListActuations(acme, "", nil)
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("empty list = %#v, %v; want an empty, non-nil list", empty, err)
+	}
+	failed := recordFleetPlacementActuation(t, ledger, "w1", orchestration.ActuationFailed)
+	moved := recordFleetPlacementActuation(t, ledger, "w1", orchestration.ActuationMoved)
+	other := recordFleetPlacementActuation(t, ledger, "w2", orchestration.ActuationMoved)
+
+	all, err := svc.ListActuations(acme, "", nil)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("all = %d records, %v; want 3", len(all), err)
+	}
+	work, err := svc.ListActuations(acme, "", &orchestration.ActuationFilter{WorkID: "w1"})
+	if err != nil || len(work) != 2 {
+		t.Fatalf("w1 = %d records, %v; want its failed and its moved record", len(work), err)
+	}
+	if ids := map[string]bool{work[0].ID: true, work[1].ID: true}; !ids[failed.ID] || !ids[moved.ID] {
+		t.Fatalf("w1 records = %s, %s; want %s and %s", work[0].ID, work[1].ID, failed.ID, moved.ID)
+	}
+	movedOnly, err := svc.ListActuations(acme, "", &orchestration.ActuationFilter{Outcome: orchestration.ActuationMoved})
+	if err != nil || len(movedOnly) != 2 {
+		t.Fatalf("moved = %d records, %v; want 2", len(movedOnly), err)
+	}
+	none, err := svc.ListActuations(acme, "", &orchestration.ActuationFilter{SpecName: "other", WorkID: other.WorkID})
+	if err != nil || len(none) != 0 {
+		t.Fatalf("other spec = %d records, %v; want none", len(none), err)
+	}
+
+	_, err = svc.ListActuations(acme, "", &orchestration.ActuationFilter{Outcome: "teleported"})
+	wantFleetPlacementCode(t, "list by an unknown outcome", err, errors.ErrInvalidInput)
+	_, err = svc.ListActuations(acme, "globex", nil)
+	wantFleetPlacementCode(t, "list in another tenant", err, errors.ErrForbidden)
+}

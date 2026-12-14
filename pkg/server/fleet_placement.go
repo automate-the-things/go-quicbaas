@@ -74,6 +74,15 @@ func bindFleetPlacement(svc any, kv interfaces.KVStore, registry orchestration.F
 	if consentBinder, ok := provider.FleetPlacement().(service.FleetPlacementConsentBinder); ok {
 		consentBinder.BindFleetPlacementConsent(consents)
 	}
+	// The actuation records are listed from the ledger the placement sweep
+	// writes: the same keyspace of the same KV.
+	actuations, err := orchestration.NewActuationLedger(kv)
+	if err != nil {
+		return err
+	}
+	if actuationBinder, ok := provider.FleetPlacement().(service.FleetPlacementActuationBinder); ok {
+		actuationBinder.BindFleetPlacementActuations(actuations)
+	}
 	return nil
 }
 

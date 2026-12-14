@@ -291,6 +291,11 @@ func TestFleetPlacementSweep_RecordsAgentWorkCustodyUnavailable(t *testing.T) {
 	if agents.spawns != 0 || agents.closes != 0 {
 		t.Fatalf("spawns=%d closes=%d, want the session left where it is", agents.spawns, agents.closes)
 	}
+	// The bound service lists what the sweep recorded.
+	listed, err := svc.ListActuations(acme, "", nil)
+	if err != nil || len(listed) != 1 || listed[0].ID != records[0].ID {
+		t.Fatalf("listed = %+v, %v; want the sweep's one record", listed, err)
+	}
 }
 
 // The sweep stops with the server and a stopped sweep stops again quietly.
