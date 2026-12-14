@@ -321,6 +321,7 @@ func executeCredentialRetrieveVersion(ctx context.Context, svc qrdbsdk.ServiceCr
 	defer buf.Destroy()
 	var value string
 	if err := buf.WithBytes(func(b []byte) error {
+		//secure:unwiped returned-to-caller an MCP tool result is a JSON text string by protocol, so the retrieved credential is returned as one.
 		value = string(b)
 		return nil
 	}); err != nil {
