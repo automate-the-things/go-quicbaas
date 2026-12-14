@@ -183,7 +183,7 @@ func (e SealedBlobError) Error() string {
 
 // Unwrap reports the blob as not found.
 func (e SealedBlobError) Unwrap() error {
-	return BlobNotFoundError{Digest: e.Digest}
+	return BlobNotFoundError(e)
 }
 
 // SealedImageError is returned by Pull for an image an earlier registry
