@@ -49,6 +49,14 @@ with (the embedded go-qrdb node when it is built `WithEmbeddedQRDB`):
 go-quicbaas wraps none of them; the go-qrdb SDK client (`*QRDBClient`) is
 the service. Permissions are go-qrdb's.
 
+Create-if-absent: `KV()` also satisfies go-qrdb's `GuardedKVClient`.
+`PutIfAbsent(ctx, key, value)` returns `true` only when this call wrote the
+key. The node decides, in one step, for every client of the store: of
+several clients racing the same key (other processes over gRPC or the Unix
+socket, the in-process client), exactly one is told `true`, every other is
+told `false`, and the key holds the winner's value. `CompareAndSwap` and
+`CompareAndDelete` are decided the same way.
+
 ### `quicbaas.KV` — SDK package `sdk/go/client/kv`
 
 Dedicated transport handlers: rest=yes, grpc=yes, mcp=no; embedded routes registered: 6; MCP tools registered server-side: 0.
