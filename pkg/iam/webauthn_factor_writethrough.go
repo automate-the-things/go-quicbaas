@@ -918,7 +918,6 @@ func webAuthnCredentialLookupKey(credentialID []byte) string {
 	return base64.RawURLEncoding.EncodeToString(credentialID)
 }
 
-
 // webAuthnFactorCredential is the credential bytes the fido2 factor for a
 // WebAuthn credential id holds: the bytes enrollment writes and the bytes a
 // factor is matched by when it is revoked or its owner is checked. The unified
