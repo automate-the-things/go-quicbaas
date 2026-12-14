@@ -1286,7 +1286,6 @@ func (s *IdentityStore) stripRoleFromUsers(ctx context.Context, users []*User, r
 	return nil
 }
 
-
 // isCrossTenantRefusal reports whether go-qrdb refused err as a cross-tenant
 // access anywhere in its chain. qrdbsdk.IsCrossTenantAccess alone looks only
 // at the first QRDBError it finds, and the storage adapters wrap go-qrdb's

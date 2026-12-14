@@ -255,7 +255,6 @@ func TestDeleteRole_ListFailureMidCascadeKeepsRoleForRetry(t *testing.T) {
 	assertRoleExists(t, store, role.ID, false)
 }
 
-
 // TestDeleteRole_SystemListRefusedStripsTenantAndDeletes is the tenant
 // admin's delete: go-qrdb refuses the caller the system tenant's user list,
 // and the delete still strips the tenant's own holders and removes the role
