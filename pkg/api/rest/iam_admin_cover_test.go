@@ -39,7 +39,7 @@ func TestListAdminAssignments_WithFilters(t *testing.T) {
 	})
 	assert.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodGet,
+	req := adminSystemRequest(http.MethodGet,
 		"/api/v1/admin/assignments?limit=10&offset=0&user_id=50001&tenant_id=t1&admin_role=tenant_admin&active_only=true", nil)
 	w := httptest.NewRecorder()
 	handler.ListAdminAssignments(w, req)
@@ -59,12 +59,12 @@ func TestAdminHandlers_ManagerNotAvailable(t *testing.T) {
 		{
 			"list",
 			handler.ListAdminAssignments,
-			httptest.NewRequest(http.MethodGet, "/api/v1/admin/assignments", nil),
+			adminSystemRequest(http.MethodGet, "/api/v1/admin/assignments", nil),
 		},
 		{
 			"create",
 			handler.CreateAdminAssignment,
-			httptest.NewRequest(http.MethodPost, "/api/v1/admin/assignments",
+			adminSystemRequest(http.MethodPost, "/api/v1/admin/assignments",
 				bytes.NewReader([]byte(`{"user_id":"50001","admin_role":"tenant_admin","tenant_ids":["t1"],"granted_by":"s"}`))),
 		},
 	}
@@ -83,7 +83,7 @@ func TestCreateAdminAssignment_Validation(t *testing.T) {
 
 	// Invalid JSON
 	w := httptest.NewRecorder()
-	handler.CreateAdminAssignment(w, httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader([]byte("{bad"))))
+	handler.CreateAdminAssignment(w, adminSystemRequest(http.MethodPost, "/x", bytes.NewReader([]byte("{bad"))))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -92,12 +92,12 @@ func TestUpdateAdminAssignment_Validation(t *testing.T) {
 
 	// Missing assignment_id (no chi param) -> 400
 	w := httptest.NewRecorder()
-	handler.UpdateAdminAssignment(w, httptest.NewRequest(http.MethodPut, "/x", bytes.NewReader([]byte(`{}`))))
+	handler.UpdateAdminAssignment(w, adminSystemRequest(http.MethodPut, "/x", bytes.NewReader([]byte(`{}`))))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 
 	// Invalid JSON with an assignment_id
 	w = httptest.NewRecorder()
-	r := withChiParams(httptest.NewRequest(http.MethodPut, "/x", bytes.NewReader([]byte("{bad"))),
+	r := withChiParams(adminSystemRequest(http.MethodPut, "/x", bytes.NewReader([]byte("{bad"))),
 		map[string]string{"assignment_id": "a1"})
 	handler.UpdateAdminAssignment(w, r)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -108,7 +108,7 @@ func TestEndImpersonation_Validation(t *testing.T) {
 
 	// Missing session_id -> 400
 	w := httptest.NewRecorder()
-	handler.EndImpersonation(w, httptest.NewRequest(http.MethodPost, "/x", nil))
+	handler.EndImpersonation(w, adminSystemRequest(http.MethodPost, "/x", nil))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -116,7 +116,7 @@ func TestListActiveImpersonations_Success(t *testing.T) {
 	handler, _ := newTestIAMHandler(t)
 
 	w := httptest.NewRecorder()
-	r := withChiParams(httptest.NewRequest(http.MethodGet, "/x", nil), map[string]string{"user_id": "30001"})
+	r := withChiParams(adminSystemRequest(http.MethodGet, "/x", nil), map[string]string{"user_id": "30001"})
 	handler.ListActiveImpersonations(w, r)
 	assert.Equal(t, http.StatusOK, w.Code)
 }

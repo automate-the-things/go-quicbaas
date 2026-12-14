@@ -1,0 +1,4 @@
+### Security
+
+- REST: the delegated-admin and impersonation routes keep to the caller's tenant. Getting, updating or deleting an admin assignment, or ending an impersonation session, of another tenant answers 404 and changes nothing. Creating or widening an assignment to a tenant other than the caller's, or checking an admin permission in one, answers 403. The list routes return only the caller's tenant's records. The system tenant still reaches every tenant (#2745).
+- REST and MCP: a user update that changes roles or attributes needs `roles:assign` in the user's tenant, as gRPC UpdateUser already did. Clearing the roles counts as a change. The MCP user create that names roles needs it too, as REST and gRPC create already did. A caller without the grant gets 403 (REST) or a denied error (MCP) and the user is left unchanged. With no authorizer wired, the request is refused (#2745).

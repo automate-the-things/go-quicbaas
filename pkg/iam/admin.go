@@ -247,6 +247,16 @@ func (m *AdminManager) GetAssignment(ctx context.Context, id string) (*AdminAssi
 
 // UpdateAssignment updates an existing admin assignment.
 func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts UpdateAdminAssignmentOptions) (*AdminAssignment, error) {
+	return m.UpdateAssignmentIf(ctx, id, opts, nil)
+}
+
+// UpdateAssignmentIf is UpdateAssignment for a caller that may change only
+// some assignments, such as a tenant administrator, which reaches only the
+// assignments inside its own tenant. reach, when not nil, is asked about the
+// stored assignment under the manager's lock, so the answer cannot go stale
+// before the write; an assignment it refuses is answered as
+// ErrAdminAssignmentNotFound, so its existence is not disclosed.
+func (m *AdminManager) UpdateAssignmentIf(ctx context.Context, id string, opts UpdateAdminAssignmentOptions, reach func(*AdminAssignment) bool) (*AdminAssignment, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -261,6 +271,9 @@ func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts Upd
 			return nil, ErrAdminAssignmentNotFound
 		}
 		return nil, api.NewOperationFailedError("get assignment", err)
+	}
+	if reach != nil && !reach(assignment) {
+		return nil, ErrAdminAssignmentNotFound
 	}
 
 	// Snapshot before the updates change the assignment in place, so a
@@ -347,6 +360,14 @@ func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts Upd
 
 // DeleteAssignment deletes an admin assignment.
 func (m *AdminManager) DeleteAssignment(ctx context.Context, id string) error {
+	return m.DeleteAssignmentIf(ctx, id, nil)
+}
+
+// DeleteAssignmentIf is DeleteAssignment for a caller that may revoke only
+// some assignments. reach, when not nil, is asked about the stored assignment
+// under the manager's lock; an assignment it refuses is answered as
+// ErrAdminAssignmentNotFound and left in place.
+func (m *AdminManager) DeleteAssignmentIf(ctx context.Context, id string, reach func(*AdminAssignment) bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -361,6 +382,9 @@ func (m *AdminManager) DeleteAssignment(ctx context.Context, id string) error {
 			return ErrAdminAssignmentNotFound
 		}
 		return api.NewOperationFailedError("get assignment", err)
+	}
+	if reach != nil && !reach(assignment) {
+		return ErrAdminAssignmentNotFound
 	}
 
 	auditID, err := generateAuditLogID()
@@ -736,6 +760,15 @@ func (m *AdminManager) StartImpersonation(ctx context.Context, opts *StartImpers
 
 // EndImpersonation ends an impersonation session.
 func (m *AdminManager) EndImpersonation(ctx context.Context, sessionID string) error {
+	return m.EndImpersonationIf(ctx, sessionID, nil)
+}
+
+// EndImpersonationIf is EndImpersonation for a caller that may end only some
+// sessions, such as a tenant administrator, which reaches only the sessions in
+// its own tenant. reach, when not nil, is asked about the stored session under
+// the manager's lock; a session it refuses is answered as
+// ErrImpersonationSessionNotFound and left running.
+func (m *AdminManager) EndImpersonationIf(ctx context.Context, sessionID string, reach func(*ImpersonationSession) bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -750,6 +783,9 @@ func (m *AdminManager) EndImpersonation(ctx context.Context, sessionID string) e
 			return ErrImpersonationSessionNotFound
 		}
 		return api.NewOperationFailedError("get impersonation session", err)
+	}
+	if reach != nil && !reach(session) {
+		return ErrImpersonationSessionNotFound
 	}
 
 	// Check if session is already ended

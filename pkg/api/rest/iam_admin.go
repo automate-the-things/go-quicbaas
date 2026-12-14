@@ -70,6 +70,17 @@ func (h *IAMHandler) CreateAdminAssignment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// A tenant administrator grants admin rights only inside its own tenant;
+	// an empty TenantIDs is the system tenant's scope, so it is refused too.
+	scope, ok := h.adminCallerScope(w, r, "rest.IAM.CreateAdminAssignment")
+	if !ok {
+		return
+	}
+	if !scope.reachesTenants(opts.TenantIDs) {
+		respondAdminOutOfScope(w, r)
+		return
+	}
+
 	// Create assignment
 	assignment, err := manager.CreateAssignment(ctx, opts)
 	if err != nil {
@@ -158,12 +169,26 @@ func (h *IAMHandler) ListAdminAssignments(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// A tenant administrator lists only its own tenant's assignments.
+	scope, ok := h.adminCallerScope(w, r, "rest.IAM.ListAdminAssignments")
+	if !ok {
+		return
+	}
+	if !scope.system() {
+		if opts.TenantID != "" && !scope.reachesTenant(opts.TenantID) {
+			respondAdminOutOfScope(w, r)
+			return
+		}
+		opts.TenantID = scope.caller
+	}
+
 	// List assignments
 	assignments, err := manager.ListAssignments(ctx, opts)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
+	assignments = scope.assignments(assignments)
 
 	// Return assignments wrapped in a response object
 	resp := map[string]interface{}{
@@ -205,10 +230,19 @@ func (h *IAMHandler) GetAdminAssignment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	scope, ok := h.adminCallerScope(w, r, "rest.IAM.GetAdminAssignment")
+	if !ok {
+		return
+	}
+
 	// Get assignment
 	assignment, err := manager.GetAssignment(ctx, assignmentID)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
+		return
+	}
+	if !scope.reachesAssignment(assignment) {
+		respondAdminNotFound(w, r, "admin assignment")
 		return
 	}
 
@@ -264,8 +298,19 @@ func (h *IAMHandler) UpdateAdminAssignment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// A tenant administrator changes only an assignment inside its own
+	// tenant, and cannot widen one past it.
+	scope, ok := h.adminCallerScope(w, r, "rest.IAM.UpdateAdminAssignment")
+	if !ok {
+		return
+	}
+	if opts.TenantIDs != nil && !scope.reachesTenants(opts.TenantIDs) {
+		respondAdminOutOfScope(w, r)
+		return
+	}
+
 	// Update assignment
-	assignment, err := manager.UpdateAssignment(ctx, assignmentID, opts)
+	assignment, err := manager.UpdateAssignmentIf(ctx, assignmentID, opts, scope.reachesAssignment)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
@@ -318,8 +363,13 @@ func (h *IAMHandler) DeleteAdminAssignment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	scope, ok := h.adminCallerScope(w, r, "rest.IAM.DeleteAdminAssignment")
+	if !ok {
+		return
+	}
+
 	// Delete assignment
-	if err := manager.DeleteAssignment(ctx, assignmentID); err != nil {
+	if err := manager.DeleteAssignmentIf(ctx, assignmentID, scope.reachesAssignment); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
@@ -372,6 +422,11 @@ func (h *IAMHandler) GetUserAssignments(w http.ResponseWriter, r *http.Request) 
 		UserID: userID,
 	}
 
+	scope, ok := h.adminCallerScope(w, r, "rest.IAM.GetUserAssignments")
+	if !ok {
+		return
+	}
+
 	assignments, err := manager.ListAssignments(ctx, opts)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
@@ -380,7 +435,7 @@ func (h *IAMHandler) GetUserAssignments(w http.ResponseWriter, r *http.Request) 
 
 	RespondJSON(w, r, http.StatusOK, userAdminAssignmentsResponse{
 		UserID:      userID,
-		Assignments: assignments,
+		Assignments: scope.assignments(assignments),
 	})
 }
 
@@ -423,6 +478,17 @@ func (h *IAMHandler) CheckAdminPermission(w http.ResponseWriter, r *http.Request
 	if manager == nil {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "admin manager not initialized"))
+		return
+	}
+
+	// A tenant administrator asks only about its own tenant; an empty
+	// tenant_id asks about the system tenant's scope.
+	scope, ok := h.adminCallerScope(w, r, "rest.IAM.CheckAdminPermission")
+	if !ok {
+		return
+	}
+	if !scope.reachesTenant(checkReq.TenantID) {
+		respondAdminOutOfScope(w, r)
 		return
 	}
 
@@ -591,8 +657,13 @@ func (h *IAMHandler) EndImpersonation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	scope, ok := h.adminCallerScope(w, r, "rest.IAM.EndImpersonation")
+	if !ok {
+		return
+	}
+
 	// End impersonation
-	if err := manager.EndImpersonation(ctx, sessionID); err != nil {
+	if err := manager.EndImpersonationIf(ctx, sessionID, scope.reachesSession); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
@@ -648,6 +719,11 @@ func (h *IAMHandler) ListActiveImpersonations(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	scope, ok := h.adminCallerScope(w, r, "rest.IAM.ListActiveImpersonations")
+	if !ok {
+		return
+	}
+
 	// Get active impersonations
 	sessions, err := manager.GetActiveImpersonations(ctx, userID)
 	if err != nil {
@@ -657,7 +733,7 @@ func (h *IAMHandler) ListActiveImpersonations(w http.ResponseWriter, r *http.Req
 
 	RespondJSON(w, r, http.StatusOK, userImpersonationsResponse{
 		UserID:   userID,
-		Sessions: sessions,
+		Sessions: scope.sessions(sessions),
 	})
 }
 
@@ -693,12 +769,18 @@ func (h *IAMHandler) ListImpersonations(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	scope, ok := h.adminCallerScope(w, r, "rest.IAM.ListImpersonations")
+	if !ok {
+		return
+	}
+
 	// List impersonations
 	sessions, err := manager.ListImpersonations(ctx, activeOnly, adminUserID)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
+	sessions = scope.sessions(sessions)
 
 	// Build response
 	resp := map[string]interface{}{

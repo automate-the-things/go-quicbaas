@@ -1534,6 +1534,14 @@ func (r *ToolRegistry) executeIAMUserCreate(ctx context.Context, args map[string
 		req.Attributes = attrs
 	}
 
+	// A create that names roles also needs roles:assign in the tenant the
+	// user is created in, as the REST and gRPC create do.
+	if len(req.Roles) > 0 {
+		if err := r.requireTenantGrant(ctx, req.TenantID, "roles", "assign"); err != nil {
+			return nil, err
+		}
+	}
+
 	resp, err := iamSvc.CreateUser(ctx, req)
 	if err != nil {
 		return nil, err
@@ -1616,6 +1624,15 @@ func (r *ToolRegistry) executeIAMUserUpdate(ctx context.Context, args map[string
 	if raw, ok := args["auth_methods"].([]interface{}); ok {
 		methods := stringSlice(raw)
 		req.AuthMethods = &methods
+	}
+
+	// A change to the user's roles is a role assignment, and attributes feed
+	// ABAC as roles feed RBAC, so either takes roles:assign in the user's
+	// tenant, as the REST and gRPC update do.
+	if req.Roles != nil || req.Attributes != nil {
+		if err := r.requireTenantGrant(ctx, req.TenantID, "roles", "assign"); err != nil {
+			return nil, err
+		}
 	}
 
 	resp, err := iamSvc.UpdateUser(ctx, req)

@@ -396,6 +396,15 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A change to the user's roles is a role assignment, so it needs
+	// roles:assign in the target tenant, as a create naming roles does. So
+	// does a change to the attributes, which feed ABAC as roles feed RBAC;
+	// gRPC UpdateUser asks the same. Presence, not length: an empty list
+	// clears the user's roles, which is a roles change too.
+	if (req.Roles != nil || req.Attributes != nil) && !h.server.authorizePermissionInTenant(w, r, tenantID, "roles", "assign") {
+		return
+	}
+
 	// Get identity store
 	identityStore, ok := h.server.service.(interface {
 		GetIdentityStore(ctx context.Context) (*iam.IdentityStore, error)
