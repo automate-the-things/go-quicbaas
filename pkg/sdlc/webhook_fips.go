@@ -18,8 +18,3 @@ import "crypto/fips140"
 // fipsEnabled reports whether the FIPS 140-3 module is enforcing; tests
 // override it to cover the FIPS refusal on any host.
 var fipsEnabled = fips140.Enabled
-
-// minFIPSWebhookSecretBytes is the shortest webhook signing secret accepted in
-// FIPS mode. FIPS 140-3 refuses HMAC keys shorter than 112 bits, so in FIPS
-// mode a shorter secret is refused before any MAC is computed.
-const minFIPSWebhookSecretBytes = 14

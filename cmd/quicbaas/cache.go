@@ -31,7 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage"
-	"github.com/jeremyhahn/go-quicbaas/pkg/storage/memory"
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
 var (
@@ -215,10 +215,11 @@ func newCacheWarmCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "warm",
 		Short: "Warm cache from storage",
-		Long: `Pre-populate the cache by loading keys from storage.
+		Long: `Pre-populate the cache by loading keys from the node's store.
 
-Cache warming reads keys matching specified prefixes from the underlying storage
-and loads them into the cache. This is useful for improving read performance
+Cache warming reads keys matching specified prefixes from the embedded go-qrdb
+node's store, through the CLI's client and its KV service, and loads them into
+the cache. This is useful for improving read performance
 after a restart or for pre-loading frequently accessed data.
 
 Examples:
@@ -566,8 +567,12 @@ func runCacheWarmCommand(cmd *cobra.Command, args []string) error {
 
 	formatter := cli.NewFormatter(true)
 
-	// Get cache manager and storage reader
-	cacheManager, storageReader, cleanupFn, err := initializeCacheWarmerDependencies()
+	// Create context with timeout from global timeout
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+
+	// Get cache manager and the node's store reader
+	cacheManager, storageReader, cleanupFn, err := initializeCacheWarmerDependencies(ctx)
 	if err != nil {
 		return err
 	}
@@ -587,10 +592,6 @@ func runCacheWarmCommand(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return errors.Wrapf(err, errors.ErrInternal, "cache warm", "failed to create cache warmer")
 	}
-
-	// Create context with timeout from global timeout
-	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
-	defer cancel()
 
 	// Perform warming
 	startTime := time.Now()
@@ -645,7 +646,7 @@ func initializeCacheRegistry() (*cache.CacheRegistry, error) {
 
 // initializeCacheWarmerDependencies initializes the dependencies for cache warming.
 // Returns the cache manager, storage reader, cleanup function, and any error.
-func initializeCacheWarmerDependencies() (*cache.CacheManager, cache.StorageReader, func(), error) {
+func initializeCacheWarmerDependencies(ctx context.Context) (*cache.CacheManager, cache.StorageReader, func(), error) {
 	if cfg == nil {
 		return nil, nil, nil, errors.Newf(errors.ErrConfiguration, "cache warm", "configuration not initialized")
 	}
@@ -666,8 +667,8 @@ func initializeCacheWarmerDependencies() (*cache.CacheManager, cache.StorageRead
 		return nil, nil, nil, errors.Wrapf(err, errors.ErrConfiguration, "cache warm", "failed to create cache manager")
 	}
 
-	// Open storage based on configuration
-	storageReader, err := openStorageForWarming()
+	// Open the node's store through the CLI's SDK client
+	storageReader, release, err := openStorageForWarming(ctx)
 	if err != nil {
 		cacheManager.Close()
 		return nil, nil, nil, err
@@ -675,62 +676,77 @@ func initializeCacheWarmerDependencies() (*cache.CacheManager, cache.StorageRead
 
 	cleanup := func() {
 		cacheManager.Close()
-		if closer, ok := storageReader.(interface{ Close() error }); ok {
-			closer.Close()
-		}
+		release()
 	}
 
 	return cacheManager, storageReader, cleanup, nil
 }
 
-// openStorageForWarming opens the storage for cache warming operations.
-// Uses in-memory storage as the default backend, wrapped with an adapter
-// that implements the cache.StorageReader interface.
-func openStorageForWarming() (cache.StorageReader, error) {
+// openStorageForWarming opens the node's store for cache warming through the
+// CLI's SDK client: keys are listed by prefix and read through the client's
+// QRDBData KV service. The returned release func closes the SDK client.
+func openStorageForWarming(ctx context.Context) (cache.StorageReader, func(), error) {
 	if cfg == nil {
-		return nil, errors.Newf(errors.ErrConfiguration, "cache warm", "configuration not initialized")
+		return nil, nil, errors.Newf(errors.ErrConfiguration, "cache warm", "configuration not initialized")
 	}
 
-	// Use in-memory storage for cache warming
-	memStorage := memory.New(log)
-	return &memoryStorageReaderAdapter{storage: memStorage}, nil
+	client, err := sdkClientFactory()
+	if err != nil {
+		return nil, nil, err
+	}
+	release := func() { _ = closeSDKClient() }
+
+	data, err := client.QRDBData()
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	if data == nil {
+		release()
+		return nil, nil, errors.Newf(errors.ErrConfiguration, "cache warm", "node data service unavailable")
+	}
+
+	return &nodeStoreReader{ctx: ctx, kv: data.KV()}, release, nil
 }
 
-// memoryStorageReaderAdapter adapts MemoryStorage to the cache.StorageReader interface.
-// It provides the NewIterator method required by StorageReader by using MemoryStorage.Scan
-// to build a sorted snapshot of keys and values.
-type memoryStorageReaderAdapter struct {
-	storage *memory.MemoryStorage
+// nodeStoreReader adapts the node's KV service to cache.StorageReader.
+type nodeStoreReader struct {
+	ctx context.Context
+	kv  quicbaas.QRDBKVClient
 }
 
-// Get retrieves the value for the given key.
-func (a *memoryStorageReaderAdapter) Get(key []byte) ([]byte, error) {
-	return a.storage.Get(key)
+// Get reads the value of key from the node's store.
+func (r *nodeStoreReader) Get(key []byte) ([]byte, error) {
+	return r.kv.Get(r.ctx, string(key))
 }
 
-// NewIterator creates a new iterator over the memory storage with the given options.
-func (a *memoryStorageReaderAdapter) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
+// NewIterator scans the node's store from opts.LowerBound as a prefix and
+// returns the keys below opts.UpperBound, sorted.
+func (r *nodeStoreReader) NewIterator(opts *storage.IteratorOptions) storage.Iterator {
 	var lower, upper []byte
 	if opts != nil {
 		lower = opts.LowerBound
 		upper = opts.UpperBound
 	}
 
-	// Use Scan to get a sorted snapshot of the data
-	pairs, err := a.storage.Scan(lower, upper)
+	entries, err := r.kv.Scan(r.ctx, string(lower))
 	if err != nil {
 		return &memoryIterator{err: err}
 	}
 
-	return &memoryIterator{
-		pairs: pairs,
-		pos:   -1,
+	pairs := make([][2][]byte, 0, len(entries))
+	for k, v := range entries {
+		key := []byte(k)
+		if len(upper) > 0 && bytes.Compare(key, upper) >= 0 {
+			continue
+		}
+		pairs = append(pairs, [2][]byte{key, v})
 	}
-}
+	sort.Slice(pairs, func(i, j int) bool {
+		return bytes.Compare(pairs[i][0], pairs[j][0]) < 0
+	})
 
-// Close releases resources held by the adapter.
-func (a *memoryStorageReaderAdapter) Close() error {
-	return a.storage.Close()
+	return &memoryIterator{pairs: pairs, pos: -1}
 }
 
 // memoryIterator implements storage.Iterator over a sorted slice of key-value pairs.
