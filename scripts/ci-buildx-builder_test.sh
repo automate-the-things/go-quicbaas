@@ -12,7 +12,8 @@
 #   3. create records the name in $GITHUB_ENV before it creates the builder,
 #      so a create that fails still leaves rm a name to remove.
 #   4. rm removes the recorded builder with --force, never fails the job,
-#      and is a no-op when no builder was recorded.
+#      removes the state volume buildx rm leaves behind, and is a no-op
+#      when no builder was recorded.
 #   5. Every workflow job that creates a builder removes it in its last step,
 #      under always(), so the builder goes at job end even on a failure.
 set -euo pipefail
@@ -29,12 +30,16 @@ bin="$work/bin"
 mkdir -p "$bin"
 # The stub logs each call to $STUB_DIR/log. When $STUB_DIR/create-fails
 # exists, `docker buildx create` exits 1; when rm-fails exists, rm exits 1.
+# `docker volume inspect` finds a volume only when state-volume exists, and
+# `docker volume rm` exits 1 when volume-rm-fails exists.
 cat >"$bin/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$STUB_DIR/log"
 case "$1 $2" in
 "buildx create") [ ! -f "$STUB_DIR/create-fails" ] || exit 1 ;;
 "buildx rm") [ ! -f "$STUB_DIR/rm-fails" ] || exit 1 ;;
+"volume inspect") [ -f "$STUB_DIR/state-volume" ] || exit 1 ;;
+"volume rm") [ ! -f "$STUB_DIR/volume-rm-fails" ] || exit 1 ;;
 esac
 exit 0
 EOF
@@ -54,9 +59,10 @@ run() {
 	mkdir -p "$STUB_DIR"
 	: >"$STUB_DIR/log"
 	touch "$STUB_DIR/env"
+	env_file="$STUB_DIR/env"
 	set +e
-	out=$(PATH="$bin:$PATH" STUB_DIR="$STUB_DIR" GITHUB_ENV="$STUB_DIR/env" \
-		GITHUB_RUN_ID="${BX_RUN_ID:-700}" GITHUB_RUN_ATTEMPT="${BX_ATTEMPT:-1}" GITHUB_JOB="${BX_JOB:-unit}" \
+	out=$(PATH="$bin:$PATH" STUB_DIR="$STUB_DIR" GITHUB_ENV="$env_file" \
+		GITHUB_REPOSITORY="${BX_REPO:-acme/go-quicbaas}" GITHUB_RUN_ID="${BX_RUN_ID:-700}" GITHUB_RUN_ATTEMPT="${BX_ATTEMPT:-1}" GITHUB_JOB="${BX_JOB:-unit}" \
 		bash "$script" "$@" 2>&1)
 	rc=$?
 	set -e
@@ -85,7 +91,7 @@ esac
 name_of() { sed -n 's/^BUILDX_BUILDER=//p' "$1/env"; }
 run "$work/w2a" create 0
 a=$(name_of "$work/w2a")
-[ "$a" = ci-buildx-700-1-unit-0 ] || fail "case 2: unexpected builder name: $a"
+[ "$a" = go-quicbaas-ci-buildx-700-1-unit-0 ] || fail "case 2: unexpected builder name: $a"
 run "$work/w2b" create 1
 b=$(name_of "$work/w2b")
 BX_JOB=lint run "$work/w2c" create 0
@@ -94,8 +100,11 @@ BX_RUN_ID=701 run "$work/w2d" create 0
 d=$(name_of "$work/w2d")
 BX_ATTEMPT=2 run "$work/w2e" create 0
 e=$(name_of "$work/w2e")
-uniq=$(printf '%s\n' "$a" "$b" "$c" "$d" "$e" | sort -u | wc -l)
-[ "$uniq" -eq 5 ] || fail "case 2: builder names are not unique per job: $a $b $c $d $e"
+BX_REPO=acme/other run "$work/w2f" create 0
+f=$(name_of "$work/w2f")
+[ "$f" = other-ci-buildx-700-1-unit-0 ] || fail "case 2: the builder name does not start with the repository: $f"
+uniq=$(printf '%s\n' "$a" "$b" "$c" "$d" "$e" "$f" | sort -u | wc -l)
+[ "$uniq" -eq 6 ] || fail "case 2: builder names are not unique per job: $a $b $c $d $e $f"
 case $(cat "$work/w2b/log") in
 *"--name $b "*) ;;
 *) fail "case 2: create does not name the builder $b" ;;
@@ -106,7 +115,7 @@ mkdir -p "$work/w3"
 touch "$work/w3/create-fails"
 run "$work/w3" create 0
 [ "$rc" -ne 0 ] || fail "case 3: create succeeded although docker buildx create failed"
-[ "$(name_of "$work/w3")" = ci-buildx-700-1-unit-0 ] || fail "case 3: a failed create left no BUILDX_BUILDER for rm"
+[ "$(name_of "$work/w3")" = go-quicbaas-ci-buildx-700-1-unit-0 ] || fail "case 3: a failed create left no BUILDX_BUILDER for rm"
 
 # 4. rm removes the recorded builder, survives a failed rm, and no-ops when
 #    no builder was recorded.
@@ -120,16 +129,38 @@ rm_run() {
 	rc=$?
 	set -e
 }
-rm_run "$work/w4a" env BUILDX_BUILDER=ci-buildx-700-1-unit-0
+bname=go-quicbaas-ci-buildx-700-1-unit-0
+rm_run "$work/w4a" env BUILDX_BUILDER=$bname
 [ "$rc" -eq 0 ] || fail "case 4: rm exited $rc: $out"
 case $(cat "$work/w4a/log") in
-"buildx rm --force ci-buildx-700-1-unit-0") ;;
+"buildx rm --force $bname"*) ;;
 *) fail "case 4: rm did not remove the builder with --force: $(cat "$work/w4a/log")" ;;
+esac
+case $(cat "$work/w4a/log") in
+*"volume rm"*) fail "case 4: rm removed a state volume that does not exist: $(cat "$work/w4a/log")" ;;
 esac
 mkdir -p "$work/w4b"
 touch "$work/w4b/rm-fails"
-rm_run "$work/w4b" env BUILDX_BUILDER=ci-buildx-700-1-unit-0
+rm_run "$work/w4b" env BUILDX_BUILDER=$bname
 [ "$rc" -eq 0 ] || fail "case 4: a failed docker buildx rm failed the job"
+# 4d. The state volume buildx rm leaves behind is removed; a failed
+#     volume removal warns and never fails the job.
+mkdir -p "$work/w4d"
+touch "$work/w4d/state-volume"
+rm_run "$work/w4d" env BUILDX_BUILDER=$bname
+[ "$rc" -eq 0 ] || fail "case 4d: rm exited $rc: $out"
+case $(cat "$work/w4d/log") in
+*"volume rm buildx_buildkit_${bname}0_state"*) ;;
+*) fail "case 4d: rm left the state volume buildx_buildkit_${bname}0_state: $(cat "$work/w4d/log")" ;;
+esac
+mkdir -p "$work/w4e"
+touch "$work/w4e/state-volume" "$work/w4e/volume-rm-fails"
+rm_run "$work/w4e" env BUILDX_BUILDER=$bname
+[ "$rc" -eq 0 ] || fail "case 4d: a failed docker volume rm failed the job"
+case $out in
+*"::warning::docker volume rm"*) ;;
+*) fail "case 4d: a failed docker volume rm gave no warning: $out" ;;
+esac
 rm_run "$work/w4c" env -u BUILDX_BUILDER
 [ "$rc" -eq 0 ] || fail "case 4: rm with no builder exited $rc"
 [ ! -s "$work/w4c/log" ] || fail "case 4: rm with no builder called docker: $(cat "$work/w4c/log")"
