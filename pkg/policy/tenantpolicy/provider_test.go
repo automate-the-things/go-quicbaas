@@ -418,3 +418,40 @@ func TestDecideCommandThroughTheEngine(t *testing.T) {
 		t.Fatalf("DecideCommand error = %v, want the resolver's", err)
 	}
 }
+
+// TestDecideCommunicationThroughTheEngine pins the communication kind's
+// caller: the tenant's signed topology decides worker-to-worker messages.
+func TestDecideCommunicationThroughTheEngine(t *testing.T) {
+	p, store, r := newProvider(t)
+	ctx := context.Background()
+
+	if d, err := p.DecideCommunication(ctx, "acme", "worker", "worker", "delegate"); d != nil || err != nil {
+		t.Fatalf("DecideCommunication with none stored = %v, %v; want nil, nil", d, err)
+	}
+	if d, err := p.DecideCommunication(ctx, "", "worker", "worker", "delegate"); d != nil || err != nil {
+		t.Fatalf("DecideCommunication for no tenant = %v, %v; want nil, nil", d, err)
+	}
+
+	putSigned(t, store, policy.KindCommunication, `{"topology":"hub_and_spoke"}`)
+	d, err := p.DecideCommunication(ctx, "acme", "lead", "worker", "assign")
+	if err != nil || d == nil || !d.Allow {
+		t.Fatalf("DecideCommunication(lead assign) = %+v, %v; want allow", d, err)
+	}
+	d, err = p.DecideCommunication(ctx, "acme", "worker", "worker", "delegate")
+	if err != nil || d == nil || d.Allow || d.Reason == "" {
+		t.Fatalf("DecideCommunication(worker delegate) = %+v, %v; want a deny with a reason", d, err)
+	}
+
+	unverified, err := NewUnverified(r)
+	if err != nil {
+		t.Fatalf("NewUnverified: %v", err)
+	}
+	if d, err := unverified.DecideCommunication(ctx, "acme", "lead", "worker", "assign"); d != nil || !errors.Is(err, ErrUnverifiable) {
+		t.Fatalf("unverified DecideCommunication with one stored = %v, %v; want ErrUnverifiable", d, err)
+	}
+
+	r.err = errors.New("store unavailable")
+	if _, err := p.DecideCommunication(ctx, "acme", "lead", "worker", "assign"); !errors.Is(err, r.err) {
+		t.Fatalf("DecideCommunication error = %v, want the resolver's", err)
+	}
+}

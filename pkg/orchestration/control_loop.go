@@ -627,12 +627,13 @@ func (cl *ControlLoop) handleExecute(ctx context.Context) (JobState, error) {
 		for sid, items := range sessionItems {
 			go func(sessionID string, work []*indexedWorkItem) {
 				for _, iw := range work {
-					// Validate communication policy before prompting worker.
+					// Validate communication policy — the workflow's topology,
+					// then the tenant's signed policy — before prompting worker.
 					topology := TopologyHubAndSpoke
 					if cl.workflow != nil && cl.workflow.Settings.Topology != "" {
 						topology = cl.workflow.Settings.Topology
 					}
-					if commErr := ValidateCommunication(topology, "lead", "worker", "assign"); commErr != nil {
+					if commErr := cl.job.authorizeCommunication(ctx, topology, "lead", "worker", "assign"); commErr != nil {
 						results <- workerResult{index: iw.index, err: commErr}
 						continue
 					}
