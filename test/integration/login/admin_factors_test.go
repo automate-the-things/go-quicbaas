@@ -29,8 +29,8 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	webauthnclient "github.com/jeremyhahn/go-xkms/pkg/webauthn/client"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	webauthnclient "github.com/jeremyhahn/go-xkms/sdk/go/webauthnclient"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
