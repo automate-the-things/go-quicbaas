@@ -516,4 +516,13 @@ func TestTenantDEK_NewClientWithTransport(t *testing.T) {
 		_, ok := keyring.(*mcp.QRDBDEKClient)
 		assert.True(t, ok, "keyring is %T, want *mcp.QRDBDEKClient", keyring)
 	})
+	t.Run("fake", func(t *testing.T) {
+		c := NewClientWithTransport(&sshRecordingTransport{})
+		t.Cleanup(func() { _ = c.Close() })
+
+		keyring, err := c.Security().TenantDEK()
+		require.Error(t, err)
+		assert.Nil(t, keyring)
+		assert.True(t, errors.IsUnimplemented(err), "error %v is not Unimplemented", err)
+	})
 }

@@ -10,6 +10,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	qbmcp "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
@@ -103,6 +104,11 @@ func (c *client) qrdbTenantDEK() (QRDBDEKClient, error) {
 		}
 		if mt, ok := c.transport.(*qbmcp.Transport); ok {
 			return mt.QRDBDEK(), nil
+		}
+		// A transport injected by NewClientWithTransport carries no address,
+		// so never dial a default connection on its behalf.
+		if c.transport != nil && c.address == "" {
+			return nil, sdkerrors.NewUnimplemented("TenantDEK", "the transport installed by NewClientWithTransport carries no tenant DEK client; use REST, QUIC or MCP, or NewClient for gRPC and Unix")
 		}
 	}
 	qrdb, err := c.qrdbClient()
