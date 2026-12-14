@@ -63,18 +63,26 @@ var goXKMSPkgWaivers = map[string][]string{
 		"sdk/go/xkms/acme/eab.go",
 		"sdk/go/xkms/acme/eab_reexport_test.go",
 	},
+	"api/grpc/pbconv": {
+		"sdk/go/transport/grpc/tpm_policy_handler.go",
+	},
 	"api/grpc/proto/xkmsv1": {
 		"sdk/go/transport/grpc/certificate_handler.go",
 		"sdk/go/transport/grpc/certificate_happy_test.go",
-	},
-	"api/transport": {
-		"pkg/kms/xkms_key_owner_test.go",
+		"sdk/go/transport/grpc/tpm_policy_handler.go",
+		"sdk/go/transport/grpc/tpm_policy_handler_test.go",
+		"sdk/go/transport/unix/transport_tpm_policy_test.go",
 	},
 	"attestation": {
 		"pkg/service/attestation_service.go",
+		"pkg/service/image_verifier.go",
 	},
 	"keyversion": {
 		"pkg/iam/oidc_keymanager.go",
+	},
+	"signing/store": {
+		"sdk/go/xkms/signer_store.go",
+		"sdk/go/xkms/signer_store_reexport_test.go",
 	},
 	"ssh/scope": {
 		"pkg/sshstore/migrate.go",
@@ -86,34 +94,16 @@ var goXKMSPkgWaivers = map[string][]string{
 		"sdk/go/client/ssh/session_dial.go",
 	},
 	"storage": {
-		"pkg/api/rest/handlers_ssh_test.go",
 		"sdk/go/xkms/storage/storage_test.go",
 	},
 	"tpm2": {
 		"pkg/testutil/tpmsim/tpmsim.go",
-		"pkg/testutil/tpmsim/tpmsim_test.go",
-		"test/integration/seal/tpm2_test.go",
 	},
 	"tpm2/store": {
 		"pkg/testutil/tpmsim/tpmsim.go",
-		"test/integration/seal/tpm2_test.go",
 	},
 	"types": {
-		"cmd/quicbaas/backup_test.go",
-		"cmd/quicbaas/crypto_test.go",
-		"cmd/quicbaas/factories_dispatch_test.go",
-		"cmd/quicbaas/factories_mcp_kms_test.go",
-		"cmd/quicbaas/secrets_test.go",
 		"pkg/security/encryption.go",
-		"test/integration/kms/grpc_test.go",
-		"test/integration/kms/kms_integration_test.go",
-		"test/integration/kms/main_test.go",
-		"test/integration/kms/multibackend_test.go",
-		"test/integration/kms/multiprotocol_test.go",
-		"test/integration/kms/rest_test.go",
-		"test/integration/kms/safety_integration_test.go",
-		"test/integration/scheduler/grace_period_test.go",
-		"test/integration/seal/tpm2_test.go",
 	},
 	"validation": {
 		"pkg/kms/xkms_key_name.go",
@@ -135,17 +125,12 @@ var goXKMSPkgWaivers = map[string][]string{
 		"pkg/iam/webauthn_writethrough_attestation_test.go",
 		"pkg/iam/webauthn_xkms_factory.go",
 	},
-	"webauthn/client": {
-		"test/integration/iam/iam_register_self_test.go",
-		"test/integration/login/admin_factors_test.go",
-		"test/integration/login/fido2_login_test.go",
-	},
 	"webauthn/http": {
 		"sdk/go/transport/rest/security_handler.go",
 		"sdk/go/transport/rest/security_handler_test.go",
 	},
 	"xkms": {
-		"pkg/apimodule/module_http_xkms_collision_test.go",
+		"sdk/go/transport/embedded/handlers_tpm_policy_test.go",
 	},
 }
 
