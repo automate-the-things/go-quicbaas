@@ -145,10 +145,24 @@ func TestPolicyDocumentTools_ExactNumbers(t *testing.T) {
 			}
 		})
 	}
-	r := policyDocsRegistry(t, &mcpPolicyDocs{})
+	fake := &mcpPolicyDocs{}
+	r := policyDocsRegistry(t, fake)
 	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	// The largest integer a float64 tells apart from its neighbours is kept.
+	_, err := r.executePolicyDocumentTool(ctx, policyDocumentsPutTool, map[string]interface{}{
+		"kind": "spend", "name": "edge", "version": float64(1<<53 - 1),
+		"spec": map[string]interface{}{"limit": float64(1<<53 - 1), "nested": []interface{}{1.5}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1<<53-1), fake.docs["spend/edge"].Version)
+	assert.JSONEq(t, `{"limit":9007199254740991,"nested":[1.5]}`, string(fake.docs["spend/edge"].Spec))
 	for name, args := range map[string]map[string]interface{}{
-		"float above 2^53":     {"version": float64(1 << 60)},
+		"float above 2^53":                {"version": float64(1 << 60)},
+		"float at 2^53":                   {"version": float64(1 << 53)},
+		"spec object integer past 2^53-1": {"spec": map[string]interface{}{"limit": float64(9007199254740992)}},
+		"nested spec integer past 2^53-1": {"spec": map[string]interface{}{"windows": []interface{}{
+			map[string]interface{}{"max": float64(-9007199254740993)},
+		}}},
 		"version overflow":     {"version": "18446744073709551616"},
 		"version not decimal":  {"version": "1e3"},
 		"spec text not object": {"spec": `[1]`},

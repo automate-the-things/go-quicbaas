@@ -53,13 +53,14 @@ func TestNewRegistersEveryKind(t *testing.T) {
 	for _, k := range []policy.Kind{
 		policy.KindIntake, policy.KindSandbox, policy.KindMount, policy.KindNetwork, policy.KindTrust,
 		policy.KindCommunication, policy.KindRole, policy.KindLifecycle, policy.KindSpend,
+		policy.KindAdmission, policy.KindWorkloadNetwork,
 	} {
 		if !e.Has(k) {
 			t.Errorf("engine has no evaluator for %q", k)
 		}
 	}
-	if n := len(Evaluators()); n != 9 {
-		t.Errorf("len(Evaluators()) = %d, want 9", n)
+	if n := len(Evaluators()); n != 11 {
+		t.Errorf("len(Evaluators()) = %d, want 11", n)
 	}
 }
 

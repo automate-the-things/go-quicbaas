@@ -339,6 +339,75 @@ func TestStoreEqualVersionOnlyForIdenticalContents(t *testing.T) {
 	}
 }
 
+// A same-revision put whose spec lists the stored members in another order
+// (an MCP client re-encoding a map) is the same document; integers that
+// differ only past float64 precision are not.
+func TestStoreEqualVersionIgnoresMemberOrderKeepsPrecision(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newStore(t)
+	if err := s.Put(ctx, "acme", mustSign(t, doc(KindSpend, `{"max":9007199254740993,"min":1}`))); err != nil {
+		t.Fatalf("Put v1: %v", err)
+	}
+	if err := s.Put(ctx, "acme", mustSign(t, doc(KindSpend, `{"min":1,"max":9007199254740993}`))); err != nil {
+		t.Fatalf("reordered retry at v1 = %v, want nil", err)
+	}
+	if err := s.Put(ctx, "acme", mustSign(t, doc(KindSpend, `{"min":1,"max":9007199254740992}`))); !errors.Is(err, ErrStaleVersion) {
+		t.Fatalf("a different integer at v1 = %v, want ErrStaleVersion", err)
+	}
+}
+
+// A signed document whose spec is not a JSON object, already in storage, is
+// refused on read, list and evaluation: the load path checks it, not only
+// the put that wrote it.
+func TestStoreRefusesStoredNonObjectSpec(t *testing.T) {
+	ctx := context.Background()
+	for _, spec := range []string{`null`, `[]`, `5`} {
+		// The kind's own validator accepts anything, as the spend kind
+		// accepts null: only the load path's object check refuses.
+		engine, err := NewEngine(keys, acceptAnyEval{KindSpend})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := newMemResolver()
+		s, err := NewStore(r, engine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := doc(KindSpend, spec)
+		payload, err := d.Payload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyID, sig, err := keys.Sign(ctx, "acme", payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(SignedDocument{Document: d, KeyID: keyID, Signature: sig})
+		kv, _ := r.Resolve(ctx, "acme")
+		if err := kv.Put(ctx, "policy/spend/cap", raw); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Get(ctx, "acme", KindSpend, "cap"); !errors.Is(err, ErrInvalidSpec) {
+			t.Fatalf("spec %s: Get = %v, want ErrInvalidSpec", spec, err)
+		}
+		if _, err := s.Evaluate(ctx, "acme", KindSpend, "cap", nil); !errors.Is(err, ErrInvalidSpec) {
+			t.Fatalf("spec %s: Evaluate = %v, want ErrInvalidSpec", spec, err)
+		}
+		if _, err := s.List(ctx, "acme", KindSpend); !errors.Is(err, ErrInvalidSpec) {
+			t.Fatalf("spec %s: List = %v, want ErrInvalidSpec", spec, err)
+		}
+	}
+}
+
+// acceptAnyEval is a kind whose validator accepts every spec and allows.
+type acceptAnyEval struct{ kind Kind }
+
+func (a acceptAnyEval) Kind() Kind                   { return a.kind }
+func (acceptAnyEval) Validate(json.RawMessage) error { return nil }
+func (acceptAnyEval) Evaluate(context.Context, json.RawMessage, any) (Decision, error) {
+	return Decision{Allow: true}, nil
+}
+
 // TestStoreChangeCarriesTheRevisionItRead pins that an editor who read
 // revision 1 cannot replace an intervening revision 2 by writing 3: a change
 // must name the stored revision plus one.

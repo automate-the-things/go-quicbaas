@@ -56,7 +56,7 @@ var errPolicyDocumentSpec = fmt.Errorf("%w: policy documents: spec must be a JSO
 
 func policyDocumentToolSchema(required []string, properties map[string]interface{}) map[string]interface{} {
 	properties["tenant_id"] = map[string]interface{}{"type": "string", "description": "Tenant whose documents to act on; only the caller's own tenant is allowed. Optional."}
-	properties["kind"] = map[string]interface{}{"type": "string", "description": "Policy kind, e.g. admission."}
+	properties["kind"] = map[string]interface{}{"type": "string", "description": "Policy kind, e.g. intake, spend or workload-network."}
 	properties["name"] = map[string]interface{}{"type": "string", "description": "Document name."}
 	return map[string]interface{}{"type": "object", "properties": properties, "required": append([]string{"kind", "name"}, required...)}
 }
@@ -172,9 +172,10 @@ func policyDocumentVersion(v interface{}) (uint64, error) {
 	case nil:
 		return 0, nil
 	case float64:
-		// A float64 is exact only up to 2^53; a larger version must come as a
-		// decimal string or a json.Number.
-		if n < 0 || n != math.Trunc(n) || n > 1<<53 {
+		// A float64 is exact only below 2^53: 2^53 itself is also what
+		// 2^53+1 rounds to, so it and anything larger must come as a decimal
+		// string or a json.Number.
+		if n < 0 || n != math.Trunc(n) || n >= maxExactFloatInt+1 {
 			return 0, errPolicyDocumentVersion
 		}
 		return uint64(n), nil
@@ -221,6 +222,9 @@ func policyDocumentSpec(v interface{}) (json.RawMessage, error) {
 		}
 		return json.RawMessage(trimmed), nil
 	case map[string]interface{}:
+		if err := checkExactNumbers(spec); err != nil {
+			return nil, err
+		}
 		raw, err := json.Marshal(spec)
 		if err != nil {
 			return nil, errPolicyDocumentSpec
@@ -229,4 +233,34 @@ func policyDocumentSpec(v interface{}) (json.RawMessage, error) {
 	default:
 		return nil, errPolicyDocumentSpec
 	}
+}
+
+// maxExactFloatInt is the largest integer every larger neighbour of which a
+// float64 still tells apart (2^53 - 1).
+const maxExactFloatInt = 1<<53 - 1
+
+// checkExactNumbers refuses an object spec holding an integer a float64 may
+// have rounded: past 2^53 - 1 the decoded value is not necessarily the token
+// the caller sent, so signing it could sign another number. Nested objects
+// and arrays are walked. Such a spec is sent as a JSON string instead.
+func checkExactNumbers(v interface{}) error {
+	switch n := v.(type) {
+	case float64:
+		if n == math.Trunc(n) && math.Abs(n) > maxExactFloatInt {
+			return fmt.Errorf("%w: the integer %.0f is past 2^53-1 and may have been rounded; send spec as a JSON string", errPolicyDocumentSpec, n)
+		}
+	case map[string]interface{}:
+		for _, e := range n {
+			if err := checkExactNumbers(e); err != nil {
+				return err
+			}
+		}
+	case []interface{}:
+		for _, e := range n {
+			if err := checkExactNumbers(e); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

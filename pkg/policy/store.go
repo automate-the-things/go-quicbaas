@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 
 	qkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
@@ -139,18 +140,35 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 }
 
 // sameContents reports whether two verified documents carry the same
-// contents, comparing their canonical JSON (the signature is excluded: a
-// re-signed identical document is the same decision).
+// contents: the same identity and version and the same spec as JSON values
+// (member order aside; the signature is excluded: a re-signed identical
+// document is the same decision).
 func sameContents(a, b Document) (bool, error) {
-	ra, err := json.Marshal(a)
+	if a.Kind != b.Kind || a.Name != b.Name || a.Tenant != b.Tenant || a.Version != b.Version {
+		return false, nil
+	}
+	sa, err := canonicalSpec(a.Spec)
 	if err != nil {
 		return false, err
 	}
-	rb, err := json.Marshal(b)
+	sb, err := canonicalSpec(b.Spec)
 	if err != nil {
 		return false, err
 	}
-	return bytes.Equal(ra, rb), nil
+	return reflect.DeepEqual(sa, sb), nil
+}
+
+// canonicalSpec decodes a spec for comparison: object member order does not
+// count, and numbers stay the exact tokens written (json.Number), so two
+// integers that differ past float64 precision are not the same.
+func canonicalSpec(raw json.RawMessage) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidSpec, err)
+	}
+	return v, nil
 }
 
 // Get reads, verifies and returns tenant's document kind/name. An absent

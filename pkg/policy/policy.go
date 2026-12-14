@@ -34,6 +34,9 @@ const (
 	// or closed). It is distinct from KindAdmission, which is reserved for
 	// the node agent's image launch admission decision.
 	KindIntake Kind = "intake"
+	// KindWorkloadNetwork is traffic policy between units: go-quicbaas signs,
+	// stores, verifies and serves it; go-trusted-platform enforces it.
+	KindWorkloadNetwork Kind = "workload-network"
 )
 
 // maxDocumentNameLen bounds a document name (a DNS name's length).
@@ -258,6 +261,12 @@ func (e *Engine) Load(ctx context.Context, tenant string, sd SignedDocument) (*L
 	if err := e.verifier.Verify(ctx, tenant, sd.KeyID, payload, sd.Signature); err != nil {
 		return nil, fmt.Errorf("%w: %s/%s: %w", ErrBadSignature, doc.Kind, doc.Name, err)
 	}
+	// Every load path (a put, a get, an evaluation) refuses a spec that is
+	// not a JSON object, signed or not: a null spec decodes into a zero-valued
+	// policy that restricts nothing.
+	if !IsJSONObject(doc.Spec) {
+		return nil, fmt.Errorf("%w: %s/%s: spec must be a JSON object", ErrInvalidSpec, doc.Kind, doc.Name)
+	}
 	ev, err := e.evaluator(doc.Kind)
 	if err != nil {
 		return nil, err
@@ -289,4 +298,14 @@ func (e *Engine) Evaluate(ctx context.Context, l *Loaded, input any) (Decision, 
 func isIAMKind(k Kind) bool {
 	_, ok := iamKinds[Kind(strings.ToLower(string(k)))]
 	return ok
+}
+
+// IsJSONObject reports whether spec is one JSON object and nothing else.
+func IsJSONObject(spec json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(spec)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	return json.Unmarshal(trimmed, &obj) == nil
 }

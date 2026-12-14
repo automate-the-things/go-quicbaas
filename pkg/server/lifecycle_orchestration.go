@@ -469,7 +469,7 @@ func (s *Server) startOrchestration() error {
 			SetIntakePolicy(policy orchestration.IntakePolicy)
 		}); ok {
 			evaluator := policyEvaluator{s: s}
-			setter.SetIntakePolicy(admission.Gate{Docs: evaluator, Stored: evaluator})
+			setter.SetIntakePolicy(admission.Gate{Docs: evaluator})
 		}
 
 		// The project service verifies a Project.DefaultWorkflow against the
