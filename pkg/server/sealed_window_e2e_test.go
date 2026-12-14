@@ -41,6 +41,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -262,6 +263,12 @@ func driveBarrierInitialize(t *testing.T, srv *Server) {
 		trustDomain = "qrdb.cluster" // the node's default cluster trust domain
 	}
 	adminCert, adminPool := sealedBootAdminCert(t, trustDomain)
+	// The node's ceremony CA is late-bound to the platform xkms CA, which
+	// initializeCA brings up only after unseal; until then the ceremony has
+	// no CA to self-issue the node's TLS identity and SPKI pin from. First
+	// boot binds an operator-supplied CA to it, as a deployment that brings
+	// its own CA does; initializeCA rebinds the platform CA after unseal.
+	srv.ceremonyCA.Set(xkmssdk.NewCAAdapter(newFakeTrustedCA(t), trustDomain))
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	_, err := client.Ceremony().CeremonyInitialize(ctx, &qrdbtransport.CeremonyInitializeRequest{
@@ -269,6 +276,8 @@ func driveBarrierInitialize(t *testing.T, srv *Server) {
 		UserPin:          qrdbtransport.Secret("sealed-window-e2e-user-pin"),
 		AdminCertPEM:     adminCert,
 		AdminCertPoolPEM: adminPool,
+		Hostname:         "localhost",
+		SANs:             []string{"127.0.0.1"},
 		Secret:           []byte("sealed-window-e2e-passphrase"),
 	})
 	require.NoError(t, err, "first-boot ceremony initialize on the sealed daemon")
