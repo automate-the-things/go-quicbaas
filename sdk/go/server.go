@@ -253,6 +253,43 @@ var WithContainerAttestor = server.WithContainerAttestor
 // verify options; these are the deployment-wide defaults.
 var WithAttestationTrustAnchors = server.WithAttestationTrustAnchors
 
+// PermissionDeclaration declares one permission of the embedding
+// application's own vocabulary ("device:read", say): its tenancy reach and the
+// built-in roles granted it by default. Register declarations with
+// WithPermissions.
+type PermissionDeclaration = server.PermissionDeclaration
+
+// PermissionScope is a declared permission's tenancy reach.
+type PermissionScope = server.PermissionScope
+
+// The tenancy reaches a PermissionDeclaration may declare.
+const (
+	// PermissionScopeSelf acts on the caller's own tenant; a system-tenant
+	// caller reaches every tenant.
+	PermissionScopeSelf = server.PermissionScopeSelf
+	// PermissionScopeTenantOnly acts only inside the caller's own tenant and
+	// is denied to the system tenant.
+	PermissionScopeTenantOnly = server.PermissionScopeTenantOnly
+	// PermissionScopeCross acts across tenants and is held only by
+	// system-tenant callers.
+	PermissionScopeCross = server.PermissionScopeCross
+)
+
+// WithPermissions returns a ServerOption that declares the embedding
+// application's permission vocabulary and default built-in role grants.
+// go-qrdb denies a permission nobody declared, whatever role the caller holds,
+// so an application that checks its own permissions through
+// IAM().PEP().Check must declare them here. NewServer validates and registers
+// them before the node starts; see server.WithPermissions for the rules.
+var WithPermissions = server.WithPermissions
+
+// InvalidPermissionDeclarationError reports a declaration NewServer refuses.
+type InvalidPermissionDeclarationError = server.InvalidPermissionDeclarationError
+
+// PermissionDeclarationConflictError reports a declaration that names a
+// permission another author already registered with another definition.
+type PermissionDeclarationConflictError = server.PermissionDeclarationConflictError
+
 // =============================================================================
 // Configuration Factory Functions
 // =============================================================================
