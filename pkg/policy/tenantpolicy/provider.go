@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/lifecycle"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
@@ -71,6 +72,7 @@ var (
 	_ orchestration.TenantPolicyLookup         = (*Provider)(nil)
 	_ orchestration.TenantSandboxNetworkLookup = (*Provider)(nil)
 	_ orchestration.TenantMountLookup          = (*Provider)(nil)
+	_ orchestration.TenantCommandLookup        = (*Provider)(nil)
 )
 
 // New returns a Provider reading from store.
@@ -209,4 +211,29 @@ func (p *Provider) TrustPolicy(tenantID string) *orchestration.TrustPolicy {
 		return &strictest
 	}
 	return tp
+}
+
+// DecideCommand decides a criterion command against the tenant's signed
+// lifecycle document through the engine's lifecycle evaluator, which checks
+// the daemon's allowlist and then the document's. It returns nil, nil when
+// the tenant has no such document, and the error that kept a stored one from
+// being read or verified otherwise.
+func (p *Provider) DecideCommand(ctx context.Context, tenantID string, daemon orchestration.JobLifecyclePolicy, criterion, command string) (*orchestration.CommandDecision, error) {
+	if tenantID == "" {
+		return nil, nil
+	}
+	if p.store == nil {
+		// read answers presence for an Unverified provider: nil, nil for a
+		// confirmed absence, ErrUnverifiable for a stored document.
+		_, err := p.read(ctx, tenantID, policy.KindLifecycle)
+		return nil, err
+	}
+	d, err := p.store.Evaluate(ctx, tenantID, policy.KindLifecycle, DocumentName, lifecycle.Request{Daemon: daemon, Criterion: criterion, Command: command})
+	if errors.Is(err, policy.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &orchestration.CommandDecision{Allow: d.Allow, Reason: d.Reason}, nil
 }
