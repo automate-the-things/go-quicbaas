@@ -57,10 +57,12 @@ type Transport struct {
 	// baseTransport is the *http.Transport under client's SO PIN guard;
 	// Close closes its idle connections.
 	baseTransport *http.Transport
-	baseURL       string
-	endpoint      string
-	headers       map[string]string
-	closed        atomic.Bool
+	// insecurePlaintextCredentials allows credential headers over plaintext http (#3200).
+	insecurePlaintextCredentials bool
+	baseURL                      string
+	endpoint                     string
+	headers                      map[string]string
+	closed                       atomic.Bool
 
 	lastHealth atomic.Int64
 	requestID  atomic.Uint64
@@ -163,6 +165,12 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// inner pinHopRoundTripper on the same hops, without the PIN ever going
 	// into the SO PIN header.
 	host := qrdbtransport.ConfiguredHost(t.endpoint)
+	// A credential header never goes out over plaintext http unless the
+	// caller set WithInsecurePlaintextCredentials (#3200). The guard sits
+	// beneath the PIN guards, which keep their typed refusals first.
+	if !t.insecurePlaintextCredentials {
+		base = plaintextCredentialRoundTripper{base: base}
+	}
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
 	// A request carrying a credential header (the bearer from
 	// WithAuthToken or login, or one set through SetHeader) never follows
@@ -358,6 +366,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return nil, errors.NewConnection("mcp.doRequest", "transport is closed")
 	}
 
+	// No MCP tool serves the TPM-policy verbs; refuse before any round trip.
+	if isMCPTPMPolicyService(service) {
+		return nil, newTPMPolicyUnsupportedError(method)
+	}
+
 	// Ensure MCP session is initialized
 	if err := t.ensureInitialized(ctx); err != nil {
 		return nil, err
@@ -392,6 +405,19 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return registryResult(method, result)
 	}
 
+	// The service plane: signed manifests in, typed records out.
+	if isMCPServicesService(service) {
+		arguments, err := servicesArguments(method, reqBody)
+		if err != nil {
+			return nil, err
+		}
+		result, err := t.callTool(ctx, toolName, arguments)
+		if err != nil {
+			return nil, err
+		}
+		return servicesResult(method, result)
+	}
+
 	// The parameter store is a closed set of string-typed tools with typed
 	// answers; a method with no tool fails fast.
 	if isMCPParameterStoreService(service) {
@@ -407,6 +433,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestPrompt(ctx, method, reqBody)
 	}
 
+	// Policy documents are the closed quicbaas_policy_documents_* tool set.
+	if isMCPPolicyDocumentsService(service) {
+		return t.requestPolicyDocument(ctx, method, reqBody)
+	}
+
 	// Ollama's verbs decode into the client types; EmbedWithModel keeps the
 	// generic path below.
 	if verb, ok := ollamaVerbs[method]; ok && isMCPOllamaService(service) {
@@ -415,6 +446,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Health probes decode into the health client's response type.
 	if verb, ok := healthVerbs[method]; ok && isMCPHealthService(service) {
 		return t.requestToolVerb(ctx, "mcp.health."+method, verb, reqBody)
+	}
+
+	// Batch Execute decodes into the client type; the rest keep the generic
+	// path below.
+	if verb, ok := batchVerbs[method]; ok && isMCPBatchService(service) {
+		return t.requestToolVerb(ctx, "mcp.batch."+method, verb, reqBody)
 	}
 
 	// These KMS verbs decode into the client types; the rest keep the
@@ -1225,6 +1262,11 @@ func ToolName(service, method string) string {
 	}
 	if isMCPPromptsService(service) {
 		if verb, ok := promptVerbs[method]; ok {
+			return verb.tool
+		}
+	}
+	if isMCPPolicyDocumentsService(service) {
+		if verb, ok := policyDocumentVerbs[method]; ok {
 			return verb.tool
 		}
 	}

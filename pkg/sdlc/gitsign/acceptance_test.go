@@ -174,6 +174,51 @@ func TestAcceptanceGitCommitVerifies(t *testing.T) {
 	}
 }
 
+// TestAcceptanceSignCommitMakesACommitGitVerifies signs a commit object in
+// process and verifies it with stock git, which runs ssh-keygen -Y verify; a
+// key other than the trusted one fails.
+func TestAcceptanceSignCommitMakesACommitGitVerifies(t *testing.T) {
+	signer := newEd25519Signer(t)
+	stranger := newEd25519Signer(t)
+	home := t.TempDir()
+	repo := t.TempDir()
+	env := isolatedEnv(t, home)
+
+	run(t, repo, env, nil, "git", "init", "-q", "-b", "main")
+	writeFile(t, repo, "README.md", []byte("signed in process\n"))
+	run(t, repo, env, nil, "git", "add", "README.md")
+	run(t, repo, env, nil, "git",
+		"-c", "user.name=agent-session",
+		"-c", "user.email="+committerEmail,
+		"-c", "commit.gpgsign=false",
+		"commit", "-q", "-m", "signed in process")
+	payload := run(t, repo, env, nil, "git", "cat-file", "commit", "HEAD")
+
+	signedSHA := func(s gossh.Signer) string {
+		signed, armored, err := SignCommit(s, []byte(payload))
+		if err != nil {
+			t.Fatalf("SignCommit: %v", err)
+		}
+		if !strings.HasPrefix(string(armored), "-----BEGIN SSH SIGNATURE-----") {
+			t.Fatalf("armored signature:\n%s", armored)
+		}
+		return strings.TrimSpace(run(t, repo, env, signed, "git", "hash-object", "-t", "commit", "-w", "--stdin"))
+	}
+	signers := allowedSigners(t, home, signer.PublicKey())
+
+	out := run(t, repo, env, nil, "git", "-c", "gpg.ssh.allowedSignersFile="+signers, "verify-commit", "-v", signedSHA(signer))
+	if !strings.Contains(out, `Good "git" signature for `+committerEmail) {
+		t.Fatalf("verify-commit did not report a good signature:\n%s", out)
+	}
+
+	cmd := exec.Command("git", "-c", "gpg.ssh.allowedSignersFile="+signers, "verify-commit", signedSHA(stranger)) // #nosec G204 -- fixed binary with test-built arguments.
+	cmd.Dir = repo
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("verify-commit admitted a commit signed by an untrusted key:\n%s", out)
+	}
+}
+
 // TestAcceptanceSSHKeygenVerifies checks both output modes with ssh-keygen
 // -Y verify directly.
 func TestAcceptanceSSHKeygenVerifies(t *testing.T) {
