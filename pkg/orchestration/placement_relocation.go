@@ -152,7 +152,7 @@ func (r *SessionRelocator) Relocate(ctx context.Context, move PlacementMove) err
 		}
 		if _, err := r.service.CloseSession(tenantCtx, &CloseSessionRequest{SessionID: record.SessionID}); err != nil {
 			if _, rollback := r.service.CloseSession(tenantCtx, &CloseSessionRequest{SessionID: spawned.SessionID}); rollback != nil {
-				return fmt.Errorf("placement: relocate session %q: close of the source failed (%v) and the new session %q could not be closed: %w", move.WorkID, err, spawned.SessionID, rollback)
+				return fmt.Errorf("placement: relocate session %q: close of the source failed (%w) and the new session %q could not be closed: %w", move.WorkID, err, spawned.SessionID, rollback)
 			}
 			return fmt.Errorf("placement: relocate session %q: close of the source failed, the new session %q was closed again: %w", move.WorkID, spawned.SessionID, err)
 		}
