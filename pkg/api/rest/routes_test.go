@@ -177,9 +177,12 @@ import (
 // MINUS 21 for the routes of the RPCs go-qrdb v0.58.7 deleted (unseal share,
 // rekey, recovery recover, root token, claim cert, officer share, external
 // officer enrollment and tenant unseal share, across their mounts).
+// PLUS 3 for a user's role bindings (GET/POST .../users/{user_id}/role-bindings,
+// DELETE .../role-bindings/{role}, iam_user_role_bindings.go, go-quicbaas#1689)
+// under users:read, roles:assign and roles:unassign.
 // PLUS 2 for signed policy documents put and get
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
-const baseRouteTableSize = 680
+const baseRouteTableSize = 683
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
