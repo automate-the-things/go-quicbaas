@@ -49,6 +49,7 @@ var brokerServiceDescs = []grpc.ServiceDesc{
 	pb.TrustService_ServiceDesc,
 	pb.AttestationService_ServiceDesc,
 	pb.RegistryService_ServiceDesc,
+	pb.ServicesService_ServiceDesc,
 	pb.FIDO2Service_ServiceDesc,
 	pb.PIVService_ServiceDesc,
 	pb.VectorDB_ServiceDesc,
@@ -59,6 +60,7 @@ var brokerServiceDescs = []grpc.ServiceDesc{
 	pb.OrchestratorService_ServiceDesc,
 	pb.SDLCService_ServiceDesc,
 	pb.AgentCatalogService_ServiceDesc,
+	pb.PolicyDocumentService_ServiceDesc,
 	pb.MessagingService_ServiceDesc,
 	pb.SchedulerService_ServiceDesc,
 	pb.ParameterStore_ServiceDesc,
@@ -69,6 +71,7 @@ var brokerServiceDescs = []grpc.ServiceDesc{
 	pb.SSHService_ServiceDesc,
 	pb.OllamaService_ServiceDesc,
 	pb.EmbeddingService_ServiceDesc,
+	pb.OCIRegistryService_ServiceDesc,
 }
 
 // This file maps gRPC FullMethod names onto qrdb-canonical (resource, action)
@@ -110,6 +113,9 @@ var publicGRPCMethods = map[string]bool{
 	"/quicbaas.v1.QuicBaaS/Login":          true, // legacy unauthenticated login entry point
 	"/quicbaas.login.v1.Login/BeginLogin":  true,
 	"/quicbaas.login.v1.Login/FinishLogin": true,
+
+	// Public like the /v2 REST routes: the registry gates each request itself.
+	"/quicbaas.ociregistry.v1.OCIRegistryService/Exchange": true,
 
 	// FIDO2 authentication ceremony: WebAuthn IS the authentication
 	// mechanism — the caller holds no token until FinishAuthentication
@@ -775,6 +781,19 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.registry.v1.RegistryService/Resolve":    {"service_registry", "read"},
 	"/quicbaas.registry.v1.RegistryService/Watch":      {"service_registry", "read"},
 
+	// ---- quicbaas.services.v1.ServicesService ----
+	//
+	// The service plane's own family (pkg/permission): deploy, redeploy and
+	// undeploy change which signed code runs and carry services:deploy; the
+	// state verbs carry services:control; get and list only read.
+	"/quicbaas.services.v1.ServicesService/Deploy":   {"services", "deploy"},
+	"/quicbaas.services.v1.ServicesService/Redeploy": {"services", "deploy"},
+	"/quicbaas.services.v1.ServicesService/Undeploy": {"services", "deploy"},
+	"/quicbaas.services.v1.ServicesService/Start":    {"services", "control"},
+	"/quicbaas.services.v1.ServicesService/Stop":     {"services", "control"},
+	"/quicbaas.services.v1.ServicesService/Resume":   {"services", "control"},
+	"/quicbaas.services.v1.ServicesService/Restart":  {"services", "control"},
+
 	// The Verifier: reading endorsements and reference values, and appraising
 	// evidence against them, are reads (attestation:verify); storing or
 	// deleting what the Verifier trusts is attestation:provision (Admin).
@@ -1082,6 +1101,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.agents.v1.AgentCatalogService/UpdateAgentPool": {"agents", "write"},
 	"/quicbaas.agents.v1.AgentCatalogService/DeleteAgentPool": {"agents", "write"},
 
+	// ---- quicbaas.policydocs.v1.PolicyDocumentService ----
+	// A tenant's signed policy documents, mirroring the REST rules for
+	// /api/v1/policy-documents/{kind}/{name} and the MCP policy_documents tools.
+	"/quicbaas.policydocs.v1.PolicyDocumentService/PutPolicyDocument": {"policy_documents", "write"},
+	"/quicbaas.policydocs.v1.PolicyDocumentService/GetPolicyDocument": {"policy_documents", "read"},
+
 	// ---- quicbaas.sdlc.v1.SDLCService ----
 	// The SDLC module's verbs, mirroring the REST rules for the binding,
 	// delivery and forges routes and the MCP sdlc_* tools. ListForges is
@@ -1224,6 +1249,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.ollama.v1.OllamaService/Embed":          {"ollama", "embed"},
 	"/quicbaas.ollama.v1.OllamaService/EmbedBatch":     {"ollama", "embed"},
 	"/quicbaas.ollama.v1.OllamaService/EmbedWithModel": {"ollama", "embed"},
+
+	// ---- quicbaas.rag.v1.RAGService ----
+	// rag:query, as REST /api/v1/rag/{query,context} and the MCP RAG tools
+	// require (#1611: one RAG service on every transport).
+	"/quicbaas.rag.v1.RAGService/Query":        {"rag", "query"},
+	"/quicbaas.rag.v1.RAGService/BuildContext": {"rag", "query"},
 
 	// ---- quicbaas.embedding.v1.EmbeddingService ----
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGenerate":           {"embedding", "embed"},
@@ -1432,6 +1463,16 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/UpdateDocument":    {"collections", "update"},
 	"/qrdb.v1.QRDBService/DeleteDocument":    {"collections", "delete"},
 	"/qrdb.v1.QRDBService/ListDocuments":     {"collections", "list"},
+
+	// ---- qrdb.v1.QRDBService: RAG ----
+	// Served on the Unix socket with the in-process RAG servicer. Each entry
+	// is the permission qrdb.proto declares in the method's
+	// (qrdb.v1.permission) option, and the one REST requires for the same
+	// verb (pkg/api/rest/testdata/route_permissions_rag.golden).
+	"/qrdb.v1.QRDBService/RAGIngestDocument": {"rag", "ingest"},
+	"/qrdb.v1.QRDBService/RAGQuery":          {"rag", "query"},
+	"/qrdb.v1.QRDBService/RAGDeleteDocument": {"rag", "delete_document"},
+	"/qrdb.v1.QRDBService/RAGListDocuments":  {"rag", "list_documents"},
 
 	// ---- qrdb.v1.UserAuthFactorService (user-login factor surface) ----
 	// Registered as a separate proto service by qrdbsdk.RegisterGRPCService
