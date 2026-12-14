@@ -448,6 +448,20 @@ func TestRunDEKReencrypt_AndProgress(t *testing.T) {
 	assert.Contains(t, buf.String(), "running")
 }
 
+// TestRunDEKReencrypt_ServerRefusalIsAnError pins that the server's
+// not-implemented refusal surfaces as an error and never as a started job.
+func TestRunDEKReencrypt_ServerRefusalIsAnError(t *testing.T) {
+	mc := &mockSDKDEKClient{err: stderrors.New("re-encryption of existing data is not implemented")}
+	withMockDEK(t, mc)
+	dekFromVersion, dekToVersion, dekBatchSize, dekReencryptForce = 1, 2, 0, false
+
+	var buf bytes.Buffer
+	err := runDEKReencrypt(captureCmd(&buf), []string{"/tenants/acme"})
+	require.Error(t, err)
+	require.NotNil(t, mc.reencryptReq)
+	assert.NotContains(t, buf.String(), "started")
+}
+
 // =============================================================================
 // Error propagation
 // =============================================================================
