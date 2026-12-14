@@ -80,7 +80,7 @@ cli_files() {
 			iam_pep_test.go iam_policy_test.go iam_session_test.go \
 			messaging_test.go objectstorage_test.go \
 			orchestrator_inference_test.go orchestrator_test.go \
-			secrets_test.go timeseries_test.go transaction_test.go
+			policy_documents_test.go secrets_test.go timeseries_test.go transaction_test.go
 		;;
 	esac
 }
