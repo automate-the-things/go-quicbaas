@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	stderrors "errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,8 @@ import (
 
 	qrdbapigrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbdek "github.com/jeremyhahn/go-qrdb/pkg/dek"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -400,6 +403,94 @@ func TestTenantDEK_EmbeddedBindsSelectedTenant(t *testing.T) {
 	assert.EqualValues(t, 3, svc.version("acme"), "two rotations on acme")
 	assert.EqualValues(t, 1, svc.version("other"), "another tenant's keyring is unchanged")
 	assert.EqualValues(t, 1, svc.version(qrdbsdk.SystemTenantID), "the system keyring is unchanged")
+}
+
+// perTenantMemoryStores is a dek.StoreResolver holding one in-memory store
+// per tenant.
+type perTenantMemoryStores struct {
+	mu     sync.Mutex
+	stores map[string]kvstore.KVStore
+}
+
+func (r *perTenantMemoryStores) Resolve(_ context.Context, tenantID string) (kvstore.KVStore, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stores == nil {
+		r.stores = map[string]kvstore.KVStore{}
+	}
+	s, ok := r.stores[tenantID]
+	if !ok {
+		s = kvstore.NewMemoryKVStore()
+		r.stores[tenantID] = s
+	}
+	return s, nil
+}
+
+// TestTenantDEK_EmbeddedRefusesAnotherTenant proves, over go-qrdb's real
+// DEKService, that an embedded client bound to tenant acme cannot read,
+// change or use tenant other's keyring by naming it in a request.
+func TestTenantDEK_EmbeddedRefusesAnotherTenant(t *testing.T) {
+	keyring, err := qrdbdek.NewKeyring(&perTenantMemoryStores{})
+	require.NoError(t, err)
+	svc, err := qrdbservice.NewDEKService(keyring)
+	require.NoError(t, err)
+
+	otherCtx := qrdbsdk.ContextWithTenant(context.Background(), "other")
+	plaintext, aad := []byte("other's secret"), []byte("aad")
+	sealed, err := svc.Encrypt(otherCtx, "other", plaintext, aad)
+	require.NoError(t, err)
+	before, err := svc.Status(otherCtx, "other")
+	require.NoError(t, err)
+
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{
+		KV:    stubKVService{},
+		Admin: stubAdminService{},
+		DEK:   svc,
+	})
+	require.NoError(t, WithTenant("acme")(c.opts))
+	dek, err := c.Security().TenantDEK()
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	calls := map[string]func() error{
+		"status": func() error {
+			_, err := dek.TenantDEKStatus(ctx, &QRDBTenantDEKRequest{TenantID: "other"})
+			return err
+		},
+		"rotate": func() error {
+			_, err := dek.TenantDEKRotate(ctx, &QRDBTenantDEKRequest{TenantID: "other"})
+			return err
+		},
+		"retire": func() error {
+			_, err := dek.TenantDEKRetire(ctx, &QRDBTenantDEKRetireRequest{TenantID: "other", Version: before.Current})
+			return err
+		},
+		"encrypt": func() error {
+			_, err := dek.TenantDEKEncrypt(ctx, &QRDBTenantDEKEncryptRequest{TenantID: "other", Plaintext: []byte("x"), AAD: aad})
+			return err
+		},
+		"decrypt": func() error {
+			_, err := dek.TenantDEKDecrypt(ctx, &QRDBTenantDEKDecryptRequest{TenantID: "other", Ciphertext: sealed.Ciphertext, AAD: aad})
+			return err
+		},
+		"rewrap": func() error {
+			_, err := dek.TenantDEKRewrap(ctx, &QRDBTenantDEKRewrapRequest{TenantID: "other", Ciphertext: sealed.Ciphertext, AAD: aad})
+			return err
+		},
+	}
+	for name, call := range calls {
+		err := call()
+		require.Error(t, err, "%s naming tenant other succeeded for a caller bound to acme", name)
+		var cross *qrdbdek.CrossTenantError
+		assert.True(t, stderrors.As(err, &cross), "%s: error %v (%T) is not a *dek.CrossTenantError", name, err, err)
+	}
+
+	after, err := svc.Status(otherCtx, "other")
+	require.NoError(t, err)
+	assert.Equal(t, before.Current, after.Current, "other's current version changed")
+	opened, err := svc.Decrypt(otherCtx, "other", sealed.Ciphertext, aad)
+	require.NoError(t, err)
+	assert.Equal(t, plaintext, opened.Plaintext)
 }
 
 // TestTenantDEK_EmbeddedWithoutTenantKeepsCallerContext proves an embedded
