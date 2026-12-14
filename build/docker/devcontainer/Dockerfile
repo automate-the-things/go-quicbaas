@@ -113,8 +113,7 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*
 
 # Node.js and npm from the nodejs.org release tarball at the pkg/version/toolchain.mk
-# pin, checked against the SHA-256 pinned beside it. Debian's nodejs is Node 20,
-# below the frontend's vitest 5 floor (Node ^22.12, ^24 or >=26).
+# pin, checked against the SHA-256 pinned beside it, not Debian's older nodejs.
 COPY pkg/version/toolchain.mk /tmp/toolchain.mk
 RUN set -eu; \
     pin() { v="$(sed -n "s/^$1 := //p" /tmp/toolchain.mk)"; \
@@ -142,12 +141,10 @@ COPY --from=tools /opt/tools/bin/ /opt/go/bin/
 # The npm cache, filled from the tracked lock files so every `npm ci` runs offline in CI.
 COPY sdk/typescript/package.json sdk/typescript/package-lock.json /tmp/npm-seed/sdk/typescript/
 COPY sdk/typescript/svelte-security/package.json /tmp/npm-seed/sdk/typescript/svelte-security/
-COPY cmd/quicbaas/frontend/package.json cmd/quicbaas/frontend/package-lock.json /tmp/npm-seed/cmd/quicbaas/frontend/
 COPY sdk/javascript/package.json sdk/javascript/package-lock.json /tmp/npm-seed/sdk/javascript/
 RUN set -eu; \
     export npm_config_cache=/opt/npm-cache; \
     (cd /tmp/npm-seed/sdk/typescript && npm ci --ignore-scripts --no-audit --no-fund); \
-    (cd /tmp/npm-seed/cmd/quicbaas/frontend && npm ci --ignore-scripts --no-audit --no-fund); \
     (cd /tmp/npm-seed/sdk/javascript && npm ci --ignore-scripts --no-audit --no-fund); \
     rm -rf /tmp/npm-seed /opt/npm-cache/_logs; \
     chmod -R a+rwX /opt/npm-cache
