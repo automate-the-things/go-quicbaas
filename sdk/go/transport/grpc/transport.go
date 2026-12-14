@@ -410,6 +410,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 
 	// A tenant's prompt sets. Served here and, verbatim, on the Unix
 	// transport.
+	if isPolicyDocumentsService(service) {
+		return handlePolicyDocumentRequest(ctx, conn, method, req)
+	}
 	if isPromptsService(service) {
 		return handlePromptRequest(ctx, conn, method, req)
 	}
@@ -462,6 +465,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 	// Unix transport, which delegates to gRPC verbatim.
 	if isRegistryService(service) {
 		return handleRegistryRequest(ctx, conn, method, req)
+	}
+	// The service plane (#1687): SDK structs to the generated
+	// ServicesService types. This branch also serves the Unix transport.
+	if isServicesService(service) {
+		return handleServicesRequest(ctx, conn, method, req)
 	}
 
 	// The OCI registry's /v2 exchange, over the same connection.
