@@ -1,0 +1,3 @@
+### Added
+
+- `quicbaas.DeclarePermissions` (SDK) and `permission.Declare` let a consumer declare its own permission vocabulary: each `PermissionDeclaration` names a `resource:action` permission, its tenancy scope and the built-in roles (admin, operator, user, auditor) that hold it by default. A PEP check that names a declared permission is evaluated against the subject's roles on every transport, the embedded one included, instead of being denied as undeclared. Declarations are validated before any is registered; a wildcard, a Security Officer grant or a change to an existing permission's scope is refused (#2856).
