@@ -434,7 +434,7 @@ func grantsTestCert(t *testing.T, ca xkmssdk.TrustedCA) *x509.Certificate {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert, err := ca.SignCSR(context.Background(), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), nil)
+	cert, err := ca.SignCSR(context.Background(), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), &xkmssdk.TrustedCASignOptions{TenantID: "acme"})
 	if err != nil {
 		t.Fatalf("SignCSR: %v", err)
 	}
