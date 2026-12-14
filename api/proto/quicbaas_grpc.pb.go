@@ -80,11 +80,6 @@ const (
 	QuicBaaS_ClearCache_FullMethodName           = "/quicbaas.v1.QuicBaaS/ClearCache"
 	QuicBaaS_GetCacheConfig_FullMethodName       = "/quicbaas.v1.QuicBaaS/GetCacheConfig"
 	QuicBaaS_UpdateCacheConfig_FullMethodName    = "/quicbaas.v1.QuicBaaS/UpdateCacheConfig"
-	QuicBaaS_SealStatus_FullMethodName           = "/quicbaas.v1.QuicBaaS/SealStatus"
-	QuicBaaS_SealInit_FullMethodName             = "/quicbaas.v1.QuicBaaS/SealInit"
-	QuicBaaS_Unseal_FullMethodName               = "/quicbaas.v1.QuicBaaS/Unseal"
-	QuicBaaS_Seal_FullMethodName                 = "/quicbaas.v1.QuicBaaS/Seal"
-	QuicBaaS_SealRekey_FullMethodName            = "/quicbaas.v1.QuicBaaS/SealRekey"
 )
 
 // QuicBaaSClient is the client API for QuicBaaS service.
@@ -224,16 +219,6 @@ type QuicBaaSClient interface {
 	GetCacheConfig(ctx context.Context, in *GetCacheConfigRequest, opts ...grpc.CallOption) (*GetCacheConfigResponse, error)
 	// UpdateCacheConfig updates the cache configuration.
 	UpdateCacheConfig(ctx context.Context, in *UpdateCacheConfigRequest, opts ...grpc.CallOption) (*UpdateCacheConfigResponse, error)
-	// SealStatus returns the current seal status of the database.
-	SealStatus(ctx context.Context, in *SealStatusRequest, opts ...grpc.CallOption) (*SealStatusResponse, error)
-	// SealInit initializes the seal manager and generates key shares (bootstrap).
-	SealInit(ctx context.Context, in *SealInitRequest, opts ...grpc.CallOption) (*SealInitResponse, error)
-	// Unseal provides a key share to attempt unsealing the database.
-	Unseal(ctx context.Context, in *UnsealRequest, opts ...grpc.CallOption) (*UnsealResponse, error)
-	// Seal re-seals the database (requires unsealed state).
-	Seal(ctx context.Context, in *SealRequest, opts ...grpc.CallOption) (*SealResponse, error)
-	// SealRekey generates new key shares with a new threshold configuration.
-	SealRekey(ctx context.Context, in *SealRekeyRequest, opts ...grpc.CallOption) (*SealRekeyResponse, error)
 }
 
 type quicBaaSClient struct {
@@ -842,56 +827,6 @@ func (c *quicBaaSClient) UpdateCacheConfig(ctx context.Context, in *UpdateCacheC
 	return out, nil
 }
 
-func (c *quicBaaSClient) SealStatus(ctx context.Context, in *SealStatusRequest, opts ...grpc.CallOption) (*SealStatusResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SealStatusResponse)
-	err := c.cc.Invoke(ctx, QuicBaaS_SealStatus_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *quicBaaSClient) SealInit(ctx context.Context, in *SealInitRequest, opts ...grpc.CallOption) (*SealInitResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SealInitResponse)
-	err := c.cc.Invoke(ctx, QuicBaaS_SealInit_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *quicBaaSClient) Unseal(ctx context.Context, in *UnsealRequest, opts ...grpc.CallOption) (*UnsealResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(UnsealResponse)
-	err := c.cc.Invoke(ctx, QuicBaaS_Unseal_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *quicBaaSClient) Seal(ctx context.Context, in *SealRequest, opts ...grpc.CallOption) (*SealResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SealResponse)
-	err := c.cc.Invoke(ctx, QuicBaaS_Seal_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *quicBaaSClient) SealRekey(ctx context.Context, in *SealRekeyRequest, opts ...grpc.CallOption) (*SealRekeyResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(SealRekeyResponse)
-	err := c.cc.Invoke(ctx, QuicBaaS_SealRekey_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // QuicBaaSServer is the server API for QuicBaaS service.
 // All implementations should embed UnimplementedQuicBaaSServer
 // for forward compatibility.
@@ -1029,16 +964,6 @@ type QuicBaaSServer interface {
 	GetCacheConfig(context.Context, *GetCacheConfigRequest) (*GetCacheConfigResponse, error)
 	// UpdateCacheConfig updates the cache configuration.
 	UpdateCacheConfig(context.Context, *UpdateCacheConfigRequest) (*UpdateCacheConfigResponse, error)
-	// SealStatus returns the current seal status of the database.
-	SealStatus(context.Context, *SealStatusRequest) (*SealStatusResponse, error)
-	// SealInit initializes the seal manager and generates key shares (bootstrap).
-	SealInit(context.Context, *SealInitRequest) (*SealInitResponse, error)
-	// Unseal provides a key share to attempt unsealing the database.
-	Unseal(context.Context, *UnsealRequest) (*UnsealResponse, error)
-	// Seal re-seals the database (requires unsealed state).
-	Seal(context.Context, *SealRequest) (*SealResponse, error)
-	// SealRekey generates new key shares with a new threshold configuration.
-	SealRekey(context.Context, *SealRekeyRequest) (*SealRekeyResponse, error)
 }
 
 // UnimplementedQuicBaaSServer should be embedded to have
@@ -1212,21 +1137,6 @@ func (UnimplementedQuicBaaSServer) GetCacheConfig(context.Context, *GetCacheConf
 }
 func (UnimplementedQuicBaaSServer) UpdateCacheConfig(context.Context, *UpdateCacheConfigRequest) (*UpdateCacheConfigResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateCacheConfig not implemented")
-}
-func (UnimplementedQuicBaaSServer) SealStatus(context.Context, *SealStatusRequest) (*SealStatusResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method SealStatus not implemented")
-}
-func (UnimplementedQuicBaaSServer) SealInit(context.Context, *SealInitRequest) (*SealInitResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method SealInit not implemented")
-}
-func (UnimplementedQuicBaaSServer) Unseal(context.Context, *UnsealRequest) (*UnsealResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method Unseal not implemented")
-}
-func (UnimplementedQuicBaaSServer) Seal(context.Context, *SealRequest) (*SealResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method Seal not implemented")
-}
-func (UnimplementedQuicBaaSServer) SealRekey(context.Context, *SealRekeyRequest) (*SealRekeyResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method SealRekey not implemented")
 }
 func (UnimplementedQuicBaaSServer) testEmbeddedByValue() {}
 
@@ -2192,96 +2102,6 @@ func _QuicBaaS_UpdateCacheConfig_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
-func _QuicBaaS_SealStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SealStatusRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(QuicBaaSServer).SealStatus(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: QuicBaaS_SealStatus_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(QuicBaaSServer).SealStatus(ctx, req.(*SealStatusRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _QuicBaaS_SealInit_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SealInitRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(QuicBaaSServer).SealInit(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: QuicBaaS_SealInit_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(QuicBaaSServer).SealInit(ctx, req.(*SealInitRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _QuicBaaS_Unseal_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(UnsealRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(QuicBaaSServer).Unseal(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: QuicBaaS_Unseal_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(QuicBaaSServer).Unseal(ctx, req.(*UnsealRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _QuicBaaS_Seal_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SealRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(QuicBaaSServer).Seal(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: QuicBaaS_Seal_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(QuicBaaSServer).Seal(ctx, req.(*SealRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _QuicBaaS_SealRekey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SealRekeyRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(QuicBaaSServer).SealRekey(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: QuicBaaS_SealRekey_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(QuicBaaSServer).SealRekey(ctx, req.(*SealRekeyRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 // QuicBaaS_ServiceDesc is the grpc.ServiceDesc for QuicBaaS service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -2484,26 +2304,6 @@ var QuicBaaS_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateCacheConfig",
 			Handler:    _QuicBaaS_UpdateCacheConfig_Handler,
-		},
-		{
-			MethodName: "SealStatus",
-			Handler:    _QuicBaaS_SealStatus_Handler,
-		},
-		{
-			MethodName: "SealInit",
-			Handler:    _QuicBaaS_SealInit_Handler,
-		},
-		{
-			MethodName: "Unseal",
-			Handler:    _QuicBaaS_Unseal_Handler,
-		},
-		{
-			MethodName: "Seal",
-			Handler:    _QuicBaaS_Seal_Handler,
-		},
-		{
-			MethodName: "SealRekey",
-			Handler:    _QuicBaaS_SealRekey_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

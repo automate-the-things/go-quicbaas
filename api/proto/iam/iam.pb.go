@@ -14790,7 +14790,7 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\x19PROVIDER_TYPE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12PROVIDER_TYPE_OIDC\x10\x01\x12\x16\n" +
 	"\x12PROVIDER_TYPE_SAML\x10\x02\x12\x18\n" +
-	"\x14PROVIDER_TYPE_OAUTH2\x10\x032\x9d1\n" +
+	"\x14PROVIDER_TYPE_OAUTH2\x10\x032\xea1\n" +
 	"\n" +
 	"IAMService\x12a\n" +
 	"\fCreateTenant\x12$.quicbaas.iam.v1.CreateTenantRequest\x1a\x17.quicbaas.iam.v1.Tenant\"\x12\xc2\xf3\x18\x0etenants:create\x12Y\n" +
@@ -14802,9 +14802,9 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\n" +
 	"CreateUser\x12\".quicbaas.iam.v1.CreateUserRequest\x1a\x15.quicbaas.iam.v1.User\"\x10\xc2\xf3\x18\fusers:create\x12Q\n" +
 	"\aGetUser\x12\x1f.quicbaas.iam.v1.GetUserRequest\x1a\x15.quicbaas.iam.v1.User\"\x0e\xc2\xf3\x18\n" +
-	"users:read\x12[\n" +
+	"users:read\x12Y\n" +
 	"\n" +
-	"UpdateUser\x12\".quicbaas.iam.v1.UpdateUserRequest\x1a\x15.quicbaas.iam.v1.User\"\x12\xc2\xf3\x18\x0etenants:create\x12g\n" +
+	"UpdateUser\x12\".quicbaas.iam.v1.UpdateUserRequest\x1a\x15.quicbaas.iam.v1.User\"\x10\xc2\xf3\x18\fusers:update\x12g\n" +
 	"\n" +
 	"DeleteUser\x12\".quicbaas.iam.v1.DeleteUserRequest\x1a#.quicbaas.iam.v1.DeleteUserResponse\"\x10\xc2\xf3\x18\fusers:delete\x12b\n" +
 	"\tListUsers\x12!.quicbaas.iam.v1.ListUsersRequest\x1a\".quicbaas.iam.v1.ListUsersResponse\"\x0e\xc2\xf3\x18\n" +
@@ -14846,25 +14846,29 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\fListPolicies\x12$.quicbaas.iam.v1.ListPoliciesRequest\x1a%.quicbaas.iam.v1.ListPoliciesResponse\"\x10\xc2\xf3\x18\ftenants:read\x12u\n" +
 	"\x0eValidatePolicy\x12&.quicbaas.iam.v1.ValidatePolicyRequest\x1a'.quicbaas.iam.v1.ValidatePolicyResponse\"\x12\xc2\xf3\x18\x0etenants:create\x12i\n" +
 	"\n" +
-	"TestPolicy\x12\".quicbaas.iam.v1.TestPolicyRequest\x1a#.quicbaas.iam.v1.TestPolicyResponse\"\x12\xc2\xf3\x18\x0etenants:create\x12h\n" +
-	"\x15CreateAdminAssignment\x12-.quicbaas.iam.v1.CreateAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\x12b\n" +
-	"\x12GetAdminAssignment\x12*.quicbaas.iam.v1.GetAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\x12h\n" +
-	"\x15UpdateAdminAssignment\x12-.quicbaas.iam.v1.UpdateAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\x12v\n" +
-	"\x15DeleteAdminAssignment\x12-.quicbaas.iam.v1.DeleteAdminAssignmentRequest\x1a..quicbaas.iam.v1.DeleteAdminAssignmentResponse\x12j\n" +
-	"\x14ListAdminAssignments\x12,.quicbaas.iam.v1.ListAdminAssignmentsRequest\x1a$.quicbaas.iam.v1.AdminAssignmentList\x12s\n" +
+	"TestPolicy\x12\".quicbaas.iam.v1.TestPolicyRequest\x1a#.quicbaas.iam.v1.TestPolicyResponse\"\x12\xc2\xf3\x18\x0etenants:create\x12z\n" +
+	"\x15CreateAdminAssignment\x12-.quicbaas.iam.v1.CreateAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\"\x10\xc2\xf3\x18\froles:assign\x12r\n" +
+	"\x12GetAdminAssignment\x12*.quicbaas.iam.v1.GetAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\"\x0e\xc2\xf3\x18\n" +
+	"roles:read\x12z\n" +
+	"\x15UpdateAdminAssignment\x12-.quicbaas.iam.v1.UpdateAdminAssignmentRequest\x1a .quicbaas.iam.v1.AdminAssignment\"\x10\xc2\xf3\x18\froles:assign\x12\x8a\x01\n" +
+	"\x15DeleteAdminAssignment\x12-.quicbaas.iam.v1.DeleteAdminAssignmentRequest\x1a..quicbaas.iam.v1.DeleteAdminAssignmentResponse\"\x12\xc2\xf3\x18\x0eroles:unassign\x12z\n" +
+	"\x14ListAdminAssignments\x12,.quicbaas.iam.v1.ListAdminAssignmentsRequest\x1a$.quicbaas.iam.v1.AdminAssignmentList\"\x0e\xc2\xf3\x18\n" +
+	"roles:list\x12s\n" +
 	"\x14CheckAdminPermission\x12,.quicbaas.iam.v1.CheckAdminPermissionRequest\x1a-.quicbaas.iam.v1.CheckAdminPermissionResponse\x12y\n" +
 	"\x12StartImpersonation\x12*.quicbaas.iam.v1.StartImpersonationRequest\x1a%.quicbaas.iam.v1.ImpersonationSession\"\x10\xc2\xf3\x18\fusers:update\x12g\n" +
 	"\x10EndImpersonation\x12(.quicbaas.iam.v1.EndImpersonationRequest\x1a).quicbaas.iam.v1.EndImpersonationResponse\x12u\n" +
-	"\x17GetActiveImpersonations\x12/.quicbaas.iam.v1.GetActiveImpersonationsRequest\x1a).quicbaas.iam.v1.ImpersonationSessionList\x12b\n" +
-	"\fGrantConsent\x12$.quicbaas.iam.v1.GrantConsentRequest\x1a\x18.quicbaas.iam.v1.Consent\"\x12\xc2\xf3\x18\x0etenants:create\x12x\n" +
-	"\x0fWithdrawConsent\x12'.quicbaas.iam.v1.WithdrawConsentRequest\x1a(.quicbaas.iam.v1.WithdrawConsentResponse\"\x12\xc2\xf3\x18\x0etenants:create\x12\\\n" +
+	"\x17GetActiveImpersonations\x12/.quicbaas.iam.v1.GetActiveImpersonationsRequest\x1a).quicbaas.iam.v1.ImpersonationSessionList\x12`\n" +
+	"\fGrantConsent\x12$.quicbaas.iam.v1.GrantConsentRequest\x1a\x18.quicbaas.iam.v1.Consent\"\x10\xc2\xf3\x18\fusers:update\x12v\n" +
+	"\x0fWithdrawConsent\x12'.quicbaas.iam.v1.WithdrawConsentRequest\x1a(.quicbaas.iam.v1.WithdrawConsentResponse\"\x10\xc2\xf3\x18\fusers:update\x12Z\n" +
 	"\n" +
-	"GetConsent\x12\".quicbaas.iam.v1.GetConsentRequest\x1a\x18.quicbaas.iam.v1.Consent\"\x10\xc2\xf3\x18\ftenants:read\x12l\n" +
-	"\x10ListUserConsents\x12(.quicbaas.iam.v1.ListUserConsentsRequest\x1a\x1c.quicbaas.iam.v1.ConsentList\"\x10\xc2\xf3\x18\ftenants:read\x12Z\n" +
+	"GetConsent\x12\".quicbaas.iam.v1.GetConsentRequest\x1a\x18.quicbaas.iam.v1.Consent\"\x0e\xc2\xf3\x18\n" +
+	"users:read\x12j\n" +
+	"\x10ListUserConsents\x12(.quicbaas.iam.v1.ListUserConsentsRequest\x1a\x1c.quicbaas.iam.v1.ConsentList\"\x0e\xc2\xf3\x18\n" +
+	"users:read\x12Z\n" +
 	"\rRequestExport\x12%.quicbaas.iam.v1.RequestExportRequest\x1a\".quicbaas.iam.v1.DataExportRequest\x12^\n" +
 	"\x0fGetExportStatus\x12'.quicbaas.iam.v1.GetExportStatusRequest\x1a\".quicbaas.iam.v1.DataExportRequest\x12Y\n" +
-	"\x0eGenerateExport\x12&.quicbaas.iam.v1.GenerateExportRequest\x1a\x1f.quicbaas.iam.v1.UserDataExport\x12t\n" +
-	"\x0fRequestDeletion\x12'.quicbaas.iam.v1.RequestDeletionRequest\x1a$.quicbaas.iam.v1.DataDeletionRequest\"\x12\xc2\xf3\x18\x0etenants:create\x12a\n" +
+	"\x0eGenerateExport\x12&.quicbaas.iam.v1.GenerateExportRequest\x1a\x1f.quicbaas.iam.v1.UserDataExport\x12r\n" +
+	"\x0fRequestDeletion\x12'.quicbaas.iam.v1.RequestDeletionRequest\x1a$.quicbaas.iam.v1.DataDeletionRequest\"\x10\xc2\xf3\x18\fusers:delete\x12a\n" +
 	"\x0eCancelDeletion\x12&.quicbaas.iam.v1.CancelDeletionRequest\x1a'.quicbaas.iam.v1.CancelDeletionResponse\x12\\\n" +
 	"\x0fProcessDeletion\x12'.quicbaas.iam.v1.ProcessDeletionRequest\x1a .quicbaas.iam.v1.DeletionSummary\x12d\n" +
 	"\x11GetDeletionStatus\x12).quicbaas.iam.v1.GetDeletionStatusRequest\x1a$.quicbaas.iam.v1.DataDeletionRequest2\xae\x02\n" +
@@ -14887,7 +14891,7 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\aDisable\x12\".quicbaas.iam.v1.DisableMFARequest\x1a#.quicbaas.iam.v1.DisableMFAResponse\x12p\n" +
 	"\x13GenerateBackupCodes\x12+.quicbaas.iam.v1.GenerateBackupCodesRequest\x1a,.quicbaas.iam.v1.GenerateBackupCodesResponse\x12g\n" +
 	"\x10VerifyBackupCode\x12(.quicbaas.iam.v1.VerifyBackupCodeRequest\x1a).quicbaas.iam.v1.VerifyBackupCodeResponse\x12p\n" +
-	"\x13GetBackupCodeStatus\x12+.quicbaas.iam.v1.GetBackupCodeStatusRequest\x1a,.quicbaas.iam.v1.GetBackupCodeStatusResponse2\x88\t\n" +
+	"\x13GetBackupCodeStatus\x12+.quicbaas.iam.v1.GetBackupCodeStatusRequest\x1a,.quicbaas.iam.v1.GetBackupCodeStatusResponse2\x86\t\n" +
 	"\x11FederationService\x12o\n" +
 	"\x0eCreateProvider\x12&.quicbaas.iam.v1.CreateProviderRequest\x1a!.quicbaas.iam.v1.ExternalProvider\"\x12\xc2\xf3\x18\x0etenants:create\x12g\n" +
 	"\vGetProvider\x12#.quicbaas.iam.v1.GetProviderRequest\x1a!.quicbaas.iam.v1.ExternalProvider\"\x10\xc2\xf3\x18\ftenants:read\x12o\n" +
@@ -14897,8 +14901,9 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\x13BeginFederatedLogin\x12+.quicbaas.iam.v1.BeginFederatedLoginRequest\x1a,.quicbaas.iam.v1.BeginFederatedLoginResponse\x12|\n" +
 	"\x17HandleFederatedCallback\x12/.quicbaas.iam.v1.HandleFederatedCallbackRequest\x1a0.quicbaas.iam.v1.HandleFederatedCallbackResponse\x12l\n" +
 	"\vLinkAccount\x12#.quicbaas.iam.v1.LinkAccountRequest\x1a$.quicbaas.iam.v1.LinkAccountResponse\"\x12\xc2\xf3\x18\x0etenants:create\x12r\n" +
-	"\rUnlinkAccount\x12%.quicbaas.iam.v1.UnlinkAccountRequest\x1a&.quicbaas.iam.v1.UnlinkAccountResponse\"\x12\xc2\xf3\x18\x0etenants:delete\x12m\n" +
-	"\fGetUserLinks\x12$.quicbaas.iam.v1.GetUserLinksRequest\x1a%.quicbaas.iam.v1.GetUserLinksResponse\"\x10\xc2\xf3\x18\ftenants:read2\xce\x04\n" +
+	"\rUnlinkAccount\x12%.quicbaas.iam.v1.UnlinkAccountRequest\x1a&.quicbaas.iam.v1.UnlinkAccountResponse\"\x12\xc2\xf3\x18\x0etenants:delete\x12k\n" +
+	"\fGetUserLinks\x12$.quicbaas.iam.v1.GetUserLinksRequest\x1a%.quicbaas.iam.v1.GetUserLinksResponse\"\x0e\xc2\xf3\x18\n" +
+	"users:read2\xce\x04\n" +
 	"\x0eSessionService\x12k\n" +
 	"\fListSessions\x12$.quicbaas.iam.v1.ListSessionsRequest\x1a%.quicbaas.iam.v1.ListSessionsResponse\"\x0e\xc2\xf3\x18\n" +
 	"users:read\x12Z\n" +

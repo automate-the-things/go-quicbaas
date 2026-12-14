@@ -22,18 +22,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 
-	grpcclient "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
@@ -68,11 +63,6 @@ var ErrNotImplemented = errors.New("operation not implemented")
 // Endpoint Helpers
 // =============================================================================
 
-// getGRPCEndpoints returns all gRPC endpoints for testing.
-func getGRPCEndpoints() []string {
-	return helpers.GetClusterEndpoints()
-}
-
 // getRESTEndpoints returns all REST API endpoints for testing.
 func getRESTEndpoints() []string {
 	return helpers.GetRESTEndpoints()
@@ -85,24 +75,6 @@ func getRESTEndpoints() []string {
 // generateUniqueDEKPath generates a unique DEK path with a prefix.
 func generateUniqueDEKPath(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
-}
-
-// =============================================================================
-// Skip Helpers
-// =============================================================================
-
-// skipIfDEKUnavailable checks if the DEK service is available and skips the test if not.
-func skipIfDEKUnavailable(t *testing.T, client *grpcclient.Client, ctx context.Context) {
-	t.Helper()
-	req := &service.ListDEKsRequest{
-		Limit: 1,
-	}
-	_, err := client.KMSListDEKs(ctx, req)
-	if err != nil && (strings.Contains(err.Error(), "Unimplemented") ||
-		strings.Contains(err.Error(), "unknown service") ||
-		strings.Contains(err.Error(), "not available")) {
-		require.Fail(t, "DEK service must be enabled on the server", "got error: %v", err)
-	}
 }
 
 // =============================================================================
@@ -289,185 +261,6 @@ func (c *restProtocolClient) StartReencryption(ctx context.Context, req *service
 
 func (c *restProtocolClient) GetReencryptionProgress(ctx context.Context, req *service.GetReencryptionProgressRequest) (*service.GetReencryptionProgressResponse, error) {
 	return c.client.GetReencryptionProgress(ctx, req)
-}
-
-// =============================================================================
-// gRPC Protocol Client Implementation
-// =============================================================================
-
-// grpcProtocolClient implements dekProtocol using gRPC.
-type grpcProtocolClient struct {
-	client *grpcclient.Client
-	conn   *grpc.ClientConn
-}
-
-func (c *grpcProtocolClient) Name() string { return "gRPC" }
-
-func (c *grpcProtocolClient) Setup(t *testing.T, ctx context.Context) error {
-	endpoints := getGRPCEndpoints()
-	require.NotEmpty(t, endpoints, "gRPC endpoints must be available")
-
-	tlsCfg, err := helpers.IntegrationTLSConfig()
-	require.NoError(t, err, "load integration TLS config")
-	client, err := grpcclient.NewClient(endpoints[0], grpcclient.WithTLSConfig(tlsCfg),
-		grpcclient.WithDialOptions(grpc.WithPerRPCCredentials(helpers.TenantGRPCCredentials(t))))
-	require.NoError(t, err, "Must connect to gRPC at %s", endpoints[0])
-	c.client = client
-
-	// Check if DEK service is available
-	skipIfDEKUnavailable(t, client, ctx)
-
-	return nil
-}
-
-func (c *grpcProtocolClient) Teardown(t *testing.T) error {
-	if c.client != nil {
-		c.client.Close()
-	}
-	return nil
-}
-
-func (c *grpcProtocolClient) CreateDEK(ctx context.Context, req *service.CreateDEKRequest) (*service.CreateDEKResponse, error) {
-	return c.client.KMSCreateDEK(ctx, req)
-}
-
-func (c *grpcProtocolClient) GetDEK(ctx context.Context, req *service.GetDEKRequest) (*service.GetDEKResponse, error) {
-	return c.client.KMSGetDEK(ctx, req)
-}
-
-func (c *grpcProtocolClient) ListDEKs(ctx context.Context, req *service.ListDEKsRequest) (*service.ListDEKsResponse, error) {
-	return c.client.KMSListDEKs(ctx, req)
-}
-
-func (c *grpcProtocolClient) RotateDEK(ctx context.Context, req *service.RotateDEKRequest) (*service.RotateDEKResponse, error) {
-	return c.client.KMSRotateDEK(ctx, req)
-}
-
-func (c *grpcProtocolClient) DeleteDEK(ctx context.Context, req *service.DeleteDEKRequest) (*service.DeleteDEKResponse, error) {
-	return c.client.KMSDeleteDEK(ctx, req)
-}
-
-func (c *grpcProtocolClient) GetDEKStatus(ctx context.Context, req *service.GetDEKStatusRequest) (*service.GetDEKStatusResponse, error) {
-	return c.client.KMSGetDEKStatus(ctx, req)
-}
-
-func (c *grpcProtocolClient) SetDefaultDEK(ctx context.Context, req *service.SetDefaultDEKRequest) (*service.SetDefaultDEKResponse, error) {
-	return c.client.KMSSetDefaultDEK(ctx, req)
-}
-
-func (c *grpcProtocolClient) SetDEKSafety(ctx context.Context, req *service.SetDEKSafetyRequest) (*service.SetDEKSafetyResponse, error) {
-	return c.client.KMSSetDEKSafety(ctx, req)
-}
-
-func (c *grpcProtocolClient) ClearDEKSafety(ctx context.Context, req *service.ClearDEKSafetyRequest) (*service.ClearDEKSafetyResponse, error) {
-	return c.client.KMSClearDEKSafety(ctx, req)
-}
-
-func (c *grpcProtocolClient) StartReencryption(ctx context.Context, req *service.StartReencryptionRequest) (*service.StartReencryptionResponse, error) {
-	return c.client.KMSStartReencryption(ctx, req)
-}
-
-func (c *grpcProtocolClient) GetReencryptionProgress(ctx context.Context, req *service.GetReencryptionProgressRequest) (*service.GetReencryptionProgressResponse, error) {
-	return c.client.KMSGetReencryptionProgress(ctx, req)
-}
-
-// unixSocketProtocolClient implements dekProtocol using Unix domain sockets.
-type unixSocketProtocolClient struct {
-	client *grpcclient.Client
-	conn   *grpc.ClientConn
-}
-
-func (c *unixSocketProtocolClient) Name() string { return "UnixSocket" }
-
-func (c *unixSocketProtocolClient) Setup(t *testing.T, ctx context.Context) error {
-	socketPath := os.Getenv("QUICBAAS_NODE1_UNIX")
-	if socketPath == "" {
-		socketPath = "/var/run/quicbaas/node1.sock"
-	}
-
-	// Check if socket exists
-	_, err := net.Dial("unix", socketPath)
-	require.NoError(t, err, "Unix socket must be available at %s", socketPath)
-
-	tlsCfg, err := helpers.IntegrationTLSConfig()
-	require.NoError(t, err, "load integration TLS config")
-	tlsCfg.ServerName = "localhost"
-
-	// Create gRPC connection over unix socket
-	conn, err := grpc.DialContext(ctx,
-		"unix://"+socketPath,
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
-		grpc.WithDefaultCallOptions(grpc.WaitForReady(true)),
-	)
-	require.NoError(t, err, "Must connect to unix socket at %s", socketPath)
-	c.conn = conn
-
-	client, err := grpcclient.NewClient("unix://"+socketPath, grpcclient.WithTLSConfig(tlsCfg),
-		grpcclient.WithDialOptions(grpc.WithPerRPCCredentials(helpers.TenantGRPCCredentials(t))))
-	if err != nil {
-		conn.Close()
-	}
-	require.NoError(t, err, "Must create gRPC client over unix socket")
-	c.client = client
-
-	// Check if DEK service is available
-	skipIfDEKUnavailable(t, client, ctx)
-
-	return nil
-}
-
-func (c *unixSocketProtocolClient) Teardown(t *testing.T) error {
-	if c.client != nil {
-		c.client.Close()
-	}
-	if c.conn != nil {
-		c.conn.Close()
-	}
-	return nil
-}
-
-func (c *unixSocketProtocolClient) CreateDEK(ctx context.Context, req *service.CreateDEKRequest) (*service.CreateDEKResponse, error) {
-	return c.client.KMSCreateDEK(ctx, req)
-}
-
-func (c *unixSocketProtocolClient) GetDEK(ctx context.Context, req *service.GetDEKRequest) (*service.GetDEKResponse, error) {
-	return c.client.KMSGetDEK(ctx, req)
-}
-
-func (c *unixSocketProtocolClient) ListDEKs(ctx context.Context, req *service.ListDEKsRequest) (*service.ListDEKsResponse, error) {
-	return c.client.KMSListDEKs(ctx, req)
-}
-
-func (c *unixSocketProtocolClient) RotateDEK(ctx context.Context, req *service.RotateDEKRequest) (*service.RotateDEKResponse, error) {
-	return c.client.KMSRotateDEK(ctx, req)
-}
-
-func (c *unixSocketProtocolClient) DeleteDEK(ctx context.Context, req *service.DeleteDEKRequest) (*service.DeleteDEKResponse, error) {
-	return c.client.KMSDeleteDEK(ctx, req)
-}
-
-func (c *unixSocketProtocolClient) GetDEKStatus(ctx context.Context, req *service.GetDEKStatusRequest) (*service.GetDEKStatusResponse, error) {
-	return c.client.KMSGetDEKStatus(ctx, req)
-}
-
-func (c *unixSocketProtocolClient) SetDefaultDEK(ctx context.Context, req *service.SetDefaultDEKRequest) (*service.SetDefaultDEKResponse, error) {
-	return c.client.KMSSetDefaultDEK(ctx, req)
-}
-
-func (c *unixSocketProtocolClient) SetDEKSafety(ctx context.Context, req *service.SetDEKSafetyRequest) (*service.SetDEKSafetyResponse, error) {
-	return c.client.KMSSetDEKSafety(ctx, req)
-}
-
-func (c *unixSocketProtocolClient) ClearDEKSafety(ctx context.Context, req *service.ClearDEKSafetyRequest) (*service.ClearDEKSafetyResponse, error) {
-	return c.client.KMSClearDEKSafety(ctx, req)
-}
-
-func (c *unixSocketProtocolClient) StartReencryption(ctx context.Context, req *service.StartReencryptionRequest) (*service.StartReencryptionResponse, error) {
-	return c.client.KMSStartReencryption(ctx, req)
-}
-
-func (c *unixSocketProtocolClient) GetReencryptionProgress(ctx context.Context, req *service.GetReencryptionProgressRequest) (*service.GetReencryptionProgressResponse, error) {
-	return c.client.KMSGetReencryptionProgress(ctx, req)
 }
 
 // =============================================================================
@@ -929,18 +722,6 @@ func cleanupDEK(t *testing.T, protocol dekProtocol, ctx context.Context, path st
 	}
 
 	_, _ = protocol.DeleteDEK(ctx, req)
-}
-
-// cleanupDEKByClient attempts to delete a test DEK using gRPC client directly.
-func cleanupDEKByClient(t *testing.T, client *grpcclient.Client, ctx context.Context, path string) {
-	t.Helper()
-
-	req := &service.DeleteDEKRequest{
-		Path:  path,
-		Force: true,
-	}
-
-	_, _ = client.KMSDeleteDEK(ctx, req)
 }
 
 // =============================================================================
