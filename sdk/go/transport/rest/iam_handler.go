@@ -22,6 +22,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -1259,6 +1260,15 @@ func (h *iamRESTHandler) handleGDPRRequest(ctx context.Context, method string, r
 				}
 			}
 		}
+		// The typed SDK sends RetainCategories as retain_categories; the
+		// server handler reads preserve_categories. An explicit
+		// preserve_categories wins.
+		if _, hasPreserve := body["preserve_categories"]; !hasPreserve {
+			if retain, ok := body["retain_categories"]; ok {
+				body["preserve_categories"] = retain
+			}
+		}
+		delete(body, "retain_categories")
 		return h.doRequest(ctx, http.MethodPost, basePath+"/deletion", body)
 
 	case "CancelDeletion":
@@ -1327,6 +1337,12 @@ func (h *iamRESTHandler) handleFederationRequest(ctx context.Context, method str
 		if providerID == "" {
 			return nil, errors.NewInvalidInput("iamRESTHandler.handleFederationRequest", "provider_id is required")
 		}
+		if typedProviderUpdateNamesEmailDomains(req) {
+			return nil, errProviderUpdateEmailDomains()
+		}
+		if _, ok := reqMap["allowed_email_domains"]; ok {
+			return nil, errProviderUpdateEmailDomains()
+		}
 		// Server expects UpdateProviderOptions fields directly, not wrapped
 		updateBody := getMap(reqMap, "update")
 		if updateBody == nil {
@@ -1341,7 +1357,10 @@ func (h *iamRESTHandler) handleFederationRequest(ctx context.Context, method str
 				}
 			}
 		}
-		updateBody = mapProviderUpdateRequest(updateBody)
+		updateBody, err := mapProviderUpdateRequest(updateBody)
+		if err != nil {
+			return nil, err
+		}
 		return h.doRequest(ctx, http.MethodPut, basePath+"/"+providerID, updateBody)
 
 	case "DeleteProvider":
@@ -1835,9 +1854,12 @@ func mapProviderCreateRequest(req map[string]interface{}) map[string]interface{}
 
 // mapProviderUpdateRequest maps SDK UpdateProviderOptions fields to the
 // server's UpdateProviderOptions format.
-func mapProviderUpdateRequest(req map[string]interface{}) map[string]interface{} {
+func mapProviderUpdateRequest(req map[string]interface{}) (map[string]interface{}, error) {
 	if req == nil {
-		return nil
+		return nil, nil
+	}
+	if _, ok := req["allowed_email_domains"]; ok {
+		return nil, errProviderUpdateEmailDomains()
 	}
 	body := make(map[string]interface{})
 
@@ -1852,7 +1874,36 @@ func mapProviderUpdateRequest(req map[string]interface{}) map[string]interface{}
 		}
 	}
 
-	return body
+	return body, nil
+}
+
+// errProviderUpdateEmailDomains refuses a provider update naming
+// allowed_email_domains: the REST provider endpoint cannot apply it.
+func errProviderUpdateEmailDomains() error {
+	return errors.NewInvalidInput("iamRESTHandler.handleFederationRequest",
+		"allowed_email_domains cannot be updated through the REST provider endpoint")
+}
+
+// typedProviderUpdateNamesEmailDomains reports whether a typed update request
+// carries an allowed_email_domains list; an empty non-nil list is dropped by
+// toMap, so it is checked on the typed value. The request type answers
+// through its NamesAllowedEmailDomains method (cli.UpdateProviderOptions has
+// one), so this transport takes no dependency on the server's packages.
+func typedProviderUpdateNamesEmailDomains(req interface{}) bool {
+	type namesEmailDomains interface{ NamesAllowedEmailDomains() bool }
+	if r, ok := req.(namesEmailDomains); ok {
+		return r.NamesAllowedEmailDomains()
+	}
+	// A request passed by value is addressed so its pointer method answers.
+	v := reflect.ValueOf(req)
+	if v.IsValid() && v.Kind() == reflect.Struct {
+		p := reflect.New(v.Type())
+		p.Elem().Set(v)
+		if r, ok := p.Interface().(namesEmailDomains); ok {
+			return r.NamesAllowedEmailDomains()
+		}
+	}
+	return false
 }
 
 // toMap converts a request to a map[string]interface{}.

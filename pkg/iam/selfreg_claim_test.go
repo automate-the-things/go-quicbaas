@@ -191,7 +191,7 @@ type casLessKVStore struct {
 // PutIfAbsent forwards to the wrapped store, so the tenant record can be
 // created; only the compare-and-swap stays hidden.
 func (s casLessKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	creator, ok := s.KVStore.(tenantRecordCreator)
+	creator, ok := s.KVStore.(tenantCreator)
 	if !ok {
 		return false, errTenantCreateUnsupported
 	}
