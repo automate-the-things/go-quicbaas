@@ -673,6 +673,11 @@ type githubGraphQLFake struct {
 	autoMerge   bool
 	queued      bool
 
+	// autoMergeBy and autoMergeMethod are who enabled the auto-merge and by
+	// which method; empty is the factory's identity and SQUASH.
+	autoMergeBy     string
+	autoMergeMethod string
+
 	// failMutations answers every mutation with a GraphQL error.
 	failMutations bool
 	// failReads answers every read with a GraphQL error.
@@ -687,12 +692,14 @@ type githubGraphQLFake struct {
 }
 
 // githubClassicGuard is a classic protection rule that requires one
-// approval and dismisses stale reviews.
+// approval, dismisses stale reviews, binds administrators and grants no
+// bypass.
 func githubClassicGuard() map[string]any {
 	return map[string]any{
 		"branchProtectionRule": map[string]any{
 			"requiresApprovingReviews": true, "requiredApprovingReviewCount": 1,
 			"dismissesStaleReviews": true, "requireLastPushApproval": false,
+			"isAdminEnforced": true, "bypassPullRequestAllowances": map[string]any{"totalCount": 0},
 		},
 		"rules": map[string]any{"nodes": []any{}},
 	}
@@ -763,14 +770,28 @@ func (f *githubGraphQLFake) serve(t *testing.T, stub *forgeStub) http.HandlerFun
 			pull["baseRef"] = f.baseRef
 		}
 		if f.autoMerge {
-			pull["autoMergeRequest"] = map[string]any{"enabledAt": "2026-12-09T00:00:00Z"}
+			by, method := githubFactoryLogin, "SQUASH"
+			if f.autoMergeBy != "" {
+				by = f.autoMergeBy
+			}
+			if f.autoMergeMethod != "" {
+				method = f.autoMergeMethod
+			}
+			pull["autoMergeRequest"] = map[string]any{"enabledAt": "2026-12-09T00:00:00Z", "mergeMethod": method, "enabledBy": map[string]any{"login": by}}
 		}
 		if f.queued {
 			pull["mergeQueueEntry"] = map[string]any{"id": "MQE_1"}
 		}
-		forgeJSON(http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": pull}}})(w, r)
+		forgeJSON(http.StatusOK, map[string]any{"data": map[string]any{
+			"viewer":     map[string]any{"login": githubFactoryLogin + "[bot]"},
+			"repository": map[string]any{"pullRequest": pull},
+		}})(w, r)
 	}
 }
+
+// githubFactoryLogin is the bot login the fake's token acts as; GraphQL
+// reports it with "[bot]" as the viewer and without it as an actor.
+const githubFactoryLogin = "factory-app"
 
 // githubMutations returns the GraphQL requests that were mutations naming
 // the given field.
@@ -1013,25 +1034,35 @@ func TestGitHubDisarmMerge_Idempotent(t *testing.T) {
 // armed on a base whose protection, classic or ruleset, does not require an
 // approval that a push withdraws, and that a ruleset that does is enough.
 func TestGitHubArmMerge_RefusesABaseThatKeepsStaleApprovals(t *testing.T) {
-	classic := func(requires bool, count int, dismiss, lastPush bool) map[string]any {
+	classicWith := func(requires bool, count int, dismiss, lastPush, adminEnforced bool, bypass int) map[string]any {
 		return map[string]any{
 			"branchProtectionRule": map[string]any{
 				"requiresApprovingReviews": requires, "requiredApprovingReviewCount": count,
 				"dismissesStaleReviews": dismiss, "requireLastPushApproval": lastPush,
+				"isAdminEnforced": adminEnforced, "bypassPullRequestAllowances": map[string]any{"totalCount": bypass},
 			},
 			"rules": map[string]any{"nodes": []any{}},
 		}
 	}
-	ruleset := func(count int, dismiss, lastPush bool) map[string]any {
+	classic := func(requires bool, count int, dismiss, lastPush bool) map[string]any {
+		return classicWith(requires, count, dismiss, lastPush, true, 0)
+	}
+	rulesetWith := func(count int, dismiss, lastPush bool, set any) map[string]any {
 		return map[string]any{
 			"branchProtectionRule": nil,
 			"rules": map[string]any{"nodes": []any{
 				map[string]any{"type": "REQUIRED_SIGNATURES", "parameters": nil},
 				map[string]any{"type": "PULL_REQUEST", "parameters": map[string]any{
 					"requiredApprovingReviewCount": count, "dismissStaleReviewsOnPush": dismiss, "requireLastPushApproval": lastPush,
-				}},
+				}, "repositoryRuleset": set},
 			}},
 		}
+	}
+	enforced := func(enforcement string, bypass int) map[string]any {
+		return map[string]any{"enforcement": enforcement, "bypassActors": map[string]any{"totalCount": bypass}}
+	}
+	ruleset := func(count int, dismiss, lastPush bool) map[string]any {
+		return rulesetWith(count, dismiss, lastPush, enforced("ACTIVE", 0))
 	}
 	cases := map[string]struct {
 		baseRef map[string]any
@@ -1046,6 +1077,14 @@ func TestGitHubArmMerge_RefusesABaseThatKeepsStaleApprovals(t *testing.T) {
 		"ruleset requires no approval":        {ruleset(0, true, true), false},
 		"ruleset dismisses stale approvals":   {ruleset(2, true, false), true},
 		"ruleset requires last push approval": {ruleset(1, false, true), true},
+		// A rule someone may bypass guards nothing: the factory's own
+		// identity could be among them.
+		"classic rule not enforced on admins": {classicWith(true, 1, true, false, false, 0), false},
+		"classic rule grants a bypass":        {classicWith(true, 1, true, false, true, 1), false},
+		"ruleset only evaluated":              {rulesetWith(1, true, false, enforced("EVALUATE", 0)), false},
+		"ruleset disabled":                    {rulesetWith(1, true, false, enforced("DISABLED", 0)), false},
+		"ruleset lists a bypass actor":        {rulesetWith(1, true, false, enforced("ACTIVE", 1)), false},
+		"ruleset not reported":                {rulesetWith(1, true, false, nil), false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1078,6 +1117,43 @@ func TestGitHubArmMerge_AlreadyArmedIsNil(t *testing.T) {
 	}
 	if n := len(githubMutations(t, stub, "")); n != 0 {
 		t.Errorf("mutations = %d, want none", n)
+	}
+}
+
+// TestGitHubArmMerge_AnotherActorsAutoMergeIsNotArmed proves an auto-merge
+// someone else enabled, or one enabled by another method, is neither
+// counted as this arming nor taken over: ArmMerge refuses and sends no
+// mutation.
+func TestGitHubArmMerge_AnotherActorsAutoMergeIsNotArmed(t *testing.T) {
+	for name, fake := range map[string]*githubGraphQLFake{
+		"enabled by a person":       {state: "OPEN", head: githubHeadSHA, autoMerge: true, autoMergeBy: "octocat"},
+		"enabled by another method": {state: "OPEN", head: githubHeadSHA, autoMerge: true, autoMergeMethod: "MERGE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			backend, stub := newGitHubArmStub(t, fake)
+			err := backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA)
+			if !errors.Is(err, ErrForgeUnsupported) {
+				t.Fatalf("ArmMerge: %v, want ErrForgeUnsupported", err)
+			}
+			if n := len(githubMutations(t, stub, "")); n != 0 {
+				t.Errorf("mutations = %d, want none", n)
+			}
+		})
+	}
+}
+
+// TestGitHubGraphQL_UnknownOperationIsRefused proves a GraphQL request under
+// a name with no write policy of its own is refused before it is sent,
+// never sent under the replayable read policy.
+func TestGitHubGraphQL_UnknownOperationIsRefused(t *testing.T) {
+	backend, stub := newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA})
+	err := backend.githubGraphQL(context.Background(), "MergeBranch", githubDequeueMutation, map[string]any{}, nil)
+	var invalid *InvalidInputError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("err = %v, want InvalidInputError", err)
+	}
+	if n := len(stub.requests(githubGraphQLKey)); n != 0 {
+		t.Errorf("requests = %d, want none sent", n)
 	}
 }
 

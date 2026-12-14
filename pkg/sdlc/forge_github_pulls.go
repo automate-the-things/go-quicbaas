@@ -574,17 +574,22 @@ func (g *GitHubBackend) githubGraphQL(ctx context.Context, operation, query stri
 	}
 	endpoint := githubGraphQLEndpoint(g.baseURL)
 	payload := map[string]any{"query": query, "variables": vars}
-	// A mutation keys its own write policy by its verb's name; anything else
-	// is a read, which replays. Each request names its operation literally so
-	// the write-policy table can be checked against every request.
+	// A mutation keys its own write policy by its verb's name, and a read by
+	// github.GraphQLRead, which replays. Each request names its operation
+	// literally so the write-policy table can be checked against every
+	// request. Any other name is refused before anything is sent: a new
+	// mutation must add its own case and policy, never fall back to the
+	// replayable read policy.
 	var req forgeRequest
 	switch operation {
 	case "ArmMerge":
 		req = forgeRequest{method: http.MethodPost, path: "/graphql", endpoint: endpoint, body: payload, out: &answer, operation: "ArmMerge"}
 	case "DisarmMerge":
 		req = forgeRequest{method: http.MethodPost, path: "/graphql", endpoint: endpoint, body: payload, out: &answer, operation: "DisarmMerge"}
-	default:
+	case "github.GraphQLRead":
 		req = forgeRequest{method: http.MethodPost, path: "/graphql", endpoint: endpoint, body: payload, out: &answer, operation: "github.GraphQLRead"}
+	default:
+		return &InvalidInputError{Field: "operation", Message: "GraphQL operation " + strconv.Quote(operation) + " has no write policy"}
 	}
 	if err := g.do(ctx, req); err != nil {
 		return err
@@ -615,17 +620,29 @@ type githubArmPull struct {
 	HeadRefOid       string `json:"headRefOid"`
 	BaseRefName      string `json:"baseRefName"`
 	AutoMergeRequest *struct {
-		EnabledAt string `json:"enabledAt"`
+		EnabledAt   string `json:"enabledAt"`
+		MergeMethod string `json:"mergeMethod"`
+		EnabledBy   *struct {
+			Login string `json:"login"`
+		} `json:"enabledBy"`
 	} `json:"autoMergeRequest"`
 	MergeQueueEntry *struct {
 		ID string `json:"id"`
 	} `json:"mergeQueueEntry"`
+
+	// viewer is the login of the identity the token acts as, read beside
+	// the pull request.
+	viewer  string
 	BaseRef *struct {
 		BranchProtectionRule *struct {
 			RequiresApprovingReviews     bool `json:"requiresApprovingReviews"`
 			RequiredApprovingReviewCount int  `json:"requiredApprovingReviewCount"`
 			DismissesStaleReviews        bool `json:"dismissesStaleReviews"`
 			RequireLastPushApproval      bool `json:"requireLastPushApproval"`
+			IsAdminEnforced              bool `json:"isAdminEnforced"`
+			BypassPullRequestAllowances  *struct {
+				TotalCount int `json:"totalCount"`
+			} `json:"bypassPullRequestAllowances"`
 		} `json:"branchProtectionRule"`
 		Rules *struct {
 			Nodes []struct {
@@ -635,6 +652,12 @@ type githubArmPull struct {
 					DismissStaleReviewsOnPush    bool `json:"dismissStaleReviewsOnPush"`
 					RequireLastPushApproval      bool `json:"requireLastPushApproval"`
 				} `json:"parameters"`
+				RepositoryRuleset *struct {
+					Enforcement  string `json:"enforcement"`
+					BypassActors *struct {
+						TotalCount int `json:"totalCount"`
+					} `json:"bypassActors"`
+				} `json:"repositoryRuleset"`
 			} `json:"nodes"`
 		} `json:"rules"`
 	} `json:"baseRef"`
@@ -645,12 +668,20 @@ type githubArmPull struct {
 // commit is pushed: by dismissing stale reviews or by requiring approval of
 // the latest push. Only then does an armed auto-merge wait for a review of
 // whatever head it would land.
+//
+// A rule nobody may bypass is the only guard. A classic rule counts only
+// when it is enforced on administrators and grants no pull-request bypass
+// allowance; a ruleset rule only when its ruleset is actively enforced (not
+// evaluate-only or disabled) and lists no bypass actor. Any actor who may
+// bypass the rule, the factory's own identity included, could land a head
+// nobody reviewed, so the base then counts as unguarded.
 func (p *githubArmPull) withdrawsStaleApproval() bool {
 	if p.BaseRef == nil {
 		return false
 	}
 	if r := p.BaseRef.BranchProtectionRule; r != nil && r.RequiresApprovingReviews && r.RequiredApprovingReviewCount > 0 &&
-		(r.DismissesStaleReviews || r.RequireLastPushApproval) {
+		(r.DismissesStaleReviews || r.RequireLastPushApproval) &&
+		r.IsAdminEnforced && r.BypassPullRequestAllowances != nil && r.BypassPullRequestAllowances.TotalCount == 0 {
 		return true
 	}
 	if p.BaseRef.Rules == nil {
@@ -658,6 +689,10 @@ func (p *githubArmPull) withdrawsStaleApproval() bool {
 	}
 	for _, rule := range p.BaseRef.Rules.Nodes {
 		if rule.Type != "PULL_REQUEST" || rule.Parameters == nil {
+			continue
+		}
+		set := rule.RepositoryRuleset
+		if set == nil || set.Enforcement != "ACTIVE" || set.BypassActors == nil || set.BypassActors.TotalCount != 0 {
 			continue
 		}
 		if rule.Parameters.RequiredApprovingReviewCount > 0 &&
@@ -668,15 +703,29 @@ func (p *githubArmPull) withdrawsStaleApproval() bool {
 	return false
 }
 
+// armedBy reports whether the pull request's auto-merge was enabled by the
+// given login with the given GraphQL merge method. GraphQL names a GitHub
+// App's bot user without the "[bot]" suffix in one place and with it in
+// another, so the suffix is not compared.
+func (p *githubArmPull) armedBy(login, method string) bool {
+	a := p.AutoMergeRequest
+	if a == nil || a.EnabledBy == nil || login == "" || a.MergeMethod != method {
+		return false
+	}
+	trim := func(s string) string { return strings.TrimSuffix(strings.ToLower(s), "[bot]") }
+	return trim(a.EnabledBy.Login) == trim(login)
+}
+
 const githubArmPullQuery = `query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       id state headRefOid baseRefName
-      autoMergeRequest { enabledAt }
+      autoMergeRequest { enabledAt mergeMethod enabledBy { login } }
       mergeQueueEntry { id }
       baseRef {
-        branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount dismissesStaleReviews requireLastPushApproval }
-        rules(first: 100) { nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount dismissStaleReviewsOnPush requireLastPushApproval } } } }
+        branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount dismissesStaleReviews requireLastPushApproval isAdminEnforced bypassPullRequestAllowances(first: 1) { totalCount } }
+        rules(first: 100) { nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount dismissStaleReviewsOnPush requireLastPushApproval } } repositoryRuleset { enforcement bypassActors(first: 1) { totalCount } } } }
       }
     }
   }
@@ -708,6 +757,9 @@ const githubDisableAutoMergeMutation = `mutation($input: DisablePullRequestAutoM
 // not report, or reports as a NOT_FOUND error, is NotFoundError.
 func (g *GitHubBackend) armPull(ctx context.Context, repo RepoRef, number int) (*githubArmPull, error) {
 	var data struct {
+		Viewer *struct {
+			Login string `json:"login"`
+		} `json:"viewer"`
 		Repository *struct {
 			PullRequest *githubArmPull `json:"pullRequest"`
 		} `json:"repository"`
@@ -723,7 +775,11 @@ func (g *GitHubBackend) armPull(ctx context.Context, repo RepoRef, number int) (
 	if data.Repository == nil || data.Repository.PullRequest == nil || data.Repository.PullRequest.ID == "" {
 		return nil, &NotFoundError{Entity: "pull request", ID: repo.String() + "#" + strconv.Itoa(number)}
 	}
-	return data.Repository.PullRequest, nil
+	pull := data.Repository.PullRequest
+	if data.Viewer != nil {
+		pull.viewer = data.Viewer.Login
+	}
+	return pull, nil
 }
 
 // ArmMerge enqueues the pull request where its base has a merge queue and
@@ -792,8 +848,19 @@ func (g *GitHubBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, 
 		input = map[string]any{"pullRequestId": pull.ID, "expectedHeadOid": expectedHead}
 	} else {
 		if pull.AutoMergeRequest != nil {
-			// Already armed on this head: GitHub refuses a second enable.
-			return nil
+			// GitHub refuses a second enable. An auto-merge this identity
+			// enabled by this method was pinned to the head it then had;
+			// the head is still the reviewed one and the base withdraws a
+			// stale approval, so it is this arming. One someone else
+			// enabled, or by another method, is theirs: it is not taken
+			// over, disabled or counted as armed.
+			if pull.armedBy(pull.viewer, graphMethod) {
+				return nil
+			}
+			return &ForgeUnsupportedError{
+				Type:       ForgeGitHub,
+				Capability: "arming " + subject + ", whose auto-merge another actor or merge method already holds",
+			}
 		}
 		mutation = githubEnableAutoMergeMutation
 		input = map[string]any{"pullRequestId": pull.ID, "expectedHeadOid": expectedHead, "mergeMethod": graphMethod}
