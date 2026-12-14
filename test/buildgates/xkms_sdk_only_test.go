@@ -89,10 +89,6 @@ var goXKMSPkgWaivers = map[string][]string{
 		"sdk/go/xkms/signer_store.go",
 		"sdk/go/xkms/signer_store_reexport_test.go",
 	},
-	"ssh/scope": {
-		"pkg/sshstore/migrate.go",
-		"pkg/sshstore/migrate_test.go",
-	},
 	"ssh/session": {
 		"sdk/go/client/ssh/client.go",
 		"sdk/go/client/ssh/client_dial_lifecycle_test.go",
@@ -120,7 +116,6 @@ var goXKMSPkgWaivers = map[string][]string{
 		"pkg/iam/webauthn_add_credential_test.go",
 		"pkg/iam/webauthn_credential_cascade_test.go",
 		"pkg/iam/webauthn_credentials.go",
-		"pkg/iam/webauthn_credentials_test.go",
 		"pkg/iam/webauthn_factor_writethrough.go",
 		"pkg/iam/webauthn_factor_writethrough_test.go",
 		"pkg/iam/webauthn_login_key_provenance_test.go",

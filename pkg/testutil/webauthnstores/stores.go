@@ -18,21 +18,34 @@
 package webauthnstores
 
 import (
+	"context"
 	"sync"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
+
+// UserStore is go-xkms's WebAuthn user store, spelled with go-xkms/sdk/go's
+// types (docs/00 L3): the SDK at the pinned tag re-exports the user and the
+// adapter that builds the store, not the interface itself. Its method set is
+// UserStore's, so a value of either type assigns to the other.
+type UserStore interface {
+	GetByID(ctx context.Context, userID []byte) (xkmssdk.WebAuthnUser, error)
+	GetByEmail(ctx context.Context, email string) (xkmssdk.WebAuthnUser, error)
+	GetByUsername(ctx context.Context, username string) (xkmssdk.WebAuthnUser, error)
+	Create(ctx context.Context, email, displayName string) (xkmssdk.WebAuthnUser, error)
+	Save(ctx context.Context, user xkmssdk.WebAuthnUser) error
+	Delete(ctx context.Context, userID []byte) error
+}
 
 // SystemTenant is the tenant NewStores scopes its adapter to.
 const SystemTenant = "system"
 
 // Stores is one adapter pair and the in-memory user client under it.
 type Stores struct {
-	Users       webauthn.UserStore
-	Credentials webauthn.CredentialStore
+	Users       UserStore
+	Credentials xkmssdk.WebAuthnCredentialStore
 
 	// UserClient is the qrdb user client the adapter reads and writes, for
 	// tests that edit a user record the way the identity store does.
@@ -53,7 +66,7 @@ func NewTenantStores(t testing.TB, tenantID string) *Stores {
 		t.Fatalf("webauthnstores: memory DAO factory: %v", err)
 	}
 	client := NewUserClient()
-	users, creds, err := webauthn.NewQRDBUserStoreAdapter(webauthn.QRDBUserStoreOptions{
+	users, creds, err := xkmssdk.NewWebAuthnQRDBUserStoreAdapter(xkmssdk.WebAuthnQRDBUserStoreOptions{
 		Users:      client,
 		DAOFactory: factory,
 		TenantID:   tenantID,
@@ -73,11 +86,11 @@ type storesBacking struct {
 
 var (
 	backingMu sync.Mutex
-	backings  = map[webauthn.UserStore]storesBacking{}
+	backings  = map[UserStore]storesBacking{}
 )
 
 // registerStores records which UserClient backs users until the test ends.
-func registerStores(t testing.TB, users webauthn.UserStore, client *UserClient, tenantID string) {
+func registerStores(t testing.TB, users UserStore, client *UserClient, tenantID string) {
 	backingMu.Lock()
 	backings[users] = storesBacking{client: client, tenantID: tenantID}
 	backingMu.Unlock()
@@ -91,7 +104,7 @@ func registerStores(t testing.TB, users webauthn.UserStore, client *UserClient, 
 // SeedAccount creates the qrdb account under id, in the tenant of the Stores
 // whose Users store is users, before a test saves a WebAuthn user with that
 // id: the adapter's Save updates an existing account and never creates one.
-func SeedAccount(t testing.TB, users webauthn.UserStore, id uint64, email, displayName string) {
+func SeedAccount(t testing.TB, users UserStore, id uint64, email, displayName string) {
 	t.Helper()
 	backingMu.Lock()
 	b, ok := backings[users]
@@ -106,7 +119,7 @@ func SeedAccount(t testing.TB, users webauthn.UserStore, id uint64, email, displ
 // the qrdb account record, which is where the pinned go-qrdb keeps it: the
 // WebAuthn user store reads the state from there, not from a saved WebAuthn
 // user.
-func SetAccountLifecycle(t testing.TB, users webauthn.UserStore, id uint64, state qrdbsdk.Lifecycle) {
+func SetAccountLifecycle(t testing.TB, users UserStore, id uint64, state qrdbsdk.Lifecycle) {
 	t.Helper()
 	backingMu.Lock()
 	b, ok := backings[users]
