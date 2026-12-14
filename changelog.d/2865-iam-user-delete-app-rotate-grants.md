@@ -1,0 +1,3 @@
+### Security
+
+- Deleting a user now takes `tenants:delete` on every transport: gRPC `IAMService/DeleteUser` and `QRDBService/DeleteUser` and the MCP `quicbaas_iam_user_delete` tool used to take `users:delete`, which REST never accepted. Rotating an app's client secret now takes `tenants:create` on MCP (`quicbaas_iam_app_rotate_secret`) as it does on REST and gRPC, where MCP used to accept `tenants:update`. The built-in roles that hold `users:delete` also hold `tenants:delete`, so they keep the right to delete users. A tenant Admin, who holds `tenants:update`, can no longer rotate a secret over MCP (#2865).

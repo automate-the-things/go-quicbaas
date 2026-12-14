@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -25,8 +26,56 @@ var userGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/CreateUser": {"users", "create"},
 	// Mirrors /qrdb.v1.QRDBService/ListUsers (users:list).
 	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
-	// Mirrors /qrdb.v1.QRDBService/DeleteUser (users:delete).
-	"/quicbaas.iam.v1.IAMService/DeleteUser": {"users", "delete"},
+	// Takes its REST twin DELETE .../users/{user_id}'s tenants:delete, the
+	// stricter grant, as QRDBService/DeleteUser and MCP's
+	// quicbaas_iam_user_delete do (issue #2865).
+	"/quicbaas.iam.v1.IAMService/DeleteUser": {"tenants", "delete"},
+	"/qrdb.v1.QRDBService/DeleteUser":        {"tenants", "delete"},
+}
+
+// TestUserGRPCDeleteRefusesUsersDeleteAlone pins that users:delete, the
+// grant both DeleteUser methods took before issue #2865, no longer opens
+// either of them: a caller holding only it is refused.
+func TestUserGRPCDeleteRefusesUsersDeleteAlone(t *testing.T) {
+	for _, method := range []string{
+		"/quicbaas.iam.v1.IAMService/DeleteUser",
+		"/qrdb.v1.QRDBService/DeleteUser",
+	} {
+		t.Run(method, func(t *testing.T) {
+			authz := &grantSetAuthorizer{token: "tok", granted: map[string]bool{"users:delete": true}}
+			called := false
+			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
+			_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), nil,
+				&grpc.UnaryServerInfo{FullMethod: method}, handler)
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.False(t, called, "handler must not run without tenants:delete")
+			assert.Equal(t, []string{"tenants:delete"}, authz.asked)
+		})
+	}
+}
+
+// TestUserDeleteBuiltInRolesHoldTenantsDelete pins that moving user delete
+// from users:delete to tenants:delete takes it from no built-in role: every
+// built-in role that holds users:delete, in a tenant and in the system
+// tenant, holds tenants:delete too.
+func TestUserDeleteBuiltInRolesHoldTenantsDelete(t *testing.T) {
+	for _, tenantID := range []string{"acme", qrdbsdk.SystemTenantID} {
+		holders := 0
+		for _, r := range qrdbsdk.BuiltInRoles(tenantID) {
+			perms := map[string]bool{}
+			for _, p := range r.Permissions {
+				perms[string(p)] = true
+			}
+			if !perms["users:delete"] {
+				continue
+			}
+			holders++
+			assert.Truef(t, perms["tenants:delete"],
+				"built-in role %q in tenant %q holds users:delete but not tenants:delete", r.Name, tenantID)
+		}
+		assert.NotZerof(t, holders, "no built-in role in tenant %q holds users:delete", tenantID)
+	}
 }
 
 func TestUserGRPCResourceAndAction(t *testing.T) {

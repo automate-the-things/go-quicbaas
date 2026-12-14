@@ -89,6 +89,30 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 	}
 }
 
+// TestIAMUserDeleteAndAppRotateSecretMCPPermissions pins user delete and app
+// secret rotation to the stricter of their REST and gRPC grants, so no
+// transport is wider than another (issue #2865): DELETE .../users/{user_id}
+// and IAMService/DeleteUser take tenants:delete, POST
+// .../apps/{client_id}/rotate-secret and IAMService/RotateAppSecret take
+// tenants:create. The users:delete and tenants:update they took before no
+// longer open them.
+func TestIAMUserDeleteAndAppRotateSecretMCPPermissions(t *testing.T) {
+	for tool, want := range map[string]qrdbToolResource{
+		"quicbaas_iam_user_delete":       {"tenants", "delete"},
+		"quicbaas_iam_app_rotate_secret": {"tenants", "create"},
+	} {
+		resource, action, ok := getToolQRDBPermission(tool)
+		if !ok {
+			t.Errorf("tool %q has no permission mapping", tool)
+			continue
+		}
+		if got := (qrdbToolResource{resource, action}); got != want {
+			t.Errorf("tool %q is gated %v, want %v: the grant must not depend on "+
+				"which transport carried the call", tool, got, want)
+		}
+	}
+}
+
 // TestIAMRESTParityMCPTenantScoped pins the cross-tenant guard on every
 // mapped federation, gdpr and policy tool that reads tenant_id.
 func TestIAMRESTParityMCPTenantScoped(t *testing.T) {
