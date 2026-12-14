@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -34,6 +35,7 @@ import (
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cache"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	secure "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
@@ -670,6 +672,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		preserveEnvArgument(reqBody, arguments)
 	} else if isMCPKVService(service) {
 		arguments = t.kvArguments(method, reqBody)
+	} else if isMCPCacheService(service) {
+		arguments, err = cacheArguments(method, reqBody)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		// Convert request to tool arguments using generic conversion
 		arguments = t.convertToArguments(reqBody)
@@ -1403,8 +1410,14 @@ func ToolName(service, method string) string {
 		return "quicbaas_backup_" + camelToSnake(method)
 	case "Cache":
 		switch method {
-		case "GetStats":
+		case "GetStats", "GetCacheStats":
 			return "quicbaas_cache_stats"
+		case "ClearCache":
+			return "quicbaas_cache_clear"
+		case "GetCacheConfig":
+			return "quicbaas_cache_config_get"
+		case "UpdateCacheConfig":
+			return "quicbaas_cache_config_update"
 		default:
 			return "quicbaas_cache_" + camelToSnake(method)
 		}
@@ -1817,4 +1830,74 @@ type Factory struct{}
 // Create creates a new MCP transport.
 func (f *Factory) Create(cfg *transport.Config) (transport.Transport, error) {
 	return New(cfg)
+}
+
+// isMCPCacheService reports whether service names the Cache service.
+func isMCPCacheService(service string) bool {
+	return service == "quicbaas.Cache" || service == "Cache"
+}
+
+// cacheArguments builds the arguments the server's cache tools read from the
+// cache client's request types. The request structs carry no json tags, so the
+// generic conversion would send entity_type and a nanosecond l1_ttl, keys the
+// tools do not read; the tools read entityType, all, l1_size and
+// l1_ttl_seconds. The config update tool has no cleanup-interval argument, so
+// a request that sets one is refused rather than applied in part.
+func cacheArguments(method string, reqBody interface{}) (map[string]interface{}, error) {
+	args := map[string]interface{}{}
+	switch req := reqBody.(type) {
+	case *cache.GetCacheStatsRequest:
+		if req != nil {
+			addCacheEntityType(args, req.EntityType)
+		}
+	case cache.GetCacheStatsRequest:
+		addCacheEntityType(args, req.EntityType)
+	case *cache.ClearCacheRequest:
+		if req != nil {
+			addCacheClear(args, *req)
+		}
+	case cache.ClearCacheRequest:
+		addCacheClear(args, req)
+	case *cache.GetCacheConfigRequest, cache.GetCacheConfigRequest:
+	case *cache.UpdateCacheConfigRequest:
+		if req != nil {
+			if err := addCacheConfigUpdate(args, *req); err != nil {
+				return nil, err
+			}
+		}
+	case cache.UpdateCacheConfigRequest:
+		if err := addCacheConfigUpdate(args, req); err != nil {
+			return nil, err
+		}
+	case nil:
+	default:
+		return nil, errors.NewInvalidInput("mcp.cache", fmt.Sprintf("unsupported request type %T for %s", reqBody, method))
+	}
+	return args, nil
+}
+
+func addCacheEntityType(args map[string]interface{}, entityType string) {
+	if entityType != "" {
+		args["entityType"] = entityType
+	}
+}
+
+func addCacheClear(args map[string]interface{}, req cache.ClearCacheRequest) {
+	addCacheEntityType(args, req.EntityType)
+	if req.All {
+		args["all"] = true
+	}
+}
+
+func addCacheConfigUpdate(args map[string]interface{}, req cache.UpdateCacheConfigRequest) error {
+	if req.CleanupInterval != nil {
+		return errors.NewInvalidInput("mcp.cache", "the MCP cache config tool has no cleanup-interval argument; CleanupInterval cannot be set over MCP")
+	}
+	if req.L1Size != nil {
+		args["l1_size"] = *req.L1Size
+	}
+	if req.L1TTL != nil {
+		args["l1_ttl_seconds"] = int64(req.L1TTL.Seconds())
+	}
+	return nil
 }
