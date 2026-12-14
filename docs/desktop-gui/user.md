@@ -1562,7 +1562,7 @@ The Messaging view manages publish-subscribe channels and deduplication policies
 
 The page is structured as a tabbed interface:
 
-**Tabs** — "Channels", "Publish", "Subscribe", "Dedup Policies"
+**Tabs** — "Channels", "Publish", "Subscribe"
 
 **Tab: Channels**
 
@@ -1608,51 +1608,33 @@ Publish Status:
 - **Tags** — optional dedup keys
 - **Status** — shows result of publishing
 
-**Tab: Subscribe**
+**Subscribe**
 
 ```
-Channel:        [user-events________]
-Subscriber ID:  [sub_my-app________]  (auto-generated or custom)
+Channel:      [user-events ▼]
+Key prefix:   [orders/________]  (optional)
+Event types:  [x] PUT  [ ] DELETE
+              [ ] Delta mode
 
-                [Subscribe]
+              [Subscribe]
 
 Active Subscriptions:
 
-Subscription ID        Channel            Connected   Messages Received
-──────────────────────────────────────────────────────────────────────
-sub_my-app             user-events        ✓ Yes       156
-sub_analytics          user-events        ✓ Yes       156
-sub_old-service        order-notifications ✓ No        (offline)
-
-[View Messages] [Unsubscribe]  (per subscription)
+ID               Channel        Client ID        Created
+──────────────────────────────────────────────────────────────────
+sub_8f2c…        user-events    client_41a…      2026-12-03 10:14   [Unsubscribe]
 ```
 
-- Create new subscriptions
-- List and manage active subscriptions
+- **Channel** — one of the loaded channels; Subscribe stays disabled until one is chosen
+- **Key prefix**, **Event types** (PUT, DELETE) and **Delta mode** — optional; only the fields you set are sent
+- **Active Subscriptions** — ID, Channel, Client ID, Created and an Unsubscribe action, which asks for confirmation first
+- The list holds only the subscriptions created in this UI session. The browser does not receive messages: REST subscribe does not stream deliveries.
 
-**Tab: Dedup Policies**
+**Channel stats**
 
-```
-Channel:       [user-events________]
-Dedup Mode:    [Content Hash ▼]  (or Tag-based, Time Window, None)
+The View Stats action on a channel row shows the channel's subscribers and messages published, then its dedup stats: total messages, total duplicates and the top duplicates (message ID, count, last seen). When deduplication is not enabled for the channel it reads "Dedup not enabled for this channel.". The dedup policy is not configurable from the UI.
 
-Content Hash:
-  Algorithm:   [SHA256 ▼]
-  Window:      [5 min ▼]  (time window for dedup)
-
-Tag-based:
-  Dedup Tags:  [source, user_id________]
-  Window:      [1 hour ▼]
-
-              [Save Policy]
-
-Policy Statistics:
-  Duplicates Filtered (24h): 234
-  Dedup Efficiency: 15.8%
-```
-
-- Configure deduplication by content, tags, or time
-- View dedup statistics
+A stats summary above the channel list shows the service totals: channels, subscriptions, messages published and delivered, dedup hits, dropped messages and buffer utilization.
 
 ### Lifecycle actions
 
@@ -1663,8 +1645,10 @@ Policy Statistics:
 | Publish Message | Send | Publishes a message to a channel | `POST /api/v1/messaging/publish/{channel}` |
 | Subscribe | Check | Creates a subscription to a channel | `POST /api/v1/messaging/subscribe` |
 | Unsubscribe | X | Removes a subscription | `DELETE /api/v1/messaging/subscribe/{id}` |
-| Update Dedup Policy | Save | Configures deduplication rules | (dedup config is channel-level) |
-| View Channel Stats | Eye | Shows throughput, subscriber count, dedup stats | `GET /api/v1/messaging/stats/{channel}` |
+| Update Dedup Policy | — | Not available in the UI (no write route) | — |
+| View Channel Stats | Eye | Shows subscriber count and messages published | `GET /api/v1/messaging/stats/{channel}` |
+| View Dedup Stats | Eye | Shows dedup totals and top duplicates, or "Dedup not enabled for this channel." | `GET /api/v1/messaging/dedup/stats/{channel}` |
+| Service stats | — | Shows the service-wide stats summary | `GET /api/v1/messaging/stats` |
 
 ### Walkthrough
 
@@ -1774,21 +1758,22 @@ Message 3:
 }
 ```
 
-#### Configure deduplication
+#### Check deduplication
 
-21. Click the **Dedup Policies** tab.
-22. **Channel** defaults to "order-events".
-23. **Dedup Mode** defaults to "Content Hash".
-24. Leave **Algorithm** as "SHA256" and **Window** as "5 min".
-25. Click **Save Policy**.
+The dedup policy is not configurable from the UI; it is set on the server.
+
+21. In the Channels table, find "order-events".
+22. Click its **View Stats** action (Eye).
+23. Read **Subscribers** and **Messages published**.
+24. Read the **Deduplication** block.
+25. Click **Close**.
 
 **Expected outcome:**
 
 ```
-✓ Success toast: "Dedup policy updated"
-✓ Policy Statistics show (initially):
-  Duplicates Filtered (24h): 0
-  Dedup Efficiency: 0%
+✓ Channel stats modal shows subscribers and messages published
+✓ Deduplication shows total messages, total duplicates and the top duplicates,
+  or "Dedup not enabled for this channel."
 ```
 
 26. Publish the same message twice:
