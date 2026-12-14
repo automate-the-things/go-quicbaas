@@ -50,18 +50,20 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		c2      = "2222222222222222222222222222222222222222"
 		tree    = "3333333333333333333333333333333333333333"
 		signers = "/work/.lane/allowed_signers"
+		keygen  = "/usr/bin/ssh-keygen"
 		agent   = "agent@example.test"
 		secret  = "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJ" + "zdWIiOiJsYW5lIn0" + "." + "c2lnbmF0dXJlLXZhbHVl" // split so a secret scanner does not flag the fixture
 	)
 	trusted, trustedFP := provenanceTestKey(t)
 	rangeSpec := base + ".." + tip
 
-	argvHead := []string{"git", "rev-parse", "HEAD"}
-	argvStatus := []string{"git", "status", "--porcelain=v1", "--untracked-files=all"}
-	argvCount := []string{"git", "rev-list", "--count", rangeSpec}
-	argvSig := []string{"git", "-c", "gpg.ssh.allowedSignersFile=" + signers, "log",
-		"--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec}
-	argvBody := []string{"git", "log", "-z", "--format=%H%x1f%B", rangeSpec}
+	argvConfig := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "config", "--local", "--name-only", "--list"}
+	argvHead := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-parse", "HEAD"}
+	argvStatus := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "--porcelain=v1", "--untracked-files=all"}
+	argvCount := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-list", "--count", rangeSpec}
+	argvSig := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "gpg.format=ssh", "-c", "gpg.ssh.program=" + keygen,
+		"-c", "gpg.ssh.allowedSignersFile=" + signers, "log", "--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec}
+	argvBody := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "log", "-z", "--format=%H%x1f%B", rangeSpec}
 	argvMerge := []string{"git", "merge-tree", "--write-tree", "--name-only", "--no-messages", mainRef, tip}
 	key := func(argv []string) string { return strings.Join(argv, " ") }
 	sigLine := func(sha string) string {
@@ -69,6 +71,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	}
 	cleanResults := func() map[string]*orchestration.ExecResult {
 		return map[string]*orchestration.ExecResult{
+			key(argvConfig): {Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\nremote.origin.url\nremote.origin.fetch\nbranch.main.remote\nbranch.main.merge\n"},
 			key(argvHead):   {Stdout: tip + "\n"},
 			key(argvStatus): {Stdout: ""},
 			key(argvCount):  {Stdout: "2\n"},
@@ -85,6 +88,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 			LaneBaseRef:        base,
 			MainRef:            mainRef,
 			AllowedSignersPath: signers,
+			SSHKeygenPath:      keygen,
 			AgentEmail:         agent,
 			TrustedSignerKeys:  []string{trusted},
 			Commands:           commands,
@@ -117,7 +121,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		if !reflect.DeepEqual(got.Gates, wantGates) {
 			t.Fatalf("gates = %+v\nwant %+v", got.Gates, wantGates)
 		}
-		wantCalls := [][]string{argvHead, argvStatus, argvCount, argvSig, argvBody, argvMerge}
+		wantCalls := [][]string{argvConfig, argvHead, argvStatus, argvCount, argvSig, argvBody, argvMerge}
 		if !reflect.DeepEqual(r.calls, wantCalls) {
 			t.Fatalf("calls = %q\nwant %q", r.calls, wantCalls)
 		}

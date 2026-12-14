@@ -56,18 +56,20 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 		tip     = "1111111111111111111111111111111111111111"
 		c2      = "2222222222222222222222222222222222222222"
 		signers = "/work/.lane/allowed_signers"
+		keygen  = "/usr/bin/ssh-keygen"
 		agent   = "agent@example.test"
 	)
 	trusted, trustedFP := provenanceTestKey(t)
 	_, otherFP := provenanceTestKey(t)
 	rangeSpec := base + ".." + tip
 
-	argvHead := []string{"git", "rev-parse", "HEAD"}
-	argvStatus := []string{"git", "status", "--porcelain=v1", "--untracked-files=all"}
-	argvCount := []string{"git", "rev-list", "--count", rangeSpec}
-	argvSig := []string{"git", "-c", "gpg.ssh.allowedSignersFile=" + signers, "log",
-		"--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec}
-	argvBody := []string{"git", "log", "-z", "--format=%H%x1f%B", rangeSpec}
+	argvConfig := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "config", "--local", "--name-only", "--list"}
+	argvHead := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-parse", "HEAD"}
+	argvStatus := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "--porcelain=v1", "--untracked-files=all"}
+	argvCount := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-list", "--count", rangeSpec}
+	argvSig := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "gpg.format=ssh", "-c", "gpg.ssh.program=" + keygen,
+		"-c", "gpg.ssh.allowedSignersFile=" + signers, "log", "--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec}
+	argvBody := []string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "log", "-z", "--format=%H%x1f%B", rangeSpec}
 	key := func(argv []string) string { return strings.Join(argv, " ") }
 
 	sigLine := func(sha, g, email, fp string) string {
@@ -75,6 +77,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	}
 	cleanResults := func() map[string]*orchestration.ExecResult {
 		return map[string]*orchestration.ExecResult{
+			key(argvConfig): {Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\nremote.origin.url\nremote.origin.fetch\nbranch.main.remote\nbranch.main.merge\n"},
 			key(argvHead):   {Stdout: strings.ToUpper(tip) + "\n"},
 			key(argvStatus): {Stdout: ""},
 			key(argvCount):  {Stdout: "2\n"},
@@ -89,12 +92,13 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 			BaseRef:            base,
 			TipSHA:             tip,
 			AllowedSignersPath: signers,
+			SSHKeygenPath:      keygen,
 			AgentEmail:         agent,
 			TrustedSignerKeys:  []string{"not a key", trusted},
 		}
 	}
 
-	t.Run("clean tip passes with the five argv exact", func(t *testing.T) {
+	t.Run("clean tip passes with the six argv exact", func(t *testing.T) {
 		r := &fakeProvenanceRunner{results: cleanResults()}
 		v, err := VerifyLaneProvenance(context.Background(), r, input())
 		if err != nil {
@@ -103,7 +107,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 		if !v.Passed || v.Check != "" {
 			t.Fatalf("verdict = %+v, want pass", v)
 		}
-		want := [][]string{argvHead, argvStatus, argvCount, argvSig, argvBody}
+		want := [][]string{argvConfig, argvHead, argvStatus, argvCount, argvSig, argvBody}
 		if !reflect.DeepEqual(r.calls, want) {
 			t.Fatalf("calls = %q\nwant %q", r.calls, want)
 		}
@@ -129,48 +133,48 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	}{
 		{"HEAD not the tip", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvHead)] = &orchestration.ExecResult{Stdout: c2 + "\n"}
-		}, LaneProvenanceCleanClone, "", 1},
+		}, LaneProvenanceCleanClone, "", 2},
 		{"dirty file", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvStatus)] = &orchestration.ExecResult{Stdout: " M pkg/x.go\n"}
-		}, LaneProvenanceCleanClone, "", 2},
+		}, LaneProvenanceCleanClone, "", 3},
 		{"untracked file", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvStatus)] = &orchestration.ExecResult{Stdout: "?? scratch.txt\n"}
-		}, LaneProvenanceCleanClone, "", 2},
+		}, LaneProvenanceCleanClone, "", 3},
 		{"zero commits", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvCount)] = &orchestration.ExecResult{Stdout: "0\n"}
-		}, LaneProvenanceEmptyRange, "", 3},
+		}, LaneProvenanceEmptyRange, "", 4},
 		{"signature not good", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "G", agent, trustedFP) + "\n" +
 				sigLine(c2, "U", agent, trustedFP) + "\n"}
-		}, LaneProvenanceSignature, c2, 4},
+		}, LaneProvenanceSignature, c2, 5},
 		{"unsigned", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "N", agent, "") + "\n" +
 				sigLine(c2, "G", agent, trustedFP) + "\n"}
-		}, LaneProvenanceSignature, tip, 4},
+		}, LaneProvenanceSignature, tip, 5},
 		{"signer key not trusted", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "G", agent, trustedFP) + "\n" +
 				sigLine(c2, "G", agent, otherFP) + "\n"}
-		}, LaneProvenanceSignature, c2, 4},
+		}, LaneProvenanceSignature, c2, 5},
 		{"author not the agent", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "G", "human@example.test", trustedFP) + "\n" +
 				sigLine(c2, "G", agent, trustedFP) + "\n"}
-		}, LaneProvenanceAuthor, tip, 4},
+		}, LaneProvenanceAuthor, tip, 5},
 		{"signature checked before author", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvSig)] = &orchestration.ExecResult{Stdout: sigLine(tip, "B", "human@example.test", trustedFP) + "\n" +
 				sigLine(c2, "G", agent, trustedFP) + "\n"}
-		}, LaneProvenanceSignature, tip, 4},
+		}, LaneProvenanceSignature, tip, 5},
 		{"co-author naming Claude", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip + "\x1ffeat: one\n\x00" +
 				c2 + "\x1ffeat: two\n\nCo-Authored-By: Claude <noreply@example.test>\n\x00"}
-		}, LaneProvenanceAttributionTrailer, c2, 5},
+		}, LaneProvenanceAttributionTrailer, c2, 6},
 		{"generated-with footer", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip +
 				"\x1ffeat: one\n\nGenerated with Claude Code\n\x00" + c2 + "\x1ffeat: two\n\x00"}
-		}, LaneProvenanceAttributionTrailer, tip, 5},
+		}, LaneProvenanceAttributionTrailer, tip, 6},
 		{"a record separator in the message hides no trailer", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvBody)] = &orchestration.ExecResult{Stdout: tip +
 				"\x1ffeat: one\n\x1e\nCo-Authored-By: Claude <noreply@example.test>\n\x00" + c2 + "\x1ffeat: two\n\x00"}
-		}, LaneProvenanceAttributionTrailer, tip, 5},
+		}, LaneProvenanceAttributionTrailer, tip, 6},
 	}
 	for _, tc := range refusals {
 		t.Run(tc.name, func(t *testing.T) {
@@ -192,6 +196,70 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 			}
 		})
 	}
+
+	// The clone's own config is read before anything else, and any key a
+	// fresh clone does not write refuses the lane with no further command:
+	// a config that names the signature program, includes another file or
+	// runs a filter could change what the checks below see.
+	repoConfigRefusals := []string{
+		"gpg.ssh.program",
+		"gpg.format",
+		"gpg.ssh.allowedsignersfile",
+		"gpg.program",
+		"include.path",
+		"includeif.gitdir:/work/.path",
+		"core.fsmonitor",
+		"core.hookspath",
+		"core.sshcommand",
+		"filter.lfs.clean",
+		"log.showsignature",
+		"extensions.worktreeconfig",
+		"remote.origin.promisor",
+		"alias.log",
+		"core",
+		".url",
+		"remote.origin.",
+	}
+	for _, configKey := range repoConfigRefusals {
+		t.Run("repo config "+configKey+" is refused", func(t *testing.T) {
+			res := cleanResults()
+			res[key(argvConfig)] = &orchestration.ExecResult{Stdout: "core.bare\n" + configKey + "\nremote.origin.url\n"}
+			r := &fakeProvenanceRunner{results: res}
+			v, err := VerifyLaneProvenance(context.Background(), r, input())
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if v.Passed || v.Check != LaneProvenanceRepoConfig || !strings.Contains(v.Detail, configKey) {
+				t.Fatalf("verdict = %+v, want repo_config naming %q", v, configKey)
+			}
+			if len(r.calls) != 1 {
+				t.Fatalf("ran %q after refusing the config", r.calls)
+			}
+		})
+	}
+
+	t.Run("the keys a fresh clone writes pass", func(t *testing.T) {
+		res := cleanResults()
+		res[key(argvConfig)] = &orchestration.ExecResult{Stdout: "core.repositoryformatversion\ncore.filemode\n" +
+			"core.bare\ncore.logallrefupdates\ncore.ignorecase\ncore.precomposeunicode\ncore.symlinks\n" +
+			"extensions.objectformat\nremote.Origin.url\nremote.Origin.fetch\n" +
+			"branch.row/1.fix.remote\nbranch.row/1.fix.merge\n\n"}
+		v, err := VerifyLaneProvenance(context.Background(), &fakeProvenanceRunner{results: res}, input())
+		if err != nil || !v.Passed {
+			t.Fatalf("verdict = %+v, err = %v; want pass", v, err)
+		}
+	})
+
+	t.Run("a config that cannot be read is an error", func(t *testing.T) {
+		res := cleanResults()
+		res[key(argvConfig)] = &orchestration.ExecResult{ExitCode: 1, Stderr: "fatal: not in a git directory"}
+		r := &fakeProvenanceRunner{results: res}
+		v, err := VerifyLaneProvenance(context.Background(), r, input())
+		var pe *LaneProvenanceError
+		if !errors.As(err, &pe) || v.Passed || len(r.calls) != 1 {
+			t.Fatalf("verdict = %+v, err = %v, calls = %d; want a LaneProvenanceError and no further command", v, err, len(r.calls))
+		}
+	})
 
 	t.Run("dirty detail is the first line", func(t *testing.T) {
 		res := cleanResults()
@@ -278,6 +346,9 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 		{"blank path", func(in *LaneProvenanceInput) { in.AllowedSignersPath = "" }},
 		{"relative path", func(in *LaneProvenanceInput) { in.AllowedSignersPath = "lane/allowed_signers" }},
 		{"dash path", func(in *LaneProvenanceInput) { in.AllowedSignersPath = "-" }},
+		{"blank ssh-keygen path", func(in *LaneProvenanceInput) { in.SSHKeygenPath = "" }},
+		{"relative ssh-keygen path", func(in *LaneProvenanceInput) { in.SSHKeygenPath = "ssh-keygen" }},
+		{"ssh-keygen path with a line break", func(in *LaneProvenanceInput) { in.SSHKeygenPath = "/usr/bin/ssh-keygen\n" }},
 		{"no parsable key", func(in *LaneProvenanceInput) { in.TrustedSignerKeys = []string{"not a key", ""} }},
 		{"no keys", func(in *LaneProvenanceInput) { in.TrustedSignerKeys = nil }},
 		{"blank agent email", func(in *LaneProvenanceInput) { in.AgentEmail = "  " }},
