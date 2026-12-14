@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	kctypes "github.com/jeremyhahn/go-xkms/pkg/types"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2013,57 +2013,57 @@ func TestParseSymmetricAlgorithm_AllCases(t *testing.T) {
 	tests := []struct {
 		name     string
 		input    string
-		expected kctypes.SymmetricAlgorithm
+		expected xkmssdk.SymmetricAlgorithm
 	}{
 		{
 			name:     "AES-128-GCM uppercase",
 			input:    "AES-128-GCM",
-			expected: kctypes.SymmetricAES128GCM,
+			expected: xkmssdk.SymmetricAES128GCM,
 		},
 		{
 			name:     "AES-128-GCM lowercase",
 			input:    "aes-128-gcm",
-			expected: kctypes.SymmetricAES128GCM,
+			expected: xkmssdk.SymmetricAES128GCM,
 		},
 		{
 			name:     "AES-192-GCM uppercase",
 			input:    "AES-192-GCM",
-			expected: kctypes.SymmetricAES192GCM,
+			expected: xkmssdk.SymmetricAES192GCM,
 		},
 		{
 			name:     "AES-192-GCM lowercase",
 			input:    "aes-192-gcm",
-			expected: kctypes.SymmetricAES192GCM,
+			expected: xkmssdk.SymmetricAES192GCM,
 		},
 		{
 			name:     "AES-256-GCM uppercase",
 			input:    "AES-256-GCM",
-			expected: kctypes.SymmetricAES256GCM,
+			expected: xkmssdk.SymmetricAES256GCM,
 		},
 		{
 			name:     "AES-256-GCM lowercase",
 			input:    "aes-256-gcm",
-			expected: kctypes.SymmetricAES256GCM,
+			expected: xkmssdk.SymmetricAES256GCM,
 		},
 		{
 			name:     "CHACHA20-POLY1305 uppercase",
 			input:    "CHACHA20-POLY1305",
-			expected: kctypes.SymmetricChaCha20Poly1305,
+			expected: xkmssdk.SymmetricChaCha20Poly1305,
 		},
 		{
 			name:     "CHACHA20-POLY1305 lowercase",
 			input:    "chacha20-poly1305",
-			expected: kctypes.SymmetricChaCha20Poly1305,
+			expected: xkmssdk.SymmetricChaCha20Poly1305,
 		},
 		{
 			name:     "XCHACHA20-POLY1305 uppercase",
 			input:    "XCHACHA20-POLY1305",
-			expected: kctypes.SymmetricXChaCha20Poly1305,
+			expected: xkmssdk.SymmetricXChaCha20Poly1305,
 		},
 		{
 			name:     "XCHACHA20-POLY1305 lowercase",
 			input:    "xchacha20-poly1305",
-			expected: kctypes.SymmetricXChaCha20Poly1305,
+			expected: xkmssdk.SymmetricXChaCha20Poly1305,
 		},
 		{
 			name:     "Unknown algorithm returns empty",
