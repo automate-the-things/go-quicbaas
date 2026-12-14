@@ -177,13 +177,10 @@ var (
 	// through an ACMEChallengeClient.
 	ACMEVerifyEnroll01 = trustedca.ACMEVerifyEnroll01
 
-	// ACMEVerifyEndorse01 is go-xkms's endorse-01 verifier, which verifies
-	// nothing.
-	//
-	// Deprecated: it returns nil for every request. endorse-01 is authorized
-	// by the account's External Account Binding; go-xkms's replacement is
-	// ACMEAttestingVerifiers (github.com/jeremyhahn/go-xkms/sdk/go/acme).
-	ACMEVerifyEndorse01 = trustedca.ACMEVerifyEndorse01 //nolint:staticcheck // SA1019: re-exported unchanged for source compatibility
+	// ACMEVerifyEndorse01 is not re-exported: go-xkms deprecates it because it
+	// verifies nothing (endorse-01 is authorized by the account's External
+	// Account Binding). Use ACMEAttestingVerifiers from
+	// github.com/jeremyhahn/go-xkms/sdk/go/acme.
 
 	// NewACMEClient creates a new ACME protocol client.
 	NewACMEClient = trustedca.NewACMEClient

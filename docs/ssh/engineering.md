@@ -422,7 +422,9 @@ type ACMEClientAPI interface {
 ```
 
 The challenge verifiers (`ACMEVerifyHTTP01`, `ACMEVerifyDNS01`,
-`ACMEVerifyEnroll01`, `ACMEVerifyEndorse01`) are re-exported from go-xkms; the
+`ACMEVerifyEnroll01`) are re-exported from go-xkms (endorse-01 is authorized by
+the account's External Account Binding, so go-xkms's deprecated
+`ACMEVerifyEndorse01` is not re-exported); the
 challenge types and what each proves are documented there:
 [ACME Issuance — API](../../../go-xkms/docs/acme-issuance/api.md). The
 `Server()` / `Client()` surface above runs on QuicBaaS's own `/api/v1/acme/*`
