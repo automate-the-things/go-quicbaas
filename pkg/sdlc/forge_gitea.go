@@ -1479,6 +1479,13 @@ func (g *GiteaBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, s
 	if pull.HeadSHA != expectedHead {
 		return &HeadMovedError{Subject: subject, Reviewed: shortSHA(expectedHead), Current: shortSHA(pull.HeadSHA)}
 	}
+	guarded, err := g.withdrawsStaleApproval(ctx, repo, pull.BaseRef)
+	if err != nil {
+		return err
+	}
+	if !guarded {
+		return staleApprovalUnguarded(ForgeGitea, pull.BaseRef)
+	}
 	err = g.do(ctx, forgeRequest{
 		method: http.MethodPost,
 		path:   repoPath(repo) + "/pulls/" + strconv.Itoa(number) + "/merge",
@@ -1497,6 +1504,42 @@ func (g *GiteaBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, s
 		return g.headMoved(ctx, g, repo, number, expectedHead)
 	}
 	return err
+}
+
+// withdrawsStaleApproval reports whether the base branch is protected by
+// rules that all require an approval and dismiss stale approvals on push.
+// A rule matches by its name, which may be a glob, or by its branch name;
+// a base no rule matches has no guard. Requiring every matching rule to
+// carry the guard does not depend on which one Gitea applies.
+func (g *GiteaBackend) withdrawsStaleApproval(ctx context.Context, repo RepoRef, base string) (bool, error) {
+	var rules []giteaBranchProtection
+	if err := g.do(ctx, forgeRequest{
+		method:    http.MethodGet,
+		path:      repoPath(repo) + "/branch_protections",
+		out:       &rules,
+		operation: "ListBranchProtections",
+	}); err != nil {
+		if errors.Is(err, ErrNotFound) || forgeStatusOf(err) == http.StatusForbidden {
+			return false, nil
+		}
+		return false, err
+	}
+	matched := false
+	for _, rule := range rules {
+		name := rule.RuleName
+		if name == "" {
+			name = rule.BranchName
+		}
+		ok, err := path.Match(name, base)
+		if err != nil || !ok {
+			continue
+		}
+		matched = true
+		if rule.RequiredApprovals <= 0 || !rule.DismissStaleApprovals {
+			return false, nil
+		}
+	}
+	return matched, nil
 }
 
 // DisarmMerge cancels a scheduled merge (DELETE .../pulls/N/merge). A pull

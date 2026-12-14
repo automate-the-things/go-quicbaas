@@ -635,7 +635,10 @@ func TestWebhookIngest_APushDisarmsTheMerge(t *testing.T) {
 }
 
 // TestWebhookIngest_APushDisarmsOnAPollOnlyProject: the disarm is a safety
-// step, not discovery, so a project that ignores deliveries still has it.
+// step, not discovery, so a delivery that does reach a project whose
+// discovery is poll-only still disarms. A project that gets no deliveries
+// at all is covered by ReconcileMergeArming on the poll and by ArmMerge's
+// stale-approval guard, not by this path.
 func TestWebhookIngest_APushDisarmsOnAPollOnlyProject(t *testing.T) {
 	rig := newWebhookRig(t)
 	binding, err := rig.store.GetBinding(context.Background(), testTenant, testProject)

@@ -181,6 +181,10 @@ type gitlabMergeRequest struct {
 	// MergeWhenPipelineSucceeds is whether auto-merge is set, which is what
 	// DisarmMerge cancels.
 	MergeWhenPipelineSucceeds bool `json:"merge_when_pipeline_succeeds"`
+
+	// ForceRemoveSourceBranch is the merge request's own "delete source
+	// branch" flag, which a merge train obeys.
+	ForceRemoveSourceBranch bool `json:"force_remove_source_branch"`
 }
 
 // changesOverflowed reports whether GitLab capped the merge request's
@@ -624,6 +628,47 @@ func (g *GitLabBackend) mergeProject(ctx context.Context, repo RepoRef, method s
 	return &project, nil
 }
 
+// withdrawsStaleApproval reports whether the merge request needs an
+// approval (approvals_required above zero) and the project resets
+// approvals when a commit is pushed (reset_approvals_on_push). A GitLab
+// without the approvals API (403 or 404) has no such guard.
+func (g *GitLabBackend) withdrawsStaleApproval(ctx context.Context, repo RepoRef, number int) (bool, error) {
+	var settings struct {
+		ResetApprovalsOnPush bool `json:"reset_approvals_on_push"`
+	}
+	err := g.do(ctx, forgeRequest{
+		method:    http.MethodGet,
+		path:      gitlabProjectPath(repo) + "/approvals",
+		out:       &settings,
+		operation: "GetProjectApprovals",
+	})
+	if status := forgeStatusOf(err); status == http.StatusForbidden || status == http.StatusNotFound || errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !settings.ResetApprovalsOnPush {
+		return false, nil
+	}
+	var approvals struct {
+		ApprovalsRequired int `json:"approvals_required"`
+	}
+	err = g.do(ctx, forgeRequest{
+		method:    http.MethodGet,
+		path:      gitlabMergeRequestPath(repo, number) + "/approvals",
+		out:       &approvals,
+		operation: "GetMergeRequestApprovals",
+	})
+	if status := forgeStatusOf(err); status == http.StatusForbidden || status == http.StatusNotFound || errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return approvals.ApprovalsRequired > 0, nil
+}
+
 // ArmMerge adds the merge request to the project's merge train when it runs
 // one, and otherwise sets auto-merge; both carry expectedHead as "sha", so
 // GitLab refuses a moved head with 409 (plan #2364 S3). It never merges and
@@ -655,6 +700,13 @@ func (g *GitLabBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, 
 	if pull.HeadSHA != expectedHead {
 		return &HeadMovedError{Subject: subject, Reviewed: shortSHA(expectedHead), Current: shortSHA(pull.HeadSHA)}
 	}
+	guarded, err := g.withdrawsStaleApproval(ctx, repo, number)
+	if err != nil {
+		return err
+	}
+	if !guarded {
+		return staleApprovalUnguarded(ForgeGitLab, pull.BaseRef)
+	}
 	project, err := g.mergeProject(ctx, repo, method, accepted)
 	if err != nil {
 		return err
@@ -670,25 +722,10 @@ func (g *GitLabBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, 
 		operation: "ArmMerge",
 	}
 	if project.MergeTrainsEnabled {
-		// The merge-train API takes only the head, the squash flag and
-		// auto_merge: the merge request's own "delete source branch" flag
-		// decides what happens to the branch. Clear it first, so the train
-		// never deletes a branch before the lost-work check.
-		if err := g.do(ctx, forgeRequest{
-			method:    http.MethodPut,
-			path:      gitlabMergeRequestPath(repo, number),
-			body:      map[string]any{"remove_source_branch": false},
-			operation: "ArmMerge",
-		}); err != nil {
-			return err
-		}
-		req.method = http.MethodPost
-		req.path = gitlabProjectPath(repo) + "/merge_trains/merge_requests/" + strconv.Itoa(number)
-		body = map[string]any{"sha": expectedHead, "squash": method == "squash", "auto_merge": true}
-	} else {
-		body["merge_when_pipeline_succeeds"] = true
-		body["should_remove_source_branch"] = false
+		return g.armMergeTrain(ctx, repo, number, method, expectedHead)
 	}
+	body["merge_when_pipeline_succeeds"] = true
+	body["should_remove_source_branch"] = false
 	req.body = body
 	err = g.do(ctx, req)
 	var moved *HeadMovedError
@@ -696,6 +733,59 @@ func (g *GitLabBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, 
 		return g.headMoved(ctx, g, repo, number, expectedHead)
 	}
 	return err
+}
+
+// armMergeTrain adds the merge request to the project's merge train. The
+// merge-train API takes only the head, the squash flag and auto_merge: the
+// merge request's own "delete source branch" flag decides what happens to
+// the branch. A set flag is cleared first, so the train never deletes a
+// branch before the lost-work check, and it is set back when the train
+// refuses the merge request, so a failed arm changes nothing.
+func (g *GitLabBackend) armMergeTrain(ctx context.Context, repo RepoRef, number int, method, expectedHead string) error {
+	var mr gitlabMergeRequest
+	if err := g.do(ctx, forgeRequest{
+		method:    http.MethodGet,
+		path:      gitlabMergeRequestPath(repo, number),
+		out:       &mr,
+		operation: "GetPullRequest",
+	}); err != nil {
+		return err
+	}
+	if mr.ForceRemoveSourceBranch {
+		if err := g.setRemoveSourceBranch(ctx, repo, number, false); err != nil {
+			return err
+		}
+	}
+	err := g.do(ctx, forgeRequest{
+		method:    http.MethodPost,
+		path:      gitlabProjectPath(repo) + "/merge_trains/merge_requests/" + strconv.Itoa(number),
+		body:      map[string]any{"sha": expectedHead, "squash": method == "squash", "auto_merge": true},
+		operation: "ArmMerge",
+	})
+	if err == nil {
+		return nil
+	}
+	if mr.ForceRemoveSourceBranch {
+		if restoreErr := g.setRemoveSourceBranch(ctx, repo, number, true); restoreErr != nil {
+			return errors.Join(err, restoreErr)
+		}
+	}
+	var moved *HeadMovedError
+	if errors.As(err, &moved) || forgeStatusOf(err) == http.StatusConflict {
+		return g.headMoved(ctx, g, repo, number, expectedHead)
+	}
+	return err
+}
+
+// setRemoveSourceBranch sets the merge request's "delete source branch"
+// flag.
+func (g *GitLabBackend) setRemoveSourceBranch(ctx context.Context, repo RepoRef, number int, remove bool) error {
+	return g.do(ctx, forgeRequest{
+		method:    http.MethodPut,
+		path:      gitlabMergeRequestPath(repo, number),
+		body:      map[string]any{"remove_source_branch": remove},
+		operation: "ArmMerge",
+	})
 }
 
 // DisarmMerge cancels the merge request's auto-merge, which also takes it

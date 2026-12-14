@@ -677,6 +677,25 @@ type githubGraphQLFake struct {
 	failMutations bool
 	// failReads answers every read with a GraphQL error.
 	failReads bool
+	// notFound answers every read with GitHub's NOT_FOUND GraphQL error.
+	notFound bool
+
+	// baseRef is the base branch's protection as the pull request read
+	// reports it; nil is a classic rule that requires one approval and
+	// dismisses stale reviews, the guard ArmMerge needs.
+	baseRef map[string]any
+}
+
+// githubClassicGuard is a classic protection rule that requires one
+// approval and dismisses stale reviews.
+func githubClassicGuard() map[string]any {
+	return map[string]any{
+		"branchProtectionRule": map[string]any{
+			"requiresApprovingReviews": true, "requiredApprovingReviewCount": 1,
+			"dismissesStaleReviews": true, "requireLastPushApproval": false,
+		},
+		"rules": map[string]any{"nodes": []any{}},
+	}
 }
 
 // githubGraphQLRequest is a decoded GraphQL request body.
@@ -723,6 +742,11 @@ func (f *githubGraphQLFake) serve(t *testing.T, stub *forgeStub) http.HandlerFun
 			forgeJSON(http.StatusOK, map[string]any{"errors": []map[string]string{{"message": "Could not resolve to a PullRequest"}}})(w, r)
 			return
 		}
+		if f.notFound {
+			forgeJSON(http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": nil}},
+				"errors": []map[string]string{{"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest with the number of 12."}}})(w, r)
+			return
+		}
 		if strings.Contains(req.Query, "mergeQueue(") {
 			var queue any
 			if f.queueMethod != "" {
@@ -733,7 +757,10 @@ func (f *githubGraphQLFake) serve(t *testing.T, stub *forgeStub) http.HandlerFun
 		}
 		pull := map[string]any{
 			"id": "PR_12", "state": f.state, "headRefOid": f.head, "baseRefName": "main",
-			"autoMergeRequest": nil, "mergeQueueEntry": nil,
+			"autoMergeRequest": nil, "mergeQueueEntry": nil, "baseRef": githubClassicGuard(),
+		}
+		if f.baseRef != nil {
+			pull["baseRef"] = f.baseRef
 		}
 		if f.autoMerge {
 			pull["autoMergeRequest"] = map[string]any{"enabledAt": "2026-12-09T00:00:00Z"}
@@ -979,6 +1006,100 @@ func TestGitHubDisarmMerge_Idempotent(t *testing.T) {
 	backend, stub = newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA})
 	if err := backend.DisarmMerge(ctx, githubRepo, 12); err != nil || len(githubMutations(t, stub, "")) != 0 {
 		t.Errorf("nothing armed: %v with %d mutations", err, len(githubMutations(t, stub, "")))
+	}
+}
+
+// TestGitHubArmMerge_RefusesABaseThatKeepsStaleApprovals proves nothing is
+// armed on a base whose protection, classic or ruleset, does not require an
+// approval that a push withdraws, and that a ruleset that does is enough.
+func TestGitHubArmMerge_RefusesABaseThatKeepsStaleApprovals(t *testing.T) {
+	classic := func(requires bool, count int, dismiss, lastPush bool) map[string]any {
+		return map[string]any{
+			"branchProtectionRule": map[string]any{
+				"requiresApprovingReviews": requires, "requiredApprovingReviewCount": count,
+				"dismissesStaleReviews": dismiss, "requireLastPushApproval": lastPush,
+			},
+			"rules": map[string]any{"nodes": []any{}},
+		}
+	}
+	ruleset := func(count int, dismiss, lastPush bool) map[string]any {
+		return map[string]any{
+			"branchProtectionRule": nil,
+			"rules": map[string]any{"nodes": []any{
+				map[string]any{"type": "REQUIRED_SIGNATURES", "parameters": nil},
+				map[string]any{"type": "PULL_REQUEST", "parameters": map[string]any{
+					"requiredApprovingReviewCount": count, "dismissStaleReviewsOnPush": dismiss, "requireLastPushApproval": lastPush,
+				}},
+			}},
+		}
+	}
+	cases := map[string]struct {
+		baseRef map[string]any
+		armed   bool
+	}{
+		"no protection":                       {map[string]any{"branchProtectionRule": nil, "rules": map[string]any{"nodes": []any{}}}, false},
+		"no base ref reported":                {map[string]any{}, false},
+		"classic rule keeps stale approvals":  {classic(true, 1, false, false), false},
+		"classic rule requires no approval":   {classic(false, 0, true, true), false},
+		"classic rule requires last push":     {classic(true, 1, false, true), true},
+		"ruleset keeps stale approvals":       {ruleset(1, false, false), false},
+		"ruleset requires no approval":        {ruleset(0, true, true), false},
+		"ruleset dismisses stale approvals":   {ruleset(2, true, false), true},
+		"ruleset requires last push approval": {ruleset(1, false, true), true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			backend, stub := newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA, baseRef: tc.baseRef})
+			err := backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA)
+			mutations := len(githubMutations(t, stub, ""))
+			if tc.armed {
+				if err != nil || mutations != 1 {
+					t.Fatalf("err = %v with %d mutations, want armed once", err, mutations)
+				}
+				return
+			}
+			if !errors.Is(err, ErrForgeUnsupported) || !strings.Contains(err.Error(), "main") {
+				t.Errorf("err = %v, want ErrForgeUnsupported naming the base", err)
+			}
+			if mutations != 0 {
+				t.Errorf("mutations = %d, want none", mutations)
+			}
+		})
+	}
+}
+
+// TestGitHubArmMerge_AlreadyArmedIsNil proves a pull request whose auto-merge
+// is already enabled on the reviewed head is nil with no second enable,
+// which GitHub would refuse.
+func TestGitHubArmMerge_AlreadyArmedIsNil(t *testing.T) {
+	backend, stub := newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA, autoMerge: true})
+	if err := backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA); err != nil {
+		t.Fatalf("ArmMerge: %v, want nil", err)
+	}
+	if n := len(githubMutations(t, stub, "")); n != 0 {
+		t.Errorf("mutations = %d, want none", n)
+	}
+}
+
+// TestGitHubArmMerge_UnresolvablePullIsNotFound proves GitHub's NOT_FOUND
+// GraphQL error is ErrNotFound for ArmMerge and DisarmMerge alike, so the
+// webhook's disarm treats a vanished pull request as nothing to undo, and
+// that any other GraphQL error is not.
+func TestGitHubArmMerge_UnresolvablePullIsNotFound(t *testing.T) {
+	ctx := context.Background()
+	backend, stub := newGitHubArmStub(t, &githubGraphQLFake{notFound: true})
+	if err := backend.DisarmMerge(ctx, githubRepo, 12); !errors.Is(err, ErrNotFound) {
+		t.Errorf("DisarmMerge err = %v, want ErrNotFound", err)
+	}
+	if err := backend.ArmMerge(ctx, githubRepo, 12, squash, githubHeadSHA); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ArmMerge err = %v, want ErrNotFound", err)
+	}
+	if n := len(githubMutations(t, stub, "")); n != 0 {
+		t.Errorf("mutations = %d, want none", n)
+	}
+	backend, _ = newGitHubArmStub(t, &githubGraphQLFake{failReads: true})
+	if err := backend.DisarmMerge(ctx, githubRepo, 12); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("untyped GraphQL error = %v, want an error that is not ErrNotFound", err)
 	}
 }
 
