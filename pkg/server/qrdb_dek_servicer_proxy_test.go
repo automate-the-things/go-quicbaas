@@ -21,20 +21,40 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	ggrpc "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
+// bindTenantInterceptor binds tenant to every call's context, standing in
+// for the authenticated tenant the listener's auth chain would bind.
+func bindTenantInterceptor(tenant string) ggrpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req interface{}, _ *ggrpc.UnaryServerInfo, handler ggrpc.UnaryHandler) (interface{}, error) {
+		return handler(tenantctx.WithTenant(ctx, tenant), req)
+	}
+}
+
+// serveQRDBDEKGuarded serves QuicBaaS's QRDBService behind the production
+// qrdb data tenant guard, after the given binding interceptors.
+func serveQRDBDEKGuarded(t *testing.T, srv *Server, bind ...ggrpc.UnaryServerInterceptor) qrdbv1.QRDBServiceClient {
+	t.Helper()
+	return serveQuicBaaSQRDBOverTCPWith(t, srv, append(bind, grpcapi.UnaryQRDBDataTenantInterceptor())...)
+}
+
 // TestQRDBDEKOverQuicBaaSGRPC_ServesNodeKeyring drives the TenantDEK RPCs on
-// QuicBaaS's own gRPC listener and checks they reach the embedded node's
-// keyring: a rotate is visible to the following status.
+// QuicBaaS's own gRPC listener, behind the tenant guard with a bound tenant,
+// and checks they reach the embedded node's keyring: a rotate is visible to
+// the following status.
 func TestQRDBDEKOverQuicBaaSGRPC_ServesNodeKeyring(t *testing.T) {
 	srv := withTempServer(t)
 	require.NoError(t, srv.initStandaloneQRDBNode())
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 	require.NotNil(t, srv.GetQRDBDEKServicer(), "the embedded node must expose its DEK service")
 
-	client := serveQuicBaaSQRDBOverTCP(t, srv)
+	client := serveQRDBDEKGuarded(t, srv, bindTenantInterceptor("acme"))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -48,6 +68,34 @@ func TestQRDBDEKOverQuicBaaSGRPC_ServesNodeKeyring(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before.GetCurrentVersion()+1, after.GetCurrentVersion(),
 		"a rotate must advance the current version by one")
+}
+
+// TestQRDBDEKOverQuicBaaSGRPC_UnboundTenantRefused checks a TenantDEK call
+// with no bound tenant is refused before it dispatches: go-qrdb would read
+// the absent binding as the system keyring.
+func TestQRDBDEKOverQuicBaaSGRPC_UnboundTenantRefused(t *testing.T) {
+	srv := withTempServer(t)
+	require.NoError(t, srv.initStandaloneQRDBNode())
+	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+
+	unbound := serveQRDBDEKGuarded(t, srv)
+	system := serveQRDBDEKGuarded(t, srv, func(ctx context.Context, req interface{}, _ *ggrpc.UnaryServerInfo, handler ggrpc.UnaryHandler) (interface{}, error) {
+		return handler(tenantctx.WithSystem(ctx), req)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	before, err := system.TenantDEKStatus(ctx, &qrdbv1.TenantDEKRequest{})
+	require.NoError(t, err)
+
+	_, err = unbound.TenantDEKRotate(ctx, &qrdbv1.TenantDEKRequest{})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "want PermissionDenied: %v", err)
+
+	after, err := system.TenantDEKStatus(ctx, &qrdbv1.TenantDEKRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, before.GetCurrentVersion(), after.GetCurrentVersion(),
+		"a refused rotate must leave the system keyring's version unchanged")
 }
 
 // TestQRDBDEKOverQuicBaaSGRPC_UnimplementedWithoutNode checks the TenantDEK
