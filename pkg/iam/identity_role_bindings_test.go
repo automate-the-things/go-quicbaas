@@ -23,6 +23,8 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // fieldRecordingUserStorage is a PartialUserUpdater over the mock store that
@@ -84,14 +86,14 @@ func TestUpdateUser_RoleBindings_WritesOnlyBindingField(t *testing.T) {
 	store, users, user := newRoleBindingFixture(t)
 	ctx := context.Background()
 
-	bindings := []qrdbsdk.RoleBinding{{RoleID: "editor"}, {RoleID: "auditor", TenantID: "tenant2"}}
+	bindings := []qrdbsdk.RoleBinding{{RoleID: "editor"}, {RoleID: "viewer", TenantID: rbTenant}}
 	updated, err := store.UpdateUser(ctx, rbTenant, user.ID, UpdateUserOptions{RoleBindings: &bindings})
 	require.NoError(t, err)
 
 	require.Equal(t, []UserFields{UserFieldRoleBindings}, users.writes)
 	assert.Equal(t, []qrdbsdk.RoleBinding{
 		{RoleID: "editor", TenantID: rbTenant},
-		{RoleID: "auditor", TenantID: "tenant2"},
+		{RoleID: "viewer", TenantID: rbTenant},
 	}, updated.RoleBindings)
 	assert.Equal(t, []string{"viewer"}, updated.Roles)
 }
@@ -134,19 +136,19 @@ func TestRoleBinding_ListAddRemove(t *testing.T) {
 	assert.Empty(t, got)
 
 	require.NoError(t, store.AddUserRoleBinding(ctx, rbTenant, user.ID, qrdbsdk.RoleBinding{RoleID: "editor"}))
-	require.NoError(t, store.AddUserRoleBinding(ctx, rbTenant, user.ID, qrdbsdk.RoleBinding{RoleID: "auditor", TenantID: "tenant2"}))
+	require.NoError(t, store.AddUserRoleBinding(ctx, rbTenant, user.ID, qrdbsdk.RoleBinding{RoleID: "viewer", TenantID: rbTenant}))
 
 	got, err = store.ListUserRoleBindings(ctx, rbTenant, user.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []qrdbsdk.RoleBinding{
 		{RoleID: "editor", TenantID: rbTenant},
-		{RoleID: "auditor", TenantID: "tenant2"},
+		{RoleID: "viewer", TenantID: rbTenant},
 	}, got)
 
 	require.NoError(t, store.RemoveUserRoleBinding(ctx, rbTenant, user.ID, qrdbsdk.RoleBinding{RoleID: "editor", TenantID: rbTenant}))
 	got, err = store.ListUserRoleBindings(ctx, rbTenant, user.ID)
 	require.NoError(t, err)
-	assert.Equal(t, []qrdbsdk.RoleBinding{{RoleID: "auditor", TenantID: "tenant2"}}, got)
+	assert.Equal(t, []qrdbsdk.RoleBinding{{RoleID: "viewer", TenantID: rbTenant}}, got)
 
 	// Every write named the binding field alone, and the role list and
 	// lifecycle are as they were.
@@ -275,9 +277,52 @@ func TestRoleBinding_RoleOfAnotherTenantIsRefused_QRDBRoleStorage(t *testing.T) 
 	require.NoError(t, err)
 	assert.Empty(t, got)
 
-	// The same role named in its own tenant is accepted.
-	require.NoError(t, store.AddUserRoleBinding(ctx, rbTenant, user.ID, qrdbsdk.RoleBinding{RoleID: "other-role", TenantID: "tenant2"}))
-	got, err = store.ListUserRoleBindings(ctx, rbTenant, user.ID)
+	// The same role named in its own tenant is refused as a cross-tenant
+	// binding before the role is looked up, so the refusal says nothing of
+	// whether the role exists there.
+	fc.gotGet = ""
+	err = store.AddUserRoleBinding(ctx, rbTenant, user.ID, qrdbsdk.RoleBinding{RoleID: "other-role", TenantID: "tenant2"})
+	assert.True(t, errors.Is(err, ErrRoleBindingCrossTenant), "want ErrRoleBindingCrossTenant, got %v", err)
+	assert.Empty(t, fc.gotGet, "a cross-tenant binding must not probe the role store")
+	assert.Empty(t, users.writes)
+}
+
+// TestRoleBinding_CrossTenantRefused proves a write in tenant A cannot bind
+// the user into tenant B, through every IdentityStore entry point, even when
+// the role exists in B; and that B's role is not probed. A binding tenant
+// that is the user's own, in any case, is accepted.
+func TestRoleBinding_CrossTenantRefused(t *testing.T) {
+	ctx := context.Background()
+	store, users, user := newRoleBindingFixture(t)
+
+	err := store.AddUserRoleBinding(ctx, rbTenant, user.ID, qrdbsdk.RoleBinding{RoleID: "auditor", TenantID: "tenant2"})
+	assert.True(t, errors.Is(err, ErrRoleBindingCrossTenant), "add: want ErrRoleBindingCrossTenant, got %v", err)
+	assert.Equal(t, dberrors.ErrCrossTenantAccess, err.(*dberrors.QBError).Code)
+
+	// A role that does not exist in B gives the same refusal: no probe.
+	err = store.AddUserRoleBinding(ctx, rbTenant, user.ID, qrdbsdk.RoleBinding{RoleID: "missing", TenantID: "tenant2"})
+	assert.True(t, errors.Is(err, ErrRoleBindingCrossTenant), "add absent: want ErrRoleBindingCrossTenant, got %v", err)
+
+	err = store.RemoveUserRoleBinding(ctx, rbTenant, user.ID, qrdbsdk.RoleBinding{RoleID: "auditor", TenantID: "tenant2"})
+	assert.True(t, errors.Is(err, ErrRoleBindingCrossTenant), "remove: want ErrRoleBindingCrossTenant, got %v", err)
+
+	bindings := []qrdbsdk.RoleBinding{{RoleID: "viewer"}, {RoleID: "auditor", TenantID: "tenant2"}}
+	_, err = store.UpdateUser(ctx, rbTenant, user.ID, UpdateUserOptions{RoleBindings: &bindings})
+	assert.True(t, errors.Is(err, ErrRoleBindingCrossTenant), "update: want ErrRoleBindingCrossTenant, got %v", err)
+
+	assert.Empty(t, users.writes)
+	got, err := store.ListUserRoleBindings(ctx, rbTenant, user.ID)
 	require.NoError(t, err)
-	assert.Equal(t, []qrdbsdk.RoleBinding{{RoleID: "other-role", TenantID: "tenant2"}}, got)
+	assert.Empty(t, got)
+
+	require.NoError(t, store.AddUserRoleBinding(ctx, rbTenant, user.ID, qrdbsdk.RoleBinding{RoleID: "editor", TenantID: rbTenant}))
+	require.NoError(t, store.RemoveUserRoleBinding(ctx, rbTenant, user.ID, qrdbsdk.RoleBinding{RoleID: "editor", TenantID: rbTenant}))
+}
+
+func TestCheckRoleBindingTenant(t *testing.T) {
+	assert.NoError(t, CheckRoleBindingTenant("t1", ""))
+	assert.NoError(t, CheckRoleBindingTenant("t1", "  "))
+	assert.NoError(t, CheckRoleBindingTenant("t1", "T1"))
+	assert.ErrorIs(t, CheckRoleBindingTenant("t1", "t2"), ErrRoleBindingCrossTenant)
+	assert.ErrorIs(t, CheckRoleBindingTenant(SystemTenantID, "t2"), ErrRoleBindingCrossTenant)
 }

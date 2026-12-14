@@ -82,18 +82,22 @@ func handleIAMUserRemoveRoleBinding(ctx context.Context, svc service.QuicBaaS, r
 // iamUserRoleBindingRequest reads TenantID, UserID, RoleID and the optional
 // BindingTenantID of an add or remove request and authorizes it: a
 // tenant-scoped subject may only name its own tenant as the user's, and a
-// bound subject needs roles:action there. The binding tenant is passed
-// through as asked (blank is the user's tenant): whether the user may hold a
-// binding in another tenant is go-qrdb's rule at the store.
+// bound subject needs roles:action there. The binding tenant must be blank
+// (the user's tenant) or the user's tenant: the grant is checked there only,
+// so any other is refused (iam.ErrRoleBindingCrossTenant) before the grant
+// check and any role lookup.
 func iamUserRoleBindingRequest(ctx context.Context, svc service.QuicBaaS, req interface{}, method, action string) (*iam.IdentityStore, string, uint64, qrdbsdk.RoleBinding, error) {
 	store, tenantID, userID, roleID, err := iamUserRoleRequest(ctx, svc, req, method)
 	if err != nil {
 		return nil, "", 0, qrdbsdk.RoleBinding{}, err
 	}
+	bindingTenant, _ := iamRequestField(req, "BindingTenantID")
+	if err := iam.CheckRoleBindingTenant(tenantID, bindingTenant); err != nil {
+		return nil, "", 0, qrdbsdk.RoleBinding{}, err
+	}
 	if tenantID, err = authorizeIAMUserRoleBindings(ctx, svc, method, tenantID, adminResourceRoles, action); err != nil {
 		return nil, "", 0, qrdbsdk.RoleBinding{}, err
 	}
-	bindingTenant, _ := iamRequestField(req, "BindingTenantID")
 	return store, tenantID, userID, qrdbsdk.RoleBinding{RoleID: roleID, TenantID: bindingTenant}, nil
 }
 

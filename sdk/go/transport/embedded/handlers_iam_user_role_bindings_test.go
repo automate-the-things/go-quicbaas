@@ -119,22 +119,22 @@ func TestEmbeddedIAMUserRoleBinding_UnknownRole(t *testing.T) {
 	assert.Empty(t, bindings)
 }
 
-func TestEmbeddedIAMUserRoleBinding_BindingTenantPassedThrough(t *testing.T) {
+func TestEmbeddedIAMUserRoleBinding_CrossTenantBindingRefused(t *testing.T) {
 	client, store, _ := newRoleBindingClient(t)
 	ctx := context.Background()
 	userID := createTestUser(t, store, iam.LifecycleActive)
 	role, err := store.CreateRole(ctx, "t-2", iam.CreateRoleOptions{Name: "auditor"})
 	require.NoError(t, err)
 
-	require.NoError(t, client.Add(ctx, "t-1", userID, iamsdk.RoleBinding{RoleID: role.ID, TenantID: "t-2"}),
-		"the binding tenant is go-qrdb's rule, not the transport's")
+	// A write in t-1 cannot bind the user into t-2, whether or not the role
+	// exists there.
+	for _, roleID := range []string{role.ID, "no-such-role"} {
+		err = client.Add(ctx, "t-1", userID, iamsdk.RoleBinding{RoleID: roleID, TenantID: "t-2"})
+		assert.True(t, errors.Is(err, iam.ErrRoleBindingCrossTenant), "add %s: got %v", roleID, err)
+		err = client.Remove(ctx, "t-1", userID, iamsdk.RoleBinding{RoleID: roleID, TenantID: "t-2"})
+		assert.True(t, errors.Is(err, iam.ErrRoleBindingCrossTenant), "remove %s: got %v", roleID, err)
+	}
 	bindings, err := client.List(ctx, "t-1", userID)
-	require.NoError(t, err)
-	require.Len(t, bindings, 1)
-	assert.Equal(t, "t-2", bindings[0].TenantID)
-
-	require.NoError(t, client.Remove(ctx, "t-1", userID, iamsdk.RoleBinding{RoleID: role.ID, TenantID: "t-2"}))
-	bindings, err = client.List(ctx, "t-1", userID)
 	require.NoError(t, err)
 	assert.Empty(t, bindings)
 }

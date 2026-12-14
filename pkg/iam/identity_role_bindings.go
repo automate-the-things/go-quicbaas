@@ -41,7 +41,30 @@ var (
 		Op:   "iam.role.binding",
 		Err:  &IAMMessageError{Message: "role binding not bound"},
 	}
+
+	// ErrRoleBindingCrossTenant is returned when a role-binding write names a
+	// binding tenant other than the user's own. Every transport authorizes a
+	// binding write in the user's tenant only, so a binding into another
+	// tenant would be granted by a caller who holds nothing there.
+	ErrRoleBindingCrossTenant = &dberrors.QBError{
+		Code: dberrors.ErrCrossTenantAccess,
+		Op:   "iam.role.binding",
+		Err:  &IAMMessageError{Message: "binding_tenant_id must be blank or the user's tenant"},
+	}
 )
+
+// CheckRoleBindingTenant refuses, with ErrRoleBindingCrossTenant, a binding
+// tenant that is neither blank nor the user's tenant (compared
+// case-insensitively, as go-qrdb folds tenant IDs). Transports call it before
+// they authorize a binding write, which they do in the user's tenant; the
+// IdentityStore applies it again to every binding it writes.
+func CheckRoleBindingTenant(userTenantID, bindingTenantID string) error {
+	t := strings.TrimSpace(bindingTenantID)
+	if t == "" || strings.EqualFold(t, strings.TrimSpace(userTenantID)) {
+		return nil
+	}
+	return ErrRoleBindingCrossTenant
+}
 
 // roleBindingTenant is the tenant a binding is bound in: its own TenantID,
 // or the user's tenant when that is blank.
@@ -136,15 +159,18 @@ func EffectiveRoleIDs(user *User) []string {
 	return ids
 }
 
-// resolveRoleBinding validates b, fills a blank TenantID with the user's
-// tenant, and checks the role exists and belongs to that tenant. Ownership is
-// checked on the returned record, because the role store looks a role up by
-// its global ID: a role that exists only in another tenant is refused with
-// ErrRoleNotFound, the same error an absent role gives, so its existence is
-// not revealed. It adds no tenant rule of its own: whether the user may hold
-// a binding in another tenant is go-qrdb's decision at the user update.
+// resolveRoleBinding validates b, refuses a binding tenant other than the
+// user's (ErrRoleBindingCrossTenant) before any role lookup, fills a blank
+// TenantID with the user's tenant, and checks the role exists and belongs to
+// that tenant. Ownership is checked on the returned record, because the role
+// store looks a role up by its global ID: a role that exists only in another
+// tenant is refused with ErrRoleNotFound, the same error an absent role
+// gives, so its existence is not revealed.
 func (s *IdentityStore) resolveRoleBinding(ctx context.Context, userTenantID string, b qrdbsdk.RoleBinding) (qrdbsdk.RoleBinding, error) {
 	if err := validateRoleID(b.RoleID); err != nil {
+		return qrdbsdk.RoleBinding{}, err
+	}
+	if err := CheckRoleBindingTenant(userTenantID, b.TenantID); err != nil {
 		return qrdbsdk.RoleBinding{}, err
 	}
 	b.TenantID = roleBindingTenant(b, userTenantID)
@@ -203,7 +229,8 @@ func (s *IdentityStore) ListUserRoleBindings(ctx context.Context, tenantID strin
 }
 
 // AddUserRoleBinding binds the user to b.RoleID in b.TenantID (the user's
-// tenant when blank). The role must exist in that tenant; a binding the user
+// tenant when blank; any other tenant is refused with
+// ErrRoleBindingCrossTenant). The role must exist in that tenant; a binding the user
 // already holds returns ErrRoleBindingAlreadyBound. Only the role-binding
 // field is written.
 func (s *IdentityStore) AddUserRoleBinding(ctx context.Context, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
@@ -228,8 +255,9 @@ func (s *IdentityStore) AddUserRoleBinding(ctx context.Context, tenantID string,
 }
 
 // RemoveUserRoleBinding removes the user's binding to b.RoleID in b.TenantID
-// (the user's tenant when blank). A binding the user does not hold returns
-// ErrRoleBindingNotBound. The role need not still exist, so a binding to a
+// (the user's tenant when blank). A binding tenant other than the user's is
+// refused with ErrRoleBindingCrossTenant, as AddUserRoleBinding refuses it.
+// A binding the user does not hold returns ErrRoleBindingNotBound. The role need not still exist, so a binding to a
 // deleted role can be removed. Only the role-binding field is written.
 func (s *IdentityStore) RemoveUserRoleBinding(ctx context.Context, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
 	if err := validateTenantID(tenantID); err != nil {
@@ -239,6 +267,9 @@ func (s *IdentityStore) RemoveUserRoleBinding(ctx context.Context, tenantID stri
 		return err
 	}
 	if err := validateRoleID(b.RoleID); err != nil {
+		return err
+	}
+	if err := CheckRoleBindingTenant(tenantID, b.TenantID); err != nil {
 		return err
 	}
 	b.TenantID = roleBindingTenant(b, tenantID)

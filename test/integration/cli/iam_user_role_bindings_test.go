@@ -108,6 +108,23 @@ func countRoleBindings(bindings []map[string]interface{}, roleID, tenantID strin
 	return n
 }
 
+// crossTenantRoleFixture provisions a tenant other than the runner's, deleted
+// when t ends, and creates a role in it through REST as the system admin. It
+// returns the tenant and the role ID.
+func crossTenantRoleFixture(t *testing.T, runner *TestRunner) (string, string) {
+	t.Helper()
+	baseURL := helpers.GetRESTEndpoints()[0]
+	otherTenant := helpers.ProvisionTestTenant(t, baseURL, UniqueKey("rb-other")).TenantID
+	otherRole := UniqueKey("rb-other-role")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	bearer, err := helpers.AuthSystemAdminContext(ctx, baseURL)
+	require.NoError(t, err, "[%s] system admin login should succeed", runner.transport)
+	require.NoError(t, helpers.CreateTenantRole(ctx, baseURL, otherTenant, otherRole, roleBindingRoleName(otherRole), bearer),
+		"[%s] the other tenant's role create through REST should succeed", runner.transport)
+	return otherTenant, otherRole
+}
+
 // TestIAMUserRoleBindingLifecycle lists, adds, removes and re-lists a user's
 // role bindings through the CLI on every IAM transport, with the
 // already-bound, unknown-role, other-tenant and not-bound refusals. On gRPC
@@ -171,15 +188,21 @@ func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 		stdout, stderr, err = runner.Run(roleBindingAddCommand(tenantID, userID, missingRole, "", false))
 		require.Error(t, err, "[%s] adding a binding to an unknown role should fail: stdout=%s stderr=%s", runner.transport, stdout, stderr)
 
-		otherTenant := UniqueKey("rb-other")
-		stdout, stderr, err = runner.Run(roleBindingAddCommand(tenantID, userID, roleID, otherTenant, false))
-		require.Error(t, err, "[%s] adding a binding in another tenant should fail: stdout=%s stderr=%s", runner.transport, stdout, stderr)
+		// A binding into another tenant is refused even where the role
+		// exists there: the tenant admin holds roles:assign in its own
+		// tenant only. The other tenant and its role are real, so the
+		// refusal is the cross-tenant rule, not a missing role.
+		otherTenant, otherRole := crossTenantRoleFixture(t, runner)
+		stdout, stderr, err = runner.Run(roleBindingAddCommand(tenantID, userID, otherRole, otherTenant, false))
+		require.Error(t, err, "[%s] adding a binding to another tenant's existing role should fail: stdout=%s stderr=%s", runner.transport, stdout, stderr)
 
 		bindings = listRoleBindings(t, runner, tenantID, userID)
 		require.Equal(t, 1, countRoleBindings(bindings, roleID, ""),
 			"[%s] the user should still hold exactly one binding to %s: %v", runner.transport, roleID, bindings)
 		require.Zero(t, countRoleBindings(bindings, missingRole, ""),
 			"[%s] the refused unknown role should not be bound: %v", runner.transport, bindings)
+		require.Zero(t, countRoleBindings(bindings, otherRole, ""),
+			"[%s] the refused other-tenant role should not be bound: %v", runner.transport, bindings)
 		for _, b := range bindings {
 			got, _ := b["tenantID"].(string)
 			require.False(t, strings.EqualFold(got, otherTenant),

@@ -433,9 +433,17 @@ type UpdateUserOptions struct {
 
 	// RoleBindings, when non-nil, replaces the user's go-qrdb tenant-scoped
 	// role bindings; an empty slice clears them. A binding with a blank
-	// TenantID is bound in the user's own tenant. Every binding's role must
-	// exist in its tenant. go-qrdb's user update decides whether a binding in
-	// another tenant is allowed (only a system user may hold one).
+	// TenantID is bound in the user's own tenant; a binding into any other
+	// tenant is refused with ErrRoleBindingCrossTenant. Every binding's role
+	// must exist in the user's tenant.
+	//
+	// Setting it grants roles, so it must only be set from a path that has
+	// authorized roles:assign (and roles:unassign, since it also removes
+	// bindings) in the user's tenant, never from a plain user update that
+	// users:update alone authorizes. No transport sets it today: the
+	// role-binding verbs go through AddUserRoleBinding and
+	// RemoveUserRoleBinding, which the transports authorize with those
+	// grants.
 	RoleBindings *[]qrdbsdk.RoleBinding
 
 	// Lifecycle, when non-empty, transitions the account to that state. The

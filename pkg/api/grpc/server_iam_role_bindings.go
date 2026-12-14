@@ -8,6 +8,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
 // userRoleBindingService serves a user's tenant-scoped go-qrdb role
@@ -49,14 +50,26 @@ func userRoleBindingTarget(ctx context.Context, tenantID, userID string) (string
 	return tenant, uid, nil
 }
 
-// userRoleBinding builds the binding a write names. The binding tenant is
-// passed through as asked (blank is the user's tenant): whether the user may
-// hold a binding in another tenant is go-qrdb's rule at the store.
-func userRoleBinding(roleID, bindingTenantID string) (qrdbsdk.RoleBinding, error) {
+// userRoleBinding builds the binding a write names in tenant, the user's.
+// The binding tenant must be blank (the user's tenant) or the user's tenant:
+// the write is authorized there only, so any other is refused with
+// PermissionDenied before the grant recheck and any role lookup.
+func userRoleBinding(tenant, roleID, bindingTenantID string) (qrdbsdk.RoleBinding, error) {
 	if roleID == "" {
 		return qrdbsdk.RoleBinding{}, status.Error(codes.InvalidArgument, "role_id is required")
 	}
+	if err := iam.CheckRoleBindingTenant(tenant, bindingTenantID); err != nil {
+		return qrdbsdk.RoleBinding{}, convertIAMError(err)
+	}
 	return qrdbsdk.RoleBinding{RoleID: roleID, TenantID: bindingTenantID}, nil
+}
+
+// authorizeUserRoleBindingWrite rechecks the caller's stored grant of
+// roles:action in the user's tenant before a binding write, as REST and MCP
+// do: the interceptor checked only the token, which may still carry a grant
+// revoked since it was issued.
+func (s *IAMServer) authorizeUserRoleBindingWrite(ctx context.Context, tenant, action string) error {
+	return s.authorizeStoredPermissions(ctx, qrdbsdk.IdentityFromContext(ctx), tenant, []string{"roles:" + action})
 }
 
 // ListUserRoleBindings returns the user's role bindings (users:read).
@@ -85,7 +98,8 @@ func (s *IAMServer) ListUserRoleBindings(ctx context.Context, req *iampb.ListUse
 	return &iampb.ListUserRoleBindingsResponse{RoleBindings: out}, nil
 }
 
-// AddUserRoleBinding binds a role to the user (roles:assign).
+// AddUserRoleBinding binds a role to the user (roles:assign). The caller's
+// stored roles:assign grant is rechecked.
 func (s *IAMServer) AddUserRoleBinding(ctx context.Context, req *iampb.AddUserRoleBindingRequest) (*iampb.AddUserRoleBindingResponse, error) {
 	s.logger.WithFields(map[string]interface{}{
 		"tenant_id": req.TenantId,
@@ -97,12 +111,15 @@ func (s *IAMServer) AddUserRoleBinding(ctx context.Context, req *iampb.AddUserRo
 	if err != nil {
 		return nil, err
 	}
-	b, err := userRoleBinding(req.RoleId, req.BindingTenantId)
+	b, err := userRoleBinding(tenant, req.RoleId, req.BindingTenantId)
 	if err != nil {
 		return nil, err
 	}
 	svc, err := s.userRoleBindings()
 	if err != nil {
+		return nil, err
+	}
+	if err := s.authorizeUserRoleBindingWrite(ctx, tenant, "assign"); err != nil {
 		return nil, err
 	}
 	if err := svc.AddUserRoleBinding(ctx, tenant, userID, b); err != nil {
@@ -111,7 +128,8 @@ func (s *IAMServer) AddUserRoleBinding(ctx context.Context, req *iampb.AddUserRo
 	return &iampb.AddUserRoleBindingResponse{Success: true}, nil
 }
 
-// RemoveUserRoleBinding unbinds a role from the user (roles:unassign).
+// RemoveUserRoleBinding unbinds a role from the user (roles:unassign). The
+// caller's stored roles:unassign grant is rechecked.
 func (s *IAMServer) RemoveUserRoleBinding(ctx context.Context, req *iampb.RemoveUserRoleBindingRequest) (*iampb.RemoveUserRoleBindingResponse, error) {
 	s.logger.WithFields(map[string]interface{}{
 		"tenant_id": req.TenantId,
@@ -123,12 +141,15 @@ func (s *IAMServer) RemoveUserRoleBinding(ctx context.Context, req *iampb.Remove
 	if err != nil {
 		return nil, err
 	}
-	b, err := userRoleBinding(req.RoleId, req.BindingTenantId)
+	b, err := userRoleBinding(tenant, req.RoleId, req.BindingTenantId)
 	if err != nil {
 		return nil, err
 	}
 	svc, err := s.userRoleBindings()
 	if err != nil {
+		return nil, err
+	}
+	if err := s.authorizeUserRoleBindingWrite(ctx, tenant, "unassign"); err != nil {
 		return nil, err
 	}
 	if err := svc.RemoveUserRoleBinding(ctx, tenant, userID, b); err != nil {

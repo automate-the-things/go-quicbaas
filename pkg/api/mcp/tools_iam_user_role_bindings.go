@@ -141,9 +141,10 @@ func (r *ToolRegistry) executeIAMUserRemoveRoleBinding(ctx context.Context, args
 // changeUserRoleBinding resolves the arguments shared by add and remove and
 // applies change. The caller's stored grant of roles:action in the user's
 // tenant is rechecked before the write, as REST does, so a token that still
-// carries a revoked grant is refused. The binding tenant is passed through as
-// asked (blank is the user's tenant): whether the user may hold a binding in
-// another tenant is go-qrdb's rule at the store.
+// carries a revoked grant is refused. The binding tenant must be blank (the
+// user's tenant) or the user's tenant: the grant is checked there only, so
+// any other is refused (iam.ErrRoleBindingCrossTenant) before the grant
+// check and any role lookup.
 func (r *ToolRegistry) changeUserRoleBinding(ctx context.Context, args map[string]interface{}, action string,
 	change func(*iam.IdentityStore, string, uint64, qrdbsdk.RoleBinding) error) (interface{}, error) {
 	userID, err := getUserID(args)
@@ -151,6 +152,9 @@ func (r *ToolRegistry) changeUserRoleBinding(ctx context.Context, args map[strin
 		return nil, err
 	}
 	tenantID := getString(args, "tenant_id")
+	if err := iam.CheckRoleBindingTenant(tenantID, getString(args, "binding_tenant_id")); err != nil {
+		return nil, err
+	}
 	if err := r.authorizeUserWrite(ctx, tenantID, roleAssignmentResource, action); err != nil {
 		return nil, err
 	}

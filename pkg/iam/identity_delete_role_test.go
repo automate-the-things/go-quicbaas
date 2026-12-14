@@ -390,9 +390,14 @@ func TestDeleteRole_StripsBindingOnlyHolders(t *testing.T) {
 	if err := store.AddUserRoleBinding(ctx, cascadeTenant, holder.ID, qrdbsdk.RoleBinding{RoleID: role.ID}); err != nil {
 		t.Fatalf("AddUserRoleBinding: %v", err)
 	}
+	// AddUserRoleBinding refuses a binding into another tenant, so the
+	// cross-tenant binding is seeded below the IdentityStore's rule, as
+	// go-qrdb's own surface could have written it.
 	other := qrdbsdk.RoleBinding{RoleID: role.ID, TenantID: otherTenant}
-	if err := store.AddUserRoleBinding(ctx, cascadeTenant, holder.ID, other); err != nil {
-		t.Fatalf("AddUserRoleBinding into %s: %v", otherTenant, err)
+	if err := store.updateUserRoleBindings(ctx, cascadeTenant, holder.ID, func(b []qrdbsdk.RoleBinding) ([]qrdbsdk.RoleBinding, error) {
+		return append(b, other), nil
+	}); err != nil {
+		t.Fatalf("seed binding into %s: %v", otherTenant, err)
 	}
 
 	if err := store.DeleteRole(ctx, cascadeTenant, role.ID); err != nil {

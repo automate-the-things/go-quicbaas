@@ -145,15 +145,17 @@ func TestMCPRoleBinding_CrossTenantRefused(t *testing.T) {
 // binding tenant to the store as asked: whether the user may hold a binding
 // in another tenant is go-qrdb's rule, so a stored cross-tenant binding can
 // be listed and removed.
-func TestMCPRoleBinding_BindingTenantPassedThrough(t *testing.T) {
+func TestMCPRoleBinding_CrossTenantBindingRefused(t *testing.T) {
 	reg, _, ctx, userID := newRoleBindingToolFixture(t)
-	args := map[string]interface{}{"tenant_id": "acme", "user_id": userID, "role_id": "auditor", "binding_tenant_id": "other"}
-	out, err := reg.ExecuteTool(ctx, rbToolAdd, args)
-	require.NoError(t, err)
-	assert.Equal(t, "other", out.(map[string]interface{})["binding_tenant_id"])
-	assert.JSONEq(t, `{"role_bindings":[{"roleID":"auditor","tenantID":"other"}]}`, rbListJSON(t, reg, ctx, userID))
-	_, err = reg.ExecuteTool(ctx, rbToolRemove, args)
-	require.NoError(t, err)
+	// A caller holding roles:assign in acme cannot bind into another tenant,
+	// whether or not the role exists there.
+	for _, role := range []string{"auditor", "no-such-role"} {
+		args := map[string]interface{}{"tenant_id": "acme", "user_id": userID, "role_id": role, "binding_tenant_id": "other"}
+		_, err := reg.ExecuteTool(ctx, rbToolAdd, args)
+		assert.ErrorIs(t, err, iam.ErrRoleBindingCrossTenant, "add %s", role)
+		_, err = reg.ExecuteTool(ctx, rbToolRemove, args)
+		assert.ErrorIs(t, err, iam.ErrRoleBindingCrossTenant, "remove %s", role)
+	}
 	assert.JSONEq(t, `{"role_bindings":[]}`, rbListJSON(t, reg, ctx, userID))
 }
 

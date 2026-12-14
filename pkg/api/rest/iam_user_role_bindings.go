@@ -29,6 +29,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
+// userRoleBindingMaxBody caps an add request's body: it carries two IDs.
+const userRoleBindingMaxBody = 64 << 10
+
 // roleBindingTarget resolves the user's tenant, tenant_id from the URL
 // (through urlTenantData), and the user ID. It writes the error response and
 // returns ok=false on any refusal.
@@ -112,9 +115,10 @@ func (h *IAMHandler) ListUserRoleBindings(w http.ResponseWriter, r *http.Request
 }
 
 // AddUserRoleBinding handles POST /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings
-// with body {"role_id", "binding_tenant_id"}. A blank binding tenant is the
-// URL's tenant; any other is passed to the store, where go-qrdb decides
-// whether the user may hold it. The caller's stored roles:assign grant is
+// with body {"role_id", "binding_tenant_id"}, at most userRoleBindingMaxBody
+// bytes. The binding tenant must be blank (the URL's tenant) or the URL's
+// tenant: the write is authorized there only, so any other is refused with
+// 403 before the role is looked up. The caller's stored roles:assign grant is
 // rechecked.
 func (h *IAMHandler) AddUserRoleBinding(w http.ResponseWriter, r *http.Request) {
 	ctx, tenantID, userID, ok := h.roleBindingTarget(w, r)
@@ -122,8 +126,13 @@ func (h *IAMHandler) AddUserRoleBinding(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, userRoleBindingMaxBody))
 	if err != nil {
+		if IsMaxBytesError(err) {
+			RespondIAMError(w, r, http.StatusRequestEntityTooLarge,
+				NewIAMAPIError(ErrBadRequest, "request body too large"))
+			return
+		}
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "failed to read request body"))
 		return
@@ -144,6 +153,10 @@ func (h *IAMHandler) AddUserRoleBinding(w http.ResponseWriter, r *http.Request) 
 			NewIAMAPIError(ErrBadRequest, "role_id is required"))
 		return
 	}
+	if err := iam.CheckRoleBindingTenant(tenantID, req.BindingTenantID); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
 	store, ok := h.roleBindingStore(w, r, ctx)
 	if !ok {
 		return
@@ -162,7 +175,8 @@ func (h *IAMHandler) AddUserRoleBinding(w http.ResponseWriter, r *http.Request) 
 // RemoveUserRoleBinding handles DELETE
 // /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings/{role}, the
 // binding tenant from the binding_tenant_id query (blank is the URL's
-// tenant), the role ID from the path decoded once. The caller's stored
+// tenant, and no other is accepted), the role ID from the path decoded once.
+// The caller's stored
 // roles:unassign grant is rechecked.
 func (h *IAMHandler) RemoveUserRoleBinding(w http.ResponseWriter, r *http.Request) {
 	ctx, tenantID, userID, ok := h.roleBindingTarget(w, r)
@@ -181,6 +195,10 @@ func (h *IAMHandler) RemoveUserRoleBinding(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	bindingTenant := r.URL.Query().Get("binding_tenant_id")
+	if err := iam.CheckRoleBindingTenant(tenantID, bindingTenant); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
 
 	store, ok := h.roleBindingStore(w, r, ctx)
 	if !ok {

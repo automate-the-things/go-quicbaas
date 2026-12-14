@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -155,21 +156,34 @@ func TestIAMUserRoleBindings_AddRefusals(t *testing.T) {
 // passes a binding tenant other than the URL's to the store, where go-qrdb
 // decides whether the user may hold it, so a stored cross-tenant binding
 // can be listed and removed.
-func TestIAMUserRoleBindings_BindingTenantPassedThrough(t *testing.T) {
+func TestIAMUserRoleBindings_CrossTenantBindingRefused(t *testing.T) {
 	server, memStorage, handler := setupRoleBindingTest(t)
 
+	// A caller holding roles:assign in tenant1 cannot bind into tenant2,
+	// whether or not the role exists there: both answer 403, so the refusal
+	// reveals nothing about tenant2's roles.
+	for _, body := range []string{
+		`{"role_id":"admin","binding_tenant_id":"tenant2"}`,
+		`{"role_id":"no-such-role","binding_tenant_id":"tenant2"}`,
+	} {
+		w := httptest.NewRecorder()
+		handler.AddUserRoleBinding(w, roleBindingAddRequest(server, "11", body))
+		assert.Equal(t, http.StatusForbidden, w.Code, "%s: %s", body, w.Body.String())
+	}
+	assert.Empty(t, storedRoleBindings(t, memStorage))
+
 	w := httptest.NewRecorder()
-	handler.AddUserRoleBinding(w, roleBindingAddRequest(server, "11", `{"role_id":"admin","binding_tenant_id":"tenant2"}`))
-	require.Equal(t, http.StatusNoContent, w.Code, "body: %s", w.Body.String())
-	assert.Equal(t, []qrdbsdk.RoleBinding{{RoleID: "admin", TenantID: "tenant2"}}, listRoleBindings(t, server, handler))
-
-	w = httptest.NewRecorder()
-	handler.RemoveUserRoleBinding(w, roleBindingRemoveRequest(server, "11", "admin", ""))
-	assert.Equal(t, http.StatusNotFound, w.Code, "the tenant1 binding is not held: %s", w.Body.String())
-
-	w = httptest.NewRecorder()
 	handler.RemoveUserRoleBinding(w, roleBindingRemoveRequest(server, "11", "admin", "binding_tenant_id=tenant2"))
-	require.Equal(t, http.StatusNoContent, w.Code, "body: %s", w.Body.String())
+	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+}
+
+func TestIAMUserRoleBindings_AddBodyTooLarge(t *testing.T) {
+	server, memStorage, handler := setupRoleBindingTest(t)
+
+	body := `{"role_id":"admin","pad":"` + strings.Repeat("x", userRoleBindingMaxBody) + `"}`
+	w := httptest.NewRecorder()
+	handler.AddUserRoleBinding(w, roleBindingAddRequest(server, "11", body))
+	assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code, "body: %s", w.Body.String())
 	assert.Empty(t, storedRoleBindings(t, memStorage))
 }
 

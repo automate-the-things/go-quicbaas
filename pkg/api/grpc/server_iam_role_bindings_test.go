@@ -121,7 +121,7 @@ func newRoleBindingIAMServer(t *testing.T) (*IAMServer, *fakeRoleBindingIAMServi
 
 func TestIAMServer_UserRoleBindings_ListAddRemove(t *testing.T) {
 	srv, svc := newRoleBindingIAMServer(t)
-	ctx := callerContext("t1")
+	ctx := rbCallerContext("t1")
 
 	list, err := srv.ListUserRoleBindings(ctx, &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "30001"})
 	require.NoError(t, err)
@@ -160,32 +160,71 @@ func TestIAMServer_UserRoleBindings_EmptyListIsNotAnError(t *testing.T) {
 	srv, svc := newRoleBindingIAMServer(t)
 	svc.bindings[bindingKey("t1", 30002)] = nil
 
-	list, err := srv.ListUserRoleBindings(callerContext("t1"), &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "30002"})
+	list, err := srv.ListUserRoleBindings(rbCallerContext("t1"), &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "30002"})
 	require.NoError(t, err)
 	assert.Empty(t, list.RoleBindings)
 }
 
 func TestIAMServer_UserRoleBindings_UnknownUserNotFound(t *testing.T) {
 	srv, _ := newRoleBindingIAMServer(t)
-	_, err := srv.ListUserRoleBindings(callerContext("t1"), &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "39999"})
+	_, err := srv.ListUserRoleBindings(rbCallerContext("t1"), &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "39999"})
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
-func TestIAMServer_UserRoleBindings_BindingTenantPassedThrough(t *testing.T) {
+func TestIAMServer_UserRoleBindings_CrossTenantBindingRefused(t *testing.T) {
 	srv, svc := newRoleBindingIAMServer(t)
-	ctx := callerContext("t1")
+	ctx := rbCallerContext("t1")
 
+	// A caller holding roles:assign in t1 cannot bind the user into t2: the
+	// refusal comes before the grant recheck and the store.
 	_, err := srv.AddUserRoleBinding(ctx, &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor", BindingTenantId: "t2"})
-	require.NoError(t, err, "the binding tenant is go-qrdb's rule, not the transport's")
-	assert.Contains(t, svc.bindings[bindingKey("t1", 30001)], qrdbsdk.RoleBinding{RoleID: "editor", TenantID: "t2"})
-	_, err = srv.RemoveUserRoleBinding(ctx, &iampb.RemoveUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor", BindingTenantId: "t2"})
-	require.NoError(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "add: %v", err)
+	_, err = srv.RemoveUserRoleBinding(ctx, &iampb.RemoveUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "viewer", BindingTenantId: "t2"})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "remove: %v", err)
+	assert.Zero(t, svc.writes)
 	assert.Equal(t, []qrdbsdk.RoleBinding{{RoleID: "viewer", TenantID: "t1"}}, svc.bindings[bindingKey("t1", 30001)])
+
+	// The user's own tenant, named explicitly, is accepted.
+	_, err = srv.AddUserRoleBinding(ctx, &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor", BindingTenantId: "t1"})
+	require.NoError(t, err)
+}
+
+// TestIAMServer_UserRoleBindings_StoredGrantRechecked proves a binding write
+// asks the authorizer for the caller's stored roles:assign / roles:unassign
+// in the user's tenant, so a token still carrying a revoked grant is refused
+// and nothing is written.
+func TestIAMServer_UserRoleBindings_StoredGrantRechecked(t *testing.T) {
+	srv, svc := newRoleBindingIAMServer(t)
+	authz := newRecordingAuthorizer()
+	srv.SetArgumentAuthorizer(func() qrdbsdk.Authorizer { return authz })
+	ctx := rbCallerContext("t1")
+
+	_, err := srv.AddUserRoleBinding(ctx, &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor"})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "add: %v", err)
+	_, err = srv.RemoveUserRoleBinding(ctx, &iampb.RemoveUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "viewer"})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "remove: %v", err)
+	assert.Zero(t, svc.writes)
+	assert.Equal(t, []string{"roles:assign", "roles:unassign"}, authz.asked)
+	assert.Equal(t, []string{"t1", "t1"}, authz.tenants)
+
+	// No authorizer installed fails closed.
+	srv.SetArgumentAuthorizer(func() qrdbsdk.Authorizer { return nil })
+	_, err = srv.AddUserRoleBinding(ctx, &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor"})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "no authorizer: %v", err)
+
+	// Granted, the writes land.
+	authz = newRecordingAuthorizer("roles:assign", "roles:unassign")
+	srv.SetArgumentAuthorizer(func() qrdbsdk.Authorizer { return authz })
+	_, err = srv.AddUserRoleBinding(ctx, &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor"})
+	require.NoError(t, err)
+	_, err = srv.RemoveUserRoleBinding(ctx, &iampb.RemoveUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "editor"})
+	require.NoError(t, err)
+	assert.Equal(t, 2, svc.writes)
 }
 
 func TestIAMServer_UserRoleBindings_ForeignCallerTenantDenied(t *testing.T) {
 	srv, svc := newRoleBindingIAMServer(t)
-	ctx := callerContext("t2")
+	ctx := rbCallerContext("t2")
 
 	_, err := srv.ListUserRoleBindings(ctx, &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "30001"})
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
@@ -198,7 +237,7 @@ func TestIAMServer_UserRoleBindings_ForeignCallerTenantDenied(t *testing.T) {
 
 func TestIAMServer_UserRoleBindings_InvalidArguments(t *testing.T) {
 	srv, svc := newRoleBindingIAMServer(t)
-	ctx := callerContext("t1")
+	ctx := rbCallerContext("t1")
 
 	for _, userID := range []string{"", "not-a-number"} {
 		_, err := srv.ListUserRoleBindings(ctx, &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: userID})
@@ -220,7 +259,7 @@ func TestIAMServer_UserRoleBindings_InvalidArguments(t *testing.T) {
 
 func TestIAMServer_UserRoleBindings_UnimplementedWithoutStore(t *testing.T) {
 	srv, _ := newTestIAMServer(t)
-	ctx := callerContext("t1")
+	ctx := rbCallerContext("t1")
 
 	_, err := srv.ListUserRoleBindings(ctx, &iampb.ListUserRoleBindingsRequest{TenantId: "t1", UserId: "30001"})
 	assert.Equal(t, codes.Unimplemented, status.Code(err))
