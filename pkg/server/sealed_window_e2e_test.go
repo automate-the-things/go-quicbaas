@@ -21,14 +21,17 @@
 package server
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
-	"fmt"
-	"io"
+	"math/big"
 	"net"
-	"net/http"
+	"net/url"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -241,27 +244,79 @@ func TestSealedBoot_EmbeddedRefusalHasNoSideEffects(t *testing.T) {
 // does: BarrierInitialize seeds the root key and unseals in one step.
 func driveBarrierInitialize(t *testing.T, srv *Server) {
 	t.Helper()
-	addr := srv.RESTAddr()
-	require.NotNil(t, addr, "sealed-window REST listener must be up")
-	// The body is marshalled from go-qrdb's own request type, not hand-written
-	// JSON, because that type IS the wire format (docs/barrier/api.md, "a
-	// credential is bytes, and the shapes are aliases"). A literal here would
-	// have gone on passing while the handler and the SDK disagreed about
-	// whether `secret` is base64 — which is exactly how go-quicbaas#964 reached
-	// a burn-in node.
-	body, err := json.Marshal(&qrdbtransport.BarrierInitializeRequest{
-		Secret: []byte("sealed-window-e2e-passphrase"),
+	require.NotNil(t, srv.RESTAddr(), "sealed-window REST listener must be up")
+
+	// Maintainer decision 2026-12-11: go-quicbaas conforms to go-qrdb
+	// v0.58.7, whose barrier service refuses "barrier init" on the system
+	// barrier: the ceremony's Initialize (qrdb init, run in-process by
+	// `quicbaasd init`) is the only system bootstrap, bringing the barrier
+	// up with the passphrase and issuing the bootstrap admin's credential in
+	// the same call. The sealed window keeps ceremony initialize off its
+	// transports (sealedwindow.StrictCeremonyExclusions), so first boot runs
+	// it in-process on the window's own client, exactly as `quicbaasd init`
+	// does, and the window observes the barrier come up unsealed.
+	client := srv.sealedWindowClient
+	require.NotNil(t, client, "sealed-window client must be wired")
+	trustDomain := srv.config.IAM.SPIFFETrustDomain
+	if trustDomain == "" {
+		trustDomain = "qrdb.cluster" // the node's default cluster trust domain
+	}
+	adminCert, adminPool := sealedBootAdminCert(t, trustDomain)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	_, err := client.Ceremony().CeremonyInitialize(ctx, &qrdbtransport.CeremonyInitializeRequest{
+		SOPin:            qrdbtransport.Secret("sealed-window-e2e-so-pin"),
+		UserPin:          qrdbtransport.Secret("sealed-window-e2e-user-pin"),
+		AdminCertPEM:     adminCert,
+		AdminCertPoolPEM: adminPool,
+		Secret:           []byte("sealed-window-e2e-passphrase"),
 	})
-	require.NoError(t, err, "marshal the barrier initialize request")
-	resp, err := http.Post(
-		fmt.Sprintf("http://%s/api/v1/barrier/initialize", addr.String()),
-		"application/json",
-		bytes.NewReader(body),
-	)
-	require.NoError(t, err, "barrier initialize against the sealed-window REST listener")
-	defer func() { _ = resp.Body.Close() }()
-	respBody, _ := io.ReadAll(resp.Body)
-	require.Equal(t, http.StatusNoContent, resp.StatusCode, "barrier initialize must succeed: %s", respBody)
+	require.NoError(t, err, "first-boot ceremony initialize on the sealed daemon")
+}
+
+
+// sealedBootAdminCert returns a bootstrap admin certificate and the pool
+// that verifies it (PEM), for the first-boot ceremony's
+// bring-your-own-certificate path: the sealed-boot node is BYO-TLS with no
+// CeremonyCA, so the generate path is not available to it.
+func sealedBootAdminCert(t *testing.T, trustDomain string) (certPEM, poolPEM string) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	now := time.Now()
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "sealed-boot-e2e-ca"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	require.NoError(t, err)
+	caCert, err := x509.ParseCertificate(caDER)
+	require.NoError(t, err)
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "admin", OrganizationalUnit: []string{"system"}},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		// The bootstrap admin names no tenant, so its SPIFFE ID sits in the
+		// cluster trust domain the node pins (iam.spiffe_trust_domain).
+		URIs: []*url.URL{{Scheme: "spiffe", Host: "system", Path: "/user/admin"}},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
+	require.NoError(t, err)
+
+	certPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}))
+	poolPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
+	return certPEM, poolPEM
 }
 
 // TestSealedBoot_PinnedPortUnsealCompletesFullBoot is the deterministic #139
