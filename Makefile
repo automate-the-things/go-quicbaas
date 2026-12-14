@@ -5030,6 +5030,8 @@ test-rag: ## Run RAG unit tests (pkg/rag + REST, MCP, gRPC and embedded transpor
 	# The embedded RAG routes build only under the rag tag (#1611).
 	cd sdk/go && CGO_ENABLED=1 go test -v -race -count=1 -tags rag -run "TestEmbeddedRAG" ./transport/embedded/
 	cd sdk/go && CGO_ENABLED=1 go test -v -race -count=1 -tags rag -run "TestRAGHandler_RoundTrip" ./transport/grpc/
+	# The SDK MCP RAG adapter against the server's real quicbaas_rag_* tools.
+	cd sdk/go && CGO_ENABLED=1 go test -v -race -count=1 -tags 'mcp rag' -run "TestRAGClient_MCP" ./transport/mcp/
 	@echo "$(GREEN)✓ RAG unit tests passed$(NC)"
 
 .PHONY: test-rag-coverage
