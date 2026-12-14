@@ -123,6 +123,23 @@ func IsSystem(tenantID string) bool {
 	return tenantID == SystemTenantID
 }
 
+// RequireSystem refuses, with a CrossTenantError as an ErrForbidden QBError,
+// any caller whose authenticated tenant is not the system tenant, and a
+// context with no tenant at all with a MissingTenantError. It guards the
+// platform-wide records no tenant owns alone, such as delegated admin
+// assignments: a tenant's caller reaching them would read or grant
+// administration over other tenants (go-quicbaas#2745).
+func RequireSystem(ctx context.Context, op string) error {
+	caller, err := FromContext(ctx, op)
+	if err != nil {
+		return err
+	}
+	if !IsSystem(caller) {
+		return forbidden(op, &CrossTenantError{Operation: op, CallerTenant: caller, TargetTenant: SystemTenantID})
+	}
+	return nil
+}
+
 // Target resolves the tenant a request acts for when the caller names one
 // (a tenant_id field, an X-Tenant-ID header). The caller's own tenant comes
 // from ctx and is required.

@@ -65,6 +65,17 @@ var iamTenantScopedTools = map[string]struct{}{
 	"quicbaas_iam_gdpr_export_request":       {},
 	"quicbaas_iam_gdpr_deletion_request":     {},
 
+	// The identity-link and WebAuthn credential tools read and change a
+	// user's linked identities and passkeys in the tenant tenant_id names:
+	// unscoped, they reached another tenant's identity records
+	// (go-quicbaas#2745).
+	"quicbaas_iam_identity_linkidentity":           {},
+	"quicbaas_iam_identity_unlinkidentity":         {},
+	"quicbaas_iam_identity_listuseridentities":     {},
+	"quicbaas_iam_webauthn_credentials_list":       {},
+	"quicbaas_iam_webauthn_credential_delete":      {},
+	"quicbaas_iam_webauthn_credentials_delete_all": {},
+
 	// The self-service session tools act on the caller's own tenant; a
 	// tenant_id naming another is refused here.
 	"quicbaas_iam_session_list":          {},
@@ -114,12 +125,37 @@ func checkIAMTenantByID(ctx context.Context, name string, args map[string]interf
 
 // executeIAMTool routes IAM tool execution to the appropriate handler.
 // This is called from the main ExecuteTool switch statement.
+// iamSystemOnlyTools act on delegated admin assignments, platform records
+// that span tenants. Only a system-tenant caller may use them: a tenant's
+// caller holding roles:assign in its own tenant must not read them, nor grant
+// itself or anyone administration over another tenant (go-quicbaas#2745).
+var iamSystemOnlyTools = map[string]struct{}{
+	"quicbaas_iam_admin_assignment_create": {},
+	"quicbaas_iam_admin_assignment_get":    {},
+	"quicbaas_iam_admin_assignment_update": {},
+	"quicbaas_iam_admin_assignment_delete": {},
+	"quicbaas_iam_admin_assignment_list":   {},
+	"quicbaas_iam_admin_check_permission":  {},
+}
+
+// checkIAMSystemOnly refuses a caller not authenticated to the system tenant
+// a tool in iamSystemOnlyTools.
+func checkIAMSystemOnly(ctx context.Context, name string) error {
+	if _, systemOnly := iamSystemOnlyTools[name]; !systemOnly {
+		return nil
+	}
+	return tenantctx.RequireSystem(ctx, "mcp.iam.admin")
+}
+
 func (r *ToolRegistry) executeIAMTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
 	args, err := scopeIAMTenant(ctx, name, args)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkIAMTenantByID(ctx, name, args); err != nil {
+		return nil, err
+	}
+	if err := checkIAMSystemOnly(ctx, name); err != nil {
 		return nil, err
 	}
 	switch name {
