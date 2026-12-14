@@ -1704,7 +1704,9 @@ func TestAdapter91_GDPRMethods(t *testing.T) {
 	}
 	requestDeletion := func(t *testing.T, ctx context.Context, a *IAMServiceAdapter) *iam.DataDeletionRequest {
 		t.Helper()
-		result, err := a.RequestDeletion(ctx, "tenant-1", 10001, 30021, "GDPR request", nil, nil, 30)
+		// 30021 erases another account, which takes tenants:delete.
+		granted := iam.WithCallerGrantDecider(ctx, func(context.Context, string, string) error { return nil })
+		result, err := a.RequestDeletion(granted, "tenant-1", 10001, 30021, "GDPR request", nil, nil, 30)
 		require.NoError(t, err)
 		require.NotNil(t, result)
 		return result

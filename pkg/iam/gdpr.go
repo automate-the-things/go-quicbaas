@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
@@ -711,6 +712,14 @@ func (m *GDPRManager) determineCategories(request *DataExportRequest) []string {
 // ErrValidation. The request is never processed here: ProcessDeletion
 // refuses it until its grace period has ended.
 func (m *GDPRManager) RequestDeletion(ctx context.Context, tenantID string, userID, requestedBy uint64, reason string, deleteCategories, preserveCategories []string, gracePeriodDays int) (*DataDeletionRequest, error) {
+	// The manager decides the grant itself, before anything is read or
+	// written, so no caller can file an erasure of another account without
+	// it, whatever transport or in-process path reaches here.
+	grant, err := deletionGrant(ctx, tenantID, userID, requestedBy)
+	if err != nil {
+		return nil, err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -766,13 +775,8 @@ func (m *GDPRManager) RequestDeletion(ctx context.Context, tenantID string, user
 		PreserveCategories: preserveCategories,
 		GracePeriodDays:    gracePeriodDays,
 	}
-	// The transport decided the grant before calling here: the subject
-	// itself, or tenants:delete for another user. The record is stored with
-	// the request; the deletion worker refuses a request without it.
-	grant := DeletionGrantTenantsDelete
-	if requestedBy == userID {
-		grant = DeletionGrantSelf
-	}
+	// The grant decided above is stored with the request; the deletion
+	// worker refuses a request without it.
 	opts.Authorization = &DeletionAuthorization{
 		SubjectUserID: userID,
 		TenantID:      tenantID,
@@ -986,10 +990,64 @@ func deletionAuthorized(request *DataDeletionRequest) bool {
 	if a.SubjectUserID != request.UserID || a.TenantID != request.TenantID || a.RequestedBy != request.RequestedBy {
 		return false
 	}
-	if request.RequestedBy == request.UserID {
-		return a.Grant == DeletionGrantSelf
+	switch a.Grant {
+	case DeletionGrantSelf:
+		return request.RequestedBy == request.UserID
+	case DeletionGrantTenantsDelete:
+		return true
+	default:
+		return false
 	}
-	return a.Grant == DeletionGrantTenantsDelete
+}
+
+// deletionGrantResource and deletionGrantAction name the grant an erasure of
+// an account other than the caller's own takes.
+const (
+	deletionGrantResource = "tenants"
+	deletionGrantAction   = "delete"
+)
+
+// DeletionGrantError reports that an erasure request was refused because the
+// caller does not hold tenants:delete for it, or the grant could not be
+// decided (no decider bound in the request's context).
+type DeletionGrantError struct {
+	TenantID      string
+	SubjectUserID uint64
+	Cause         error
+}
+
+func (e *DeletionGrantError) Error() string {
+	return "erasing account " + strconv.FormatUint(e.SubjectUserID, 10) + " in tenant " + e.TenantID +
+		" requires " + DeletionGrantTenantsDelete
+}
+
+func (e *DeletionGrantError) Unwrap() error { return e.Cause }
+
+// deletionGrant decides the grant an erasure request is filed under. A
+// request is the subject's own only when the caller asks for its own
+// account in its own tenant: an authenticated caller of another tenant
+// naming the same account ID is not the subject. Anything else takes
+// tenants:delete, decided with the decider the transport bound in ctx; with
+// none bound the request is refused.
+func deletionGrant(ctx context.Context, tenantID string, userID, requestedBy uint64) (string, error) {
+	if requestedBy == userID && !callerOfOtherTenant(ctx, tenantID) {
+		return DeletionGrantSelf, nil
+	}
+	if err := RequireCallerGrant(ctx, deletionGrantResource, deletionGrantAction); err != nil {
+		return "", &dberrors.QBError{
+			Code: dberrors.ErrForbidden,
+			Op:   "iam.gdpr.request_deletion",
+			Err:  &DeletionGrantError{TenantID: tenantID, SubjectUserID: userID, Cause: err},
+		}
+	}
+	return DeletionGrantTenantsDelete, nil
+}
+
+// callerOfOtherTenant reports whether ctx carries an authenticated identity
+// bound to a tenant other than tenantID.
+func callerOfOtherTenant(ctx context.Context, tenantID string) bool {
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	return identity != nil && identity.TenantID != "" && identity.TenantID != tenantID
 }
 
 // sameDeletionRevision reports whether the stored request still carries the

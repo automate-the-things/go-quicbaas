@@ -690,7 +690,7 @@ func TestGDPRManager_RequestDeletion_ZeroTakesDefaultGracePeriod(t *testing.T) {
 
 	// 0 asks for no particular grace period, so the default applies: the
 	// request stays pending and nothing is erased at request time.
-	request, err := manager.RequestDeletion(ctx, "tenant1", 20002, 2, "", nil, nil, 0)
+	request, err := manager.RequestDeletion(withDeletionGrant(ctx), "tenant1", 20002, 2, "", nil, nil, 0)
 	require.NoError(t, err)
 	assert.Equal(t, DeletionStatusPending, request.Status)
 	require.NotNil(t, request.GracePeriodEndsAt)

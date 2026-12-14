@@ -38,8 +38,10 @@ import (
 func deletionCallerContext(tenantID string, userID uint64) context.Context {
 	// The caller holds tenants:delete, which a request naming another user
 	// takes; tests of the refusal bind their own checker over this one.
-	allow := grantChecker(func(context.Context, string, string) error { return nil })
-	return context.WithValue(sessionOwnerContext(tenantID, userID), grantCheckerKey{}, allow)
+	// It is bound as the interceptor binds it: for the handler and as the
+	// GDPR manager's decider.
+	allow := iam.CallerGrantDecider(func(context.Context, string, string) error { return nil })
+	return ContextWithCallerGrantDecider(sessionOwnerContext(tenantID, userID), allow)
 }
 
 // newGDPRDeletionServer serves the deletion RPCs from a real GDPR manager

@@ -2183,8 +2183,12 @@ func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDelet
 	if err != nil {
 		return nil, err
 	}
-	// Erasing another user's account takes what deleting that user takes;
-	// a request for one's own account needs nothing more.
+	// Erasing another user's account takes tenants:delete. The GDPR manager
+	// decides it itself, with the decider the authorization interceptor
+	// bound; the handler refuses early with the same decider. That decider
+	// authorizes the caller's token, which requireCallerTenant above has
+	// bound to req.TenantId, so the grant is decided in the request's tenant
+	// as over REST and MCP.
 	if requestedBy != userID {
 		if err := requireCallerGrant(ctx, "tenants", "delete"); err != nil {
 			return nil, err

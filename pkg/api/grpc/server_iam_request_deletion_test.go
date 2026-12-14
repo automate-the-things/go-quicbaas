@@ -93,7 +93,7 @@ func TestIAMServer_RequestDeletion_OtherUserNeedsDeletePermission(t *testing.T) 
 			}
 			return status.Error(codes.PermissionDenied, "permission denied")
 		})
-		return context.WithValue(ctx, grantCheckerKey{}, check)
+		return ContextWithCallerGrantDecider(ctx, iam.CallerGrantDecider(check))
 	}
 	request := func(userID string) *iampb.RequestDeletionRequest {
 		return &iampb.RequestDeletionRequest{TenantId: "acme", UserId: userID, RequestedBy: "30021", GracePeriodDays: 7}
