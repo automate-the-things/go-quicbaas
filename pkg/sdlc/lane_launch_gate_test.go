@@ -22,7 +22,7 @@ import (
 func launchPulls(drafts ...bool) []LaneLaunchPull {
 	pulls := make([]LaneLaunchPull, 0, len(drafts))
 	for i, draft := range drafts {
-		pulls = append(pulls, LaneLaunchPull{Number: 100 + i, HeadRef: "row/other", Draft: draft, Issues: []int{900 + i}})
+		pulls = append(pulls, LaneLaunchPull{Number: 100 + i, HeadRef: "row/other", Draft: draft, Issues: []int{900 + i}, Continuable: true})
 	}
 	return pulls
 }
@@ -72,7 +72,7 @@ func checkLaneLaunch(t *testing.T, name string, policy LaneLaunchPolicy, base Ba
 // the lowest number winning, even when the open-PR cap is reached.
 func TestSF_LN_02_OpenPRBranch(t *testing.T) {
 	green := BaseState{Branch: "main", CI: CISuccess}
-	match := LaneLaunchPull{Number: 42, HeadRef: "row/7-work", Issues: []int{7}}
+	match := LaneLaunchPull{Number: 42, HeadRef: "row/7-work", Issues: []int{7}, Continuable: true}
 	tests := []struct {
 		name  string
 		pulls []LaneLaunchPull
@@ -87,16 +87,16 @@ func TestSF_LN_02_OpenPRBranch(t *testing.T) {
 		},
 		{
 			name:  "epic match runs on the PR branch",
-			pulls: []LaneLaunchPull{{Number: 55, HeadRef: "row/3-epic", Issues: []int{2, 3}}},
+			pulls: []LaneLaunchPull{{Number: 55, HeadRef: "row/3-epic", Issues: []int{2, 3}, Continuable: true}},
 			c:     LaneLaunchCandidate{Issue: 70, Epic: 3},
 			want:  LaneLaunchDecision{Admit: true, Branch: "row/3-epic", PullRequest: 55},
 		},
 		{
 			name: "lowest number wins",
 			pulls: []LaneLaunchPull{
-				{Number: 61, HeadRef: "row/7-later", Issues: []int{7}},
-				{Number: 44, HeadRef: "row/7-first", Draft: true, Issues: []int{7}},
-				{Number: 52, HeadRef: "row/7-mid", Issues: []int{7}},
+				{Number: 61, HeadRef: "row/7-later", Issues: []int{7}, Continuable: true},
+				{Number: 44, HeadRef: "row/7-first", Draft: true, Issues: []int{7}, Continuable: true},
+				{Number: 52, HeadRef: "row/7-mid", Issues: []int{7}, Continuable: true},
 			},
 			c:    LaneLaunchCandidate{Issue: 7},
 			want: LaneLaunchDecision{Admit: true, Branch: "row/7-first", PullRequest: 44},
@@ -115,7 +115,7 @@ func TestSF_LN_02_OpenPRBranch(t *testing.T) {
 		},
 		{
 			name:  "a zero epic matches nothing",
-			pulls: []LaneLaunchPull{{Number: 9, HeadRef: "row/x", Issues: []int{0}}},
+			pulls: []LaneLaunchPull{{Number: 9, HeadRef: "row/x", Issues: []int{0}, Continuable: true}},
 			c:     LaneLaunchCandidate{Issue: 8},
 			want:  LaneLaunchDecision{Admit: true},
 		},
@@ -137,7 +137,7 @@ func TestSF_LN_02_OpenPRBranch(t *testing.T) {
 func TestSF_LN_03_RedBaseAndCap(t *testing.T) {
 	green := BaseState{Branch: "main", CI: CISuccess}
 	red := BaseState{Branch: "main", CI: CIFailure}
-	match := LaneLaunchPull{Number: 42, HeadRef: "row/7-work", Issues: []int{7}}
+	match := LaneLaunchPull{Number: 42, HeadRef: "row/7-work", Issues: []int{7}, Continuable: true}
 	tests := []struct {
 		name   string
 		policy LaneLaunchPolicy
@@ -267,26 +267,75 @@ func TestSF_LN_03_LaneLaunchPolicyFor(t *testing.T) {
 	}
 }
 
+// TestSF_LN_02_OnlyContinuablePullsGiveTheBranch: a pull request that is not
+// continuable (a fork's, an outsider's, or one on a reserved branch) is never
+// the branch a lane runs on, even when it closes the work and has the lowest
+// number; it still counts toward the cap.
+func TestSF_LN_02_OnlyContinuablePullsGiveTheBranch(t *testing.T) {
+	green := BaseState{Branch: "main", CI: CISuccess}
+	outside := LaneLaunchPull{Number: 10, HeadRef: "main", Issues: []int{7}}
+	ours := LaneLaunchPull{Number: 42, HeadRef: "row/7-work", Issues: []int{7}, Continuable: true}
+	checkLaneLaunch(t, "an outside pull alone gives no branch", LaneLaunchPolicy{OpenPRCap: 3}, green,
+		[]LaneLaunchPull{outside}, LaneLaunchCandidate{Issue: 7}, LaneLaunchDecision{Admit: true})
+	checkLaneLaunch(t, "the factory's pull wins over a lower outside one", LaneLaunchPolicy{OpenPRCap: 3}, green,
+		[]LaneLaunchPull{outside, ours}, LaneLaunchCandidate{Issue: 7}, LaneLaunchDecision{Admit: true, Branch: "row/7-work", PullRequest: 42})
+	checkLaneLaunch(t, "an outside pull counts toward the cap", LaneLaunchPolicy{OpenPRCap: 1}, green,
+		[]LaneLaunchPull{outside}, LaneLaunchCandidate{Issue: 7}, LaneLaunchDecision{Reason: LaneLaunchOpenPRCap})
+}
+
 func TestLaneLaunchPullsFrom(t *testing.T) {
 	repo := RepoRef{Owner: "acme", Repo: "api"}
-	if got := LaneLaunchPullsFrom(nil, repo, ""); got != nil {
+	src := LaneLaunchSource{Repo: repo, Identities: []string{" Agent-API ", ""}, ReservedBranches: []string{"main", "release/1.x", " "}}
+	if got := LaneLaunchPullsFrom(nil, src); got != nil {
 		t.Fatalf("nil pulls = %+v, want nil", got)
 	}
-	prs := []ForgePullRequest{
-		{Number: 5, State: "open", HeadRef: "row/7-work", Draft: true, Title: "Closes #99", Body: "Closes #7\nfixes #8 and refs #9"},
-		{Number: 3, State: "closed", HeadRef: "row/closed", Body: "Closes #7"},
-		{Number: 4, State: "open", Merged: true, HeadRef: "row/merged", Body: "Closes #7"},
-		{Number: 6, State: "OPEN", HeadRef: "row/x", Body: "nothing closes here"},
+	ours := func(n int, head string) ForgePullRequest {
+		return ForgePullRequest{Number: n, State: "open", HeadRef: head, HeadRepo: RepoRef{Owner: "ACME", Repo: "api"}, Author: "agent-api"}
 	}
-	got := LaneLaunchPullsFrom(prs, repo, "")
-	if len(got) != 2 {
-		t.Fatalf("got %d pulls, want 2", len(got))
+	draft := ours(5, "row/7-work")
+	draft.Draft, draft.Title, draft.Body = true, "Closes #99", "Closes #7\nfixes #8 and refs #9"
+	closed, merged := ours(3, "row/closed"), ours(4, "row/merged")
+	closed.State, closed.Body = "closed", "Closes #7"
+	merged.Merged, merged.Body = true, "Closes #7"
+	upper := ours(6, "row/x")
+	upper.State, upper.Body = "OPEN", "nothing closes here"
+	fork := ours(11, "row/7-fork")
+	fork.HeadRepo = RepoRef{Owner: "mallory", Repo: "api"}
+	noHead := ours(12, "row/7-gone")
+	noHead.HeadRepo = RepoRef{}
+	outsider := ours(13, "row/7-outsider")
+	outsider.Author = "mallory"
+	anonymous := ours(14, "row/7-anon")
+	anonymous.Author = ""
+	defaultBranch, protected, blank, spaced := ours(15, "main"), ours(16, "release/1.x"), ours(17, ""), ours(18, " row/7 ")
+
+	got := LaneLaunchPullsFrom([]ForgePullRequest{draft, closed, merged, upper, fork, noHead, outsider, anonymous,
+		defaultBranch, protected, blank, spaced}, src)
+	want := map[int]bool{5: true, 6: true, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false, 17: false, 18: false}
+	if len(got) != len(want) {
+		t.Fatalf("got %d pulls, want %d: %+v", len(got), len(want), got)
 	}
-	want0 := LaneLaunchPull{Number: 5, HeadRef: "row/7-work", Draft: true, Issues: []int{7, 8}}
+	for _, pull := range got {
+		continuable, ok := want[pull.Number]
+		if !ok {
+			t.Fatalf("pull #%d should have been dropped", pull.Number)
+		}
+		if pull.Continuable != continuable {
+			t.Fatalf("pull #%d continuable = %v, want %v", pull.Number, pull.Continuable, continuable)
+		}
+	}
+	want0 := LaneLaunchPull{Number: 5, HeadRef: "row/7-work", Draft: true, Issues: []int{7, 8}, Continuable: true}
 	if !reflect.DeepEqual(got[0], want0) {
 		t.Fatalf("pull 0 = %+v, want %+v", got[0], want0)
 	}
 	if got[1].Number != 6 || got[1].HeadRef != "row/x" || got[1].Draft || len(got[1].Issues) != 0 {
 		t.Fatalf("pull 1 = %+v, want #6 on row/x, not draft, no issues", got[1])
+	}
+
+	// No identity configured: nothing is continued, everything still counts.
+	for _, pull := range LaneLaunchPullsFrom([]ForgePullRequest{draft, upper}, LaneLaunchSource{Repo: repo}) {
+		if pull.Continuable {
+			t.Fatalf("pull #%d continuable with no factory identity", pull.Number)
+		}
 	}
 }
