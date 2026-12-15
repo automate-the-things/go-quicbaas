@@ -15,6 +15,7 @@ package buildgates
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -96,6 +97,68 @@ func TestFIPSGateRunsUnderFIPSOnly(t *testing.T) {
 	for _, w := range want {
 		if !strings.Contains(out, w) {
 			t.Errorf("make -n test-fips-gate does not contain %q:\n%s", w, out)
+		}
+	}
+}
+
+
+// TestFIPSGateRefusesABadExclusion runs the gate's recipe for real over a
+// one-package scope. An exclusion that names no package, and one that leaves
+// nothing to test, both fail before any test runs. The second also proves that
+// FIPS_EXCLUDE is wired into the package filter: were it not, the gate would
+// run the package and succeed. A dry run cannot show either with the list
+// empty.
+func TestFIPSGateRefusesABadExclusion(t *testing.T) {
+	const scope = "./pkg/policy/documents"
+	cases := []struct{ name, exclude, want string }{
+		{"names no package", "./pkg/no-such-package", "a FIPS_EXCLUDE entry names no package"},
+		{"leaves nothing to test", scope, "FIPS_EXCLUDE leaves no package to test"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("make", "-s", "--no-print-directory", "-C", repoRoot, fipsGateTarget,
+				"SHARDS=1", "FIPS_PKGS="+scope, "FIPS_EXCLUDE="+tc.exclude) // #nosec G204 -- fixed make binary, test-owned arguments
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				t.Fatalf("make %s FIPS_EXCLUDE=%s succeeded, want a refusal:\n%s", fipsGateTarget, tc.exclude, out)
+			}
+			if !strings.Contains(string(out), tc.want) {
+				t.Errorf("make %s FIPS_EXCLUDE=%s failed without %q:\n%s", fipsGateTarget, tc.exclude, tc.want, out)
+			}
+		})
+	}
+}
+
+// fipsDocCitation is one test the Scoped FIPS Gate section of the
+// security-hardening guide cites for a refusal: `TestName` (`path_test.go`).
+var fipsDocCitation = regexp.MustCompile("`(Test\\w+)` \\(`([\\w./-]+_test\\.go)`\\)")
+
+// TestFIPSGateDocCitesTestsThatExist holds the guide's Scoped FIPS Gate section
+// to the code: every refusal it names cites the test that pins it, and each
+// cited test is defined in the file the guide names.
+func TestFIPSGateDocCitesTestsThatExist(t *testing.T) {
+	doc := readFile(t, filepath.Join(repoRoot, "docs", "security-hardening", "engineering.md"))
+	start := strings.Index(doc, "### Scoped FIPS Gate")
+	if start < 0 {
+		t.Fatal("docs/security-hardening/engineering.md has no Scoped FIPS Gate section")
+	}
+	section := doc[start:]
+	if end := strings.Index(section[1:], "\n### "); end >= 0 {
+		section = section[:end+1]
+	}
+	cites := fipsDocCitation.FindAllStringSubmatch(section, -1)
+	if len(cites) < 2 {
+		t.Fatalf("the Scoped FIPS Gate section cites %d tests, want one per refusal it names (at least 2)", len(cites))
+	}
+	for _, c := range cites {
+		name, file := c[1], c[2]
+		src, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(file))) // #nosec G304 -- path from the repo's own docs, under repoRoot
+		if err != nil {
+			t.Errorf("the guide cites %s in %s, which cannot be read: %v", name, file, err)
+			continue
+		}
+		if !strings.Contains(string(src), "func "+name+"(t *testing.T)") {
+			t.Errorf("the guide cites %s in %s, which does not define it", name, file)
 		}
 	}
 }

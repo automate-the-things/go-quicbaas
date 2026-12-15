@@ -1800,7 +1800,7 @@ test-fips-conformance: ## Run the FIPS conformance pass (GODEBUG=fips140=only)
 	@echo "$(YELLOW)Envelope DEK algorithm gate: $(FIPS_DEK_TESTS)$(NC)"
 	$(FIPS_ONLY_ENV) $(GOTEST) -run '$(FIPS_DEK_TESTS)' ./pkg/service/
 	@echo "$(GREEN)FIPS conformance pass complete$(NC)"
-	@echo "$(YELLOW)This is the curated subset; make test-fips-gate holds every package to fips140=only.$(NC)"
+	@echo "$(YELLOW)This is the curated subset; make test-fips-gate holds every package, pkg/security included (#3037), to fips140=only.$(NC)"
 
 # FIPS_PKGS is the scope of the full fips140=only unit run (nightly.yml): the
 # whole root module, untagged. It is not test-fips-conformance's curated
@@ -1816,8 +1816,10 @@ test-fips-shard: ## Run shard SHARD of SHARDS of the full unit suite under GODEB
 	$(FIPS_ONLY_ENV) $(GOTEST) -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
 
 # FIPS_EXCLUDE is what test-fips-gate leaves out of FIPS_PKGS: the packages
-# that refuse under fips140=only. It is empty: every package passes under
-# fips140=only (the 11 that #3229 excluded pass on today's tree, #1660). One
+# that refuse under fips140=only. It is empty: the 11 packages #3229 listed
+# had been remediated on main before it landed (#2710, #2939, #2940, #3036,
+# #3037, #3063, #3239; docs/security-hardening/engineering.md maps each), and
+# the gate passes over the whole module (#1660). One
 # `FIPS_EXCLUDE +=` line per package, with its remediation issue in the
 # comment. The list may only shrink: an entry is removed when its fix lands,
 # and adding one means a change made a compliant package refuse, so fix the
