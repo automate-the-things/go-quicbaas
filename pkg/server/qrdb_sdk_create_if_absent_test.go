@@ -22,13 +22,16 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 	ggrpc "google.golang.org/grpc"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 	quicbaassdk "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // TestServer_SDKCreateIfAbsent_TheNodeDecidesForEveryClient proves #3064:
@@ -154,11 +157,20 @@ type unguardedNodeKV struct {
 
 // TestServer_SDKCreateIfAbsent_RefusalsBeforeDispatchWriteNothing proves the
 // errors QRDBCreateIfAbsent returns before it sends a request leave no doubt:
-// a nil client or an empty key (InvalidInput) and a client without guarded
-// writes (Unimplemented) report no create, and the node holds no value under
-// the key.
+// a nil client or an empty key (InvalidInput), a client without guarded
+// writes (Unimplemented) and, on the embedded client, a call whose context
+// binds conflicting tenants (Forbidden) report no create, the node receives
+// no PutIfAbsent request for any of them, and it holds no value under the
+// key. A read with the conflicting binding is refused the same way.
 func TestServer_SDKCreateIfAbsent_RefusalsBeforeDispatchWriteNothing(t *testing.T) {
-	ctx, emb, addr, clientTLS := server.QRDBGRPCDataNode(t)
+	var dispatched atomic.Int64
+	count := func(ctx context.Context, req any, info *ggrpc.UnaryServerInfo, handler ggrpc.UnaryHandler) (any, error) {
+		if info.FullMethod == "/qrdb.v1.QRDBService/PutIfAbsent" {
+			dispatched.Add(1)
+		}
+		return handler(ctx, req)
+	}
+	ctx, srv, emb, addr, clientTLS := server.QRDBGRPCDataNodeServerWith(t, count)
 	c, err := quicbaassdk.NewClient(addr, quicbaassdk.WithTLSConfig(clientTLS))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
@@ -169,10 +181,12 @@ func TestServer_SDKCreateIfAbsent_RefusalsBeforeDispatchWriteNothing(t *testing.
 	created, err := quicbaassdk.QRDBCreateIfAbsent(ctx, nil, key, []byte("v"))
 	require.False(t, created)
 	require.True(t, sdkerrors.IsInvalidInput(err), "nil kv: %v", err)
+	require.Zero(t, dispatched.Load(), "nil kv: no PutIfAbsent reached the node")
 
 	created, err = quicbaassdk.QRDBCreateIfAbsent(ctx, data.KV(), "", []byte("v"))
 	require.False(t, created)
 	require.True(t, sdkerrors.IsInvalidInput(err), "empty key: %v", err)
+	require.Zero(t, dispatched.Load(), "empty key: no PutIfAbsent reached the node")
 
 	unguarded := unguardedNodeKV{KVClient: data.KV()}
 	_, guarded := quicbaassdk.QRDBKVClient(unguarded).(quicbaassdk.QRDBGuardedKVClient)
@@ -180,8 +194,36 @@ func TestServer_SDKCreateIfAbsent_RefusalsBeforeDispatchWriteNothing(t *testing.
 	created, err = quicbaassdk.QRDBCreateIfAbsent(ctx, unguarded, key, []byte("v"))
 	require.False(t, created)
 	require.True(t, sdkerrors.IsUnimplemented(err), "unguarded kv: %v", err)
+	require.Zero(t, dispatched.Load(), "unguarded kv: no PutIfAbsent reached the node")
+
+	// The embedded client refuses a call whose context binds two tenants
+	// before it reaches the node's data service, here the gRPC one.
+	embedded, err := quicbaassdk.NewClient("embedded",
+		quicbaassdk.WithEmbedded(&testutil.MockQuicBaaS{}),
+		quicbaassdk.WithEmbeddedQRDB(quicbaassdk.QRDBEmbeddedServicers{
+			KV:    srv.GetQRDBKVServicer(),
+			Admin: srv.GetQRDBAdminServicer(),
+			Data:  data,
+		}))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = embedded.Close() })
+	embeddedData, err := embedded.QRDBData()
+	require.NoError(t, err)
+	conflicting := sdktransport.ContextWithTenant(qrdbsdk.ContextWithTenant(ctx, "acme"), "globex")
+	created, err = quicbaassdk.QRDBCreateIfAbsent(conflicting, embeddedData.KV(), key, []byte("v"))
+	require.False(t, created)
+	require.True(t, sdkerrors.IsForbidden(err), "conflicting tenants: %v", err)
+	require.Zero(t, dispatched.Load(), "conflicting tenants: no PutIfAbsent reached the node")
+	_, err = embeddedData.KV().Get(conflicting, key)
+	require.True(t, sdkerrors.IsForbidden(err), "a read with the conflicting binding: %v", err)
 
 	exists, err := emb.KV().Exists(ctx, key)
 	require.NoError(t, err)
 	require.False(t, exists, "a call refused before dispatch writes nothing")
+
+	// The count sees a call that is dispatched.
+	created, err = quicbaassdk.QRDBCreateIfAbsent(ctx, data.KV(), key, []byte("v"))
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, int64(1), dispatched.Load(), "the node counts the PutIfAbsent it received")
 }
