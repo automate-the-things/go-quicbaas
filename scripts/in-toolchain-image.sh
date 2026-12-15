@@ -147,15 +147,38 @@ if [ "$memory" != none ]; then args+=(--memory "$memory" --memory-swap "$memory"
 # The sidecar is then charged to the runner's slice, not the daemon root.
 if [ -n "$cgroup_parent" ]; then args+=(--cgroup-parent "$cgroup_parent"); fi
 modcache=/tmp/gomodcache
+# go-quicbaas (#3483): CI_CACHE_DIR, an absolute host directory, holds the Go
+# build and golangci-lint caches in place of the named volumes: a
+# GitHub-hosted job is a fresh VM whose volumes are always empty, so ci.yml
+# restores that directory from the Actions cache before the stage and saves
+# it after a push to main. The restored files belong to the runner's user, so
+# both caches are handed to the run's user recursively. The module cache
+# stays a volume.
+cache_dir=${CI_CACHE_DIR:-}
+if [ -n "$cache_dir" ]; then
+  case $cache_dir in
+    /*) ;;
+    *) echo "CI_CACHE_DIR must be an absolute path: $cache_dir" >&2; exit 2 ;;
+  esac
+  if [ "$cache" != on ]; then
+    echo "CI_CACHE_DIR needs CI_CACHE=on: $cache" >&2
+    exit 2
+  fi
+fi
 if [ "$cache" = on ]; then
   vols="${prefix}cache-${class}"
+  gobuild_src="$vols-gobuild" golangci_src="$vols-golangci" chown_r=""
+  if [ -n "$cache_dir" ]; then
+    mkdir -p "$cache_dir/gobuild" "$cache_dir/golangci"
+    gobuild_src="$cache_dir/gobuild" golangci_src="$cache_dir/golangci" chown_r=yes
+  fi
   docker run --rm --network none --cap-drop ALL --cap-add CHOWN \
     --security-opt no-new-privileges:true --user 0:0 \
-    -v "$vols-gobuild:/c/gobuild" -v "$vols-golangci:/c/golangci" -v "$vols-gomod:/c/gomod" \
-    "$image" sh -c "for d in /c/*; do [ \"\$(stat -c %u:%g \"\$d\")\" = $uid:$uid ] || chown $uid:$uid \"\$d\"; done" >/dev/null
+    -v "$gobuild_src:/c/gobuild" -v "$golangci_src:/c/golangci" -v "$vols-gomod:/c/gomod" \
+    "$image" sh -c "for d in /c/*; do if [ -n \"$chown_r\" ] && [ \"\$d\" != /c/gomod ]; then chown -R $uid:$uid \"\$d\"; elif [ \"\$(stat -c %u:%g \"\$d\")\" != $uid:$uid ]; then chown $uid:$uid \"\$d\"; fi; done" >/dev/null
   args+=(
-    -v "$vols-gobuild:/cache/gobuild" --env GOCACHE=/cache/gobuild
-    -v "$vols-golangci:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci
+    -v "$gobuild_src:/cache/gobuild" --env GOCACHE=/cache/gobuild
+    -v "$golangci_src:/cache/golangci" --env GOLANGCI_LINT_CACHE=/cache/golangci
   )
   if [ "$network" = bridge ]; then
     args+=(-v "$vols-gomod:/cache/gomod")
