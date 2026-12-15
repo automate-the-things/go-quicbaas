@@ -18,9 +18,10 @@ import (
 	"errors"
 	"testing"
 
-	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
 
 // withSecretsTestNode gives srv a data directory and a running embedded qrdb
