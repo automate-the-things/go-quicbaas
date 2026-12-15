@@ -85,6 +85,22 @@ const (
 // here are debt, not design. Removing one means either registering the tool or
 // fixing sdkmcp.ToolName.
 var sdkCallsWithoutMCPTool = map[sdkCall]string{
+	// --- Path-addressed DEKs (R4, #1653) ---------------------------------
+	// The quicbaas_dek_* tools are retired (owner decision 2026-12-09); the
+	// SDK's client/dek that still calls them is removed in the next commit
+	// of the same slice, which drops these entries.
+	{"quicbaas.DEK", "CreateDEK"}:               gapNoTool,
+	{"quicbaas.DEK", "GetDEK"}:                  gapNoTool,
+	{"quicbaas.DEK", "ListDEKs"}:                gapNoTool,
+	{"quicbaas.DEK", "RotateDEK"}:               gapNoTool,
+	{"quicbaas.DEK", "DeleteDEK"}:               gapNoTool,
+	{"quicbaas.DEK", "GetDEKStatus"}:            gapNoTool,
+	{"quicbaas.DEK", "SetDefaultDEK"}:           gapNoTool,
+	{"quicbaas.DEK", "SetDEKSafety"}:            gapNoTool,
+	{"quicbaas.DEK", "ClearDEKSafety"}:          gapNoTool,
+	{"quicbaas.DEK", "StartReencryption"}:       gapNoTool,
+	{"quicbaas.DEK", "GetReencryptionProgress"}: gapNoTool,
+
 	// --- Capabilities ----------------------------------------------------
 	// The REST route (GET /api/v1/server/capabilities) is authenticated
 	// with no RBAC permission, and MCP authz has no bucket for a tool that
@@ -265,42 +281,6 @@ func TestSDKToolNameContract_NoStaleExemptions(t *testing.T) {
 				t.Errorf("unnecessary exemption %s: tool %q is registered - remove it",
 					call, sdkmcp.ToolName(call.Service, call.Method))
 			}
-		}
-	}
-}
-
-// TestSDKToolNameContract_DEKSurface pins the DEK surface explicitly. The
-// generic contract test above would catch a regression here too, but DEK is the
-// surface that actually shipped broken, and its method names embed the resource
-// noun ("CreateDEK"), so the generic quicbaas_<service>_<method> derivation
-// doubles it. Pinning the exact names documents the intent.
-func TestSDKToolNameContract_DEKSurface(t *testing.T) {
-	want := map[string]string{
-		"CreateDEK":               "quicbaas_dek_create",
-		"GetDEK":                  "quicbaas_dek_get",
-		"ListDEKs":                "quicbaas_dek_list",
-		"RotateDEK":               "quicbaas_dek_rotate",
-		"DeleteDEK":               "quicbaas_dek_delete",
-		"GetDEKStatus":            "quicbaas_dek_status",
-		"SetDefaultDEK":           "quicbaas_dek_set_default",
-		"SetDEKSafety":            "quicbaas_dek_set_safety",
-		"ClearDEKSafety":          "quicbaas_dek_clear_safety",
-		"StartReencryption":       "quicbaas_dek_start_reencryption",
-		"GetReencryptionProgress": "quicbaas_dek_get_reencryption_progress",
-	}
-
-	registered := make(map[string]struct{})
-	for _, name := range registeredToolNames(t) {
-		registered[name] = struct{}{}
-	}
-
-	for method, toolName := range want {
-		got := sdkmcp.ToolName("quicbaas.DEK", method)
-		if got != toolName {
-			t.Errorf("ToolName(quicbaas.DEK, %s) = %q, want %q", method, got, toolName)
-		}
-		if _, ok := registered[toolName]; !ok {
-			t.Errorf("tool %q is not registered by the MCP server", toolName)
 		}
 	}
 }
