@@ -217,15 +217,21 @@ func qrdbRAGRemoveChunks(ctx context.Context, kv qrdbrag.KVStore, vectors qrdbRA
 	if from >= to {
 		return nil
 	}
-	ids := make([]uint64, 0, to-from)
-	for i := from; i < to; i++ {
-		ids = append(ids, qrdbRAGChunkVectorID(namespace, docID, i))
-	}
-	if err := context.Cause(ctx); err != nil {
-		return err
-	}
-	if err := vectors.DeleteVectors(ctx, namespace, ids); err != nil {
-		return err
+	// The range comes from a stored chunk count, so delete the vectors in
+	// bounded batches through one reused slice and stop on cancellation.
+	ids := make([]uint64, 0, min(qrdbRAGRemoveBatch, to-from))
+	for start := from; start < to; start += qrdbRAGRemoveBatch {
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
+		end := min(start+qrdbRAGRemoveBatch, to)
+		ids = ids[:0]
+		for i := start; i < end; i++ {
+			ids = append(ids, qrdbRAGChunkVectorID(namespace, docID, i))
+		}
+		if err := vectors.DeleteVectors(ctx, namespace, ids); err != nil {
+			return err
+		}
 	}
 	for i := from; i < to; i++ {
 		if err := context.Cause(ctx); err != nil {
@@ -237,6 +243,10 @@ func qrdbRAGRemoveChunks(ctx context.Context, kv qrdbrag.KVStore, vectors qrdbRA
 	}
 	return nil
 }
+
+// qrdbRAGRemoveBatch is the most vector IDs qrdbRAGRemoveChunks deletes in
+// one call.
+const qrdbRAGRemoveBatch = 1000
 
 // qrdbRAGCleanupKey is the node's own key (not a go-qrdb mirror) recording how
 // many ordinals a document may still hold while a re-ingest's stale-chunk
