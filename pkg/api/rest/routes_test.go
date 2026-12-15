@@ -179,9 +179,11 @@ import (
 // under users:read, roles:assign and roles:unassign.
 // PLUS 2 for signed policy documents put and get
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
+// PLUS 1 for the placement actuation list
+// (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
 // MINUS 2 for the system init-shamir routes (POST /api/v1/barrier/shamir/initialize
 // and POST /v1/barrier/shamir/initialize), removed by #1830.
-const baseRouteTableSize = 702
+const baseRouteTableSize = 703
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
