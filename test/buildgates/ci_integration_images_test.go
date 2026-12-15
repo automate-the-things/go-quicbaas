@@ -2,6 +2,7 @@ package buildgates
 
 import (
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -127,8 +128,8 @@ func TestIntegrationTestPrebuiltBuildsNothing(t *testing.T) {
 // builder of its own.
 func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	const (
-		uploadPin   = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
-		downloadPin = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+		uploadPin   = "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f"
+		downloadPin = "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
 		artifact    = "integration-test-image-${{ github.run_attempt }}"
 		hosted      = "runner.environment == 'github-hosted'"
 		shardMake   = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
@@ -452,5 +453,152 @@ func TestIntegrationImagesHandoffGuards(t *testing.T) {
 	}
 	if saves != 1 || uploads != 1 {
 		t.Errorf("integration-image has %d test-runner save and %d upload steps; want one of each", saves, uploads)
+	}
+}
+
+// TestIntegrationFixturesHandedOverOnce proves the fixture images of #3463
+// are pulled once per run and handed to the shards: (a) the compose file reads
+// each fixture's image from an IT_<SERVICE>_IMAGE variable that defaults to the
+// digest-pinned ref; (b) make integration-images pulls and tags every fixture
+// before its final build; (c) an IT_PREBUILT=1 shard points the variables at
+// the handover tags, requires them loaded and starts the stack with --pull
+// never, which a plain run does not; (d) CI saves the handover tags with the
+// test-runner image; (e) a failed up -d ends the recipe before the prebuild
+// and the health wait, so compose's own error is the shard's last word.
+func TestIntegrationFixturesHandedOverOnce(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Fatal("make not installed")
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("make", append([]string{"--no-print-directory", "IT_PROJECT=buildgates-it"}, args...)...)
+		cmd.Dir = repoRoot
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("make %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	fixtureVar := map[string]string{
+		"floci":           "IT_FLOCI_IMAGE",
+		"minio":           "IT_MINIO_IMAGE",
+		"azurite":         "IT_AZURITE_IMAGE",
+		"fake-gcs-server": "IT_FAKE_GCS_IMAGE",
+	}
+	handoverTag := func(svc string) string { return "quicbaas-it-fixture-" + svc + ":handover" }
+
+	tags := strings.Fields(run("-s", "it-fixture-tags"))
+	var services []string
+	for _, tag := range tags {
+		svc, ok := strings.CutPrefix(tag, "quicbaas-it-fixture-")
+		if svc, ok = strings.CutSuffix(svc, ":handover"); !ok {
+			t.Fatalf("make it-fixture-tags prints %q; want quicbaas-it-fixture-<service>:handover", tag)
+		}
+		if _, known := fixtureVar[svc]; !known {
+			t.Errorf("make it-fixture-tags names service %q, which has no compose image variable", svc)
+		}
+		services = append(services, svc)
+	}
+	if len(services) != len(fixtureVar) {
+		t.Fatalf("make it-fixture-tags prints %q; want one handover tag for each of %d fixtures", tags, len(fixtureVar))
+	}
+
+	// (a) Each fixture image is an overridable variable whose default is
+	// the digest-pinned ref.
+	var doc struct {
+		Services map[string]struct {
+			Image string `yaml:"image"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "docker-compose.integration.yml")), &doc); err != nil {
+		t.Fatalf("parse docker-compose.integration.yml: %v", err)
+	}
+	for _, svc := range services {
+		want := regexp.MustCompile(`^\$\{` + fixtureVar[svc] + `:-[^@\s{}]+@sha256:[0-9a-f]{64}\}$`)
+		if img := doc.Services[svc].Image; !want.MatchString(img) {
+			t.Errorf("compose service %s image = %q; want ${%s:-<ref>@sha256:<digest>}", svc, img, fixtureVar[svc])
+		}
+	}
+
+	// (b) integration-images pulls and tags every fixture before the build
+	// that ends it.
+	out := run("-n", "integration-images")
+	build := strings.LastIndex(out, lastLine(out))
+	loop := strings.Index(out, "for svc in "+strings.Join(services, " ")+";")
+	for _, want := range []string{
+		"for svc in " + strings.Join(services, " ") + ";",
+		"config --images $svc",
+		`docker pull -q "$ref"`,
+		`docker tag "$ref" "` + handoverTag("$svc") + `"`,
+	} {
+		if i := strings.Index(out, want); i < 0 || i > build {
+			t.Errorf("make -n integration-images does not run %q before its final build", want)
+		}
+	}
+	if loop < 0 {
+		t.Fatal("make -n integration-images does not loop over every fixture service")
+	}
+
+	// (c) A prebuilt shard runs the handover tags and pulls nothing; a plain
+	// run keeps compose's pull.
+	prebuilt := run("-n", "integration-test", "IT_PREBUILT=1")
+	inspect := ""
+	for line := range strings.SplitSeq(prebuilt, "\n") {
+		if strings.Contains(line, "for img in ") {
+			inspect = line
+		}
+	}
+	for _, svc := range services {
+		if !strings.Contains(inspect, `"`+handoverTag(svc)+`"`) {
+			t.Errorf("make integration-test IT_PREBUILT=1 does not check that %s is loaded:\n%s", handoverTag(svc), inspect)
+		}
+		if !strings.Contains(prebuilt, fixtureVar[svc]+"="+handoverTag(svc)) {
+			t.Errorf("make integration-test IT_PREBUILT=1 does not set %s to %s", fixtureVar[svc], handoverTag(svc))
+		}
+	}
+	if !strings.Contains(prebuilt, `UP_PULL="--pull never"`) || !strings.Contains(prebuilt, "up -d $UP_PULL ") {
+		t.Error("make integration-test IT_PREBUILT=1 does not start the stack with up -d --pull never")
+	}
+	plain := run("-n", "integration-test")
+	if strings.Contains(plain, "--pull never") {
+		t.Error("make integration-test without IT_PREBUILT holds --pull never; a pool shard must pull its fixtures")
+	}
+
+	// (d) CI hands the fixtures over in the test-runner image's archive.
+	type step struct {
+		Run string `yaml:"run"`
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []step `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(readCI(t), &wf); err != nil {
+		t.Fatalf("parse ci.yml: %v", err)
+	}
+	saves := false
+	for _, s := range wf.Jobs["integration-image"].Steps {
+		if strings.Contains(s.Run, `docker save "$IT_TEST_IMAGE"`) {
+			saves = strings.Contains(s.Run, "$(make -s it-fixture-tags)") &&
+				strings.Contains(s.Run, `docker save "$IT_TEST_IMAGE" "${fixtures[@]}"`)
+		}
+	}
+	if !saves {
+		t.Error(`integration-image does not docker save the handover tags of make -s it-fixture-tags with "$IT_TEST_IMAGE"`)
+	}
+
+	// (e) up -d's status is checked before the prebuild runs.
+	for _, dry := range []string{prebuilt, plain} {
+		upLine := strings.Index(dry, " up -d $UP_PULL ")
+		prebuild := strings.Index(dry, "QUICBAAS_PREBUILD_ONLY=1")
+		if upLine < 0 || prebuild < upLine {
+			t.Error("make integration-test does not run up -d before the prebuild")
+			continue
+		}
+		start := strings.LastIndexByte(dry[:upLine], '\n') + 1
+		end := upLine + strings.IndexByte(dry[upLine:], '\n')
+		if line := strings.TrimSpace(dry[start:end]); !strings.HasPrefix(line, "if ! ") || !strings.Contains(line, "then echo") || !strings.HasSuffix(line, "exit 1; fi; \\") {
+			t.Error("make integration-test does not fail on a failed up -d before the prebuild")
+		}
 	}
 }
