@@ -317,7 +317,7 @@ func TestInviteActivationServiceFIDO2FinishRedeemFailure(t *testing.T) {
 		redeemErr: errInviteTestFailure,
 	}
 
-	if _, err := f.service().ActivateFIDO2Finish(context.Background(), "t1", "tok", map[string]interface{}{"id": "x"}); err != errInviteTestFailure {
+	if _, err := f.service().ActivateFIDO2Finish(context.Background(), "t1", "tok", map[string]interface{}{"id": "x"}); !errors.Is(err, errInviteTestFailure) || !iam.IsReplayUnsafe(err) {
 		t.Fatalf("err = %v, want the redeem failure", err)
 	}
 }
