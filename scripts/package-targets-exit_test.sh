@@ -15,8 +15,9 @@
 set -eu
 
 MAKE=${MAKE:-make}
-# The child make must not inherit the parent's jobserver or flags.
-unset MAKEFLAGS MFLAGS MAKELEVEL
+# The child make must not inherit the parent's jobserver or flags, nor a
+# package selection the parent make was given on its command line.
+unset MAKEFLAGS MFLAGS MAKELEVEL GO_TEST_PKGS GO_LINT_PKGS SHARD SHARDS COVER_PKGS COVERAGE_DIR SHARD_PKGS SHARD_TAGS
 
 real_go=$(command -v go)
 tmp=$(mktemp -d)
