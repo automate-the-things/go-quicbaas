@@ -67,11 +67,13 @@ var qrdbUserSurfaceMethods = map[string]bool{
 
 // qrdbWiredMethod reports whether a qrdb.v1.QRDBService method belongs to a
 // family whose servicer quicbaasd wires in buildQRDBRegisterOptions (barrier,
-// backup, ceremony, credential, user, timeseries) or to the shared health/status
-// surface. Every other QRDBService method dispatches to codes.Unimplemented server-side and
-// must remain default-denied by the authz gate.
+// backup, ceremony, credential, user, timeseries, the in-process RAG servicer)
+// or to the shared health/status surface. Every other QRDBService method
+// dispatches to codes.Unimplemented server-side and must remain default-denied
+// by the authz gate.
 func qrdbWiredMethod(name string) bool {
 	if strings.HasPrefix(name, "Barrier") ||
+		strings.HasPrefix(name, "RAG") ||
 		strings.HasPrefix(name, "Backup") ||
 		strings.HasPrefix(name, "Ceremony") ||
 		strings.HasPrefix(name, "Credential") ||
