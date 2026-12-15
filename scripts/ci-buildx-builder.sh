@@ -11,7 +11,9 @@
 # slice to `docker run`). A docker-container builder runs BuildKit in its own
 # container, created under that slice, so the builds share the CI bound.
 #
-# create names the builder from the run, its attempt, the job id and the
+# create names the builder from the repository (the reaper's
+# <repo>-ci- prefix, so scripts/reap-stale-ci-stacks.sh sweeps only this
+# repository's orphaned builders), the run, its attempt, the job id and the
 # matrix leg (<job-index>, strategy.job-index), so concurrent jobs on one
 # Docker host never share a builder, and writes BUILDX_BUILDER to
 # $GITHUB_ENV: docker compose build (bake), docker buildx build and the
@@ -49,7 +51,8 @@ BUILDKIT_IMAGE='moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840
 case ${1:-} in
 create)
 	index=${2:-0}
-	name="ci-buildx-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:-1}-${GITHUB_JOB:?}-${index}"
+	repo=${GITHUB_REPOSITORY:?}
+	name="${repo##*/}-ci-buildx-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:-1}-${GITHUB_JOB:?}-${index}"
 	name=${name//[^A-Za-z0-9_-]/-}
 	cgroup_parent=${CI_CGROUP_PARENT-ci.slice}
 	cgroup_parent_re='^/?[A-Za-z0-9_][A-Za-z0-9_.@:-]*(/[A-Za-z0-9_][A-Za-z0-9_.@:-]*)*$'
@@ -78,6 +81,12 @@ rm)
 		exit 0
 	fi
 	docker buildx rm --force "$name" || echo "::warning::docker buildx rm $name failed"
+	# buildx rm leaves the state volume when the builder's container is
+	# already gone; remove it here so it never outlives the job.
+	vol="buildx_buildkit_${name}0_state"
+	if docker volume inspect "$vol" >/dev/null 2>&1; then
+		docker volume rm "$vol" >/dev/null || echo "::warning::docker volume rm $vol failed"
+	fi
 	;;
 *)
 	echo "usage: $0 create <job-index> | rm" >&2

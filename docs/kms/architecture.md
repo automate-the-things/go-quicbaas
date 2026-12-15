@@ -78,12 +78,17 @@ to a Makefile variable:
 | Tag | Backend | Makefile variable |
 |-----|---------|-------------------|
 | (none) | software, TPM 2.0 | — |
-| `awskms` | AWS KMS | `WITH_AWS=1` |
-| `gcpkms` | GCP KMS | `WITH_GCP=1` |
-| `azurekv` | Azure Key Vault | `WITH_AZURE=1` |
+| `awskms` | AWS KMS | `WITH_AWS_KMS=1` (or `WITH_AWS=1`) |
+| `gcpkms` | GCP KMS | `WITH_GCP_KMS=1` (or `WITH_GCP=1`) |
+| `azurekv` | Azure Key Vault | `WITH_AZURE_KV=1` (or `WITH_AZURE=1`) |
 | `vault` | HashiCorp Vault | `WITH_VAULT=1` |
 | `pkcs11` | PKCS#11 HSM (needs CGO) | `WITH_PKCS11=1` |
 | `quantum` | post-quantum extras | `WITH_QUANTUM=1` |
+
+The cloud umbrellas `WITH_AWS`, `WITH_GCP` and `WITH_AZURE` are unset by
+default, so the per-service toggles decide; `=1` turns on every service of the
+provider (KMS and its object storage), and `=0` forces every one off over the
+toggles.
 
 ```bash
 make build WITH_AWS=1 WITH_VAULT=1
