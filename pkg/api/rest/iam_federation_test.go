@@ -45,6 +45,7 @@ type mockFederationManager struct {
 	handleCallbackErr   error
 	linkAccountErr      error
 	linkAccountToken    string
+	linkAccountCode     string
 	unlinkAccountErr    error
 	getUserLinksErr     error
 	// userLinks is what GetUserLinks answers.
@@ -194,6 +195,12 @@ func (m *mockFederationManager) LinkAccount(ctx context.Context, userID uint64, 
 		return m.linkAccountErr
 	}
 	return nil
+}
+
+// LinkAccountWithCode records the auth code it is asked to exchange and link.
+func (m *mockFederationManager) LinkAccountWithCode(ctx context.Context, userID uint64, tenantID, providerID, authCode string) error {
+	m.linkAccountCode = authCode
+	return m.linkAccountErr
 }
 
 func (m *mockFederationManager) UnlinkAccount(ctx context.Context, userID uint64, tenantID, providerID string) error {
