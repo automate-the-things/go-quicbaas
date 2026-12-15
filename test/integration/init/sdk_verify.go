@@ -51,6 +51,8 @@ import (
 
 	mcptransport "github.com/mark3labs/mcp-go/client/transport"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
@@ -122,6 +124,53 @@ func verifySDKLivenessOverTransport(t *testing.T, transport string, ports PortBu
 		t.Fatalf("Health.Liveness over %q: nil response", transport)
 	}
 	assertLivenessResponseHealthy(t, transport, resp)
+}
+
+// verifySDKSealedBarrierOverTransport is phase 4 for a sealed node: the SDK
+// reaches the daemon over transport through Security().Barrier(), and the
+// daemon answers barrier status either with go-qrdb's sealed refusal
+// (*BarrierSealedError, which v0.58.7 returns for every call but unseal on a
+// sealed node) or with a status reporting the barrier initialized and sealed.
+// A sealed node serves no health verb, so this is the cheapest SDK call that
+// proves the transport stack lines up with its listener; an unsealed answer
+// or any other error fails.
+func verifySDKSealedBarrierOverTransport(t *testing.T, transport string, ports PortBundle, dataDir string) {
+	t.Helper()
+
+	client, err := newSDKClient(transport, ports, dataDir, "")
+	if err != nil {
+		t.Fatalf("construct SDK client for transport %q: %v", transport, err)
+	}
+	defer func() {
+		if closeErr := client.Close(); closeErr != nil {
+			t.Logf("SDK client Close: %v", closeErr)
+		}
+	}()
+
+	barrier, err := client.Security().Barrier()
+	if err != nil {
+		t.Fatalf("Security().Barrier() over %q: %v", transport, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sdkLivenessTimeout)
+	defer cancel()
+	status, err := barrier.BarrierStatus(ctx)
+	if err != nil {
+		// go-qrdb v0.58.7 refuses every call but unseal on a sealed node
+		// with *BarrierSealedError on every transport: the daemon answered
+		// through the SDK stack and reported itself sealed. Any other
+		// error (unreachable, TLS, decoding) fails.
+		if !qrdbtransport.IsBarrierSealed(err) {
+			t.Fatalf("BarrierStatus over %q on a sealed node: %v (want the sealed refusal)", transport, err)
+		}
+		return
+	}
+	if status == nil {
+		t.Fatalf("BarrierStatus over %q: nil response", transport)
+	}
+	if !status.Sealed || !status.Initialized {
+		t.Fatalf("BarrierStatus over %q: sealed=%t initialized=%t, want a sealed, initialized barrier before the ceremony",
+			transport, status.Sealed, status.Initialized)
+	}
 }
 
 // checkSealedMCPWindow probes the sealed node's MCP endpoint. It first

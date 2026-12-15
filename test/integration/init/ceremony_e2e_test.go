@@ -32,6 +32,7 @@ package init
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -167,16 +168,22 @@ func TestCeremonyE2E_SealedDaemonServesTheCeremonyOverCLI(t *testing.T) {
 	// or it falls back to the system roots. TLS verification stays on.
 	caFile := caChainPath(dataDir)
 
-	// The ceremony status verb must answer while the barrier is sealed. If the
-	// sealed-window allowlist regressed, this is where it shows up.
-	statusOut, statusErr := runCLI(ctx, t, cliBinary,
-		"init", "status", "--address", address, "--tls-ca", caFile, "--output", "json")
-	if statusErr != nil {
-		t.Fatalf("`quicbaas init status` against a SEALED daemon failed: %v\noutput:\n%s",
-			statusErr, statusOut)
+	// The daemon must be up and SEALED, not merely reachable. go-qrdb v0.58.7
+	// removed the old ceremony status route (/v1/ceremony/status, `quicbaas
+	// init status`) from the sealed window and refuses barrier status on the
+	// SDK wire while sealed; the REST API mirror /api/v1/barrier/status is
+	// the state route it still serves, and it must report the barrier sealed.
+	// If the sealed-window allowlist regressed, this is where it shows up.
+	probeTLS, err := daemonProbeTLSConfig(dataDir)
+	if err != nil {
+		t.Fatalf("load the sealed daemon's CA chain: %v", err)
 	}
-	if !strings.Contains(strings.ToLower(statusOut), "state") {
-		t.Errorf("ceremony status did not report a state:\n%s", statusOut)
+	probeClient := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: probeTLS, DisableKeepAlives: true},
+	}
+	if err := probeSealedBarrier(ctx, probeClient, ports.REST); err != nil {
+		t.Fatalf("barrier status on a SEALED daemon: %v", err)
 	}
 
 	// Officer registration must also be reachable while sealed: officers have
