@@ -89,7 +89,7 @@ func (m *vecMockStorage) GetNamespaceInfo(ctx context.Context, namespace string)
 	if m.getNamespaceInfoFn != nil {
 		return m.getNamespaceInfoFn(ctx, namespace)
 	}
-	return nil, errors.New("namespace not found")
+	return nil, &qrdbtransport.NamespaceNotFoundError{Namespace: namespace}
 }
 
 func (m *vecMockStorage) GetStats(ctx context.Context, namespace string) (*interfaces.VectorStorageStats, error) {

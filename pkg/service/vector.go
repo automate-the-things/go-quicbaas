@@ -17,6 +17,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -767,11 +768,18 @@ func (v *vectorService) GetNamespaceInfo(ctx context.Context, req *GetNamespaceI
 	// Get namespace info from storage
 	info, err := v.storage.GetNamespaceInfo(ctx, scopedNamespace)
 	if err != nil {
+		// Only a confirmed missing namespace is NotFound; any other storage
+		// failure is internal, so callers do not mistake an outage for a miss.
+		code, reason := qbErrors.ErrInternal, "storage_error"
+		var nsErr *qrdbtransport.NamespaceNotFoundError
+		if qbErrors.IsNotFound(err) || errors.As(err, &nsErr) {
+			code, reason = qbErrors.ErrNotFound, "not_found"
+		}
 		if v.metrics != nil {
-			v.metrics.operationErrors.With("get_namespace_info", "not_found").Inc()
+			v.metrics.operationErrors.With("get_namespace_info", reason).Inc()
 		}
 		return nil, &qbErrors.QBError{
-			Code: qbErrors.ErrNotFound,
+			Code: code,
 			Op:   "vector.GetNamespaceInfo",
 			Err:  &api.OperationFailedError{Operation: "find namespace", Cause: err},
 		}
