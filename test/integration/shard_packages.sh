@@ -54,6 +54,8 @@ unknown() {
 	exit 2
 }
 
+# The three lists are balanced by measured test time (queue run 49513226400:
+# cli-1 165 s, cli-2 287 s, cli-3 911 s before; about 470, 425 and 465 s now).
 # cli_files prints the test files of test/integration/cli that cli shard $1
 # runs. A file with exactly the integration build tag is in one list; every
 # other cli test file is in cli_excluded.
@@ -66,7 +68,8 @@ cli_files() {
 			credential_probe_test.go \
 			crypto_test.go fleet_placement_consent_test.go fleet_test.go \
 			iam_audit_test.go \
-			iam_federation_test.go iam_tenant_test.go \
+			iam_federation_test.go iam_policy_test.go iam_session_test.go iam_tenant_test.go \
+			orchestrator_inference_test.go orchestrator_test.go \
 			runner_admin_cert_test.go runner_trust_paths_test.go \
 			scheduler_test.go session_token_write_test.go vector_test.go
 		;;
@@ -74,13 +77,11 @@ cli_files() {
 		echo backup_test.go cache_test.go credential_test.go data_test.go \
 			dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
 			iam_invite_test.go iam_user_ids_test.go iam_user_role_bindings_test.go \
-			kms_test.go plaintext_credentials_test.go rag_test.go registry_test.go
+			kms_test.go messaging_test.go plaintext_credentials_test.go rag_test.go registry_test.go
 		;;
 	cli-3)
 		echo barrier_ports_test.go barrier_test.go cluster_ops_test.go iam_mfa_test.go \
-			iam_pep_test.go iam_policy_test.go iam_session_test.go \
-			messaging_test.go objectstorage_test.go \
-			orchestrator_inference_test.go orchestrator_test.go \
+			iam_pep_test.go objectstorage_test.go \
 			policy_documents_test.go secrets_test.go timeseries_test.go transaction_test.go \
 			main_test.go
 		;;
