@@ -221,12 +221,10 @@ func (b *bridgeIPAM) store(state bridgeLeaseState) error {
 	}
 	defer os.Remove(tmp.Name())
 	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return fmt.Errorf("containerruntime: write bridge leases: %w", err)
+		return fmt.Errorf("containerruntime: write bridge leases: %w", errors.Join(err, tmp.Close()))
 	}
 	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return fmt.Errorf("containerruntime: write bridge leases: %w", err)
+		return fmt.Errorf("containerruntime: write bridge leases: %w", errors.Join(err, tmp.Close()))
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("containerruntime: write bridge leases: %w", err)
