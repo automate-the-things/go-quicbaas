@@ -47,8 +47,10 @@ type mockFederationManager struct {
 	linkAccountToken    string
 	unlinkAccountErr    error
 	getUserLinksErr     error
-	beginLoginRedirect  *iam.LoginRedirect
-	callbackResult      *iam.FederationResult
+	// userLinks is what GetUserLinks answers.
+	userLinks          []*iam.FederatedIdentity
+	beginLoginRedirect *iam.LoginRedirect
+	callbackResult     *iam.FederationResult
 	// linkedProviders names the provider IDs that have linked accounts.
 	linkedProviders map[string]bool
 	hasLinksErr     error
@@ -212,6 +214,9 @@ func (m *mockFederationManager) HasProviderLinks(_ context.Context, _, providerI
 func (m *mockFederationManager) GetUserLinks(ctx context.Context, userID uint64, tenantID string) ([]*iam.FederatedIdentity, error) {
 	if m.getUserLinksErr != nil {
 		return nil, m.getUserLinksErr
+	}
+	if m.userLinks != nil {
+		return m.userLinks, nil
 	}
 	return []*iam.FederatedIdentity{}, nil
 }
