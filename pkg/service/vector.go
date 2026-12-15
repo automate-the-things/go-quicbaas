@@ -309,6 +309,8 @@ func (v *vectorService) loadNamespaces() error {
 				continue
 			}
 
+			v.loadIndexVectors(ctx, ns.Name, index)
+
 			v.indexMu.Lock()
 			v.indexes[ns.Name] = index
 			v.indexMu.Unlock()
@@ -379,23 +381,7 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 	}
 
 	// Load all vectors from storage into the index
-	vectors, err := v.storage.ScanNamespace(ctx, namespace, nil)
-	if err != nil {
-		v.logger.WithFields(map[string]interface{}{
-			"namespace": namespace,
-			"error":     err,
-		}).Warn("failed to scan vectors for index rebuild")
-	} else {
-		for _, vec := range vectors {
-			if err := newIndex.Insert(vec.ID, vec.Embedding); err != nil {
-				v.logger.WithFields(map[string]interface{}{
-					"namespace": namespace,
-					"vector_id": vec.ID,
-					"error":     err,
-				}).Warn("failed to insert vector into index")
-			}
-		}
-	}
+	loaded := v.loadIndexVectors(ctx, namespace, newIndex)
 
 	// Store the index (check again in case another goroutine created it)
 	v.indexMu.Lock()
@@ -408,10 +394,34 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 
 	v.logger.WithFields(map[string]interface{}{
 		"namespace": namespace,
-		"vectors":   len(vectors),
+		"vectors":   loaded,
 	}).Info("lazily created vector index for namespace")
 
 	return newIndex, nil
+}
+
+// loadIndexVectors inserts every vector stored in namespace into index and
+// returns how many were scanned. A scan or insert failure is logged and
+// does not stop the index from being used.
+func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, index interfaces.VectorIndex) int {
+	vectors, err := v.storage.ScanNamespace(ctx, namespace, nil)
+	if err != nil {
+		v.logger.WithFields(map[string]interface{}{
+			"namespace": namespace,
+			"error":     err,
+		}).Warn("failed to scan vectors for index rebuild")
+		return 0
+	}
+	for _, vec := range vectors {
+		if err := index.Insert(vec.ID, vec.Embedding); err != nil {
+			v.logger.WithFields(map[string]interface{}{
+				"namespace": namespace,
+				"vector_id": vec.ID,
+				"error":     err,
+			}).Warn("failed to insert vector into index")
+		}
+	}
+	return len(vectors)
 }
 
 // =============================================================================
