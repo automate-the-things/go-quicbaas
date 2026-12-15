@@ -156,7 +156,6 @@ func qrdbProtoPermission(t *testing.T, method string) string {
 	return perm
 }
 
-
 // qrdbHandlerResult is what a data RPC's handler answers the empty request
 // qrdbInvoke sends: the status code and a part of the message that only the
 // backing service gives.
