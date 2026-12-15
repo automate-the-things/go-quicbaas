@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -86,11 +87,22 @@ func newRebalancePlanRequest(maxMoves int, dryRun bool, targetImbalance float64)
 		return nil, api.NewInvalidFormatMessageError("max moves (0 = no limit)", fmt.Sprintf("%d", maxMoves))
 	}
 	return &qrdbcluster.RebalancePlanRequest{
-		MaxMoves:      maxMoves,
-		DryRun:        dryRun,
+		MaxMoves: maxMoves,
+		DryRun:   dryRun,
+		// go-qrdb's RebalancePlanRequest.TargetBalance is a percentage
+		// (0-100), as its own CLI's --target-balance flag is; the fraction
+		// is scaled to it.
 		TargetBalance: targetImbalance * 100,
 	}, nil
 }
+
+// errNoRebalancePlan reports a CreateRebalancePlan reply with neither a plan
+// nor an error.
+var errNoRebalancePlan = errors.New("the rebalance service returned no plan")
+
+// errNoRebalanceResult reports an ExecuteRebalance reply with neither a
+// result nor an error.
+var errNoRebalanceResult = errors.New("the rebalance service returned no result")
 
 // checkRebalanceOutput refuses an output format other than json or table.
 func checkRebalanceOutput(outputFormat string) error {
@@ -161,11 +173,17 @@ Examples:
 			if err != nil {
 				return api.NewOperationFailedError("create rebalance plan", err)
 			}
+			if plan == nil {
+				return api.NewOperationFailedError("create rebalance plan", errNoRebalancePlan)
+			}
 			out := rebalanceStartOutput{Plan: plan}
 			if !dryRun {
 				result, err := rc.ExecuteRebalance(ctx, plan)
 				if err != nil {
 					return api.NewOperationFailedError("execute rebalance", err)
+				}
+				if result == nil {
+					return api.NewOperationFailedError("execute rebalance", errNoRebalanceResult)
 				}
 				out.Result = result
 			}
@@ -355,6 +373,9 @@ func displayRebalanceReport(out io.Writer, plan *qrdbcluster.RebalancePlan) erro
 
 // displayRebalanceResult prints the outcome of an executed rebalance.
 func displayRebalanceResult(out io.Writer, result *qrdbcluster.RebalanceResult) error {
+	if result == nil {
+		result = &qrdbcluster.RebalanceResult{}
+	}
 	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "=== Rebalance Result ===")

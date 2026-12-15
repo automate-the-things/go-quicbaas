@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -199,6 +200,35 @@ func TestRebalanceStartExecuteError(t *testing.T) {
 	_, err := runRebalance(t, "start")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "move failed")
+}
+
+// TestRebalanceStartNilPlan fails, without executing, when the rebalance
+// service answers CreateRebalancePlan with neither a plan nor an error.
+func TestRebalanceStartNilPlan(t *testing.T) {
+	f := useFakeQRDBRebalance(t)
+	f.plan = nil
+
+	_, err := runRebalance(t, "start")
+	require.ErrorIs(t, err, errNoRebalancePlan)
+	assert.Empty(t, f.executed)
+}
+
+// TestRebalanceStartNilResult fails when the rebalance service answers
+// ExecuteRebalance with neither a result nor an error.
+func TestRebalanceStartNilResult(t *testing.T) {
+	f := useFakeQRDBRebalance(t)
+	f.result = nil
+
+	_, err := runRebalance(t, "start")
+	require.ErrorIs(t, err, errNoRebalanceResult)
+	assert.Len(t, f.executed, 1)
+}
+
+// TestDisplayRebalanceResultNil prints zero values for a nil result.
+func TestDisplayRebalanceResultNil(t *testing.T) {
+	var out strings.Builder
+	require.NoError(t, displayRebalanceResult(&out, nil))
+	assert.Contains(t, out.String(), "Moves completed:")
 }
 
 // TestRebalanceStartRefusesTargetOutOfRange refuses a fraction above 1.
