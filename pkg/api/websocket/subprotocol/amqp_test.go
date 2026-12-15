@@ -192,7 +192,7 @@ func TestAMQPHandler_ClientCount(t *testing.T) {
 	handler.clientsMu.Lock()
 	handler.clients["test-client"] = &amqpClientState{
 		channels:  make(map[uint16]*amqpChannelState),
-		consumers: make(map[string]amqpConsumer),
+		consumers: make(map[amqpConsumerKey]amqpConsumer),
 	}
 	handler.clientsMu.Unlock()
 
@@ -1480,7 +1480,7 @@ func TestAMQPHandler_HandleFrame_UnknownFrameType(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	state := &amqpClientState{
 		channels:  make(map[uint16]*amqpChannelState),
-		consumers: make(map[string]amqpConsumer),
+		consumers: make(map[amqpConsumerKey]amqpConsumer),
 	}
 	session := newGrantedSession("test", "amqp", nil)
 
@@ -1501,7 +1501,7 @@ func TestAMQPHandler_HandleMethodFrame_UnsupportedMethod(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	state := &amqpClientState{
 		channels:  make(map[uint16]*amqpChannelState),
-		consumers: make(map[string]amqpConsumer),
+		consumers: make(map[amqpConsumerKey]amqpConsumer),
 	}
 	session := newGrantedSession("test", "amqp", nil)
 
@@ -1522,7 +1522,7 @@ func TestAMQPHandler_HandleMethodFrame_TooShort(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	state := &amqpClientState{
 		channels:  make(map[uint16]*amqpChannelState),
-		consumers: make(map[string]amqpConsumer),
+		consumers: make(map[amqpConsumerKey]amqpConsumer),
 	}
 	session := newGrantedSession("test", "amqp", nil)
 
@@ -1576,7 +1576,7 @@ func TestAMQPHandler_HandleConnectionOpen_MissingVhost(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	state := &amqpClientState{
 		channels:  make(map[uint16]*amqpChannelState),
-		consumers: make(map[string]amqpConsumer),
+		consumers: make(map[amqpConsumerKey]amqpConsumer),
 	}
 	session := newGrantedSession("test", "amqp", nil)
 
@@ -1596,7 +1596,7 @@ func TestAMQPHandler_HandleConnectionOpen_InvalidVhost(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	state := &amqpClientState{
 		channels:  make(map[uint16]*amqpChannelState),
-		consumers: make(map[string]amqpConsumer),
+		consumers: make(map[amqpConsumerKey]amqpConsumer),
 	}
 	session := newGrantedSession("test", "amqp", nil)
 
@@ -1617,7 +1617,7 @@ func TestAMQPHandler_HandleQueueDeclare_ChannelNotOpen(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	state := &amqpClientState{
 		channels:  make(map[uint16]*amqpChannelState),
-		consumers: make(map[string]amqpConsumer),
+		consumers: make(map[amqpConsumerKey]amqpConsumer),
 	}
 	session := newGrantedSession("test", "amqp", nil)
 
@@ -1643,7 +1643,7 @@ func TestAMQPHandler_HandleQueueDeclare_ArgsTooShort(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	state := &amqpClientState{
 		channels:  make(map[uint16]*amqpChannelState),
-		consumers: make(map[string]amqpConsumer),
+		consumers: make(map[amqpConsumerKey]amqpConsumer),
 	}
 	session := newGrantedSession("test", "amqp", nil)
 
@@ -1663,7 +1663,7 @@ func TestAMQPHandler_HandleBasicPublish_ArgsTooShort(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	state := &amqpClientState{
 		channels:  make(map[uint16]*amqpChannelState),
-		consumers: make(map[string]amqpConsumer),
+		consumers: make(map[amqpConsumerKey]amqpConsumer),
 	}
 	session := newGrantedSession("test", "amqp", nil)
 
@@ -1683,7 +1683,7 @@ func TestAMQPHandler_HandleBasicConsume_ArgsTooShort(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	state := &amqpClientState{
 		channels:  make(map[uint16]*amqpChannelState),
-		consumers: make(map[string]amqpConsumer),
+		consumers: make(map[amqpConsumerKey]amqpConsumer),
 	}
 	session := newGrantedSession("test", "amqp", nil)
 

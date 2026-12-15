@@ -270,7 +270,7 @@ type amqpClientState struct {
 	connected bool
 	vhost     string
 	channels  map[uint16]*amqpChannelState
-	consumers map[string]amqpConsumer // consumerTag -> consumer
+	consumers map[amqpConsumerKey]amqpConsumer // (channel, consumerTag) -> consumer
 	// deliveries carries the queue messages handed to this connection's
 	// consumers to its delivery goroutine; nil when there is none.
 	deliveries chan<- amqpDelivery
@@ -560,6 +560,13 @@ type amqpInequivalentArgError struct {
 	received, current bool
 }
 
+// amqpConsumerKey is a consumer's identity on a connection: AMQP consumer
+// tags are scoped to a channel.
+type amqpConsumerKey struct {
+	channel uint16
+	tag     string
+}
+
 func (e *amqpInequivalentArgError) Error() string {
 	return "inequivalent arg '" + e.arg + "': received '" + strconv.FormatBool(e.received) +
 		"' but current is '" + strconv.FormatBool(e.current) + "'"
@@ -696,7 +703,7 @@ func (q *amqpQueueState) dispatchLocked(payload []byte) bool {
 			continue
 		}
 		select {
-		case c.deliveries <- amqpDelivery{queue: q.name, consumerTag: c.consumerTag, payload: payload}:
+		case c.deliveries <- amqpDelivery{queue: q.name, channel: c.channel, consumerTag: c.consumerTag, payload: payload}:
 			q.next = (idx + 1) % n
 			return true
 		default:
@@ -732,7 +739,7 @@ func (h *AMQPHandler) requeue(queueName string, payload []byte) {
 }
 
 // addQueueConsumer adds consumer to the registry queue queueName,
-// replacing one with the same session and tag.
+// replacing one with the same session, channel and tag.
 func (h *AMQPHandler) addQueueConsumer(queueName string, consumer amqpQueueConsumer) {
 	h.queuesMu.Lock()
 	defer h.queuesMu.Unlock()
@@ -742,7 +749,7 @@ func (h *AMQPHandler) addQueueConsumer(queueName string, consumer amqpQueueConsu
 	}
 	queue.hadConsumer = true
 	for i, c := range queue.consumers {
-		if c.sessionID == consumer.sessionID && c.consumerTag == consumer.consumerTag {
+		if c.sessionID == consumer.sessionID && c.channel == consumer.channel && c.consumerTag == consumer.consumerTag {
 			queue.consumers[i] = consumer
 			return
 		}
@@ -750,14 +757,14 @@ func (h *AMQPHandler) addQueueConsumer(queueName string, consumer amqpQueueConsu
 	queue.consumers = append(queue.consumers, consumer)
 }
 
-// removeQueueConsumer removes the consumer sessionID/consumerTag from the
-// registry queue queueName.
-func (h *AMQPHandler) removeQueueConsumer(queueName, sessionID, consumerTag string) {
+// removeQueueConsumer removes the consumer sessionID/channel/consumerTag
+// from the registry queue queueName.
+func (h *AMQPHandler) removeQueueConsumer(queueName, sessionID string, channel uint16, consumerTag string) {
 	h.queuesMu.Lock()
 	defer h.queuesMu.Unlock()
 	if queue := h.queues[queueName]; queue != nil {
 		queue.removeConsumersLocked(func(c amqpQueueConsumer) bool {
-			return c.sessionID == sessionID && c.consumerTag == consumerTag
+			return c.sessionID == sessionID && c.channel == channel && c.consumerTag == consumerTag
 		})
 	}
 }
@@ -825,7 +832,7 @@ func (h *AMQPHandler) Name() string {
 func (h *AMQPHandler) HandleConnection(ctx context.Context, conn *websocket.Conn, session *ws.Session) error {
 	clientState := &amqpClientState{
 		channels:  make(map[uint16]*amqpChannelState),
-		consumers: make(map[string]amqpConsumer),
+		consumers: make(map[amqpConsumerKey]amqpConsumer),
 	}
 
 	// Message delivery channel for this client. The queue registry sends
@@ -971,6 +978,7 @@ func (h *AMQPHandler) HandleConnection(ctx context.Context, conn *websocket.Conn
 // amqpDelivery represents a message to be delivered to a client.
 type amqpDelivery struct {
 	queue       string
+	channel     uint16
 	consumerTag string
 	payload     []byte
 }
@@ -984,7 +992,7 @@ func (h *AMQPHandler) deliverMessages(ctx context.Context, conn *websocket.Conn,
 		case delivery := <-deliveryChan:
 
 			state.mu.Lock()
-			consumer, found := state.consumers[delivery.consumerTag]
+			consumer, found := state.consumers[amqpConsumerKey{channel: delivery.channel, tag: delivery.consumerTag}]
 			var ch *amqpChannelState
 			if found {
 				ch = state.channels[consumer.channel]
@@ -1422,16 +1430,16 @@ func (h *AMQPHandler) handleChannelClose(ctx context.Context, frame *AMQPFrame, 
 	// The channel's consumers go with it, so that what it gives back is
 	// not dispatched to them again.
 	var closed []amqpConsumer
-	for consumerTag, consumer := range state.consumers {
+	for key, consumer := range state.consumers {
 		if consumer.channel == frame.Channel {
 			closed = append(closed, consumer)
-			delete(state.consumers, consumerTag)
+			delete(state.consumers, key)
 		}
 	}
 	state.mu.Unlock()
 
 	for _, consumer := range closed {
-		h.removeQueueConsumer(consumer.queueName, session.ID, consumer.consumerTag)
+		h.removeQueueConsumer(consumer.queueName, session.ID, consumer.channel, consumer.consumerTag)
 	}
 	h.requeueUnacked(unacked)
 	for _, consumer := range closed {
@@ -2041,8 +2049,15 @@ func (h *AMQPHandler) handleBasicConsume(ctx context.Context, frame *AMQPFrame, 
 	// queue, and gets the messages stored before it attached, only once
 	// the reply carrying its Consume-Ok is written: the read loop runs
 	// the activation queued here after that write.
+	key := amqpConsumerKey{channel: frame.Channel, tag: consumerTag}
 	state.mu.Lock()
-	state.consumers[consumerTag] = amqpConsumer{
+	if _, taken := state.consumers[key]; taken {
+		state.mu.Unlock()
+		return h.buildChannelClose(frame.Channel, NotAllowed,
+			"NOT_ALLOWED - attempt to reuse consumer tag '"+consumerTag+"'",
+			ClassBasic, MethodBasicConsume), nil
+	}
+	state.consumers[key] = amqpConsumer{
 		queueName:   queueName,
 		consumerTag: consumerTag,
 		channel:     frame.Channel,
@@ -2057,7 +2072,7 @@ func (h *AMQPHandler) handleBasicConsume(ctx context.Context, frame *AMQPFrame, 
 		state.mu.Lock()
 		// A Basic.Cancel or Channel.Close handled in the same batch
 		// removed the consumer before it was activated.
-		c, ok := state.consumers[consumerTag]
+		c, ok := state.consumers[key]
 		added := ok && c.queueName == queueName && c.channel == channel
 		if added {
 			h.addQueueConsumer(queueName, amqpQueueConsumer{
@@ -2111,10 +2126,11 @@ func (h *AMQPHandler) handleBasicCancel(ctx context.Context, frame *AMQPFrame, a
 	// Remove consumer, from the connection and from the registry queue,
 	// under state.mu so the delivery goroutine sees both or neither.
 	state.mu.Lock()
-	consumer, removed := state.consumers[consumerTag]
+	key := amqpConsumerKey{channel: frame.Channel, tag: consumerTag}
+	consumer, removed := state.consumers[key]
 	if removed {
-		delete(state.consumers, consumerTag)
-		h.removeQueueConsumer(consumer.queueName, session.ID, consumerTag)
+		delete(state.consumers, key)
+		h.removeQueueConsumer(consumer.queueName, session.ID, frame.Channel, consumerTag)
 	}
 	state.mu.Unlock()
 	if removed {
