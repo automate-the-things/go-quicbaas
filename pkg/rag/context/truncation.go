@@ -45,11 +45,16 @@ func SmartTruncate(results []Result, maxTokens int, tokenizer Tokenizer) []Resul
 	availableTokens := maxTokens - formattingOverhead
 
 	if availableTokens <= 0 {
-		// If maxTokens is too low, return at least 1 result, cut to half
-		// the budget so it cannot exceed the budget on its own. The copy
-		// leaves the caller's slice untouched.
+		// If maxTokens is too low for the overhead estimate, return the
+		// first result alone. Its content is kept whole when it fits the
+		// budget on its own, and otherwise cut to the budget: the builder's
+		// rendered-size check then shortens it only as far as the header
+		// and metadata actually require. The copy leaves the caller's
+		// slice untouched.
 		result := results[0]
-		result.Content = TruncateContent(result.Content, max(maxTokens/2, 1), tokenizer)
+		if tokenizer.Count(result.Content) > max(maxTokens, 1) {
+			result.Content = TruncateContent(result.Content, max(maxTokens, 1), tokenizer)
+		}
 		return []Result{result}
 	}
 
