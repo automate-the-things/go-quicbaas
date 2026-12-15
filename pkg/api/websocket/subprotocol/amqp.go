@@ -1647,6 +1647,10 @@ func (h *AMQPHandler) handleQueueBind(ctx context.Context, frame *AMQPFrame, arg
 	}
 	noWait := (flags & 0x01) != 0
 
+	if q := h.lookupQueue(string(queueName)); q != nil && q.lockedFor(session.ID) {
+		return h.queueLocked(frame.Channel, string(queueName), ClassQueue, MethodQueueBind), nil
+	}
+
 	// Store binding
 	state.mu.Lock()
 	ch := state.channels[frame.Channel]
@@ -1712,6 +1716,10 @@ func (h *AMQPHandler) handleQueueUnbind(ctx context.Context, frame *AMQPFrame, a
 	routingKey := ""
 	if len(args) >= offset+routingKeyLen {
 		routingKey = string(args[offset : offset+routingKeyLen])
+	}
+
+	if q := h.lookupQueue(string(queueName)); q != nil && q.lockedFor(session.ID) {
+		return h.queueLocked(frame.Channel, string(queueName), ClassQueue, MethodQueueUnbind), nil
 	}
 
 	// Remove binding
