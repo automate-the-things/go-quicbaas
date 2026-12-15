@@ -251,8 +251,10 @@ type AMQPHandler struct {
 }
 
 // amqpBrokerClientID is the hub client through which publications to a
-// declared queue reach the handler's queue registry.
-const amqpBrokerClientID = "amqp-queues"
+// declared queue reach the handler's queue registry. Hub client IDs are
+// namespaced by protocol ("amqp:", "mqtt:"), so no client-supplied ID, such
+// as an MQTT client identifier, can collide with the broker.
+const amqpBrokerClientID = "amqp:queues"
 
 // amqpRoute is one Queue.Bind: messages published to the exchange with a
 // matching routing key go to queue.
