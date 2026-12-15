@@ -119,6 +119,20 @@ func TestIntegrationTestPrebuiltBuildsNothing(t *testing.T) {
 	if !strings.Contains(out, "buildgates-it-test:1") {
 		t.Error("make integration-images does not build under the IT_TEST_IMAGE tag")
 	}
+
+	// #3507: IT_SKIP_NODE_IMAGE=1 builds the test-runner image (and pulls
+	// the fixtures) without the node image, for CI's integration-test-image
+	// job; any other value keeps the default.
+	out = dryRun("integration-images", "IT_TEST_IMAGE=buildgates-it-test:1", "IT_SKIP_NODE_IMAGE=1")
+	if strings.Contains(out, nodeImageBuild) {
+		t.Error("make integration-images IT_SKIP_NODE_IMAGE=1 builds the integration node image")
+	}
+	if !strings.HasSuffix(strings.TrimSpace(out), " integration-test") || !strings.Contains(out, "buildgates-it-test:1") {
+		t.Errorf("make integration-images IT_SKIP_NODE_IMAGE=1 does not end by building the integration-test service under IT_TEST_IMAGE:\n%s", lastLine(out))
+	}
+	if out = dryRun("integration-images", "IT_SKIP_NODE_IMAGE=0"); !strings.Contains(out, nodeImageBuild) {
+		t.Error("make integration-images IT_SKIP_NODE_IMAGE=0 does not build the integration node image")
+	}
 }
 
 // TestCIIntegrationImageBuiltOnce proves the CI wiring of #3002: one
