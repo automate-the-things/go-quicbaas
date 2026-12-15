@@ -18,6 +18,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -197,6 +198,10 @@ func (n *nodeVectorStorage) ScanNamespace(ctx context.Context, namespace string,
 	if opts != nil {
 		req.Limit = opts.Limit
 		req.Cursor = opts.Cursor
+		// go-qrdb's list cursor is the decimal offset into the namespace.
+		if req.Cursor == "" && opts.Offset > 0 {
+			req.Cursor = strconv.Itoa(opts.Offset)
+		}
 		req.IncludeVectors = opts.IncludeVectors
 		req.IncludeMetadata = opts.IncludeMetadata
 	}
