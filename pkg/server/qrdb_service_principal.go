@@ -35,6 +35,9 @@ var quicbaasServicePrincipalPermissions = []qrdbperm.Permission{
 	// authenticated: the login resolves the presenter's verified certificate
 	// to its user, in the tenant the certificate names.
 	qrdbperm.UsersGetByCertThumbprint,
+	// The readiness probe reads the node-host topology (every Raft shard has
+	// a leader) on an unauthenticated health request.
+	qrdbperm.AdminTopology,
 	qrdbperm.VectorNamespaceCreate,
 	qrdbperm.VectorNamespaceUpdate,
 	qrdbperm.VectorNamespaceDelete,
