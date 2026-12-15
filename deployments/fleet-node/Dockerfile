@@ -20,7 +20,7 @@ COPY . .
 RUN make build BIN_DIR=/build/bin
 
 # Final image: Alpine, the quicbaas binary and minimal tooling.
-FROM alpine:3.21
+FROM alpine:3.25
 
 # Install minimal runtime dependencies
 RUN apk add --no-cache \
