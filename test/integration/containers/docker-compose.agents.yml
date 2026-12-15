@@ -32,7 +32,7 @@ services:
     networks:
       - agents-net
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/v1/health/live"]
+      test: ["CMD", "curl", "-fsS", "--cacert", "/data/certs/ca-chain.crt", "https://localhost:8080/api/v1/health/live"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -50,7 +50,7 @@ services:
 
   # Ollama - local LLM inference server (CPU mode by default)
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.21@sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd
     hostname: ollama
     ports:
       - "11434"

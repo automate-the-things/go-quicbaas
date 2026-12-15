@@ -101,13 +101,8 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.Auth", "HandleFederatedCallback"}: gapAmbiguous + "quicbaas_iam_federation_handlecallback",
 	{"quicbaas.Auth", "ListProviders"}:           gapAmbiguous + "quicbaas_iam_federation_listproviders",
 	{"quicbaas.Auth", "GetProvider"}:             gapAmbiguous + "quicbaas_iam_federation_getprovider",
-	{"quicbaas.Auth", "GetSession"}:              gapAmbiguous + "quicbaas_iam_session_get",
-	{"quicbaas.Auth", "ListSessions"}:            gapAmbiguous + "quicbaas_iam_session_list",
-	{"quicbaas.Auth", "RevokeSession"}:           gapAmbiguous + "quicbaas_iam_session_revoke",
-	{"quicbaas.Auth", "RevokeAllSessions"}:       gapAmbiguous + "quicbaas_iam_session_revoke_all",
 
 	// --- Batch / Query / Transaction --------------------------------------
-	{"quicbaas.Batch", "Execute"}:       gapNoTool,
 	{"quicbaas.Query", "Execute"}:       gapNameDrift + "quicbaas_query",
 	{"quicbaas.Transaction", "Execute"}: gapNameDrift + "quicbaas_transaction",
 
@@ -155,13 +150,16 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 
 	{"quicbaas.IAM.Policy", "GetEffectivePermissions"}: gapNoTool,
 
-	{"quicbaas.IAM.User", "Approve"}: gapNoTool,
-	{"quicbaas.IAM.User", "Reject"}:  gapNoTool,
-
 	// --- Object storage ----------------------------------------------------
 	// The whole admin surface is registered under quicbaas_object_admin_*; the
 	// SDK collapses ObjectStorageAdmin to the quicbaas_object_ prefix.
 	{"quicbaas.ObjectTransfer", "FetchObject"}: gapNameDrift + "quicbaas_object_transfer_fetch",
+
+	// --- OCI registry --------------------------------------------------------
+	// The /v2 distribution exchange carries raw blob and manifest bytes. It is
+	// served over REST, QUIC and gRPC (and Unix through gRPC); MCP tool results
+	// are text, so no MCP tool exists for it.
+	{"quicbaas.ociregistry.v1.OCIRegistryService", "Exchange"}: gapNoTool,
 
 	// --- Ollama ------------------------------------------------------------
 	{"quicbaas.Ollama", "EmbedWithModel"}: gapAmbiguous + "quicbaas_ollama_embed",

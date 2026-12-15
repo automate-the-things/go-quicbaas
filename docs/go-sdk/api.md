@@ -500,7 +500,7 @@ func Execute(ctx context.Context, req *TxnRequest) (*TxnResponse, error)
 
 | Field | Type | Description |
 |-------|------|-------------|
-| Type | TxnOpType | TxnOpPut, TxnOpGet, TxnOpDelete |
+| Type | TxnOpType | TxnOpPut, TxnOpDelete (a transaction refuses TxnOpGet with invalid input; read with the KV client's Get) |
 | EntityType | string | Entity type/namespace |
 | Key | string | Key identifier |
 | Value | []byte | Value (for PUT operations) |
@@ -524,7 +524,7 @@ resp, err := client.Transaction().Execute(ctx, &quicbaas.TxnRequest{
         {Type: quicbaas.TxnOpPut, Key: "counter", Value: []byte("6")},
     },
     Failure: []quicbaas.TxnOp{
-        {Type: quicbaas.TxnOpGet, Key: "counter"},
+        {Type: quicbaas.TxnOpPut, Key: "counter-conflicts", Value: []byte("1")},
     },
 })
 ```
@@ -1226,8 +1226,8 @@ type is needed.
 | `SetDefaultDEK(ctx, path string) (*SetDefaultDEKResponse, error)` | Marks a DEK as the default for its path level |
 | `SetDEKSafety(ctx, *SetDEKSafetyRequest) error` | Sets a DEK's AEAD safety limits |
 | `ClearDEKSafety(ctx, path string) error` | Removes a DEK's custom AEAD safety limits |
-| `StartReencryption(ctx, *StartReencryptionRequest) (*StartReencryptionResponse, error)` | Starts background re-encryption to a new DEK version |
-| `GetReencryptionProgress(ctx, *GetReencryptionProgressRequest) (*ReencryptionProgressResponse, error)` | Returns re-encryption progress (`ReencryptionProgress`) |
+| `StartReencryption(ctx, *StartReencryptionRequest) (*StartReencryptionResponse, error)` | Returns a not-implemented error after validating the request; nothing is re-encrypted |
+| `GetReencryptionProgress(ctx, *GetReencryptionProgressRequest) (*ReencryptionProgressResponse, error)` | Reports the idle re-encryption state (`ReencryptionProgress`); no operation runs |
 
 **Example:**
 
@@ -1250,6 +1250,43 @@ err = deks.SetDEKSafety(ctx, &quicbaas.SetDEKSafetyRequest{
     MaxOperations:  1 << 32,
     WarningPercent: 80,
 })
+```
+
+---
+
+## QRDBDEKClient
+
+The re-export of go-qrdb's DEK service (`transport.DEKClient`): the caller's
+per-tenant data encryption keyring, a versioned set of AES-256-GCM keys that
+never leave the server (#1653).
+
+`client.Security().TenantDEK()` returns it on all six transports. gRPC, Unix
+and embedded reach the go-qrdb SDK client's `DEK()`; REST, QUIC and MCP reach
+the same go-qrdb service through the server. Every call acts on the caller's
+own tenant: go-qrdb refuses a request that names another tenant with
+`PermissionDenied`, from the system tenant too, and authorizes each verb with
+its own `dek` permission. An embedded client binds the tenant named by
+`WithTenant` and refuses a call that resolves no tenant. A client built by
+`NewClientWithTransport` returns `Unimplemented`.
+
+| Method | Description |
+|--------|-------------|
+| `TenantDEKStatus(ctx, *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error)` | Returns the keyring's versions; never a key |
+| `TenantDEKRotate(ctx, *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error)` | Adds a key version and makes it current; earlier versions still decrypt |
+| `TenantDEKRetire(ctx, *QRDBTenantDEKRetireRequest) (*QRDBTenantDEKStatusResponse, error)` | Destroys an old version's key; refuses the current version |
+| `TenantDEKEncrypt(ctx, *QRDBTenantDEKEncryptRequest) (*QRDBTenantDEKEncryptResponse, error)` | Seals plaintext under the current version |
+| `TenantDEKDecrypt(ctx, *QRDBTenantDEKDecryptRequest) (*QRDBTenantDEKDecryptResponse, error)` | Opens a ciphertext sealed for the caller's tenant |
+| `TenantDEKRewrap(ctx, *QRDBTenantDEKRewrapRequest) (*QRDBTenantDEKRewrapResponse, error)` | Re-seals a ciphertext under the current version without returning its plaintext |
+
+The keyring does not know where ciphertexts are stored: rewrap everything
+sealed under a version before retiring it.
+
+```go
+dek, err := client.Security().TenantDEK()
+if err != nil {
+    return err
+}
+status, err := dek.TenantDEKRotate(ctx, &quicbaas.QRDBTenantDEKRequest{})
 ```
 
 ---
@@ -2408,9 +2445,9 @@ import "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
 resp, err := client.KV().Get(ctx, req)
 if err != nil {
-    var dragonErr *errors.Error
-    if errors.As(err, &dragonErr) {
-        switch dragonErr.Code {
+    var qbErr *errors.Error
+    if errors.As(err, &qbErr) {
+        switch qbErr.Code {
         case errors.CodeNotFound:
             // Handle not found
         case errors.CodeTimeout:

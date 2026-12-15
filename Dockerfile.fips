@@ -1,13 +1,14 @@
 # QuicBaaS FIPS 140-3 image: Go's GOFIPS140 for FIPS-validated cryptography.
 
 # Build arguments
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG DATE=unknown
 ARG GOFIPS140=v1.0.0
 # gms_pure_go is required: the builder is CGO_ENABLED=0 and go-mysql-server's regex needs cgo otherwise.
-ARG BUILD_TAGS=gms_pure_go
+# The rest is the server's feature set: without rest the daemon serves no REST routes, health probes included.
+ARG BUILD_TAGS="local quic raft rest rag timeseries qrdb_ts vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
 
 # Stage 1: Build stage with FIPS support
 FROM golang:${GO_VERSION}-bookworm AS builder
@@ -58,7 +59,7 @@ RUN echo "Verifying FIPS binaries:" && \
     file quicbaas
 
 # Stage 2: runtime; the binaries are static, so only ca-certificates and tzdata are needed.
-FROM alpine:3.24.1@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b
+FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # Install runtime dependencies, patched
 RUN apk upgrade --no-cache && \
