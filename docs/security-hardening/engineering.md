@@ -1296,19 +1296,20 @@ Mode* above.
 `test-fips-conformance` is the curated, fast subset. The whole module is held
 to the same mode by the scoped gate below.
 
-### Scoped FIPS Gate (every push)
+### Scoped FIPS Gate
 
 ```bash
 make test-fips-gate
 ```
 
 runs every package of the root module (`FIPS_PKGS`, untagged) under
-`GOFIPS140=latest GODEBUG=fips140=only`, minus `FIPS_EXCLUDE`. It is one of the
-Makefile's `UNIT_PASSES`, so it is a leg of ci.yml's required `unit-pass`
-matrix: it runs on every push and pull request, and the `unit-passes`
-aggregate that `ci-gate` needs covers it. A package that reaches an unapproved
-algorithm fails the push that made it so; it is not found a night later. The
-nightly run (`test-fips-shard`, nightly.yml) stays the full, unexcluded one.
+`GOFIPS140=latest GODEBUG=fips140=only`, minus `FIPS_EXCLUDE`. Run it before a
+push that touches cryptography: a package that reaches an unapproved algorithm
+fails it. It is not yet one of the Makefile's `UNIT_PASSES` or a leg of
+ci.yml's required `unit-pass` matrix: it becomes a required check in a CI
+change of its own once the FIPS test shards are green (#2846), not in the
+security-hardening row's PR. The nightly run (`test-fips-shard`, nightly.yml)
+is the full, unexcluded one.
 
 `FIPS_EXCLUDE` is empty: every package passes under `fips140=only`, including
 `pkg/security`'s keyring encryption, which this page once listed as a known

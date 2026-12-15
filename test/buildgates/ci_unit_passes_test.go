@@ -129,9 +129,9 @@ const unitPassesFixture = `jobs:
     strategy:
       fail-fast: false
       matrix:
-        pass: [checks, test-sdk-go, unit-pass-minimal, unit-pass-standard, unit-pass-lean, test-awskms, test-tooling, test-software-factory-worker, test-fips-gate]
+        pass: [checks, test-sdk-go, unit-pass-minimal, unit-pass-standard, unit-pass-lean, test-awskms, test-tooling, test-software-factory-worker]
     env:
-      UNIT_PASSES: test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker test-fips-gate
+      UNIT_PASSES: test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker
     steps:
       - uses: actions/checkout@v4
       - name: Check the matrix against UNIT_PASSES

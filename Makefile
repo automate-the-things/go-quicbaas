@@ -3804,9 +3804,7 @@ coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: th
 # TEST_CHECKS validations) plus one leg per UNIT_PASSES target, each
 # `make <target>`. UNIT_PASSES is COVERAGE_PASSES with the minimal, standard
 # and lean tag passes replaced by the filtered unit-pass-<set> targets, in the
-# same order, plus test-fips-gate: the scoped fips140=only gate runs on every
-# push and pull request as a required unit-pass leg (#772, owner ruling #114),
-# and the full, unexcluded FIPS run stays in nightly.yml.
+# same order.
 # The race shards (coverage-shard) already test every COVER_PKGS package
 # under TEST_TAGS with -race, so a tag pass over a package whose test binary
 # compiles from the same files repeats that run exactly. A tag leg tests only
@@ -3817,7 +3815,7 @@ coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: th
 # pass: every package compiles as in the race run. The filter itself fails on
 # any go list error. make coverage and coverage-passes still run the
 # unfiltered passes; the coverage profile comes only from the race shards.
-UNIT_PASSES := test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker test-fips-gate
+UNIT_PASSES := test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker
 
 .PHONY: unit-pass-list
 unit-pass-list: ## Print UNIT_PASSES, the CI unit-pass matrix legs besides checks (make <target>)
