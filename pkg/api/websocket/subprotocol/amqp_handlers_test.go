@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -473,6 +474,49 @@ func TestAMQPHandler_HandleQueueUnbind(t *testing.T) {
 			t.Error("Expected error for args too short")
 		}
 	})
+}
+
+// TestAMQPHandler_ConcurrentBindUnbindSharedQueue binds and unbinds the
+// same registry queue from two connections at once; the race detector
+// fails it if queue.bindings is not guarded by a shared lock.
+func TestAMQPHandler_ConcurrentBindUnbindSharedQueue(t *testing.T) {
+	q := newAMQPQueueTest(t)
+	s1, _ := q.newState()
+	s2, _ := q.newState()
+	q.declare(s1, "shared")
+	q.declare(s2, "shared")
+
+	unbindArgs := &bytes.Buffer{}
+	_ = binary.Write(unbindArgs, binary.BigEndian, uint16(0))
+	writeShortString(unbindArgs, "shared")
+	writeShortString(unbindArgs, "ex")
+	writeShortString(unbindArgs, "k")
+	_ = binary.Write(unbindArgs, binary.BigEndian, uint32(0)) // arguments
+
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 200 {
+			frame := &AMQPFrame{Type: FrameMethod, Channel: 1}
+			if _, err := q.h.handleQueueBind(ctx, frame, buildQueueBindArgs("shared", "ex", "k", false), q.session, s1); err != nil {
+				t.Errorf("handleQueueBind() error = %v", err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 200 {
+			frame := &AMQPFrame{Type: FrameMethod, Channel: 1}
+			if _, err := q.h.handleQueueUnbind(ctx, frame, unbindArgs.Bytes(), q.session, s2); err != nil {
+				t.Errorf("handleQueueUnbind() error = %v", err)
+				return
+			}
+		}
+	}()
+	wg.Wait()
 }
 
 func TestAMQPHandler_HandleQueuePurge(t *testing.T) {
