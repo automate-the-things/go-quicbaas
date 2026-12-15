@@ -79,6 +79,24 @@ func AuthorizeAdminAssignmentTenants(ctx context.Context, op string, tenantIDs [
 	return nil
 }
 
+// AuthorizeAdminAssignmentRole checks that the caller may grant role in an
+// admin assignment. super_admin carries the full administrative permission
+// set, tenant lifecycle included, so only the system may grant it; a tenant
+// caller naming it is refused with ErrForbidden, even for an assignment
+// confined to its own tenant. Every other role is left to the tenant check
+// (AuthorizeAdminAssignmentTenants). A context with no tenant bound is
+// refused.
+func AuthorizeAdminAssignmentRole(ctx context.Context, op string, role AdminRole) error {
+	caller, system, err := adminCallerTenant(ctx, op)
+	if err != nil {
+		return err
+	}
+	if system || role != AdminRoleSuperAdmin {
+		return nil
+	}
+	return adminScopeDenied(op, caller, tenantctx.SystemTenantID)
+}
+
 // AuthorizeAdminAssignment checks that the caller may read or change an
 // existing assignment: every tenant it governs is the caller's own, or the
 // caller is the system. An assignment that reaches another tenant, or the

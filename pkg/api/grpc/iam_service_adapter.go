@@ -868,14 +868,8 @@ func (a *IAMServiceAdapter) EndImpersonation(ctx context.Context, sessionID stri
 	if a.adminManager == nil {
 		return api.NewServiceNotConfiguredError("admin manager")
 	}
-	// A session in another tenant is not the caller's to end (#2745).
-	session, err := a.adminManager.GetImpersonationSession(ctx, sessionID)
-	if err != nil {
-		return err
-	}
-	if err := iam.AuthorizeImpersonationSession(ctx, "grpc.IAM.EndImpersonation", session); err != nil {
-		return err
-	}
+	// EndImpersonation answers not-found for a session in another tenant,
+	// checked under the manager lock with the end itself (#2745).
 	return a.adminManager.EndImpersonation(ctx, sessionID)
 }
 

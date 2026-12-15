@@ -244,3 +244,46 @@ func TestAssignmentForCaller_NoTenantRefused(t *testing.T) {
 	_, err = m.GetAssignment(tenantctx.WithSystem(context.Background()), a.ID)
 	require.NoError(t, err)
 }
+
+// (h) Only the system grants super_admin: a tenant caller naming it is
+// refused on create and on update, even confined to its own tenant, and
+// nothing is stored or changed. The system still grants it.
+func TestAssignmentForCaller_SuperAdminOnlyBySystem(t *testing.T) {
+	m := newTenantScopeTestManager(t)
+	ctx := tenantCtx("tenant-1")
+
+	_, err := m.CreateAssignmentForCaller(ctx, CreateAdminAssignmentOptions{
+		UserID: 50004, AdminRole: AdminRoleSuperAdmin, TenantIDs: []string{"tenant-1"}, GrantedBy: "t1",
+	})
+	requireForbidden(t, err)
+	stored, err := m.ListAssignments(tenantctx.WithSystem(context.Background()), ListAdminAssignmentsOptions{UserID: 50004})
+	require.NoError(t, err)
+	assert.Empty(t, stored, "a refused create must store nothing")
+
+	own := seedAssignment(t, m, 50005, []string{"tenant-1"})
+	role := AdminRoleSuperAdmin
+	_, err = m.UpdateAssignmentForCaller(ctx, own.ID, UpdateAdminAssignmentOptions{AdminRole: &role})
+	requireForbidden(t, err)
+	after, err := m.GetAssignment(tenantctx.WithSystem(context.Background()), own.ID)
+	require.NoError(t, err)
+	assert.Equal(t, AdminRoleUserAdmin, after.AdminRole)
+
+	sys := tenantctx.WithSystem(context.Background())
+	created, err := m.CreateAssignmentForCaller(sys, CreateAdminAssignmentOptions{
+		UserID: 50004, AdminRole: AdminRoleSuperAdmin, TenantIDs: []string{"tenant-1"}, GrantedBy: "sys",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, AdminRoleSuperAdmin, created.AdminRole)
+	updated, err := m.UpdateAssignmentForCaller(sys, own.ID, UpdateAdminAssignmentOptions{AdminRole: &role})
+	require.NoError(t, err)
+	assert.Equal(t, AdminRoleSuperAdmin, updated.AdminRole)
+}
+
+// AuthorizeAdminAssignmentRole refuses an unbound caller tenant, refuses
+// super_admin from a tenant caller and lets every other role through.
+func TestAuthorizeAdminAssignmentRole(t *testing.T) {
+	requireForbidden(t, AuthorizeAdminAssignmentRole(context.Background(), "op", AdminRoleUserAdmin))
+	requireForbidden(t, AuthorizeAdminAssignmentRole(tenantCtx("tenant-1"), "op", AdminRoleSuperAdmin))
+	assert.NoError(t, AuthorizeAdminAssignmentRole(tenantCtx("tenant-1"), "op", AdminRoleTenantAdmin))
+	assert.NoError(t, AuthorizeAdminAssignmentRole(tenantctx.WithSystem(context.Background()), "op", AdminRoleSuperAdmin))
+}
