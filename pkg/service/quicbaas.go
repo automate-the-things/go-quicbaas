@@ -54,6 +54,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	schedulerhandlers "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
@@ -4865,6 +4866,54 @@ func (s *quicBaaS) GetMigrationProgress(ctx context.Context, req *GetMigrationPr
 
 func (s *quicBaaS) ReplaceNode(ctx context.Context, req *ReplaceNodeRequest) (*ReplaceNodeResponse, error) {
 	return s.operationsService.ReplaceNode(ctx, req)
+}
+
+// ClusterMembers returns the platform shard's replicas, replica ID to Raft
+// address, as go-qrdb's Peers reports them. It returns nil and no error on a
+// node without a qrdb client (local or memory mode), which is a cluster of
+// one.
+func (s *quicBaaS) ClusterMembers(ctx context.Context) (map[uint64]string, error) {
+	if s.qrdbClient == nil {
+		return nil, nil
+	}
+	client, err := s.qrdbForShard(shards.PlatformShardID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Admin().Peers(ctx)
+	if err != nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "service.ClusterMembers",
+			Err:  &api.OperationFailedError{Operation: "read platform shard peers", Cause: err},
+		}
+	}
+	if resp != nil {
+		for _, sp := range resp.Shards {
+			if sp.ShardID != shards.PlatformShardID {
+				continue
+			}
+			members := make(map[uint64]string, len(sp.Peers))
+			for _, p := range sp.Peers {
+				members[p.ReplicaID] = p.Address
+			}
+			return members, nil
+		}
+	}
+	return nil, &errors.QBError{
+		Code: errors.ErrNotFound,
+		Op:   "service.ClusterMembers",
+		Err:  &api.OperationFailedError{Operation: "read platform shard peers", Cause: &PlatformShardNotInPeersError{}},
+	}
+}
+
+// PlatformShardNotInPeersError reports a Peers answer that does not list the
+// platform shard.
+type PlatformShardNotInPeersError struct{}
+
+// Error implements the error interface.
+func (e *PlatformShardNotInPeersError) Error() string {
+	return "the platform shard is not in the peers answer"
 }
 
 func (s *quicBaaS) UpgradeNode(ctx context.Context, req *UpgradeNodeRequest) (*UpgradeNodeResponse, error) {

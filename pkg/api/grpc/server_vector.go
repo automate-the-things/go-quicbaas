@@ -1681,6 +1681,12 @@ func (s *Server) GetIndexProgress(ctx context.Context, req *pb.GetIndexProgressR
 // VectorAdmin Service Implementation
 // ========================================
 
+// clusterMemberLister is the service's read of the platform shard's
+// replicas, replica ID to Raft address.
+type clusterMemberLister interface {
+	ClusterMembers(ctx context.Context) (map[uint64]string, error)
+}
+
 // GetClusterStats returns cluster-wide vector database statistics.
 func (s *Server) GetClusterStats(ctx context.Context, req *pb.GetClusterStatsRequest) (*pb.GetClusterStatsResponse, error) {
 	if req == nil {
@@ -1696,9 +1702,24 @@ func (s *Server) GetClusterStats(ctx context.Context, req *pb.GetClusterStatsReq
 		return nil, status.Error(codes.Unimplemented, "vector service not available")
 	}
 
-	// The embedded node is one per process, so the cluster is this node.
+	// The platform shard's replicas are the cluster's nodes. A service that
+	// cannot list them (no qrdb client) is a cluster of this node.
 	totalNodes := int32(1)
 	nodeAddresses := make(map[uint64]string)
+	if lister, ok := s.service.(clusterMemberLister); ok {
+		members, err := lister.ClusterMembers(ctx)
+		if err != nil {
+			return nil, toProtoError(err)
+		}
+		if len(members) > 0 {
+			nodeCount, err := conv.SafeIntToInt32(len(members))
+			if err != nil {
+				return nil, responseRangeError("total_nodes", err)
+			}
+			totalNodes = nodeCount
+			nodeAddresses = members
+		}
+	}
 
 	// List all namespaces
 	listReq := &service.ListNamespacesRequest{
