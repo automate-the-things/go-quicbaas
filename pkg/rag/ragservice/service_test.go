@@ -26,8 +26,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 type backends struct {
@@ -187,6 +190,39 @@ func TestQuery_Errors(t *testing.T) {
 		})
 	}
 	assert.False(t, searchedAfterInfoError, "a namespace info error stops Query before the search")
+}
+
+// failingNamespaceStorage is vector storage whose namespace lookup fails
+// with a storage error, not a missing namespace.
+type failingNamespaceStorage struct {
+	interfaces.VectorStorage
+}
+
+func (failingNamespaceStorage) ListNamespaces(context.Context) ([]interfaces.VectorNamespaceInfo, error) {
+	return nil, nil
+}
+
+func (failingNamespaceStorage) GetNamespaceInfo(context.Context, string) (*interfaces.VectorNamespaceInfo, error) {
+	return nil, stderrors.New("read shard: i/o error")
+}
+
+func TestQuery_NamespaceStorageFailureIsNotNotFound(t *testing.T) {
+	l, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	vector, err := service.NewVectorService(failingNamespaceStorage{}, logger.NewAdapter(l))
+	require.NoError(t, err)
+
+	var search service.SearchSimilarRequest
+	var model string
+	b := working(&search, &model)
+	b.vector = vector
+
+	_, err = Query(tenantctx.WithSystem(context.Background()), b, QueryRequest{Query: "q", Namespace: "n"})
+	require.Error(t, err)
+	assert.False(t, dberrors.IsNotFound(err), "a storage failure is not a missing namespace: %v", err)
+	var qb *dberrors.QBError
+	require.True(t, stderrors.As(err, &qb))
+	assert.Equal(t, dberrors.ErrInternal, qb.Code)
 }
 
 // TestQuery_ThresholdIsSimilarityPerMetric feeds hits the way the vector
