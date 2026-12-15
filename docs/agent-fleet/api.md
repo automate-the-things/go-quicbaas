@@ -116,8 +116,11 @@ stored spec at its new generation.
 `GET .../{name}/drift` is the read-only report of the role's work against the
 hosts the spec admits: `observed_work`, `admissible_hosts` and `findings`,
 each with a `kind`, the `host` and `work_id` it is about, and a `remedy`.
-Drift is reported and never acted on here; `actuate` is stored for the
-actuator, which is not built yet.
+Drift is reported and never acted on by this verb. `actuate` is read by the
+actuator (`orchestration.Actuator`, [placement P5](placement.md#slices)),
+which carries a report out behind admission and, for custody work, a granted
+consent request. The server does not run its sweep yet, so a stored
+`actuate: true` moves nothing today.
 
 `DELETE` answers `{ "name": "agents", "withdrawn": true }` and the list
 answers `{ "specs": [ ... ], "count": 1 }`.

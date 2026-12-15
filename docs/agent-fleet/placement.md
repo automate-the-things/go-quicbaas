@@ -3,8 +3,11 @@
 > **Status: DESIGN** · Last verified: 2026-11-13
 > The design for SPEC row `declarative-placement` (go-quicbaas#28, row issue
 > #1681), built by salvaging the archived wp13 placement and wp14 actuation
-> work (go-quicbaas#761) onto today's fleet code. P0 to P2 (the spec, its
-> store, the host inventory and the drift report) are built; the rest is not. Where a question needs the owner or the CA it is listed
+> work (go-quicbaas#761) onto today's fleet code. P0 to P4 (the spec, its
+> store, the host inventory, the drift report, the service verbs and the
+> consent ledger) are built, and P5's core (actuator, actuation ledger,
+> relocator and admission ports, reconciler sweep) is built in
+> `pkg/orchestration/placement_actuation.go`. Its server wiring is not. Where a question needs the owner or the CA it is listed
 > under [Open questions](#open-questions), not decided.
 
 Placement says **where a class of work may run**, reports where it actually
@@ -218,6 +221,20 @@ that failed and then succeeded leaves two records, while repeats of one result
 collapse. Two artifacts, two facts: the consent request says a person agreed,
 and the actuation record says the system acted.
 
+**As built** (`pkg/orchestration/placement_actuation.go`). Outcomes are one
+closed set: `moved`, `failed` (the `Relocator`'s error in `detail`),
+`admission_refused` (the refusal in `detail`; the next destination is tried)
+and `custody_unavailable` (custody work while `CustodyMoves` is off: recorded,
+no consent raised, nothing moved). The actuator moves each work item at most
+once per sweep, taking its first relocate finding. Before it acts it re-reads
+the spec: a report whose spec has a new generation, is withdrawn or no longer
+has `actuate` on is refused (`PlacementSpecStaleError`). `forbidden` moves
+nothing, and `unclassified` or any value outside the set is refused. A failed
+read of the spec, the consent ledger or admission, or a failed record write,
+fails the actuation. `PlacementReconciler.Sweep` reports and actuates each
+of a tenant's actuated specs; one spec's failure is listed and does not stop
+the others.
+
 ## Mapping table
 
 Archive tips: `db4af910` (wp13) and `9e3b13d2` (wp14). Only the placement
@@ -290,7 +307,7 @@ Each slice is one lane (≤ ~150 turns), lands green and leaves main shippable.
 | P3a | `PlacementService` (declare/get/list/withdraw/drift), `placement:read`/`write` contributions, REST + gRPC + embedded + SDK client | Service tests with error paths. Authz table tests (denied without the permission, cross-tenant refused). `make test-service`, `test-api-rest`, `test-api-grpc` and the SDK client's package target |
 | P3b | The same verbs on QUIC, MCP, Unix and the CLI. Docs in `api.md` / `cli.md` | Per-transport handler tests. Parity test across transports. A new `integration-test-fleet-placement` E2E over every transport (CI runs it, since it needs Docker) |
 | P4 | `ConsentLedger` (raise/answer/get), `placement:consent`, list/answer verbs on all transports | Guarded-create race (one request, answer survives a re-raise). Generation change voids a grant. Unreadable ledger refuses. `By` taken from the subject |
-| P5 | `Actuator`, `ActuationLedger`, `Relocator` over strict-affinity re-spawn, admission check, reconciler wiring. Fungible moves first; consented moves behind a granted request | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |
+| P5 | **Core landed on the row branch** (`placement_actuation.go`: `Actuator`, `ActuationLedger`, the `Relocator` and `PlacementAdmission` ports, `PlacementReconciler.Sweep`; custody work is recorded `custody_unavailable` until `CustodyMoves` is enabled). **Remaining:** the `Relocator` over strict-affinity re-spawn, `PlacementAdmission` over `FleetAdmission` and the remote pool's load, the server's sweep, and `ListActuations` on every transport. `Actuator`, `ActuationLedger`, `Relocator` over strict-affinity re-spawn, admission check, reconciler wiring. Fungible moves first; consented moves behind a granted request | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |
 
 ## Open questions
 
