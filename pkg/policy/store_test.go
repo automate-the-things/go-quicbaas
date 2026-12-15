@@ -339,7 +339,6 @@ func TestStoreEqualVersionOnlyForIdenticalContents(t *testing.T) {
 	}
 }
 
-
 // TestStoreEqualVersionIgnoresMemberOrder pins that a document read back
 // through a transport that re-encodes its spec with sorted keys (MCP) is
 // accepted as the same contents at the same revision, while two integers

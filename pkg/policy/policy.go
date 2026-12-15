@@ -297,7 +297,6 @@ func isIAMKind(k Kind) bool {
 	return ok
 }
 
-
 // CheckSpecObject refuses a spec that is not a JSON object (null, a scalar,
 // an array) with ErrInvalidDoc. Engine.Load applies it to every document it
 // loads, so a stored document is held to the rule a put is.
