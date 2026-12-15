@@ -39,18 +39,18 @@ type recordingFleetPlacementServer struct {
 	listed   *pb.ListFleetPlacementSpecsRequest
 	consents *pb.ListFleetPlacementConsentsRequest
 	answered *pb.AnswerFleetPlacementConsentRequest
-	moves    *pb.ListFleetPlacementActuationsRequest
+	actuated *pb.ListFleetPlacementActuationsRequest
 }
 
-func (s *recordingFleetPlacementServer) ListFleetPlacementActuations(_ context.Context, req *pb.ListFleetPlacementActuationsRequest) (*pb.ListFleetPlacementActuationsResponse, error) {
-	s.moves = req
+func (f *recordingFleetPlacementServer) ListFleetPlacementActuations(_ context.Context, req *pb.ListFleetPlacementActuationsRequest) (*pb.ListFleetPlacementActuationsResponse, error) {
+	f.actuated = req
 	return &pb.ListFleetPlacementActuationsResponse{
 		Actuations: []*pb.FleetPlacementActuation{{
-			Id: "a1", TenantId: req.GetTenantId(), SpecName: "agents", SpecGeneration: 2, Role: "agent",
-			Disposition: "needs_consent", WorkId: "s1", SourceHost: "h2", Outcome: "custody_unavailable",
-			RecordedAt: timestamppb.New(time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)),
-		}},
-		Count: 1,
+			Id: "a1", TenantId: "acme", SpecName: "reviews", SpecGeneration: 3, Role: "review", WorkId: "s1",
+			FromHost: "h2", ToHost: "h1", FindingKind: "host_not_admitted", Outcome: "failed", Detail: "spawn refused",
+			OrderedAt: timestamppb.New(time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)),
+		}, {Id: "a2", TenantId: "acme"}},
+		Count: 2,
 	}, nil
 }
 
@@ -187,6 +187,35 @@ func TestOrchestratorFleetPlacement_OverGRPC(t *testing.T) {
 	assert.True(t, sdkerrors.IsInvalidInput(err), "wrong request type = %v, want invalid input", err)
 }
 
+// TestOrchestratorFleetPlacementActuations_OverGRPC lists actuation records
+// with the tenant and spec on the request, and maps every field, leaving an
+// unset time zero.
+func TestOrchestratorFleetPlacementActuations_OverGRPC(t *testing.T) {
+	fake := &recordingFleetPlacementServer{}
+	srv := newHandlerServer(t, func(s *grpc.Server) { pb.RegisterOrchestratorServiceServer(s, fake) })
+	h := newOrchestratorHandler(srv.dial(t))
+	ctx := context.Background()
+
+	resp, err := h.handleRequest(ctx, "quicbaas.Orchestrator", "ListFleetPlacementActuations",
+		&orchestrator.ListFleetPlacementActuationsRequest{TenantID: "acme", Spec: "reviews"})
+	require.NoError(t, err)
+	assert.Equal(t, "acme", fake.actuated.GetTenantId())
+	assert.Equal(t, "reviews", fake.actuated.GetSpec())
+	listed := resp.(*orchestrator.ListFleetPlacementActuationsResponse)
+	assert.Equal(t, 2, listed.Count)
+	require.Len(t, listed.Actuations, 2)
+	assert.Equal(t, orchestrator.FleetPlacementActuation{
+		ID: "a1", TenantID: "acme", SpecName: "reviews", SpecGeneration: 3, Role: "review", WorkID: "s1",
+		FromHost: "h2", ToHost: "h1", FindingKind: "host_not_admitted", Outcome: "failed", Detail: "spawn refused",
+		OrderedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
+	}, *listed.Actuations[0])
+	assert.True(t, listed.Actuations[1].OrderedAt.IsZero(), "an unset time stays zero")
+	assert.Nil(t, fleetPlacementActuationFromProto(nil))
+
+	_, err = h.handleRequest(ctx, "quicbaas.Orchestrator", "ListFleetPlacementActuations", &orchestrator.ListFleetPlacementConsentsRequest{})
+	assert.True(t, sdkerrors.IsInvalidInput(err), "wrong request type = %v, want invalid input", err)
+}
+
 // Every field of a spec survives the trip to proto and back, so a field
 // added to the SDK type and not the message fails here.
 func TestOrchestratorFleetPlacement_SpecProtoRoundTrip(t *testing.T) {
@@ -203,31 +232,4 @@ func TestOrchestratorFleetPlacement_SpecProtoRoundTrip(t *testing.T) {
 	assert.Equal(t, 8, reflect.TypeOf(orchestrator.FleetPlacementDrift{}).NumField(), "map the new field here")
 	assert.Equal(t, 8, reflect.TypeOf(orchestrator.FleetPlacementConsentRequest{}).NumField(), "map the new field here")
 	assert.Equal(t, 5, reflect.TypeOf(orchestrator.FleetPlacementConsentMove{}).NumField(), "map the new field here")
-}
-
-// The actuation list carries its filters to the server and maps every field
-// of a record back.
-func TestOrchestratorFleetPlacement_ActuationsOverGRPC(t *testing.T) {
-	fake := &recordingFleetPlacementServer{}
-	srv := newHandlerServer(t, func(s *grpc.Server) { pb.RegisterOrchestratorServiceServer(s, fake) })
-	h := newOrchestratorHandler(srv.dial(t))
-	resp, err := h.handleRequest(context.Background(), "quicbaas.Orchestrator", "ListFleetPlacementActuations",
-		&orchestrator.ListFleetPlacementActuationsRequest{TenantID: "acme", SpecName: "agents", WorkID: "s1", Outcome: "custody_unavailable"})
-	require.NoError(t, err)
-	assert.Equal(t, "acme", fake.moves.GetTenantId())
-	assert.Equal(t, "agents", fake.moves.GetSpecName())
-	assert.Equal(t, "s1", fake.moves.GetWorkId())
-	assert.Equal(t, "custody_unavailable", fake.moves.GetOutcome())
-	listed := resp.(*orchestrator.ListFleetPlacementActuationsResponse)
-	require.Len(t, listed.Actuations, 1)
-	assert.Equal(t, &orchestrator.FleetPlacementActuation{
-		ID: "a1", TenantID: "acme", SpecName: "agents", SpecGeneration: 2, Role: "agent",
-		Disposition: "needs_consent", WorkID: "s1", SourceHost: "h2", Outcome: "custody_unavailable",
-		RecordedAt: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC),
-	}, listed.Actuations[0])
-	assert.Equal(t, 13, reflect.TypeOf(orchestrator.FleetPlacementActuation{}).NumField(), "map the new field here")
-
-	_, err = h.handleRequest(context.Background(), "quicbaas.Orchestrator", "ListFleetPlacementActuations",
-		&orchestrator.ListFleetPlacementConsentsRequest{})
-	assert.True(t, sdkerrors.IsInvalidInput(err), "wrong request type = %v, want invalid input", err)
 }

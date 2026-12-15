@@ -149,13 +149,10 @@ func TestFleetPlacementConsentsAndActuationsMultiProtocol(t *testing.T) {
 			}
 			// No spec of this name was declared, so no move served it.
 			none, err := fleet.ListFleetPlacementActuations(ctx, &orchestrator.ListFleetPlacementActuationsRequest{
-				SpecName: "it-" + stamp + "-" + name + "-absent", Outcome: "moved",
+				Spec: "it-" + stamp + "-" + name + "-absent",
 			})
 			if err != nil || none.Count != 0 || none.Actuations == nil {
 				t.Fatalf("ListFleetPlacementActuations of an undeclared spec: %+v, %v; want an empty list", none, err)
-			}
-			if _, err := fleet.ListFleetPlacementActuations(ctx, &orchestrator.ListFleetPlacementActuationsRequest{Outcome: "teleported"}); err == nil {
-				t.Fatal("ListFleetPlacementActuations with an unknown outcome: want a refusal")
 			}
 			if _, err := fleet.ListFleetPlacementActuations(ctx, &orchestrator.ListFleetPlacementActuationsRequest{TenantID: "it-other-" + stamp}); err == nil {
 				t.Fatal("ListFleetPlacementActuations of another tenant: want a refusal")

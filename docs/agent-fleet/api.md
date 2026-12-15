@@ -28,6 +28,7 @@ tenant header. Responses are JSON.
 | `GET /api/v1/fleet/placements/{name}/drift` | `placement:read` | the spec's drift report |
 | `GET /api/v1/fleet/placement-consents` | `placement:read` | list per-move consent requests (`tenant_id`, `state`) |
 | `POST /api/v1/fleet/placement-consents/{id}/answer` | `placement:consent` | grant or refuse a pending consent request |
+| `GET /api/v1/fleet/placement-actuations` | `placement:read` | list the actuation ledger (`tenant_id`, `spec`) |
 
 ### List
 
@@ -116,27 +117,11 @@ stored spec at its new generation.
 `GET .../{name}/drift` is the read-only report of the role's work against the
 hosts the spec admits: `observed_work`, `admissible_hosts` and `findings`,
 each with a `kind`, the `host` and `work_id` it is about, and a `remedy`.
-Drift is reported and never acted on by this verb. A spec with `actuate`
-set is carried out by the placement actuator (`Actuator`,
-`pkg/orchestration/placement_actuation.go`), which consumes this report and
-writes an actuation record for every move it decides on (outcomes `moved`,
-`failed`, `admission_refused`, `awaiting_consent`, `consent_refused`,
-`custody_unavailable`). Every node with a tenant manager runs it as a sweep,
-once a minute over every tenant's actuated specs. A move re-spawns the
-session pinned (strict affinity) to an admitted node on the destination and
-then closes the source. Agent work needs consent and its custody cannot move
-yet, so the sweep records it `custody_unavailable` and leaves it in place.
-
-`GET /api/v1/fleet/placement-actuations` lists the tenant's actuation
-records under `placement:read`. The query takes `tenant_id`,
-`spec_name`, `work_id` and `outcome`; an unknown outcome is 400. It answers
-`{ "actuations": [ ... ], "count": 1 }`, each record with its `id`, the
-`spec_name` and `spec_generation` it served, `role`, `disposition`,
-`work_id`, `source_host`, `destination_host`, `outcome`,
-`consent_request_id`, `detail` and `recorded_at`. The same list is the gRPC
-`ListFleetPlacementActuations`, the MCP tool
-`quicbaas_fleet_placement_actuation_list`, the SDK's
-`ListFleetPlacementActuations` and `quicbaas fleet placement actuations`.
+Drift is reported and never acted on here. `actuate` is stored for the
+placement sweep, which actuates only specs declared with it and records the
+drift of every other spec as report-only. The sweep and its actuator are built
+but the server does not run them yet, so no route moves work
+([placement.md](placement.md), slice P5).
 
 `DELETE` answers `{ "name": "agents", "withdrawn": true }` and the list
 answers `{ "specs": [ ... ], "count": 1 }`.
@@ -157,6 +142,15 @@ the answer is recorded as the authenticated subject's. The list answers
 invalid state, 403 with no subject or for another tenant, 404 for no such
 request, 409 for a request already answered, 412 for an incoherent request
 and 503 when the server has no fleet placement service.
+
+Actuation records: `GET /api/v1/fleet/placement-actuations` lists the
+actuator's ledger, one record per move it ordered, refused at admission or
+failed: `id`, `spec_name`, `spec_generation`, `role`, `work_id`, `from_host`,
+`to_host`, `finding_kind`, `outcome` (`relocated`, `admission_refused`,
+`failed`), `detail` and `ordered_at`. `spec` narrows it to one spec. The list
+answers `{ "actuations": [ ... ], "count": n }`, 403 for another tenant and
+503 when the server has no fleet placement service or no ledger is bound.
+Until the server runs the sweep the ledger is empty.
 
 ### Worker image
 
@@ -181,12 +175,14 @@ see [worker-image.md](worker-image.md).
 | `quicbaas_fleet_placement_drift` | `placement:read` |
 | `quicbaas_fleet_placement_consent_list` | `placement:read` |
 | `quicbaas_fleet_placement_consent_answer` | `placement:consent` |
+| `quicbaas_fleet_placement_actuation_list` | `placement:read` |
 
 The placement tools other than declare take `tenant_id` (optional, as on
 REST) and `name`. Declare takes `tenant_id` and `spec`, the REST body, which
 names the spec; a top-level `name`, when given, overrides `spec.name`. The
 consent list takes `tenant_id`
-and `state`, and the answer `tenant_id`, `id`, `state` and `reason`. Their
+and `state`, and the answer `tenant_id`, `id`, `state` and `reason`. The
+actuation list takes `tenant_id` and `spec`. Their
 results are the REST responses.
 
 `quicbaas_fleet_list` takes the same `status`, `backend` (membership), `host`
@@ -200,8 +196,8 @@ and `node_type` filters as `GET /api/v1/fleet`, paged per
 `ListBackendModels`, and `PushEvents` (the node's event stream), plus the
 placement specs: `DeclareFleetPlacementSpec`, `GetFleetPlacementSpec`,
 `ListFleetPlacementSpecs`, `WithdrawFleetPlacementSpec`,
-`GetFleetPlacementDrift`, `ListFleetPlacementConsents` and
-`AnswerFleetPlacementConsent`, with the REST routes' permissions. A stale
+`GetFleetPlacementDrift`, `ListFleetPlacementConsents`,
+`AnswerFleetPlacementConsent` and `ListFleetPlacementActuations`, with the REST routes' permissions. A stale
 generation and a second answer are `ALREADY_EXISTS`, an incomplete report
 `FAILED_PRECONDITION`,
 and a server without the service `UNAVAILABLE`. `ProjectService`

@@ -14510,27 +14510,26 @@ func (x *AnswerFleetPlacementConsentRequest) GetReason() string {
 	return ""
 }
 
-// FleetPlacementActuation is one move the placement actuator decided on and
-// what came of it. outcome is moved, failed, admission_refused,
-// awaiting_consent, consent_refused or custody_unavailable;
-// destination_host is empty when no destination was chosen.
+// FleetPlacementActuation is the actuator's record of one move it ordered:
+// the work, the hosts, the drift finding that asked for it and the outcome
+// (relocated, admission_refused or failed). detail is the refusal or the
+// error; empty for a relocation.
 type FleetPlacementActuation struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	Id               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	TenantId         string                 `protobuf:"bytes,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	SpecName         string                 `protobuf:"bytes,3,opt,name=spec_name,json=specName,proto3" json:"spec_name,omitempty"`
-	SpecGeneration   uint64                 `protobuf:"varint,4,opt,name=spec_generation,json=specGeneration,proto3" json:"spec_generation,omitempty"`
-	Role             string                 `protobuf:"bytes,5,opt,name=role,proto3" json:"role,omitempty"`
-	Disposition      string                 `protobuf:"bytes,6,opt,name=disposition,proto3" json:"disposition,omitempty"`
-	WorkId           string                 `protobuf:"bytes,7,opt,name=work_id,json=workId,proto3" json:"work_id,omitempty"`
-	SourceHost       string                 `protobuf:"bytes,8,opt,name=source_host,json=sourceHost,proto3" json:"source_host,omitempty"`
-	DestinationHost  string                 `protobuf:"bytes,9,opt,name=destination_host,json=destinationHost,proto3" json:"destination_host,omitempty"`
-	Outcome          string                 `protobuf:"bytes,10,opt,name=outcome,proto3" json:"outcome,omitempty"`
-	ConsentRequestId string                 `protobuf:"bytes,11,opt,name=consent_request_id,json=consentRequestId,proto3" json:"consent_request_id,omitempty"`
-	Detail           string                 `protobuf:"bytes,12,opt,name=detail,proto3" json:"detail,omitempty"`
-	RecordedAt       *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=recorded_at,json=recordedAt,proto3" json:"recorded_at,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Id             string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	TenantId       string                 `protobuf:"bytes,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	SpecName       string                 `protobuf:"bytes,3,opt,name=spec_name,json=specName,proto3" json:"spec_name,omitempty"`
+	SpecGeneration uint64                 `protobuf:"varint,4,opt,name=spec_generation,json=specGeneration,proto3" json:"spec_generation,omitempty"`
+	Role           string                 `protobuf:"bytes,5,opt,name=role,proto3" json:"role,omitempty"`
+	WorkId         string                 `protobuf:"bytes,6,opt,name=work_id,json=workId,proto3" json:"work_id,omitempty"`
+	FromHost       string                 `protobuf:"bytes,7,opt,name=from_host,json=fromHost,proto3" json:"from_host,omitempty"`
+	ToHost         string                 `protobuf:"bytes,8,opt,name=to_host,json=toHost,proto3" json:"to_host,omitempty"`
+	FindingKind    string                 `protobuf:"bytes,9,opt,name=finding_kind,json=findingKind,proto3" json:"finding_kind,omitempty"`
+	Outcome        string                 `protobuf:"bytes,10,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	Detail         string                 `protobuf:"bytes,11,opt,name=detail,proto3" json:"detail,omitempty"`
+	OrderedAt      *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=ordered_at,json=orderedAt,proto3" json:"ordered_at,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *FleetPlacementActuation) Reset() {
@@ -14598,13 +14597,6 @@ func (x *FleetPlacementActuation) GetRole() string {
 	return ""
 }
 
-func (x *FleetPlacementActuation) GetDisposition() string {
-	if x != nil {
-		return x.Disposition
-	}
-	return ""
-}
-
 func (x *FleetPlacementActuation) GetWorkId() string {
 	if x != nil {
 		return x.WorkId
@@ -14612,16 +14604,23 @@ func (x *FleetPlacementActuation) GetWorkId() string {
 	return ""
 }
 
-func (x *FleetPlacementActuation) GetSourceHost() string {
+func (x *FleetPlacementActuation) GetFromHost() string {
 	if x != nil {
-		return x.SourceHost
+		return x.FromHost
 	}
 	return ""
 }
 
-func (x *FleetPlacementActuation) GetDestinationHost() string {
+func (x *FleetPlacementActuation) GetToHost() string {
 	if x != nil {
-		return x.DestinationHost
+		return x.ToHost
+	}
+	return ""
+}
+
+func (x *FleetPlacementActuation) GetFindingKind() string {
+	if x != nil {
+		return x.FindingKind
 	}
 	return ""
 }
@@ -14633,13 +14632,6 @@ func (x *FleetPlacementActuation) GetOutcome() string {
 	return ""
 }
 
-func (x *FleetPlacementActuation) GetConsentRequestId() string {
-	if x != nil {
-		return x.ConsentRequestId
-	}
-	return ""
-}
-
 func (x *FleetPlacementActuation) GetDetail() string {
 	if x != nil {
 		return x.Detail
@@ -14647,21 +14639,19 @@ func (x *FleetPlacementActuation) GetDetail() string {
 	return ""
 }
 
-func (x *FleetPlacementActuation) GetRecordedAt() *timestamppb.Timestamp {
+func (x *FleetPlacementActuation) GetOrderedAt() *timestamppb.Timestamp {
 	if x != nil {
-		return x.RecordedAt
+		return x.OrderedAt
 	}
 	return nil
 }
 
-// ListFleetPlacementActuationsRequest lists the tenant's actuation records;
-// each non-empty filter field must match.
+// ListFleetPlacementActuationsRequest lists the tenant's actuation records,
+// of one spec when spec is set.
 type ListFleetPlacementActuationsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	SpecName      string                 `protobuf:"bytes,2,opt,name=spec_name,json=specName,proto3" json:"spec_name,omitempty"`
-	WorkId        string                 `protobuf:"bytes,3,opt,name=work_id,json=workId,proto3" json:"work_id,omitempty"`
-	Outcome       string                 `protobuf:"bytes,4,opt,name=outcome,proto3" json:"outcome,omitempty"`
+	Spec          string                 `protobuf:"bytes,2,opt,name=spec,proto3" json:"spec,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -14703,23 +14693,9 @@ func (x *ListFleetPlacementActuationsRequest) GetTenantId() string {
 	return ""
 }
 
-func (x *ListFleetPlacementActuationsRequest) GetSpecName() string {
+func (x *ListFleetPlacementActuationsRequest) GetSpec() string {
 	if x != nil {
-		return x.SpecName
-	}
-	return ""
-}
-
-func (x *ListFleetPlacementActuationsRequest) GetWorkId() string {
-	if x != nil {
-		return x.WorkId
-	}
-	return ""
-}
-
-func (x *ListFleetPlacementActuationsRequest) GetOutcome() string {
-	if x != nil {
-		return x.Outcome
+		return x.Spec
 	}
 	return ""
 }
@@ -16116,29 +16092,25 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12\x14\n" +
 	"\x05state\x18\x03 \x01(\tR\x05state\x12\x16\n" +
-	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xc4\x03\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xff\x02\n" +
 	"\x17FleetPlacementActuation\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x1b\n" +
 	"\tspec_name\x18\x03 \x01(\tR\bspecName\x12'\n" +
 	"\x0fspec_generation\x18\x04 \x01(\x04R\x0especGeneration\x12\x12\n" +
-	"\x04role\x18\x05 \x01(\tR\x04role\x12 \n" +
-	"\vdisposition\x18\x06 \x01(\tR\vdisposition\x12\x17\n" +
-	"\awork_id\x18\a \x01(\tR\x06workId\x12\x1f\n" +
-	"\vsource_host\x18\b \x01(\tR\n" +
-	"sourceHost\x12)\n" +
-	"\x10destination_host\x18\t \x01(\tR\x0fdestinationHost\x12\x18\n" +
+	"\x04role\x18\x05 \x01(\tR\x04role\x12\x17\n" +
+	"\awork_id\x18\x06 \x01(\tR\x06workId\x12\x1b\n" +
+	"\tfrom_host\x18\a \x01(\tR\bfromHost\x12\x17\n" +
+	"\ato_host\x18\b \x01(\tR\x06toHost\x12!\n" +
+	"\ffinding_kind\x18\t \x01(\tR\vfindingKind\x12\x18\n" +
 	"\aoutcome\x18\n" +
-	" \x01(\tR\aoutcome\x12,\n" +
-	"\x12consent_request_id\x18\v \x01(\tR\x10consentRequestId\x12\x16\n" +
-	"\x06detail\x18\f \x01(\tR\x06detail\x12;\n" +
-	"\vrecorded_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"recordedAt\"\x92\x01\n" +
+	" \x01(\tR\aoutcome\x12\x16\n" +
+	"\x06detail\x18\v \x01(\tR\x06detail\x129\n" +
+	"\n" +
+	"ordered_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\torderedAt\"V\n" +
 	"#ListFleetPlacementActuationsRequest\x12\x1b\n" +
-	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1b\n" +
-	"\tspec_name\x18\x02 \x01(\tR\bspecName\x12\x17\n" +
-	"\awork_id\x18\x03 \x01(\tR\x06workId\x12\x18\n" +
-	"\aoutcome\x18\x04 \x01(\tR\aoutcome\"\x8f\x01\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x12\n" +
+	"\x04spec\x18\x02 \x01(\tR\x04spec\"\x8f\x01\n" +
 	"$ListFleetPlacementActuationsResponse\x12Q\n" +
 	"\n" +
 	"actuations\x18\x01 \x03(\v21.quicbaas.orchestrator.v1.FleetPlacementActuationR\n" +
@@ -16648,7 +16620,7 @@ var file_api_proto_orchestrator_proto_depIdxs = []int32{
 	194, // 189: quicbaas.orchestrator.v1.FleetPlacementConsentRequest.raised_at:type_name -> google.protobuf.Timestamp
 	194, // 190: quicbaas.orchestrator.v1.FleetPlacementConsentRequest.answered_at:type_name -> google.protobuf.Timestamp
 	166, // 191: quicbaas.orchestrator.v1.ListFleetPlacementConsentsResponse.requests:type_name -> quicbaas.orchestrator.v1.FleetPlacementConsentRequest
-	194, // 192: quicbaas.orchestrator.v1.FleetPlacementActuation.recorded_at:type_name -> google.protobuf.Timestamp
+	194, // 192: quicbaas.orchestrator.v1.FleetPlacementActuation.ordered_at:type_name -> google.protobuf.Timestamp
 	170, // 193: quicbaas.orchestrator.v1.ListFleetPlacementActuationsResponse.actuations:type_name -> quicbaas.orchestrator.v1.FleetPlacementActuation
 	198, // 194: quicbaas.orchestrator.v1.ListSessionsResponse.FacetsEntry.value:type_name -> quicbaas.sdlc.v1.FacetCounts
 	198, // 195: quicbaas.orchestrator.v1.ListTasksResponse.FacetsEntry.value:type_name -> quicbaas.sdlc.v1.FacetCounts

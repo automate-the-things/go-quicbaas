@@ -103,20 +103,86 @@ func TestProjectAuthz_LeadCanClaimLeadTask(t *testing.T) {
 	}
 }
 
-func TestProjectAuthz_LegacyUnscopedProjectAllowsAll(t *testing.T) {
+// assertEmptyMatrixDenied checks err is a ProjectAccessDeniedError whose
+// actual role is denied: an agent absent from the matrix holds no role.
+func assertEmptyMatrixDenied(t *testing.T, err error, label string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("%s: empty role matrix admitted the agent", label)
+	}
+	var denied *orchestration.ProjectAccessDeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("%s: expected ProjectAccessDeniedError, got %T: %v", label, err, err)
+	}
+	if denied.ActualRole != orchestration.ProjectRoleDenied {
+		t.Errorf("%s: ActualRole = %q, want %q", label, denied.ActualRole, orchestration.ProjectRoleDenied)
+	}
+}
+
+// TestProjectAuthz_EmptyMatrixDeniesEveryAgent pins owner ruling R10 (row
+// #1658, D2): a project with no agent roles has no built-in default, so it
+// refuses every agent at every role on both lookup paths.
+func TestProjectAuthz_EmptyMatrixDeniesEveryAgent(t *testing.T) {
 	ctx := context.Background()
-	// Project with empty FleetNodeRoles map — legacy unscoped.
 	project := &orchestration.Project{
 		ID:       "proj-3",
 		TenantID: "tenant-1",
-		Name:     "legacy",
+		Name:     "no-roles",
 	}
 	authz := orchestration.NewProjectAuthz(seedStore(ctx, t, project))
 
-	// Any agent should be allowed even with the strictest role requirement.
-	err := authz.AuthorizeFleetNodeForTenant(ctx, "tenant-1", "proj-3", "agent-X", orchestration.ProjectRoleLead)
+	for _, role := range []orchestration.ProjectRole{
+		orchestration.ProjectRoleObserver,
+		orchestration.ProjectRoleWorker,
+		orchestration.ProjectRoleLead,
+	} {
+		err := authz.AuthorizeFleetNodeForTenant(ctx, "tenant-1", "proj-3", "agent-X", role)
+		assertEmptyMatrixDenied(t, err, "AuthorizeFleetNodeForTenant "+string(role))
+		// The by-project-ID path cannot read a project from the in-memory
+		// store (it rejects an empty tenant), so it refuses before the
+		// matrix; the point here is only that it never admits.
+		if err := authz.AuthorizeFleetNode(ctx, "proj-3", "agent-X", role); err == nil {
+			t.Fatalf("AuthorizeFleetNode %s: empty role matrix admitted the agent", role)
+		}
+	}
+}
+
+// TestProjectAuthz_EmptyMatrixThenBindingAdmits shows the only way in: an
+// explicit per-project binding admits the agent up to its bound role.
+func TestProjectAuthz_EmptyMatrixThenBindingAdmits(t *testing.T) {
+	ctx := context.Background()
+	project := &orchestration.Project{
+		ID:       "proj-3b",
+		TenantID: "tenant-1",
+		Name:     "bound-later",
+	}
+	store := seedStore(ctx, t, project)
+	authz := orchestration.NewProjectAuthz(store)
+
+	err := authz.AuthorizeFleetNodeForTenant(ctx, "tenant-1", "proj-3b", "agent-X", orchestration.ProjectRoleWorker)
+	assertEmptyMatrixDenied(t, err, "before binding")
+
+	bound, err := store.Get(ctx, "tenant-1", "proj-3b")
 	if err != nil {
-		t.Fatalf("legacy project should allow all agents: %v", err)
+		t.Fatalf("Get: %v", err)
+	}
+	bound.Permissions.FleetNodeRoles = map[string]orchestration.ProjectRole{
+		"agent-X": orchestration.ProjectRoleWorker,
+	}
+	if err := store.Update(ctx, bound); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	if err := authz.AuthorizeFleetNodeForTenant(ctx, "tenant-1", "proj-3b", "agent-X", orchestration.ProjectRoleWorker); err != nil {
+		t.Fatalf("bound worker refused: %v", err)
+	}
+	err = authz.AuthorizeFleetNodeForTenant(ctx, "tenant-1", "proj-3b", "agent-X", orchestration.ProjectRoleLead)
+	var denied *orchestration.ProjectAccessDeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("bound worker asking for lead: expected ProjectAccessDeniedError, got %T: %v", err, err)
+	}
+	if denied.ActualRole != orchestration.ProjectRoleWorker {
+		t.Errorf("ActualRole = %q, want %q", denied.ActualRole, orchestration.ProjectRoleWorker)
 	}
 }
 
@@ -242,5 +308,44 @@ func TestProjectAuthz_EmptyProjectIDSkipsCheck(t *testing.T) {
 	err := authz.AuthorizeFleetNodeForTenant(ctx, "tenant-1", "", "agent-A", orchestration.ProjectRoleLead)
 	if err != nil {
 		t.Fatalf("empty projectID should be a no-op: %v", err)
+	}
+}
+
+// TestProjectAuthz_EmptyAgentOnNamedProjectIsDenied: a project-scoped check
+// that names no agent is refused, even on a project whose matrix is empty.
+func TestProjectAuthz_EmptyAgentOnNamedProjectIsDenied(t *testing.T) {
+	ctx := context.Background()
+	store := orchestration.NewInMemoryProjectStore()
+	projects := []*orchestration.Project{
+		newScopedProject("proj-1", "tenant-1", map[string]orchestration.ProjectRole{
+			"agent-A": orchestration.ProjectRoleWorker,
+		}),
+		newScopedProject("proj-2", "tenant-1", map[string]orchestration.ProjectRole{}),
+	}
+	projects[1].Name = "test-project-empty-matrix"
+	for _, p := range projects {
+		if err := store.Create(ctx, p); err != nil {
+			t.Fatalf("create %s: %v", p.ID, err)
+		}
+	}
+	authz := orchestration.NewProjectAuthz(store)
+
+	for _, p := range projects {
+		t.Run(p.ID, func(t *testing.T) {
+			err := authz.AuthorizeFleetNodeForTenant(ctx, "tenant-1", p.ID, "", orchestration.ProjectRoleObserver)
+			var denied *orchestration.ProjectAccessDeniedError
+			if !errors.As(err, &denied) {
+				t.Fatalf("expected *ProjectAccessDeniedError, got %T: %v", err, err)
+			}
+			if denied.ActualRole != orchestration.ProjectRoleDenied {
+				t.Errorf("ActualRole = %q, want %q", denied.ActualRole, orchestration.ProjectRoleDenied)
+			}
+			if denied.ProjectID != p.ID {
+				t.Errorf("ProjectID = %q, want %q", denied.ProjectID, p.ID)
+			}
+			if !errors.Is(err, orchestration.ErrProjectAccessDenied) {
+				t.Errorf("errors.Is(err, ErrProjectAccessDenied) = false for %v", err)
+			}
+		})
 	}
 }

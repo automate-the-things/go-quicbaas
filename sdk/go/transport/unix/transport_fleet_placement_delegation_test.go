@@ -40,7 +40,7 @@ func TestTransport_FleetPlacement_Delegates(t *testing.T) {
 		"GetFleetPlacementDrift":     named,
 		"ListFleetPlacementConsents": &orchestratorclient.ListFleetPlacementConsentsRequest{TenantID: "t1", State: "pending"},
 		"ListFleetPlacementActuations": &orchestratorclient.ListFleetPlacementActuationsRequest{
-			TenantID: "t1", Outcome: "moved",
+			TenantID: "t1", Spec: "agents",
 		},
 		"AnswerFleetPlacementConsent": &orchestratorclient.AnswerFleetPlacementConsentRequest{
 			TenantID: "t1", ID: "c1", State: "granted",

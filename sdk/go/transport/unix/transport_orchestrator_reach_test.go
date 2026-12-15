@@ -129,8 +129,8 @@ func orchestratorReachCases() map[string]reachCase {
 		"WithdrawFleetPlacementSpec":   {req: &orchestratorclient.FleetPlacementSpecRequest{Name: "p1"}, rpc: "/WithdrawFleetPlacementSpec"},
 		"GetFleetPlacementDrift":       {req: &orchestratorclient.FleetPlacementSpecRequest{Name: "p1"}, rpc: "/GetFleetPlacementDrift"},
 		"ListFleetPlacementConsents":   {req: &orchestratorclient.ListFleetPlacementConsentsRequest{}, rpc: "/ListFleetPlacementConsents"},
-		"ListFleetPlacementActuations": {req: &orchestratorclient.ListFleetPlacementActuationsRequest{}, rpc: "/ListFleetPlacementActuations"},
 		"AnswerFleetPlacementConsent":  {req: &orchestratorclient.AnswerFleetPlacementConsentRequest{ID: "c1", State: "granted"}, rpc: "/AnswerFleetPlacementConsent"},
+		"ListFleetPlacementActuations": {req: &orchestratorclient.ListFleetPlacementActuationsRequest{}, rpc: "/ListFleetPlacementActuations"},
 	}
 }
 

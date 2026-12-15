@@ -335,41 +335,51 @@ func TestFleetPlacementREST_ConsentErrors(t *testing.T) {
 	}
 }
 
-func TestFleetPlacementREST_ListActuations(t *testing.T) {
+// TestFleetPlacementREST_Actuations lists the tenant's actuation records,
+// all of them or one spec's, and refuses another tenant's and an unbound
+// ledger.
+func TestFleetPlacementREST_Actuations(t *testing.T) {
 	s, _ := setupFleetPlacementServer(t)
-	w := callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x", "alice", "", nil)
-	assert.Equal(t, http.StatusServiceUnavailable, w.Code, "an unbound ledger: %s", w.Body.String())
-
 	ledger, err := orchestration.NewActuationLedger(orchestration.NewMemoryTaskKV())
 	require.NoError(t, err)
+	unbound := callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x", "alice", "", nil)
+	assert.Equal(t, http.StatusServiceUnavailable, unbound.Code, unbound.Body.String())
+
 	binder, ok := s.service.(*mockQuicBaaSWithFleetPlacement).fleetPlacement.(service.FleetPlacementActuationBinder)
 	require.True(t, ok)
 	binder.BindFleetPlacementActuations(ledger)
-	ctx := orchestration.ContextWithTenant(context.Background(), "acme")
-	for _, outcome := range []orchestration.ActuationOutcome{orchestration.ActuationFailed, orchestration.ActuationMoved} {
-		_, err := ledger.Record(ctx, &orchestration.ActuationRecord{
-			TenantID: "acme", SpecName: "builds", SpecGeneration: 1, Role: "ci",
-			Disposition: orchestration.PlacementAutomatic, WorkID: "w1",
-			SourceHost: "h9", DestinationHost: "h1", Outcome: outcome,
+
+	w := callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x", "alice", "", nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.JSONEq(t, `{"actuations":[],"count":0}`, w.Body.String())
+
+	for _, m := range []struct{ tenant, spec, work string }{
+		{"acme", "reviews", "s1"}, {"acme", "builds", "s2"}, {"globex", "reviews", "s9"},
+	} {
+		_, _, err := ledger.Record(orchestration.ContextWithTenant(context.Background(), m.tenant), orchestration.ActuationRecord{
+			TenantID: m.tenant, SpecName: m.spec, SpecGeneration: 1, Role: "review", WorkID: m.work,
+			FromHost: "h2", ToHost: "h1", FindingKind: orchestration.DriftHostNotAdmitted,
+			Outcome: orchestration.ActuationRelocated,
 		})
 		require.NoError(t, err)
 	}
 
-	w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x?work_id=w1&outcome=moved", "alice", "", nil)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var listed ListFleetPlacementActuationsRESTResponse
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &listed))
-	require.Equal(t, 1, listed.Count)
-	assert.Equal(t, orchestration.ActuationMoved, listed.Actuations[0].Outcome)
-	assert.Equal(t, "h1", listed.Actuations[0].DestinationHost)
-
-	w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x", "alice", "", nil)
+	w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x?tenant_id=acme", "alice", "", nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &listed))
 	assert.Equal(t, 2, listed.Count)
+	for _, rec := range listed.Actuations {
+		assert.Equal(t, "acme", rec.TenantID)
+	}
 
-	w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x?outcome=teleported", "alice", "", nil)
-	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x?spec=reviews", "alice", "", nil)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &listed))
+	require.Equal(t, 1, listed.Count)
+	assert.Equal(t, "s1", listed.Actuations[0].WorkID)
+	assert.Equal(t, orchestration.ActuationRelocated, listed.Actuations[0].Outcome)
+
 	w = callFleetPlacementConsent(t, s.HandleListFleetPlacementActuations, http.MethodGet, "/x?tenant_id=globex", "alice", "", nil)
 	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 }

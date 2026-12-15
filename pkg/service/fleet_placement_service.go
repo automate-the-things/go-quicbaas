@@ -51,10 +51,11 @@ type FleetPlacementService interface {
 	// AnswerConsent grants or refuses one pending consent request. The
 	// answer's By is the authenticated principal, whatever the caller passed.
 	AnswerConsent(ctx context.Context, tenantID, requestID string, answer orchestration.ConsentAnswer) (*orchestration.PlacementConsentRequest, error)
-	// ListActuations returns the tenant's actuation records that match
-	// filter (all of them when filter is nil), ordered by when they were
-	// recorded. It never returns a nil slice.
-	ListActuations(ctx context.Context, tenantID string, filter *orchestration.ActuationFilter) ([]*orchestration.ActuationRecord, error)
+	// ListActuations returns the tenant's actuation records, one per move
+	// the actuator ordered and its outcome, ordered by id: those of spec
+	// when spec is non-empty, all of them otherwise. It never returns a nil
+	// slice.
+	ListActuations(ctx context.Context, tenantID, spec string) ([]*orchestration.ActuationRecord, error)
 }
 
 // FleetPlacementProvider is implemented by a QuicBaaS that serves fleet
@@ -87,12 +88,13 @@ type FleetPlacementConsentBinder interface {
 	BindFleetPlacementConsent(ledger orchestration.ConsentLedger)
 }
 
-// ErrFleetPlacementActuationsUnbound is returned by ListActuations on a fleet
-// placement service the server has not bound to an actuation ledger yet.
+// ErrFleetPlacementActuationsUnbound is returned by ListActuations of a fleet
+// placement service the server has not bound to an actuation ledger yet. The
+// spec and consent verbs do not depend on it.
 var ErrFleetPlacementActuationsUnbound = stderrors.New("fleet placement: not bound to an actuation ledger")
 
 // FleetPlacementActuationBinder binds a fleet placement service to the ledger
-// the placement actuator records its moves in.
+// of the actuator's records.
 type FleetPlacementActuationBinder interface {
 	BindFleetPlacementActuations(ledger orchestration.ActuationLedger)
 }
@@ -282,30 +284,43 @@ func (s *fleetPlacementService) BindFleetPlacementActuations(ledger orchestratio
 	s.actuations = ledger
 }
 
-// ListActuations implements FleetPlacementService.
-func (s *fleetPlacementService) ListActuations(ctx context.Context, tenantID string, filter *orchestration.ActuationFilter) ([]*orchestration.ActuationRecord, error) {
-	const op = "ListActuations"
-	tenantID, err := tenantctx.Target(ctx, "fleet_placement."+op, tenantID)
+// beginActuations resolves the tenant and the bound actuation ledger for one
+// verb, binding the tenant to the context as begin does.
+func (s *fleetPlacementService) beginActuations(ctx context.Context, op, requested string) (context.Context, string, orchestration.ActuationLedger, error) {
+	tenantID, err := tenantctx.Target(ctx, "fleet_placement."+op, requested)
 	if err != nil {
-		return nil, err
+		return ctx, "", nil, err
 	}
 	s.mu.RLock()
 	ledger := s.actuations
 	s.mu.RUnlock()
 	if ledger == nil {
-		return nil, &errors.QBError{Code: errors.ErrUnavailable, Op: "FleetPlacementService." + op, Err: ErrFleetPlacementActuationsUnbound}
+		return ctx, "", nil, &errors.QBError{Code: errors.ErrUnavailable, Op: "FleetPlacementService." + op, Err: ErrFleetPlacementActuationsUnbound}
 	}
 	if orchestration.TenantFromContext(ctx) == "" {
 		ctx = orchestration.ContextWithTenant(ctx, tenantID)
 	}
-	records, err := ledger.List(ctx, tenantID, filter)
+	return ctx, tenantID, ledger, nil
+}
+
+// ListActuations implements FleetPlacementService.
+func (s *fleetPlacementService) ListActuations(ctx context.Context, tenantID, spec string) ([]*orchestration.ActuationRecord, error) {
+	const op = "ListActuations"
+	ctx, tenantID, ledger, err := s.beginActuations(ctx, op, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	records, err := ledger.List(ctx, tenantID)
 	if err != nil {
 		return nil, classifyFleetPlacementError(op, err)
 	}
-	if records == nil {
-		records = []*orchestration.ActuationRecord{}
+	out := make([]*orchestration.ActuationRecord, 0, len(records))
+	for _, rec := range records {
+		if spec == "" || rec.SpecName == spec {
+			out = append(out, rec)
+		}
 	}
-	return records, nil
+	return out, nil
 }
 
 // fleetPlacementErrorCode maps the orchestration placement failures to the
@@ -336,7 +351,11 @@ var fleetPlacementErrorCode = []struct {
 	{func(err error) bool { var e *orchestration.ConsentStaleError; return stderrors.As(err, &e) }, errors.ErrConflict},
 	// An incoherent request grants nothing and cannot be answered.
 	{func(err error) bool { var e *orchestration.ConsentIncoherentError; return stderrors.As(err, &e) }, errors.ErrPreconditionFailed},
-	{func(err error) bool { var e *orchestration.ActuationInvalidError; return stderrors.As(err, &e) }, errors.ErrInvalidInput},
+	{func(err error) bool { return stderrors.Is(err, orchestration.ErrActuationNotFound) }, errors.ErrNotFound},
+	// The actuator writes every record, so an invalid or incoherent one is
+	// the server's fault, never the caller's.
+	{func(err error) bool { return stderrors.Is(err, orchestration.ErrActuationIncoherent) }, errors.ErrInternal},
+	{func(err error) bool { return stderrors.Is(err, orchestration.ErrActuationInvalid) }, errors.ErrInternal},
 }
 
 // classifyFleetPlacementError wraps a store or reporter failure in a QBError
@@ -360,5 +379,6 @@ func classifyFleetPlacementError(op string, err error) error {
 var (
 	_ FleetPlacementService         = (*fleetPlacementService)(nil)
 	_ FleetPlacementBinder          = (*fleetPlacementService)(nil)
+	_ FleetPlacementConsentBinder   = (*fleetPlacementService)(nil)
 	_ FleetPlacementActuationBinder = (*fleetPlacementService)(nil)
 )

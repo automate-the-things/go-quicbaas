@@ -199,14 +199,11 @@ type ForgeCapabilities struct {
 	// requests and verify them together on its own — GitHub's merge queue,
 	// GitLab's merge trains (a paid tier).
 	//
-	// NOTHING READS IT YET, and that is deliberate rather than unfinished.
-	// Every project is trained by quicbaas's own merge train
-	// (merge_train.go), which needs nothing a forge does not already offer
-	// — branches, pull requests, check runs, commit statuses and a merge
-	// call — and so behaves identically on every platform. The flag exists
-	// so a later change can hand a project's queue to the platform where one
-	// exists without first having to discover which platforms have one.
-	// Gitea has none.
+	// NOTHING READS IT YET. quicbaas's own merge train is retired
+	// (SF-TR-01): an epic's verified lanes land on the epic's one pull
+	// request, and arming the platform's queue on that pull request is
+	// #2364's. The flag exists so that step need not first discover which
+	// platforms have a queue. Gitea has none.
 	NativeMergeQueue bool `json:"native_merge_queue"`
 }
 
@@ -962,8 +959,16 @@ type ForgeFactory func(cfg ForgeConfig, creds ForgeCredentials, transport ForgeT
 // This mirrors the GitCredentials factoring on the git side: same problem,
 // forge half.
 type ForgeCredentials struct {
-	// Token authenticates workflow calls. Required.
+	// Token authenticates workflow calls. Required unless TokenFunc is set.
 	Token string
+
+	// TokenFunc, when set, is asked for the token on EVERY API request and
+	// Token is ignored. It is how an adapter built on a token that expires
+	// (the node's forge token command) stays usable past that expiry: a
+	// caller holding the adapter across a long wait, such as a review
+	// polling a pull request, sends the current token rather than the one
+	// the adapter was built with.
+	TokenFunc ForgeTokenFunc
 
 	// Custody is the password-equivalent used to mint and revoke tokens.
 	//

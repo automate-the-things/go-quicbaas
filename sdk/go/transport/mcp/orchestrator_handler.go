@@ -99,8 +99,8 @@ var orchestratorMethodTools = map[string]string{
 	"WithdrawFleetPlacementSpec":   "quicbaas_fleet_placement_withdraw",
 	"GetFleetPlacementDrift":       "quicbaas_fleet_placement_drift",
 	"ListFleetPlacementConsents":   "quicbaas_fleet_placement_consent_list",
-	"ListFleetPlacementActuations": "quicbaas_fleet_placement_actuation_list",
 	"AnswerFleetPlacementConsent":  "quicbaas_fleet_placement_consent_answer",
+	"ListFleetPlacementActuations": "quicbaas_fleet_placement_actuation_list",
 
 	// The heartbeat tool is named after the fleet, not the RPC.
 	"FleetNodeHeartbeat": "quicbaas_fleet_heartbeat",
@@ -150,8 +150,8 @@ var orchestratorMCPTransforms = map[string]orchestratorMCPTransform{
 	"WithdrawFleetPlacementSpec":   decodeMCPPlacement[orchestrator.WithdrawFleetPlacementSpecResponse],
 	"GetFleetPlacementDrift":       decodeMCPPlacement[orchestrator.FleetPlacementDrift],
 	"ListFleetPlacementConsents":   decodeMCPPlacement[orchestrator.ListFleetPlacementConsentsResponse],
-	"ListFleetPlacementActuations": decodeMCPPlacement[orchestrator.ListFleetPlacementActuationsResponse],
 	"AnswerFleetPlacementConsent":  decodeMCPPlacement[orchestrator.FleetPlacementConsentRequest],
+	"ListFleetPlacementActuations": decodeMCPPlacement[orchestrator.ListFleetPlacementActuationsResponse],
 
 	"FleetNodeHeartbeat": decodeMCPFleetNodeHeartbeat,
 	"GetFleetNode":       decodeMCPGetFleetNode,

@@ -196,9 +196,7 @@ func handleOrchestratorListFleetPlacementActuations(ctx context.Context, svc ser
 	if err != nil {
 		return nil, err
 	}
-	records, err := fp.ListActuations(ctx, r.TenantID, &orchestration.ActuationFilter{
-		SpecName: r.SpecName, WorkID: r.WorkID, Outcome: orchestration.ActuationOutcome(r.Outcome),
-	})
+	records, err := fp.ListActuations(ctx, r.TenantID, r.Spec)
 	if err != nil {
 		return nil, err
 	}

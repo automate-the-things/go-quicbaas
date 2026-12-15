@@ -146,7 +146,7 @@ func handleOrchestratorListFleetPlacementActuations(ctx context.Context, conn *g
 		return nil, errors.NewInvalidInput(op, "invalid request type")
 	}
 	resp, err := pb.NewOrchestratorServiceClient(conn).ListFleetPlacementActuations(ctx,
-		&pb.ListFleetPlacementActuationsRequest{TenantId: r.TenantID, SpecName: r.SpecName, WorkId: r.WorkID, Outcome: r.Outcome})
+		&pb.ListFleetPlacementActuationsRequest{TenantId: r.TenantID, Spec: r.Spec})
 	if err != nil {
 		return nil, convertGRPCError(err, op)
 	}
@@ -160,24 +160,27 @@ func handleOrchestratorListFleetPlacementActuations(ctx context.Context, conn *g
 	return out, nil
 }
 
-// fleetPlacementActuationFromProto maps the wire record onto the SDK's.
-func fleetPlacementActuationFromProto(a *pb.FleetPlacementActuation) *orchestrator.FleetPlacementActuation {
-	out := &orchestrator.FleetPlacementActuation{
-		ID:               a.GetId(),
-		TenantID:         a.GetTenantId(),
-		SpecName:         a.GetSpecName(),
-		SpecGeneration:   a.GetSpecGeneration(),
-		Role:             a.GetRole(),
-		Disposition:      a.GetDisposition(),
-		WorkID:           a.GetWorkId(),
-		SourceHost:       a.GetSourceHost(),
-		DestinationHost:  a.GetDestinationHost(),
-		Outcome:          a.GetOutcome(),
-		ConsentRequestID: a.GetConsentRequestId(),
-		Detail:           a.GetDetail(),
+// fleetPlacementActuationFromProto maps an actuation message to the SDK's
+// record; an unset time stays zero.
+func fleetPlacementActuationFromProto(in *pb.FleetPlacementActuation) *orchestrator.FleetPlacementActuation {
+	if in == nil {
+		return nil
 	}
-	if a.GetRecordedAt() != nil {
-		out.RecordedAt = a.GetRecordedAt().AsTime()
+	out := &orchestrator.FleetPlacementActuation{
+		ID:             in.GetId(),
+		TenantID:       in.GetTenantId(),
+		SpecName:       in.GetSpecName(),
+		SpecGeneration: in.GetSpecGeneration(),
+		Role:           in.GetRole(),
+		WorkID:         in.GetWorkId(),
+		FromHost:       in.GetFromHost(),
+		ToHost:         in.GetToHost(),
+		FindingKind:    in.GetFindingKind(),
+		Outcome:        in.GetOutcome(),
+		Detail:         in.GetDetail(),
+	}
+	if in.GetOrderedAt() != nil {
+		out.OrderedAt = in.GetOrderedAt().AsTime()
 	}
 	return out
 }

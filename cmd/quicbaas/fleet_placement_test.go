@@ -34,12 +34,27 @@ type fakePlacementClient struct {
 	tenant    string
 	closed    bool
 	withdrawn bool
-	moves     *orchestratorSDK.ListFleetPlacementActuationsRequest
+
+	consentListed   *orchestratorSDK.ListFleetPlacementConsentsRequest
+	consentAnswered *orchestratorSDK.AnswerFleetPlacementConsentRequest
+	consentCalls    int
+
+	actuationsListed *orchestratorSDK.ListFleetPlacementActuationsRequest
 }
 
 func (f *fakePlacementClient) ListFleetPlacementActuations(_ context.Context, req *orchestratorSDK.ListFleetPlacementActuationsRequest) (*orchestratorSDK.ListFleetPlacementActuationsResponse, error) {
-	f.moves = req
-	return &orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: []*orchestratorSDK.FleetPlacementActuation{}}, nil
+	f.actuationsListed = req
+	return &orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: []*orchestratorSDK.FleetPlacementActuation{{ID: "a1", Outcome: "relocated"}}, Count: 1}, nil
+}
+
+func (f *fakePlacementClient) ListFleetPlacementConsents(_ context.Context, req *orchestratorSDK.ListFleetPlacementConsentsRequest) (*orchestratorSDK.ListFleetPlacementConsentsResponse, error) {
+	f.consentListed, f.consentCalls = req, f.consentCalls+1
+	return &orchestratorSDK.ListFleetPlacementConsentsResponse{Requests: []*orchestratorSDK.FleetPlacementConsentRequest{{ID: "c1", State: "pending"}}, Count: 1}, nil
+}
+
+func (f *fakePlacementClient) AnswerFleetPlacementConsent(_ context.Context, req *orchestratorSDK.AnswerFleetPlacementConsentRequest) (*orchestratorSDK.FleetPlacementConsentRequest, error) {
+	f.consentAnswered, f.consentCalls = req, f.consentCalls+1
+	return &orchestratorSDK.FleetPlacementConsentRequest{ID: req.ID, TenantID: req.TenantID, State: req.State, Reason: req.Reason}, nil
 }
 
 func (f *fakePlacementClient) Close() error { f.closed = true; return nil }
@@ -87,7 +102,7 @@ func runPlacement(t *testing.T, args ...string) error {
 	t.Helper()
 	placementRole, placementHosts, placementHostCount, placementCapabilities = "", nil, 0, nil
 	placementActuate, placementGeneration, placementFile = false, 0, ""
-	actuationSpec, actuationWork, actuationOutcome = "", "", ""
+	placementConsentState, placementConsentGrant, placementConsentRefuse, placementConsentReason = "", false, false, ""
 	cmd := newFleetPlacementCommand()
 	cmd.SetArgs(args)
 	cmd.SetOut(&bytes.Buffer{})
@@ -125,12 +140,6 @@ func TestFleetPlacementCommands(t *testing.T) {
 	}
 	if err := runPlacement(t, "get"); err == nil {
 		t.Fatal("get with no name: want a usage error")
-	}
-	if err := runPlacement(t, "actuations", "--spec", "agents", "--work", "s1", "--outcome", "failed"); err != nil {
-		t.Fatalf("actuations: %v", err)
-	}
-	if m := fake.moves; m.TenantID != "acme" || m.SpecName != "agents" || m.WorkID != "s1" || m.Outcome != "failed" {
-		t.Fatalf("actuations asked for %+v", m)
 	}
 }
 
@@ -217,6 +226,98 @@ func TestFleetPlacementClientWithoutVerbs(t *testing.T) {
 
 type closeOnlyClient struct{ OrchestratorClient }
 
+// specOnlyPlacementClient has the five spec verbs and not the consent verbs.
+type specOnlyPlacementClient struct {
+	OrchestratorClient
+	fleetPlacementClient
+}
+
+func TestFleetPlacementConsentCommands(t *testing.T) {
+	fake := &fakePlacementClient{}
+	withFakePlacement(t, fake)
+
+	if err := runPlacement(t, "consent", "list"); err != nil {
+		t.Fatalf("consent list: %v", err)
+	}
+	if got := fake.consentListed; got == nil || got.TenantID != "acme" || got.State != "" {
+		t.Fatalf("consent list sent %+v", got)
+	}
+	if err := runPlacement(t, "consent", "list", "--state", "pending"); err != nil {
+		t.Fatalf("consent list --state: %v", err)
+	}
+	if got := fake.consentListed; got.TenantID != "acme" || got.State != "pending" {
+		t.Fatalf("consent list --state pending sent %+v", got)
+	}
+
+	if err := runPlacement(t, "consent", "answer", "c1", "--grant", "--reason", "r"); err != nil {
+		t.Fatalf("consent answer --grant: %v", err)
+	}
+	if got := fake.consentAnswered; got == nil || got.TenantID != "acme" || got.ID != "c1" || got.State != "granted" || got.Reason != "r" {
+		t.Fatalf("consent answer --grant sent %+v", got)
+	}
+	if err := runPlacement(t, "consent", "answer", "c2", "--refuse"); err != nil {
+		t.Fatalf("consent answer --refuse: %v", err)
+	}
+	if got := fake.consentAnswered; got.ID != "c2" || got.State != "refused" || got.Reason != "" {
+		t.Fatalf("consent answer --refuse sent %+v", got)
+	}
+
+	calls := fake.consentCalls
+	for _, args := range [][]string{
+		{"consent", "answer", "c3", "--grant", "--refuse"},
+		{"consent", "answer", "c3"},
+		{"consent", "answer", "--grant"},
+	} {
+		if err := runPlacement(t, args...); err == nil {
+			t.Fatalf("%v: want a usage error", args)
+		}
+	}
+	if fake.consentCalls != calls {
+		t.Fatalf("a refused answer reached the client (%d calls, want %d)", fake.consentCalls, calls)
+	}
+
+	withFakePlacement(t, &specOnlyPlacementClient{OrchestratorClient: fake, fleetPlacementClient: fake})
+	for _, args := range [][]string{{"consent", "list"}, {"consent", "answer", "c1", "--grant"}} {
+		err := runPlacement(t, args...)
+		if err == nil || !strings.Contains(err.Error(), "consent") {
+			t.Fatalf("%v on a client without the consent verbs: %v, want a configuration error", args, err)
+		}
+	}
+	if fake.consentCalls != calls {
+		t.Fatal("a client without the consent verbs was called")
+	}
+}
+
+func TestFleetPlacementActuationsCommand(t *testing.T) {
+	fake := &fakePlacementClient{}
+	withFakePlacement(t, fake)
+
+	if err := runPlacement(t, "actuations"); err != nil {
+		t.Fatalf("actuations: %v", err)
+	}
+	if got := fake.actuationsListed; got == nil || got.TenantID != "acme" || got.Spec != "" {
+		t.Fatalf("actuations sent %+v", got)
+	}
+	if err := runPlacement(t, "actuations", "agents"); err != nil {
+		t.Fatalf("actuations agents: %v", err)
+	}
+	if got := fake.actuationsListed; got.TenantID != "acme" || got.Spec != "agents" {
+		t.Fatalf("actuations agents sent %+v", got)
+	}
+	if err := runPlacement(t, "actuations", "a", "b"); err == nil {
+		t.Fatal("actuations with two specs: want a usage error")
+	}
+
+	fake.actuationsListed = nil
+	withFakePlacement(t, &specOnlyPlacementClient{OrchestratorClient: fake, fleetPlacementClient: fake})
+	if err := runPlacement(t, "actuations"); err == nil || !strings.Contains(err.Error(), "actuation") {
+		t.Fatalf("actuations on a client without the verb: %v, want a configuration error", err)
+	}
+	if fake.actuationsListed != nil {
+		t.Fatal("a client without the actuation verb was called")
+	}
+}
+
 func (closeOnlyClient) Close() error { return nil }
 
 func TestFormatFleetPlacementTable(t *testing.T) {
@@ -231,10 +332,16 @@ func TestFormatFleetPlacementTable(t *testing.T) {
 			Findings: []orchestratorSDK.FleetPlacementFinding{{Kind: "host_not_admitted", Host: "h2", WorkID: "s1",
 				Remedy: orchestratorSDK.FleetPlacementRemedy{Action: "move", Destinations: []string{"h1"}}}}},
 			[]string{"Observed work:", "host_not_admitted", "s1", "move"}},
-		{&orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: []*orchestratorSDK.FleetPlacementActuation{{
-			SpecName: "agents", WorkID: "s1", SourceHost: "h2", Outcome: "custody_unavailable",
-			RecordedAt: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)}}},
-			[]string{"OUTCOME", "2026-11-14T00:00:00Z", "h2", "custody_unavailable"}},
+		{&orchestratorSDK.ListFleetPlacementConsentsResponse{Requests: []*orchestratorSDK.FleetPlacementConsentRequest{{ID: "c1", State: "granted", By: "alice",
+			Move: orchestratorSDK.FleetPlacementConsentMove{SpecName: "agents", SpecGeneration: 4, Class: "agent", WorkID: "s1", SourceHost: "h2"}}}, Count: 1},
+			[]string{"ID", "STATE", "SOURCE HOST", "BY", "c1", "granted", "agents", "4", "agent", "s1", "h2", "alice"}},
+		{&orchestratorSDK.FleetPlacementConsentRequest{ID: "c2", State: "refused", By: "bob", Reason: "busy",
+			Move: orchestratorSDK.FleetPlacementConsentMove{SpecName: "ci", SpecGeneration: 2, Class: "ci", WorkID: "s9", SourceHost: "h3"}},
+			[]string{"c2", "refused", "ci", "s9", "h3", "bob", "busy"}},
+		{&orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: []*orchestratorSDK.FleetPlacementActuation{{ID: "a1", Outcome: "admission_refused",
+			SpecName: "agents", SpecGeneration: 4, Role: "agent", WorkID: "s1", FromHost: "h2", ToHost: "h1", Detail: "h1 is full",
+			OrderedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)}}, Count: 1},
+			[]string{"OUTCOME", "ORDERED", "a1", "admission_refused", "agents", "4", "s1", "h2", "h1", "2026-12-14T09:00:00Z", "h1 is full"}},
 	}
 	for _, tc := range cases {
 		var out bytes.Buffer

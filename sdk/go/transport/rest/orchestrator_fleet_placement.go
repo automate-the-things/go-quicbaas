@@ -131,13 +131,11 @@ func (h *orchestratorHandler) handleListFleetPlacementActuations(ctx context.Con
 	}
 	path := "/api/v1/fleet/placement-actuations"
 	query := neturl.Values{}
-	for key, value := range map[string]string{
-		"tenant_id": sdkReq.TenantID, "spec_name": sdkReq.SpecName,
-		"work_id": sdkReq.WorkID, "outcome": sdkReq.Outcome,
-	} {
-		if value != "" {
-			query.Set(key, value)
-		}
+	if sdkReq.TenantID != "" {
+		query.Set("tenant_id", sdkReq.TenantID)
+	}
+	if sdkReq.Spec != "" {
+		query.Set("spec", sdkReq.Spec)
 	}
 	if len(query) > 0 {
 		path += "?" + query.Encode()

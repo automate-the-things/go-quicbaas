@@ -1,6 +1,6 @@
 # OpenCode agent container, from the official install script.
 
-FROM alpine:3.21 AS installer
+FROM alpine:3.25 AS installer
 
 # Install dependencies for the install script and gopls build
 RUN apk add --no-cache \
@@ -18,7 +18,7 @@ RUN curl -fsSL https://opencode.ai/install | bash \
 # gopls installed separately if needed at runtime
 
 # Runtime stage - minimal Alpine
-FROM alpine:3.21
+FROM alpine:3.25
 
 # Install only runtime dependencies (includes Python 3 for Serena)
 RUN apk add --no-cache \

@@ -90,12 +90,10 @@ func (r *ToolRegistry) registerFleetPlacementTools() {
 	})
 	r.addTool(ToolDefinition{
 		Name:        "quicbaas_fleet_placement_actuation_list",
-		Description: "List the moves the placement actuator recorded for a tenant and what came of each (moved, failed, admission_refused, awaiting_consent, consent_refused, custody_unavailable).",
+		Description: "List a tenant's placement actuation records: one per move the actuator ordered and outcome (relocated, admission_refused, failed), optionally of one spec.",
 		InputSchema: map[string]interface{}{"type": "object", "properties": map[string]interface{}{
 			"tenant_id": map[string]interface{}{"type": "string", "description": "Tenant; empty is the caller's"},
-			"spec_name": map[string]interface{}{"type": "string", "description": "Only the moves of this placement spec"},
-			"work_id":   map[string]interface{}{"type": "string", "description": "Only the moves of this piece of work"},
-			"outcome":   map[string]interface{}{"type": "string", "description": "Only moves with this outcome; empty is every outcome"},
+			"spec":      map[string]interface{}{"type": "string", "description": "Spec name; empty is every spec"},
 		}},
 	})
 }
@@ -152,11 +150,7 @@ func (r *ToolRegistry) executeFleetPlacementTool(ctx context.Context, name strin
 			Reason: getString(args, "reason"),
 		})
 	case "quicbaas_fleet_placement_actuation_list":
-		records, err := svc.ListActuations(ctx, tenant, &orchestration.ActuationFilter{
-			SpecName: getString(args, "spec_name"),
-			WorkID:   getString(args, "work_id"),
-			Outcome:  orchestration.ActuationOutcome(getString(args, "outcome")),
-		})
+		records, err := svc.ListActuations(ctx, tenant, getString(args, "spec"))
 		if err != nil {
 			return nil, err
 		}

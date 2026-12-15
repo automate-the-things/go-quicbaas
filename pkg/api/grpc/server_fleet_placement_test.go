@@ -332,52 +332,82 @@ func TestFleetPlacementConsentProtoRoundTrip(t *testing.T) {
 	}
 }
 
-// Every field of an actuation record crosses gRPC, and a list is filtered
-// and refused the way the service refuses it.
-func TestFleetPlacementActuationsOverGRPC(t *testing.T) {
+// newFleetPlacementActuationGRPCServer is newFleetPlacementGRPCServer bound to
+// an actuation ledger holding acme's moves of reviews/s1 and builds/s2 and
+// globex's move of reviews/s9.
+func newFleetPlacementActuationGRPCServer(t *testing.T) *OrchestratorServer {
+	t.Helper()
 	srv := newFleetPlacementGRPCServer(t)
-	alice := fleetPlacementConsentGRPCSubject("alice")
-	if _, err := srv.ListFleetPlacementActuations(alice, &pb.ListFleetPlacementActuationsRequest{}); status.Code(err) != codes.Unavailable {
-		t.Fatalf("list on an unbound ledger = %v, want Unavailable", err)
-	}
-
 	ledger, err := orchestration.NewActuationLedger(orchestration.NewMemoryTaskKV())
 	if err != nil {
 		t.Fatalf("NewActuationLedger: %v", err)
+	}
+	for _, m := range []struct{ tenant, spec, work string }{
+		{"acme", "reviews", "s1"}, {"acme", "builds", "s2"}, {"globex", "reviews", "s9"},
+	} {
+		ctx := orchestration.ContextWithTenant(context.Background(), m.tenant)
+		if _, _, err := ledger.Record(ctx, orchestration.ActuationRecord{
+			TenantID: m.tenant, SpecName: m.spec, SpecGeneration: 3, Role: "review", WorkID: m.work,
+			FromHost: "h2", ToHost: "h1", FindingKind: orchestration.DriftHostNotAdmitted,
+			Outcome: orchestration.ActuationAdmissionRefused, Detail: "h1 is full",
+			OrderedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
+		}); err != nil {
+			t.Fatalf("Record(%v): %v", m, err)
+		}
 	}
 	svc, err := srv.fleetPlacementSvc()
 	if err != nil {
 		t.Fatalf("fleetPlacementSvc: %v", err)
 	}
 	svc.(service.FleetPlacementActuationBinder).BindFleetPlacementActuations(ledger)
-	stored, err := ledger.Record(orchestration.ContextWithTenant(context.Background(), "acme"), &orchestration.ActuationRecord{
-		TenantID: "acme", SpecName: "agents", SpecGeneration: 3, Role: "agent",
-		Disposition: orchestration.PlacementNeedsConsent, WorkID: "s1", SourceHost: "h2", DestinationHost: "h1",
-		Outcome: orchestration.ActuationAwaitingConsent, ConsentRequestID: "c1", Detail: "waiting",
-	})
-	if err != nil {
-		t.Fatalf("Record: %v", err)
-	}
+	return srv
+}
 
-	listed, err := srv.ListFleetPlacementActuations(alice, &pb.ListFleetPlacementActuationsRequest{WorkId: "s1", Outcome: "awaiting_consent"})
-	if err != nil || listed.GetCount() != 1 {
-		t.Fatalf("listed = %v, %v; want the one record", listed, err)
+// TestFleetPlacementActuationsOverGRPC lists the tenant's actuation records,
+// all of them or one spec's, and never another tenant's.
+func TestFleetPlacementActuationsOverGRPC(t *testing.T) {
+	srv := newFleetPlacementActuationGRPCServer(t)
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+
+	all, err := srv.ListFleetPlacementActuations(acme, &pb.ListFleetPlacementActuationsRequest{})
+	if err != nil {
+		t.Fatalf("ListFleetPlacementActuations: %v", err)
 	}
-	want := fleetPlacementActuationToProto(stored)
-	if got := listed.GetActuations()[0]; !proto.Equal(got, want) || got.GetRecordedAt() == nil || got.GetConsentRequestId() != "c1" {
-		t.Fatalf("record = %v, want %v", got, want)
+	if all.GetCount() != 2 || len(all.GetActuations()) != 2 {
+		t.Fatalf("all = %v, want acme's two records", all)
 	}
-	if n := reflect.TypeOf(orchestration.ActuationRecord{}).NumField(); n != 13 {
-		t.Fatalf("ActuationRecord has %d fields; map the new one in server_fleet_placement.go and this count", n)
+	for _, a := range all.GetActuations() {
+		if a.GetTenantId() != "acme" {
+			t.Fatalf("record %v is not acme's", a)
+		}
 	}
-	none, err := srv.ListFleetPlacementActuations(alice, &pb.ListFleetPlacementActuationsRequest{SpecName: "other"})
-	if err != nil || none.GetCount() != 0 || none.GetActuations() == nil && len(none.GetActuations()) != 0 {
-		t.Fatalf("other spec = %v, %v; want none", none, err)
+	reviews, err := srv.ListFleetPlacementActuations(acme, &pb.ListFleetPlacementActuationsRequest{TenantId: "acme", Spec: "reviews"})
+	if err != nil || reviews.GetCount() != 1 {
+		t.Fatalf("reviews = %v, %v; want one record", reviews, err)
 	}
-	if _, err := srv.ListFleetPlacementActuations(alice, &pb.ListFleetPlacementActuationsRequest{Outcome: "teleported"}); status.Code(err) != codes.InvalidArgument {
-		t.Fatalf("unknown outcome = %v, want InvalidArgument", err)
+	got := reviews.GetActuations()[0]
+	if got.GetId() == "" || got.GetSpecName() != "reviews" || got.GetSpecGeneration() != 3 ||
+		got.GetRole() != "review" || got.GetWorkId() != "s1" || got.GetFromHost() != "h2" ||
+		got.GetToHost() != "h1" || got.GetFindingKind() != string(orchestration.DriftHostNotAdmitted) ||
+		got.GetOutcome() != string(orchestration.ActuationAdmissionRefused) || got.GetDetail() != "h1 is full" ||
+		!got.GetOrderedAt().AsTime().Equal(time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)) {
+		t.Fatalf("reviews record = %v", got)
 	}
-	if _, err := srv.ListFleetPlacementActuations(alice, &pb.ListFleetPlacementActuationsRequest{TenantId: "other"}); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("another tenant = %v, want PermissionDenied", err)
+}
+
+// TestFleetPlacementActuationsOverGRPCRefuses: another tenant is
+// PERMISSION_DENIED and an unbound ledger UNAVAILABLE.
+func TestFleetPlacementActuationsOverGRPCRefuses(t *testing.T) {
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	_, err := newFleetPlacementActuationGRPCServer(t).ListFleetPlacementActuations(acme, &pb.ListFleetPlacementActuationsRequest{TenantId: "globex"})
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("cross-tenant list = %v, want PermissionDenied", err)
+	}
+	_, err = newFleetPlacementGRPCServer(t).ListFleetPlacementActuations(acme, &pb.ListFleetPlacementActuationsRequest{})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("unbound list = %v, want Unavailable", err)
+	}
+	if fleetPlacementActuationToProto(nil) != nil {
+		t.Fatal("a nil record maps to a non-nil message")
 	}
 }

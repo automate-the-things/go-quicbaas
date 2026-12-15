@@ -147,36 +147,32 @@ type ListFleetPlacementConsentsResponse struct {
 	Count    int                             `json:"count"`
 }
 
-// FleetPlacementActuation is the record of one placement move the
-// orchestrator carried out or tried to: where the work was, where it went,
-// and the outcome (moved, failed, admission_refused, awaiting_consent,
-// consent_refused or custody_unavailable).
+// FleetPlacementActuation is the actuator's record of one move it ordered.
+// Outcome is relocated, admission_refused or failed; Detail is the refusal
+// or the error, empty for a relocation.
 type FleetPlacementActuation struct {
-	ID               string    `json:"id"`
-	TenantID         string    `json:"tenant_id"`
-	SpecName         string    `json:"spec_name"`
-	SpecGeneration   uint64    `json:"spec_generation"`
-	Role             string    `json:"role"`
-	Disposition      string    `json:"disposition"`
-	WorkID           string    `json:"work_id"`
-	SourceHost       string    `json:"source_host"`
-	DestinationHost  string    `json:"destination_host,omitempty"`
-	Outcome          string    `json:"outcome"`
-	ConsentRequestID string    `json:"consent_request_id,omitempty"`
-	Detail           string    `json:"detail,omitempty"`
-	RecordedAt       time.Time `json:"recorded_at"`
+	ID             string    `json:"id"`
+	TenantID       string    `json:"tenant_id"`
+	SpecName       string    `json:"spec_name"`
+	SpecGeneration uint64    `json:"spec_generation"`
+	Role           string    `json:"role"`
+	WorkID         string    `json:"work_id"`
+	FromHost       string    `json:"from_host"`
+	ToHost         string    `json:"to_host"`
+	FindingKind    string    `json:"finding_kind"`
+	Outcome        string    `json:"outcome"`
+	Detail         string    `json:"detail,omitempty"`
+	OrderedAt      time.Time `json:"ordered_at"`
 }
 
-// ListFleetPlacementActuationsRequest lists a tenant's placement moves,
-// optionally only those of one spec, one piece of work or one outcome.
+// ListFleetPlacementActuationsRequest lists a tenant's actuation records,
+// optionally only one spec's.
 type ListFleetPlacementActuationsRequest struct {
 	TenantID string `json:"tenant_id,omitempty"`
-	SpecName string `json:"spec_name,omitempty"`
-	WorkID   string `json:"work_id,omitempty"`
-	Outcome  string `json:"outcome,omitempty"`
+	Spec     string `json:"spec,omitempty"`
 }
 
-// ListFleetPlacementActuationsResponse holds a tenant's placement moves.
+// ListFleetPlacementActuationsResponse holds a tenant's actuation records.
 type ListFleetPlacementActuationsResponse struct {
 	Actuations []*FleetPlacementActuation `json:"actuations"`
 	Count      int                        `json:"count"`
@@ -247,8 +243,7 @@ func (c *client) ListFleetPlacementConsents(ctx context.Context, req *ListFleetP
 	return fleetPlacementCall[ListFleetPlacementConsentsResponse](ctx, c, "ListFleetPlacementConsents", req)
 }
 
-// ListFleetPlacementActuations lists a tenant's placement moves and their
-// outcomes.
+// ListFleetPlacementActuations lists a tenant's actuation records.
 func (c *client) ListFleetPlacementActuations(ctx context.Context, req *ListFleetPlacementActuationsRequest) (*ListFleetPlacementActuationsResponse, error) {
 	if req == nil {
 		req = &ListFleetPlacementActuationsRequest{}

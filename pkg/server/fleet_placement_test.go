@@ -17,7 +17,6 @@ import (
 	"context"
 	stderrors "errors"
 	"testing"
-	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -102,6 +101,47 @@ func TestBindFleetPlacement(t *testing.T) {
 	}
 	if consents == nil || len(consents) != 0 {
 		t.Fatalf("consents = %#v, want an empty list", consents)
+	}
+}
+
+// The server binds the actuation ledger over the same KV the actuator
+// writes, so a record the actuator stores is listed through the facade.
+func TestBindFleetPlacement_BindsActuationLedger(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	acme := tenantctx.WithTenant(ctx, "acme")
+	facade := fleetPlacementFacade{service.NewFleetPlacementService(nil, nil)}
+	if _, err := facade.FleetPlacement().ListActuations(acme, "", ""); !stderrors.Is(err, service.ErrFleetPlacementActuationsUnbound) {
+		t.Fatalf("actuation list before bind = %v, want ErrFleetPlacementActuationsUnbound", err)
+	}
+
+	kv := orchestration.NewMemoryTaskKV()
+	if err := bindFleetPlacement(facade, kv, orchestration.NewInMemoryFleetRegistry(), orchestration.NewInMemoryAgentStore()); err != nil {
+		t.Fatalf("bindFleetPlacement: %v", err)
+	}
+	empty, err := facade.FleetPlacement().ListActuations(acme, "", "")
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("actuation list after bind = %#v, %v; want an empty, non-nil slice", empty, err)
+	}
+
+	ledger, err := orchestration.NewActuationLedger(kv)
+	if err != nil {
+		t.Fatalf("NewActuationLedger: %v", err)
+	}
+	rec, stored, err := ledger.Record(orchestration.ContextWithTenant(ctx, "acme"), orchestration.ActuationRecord{
+		TenantID: "acme", SpecName: "agents", SpecGeneration: 1, Role: "agent", WorkID: "s2",
+		FromHost: "h9", ToHost: "h1", FindingKind: orchestration.DriftHostNotAdmitted,
+		Outcome: orchestration.ActuationRelocated,
+	})
+	if err != nil || !stored {
+		t.Fatalf("Record = %v, %v", stored, err)
+	}
+	listed, err := facade.FleetPlacement().ListActuations(acme, "", "agents")
+	if err != nil {
+		t.Fatalf("ListActuations after bind: %v", err)
+	}
+	if len(listed) != 1 || listed[0].ID != rec.ID || listed[0].Outcome != orchestration.ActuationRelocated {
+		t.Fatalf("listed = %+v, want the one record %s", listed, rec.ID)
 	}
 }
 
@@ -225,92 +265,4 @@ func TestBindFleetPlacement_RefusesUnobservedRoleAndHostlessRemoteWork(t *testin
 			t.Fatalf("report = %+v, want only the hosted session observed and no findings", report)
 		}
 	})
-}
-
-type placementTenants []string
-
-func (p placementTenants) ListTenantIDs(context.Context) ([]string, error) { return p, nil }
-
-type refusingSpawnCloser struct{ spawns, closes int }
-
-func (r *refusingSpawnCloser) SpawnSession(context.Context, *orchestration.SpawnSessionRequest) (*orchestration.SpawnSessionResponse, error) {
-	r.spawns++
-	return nil, stderrors.New("no spawn expected")
-}
-
-func (r *refusingSpawnCloser) CloseSession(context.Context, *orchestration.CloseSessionRequest) (*orchestration.CloseSessionResponse, error) {
-	r.closes++
-	return nil, stderrors.New("no close expected")
-}
-
-// The server's sweep reads every tenant's actuated specs and records what it
-// did. Agent work is consent-gated and its custody cannot move yet, so the
-// drifted session is recorded custody_unavailable and left where it is.
-func TestFleetPlacementSweep_RecordsAgentWorkCustodyUnavailable(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	if _, err := newPlacementSweep(orchestration.NewMemoryTaskKV(), orchestration.NewInMemoryFleetRegistry(),
-		orchestration.NewInMemoryAgentStore(), &refusingSpawnCloser{}, 0, nil); !stderrors.Is(err, orchestration.ErrPlacementReconcilerIncomplete) {
-		t.Fatalf("sweep without tenants = %v, want ErrPlacementReconcilerIncomplete", err)
-	}
-
-	registry := orchestration.NewInMemoryFleetRegistry()
-	if err := registry.RegisterFleetNode(ctx, &orchestration.FleetNode{
-		ID: "n1", TenantID: "acme", Name: "n1", Host: "h1", NodeType: "worker", Status: orchestration.FleetNodeStatusRunning,
-	}); err != nil {
-		t.Fatalf("RegisterFleetNode: %v", err)
-	}
-	sessions := orchestration.NewInMemoryAgentStore()
-	if err := sessions.PutSession(ctx, &orchestration.SessionRecord{
-		SessionID: "s2", TenantID: "acme", Backend: "bot", HostAffinity: "h9", Status: orchestration.SessionStateActive,
-	}); err != nil {
-		t.Fatalf("PutSession: %v", err)
-	}
-	kv := orchestration.NewMemoryTaskKV()
-	svc := service.NewFleetPlacementService(nil, nil)
-	if err := bindFleetPlacement(fleetPlacementFacade{svc}, kv, registry, sessions); err != nil {
-		t.Fatalf("bindFleetPlacement: %v", err)
-	}
-	acme := tenantctx.WithTenant(ctx, "acme")
-	if _, err := svc.DeclarePlacementSpec(acme, "", &orchestration.PlacementSpec{Name: "agents", Role: "agent", Hosts: []string{"h1"}, Actuate: true}); err != nil {
-		t.Fatalf("DeclarePlacementSpec: %v", err)
-	}
-
-	agents := &refusingSpawnCloser{}
-	reconciler, err := newPlacementSweep(kv, registry, sessions, agents, 0, placementTenants{"acme"})
-	if err != nil {
-		t.Fatalf("newPlacementSweep: %v", err)
-	}
-	records, err := reconciler.Sweep(ctx)
-	if err != nil {
-		t.Fatalf("Sweep: %v", err)
-	}
-	if len(records) != 1 || records[0].WorkID != "s2" || records[0].Outcome != orchestration.ActuationCustodyUnavailable {
-		t.Fatalf("records = %+v, want s2 recorded custody_unavailable", records)
-	}
-	if agents.spawns != 0 || agents.closes != 0 {
-		t.Fatalf("spawns=%d closes=%d, want the session left where it is", agents.spawns, agents.closes)
-	}
-	// The bound service lists what the sweep recorded.
-	listed, err := svc.ListActuations(acme, "", nil)
-	if err != nil || len(listed) != 1 || listed[0].ID != records[0].ID {
-		t.Fatalf("listed = %+v, %v; want the sweep's one record", listed, err)
-	}
-}
-
-// The sweep stops with the server and a stopped sweep stops again quietly.
-func TestFleetPlacementSweep_StartsAndStops(t *testing.T) {
-	t.Parallel()
-	reconciler, err := newPlacementSweep(orchestration.NewMemoryTaskKV(), orchestration.NewInMemoryFleetRegistry(),
-		orchestration.NewInMemoryAgentStore(), &refusingSpawnCloser{}, 0, placementTenants{})
-	if err != nil {
-		t.Fatalf("newPlacementSweep: %v", err)
-	}
-	srv := &Server{logger: buildTestLogger(t)}
-	srv.startPlacementSweep(reconciler, time.Millisecond)
-	srv.stopOrchestrationSweeps()
-	if srv.placementSweep != nil {
-		t.Fatal("placement sweep still set after stop")
-	}
-	srv.stopPlacementSweep()
 }

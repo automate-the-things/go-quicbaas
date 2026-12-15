@@ -239,8 +239,8 @@ type OrchestratorServiceClient interface {
 	// request as the authenticated subject. An answered request is
 	// ALREADY_EXISTS: an answer is final.
 	AnswerFleetPlacementConsent(ctx context.Context, in *AnswerFleetPlacementConsentRequest, opts ...grpc.CallOption) (*FleetPlacementConsentRequest, error)
-	// ListFleetPlacementActuations lists the moves the placement actuator
-	// recorded for the tenant, filtered by spec, work and outcome.
+	// ListFleetPlacementActuations lists the tenant's actuation records: one
+	// per move the actuator ordered and outcome, failures included.
 	ListFleetPlacementActuations(ctx context.Context, in *ListFleetPlacementActuationsRequest, opts ...grpc.CallOption) (*ListFleetPlacementActuationsResponse, error)
 }
 
@@ -998,8 +998,8 @@ type OrchestratorServiceServer interface {
 	// request as the authenticated subject. An answered request is
 	// ALREADY_EXISTS: an answer is final.
 	AnswerFleetPlacementConsent(context.Context, *AnswerFleetPlacementConsentRequest) (*FleetPlacementConsentRequest, error)
-	// ListFleetPlacementActuations lists the moves the placement actuator
-	// recorded for the tenant, filtered by spec, work and outcome.
+	// ListFleetPlacementActuations lists the tenant's actuation records: one
+	// per move the actuator ordered and outcome, failures included.
 	ListFleetPlacementActuations(context.Context, *ListFleetPlacementActuationsRequest) (*ListFleetPlacementActuationsResponse, error)
 }
 

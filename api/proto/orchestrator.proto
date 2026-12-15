@@ -321,8 +321,8 @@ service OrchestratorService {
         option (qrdb.v1.permission) = "placement:consent";
     }
 
-    // ListFleetPlacementActuations lists the moves the placement actuator
-    // recorded for the tenant, filtered by spec, work and outcome.
+    // ListFleetPlacementActuations lists the tenant's actuation records: one
+    // per move the actuator ordered and outcome, failures included.
     rpc ListFleetPlacementActuations(ListFleetPlacementActuationsRequest) returns (ListFleetPlacementActuationsResponse) {
         option (qrdb.v1.permission) = "placement:read";
     }
@@ -2700,33 +2700,30 @@ message AnswerFleetPlacementConsentRequest {
     string reason = 4;
 }
 
-// FleetPlacementActuation is one move the placement actuator decided on and
-// what came of it. outcome is moved, failed, admission_refused,
-// awaiting_consent, consent_refused or custody_unavailable;
-// destination_host is empty when no destination was chosen.
+// FleetPlacementActuation is the actuator's record of one move it ordered:
+// the work, the hosts, the drift finding that asked for it and the outcome
+// (relocated, admission_refused or failed). detail is the refusal or the
+// error; empty for a relocation.
 message FleetPlacementActuation {
     string id = 1;
     string tenant_id = 2;
     string spec_name = 3;
     uint64 spec_generation = 4;
     string role = 5;
-    string disposition = 6;
-    string work_id = 7;
-    string source_host = 8;
-    string destination_host = 9;
+    string work_id = 6;
+    string from_host = 7;
+    string to_host = 8;
+    string finding_kind = 9;
     string outcome = 10;
-    string consent_request_id = 11;
-    string detail = 12;
-    google.protobuf.Timestamp recorded_at = 13;
+    string detail = 11;
+    google.protobuf.Timestamp ordered_at = 12;
 }
 
-// ListFleetPlacementActuationsRequest lists the tenant's actuation records;
-// each non-empty filter field must match.
+// ListFleetPlacementActuationsRequest lists the tenant's actuation records,
+// of one spec when spec is set.
 message ListFleetPlacementActuationsRequest {
     string tenant_id = 1;
-    string spec_name = 2;
-    string work_id = 3;
-    string outcome = 4;
+    string spec = 2;
 }
 
 message ListFleetPlacementActuationsResponse {

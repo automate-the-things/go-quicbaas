@@ -80,24 +80,15 @@ func TestDecodeMCPFleetPlacement(t *testing.T) {
 	if answered.State != "granted" || answered.By != "alice" || answered.Reason != "ok" || answered.AnsweredAt.IsZero() {
 		t.Fatalf("answered = %+v", answered)
 	}
+	actuations := decode("ListFleetPlacementActuations", `{"actuations":[{"id":"a1","tenant_id":"acme","spec_name":"reviews","spec_generation":3,"role":"review","work_id":"s1","from_host":"h2","to_host":"h1","finding_kind":"host_not_admitted","outcome":"relocated","ordered_at":"2026-12-14T09:00:00Z"}],"count":1}`).(*orchestrator.ListFleetPlacementActuationsResponse)
+	if actuations.Count != 1 || actuations.Actuations[0].ID != "a1" || actuations.Actuations[0].SpecGeneration != 3 ||
+		actuations.Actuations[0].Outcome != "relocated" || actuations.Actuations[0].OrderedAt.IsZero() {
+		t.Fatalf("actuations = %+v", actuations)
+	}
 	if _, err := orchestratorMCPTransforms["GetFleetPlacementDrift"]([]byte(`{`)); err == nil {
 		t.Fatal("an undecodable result must be a failure, not an empty report")
 	}
 	if _, err := orchestratorMCPTransforms["AnswerFleetPlacementConsent"]([]byte(`{`)); err == nil {
 		t.Fatal("an undecodable answer must be a failure, not an empty request")
-	}
-}
-
-// TestDecodeMCPFleetPlacementActuations decodes the actuation list envelope
-// the server's tool marshals from orchestration.ActuationRecord.
-func TestDecodeMCPFleetPlacementActuations(t *testing.T) {
-	got, err := orchestratorMCPTransforms["ListFleetPlacementActuations"]([]byte(`{"actuations":[{"id":"a1","tenant_id":"acme","spec_name":"agents","spec_generation":2,"role":"agent","disposition":"needs_consent","work_id":"s1","source_host":"h2","outcome":"custody_unavailable","recorded_at":"2026-11-01T10:00:00Z"}],"count":1}`))
-	if err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	listed := got.(*orchestrator.ListFleetPlacementActuationsResponse)
-	if listed.Count != 1 || len(listed.Actuations) != 1 || listed.Actuations[0].Outcome != "custody_unavailable" ||
-		listed.Actuations[0].SpecGeneration != 2 || listed.Actuations[0].RecordedAt.IsZero() {
-		t.Fatalf("actuations = %+v", listed)
 	}
 }
