@@ -341,6 +341,35 @@ func TestAssignmentForCaller_SuperAdminPermissionsAreSystemOnly(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// FilterAdminAssignments keeps exactly what ListAssignmentsForCaller keeps,
+// so a listing that method already filtered passes through it unchanged:
+// a transport filtering again cannot shorten a page.
+func TestFilterAdminAssignments_AgreesWithListAssignmentsForCaller(t *testing.T) {
+	m := newTenantScopeTestManager(t)
+	own := seedAssignment(t, m, 50001, []string{"tenant-1"})
+	seedAssignment(t, m, 50002, []string{"tenant-1", "tenant-2"})
+	seedAssignment(t, m, 50003, []string{"tenant-2"})
+	seedAssignment(t, m, 50004, nil)
+	ctx := tenantCtx("tenant-1")
+	sys := tenantctx.WithSystem(context.Background())
+
+	listed, err := m.ListAssignmentsForCaller(ctx, ListAdminAssignmentsOptions{})
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, own.ID, listed[0].ID)
+
+	again, err := FilterAdminAssignments(ctx, "op", listed)
+	require.NoError(t, err)
+	assert.Equal(t, listed, again)
+
+	all, err := m.ListAssignments(sys, ListAdminAssignmentsOptions{})
+	require.NoError(t, err)
+	require.Len(t, all, 4)
+	filtered, err := FilterAdminAssignments(ctx, "op", all)
+	require.NoError(t, err)
+	assert.Equal(t, listed, filtered)
+}
+
 // (i) A tenant caller grants only to a user of its own tenant: a user the
 // identity store does not hold in the caller's tenant answers not-found,
 // and a manager with no resolver refuses the grant. Nothing is stored. The
