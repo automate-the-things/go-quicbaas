@@ -608,6 +608,62 @@ func TestBuilder_HardTruncationKeepsAPassageThatFits(t *testing.T) {
 	}
 }
 
+
+// TestBuilder_SmartTruncationKeepsAPassageThatFits: at budgets of 200 tokens
+// or fewer, a first passage that fits with its rendered header is returned
+// whole and not reported as truncated; it is shortened only when the
+// rendered output exceeds the budget.
+func TestBuilder_SmartTruncationKeepsAPassageThatFits(t *testing.T) {
+	config := DefaultConfig().WithTruncationStrategy(TruncationSmart)
+	tokenizer := NewSimpleTokenizer()
+	// The longest passage whose whole render fits 200 tokens.
+	var passage string
+	var whole *BuiltContext
+	for k := 60; k > 0; k-- {
+		passage = strings.TrimSpace(strings.Repeat("fusion ranks passages ", k))
+		var err error
+		whole, err = NewBuilderWithConfig(DefaultConfig().WithTruncationStrategy(TruncationNone)).
+			BuildWithTemplate([]Result{{Content: passage, FusionScore: 0.9}}, TemplateMarkdown, 200)
+		if err != nil {
+			t.Fatalf("untruncated render: %v", err)
+		}
+		if whole.Tokens <= 200 {
+			break
+		}
+	}
+	if n := tokenizer.Count(passage); n <= 100 {
+		t.Fatalf("fixture passage counts %d tokens, want just over 100", n)
+	}
+	for _, maxTokens := range []int{whole.Tokens, 200} {
+		builder := NewBuilderWithConfig(config)
+		results := []Result{{Content: passage, FusionScore: 0.9}}
+
+		got, err := builder.BuildWithTemplate(results, TemplateMarkdown, maxTokens)
+		if err != nil {
+			t.Fatalf("maxTokens %d: BuildWithTemplate() returned error: %v", maxTokens, err)
+		}
+		if got.Tokens > maxTokens {
+			t.Fatalf("maxTokens %d: Tokens = %d exceeds the budget", maxTokens, got.Tokens)
+		}
+		if len(got.Results) != 1 || got.Results[0].Content != passage {
+			t.Fatalf("maxTokens %d: the passage was not kept whole", maxTokens)
+		}
+		if got.Truncated {
+			t.Errorf("maxTokens %d: Truncated = true for a passage that fits", maxTokens)
+		}
+	}
+
+	// A passage that cannot fit is still shortened to the budget.
+	builder := NewBuilderWithConfig(config)
+	got, err := builder.BuildWithTemplate([]Result{{Content: passage, FusionScore: 0.9}}, TemplateMarkdown, 150)
+	if err != nil {
+		t.Fatalf("maxTokens 150: BuildWithTemplate() returned error: %v", err)
+	}
+	if got.Tokens > 150 || !got.Truncated {
+		t.Errorf("maxTokens 150: Tokens = %d, Truncated = %v; want within budget and truncated", got.Tokens, got.Truncated)
+	}
+}
+
 // TestBuilder_SmartTruncation_ShortenedContentIsReported builds smart-truncated
 // context whose only result is shortened to fit: no result is dropped, yet the
 // context still reports the truncation.
