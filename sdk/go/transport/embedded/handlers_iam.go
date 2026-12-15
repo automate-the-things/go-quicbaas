@@ -1138,13 +1138,18 @@ func handleIAMAppRegister(ctx context.Context, svc service.QuicBaaS, req interfa
 		RedirectURIs:            sdkReq.RedirectURIs,
 		GrantTypes:              grants,
 		ResponseTypes:           sdkReq.ResponseTypes,
-		ResourcePrefix:          "",
+		ResourcePrefix:          sdkReq.ResourcePrefix,
 		TokenEndpointAuthMethod: sdkReq.TokenEndpointAuthMethod.String(),
 	})
 	if err != nil {
 		return nil, err
 	}
 	out := sdkAppFromInternal(a)
+	// The app manager returns the newly issued secret in plaintext on the
+	// registered copy only (its stored form is a hash); this is the one
+	// response that carries it, so the caller can keep it. sdkAppFromInternal
+	// never copies the field, so Get, List and Update never expose the hash.
+	out.ClientSecret = a.ClientSecret
 	return &out, nil
 }
 
