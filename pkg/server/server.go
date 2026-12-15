@@ -379,6 +379,10 @@ type Server struct {
 	// qrdbClusterCA is xkmsCA as go-qrdb's cluster CA (Key A), set when the
 	// qrdb node is built with it and bound by adoptCA (qrdb_cluster_ca.go).
 	qrdbClusterCA atomic.Pointer[qrdbClusterCAKeyProvider]
+	// qrdbClientCAs is the static ClientCAs pool of the qrdb node's unified
+	// transports; adoptCA adds the xkms CA to it (qrdb_cluster_ca.go).
+	qrdbClientCAs     *x509.CertPool
+	qrdbClientCAsOnce sync.Once
 
 	// caAdapter is the live CA service adapter wired into the QuicBaaS service
 	// at startService() time. Keeping a reference allows UpdateCA() to swap

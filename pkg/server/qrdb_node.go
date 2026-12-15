@@ -549,6 +549,9 @@ func (s *Server) serverTLSConfigRef() *tls.Config {
 func (s *Server) unifiedServerTLSConfig() *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
+		// The static client trust go-qrdb's issuer-tenant binding exempts;
+		// adoptCA adds the xkms CA to it (qrdbStaticClientCAs).
+		ClientCAs: s.qrdbStaticClientCAs(),
 		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
 			cfg := s.serverTLSConfigRef()
 			if cfg == nil {
