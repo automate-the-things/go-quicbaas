@@ -105,6 +105,9 @@ func buildEmbeddedQRDBServicers(es *embeddedServer) (quicbaas.QRDBEmbeddedServic
 	if svc := es.server.GetQRDBEmbeddingServicer(); svc != nil {
 		servicers.Embedding = svc
 	}
+	if sink := es.server.GetQRDBAuditSink(); sink != nil {
+		servicers.Audit = sink
+	}
 	if svc := es.server.GetQRDBRAGServicer(); svc != nil {
 		servicers.RAG = svc
 	}
@@ -213,6 +216,7 @@ var _ interface {
 	GetQRDBAdminServicer() quicbaas.QRDBAdminServicer
 	GetQRDBUserServicer() quicbaas.QRDBUserServicer
 	GetQRDBEmbeddingServicer() qrdbservice.EmbeddingServicer
+	GetQRDBAuditSink() quicbaas.QRDBNodeAuditLogger
 	GetQRDBRAGServicer() qrdbservice.RAGServicer
 	GetQRDBUserAuthFactorServicer() quicbaas.QRDBUserAuthFactorServicer
 	GetCeremonyServices() *server.CeremonyServices

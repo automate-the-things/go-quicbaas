@@ -36,6 +36,8 @@ const (
 type SecretsClient interface {
 	// GetSecret retrieves a secret by its ID/path from the local KMS.
 	// Returns the secret data as bytes, or an error if the secret cannot be retrieved.
+	// The returned slice is handed to the caller, which wipes it after
+	// sealing; an implementation must not return a buffer it keeps.
 	GetSecret(ctx context.Context, secretID string) ([]byte, error)
 }
 
@@ -198,6 +200,9 @@ func (r *LocalKMSResolver) Resolve(ctx context.Context, raw string) (*SecretValu
 				"ensure=true requested but the KMS client does not support secret generation", nil)
 		}
 		secretData, ensureErr := ensurer.EnsureSecret(ctx, path, opts.length, opts.encoding)
+		// NewSecretValue copies the plaintext into a sealed enclave; the
+		// buffer the client returned is wiped on every path out of here.
+		defer clear(secretData)
 		if ensureErr != nil {
 			return nil, NewResolutionFailedError(op, raw, "failed to ensure secret in KMS", ensureErr)
 		}
@@ -206,6 +211,9 @@ func (r *LocalKMSResolver) Resolve(ctx context.Context, raw string) (*SecretValu
 
 	// Retrieve the secret from the client
 	secretData, err := r.client.GetSecret(ctx, path)
+	// NewSecretValue copies the plaintext into a sealed enclave; the buffer
+	// the client returned is wiped on every path out of here.
+	defer clear(secretData)
 	if err != nil {
 		// Check if it's a not found error
 		if IsSecretNotFound(err) {
