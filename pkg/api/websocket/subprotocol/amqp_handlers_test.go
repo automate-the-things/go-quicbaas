@@ -2511,6 +2511,64 @@ func TestAMQPHandler_ExclusiveQueueLockedToOwner(t *testing.T) {
 	}
 }
 
+// TestAMQPHandler_DeletedQueueNotReadThroughOtherChannel: when one
+// connection deletes a shared queue, another connection that declared it
+// no longer reaches the deleted queue, and after the queue is recreated
+// it reaches the new one.
+func TestAMQPHandler_DeletedQueueNotReadThroughOtherChannel(t *testing.T) {
+	a := newAMQPQueueTest(t)
+	b := &amqpQueueTest{t: t, h: a.h, session: newGrantedSession("other", "amqp", nil)}
+	sa, _ := a.newState()
+	sb, _ := b.newState()
+
+	queueArgs := func(name string, flags byte, table bool) []byte {
+		args := &bytes.Buffer{}
+		_ = binary.Write(args, binary.BigEndian, uint16(0))
+		writeShortString(args, name)
+		args.WriteByte(flags)
+		if table {
+			writeTable(args, nil)
+		}
+		return args.Bytes()
+	}
+
+	a.declare(sa, "q")
+	a.publish(sa, "q", []byte("m1"))
+	b.declare(sb, "q")
+	frames := b.call(sb, ClassQueue, MethodQueueDelete, queueArgs("q", 0, false))
+	if len(frames) != 1 || binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodQueueDeleteOk {
+		t.Fatalf("Queue.Delete: got %d frames, want Delete-Ok", len(frames))
+	}
+
+	if body, ok := a.get(sa, "q"); ok {
+		t.Errorf("connection A read a deleted queue: %q", body)
+	}
+
+	frames = a.call(sa, ClassQueue, MethodQueueDeclare, queueArgs("q", 0x01, true))
+	if len(frames) != 1 || len(frames[0].Payload) < 6 ||
+		binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodChannelClose ||
+		binary.BigEndian.Uint16(frames[0].Payload[4:6]) != NotFound {
+		t.Errorf("passive Queue.Declare of a deleted queue: want Channel.Close NOT_FOUND")
+	}
+
+	b.declare(sb, "q")
+	b.publish(sb, "q", []byte("m2"))
+	if body, ok := a.get(sa, "q"); !ok || string(body) != "m2" {
+		t.Errorf("connection A Basic.Get after recreation = %q, %v; want %q", body, ok, "m2")
+	}
+
+	b.publish(sb, "q", []byte("m3"))
+	frames = a.call(sa, ClassQueue, MethodQueuePurge, queueArgs("q", 0, false))
+	if len(frames) != 1 || binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodQueuePurgeOk {
+		t.Errorf("Queue.Purge: got %d frames, want Purge-Ok", len(frames))
+	} else if n := binary.BigEndian.Uint32(frames[0].Payload[4:8]); n != 1 {
+		t.Errorf("Purge-Ok message-count = %d, want 1", n)
+	}
+	if body, ok := b.get(sb, "q"); ok {
+		t.Errorf("message survived connection A's purge of the recreated queue: %q", body)
+	}
+}
+
 // TestAMQPHandler_AutoDeleteQueueDeletedWithLastConsumer: an auto-delete
 // queue is deleted when its last consumer leaves, by Basic.Cancel or
 // Channel.Close; one that never had a consumer, and a plain queue, stay.
