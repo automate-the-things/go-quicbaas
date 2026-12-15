@@ -101,7 +101,6 @@ func TestFIPSGateRunsUnderFIPSOnly(t *testing.T) {
 	}
 }
 
-
 // TestFIPSGateRefusesABadExclusion runs the gate's recipe for real over a
 // one-package scope. An exclusion that names no package, and one that leaves
 // nothing to test, both fail before any test runs. The second also proves that
