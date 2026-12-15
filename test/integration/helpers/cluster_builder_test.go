@@ -28,9 +28,11 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/qrdbcluster"
 )
 
-// fakeMembership answers Members and Leader with a fixed shard view or
-// error. Every other membership call panics through the nil embedded
-// interface.
+// fakeMembership answers Members with a fixed shard view, the leader marked
+// on its member as go-qrdb's Peers reports it, or an error. Every other
+// membership call, Leader included, panics through the nil embedded
+// interface: the views are read as the tenant operator, who may not call
+// GetShardState, which Leader reads.
 type fakeMembership struct {
 	qrdbcluster.Membership
 	members   []uint64
@@ -56,16 +58,9 @@ func (f *fakeMembership) Members(ctx context.Context, _ uint64) ([]qrdbcluster.M
 	}
 	members := make([]qrdbcluster.Member, 0, len(f.members))
 	for _, id := range f.members {
-		members = append(members, qrdbcluster.Member{ReplicaID: id})
+		members = append(members, qrdbcluster.Member{ReplicaID: id, IsLeader: f.hasLeader && id == f.leader})
 	}
 	return members, nil
-}
-
-func (f *fakeMembership) Leader(ctx context.Context, _ uint64) (uint64, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, false, err
-	}
-	return f.leader, f.hasLeader, nil
 }
 
 // fakeClusterMgmt hands out the node's membership client.
@@ -158,17 +153,18 @@ func TestFindLeader_ReadsLeaderFromMembership(t *testing.T) {
 	}
 }
 
+// TestFindLeader_LeaderNotAmongMembers proves the leader is the member the
+// Peers answer marks: a leader no member carries is not looked up through
+// Membership.Leader, which reads the system-tenant-only GetShardState, so
+// FindLeader reports no leader.
 func TestFindLeader_LeaderNotAmongMembers(t *testing.T) {
 	answer := &fakeMembership{members: []uint64{1, 3}, leader: 2, hasLeader: true}
 	tc := newFakeCluster(answer, answer, answer)
 
 	node, _, err := tc.FindLeader(context.Background())
-	if err != nil {
-		t.Fatalf("FindLeader: %v", err)
-	}
-	if node.ID != 2 {
-		t.Fatalf("leader = node %d, want node 2", node.ID)
-	}
+	require.Error(t, err)
+	assert.Nil(t, node)
+	assert.Contains(t, err.Error(), "node1: no member marked leader (2 members)")
 }
 
 func TestFindLeader_SurfacesRefusedStatus(t *testing.T) {
@@ -287,9 +283,9 @@ func TestFindLeaderReportsUnknownLeaderIDs(t *testing.T) {
 			want:   "node2: leader member 9 is not a test node",
 		},
 		{
-			name:   "unknown LeaderID",
+			name:   "leader outside the members",
 			answer: &fakeMembership{members: []uint64{1, 2}, leader: 42, hasLeader: true},
-			want:   "node2: leader ID 42 is not a test node",
+			want:   "node2: no member marked leader (2 members)",
 		},
 	}
 	for _, tt := range tests {
