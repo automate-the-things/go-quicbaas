@@ -19,6 +19,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -119,6 +120,44 @@ func TestQuery_ExplicitZeroMinScoreDisablesTheFilter(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, float32(0), search.MinScore)
+}
+
+// TestQuery_RefusesInvalidMinScore: an explicit min score outside [0, 1] is
+// refused as invalid input before any backend call; an explicit 0 is valid.
+func TestQuery_RefusesInvalidMinScore(t *testing.T) {
+	for _, score := range []float32{-0.1, float32(math.NaN()), 1.5} {
+		calls := 0
+		b := backends{
+			ollama: &mocks.MockOllamaService{
+				EmbedFunc: func(context.Context, *service.OllamaEmbedRequest) (*service.OllamaEmbedResponse, error) {
+					calls++
+					return &service.OllamaEmbedResponse{Embedding: []float32{0.1}}, nil
+				},
+			},
+			vector: &mocks.MockVectorService{
+				SearchSimilarFunc: func(context.Context, *service.SearchSimilarRequest) (*service.SearchSimilarResponse, error) {
+					calls++
+					return &service.SearchSimilarResponse{}, nil
+				},
+			},
+		}
+		_, err := Query(context.Background(), b, QueryRequest{
+			Query: "q", Namespace: "n", MinScore: score, MinScoreSet: true,
+		})
+		require.Error(t, err, "min score %v", score)
+		var qb *dberrors.QBError
+		require.True(t, stderrors.As(err, &qb), "min score %v: %v", score, err)
+		assert.Equal(t, dberrors.ErrInvalidInput, qb.Code, "min score %v", score)
+		assert.Contains(t, err.Error(), "min_score")
+		assert.Zero(t, calls, "min score %v reached a backend", score)
+	}
+
+	var search service.SearchSimilarRequest
+	var model string
+	_, err := Query(context.Background(), working(&search, &model), QueryRequest{
+		Query: "q", Namespace: "n", MinScore: 0, MinScoreSet: true,
+	})
+	require.NoError(t, err)
 }
 
 func TestQuery_PassesKnobsAndModel(t *testing.T) {
