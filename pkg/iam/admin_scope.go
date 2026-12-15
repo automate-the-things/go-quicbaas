@@ -97,6 +97,52 @@ func AuthorizeAdminAssignmentRole(ctx context.Context, op string, role AdminRole
 	return adminScopeDenied(op, caller, tenantctx.SystemTenantID)
 }
 
+// tenantGrantableAdminRoles are the roles a tenant caller may grant: every
+// role but super_admin (AuthorizeAdminAssignmentRole).
+var tenantGrantableAdminRoles = []AdminRole{
+	AdminRoleTenantAdmin, AdminRoleUserAdmin, AdminRolePolicyAdmin,
+	AdminRoleAuditAdmin, AdminRoleReadOnly, AdminRoleAgentAdmin,
+	AdminRoleAgentOperator, AdminRoleAgentViewer,
+}
+
+// tenantGrantablePermission reports whether perm is carried by default by a
+// role a tenant caller may grant.
+func tenantGrantablePermission(perm AdminPermission) bool {
+	for _, role := range tenantGrantableAdminRoles {
+		for _, granted := range GetDefaultPermissions(role) {
+			if granted == perm {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// AuthorizeAdminAssignmentPermissions checks that the caller may grant the
+// explicit permissions of an admin assignment. CheckPermission adds them to
+// the role's default permissions, so a permission only super_admin carries
+// (tenant create and delete, user impersonation, audit event deletion) named
+// there would give a tenant caller what AuthorizeAdminAssignmentRole refuses
+// it. A tenant caller may name only permissions that a role it may grant
+// carries by default; any other, an unknown one included, is refused with
+// ErrForbidden. A system caller may name any. A context with no tenant bound
+// is refused.
+func AuthorizeAdminAssignmentPermissions(ctx context.Context, op string, perms []AdminPermission) error {
+	caller, system, err := adminCallerTenant(ctx, op)
+	if err != nil {
+		return err
+	}
+	if system {
+		return nil
+	}
+	for _, perm := range perms {
+		if !tenantGrantablePermission(perm) {
+			return adminScopeDenied(op, caller, tenantctx.SystemTenantID)
+		}
+	}
+	return nil
+}
+
 // AuthorizeAdminAssignment checks that the caller may read or change an
 // existing assignment: every tenant it governs is the caller's own, or the
 // caller is the system. An assignment that reaches another tenant, or the

@@ -108,7 +108,9 @@ func (m *AdminManager) checkAssignmentUserInTenant(ctx context.Context, tenant s
 // bound to ctx. A non-system caller may only create an assignment whose
 // TenantIDs are non-empty and all name the caller's tenant; anything else
 // (another tenant, or empty, which means the system tenant) is refused with
-// ErrForbidden. A system caller is not restricted.
+// ErrForbidden, as are the super_admin role and an explicit permission only
+// super_admin carries (AuthorizeAdminAssignmentPermissions). A system caller
+// is not restricted.
 func (m *AdminManager) CreateAssignmentForCaller(ctx context.Context, opts CreateAdminAssignmentOptions) (*AdminAssignment, error) {
 	tenant, system, err := assignmentCaller(ctx)
 	if err != nil {
@@ -119,6 +121,9 @@ func (m *AdminManager) CreateAssignmentForCaller(ctx context.Context, opts Creat
 			return nil, err
 		}
 		if err := AuthorizeAdminAssignmentRole(ctx, assignmentScopeOp, opts.AdminRole); err != nil {
+			return nil, err
+		}
+		if err := AuthorizeAdminAssignmentPermissions(ctx, assignmentScopeOp, opts.Permissions); err != nil {
 			return nil, err
 		}
 		if err := m.checkAssignmentUserInTenant(ctx, tenant, opts.UserID); err != nil {
@@ -151,7 +156,8 @@ func (m *AdminManager) GetAssignmentForCaller(ctx context.Context, id string) (*
 // bound to ctx. A non-system caller may only change an assignment wholly in
 // its tenant (any other is reported as ErrAdminAssignmentNotFound), and new
 // TenantIDs, when given, must be non-empty and all name its tenant
-// (otherwise ErrForbidden). The check runs under the same lock as the write.
+// (otherwise ErrForbidden); a new role or explicit permissions are checked
+// as on create. The check runs under the same lock as the write.
 func (m *AdminManager) UpdateAssignmentForCaller(ctx context.Context, id string, opts UpdateAdminAssignmentOptions) (*AdminAssignment, error) {
 	tenant, system, err := assignmentCaller(ctx)
 	if err != nil {
@@ -168,6 +174,9 @@ func (m *AdminManager) UpdateAssignmentForCaller(ctx context.Context, id string,
 			if err := AuthorizeAdminAssignmentRole(ctx, assignmentScopeOp, *opts.AdminRole); err != nil {
 				return nil, err
 			}
+		}
+		if err := AuthorizeAdminAssignmentPermissions(ctx, assignmentScopeOp, opts.Permissions); err != nil {
+			return nil, err
 		}
 		check = func(a *AdminAssignment) error {
 			if !assignmentWithinTenant(a, tenant) {
