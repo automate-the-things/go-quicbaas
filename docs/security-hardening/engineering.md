@@ -1,6 +1,6 @@
 # Security Hardening — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-11
 > Implementation contract: exported surface, invariants, errors, configuration, tests. Feature folder: `docs/security-hardening/`.
 
 This guide provides actionable recommendations for hardening QuicBaaS deployments in production environments. Follow these guidelines to minimize attack surface, enforce defense-in-depth, and meet compliance requirements.
@@ -1293,13 +1293,39 @@ TOTP surface is deliberately outside this pass: it carries protocol-mandated
 HMAC-SHA1, which has its own FIPS treatment documented under *TOTP in FIPS
 Mode* above.
 
-**Known gap — `pkg/security` keyring encryption is not yet conformant.** Its
-AEAD is built by go-xkms `pkg/crypto/aead.NewGCM`, which calls
-`cipher.NewGCM` and supplies the IV itself; `fips140=only` refuses it, exactly
-as the field path did before this change. The fix belongs upstream in go-xkms
-(the same `cipher.NewGCMWithRandomNonce` substitution that package already
-applies elsewhere, e.g. `pkg/seal/secret_sealer.go`), so the package is named
-here rather than quietly left out of the pass.
+`test-fips-conformance` is the curated, fast subset. The whole module is held
+to the same mode by the scoped gate below.
+
+### Scoped FIPS Gate (every push)
+
+```bash
+make test-fips-gate
+```
+
+runs every package of the root module (`FIPS_PKGS`, untagged) under
+`GOFIPS140=latest GODEBUG=fips140=only`, minus `FIPS_EXCLUDE`. It is one of the
+Makefile's `UNIT_PASSES`, so it is a leg of ci.yml's required `unit-pass`
+matrix: it runs on every push and pull request, and the `unit-passes`
+aggregate that `ci-gate` needs covers it. A package that reaches an unapproved
+algorithm fails the push that made it so; it is not found a night later. The
+nightly run (`test-fips-shard`, nightly.yml) stays the full, unexcluded one.
+
+`FIPS_EXCLUDE` is empty: every package passes under `fips140=only`, including
+`pkg/security`'s keyring encryption, which this page once listed as a known
+gap. The list may only shrink. An entry is
+one package with the remediation issue in its comment (test/buildgates checks
+that it cites one), and the target fails on an entry that names no package or
+that leaves nothing to test. Adding an entry means a change made a compliant
+package refuse: fix the change instead.
+
+Two refusals the gate pins as behaviour, not failures:
+
+- Webhook HMAC secrets shorter than 14 bytes (112 bits, the FIPS 140-3 HMAC
+  key floor) are refused in every mode, at configuration time with
+  `sdlc.WebhookSecretTooShortError` and at verification, so a binding that
+  works without FIPS cannot start failing when `fips140=only` is turned on.
+- RSA-PSS signing refuses a salt longer than the hash in FIPS mode with
+  `kms.ErrPSSSaltLength` (FIPS 186-5 caps it at the hash length).
 
 **The AES-128 field path carries one `#nosec G407`.**
 `cipher.NewGCMWithRandomNonce`'s `Seal` takes a nil nonce by contract — it
