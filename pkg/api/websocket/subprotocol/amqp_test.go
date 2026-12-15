@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -660,6 +661,138 @@ func buildBasicConsumeFrame(channel uint16, queueName, consumerTag string, noAck
 	binary.Write(args, binary.BigEndian, uint32(0)) // arguments (empty table)
 
 	return buildAMQPMethodFrame(channel, ClassBasic, MethodBasicConsume, args.Bytes())
+}
+
+// buildBasicAckFrame builds a Basic.Ack for one delivery tag.
+func buildBasicAckFrame(channel uint16, tag uint64) []byte {
+	args := &bytes.Buffer{}
+	binary.Write(args, binary.BigEndian, tag)
+	args.WriteByte(0x00) // multiple = false
+	return buildAMQPMethodFrame(channel, ClassBasic, MethodBasicAck, args.Bytes())
+}
+
+// buildChannelCloseFrame builds a normal Channel.Close.
+func buildChannelCloseFrame(channel uint16) []byte {
+	args := &bytes.Buffer{}
+	binary.Write(args, binary.BigEndian, uint16(200)) // reply-code
+	writeShortString(args, "")                        // reply-text
+	binary.Write(args, binary.BigEndian, uint16(0))   // class-id
+	binary.Write(args, binary.BigEndian, uint16(0))   // method-id
+	return buildAMQPMethodFrame(channel, ClassChannel, MethodChannelClose, args.Bytes())
+}
+
+// startAMQPTestConn serves one AMQP connection with handler, dials it, and
+// completes the connection handshake and Channel.Open on channel 1. The
+// returned channel is closed when HandleConnection returns.
+func startAMQPTestConn(t *testing.T, handler *AMQPHandler, sessionID string) (*websocket.Conn, <-chan struct{}) {
+	t.Helper()
+
+	done := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		session := newGrantedSession(sessionID, "amqp", conn)
+		_ = handler.HandleConnection(session.Context(), conn, session)
+	}))
+	t.Cleanup(server.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("WebSocket dial failed: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "test complete") })
+
+	steps := []struct {
+		name  string
+		write []byte
+		read  bool
+	}{
+		{"protocol header", buildAMQPProtocolHeader(), true},
+		{"Connection.Start-Ok", buildConnectionStartOkFrame(), true},
+		{"Connection.Tune-Ok", buildConnectionTuneOkFrame(), false},
+		{"Connection.Open", buildConnectionOpenFrame("/"), true},
+		{"Channel.Open", buildChannelOpenFrame(1), true},
+	}
+	for _, step := range steps {
+		if err := conn.Write(ctx, websocket.MessageBinary, step.write); err != nil {
+			t.Fatalf("Write %s failed: %v", step.name, err)
+		}
+		if step.read {
+			if _, _, err := conn.Read(ctx); err != nil {
+				t.Fatalf("Read reply to %s failed: %v", step.name, err)
+			}
+		}
+	}
+	return conn, done
+}
+
+// readAMQPBodies reads messages from conn and returns the payloads of their
+// body frames, in order, until it has n. Other frames are skipped.
+func readAMQPBodies(t *testing.T, ctx context.Context, handler *AMQPHandler, conn *websocket.Conn, n int) []string {
+	t.Helper()
+	var bodies []string
+	for len(bodies) < n {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("read after %d of %d bodies (%q): %v", len(bodies), n, bodies, err)
+		}
+		for _, frame := range splitAMQPTestFrames(t, handler, data) {
+			if frame.Type == FrameBody {
+				bodies = append(bodies, string(frame.Payload))
+			}
+		}
+	}
+	return bodies
+}
+
+// TestAMQPHandler_BacklogLargerThanDeliveryBuffer stores more messages than
+// a connection's delivery buffer holds, then consumes them while publishing
+// more: every message arrives, in publication order.
+func TestAMQPHandler_BacklogLargerThanDeliveryBuffer(t *testing.T) {
+	handler := NewAMQPHandler(nil)
+	conn, _ := startAMQPTestConn(t, handler, "backlog-session")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := conn.Write(ctx, websocket.MessageBinary, buildQueueDeclareFrame(1, "backlog", false, false, false)); err != nil {
+		t.Fatalf("Write Queue.Declare failed: %v", err)
+	}
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatalf("Read Queue.Declare-Ok failed: %v", err)
+	}
+
+	for i := range 250 {
+		handler.Hub().Publish("backlog", []byte(fmt.Sprintf("m%03d", i)), 0, false)
+	}
+	if err := conn.Write(ctx, websocket.MessageBinary, buildBasicConsumeFrame(1, "backlog", "c", true)); err != nil {
+		t.Fatalf("Write Basic.Consume failed: %v", err)
+	}
+
+	// Consume-Ok may follow the first deliveries, so the reader skips it.
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 250; i < 260; i++ {
+			handler.Hub().Publish("backlog", []byte(fmt.Sprintf("m%03d", i)), 0, false)
+		}
+	}()
+	bodies := readAMQPBodies(t, ctx, handler, conn, 260)
+	wg.Wait()
+
+	for i, body := range bodies {
+		if want := fmt.Sprintf("m%03d", i); body != want {
+			t.Fatalf("body %d = %q, want %q (bodies: %q)", i, body, want, bodies)
+		}
+	}
 }
 
 func TestAMQPHandler_HandleConnection_ProtocolHeader(t *testing.T) {
