@@ -812,6 +812,14 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The manager derives the external ID from the provider's claims and
+	// persists it, so the answer and the audit event name that identity, not
+	// the request's external_id (empty for a token-only link).
+	link := linkedAccount(ctx, mgr, userID, tenantID, req.ProviderID)
+	if link.ExternalID == "" {
+		link.ExternalID = req.ExternalID
+	}
+
 	// Log audit event
 	h.logAuditEvent(ctx, tenantID,
 		iam.AuditEventUserManagement,
@@ -821,20 +829,45 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 		&iam.AuditResource{Type: "user", ID: strconv.FormatUint(userID, 10)},
 		map[string]interface{}{
 			"provider_id": req.ProviderID,
-			"external_id": req.ExternalID,
+			"external_id": link.ExternalID,
 		},
 	)
 
-	// Build response
-	link := &AccountLink{
-		UserID:     userID,
-		ProviderID: req.ProviderID,
-		ExternalID: req.ExternalID,
-		CreatedAt:  time.Now(),
-		UpdatedAt:  time.Now(),
-	}
-
 	RespondJSON(w, r, http.StatusCreated, link)
+}
+
+// linkedAccount answers the link the manager persisted for userID and
+// providerID. When the lookup fails or finds no link, it answers the request's
+// identifiers with the current time: the link itself has been created.
+func linkedAccount(ctx context.Context, mgr iam.FederationManager, userID uint64, tenantID, providerID string) *AccountLink {
+	now := time.Now()
+	link := &AccountLink{UserID: userID, ProviderID: providerID, CreatedAt: now, UpdatedAt: now}
+	identities, err := mgr.GetUserLinks(ctx, userID, tenantID)
+	if err != nil {
+		return link
+	}
+	var found *iam.FederatedIdentity
+	for _, identity := range identities {
+		if identity == nil || identity.ProviderID != providerID {
+			continue
+		}
+		if found == nil || identity.Created.After(found.Created) {
+			found = identity
+		}
+	}
+	if found == nil {
+		return link
+	}
+	link.ID = found.ID
+	link.ExternalID = found.ExternalID
+	link.Email = found.ExternalEmail
+	if !found.Created.IsZero() {
+		link.CreatedAt = found.Created
+	}
+	if !found.Updated.IsZero() {
+		link.UpdatedAt = found.Updated
+	}
+	return link
 }
 
 // UnlinkAccount handles DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id} - Unlink an account.
