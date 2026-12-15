@@ -169,7 +169,6 @@ func TestClassifySealedMCPRefusal(t *testing.T) {
 	})
 }
 
-
 // TestProbeAnonymousMCPDataToolCall pins the unsealed node's MCP refusal: an
 // uncredentialed call of a data tool must be refused with 401, and a node
 // that serves it fails the probe.

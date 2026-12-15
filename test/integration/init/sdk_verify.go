@@ -183,7 +183,6 @@ func probeSealedMCPInitialize(ctx context.Context, endpoint string, tlsCfg *tls.
 	return nil
 }
 
-
 // anonymousMCPDataToolCallProbe is a bare MCP tools/call of qrdb_user_list,
 // a data tool no module declares public: no session id header and no
 // Authorization header go with it.
