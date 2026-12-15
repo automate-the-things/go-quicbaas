@@ -265,7 +265,8 @@ func TestIssueWorkload_CarriesTheServiceSPIFFEID(t *testing.T) {
 	}
 
 	cert := issued.Certificate
-	want := "spiffe://" + trustDomain + "/tenant/acme/svc/pusher"
+	// go-xkms names a tenant workload spiffe://<tenant>/svc/<name>: the tenant is the SPIFFE trust domain.
+	want := "spiffe://acme/svc/pusher"
 	var uris []string
 	for _, u := range cert.URIs {
 		uris = append(uris, u.String())
