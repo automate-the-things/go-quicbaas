@@ -425,8 +425,8 @@ COMPOSE_PROJECT := quicbaas-$(RUN_ID_SLUG)
 # CI names the integration stack per run (ci-template IT_PROJECT).
 COMPOSE_PROJECT_INTEGRATION := $(or $(IT_PROJECT),$(COMPOSE_PROJECT)-integration)
 # The integration stack's test-runner image (#3002): integration-test builds it
-# under this tag and certs-init runs it. CI's integration-image job builds it
-# once (make integration-images) and each shard loads it (IT_PREBUILT=1).
+# under this tag and certs-init runs it. CI's integration-test-image job builds
+# it once (make integration-images IT_SKIP_NODE_IMAGE=1) and each shard loads it (IT_PREBUILT=1).
 IT_TEST_IMAGE ?= $(COMPOSE_PROJECT_INTEGRATION)-test:local
 # The stack's fixture images (#3463). The compose file pins each by digest
 # behind an IT_<SERVICE>_IMAGE variable. integration-images pulls each pinned
@@ -6204,8 +6204,8 @@ docker-build-integration-image: ## Build the integration devcontainer image, the
 integration-test integration-bench cluster-down-integration integration-images: export QUICBAAS_INTEGRATION_IMAGE = $(INTEGRATION_IMAGE)
 integration-test integration-bench cluster-down-integration integration-images: export IT_TEST_IMAGE := $(IT_TEST_IMAGE)
 
-# CI's integration-image job (#3002): build the integration node image and the
-# compose test-runner image, with every integration test binary pre-built in
+# CI's integration-image and integration-test-image jobs (#3002, #3507):
+# build the integration node image and the compose test-runner image, with every integration test binary pre-built in
 # it, once per run. The shards load both and run make integration-test
 # IT_PREBUILT=1, which builds neither. IT_BUILD_SERVICES names every compose
 # service with a build: section, as the old shard path built them all with a
@@ -6213,13 +6213,20 @@ integration-test integration-bench cluster-down-integration integration-images: 
 # list to the compose file, so a new build: section cannot be left unbuilt.
 IT_BUILD_SERVICES := integration-test
 
+# IT_SKIP_NODE_IMAGE=1 (#3507): make integration-images builds the test-runner
+# image and pulls the fixtures without building the integration node image,
+# which the test-runner image does not use. CI's integration-test-image job
+# sets it, as integration-image builds the node image beside it; a
+# developer's make integration-images still builds both.
+IT_SKIP_NODE_IMAGE ?= 0
+
 .PHONY: it-fixture-tags
 it-fixture-tags: ## Print the fixture images' handover tags (#3463), as CI saves them with the test-runner image
 	@echo $(IT_FIXTURE_TAGS)
 
 .PHONY: integration-images
-integration-images: ## Build the integration node image and the test-runner image (with its test binaries) once
-	@$(MAKE) --no-print-directory docker-build-integration-image
+integration-images: ## Build the integration node image (unless IT_SKIP_NODE_IMAGE=1) and the test-runner image (with its test binaries) once
+	@$(if $(filter 1,$(IT_SKIP_NODE_IMAGE)),echo "$(YELLOW)IT_SKIP_NODE_IMAGE=1: not building the integration node image$(NC)",$(MAKE) --no-print-directory docker-build-integration-image)
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@set -o pipefail; \
 	trap '$(GOMODAUTH_CLEAR)' EXIT; \
