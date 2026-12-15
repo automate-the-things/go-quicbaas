@@ -80,4 +80,12 @@ func assertFreshModuleKeepsSharedStateWithSO(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, qrdbsdk.PermissionScopeCross, scope,
 		"%s keeps its declared cross-tenant scope, not a derived self scope", perm)
+
+	// Only the reserved contribution is registered: QuicBaaS's other role
+	// placements stay the host's (#3453). Operator holds placement:place only
+	// through permission.Register, which this host never called.
+	assert.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleOperator, quicbaaspermission.PlacementPlace),
+		"NewModule alone must not give Operator %s", quicbaaspermission.PlacementPlace)
+	assert.False(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleOperator, quicbaaspermission.PlacementRead),
+		"NewModule alone must not give Operator %s", quicbaaspermission.PlacementRead)
 }
