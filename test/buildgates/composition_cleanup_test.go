@@ -87,6 +87,47 @@ func TestCompositionCleanUpTableIsEmpty(t *testing.T) {
 	}
 }
 
+// compositionCleanUpApproval is the owner's review approving the removal of
+// row C1 on PR #3444 (docs/SPEC.md line 6: removing a row needs the owner's
+// change; finding #3457).
+const compositionCleanUpApproval = "https://github.com/automate-the-things/go-quicbaas/pull/3444#pullrequestreview-6319649842"
+
+// TestCompositionCleanUpRemovalIsOwnerApproved: the composition row's plan
+// records the owner's approval of removing row C1 from docs/SPEC.md: the
+// 2026-12-02 decision and the review on PR #3444 that approved landing it.
+func TestCompositionCleanUpRemovalIsOwnerApproved(t *testing.T) {
+	plan := readFile(t, filepath.Join(repoRoot, "docs", "plans", "1648.md"))
+	slice, found := sectionText(plan, "## Slices, in order")
+	if !found {
+		t.Fatal(`docs/plans/1648.md has no "## Slices, in order" section`)
+	}
+	for _, want := range []string{"owner-approved", "2026-12-02", compositionCleanUpApproval} {
+		if !strings.Contains(slice, want) {
+			t.Errorf("docs/plans/1648.md does not record the owner's approval of removing row C1: missing %q", want)
+		}
+	}
+}
+
+// sectionText returns the text of spec under heading, up to the next
+// heading. found is false when the heading is missing.
+func sectionText(spec, heading string) (text string, found bool) {
+	lines := strings.Split(spec, "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) != heading {
+			continue
+		}
+		var body []string
+		for _, next := range lines[i+1:] {
+			if strings.HasPrefix(strings.TrimSpace(next), "#") {
+				break
+			}
+			body = append(body, next)
+		}
+		return strings.Join(body, "\n"), true
+	}
+	return "", false
+}
+
 // TestCompositionCleanUpC1StaysRemoved: what row C1 named is gone, so the
 // empty table states the code. The `qrdb:` config block, its transport
 // constants and defaults, and the remote transport factory behind
