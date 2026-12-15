@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
@@ -239,6 +240,36 @@ func TestHandleRAGQuery_ExplicitZeroMinScoreReachesSearch(t *testing.T) {
 
 	omitted := query(map[string]interface{}{"query": "test query", "namespace": "test"})
 	assert.Equal(t, 0, omitted["result_count"], "an omitted min_score takes the 0.7 default and drops the 0.5 hit")
+}
+
+// TestHandleRAGQuery_MalformedMinScoreIsRefused checks that a min_score that
+// does not parse is refused as invalid input instead of running the query
+// with the default threshold.
+func TestHandleRAGQuery_MalformedMinScoreIsRefused(t *testing.T) {
+	searched := false
+	svc := &ragSearchMockService{
+		extendedMockService: extendedMockService{ollamaSvc: &mocks.MockOllamaService{
+			EmbedFunc: func(context.Context, *service.OllamaEmbedRequest) (*service.OllamaEmbedResponse, error) {
+				return &service.OllamaEmbedResponse{Embedding: []float32{0.1, 0.2}}, nil
+			},
+		}},
+		vectorSvc: &mocks.MockVectorService{
+			SearchSimilarFunc: func(context.Context, *service.SearchSimilarRequest) (*service.SearchSimilarResponse, error) {
+				searched = true
+				return &service.SearchSimilarResponse{}, nil
+			},
+		},
+	}
+	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
+	registry := NewToolRegistry(svc, log)
+
+	_, err := registry.ExecuteTool(context.Background(), "quicbaas_rag_query",
+		map[string]interface{}{"query": "test query", "namespace": "test", "min_score": "abc"})
+	require.Error(t, err)
+	var qbErr *qberrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, qberrors.ErrInvalidInput, qbErr.Code)
+	assert.False(t, searched, "the search must not run")
 }
 
 func TestExecuteRAGTool_UnknownRAGTool(t *testing.T) {

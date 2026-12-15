@@ -62,10 +62,12 @@ func (r *ToolRegistry) handleRAGQuery(ctx context.Context, args map[string]inter
 		req.MaxTokens = int(v)
 	}
 	if v, ok := args["min_score"].(string); ok {
-		if f, err := strconv.ParseFloat(v, 32); err == nil {
-			req.MinScore = float32(f)
-			req.MinScoreSet = true
+		f, err := strconv.ParseFloat(v, 32)
+		if err != nil {
+			return nil, api.NewInvalidFormatError("min_score", err)
 		}
+		req.MinScore = float32(f)
+		req.MinScoreSet = true
 	}
 	req.Template, _ = args["template"].(string)
 	if v, ok := args["include_citations"].(string); ok {
