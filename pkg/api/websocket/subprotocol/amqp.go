@@ -235,8 +235,8 @@ type AMQPHandler struct {
 	// never visible before it receives publications.
 	declareMu sync.Mutex
 
-	// queuesMu protects queues and every queue's messages, consumers and
-	// next. A connection's state.mu may be held while taking it, never the
+	// queuesMu protects queues and every queue's messages, bindings,
+	// consumers and next. A connection's state.mu may be held while taking it, never the
 	// reverse; routesMu is never held with it, and the hub is never called
 	// under it.
 	queuesMu sync.Mutex
@@ -1556,10 +1556,14 @@ func (h *AMQPHandler) handleQueueBind(ctx context.Context, frame *AMQPFrame, arg
 	if ch != nil {
 		queue := ch.queues[string(queueName)]
 		if queue != nil {
+			// The queue is shared by every connection that declared it;
+			// its bindings belong to queuesMu, not to this state.mu.
+			h.queuesMu.Lock()
 			queue.bindings = append(queue.bindings, amqpBinding{
 				exchange:   exchangeName,
 				routingKey: routingKey,
 			})
+			h.queuesMu.Unlock()
 		}
 	}
 	state.mu.Unlock()
@@ -1619,6 +1623,7 @@ func (h *AMQPHandler) handleQueueUnbind(ctx context.Context, frame *AMQPFrame, a
 	if ch != nil {
 		queue := ch.queues[string(queueName)]
 		if queue != nil {
+			h.queuesMu.Lock()
 			newBindings := make([]amqpBinding, 0, len(queue.bindings))
 			for _, b := range queue.bindings {
 				if b.exchange != exchangeName || b.routingKey != routingKey {
@@ -1626,6 +1631,7 @@ func (h *AMQPHandler) handleQueueUnbind(ctx context.Context, frame *AMQPFrame, a
 				}
 			}
 			queue.bindings = newBindings
+			h.queuesMu.Unlock()
 		}
 	}
 	state.mu.Unlock()
