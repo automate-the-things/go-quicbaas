@@ -111,6 +111,15 @@ func (b *builder) BuildWithTemplate(results []Result, template Template, maxToke
 			}
 			results = fitResults
 		}
+		// A first result larger than the whole budget is kept, cut to the
+		// budget left after the formatting and metadata overhead.
+		if budget := maxTokens - 250; len(results) > 0 && budget > 0 {
+			if cut := TruncateContent(results[0].Content, budget, b.tokenizer); cut != results[0].Content {
+				results = append([]Result(nil), results...)
+				results[0].Content = cut
+				truncated = true
+			}
+		}
 
 	case TruncationNone:
 		// No truncation
