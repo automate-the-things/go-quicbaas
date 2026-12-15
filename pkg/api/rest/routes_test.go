@@ -179,7 +179,10 @@ import (
 // under users:read, roles:assign and roles:unassign.
 // PLUS 2 for signed policy documents put and get
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
-\1const baseRouteTableSize = 702\n
+// MINUS 2 for the system init-shamir routes (POST /api/v1/barrier/shamir/initialize
+// and POST /v1/barrier/shamir/initialize), removed by #1830.
+const baseRouteTableSize = 702
+
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
 // on every entry.
