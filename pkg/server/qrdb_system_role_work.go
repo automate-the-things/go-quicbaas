@@ -129,10 +129,20 @@ func (r systemRoles) DeleteBuiltInRoles(ctx context.Context, tenantID string) er
 	return r.RoleAdapter.DeleteBuiltInRoles(systemRoleWorkIn(ctx, tenantID), tenantID)
 }
 
-// systemRoleService returns the in-process role service when ctx is system
-// role work and the node has one, or nil.
+// systemRoleService returns the in-process role service when the node has
+// one and ctx carries no principal, or nil.
+//
+// The platform role store is quicbaas's own store: a call reaching it with no
+// principal is either system role work (see isSystemRoleWork) or a role write
+// quicbaas's IAM layer has already authorized for its caller. Neither can run
+// as the service principal: it lives in the system tenant and go-qrdb refuses
+// it any role in another tenant, and the grant guard refuses it any role
+// carrying a permission beyond the role verbs it holds. Both therefore run on
+// the in-process role service, in the tenant the context binds (an unbound
+// context is the system tenant), which refuses work in any other tenant. A
+// context carrying a principal keeps it and is checked as that principal.
 func (c *serviceRoleClient) systemRoleService(ctx context.Context) role.RoleServicer {
-	if c.system == nil || !isSystemRoleWork(ctx) {
+	if c.system == nil || auth.IdentityFromContext(ctx) != nil {
 		return nil
 	}
 	return c.system()
