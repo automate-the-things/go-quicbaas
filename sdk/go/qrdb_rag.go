@@ -89,8 +89,12 @@ func (c *client) qrdbRAG() (QRDBRAGClient, error) {
 			}
 		}
 		// Never fall through to go-qrdb's own REST or MCP sub-client: it
-		// sends no platform bearer.
-		if c.opts == nil || (c.opts.transportType != TransportGRPC &&
+		// sends no platform bearer. A transport supplied through
+		// NewClientWithTransport that has no RAG adapter is refused too:
+		// its options name the default transport, and a qrdb sub-client
+		// dialled from them would bypass the supplied connection and its
+		// authentication.
+		if c.opts == nil || c.opts.injectedTransport || (c.opts.transportType != TransportGRPC &&
 			c.opts.transportType != TransportUnix &&
 			c.opts.transportType != TransportEmbedded) {
 			return nil, sdkerrors.NewInvalidInput("QRDBRAG",
@@ -134,6 +138,13 @@ type qrdbTenantRAGClient struct {
 
 // bind resolves the call's tenant: the context's binding, else the client's.
 func (t *qrdbTenantRAGClient) bind(ctx context.Context) (context.Context, error) {
+	// A tenantless identity is refused before any binding is chosen: an SDK
+	// or go-qrdb binding, or WithTenant's default, never stands in for the
+	// tenant the authenticated caller lacks.
+	if identity := qrdbsdk.IdentityFromContext(ctx); identity != nil && identity.TenantID == "" {
+		return nil, sdkerrors.NewForbidden("QRDBRAG",
+			"the call's authenticated identity carries no tenant")
+	}
 	id, bound, err := qrdbCallTenant(ctx)
 	if err != nil {
 		return nil, err

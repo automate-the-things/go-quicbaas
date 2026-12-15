@@ -58,6 +58,10 @@ type TLSConfig struct {
 type clientOptions struct {
 	// Transport selection
 	transportType TransportType
+	// injectedTransport marks a client built by NewClientWithTransport: its
+	// transportType is the default, not a description of the supplied
+	// transport, so no sub-client may be dialled from it.
+	injectedTransport bool
 
 	// Connection settings
 	timeout          time.Duration
