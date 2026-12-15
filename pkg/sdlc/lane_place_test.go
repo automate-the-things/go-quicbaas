@@ -3,8 +3,10 @@ package sdlc
 import (
 	"context"
 	"crypto"
+	"encoding/json"
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -109,7 +111,7 @@ func (lpAppraiser) AppraiseHost(_ context.Context, ev *orchestration.HostEvidenc
 	case "good":
 		return &orchestration.HostAppraisal{Verified: true}, nil
 	case "error":
-		return nil, errors.New("appraisal could not run")
+		return nil, errors.New("post https://attest.internal:9443/appraise: 503")
 	default:
 		return &orchestration.HostAppraisal{Failures: []orchestration.HostAppraisalFailure{{Check: "baseline"}}}, nil
 	}
@@ -135,6 +137,9 @@ func newLPPlacer(t *testing.T, fleet *lpFleet, cfg LanePlaceConfig, slots int, m
 	}
 	if mutate != nil {
 		mutate(&src)
+	}
+	if cfg.HoldTTL == 0 {
+		cfg.HoldTTL = 10 * time.Minute
 	}
 	placer, err := NewLanePlacer(src, cfg)
 	if err != nil {
@@ -396,10 +401,12 @@ func TestSF_PL_05_UnpreparedHostIsRefused(t *testing.T) {
 		evidence map[string]string // host -> reference values; absent is no evidence
 		want     string
 		parked   bool
+		cause    bool // the source failed: its error is the refusal's Cause, not its Detail
 	}{
 		{name: "verified host places", evidence: map[string]string{"a": "good"}, want: "a"},
 		{name: "failed appraisal", evidence: map[string]string{"a": "bad"}, parked: true},
-		{name: "appraisal cannot run", evidence: map[string]string{"a": "error"}, parked: true},
+		{name: "appraisal cannot run", evidence: map[string]string{"a": "error"}, parked: true, cause: true},
+		{name: "evidence cannot be read", evidence: map[string]string{"a": "evidence-error"}, parked: true, cause: true},
 		{name: "no evidence", evidence: map[string]string{}, parked: true},
 		{name: "roomier unprepared host is passed over", evidence: map[string]string{"a": "bad", "b": "good"}, want: "b"},
 	}
@@ -416,6 +423,9 @@ func TestSF_PL_05_UnpreparedHostIsRefused(t *testing.T) {
 					if !ok {
 						return nil, nil
 					}
+					if ref == "evidence-error" {
+						return nil, errors.New("dial tcp 10.0.0.9:8443: connection refused")
+					}
 					return &orchestration.HostEvidence{ReferenceValues: ref}, nil
 				}
 			})
@@ -427,6 +437,18 @@ func TestSF_PL_05_UnpreparedHostIsRefused(t *testing.T) {
 				r, ok := lpRefusal(got, "a")
 				if !got.Parked || !ok || r.Reason != LaneHostUnprepared {
 					t.Fatalf("placement = %+v, want parked unprepared", got)
+				}
+				if tt.cause != (r.Cause != nil) {
+					t.Fatalf("refusal cause = %v, want one: %v", r.Cause, tt.cause)
+				}
+				out, err := json.Marshal(got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, internal := range []string{"10.0.0.9", "attest.internal", "connection refused", "503"} {
+					if strings.Contains(string(out), internal) || strings.Contains(r.String(), internal) {
+						t.Fatalf("placement shows the source's error text %q: %s", internal, out)
+					}
 				}
 				return
 			}
@@ -447,4 +469,348 @@ func TestSF_PL_05_UnpreparedHostIsRefused(t *testing.T) {
 			t.Fatalf("err = %v, want ErrLanePlacerConfig", err)
 		}
 	})
+}
+
+// lpNodeFunc is a node reader the test steers.
+type lpNodeFunc func(ctx context.Context, tenantID, nodeID string) (*orchestration.FleetNode, error)
+
+func (f lpNodeFunc) GetFleetNode(ctx context.Context, tenantID, nodeID string) (*orchestration.FleetNode, error) {
+	return f(ctx, tenantID, nodeID)
+}
+
+// lpInventoryFunc is an inventory the test steers.
+type lpInventoryFunc func(ctx context.Context, tenantID string) ([]orchestration.PlacementHost, error)
+
+func (f lpInventoryFunc) PlacementHosts(ctx context.Context, tenantID string) ([]orchestration.PlacementHost, error) {
+	return f(ctx, tenantID)
+}
+
+// lpWithin runs f and fails the test when it does not return in time.
+func lpWithin(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s blocked", what)
+	}
+}
+
+// SF-PL-02: a placement in flight takes a fleet slot until Done, so the
+// fleet's bound holds before the placed lanes launch.
+func TestSF_PL_02_PlacementsInFlightCountAgainstFleetSlots(t *testing.T) {
+	nodes := func() []*orchestration.FleetNode {
+		return []*orchestration.FleetNode{lpNode("a", 32, 100), lpNode("b", 32, 100), lpNode("c", 32, 100)}
+	}
+	ctx := context.Background()
+
+	t.Run("one slot left takes one placement", func(t *testing.T) {
+		fleet := newLPFleet(nodes()...)
+		fleet.live["a:7443"] = 1
+		placer := newLPPlacer(t, fleet, LanePlaceConfig{}, 2, nil)
+		first, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l1"})
+		if err != nil || first.Parked {
+			t.Fatalf("first placement = %+v, %v, want placed", first, err)
+		}
+		second, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l2"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !second.Parked || len(second.Refusals) != 3 {
+			t.Fatalf("second placement = %+v, want parked on every host", second)
+		}
+		for _, r := range second.Refusals {
+			if r.Reason != LaneHostFleetFull {
+				t.Fatalf("refusal = %+v, want %q", r, LaneHostFleetFull)
+			}
+		}
+		placer.Done(first)
+		third, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l3"})
+		if err != nil || third.Parked {
+			t.Fatalf("placement after Done = %+v, %v, want placed", third, err)
+		}
+	})
+
+	t.Run("concurrent placements take only the free slot", func(t *testing.T) {
+		fleet := newLPFleet(nodes()...)
+		fleet.live["a:7443"] = 1
+		placer := newLPPlacer(t, fleet, LanePlaceConfig{}, 2, nil)
+		results := make([]LanePlacement, 3)
+		var wg sync.WaitGroup
+		for i := range results {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				p, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: []string{"l1", "l2", "l3"}[i]})
+				if err != nil {
+					t.Error(err)
+				}
+				results[i] = p
+			}(i)
+		}
+		wg.Wait()
+		placed := 0
+		for _, r := range results {
+			if !r.Parked {
+				placed++
+			}
+		}
+		if placed != 1 {
+			t.Fatalf("placed %d lanes with one fleet slot free: %+v", placed, results)
+		}
+	})
+
+	t.Run("fleet-full refusals name the host identity", func(t *testing.T) {
+		fleet := newLPFleet(lpNode("a", 32, 100))
+		fleet.live["a:7443"] = 1
+		placer := newLPPlacer(t, fleet, LanePlaceConfig{}, 1, func(src *LanePlacerSources) {
+			src.Inventory = lpInventoryFunc(func(context.Context, string) ([]orchestration.PlacementHost, error) {
+				return []orchestration.PlacementHost{{Host: "a:7443", NodeIDs: []string{"node-a"}}}, nil
+			})
+		})
+		got, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, ok := lpRefusal(got, "a"); !got.Parked || !ok || r.Reason != LaneHostFleetFull {
+			t.Fatalf("placement = %+v, want fleet full on host a", got)
+		}
+	})
+}
+
+// SF-PL-02: a hold Done is never called for lapses after the hold TTL, and
+// the lapsed placement's late Done does not release the next one.
+func TestSF_PL_02_HoldLapsesAfterTTL(t *testing.T) {
+	now := lpNow
+	fleet := newLPFleet(lpNode("a", 32, 100))
+	placer := newLPPlacer(t, fleet, LanePlaceConfig{HoldTTL: 5 * time.Minute}, 0, func(src *LanePlacerSources) {
+		src.Now = func() time.Time { return now }
+	})
+	ctx := context.Background()
+	// advance moves the clock and keeps the node's report fresh, so only the
+	// hold decides.
+	advance := func(d time.Duration) {
+		now = now.Add(d)
+		fleet.set("node-a", func(n *orchestration.FleetNode) {
+			n.LastSeen = now.UnixNano()
+			n.HostMetrics.CollectedAt = now
+		})
+	}
+
+	first, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l1"})
+	if err != nil || first.Host != "a" {
+		t.Fatalf("first placement = %+v, %v, want a", first, err)
+	}
+	advance(5*time.Minute - time.Second)
+	held, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := lpRefusal(held, "a"); !held.Parked || r.Reason != LaneHostPlacementInFlight || r.Detail != "lane l1" {
+		t.Fatalf("placement inside the TTL = %+v, want parked behind l1", held)
+	}
+
+	advance(time.Second)
+	readmitted, err := placer.Readmit(ctx, lpTenant)
+	if err != nil || len(readmitted) != 1 || readmitted[0].LaneID != "l2" || readmitted[0].Host != "a" {
+		t.Fatalf("readmit after the TTL = %+v, %v, want l2 on a", readmitted, err)
+	}
+
+	placer.Done(first)
+	third, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := lpRefusal(third, "a"); !third.Parked || r.Detail != "lane l2" {
+		t.Fatalf("placement after l1's late Done = %+v, want parked behind l2", third)
+	}
+
+	t.Run("a hold TTL must be set", func(t *testing.T) {
+		admission, _ := orchestration.NewDefaultFleetAdmission(0)
+		capacity, _ := orchestration.NewDeclaredFleetCapacity(0)
+		for _, ttl := range []time.Duration{0, -time.Second} {
+			_, err := NewLanePlacer(LanePlacerSources{Inventory: fleet, Nodes: fleet, Capacity: capacity, Admission: admission}, LanePlaceConfig{HoldTTL: ttl})
+			if !errors.Is(err, ErrLanePlacerConfig) {
+				t.Fatalf("TTL %v: err = %v, want ErrLanePlacerConfig", ttl, err)
+			}
+		}
+	})
+}
+
+// SF-PL-03: Readmit stops at a fleet read error and returns the placements it
+// made before it; each holds its host until Done.
+func TestSF_PL_03_ReadmitErrorReturnsHeldPlacements(t *testing.T) {
+	fleet := newLPFleet(lpNode("a", 3, 100), lpNode("b", 3, 100))
+	var (
+		mu       sync.Mutex
+		calls    int
+		failFrom int // the call that fails first; zero never fails
+	)
+	placer := newLPPlacer(t, fleet, LanePlaceConfig{}, 0, func(src *LanePlacerSources) {
+		src.Nodes = lpNodeFunc(func(ctx context.Context, tenantID, nodeID string) (*orchestration.FleetNode, error) {
+			mu.Lock()
+			calls++
+			fail := failFrom > 0 && calls >= failFrom
+			mu.Unlock()
+			if fail {
+				return nil, errors.New("fleet registry unavailable")
+			}
+			return fleet.GetFleetNode(ctx, tenantID, nodeID)
+		})
+	})
+	ctx := context.Background()
+	for _, id := range []string{"l1", "l2"} {
+		if p, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: id}); err != nil || !p.Parked {
+			t.Fatalf("placing %s on unhealthy hosts = %+v, %v, want parked", id, p, err)
+		}
+	}
+	fleet.set("node-a", func(n *orchestration.FleetNode) {
+		n.HostMetrics.MemAvailableBytes = orchestration.Measured(float64(32 * lpGiB))
+	})
+	fleet.set("node-b", func(n *orchestration.FleetNode) {
+		n.HostMetrics.MemAvailableBytes = orchestration.Measured(float64(16 * lpGiB))
+	})
+
+	// l1 reads nodes a and b and takes a; l2 skips held a and fails reading b.
+	mu.Lock()
+	calls, failFrom = 0, 3
+	mu.Unlock()
+	placed, err := placer.Readmit(ctx, lpTenant)
+	if err == nil {
+		t.Fatal("Readmit: no error, want the node read's")
+	}
+	if len(placed) != 1 || placed[0].LaneID != "l1" || placed[0].Host != "a" {
+		t.Fatalf("Readmit placed %+v with its error, want l1 on a", placed)
+	}
+	if ids := placer.Parked(lpTenant); len(ids) != 1 || ids[0] != "l2" {
+		t.Fatalf("parked after the error = %v, want [l2]", ids)
+	}
+
+	mu.Lock()
+	failFrom = 0
+	mu.Unlock()
+	again, err := placer.Readmit(ctx, lpTenant)
+	if err != nil || len(again) != 1 || again[0].Host != "b" {
+		t.Fatalf("Readmit while l1 holds a = %+v, %v, want l2 on b", again, err)
+	}
+	placer.Done(placed[0])
+	next, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l3"})
+	if err != nil || next.Host != "a" {
+		t.Fatalf("placement after Done on the error-path result = %+v, %v, want a", next, err)
+	}
+}
+
+// SF-PL-02: a lane that holds a host, or that another call is placing, is
+// not placed a second time; Readmit leaves it parked for that call.
+func TestSF_PL_02_LaneIsPlacedOnce(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("a held lane is refused until Done", func(t *testing.T) {
+		placer := newLPPlacer(t, newLPFleet(lpNode("a", 32, 100), lpNode("b", 32, 100)), LanePlaceConfig{}, 0, nil)
+		first, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l1"})
+		if err != nil || first.Parked {
+			t.Fatalf("placement = %+v, %v", first, err)
+		}
+		if _, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l1"}); !errors.Is(err, ErrLaneAlreadyPlaced) || !errors.Is(err, ErrLanePlaceRequest) {
+			t.Fatalf("second placement of l1: err = %v, want ErrLaneAlreadyPlaced", err)
+		}
+		placer.Done(first)
+		if p, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l1"}); err != nil || p.Parked {
+			t.Fatalf("placement after Done = %+v, %v", p, err)
+		}
+	})
+
+	t.Run("readmit skips a lane being placed", func(t *testing.T) {
+		entered, release := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		var calls int
+		var mu sync.Mutex
+		placer := newLPPlacer(t, newLPFleet(lpNode("a", 32, 100)), LanePlaceConfig{}, 0, func(src *LanePlacerSources) {
+			src.Appraiser = lpAppraiser{}
+			src.Evidence = func(context.Context, string, string) (*orchestration.HostEvidence, error) {
+				mu.Lock()
+				calls++
+				n := calls
+				mu.Unlock()
+				if n == 1 {
+					return nil, nil // the first placement parks
+				}
+				once.Do(func() { close(entered) })
+				<-release
+				return &orchestration.HostEvidence{ReferenceValues: "good"}, nil
+			}
+		})
+		if p, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l1"}); err != nil || !p.Parked {
+			t.Fatalf("placement = %+v, %v, want parked", p, err)
+		}
+		result := make(chan LanePlacement, 1)
+		go func() {
+			p, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l1"})
+			if err != nil {
+				t.Error(err)
+			}
+			result <- p
+		}()
+		<-entered
+		lpWithin(t, "Readmit", func() {
+			readmitted, err := placer.Readmit(ctx, lpTenant)
+			if err != nil || len(readmitted) != 0 {
+				t.Errorf("Readmit while l1 is being placed = %+v, %v, want nothing", readmitted, err)
+			}
+		})
+		close(release)
+		if p := <-result; p.Parked || p.Host != "a" {
+			t.Fatalf("placement = %+v, want a", p)
+		}
+		if ids := placer.Parked(lpTenant); len(ids) != 0 {
+			t.Fatalf("parked = %v, want none", ids)
+		}
+	})
+}
+
+// SF-PL-05: a slow evidence source or appraiser holds up only the placement
+// waiting on it: another tenant's placement, Done and Parked go on.
+func TestSF_PL_05_SlowAppraisalBlocksNoOtherPlacement(t *testing.T) {
+	const otherTenant = "tenant-b"
+	other := lpNode("x", 32, 100)
+	other.TenantID = otherTenant
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	placer := newLPPlacer(t, newLPFleet(lpNode("a", 32, 100), other), LanePlaceConfig{}, 0, func(src *LanePlacerSources) {
+		src.Appraiser = lpAppraiser{}
+		src.Evidence = func(_ context.Context, tenantID, _ string) (*orchestration.HostEvidence, error) {
+			if tenantID == lpTenant {
+				once.Do(func() { close(entered) })
+				<-release
+			}
+			return &orchestration.HostEvidence{ReferenceValues: "good"}, nil
+		}
+	})
+	ctx := context.Background()
+	slow := make(chan LanePlacement, 1)
+	go func() {
+		p, err := placer.Place(ctx, lpTenant, LanePlaceRequest{LaneID: "l1"})
+		if err != nil {
+			t.Error(err)
+		}
+		slow <- p
+	}()
+	<-entered
+
+	lpWithin(t, "another tenant's placement", func() {
+		p, err := placer.Place(ctx, otherTenant, LanePlaceRequest{LaneID: "m1"})
+		if err != nil || p.Host != "x" {
+			t.Errorf("other tenant's placement = %+v, %v, want x", p, err)
+		}
+		placer.Done(p)
+		placer.Parked(lpTenant)
+	})
+	close(release)
+	if p := <-slow; p.Host != "a" {
+		t.Fatalf("slow placement = %+v, want a", p)
+	}
 }
