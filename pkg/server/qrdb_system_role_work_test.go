@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/auth"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -100,6 +101,34 @@ func TestServiceRoleClient_PrincipalKeepsItsCheck(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, svc.creates)
 	assert.Equal(t, 1, inner.creates)
+}
+
+
+// TestServiceRoleClient_SystemRoleWorkDropsTheCallerPrincipal proves that
+// system role work started under a caller's principal (a tenant provisioned
+// through the API by its administrator) runs on the in-process role service
+// in the tenant it seeds, with the caller's principal dropped. Before the
+// fix it went to the service principal's client, which go-qrdb refuses any
+// role outside the system tenant, so every API-provisioned tenant failed.
+func TestServiceRoleClient_SystemRoleWorkDropsTheCallerPrincipal(t *testing.T) {
+	svc := &recordingRoleService{}
+	inner := &recordingTransportRoleClient{}
+	bound := 0
+	c := newRecordingServiceRoleClient(svc, inner, func(ctx context.Context) (context.Context, error) {
+		bound++
+		return ctx, nil
+	})
+
+	caller := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{TenantID: qrdbsdk.SystemTenantID})
+	ctx := systemRoleWorkIn(caller, "tenant-a")
+	require.Nil(t, auth.IdentityFromContext(ctx), "system role work must carry no principal")
+
+	_, err := c.CreateRole(ctx, &transport.CreateRoleRequest{ID: "r1", Name: "so", TenantID: "tenant-a"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, svc.creates, "system role work must run on the in-process role service")
+	assert.Equal(t, "tenant-a", svc.gotTenant, "system role work must run in the tenant it seeds")
+	assert.Zero(t, inner.creates, "system role work must not reach the service principal's client")
+	assert.Zero(t, bound, "the service principal must not be bound")
 }
 
 // TestServiceRoleClient_NoInProcessServiceRefusesWhenTheBindFails proves that
