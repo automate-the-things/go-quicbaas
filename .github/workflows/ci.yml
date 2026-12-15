@@ -4952,10 +4952,6 @@ jobs:
       # toolchain image (it needs none today: the integration stage is FROM
       # base).
       IT_SELECT: ${{ github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && contains(github.event.pull_request.labels.*.name, 'ci:full') }}
-      # go-quicbaas (#3002): the compose project and the tag make
-      # integration-images builds the test-runner image under.
-      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-image
-      IT_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-image
     steps:
       - name: Refuse injected forge credentials
         shell: bash
@@ -5052,34 +5048,18 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "IT_BUILT=true" >> "$GITHUB_ENV"
 
-      # go-quicbaas (#3002): the test-runner image, with every integration
-      # test binary pre-built in it, is built once here where the integration
-      # image is handed over; make integration-images finds the integration
-      # image in the layer cache and builds the test-runner service on top.
-      # go-quicbaas (ci budget 12-11): only when the Integration shards run
-      # in this run; the condition after the hosted term is the integration
-      # job's own event, label, draft, path and merge-queue terms. Only the
-      # shards load the test-runner image and the handed-over integration
-      # image, so a run whose shards skip (a pull request without ci:full)
-      # builds the integration image alone, as it did before #3002, and
-      # saves the 10 to 15 minutes of pre-build and upload on its critical
-      # path. The pre-build is no gate (a compile error does not fail the
-      # image); every merge_group run still builds and hands over both.
-      - name: Build the test-runner image once (#3002)
-        id: test-runner
-        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
-        run: |
-          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
-          make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" IT_TEST_IMAGE="$IT_TEST_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
-          rm -f "$RUNNER_TEMP/gomodauth.env"
-
       - name: Check the image carries no private address
         if: ${{ !cancelled() && env.IT_BUILT == 'true' }}   # v1.85.3: on every runner kind
         run: scripts/ci-image-history.sh "$IT_IMAGE"
 
       - name: Hand the integration image to the run's jobs
         id: save
-        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && steps.test-runner.outcome == 'success' }}
+        # go-quicbaas (#3507): the test-runner image builds in the
+        # integration-test-image job, in parallel with this one, so the
+        # hand-off no longer waits on a test-runner step. It keeps that
+        # step's condition: the image is handed over only when the
+        # Integration shards run in this run (ci budget 12-11).
+        if: ${{ env.IT_BUILT == 'true' && runner.environment == 'github-hosted' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
         run: |
           mkdir -p "$RUNNER_TEMP/handoff-it"
           id=$(scripts/ci-image-cache.sh save it "$RUNNER_TEMP/handoff-it/it.tar")
@@ -5094,14 +5074,157 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+      # go-quicbaas (#3507): this job builds the node image alone; the
+      # integration-test-image job tears down the test-runner image.
+      - name: Tear down
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-it"
+          docker image rm "$IT_IMAGE" || true
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
+
+  # go-quicbaas (#3507): the test-runner image, with every integration test
+  # binary pre-built in it, builds in a job of its own, in parallel with the
+  # node image's integration-image job: its Dockerfile is FROM the Go image,
+  # not the node image, so it waits on no node build, and make
+  # integration-images IT_NODE_IMAGE=skip does not compile the node binary a
+  # second time. The runs-on, needs, if, timeout and permissions terms are
+  # integration-image's own. The shards need both jobs.
+  integration-test-image:
+    name: Integration test-runner image [build once, hand to the jobs]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    needs: [preflight]
+    if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && (needs.preflight.outputs.code_paths != 'false' || needs.preflight.outputs.web_paths != 'false') && (needs.preflight.outputs.go_paths != 'false' || needs.preflight.outputs.web_paths != 'false') && !(contains(needs.preflight.outputs.mq_skip, ',integration-image,') && contains(needs.preflight.outputs.mq_skip, ',integration,')) }}
+    timeout-minutes: 45       # CUSTOMIZE: ceil(1.5 x a cold integration image build's p95)
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.save.outputs.artifact }}
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+      # go-quicbaas (#3002): the compose project and the tag make
+      # integration-images builds the test-runner image under.
+      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-image
+      IT_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-image
+    steps:
+      - name: Refuse injected forge credentials
+        shell: bash
+        run: |
+          found=0
+          for v in $(compgen -e); do
+            case "$v" in
+              GIT_CONFIG_COUNT|GIT_CONFIG_KEY_*|GIT_CONFIG_VALUE_*)
+                echo "::error::the job environment carries $v; no credential may reach this job"
+                found=1
+                ;;
+            esac
+          done
+          exit "$found"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # v1.86.0: the pull request's merge commit and its base (HEAD^1),
+          # the diff ci-affected.py selects from.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Mask the LAN addresses
+        env:
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      # v1.86.0: a hosted runner short of disk deletes its unused toolsets in
+      # the background (scripts/ci-free-disk.sh); the step before the first
+      # disk-heavy step waits for it. Nothing happens on a pool runner or
+      # when CI_FREE_DISK_MIN_GB (repository variable, default 40) is free.
+      - name: Free the hosted runner's disk in the background (v1.86.0)
+        if: ${{ runner.environment == 'github-hosted' }}
+        env:
+          CI_FREE_DISK_MIN_GB: ${{ vars.CI_FREE_DISK_MIN_GB }}
+        run: scripts/ci-free-disk.sh start
+
+      - name: Scope the host caches by trust class (v1.85.0)
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          if [ -z "${CI_HOST_CACHE:-}" ]; then
+            echo "no CI_HOST_CACHE on this runner; the job uses its class-scoped volumes only"
+            exit 0
+          fi
+          # v1.85.3, the host contract: a job writes $CI_HOST_CACHE/<class> only
+          # when the runner mounts it writable; a pr pool mounts main/ and mq/
+          # read-only, so a main, schedule or mq job there writes a job-local
+          # directory instead. A job never touches another class's directory.
+          case $CI_CACHE_CLASS in
+            pr | mq | main) ;;
+            *) echo "::error::CI_CACHE_CLASS must be pr, mq or main, not '$CI_CACHE_CLASS': the job would write outside its trust class"; exit 1 ;;
+          esac
+          d="$CI_HOST_CACHE/$CI_CACHE_CLASS"
+          if mkdir -p "$d/gocache" "$d/gomod" "$d/host" 2>/dev/null && [ -w "$d/gocache" ] && [ -w "$d/gomod" ] && [ -w "$d/host" ]; then
+            { echo "GOCACHE=$d/gocache"; echo "GOMODCACHE=$d/gomod"; echo "CI_HOST_CACHE=$d/host"; } >> "$GITHUB_ENV"
+            exit 0
+          fi
+          l="${RUNNER_TEMP:?}/ci-cache-$CI_CACHE_CLASS"
+          mkdir -p "$l/gocache" "$l/gomod" "$l/host"
+          echo "::notice::the runner's $d is read-only on this runner; the job runs with a job-local cache"
+          { echo "GOCACHE=$l/gocache"; echo "GOMODCACHE=$l/gomod"; echo "CI_HOST_CACHE=$l/host"; } >> "$GITHUB_ENV"
+
+      - name: Reap stale CI stacks
+        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
+
+      - name: Wait for the freed disk (v1.86.0)
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: scripts/ci-free-disk.sh wait
+
+      - name: Validate the merge result, not the head alone
+        run: .github/scripts/ci-merge-base.sh "${{ github.event_name }}" "${{ github.base_ref }}" "${{ github.event.pull_request.base.sha }}"
+
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
+      # go-quicbaas (#3002): the test-runner image, with every integration
+      # test binary pre-built in it, is built once per run and handed to the
+      # shards. go-quicbaas (#3507): in this job of its own, in parallel with
+      # the node image's build; IT_NODE_IMAGE=skip builds no node image here.
+      # go-quicbaas (ci budget 12-11): only when the Integration shards run
+      # in this run; the condition after the hosted term is the integration
+      # job's own event, label, draft, path and merge-queue terms. Only the
+      # shards load the test-runner image and the handed-over integration
+      # image, so a run whose shards skip (a pull request without ci:full)
+      # builds neither here and saves the 10 to 15 minutes of pre-build and
+      # upload. The pre-build is no gate (a compile error does not fail the
+      # image); every merge_group run still builds and hands over both.
+      - name: Build the test-runner image once (#3002)
+        id: test-runner
+        if: ${{ runner.environment == 'github-hosted' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
+        run: |
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
+          make integration-images MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_TEST_IMAGE="$IT_TEST_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" IT_NODE_IMAGE=skip
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      # go-quicbaas (#3507): the private-address check, on the image this
+      # job built.
+      - name: Check the test-runner image carries no private address
+        if: ${{ !cancelled() && steps.test-runner.outcome == 'success' }}
+        run: scripts/ci-image-history.sh "$IT_TEST_IMAGE"
+
+      # go-quicbaas (#3507): the hand-off, guarded on this job's own build.
       - name: Hand the test-runner image to the run's jobs (#3002)
-        if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        id: save
+        if: ${{ steps.test-runner.outcome == 'success' && runner.environment == 'github-hosted' }}
         # The fixture images go with it (#3463), so a shard pulls nothing.
         run: |
           set -o pipefail
+          mkdir -p "$RUNNER_TEMP/handoff-it"
           tags=$(make -s it-fixture-tags)
           read -ra fixtures <<< "$tags"
           docker save "$IT_TEST_IMAGE" "${fixtures[@]}" | gzip -1 > "$RUNNER_TEMP/handoff-it/it-test.tar.gz"
+          echo "artifact=integration-test-image-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -5112,12 +5235,13 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+      # go-quicbaas (#3507): this job's own tear-down.
       - name: Tear down
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/handoff-it"
           read -ra fixtures <<< "$(make -s it-fixture-tags)"
-          docker image rm "$IT_IMAGE" "$IT_TEST_IMAGE" "${fixtures[@]}" || true
+          docker image rm "$IT_TEST_IMAGE" "${fixtures[@]}" || true
 
       - name: Remove the ci.slice image builder (self-hosted)
         if: ${{ always() && runner.environment == 'self-hosted' }}
@@ -5158,7 +5282,11 @@ jobs:
     # (#3015), iam, core, secrets, and rest1 (the catch-all) and rest2 halve the
     # rest; the test binaries are pre-built while the cluster starts.
     timeout-minutes: ${{ matrix.minutes }}
-    needs: [preflight, integration-image]   # v1.34; v1.85.0: the run's one integration image
+    # go-quicbaas (#3507): the test-runner image's job too. Its result is no
+    # term of the condition below: when it hands nothing over, a shard builds
+    # the test-runner image itself, as a pool shard does, and the CI Gate
+    # fails on the job.
+    needs: [preflight, integration-image, integration-test-image]   # v1.34; v1.85.0: the run's one integration image
     # v1.76 (item 412): a ci:full PR also needs a changed file matching
     # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
     # v1.84.0: integration_paths is also false on a docs-only PR and on a PR
@@ -5327,13 +5455,14 @@ jobs:
           docker tag "$IMAGE_ID" "$IT_IMAGE"
           docker image rm "$RUN_IMAGE" >/dev/null
 
-      # go-quicbaas (#3002): the test-runner image the integration-image job
-      # built, loaded and tagged with this shard's own name. With both images
+      # go-quicbaas (#3002): the test-runner image the integration-test-image
+      # job built, loaded and tagged with this shard's own name. go-quicbaas
+      # (#3507): guarded on that job's own hand-off. With both images
       # taken, make integration-test IT_PREBUILT=1 builds neither; a pool
       # shard takes no artifact and builds both, as before.
       - name: Download the run's test-runner image (#3002)
         id: dl_it_test
-        if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
@@ -5342,7 +5471,7 @@ jobs:
           path: ${{ runner.temp }}/handoff-it-test
       - name: Download the run's test-runner image (#3002), retried once (v1.86.3)
         id: dl_it_test_retry
-        if: ${{ (needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_it_test.outcome != 'success' }}
+        if: ${{ (needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_it_test.outcome != 'success' }}
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
@@ -5350,7 +5479,7 @@ jobs:
           name: integration-test-image-${{ github.run_attempt }}
           path: ${{ runner.temp }}/handoff-it-test
       - name: Record the download path (v1.86.3)
-        if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         env:
           WHAT: "Download the run's test-runner image (#3002)"
           FIRST: ${{ steps.dl_it_test.outcome }}
@@ -5365,7 +5494,7 @@ jobs:
           echo "- $WHAT: $took" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Take the run's test-runner image (#3002)
-        if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
         env:
           SRC_TEST_IMAGE: ${{ github.event.repository.name }}-ci-it-test:${{ github.run_id }}-${{ github.run_attempt }}-image
         run: |
@@ -5543,7 +5672,8 @@ jobs:
     # Integration runs as package shards (test/integration/shard_packages.sh)
     # and gates: CI Gate needs every shard and checks the job as `full`; over
     # the matrix, needs.integration.result is failure if any shard fails.
-    needs: [preflight, toolchain, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration, gitleaks]
+    # go-quicbaas (#3507): integration-test-image builds the test-runner image.
+    needs: [preflight, toolchain, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration-test-image, integration, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -5696,6 +5826,8 @@ jobs:
           check lint-vet    "${{ needs.lint-vet.result }}" pr
           check image       "${{ needs.image.result }}" code
           check integration-image "${{ needs.integration-image.result }}" code
+          # go-quicbaas (#3507): the test-runner image's job, scoped as integration-image.
+          check integration-test-image "${{ needs.integration-test-image.result }}" code
           check unit        "${{ needs.unit.result }}" code
           check coverage    "${{ needs.coverage.result }}" code
           check unit-pass   "${{ needs.unit-pass.result }}" code
@@ -5787,7 +5919,8 @@ jobs:
   # kept so the file follows the template. needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration, gitleaks, ci-gate, queue-sweep]   # v1.86.0: queue-sweep
+    # go-quicbaas (#3507): integration-test-image is a job above.
+    needs: [preflight, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration-test-image, integration, gitleaks, ci-gate, queue-sweep]   # v1.86.0: queue-sweep
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
