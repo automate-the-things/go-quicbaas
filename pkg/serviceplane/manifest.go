@@ -8,6 +8,8 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
 // Manifest is what a service is: the image it runs, the policies it runs
@@ -92,10 +94,101 @@ type Port struct {
 	Protocol string `json:"protocol"`
 }
 
-// Placement constrains where a service runs: every label in NodeSelector must
-// match the node's.
+// Placement is where a service's instances may run, declared in the
+// placement engine's own terms (pkg/scheduler/placement, PlacementRequest)
+// with the engine's field names (docs/native-descriptor/engineering.md
+// §3.1). It is applied once per instance (Manifest.PlacementRequest): the
+// workload is the instance and the group is the service's full name. The
+// fleet PlacementSpec is not used.
 type Placement struct {
-	NodeSelector map[string]string `json:"node_selector,omitempty"`
+	// Constraints are hard requirements on node labels: In, NotIn, Exists
+	// or DoesNotExist, the last two with no values.
+	Constraints []placement.Constraint `json:"constraints,omitempty"`
+	// Affinity attracts each instance to the nodes hosting the services
+	// whose full names (<name>.<namespace>) the terms' groups are.
+	Affinity []placement.AffinityTerm `json:"affinity,omitempty"`
+	// AntiAffinity repels each instance from those nodes.
+	AntiAffinity []placement.AffinityTerm `json:"anti_affinity,omitempty"`
+	// Spread spreads the service's instances across a topology domain.
+	Spread *placement.SpreadConstraint `json:"spread,omitempty"`
+	// Strategy ranks the feasible nodes: binpack or spread, spread when
+	// empty.
+	Strategy placement.Strategy `json:"strategy,omitempty"`
+}
+
+// Placement resources an instance requests: the engine's resource names.
+const (
+	PlacementResourceCPU    = "cpu_millis"
+	PlacementResourceMemory = "memory_bytes"
+)
+
+// FullName is the service's full name, <name>.<namespace>, the namespace
+// "default" when the manifest gives none. It is the placement group of the
+// service's instances.
+func (m *Manifest) FullName() string {
+	return m.Name + "." + m.NamespaceOrDefault()
+}
+
+// PlacementRequest is the placement engine's request for one instance of
+// the service: the workload is the instance, the group the service's full
+// name, the resources the manifest's, and the constraints, affinity,
+// anti-affinity, spread and strategy the manifest's placement, the strategy
+// spread when the manifest names none. A request the engine would refuse
+// is refused here with a ManifestError on placement, and an empty instance
+// is refused.
+func (m *Manifest) PlacementRequest(instance string) (*placement.PlacementRequest, error) {
+	if strings.TrimSpace(instance) == "" {
+		return nil, &ManifestError{Field: "placement", Reason: "the instance to place is empty"}
+	}
+	p := m.Placement
+	strategy := p.Strategy
+	if strategy == "" {
+		strategy = placement.StrategySpread
+	}
+	req := &placement.PlacementRequest{
+		WorkloadID: instance,
+		Group:      m.FullName(),
+		Resources: map[string]int64{
+			PlacementResourceCPU:    m.Resources.MilliCPU,
+			PlacementResourceMemory: m.Resources.MemoryBytes,
+		},
+		Constraints:  append([]placement.Constraint(nil), p.Constraints...),
+		Affinity:     append([]placement.AffinityTerm(nil), p.Affinity...),
+		AntiAffinity: append([]placement.AffinityTerm(nil), p.AntiAffinity...),
+		Strategy:     strategy,
+	}
+	if p.Spread != nil {
+		spread := *p.Spread
+		req.Spread = &spread
+	}
+	if err := validatePlacement(m.FullName(), req); err != nil {
+		return nil, err
+	}
+	return req, nil
+}
+
+// validatePlacement refuses a request the placement engine would refuse,
+// an affinity or anti-affinity group that is not a service's full name, and
+// a strategy other than binpack or spread.
+func validatePlacement(self string, req *placement.PlacementRequest) error {
+	if err := placement.ValidatePlacementRequest(req); err != nil {
+		return &ManifestError{Field: "placement", Reason: err.Error()}
+	}
+	for field, terms := range map[string][]placement.AffinityTerm{"affinity": req.Affinity, "anti_affinity": req.AntiAffinity} {
+		for _, t := range terms {
+			name, ns, ok := strings.Cut(t.Group, ".")
+			if !ok || !dnsLabel.MatchString(name) || !dnsLabel.MatchString(ns) {
+				return &ManifestError{Field: "placement." + field, Reason: "group " + strconv.Quote(t.Group) + " is not a service's full name <name>.<namespace>"}
+			}
+			if t.Group == self {
+				return &ManifestError{Field: "placement." + field, Reason: "group " + strconv.Quote(t.Group) + " is the service itself; spread places a service's own instances"}
+			}
+		}
+	}
+	if req.Strategy != placement.StrategyBinPack && req.Strategy != placement.StrategySpread {
+		return &ManifestError{Field: "placement.strategy", Reason: "must be binpack or spread"}
+	}
+	return nil
 }
 
 var (
@@ -139,7 +232,14 @@ func (m *Manifest) Validate() error {
 	if err := validateVolumes(m.Volumes); err != nil {
 		return err
 	}
-	return validatePorts(m.Ports)
+	if err := validatePorts(m.Ports); err != nil {
+		return err
+	}
+	// The placement is checked as the engine will receive it, for a
+	// stand-in instance: the instance's own name is the only part of the
+	// request the manifest does not give.
+	_, err := m.PlacementRequest(m.FullName() + "-0")
+	return err
 }
 
 func validateDigest(d string) error {
