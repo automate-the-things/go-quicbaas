@@ -21,8 +21,7 @@
 //	quicbaas init status                       (ceremony reachable while sealed)
 //	quicbaas init officer register             (CSR signed, share index bound)
 //	quicbaas init initialize                   (split; one share per enclave)
-//	quicbaas init claim-cert / claim-share     (live, release-once, per officer)
-//	quicbaas barrier unseal                    (quorum opens the barrier)
+//	                                           (the server seals one share to each officer)
 //
 // The invariant every phase re-checks: NO SHARE EVER REACHES DISK. That is the
 // property the deleted one-shot ceremony violated by writing sealed envelopes
@@ -104,7 +103,7 @@ func TestCeremonyE2E_ShamirInitLeavesNothingOnDisk(t *testing.T) {
 	}
 
 	// The operator is pointed at the live ceremony, never at a bundle on disk.
-	for _, want := range []string{"officer register", "claim-share", "SEALED"} {
+	for _, want := range []string{"officer register", "init initialize", "SEALED"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("init summary must mention %q so the operator knows the next step;\ngot:\n%s",
 				want, out)
@@ -231,14 +230,18 @@ func TestCeremonyE2E_InitHelpDocumentsTheFlow(t *testing.T) {
 		t.Fatalf("`quicbaas init --help` failed: %v\noutput:\n%s", err, out)
 	}
 	for _, want := range []string{
-		"initialize", "officer", "claim-cert", "claim-share", "sign-csr",
+		"initialize", "status", "officer", "sign-csr",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("init help does not document the %q verb:\n%s", want, out)
 		}
 	}
-	if !strings.Contains(strings.ToLower(out), "never written to disk") &&
-		!strings.Contains(strings.ToLower(out), "released to") {
+	for _, removed := range []string{"claim-cert", "claim-share"} {
+		if strings.Contains(out, removed) {
+			t.Errorf("init help names %q, a verb go-qrdb v0.58.7 removed:\n%s", removed, out)
+		}
+	}
+	if !strings.Contains(strings.ToLower(out), "no share travels on a request or a response") {
 		t.Errorf("init help should state the share-custody property:\n%s", out)
 	}
 }

@@ -523,9 +523,9 @@ func printInitSummary(cmd *cobra.Command, f *inlineInitFlags, dataDir string) {
 		fmt.Fprintln(out, "  2) Register each officer's CSR:  quicbaas init officer register \\")
 		fmt.Fprintln(out, "         --username <name> --csr <file>   (returns their signed certificate)")
 		fmt.Fprintf(out, "  3) Run the ceremony:  quicbaas init initialize --threshold %d --shares %d\n", f.threshold, f.shares)
-		fmt.Fprintln(out, "  4) Each officer claims live, from their own host, with their own key:")
-		fmt.Fprintln(out, "         quicbaas init claim-cert  then  quicbaas init claim-share")
-		fmt.Fprintln(out, "  5) A quorum submits shares to unseal:  quicbaas barrier unseal --share <value>")
+		fmt.Fprintln(out, "     The server splits the unseal key to the enrolled officers and seals one")
+		fmt.Fprintln(out, "     share to each: no share travels on a request or a response.")
+		fmt.Fprintln(out, "  4) A quorum of the enrolled officers unseals the barrier.")
 	default:
 		fmt.Fprintln(out, "Next step:")
 		fmt.Fprintf(out, "  Start the daemon: quicbaasd start --data-dir %s\n", dataDir)
