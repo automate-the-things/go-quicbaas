@@ -168,11 +168,19 @@ func runMatrixCell(t *testing.T, binary, cliBinary, strategy, transport string) 
 	// the SDK transport stack lines up with the daemon's listener for this
 	// cell — a regression here would silently break every downstream SDK
 	// caller without firing in the raw-socket probes above.
-	var token string
-	if transport == "mcp" {
-		token = loginFirstBootAdmin(ctx, t, cliBinary, transport, ports, dataDir, strategy)
+	//
+	// go-qrdb v0.58.7 serves no health verb while the barrier is sealed, so
+	// a sealed shamir cell is reached through the one verb its sealed window
+	// serves to the SDK, barrier status, which must report it sealed.
+	if strategy == strategyShamir {
+		verifySDKSealedBarrierOverTransport(t, transport, ports, dataDir)
+	} else {
+		var token string
+		if transport == "mcp" {
+			token = loginFirstBootAdmin(ctx, t, cliBinary, transport, ports, dataDir, strategy)
+		}
+		verifySDKLivenessOverTransport(t, transport, ports, dataDir, token)
 	}
-	verifySDKLivenessOverTransport(t, transport, ports, dataDir, token)
 
 	// Phase 5: cross-strategy invariants on the marker (e.g. credential
 	// strategy default = "barrier"). assertInitDoneMarker already covered
