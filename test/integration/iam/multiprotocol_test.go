@@ -1957,15 +1957,6 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// Update
 			t.Run("Update", func(t *testing.T) {
-				// UpdateUser takes tenants:create (its REST route's grant), a
-				// grant only the system tenant holds, so the tenant's admin is
-				// refused on gRPC and the Unix socket.
-				if expectCrossScopeRefusedOnGRPC(t, protocol, func() error {
-					_, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
-					return err
-				}) {
-					return
-				}
 				user, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
 				require.NoError(t, err, "Failed to update user via %s", protocol)
 				assert.Equal(t, "Updated Test User", user.Name)

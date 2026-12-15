@@ -31,8 +31,7 @@ Override (make variable or environment):
 
 Every target whose compose file mounts the secret: `integration-test` (and so
 every `integration-test-<pkg>`), `integration-test-seal`,
-`integration-test-tenantbarrier`, `integration-bench`, `test-e2e-docker` and
-`test-e2e-acp-docker`. Each empties the file once its images are built, and
+`integration-test-tenantbarrier` and `integration-bench`. Each empties the file once its images are built, and
 from an EXIT trap armed before the build starts, so a failed build, a Ctrl-C or
 a cancelled job empties it too. `make clear-gomodauth` empties it by hand (and
 creates it 0600 when it is absent).

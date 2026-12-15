@@ -928,25 +928,10 @@ func TestHandleImportKeyKMSManagerNilBoost(t *testing.T) {
 	server, mockService, cleanup := setupMockServer(t)
 	defer cleanup()
 
-	mockService.On("KMSManager").Return(nil)
-
-	body := `{"key_material":"dGVzdA==","wrapping_key_id":"wrap-key"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/kms/keys/import", bytes.NewReader([]byte(body)))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	server.HandleImportKey(w, req)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
-	assert.Contains(t, w.Body.String(), "KMS service not available")
-}
-
-func TestHandleImportKeyWrongReturnTypeBoost(t *testing.T) {
-	server, mockService, cleanup := setupMockServer(t)
-	defer cleanup()
-
+	// Without the KMS service there is no manager fallback: the import is
+	// refused even though a KMS manager is wired.
+	mockService.DisableKMS = true
 	mockKMSMgr := &MockKMSManager{}
-	mockKMSMgr.On("ImportKey", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("wrong-type", nil).Once()
 	mockService.On("KMSManager").Return(mockKMSMgr)
 
 	body := `{"key_material":"dGVzdA==","wrapping_key_id":"wrap-key"}`
@@ -957,7 +942,31 @@ func TestHandleImportKeyWrongReturnTypeBoost(t *testing.T) {
 	server.HandleImportKey(w, req)
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
-	assert.Contains(t, w.Body.String(), "unexpected response type")
+	assert.Contains(t, w.Body.String(), ErrKMSServiceUnavailable.Error())
+	mockKMSMgr.AssertNotCalled(t, "ImportKey", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+}
+
+func TestHandleImportKeyWrongReturnTypeBoost(t *testing.T) {
+	server, mockService, cleanup := setupMockServer(t)
+	defer cleanup()
+
+	// A KMS manager that would answer with the wrong type is never asked:
+	// without the KMS service the import is refused as unavailable.
+	mockService.DisableKMS = true
+	mockKMSMgr := &MockKMSManager{}
+	mockKMSMgr.On("ImportKey", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return("wrong-type", nil).Maybe()
+	mockService.On("KMSManager").Return(mockKMSMgr)
+
+	body := `{"key_material":"dGVzdA==","wrapping_key_id":"wrap-key"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/kms/keys/import", bytes.NewReader([]byte(body)))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	server.HandleImportKey(w, req)
+
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Contains(t, w.Body.String(), ErrKMSServiceUnavailable.Error())
+	mockKMSMgr.AssertNotCalled(t, "ImportKey", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
 func TestHandleListKeysKMSManagerNilBoost(t *testing.T) {

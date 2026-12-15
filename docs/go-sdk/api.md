@@ -500,7 +500,7 @@ func Execute(ctx context.Context, req *TxnRequest) (*TxnResponse, error)
 
 | Field | Type | Description |
 |-------|------|-------------|
-| Type | TxnOpType | TxnOpPut, TxnOpGet, TxnOpDelete |
+| Type | TxnOpType | TxnOpPut, TxnOpDelete (a transaction refuses TxnOpGet with invalid input; read with the KV client's Get) |
 | EntityType | string | Entity type/namespace |
 | Key | string | Key identifier |
 | Value | []byte | Value (for PUT operations) |
@@ -524,7 +524,7 @@ resp, err := client.Transaction().Execute(ctx, &quicbaas.TxnRequest{
         {Type: quicbaas.TxnOpPut, Key: "counter", Value: []byte("6")},
     },
     Failure: []quicbaas.TxnOp{
-        {Type: quicbaas.TxnOpGet, Key: "counter"},
+        {Type: quicbaas.TxnOpPut, Key: "counter-conflicts", Value: []byte("1")},
     },
 })
 ```
@@ -1226,8 +1226,8 @@ type is needed.
 | `SetDefaultDEK(ctx, path string) (*SetDefaultDEKResponse, error)` | Marks a DEK as the default for its path level |
 | `SetDEKSafety(ctx, *SetDEKSafetyRequest) error` | Sets a DEK's AEAD safety limits |
 | `ClearDEKSafety(ctx, path string) error` | Removes a DEK's custom AEAD safety limits |
-| `StartReencryption(ctx, *StartReencryptionRequest) (*StartReencryptionResponse, error)` | Starts background re-encryption to a new DEK version |
-| `GetReencryptionProgress(ctx, *GetReencryptionProgressRequest) (*ReencryptionProgressResponse, error)` | Returns re-encryption progress (`ReencryptionProgress`) |
+| `StartReencryption(ctx, *StartReencryptionRequest) (*StartReencryptionResponse, error)` | Returns a not-implemented error after validating the request; nothing is re-encrypted |
+| `GetReencryptionProgress(ctx, *GetReencryptionProgressRequest) (*ReencryptionProgressResponse, error)` | Reports the idle re-encryption state (`ReencryptionProgress`); no operation runs |
 
 **Example:**
 
@@ -1256,53 +1256,33 @@ err = deks.SetDEKSafety(ctx, &quicbaas.SetDEKSafetyRequest{
 
 ## QRDBDEKClient
 
-go-qrdb's DEK service (`transport.DEKClient`), re-exported: the caller's own
-per-tenant keyring of versioned AES-256-GCM keys that never leave the server.
-It runs beside `DEKClient` (QuicBaaS's own DEK store) until the owner retires
-that store. `client.Security().QRDBDEK()` returns it, taken from the client's
-one go-qrdb SDK client. The request and response types are re-exported too
-(`QRDBTenantDEKRequest`, `QRDBTenantDEKStatusResponse`,
-`QRDBTenantDEKVersion`, `QRDBTenantDEKRetireRequest`, and the encrypt,
-decrypt and rewrap pairs).
+The re-export of go-qrdb's DEK service (`transport.DEKClient`): the caller's
+per-tenant data encryption keyring, a versioned set of AES-256-GCM keys that
+never leave the server (#1653).
+
+`client.Security().TenantDEK()` returns it on all six transports. gRPC, Unix
+and embedded reach the go-qrdb SDK client's `DEK()`; REST, QUIC and MCP reach
+the same go-qrdb service through the server. Every call acts on the caller's
+own tenant: go-qrdb refuses a request that names another tenant with
+`PermissionDenied`, from the system tenant too, and authorizes each verb with
+its own `dek` permission. An embedded client binds the tenant named by
+`WithTenant` and refuses a call that resolves no tenant. A client built by
+`NewClientWithTransport` returns `Unimplemented`.
 
 | Method | Description |
 |--------|-------------|
-| `TenantDEKStatus(ctx, *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error)` | The keyring's versions; never keys. `CurrentVersion` 0 means no keyring yet |
-| `TenantDEKRotate(ctx, *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error)` | Adds a version and makes it current; old versions keep decrypting |
-| `TenantDEKRetire(ctx, *QRDBTenantDEKRetireRequest) (*QRDBTenantDEKStatusResponse, error)` | Destroys an old version's key; the current version is refused |
-| `TenantDEKEncrypt(ctx, *QRDBTenantDEKEncryptRequest) (*QRDBTenantDEKEncryptResponse, error)` | Seals plaintext under the current version, binding the AAD |
+| `TenantDEKStatus(ctx, *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error)` | Returns the keyring's versions; never a key |
+| `TenantDEKRotate(ctx, *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error)` | Adds a key version and makes it current; earlier versions still decrypt |
+| `TenantDEKRetire(ctx, *QRDBTenantDEKRetireRequest) (*QRDBTenantDEKStatusResponse, error)` | Destroys an old version's key; refuses the current version |
+| `TenantDEKEncrypt(ctx, *QRDBTenantDEKEncryptRequest) (*QRDBTenantDEKEncryptResponse, error)` | Seals plaintext under the current version |
 | `TenantDEKDecrypt(ctx, *QRDBTenantDEKDecryptRequest) (*QRDBTenantDEKDecryptResponse, error)` | Opens a ciphertext sealed for the caller's tenant |
 | `TenantDEKRewrap(ctx, *QRDBTenantDEKRewrapRequest) (*QRDBTenantDEKRewrapResponse, error)` | Re-seals a ciphertext under the current version without returning its plaintext |
 
-Every call acts on the caller's own tenant. go-qrdb refuses a request whose
-`TenantID` names another tenant, from the system tenant too.
-
-`QRDBDEK()` by transport:
-
-- gRPC and Unix: go-qrdb's client; the `WithAuthToken` bearer rides every
-  call as `authorization` metadata.
-- Embedded: served by `QRDBEmbeddedServicers.DEK` (a `QRDBDEKServicer`),
-  with the tenant named by `transport.ContextWithTenant` bound as go-qrdb's
-  tenant. `Unimplemented` when `DEK` is nil.
-- REST, QUIC and MCP: go-qrdb's client when the SDK client carries no
-  credential. With `WithAuthToken` (or, on MCP, `WithMCPAuthToken` or
-  `WithMCPCredentials`) it answers `Unimplemented`: go-qrdb v0.30.1-alpha's
-  SDK transports there take no credential, so the call is refused rather
-  than sent unauthenticated.
-- After `Close`: `Unavailable`.
-
-**Example:**
+The keyring does not know where ciphertexts are stored: rewrap everything
+sealed under a version before retiring it.
 
 ```go
-dek, err := client.Security().QRDBDEK()
-if err != nil {
-    return err
-}
-ctx = transport.ContextWithTenant(ctx, "acme") // embedded: the caller's tenant
-sealed, err := dek.TenantDEKEncrypt(ctx, &quicbaas.QRDBTenantDEKEncryptRequest{
-    Plaintext: data,
-    AAD:       []byte("orders/42"),
-})
+dek, err := client.Security().TenantDEK()
 if err != nil {
     return err
 }
