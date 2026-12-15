@@ -29,17 +29,26 @@ import (
 )
 
 // systemAdminRPCs is the set of cluster RPCs whose permission go-qrdb
-// registers for the system tenant only, keyed by full method name. The
-// QuicBaaS RPCs that needed it (add node, remove node, create shard and the
-// rebalance verbs) went with QuicBaaS's own cluster service, so the set is
-// empty; every RPC of a cluster connection is called as the tenant operator,
-// whose Operator role holds the entity verbs and admin:status.
-var systemAdminRPCs = map[string]struct{}{}
+// registers for the system tenant only, keyed by full method name: the
+// qrdb.v1 membership writes, the shard state read and the rebalance verbs.
+// The system admin performs membership writes and rebalancing. Every other
+// RPC, including qrdb.v1 Peers, which go-qrdb leaves tenant scoped and which
+// the membership reads use, is called as the tenant operator.
+var systemAdminRPCs = map[string]struct{}{
+	"/qrdb.v1.QRDBService/AddMember":                   {},
+	"/qrdb.v1.QRDBService/RemoveMember":                {},
+	"/qrdb.v1.QRDBService/GetShardState":               {},
+	"/qrdb.v1.QRDBService/RebalanceGetShardStats":      {},
+	"/qrdb.v1.QRDBService/RebalanceCreatePlan":         {},
+	"/qrdb.v1.QRDBService/RebalanceExecute":            {},
+	"/qrdb.v1.QRDBService/RebalanceGetImbalanceReport": {},
+}
 
 // systemAdminRoutes is systemAdminRPCs for REST: the method and the first
-// four path segments of each route the system admin calls. The routes that
-// needed it (add and remove node, create shard, rebalance) went with
-// QuicBaaS's own cluster service, so the set is empty.
+// four path segments of each route the system admin calls. No test of this
+// package calls a REST membership write: node 4 joins through go-qrdb's
+// /membership/add, called as the fixture system admin by the stack's start
+// script, so the set is empty.
 var systemAdminRoutes = map[string]struct{}{}
 
 // routeDepth is the number of path segments that name a cluster route.

@@ -66,27 +66,28 @@ func shardView(ctx context.Context, c quicbaas.Client, shardID uint64) (*Cluster
 		return nil, errNoMembership
 	}
 
+	// Members reads qrdb.v1 Peers, which go-qrdb leaves tenant scoped, and
+	// reports the leader on each member. Membership.Leader is not called: it
+	// reads GetShardState, which only the system tenant may call, and this
+	// view is read as the tenant operator.
 	members, err := clients.Membership.Members(ctx, shardID)
 	if err != nil {
 		return nil, fmt.Errorf("shard %d members: %w", shardID, err)
-	}
-	leaderID, hasLeader, err := clients.Membership.Leader(ctx, shardID)
-	if err != nil {
-		return nil, fmt.Errorf("shard %d leader: %w", shardID, err)
 	}
 
 	view := &ClusterView{
 		ShardID: shardID,
 		Members: make([]MemberView, 0, len(members)),
 	}
-	if hasLeader {
-		view.LeaderID = strconv.FormatUint(leaderID, 10)
-	}
 	for _, member := range members {
+		id := strconv.FormatUint(member.ReplicaID, 10)
+		if member.IsLeader {
+			view.LeaderID = id
+		}
 		view.Members = append(view.Members, MemberView{
-			ID:       strconv.FormatUint(member.ReplicaID, 10),
+			ID:       id,
 			Address:  member.Address,
-			IsLeader: hasLeader && member.ReplicaID == leaderID,
+			IsLeader: member.IsLeader,
 		})
 	}
 	return view, nil
