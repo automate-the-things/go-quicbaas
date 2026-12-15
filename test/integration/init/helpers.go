@@ -843,7 +843,43 @@ func probeREST_Ready(ctx context.Context, port int, tlsCfg *tls.Config) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("probeREST_Ready: %s -> %d", url, resp.StatusCode)
+		// go-qrdb v0.58.7 serves no health route while the barrier is
+		// sealed: a sealed daemon (a Shamir cell before its ceremony) is
+		// ready when its barrier status answers sealed.
+		if sealedErr := probeSealedBarrier(ctx, client, port); sealedErr != nil {
+			return fmt.Errorf("probeREST_Ready: %s -> %d; %w", url, resp.StatusCode, sealedErr)
+		}
+	}
+	return nil
+}
+
+// probeSealedBarrier passes only when GET /api/v1/barrier/status answers 200
+// with a body reporting the barrier sealed: the one surface go-qrdb v0.58.7's
+// sealed window serves in place of the health routes it removed. Any other
+// status, an unreadable body or an unsealed barrier is an error, so an
+// unsealed daemon is still judged by its health routes.
+func probeSealedBarrier(ctx context.Context, client *http.Client, port int) error {
+	url := fmt.Sprintf("https://127.0.0.1:%d/api/v1/barrier/status", port)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return fmt.Errorf("probeSealedBarrier: build %s: %w", url, err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("probeSealedBarrier: GET %s: %w", url, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("probeSealedBarrier: %s -> %d", url, resp.StatusCode)
+	}
+	var status struct {
+		Sealed *bool `json:"sealed"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+		return fmt.Errorf("probeSealedBarrier: decode %s: %w", url, err)
+	}
+	if status.Sealed == nil || !*status.Sealed {
+		return fmt.Errorf("probeSealedBarrier: %s does not report the barrier sealed", url)
 	}
 	return nil
 }
@@ -900,7 +936,12 @@ func probeREST(ctx context.Context, port int, tlsCfg *tls.Config) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 500 {
-		return fmt.Errorf("probeREST: %s -> %d", url, resp.StatusCode)
+		// A sealed daemon answers its removed health routes with the
+		// sealed envelope (503); its listener is up when its barrier
+		// status answers sealed.
+		if sealedErr := probeSealedBarrier(ctx, client, port); sealedErr != nil {
+			return fmt.Errorf("probeREST: %s -> %d; %w", url, resp.StatusCode, sealedErr)
+		}
 	}
 	return nil
 }
