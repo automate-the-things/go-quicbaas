@@ -1,7 +1,9 @@
 package buildgates
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -575,6 +577,84 @@ func TestIntegrationImagesHandoffGuards(t *testing.T) {
 	}
 	if takes == 0 {
 		t.Error("integration has no step that takes the test-runner image")
+	}
+}
+
+// dockerfileRuns returns each RUN instruction of a Dockerfile with its
+// continuation lines joined.
+func dockerfileRuns(src string) []string {
+	var runs []string
+	var cur []string
+	for _, line := range strings.Split(src, "\n") {
+		if cur == nil && !strings.HasPrefix(line, "RUN ") {
+			continue
+		}
+		cur = append(cur, strings.TrimSuffix(strings.TrimSpace(line), "\\"))
+		if !strings.HasSuffix(strings.TrimSpace(line), "\\") {
+			runs = append(runs, strings.Join(cur, " "))
+			cur = nil
+		}
+	}
+	return runs
+}
+
+// TestIntegrationImagesStartFromHostedGoCache proves the integration node and
+// test-runner image builds start from a Go build cache CI restores (#3481):
+// every RUN that compiles seeds its cache from the `gocache` build context,
+// which is empty by default (a scratch stage, overridden by IT_GOCACHE_DIR on
+// both build paths), and the node image build's Go cache can be exported for
+// CI to save.
+func TestIntegrationImagesStartFromHostedGoCache(t *testing.T) {
+	for _, df := range [][]string{
+		{"build", "docker", "devcontainer", "Dockerfile"},
+		{"test", "integration", "Dockerfile"},
+	} {
+		src := readRepoFile(t, df...)
+		name := filepath.Join(df...)
+		if !strings.Contains(src, "\nFROM scratch AS gocache\n") {
+			t.Errorf("%s has no empty `FROM scratch AS gocache` stage for the gocache build context", name)
+		}
+		compiles := 0
+		for _, run := range dockerfileRuns(src) {
+			if !strings.Contains(run, "go build ") && !strings.Contains(run, "go test ") {
+				continue
+			}
+			compiles++
+			if !strings.Contains(run, "--mount=type=bind,from=gocache,target=/tmp/gocache-seed") || !regexp.MustCompile(`cp -an? /tmp/gocache-seed/\. `).MatchString(run) {
+				t.Errorf("%s: a RUN that compiles does not seed its Go cache from the gocache context: %.120s", name, run)
+			}
+		}
+		if compiles == 0 {
+			t.Errorf("%s has no RUN that compiles", name)
+		}
+	}
+	if src := readRepoFile(t, "build", "docker", "devcontainer", "Dockerfile"); !strings.Contains(src, "FROM scratch AS integration-gocache\nCOPY --from=integration-build /root/.cache/go-build/ /\n") {
+		t.Error("the devcontainer Dockerfile has no integration-gocache stage exporting integration-build's Go cache")
+	}
+
+	// The default context is the seed directory, which holds its README alone.
+	entries, err := os.ReadDir(filepath.Join(repoRoot, "build", "docker", "gocache-seed"))
+	if err != nil {
+		t.Fatalf("read the gocache seed directory: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "README.md" {
+		t.Errorf("build/docker/gocache-seed holds %d entries; want README.md alone, so the default Go cache is empty", len(entries))
+	}
+	for file, want := range map[string]string{
+		"build/docker/devcontainer/compose.yaml":          "gocache: ${IT_GOCACHE_DIR:-../gocache-seed}",
+		"test/integration/docker-compose.integration.yml": "gocache: ${IT_GOCACHE_DIR:-../../build/docker/gocache-seed}",
+		"Makefile": "--build-context gocache='$(IT_GOCACHE_DIR)'",
+	} {
+		if !strings.Contains(readRepoFile(t, strings.Split(file, "/")...), want) {
+			t.Errorf("%s does not pass the gocache build context (%q)", file, want)
+		}
+	}
+	mk := readRepoFile(t, "Makefile")
+	if !strings.Contains(mk, "\nIT_GOCACHE_DIR ?= $(CURDIR)/build/docker/gocache-seed\nexport IT_GOCACHE_DIR\n") {
+		t.Error("the Makefile does not default and export IT_GOCACHE_DIR")
+	}
+	if !strings.Contains(mk, "--target integration-gocache") || !strings.Contains(mk, "--output type=local,dest='$(IT_GOCACHE_OUT)'") {
+		t.Error("make it-image-gocache does not export the integration-gocache stage to IT_GOCACHE_OUT")
 	}
 }
 
