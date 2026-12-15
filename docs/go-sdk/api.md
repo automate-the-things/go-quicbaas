@@ -1254,6 +1254,63 @@ err = deks.SetDEKSafety(ctx, &quicbaas.SetDEKSafetyRequest{
 
 ---
 
+## QRDBDEKClient
+
+go-qrdb's DEK service (`transport.DEKClient`), re-exported: the caller's own
+per-tenant keyring of versioned AES-256-GCM keys that never leave the server.
+It runs beside `DEKClient` (QuicBaaS's own DEK store) until the owner retires
+that store. `client.Security().QRDBDEK()` returns it, taken from the client's
+one go-qrdb SDK client. The request and response types are re-exported too
+(`QRDBTenantDEKRequest`, `QRDBTenantDEKStatusResponse`,
+`QRDBTenantDEKVersion`, `QRDBTenantDEKRetireRequest`, and the encrypt,
+decrypt and rewrap pairs).
+
+| Method | Description |
+|--------|-------------|
+| `TenantDEKStatus(ctx, *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error)` | The keyring's versions; never keys. `CurrentVersion` 0 means no keyring yet |
+| `TenantDEKRotate(ctx, *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error)` | Adds a version and makes it current; old versions keep decrypting |
+| `TenantDEKRetire(ctx, *QRDBTenantDEKRetireRequest) (*QRDBTenantDEKStatusResponse, error)` | Destroys an old version's key; the current version is refused |
+| `TenantDEKEncrypt(ctx, *QRDBTenantDEKEncryptRequest) (*QRDBTenantDEKEncryptResponse, error)` | Seals plaintext under the current version, binding the AAD |
+| `TenantDEKDecrypt(ctx, *QRDBTenantDEKDecryptRequest) (*QRDBTenantDEKDecryptResponse, error)` | Opens a ciphertext sealed for the caller's tenant |
+| `TenantDEKRewrap(ctx, *QRDBTenantDEKRewrapRequest) (*QRDBTenantDEKRewrapResponse, error)` | Re-seals a ciphertext under the current version without returning its plaintext |
+
+Every call acts on the caller's own tenant. go-qrdb refuses a request whose
+`TenantID` names another tenant, from the system tenant too.
+
+`QRDBDEK()` by transport:
+
+- gRPC and Unix: go-qrdb's client; the `WithAuthToken` bearer rides every
+  call as `authorization` metadata.
+- Embedded: served by `QRDBEmbeddedServicers.DEK` (a `QRDBDEKServicer`),
+  with the tenant named by `transport.ContextWithTenant` bound as go-qrdb's
+  tenant. `Unimplemented` when `DEK` is nil.
+- REST, QUIC and MCP: go-qrdb's client when the SDK client carries no
+  credential. With `WithAuthToken` (or, on MCP, `WithMCPAuthToken` or
+  `WithMCPCredentials`) it answers `Unimplemented`: go-qrdb v0.30.1-alpha's
+  SDK transports there take no credential, so the call is refused rather
+  than sent unauthenticated.
+- After `Close`: `Unavailable`.
+
+**Example:**
+
+```go
+dek, err := client.Security().QRDBDEK()
+if err != nil {
+    return err
+}
+ctx = transport.ContextWithTenant(ctx, "acme") // embedded: the caller's tenant
+sealed, err := dek.TenantDEKEncrypt(ctx, &quicbaas.QRDBTenantDEKEncryptRequest{
+    Plaintext: data,
+    AAD:       []byte("orders/42"),
+})
+if err != nil {
+    return err
+}
+status, err := dek.TenantDEKRotate(ctx, &quicbaas.QRDBTenantDEKRequest{})
+```
+
+---
+
 ## CryptoClient
 
 Provides encryption/decryption as a service.

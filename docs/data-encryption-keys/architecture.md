@@ -1,6 +1,6 @@
 # Data Encryption Keys — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-15
 > Design, component boundaries and data flow. Feature folder: `docs/data-encryption-keys/`.
 
 Cluster-wide encryption key management for data at rest.
@@ -11,21 +11,49 @@ Production Ready - Full implementation with Raft-based multi-node DEK distributi
 
 ## Architecture
 
-DEK management has moved to `go-qrdb/pkg/dek/`. QuicBaaS accesses DEK operations exclusively through the SDK's `transport.DEKClient` interface, available via `client.DEK()`.
+Two DEK surfaces run side by side until the owner retires the first:
+
+- QuicBaaS's own DEK store (`pkg/service/kms.go`), reached through
+  `Security().DEK()` and `quicbaas dek`. It keeps DEKs at caller-chosen paths
+  in process memory, so a DEK does not survive a restart.
+- go-qrdb's DEK service, re-exported through `sdk/go` as
+  `quicbaas.QRDBDEKClient` (go-qrdb's `transport.DEKClient`) and reached
+  through `Security().QRDBDEK()`. It is the caller's own per-tenant keyring
+  in go-qrdb (`go-qrdb/pkg/dek`): versioned AES-256-GCM keys that never leave
+  the server.
 
 ```
 go-qrdb/pkg/dek/
-  ├── ClusterDEKManager   ← cluster-wide DEK with envelope encryption
-  └── TenantDEKManager    ← per-tenant DEK isolation
+  └── Keyring             ← per-tenant versioned keyring (status, rotate,
+                            retire, encrypt, decrypt, rewrap)
+go-qrdb/pkg/service/
+  └── DEKService          ← service.DEKServicer over the keyring
+go-qrdb/sdk/go/transport/
+  └── DEKClient           ← the client, on every go-qrdb SDK transport
 
-go-qrdb/pkg/seal/
-  └── EncryptionBarrier   ← key wrapping interface (replaces BarrierEncryptor)
-
-go-quicbaas (SDK consumer only)
-  └── Uses transport.DEKClient from go-qrdb SDK
+go-quicbaas sdk/go
+  └── Security().QRDBDEK() → QRDBDEKClient (taken from the client's one
+                              go-qrdb SDK client)
 ```
 
-QuicBaaS no longer directly manages DEK lifecycle. All DEK creation, rotation, re-encryption, and tenant isolation are handled by go-qrdb. The quicbaas layer delegates through the SDK transport.
+Every keyring call acts on the caller's own tenant; go-qrdb refuses a
+request naming another tenant (`dek.CrossTenantError`), from the system
+tenant too. QuicBaaS adds no tenant check and no grant of its own.
+
+Transports of `Security().QRDBDEK()` (go-qrdb v0.30.1-alpha):
+
+| Transport | Behaviour |
+|---|---|
+| gRPC, Unix | go-qrdb's client; the `WithAuthToken` bearer rides every call as `authorization` metadata |
+| Embedded | Served by `QRDBEmbeddedServicers.DEK`, with the tenant named by `transport.ContextWithTenant` bound as go-qrdb's tenant; `Unimplemented` when `DEK` is nil |
+| REST, QUIC, MCP | go-qrdb's client when the SDK client has no credential; with one, `Unimplemented`, because go-qrdb's SDK transports there take no credential |
+| Any, after `Close` | `Unavailable` |
+
+A quicbaas node does not yet give go-qrdb's server a DEK service
+(`WithDEKService`), so on a network node go-qrdb's `TenantDEK*` RPCs answer
+`Unimplemented`, and the CLI's embedded wiring sets no
+`QRDBEmbeddedServicers.DEK`. Serving it from the node is a later slice of row
+#1653 (`docs/plans/1653.md`).
 
 ## Overview
 
@@ -55,35 +83,31 @@ Master Key (per node)
 
 ```go
 import (
-    sdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-    "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+    "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
-client, err := sdk.NewClient(myTransport)
-// ... connect ...
+dek, err := client.Security().QRDBDEK()
+if err != nil {
+    return err // Unimplemented, Unavailable: see the transport table above
+}
 
-dekClient := client.DEK()
-
-// Initialize cluster DEK
-err := dekClient.InitializeClusterDEK(ctx, &transport.InitClusterDEKRequest{
-    Algorithm: "AES-256-GCM",
-    KeyBytes:  32,
+// The caller's own keyring; the first encrypt or rotate creates version 1.
+sealed, err := dek.TenantDEKEncrypt(ctx, &quicbaas.QRDBTenantDEKEncryptRequest{
+    Plaintext: data,
+    AAD:       []byte("orders/42"),
 })
 
-// Get cluster DEK status
-status, err := dekClient.GetClusterDEKStatus(ctx)
+// Rotation adds a version and keeps old versions decrypting.
+status, err := dek.TenantDEKRotate(ctx, &quicbaas.QRDBTenantDEKRequest{})
 
-// Rotate cluster DEK
-err = dekClient.RotateClusterDEK(ctx, &transport.RotateClusterDEKRequest{
-    Reason:         "scheduled rotation",
-    StartReencrypt: true,
+// Rewrap moves a ciphertext to the current version without its plaintext.
+moved, err := dek.TenantDEKRewrap(ctx, &quicbaas.QRDBTenantDEKRewrapRequest{
+    Ciphertext: sealed.Ciphertext,
+    AAD:        []byte("orders/42"),
 })
 
-// Tenant DEK operations
-tenantDEK, err := dekClient.GetOrCreateTenantDEK(ctx, "tenant-123")
-err = dekClient.RotateTenantDEK(ctx, "tenant-123")
-status, err := dekClient.GetTenantDEKStatus(ctx, "tenant-123")
-err = dekClient.DeleteTenantDEK(ctx, "tenant-123")
+// Retire destroys an old version's key; the current version is refused.
+status, err = dek.TenantDEKRetire(ctx, &quicbaas.QRDBTenantDEKRetireRequest{Version: 1})
 ```
 
 ## Lifecycle
