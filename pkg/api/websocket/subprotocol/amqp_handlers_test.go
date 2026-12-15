@@ -2366,6 +2366,66 @@ func TestAMQPHandler_ExclusiveQueueLockedToOwner(t *testing.T) {
 	}
 }
 
+// TestAMQPHandler_AutoDeleteQueueDeletedWithLastConsumer: an auto-delete
+// queue is deleted when its last consumer leaves, by Basic.Cancel or
+// Channel.Close; one that never had a consumer, and a plain queue, stay.
+func TestAMQPHandler_AutoDeleteQueueDeletedWithLastConsumer(t *testing.T) {
+	q := newAMQPQueueTest(t)
+	declare := func(state *amqpClientState, name string, flags byte) {
+		t.Helper()
+		args := &bytes.Buffer{}
+		_ = binary.Write(args, binary.BigEndian, uint16(0))
+		writeShortString(args, name)
+		args.WriteByte(flags)
+		writeTable(args, nil)
+		frames := q.call(state, ClassQueue, MethodQueueDeclare, args.Bytes())
+		if len(frames) != 1 || binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodQueueDeclareOk {
+			t.Fatalf("Queue.Declare %q: got %d frames, want Declare-Ok", name, len(frames))
+		}
+	}
+
+	s1, _ := q.newState()
+	s2, _ := q.newState()
+	declare(s1, "ad", 0x08)
+	q.consume(s1, "ad", "c1")
+	q.consume(s2, "ad", "c2")
+	q.cancel(s1, "c1")
+	if q.h.lookupQueue("ad") == nil {
+		t.Fatal("auto-delete queue ad was deleted while it still had a consumer")
+	}
+	q.cancel(s2, "c2")
+	if q.h.lookupQueue("ad") != nil {
+		t.Error("auto-delete queue ad is still in the registry after its last consumer was cancelled")
+	}
+
+	declare(s1, "ad-never", 0x08)
+	q.publish(s1, "ad-never", []byte("kept"))
+	if q.h.lookupQueue("ad-never") == nil {
+		t.Error("auto-delete queue ad-never was deleted though it never had a consumer")
+	}
+
+	s3, _ := q.newState()
+	declare(s3, "ad-ch", 0x08)
+	q.consume(s3, "ad-ch", "c3")
+	closeArgs := &bytes.Buffer{}
+	_ = binary.Write(closeArgs, binary.BigEndian, uint16(200))
+	writeShortString(closeArgs, "bye")
+	_ = binary.Write(closeArgs, binary.BigEndian, uint16(0))
+	_ = binary.Write(closeArgs, binary.BigEndian, uint16(0))
+	q.call(s3, ClassChannel, MethodChannelClose, closeArgs.Bytes())
+	if q.h.lookupQueue("ad-ch") != nil {
+		t.Error("auto-delete queue ad-ch is still in the registry after its consumer's channel closed")
+	}
+
+	s4, _ := q.newState()
+	declare(s4, "keep", 0)
+	q.consume(s4, "keep", "c4")
+	q.cancel(s4, "c4")
+	if q.h.lookupQueue("keep") == nil {
+		t.Error("plain queue keep was deleted when its consumer was cancelled")
+	}
+}
+
 func TestWriteTable_Int32Value(t *testing.T) {
 	buf := &bytes.Buffer{}
 	table := map[string]interface{}{
