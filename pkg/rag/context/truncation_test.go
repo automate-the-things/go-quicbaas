@@ -107,6 +107,27 @@ func TestSmartTruncate(t *testing.T) {
 	}
 }
 
+
+// TestSmartTruncate_ShortFirstResultAboveOverhead: a budget above the
+// formatting overhead but below overhead plus metadata keeps a short first
+// passage whole rather than erasing it (#3526).
+func TestSmartTruncate_ShortFirstResultAboveOverhead(t *testing.T) {
+	tokenizer := NewSimpleTokenizer()
+	passage := "a short passage that fits"
+	for _, maxTokens := range []int{0, 50, 201, 225, 250} {
+		got := SmartTruncate([]Result{{Content: passage}, {Content: "second"}}, maxTokens, tokenizer)
+		if len(got) != 1 {
+			t.Fatalf("maxTokens %d: got %d results, want 1", maxTokens, len(got))
+		}
+		if got[0].Content == "" {
+			t.Fatalf("maxTokens %d: the passage was erased", maxTokens)
+		}
+		if tokenizer.Count(passage) <= maxTokens && got[0].Content != passage {
+			t.Errorf("maxTokens %d: passage = %q, want it whole", maxTokens, got[0].Content)
+		}
+	}
+}
+
 func TestTruncateContent(t *testing.T) {
 	tokenizer := NewSimpleTokenizer()
 
