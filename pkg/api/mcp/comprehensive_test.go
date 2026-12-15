@@ -48,6 +48,7 @@ type mockService struct {
 	trustSvc       service.TrustService
 	attestationSvc service.AttestationService
 	registrySvc    service.RegistryService
+	servicesSvc    service.ServicesService
 	pivSvc         service.PIVService
 	fido2Svc       service.FIDO2Service
 
@@ -144,6 +145,10 @@ func (m *mockService) BatchGet(ctx context.Context, req *service.BatchGetRequest
 }
 
 func (m *mockService) BatchDelete(ctx context.Context, req *service.BatchDeleteRequest) (*service.BatchDeleteResponse, error) {
+	return nil, nil
+}
+
+func (m *mockService) BatchExecute(ctx context.Context, req *service.BatchExecuteRequest) (*service.BatchExecuteResponse, error) {
 	return nil, nil
 }
 
@@ -505,6 +510,10 @@ func (m *mockService) Attestation() service.AttestationService {
 
 func (m *mockService) Registry() service.RegistryService {
 	return m.registrySvc
+}
+
+func (m *mockService) Services() service.ServicesService {
+	return m.servicesSvc
 }
 
 func (m *mockService) PIV() service.PIVService {
