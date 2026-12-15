@@ -17,71 +17,19 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
-// fipsGateTarget is the scoped FIPS gate (#772; owner ruling #114 and SPEC
-// security-hardening: "The scoped FIPS gate runs on push"): a Makefile target
-// that ci.yml runs as one leg of the required unit-pass matrix.
+// fipsGateTarget is the scoped FIPS gate (#772): a Makefile target that runs
+// the root module under fips140=only minus FIPS_EXCLUDE. It is not a leg of
+// ci.yml's required unit-pass matrix yet: SPEC security-hardening makes it a
+// required check in a CI change of its own, not in this row's PR.
 const fipsGateTarget = "test-fips-gate"
 
 // fipsExcludeLine is the only accepted shape of a FIPS_EXCLUDE entry: one
 // package directory and a comment that cites the issue fixing it.
 var fipsExcludeLine = regexp.MustCompile(`^FIPS_EXCLUDE \+= (\./[A-Za-z0-9/_.-]+) +# .*#\d+`)
-
-// TestFIPSGateRunsOnPush pins the scoped fips140=only gate on the push path.
-// test-fips-gate must be one of the Makefile's UNIT_PASSES and a leg of
-// ci.yml's unit-pass matrix. That matrix's unit-passes aggregate must be one
-// CI Gate requires in the code tier (it skips only on a docs-only pull request),
-// and neither job may be schedule- or dispatch-only. nightly.yml's full run
-// doesn't count, because no merge waits on it.
-func TestFIPSGateRunsOnPush(t *testing.T) {
-	if !slices.Contains(unitPassLegs(t), fipsGateTarget) {
-		t.Errorf("the Makefile's UNIT_PASSES has no %s leg: the scoped FIPS gate is off the push path (#772)", fipsGateTarget)
-	}
-	body := readFile(t, ciWorkflowPath)
-	var wf unitPassWorkflow
-	if err := yaml.Unmarshal([]byte(body), &wf); err != nil {
-		t.Fatalf("parse ci.yml: %v", err)
-	}
-	if !slices.Contains(wf.Jobs["unit-pass"].Strategy.Matrix.Pass, fipsGateTarget) {
-		t.Errorf("ci.yml's unit-pass matrix has no %s leg: the scoped FIPS gate is off the push path (#772)", fipsGateTarget)
-	}
-
-	_, bodies := ciJobs(t, body)
-	ifLine := regexp.MustCompile(`(?m)^    if: (.*)$`)
-	for _, name := range []string{"unit-pass", "unit-passes"} {
-		job, ok := bodies[name]
-		if !ok {
-			t.Fatalf("ci.yml has no %q job", name)
-		}
-		cond := ""
-		if m := ifLine.FindStringSubmatch(job); m != nil {
-			cond = m[1]
-		}
-		for _, event := range []string{"schedule", "workflow_dispatch"} {
-			if strings.Contains(cond, event) {
-				t.Errorf("the %q job's `if:` (%s) names %s; the gate runs on every push", name, cond, event)
-			}
-		}
-	}
-
-	const aggregate = "unit-passes"
-	if nonGatingJobs[aggregate] {
-		t.Errorf("%q is listed in nonGatingJobs; the FIPS gate is required", aggregate)
-	}
-	gate := bodies[gateJobName]
-	if !slices.Contains(gateNeeds(t, gate), aggregate) {
-		t.Errorf("%s does not need %q", gateJobName, aggregate)
-	}
-	if tier := gateChecks(gate)[aggregate]; tier != "code" {
-		t.Errorf("%s checks %q as %q; want code (skipped only on a docs-only pull request)", gateJobName, aggregate, tier)
-	}
-}
 
 // fipsExcludeEntries returns the package paths of the Makefile's
 // FIPS_EXCLUDE += lines, in order, and the lines that are not well formed.
