@@ -217,6 +217,9 @@ type kmsServiceImpl struct {
 type versionStatusInfo struct {
 	Status     KeyStatus
 	DisabledAt *time.Time
+	// Pending marks a disable this node has not yet persisted to the KVStore.
+	// It outranks the persisted status until a write succeeds.
+	Pending bool
 }
 
 // kmsMetrics holds Prometheus metrics for KMS operations.
@@ -268,11 +271,40 @@ func (k *kmsServiceImpl) SetScheduler(scheduler KMSScheduler) {
 // SetKVStore sets the persistent KVStore for version status replication.
 // When set, version status is persisted to the Raft-replicated KVStore,
 // making it visible across all nodes in the cluster.
+//
+// The same store is the durable key registry of every backend that keeps
+// one (the xkms backend's key owner and version records).
 func (k *kmsServiceImpl) SetKVStore(kv interfaces.KVStore) {
 	k.kvStore = kv
+	registry := k.keyBackendRegistry()
+	if registry == nil {
+		return
+	}
+	for _, info := range registry.ListWithBackends() {
+		if r, ok := info.Backend.(interface {
+			SetKeyRegistry(interfaces.KVStore)
+		}); ok {
+			r.SetKeyRegistry(kv)
+		}
+	}
 }
 
 // initMetrics initializes Prometheus metrics for KMS operations.
+// keyBackendRegistry returns the registry whose backends serve this
+// service's keys: the one set explicitly, else the KMS manager's own. The
+// production manager (*kms.KMSService) owns the registry its backends live
+// in, so the durable key registry reaches them without a separate wiring
+// step.
+func (k *kmsServiceImpl) keyBackendRegistry() *kms.BackendRegistry {
+	if k.backendRegistry != nil {
+		return k.backendRegistry
+	}
+	if m, ok := k.kmsManager.(interface{ GetRegistry() *kms.BackendRegistry }); ok {
+		return m.GetRegistry()
+	}
+	return nil
+}
+
 func (k *kmsServiceImpl) initMetrics() {
 	k.metrics = &kmsMetrics{
 		keysGeneratedTotal: metrics.NewCounter(metrics.CounterOpts{
@@ -1182,6 +1214,16 @@ func (k *kmsServiceImpl) RotateKey(ctx context.Context, req *RotateKeyRequest) (
 		return nil, err
 	}
 
+	// Hold the key's write lock from before the rotation until its usage is
+	// reset, so no Crypto operation runs, or records usage, in between
+	// (AEADSafetyTracker.KeyLock).
+	tracker := k.GetSafetyTracker()
+	if tracker != nil {
+		keyLock := tracker.KeyLock(scopedKeyID)
+		keyLock.Lock()
+		defer keyLock.Unlock()
+	}
+
 	// Call KMS manager to rotate key
 	newResult, err := k.kmsManager.RotateKey(ctx, scopedKeyID)
 	if err != nil {
@@ -1203,6 +1245,14 @@ func (k *kmsServiceImpl) RotateKey(ctx context.Context, req *RotateKeyRequest) (
 	newVersion, err := kmsKeyVersion("kms.RotateKey", newMetadata.Version)
 	if err != nil {
 		return nil, err
+	}
+
+	// The new version starts with a fresh AEAD budget: clear the usage the
+	// Crypto service counted under the same tenant-scoped key ID and count it
+	// under newVersion, so this node's later observation of newVersion does
+	// not reset it again. Other nodes start over when they observe it.
+	if tracker != nil {
+		tracker.resetKeyUsageForRotation(scopedKeyID, newVersion)
 	}
 
 	resp := &RotateKeyResponse{
@@ -2418,6 +2468,15 @@ func extractKeyMetadata(keyID string, keyData interface{}) (*KeyMetadata, error)
 // Checks in order: local cache, KVStore (best-effort), scheduler storage (Raft-replicated).
 // Returns empty string if no explicit status has been set.
 func (k *kmsServiceImpl) getVersionStatus(ctx context.Context, keyID string, version uint64) (KeyStatus, *time.Time) {
+	status, disabledAt, _ := k.lookupVersionStatus(ctx, keyID, version)
+	return status, disabledAt
+}
+
+// lookupVersionStatus reads a key version's status from the KVStore, the scheduler's completed grace-period jobs and the node-local cache, in that order.
+// The replicated sources are authoritative, so a version another node disabled is seen here; the cache, which nothing invalidates across nodes, is only the last
+// fallback: for a service with no KVStore and no querier, and for a local write whose KVStore Put failed.
+// It returns "" with a nil error when no source records a status, and an error, never "", when a source cannot be read: a KVStore read that fails other than not-found, a stored value that does not decode, or a querier failure.
+func (k *kmsServiceImpl) lookupVersionStatus(ctx context.Context, keyID string, version uint64) (KeyStatus, *time.Time, error) {
 	// Ensure we have a valid context with deadline for Raft operations
 	if ctx == nil {
 		ctx = context.Background()
@@ -2429,31 +2488,41 @@ func (k *kmsServiceImpl) getVersionStatus(ctx context.Context, keyID string, ver
 	}
 
 	cacheKey := fmt.Sprintf("%s:%d", keyID, version)
-	if info, ok := k.versionStatus.Load(cacheKey); ok {
-		if vsi, ok := info.(*versionStatusInfo); ok {
-			return vsi.Status, vsi.DisabledAt
+
+	// A disable this node could not persist outranks the persisted status:
+	// that record is the stale one the failed write meant to replace.
+	if k.versionDisablePending(keyID, version) {
+		if info, ok := k.versionStatus.Load(cacheKey); ok {
+			if vsi, ok := info.(*versionStatusInfo); ok {
+				return KeyStatusDisabled, vsi.DisabledAt, nil
+			}
 		}
+		return KeyStatusDisabled, nil, nil
 	}
 
-	// Fall back to persistent KVStore (works when write was on the leader node)
+	// The replicated KVStore is authoritative: it carries writes made on any node.
 	if k.kvStore != nil {
 		data, err := k.kvStore.Get(ctx, versionStatusKey(keyID, version))
+		if err != nil && !errors.IsNotFound(err) {
+			return "", nil, WrapError(err, errors.ErrStorage, "kms.lookupVersionStatus", "failed to load key version status")
+		}
 		if err == nil && len(data) > 0 {
 			var ps persistedVersionStatus
-			if err := json.Unmarshal(data, &ps); err == nil {
-				status := KeyStatus(ps.Status)
-				var disabledAt *time.Time
-				if ps.DisabledAt != 0 {
-					t := time.Unix(0, ps.DisabledAt)
-					disabledAt = &t
-				}
-				// Populate local cache to avoid repeated lookups
-				k.versionStatus.Store(cacheKey, &versionStatusInfo{
-					Status:     status,
-					DisabledAt: disabledAt,
-				})
-				return status, disabledAt
+			if err := json.Unmarshal(data, &ps); err != nil {
+				return "", nil, NewError(errors.ErrInternal, "kms.lookupVersionStatus", "failed to unmarshal key version status")
 			}
+			status := KeyStatus(ps.Status)
+			var disabledAt *time.Time
+			if ps.DisabledAt != 0 {
+				t := time.Unix(0, ps.DisabledAt)
+				disabledAt = &t
+			}
+			// Populate local cache to avoid repeated lookups
+			k.cacheReadVersionStatus(cacheKey, &versionStatusInfo{
+				Status:     status,
+				DisabledAt: disabledAt,
+			})
+			return status, disabledAt, nil
 		}
 	}
 
@@ -2461,19 +2530,27 @@ func (k *kmsServiceImpl) getVersionStatus(ctx context.Context, keyID string, ver
 	// are visible on all nodes via SyncRead, regardless of which node executed the job.
 	if querier, ok := k.scheduler.(KMSSchedulerQuerier); ok {
 		versions, err := querier.GetCompletedGracePeriodVersions(ctx, keyID)
-		if err == nil {
-			if completedAt, found := versions[version]; found {
-				// Populate local cache
-				k.versionStatus.Store(cacheKey, &versionStatusInfo{
-					Status:     KeyStatusDisabled,
-					DisabledAt: &completedAt,
-				})
-				return KeyStatusDisabled, &completedAt
-			}
+		if err != nil {
+			return "", nil, WrapError(err, errors.ErrStorage, "kms.lookupVersionStatus", "failed to load completed grace-period versions")
+		}
+		if completedAt, found := versions[version]; found {
+			// Populate local cache
+			k.cacheReadVersionStatus(cacheKey, &versionStatusInfo{
+				Status:     KeyStatusDisabled,
+				DisabledAt: &completedAt,
+			})
+			return KeyStatusDisabled, &completedAt, nil
 		}
 	}
 
-	return "", nil // No explicit status, use default
+	// Last fallback: the node-local cache (no replicated source, or a failed local Put).
+	if info, ok := k.versionStatus.Load(cacheKey); ok {
+		if vsi, ok := info.(*versionStatusInfo); ok {
+			return vsi.Status, vsi.DisabledAt, nil
+		}
+	}
+
+	return "", nil, nil // No explicit status, use default
 }
 
 // getVersionStatusChecked looks up a version's status like getVersionStatus
@@ -2497,6 +2574,12 @@ func (k *kmsServiceImpl) getVersionStatusChecked(ctx context.Context, keyID stri
 	// history on every call before it looks at the process-local cache:
 	// another node may have disabled the version since this node cached it.
 	cacheKey := fmt.Sprintf("%s:%d", keyID, version)
+
+	// A disable this node could not persist outranks the replicated record:
+	// that record is the stale status the failed write meant to replace.
+	if k.versionDisablePending(keyID, version) {
+		return KeyStatusDisabled, nil
+	}
 
 	if k.kvStore != nil {
 		data, err := k.kvStore.Get(ctx, versionStatusKey(keyID, version))
@@ -2531,7 +2614,7 @@ func (k *kmsServiceImpl) getVersionStatusChecked(ctx context.Context, keyID stri
 				t := time.Unix(0, ps.DisabledAt)
 				disabledAt = &t
 			}
-			k.versionStatus.Store(cacheKey, &versionStatusInfo{Status: status, DisabledAt: disabledAt})
+			k.cacheReadVersionStatus(cacheKey, &versionStatusInfo{Status: status, DisabledAt: disabledAt})
 			return status, nil
 		}
 	}
@@ -2542,7 +2625,7 @@ func (k *kmsServiceImpl) getVersionStatusChecked(ctx context.Context, keyID stri
 			return "", WrapError(err, errors.ErrStorage, op, msg)
 		}
 		if completedAt, found := versions[version]; found {
-			k.versionStatus.Store(cacheKey, &versionStatusInfo{Status: KeyStatusDisabled, DisabledAt: &completedAt})
+			k.cacheReadVersionStatus(cacheKey, &versionStatusInfo{Status: KeyStatusDisabled, DisabledAt: &completedAt})
 			return KeyStatusDisabled, nil
 		}
 	}
@@ -2570,38 +2653,84 @@ type persistedVersionStatus struct {
 }
 
 // setVersionStatus stores the status of a specific key version.
-// It writes the persistent KVStore (if available) first and updates the
-// local cache only after the write succeeds; a failed write returns an
-// ErrStorage error and changes nothing.
+// It writes the persistent KVStore (if available) and returns an ErrStorage
+// error when the write fails. Any status other than a disable is cached only
+// after the write succeeds; a disable takes effect on this node first and
+// stays pending (versionDisablePending) until a write succeeds, so a failed
+// write never lets the stale persisted status re-enable the version.
 func (k *kmsServiceImpl) setVersionStatus(keyID string, version uint64, status KeyStatus, disabledAt *time.Time) error {
-	// Persist to the Raft-replicated KVStore first, for cross-node
-	// visibility: a status that cannot be stored is not acknowledged, and
-	// the local cache is left alone so it never disagrees with storage.
-	if k.kvStore != nil {
-		var ts int64
-		if disabledAt != nil {
-			ts = disabledAt.UnixNano()
-		}
-		data, err := json.Marshal(&persistedVersionStatus{
-			Status:     string(status),
-			DisabledAt: ts,
+	cacheKey := fmt.Sprintf("%s:%d", keyID, version)
+	if k.kvStore == nil {
+		k.versionStatus.Store(cacheKey, &versionStatusInfo{
+			Status:     status,
+			DisabledAt: disabledAt,
 		})
-		if err != nil {
-			return WrapError(err, errors.ErrStorage, "kms.setVersionStatus", "persist key version status")
-		}
-		putCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k.kvStore.Put(putCtx, versionStatusKey(keyID, version), data); err != nil {
-			return WrapError(err, errors.ErrStorage, "kms.setVersionStatus", "persist key version status")
-		}
+		return nil
 	}
 
-	cacheKey := fmt.Sprintf("%s:%d", keyID, version)
+	// A disable takes effect on this node before the write and stays pending
+	// until the write succeeds, so a failed write never lets the stale
+	// persisted status re-enable the version. Any other status is cached only
+	// once it is persisted.
+	disabling := status == KeyStatusDisabled
+	if disabling {
+		k.versionStatus.Store(cacheKey, &versionStatusInfo{
+			Status:     status,
+			DisabledAt: disabledAt,
+			Pending:    true,
+		})
+	}
+
+	// Persist to Raft-replicated KVStore for cross-node visibility
+	var ts int64
+	if disabledAt != nil {
+		ts = disabledAt.UnixNano()
+	}
+	data, err := json.Marshal(&persistedVersionStatus{
+		Status:     string(status),
+		DisabledAt: ts,
+	})
+	if err != nil {
+		return WrapError(err, errors.ErrStorage, "kms.setVersionStatus", "failed to persist key version status")
+	}
+	putCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if putErr := k.kvStore.Put(putCtx, versionStatusKey(keyID, version), data); putErr != nil {
+		return WrapError(putErr, errors.ErrStorage, "kms.setVersionStatus", "failed to persist key version status")
+	}
 	k.versionStatus.Store(cacheKey, &versionStatusInfo{
 		Status:     status,
 		DisabledAt: disabledAt,
 	})
 	return nil
+}
+
+// versionDisablePending reports whether this node holds a disable of
+// keyID's version that it has not yet persisted.
+func (k *kmsServiceImpl) versionDisablePending(keyID string, version uint64) bool {
+	info, ok := k.versionStatus.Load(fmt.Sprintf("%s:%d", keyID, version))
+	if !ok {
+		return false
+	}
+	vsi, ok := info.(*versionStatusInfo)
+	return ok && vsi.Pending
+}
+
+// cacheReadVersionStatus caches a status read from a replicated source unless
+// the entry holds a pending disable, which a read must never replace.
+func (k *kmsServiceImpl) cacheReadVersionStatus(cacheKey string, info *versionStatusInfo) {
+	for {
+		old, loaded := k.versionStatus.LoadOrStore(cacheKey, info)
+		if !loaded {
+			return
+		}
+		if vsi, ok := old.(*versionStatusInfo); ok && vsi.Pending {
+			return
+		}
+		if k.versionStatus.CompareAndSwap(cacheKey, old, info) {
+			return
+		}
+	}
 }
 
 // disableKeyVersion disables a specific key version without requiring the key
@@ -2618,12 +2747,17 @@ func (k *kmsServiceImpl) disableKeyVersion(ctx context.Context, keyID string, ve
 	}
 
 	// Get current version status
-	oldStatus, _ := k.getVersionStatus(ctx, keyID, version)
+	// A status that cannot be read is not "no status": fail before any write.
+	oldStatus, _, err := k.lookupVersionStatus(ctx, keyID, version)
+	if err != nil {
+		return nil, WrapError(err, errors.ErrInternal, "kms.disableKeyVersion", "failed to read key version status")
+	}
 	if oldStatus == "" {
 		oldStatus = KeyStatusEnabled
 	}
 
-	if oldStatus == KeyStatusDisabled {
+	// A pending disable is not yet persisted: fall through so this call writes it.
+	if oldStatus == KeyStatusDisabled && !k.versionDisablePending(keyID, version) {
 		return &UpdateKeyStatusResponse{
 			KeyID:     keyID,
 			Version:   version,
@@ -2703,7 +2837,11 @@ func (k *kmsServiceImpl) UpdateKeyStatus(ctx context.Context, req *UpdateKeyStat
 	var oldStatus KeyStatus
 	if req.Version > 0 {
 		// Get version-specific status for grace period and similar operations
-		versionStatus, _ := k.getVersionStatus(ctx, scopedKeyID, req.Version)
+		// A status that cannot be read is not "no status": fail before any write.
+		versionStatus, _, err := k.lookupVersionStatus(ctx, scopedKeyID, req.Version)
+		if err != nil {
+			return nil, WrapError(err, errors.ErrInternal, "kms.UpdateKeyStatus", "failed to read key version status")
+		}
 		if versionStatus != "" {
 			oldStatus = versionStatus
 		} else {
@@ -2720,8 +2858,9 @@ func (k *kmsServiceImpl) UpdateKeyStatus(ctx context.Context, req *UpdateKeyStat
 		}
 	}
 
-	// Check if status is already the same
-	if oldStatus == req.Status {
+	// Check if status is already the same. A pending disable is not yet
+	// persisted, so a request for any status goes on to write it.
+	if oldStatus == req.Status && (req.Version == 0 || !k.versionDisablePending(scopedKeyID, req.Version)) {
 		// No change needed, return current state
 		return &UpdateKeyStatusResponse{
 			KeyID:     req.KeyID,
