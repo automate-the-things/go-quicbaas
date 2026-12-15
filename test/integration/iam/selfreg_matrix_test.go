@@ -29,6 +29,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
@@ -267,7 +269,7 @@ func TestSelfRegistration_Enabled_RegistrantBecomesTenantAdmin(t *testing.T) {
 		require.NoError(t, err, "the registrant must be a user of the new tenant")
 		assert.Equal(t, alpha.email, user.Email)
 
-		admin, err := store.GetRoleByName(ctx, alpha.finish.TenantID, "Admin")
+		admin, err := store.GetRoleByName(ctx, alpha.finish.TenantID, qrdbsdk.RoleNameAdmin)
 		require.NoError(t, err, "the new tenant must carry the built-in Admin role")
 		assert.Contains(t, user.Roles, admin.ID, "the registrant must hold the tenant's Admin role")
 	})

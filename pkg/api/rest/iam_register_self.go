@@ -676,6 +676,19 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 			NewIAMAPIError(ErrInternalError, "registration could not grant the tenant's built-in roles"))
 		return
 	}
+	// The session is minted from the user as stored after the grant, so
+	// its Roles claim carries the roles just granted. A failed re-read
+	// fails closed like a failed grant: no account and no tokens.
+	grantedUser, err := identityStore.GetUser(ctx, sess.tenantID, createdUser.ID)
+	if err != nil {
+		if delErr := identityStore.DeleteUser(context.WithoutCancel(ctx), sess.tenantID, createdUser.ID); delErr != nil {
+			err = errors.Join(err, delErr)
+		}
+		h.server.logger.WithError(err).Error("iam.self_registration: re-read after role grant failed, registration refused")
+		RespondIAMError(w, r, http.StatusInternalServerError,
+			NewIAMAPIError(ErrInternalError, "registration could not read back the registered account"))
+		return
+	}
 
 	if cfg.RequireAdminApproval {
 		RespondJSON(w, r, http.StatusOK, &SelfRegisterFinishResponse{
@@ -739,7 +752,7 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		acr = iam.ACRHardwareAttested
 	}
 	tokens, err := oidcProvider.IssueHardwareTokens(ctx, iam.HardwareTokenOptions{
-		User:        createdUser,
+		User:        grantedUser,
 		AMR:         amr,
 		ACR:         acr,
 		Attestation: attestation,

@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -46,8 +47,23 @@ const (
 	// gateNameExpr and gateIfExpr are the gate's name and if as the
 	// workflow's folded scalars read. v5.12.9: they are its draft clause,
 	// so a skipped (draft) gate never posts the required context.
-	gateNameExpr = "${{ github.event.pull_request.draft != true && '" + codexGateName + "' || 'Code Review (not requested)' }}"
-	gateIfExpr   = "always() && github.event.pull_request.draft != true"
+	// v5.13.0: on GitHub a fork head only (the review job carries the name
+	// for a head in this repository); v5.14.0: never on merge_group (the
+	// queue job carries it there). The name's condition is the if's
+	// without always().
+	gateCond     = "github.event_name != 'merge_group' && github.event.pull_request.draft != true && (github.server_url != 'https://github.com' || github.event.pull_request.head.repo.full_name != github.repository)"
+	gateNameExpr = "${{ " + gateCond + " && '" + codexGateName + "' || 'Code Review (not requested)' }}"
+	gateIfExpr   = "always() && " + gateCond
+	// reviewNameExpr is the review job's name (v5.13.0): the required name
+	// on GitHub for a non-draft head in this repository, the complement of
+	// the gate's there; reviewIfPrefix makes that job run on every such
+	// event that is not cancelled.
+	reviewNameExpr = "${{ github.server_url == 'https://github.com' && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && '" + codexGateName + "' || 'Codex review' }}"
+	reviewIfPrefix = "!cancelled() && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && (github.server_url == 'https://github.com' || "
+	// queueNameExpr and queueIf are the queue job's (v5.14.0): the required
+	// name on merge_group alone, and the job runs exactly then.
+	queueNameExpr = "${{ github.event_name == 'merge_group' && '" + codexGateName + "' || 'Code Review (merge queue only)' }}"
+	queueIf       = "github.event_name == 'merge_group'"
 )
 
 // workflowJobs parses a workflow and returns its `jobs` mapping.
@@ -504,8 +520,21 @@ func gateHandoffProblems(body []byte) []string {
 			named = append(named, jobs.Content[i].Value)
 		}
 	}
-	if len(named) != 1 || named[0] != "gate" {
-		problems = append(problems, fmt.Sprintf("jobs named %q are %v, want only gate", codexGateName, named))
+	// v5.13.0 and v5.14.0: review, gate and queue each carry the name under
+	// a condition the others' exclude (checked below); no other job does.
+	if !slices.Equal(named, []string{"review", "gate", "queue"}) {
+		problems = append(problems, fmt.Sprintf("jobs named %q are %v, want only review, gate and queue", codexGateName, named))
+	}
+	queue := mapValue(jobs, "queue")
+	if queue == nil {
+		problems = append(problems, "no queue job")
+	} else {
+		if n := mapValue(queue, "name"); n == nil || strings.Join(strings.Fields(n.Value), " ") != queueNameExpr {
+			problems = append(problems, "queue name is not its merge_group clause")
+		}
+		if n := mapValue(queue, "if"); n == nil || n.Value != queueIf {
+			problems = append(problems, "queue if is not "+queueIf)
+		}
 	}
 	gate := mapValue(jobs, "gate")
 	if gate == nil {
@@ -546,8 +575,11 @@ func gateHandoffProblems(body []byte) []string {
 	if review == nil {
 		return append(problems, "no review job")
 	}
-	if n := mapValue(review, "name"); n == nil || n.Value != "Codex review" {
-		problems = append(problems, "review job name is not Codex review")
+	if n := mapValue(review, "name"); n == nil || strings.Join(strings.Fields(n.Value), " ") != reviewNameExpr {
+		problems = append(problems, "review job name is not Codex review or, on GitHub for a head in this repository, "+codexGateName)
+	}
+	if n := mapValue(review, "if"); n == nil || !strings.HasPrefix(strings.Join(strings.Fields(n.Value), " "), reviewIfPrefix) {
+		problems = append(problems, "review if does not run the job on every non-draft GitHub event of a head in this repository")
 	}
 	g := mapValue(mapValue(review, "concurrency"), "group")
 	if g == nil || !strings.Contains(g.Value, "github.event.pull_request.number") ||
@@ -565,11 +597,18 @@ func TestCodeReviewGateHandsOffToTheTwin(t *testing.T) {
 
 func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 	body := readFile(t, codeReviewWorkflowPath)
-	gateName := "    name: >-\n      ${{ github.event.pull_request.draft != true\n      && 'Code Review (codex)' || 'Code Review (not requested)' }}\n"
+	gateName := "    name: >-\n      ${{ github.event_name != 'merge_group'\n      && github.event.pull_request.draft != true\n" +
+		"      && (github.server_url != 'https://github.com'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n" +
+		"      && 'Code Review (codex)' || 'Code Review (not requested)' }}\n"
 	needs := "    needs: [scope, review]\n"
-	gateIf := "    if: >-\n      always() && github.event.pull_request.draft != true\n"
+	gateIf := "    if: >-\n      always() && github.event_name != 'merge_group'\n      && github.event.pull_request.draft != true\n" +
+		"      && (github.server_url != 'https://github.com'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n"
 	gateHead := gateName + needs + gateIf
 	cancel := gateGroup + "\n      cancel-in-progress: true\n"
+	reviewName := "      && github.event.pull_request.head.repo.full_name == github.repository\n      && 'Code Review (codex)' || 'Codex review' }}\n"
+	reviewIf := "    if: >-\n      !cancelled()\n      && github.event.pull_request.draft != true\n      && github.event.pull_request.head.repo.full_name == github.repository\n"
+	queueHead := "      && 'Code Review (codex)' || 'Code Review (merge queue only)' }}\n    if: github.event_name == 'merge_group'\n"
+	nameAs := func(old, new string) string { return strings.Replace(gateName, old, new, 1) }
 	cases := map[string]struct {
 		old, new string
 		want     string
@@ -583,11 +622,15 @@ func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 			want: "gate if is not always()",
 		},
 		"if success and not a draft": {
-			old: gateHead, new: gateName + needs + "    if: >-\n      success() && github.event.pull_request.draft != true\n",
+			old: gateHead, new: gateName + needs + strings.Replace(gateIf, "always()", "success()", 1),
 			want: "gate if is not always()",
 		},
 		"if without always": {
-			old: gateHead, new: gateName + needs + "    if: github.event.pull_request.draft != true\n",
+			old: gateHead, new: gateName + needs + strings.Replace(gateIf, "always() && ", "", 1),
+			want: "gate if is not always()",
+		},
+		"if on merge_group": {
+			old: gateHead, new: gateName + needs + strings.Replace(gateIf, "always() && github.event_name != 'merge_group'\n      && ", "always() && ", 1),
 			want: "gate if is not always()",
 		},
 		"name per run": {
@@ -595,20 +638,28 @@ func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 			want: "gate name is neither the literal",
 		},
 		"name expression per run": {
-			old: gateHead, new: "    name: >-\n      ${{ github.event.pull_request.draft != true\n      && format('Code Review (codex) {0}', github.run_id) || 'Code Review (not requested)' }}\n" + needs + gateIf,
+			old: gateHead, new: nameAs("'Code Review (codex)'", "format('Code Review (codex) {0}', github.run_id)") + needs + gateIf,
 			want: "gate name is neither the literal",
 		},
 		"name for a draft too": {
-			old: gateHead, new: "    name: >-\n      ${{ github.event.pull_request.draft != false\n      && 'Code Review (codex)' || 'Code Review (codex)' }}\n" + needs + gateIf,
+			old: gateHead, new: nameAs("draft != true", "draft != false") + needs + gateIf,
 			want: "gate name is neither the literal",
 		},
 		"name for drafts only": {
-			old: gateHead, new: "    name: >-\n      ${{ github.event.pull_request.draft == true\n      && 'Code Review (codex)' || 'Code Review (not requested)' }}\n" + needs + gateIf,
+			old: gateHead, new: nameAs("draft != true", "draft == true") + needs + gateIf,
+			want: "gate name is neither the literal",
+		},
+		"name on merge_group": {
+			old: gateHead, new: nameAs("github.event_name != 'merge_group'\n      && ", "") + needs + gateIf,
+			want: "gate name is neither the literal",
+		},
+		"name for a head in this repository": {
+			old: gateHead, new: nameAs("full_name != github.repository", "full_name == github.repository") + needs + gateIf,
 			want: "gate name is neither the literal",
 		},
 		"second job of the name": {
 			old: "\n  gate:\n", new: "\n  gate2:\n    name: Code Review (codex)\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'true'\n  gate:\n",
-			want: "want only gate",
+			want: "want only review, gate and queue",
 		},
 		"continue on error": {
 			old: gateHead, new: gateHead + "    continue-on-error: true\n",
@@ -619,8 +670,28 @@ func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 			want: "gate cancel-in-progress is not true",
 		},
 		"review job renamed": {
-			old: "\n  review:\n    name: Codex review\n", new: "\n  review:\n    name: Codex review job\n",
+			old: reviewName, new: strings.Replace(reviewName, "'Codex review'", "'Codex review job'", 1),
 			want: "review job name is not Codex review",
+		},
+		"review named for a fork head": {
+			old: reviewName, new: strings.Replace(reviewName, "full_name == github.repository", "full_name != github.repository", 1),
+			want: "review job name is not Codex review",
+		},
+		"review never named the gate": {
+			old: reviewName, new: strings.Replace(reviewName, "'Code Review (codex)'", "'Codex review'", 1),
+			want: "jobs named",
+		},
+		"review if success": {
+			old: reviewIf, new: strings.Replace(reviewIf, "!cancelled()", "success()", 1),
+			want: "review if does not run the job",
+		},
+		"queue on every event": {
+			old: queueHead, new: "      && 'Code Review (codex)' || 'Code Review (merge queue only)' }}\n    if: always()\n",
+			want: "queue if is not",
+		},
+		"queue named on pull requests": {
+			old: queueHead, new: "      && 'Code Review (codex)' || 'Code Review (codex)' }}\n    if: github.event_name == 'merge_group'\n",
+			want: "queue name is not its merge_group clause",
 		},
 	}
 	for name, c := range cases {

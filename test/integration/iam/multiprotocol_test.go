@@ -1911,8 +1911,10 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "User Test Tenant")
 			defer endTenant()
 
-			// The system principal is refused the tenant's users: the create,
-			// reads, update and delete act as the tenant's admin.
+			// The system principal is refused the tenant's user reads: the
+			// create, reads and delete act as the tenant's admin. The update's
+			// route is mapped to a system-only permission, so it acts as the
+			// system principal (client, on REST and QUIC).
 			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
 			defer endAdmin()
 
@@ -1961,7 +1963,7 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 				}) {
 					return
 				}
-				user, err := admin.UpdateUser(ctx, tenantID, userID, "Updated Test User")
+				user, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
 				require.NoError(t, err, "Failed to update user via %s", protocol)
 				assert.Equal(t, "Updated Test User", user.Name)
 			})
