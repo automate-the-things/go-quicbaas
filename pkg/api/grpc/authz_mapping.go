@@ -434,6 +434,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// Mirror QRDBService GetUser/GetUserByUsername (users:read).
 	"/quicbaas.iam.v1.IAMService/GetUser":           {"users", "read"},
 	"/quicbaas.iam.v1.IAMService/GetUserByUsername": {"users", "read"},
+	// Listing a user's role bindings is a user read; adding and removing one
+	// take the REST routes' roles:assign and roles:unassign (docs/SPEC.md
+	// go-sdk: all six transports).
+	"/quicbaas.iam.v1.IAMService/ListUserRoleBindings":  {"users", "read"},
+	"/quicbaas.iam.v1.IAMService/AddUserRoleBinding":    {"roles", "assign"},
+	"/quicbaas.iam.v1.IAMService/RemoveUserRoleBinding": {"roles", "unassign"},
 	// Mirror QRDBService ListUsers (users:list).
 	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
 	// Mirror QRDBService DeleteUser (users:delete).

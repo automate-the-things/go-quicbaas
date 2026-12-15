@@ -106,10 +106,6 @@ func TestDefaultStorageConfig(t *testing.T) {
 		t.Error("expected non-empty namespace")
 	}
 
-	if !cfg.Encrypted {
-		t.Error("encryption should be enabled by default")
-	}
-
 	if cfg.ConnectionTimeout <= 0 {
 		t.Error("expected positive connection timeout")
 	}
@@ -119,46 +115,12 @@ func TestDefaultStorageConfig(t *testing.T) {
 	}
 }
 
-func TestDefaultEncryptionConfig(t *testing.T) {
-	cfg := DefaultEncryptionConfig()
-
-	if cfg.QuicBaaSAddr == "" {
-		t.Error("expected non-empty QuicBaaS address")
-	}
-
-	if cfg.KeyNamespace == "" {
-		t.Error("expected non-empty key namespace")
-	}
-
-	if cfg.Algorithm == "" {
-		t.Error("expected non-empty algorithm")
-	}
-
-	if cfg.Algorithm != "AES-256-GCM" {
-		t.Errorf("expected AES-256-GCM algorithm, got: %s", cfg.Algorithm)
-	}
-
-	if !cfg.EncryptByDefault {
-		t.Error("encrypt by default should be true")
-	}
-
-	if cfg.DEKCacheSize <= 0 {
-		t.Error("expected positive DEK cache size")
-	}
-
-	if cfg.DEKCacheTTL <= 0 {
-		t.Error("expected positive DEK cache TTL")
-	}
-}
-
 // validTestConfigForConfigTests returns a complete valid config for validation tests.
 func validTestConfigForConfigTests() RegistryConfig {
 	cfg := DefaultRegistryConfig()
 	// Provide TLS certs for validation
 	cfg.TLS.CertFile = "/path/to/cert.pem"
 	cfg.TLS.KeyFile = "/path/to/key.pem"
-	// Provide storage key for validation
-	cfg.Storage.KeyID = "test-key"
 	return cfg
 }
 
@@ -392,8 +354,6 @@ func TestStorageConfigValidate(t *testing.T) {
 			cfg: StorageConfig{
 				Addr:              "localhost:9000",
 				Namespace:         "registry",
-				Encrypted:         true,
-				KeyID:             "my-key",
 				ConnectionTimeout: 10 * time.Second,
 				RequestTimeout:    30 * time.Second,
 				MaxRetries:        3,
@@ -415,18 +375,6 @@ func TestStorageConfigValidate(t *testing.T) {
 			cfg: StorageConfig{
 				Addr:              "localhost:9000",
 				Namespace:         "",
-				ConnectionTimeout: 10 * time.Second,
-				RequestTimeout:    30 * time.Second,
-			},
-			expectError: true,
-		},
-		{
-			name: "encrypted without key ID",
-			cfg: StorageConfig{
-				Addr:              "localhost:9000",
-				Namespace:         "registry",
-				Encrypted:         true,
-				KeyID:             "",
 				ConnectionTimeout: 10 * time.Second,
 				RequestTimeout:    30 * time.Second,
 			},
@@ -478,115 +426,6 @@ func TestStorageConfigValidate(t *testing.T) {
 	}
 }
 
-func TestEncryptionConfigValidate(t *testing.T) {
-	tests := []struct {
-		name        string
-		cfg         EncryptionConfig
-		expectError bool
-	}{
-		{
-			name: "valid encryption config",
-			cfg: EncryptionConfig{
-				QuicBaaSAddr: "localhost:9000",
-				KeyNamespace: "registry-keys",
-				Algorithm:    "AES-256-GCM",
-				DEKCacheSize: 100,
-				DEKCacheTTL:  1 * time.Hour,
-			},
-			expectError: false,
-		},
-		{
-			name: "AES-128-GCM is valid",
-			cfg: EncryptionConfig{
-				QuicBaaSAddr: "localhost:9000",
-				KeyNamespace: "registry-keys",
-				Algorithm:    "AES-128-GCM",
-				DEKCacheSize: 100,
-				DEKCacheTTL:  1 * time.Hour,
-			},
-			expectError: false,
-		},
-		{
-			name: "empty QuicBaaS address",
-			cfg: EncryptionConfig{
-				QuicBaaSAddr: "",
-				KeyNamespace: "registry-keys",
-				Algorithm:    "AES-256-GCM",
-				DEKCacheSize: 100,
-				DEKCacheTTL:  1 * time.Hour,
-			},
-			expectError: true,
-		},
-		{
-			name: "empty key namespace",
-			cfg: EncryptionConfig{
-				QuicBaaSAddr: "localhost:9000",
-				KeyNamespace: "",
-				Algorithm:    "AES-256-GCM",
-				DEKCacheSize: 100,
-				DEKCacheTTL:  1 * time.Hour,
-			},
-			expectError: true,
-		},
-		{
-			name: "empty algorithm",
-			cfg: EncryptionConfig{
-				QuicBaaSAddr: "localhost:9000",
-				KeyNamespace: "registry-keys",
-				Algorithm:    "",
-				DEKCacheSize: 100,
-				DEKCacheTTL:  1 * time.Hour,
-			},
-			expectError: true,
-		},
-		{
-			name: "unsupported algorithm",
-			cfg: EncryptionConfig{
-				QuicBaaSAddr: "localhost:9000",
-				KeyNamespace: "registry-keys",
-				Algorithm:    "ChaCha20-Poly1305",
-				DEKCacheSize: 100,
-				DEKCacheTTL:  1 * time.Hour,
-			},
-			expectError: true,
-		},
-		{
-			name: "zero DEK cache size",
-			cfg: EncryptionConfig{
-				QuicBaaSAddr: "localhost:9000",
-				KeyNamespace: "registry-keys",
-				Algorithm:    "AES-256-GCM",
-				DEKCacheSize: 0,
-				DEKCacheTTL:  1 * time.Hour,
-			},
-			expectError: true,
-		},
-		{
-			name: "zero DEK cache TTL",
-			cfg: EncryptionConfig{
-				QuicBaaSAddr: "localhost:9000",
-				KeyNamespace: "registry-keys",
-				Algorithm:    "AES-256-GCM",
-				DEKCacheSize: 100,
-				DEKCacheTTL:  0,
-			},
-			expectError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := tt.cfg.Validate()
-			if tt.expectError && err == nil {
-				t.Error("expected error but got nil")
-			}
-			if !tt.expectError && err != nil {
-				t.Errorf("unexpected error: %v", err)
-			}
-		})
-	}
-}
-
 func TestRegistryConfigValidateWithTLSError(t *testing.T) {
 	cfg := validTestConfigForConfigTests()
 	cfg.TLS.Enabled = true
@@ -619,22 +458,10 @@ func TestRegistryConfigValidateWithStorageError(t *testing.T) {
 	}
 }
 
-func TestRegistryConfigValidateWithEncryptionError(t *testing.T) {
-	cfg := validTestConfigForConfigTests()
-	cfg.Encryption.Algorithm = "INVALID" // Invalid
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Error("expected encryption validation error")
-	}
-}
-
-func TestStorageConfigNonEncrypted(t *testing.T) {
+func TestStorageConfigZeroRetries(t *testing.T) {
 	cfg := StorageConfig{
 		Addr:              "localhost:9000",
 		Namespace:         "registry",
-		Encrypted:         false, // Not encrypted, so KeyID can be empty
-		KeyID:             "",
 		ConnectionTimeout: 10 * time.Second,
 		RequestTimeout:    30 * time.Second,
 		MaxRetries:        0, // Zero retries is valid
@@ -642,7 +469,7 @@ func TestStorageConfigNonEncrypted(t *testing.T) {
 
 	err := cfg.Validate()
 	if err != nil {
-		t.Errorf("non-encrypted config should be valid: %v", err)
+		t.Errorf("config with zero retries should be valid: %v", err)
 	}
 }
 
