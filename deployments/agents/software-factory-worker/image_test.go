@@ -719,6 +719,55 @@ func TestDockerfile_RemovesNpmAfterTheLastGlobalInstall(t *testing.T) {
 	}
 }
 
+// TestDockerfile_SerenaTypeScriptIsInstalledWhereSerenaPinsIt proves the image
+// carries serena's own TypeScript installation, where serena pins tsserver for
+// an untrusted project, under a SERENA_HOME that does not follow the spawn's
+// HOME, and that the build proves serena starts the TypeScript server from it.
+func TestDockerfile_SerenaTypeScriptIsInstalledWhereSerenaPinsIt(t *testing.T) {
+	dockerfile := string(Dockerfile)
+	useradd := strings.Index(dockerfile, "useradd ")
+	user := strings.Index(dockerfile, "\nUSER ${AGENT_UID}:${AGENT_GID}")
+	if useradd == -1 || user == -1 {
+		t.Fatalf("want the agent user's useradd and USER lines; got offsets %d, %d", useradd, user)
+	}
+	env := strings.Index(dockerfile, "\nENV SERENA_HOME=/home/agent/.serena\n")
+	if env == -1 || env < useradd {
+		t.Fatalf("want ENV SERENA_HOME=/home/agent/.serena declared after the useradd; got offsets %d, %d", env, useradd)
+	}
+	const tsLsp = "$SERENA_HOME/language_servers/static/TypeScriptLanguageServer/ts-lsp"
+	afterEnv := dockerfile[env:]
+	for _, piece := range []struct{ what, text string }{
+		{"the ts-lsp install directory", `ts_lsp="` + tsLsp + `"`},
+		{"the typescript and typescript-language-server copy into ts-lsp/node_modules", `cp -a /opt/serena/language-servers/lib/node_modules/typescript /opt/serena/language-servers/lib/node_modules/typescript-language-server "$ts_lsp/node_modules/"`},
+		{"the typescript-language-server bin link", `"$ts_lsp/node_modules/.bin/typescript-language-server"`},
+		{"the TypeScript version assertion", `= "${TYPESCRIPT_VERSION}"`},
+		{"the typescript-language-server version assertion", `= "${TYPESCRIPT_LANGUAGE_SERVER_VERSION}"`},
+		{"serena's own install-dir assertion", "from solidlsp.language_servers.typescript_language_server import _get_install_dir, DEFAULT_TYPESCRIPT_VERSION, DEFAULT_TYPESCRIPT_LANGUAGE_SERVER_VERSION"},
+		{"the SERENA_HOME ownership", `chown -R "${AGENT_UID}:${AGENT_GID}" "$SERENA_HOME"`},
+	} {
+		at := strings.Index(afterEnv, piece.text)
+		if at == -1 || env+at > user {
+			t.Errorf("%s is missing between ENV SERENA_HOME and USER: want %q", piece.what, piece.text)
+		}
+	}
+	afterUser := dockerfile[user:]
+	for _, piece := range []struct{ what, text string }{
+		{"the temporary SERENA_HOME linked to the image's language servers", `ln -s "$SERENA_HOME/language_servers" "$t/serena/language_servers"`},
+		{"the start check's project create", `SERENA_HOME="$t/serena" serena project create "$t/project" --language typescript`},
+		{"the start check's index-file on a .ts file", `SERENA_HOME="$t/serena" timeout 300 serena project index-file "$t/project/greeter.ts" "$t/project" -v`},
+		{"the start check's symbol assertion", `grep -qF -- '- greet at line' "$t/index.log"`},
+		{"the start check's download check", `find -L "$SERENA_HOME/language_servers" -type f -newer "$t/marker"`},
+		{"the start check's clean SERENA_HOME assertion", `test "$(ls -A "$SERENA_HOME")" = "language_servers"`},
+	} {
+		if !strings.Contains(afterUser, piece.text) {
+			t.Errorf("%s does not run after USER: want %q", piece.what, piece.text)
+		}
+	}
+	if strings.Contains(dockerfile, "trusted_project_path_patterns") {
+		t.Error("the image must not mark any project trusted: serena pins tsserver only for an untrusted one")
+	}
+}
+
 // TestProbes_AssertNpmIsAbsent pins the offline probe that holds the image
 // without npm, and that no probe still runs npm.
 func TestProbes_AssertNpmIsAbsent(t *testing.T) {
