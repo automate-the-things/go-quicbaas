@@ -178,10 +178,6 @@ func (h *IAMHandler) ListAdminAssignments(w http.ResponseWriter, r *http.Request
 		h.server.handleServiceError(w, r, err)
 		return
 	}
-	if assignments, err = iam.FilterAdminAssignments(ctx, listOp, assignments); err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
 
 	// Return assignments wrapped in a response object
 	resp := map[string]interface{}{
@@ -419,10 +415,6 @@ func (h *IAMHandler) GetUserAssignments(w http.ResponseWriter, r *http.Request) 
 
 	assignments, err := manager.ListAssignmentsForCaller(ctx, opts)
 	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-	if assignments, err = iam.FilterAdminAssignments(ctx, userOp, assignments); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}

@@ -157,18 +157,10 @@ func AuthorizeAdminAssignment(ctx context.Context, op string, assignment *AdminA
 	if err != nil {
 		return err
 	}
-	if system {
+	if system || assignmentWithinTenant(assignment, caller) {
 		return nil
 	}
-	if len(assignment.TenantIDs) == 0 {
-		return ErrAdminAssignmentNotFound
-	}
-	for _, tenantID := range assignment.TenantIDs {
-		if tenantID != caller {
-			return ErrAdminAssignmentNotFound
-		}
-	}
-	return nil
+	return ErrAdminAssignmentNotFound
 }
 
 // ScopeAdminAssignmentList confines a listing to the caller's tenant. A system
@@ -192,7 +184,10 @@ func ScopeAdminAssignmentList(ctx context.Context, op string, opts ListAdminAssi
 
 // FilterAdminAssignments keeps the assignments the caller may read
 // (AuthorizeAdminAssignment). A tenant filter matches an assignment that also
-// governs other tenants, so a tenant caller's listing is filtered again here.
+// governs other tenants, so a listing from a service that does not filter is
+// filtered here; it keeps exactly what AdminManager.ListAssignmentsForCaller
+// keeps (assignmentWithinTenant), so a listing that method already filtered
+// passes unchanged.
 func FilterAdminAssignments(ctx context.Context, op string, assignments []*AdminAssignment) ([]*AdminAssignment, error) {
 	if _, _, err := adminCallerTenant(ctx, op); err != nil {
 		return nil, err

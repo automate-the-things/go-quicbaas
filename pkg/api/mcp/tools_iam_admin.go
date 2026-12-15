@@ -628,10 +628,6 @@ func (r *ToolRegistry) executeIAMAdminAssignmentList(ctx context.Context, args m
 	if err != nil {
 		return nil, err
 	}
-	assignments, err = iam.FilterAdminAssignments(ctx, "mcp.IAM.AdminAssignmentList", assignments)
-	if err != nil {
-		return nil, err
-	}
 	return marshalResult(map[string]interface{}{
 		"assignments": assignments,
 		"total_count": len(assignments),
