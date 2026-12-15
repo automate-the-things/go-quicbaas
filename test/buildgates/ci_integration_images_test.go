@@ -554,22 +554,27 @@ func TestIntegrationFixturesHandedOverOnce(t *testing.T) {
 	}
 
 	// (b) integration-images pulls and tags every fixture before the build
-	// that ends it.
-	out := run("-n", "integration-images")
-	build := strings.LastIndex(out, lastLine(out))
-	loop := strings.Index(out, "for svc in "+strings.Join(services, " ")+";")
-	for _, want := range []string{
-		"for svc in " + strings.Join(services, " ") + ";",
-		"config --images $svc",
-		`docker pull -q "$ref"`,
-		`docker tag "$ref" "` + handoverTag("$svc") + `"`,
-	} {
-		if i := strings.Index(out, want); i < 0 || i > build {
-			t.Errorf("make -n integration-images does not run %q before its final build", want)
+	// that ends it, by default and with IT_SKIP_NODE_IMAGE=1 (#3512): the
+	// CI integration-test-image job builds in skip mode and saves the
+	// fixtures with the test-runner image, so the skip must keep the
+	// fixture staging.
+	for _, mode := range [][]string{nil, {"IT_SKIP_NODE_IMAGE=1"}} {
+		out := run(append([]string{"-n", "integration-images"}, mode...)...)
+		build := strings.LastIndex(out, lastLine(out))
+		loop := strings.Index(out, "for svc in "+strings.Join(services, " ")+";")
+		for _, want := range []string{
+			"for svc in " + strings.Join(services, " ") + ";",
+			"config --images $svc",
+			`docker pull -q "$ref"`,
+			`docker tag "$ref" "` + handoverTag("$svc") + `"`,
+		} {
+			if i := strings.Index(out, want); i < 0 || i > build {
+				t.Errorf("make -n integration-images %v does not run %q before its final build", mode, want)
+			}
 		}
-	}
-	if loop < 0 {
-		t.Fatal("make -n integration-images does not loop over every fixture service")
+		if loop < 0 {
+			t.Fatalf("make -n integration-images %v does not loop over every fixture service", mode)
+		}
 	}
 
 	// (c) A prebuilt shard runs the handover tags and pulls nothing; a plain
