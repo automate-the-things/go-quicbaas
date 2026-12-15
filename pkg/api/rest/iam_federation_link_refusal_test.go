@@ -70,6 +70,11 @@ func TestLinkAccount_RefusalsAreForbidden(t *testing.T) {
 	const noDomainsMsg = "account linking requires the provider to list its allowed email domains"
 	const ineligibleMsg = "account is not eligible for federated linking"
 	ineligible := iam.NewIAMError(iam.ErrLinkTargetIneligible, op, ineligibleMsg, &iam.LinkTargetIneligibleError{})
+	// The claim refusals DefaultFederationManager.LinkAccount returns, each with its own reason.
+	const missingEmailMsg = "email claim missing from IdP token"
+	const unverifiedMsg = "IdP email is not verified"
+	const mismatchMsg = "the provider's verified email does not match the account's email"
+	const domainMsg = "account linking requires the email domain to be in the provider allowlist"
 
 	cases := []struct {
 		name   string
@@ -80,6 +85,10 @@ func TestLinkAccount_RefusalsAreForbidden(t *testing.T) {
 		{"linking disabled", iam.ErrAccountLinkingDisabled, "account linking is disabled for this provider", ""},
 		{"no domain list", iam.NewIAMError(iam.ErrEmailDomainNotAllowed, op, noDomainsMsg, &iam.EmailDomainNotAllowedError{}), noDomainsMsg, ""},
 		{"ineligible target", ineligible, ineligibleMsg, ""},
+		{"missing email claim", iam.NewIAMError(iam.ErrMissingEmailClaim, op, missingEmailMsg, &iam.MissingEmailClaimError{}), missingEmailMsg, ""},
+		{"unverified email", iam.NewIAMError(iam.ErrEmailNotVerified, op, unverifiedMsg, &iam.EmailNotVerifiedError{Email: "alice@example.com"}), unverifiedMsg, ""},
+		{"verified email differs from the account", iam.NewIAMError(iam.ErrLinkTargetIneligible, op, mismatchMsg, &iam.LinkTargetIneligibleError{}), mismatchMsg, ""},
+		{"domain outside the allowlist", iam.NewIAMError(iam.ErrEmailDomainNotAllowed, op, domainMsg, &iam.EmailDomainNotAllowedError{Domain: "other.example"}), domainMsg, ""},
 		{
 			"re-check refuses and cannot delete the link",
 			errors.Join(ineligible, fmt.Errorf("failed to delete identity link %s after the eligibility re-check: %w", "link-1", errors.New("link store unavailable"))),
