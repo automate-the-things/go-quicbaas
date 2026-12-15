@@ -25,6 +25,7 @@ package ragservice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -166,7 +167,7 @@ func Query(ctx context.Context, b Backends, req QueryRequest) (*Response, error)
 		}
 		results = append(results, ragctx.Result{
 			ID:          fmt.Sprintf("%d", hit.ID),
-			Content:     anyString(hit.Metadata, "content"),
+			Content:     passageText(hit.Metadata),
 			VectorScore: sim,
 			FusionScore: sim,
 			Metadata: ragctx.Metadata{
@@ -179,6 +180,16 @@ func Query(ctx context.Context, b Backends, req QueryRequest) (*Response, error)
 		})
 	}
 	return assemble(results, req.MaxTokens, req.Template, req.IncludeCitations, ragctx.TruncationSmart)
+}
+
+// passageText is a hit's source text: the canonical content field, or, for
+// records the MCP file and project indexers wrote before they stored
+// content, their chunk_text field.
+func passageText(m map[string]interface{}) string {
+	if s := anyString(m, "content"); s != "" {
+		return s
+	}
+	return anyString(m, "chunk_text")
 }
 
 // similarityFromDistance turns a vector-service distance into a similarity
@@ -280,6 +291,13 @@ func assemble(results []ragctx.Result, maxTokens int, template string, citations
 	})
 	built, err := builder.BuildWithTemplate(results, tmpl, maxTokens)
 	if err != nil {
+		// A budget too small for even the template header is the caller's
+		// max_tokens, a correctable request, not a server failure.
+		var budgetErr *ragctx.ContextBudgetError
+		if errors.As(err, &budgetErr) {
+			return nil, api.NewInvalidFormatMessageError("max_tokens", fmt.Sprintf(
+				"%d is too small: the rendered context needs at least %d tokens", budgetErr.MaxTokens, budgetErr.Tokens))
+		}
 		return nil, api.NewOperationFailedError("context building", err)
 	}
 	resp := &Response{

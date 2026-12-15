@@ -423,6 +423,51 @@ func TestBuildContext_EmptyResultsIsInvalidInput(t *testing.T) {
 	assert.Contains(t, err.Error(), "results array cannot be empty")
 }
 
+
+// TestAssemble_BudgetTooSmallIsInvalidMaxTokens: a max_tokens too small for
+// even the template header is invalid input naming max_tokens, not an
+// internal failure.
+func TestAssemble_BudgetTooSmallIsInvalidMaxTokens(t *testing.T) {
+	var search service.SearchSimilarRequest
+	var model string
+	for name, call := range map[string]func() (*Response, error){
+		"query": func() (*Response, error) {
+			return Query(context.Background(), working(&search, &model), QueryRequest{Query: "q", Namespace: "code", MaxTokens: 1})
+		},
+		"build context": func() (*Response, error) {
+			return BuildContext(context.Background(), BuildContextRequest{
+				Results: []ResultInput{{Content: "type Pool struct{}", Score: 0.9}}, MaxTokens: 1,
+			})
+		},
+	} {
+		resp, err := call()
+		require.Error(t, err, name)
+		assert.Nil(t, resp, name)
+		var qb *dberrors.QBError
+		require.True(t, stderrors.As(err, &qb), "%s: %v", name, err)
+		assert.Equal(t, dberrors.ErrInvalidInput, qb.Code, name)
+		assert.Contains(t, err.Error(), "max_tokens", name)
+	}
+}
+
+// TestQuery_ReadsLegacyChunkText: a record the MCP indexers wrote before they
+// stored content carries its passage only under chunk_text; the query returns
+// that text rather than an empty passage.
+func TestQuery_ReadsLegacyChunkText(t *testing.T) {
+	var search service.SearchSimilarRequest
+	var model string
+	b := working(&search, &model)
+	b.vector.(*mocks.MockVectorService).SearchSimilarFunc = func(context.Context, *service.SearchSimilarRequest) (*service.SearchSimilarResponse, error) {
+		return &service.SearchSimilarResponse{Results: []*service.VectorSearchResult{
+			{ID: 1, Distance: 0.05, Metadata: map[string]interface{}{"chunk_text": "legacy passage text", "file_path": "old.go"}},
+		}}, nil
+	}
+	resp, err := Query(context.Background(), b, QueryRequest{Query: "q", Namespace: "code"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, resp.ResultCount)
+	assert.Contains(t, resp.Context, "legacy passage text")
+}
+
 func TestParse(t *testing.T) {
 	assert.Equal(t, "json", string(ParseTemplate("json")))
 	assert.Equal(t, "xml", string(ParseTemplate("xml")))
