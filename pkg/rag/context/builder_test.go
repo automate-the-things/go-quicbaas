@@ -18,6 +18,7 @@ package context
 import (
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -597,6 +598,41 @@ func TestBuilder_SmartTruncation_ShortenedContentIsReported(t *testing.T) {
 	}
 	if got.Tokens > 400 {
 		t.Errorf("Tokens = %d, exceeds the budget of 400", got.Tokens)
+	}
+}
+
+// TestBuilder_RenderedContextHonoursBudget checks that the rendered context,
+// metadata and citations included, fits the budget, or that the builder
+// refuses with a ContextBudgetError, and that the caller's results are not
+// modified.
+func TestBuilder_RenderedContextHonoursBudget(t *testing.T) {
+	content := strings.Repeat("word ", 5000)
+	path := strings.Repeat("p", 200)
+	for _, strategy := range []TruncationStrategy{TruncationSmart, TruncationHard} {
+		for _, maxTokens := range []int{100, 250, 400} {
+			config := DefaultConfig().WithTruncationStrategy(strategy)
+			config.IncludeCitations = true
+			builder := NewBuilderWithConfig(config)
+			results := []Result{{Content: content, FusionScore: 0.9, Metadata: Metadata{FilePath: path}}}
+
+			got, err := builder.Build(results, maxTokens)
+			if results[0].Content != content {
+				t.Fatalf("%v/%d: the caller's result was modified", strategy, maxTokens)
+			}
+			if err != nil {
+				var budgetErr *ContextBudgetError
+				if !errors.As(err, &budgetErr) {
+					t.Fatalf("%v/%d: Build() returned error %v, want a ContextBudgetError", strategy, maxTokens, err)
+				}
+				continue
+			}
+			if got.Tokens > maxTokens {
+				t.Errorf("%v/%d: Tokens = %d, exceeds the budget", strategy, maxTokens, got.Tokens)
+			}
+			if !got.Truncated {
+				t.Errorf("%v/%d: Truncated = false", strategy, maxTokens)
+			}
+		}
 	}
 }
 
