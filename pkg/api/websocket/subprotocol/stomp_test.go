@@ -2640,6 +2640,56 @@ func TestSTOMPHandler_ParseFrame_TrailingEOLs(t *testing.T) {
 	}
 }
 
+func TestSTOMPHandler_NextFrame(t *testing.T) {
+	tests := []struct {
+		name      string
+		buf       string
+		wantFrame string
+		wantN     int
+		wantOK    bool
+		wantErr   bool
+	}{
+		{name: "complete frame without content-length", buf: "SEND\ndestination:/q\n\nhi\x00", wantFrame: "SEND\ndestination:/q\n\nhi\x00", wantN: 24, wantOK: true},
+		{name: "content-length body containing a NUL", buf: "SEND\ncontent-length:3\n\na\x00b\x00", wantFrame: "SEND\ncontent-length:3\n\na\x00b\x00", wantN: 27, wantOK: true},
+		{name: "incomplete content-length body", buf: "SEND\ncontent-length:10\n\nhello", wantOK: false},
+		{name: "body but no NUL yet", buf: "SEND\ndestination:/q\n\nhello", wantOK: false},
+		{name: "headers not finished", buf: "SEND\ndestination:/q\n", wantOK: false},
+		{name: "two frames in one buffer", buf: "SEND\n\na\x00SEND\n\nb\x00", wantFrame: "SEND\n\na\x00", wantN: 8, wantOK: true},
+		{name: "CRLF headers", buf: "SEND\r\ncontent-length:1\r\n\r\nx\x00", wantFrame: "SEND\r\ncontent-length:1\r\n\r\nx\x00", wantN: 28, wantOK: true},
+		{name: "leading heart-beats skipped", buf: "\n\r\nSEND\n\na\x00", wantFrame: "SEND\n\na\x00", wantN: 11, wantOK: true},
+		{name: "heart-beats only", buf: "\n\n", wantN: 2, wantOK: false},
+		{name: "content-length not followed by NUL", buf: "SEND\ncontent-length:1\n\nab\x00", wantErr: true},
+		{name: "negative content-length", buf: "SEND\ncontent-length:-1\n\n\x00", wantErr: true},
+		{name: "non-numeric content-length", buf: "SEND\ncontent-length:x\n\n\x00", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			frame, n, ok, err := nextSTOMPFrame([]byte(tt.buf))
+			if tt.wantErr {
+				if _, isProto := err.(*ErrSTOMPProtocolError); !isProto {
+					t.Fatalf("nextSTOMPFrame(%q) error = %v, want a protocol error", tt.buf, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("nextSTOMPFrame(%q) error = %v", tt.buf, err)
+			}
+			if ok != tt.wantOK {
+				t.Fatalf("nextSTOMPFrame(%q) ok = %v, want %v", tt.buf, ok, tt.wantOK)
+			}
+			if !ok {
+				if tt.wantN != 0 && n != tt.wantN {
+					t.Errorf("nextSTOMPFrame(%q) n = %d, want %d", tt.buf, n, tt.wantN)
+				}
+				return
+			}
+			if string(frame) != tt.wantFrame || n != tt.wantN {
+				t.Errorf("nextSTOMPFrame(%q) = %q, %d; want %q, %d", tt.buf, frame, n, tt.wantFrame, tt.wantN)
+			}
+		})
+	}
+}
+
 func TestSTOMPHandler_SubscribeWithoutAckMode(t *testing.T) {
 	// Test SUBSCRIBE without explicit ack mode (should default to auto)
 	handler := NewSTOMPHandler(nil)
