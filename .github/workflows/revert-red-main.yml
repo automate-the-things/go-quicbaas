@@ -135,10 +135,10 @@ jobs:
             rm -f "$work/job.log"
             if ! curl -fsS -H @<(printf 'Authorization: token %s\n' "$BOT") "$REPO_API/actions/jobs/$id/logs" -o "$work/job.log" \
                || [ ! -s "$work/job.log" ]; then
-              leave "cannot read the log of job \"$name\"; the coordinator decides"
+              leave "cannot read the log of job \"$name\"; the maintainers decide"
             fi
             if grep -Eq "$INFRA_MARKERS" "$work/job.log"; then
-              leave "job \"$name\" shows a runner or host fault; rerun it (devops.md §10)"
+              leave "job \"$name\" shows a runner or host fault; rerun it"
             fi
             while IFS= read -r s; do
               [ -n "$s" ] || continue
@@ -170,7 +170,7 @@ jobs:
           cp "$work/api.json" "$work/pr.json"
           title=$(jq -r '.title' "$work/pr.json")
           head_ref=$(jq -r '.head.ref' "$work/pr.json")
-          case $head_ref in revert/*) leave "#$pr is a revert; a red revert goes to the coordinator" ;; esac
+          case $head_ref in revert/*) leave "#$pr is a revert; a red revert is left to the maintainers" ;; esac
 
           # 4. The revert, onto main's tip, in a fresh repository. Config by
           # environment keeps the token out of argv (automerge.yml's form).
@@ -193,11 +193,11 @@ jobs:
           git -C "$repo" checkout -q --detach refs/red/main
           mflag=(); [ "$parents" -gt 1 ] && mflag=(-m 1)
           if ! git -C "$repo" revert --no-edit "${mflag[@]}" "$sha" >"$work/revert.log" 2>&1; then
-            comment "$pr" "Main went red after this merged ($run_url: $hit), and $short does not revert cleanly onto main's tip. Left to the coordinator."
+            comment "$pr" "Main went red after this merged ($run_url: $hit), and $short does not revert cleanly onto main's tip. Left to the maintainers."
             die "$short does not revert cleanly onto main"
           fi
           git -C "$repo" push -q "$GIT_URL" "HEAD:refs/heads/revert/$short" || die "cannot push revert/$short"
-          body=$(printf 'Reverts %s (#%s): main went red at that merge.\n\nRun: %s\nFailed: %s\nParent %s was green (%s).\n\nOpened by revert-red-main.yml (ci-template v1.23, owner item 101). It merges on the PR tier like any PR.' \
+          body=$(printf 'Reverts %s (#%s): main went red at that merge.\n\nRun: %s\nFailed: %s\nParent %s was green (%s).\n\nOpened by revert-red-main.yml. It merges on the PR tier like any PR.' \
             "$short" "$pr" "$run_url" "$hit" "${parent:0:12}" "$GATE_CONTEXT")
           code=$(api POST /pulls "$(jq -n --arg t "Revert \"$title\" (#$pr)" --arg b "$body" --arg h "revert/$short" \
             '{title: $t, body: $b, head: $h, base: "main"}')")
@@ -206,7 +206,7 @@ jobs:
           echo "opened revert PR #$rpr for $short (#$pr)"
 
           # 5. Put the change back up as a draft, and reopen what it closed.
-          note="Main went red after this merged: $run_url ($hit). Reverted by #$rpr (owner item 101)."
+          note="Main went red after this merged: $run_url ($hit). Reverted by #$rpr."
           why="Reopened by revert-red-main.yml: run $run_url failed in $hit; reverted by #$rpr."
           carried=()
           case $head_ref in
