@@ -52,7 +52,9 @@ TypeScript and JavaScript SDKs call go-qrdb's node routes directly:
 its Raft member `identity` (`spki:<sha256-hex>`, as `qrdbd node-identity
 --cert` prints it). The identity is optional when the cluster has already
 committed one for the replica or its host, and required for a node no
-committed membership names. Node replace keeps `replacement_identity`.
+committed membership names. Node replace (`PUT /api/v1/cluster/nodes/{nodeId}/replace`)
+keeps `replacement_identity`, refuses one that is not `spki:<sha256-hex>`, and
+replaces the node on the platform shard only, as gRPC `ReplaceNode` does.
 
 ### `quicbaas.Operations` — SDK package `sdk/go/client/operations`
 

@@ -393,6 +393,22 @@ func TestHandleReplaceNode(t *testing.T) {
 		mockService.AssertExpectations(t)
 	})
 
+	t.Run("identity reaches the service", func(t *testing.T) {
+		identity := "spki:" + strings.Repeat("ab", 32)
+		w, mockService, run := replace(t, "3", `{"replacement_node_id": 7, "replacement_address": "192.0.2.7:5000", "replacement_identity": "`+identity+`"}`)
+		mockService.On("ReplaceNode", mock.Anything, &service.ReplaceNodeRequest{
+			ShardID:    shards.PlatformShardID,
+			OldNodeID:  3,
+			NewNodeID:  7,
+			NewAddress: "192.0.2.7:5000",
+			Identity:   identity,
+		}).Return(&service.ReplaceNodeResponse{JobID: "job-2", Status: "replacing"}, nil).Once()
+		run()
+
+		require.Equal(t, http.StatusOK, w.Code)
+		mockService.AssertExpectations(t)
+	})
+
 	t.Run("service error", func(t *testing.T) {
 		w, mockService, run := replace(t, "3", `{"replacement_node_id": 7, "replacement_address": "192.0.2.7:5000"}`)
 		mockService.On("ReplaceNode", mock.Anything, mock.Anything).
@@ -409,6 +425,9 @@ func TestHandleReplaceNode(t *testing.T) {
 			"bad json":            {"3", `{`},
 			"no replacement id":   {"3", `{"replacement_address": "192.0.2.7:5000"}`},
 			"no replacement addr": {"3", `{"replacement_node_id": 7}`},
+			"identity no prefix":  {"3", `{"replacement_node_id": 7, "replacement_address": "192.0.2.7:5000", "replacement_identity": "` + strings.Repeat("ab", 32) + `"}`},
+			"identity short":      {"3", `{"replacement_node_id": 7, "replacement_address": "192.0.2.7:5000", "replacement_identity": "spki:abab"}`},
+			"identity not hex":    {"3", `{"replacement_node_id": 7, "replacement_address": "192.0.2.7:5000", "replacement_identity": "spki:` + strings.Repeat("zz", 32) + `"}`},
 		} {
 			t.Run(name, func(t *testing.T) {
 				w, mockService, run := replace(t, tc.nodeID, tc.body)

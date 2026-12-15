@@ -4568,6 +4568,7 @@ func (o *operationsService) ReplaceNode(ctx context.Context, req *ReplaceNodeReq
 			"old_node_id": req.OldNodeID,
 			"new_node_id": req.NewNodeID,
 			"new_address": req.NewAddress,
+			"identity":    req.Identity,
 		}).Info("Node replacement initiated")
 	}
 
