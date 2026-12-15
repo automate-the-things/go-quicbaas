@@ -358,6 +358,9 @@ type amqpQueueState struct {
 	// hadConsumer is set once the queue gets its first consumer; an
 	// auto-delete queue is deleted only after that. Guarded by queuesMu.
 	hadConsumer bool
+	// deleted is set when the queue leaves the registry; a channel's
+	// reference to it is then stale. Guarded by queuesMu.
+	deleted bool
 }
 
 // amqpQueueConsumer is one consumer of a registry queue.
@@ -552,12 +555,31 @@ func (h *AMQPHandler) deleteQueueIf(name string, cond func(*amqpQueueState) bool
 	if queue != nil {
 		count = uint32(len(queue.messages))
 		delete(h.queues, name)
+		queue.deleted = true
 	}
 	h.queuesMu.Unlock()
 	if queue == nil {
 		return 0, false, nil
 	}
 	return count, true, h.hub.Unsubscribe(amqpBrokerClientID, name)
+}
+
+// channelQueueLocked returns the queue name means on ch: the live registry
+// queue, else ch's own reference unless that queue was deleted. It
+// refreshes or drops ch's reference to match. The caller holds state.mu
+// and h.queuesMu.
+func (h *AMQPHandler) channelQueueLocked(ch *amqpChannelState, name string) *amqpQueueState {
+	if q := h.queues[name]; q != nil {
+		if _, ok := ch.queues[name]; ok {
+			ch.queues[name] = q
+		}
+		return q
+	}
+	if q := ch.queues[name]; q != nil && !q.deleted {
+		return q
+	}
+	delete(ch.queues, name)
+	return nil
 }
 
 // lookupQueue returns the registry queue name, or nil.
@@ -1563,22 +1585,21 @@ func (h *AMQPHandler) handleQueueDeclare(ctx context.Context, frame *AMQPFrame, 
 		state.mu.Unlock()
 		return nil, &ErrAMQPProtocolError{Message: "channel not open"}
 	}
+	h.queuesMu.Lock()
 	if passive {
-		queue = ch.queues[queueName]
+		queue = h.channelQueueLocked(ch, queueName)
 		if queue == nil {
-			queue = h.lookupQueue(queueName)
-		}
-		if queue == nil {
+			h.queuesMu.Unlock()
 			state.mu.Unlock()
 			return h.buildChannelClose(frame.Channel, NotFound, "NOT_FOUND - no queue '"+queueName+"'", ClassQueue, MethodQueueDeclare), nil
 		}
 		if queue.lockedFor(session.ID) {
+			h.queuesMu.Unlock()
 			state.mu.Unlock()
 			return h.queueLocked(frame.Channel, queueName, ClassQueue, MethodQueueDeclare), nil
 		}
 	}
 	ch.queues[queueName] = queue
-	h.queuesMu.Lock()
 	messageCount := uint32(len(queue.messages))
 	consumerCount := uint32(len(queue.consumers))
 	h.queuesMu.Unlock()
@@ -1647,25 +1668,25 @@ func (h *AMQPHandler) handleQueueBind(ctx context.Context, frame *AMQPFrame, arg
 	}
 	noWait := (flags & 0x01) != 0
 
-	if q := h.lookupQueue(string(queueName)); q != nil && q.lockedFor(session.ID) {
-		return h.queueLocked(frame.Channel, string(queueName), ClassQueue, MethodQueueBind), nil
-	}
-
-	// Store binding
+	// Store binding. The queue is shared by every connection that declared
+	// it; its bindings belong to queuesMu, not to this state.mu.
 	state.mu.Lock()
 	ch := state.channels[frame.Channel]
 	if ch != nil {
-		queue := ch.queues[string(queueName)]
+		h.queuesMu.Lock()
+		queue := h.channelQueueLocked(ch, string(queueName))
+		if queue != nil && queue.lockedFor(session.ID) {
+			h.queuesMu.Unlock()
+			state.mu.Unlock()
+			return h.queueLocked(frame.Channel, string(queueName), ClassQueue, MethodQueueBind), nil
+		}
 		if queue != nil {
-			// The queue is shared by every connection that declared it;
-			// its bindings belong to queuesMu, not to this state.mu.
-			h.queuesMu.Lock()
 			queue.bindings = append(queue.bindings, amqpBinding{
 				exchange:   exchangeName,
 				routingKey: routingKey,
 			})
-			h.queuesMu.Unlock()
 		}
+		h.queuesMu.Unlock()
 	}
 	state.mu.Unlock()
 	h.addRoute(exchangeName, amqpRoute{queue: string(queueName), bindingKey: routingKey})
@@ -1718,17 +1739,18 @@ func (h *AMQPHandler) handleQueueUnbind(ctx context.Context, frame *AMQPFrame, a
 		routingKey = string(args[offset : offset+routingKeyLen])
 	}
 
-	if q := h.lookupQueue(string(queueName)); q != nil && q.lockedFor(session.ID) {
-		return h.queueLocked(frame.Channel, string(queueName), ClassQueue, MethodQueueUnbind), nil
-	}
-
 	// Remove binding
 	state.mu.Lock()
 	ch := state.channels[frame.Channel]
 	if ch != nil {
-		queue := ch.queues[string(queueName)]
+		h.queuesMu.Lock()
+		queue := h.channelQueueLocked(ch, string(queueName))
+		if queue != nil && queue.lockedFor(session.ID) {
+			h.queuesMu.Unlock()
+			state.mu.Unlock()
+			return h.queueLocked(frame.Channel, string(queueName), ClassQueue, MethodQueueUnbind), nil
+		}
 		if queue != nil {
-			h.queuesMu.Lock()
 			newBindings := make([]amqpBinding, 0, len(queue.bindings))
 			for _, b := range queue.bindings {
 				if b.exchange != exchangeName || b.routingKey != routingKey {
@@ -1736,8 +1758,8 @@ func (h *AMQPHandler) handleQueueUnbind(ctx context.Context, frame *AMQPFrame, a
 				}
 			}
 			queue.bindings = newBindings
-			h.queuesMu.Unlock()
 		}
+		h.queuesMu.Unlock()
 	}
 	state.mu.Unlock()
 	h.removeRoute(exchangeName, amqpRoute{queue: string(queueName), bindingKey: routingKey})
@@ -1776,20 +1798,18 @@ func (h *AMQPHandler) handleQueuePurge(ctx context.Context, frame *AMQPFrame, ar
 	state.mu.Lock()
 	ch := state.channels[frame.Channel]
 	if ch != nil {
-		queue := ch.queues[string(queueName)]
-		if queue == nil {
-			queue = h.lookupQueue(string(queueName))
-		}
+		h.queuesMu.Lock()
+		queue := h.channelQueueLocked(ch, string(queueName))
 		if queue != nil && queue.lockedFor(session.ID) {
+			h.queuesMu.Unlock()
 			state.mu.Unlock()
 			return h.queueLocked(frame.Channel, string(queueName), ClassQueue, MethodQueuePurge), nil
 		}
 		if queue != nil {
-			h.queuesMu.Lock()
 			messageCount = uint32(len(queue.messages))
 			queue.messages = make([][]byte, 0)
-			h.queuesMu.Unlock()
 		}
+		h.queuesMu.Unlock()
 	}
 	state.mu.Unlock()
 
@@ -2361,17 +2381,15 @@ func (h *AMQPHandler) handleBasicGet(ctx context.Context, frame *AMQPFrame, args
 	var message []byte
 	var messageCount uint32
 	if ch != nil {
-		queue := ch.queues[queueName]
-		if queue == nil {
-			queue = h.lookupQueue(queueName)
-		}
+		h.queuesMu.Lock()
+		queue := h.channelQueueLocked(ch, queueName)
 		if queue != nil && queue.lockedFor(session.ID) {
+			h.queuesMu.Unlock()
 			state.mu.Unlock()
 			return h.queueLocked(frame.Channel, queueName, ClassBasic, MethodBasicGet), nil
 		}
 		var found bool
 		if queue != nil {
-			h.queuesMu.Lock()
 			if len(queue.messages) > 0 {
 				message, found = queue.messages[0], true
 				if message == nil {
@@ -2380,8 +2398,8 @@ func (h *AMQPHandler) handleBasicGet(ctx context.Context, frame *AMQPFrame, args
 				queue.messages = queue.messages[1:]
 				messageCount = uint32(len(queue.messages))
 			}
-			h.queuesMu.Unlock()
 		}
+		h.queuesMu.Unlock()
 		if found {
 			if !noAck {
 				ch.nextDeliveryTag++
