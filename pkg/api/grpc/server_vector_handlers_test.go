@@ -1685,7 +1685,7 @@ func TestGetClusterStats_WithNamespaces(t *testing.T) {
 
 	require.NoError(t, err)
 	require.NotNil(t, resp)
-	assert.Equal(t, int32(1), resp.TotalNodes) // the embedded node is one per process
+	assert.Equal(t, int32(1), resp.TotalNodes) // a service that lists no members is a cluster of one
 	assert.Equal(t, int64(300), resp.TotalVectors)
 	assert.Equal(t, int32(2), resp.TotalNamespaces)
 	assert.Len(t, resp.NamespaceStats, 2)
@@ -1712,6 +1712,54 @@ func TestGetClusterStats_UnknownNodeAddressIsNotLoopback(t *testing.T) {
 	require.Len(t, resp.NodeStats, 1)
 	assert.Empty(t, resp.NodeStats[0].Address, "an unknown node address must not be reported as a literal")
 	mockSvc.AssertExpectations(t)
+}
+
+// memberListingService is the mock service with the platform shard's
+// members, as the node's service reads them from go-qrdb's Peers.
+type memberListingService struct {
+	service.QuicBaaS
+	members map[uint64]string
+	err     error
+}
+
+func (m *memberListingService) ClusterMembers(context.Context) (map[uint64]string, error) {
+	return m.members, m.err
+}
+
+// TestGetClusterStats_ReportsClusterMembers proves a multi-node cluster is
+// reported with its node count and this node's address from the members.
+func TestGetClusterStats_ReportsClusterMembers(t *testing.T) {
+	srv, mockSvc := newMockTestServer(t)
+	srv.address = ""
+	srv.service = &memberListingService{QuicBaaS: mockSvc, members: map[uint64]string{
+		1: "192.0.2.1:7000", 2: "192.0.2.2:7000", 3: "192.0.2.3:7000",
+	}}
+
+	mockSvc.On("ListNamespaces", mock.Anything, mock.Anything).
+		Return(&service.ListNamespacesResponse{Namespaces: []*service.NamespaceInfo{}}, nil)
+
+	resp, err := srv.GetClusterStats(tenantctx.WithSystem(context.Background()), &pb.GetClusterStatsRequest{
+		IncludeNodes: true,
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, int32(3), resp.TotalNodes)
+	require.Len(t, resp.NodeStats, 1)
+	assert.Equal(t, "192.0.2.1:7000", resp.NodeStats[0].Address, "node 1's address comes from the members")
+	mockSvc.AssertExpectations(t)
+}
+
+// TestGetClusterStats_ClusterMembersError fails the call rather than
+// reporting a cluster of one when the members cannot be read.
+func TestGetClusterStats_ClusterMembersError(t *testing.T) {
+	srv, mockSvc := newMockTestServer(t)
+	srv.service = &memberListingService{QuicBaaS: mockSvc, err: &errors.QBError{Code: errors.ErrInternal, Op: "service.ClusterMembers"}}
+
+	_, err := srv.GetClusterStats(tenantctx.WithSystem(context.Background()), &pb.GetClusterStatsRequest{})
+
+	require.Error(t, err)
+	assert.Equal(t, codes.Internal, status.Code(err))
+	mockSvc.AssertNotCalled(t, "ListNamespaces", mock.Anything, mock.Anything)
 }
 
 // =============================================================================
