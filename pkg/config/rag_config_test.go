@@ -26,6 +26,7 @@ func TestDefaultRAGConfig(t *testing.T) {
 
 	assert.False(t, cfg.Enabled)
 	assert.Equal(t, "./data/rag_index", cfg.IndexPath)
+	assert.Empty(t, cfg.IngestRoot)
 	assert.NotEmpty(t, cfg.Embedding.Provider)
 	assert.NotEmpty(t, cfg.Embedding.Model)
 	assert.Greater(t, cfg.Vector.NumCentroids, 0)

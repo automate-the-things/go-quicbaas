@@ -134,16 +134,13 @@ func (b *builder) BuildWithTemplate(results []Result, template Template, maxToke
 			}
 			results = fitResults
 		}
-		// A first result larger than the whole budget is kept, cut to the
-		// budget left after the formatting and metadata overhead. A budget
-		// of 250 tokens or fewer leaves no room for that overhead, so the
-		// content gets half of it.
-		if len(results) > 0 && maxTokens > 0 {
-			budget := maxTokens - 250
-			if budget <= 0 {
-				budget = max(maxTokens/2, 1)
-			}
-			if cut := TruncateContent(results[0].Content, budget, b.tokenizer); cut != results[0].Content {
+		// A first result whose content alone is larger than the whole
+		// budget is kept, cut to the budget; the rendered-size check below
+		// then trims it to what fits with its header and metadata. Content
+		// that fits the budget is rendered whole first and shortened only
+		// when the rendered output exceeds the budget.
+		if len(results) > 0 && maxTokens > 0 && b.tokenizer.Count(results[0].Content) > maxTokens {
+			if cut := TruncateContent(results[0].Content, maxTokens, b.tokenizer); cut != results[0].Content {
 				results = append([]Result(nil), results...)
 				results[0].Content = cut
 				truncated = true

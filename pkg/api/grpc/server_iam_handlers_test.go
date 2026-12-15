@@ -434,6 +434,7 @@ func newTestIAMServer(t *testing.T) (*IAMServer, *mockIAMService) {
 	// A subject named by its account id resolves to that account; the
 	// deletion RPCs record it as the actor.
 	srv.SetCallerAccounts(userIDCallerAccounts{})
+	allowArgumentWrites(srv)
 	return srv, svc
 }
 
@@ -560,7 +561,7 @@ func TestIAMServer_CreateUser_Success(t *testing.T) {
 	svc.On("CreateUser", mock.Anything, mock.AnythingOfType("*iam.User")).
 		Return(&iam.User{ID: 30001, TenantID: "t1", Email: "user@test.com"}, nil)
 
-	resp, err := srv.CreateUser(callerContext("t1"), &iampb.CreateUserRequest{
+	resp, err := srv.CreateUser(authenticatedCallerContext("t1"), &iampb.CreateUserRequest{
 		TenantId:   "t1",
 		Email:      "user@test.com",
 		Name:       "Test User",
@@ -676,8 +677,9 @@ func TestIAMServer_UpdateUser_Success(t *testing.T) {
 
 	svc.On("UpdateUser", mock.Anything, mock.AnythingOfType("*iam.User")).
 		Return(&iam.User{ID: 30001, TenantID: "t1", Email: "updated@test.com"}, nil)
+	srv.SetRoleAuthorizer(allowAllRoleAuthorizer{})
 
-	resp, err := srv.UpdateUser(callerContext("t1"), &iampb.UpdateUserRequest{
+	resp, err := srv.UpdateUser(updateUserAuthzContext("t1"), &iampb.UpdateUserRequest{
 		TenantId:   "t1",
 		UserId:     "30001",
 		Email:      "updated@test.com",

@@ -8,6 +8,7 @@ package quicbaas
 import (
 	"context"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"google.golang.org/grpc/metadata"
 
@@ -112,7 +113,11 @@ func (c *client) qrdbRAG() (QRDBRAGClient, error) {
 		return &qrdbBearerRAGClient{inner: rc, bearer: "Bearer " + c.opts.authToken}, nil
 	}
 	if embedded {
-		return &qrdbTenantRAGClient{inner: rc}, nil
+		tenant := ""
+		if c.opts.tenantID != "" {
+			tenant = qrdbsdk.NormalizeTenantID(c.opts.tenantID)
+		}
+		return &qrdbTenantRAGClient{inner: rc, tenant: tenant}, nil
 	}
 	return rc, nil
 }
@@ -120,15 +125,33 @@ func (c *client) qrdbRAG() (QRDBRAGClient, error) {
 // qrdbTenantRAGClient forwards to the in-process go-qrdb RAG client with the
 // SDK-bound tenant carried as go-qrdb's tenant binding, the way the embedded
 // KV path binds it, so the servicer runs as that tenant and not the default.
+// A call whose context binds no tenant runs as the tenant the client was
+// built with (WithTenant), as the regular embedded transport does.
 type qrdbTenantRAGClient struct {
-	inner QRDBRAGClient
+	inner  QRDBRAGClient
+	tenant string
+}
+
+// bind resolves the call's tenant: the context's binding, else the client's.
+func (t *qrdbTenantRAGClient) bind(ctx context.Context) (context.Context, error) {
+	id, bound, err := qrdbCallTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !bound {
+		if t.tenant == "" {
+			return ctx, nil
+		}
+		id = t.tenant
+	}
+	return qrdbsdk.ContextWithTenant(ctx, id), nil
 }
 
 var _ QRDBRAGClient = (*qrdbTenantRAGClient)(nil)
 
 // RAGIngestDocument forwards to go-qrdb's RAGIngestDocument as the bound tenant.
 func (t *qrdbTenantRAGClient) RAGIngestDocument(ctx context.Context, req *QRDBRAGIngestRequest) (*QRDBRAGIngestResponse, error) {
-	ctx, err := bindQRDBCallTenant(ctx)
+	ctx, err := t.bind(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +160,7 @@ func (t *qrdbTenantRAGClient) RAGIngestDocument(ctx context.Context, req *QRDBRA
 
 // RAGQuery forwards to go-qrdb's RAGQuery as the bound tenant.
 func (t *qrdbTenantRAGClient) RAGQuery(ctx context.Context, req *QRDBRAGQueryRequest) (*QRDBRAGQueryResponse, error) {
-	ctx, err := bindQRDBCallTenant(ctx)
+	ctx, err := t.bind(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +169,7 @@ func (t *qrdbTenantRAGClient) RAGQuery(ctx context.Context, req *QRDBRAGQueryReq
 
 // RAGDeleteDocument forwards to go-qrdb's RAGDeleteDocument as the bound tenant.
 func (t *qrdbTenantRAGClient) RAGDeleteDocument(ctx context.Context, req *QRDBRAGDeleteDocumentRequest) (*QRDBRAGDeleteDocumentResponse, error) {
-	ctx, err := bindQRDBCallTenant(ctx)
+	ctx, err := t.bind(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +178,7 @@ func (t *qrdbTenantRAGClient) RAGDeleteDocument(ctx context.Context, req *QRDBRA
 
 // RAGListDocuments forwards to go-qrdb's RAGListDocuments as the bound tenant.
 func (t *qrdbTenantRAGClient) RAGListDocuments(ctx context.Context, req *QRDBRAGListDocumentsRequest) (*QRDBRAGListDocumentsResponse, error) {
-	ctx, err := bindQRDBCallTenant(ctx)
+	ctx, err := t.bind(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -50,9 +50,10 @@ func TestLinkAccount_SuccessAndAlreadyLinked(t *testing.T) {
 	}
 
 	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-		ID:       "user-link",
-		Email:    "u@example.com",
-		Username: "ulink",
+		Lifecycle: LifecycleActive,
+		ID:        "user-link",
+		Email:     "u@example.com",
+		Username:  "ulink",
 	})
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
@@ -78,6 +79,55 @@ func TestLinkAccount_SuccessAndAlreadyLinked(t *testing.T) {
 	}
 	if !errors.Is(err, ErrFederatedIdentityAlreadyLinked) {
 		t.Fatalf("re-link err = %v, want ErrFederatedIdentityAlreadyLinked", err)
+	}
+}
+
+// A link of another tenant for the same user ID and provider ID does not
+// make LinkAccount report the user as already linked.
+func TestLinkAccount_LinkOfAnotherTenantDoesNotBlock(t *testing.T) {
+	manager, providerStorage, linkStorage, _, identityStore, _ := setupTestFederationManager(t)
+	ctx := context.Background()
+
+	srv := userInfoServer(t, `{"sub":"ext-abc","email":"u@example.com","email_verified":true,"name":"U"}`)
+
+	provider := createTestProvider("tenant1", "okta")
+	provider.ID = "provider-link"
+	provider.UserInfoURL = srv.URL
+	provider.AllowedEmailDomains = []string{"example.com"}
+	provider.ApplyDefaults()
+	if err := providerStorage.CreateProvider(ctx, provider); err != nil {
+		t.Fatalf("CreateProvider: %v", err)
+	}
+
+	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
+		Lifecycle: LifecycleActive,
+		ID:        "user-link",
+		Email:     "u@example.com",
+		Username:  "ulink",
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	if err := linkStorage.CreateLink(ctx, &FederatedIdentity{
+		ID:         "link-globex",
+		UserID:     user.ID,
+		TenantID:   "globex",
+		ProviderID: provider.ID,
+		ExternalID: "external-globex",
+	}); err != nil {
+		t.Fatalf("CreateLink globex: %v", err)
+	}
+
+	if err := manager.LinkAccount(ctx, user.ID, "tenant1", provider.ID, "ext-token"); err != nil {
+		t.Fatalf("LinkAccount: %v", err)
+	}
+	links, err := manager.GetUserLinks(ctx, user.ID, "tenant1")
+	if err != nil {
+		t.Fatalf("GetUserLinks: %v", err)
+	}
+	if len(links) != 1 || links[0].ExternalID != "ext-abc" {
+		t.Fatalf("GetUserLinks = %v, want one link to ext-abc", links)
 	}
 }
 

@@ -49,7 +49,7 @@ service EmbeddingService {
 
   // EmbeddingSetDefaultProvider sets the default embedding provider.
   rpc EmbeddingSetDefaultProvider(EmbeddingSetDefaultProviderRequest) returns (EmbeddingSetDefaultProviderResponse) {
-    option (qrdb.v1.permission) = "embedding:list_models";
+    option (qrdb.v1.permission) = "admin:capabilities";
   }
 
   // EmbeddingGetCacheStats returns statistics about the embedding cache.
@@ -59,7 +59,7 @@ service EmbeddingService {
 
   // EmbeddingClearCache invalidates all or specific embedding cache entries.
   rpc EmbeddingClearCache(EmbeddingClearCacheRequest) returns (EmbeddingClearCacheResponse) {
-    option (qrdb.v1.permission) = "embedding:embed";
+    option (qrdb.v1.permission) = "admin:capabilities";
   }
 }
 

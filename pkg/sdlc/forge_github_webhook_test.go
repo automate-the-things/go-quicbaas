@@ -62,6 +62,7 @@ func TestGitHubVerifyWebhook_RefusesEveryUnprovenDelivery(t *testing.T) {
 		"a tampered payload":  {[]byte(`{"action":"closed"}`), valid, githubWebhookSecret},
 		"a truncated digest":  {payload, valid[:len(valid)-2], githubWebhookSecret},
 		"an unprefixed match": {payload, strings.TrimPrefix(valid, githubSignaturePrefix), githubWebhookSecret},
+		"a short secret":      {[]byte(shortSecretPayload), githubSignaturePrefix + rawHMACSHA256([]byte(shortSecretPayload), []byte(shortSecret)), []byte(shortSecret)},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -233,9 +234,10 @@ func TestGitHubEnsureWebhook_RefusesAnIncompleteSpec(t *testing.T) {
 		spec   WebhookSpec
 		secret []byte
 	}{
-		"no url":    {WebhookSpec{Events: githubHookSpec.Events}, githubWebhookSecret},
-		"no events": {WebhookSpec{URL: githubHookURL}, githubWebhookSecret},
-		"no secret": {githubHookSpec, nil},
+		"no url":         {WebhookSpec{Events: githubHookSpec.Events}, githubWebhookSecret},
+		"no events":      {WebhookSpec{URL: githubHookURL}, githubWebhookSecret},
+		"no secret":      {githubHookSpec, nil},
+		"a short secret": {githubHookSpec, []byte(shortSecret)},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -377,7 +379,7 @@ func newGitHubWebhookRig(t *testing.T) *webhookRig {
 	binding := testBinding()
 	binding.Forge.Type = ForgeGitHub
 	binding.Forge.Owner, binding.Forge.Repo = githubRepo.Owner, githubRepo.Repo
-	if err := store.PutBinding(context.Background(), testTenant, binding); err != nil {
+	if _, err := store.PutBinding(context.Background(), testTenant, binding); err != nil {
 		t.Fatal(err)
 	}
 	nudger := &fakeNudger{}

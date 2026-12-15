@@ -16,6 +16,7 @@
 package service
 
 import (
+	"crypto/rsa"
 	"time"
 
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -152,6 +153,19 @@ const (
 	// HashAlgBLAKE2b512 is the BLAKE2b-512 hash algorithm.
 	HashAlgBLAKE2b512 HashAlgorithm = "BLAKE2B-512"
 )
+
+// ValidSignHashAlgorithm reports whether h is a hash a sign request may name:
+// one of the HashAlg constants, or empty for the SHA256 default.
+func ValidSignHashAlgorithm(h HashAlgorithm) bool {
+	switch h {
+	case "", HashAlgSHA256, HashAlgSHA384, HashAlgSHA512,
+		HashAlgSHA3_256, HashAlgSHA3_384, HashAlgSHA3_512,
+		HashAlgBLAKE2b256, HashAlgBLAKE2b512:
+		return true
+	default:
+		return false
+	}
+}
 
 // =============================================================================
 // Common Types
@@ -1490,6 +1504,49 @@ type SignRequest struct {
 	// PreHashed indicates the Message is already a hash digest (e.g., from crypto.Signer).
 	// When true, the service will not hash the message again.
 	PreHashed bool `json:"pre_hashed,omitempty"`
+
+	// Padding selects the RSA signature padding; empty means PKCS1V15.
+	Padding SignaturePadding `json:"padding,omitempty"`
+
+	// PSSSaltLength is the RSA-PSS salt length in bytes; 0 means equal to the
+	// hash length and PSSSaltLengthAuto (-1) lets the signer choose. Any other
+	// negative value is refused. Only valid with SignaturePaddingPSS.
+	PSSSaltLength int `json:"pss_salt_length,omitempty"`
+
+	// MGF1Hash is the RSA-PSS MGF1 hash; it must be empty or equal to
+	// HashAlgorithm. Only valid with SignaturePaddingPSS.
+	MGF1Hash HashAlgorithm `json:"mgf1_hash,omitempty"`
+}
+
+// SignaturePadding specifies the RSA signature padding scheme.
+type SignaturePadding string
+
+const (
+	// SignaturePaddingPKCS1v15 is RSASSA-PKCS1-v1_5 (the default).
+	SignaturePaddingPKCS1v15 SignaturePadding = "PKCS1V15"
+
+	// SignaturePaddingPSS is RSASSA-PSS.
+	SignaturePaddingPSS SignaturePadding = "PSS"
+)
+
+// PSSSaltLengthAuto as SignRequest.PSSSaltLength lets the signer choose the RSA-PSS salt length (crypto/rsa PSSSaltLengthAuto; capped at the hash length in FIPS mode).
+const PSSSaltLengthAuto = -1
+
+// PSSVerifySaltLength maps a wire SignRequest.PSSSaltLength to the
+// rsa.PSSOptions.SaltLength that verifies a signature made with it. The
+// crypto/rsa constants are the reverse of the wire values (rsa.PSSSaltLengthAuto
+// is 0 and rsa.PSSSaltLengthEqualsHash is -1), so the value is mapped, never
+// passed through: 0 is a salt equal to the hash length, PSSSaltLengthAuto (-1)
+// accepts any salt length, and n > 0 is exactly n bytes.
+func PSSVerifySaltLength(wire int) int {
+	switch wire {
+	case 0:
+		return rsa.PSSSaltLengthEqualsHash
+	case PSSSaltLengthAuto:
+		return rsa.PSSSaltLengthAuto
+	default:
+		return wire
+	}
 }
 
 // SignResponse returns the signature.
@@ -1505,6 +1562,14 @@ type SignResponse struct {
 
 	// HashAlgorithm is the hash algorithm used
 	HashAlgorithm HashAlgorithm `json:"hash_algorithm"`
+
+	// Padding is the RSA padding the server applied. It is empty from a
+	// server that predates it, which is how a legacy reply is detected.
+	Padding SignaturePadding `json:"padding,omitempty"`
+
+	// PSSSaltLength is the PSS salt rule the server applied (0 for a
+	// salt equal to the hash length); 0 on a non-PSS reply.
+	PSSSaltLength int `json:"pss_salt_length"`
 
 	// Timestamp is when signing occurred
 	Timestamp time.Time `json:"timestamp"`
@@ -1639,199 +1704,6 @@ type HashResponse struct {
 	Hash []byte `json:"hash"`
 
 	// Timestamp is when hashing occurred
-	Timestamp time.Time `json:"timestamp"`
-}
-
-// =============================================================================
-// Seal Request/Response Types
-// =============================================================================
-
-// SealStatusResponse returns the current seal status.
-type SealStatusResponse struct {
-	// Sealed indicates if the system is sealed
-	Sealed bool `json:"sealed"`
-
-	// Initialized indicates if seal has been bootstrapped
-	Initialized bool `json:"initialized"`
-
-	// Mode is the seal mode (manual/auto)
-	Mode string `json:"mode"`
-
-	// Threshold is shares required to unseal
-	Threshold int `json:"threshold"`
-
-	// TotalShares is total shares generated
-	TotalShares int `json:"total_shares"`
-
-	// SharesProvided is shares provided so far
-	SharesProvided int `json:"shares_provided"`
-
-	// TPMAvailable indicates if TPM is available
-	TPMAvailable bool `json:"tpm_available"`
-
-	// ClusterNodes is the number of cluster nodes
-	ClusterNodes int `json:"cluster_nodes"`
-
-	// SharesReceived is shares received from other nodes
-	SharesReceived int `json:"shares_received"`
-
-	// Version is the seal configuration version
-	Version uint64 `json:"version"`
-
-	// Timestamp is when status was retrieved
-	Timestamp time.Time `json:"timestamp"`
-}
-
-// SealInitRequest initializes the seal system.
-type SealInitRequest struct {
-	// Threshold is minimum shares needed
-	Threshold int `json:"threshold"`
-
-	// TotalShares is total shares to generate
-	TotalShares int `json:"total_shares"`
-
-	// RecoveryKeysEnabled enables recovery key generation
-	RecoveryKeysEnabled bool `json:"recovery_keys_enabled"`
-
-	// RecoveryThreshold is minimum recovery keys needed
-	RecoveryThreshold int `json:"recovery_threshold"`
-
-	// RecoveryTotalKeys is total recovery keys to generate
-	RecoveryTotalKeys int `json:"recovery_total_keys"`
-}
-
-// SealInitResponse returns initialization result. Share material is never
-// returned (qrdb share-free contract): officers claim their shares through
-// the identity-gated claim endpoints.
-type SealInitResponse struct {
-	// RootToken is the initial root token
-	RootToken string `json:"root_token"`
-
-	// Version is the seal configuration version
-	Version uint64 `json:"version"`
-
-	// Timestamp is when initialization occurred
-	Timestamp time.Time `json:"timestamp"`
-}
-
-// UnsealRequest provides an unseal share.
-type UnsealRequest struct {
-	// Share is the Shamir share
-	Share []byte `json:"share"`
-
-	// NodeID is the node providing the share (auto mode)
-	NodeID uint64 `json:"node_id,omitempty"`
-
-	// Signature authenticates the share (auto mode)
-	Signature []byte `json:"signature,omitempty"`
-}
-
-// UnsealResponse returns unseal progress.
-type UnsealResponse struct {
-	// Sealed indicates if still sealed
-	Sealed bool `json:"sealed"`
-
-	// SharesProvided is shares provided so far
-	SharesProvided int `json:"shares_provided"`
-
-	// Threshold is shares still needed
-	Threshold int `json:"threshold"`
-
-	// Error contains any error message
-	Error string `json:"error,omitempty"`
-
-	// Timestamp is when unseal was attempted
-	Timestamp time.Time `json:"timestamp"`
-}
-
-// RekeyRequest rotates seal shares.
-type RekeyRequest struct {
-	// NewThreshold is the new threshold
-	NewThreshold int `json:"new_threshold"`
-
-	// NewTotalShares is the new total shares
-	NewTotalShares int `json:"new_total_shares"`
-}
-
-// RekeyResponse confirms a share rotation. New share material is never
-// returned (qrdb share-free contract): officers re-claim their shares
-// through the identity-gated claim endpoints after a rekey.
-type RekeyResponse struct {
-	// Version is the new seal configuration version
-	Version uint64 `json:"version"`
-
-	// Timestamp is when rekey occurred
-	Timestamp time.Time `json:"timestamp"`
-}
-
-// GenerateRecoveryKeyRequest generates new recovery keys.
-type GenerateRecoveryKeyRequest struct {
-	// RecoveryThreshold is minimum recovery keys needed
-	RecoveryThreshold int `json:"recovery_threshold"`
-
-	// RecoveryTotalKeys is total recovery keys to generate
-	RecoveryTotalKeys int `json:"recovery_total_keys"`
-}
-
-// GenerateRecoveryKeyResponse confirms recovery key generation. Recovery
-// key material is never returned (qrdb share-free contract): custodians
-// claim their keys through the identity-gated claim endpoints.
-type GenerateRecoveryKeyResponse struct {
-	// Timestamp is when recovery keys were generated
-	Timestamp time.Time `json:"timestamp"`
-}
-
-// DeleteRecoveryKeyRequest deletes recovery keys.
-type DeleteRecoveryKeyRequest struct {
-	// Confirm must be true to proceed
-	Confirm bool `json:"confirm"`
-}
-
-// DeleteRecoveryKeyResponse confirms deletion.
-type DeleteRecoveryKeyResponse struct {
-	// Deleted indicates if recovery keys were deleted
-	Deleted bool `json:"deleted"`
-
-	// Timestamp is when deletion occurred
-	Timestamp time.Time `json:"timestamp"`
-}
-
-// GenerateRootTokenRequest generates a new root token.
-type GenerateRootTokenRequest struct {
-	// Strategy is the generation strategy (recovery_keys, shamir_shares)
-	Strategy string `json:"strategy"`
-
-	// Shares are the shares to use (strategy-dependent)
-	Shares [][]byte `json:"shares,omitempty"`
-}
-
-// GenerateRootTokenResponse returns a new root token.
-type GenerateRootTokenResponse struct {
-	// RootToken is the generated root token (STORE SECURELY!)
-	RootToken string `json:"root_token"`
-
-	// ExpiresAt is when the token expires (if applicable)
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-
-	// Timestamp is when token was generated
-	Timestamp time.Time `json:"timestamp"`
-}
-
-// RotateRootKeyRequest requests rotation of the root encryption key.
-type RotateRootKeyRequest struct {
-	// Force bypasses safety checks if true
-	Force bool `json:"force,omitempty"`
-}
-
-// RotateRootKeyResponse confirms root key rotation.
-type RotateRootKeyResponse struct {
-	// Success indicates the rotation completed successfully
-	Success bool `json:"success"`
-
-	// Message provides a human-readable status message
-	Message string `json:"message"`
-
-	// Timestamp is when the rotation occurred
 	Timestamp time.Time `json:"timestamp"`
 }
 
