@@ -115,6 +115,31 @@ func TestMarkTokenSubject_NilIdentity(t *testing.T) {
 	}
 }
 
+// The verified uid becomes the identity's UserID, so go-qrdb's auth middleware
+// resolves the account by id; a sub in UserSubject's form with no UserID
+// names no username and go-qrdb refuses it as an unresolved user subject. A
+// token with no uid leaves UserID zero, and the Subject is never read as one.
+func TestMarkTokenSubject_SetsUserID(t *testing.T) {
+	cases := map[string]struct {
+		sub    string
+		userID uint64
+	}{
+		"id-form sub with uid": {sub: "126259112613777408", userID: 126259112613777408},
+		"username with uid":    {sub: "alice", userID: 42},
+		"id-form sub, no uid":  {sub: "126259112613777408"},
+		"username, no uid":     {sub: "alice"},
+	}
+	for name, tc := range cases {
+		identity := MarkTokenSubject(&qrdbsdk.Identity{Subject: tc.sub, TenantID: "t1"}, tc.userID)
+		if identity.UserID != tc.userID {
+			t.Fatalf("%s: UserID = %d, want %d", name, identity.UserID, tc.userID)
+		}
+		if identity.Subject != tc.sub || identity.TenantID != "t1" {
+			t.Fatalf("%s: Subject %q tenant %q changed", name, identity.Subject, identity.TenantID)
+		}
+	}
+}
+
 func TestIsTokenSubject(t *testing.T) {
 	if IsTokenSubject(nil) {
 		t.Fatal("IsTokenSubject(nil) = true, want false")

@@ -49,8 +49,13 @@ const identityUserIDKey = "quicbaas.user_id"
 
 // MarkTokenSubject records on identity that its Subject is the sub of a token
 // quicbaas issued, and that userID (the token's verified uid claim, zero when it
-// carried none) names the caller's account. It returns identity for use in a return
-// statement; a nil identity is returned unchanged.
+// carried none) names the caller's account. A non-zero userID is also set as
+// identity.UserID: go-qrdb's auth middleware resolves an identity's account by
+// UserID when it is set, and otherwise by Subject as a username, so a token
+// whose sub is the account's id (UserSubject's form) would name no username
+// and be refused as an unresolved user subject. go-qrdb answers a UserID only
+// for an account of the identity's own tenant. It returns identity for use in
+// a return statement; a nil identity is returned unchanged.
 func MarkTokenSubject(identity *qrdbsdk.Identity, userID uint64) *qrdbsdk.Identity {
 	if identity == nil {
 		return nil
@@ -61,6 +66,7 @@ func MarkTokenSubject(identity *qrdbsdk.Identity, userID uint64) *qrdbsdk.Identi
 	identity.Metadata[identityUserIDKey] = ""
 	if userID != 0 {
 		identity.Metadata[identityUserIDKey] = strconv.FormatUint(userID, 10)
+		identity.UserID = userID
 	}
 	return identity
 }
