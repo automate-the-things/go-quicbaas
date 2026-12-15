@@ -30,6 +30,11 @@ const (
 	KindRole          Kind = "role"
 	KindLifecycle     Kind = "lifecycle"
 	KindSpend         Kind = "spend"
+	// KindWorkloadNetwork selects units by label and namespace and lists
+	// the ingress and egress peers and ports they allow
+	// (docs/service-policy/engineering.md §4). go-quicbaas signs, stores,
+	// verifies and serves it; go-trusted-platform enforces it.
+	KindWorkloadNetwork Kind = "workload-network"
 	// KindIntake decides whether a project's queue admits new work (open
 	// or closed). It is distinct from KindAdmission, which is reserved for
 	// the node agent's image launch admission decision.
