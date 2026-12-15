@@ -2433,18 +2433,24 @@ func (h *AMQPHandler) handleBasicReject(ctx context.Context, frame *AMQPFrame, a
 		return nil, &ErrAMQPProtocolError{Message: "reject args too short"}
 	}
 
-	// Parse: delivery-tag (longlong). The requeue bit is parsed by the
-	// caller's frame but not honoured: this implementation does not retain
-	// message content, so a rejected message is dropped from the unacked set
-	// either way.
+	// Parse: delivery-tag (longlong), then the requeue bit. The requeue bit
+	// puts the retained payload back at the front of its queue; otherwise
+	// the message is dropped.
 	deliveryTag := binary.BigEndian.Uint64(args[0:8])
+	requeue := args[8]&0x01 != 0
 
 	state.mu.Lock()
-	ch := state.channels[frame.Channel]
-	if ch != nil {
+	var msg *amqpUnackedMessage
+	var found bool
+	if ch := state.channels[frame.Channel]; ch != nil {
+		msg, found = ch.unackedMessages[deliveryTag]
 		delete(ch.unackedMessages, deliveryTag)
 	}
 	state.mu.Unlock()
+
+	if requeue && found && msg != nil {
+		h.requeue(msg.queue, msg.payload)
+	}
 
 	// Basic.Reject has no response
 	return nil, nil
