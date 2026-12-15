@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
@@ -35,9 +36,16 @@ import (
 // (the CLI's auth code) and no external_id, as the SDK REST client sends it.
 func linkWithAccessToken(t *testing.T, fedMgr *mockFederationManager) *httptest.ResponseRecorder {
 	t.Helper()
-	handler, _ := createFederationTestHandler(fedMgr)
+	rec, _ := postLink(t, fedMgr, `{"provider_id":"prov_google","access_token":"tok"}`)
+	return rec
+}
 
-	body := `{"provider_id":"prov_google","access_token":"tok"}`
+// postLink posts body to the link endpoint of user 10123 in tenant123 and
+// answers the response and the audit logger the handler wrote to.
+func postLink(t *testing.T, fedMgr *mockFederationManager, body string) (*httptest.ResponseRecorder, *mockAuditLogger) {
+	t.Helper()
+	handler, server := createFederationTestHandler(fedMgr)
+	audit := server.service.(*mockServiceWithFederation).auditLogger
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant123/users/10123/links", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 
@@ -48,7 +56,7 @@ func linkWithAccessToken(t *testing.T, fedMgr *mockFederationManager) *httptest.
 
 	rec := httptest.NewRecorder()
 	handler.LinkAccount(rec, req)
-	return rec
+	return rec, audit
 }
 
 func TestLinkAccount_AccessTokenWithoutExternalIDReachesManager(t *testing.T) {
@@ -59,7 +67,34 @@ func TestLinkAccount_AccessTokenWithoutExternalIDReachesManager(t *testing.T) {
 
 	var link AccountLink
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &link))
-	assert.Empty(t, link.ExternalID)
+	assert.Empty(t, link.ExternalID, "no persisted link to report")
+}
+
+// TestLinkAccount_TokenOnlyLinkAnswersResolvedSubject checks that a
+// token-only link answers, and audits, the subject the manager resolved
+// from the provider and persisted, not the request's empty external_id.
+func TestLinkAccount_TokenOnlyLinkAnswersResolvedSubject(t *testing.T) {
+	fedMgr := newMockFederationManager()
+	created := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	fedMgr.userLinks = []*iam.FederatedIdentity{
+		{ID: "link-other", UserID: 10123, TenantID: "tenant123", ProviderID: "prov_other", ExternalID: "other-sub", Created: created},
+		{ID: "link-1", UserID: 10123, TenantID: "tenant123", ProviderID: "prov_google", ExternalID: "google-sub-42",
+			ExternalEmail: "alice@example.com", Created: created, Updated: created},
+	}
+
+	rec, audit := postLink(t, fedMgr, `{"provider_id":"prov_google","access_token":"tok"}`)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	var link AccountLink
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &link))
+	assert.Equal(t, "google-sub-42", link.ExternalID)
+	require.Len(t, audit.events, 1)
+	assert.Equal(t, "link_account", audit.events[0].Action)
+	assert.Equal(t, "google-sub-42", audit.events[0].Details["external_id"])
+	assert.Equal(t, "link-1", link.ID)
+	assert.Equal(t, "prov_google", link.ProviderID)
+	assert.Equal(t, "alice@example.com", link.Email)
+	assert.True(t, link.CreatedAt.Equal(created))
 }
 
 // TestLinkAccount_RefusalsAreForbidden checks that every typed account link
