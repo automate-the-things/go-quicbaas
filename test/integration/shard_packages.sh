@@ -54,6 +54,9 @@ unknown() {
 	exit 2
 }
 
+# The three lists are balanced by measured test time (queue run 49513226400:
+# cli-1 165 s, cli-2 287 s, cli-3 911 s before; about 490, 290 and 590 s now;
+# messaging stays in cli-3: in cli-2 that shard ran 28 minutes).
 # cli_files prints the test files of test/integration/cli that cli shard $1
 # runs. A file with exactly the integration build tag is in one list; every
 # other cli test file is in cli_excluded.
@@ -66,7 +69,8 @@ cli_files() {
 			credential_probe_test.go \
 			crypto_test.go fleet_placement_consent_test.go fleet_test.go \
 			iam_audit_test.go \
-			iam_federation_test.go iam_tenant_test.go \
+			iam_federation_test.go iam_policy_test.go iam_session_test.go iam_tenant_test.go \
+			orchestrator_inference_test.go orchestrator_test.go \
 			runner_admin_cert_test.go runner_trust_paths_test.go \
 			scheduler_test.go session_token_write_test.go vector_test.go
 		;;
@@ -78,9 +82,7 @@ cli_files() {
 		;;
 	cli-3)
 		echo barrier_ports_test.go barrier_test.go cluster_ops_test.go iam_mfa_test.go \
-			iam_pep_test.go iam_policy_test.go iam_session_test.go \
-			messaging_test.go objectstorage_test.go \
-			orchestrator_inference_test.go orchestrator_test.go \
+			iam_pep_test.go messaging_test.go objectstorage_test.go \
 			policy_documents_test.go secrets_test.go timeseries_test.go transaction_test.go \
 			main_test.go
 		;;
