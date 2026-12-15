@@ -439,6 +439,51 @@ func TestQRDBRAG_RESTWithoutAdapterRefused(t *testing.T) {
 	assert.Nil(t, rc)
 }
 
+
+// TestQRDBRAG_InjectedTransportWithoutAdapterRefused proves a transport
+// supplied through NewClientWithTransport that has no RAG adapter is refused,
+// rather than QRDBRAG dialling a separate go-qrdb transport from the default
+// (gRPC) options and bypassing the supplied connection.
+func TestQRDBRAG_InjectedTransportWithoutAdapterRefused(t *testing.T) {
+	c := NewClientWithTransport(ragNoAdapterTransport{})
+	require.NotNil(t, c)
+
+	rc, err := QRDBRAG(c)
+	require.Error(t, err)
+	assert.True(t, sdkerrors.IsInvalidInput(err), err)
+	assert.Nil(t, rc)
+}
+
+// TestQRDBRAG_EmbeddedRefusesTenantlessIdentity proves an authenticated
+// identity with no tenant is refused on every verb even when the context also
+// carries an SDK or go-qrdb tenant binding, and the servicer is never reached.
+func TestQRDBRAG_EmbeddedRefusesTenantlessIdentity(t *testing.T) {
+	srv := &tenantRAGServicer{tenants: map[string]string{}}
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: stubKVService{}, Admin: stubAdminService{}, RAG: srv})
+	t.Cleanup(func() { _ = c.Close() })
+	rc, err := QRDBRAG(c)
+	require.NoError(t, err)
+
+	tenantless := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "u"})
+	for name, ctx := range map[string]context.Context{
+		"sdk binding":  qbtransport.ContextWithTenant(tenantless, "rag1672-tenant-b"),
+		"qrdb binding": qrdbsdk.ContextWithTenant(tenantless, "rag1672-tenant-b"),
+		"no binding":   tenantless,
+	} {
+		_, err = rc.RAGIngestDocument(ctx, &QRDBRAGIngestRequest{DocumentID: "d", Text: "x", Namespace: "ns"})
+		assert.True(t, sdkerrors.IsForbidden(err), "%s ingest: %v", name, err)
+		_, err = rc.RAGQuery(ctx, &QRDBRAGQueryRequest{Query: "q", Namespace: "ns", TopK: 1})
+		assert.True(t, sdkerrors.IsForbidden(err), "%s query: %v", name, err)
+		_, err = rc.RAGDeleteDocument(ctx, &QRDBRAGDeleteDocumentRequest{DocumentID: "d", Namespace: "ns"})
+		assert.True(t, sdkerrors.IsForbidden(err), "%s delete: %v", name, err)
+		_, err = rc.RAGListDocuments(ctx, &QRDBRAGListDocumentsRequest{Namespace: "ns"})
+		assert.True(t, sdkerrors.IsForbidden(err), "%s list: %v", name, err)
+	}
+	srv.tmu.Lock()
+	assert.Zero(t, srv.calls, "a tenantless identity reached the servicer")
+	srv.tmu.Unlock()
+}
+
 // An unmapped transport type is refused as invalid input; a gRPC qrdb
 // sub-client whose go-qrdb transport has no RAG client is unavailable.
 func TestQRDBRAG_TransportWithoutRAG(t *testing.T) {

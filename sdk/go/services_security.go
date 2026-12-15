@@ -2227,5 +2227,7 @@ func NewClientWithTransport(t transport.Transport) Client {
 	if t == nil {
 		return nil
 	}
-	return &client{transport: t, opts: defaultOptions()}
+	opts := defaultOptions()
+	opts.injectedTransport = true
+	return &client{transport: t, opts: opts}
 }
