@@ -23,14 +23,16 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
-// The REST provider endpoints do not configure account linking: a request
-// that carries allow_linking or allowed_email_domains leaves linking off.
+// The REST provider endpoints do not configure account linking: a register
+// request that carries allow_linking or allowed_email_domains leaves linking
+// off, and an update that carries them leaves the stored provider unlinked.
 func TestFederationProviderRESTCannotEnableLinking(t *testing.T) {
 	t.Run("register", func(t *testing.T) {
 		fedMgr := newMockFederationManager()
@@ -109,13 +111,17 @@ func TestFederationProviderRESTIdentitySourceOnLinkingProvider(t *testing.T) {
 	}
 	put := func(t *testing.T, fedMgr *mockFederationManager, body string) int {
 		t.Helper()
-		handler, _ := createFederationTestHandler(fedMgr)
+		handler, server := createFederationTestHandler(fedMgr)
+		// Re-pointing a link-enabled provider also takes roles:assign; grant
+		// it, so the identity-source rule is what decides.
+		server.SetBarrierScopeAuthorizer(&roleAssignAuthorizer{grantRolesAssign: true})
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant123/providers/prov_corp", bytes.NewReader([]byte(body)))
 		req.Header.Set("Content-Type", "application/json")
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("tenant_id", "tenant123")
 		rctx.URLParams.Add("provider_id", "prov_corp")
-		req = req.WithContext(callerRouteContext(req.Context(), rctx))
+		ctx := qrdbsdk.WithIdentity(req.Context(), &qrdbsdk.Identity{Subject: "admin", TenantID: "tenant123"})
+		req = req.WithContext(callerRouteContext(ctx, rctx))
 		rec := httptest.NewRecorder()
 		handler.UpdateProvider(rec, req)
 		return rec.Code

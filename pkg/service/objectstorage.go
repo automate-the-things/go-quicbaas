@@ -17,8 +17,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"hash"
+	"hash/fnv"
+	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,7 +35,9 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/metrics"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 var (
@@ -53,6 +59,12 @@ type objectStorageService struct {
 	closed         atomic.Bool
 	mu             sync.RWMutex
 	objectIDGen    atomic.Uint64
+	// keyLocks guard each key (striped by key hash). Writers of a key hold
+	// it exclusively from reading the entry they replace through removing
+	// its backend copies; readers hold it shared from their catalog read
+	// through their backend read, so an overwrite never removes an object
+	// a reader has resolved, and another writer of the key waits for it.
+	keyLocks [64]sync.RWMutex
 }
 
 // objectStorageMetrics holds Prometheus metrics for object storage operations.
@@ -187,11 +199,69 @@ func (s *objectStorageService) checkClosed() error {
 	return nil
 }
 
+// keyLock returns the stripe lock of key: writers take it exclusively,
+// readers of the key's backend object take it shared.
+func (s *objectStorageService) keyLock(key string) *sync.RWMutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	return &s.keyLocks[h.Sum32()%uint32(len(s.keyLocks))]
+}
+
+// deleteSuperseded removes the backend copies of previous, the entry a
+// put of key has just replaced, except keep (the new object). A failure
+// is logged: the new object is already stored and catalogued.
+func (s *objectStorageService) deleteSuperseded(ctx context.Context, key string, previous *catalog.CatalogEntry, keep string) {
+	for _, loc := range previous.GetAllLocations() {
+		if loc.ObjectRef == "" || loc.ObjectRef == keep {
+			continue
+		}
+		backend, err := s.backendMgr.GetBackend(loc.Store)
+		if err != nil {
+			s.logger.WithFields(map[string]interface{}{"key": key, "store": loc.Store, "error": err.Error()}).Warn("failed to get backend for superseded object")
+			continue
+		}
+		if err := backend.DeleteWithContext(ctx, loc.ObjectRef); err != nil {
+			s.logger.WithFields(map[string]interface{}{"key": key, "store": loc.Store, "error": err.Error()}).Warn("failed to delete superseded object from backend")
+		}
+	}
+}
+
 // =============================================================================
 // Object CRUD Operations
 // =============================================================================
 
 // PutObject stores an object with specified metadata and policies.
+// tenantMayAccess reports whether a request resolved to reqTenant may see
+// or change an entry owned by entryTenant. An empty request tenant (the
+// system scope) and an unowned entry are visible to everyone, except that
+// registry-scoped entries are visible to the registry scope alone.
+func tenantMayAccess(reqTenant, entryTenant string) bool {
+	if entryTenant == objectscope.RegistryScope || reqTenant == objectscope.RegistryScope {
+		// Registry objects are visible only to the registry's own client,
+		// not even to the system scope; the registry sees nothing else, not
+		// even unowned entries, which an ordinary writer could have planted.
+		return reqTenant == entryTenant
+	}
+	// Otherwise a tenant reaches only its own entries (main's tenant-scoped
+	// object storage): never another tenant's, nor an unowned one.
+	return reqTenant == "" || entryTenant == reqTenant
+}
+
+// refuseRegistryKeys refuses a registry object key addressed by any caller
+// but the registry scope, so an ordinary writer can neither read registry
+// data nor claim a key the registry will create later.
+func refuseRegistryKeys(tenantID, op string, keys ...string) error {
+	if tenantID == objectscope.RegistryScope {
+		return nil
+	}
+	for _, key := range keys {
+		if objectscope.IsRegistryKey(key) {
+			return api.NewCrossTenantAccessError(op)
+		}
+	}
+	return nil
+}
+
 func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequest) (*PutObjectResponse, error) {
 	start := time.Now()
 	defer func() {
@@ -207,9 +277,42 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		}
 		return nil, err
 	}
+	return s.putObject(ctx, req, nil, int64(len(req.Value)), nil)
+}
 
+// PutObjectStream stores the object req describes with its bytes read
+// from req.Body as they arrive, so a caller never holds the whole object:
+// the bytes go to the storage backend as they are read and the SHA-256
+// checksum is taken on the way. The object is catalogued, and so visible,
+// only once all req.Size bytes are written and match req.Checksum when it
+// is set; a short or long body, or a checksum mismatch, leaves nothing.
+func (s *objectStorageService) PutObjectStream(ctx context.Context, req *PutObjectStreamRequest) (*PutObjectResponse, error) {
+	start := time.Now()
+	defer func() {
+		if s.metrics != nil && s.metrics.operationDuration != nil {
+			s.metrics.operationDuration.WithLabelValues("put_object_stream").Observe(time.Since(start).Seconds())
+		}
+	}()
+	if err := req.Validate(); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object_stream", "invalid_input").Inc()
+		}
+		return nil, err
+	}
+	put := req.PutObjectRequest
+	put.Value = nil
+	return s.putObject(ctx, &put, req.Body, req.Size, req.Verify)
+}
+
+// putObject is PutObject and PutObjectStream after validation. body is
+// nil for PutObject, whose bytes are req.Value; otherwise the object is
+// size bytes read from body, refused when verify (if set) fails.
+func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequest, body io.Reader, size int64, verify func() error) (*PutObjectResponse, error) {
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.PutObject", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.PutObject", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -218,82 +321,101 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		return nil, err
 	}
 
+	// The catalog key and the object ref live in the caller's tenant
+	// namespace; the response carries the caller's unscoped key.
+	catalogKey := osTenantScopedKey(req.TenantID, req.Key)
+
+	// A streamed body is written and verified before the key's lock is
+	// taken: its reader may itself read objects from this service (the
+	// registry streams a blob from its staged chunks), and the write goes
+	// to an object ref no other put names, so only cataloguing it needs
+	// the lock.
+	var streamed *streamedWrite
+	if body != nil {
+		w, err := s.writeStream(ctx, req, catalogKey, body, size, verify)
+		if err != nil {
+			return nil, err
+		}
+		streamed = w
+	}
+	// discardStreamed removes a streamed write the put then refuses.
+	discardStreamed := func() {
+		if streamed != nil {
+			s.discardBackendObject(ctx, streamed.target.backend, streamed.objectRef, "failed to clean up refused streamed object")
+		}
+	}
+
+	keyLock := s.keyLock(req.Key)
+	keyLock.Lock()
+	defer keyLock.Unlock()
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	s.logger.WithFields(map[string]interface{}{
 		"key":     req.Key,
-		"size":    len(req.Value),
+		"size":    size,
 		"tenant":  req.TenantID,
 		"backend": req.TargetBackend,
 	}).Debug("putting object")
 
-	// Resolve configuration for tenant/shard
-	cfg, err := s.configResolver.ResolveConfig(req.TenantID, req.ShardID)
-	if err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("put_object", "config_error").Inc()
+	var target *putTarget
+	var checksum [sha256.Size]byte
+	if streamed != nil {
+		target, checksum = streamed.target, streamed.checksum
+	} else {
+		t, err := s.resolvePutTarget(ctx, req, size)
+		if err != nil {
+			return nil, err
 		}
-		return nil, api.NewOperationFailedError("resolve config", err)
+		target = t
+		checksum = sha256.Sum256(req.Value)
+		if req.Checksum != nil {
+			// Verify client-provided checksum matches
+			if !bytes.Equal(checksum[:], req.Checksum) {
+				if s.metrics != nil && s.metrics.operationErrors != nil {
+					s.metrics.operationErrors.WithLabelValues("put_object", "checksum_mismatch").Inc()
+				}
+				return nil, api.NewChecksumMismatchError("objectstorage.PutObject")
+			}
+		}
 	}
+	cfg, backendName, backend := target.cfg, target.backendName, target.backend
 
-	// Check quotas if tenant is specified
-	if req.TenantID != "" {
-		usage, _ := s.catalogMgr.GetTenantUsage(ctx, req.TenantID)
-		if usage == nil {
-			usage = &catalog.TenantUsage{TenantID: req.TenantID}
-		}
-		tenantUsage := &config.TenantUsage{
-			ObjectCount: usage.ObjectCount,
-			TotalBytes:  usage.TotalSize,
-		}
-		if err := s.configResolver.CheckQuotas(req.TenantID, int64(len(req.Value)), tenantUsage); err != nil {
+	// The entry this put replaces, if any; its backend copies are removed
+	// once the new entry is catalogued. Only a confirmed absence counts as
+	// "no previous entry"; any other lookup failure aborts the put before
+	// anything is written, and an entry owned by another tenant is refused.
+	previous, prevErr := s.catalogMgr.Get(ctx, catalogKey)
+	if prevErr != nil {
+		if !catalog.IsNotFound(prevErr) {
+			discardStreamed()
 			if s.metrics != nil && s.metrics.operationErrors != nil {
-				s.metrics.operationErrors.WithLabelValues("put_object", "quota_exceeded").Inc()
+				s.metrics.operationErrors.WithLabelValues("put_object", "storage_error").Inc()
 			}
-			return nil, &dberrors.QBError{
-				Code: dberrors.ErrResourceExhausted,
-				Op:   "objectstorage.PutObject",
-				Err:  err,
-			}
+			return nil, api.NewStorageOperationError("objectstorage.PutObject", "read catalog entry", prevErr)
 		}
+		previous = nil
 	}
-
-	// Select backend
-	backendName := req.TargetBackend
-	if backendName == "" {
-		backendName = cfg.PrimaryBackend
-	}
-
-	backend, err := s.backendMgr.GetBackend(backendName)
-	if err != nil {
+	if previous != nil && !tenantMayAccess(req.TenantID, previous.TenantID) {
+		discardStreamed()
 		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("put_object", "backend_not_found").Inc()
+			s.metrics.operationErrors.WithLabelValues("put_object", "forbidden").Inc()
 		}
-		return nil, api.NewBackendUnavailableError("objectstorage.PutObject", err)
+		return nil, api.NewCrossTenantAccessError("objectstorage.PutObject")
 	}
 
-	// Compute checksum
-	checksum := sha256.Sum256(req.Value)
-	if req.Checksum != nil {
-		// Verify client-provided checksum matches
-		if !bytes.Equal(checksum[:], req.Checksum) {
+	var objectRef string
+	if streamed != nil {
+		objectRef = streamed.objectRef
+	} else {
+		objectRef = s.generateObjectRef(catalogKey)
+		if err := backend.PutWithContext(ctx, objectRef, bytes.NewReader(req.Value)); err != nil {
 			if s.metrics != nil && s.metrics.operationErrors != nil {
-				s.metrics.operationErrors.WithLabelValues("put_object", "checksum_mismatch").Inc()
+				s.metrics.operationErrors.WithLabelValues("put_object", "storage_error").Inc()
 			}
-			return nil, api.NewChecksumMismatchError("objectstorage.PutObject")
+			return nil, api.NewStorageOperationError("objectstorage.PutObject", "write to backend", err)
 		}
-	}
-
-	// Generate object reference for backend storage
-	objectRef := s.generateObjectRef(req.Key)
-
-	// Write to backend
-	if err := backend.PutWithContext(ctx, objectRef, bytes.NewReader(req.Value)); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("put_object", "storage_error").Inc()
-		}
-		return nil, api.NewStorageOperationError("objectstorage.PutObject", "write to backend", err)
 	}
 
 	// Generate object ID
@@ -301,7 +423,7 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 	now := time.Now().UnixNano()
 
 	// Create catalog entry
-	entry := catalog.NewCatalogEntry(req.Key, int64(len(req.Value)), checksum[:])
+	entry := catalog.NewCatalogEntry(catalogKey, size, checksum[:])
 	entry.ObjectID = objectID
 	entry.ContentType = req.ContentType
 	entry.TenantID = req.TenantID
@@ -310,7 +432,7 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 	entry.PrimaryStore = catalog.StoreLocation{
 		Store:      backendName,
 		ObjectRef:  objectRef,
-		StoredSize: int64(len(req.Value)),
+		StoredSize: size,
 		Status:     catalog.LocationStatusActive,
 		SyncedAt:   now,
 	}
@@ -347,11 +469,14 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		}
 		return nil, api.NewStorageOperationError("objectstorage.PutObject", "store catalog entry", err)
 	}
+	if previous != nil {
+		s.deleteSuperseded(ctx, req.Key, previous, objectRef)
+	}
 
 	// Enqueue async replication if configured
 	if entry.ReplicationPolicy != nil && entry.ReplicationPolicy.Enabled {
 		if entry.ReplicationPolicy.Mode == "async" && len(entry.ReplicationPolicy.TargetStores) > 0 {
-			if enqErr := s.catalogMgr.EnqueueReplication(ctx, req.Key, entry.ReplicationPolicy.TargetStores, entry.ReplicationPolicy.Priority); enqErr != nil {
+			if enqErr := s.catalogMgr.EnqueueReplication(ctx, osTenantScopedKey(req.TenantID, req.Key), entry.ReplicationPolicy.TargetStores, entry.ReplicationPolicy.Priority); enqErr != nil {
 				s.logger.WithError(enqErr).WithField("key", req.Key).Warn("failed to enqueue async replication")
 			}
 		}
@@ -363,14 +488,14 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 			s.metrics.objectsPut.Inc()
 		}
 		if s.metrics.bytesWritten != nil {
-			s.metrics.bytesWritten.Add(float64(len(req.Value)))
+			s.metrics.bytesWritten.Add(float64(size))
 		}
 	}
 
 	s.logger.WithFields(map[string]interface{}{
 		"key":       req.Key,
 		"object_id": objectID,
-		"size":      len(req.Value),
+		"size":      size,
 		"backend":   backendName,
 	}).Info("object stored successfully")
 
@@ -378,11 +503,152 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		Key:       req.Key,
 		ObjectID:  objectID,
 		Checksum:  checksum[:],
-		Size:      int64(len(req.Value)),
+		Size:      size,
 		Backend:   backendName,
 		Version:   entry.Version,
 		CreatedAt: now,
 	}, nil
+}
+
+// putTarget is where a put stores its object: the configuration resolved
+// for the caller and the backend it selects.
+type putTarget struct {
+	cfg         *config.ResolvedObjectStoreConfig
+	backendName string
+	backend     objectstore.Store
+}
+
+// resolvePutTarget resolves the configuration of req's tenant and shard,
+// checks the tenant's quota for size more bytes and selects the backend.
+func (s *objectStorageService) resolvePutTarget(ctx context.Context, req *PutObjectRequest, size int64) (*putTarget, error) {
+	// The registry scope is not a tenant: it resolves configuration and
+	// quotas like the system scope.
+	cfgTenant := req.TenantID
+	if cfgTenant == objectscope.RegistryScope {
+		cfgTenant = ""
+	}
+	cfg, err := s.configResolver.ResolveConfig(cfgTenant, req.ShardID)
+	if err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "config_error").Inc()
+		}
+		return nil, api.NewOperationFailedError("resolve config", err)
+	}
+
+	// Check quotas if tenant is specified
+	if cfgTenant != "" {
+		usage, _ := s.catalogMgr.GetTenantUsage(ctx, req.TenantID)
+		if usage == nil {
+			usage = &catalog.TenantUsage{TenantID: req.TenantID}
+		}
+		tenantUsage := &config.TenantUsage{
+			ObjectCount: usage.ObjectCount,
+			TotalBytes:  usage.TotalSize,
+		}
+		if err := s.configResolver.CheckQuotas(req.TenantID, size, tenantUsage); err != nil {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("put_object", "quota_exceeded").Inc()
+			}
+			return nil, &dberrors.QBError{
+				Code: dberrors.ErrResourceExhausted,
+				Op:   "objectstorage.PutObject",
+				Err:  err,
+			}
+		}
+	}
+
+	// Select backend
+	backendName := req.TargetBackend
+	if backendName == "" {
+		backendName = cfg.PrimaryBackend
+	}
+	backend, err := s.backendMgr.GetBackend(backendName)
+	if err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "backend_not_found").Inc()
+		}
+		return nil, api.NewBackendUnavailableError("objectstorage.PutObject", err)
+	}
+	return &putTarget{cfg: cfg, backendName: backendName, backend: backend}, nil
+}
+
+// streamedWrite is a streamed body written to its backend and verified,
+// not yet catalogued.
+type streamedWrite struct {
+	target    *putTarget
+	objectRef string
+	checksum  [sha256.Size]byte
+}
+
+// writeStream writes size bytes of body to a new object ref of the
+// backend req selects, hashing them as they pass. A body that is not size
+// bytes long, whose SHA-256 is not req.Checksum when that is set, or that
+// verify (when set) refuses once the body is read, is deleted and
+// refused. No lock of this service is held while body is read.
+func (s *objectStorageService) writeStream(ctx context.Context, req *PutObjectRequest, catalogKey string, body io.Reader, size int64, verify func() error) (*streamedWrite, error) {
+	s.mu.RLock()
+	target, err := s.resolvePutTarget(ctx, req, size)
+	s.mu.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	objectRef := s.generateObjectRef(catalogKey)
+	// One byte past size is read, so a body longer than declared is
+	// caught rather than silently cut.
+	digest := &streamDigest{hash: sha256.New()}
+	if err := target.backend.PutWithContext(ctx, objectRef, io.TeeReader(io.LimitReader(body, size+1), digest)); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "storage_error").Inc()
+		}
+		// A backend that failed part-way may hold a partial object.
+		s.discardBackendObject(ctx, target.backend, objectRef, "failed to clean up partial streamed object")
+		return nil, api.NewStorageOperationError("objectstorage.PutObject", "write to backend", err)
+	}
+	w := &streamedWrite{target: target, objectRef: objectRef}
+	copy(w.checksum[:], digest.hash.Sum(nil))
+	var refuse error
+	switch {
+	case digest.n != size:
+		refuse = &dberrors.QBError{
+			Code: dberrors.ErrInvalidInput,
+			Op:   "objectstorage.PutObjectStream",
+			Err:  &StreamSizeMismatchError{Declared: size, Read: digest.n},
+		}
+	case req.Checksum != nil && !bytes.Equal(w.checksum[:], req.Checksum):
+		refuse = api.NewChecksumMismatchError("objectstorage.PutObject")
+	case verify != nil:
+		refuse = verify()
+	}
+	if refuse != nil {
+		s.discardBackendObject(ctx, target.backend, objectRef, "failed to clean up refused streamed object")
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "checksum_mismatch").Inc()
+		}
+		return nil, refuse
+	}
+	return w, nil
+}
+
+// discardBackendObject deletes objectRef from backend, logging a failure
+// with msg.
+func (s *objectStorageService) discardBackendObject(ctx context.Context, backend objectstore.Store, objectRef, msg string) {
+	if err := backend.DeleteWithContext(ctx, objectRef); err != nil {
+		s.logger.WithError(err).WithField("object_ref", objectRef).Warn(msg)
+	}
+}
+
+// The service streams puts for callers that ask.
+var _ PutObjectStreamer = (*objectStorageService)(nil)
+
+// streamDigest hashes and counts the bytes a streamed put writes.
+type streamDigest struct {
+	hash hash.Hash
+	n    int64
+}
+
+func (d *streamDigest) Write(p []byte) (int, error) {
+	d.n += int64(len(p))
+	return d.hash.Write(p)
 }
 
 // GetObject retrieves an object by key.
@@ -406,17 +672,26 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.GetObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
 		return nil, err
 	}
 
+	// Hold the key shared from the catalog read through the backend
+	// read: an overwrite waits rather than removing the object read here.
+	keyLock := s.keyLock(req.Key)
+	keyLock.RLock()
+	defer keyLock.RUnlock()
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	// Get catalog entry
-	entry, err := s.catalogMgr.Get(ctx, req.Key)
+	entry, err := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("get_object", "not_found").Inc()
@@ -425,7 +700,7 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 	}
 
 	// Validate tenant access if specified
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("get_object", "forbidden").Inc()
 		}
@@ -440,7 +715,10 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 		return nil, api.NewObjectNotAvailableError("objectstorage.GetObject", string(entry.Status))
 	}
 
-	// Get primary backend
+	// Get primary backend. The object is read by the reference of the
+	// location actually selected: a replica holds its copy under its own
+	// ObjectRef, not the primary's.
+	objectRef := entry.PrimaryStore.ObjectRef
 	backend, err := s.backendMgr.GetBackend(entry.PrimaryStore.Store)
 	if err != nil {
 		// Try replicas if primary is unavailable
@@ -448,6 +726,7 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 			if replica.Status == catalog.LocationStatusActive {
 				backend, err = s.backendMgr.GetBackend(replica.Store)
 				if err == nil {
+					objectRef = replica.ObjectRef
 					break
 				}
 			}
@@ -461,7 +740,7 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 	}
 
 	// Read from backend
-	reader, err := backend.GetWithContext(ctx, entry.PrimaryStore.ObjectRef)
+	reader, err := backend.GetWithContext(ctx, objectRef)
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("get_object", "storage_error").Inc()
@@ -479,9 +758,16 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 		return nil, api.NewStorageOperationError("objectstorage.GetObject", "read object data", err)
 	}
 
-	// Update access time (async)
+	// Update access time (async). The update takes the key's write lock, so
+	// it waits until this read releases its read lock and cannot interleave
+	// with a PutObject or DeleteObject that replaces or removes the entry:
+	// a stale read-modify-write could otherwise restore a superseded entry
+	// whose backend object was already deleted.
 	go func() {
-		if accessErr := s.catalogMgr.UpdateAccessTime(context.WithoutCancel(ctx), req.Key); accessErr != nil {
+		kl := s.keyLock(req.Key)
+		kl.Lock()
+		defer kl.Unlock()
+		if accessErr := s.catalogMgr.UpdateAccessTime(context.WithoutCancel(ctx), osTenantScopedKey(req.TenantID, req.Key)); accessErr != nil {
 			s.logger.WithError(accessErr).WithField("key", req.Key).Warn("failed to update access time")
 		}
 	}()
@@ -497,7 +783,7 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 	}
 
 	resp := &GetObjectResponse{
-		Key:         entry.Key,
+		Key:         osTenantStripKey(req.TenantID, entry.Key),
 		Value:       buf.Bytes(),
 		ContentType: entry.ContentType,
 		Size:        entry.Size,
@@ -537,6 +823,9 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.DeleteObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -547,7 +836,7 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	defer s.mu.Unlock()
 
 	// Get catalog entry
-	entry, err := s.catalogMgr.Get(ctx, req.Key)
+	entry, err := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("delete_object", "not_found").Inc()
@@ -556,7 +845,7 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	}
 
 	// Validate tenant access if specified
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("delete_object", "forbidden").Inc()
 		}
@@ -588,7 +877,7 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	}
 
 	// Delete catalog entry
-	if err := s.catalogMgr.Delete(ctx, req.Key); err != nil {
+	if err := s.catalogMgr.Delete(ctx, osTenantScopedKey(req.TenantID, req.Key)); err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("delete_object", "catalog_error").Inc()
 		}
@@ -634,6 +923,9 @@ func (s *objectStorageService) HeadObject(ctx context.Context, req *HeadObjectRe
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.HeadObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -644,7 +936,7 @@ func (s *objectStorageService) HeadObject(ctx context.Context, req *HeadObjectRe
 	defer s.mu.RUnlock()
 
 	// Get catalog entry
-	entry, err := s.catalogMgr.Get(ctx, req.Key)
+	entry, err := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if err != nil {
 		// Return not found response instead of error for HEAD
 		return &HeadObjectResponse{
@@ -654,7 +946,7 @@ func (s *objectStorageService) HeadObject(ctx context.Context, req *HeadObjectRe
 	}
 
 	// Validate tenant access if specified
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		return &HeadObjectResponse{
 			Key:    req.Key,
 			Exists: false,
@@ -662,7 +954,7 @@ func (s *objectStorageService) HeadObject(ctx context.Context, req *HeadObjectRe
 	}
 
 	return &HeadObjectResponse{
-		Key:          entry.Key,
+		Key:          osTenantStripKey(req.TenantID, entry.Key),
 		Exists:       true,
 		ContentType:  entry.ContentType,
 		Size:         entry.Size,
@@ -721,12 +1013,19 @@ func (s *objectStorageService) ListObjects(ctx context.Context, req *ListObjects
 		limit = 1000
 	}
 
-	opts := &catalog.ListOptions{
-		Limit:  limit,
-		Cursor: req.Cursor,
+	// A tenant lists only its own namespace; keys come back unscoped. The
+	// cursor is a catalog key in that namespace, and a prefix listing
+	// resumes after the key it names.
+	listPrefix := osTenantListPrefix(req.TenantID) + req.Prefix
+	cursorAt := func(key string) string { return key }
+	listPage := func(cursor string, n int) (*catalog.ListResult, error) {
+		page, err := s.catalogMgr.ListByPrefix(ctx, listPrefix, &catalog.ListOptions{Limit: n, Cursor: cursor})
+		if err != nil {
+			return nil, api.NewStorageOperationError("objectstorage.ListObjects", "list objects", err)
+		}
+		return page, nil
 	}
-
-	result, err := s.catalogMgr.ListByPrefix(ctx, req.Prefix, opts)
+	result, err := s.catalogMgr.ListByPrefix(ctx, listPrefix, &catalog.ListOptions{Limit: limit + 1, Cursor: req.Cursor})
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("list_objects", "storage_error").Inc()
@@ -734,21 +1033,32 @@ func (s *objectStorageService) ListObjects(ctx context.Context, req *ListObjects
 		return nil, api.NewStorageOperationError("objectstorage.ListObjects", "list objects", err)
 	}
 
-	// Convert to ObjectSummary
-	objects := make([]*ObjectSummary, 0, len(result.Keys))
-	for _, key := range result.Keys {
+	// Convert to ObjectSummary. Only entries the caller may access count
+	// toward the page, and the cursor is the catalog position of the last
+	// returned entry, never of a key the tenant filter hid.
+	objects := make([]*ObjectSummary, 0, limit)
+	accept := func(key string, keep bool) (bool, error) {
 		entry, err := s.catalogMgr.Get(ctx, key)
 		if err != nil {
-			continue
+			if objectscope.IsStrictCatalogReads(ctx) && !catalog.IsNotFound(err) {
+				if s.metrics != nil && s.metrics.operationErrors != nil {
+					s.metrics.operationErrors.WithLabelValues("list_objects", "storage_error").Inc()
+				}
+				return false, api.NewStorageOperationError("objectstorage.ListObjects", "read catalog entry", err)
+			}
+			return false, nil
 		}
 
 		// Filter by tenant if specified
-		if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
-			continue
+		if !tenantMayAccess(req.TenantID, entry.TenantID) {
+			return false, nil
+		}
+		if !keep {
+			return true, nil
 		}
 
 		summary := &ObjectSummary{
-			Key:         entry.Key,
+			Key:         osTenantStripKey(req.TenantID, entry.Key),
 			Size:        entry.Size,
 			ContentType: entry.ContentType,
 			Version:     entry.Version,
@@ -762,12 +1072,17 @@ func (s *objectStorageService) ListObjects(ctx context.Context, req *ListObjects
 		}
 
 		objects = append(objects, summary)
+		return true, nil
+	}
+	nextCursor, hasMore, err := pageAuthorized(listPage, cursorAt, limit, result, accept)
+	if err != nil {
+		return nil, err
 	}
 
 	return &ListObjectsResponse{
 		Objects:    objects,
-		NextCursor: result.NextCursor,
-		HasMore:    result.HasMore,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
 		TotalCount: result.Total,
 		Timestamp:  time.Now().UnixNano(),
 	}, nil
@@ -811,12 +1126,7 @@ func (s *objectStorageService) ListByTag(ctx context.Context, req *ListByTagRequ
 		limit = 1000
 	}
 
-	opts := &catalog.ListOptions{
-		Limit:  limit,
-		Cursor: req.Cursor,
-	}
-
-	result, err := s.catalogMgr.ListByTag(ctx, req.TagName, req.TagValue, opts)
+	result, err := s.catalogMgr.ListByTag(ctx, req.TagName, req.TagValue, &catalog.ListOptions{Limit: limit + 1, Cursor: req.Cursor})
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("list_by_tag", "storage_error").Inc()
@@ -824,37 +1134,121 @@ func (s *objectStorageService) ListByTag(ctx context.Context, req *ListByTagRequ
 		return nil, api.NewStorageOperationError("objectstorage.ListByTag", "list objects by tag", err)
 	}
 
-	// Convert to ObjectSummary
-	objects := make([]*ObjectSummary, 0, len(result.Keys))
-	for _, key := range result.Keys {
+	cursorAt := tagListCursor(req.TagName, req.TagValue)
+	listPage := func(cursor string, n int) (*catalog.ListResult, error) {
+		page, err := s.catalogMgr.ListByTag(ctx, req.TagName, req.TagValue, &catalog.ListOptions{Limit: n, Cursor: cursor})
+		if err != nil {
+			return nil, api.NewStorageOperationError("objectstorage.ListByTag", "list objects by tag", err)
+		}
+		return page, nil
+	}
+
+	// Convert to ObjectSummary over the entries the caller may access only
+	// (see pageAuthorized).
+	objects := make([]*ObjectSummary, 0, limit)
+	accept := func(key string, keep bool) (bool, error) {
 		entry, err := s.catalogMgr.Get(ctx, key)
 		if err != nil {
-			continue
+			return false, nil
 		}
 
 		// Filter by tenant if specified
-		if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
-			continue
+		if !tenantMayAccess(req.TenantID, entry.TenantID) {
+			return false, nil
 		}
-
-		objects = append(objects, &ObjectSummary{
-			Key:         entry.Key,
-			Size:        entry.Size,
-			ContentType: entry.ContentType,
-			Version:     entry.Version,
-			Status:      string(entry.Status),
-			CreatedAt:   entry.CreatedAt,
-			ModifiedAt:  entry.ModifiedAt,
-		})
+		if keep {
+			objects = append(objects, &ObjectSummary{
+				Key:         osTenantStripKey(req.TenantID, entry.Key),
+				Size:        entry.Size,
+				ContentType: entry.ContentType,
+				Version:     entry.Version,
+				Status:      string(entry.Status),
+				CreatedAt:   entry.CreatedAt,
+				ModifiedAt:  entry.ModifiedAt,
+			})
+		}
+		return true, nil
+	}
+	nextCursor, hasMore, err := pageAuthorized(listPage, cursorAt, limit, result, accept)
+	if err != nil {
+		return nil, err
 	}
 
 	return &ListByTagResponse{
 		Objects:    objects,
-		NextCursor: result.NextCursor,
-		HasMore:    result.HasMore,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
 		TotalCount: result.Total,
 		Timestamp:  time.Now().UnixNano(),
 	}, nil
+}
+
+// pageAuthorized collects one page of up to limit entries the caller may
+// access, walking raw catalog pages (first is the page already read from
+// the caller's cursor). accept(key, true) checks a key and records it;
+// accept(key, false) only checks it, to decide whether more accessible
+// entries follow. cursorAt maps a key to the catalog cursor that resumes
+// right after it. The returned cursor is cursorAt of the last RETURNED entry, or ""
+// when nothing accessible follows: a raw cursor that may name a key the
+// tenant filter hid is never handed back.
+func pageAuthorized(
+	list func(cursor string, n int) (*catalog.ListResult, error),
+	cursorAt func(key string) string,
+	limit int,
+	first *catalog.ListResult,
+	accept func(key string, keep bool) (bool, error),
+) (string, bool, error) {
+	// lastKey is the last entry this page returns. The continuation cursor
+	// is that entry's own catalog cursor, derived from the key itself: a
+	// second listing could see concurrent writes and name a different
+	// (possibly filtered) entry.
+	lastKey := ""
+	kept := 0
+	page := first
+	for {
+		for _, key := range page.Keys {
+			ok, err := accept(key, kept < limit)
+			if err != nil {
+				return "", false, err
+			}
+			if !ok {
+				continue
+			}
+			if kept == limit {
+				next := ""
+				if lastKey != "" {
+					next = cursorAt(lastKey)
+				}
+				if next == "" {
+					return "", false, nil
+				}
+				return next, true, nil
+			}
+			kept++
+			lastKey = key
+		}
+		if !page.HasMore || page.NextCursor == "" {
+			return "", false, nil
+		}
+		next, err := list(page.NextCursor, limit+1)
+		if err != nil {
+			return "", false, err
+		}
+		page = next
+	}
+}
+
+// tagListCursor maps an object key to the tag-index cursor that resumes a
+// ListByTag(tag, value) listing right after that key: the catalog's tag
+// cursor is the base64 tag-index key of the last listed entry.
+func tagListCursor(tag, value string) func(key string) string {
+	return func(key string) string {
+		objKey, err := catalog.ParseKey(key)
+		if err != nil {
+			return ""
+		}
+		return base64.StdEncoding.EncodeToString(objKey.TagIndexKey(tag, value))
+	}
 }
 
 // ListByTenant lists objects owned by a specific tenant.
@@ -917,7 +1311,7 @@ func (s *objectStorageService) ListByTenant(ctx context.Context, req *ListByTena
 		}
 
 		summary := &ObjectSummary{
-			Key:         entry.Key,
+			Key:         osTenantStripKey(req.TenantID, entry.Key),
 			Size:        entry.Size,
 			ContentType: entry.ContentType,
 			Version:     entry.Version,
@@ -967,6 +1361,9 @@ func (s *objectStorageService) CopyObject(ctx context.Context, req *CopyObjectRe
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.CopyObject", req.SourceKey, req.DestinationKey); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -984,7 +1381,7 @@ func (s *objectStorageService) CopyObject(ctx context.Context, req *CopyObjectRe
 	}
 
 	// Check if destination exists
-	exists, _ := s.catalogMgr.Exists(ctx, req.DestinationKey)
+	exists, _ := s.catalogMgr.Exists(ctx, osTenantScopedKey(req.TenantID, req.DestinationKey))
 	if exists && !req.OverwriteExisting {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("copy_object", "already_exists").Inc()
@@ -1047,17 +1444,26 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.ReplicateObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
 		return nil, err
 	}
 
+	// Hold the key shared from the catalog read through the source
+	// read: an overwrite waits rather than removing the object read here.
+	keyLock := s.keyLock(req.Key)
+	keyLock.RLock()
+	defer keyLock.RUnlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	// Get catalog entry
-	entry, err := s.catalogMgr.Get(ctx, req.Key)
+	entry, err := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("replicate_object", "not_found").Inc()
@@ -1066,7 +1472,7 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 	}
 
 	// Validate tenant access
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("replicate_object", "forbidden").Inc()
 		}
@@ -1128,7 +1534,7 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 		}
 
 		// Generate new object ref for replica
-		replicaRef := s.generateObjectRef(req.Key + ":" + target)
+		replicaRef := s.generateObjectRef(osTenantScopedKey(req.TenantID, req.Key) + ":" + target)
 
 		// Write to target
 		if err := targetBackend.PutWithContext(ctx, replicaRef, bytes.NewReader(buf.Bytes())); err != nil {
@@ -1149,7 +1555,7 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 			SyncedAt:   time.Now().UnixNano(),
 		}
 
-		if err := s.catalogMgr.AddLocation(ctx, req.Key, loc); err != nil {
+		if err := s.catalogMgr.AddLocation(ctx, osTenantScopedKey(req.TenantID, req.Key), loc); err != nil {
 			// Best effort - location added but catalog update failed
 			s.logger.WithFields(map[string]interface{}{
 				"key":    req.Key,
@@ -1197,6 +1603,9 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.MigrateObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1204,12 +1613,20 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 	}
 
 	// Get catalog entry
-	entry, err := s.catalogMgr.Get(ctx, req.Key)
+	entry, err := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("migrate_object", "not_found").Inc()
 		}
 		return nil, api.NewNotFoundWithCauseError("objectstorage.MigrateObject", "object", err)
+	}
+
+	// Validate tenant access
+	if req.TenantID != "" && entry.TenantID != req.TenantID {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("migrate_object", "forbidden").Inc()
+		}
+		return nil, api.NewCrossTenantAccessError("objectstorage.MigrateObject")
 	}
 
 	sourceBackend := entry.PrimaryStore.Store
@@ -1228,7 +1645,7 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 	}
 
 	// Set target as primary
-	if err := s.catalogMgr.SetPrimaryStore(ctx, req.Key, req.TargetBackend); err != nil {
+	if err := s.catalogMgr.SetPrimaryStore(ctx, osTenantScopedKey(req.TenantID, req.Key), req.TargetBackend); err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("migrate_object", "set_primary_error").Inc()
 		}
@@ -1239,7 +1656,7 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 
 	// Delete from source if requested
 	if req.DeleteFromSource {
-		if err := s.catalogMgr.RemoveLocation(ctx, req.Key, sourceBackend); err != nil {
+		if err := s.catalogMgr.RemoveLocation(ctx, osTenantScopedKey(req.TenantID, req.Key), sourceBackend); err != nil {
 			s.logger.WithFields(map[string]interface{}{
 				"key":    req.Key,
 				"source": sourceBackend,
@@ -1297,6 +1714,9 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.ArchiveObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1304,7 +1724,7 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 	}
 
 	// Get catalog entry
-	entry, err := s.catalogMgr.Get(ctx, req.Key)
+	entry, err := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("archive_object", "not_found").Inc()
@@ -1321,7 +1741,7 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 	}
 
 	// Validate tenant access
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("archive_object", "forbidden").Inc()
 		}
@@ -1358,7 +1778,7 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 	}
 
 	// Get the archive location
-	entry, catalogErr := s.catalogMgr.Get(ctx, req.Key)
+	entry, catalogErr := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if catalogErr != nil {
 		s.logger.WithError(catalogErr).WithField("key", req.Key).Warn("failed to refresh catalog entry after archive replication")
 	}
@@ -1371,7 +1791,7 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 	}
 
 	// Update entry status and set archive store
-	err = s.catalogMgr.Update(ctx, req.Key, func(e *catalog.CatalogEntry) error {
+	err = s.catalogMgr.Update(ctx, osTenantScopedKey(req.TenantID, req.Key), func(e *catalog.CatalogEntry) error {
 		if archiveLoc != nil {
 			e.ArchiveStore = archiveLoc.Clone()
 		}
@@ -1435,6 +1855,9 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.RestoreObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1442,7 +1865,7 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 	}
 
 	// Get catalog entry
-	entry, err := s.catalogMgr.Get(ctx, req.Key)
+	entry, err := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("restore_object", "not_found").Inc()
@@ -1459,7 +1882,7 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 	}
 
 	// Validate tenant access
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("restore_object", "forbidden").Inc()
 		}
@@ -1496,7 +1919,7 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 	}
 
 	// Set restored location as primary
-	if err := s.catalogMgr.SetPrimaryStore(ctx, req.Key, targetBackend); err != nil {
+	if err := s.catalogMgr.SetPrimaryStore(ctx, osTenantScopedKey(req.TenantID, req.Key), targetBackend); err != nil {
 		s.logger.WithFields(map[string]interface{}{
 			"key":    req.Key,
 			"target": targetBackend,
@@ -1505,7 +1928,7 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 	}
 
 	// Update status to active
-	err = s.catalogMgr.Update(ctx, req.Key, func(e *catalog.CatalogEntry) error {
+	err = s.catalogMgr.Update(ctx, osTenantScopedKey(req.TenantID, req.Key), func(e *catalog.CatalogEntry) error {
 		e.Status = catalog.StatusActive
 		e.ModifiedAt = time.Now().UnixNano()
 		e.Version++
@@ -1552,17 +1975,26 @@ func (s *objectStorageService) VerifyObject(ctx context.Context, req *VerifyObje
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.VerifyObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
 		return nil, err
 	}
 
+	// Hold the key shared from the catalog read through the backend
+	// read: an overwrite waits rather than removing the object read here.
+	keyLock := s.keyLock(req.Key)
+	keyLock.RLock()
+	defer keyLock.RUnlock()
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	// Get catalog entry
-	entry, err := s.catalogMgr.Get(ctx, req.Key)
+	entry, err := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("verify_object", "not_found").Inc()
@@ -1571,7 +2003,7 @@ func (s *objectStorageService) VerifyObject(ctx context.Context, req *VerifyObje
 	}
 
 	// Validate tenant access
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("verify_object", "forbidden").Inc()
 		}
@@ -1696,17 +2128,29 @@ func (s *objectStorageService) SetObjectPolicy(ctx context.Context, req *SetObje
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.SetObjectPolicy", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
 		return nil, err
 	}
 
+	// A key missing from the caller's namespace is not found, as in the
+	// other verbs, rather than an uncoded catalog update error.
+	if _, getErr := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key)); getErr != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("set_object_policy", "not_found").Inc()
+		}
+		return nil, api.NewNotFoundWithCauseError("objectstorage.SetObjectPolicy", "object", getErr)
+	}
+
 	var newVersion uint64
 
-	err = s.catalogMgr.Update(ctx, req.Key, func(entry *catalog.CatalogEntry) error {
+	err = s.catalogMgr.Update(ctx, osTenantScopedKey(req.TenantID, req.Key), func(entry *catalog.CatalogEntry) error {
 		// Validate tenant access
-		if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+		if !tenantMayAccess(req.TenantID, entry.TenantID) {
 			return api.NewCrossTenantAccessError("objectstorage.SetObjectPolicy")
 		}
 
@@ -1760,6 +2204,9 @@ func (s *objectStorageService) GetObjectPolicy(ctx context.Context, req *GetObje
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.GetObjectPolicy", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1769,7 +2216,7 @@ func (s *objectStorageService) GetObjectPolicy(ctx context.Context, req *GetObje
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	entry, err := s.catalogMgr.Get(ctx, req.Key)
+	entry, err := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("get_object_policy", "not_found").Inc()
@@ -1778,7 +2225,7 @@ func (s *objectStorageService) GetObjectPolicy(ctx context.Context, req *GetObje
 	}
 
 	// Validate tenant access
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("get_object_policy", "forbidden").Inc()
 		}
@@ -2069,6 +2516,14 @@ func (s *objectStorageService) BatchPutObjects(ctx context.Context, req *BatchPu
 	if err != nil {
 		return nil, err
 	}
+	for _, obj := range req.Objects {
+		if obj == nil {
+			continue
+		}
+		if err := refuseRegistryKeys(tenantID, "objectStorage.BatchPutObjects", obj.Key); err != nil {
+			return nil, err
+		}
+	}
 	req.TenantID = tenantID
 
 	results := make([]*BatchPutResult, 0, len(req.Objects))
@@ -2121,6 +2576,9 @@ func (s *objectStorageService) BatchGetObjects(ctx context.Context, req *BatchGe
 
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.BatchGetObjects", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.BatchGetObjects", req.Keys...); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -2176,6 +2634,9 @@ func (s *objectStorageService) BatchDeleteObjects(ctx context.Context, req *Batc
 
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.BatchDeleteObjects", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.BatchDeleteObjects", req.Keys...); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID

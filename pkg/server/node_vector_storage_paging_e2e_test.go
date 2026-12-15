@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build !integration && raft && local && quic && rest && mcp && vector && timeseries && rag
+//go:build !integration && raft && local && quic && rest && mcp && vector && qrdb_vector && timeseries && rag
 
 package server
 
@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 const pagingVectorCount = 250
@@ -61,7 +62,7 @@ func seedPagingNamespace(t *testing.T, ctx context.Context, vs interfaces.Vector
 func TestNodeVectorStorage_ScanNamespaceOffsetPages(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	const ns = "paging"
 	seedPagingNamespace(t, ctx, vs, ns)

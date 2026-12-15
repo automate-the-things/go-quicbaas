@@ -19,7 +19,38 @@
 // family, the verb and the reason (see unixUnsupported). Browsers cannot open
 // a socket at all.
 
-import type { AuthClient, Client, ConnectionClient, OrchestratorClient } from './interfaces.js';
+import type {
+  AuthClient,
+  BackupClient,
+  BarrierClient,
+  CeremonyClient,
+  Client,
+  ClusterClient,
+  ConnectionClient,
+  DataClient,
+  IAMClient,
+  KMSClient,
+  ObjectsClient,
+  OrchestratorClient,
+  SecretsClient,
+  SSHAuthorizedKeysClient,
+  SSHClient,
+  SSHKeysClient,
+  SSHKnownHostsClient,
+  TenantBarrierClient,
+  TimeSeriesClient,
+  VectorsClient,
+} from './interfaces.js';
+import type { AgentsClient } from './agents.js';
+import type { CAClient } from './ca.js';
+import type { CryptoClient } from './crypto.js';
+import type { DEKClient } from './dek.js';
+import type { DynamicSecretsClient } from './dynamicsecrets.js';
+import type { EmbeddingsClient } from './embedding_sdk.js';
+import type { MessagingClient } from './messaging_sdk.js';
+import type { RAGClient } from './rag.js';
+import type { SchedulerClient } from './scheduler_sdk.js';
+import type { TrustClient } from './trust.js';
 import type { AccountsClient } from './accounts.js';
 import type { PromptsClient } from './prompts.js';
 import type { ProjectsClient } from './projects.js';
@@ -248,60 +279,51 @@ export class UnixClient implements Client {
   readonly connection: ConnectionClient;
   readonly orchestrator: OrchestratorClient;
   readonly auth: AuthClient;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly data: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly vectors: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly timeseries: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly objects: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly rag: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly embeddings: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly messaging: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly scheduler: any = null;
+  readonly data = unsupportedClient<DataClient>('unix', 'data', unixUnsupported);
+  readonly vectors = unsupportedClient<VectorsClient>('unix', 'vectors', unixUnsupported);
+  readonly timeseries = unsupportedClient<TimeSeriesClient>('unix', 'timeseries', unixUnsupported);
+  readonly objects = unsupportedClient<ObjectsClient>('unix', 'objects', unixUnsupported);
+  readonly rag = unsupportedClient<RAGClient>('unix', 'rag', unixUnsupported);
+  readonly embeddings = unsupportedClient<EmbeddingsClient>('unix', 'embeddings', unixUnsupported);
+  readonly messaging = unsupportedClient<MessagingClient>('unix', 'messaging', unixUnsupported);
+  readonly scheduler = unsupportedClient<SchedulerClient>('unix', 'scheduler', unixUnsupported);
   readonly projects = unsupportedClient<ProjectsClient>('unix', 'projects', unixUnsupported);
   readonly sdlc = unsupportedClient<SdlcClient>('unix', 'sdlc', unixUnsupported);
   readonly accounts = unsupportedClient<AccountsClient>('unix', 'accounts', unixUnsupported);
   readonly prompts = unsupportedClient<PromptsClient>('unix', 'prompts', unixUnsupported);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly agents: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly iam: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly kms: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly secrets: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly ca: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly trust: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly crypto: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly dek: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly dynamicSecrets: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly barrier: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly tenantBarrier: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly ceremony: any = null;
-  // cluster status/management is exposed over the REST transport; not wired here.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly cluster: any = null;
-  readonly backups: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly seal: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly sshKeys: any = null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  readonly ssh: any = null;
+  readonly agents = unsupportedClient<AgentsClient>('unix', 'agents', unixUnsupported);
+  readonly iam = unsupportedClient<IAMClient>('unix', 'iam', unixUnsupported);
+  readonly kms = unsupportedClient<KMSClient>('unix', 'kms', unixUnsupported);
+  readonly secrets = unsupportedClient<SecretsClient>('unix', 'secrets', unixUnsupported);
+  readonly ca = unsupportedClient<CAClient>('unix', 'ca', unixUnsupported);
+  readonly trust = unsupportedClient<TrustClient>('unix', 'trust', unixUnsupported);
+  readonly crypto = unsupportedClient<CryptoClient>('unix', 'crypto', unixUnsupported);
+  readonly dek = unsupportedClient<DEKClient>('unix', 'dek', unixUnsupported);
+  readonly entities = unsupportedClient<Client['entities']>('unix', 'entities', unixUnsupported);
+  readonly attestation = unsupportedClient<Client['attestation']>('unix', 'attestation', unixUnsupported);
+  readonly xkmsKeys = unsupportedClient<Client['xkmsKeys']>('unix', 'xkmsKeys', unixUnsupported);
+  readonly piv = unsupportedClient<Client['piv']>('unix', 'piv', unixUnsupported);
+  readonly xkms = unsupportedClient<Client['xkms']>('unix', 'xkms', unixUnsupported);
+  readonly clusterNodes = unsupportedClient<Client['clusterNodes']>('unix', 'clusterNodes', unixUnsupported);
+  readonly kmsAdmin = unsupportedClient<Client['kmsAdmin']>('unix', 'kmsAdmin', unixUnsupported);
+  readonly objectStorageAdmin = unsupportedClient<Client['objectStorageAdmin']>('unix', 'objectStorageAdmin', unixUnsupported);
+  readonly parameters = unsupportedClient<Client['parameters']>('unix', 'parameters', unixUnsupported);
+  readonly vectorAdmin = unsupportedClient<Client['vectorAdmin']>('unix', 'vectorAdmin', unixUnsupported);
+  readonly xkmsFido2 = unsupportedClient<Client['xkmsFido2']>('unix', 'xkmsFido2', unixUnsupported);
+  readonly registry = unsupportedClient<Client['registry']>('unix', 'registry', unixUnsupported);
+  readonly cache = unsupportedClient<Client['cache']>('unix', 'cache', unixUnsupported);
+  readonly dynamicSecrets = unsupportedClient<DynamicSecretsClient>('unix', 'dynamicSecrets', unixUnsupported);
+  readonly barrier = unsupportedClient<BarrierClient>('unix', 'barrier', unixUnsupported);
+  readonly tenantBarrier = unsupportedClient<TenantBarrierClient>('unix', 'tenantBarrier', unixUnsupported);
+  readonly ceremony = unsupportedClient<CeremonyClient>('unix', 'ceremony', unixUnsupported);
+  readonly cluster = unsupportedClient<ClusterClient>('unix', 'cluster', unixUnsupported);
+  readonly backups = unsupportedClient<BackupClient>('unix', 'backups', unixUnsupported);
+  readonly sshKeys = unsupportedClient<SSHKeysClient>('unix', 'sshKeys', unixUnsupported);
+  readonly ssh: SSHClient = {
+    keys: this.sshKeys,
+    knownHosts: unsupportedClient<SSHKnownHostsClient>('unix', 'ssh.knownHosts', unixUnsupported),
+    authorized: unsupportedClient<SSHAuthorizedKeysClient>('unix', 'ssh.authorized', unixUnsupported),
+  };
 
   constructor(socketPath: string, _config: ClientConfig = {}) {
     this.connection = new UnixConnectionClient(socketPath);

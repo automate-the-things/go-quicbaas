@@ -579,6 +579,35 @@ func TestBuilder_HardTruncationSmallBudget(t *testing.T) {
 	}
 }
 
+// TestBuilder_HardTruncationKeepsAPassageThatFits: just above 250 tokens, a
+// short Markdown passage that fits the budget with its header and metadata
+// is rendered whole, not cut to the budget left after a fixed overhead.
+func TestBuilder_HardTruncationKeepsAPassageThatFits(t *testing.T) {
+	config := DefaultConfig().WithTruncationStrategy(TruncationHard)
+	passage := "Hybrid search fuses vector and keyword scores with reciprocal rank fusion, so a passage that matches both ranks first."
+	for _, maxTokens := range []int{251, 260, 300} {
+		builder := NewBuilderWithConfig(config)
+		results := []Result{{Content: passage, FusionScore: 0.9, Metadata: Metadata{FilePath: "docs/rag.md"}}}
+
+		got, err := builder.BuildWithTemplate(results, TemplateMarkdown, maxTokens)
+		if err != nil {
+			t.Fatalf("maxTokens %d: BuildWithTemplate() returned error: %v", maxTokens, err)
+		}
+		if len(got.Results) != 1 || got.Results[0].Content != passage {
+			t.Fatalf("maxTokens %d: the passage was not kept whole: %+v", maxTokens, got.Results)
+		}
+		if got.Truncated {
+			t.Errorf("maxTokens %d: Truncated = true for a passage that fits", maxTokens)
+		}
+		if !strings.Contains(got.Content, passage) {
+			t.Errorf("maxTokens %d: the rendered context lacks the passage", maxTokens)
+		}
+		if got.Tokens > maxTokens {
+			t.Errorf("maxTokens %d: Tokens = %d exceeds the budget", maxTokens, got.Tokens)
+		}
+	}
+}
+
 // TestBuilder_SmartTruncation_ShortenedContentIsReported builds smart-truncated
 // context whose only result is shortened to fit: no result is dropped, yet the
 // context still reports the truncation.

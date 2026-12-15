@@ -17,10 +17,13 @@ package helpers
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/test/integration/dataplane"
 )
 
 const testBaseURL = "https://node:8443"
@@ -300,4 +303,132 @@ func TestNamedPrincipal_RefusesNamesThatCannotNameATenant(t *testing.T) {
 		require.Equal(t, name, nameErr.Name)
 	}
 	require.Empty(t, named.registries, "a refused name creates no principal")
+}
+
+func setThreeNodes(t *testing.T) {
+	t.Setenv("QUICBAAS_NODE1_URL", "https://n1:8080")
+	t.Setenv("QUICBAAS_NODE2_URL", "https://n2:8080")
+	t.Setenv("QUICBAAS_NODE3_URL", "https://n3:8080")
+}
+
+func TestLoginURLFor_PicksTheCalledNode(t *testing.T) {
+	setThreeNodes(t)
+	for _, target := range []string{"https://n2:50051/pkg.Svc", "n2:4433", "https://n2:8080/api/v1/kv/a/b"} {
+		require.Equal(t, "https://n2:8080", loginURLFor("https://n1:8080", target), target)
+	}
+	for _, target := range []string{"", "unix:///var/run/quicbaas/q.sock", "https://other:8080"} {
+		require.Equal(t, "https://n1:8080", loginURLFor("https://n1:8080", target), target)
+	}
+}
+
+func TestLoginURLFor_TellsApartNodesThatShareAHost(t *testing.T) {
+	t.Setenv("QUICBAAS_NODE1_URL", "https://localhost:8080")
+	t.Setenv("QUICBAAS_NODE2_URL", "https://localhost:8081")
+	t.Setenv("QUICBAAS_NODE3_URL", "https://localhost:8082")
+	t.Setenv("QUICBAAS_NODE1_GRPC", "localhost:50051")
+	t.Setenv("QUICBAAS_NODE2_GRPC", "localhost:50052")
+	t.Setenv("QUICBAAS_NODE3_GRPC", "localhost:50053")
+	t.Setenv("QUICBAAS_NODE1_QUIC", "localhost:4433")
+	t.Setenv("QUICBAAS_NODE2_QUIC", "localhost:4434")
+	t.Setenv("QUICBAAS_NODE3_QUIC", "localhost:4435")
+	t.Setenv("QUICBAAS_NODE1_MCP", "https://localhost:8888/mcp")
+	t.Setenv("QUICBAAS_NODE2_MCP", "https://localhost:8889/mcp")
+	t.Setenv("QUICBAAS_NODE3_MCP", "https://localhost:8890/mcp")
+
+	cases := map[string]string{
+		"https://localhost:8081/api/v1/kv/a/b": "https://localhost:8081",
+		"https://LOCALHOST:8082":               "https://localhost:8082",
+		"https://localhost:50052/pkg.Svc":      "https://localhost:8081",
+		"localhost:50053":                      "https://localhost:8082",
+		"localhost:4434":                       "https://localhost:8081",
+		"https://localhost:8890/mcp":           "https://localhost:8082",
+		"https://localhost:8080":               "https://localhost:8080",
+	}
+	for target, want := range cases {
+		require.Equal(t, want, loginURLFor("https://localhost:8080", target), target)
+	}
+	// A port no node list names cannot say which node shares the host.
+	require.Equal(t, "https://localhost:8080", loginURLFor("https://localhost:8080", "https://localhost:9999"))
+}
+
+func TestPrincipalTokenSource_LogsInAtTheCalledNode(t *testing.T) {
+	setThreeNodes(t)
+	fake := &fakeEnrollment{expiresIn: 3600}
+	var logins []string
+	login := func(_ context.Context, baseURL string, _, _ []byte) (string, int, error) {
+		logins = append(logins, baseURL)
+		return "bearer@" + baseURL, 3600, nil
+	}
+	registry := newPrincipalRegistry("test", fake.enroll, login)
+
+	ctx := context.Background()
+	source, err := registry.newTokenSource(ctx)
+	require.NoError(t, err)
+
+	bearer, err := source(dataplane.WithTarget(ctx, "https://n2:50051/pkg.Svc"))
+	require.NoError(t, err)
+	require.Equal(t, "bearer@https://n2:8080", bearer)
+
+	bearer, err = source(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "bearer@https://n1:8080", bearer)
+
+	bearer, err = source(dataplane.WithTarget(ctx, "https://n2:50051/pkg.Svc"))
+	require.NoError(t, err)
+	require.Equal(t, "bearer@https://n2:8080", bearer)
+
+	require.Equal(t, 1, fake.enrolls, "the principal is enrolled once per cluster")
+	require.Equal(t, []string{"https://n1:8080", "https://n2:8080"}, logins)
+}
+
+func TestPrincipalGRPCCredentialsAt_LogsInAtTheGivenNode(t *testing.T) {
+	setThreeNodes(t)
+	fake := &fakeEnrollment{expiresIn: 3600}
+	var logins []string
+	login := func(_ context.Context, baseURL string, _, _ []byte) (string, int, error) {
+		logins = append(logins, baseURL)
+		return "bearer@" + baseURL, 3600, nil
+	}
+	registry := newPrincipalRegistry("test", fake.enroll, login)
+
+	ctx := context.Background()
+	creds, err := registry.newGRPCCredentialsAt(ctx, "https://localhost:32769")
+	require.NoError(t, err)
+
+	md, err := creds.GetRequestMetadata(ctx)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"authorization": "Bearer bearer@https://localhost:32769"}, md)
+
+	md, err = creds.GetRequestMetadata(ctx)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"authorization": "Bearer bearer@https://localhost:32769"}, md)
+
+	require.Equal(t, 1, fake.enrolls, "the principal is enrolled once per cluster")
+	require.Equal(t, []string{"https://n1:8080", "https://localhost:32769"}, logins,
+		"the first endpoint's login is the enrolment check; every call then reuses the given node's bearer")
+}
+
+func TestPrincipalTokenSource_OtherLoginErrorsAreNotRetried(t *testing.T) {
+	setThreeNodes(t)
+	fake := &fakeEnrollment{expiresIn: 3600}
+	var logins []string
+	login := func(_ context.Context, baseURL string, _, _ []byte) (string, int, error) {
+		logins = append(logins, baseURL)
+		if baseURL == "https://n2:8080" {
+			return "", 0, &AuthError{Op: "POST", URL: baseURL, Cause: &x509.UnknownAuthorityError{}}
+		}
+		return "bearer@" + baseURL, 3600, nil
+	}
+	registry := newPrincipalRegistry("test", fake.enroll, login)
+
+	ctx := context.Background()
+	source, err := registry.newTokenSource(ctx)
+	require.NoError(t, err)
+
+	_, err = source(dataplane.WithTarget(ctx, "https://n2:50051/pkg.Svc"))
+	var authErr *PrincipalAuthError
+	require.ErrorAs(t, err, &authErr)
+	require.Equal(t, "PIV login", authErr.Step)
+	require.Equal(t, []string{"https://n1:8080", "https://n2:8080"}, logins,
+		"a login error other than unknown_ca is not retried at the enrolling node")
 }
