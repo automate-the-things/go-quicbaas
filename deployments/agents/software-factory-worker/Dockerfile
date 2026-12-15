@@ -1257,9 +1257,9 @@ ENV SERENA_HOME=/home/agent/.serena
 # and refuses every call when that installation's typescript/lib is missing.
 # The ls_path setting above does not change that path.
 #
-# A COPY, NOT A SECOND npm INSTALL: no download, and no second resolution of
-# the dependency tree. The two packages come from serena's own server prefix,
-# installed above at their pins, and the build asserts both versions.
+# A COPY, NOT AN npm INSTALL: npm left the image with the agent CLIs above.
+# The two packages come from serena's own server prefix, at their pins, and
+# the build asserts both versions.
 #
 # THE DIRECTORY NAME IS SERENA'S, so the build asks serena's own code for it
 # rather than spelling it a second time: a serena release that renames it

@@ -696,6 +696,29 @@ func TestProbeEnv_CarriesExpectationsNotShell(t *testing.T) {
 	}
 }
 
+// TestDockerfile_RemovesNpmAfterTheLastGlobalInstall proves npm, npx and
+// corepack leave the image after the last global npm install, and that no
+// npm command runs after their removal.
+func TestDockerfile_RemovesNpmAfterTheLastGlobalInstall(t *testing.T) {
+	dockerfile := string(Dockerfile)
+	lastInstall := strings.LastIndex(dockerfile, "npm install -g")
+	removedAt := strings.Index(dockerfile, "rm -rf /usr/local/lib/node_modules/npm")
+	if lastInstall == -1 || removedAt == -1 || lastInstall >= removedAt {
+		t.Fatalf("want the npm removal after the last global install; got offsets %d, %d", lastInstall, removedAt)
+	}
+	const removeLinks = "rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack"
+	// The removal step itself names npx; what follows it must run none.
+	after := strings.NewReplacer(removeLinks, "", "for tool in npm npx corepack", "").Replace(dockerfile[removedAt:])
+	for _, use := range []string{"npm install", "npm cache", "npm pack", "npx "} {
+		if strings.Contains(after, use) {
+			t.Errorf("%q runs after npm is removed", use)
+		}
+	}
+	if !strings.Contains(dockerfile, removeLinks) {
+		t.Error("the npm, npx and corepack links are not removed")
+	}
+}
+
 // TestDockerfile_SerenaTypeScriptIsInstalledWhereSerenaPinsIt proves the image
 // carries serena's own TypeScript installation, where serena pins tsserver for
 // an untrusted project, under a SERENA_HOME that does not follow the spawn's
@@ -742,29 +765,6 @@ func TestDockerfile_SerenaTypeScriptIsInstalledWhereSerenaPinsIt(t *testing.T) {
 	}
 	if strings.Contains(dockerfile, "trusted_project_path_patterns") {
 		t.Error("the image must not mark any project trusted: serena pins tsserver only for an untrusted one")
-	}
-}
-
-// TestDockerfile_RemovesNpmAfterTheLastGlobalInstall proves npm, npx and
-// corepack leave the image after the last global npm install, and that no
-// npm command runs after their removal.
-func TestDockerfile_RemovesNpmAfterTheLastGlobalInstall(t *testing.T) {
-	dockerfile := string(Dockerfile)
-	lastInstall := strings.LastIndex(dockerfile, "npm install -g")
-	removedAt := strings.Index(dockerfile, "rm -rf /usr/local/lib/node_modules/npm")
-	if lastInstall == -1 || removedAt == -1 || lastInstall >= removedAt {
-		t.Fatalf("want the npm removal after the last global install; got offsets %d, %d", lastInstall, removedAt)
-	}
-	const removeLinks = "rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack"
-	// The removal step itself names npx; what follows it must run none.
-	after := strings.NewReplacer(removeLinks, "", "for tool in npm npx corepack", "").Replace(dockerfile[removedAt:])
-	for _, use := range []string{"npm install", "npm cache", "npm pack", "npx "} {
-		if strings.Contains(after, use) {
-			t.Errorf("%q runs after npm is removed", use)
-		}
-	}
-	if !strings.Contains(dockerfile, removeLinks) {
-		t.Error("the npm, npx and corepack links are not removed")
 	}
 }
 
