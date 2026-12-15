@@ -154,15 +154,35 @@ import (
 // PLUS 8 for the prompt store's verbs (/api/v1/prompts/{set}[/{name}...],
 // handlers_prompt.go, go-quicbaas#805) under prompts:read, prompts:history
 // and prompts:write.
+// PLUS 7 for the service plane (/api/v1/services, handlers_services.go,
+// #1687): deploy, redeploy, undeploy, start, stop, resume and restart
+// under services:deploy and services:control.
 // PLUS 5 for the fleet placement specs (/api/v1/fleet/placements[/{name}
 // [/drift]], handlers_fleet_placement.go, go-quicbaas#1681) under
 // placement:read and placement:manage.
 // PLUS 2 for the fleet placement consents (GET /api/v1/fleet/placement-consents
 // and POST .../{id}/answer) under placement:read and placement:consent.
+// PLUS 1 for the batch execute verb (POST /api/v1/batch/execute,
+// handlers.go HandleBatchExecute) under batch:execute.
+// PLUS 2 for the scheduler's remote handlers (/api/v1/scheduler/remote-runs
+// and /remote-runs/complete, handlers_scheduler_remote.go, go-quicbaas#1955)
+// under scheduler:read and scheduler:trigger.
 // PLUS 1 for the capabilities report (GET /api/v1/server/capabilities,
 // handlers_capabilities.go), authenticated with no RBAC permission.
+// PLUS 8 for the OCI distribution API (GET and HEAD /v2; GET, HEAD, POST,
+// PUT, PATCH and DELETE /v2/*, ociRegistryRouteSpecs, go-quicbaas#1684),
+// public because the registry authenticates each request itself.
+// PLUS 1 for the namespace-less vector index progress poll
+// (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
+// PLUS 3 for a user's role bindings (GET/POST .../users/{user_id}/role-bindings,
+// DELETE .../role-bindings/{role}, iam_user_role_bindings.go, go-quicbaas#1689)
+// under users:read, roles:assign and roles:unassign.
+// PLUS 2 for signed policy documents put and get
+// (PUT and GET /api/v1/policy-documents/{kind}/{name}).
+// PLUS 1 for the placement actuation list
+// (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
 // PLUS 1 for the WebSocket upgrade (GET /api/v1/ws, issue #1691) under messaging:subscribe.
-const baseRouteTableSize = 681
+const baseRouteTableSize = 706
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
@@ -284,6 +304,19 @@ func TestRoutes_PublicRoutes(t *testing.T) {
 		"POST /acme/revoke-cert":         {},
 		"POST /acme/key-change":          {},
 		"GET /acme/ca-bundle":            {},
+
+		// OCI distribution API (GroupOCIRegistry): public on the
+		// platform-token surface because the registry authenticates every
+		// request itself (mTLS identity and attestation), and answers 503
+		// UNAVAILABLE while no registry handler is composed.
+		"GET /v2":      {},
+		"HEAD /v2":     {},
+		"GET /v2/*":    {},
+		"HEAD /v2/*":   {},
+		"POST /v2/*":   {},
+		"PUT /v2/*":    {},
+		"PATCH /v2/*":  {},
+		"DELETE /v2/*": {},
 
 		// Forge webhook ingress. PUBLIC AT THE PEP LAYER BY NECESSITY: a
 		// forge holds no platform identity and can present none, so an

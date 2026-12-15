@@ -88,6 +88,39 @@ func TestRuntime_SweepLegacyContainersRemovesOnlyTheNamedOwners(t *testing.T) {
 	}
 }
 
+// wrappedSweepRuntime wraps a runtime the way VolumeRuntime does: it exposes
+// the inner runtime through Unwrap and does not itself sweep owners.
+type wrappedSweepRuntime struct{ orchestration.ContainerRuntime }
+
+func (w wrappedSweepRuntime) Unwrap() orchestration.ContainerRuntime { return w.ContainerRuntime }
+
+func TestRuntime_SweepLegacyContainersUnwrapsTheRuntime(t *testing.T) {
+	t.Parallel()
+	workDir := t.TempDir()
+	dataDir := t.TempDir()
+	orchestrator := "orchestrator:" + dataDir
+	rt := newSweepingRuntime(map[string][]string{
+		orchestrator: {"o1"},
+		workDir:      {"own"},
+	})
+	runtime := newLegacyTestRuntime(t, wrappedSweepRuntime{rt}, workDir)
+
+	sweeps := runtime.SweepLegacyContainers(context.Background(), []string{orchestrator})
+
+	if len(sweeps) != 1 {
+		t.Fatalf("got %d sweeps, want 1: %+v", len(sweeps), sweeps)
+	}
+	if !reflect.DeepEqual(sweeps[0].Removed, []string{"o1"}) {
+		t.Fatalf("sweep removed %v, want [o1]", sweeps[0].Removed)
+	}
+	if want := []string{orchestrator}; !reflect.DeepEqual(rt.asked, want) {
+		t.Fatalf("swept owners %v, want %v", rt.asked, want)
+	}
+	if _, ok := rt.owned[workDir]; !ok {
+		t.Fatal("the daemon's own containers were swept as legacy ones")
+	}
+}
+
 func TestRuntime_SweepLegacyContainersSkipsBlankAndOwnOwner(t *testing.T) {
 	t.Parallel()
 	workDir := t.TempDir()

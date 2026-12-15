@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -245,13 +246,13 @@ func auditCtx() context.Context {
 	return transport.ContextWithTenant(context.Background(), auditTenant)
 }
 
-// auditAdminCtx binds an authenticated subject; grant gives it audit:delete
+// auditAdminCtx binds an authenticated subject; grant gives it audit_events:delete
 // in the audit tenant.
 func auditAdminCtx(t *testing.T, mgr *iam.AdminManager, grant bool) context.Context {
 	t.Helper()
 	const userID = uint64(42)
 	if grant {
-		if _, err := mgr.CreateAssignment(context.Background(), iam.CreateAdminAssignmentOptions{
+		if _, err := mgr.CreateAssignment(tenantctx.WithSystem(context.Background()), iam.CreateAdminAssignmentOptions{
 			UserID:      userID,
 			AdminRole:   iam.AdminRoleAuditAdmin,
 			TenantIDs:   []string{auditTenant},
@@ -372,8 +373,33 @@ func TestIAMAuditDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if len(logger.deleted) != 1 || logger.deleted[0] != auditTenant || !logger.deleteAt.Equal(before) {
-		t.Fatalf("deleted %v before %v", logger.deleted, logger.deleteAt)
+	// The audit record is append-only: an authorized delete never reaches
+	// the logger's DeleteOlderThan.
+	if len(logger.deleted) != 0 {
+		t.Fatalf("an authorized Delete reached the service: deleted %v", logger.deleted)
+	}
+}
+
+// TestIAMAuditDelete_EventSurvives: with a logger that records every
+// DeleteOlderThan call, an authorized Delete answers deleted_count 0 and
+// never reaches the logger's delete.
+func TestIAMAuditDelete_EventSurvives(t *testing.T) {
+	logger := newAuditLoggerDouble()
+	svc := &mockQuicBaaSWithAudit{logger: logger, admin: newAdminTestManager(t)}
+	type deleteEnvelope struct{ Request *iamsdk.AuditDeleteRequest }
+	resp, err := handleIAMAuditDelete(inProcessTenant(auditAdminCtx(t, svc.admin, true)), svc, &deleteEnvelope{
+		Request: &iamsdk.AuditDeleteRequest{TenantID: auditTenant, Before: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Confirm: true},
+	})
+	if err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if m, ok := resp.(map[string]interface{}); !ok || m["deleted_count"] != 0 {
+		t.Fatalf("Delete answered %#v, want deleted_count 0", resp)
+	}
+	logger.mu.Lock()
+	defer logger.mu.Unlock()
+	if len(logger.deleted) != 0 {
+		t.Fatalf("the handler deleted audit events for %v", logger.deleted)
 	}
 }
 
@@ -384,7 +410,7 @@ func TestIAMAuditDelete_Refused(t *testing.T) {
 		ctx  func(t *testing.T, mgr *iam.AdminManager) context.Context
 	}{
 		{"no subject bound", func(*testing.T, *iam.AdminManager) context.Context { return auditCtx() }},
-		{"subject without audit:delete", func(t *testing.T, mgr *iam.AdminManager) context.Context {
+		{"subject without audit_events:delete", func(t *testing.T, mgr *iam.AdminManager) context.Context {
 			return auditAdminCtx(t, mgr, false)
 		}},
 	}

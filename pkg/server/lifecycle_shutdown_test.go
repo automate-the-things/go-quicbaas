@@ -221,7 +221,7 @@ func TestStartKMSLifecycle_DisabledSkips(t *testing.T) {
 func TestStartSecretsLifecycle_DisabledSkips(t *testing.T) {
 	t.Parallel()
 
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 	srv.config.Secrets.Enabled = false
 	require.NoError(t, srv.startSecrets())
 }
@@ -229,7 +229,7 @@ func TestStartSecretsLifecycle_DisabledSkips(t *testing.T) {
 func TestStartSecretsLifecycle_EnabledCreatesManager(t *testing.T) {
 	t.Parallel()
 
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 	srv.config.Secrets.Enabled = true
 
 	require.NoError(t, srv.startSecrets())

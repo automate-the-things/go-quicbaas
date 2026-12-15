@@ -128,7 +128,7 @@ var (
 	ErrTenantNotFound = &dberrors.QBError{
 		Code: dberrors.ErrNotFound,
 		Op:   "iam.tenant",
-		Err:  &IAMMessageError{Message: "tenant not found"},
+		Err:  &TenantAbsentError{},
 	}
 
 	// ErrTenantAlreadyExists is returned when attempting to create a duplicate tenant.
@@ -574,22 +574,6 @@ var (
 		Err:  &IAMMessageError{Message: "audit event not found"},
 	}
 
-	// ErrAuditStorageClosed is returned when operating on closed audit storage.
-	ErrAuditStorageClosed = &dberrors.QBError{
-		Code: dberrors.ErrForbidden,
-		Op:   "iam.audit",
-		Err:  &IAMMessageError{Message: "audit storage is closed"},
-	}
-
-	// ErrAuditEventExists is returned when an audit event is saved under an
-	// ID the store already holds. Overwriting it would silently erase an
-	// audit record, so the store refuses the second write.
-	ErrAuditEventExists = &dberrors.QBError{
-		Code: dberrors.ErrAlreadyExists,
-		Op:   "iam.audit",
-		Err:  &IAMMessageError{Message: "audit event ID already exists"},
-	}
-
 	// Delegated Admin errors.
 
 	// ErrAdminAssignmentNotFound is returned when an admin assignment is not found.
@@ -757,11 +741,20 @@ var (
 		Err:  &IAMMessageError{Message: "deletion was cancelled"},
 	}
 
+	// ErrDeletionNotAuthorized is returned when the deletion worker finds a
+	// request without a stored authorization record, or with one that does
+	// not match the request. Nothing is erased.
+	ErrDeletionNotAuthorized = &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   "iam.gdpr.deletion",
+		Err:  &IAMMessageError{Message: "deletion request has no stored authorization record"},
+	}
+
 	// ErrGracePeriodActive is returned when trying to process during grace period.
 	ErrGracePeriodActive = &dberrors.QBError{
 		Code: dberrors.ErrForbidden,
 		Op:   "iam.gdpr.deletion",
-		Err:  &IAMMessageError{Message: "grace period still active"},
+		Err:  &GracePeriodActiveError{},
 	}
 
 	// Invite / passwordless activation errors.

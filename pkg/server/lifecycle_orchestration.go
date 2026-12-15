@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/ollama"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
@@ -238,6 +239,7 @@ func (s *Server) startOrchestration() error {
 		SetFleetTelemetryStore(store *orchestration.FleetTelemetryStore)
 		SetAccountStore(store orchestration.AccountStore)
 		SetAccountCredentialGenerations(reader orchestration.AccountCredentialGenerationReader)
+		SetSpendAuthority(spend orchestration.SpendAuthority)
 		SetAccountCredentialLeaser(leases orchestration.AccountCredentialLeaser)
 		SetJobLifecyclePolicy(policy orchestration.JobLifecyclePolicy)
 		SetNode(node string)
@@ -288,6 +290,22 @@ func (s *Server) startOrchestration() error {
 		if projectStore == nil {
 			projectStore = orchestration.NewProjectStore(orchKV, orchStoreOpts...)
 		}
+		// Clear the name holds of renames that crashed before their swap
+		// landed and whose expiry has passed; never fails start-up.
+		if clearer, ok := projectStore.(interface {
+			ClearExpiredNameHolds(context.Context) (int, error)
+		}); ok {
+			clearCtx, cancelClear := context.WithTimeout(context.Background(), 30*time.Second)
+			cleared, clearErr := clearer.ClearExpiredNameHolds(clearCtx)
+			cancelClear()
+			if clearErr != nil {
+				// The error names how many expired holds failed out of how many
+				// were found; every failure is joined into it.
+				s.logger.Warn("Cleared " + strconv.Itoa(cleared) + " expired project name holds at startup; the rest could not be cleared and the next rename or create of each name clears it: " + clearErr.Error())
+			} else if cleared > 0 {
+				s.logger.Info("Cleared " + strconv.Itoa(cleared) + " expired project name holds left by crashed renames")
+			}
+		}
 		wirer.SetProjectAuthz(orchestration.NewProjectAuthz(projectStore))
 		s.logger.Info("Project authorization attached to orchestration service")
 
@@ -324,6 +342,21 @@ func (s *Server) startOrchestration() error {
 		}
 		wirer.SetTrustPolicy(trustPolicy)
 		s.logger.Infof("Agent trust policy: %s (integrity floor)", trustPolicy.String())
+		// Tenant overrides: each tenant's signed sandbox and trust documents
+		// tighten the two policies above; one that cannot be read or verified
+		// refuses that tenant's spawn.
+		if setter, setterOK := agentSvc.(interface {
+			SetTenantPolicyProvider(orchestration.TenantPolicyProvider)
+		}); setterOK {
+			provider, providerErr := s.tenantPolicyProvider()
+			if providerErr != nil {
+				return providerErr
+			}
+			if provider != nil {
+				setter.SetTenantPolicyProvider(provider)
+				s.logger.Info("Tenant sandbox and trust overrides read from signed policy documents")
+			}
+		}
 		// One manager over the projects root serves both halves of it: the
 		// managed project clones CreateProject provisions, and the named job
 		// workspaces a spawn on this daemon's own backend asks for
@@ -428,6 +461,16 @@ func (s *Server) startOrchestration() error {
 			return err
 		}
 		wirer.SetPromptResolver(resolver)
+
+		// Intake is decided through the policy engine: a project's signed
+		// intake document when it has one, the Go default otherwise; one still
+		// stored under the retired admission kind refuses the work.
+		if setter, ok := agentSvc.(interface {
+			SetIntakePolicy(policy orchestration.IntakePolicy)
+		}); ok {
+			evaluator := policyEvaluator{s: s}
+			setter.SetIntakePolicy(admission.Gate{Docs: evaluator, Stored: evaluator})
+		}
 
 		// The project service verifies a Project.DefaultWorkflow against the
 		// same tenant-scoped registry, so a project can never name a workflow
@@ -833,6 +876,11 @@ func (s *Server) startOrchestration() error {
 			// rediscovers the same limit for itself.
 			wirer.SetAccountStore(accountStore)
 
+			// The cap, asked again before every turn of a pooled session
+			// (go-quicbaas#782), by the same authority the spawn and the
+			// remote release ask, so a session cannot outrun its window.
+			wirer.SetSpendAuthority(spendAuthority)
+
 			// And the authority a live session's credential is checked against
 			// before every job-runner turn (go-quicbaas#997): the same token
 			// manager that materializes the credential, so a rotation — an
@@ -877,26 +925,8 @@ func (s *Server) startOrchestration() error {
 			// session's credential was delivered under.
 			wirer.SetAccountCredentialLeaser(accountLeases)
 
-			// "claude-code" is an alias for the same program and is absent from
-			// the registrations above, so naming it here is a no-op today — the
-			// lookup simply misses. It is named anyway because the SDLC module
-			// demands a pooled account for it (orchestration.WorkerSpawnAccountAuto,
-			// go-quicbaas#235), and the two lists disagreeing in THIS direction
-			// is the expensive one: a backend the module pools and the server
-			// does not fails every worker spawn closed, with no configuration
-			// an operator could change to fix it.
-			for _, name := range []string{"claude", "claude-code", "opencode"} {
-				if b, ok := backends[name]; ok {
-					if acpBackend, ok := b.(*orchestration.ACPBackend); ok {
-						acpBackend.SetAccountResolver(accountResolver)
-						// Only for the spawn that resolved an account and then
-						// failed to dispatch: no Session exists to carry the
-						// grant, so the backend withdraws it itself.
-						acpBackend.SetAccountCredentialLeaser(accountLeases)
-					}
-				}
-			}
-			s.logger.Info("Pooled provider account resolver attached to claude/opencode orchestration backends (default strategy: least_usage, balanced on live sessions then recorded usage; static available)")
+			attached := attachAccountResolver(backends, accountResolver, accountLeases)
+			s.logger.Infof("Pooled provider account resolver attached to orchestration backends %v (default strategy: least_usage, balanced on live sessions then recorded usage; static available)", attached)
 		} else {
 			s.logger.Warn("No secrets manager attached; pooled provider accounts are disabled (spawns with account_id/account_auto will fail closed)")
 		}

@@ -139,16 +139,22 @@ func (m *mockSDKClient) Search() quicbaas.SearchService                        {
 func (m *mockSDKClient) Storage() quicbaas.StorageService                      { return nil }
 func (m *mockSDKClient) Async() quicbaas.AsyncService                          { return nil }
 func (m *mockSDKClient) AI() quicbaas.AIService                                { return nil }
-func (m *mockSDKClient) DataStore() (quicbaas.QRDBKVStore, error)              { return nil, nil }
+func (m *mockSDKClient) QRDBData() (quicbaas.QRDBDataService, error)           { return nil, nil }
+
+func (m *mockSDKClient) DataStore() (quicbaas.QRDBKVStore, error) { return nil, nil }
 
 func (m *mockSDKClient) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService       { return nil }
 func (m *mockSDKClient) TenantMgmtService() quicbaas.TenantService                  { return nil }
+func (m *mockSDKClient) Compute() quicbaas.ComputeService                           { return nil }
 func (m *mockSDKClient) Barrier() (quicbaas.QRDBBarrierClient, error)               { return nil, nil }
 func (m *mockSDKClient) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error)      { return nil, nil }
 func (m *mockSDKClient) SealStore() (quicbaas.QRDBSealStoreClient, error)           { return nil, nil }
 func (m *mockSDKClient) TenantMgmt() (quicbaas.QRDBTenantClient, error)             { return nil, nil }
 func (m *mockSDKClient) CustodianGroup() (quicbaas.QRDBCustodianGroupClient, error) { return nil, nil }
 func (m *mockSDKClient) Share() (quicbaas.QRDBShareClient, error)                   { return nil, nil }
+func (m *mockSDKClient) QRDBCluster() (*quicbaas.QRDBClusterClient, error)          { return nil, nil }
+func (m *mockSDKClient) QRDBMembership() (quicbaas.QRDBMembershipClient, error)     { return nil, nil }
+func (m *mockSDKClient) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error)       { return nil, nil }
 
 func (m *mockSDKClient) Close() error {
 	if m.closeFunc != nil {
@@ -157,11 +163,12 @@ func (m *mockSDKClient) Close() error {
 	return nil
 }
 
-func (m *mockSDKClient) Project() quicbaas.ProjectClient { return nil }
-func (m *mockSDKClient) SDLC() quicbaas.SDLCClient       { return nil }
-func (m *mockSDKClient) Prompts() quicbaas.PromptsClient { return nil }
-func (m *mockSDKClient) Agents() quicbaas.AgentsClient   { return nil }
-func (m *mockSDKClient) Account() quicbaas.AccountClient { return nil }
+func (m *mockSDKClient) Project() quicbaas.ProjectClient                 { return nil }
+func (m *mockSDKClient) SDLC() quicbaas.SDLCClient                       { return nil }
+func (m *mockSDKClient) Prompts() quicbaas.PromptsClient                 { return nil }
+func (m *mockSDKClient) Agents() quicbaas.AgentsClient                   { return nil }
+func (m *mockSDKClient) PolicyDocuments() quicbaas.PolicyDocumentsClient { return nil }
+func (m *mockSDKClient) Account() quicbaas.AccountClient                 { return nil }
 
 func (m *mockSDKClient) Orchestrator() quicbaas.OrchestratorClient { return nil }
 

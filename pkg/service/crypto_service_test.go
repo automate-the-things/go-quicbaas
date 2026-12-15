@@ -20,6 +20,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	quicbaasErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 )
 
@@ -313,6 +315,7 @@ func TestCryptoService_Decrypt_Success(t *testing.T) {
 		KeyID:      "test-key-1",
 		Ciphertext: []byte("crypto:encrypted:secret data"),
 		Context:    []byte("additional context"),
+		KeyVersion: 1,
 	}
 
 	resp, err := svc.Decrypt(systemTenantCtx(), req)
@@ -385,6 +388,7 @@ func TestCryptoService_Decrypt_ManagerError(t *testing.T) {
 	req := &DecryptRequest{
 		KeyID:      "test-key-1",
 		Ciphertext: []byte("ciphertext"),
+		KeyVersion: 1,
 	}
 
 	resp, err := svc.Decrypt(systemTenantCtx(), req)
@@ -689,7 +693,8 @@ func TestCryptoService_DecryptBatch_ManagerError(t *testing.T) {
 }
 
 // aeadCryptoManager returns a crypto manager double that really seals with
-// AES-256-GCM and binds each ciphertext to its context (AAD), so a test can
+// random-nonce AES-256-GCM (cipher.NewGCMWithRandomNonce, the variant FIPS
+// 140-only mode allows) and binds each ciphertext to its context (AAD), so a test can
 // prove the service passes every item's context through. batchCalls counts
 // the shared-context batch calls the service makes.
 func aeadCryptoManager(t *testing.T) (*mockCryptoManager, *int) {
@@ -699,22 +704,17 @@ func aeadCryptoManager(t *testing.T) (*mockCryptoManager, *int) {
 	require.NoError(t, err)
 	block, err := aes.NewCipher(key)
 	require.NoError(t, err)
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	require.NoError(t, err)
 
 	seal := func(_ context.Context, _ string, plaintext, aad []byte) ([]byte, error) {
-		nonce := make([]byte, gcm.NonceSize())
-		if _, err := rand.Read(nonce); err != nil {
-			return nil, err
-		}
-		return gcm.Seal(nonce, nonce, plaintext, aad), nil
+		return gcm.Seal(nil, nil, plaintext, aad), nil
 	}
 	open := func(_ context.Context, _ string, ciphertext, aad []byte) ([]byte, error) {
-		if len(ciphertext) < gcm.NonceSize() {
+		if len(ciphertext) < gcm.Overhead() {
 			return nil, errors.New("ciphertext too short")
 		}
-		nonce, sealed := ciphertext[:gcm.NonceSize()], ciphertext[gcm.NonceSize():]
-		return gcm.Open(nil, nonce, sealed, aad)
+		return gcm.Open(nil, nil, ciphertext, aad)
 	}
 	batchCalls := 0
 	each := func(fn func(context.Context, string, []byte, []byte) ([]byte, error)) func(context.Context, string, [][]byte, []byte) ([][]byte, error) {
@@ -758,11 +758,11 @@ func TestCryptoService_EncryptBatch_SharedContextBindsEveryItem(t *testing.T) {
 	assert.Equal(t, 1, *batchCalls, "a shared context uses one batch call")
 
 	for i, result := range resp.Results {
-		plain, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: "test-key-1", Ciphertext: result.Ciphertext, Context: aad})
+		plain, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: "test-key-1", Ciphertext: result.Ciphertext, Context: aad, KeyVersion: 1})
 		require.NoError(t, err)
 		assert.Equal(t, []byte{'d', 'a', 't', 'a', byte('1' + i)}, plain.Plaintext)
 
-		_, err = svc.Decrypt(ctx, &DecryptRequest{KeyID: "test-key-1", Ciphertext: result.Ciphertext})
+		_, err = svc.Decrypt(ctx, &DecryptRequest{KeyID: "test-key-1", Ciphertext: result.Ciphertext, KeyVersion: 1})
 		assert.Error(t, err, "ciphertext bound to a context must not decrypt without it")
 	}
 }
@@ -784,7 +784,7 @@ func TestCryptoService_EncryptBatch_DifferingContextsBindEachItem(t *testing.T) 
 
 	for i, result := range resp.Results {
 		for j, c := range contexts {
-			_, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: "test-key-1", Ciphertext: result.Ciphertext, Context: c})
+			_, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: "test-key-1", Ciphertext: result.Ciphertext, Context: c, KeyVersion: 1})
 			if i == j {
 				assert.NoError(t, err, "item %d must decrypt with its own context", i)
 			} else {
@@ -922,6 +922,84 @@ func TestCryptoService_GenerateDataKey_Success(t *testing.T) {
 	assert.NotEmpty(t, resp.Plaintext)
 	assert.NotEmpty(t, resp.CiphertextBlob)
 	assert.NotZero(t, resp.Timestamp)
+}
+
+// registerMockKey records keyID at version in the mock KMS under the
+// system tenant's scoped ID, so the service can read its current version.
+func registerMockKey(t *testing.T, kmsMgr *mockKMSManager, keyID string, version uint64) {
+	t.Helper()
+	scoped, err := scopeKeyID(systemTenantCtx(), keyID)
+	require.NoError(t, err)
+	kmsMgr.keys[scoped] = &mockKeyData{
+		keyID:     scoped,
+		algorithm: "AES-256-GCM",
+		version:   version,
+		status:    "enabled",
+		createdAt: time.Now(),
+	}
+}
+
+// assertBoundToContext proves a wrapped data key opens only under the
+// context it was generated with, and returns the unwrapped key.
+func assertBoundToContext(t *testing.T, svc *cryptoService, keyID string, wrapped []byte) []byte {
+	t.Helper()
+	opened, err := svc.Decrypt(systemTenantCtx(), &DecryptRequest{KeyID: keyID, Ciphertext: wrapped, Context: []byte("tenant=a"), KeyVersion: 1})
+	require.NoError(t, err)
+	require.NotEmpty(t, opened.Plaintext)
+
+	_, err = svc.Decrypt(systemTenantCtx(), &DecryptRequest{KeyID: keyID, Ciphertext: wrapped, Context: []byte("tenant=b"), KeyVersion: 1})
+	assert.Error(t, err, "a different context must not open the wrapped key")
+
+	_, err = svc.Decrypt(systemTenantCtx(), &DecryptRequest{KeyID: keyID, Ciphertext: wrapped, KeyVersion: 1})
+	assert.Error(t, err, "no context must not open the wrapped key")
+	return opened.Plaintext
+}
+
+func TestCryptoService_GenerateDataKey_ContextBindsWrappedKey(t *testing.T) {
+	cryptoMgr, _ := aeadCryptoManager(t)
+	kmsMgr := newMockKMSManager()
+	registerMockKey(t, kmsMgr, "dek-master", 1)
+	svc := newCryptoService(cryptoMgr, kmsMgr, newMockLogger(), nil)
+	attrs := &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM}
+
+	resp, err := svc.GenerateDataKey(systemTenantCtx(), &GenerateDataKeyRequest{
+		KeyID: "dek-master", KeyAttributes: attrs, Context: []byte("tenant=a"),
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.Plaintext)
+	require.NotEmpty(t, resp.CiphertextBlob)
+
+	assert.Equal(t, resp.Plaintext, assertBoundToContext(t, svc, "dek-master", resp.CiphertextBlob))
+
+	t.Run("no context still succeeds", func(t *testing.T) {
+		plain, err := svc.GenerateDataKey(systemTenantCtx(), &GenerateDataKeyRequest{KeyID: "dek-master", KeyAttributes: attrs})
+		require.NoError(t, err)
+		assert.NotEmpty(t, plain.Plaintext)
+		assert.NotEmpty(t, plain.CiphertextBlob)
+	})
+}
+
+func TestCryptoService_GenerateWrappedDataKey_ContextBindsWrappedKey(t *testing.T) {
+	cryptoMgr, _ := aeadCryptoManager(t)
+	kmsMgr := newMockKMSManager()
+	registerMockKey(t, kmsMgr, "dek-master", 1)
+	svc := newCryptoService(cryptoMgr, kmsMgr, newMockLogger(), nil)
+	attrs := &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM}
+
+	resp, err := svc.GenerateWrappedDataKey(systemTenantCtx(), &GenerateWrappedDataKeyRequest{
+		KeyID: "dek-master", KeyAttributes: attrs, Context: []byte("tenant=a"),
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.CiphertextBlob)
+
+	dek := assertBoundToContext(t, svc, "dek-master", resp.CiphertextBlob)
+	assert.Len(t, dek, 32, "the unwrapped data key is an AES-256 key")
+
+	t.Run("no context still succeeds", func(t *testing.T) {
+		plain, err := svc.GenerateWrappedDataKey(systemTenantCtx(), &GenerateWrappedDataKeyRequest{KeyID: "dek-master", KeyAttributes: attrs})
+		require.NoError(t, err)
+		assert.NotEmpty(t, plain.CiphertextBlob)
+	})
 }
 
 func TestCryptoService_GenerateDataKey_NilRequest(t *testing.T) {
@@ -1200,6 +1278,7 @@ func TestCryptoService_Sign_ManagerError(t *testing.T) {
 func TestCryptoService_Verify_Success(t *testing.T) {
 	cryptoMgr := newMockCryptoManager()
 	kmsMgr := newMockKMSManager()
+	registerMockKey(t, kmsMgr, "test-signing-key", 1)
 	logger := newMockLogger()
 	svc := newCryptoService(cryptoMgr, kmsMgr, logger, nil)
 
@@ -1222,9 +1301,108 @@ func TestCryptoService_Verify_Success(t *testing.T) {
 	assert.NotZero(t, resp.Timestamp)
 }
 
+// Review: "TestCryptoService_Verify_KeyVersion and TestCryptoService_VerifyHMAC_KeyVersion
+// (crypto_service_test.go) use a mock manager whose "current version 3" is
+// assumed to be the verifying version, so they encode the wrong assumption."
+// Sign makes every scheme Verify checks at version 1, so version 0 and 1
+// verify with the base key and report 1.
+func TestCryptoService_Verify_KeyVersion(t *testing.T) {
+	message := []byte("message to verify")
+	signature := append([]byte("sig:"), message...)
+	setup := func(t *testing.T) (*cryptoService, *int) {
+		cryptoMgr := newMockCryptoManager()
+		calls := 0
+		cryptoMgr.verifyFn = func(_ context.Context, _ string, input, sig []byte, _ string) (bool, error) {
+			calls++
+			return string(append([]byte("sig:"), input...)) == string(sig), nil
+		}
+		kmsMgr := newMockKMSManager()
+		registerMockKey(t, kmsMgr, "test-signing-key", 3)
+		return newCryptoService(cryptoMgr, kmsMgr, newMockLogger(), nil), &calls
+	}
+	requireInvalidInput := func(t *testing.T, resp *VerifyResponse, err error, calls int) {
+		t.Helper()
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		var qbErr *quicbaasErrors.QBError
+		require.True(t, errors.As(err, &qbErr), "want QBError, got %v", err)
+		assert.Equal(t, quicbaasErrors.ErrInvalidInput, qbErr.Code)
+		assert.Zero(t, calls, "the crypto manager must not be called")
+	}
+
+	for _, version := range []uint64{0, 1} {
+		t.Run(fmt.Sprintf("version %d verifies with the base key and reports 1", version), func(t *testing.T) {
+			svc, calls := setup(t)
+			resp, err := svc.Verify(systemTenantCtx(), &VerifyRequest{KeyID: "test-signing-key", Message: message, Signature: signature, KeyVersion: version})
+			require.NoError(t, err)
+			assert.True(t, resp.Valid)
+			assert.Equal(t, uint64(1), resp.KeyVersion)
+			assert.Equal(t, 1, *calls)
+		})
+	}
+
+	t.Run("a version above the current one is refused", func(t *testing.T) {
+		svc, calls := setup(t)
+		resp, err := svc.Verify(systemTenantCtx(), &VerifyRequest{KeyID: "test-signing-key", Message: message, Signature: signature, KeyVersion: 4})
+		requireInvalidInput(t, resp, err, *calls)
+	})
+
+	t.Run("a later version without a version-aware manager is refused", func(t *testing.T) {
+		svc, calls := setup(t)
+		_, isVersionVerifier := svc.kmsManager.(interfaces.VersionVerifier)
+		require.False(t, isVersionVerifier, "the mock KMS manager must not verify by version")
+		resp, err := svc.Verify(systemTenantCtx(), &VerifyRequest{KeyID: "test-signing-key", Message: message, Signature: signature, KeyVersion: 2})
+		requireInvalidInput(t, resp, err, *calls)
+	})
+}
+
+// Review: "TestCryptoService_Verify_KeyVersion and TestCryptoService_VerifyHMAC_KeyVersion
+// (crypto_service_test.go) use a mock manager whose "current version 3" is
+// assumed to be the verifying version, so they encode the wrong assumption."
+// The HMAC key is not versioned and GenerateHMAC issues every MAC at
+// version 1, so only 0 and 1 are verified.
+func TestCryptoService_VerifyHMAC_KeyVersion(t *testing.T) {
+	message := []byte("message to authenticate")
+	mac := append([]byte("mac:"), message...)
+	setup := func(t *testing.T) (*cryptoService, *int) {
+		cryptoMgr := newMockCryptoManager()
+		calls := 0
+		cryptoMgr.verifyHMACFn = func(_ context.Context, _ string, input, got []byte, _ string) (bool, error) {
+			calls++
+			return string(append([]byte("mac:"), input...)) == string(got), nil
+		}
+		kmsMgr := newMockKMSManager()
+		registerMockKey(t, kmsMgr, "test-hmac-key", 3)
+		return newCryptoService(cryptoMgr, kmsMgr, newMockLogger(), nil), &calls
+	}
+
+	for _, version := range []uint64{0, 1} {
+		t.Run(fmt.Sprintf("version %d is verified and reports 1", version), func(t *testing.T) {
+			svc, calls := setup(t)
+			resp, err := svc.VerifyHMAC(systemTenantCtx(), &VerifyHMACRequest{KeyID: "test-hmac-key", Message: message, HMAC: mac, KeyVersion: version})
+			require.NoError(t, err)
+			assert.True(t, resp.Valid)
+			assert.Equal(t, uint64(1), resp.KeyVersion)
+			assert.Equal(t, 1, *calls)
+		})
+	}
+
+	t.Run("version 2 is refused before verifying", func(t *testing.T) {
+		svc, calls := setup(t)
+		resp, err := svc.VerifyHMAC(systemTenantCtx(), &VerifyHMACRequest{KeyID: "test-hmac-key", Message: message, HMAC: mac, KeyVersion: 2})
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		var qbErr *quicbaasErrors.QBError
+		require.True(t, errors.As(err, &qbErr), "want QBError, got %v", err)
+		assert.Equal(t, quicbaasErrors.ErrInvalidInput, qbErr.Code)
+		assert.Zero(t, *calls, "the crypto manager must not be called")
+	})
+}
+
 func TestCryptoService_Verify_InvalidSignature(t *testing.T) {
 	cryptoMgr := newMockCryptoManager()
 	kmsMgr := newMockKMSManager()
+	registerMockKey(t, kmsMgr, "test-signing-key", 1)
 	logger := newMockLogger()
 	svc := newCryptoService(cryptoMgr, kmsMgr, logger, nil)
 
@@ -1434,6 +1612,7 @@ func TestCryptoService_GenerateHMAC_ManagerError(t *testing.T) {
 func TestCryptoService_VerifyHMAC_Success(t *testing.T) {
 	cryptoMgr := newMockCryptoManager()
 	kmsMgr := newMockKMSManager()
+	registerMockKey(t, kmsMgr, "test-hmac-key", 1)
 	logger := newMockLogger()
 	svc := newCryptoService(cryptoMgr, kmsMgr, logger, nil)
 
@@ -1459,6 +1638,7 @@ func TestCryptoService_VerifyHMAC_Success(t *testing.T) {
 func TestCryptoService_VerifyHMAC_InvalidHMAC(t *testing.T) {
 	cryptoMgr := newMockCryptoManager()
 	kmsMgr := newMockKMSManager()
+	registerMockKey(t, kmsMgr, "test-hmac-key", 1)
 	logger := newMockLogger()
 	svc := newCryptoService(cryptoMgr, kmsMgr, logger, nil)
 
@@ -1882,6 +2062,7 @@ func TestCryptoService_EncryptDecrypt_RoundTrip(t *testing.T) {
 	decReq := &DecryptRequest{
 		KeyID:      "test-key-1",
 		Ciphertext: encResp.Ciphertext,
+		KeyVersion: 1,
 	}
 	decResp, err := svc.Decrypt(systemTenantCtx(), decReq)
 	require.NoError(t, err)
@@ -1892,6 +2073,7 @@ func TestCryptoService_EncryptDecrypt_RoundTrip(t *testing.T) {
 func TestCryptoService_SignVerify_RoundTrip(t *testing.T) {
 	cryptoMgr := newMockCryptoManager()
 	kmsMgr := newMockKMSManager()
+	registerMockKey(t, kmsMgr, "test-signing-key", 1)
 	logger := newMockLogger()
 	svc := newCryptoService(cryptoMgr, kmsMgr, logger, nil)
 
@@ -1921,6 +2103,7 @@ func TestCryptoService_SignVerify_RoundTrip(t *testing.T) {
 func TestCryptoService_GenerateVerifyHMAC_RoundTrip(t *testing.T) {
 	cryptoMgr := newMockCryptoManager()
 	kmsMgr := newMockKMSManager()
+	registerMockKey(t, kmsMgr, "test-hmac-key", 1)
 	logger := newMockLogger()
 	svc := newCryptoService(cryptoMgr, kmsMgr, logger, nil)
 
@@ -1968,6 +2151,7 @@ func TestCryptoService_Decrypt_SafetyTracker_LimitExceeded(t *testing.T) {
 	req := &DecryptRequest{
 		KeyID:      "limited-decrypt-key",
 		Ciphertext: append([]byte("crypto:encrypted:"), []byte("data")...),
+		KeyVersion: 1,
 	}
 	_, _ = svc.Decrypt(systemTenantCtx(), req)
 
@@ -1975,6 +2159,7 @@ func TestCryptoService_Decrypt_SafetyTracker_LimitExceeded(t *testing.T) {
 	req2 := &DecryptRequest{
 		KeyID:      "limited-decrypt-key",
 		Ciphertext: append([]byte("crypto:encrypted:"), []byte("more data exceeds")...),
+		KeyVersion: 1,
 	}
 	resp, err := svc.Decrypt(systemTenantCtx(), req2)
 	if err != nil {

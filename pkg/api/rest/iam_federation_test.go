@@ -44,10 +44,17 @@ type mockFederationManager struct {
 	beginLoginErr       error
 	handleCallbackErr   error
 	linkAccountErr      error
+	linkAccountToken    string
+	linkAccountCode     string
 	unlinkAccountErr    error
 	getUserLinksErr     error
-	beginLoginRedirect  *iam.LoginRedirect
-	callbackResult      *iam.FederationResult
+	// userLinks is what GetUserLinks answers.
+	userLinks          []*iam.FederatedIdentity
+	beginLoginRedirect *iam.LoginRedirect
+	callbackResult     *iam.FederationResult
+	// linkedProviders names the provider IDs that have linked accounts.
+	linkedProviders map[string]bool
+	hasLinksErr     error
 }
 
 func newMockFederationManager() *mockFederationManager {
@@ -183,10 +190,17 @@ func (m *mockFederationManager) HandleCallback(ctx context.Context, stateToken, 
 }
 
 func (m *mockFederationManager) LinkAccount(ctx context.Context, userID uint64, tenantID, providerID, externalToken string) error {
+	m.linkAccountToken = externalToken
 	if m.linkAccountErr != nil {
 		return m.linkAccountErr
 	}
 	return nil
+}
+
+// LinkAccountWithCode records the auth code it is asked to exchange and link.
+func (m *mockFederationManager) LinkAccountWithCode(ctx context.Context, userID uint64, tenantID, providerID, authCode string) error {
+	m.linkAccountCode = authCode
+	return m.linkAccountErr
 }
 
 func (m *mockFederationManager) UnlinkAccount(ctx context.Context, userID uint64, tenantID, providerID string) error {
@@ -196,9 +210,20 @@ func (m *mockFederationManager) UnlinkAccount(ctx context.Context, userID uint64
 	return nil
 }
 
+// HasProviderLinks reports the provider IDs in linkedProviders as linked.
+func (m *mockFederationManager) HasProviderLinks(_ context.Context, _, providerID string) (bool, error) {
+	if m.hasLinksErr != nil {
+		return false, m.hasLinksErr
+	}
+	return m.linkedProviders[providerID], nil
+}
+
 func (m *mockFederationManager) GetUserLinks(ctx context.Context, userID uint64, tenantID string) ([]*iam.FederatedIdentity, error) {
 	if m.getUserLinksErr != nil {
 		return nil, m.getUserLinksErr
+	}
+	if m.userLinks != nil {
+		return m.userLinks, nil
 	}
 	return []*iam.FederatedIdentity{}, nil
 }
@@ -1232,6 +1257,7 @@ func TestUnlinkAccount_Success(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -1287,6 +1313,7 @@ func TestUnlinkAccount_MissingProviderID(t *testing.T) {
 	rctx.URLParams.Add("tenant_id", "tenant123")
 	rctx.URLParams.Add("user_id", "10123")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -1797,6 +1824,7 @@ func TestUnlinkAccount_ServiceError(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -2467,6 +2495,7 @@ func TestUnlinkAccount_FederationManagerError(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)
@@ -2662,6 +2691,7 @@ func TestUnlinkAccount_FederationManagerNotAvailable(t *testing.T) {
 	rctx.URLParams.Add("user_id", "10123")
 	rctx.URLParams.Add("provider_id", "prov_google")
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUnlinkTenantAdmin(handler, req)
 
 	rec := httptest.NewRecorder()
 	handler.UnlinkAccount(rec, req)

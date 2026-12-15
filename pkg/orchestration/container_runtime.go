@@ -284,7 +284,8 @@ func (r *ExecContainerRuntime) RunInteractive(ctx context.Context, spec *Contain
 		if closeErr != nil {
 			r.logger.Debugf("container interactive: failed to close stdin pipe: %v", closeErr)
 		}
-		return nil, err
+		// The container was started: name it so the caller can remove it.
+		return nil, &ContainerLaunchedError{ContainerID: containerName, Cause: err}
 	}
 
 	return &InteractiveProcess{
@@ -613,6 +614,12 @@ func (r *ExecContainerRuntime) appendCommonRunArgs(args []string, spec *Containe
 	if spec.MemoryBytes > 0 {
 		args = append(args, "--memory", strconv.FormatInt(spec.MemoryBytes, 10))
 	}
+	if spec.MilliCPU > 0 {
+		args = append(args, "--cpus", strconv.FormatFloat(float64(spec.MilliCPU)/1000, 'f', 3, 64))
+	}
+	if spec.ReadOnlyRootfs {
+		args = append(args, "--read-only")
+	}
 
 	args = append(args, spec.PrivilegeRunArgs()...)
 
@@ -701,6 +708,9 @@ func (s *ContainerSpec) PrivilegeRunArgs() []string {
 	}
 	for _, u := range sortedUlimits(s.Ulimits) {
 		args = append(args, "--ulimit", u.RunArg())
+	}
+	for _, d := range s.Devices {
+		args = append(args, "--device", d.RunArg())
 	}
 	return args
 }

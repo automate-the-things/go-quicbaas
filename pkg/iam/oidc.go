@@ -17,12 +17,14 @@ import (
 	"context"
 	"crypto"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/dpop"
@@ -650,8 +652,8 @@ func (p *OIDCProvider) Introspect(ctx context.Context, req *IntrospectRequest) (
 //     A resolved user is live only when its LIFECYCLE is `active`, which is the
 //     only state qrdb permits authentication in. Pending, suspended, locked,
 //     disabled and deleting all deny, and a state this build does not recognise
-//     denies too. Any store error other than not-found returns (false, err),
-//     fail-closed.
+//     denies too. Any store error other than a user or tenant not-found
+//     returns (false, err), fail-closed.
 //
 // This is the fail-closed rule applied to identity: service-principal status is
 // never INFERRED from a lookup coming up empty. Inferring it was a live
@@ -666,6 +668,12 @@ func (p *OIDCProvider) TokenLiveness(ctx context.Context, tenantID, subject stri
 
 	revoked, err := p.tokenService.storage.IsTokenRevoked(ctx, jti)
 	if err != nil {
+		// A deleted tenant ends its tokens. The tenant and its accounts
+		// are gone, so the token is inactive, not a store failure.
+		var deleted *qrdbsdk.TenantDeletedError
+		if IsTenantNotFound(err) || errors.As(err, &deleted) {
+			return false, nil
+		}
 		return false, err
 	}
 	if revoked {
@@ -691,6 +699,11 @@ func (p *OIDCProvider) principalLive(ctx context.Context, tenantID, subject stri
 			// deleted account rather than as the store failure it is
 			// (go-quicbaas#434). Both answers deny; only one is true.
 			if IsUserNotFound(err) {
+				return false, nil
+			}
+			// A deleted tenant ends its tokens. The tenant and its accounts
+			// are gone, so the token is inactive, not a store failure.
+			if IsTenantNotFound(err) {
 				return false, nil
 			}
 			return false, err
@@ -1491,7 +1504,7 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 		SessionID:    session.ID,
 		TenantID:     user.TenantID,
 		UserID:       user.ID,
-		Roles:        user.Roles,
+		Roles:        EffectiveRoleIDs(user),
 		Groups:       groups,
 		Email:        user.Email,
 		Name:         user.Name,
@@ -1531,7 +1544,7 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 		// the identifier this rotation had to mint. See grantSession.
 		SessionID: sessionEstablishedID(session, accessClaims.SessionID),
 		UserID:    user.ID,
-		Roles:     user.Roles,
+		Roles:     EffectiveRoleIDs(user),
 		Groups:    groups,
 		Audience:  audience,
 		Email:     user.Email,
@@ -1577,7 +1590,7 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 			EmailVerified: true,
 			Name:          user.Name,
 			TenantID:      user.TenantID,
-			Roles:         user.Roles,
+			Roles:         EffectiveRoleIDs(user),
 			Groups:        groups,
 			// MFAVerified is deliberately not set. It asserts that MFA was
 			// verified in THIS session, and this authorization-code exchange

@@ -159,6 +159,9 @@ type LinkAccountOptions struct {
 	ProviderID  string `json:"provider_id"`
 	ExternalID  string `json:"external_id"`
 	AccessToken string `json:"access_token,omitempty"`
+	// AuthCode is the authorization code of the provider's OAuth callback.
+	// The server exchanges it for an access token before fetching claims.
+	AuthCode string `json:"auth_code,omitempty"`
 }
 
 // AccountLink represents a link between a user and an external identity.
@@ -466,38 +469,78 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Apply updates to existing provider
+	// Keep the stored provider as the baseline the further-grant decision and
+	// the identity-source check below compare against, and apply the update to
+	// a copy: the manager may return the provider it holds, and a refused
+	// update must leave that untouched.
+	before := *existing
+	if existing.ClaimMappings != nil {
+		mappings := *existing.ClaimMappings
+		before.ClaimMappings = &mappings
+	}
+	updated := before
+	if before.ClaimMappings != nil {
+		mappings := *before.ClaimMappings
+		updated.ClaimMappings = &mappings
+	}
+	existing = &before
+
 	if req.Name != nil {
-		existing.Name = *req.Name
+		updated.Name = *req.Name
 	}
 	if req.Enabled != nil {
-		existing.Enabled = *req.Enabled
+		updated.Enabled = *req.Enabled
 	}
 	if req.ClientID != nil {
-		existing.ClientID = *req.ClientID
+		updated.ClientID = *req.ClientID
 	}
 	if req.ClientSecret != nil {
-		existing.ClientSecret = *req.ClientSecret
+		updated.ClientSecret = *req.ClientSecret
 	}
 	if req.Issuer != nil {
-		existing.IssuerURL = *req.Issuer
+		updated.IssuerURL = *req.Issuer
 	}
 	if req.AuthURL != nil {
-		existing.AuthURL = *req.AuthURL
+		updated.AuthURL = *req.AuthURL
 	}
 	if req.TokenURL != nil {
-		existing.TokenURL = *req.TokenURL
+		updated.TokenURL = *req.TokenURL
 	}
 	if req.UserInfoURL != nil {
-		existing.UserInfoURL = *req.UserInfoURL
+		updated.UserInfoURL = *req.UserInfoURL
 	}
 	if req.Scopes != nil {
-		existing.Scopes = *req.Scopes
+		updated.Scopes = *req.Scopes
 	}
-	existing.Updated = time.Now()
+	// updated keeps the Created and Updated read above: the manager refuses
+	// an update that does not carry the version it reads, and stamps
+	// Updated itself.
+
+	// An update that rebinds a provider which grants roles or already has
+	// linked accounts also takes roles:assign. The decision fails closed: an
+	// error refuses the update.
+	needsRoleAssign, err := iam.ProviderUpdateNeedsRoleAssign(ctx, mgr, existing, &updated)
+	if err != nil {
+		RespondError(w, r, http.StatusForbidden, &ForbiddenError{
+			Reason: "the grant this provider update takes could not be decided",
+		})
+		return
+	}
+	if needsRoleAssign && !h.server.authorizePermissionInTenant(w, r, tenantID, "roles", "assign") {
+		return
+	}
+
+	// On a link-enabled provider the identity source decides which accounts
+	// can be linked. Changing it needs the federation linking permission,
+	// which REST does not carry, so REST always refuses it.
+	if before.AllowLinking && iam.IdentitySourceChanged(&before, &updated) {
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "changing the identity source of a link-enabled provider requires the federation linking permission, which REST does not carry"))
+		return
+	}
 
 	// Update provider
-	if err := mgr.UpdateProvider(ctx, existing); err != nil {
+	if err := mgr.UpdateProvider(ctx, &updated); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
@@ -508,11 +551,11 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 		iam.AuditCategoryAdministration,
 		"update_provider",
 		iam.AuditOutcomeSuccess,
-		&iam.AuditResource{Type: "federation_provider", ID: existing.ID, Name: existing.Name},
+		&iam.AuditResource{Type: "federation_provider", ID: updated.ID, Name: updated.Name},
 		map[string]interface{}{"provider_id": providerID},
 	)
 
-	RespondJSON(w, r, http.StatusOK, existing.Redacted())
+	RespondJSON(w, r, http.StatusOK, updated.Redacted())
 }
 
 // DeleteProvider handles DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id} - Delete a provider.
@@ -542,9 +585,12 @@ func (h *IAMHandler) DeleteProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Delete provider
+	// Deleting a provider that has linked accounts removes those links, so it
+	// also takes roles:assign. The manager decides that with the decider bound
+	// here, and refuses the delete when it cannot.
+	ctx = iam.WithCallerGrantDecider(ctx, h.server.tenantGrantDecider(tenantID))
 	if err := mgr.DeleteProvider(ctx, tenantID, providerID); err != nil {
-		h.server.handleServiceError(w, r, err)
+		h.server.respondGrantDecisionError(w, r, err)
 		return
 	}
 
@@ -749,7 +795,8 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "provider_id is required"))
 		return
 	}
-	if req.ExternalID == "" {
+	// The manager derives the external ID from the token's claims, so a request carrying the token needs no external_id.
+	if req.ExternalID == "" && req.AccessToken == "" && req.AuthCode == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "external_id is required"))
 		return
@@ -762,10 +809,31 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Link account - iam.FederationManager.LinkAccount takes (ctx, userID, tenantID, providerID, externalToken)
-	if err := mgr.LinkAccount(ctx, userID, tenantID, req.ProviderID, req.AccessToken); err != nil {
+	// An access token links directly; a callback code is exchanged for one by
+	// the manager first, since the provider's userinfo endpoint takes only
+	// the issued token.
+	if req.AccessToken == "" && req.AuthCode != "" {
+		codeLinker, ok := mgr.(iam.FederationCodeLinker)
+		if !ok {
+			RespondIAMError(w, r, http.StatusNotImplemented,
+				NewIAMAPIError(ErrNotImplemented, "linking with an auth code is not supported by this server"))
+			return
+		}
+		if err := codeLinker.LinkAccountWithCode(ctx, userID, tenantID, req.ProviderID, req.AuthCode); err != nil {
+			h.server.handleServiceError(w, r, err)
+			return
+		}
+	} else if err := mgr.LinkAccount(ctx, userID, tenantID, req.ProviderID, req.AccessToken); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
+	}
+
+	// The manager derives the external ID from the provider's claims and
+	// persists it, so the answer and the audit event name that identity, not
+	// the request's external_id (empty for a token-only link).
+	link := linkedAccount(ctx, mgr, userID, tenantID, req.ProviderID)
+	if link.ExternalID == "" {
+		link.ExternalID = req.ExternalID
 	}
 
 	// Log audit event
@@ -777,20 +845,45 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 		&iam.AuditResource{Type: "user", ID: strconv.FormatUint(userID, 10)},
 		map[string]interface{}{
 			"provider_id": req.ProviderID,
-			"external_id": req.ExternalID,
+			"external_id": link.ExternalID,
 		},
 	)
 
-	// Build response
-	link := &AccountLink{
-		UserID:     userID,
-		ProviderID: req.ProviderID,
-		ExternalID: req.ExternalID,
-		CreatedAt:  time.Now(),
-		UpdatedAt:  time.Now(),
-	}
-
 	RespondJSON(w, r, http.StatusCreated, link)
+}
+
+// linkedAccount answers the link the manager persisted for userID and
+// providerID. When the lookup fails or finds no link, it answers the request's
+// identifiers with the current time: the link itself has been created.
+func linkedAccount(ctx context.Context, mgr iam.FederationManager, userID uint64, tenantID, providerID string) *AccountLink {
+	now := time.Now()
+	link := &AccountLink{UserID: userID, ProviderID: providerID, CreatedAt: now, UpdatedAt: now}
+	identities, err := mgr.GetUserLinks(ctx, userID, tenantID)
+	if err != nil {
+		return link
+	}
+	var found *iam.FederatedIdentity
+	for _, identity := range identities {
+		if identity == nil || identity.ProviderID != providerID {
+			continue
+		}
+		if found == nil || identity.Created.After(found.Created) {
+			found = identity
+		}
+	}
+	if found == nil {
+		return link
+	}
+	link.ID = found.ID
+	link.ExternalID = found.ExternalID
+	link.Email = found.ExternalEmail
+	if !found.Created.IsZero() {
+		link.CreatedAt = found.Created
+	}
+	if !found.Updated.IsZero() {
+		link.UpdatedAt = found.Updated
+	}
+	return link
 }
 
 // UnlinkAccount handles DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id} - Unlink an account.
@@ -808,6 +901,13 @@ func (h *IAMHandler) UnlinkAccount(w http.ResponseWriter, r *http.Request) {
 
 	userID, ok := requireUserIDParam(w, r)
 	if !ok {
+		return
+	}
+	// Removing a federated sign-in is a credential change: the route grant
+	// (users:update) admits the verified account owner, and another user's
+	// link takes main's tenant-admin delete grant (tenants:delete), so a
+	// user-profile editor (users:update) is still refused.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "delete") {
 		return
 	}
 

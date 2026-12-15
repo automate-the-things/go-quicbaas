@@ -1,12 +1,13 @@
 # QuicBaaS production image: multi-stage build of a static binary.
 
 # Build arguments
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG DATE=unknown
 # gms_pure_go is required: the builder is CGO_ENABLED=0 and go-mysql-server's regex needs cgo otherwise.
-ARG BUILD_TAGS=gms_pure_go
+# The rest is the server's feature set: without rest the daemon serves no REST routes, health probes included.
+ARG BUILD_TAGS="local quic raft rest rag timeseries qrdb_ts vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
 
 # Stage 1: Build stage
 FROM golang:${GO_VERSION}-alpine AS builder
@@ -49,11 +50,14 @@ RUN CGO_ENABLED=0 GOOS=linux go build -mod=mod -tags "${BUILD_TAGS}" -buildvcs=f
 RUN file quicbaasd && file quicbaas
 
 # Stage 2: minimal runtime.
-FROM alpine:3.24.1
+FROM alpine:3.25.0
 
-# Runtime dependencies, patched.
+# Runtime dependencies, patched; the daemon runs worker and train containers through the docker CLI and needs git.
+# The build runs both, so an image without them fails here, not at the first SDLC job.
 RUN apk upgrade --no-cache && \
-    apk --no-cache add ca-certificates tzdata
+    apk --no-cache add ca-certificates tzdata docker-cli git && \
+    docker --version && \
+    git --version
 
 # Create non-root user
 RUN addgroup -g 1000 quicbaas && \

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	ggrpc "google.golang.org/grpc"
 
+	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -109,10 +110,11 @@ var unixOnlyServices = map[string]string{
 	"quicbaas.tenant.v1.TenantBarrier": "qrdb proxy plane",
 	// VectorDB and VectorAdmin are mounted: go-qrdb registers no
 	// quicbaas.vector.v1 name.
-	// KeyManagement, DEKManagement and Crypto are mounted: the pinned
-	// go-xkms serves no DEK surface and no quicbaas.kms.v1 name.
-	// AttestationService is mounted: the pinned go-xkms serves no Verifier
-	// RPCs. CertificateService, TrustService and PIVService are mounted for
+	// KeyManagement and Crypto are mounted: the pinned go-xkms serves no
+	// quicbaas.kms.v1 name, and Crypto is mounted for every gRPC peer.
+	// DEKManagement is retired and not mounted. AttestationService is
+	// mounted: the pinned go-xkms serves no Verifier RPCs.
+	// CertificateService, TrustService and PIVService are mounted for
 	// Unix-socket peers only (pkg/apimodule
 	// TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly).
 }
@@ -152,6 +154,11 @@ func TestNodeGRPC_MountsEveryUnixSocketService(t *testing.T) {
 	node := ggrpc.NewServer()
 	module.RegisterGRPC(node)
 	qrdbsdk.RegisterGRPCService(node, nil, nil, srv.buildQRDBRegisterOptions()...)
+	// The real node passes qrdbsdk.WithAuditLogger(s.qrdbAuditSink)
+	// (qrdb_node.go), and go-qrdb's gRPC server registers qrdb.v1.AuditService
+	// natively whenever its audit logger is set. The stand-in node above does
+	// not run go-qrdb's server, so model that native registration here.
+	qrdbgrpc.RegisterAuditService(node, newQRDBAuditSinkProxy(srv))
 	mounted := node.GetServiceInfo()
 
 	var missing, excluded []string

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	xkmstypes "github.com/jeremyhahn/go-xkms/pkg/types"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
@@ -47,7 +48,7 @@ type EncryptionConfig struct {
 
 	// KeyStorage is an optional external storage backend for encryption keys.
 	// When set, this overrides the default in-memory storage for the local provider.
-	// Accepts any go-objstore common.Storage implementation (S3, GCS, Azure, local, etc.)
+	// Accepts an xkms StorageBackend, such as NewObjStoreAdapter over an objectstore.Store.
 	KeyStorage interface{} `json:"-"` // Not serialized
 
 	// Vault configuration
@@ -215,10 +216,16 @@ func (em *EncryptionManager) Decrypt(ciphertext []byte) ([]byte, error) {
 
 	// Build EncryptedData for go-xkms
 	encryptedData := &xkmssdk.EncryptedData{
-		Ciphertext: data,
-		Nonce:      nonce,
-		Tag:        tag,
-		Algorithm:  key.Algorithm,
+		// The stored [version][nonce:12][ct][tag:16] layout is identical for
+		// both nonce modes: a random-nonce AES-GCM Open over nonce||ct||tag
+		// equals an explicit-nonce Open with the same nonce and tag. So the
+		// random-nonce Open (FIPS 140-approved) also opens ciphertexts
+		// written before this change, and FIPS 140-only mode can decrypt.
+		GCMNonceMode: xkmstypes.GCMNonceModeRandom,
+		Ciphertext:   data,
+		Nonce:        nonce,
+		Tag:          tag,
+		Algorithm:    key.Algorithm,
 	}
 
 	// Decrypt using go-xkms
@@ -328,7 +335,8 @@ func (kr *Keyring) initializeXKMS() error {
 
 		if kr.config.KeyStorage != nil {
 			// Use external storage backend wrapped via ObjStoreAdapter
-			// The KeyStorage field accepts common.Storage from go-objstore
+			// The KeyStorage field holds an xkms StorageBackend, e.g. an
+			// ObjStoreAdapter over an objectstore.Store
 			var ok bool
 			keyStorage, ok = kr.config.KeyStorage.(xkmssdk.StorageBackend)
 			if !ok {

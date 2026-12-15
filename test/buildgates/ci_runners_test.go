@@ -15,11 +15,13 @@ package buildgates
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,11 +46,15 @@ const (
 	// overflowRunnerGate is ci-template v1.48's runs-on for CI Gate: the
 	// preflight `runner` output on github.com, and ci-gate elsewhere.
 	overflowRunnerGate = `${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}`
-	// preflightRunner is preflight's runs-on (ci-template v1.66): the v1.63
+	// preflightRunner is preflight's runs-on (ci-template v1.76 (b)):
+	// ubuntu-latest on every event. The v1.65/v1.66 CI_RUNNER_POOL=balanced
+	// placement and the CI_PREFLIGHT_RUNS_ON fallback are withdrawn.
+	preflightRunner = hostedRunner
+	// preflightRunnerV166 is the v1.66 expression v1.76 withdrew: the v1.63
 	// expression with the main-only label's value no longer read
-	// (preflightV166Body) when CI_RUNNER_POOL is `balanced`, and the
-	// GitHub-hosted default on every event otherwise, as in v1.64.
-	preflightRunner = "${{ vars.CI_RUNNER_POOL == 'balanced' && (" + preflightV166Body + ") || 'ubuntu-latest' }}"
+	// (preflightV166Body) under CI_RUNNER_POOL=balanced. The mutation tests
+	// put it back to show it is caught.
+	preflightRunnerV166 = "${{ vars.CI_RUNNER_POOL == 'balanced' && (" + preflightV166Body + ") || 'ubuntu-latest' }}"
 	// preflightRunnerV163 is the v1.63 expression: the main-only label for a
 	// push to main with both main labels set, else CI_PREFLIGHT_RUNS_ON or
 	// bigdisk for a push to main and a same-repository pull_request, else
@@ -87,6 +93,11 @@ func runnerJobs(body []byte) ([]ciJob, string) {
 	}
 	var out []ciJob
 	for i := 0; i+1 < len(jobs.Content); i += 2 {
+		// A reusable-workflow call (ci-template v1.81's failure-issue job)
+		// takes no runner of its own: the called workflow's jobs pick theirs.
+		if mapValue(jobs.Content[i+1], "uses") != nil {
+			continue
+		}
 		out = append(out, ciJob{jobs.Content[i].Value, mapValue(jobs.Content[i+1], "runs-on")})
 	}
 	return out, ""
@@ -113,6 +124,77 @@ func waiverProblem(comment string) string {
 	return ""
 }
 
+// reviewOnlyLabels are the review runners' labels. Only code-review.yml's
+// review jobs run on them; no other job may take one, waiver or not.
+var reviewOnlyLabels = []string{"codex", "qwen"}
+
+// isReviewOnlyLabel reports whether l is a review runner's label; runner
+// labels match without regard to case.
+func isReviewOnlyLabel(l string) bool {
+	return slices.ContainsFunc(reviewOnlyLabels, func(r string) bool { return strings.EqualFold(r, l) })
+}
+
+// exprLiteral is a single- or double-quoted word inside a runs-on
+// expression, which catches a label given as a string literal or inside a
+// fromJSON array.
+var exprLiteral = regexp.MustCompile(`["']([A-Za-z0-9_.-]+)["']`)
+
+// runsOnLabels returns the labels a runs-on node names: the scalar's value
+// (for an expression, every quoted word in it, any of which the expression
+// can pick), each scalar in a sequence (an expression entry read as a
+// scalar runs-on is), or the labels value (scalar or sequence) of a mapping.
+func runsOnLabels(n *yaml.Node) []string {
+	if n == nil {
+		return nil
+	}
+	switch n.Kind {
+	case yaml.ScalarNode:
+		if strings.Contains(n.Value, "${{") {
+			var out []string
+			for _, m := range exprLiteral.FindAllStringSubmatch(n.Value, -1) {
+				out = append(out, m[1])
+			}
+			return out
+		}
+		return []string{n.Value}
+	case yaml.SequenceNode:
+		var out []string
+		for _, c := range n.Content {
+			if c.Kind == yaml.ScalarNode {
+				out = append(out, runsOnLabels(c)...)
+			}
+		}
+		return out
+	case yaml.MappingNode:
+		if l := mapValue(n, "labels"); l != nil && l.Kind != yaml.MappingNode {
+			return runsOnLabels(l)
+		}
+	}
+	return nil
+}
+
+// reviewLabelProblems reports every job of a workflow that runs on a
+// review-only label.
+func reviewLabelProblems(body []byte) []string {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(body, &doc); err != nil || len(doc.Content) == 0 {
+		return []string{"the workflow does not parse: " + errString(err)}
+	}
+	jobs := mapValue(doc.Content[0], "jobs")
+	if jobs == nil {
+		return nil
+	}
+	var problems []string
+	for i := 0; i+1 < len(jobs.Content); i += 2 {
+		for _, l := range runsOnLabels(mapValue(jobs.Content[i+1], "runs-on")) {
+			if isReviewOnlyLabel(l) {
+				problems = append(problems, "job "+jobs.Content[i].Value+" runs on the review-only label "+strconv.Quote(l))
+			}
+		}
+	}
+	return problems
+}
+
 // runnerProblems lists every ci.yml job whose runs-on breaks the runner
 // rule, given the workflow's text: a job runs on hostedRunner, on one of
 // ci-template v1.48's two runs-on expressions exactly (overflowRunnerDocker,
@@ -127,6 +209,11 @@ func runnerProblems(body []byte) []string {
 	var problems []string
 	for _, j := range jobs {
 		where := "job " + j.name
+		for _, l := range runsOnLabels(j.runsOn) {
+			if isReviewOnlyLabel(l) {
+				problems = append(problems, where+" runs on the review-only label "+strconv.Quote(l)+", which only code-review.yml may use")
+			}
+		}
 		switch {
 		case j.runsOn == nil:
 			problems = append(problems, where+" has no runs-on")
@@ -136,10 +223,9 @@ func runnerProblems(body []byte) []string {
 				problems = append(problems, where+" "+p)
 			}
 		case j.name == "preflight":
-			// v1.66: preflight takes the v1.63 expression, main label unread, under
-			// CI_RUNNER_POOL=balanced and the hosted default otherwise.
+			// v1.76: preflight runs on ubuntu-latest on every event.
 			if j.runsOn.Value != preflightRunner {
-				problems = append(problems, where+" runs on "+strconv.Quote(j.runsOn.Value)+"; preflight runs on the ci-template v1.66 expression (the v1.63 one with the main label unread under CI_RUNNER_POOL=balanced, else ubuntu-latest)")
+				problems = append(problems, where+" runs on "+strconv.Quote(j.runsOn.Value)+"; preflight runs on ubuntu-latest on every event (ci-template v1.76)")
 			}
 		case isOverflowRunner(j.runsOn.Value):
 		case strings.Contains(j.runsOn.Value, "${{"):
@@ -240,13 +326,13 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		{"preflight's v1.63 runs-on on another job", coverage(preflightRunnerV163), "job coverage runs on an expression"},
 		{"preflight's v1.63 runs-on put back", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", preflightRunnerV163)
-		}, "; preflight runs on the ci-template v1.66 expression"},
-		{"preflight's v1.64 ubuntu-latest put back", func(b string) string {
-			return replaceJobRunner(t, b, "preflight", "ubuntu-latest")
-		}, "job preflight runs on \"ubuntu-latest\"; preflight runs on the ci-template v1.66 expression"},
+		}, "; preflight runs on ubuntu-latest on every event"},
+		{"preflight's v1.66 runs-on put back", func(b string) string {
+			return replaceJobRunner(t, b, "preflight", preflightRunnerV166)
+		}, "; preflight runs on ubuntu-latest on every event (ci-template v1.76)"},
 		{"preflight on a waived self-hosted label", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", "bigdisk  "+selfHostedWaiver+"oversize: measured 40 GB of disk")
-		}, "job preflight runs on \"bigdisk\"; preflight runs on the ci-template v1.66 expression"},
+		}, "job preflight runs on \"bigdisk\"; preflight runs on ubuntu-latest on every event"},
 		{"a bare waiver", coverage("bigdisk  " + selfHostedWaiver + "needs a big disk"), "names no category"},
 		{"a credential waiver", coverage("bigdisk  " + selfHostedWaiver + "credential: the token is here"), "credential: waiver"},
 		{"a waiver with an empty reason", coverage("bigdisk  " + selfHostedWaiver + "hardware: "), "hardware: waiver with an empty reason"},
@@ -254,6 +340,12 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		{"a waiver with neither category nor reason", coverage("bigdisk  " + selfHostedWaiver), "names no category"},
 		{"a hardware waiver is allowed", coverage("gpu  " + selfHostedWaiver + "hardware: needs the GPU host"), ""},
 		{"an oversize waiver is allowed", coverage("bigdisk  " + selfHostedWaiver + "oversize: measured 40 GB of disk"), ""},
+		{"the codex review label with a waiver", coverage("codex  " + selfHostedWaiver + "hardware: x"), "review-only"},
+		{"the qwen review label with a waiver", coverage("qwen  " + selfHostedWaiver + "hardware: x"), "review-only"},
+		{"the codex review label in a list", coverage("[self-hosted, codex]"), "review-only"},
+		{"the codex review label in an expression inside a list", coverage(`[self-hosted, "${{ 'codex' }}"]`), "review-only"},
+		{"the qwen review label in an expression inside a labels mapping list", coverage(`{labels: [self-hosted, "${{ 'qwen' }}"]}`), "review-only"},
+		{"the codex review label in an expression", coverage("${{ github.server_url == 'https://github.com' && 'codex' || 'ubuntu-latest' }}"), "review-only"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			mutated := c.mutate(body)
@@ -261,6 +353,70 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 				t.Fatal("the mutation changed nothing")
 			}
 			p := runnerProblems([]byte(mutated))
+			if c.want == "" {
+				if len(p) != 0 {
+					t.Fatalf("want no problem, got %v", p)
+				}
+				return
+			}
+			if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, c.want) }) {
+				t.Fatalf("want a problem containing %q, got %v", c.want, p)
+			}
+		})
+	}
+}
+
+// TestReviewRunnerLabelsStayInCodeReview holds the review runners' labels to
+// code-review.yml: no other workflow names codex or qwen in a runs-on.
+func TestReviewRunnerLabelsStayInCodeReview(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(repoRoot, ".github", "workflows", "*.y*ml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatal("no workflow files found")
+	}
+	for _, f := range files {
+		body, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Base(f) == "code-review.yml" {
+			// The review jobs run here: the gate must still see their labels.
+			p := reviewLabelProblems(body)
+			for _, l := range reviewOnlyLabels {
+				if !slices.ContainsFunc(p, func(s string) bool { return strings.HasSuffix(s, "label "+strconv.Quote(l)) }) {
+					t.Errorf("code-review.yml: the gate does not see the review label %q in any runs-on, got %v", l, p)
+				}
+			}
+			continue
+		}
+		if p := reviewLabelProblems(body); len(p) != 0 {
+			t.Errorf("%s: %v", filepath.Base(f), p)
+		}
+	}
+}
+
+func TestReviewLabelProblems_Mutations(t *testing.T) {
+	for _, c := range []struct {
+		name, runsOn, want string // want is "" when the runs-on is allowed
+	}{
+		{"a scalar review label", "codex", "job j runs on the review-only label \"codex\""},
+		{"a review label in a list", "[self-hosted, qwen]", "job j runs on the review-only label \"qwen\""},
+		{"a review label in a labels mapping", "{labels: [codex]}", "job j runs on the review-only label \"codex\""},
+		{"a hosted runner", "ubuntu-latest", ""},
+		{"a review label in an expression", "${{ github.server_url == 'https://github.com' && 'codex' || 'ubuntu-latest' }}", "job j runs on the review-only label \"codex\""},
+		{"a review label in a fromJSON array", "${{ fromJSON('[\"self-hosted\",\"qwen\"]') }}", "job j runs on the review-only label \"qwen\""},
+		{"a review label in an expression inside a list", `[self-hosted, "${{ 'codex' }}"]`, "job j runs on the review-only label \"codex\""},
+		{"a review label in an expression inside a labels mapping list", `{labels: [self-hosted, "${{ 'qwen' }}"]}`, "job j runs on the review-only label \"qwen\""},
+		{"a review label in a fromJSON expression inside a list", `[self-hosted, "${{ fromJSON('[\"linux\",\"codex\"]') }}"]`, "job j runs on the review-only label \"codex\""},
+		{"an expression inside a list with no review label", `[self-hosted, "${{ 'bigdisk' }}"]`, ""},
+		{"a review label in another case", "Codex", "job j runs on the review-only label \"Codex\""},
+		{"an expression with no review label", preflightRunner, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			body := "on: push\njobs:\n  j:\n    runs-on: " + c.runsOn + "\n    steps:\n      - run: true\n"
+			p := reviewLabelProblems([]byte(body))
 			if c.want == "" {
 				if len(p) != 0 {
 					t.Fatalf("want no problem, got %v", p)
@@ -295,20 +451,29 @@ func replaceJobRunner(t *testing.T, body, job, runsOn string) string {
 	return body[:i] + "    runs-on: " + runsOn + body[end:]
 }
 
-// jobRunners is every ci.yml job's exact runs-on: the hosted-only jobs, the
-// jobs that build or run images (the Docker overflow class; since #2427 the
-// unit shards, coverage and unit-passes too) and CI Gate.
+// jobRunners is every ci.yml job's exact runs-on: the hosted-only jobs
+// (publish-images and the unit-passes aggregator), the jobs that build or run
+// images (the Docker overflow class; since #2427 the unit shards, coverage and
+// the unit-pass legs too) and CI Gate.
 var jobRunners = map[string]string{
-	"preflight":      preflightRunner,
-	"publish-images": hostedRunner,
-	"unit":           overflowRunnerDocker,
-	"coverage":       overflowRunnerDocker,
-	"unit-passes":    overflowRunnerDocker,
-	"lint":           overflowRunnerDocker,
-	"image":          overflowRunnerDocker,
-	"lint-gates":     overflowRunnerDocker,
-	"integration":    overflowRunnerDocker,
-	"ci-gate":        overflowRunnerGate,
+	"preflight":              preflightRunner,
+	"publish-images":         hostedRunner,
+	"toolchain":              hostedRunner,
+	"unit":                   overflowRunnerDocker,
+	"coverage":               overflowRunnerDocker,
+	"unit-pass":              overflowRunnerDocker,
+	"unit-passes":            hostedRunner,
+	"lint":                   overflowRunnerDocker,
+	"lint-secure-analyzer":   overflowRunnerDocker,
+	"lint-vet":               overflowRunnerDocker,
+	"image":                  overflowRunnerDocker,
+	"integration-image":      overflowRunnerDocker,
+	"integration-test-image": overflowRunnerDocker,
+	"lint-gates":             overflowRunnerDocker,
+	"integration":            overflowRunnerDocker,
+	"gitleaks":               hostedRunner,
+	"ci-gate":                overflowRunnerGate,
+	"queue-sweep":            hostedRunner, // ci-template v1.86.0: API calls only
 }
 
 // jobRunnerProblems lists each ci.yml job whose runs-on is not its jobRunners
@@ -358,10 +523,12 @@ func TestCIJobRunners_Mutations(t *testing.T) {
 		{"ci-gate", overflowRunnerDocker, "job ci-gate runs on"},
 		{"coverage", hostedRunner, "job coverage runs on \"ubuntu-latest\""},
 		{"unit-passes", overflowRunnerGate, "job unit-passes runs on"},
-		// v1.65: preflight's runs-on is preflightRunner; both the bare v1.63
-		// expression and the v1.64 literal ubuntu-latest are regressions.
+		{"unit-pass", hostedRunner, "job unit-pass runs on \"ubuntu-latest\""},
+		{"lint-vet", hostedRunner, "job lint-vet runs on \"ubuntu-latest\""},
+		// v1.76: preflight's runs-on is ubuntu-latest; the bare v1.63
+		// expression and the withdrawn v1.66 one are regressions.
 		{"preflight", preflightRunnerV163, "job preflight runs on \"${{"},
-		{"preflight", hostedRunner, "job preflight runs on \"ubuntu-latest\""},
+		{"preflight", preflightRunnerV166, "job preflight runs on \"${{ vars.CI_RUNNER_POOL"},
 	} {
 		t.Run(c.job, func(t *testing.T) {
 			mutated := replaceJobRunner(t, body, c.job, c.runsOn)
@@ -779,99 +946,60 @@ func TestCIPreflightRunsOn(t *testing.T) {
 	if runsOn == nil || runsOn.Kind != yaml.ScalarNode {
 		t.Fatal("ci.yml's preflight job has no scalar runs-on")
 	}
-	if !strings.Contains(runsOn.LineComment, "v1.66") {
-		t.Errorf("preflight's runs-on comment is %q; want it to name v1.66", runsOn.LineComment)
+	if !strings.Contains(runsOn.LineComment, "v1.76") {
+		t.Errorf("preflight's runs-on comment is %q; want it to name v1.76", runsOn.LineComment)
 	}
-	// v1.65: without CI_RUNNER_POOL=balanced every row takes ubuntu-latest
-	// (as in v1.64), with CI_PREFLIGHT_RUNS_ON and both main runner labels
-	// set. Under balanced each row takes the v1.63 result in its balanced
-	// column: ubuntu-latest on a push to main with both main labels set
-	// (v1.66: the label's value is never read here), CI_PREFLIGHT_RUNS_ON on
-	// a same-repository pull request, ubuntu-latest everywhere else, merge_group
-	// included (the Dells' runner image refuses it).
-	const hosted = `"ubuntu-latest"`
-	type row struct {
-		name                     string
-		server, event, ref, head string
-		balanced                 string
+	// v1.76 (b): ubuntu-latest on every event, whatever CI_RUNNER_POOL,
+	// CI_PREFLIGHT_RUNS_ON or the main runner labels say; the runs-on reads
+	// no variable at all.
+	if runsOn.Value != hostedRunner {
+		t.Errorf("preflight runs on %q, want %q (ci-template v1.76)", runsOn.Value, hostedRunner)
 	}
-	rows := []row{
-		{"github.com push to main", githubCom, "push", mainRef, "", hosted},
-		{"github.com push to another branch", githubCom, "push", "refs/heads/feature", "", hosted},
-		{"github.com push of a tag", githubCom, "push", "refs/tags/v1.0.0", "", hosted},
-		{"github.com dispatch", githubCom, "workflow_dispatch", mainRef, "", hosted},
-		{"github.com schedule", githubCom, "schedule", mainRef, "", hosted},
-		{"github.com merge_group", githubCom, "merge_group", "refs/heads/gh-readonly-queue/main/pr-7-abc", "", hosted},
-		{"github.com same-repository pull request", githubCom, "pull_request", prRef, "o/r", bigdiskJSON},
-		{"github.com fork pull request", githubCom, "pull_request", prRef, "fork/r", hosted},
-		{"github.com deleted fork pull request", githubCom, "pull_request", prRef, "", hosted},
-		{"github.com same-repository pull_request_target", githubCom, "pull_request_target", mainRef, "o/r", hosted},
-		{"github.com fork pull_request_target", githubCom, "pull_request_target", mainRef, "fork/r", hosted},
-		{"github.com deleted fork pull_request_target", githubCom, "pull_request_target", mainRef, "", hosted},
-		{"off github.com", forge, "push", mainRef, "", hosted},
+	if strings.Contains(runsOn.Value, "${{") {
+		t.Errorf("preflight's runs-on is an expression: %q", runsOn.Value)
 	}
-	// eval evaluates runs-on for c with CI_PREFLIGHT_RUNS_ON and both main
-	// labels set, then the override applied (a nil value unsets the key).
-	eval := func(t *testing.T, server, event, ref, head string, override map[string]any) string {
-		t.Helper()
-		ctx := ghContext(server, event, ref, head)
-		vars := ctx["vars"].(map[string]any)
-		vars["CI_PREFLIGHT_RUNS_ON"] = bigdiskJSON
-		vars["CI_MAIN_RUNNER_LABEL"] = "main-l"
-		vars["CI_MAIN_RUNNER_LABEL_DOCKER"] = "main-ld"
-		for k, v := range override {
-			if v == nil {
-				delete(vars, k)
-			} else {
-				vars[k] = v
+}
+
+// TestCodeReviewJobsRunHosted keeps code-review.yml's scope and gate jobs on
+// ubuntu-latest. The workflow's triggers are pull_request_target and
+// merge_group (code-review v5.14), neither of which the Dells' job hook
+// accepts (#2427), so no bigdisk route can run there.
+func TestCodeReviewJobsRunHosted(t *testing.T) {
+	b, err := os.ReadFile(codeReviewWorkflowPath)
+	if err != nil {
+		t.Fatalf("read code-review.yml: %v", err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil || len(doc.Content) == 0 {
+		t.Fatalf("parse code-review.yml: %v", err)
+	}
+	on := mapValue(doc.Content[0], "on")
+	if on == nil || on.Kind != yaml.MappingNode || len(on.Content) != 4 ||
+		mapValue(on, "pull_request_target") == nil || mapValue(on, "merge_group") == nil {
+		t.Fatal("code-review.yml's on: must have exactly pull_request_target and merge_group as its triggers; " +
+			"a new trigger means the scope and gate routing must be reviewed against the events the Dells' job hook accepts")
+	}
+	type route struct{ event, ref, head string }
+	routes := []route{
+		{"pull_request_target", mainRef, "o/r"},
+		{"pull_request_target", mainRef, "fork/r"},
+		{"pull_request_target", mainRef, ""},
+		{"merge_group", "refs/heads/gh-readonly-queue/main/pr-1-0", ""},
+	}
+	for _, job := range []string{"scope", "gate"} {
+		runsOn := mapValue(mapValue(mapValue(doc.Content[0], "jobs"), job), "runs-on")
+		if runsOn == nil || runsOn.Kind != yaml.ScalarNode {
+			t.Fatalf("code-review.yml's %s job has no scalar runs-on", job)
+		}
+		for _, r := range routes {
+			v, err := ghEval(runsOn.Value, ghContext(githubCom, r.event, r.ref, r.head))
+			if err != nil {
+				t.Fatalf("%s, %s, head %q: %v", job, r.event, r.head, err)
+			}
+			if got, _ := json.Marshal(v); string(got) != `"ubuntu-latest"` {
+				t.Errorf("code-review.yml's %s runs on %s for a %s with head %q, want \"ubuntu-latest\"", job, got, r.event, r.head)
 			}
 		}
-		v, err := ghEval(runsOn.Value, ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, _ := json.Marshal(v)
-		return string(got)
-	}
-	for _, c := range rows {
-		t.Run("CI_RUNNER_POOL unset/"+c.name, func(t *testing.T) {
-			if got := eval(t, c.server, c.event, c.ref, c.head, nil); got != hosted {
-				t.Errorf("preflight runs on %s, want %s (ci-template v1.64, kept by v1.65 without CI_RUNNER_POOL=balanced)", got, hosted)
-			}
-		})
-		t.Run("CI_RUNNER_POOL balanced/"+c.name, func(t *testing.T) {
-			if got := eval(t, c.server, c.event, c.ref, c.head, map[string]any{"CI_RUNNER_POOL": "balanced"}); got != c.balanced {
-				t.Errorf("preflight runs on %s, want %s (ci-template v1.66 under CI_RUNNER_POOL=balanced)", got, c.balanced)
-			}
-		})
-	}
-	// Balanced-only rows that vary the vars, so the CI_PREFLIGHT_RUNS_ON and
-	// bigdisk arms are both reached, and a pool other than balanced.
-	const other = `["self-hosted","linux","x64","other"]`
-	for _, c := range []struct {
-		name                     string
-		server, event, ref, head string
-		vars                     map[string]any
-		want                     string
-	}{
-		{"push to main, no main labels, CI_PREFLIGHT_RUNS_ON set", githubCom, "push", mainRef, "",
-			map[string]any{"CI_RUNNER_POOL": "balanced", "CI_MAIN_RUNNER_LABEL": nil, "CI_MAIN_RUNNER_LABEL_DOCKER": nil, "CI_PREFLIGHT_RUNS_ON": other}, other},
-		{"push to main, no main labels, CI_PREFLIGHT_RUNS_ON unset", githubCom, "push", mainRef, "",
-			map[string]any{"CI_RUNNER_POOL": "balanced", "CI_MAIN_RUNNER_LABEL": nil, "CI_MAIN_RUNNER_LABEL_DOCKER": nil, "CI_PREFLIGHT_RUNS_ON": nil}, bigdiskJSON},
-		{"push to main, only CI_MAIN_RUNNER_LABEL set", githubCom, "push", mainRef, "",
-			map[string]any{"CI_RUNNER_POOL": "balanced", "CI_MAIN_RUNNER_LABEL_DOCKER": nil}, bigdiskJSON},
-		{"same-repository pull request, both main labels, CI_PREFLIGHT_RUNS_ON unset", githubCom, "pull_request", prRef, "o/r",
-			map[string]any{"CI_RUNNER_POOL": "balanced", "CI_PREFLIGHT_RUNS_ON": nil}, bigdiskJSON},
-		{"push to main, both main labels, an invalid label value", githubCom, "push", mainRef, "",
-			map[string]any{"CI_RUNNER_POOL": "balanced", "CI_MAIN_RUNNER_LABEL": `bad","label`}, hosted},
-		{"CI_RUNNER_POOL hosted, push to main", githubCom, "push", mainRef, "",
-			map[string]any{"CI_RUNNER_POOL": "hosted"}, hosted},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if got := eval(t, c.server, c.event, c.ref, c.head, c.vars); got != c.want {
-				t.Errorf("preflight runs on %s, want %s (ci-template v1.66)", got, c.want)
-			}
-		})
 	}
 }
 
@@ -912,25 +1040,29 @@ func TestCIPreflightAgentToken(t *testing.T) {
 // that run a stage in the toolchain image: a cap everywhere but a GitHub-hosted
 // runner, keyed on the preflight runner_docker output (the runner context is
 // not available in jobs.<id>.env). Lint and image take 16g, since
-// golangci-lint is killed at 8g on a self-hosted runner (#2657); lint-gates
-// and integration keep 8g. Since #2427 the unit shards and unit-passes take
-// 16g and coverage 8g.
+// golangci-lint is killed at 8g on a self-hosted runner (#2657), and so do
+// lint-secure-analyzer and lint-vet, split out of lint (#3000); lint-gates
+// and integration keep 8g. Since #2427 the unit shards and the unit-pass legs
+// take 16g and coverage 8g; v1.80's unit-passes aggregator runs hosted with no
+// cap.
 const (
 	inImageMemoryExpr8g  = `${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '8g' || 'none' }}`
 	inImageMemoryExpr16g = `${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '16g' || 'none' }}`
 )
 
 // inImageMemoryJobs maps each job to its wanted IN_IMAGE_MEMORY expression:
-// 16g on lint, image, unit and unit-passes, 8g on lint-gates, integration and
-// coverage.
+// 16g on lint, lint-secure-analyzer, lint-vet, image, unit and unit-pass, 8g
+// on lint-gates, integration and coverage.
 var inImageMemoryJobs = map[string]string{
-	"lint":        inImageMemoryExpr16g,
-	"image":       inImageMemoryExpr16g,
-	"unit":        inImageMemoryExpr16g,
-	"unit-passes": inImageMemoryExpr16g,
-	"lint-gates":  inImageMemoryExpr8g,
-	"integration": inImageMemoryExpr8g,
-	"coverage":    inImageMemoryExpr8g,
+	"lint":                 inImageMemoryExpr16g,
+	"lint-secure-analyzer": inImageMemoryExpr16g,
+	"lint-vet":             inImageMemoryExpr16g,
+	"image":                inImageMemoryExpr16g,
+	"unit":                 inImageMemoryExpr16g,
+	"unit-pass":            inImageMemoryExpr16g,
+	"lint-gates":           inImageMemoryExpr8g,
+	"integration":          inImageMemoryExpr8g,
+	"coverage":             inImageMemoryExpr8g,
 }
 
 // inImageMemoryCap is the cap a wanted expression sets on a self-hosted runner.
@@ -970,7 +1102,7 @@ func inImageMemoryProblems(body []byte) []string {
 }
 
 // TestCIInImageMemory: an overflow stage on a Dell keeps its cap, 16g on lint,
-// image, unit and unit-passes, 8g on lint-gates, integration and coverage.
+// image, unit and unit-pass, 8g on lint-gates, integration and coverage.
 func TestCIInImageMemory(t *testing.T) {
 	for _, p := range inImageMemoryProblems(readCI(t)) {
 		t.Error(p)
@@ -1160,6 +1292,7 @@ func loadFixture(t *testing.T, jobs ...map[string]any) apiFixture {
 type selectRun struct {
 	output, stdout string
 	calls          []string
+	exit           int // the script's exit status (v1.86.1: 1 when preflight fails on a variable)
 }
 
 // runSelector runs the selector step's script with env against the fixture.
@@ -1210,14 +1343,19 @@ func runSelector(t *testing.T, env map[string]string, fix apiFixture) selectRun 
 	cmd.Dir = dir
 	cmd.Env = cmdEnv
 	out, err := cmd.CombinedOutput()
+	exit := 0
 	if err != nil {
-		t.Fatalf("the selector script failed: %v\n%s", err, out)
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			t.Fatalf("the selector script did not run: %v\n%s", err, out)
+		}
+		exit = ee.ExitCode()
 	}
 	o, err := os.ReadFile(output)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := selectRun{output: string(o), stdout: string(out)}
+	r := selectRun{output: string(o), stdout: string(out), exit: exit}
 	if c, err := os.ReadFile(calls); err == nil {
 		r.calls = strings.Fields(string(c))
 	}
@@ -1225,8 +1363,10 @@ func runSelector(t *testing.T, env map[string]string, fix apiFixture) selectRun 
 }
 
 // TestRunnerSelect runs the selector step's script against a fake Actions API
-// (ci-template v1.54, ruling 1137: the pool this repository uses less wins).
-// The base limits are HS=12 hosted, C1=4 bigdisk and C2=4 bigdisk-docker.
+// (ci-template v1.86.1, owner order 12-11, ruling 1959: CI_RUNNER_POOL is
+// hosted, self-hosted or balanced; balanced is hosted first and overflows
+// both ways). The base limits are HS=12 hosted, C1=4 bigdisk and C2=4
+// bigdisk-docker, with RUN_D=1.
 func TestRunnerSelect(t *testing.T) {
 	const (
 		hs     = 12
@@ -1250,18 +1390,27 @@ func TestRunnerSelect(t *testing.T) {
 		"SERVER": "https://github.com", "API": selectAPI, "RUN_ID": strconv.Itoa(runID), "JOB_TOKEN": "job-token",
 		"HS": strconv.Itoa(hs), "C1": strconv.Itoa(units), "C2": strconv.Itoa(units),
 		"EVENT": "push", "REF": "refs/heads/main", "REPO": "o/r", "HEAD_REPO": "",
-		// v1.62: a private repository never overflows to hosted, so the cases
-		// below keep the v1.60 choice.
-		"PRIVATE": "true", "WAIT_LIMIT": "600",
+		// v1.79: a private repository takes no backlog overflow, so the cases
+		// below keep the pool choice; the overflow cases set PRIVATE=false.
+		// RUN_D=1: this run's one bigdisk-docker job counts against C2.
+		"PRIVATE": "true", "OW": "90", "RUN_D": "1",
 		// v1.63: with neither main-only label set, a push to main keeps the
-		// v1.62 choice.
-		"ML": "", "MLD": "",
+		// v1.62 choice. v1.67: with CI_QUEUE_RUNNER_LABEL (QL) unset, no
+		// self-hosted list takes a queue label; runner-select-tests.py part Q
+		// holds the cases that set it.
+		"ML": "", "MLD": "", "QL": "",
 		// v1.64: only CI_RUNNER_POOL=balanced selects; the cases below run
 		// under it unless they say otherwise.
 		"POOL": "balanced",
 	}
-	// v1.64: the notice when CI_RUNNER_POOL is not `balanced`.
-	const poolHosted = "(ci-template v1.64; CI_RUNNER_POOL=balanced restores the self-hosted balance)"
+	// v1.86.1: the notices of CI_RUNNER_POOL hosted and self-hosted, and the
+	// error of any other value.
+	const (
+		poolHosted  = "CI_RUNNER_POOL=hosted; every job of this run takes the GitHub-hosted default"
+		poolSelf    = "CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools"
+		poolInvalid = "is not hosted, self-hosted or balanced"
+		hostedFirst = "hosted first (ruling 1914): "
+	)
 	// #2427: the notice of an event the Dells' runner image refuses.
 	const refused = "which the Dells' runner image refuses"
 	const (
@@ -1335,42 +1484,50 @@ func TestRunnerSelect(t *testing.T) {
 		call     string // a called URL contains it
 		notCall  string // no called URL contains it
 		noCall   bool
+		fail     string // v1.86.1: the script exits 1, writes no output, and an ::error:: line contains it
 	}{
-		// Both pools below their limit: the lower use wins, a tie goes to the Dells.
-		{name: "an idle repository: a tie goes to the Dells", fix: load(), overflow: true, notice: "use hosted 0/12, bigdisk 0/4, bigdisk-docker 0/4; " + toDells},
-		{name: "hosted busier than the Dells", fix: load(h(3, "in_progress")), overflow: true, notice: "use hosted 3/12, bigdisk 0/4, bigdisk-docker 0/4; " + toDells},
-		{name: "equal use: a tie goes to the Dells", fix: load(h(3, "in_progress"), s1(1, "in_progress")), overflow: true, notice: toDells},
+		// Both pools below their limit: hosted first (v1.85.2, ruling 1914;
+		// v1.86.1 replaces the v1.54 use-ratio balance here).
+		{name: "an idle repository: hosted first", fix: load(), notice: hostedFirst + "hosted 0/12, bigdisk 0/4, bigdisk-docker 0/4; " + toHosted},
+		{name: "hosted busier than the Dells, below its share: hosted", fix: load(h(3, "in_progress")), notice: hostedFirst + "hosted 3/12, bigdisk 0/4, bigdisk-docker 0/4; " + toHosted},
+		{name: "equal use: hosted", fix: load(h(3, "in_progress"), s1(1, "in_progress")), notice: hostedFirst + "hosted 3/12, bigdisk 1/4"},
 		{name: "the Dells busier than hosted", fix: load(h(1, "in_progress"), s1(1, "in_progress")), notice: toHosted},
-		{name: "both kinds below hosted use", fix: load(h(6, "in_progress"), s1(1, "in_progress"), s2(1, "in_progress")), overflow: true, notice: toDells},
-		{name: "bigdisk-docker alone at hosted use: a tie goes to the Dells", fix: load(h(6, "in_progress"), s2(2, "in_progress")), overflow: true, notice: toDells},
-		{name: "bigdisk-docker alone above hosted use", fix: load(h(6, "in_progress"), s2(3, "in_progress")), notice: toHosted},
-		{name: "queued jobs count as use", fix: load(h(3, "queued")), overflow: true, notice: "use hosted 3/12"},
-		{name: "completed jobs are not counted", fix: load(h(hs, "completed"), s1(units, "completed")), overflow: true, notice: "use hosted 0/12, bigdisk 0/4"},
-		{name: "a self-hosted job off bigdisk is not counted", fix: load(h(1, "in_progress"), repeatJob(units, selJob(4, "in_progress", time.Minute, "self-hosted", "ci-gate"))), overflow: true, notice: "bigdisk 0/4, bigdisk-docker 0/4"},
-		{name: "this run's own jobs are not counted", fix: load(repeatJob(hs, selJob(runID, "queued", time.Hour, hosted))), overflow: true, notice: "use hosted 0/12", notCall: "/runs/1000/jobs"},
+		{name: "both kinds below hosted use: hosted", fix: load(h(6, "in_progress"), s1(1, "in_progress"), s2(1, "in_progress")), notice: hostedFirst + "hosted 6/12, bigdisk 1/4, bigdisk-docker 1/4"},
+		{name: "bigdisk-docker alone at hosted use: hosted", fix: load(h(6, "in_progress"), s2(2, "in_progress")), notice: hostedFirst + "hosted 6/12, bigdisk 0/4, bigdisk-docker 2/4; " + toHosted},
+		{name: "bigdisk-docker alone above hosted use: hosted", fix: load(h(6, "in_progress"), s2(3, "in_progress")), notice: hostedFirst + "hosted 6/12, bigdisk 0/4, bigdisk-docker 3/4; " + toHosted},
+		{name: "queued jobs count as use", fix: load(h(3, "queued")), notice: hostedFirst + "hosted 3/12"},
+		{name: "completed jobs are not counted", fix: load(h(hs, "completed"), s1(units, "completed")), notice: hostedFirst + "hosted 0/12, bigdisk 0/4"},
+		{name: "a self-hosted job off bigdisk is not counted", fix: load(h(1, "in_progress"), repeatJob(units, selJob(4, "in_progress", time.Minute, "self-hosted", "ci-gate"))), notice: "bigdisk 0/4, bigdisk-docker 0/4; " + toHosted},
+		{name: "this run's own jobs are not counted", fix: load(repeatJob(hs, selJob(runID, "queued", time.Hour, hosted))), notice: hostedFirst + "hosted 0/12", notCall: "/runs/1000/jobs"},
 		// One pool full: the other pool.
 		{name: "the hosted pool full", fix: hostedFull, overflow: true, notice: "the hosted pool is full (12 of 12); " + toDells},
-		{name: "bigdisk full", fix: load(h(11, "in_progress"), s1(units, "in_progress")), notice: "the self-hosted pool is full (bigdisk 4 of 4, bigdisk-docker 0 of 4); " + toHosted},
-		{name: "bigdisk-docker full", fix: load(h(11, "in_progress"), s2(units, "in_progress")), notice: "the self-hosted pool is full (bigdisk 0 of 4, bigdisk-docker 4 of 4)"},
+		{name: "bigdisk full", fix: load(h(11, "in_progress"), s1(units, "in_progress")), notice: "the self-hosted pool is full (bigdisk 4 of 4, bigdisk-docker 0 and this run's 1 of 4, 0 self-hosted queued); " + toHosted},
+		{name: "bigdisk-docker full with this run's job", fix: load(h(11, "in_progress"), s2(units, "in_progress")), notice: "the self-hosted pool is full (bigdisk 0 of 4, bigdisk-docker 4 and this run's 1 of 4"},
+		{name: "bigdisk-docker with room for this run's job, hosted full: the Dells", fix: load(h(hs, "in_progress"), s2(units-1, "in_progress")), overflow: true, notice: "the hosted pool is full (12 of 12); " + toDells},
+		// v1.79 / v1.86.1: overflow both ways in a public repository.
+		{name: "a hosted backlog at the share, the Dells under their caps: the Dells (v1.86.1)", env: map[string]string{"PRIVATE": "false"}, fix: load(h(11, "in_progress"), repeatJob(1, selJob(1, "queued", 2*time.Minute, hosted))), overflow: true, notice: "hosted backlogged (v1.86.1)", notice2: toDells},
+		{name: "a hosted backlog below the share is no backlog: hosted first", env: map[string]string{"PRIVATE": "false"}, fix: load(h(3, "in_progress"), repeatJob(3, selJob(1, "queued", 2*time.Minute, hosted))), notice: hostedFirst},
+		{name: "a hosted backlog with bigdisk at its cap: both pools full, the shorter queue", env: map[string]string{"PRIVATE": "false"}, fix: load(h(11, "in_progress"), repeatJob(1, selJob(1, "queued", 2*time.Minute, hosted)), s1(units, "in_progress")), overflow: true, notice: "both pools full: hosted 1 queued, self-hosted 0 queued"},
+		{name: "a self-hosted backlog, no hosted one: hosted (v1.79)", env: map[string]string{"PRIVATE": "false"}, fix: load(h(hs, "in_progress"), repeatJob(1, selJob(3, "queued", 2*time.Minute, bigdiskDocker...))), notice: "two-way overflow (v1.79), self-hosted backlogged", notice2: toHosted},
 		// Both full: fewer queued wins, a tie goes to the Dells.
 		{name: "both full, hosted more queued", fix: load(h(hs, "in_progress"), h(2, "queued"), s1(units, "in_progress"), s2(1, "queued")), overflow: true, notice: "both pools full: hosted 2 queued, self-hosted 1 queued; " + toDells},
 		{name: "both full, the Dells more queued", fix: load(h(hs, "in_progress"), h(1, "queued"), s1(units, "in_progress"), s1(1, "queued"), s2(2, "queued")), notice: "both pools full: hosted 1 queued, self-hosted 3 queued; " + toHosted},
 		{name: "both full, a tie goes to the Dells", fix: load(h(hs, "in_progress"), s1(units, "in_progress")), overflow: true, notice: "both pools full: hosted 0 queued, self-hosted 0 queued"},
 		// The limits.
-		{name: "CI_HOSTED_SHARE unset is 12", env: map[string]string{"HS": ""}, fix: hostedFull, overflow: true, warning: "CI_HOSTED_SHARE='' is unset, 0 or not a whole number; HS=12", notice: "the hosted pool is full (12 of 12)"},
+		{name: "CI_HOSTED_SHARE unset fails preflight (v1.86.1; it read as 12)", env: map[string]string{"HS": ""}, fix: hostedFull, fail: "needs CI_HOSTED_SHARE, a whole number above 0; it is ''", noCall: true},
 		{name: "CI_HOSTED_SHARE with a leading zero is decimal", env: map[string]string{"HS": "08"}, fix: load(h(8, "in_progress")), overflow: true, notice: "the hosted pool is full (8 of 8)"},
-		{name: "CI_HOSTED_SHARE over 6 digits", env: map[string]string{"HS": "1234567"}, fix: hostedFull, overflow: true, warning: "CI_HOSTED_SHARE='1234567'"},
-		{name: "CI_SELF_HOSTED_BIGDISK unset", env: map[string]string{"C1": ""}, fix: hostedFull, warning: "CI_SELF_HOSTED_BIGDISK='' is unset", noCall: true},
-		{name: "CI_SELF_HOSTED_BIGDISK not a number", env: map[string]string{"C1": "four"}, fix: hostedFull, warning: "CI_SELF_HOSTED_BIGDISK='four'", noCall: true},
-		{name: "CI_SELF_HOSTED_BIGDISK_DOCKER 0", env: map[string]string{"C2": "0"}, fix: hostedFull, warning: "CI_SELF_HOSTED_BIGDISK_DOCKER='0'", noCall: true},
+		{name: "CI_HOSTED_SHARE over 6 digits fails preflight", env: map[string]string{"HS": "1234567"}, fix: hostedFull, fail: "needs CI_HOSTED_SHARE, a whole number above 0; it is '1234567'", noCall: true},
+		{name: "CI_SELF_HOSTED_BIGDISK unset fails preflight", env: map[string]string{"C1": ""}, fix: hostedFull, fail: "needs CI_SELF_HOSTED_BIGDISK, a whole number above 0; it is ''", noCall: true},
+		{name: "CI_SELF_HOSTED_BIGDISK not a number fails preflight", env: map[string]string{"C1": "four"}, fix: hostedFull, fail: "needs CI_SELF_HOSTED_BIGDISK, a whole number above 0; it is 'four'", noCall: true},
+		{name: "CI_SELF_HOSTED_BIGDISK_DOCKER 0 fails preflight", env: map[string]string{"C2": "0"}, fix: hostedFull, fail: "needs CI_SELF_HOSTED_BIGDISK_DOCKER, a whole number above 0; it is '0'", noCall: true},
 		// The listing.
 		{name: "a run list over two pages", fix: paged, overflow: true, call: "page=2", notice: "the hosted pool is full"},
 		// v1.59: a listing short of its total_count is a lower bound, named in a
 		// ::notice, and the choice still uses it; only a failed call goes hosted.
-		{name: "a run list short of its total_count is a lower bound", fix: short, notice: "runs?status=in_progress: 100 of 150 entries); the counts are a lower bound", overflow: true, notice2: "use hosted 0/12, bigdisk 0/4, bigdisk-docker 0/4; " + toDells},
+		{name: "a run list short of its total_count is a lower bound", fix: short, notice: "runs?status=in_progress: 100 of 150 entries); the counts are a lower bound", notice2: hostedFirst + "hosted 0/12, bigdisk 0/4, bigdisk-docker 0/4; " + toHosted},
 		{name: "a short run list at the hosted share goes to the Dells", fix: shortRunsHostedFull, overflow: true, notice: "runs?status=in_progress: 1 of 2 entries", notice2: "the hosted pool is full (12 of 12); " + toDells},
 		{name: "a short job list at the hosted share goes to the Dells", fix: shortJobsHostedFull, overflow: true, notice: "runs/1/jobs?filter=latest: 12 of 17 entries", notice2: "the hosted pool is full (12 of 12); " + toDells},
-		{name: "a short run list below every limit still chooses", fix: shortRunsBelow, overflow: true, notice: "1 of 2 entries", notice2: "use hosted 3/12, bigdisk 0/4, bigdisk-docker 0/4; " + toDells},
+		{name: "a short run list below every limit still chooses", fix: shortRunsBelow, notice: "1 of 2 entries", notice2: hostedFirst + "hosted 3/12, bigdisk 0/4, bigdisk-docker 0/4; " + toHosted},
 		{name: "a reply that is not 200", fix: notOK, warning: "/runs?status=queued: 502"},
 		{name: "a 200 with no total_count", fix: noTotal, warning: "200 with no total_count"},
 		// No selection.
@@ -1389,14 +1546,28 @@ func TestRunnerSelect(t *testing.T) {
 		{name: "a push of a tag with the hosted pool full", env: map[string]string{"REF": "refs/tags/v1.0.0"}, fix: hostedFull, notice: "a push to refs/tags/v1.0.0, not to refs/heads/main", noCall: true},
 		{name: "a push to main with the hosted pool full", fix: hostedFull, overflow: true, notice: toDells},
 		{name: "a merge_group with the hosted pool full", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}, fix: hostedFull, notice: "a merge_group event, " + refused, noCall: true},
-		// v1.64: CI_RUNNER_POOL unset (empty) or anything but `balanced`
-		// takes the hosted default with a notice and no call, even where the
-		// Dells would win.
-		{name: "CI_RUNNER_POOL unset, a push to main with the hosted pool full", env: map[string]string{"POOL": ""}, fix: hostedFull, notice: poolHosted, noCall: true},
-		{name: "CI_RUNNER_POOL unset, a same-repository pull request with the hosted pool full", env: map[string]string{"POOL": "", "EVENT": "pull_request", "HEAD_REPO": "o/r"}, fix: hostedFull, notice: poolHosted, noCall: true},
-		{name: "CI_RUNNER_POOL hosted, a push to main with the hosted pool full", env: map[string]string{"POOL": "hosted"}, fix: hostedFull, notice: poolHosted, noCall: true},
-		{name: "CI_RUNNER_POOL unset, the main runner labels set", env: map[string]string{"POOL": "", "ML": "main-l", "MLD": "main-ld"}, fix: hostedFull, notice: poolHosted, noCall: true},
-		{name: "CI_RUNNER_POOL unset, CI_SELF_HOSTED_BIGDISK unset: no warning", env: map[string]string{"POOL": "", "C1": ""}, fix: hostedFull, notice: poolHosted, noCall: true},
+		// v1.86.1 (owner order 12-11, ruling 1959): CI_RUNNER_POOL is hosted,
+		// self-hosted or balanced; any other value, unset or empty included,
+		// fails preflight with an ::error:: and no call (v1.64 made it hosted).
+		{name: "CI_RUNNER_POOL unset, a push to main: preflight fails", env: map[string]string{"POOL": ""}, fix: hostedFull, fail: "CI_RUNNER_POOL='' " + poolInvalid, noCall: true},
+		{name: "CI_RUNNER_POOL unset, a same-repository pull request: preflight fails", env: map[string]string{"POOL": "", "EVENT": "pull_request", "HEAD_REPO": "o/r"}, fix: hostedFull, fail: poolInvalid, noCall: true},
+		{name: "CI_RUNNER_POOL Balanced: preflight fails", env: map[string]string{"POOL": "Balanced"}, fix: hostedFull, fail: "CI_RUNNER_POOL='Balanced' " + poolInvalid, noCall: true},
+		{name: "CI_RUNNER_POOL selfhosted: preflight fails", env: map[string]string{"POOL": "selfhosted"}, fix: hostedFull, fail: "CI_RUNNER_POOL='selfhosted' " + poolInvalid, noCall: true},
+		{name: "CI_RUNNER_POOL unset, the main runner labels set: preflight fails, the labels unread", env: map[string]string{"POOL": "", "ML": "main-l", "MLD": "main-ld"}, fix: hostedFull, fail: poolInvalid, noCall: true},
+		{name: "CI_RUNNER_POOL invalid on a fork's pull request: preflight fails", env: map[string]string{"POOL": "x", "EVENT": "pull_request", "HEAD_REPO": "someone/r"}, fix: hostedFull, fail: poolInvalid, noCall: true},
+		{name: "CI_RUNNER_POOL hosted, a push to main with the hosted pool full: hosted, no call", env: map[string]string{"POOL": "hosted"}, fix: hostedFull, notice: poolHosted, noCall: true},
+		{name: "CI_RUNNER_POOL hosted, CI_SELF_HOSTED_BIGDISK and CI_HOSTED_SHARE unset: hosted, no warning", env: map[string]string{"POOL": "hosted", "C1": "", "HS": ""}, fix: hostedFull, notice: poolHosted, noCall: true},
+		{name: "CI_RUNNER_POOL hosted, the main runner labels set: hosted, unread", env: map[string]string{"POOL": "hosted", "ML": "main-l", "MLD": "main-ld"}, fix: hostedFull, notice: poolHosted, noCall: true},
+		{name: "CI_RUNNER_POOL self-hosted, a push to main where hosted first would win: the Dells, no call", env: map[string]string{"POOL": "self-hosted"}, fix: load(), overflow: true, notice: poolSelf, noCall: true},
+		{name: "CI_RUNNER_POOL self-hosted, a same-repository pull request, caps unset: the Dells, no call", env: map[string]string{"POOL": "self-hosted", "EVENT": "pull_request", "HEAD_REPO": "o/r", "C1": "", "C2": "", "HS": ""}, fix: load(), overflow: true, notice: poolSelf, noCall: true},
+		{name: "CI_RUNNER_POOL self-hosted, a fork's pull request: hosted", env: map[string]string{"POOL": "self-hosted", "EVENT": "pull_request", "HEAD_REPO": "someone/r"}, fix: load(), notice: "head repository is not this repository (a fork)", noCall: true},
+		{name: "CI_RUNNER_POOL self-hosted, a merge_group: hosted by #2427", env: map[string]string{"POOL": "self-hosted", "EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc"}, fix: load(), notice: "a merge_group event, " + refused, noCall: true},
+		// v1.68: CI_QUEUE_RUNNER_LABEL replaces the pool label on a
+		// merge_group run only, and #2427 keeps merge_group hosted here: a
+		// pull request, a merge_group run and a push to main never take it.
+		{name: "a same-repository pull request with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "pull_request", "HEAD_REPO": "o/r", "QL": "merge-queue"}, fix: hostedFull, overflow: true, notice: toDells},
+		{name: "a merge_group with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: hostedFull, notice: "a merge_group event, " + refused, noCall: true},
+		{name: "a push to main hosted by the balance with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"QL": "merge-queue"}, fix: load(h(1, "in_progress"), s1(1, "in_progress")), notice: toHosted},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := maps.Clone(baseEnv)
@@ -1405,6 +1576,19 @@ func TestRunnerSelect(t *testing.T) {
 			want := hostedOut
 			if c.overflow {
 				want = overflowOut
+			}
+			if c.fail != "" {
+				want = ""
+				if r.exit != 1 {
+					t.Errorf("exit %d; want 1 (preflight fails)\n%s", r.exit, r.stdout)
+				}
+				if !slices.ContainsFunc(strings.Split(r.stdout, "\n"), func(l string) bool {
+					return strings.HasPrefix(l, "::error::") && strings.Contains(l, c.fail)
+				}) {
+					t.Errorf("want an ::error:: containing %q, got\n%s", c.fail, r.stdout)
+				}
+			} else if r.exit != 0 {
+				t.Errorf("exit %d; want 0\n%s", r.exit, r.stdout)
 			}
 			if r.output != want {
 				t.Errorf("GITHUB_OUTPUT = %q; want %q\n%s", r.output, want, r.stdout)
@@ -1492,18 +1676,22 @@ func TestRunnerSelect_LimitVars(t *testing.T) {
 }
 
 // TestRunnerSelect_RuleVars: the selector reads its ci-template v1.62 to
-// v1.64 inputs from the event and the repository variables: the
-// repository's visibility and the 600 s wait limit (v1.62), the main-only
-// runner labels (v1.63) and the pool switch (v1.64). The behavioural cases
+// v1.86.1 inputs from the event and the repository variables: the
+// repository's visibility, the 90 s overflow wait (v1.79, OW), this run's
+// bigdisk-docker jobs (RUN_D, measured), the main-only
+// runner labels (v1.63), the pool switch (v1.64) and the queue runner label
+// (v1.67). The behavioural cases
 // set these env names themselves, so only this test pins their sources.
 func TestRunnerSelect_RuleVars(t *testing.T) {
 	env, _ := selectorStep(t)
 	for k, want := range map[string]string{
-		"PRIVATE":    "${{ github.event.repository.private }}",
-		"WAIT_LIMIT": "600",
-		"ML":         "${{ vars.CI_MAIN_RUNNER_LABEL }}",
-		"MLD":        "${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
-		"POOL":       "${{ vars.CI_RUNNER_POOL }}",
+		"PRIVATE": "${{ github.event.repository.private }}",
+		"OW":      "90",
+		"RUN_D":   "7",
+		"ML":      "${{ vars.CI_MAIN_RUNNER_LABEL }}",
+		"MLD":     "${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
+		"POOL":    "${{ vars.CI_RUNNER_POOL }}",
+		"QL":      "${{ vars.CI_QUEUE_RUNNER_LABEL }}",
 	} {
 		if env[k] != want {
 			t.Errorf("step %q env %s = %q; want %q", selectorStepName, k, env[k], want)
@@ -1511,26 +1699,128 @@ func TestRunnerSelect_RuleVars(t *testing.T) {
 	}
 }
 
-// TestRunnerSelect_OverflowWaitIsStrict: ci-template v1.62 overflows to
-// hosted only on a wait past WAIT_LIMIT; a wait at the limit is a tie and
-// stays self-hosted. The behavioural cases cannot hit the exact second, so
-// the comparison is pinned here.
+// TestRunnerSelect_OverflowWaitIsStrict: ci-template v1.79 counts a backlog
+// only on a wait past OW (90 s); a wait at OW is no backlog. The behavioural
+// cases cannot hit the exact second, so the comparisons are pinned here
+// (v1.86.1 replaces v1.62's WAIT_LIMIT).
 func TestRunnerSelect_OverflowWaitIsStrict(t *testing.T) {
 	_, run := selectorStep(t)
-	const want = `[ "${PRIVATE:-}" = false ] && { [ "$W1" -gt "$WAIT_LIMIT" ] || [ "$W2" -gt "$WAIT_LIMIT" ]; }`
-	if strings.Count(run, want) != 1 {
-		t.Errorf("step %q does not overflow exactly once on %s (ci-template v1.62: a wait at the limit stays self-hosted)", selectorStepName, want)
+	for _, want := range []string{
+		`[ "$HW" -gt "$OW" ] && [ "$hfull" = 1 ] && hback=1`,
+		`{ [ "$W1" -gt "$OW" ] || [ "$W2" -gt "$OW" ]; } && sback=1`,
+	} {
+		if strings.Count(run, want) != 1 {
+			t.Errorf("step %q does not test exactly once %s (ci-template v1.79: a wait at OW is no backlog)", selectorStepName, want)
+		}
 	}
-	if strings.Contains(run, `-ge "$WAIT_LIMIT"`) {
-		t.Errorf("step %q compares a wait with -ge; a wait at WAIT_LIMIT must stay self-hosted (ci-template v1.62)", selectorStepName)
+	if strings.Contains(run, `-ge "$OW"`) {
+		t.Errorf("step %q compares a wait with -ge; a wait at OW must be no backlog (ci-template v1.79)", selectorStepName)
+	}
+}
+
+// TestRunnerSelect_DellsFull: ci-template v1.85.2 counts the Dells full when
+// bigdisk is at C1, when bigdisk-docker plus this run's RUN_D jobs passes
+// C2, or when any self-hosted job of this repository is queued; the v1.62
+// WAIT_LIMIT overflow is gone (a queued job already sends the run hosted).
+// The behavioural cases cannot reach every boundary, so the rule is pinned.
+func TestRunnerSelect_DellsFull(t *testing.T) {
+	_, run := selectorStep(t)
+	const want = `{ [ "$S1" -lt "$C1" ] && [ $((S2 + 10#$RUN_D)) -le "$C2" ] && [ "$SQ" -eq 0 ]; } || sfull=1`
+	if strings.Count(run, want) != 1 {
+		t.Errorf("step %q does not count the Dells full exactly once by %s (ci-template v1.85.2)", selectorStepName, want)
+	}
+	if strings.Contains(run, "WAIT_LIMIT") {
+		t.Errorf("step %q still reads WAIT_LIMIT (removed in ci-template v1.85.2)", selectorStepName)
 	}
 }
 
 // TestCIHeaderNamesTemplateVersion: ci.yml's first line names the
-// ci-template version its rules follow, v1.66.
+// ci-template version its rules follow, v1.86.3.
 func TestCIHeaderNamesTemplateVersion(t *testing.T) {
 	first, _, _ := strings.Cut(string(readCI(t)), "\n")
-	if !strings.HasPrefix(first, "# ci-template: v1.66 ") {
-		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.66 ")
+	if !strings.HasPrefix(first, "# ci-template: v1.86.3 ") {
+		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.86.3 ")
+	}
+}
+
+// ciDownloadStep is one actions/download-artifact step of ci.yml: its first
+// line number (1-based) and its lines.
+type ciDownloadStep struct {
+	line  int
+	lines []string
+}
+
+// key returns the trimmed value of the step's top-level key k ("" if absent),
+// with any trailing comment cut.
+func (s ciDownloadStep) key(k string) string {
+	for _, l := range s.lines {
+		v, ok := strings.CutPrefix(strings.TrimPrefix(strings.TrimSpace(l), "- "), k+":")
+		if ok {
+			v, _, _ = strings.Cut(v, " #")
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// ciDownloadSteps returns ci.yml's actions/download-artifact steps in order.
+func ciDownloadSteps(t *testing.T) []ciDownloadStep {
+	t.Helper()
+	lines := strings.Split(string(readCI(t)), "\n")
+	indent := func(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
+	var steps []ciDownloadStep
+	for i, l := range lines {
+		if !strings.Contains(l, "uses: actions/download-artifact@") {
+			continue
+		}
+		start := i
+		for start > 0 && !strings.HasPrefix(strings.TrimSpace(lines[start]), "- ") {
+			start--
+		}
+		d := indent(lines[start])
+		end := i + 1
+		for end < len(lines) && (strings.TrimSpace(lines[end]) == "" || indent(lines[end]) > d) {
+			end++
+		}
+		steps = append(steps, ciDownloadStep{line: start + 1, lines: lines[start:end]})
+	}
+	return steps
+}
+
+// TestCIDownloadStepsTimeOutAndRetryOnce: ci-template v1.86.2 gives every
+// actions/download-artifact step timeout-minutes: 10, and v1.86.3 retries a
+// failed or stalled first try once: the first try carries an id and
+// continue-on-error: true, and the next download step is <id>_retry, run only
+// when the first try did not succeed.
+func TestCIDownloadStepsTimeOutAndRetryOnce(t *testing.T) {
+	steps := ciDownloadSteps(t)
+	if len(steps) == 0 {
+		t.Fatal("ci.yml has no actions/download-artifact step")
+	}
+	for i, s := range steps {
+		if got := s.key("timeout-minutes"); got != "10" {
+			t.Errorf("ci.yml:%d: download step has timeout-minutes %q; want 10 (v1.86.2)", s.line, got)
+		}
+		id := s.key("id")
+		if id == "" {
+			t.Errorf("ci.yml:%d: download step has no id; its retry cannot test its outcome (v1.86.3)", s.line)
+			continue
+		}
+		if strings.HasSuffix(id, "_retry") {
+			if i == 0 || steps[i-1].key("id")+"_retry" != id {
+				t.Errorf("ci.yml:%d: retry step %s does not follow its first try", s.line, id)
+			}
+			continue
+		}
+		if got := s.key("continue-on-error"); got != "true" {
+			t.Errorf("ci.yml:%d: first try %s has continue-on-error %q; want true so it is retried (v1.86.3)", s.line, id, got)
+		}
+		if i+1 >= len(steps) || steps[i+1].key("id") != id+"_retry" {
+			t.Errorf("ci.yml:%d: first try %s is not followed by its retry step %s_retry (v1.86.3)", s.line, id, id)
+			continue
+		}
+		if cond := steps[i+1].key("if"); !strings.Contains(cond, "steps."+id+".outcome != 'success'") {
+			t.Errorf("ci.yml:%d: retry %s_retry runs on %q; want it only when steps.%s.outcome != 'success'", steps[i+1].line, id, cond, id)
+		}
 	}
 }

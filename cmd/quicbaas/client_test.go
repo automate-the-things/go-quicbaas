@@ -29,7 +29,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/storage/memory"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
@@ -95,26 +94,33 @@ func (m *mockClient) Search() quicbaas.SearchService                        { re
 func (m *mockClient) Storage() quicbaas.StorageService                      { return nil }
 func (m *mockClient) Async() quicbaas.AsyncService                          { return nil }
 func (m *mockClient) AI() quicbaas.AIService                                { return nil }
-func (m *mockClient) DataStore() (quicbaas.QRDBKVStore, error)              { return nil, nil }
+func (m *mockClient) QRDBData() (quicbaas.QRDBDataService, error)           { return nil, nil }
+
+func (m *mockClient) DataStore() (quicbaas.QRDBKVStore, error) { return nil, nil }
 
 func (m *mockClient) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService       { return nil }
 func (m *mockClient) TenantMgmtService() quicbaas.TenantService                  { return nil }
+func (m *mockClient) Compute() quicbaas.ComputeService                           { return nil }
 func (m *mockClient) Barrier() (quicbaas.QRDBBarrierClient, error)               { return nil, nil }
 func (m *mockClient) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error)      { return nil, nil }
 func (m *mockClient) SealStore() (quicbaas.QRDBSealStoreClient, error)           { return nil, nil }
 func (m *mockClient) TenantMgmt() (quicbaas.QRDBTenantClient, error)             { return nil, nil }
 func (m *mockClient) CustodianGroup() (quicbaas.QRDBCustodianGroupClient, error) { return nil, nil }
 func (m *mockClient) Share() (quicbaas.QRDBShareClient, error)                   { return nil, nil }
+func (m *mockClient) QRDBCluster() (*quicbaas.QRDBClusterClient, error)          { return nil, nil }
+func (m *mockClient) QRDBMembership() (quicbaas.QRDBMembershipClient, error)     { return nil, nil }
+func (m *mockClient) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error)       { return nil, nil }
 func (m *mockClient) Close() error {
 	m.closed = true
 	return nil
 }
 
-func (m *mockClient) Project() quicbaas.ProjectClient { return nil }
-func (m *mockClient) SDLC() quicbaas.SDLCClient       { return nil }
-func (m *mockClient) Prompts() quicbaas.PromptsClient { return nil }
-func (m *mockClient) Agents() quicbaas.AgentsClient   { return nil }
-func (m *mockClient) Account() quicbaas.AccountClient { return nil }
+func (m *mockClient) Project() quicbaas.ProjectClient                 { return nil }
+func (m *mockClient) SDLC() quicbaas.SDLCClient                       { return nil }
+func (m *mockClient) Prompts() quicbaas.PromptsClient                 { return nil }
+func (m *mockClient) Agents() quicbaas.AgentsClient                   { return nil }
+func (m *mockClient) PolicyDocuments() quicbaas.PolicyDocumentsClient { return nil }
+func (m *mockClient) Account() quicbaas.AccountClient                 { return nil }
 
 func (m *mockClient) Orchestrator() quicbaas.OrchestratorClient { return nil }
 
@@ -785,31 +791,6 @@ func TestLoadMCPAuthToken_ExpiredTokenFile(t *testing.T) {
 
 	token := loadStoredAuthToken()
 	assert.Empty(t, token, "should return empty for expired token")
-}
-
-// --------------------------------------------------------------------------
-// memoryStorageReaderAdapter.NewIterator error path (closed storage)
-// --------------------------------------------------------------------------
-
-func TestMemoryStorageReaderAdapter_NewIterator_ClosedStorage(t *testing.T) {
-	ensureTestLoggerInitialized(t)
-
-	memStorage := memory.New(log)
-	adapter := &memoryStorageReaderAdapter{storage: memStorage}
-
-	// Close the storage first
-	err := memStorage.Close()
-	require.NoError(t, err)
-
-	// NewIterator on closed storage should return an iterator with an error
-	iter := adapter.NewIterator(nil)
-	require.NotNil(t, iter)
-
-	// The iterator should be invalid or have an error
-	ok := iter.SeekToFirst()
-	if !ok {
-		assert.False(t, ok)
-	}
 }
 
 // TestBuildSDKClientOptions_TenantScopesTheClient proves --tenant reaches the

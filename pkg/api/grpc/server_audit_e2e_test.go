@@ -56,7 +56,7 @@ func tenantInjectingInterceptor(callerTenant string) realgrpc.UnaryServerInterce
 // iampb.AuditServiceClient plus a cleanup function. It exists in pkg/api/grpc
 // (rather than importing this package from pkg/server, which would be a
 // cycle) so it can construct the AuditServer with any iam.AuditLogger,
-// including the node-backed one pkg/server.NewNodeAuditLogger builds in
+// including the node-backed one iam.NewNodeAuditLogger builds in
 // production. callerTenant, when non-empty, is bound into every request's
 // context via tenantInjectingInterceptor, simulating an authenticated
 // caller in that tenant.
@@ -93,10 +93,9 @@ func newAuditServiceBufconn(t *testing.T, logger iam.AuditLogger, callerTenant s
 func TestAuditService_GRPC_RoundTrip_NodeBackedChain(t *testing.T) {
 	sink := qrdbsdk.NewAuditRingBuffer(1000)
 
-	// pkg/server.NewNodeAuditLogger cannot be imported here (pkg/server
-	// imports pkg/api/grpc, which would cycle); a minimal iam.AuditLogger
-	// backed by the SAME qrdbsdk.NodeAuditLogger sink type reproduces
-	// exactly what pkg/server/node_audit_logger.go does, proving the wire
+	// A minimal iam.AuditLogger backed by the SAME qrdbsdk.NodeAuditLogger
+	// sink type reproduces what iam.NewNodeAuditLogger
+	// (pkg/iam/node_audit_logger.go) builds, proving the wire
 	// path this test targets (AuditServiceAdapter -> AuditServer ->
 	// iampb.AuditServiceClient) without re-deriving that adapter's own
 	// already-unit-tested conversion logic.
@@ -164,7 +163,7 @@ func (l *grpcTestNodeBackedAuditLogger) Log(ctx context.Context, e *iam.AuditEve
 	if e.Actor != nil {
 		actor = e.Actor.UserID
 	}
-	l.sink.Emit(ctx, qrdbsdk.NodeAuditEvent{
+	return l.sink.Emit(ctx, qrdbsdk.NodeAuditEvent{
 		Timestamp:  e.Timestamp,
 		Actor:      actor,
 		TenantID:   e.TenantID,
@@ -173,7 +172,6 @@ func (l *grpcTestNodeBackedAuditLogger) Log(ctx context.Context, e *iam.AuditEve
 		Outcome:    string(e.Outcome),
 		Attributes: map[string]any{"iam_id": e.ID, "iam_event_type": string(e.EventType), "iam_category": string(e.Category)},
 	})
-	return nil
 }
 
 func (l *grpcTestNodeBackedAuditLogger) LogAsync(e *iam.AuditEvent) {

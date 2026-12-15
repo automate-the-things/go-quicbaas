@@ -48,7 +48,7 @@ const TenantKeyPrefix = "kms/tenant/"
 // compatibility with single-tenant deployments.
 type KVStoreStorageAdapter struct {
 	kvstore  interfaces.KVStore
-	tenantID string // empty = single-tenant (backward compatible)
+	tenantID string // empty = single-tenant: keys are stored without a tenant prefix
 
 	// putIfAbsentMu serializes the Exists+Put performed by PutIfAbsent within
 	// this process. The underlying interfaces.KVStore exposes no compare-and-swap
@@ -58,7 +58,7 @@ type KVStoreStorageAdapter struct {
 }
 
 // NewKVStoreStorageAdapter creates a new adapter wrapping QuicBaaS's KVStore interface.
-// This constructor creates a single-tenant adapter (backward compatible).
+// This constructor creates a single-tenant adapter, whose keys carry no tenant prefix.
 func NewKVStoreStorageAdapter(kvstore interfaces.KVStore) (xkms.StorageBackend, error) {
 	if kvstore == nil {
 		return nil, ErrNilStorage
