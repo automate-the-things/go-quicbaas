@@ -1851,6 +1851,130 @@ func TestSTOMPHandler_TransactionCommitSameConnectionSubscriber(t *testing.T) {
 	}
 }
 
+// dialSubscribedSTOMP connects a STOMP client to a test server, subscribes
+// it to destination and waits for the subscription's RECEIPT.
+func dialSubscribedSTOMP(t *testing.T, ctx context.Context, destination string) *websocket.Conn {
+	t.Helper()
+	handler := NewSTOMPHandler(nil)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		session := newGrantedSession("session-"+r.RemoteAddr, "stomp", conn)
+		_ = handler.HandleConnection(session.Context(), conn, session)
+	}))
+	t.Cleanup(server.Close)
+
+	client, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("Dial failed: %v", err)
+	}
+	t.Cleanup(func() { client.Close(websocket.StatusNormalClosure, "test complete") })
+
+	if err := client.Write(ctx, websocket.MessageText, buildSTOMPFrame("CONNECT", map[string]string{"accept-version": "1.2", "host": "localhost"}, "")); err != nil {
+		t.Fatalf("write CONNECT failed: %v", err)
+	}
+	if _, data, err := client.Read(ctx); err != nil || !bytes.HasPrefix(data, []byte("CONNECTED")) {
+		t.Fatalf("read CONNECTED failed: %v %q", err, data)
+	}
+	if err := client.Write(ctx, websocket.MessageText, buildSTOMPFrame("SUBSCRIBE", map[string]string{
+		"id":          "sub-1",
+		"destination": destination,
+		"ack":         "auto",
+		"receipt":     "r-sub",
+	}, "")); err != nil {
+		t.Fatalf("write SUBSCRIBE failed: %v", err)
+	}
+	for {
+		_, data, err := client.Read(ctx)
+		if err != nil {
+			t.Fatalf("read SUBSCRIBE receipt failed: %v", err)
+		}
+		if bytes.HasPrefix(data, []byte("RECEIPT")) {
+			return client
+		}
+	}
+}
+
+// stompBody returns a frame's body: the bytes after the blank line that
+// ends its headers, up to the first NUL.
+func stompBody(data []byte) string {
+	_, body, found := bytes.Cut(data, []byte("\n\n"))
+	if !found {
+		return ""
+	}
+	if i := bytes.IndexByte(body, 0); i >= 0 {
+		body = body[:i]
+	}
+	return string(body)
+}
+
+// readSTOMPMessage reads frames until a MESSAGE arrives and returns its body.
+func readSTOMPMessage(t *testing.T, ctx context.Context, client *websocket.Conn) string {
+	t.Helper()
+	for {
+		_, data, err := client.Read(ctx)
+		if err != nil {
+			t.Fatalf("read MESSAGE failed: %v", err)
+		}
+		if bytes.HasPrefix(data, []byte("MESSAGE")) {
+			return stompBody(data)
+		}
+	}
+}
+
+// TestSTOMPHandler_SendSplitAcrossMessages: a SEND frame split across two
+// WebSocket messages is published once, whole.
+func TestSTOMPHandler_SendSplitAcrossMessages(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client := dialSubscribedSTOMP(t, ctx, "/queue/split")
+
+	if err := client.Write(ctx, websocket.MessageText, []byte("SEND\ndestination:/queue/split\ncontent-length:10\n\nhello")); err != nil {
+		t.Fatalf("write first part failed: %v", err)
+	}
+	if err := client.Write(ctx, websocket.MessageText, []byte("world\x00")); err != nil {
+		t.Fatalf("write second part failed: %v", err)
+	}
+	readCtx, readCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer readCancel()
+	if body := readSTOMPMessage(t, readCtx, client); body != "helloworld" {
+		t.Fatalf("split SEND delivered body %q, want %q", body, "helloworld")
+	}
+
+	if err := client.Write(ctx, websocket.MessageText, buildSTOMPFrame("SEND", map[string]string{"destination": "/queue/split"}, "after")); err != nil {
+		t.Fatalf("write SEND failed: %v", err)
+	}
+	if body := readSTOMPMessage(t, readCtx, client); body != "after" {
+		t.Fatalf("SEND after the split frame delivered body %q, want %q", body, "after")
+	}
+}
+
+// TestSTOMPHandler_SendFramesCoalesced: two SEND frames in one WebSocket
+// message are both published, in order.
+func TestSTOMPHandler_SendFramesCoalesced(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client := dialSubscribedSTOMP(t, ctx, "/queue/both")
+
+	data := append(buildSTOMPFrame("SEND", map[string]string{"destination": "/queue/both"}, "a"),
+		buildSTOMPFrame("SEND", map[string]string{"destination": "/queue/both"}, "b")...)
+	if err := client.Write(ctx, websocket.MessageText, data); err != nil {
+		t.Fatalf("write coalesced SEND frames failed: %v", err)
+	}
+	readCtx, readCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer readCancel()
+	for _, want := range []string{"a", "b"} {
+		if body := readSTOMPMessage(t, readCtx, client); body != want {
+			t.Fatalf("coalesced SEND delivered body %q, want %q", body, want)
+		}
+	}
+}
+
 func TestSTOMPHandler_TransactionAbortNoDelivery(t *testing.T) {
 	handler := NewSTOMPHandler(nil)
 	messageReceived := make(chan []byte, 1)
