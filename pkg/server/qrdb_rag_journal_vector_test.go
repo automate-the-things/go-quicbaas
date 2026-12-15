@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -77,4 +78,30 @@ func TestQRDBRAG_ShrunkDocumentMatchesAFreshIngest(t *testing.T) {
 	assert.ElementsMatch(t, qrdbRAGTestVectorIDs(freshVec), qrdbRAGTestVectorIDs(vec))
 	assert.Len(t, qrdbRAGTestKeys(kv, qrdbRAGJournalPrefix("docs", "doc-1")), len(qrdbRAGTestKeys(freshKV, qrdbRAGJournalPrefix("docs", "doc-1"))),
 		"the journal records only what the last ingest wrote")
+}
+
+
+// An ingest stopped after a chunk's vector is written but before its chunk
+// key leaves nothing behind: the shorter retry ends with exactly what a
+// fresh ingest of the retry's text leaves, the stopped chunk's vector gone.
+func TestQRDBRAG_InterruptedIngestLeavesNoOrphanVector(t *testing.T) {
+	const three = "Old apples paragraph.\n\nOld rivers paragraph.\n\nOld mountains paragraph."
+	const one = "New orchards paragraph."
+	svc, vec, kv := qrdbRAGTestStores()
+	kv.failPutOnce = map[string]error{qrdbRAGChunkKey("docs", "doc-1", 1): errors.New("node stopped")}
+	_, err := svc.IngestDocument(context.Background(), &qrdbservice.IngestDocumentRequest{
+		DocumentID:  "doc-1",
+		Text:        three,
+		Namespace:   "docs",
+		ChunkConfig: &qrdbservice.ChunkConfig{Strategy: "paragraph", ChunkSize: 60, MinSize: 1},
+	})
+	require.Error(t, err, "the ingest stops at the second chunk key")
+	require.Contains(t, qrdbRAGTestVectorIDs(vec), qrdbRAGChunkVectorID("docs", "doc-1", 1), "the second chunk's vector was written")
+
+	qrdbRAGTestIngestDoc(t, svc, "doc-1", one)
+
+	fresh, freshVec, freshKV := qrdbRAGTestStores()
+	qrdbRAGTestIngestDoc(t, fresh, "doc-1", one)
+	assert.ElementsMatch(t, qrdbRAGTestVectorIDs(freshVec), qrdbRAGTestVectorIDs(vec), "no vector of the stopped ingest remains")
+	assert.ElementsMatch(t, qrdbRAGTestStoredKeys(freshKV), qrdbRAGTestStoredKeys(kv))
 }
