@@ -6204,14 +6204,22 @@ docker-build-integration-image: ## Build the integration devcontainer image, the
 integration-test integration-bench cluster-down-integration integration-images: export QUICBAAS_INTEGRATION_IMAGE = $(INTEGRATION_IMAGE)
 integration-test integration-bench cluster-down-integration integration-images: export IT_TEST_IMAGE := $(IT_TEST_IMAGE)
 
-# CI's integration-image job (#3002): build the integration node image and the
-# compose test-runner image, with every integration test binary pre-built in
-# it, once per run. The shards load both and run make integration-test
+# CI builds the integration node image and the compose test-runner image, with
+# every integration test binary pre-built in it, once per run, in two separate
+# jobs that run in parallel (#3002, #3507): integration-image builds the node
+# image, and integration-test-image runs make integration-images
+# IT_NODE_IMAGE=skip, which builds the test-runner image without building the
+# node image a second time. The shards load both and run make integration-test
 # IT_PREBUILT=1, which builds neither. IT_BUILD_SERVICES names every compose
 # service with a build: section, as the old shard path built them all with a
 # bare compose build; integration-test stays last. test/buildgates pins the
 # list to the compose file, so a new build: section cannot be left unbuilt.
 IT_BUILD_SERVICES := integration-test
+
+# IT_NODE_IMAGE=skip makes integration-images build the test-runner image alone
+# (#3507); the default builds the node image first, as a developer's
+# make integration-images always has.
+IT_NODE_IMAGE ?= build
 
 .PHONY: it-fixture-tags
 it-fixture-tags: ## Print the fixture images' handover tags (#3463), as CI saves them with the test-runner image
@@ -6219,7 +6227,9 @@ it-fixture-tags: ## Print the fixture images' handover tags (#3463), as CI saves
 
 .PHONY: integration-images
 integration-images: ## Build the integration node image and the test-runner image (with its test binaries) once
+ifneq ($(IT_NODE_IMAGE),skip)
 	@$(MAKE) --no-print-directory docker-build-integration-image
+endif
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@set -o pipefail; \
 	trap '$(GOMODAUTH_CLEAR)' EXIT; \
