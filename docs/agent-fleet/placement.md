@@ -1,10 +1,16 @@
 # Agent Fleet — Placement, Drift and Actuation (design note)
 
-> **Status: DESIGN** · Last verified: 2026-11-13
+> **Status: DESIGN** · Last verified: 2026-12-15
 > The design for SPEC row `declarative-placement` (go-quicbaas#28, row issue
 > #1681), built by salvaging the archived wp13 placement and wp14 actuation
-> work (go-quicbaas#761) onto today's fleet code. P0 to P2 (the spec, its
-> store, the host inventory and the drift report) are built; the rest is not. Where a question needs the owner or the CA it is listed
+> work (go-quicbaas#761) onto today's fleet code. P0 to P4 (the spec, its
+> store, the host inventory, the drift report, the service verbs and the
+> consent ledger) are built, and P5's core (the actuator, the actuation
+> ledger, move claims and the reconciler sweep) is built in
+> `pkg/orchestration/placement_actuation.go`. Still to build: the
+> `Relocator` over strict-affinity re-spawn, the admission adapter over
+> `FleetAdmission`, the server's sweep wiring and the `ListActuations` verb.
+> Where a question needs the owner or the CA it is listed
 > under [Open questions](#open-questions), not decided.
 
 Placement says **where a class of work may run**, reports where it actually
@@ -218,6 +224,35 @@ that failed and then succeeded leaves two records, while repeats of one result
 collapse. Two artifacts, two facts: the consent request says a person agreed,
 and the actuation record says the system acted.
 
+**As built** (`pkg/orchestration/placement_actuation.go`):
+
+- `Actuator.Actuate(report)` re-reads the spec and refuses
+  (`ActuationRefusedError`) a report whose generation, role or disposition
+  is no longer the stored spec's, a nil report, and an `unclassified` or
+  unknown disposition. A `forbidden` spec moves nothing and lists each piece
+  of work as skipped.
+- One move per piece of work: a finding whose remedy is `relocate` names
+  the work, its source and the destinations. Work two findings name moves
+  once; `no_candidate` work is skipped.
+- Custody moves are off by default (`ActuatorConfig.CustodyMoves`): an
+  `agent` spec is reported and its work skipped as `custody_unavailable`,
+  with no consent request raised. When on, the actuator raises the move's
+  request and moves only when it is `granted`; `pending` and `refused` are
+  skipped, and a ledger it cannot read fails the move.
+- Destinations are asked of admission (`PlacementDestinationAdmitter`) in
+  the report's order. A refusal (`admission_refused`) or an admission that
+  cannot answer (`admission_failed`) is recorded and the next destination
+  is asked; the first admitted one gets the move, and its outcome is
+  `relocated` or `relocate_failed`. A failed relocation is retried by the
+  next sweep, not fanned out to the other hosts.
+- Each move is claimed in the shared store before it is ordered, keyed by
+  tenant, spec, generation, work and source, so two replicas sweeping the
+  same report order it once. A failed move releases its claim; a moved one
+  keeps it until `ClaimTTL` (default 10 minutes), when a claim left by a
+  replica that died mid-move is also taken over.
+- `PlacementReconciler.Sweep(tenant)` reports and actuates every spec with
+  `actuate` true, in name order; one failing spec does not stop the others.
+
 ## Mapping table
 
 Archive tips: `db4af910` (wp13) and `9e3b13d2` (wp14). Only the placement
@@ -290,7 +325,7 @@ Each slice is one lane (≤ ~150 turns), lands green and leaves main shippable.
 | P3a | `PlacementService` (declare/get/list/withdraw/drift), `placement:read`/`write` contributions, REST + gRPC + embedded + SDK client | Service tests with error paths. Authz table tests (denied without the permission, cross-tenant refused). `make test-service`, `test-api-rest`, `test-api-grpc` and the SDK client's package target |
 | P3b | The same verbs on QUIC, MCP, Unix and the CLI. Docs in `api.md` / `cli.md` | Per-transport handler tests. Parity test across transports. A new `integration-test-fleet-placement` E2E over every transport (CI runs it, since it needs Docker) |
 | P4 | `ConsentLedger` (raise/answer/get), `placement:consent`, list/answer verbs on all transports | Guarded-create race (one request, answer survives a re-raise). Generation change voids a grant. Unreadable ledger refuses. `By` taken from the subject |
-| P5 | `Actuator`, `ActuationLedger`, `Relocator` over strict-affinity re-spawn, admission check, reconciler wiring. Fungible moves first; consented moves behind a granted request | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |
+| P5 | **Core built on the row branch** (`placement_actuation.go`: `Actuator`, `ActuationLedger`, move claims, `PlacementReconciler.Sweep`; tests in `placement_actuation_test.go`). Still to build: the `Relocator` over re-spawn, the `FleetAdmission` destination adapter, the server's sweep wiring and `ListActuations` on every transport. Scope: `Actuator`, `ActuationLedger`, `Relocator` over strict-affinity re-spawn, admission check, reconciler wiring. Fungible moves first; consented moves behind a granted request | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |
 
 ## Open questions
 
