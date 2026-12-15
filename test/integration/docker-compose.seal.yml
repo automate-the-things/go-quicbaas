@@ -104,6 +104,20 @@ services:
 
   # Per-tenant barrier lane (make integration-test-tenantbarrier): a seal-enabled single-node daemon, since the shared cluster has no seal section.
 
+  # Per-run mTLS and PIV material from QuicBaaS's own CA, written to a named volume, never bind-mounted:
+  # a CI runner's Docker daemon cannot see the checkout's paths.
+  tenantbarrier-certs-init:
+    # The tenantbarrier-test image: one build, one tag.
+    image: ${TENANTBARRIER_TEST_IMAGE:-quicbaas-tenantbarrier-test:local}
+    pull_policy: never
+    user: "0:0"
+    working_dir: /workspace/go-quicbaas
+    command: ["go", "run", "./test/integration/certfixture/cmd", "/etc/quicbaas/certs"]
+    volumes:
+      - tenantbarrier-certs:/etc/quicbaas/certs
+    networks:
+      - seal-test-network
+
   # Seal-enabled single-node quicbaasd under test.
   tenantbarrier-node:
     build:
@@ -113,6 +127,8 @@ services:
       dockerfile: test/integration/Dockerfile.node
       args:
         BUILD_TAGS: "${BUILD_TAGS:-local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio}"
+        # The seal-enabled config is baked into the image: a CI runner's Docker daemon cannot see the checkout to bind-mount it.
+        NODE_CONFIG: test/integration/quicbaas-tenantbarrier.yaml
       secrets:
         - gomodauth
     hostname: test-node1
@@ -128,12 +144,16 @@ services:
       - QUICBAAS_SEAL_PASSPHRASE=tenantbarrier-integration-test-passphrase
     volumes:
       - tenantbarrier-data:/data
-      - ./quicbaas-tenantbarrier.yaml:/etc/quicbaas/quicbaas.yaml:ro
-      - ./certs:/etc/quicbaas/certs:ro
+      - tenantbarrier-certs:/etc/quicbaas/certs:ro
+      # Unix socket directory, shared with the test container for the CLI's Unix transport.
+      - tenantbarrier-sockets:/var/run/quicbaas
     # Standalone mode, no Raft.
     command: ["/usr/local/bin/quicbaasd", "start", "--config", "/etc/quicbaas/quicbaas.yaml", "--data-dir", "/data"]
     networks:
       - seal-test-network
+    depends_on:
+      tenantbarrier-certs-init:
+        condition: service_completed_successfully
     healthcheck:
       # Readiness, including the seal auto-unseal, so the runner never races the barrier.
       test: ["CMD", "curl", "-ksf", "https://localhost:8080/api/v1/health/ready"]
@@ -155,6 +175,8 @@ services:
         BUILD_TAGS: "${BUILD_TAGS:-local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio}"
       secrets:
         - gomodauth
+    # Tagged so tenantbarrier-certs-init runs the same image.
+    image: ${TENANTBARRIER_TEST_IMAGE:-quicbaas-tenantbarrier-test:local}
     hostname: tenantbarrier-test
     user: "0:0"
     mem_limit: 4g
@@ -166,19 +188,34 @@ services:
       # The single seal-enabled node; NODE2 and NODE3 unset make a one-node deployment.
       - QUICBAAS_NODE1_URL=https://test-node1:8080
       - QUICBAAS_NODE1_GRPC=test-node1:50051
+      # The CLI built into the test image, run by the cli package's runner.
+      - QUICBAAS_BINARY=/workspace/go-quicbaas/bin/quicbaas
+      # QUIC (HTTP/3 on the REST port) joins the CLI transport matrix.
+      - QUICBAAS_QUIC_ENABLED=true
+      # QUIC address: HTTP/3 is served on the REST port.
+      - QUICBAAS_QUIC_ADDRESS=test-node1:8080
+      # The Unix socket joins the CLI transport matrix.
+      - QUICBAAS_UNIX_ENABLED=true
+      # The node's socket, on the shared tenantbarrier-sockets volume.
+      - QUICBAAS_NODE1_UNIX=/var/run/quicbaas/node1.sock
+      # Fallback name for the same socket.
+      - QUICBAAS_UNIX_SOCKET=/var/run/quicbaas/node1.sock
     volumes:
       # PIV and mTLS fixture bundle, with the fixture CA under ca-keystore/.
-      - ./certs:/etc/quicbaas/certs
+      - tenantbarrier-certs:/etc/quicbaas/certs
+      # The node's Unix socket directory.
+      - tenantbarrier-sockets:/var/run/quicbaas
     working_dir: /workspace/go-quicbaas
     networks:
       - seal-test-network
     depends_on:
+      tenantbarrier-certs-init:
+        condition: service_completed_successfully
       tenantbarrier-node:
         condition: service_healthy
     command: >
       bash -c "
         set -o pipefail;
-        rm -f go.sum sdk/go/go.sum;
         TAGS=$$(echo \"integration $$TEST_BUILD_TAGS\" | tr ' ' '\\n' | grep -vx -e rag -e gpu | tr '\\n' ' ' | sed 's/  */ /g; s/ $$//');
         echo \"Per-tenant barrier integration tests — tags: $$TAGS\";
         go test -v -p 1 -tags \"$$TAGS\" -timeout 30m ./test/integration/tenantbarrier/...
@@ -190,6 +227,8 @@ networks:
 
 volumes:
   tenantbarrier-data:
+  tenantbarrier-sockets:
+  tenantbarrier-certs:
 
 # Module fetch credentials for the image builds.
 secrets:

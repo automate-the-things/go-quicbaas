@@ -48,8 +48,9 @@
 //
 // The node keeps the shared cluster's test-node1 hostname + cert material so
 // the helpers package defaults (endpoints, PIV admin cert, CA key) apply
-// unchanged. All REST calls are made directly via net/http (no CLI binary
-// needed).
+// unchanged. The lifecycle matrix makes its REST calls directly via net/http;
+// the CLI smoke test runs the quicbaas CLI (built into the test image and
+// located by QUICBAAS_BINARY) through the cli package's runner.
 //
 // Identity model (owner decision): the system-admin bearer (helpers.AuthPIV)
 // is a CONTROL-PLANE identity — it provisions tenants and may READ any
@@ -70,18 +71,28 @@
 //
 // # Transport scope
 //
-// This suite exercises the REST transport. The feature contract (init/unseal/
-// seal/status over every transport) is covered at the unit/make-test layer by
-// the per-transport handler tests in pkg/api/{rest,grpc,quic,mcp}. The
-// integration suite's mandate is end-to-end lifecycle correctness against a
-// running daemon, not per-transport wire parity.
+// The seal-enabled node serves all five transports (gRPC, REST, QUIC, MCP and
+// the Unix socket). The barrier lifecycle matrix stays on REST; the CLI smoke
+// test (cli_transports_test.go) reads a tenant barrier's status with the CLI
+// on all five transports via the cli package's runner. The full per-transport
+// contract (init/unseal/seal/status) is covered at the unit/make-test layer by
+// the per-transport handler tests in pkg/api/{rest,grpc,quic,mcp}.
 package tenantbarrier
 
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -188,20 +199,23 @@ func barrierPath(tenantID, verb string) string {
 }
 
 // tenantBarrierInitReq is the wire body for POST .../barrier/init.
+// Passphrase is base64 on the wire: encoding/json encodes a []byte, as
+// go-qrdb's TenantBarrierInitRequest declares it.
 type tenantBarrierInitReq struct {
 	Strategy   string `json:"strategy,omitempty"`
-	Passphrase string `json:"passphrase,omitempty"`
+	Passphrase []byte `json:"passphrase,omitempty"`
 	Threshold  int    `json:"threshold,omitempty"`
 	Shares     int    `json:"shares,omitempty"`
 }
 
-// tenantBarrierInitResp is the 200 body for a Shamir init.
+// tenantBarrierInitResp is the 200 body for a Shamir init: metadata only;
+// the shares stay sealed to the officers.
 type tenantBarrierInitResp struct {
-	TenantID    string   `json:"tenant_id"`
-	Strategy    string   `json:"strategy"`
-	Shares      []string `json:"shares"`
-	Threshold   int      `json:"threshold"`
-	TotalShares int      `json:"total_shares"`
+	TenantID    string `json:"tenant_id"`
+	Strategy    string `json:"strategy"`
+	Threshold   int    `json:"threshold"`
+	TotalShares int    `json:"total_shares"`
+	ShareCount  int    `json:"share_count"`
 }
 
 // tenantBarrierUnsealReq is the wire body for POST .../barrier/unseal.
@@ -237,7 +251,8 @@ type tenantBarrierStatusResp struct {
 
 // initTenantBarrier calls POST .../barrier/init and decodes the response.
 // For none/passphrase strategies the expected status is 204 (no body); for
-// shamir it is 200 with a tenantBarrierInitResp. Returns the raw status code
+// shamir it is 200 with a tenantBarrierInitResp carrying metadata only (the
+// shares stay sealed to the registered officers). Returns the raw status code
 // and body alongside any network error so callers can assert both successes
 // and expected failures.
 func initTenantBarrier(ctx context.Context, tenantID, bearer string, req tenantBarrierInitReq) (int, *tenantBarrierInitResp, []byte, error) {
@@ -253,6 +268,134 @@ func initTenantBarrier(ctx context.Context, tenantID, bearer string, req tenantB
 		return status, &resp, body, nil
 	}
 	return status, nil, body, nil
+}
+
+// tenantOfficer is a Shamir officer of a tenant barrier: its ECDSA P-256
+// key, and the client certificate the cluster CA signs at registration.
+type tenantOfficer struct {
+	username string
+	key      *ecdsa.PrivateKey
+	cert     tls.Certificate
+}
+
+// newTenantOfficer makes an officer with a fresh ECDSA P-256 key and returns
+// it with the PEM of a CSR (subject CN=username) signed by that key.
+func newTenantOfficer(t *testing.T, username string) (*tenantOfficer, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoErrorf(t, err, "officer %s: generate key", username)
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: username},
+	}, key)
+	require.NoErrorf(t, err, "officer %s: create CSR", username)
+	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
+	return &tenantOfficer{username: username, key: key}, string(csrPEM)
+}
+
+// registerTenantOfficer registers o with the tenant barrier from csrPEM,
+// keeps the client certificate the cluster signs, and returns the officer's
+// share index.
+func registerTenantOfficer(t *testing.T, ctx context.Context, tenantID, bearer string, o *tenantOfficer, csrPEM string) int {
+	t.Helper()
+	path := fmt.Sprintf("/v1/tenants/%s/barrier/officers", tenantID)
+	status, body, err := doREST(ctx, http.MethodPost, path, bearer, map[string]string{
+		"username":           o.username,
+		"csr_pem":            csrPEM,
+		"authenticator_type": "software",
+	})
+	require.NoErrorf(t, err, "register officer %s", o.username)
+	require.Equalf(t, http.StatusOK, status, "register officer %s: status=%d body=%s", o.username, status, body)
+
+	var resp struct {
+		CertPEM    string `json:"cert_pem"`
+		ShareIndex int    `json:"share_index"`
+	}
+	require.NoErrorf(t, json.Unmarshal(body, &resp), "register officer %s: decode status=%d body=%s", o.username, status, body)
+	require.NotEmptyf(t, resp.CertPEM, "register officer %s: no cert_pem; status=%d body=%s", o.username, status, body)
+
+	keyDER, err := x509.MarshalECPrivateKey(o.key)
+	require.NoErrorf(t, err, "register officer %s: marshal key", o.username)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	cert, err := tls.X509KeyPair([]byte(resp.CertPEM), keyPEM)
+	require.NoErrorf(t, err, "register officer %s: key pair; status=%d body=%s", o.username, status, body)
+	o.cert = cert
+	return resp.ShareIndex
+}
+
+// claimTenantOfficerShare claims o's sealed share over a connection that
+// presents o's client certificate: begin returns a nonce, complete takes the
+// officer's ECDSA signature over SHA-256 of the decoded nonce and returns the
+// share. It returns the share's value, the string the unseal-share call takes.
+func claimTenantOfficerShare(t *testing.T, ctx context.Context, tenantID, bearer string, o *tenantOfficer) string {
+	t.Helper()
+	step, status, body, value := tryClaimTenantOfficerShare(t, ctx, tenantID, bearer, o)
+	require.Equalf(t, http.StatusOK, status, "claim %s %s: status=%d body=%s", o.username, step, status, body)
+	require.NotEmptyf(t, value, "claim %s complete: empty share value; status=%d body=%s", o.username, status, body)
+	return value
+}
+
+// tryClaimTenantOfficerShare runs the claim of claimTenantOfficerShare and
+// stops at the first step that does not answer 200. It returns that step
+// ("begin" or "complete"), its status and body, and the share value when
+// both steps answered 200.
+func tryClaimTenantOfficerShare(t *testing.T, ctx context.Context, tenantID, bearer string, o *tenantOfficer) (string, int, []byte, string) {
+	t.Helper()
+	cfg, err := helpers.IntegrationTLSConfig()
+	require.NoError(t, err, "integration TLS config")
+	cfg.Certificates = []tls.Certificate{o.cert}
+	client := &http.Client{Timeout: restTimeout, Transport: &http.Transport{TLSClientConfig: cfg}}
+	base := fmt.Sprintf("%s/v1/tenants/%s/barrier/officers/%s/claim/", restBaseURL(), tenantID, o.username)
+
+	post := func(step string, reqBody interface{}) (int, []byte) {
+		data, merr := json.Marshal(reqBody)
+		require.NoErrorf(t, merr, "claim %s %s: marshal body", o.username, step)
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, base+step, bytes.NewReader(data))
+		require.NoErrorf(t, rerr, "claim %s %s: build request", o.username, step)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		resp, derr := client.Do(req)
+		require.NoErrorf(t, derr, "claim %s %s", o.username, step)
+		defer resp.Body.Close()
+		body, berr := io.ReadAll(resp.Body)
+		require.NoErrorf(t, berr, "claim %s %s: read body; status=%d", o.username, step, resp.StatusCode)
+		return resp.StatusCode, body
+	}
+
+	status, body := post("begin", map[string]string{})
+	if status != http.StatusOK {
+		return "begin", status, body, ""
+	}
+	var begin struct {
+		NonceHex string `json:"nonce_hex"`
+	}
+	require.NoErrorf(t, json.Unmarshal(body, &begin), "claim %s begin: decode status=%d body=%s", o.username, status, body)
+	nonce, err := hex.DecodeString(begin.NonceHex)
+	require.NoErrorf(t, err, "claim %s begin: nonce_hex; status=%d body=%s", o.username, status, body)
+	require.NotEmptyf(t, nonce, "claim %s begin: empty nonce; status=%d body=%s", o.username, status, body)
+
+	digest := sha256.Sum256(nonce)
+	sig, err := ecdsa.SignASN1(rand.Reader, o.key, digest[:])
+	require.NoErrorf(t, err, "claim %s: sign nonce", o.username)
+
+	status, body = post("complete", map[string]string{
+		"nonce_hex": begin.NonceHex,
+		"signature": base64.StdEncoding.EncodeToString(sig),
+	})
+	if status != http.StatusOK {
+		return "complete", status, body, ""
+	}
+	var complete struct {
+		ShareIndex int    `json:"share_index"`
+		ShareBytes string `json:"share_bytes"`
+	}
+	require.NoErrorf(t, json.Unmarshal(body, &complete), "claim %s complete: decode status=%d body=%s", o.username, status, body)
+	shareJSON, err := base64.StdEncoding.DecodeString(complete.ShareBytes)
+	require.NoErrorf(t, err, "claim %s complete: share_bytes; status=%d body=%s", o.username, status, body)
+	var share struct {
+		Value string `json:"value"`
+	}
+	require.NoErrorf(t, json.Unmarshal(shareJSON, &share), "claim %s complete: share JSON; status=%d body=%s", o.username, status, body)
+	return "complete", status, body, share.Value
 }
 
 // sealTenantBarrier calls POST .../barrier/seal. Expected status 204.
@@ -333,7 +476,7 @@ func volumePoolAvailable(t *testing.T) bool {
 
 	status, _, body, err := initTenantBarrier(ctx, probeTenantID, probeBearer, tenantBarrierInitReq{
 		Strategy:   "passphrase",
-		Passphrase: "probe-passphrase",
+		Passphrase: []byte("probe-passphrase"),
 	})
 	if err != nil {
 		t.Logf("volumePoolAvailable: probe init network error (treating as absent): %v", err)
