@@ -278,5 +278,5 @@ func TestSDLCTriage_AReadyIssueIsDeliveredAndAnUndeclaredReplyIsNot(t *testing.T
 	require.Empty(t, loopForge.issueLabels(92), "an undeclared reply labelled the issue")
 	require.Empty(t, loopForge.commentsOn(92), "an undeclared reply was written to the issue")
 	require.Len(t, loopForge.pullRequests(), 1, "an undeclared reply opened a pull request")
-	require.Equal(t, 1, rig.backend.workerSpawnCount(), "a worker was spawned for an issue no verdict admitted")
+	require.Equal(t, 1, rig.backend.spawnCount(), "a worker was spawned for an issue no verdict admitted")
 }
