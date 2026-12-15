@@ -848,6 +848,7 @@ func (s *Server) adoptCA(ca xkmssdk.TrustedCA) {
 	if s.caAdapter != nil {
 		s.caAdapter.SetCA(ca)
 	}
+	s.bindQRDBClusterCA(ca)
 	s.bindCAToXKMSService()
 }
 
