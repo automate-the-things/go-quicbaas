@@ -33,7 +33,9 @@ const assignmentScopeOp = "iam.admin.assignment"
 //     (non-empty TenantIDs, every entry T): an assignment shared with
 //     another tenant is outside T's reach;
 //   - creates, or retargets to, only TenantIDs wholly in T; an empty list
-//     means the system tenant and is refused too.
+//     means the system tenant and is refused too;
+//   - never grants super_admin, on create or update (ErrForbidden): that
+//     role is the system's to grant (AuthorizeAdminAssignmentRole).
 // An assignment outside the caller's reach is reported as
 // ErrAdminAssignmentNotFound, so its existence is not disclosed. Internal
 // callers (boot, operator SSO) keep using the unscoped methods.
@@ -91,6 +93,9 @@ func (m *AdminManager) CreateAssignmentForCaller(ctx context.Context, opts Creat
 		if err := checkAssignmentTenantIDs(assignmentScopeOp, tenant, opts.TenantIDs); err != nil {
 			return nil, err
 		}
+		if err := AuthorizeAdminAssignmentRole(ctx, assignmentScopeOp, opts.AdminRole); err != nil {
+			return nil, err
+		}
 	}
 	return m.CreateAssignment(ctx, opts)
 }
@@ -128,6 +133,11 @@ func (m *AdminManager) UpdateAssignmentForCaller(ctx context.Context, id string,
 	if !system {
 		if opts.TenantIDs != nil {
 			if err := checkAssignmentTenantIDs(assignmentScopeOp, tenant, opts.TenantIDs); err != nil {
+				return nil, err
+			}
+		}
+		if opts.AdminRole != nil {
+			if err := AuthorizeAdminAssignmentRole(ctx, assignmentScopeOp, *opts.AdminRole); err != nil {
 				return nil, err
 			}
 		}

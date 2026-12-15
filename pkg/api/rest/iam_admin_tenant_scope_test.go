@@ -60,7 +60,7 @@ func TestAdminRoutes_TenantScope(t *testing.T) {
 	createBody := func(t *testing.T, tenantIDs []string) []byte {
 		t.Helper()
 		body, err := json.Marshal(iam.CreateAdminAssignmentOptions{
-			UserID: 61003, AdminRole: iam.AdminRoleSuperAdmin, TenantIDs: tenantIDs, GrantedBy: "tenant_a-admin",
+			UserID: 61003, AdminRole: iam.AdminRoleTenantAdmin, TenantIDs: tenantIDs, GrantedBy: "tenant_a-admin",
 		})
 		require.NoError(t, err)
 		return body
@@ -89,6 +89,30 @@ func TestAdminRoutes_TenantScope(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/assignments", bytes.NewReader(createBody(t, []string{"tenant_a"})))
 		handler.CreateAdminAssignment(rr, asTenantCaller(req, "tenant_a"))
 		assert.Equal(t, http.StatusCreated, rr.Code, rr.Body.String())
+	})
+
+	t.Run("tenant caller granting super_admin is refused, on create and update", func(t *testing.T) {
+		handler, mgr, own, _ := seed(t)
+		body, err := json.Marshal(iam.CreateAdminAssignmentOptions{
+			UserID: 61003, AdminRole: iam.AdminRoleSuperAdmin, TenantIDs: []string{"tenant_a"}, GrantedBy: "tenant_a-admin",
+		})
+		require.NoError(t, err)
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/assignments", bytes.NewReader(body))
+		handler.CreateAdminAssignment(rr, asTenantCaller(req, "tenant_a"))
+		assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+		list, err := mgr.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{UserID: 61003})
+		require.NoError(t, err)
+		assert.Empty(t, list, "a refused create must store nothing")
+
+		rr = httptest.NewRecorder()
+		req = withChiParams(httptest.NewRequest(http.MethodPut, "/x", bytes.NewReader([]byte(`{"admin_role": "super_admin"}`))),
+			map[string]string{"assignment_id": own.ID})
+		handler.UpdateAdminAssignment(rr, asTenantCaller(req, "tenant_a"))
+		assert.Equal(t, http.StatusForbidden, rr.Code, rr.Body.String())
+		after, err := mgr.GetAssignment(ctx, own.ID)
+		require.NoError(t, err)
+		assert.NotEqual(t, iam.AdminRoleSuperAdmin, after.AdminRole)
 	})
 
 	t.Run("create with no caller tenant is refused", func(t *testing.T) {

@@ -65,6 +65,46 @@ func TestExecuteIAMAdminAssignment_OtherTenantNotFound(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// The MCP update tool refuses moving a caller's own assignment into another
+// tenant, or clearing its tenants to the system scope, and refuses granting
+// super_admin; the assignment is left as it was (#2745).
+func TestExecuteIAMAdminAssignmentUpdate_OwnAssignmentStaysInTenant(t *testing.T) {
+	mock := newAdminMockWithManager(t)
+	reg := &ToolRegistry{service: mock, logger: newTestLogger(t)}
+
+	own, err := mock.adminMgr.CreateAssignment(sysCtx(), iam.CreateAdminAssignmentOptions{
+		UserID:    50003,
+		AdminRole: iam.AdminRoleUserAdmin,
+		TenantIDs: []string{"tenant-a"},
+		GrantedBy: "seed",
+	})
+	require.NoError(t, err)
+	callerA := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+	for name, args := range map[string]map[string]interface{}{
+		"into another tenant": {"tenant_ids": []interface{}{"tenant-b"}},
+		"own and another":     {"tenant_ids": []interface{}{"tenant-a", "tenant-b"}},
+		"cleared to system":   {"tenant_ids": []interface{}{}},
+		"granted super_admin": {"admin_role": string(iam.AdminRoleSuperAdmin)},
+	} {
+		args["assignment_id"] = own.ID
+		_, err := reg.executeIAMAdminAssignmentUpdate(callerA, args)
+		requireMCPForbidden(t, err)
+		after, getErr := mock.adminMgr.GetAssignment(sysCtx(), own.ID)
+		require.NoError(t, getErr)
+		assert.Equal(t, []string{"tenant-a"}, after.TenantIDs, name)
+		assert.Equal(t, iam.AdminRoleUserAdmin, after.AdminRole, name)
+	}
+
+	// Its own tenant stays a valid target.
+	_, err = reg.executeIAMAdminAssignmentUpdate(callerA, map[string]interface{}{
+		"assignment_id": own.ID,
+		"tenant_ids":    []interface{}{"tenant-a"},
+		"active":        false,
+	})
+	require.NoError(t, err)
+}
+
 // Impersonation start names the tenant it acts in, as REST and gRPC require,
 // and a tenant caller may name only its own (#2745).
 func TestExecuteIAMImpersonationStart_TenantScope(t *testing.T) {

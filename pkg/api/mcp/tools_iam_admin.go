@@ -556,6 +556,14 @@ func (r *ToolRegistry) executeIAMAdminAssignmentUpdate(ctx context.Context, args
 		opts.Metadata = meta
 	}
 
+	// New tenants, when given, may name only the caller's own (#2745), as
+	// on REST and gRPC.
+	if opts.TenantIDs != nil {
+		if err := iam.AuthorizeAdminAssignmentTenants(ctx, "mcp.IAM.AdminAssignmentUpdate", opts.TenantIDs); err != nil {
+			return nil, err
+		}
+	}
+
 	assignment, err := adminMgr.UpdateAssignmentForCaller(ctx, assignmentID, opts)
 	if err != nil {
 		return nil, err
@@ -716,17 +724,9 @@ func (r *ToolRegistry) executeIAMImpersonationEnd(ctx context.Context, args map[
 		return nil, err
 	}
 
-	// A session in another tenant is not the caller's to end (#2745).
-	sessionID := getString(args, "session_id")
-	session, err := adminMgr.GetImpersonationSession(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	if err := iam.AuthorizeImpersonationSession(ctx, "mcp.IAM.ImpersonationEnd", session); err != nil {
-		return nil, err
-	}
-
-	err = adminMgr.EndImpersonation(ctx, sessionID)
+	// EndImpersonation answers not-found for a session in another tenant,
+	// checked under the manager lock with the end itself (#2745).
+	err = adminMgr.EndImpersonation(ctx, getString(args, "session_id"))
 	if err != nil {
 		return nil, err
 	}

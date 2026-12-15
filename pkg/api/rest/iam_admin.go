@@ -657,18 +657,8 @@ func (h *IAMHandler) EndImpersonation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The session must act in the caller's own tenant (#2745).
-	current, err := manager.GetImpersonationSession(ctx, sessionID)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-	if err := iam.AuthorizeImpersonationSession(ctx, "rest.IAM.EndImpersonation", current); err != nil {
-		h.server.handleServiceError(w, r, err)
-		return
-	}
-
-	// End impersonation
+	// End impersonation. A session in another tenant answers not-found,
+	// checked under the manager lock with the end itself (#2745).
 	if err := manager.EndImpersonation(ctx, sessionID); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
