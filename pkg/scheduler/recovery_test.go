@@ -630,8 +630,9 @@ func TestRecoverAbandonedRun_HistoryIsWrittenFirstAndNeverLost(t *testing.T) {
 // TestRecoverAbandonedRun_RefusesAClusteredEngine is the mode gate: on a
 // clustered engine the stripe mutex is one node's exclusivity, not the
 // fleet's, and recovery's unconditional write could overwrite a run another
-// node concurrently completed. The capability is refused by name until a
-// guarded storage transition exists.
+// node concurrently completed. A clustered store that provides no guarded
+// run transition (RunConcluder) is refused by name; one that does recovers
+// (run_conclusion_test.go).
 //
 // Mutation evidence: removing the claims gate lets the clustered engine
 // conclude the run and fails the status assertion.
@@ -649,6 +650,43 @@ func TestRecoverAbandonedRun_RefusesAClusteredEngine(t *testing.T) {
 		t.Fatalf("err = %v, want RecoveryUnsupportedClusteredError", err)
 	}
 	stored, getErr := storage.GetJob(context.Background(), job.ID, JobTenantID(job))
+	if getErr != nil {
+		t.Fatalf("GetJob: %v", getErr)
+	}
+	if stored.Status != JobStatusRunning {
+		t.Fatalf("a refused recovery still moved the job to %s", stored.Status)
+	}
+}
+
+// concluderWithoutGuardedWrites provides the run guard but not guarded job
+// writes: it has ConcludeRun and no MutateJob.
+type concluderWithoutGuardedWrites struct {
+	*mockJobStorage
+}
+
+func (s *concluderWithoutGuardedWrites) ConcludeRun(ctx context.Context, run *RunConclusion, transition RunTransition) (bool, error) {
+	return (&concludingStorage{mockJobStorage: s.mockJobStorage}).ConcludeRun(ctx, run, transition)
+}
+
+// TestRecoverAbandonedRun_RefusesAConcluderWithoutGuardedJobWrites: a
+// clustered store with the run guard but without guarded job writes cannot
+// keep an unguarded job update from overwriting a recovery's conclusion, so
+// the engine refuses recovery as it does for a store without the guard.
+func TestRecoverAbandonedRun_RefusesAConcluderWithoutGuardedJobWrites(t *testing.T) {
+	m := newMockJobStorage()
+	store := &concluderWithoutGuardedWrites{mockJobStorage: m}
+	engine, err := NewWithClustering(DefaultConfig(), store, "node-1", nil)
+	if err != nil {
+		t.Fatalf("NewWithClustering: %v", err)
+	}
+	job := seedRunningJob(t, m, runningRecoveryJob())
+
+	_, err = engine.RecoverAbandonedRun(context.Background(), job, goodAttestation())
+	var unsupported RecoveryUnsupportedClusteredError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("err = %v, want RecoveryUnsupportedClusteredError", err)
+	}
+	stored, getErr := m.GetJob(context.Background(), job.ID, JobTenantID(job))
 	if getErr != nil {
 		t.Fatalf("GetJob: %v", getErr)
 	}

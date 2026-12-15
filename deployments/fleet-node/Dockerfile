@@ -1,7 +1,7 @@
 # QuicBaaS agent daemon container.
 
 # Builder stage: compile the quicbaas binary
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 RUN apk add --no-cache git make
 
@@ -20,7 +20,7 @@ COPY . .
 RUN make build BIN_DIR=/build/bin
 
 # Final image: Alpine, the quicbaas binary and minimal tooling.
-FROM alpine:3.21
+FROM alpine:3.25
 
 # Install minimal runtime dependencies
 RUN apk add --no-cache \
