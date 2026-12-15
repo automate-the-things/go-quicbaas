@@ -25,7 +25,8 @@ var userGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/CreateUser": {"users", "create"},
 	// Mirrors /qrdb.v1.QRDBService/ListUsers (users:list).
 	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
-	// Mirror REST DELETE .../users/{user_id} (users:delete).
+	// Both gRPC user deletes, IAMService/DeleteUser and QRDBService/DeleteUser,
+	// mirror REST DELETE .../users/{user_id} (users:delete).
 	"/quicbaas.iam.v1.IAMService/DeleteUser": {"users", "delete"},
 	"/qrdb.v1.QRDBService/DeleteUser":        {"users", "delete"},
 }
