@@ -61,14 +61,6 @@ func systemRoleWorkIn(ctx context.Context, tenantID string) context.Context {
 	return withSystemRoleWork(ctx)
 }
 
-// isSystemRoleWork reports whether ctx is system role work: marked as such
-// and carrying no principal. A context carrying a principal is that
-// principal's work, whatever its mark, and is checked as such.
-func isSystemRoleWork(ctx context.Context) bool {
-	marked, _ := ctx.Value(systemRoleWorkKey{}).(bool)
-	return marked && auth.IdentityFromContext(ctx) == nil
-}
-
 // systemRoleServiceFunc returns the node's in-process role service, or nil
 // when there is none (no embedded node, or a sealed one).
 type systemRoleServiceFunc func() role.RoleServicer
@@ -133,7 +125,7 @@ func (r systemRoles) DeleteBuiltInRoles(ctx context.Context, tenantID string) er
 // one and ctx carries no principal, or nil.
 //
 // The platform role store is quicbaas's own store: a call reaching it with no
-// principal is either system role work (see isSystemRoleWork) or a role write
+// principal is either system role work (see systemRoleWorkIn) or a role write
 // quicbaas's IAM layer has already authorized for its caller. Neither can run
 // as the service principal: it lives in the system tenant and go-qrdb refuses
 // it any role in another tenant, and the grant guard refuses it any role

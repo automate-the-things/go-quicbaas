@@ -118,7 +118,7 @@ func (s *Server) bindServicePrincipalWhenAnonymous(ctx context.Context) (context
 // serviceRoleClient runs every call of the wrapped RoleClient as the
 // service principal.
 //
-// System role work (see isSystemRoleWork) does not run as the service
+// System role work (see systemRoleWorkIn) does not run as the service
 // principal: when the node has an in-process role service, it runs there
 // with no principal, which is go-qrdb's path for system work.
 type serviceRoleClient struct {

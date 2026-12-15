@@ -35,7 +35,8 @@ type platformRoleClientResolver struct {
 	// platform role store is quicbaas's own store.
 	bind serviceContextFunc
 	// system, when set, is the node's in-process role service that system
-	// role work runs against (see isSystemRoleWork).
+	// role work, and any role call carrying no principal, runs against (see
+	// serviceRoleClient.systemRoleService).
 	system systemRoleServiceFunc
 }
 
