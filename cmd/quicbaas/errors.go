@@ -15,10 +15,33 @@
 package main
 
 import (
+	stderrors "errors"
 	"fmt"
+	"io"
+	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
+
+// printCommandError writes a command's error as the CLI's top-level error
+// line. An error carrying an error code reads the same on every transport:
+// the SDK's error already renders its upper-case code first, and the gRPC
+// client's error renders its code after the operation in lower case, so the
+// upper-case code is printed in front of it.
+func printCommandError(w io.Writer, err error) {
+	var sdkErr *sdkerrors.QBError
+	if stderrors.As(err, &sdkErr) {
+		fmt.Fprintf(w, "Error: %v\n", err)
+		return
+	}
+	var qb *errors.QBError
+	if stderrors.As(err, &qb) {
+		fmt.Fprintf(w, "Error: %s: %v\n", strings.ToUpper(qb.Code.String()), err)
+		return
+	}
+	fmt.Fprintf(w, "Error: %v\n", err)
+}
 
 // UnsupportedAlgorithmError indicates an unsupported cryptographic algorithm.
 type UnsupportedAlgorithmError struct {
