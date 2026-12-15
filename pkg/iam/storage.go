@@ -431,6 +431,21 @@ type UpdateUserOptions struct {
 	// Roles is the list of role IDs assigned to the user
 	Roles *[]string
 
+	// RoleBindings, when non-nil, replaces the user's go-qrdb tenant-scoped
+	// role bindings; an empty slice clears them. A binding with a blank
+	// TenantID is bound in the user's own tenant; a binding into any other
+	// tenant is refused with ErrRoleBindingCrossTenant. Every binding's role
+	// must exist in the user's tenant.
+	//
+	// Setting it grants roles, so it must only be set from a path that has
+	// authorized roles:assign (and roles:unassign, since it also removes
+	// bindings) in the user's tenant, never from a plain user update that
+	// users:update alone authorizes. No transport sets it today: the
+	// role-binding verbs go through AddUserRoleBinding and
+	// RemoveUserRoleBinding, which the transports authorize with those
+	// grants.
+	RoleBindings *[]qrdbsdk.RoleBinding
+
 	// Lifecycle, when non-empty, transitions the account to that state. The
 	// move is checked against qrdb's transition table, so an illegal one is
 	// refused by the store rather than written.
@@ -459,6 +474,58 @@ type UpdateUserOptions struct {
 	// other kinds are preserved. This is the identifier the admin-mTLS
 	// first-boot enrollment binds and that qrdb resolves natively.
 	SPKICertThumbprint *string
+}
+
+// UserFields names the fields of a User an update changes, so a store can
+// write those fields alone.
+type UserFields uint16
+
+const (
+	UserFieldUsername UserFields = 1 << iota
+	UserFieldEmail
+	UserFieldName
+	UserFieldRoles
+	UserFieldAuthMethods
+	UserFieldAttributes
+	UserFieldCertBindings
+	UserFieldLifecycle
+	// UserFieldRoleBindings names go-qrdb's tenant-scoped role bindings;
+	// an empty set clears them.
+	UserFieldRoleBindings
+)
+
+// PartialUserUpdater is the optional interface a store implements for an
+// update that is safe against concurrent writes. IdentityStore.UpdateUser
+// reads the user, applies the options and writes back; a full write of that
+// copy would overwrite anything changed in between (a role revoked or the
+// account disabled meanwhile). UpdateUserFields writes only the named fields
+// of user; every other stored field stays as the store holds it, and returns
+// the record as committed, so the caller sees a concurrent revoke or disable
+// rather than its own pre-write copy. A store without it gets the full
+// UpdateUser write.
+type PartialUserUpdater interface {
+	UpdateUserFields(ctx context.Context, user *User, fields UserFields) (*User, error)
+}
+
+// UserRolesSwapper is implemented by user stores that can write a user's role
+// list conditionally: SwapUserRoles replaces the stored list with next only
+// when the stored list still equals prev (same IDs, same order), and reports
+// whether it did. A false result with a nil error means another writer changed
+// the list since prev was read; the caller re-reads and decides again.
+// AssignRole and RevokeRole use it so a revoke racing an assign cannot write
+// back the role the revoke removed.
+type UserRolesSwapper interface {
+	SwapUserRoles(ctx context.Context, tenantID string, userID uint64, prev, next []string) (swapped bool, err error)
+}
+
+// UserRoleBindingsSwapper is implemented by user stores that can write a
+// user's role bindings conditionally: SwapUserRoleBindings replaces the stored
+// bindings with next only when they still equal prev (same bindings, same
+// order), and reports whether it did. A false result with a nil error means
+// another writer changed them since prev was read; the caller re-reads and
+// decides again.
+type UserRoleBindingsSwapper interface {
+	SwapUserRoleBindings(ctx context.Context, tenantID string, userID uint64, prev, next []qrdbsdk.RoleBinding) (swapped bool, err error)
 }
 
 // CreateRoleOptions contains options for creating a role.
