@@ -94,6 +94,7 @@ func runCommandAs(ctx context.Context, admin *tenantAdminSession, binary string,
 		env = systemAdminEnv
 	}
 	cmd := exec.CommandContext(ctx, binary, fullArgs...)
+	cmd.WaitDelay = callWaitDelay
 	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

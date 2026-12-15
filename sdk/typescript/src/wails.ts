@@ -27,6 +27,7 @@ import type {
   BarrierClient,
   CeremonyClient,
   Client,
+  BackupClient,
   ClusterClient,
   ConnectionClient,
   DataClient,
@@ -988,6 +989,7 @@ export class WailsClient implements Client {
   readonly tenantBarrier = unsupportedClient<TenantBarrierClient>('wails', 'tenantBarrier', wailsUnsupported);
   readonly ceremony = unsupportedClient<CeremonyClient>('wails', 'ceremony', wailsUnsupported);
   readonly cluster = unsupportedClient<ClusterClient>('wails', 'cluster', wailsUnsupported);
+  readonly backups = unsupportedClient<BackupClient>('wails', 'backups', wailsUnsupported);
   readonly seal = unsupportedClient<Client['seal']>('wails', 'seal', wailsUnsupported);
   /**
    * sshKeys is the legacy backward-compat accessor.

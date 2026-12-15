@@ -56,6 +56,10 @@ type fakeEnrollment struct {
 	enrollFail bool
 	loginFail  bool
 	expiresIn  int
+	// loginURLs records the base URL of every login.
+	loginURLs []string
+	// certPEM and keyPEM are the enrolled principal's material.
+	certPEM, keyPEM []byte
 }
 
 func (f *fakeEnrollment) enroll(_ context.Context, _ string) (*enrolledPrincipal, error) {
@@ -63,11 +67,12 @@ func (f *fakeEnrollment) enroll(_ context.Context, _ string) (*enrolledPrincipal
 	if f.enrollFail {
 		return nil, errEnrollRefused
 	}
-	return &enrolledPrincipal{tenantID: "tenant-1"}, nil
+	return &enrolledPrincipal{tenantID: "tenant-1", certPEM: f.certPEM, keyPEM: f.keyPEM}, nil
 }
 
-func (f *fakeEnrollment) login(_ context.Context, _ string, _, _ []byte) (string, int, error) {
+func (f *fakeEnrollment) login(_ context.Context, baseURL string, _, _ []byte) (string, int, error) {
 	f.logins++
+	f.loginURLs = append(f.loginURLs, baseURL)
 	if f.loginFail {
 		return "", 0, errLoginRefused
 	}
@@ -147,6 +152,48 @@ func TestPrincipalTenantID_EmptyUntilEnrolled(t *testing.T) {
 	_, err := registry.bearer(context.Background(), testBaseURL)
 	require.NoError(t, err)
 	require.Equal(t, "tenant-1", registry.tenantID(testBaseURL+"/"))
+}
+
+func TestPrincipalExport_ReturnsTheEnrolment(t *testing.T) {
+	fake := &fakeEnrollment{expiresIn: 3600, certPEM: []byte("cert-1"), keyPEM: []byte("key-1")}
+	registry := newFakeRegistry(fake)
+
+	_, err := registry.bearer(context.Background(), testBaseURL)
+	require.NoError(t, err)
+
+	tenantID, certPEM, keyPEM, err := registry.export(testBaseURL + "/")
+	require.NoError(t, err)
+	require.Equal(t, "tenant-1", tenantID)
+	require.Equal(t, []byte("cert-1"), certPEM)
+	require.Equal(t, []byte("key-1"), keyPEM)
+}
+
+func TestPrincipalExport_NotEnrolledIsTyped(t *testing.T) {
+	registry := newFakeRegistry(&fakeEnrollment{expiresIn: 3600})
+
+	_, _, _, err := registry.export(testBaseURL)
+	var authErr *PrincipalAuthError
+	require.ErrorAs(t, err, &authErr)
+	require.Equal(t, "export", authErr.Step)
+}
+
+func TestPrincipalAdopt_LogsInAtTheLoginURLWithoutEnrolling(t *testing.T) {
+	const (
+		urlA     = "https://node-a.test:8080"
+		urlB     = "https://node-b.test:8080"
+		loginURL = "https://node-c.test:8080"
+	)
+	fake := &fakeEnrollment{expiresIn: 3600}
+	registry := newFakeRegistry(fake)
+
+	registry.adopt([]string{urlA + "/", urlB}, loginURL, "tenant-adopted", []byte("cert-a"), []byte("key-a"))
+	bearer, err := registry.bearer(context.Background(), urlA)
+	require.NoError(t, err)
+
+	require.Equal(t, "bearer-1", bearer)
+	require.Equal(t, 0, fake.enrolls, "an adopted principal is not enrolled again")
+	require.Equal(t, []string{loginURL}, fake.loginURLs, "an adopted principal logs in at its login URL")
+	require.Equal(t, "tenant-adopted", registry.tenantID(urlB))
 }
 
 func TestPrincipalRelease_DeletesProvisionedTenantOnce(t *testing.T) {
