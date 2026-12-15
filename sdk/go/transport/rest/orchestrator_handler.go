@@ -63,6 +63,7 @@ func (h *orchestratorHandler) handleRequest(ctx context.Context, service, method
 		"CloseSession":           h.handleCloseSession,
 		"RotateSessionAccount":   h.handleRotateSessionAccount,
 		"ListSessions":           h.handleListSessions,
+		"GetSessionHistory":      h.handleGetSessionHistory,
 		"GetSessionConversation": h.handleGetSessionConversation,
 		"GetSpendReport":         h.handleGetSpendReport,
 		"GetTenantSpendPolicy":   h.handleGetTenantSpendPolicy,
@@ -102,6 +103,14 @@ func (h *orchestratorHandler) handleRequest(ctx context.Context, service, method
 		"ListTaskArtifacts":      h.handleListTaskArtifacts,
 		"GetCostSettings":        h.handleGetCostSettings,
 		"SetCostSettings":        h.handleSetCostSettings,
+
+		"DeclareFleetPlacementSpec":   h.handleDeclareFleetPlacementSpec,
+		"GetFleetPlacementSpec":       h.handleGetFleetPlacementSpec,
+		"ListFleetPlacementSpecs":     h.handleListFleetPlacementSpecs,
+		"WithdrawFleetPlacementSpec":  h.handleWithdrawFleetPlacementSpec,
+		"GetFleetPlacementDrift":      h.handleGetFleetPlacementDrift,
+		"ListFleetPlacementConsents":  h.handleListFleetPlacementConsents,
+		"AnswerFleetPlacementConsent": h.handleAnswerFleetPlacementConsent,
 	}
 
 	handler, ok := handlers[method]
@@ -230,6 +239,59 @@ func (h *orchestratorHandler) handleSessionStatus(ctx context.Context, req inter
 		return nil, err
 	}
 	return wire.Response(), nil
+}
+
+// sessionHistoryWire is the page the server's session-events handler returns
+// in its JSON history mode (Accept: application/json, follow=false).
+type sessionHistoryWire struct {
+	Events  []sseSessionEventEnvelope `json:"events"`
+	NextSeq uint64                    `json:"next_seq"`
+}
+
+// handleGetSessionHistory handles the GetSessionHistory request, which maps to
+// GET /api/v1/orchestrator/sessions/{id}/events in its JSON history mode.
+// FromSequence 0 starts at the first event. NextSeq is the server's: 0 when no
+// event follows the page, including when the last page is exactly full.
+func (h *orchestratorHandler) handleGetSessionHistory(ctx context.Context, req interface{}) (interface{}, error) {
+	sdkReq, ok := req.(*orchestrator.GetSessionHistoryRequest)
+	if !ok {
+		return nil, errors.NewInvalidInput("orchestrator.GetSessionHistory", "invalid request type")
+	}
+	if sdkReq.SessionID == "" {
+		return nil, errors.NewInvalidInput("orchestrator.GetSessionHistory", "session_id is required")
+	}
+	params := neturl.Values{}
+	params.Set("follow", "false")
+	if sdkReq.TenantID != "" {
+		params.Set("tenant_id", sdkReq.TenantID)
+	}
+	if sdkReq.FromSequence > 0 {
+		params.Set("from", strconv.FormatUint(sdkReq.FromSequence, 10))
+	}
+	if sdkReq.Limit > 0 {
+		params.Set("limit", strconv.Itoa(sdkReq.Limit))
+	}
+	path := "/api/v1/orchestrator/sessions/" + neturl.PathEscape(sdkReq.SessionID) + "/events?" + params.Encode()
+
+	var wire sessionHistoryWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodGet, path, nil, &wire); err != nil {
+		return nil, err
+	}
+	out := &orchestrator.GetSessionHistoryResponse{
+		Events:  make([]*orchestrator.SessionEventEnvelope, 0, len(wire.Events)),
+		NextSeq: wire.NextSeq,
+	}
+	for _, ev := range wire.Events {
+		out.Events = append(out.Events, &orchestrator.SessionEventEnvelope{
+			SessionID:   ev.SessionID,
+			TenantID:    ev.TenantID,
+			Sequence:    ev.Sequence,
+			Timestamp:   ev.Timestamp,
+			PayloadJSON: ev.PayloadJSON,
+			FromReplay:  ev.FromReplay,
+		})
+	}
+	return out, nil
 }
 
 // handleGetSessionConversation handles the GetSessionConversation request,
@@ -810,7 +872,7 @@ func (h *orchestratorHandler) handleSubscribeJobEvents(ctx context.Context, req 
 		"streaming not supported over REST transport; use gRPC transport")
 }
 
-// handleDisableFleetNode handles POST /api/v1/agents/{id}/disable.
+// handleListWorkflows handles GET /api/v1/orchestrator/workflows.
 func (h *orchestratorHandler) handleListWorkflows(ctx context.Context, req interface{}) (interface{}, error) {
 	sdkReq, ok := req.(*orchestrator.ListWorkflowsRequest)
 	if !ok {
@@ -901,12 +963,13 @@ func (h *orchestratorHandler) handleDeleteWorkflow(ctx context.Context, req inte
 	return nil, nil
 }
 
+// handleDisableFleetNode handles POST /api/v1/fleet/{id}/disable.
 func (h *orchestratorHandler) handleDisableFleetNode(ctx context.Context, req interface{}) (interface{}, error) {
 	sdkReq, ok := req.(*orchestrator.DisableFleetNodeRequest)
 	if !ok {
 		return nil, errors.NewInvalidInput("orchestrator.DisableFleetNode", "invalid request type")
 	}
-	url := "/api/v1/agents/" + sdkReq.NodeID + "/disable?tenant_id=" + sdkReq.TenantID
+	url := "/api/v1/fleet/" + sdkReq.NodeID + "/disable?tenant_id=" + sdkReq.TenantID
 	var resp orchestrator.DisableFleetNodeResponse
 	if err := h.transport.doJSONRequest(ctx, http.MethodPost, url, nil, &resp); err != nil {
 		return nil, err
@@ -914,13 +977,13 @@ func (h *orchestratorHandler) handleDisableFleetNode(ctx context.Context, req in
 	return &resp, nil
 }
 
-// handleEnableFleetNode handles POST /api/v1/agents/{id}/enable.
+// handleEnableFleetNode handles POST /api/v1/fleet/{id}/enable.
 func (h *orchestratorHandler) handleEnableFleetNode(ctx context.Context, req interface{}) (interface{}, error) {
 	sdkReq, ok := req.(*orchestrator.EnableFleetNodeRequest)
 	if !ok {
 		return nil, errors.NewInvalidInput("orchestrator.EnableFleetNode", "invalid request type")
 	}
-	url := "/api/v1/agents/" + sdkReq.NodeID + "/enable?tenant_id=" + sdkReq.TenantID
+	url := "/api/v1/fleet/" + sdkReq.NodeID + "/enable?tenant_id=" + sdkReq.TenantID
 	var resp orchestrator.EnableFleetNodeResponse
 	if err := h.transport.doJSONRequest(ctx, http.MethodPost, url, nil, &resp); err != nil {
 		return nil, err

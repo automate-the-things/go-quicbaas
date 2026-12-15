@@ -149,58 +149,52 @@ export class UnixClient {
     connection;
     orchestrator;
     auth;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    data = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    vectors = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    timeseries = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    objects = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    rag = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    embeddings = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    messaging = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    scheduler = null;
+    data = unsupportedClient('unix', 'data', unixUnsupported);
+    vectors = unsupportedClient('unix', 'vectors', unixUnsupported);
+    timeseries = unsupportedClient('unix', 'timeseries', unixUnsupported);
+    objects = unsupportedClient('unix', 'objects', unixUnsupported);
+    rag = unsupportedClient('unix', 'rag', unixUnsupported);
+    embeddings = unsupportedClient('unix', 'embeddings', unixUnsupported);
+    messaging = unsupportedClient('unix', 'messaging', unixUnsupported);
+    scheduler = unsupportedClient('unix', 'scheduler', unixUnsupported);
     projects = unsupportedClient('unix', 'projects', unixUnsupported);
     sdlc = unsupportedClient('unix', 'sdlc', unixUnsupported);
     accounts = unsupportedClient('unix', 'accounts', unixUnsupported);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    agents = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    iam = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    kms = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    secrets = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ca = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    trust = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    crypto = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    dek = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    dynamicSecrets = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    barrier = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    tenantBarrier = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ceremony = null;
-    // cluster status/management is exposed over the REST transport; not wired here.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    cluster = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    seal = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    sshKeys = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ssh = null;
+    prompts = unsupportedClient('unix', 'prompts', unixUnsupported);
+    agents = unsupportedClient('unix', 'agents', unixUnsupported);
+    iam = unsupportedClient('unix', 'iam', unixUnsupported);
+    kms = unsupportedClient('unix', 'kms', unixUnsupported);
+    secrets = unsupportedClient('unix', 'secrets', unixUnsupported);
+    ca = unsupportedClient('unix', 'ca', unixUnsupported);
+    trust = unsupportedClient('unix', 'trust', unixUnsupported);
+    crypto = unsupportedClient('unix', 'crypto', unixUnsupported);
+    dek = unsupportedClient('unix', 'dek', unixUnsupported);
+    entities = unsupportedClient('unix', 'entities', unixUnsupported);
+    attestation = unsupportedClient('unix', 'attestation', unixUnsupported);
+    xkmsKeys = unsupportedClient('unix', 'xkmsKeys', unixUnsupported);
+    piv = unsupportedClient('unix', 'piv', unixUnsupported);
+    xkms = unsupportedClient('unix', 'xkms', unixUnsupported);
+    clusterNodes = unsupportedClient('unix', 'clusterNodes', unixUnsupported);
+    kmsAdmin = unsupportedClient('unix', 'kmsAdmin', unixUnsupported);
+    objectStorageAdmin = unsupportedClient('unix', 'objectStorageAdmin', unixUnsupported);
+    parameters = unsupportedClient('unix', 'parameters', unixUnsupported);
+    vectorAdmin = unsupportedClient('unix', 'vectorAdmin', unixUnsupported);
+    xkmsFido2 = unsupportedClient('unix', 'xkmsFido2', unixUnsupported);
+    registry = unsupportedClient('unix', 'registry', unixUnsupported);
+    cache = unsupportedClient('unix', 'cache', unixUnsupported);
+    dynamicSecrets = unsupportedClient('unix', 'dynamicSecrets', unixUnsupported);
+    barrier = unsupportedClient('unix', 'barrier', unixUnsupported);
+    tenantBarrier = unsupportedClient('unix', 'tenantBarrier', unixUnsupported);
+    ceremony = unsupportedClient('unix', 'ceremony', unixUnsupported);
+    cluster = unsupportedClient('unix', 'cluster', unixUnsupported);
+    backups = unsupportedClient('unix', 'backups', unixUnsupported);
+    seal = unsupportedClient('unix', 'seal', unixUnsupported);
+    sshKeys = unsupportedClient('unix', 'sshKeys', unixUnsupported);
+    ssh = {
+        keys: this.sshKeys,
+        knownHosts: unsupportedClient('unix', 'ssh.knownHosts', unixUnsupported),
+        authorized: unsupportedClient('unix', 'ssh.authorized', unixUnsupported),
+    };
     constructor(socketPath, _config = {}) {
         this.connection = new UnixConnectionClient(socketPath);
         this.orchestrator = new UnixOrchestratorClient();

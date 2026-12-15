@@ -35,6 +35,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -125,6 +126,23 @@ func (ea *embeddedFleetNode) stop(ctx context.Context) error {
 // embeddedFleetNodeField guards the embeddedFleetNode pointer on the Server struct.
 // Stored as a field added below via the embedding approach.
 // We use a sync.Mutex-guarded pointer to keep the zero value safe.
+
+// embeddedMeasuredLaunchRuntime returns the measured-launch runtime the
+// service built (WithMeasuredLaunch) as the embedded node's container
+// runtime, or nil when there is none. The service's own instance is used,
+// not a fresh wrapper: AttestContainer reads the launch bindings recorded
+// on it.
+func (s *Server) embeddedMeasuredLaunchRuntime() orchestration.ContainerRuntime {
+	provider, ok := s.quicBaaSService.(service.MeasuredLaunchRuntimeProvider)
+	if !ok {
+		return nil
+	}
+	rt := provider.MeasuredLaunchRuntime()
+	if rt == nil {
+		return nil
+	}
+	return rt
+}
 
 // startEmbeddedFleetNode initialises and starts the in-process fleet node runtime.
 // Call order requirements (all enforced by the caller in lifecycle order):
@@ -262,10 +280,19 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// sessions in containers this node keeps only the backends that spawn
 	// nothing, leaving the rest to that agent, and with nothing to sandbox it
 	// runs opt-in. An explicit Required spawn placed here still fails closed.
+	//
+	// The exception is a measured launch (WithMeasuredLaunch): the service
+	// built that runtime itself, and only launches through that instance are
+	// recorded where AttestContainer looks. This node then launches through
+	// it and keeps every backend and the configured policy.
+	measuredRuntime := s.embeddedMeasuredLaunchRuntime()
 	kinds := cfg.Backends
-	if sandboxPolicy != orchestration.SandboxPolicyOptIn {
+	if sandboxPolicy != orchestration.SandboxPolicyOptIn && measuredRuntime == nil {
 		kinds = containerFreeEmbeddedBackends(kinds)
 		if len(kinds) == 0 {
+			if err := s.removeStaleEmbeddedRegistration(context.Background(), nodeID); err != nil {
+				return &ServerCauseError{Message: "embedded agent: remove the previous embedded registration", Cause: err}
+			}
 			log.Infof("Embedded agent: not started: sandbox policy %q puts every configured backend %v on the co-located fleet node agent",
 				sandboxPolicy, cfg.Backends)
 			return nil
@@ -301,13 +328,14 @@ func (s *Server) startEmbeddedFleetNode() error {
 
 	// Construct fleet node Runtime.
 	runtime, rtErr := fleet.NewRuntime(fleet.RuntimeConfig{
-		Backends:      backends,
-		SandboxPolicy: sandboxPolicy,
-		ImageMap:      imageMap,
-		ImageRegistry: cfg.ImageRegistry,
-		AutoPull:      cfg.AutoPull,
-		Logger:        log,
-		WorkDir:       cfg.DataDir,
+		Backends:         backends,
+		ContainerRuntime: measuredRuntime,
+		SandboxPolicy:    sandboxPolicy,
+		ImageMap:         imageMap,
+		ImageRegistry:    cfg.ImageRegistry,
+		AutoPull:         cfg.AutoPull,
+		Logger:           log,
+		WorkDir:          cfg.DataDir,
 		// The embedded fleet node shares this host with the orchestrator, so it
 		// enforces the SAME bind-mount policy the orchestrator does: the
 		// managed projects root (tenant-scoped) plus the operator's allowlist.
@@ -502,6 +530,30 @@ func (s *Server) stopEmbeddedFleetNode(ctx context.Context) {
 	s.logger.Infof("Embedded agent stopped: id=%s", ea.nodeID)
 }
 
+// removeStaleEmbeddedRegistration removes the embedded registration a
+// previous run on this host left in the fleet registry, when this run
+// registers none. An abrupt shutdown never deregisters, and an embedded
+// registration is exempt from heartbeat expiry, so placement would keep
+// choosing a backend nothing serves. A record of another kind under the
+// same id is not this node's and is left alone.
+func (s *Server) removeStaleEmbeddedRegistration(ctx context.Context, nodeID string) error {
+	node, err := s.fleetRegistry.GetFleetNode(ctx, embeddedFleetNodeTenantID, nodeID)
+	if errors.Is(err, orchestration.ErrFleetNodeNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if node.Kind != orchestration.FleetNodeKindEmbedded {
+		return nil
+	}
+	if err := s.fleetRegistry.RemoveFleetNode(ctx, embeddedFleetNodeTenantID, nodeID); err != nil &&
+		!errors.Is(err, orchestration.ErrFleetNodeNotFound) {
+		return err
+	}
+	return nil
+}
+
 // installEmbeddedBackendDialer registers the embedded fleet node's bufconn dialer
 // with the remote backend pool so the orchestrator dispatches RPCs in-process.
 // The registration is identified by nodeID and keyed to the bufListener.
@@ -541,6 +593,28 @@ func embeddedFleetNodeID(hostname string) string {
 	return fmt.Sprintf("embedded-%s", hostname)
 }
 
+// fleetNodeMCPEndpoint returns the node's own MCP endpoint for a listener
+// bound on host. A wildcard bind is reached on the loopback of its own
+// address family, and an IPv6 host is bracketed.
+func fleetNodeMCPEndpoint(host string, port int) string {
+	host = strings.TrimSpace(host)
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/mcp"
+}
+
+// embeddedFleetNodeMCPEndpoint returns the embedded fleet node's MCP
+// endpoint on the MCP listener's host: server.mcp.bind_address, or
+// server.host when it is unset.
+func embeddedFleetNodeMCPEndpoint(sc *config.ServerConfig) string {
+	return fleetNodeMCPEndpoint(sc.ResolveBindHost(strings.TrimSpace(sc.MCP.BindAddress)), sc.MCP.Port)
+}
+
 // buildEmbeddedFleetNodeMCPResolver constructs the QuicBaaS MCP preset resolver for
 // the embedded fleet node, or returns nil when MCP resolution is not available (MCP
 // disabled in config, the CA is down so no cert can be issued, or no SPIFFE
@@ -562,15 +636,7 @@ func (s *Server) buildEmbeddedFleetNodeMCPResolver(hostname string, log interfac
 		return nil
 	}
 
-	host := strings.TrimSpace(s.config.Server.MCP.BindAddress)
-	if host == "" {
-		host = strings.TrimSpace(s.config.Server.Host)
-	}
-	switch host {
-	case "", "0.0.0.0", "::", "[::]":
-		host = "127.0.0.1"
-	}
-	endpoint := fmt.Sprintf("https://%s:%d/mcp", host, s.config.Server.MCP.Port)
+	endpoint := embeddedFleetNodeMCPEndpoint(&s.config.Server)
 
 	issuer, err := service.NewXKMSFleetNodeCertIssuer(s.xkmsCA)
 	if err != nil {

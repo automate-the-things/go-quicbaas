@@ -20,18 +20,20 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"os"
 	"testing"
 	"time"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -564,9 +566,9 @@ func (s *contextBoundUserStorage) DeleteUser(ctx context.Context, tenantID strin
 }
 
 func TestTenantProvisioner_InvalidCSRIsRefusedBeforeAnyWrite(t *testing.T) {
-	weakKey, err := rsa.GenerateKey(rand.Reader, 1024)
-	require.NoError(t, err)
-	weakDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "admin"}}, weakKey)
+	// An RSA-1024 CSR generated once outside FIPS mode: FIPS-only mode
+	// refuses to generate a key below the admin key policy.
+	weakPEM, err := os.ReadFile("../service/testdata/admin_csr_rsa1024.pem")
 	require.NoError(t, err)
 
 	tests := map[string]struct {
@@ -574,7 +576,7 @@ func TestTenantProvisioner_InvalidCSRIsRefusedBeforeAnyWrite(t *testing.T) {
 		target any
 	}{
 		"malformed": {csr: "-----BEGIN CERTIFICATE REQUEST-----\nAA==\n-----END CERTIFICATE REQUEST-----\n", target: new(*service.ProvisionAdminCSRInvalidError)},
-		"weak key":  {csr: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: weakDER})), target: new(*service.ProvisionAdminCSRKeyError)},
+		"weak key":  {csr: string(weakPEM), target: new(*service.ProvisionAdminCSRKeyError)},
 		"not a CSR": {csr: "admin", target: new(*service.ProvisionAdminCSRInvalidError)},
 	}
 	for name, tt := range tests {
@@ -645,6 +647,32 @@ type undeletableUserStorage struct {
 
 func (undeletableUserStorage) DeleteUser(context.Context, string, uint64) error {
 	return errUserDelete
+}
+
+// leaderLossUserStorage fails every user deletion with a qrdb leader loss, so
+// a rollback is interrupted by a leader election.
+type leaderLossUserStorage struct {
+	*iam.MemoryStorage
+}
+
+func (leaderLossUserStorage) DeleteUser(context.Context, string, uint64) error {
+	return &qrdbservice.NotLeaderError{ShardID: 1}
+}
+
+func TestTenantProvisioner_CertModeRollbackLeaderLossIsReplayUnsafe(t *testing.T) {
+	storage := iam.NewMemoryStorage()
+	f := newProvisionFixtureOver(t, storage, leaderLossUserStorage{storage})
+	f.p.certLoginFactors = newFailingCertLoginFactorEnroller(t)
+	req := &service.IAMProvisionTenantRequest{IsolationType: qrdbsdk.TenantIsolationPrefix, TenantID: provisionTenantID, AdminCSRPEM: string(makeCSRPEM(t, "admin"))}
+
+	resp, err := f.p.Provision(context.Background(), req)
+	assert.Nil(t, resp)
+	var rollbackErr *TenantProvisionRollbackError
+	require.ErrorAs(t, err, &rollbackErr)
+	assert.ErrorIs(t, err, errFactorStore)
+	var notLeader *qrdbservice.NotLeaderError
+	assert.ErrorAs(t, err, &notLeader, "the rollback's leader loss is carried, not discarded")
+	assert.True(t, iam.IsReplayUnsafe(err), "a failed rollback left the admin behind: a replay would collide")
 }
 
 // tenantRecordingFactors records the context tenant each factor write is

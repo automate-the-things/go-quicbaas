@@ -45,6 +45,7 @@ import (
 var qrdbServiceNames = []string{
 	"qrdb.v1.QRDBService",
 	"qrdb.v1.UserAuthFactorService",
+	"qrdb.v1.AuditService",
 }
 
 // qrdbUserSurfaceMethods are the QRDBService user-management methods served by
@@ -66,16 +67,74 @@ var qrdbUserSurfaceMethods = map[string]bool{
 
 // qrdbWiredMethod reports whether a qrdb.v1.QRDBService method belongs to a
 // family whose servicer quicbaasd wires in buildQRDBRegisterOptions (barrier,
-// ceremony, credential, user) or to the shared health/status surface. Every
-// other QRDBService method dispatches to codes.Unimplemented server-side and
+// backup, ceremony, credential, user, timeseries) or to the shared health/status
+// surface. Every other QRDBService method dispatches to codes.Unimplemented server-side and
 // must remain default-denied by the authz gate.
 func qrdbWiredMethod(name string) bool {
 	if strings.HasPrefix(name, "Barrier") ||
+		strings.HasPrefix(name, "Backup") ||
 		strings.HasPrefix(name, "Ceremony") ||
-		strings.HasPrefix(name, "Credential") {
+		strings.HasPrefix(name, "Credential") ||
+		strings.HasPrefix(name, "TS") ||
+		// Cluster admin and rebalance proxies (the SDK's QRDBCluster clients).
+		strings.HasPrefix(name, "Rebalance") ||
+		strings.HasPrefix(name, "TenantDEK") {
 		return true
 	}
-	return qrdbUserSurfaceMethods[name] || name == "Health" || name == "Status"
+	switch name {
+	case "Peers", "AddMember", "RemoveMember", "GetShardState":
+		return true
+	}
+	return qrdbUserSurfaceMethods[name] || qrdbDataSurfaceMethods[name] ||
+		name == "Health" || name == "Status"
+}
+
+// qrdbDataSurfaceMethods is the registry-dispatched QRDBService data
+// surface the server serves on the Unix socket through its data-registry
+// proxy: KV, MVCC, transaction, batch, index and collection calls.
+// Time-series calls are mapped by their own table. Watch, lease, lock and
+// vector calls are not part of it: they stay default-denied.
+var qrdbDataSurfaceMethods = map[string]bool{
+	// KV
+	"Put": true, "PutIfAbsent": true, "CompareAndSwap": true, "Get": true,
+	"Delete": true, "CompareAndDelete": true, "List": true, "Scan": true,
+	// MVCC
+	"PutWithLease": true, "GetRevision": true, "GetAtRevision": true,
+	"Range": true, "Compact": true, "CurrentRevision": true,
+	"RestoreToRevision": true,
+	// Transaction, batch
+	"Transaction": true, "Batch": true, "BatchImport": true,
+	// Index
+	"IndexCreate": true, "IndexDrop": true, "IndexQuery": true,
+	"IndexScan": true, "IndexList": true,
+	// Collections
+	"CreateCollection": true, "GetCollectionInfo": true,
+	"ListCollections": true, "DropCollection": true, "InsertDocument": true,
+	"GetDocument": true, "UpdateDocument": true, "DeleteDocument": true,
+	"ListDocuments": true,
+}
+
+// TestQRDBGRPCPermissions_DataMethodsMatchQRDBProto pins every mapped data
+// method to the permission qrdb itself declares in the method's
+// (qrdb.v1.permission) proto option.
+func TestQRDBGRPCPermissions_DataMethodsMatchQRDBProto(t *testing.T) {
+	require.Len(t, qrdbDataSurfaceMethods, 32)
+	sd := qrdbServiceDescriptor(t, "qrdb.v1.QRDBService")
+	for name := range qrdbDataSurfaceMethods {
+		md := sd.Methods().ByName(protoreflect.Name(name))
+		if !assert.NotNil(t, md, "QRDBService has no method %s", name) {
+			continue
+		}
+		want, ok := protoPermissionOption(t, md)
+		if !assert.True(t, ok, "%s: qrdb.v1.permission option missing", name) {
+			continue
+		}
+		res, act, mapped := grpcResourceAndAction("/qrdb.v1.QRDBService/" + name)
+		if !assert.True(t, mapped, "%s must be mapped", name) {
+			continue
+		}
+		assert.Equal(t, want, res+":"+act, name)
+	}
 }
 
 // qrdbServiceDescriptor resolves a qrdb.v1 service descriptor from the global
@@ -143,6 +202,14 @@ func TestQRDBGRPCPermissions_EveryRegisteredMethodMapped(t *testing.T) {
 	for i := 0; i < sd.Methods().Len(); i++ {
 		name := string(sd.Methods().Get(i).Name())
 		checkMethod(t, "/qrdb.v1.UserAuthFactorService/"+name, true)
+	}
+
+	// qrdb.v1.AuditService: the entire service is wired
+	// (registerQRDBService always registers it through the sink proxy).
+	sd = qrdbServiceDescriptor(t, "qrdb.v1.AuditService")
+	for i := 0; i < sd.Methods().Len(); i++ {
+		name := string(sd.Methods().Get(i).Name())
+		checkMethod(t, "/qrdb.v1.AuditService/"+name, true)
 	}
 }
 
@@ -228,6 +295,24 @@ func TestGRPCResourceAndAction_QRDBMapped(t *testing.T) {
 		{"/qrdb.v1.QRDBService/EnableUser", "users", "enable"},
 		// Admin status.
 		{"/qrdb.v1.QRDBService/Status", "admin", "status"},
+		// Backup: the existing backup permissions.
+		{"/qrdb.v1.QRDBService/BackupCreate", "backup", "create"},
+		{"/qrdb.v1.QRDBService/BackupList", "backup", "list"},
+		{"/qrdb.v1.QRDBService/BackupGet", "backup", "read"},
+		{"/qrdb.v1.QRDBService/BackupDelete", "backup", "delete"},
+		{"/qrdb.v1.QRDBService/BackupRestore", "backup", "restore"},
+		{"/qrdb.v1.QRDBService/BackupVerify", "backup", "verify"},
+		// Time series.
+		{"/qrdb.v1.QRDBService/TSWrite", "timeseries", "write"},
+		{"/qrdb.v1.QRDBService/TSWriteBatch", "timeseries", "write_batch"},
+		{"/qrdb.v1.QRDBService/TSQuery", "timeseries", "query"},
+		{"/qrdb.v1.QRDBService/TSAggregate", "timeseries", "aggregate"},
+		{"/qrdb.v1.QRDBService/TSWritePoint", "timeseries", "write_point"},
+		{"/qrdb.v1.QRDBService/TSRichQuery", "timeseries", "rich_query"},
+		{"/qrdb.v1.QRDBService/TSDeleteSeries", "timeseries", "delete_series"},
+		{"/qrdb.v1.QRDBService/TSGetRetention", "timeseries", "get_retention"},
+		{"/qrdb.v1.QRDBService/TSSetRetention", "timeseries", "set_retention"},
+		{"/qrdb.v1.QRDBService/TSListMetrics", "timeseries", "list_metrics"},
 		// UserAuthFactorService.
 		{"/qrdb.v1.UserAuthFactorService/Add", "user_authfactors", "add"},
 		{"/qrdb.v1.UserAuthFactorService/List", "user_authfactors", "list"},
@@ -245,6 +330,53 @@ func TestGRPCResourceAndAction_QRDBMapped(t *testing.T) {
 	}
 }
 
+// TestQRDBTimeSeriesPermissions_MatchProtoOption pins every qrdb.v1 TS* RPC
+// to go-qrdb's own (qrdb.v1.permission) method option, so the broker never
+// widens or renames the narrow timeseries permission go-qrdb enforces.
+func TestQRDBTimeSeriesPermissions_MatchProtoOption(t *testing.T) {
+	sd := qrdbServiceDescriptor(t, "qrdb.v1.QRDBService")
+	methods := sd.Methods()
+	seen := 0
+	for i := 0; i < methods.Len(); i++ {
+		m := methods.Get(i)
+		name := string(m.Name())
+		if !strings.HasPrefix(name, "TS") {
+			continue
+		}
+		seen++
+		full := "/qrdb.v1.QRDBService/" + name
+		want, ok := protoPermissionOption(t, m)
+		require.True(t, ok, "%s must carry a qrdb.v1.permission option", full)
+		res, act, mapped := grpcResourceAndAction(full)
+		require.True(t, mapped, "%s must be mapped", full)
+		assert.Equal(t, want, res+":"+act, full)
+	}
+	assert.Equal(t, 10, seen, "qrdb.v1 time-series RPC count")
+}
+
+// TestQRDBTenantDEKPermissions_MatchProtoOption pins every qrdb.v1 tenant DEK
+// RPC to the permission its (qrdb.v1.permission) method option declares.
+func TestQRDBTenantDEKPermissions_MatchProtoOption(t *testing.T) {
+	sd := qrdbServiceDescriptor(t, "qrdb.v1.QRDBService")
+	methods := sd.Methods()
+	seen := 0
+	for i := 0; i < methods.Len(); i++ {
+		m := methods.Get(i)
+		name := string(m.Name())
+		if !strings.HasPrefix(name, "TenantDEK") {
+			continue
+		}
+		seen++
+		full := "/qrdb.v1.QRDBService/" + name
+		want, ok := protoPermissionOption(t, m)
+		require.True(t, ok, "%s must carry a qrdb.v1.permission option", full)
+		res, act, mapped := grpcResourceAndAction(full)
+		require.True(t, mapped, "%s must be mapped", full)
+		assert.Equal(t, want, res+":"+act, full)
+	}
+	assert.Equal(t, 6, seen, "qrdb.v1 tenant DEK RPC count")
+}
+
 // TestQRDBHealth_Public asserts the qrdb.v1 health probe bypasses the authz
 // gate entirely, matching the public posture of /quicbaas.v1.QuicBaaS/Health:
 // the qrdb SDK's gRPC and Unix transports probe it while building a client,
@@ -253,7 +385,7 @@ func TestQRDBHealth_Public(t *testing.T) {
 	assert.True(t, isPublicGRPCMethod("/qrdb.v1.QRDBService/Health"))
 
 	authorizer := &fakeValidatorAuthorizer{denyErr: &platformtoken.InvalidTokenError{Detail: "should never be called"}}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	resp, err := interceptor(context.Background(), nil,
 		&grpc.UnaryServerInfo{FullMethod: "/qrdb.v1.QRDBService/Health"},
@@ -291,6 +423,17 @@ func TestUnaryAuthorizationInterceptor_QRDBAdmitDeny(t *testing.T) {
 		{"authfactor_login", "/qrdb.v1.UserAuthFactorService/Login", "user_authfactors:login", "user_authfactors:list"},
 		{"authfactor_add", "/qrdb.v1.UserAuthFactorService/Add", "user_authfactors:add", "user_authfactors:login"},
 		{"admin_status", "/qrdb.v1.QRDBService/Status", "admin:status", "admin:health"},
+		{"kv_put", "/qrdb.v1.QRDBService/Put", "kv:put", "kv:get"},
+		{"kv_get", "/qrdb.v1.QRDBService/Get", "kv:get", "kv:put"},
+		{"collection_insert", "/qrdb.v1.QRDBService/InsertDocument", "collections:insert", "collections:read"},
+		{"ts_write", "/qrdb.v1.QRDBService/TSWrite", "timeseries:write", "timeseries:query"},
+		{"ts_query", "/qrdb.v1.QRDBService/TSQuery", "timeseries:query", "timeseries:write"},
+		{"ts_get_retention", "/qrdb.v1.QRDBService/TSGetRetention", "timeseries:get_retention", "timeseries:set_retention"},
+		{"ts_set_retention", "/qrdb.v1.QRDBService/TSSetRetention", "timeseries:set_retention", "timeseries:get_retention"},
+		{"dek_status", "/qrdb.v1.QRDBService/TenantDEKStatus", "dek:status", "dek:rotate"},
+		{"dek_rotate", "/qrdb.v1.QRDBService/TenantDEKRotate", "dek:rotate", "dek:status"},
+		{"placement_consent_answer", "/quicbaas.orchestrator.v1.OrchestratorService/AnswerFleetPlacementConsent", "placement:consent", "placement:read"},
+		{"placement_consent_list", "/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementConsents", "placement:read", "placement:consent"},
 	}
 
 	for _, c := range cases {
@@ -306,7 +449,7 @@ func TestUnaryAuthorizationInterceptor_QRDBAdmitDeny(t *testing.T) {
 					Scopes:   []string{c.perm},
 				},
 			}
-			interceptor := UnaryAuthorizationInterceptor(authorizer)
+			interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 			var sawSubject bool
 			resp, err := interceptor(ctxWithBearer("good"), nil,
@@ -329,7 +472,7 @@ func TestUnaryAuthorizationInterceptor_QRDBAdmitDeny(t *testing.T) {
 				grantedPerm: c.wrongPerm,
 				authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "system"},
 			}
-			interceptor := UnaryAuthorizationInterceptor(authorizer)
+			interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 			called := false
 			_, err := interceptor(ctxWithBearer("good"), nil,
@@ -349,7 +492,7 @@ func TestUnaryAuthorizationInterceptor_QRDBAdmitDeny(t *testing.T) {
 // token the deny must be Unauthenticated, not PermissionDenied.
 func TestUnaryAuthorizationInterceptor_QRDBMissingToken(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{token: "good", grantedPerm: "seal:unseal"}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	_, err := interceptor(context.Background(), nil,
 		&grpc.UnaryServerInfo{FullMethod: "/qrdb.v1.QRDBService/BarrierUnseal"},
@@ -407,7 +550,7 @@ func TestQRDBIdentityGatedMethods_AdmitAuthenticated(t *testing.T) {
 				authzCtx: &platformtoken.AuthorizedContext{Subject: "u1", Username: "officer-1", TenantID: "system"},
 			},
 		}
-		interceptor := UnaryAuthorizationInterceptor(authorizer)
+		interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 		called := false
 		_, err := interceptor(ctxWithBearer("good"), nil,
@@ -436,7 +579,7 @@ func TestQRDBIdentityGatedMethods_DenyAnonymous(t *testing.T) {
 		authorizer := &fakeAuthenticatingAuthorizer{
 			fakeValidatorAuthorizer: fakeValidatorAuthorizer{token: "good"},
 		}
-		interceptor := UnaryAuthorizationInterceptor(authorizer)
+		interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 		called := false
 		_, err := interceptor(context.Background(), nil,
@@ -459,7 +602,7 @@ func TestQRDBIdentityGatedMethods_DenyInvalidToken(t *testing.T) {
 		authorizer := &fakeAuthenticatingAuthorizer{
 			fakeValidatorAuthorizer: fakeValidatorAuthorizer{token: "good"},
 		}
-		interceptor := UnaryAuthorizationInterceptor(authorizer)
+		interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 		called := false
 		_, err := interceptor(ctxWithBearer("forged"), nil,
@@ -483,7 +626,7 @@ func TestQRDBIdentityGatedMethods_FailClosedWithoutAuthenticator(t *testing.T) {
 			token:    "good",
 			authzCtx: &platformtoken.AuthorizedContext{Subject: "u1"},
 		}
-		interceptor := UnaryAuthorizationInterceptor(authorizer)
+		interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 		called := false
 		_, err := interceptor(ctxWithBearer("good"), nil,
@@ -497,24 +640,29 @@ func TestQRDBIdentityGatedMethods_FailClosedWithoutAuthenticator(t *testing.T) {
 }
 
 // TestQRDBUnwiredSurface_DefaultDenied asserts representative qrdb.v1 methods
-// from UNWIRED families (KV, lease, lock, vector) stay default-denied even for
-// a caller with a valid token: the broker's canonical surface for those
-// capabilities is the quicbaas.* service namespace.
+// from UNWIRED families (lease, lock, watch, vector, and the
+// admin and SQL surface) stay default-denied even for a caller with a valid
+// token: the broker's canonical surface for those capabilities is the
+// quicbaas.* service namespace.
 func TestQRDBUnwiredSurface_DefaultDenied(t *testing.T) {
 	for _, method := range []string{
-		"/qrdb.v1.QRDBService/Put",
-		"/qrdb.v1.QRDBService/Get",
-		"/qrdb.v1.QRDBService/LeaseGrant",
-		"/qrdb.v1.QRDBService/LockAcquire",
-		"/qrdb.v1.QRDBService/VectorUpsert",
+		"/qrdb.v1.QRDBService/DatabaseCreate",
+		"/qrdb.v1.QRDBService/TenantCreate",
+		"/qrdb.v1.QRDBService/CreateRole",
+		"/qrdb.v1.QRDBService/SQLQuery",
 		"/qrdb.v1.QRDBService/Watch",
+		"/qrdb.v1.QRDBService/LeaseGrant",
+		"/qrdb.v1.QRDBService/LeaseKeepAlive",
+		"/qrdb.v1.QRDBService/LockAcquire",
+		"/qrdb.v1.QRDBService/LockRelease",
+		"/qrdb.v1.QRDBService/VectorUpsert",
 	} {
 		_, _, mapped := grpcResourceAndAction(method)
 		assert.False(t, mapped, method)
 		assert.False(t, isPublicGRPCMethod(method), method)
 
 		authorizer := &fakeValidatorAuthorizer{denyErr: &platformtoken.InvalidTokenError{Detail: "should never be called"}}
-		interceptor := UnaryAuthorizationInterceptor(authorizer)
+		interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 		_, err := interceptor(ctxWithBearer("good"), nil,
 			&grpc.UnaryServerInfo{FullMethod: method},
 			func(context.Context, interface{}) (interface{}, error) { return nil, nil })

@@ -206,6 +206,7 @@ func init() {
 	addServerFlags(nodeCmd)
 	addServerFlags(clusterCmd)
 	addAddressFlags(startCmd, nodeCmd, clusterCmd)
+	addSDLCFlags(startCmd, nodeCmd, clusterCmd)
 
 	// Raft-specific flags for node and cluster commands.
 	addRaftFlags(nodeCmd)
@@ -321,6 +322,10 @@ func initConfig() {
 		fmt.Fprintf(os.Stderr, "Invalid configuration: %v\n", err)
 		os.Exit(1)
 	}
+	if err := bindSDLCKeys(viper.GetViper()); err != nil {
+		fmt.Fprintf(os.Stderr, "Invalid configuration: %v\n", err)
+		os.Exit(1)
+	}
 
 	// REMOVED sdlc: KEYS REFUSE THE BOOT HERE TOO.
 	//
@@ -395,6 +400,7 @@ func bindEnvVars() {
 	config.BindSDLCLabelReconcileEnv(viper.GetViper())
 	config.BindSDLCWorkerImageEnv(viper.GetViper())
 	config.BindIAMSelfServiceRegistrationEnv(viper.GetViper())
+	config.BindIAMTrustDomainEnv(viper.GetViper())
 
 	// Server configuration - nested protocol configs. server.host and the
 	// other address keys are bound by bindAddressKeys.
@@ -426,6 +432,11 @@ func bindEnvVars() {
 	_ = viper.BindEnv("raft.deployment_id")
 	config.BindRaftAddressEnv(viper.GetViper())
 	_ = viper.BindEnv("raft.join_addresses")
+	// Per-node Raft mTLS material: a replica's certificate differs from its
+	// peers', so it arrives by environment even when the file omits the keys.
+	_ = viper.BindEnv("raft.tls_cert_file")
+	_ = viper.BindEnv("raft.tls_key_file")
+	_ = viper.BindEnv("raft.tls_ca_file")
 
 	// Storage configuration.
 	_ = viper.BindEnv("storage.backend")
@@ -945,6 +956,15 @@ func runDaemon(modeName string) error {
 		log.Infof("Received signal %v, initiating shutdown...", sig)
 	case err := <-errChan:
 		log.WithError(err).Error("Server error")
+		// A start that failed after the embedded node was built still holds
+		// the node and its process slot: shut the server down so the
+		// process can run a node again, and report the start error.
+		startShutdownCtx, startCancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+		defer startCancel()
+		if shutdownErr := srv.Shutdown(startShutdownCtx); shutdownErr != nil {
+			log.WithError(shutdownErr).Error("Shutdown after failed start")
+			return errors.Join(err, shutdownErr)
+		}
 		return err
 	}
 

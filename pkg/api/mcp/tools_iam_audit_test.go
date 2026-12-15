@@ -111,14 +111,14 @@ func newAuditAdminManager(t *testing.T) *iam.AdminManager {
 }
 
 // auditDeleteCtx binds an authenticated subject (user 42) to the context and,
-// when grant is true, gives that user audit:delete on auditDeleteTenant.
+// when grant is true, gives that user audit_events:delete on auditDeleteTenant.
 func auditDeleteCtx(t *testing.T, reg *ToolRegistry, grant bool) context.Context {
 	t.Helper()
 	const userID = uint64(42)
 	if grant {
 		mgr, err := reg.getAdminManager(context.Background())
 		require.NoError(t, err)
-		_, err = mgr.CreateAssignment(context.Background(), iam.CreateAdminAssignmentOptions{
+		_, err = mgr.CreateAssignment(sysCtx(), iam.CreateAdminAssignmentOptions{
 			UserID:      userID,
 			AdminRole:   iam.AdminRoleAuditAdmin,
 			TenantIDs:   []string{auditDeleteTenant},
@@ -302,16 +302,18 @@ func TestExecuteIAMAuditDelete_Success(t *testing.T) {
 			require.NoError(t, err)
 			resultMap, ok := result.(map[string]interface{})
 			require.True(t, ok)
-			assert.Equal(t, float64(5), resultMap["deleted"])
-			assert.True(t, deleteCalled)
+			// The audit record is append-only: an authorized delete
+			// answers 0 and never reaches the logger's DeleteOlderThan.
+			assert.Equal(t, float64(0), resultMap["deleted"])
+			assert.False(t, deleteCalled)
 		})
 	}
 }
 
-// TestExecuteIAMAuditDelete_WithoutAuditDeleteRefused proves the route
-// permission (audit:query) is not enough to prune audit history: the
-// executor refuses a subject lacking audit:delete, as REST and embedded do,
-// and never reaches DeleteOlderThan.
+// TestExecuteIAMAuditDelete_WithoutAuditDeleteRefused proves the executor's
+// own check, behind the audit_events:delete route permission: it refuses a subject
+// lacking audit_events:delete on the target tenant, as REST and embedded do, and
+// never reaches DeleteOlderThan.
 func TestExecuteIAMAuditDelete_WithoutAuditDeleteRefused(t *testing.T) {
 	deleteCalled := false
 	auditLog := &mockAuditLogger{
@@ -434,7 +436,7 @@ func TestIAMAuditDeleteSchemaDeclaresDryRun(t *testing.T) {
 }
 
 // TestExecuteIAMAuditDelete_OtherTenantGrantRefused proves the check is made
-// against the target tenant: audit:delete on t1 does not reach t2.
+// against the target tenant: audit_events:delete on t1 does not reach t2.
 func TestExecuteIAMAuditDelete_OtherTenantGrantRefused(t *testing.T) {
 	reg := newAuditRegistry(t, &mockAuditLogger{})
 
@@ -511,7 +513,7 @@ func TestExecuteIAMAuditDelete_InvalidBefore(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestExecuteIAMAuditDelete_Error(t *testing.T) {
+func TestExecuteIAMAuditDelete_StorageNeverReached(t *testing.T) {
 	auditLog := &mockAuditLogger{
 		deleteOlderFn: func(_ context.Context, _ string, _ time.Time) (int, error) {
 			return 0, errors.New("delete failed")
@@ -519,11 +521,13 @@ func TestExecuteIAMAuditDelete_Error(t *testing.T) {
 	}
 	reg := newAuditRegistry(t, auditLog)
 
+	// The delete is a no-op after authorization, so a logger whose
+	// DeleteOlderThan would fail is never called.
 	_, err := reg.executeIAMAuditDelete(auditDeleteCtx(t, reg, true), map[string]interface{}{
 		"tenant_id": auditDeleteTenant,
 		"before":    "2024-01-01T00:00:00Z",
 	})
-	require.EqualError(t, err, "delete failed")
+	require.NoError(t, err)
 }
 
 // =============================================================================

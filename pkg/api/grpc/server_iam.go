@@ -16,6 +16,8 @@ package grpc
 import (
 	"context"
 	stderrors "errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -25,10 +27,14 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 // IAMServer implements the IAM gRPC service.
@@ -40,6 +46,20 @@ type IAMServer struct {
 	// inviteOrigin is the origin activation links are built under: the one
 	// the WebAuthn relying party accepts. Empty leaves invite_url unset.
 	inviteOrigin string
+
+	// roleAuthorizer checks the request-dependent permissions the method
+	// annotation cannot carry (roles:assign when UpdateUser names roles), so
+	// the check holds on every gRPC listener, not only the legacy one. Nil
+	// refuses such requests (fail closed).
+	roleAuthorizer GRPCValidatorAuthorizer
+
+	// callers resolves the authenticated caller to its qrdb account, the id
+	// a deletion request and its cancellation are recorded under. Nil
+	// refuses those calls.
+	callers service.CallerAccountResolver
+	// argumentAuthz resolves go-qrdb's authorizer for the permissions a user
+	// write's own arguments demand (SetArgumentAuthorizer).
+	argumentAuthz func() qrdbsdk.Authorizer
 }
 
 // IAMService defines the interface for IAM operations.
@@ -65,6 +85,7 @@ type IAMService interface {
 	// token and its record; both are empty for any other lifecycle.
 	CreateUser(ctx context.Context, user *iam.User, inviteTTL time.Duration) (*iam.User, string, *iam.InviteRecord, error)
 	GetUser(ctx context.Context, tenantID, userID string) (*iam.User, error)
+	GetUserByUsername(ctx context.Context, tenantID, username string) (*iam.User, error)
 	UpdateUser(ctx context.Context, user *iam.User) (*iam.User, error)
 	ApproveUser(ctx context.Context, tenantID string, userID uint64) (*iam.User, error)
 	DeleteUser(ctx context.Context, tenantID, userID string) error
@@ -141,6 +162,210 @@ func (s *IAMServer) SetInviteOrigin(origin string) {
 	s.inviteOrigin = origin
 }
 
+// SetRoleAuthorizer sets the authorizer UpdateUser asks for roles:assign
+// when a request names roles. Without one such requests are refused.
+func (s *IAMServer) SetRoleAuthorizer(authorizer GRPCValidatorAuthorizer) {
+	s.roleAuthorizer = authorizer
+}
+
+// requireRoleAssign demands roles:assign of the caller's bearer token, as
+// the legacy interceptor does for the same request (grpcRequestPermissions),
+// so a caller holding only users:update cannot grant itself roles on a
+// listener whose interceptor checks only the method annotation.
+//
+// The grant is bound to the call: it is decided in tenantID, and the
+// principal the bearer token resolves to must be the authenticated caller
+// already on ctx (the one requireCallerTenant checked) in that same tenant.
+// Otherwise a caller authenticated as one principal (for example by its
+// certificate) could borrow another principal's or another tenant's
+// roles:assign by attaching that principal's token. A call with no bearer
+// token, or no authenticated caller on ctx, is refused.
+func (s *IAMServer) requireRoleAssign(ctx context.Context, tenantID string) error {
+	return s.requireGrant(ctx, tenantID, "roles:assign", "role assignment")
+}
+
+// lifecyclePermission is the grant a lifecycle write needs: activating an
+// account is REST's approve (users:enable); any other state takes it out of
+// service, which is REST's reject (users:disable).
+func lifecyclePermission(lifecycle string) methodPermission {
+	if iam.Lifecycle(lifecycle) == iam.LifecycleActive {
+		return methodPermission{"users", "enable"}
+	}
+	return methodPermission{"users", "disable"}
+}
+
+// requireLifecycleGrant checks, in the handler, the grant a lifecycle write
+// needs (lifecyclePermission), bound to the caller and target tenant exactly
+// as requireRoleAssign binds roles:assign.
+func (s *IAMServer) requireLifecycleGrant(ctx context.Context, tenantID, lifecycle string) error {
+	p := lifecyclePermission(lifecycle)
+	return s.requireGrant(ctx, tenantID, p.resource+":"+p.action, "lifecycle change")
+}
+
+// requireGrant checks that the bearer token carries perm, that it belongs to
+// the authenticated caller, and that it is scoped to tenantID.
+func (s *IAMServer) requireGrant(ctx context.Context, tenantID, perm, what string) error {
+	if s.roleAuthorizer == nil {
+		return status.Errorf(codes.PermissionDenied, "%s requires %s and no authorizer is configured", what, perm)
+	}
+	token := bearerFromContext(ctx)
+	if token == "" {
+		return status.Errorf(codes.Unauthenticated, "%s requires a bearer token carrying %s", what, perm)
+	}
+	granted, err := s.roleAuthorizer.Authorize(ctx, token, perm, "", "", "")
+	if err != nil {
+		return validatorGRPCStatus(err)
+	}
+	caller, ok := auth.SubjectFromContext(ctx)
+	if !ok || !caller.Authenticated || caller.ID == "" || granted == nil {
+		return status.Errorf(codes.PermissionDenied, "%s requires the authenticated caller to hold %s", what, perm)
+	}
+	if !s.samePrincipal(ctx, tenantID, caller, granted) {
+		return status.Errorf(codes.PermissionDenied, "%s requires the authenticated caller to hold %s: the bearer token names another principal", what, perm)
+	}
+	if tenantID == "" || granted.TenantID != tenantID || (caller.TenantID != "" && caller.TenantID != tenantID) {
+		return status.Errorf(codes.PermissionDenied, "%s requires %s in the target tenant", what, perm)
+	}
+	return nil
+}
+
+// samePrincipal reports whether the bearer token's principal is the
+// authenticated caller. The immutable user ID decides it: the subject strings
+// differ for one account across authenticators (a certificate caller is named
+// by its username, a session token by its email, a generated token by its
+// decimal user ID). A certificate caller carries no user ID, so its username
+// is resolved to one in the target tenant. When no user ID is known for both
+// sides, only equal subject strings match.
+func (s *IAMServer) samePrincipal(ctx context.Context, tenantID string, caller interfaces.Subject, granted *platformtoken.AuthorizedContext) bool {
+	callerUserID := caller.UserID
+	if callerUserID == 0 && caller.IDKind == interfaces.SubjectIDUsername && tenantID != "" && s.iamService != nil {
+		if user, err := s.iamService.GetUserByUsername(ctx, tenantID, caller.ID); err == nil && user != nil {
+			callerUserID = user.ID
+		}
+	}
+	if granted.UserID != 0 && callerUserID != 0 {
+		return granted.UserID == callerUserID
+	}
+	return granted.Subject == caller.ID
+}
+
+// SetCallerAccounts sets the resolver that maps the authenticated caller to
+// its qrdb account. RequestDeletion and CancelDeletion record that account
+// as the actor and are refused while it is unset.
+func (s *IAMServer) SetCallerAccounts(callers service.CallerAccountResolver) {
+	s.callers = callers
+}
+
+// callerAccountID returns the qrdb account id of the authenticated caller,
+// in any tenant, the system tenant included. No authenticated principal is
+// Unauthenticated, no resolver Internal, and a principal that names no user
+// account PermissionDenied.
+func (s *IAMServer) callerAccountID(ctx context.Context) (uint64, error) {
+	subject, ok := auth.SubjectFromContext(ctx)
+	if !ok || !subject.Authenticated || subject.ID == "" {
+		return 0, status.Error(codes.Unauthenticated, "caller is not authenticated")
+	}
+	if s.callers == nil {
+		return 0, status.Error(codes.Internal, "caller account resolution not available")
+	}
+	userID, err := s.callers.ResolveCallerAccount(ctx, subject)
+	if err != nil {
+		if service.IsCallerAccountRefused(err) {
+			return 0, status.Error(codes.PermissionDenied, "caller is not a user")
+		}
+		return 0, convertIAMError(err)
+	}
+	return userID, nil
+}
+
+// SetArgumentAuthorizer installs go-qrdb's authorizer, resolved per call
+// because the node builds it after the server, to decide the permissions a
+// user write's own arguments demand (roles, attributes, lifecycle). Without
+// one those writes are refused.
+func (s *IAMServer) SetArgumentAuthorizer(resolve func() qrdbsdk.Authorizer) {
+	s.argumentAuthz = resolve
+}
+
+// authorizeArguments asks go-qrdb's authorizer, in tenantID, for every
+// permission req's own arguments demand on top of fullMethod's descriptor
+// permission (grpcArgumentPermissionsFor). It lives in the handler so every
+// listener that serves this IAMServer enforces it, including the unified
+// module, which checks only the descriptor permission. It fails closed: a
+// request the table cannot read, a caller with no identity, and a missing
+// authorizer are each refused. The identity is go-qrdb's on the unified path
+// and, on the legacy path, the token-validated subject the interceptor bound.
+//
+// The token and the PDP must both allow (docs/authorization/architecture.md:31).
+// On the legacy path authorizeGRPCArguments already held each permission to
+// the token's scp. On the unified path nothing did, so each permission is
+// checked here against the identity's verified scope, with the validator's
+// wildcard rules, before the authorizer is asked. The scope is read from this
+// identity, before the authorizer's own copy drops it.
+//
+// The scope ceiling binds an identity a quicbaas token authenticated (marked
+// by auth.MarkTokenSubject) or one carrying token scopes; a token identity
+// with an empty scope list is refused. A go-qrdb certificate identity carries
+// no scope list, and the authorizer alone decides it.
+//
+// On the unified path the method's own permission (users:create,
+// users:update) is asked here too, first, under the same scope ceiling and
+// through the same authorizer. go-qrdb's descriptor check counts the scopes
+// granted at token issuance as grants, while the authorizer decides on the
+// user's current stored roles, so a grant revoked since issuance no longer
+// authorizes even a profile-only write. On the legacy path the interceptor
+// has already passed the method permission, and a request with no argument
+// permissions asks nothing more.
+func (s *IAMServer) authorizeArguments(ctx context.Context, fullMethod, tenantID string, req interface{}) error {
+	perms, err := grpcArgumentPermissionsFor(fullMethod, req)
+	if err != nil {
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity != nil {
+		resource, action, ok := grpcResourceAndAction(fullMethod)
+		if !ok {
+			return status.Error(codes.PermissionDenied, "permission denied")
+		}
+		perms = append([]string{resource + ":" + action}, perms...)
+	}
+	if len(perms) == 0 {
+		return nil
+	}
+	if identity != nil && (auth.IsTokenSubject(identity) || len(identity.ScopePermissions) > 0) {
+		scope := &platformtoken.AuthorizedContext{Scopes: identity.ScopePermissions}
+		for _, perm := range perms {
+			if !scope.HasScope(perm) {
+				return status.Error(codes.PermissionDenied, "permission denied")
+			}
+		}
+	}
+	if identity == nil {
+		subj, ok := auth.SubjectFromContext(ctx)
+		if !ok || !subj.Authenticated {
+			return status.Error(codes.Unauthenticated, "authentication required")
+		}
+		identity = &qrdbsdk.Identity{Subject: subj.ID, TenantID: subj.TenantID, Roles: subj.Roles}
+	}
+	var authz qrdbsdk.Authorizer
+	if s.argumentAuthz != nil {
+		authz = s.argumentAuthz()
+	}
+	if authz == nil {
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	tctx := qrdbsdk.ContextWithTenant(ctx, tenantID)
+	for _, perm := range perms {
+		resource, action, ok := strings.Cut(perm, ":")
+		if !ok {
+			return status.Error(codes.PermissionDenied, "permission denied")
+		}
+		if err := authz.Authorize(tctx, identity, resource, action); err != nil {
+			return rbacGRPCStatus(err)
+		}
+	}
+	return nil
+}
+
 // =============================================================================
 // Tenant Operations
 // =============================================================================
@@ -193,6 +418,9 @@ func (s *IAMServer) GetTenant(ctx context.Context, req *iampb.GetTenantRequest) 
 	if req.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant id is required")
 	}
+	if _, _, err := tenantctx.AdminTarget(ctx, "grpc.iam.tenant", req.Id); err != nil {
+		return nil, convertIAMError(err)
+	}
 
 	tenant, err := s.iamService.GetTenant(ctx, req.Id)
 	if err != nil {
@@ -208,6 +436,9 @@ func (s *IAMServer) UpdateTenant(ctx context.Context, req *iampb.UpdateTenantReq
 
 	if req.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant id is required")
+	}
+	if _, _, err := tenantctx.AdminTarget(ctx, "grpc.iam.tenant", req.Id); err != nil {
+		return nil, convertIAMError(err)
 	}
 
 	// UpdateTenant replaces the name and settings whole: start from the
@@ -267,6 +498,9 @@ func (s *IAMServer) DeleteTenant(ctx context.Context, req *iampb.DeleteTenantReq
 
 	if req.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant id is required")
+	}
+	if _, _, err := tenantctx.AdminTarget(ctx, "grpc.iam.tenant", req.Id); err != nil {
+		return nil, convertIAMError(err)
 	}
 
 	err := s.iamService.DeleteTenant(ctx, req.Id)
@@ -329,6 +563,9 @@ func (s *IAMServer) CreateUser(ctx context.Context, req *iampb.CreateUserRequest
 	if err := requireCallerTenant(ctx, "grpc.IAM", req.TenantId); err != nil {
 		return nil, err
 	}
+	if err := s.authorizeArguments(ctx, iampb.IAMService_CreateUser_FullMethodName, req.TenantId, req); err != nil {
+		return nil, err
+	}
 	if req.Email == "" {
 		return nil, status.Error(codes.InvalidArgument, "email is required")
 	}
@@ -369,7 +606,8 @@ func (s *IAMServer) CreateUser(ctx context.Context, req *iampb.CreateUserRequest
 	return resp, nil
 }
 
-// GetUser retrieves a user by ID.
+// GetUser retrieves a user by ID. The RPC takes users:read, and
+// requireCallerTenant refuses a foreign or absent tenant.
 func (s *IAMServer) GetUser(ctx context.Context, req *iampb.GetUserRequest) (*iampb.User, error) {
 	s.logger.WithFields(map[string]interface{}{
 		"tenant_id": req.TenantId,
@@ -394,6 +632,31 @@ func (s *IAMServer) GetUser(ctx context.Context, req *iampb.GetUserRequest) (*ia
 	return convertUserToProto(user), nil
 }
 
+// GetUserByUsername is the tenant-scoped username lookup. Like GetUser the RPC
+// takes users:read. An empty tenant_id names the caller's own tenant; a foreign
+// or absent caller tenant is refused.
+func (s *IAMServer) GetUserByUsername(ctx context.Context, req *iampb.GetUserByUsernameRequest) (*iampb.User, error) {
+	s.logger.WithFields(map[string]interface{}{
+		"tenant_id": req.TenantId,
+		"username":  req.Username,
+	}).Debug("Processing GetUserByUsername request")
+
+	tenantID, err := targetTenant(ctx, "grpc.IAM", req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+	if req.Username == "" {
+		return nil, status.Error(codes.InvalidArgument, "username is required")
+	}
+
+	user, err := s.iamService.GetUserByUsername(ctx, tenantID, req.Username)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
+
+	return convertUserToProto(user), nil
+}
+
 // UpdateUser updates an existing user.
 func (s *IAMServer) UpdateUser(ctx context.Context, req *iampb.UpdateUserRequest) (*iampb.User, error) {
 	s.logger.WithFields(map[string]interface{}{
@@ -407,12 +670,30 @@ func (s *IAMServer) UpdateUser(ctx context.Context, req *iampb.UpdateUserRequest
 	if err := requireCallerTenant(ctx, "grpc.IAM", req.TenantId); err != nil {
 		return nil, err
 	}
+	if err := s.authorizeArguments(ctx, iampb.IAMService_UpdateUser_FullMethodName, req.TenantId, req); err != nil {
+		return nil, err
+	}
 	if req.UserId == "" {
 		return nil, status.Error(codes.InvalidArgument, "user_id is required")
 	}
 	userID, err := parseUserID("user_id", req.UserId)
 	if err != nil {
 		return nil, err
+	}
+	// Attributes are authorization data: writing them needs roles:assign
+	// exactly as naming roles does, checked before any write.
+	if len(req.GetRoles()) > 0 || len(req.GetAttributes()) > 0 {
+		if err := s.requireRoleAssign(ctx, req.TenantId); err != nil {
+			return nil, err
+		}
+	}
+	// A lifecycle write activates or deactivates the account: it needs the
+	// grant ApproveUser (users:enable) or reject (users:disable) needs, not
+	// users:update alone.
+	if req.GetLifecycle() != "" {
+		if err := s.requireLifecycleGrant(ctx, req.TenantId, req.GetLifecycle()); err != nil {
+			return nil, err
+		}
 	}
 
 	user := &iam.User{
@@ -1864,6 +2145,12 @@ func (s *IAMServer) GenerateExport(ctx context.Context, req *iampb.GenerateExpor
 // =============================================================================
 
 // RequestDeletion creates a new data deletion request.
+//
+// grace_period_days passes through to the GDPR manager, which applies the
+// default to a zero or negative value and refuses one above
+// iam.MaxGracePeriodDays (InvalidArgument). requested_by must still be a
+// user id, but the request is always recorded as made by the authenticated
+// caller's own account.
 func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDeletionRequest) (*iampb.DataDeletionRequest, error) {
 	s.logger.WithFields(map[string]interface{}{
 		"tenant_id": req.TenantId,
@@ -1887,9 +2174,25 @@ func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDelet
 	if err != nil {
 		return nil, err
 	}
-	requestedBy, err := parseUserID("requested_by", req.RequestedBy)
+	if _, err := parseUserID("requested_by", req.RequestedBy); err != nil {
+		return nil, err
+	}
+	// The requester is the authenticated caller, never the request field.
+	requestedBy, err := s.callerAccountID(ctx)
 	if err != nil {
 		return nil, err
+	}
+	// A grace period of zero makes the manager erase the user's data at once,
+	// which is ProcessDeletion's work and not this verb's. proto3 cannot tell
+	// an omitted grace_period_days from an explicit 0, so both take the
+	// default grace period, as an omitted field does over MCP; a negative
+	// value is refused.
+	if req.GracePeriodDays < 0 {
+		return nil, status.Error(codes.InvalidArgument, "grace_period_days must not be negative")
+	}
+	gracePeriodDays := int(req.GracePeriodDays)
+	if gracePeriodDays == 0 {
+		gracePeriodDays = iam.DefaultGracePeriodDays
 	}
 	deletionReq, err := s.iamService.RequestDeletion(
 		ctx,
@@ -1899,7 +2202,7 @@ func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDelet
 		req.Reason,
 		req.DeleteCategories,
 		req.PreserveCategories,
-		int(req.GracePeriodDays),
+		gracePeriodDays,
 	)
 	if err != nil {
 		return nil, convertIAMError(err)
@@ -1908,7 +2211,9 @@ func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDelet
 	return convertDataDeletionRequestToProto(deletionReq)
 }
 
-// CancelDeletion cancels a pending deletion request.
+// CancelDeletion cancels a pending deletion request. cancelled_by is still
+// required, but the cancellation is always recorded as made by the
+// authenticated caller's own account.
 func (s *IAMServer) CancelDeletion(ctx context.Context, req *iampb.CancelDeletionRequest) (*iampb.CancelDeletionResponse, error) {
 	s.logger.WithField("deletion_id", req.DeletionId).Info("Processing CancelDeletion request")
 
@@ -1919,7 +2224,12 @@ func (s *IAMServer) CancelDeletion(ctx context.Context, req *iampb.CancelDeletio
 		return nil, status.Error(codes.InvalidArgument, "cancelled_by is required")
 	}
 
-	err := s.iamService.CancelDeletion(ctx, req.DeletionId, req.CancelledBy)
+	// The canceller is the authenticated caller, never the request field.
+	callerID, err := s.callerAccountID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = s.iamService.CancelDeletion(ctx, req.DeletionId, strconv.FormatUint(callerID, 10))
 	if err != nil {
 		return nil, convertIAMError(err)
 	}

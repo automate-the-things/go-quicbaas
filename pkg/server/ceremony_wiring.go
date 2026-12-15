@@ -72,8 +72,8 @@ type CeremonyServices struct {
 // strategy (in-memory, blocking retrieval) and a software-strategy
 // StorageBarrier over a brand-new in-memory backend.
 //
-// The bootstrap barrier is separate from the data-plane barrier wired by
-// initBarrier. Its sole purpose is to back the ceremony service's officer
+// The bootstrap barrier is separate from the data-plane barrier. Its sole
+// purpose is to back the ceremony service's officer
 // registry, share store, and pending-cert state during the init ceremony.
 // Once the operator completes the ceremony and unseals the data plane, this
 // bootstrap barrier remains in memory and is discarded on next restart.
@@ -128,8 +128,8 @@ func buildBootstrapCeremonyServices(logger *slog.Logger, dataDir string) (*Cerem
 	}
 
 	// 4. Wrap each in the SDK service-layer types that the BaaS embedded
-	//    transport consumes via baasTransport.barrierSvc / .ceremonySvc /
-	//    .credentialSvc.
+	//    transport consumes as its barrier, ceremony and credential
+	//    services.
 	return &CeremonyServices{
 		Barrier:    qrdbsdk.NewBarrierService(barrier),
 		Credential: qrdbsdk.NewCredentialService(credCore),

@@ -18,6 +18,7 @@ package mcp
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -25,6 +26,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -40,27 +43,27 @@ import (
 // barrier behaviour.
 type fakeBarrierService struct {
 	// scripted return values
-	status          *service.BarrierStatusInfo
+	status          *transport.BarrierStatusResponse
 	statusErr       error
 	initErr         error
 	unsealErr       error
 	sealErr         error
 	soPIN           string
 	gotSealPIN      []byte
-	shamirInit      *service.ShamirInitInfo
+	shamirInit      *transport.BarrierInitializeShamirResponse
 	shamirInitErr   error
-	unsealShare     *service.UnsealShareProgress
+	unsealShare     *transport.BarrierUnsealShareResponse
 	unsealShareErr  error
 	unsealSharesErr error
-	rekey           *service.ShamirInitInfo
+	rekey           *transport.BarrierRekeyResponse
 	rekeyErr        error
-	recoveryKeys    *service.RecoveryKeysInfo
+	recoveryKeys    *transport.BarrierRecoveryKeysResponse
 	recoveryKeysErr error
 	recoverErr      error
 	deleteRecErr    error
 	hasRecoveryKeys bool
 	hasRecoveryErr  error
-	rootToken       *service.RootTokenInfo
+	rootToken       *transport.BarrierRootTokenResponse
 	rootTokenErr    error
 
 	enableEncryptionErr error
@@ -82,14 +85,21 @@ type fakeBarrierService struct {
 	gotEnableEncSecret   []byte
 	gotEnableEncTenantID string
 	gotEnableEncOpts     qrdbsdk.MigrationOptions
+
+	// full requests the facade received (PIN/strategy forwarding)
+	gotInitReq   transport.BarrierInitializeRequest
+	gotShamirReq transport.BarrierInitializeShamirRequest
+	gotRekeyReq  transport.BarrierRekeyRequest
+	gotRecGenReq transport.BarrierGenerateRecoveryKeysRequest
 }
 
-func (f *fakeBarrierService) BarrierStatus(_ context.Context) (*service.BarrierStatusInfo, error) {
+func (f *fakeBarrierService) BarrierStatus(_ context.Context) (*transport.BarrierStatusResponse, error) {
 	return f.status, f.statusErr
 }
 
-func (f *fakeBarrierService) BarrierInitialize(_ context.Context, secret []byte) error {
-	f.gotInitSecret = string(secret)
+func (f *fakeBarrierService) BarrierInitialize(_ context.Context, req *transport.BarrierInitializeRequest) error {
+	f.gotInitReq = *req
+	f.gotInitSecret = string(req.Secret)
 	return f.initErr
 }
 
@@ -109,14 +119,15 @@ func (f *fakeBarrierService) BarrierSeal(_ context.Context, req *service.Barrier
 	return f.sealErr
 }
 
-func (f *fakeBarrierService) BarrierInitializeShamir(_ context.Context, secret []byte, threshold, total int) (*service.ShamirInitInfo, error) {
-	f.gotShamirSecret = string(secret)
-	f.gotShamirThr = threshold
-	f.gotShamirTotal = total
+func (f *fakeBarrierService) BarrierInitializeShamir(_ context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
+	f.gotShamirReq = *req
+	f.gotShamirSecret = string(req.Secret)
+	f.gotShamirThr = req.Threshold
+	f.gotShamirTotal = req.TotalShares
 	return f.shamirInit, f.shamirInitErr
 }
 
-func (f *fakeBarrierService) BarrierUnsealWithShare(_ context.Context, share string) (*service.UnsealShareProgress, error) {
+func (f *fakeBarrierService) BarrierUnsealWithShare(_ context.Context, share string) (*transport.BarrierUnsealShareResponse, error) {
 	f.gotShare = share
 	return f.unsealShare, f.unsealShareErr
 }
@@ -126,15 +137,17 @@ func (f *fakeBarrierService) BarrierUnsealWithShares(_ context.Context, shares [
 	return f.unsealSharesErr
 }
 
-func (f *fakeBarrierService) BarrierRekey(_ context.Context, threshold, total int) (*service.ShamirInitInfo, error) {
-	f.gotRekeyThr = threshold
-	f.gotRekeyTotal = total
+func (f *fakeBarrierService) BarrierRekey(_ context.Context, req *transport.BarrierRekeyRequest) (*transport.BarrierRekeyResponse, error) {
+	f.gotRekeyReq = *req
+	f.gotRekeyThr = req.Threshold
+	f.gotRekeyTotal = req.Total
 	return f.rekey, f.rekeyErr
 }
 
-func (f *fakeBarrierService) BarrierGenerateRecoveryKeys(_ context.Context, threshold, total int) (*service.RecoveryKeysInfo, error) {
-	f.gotRecGenThr = threshold
-	f.gotRecGenTotal = total
+func (f *fakeBarrierService) BarrierGenerateRecoveryKeys(_ context.Context, req *transport.BarrierGenerateRecoveryKeysRequest) (*transport.BarrierRecoveryKeysResponse, error) {
+	f.gotRecGenReq = *req
+	f.gotRecGenThr = req.Threshold
+	f.gotRecGenTotal = req.Total
 	return f.recoveryKeys, f.recoveryKeysErr
 }
 
@@ -151,7 +164,7 @@ func (f *fakeBarrierService) BarrierHasRecoveryKeys(_ context.Context) (bool, er
 	return f.hasRecoveryKeys, f.hasRecoveryErr
 }
 
-func (f *fakeBarrierService) BarrierGenerateRootToken(_ context.Context, shares []string) (*service.RootTokenInfo, error) {
+func (f *fakeBarrierService) BarrierGenerateRootToken(_ context.Context, shares []string) (*transport.BarrierRootTokenResponse, error) {
 	f.gotRootShares = append([]string(nil), shares...)
 	return f.rootToken, f.rootTokenErr
 }
@@ -218,6 +231,97 @@ func newBarrierTestRegistry(t *testing.T, fake service.BarrierServicer) *ToolReg
 	return r
 }
 
+// TestToolArgNames_LogsNoArgumentValue pins that the Debug log of a tool
+// call carries the sorted top-level argument names only: no value, whatever
+// the name (data, new_data, client_secret) or depth, reaches the log.
+func TestToolArgNames_LogsNoArgumentValue(t *testing.T) {
+	args := map[string]interface{}{
+		"data":          "data-value-1650",
+		"new_data":      "new-data-value-1650",
+		"client_secret": "client-secret-1650",
+		"options":       map[string]interface{}{"password": "nested-value-1650"},
+		"threshold":     float64(3),
+	}
+
+	got := toolArgNames(args)
+	assert.Equal(t, []string{"client_secret", "data", "new_data", "options", "threshold"}, got)
+	rendered := fmt.Sprintf("%v", got)
+	for _, v := range []string{"data-value-1650", "new-data-value-1650", "client-secret-1650", "nested-value-1650", "password", "3"} {
+		assert.NotContains(t, rendered, v, "a tool argument value must not be logged")
+	}
+	assert.Len(t, args, 5, "the caller's arguments must be untouched")
+
+	assert.Empty(t, toolArgNames(nil))
+}
+
+// TestBarrierTools_ForwardPINs pins Codex round-7 finding #1: the
+// so_pin/user_pin/barrier_strategy args the SDK MCP client sends reach the
+// barrier facade on every PIN-gated verb, and the schemas declare them.
+func TestBarrierTools_ForwardPINs(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeBarrierService{
+		status:       &transport.BarrierStatusResponse{Sealed: true, Strategy: "software"},
+		shamirInit:   &transport.BarrierInitializeShamirResponse{},
+		rekey:        &transport.BarrierRekeyResponse{},
+		recoveryKeys: &transport.BarrierRecoveryKeysResponse{},
+	}
+	r := newBarrierTestRegistry(t, fake)
+
+	t.Run("initialize", func(t *testing.T) {
+		_, err := r.ExecuteTool(ctx, "qrdb_barrier_initialize", map[string]interface{}{
+			"secret": "s", "barrier_strategy": "software", "so_pin": "so-1", "user_pin": "user-1",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "so-1", fake.gotInitReq.SOPin)
+		assert.Equal(t, "user-1", fake.gotInitReq.UserPin)
+		assert.Equal(t, "software", fake.gotInitReq.BarrierStrategy)
+	})
+	t.Run("shamir initialize", func(t *testing.T) {
+		_, err := r.ExecuteTool(ctx, "qrdb_barrier_shamir_initialize", map[string]interface{}{
+			"threshold": 2, "total_shares": 3, "so_pin": "so-2", "user_pin": "user-2",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "so-2", fake.gotShamirReq.SOPin)
+		assert.Equal(t, "user-2", fake.gotShamirReq.UserPin)
+	})
+	t.Run("rekey", func(t *testing.T) {
+		_, err := r.ExecuteTool(ctx, "qrdb_barrier_rekey", map[string]interface{}{
+			"threshold": 2, "total": 3, "so_pin": "so-3",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "so-3", fake.gotRekeyReq.SOPin)
+	})
+	t.Run("recovery generate", func(t *testing.T) {
+		_, err := r.ExecuteTool(ctx, "qrdb_barrier_recovery_generate", map[string]interface{}{
+			"threshold": 2, "total": 3, "so_pin": "so-4",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "so-4", fake.gotRecGenReq.SOPin)
+	})
+	t.Run("schemas declare the optional PIN args", func(t *testing.T) {
+		want := map[string][]string{
+			"qrdb_barrier_initialize":        {"so_pin", "user_pin", "barrier_strategy"},
+			"qrdb_barrier_shamir_initialize": {"so_pin", "user_pin"},
+			"qrdb_barrier_rekey":             {"so_pin"},
+			"qrdb_barrier_recovery_generate": {"so_pin"},
+		}
+		for _, def := range r.ListTools() {
+			args, ok := want[def.Name]
+			if !ok {
+				continue
+			}
+			props, _ := def.InputSchema["properties"].(map[string]interface{})
+			required, _ := def.InputSchema["required"].([]string)
+			for _, a := range args {
+				assert.Contains(t, props, a, "%s schema must declare %s", def.Name, a)
+				assert.NotContains(t, required, a, "%s must not require %s", def.Name, a)
+			}
+			delete(want, def.Name)
+		}
+		assert.Empty(t, want, "tools missing from the registry")
+	})
+}
+
 // TestBarrierToolsRegistered asserts every documented barrier tool is present
 // in the registry's tool list.
 func TestCredentialArg_CopiesTheStringIntoBytes(t *testing.T) {
@@ -255,28 +359,28 @@ func TestBarrierToolsRegistered(t *testing.T) {
 // TestBarrierToolsExecuteSuccess walks every barrier tool through a happy
 // path and verifies arguments + responses.
 func TestBarrierToolsExecuteSuccess(t *testing.T) {
-	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).Format(time.RFC3339)
 	fake := &fakeBarrierService{
-		status: &service.BarrierStatusInfo{
+		status: &transport.BarrierStatusResponse{
 			Sealed:         false,
 			Strategy:       "shamir",
 			HardwareBacked: true,
 			InitializedAt:  now,
 		},
-		shamirInit: &service.ShamirInitInfo{
+		shamirInit: &transport.BarrierInitializeShamirResponse{
 			Threshold:   2,
 			TotalShares: 3,
 			ShareCount:  3,
 		},
-		unsealShare: &service.UnsealShareProgress{Required: 2, Submitted: 1, Complete: false},
-		rekey:       &service.ShamirInitInfo{Threshold: 2, TotalShares: 2, ShareCount: 2},
-		recoveryKeys: &service.RecoveryKeysInfo{
+		unsealShare: &transport.BarrierUnsealShareResponse{Required: 2, Submitted: 1, Complete: false},
+		rekey:       &transport.BarrierRekeyResponse{Threshold: 2, TotalShares: 2, ShareCount: 2},
+		recoveryKeys: &transport.BarrierRecoveryKeysResponse{
 			Threshold:  2,
 			Total:      2,
 			ShareCount: 2,
 		},
 		hasRecoveryKeys: true,
-		rootToken:       &service.RootTokenInfo{Token: "tok-123", CreatedAt: now},
+		rootToken:       &transport.BarrierRootTokenResponse{Token: "tok-123", CreatedAt: now},
 	}
 	r := newBarrierTestRegistry(t, fake)
 	ctx := context.Background()
@@ -284,11 +388,8 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 	t.Run("status", func(t *testing.T) {
 		out, err := r.ExecuteTool(ctx, "qrdb_barrier_status", nil)
 		require.NoError(t, err)
-		m := out.(map[string]interface{})
-		assert.Equal(t, "shamir", m["strategy"])
-		assert.Equal(t, false, m["sealed"])
-		assert.Equal(t, true, m["hardware_backed"])
-		assert.Equal(t, "2026-01-01T12:00:00Z", m["initialized_at"])
+		// The tool answers with go-qrdb's response as it is (row #1650).
+		assert.Same(t, fake.status, out)
 	})
 
 	t.Run("initialize", func(t *testing.T) {
@@ -317,22 +418,15 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 			"total_shares": 3,
 		})
 		require.NoError(t, err)
-		m := out.(map[string]interface{})
-		assert.Equal(t, 2, m["threshold"])
-		assert.Equal(t, 3, m["total_shares"])
-		assert.Equal(t, 3, m["share_count"])
-		// Share-free contract: share material must never appear in tool output.
-		assert.NotContains(t, m, "shares")
+		// go-qrdb's response carries counts only, never share material.
+		assert.Same(t, fake.shamirInit, out)
 		assert.Equal(t, "boot", fake.gotShamirSecret)
 	})
 
 	t.Run("shamir_unseal_share", func(t *testing.T) {
 		out, err := r.ExecuteTool(ctx, "qrdb_barrier_shamir_unseal_share", map[string]interface{}{"share": "abc"})
 		require.NoError(t, err)
-		m := out.(map[string]interface{})
-		assert.Equal(t, 2, m["required"])
-		assert.Equal(t, 1, m["submitted"])
-		assert.Equal(t, false, m["complete"])
+		assert.Same(t, fake.unsealShare, out)
 		assert.Equal(t, "abc", fake.gotShare)
 	})
 
@@ -358,12 +452,8 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 			"total":     2,
 		})
 		require.NoError(t, err)
-		m := out.(map[string]interface{})
-		assert.Equal(t, 2, m["threshold"])
-		assert.Equal(t, 2, m["total_shares"])
-		assert.Equal(t, 2, m["share_count"])
-		// Share-free contract: share material must never appear in tool output.
-		assert.NotContains(t, m, "shares")
+		// go-qrdb's response carries counts only, never share material.
+		assert.Same(t, fake.rekey, out)
 		assert.Equal(t, 2, fake.gotRekeyThr)
 		assert.Equal(t, 2, fake.gotRekeyTotal)
 	})
@@ -374,12 +464,8 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 			"total":     2,
 		})
 		require.NoError(t, err)
-		m := out.(map[string]interface{})
-		assert.Equal(t, 2, m["threshold"])
-		assert.Equal(t, 2, m["total"])
-		assert.Equal(t, 2, m["share_count"])
-		// Share-free contract: recovery key material must never appear in tool output.
-		assert.NotContains(t, m, "keys")
+		// go-qrdb's response carries counts only, never recovery key material.
+		assert.Same(t, fake.recoveryKeys, out)
 		assert.Equal(t, 2, fake.gotRecGenThr)
 		assert.Equal(t, 2, fake.gotRecGenTotal)
 	})
@@ -408,9 +494,7 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 			"shares": []interface{}{"s1", "s2"},
 		})
 		require.NoError(t, err)
-		m := out.(map[string]interface{})
-		assert.Equal(t, "tok-123", m["token"])
-		assert.Equal(t, "2026-01-01T12:00:00Z", m["created_at"])
+		assert.Same(t, fake.rootToken, out)
 		assert.Equal(t, []string{"s1", "s2"}, fake.gotRootShares)
 	})
 
@@ -420,13 +504,25 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 			"passphrase":      "hunter2",
 		})
 		require.NoError(t, err)
-		assert.Equal(t, "encryption enabled", out.(map[string]interface{})["status"])
+		assert.Equal(t, "migration_started", out.(map[string]interface{})["status"])
 		// System barrier: empty tenantID.
 		assert.Equal(t, "", fake.gotEnableEncTenantID)
 		assert.Equal(t, qrdbsdk.StrategyID("passphrase"), fake.gotEnableEncOpts.TargetStrategy)
 		assert.Equal(t, qrdbsdk.MechanismSwap, fake.gotEnableEncOpts.Mechanism)
 		assert.Equal(t, qrdbsdk.AvailabilityOnline, fake.gotEnableEncOpts.Availability)
 		assert.Equal(t, []byte("hunter2"), fake.gotEnableEncSecret)
+	})
+
+	t.Run("enable_encryption_system_native_strategy", func(t *testing.T) {
+		fake.gotEnableEncOpts = qrdbsdk.MigrationOptions{}
+		out, err := r.ExecuteTool(ctx, "qrdb_barrier_enable_encryption", map[string]interface{}{
+			"strategy":   "passphrase",
+			"passphrase": "hunter2",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "migration_started", out.(map[string]interface{})["status"])
+		assert.Equal(t, "", fake.gotEnableEncTenantID)
+		assert.Equal(t, qrdbsdk.StrategyID("passphrase"), fake.gotEnableEncOpts.TargetStrategy)
 	})
 
 	t.Run("enable_encryption_tenant", func(t *testing.T) {
@@ -438,7 +534,7 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 		})
 		require.NoError(t, err)
 		m := out.(map[string]interface{})
-		assert.Equal(t, "encryption enabled", m["status"])
+		assert.Equal(t, "migration_started", m["status"])
 		assert.Equal(t, "t1", m["tenant_id"])
 		assert.Equal(t, "t1", fake.gotEnableEncTenantID)
 		assert.Equal(t, qrdbsdk.StrategyID("passphrase"), fake.gotEnableEncOpts.TargetStrategy)
@@ -521,7 +617,7 @@ func TestBarrierToolsExecuteSeal_SOPIN(t *testing.T) {
 // TestBarrierToolsValidation covers required-argument and threshold checks.
 func TestBarrierToolsValidation(t *testing.T) {
 	r := newBarrierTestRegistry(t, &fakeBarrierService{
-		status: &service.BarrierStatusInfo{},
+		status: &transport.BarrierStatusResponse{},
 	})
 
 	type tc struct {
@@ -624,7 +720,7 @@ func TestBarrierToolsValidation(t *testing.T) {
 	// Governance tool validation: argument checks are only reached once the
 	// mcpTenantGovernancer is wired (otherwise the tool short-circuits with
 	// GovernanceServiceUnavailableError before inspecting args).
-	govRegistry := newBarrierTestRegistry(t, &fakeBarrierService{status: &service.BarrierStatusInfo{}})
+	govRegistry := newBarrierTestRegistry(t, &fakeBarrierService{status: &transport.BarrierStatusResponse{}})
 	govRegistry.SetTenantGovernance(&fakeGovernancer{})
 	govValidationCases := []tc{
 		{
@@ -692,7 +788,7 @@ func TestBarrierToolsUnavailable(t *testing.T) {
 func TestBarrierToolsPropagatesServiceError(t *testing.T) {
 	sentinel := stderrors.New("scripted-failure")
 	fake := &fakeBarrierService{
-		status:              &service.BarrierStatusInfo{},
+		status:              &transport.BarrierStatusResponse{},
 		statusErr:           sentinel,
 		initErr:             sentinel,
 		unsealErr:           sentinel,
@@ -775,7 +871,7 @@ func TestBarrierToolsErrorMessages(t *testing.T) {
 		{&BarrierSharesRequiredError{}, "shares is required"},
 		{&BarrierRecoveryKeysRequiredError{}, "keys is required"},
 		{&BarrierThresholdInvalidError{Reason: "x"}, "invalid threshold/total: x"},
-		{&BarrierTargetStrategyRequiredError{}, "target_strategy is required"},
+		{&BarrierTargetStrategyRequiredError{}, "strategy is required"},
 		{&BarrierTenantIDRequiredError{}, "tenant_id is required"},
 	}
 	for _, c := range cases {
@@ -789,7 +885,7 @@ func TestBarrierToolsErrorMessages(t *testing.T) {
 // rather than the unavailable error.
 func TestBarrierStatusWiredExecutes(t *testing.T) {
 	fake := &fakeBarrierService{
-		status: &service.BarrierStatusInfo{
+		status: &transport.BarrierStatusResponse{
 			Sealed:         false,
 			Strategy:       "passphrase",
 			HardwareBacked: false,
@@ -799,10 +895,7 @@ func TestBarrierStatusWiredExecutes(t *testing.T) {
 
 	out, err := r.ExecuteTool(context.Background(), "qrdb_barrier_status", nil)
 	require.NoError(t, err)
-	result, ok := out.(map[string]interface{})
-	require.Truef(t, ok, "expected map result, got %T", out)
-	assert.Equal(t, false, result["sealed"])
-	assert.Equal(t, "passphrase", result["strategy"])
+	assert.Same(t, fake.status, out)
 }
 
 // TestBarrierStatusUnavailableMapsToServiceUnavailable verifies that when the
@@ -827,11 +920,11 @@ func TestBarrierStatusUnavailableMapsToServiceUnavailable(t *testing.T) {
 // status call no longer produces any error to map.
 func TestBarrierStatusWiredMapsCleanly(t *testing.T) {
 	server, _ := newTestServer(t)
-	server.SetBarrierService(&fakeBarrierService{status: &service.BarrierStatusInfo{Strategy: "shamir"}})
+	server.SetBarrierService(&fakeBarrierService{status: &transport.BarrierStatusResponse{Strategy: "shamir"}})
 
 	out, err := server.tools.ExecuteTool(context.Background(), "qrdb_barrier_status", nil)
 	require.NoError(t, err)
-	result, ok := out.(map[string]interface{})
-	require.Truef(t, ok, "expected map result, got %T", out)
-	assert.Equal(t, "shamir", result["strategy"])
+	result, ok := out.(*transport.BarrierStatusResponse)
+	require.Truef(t, ok, "expected go-qrdb's status response, got %T", out)
+	assert.Equal(t, "shamir", result.Strategy)
 }

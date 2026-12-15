@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -98,6 +99,23 @@ type agentServiceImpl struct {
 	// SessionAccountFreshness. Optional: without it the metadata record's
 	// mirror answers. See SetAccountCredentialGenerations.
 	accountGenerations AccountCredentialGenerationReader
+
+	// turnSpend is the spend cap a pooled session's account is checked
+	// against before every turn — the same authority the spawn gate asks.
+	// Optional: without it a session is gated only when it is spawned. See
+	// SetSpendAuthority and turn_spend_gate.go.
+	turnSpend SpendAuthority
+
+	// turnLocks holds one lock per session with a turn running or waiting,
+	// so a session's turns run one at a time from the spend check to the
+	// usage record; an entry is removed when the last one leaves. See
+	// lockSessionTurn in turn_spend_gate.go.
+	turnLocks sessionTurnLocks
+
+	// pendingLedger holds consumption entries whose ledger write failed.
+	// A session's next turn retries them before its spend check and is
+	// refused while they still fail. See turn_consumption_pending.go.
+	pendingLedger pendingConsumption
 
 	// limitClassifier decides whether a failed turn was a provider limit.
 	// Nil selects the built-in heuristic (see NewAccountLimitClassifier).
@@ -201,6 +219,16 @@ type TenantTrustPolicyProvider interface {
 	// TrustPolicy returns the tenant's trust policy override if one is
 	// configured, or nil to defer to the server-level policy.
 	TrustPolicy(tenantID string) *TrustPolicy
+}
+
+// TenantPolicyLookup is the context-aware, fallible form of TenantPolicyProvider
+// and TenantTrustPolicyProvider. When the registered provider implements it,
+// the orchestrator asks it instead of those methods, and a lookup error
+// refuses the spawn: a tenant override that cannot be read or verified is never
+// treated as no override. A nil policy with a nil error defers to the server.
+type TenantPolicyLookup interface {
+	LookupSandboxPolicy(ctx context.Context, tenantID string) (*SandboxPolicy, error)
+	LookupTrustPolicy(ctx context.Context, tenantID string) (*TrustPolicy, error)
 }
 
 // RemoteBackendResolver lets the BackendDispatcher route a backend name to a
@@ -894,7 +922,8 @@ func (s *agentServiceImpl) SetSandboxPolicy(policy SandboxPolicy) {
 }
 
 // SetTenantPolicyProvider registers a resolver for per-tenant SandboxPolicy
-// overrides. Passing nil removes the provider.
+// overrides. Passing nil removes the provider. A provider that also implements
+// TenantPolicyLookup is asked through it.
 func (s *agentServiceImpl) SetTenantPolicyProvider(p TenantPolicyProvider) {
 	s.tenantPolicies = p
 }
@@ -1111,7 +1140,13 @@ func (s *agentServiceImpl) resolveSandboxMode(
 	backendHasRuntime bool,
 ) (SandboxMode, error) {
 	var tenantOverride *SandboxPolicy
-	if s.tenantPolicies != nil {
+	if lookup, ok := s.tenantPolicies.(TenantPolicyLookup); ok {
+		p, err := lookup.LookupSandboxPolicy(ctx, TenantFromContext(ctx))
+		if err != nil {
+			return SandboxModeDefault, fmt.Errorf("orchestration: tenant sandbox policy: %w", err)
+		}
+		tenantOverride = p
+	} else if s.tenantPolicies != nil {
 		tenantOverride = s.tenantPolicies.SandboxPolicy(TenantFromContext(ctx))
 	}
 	hasRuntime := backendHasRuntime ||
@@ -1131,7 +1166,13 @@ func (s *agentServiceImpl) resolveTrustLevel(
 	backend AgentBackend,
 ) (TrustLevel, error) {
 	var tenantOverride *TrustPolicy
-	if provider, ok := s.tenantPolicies.(TenantTrustPolicyProvider); ok {
+	if lookup, ok := s.tenantPolicies.(TenantPolicyLookup); ok {
+		p, err := lookup.LookupTrustPolicy(ctx, TenantFromContext(ctx))
+		if err != nil {
+			return TrustLevelDefault, fmt.Errorf("orchestration: tenant trust policy: %w", err)
+		}
+		tenantOverride = p
+	} else if provider, ok := s.tenantPolicies.(TenantTrustPolicyProvider); ok {
 		tenantOverride = provider.TrustPolicy(TenantFromContext(ctx))
 	}
 	return ResolveTrustLevel(requested, s.trustPolicy, tenantOverride, s.trustCapabilities(backend))
@@ -1166,10 +1207,11 @@ func runtimeTrustCapabilities(runtime ContainerRuntime) TrustCapabilities {
 		return TrustCapabilities{}
 	}
 	// An attesting runtime answers for itself across all three tiers.
-	if attesting, ok := runtime.(AttestingContainerRuntime); ok {
+	// A wrapper (VolumeRuntime) answers with the runtime it wraps.
+	if attesting, ok := RuntimeAs[AttestingContainerRuntime](runtime); ok {
 		return attesting.TrustCapabilities()
 	}
-	if _, ok := runtime.(pinVerifyingRuntime); ok {
+	if _, ok := RuntimeAs[pinVerifyingRuntime](runtime); ok {
 		return TrustCapabilities{DigestPinning: true}
 	}
 	return TrustCapabilities{}
@@ -2066,6 +2108,21 @@ func (s *agentServiceImpl) authorizeSandboxMounts(
 	return nil
 }
 
+// refuseSpawnPrivileges refuses a spawn caller's ContainerConfig that asks
+// for the broker class, a host device or a volume claim. Those are granted
+// only to an operator-configured service launch, never to a spawn caller.
+func refuseSpawnPrivileges(cfg *ContainerSpec) error {
+	switch {
+	case cfg.PrivilegeClass != "":
+		return &InputValidationError{Field: "container_config.privilege_class", Message: "not accepted on a spawn request"}
+	case len(cfg.Devices) > 0:
+		return &InputValidationError{Field: "container_config.devices", Message: "not accepted on a spawn request"}
+	case len(cfg.Volumes) > 0:
+		return &InputValidationError{Field: "container_config.volumes", Message: "not accepted on a spawn request"}
+	}
+	return nil
+}
+
 // spawnSandboxedSession builds a ContainerSpec and runs the container.
 //
 // Everything privileged on the spec was decided by SpawnSession before this
@@ -2086,6 +2143,11 @@ func (s *agentServiceImpl) spawnSandboxedSession(
 	// Use the provided container config, or build one from request fields.
 	var spec *ContainerSpec
 	if req.ContainerConfig != nil {
+		// Broker access, host devices and volumes are granted only to an
+		// operator-configured service launch, never to a spawn caller.
+		if err := refuseSpawnPrivileges(req.ContainerConfig); err != nil {
+			return "", err
+		}
 		spec = req.ContainerConfig
 	} else {
 		image := req.ContainerImage
@@ -2194,6 +2256,15 @@ type promptTurnPlan struct {
 	// paths one identity: the async ack returns this value, and the entry the
 	// ledger holds for that turn is filed under the same one.
 	turnID string
+
+	// admittedAccountID is the pooled account the spend gate admitted the
+	// turn against. runPromptTurn sets it; the turn is recorded against it
+	// when this node's registry misses the session.
+	admittedAccountID string
+
+	// admission is the turn's hold on its session's shared admission
+	// record, nil when the ledger keeps none. runPromptTurn sets it.
+	admission *turnAdmissionHold
 }
 
 // planPromptTurn validates a prompt request and resolves everything the turn
@@ -2205,6 +2276,18 @@ func (s *agentServiceImpl) planPromptTurn(ctx context.Context, req *PromptSessio
 	}
 	if req == nil || req.Prompt == "" {
 		return nil, &AgentServiceError{Sentinel: ErrPromptRequired}
+	}
+
+	// A caller naming another tenant's session is told it does not exist,
+	// the ownership rule every session verb applies. It is refused here,
+	// before the turn lock, the pending-consumption retry, the spend check
+	// or the prompt event: each of those acts on the owning tenant's data.
+	if req.SessionID != "" {
+		if mem, ok := s.liveSessionRecord(req.SessionID); ok {
+			if caller := TenantFromContext(ctx); caller != "" && caller != mem.TenantID {
+				return nil, &SessionNotFoundError{SessionID: req.SessionID}
+			}
+		}
 	}
 
 	// A CONCLUDED SESSION TAKES NO MORE TURNS, and the refusal happens HERE —
@@ -2322,12 +2405,14 @@ func (s *agentServiceImpl) planPromptTurn(ctx context.Context, req *PromptSessio
 // otherwise have its spend filed under a model that never ran.
 func (p *promptTurnPlan) completedTurn(sessionID, servedModel string, duration time.Duration) completedTurn {
 	return completedTurn{
-		turnID:    p.turnID,
-		sessionID: sessionID,
-		projectID: p.request.ProjectID,
-		engine:    p.backendName,
-		model:     resolveTurnModel(servedModel, p.model, p.backend),
-		duration:  duration,
+		turnID:            p.turnID,
+		sessionID:         sessionID,
+		projectID:         p.request.ProjectID,
+		admittedAccountID: p.admittedAccountID,
+		admission:         p.admission,
+		engine:            p.backendName,
+		model:             resolveTurnModel(servedModel, p.model, p.backend),
+		duration:          duration,
 	}
 }
 
@@ -2387,6 +2472,53 @@ func (p *promptTurnPlan) appendPromptSubmitted(s *agentServiceImpl) {
 // ctx is passed explicitly rather than taken from the plan: the asynchronous
 // path runs on a context detached from the request that accepted the turn.
 func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPlan) (*PromptSessionResponse, error) {
+	// ONE TURN AT A TIME PER SESSION, from the spend check below to the
+	// usage record at the end. Without it, turns queued on one session all
+	// pass the check while the account is under its cap and then run after
+	// the first has spent it. See lockSessionTurn.
+	unlock, err := s.lockSessionTurn(ctx, plan.request.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	// THE SPEND CAP, ASKED AGAIN FOR THIS TURN. A session gated only at spawn
+	// runs on past its account's window; refusing here, before the session is
+	// reconstituted or the backend runs anything, leaves the refused turn
+	// uncharged. See turn_spend_gate.go.
+	//
+	// An earlier turn whose ledger write failed is retried first: the cap
+	// reads the ledger, and a sum without that turn's tokens would admit
+	// this one. While the retry fails the turn is refused.
+	if err := s.flushPendingConsumption(ctx, plan.request.SessionID); err != nil {
+		return nil, err
+	}
+	// ONE TURN AT A TIME PER SESSION ACROSS NODES. The lock above is this
+	// node's; the admission record is in the ledger's shared store, held
+	// from before the spend check until the turn's consumption is visible
+	// to every node. See turn_admission.go.
+	admission, err := s.admitTurn(ctx, plan.request.SessionID, plan.turnID)
+	if err != nil {
+		return nil, err
+	}
+	defer admission.releaseUnlessKept(ctx)
+	plan.admission = admission
+	if admission != nil {
+		// Every acquisition rechecks: another node's turn may have finished
+		// between the flush above and this acquisition, with its consumption
+		// on the shared pending list and not yet in the ledger. A nil
+		// admission means no shared admission store or no pooled account;
+		// the first flush covers it.
+		if err := s.flushPendingConsumption(ctx, plan.request.SessionID); err != nil {
+			return nil, err
+		}
+	}
+	accountID, err := s.authorizeTurnSpend(ctx, plan.request.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	plan.admittedAccountID = accountID
+
 	// A session restored from the durable store has no agent process until
 	// something needs one. Reconstituting it here — rather than at boot —
 	// keeps a daemon restart from forking a subprocess for every session
@@ -4163,7 +4295,7 @@ func (s *agentServiceImpl) ListTasks(ctx context.Context, tenantID string, filte
 // ProjectAuthz helper is configured, the claiming agent must hold at least
 // the worker role in that project. Agents with the denied or observer role,
 // or agents absent from a scoped project's role matrix, are rejected with
-// ProjectAccessDeniedError. Empty FleetNodeRoles (legacy unscoped project) allows all.
+// ProjectAccessDeniedError. Empty FleetNodeRoles admits no agent.
 func (s *agentServiceImpl) ClaimTask(ctx context.Context, tenantID, taskID, agentID string) error {
 	if err := s.validateTenant(ctx); err != nil {
 		return err
@@ -5699,6 +5831,12 @@ func (s *agentServiceImpl) startJob(ctx context.Context, req *StartJobRequest, j
 			return nil, &AgentServiceError{
 				Sentinel: ErrInvalidInput,
 				Message:  "invalid poll interval: " + parseErr.Error(),
+			}
+		}
+		if pollInterval < 0 {
+			return nil, &AgentServiceError{
+				Sentinel: ErrInvalidInput,
+				Message:  "invalid poll interval: must not be negative",
 			}
 		}
 	}

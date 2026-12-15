@@ -226,6 +226,8 @@ type RouteSpec struct {
 // authorization contract the REST PEP mapper computed for a route the LAST
 // time the freeze was regenerated, before the mapper was deleted (see the
 // package-level provenance comment in routes_permissions_generated.go).
+// Entries guarded by a registered permission are written with permEntry, so
+// their resource and action come from the constant.
 type frozenPermission struct {
 	auth     RouteAuth
 	resource string
@@ -325,6 +327,7 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: "/api/v1/barrier/status", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierStatus }},
 		{Method: "POST", Pattern: "/api/v1/barrier/unseal", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierUnseal }},
 		{Method: "POST", Pattern: "/api/v1/batch/delete", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBatchDelete }},
+		{Method: "POST", Pattern: "/api/v1/batch/execute", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBatchExecute }},
 		{Method: "POST", Pattern: "/api/v1/batch/get", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBatchGet }},
 		{Method: "POST", Pattern: "/api/v1/batch/put", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBatchPut }},
 		{Method: "POST", Pattern: "/api/v1/bootstrap/auto", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBootstrapAuto }},
@@ -464,6 +467,13 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: "/api/v1/ollama/models/{model}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleOllamaModelInfo }},
 		{Method: "GET", Pattern: "/api/v1/fleet", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListFleetNodes }},
 		{Method: "POST", Pattern: "/api/v1/fleet", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleRegisterFleetNode }},
+		{Method: "GET", Pattern: "/api/v1/fleet/placements", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListFleetPlacementSpecs }},
+		{Method: "GET", Pattern: "/api/v1/fleet/placements/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetFleetPlacementSpec }},
+		{Method: "PUT", Pattern: "/api/v1/fleet/placements/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleDeclareFleetPlacementSpec }},
+		{Method: "DELETE", Pattern: "/api/v1/fleet/placements/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleWithdrawFleetPlacementSpec }},
+		{Method: "GET", Pattern: "/api/v1/fleet/placements/{name}/drift", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetFleetPlacementDrift }},
+		{Method: "GET", Pattern: "/api/v1/fleet/placement-consents", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListFleetPlacementConsents }},
+		{Method: "POST", Pattern: "/api/v1/fleet/placement-consents/{id}/answer", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleAnswerFleetPlacementConsent }},
 		{Method: "DELETE", Pattern: "/api/v1/fleet/{nodeID}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleRemoveFleetNode }},
 		{Method: "GET", Pattern: "/api/v1/fleet/{nodeID}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetFleetNode }},
 		{Method: "GET", Pattern: "/api/v1/fleet/{nodeID}/backends/{backendName}/models", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListFleetNodeBackendModels }},
@@ -571,6 +581,8 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "POST", Pattern: "/api/v1/scheduler/jobs/{id}/resume", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleResumeSchedulerJob }},
 		{Method: "POST", Pattern: "/api/v1/scheduler/jobs/{id}/trigger", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleTriggerSchedulerJob }},
 		{Method: "GET", Pattern: "/api/v1/scheduler/status", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetSchedulerStatus }},
+		{Method: "GET", Pattern: "/api/v1/scheduler/remote-runs", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListRemoteRuns }},
+		{Method: "POST", Pattern: "/api/v1/scheduler/remote-runs/complete", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleCompleteRemoteRun }},
 		{Method: "POST", Pattern: "/api/v1/scheduler/nodes", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleRegisterPlacementNode }},
 		{Method: "GET", Pattern: "/api/v1/scheduler/nodes", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListPlacementNodes }},
 		{Method: "GET", Pattern: "/api/v1/scheduler/nodes/{id}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetPlacementNode }},
@@ -669,6 +681,7 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: "/api/v1/vector/namespaces/{namespace}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetNamespaceInfo }},
 		{Method: "PUT", Pattern: "/api/v1/vector/namespaces/{namespace}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleUpdateNamespace }},
 		{Method: "GET", Pattern: "/api/v1/vector/namespaces/{namespace}/index/progress", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetIndexProgress }},
+		{Method: "GET", Pattern: "/api/v1/vector/index/progress", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetIndexProgress }},
 		{Method: "POST", Pattern: "/api/v1/vector/namespaces/{namespace}/index/rebuild", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleRebuildIndex }},
 		{Method: "POST", Pattern: "/api/v1/vector/namespaces/{namespace}/search/by-id/{id}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleSearchByID }},
 		{Method: "POST", Pattern: "/api/v1/vector/namespaces/{namespace}/search/similar", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleSearchSimilar }},
@@ -683,6 +696,8 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "PUT", Pattern: "/api/v1/vector/namespaces/{namespace}/vectors/{id}/metadata", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleUpdateMetadata }},
 		{Method: "POST", Pattern: "/api/v1/vector/search-by-metadata", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleSearchByMetadata }},
 		{Method: "GET", Pattern: "/api/v1/version", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleVersion }},
+		// The report lives under /api/v1/server because go-xkms serves GET /api/v1/capabilities and a REST route has one owner.
+		{Method: "GET", Pattern: "/api/v1/server/capabilities", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleCapabilities }},
 		{Method: "GET", Pattern: "/api/v1/xkms/backends", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSListBackends }},
 		{Method: "GET", Pattern: "/api/v1/xkms/backends/{id}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSGetBackend }},
 		{Method: "GET", Pattern: "/api/v1/xkms/ca/bundle", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSGetCABundle }},

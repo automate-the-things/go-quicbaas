@@ -106,15 +106,14 @@ publishes, and fails naming every pin that is behind:
 
 - every `*_VERSION` in `pkg/version/toolchain.mk`;
 - each module in `GO_TOOL_DEPENDENCY_FLOORS`;
-- the Makefile's `CLAUDE_CODE_VERSION` and `CODEX_VERSION`.
+- `CLAUDE_CODE_VERSION` and `CODEX_VERSION` in
+  `deployments/agents/software-factory-worker/versions.lock`, which the
+  Makefile reads.
 
 The upstreams are the Go module proxy, go.dev, nodejs.org, the npm registry,
 rubygems.org and GitHub releases. A pin that has no source in the script fails
 too. The `>=` floors in `SERENA_DEPENDENCY_FLOORS` are lower bounds that uv
-already resolves to the newest release, so they are not checked. Each
-`NPM_BUNDLED_DEPENDENCY_FLOORS` entry is checked the other way round: it fails
-as OBSOLETE once the latest npm release already bundles that version or newer,
-or no longer bundles the package. Nightly CI
+already resolves to the newest release, so they are not checked. Nightly CI
 runs the same target (`.github/workflows/nightly.yml`, job
 `worker-toolchain-currency`).
 
@@ -130,7 +129,7 @@ Otherwise its next regeneration produces a diff nobody asked for.
 | **Detect** | Read the latest `@anthropic-ai/claude-code` and `@openai/codex` from the npm registry — once per pass, and nothing else reads it — and the versions every bound image of a *managed* repository carries from its labels (`io.quicbaas.worker.claude-code.version`, `io.quicbaas.worker.codex.version`). An image is **stale** when either CLI is older than the registry's (semver; a registry that moves "latest" backwards never downgrades), or when its versions cannot be read (no labels, or not on this host). Nothing stale: the pass ends `current` — unless a tenant's bindings could not be read, in which case it ends `partial`, and `failed` when no tenant's could. A stale image that is **ahead** of the registry in the other CLI (say Claude Code newer than npm's latest while Codex trails) is never rebuilt: the build installs both CLIs at npm's latest, so it would downgrade one to bring the other forward, and the pass fails with the downgrade named instead. |
 | **Build** | The *embedded* Dockerfile, with the repository's toolchain pins (`pkg/version/toolchain.mk`) and the newer CLIs, `--pull` so the base image's updates come too. A candidate already built under the same tag with the right labels is reused. The built image's labels are then checked against what was asked for. |
 | **Gate** | (1) The image's **probes** — the same list `make test-worker-image` runs (`deployments/agents/software-factory-worker/probes.go`) — against exactly the built **image ID**, as the uid the spawn runs as, each in a named one-shot container (`quicbaas-oneshot-<id>`) that is force-removed if its run is cut short, so a hung probe does not outlive a failed pass: the toolchain and a signed commit, serena, a real Go lint, workflow linting (actionlint reaching shellcheck), full control of the container **under the production sandbox policy** (the capability set and pids bound a spawn uses, rendered by the same code), a fork past a lowered pids bound refused cleanly, and bind-mounted writes owned by the spawning uid. (2) A **smoke**: one real session per distinct agent (backend + model) the promotion would put in the image, **plus** the default Claude model (`sdlc.worker_image.smoke_model`) — spawned through the orchestrator's own path, sandboxed in the candidate, with the worker's own argv and the tenant's **pooled credential**, pinned to the fleet node registered from this node (this node's own embedded fleet node, `embedded-<hostname>` — never another node's, though the shared fleet registry lists them all — or the daemon whose registered host is this node's hostname; or `smoke_host` when set), and asked to answer `READY`. (3) The candidate tag must still name the gated build. |
-| **Publish** | With `sdlc.worker_image.registry` set: tag, push (private login with the token from a tenant secret, see below) and record the manifest **digest**. The reference Agents get is `<registry>:<tag>@sha256:<digest>`. Without a registry (**local mode**) it is the local tag, and a local-mode pass refuses to promote at all in a tenant whose fleet has another node (see [Local mode and the fleet](#local-mode-and-the-fleet)). |
+| **Publish** | With `sdlc.worker_image.registry` set: tag, push (private login with the token from a tenant secret, see below) and record the manifest **digest**. The reference Agents get is `<registry>:<tag>@sha256:<digest>`. Without a registry (**local mode**) it is the local tag, and a local-mode pass refuses to promote at all in a tenant whose fleet has another node (see [Local mode and the fleet](#local-mode-and-the-fleet)). With `Config.Provenance` set (the server built with `server.WithFactoryProvenance`), every released push (the published tag, not the staged `-candidate` the smoke runs on) signs the image's SLSA provenance with the factory key and publishes it as a DSSE referrer of the pushed digest (`sdlc.PublishImageProvenance`); a failed publish fails the push, so no Agent is repointed at an image a [measured launch](../service-plane/architecture.md) would refuse. |
 | **Promote** | Every [Agent](../software-factory/agents.md) that a binding slot (worker, reviewer or triage) references, and whose image is a stale managed image, is repointed at the reference through the agent catalog (`AgentCatalogService.ReplaceAgentImage`). Bindings name Agents and are not rewritten. Each Agent gets one audit entry. |
 
 With a registry, a pass also **publishes what is already bound**: an Agent that
@@ -165,6 +164,70 @@ The **content tag** is `<quicbaas-version>-cc<claude-code>-cx<codex>`, e.g.
 always produce the same name, a newer CLI always a new one, and **a previous
 tag is never overwritten** — it stays on the host (and in the registry) for
 rollback. `make build-worker-image` uses the same scheme.
+
+## Nightly publish to ghcr.io
+
+The `worker-image` workflow (`.github/workflows/worker-image.yml`) builds and
+publishes the image itself in its `build-publish` job. It runs nightly at
+03:00 UTC (`0 3 * * *`) and on any dispatch, which has no inputs.
+
+- **Versions (lock).** The build reads every version from the repository,
+  never from "latest": Claude Code, Codex and the Gemini CLI from
+  `deployments/agents/software-factory-worker/versions.lock` (`KEY=VALUE`
+  lines), and Go, `gh` and the rest of the toolchain, with their tarball
+  SHA-256s, from `pkg/version/toolchain.mk`. A version moves only by a PR to
+  one of those files; `make check-worker-toolchain-currency` reports when one
+  is behind. The Debian base packages are upgraded (`apt-get upgrade`) on every
+  build.
+- **Runner.** `ubuntu-latest` for now. When the `bigdisk-docker` pool is live,
+  the one commented line above `runs-on:` switches the job to
+  `[self-hosted, linux, x64, bigdisk-docker]`; the plain `bigdisk` pool has no
+  Docker daemon and cannot run it.
+- **Tag.** The content tag above plus the UTC build date,
+  `<VERSION>-cc<claude-code>-cx<codex>-n<YYYYMMDD>`, pushed to
+  `ghcr.io/<owner>/quicbaas-software-factory-worker`, so each night publishes
+  a freshly built image. When that tag is already published (a rerun the same
+  day) the job builds and pushes nothing and reports the existing digest: a
+  tag is never overwritten. A lookup that fails for any
+  reason other than "not found" stops the job before the build, so nothing is
+  pushed.
+- **Scan.** Two Trivy secret scans run first, one of the built image and one
+  of each of its layer tarballs (`docker save`, every layer extracted on its
+  own); a secret of any severity fails the job. The layer scan's one
+  exception is an image path listed in
+  `deployments/agents/software-factory-worker/secret-allowlist.txt` whose file
+  has the pinned sha256 (today only the Go standard-library test key);
+  `check-secret-findings.sh` gates trivy's JSON report and fails closed on
+  any other finding. The image scan also covers the
+  image config, and the config JSON is scanned with the layers. Then
+  `make push-worker-image`'s own vulnerability gate runs: a fixable CRITICAL
+  or HIGH finding fails the job. All three run before anything is tagged or
+  pushed.
+- **Dev caches.** A published image never goes through the dev caches. The job
+  fails before the build if any `DEVCACHE_*` variable is set, and passes both
+  `DEVCACHE_GOPROXY` and `DEVCACHE_NPM_REGISTRY` empty.
+- **Credentials.** The job's own `GITHUB_TOKEN` with `packages: write` and
+  `contents: read` only; no personal token and no repository secret.
+- **Digest.** The image is published by digest: the digest
+  `make push-worker-image` prints is captured and every run records it three
+  ways: a `WORKER-IMAGE-DIGEST <repo>:<tag>@<digest> published=<true|false>`
+  log line, the run's job summary, and the `worker-image-digest` artifact
+  (kept 90 days). Each also carries five `name=<version> integrity=<sha512>`
+  lines, for `claude-code`, `claude-code-linux-x64`, `codex`,
+  `codex-linux-x64` and `gemini-cli`, and the `go` and `gh` versions. The
+  integrity values are the registry's `dist.integrity` for the locked
+  versions; the build does not yet check what it installs against them. A
+  second job, `post-digest`, needs `build-publish`, holds no permission, checks
+  the digest is a `sha256:` digest that the reference names, and posts it to
+  the run summary and as its `digest` and `ref` outputs.
+- **Visibility.** The `quicbaas-software-factory-worker` package is public,
+  like the repository. No step checks that it is private. After the push, the
+  job checks that ghcr.io resolves the recorded digest to itself, and fails if
+  it does not.
+- **`current`.** A third job, `move-current`, points `current` at the digest
+  the run published. It runs only on a scheduled run, after `build-publish`
+  and `post-digest` succeeded, and never on a dispatch. It is a registry-side
+  retag with `--prefer-index=false`, so `current` keeps the nightly's digest.
 
 ## Local mode and the fleet
 
@@ -305,16 +368,16 @@ queued is refused (409 / `Aborted`); a node without the loop answers 503 /
 ## By hand
 
 ```
-make build-worker-image                               # CLAUDE_CODE_VERSION / CODEX_VERSION pins in the Makefile
+make build-worker-image                               # CLAUDE_CODE_VERSION / CODEX_VERSION pins in versions.lock
 make build-worker-image CLAUDE_CODE_VERSION=2.1.293   # a newer CLI by hand
 make test-worker-image                                # the gate's probes, via ./deployments/agents/software-factory-worker/probe
 make push-worker-image WORKER_IMAGE_REGISTRY=<host>/<owner>/software-factory-worker   # scan, push, print the reference
 ```
 
-This repository's own factory images (the worker and its go-xkms variant) are
-published by `.github/workflows/worker-image.yml` under
-`<registry>/<agent>/<image>`, the namespace of the repository's agent
-identity, and pushed with that identity's token, never the owner's account.
+This repository's own worker image is published by
+`.github/workflows/worker-image.yml` to
+`ghcr.io/<owner>/quicbaas-software-factory-worker` to a public package with
+the workflow's `GITHUB_TOKEN`.
 
 `push-worker-image` runs `trivy image --severity CRITICAL,HIGH --ignore-unfixed
 --exit-code 1 <image>` first, blocking (devops.md §8): a fixable CRITICAL or HIGH
@@ -327,17 +390,20 @@ throwaway module that raises `GO_TOOL_DEPENDENCY_FLOORS`
 environment is raised the same way with `SERENA_DEPENDENCY_FLOORS`, through
 uv's `--overrides` rather than `--with` (serena-agent pins its dependencies
 exactly, so `--with` only adds a second, unsatisfiable constraint; `--overrides`
-replaces the pin instead) (go-quicbaas#1161: a fixable urllib3 finding in
-serena's Python environment).
-npm's own bundled packages are raised with `NPM_BUNDLED_DEPENDENCY_FLOORS`:
-every npm release up to 12.2.0 ships brace-expansion 5.0.9 and undici 6.28.0,
-both with fixable HIGHs. After the npm upgrade, the build `npm pack`s each
-`name@version=integrity` entry through the same registry as the rest of the npm
-layer, checks the tarball against the pinned registry integrity, and unpacks
-it over npm's copy. It fails if npm already bundles the floor or newer, no
-longer bundles the package, or the floor is more than a patch release of npm's
-copy. The probe "npm's bundled dependencies meet their floors" checks every
-bundled copy and has npm glob through the replacements, offline.
+replaces the pin instead) (go-quicbaas#1161; serena-agent 2.1.0 pins filelock
+below its fixed release, so the floor raises it; its own urllib3 and mcp pins
+already meet theirs).
+The Go floors are applied in one `go get`, so a floor that requires another
+listed module above that module's floor fails the build instead of lowering it
+(x/net v0.63.0 requires x/text v0.44.0).
+npm is a build tool in this image. The npm layer upgrades it to `NPM_VERSION`
+for `--allow-scripts`, and the agent-CLI layer removes npm, npx and corepack
+after the last global install, so the image carries no npm tree for trivy to
+report (npm's bundled tar included). Node stays: the agent CLIs and the
+language servers run on it. A project whose verification runs npm (a frontend
+build, web tests) cannot run it in this image, and the variants built from it
+inherit that. The probe "npm, npx and corepack are absent; node still runs"
+holds it.
 trivy also reads the base image's own OS packages (openssl's libssl3/libcrypto3,
 go-quicbaas#1161), which is why the final stage runs `apt-get upgrade` before
 anything else is added, and `build-worker-image` builds with `--pull` so a

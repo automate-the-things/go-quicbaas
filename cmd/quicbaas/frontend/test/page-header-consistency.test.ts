@@ -53,13 +53,14 @@ const views: ViewEntry[] = [
   { name: 'EmbeddingsView',        path: 'src/views/ai/EmbeddingsView.svelte',                     title: 'Embedding' },
   { name: 'RAGView',               path: 'src/views/ai/RAGView.svelte',                            title: 'RAG' },
   { name: 'MessagingView',         path: 'src/views/async/MessagingView.svelte',                   title: 'Messaging' },
+  { name: 'ConnectionView',        path: 'src/views/settings/ConnectionView.svelte',               title: 'Connection' },
   { name: 'SchedulerView',         path: 'src/views/async/SchedulerView.svelte',                   title: 'Scheduler' },
   { name: 'KMSView',               path: 'src/views/security/KMSView.svelte',                      title: 'KMS' },
   { name: 'SecretsView',           path: 'src/views/security/SecretsView.svelte',                  title: 'Secrets' },
   { name: 'CertificatesView',      path: 'src/views/security/CertificatesView.svelte',             title: 'Certificates' },
+  { name: 'BackupView',            path: 'src/views/cluster/BackupView.svelte',                    title: 'Backup' },
   { name: 'TrustView',             path: 'src/views/security/TrustView.svelte',                    title: 'Trust' },
   { name: 'CryptoView',            path: 'src/views/security/CryptoView.svelte',                   title: 'Crypto' },
-  { name: 'DEKView',               path: 'src/views/security/DEKView.svelte',                      title: 'DEK' },
   { name: 'DynamicSecretsView',    path: 'src/views/security/DynamicSecretsView.svelte',           title: 'Dynamic Secrets' },
   { name: 'BarrierView',           path: 'src/views/security/BarrierView.svelte',                  title: 'Barrier' },
   { name: 'CeremonyView',          path: 'src/views/security/CeremonyView.svelte',                 title: 'Ceremony' },
@@ -67,6 +68,7 @@ const views: ViewEntry[] = [
   { name: 'IAMView',               path: 'src/views/security/IAMView.svelte',                      title: 'IAM' },
   { name: 'SSHKeysView',           path: 'src/views/security/SSHKeysView.svelte',                  title: 'SSH' },
   { name: 'ClusterDashboard',      path: 'src/views/cluster/ClusterDashboard.svelte',              title: 'Cluster' },
+  { name: 'NodesView',             path: 'src/views/cluster/NodesView.svelte',                     title: 'Nodes' },
 
   // SessionList lives under components/ but is the route component for the
   // /sessions URL — it must satisfy the same header contract.

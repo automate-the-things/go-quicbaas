@@ -24,14 +24,16 @@ export interface WorkItem {
     title: string;
     description: string;
     priority: number;
-    dependencies: string[];
-    backend: string;
-    required_capabilities: string[];
-    required_role: string;
-    secret_refs: string[];
-    max_retries: number;
-    parallelizable: boolean;
-    fallback_backend: string;
+    dependencies?: string[];
+    backend?: string;
+    required_capabilities?: string[];
+    required_role?: string;
+    secret_refs?: string[];
+    max_retries?: number;
+    parallelizable?: boolean;
+    fallback_backend?: string;
+    host_affinity?: string;
+    host_affinity_strict?: boolean;
 }
 export interface JobConfig {
     tenant_id: string;
@@ -582,6 +584,8 @@ export interface AgentRoleSpec {
     env: Record<string, string>;
     sandboxed: boolean;
     container_image: string;
+    /** host_affinity optionally pins the role to one daemon hostname; empty lets the orchestrator pick any eligible host. */
+    host_affinity?: string;
     num_ctx: number;
     /** prompt_append is run-time prompt material appended to every session of this role. At most 64 KiB. */
     prompt_append?: string;
@@ -1018,6 +1022,7 @@ export interface CreateTaskRequest {
     team_name: string;
     description?: string;
     metadata?: Record<string, string>;
+    project_id?: string;
     host_affinity?: string;
     host_affinity_strict?: boolean;
     gpu_required?: boolean;
@@ -1036,10 +1041,15 @@ export interface CreateTaskResponse {
 }
 export interface DecomposeTaskRequest {
     tenant_id: string;
-    task_id: string;
+    task: string;
+    backend?: string;
+    model?: string;
+    project_ids?: string[];
+    use_rag?: boolean;
 }
 export interface DecomposeTaskResponse {
-    tasks: Task[];
+    work_items: WorkItem[];
+    timestamp: number;
 }
 export interface ClaimTaskRequest {
     tenant_id: string;
@@ -1282,6 +1292,26 @@ export interface VerifyAuthorizedResponse {
     /** The matching authorized entry. */
     entry: SSHAuthorizedEntry;
 }
+export interface AddAuthorizedKeyRequest {
+    /** Scope that owns the entry. */
+    scope: SSHScope;
+    /** Owner within the scope. */
+    owner: string;
+    /** Entry name, unique within scope/owner. */
+    name: string;
+    /** The authorized_keys line (public key). */
+    line: string;
+    /** Optional authorized_keys options (e.g. "restrict"). */
+    options?: string[];
+    /** Optional comment. */
+    comment?: string;
+}
+export interface ListAuthorizedKeysRequest {
+    /** Restrict the list to this scope. */
+    scope?: SSHScope;
+    /** Restrict the list to this owner. */
+    owner?: string;
+}
 export interface DeployFleetNodeSpec {
     host: string;
     ssh_user: string;
@@ -1420,7 +1450,7 @@ export interface ListPoliciesResponse {
     policies: IAMPolicy[];
     count: number;
 }
-export type KMSKeyStatus = 'active' | 'inactive' | 'pending_deletion' | 'destroyed';
+export type KMSKeyStatus = 'enabled' | 'disabled' | 'pending_deletion' | 'deleted';
 export interface KMSKey {
     id: string;
     name: string;
@@ -1890,10 +1920,22 @@ export interface BootstrapBundleRequest {
      */
     noise_addr?: string;
     /**
-     * Noise: hex-encoded 32-byte Curve25519 server static public key.
-     * Required for noise; optional knob for auto.
+     * Noise: hex-encoded 32-byte Curve25519 server static public key, the
+     * Curve25519 key for the Noise_NK suite; required for noise unless
+     * noise_p256_static_key is set. Optional knob for auto.
      */
     noise_static_key?: string;
+    /**
+     * Noise: hex-encoded uncompressed P-256 server static public key (130 hex
+     * characters), for the approved suite. Required for noise unless
+     * noise_static_key is set.
+     */
+    noise_p256_static_key?: string;
+    /**
+     * Noise: pins the suite; omitted selects by policy (the approved suite
+     * when FIPS is enforced).
+     */
+    noise_suite?: 'noise_nk' | 'p256_aesgcm';
     /**
      * SPKI: hex-encoded SHA-256 pin of the server certificate's
      * SubjectPublicKeyInfo (64 hex characters).
@@ -1926,6 +1968,87 @@ export interface ClusterStatusResponse {
     shards?: ClusterShard[];
     healthy: boolean;
     timestamp: string;
+}
+/**
+ * ClusterNodeInfo is one cluster member as GET /api/v1/cluster/nodes reports
+ * it, and the leader inside ClusterLeaderResponse. Mirrors the Go REST
+ * rest.ClusterNodeInfo.
+ */
+export interface ClusterNodeInfo {
+    node_id: number;
+    address: string;
+    raft_address: string;
+    is_leader: boolean;
+    health_status: string;
+    version: string;
+    uptime_seconds: number;
+}
+export interface ClusterLeaderResponse {
+    leader: ClusterNodeInfo;
+    timestamp: string;
+}
+export interface ShardLeaderResponse {
+    shard_id: number;
+    leader_id: number;
+    leader_address?: string;
+    term?: number;
+    valid: boolean;
+}
+export interface RebalanceRequest {
+    strategy?: string;
+    target_shard_count?: number;
+}
+export interface RebalanceResponse {
+    operation_id: string;
+    started: boolean;
+    status: string;
+    timestamp: string;
+}
+export interface RebalanceStatusResponse {
+    operation_id?: string;
+    status: string;
+    shards_moved?: number;
+    total_shards?: number;
+    percent_complete: number;
+    elapsed_time: number;
+    timestamp: string;
+}
+export interface RebalancePlanResponse {
+    current_shards: number;
+    target_shards: number;
+    strategy: string;
+    estimated_time: number;
+    timestamp: string;
+}
+export interface MigrationRequest {
+    source_shard_id: number;
+    target_shard_id: number;
+    entity_types?: string[];
+}
+export interface MigrationResponse {
+    operation_id: string;
+    status: string;
+    source_shard_id: number;
+    target_shard_id: number;
+    estimated_time: number;
+    timestamp: string;
+}
+export interface MigrationStatusResponse {
+    operation_id: string;
+    status: string;
+    keys_processed: number;
+    bytes_processed: number;
+    estimated_total?: number;
+    percent_complete: number;
+    elapsed_time: number;
+    estimated_remaining?: number;
+    current_rate?: number;
+    timestamp: string;
+}
+export interface CancelMigrationResponse {
+    operation_id: string;
+    cancelled: boolean;
+    message: string;
 }
 /** @deprecated Use BarrierStatusResponse. */
 export type SealStatusResponse = BarrierStatusResponse;
@@ -2091,5 +2214,67 @@ export interface WorkerImageStatus {
     running_since?: string;
     queued: boolean;
     last?: WorkerImageReport;
+}
+/** BackupInfo is one backup as listed by GET /api/v1/backups. */
+export interface BackupInfo {
+    backup_id: string;
+    /** The backup's type ('full' or 'incremental') as the server reports it; the server keeps no user label. */
+    name?: string;
+    /** Text the server generates from the creation time. */
+    description?: string;
+    timestamp: number;
+    size: number;
+    status: string;
+    shards?: number[];
+}
+/** ListBackupsOptions bounds GET /api/v1/backups. */
+export interface ListBackupsOptions {
+    /**
+     * The server returns at most `limit` backups (default 100) in backup-ID
+     * order; it has no offset, so a caller that needs every backup asks again
+     * with `limit` set to `total_count`.
+     */
+    limit?: number;
+}
+/** ListBackupsResponse is the body of GET /api/v1/backups. */
+export interface ListBackupsResponse {
+    backups: BackupInfo[];
+    /** Number of backups stored; `backups` can hold fewer when a record's metadata is unreadable. */
+    total_count: number;
+}
+/** CreateBackupResponse is the 201 body of POST /api/v1/backups. */
+export interface CreateBackupResponse {
+    backup_id: string;
+    /** Unix nanoseconds. */
+    timestamp: number;
+    size: number;
+    status: string;
+}
+/** RestoreBackupRequest is the body of POST /api/v1/backups/{id}/restore. */
+export interface RestoreBackupRequest {
+    target_shards?: number[];
+}
+/** RestoreBackupResponse is the body returned by a restore. */
+export interface RestoreBackupResponse {
+    job_id: string;
+    status: string;
+    progress: number;
+}
+/** DeleteBackupResponse is the body of DELETE /api/v1/backups/{id}. */
+export interface DeleteBackupResponse {
+    success: boolean;
+}
+/** VerifyBackupResponse is the body of POST /api/v1/backups/{id}/verify. */
+export interface VerifyBackupResponse {
+    valid: boolean;
+    checksum_match: boolean;
+    issues?: string[];
+}
+/** BackupStatusResponse is the body of GET /api/v1/backups/{id}/status. */
+export interface BackupStatusResponse {
+    backup_id: string;
+    valid: boolean;
+    checksum_match: boolean;
+    issues?: string[];
 }
 //# sourceMappingURL=types.d.ts.map

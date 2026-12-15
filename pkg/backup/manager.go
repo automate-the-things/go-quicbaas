@@ -31,8 +31,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
-
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -48,8 +46,8 @@ type BackupManager struct {
 	config  *Config
 	storage interfaces.Storage
 	raft    interfaces.RaftNode
-	backend common.Storage // go-objstore storage facade
-	prefix  string         // key prefix for backup storage
+	backend ObjectStore // backup object store (go-qrdb object-storage engine)
+	prefix  string      // key prefix for backup storage
 	logger  *logger.Logger
 	metrics *backupMetrics
 
@@ -84,7 +82,13 @@ var (
 	globalBackupMetricsOnce sync.Once
 )
 
-// NewBackupManager creates a new backup manager.
+// wholeStoreShardID is the shard id a backup uses when the manager has no
+// raft node: the store is the embedded node's keyspace, written as a single
+// shard.
+const wholeStoreShardID uint64 = 0
+
+// NewBackupManager creates a new backup manager. A nil raft is accepted:
+// backups then snapshot the whole store as one shard.
 func NewBackupManager(
 	config *Config,
 	storage interfaces.Storage,
@@ -98,12 +102,10 @@ func NewBackupManager(
 		return nil, &InvalidConfigError{Field: "storage", Message: "storage is required"}
 	}
 	// raft may be nil when the caller has a real qrdb engine node
-	// providing consensus (s.qrdbNode path). Backup snapshots degrade
-	// gracefully: GetNodeHostInfo returns an empty info so no shard
-	// snapshots are captured; GetShardRaftState returns (0, 0) via
-	// the nil-safe guard in createShardSnapshot. A nil raft is therefore
-	// accepted so the backup manager can still manage metadata, scheduling,
-	// and restore without requiring a standalone no-op raft node.
+	// providing consensus (s.qrdbNode path). Its shard topology is not
+	// visible through this interface, so CreateBackup snapshots the whole
+	// store as one shard (wholeStoreShardID) with zero Raft index and
+	// term, and RestoreBackup writes that shard back through storage.
 	if log == nil {
 		return nil, &InvalidConfigError{Field: "logger", Message: "logger is required"}
 	}
@@ -119,7 +121,7 @@ func NewBackupManager(
 		return nil, api.NewOperationFailedError("create work directory", err)
 	}
 
-	// Create storage backend using go-objstore factory
+	// Create the backup object store through go-qrdb's object-storage engine
 	backend, err := NewStorageBackend(config)
 	if err != nil {
 		return nil, api.NewOperationFailedError("create storage backend", err)
@@ -279,27 +281,34 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 		},
 	}
 
-	// Create Raft snapshots for each shard. When raft is nil the engine
-	// is backed by a real qrdb node whose shard topology is not
-	// accessible via this interface; treat it as zero shards so the
-	// backup still persists KV metadata and scheduling state.
-	var nodeInfo *interfaces.NodeHostInfo
-	if m.raft != nil {
-		nodeInfo = m.raft.GetNodeHostInfo(interfaces.NodeHostInfoOption{})
-	}
-	if nodeInfo == nil {
-		nodeInfo = &interfaces.NodeHostInfo{}
-	}
-
-	backup.Metadata.NumShards = len(nodeInfo.ShardInfoList)
-
-	for _, shardInfo := range nodeInfo.ShardInfoList {
-		snapshot, err := m.createShardSnapshot(ctx, shardInfo.ShardID)
+	// With no raft node the store is the embedded node's keyspace: take
+	// one whole-store snapshot as shard wholeStoreShardID. With a raft
+	// node, snapshot each shard it reports; a nil or empty NodeHostInfo
+	// gives zero shards.
+	if m.raft == nil {
+		backup.Metadata.NumShards = 1
+		snapshot, err := m.createShardSnapshot(ctx, wholeStoreShardID)
 		if err != nil {
 			m.metrics.backupErrors.Inc()
-			return nil, api.NewShardOperationError("backup.CreateBackup", dberrors.ErrSnapshot, shardInfo.ShardID, "create snapshot", err)
+			return nil, api.NewShardOperationError("backup.CreateBackup", dberrors.ErrSnapshot, wholeStoreShardID, "create snapshot", err)
 		}
-		backup.Shards[shardInfo.ShardID] = snapshot
+		backup.Shards[wholeStoreShardID] = snapshot
+	} else {
+		nodeInfo := m.raft.GetNodeHostInfo(interfaces.NodeHostInfoOption{})
+		if nodeInfo == nil {
+			nodeInfo = &interfaces.NodeHostInfo{}
+		}
+
+		backup.Metadata.NumShards = len(nodeInfo.ShardInfoList)
+
+		for _, shardInfo := range nodeInfo.ShardInfoList {
+			snapshot, err := m.createShardSnapshot(ctx, shardInfo.ShardID)
+			if err != nil {
+				m.metrics.backupErrors.Inc()
+				return nil, api.NewShardOperationError("backup.CreateBackup", dberrors.ErrSnapshot, shardInfo.ShardID, "create snapshot", err)
+			}
+			backup.Shards[shardInfo.ShardID] = snapshot
+		}
 	}
 
 	// Serialize backup to buffer
@@ -352,7 +361,7 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 	backup.Checksum = ComputeChecksum(buf.Bytes())
 	backup.Size = int64(buf.Len())
 
-	// Upload to storage backend using go-objstore
+	// Upload to storage backend
 	if err := m.uploadBackup(ctx, backup, &buf); err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("upload backup", err)
@@ -465,7 +474,7 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 		"backup_id": backupID,
 	}).Info("Starting restore")
 
-	// Download backup using go-objstore
+	// Download backup
 	reader, err := m.downloadBackup(ctx, backupID)
 	if err != nil {
 		m.metrics.restoreErrors.Inc()
@@ -567,6 +576,19 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 }
 
 // restoreShardSnapshot restores a single shard snapshot.
+// KeyValue is one key/value pair a restore writes back.
+type KeyValue struct {
+	Key   []byte
+	Value []byte
+}
+
+// BatchWriter is the optional capability of a backup data store that
+// applies many writes in few round trips. RestoreBackup uses it when the
+// store has it, and writes key by key otherwise.
+type BatchWriter interface {
+	WriteBatch(ctx context.Context, kvs []KeyValue) error
+}
+
 func (m *BackupManager) restoreShardSnapshot(ctx context.Context, snapshot *ShardSnapshot, opts *RestoreOptions) error {
 	// Verify snapshot checksum
 	if opts.VerifyChecksum {
@@ -575,8 +597,10 @@ func (m *BackupManager) restoreShardSnapshot(ctx context.Context, snapshot *Shar
 		}
 	}
 
-	// Parse and restore key-value pairs
+	// Decode every key-value pair first, so the store can apply them in
+	// few round trips instead of one write per key.
 	reader := bytes.NewReader(snapshot.Data)
+	var kvs []KeyValue
 
 	for {
 		key, value, err := readKeyValue(reader)
@@ -589,13 +613,30 @@ func (m *BackupManager) restoreShardSnapshot(ctx context.Context, snapshot *Shar
 
 		// Skip existing keys if requested
 		if opts.SkipExisting {
-			if _, err := m.storage.Get(key); err == nil {
+			if _, err := m.storage.GetWithContext(ctx, key); err == nil {
 				continue
 			}
 		}
 
-		// Restore key-value pair
-		if err := m.storage.Set(key, value); err != nil {
+		kvs = append(kvs, KeyValue{Key: key, Value: value})
+	}
+
+	if len(kvs) == 0 {
+		return nil
+	}
+
+	if bw, ok := m.storage.(BatchWriter); ok {
+		if err := bw.WriteBatch(ctx, kvs); err != nil {
+			return api.NewOperationFailedError("restore keys", err)
+		}
+		return nil
+	}
+
+	for _, kv := range kvs {
+		if err := ctx.Err(); err != nil {
+			return api.NewOperationFailedError("restore key", err)
+		}
+		if err := m.storage.SetWithContext(ctx, kv.Key, kv.Value); err != nil {
 			return api.NewOperationFailedError("restore key", err)
 		}
 	}
@@ -620,22 +661,33 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 		Errors:        make([]string, 0),
 	}
 
-	// Step 1: Load backup metadata from storage using go-objstore
+	// Step 1: Load backup metadata from storage
 	metadata, err := m.getBackupMetadata(ctx, backupID)
 	if err != nil {
 		result.Valid = false
 		result.ChecksumValid = false
+		// Metadata that was read but does not decode is a corrupt
+		// backup, not a storage failure: StorageError stays nil so
+		// callers do not retry or report the store as unreachable.
+		var decodeErr *api.DecodeError
+		if errors.As(err, &decodeErr) {
+			result.Message = "backup metadata is corrupt"
+			result.Errors = append(result.Errors, fmt.Sprintf("metadata error: %v", err))
+			return result, nil
+		}
 		result.Message = "Failed to load backup metadata"
+		result.StorageError = err
 		result.Errors = append(result.Errors, fmt.Sprintf("metadata error: %v", err))
 		return result, nil
 	}
 
-	// Step 2: Verify backup files exist using go-objstore
+	// Step 2: Verify backup files exist
 	reader, err := m.downloadBackup(ctx, backupID)
 	if err != nil {
 		result.Valid = false
 		result.ChecksumValid = false
 		result.Message = "Backup files not found or inaccessible"
+		result.StorageError = err
 		result.Errors = append(result.Errors, fmt.Sprintf("download error: %v", err))
 		return result, nil
 	}
@@ -647,6 +699,7 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 		result.Valid = false
 		result.ChecksumValid = false
 		result.Message = "Failed to read backup data"
+		result.StorageError = err
 		result.Errors = append(result.Errors, fmt.Sprintf("read error: %v", err))
 		return result, nil
 	}
@@ -809,7 +862,7 @@ func (m *BackupManager) ApplyRetentionPolicy(ctx context.Context) error {
 		"max_age":     policy.MaxAge,
 	}).Info("Applying retention policy")
 
-	// List all backups using go-objstore
+	// List all backups
 	backups, err := m.listBackups(ctx, 0, "")
 	if err != nil {
 		return &RetentionPolicyError{
@@ -1034,10 +1087,8 @@ func (m *BackupManager) Close() error {
 		}
 	}
 
-	// Clean up work directory
-	if err := os.RemoveAll(m.config.WorkDir); err != nil {
-		m.logger.WithError(err).Warn("Failed to clean up work directory")
-	}
+	// The work directory is never removed: an earlier release stored local
+	// backups there, and a storage path may reach into it.
 
 	m.logger.Info("Backup manager closed")
 
@@ -1126,7 +1177,7 @@ func readUint32(r io.Reader) (uint32, error) {
 	return uint32(buf[0])<<24 | uint32(buf[1])<<16 | uint32(buf[2])<<8 | uint32(buf[3]), nil
 }
 
-// Storage helper methods using go-objstore common.Storage directly
+// Storage helper methods over the backup ObjectStore
 
 // dataKey returns the storage key for backup data.
 func (m *BackupManager) dataKey(backupID string) string {
@@ -1159,8 +1210,13 @@ func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader
 	}
 
 	if err := m.backend.PutWithContext(ctx, m.metadataKey(backup.ID), bytes.NewReader(metadataBytes)); err != nil {
-		// Try to clean up data if metadata upload fails
-		if cleanupErr := m.backend.DeleteWithContext(ctx, m.dataKey(backup.ID)); cleanupErr != nil {
+		// Try to clean up data if metadata upload fails. The cleanup runs on
+		// a context of its own: the metadata Put may have failed because
+		// ctx was canceled, and a delete on that ctx would return at once
+		// and leave an orphan data object.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if cleanupErr := m.backend.DeleteWithContext(cctx, m.dataKey(backup.ID)); cleanupErr != nil {
 			m.logger.WithError(cleanupErr).Warn("Failed to clean up backup data after metadata upload failure")
 		}
 		return api.NewOperationFailedError("upload backup metadata", err)

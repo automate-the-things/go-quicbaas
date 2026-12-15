@@ -72,6 +72,28 @@ type BackupManager interface {
 	Close() error
 }
 
+// PSSSigner is implemented by KMS managers that can sign a pre-hashed digest
+// with RSA-PSS padding. A saltLength of 0 means the salt length equals the
+// hash length and -1 lets the signer choose (rsa.PSSSaltLengthAuto). SignPSS
+// signs with the key's current version and returns that version.
+type PSSSigner interface {
+	SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error)
+}
+
+// VersionVerifier is implemented by KMS managers that verify a signature
+// against a specific key version. digest is the pre-hashed message and
+// version is the key version the signature was made with; a version the key
+// does not have is an error, never a fallback to another version.
+type VersionVerifier interface {
+	VerifyVersion(ctx context.Context, keyID string, version int, digest, signature []byte, algorithm string) (bool, error)
+}
+
+// PublicKeyVersionExporter is implemented by KMS managers that export the
+// public key of a specific key version.
+type PublicKeyVersionExporter interface {
+	GetPublicKeyVersion(ctx context.Context, keyID string, version int) ([]byte, error)
+}
+
 // KMSManager defines the interface for Key Management Service operations.
 // This interface provides a unified abstraction over various KMS backends
 // (local, Vault, AWS KMS, Azure Key Vault, GCP Cloud KMS, HSM, TPM).
@@ -287,64 +309,6 @@ type CryptoManager interface {
 	Hash(ctx context.Context, input []byte, algorithm string) ([]byte, error)
 
 	// Close releases any resources held by the crypto manager.
-	Close() error
-}
-
-// BarrierManager defines the interface for cryptographic barrier operations.
-// The barrier protects the master encryption key at rest using a strategy
-// chain (software passphrase, Shamir secret sharing, TPM2, PKCS#11, AWS
-// KMS, GCP KMS, Azure Key Vault, HashiCorp Vault). Concrete implementations
-// live in pkg/barrier and forward to a go-qrdb StorageBarrier.
-type BarrierManager interface {
-	// Status returns the current barrier status. The returned value carries
-	// the active strategy ID so that callers can distinguish software,
-	// shamir, and hardware-backed deployments without further probing.
-	Status(ctx context.Context) (interface{}, error)
-
-	// IsSealed returns true if the barrier is currently sealed.
-	IsSealed() bool
-
-	// IsInitialized returns true if the barrier has been initialized.
-	IsInitialized() bool
-
-	// Initialize sets up the barrier with the specified number of shares
-	// and threshold. Returns the key shares (which must be distributed to
-	// operators). The barrier is left in the sealed state so the caller
-	// must drive an explicit unseal flow.
-	Initialize(ctx context.Context, shares, threshold int) (interface{}, error)
-
-	// Unseal submits a key share toward the quorum threshold and returns
-	// progress information.
-	Unseal(ctx context.Context, share []byte) (interface{}, error)
-
-	// Seal re-seals the barrier, clearing the master key from memory.
-	Seal(ctx context.Context) error
-
-	// Rekey generates new key shares with potentially different parameters.
-	// Requires the barrier to be unsealed.
-	Rekey(ctx context.Context, shares, threshold int) (interface{}, error)
-
-	// GenerateRecoveryKeys generates new recovery keys using Shamir secret
-	// sharing. Recovery keys provide an emergency unseal path if the
-	// primary key shares are lost. threshold is the minimum keys needed
-	// and totalKeys is the total number of recovery keys to generate.
-	GenerateRecoveryKeys(ctx context.Context, threshold, totalKeys int) ([][]byte, error)
-
-	// DeleteRecoveryKeys removes all stored recovery key metadata. This is
-	// a destructive operation that cannot be undone.
-	DeleteRecoveryKeys(ctx context.Context) error
-
-	// GenerateRootToken derives a new root token by proving knowledge of
-	// the master key through key shares. strategy selects between
-	// "recovery_keys" and "shamir_shares".
-	GenerateRootToken(ctx context.Context, strategy string, shares [][]byte) (string, error)
-
-	// RotateRootKey rotates the root encryption key used to protect master
-	// key shares. Returns an error if the underlying barrier does not
-	// support a standalone rotation primitive.
-	RotateRootKey(ctx context.Context) error
-
-	// Close releases any resources held by the barrier manager.
 	Close() error
 }
 
