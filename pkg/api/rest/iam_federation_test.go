@@ -45,10 +45,13 @@ type mockFederationManager struct {
 	handleCallbackErr   error
 	linkAccountErr      error
 	linkAccountToken    string
+	linkAccountCode     string
 	unlinkAccountErr    error
 	getUserLinksErr     error
-	beginLoginRedirect  *iam.LoginRedirect
-	callbackResult      *iam.FederationResult
+	// userLinks is what GetUserLinks answers.
+	userLinks          []*iam.FederatedIdentity
+	beginLoginRedirect *iam.LoginRedirect
+	callbackResult     *iam.FederationResult
 	// linkedProviders names the provider IDs that have linked accounts.
 	linkedProviders map[string]bool
 	hasLinksErr     error
@@ -194,6 +197,12 @@ func (m *mockFederationManager) LinkAccount(ctx context.Context, userID uint64, 
 	return nil
 }
 
+// LinkAccountWithCode records the auth code it is asked to exchange and link.
+func (m *mockFederationManager) LinkAccountWithCode(ctx context.Context, userID uint64, tenantID, providerID, authCode string) error {
+	m.linkAccountCode = authCode
+	return m.linkAccountErr
+}
+
 func (m *mockFederationManager) UnlinkAccount(ctx context.Context, userID uint64, tenantID, providerID string) error {
 	if m.unlinkAccountErr != nil {
 		return m.unlinkAccountErr
@@ -212,6 +221,9 @@ func (m *mockFederationManager) HasProviderLinks(_ context.Context, _, providerI
 func (m *mockFederationManager) GetUserLinks(ctx context.Context, userID uint64, tenantID string) ([]*iam.FederatedIdentity, error) {
 	if m.getUserLinksErr != nil {
 		return nil, m.getUserLinksErr
+	}
+	if m.userLinks != nil {
+		return m.userLinks, nil
 	}
 	return []*iam.FederatedIdentity{}, nil
 }

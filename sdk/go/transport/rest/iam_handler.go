@@ -1441,19 +1441,18 @@ func (h *iamRESTHandler) handleIdentityRequest(ctx context.Context, method strin
 	switch method {
 	case "LinkIdentity":
 		// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links
-		// Server expects LinkAccountOptions: {"provider_id": "...", "external_id": "...", "access_token": "..."};
-		// access_token may come from auth_code.
+		// Server expects LinkAccountOptions: {"provider_id": "...", "external_id": "...",
+		// "access_token": "...", "auth_code": "..."}. The CLI's auth code is the
+		// OAuth callback code, not a bearer token: it travels as auth_code and the
+		// server exchanges it at the provider's token endpoint before fetching claims.
 		linkBody := map[string]interface{}{
 			"provider_id": getString(reqMap, "provider_id"),
 			"external_id": getString(reqMap, "external_id"),
 		}
-		token := getString(reqMap, "access_token")
-		if token == "" {
-			// The CLI's auth code is the external token, as gRPC and the embedded transport pass it.
-			token = getString(reqMap, "auth_code")
-		}
-		if token != "" {
+		if token := getString(reqMap, "access_token"); token != "" {
 			linkBody["access_token"] = token
+		} else if code := getString(reqMap, "auth_code"); code != "" {
+			linkBody["auth_code"] = code
 		}
 		return h.doRequest(ctx, http.MethodPost, basePath, linkBody)
 
