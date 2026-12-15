@@ -439,8 +439,15 @@ func TestPlanDockerfile_WorkerImage(t *testing.T) {
 			heredocCopies = append(heredocCopies, step)
 		}
 	}
-	require.Len(t, stageCopies, 2)
+	require.Len(t, stageCopies, 3)
 	require.Len(t, heredocCopies, 3)
+
+	// gitleaks, built from source in the toolchain stage, is copied alone
+	// to /usr/local/bin, root-owned and executable.
+	assert.Equal(t, []string{"/toolchain/gitleaks/gitleaks"}, stageCopies[0].Sources)
+	assert.Equal(t, "/usr/local/bin/gitleaks", stageCopies[0].Dest)
+	assert.Equal(t, "0755", stageCopies[0].Chmod)
+	assert.Equal(t, "root:root", stageCopies[0].Chown)
 
 	var guardConfig *buildStep
 	for i := range heredocCopies {
@@ -462,7 +469,7 @@ func TestPlanDockerfile_WorkerImage(t *testing.T) {
 	assert.Contains(t, devcache.Content, "$", "a quoted delimiter keeps the body unexpanded")
 
 	// ${GOPATH}/bin/ expands to an absolute path and keeps its trailing "/".
-	assert.Equal(t, "/home/agent/go/bin/", stageCopies[1].Dest)
+	assert.Equal(t, "/home/agent/go/bin/", stageCopies[2].Dest)
 
 	cfg := plan.Stages[1].Config
 	assert.Equal(t, "1001:1001", cfg.User)
