@@ -227,7 +227,14 @@ func (p *pipelineImpl) executePipeline(ctx context.Context, query string, opts Q
 
 	// Step 3: Rank results (includes keyword scoring and fusion)
 	rankStart := time.Now()
-	rankedResults, err := p.ranker.Rank(ctx, query, vectorResults, nil)
+	// Per-query weights override the ranker's configured fusion weights
+	// when the ranker supports them; zero weights keep the configured ones.
+	var rankedResults []Result
+	if wr, ok := p.ranker.(WeightedRanker); ok && (opts.VectorWeight != 0 || opts.KeywordWeight != 0) {
+		rankedResults, err = wr.RankWeighted(ctx, query, vectorResults, nil, opts.VectorWeight, opts.KeywordWeight)
+	} else {
+		rankedResults, err = p.ranker.Rank(ctx, query, vectorResults, nil)
+	}
 	if err != nil {
 		return nil, NewPipelineError(err, "ranker", "rank", nil)
 	}

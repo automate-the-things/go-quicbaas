@@ -99,6 +99,12 @@ func (h *HybridRanker) RankWithMetadata(results []Result, query string, metadata
 
 // RankHybrid performs hybrid ranking combining vector and keyword results.
 func (h *HybridRanker) RankHybrid(vectorResults, keywordResults []Result, query string) ([]ScoredResult, error) {
+	return h.RankHybridWeighted(vectorResults, keywordResults, query, h.config.VectorWeight, h.config.KeywordWeight)
+}
+
+// RankHybridWeighted is RankHybrid with the vector and keyword fusion
+// weights given per call instead of the ranker's configured ones.
+func (h *HybridRanker) RankHybridWeighted(vectorResults, keywordResults []Result, query string, vectorWeight, keywordWeight float32) ([]ScoredResult, error) {
 	if query == "" {
 		return nil, ErrEmptyQuery
 	}
@@ -136,7 +142,7 @@ func (h *HybridRanker) RankHybrid(vectorResults, keywordResults []Result, query 
 	})
 
 	// Fuse results using RRF
-	fusedResults := h.rrf.Fuse(vectorResults, keywordRanked)
+	fusedResults := NewWeightedRRF(h.config.RRFK, vectorWeight, keywordWeight).Fuse(vectorResults, keywordRanked)
 
 	// Apply reranking if enabled
 	if h.config.EnableRerank && h.reranker != nil {
