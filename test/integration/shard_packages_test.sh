@@ -172,8 +172,9 @@ case "$(cat "$work/err")" in
 *) fail "--run with a missing cli file does not name it: $(cat "$work/err")" ;;
 esac
 for f in backup_test.go cache_test.go credential_test.go data_test.go \
-	iam_admin_test.go iam_app_test.go iam_gdpr_test.go iam_invite_test.go \
-	kms_test.go rag_test.go registry_test.go; do
+	dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
+	iam_invite_test.go iam_user_ids_test.go iam_user_role_bindings_test.go \
+	kms_test.go plaintext_credentials_test.go rag_test.go registry_test.go; do
 	printf 'package cli\n\nfunc helper() {}\n' >"$work/fx/cli/$f"
 done
 rc=0
@@ -183,26 +184,41 @@ printf 'package cli\n\nfunc TestFixture(t *testing.T) {\n}\n' >>"$work/fx/cli/km
 [ "$(sh "$work/fx/shard_packages.sh" --run cli-2)" = '^(TestFixture)$' ] ||
 	fail "--run fixture printed '$(sh "$work/fx/shard_packages.sh" --run cli-2)'"
 
-# (xi) --files (#3518): a cli test file selects the cli shard that lists it,
+# (xi) --files prints a cli shard's files one per line and nothing for the
+# other shards, an unknown shard exits 2, and --excluded prints exactly the
+# cli files no shard runs.
+[ "$(sh "$script" --files cli-1 | sed -n 1p)" = account_test.go ] ||
+	fail "--files cli-1 printed '$(sh "$script" --files cli-1 | sed -n 1p)' first, want account_test.go"
+got=$(sh "$script" --files iam) || fail "--files iam exited $?"
+[ -z "$got" ] || fail "--files iam printed '$got', want nothing"
+rc=0
+sh "$script" --files nope >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] || fail "--files nope exited $rc, want 2"
+[ "$(sh "$script" --excluded)" = 'embedding_test.go
+ollama_test.go
+orchestrator_inference_ollama_test.go' ] ||
+	fail "--excluded printed '$(sh "$script" --excluded)'"
+
+# (xii) --select (#3518): a cli test file selects the cli shard that lists it,
 # any other cli file every cli shard, a file of another integration package
 # (or its testdata) that package's shard, and a path outside
 # test/integration/<dir>/ nothing. The output is in --list order, once each.
 files() {
-	printf '%s\n' "$@" | sh "$script" --files | tr '\n' ' '
+	printf '%s\n' "$@" | sh "$script" --select | tr '\n' ' '
 }
 [ "$(files test/integration/cli/cluster_ops_test.go)" = 'cli-3 ' ] ||
-	fail "--files cli/cluster_ops_test.go printed '$(files test/integration/cli/cluster_ops_test.go)', want cli-3"
+	fail "--select cli/cluster_ops_test.go printed '$(files test/integration/cli/cluster_ops_test.go)', want cli-3"
 [ "$(files test/integration/cli/runner.go)" = 'cli-1 cli-2 cli-3 ' ] ||
-	fail "--files cli/runner.go printed '$(files test/integration/cli/runner.go)', want every cli shard"
+	fail "--select cli/runner.go printed '$(files test/integration/cli/runner.go)', want every cli shard"
 [ "$(files test/integration/cluster/rebalance_test.go)" = 'core ' ] ||
-	fail "--files cluster/ printed '$(files test/integration/cluster/rebalance_test.go)', want core"
+	fail "--select cluster/ printed '$(files test/integration/cluster/rebalance_test.go)', want core"
 [ "$(files test/integration/raft/x_test.go)" = 'rest1 ' ] ||
-	fail "--files raft/ printed '$(files test/integration/raft/x_test.go)', want rest1"
+	fail "--select raft/ printed '$(files test/integration/raft/x_test.go)', want rest1"
 [ "$(files test/integration/helpers/testdata/a/b.json)" = 'rest2 ' ] ||
-	fail "--files helpers/testdata printed '$(files test/integration/helpers/testdata/a/b.json)', want rest2"
+	fail "--select helpers/testdata printed '$(files test/integration/helpers/testdata/a/b.json)', want rest2"
 [ -z "$(files cmd/quicbaas/rebalance.go test/integration/Dockerfile)" ] ||
-	fail "--files outside test/integration/<dir>/ printed '$(files cmd/quicbaas/rebalance.go test/integration/Dockerfile)', want nothing"
+	fail "--select outside test/integration/<dir>/ printed '$(files cmd/quicbaas/rebalance.go test/integration/Dockerfile)', want nothing"
 got=$(files test/integration/raft/a_test.go test/integration/cluster/b_test.go test/integration/cli/barrier_test.go test/integration/raft/c.go)
-[ "$got" = 'cli-3 core rest1 ' ] || fail "--files mixed printed '$got', want 'cli-3 core rest1 '"
+[ "$got" = 'cli-3 core rest1 ' ] || fail "--select mixed printed '$got', want 'cli-3 core rest1 '"
 
 echo "shard_packages_test: ok"
