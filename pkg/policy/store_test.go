@@ -339,6 +339,58 @@ func TestStoreEqualVersionOnlyForIdenticalContents(t *testing.T) {
 	}
 }
 
+
+// TestStoreEqualVersionIgnoresMemberOrder pins that a document read back
+// through a transport that re-encodes its spec with sorted keys (MCP) is
+// accepted as the same contents at the same revision, while two integers
+// that only a float64 would confuse still differ.
+func TestStoreEqualVersionIgnoresMemberOrder(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newStore(t)
+	v1 := doc(KindSpend, `{"max":5,"after":{"z":1,"a":9007199254740993}}`)
+	if err := s.Put(ctx, "acme", mustSign(t, v1)); err != nil {
+		t.Fatalf("Put v1: %v", err)
+	}
+	reordered := doc(KindSpend, `{ "after":{"a":9007199254740993,"z":1}, "max":5 }`)
+	if err := s.Put(ctx, "acme", mustSign(t, reordered)); err != nil {
+		t.Fatalf("the same spec with its members reordered at v1 = %v, want nil", err)
+	}
+	rounded := doc(KindSpend, `{"max":5,"after":{"z":1,"a":9007199254740992}}`)
+	if err := s.Put(ctx, "acme", mustSign(t, rounded)); !errors.Is(err, ErrStaleVersion) {
+		t.Fatalf("a different integer at v1 = %v, want ErrStaleVersion", err)
+	}
+}
+
+// TestStoreReadRefusesStoredNonObjectSpec pins that the JSON-object rule
+// holds on the shared load path: a correctly signed document already in
+// storage whose spec is null (or any non-object) is refused on read, list
+// and evaluation, never decoded into an evaluator's zero value.
+func TestStoreReadRefusesStoredNonObjectSpec(t *testing.T) {
+	ctx := context.Background()
+	for _, spec := range []string{`null`, `[]`, `7`, `"x"`} {
+		t.Run(spec, func(t *testing.T) {
+			s, r := newStore(t)
+			raw, err := json.Marshal(mustSign(t, doc(KindSpend, spec)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			kv, _ := r.Resolve(ctx, "acme")
+			if err := kv.Put(ctx, "policy/spend/cap", raw); err != nil {
+				t.Fatalf("raw Put: %v", err)
+			}
+			if l, err := s.Get(ctx, "acme", KindSpend, "cap"); !errors.Is(err, ErrInvalidDoc) || l != nil {
+				t.Fatalf("Get of a signed %s spec = %v, %v; want ErrInvalidDoc", spec, l, err)
+			}
+			if l, err := s.List(ctx, "acme", KindSpend); err == nil || l != nil {
+				t.Fatalf("List with a signed %s spec = %v, %v", spec, l, err)
+			}
+			if d, err := s.Evaluate(ctx, "acme", KindSpend, "cap", 3); !errors.Is(err, ErrInvalidDoc) {
+				t.Fatalf("Evaluate of a signed %s spec = %+v, %v; want ErrInvalidDoc", spec, d, err)
+			}
+		})
+	}
+}
+
 // TestStoreChangeCarriesTheRevisionItRead pins that an editor who read
 // revision 1 cannot replace an intervening revision 2 by writing 3: a change
 // must name the stored revision plus one.
