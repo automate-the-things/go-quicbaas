@@ -22,6 +22,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -191,6 +192,9 @@ func (h *iamRESTHandler) handleUserRequest(ctx context.Context, method string, r
 		}
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/users/"+userID+"/roles/"+roleID, nil)
 
+	case "ListRoleBindings", "AddRoleBinding", "RemoveRoleBinding":
+		return h.handleUserRoleBindingRequest(ctx, method, tenantID, reqMap)
+
 	case "Approve", "Reject":
 		// POST /api/v1/iam/users/{user_id}/approve?tenant_id={tenant_id}
 		// POST /api/v1/iam/users/{user_id}/reject?tenant_id={tenant_id}, body {"reason": ...}
@@ -220,6 +224,49 @@ func (h *iamRESTHandler) handleUserRequest(ctx context.Context, method string, r
 
 	default:
 		return nil, errors.NewUnimplemented("iamRESTHandler.handleUserRequest", "unsupported method: "+method)
+	}
+}
+
+// handleUserRoleBindingRequest maps the user role-binding verbs onto
+// /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings:
+//
+//	ListRoleBindings  GET    .../role-bindings
+//	AddRoleBinding    POST   .../role-bindings, body {"role_id", "binding_tenant_id"}
+//	RemoveRoleBinding DELETE .../role-bindings/{role}?binding_tenant_id=...
+//
+// A blank binding tenant is left off the body and the query, so the server
+// scopes the binding to the user's own tenant.
+func (h *iamRESTHandler) handleUserRoleBindingRequest(ctx context.Context, method, tenantID string, reqMap map[string]interface{}) (interface{}, error) {
+	const op = "iamRESTHandler.handleUserRoleBindingRequest"
+	userID := getString(reqMap, "user_id")
+	if userID == "" {
+		return nil, errors.NewInvalidInput(op, "user_id is required")
+	}
+	path := "/api/v1/tenants/" + url.PathEscape(tenantID) + "/users/" + url.PathEscape(userID) + "/role-bindings"
+	roleID := getString(reqMap, "role_id")
+	bindingTenantID := getString(reqMap, "binding_tenant_id")
+
+	switch method {
+	case "ListRoleBindings":
+		return h.doRequest(ctx, http.MethodGet, path, nil)
+	case "AddRoleBinding":
+		if roleID == "" {
+			return nil, errors.NewInvalidInput(op, "role_id is required")
+		}
+		body := map[string]interface{}{"role_id": roleID}
+		if bindingTenantID != "" {
+			body["binding_tenant_id"] = bindingTenantID
+		}
+		return h.doRequest(ctx, http.MethodPost, path, body)
+	default: // RemoveRoleBinding
+		if roleID == "" {
+			return nil, errors.NewInvalidInput(op, "role_id is required")
+		}
+		path += "/" + url.PathEscape(roleID)
+		if bindingTenantID != "" {
+			path += "?binding_tenant_id=" + url.QueryEscape(bindingTenantID)
+		}
+		return h.doRequest(ctx, http.MethodDelete, path, nil)
 	}
 }
 
@@ -1251,6 +1298,15 @@ func (h *iamRESTHandler) handleGDPRRequest(ctx context.Context, method string, r
 				}
 			}
 		}
+		// The typed SDK sends RetainCategories as retain_categories; the
+		// server handler reads preserve_categories. An explicit
+		// preserve_categories wins.
+		if _, hasPreserve := body["preserve_categories"]; !hasPreserve {
+			if retain, ok := body["retain_categories"]; ok {
+				body["preserve_categories"] = retain
+			}
+		}
+		delete(body, "retain_categories")
 		return h.doRequest(ctx, http.MethodPost, basePath+"/deletion", body)
 
 	case "CancelDeletion":
@@ -1319,6 +1375,12 @@ func (h *iamRESTHandler) handleFederationRequest(ctx context.Context, method str
 		if providerID == "" {
 			return nil, errors.NewInvalidInput("iamRESTHandler.handleFederationRequest", "provider_id is required")
 		}
+		if typedProviderUpdateNamesEmailDomains(req) {
+			return nil, errProviderUpdateEmailDomains()
+		}
+		if _, ok := reqMap["allowed_email_domains"]; ok {
+			return nil, errProviderUpdateEmailDomains()
+		}
 		// Server expects UpdateProviderOptions fields directly, not wrapped
 		updateBody := getMap(reqMap, "update")
 		if updateBody == nil {
@@ -1333,7 +1395,10 @@ func (h *iamRESTHandler) handleFederationRequest(ctx context.Context, method str
 				}
 			}
 		}
-		updateBody = mapProviderUpdateRequest(updateBody)
+		updateBody, err := mapProviderUpdateRequest(updateBody)
+		if err != nil {
+			return nil, err
+		}
 		return h.doRequest(ctx, http.MethodPut, basePath+"/"+providerID, updateBody)
 
 	case "DeleteProvider":
@@ -1376,12 +1441,18 @@ func (h *iamRESTHandler) handleIdentityRequest(ctx context.Context, method strin
 	switch method {
 	case "LinkIdentity":
 		// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links
-		// Server expects LinkAccountOptions: {"provider_id": "...", "external_id": "...", "access_token": "..."}
+		// Server expects LinkAccountOptions: {"provider_id": "...", "external_id": "...", "access_token": "..."};
+		// access_token may come from auth_code.
 		linkBody := map[string]interface{}{
 			"provider_id": getString(reqMap, "provider_id"),
 			"external_id": getString(reqMap, "external_id"),
 		}
-		if token := getString(reqMap, "access_token"); token != "" {
+		token := getString(reqMap, "access_token")
+		if token == "" {
+			// The CLI's auth code is the external token, as gRPC and the embedded transport pass it.
+			token = getString(reqMap, "auth_code")
+		}
+		if token != "" {
 			linkBody["access_token"] = token
 		}
 		return h.doRequest(ctx, http.MethodPost, basePath, linkBody)
@@ -1821,9 +1892,12 @@ func mapProviderCreateRequest(req map[string]interface{}) map[string]interface{}
 
 // mapProviderUpdateRequest maps SDK UpdateProviderOptions fields to the
 // server's UpdateProviderOptions format.
-func mapProviderUpdateRequest(req map[string]interface{}) map[string]interface{} {
+func mapProviderUpdateRequest(req map[string]interface{}) (map[string]interface{}, error) {
 	if req == nil {
-		return nil
+		return nil, nil
+	}
+	if _, ok := req["allowed_email_domains"]; ok {
+		return nil, errProviderUpdateEmailDomains()
 	}
 	body := make(map[string]interface{})
 
@@ -1838,7 +1912,36 @@ func mapProviderUpdateRequest(req map[string]interface{}) map[string]interface{}
 		}
 	}
 
-	return body
+	return body, nil
+}
+
+// errProviderUpdateEmailDomains refuses a provider update naming
+// allowed_email_domains: the REST provider endpoint cannot apply it.
+func errProviderUpdateEmailDomains() error {
+	return errors.NewInvalidInput("iamRESTHandler.handleFederationRequest",
+		"allowed_email_domains cannot be updated through the REST provider endpoint")
+}
+
+// typedProviderUpdateNamesEmailDomains reports whether a typed update request
+// carries an allowed_email_domains list; an empty non-nil list is dropped by
+// toMap, so it is checked on the typed value. The request type answers
+// through its NamesAllowedEmailDomains method (cli.UpdateProviderOptions has
+// one), so this transport takes no dependency on the server's packages.
+func typedProviderUpdateNamesEmailDomains(req interface{}) bool {
+	type namesEmailDomains interface{ NamesAllowedEmailDomains() bool }
+	if r, ok := req.(namesEmailDomains); ok {
+		return r.NamesAllowedEmailDomains()
+	}
+	// A request passed by value is addressed so its pointer method answers.
+	v := reflect.ValueOf(req)
+	if v.IsValid() && v.Kind() == reflect.Struct {
+		p := reflect.New(v.Type())
+		p.Elem().Set(v)
+		if r, ok := p.Interface().(namesEmailDomains); ok {
+			return r.NamesAllowedEmailDomains()
+		}
+	}
+	return false
 }
 
 // toMap converts a request to a map[string]interface{}.
