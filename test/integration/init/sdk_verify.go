@@ -74,20 +74,23 @@ const sdkLivenessTimeout = 10 * time.Second
 func verifySDKLivenessOverTransport(t *testing.T, transport string, ports PortBundle, dataDir, adminToken string) {
 	t.Helper()
 
-	// MCP: main's anonymous-session refusal first, then the admin session's
-	// liveness check below.
+	// MCP: the anonymous refusal first, then the admin session's liveness
+	// check below.
 	if transport == "mcp" {
-		// MCP has no anonymous session: an initialize without a bearer is
-		// refused with 401 before the authenticated liveness call below.
+		// go-qrdb v0.58.7 serves its built-in no-login verbs (qrdb_health,
+		// publicverbs) over MCP, so it answers the initialize handshake and
+		// tools/list to an anonymous caller (pkg/api/mcp authenticateHandler).
+		// What must still hold is that an anonymous call of a data tool is
+		// refused with 401 at the HTTP layer, before any tool runs.
 		tlsCfg, err := loadDaemonCATLSConfig(dataDir)
 		if err != nil {
 			t.Fatalf("load daemon CA for transport \"mcp\": %v", err)
 		}
 		probeCtx, probeCancel := context.WithTimeout(context.Background(), sdkLivenessTimeout)
-		probeErr := probeSealedMCPInitialize(probeCtx, fmt.Sprintf("https://127.0.0.1:%d/mcp", ports.MCP), tlsCfg)
+		probeErr := probeAnonymousMCPDataToolCall(probeCtx, fmt.Sprintf("https://127.0.0.1:%d/mcp", ports.MCP), tlsCfg)
 		probeCancel()
 		if probeErr != nil {
-			t.Fatalf("anonymous MCP initialize: %v", probeErr)
+			t.Fatalf("anonymous MCP data tool call: %v", probeErr)
 		}
 	}
 
@@ -176,6 +179,37 @@ func probeSealedMCPInitialize(ctx context.Context, endpoint string, tlsCfg *tls.
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		return fmt.Errorf("the uncredentialed MCP initialize, sent alone, was answered with HTTP %d, want 401", resp.StatusCode)
+	}
+	return nil
+}
+
+
+// anonymousMCPDataToolCallProbe is a bare MCP tools/call of qrdb_user_list,
+// a data tool no module declares public: no session id header and no
+// Authorization header go with it.
+const anonymousMCPDataToolCallProbe = `{"jsonrpc":"2.0","id":1,"method":"tools/call",` +
+	`"params":{"name":"qrdb_user_list","arguments":{}}}`
+
+// probeAnonymousMCPDataToolCall posts the bare data tool call to endpoint and
+// returns nil only when it is refused with HTTP 401.
+func probeAnonymousMCPDataToolCall(ctx context.Context, endpoint string, tlsCfg *tls.Config) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(anonymousMCPDataToolCallProbe))
+	if err != nil {
+		return fmt.Errorf("build the uncredentialed MCP data tool call probe: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+
+	httpClient := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsCfg}}
+	defer httpClient.CloseIdleConnections()
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("the uncredentialed MCP data tool call failed without an HTTP 401 refusal: %w", err)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		return fmt.Errorf("the uncredentialed MCP call of qrdb_user_list was answered with HTTP %d, want 401", resp.StatusCode)
 	}
 	return nil
 }

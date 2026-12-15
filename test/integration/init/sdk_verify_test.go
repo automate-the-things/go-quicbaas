@@ -18,6 +18,7 @@ package init
 import (
 	"context"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -164,6 +165,46 @@ func TestClassifySealedMCPRefusal(t *testing.T) {
 		}
 		if !strings.Contains(verdict.Error(), "served") {
 			t.Errorf("verdict %q does not name the served session", verdict)
+		}
+	})
+}
+
+
+// TestProbeAnonymousMCPDataToolCall pins the unsealed node's MCP refusal: an
+// uncredentialed call of a data tool must be refused with 401, and a node
+// that serves it fails the probe.
+func TestProbeAnonymousMCPDataToolCall(t *testing.T) {
+	probe := func(t *testing.T, code int) error {
+		t.Helper()
+		var sawCall atomic.Bool
+		ports, dataDir := sealedMCPStub(t, func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), `"tools/call"`) && strings.Contains(string(body), "qrdb_user_list") {
+				sawCall.Store(true)
+			}
+			w.WriteHeader(code)
+		})
+		tlsCfg, err := loadDaemonCATLSConfig(dataDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err = probeAnonymousMCPDataToolCall(ctx, fmt.Sprintf("https://127.0.0.1:%d/mcp", ports.MCP), tlsCfg)
+		if !sawCall.Load() {
+			t.Fatal("the probe did not send a tools/call of qrdb_user_list")
+		}
+		return err
+	}
+	t.Run("401 passes", func(t *testing.T) {
+		if err := probe(t, http.StatusUnauthorized); err != nil {
+			t.Fatalf("a 401 refusal failed the probe: %v", err)
+		}
+	})
+	t.Run("served call fails", func(t *testing.T) {
+		err := probe(t, http.StatusOK)
+		if err == nil || !strings.Contains(err.Error(), "HTTP 200") {
+			t.Fatalf("a served anonymous data tool call passed the probe: %v", err)
 		}
 	})
 }
