@@ -59,6 +59,9 @@ RUN apk add --no-cache \
     # git-daemon provides git-http-backend for the SDLC e2e test forge.
     git-daemon \
     openssh-keygen \
+    # The ssh checkout E2E runs its fixture forge (sshd, git and the ssh client) from this image, so go test installs nothing.
+    openssh-client \
+    openssh-server \
     make \
     docker-cli \
     docker-cli-compose

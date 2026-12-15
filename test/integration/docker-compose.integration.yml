@@ -220,6 +220,8 @@ services:
       - QUICBAAS_UNIX_SOCKET=/var/run/quicbaas/node1.sock
       # The node image tag, for tests that drive this compose file through the Docker socket.
       - QUICBAAS_INTEGRATION_IMAGE=${QUICBAAS_INTEGRATION_IMAGE:-${IT_IMAGE}}
+      # This image's own tag, for fixtures that run from it (the ssh checkout E2E's forge).
+      - IT_TEST_IMAGE=${IT_TEST_IMAGE:-quicbaas-integration-test:local}
       - QUICBAAS_QUIC_ENABLED=true
       - QUICBAAS_QUIC_ADDRESS=test-node1:8080
       - QUICBAAS_MCP_ENABLED=true

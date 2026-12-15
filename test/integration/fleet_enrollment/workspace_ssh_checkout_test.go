@@ -94,19 +94,15 @@ touch /tmp/forge-ready
 exec /usr/sbin/sshd -D -e
 `
 
-// sshCheckoutDockerfile is the fixture forge's image: an sshd, a git and the
-// ssh client, on the same base the Software Factory worker image pins.
+// sshForgeImageEnv names the variable the integration stack hands the
+// test-runner image's tag in. The forge runs from that image, which carries
+// sshd, git and the ssh client, so no package is fetched while the tests run.
 //
 // IT IS NOT THE WORKER IMAGE. The worker image's own guarantee — that `ssh`
 // and `git` exist and run as the spawn's uid — is asserted by a build-time
-// smoke check in its Dockerfile and by `make test-worker-image`; building it
+// smoke check in its Dockerfile and by `make test-worker-image`; running it
 // here would mean installing the agent from npm on every run.
-const sshCheckoutDockerfile = `FROM alpine:3.21
-RUN apk add --no-cache openssh openssh-client git
-COPY entrypoint /usr/local/bin/entrypoint
-RUN chmod 0755 /usr/local/bin/entrypoint
-CMD ["/usr/local/bin/entrypoint"]
-`
+const sshForgeImageEnv = "IT_TEST_IMAGE"
 
 // sshCheckoutRepoURL is what the project's Git.RepoURL is for this scenario.
 // The host is the container's own loopback: the forge and the client are the
@@ -120,28 +116,18 @@ type sshForge struct {
 	container string
 }
 
-// startSSHForge builds the fixture image, starts it and waits for sshd.
+// startSSHForge starts the fixture forge from the test-runner image, which
+// carries sshd, git and the ssh client, and waits for sshd. It builds and
+// pulls nothing.
 func startSSHForge(t *testing.T) *sshForge {
 	t.Helper()
 
-	ctxDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(ctxDir, "entrypoint"), []byte(sshCheckoutEntrypoint), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(ctxDir, "Dockerfile"), []byte(sshCheckoutDockerfile), 0o644))
-
-	tag := "quicbaas-ssh-forge-test:" + strings.ToLower(strings.NewReplacer("/", "-", "_", "-").Replace(t.Name()))
-	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancelBuild()
-	out, err := exec.CommandContext(buildCtx, "docker", "build", "-t", tag, ctxDir).CombinedOutput()
-	require.NoError(t, err, "docker build failed: %s", out)
-	t.Cleanup(func() {
-		rmCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		_ = exec.CommandContext(rmCtx, "docker", "rmi", "-f", tag).Run()
-	})
+	image := os.Getenv(sshForgeImageEnv)
+	require.NotEmpty(t, image, "%s is empty: the ssh forge runs from the test-runner image; run this package with make integration-test-fleet-enrollment", sshForgeImageEnv)
 
 	runCtx, cancelRun := context.WithTimeout(context.Background(), time.Minute)
 	defer cancelRun()
-	idOut, err := exec.CommandContext(runCtx, "docker", "run", "-d", "--rm", tag).CombinedOutput()
+	idOut, err := exec.CommandContext(runCtx, "docker", "run", "--pull", "never", "-d", "--rm", "--user", "0:0", "--entrypoint", "/bin/sh", image, "-c", sshCheckoutEntrypoint).CombinedOutput()
 	require.NoError(t, err, "docker run failed: %s", idOut)
 	forge := &sshForge{container: strings.TrimSpace(string(idOut))}
 	require.NotEmpty(t, forge.container)
