@@ -69,6 +69,7 @@ func newCountingIAMGRPCStack(t *testing.T) (*IAMServer, *iam.MemoryStorage, *cou
 	}
 
 	srv := NewIAMServer(NewIAMServiceAdapter(tenants, store, nil, nil, nil, nil), log)
+	allowArgumentWrites(srv)
 	created, err := srv.CreateUser(ctx, &iampb.CreateUserRequest{
 		TenantId:  "acme",
 		Email:     "ada@acme.test",

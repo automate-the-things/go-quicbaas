@@ -102,11 +102,12 @@ claims, err = v.ValidateWithDPoP(ctx, bearer, dpopProof, r.Method, requestURI, r
 `platformtoken.Authorize(claims) *AuthorizedContext` projects validated claims into the
 identity a service authorizes on:
 
-- `AuthorizedContext.RequireScope("app.read")` / `RequireAnyScope(...)` — returns
+- `AuthorizedContext.RequireScope("app.read")` — returns
   `ScopeDeniedError` (map to 403) when the scope is absent. This is the scope→RBAC gate.
 - `AuthorizedContext.TenantID` — the value a service sets as its RLS tenant
   (e.g. `app.current_tenant`).
-- `Subject`, `Roles`, `Confirmation` — for audit and supplemental RBAC.
+- `Subject`, `Roles`, `Confirmation` — for audit; a role is judged by go-qrdb's
+  `Authorizer`, never by the token context itself.
 
 **Scope catalog convention:** scopes are `<svc>.<verb>`, e.g. `app.read`, `app.admin`. A
 token with no `<svc>.*` scope is denied.
@@ -254,14 +255,16 @@ Wired call sites:
 
 #### Audit store layout — FLAG
 
-The audit store (`iam.MemoryAuditStorage`, the default) is a **single process
-store partitioned by `tenant_id`** (a `tenantIndex` map). It is **not** a
-physically per-tenant store. Each event is stamped with `tenant_id` and queries
-are tenant-scoped, so cross-tenant reads are not possible through the API, but
-the events for all tenants live in one in-memory structure. For a deployment
-that requires physically isolated per-tenant audit partitions (or durable,
-tamper-evident storage for FedRAMP AU-9), a tenant-routed `AuditStorage`
-backend must be supplied via `iam.WithAuditStorage`. This is called out so the
+The audit trail is written by `iam.NodeAuditLogger` onto the go-qrdb node's
+audit chain (`newQRDBAuditSink`, `pkg/server/qrdb_node.go`): **one node-wide
+chain shared by all tenants**, not a physically per-tenant store. Each event is
+stamped with `tenant_id` and queries are tenant-scoped, so cross-tenant reads
+are not possible through the API, but the events for all tenants live on one
+chain. With a storage data directory the chain is an HMAC-chained file, durable
+and tamper-evident (FedRAMP AU-9); without one it falls back to an in-memory
+ring buffer that does not survive a restart. QuicBaaS has no pluggable audit
+store, so a deployment that requires physically isolated per-tenant audit
+partitions is not served by this design. This is called out so the
 control-plane operator can make the storage-isolation decision explicitly.
 
 ### 3. Platform access-token TTL

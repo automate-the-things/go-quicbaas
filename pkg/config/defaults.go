@@ -179,10 +179,9 @@ func DefaultConfig() *Config {
 			HeartbeatTimeout: 90 * time.Second,
 			ReapLeaseTTL:     DefaultOrchestrationReapLeaseTTL,
 			SweepInterval:    DefaultOrchestrationSweepInterval,
-			// The standard verification shapes and nothing else: a workflow
-			// criterion may run exactly these on the daemon host until the
-			// operator names more.
-			VerificationCommands: []string{"make test", "make build", "make lint", "make security"},
+			// VerificationCommands is left empty (owner decision F7): nothing
+			// runs on the daemon host until the operator lists the commands a
+			// workflow criterion may run, so the allowlist fails closed.
 			// The per-moment bounds on a job's lifecycle hooks. Stated here
 			// rather than left to the engine's own defaults layer so an
 			// operator reading the shipped configuration can SEE what each
@@ -253,10 +252,8 @@ func DefaultConfig() *Config {
 				PassTimeout:     time.Hour,
 				SmokeModel:      "claude-opus-5-5",
 			},
-			// What the canonical workflow runs before publishing. Repo hosts
-			// default EMPTY: naming a forge host is the operator's explicit
-			// act.
-			VerificationCommands: []string{"make build", "make test", "make lint"},
+			// Repo hosts default EMPTY: naming a forge host is the
+			// operator's explicit act.
 		},
 		// Self-service registration stays off, but if an operator turns it
 		// on, a new account is held pending admin approval unless the
@@ -275,7 +272,6 @@ func DefaultConfig() *Config {
 		},
 		Seal:      DefaultSealConfig(),
 		CA:        DefaultCAConfig(),
-		QRDB:      DefaultQRDBConfig(),
 		Databases: DefaultDatabasesConfig(),
 	}
 }
@@ -340,14 +336,6 @@ func DefaultCAConfig() CAConfig {
 		IntermediateKeyCurve:     "P-256",
 		DefaultValidityDays:      365,
 		IncludeLocalhostSANS:     true,
-	}
-}
-
-// DefaultQRDBConfig returns the default qrdb SDK client transport configuration.
-// The default uses embedded transport for zero-overhead in-process communication.
-func DefaultQRDBConfig() QRDBConfig {
-	return QRDBConfig{
-		Transport: QRDBTransportEmbedded,
 	}
 }
 
@@ -785,8 +773,7 @@ func TestConfig() *Config {
 		Seal: SealConfig{
 			Enabled: false,
 		},
-		CA:   CAConfig{},
-		QRDB: DefaultQRDBConfig(),
+		CA: CAConfig{},
 		Databases: DatabasesConfig{
 			DataDir:                     "data",
 			MaxPerTenant:                10,

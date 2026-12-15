@@ -11,9 +11,15 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 import { McpSession } from './mcp_rpc.js';
+import { unsupportedClient } from './unsupported.js';
 import { adoptPage, wholeSetPage, } from './page.js';
 import { QuicBaaSError, DeployNotSupportedError, McpError, TransportNotSupportedError } from './errors.js';
 import { requireTLSForSOPIN } from './so_pin.js';
+// mcpUnsupported is the reason a family this SDK has not wired to the server's
+// MCP tools gives when one of its verbs is called: the family stays a typed
+// client whose every verb rejects with TransportNotSupportedError, never null,
+// so the caller learns which transport to use instead.
+const mcpUnsupported = "this SDK does not wire this family to the server's MCP tools yet; use the rest transport";
 // McpNotImplementedError is thrown by all methods until the MCP protocol
 // client is wired into this file.
 export class McpNotImplementedError extends QuicBaaSError {
@@ -999,59 +1005,52 @@ export class McpClient {
     connection;
     orchestrator;
     auth;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    data = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    vectors = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    timeseries = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    objects = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    rag = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    embeddings = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    messaging = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    scheduler = null;
+    data = unsupportedClient('mcp', 'data', mcpUnsupported);
+    vectors = unsupportedClient('mcp', 'vectors', mcpUnsupported);
+    timeseries = unsupportedClient('mcp', 'timeseries', mcpUnsupported);
+    objects = unsupportedClient('mcp', 'objects', mcpUnsupported);
+    rag = unsupportedClient('mcp', 'rag', mcpUnsupported);
+    embeddings = unsupportedClient('mcp', 'embeddings', mcpUnsupported);
+    messaging = unsupportedClient('mcp', 'messaging', mcpUnsupported);
+    scheduler = unsupportedClient('mcp', 'scheduler', mcpUnsupported);
     projects;
     sdlc;
     accounts;
     prompts;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    agents = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    iam = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    kms = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    secrets = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ca = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    trust = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    crypto = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    dek = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    dynamicSecrets = null;
+    agents = unsupportedClient('mcp', 'agents', mcpUnsupported);
+    iam = unsupportedClient('mcp', 'iam', mcpUnsupported);
+    kms = unsupportedClient('mcp', 'kms', mcpUnsupported);
+    secrets = unsupportedClient('mcp', 'secrets', mcpUnsupported);
+    ca = unsupportedClient('mcp', 'ca', mcpUnsupported);
+    trust = unsupportedClient('mcp', 'trust', mcpUnsupported);
+    crypto = unsupportedClient('mcp', 'crypto', mcpUnsupported);
+    dek = unsupportedClient('mcp', 'dek', mcpUnsupported);
+    entities = unsupportedClient('mcp', 'entities', mcpUnsupported);
+    attestation = unsupportedClient('mcp', 'attestation', mcpUnsupported);
+    xkmsKeys = unsupportedClient('mcp', 'xkmsKeys', mcpUnsupported);
+    piv = unsupportedClient('mcp', 'piv', mcpUnsupported);
+    xkms = unsupportedClient('mcp', 'xkms', mcpUnsupported);
+    clusterNodes = unsupportedClient('mcp', 'clusterNodes', mcpUnsupported);
+    kmsAdmin = unsupportedClient('mcp', 'kmsAdmin', mcpUnsupported);
+    objectStorageAdmin = unsupportedClient('mcp', 'objectStorageAdmin', mcpUnsupported);
+    parameters = unsupportedClient('mcp', 'parameters', mcpUnsupported);
+    vectorAdmin = unsupportedClient('mcp', 'vectorAdmin', mcpUnsupported);
+    xkmsFido2 = unsupportedClient('mcp', 'xkmsFido2', mcpUnsupported);
+    registry = unsupportedClient('mcp', 'registry', mcpUnsupported);
+    cache = unsupportedClient('mcp', 'cache', mcpUnsupported);
+    dynamicSecrets = unsupportedClient('mcp', 'dynamicSecrets', mcpUnsupported);
     barrier;
-    // Per-tenant barrier is a REST-only surface; non-REST transports stub it.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    tenantBarrier = null;
+    tenantBarrier = unsupportedClient('mcp', 'tenantBarrier', mcpUnsupported);
     ceremony;
-    // cluster status/management is exposed over the REST transport; not wired here.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    cluster = null;
-    backups = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    seal = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    sshKeys = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ssh = null;
+    cluster = unsupportedClient('mcp', 'cluster', mcpUnsupported);
+    backups = unsupportedClient('mcp', 'backups', mcpUnsupported);
+    seal = unsupportedClient('mcp', 'seal', mcpUnsupported);
+    sshKeys = unsupportedClient('mcp', 'sshKeys', mcpUnsupported);
+    ssh = {
+        keys: this.sshKeys,
+        knownHosts: unsupportedClient('mcp', 'ssh.knownHosts', mcpUnsupported),
+        authorized: unsupportedClient('mcp', 'ssh.authorized', mcpUnsupported),
+    };
     constructor(endpoint, config = {}) {
         this.connection = new McpConnectionClient(endpoint);
         const session = new McpSession(endpoint, config);
