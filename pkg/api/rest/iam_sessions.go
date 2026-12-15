@@ -65,6 +65,12 @@ func (h *IAMHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// An admin-created session carries mfa_verified, device trust and expiry
+	// straight from the request body: it keeps the tenant-admin grant for
+	// every caller (owner ruling 361c).
+	if !h.server.authorizePermissionInTenant(w, r, tenantID, "tenants", "create") {
+		return
+	}
 
 	// Read request body
 	body, err := io.ReadAll(r.Body)
