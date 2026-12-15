@@ -6116,6 +6116,13 @@ SOURCE_DIRTY = $(shell if [ -n "$$(git status --porcelain)" ]; then \
 # CI names the integration image per run (ci-template IT_IMAGE), so its
 # trivy and teardown steps find the image this built.
 INTEGRATION_IMAGE = $(or $(IT_IMAGE),$(DEVCONTAINER_REPO):integration-$(shell git rev-parse HEAD)$(SOURCE_DIRTY))
+# The Go build cache the integration node and test-runner image builds start
+# from, passed to both Dockerfiles as the `gocache` build context (#3481). The
+# default is an empty seed directory; CI passes the hosted Go cache it
+# restored. Only compile results come from it: the binaries are built from
+# the build's own sources.
+IT_GOCACHE_DIR ?= $(CURDIR)/build/docker/gocache-seed
+export IT_GOCACHE_DIR
 DEVCONTAINER_COMPOSE = TOOLCHAIN_IMAGE='$(TOOLCHAIN_IMAGE)' \
 	INTEGRATION_IMAGE='$(INTEGRATION_IMAGE)' QUICBAAS_INTEGRATION_IMAGE='$(INTEGRATION_IMAGE)' \
 	INTEGRATION_BUILD_TAGS='$(strip $(INTEGRATION_BUILD_TAGS))' \
@@ -6130,7 +6137,8 @@ DEVCONTAINER_COMPOSE = TOOLCHAIN_IMAGE='$(TOOLCHAIN_IMAGE)' \
 DEVCONTAINER_DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build -f $(DEVCONTAINER_DIR)/Dockerfile \
 	--build-arg GO_VERSION='$(GO_VERSION)' --build-arg GO_IMAGE_DIGEST='$(GO_IMAGE_DIGEST)' \
 	--secret id=gomodauth,src='$(GOMODAUTH_ENV)' \
-	--secret id=goproxy,src="$$devcontainer_goproxy"
+	--secret id=goproxy,src="$$devcontainer_goproxy" \
+	--build-context gocache='$(IT_GOCACHE_DIR)'
 # Builds the named compose services with the module credentials staged for the
 # build only, unless CI handed them over in MODULE_ENV_FILE, and the module
 # cache's address (DEVCACHE_GOPROXY, empty when unset) in a private temporary
@@ -6200,6 +6208,22 @@ docker-build-toolchain: docker-build-toolchain-image ## Build the toolchain devc
 .PHONY: docker-build-integration-image
 docker-build-integration-image: ## Build the integration devcontainer image, the integration stack's node image
 	@$(DEVCONTAINER_BUILD) integration
+
+# CI saves the Go build cache the integration node image's build left as the
+# next runs' IT_GOCACHE_DIR (#3481): this exports the Dockerfile's
+# integration-gocache stage to IT_GOCACHE_OUT. With the args and the gocache
+# context of the docker-build-integration-image before it, the build stage is
+# a layer cache hit and only the export runs.
+.PHONY: it-image-gocache
+it-image-gocache: ## Export the integration node image build's Go build cache to IT_GOCACHE_OUT
+	@test -n '$(strip $(IT_GOCACHE_OUT))' || { echo "$(RED)Error: set IT_GOCACHE_OUT, the directory the Go build cache is exported to$(NC)" >&2; exit 2; }
+	@devcontainer_goproxy=$$(mktemp) || exit 1; \
+	trap 'rm -f -- "$$devcontainer_goproxy"; $(GOMODAUTH_CLEAR)' EXIT; \
+	printf '%s' "$${DEVCACHE_GOPROXY:-}" > "$$devcontainer_goproxy"; \
+	$(if $(strip $(MODULE_ENV_FILE)),,$(MAKE) --no-print-directory stage-gomodauth;) \
+	$(DEVCONTAINER_DOCKER_BUILD) --target integration-gocache \
+		--build-arg BUILD_TAGS='$(strip $(INTEGRATION_BUILD_TAGS))' --build-arg COVER="$${COVER:-}" \
+		--output type=local,dest='$(IT_GOCACHE_OUT)' .
 
 integration-test integration-bench cluster-down-integration integration-images: export QUICBAAS_INTEGRATION_IMAGE = $(INTEGRATION_IMAGE)
 integration-test integration-bench cluster-down-integration integration-images: export IT_TEST_IMAGE := $(IT_TEST_IMAGE)
