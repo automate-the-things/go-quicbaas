@@ -647,9 +647,12 @@ func (v *vectorService) ensureIndex(ctx context.Context, tenantID, namespace str
 // no ID the load had not inserted and together listed at least the stored
 // count read after the last of them. IDs loaded earlier but missing from
 // that run are gone from the storage and are deleted from index. A count
-// that stays above the IDs listed (go-qrdb's raft count includes
-// overwrites) ends the load after indexPassQuietWalks walks in a row that
-// found no new ID, with every vector loaded and none deleted. A scan, insert
+// that stays above the IDs listed leaves coverage unverified (an
+// over-reported count and a live vector the pages keep omitting look the
+// same), so the walks go on until they list the count or the load gives up
+// with IndexPassIncompleteError rather than publish a partial index; a
+// storage whose count can over-report (go-qrdb's raft count includes
+// overwrites) serves ScanAllVectors, the verified enumeration. A scan, insert
 // or delete failure, a cancelled ctx, or no end within indexPassMaxRounds
 // walks (IndexPassIncompleteError) is returned, and the caller must then not
 // publish the index, which does not hold the namespace's set.
@@ -676,7 +679,6 @@ func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, 
 	loaded := make(map[uint64][]float32) // ID -> the embedding indexed
 	var walk map[uint64]struct{}
 	grew := true
-	quiet := 0 // consecutive walks that inserted no new ID
 	// The storage lists a namespace in no stable order (go-qrdb's list
 	// cursor is an offset into an unordered scan), so one walk of offset
 	// pages can skip a vector and repeat another, and a count that matches
@@ -684,8 +686,8 @@ func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, 
 	// repeat until they see the stored set: walk holds the IDs listed by
 	// the walks since the last one that inserted a new ID, and the load ends
 	// once a walk inserted none and walk holds at least the count the
-	// storage reports after it, or once indexPassQuietWalks walks in a row
-	// inserted none (the count over-reports overwrites). A load that
+	// storage reports after it. Walks that list fewer IDs than that count
+	// leave coverage unverified and the load goes on walking. A load that
 	// cannot get there in indexPassMaxRounds walks fails, and its caller
 	// keeps the old index.
 	for round := 1; ; round++ {
@@ -696,15 +698,6 @@ func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, 
 		var stored uint64
 		if info != nil {
 			stored = info.VectorCount
-		}
-		if round > 1 && !grew && uint64(len(walk)) < stored && quiet >= indexPassQuietWalks {
-			// go-qrdb's raft state machine counts every upsert, an
-			// overwrite too, so a clustered namespace's count can stay
-			// above its distinct IDs. indexPassQuietWalks walks in a row
-			// that found no new ID end the load with every vector it
-			// loaded. Their offset pages need not cover the set, so an ID
-			// they did not list is not taken as deleted.
-			return len(loaded), nil
 		}
 		if round > 1 && !grew && uint64(len(walk)) >= stored {
 			// The walks since the last new ID saw the stored set; an ID
@@ -763,23 +756,11 @@ func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, 
 				break
 			}
 		}
-		if grew {
-			quiet = 0
-		} else {
-			quiet++
-		}
 	}
 }
 
 // indexPassPageSize is the page loadIndexVectors reads, go-qrdb's largest.
 const indexPassPageSize = 1000
-
-// indexPassQuietWalks is how many walks in a row that find no new ID end a
-// load whose stored count stays above the IDs it lists. A walk of offset
-// pages over an unordered listing reads about three in four vectors of a
-// namespace several pages long, so eight such walks all missing an unloaded
-// vector is unlikely (about 3 in 100,000).
-const indexPassQuietWalks = 8
 
 // indexPassMaxRounds bounds the walks loadIndexVectors makes over a
 // namespace before it gives up and keeps the old index.
