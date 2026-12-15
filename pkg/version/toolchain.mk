@@ -46,6 +46,10 @@ OPENCODE_SHA256_AARCH64 := dabc62db332545a43a8fa176fefd99294527ddf44d882772a6a9b
 GH_VERSION := v2.106.1
 GH_SHA256_X86_64 := 1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
 GH_SHA256_AARCH64 := b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024
+# gitleaks, the credential scanner the worker image carries for the ai-native diff guard; the version CI runs.
+GITLEAKS_VERSION := v8.30.1
+GITLEAKS_SHA256_X86_64 := 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+GITLEAKS_SHA256_AARCH64 := e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
 # protoc, so a project with .proto files regenerates code inside the worker image.
 PROTOC_VERSION := 36.2
 PROTOC_SHA256_X86_64 := 121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278
@@ -56,12 +60,11 @@ PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 # Dependency floors for Serena's Python tool environment, applied through `uv tool install --overrides`.
 SERENA_DEPENDENCY_FLOORS := filelock>=4.2.1
 
-# Node.js, for the claude and codex CLIs, the npm-built language servers and frontend builds.
+# Node.js, for the agent CLIs and the npm-installed language servers; npm itself is a build tool, removed from the image.
 NODE_VERSION := v26.14.0
 NODE_SHA256_X86_64 := 9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 NODE_SHA256_AARCH64 := 99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
 NPM_VERSION := 12.2.3
-# Optional floors for packages npm bundles; empty when absent.
 UV_VERSION := 0.13.13
 UV_SHA256_X86_64 := f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
 UV_SHA256_AARCH64 := 0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e

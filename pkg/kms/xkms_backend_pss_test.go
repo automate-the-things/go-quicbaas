@@ -716,51 +716,15 @@ func TestXKMSBackend_SignPSS_RefusesBadDigestAndSaltLength(t *testing.T) {
 	require.ErrorIs(t, err, ErrPSSSaltLength)
 	assert.Nil(t, sig)
 
-	// The longest salt the modulus allows still signs, except in FIPS mode,
-	// where FIPS 186-5 caps the salt at the hash length.
-	sig, _, err = backend.SignPSS(ctx, rsaID, sum[:], crypto.SHA256, 256-32-2)
+	// The longest salt allowed still signs: the modulus bound, or the hash length under FIPS 140-only mode, which refuses one byte more as the caller's error.
+	maxSalt := 256 - 32 - 2
 	if fips140.Enabled() {
+		maxSalt = 32
+		sig, _, err = backend.SignPSS(ctx, rsaID, sum[:], crypto.SHA256, maxSalt+1)
 		require.ErrorIs(t, err, ErrPSSSaltLength)
 		assert.Nil(t, sig)
-		return
 	}
-	require.NoError(t, err)
-	assert.NotEmpty(t, sig)
-}
-
-// TestXKMSBackend_SignPSS_FIPSCapsSaltAtHashLength: in FIPS mode a salt longer
-// than the hash is the caller's error (ErrPSSSaltLength), never an internal
-// signing failure, and a salt of exactly the hash length still signs.
-func TestXKMSBackend_SignPSS_FIPSCapsSaltAtHashLength(t *testing.T) {
-	original := pssFIPSEnabled
-	pssFIPSEnabled = func() bool { return true }
-	t.Cleanup(func() { pssFIPSEnabled = original })
-
-	cleanup := initXKMSForTest(t)
-	defer cleanup()
-
-	backend, err := NewXKMSBackend(&XKMSBackendConfig{
-		BackendType: config.BackendTypeSoftware,
-		Logger:      &mockLogger{},
-	})
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	rsaID := "pss-fips-salt-rsa-2048"
-	_, err = backend.CreateKey(ctx, &xkmssdk.KeyAttributes{
-		CN:            rsaID,
-		KeyType:       xkmssdk.KeyTypeSigning,
-		KeyAlgorithm:  x509.RSA,
-		RSAAttributes: &xkmssdk.RSAAttributes{KeySize: 2048},
-	})
-	require.NoError(t, err)
-
-	sum := sha256.Sum256([]byte("pss salt in fips mode"))
-	sig, _, err := backend.SignPSS(ctx, rsaID, sum[:], crypto.SHA256, sha256.Size+1)
-	require.ErrorIs(t, err, ErrPSSSaltLength)
-	assert.Nil(t, sig)
-
-	sig, _, err = backend.SignPSS(ctx, rsaID, sum[:], crypto.SHA256, sha256.Size)
+	sig, _, err = backend.SignPSS(ctx, rsaID, sum[:], crypto.SHA256, maxSalt)
 	require.NoError(t, err)
 	assert.NotEmpty(t, sig)
 }

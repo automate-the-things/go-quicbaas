@@ -1217,6 +1217,8 @@ func verifyFirstBootClaim(ctx context.Context, claim *firstBootClaim) error {
 // an administrator who had no usable credential. Anything added to first-boot
 // belongs BEFORE this call, never after.
 func (s *Server) grantFirstBootSuperAdmin(ctx context.Context, c *iamComponents, userID uint64) error {
+	// The first-boot administrator lives in the system tenant (#357).
+	ctx = tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID)
 	if _, err := c.adminManager.CreateAssignment(ctx, iam.CreateAdminAssignmentOptions{
 		UserID:    userID,
 		AdminRole: iam.AdminRoleSuperAdmin,
@@ -1293,7 +1295,21 @@ func linkGuardAdmins(m *iam.AdminManager) iam.LinkTargetAdminLister {
 	if m == nil {
 		return nil
 	}
-	return m
+	return systemAdminLister{m: m}
+}
+
+// systemAdminLister lets the federation link guard see every admin grant a
+// link target holds, system-scope grants included, whatever tenant the
+// login runs in: AdminManager.ListAssignments confines a tenant caller to
+// its own tenant's assignments, which would hide exactly the privileged
+// grants the guard exists to find.
+type systemAdminLister struct {
+	m *iam.AdminManager
+}
+
+// ListAssignments lists as the system tenant.
+func (l systemAdminLister) ListAssignments(ctx context.Context, opts iam.ListAdminAssignmentsOptions) ([]*iam.AdminAssignment, error) {
+	return l.m.ListAssignments(tenantctx.WithSystem(ctx), opts)
 }
 
 // reportUnusableAdministrators names every system super-admin grant and why it
@@ -1689,11 +1705,13 @@ const firstBootLeaderWait = 90 * time.Second
 // the readiness probe means no separate leadership API is required, and once it
 // succeeds the follow-on bootstrap writes commit against the same leader.
 func (s *Server) waitForAdminAssignmentsCheck(ctx context.Context, c *iamComponents) ([]*iam.AdminAssignment, error) {
+	// The first-boot administrator lives in the system tenant (#357).
+	ctx = tenantctx.WithTenant(ctx, qrdbsdk.SystemTenantID)
 	deadline := time.Now().Add(firstBootLeaderWait)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
-		assignments, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{
+		assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{
 			ActiveOnly: true,
 			// UNLIMITED, and filtered to the role first-boot grants.
 			//
@@ -2206,6 +2224,13 @@ func (s *Server) buildIAMServer(getter iamComponentsGetter) iampb.IAMServiceServ
 	}
 	iamServer := grpcapi.NewIAMServer(iamAdapter, s.logger)
 	iamServer.SetInviteOrigin(s.inviteOrigin())
+	// UpdateUser asks this validator for roles:assign when a request names
+	// roles, on every gRPC listener. Without it such requests are refused.
+	if validator, err := s.buildPlatformValidator(ctx); err != nil {
+		s.logger.WithError(err).Warn("IAM gRPC role assignment disabled: platform-token validator unavailable")
+	} else {
+		iamServer.SetRoleAuthorizer(validator)
+	}
 	// The deletion RPCs record the caller's own account as the actor, so they
 	// resolve it the way the REST routes do; without a resolver they refuse.
 	if callers, ok := s.quicBaaSServiceRef().(service.CallerAccountResolver); ok {
@@ -2213,6 +2238,9 @@ func (s *Server) buildIAMServer(getter iamComponentsGetter) iampb.IAMServiceServ
 	} else {
 		s.logger.Warn("QuicBaaS service does not resolve caller accounts; gRPC deletion RPCs will refuse every caller")
 	}
+	// The handler's argument check is asked with the same stored-user identity
+	// as the gate, so both decisions see the same roles and attributes.
+	iamServer.SetArgumentAuthorizer(s.grpcArgumentAuthorizer)
 	return iamServer
 }
 

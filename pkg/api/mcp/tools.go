@@ -22,11 +22,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -68,6 +72,14 @@ type ToolRegistry struct {
 	// TenantBarrierServiceUnavailableError.
 	tenantBarrierSvc service.TenantBarrierServicer
 
+	// caSvc backs the xkms.ca.* tools: the same xkmsca adapter around the
+	// embedded TrustedCA that the REST /api/v1/xkms/ca/* routes serve
+	// through (go-quicbaas#1631). nil until the CA is wired; the tools then
+	// return a service-unavailable error.
+	caSvc xkmsca.Servicer
+	// caMu guards caSvc: SetCAService may run while tools read it.
+	caMu sync.RWMutex
+
 	// tenantGovernance backs qrdb_tenant_update_quotas and
 	// qrdb_tenant_update_entitlements. Wired post-construction via
 	// SetTenantGovernance once the iam.DefaultTenantManager is online; nil
@@ -86,6 +98,19 @@ type ToolRegistry struct {
 	// embedded-node proxy; nil during early boot and unit tests, in which
 	// case those tools return UserAuthFactorServiceUnavailableError.
 	userAuthFactorSvc qrdbsdk.UserAuthFactorServicer
+
+	// roleAssignAuthz decides roles:assign for the quicbaas_iam_user_create
+	// and quicbaas_iam_user_update tools when they carry roles. Wired
+	// post-construction via SetRoleAssignmentAuthorizer; nil during early boot
+	// and unit tests, in which case a role-bearing call is refused.
+	roleAssignAuthz func() qrdbsdk.Authorizer
+
+	// xkmsHandlers is this registry's xkms.* dispatch table. Each entry is
+	// a method value bound to this registry, so the table must never be
+	// shared between registries. xkmsHandlersOnce builds it on first use,
+	// which keeps registries made as struct literals working too.
+	xkmsHandlersOnce sync.Once
+	xkmsHandlers     map[string]XKMSToolHandler
 
 	// grantAuthorizer decides further caller permissions a tool needs, such
 	// as roles:assign for a linked provider delete; nil decides none.
@@ -405,6 +430,31 @@ func (r *ToolRegistry) registerTools() {
 							"id":         map[string]interface{}{"type": "integer"},
 						},
 						"required": []string{"entityType", "id"},
+					},
+				},
+				"shardID": map[string]interface{}{"type": "integer"},
+			},
+			"required": []string{"operations"},
+		},
+	})
+
+	r.addTool(ToolDefinition{
+		Name:        "quicbaas_batch_execute",
+		Description: "Commit a mixed batch of puts and deletes atomically",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"operations": map[string]interface{}{
+					"type": "array",
+					"items": map[string]interface{}{
+						"type": "object",
+						"properties": map[string]interface{}{
+							"type":        map[string]interface{}{"type": "string", "enum": []string{"PUT", "DELETE"}},
+							"entity_type": map[string]interface{}{"type": "string"},
+							"key":         map[string]interface{}{"type": "string"},
+							"value":       map[string]interface{}{"type": "string", "description": "Base64-encoded (standard) data a put writes; a delete ignores it"},
+						},
+						"required": []string{"type", "entity_type", "key"},
 					},
 				},
 				"shardID": map[string]interface{}{"type": "integer"},
@@ -917,6 +967,14 @@ func (r *ToolRegistry) SetTenantBarrierService(svc service.TenantBarrierServicer
 	r.tenantBarrierSvc = svc
 }
 
+// SetCAService wires the xkms CA servicer behind the xkms.ca.* tools.
+// Passing nil takes them offline (service-unavailable).
+func (r *ToolRegistry) SetCAService(svc xkmsca.Servicer) {
+	r.caMu.Lock()
+	defer r.caMu.Unlock()
+	r.caSvc = svc
+}
+
 // SetTenantGovernance installs the mcpTenantGovernancer used by the
 // qrdb_tenant_update_quotas and qrdb_tenant_update_entitlements tools.
 // Pass nil to take the surface offline; tools will then return
@@ -925,11 +983,19 @@ func (r *ToolRegistry) SetTenantGovernance(g mcpTenantGovernancer) {
 	r.tenantGovernance = g
 }
 
+// toolArgNames returns the sorted top-level argument names of a tool call,
+// never a value: an argument may carry a PIN, a share, a secret or a
+// credential under any name, so a log holds the names only. nil gives an
+// empty list.
+func toolArgNames(args map[string]interface{}) []string {
+	return slices.Sorted(maps.Keys(args))
+}
+
 // ExecuteTool executes a tool by name with the given arguments.
 func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
 	r.logger.WithFields(map[string]interface{}{
-		"tool": name,
-		"args": args,
+		"tool":      name,
+		"arg_names": toolArgNames(args),
 	}).Debug("Executing tool")
 
 	// Add timeout to context if not present
@@ -1100,6 +1166,8 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeBatchGet(ctx, args)
 	case "quicbaas_batch_delete":
 		return r.executeBatchDelete(ctx, args)
+	case "quicbaas_batch_execute":
+		return r.executeBatchExecute(ctx, args)
 
 	// Transaction Operations
 	case "quicbaas_transaction":
@@ -2164,6 +2232,105 @@ func (r *ToolRegistry) executeBatchDelete(ctx context.Context, args map[string]i
 	}
 
 	return marshalResult(resp)
+}
+
+// batchExecuteOpTypes maps the operation type strings quicbaas_batch_execute
+// accepts to the service operation kinds, matching the REST batch endpoint.
+var batchExecuteOpTypes = map[string]service.BatchExecuteOpType{
+	"PUT":    service.BatchExecutePut,
+	"DELETE": service.BatchExecuteDelete,
+}
+
+// executeBatchExecute commits a mixed batch of puts and deletes atomically.
+func (r *ToolRegistry) executeBatchExecute(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ops, err := parseBatchOperationsArray(args)
+	if err != nil {
+		return nil, err
+	}
+
+	operations := make([]*service.BatchExecuteOperation, 0, len(ops))
+	for i, op := range ops {
+		opMap, ok := op.(map[string]interface{})
+		if !ok {
+			return nil, &BatchOperationParseError{
+				Index:   i,
+				Field:   "operation",
+				Message: "expected object",
+			}
+		}
+
+		opType, ok := batchExecuteOpTypes[getString(opMap, "type")]
+		if !ok {
+			return nil, &BatchOperationParseError{
+				Index:   i,
+				Field:   "type",
+				Message: "type must be PUT or DELETE",
+			}
+		}
+
+		entityType := getStringAlt(opMap, "entityType", "entity_type")
+		if entityType == "" {
+			return nil, &BatchOperationParseError{
+				Index:   i,
+				Field:   "entityType",
+				Message: "entity_type is required",
+			}
+		}
+
+		key := getString(opMap, "key")
+		if key == "" {
+			return nil, &BatchOperationParseError{
+				Index:   i,
+				Field:   "key",
+				Message: "key is required",
+			}
+		}
+
+		var value []byte
+		if raw, present := opMap["value"]; present {
+			if _, ok := raw.(string); !ok {
+				return nil, &BatchOperationParseError{
+					Index:   i,
+					Field:   "value",
+					Message: "value must be a base64-encoded string",
+				}
+			}
+		}
+		if data := getString(opMap, "value"); data != "" {
+			value, err = decodePutData(data)
+			if err != nil {
+				return nil, &BatchOperationParseError{
+					Index:   i,
+					Field:   "value",
+					Message: "value must be base64-encoded",
+				}
+			}
+		}
+
+		operations = append(operations, &service.BatchExecuteOperation{
+			Type:       opType,
+			EntityType: entityType,
+			Key:        key,
+			Value:      value,
+		})
+	}
+
+	resp, err := r.service.BatchExecute(ctx, &service.BatchExecuteRequest{
+		Operations: operations,
+		ShardID:    getUint64(args, "shardID"),
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	results := make([]map[string]interface{}, len(resp.Results))
+	for i, result := range resp.Results {
+		results[i] = map[string]interface{}{"success": result.Succeeded}
+	}
+	return marshalResult(map[string]interface{}{
+		"success": true,
+		"results": results,
+	})
 }
 
 // parseBatchOperationsArray extracts and validates the "operations" array from batch tool args.

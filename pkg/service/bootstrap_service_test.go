@@ -222,11 +222,10 @@ func TestBootstrapService_Noise_PinnedSuite(t *testing.T) {
 				NoiseP256StaticKey: testNoiseP256Key,
 				NoiseSuite:         tc.name,
 			})
-			if tc.want == xkbootstrap.SuiteNoiseNK && fips140.Enabled() {
-				// Noise NK needs X25519, which fips140=only refuses: the
-				// suite must be refused as unavailable, never half-pinned.
+			if tc.name == BootstrapNoiseSuiteNK && fips140.Enabled() {
+				// FIPS 140-only mode has no X25519 or ChaCha20-Poly1305, so the NK suite is refused.
 				if !stderrors.Is(err, xkbootstrap.ErrSuiteUnavailable) {
-					t.Fatalf("Noise NK in FIPS mode: err = %v, want ErrSuiteUnavailable", err)
+					t.Fatalf("Noise NK under FIPS 140-only: err = %v, want ErrSuiteUnavailable", err)
 				}
 				return
 			}

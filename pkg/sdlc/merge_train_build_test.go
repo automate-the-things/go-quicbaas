@@ -49,7 +49,32 @@ func (g *scriptedGit) exec(spec *orchestration.ExecSpec) (*orchestration.ExecRes
 	if answer, ok := g.answers[strings.Join(args, " ")]; ok {
 		return answer, nil
 	}
+	// THE COUNT MATCHES THE LOG, AS IT DOES IN GIT. The trailer check counts
+	// a range before it reads that range's log, so an unscripted
+	// "rev-list --count <range>" answers the number of complete records in
+	// the scripted trailer log for the same range (0 when that log is not
+	// scripted). A test that models a log cut short scripts the count itself.
+	if len(args) == 3 && args[0] == "rev-list" && args[1] == "--count" {
+		return &orchestration.ExecResult{Stdout: itoa(g.loggedCommits(args[2])) + "\n"}, nil
+	}
 	return &orchestration.ExecResult{}, nil
+}
+
+// loggedCommits is how many complete records the scripted trailer log for
+// rangeSpec holds: the pieces of its record split that carry a field
+// separator, which is what verifyTrailersRange counts.
+func (g *scriptedGit) loggedCommits(rangeSpec string) int {
+	answer, ok := g.answers["log "+verifyTrailersFormat+" "+rangeSpec]
+	if !ok {
+		return 0
+	}
+	n := 0
+	for _, record := range strings.Split(answer.Output(), "\x1e") {
+		if strings.Contains(record, "\x1f") {
+			n++
+		}
+	}
+	return n
 }
 
 // ranLine reports whether a command whose line starts with prefix ran.

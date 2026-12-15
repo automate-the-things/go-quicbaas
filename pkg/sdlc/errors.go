@@ -84,11 +84,9 @@ var (
 	// the named secret resolved empty.
 	ErrWebhookSecretMissing = errors.New("sdlc: no webhook verification secret is configured")
 
-	// ErrWebhookSecretTooShort indicates the named webhook secret is shorter
-	// than MinWebhookSecretBytes. Such a key is below the 112-bit HMAC floor
-	// FIPS 140-3 sets (crypto/hmac panics on it under GODEBUG=fips140=only),
-	// so the binding is refused before any signature is computed with it.
-	ErrWebhookSecretTooShort = errors.New("sdlc: webhook verification secret is shorter than 112 bits")
+	// ErrWebhookPublicURLMissing indicates a binding asks for webhook
+	// deliveries on a node with no public webhook URL.
+	ErrWebhookPublicURLMissing = errors.New("sdlc: this node has no webhook public URL")
 
 	// ErrWebhookRepoMismatch indicates a delivery describes a repository other
 	// than the one the binding names.
@@ -119,6 +117,19 @@ var (
 	// ErrUnsignedCommit is returned when a commit the attempt would publish
 	// is not signed by the attempt's signing key.
 	ErrUnsignedCommit = errors.New("sdlc: an outgoing commit is not signed by the attempt's key")
+
+	// ErrUntracedBrief is returned when a lane brief is asked for from a
+	// spec that names neither a SPEC row nor the owner's words.
+	ErrUntracedBrief = errors.New("sdlc: a lane brief names neither a SPEC row nor the owner's words")
+
+	// ErrBriefIncomplete is returned when a lane brief lacks a line the
+	// worker needs: turn budget, file map, expected edit, acceptance, or a
+	// resume reason on a resume.
+	ErrBriefIncomplete = errors.New("sdlc: a lane brief is missing a required line")
+
+	// ErrAttributionTrailer is returned when a commit the attempt would
+	// publish carries an AI attribution trailer in its message.
+	ErrAttributionTrailer = errors.New("sdlc: an outgoing commit carries an AI attribution trailer")
 
 	// ErrDeliveryAbsent indicates a lifecycle moment ran for a task whose
 	// attempt has no Delivery record, so Prepare never completed.
@@ -267,6 +278,43 @@ func (e *InvalidInputError) Error() string {
 
 // Unwrap returns the sentinel for errors.Is support.
 func (e *InvalidInputError) Unwrap() error { return ErrInvalidInput }
+
+// ProfileConflictError reports a binding whose settings leave a link of its
+// SDLC profile's artifact chain off. It is a refused input, so it unwraps
+// to ErrInvalidInput and every transport answers it as one.
+type ProfileConflictError struct {
+	Profile SDLCProfile
+	Stage   ArtifactStage
+	Field   string
+	Want    string
+}
+
+// Error implements the error interface.
+func (e *ProfileConflictError) Error() string {
+	return "sdlc: invalid " + e.Field + ": the " + string(e.Profile) + " profile requires " + e.Want +
+		" (artifact chain link " + string(e.Stage) + ")"
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *ProfileConflictError) Unwrap() error { return ErrInvalidInput }
+
+// ProfileStrategyRefusedError reports a branching strategy the binding's
+// profile does not admit (owner decision F4: the ai-native profile admits
+// github-flow and trunk-based).
+type ProfileStrategyRefusedError struct {
+	Profile  SDLCProfile
+	Strategy string
+	Admitted []string
+}
+
+// Error implements the error interface.
+func (e *ProfileStrategyRefusedError) Error() string {
+	return "sdlc: invalid strategy: the " + string(e.Profile) + " profile does not admit strategy " +
+		strconv.Quote(e.Strategy) + "; it admits " + strings.Join(e.Admitted, " and ")
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *ProfileStrategyRefusedError) Unwrap() error { return ErrInvalidInput }
 
 // RepoURLRefusedError reports a repository URL outside the operator's
 // allowlist of forge hosts.
@@ -567,44 +615,21 @@ func (e *WebhookSecretMissingError) Error() string {
 // Unwrap returns the sentinel for errors.Is support.
 func (e *WebhookSecretMissingError) Unwrap() error { return ErrWebhookSecretMissing }
 
-// MinWebhookSecretBytes is the shortest webhook secret a binding may name:
-// 14 bytes is 112 bits, the HMAC key floor of FIPS 140-3. A shorter key
-// makes crypto/hmac panic under GODEBUG=fips140=only, so it is refused as
-// configuration rather than discovered as a panic on the first delivery.
-const MinWebhookSecretBytes = 14
-
-// WebhookSecretTooShortError reports a binding whose webhook secret is
-// shorter than MinWebhookSecretBytes. It matches ErrWebhookSecretTooShort
-// and, because such a binding cannot verify a delivery, ErrWebhookSecretMissing.
-type WebhookSecretTooShortError struct {
+// WebhookPublicURLMissingError reports a binding that asks for webhook
+// deliveries on a node that takes none: sdlc.webhook.public_url is unset, so
+// there is no origin a forge could deliver to (go-quicbaas#2225).
+type WebhookPublicURLMissingError struct {
 	ProjectID string
-	Ref       string
-	Length    int
 }
 
-// Error implements the error interface. It names the secret's reference
-// and length, never its bytes.
-func (e *WebhookSecretTooShortError) Error() string {
-	return "sdlc: project " + e.ProjectID + " cannot verify webhook deliveries: the secret named by " + e.Ref +
-		" is " + strconv.Itoa(e.Length) + " bytes, want at least " + strconv.Itoa(MinWebhookSecretBytes)
+// Error implements the error interface.
+func (e *WebhookPublicURLMissingError) Error() string {
+	return "sdlc: project " + e.ProjectID + " names a webhook secret, but this node takes no webhook deliveries: " +
+		"set sdlc.webhook.public_url, or drop the binding's webhook secret to make it poll-only"
 }
 
-// Unwrap returns the sentinels for errors.Is support.
-func (e *WebhookSecretTooShortError) Unwrap() []error {
-	return []error{ErrWebhookSecretTooShort, ErrWebhookSecretMissing}
-}
-
-// checkWebhookSecret refuses a webhook secret that is empty or shorter than
-// MinWebhookSecretBytes, with the typed error for each.
-func checkWebhookSecret(projectID, ref string, secret []byte) error {
-	if len(secret) == 0 {
-		return &WebhookSecretMissingError{ProjectID: projectID, Reason: "the secret named by " + ref + " resolved empty"}
-	}
-	if len(secret) < MinWebhookSecretBytes {
-		return &WebhookSecretTooShortError{ProjectID: projectID, Ref: ref, Length: len(secret)}
-	}
-	return nil
-}
+// Unwrap returns the sentinel for errors.Is support.
+func (e *WebhookPublicURLMissingError) Unwrap() error { return ErrWebhookPublicURLMissing }
 
 // WebhookRepoMismatchError reports a delivery about a repository the binding
 // does not name.
@@ -796,6 +821,58 @@ func (e *UnsignedCommitError) Error() string {
 
 // Unwrap returns the sentinel for errors.Is support.
 func (e *UnsignedCommitError) Unwrap() error { return ErrUnsignedCommit }
+
+// UntracedBriefError reports a lane brief spec that traces to neither a
+// SPEC row nor the owner's words, so no brief is rendered from it.
+type UntracedBriefError struct {
+	// Objective is the spec's objective, naming the brief refused.
+	Objective string
+}
+
+// Error implements the error interface.
+func (e *UntracedBriefError) Error() string {
+	return "sdlc: lane brief " + strconv.Quote(e.Objective) + " names neither a SPEC row nor the owner's words"
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *UntracedBriefError) Unwrap() error { return ErrUntracedBrief }
+
+// MissingBriefLineError reports every required line a lane brief lacks, in
+// the order ValidateLaneBrief checks them.
+type MissingBriefLineError struct {
+	// Missing names each gap, e.g. "Turn budget" or "Expected edit".
+	Missing []string
+}
+
+// Error implements the error interface.
+func (e *MissingBriefLineError) Error() string {
+	return "sdlc: lane brief is missing a required line: " + strings.Join(e.Missing, ", ")
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *MissingBriefLineError) Unwrap() error { return ErrBriefIncomplete }
+
+// AttributionTrailerError reports an outgoing commit whose message carries an
+// AI attribution trailer (a Co-Authored-By naming an AI tool, or a "Generated
+// with" footer). The push is refused before it reaches the forge.
+type AttributionTrailerError struct {
+	TaskID string
+
+	// Commit is the first outgoing commit whose message matched.
+	Commit string
+
+	// Line is the offending message line, trimmed.
+	Line string
+}
+
+// Error implements the error interface.
+func (e *AttributionTrailerError) Error() string {
+	return "sdlc: task " + e.TaskID + ": commit " + e.Commit +
+		" carries an AI attribution trailer: " + strconv.Quote(e.Line)
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *AttributionTrailerError) Unwrap() error { return ErrAttributionTrailer }
 
 // TaskNotForgeIssueError reports a task the module was asked to act on that
 // did not originate from a forge issue.
@@ -1511,6 +1588,10 @@ type MergeResultConflictError struct {
 	// Output is what the merge said, verbatim. Error() renders a scrubbed
 	// tail of it; everything else that reads it must scrub it too.
 	Output string
+
+	// ExitCode is git's exit status for the merge that conflicted, as the
+	// run summary reports it. Error() does not render it.
+	ExitCode int
 }
 
 // Error implements the error interface. It names the branch, the base and the

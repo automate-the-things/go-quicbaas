@@ -48,16 +48,14 @@ const githubSignaturePrefix = "sha256="
 // VerifyWebhook authenticates a delivery, fail-closed and in constant time,
 // exactly as the Gitea adapter does once GitHub's "sha256=" prefix is removed.
 // A signature without the prefix is refused: it is either the legacy SHA-1
-// header or something nobody signed. A secret shorter than
-// MinWebhookSecretBytes is refused.
+// header or something nobody signed. A secret below MinWebhookSecretBytes is
+// refused, in FIPS mode and out of it.
 func (g *GitHubBackend) VerifyWebhook(payload []byte, signature string, secret []byte) error {
 	if len(secret) == 0 {
 		return &WebhookUnverifiedError{Type: ForgeGitHub, Reason: "no signing secret is configured"}
 	}
 	if len(secret) < MinWebhookSecretBytes {
-		// crypto/hmac panics on a sub-112-bit key under fips140=only: refuse
-		// it as unverifiable instead, in every mode.
-		return &WebhookUnverifiedError{Type: ForgeGitHub, Reason: "signing secret is shorter than the 14 bytes FIPS 140-3 requires"}
+		return &WebhookUnverifiedError{Type: ForgeGitHub, Reason: shortWebhookSecretReason}
 	}
 	if signature == "" {
 		return &WebhookUnverifiedError{Type: ForgeGitHub, Reason: "delivery carried no signature"}
@@ -272,6 +270,9 @@ func (g *GitHubBackend) EnsureWebhook(ctx context.Context, repo RepoRef, spec We
 			Field:   "secret",
 			Message: "an unsigned webhook cannot be verified, and an unverifiable delivery is discarded",
 		}
+	}
+	if len(secret) < MinWebhookSecretBytes {
+		return &InvalidInputError{Field: "secret", Message: shortWebhookSecretReason}
 	}
 
 	existing, err := g.listHooks(ctx, repo)

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The worker image ships without npm.** npm, npx and corepack are
+  removed after the agent CLIs and language servers are installed; node
+  stays. The image scan no longer reports npm's bundled tar. A project
+  build that runs npm cannot run in the worker image.
+
 - **One embedded go-qrdb node per process.** A second Server that tries to
   build an embedded go-qrdb node while another one runs in the process is
   refused with `EmbeddedNodeRunningError`, before it opens a seal or TPM

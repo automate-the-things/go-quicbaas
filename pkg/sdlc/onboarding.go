@@ -93,6 +93,11 @@ const (
 	// requests.
 	ConformanceStaleWorkflow ConformanceClass = "stale_workflow"
 
+	// ConformanceReviewGuideMissing reports an ai-native project whose
+	// default branch holds no REVIEW.md at the repository root. Its reviews
+	// still run; the reviewer has only the charter to review against.
+	ConformanceReviewGuideMissing ConformanceClass = "review_guide_missing"
+
 	// ConformanceProtectionMissing reports an unprotected branch.
 	ConformanceProtectionMissing ConformanceClass = "protection_missing"
 
@@ -144,6 +149,10 @@ const (
 	CheckLabels     = "labels"
 	CheckWorkflows  = "workflows"
 	CheckProtection = "protection"
+
+	// CheckReviewGuide runs only for a binding that names the ai-native
+	// profile: the repository's REVIEW.md on its default branch.
+	CheckReviewGuide = "review_guide"
 )
 
 // ConformanceFinding is one thing that is wrong, and what to do about it.
@@ -255,12 +264,13 @@ const WebhookPathPrefix = "/api/v1/sdlc/webhook/"
 
 // NewOnboarder wires the onboarder.
 //
-// hookBase is this NODE's externally reachable base URL, and it is required
-// for a reason worth stating: "the webhook points at this node" is a property
-// of the node, not of the project, and a per-project URL would let 28 bindings
-// disagree about where a delivery goes. An empty one is refused rather than
-// defaulted — guessing a public address would provision deliveries into the
-// void and report them provisioned.
+// hookBase is this NODE's externally reachable base URL: "the webhook points
+// at this node" is a property of the node, not of the project, and a
+// per-project URL would let 28 bindings disagree about where a delivery goes.
+// An empty one is allowed and never defaulted: the node takes no webhook
+// deliveries, only poll-only bindings onboard, and a binding that names a
+// webhook secret is refused (go-quicbaas#2225). Guessing a public address
+// would provision deliveries into the void and report them provisioned.
 func NewOnboarder(forges ForgeResolver, secrets WebhookSecretResolver, hookBase string) (*Onboarder, error) {
 	if forges == nil {
 		return nil, &InvalidInputError{Field: "forges", Message: "onboarding writes to the forge"}
@@ -301,10 +311,9 @@ func NewOnboarder(forges ForgeResolver, secrets WebhookSecretResolver, hookBase 
 func NormalizeWebhookPublicURL(raw string) (string, error) {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if trimmed == "" {
-		return "", &InvalidInputError{
-			Field:   "webhook_public_url",
-			Message: "required; without this node's public base URL a provisioned delivery has nowhere to go",
-		}
+		// No public URL: this node takes no webhook deliveries, and only
+		// poll-only bindings onboard on it (go-quicbaas#2225).
+		return "", nil
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
@@ -343,6 +352,24 @@ func NormalizeWebhookPublicURL(raw string) (string, error) {
 	return trimmed, nil
 }
 
+// CheckDelivery refuses a binding that asks for webhook deliveries this node
+// cannot take: it names a webhook secret and the node has no public URL.
+//
+// It is asked BEFORE anything is written. Bind retires the prior delivery,
+// switches autonomy on, records the route and stores the binding before it
+// onboards, and onboarding creates labels before it reaches the webhook; a
+// refusal found only there would leave the binding active behind an error
+// that says it was refused.
+func (o *Onboarder) CheckDelivery(binding *ProjectBinding) error {
+	if binding == nil {
+		return nil
+	}
+	if strings.TrimSpace(binding.Forge.WebhookSecretRef) != "" && o.hookBase == "" {
+		return &WebhookPublicURLMissingError{ProjectID: binding.ProjectID}
+	}
+	return nil
+}
+
 // WebhookURL is where this node expects one project's deliveries.
 func (o *Onboarder) WebhookURL(projectID string) string {
 	return o.hookBase + WebhookPathPrefix + url.PathEscape(projectID)
@@ -361,6 +388,10 @@ func (o *Onboarder) Onboard(ctx context.Context, tenantID string, binding *Proje
 		return nil, err
 	}
 	if err := binding.Validate(); err != nil {
+		return nil, err
+	}
+	// Refused before the labels are written, not after: see CheckDelivery.
+	if err := o.CheckDelivery(binding); err != nil {
 		return nil, err
 	}
 	forge, err := o.forges.ForgeFor(ctx, tenantID, binding.Forge)
@@ -389,6 +420,11 @@ func (o *Onboarder) Onboard(ctx context.Context, tenantID string, binding *Proje
 	}
 	report.WebhookEnsured = ensured
 	report.WebhookURL = hookURL
+	if ensured {
+		// Recorded so Offboard deletes exactly this delivery and no other;
+		// the caller persists the binding.
+		binding.ProvisionedWebhookURL = hookURL
+	}
 
 	report.Conformance = o.Check(ctx, tenantID, binding)
 	return report, nil
@@ -403,15 +439,30 @@ func (o *Onboarder) Onboard(ctx context.Context, tenantID string, binding *Proje
 // configuration change. The webhook is different: left behind it delivers to a
 // node that no longer drives the project, which is a live wrong behaviour
 // rather than a stale display.
+//
+// It deletes exactly the URL onboarding recorded on the binding
+// (ProvisionedWebhookURL), whatever the node's public URL is now, and nothing
+// when none is recorded: a poll-only binding, or one never provisioned,
+// offboards without touching the forge at all.
 func (o *Onboarder) Offboard(ctx context.Context, tenantID string, binding *ProjectBinding) error {
 	if err := o.checkArgs(tenantID, binding); err != nil {
 		return err
+	}
+	// ONLY THE DELIVERY THIS BINDING RECORDED IS ITS OWN. A binding that
+	// recorded none provisioned none (a poll-only binding, or one whose
+	// onboarding never succeeded), and a hook that merely matches the
+	// project's path may be another deployment's: deleting it would cut that
+	// deployment off. The node's current public URL is not consulted either,
+	// so a node whose URL changed or was unset still retires what it made.
+	hookURL := strings.TrimSpace(binding.ProvisionedWebhookURL)
+	if hookURL == "" {
+		return nil
 	}
 	forge, err := o.forges.ForgeFor(ctx, tenantID, binding.Forge)
 	if err != nil {
 		return err
 	}
-	return forge.DeleteWebhook(ctx, binding.Repo(), o.WebhookURL(binding.ProjectID))
+	return forge.DeleteWebhook(ctx, binding.Repo(), hookURL)
 }
 
 // Check reports whether the project is correctly onboarded. It changes
@@ -482,6 +533,12 @@ func (o *Onboarder) Check(ctx context.Context, tenantID string, binding *Project
 		{CheckWorkflows, o.checkWorkflows},
 		{CheckProtection, o.checkProtection},
 	}
+	if binding.Profile == ProfileAINative {
+		checks = append(checks, struct {
+			name string
+			run  func(context.Context, ForgeBackend, *ProjectBinding, *ConformanceReport)
+		}{CheckReviewGuide, o.checkReviewGuide})
+	}
 	for _, check := range checks {
 		check.run(ctx, forge, binding, report)
 	}
@@ -548,6 +605,11 @@ func (o *Onboarder) ensureWebhook(
 	if ref == "" {
 		return false, "", nil
 	}
+	if o.hookBase == "" {
+		// The binding asks for deliveries this node cannot take. Refused
+		// rather than provisioned into the void and reported provisioned.
+		return false, "", &WebhookPublicURLMissingError{ProjectID: binding.ProjectID}
+	}
 	secret, err := o.secrets.WebhookSecret(ctx, tenantID, ref)
 	if err != nil {
 		return false, "", err
@@ -559,8 +621,11 @@ func (o *Onboarder) ensureWebhook(
 			secret[i] = 0
 		}
 	}()
-	if err := checkWebhookSecret(binding.ProjectID, ref, secret); err != nil {
-		return false, "", err
+	if len(secret) == 0 {
+		return false, "", &WebhookSecretMissingError{
+			ProjectID: binding.ProjectID,
+			Reason:    "the secret named by " + ref + " resolved empty",
+		}
 	}
 
 	hookURL := o.WebhookURL(binding.ProjectID)
@@ -580,6 +645,18 @@ func (o *Onboarder) checkWebhook(ctx context.Context, forge ForgeBackend, bindin
 	if strings.TrimSpace(binding.Forge.WebhookSecretRef) == "" {
 		// Poll-only by declaration. Not a finding: see ensureWebhook.
 		report.add(CheckWebhook, StatusNotApplicable)
+		return
+	}
+	if o.hookBase == "" {
+		// The binding asks for deliveries a node with no public URL cannot
+		// take, so nothing can be conformant: see ensureWebhook.
+		report.add(CheckWebhook, StatusFail, ConformanceFinding{
+			Class:   ConformanceWebhookMissing,
+			Check:   CheckWebhook,
+			Subject: "sdlc.webhook.public_url",
+			Detail:  "the binding names a webhook secret, but this node has no sdlc.webhook.public_url and takes no deliveries",
+			Remedy:  "set sdlc.webhook.public_url, or drop the binding's webhook secret to make it poll-only",
+		})
 		return
 	}
 	hooks, err := forge.Webhooks(ctx, binding.Repo())
@@ -745,6 +822,37 @@ func (o *Onboarder) checkWorkflows(ctx context.Context, forge ForgeBackend, bind
 		}
 	}
 	report.add(CheckWorkflows, statusFor(findings), findings...)
+}
+
+// checkReviewGuide reports an ai-native repository whose default branch holds
+// no REVIEW.md at its root, the guide its reviewer reads from the base branch.
+func (o *Onboarder) checkReviewGuide(ctx context.Context, forge ForgeBackend, binding *ProjectBinding, report *ConformanceReport) {
+	branch := binding.Onboarding.Branch()
+	entries, err := forge.RepoFiles(ctx, binding.Repo(), branch, "")
+	if err != nil {
+		report.add(CheckReviewGuide, StatusError, ConformanceFinding{
+			Class:   ConformanceCheckFailed,
+			Check:   CheckReviewGuide,
+			Subject: ReviewGuidePath,
+			Detail:  "the repository's root on " + branch + " could not be listed: " + err.Error(),
+			Remedy:  "check the forge is reachable and the binding's token may read the repository's contents",
+		})
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir && strings.Trim(entry.Path, "/") == ReviewGuidePath {
+			report.add(CheckReviewGuide, StatusPass)
+			return
+		}
+	}
+	report.add(CheckReviewGuide, StatusFail, ConformanceFinding{
+		Class:   ConformanceReviewGuideMissing,
+		Check:   CheckReviewGuide,
+		Subject: ReviewGuidePath,
+		Detail: branch + " holds no " + ReviewGuidePath + " at the repository root; " +
+			"the ai-native reviewer reviews against the charter alone",
+		Remedy: "commit " + ReviewGuidePath + " at the repository root of " + branch,
+	})
 }
 
 // checkProtection reports a protected branch that does not require the status
