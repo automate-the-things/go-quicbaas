@@ -654,20 +654,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_crypto_datakey_wrapped": {"keys", "wrap"},
 	"quicbaas_crypto_random":          {"keys", "derive"},
 
-	// Per-path DEK management -> keys. The tools stay served while the REST
-	// "/api/v1/kms/deks/" routes (pkg/api/rest/routes.go) do.
-	"quicbaas_dek_create":                    {"keys", "create"},
-	"quicbaas_dek_get":                       {"keys", "get"},
-	"quicbaas_dek_status":                    {"keys", "get"},
-	"quicbaas_dek_get_reencryption_progress": {"keys", "get"},
-	"quicbaas_dek_list":                      {"keys", "list"},
-	"quicbaas_dek_rotate":                    {"keys", "rotate"},
-	"quicbaas_dek_set_default":               {"keys", "rotate"},
-	"quicbaas_dek_set_safety":                {"keys", "rotate"},
-	"quicbaas_dek_clear_safety":              {"keys", "rotate"},
-	"quicbaas_dek_start_reencryption":        {"keys", "rotate"},
-	"quicbaas_dek_delete":                    {"keys", "delete"},
-
 	// The tenant secret vault -> secrets, taken from the
 	// quicbaas.kms.v1.SecretsManagement gRPC block verbatim
 	// (pkg/api/grpc/authz_mapping.go) and agreeing with the eight REST
