@@ -480,10 +480,10 @@ func TestIAMServer_ServiceError(t *testing.T) {
 		{
 			name: "CancelDeletion",
 			setup: func(svc *mockIAMService) {
-				svc.On("CancelDeletion", mock.Anything, "del-1", "admin-1").Return(notFound)
+				svc.On("CancelDeletion", mock.Anything, "del-1", "30021").Return(notFound)
 			},
 			call: func(srv *IAMServer) error {
-				_, err := srv.CancelDeletion(ctx, &iampb.CancelDeletionRequest{DeletionId: "del-1", CancelledBy: "admin-1"})
+				_, err := srv.CancelDeletion(deletionCallerContext("t-1", 30021), &iampb.CancelDeletionRequest{DeletionId: "del-1", CancelledBy: "admin-1"})
 				return err
 			},
 			want: codes.NotFound,

@@ -82,6 +82,22 @@ func deleteAssignment(t *testing.T, runner *TestRunner, assignmentID string) {
 	_, _, _ = runner.Run(cmd)
 }
 
+// impersonationStartCommand returns the command that starts an impersonation
+// session of targetUserID in tenantID with --output json.
+func impersonationStartCommand(targetUserID, tenantID, reason string) CommandDef {
+	return CommandDef{
+		Name: fmt.Sprintf("iam admin impersonate start as %s json", targetUserID),
+		Args: []string{
+			"iam", "admin", "impersonate", "start",
+			"--target-user-id", targetUserID,
+			"--tenant-id", tenantID, "--reason", reason, "--output", "json",
+		},
+		ExpectSuccess:  true,
+		Timeout:        10 * time.Second,
+		SkipTransports: iamTransportsToSkip,
+	}
+}
+
 // startImpersonationJSON starts an impersonation session with --output json and
 // returns the parsed JSON map. The caller is responsible for cleanup.
 //
@@ -93,17 +109,7 @@ func deleteAssignment(t *testing.T, runner *TestRunner, assignmentID string) {
 // could name a different actor if it tried.
 func startImpersonationJSON(t *testing.T, runner *TestRunner, targetUserID, tenantID, reason string) map[string]interface{} {
 	t.Helper()
-	cmd := CommandDef{
-		Name: fmt.Sprintf("iam admin impersonate start as %s json", targetUserID),
-		Args: []string{
-			"iam", "admin", "impersonate", "start",
-			"--target-user-id", targetUserID,
-			"--tenant-id", tenantID, "--reason", reason, "--output", "json",
-		},
-		ExpectSuccess:  true,
-		Timeout:        10 * time.Second,
-		SkipTransports: iamTransportsToSkip,
-	}
+	cmd := impersonationStartCommand(targetUserID, tenantID, reason)
 	stdout, stderr, err := runner.Run(cmd)
 	require.NoError(t, err, "failed to start impersonation: stdout=%s stderr=%s", stdout, stderr)
 
@@ -145,6 +151,11 @@ func TestIAMAdminAssignmentLifecycle(t *testing.T) {
 		userID := uniqueNumericUserID()
 		role := "tenant_admin"
 		grantedBy := "admin"
+
+		// gRPC refuses the unmapped assignment verbs; the lifecycle ends there.
+		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)) {
+			return
+		}
 
 		// Create assignment via JSON to capture ID
 		result := createAssignmentJSON(t, runner, userID, role, grantedBy)
@@ -204,6 +215,9 @@ func TestIAMAdminAssignmentCreate(t *testing.T) {
 		grantedBy := "admin"
 
 		createCmd := IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)
+		if expectGRPCUnmappedRefusal(t, runner, createCmd) {
+			return
+		}
 		stdout, _, err := runner.Run(createCmd)
 		require.NoError(t, err, "create assignment should succeed")
 		assert.Contains(t, stdout, userID, "output should contain user ID")
@@ -227,6 +241,9 @@ func TestIAMAdminAssignmentCreateJSON(t *testing.T) {
 		role := "user_admin"
 		grantedBy := "admin"
 
+		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)) {
+			return
+		}
 		result := createAssignmentJSON(t, runner, userID, role, grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -262,6 +279,9 @@ func TestIAMAdminAssignmentCreateWithPermissions(t *testing.T) {
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
+		if expectGRPCUnmappedRefusal(t, runner, cmd) {
+			return
+		}
 		stdout, stderr, err := runner.Run(cmd)
 		require.NoError(t, err, "create with permissions should succeed: stdout=%s stderr=%s", stdout, stderr)
 
@@ -288,6 +308,9 @@ func TestIAMAdminAssignmentGet(t *testing.T) {
 		role := "policy_admin"
 		grantedBy := "admin"
 
+		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)) {
+			return
+		}
 		result := createAssignmentJSON(t, runner, userID, role, grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -312,6 +335,9 @@ func TestIAMAdminAssignmentGetJSON(t *testing.T) {
 		role := "audit_admin"
 		grantedBy := "admin"
 
+		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)) {
+			return
+		}
 		createResult := createAssignmentJSON(t, runner, userID, role, grantedBy)
 		assignmentID := extractAssignmentID(t, createResult)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -347,6 +373,9 @@ func TestIAMAdminAssignmentUpdate(t *testing.T) {
 		updatedRole := "policy_admin"
 		grantedBy := "admin"
 
+		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, initialRole, grantedBy, nil)) {
+			return
+		}
 		result := createAssignmentJSON(t, runner, userID, initialRole, grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -387,6 +416,9 @@ func TestIAMAdminAssignmentUpdateDeactivate(t *testing.T) {
 		role := "tenant_admin"
 		grantedBy := "admin"
 
+		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)) {
+			return
+		}
 		result := createAssignmentJSON(t, runner, userID, role, grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -436,6 +468,9 @@ func TestIAMAdminAssignmentDelete(t *testing.T) {
 		role := "read_only"
 		grantedBy := "admin"
 
+		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, role, grantedBy, nil)) {
+			return
+		}
 		result := createAssignmentJSON(t, runner, userID, role, grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 
@@ -470,6 +505,9 @@ func TestIAMAdminAssignmentList(t *testing.T) {
 		userID2 := uniqueNumericUserID()
 		grantedBy := "admin"
 
+		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID1, "tenant_admin", grantedBy, nil)) {
+			return
+		}
 		result1 := createAssignmentJSON(t, runner, userID1, "tenant_admin", grantedBy)
 		assignmentID1 := extractAssignmentID(t, result1)
 		defer deleteAssignment(t, runner, assignmentID1)
@@ -500,6 +538,9 @@ func TestIAMAdminAssignmentListActiveOnly(t *testing.T) {
 		grantedBy := "admin"
 
 		// Create active assignment
+		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(activeUserID, "tenant_admin", grantedBy, nil)) {
+			return
+		}
 		activeResult := createAssignmentJSON(t, runner, activeUserID, "tenant_admin", grantedBy)
 		activeID := extractAssignmentID(t, activeResult)
 		defer deleteAssignment(t, runner, activeID)
@@ -604,6 +645,9 @@ func TestIAMAdminCheckPermission(t *testing.T) {
 		grantedBy := "admin"
 
 		// Create an assignment so the user has a role
+		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, "tenant_admin", grantedBy, nil)) {
+			return
+		}
 		result := createAssignmentJSON(t, runner, userID, "tenant_admin", grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -630,6 +674,9 @@ func TestIAMAdminCheckPermissionWithTenant(t *testing.T) {
 		grantedBy := "admin"
 
 		// Create an assignment with tenant scope
+		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, "tenant_admin", grantedBy, nil)) {
+			return
+		}
 		result := createAssignmentJSON(t, runner, userID, "tenant_admin", grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -657,6 +704,9 @@ func TestIAMAdminCheckPermissionWithResource(t *testing.T) {
 		grantedBy := "admin"
 
 		// Create an assignment so the user has a role
+		if expectGRPCUnmappedRefusal(t, runner, IAMAdminAssignmentCreateCommand(userID, "tenant_admin", grantedBy, nil)) {
+			return
+		}
 		result := createAssignmentJSON(t, runner, userID, "tenant_admin", grantedBy)
 		assignmentID := extractAssignmentID(t, result)
 		defer deleteAssignment(t, runner, assignmentID)
@@ -691,14 +741,21 @@ func TestIAMAdminImpersonateStart(t *testing.T) {
 			return
 		}
 
-		targetUserID := UniqueKey("impersonate-target")
-		tenantID := UniqueKey("impersonate-tenant")
+		tenantID, targetUserID := createImpersonationTarget(t, runner, "impersonate")
+		// The target's tenant refused the system admin (tenant isolation).
+		if targetUserID == "" {
+			return
+		}
 		reason := "integration test impersonation"
 
 		// No test-created admin assignment: the authenticated caller (the
 		// runner's firstboot super_admin credential) already holds
 		// user:impersonate, and the actor can no longer be named by the
 		// request (go-quicbaas#383).
+		// REST refuses impersonation of a user in another tenant.
+		if expectCrossTenantRefusal(t, runner, impersonationStartCommand(targetUserID, tenantID, reason), TransportREST) {
+			return
+		}
 		result := startImpersonationJSON(t, runner, targetUserID, tenantID, reason)
 		sessionID := extractSessionID(t, result)
 		defer endImpersonation(t, runner, sessionID)
@@ -725,11 +782,18 @@ func TestIAMAdminImpersonateEnd(t *testing.T) {
 			return
 		}
 
-		targetUserID := UniqueKey("end-impersonate-target")
-		tenantID := UniqueKey("end-impersonate-tenant")
+		tenantID, targetUserID := createImpersonationTarget(t, runner, "end-impersonate")
+		// The target's tenant refused the system admin (tenant isolation).
+		if targetUserID == "" {
+			return
+		}
 		reason := "integration test end impersonation"
 
 		// The authenticated caller is already privileged (#383).
+		// REST refuses impersonation of a user in another tenant.
+		if expectCrossTenantRefusal(t, runner, impersonationStartCommand(targetUserID, tenantID, reason), TransportREST) {
+			return
+		}
 		result := startImpersonationJSON(t, runner, targetUserID, tenantID, reason)
 		sessionID := extractSessionID(t, result)
 
@@ -749,13 +813,20 @@ func TestIAMAdminImpersonateList(t *testing.T) {
 			return
 		}
 
-		targetUserID := UniqueKey("list-impersonate-target")
-		tenantID := UniqueKey("list-impersonate-tenant")
+		tenantID, targetUserID := createImpersonationTarget(t, runner, "list-impersonate")
+		// The target's tenant refused the system admin (tenant isolation).
+		if targetUserID == "" {
+			return
+		}
 		reason := "integration test list impersonations"
 
 		// Start a session so the list has something to return. The actor
 		// is the authenticated caller (#383), so list by the id the
 		// session actually recorded rather than a client-chosen one.
+		// REST refuses impersonation of a user in another tenant.
+		if expectCrossTenantRefusal(t, runner, impersonationStartCommand(targetUserID, tenantID, reason), TransportREST) {
+			return
+		}
 		result := startImpersonationJSON(t, runner, targetUserID, tenantID, reason)
 		sessionID := extractSessionID(t, result)
 		defer endImpersonation(t, runner, sessionID)

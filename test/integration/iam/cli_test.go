@@ -380,14 +380,9 @@ func sharedIAMCLITenantID(t *testing.T) string {
 // tenant deleted when t ends.
 func iamCLITenantAdmin(t *testing.T, tenantID string) *helpers.TenantAdminSession {
 	t.Helper()
-	sharedTenants.Lock()
-	for _, s := range sharedTenants.byName {
-		if s.id == tenantID && s.admin != nil {
-			sharedTenants.Unlock()
-			return s.admin
-		}
+	if s := sharedTenantAdmin(tenantID); s != nil {
+		return s
 	}
-	sharedTenants.Unlock()
 	return helpers.TenantAdmin(t, getRESTEndpointForCLI(), tenantID)
 }
 
@@ -1679,6 +1674,11 @@ func TestCLIUserUpdate(t *testing.T) {
 	}
 
 	t.Run("update-user", func(t *testing.T) {
+		if expectRoleRefusedOnGRPC(t, cli, "iam", "user", "update", userID,
+			"--tenant", tenantID,
+			"--name", "Updated User Name") {
+			return
+		}
 		output, err := cli.run("iam", "user", "update", userID,
 			"--tenant", tenantID,
 			"--name", "Updated User Name")
@@ -1747,6 +1747,12 @@ func TestCLIUserRoleManagement(t *testing.T) {
 	}
 
 	t.Run("assign-role", func(t *testing.T) {
+		if expectRoleRefusedOnGRPC(t, cli, "iam", "user", "role", "assign",
+			"--tenant", tenantID,
+			"--user", userID,
+			"--role", "admin") {
+			return
+		}
 		output, err := cli.run("iam", "user", "role", "assign",
 			"--tenant", tenantID,
 			"--user", userID,
@@ -1768,6 +1774,12 @@ func TestCLIUserRoleManagement(t *testing.T) {
 	})
 
 	t.Run("revoke-role", func(t *testing.T) {
+		if expectRoleRefusedOnGRPC(t, cli, "iam", "user", "role", "revoke",
+			"--tenant", tenantID,
+			"--user", userID,
+			"--role", "admin") {
+			return
+		}
 		output, err := cli.run("iam", "user", "role", "revoke",
 			"--tenant", tenantID,
 			"--user", userID,
@@ -1805,6 +1817,12 @@ func TestCLIRoleCreate(t *testing.T) {
 
 	t.Run("create-role", func(t *testing.T) {
 		roleID := fmt.Sprintf("role-%d", time.Now().UnixNano())
+		if expectRoleRefusedOnGRPC(t, cli, "iam", "role", "create", roleID,
+			"--tenant", tenantID,
+			"--name", "Test Role",
+			"--description", "Test role description") {
+			return
+		}
 		output, err := cli.run("iam", "role", "create", roleID,
 			"--tenant", tenantID,
 			"--name", "Test Role",
@@ -1824,6 +1842,11 @@ func TestCLIRoleGet(t *testing.T) {
 
 	// Create a role first
 	roleID := fmt.Sprintf("get-role-%d", time.Now().UnixNano())
+	if expectRoleRefusedOnGRPC(t, cli, "iam", "role", "create", roleID,
+		"--tenant", tenantID,
+		"--name", "Get Test Role") {
+		return
+	}
 	_, createErr := cli.run("iam", "role", "create", roleID,
 		"--tenant", tenantID,
 		"--name", "Get Test Role")
@@ -1850,6 +1873,9 @@ func TestCLIRoleList(t *testing.T) {
 	cli := newIAMCLITenantSessionContextFor(t, tenantID, proto.name, proto.address)
 
 	t.Run("list-roles", func(t *testing.T) {
+		if expectRoleRefusedOnGRPC(t, cli, "iam", "role", "list", "--tenant", tenantID) {
+			return
+		}
 		output, err := cli.run("iam", "role", "list", "--tenant", tenantID)
 		require.NoError(t, err, "role list should succeed")
 		t.Logf("Listed roles: %s", output)
@@ -1865,6 +1891,11 @@ func TestCLIRoleUpdate(t *testing.T) {
 
 	// Create a role first
 	roleID := fmt.Sprintf("update-role-%d", time.Now().UnixNano())
+	if expectRoleRefusedOnGRPC(t, cli, "iam", "role", "create", roleID,
+		"--tenant", tenantID,
+		"--name", "Update Test Role") {
+		return
+	}
 	_, createErr := cli.run("iam", "role", "create", roleID,
 		"--tenant", tenantID,
 		"--name", "Update Test Role")
@@ -1889,6 +1920,11 @@ func TestCLIRoleDelete(t *testing.T) {
 
 	// Create a role to delete
 	roleID := fmt.Sprintf("delete-role-%d", time.Now().UnixNano())
+	if expectRoleRefusedOnGRPC(t, cli, "iam", "role", "create", roleID,
+		"--tenant", tenantID,
+		"--name", "Delete Test Role") {
+		return
+	}
 	_, createErr := cli.run("iam", "role", "create", roleID,
 		"--tenant", tenantID,
 		"--name", "Delete Test Role")
@@ -1940,9 +1976,9 @@ spec:
 		require.NoError(t, err)
 		tmpFile.Close()
 
-		output, err := cli.run("iam", "policy", "apply", "-f", tmpFile.Name())
-		require.NoError(t, err, "policy apply should succeed")
-		t.Logf("Applied policy: %s", output)
+		// Creating a policy takes tenants:create, which only the system tenant
+		// holds, so a tenant session is refused.
+		expectCrossScopeRefusal(t, cli, "iam", "policy", "apply", "-f", tmpFile.Name())
 	})
 }
 
@@ -1978,14 +2014,13 @@ spec:
 	require.NoError(t, err)
 	tmpFile.Close()
 
-	_, applyErr := cli.run("iam", "policy", "apply", "-f", tmpFile.Name())
-	require.NoError(t, applyErr, "policy apply should succeed")
+	// The apply takes tenants:create, which only the system tenant holds, so
+	// a tenant session is refused and nothing is stored.
+	expectCrossScopeRefusal(t, cli, "iam", "policy", "apply", "-f", tmpFile.Name())
 
 	t.Run("get-policy", func(t *testing.T) {
-		output, err := cli.run("iam", "policy", "get", policyName, "--tenant", tenantID)
-		require.NoError(t, err, "policy get should succeed")
-		assert.Contains(t, output, policyName)
-		t.Logf("Got policy: %s", output)
+		_, err := cli.runExpectError("iam", "policy", "get", policyName, "--tenant", tenantID)
+		assert.Error(t, err, "a refused apply must not have stored the policy")
 	})
 
 	t.Run("get-nonexistent-policy", func(t *testing.T) {
@@ -2040,15 +2075,15 @@ spec:
 	require.NoError(t, err)
 	tmpFile.Close()
 
-	_, applyErr := cli.run("iam", "policy", "apply", "-f", tmpFile.Name())
-	require.NoError(t, applyErr, "policy apply should succeed")
+	// The apply takes tenants:create, which only the system tenant holds, so
+	// a tenant session is refused and nothing is stored.
+	expectCrossScopeRefusal(t, cli, "iam", "policy", "apply", "-f", tmpFile.Name())
 
 	t.Run("delete-policy", func(t *testing.T) {
-		output, err := cli.run("iam", "policy", "delete", policyName,
+		_, err := cli.runExpectError("iam", "policy", "delete", policyName,
 			"--tenant", tenantID,
 			"--yes")
-		require.NoError(t, err, "policy delete should succeed")
-		t.Logf("Deleted policy: %s", output)
+		assert.Error(t, err, "a refused apply must leave no policy to delete")
 	})
 }
 
@@ -2083,9 +2118,8 @@ spec:
 		require.NoError(t, err)
 		tmpFile.Close()
 
-		output, err := cli.run("iam", "policy", "validate", "-f", tmpFile.Name())
-		require.NoError(t, err, "policy validate should succeed for valid policy")
-		t.Logf("Validation result: %s", output)
+		// Validation takes tenants:create, which only the system tenant holds.
+		expectCrossScopeRefusal(t, cli, "iam", "policy", "validate", "-f", tmpFile.Name())
 	})
 
 	t.Run("validate-invalid-policy", func(t *testing.T) {
@@ -2113,17 +2147,12 @@ func TestCLIPolicyTest(t *testing.T) {
 	cli := newIAMCLITenantSessionContextFor(t, tenantID, proto.name, proto.address)
 
 	t.Run("test-policy", func(t *testing.T) {
-		output, err := cli.run("iam", "policy", "test",
+		// A policy test takes tenants:create, which only the system tenant holds.
+		expectCrossScopeRefusal(t, cli, "iam", "policy", "test",
 			"--tenant", tenantID,
 			"--subject", `{"id":"user1","roles":["admin"]}`,
 			"--action", "read",
 			"--resource", "keys/foo")
-		if err != nil && strings.Contains(err.Error(), "unknown command") {
-			t.Log("policy test command not implemented")
-			return
-		}
-		require.NoError(t, err, "policy test should succeed")
-		t.Logf("Policy test result: %s", output)
 	})
 }
 
@@ -2140,13 +2169,12 @@ func TestCLIAppRegister(t *testing.T) {
 
 	t.Run("register-app", func(t *testing.T) {
 		appName := fmt.Sprintf("test-app-%d", time.Now().UnixNano())
-		output, err := cli.run("iam", "app", "register",
+		// Registering an app takes tenants:create, which only the system
+		// tenant holds, so a tenant session is refused.
+		expectCrossScopeRefusal(t, cli, "iam", "app", "register",
 			"--tenant", tenantID,
 			"--name", appName,
 			"--redirect-uri", "https://example.com/callback")
-		require.NoError(t, err, "app register should succeed")
-		assert.NotEmpty(t, output)
-		t.Logf("Registered app: %s", output)
 	})
 }
 
@@ -2159,29 +2187,17 @@ func TestCLIAppGet(t *testing.T) {
 
 	// Register an app first
 	appName := fmt.Sprintf("get-app-%d", time.Now().UnixNano())
-	registerOutput, registerErr := cli.run("iam", "app", "register",
+	// The register takes tenants:create, which only the system tenant holds,
+	// so a tenant session is refused and no app is stored.
+	expectCrossScopeRefusal(t, cli, "iam", "app", "register",
 		"--tenant", tenantID,
 		"--name", appName,
 		"--redirect-uri", "https://example.com/callback")
-	require.NoError(t, registerErr, "app register should succeed")
-
-	// Extract app ID
-	var appID string
-	var registerResult struct {
-		ClientID string `json:"client_id"`
-	}
-	if err := cli.unmarshalJSON(registerOutput, &registerResult); err == nil {
-		appID = registerResult.ClientID
-	}
+	appID := appName
 
 	t.Run("get-app", func(t *testing.T) {
-		if appID == "" {
-			t.Log("No app ID from register, using name")
-			appID = appName
-		}
-		output, err := cli.run("iam", "app", "get", appID, "--tenant", tenantID)
-		require.NoError(t, err, "app get should succeed")
-		t.Logf("Got app: %s", output)
+		_, err := cli.runExpectError("iam", "app", "get", appID, "--tenant", tenantID)
+		assert.Error(t, err, "a refused register must not have stored the app")
 	})
 
 	t.Run("get-nonexistent-app", func(t *testing.T) {
@@ -2213,30 +2229,20 @@ func TestCLIAppUpdate(t *testing.T) {
 
 	// Register an app first
 	appName := fmt.Sprintf("update-app-%d", time.Now().UnixNano())
-	registerOutput, registerErr := cli.run("iam", "app", "register",
+	// The register takes tenants:create, which only the system tenant holds,
+	// so a tenant session is refused and no app is stored.
+	expectCrossScopeRefusal(t, cli, "iam", "app", "register",
 		"--tenant", tenantID,
 		"--name", appName,
 		"--redirect-uri", "https://example.com/callback")
-	require.NoError(t, registerErr, "app register should succeed")
-
-	var appID string
-	var registerResult struct {
-		ClientID string `json:"client_id"`
-	}
-	if err := cli.unmarshalJSON(registerOutput, &registerResult); err == nil {
-		appID = registerResult.ClientID
-	}
-	if appID == "" {
-		appID = appName
-	}
+	appID := appName
 
 	t.Run("update-app", func(t *testing.T) {
-		output, err := cli.run("iam", "app", "update", appID,
+		// An update takes tenants:create as well, so it is refused first.
+		expectCrossScopeRefusal(t, cli, "iam", "app", "update", appID,
 			"--tenant", tenantID,
 			"--name", "Updated App Name",
 			"--redirect-uri", "https://updated.example.com/callback")
-		require.NoError(t, err, "app update should succeed")
-		t.Logf("Updated app: %s", output)
 	})
 }
 
@@ -2249,29 +2255,19 @@ func TestCLIAppDelete(t *testing.T) {
 
 	// Register an app to delete
 	appName := fmt.Sprintf("delete-app-%d", time.Now().UnixNano())
-	registerOutput, registerErr := cli.run("iam", "app", "register",
+	// The register takes tenants:create, which only the system tenant holds,
+	// so a tenant session is refused and no app is stored.
+	expectCrossScopeRefusal(t, cli, "iam", "app", "register",
 		"--tenant", tenantID,
 		"--name", appName,
 		"--redirect-uri", "https://example.com/callback")
-	require.NoError(t, registerErr, "app register should succeed")
-
-	var appID string
-	var registerResult struct {
-		ClientID string `json:"client_id"`
-	}
-	if err := cli.unmarshalJSON(registerOutput, &registerResult); err == nil {
-		appID = registerResult.ClientID
-	}
-	if appID == "" {
-		appID = appName
-	}
+	appID := appName
 
 	t.Run("delete-app", func(t *testing.T) {
-		output, err := cli.run("iam", "app", "delete", appID,
+		_, err := cli.runExpectError("iam", "app", "delete", appID,
 			"--tenant", tenantID,
 			"--yes")
-		require.NoError(t, err, "app delete should succeed")
-		t.Logf("Deleted app: %s", output)
+		assert.Error(t, err, "a refused register must leave no app to delete")
 	})
 }
 
@@ -2284,28 +2280,18 @@ func TestCLIAppRotateSecret(t *testing.T) {
 
 	// Register an app
 	appName := fmt.Sprintf("rotate-app-%d", time.Now().UnixNano())
-	registerOutput, registerErr := cli.run("iam", "app", "register",
+	// The register takes tenants:create, which only the system tenant holds,
+	// so a tenant session is refused and no app is stored.
+	expectCrossScopeRefusal(t, cli, "iam", "app", "register",
 		"--tenant", tenantID,
 		"--name", appName,
 		"--redirect-uri", "https://example.com/callback")
-	require.NoError(t, registerErr, "app register should succeed")
-
-	var appID string
-	var registerResult struct {
-		ClientID string `json:"client_id"`
-	}
-	if err := cli.unmarshalJSON(registerOutput, &registerResult); err == nil {
-		appID = registerResult.ClientID
-	}
-	if appID == "" {
-		appID = appName
-	}
+	appID := appName
 
 	t.Run("rotate-secret", func(t *testing.T) {
-		output, err := cli.run("iam", "app", "rotate-secret", appID,
+		// Rotating a secret takes tenants:create as well, so it is refused first.
+		expectCrossScopeRefusal(t, cli, "iam", "app", "rotate-secret", appID,
 			"--tenant", tenantID)
-		require.NoError(t, err, "app rotate-secret should succeed")
-		t.Logf("Rotated secret: %s", output)
 	})
 }
 
@@ -2342,6 +2328,7 @@ func TestCLIMFAStatus(t *testing.T) {
 		output, err := cli.run("iam", "mfa", "status",
 			"--tenant", tenantID,
 			"--user", userID)
+		skipIfNoMFAService(t, err, output)
 		require.NoError(t, err, "mfa status should succeed")
 		t.Logf("MFA status: %s", output)
 	})
@@ -2377,6 +2364,7 @@ func TestCLIMFAEnroll(t *testing.T) {
 			"--tenant", tenantID,
 			"--user", userID,
 			"--method", "totp")
+		skipIfNoMFAService(t, err, output)
 		require.NoError(t, err, "mfa enroll should succeed")
 		t.Logf("MFA enrollment: %s", output)
 
@@ -2415,6 +2403,7 @@ func TestCLIMFADisable(t *testing.T) {
 			"--tenant", tenantID,
 			"--user", userID,
 			"--yes")
+		skipIfNoMFAService(t, err, output)
 		// May succeed or fail depending on whether MFA was enabled
 		if err != nil && !strings.Contains(err.Error(), "not enabled") {
 			require.NoError(t, err, "mfa disable should succeed or report not enabled")
@@ -2452,6 +2441,7 @@ func TestCLIMFABackupCodes(t *testing.T) {
 		output, err := cli.run("iam", "mfa", "backup-codes", "status",
 			"--tenant", tenantID,
 			"--user", userID)
+		skipIfNoMFAService(t, err, output)
 		if err != nil && strings.Contains(err.Error(), "unknown command") {
 			t.Log("backup-codes subcommand not implemented")
 			return
@@ -2469,6 +2459,7 @@ func TestCLIMFABackupCodes(t *testing.T) {
 		output, err := cli.run("iam", "mfa", "backup-codes", "generate",
 			"--tenant", tenantID,
 			"--user", userID)
+		skipIfNoMFAService(t, err, output)
 		if err != nil && strings.Contains(err.Error(), "unknown command") {
 			t.Log("backup-codes subcommand not implemented")
 			return
@@ -2481,6 +2472,22 @@ func TestCLIMFABackupCodes(t *testing.T) {
 		require.NoError(t, err, "backup-codes generate should succeed")
 		t.Logf("Generated backup codes: %s", output)
 	})
+}
+
+// skipIfNoMFAService skips the test when the node does not serve the gRPC
+// MFAService: pkg/server registers it only on nodes with an MFA manager, and
+// the integration node has none, so gRPC/unix answer UNIMPLEMENTED. Any other
+// error is left for the caller's assertions.
+func skipIfNoMFAService(t *testing.T, err error, output string) {
+	t.Helper()
+	if err == nil {
+		return
+	}
+	text := output + " " + err.Error()
+	if strings.Contains(strings.ToUpper(text), "UNIMPLEMENTED") &&
+		strings.Contains(text, "unknown service quicbaas.iam.v1.MFAService") {
+		t.Skip("node has no MFA manager: quicbaas.iam.v1.MFAService is not registered (UNIMPLEMENTED)")
+	}
 }
 
 // =============================================================================
@@ -2556,6 +2563,13 @@ func TestCLIE2ETenantUserWorkflow(t *testing.T) {
 	// grouping identity offers; quicbaas keeps no groups of its own.
 	roleID := fmt.Sprintf("e2e-role-%d", time.Now().UnixNano())
 	t.Run("e2e-create-role", func(t *testing.T) {
+		// gRPC refuses the unmapped role verbs, so no role exists to bind;
+		// the policy and access-check steps name the role by ID only.
+		if expectRoleRefusedOnGRPC(t, tenantCLI, "iam", "role", "create", roleID,
+			"--tenant", tenantID,
+			"--name", "E2E Test Role") {
+			return
+		}
 		_, err := tenantCLI.run("iam", "role", "create", roleID,
 			"--tenant", tenantID,
 			"--name", "E2E Test Role")
@@ -2596,8 +2610,9 @@ spec:
 		require.NoError(t, err)
 		tmpFile.Close()
 
-		_, err = tenantCLI.run("iam", "policy", "apply", "-f", tmpFile.Name())
-		require.NoError(t, err, "policy apply should succeed")
+		// Creating a policy takes tenants:create, which only the system tenant
+		// holds, so the tenant admin is refused.
+		expectCrossScopeRefusal(t, tenantCLI, "iam", "policy", "apply", "-f", tmpFile.Name())
 	})
 
 	// Step 6: Test access check

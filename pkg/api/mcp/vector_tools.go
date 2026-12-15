@@ -460,6 +460,10 @@ var (
 					Enum:        []string{"FLAT", "HNSW", "IVF_FLAT", "IVF_PQ"},
 					Description: "Indexing algorithm (default: HNSW)",
 				},
+				"index_config": {
+					Type:        "object",
+					Description: "Index parameters such as HNSW or IVF settings, as an object whose values are strings (e.g., {\"m\": \"16\", \"ef_construction\": \"200\"})",
+				},
 				"index_params": {
 					Type:        "string",
 					Description: "JSON object with index-specific tuning parameters (e.g., {\"M\": 16, \"efConstruction\": 200})",
