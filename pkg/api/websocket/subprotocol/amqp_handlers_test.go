@@ -2214,6 +2214,38 @@ func TestAMQPHandler_QueueDeliversStoredMessagesOnConsume(t *testing.T) {
 	}
 }
 
+// TestAMQPHandler_ConsumeOkBeforeDelivery: a consumer gets no message,
+// not even a stored one, before the reply carrying its Consume-Ok is
+// written.
+func TestAMQPHandler_ConsumeOkBeforeDelivery(t *testing.T) {
+	q := newAMQPQueueTest(t)
+	publisher, _ := q.newState()
+	consumer, deliveries := q.newState()
+	q.declare(publisher, "order")
+	q.publish(publisher, "order", []byte("early"))
+
+	consumeArgs := func(tag string) []byte {
+		args := &bytes.Buffer{}
+		_ = binary.Write(args, binary.BigEndian, uint16(0))
+		writeShortString(args, "order")
+		writeShortString(args, tag)
+		args.WriteByte(0x02) // no-ack
+		writeTable(args, nil)
+		return args.Bytes()
+	}
+	response, err := q.h.handleFrame(context.Background(), q.h.buildMethodFrame(1, ClassBasic, MethodBasicConsume, consumeArgs("c1")), q.session, consumer)
+	if err != nil {
+		t.Fatalf("Basic.Consume: %v", err)
+	}
+	frames := splitAMQPTestFrames(t, q.h, response)
+	if len(frames) != 1 || binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodBasicConsumeOk {
+		t.Fatalf("Basic.Consume reply: got %d frames, want Consume-Ok", len(frames))
+	}
+	if n := len(deliveries); n != 0 {
+		t.Fatalf("%d deliveries handed out before Consume-Ok was written", n)
+	}
+}
+
 // TestAMQPHandler_ExclusiveQueueLockedToOwner declares an exclusive queue
 // on one connection and checks that every queue operation from another
 // connection in the tenant is refused with RESOURCE_LOCKED, while the
