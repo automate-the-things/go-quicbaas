@@ -27,15 +27,14 @@ import (
 )
 
 // TrustedRegistry is a container registry requiring host attestation.
-// It provides TPM-based attestation verification, encrypted image storage,
-// and policy-based access control via QuicBaaS integration.
+// It provides TPM-based attestation verification, image storage in the
+// object store, and policy-based access control via QuicBaaS integration.
 type TrustedRegistry interface {
 	// Push stores a container image in the registry.
 	// If attestation is required, the client must be verified first.
 	Push(ctx context.Context, ref string, image *Image, opts PushOptions) error
 
-	// Pull retrieves a container image from the registry.
-	// If the image is encrypted, it will be decrypted transparently.
+	// Pull retrieves a container image from the registry, as it was pushed.
 	Pull(ctx context.Context, ref string, opts PullOptions) (*Image, error)
 
 	// Delete removes a container image from the registry.
@@ -54,12 +53,6 @@ type TrustedRegistry interface {
 
 // PushOptions configures image push behavior.
 type PushOptions struct {
-	// Encrypt indicates whether to encrypt the image
-	Encrypt bool
-
-	// KeyID is the encryption key ID (required if Encrypt is true)
-	KeyID string
-
 	// AllowOverwrite allows overwriting an existing image
 	AllowOverwrite bool
 
@@ -78,9 +71,6 @@ type PushOptions struct {
 
 // PullOptions configures image pull behavior.
 type PullOptions struct {
-	// DecryptIfEncrypted will attempt to decrypt encrypted images
-	DecryptIfEncrypted bool
-
 	// VerifySignature will verify the image signature if signed
 	VerifySignature bool
 
@@ -111,9 +101,6 @@ type RegistryListOptions struct {
 
 	// Offset is the starting offset for pagination
 	Offset int
-
-	// IncludeEncrypted includes encrypted images
-	IncludeEncrypted bool
 
 	// SortBy specifies the sort field
 	SortBy string
@@ -213,15 +200,6 @@ type Registry struct {
 	// no-oping (the pre-Phase-5 behavior).
 	storage *QuicBaaSStorage
 
-	// encryptor handles per-layer encryption when Push(opts.Encrypt) or
-	// EncryptByDefault asks for it. Set via WithEncryptor, or built from
-	// WithKMS; nil refuses every encrypting push.
-	encryptor *ImageEncryptor
-
-	// kms is the KMS NewRegistry builds the encryptor from when WithEncryptor
-	// is not given (WithKMS); its keys live under config.Encryption.KeyNamespace.
-	kms KMSClient
-
 	// signer signs the manifest when Push(opts.SignImage) is requested.
 	// Set via WithSigner; nil disables signing (Push with SignImage=true
 	// is then refused).
@@ -271,28 +249,6 @@ type RegistryOption func(*Registry)
 func WithStorage(s *QuicBaaSStorage) RegistryOption {
 	return func(r *Registry) {
 		r.storage = s
-	}
-}
-
-// WithEncryptor installs an ImageEncryptor so the Registry can fulfill
-// Push(opts.Encrypt=true). When unset, encrypted pushes return
-// EncryptionNotConfiguredError. The encryptor's underlying KMSClient is
-// usually NewSDKKMSClient over the SDK's KMS and crypto clients, so the
-// per-layer DEKs are wrapped by a platform KMS key.
-func WithEncryptor(e *ImageEncryptor) RegistryOption {
-	return func(r *Registry) {
-		r.encryptor = e
-	}
-}
-
-// WithKMS gives the Registry the platform KMS its image keys live in
-// (usually NewSDKKMSClient). Unless WithEncryptor is also given, NewRegistry
-// builds the encryptor from it under config.Encryption.KeyNamespace, and an
-// encrypting Push obtains its key there, creating it only when the KMS
-// reports it missing. A registry with neither refuses every encrypting push.
-func WithKMS(kms KMSClient) RegistryOption {
-	return func(r *Registry) {
-		r.kms = kms
 	}
 }
 
@@ -346,17 +302,6 @@ func NewRegistry(config RegistryConfig, logger *slog.Logger, opts ...RegistryOpt
 	for _, opt := range opts {
 		opt(r)
 	}
-	if r.encryptor == nil && r.kms != nil {
-		enc, err := NewImageEncryptor(r.kms, WithKeyNamespace(config.Encryption.KeyNamespace))
-		if err != nil {
-			return nil, err
-		}
-		r.encryptor = enc
-	}
-	if config.Encryption.EncryptByDefault && r.encryptor == nil {
-		// Fail closed: every Push is refused, never stored in plaintext.
-		r.logger.Warn("encryption by default is on and no KMS is configured: every push is refused")
-	}
 
 	r.initialized.Store(true)
 
@@ -365,8 +310,6 @@ func NewRegistry(config RegistryConfig, logger *slog.Logger, opts ...RegistryOpt
 		"attestation_required", config.Attestation.RequireAttestation,
 		"storage_addr", config.Storage.Addr,
 		"storage_namespace", config.Storage.Namespace,
-		"encryption_enabled", config.Encryption.EncryptByDefault,
-		"encryption_configured", r.encryptor != nil,
 		"storage_configured", r.storage != nil,
 	)
 
@@ -380,9 +323,8 @@ func NewRegistry(config RegistryConfig, logger *slog.Logger, opts ...RegistryOpt
 //
 // Every layer digest, and the config digest when a config is given,
 // must be the sha256 of the pushed bytes, and the manifest's layer
-// descriptors must name the pushed layers in order. The image is
-// encrypted when opts.Encrypt or the EncryptByDefault setting asks for
-// it; without an encryptor that push is refused, never stored in plain.
+// descriptors must name the pushed layers in order. Layers, config and
+// annotations are stored as pushed: the registry encrypts no layer itself.
 func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts PushOptions) error {
 	if err := r.checkState(); err != nil {
 		return err
@@ -402,10 +344,6 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 	if r.storage == nil {
 		return StorageNotConfiguredError{Op: "Push"}
 	}
-	encrypt := opts.Encrypt || r.config.Encryption.EncryptByDefault
-	if encrypt && r.encryptor == nil {
-		return EncryptionNotConfiguredError{Reference: ref}
-	}
 	if opts.SignImage && r.signer == nil {
 		return SigningNotConfiguredError{Reference: ref}
 	}
@@ -415,6 +353,9 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 		return ImageEmptyError{}
 	}
 	if err := validateImageDigests(ref, image); err != nil {
+		return err
+	}
+	if err := r.checkLayersEncrypted(ref, image.Manifest); err != nil {
 		return err
 	}
 	// Only the registry's signer sets the signature annotations.
@@ -440,7 +381,7 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 		"layers", len(image.Layers),
 	)
 
-	// Refuse an existing reference before encrypting or signing; the check
+	// Refuse an existing reference before signing; the check
 	// is repeated under the reference locks before anything is published.
 	if !opts.AllowOverwrite {
 		exists, err := r.storage.ManifestExists(ctx, pinnedStorageRef(ref))
@@ -452,52 +393,7 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 		}
 	}
 
-	// Encrypted push: route each layer through the encryptor before
-	// persisting. Each envelope is stored under its own digest (see
-	// below); the manifest carries an "encrypted=true" annotation
-	// plus the wrapped DEK + nonce so Pull can reverse the operation.
-	var encLayers []EncryptedLayer
-	var envelopes [][]byte
-	if encrypt {
-		keyID := opts.KeyID
-		if keyID == "" {
-			keyID = "registry-default"
-		}
-		encImage, err := r.encryptor.EncryptImage(ctx, image, keyID)
-		if err != nil {
-			return err
-		}
-		encLayers = encImage.EncryptedLayers
-		if len(encLayers) != len(image.Layers) {
-			return InvalidManifestError{Reference: ref, Reason: "encryptor returned a different number of layers"}
-		}
-		if image.Manifest.Annotations == nil {
-			image.Manifest.Annotations = make(map[string]string)
-		}
-		image.Manifest.Annotations[ManifestAnnotationEncrypted] = "true"
-		image.Manifest.Annotations[ManifestAnnotationKeyID] = encImage.KeyID
-
-		// Each envelope is stored under its own digest, never the
-		// plaintext layer digest: another image may hold the same layer
-		// in the clear or under another key. The layer descriptor
-		// records where its envelope lives, and the signature covers it.
-		envelopes = make([][]byte, len(encLayers))
-		for i := range encLayers {
-			env, err := encodeEncryptedLayer(&encLayers[i])
-			if err != nil {
-				return err
-			}
-			envelopes[i] = env
-			d := &image.Manifest.Layers[i]
-			if d.Annotations == nil {
-				d.Annotations = make(map[string]string)
-			}
-			d.Annotations[LayerAnnotationEncryptedBlob] = sha256Digest(env)
-		}
-	}
-
-	// Sign after the encryption annotations are set, so the signature
-	// covers them, and before anything is stored.
+	// Sign before anything is stored.
 	if opts.SignImage {
 		if err := r.signManifest(ctx, ref, image.Manifest, opts.SigningKeyID); err != nil {
 			return err
@@ -553,19 +449,6 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 
 	for i := range image.Layers {
 		digest, blob := image.Layers[i].Digest, image.Layers[i].Content
-		if encrypt {
-			// The envelope is also the layer's sealed copy, so the
-			// distribution API serves the layer under its plaintext
-			// digest without the plaintext being stored.
-			if err := r.storage.StoreSealedBlob(ctx, digest, int64(len(blob)), envelopes[i]); err != nil {
-				return err
-			}
-			if err := r.storage.LinkBlob(ctx, name, digest); err != nil {
-				return err
-			}
-			digest = image.Manifest.Layers[i].Annotations[LayerAnnotationEncryptedBlob]
-			blob = envelopes[i]
-		}
 		if err := r.storeLinkedBlob(ctx, name, digest, blob); err != nil {
 			return err
 		}
@@ -574,14 +457,14 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 	// Persist the config blob if present so it survives independent of
 	// the manifest. The manifest references it by digest.
 	if len(image.Config) > 0 && image.Manifest.Config.Digest != "" {
-		if err := r.storeBlobAtRest(ctx, name, image.Manifest.Config.Digest, image.Config); err != nil {
+		if err := r.storeLinkedBlob(ctx, name, image.Manifest.Config.Digest, image.Config); err != nil {
 			return err
 		}
 	}
 
 	// Publish the digest record and then the reference, so the
 	// distribution API serves the pushed image by tag and by digest.
-	_, err = r.publishManifestLocked(ctx, name, tagRef, image.Manifest, body)
+	_, err = r.publishManifestLocked(ctx, name, tagRef, sha256Digest(body), image.Manifest, body)
 	return err
 }
 
@@ -604,101 +487,17 @@ func (r *Registry) linkedBlob(ctx context.Context, name, digest string) ([]byte,
 	if !linked {
 		return nil, BlobNotFoundError{Digest: digest}
 	}
-	return r.readBlob(ctx, digest)
+	return r.storage.GetBlob(ctx, digest)
 }
 
-// defaultAtRestKeyID is the key a registry that encrypts at rest seals
-// distribution blobs and manifests under, the key an encrypting Push
-// uses when the caller names none.
-const defaultAtRestKeyID = "registry-default"
-
-// storeBlobAtRest stores a blob and links it to the repository. While
-// EncryptByDefault is on the blob is stored only encrypted (an envelope
-// under its own digest and a sealed record under digest); a registry
-// without a KMS then refuses and stores nothing.
-func (r *Registry) storeBlobAtRest(ctx context.Context, name, digest string, content []byte) error {
-	if !r.config.Encryption.EncryptByDefault {
-		return r.storeLinkedBlob(ctx, name, digest, content)
-	}
-	if r.encryptor == nil {
-		return EncryptionNotConfiguredError{Reference: refJoin(name, digest)}
-	}
-	if err := r.storage.validateDigest(digest); err != nil {
-		return err
-	}
-	if actual := contentDigest(digest, content); actual != digest {
-		return DigestMismatchError{Expected: digest, Actual: actual}
-	}
-	enc, err := r.encryptor.EncryptImage(ctx, &Image{Layers: []Layer{{
-		Digest:  digest,
-		Size:    int64(len(content)),
-		Content: content,
-	}}}, defaultAtRestKeyID)
-	if err != nil {
-		return err
-	}
-	if len(enc.EncryptedLayers) != 1 {
-		return EncryptionFailedError{LayerID: digest}
-	}
-	env, err := encodeEncryptedLayer(&enc.EncryptedLayers[0])
-	if err != nil {
-		return err
-	}
-	if err := r.storage.StoreSealedBlob(ctx, digest, int64(len(content)), env); err != nil {
-		return err
-	}
-	return r.storage.LinkBlob(ctx, name, digest)
-}
-
-// readBlob returns the plaintext of the blob at digest: the stored bytes,
-// or for a blob encrypted at rest its decrypted envelope, which must hash
-// to digest.
-func (r *Registry) readBlob(ctx context.Context, digest string) ([]byte, error) {
-	envDigest, sealed, err := r.storage.SealedBlob(ctx, digest)
-	if err != nil {
-		return nil, err
-	}
-	if !sealed {
-		return r.storage.GetBlob(ctx, digest)
-	}
-	if r.encryptor == nil {
-		return nil, EncryptionNotConfiguredError{Reference: digest}
-	}
-	data, err := r.storage.GetBlob(ctx, envDigest)
-	if err != nil {
-		return nil, err
-	}
-	encLayer, err := decodeEncryptedLayer(data)
-	if err != nil {
-		return nil, err
-	}
-	if encLayer.Digest != digest {
-		return nil, DigestMismatchError{Expected: digest, Actual: encLayer.Digest}
-	}
-	layer, err := r.encryptor.decryptLayer(ctx, encLayer)
-	if err != nil {
-		return nil, err
-	}
-	if got := sha256Digest(layer.Content); got != digest {
-		return nil, DigestMismatchError{Expected: digest, Actual: got}
-	}
-	return layer.Content, nil
-}
-
-// manifestBlobDigests lists the blobs a pull of m reads: its config and,
-// for each layer, the layer blob or, in an encrypted manifest, the
-// envelope its descriptor names.
+// manifestBlobDigests lists the blobs a pull of m reads: its config and
+// each layer.
 func manifestBlobDigests(m *ImageManifest) []string {
 	var out []string
 	if m.Config.Digest != "" {
 		out = append(out, m.Config.Digest)
 	}
-	encrypted := m.Annotations[ManifestAnnotationEncrypted] == "true"
 	for _, d := range m.Layers {
-		if env := d.Annotations[LayerAnnotationEncryptedBlob]; encrypted && env != "" {
-			out = append(out, env)
-			continue
-		}
 		out = append(out, d.Digest)
 	}
 	return out
@@ -802,18 +601,9 @@ func (r *Registry) verifyManifest(ctx context.Context, ref string, m *ImageManif
 	return nil
 }
 
-// Annotation keys recorded on encrypted manifests. Kept namespaced so
-// they round-trip through generic OCI tooling without collision.
+// Annotation keys recorded on signed manifests. Kept namespaced so they
+// round-trip through generic OCI tooling without collision.
 const (
-	// ManifestAnnotationEncrypted is "true" on a manifest whose layers
-	// were encrypted on push.
-	ManifestAnnotationEncrypted = "org.letstrust.registry.encrypted"
-	// ManifestAnnotationKeyID names the key the layers were encrypted with.
-	ManifestAnnotationKeyID = "org.letstrust.registry.key-id"
-	// LayerAnnotationEncryptedBlob, on a layer descriptor of an encrypted
-	// manifest, is the digest the layer's envelope is stored under.
-	LayerAnnotationEncryptedBlob = "org.letstrust.registry.encrypted-blob"
-
 	// ManifestAnnotationSigned is "true" on a manifest the registry signed
 	// on push.
 	ManifestAnnotationSigned = "org.letstrust.registry.signed"
@@ -826,6 +616,11 @@ const (
 	// signature over the manifest's signing payload.
 	ManifestAnnotationSignature = "org.letstrust.registry.signature"
 )
+
+// legacyAnnotationEncrypted is "true" on a manifest an earlier registry
+// pushed encrypted at rest; Pull refuses such an image with
+// SealedImageError.
+const legacyAnnotationEncrypted = "org.letstrust.registry.encrypted"
 
 // signatureAnnotations are the annotations only the registry's signer may
 // set: Push strips them from every incoming manifest, so a caller cannot
@@ -840,9 +635,7 @@ var signatureAnnotations = map[string]struct{}{
 // Pull retrieves a container image from the registry. The manifest is
 // looked up at the supplied reference, then each layer is fetched
 // blob-by-blob using the digest recorded in the manifest. The
-// returned Image always references the on-disk content directly —
-// no decryption is performed today; encrypted images surface
-// EncryptionNotConfiguredError.
+// returned Image carries each blob as it was pushed.
 func (r *Registry) Pull(ctx context.Context, ref string, opts PullOptions) (*Image, error) {
 	if err := r.checkState(); err != nil {
 		return nil, err
@@ -890,6 +683,9 @@ func (r *Registry) Pull(ctx context.Context, ref string, opts PullOptions) (*Ima
 	if manifest == nil {
 		return nil, ImageNotFoundError{Reference: ref}
 	}
+	if manifest.Annotations[legacyAnnotationEncrypted] == "true" {
+		return nil, SealedImageError{Reference: ref}
+	}
 	if opts.VerifySignature {
 		if err := r.verifyManifest(ctx, ref, manifest, opts.SigningKeyID); err != nil {
 			return nil, err
@@ -910,54 +706,18 @@ func (r *Registry) Pull(ctx context.Context, ref string, opts PullOptions) (*Ima
 		img.Config = data
 	}
 
-	encrypted := manifest.Annotations != nil &&
-		manifest.Annotations[ManifestAnnotationEncrypted] == "true"
-	if encrypted && r.encryptor == nil {
-		return nil, EncryptionNotConfiguredError{Reference: ref}
-	}
-
 	img.Layers = make([]Layer, 0, len(manifest.Layers))
 	for _, d := range manifest.Layers {
-		blobDigest := d.Digest
-		if encrypted {
-			// The envelope lives under its own digest; the plaintext
-			// digest slot may hold another image's copy of the layer.
-			blobDigest = d.Annotations[LayerAnnotationEncryptedBlob]
-			if blobDigest == "" {
-				return nil, InvalidManifestError{Reference: ref, Reason: "encrypted layer " + d.Digest + " names no envelope blob"}
-			}
-		}
-		data, err := r.linkedBlob(ctx, name, blobDigest)
+		data, err := r.linkedBlob(ctx, name, d.Digest)
 		if err != nil {
 			return nil, err
 		}
-		if !encrypted {
-			img.Layers = append(img.Layers, Layer{
-				Digest:    d.Digest,
-				MediaType: d.MediaType,
-				Size:      d.Size,
-				Content:   data,
-			})
-			continue
-		}
-		encLayer, err := decodeEncryptedLayer(data)
-		if err != nil {
-			return nil, err
-		}
-		if encLayer.Digest != d.Digest {
-			return nil, DigestMismatchError{Expected: d.Digest, Actual: encLayer.Digest}
-		}
-		layer, err := r.encryptor.decryptLayer(ctx, encLayer)
-		if err != nil {
-			return nil, err
-		}
-		// The envelope's digest is metadata the envelope carries; only a
-		// hash of the plaintext proves the layer is the one the manifest
-		// names.
-		if got := sha256Digest(layer.Content); got != d.Digest {
-			return nil, DigestMismatchError{Expected: d.Digest, Actual: got}
-		}
-		img.Layers = append(img.Layers, *layer)
+		img.Layers = append(img.Layers, Layer{
+			Digest:    d.Digest,
+			MediaType: d.MediaType,
+			Size:      d.Size,
+			Content:   data,
+		})
 	}
 	return img, nil
 }
@@ -1007,9 +767,7 @@ func (r *Registry) Delete(ctx context.Context, ref string) error {
 }
 
 // List returns image manifests matching the given options. The
-// underlying QuicBaaSStorage performs the prefix-scan and pagination;
-// IncludeEncrypted is honored at the storage layer (Phase 5 ignores
-// it since encryption is deferred).
+// underlying QuicBaaSStorage performs the prefix-scan and pagination.
 func (r *Registry) List(ctx context.Context, opts RegistryListOptions) ([]*ImageManifest, error) {
 	if err := r.checkState(); err != nil {
 		return nil, err
@@ -1028,7 +786,8 @@ func (r *Registry) List(ctx context.Context, opts RegistryListOptions) ([]*Image
 	)
 
 	// List reports tagged images: the digest record a push also writes
-	// (<repo>:sha256:<hex>) is the same image and is not listed again.
+	// (<repo>:<algorithm>:<hex>), or the record of a manifest the distribution
+	// API stored by digest, is the same image and is not listed again.
 	// Digest records are dropped before counting, so List keeps reading
 	// storage pages until it has opts.Limit tagged images or storage is
 	// exhausted.
@@ -1050,7 +809,7 @@ func (r *Registry) List(ctx context.Context, opts RegistryListOptions) ([]*Image
 		}
 		for i := range res.Manifests {
 			m := res.Manifests[i]
-			if strings.Contains(m.Reference, ":sha256:") {
+			if _, _, ok := splitDigestKey(m.Reference); ok {
 				continue
 			}
 			out = append(out, &m)

@@ -155,7 +155,7 @@ func newAttestedGates(identity IdentityFunc, auth *ociregistry.RegistryAuthHandl
 		return OCIDistGates{}, err
 	}
 	g := &attestedGate{identity: identity, auth: auth, require: cfg.RequireAttestation, logger: logger}
-	return OCIDistGates{Read: g.wrap, Write: g.wrap}, nil
+	return OCIDistGates{Read: g.gate(false), Write: g.gate(true)}, nil
 }
 
 // attestedGate is the chain both gates run.
@@ -167,8 +167,30 @@ type attestedGate struct {
 	logger *slog.Logger
 }
 
-func (g *attestedGate) wrap(next http.Handler) http.Handler {
+// gate returns the read (write false) or write gate.
+func (g *attestedGate) gate(write bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler { return g.wrap(next, write) }
+}
+
+// requestScope is the repository the matched route names and the action
+// the request takes on it: a read gate pulls, a write gate deletes on
+// DELETE and pushes otherwise.
+func requestScope(r *http.Request, write bool) ociregistry.PolicyScope {
+	action := ociregistry.PolicyActionPull
+	if write {
+		action = ociregistry.PolicyActionPush
+		if r.Method == http.MethodDelete {
+			action = ociregistry.PolicyActionDelete
+		}
+	}
+	return ociregistry.PolicyScope{Repository: mux.Vars(r)["name"], Action: action}
+}
+
+// wrap runs the gate chain before next. The registry policy sees the
+// repository and action of the request (requestScope).
+func (g *attestedGate) wrap(next http.Handler, write bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(ociregistry.WithPolicyScope(r.Context(), requestScope(r, write)))
 		id, ok := g.identity(r)
 		if !ok || id == "" {
 			writeOCIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "a verified workload identity is required")
