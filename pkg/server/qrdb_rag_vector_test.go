@@ -576,6 +576,8 @@ type fakeRAGKV struct {
 	m  map[string][]byte
 	// failDelete makes Delete fail for these keys.
 	failDelete map[string]bool
+	// failPutOnce makes the next Put of each key fail with its error.
+	failPutOnce map[string]error
 	// failGet makes Get return this error for these keys.
 	failGet map[string]error
 	// getHook is called by Get after the value is read, outside the lock,
@@ -626,6 +628,10 @@ func (f *fakeRAGKV) get(key string) ([]byte, error) {
 func (f *fakeRAGKV) Put(_ context.Context, key string, value []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err, ok := f.failPutOnce[key]; ok {
+		delete(f.failPutOnce, key)
+		return err
+	}
 	f.m[key] = append([]byte(nil), value...)
 	return nil
 }
@@ -1041,4 +1047,62 @@ func TestQRDBRAG_DocLockIsPerScope(t *testing.T) {
 	defer cancel()
 	_, err = locks.lock(waitCtx, "docs", "doc-1")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// qrdbRAGTestFailMetaOnce makes the next write of doc-1's published count
+// fail, as if the node stopped after go-qrdb wrote the chunks.
+func qrdbRAGTestFailMetaOnce(kv *fakeRAGKV) {
+	kv.mu.Lock()
+	kv.failPutOnce = map[string]error{qrdbRAGDocMetaKey("docs", "doc-1"): errors.New("fake kv: node stopped")}
+	kv.mu.Unlock()
+}
+
+// A first ingest that stops after go-qrdb wrote its chunks but before the
+// count was published is still deletable, chunk keys and vectors included.
+func TestQRDBRAG_InterruptedFirstIngestIsDeletable(t *testing.T) {
+	svc, vec, kv := qrdbRAGTestStores()
+	qrdbRAGTestFailMetaOnce(kv)
+	_, err := svc.IngestDocument(context.Background(), &qrdbservice.IngestDocumentRequest{
+		DocumentID:  "doc-1",
+		Text:        qrdbRAGTwoParagraphs,
+		Namespace:   "docs",
+		ChunkConfig: &qrdbservice.ChunkConfig{Strategy: "paragraph", ChunkSize: 60, MinSize: 1},
+	})
+	require.Error(t, err)
+	require.NotEmpty(t, qrdbRAGTestKeys(kv, qrdbRAGChunkKey("docs", "doc-1", 0)), "the chunks were written")
+	require.Empty(t, qrdbRAGTestKeys(kv, qrdbRAGDocMetaKey("docs", "doc-1")), "the count was not published")
+
+	resp, err := svc.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+	require.NoError(t, err)
+	assert.Positive(t, resp.ChunksRemoved)
+	assert.Empty(t, qrdbRAGTestKeys(kv, "rag"))
+	assert.Empty(t, qrdbRAGTestVectorIDs(vec))
+
+	_, err = svc.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+	var nf *qrdbservice.RAGDocumentNotFoundError
+	require.ErrorAs(t, err, &nf, "with neither metadata nor marker the document is not found")
+}
+
+// A growing re-ingest that stops before publishing its count leaves ordinals
+// past the old count; a shorter retry removes them all.
+func TestQRDBRAG_InterruptedGrowingReingestRetryShrinks(t *testing.T) {
+	svc, vec, kv := qrdbRAGTestStores()
+	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
+	qrdbRAGTestFailMetaOnce(kv)
+	_, err := svc.IngestDocument(context.Background(), &qrdbservice.IngestDocumentRequest{
+		DocumentID:  "doc-1",
+		Text:        "Grown apples paragraph.\n\nGrown rivers paragraph.\n\nGrown mountains paragraph.",
+		Namespace:   "docs",
+		ChunkConfig: &qrdbservice.ChunkConfig{Strategy: "paragraph", ChunkSize: 60, MinSize: 1},
+	})
+	require.Error(t, err)
+	require.Len(t, qrdbRAGTestKeys(kv, qrdbRAGChunkKey("docs", "doc-1", 2)), 1, "the third ordinal was written")
+
+	ing := qrdbRAGTestIngest(t, svc, "Retried orchards paragraph.")
+	require.Equal(t, 1, ing.ChunkCount)
+	assert.Equal(t, []string{qrdbRAGChunkKey("docs", "doc-1", 0)}, qrdbRAGTestKeys(kv, "rag:docs:doc-1:0"))
+	assert.Len(t, qrdbRAGTestKeys(kv, "rag:docs:doc-1:1"), 0)
+	assert.Len(t, qrdbRAGTestKeys(kv, "rag:docs:doc-1:2"), 0)
+	assert.Empty(t, qrdbRAGTestKeys(kv, qrdbRAGCleanupKey("docs", "doc-1")))
+	assert.Len(t, qrdbRAGTestVectorIDs(vec), 1)
 }
