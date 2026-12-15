@@ -5178,10 +5178,11 @@ integration-test-login: ## Run unified login ceremony integration tests (mTLS + 
 	@echo "$(BLUE)Running unified login ceremony integration tests...$(NC)"
 	@QUICBAAS_TEST_FILTER="./test/integration/login/..." WITH_RAFT=1 WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 $(MAKE) integration-test
 
+# The ssh checkout E2E runs its forge from the stack's test-runner image.
 .PHONY: integration-test-fleet-enrollment
 integration-test-fleet-enrollment: ## Run the fleet enrollment E2E (register -> heartbeat with peer cert + bearer -> listed -> dispatch)
 	@echo "$(BLUE)Running fleet enrollment E2E...$(NC)"
-	@go test -v -count=1 -timeout 5m -tags 'integration $(strip $(INTEGRATION_BUILD_TAGS)) rest' ./test/integration/fleet_enrollment/...
+	@QUICBAAS_TEST_FILTER="./test/integration/fleet_enrollment/..." $(MAKE) integration-test
 	@echo "$(GREEN)Fleet enrollment E2E passed$(NC)"
 
 .PHONY: integration-test-init
