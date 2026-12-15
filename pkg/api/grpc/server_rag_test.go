@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag/ragservice"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -209,6 +210,27 @@ func TestRAGServer_BackendErrorIsNotReturned(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	assert.Contains(t, status.Convert(err).Message(), "query")
+}
+
+
+// TestRAGServer_ClassifiedServerFailureIsSanitized: a classified storage
+// failure (data loss, resource exhaustion, storage) keeps its status code
+// but not its backend message, per errors.DescribesRequest.
+func TestRAGServer_ClassifiedServerFailureIsSanitized(t *testing.T) {
+	for _, code := range []qberrors.ErrorCode{qberrors.ErrDataLoss, qberrors.ErrResourceExhausted, qberrors.ErrStorage} {
+		var search service.SearchSimilarRequest
+		b := ragWorking(&search)
+		backendErr := &qberrors.QBError{Code: code, Op: "vector.search", Err: stderrors.New("segment " + ragLeakMarker)}
+		b.vector.(*mocks.MockVectorService).SearchSimilarFunc = func(context.Context, *service.SearchSimilarRequest) (*service.SearchSimilarResponse, error) {
+			return nil, backendErr
+		}
+		_, err := newTestRAGServer(t, b).Query(context.Background(), &pb.RAGQueryRequest{Query: "q", Namespace: "n"})
+		require.Error(t, err, code.String())
+		want := status.Code(ToGRPCError(backendErr))
+		assert.Equal(t, want, status.Code(err), "%s: the status code is kept", code)
+		assert.NotContains(t, status.Convert(err).Message(), ragLeakMarker, code.String())
+		assert.Equal(t, "rag query failed", status.Convert(err).Message(), code.String())
+	}
 }
 
 func TestRAGEnumNames(t *testing.T) {
