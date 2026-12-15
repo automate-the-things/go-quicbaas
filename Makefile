@@ -1853,22 +1853,14 @@ test-fips-shard: ## Run shard SHARD of SHARDS of the full unit suite under GODEB
 	$(FIPS_ONLY_ENV) $(GOTEST) -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
 
 # FIPS_EXCLUDE is what test-fips-gate leaves out of FIPS_PKGS: the packages
-# that refuse under fips140=only today. One `FIPS_EXCLUDE +=` line per package,
-# with its remediation issue in the comment. The list may only shrink: an entry
-# is removed when its fix lands. test-fips-gate fails on an entry that names no
-# package, and test/buildgates checks every entry.
+# that refuse under fips140=only. It is empty: every package passes under
+# fips140=only (the 11 that #3229 excluded pass on today's tree, #1660). One
+# `FIPS_EXCLUDE +=` line per package, with its remediation issue in the
+# comment. The list may only shrink: an entry is removed when its fix lands,
+# and adding one means a change made a compliant package refuse, so fix the
+# change instead. test-fips-gate fails on an entry that names no package, and
+# test/buildgates checks every entry.
 FIPS_EXCLUDE :=
-FIPS_EXCLUDE += ./pkg/api/grpc            # test CSRs use RSA keys under 2048 bits (#2846)
-FIPS_EXCLUDE += ./pkg/backup              # AES-GCM with caller-chosen nonces (#2846)
-FIPS_EXCLUDE += ./pkg/catalog             # AES-GCM with caller-chosen nonces (#2846)
-FIPS_EXCLUDE += ./pkg/iam                 # TOTP HMAC-SHA1 (#1660)
-FIPS_EXCLUDE += ./pkg/sdlc                # ed25519 test keys from a non-crypto/rand reader (#1660)
-FIPS_EXCLUDE += ./pkg/secrets             # AES-GCM with caller-chosen nonces, ChaCha20-Poly1305 (#2846)
-FIPS_EXCLUDE += ./pkg/security            # go-xkms symmetric AEAD with a caller-supplied nonce (#2846)
-FIPS_EXCLUDE += ./pkg/server              # AES-GCM with caller-chosen nonces; test RSA keys under 2048 bits (#2846)
-FIPS_EXCLUDE += ./pkg/service             # go-xkms symmetric AEAD; test RSA keys under 2048 bits (#2846)
-FIPS_EXCLUDE += ./pkg/signalbridge        # X25519 and SHA-1 (Signal primitives) (#1660)
-FIPS_EXCLUDE += ./pkg/xkms                # X25519 ECDH-ES (#1660)
 
 .PHONY: test-fips-gate
 test-fips-gate: ## Run the scoped FIPS gate: FIPS_PKGS minus FIPS_EXCLUDE under GODEBUG=fips140=only
