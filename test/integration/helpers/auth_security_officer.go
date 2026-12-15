@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -97,10 +98,22 @@ func ReleaseSecurityOfficer() error {
 	return securityOfficerAuth.releaseEach(ctx, "delete user", securityOfficerLive.deleteEnrolled)
 }
 
+// ExitCodeAfterSecurityOfficerRelease returns the exit code of a suite whose
+// tests ended with code and whose ReleaseSecurityOfficer returned
+// releaseErr. A failed release leaves a system-tenant user bound to the
+// Security Officer role on the shared cluster, so it fails a suite whose
+// tests passed (#3453); a failing suite keeps its own code.
+func ExitCodeAfterSecurityOfficerRelease(code int, releaseErr error) int {
+	if releaseErr != nil && code == 0 {
+		return 1
+	}
+	return code
+}
+
 // enroll has the system admin enrol a PIV user in the system tenant and bind
 // it to go-qrdb's built-in SO role. The system admin holds only the Admin
 // role, which does not hold the shared-state permission. A failure after the
-// user is created deletes the user again.
+// user is created, its activation included, deletes the user again.
 func (st securityOfficerSteps) enroll(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
 	tenantID := qrdbsdk.SystemTenantID
 
@@ -109,17 +122,28 @@ func (st securityOfficerSteps) enroll(ctx context.Context, baseURL string) (*enr
 		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: "system admin login", TenantID: tenantID, Cause: err}
 	}
 
+	// rollBack deletes the created user after err and joins a failed
+	// deletion to it.
+	rollBack := func(userID string, err error) error {
+		if derr := deleteSystemUser(ctx, baseURL, systemBearer, userID); derr != nil {
+			return errors.Join(err, &PrincipalAuthError{Principal: securityOfficerName, Step: "roll back user " + userID, TenantID: tenantID, Cause: derr})
+		}
+		return err
+	}
+
 	userID, certPEM, keyPEM, err := st.enrollUser(ctx, baseURL, tenantID, securityOfficerPrincipal, systemBearer)
 	if err != nil {
-		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
+		// A user created and then not activated is deleted too: left in
+		// place it holds the fixture's name, and no release records it.
+		cause := err
+		if userID != "" {
+			cause = rollBack(userID, err)
+		}
+		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: "enroll PIV user", TenantID: tenantID, Cause: cause}
 	}
 
 	if step, err := bindSecurityOfficerRole(ctx, baseURL, systemBearer, userID); err != nil {
-		cause := err
-		if derr := deleteSystemUser(ctx, baseURL, systemBearer, userID); derr != nil {
-			cause = errors.Join(err, &PrincipalAuthError{Principal: securityOfficerName, Step: "roll back user " + userID, TenantID: tenantID, Cause: derr})
-		}
-		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: step, TenantID: tenantID, Cause: cause}
+		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: step, TenantID: tenantID, Cause: rollBack(userID, err)}
 	}
 
 	return &enrolledPrincipal{tenantID: tenantID, userID: userID, certPEM: certPEM, keyPEM: keyPEM}, nil
@@ -167,29 +191,40 @@ func (e *SystemRoleNotFoundError) Error() string {
 	return "the system tenant has no role named " + e.Name
 }
 
+// systemRolesPageSize is the page size systemRoleIDByName lists the system
+// tenant's roles in.
+var systemRolesPageSize = 1000
+
 // systemRoleIDByName returns the stored ID of the system tenant's role called
-// name.
+// name, reading every page of the tenant's roles until it is found.
 func systemRoleIDByName(ctx context.Context, baseURL, bearer, name string) (string, error) {
-	rolesURL := baseURL + "/api/v1/tenants/" + url.PathEscape(qrdbsdk.SystemTenantID) + "/roles?limit=1000"
-	body, err := getJSON(ctx, rolesURL, bearer)
-	if err != nil {
-		return "", err
-	}
-	var list struct {
-		Roles []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"roles"`
-	}
-	if err := json.Unmarshal(body, &list); err != nil {
-		return "", &AuthError{Op: "decode roles", URL: rolesURL, Cause: err}
-	}
-	for _, role := range list.Roles {
-		if role.Name == name && role.ID != "" {
-			return role.ID, nil
+	for offset := 0; ; {
+		rolesURL := baseURL + "/api/v1/tenants/" + url.PathEscape(qrdbsdk.SystemTenantID) + "/roles?limit=" +
+			strconv.Itoa(systemRolesPageSize) + "&offset=" + strconv.Itoa(offset)
+		body, err := getJSON(ctx, rolesURL, bearer)
+		if err != nil {
+			return "", err
 		}
+		var list struct {
+			Roles []struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"roles"`
+		}
+		if err := json.Unmarshal(body, &list); err != nil {
+			return "", &AuthError{Op: "decode roles", URL: rolesURL, Cause: err}
+		}
+		for _, role := range list.Roles {
+			if role.Name == name && role.ID != "" {
+				return role.ID, nil
+			}
+		}
+		// A short page is the last one.
+		if len(list.Roles) < systemRolesPageSize {
+			return "", &SystemRoleNotFoundError{Name: name}
+		}
+		offset += len(list.Roles)
 	}
-	return "", &SystemRoleNotFoundError{Name: name}
 }
 
 // deleteSystemUser deletes userID from the system tenant. A user that no

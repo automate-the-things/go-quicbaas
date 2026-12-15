@@ -33,8 +33,11 @@ func TestMain(m *testing.M) {
 	if err := helpers.ReleaseDataPlaneTenants(); err != nil {
 		fmt.Fprintf(os.Stderr, "release data-plane tenants: %v\n", err)
 	}
-	if err := helpers.ReleaseSecurityOfficer(); err != nil {
-		fmt.Fprintf(os.Stderr, "release security officer: %v\n", err)
+	// A Security Officer left behind is a privileged account on the shared
+	// cluster: its failed release fails the suite.
+	soErr := helpers.ReleaseSecurityOfficer()
+	if soErr != nil {
+		fmt.Fprintf(os.Stderr, "release security officer: %v\n", soErr)
 	}
-	os.Exit(code)
+	os.Exit(helpers.ExitCodeAfterSecurityOfficerRelease(code, soErr))
 }

@@ -180,7 +180,9 @@ func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, principal, admi
 	}
 
 	if err := ActivateInvitePIV(ctx, baseURL, tenantID, inviteToken, certPEM); err != nil {
-		return "", nil, nil, &TenantProvisionError{Step: "activate user " + userID, TenantID: tenantID, Cause: err}
+		// The user exists: its ID goes back with the error so the caller can
+		// delete it, or the next enrollment under this name collides with it.
+		return userID, nil, nil, &TenantProvisionError{Step: "activate user " + userID, TenantID: tenantID, Cause: err}
 	}
 	return userID, certPEM, keyPEM, nil
 }
