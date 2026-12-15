@@ -162,7 +162,7 @@ func TestAssignmentForCaller_EmptyThenForeignTenantIDRefused(t *testing.T) {
 	assert.Empty(t, stored, "a refused create must store nothing")
 
 	created, err := m.CreateAssignmentForCaller(ctx, CreateAdminAssignmentOptions{
-		UserID: 50003, AdminRole: AdminRoleUserAdmin, TenantIDs: []string{"tenant-1"}, GrantedBy: "t1",
+		UserID: 50001, AdminRole: AdminRoleUserAdmin, TenantIDs: []string{"tenant-1"}, GrantedBy: "t1",
 	})
 	require.NoError(t, err)
 
@@ -286,4 +286,48 @@ func TestAuthorizeAdminAssignmentRole(t *testing.T) {
 	requireForbidden(t, AuthorizeAdminAssignmentRole(tenantCtx("tenant-1"), "op", AdminRoleSuperAdmin))
 	assert.NoError(t, AuthorizeAdminAssignmentRole(tenantCtx("tenant-1"), "op", AdminRoleTenantAdmin))
 	assert.NoError(t, AuthorizeAdminAssignmentRole(tenantctx.WithSystem(context.Background()), "op", AdminRoleSuperAdmin))
+}
+
+// (i) A tenant caller grants only to a user of its own tenant: a user the
+// identity store does not hold in the caller's tenant answers not-found,
+// and a manager with no resolver refuses the grant. Nothing is stored. The
+// system grants to any user.
+func TestAssignmentForCaller_UserOfCallerTenantOnly(t *testing.T) {
+	m := newTenantScopeTestManager(t)
+	ctx := tenantCtx("tenant-1")
+	sys := tenantctx.WithSystem(context.Background())
+
+	// 50002 is a user of the system tenant, not of tenant-1.
+	_, err := m.CreateAssignmentForCaller(ctx, CreateAdminAssignmentOptions{
+		UserID: 50002, AdminRole: AdminRoleUserAdmin, TenantIDs: []string{"tenant-1"}, GrantedBy: "t1",
+	})
+	require.Error(t, err)
+	assert.Equal(t, dberrors.ErrNotFound, dberrors.Code(err), "want ErrNotFound, got %v", err)
+	stored, err := m.ListAssignments(sys, ListAdminAssignmentsOptions{UserID: 50002})
+	require.NoError(t, err)
+	assert.Empty(t, stored, "a refused create must store nothing")
+
+	created, err := m.CreateAssignmentForCaller(ctx, CreateAdminAssignmentOptions{
+		UserID: 50001, AdminRole: AdminRoleUserAdmin, TenantIDs: []string{"tenant-1"}, GrantedBy: "t1",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(50001), created.UserID)
+
+	_, err = m.CreateAssignmentForCaller(sys, CreateAdminAssignmentOptions{
+		UserID: 50002, AdminRole: AdminRoleUserAdmin, TenantIDs: []string{"tenant-1"}, GrantedBy: "sys",
+	})
+	require.NoError(t, err)
+
+	unresolved, err := NewAdminManager(AdminManagerOptions{
+		AdminStorage:         NewMemoryAdminStorage(),
+		ImpersonationStorage: NewMemoryImpersonationStorage(),
+	})
+	require.NoError(t, err)
+	_, err = unresolved.CreateAssignmentForCaller(ctx, CreateAdminAssignmentOptions{
+		UserID: 50001, AdminRole: AdminRoleUserAdmin, TenantIDs: []string{"tenant-1"}, GrantedBy: "t1",
+	})
+	require.Error(t, err)
+	stored, err = unresolved.ListAssignments(sys, ListAdminAssignmentsOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, stored, "a grant with no resolver must store nothing")
 }

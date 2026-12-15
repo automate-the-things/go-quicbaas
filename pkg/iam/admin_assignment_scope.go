@@ -15,7 +15,9 @@ package iam
 
 import (
 	"context"
+	"strconv"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -35,7 +37,9 @@ const assignmentScopeOp = "iam.admin.assignment"
 //   - creates, or retargets to, only TenantIDs wholly in T; an empty list
 //     means the system tenant and is refused too;
 //   - never grants super_admin, on create or update (ErrForbidden): that
-//     role is the system's to grant (AuthorizeAdminAssignmentRole).
+//     role is the system's to grant (AuthorizeAdminAssignmentRole);
+//   - grants only to a user of T (checkAssignmentUserInTenant): another
+//     tenant's user answers not-found.
 // An assignment outside the caller's reach is reported as
 // ErrAdminAssignmentNotFound, so its existence is not disclosed. Internal
 // callers (boot, operator SSO) keep using the unscoped methods.
@@ -79,6 +83,27 @@ func assignmentCrossTenant(op, caller, target string) error {
 	}
 }
 
+// checkAssignmentUserInTenant refuses a tenant caller's grant to a user who
+// is not a user of the caller's tenant, resolved through the identity store
+// (the TargetResolver StartImpersonation uses). With no resolver wired the
+// grant is refused: an unverified user is never granted. A user ID of 0 is
+// left to CreateAssignment, which refuses it as a missing field.
+func (m *AdminManager) checkAssignmentUserInTenant(ctx context.Context, tenant string, userID uint64) error {
+	if userID == 0 {
+		return nil
+	}
+	if m.targetResolver == nil {
+		return api.NewServiceNotConfiguredError("admin assignment user resolver")
+	}
+	if _, err := m.targetResolver.GetUser(ctx, tenant, userID); err != nil {
+		if dberrors.IsNotFound(err) {
+			return api.NewUserNotFoundError(assignmentScopeOp, strconv.FormatUint(userID, 10))
+		}
+		return api.NewOperationFailedError("resolve admin assignment user "+strconv.FormatUint(userID, 10)+" in tenant "+tenant, err)
+	}
+	return nil
+}
+
 // CreateAssignmentForCaller creates an assignment on behalf of the caller
 // bound to ctx. A non-system caller may only create an assignment whose
 // TenantIDs are non-empty and all name the caller's tenant; anything else
@@ -94,6 +119,9 @@ func (m *AdminManager) CreateAssignmentForCaller(ctx context.Context, opts Creat
 			return nil, err
 		}
 		if err := AuthorizeAdminAssignmentRole(ctx, assignmentScopeOp, opts.AdminRole); err != nil {
+			return nil, err
+		}
+		if err := m.checkAssignmentUserInTenant(ctx, tenant, opts.UserID); err != nil {
 			return nil, err
 		}
 	}
