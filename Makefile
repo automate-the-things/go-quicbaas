@@ -505,19 +505,37 @@ SHARDS ?= 1
 check_shard = case "$(1):$(2)" in *[!0-9:]* | :* | *:) echo "$(RED)$@: SHARD and SHARDS must be numbers, got SHARD=$(1) SHARDS=$(2)$(NC)"; exit 1 ;; esac; \
 	if [ "$(1)" -ge "$(2)" ]; then echo "$(RED)$@: SHARD=$(1) must be below SHARDS=$(2)$(NC)"; exit 1; fi
 
+# RACE_SHARD_TIMES lists the measured -race test time of each COVER_PKGS
+# package, one `<seconds> <import path>` line each (`#` lines are comments).
+# shard_packages deals the race shards by it (#3483).
+RACE_SHARD_TIMES ?= test/race-shard-times.txt
+
 # shard_packages is a recipe fragment for $(call shard_packages,LIST ARGS), run
 # after go_packages with the same go list flags (build tags): it narrows the
-# shell variable pkgs to shard SHARD of SHARDS. A package weighs the bytes of
-# its _test.go files. Heaviest first (ties by import path), each package goes
-# to the lightest shard so far (ties to the lowest index). The deal depends
-# only on the tree, so every shard computes the same split: the shards are
-# disjoint and together hold every package, untested ones included.
+# shell variable pkgs to shard SHARD of SHARDS. A package weighs its measured
+# -race test time from RACE_SHARD_TIMES; a package the file does not list
+# weighs the bytes of its _test.go files times the listed packages' seconds
+# per test byte, so a new package still lands somewhere sensible until the
+# file is measured again. An unreadable file or a malformed line fails the
+# target. Heaviest first (ties by import path), each package goes to the
+# lightest shard so far (ties to the lowest index). The deal depends only on
+# the tree, so every shard computes the same split: the shards are disjoint
+# and together hold every package, untested ones included.
 # A non-empty second argument (a package selection) lets a shard hold no package.
 shard_none_fails = if [ -z "$$pkgs" ]; then echo "$(RED)$@: shard $(SHARD) of $(SHARDS) holds no package$(NC)"; exit 1; fi
 shard_packages = $(call check_shard,$(SHARD),$(SHARDS)); \
 	dirs=$$(go list $(1) -f '{{.ImportPath}} {{.Dir}}' $$pkgs) || { echo "$(RED)$@: go list failed, so there is nothing to shard$(NC)"; exit 1; }; \
-	pkgs=$$(printf '%s\n' "$$dirs" | \
+	weights=$$(printf '%s\n' "$$dirs" | \
 		while read -r p d; do printf '%s %s\n' "$$(cat "$$d"/*_test.go 2>/dev/null | wc -c)" "$$p"; done | \
+		awk -v f='$(RACE_SHARD_TIMES)' ' \
+			BEGIN { while ((r = (getline l < f)) > 0) { n++; if (l ~ /^[ \t]*(\#|$$)/) continue; k = split(l, a, " "); \
+				if (k != 2 || a[1] !~ /^[0-9]+(\.[0-9]+)?$$/) { printf "%s:%d: want <seconds> <import path>\n", f, n > "/dev/stderr"; bad = 1; exit 1 }; t[a[2]] = a[1] }; \
+				if (r < 0) { printf "%s: cannot read it\n", f > "/dev/stderr"; bad = 1; exit 1 } } \
+			{ b[NR] = $$1; p[NR] = $$2; if ($$2 in t) { kt += t[$$2]; kb += $$1 } } \
+			END { if (bad) exit 1; r = kb > 0 ? kt / kb : 0.001; \
+				for (i = 1; i <= NR; i++) printf "%d %s\n", ((p[i] in t) ? t[p[i]] : b[i] * r) * 1000 + 0.5, p[i] }') || \
+		{ echo "$(RED)$@: cannot weigh the packages by $(RACE_SHARD_TIMES)$(NC)"; exit 1; }; \
+	pkgs=$$(printf '%s\n' "$$weights" | \
 		LC_ALL=C sort -k1,1nr -k2,2 | \
 		awk -v s=$(SHARD) -v n=$(SHARDS) 'BEGIN { for (i = 0; i < n; i++) w[i] = 0 } { b = 0; for (i = 1; i < n; i++) if (w[i] < w[b]) b = i; w[b] += $$1; if (b == s) print $$2 }'); \
 	$(if $(strip $(2)),:,$(shard_none_fails))
@@ -3753,12 +3771,14 @@ cover_shard_pkgs = $(call go_packages,-tags '$(TEST_TAGS)' $(COVER_PKGS),/proto$
 	if [ -n "$$pkgs" ]; then $(call shard_packages,-tags '$(TEST_TAGS)',$(GO_TEST_PKGS)); fi
 
 .PHONY: coverage-shard
+# -count=1: CI restores a warm Go build cache (#3483), which speeds the build
+# but must never replay a cached test result in place of a -race run.
 coverage-shard: ## Run shard SHARD of SHARDS of the -race unit run, writing coverage/coverage-shard-SHARD-of-SHARDS.out
 	@mkdir -p $(COVERAGE_DIR)
 	@$(cover_shard_pkgs); \
 	if [ -z "$$pkgs" ]; then $(call no_selected_pkgs,GO_TEST_PKGS); printf 'mode: atomic\n' >$(call coverage_shard_profile,$(SHARD)); exit 0; fi; \
 	printf "$(BLUE)Coverage shard $(SHARD) of $(SHARDS): %s packages$(NC)\n" "$$(printf '%s\n' "$$pkgs" | wc -l)"; \
-	GOTOOLCHAIN=go$(GO_VERSION) CGO_ENABLED=1 $(TEST_CPU_ENV) $(GOTEST) -race $(TEST_CPU_FLAGS) -timeout=$(RACE_TIMEOUT) -tags '$(TEST_TAGS)' -coverprofile=$(call coverage_shard_profile,$(SHARD)) $$pkgs
+	GOTOOLCHAIN=go$(GO_VERSION) CGO_ENABLED=1 $(TEST_CPU_ENV) $(GOTEST) -race -count=1 $(TEST_CPU_FLAGS) -timeout=$(RACE_TIMEOUT) -tags '$(TEST_TAGS)' -coverprofile=$(call coverage_shard_profile,$(SHARD)) $$pkgs
 
 # The shards hold disjoint packages, so their profiles join by concatenation:
 # one mode line, then every shard's blocks. Every one of the SHARDS profiles
@@ -6116,6 +6136,13 @@ SOURCE_DIRTY = $(shell if [ -n "$$(git status --porcelain)" ]; then \
 # CI names the integration image per run (ci-template IT_IMAGE), so its
 # trivy and teardown steps find the image this built.
 INTEGRATION_IMAGE = $(or $(IT_IMAGE),$(DEVCONTAINER_REPO):integration-$(shell git rev-parse HEAD)$(SOURCE_DIRTY))
+# The Go build cache the integration node and test-runner image builds start
+# from, passed to both Dockerfiles as the `gocache` build context (#3481). The
+# default is an empty seed directory; CI passes the hosted Go cache it
+# restored. Only compile results come from it: the binaries are built from
+# the build's own sources.
+IT_GOCACHE_DIR ?= $(CURDIR)/build/docker/gocache-seed
+export IT_GOCACHE_DIR
 DEVCONTAINER_COMPOSE = TOOLCHAIN_IMAGE='$(TOOLCHAIN_IMAGE)' \
 	INTEGRATION_IMAGE='$(INTEGRATION_IMAGE)' QUICBAAS_INTEGRATION_IMAGE='$(INTEGRATION_IMAGE)' \
 	INTEGRATION_BUILD_TAGS='$(strip $(INTEGRATION_BUILD_TAGS))' \
@@ -6130,7 +6157,8 @@ DEVCONTAINER_COMPOSE = TOOLCHAIN_IMAGE='$(TOOLCHAIN_IMAGE)' \
 DEVCONTAINER_DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build -f $(DEVCONTAINER_DIR)/Dockerfile \
 	--build-arg GO_VERSION='$(GO_VERSION)' --build-arg GO_IMAGE_DIGEST='$(GO_IMAGE_DIGEST)' \
 	--secret id=gomodauth,src='$(GOMODAUTH_ENV)' \
-	--secret id=goproxy,src="$$devcontainer_goproxy"
+	--secret id=goproxy,src="$$devcontainer_goproxy" \
+	--build-context gocache='$(IT_GOCACHE_DIR)'
 # Builds the named compose services with the module credentials staged for the
 # build only, unless CI handed them over in MODULE_ENV_FILE, and the module
 # cache's address (DEVCACHE_GOPROXY, empty when unset) in a private temporary
@@ -6200,6 +6228,22 @@ docker-build-toolchain: docker-build-toolchain-image ## Build the toolchain devc
 .PHONY: docker-build-integration-image
 docker-build-integration-image: ## Build the integration devcontainer image, the integration stack's node image
 	@$(DEVCONTAINER_BUILD) integration
+
+# CI saves the Go build cache the integration node image's build left as the
+# next runs' IT_GOCACHE_DIR (#3481): this exports the Dockerfile's
+# integration-gocache stage to IT_GOCACHE_OUT. With the args and the gocache
+# context of the docker-build-integration-image before it, the build stage is
+# a layer cache hit and only the export runs.
+.PHONY: it-image-gocache
+it-image-gocache: ## Export the integration node image build's Go build cache to IT_GOCACHE_OUT
+	@test -n '$(strip $(IT_GOCACHE_OUT))' || { echo "$(RED)Error: set IT_GOCACHE_OUT, the directory the Go build cache is exported to$(NC)" >&2; exit 2; }
+	@devcontainer_goproxy=$$(mktemp) || exit 1; \
+	trap 'rm -f -- "$$devcontainer_goproxy"; $(GOMODAUTH_CLEAR)' EXIT; \
+	printf '%s' "$${DEVCACHE_GOPROXY:-}" > "$$devcontainer_goproxy"; \
+	$(if $(strip $(MODULE_ENV_FILE)),,$(MAKE) --no-print-directory stage-gomodauth;) \
+	$(DEVCONTAINER_DOCKER_BUILD) --target integration-gocache \
+		--build-arg BUILD_TAGS='$(strip $(INTEGRATION_BUILD_TAGS))' --build-arg COVER="$${COVER:-}" \
+		--output type=local,dest='$(IT_GOCACHE_OUT)' .
 
 integration-test integration-bench cluster-down-integration integration-images: export QUICBAAS_INTEGRATION_IMAGE = $(INTEGRATION_IMAGE)
 integration-test integration-bench cluster-down-integration integration-images: export IT_TEST_IMAGE := $(IT_TEST_IMAGE)
