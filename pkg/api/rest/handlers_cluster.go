@@ -85,14 +85,23 @@ func (s *Server) HandleReplaceNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The service replaces the node on the platform shard, as the gRPC
-	// ReplaceNode handler does.
+	if req.ReplacementIdentity != "" && !validMemberIdentity(req.ReplacementIdentity) {
+		RespondError(w, r, http.StatusBadRequest, &ValidationError{
+			Field:   "replacement_identity",
+			Message: "replacement_identity must be spki:<sha256-hex>",
+		})
+		return
+	}
+
+	// The service replaces the node on the platform shard only, as the gRPC
+	// ReplaceNode handler does; the replacement's member identity goes with it.
 	shardID := shards.PlatformShardID
 	serviceResp, err := s.service.ReplaceNode(ctx, &service.ReplaceNodeRequest{
 		ShardID:    shardID,
 		OldNodeID:  failedNodeID,
 		NewNodeID:  req.ReplacementNodeID,
 		NewAddress: req.ReplacementAddress,
+		Identity:   req.ReplacementIdentity,
 	})
 	if err != nil {
 		s.handleServiceError(w, r, err)
@@ -105,6 +114,21 @@ func (s *Server) HandleReplaceNode(w http.ResponseWriter, r *http.Request) {
 		AffectedShards: []uint64{shardID},
 		Timestamp:      time.Now(),
 	})
+}
+
+// validMemberIdentity reports whether id is a Raft member identity of the
+// form spki:<sha256-hex>: the prefix and 64 lowercase hex digits.
+func validMemberIdentity(id string) bool {
+	const prefix = "spki:"
+	if len(id) != len(prefix)+64 || id[:len(prefix)] != prefix {
+		return false
+	}
+	for _, c := range id[len(prefix):] {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // =============================================================================

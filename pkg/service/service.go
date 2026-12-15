@@ -1446,6 +1446,10 @@ type (
 		OldNodeID  uint64
 		NewNodeID  uint64
 		NewAddress string
+		// Identity is the replacement replica's Raft member identity
+		// (spki:<sha256-hex>); empty when the cluster has already committed
+		// one for the replica or its host.
+		Identity string
 	}
 	ReplaceNodeResponse struct {
 		JobID  string
