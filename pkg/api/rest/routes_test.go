@@ -179,9 +179,11 @@ import (
 // under users:read, roles:assign and roles:unassign.
 // PLUS 2 for signed policy documents put and get
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
+// PLUS 1 for the placement actuation list
+// (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
 // MINUS 11 for the removed cluster status, shards, leader, nodes and
 // rebalance routes; go-qrdb's cluster services replace them.
-const baseRouteTableSize = 693
+const baseRouteTableSize = 694
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
