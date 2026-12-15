@@ -63,14 +63,10 @@ RUN apk add --no-cache \
     docker-cli \
     docker-cli-compose
 
-# golangci-lint at the pin in pkg/version/toolchain.mk.
-COPY pkg/version/toolchain.mk /tmp/toolchain.mk
-RUN set -eu; \
-    golangci_version=$(sed -n 's/^GOLANGCI_VERSION := //p' /tmp/toolchain.mk); \
-    test -n "$golangci_version" || { echo "GOLANGCI_VERSION missing from toolchain.mk" >&2; exit 1; }; \
-    go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${golangci_version}"; \
-    go install gotest.tools/gotestsum@v1.13.0; \
-    rm -f /tmp/toolchain.mk
+# gotestsum for the test runs. golangci-lint is not installed here: no
+# integration test or script runs it, and compiling it from source took over
+# two minutes of every CI run's image build (the toolchain image carries it).
+RUN go install gotest.tools/gotestsum@v1.13.0
 
 WORKDIR /workspace/go-quicbaas
 

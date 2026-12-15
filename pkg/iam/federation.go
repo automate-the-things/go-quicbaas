@@ -875,6 +875,13 @@ func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToke
 	return result, nil
 }
 
+// FederationCodeLinker links an account from an OAuth authorization code: it
+// exchanges the code at the provider's token endpoint and links the identity
+// the issued access token names. DefaultFederationManager implements it.
+type FederationCodeLinker interface {
+	LinkAccountWithCode(ctx context.Context, userID uint64, tenantID, providerID, authCode string) error
+}
+
 // LinkAccount links an existing user account to an external provider. Its
 // lookups and writes run in tenantID, whatever tenant the context binds.
 func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint64, tenantID, providerID, externalToken string) error {
@@ -882,6 +889,37 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
 			"user ID, tenant ID, provider ID, and external token are required", nil)
 	}
+	return m.linkAccount(ctx, userID, tenantID, providerID, func(context.Context, *ExternalProvider) (*oauth2.Token, error) {
+		return &oauth2.Token{AccessToken: externalToken}, nil
+	})
+}
+
+// LinkAccountWithCode links an existing user account to an external provider
+// from the authorization code of the provider's OAuth callback. The code is
+// exchanged for an access token only once the provider allows linking, and the
+// claims come from that token, never from the code itself.
+func (m *DefaultFederationManager) LinkAccountWithCode(ctx context.Context, userID uint64, tenantID, providerID, authCode string) error {
+	if userID == 0 || tenantID == "" || providerID == "" || authCode == "" {
+		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
+			"user ID, tenant ID, provider ID, and auth code are required", nil)
+	}
+	return m.linkAccount(ctx, userID, tenantID, providerID, func(ctx context.Context, provider *ExternalProvider) (*oauth2.Token, error) {
+		oauthConfig, err := m.getOAuthConfig(ctx, provider)
+		if err != nil {
+			return nil, err
+		}
+		token, err := oauthConfig.Exchange(context.WithValue(ctx, oauth2.HTTPClient, m.httpClient), authCode)
+		if err != nil {
+			return nil, NewIAMError(ErrOIDCTokenExchangeFailed, "iam.federation.link",
+				"token exchange failed", err)
+		}
+		return token, nil
+	})
+}
+
+// linkAccount runs the account link with the access token that token answers
+// for the resolved provider.
+func (m *DefaultFederationManager) linkAccount(ctx context.Context, userID uint64, tenantID, providerID string, token func(context.Context, *ExternalProvider) (*oauth2.Token, error)) error {
 	ctx = withTenant(ctx, tenantID)
 
 	// Verify user exists
@@ -915,8 +953,10 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 			&EmailDomainNotAllowedError{}))
 	}
 
-	// Create OAuth2 token from the external token string
-	oauthToken := &oauth2.Token{AccessToken: externalToken}
+	oauthToken, err := token(ctx, provider)
+	if err != nil {
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, "", linkRefusalCodeExchange, err)
+	}
 
 	// Extract claims. Account linking presents an access token (not an OIDC
 	// authorize result), so there is no ID-token nonce to verify; claims are
