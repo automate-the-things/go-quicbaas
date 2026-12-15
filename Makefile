@@ -1800,7 +1800,8 @@ test-fips-conformance: ## Run the FIPS conformance pass (GODEBUG=fips140=only)
 	@echo "$(YELLOW)Envelope DEK algorithm gate: $(FIPS_DEK_TESTS)$(NC)"
 	$(FIPS_ONLY_ENV) $(GOTEST) -run '$(FIPS_DEK_TESTS)' ./pkg/service/
 	@echo "$(GREEN)FIPS conformance pass complete$(NC)"
-	@echo "$(YELLOW)This is the curated subset; make test-fips-gate holds every package, pkg/security included (#3037), to fips140=only.$(NC)"
+	@echo "$(YELLOW)This is the curated subset. make test-fips-gate runs every package, pkg/security included (#3037),$(NC)"
+	@echo "$(YELLOW)  under fips140=only; it is not a required check yet, so run it by hand: nightly test-fips-shard is the automatic full run.$(NC)"
 
 # FIPS_PKGS is the scope of the full fips140=only unit run (nightly.yml): the
 # whole root module, untagged. It is not test-fips-conformance's curated
