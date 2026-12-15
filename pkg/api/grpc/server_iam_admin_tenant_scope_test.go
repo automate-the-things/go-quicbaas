@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -134,6 +135,28 @@ func TestIAMServer_AdminTenantScope(t *testing.T) {
 		svc.AssertNotCalled(t, "CheckAdminPermission", mock.Anything, mock.Anything)
 	})
 
+	t.Run("impersonation start in another tenant is refused", func(t *testing.T) {
+		srv, svc := newTestIAMServer(t)
+		_, err := srv.StartImpersonation(callerContext("t1"), &iampb.StartImpersonationRequest{
+			TargetUserId: "30001", TenantId: "t2", Reason: "support",
+		})
+		denied(t, err)
+		svc.AssertNotCalled(t, "StartImpersonation", mock.Anything, mock.Anything)
+	})
+
+	t.Run("an update with no tenant ids leaves the tenants unchanged", func(t *testing.T) {
+		// A proto repeated field arrives nil when empty; nil is "no change"
+		// in UpdateAdminAssignmentOptions, never "clear to system scope".
+		srv, svc := newTestIAMServer(t)
+		svc.On("GetAdminAssignment", mock.Anything, "own").Return(own, nil)
+		svc.On("UpdateAdminAssignment", mock.Anything, "own", mock.MatchedBy(func(o iam.UpdateAdminAssignmentOptions) bool {
+			return o.TenantIDs == nil
+		})).Return(own, nil)
+		_, err := srv.UpdateAdminAssignment(callerContext("t1"), &iampb.UpdateAdminAssignmentRequest{Id: "own", Active: true})
+		require.NoError(t, err)
+		svc.AssertCalled(t, "UpdateAdminAssignment", mock.Anything, "own", mock.Anything)
+	})
+
 	t.Run("active impersonations are confined to the caller's tenant", func(t *testing.T) {
 		srv, svc := newTestIAMServer(t)
 		svc.On("GetActiveImpersonations", mock.Anything, uint64(30021)).Return([]*iam.ImpersonationSession{
@@ -175,4 +198,84 @@ func TestIAMServiceAdapter_EndImpersonationTenantScope(t *testing.T) {
 
 	require.NoError(t, adapter.EndImpersonation(callerContext("t2"), "s2"))
 	assert.Equal(t, 1, ended)
+}
+
+// The adapter reaches admin assignments through the AdminManager's
+// caller-scoped methods, so the tenant check runs under the manager's lock
+// with the write, not only in the handler before it (#2745).
+func TestIAMServiceAdapter_AdminAssignmentTenantScope(t *testing.T) {
+	writes := 0
+	storage := &adapter91MockAdminStorage{
+		getAssignmentFunc: func(_ context.Context, id string) (*iam.AdminAssignment, error) {
+			return &iam.AdminAssignment{ID: id, UserID: 30002, AdminRole: iam.AdminRoleTenantAdmin, TenantIDs: []string{"t2"}}, nil
+		},
+		createAssignmentFunc: func(context.Context, *iam.AdminAssignment) error { writes++; return nil },
+		updateAssignmentFunc: func(context.Context, *iam.AdminAssignment) error { writes++; return nil },
+		deleteAssignmentFunc: func(context.Context, string) error { writes++; return nil },
+	}
+	adminMgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
+		AdminStorage:         storage,
+		ImpersonationStorage: &adapter91MockImpersonationStorage{},
+	})
+	require.NoError(t, err)
+	adapter := NewIAMServiceAdapter(nil, nil, nil, nil, adminMgr, nil)
+	t1 := callerContext("t1")
+
+	_, err = adapter.GetAdminAssignment(t1, "a2")
+	assert.ErrorIs(t, err, iam.ErrAdminAssignmentNotFound)
+	_, err = adapter.UpdateAdminAssignment(t1, "a2", iam.UpdateAdminAssignmentOptions{})
+	assert.ErrorIs(t, err, iam.ErrAdminAssignmentNotFound)
+	assert.ErrorIs(t, adapter.DeleteAdminAssignment(t1, "a2"), iam.ErrAdminAssignmentNotFound)
+	_, err = adapter.CreateAdminAssignment(t1, iam.CreateAdminAssignmentOptions{
+		UserID: 30001, AdminRole: iam.AdminRoleTenantAdmin, GrantedBy: "admin1", TenantIDs: []string{"t2"},
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(convertIAMError(err)))
+	_, err = adapter.GetAdminAssignment(context.Background(), "a2")
+	require.Error(t, err, "a context with no tenant is refused")
+	assert.Zero(t, writes)
+
+	t2 := callerContext("t2")
+	_, err = adapter.GetAdminAssignment(t2, "a2")
+	require.NoError(t, err)
+	require.NoError(t, adapter.DeleteAdminAssignment(t2, "a2"))
+	assert.Equal(t, 1, writes)
+}
+
+// A tenant caller's listing pages the assignments wholly in its tenant, so an
+// assignment shared with another tenant never shortens a page (#2745).
+func TestIAMServiceAdapter_ListAdminAssignmentsPagesAfterTenantFilter(t *testing.T) {
+	stored := []*iam.AdminAssignment{
+		{ID: "shared", TenantIDs: []string{"t1", "t2"}},
+		{ID: "a", TenantIDs: []string{"t1"}},
+		{ID: "b", TenantIDs: []string{"t1"}},
+		{ID: "c", TenantIDs: []string{"t1"}},
+	}
+	storage := &adapter91MockAdminStorage{
+		listAssignmentsFunc: func(_ context.Context, opts iam.ListAdminAssignmentsOptions) ([]*iam.AdminAssignment, error) {
+			// The manager lists the whole tenant and pages it itself; a
+			// storage page here would show up as a short page below.
+			if opts.Limit != 0 || opts.Offset != 0 {
+				return nil, errors.New("storage paged a tenant caller's listing")
+			}
+			return append([]*iam.AdminAssignment(nil), stored...), nil
+		},
+	}
+	adminMgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
+		AdminStorage:         storage,
+		ImpersonationStorage: &adapter91MockImpersonationStorage{},
+	})
+	require.NoError(t, err)
+	adapter := NewIAMServiceAdapter(nil, nil, nil, nil, adminMgr, nil)
+
+	page, err := adapter.ListAdminAssignments(callerContext("t1"), iam.ListAdminAssignmentsOptions{Limit: 2})
+	require.NoError(t, err)
+	require.Len(t, page, 2)
+	assert.Equal(t, "a", page[0].ID)
+	assert.Equal(t, "b", page[1].ID)
+
+	page, err = adapter.ListAdminAssignments(callerContext("t1"), iam.ListAdminAssignmentsOptions{Limit: 2, Offset: 2})
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	assert.Equal(t, "c", page[0].ID)
 }

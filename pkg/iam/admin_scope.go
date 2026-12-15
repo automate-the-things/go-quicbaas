@@ -1,5 +1,5 @@
-// Copyright (c) 2025 Jeremy Hahn
-// Copyright (c) 2025 Automate The Things, LLC
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
 //
 // This file is part of go-quicbaas.
 //
@@ -29,9 +29,10 @@ import (
 // MCP handlers call the functions below before they reach the AdminManager,
 // so a caller of one tenant can neither read nor write a record that reaches
 // another tenant. Naming another tenant answers ErrForbidden; an existing
-// record of another tenant answers not-found. A system-tenant caller administers every tenant. A context
-// with no tenant bound is refused (tenantctx.FromContext): an unknown caller
-// tenant is never read as system reach.
+// record of another tenant answers not-found. A system-tenant caller
+// administers every tenant. A context with no tenant bound is refused
+// (tenantctx.FromContext): an unknown caller tenant is never read as system
+// reach.
 
 // adminScopeDenied is the refusal for a request naming a tenant outside the
 // caller's.
