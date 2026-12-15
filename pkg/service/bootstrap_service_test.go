@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/fips140"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -221,6 +222,14 @@ func TestBootstrapService_Noise_PinnedSuite(t *testing.T) {
 				NoiseP256StaticKey: testNoiseP256Key,
 				NoiseSuite:         tc.name,
 			})
+			if tc.want == xkbootstrap.SuiteNoiseNK && fips140.Enabled() {
+				// Noise NK needs X25519, which fips140=only refuses: the
+				// suite must be refused as unavailable, never half-pinned.
+				if !stderrors.Is(err, xkbootstrap.ErrSuiteUnavailable) {
+					t.Fatalf("Noise NK in FIPS mode: err = %v, want ErrSuiteUnavailable", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("Noise returned error: %v", err)
 			}
