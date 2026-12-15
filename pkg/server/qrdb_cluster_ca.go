@@ -146,4 +146,29 @@ func (s *Server) bindQRDBClusterCA(ca xkmssdk.TrustedCA) {
 	if p := s.qrdbClusterCA.Load(); p != nil {
 		p.bind(ca)
 	}
+	if ca == nil {
+		return
+	}
+	cert, err := ca.CACertificate()
+	if err != nil || cert == nil {
+		// The provider refuses the same read, so nothing is trusted.
+		s.logger.Warnf("qrdb client trust: the xkms CA certificate is unreadable, so the node accepts no client certificate it issued: %v", err)
+		return
+	}
+	s.qrdbStaticClientCAs().AddCert(cert)
+}
+
+// qrdbStaticClientCAs returns the ClientCAs pool of the qrdb node's unified
+// transports. go-qrdb accepts a client certificate whose direct issuer is in
+// this static pool (clienttrust.Pool.IsStaticallyTrusted, captured when the
+// node wires its listeners) for any tenant the certificate names; any other
+// issuer must be the claimed tenant's registered CA. quicbaas issues the
+// admin and user certificates from its xkms CA, which is adopted after the
+// node is built, so the pool is created empty with the node and the CA is
+// added to it when adoptCA binds it (bindQRDBClusterCA); it is never removed.
+func (s *Server) qrdbStaticClientCAs() *x509.CertPool {
+	s.qrdbClientCAsOnce.Do(func() {
+		s.qrdbClientCAs = x509.NewCertPool()
+	})
+	return s.qrdbClientCAs
 }
