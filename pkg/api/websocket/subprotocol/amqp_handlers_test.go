@@ -2569,6 +2569,48 @@ func TestAMQPHandler_DeletedQueueNotReadThroughOtherChannel(t *testing.T) {
 	}
 }
 
+// TestAMQPHandler_UnnamedQueueDeclareGetsUniqueName: a Queue.Declare with
+// an empty name gets its own server-generated name, and an empty queue
+// field in a later method means the channel's last declared queue.
+func TestAMQPHandler_UnnamedQueueDeclareGetsUniqueName(t *testing.T) {
+	a := newAMQPQueueTest(t)
+	b := &amqpQueueTest{t: t, h: a.h, session: newGrantedSession("other", "amqp", nil)}
+	sa, _ := a.newState()
+	sb, _ := b.newState()
+
+	declareName := func(qt *amqpQueueTest, state *amqpClientState, name string, flags byte) []*AMQPFrame {
+		t.Helper()
+		args := &bytes.Buffer{}
+		_ = binary.Write(args, binary.BigEndian, uint16(0))
+		writeShortString(args, name)
+		args.WriteByte(flags)
+		writeTable(args, nil)
+		return qt.call(state, ClassQueue, MethodQueueDeclare, args.Bytes())
+	}
+	declaredName := func(who string, frames []*AMQPFrame) string {
+		t.Helper()
+		if len(frames) != 1 || binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodQueueDeclareOk {
+			t.Fatalf("%s: unnamed Queue.Declare got %d frames, want one Declare-Ok", who, len(frames))
+		}
+		rest := frames[0].Payload[4:]
+		return string(rest[1 : 1+int(rest[0])])
+	}
+
+	nameA := declaredName("connection A", declareName(a, sa, "", 0x04))
+	nameB := declaredName("connection B", declareName(b, sb, "", 0x04))
+	if nameA == "" || nameB == "" || nameA == nameB {
+		t.Errorf("server-generated names %q and %q, want two different non-empty names", nameA, nameB)
+	}
+
+	a.publish(sa, nameA, []byte("m"))
+	if body, ok := a.get(sa, ""); !ok || string(body) != "m" {
+		t.Errorf("Basic.Get of the last declared queue = %q, %v; want %q", body, ok, "m")
+	}
+	if got := declaredName("passive", declareName(a, sa, "", 0x01)); got != nameA {
+		t.Errorf("passive Queue.Declare of \"\" names %q, want %q", got, nameA)
+	}
+}
+
 // TestAMQPHandler_AutoDeleteQueueDeletedWithLastConsumer: an auto-delete
 // queue is deleted when its last consumer leaves, by Basic.Cancel or
 // Channel.Close; one that never had a consumer, and a plain queue, stay.
