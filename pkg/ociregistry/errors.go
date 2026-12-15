@@ -89,54 +89,6 @@ func (e ImageExistsError) Error() string {
 	return fmt.Sprintf("registry: image already exists: %s", e.Reference)
 }
 
-// DecryptionFailedError is returned when image decryption fails.
-type DecryptionFailedError struct {
-	Reference string
-	LayerID   string
-	Cause     error
-}
-
-func (e DecryptionFailedError) Error() string {
-	if e.LayerID != "" && e.Cause != nil {
-		return fmt.Sprintf("registry: failed to decrypt layer %s: %v", e.LayerID, e.Cause)
-	}
-	if e.Reference != "" && e.Cause != nil {
-		return fmt.Sprintf("registry: failed to decrypt image %s: %v", e.Reference, e.Cause)
-	}
-	if e.Cause != nil {
-		return fmt.Sprintf("registry: decryption failed: %v", e.Cause)
-	}
-	return "registry: decryption failed"
-}
-
-func (e DecryptionFailedError) Unwrap() error {
-	return e.Cause
-}
-
-// EncryptionFailedError is returned when image encryption fails.
-type EncryptionFailedError struct {
-	Reference string
-	LayerID   string
-	Cause     error
-}
-
-func (e EncryptionFailedError) Error() string {
-	if e.LayerID != "" && e.Cause != nil {
-		return fmt.Sprintf("registry: failed to encrypt layer %s: %v", e.LayerID, e.Cause)
-	}
-	if e.Reference != "" && e.Cause != nil {
-		return fmt.Sprintf("registry: failed to encrypt image %s: %v", e.Reference, e.Cause)
-	}
-	if e.Cause != nil {
-		return fmt.Sprintf("registry: encryption failed: %v", e.Cause)
-	}
-	return "registry: encryption failed"
-}
-
-func (e EncryptionFailedError) Unwrap() error {
-	return e.Cause
-}
-
 // ErrStorageError is returned when a storage operation fails.
 type ErrStorageError struct {
 	Operation string
@@ -217,6 +169,36 @@ func (e BlobNotFoundError) Error() string {
 	return fmt.Sprintf("registry: blob not found: %s", e.Digest)
 }
 
+// SealedBlobError is returned for a blob an earlier registry stored
+// encrypted at rest (a registry_blob_sealed record names its envelope) and
+// never stored in plain: this registry does not decrypt, so the blob is
+// served once it is pushed again. It unwraps to BlobNotFoundError.
+type SealedBlobError struct {
+	Digest string
+}
+
+func (e SealedBlobError) Error() string {
+	return fmt.Sprintf("registry: blob %s was stored encrypted by an earlier registry and cannot be read: push it again", e.Digest)
+}
+
+// Unwrap reports the blob as not found.
+func (e SealedBlobError) Unwrap() error {
+	return BlobNotFoundError(e)
+}
+
+// SealedImageError is returned by Pull for an image an earlier registry
+// pushed encrypted at rest (its manifest carries the
+// org.letstrust.registry.encrypted annotation): its layers are envelopes
+// this registry cannot decrypt, so the image is served once it is pushed
+// again.
+type SealedImageError struct {
+	Reference string
+}
+
+func (e SealedImageError) Error() string {
+	return fmt.Sprintf("registry: image %s was pushed encrypted by an earlier registry and cannot be read: push it again", e.Reference)
+}
+
 // ManifestNotFoundError is returned when an image manifest is not found.
 type ManifestNotFoundError struct {
 	Reference string
@@ -243,85 +225,6 @@ func (ChallengesSaturatedError) Error() string {
 
 func (e InvalidManifestError) Error() string {
 	return fmt.Sprintf("registry: invalid manifest for %s: %s", e.Reference, e.Reason)
-}
-
-// KeyNotFoundError is returned when an encryption key is not found.
-type KeyNotFoundError struct {
-	KeyID string
-}
-
-func (e KeyNotFoundError) Error() string {
-	return fmt.Sprintf("registry: encryption key not found: %s", e.KeyID)
-}
-
-// KeyAlreadyExistsError is returned when a key is created under an ID
-// the KMS already holds.
-type KeyAlreadyExistsError struct {
-	KeyID string
-}
-
-func (e KeyAlreadyExistsError) Error() string {
-	return fmt.Sprintf("registry: encryption key already exists: %s", e.KeyID)
-}
-
-// KeyCreationFailedError is returned when key creation fails.
-type KeyCreationFailedError struct {
-	KeyID string
-	Cause error
-}
-
-func (e KeyCreationFailedError) Error() string {
-	if e.KeyID != "" && e.Cause != nil {
-		return fmt.Sprintf("registry: failed to create key %s: %v", e.KeyID, e.Cause)
-	}
-	if e.Cause != nil {
-		return fmt.Sprintf("registry: key creation failed: %v", e.Cause)
-	}
-	return "registry: key creation failed"
-}
-
-func (e KeyCreationFailedError) Unwrap() error {
-	return e.Cause
-}
-
-// KeyWrapFailedError is returned when DEK wrapping fails.
-type KeyWrapFailedError struct {
-	KeyID string
-	Cause error
-}
-
-func (e KeyWrapFailedError) Error() string {
-	if e.KeyID != "" && e.Cause != nil {
-		return fmt.Sprintf("registry: failed to wrap DEK with key %s: %v", e.KeyID, e.Cause)
-	}
-	if e.Cause != nil {
-		return fmt.Sprintf("registry: DEK wrap failed: %v", e.Cause)
-	}
-	return "registry: DEK wrap failed"
-}
-
-func (e KeyWrapFailedError) Unwrap() error {
-	return e.Cause
-}
-
-// KeyUnwrapFailedError is returned when DEK unwrapping fails.
-type KeyUnwrapFailedError struct {
-	KeyID string
-	Cause error
-}
-
-func (e KeyUnwrapFailedError) Error() string {
-	if e.KeyID != "" && e.Cause != nil {
-		return fmt.Sprintf("registry: failed to unwrap DEK with key %s: %v", e.KeyID, e.Cause)
-	}
-	if e.Cause != nil {
-		return fmt.Sprintf("registry: DEK unwrap failed: %v", e.Cause)
-	}
-	return "registry: DEK unwrap failed"
-}
-
-func (e KeyUnwrapFailedError) Unwrap() error {
-	return e.Cause
 }
 
 // InvalidConfigError is returned when registry configuration is invalid.
@@ -526,17 +429,6 @@ type StorageNotConfiguredError struct {
 
 func (e StorageNotConfiguredError) Error() string {
 	return fmt.Sprintf("registry: storage not configured for %s", e.Op)
-}
-
-// EncryptionNotConfiguredError is returned when a push must be encrypted
-// (PushOptions.Encrypt or EncryptByDefault) and the registry has no KMS
-// (WithKMS) or encryptor (WithEncryptor): the push is refused, nothing is stored.
-type EncryptionNotConfiguredError struct {
-	Reference string
-}
-
-func (e EncryptionNotConfiguredError) Error() string {
-	return fmt.Sprintf("registry: push of %s refused: encryption is required and no KMS is configured", e.Reference)
 }
 
 // SigningNotConfiguredError is returned when a push asks for the image to be
