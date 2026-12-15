@@ -2049,6 +2049,60 @@ func TestPerformIndexRebuild_ScanError(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestPerformIndexRebuild_RequestsEmbeddingsAndKeepsOldIndexOnFailure(t *testing.T) {
+	t.Run("scan requests embeddings", func(t *testing.T) {
+		svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+		var sawWithoutVectors bool
+		storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+			if !opts.IncludeVectors {
+				sawWithoutVectors = true
+			}
+			if opts.Offset > 0 {
+				return nil, nil
+			}
+			return []*interfaces.VectorValue{{ID: 1, Embedding: []float32{1, 2, 3}}}, nil
+		}
+		job := &RebuildJobState{JobID: "j-emb", Namespace: "test-ns", InProgress: true, StartedAt: time.Now()}
+		svc.jobMu.Lock()
+		svc.rebuildJobs["j-emb"] = job
+		svc.jobMu.Unlock()
+
+		require.NoError(t, svc.performIndexRebuild(tenantctx.WithSystem(context.Background()), "j-emb", "test-ns", nil))
+		assert.False(t, sawWithoutVectors, "every rebuild scan must request embeddings")
+	})
+
+	t.Run("insert failure keeps the old index", func(t *testing.T) {
+		svc, storage, _, oldIndex := newVecSvcWithSDK(t, "test-ns", 3)
+		failing := newVecMockVectorIndex()
+		failing.insertFn = func(_ uint64, _ []float32) error { return errors.New("insert failed") }
+		svc.indexFactory = &vecMockVectorIndexFactory{
+			createFn: func(_ *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) { return failing, nil },
+		}
+		storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+			if opts.Offset > 0 {
+				return nil, nil
+			}
+			return []*interfaces.VectorValue{{ID: 1, Embedding: []float32{1, 2, 3}}}, nil
+		}
+		job := &RebuildJobState{JobID: "j-fail", Namespace: "test-ns", InProgress: true, StartedAt: time.Now()}
+		svc.jobMu.Lock()
+		svc.rebuildJobs["j-fail"] = job
+		svc.jobMu.Unlock()
+
+		err := svc.performIndexRebuild(tenantctx.WithSystem(context.Background()), "j-fail", "test-ns", nil)
+		require.Error(t, err)
+		var qbErr *qbErrors.QBError
+		require.True(t, errors.As(err, &qbErr))
+		assert.Equal(t, qbErrors.ErrInternal, qbErr.Code)
+		job.mu.RLock()
+		assert.NotNil(t, job.Error)
+		job.mu.RUnlock()
+		svc.indexMu.RLock()
+		assert.Same(t, interfaces.VectorIndex(oldIndex), svc.indexes["test-ns"])
+		svc.indexMu.RUnlock()
+	})
+}
+
 func TestRebuildIndex_Synchronous(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	storage.scanNamespaceFn = func(_ context.Context, _ string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
