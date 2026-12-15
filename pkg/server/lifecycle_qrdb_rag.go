@@ -286,6 +286,9 @@ type qrdbRAGJournal struct {
 	kv     qrdbrag.KVStore // unfenced: the fenced store checks the lease first
 	prefix string
 
+	namespace, docID string
+	nextOrdinal      int // the ordinal go-qrdb writes next, as it writes them in order
+
 	mu       sync.Mutex
 	recorded map[string]int64 // entry -> write sequence, from earlier ingests and this one
 	touched  map[string]bool  // entries this ingest wrote through
@@ -319,7 +322,7 @@ func qrdbRAGLoadJournal(ctx context.Context, kv qrdbrag.KVStore, namespace, docI
 // newQRDBRAGJournal starts an ingest's journal over the entries an earlier
 // ingest recorded.
 func newQRDBRAGJournal(kv qrdbrag.KVStore, namespace, docID string, recorded map[string]int64) *qrdbRAGJournal {
-	j := &qrdbRAGJournal{kv: kv, prefix: qrdbRAGJournalPrefix(namespace, docID), recorded: map[string]int64{}, touched: map[string]bool{}}
+	j := &qrdbRAGJournal{kv: kv, prefix: qrdbRAGJournalPrefix(namespace, docID), namespace: namespace, docID: docID, recorded: map[string]int64{}, touched: map[string]bool{}}
 	for e, seq := range recorded {
 		j.recorded[e] = seq
 		j.next = max(j.next, seq+1)
@@ -349,6 +352,29 @@ func (j *qrdbRAGJournal) record(ctx context.Context, entry string) error {
 	j.recorded[entry] = seq
 	j.mu.Unlock()
 	return nil
+}
+
+
+// vectorOrdinal returns the chunk ordinal req's vector ID is derived from.
+// The ordinal comes from the vector's chunk_index metadata or from go-qrdb
+// writing chunks in order, and is used only when the ID derived from it is
+// req.ID, so the journal never ties a vector to a chunk it is not.
+func (j *qrdbRAGJournal) vectorOrdinal(req *qrdbrag.UpsertVecRequest) (int, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	candidates := []int{j.nextOrdinal}
+	if raw, ok := req.Metadata["chunk_index"].(string); ok {
+		if i, err := strconv.Atoi(raw); err == nil && i >= 0 {
+			candidates = append([]int{i}, candidates...)
+		}
+	}
+	for _, i := range candidates {
+		if qrdbRAGChunkVectorID(j.namespace, j.docID, i) == req.ID {
+			j.nextOrdinal = i + 1
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 // finish moves the KV entry go-qrdb wrote last (its document record) to the
@@ -912,6 +938,17 @@ func (f qrdbRAGFencedVectors) UpsertVector(ctx context.Context, req *qrdbrag.Ups
 		return nil, err
 	}
 	if j := qrdbRAGJournalFrom(ctx); j != nil && req != nil {
+		// The chunk key is journaled ahead of its vector: a removal owns a
+		// vector only through its chunk's ordinal, so an ingest stopped
+		// between the vector and the chunk key leaves a vector the retry or
+		// a delete still removes.
+		i, ok := j.vectorOrdinal(req)
+		if !ok {
+			return nil, fmt.Errorf("vector %d is not a chunk vector of document %q", req.ID, j.docID)
+		}
+		if err := j.record(ctx, qrdbRAGJournalKV+qrdbRAGChunkKey(j.namespace, j.docID, i)); err != nil {
+			return nil, err
+		}
 		if err := j.record(ctx, qrdbRAGJournalVector+strconv.FormatUint(req.ID, 10)); err != nil {
 			return nil, err
 		}
