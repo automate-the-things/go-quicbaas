@@ -1293,8 +1293,20 @@ TOTP surface is deliberately outside this pass: it carries protocol-mandated
 HMAC-SHA1, which has its own FIPS treatment documented under *TOTP in FIPS
 Mode* above.
 
-`test-fips-conformance` is the curated, fast subset. The whole module is held
-to the same mode by the scoped gate below.
+**The AES-128 field path carries one `#nosec G407`.**
+`cipher.NewGCMWithRandomNonce`'s `Seal` takes a nil nonce by contract — it
+panics on a non-empty one and draws the nonce from the module DRBG itself —
+but gosec matches the literal argument, not the constructor, and reads it as a
+hardcoded IV. The annotation sits on that single line with the reason written
+out, which is what `GOSEC_EXCLUDE` in the Makefile prescribes: G407 is
+deliberately absent from the repo-wide exclude list, so the one site that can
+raise it is answered where a reviewer reads the code rather than silenced for
+every future site as well.
+
+`test-fips-conformance` is the curated, fast subset. The scoped gate below runs
+the whole module under the same mode, but it is not a required check yet: run
+it by hand, and nightly's `test-fips-shard` is the run that catches a
+regression automatically.
 
 ### Scoped FIPS Gate
 
@@ -1327,9 +1339,19 @@ packages #3229 listed had been remediated on main before it landed:
 | `pkg/xkms` | #2940, #3063 (Ed25519 random source; the explicit-IV AES-GCM refusal is asserted) |
 
 `pkg/security`'s keyring encryption, which this page once listed as a known
-gap, is among them: since #3037 `EncryptionManager.Decrypt` opens with
-go-xkms's `GCMNonceModeRandom`, which `fips140=only` approves, over the same
-stored layout, so no go-xkms change was needed.
+gap, is among them, on both paths. `EncryptionManager.Encrypt` seals through
+go-xkms's symmetric encrypter with no caller-supplied nonce
+(`Keyring.Encrypt` passes none), so the encrypter draws one itself, which
+`fips140=only` approves. Since #3037 `EncryptionManager.Decrypt` opens with
+go-xkms's `GCMNonceModeRandom` over the same stored layout. No go-xkms change
+was needed. `TestEncryptionManager_EncryptDrawsAFreshNonce`
+(`pkg/security/encryption_test.go`) seals the same plaintext twice, asserts
+two distinct nonces and opens both; in the gate it runs under `fips140=only`.
+
+The list is not the evidence; a full-module run is. `pkg/policy` was never
+excluded, yet its test fixtures signed with HMAC keys under the 112-bit floor
+and failed the gate until the security-hardening row gave them 32-byte keys.
+The gate passed over all 194 packages, none excluded, on 2026-12-15.
 
 The list may only shrink. An entry is one package with the remediation issue
 in its comment (test/buildgates checks that it cites one), and the target fails
@@ -1355,15 +1377,6 @@ before this row; each is pinned by the tests named here:
   `pkg/kms/xkms_backend.go`, #3239)
   (`TestXKMSBackend_SignPSS_RefusesBadDigestAndSaltLength` (`pkg/kms/xkms_backend_pss_test.go`)).
 
-**The AES-128 field path carries one `#nosec G407`.**
-`cipher.NewGCMWithRandomNonce`'s `Seal` takes a nil nonce by contract — it
-panics on a non-empty one and draws the nonce from the module DRBG itself —
-but gosec matches the literal argument, not the constructor, and reads it as a
-hardcoded IV. The annotation sits on that single line with the reason written
-out, which is what `GOSEC_EXCLUDE` in the Makefile prescribes: G407 is
-deliberately absent from the repo-wide exclude list, so the one site that can
-raise it is answered where a reviewer reads the code rather than silenced for
-every future site as well.
 
 ### Validation Requirements
 

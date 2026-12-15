@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -130,6 +131,10 @@ func TestFIPSGateRefusesABadExclusion(t *testing.T) {
 
 // fipsDocCitation is one test the Scoped FIPS Gate section of the
 // security-hardening guide cites for a refusal: `TestName` (`path_test.go`).
+// docHeading is the start of the next heading of level 1 to 3: where a
+// `###` section of the guide ends.
+var docHeading = regexp.MustCompile(`\n#{1,3} `)
+
 var fipsDocCitation = regexp.MustCompile("`(Test\\w+)` \\(`([\\w./-]+_test\\.go)`\\)")
 
 // TestFIPSGateDocCitesTestsThatExist holds the guide's Scoped FIPS Gate section
@@ -142,8 +147,8 @@ func TestFIPSGateDocCitesTestsThatExist(t *testing.T) {
 		t.Fatal("docs/security-hardening/engineering.md has no Scoped FIPS Gate section")
 	}
 	section := doc[start:]
-	if end := strings.Index(section[1:], "\n### "); end >= 0 {
-		section = section[:end+1]
+	if loc := docHeading.FindStringIndex(section[1:]); loc != nil {
+		section = section[:loc[0]+1]
 	}
 	cites := fipsDocCitation.FindAllStringSubmatch(section, -1)
 	if len(cites) < 2 {
@@ -158,6 +163,23 @@ func TestFIPSGateDocCitesTestsThatExist(t *testing.T) {
 		}
 		if !strings.Contains(string(src), "func "+name+"(t *testing.T)") {
 			t.Errorf("the guide cites %s in %s, which does not define it", name, file)
+		}
+	}
+}
+
+// TestFIPSConformanceStatesTheGateIsNotRequired holds test-fips-conformance's
+// closing note to CI: while test-fips-gate is not one of UNIT_PASSES (the
+// required unit-pass matrix), the note says it is not a required check and
+// names nightly's test-fips-shard as the automatic full run, rather than
+// implying every package is enforced.
+func TestFIPSConformanceStatesTheGateIsNotRequired(t *testing.T) {
+	if slices.Contains(unitPassLegs(t), fipsGateTarget) {
+		t.Skip(fipsGateTarget + " is a required unit pass; the note's caveat no longer applies")
+	}
+	out := makeDryRun(t, filepath.Join(repoRoot, "Makefile"), "test-fips-conformance", "SHARDS=1")
+	for _, w := range []string{"make test-fips-gate", "not a required check", "test-fips-shard"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("make -n test-fips-conformance does not say %q:\n%s", w, out)
 		}
 	}
 }
