@@ -147,3 +147,30 @@ func TestLinkAccount_RefusalsAreForbidden(t *testing.T) {
 		})
 	}
 }
+
+// TestLinkAccount_AuthCodeIsExchangedNotUsedAsToken checks that the CLI's
+// callback code reaches the manager's code linker, which exchanges it for an
+// access token, and never LinkAccount as a bearer token.
+func TestLinkAccount_AuthCodeIsExchangedNotUsedAsToken(t *testing.T) {
+	t.Run("code only", func(t *testing.T) {
+		fedMgr := newMockFederationManager()
+		rec, _ := postLink(t, fedMgr, `{"provider_id":"prov_google","auth_code":"code-1"}`)
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		assert.Equal(t, "code-1", fedMgr.linkAccountCode)
+		assert.Empty(t, fedMgr.linkAccountToken, "the code is not sent as an access token")
+	})
+	t.Run("access token wins", func(t *testing.T) {
+		fedMgr := newMockFederationManager()
+		rec, _ := postLink(t, fedMgr, `{"provider_id":"prov_google","auth_code":"code-1","access_token":"tok"}`)
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		assert.Equal(t, "tok", fedMgr.linkAccountToken)
+		assert.Empty(t, fedMgr.linkAccountCode)
+	})
+	t.Run("code link refusal is forbidden", func(t *testing.T) {
+		fedMgr := newMockFederationManager()
+		fedMgr.linkAccountErr = iam.ErrAccountLinkingDisabled
+		rec, _ := postLink(t, fedMgr, `{"provider_id":"prov_google","auth_code":"code-1"}`)
+		assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "account linking is disabled for this provider")
+	})
+}

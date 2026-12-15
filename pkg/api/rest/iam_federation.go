@@ -159,6 +159,9 @@ type LinkAccountOptions struct {
 	ProviderID  string `json:"provider_id"`
 	ExternalID  string `json:"external_id"`
 	AccessToken string `json:"access_token,omitempty"`
+	// AuthCode is the authorization code of the provider's OAuth callback.
+	// The server exchanges it for an access token before fetching claims.
+	AuthCode string `json:"auth_code,omitempty"`
 }
 
 // AccountLink represents a link between a user and an external identity.
@@ -793,7 +796,7 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The manager derives the external ID from the token's claims, so a request carrying the token needs no external_id.
-	if req.ExternalID == "" && req.AccessToken == "" {
+	if req.ExternalID == "" && req.AccessToken == "" && req.AuthCode == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "external_id is required"))
 		return
@@ -806,8 +809,21 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Link account - iam.FederationManager.LinkAccount takes (ctx, userID, tenantID, providerID, externalToken)
-	if err := mgr.LinkAccount(ctx, userID, tenantID, req.ProviderID, req.AccessToken); err != nil {
+	// An access token links directly; a callback code is exchanged for one by
+	// the manager first, since the provider's userinfo endpoint takes only
+	// the issued token.
+	if req.AccessToken == "" && req.AuthCode != "" {
+		codeLinker, ok := mgr.(iam.FederationCodeLinker)
+		if !ok {
+			RespondIAMError(w, r, http.StatusNotImplemented,
+				NewIAMAPIError(ErrNotImplemented, "linking with an auth code is not supported by this server"))
+			return
+		}
+		if err := codeLinker.LinkAccountWithCode(ctx, userID, tenantID, req.ProviderID, req.AuthCode); err != nil {
+			h.server.handleServiceError(w, r, err)
+			return
+		}
+	} else if err := mgr.LinkAccount(ctx, userID, tenantID, req.ProviderID, req.AccessToken); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
