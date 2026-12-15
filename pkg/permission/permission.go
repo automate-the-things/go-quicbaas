@@ -214,6 +214,17 @@ const (
 	// outright (TestAll_DoesNotShadowAQRDBPermission).
 	SpendPolicyWrite qrdbsdk.Permission = "spend_policy:write"
 
+	// FederationLinkingManage ("federation_linking:manage") authorizes
+	// turning on, or changing, a federation provider's account linking
+	// setting (AllowLinking). Linking lets a federated login attach to an
+	// existing local account, so it is administrative and held by Admin
+	// alone among the built-in roles. Creating and updating a provider
+	// otherwise stays on tenants:create; a request that sets or changes
+	// AllowLinking needs this permission as well, on every transport. It is
+	// its own family because go-qrdb owns the "tenants" family outright
+	// (TestAll_DoesNotShadowAQRDBPermission).
+	FederationLinkingManage qrdbsdk.Permission = "federation_linking:manage"
+
 	// SpendReportRead ("spend_report:read") authorizes READING a tenant's
 	// spend report: every project, task, job and session id under the
 	// tenant that was charged, and the display name and allowance policy of
@@ -726,6 +737,10 @@ var contributions = []contribution{
 	// administrative and Admin's alone among the built-ins, like
 	// placement:manage. It touches no key material or module governance.
 	{permission: PlacementConsent, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	// Enabling federated account linking lets an external identity attach
+	// to an existing local account, so it is Admin's alone, like
+	// placement:manage. It touches no key material or module governance.
+	{permission: FederationLinkingManage, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 }
 
 // All returns every permission QuicBaaS contributes to qrdb's registry, in a

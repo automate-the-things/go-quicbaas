@@ -13,7 +13,11 @@
 
 package iam
 
-import "strings"
+import (
+	"strings"
+
+	"golang.org/x/net/idna"
+)
 
 // RoleResolution is the outcome of mapping an IdP token's groups/roles claims to
 // tenant-scoped quicbaas roles.
@@ -260,20 +264,99 @@ func emailDomain(email string) string {
 	return strings.ToLower(strings.TrimSpace(email[at+1:]))
 }
 
+// normalizeEmailDomain returns the ASCII (IDNA lookup) form of domain in lower
+// case, so the Unicode, punycode and differently cased spellings of one domain
+// compare equal. ok is false for a blank or invalid domain.
+func normalizeEmailDomain(domain string) (string, bool) {
+	domain = strings.TrimSpace(domain)
+	if domain == "" {
+		return "", false
+	}
+	ascii, err := idna.Lookup.ToASCII(domain)
+	if err != nil || ascii == "" {
+		return "", false
+	}
+	return asciiLower(ascii), true
+}
+
+// asciiLower lowercases ASCII letters only.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+// sameLinkEmail reports whether two addresses name the same mailbox: the
+// local parts are equal exactly and the domains are equal after
+// normalizeEmailDomain.
+func sameLinkEmail(a, b string) bool {
+	ai, bi := strings.LastIndex(a, "@"), strings.LastIndex(b, "@")
+	if ai <= 0 || bi <= 0 {
+		return false
+	}
+	if a[:ai] != b[:bi] {
+		return false
+	}
+	ad, aok := normalizeEmailDomain(a[ai+1:])
+	bd, bok := normalizeEmailDomain(b[bi+1:])
+	return aok && bok && ad == bd
+}
+
+// verifiedLinkEmail reports whether the IdP vouches for mapped, the address a
+// link would bind to. email_verified covers only the standard "email" claim,
+// so the mapped address must name the same mailbox as that claim.
+func verifiedLinkEmail(claims map[string]interface{}, mapped string) bool {
+	if !claimEmailVerified(claims) {
+		return false
+	}
+	email, ok := claims["email"].(string)
+	if !ok || strings.TrimSpace(email) == "" {
+		return false
+	}
+	return sameLinkEmail(mapped, email)
+}
+
+// canonicalLinkEmail returns email with its domain in normalizeEmailDomain
+// form; the local part is unchanged. ok is false when the address has no
+// local part or no valid domain.
+func canonicalLinkEmail(email string) (string, bool) {
+	at := strings.LastIndex(email, "@")
+	if at <= 0 {
+		return "", false
+	}
+	domain, ok := normalizeEmailDomain(email[at+1:])
+	if !ok {
+		return "", false
+	}
+	return email[:at] + "@" + domain, true
+}
+
 // emailDomainAllowed reports whether email's domain is permitted given the
 // provider's AllowedEmailDomains allowlist. An empty allowlist permits all
-// domains (back-compatible). Matching is case-insensitive. An email with no
-// resolvable domain is rejected whenever an allowlist is configured.
+// domains; that applies only to provisioning a new user, because linking to an
+// existing account separately requires a non-empty list. The email's domain
+// and each listed domain are compared after normalizeEmailDomain (IDNA lookup
+// form, ASCII lowercase); the match is exact, so a sub-domain of a listed
+// domain is not allowed. An email with no valid domain is rejected whenever an
+// allowlist is configured.
 func emailDomainAllowed(allowed []string, email string) bool {
 	if len(allowed) == 0 {
 		return true
 	}
-	domain := emailDomain(email)
-	if domain == "" {
+	at := strings.LastIndex(email, "@")
+	if at < 0 {
+		return false
+	}
+	domain, ok := normalizeEmailDomain(email[at+1:])
+	if !ok {
 		return false
 	}
 	for _, a := range allowed {
-		if strings.EqualFold(strings.TrimSpace(a), domain) {
+		if listed, ok := normalizeEmailDomain(a); ok && listed == domain {
 			return true
 		}
 	}
