@@ -327,8 +327,11 @@ type amqpQueueState struct {
 	durable    bool
 	exclusive  bool
 	autoDelete bool
-	messages   [][]byte
-	bindings   []amqpBinding
+	// owner is the declaring session ID for an exclusive queue, empty
+	// otherwise. It is set once at creation and never changed.
+	owner    string
+	messages [][]byte
+	bindings []amqpBinding
 	// consumers are the queue's consumers across connections; each
 	// message goes to one of them, round-robin from next.
 	consumers []amqpQueueConsumer
@@ -445,9 +448,28 @@ func (h *AMQPHandler) registerBroker() {
 	}
 }
 
+// errAMQPQueueLocked reports an operation on a queue that is exclusive to
+// another connection.
+var errAMQPQueueLocked = errors.New("amqp: queue is exclusive to another connection")
+
+// lockedFor reports whether the queue is exclusive to a connection other
+// than sessionID's. exclusive and owner never change after creation, so
+// it needs no lock.
+func (q *amqpQueueState) lockedFor(sessionID string) bool {
+	return q.exclusive && q.owner != sessionID
+}
+
+// queueLocked builds the RESOURCE_LOCKED Channel.Close answering an
+// operation on a queue that is exclusive to another connection.
+func (h *AMQPHandler) queueLocked(channel uint16, name string, classID, methodID uint16) []byte {
+	return h.buildChannelClose(channel, ResourceLocked, "RESOURCE_LOCKED - queue '"+name+"' is exclusive to another connection", classID, methodID)
+}
+
 // declareQueue returns the registry queue name, creating it and
-// subscribing the broker client to it when it does not exist.
-func (h *AMQPHandler) declareQueue(name string, durable, exclusive, autoDelete bool) (*amqpQueueState, error) {
+// subscribing the broker client to it when it does not exist. A new
+// exclusive queue belongs to sessionID; an existing queue exclusive to
+// another session returns errAMQPQueueLocked.
+func (h *AMQPHandler) declareQueue(sessionID, name string, durable, exclusive, autoDelete bool) (*amqpQueueState, error) {
 	h.declareMu.Lock()
 	defer h.declareMu.Unlock()
 
@@ -455,6 +477,9 @@ func (h *AMQPHandler) declareQueue(name string, durable, exclusive, autoDelete b
 	queue := h.queues[name]
 	h.queuesMu.Unlock()
 	if queue != nil {
+		if queue.lockedFor(sessionID) {
+			return nil, errAMQPQueueLocked
+		}
 		return queue, nil
 	}
 
@@ -465,6 +490,9 @@ func (h *AMQPHandler) declareQueue(name string, durable, exclusive, autoDelete b
 		autoDelete: autoDelete,
 		messages:   make([][]byte, 0),
 		bindings:   make([]amqpBinding, 0),
+	}
+	if exclusive {
+		queue.owner = sessionID
 	}
 	h.queuesMu.Lock()
 	h.queues[name] = queue
@@ -731,6 +759,7 @@ func (h *AMQPHandler) HandleConnection(ctx context.Context, conn *websocket.Conn
 			h.requeue(undelivered[i].queue, undelivered[i].payload)
 		}
 		h.requeueUnacked(unacked)
+		h.deleteExclusiveQueues(session.ID)
 	}()
 
 	// Store client state
@@ -1457,7 +1486,10 @@ func (h *AMQPHandler) handleQueueDeclare(ctx context.Context, frame *AMQPFrame, 
 	// pointer to it.
 	var queue *amqpQueueState
 	if !passive {
-		declared, err := h.declareQueue(queueName, durable, exclusive, autoDelete)
+		declared, err := h.declareQueue(session.ID, queueName, durable, exclusive, autoDelete)
+		if errors.Is(err, errAMQPQueueLocked) {
+			return h.queueLocked(frame.Channel, queueName, ClassQueue, MethodQueueDeclare), nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1478,6 +1510,10 @@ func (h *AMQPHandler) handleQueueDeclare(ctx context.Context, frame *AMQPFrame, 
 		if queue == nil {
 			state.mu.Unlock()
 			return h.buildChannelClose(frame.Channel, NotFound, "NOT_FOUND - no queue '"+queueName+"'", ClassQueue, MethodQueueDeclare), nil
+		}
+		if queue.lockedFor(session.ID) {
+			state.mu.Unlock()
+			return h.queueLocked(frame.Channel, queueName, ClassQueue, MethodQueueDeclare), nil
 		}
 	}
 	ch.queues[queueName] = queue
@@ -1675,6 +1711,10 @@ func (h *AMQPHandler) handleQueuePurge(ctx context.Context, frame *AMQPFrame, ar
 		if queue == nil {
 			queue = h.lookupQueue(string(queueName))
 		}
+		if queue != nil && queue.lockedFor(session.ID) {
+			state.mu.Unlock()
+			return h.queueLocked(frame.Channel, string(queueName), ClassQueue, MethodQueuePurge), nil
+		}
 		if queue != nil {
 			h.queuesMu.Lock()
 			messageCount = uint32(len(queue.messages))
@@ -1720,6 +1760,10 @@ func (h *AMQPHandler) handleQueueDelete(ctx context.Context, frame *AMQPFrame, a
 		flags = args[offset]
 	}
 	noWait := (flags & 0x04) != 0
+
+	if q := h.lookupQueue(queueName); q != nil && q.lockedFor(session.ID) {
+		return h.queueLocked(frame.Channel, queueName, ClassQueue, MethodQueueDelete), nil
+	}
 
 	// Delete queue
 	var messageCount uint32
@@ -1832,7 +1876,10 @@ func (h *AMQPHandler) handleBasicConsume(ctx context.Context, frame *AMQPFrame, 
 	noWait := (flags & 0x08) != 0
 
 	// Consuming a queue that was not declared creates it.
-	if _, err := h.declareQueue(queueName, false, false, false); err != nil {
+	if _, err := h.declareQueue(session.ID, queueName, false, false, false); err != nil {
+		if errors.Is(err, errAMQPQueueLocked) {
+			return h.queueLocked(frame.Channel, queueName, ClassBasic, MethodBasicConsume), nil
+		}
 		return nil, err
 	}
 
@@ -2103,6 +2150,24 @@ func (h *AMQPHandler) removeQueueRoutes(queue string) {
 	}
 }
 
+// deleteExclusiveQueues deletes the exclusive queues sessionID declared,
+// with their routes and broker subscriptions, when its connection ends.
+func (h *AMQPHandler) deleteExclusiveQueues(sessionID string) {
+	var names []string
+	h.queuesMu.Lock()
+	for name, queue := range h.queues {
+		if queue.exclusive && queue.owner == sessionID {
+			names = append(names, name)
+		}
+	}
+	h.queuesMu.Unlock()
+	for _, name := range names {
+		h.removeQueueRoutes(name)
+		// A hub error is ignored here, as elsewhere in connection cleanup.
+		_, _, _ = h.deleteQueue(name)
+	}
+}
+
 // routeTargets returns the queues a publication to exchange with
 // routingKey reaches, in sorted order without duplicates. The default
 // exchange ("") routes to the queue named by the routing key. A fanout
@@ -2200,6 +2265,10 @@ func (h *AMQPHandler) handleBasicGet(ctx context.Context, frame *AMQPFrame, args
 		queue := ch.queues[queueName]
 		if queue == nil {
 			queue = h.lookupQueue(queueName)
+		}
+		if queue != nil && queue.lockedFor(session.ID) {
+			state.mu.Unlock()
+			return h.queueLocked(frame.Channel, queueName, ClassBasic, MethodBasicGet), nil
 		}
 		var found bool
 		if queue != nil {
