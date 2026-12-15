@@ -337,7 +337,8 @@ type WorkloadFixture struct {
 
 // IssueWorkload issues a workload credential through the product path. The
 // dual profile makes go-quicbaas stamp the service-kind SPIFFE ID
-// spiffe://<trust domain>/tenant/<tenant>/svc/<name>, which is the identity
+// spiffe://<tenant>/svc/<name> (go-xkms makes the tenant the SPIFFE trust
+// domain; the configured trust domain must still be set), which is the identity
 // the OCI registry's mTLS gate accepts; a login (client profile) credential
 // carries a user ID instead.
 func (a *Authority) IssueWorkload(ctx context.Context, f WorkloadFixture) (*Issued, error) {
