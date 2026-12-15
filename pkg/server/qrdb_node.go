@@ -1077,6 +1077,9 @@ func (s *Server) initStandaloneQRDBNode() error {
 		s.nodeAuthorizerCapture(),
 		qrdbnode.WithAuthenticators(qrdbsdk.ChainAfterMTLS, newPlatformBearerAuthenticator(s)),
 	}
+	// The xkms CA is the node's cluster CA (Key A), so the node accepts the
+	// client certificates quicbaas issues from it (qrdb_cluster_ca.go).
+	nodeOpts = append(nodeOpts, s.qrdbClusterCAOptions()...)
 
 	// Inject the late-bound OIDC session issuer so a successful unified login
 	// through the node's in-process ceremony mints an OIDC bearer. The issuer
@@ -1373,6 +1376,14 @@ func (s *Server) initClusteredQRDBNode() error {
 		if mtls != nil {
 			nodeOpts = append(nodeOpts, qrdbnode.WithRaftMTLS(mtls))
 		}
+	}
+
+	// A single-member cluster has no Raft transport identity, so, as on the
+	// standalone node, the xkms CA is its cluster CA (Key A) and the node
+	// accepts the client certificates quicbaas issues from it. A multi-member
+	// cluster keeps the cluster CA its Raft mTLS material resolves to.
+	if len(members) <= 1 {
+		nodeOpts = append(nodeOpts, s.qrdbClusterCAOptions()...)
 	}
 
 	registerQuicbaasServicePrincipalGrant()
