@@ -185,21 +185,29 @@ func fleetPlacementConsentToProto(in *orchestration.PlacementConsentRequest) *pb
 	return out
 }
 
-// ListFleetPlacementActuations lists the tenant's actuation records, of one
-// spec when the request names it.
+// ListFleetPlacementActuations lists one page of the tenant's actuation
+// records, of one spec when the request names it.
 func (s *OrchestratorServer) ListFleetPlacementActuations(ctx context.Context, req *pb.ListFleetPlacementActuationsRequest) (*pb.ListFleetPlacementActuationsResponse, error) {
 	svc, err := s.fleetPlacementSvc()
 	if err != nil {
 		return nil, err
 	}
-	records, err := svc.ListActuations(ctx, req.GetTenantId(), req.GetSpec())
+	page, err := pageFromRPC(req.GetLimit(), req.GetOffset(), req.GetSort(), req.GetQ())
 	if err != nil {
-		return nil, ToGRPCError(err)
+		return nil, err
+	}
+	result, err := svc.ListActuationsPage(ctx, req.GetTenantId(), req.GetSpec(), page)
+	if err != nil {
+		return nil, convertListError(err, ToGRPCError)
 	}
 	out := &pb.ListFleetPlacementActuationsResponse{
-		Actuations: make([]*pb.FleetPlacementActuation, 0, len(records)),
+		Actuations: make([]*pb.FleetPlacementActuation, 0, len(result.Items)),
+		Total:      pageInt32(result.Total),
+		Limit:      pageInt32(result.Limit),
+		Offset:     pageInt32(result.Offset),
+		NextOffset: pageInt32(result.NextOffset),
 	}
-	for _, r := range records {
+	for _, r := range result.Items {
 		out.Actuations = append(out.Actuations, fleetPlacementActuationToProto(r))
 	}
 	out.Count = pageInt32(len(out.Actuations))

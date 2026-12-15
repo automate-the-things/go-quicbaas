@@ -196,11 +196,11 @@ func handleOrchestratorListFleetPlacementActuations(ctx context.Context, svc ser
 	if err != nil {
 		return nil, err
 	}
-	records, err := fp.ListActuations(ctx, r.TenantID, r.Spec)
+	result, err := fp.ListActuationsPage(ctx, r.TenantID, r.Spec, pageFromSDK(r.Params))
 	if err != nil {
 		return nil, err
 	}
-	converted, err := convertFleetPlacement[[]*orchestratorSDK.FleetPlacementActuation](records)
+	converted, err := convertFleetPlacement[[]*orchestratorSDK.FleetPlacementActuation](result.Items)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +208,7 @@ func handleOrchestratorListFleetPlacementActuations(ctx context.Context, svc ser
 	if out == nil {
 		out = []*orchestratorSDK.FleetPlacementActuation{}
 	}
-	return &orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: out, Count: len(out)}, nil
+	return &orchestratorSDK.ListFleetPlacementActuationsResponse{Actuations: out, Count: len(out), Envelope: envelopeFromPage(result)}, nil
 }
 
 func handleOrchestratorAnswerFleetPlacementConsent(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {

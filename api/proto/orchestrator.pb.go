@@ -14649,9 +14649,16 @@ func (x *FleetPlacementActuation) GetOrderedAt() *timestamppb.Timestamp {
 // ListFleetPlacementActuationsRequest lists the tenant's actuation records,
 // of one spec when spec is set.
 type ListFleetPlacementActuationsRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	Spec          string                 `protobuf:"bytes,2,opt,name=spec,proto3" json:"spec,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	TenantId string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	Spec     string                 `protobuf:"bytes,2,opt,name=spec,proto3" json:"spec,omitempty"`
+	// limit is the page size (default 25, capped at 100); offset the records
+	// to skip; sort "id" (the default) or "ordered_at", either with ":desc";
+	// q a search over the records' text fields.
+	Limit         int32  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	Offset        int32  `protobuf:"varint,4,opt,name=offset,proto3" json:"offset,omitempty"`
+	Sort          string `protobuf:"bytes,5,opt,name=sort,proto3" json:"sort,omitempty"`
+	Q             string `protobuf:"bytes,6,opt,name=q,proto3" json:"q,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -14700,10 +14707,44 @@ func (x *ListFleetPlacementActuationsRequest) GetSpec() string {
 	return ""
 }
 
+func (x *ListFleetPlacementActuationsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListFleetPlacementActuationsRequest) GetOffset() int32 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *ListFleetPlacementActuationsRequest) GetSort() string {
+	if x != nil {
+		return x.Sort
+	}
+	return ""
+}
+
+func (x *ListFleetPlacementActuationsRequest) GetQ() string {
+	if x != nil {
+		return x.Q
+	}
+	return ""
+}
+
 type ListFleetPlacementActuationsResponse struct {
-	state         protoimpl.MessageState     `protogen:"open.v1"`
-	Actuations    []*FleetPlacementActuation `protobuf:"bytes,1,rep,name=actuations,proto3" json:"actuations,omitempty"`
-	Count         int32                      `protobuf:"varint,2,opt,name=count,proto3" json:"count,omitempty"`
+	state      protoimpl.MessageState     `protogen:"open.v1"`
+	Actuations []*FleetPlacementActuation `protobuf:"bytes,1,rep,name=actuations,proto3" json:"actuations,omitempty"`
+	// count is the records on this page; total the records that matched.
+	Count  int32 `protobuf:"varint,2,opt,name=count,proto3" json:"count,omitempty"`
+	Total  int32 `protobuf:"varint,3,opt,name=total,proto3" json:"total,omitempty"`
+	Limit  int32 `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
+	Offset int32 `protobuf:"varint,5,opt,name=offset,proto3" json:"offset,omitempty"`
+	// next_offset is the next page's offset, 0 on the last page.
+	NextOffset    int32 `protobuf:"varint,6,opt,name=next_offset,json=nextOffset,proto3" json:"next_offset,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -14748,6 +14789,34 @@ func (x *ListFleetPlacementActuationsResponse) GetActuations() []*FleetPlacement
 func (x *ListFleetPlacementActuationsResponse) GetCount() int32 {
 	if x != nil {
 		return x.Count
+	}
+	return 0
+}
+
+func (x *ListFleetPlacementActuationsResponse) GetTotal() int32 {
+	if x != nil {
+		return x.Total
+	}
+	return 0
+}
+
+func (x *ListFleetPlacementActuationsResponse) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListFleetPlacementActuationsResponse) GetOffset() int32 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *ListFleetPlacementActuationsResponse) GetNextOffset() int32 {
+	if x != nil {
+		return x.NextOffset
 	}
 	return 0
 }
@@ -16107,15 +16176,24 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	" \x01(\tR\aoutcome\x12\x16\n" +
 	"\x06detail\x18\v \x01(\tR\x06detail\x129\n" +
 	"\n" +
-	"ordered_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\torderedAt\"V\n" +
+	"ordered_at\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\torderedAt\"\xa6\x01\n" +
 	"#ListFleetPlacementActuationsRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x12\n" +
-	"\x04spec\x18\x02 \x01(\tR\x04spec\"\x8f\x01\n" +
+	"\x04spec\x18\x02 \x01(\tR\x04spec\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12\x16\n" +
+	"\x06offset\x18\x04 \x01(\x05R\x06offset\x12\x12\n" +
+	"\x04sort\x18\x05 \x01(\tR\x04sort\x12\f\n" +
+	"\x01q\x18\x06 \x01(\tR\x01q\"\xf4\x01\n" +
 	"$ListFleetPlacementActuationsResponse\x12Q\n" +
 	"\n" +
 	"actuations\x18\x01 \x03(\v21.quicbaas.orchestrator.v1.FleetPlacementActuationR\n" +
 	"actuations\x12\x14\n" +
-	"\x05count\x18\x02 \x01(\x05R\x05count*\xdf\x01\n" +
+	"\x05count\x18\x02 \x01(\x05R\x05count\x12\x14\n" +
+	"\x05total\x18\x03 \x01(\x05R\x05total\x12\x14\n" +
+	"\x05limit\x18\x04 \x01(\x05R\x05limit\x12\x16\n" +
+	"\x06offset\x18\x05 \x01(\x05R\x06offset\x12\x1f\n" +
+	"\vnext_offset\x18\x06 \x01(\x05R\n" +
+	"nextOffset*\xdf\x01\n" +
 	"\n" +
 	"TaskStatus\x12\x1b\n" +
 	"\x17TASK_STATUS_UNSPECIFIED\x10\x00\x12\x17\n" +

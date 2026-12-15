@@ -35,8 +35,11 @@ tenant flag. `fleet` has the persistent flag `--output json|yaml|table`.
 
 Placement specs say where a role's work may run across the fleet's hosts
 (go-quicbaas#1681; [api.md](api.md#placement-specs), design in
-[docs/scheduler/](../scheduler/)). Every verb takes the spec's name except
-`list` and `consent`, and `actuations` takes it optionally; the tenant is `--tenant`.
+[docs/scheduler/](../scheduler/)). `get`, `withdraw`, `drift` and
+`declare` take the spec's name; `consent answer` takes a request id; `list` and
+`consent list` take none; `actuations` takes an optional spec name and the
+shared list flags (`--limit`, `--offset`, `--sort id|ordered_at[:desc]`,
+`--search`, `--all`). The tenant is `--tenant`.
 
 | Verb | Flags | Notes |
 |---|---|---|
@@ -47,7 +50,7 @@ Placement specs say where a role's work may run across the fleet's hosts
 | `fleet placement drift <name>` | | The read-only drift report: work on hosts the spec does not admit, each with its remedy. |
 | `fleet placement consent list` | `--state pending\|granted\|refused` | The tenant's per-move consent requests (all states when `--state` is empty). The table shows ID, state, spec, generation, class, work, source host and the subject that answered. |
 | `fleet placement consent answer <id>` | `--grant` or `--refuse` (exactly one), `--reason` | Answers a pending request. The CLI sends no decider: the server records the authenticated subject as `by`. Both or neither of `--grant`/`--refuse` is refused before any call. |
-| `fleet placement actuations [name]` | | The actuator's ledger, of one spec when named. The table shows ID, outcome, spec, generation, role, work, from and to host, when it was ordered and the refusal or error. |
+| `fleet placement actuations [name]` | | The actuator's ledger, of one spec when named. The table shows ID, outcome, spec, generation, role, work, from and to host, when it was ordered (empty when unset) and the tenant-safe reason. Paged: `--limit`, `--offset`, `--sort`, `--search`, `--all`. |
 
 ```sh
 quicbaas fleet placement declare agents --role agent --hosts h1,h2 --tenant acme

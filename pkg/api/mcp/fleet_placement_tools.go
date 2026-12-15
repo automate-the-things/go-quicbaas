@@ -91,10 +91,10 @@ func (r *ToolRegistry) registerFleetPlacementTools() {
 	r.addTool(ToolDefinition{
 		Name:        "quicbaas_fleet_placement_actuation_list",
 		Description: "List a tenant's placement actuation records: one per move the actuator ordered and outcome (relocated, admission_refused, failed), optionally of one spec.",
-		InputSchema: map[string]interface{}{"type": "object", "properties": map[string]interface{}{
+		InputSchema: map[string]interface{}{"type": "object", "properties": withPageProperties(map[string]interface{}{
 			"tenant_id": map[string]interface{}{"type": "string", "description": "Tenant; empty is the caller's"},
 			"spec":      map[string]interface{}{"type": "string", "description": "Spec name; empty is every spec"},
-		}},
+		}, "id, ordered_at")},
 	})
 }
 
@@ -150,11 +150,11 @@ func (r *ToolRegistry) executeFleetPlacementTool(ctx context.Context, name strin
 			Reason: getString(args, "reason"),
 		})
 	case "quicbaas_fleet_placement_actuation_list":
-		records, err := svc.ListActuations(ctx, tenant, getString(args, "spec"))
+		result, err := svc.ListActuationsPage(ctx, tenant, getString(args, "spec"), pageFromArgs(args))
 		if err != nil {
 			return nil, err
 		}
-		return map[string]interface{}{"actuations": records, "count": len(records)}, nil
+		return pageResultFields(result, map[string]interface{}{"actuations": result.Items, "count": len(result.Items)}), nil
 	}
 	return nil, api.NewUnknownToolError(name)
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -173,6 +174,20 @@ func TestEmbeddedFleetPlacement_Actuations(t *testing.T) {
 	if resp.Count != 1 || resp.Actuations[0].WorkID != "s1" || resp.Actuations[0].Outcome != "relocated" ||
 		resp.Actuations[0].ToHost != "h1" || resp.Actuations[0].OrderedAt.IsZero() {
 		t.Fatalf("actuations = %+v", resp)
+	}
+	if resp.Total != 1 || resp.Limit != 25 || resp.Offset != 0 || resp.HasMore() {
+		t.Fatalf("envelope = %+v, want the default page of one record", resp.Envelope)
+	}
+	paged, err := client.ListFleetPlacementActuations(acme, &orchestratorSDK.ListFleetPlacementActuationsRequest{
+		Spec: "agents", Params: page.Params{Limit: 1, Offset: 1},
+	})
+	if err != nil || paged.Count != 0 || paged.Total != 1 || paged.Offset != 1 || paged.Limit != 1 {
+		t.Fatalf("page past the end = %+v, %v", paged, err)
+	}
+	if _, err := client.ListFleetPlacementActuations(acme, &orchestratorSDK.ListFleetPlacementActuationsRequest{
+		Params: page.Params{Sort: "detail"},
+	}); err == nil {
+		t.Fatal("ListFleetPlacementActuations sorted by an unknown field succeeded")
 	}
 	none, err := client.ListFleetPlacementActuations(acme, &orchestratorSDK.ListFleetPlacementActuationsRequest{Spec: "other"})
 	if err != nil || none.Count != 0 || none.Actuations == nil {

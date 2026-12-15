@@ -2724,9 +2724,22 @@ message FleetPlacementActuation {
 message ListFleetPlacementActuationsRequest {
     string tenant_id = 1;
     string spec = 2;
+    // limit is the page size (default 25, capped at 100); offset the records
+    // to skip; sort "id" (the default) or "ordered_at", either with ":desc";
+    // q a search over the records' text fields.
+    int32 limit = 3;
+    int32 offset = 4;
+    string sort = 5;
+    string q = 6;
 }
 
 message ListFleetPlacementActuationsResponse {
     repeated FleetPlacementActuation actuations = 1;
+    // count is the records on this page; total the records that matched.
     int32 count = 2;
+    int32 total = 3;
+    int32 limit = 4;
+    int32 offset = 5;
+    // next_offset is the next page's offset, 0 on the last page.
+    int32 next_offset = 6;
 }
