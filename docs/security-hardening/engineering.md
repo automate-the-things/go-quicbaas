@@ -1,6 +1,6 @@
 # Security Hardening — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-11
+> **Status: NORMATIVE** · Last verified: 2026-12-15
 > Implementation contract: exported surface, invariants, errors, configuration, tests. Feature folder: `docs/security-hardening/`.
 
 This guide provides actionable recommendations for hardening QuicBaaS deployments in production environments. Follow these guidelines to minimize attack surface, enforce defense-in-depth, and meet compliance requirements.
@@ -1311,23 +1311,49 @@ change of its own once the FIPS test shards are green (#2846), not in the
 security-hardening row's PR. The nightly run (`test-fips-shard`, nightly.yml)
 is the full, unexcluded one.
 
-`FIPS_EXCLUDE` is empty: every package passes under `fips140=only`, including
-`pkg/security`'s keyring encryption, which this page once listed as a known
-gap. The list may only shrink. An entry is
-one package with the remediation issue in its comment (test/buildgates checks
-that it cites one), and the target fails on an entry that names no package or
-that leaves nothing to test. Adding an entry means a change made a compliant
-package refuse: fix the change instead.
+`FIPS_EXCLUDE` is empty, and the gate passes over the whole module. The 11
+packages #3229 listed had been remediated on main before it landed:
 
-Two refusals the gate pins as behaviour, not failures:
+| Package | Remediated by |
+|---|---|
+| `pkg/api/grpc`, `pkg/server` | #2710 (RSA key policy, HMAC key length) |
+| `pkg/backup`, `pkg/catalog` | #2939 (random-nonce AES-GCM, same stored layout) |
+| `pkg/secrets` | #2939, #3037 (random-nonce AES-GCM; the ChaCha20-Poly1305 refusal is asserted) |
+| `pkg/iam` | #3036, #2710 (the SHA-1 TOTP refusal is asserted) |
+| `pkg/sdlc` | #2710 (webhook HMAC key floor) |
+| `pkg/security` | #3037 (keyring decrypt opens through random-nonce AES-GCM) |
+| `pkg/service` | #2710, #3037, #3239 (RSA key policy, AEAD refusals, RSA-PSS salt) |
+| `pkg/signalbridge` | #3037 (the X25519 and SHA-1 refusals are asserted) |
+| `pkg/xkms` | #2940, #3063 (Ed25519 random source; the explicit-IV AES-GCM refusal is asserted) |
+
+`pkg/security`'s keyring encryption, which this page once listed as a known
+gap, is among them: since #3037 `EncryptionManager.Decrypt` opens with
+go-xkms's `GCMNonceModeRandom`, which `fips140=only` approves, over the same
+stored layout, so no go-xkms change was needed.
+
+The list may only shrink. An entry is one package with the remediation issue
+in its comment (test/buildgates checks that it cites one), and the target fails
+on an entry that names no package or that leaves nothing to test
+(`TestFIPSGateRefusesABadExclusion`). Adding an entry means a change made a
+compliant package refuse: fix the change instead.
+
+Two refusals the gate keeps as behaviour, not failures. Both shipped on main
+before this row; each is pinned by the tests named here:
 
 - Webhook HMAC secrets shorter than 14 bytes (112 bits, the FIPS 140-3 HMAC
-  key floor, `sdlc.MinWebhookSecretBytes`) are refused in every mode: at
-  configuration time as an `sdlc.InvalidInputError` on `secret`, and at
-  verification as an `sdlc.WebhookUnverifiedError`, so a binding that
-  works without FIPS cannot start failing when `fips140=only` is turned on.
-- RSA-PSS signing refuses a salt longer than the hash in FIPS mode with
-  `kms.ErrPSSSaltLength` (FIPS 186-5 caps it at the hash length).
+  key floor, `sdlc.MinWebhookSecretBytes` in `pkg/sdlc/forge_gitea.go`) are
+  refused in every mode. At configuration time the refusal is an
+  `sdlc.InvalidInputError` on `secret`
+  (`TestEnsureWebhook_RefusesASecretShorterThan112Bits` (`pkg/sdlc/forge_gitea_test.go`)).
+  At verification it is an `sdlc.WebhookUnverifiedError`
+  (`TestVerifyWebhook_RefusesASecretShorterThan112Bits` (`pkg/sdlc/forge_gitea_test.go`),
+  `TestGitHubVerifyWebhook_FIPSRefusesAShortSecret` (`pkg/sdlc/forge_github_webhook_test.go`)).
+  So a binding that works without FIPS cannot start failing when
+  `fips140=only` is turned on.
+- In FIPS mode, RSA-PSS signing refuses a salt longer than the hash with
+  `kms.ErrPSSSaltLength` (FIPS 186-5 caps it at the hash length;
+  `pkg/kms/xkms_backend.go`, #3239)
+  (`TestXKMSBackend_SignPSS_RefusesBadDigestAndSaltLength` (`pkg/kms/xkms_backend_pss_test.go`)).
 
 **The AES-128 field path carries one `#nosec G407`.**
 `cipher.NewGCMWithRandomNonce`'s `Seal` takes a nil nonce by contract — it
