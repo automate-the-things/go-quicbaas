@@ -73,7 +73,7 @@ func TestRevertRedMainFollowsCI(t *testing.T) {
 			re := regexp.MustCompile(pattern)
 			for job, names := range map[string][]string{
 				"lint":        {"make lint-core", "Assert every build tag selects code"},
-				"image":       {"make build", "make test-sdk-ts test-frontend test-sdk-js"},
+				"image":       {"make build", "make test-sdk-ts test-sdk-js"},
 				"unit":        {"make coverage-shard"},
 				"coverage":    {"make coverage-merge (the threshold)"},
 				"unit-pass":   {"make ${{ matrix.pass }}"},

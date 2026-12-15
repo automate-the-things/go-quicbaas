@@ -1,38 +1,28 @@
-# revert-red-main v1.3 (2026-11-13): add a job timeout (ruling 580).
-# revert-red-main v1.2 (2026-11-08, Tenant Agent m2101 item 2): read
-# AGENT_LOGIN and AGENT_DOMAIN from repository Actions variables.
-#
-# revert-red-main v1.1 (2026-10-26, xkey-android #67): REVERT_STEPS names
-# ci.yml v1.27's `make lint-gates` step, a deterministic lint stage, so a
-# main that goes red in the lint-gates job reverts like one red in `make lint`.
-#
-# revert-red-main v1 (ci-template v1.23; owner item 101 as approved, Company
-# Agent m650 item 3, 2026-10-18): "red on main reverts the merge and reopens
-# the PR". Source of truth: software/templates/github-actions/revert-red-main.yml
-# in the handbook. Copy to .github/workflows/revert-red-main.yml beside ci.yml.
+# Revert Red Main: when a merge turns main red, revert it and put the change
+# back up for its author.
 #
 # A PR merges on the PR tier (lint, build, unit test, race); main then runs
-# the full tier (ci-standard.md §8). When main's full tier goes red because
-# of a merge, this workflow:
+# the full tier. When main's full tier goes red because of a merge, this
+# workflow:
 #   1. opens a PR `revert/<sha12>` that reverts the merge commit onto main's
-#      tip, as the repository's own agent (AGENT_TOKEN). Every change reaches
-#      main through a PR (sdlc.md §2): nothing is pushed to main and nothing
-#      is force-pushed. The revert PR goes through CI and review;
+#      tip, as the repository's agent account (AGENT_TOKEN). Every change
+#      reaches main through a PR: nothing is pushed to main and nothing is
+#      force-pushed. The revert PR goes through CI and review like any PR;
 #   2. puts the change back up for its author, as a draft so automerge does
-#      not merge it again before it is fixed. A merged PR cannot be reopened
-#      on Gitea, so a directly merged PR #N comes back as a new draft PR
-#      `reland/N` from its recorded head, titled "WIP: Reland #N: <title>". A
-#      merge train closes the PRs it carries without merging them, so each
-#      carried PR is reopened itself, its branch restored at the head the
-#      train recorded and its title prefixed "WIP: ";
+#      not merge it again before it is fixed. A merged PR cannot be reopened,
+#      so a directly merged PR #N comes back as a new draft PR `reland/N` from
+#      its recorded head, titled "WIP: Reland #N: <title>". A merge train
+#      closes the PRs it carries without merging them, so each carried PR is
+#      reopened itself, its branch restored at the head the train recorded and
+#      its title prefixed "WIP: ";
 #   3. reopens the issues the merged PR closed, and comments on every PR it
 #      touched with the failing run. Every PR it puts back up carries, as the
 #      first line of its body, and every issue it reopens carries, as a
-#      comment, one line naming the red run and the failed job (Company Agent
-#      m700 Q1), so nobody has to find out why it came back.
+#      comment, one line naming the red run and the failed job, so nobody has
+#      to find out why it came back.
 #
 # It reverts only a failure it can pin on the merge; anything else is left to
-# the coordinator:
+# the maintainers:
 #   - the run is a push to main (not schedule, dispatch or a PR) whose
 #     conclusion is failure, read again from the API by run id;
 #   - a job failed in a step named in REVERT_STEPS, the deterministic stages.
@@ -40,16 +30,16 @@
 #     fault (a new advisory, a new upstream release), so they never revert;
 #     neither does a failure in a setup step (checkout, image build, reap);
 #   - no failed job's log carries an INFRA_MARKERS line (a runner, Docker,
-#     disk or OOM fault: devops.md §10's "red job, zero findings" is a rerun);
+#     disk or out-of-memory fault is rerun, not reverted);
 #   - the parent commit's `CI / CI Gate (push)` is success, so main was green
 #     before this merge and the merge is the culprit;
 #   - the merge is not itself a revert (head branch revert/*), and main does
 #     not already carry a revert of it.
 # A cancelled run never reaches it (conclusion cancelled, not failure).
 #
-# Runs only from the base branch's definition (workflow_run), like
-# automerge.yml; it fetches refs and runs no PR code. Gitea only: the
-# github.com mirror takes no merges.
+# Runs only from the base branch's definition (workflow_run); it fetches refs
+# and runs no PR code. It does not run on github.com, where the repository
+# takes no merges.
 
 name: Revert Red Main
 
@@ -90,7 +80,7 @@ jobs:
           # extended regex over ci.yml's step names. Add the repo's CUSTOMIZE
           # lint, build, unit, race and integration-class steps; never a
           # security, deps-check, trivy or setup step.
-          REVERT_STEPS: '^(make lint-core|make secure-analyzer-[a-z-]+|make vet-integration-[a-z-]+|make lint-gates|Assert every build tag selects code|make build|make test-sdk-ts test-frontend test-sdk-js|make coverage-shard|make coverage-merge \(the threshold\)|make (test-sdk-go|unit-pass-[a-z-]+|test-awskms|test-tooling|test-software-factory-worker|\$\{\{ matrix\.pass \}\})|make integration-test \(integration image\)|No direct go-objstore import outside the storage seam)$'
+          REVERT_STEPS: '^(make lint-core|make secure-analyzer-[a-z-]+|make vet-integration-[a-z-]+|make lint-gates|Assert every build tag selects code|make build|make test-sdk-ts test-sdk-js|make coverage-shard|make coverage-merge \(the threshold\)|make (test-sdk-go|unit-pass-[a-z-]+|test-awskms|test-tooling|test-software-factory-worker|\$\{\{ matrix\.pass \}\})|make integration-test \(integration image\)|No direct go-objstore import outside the storage seam)$'
           INFRA_MARKERS: 'Cannot connect to the Docker daemon|no space left on device|signal: killed|exit status 137|exit code 137|OOMKilled|toomanyrequests|lost communication with the server|The runner has received a shutdown signal'
         shell: bash
         run: |

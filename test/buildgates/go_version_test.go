@@ -15,9 +15,9 @@ package buildgates
 
 import (
 	"fmt"
+	"go/version"
 	"os/exec"
 	"path"
-	"go/version"
 	"path/filepath"
 	"strings"
 	"testing"
