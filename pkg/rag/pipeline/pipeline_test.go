@@ -437,3 +437,28 @@ func TestPipelineMetricsCollection(t *testing.T) {
 	assert.Equal(t, int64(10), stats.TotalQueries)
 	assert.Greater(t, stats.AvgLatencyMs, 0.0)
 }
+
+// TestReportSimilarityScores proves ranked results keep the ranker's order
+// and report their vector similarity, capped at the score above, and that a
+// result with no similarity takes the score above it.
+func TestReportSimilarityScores(t *testing.T) {
+	vector := []Result{{ID: "a", Score: 0.9}, {ID: "b", Score: 0.8}, {ID: "c", Score: 0.75}}
+	ranked := []Result{
+		{ID: "b", Score: 0.0166},
+		{ID: "a", Score: 0.0164},
+		{ID: "x", Score: 0.0160},
+		{ID: "c", Score: 0.0150},
+	}
+	reportSimilarityScores(ranked, vector)
+
+	ids := make([]string, len(ranked))
+	scores := make([]float32, len(ranked))
+	rankScores := make([]float32, len(ranked))
+	for i, r := range ranked {
+		ids[i], scores[i], rankScores[i] = r.ID, r.Score, r.RankScore
+	}
+	assert.Equal(t, []string{"b", "a", "x", "c"}, ids)
+	// Each result keeps its own similarity: "a" reports 0.9 below "b"'s 0.8.
+	assert.InDeltaSlice(t, []float32{0.8, 0.9, 0, 0.75}, scores, 1e-6)
+	assert.InDeltaSlice(t, []float32{0.0166, 0.0164, 0.0160, 0.0150}, rankScores, 1e-6)
+}

@@ -154,35 +154,46 @@ ARG PROTOC_GEN_GO_GRPC_VERSION
 # by this toolchain, at the pin CI's own gopls would be.
 ARG GOPLS_VERSION
 
-# The dependency floors gopls and gosec are built with (toolchain.mk's
+# gitleaks, the credential scanner the ai-native diff guard runs (installed in
+# the runtime stage below). Its release binaries are linked with a Go and
+# dependencies that carry fixed CVEs, so it is built here from its module at
+# this pin, the version CI runs, like gosec and gopls.
+ARG GITLEAKS_VERSION
+
+# The dependency floors gopls, gosec and gitleaks are built with (toolchain.mk's
 # GO_TOOL_DEPENDENCY_FLOORS, which says which CVEs they close). Space-separated
 # module@version pairs; no default, for the same reason as the pins above.
 ARG GO_TOOL_DEPENDENCY_FLOORS
 
 # DEVCACHE_GOPROXY is the fleet's Go module cache
 # (../handbook/software/conventions/devops.md section 2a). NO DEFAULT, and
-# NEVER an ENV: unset (the common case away from the fleet) must build exactly
-# as it did before the cache existed, and a value here would outlive the RUN
-# that needs it. It is turned into GOPROXY for the one RUN below that runs
-# `go install` / `go get` / `go build`, and nowhere else.
-ARG DEVCACHE_GOPROXY
-
+# NEVER a build arg or an ENV: a build arg is recorded with its value in the
+# image history, and unset (the common case away from the fleet) must build
+# exactly as it did before the cache existed. It arrives as the BuildKit
+# secret devcache_goproxy, passed only when set, and is turned into GOPROXY
+# for the one RUN below that runs `go install` / `go get` / `go build`, and
+# nowhere else.
 ENV CGO_ENABLED=0 GOBIN=/toolchain/bin
 
-RUN set -eux; \
-    if [ -z "${GOLANGCI_VERSION:-}" ] || [ -z "${GOSEC_VERSION:-}" ] || [ -z "${GOVULNCHECK_VERSION:-}" ] || [ -z "${ACTIONLINT_VERSION:-}" ] || [ -z "${GOPLS_VERSION:-}" ] || [ -z "${GO_TOOL_DEPENDENCY_FLOORS:-}" ] || [ -z "${PROTOC_GEN_GO_VERSION:-}" ] || [ -z "${PROTOC_GEN_GO_GRPC_VERSION:-}" ]; then \
-        echo "GOLANGCI_VERSION, GOSEC_VERSION, GOVULNCHECK_VERSION, ACTIONLINT_VERSION, GOPLS_VERSION, GO_TOOL_DEPENDENCY_FLOORS, PROTOC_GEN_GO_VERSION and PROTOC_GEN_GO_GRPC_VERSION are required build arguments." >&2; \
+RUN --mount=type=secret,id=devcache_goproxy \
+    set -eux; \
+    if [ -z "${GOLANGCI_VERSION:-}" ] || [ -z "${GOSEC_VERSION:-}" ] || [ -z "${GOVULNCHECK_VERSION:-}" ] || [ -z "${ACTIONLINT_VERSION:-}" ] || [ -z "${GOPLS_VERSION:-}" ] || [ -z "${GITLEAKS_VERSION:-}" ] || [ -z "${GO_TOOL_DEPENDENCY_FLOORS:-}" ] || [ -z "${PROTOC_GEN_GO_VERSION:-}" ] || [ -z "${PROTOC_GEN_GO_GRPC_VERSION:-}" ]; then \
+        echo "GOLANGCI_VERSION, GOSEC_VERSION, GOVULNCHECK_VERSION, ACTIONLINT_VERSION, GOPLS_VERSION, GITLEAKS_VERSION, GO_TOOL_DEPENDENCY_FLOORS, PROTOC_GEN_GO_VERSION and PROTOC_GEN_GO_GRPC_VERSION are required build arguments." >&2; \
         echo "Build with 'make build-worker-image', which passes the Makefile's pins." >&2; \
         exit 1; \
     fi; \
+    { set +x; } 2>/dev/null; \
+    DEVCACHE_GOPROXY="$(cat /run/secrets/devcache_goproxy 2>/dev/null || :)"; \
     GOPROXY="${DEVCACHE_GOPROXY:+${DEVCACHE_GOPROXY%/}|https://proxy.golang.org|direct}"; \
     [ -z "${GOPROXY}" ] || export GOPROXY; \
+    unset DEVCACHE_GOPROXY; \
+    set -x; \
     go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_VERSION}"; \
     go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"; \
     go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"; \
     go install "google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}"; \
     go install "google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}"; \
-    # gopls and gosec are the two tools this image ships whose own newest
+    # gopls, gosec and gitleaks are the tools this image ships whose own newest
     # releases carry vulnerable dependencies, and `go install tool@version`
     # cannot change a dependency. So each is built from a throwaway module:
     # require the tool at its pin, raise every floor the tool already depends
@@ -211,7 +222,7 @@ RUN set -eux; \
         done; \
         if [ -n "$floors" ]; then go get $floors; fi; \
         if [ -n "$5" ]; then go mod edit -replace "$5=$5@$held"; fi; \
-        go build -ldflags "$4" -o "${GOBIN}/$1" "$2"; \
+        go build -trimpath -ldflags "$4" -o "${GOBIN}/$1" "$2"; \
         cd /; \
         rm -rf "$dir"; \
     }; \
@@ -225,8 +236,17 @@ RUN set -eux; \
     # golang.org/x/mod requires a newer x/tools -- for x/mod's own tests, not
     # its code. So x/tools is held at gopls's version while x/mod is raised.
     build_with_floors gopls "golang.org/x/tools/gopls" "${GOPLS_VERSION}" "" "golang.org/x/tools"; \
+    # gitleaks stamps its version as its release build does (goreleaser's
+    # -X version.Version, without the v); a bare build reports "version is
+    # set by build process". It is moved out of GOBIN, which the runtime
+    # stage copies to GOPATH/bin, because the runtime stage installs it in
+    # /usr/local/bin, where the diff guard and the toolchain probe run it.
+    build_with_floors gitleaks "github.com/zricethezav/gitleaks/v8" "${GITLEAKS_VERSION}" "-X github.com/zricethezav/gitleaks/v8/version.Version=${GITLEAKS_VERSION#v}" ""; \
+    mkdir -p /toolchain/gitleaks; \
+    mv "${GOBIN}/gitleaks" /toolchain/gitleaks/gitleaks; \
     "${GOBIN}/gopls" version; \
-    "${GOBIN}/gosec" -version
+    "${GOBIN}/gosec" -version; \
+    /toolchain/gitleaks/gitleaks version
 
 FROM debian:trixie-slim
 
@@ -618,12 +638,11 @@ RUN set -eux; \
     rm -rf "/tmp/$zipname" /tmp/protoc; \
     test "$(protoc --version)" = "libprotoc ${PROTOC_VERSION}"
 
-# NODE.JS runs the claude and codex CLIs, the npm-built language servers
-# below and a project's own frontend build. FROM THE nodejs.org RELEASE
-# TARBALL, because Debian's nodejs is a major behind the line the agent CLIs
-# track. Each architecture's SHA-256 is pinned beside the version, as the
-# release's SHASUMS256.txt publishes it (toolchain.mk NODE_*), and the bundled
-# npm is upgraded to NPM_VERSION in the npm layer below.
+# NODE.JS runs the agent CLIs and the language servers below; npm is used to
+# install them and removed afterwards (see the agent-CLI layer). FROM THE
+# nodejs.org RELEASE TARBALL, because Debian's nodejs is a major behind the
+# line the agent CLIs track. Each architecture's SHA-256 is pinned beside the
+# version, as the release's SHASUMS256.txt publishes it (toolchain.mk NODE_*).
 ARG NODE_VERSION
 ARG NODE_SHA256_X86_64
 ARG NODE_SHA256_AARCH64
@@ -731,73 +750,37 @@ RUN set -eux; \
 # `typescript` from its own prefix, where this install puts it.
 #
 # DEVCACHE_NPM_REGISTRY: the fleet's npm cache (devops.md section 2a). NO
-# DEFAULT and NEVER an ENV, for the same reason as the Go caches above.
+# DEFAULT and NEVER a build arg or an ENV, for the same reason as the Go
+# caches above: it arrives as the BuildKit secret devcache_npm_registry.
 # devcache-env (installed earlier in this stage) sets npm_config_registry
 # only when it is set and the cache answers; unset or unreachable, npm keeps
 # its own default registry. It is eval'd in every RUN that installs from npm.
 #
-# NPM_BUNDLED_DEPENDENCY_FLOORS replaces packages npm bundles in its own
-# node_modules with the patch release that fixes a CVE the trivy gate reads
-# there (toolchain.mk). Each name@version=integrity entry is fetched with
-# `npm pack` -- through the same registry as every other npm fetch here -- its
-# tarball checked against the pinned registry integrity, and unpacked over
-# npm's copy. The build fails when npm already bundles the floor or newer, or
-# no longer bundles the package, so a stale floor cannot outlive the npm
-# release that fixed it; and when a floor is more than a patch release of
-# npm's copy, so npm keeps the major and minor its own dependents declared.
-# An empty NPM_BUNDLED_DEPENDENCY_FLOORS means npm bundles no copy that needs
-# a floor.
-# The language-server install that follows is the proof npm still works.
+# NPM IS A BUILD TOOL HERE. It is upgraded to NPM_VERSION because npm 12 is
+# what runs the agent-CLI install below with --allow-scripts. The agent-CLI
+# layer removes npm, npx and corepack after the last global install, so the
+# image ships node without npm, and a project's own npm build does not run in
+# it.
 ARG NPM_VERSION
-ARG NPM_BUNDLED_DEPENDENCY_FLOORS
 ARG PYRIGHT_VERSION
 ARG TYPESCRIPT_VERSION
 ARG TYPESCRIPT_LANGUAGE_SERVER_VERSION
 ARG BASH_LANGUAGE_SERVER_VERSION
 ARG YAML_LANGUAGE_SERVER_VERSION
-ARG DEVCACHE_NPM_REGISTRY
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -eux; \
     for pin in NPM_VERSION PYRIGHT_VERSION TYPESCRIPT_VERSION TYPESCRIPT_LANGUAGE_SERVER_VERSION BASH_LANGUAGE_SERVER_VERSION YAML_LANGUAGE_SERVER_VERSION; do \
         if [ -z "$(printenv "$pin")" ]; then \
             echo "$pin is a required build argument. Build with 'make build-worker-image', which passes the repository's pins." >&2; \
             exit 1; \
         fi; \
     done; \
+    { set +x; } 2>/dev/null; \
+    DEVCACHE_NPM_REGISTRY="$(cat /run/secrets/devcache_npm_registry 2>/dev/null || :)"; export DEVCACHE_NPM_REGISTRY; \
     eval "$(devcache-env)"; \
+    unset DEVCACHE_NPM_REGISTRY; \
+    set -x; \
     npm install -g "npm@${NPM_VERSION}"; \
-    test "$(npm --version)" = "${NPM_VERSION}"; \
-    npm_modules="$(npm root -g)/npm/node_modules"; \
-    floors_dir="$(mktemp -d)"; \
-    for floor in ${NPM_BUNDLED_DEPENDENCY_FLOORS}; do \
-        spec="${floor%%=*}"; \
-        integrity="${floor#*=}"; \
-        name="${spec%@*}"; \
-        want="${spec##*@}"; \
-        if [ ! -f "$npm_modules/$name/package.json" ]; then \
-            echo "npm ${NPM_VERSION} no longer bundles $name: drop it from NPM_BUNDLED_DEPENDENCY_FLOORS." >&2; \
-            exit 1; \
-        fi; \
-        have="$(node -p 'require(process.argv[1]).version' "$npm_modules/$name/package.json")"; \
-        if [ "$(printf '%s\n%s\n' "$want" "$have" | sort -V | tail -n 1)" = "$have" ]; then \
-            echo "npm ${NPM_VERSION} bundles $name $have, at or above the floor $want: drop it from NPM_BUNDLED_DEPENDENCY_FLOORS." >&2; \
-            exit 1; \
-        fi; \
-        if [ "${have%.*}" != "${want%.*}" ]; then \
-            echo "The $name floor $want is not a patch release of npm's bundled $have." >&2; \
-            exit 1; \
-        fi; \
-        tarball="$floors_dir/$(npm pack --silent --pack-destination "$floors_dir" "$spec")"; \
-        actual="$(node -p '"sha512-" + require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64")' "$tarball")"; \
-        if [ "$actual" != "$integrity" ]; then \
-            echo "$spec: tarball integrity $actual, pinned $integrity." >&2; \
-            exit 1; \
-        fi; \
-        rm -rf "${npm_modules:?}/$name"; \
-        mkdir "$npm_modules/$name"; \
-        tar -xzf "$tarball" -C "$npm_modules/$name" --strip-components=1 --no-same-owner; \
-        test "$(node -p 'require(process.argv[1]).version' "$npm_modules/$name/package.json")" = "$want"; \
-    done; \
-    rm -rf "$floors_dir"; \
     test "$(npm --version)" = "${NPM_VERSION}"; \
     npm install -g --prefix /opt/serena/language-servers \
         "pyright@${PYRIGHT_VERSION}" \
@@ -847,23 +830,48 @@ RUN set -eux; \
 # prebuilt as the @lydell/node-pty-linux-* platform package. The npm and language-server installs
 # above need none either; the only script in their tree is fsevents, which is
 # macOS-only and never installed here.
+#
+# THE ABSENCE CHECK FORGETS THE SHELL'S COMMAND HASH FIRST. This RUN's shell
+# (dash) ran npm above and remembers /usr/local/bin/npm; dash's `command -v`
+# answers from that table without looking at the file, so after the removal
+# it still names the deleted path. `hash -r` empties the table, and the check
+# then searches the PATH as a fresh shell would. A tool it still finds is
+# printed with its file and the Debian package that owns it, if any.
 ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
 ARG GEMINI_CLI_VERSION
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -eux; \
     if [ -z "${CLAUDE_CODE_VERSION:-}" ] || [ -z "${CODEX_VERSION:-}" ] || [ -z "${GEMINI_CLI_VERSION:-}" ]; then \
         echo "CLAUDE_CODE_VERSION, CODEX_VERSION and GEMINI_CLI_VERSION are required build arguments." >&2; \
         echo "Build with 'make build-worker-image', which passes the Makefile's pins." >&2; \
         exit 1; \
     fi; \
+    { set +x; } 2>/dev/null; \
+    DEVCACHE_NPM_REGISTRY="$(cat /run/secrets/devcache_npm_registry 2>/dev/null || :)"; export DEVCACHE_NPM_REGISTRY; \
     eval "$(devcache-env)"; \
+    unset DEVCACHE_NPM_REGISTRY; \
+    set -x; \
     npm install -g --allow-scripts="@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
         "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" \
         "@google/gemini-cli@${GEMINI_CLI_VERSION}"; \
     npm cache clean --force; \
     claude --version; \
     codex --version; \
-    gemini --version
+    gemini --version; \
+    rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /root/.npm /root/.cache/node; \
+    rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack; \
+    hash -r; \
+    for tool in npm npx corepack; do \
+        if found="$(command -v "$tool")"; then \
+            echo "$tool is still on the PATH after its removal: $found" >&2; \
+            ls -l "$found" >&2 || :; \
+            dpkg -S "$(readlink -f "$found")" >&2 || :; \
+            exit 1; \
+        fi; \
+    done; \
+    node --version; \
+    claude --version
 
 # OPENCODE, the third agent CLI: the one a fleet node drives against a LOCAL
 # model server, where claude and codex drive hosted ones. A node that serves
@@ -933,6 +941,44 @@ RUN set -eux; \
     install -m 0755 "/tmp/$dir/bin/gh" /usr/local/bin/gh; \
     rm -rf "/tmp/$tarball" "/tmp/$dir"; \
     gh --version | head -n 1 | grep -qF "gh version ${GH_VERSION#v} "
+
+# GITLEAKS, the credential scanner the ai-native diff guard runs on every pushed
+# diff inside this image (pkg/sdlc/diff_guard.go; a missing scanner parks the
+# task). BUILT FROM SOURCE in the toolchain stage at the repository's pin
+# (pkg/version/toolchain.mk GITLEAKS_VERSION, the version CI runs) with this
+# image's Go and the GO_TOOL_DEPENDENCY_FLOORS, every module verified against
+# the checksum database: the release binaries are linked with a Go and
+# dependencies that carry fixed CVEs, which the trivy gate refuses. Only the
+# binary is copied here; the build proves it reports the pinned version.
+ARG GITLEAKS_VERSION
+COPY --from=toolchain --chown=root:root --chmod=0755 /toolchain/gitleaks/gitleaks /usr/local/bin/gitleaks
+RUN set -eux; \
+    if [ -z "${GITLEAKS_VERSION:-}" ]; then \
+        echo "GITLEAKS_VERSION is a required build argument." >&2; \
+        echo "Build with 'make build-worker-image', which passes the repository's pins." >&2; \
+        exit 1; \
+    fi; \
+    test "$(gitleaks version | sed -e 's/^v//')" = "${GITLEAKS_VERSION#v}"
+
+# THE GUARD'S OWN GITLEAKS CONFIG (image.go GitleaksGuardDir). The pushed-diff
+# guard passes --config and --gitleaks-ignore-path from here and scans with
+# this directory as its source, so a .gitleaks.toml or .gitleaksignore in the
+# worker's checkout is never read. gitleaks.toml extends gitleaks' built-in
+# rules and allowlists nothing; .gitleaksignore is empty. Root-owned, written
+# here because the image builds from an empty context. The build proves the
+# config parses.
+COPY <<'GITLEAKS_GUARD_TOML' /etc/quicbaas/gitleaks/gitleaks.toml
+# The ai-native pushed-diff guard's gitleaks configuration: the built-in
+# rules, nothing allowlisted.
+[extend]
+useDefault = true
+GITLEAKS_GUARD_TOML
+RUN set -eux; \
+    : > /etc/quicbaas/gitleaks/.gitleaksignore; \
+    chown -R root:root /etc/quicbaas/gitleaks; \
+    chmod 0755 /etc/quicbaas /etc/quicbaas/gitleaks; \
+    chmod 0644 /etc/quicbaas/gitleaks/gitleaks.toml /etc/quicbaas/gitleaks/.gitleaksignore; \
+    gitleaks dir --no-banner --exit-code 1 --config /etc/quicbaas/gitleaks/gitleaks.toml --gitleaks-ignore-path /etc/quicbaas/gitleaks /etc/quicbaas/gitleaks
 
 # RUBY-LSP, Ruby's language server: a gem, installed against Debian's ruby at
 # its pin (toolchain.mk RUBY_LSP_VERSION), into /usr/local/bin where serena
@@ -1108,12 +1154,9 @@ ENV GOPATH=/home/agent/go
 # asks for another fails loudly here rather than silently downloading one into
 # a sandboxed container whose network policy is the operator's to decide.
 #
-# NODE_ENV is deliberately NOT set. This image runs the project's own `make
-# build` and `make test`, whose TypeScript SDK and frontend install their
-# compilers as devDependencies; under NODE_ENV=production `npm ci` omits
-# devDependencies, tsc never lands, and `make build` fails on every project
-# that builds a frontend (go-quicbaas #966, 2026-09-21). The grep is GNU grep,
-# Debian's essential one, for the same reason: the Makefile's checks use
+# NODE_ENV is deliberately NOT set. The grep is GNU grep, Debian's essential
+# one, because this image runs the project's own `make build` and `make test`:
+# the Makefile's checks use
 # --include/--exclude-dir and -E, which a minimal grep rejects, and a rejected
 # grep in a `|| true` pipeline passes a security check that never ran.
 ENV PATH="/usr/local/go/bin:${GOPATH}/bin:${PATH}" \
@@ -1196,6 +1239,49 @@ RUN set -eu; \
     chown "${AGENT_UID}:${AGENT_GID}" /workspace; \
     chown -R "${AGENT_UID}:${AGENT_GID}" "${GOPATH}"
 
+# SERENA'S HOME IS FIXED, NOT DERIVED FROM HOME. The spawn sets HOME=/tmp and
+# the probes hand each language a fresh HOME, so anything under the agent
+# user's own home would never be read through ~/.serena. SERENA_HOME is where
+# serena keeps serena_config.yml, its logs and its language-server resources
+# whatever HOME a session has. It is declared here, after the settings check
+# above, so that check still proves a config generated from a fresh HOME.
+ENV SERENA_HOME=/home/agent/.serena
+
+# SERENA'S TYPESCRIPT INSTALLATION, WHERE SERENA PINS TSSERVER FROM.
+#
+# A project is untrusted by default (serena's config template trusts no
+# project path), and for an untrusted project serena does
+# not let typescript-language-server pick a tsserver: it pins the one in its
+# own TypeScript installation, under
+# $SERENA_HOME/language_servers/static/TypeScriptLanguageServer/<install dir>,
+# and refuses every call when that installation's typescript/lib is missing.
+# The ls_path setting above does not change that path.
+#
+# A COPY, NOT AN npm INSTALL: npm left the image with the agent CLIs above.
+# The two packages come from serena's own server prefix, at their pins, and
+# the build asserts both versions.
+#
+# THE DIRECTORY NAME IS SERENA'S, so the build asks serena's own code for it
+# rather than spelling it a second time: a serena release that renames it
+# fails here instead of in the first TypeScript session.
+RUN set -eux; \
+    for pin in TYPESCRIPT_VERSION TYPESCRIPT_LANGUAGE_SERVER_VERSION; do \
+        if [ -z "$(printenv "$pin")" ]; then \
+            echo "$pin is a required build argument. Build with 'make build-worker-image', which passes the repository's pins." >&2; \
+            exit 1; \
+        fi; \
+    done; \
+    ts_lsp="$SERENA_HOME/language_servers/static/TypeScriptLanguageServer/ts-lsp"; \
+    mkdir -p "$ts_lsp/node_modules/.bin"; \
+    cp -a /opt/serena/language-servers/lib/node_modules/typescript /opt/serena/language-servers/lib/node_modules/typescript-language-server "$ts_lsp/node_modules/"; \
+    tsls_bin="$(node -p 'const bin = require(process.argv[1]).bin; typeof bin === "string" ? bin : bin["typescript-language-server"]' "$ts_lsp/node_modules/typescript-language-server/package.json")"; \
+    ln -s "../typescript-language-server/$tsls_bin" "$ts_lsp/node_modules/.bin/typescript-language-server"; \
+    test "$(node -p 'require(process.argv[1]).version' "$ts_lsp/node_modules/typescript/package.json")" = "${TYPESCRIPT_VERSION}"; \
+    test "$("$ts_lsp/node_modules/.bin/typescript-language-server" --version)" = "${TYPESCRIPT_LANGUAGE_SERVER_VERSION}"; \
+    /opt/uv/tools/serena-agent/bin/python -c 'import os, sys; from solidlsp.language_servers.typescript_language_server import _get_install_dir, DEFAULT_TYPESCRIPT_VERSION, DEFAULT_TYPESCRIPT_LANGUAGE_SERVER_VERSION; lib = os.path.join(_get_install_dir(os.path.join(os.environ["SERENA_HOME"], "language_servers", "static", "TypeScriptLanguageServer"), DEFAULT_TYPESCRIPT_VERSION, DEFAULT_TYPESCRIPT_LANGUAGE_SERVER_VERSION), "node_modules", "typescript", "lib"); os.path.isdir(lib) or sys.exit("serena pins tsserver from " + lib + ", which is not a directory; re-check the TypeScript installation")'; \
+    chown -R "${AGENT_UID}:${AGENT_GID}" "$SERENA_HOME"; \
+    chmod -R a+rX "$SERENA_HOME"
+
 # PASSWORDLESS SUDO, BECAUSE THE CONTAINER IS THE BOUNDARY AND NOTHING INSIDE
 # IT IS.
 #
@@ -1235,6 +1321,30 @@ RUN set -eu; \
 
 USER ${AGENT_UID}:${AGENT_GID}
 WORKDIR /workspace
+
+# SERENA STARTS THE TYPESCRIPT SERVER FROM ITS OWN INSTALLATION, as the uid the
+# spawn runs as, and reads a symbol through it; otherwise the build fails.
+#
+# The project stays untrusted, serena's default, so this run takes the tsserver
+# pin path a session takes. It runs under a temporary HOME and SERENA_HOME
+# whose language_servers links to the image's: a run against the real
+# SERENA_HOME would leave a generated serena_config.yml, with its random
+# auth_secret, in the image. Nothing may be downloaded into language_servers,
+# and SERENA_HOME must hold nothing else afterwards.
+RUN set -eux; \
+    t="$(mktemp -d)"; \
+    mkdir -p "$t/project" "$t/serena"; \
+    printf '%s\n' '{"compilerOptions":{"strict":true},"include":["*.ts"]}' > "$t/project/tsconfig.json"; \
+    printf '%s\n' 'export function greet(name: string): string {' '  return "Hello, " + name;' '}' > "$t/project/greeter.ts"; \
+    ln -s "$SERENA_HOME/language_servers" "$t/serena/language_servers"; \
+    touch "$t/marker"; \
+    HOME="$t" SERENA_HOME="$t/serena" serena project create "$t/project" --language typescript > "$t/create.log" 2>&1 || { tail -n 40 "$t/create.log" >&2; exit 1; }; \
+    HOME="$t" SERENA_HOME="$t/serena" timeout 300 serena project index-file "$t/project/greeter.ts" "$t/project" -v > "$t/index.log" 2>&1 || { tail -n 40 "$t/index.log" >&2; exit 1; }; \
+    grep -qF -- '- greet at line' "$t/index.log" || { echo "serena did not read greet through its TypeScript installation:" >&2; tail -n 40 "$t/index.log" >&2; exit 1; }; \
+    downloaded="$(find -L "$SERENA_HOME/language_servers" -type f -newer "$t/marker")"; \
+    test -z "$downloaded" || { echo "serena wrote into its language servers instead of using the installed ones: $downloaded" >&2; exit 1; }; \
+    rm -rf "$t"; \
+    test "$(ls -A "$SERENA_HOME")" = "language_servers" || { echo "SERENA_HOME holds more than language_servers:" >&2; ls -A "$SERENA_HOME" >&2; exit 1; }
 
 # THE SMOKE CHECK RUNS AS THE UID THE SPAWN WILL, and it fails the BUILD.
 #
@@ -1391,6 +1501,7 @@ ARG GOPLS_VERSION
 ARG ACTIONLINT_VERSION
 ARG OPENCODE_VERSION
 ARG GH_VERSION
+ARG GITLEAKS_VERSION
 ARG PROTOC_VERSION
 ARG PROTOC_GEN_GO_VERSION
 ARG PROTOC_GEN_GO_GRPC_VERSION
@@ -1415,11 +1526,11 @@ LABEL org.opencontainers.image.title="QuicBaaS Software Factory Worker" \
       io.quicbaas.worker.shellcheck.version="${SHELLCHECK_VERSION}" \
       io.quicbaas.worker.opencode.version="${OPENCODE_VERSION}" \
       io.quicbaas.worker.gh.version="${GH_VERSION}" \
+      io.quicbaas.worker.gitleaks.version="${GITLEAKS_VERSION}" \
       io.quicbaas.worker.protoc.version="${PROTOC_VERSION}" \
       io.quicbaas.worker.protoc-gen-go.version="${PROTOC_GEN_GO_VERSION}" \
       io.quicbaas.worker.protoc-gen-go-grpc.version="${PROTOC_GEN_GO_GRPC_VERSION}" \
       io.quicbaas.worker.node.version="${NODE_VERSION}" \
-      io.quicbaas.worker.npm.version="${NPM_VERSION}" \
       io.quicbaas.worker.uv.version="${UV_VERSION}" \
       io.quicbaas.worker.pyright.version="${PYRIGHT_VERSION}" \
       io.quicbaas.worker.typescript.version="${TYPESCRIPT_VERSION}" \

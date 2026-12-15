@@ -29,7 +29,7 @@
 //	        {Type: transaction.TxnOpPut, EntityType: "users", Key: "users/1", Value: []byte("Alice Updated")},
 //	    },
 //	    Failure: []transaction.TxnOp{
-//	        {Type: transaction.TxnOpGet, EntityType: "users", Key: "users/1"},
+//	        {Type: transaction.TxnOpPut, EntityType: "users", Key: "users/1-conflict", Value: []byte("Alice Updated")},
 //	    },
 //	})
 //
@@ -53,6 +53,7 @@
 //
 // Available operation types:
 //   - TxnOpPut: Create or update a key
-//   - TxnOpGet: Retrieve a key value
+//   - TxnOpGet: refused in a transaction with invalid input; read a key
+//     with the KV client's Get instead
 //   - TxnOpDelete: Delete a key
 package transaction
