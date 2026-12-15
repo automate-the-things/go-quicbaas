@@ -1106,3 +1106,276 @@ func TestQRDBRAG_InterruptedGrowingReingestRetryShrinks(t *testing.T) {
 	assert.Empty(t, qrdbRAGTestKeys(kv, qrdbRAGCleanupKey("docs", "doc-1")))
 	assert.Len(t, qrdbRAGTestVectorIDs(vec), 1)
 }
+
+// qrdbRAGScopeKey names one (tenant, database) scope of the isolation test.
+type qrdbRAGScopeKey struct{ tenant, db string }
+
+// qrdbRAGScopedRegistry resolves each (tenant, database) to its own fake KV
+// and vector store, so a scope dropped anywhere shows up as cross-talk.
+type qrdbRAGScopedRegistry struct {
+	qrdbservice.Registry
+	mu  sync.Mutex
+	kvs map[qrdbRAGScopeKey]*fakeRAGKV
+	vec map[qrdbRAGScopeKey]*qrdbRAGScopedVectors
+}
+
+func (r *qrdbRAGScopedRegistry) stores(tenantID, db string) (*fakeRAGKV, *qrdbRAGScopedVectors) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	k := qrdbRAGScopeKey{tenantID, db}
+	if r.kvs[k] == nil {
+		r.kvs[k] = &fakeRAGKV{m: map[string][]byte{}}
+		r.vec[k] = &qrdbRAGScopedVectors{ns: map[string]uint32{}, vecs: map[string]map[uint64]*qrdbservice.VectorData{}}
+	}
+	return r.kvs[k], r.vec[k]
+}
+
+func (r *qrdbRAGScopedRegistry) KVService(tenantID, db string) (qrdbservice.KVServicer, error) {
+	kv, _ := r.stores(tenantID, db)
+	return qrdbRAGScopedKV{kv: kv}, nil
+}
+
+func (r *qrdbRAGScopedRegistry) VectorService(tenantID, db string) (qrdbservice.VectorServicer, error) {
+	_, vec := r.stores(tenantID, db)
+	return vec, nil
+}
+
+// qrdbRAGScopedKV is one scope's KV servicer over a fakeRAGKV.
+type qrdbRAGScopedKV struct {
+	qrdbservice.KVServicer
+	kv *fakeRAGKV
+}
+
+func (s qrdbRAGScopedKV) Get(ctx context.Context, key string) ([]byte, error) {
+	return s.kv.Get(ctx, key)
+}
+
+func (s qrdbRAGScopedKV) Put(ctx context.Context, key string, value []byte) error {
+	return s.kv.Put(ctx, key, value)
+}
+
+func (s qrdbRAGScopedKV) Delete(ctx context.Context, key string) error {
+	return s.kv.Delete(ctx, key)
+}
+
+func (s qrdbRAGScopedKV) Scan(ctx context.Context, prefix string) (map[string][]byte, error) {
+	return s.kv.Scan(ctx, prefix)
+}
+
+func (s qrdbRAGScopedKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return s.kv.PutIfAbsent(ctx, key, value)
+}
+
+func (s qrdbRAGScopedKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return s.kv.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (s qrdbRAGScopedKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return s.kv.CompareAndDelete(ctx, key, expected)
+}
+
+// qrdbRAGScopedVectors is one scope's vector service: the methods the RAG
+// pipeline calls, over an in-memory map.
+type qrdbRAGScopedVectors struct {
+	qrdbservice.VectorService
+	mu   sync.Mutex
+	ns   map[string]uint32
+	vecs map[string]map[uint64]*qrdbservice.VectorData
+}
+
+func (v *qrdbRAGScopedVectors) ids(namespace string) []uint64 {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	var ids []uint64
+	for id := range v.vecs[namespace] {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (v *qrdbRAGScopedVectors) CreateNamespace(_ context.Context, req *qrdbservice.CreateNamespaceRequest) (*qrdbservice.CreateNamespaceResponse, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.ns[req.Namespace] = req.Dimension
+	if v.vecs[req.Namespace] == nil {
+		v.vecs[req.Namespace] = map[uint64]*qrdbservice.VectorData{}
+	}
+	return &qrdbservice.CreateNamespaceResponse{}, nil
+}
+
+func (v *qrdbRAGScopedVectors) GetNamespaceInfo(_ context.Context, req *qrdbservice.GetNamespaceInfoRequest) (*qrdbservice.GetNamespaceInfoResponse, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	dim, ok := v.ns[req.Namespace]
+	if !ok {
+		return nil, &qrdbservice.NamespaceNotFoundError{Namespace: req.Namespace}
+	}
+	return &qrdbservice.GetNamespaceInfoResponse{Namespace: req.Namespace, Dimension: dim, VectorCount: uint64(len(v.vecs[req.Namespace]))}, nil
+}
+
+func (v *qrdbRAGScopedVectors) put(namespace string, d *qrdbservice.VectorData) error {
+	if _, ok := v.ns[namespace]; !ok {
+		return &qrdbservice.NamespaceNotFoundError{Namespace: namespace}
+	}
+	v.vecs[namespace][d.ID] = d
+	return nil
+}
+
+func (v *qrdbRAGScopedVectors) UpsertVector(_ context.Context, req *qrdbservice.UpsertVectorRequest) (*qrdbservice.UpsertVectorResponse, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err := v.put(req.Namespace, &qrdbservice.VectorData{ID: req.ID, Vector: req.Vector, Metadata: req.Metadata}); err != nil {
+		return nil, err
+	}
+	return &qrdbservice.UpsertVectorResponse{ID: req.ID, Success: true}, nil
+}
+
+func (v *qrdbRAGScopedVectors) BatchUpsert(_ context.Context, req *qrdbservice.BatchUpsertRequest) (*qrdbservice.BatchUpsertResponse, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	resp := &qrdbservice.BatchUpsertResponse{Success: true}
+	for _, d := range req.Vectors {
+		if err := v.put(req.Namespace, d); err != nil {
+			return nil, err
+		}
+		resp.IDs = append(resp.IDs, d.ID)
+		resp.InsertedCount++
+	}
+	return resp, nil
+}
+
+func (v *qrdbRAGScopedVectors) SearchSimilar(_ context.Context, req *qrdbservice.SearchSimilarRequest) (*qrdbservice.SearchSimilarResponse, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if _, ok := v.ns[req.Namespace]; !ok {
+		return nil, &qrdbservice.NamespaceNotFoundError{Namespace: req.Namespace}
+	}
+	resp := &qrdbservice.SearchSimilarResponse{}
+	for id, d := range v.vecs[req.Namespace] {
+		resp.Results = append(resp.Results, &qrdbservice.VectorSearchResult{ID: id, Score: 1, Vector: d.Vector, Metadata: d.Metadata, Rank: len(resp.Results)})
+	}
+	return resp, nil
+}
+
+func (v *qrdbRAGScopedVectors) DeleteVector(_ context.Context, req *qrdbservice.DeleteVectorRequest) (*qrdbservice.DeleteVectorResponse, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.vecs[req.Namespace], req.ID)
+	return &qrdbservice.DeleteVectorResponse{}, nil
+}
+
+func (v *qrdbRAGScopedVectors) BatchDeleteVectors(_ context.Context, req *qrdbservice.BatchDeleteVectorsRequest) (*qrdbservice.BatchDeleteVectorsResponse, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for _, id := range req.IDs {
+		delete(v.vecs[req.Namespace], id)
+	}
+	return &qrdbservice.BatchDeleteVectorsResponse{DeletedCount: len(req.IDs), Success: true}, nil
+}
+
+// Ingest, re-ingest, query and delete of one document name in one (tenant,
+// database) scope read and change only that scope's stores, through the
+// production binding.
+func TestQRDBRAG_ScopesAreIsolated(t *testing.T) {
+	reg := &qrdbRAGScopedRegistry{kvs: map[qrdbRAGScopeKey]*fakeRAGKV{}, vec: map[qrdbRAGScopeKey]*qrdbRAGScopedVectors{}}
+	svc := newQRDBRAGService(&fakeRAGEmbedder{}, qrdbservice.NewRAGBinding())
+	binder, ok := svc.(qrdbservice.RAGRegistryBinder)
+	require.True(t, ok, "the node's RAG service binds no registry")
+	binder.BindRegistry(reg)
+	defer func() { _ = svc.Close() }()
+
+	base := context.Background()
+	scopes := []struct {
+		name string
+		key  qrdbRAGScopeKey
+		ctx  context.Context
+		text string
+	}{
+		{"t-a/db1", qrdbRAGScopeKey{"t-a", "db1"}, tenant.WithDatabase(tenant.WithTenantID(base, "t-a"), "db1"),
+			"Alpha apples paragraph.\n\nAlpha rivers paragraph.\n\nAlpha mountains paragraph."},
+		{"t-b/db1", qrdbRAGScopeKey{"t-b", "db1"}, tenant.WithDatabase(tenant.WithTenantID(base, "t-b"), "db1"),
+			"Bravo apples paragraph.\n\nBravo rivers paragraph."},
+		{"t-a/db2", qrdbRAGScopeKey{"t-a", "db2"}, tenant.WithDatabase(tenant.WithTenantID(base, "t-a"), "db2"),
+			"Charlie apples paragraph.\n\nCharlie rivers paragraph."},
+	}
+	marks := map[string]string{"t-a/db1": "Alpha", "t-b/db1": "Bravo", "t-a/db2": "Charlie"}
+	ingest := func(ctx context.Context, text string) *qrdbservice.IngestDocumentResponse {
+		t.Helper()
+		ing, err := svc.IngestDocument(ctx, &qrdbservice.IngestDocumentRequest{
+			DocumentID:  "doc-1",
+			Text:        text,
+			Namespace:   "docs",
+			ChunkConfig: &qrdbservice.ChunkConfig{Strategy: "paragraph", ChunkSize: 60, MinSize: 1},
+		})
+		require.NoError(t, err)
+		return ing
+	}
+	query := func(ctx context.Context) []string {
+		t.Helper()
+		resp, err := svc.Query(ctx, &qrdbservice.RAGQueryRequest{Query: "apples rivers", Namespace: "docs", TopK: 10})
+		require.NoError(t, err)
+		var texts []string
+		for _, r := range resp.Results {
+			texts = append(texts, r.ChunkText)
+		}
+		return texts
+	}
+	onlyOwn := func(name string, texts []string) {
+		t.Helper()
+		require.NotEmpty(t, texts, "%s finds its own document", name)
+		for _, txt := range texts {
+			assert.Contains(t, txt, marks[name], "%s returned another scope's chunk", name)
+		}
+	}
+	chunkKeys := func(k qrdbRAGScopeKey) []string {
+		kv, _ := reg.stores(k.tenant, k.db)
+		var keys []string
+		for _, key := range qrdbRAGTestKeys(kv, "rag:docs:doc-1:") {
+			if rest := strings.TrimPrefix(key, "rag:docs:doc-1:"); strings.Trim(rest, "0123456789") == "" {
+				keys = append(keys, key)
+			}
+		}
+		return keys
+	}
+	vectorCount := func(k qrdbRAGScopeKey) int {
+		_, vec := reg.stores(k.tenant, k.db)
+		return len(vec.ids("docs"))
+	}
+
+	counts := map[string]int{}
+	for _, s := range scopes {
+		counts[s.name] = ingest(s.ctx, s.text).ChunkCount
+		require.Positive(t, counts[s.name])
+	}
+	for _, s := range scopes {
+		onlyOwn(s.name, query(s.ctx))
+		assert.Len(t, chunkKeys(s.key), counts[s.name], "%s chunk keys", s.name)
+		assert.Equal(t, counts[s.name], vectorCount(s.key), "%s vectors", s.name)
+	}
+
+	// A shorter re-ingest in t-a/db1 leaves the other scopes as they were.
+	shrunk := ingest(scopes[0].ctx, "Alpha orchards paragraph.")
+	require.Equal(t, 1, shrunk.ChunkCount)
+	assert.Len(t, chunkKeys(scopes[0].key), 1)
+	assert.Equal(t, 1, vectorCount(scopes[0].key))
+	onlyOwn(scopes[0].name, query(scopes[0].ctx))
+	for _, s := range scopes[1:] {
+		assert.Len(t, chunkKeys(s.key), counts[s.name], "%s chunk keys after t-a/db1 re-ingest", s.name)
+		assert.Equal(t, counts[s.name], vectorCount(s.key), "%s vectors after t-a/db1 re-ingest", s.name)
+		onlyOwn(s.name, query(s.ctx))
+	}
+
+	// Deleting t-a/db1's document leaves the same name elsewhere searchable.
+	del, err := svc.DeleteDocument(scopes[0].ctx, &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, del.ChunksRemoved)
+	assert.Empty(t, chunkKeys(scopes[0].key))
+	assert.Zero(t, vectorCount(scopes[0].key))
+	for _, s := range scopes[1:] {
+		kv, _ := reg.stores(s.key.tenant, s.key.db)
+		assert.Len(t, chunkKeys(s.key), counts[s.name], "%s chunk keys after t-a/db1 delete", s.name)
+		assert.NotEmpty(t, qrdbRAGTestKeys(kv, qrdbRAGDocMetaKey("docs", "doc-1")), "%s metadata after t-a/db1 delete", s.name)
+		assert.Equal(t, counts[s.name], vectorCount(s.key), "%s vectors after t-a/db1 delete", s.name)
+		onlyOwn(s.name, query(s.ctx))
+	}
+}
