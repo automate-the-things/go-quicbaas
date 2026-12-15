@@ -20,10 +20,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -63,7 +65,33 @@ func TestQRDBRAG_UnixSocketReachesNodeServicer(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	// The node's servicer is replaced by a recording one the proxy resolves
+	// per call: the call must reach it and succeed, so an unregistered RPC
+	// (Unimplemented) or a failed socket (Unavailable) fails the test.
+	rec := &recordingRAGServicer{RAGServicer: srv.qrdbRAGSvc}
+	srv.qrdbRAGSvc = rec
 	_, err = qrdbv1.NewQRDBServiceClient(conn).RAGListDocuments(ctx, &qrdbv1.RAGListDocumentsRequest{Namespace: "docs"})
-	require.Error(t, err, "the unbound node servicer refuses the call")
-	assert.NotContains(t, err.Error(), "not configured", "the RAG service is registered on the Unix surface")
+	require.NoError(t, err, "the RAG RPC reaches the node servicer over the Unix socket")
+	assert.Equal(t, []string{"docs"}, rec.listed(), "the node servicer observed the call")
+}
+
+// recordingRAGServicer records ListDocuments calls and answers them with an
+// empty listing; the other verbs go to the wrapped servicer.
+type recordingRAGServicer struct {
+	qrdbservice.RAGServicer
+	mu         sync.Mutex
+	namespaces []string
+}
+
+func (r *recordingRAGServicer) ListDocuments(_ context.Context, req *qrdbservice.ListRAGDocumentsRequest) (*qrdbservice.ListRAGDocumentsResponse, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.namespaces = append(r.namespaces, req.Namespace)
+	return &qrdbservice.ListRAGDocumentsResponse{}, nil
+}
+
+func (r *recordingRAGServicer) listed() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.namespaces...)
 }
