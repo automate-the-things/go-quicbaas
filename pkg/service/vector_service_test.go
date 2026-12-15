@@ -1471,6 +1471,8 @@ func TestIndexDistanceMetric(t *testing.T) {
 		{"cosine", "cosine"},
 		{"DOT_PRODUCT", "dot_product"},
 		{"dot_product", "dot_product"},
+		{"MANHATTAN", "manhattan"},
+		{"manhattan", "manhattan"},
 		{"L2", "l2"},
 		{"l2", "l2"},
 		{"", "l2"},

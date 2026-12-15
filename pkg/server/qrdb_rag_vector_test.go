@@ -531,6 +531,9 @@ type fakeRAGVectors struct {
 	lastFilter map[string]interface{}
 	// failDeleteOnce is returned by the next DeleteVectors, once.
 	failDeleteOnce error
+	// upsertHook, when set, runs at the start of each UpsertVector, outside
+	// the lock.
+	upsertHook func(ctx context.Context, id uint64)
 }
 
 var _ qrdbrag.VectorStore = (*fakeRAGVectors)(nil)
@@ -551,7 +554,10 @@ func (f *fakeRAGVectors) DeleteVectors(_ context.Context, _ string, ids []uint64
 	return nil
 }
 
-func (f *fakeRAGVectors) UpsertVector(_ context.Context, req *qrdbrag.UpsertVecRequest) (*qrdbrag.UpsertVecResponse, error) {
+func (f *fakeRAGVectors) UpsertVector(ctx context.Context, req *qrdbrag.UpsertVecRequest) (*qrdbrag.UpsertVecResponse, error) {
+	if f.upsertHook != nil {
+		f.upsertHook(ctx, req.ID)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.vecs[req.ID] = fakeRAGVector{vec: req.Vector, meta: req.Metadata}
@@ -1377,5 +1383,106 @@ func TestQRDBRAG_ScopesAreIsolated(t *testing.T) {
 		assert.NotEmpty(t, qrdbRAGTestKeys(kv, qrdbRAGDocMetaKey("docs", "doc-1")), "%s metadata after t-a/db1 delete", s.name)
 		assert.Equal(t, counts[s.name], vectorCount(s.key), "%s vectors after t-a/db1 delete", s.name)
 		onlyOwn(s.name, query(s.ctx))
+	}
+}
+
+// TestQRDBRAG_StalledWriterIsFencedAfterTakeover: a holder that stalls inside
+// the ingest while another node takes its lease over writes nothing more.
+func TestQRDBRAG_StalledWriterIsFencedAfterTakeover(t *testing.T) {
+	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
+	kv := &fakeRAGKV{m: map[string][]byte{}}
+	leases := qrdbRAGTestLeases(kv)
+	leases.ttl = time.Hour
+	svc := newQRDBRAGServiceOver(&fakeRAGEmbedder{}, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec, leases)
+
+	var fired atomic.Bool
+	vec.upsertHook = func(context.Context, uint64) {
+		if fired.CompareAndSwap(false, true) {
+			qrdbRAGTestLeaseRecord(t, kv, time.Now().Add(time.Hour))
+		}
+	}
+	_, err := svc.IngestDocument(context.Background(), &qrdbservice.IngestDocumentRequest{
+		DocumentID:  "doc-1",
+		Text:        qrdbRAGTwoParagraphs + "\n\nThe third paragraph is about mountains and snow.",
+		Namespace:   "docs",
+		ChunkConfig: &qrdbservice.ChunkConfig{Strategy: "paragraph", ChunkSize: 60, MinSize: 1},
+	})
+	require.True(t, fired.Load(), "the stall hook ran")
+	require.ErrorIs(t, err, errQRDBRAGLeaseLost)
+	for _, key := range []string{
+		qrdbRAGChunkKey("docs", "doc-1", 0),
+		qrdbRAGChunkKey("docs", "doc-1", 1),
+		qrdbRAGChunkKey("docs", "doc-1", 2),
+		qrdbRAGDocMetaKey("docs", "doc-1"),
+	} {
+		assert.Empty(t, qrdbRAGTestKeys(kv, key), "%s was not written after the takeover", key)
+	}
+	assert.LessOrEqual(t, len(qrdbRAGTestVectorIDs(vec)), 1, "at most the vector written before the takeover is stored")
+	b, _ := kv.get(qrdbRAGLeaseKey("docs", "doc-1"))
+	assert.Contains(t, string(b), "other-node", "the new holder's lease is untouched")
+}
+
+// TestQRDBRAG_FenceRefusesOwnExpiringLease: a holder whose own lease is
+// about to expire is refused before it writes.
+func TestQRDBRAG_FenceRefusesOwnExpiringLease(t *testing.T) {
+	kv := &fakeRAGKV{m: map[string][]byte{}}
+	leases := qrdbRAGTestLeases(kv)
+	leases.ttl = time.Hour
+	var clock atomic.Int64
+	start := time.Now()
+	clock.Store(start.UnixNano())
+	leases.now = func() time.Time { return time.Unix(0, clock.Load()) }
+
+	opCtx, release, err := leases.acquire(context.Background(), "docs", "doc-1")
+	require.NoError(t, err)
+	defer release()
+	require.NoError(t, qrdbRAGFence(opCtx), "a fresh lease passes the fence")
+
+	clock.Store(start.Add(time.Hour - time.Hour/10 + time.Second).UnixNano())
+	require.ErrorIs(t, qrdbRAGFence(opCtx), errQRDBRAGLeaseLost)
+	fenced := qrdbRAGFencedKV{kv}
+	key := qrdbRAGChunkKey("docs", "doc-1", 0)
+	require.ErrorIs(t, fenced.Put(opCtx, key, []byte("x")), errQRDBRAGLeaseLost)
+	assert.Empty(t, qrdbRAGTestKeys(kv, key), "the fenced Put wrote nothing")
+}
+
+// TestQRDBRAG_NoLeaseStoreHasNoFence: with no shared storage there is no
+// lease and no fence, and the service ingests and deletes as before.
+func TestQRDBRAG_NoLeaseStoreHasNoFence(t *testing.T) {
+	require.NoError(t, qrdbRAGFence(context.Background()))
+	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
+	kv := &fakeRAGKV{m: map[string][]byte{}}
+	svc := newQRDBRAGServiceOver(&fakeRAGEmbedder{}, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec, nil)
+	qrdbRAGTestIngest(t, svc, qrdbRAGTwoParagraphs)
+	assert.NotEmpty(t, qrdbRAGTestKeys(kv, "rag:docs:doc-1:"))
+	assert.NotEmpty(t, qrdbRAGTestVectorIDs(vec))
+	_, err := svc.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+	require.NoError(t, err)
+	assert.Empty(t, qrdbRAGTestKeys(kv, ""))
+	assert.Empty(t, qrdbRAGTestVectorIDs(vec))
+}
+
+// TestQRDBRAG_ColonInIDsIsRefused: a colon in a namespace or document ID
+// would make two documents share keys, so both entry points refuse it.
+func TestQRDBRAG_ColonInIDsIsRefused(t *testing.T) {
+	for _, tc := range []struct{ namespace, docID string }{
+		{"a:b", "c"},
+		{"docs", "c:d"},
+	} {
+		svc, vec, kv := qrdbRAGTestStores()
+		_, err := svc.IngestDocument(context.Background(), &qrdbservice.IngestDocumentRequest{
+			DocumentID: tc.docID,
+			Text:       qrdbRAGTwoParagraphs,
+			Namespace:  tc.namespace,
+		})
+		var invalid *qrdbRAGInvalidIDError
+		require.ErrorAs(t, err, &invalid, "ingest %q/%q", tc.namespace, tc.docID)
+		assert.Empty(t, qrdbRAGTestKeys(kv, ""), "ingest %q/%q wrote no key", tc.namespace, tc.docID)
+		assert.Empty(t, qrdbRAGTestVectorIDs(vec), "ingest %q/%q wrote no vector", tc.namespace, tc.docID)
+
+		_, err = svc.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: tc.docID, Namespace: tc.namespace})
+		var del *qrdbservice.RAGDeleteError
+		require.ErrorAs(t, err, &del, "delete %q/%q", tc.namespace, tc.docID)
+		require.ErrorAs(t, del.Cause, &invalid, "delete %q/%q", tc.namespace, tc.docID)
 	}
 }
