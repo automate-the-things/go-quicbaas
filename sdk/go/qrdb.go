@@ -162,8 +162,48 @@ type QRDBShareClient = qrdbtransport.ShareClient
 // QRDBTenantClient is a re-export of the qrdb TenantClient interface.
 type QRDBTenantClient = qrdbtransport.TenantClient
 
-// QRDBDEKClient is a re-export of the qrdb DEKClient interface.
+// QRDBDEKClient is a re-export of go-qrdb's DEKClient interface: the
+// caller's per-tenant DEK keyring (status, rotate, retire, encrypt, decrypt,
+// rewrap). Reach it through Security().QRDBDEK().
 type QRDBDEKClient = qrdbtransport.DEKClient
+
+// QRDBTenantDEKRequest is a re-export of go-qrdb's TenantDEKRequest.
+type QRDBTenantDEKRequest = qrdbtransport.TenantDEKRequest
+
+// QRDBTenantDEKStatusResponse is a re-export of go-qrdb's
+// TenantDEKStatusResponse. It never carries key material.
+type QRDBTenantDEKStatusResponse = qrdbtransport.TenantDEKStatusResponse
+
+// QRDBTenantDEKVersion is a re-export of go-qrdb's TenantDEKVersion.
+type QRDBTenantDEKVersion = qrdbtransport.TenantDEKVersion
+
+// QRDBTenantDEKRetireRequest is a re-export of go-qrdb's
+// TenantDEKRetireRequest.
+type QRDBTenantDEKRetireRequest = qrdbtransport.TenantDEKRetireRequest
+
+// QRDBTenantDEKEncryptRequest is a re-export of go-qrdb's
+// TenantDEKEncryptRequest.
+type QRDBTenantDEKEncryptRequest = qrdbtransport.TenantDEKEncryptRequest
+
+// QRDBTenantDEKEncryptResponse is a re-export of go-qrdb's
+// TenantDEKEncryptResponse.
+type QRDBTenantDEKEncryptResponse = qrdbtransport.TenantDEKEncryptResponse
+
+// QRDBTenantDEKDecryptRequest is a re-export of go-qrdb's
+// TenantDEKDecryptRequest.
+type QRDBTenantDEKDecryptRequest = qrdbtransport.TenantDEKDecryptRequest
+
+// QRDBTenantDEKDecryptResponse is a re-export of go-qrdb's
+// TenantDEKDecryptResponse.
+type QRDBTenantDEKDecryptResponse = qrdbtransport.TenantDEKDecryptResponse
+
+// QRDBTenantDEKRewrapRequest is a re-export of go-qrdb's
+// TenantDEKRewrapRequest.
+type QRDBTenantDEKRewrapRequest = qrdbtransport.TenantDEKRewrapRequest
+
+// QRDBTenantDEKRewrapResponse is a re-export of go-qrdb's
+// TenantDEKRewrapResponse.
+type QRDBTenantDEKRewrapResponse = qrdbtransport.TenantDEKRewrapResponse
 
 // QRDBEmbeddingClient is a re-export of go-qrdb's EmbeddingClient interface:
 // go-qrdb's embedding service (Embed, BatchEmbed, ListEmbeddingModels).
@@ -986,6 +1026,9 @@ func (c *client) buildQRDBEmbeddedClient() (*qrdbsdk.Client, error) {
 	}
 	if s.Audit != nil {
 		embOpts = append(embOpts, qrdbembedded.WithAuditLogger(s.Audit))
+	}
+	if s.DEK != nil {
+		embOpts = append(embOpts, qrdbembedded.WithDEKService(s.DEK))
 	}
 
 	t, err := qrdbembedded.New(s.KV, s.Admin, embOpts...)

@@ -125,6 +125,16 @@ type SecurityService interface {
 	// QRDBEmbeddedServicers.Audit is nil).
 	QRDBAudit() (QRDBAuditClient, error)
 
+	// QRDBDEK returns go-qrdb's DEK service (QRDBDEKClient), re-exported:
+	// the caller's own per-tenant DEK keyring. It runs beside QuicBaaS's own
+	// DEK store (DEK()), which stays until the owner retires it. gRPC and
+	// Unix send the WithAuthToken bearer on every call; the embedded
+	// transport needs QRDBEmbeddedServicers.DEK and binds the tenant named
+	// with transport.ContextWithTenant. REST, QUIC and MCP with credentials
+	// answer Unimplemented: go-qrdb's SDK transports there take no
+	// credential. After Close it answers Unavailable.
+	QRDBDEK() (QRDBDEKClient, error)
+
 	// SecretResolver returns the unified secret resolver registry populated
 	// during server initialization. It dispatches credential://, kms://, and
 	// remote-kms:// resolution in registration order. Returns
@@ -458,6 +468,11 @@ func (c *client) credentialClient() (QRDBCredentialClient, error) {
 // SecurityService.QRDBAudit.
 func (s *securityService) QRDBAudit() (QRDBAuditClient, error) {
 	return s.c.qrdbAudit()
+}
+
+// QRDBDEK returns go-qrdb's DEK service client. See SecurityService.QRDBDEK.
+func (s *securityService) QRDBDEK() (QRDBDEKClient, error) {
+	return s.c.qrdbDEK()
 }
 
 // SecretResolver returns the unified secret resolver registry injected via

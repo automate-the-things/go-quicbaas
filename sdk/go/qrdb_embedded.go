@@ -86,6 +86,11 @@ type QRDBUserServicer = qrdbsdk.UserServicer
 // interface. It serves the embedded transport's text embedding calls.
 type QRDBEmbeddingServicer = qrdbservice.EmbeddingServicer
 
+// QRDBDEKServicer is a re-export of go-qrdb's service.DEKServicer: the
+// per-tenant DEK keyring that Security().QRDBDEK() reaches on the embedded
+// transport.
+type QRDBDEKServicer = qrdbservice.DEKServicer
+
 // QRDBNodeAuditLogger is a re-export of qrdb's NodeAuditLogger, go-qrdb's
 // compliance-grade audit sink. It backs Security().QRDBAudit() on the
 // embedded transport.
@@ -216,4 +221,9 @@ type QRDBEmbeddedServicers struct {
 	// emits to and queries this sink on the embedded transport. When it is
 	// nil, Security().QRDBAudit() answers Unavailable.
 	Audit QRDBNodeAuditLogger
+
+	// DEK is go-qrdb's per-tenant DEK keyring service, which
+	// Security().QRDBDEK() reaches on the embedded transport. Optional: when
+	// nil, Security().QRDBDEK() answers Unimplemented on this transport.
+	DEK QRDBDEKServicer
 }
