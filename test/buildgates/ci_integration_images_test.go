@@ -182,19 +182,36 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		return nil
 	}
 
-	// The integration-image job builds the test-runner image once (beside
-	// the template's own node-image build) and hands it over as an artifact.
-	producer, ok := wf.Jobs["integration-image"]
+	// #3507: integration-image builds the node image alone and
+	// integration-test-image builds the test-runner image once, beside it
+	// (it does not need integration-image), without the node image, and
+	// hands it over as an artifact.
+	nodeJob, ok := wf.Jobs["integration-image"]
 	if !ok {
 		t.Fatal("ci.yml has no integration-image job: the integration images must be built once per run")
 	}
+	for _, s := range nodeJob.Steps {
+		if strings.Contains(s.Run, "make integration-images") || strings.Contains(s.Run, `docker save "$IT_TEST_IMAGE"`) || s.With["name"] == artifact {
+			t.Errorf("integration-image step %q builds or hands over the test-runner image; that is integration-test-image's", s.Name)
+		}
+	}
+	producer, ok := wf.Jobs["integration-test-image"]
+	if !ok {
+		t.Fatal("ci.yml has no integration-test-image job: the test-runner image must be built once per run, beside the node image")
+	}
+	if containsString(needsOf(producer), "integration-image") {
+		t.Errorf("integration-test-image needs %v; it must run beside integration-image, not after it", needsOf(producer))
+	}
 	if !strings.Contains(producer.Env["IT_TEST_IMAGE"], "-image") {
-		t.Errorf("integration-image env IT_TEST_IMAGE = %q; it must name the run's one test-runner image", producer.Env["IT_TEST_IMAGE"])
+		t.Errorf("integration-test-image env IT_TEST_IMAGE = %q; it must name the run's one test-runner image", producer.Env["IT_TEST_IMAGE"])
 	}
 	var builds, saves, uploads bool
 	for _, s := range producer.Steps {
-		if strings.Contains(s.Run, "make integration-images") && strings.Contains(s.If, hosted) {
+		if strings.Contains(s.Run, "make integration-images IT_SKIP_NODE_IMAGE=1 ") && strings.Contains(s.If, hosted) {
 			builds = true
+		}
+		if strings.Contains(s.Run, "docker-build-integration-image") {
+			t.Errorf("integration-test-image step %q builds the integration node image; that is integration-image's", s.Name)
 		}
 		if strings.Contains(s.Run, `docker save "$IT_TEST_IMAGE"`) && strings.Contains(s.Run, "it-test.tar.gz") {
 			saves = true
@@ -204,13 +221,13 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 		}
 	}
 	if !builds {
-		t.Errorf("integration-image does not run make integration-images on a hosted runner (if: %s)", hosted)
+		t.Errorf("integration-test-image does not run make integration-images IT_SKIP_NODE_IMAGE=1 on a hosted runner (if: %s)", hosted)
 	}
 	if !saves {
-		t.Error(`integration-image does not docker save "$IT_TEST_IMAGE" to it-test.tar.gz`)
+		t.Error(`integration-test-image does not docker save "$IT_TEST_IMAGE" to it-test.tar.gz`)
 	}
 	if !uploads {
-		t.Errorf("integration-image does not upload artifact %q with %s", artifact, uploadPin)
+		t.Errorf("integration-test-image does not upload artifact %q with %s", artifact, uploadPin)
 	}
 
 	// Each hosted shard downloads that artifact, loads and tags it, and runs
@@ -220,8 +237,10 @@ func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	if !ok {
 		t.Fatal("ci.yml has no integration job")
 	}
-	if !containsString(needsOf(shard), "integration-image") {
-		t.Errorf("integration needs %v; it must need integration-image", needsOf(shard))
+	for _, need := range []string{"integration-image", "integration-test-image"} {
+		if !containsString(needsOf(shard), need) {
+			t.Errorf("integration needs %v; it must need %s", needsOf(shard), need)
+		}
 	}
 	if !strings.Contains(shard.Env["IT_TEST_IMAGE"], "matrix.shard") {
 		t.Errorf("integration env IT_TEST_IMAGE = %q; each shard must tag its own copy (matrix.shard)", shard.Env["IT_TEST_IMAGE"])
@@ -380,13 +399,13 @@ func TestIntegrationImagesShareShardTagSet(t *testing.T) {
 	if err := yaml.Unmarshal(readCI(t), &wf); err != nil {
 		t.Fatalf("parse ci.yml: %v", err)
 	}
-	producer, shard := wf.Jobs["integration-image"], wf.Jobs["integration"]
+	producer, shard := wf.Jobs["integration-test-image"], wf.Jobs["integration"]
 	const passTags = `GO_BUILD_TAGS="$GO_BUILD_TAGS"`
 	for _, jc := range []struct {
 		name, make string
 		j          job
 	}{
-		{"integration-image", "make integration-images", producer},
+		{"integration-test-image", "make integration-images", producer},
 		{"integration", "make integration-test", shard},
 	} {
 		if v, ok := jc.j.Env["GO_BUILD_TAGS"]; ok && v != wf.Env["GO_BUILD_TAGS"] {
@@ -450,7 +469,7 @@ func TestIntegrationImagesHandoffGuards(t *testing.T) {
 		t.Fatalf("parse ci.yml: %v", err)
 	}
 	var saves, uploads int
-	for _, s := range wf.Jobs["integration-image"].Steps {
+	for _, s := range wf.Jobs["integration-test-image"].Steps {
 		isSave := strings.Contains(s.Run, `docker save "$IT_TEST_IMAGE"`)
 		isUpload := s.With["name"] == "integration-test-image-${{ github.run_attempt }}"
 		if !isSave && !isUpload {
@@ -462,11 +481,11 @@ func TestIntegrationImagesHandoffGuards(t *testing.T) {
 			uploads++
 		}
 		if !strings.Contains(s.If, hosted) {
-			t.Errorf("integration-image step %q (%s) has if %q; it must carry %s, as the test-runner build does", s.Name, s.Uses, s.If, hosted)
+			t.Errorf("integration-test-image step %q (%s) has if %q; it must carry %s, as the test-runner build does", s.Name, s.Uses, s.If, hosted)
 		}
 	}
 	if saves != 1 || uploads != 1 {
-		t.Errorf("integration-image has %d test-runner save and %d upload steps; want one of each", saves, uploads)
+		t.Errorf("integration-test-image has %d test-runner save and %d upload steps; want one of each", saves, uploads)
 	}
 }
 
@@ -591,14 +610,14 @@ func TestIntegrationFixturesHandedOverOnce(t *testing.T) {
 		t.Fatalf("parse ci.yml: %v", err)
 	}
 	saves := false
-	for _, s := range wf.Jobs["integration-image"].Steps {
+	for _, s := range wf.Jobs["integration-test-image"].Steps {
 		if strings.Contains(s.Run, `docker save "$IT_TEST_IMAGE"`) {
 			saves = strings.Contains(s.Run, "$(make -s it-fixture-tags)") &&
 				strings.Contains(s.Run, `docker save "$IT_TEST_IMAGE" "${fixtures[@]}"`)
 		}
 	}
 	if !saves {
-		t.Error(`integration-image does not docker save the handover tags of make -s it-fixture-tags with "$IT_TEST_IMAGE"`)
+		t.Error(`integration-test-image does not docker save the handover tags of make -s it-fixture-tags with "$IT_TEST_IMAGE"`)
 	}
 
 	// (e) up -d's status is checked before the prebuild runs.
