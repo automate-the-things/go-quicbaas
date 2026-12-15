@@ -641,7 +641,7 @@ func TestWebAuthnWriteThrough_ReRegisterSameAccountStaysIdempotent(t *testing.T)
 		listResp: &qrdbtransport.AuthFactorListResponse{Factors: []qrdbtransport.AuthFactorRecord{{
 			ID:         "factor-1",
 			Type:       string(qrdbtransport.FactorTypeFIDO2),
-			Credential: []byte(webAuthnCredentialLookupKey(credID)),
+			Credential: webAuthnFactorCredential(credID),
 		}}, Total: 1},
 	}
 	wt, users, creds := newTestWriteThrough(t, factors)

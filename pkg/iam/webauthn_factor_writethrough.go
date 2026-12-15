@@ -985,8 +985,8 @@ func (s *webAuthnFactorWriteThrough) revokeFactor(ctx context.Context, cred *xkm
 }
 
 // enrollFactor writes the fido2 auth factor the login resolver reads. The
-// stored Credential and the login lookup key are both the base64url text of
-// the credential ID (webAuthnCredentialLookupKey).
+// stored Credential is the raw credential-ID bytes (webAuthnFactorCredential),
+// which the pinned qrdb verifier compares to the assertion's raw id.
 func (s *webAuthnFactorWriteThrough) enrollFactor(
 	ctx context.Context,
 	userID uint64,
