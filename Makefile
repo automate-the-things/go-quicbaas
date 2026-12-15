@@ -1589,6 +1589,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 check-ci-image-cache: ## Prove ci-image-cache.sh v6's ghcr.io pull/publish and forge paths against stub make, docker and curl, and that no image history or build file carries a runner variable as a build arg or ENV
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
+	@bash scripts/push-worker-image_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
 	@bash scripts/ci-buildx-builder_test.sh
 	@bash scripts/ci-image-history_test.sh
@@ -4610,6 +4611,37 @@ push-worker-image: ## Scan, then push the worker image to WORKER_IMAGE_REGISTRY 
 	fi
 	@if ! command -v $(firstword $(TRIVY)) >/dev/null 2>&1; then \
 		echo "$(RED)trivy not found ($(TRIVY)): the scan gates the push; install it with 'make install-trivy' or set TRIVY=<path>$(NC)" >&2; \
+		exit 1; \
+	fi
+	@# A dev-cache build never ships: refuse any non-empty DEVCACHE_* in the
+	@# environment (as .github/workflows/worker-image.yml does before its build),
+	@# and an image whose history records a DEVCACHE_* or GO_BUILD_PROXY build
+	@# arg value (built through a cache before the caches became secrets). Only
+	@# the variable names are printed, never their values.
+	@set -f; \
+	bad=$$(env | while IFS== read -r n v; do \
+		case "$$n" in DEVCACHE_*) [ -z "$$v" ] || printf ' %s' "$$n" ;; esac; \
+	done); \
+	if [ -n "$$bad" ]; then \
+		echo "$(RED)push-worker-image refuses a dev-cache build:$$bad set. Unset every DEVCACHE_* variable, rebuild with 'make build-worker-image' and push again.$(NC)" >&2; \
+		exit 1; \
+	fi; \
+	hist=$$($(DOCKER) history --no-trunc --format '{{.CreatedBy}}' $(WORKER_IMAGE_LOCAL_REF)) || { \
+		echo "$(RED)cannot read the history of $(WORKER_IMAGE_LOCAL_REF); build it with 'make build-worker-image'$(NC)" >&2; \
+		exit 1; \
+	}; \
+	args=; \
+	for w in $$hist; do \
+		case "$$w" in "|"[0-9]*) args=1; continue ;; esac; \
+		[ -n "$$args" ] || continue; \
+		case "$$w" in *=*) ;; *) args=; continue ;; esac; \
+		n=$${w%%=*}; \
+		case "$$n" in DEVCACHE_*|GO_BUILD_PROXY) ;; *) continue ;; esac; \
+		[ -n "$${w#*=}" ] || continue; \
+		case " $$bad " in *" $$n "*) ;; *) bad="$$bad $$n" ;; esac; \
+	done; \
+	if [ -n "$$bad" ]; then \
+		echo "$(RED)push-worker-image refuses $(WORKER_IMAGE_LOCAL_REF): its history records the build arg$$bad with a value (a dev-cache build). Rebuild it with 'make build-worker-image' and no DEVCACHE_* set.$(NC)" >&2; \
 		exit 1; \
 	fi
 	@echo "$(BLUE)Scanning $(WORKER_IMAGE_LOCAL_REF) before it is published...$(NC)"
