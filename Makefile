@@ -1833,11 +1833,7 @@ test-fips-conformance: ## Run the FIPS conformance pass (GODEBUG=fips140=only)
 	@echo "$(YELLOW)Envelope DEK algorithm gate: $(FIPS_DEK_TESTS)$(NC)"
 	$(FIPS_ONLY_ENV) $(GOTEST) -run '$(FIPS_DEK_TESTS)' ./pkg/service/
 	@echo "$(GREEN)FIPS conformance pass complete$(NC)"
-	@echo "$(YELLOW)NOT covered: ./pkg/security (keyring at-rest encryption).$(NC)"
-	@echo "$(YELLOW)  Its AEAD comes from go-xkms pkg/crypto/aead.NewGCM, which builds$(NC)"
-	@echo "$(YELLOW)  cipher.NewGCM with a caller-supplied IV and is refused under$(NC)"
-	@echo "$(YELLOW)  fips140=only. The fix is upstream; adding the package here would$(NC)"
-	@echo "$(YELLOW)  report a go-xkms defect as a quicbaas one.$(NC)"
+	@echo "$(YELLOW)This is the curated subset; make test-fips-gate holds every package to fips140=only.$(NC)"
 
 # FIPS_PKGS is the scope of the full fips140=only unit run (nightly.yml): the
 # whole root module, untagged. It is not test-fips-conformance's curated
