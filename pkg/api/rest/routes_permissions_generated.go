@@ -202,6 +202,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/ollama/models":                                                               {auth: RouteAuthPermission, resource: "ollama", action: "model_list"},
 	"GET /api/v1/ollama/models/{model}":                                                       {auth: RouteAuthPermission, resource: "ollama", action: "model_info"},
 	"GET /api/v1/fleet":                                                                       {auth: RouteAuthPermission, resource: "orchestrator", action: "status"},
+	"GET /api/v1/fleet/placement-actuations":                                                  permEntry(quicbaaspermission.PlacementRead),
 	"GET /api/v1/fleet/placement-consents":                                                    permEntry(quicbaaspermission.PlacementRead),
 	"GET /api/v1/fleet/placements":                                                            permEntry(quicbaaspermission.PlacementRead),
 	"GET /api/v1/fleet/placements/{name}":                                                     permEntry(quicbaaspermission.PlacementRead),
