@@ -166,46 +166,67 @@ func TestRaceShardsCoverEveryPackageOnce(t *testing.T) {
 // unmeasured package, weighing more than nothing, takes the second alone, and
 // the measured-at-nothing packages share the third.
 func TestShardPackagesWeighsUnmeasuredPackages(t *testing.T) {
-	all, stderr, ok := shardPackages(t, "SHARD=0", "SHARDS=1", "SHARD_PKGS=./scripts/...")
-	if !ok || len(all) < 3 {
-		t.Fatalf("shard-packages over ./scripts/... printed %q (ok %v): %s", all, ok, stderr)
+	// Four fixture packages with _test.go files of controlled sizes: m1 and
+	// m2 are measured at 40 s for 1000 bytes each (0.04 s per test byte), so
+	// the unmeasured big (3000 bytes) weighs 120 s and small (100 bytes) 4 s.
+	// Dealt over two shards that puts big alone and the rest together. A
+	// fixed fallback, or the bytes at any rate but the measured one (0.01 s
+	// per byte makes big 30 s), deals {m1 big} and {m2 small} instead.
+	root := filepath.Join(repoRoot, "test", "buildgates", "testdata")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	// all is heaviest first: the first has test bytes, so a byte weight.
-	unmeasured, heavy := all[0], all[len(all)-1]
-	fixture := "# fixture: " + unmeasured + " is not measured\n3600 " + heavy + "\n"
-	var rest []string
-	for _, p := range all[1 : len(all)-1] {
-		fixture += "0 " + p + "\n"
-		rest = append(rest, p)
+	dir, err := os.MkdirTemp(root, "shard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		os.RemoveAll(dir)
+		os.Remove(root) // only when empty: testdata the tree holds stays
+	})
+	rel, err := filepath.Rel(repoRoot, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	importPath := func(name string) string { return modulePath + "/" + filepath.ToSlash(rel) + "/" + name }
+	for name, size := range map[string]int{"m1": 1000, "m2": 1000, "big": 3000, "small": 100} {
+		src := "package " + name + "\n"
+		src += "//" + strings.Repeat("x", size-len(src)-3) + "\n"
+		if len(src) != size {
+			t.Fatalf("fixture %s is %d bytes, want %d", name, len(src), size)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name, name+"_test.go"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	times := filepath.Join(t.TempDir(), "times.txt")
+	fixture := "# fixture: big and small are not measured\n40 " + importPath("m1") + "\n40 " + importPath("m2") + "\n"
 	if err := os.WriteFile(times, []byte(fixture), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	var shards [][]string
+	pattern := "./" + filepath.ToSlash(rel) + "/..."
+	want := [][]string{
+		{importPath("big")},
+		{importPath("m1"), importPath("m2"), importPath("small")},
+	}
 	var union []string
-	for i := range 3 {
-		got, stderr, ok := shardPackages(t, "SHARD="+strconv.Itoa(i), "SHARDS=3", "SHARD_PKGS=./scripts/...", "RACE_SHARD_TIMES="+times)
+	for i := range 2 {
+		got, stderr, ok := shardPackages(t, "SHARD="+strconv.Itoa(i), "SHARDS=2", "SHARD_PKGS="+pattern, "RACE_SHARD_TIMES="+times)
 		if !ok {
-			t.Fatalf("shard %d of 3: %s", i, stderr)
+			t.Fatalf("shard %d of 2: %s", i, stderr)
 		}
 		slices.Sort(got)
-		shards = append(shards, got)
+		if !slices.Equal(got, want[i]) {
+			t.Errorf("shard %d of 2 holds %q; want %q (the unmeasured weighed by test bytes at the measured seconds per byte)", i, got, want[i])
+		}
 		union = append(union, got...)
 	}
-	slices.Sort(rest)
-	if !slices.ContainsFunc(shards, func(s []string) bool { return slices.Equal(s, []string{unmeasured}) }) {
-		t.Errorf("no shard holds the unmeasured %s alone: %q", unmeasured, shards)
-	}
-	if !slices.ContainsFunc(shards, func(s []string) bool { return slices.Equal(s, []string{heavy}) }) {
-		t.Errorf("no shard holds %s, weighed at 3600 s, alone: %q", heavy, shards)
-	}
-	if !slices.Equal(shards[2], rest) {
-		t.Errorf("shard 2 of 3 holds %q; want the packages measured at 0 s: %q", shards[2], rest)
-	}
 	slices.Sort(union)
-	if want := goListPackages(t, makePrint(t, nil, "TEST_TAGS"), "./scripts/..."); !slices.Equal(union, want) {
-		t.Errorf("the three shards hold %q; want every package go list finds once: %q", union, want)
+	if all := goListPackages(t, makePrint(t, nil, "TEST_TAGS"), pattern); !slices.Equal(union, all) {
+		t.Errorf("the two shards hold %q; want every package go list finds once: %q", union, all)
 	}
 }
 
