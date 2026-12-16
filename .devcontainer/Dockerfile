@@ -1,7 +1,7 @@
 # QuicBaaS development container: the base image for development, testing and integration work.
 
 # Stage swtpm-builder: libtpms and swtpm from source.
-FROM alpine:3.22.1 AS swtpm-builder
+FROM alpine:3.25.0 AS swtpm-builder
 
 RUN apk add --no-cache \
     git \
@@ -38,7 +38,7 @@ RUN git clone https://github.com/stefanberger/swtpm.git && \
     make install DESTDIR=/build/swtpm-install
 
 # Stage softhsm-builder: SoftHSM2 v2.6.1 from source.
-FROM alpine:3.22.1 AS softhsm-builder
+FROM alpine:3.25.0 AS softhsm-builder
 
 RUN apk add --no-cache \
     git \
@@ -65,7 +65,7 @@ RUN git clone https://github.com/opendnssec/SoftHSMv2.git && \
     make install DESTDIR=/build/softhsm-install
 
 # Final stage: the development container.
-FROM golang:1.27.4-alpine
+FROM golang:1.27.5-alpine
 
 LABEL maintainer="QuicBaaS Team"
 LABEL description="QuicBaaS development container with all dependencies"

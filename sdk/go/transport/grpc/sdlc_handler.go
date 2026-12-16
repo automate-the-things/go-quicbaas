@@ -339,7 +339,8 @@ func sdlcBindingToProto(b *sdlc.ProjectBinding) *pb.ProjectBinding {
 		WorkerPromptAppend: b.WorkerPromptAppend,
 		TriagePromptAppend: b.TriagePromptAppend,
 		Rulers:             append([]string(nil), b.Rulers...),
-		MergeTrain:         &pb.MergeTrainPolicy{Disabled: b.MergeTrain.Disabled, MaxSize: int32(b.MergeTrain.MaxSize)},
+		Profile:            b.Profile,
+		OpenPrCap:          int32(b.OpenPRCap),
 		Clustering:         &pb.ClusteringPolicy{Disabled: b.Clustering.Disabled, MaxSize: int32(b.Clustering.MaxSize)},
 		Triage:             agentRefToProto(b.Triage),
 		Strategy:           b.Strategy,
@@ -393,9 +394,8 @@ func sdlcBindingFromProto(p *pb.ProjectBinding) *sdlc.ProjectBinding {
 	b.WorkerPromptAppend = p.WorkerPromptAppend
 	b.TriagePromptAppend = p.TriagePromptAppend
 	b.Rulers = append([]string(nil), p.Rulers...)
-	if p.MergeTrain != nil {
-		b.MergeTrain = sdlc.MergeTrainPolicy{Disabled: p.MergeTrain.Disabled, MaxSize: int(p.MergeTrain.MaxSize)}
-	}
+	b.Profile = p.Profile
+	b.OpenPRCap = int(p.OpenPrCap)
 	if p.Clustering != nil {
 		b.Clustering = sdlc.ClusteringPolicy{Disabled: p.Clustering.Disabled, MaxSize: int(p.Clustering.MaxSize)}
 	}
