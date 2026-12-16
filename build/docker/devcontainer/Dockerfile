@@ -140,16 +140,25 @@ ENV GOPROXY=off HOME=/tmp GOCACHE=/tmp/go-build \
 USER dev
 WORKDIR /src
 
+# The Go build cache the integration builds start from (#3481): empty here;
+# the Makefile passes IT_GOCACHE_DIR in its place as the `gocache` build
+# context (CI restores it from the hosted Go cache main saved). It holds
+# compile results only: the binaries are built from this build's sources.
+FROM scratch AS gocache
+
 FROM base AS integration-build
 
 # The node binaries, built with the tags and flags test/integration/Dockerfile.node uses.
 ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
 ARG COVER=""
 
-ENV GOPROXY=off CGO_ENABLED=0 GOOS=linux
+ENV GOPROXY=off CGO_ENABLED=0 GOOS=linux GOCACHE=/root/.cache/go-build
 
 COPY . /src
-RUN set -eu; \
+RUN --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    set -eu; \
+    mkdir -p "$GOCACHE"; \
+    cp -a /tmp/gocache-seed/. "$GOCACHE"/; \
     if [ "${COVER}" = "1" ]; then \
         go build -cover -covermode=atomic \
             -coverpkg=github.com/jeremyhahn/go-quicbaas/pkg/server,github.com/jeremyhahn/go-quicbaas/cmd/quicbaasd \
@@ -158,6 +167,11 @@ RUN set -eu; \
         go build -tags "${BUILD_TAGS}" -ldflags "-w -s" -o /out/quicbaasd ./cmd/quicbaasd; \
     fi; \
     go build -tags "${BUILD_TAGS}" -ldflags "-w -s" -o /out/quicbaas ./cmd/quicbaas
+
+# The Go build cache integration-build left (#3481), which `make
+# it-image-gocache` exports for CI to save; it reaches no image.
+FROM scratch AS integration-gocache
+COPY --from=integration-build /root/.cache/go-build/ /
 
 # The integration image: base plus the node binaries, entrypoint and config.
 FROM base AS integration
