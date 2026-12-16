@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # The project's devcontainer: the one image every CI stage runs in.
 
 ARG GO_VERSION
@@ -7,8 +5,10 @@ ARG GO_IMAGE_DIGEST
 
 FROM golang:${GO_VERSION}-trixie@${GO_IMAGE_DIGEST} AS base
 
-# GO_BUILD_PROXY: the caller's module cache.
-ARG GO_BUILD_PROXY
+# The caller's module cache reaches the module fetches as the `goproxy`
+# BuildKit secret, never as a build argument: a build argument is recorded in
+# the history entry of every RUN in its scope, and the cache's address stays
+# out of every layer and history entry (scripts/ci-image-history.sh).
 
 ENV GOTOOLCHAIN=local \
     GOPATH=/opt/go \
@@ -32,17 +32,16 @@ COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum sdk/go/
 
 # Private modules resolve through the gomodauth secret from `make stage-gomodauth`; the token never reaches a layer.
-RUN --mount=type=secret,id=gomodauth \
+RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=goproxy \
     set -eu; \
     if [ -f /run/secrets/gomodauth ]; then set -a; . /run/secrets/gomodauth; set +a; fi; \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
     GOPROXY="${GO_BUILD_PROXY:+${GO_BUILD_PROXY%/}|}https://proxy.golang.org"; export GOPROXY; \
     go mod download; \
     (cd sdk/go && go mod download); \
     chmod -R a+rX /opt/go
 
 FROM base AS tools
-
-ARG GO_BUILD_PROXY
 
 # The tools build in their own module cache, apart from the project's.
 ENV GOMODCACHE=/tmp/tools-mod GOBIN=/opt/tools/bin GOFLAGS= CGO_ENABLED=0
@@ -56,10 +55,12 @@ RUN set -eux; \
 
 COPY pkg/version/toolchain.mk /tmp/toolchain.mk
 
-RUN set -eu; \
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
     pin() { v="$(sed -n "s/^$1 := //p" /tmp/toolchain.mk)"; \
         [ -n "$v" ] || { echo "$1 missing from pkg/version/toolchain.mk" >&2; exit 1; }; \
         printf '%s' "$v"; }; \
+    GO_BUILD_PROXY="$(cat /run/secrets/goproxy 2>/dev/null || :)"; \
     GOPROXY="${GO_BUILD_PROXY:+${GO_BUILD_PROXY%/}|}https://proxy.golang.org"; export GOPROXY; \
     go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(pin GOLANGCI_VERSION)"; \
     go install "golang.org/x/vuln/cmd/govulncheck@$(pin GOVULNCHECK_VERSION)"; \
@@ -116,12 +117,10 @@ COPY --from=tools /opt/tools/bin/ /opt/go/bin/
 # The npm cache, filled from the tracked lock files so every `npm ci` runs offline in CI.
 COPY sdk/typescript/package.json sdk/typescript/package-lock.json /tmp/npm-seed/sdk/typescript/
 COPY sdk/typescript/svelte-security/package.json /tmp/npm-seed/sdk/typescript/svelte-security/
-COPY cmd/quicbaas/frontend/package.json cmd/quicbaas/frontend/package-lock.json /tmp/npm-seed/cmd/quicbaas/frontend/
 COPY sdk/javascript/package.json sdk/javascript/package-lock.json /tmp/npm-seed/sdk/javascript/
 RUN set -eu; \
     export npm_config_cache=/opt/npm-cache; \
     (cd /tmp/npm-seed/sdk/typescript && npm ci --ignore-scripts --no-audit --no-fund); \
-    (cd /tmp/npm-seed/cmd/quicbaas/frontend && npm ci --ignore-scripts --no-audit --no-fund); \
     (cd /tmp/npm-seed/sdk/javascript && npm ci --ignore-scripts --no-audit --no-fund); \
     rm -rf /tmp/npm-seed /opt/npm-cache/_logs; \
     chmod -R a+rwX /opt/npm-cache
@@ -141,16 +140,25 @@ ENV GOPROXY=off HOME=/tmp GOCACHE=/tmp/go-build \
 USER dev
 WORKDIR /src
 
+# The Go build cache the integration builds start from (#3481): empty here;
+# the Makefile passes IT_GOCACHE_DIR in its place as the `gocache` build
+# context (CI restores it from the hosted Go cache main saved). It holds
+# compile results only: the binaries are built from this build's sources.
+FROM scratch AS gocache
+
 FROM base AS integration-build
 
 # The node binaries, built with the tags and flags test/integration/Dockerfile.node uses.
 ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
 ARG COVER=""
 
-ENV GOPROXY=off CGO_ENABLED=0 GOOS=linux
+ENV GOPROXY=off CGO_ENABLED=0 GOOS=linux GOCACHE=/root/.cache/go-build
 
 COPY . /src
-RUN set -eu; \
+RUN --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    set -eu; \
+    mkdir -p "$GOCACHE"; \
+    cp -a /tmp/gocache-seed/. "$GOCACHE"/; \
     if [ "${COVER}" = "1" ]; then \
         go build -cover -covermode=atomic \
             -coverpkg=github.com/jeremyhahn/go-quicbaas/pkg/server,github.com/jeremyhahn/go-quicbaas/cmd/quicbaasd \
@@ -159,6 +167,11 @@ RUN set -eu; \
         go build -tags "${BUILD_TAGS}" -ldflags "-w -s" -o /out/quicbaasd ./cmd/quicbaasd; \
     fi; \
     go build -tags "${BUILD_TAGS}" -ldflags "-w -s" -o /out/quicbaas ./cmd/quicbaas
+
+# The Go build cache integration-build left (#3481), which `make
+# it-image-gocache` exports for CI to save; it reaches no image.
+FROM scratch AS integration-gocache
+COPY --from=integration-build /root/.cache/go-build/ /
 
 # The integration image: base plus the node binaries, entrypoint and config.
 FROM base AS integration

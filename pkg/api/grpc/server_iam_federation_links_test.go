@@ -88,7 +88,7 @@ func runProviderDelete(t *testing.T, links iam.FederationStorage, linked bool, g
 	}
 	ctx := tenantctx.WithTenant(ctxWithBearer("tok"), "t1")
 	req := &iampb.DeleteProviderRequest{TenantId: "t1", ProviderId: "p1"}
-	_, err := UnaryAuthorizationInterceptor(authz)(ctx, req, &grpc.UnaryServerInfo{FullMethod: deleteProviderMethod}, handler)
+	_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctx, req, &grpc.UnaryServerInfo{FullMethod: deleteProviderMethod}, handler)
 	_, getErr := providers.GetProvider(context.Background(), "t1", "p1")
 	return getErr != nil, err
 }
