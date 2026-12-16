@@ -59,9 +59,9 @@ its own slice of the row, in this order:
 |---|---|---|
 | 1. Sessions | `session.go`, `session_types.go`, `session_storage.go`, `session_storage_backend.go`, `session_storage_basic.go`, `memory_session.go` | go-qrdb's `Session` and session lifecycle |
 | 2. Login and tokens | The bearer and refresh minting behind `/api/v1/auth/login/{begin,finish}` and `/api/v1/iam/{refresh,validate,logout}` (`oidc_session.go`, `oidc_session_refresh.go`); `oidc_tokens.go` stays (see [What each slice keeps](#what-each-slice-keeps)) | go-qrdb's `LoginResolver`, session token minting and refresh |
-| 3. Factors | `mfa.go`, `mfa_storage.go`, `mfa_storage_backend.go`, `mfa_types.go`, `cert_login_factor.go`, `piv.go` | go-qrdb's `FactorStore`, with go-xkms's `auth.Factor` adapters for hardware factors |
+| 3. Factors | `mfa.go`, `mfa_storage.go`, `mfa_storage_backend.go`, `mfa_types.go`; `cert_login_factor.go` and `piv.go` stay until slice 5 (see [What each slice keeps](#what-each-slice-keeps)) | go-qrdb's `FactorStore`, with go-xkms's `auth.Factor` adapters for hardware factors |
 | 4. Users and roles | `identity.go`, `identity_role_bindings.go`, `qrdb_role_storage.go` | go-qrdb's `Identity`, `UserLookup` and RBAC engine |
-| 5. Registration | `invite.go`, `user_invite.go`, `user_activation_claim.go` | go-qrdb's self-service registration primitive |
+| 5. Registration | `invite.go`, `user_invite.go`, `user_activation_claim.go`, then the PIV invite activator `piv.go` with `cert_login_factor.go` once the replacement keeps its guarantees | go-qrdb's self-service registration primitive |
 
 Each slice holds to these rules:
 
@@ -103,6 +103,19 @@ with the tests that pin it, which pass before and after the slice.
   `TestTokenMTLS_IssuesTheApplicationGrant`,
   `TestTokenMTLS_RefusesAnUngrantedPrincipal` and
   `TestTokenService_IssueServiceAccountTokens`.
+- **Slice 3 keeps the PIV invite activator.** `PIVActivator` (`piv.go`) is
+  the invite activator `pkg/service/invite_activation_service.go` calls for
+  `ActivatePIV`. It runs the invite-based registration the `iam` row requires
+  as one workflow: it takes the user's activation claim, enrols the
+  certificate as a login factor (through `cert_login_factor.go`), records
+  `mtls` beside `piv` in the user's permitted methods, and redeems the invite,
+  undoing the factor when a later step fails. go-qrdb's `FactorStore` and
+  go-xkms's hardware `auth.Factor` adapters cover only the enrolment step.
+  So `piv.go` and `cert_login_factor.go` are not removed by slice 3: they
+  move to slice 5 and are removed only when its replacement keeps every one
+  of those guarantees. Pinned by `TestPIVActivator_PermitsMTLSBesidePIV`,
+  `TestPIVActivator_FailedActivationPermitsNothing` (`pkg/iam`) and
+  `TestPIVInvite_ActivatedCertLogsInThroughXKMS` (`pkg/server`).
 
 ## Authentication on UI routes
 
