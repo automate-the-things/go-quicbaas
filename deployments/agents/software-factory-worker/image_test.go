@@ -787,3 +787,33 @@ func TestProbes_AssertNpmIsAbsent(t *testing.T) {
 		t.Fatalf("want exactly one offline npm-absent probe, got %+v", absent)
 	}
 }
+
+// TestDockerfile_GitRefusesCredentialsInURL pins that the image's git refuses
+// a remote URL that carries a credential (go-quicbaas#3467): the setting is
+// made at system scope in the layer that installs git, after git is installed,
+// and the image's tool check asserts it.
+func TestDockerfile_GitRefusesCredentialsInURL(t *testing.T) {
+	dockerfile := string(Dockerfile)
+	const (
+		gitPackage = "        git \\\n"
+		setConfig  = "git config --system transfer.credentialsInUrl die; \\\n"
+		assertConf = `test "$(git config --system --get transfer.credentialsInUrl)" = die; \`
+	)
+	pkg := strings.Index(dockerfile, gitPackage)
+	if pkg < 0 {
+		t.Fatalf("the Dockerfile has no %q package line", gitPackage)
+	}
+	set := strings.Index(dockerfile, setConfig)
+	if set < 0 {
+		t.Fatalf("the Dockerfile does not run %q; git would accept a remote URL that carries a credential", setConfig)
+	}
+	if set <= pkg {
+		t.Fatalf("%q runs before git is installed (offset %d, git package at %d)", setConfig, set, pkg)
+	}
+	if next := strings.Index(dockerfile[pkg:], "\nRUN "); next >= 0 && set > pkg+next {
+		t.Fatalf("%q is not in the RUN that installs git", setConfig)
+	}
+	if !strings.Contains(dockerfile, assertConf) {
+		t.Fatalf("the Dockerfile's tool check does not assert %q", assertConf)
+	}
+}
