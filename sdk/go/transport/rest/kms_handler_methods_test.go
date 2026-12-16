@@ -15,6 +15,7 @@ import (
 
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 )
 
 // kmsKeyIDReq mirrors the internal request the SDK builds for the reflective
@@ -333,6 +334,116 @@ func TestKMSUsageAndStatusConversions(t *testing.T) {
 				&kmsclient.UpdateKeyStatusRequest{KeyID: "k1", Status: s})
 			if err != nil {
 				t.Fatalf("status %v: unexpected error: %v", s, err)
+			}
+		}
+	})
+}
+
+// TestKMSHandlerSafetyAndCipherVerbs pins the REST mapping of the CLI's kms
+// key set-safety, encrypt and decrypt verbs: each substitutes the key ID into
+// the path, uses the method the server routes, and decodes the reply into the
+// typed service response the CLI asserts.
+func TestKMSHandlerSafetyAndCipherVerbs(t *testing.T) {
+	tests := []struct {
+		name       string
+		method     string
+		req        interface{}
+		wantMethod string
+		wantPath   string
+		reply      string
+		check      func(t *testing.T, resp interface{})
+	}{
+		{
+			name:       "SetKeySafety",
+			method:     "SetKeySafety",
+			req:        &service.SetKeySafetyRequest{KeyID: "k1", MaxOperations: 10},
+			wantMethod: http.MethodPut,
+			wantPath:   "/api/v1/kms/keys/k1/safety",
+			reply:      `{"key_id":"k1","config":{"max_operations":10,"warning_percent":80},"timestamp":1700000000}`,
+			check: func(t *testing.T, resp interface{}) {
+				r, ok := resp.(*service.SetKeySafetyResponse)
+				if !ok || r.KeyID != "k1" || r.Config.MaxOperations != 10 || r.Config.WarningPercent != 80 {
+					t.Fatalf("unexpected response %#v", resp)
+				}
+			},
+		},
+		{
+			name:       "ClearKeySafety",
+			method:     "ClearKeySafety",
+			req:        &service.ClearKeySafetyRequest{KeyID: "k1"},
+			wantMethod: http.MethodDelete,
+			wantPath:   "/api/v1/kms/keys/k1/safety",
+			reply:      `{"key_id":"k1","timestamp":1700000000}`,
+			check: func(t *testing.T, resp interface{}) {
+				r, ok := resp.(*service.ClearKeySafetyResponse)
+				if !ok || r.KeyID != "k1" {
+					t.Fatalf("unexpected response %#v", resp)
+				}
+			},
+		},
+		{
+			name:       "Encrypt",
+			method:     "Encrypt",
+			req:        &service.EncryptRequest{KeyID: "k1", Plaintext: []byte("hi")},
+			wantMethod: http.MethodPost,
+			wantPath:   "/api/v1/kms/encrypt/k1",
+			reply:      `{"key_id":"k1","key_version":2,"ciphertext":"Y3Q=","timestamp":1700000000}`,
+			check: func(t *testing.T, resp interface{}) {
+				r, ok := resp.(*service.EncryptResponse)
+				if !ok || r.KeyID != "k1" || r.KeyVersion != 2 || string(r.Ciphertext) != "ct" {
+					t.Fatalf("unexpected response %#v", resp)
+				}
+			},
+		},
+		{
+			name:       "Decrypt",
+			method:     "Decrypt",
+			req:        &service.DecryptRequest{KeyID: "k1", Ciphertext: []byte("ct")},
+			wantMethod: http.MethodPost,
+			wantPath:   "/api/v1/kms/decrypt/k1",
+			reply:      `{"key_id":"k1","key_version":2,"plaintext":"aGk=","timestamp":1700000000}`,
+			check: func(t *testing.T, resp interface{}) {
+				r, ok := resp.(*service.DecryptResponse)
+				if !ok || r.KeyID != "k1" || string(r.Plaintext) != "hi" {
+					t.Fatalf("unexpected response %#v", resp)
+				}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != tc.wantMethod || r.URL.Path != tc.wantPath {
+					t.Errorf("got %s %s, want %s %s", r.Method, r.URL.Path, tc.wantMethod, tc.wantPath)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.reply))
+			}))
+			defer server.Close()
+
+			tr := newTestTransport(t, server)
+			resp, err := tr.Request(context.Background(), "KMS", tc.method, tc.req)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			tc.check(t, resp)
+		})
+	}
+
+	t.Run("missing key ID", func(t *testing.T) {
+		server := httptest.NewServer(http.NotFoundHandler())
+		defer server.Close()
+		tr := newTestTransport(t, server)
+		for _, m := range []struct {
+			method string
+			req    interface{}
+		}{
+			{"SetKeySafety", &service.SetKeySafetyRequest{}},
+			{"Encrypt", &service.EncryptRequest{}},
+			{"Decrypt", &service.DecryptRequest{}},
+		} {
+			if _, err := tr.Request(context.Background(), "KMS", m.method, m.req); err == nil {
+				t.Errorf("%s: expected an error without a key ID", m.method)
 			}
 		}
 	})

@@ -193,6 +193,7 @@ func runIAMAdminAssignmentCreateCommand(cmd *cobra.Command, args []string) error
 	assignment, err := iamClient.Admin().CreateAssignment(ctx, &iam.CreateAdminAssignmentRequest{
 		AdminID:       adminUserID,
 		TenantID:      globalTenantID,
+		TenantIDs:     adminTenantIDs,
 		Permissions:   adminPermissions,
 		RoleID:        adminRole,
 		ExpiresAt:     expiresAt,
@@ -368,6 +369,9 @@ func runIAMAdminAssignmentUpdateCommand(cmd *cobra.Command, args []string) error
 		}
 	}
 
+	if cmd.Flags().Changed("tenant-ids") {
+		updateReq.TenantIDs = adminTenantIDs
+	}
 	if cmd.Flags().Changed("permissions") {
 		updateReq.Permissions = adminPermissions
 	}

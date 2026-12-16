@@ -214,3 +214,27 @@ func TestGitCredentialsInURLProbe_FailsWhenGitAcceptsTheURL(t *testing.T) {
 		t.Fatalf("the probe failed for another reason: %v\n%s", err, out)
 	}
 }
+
+// TestProbes_SerenaTypeScriptInstallationIsUnderSerenaHome pins the probe's
+// check that serena's TypeScript installation, where serena pins tsserver for
+// an untrusted project, is under $SERENA_HOME before any language runs, and
+// that a download into $SERENA_HOME fails a language as one into HOME does.
+func TestProbes_SerenaTypeScriptInstallationIsUnderSerenaHome(t *testing.T) {
+	script := serenaLanguageServersProbe
+	const tsLib = `ts_lib="$SERENA_HOME/language_servers/static/TypeScriptLanguageServer/ts-lsp/node_modules/typescript/lib"`
+	libAt := strings.Index(script, tsLib)
+	checkAt := strings.Index(script, `[ ! -d "$ts_lib" ]`)
+	firstRead := strings.Index(script, "\nsymbol_from ")
+	if libAt == -1 || checkAt == -1 || firstRead == -1 || libAt > checkAt || checkAt > firstRead {
+		t.Fatalf("want the ts-lsp lib dir under $SERENA_HOME checked before the first symbol_from; got offsets %d, %d, %d", libAt, checkAt, firstRead)
+	}
+	for _, want := range []string{
+		`touch "$home/marker"`,
+		`find "$home" -path '*/language_servers/*' -type f -newer "$home/marker"`,
+		`find -L "$SERENA_HOME/language_servers" -type f -newer "$home/marker"`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the serena language-server probe does not check downloads with %q", want)
+		}
+	}
+}

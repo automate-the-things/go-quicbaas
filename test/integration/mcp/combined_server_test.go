@@ -138,10 +138,11 @@ func TestCombinedMCPServer_AnonymousCallerRefused(t *testing.T) {
 }
 
 // isAuthRefusal reports whether err is an authentication or authorization
-// refusal: HTTP 401 from the MCP transport, or a JSON-RPC unauthorized or
-// forbidden code mapped by the SDK. TLS failures, timeouts and backend errors
-// are not refusals.
+// refusal: HTTP 401 from the MCP transport (mcp-go v1 reports it as an
+// *AuthorizationRequiredError wrapping ErrAuthorizationRequired), or a
+// JSON-RPC unauthorized or forbidden code mapped by the SDK. TLS failures,
+// timeouts and backend errors are not refusals.
 func isAuthRefusal(err error) bool {
-	return stderrors.Is(err, mcptransport.ErrUnauthorized) ||
+	return stderrors.Is(err, mcptransport.ErrAuthorizationRequired) ||
 		sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err)
 }
