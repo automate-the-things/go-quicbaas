@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -111,6 +112,81 @@ func TestAgentCatalogStore_RefusesBadAgentWrites(t *testing.T) {
 	}
 	if err := NewAgentCatalogStore(nil).CreateAgent(ctx, "acme", &dup); !errors.Is(err, ErrAgentCatalogStore) {
 		t.Fatalf("a store with no kv: %v", err)
+	}
+}
+
+
+// TestAgentCatalogStore_OwnershipIsNotTheCallers proves #3592's first finding:
+// an ordinary catalog create refuses a caller-supplied project_id, and an
+// update or modification keeps the stored owner, so no catalog write assigns,
+// moves or clears a project-specific Agent's project.
+func TestAgentCatalogStore_OwnershipIsNotTheCallers(t *testing.T) {
+	ctx := context.Background()
+	kv := kvstore.NewMemory()
+	store := NewAgentCatalogStore(kv)
+
+	claimed := testAgent("claimed", "claude", "m")
+	claimed.ProjectID = "proj-1"
+	err := store.CreateAgent(ctx, "acme", &claimed)
+	var invalid *InputValidationError
+	if !errors.As(err, &invalid) || invalid.Field != "project_id" {
+		t.Fatalf("a create naming a project: %v", err)
+	}
+	if _, err := store.GetAgent(ctx, "acme", "claimed"); !errors.Is(err, ErrAgentUnknown) {
+		t.Fatalf("a refused create writes nothing: %v", err)
+	}
+
+	// A project-specific Agent as the project create stores it.
+	owned := testAgent("owned", "claude", "m")
+	owned.ProjectID = "proj-1"
+	key, err := agentDefinitionKey("acme", owned.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(owned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kv.Put(ctx, key, data); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, project := range []string{"", "proj-2"} {
+		update := testAgent("owned", "claude", "m2")
+		update.ProjectID = project
+		if err := store.UpdateAgent(ctx, "acme", &update); err != nil {
+			t.Fatalf("UpdateAgent(project_id=%q): %v", project, err)
+		}
+		if update.ProjectID != "proj-1" {
+			t.Fatalf("the update returns the stored owner, got %q", update.ProjectID)
+		}
+		got, err := store.GetAgent(ctx, "acme", "owned")
+		if err != nil || got.ProjectID != "proj-1" || got.Model != "m2" {
+			t.Fatalf("an update with project_id=%q keeps the owner: %+v, %v", project, got, err)
+		}
+	}
+
+	changed, err := store.ModifyAgent(ctx, "acme", "owned", func(a *Agent) bool {
+		a.ProjectID = ""
+		a.Model = "m3"
+		return true
+	})
+	if err != nil || !changed {
+		t.Fatalf("ModifyAgent = %v, %v", changed, err)
+	}
+	got, err := store.GetAgent(ctx, "acme", "owned")
+	if err != nil || got.ProjectID != "proj-1" || got.Model != "m3" {
+		t.Fatalf("a modification keeps the owner: %+v, %v", got, err)
+	}
+
+	tenantWide := testAgent("tenant-wide", "claude", "m")
+	seedCatalogAgent(t, store, "acme", tenantWide)
+	tenantWide.ProjectID = "proj-1"
+	if err := store.UpdateAgent(ctx, "acme", &tenantWide); err != nil {
+		t.Fatalf("UpdateAgent: %v", err)
+	}
+	if got, err := store.GetAgent(ctx, "acme", "tenant-wide"); err != nil || got.ProjectID != "" {
+		t.Fatalf("an update never assigns an owner: %+v, %v", got, err)
 	}
 }
 
