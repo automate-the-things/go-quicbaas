@@ -117,24 +117,49 @@ func ProvisionTestTenant(t *testing.T, baseURL, tenantID string) *ProvisionedTen
 func provisionTestTenant(t *testing.T, baseURL, tenantID string) (*ProvisionedTenant, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
-	ctx = withRetryLog(ctx, func(format string, args ...any) {
-		t.Logf("tenant %s: "+format, append([]any{tenantID}, args...)...)
+
+	tenant, err := ProvisionTenantLogged(ctx, baseURL, tenantID, t.Logf)
+	if err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() { deleteTestTenant(t, baseURL, tenantID) })
+	return tenant, nil
+}
+
+// WithTenantSetupLog returns ctx carrying logf (a test's t.Logf) as the
+// retry logger of tenantID's setup: every 503 that retryUnavailable retries,
+// and every leader-election 503 that LeaderRetryTransport resends below it,
+// is logged as "tenant <tenantID>: <step>: ..." with the server's reason. A
+// fixture that provisions or deletes a tenant with its own context attaches
+// the logger with it (or calls ProvisionTenantLogged, which does).
+func WithTenantSetupLog(ctx context.Context, tenantID string, logf func(format string, args ...any)) context.Context {
+	return withRetryLog(ctx, func(format string, args ...any) {
+		logf("tenant %s: "+format, append([]any{tenantID}, args...)...)
 	})
+}
+
+// ProvisionTenantLogged has the system admin log in and provision tenantID
+// (AuthSystemAdminContext, then ProvisionTenant), with logf attached by
+// WithTenantSetupLog: it logs how long each step took and every 503 either
+// step retried. It is the setup path of every test-owned tenant fixture:
+// TenantAdmin, ProvisionTestTenant and the packages' shared tenants. ctx
+// bounds the whole setup.
+func ProvisionTenantLogged(ctx context.Context, baseURL, tenantID string, logf func(format string, args ...any)) (*ProvisionedTenant, error) {
+	ctx = WithTenantSetupLog(ctx, tenantID, logf)
 
 	start := time.Now()
 	systemBearer, err := AuthSystemAdminContext(ctx, baseURL)
 	if err != nil {
 		return nil, &TenantProvisionError{Step: "system admin login", TenantID: tenantID, Cause: err}
 	}
-	t.Logf("tenant %s: system admin login took %s", tenantID, time.Since(start))
+	logf("tenant %s: system admin login took %s", tenantID, time.Since(start))
 
 	start = time.Now()
 	tenant, err := ProvisionTenant(ctx, baseURL, tenantID, systemBearer)
 	if err != nil {
 		return nil, err
 	}
-	t.Logf("tenant %s: provision and first admin login took %s", tenantID, time.Since(start))
-	t.Cleanup(func() { deleteTestTenant(t, baseURL, tenantID) })
+	logf("tenant %s: provision and first admin login took %s", tenantID, time.Since(start))
 	return tenant, nil
 }
 
@@ -144,6 +169,7 @@ func provisionTestTenant(t *testing.T, baseURL, tenantID string) (*ProvisionedTe
 func deleteTestTenant(t *testing.T, baseURL, tenantID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
+	ctx = WithTenantSetupLog(ctx, tenantID, t.Logf)
 
 	start := time.Now()
 	if err := deleteTenantAsSystemAdmin(ctx, baseURL, tenantID); err != nil {

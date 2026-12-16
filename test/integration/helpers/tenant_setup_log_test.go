@@ -212,3 +212,30 @@ func TestProvisionTenant_LogsLeaderRetryTransportResends(t *testing.T) {
 	require.Empty(t, log.matching("provision: attempt"),
 		"retryUnavailable saw the 503 the transport consumed: %q", log.lines)
 }
+
+// TestProvisionTenantLogged_LogsEveryRetry pins the shared fixtures' setup
+// path: ProvisionTenantLogged attaches the caller's logger, so the system
+// admin login's 503 (retried by retryUnavailable) and the provision POST's
+// leader-election 503 (resent by LeaderRetryTransport) are both logged under
+// the tenant, with each step's time.
+func TestProvisionTenantLogged_LogsEveryRetry(t *testing.T) {
+	fake := &fakeTenantSetupServer{loginUnavailable: 1, provisionUnavailable: 1}
+	baseURL := startFakeTenantSetupServer(t, fake)
+
+	var log lineLog
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	tenant, err := ProvisionTenantLogged(ctx, baseURL, "t-shared", log.logf)
+	require.NoError(t, err)
+	require.Equal(t, "t-shared", tenant.TenantID)
+
+	for _, want := range [][]string{
+		{"tenant t-shared: system admin login: attempt 1 got 503", "leader unknown"},
+		{"tenant t-shared: POST /api/v1/tenants/t-shared/provision: leader retry 1 got 503", "leader_not_available"},
+		{"tenant t-shared: system admin login took"},
+		{"tenant t-shared: provision and first admin login took"},
+	} {
+		require.Len(t, log.matching(want...), 1, "lines matching %q in %q", want, log.lines)
+	}
+}
