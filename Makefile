@@ -575,6 +575,30 @@ narrow_pkgs_set = want=$$($(GOCMD) list -e -tags '$(2)' -f '{{.ImportPath}}' $(1
 test_pkgs = $(call select_pkgs,$(GO_TEST_PKGS),TEST_TAGS,$(UNIT_TEST_PKGS))
 race_pkgs = $(call select_pkgs,$(GO_TEST_PKGS),BUILD_TAGS,$(RACE_PKGS))
 lint_pkgs = $(call select_pkgs,$(GO_LINT_PKGS),$(1),$(LINT_PKGS))
+
+# LINT_BASE / VET_BASE scope lint-go and vet to what a change touched (#3627):
+# scripts/lint-scope.sh names the packages BASE..TIP changed and their direct
+# importers under every tag set the gate runs, and the target re-runs itself
+# with GO_LINT_PKGS set to them. lane-verify fills BASE with the merge base and
+# TIP with the tip it checked out. Unset, each target runs as before; CI never
+# sets them.
+LINT_BASE ?=
+LINT_TIP ?= HEAD
+VET_BASE ?=
+VET_TIP ?= HEAD
+
+# scoped_make is a recipe fragment for
+# $(call scoped_make,BASE VAR,TIP VAR,TAG SETS,TARGET,RECIPE IF NONE): it runs
+# TARGET with BASE VAR cleared, over every package when the scope is ALL, over
+# the scoped packages otherwise, and RECIPE IF NONE when no Go package changed.
+scoped_make = scope=$$(sh scripts/lint-scope.sh '$($(1))' '$($(2))' $(3)) || { echo "$(RED)$@: scripts/lint-scope.sh $($(1)) $($(2)) failed$(NC)"; exit 1; }; \
+	case $$scope in \
+	ALL) echo "$(BLUE)$@: $(1)=$($(1)) changes a file every package depends on: running every package$(NC)"; \
+		exec $(MAKE) --no-print-directory $(4) $(1)= ;; \
+	'') echo "$(YELLOW)$@: $(1)=$($(1)) touches no Go package$(NC)"; $(5) ;; \
+	*) scope=$$(echo $$scope); echo "$(BLUE)$@: $(1)=$($(1)) scopes the run to: $$scope$(NC)"; \
+		exec $(MAKE) --no-print-directory $(4) $(1)= GO_LINT_PKGS="$$scope" ;; \
+	esac
 # The note names no target: `make lint` must run the very commands lint-core runs.
 no_selected_pkgs = echo "$(YELLOW)No package of $(1) is in this target's list$(NC)"
 
@@ -852,7 +876,12 @@ $(SECURE_ANALYZER_SELFTEST_STAGES): secure-analyzer-self-test-%: secure-analyzer
 
 
 .PHONY: vet
-vet: ## Run go vet across every tag pass (untagged vet skips tag-gated packages)
+# VET_BASE=<sha> [VET_TIP=<sha>] scopes the three tag passes to what the
+# change touched (see LINT_BASE above); vet-integration still runs whole.
+vet: ## Run go vet across every tag pass (untagged vet skips tag-gated packages); VET_BASE=<sha> VET_TIP=<sha> scopes the three tag passes to the touched packages and their importers, vet-integration stays whole
+ifneq ($(strip $(VET_BASE)),)
+	@$(call scoped_make,VET_BASE,VET_TIP,'$(TEST_TAGS)' '$(MINIMAL_TEST_TAGS)' '$(DESKTOP_TEST_TAGS)',vet,exec $(MAKE) --no-print-directory vet-integration VET_BASE=)
+else
 	@echo "$(BLUE)Running go vet (maximal tags)...$(NC)"
 	@$(call lint_pkgs,TEST_TAGS); [ -z "$$pkgs" ] || $(GOCMD) vet -tags '$(TEST_TAGS)' $$pkgs
 	@echo "$(BLUE)Running go vet (minimal tags)...$(NC)"
@@ -860,6 +889,7 @@ vet: ## Run go vet across every tag pass (untagged vet skips tag-gated packages)
 	@echo "$(BLUE)Running go vet (desktop GUI tags)...$(NC)"
 	@$(call lint_pkgs,DESKTOP_TEST_TAGS); [ -z "$$pkgs" ] || $(GOCMD) vet -tags '$(DESKTOP_TEST_TAGS)' $$pkgs
 	@$(MAKE) --no-print-directory vet-integration
+endif
 
 ##@ Build
 
@@ -1555,6 +1585,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 	@MAKE='$(MAKE)' sh scripts/check-feature-map.sh
 	@MAKE='$(MAKE)' sh scripts/touched-features_test.sh
 	@MAKE='$(MAKE)' sh scripts/touched-packages_test.sh
+	@sh scripts/lint-scope_test.sh
 
 .PHONY: check-ci-image-cache
 # scripts/ci-image-cache_test.sh drives scripts/ci-image-cache.sh v6 against
@@ -3673,8 +3704,14 @@ actionlint: ## Lint the GitHub Actions workflows with actionlint and shellcheck
 .PHONY: lint-go
 # 205 s wall on the same node right after lint-pre (load average 59-65,
 # warm lint cache). A cold lint cache is far slower; see the --timeout note.
-lint-go: ## Run golangci-lint alone (the second half of `make lint`)
+# LINT_BASE=<sha> [LINT_TIP=<sha>] lints only what the change touched (see
+# LINT_BASE above); `make lint` and CI are not scoped.
+lint-go: ## Run golangci-lint alone (the second half of `make lint`); LINT_BASE=<sha> LINT_TIP=<sha> lints only the touched packages and their importers
+ifneq ($(strip $(LINT_BASE)),)
+	@$(call scoped_make,LINT_BASE,LINT_TIP,'$(LINT_BUILD_TAGS)',lint-go,exit 0)
+else
 	$(GOLANGCI_LINT_RECIPE)
+endif
 
 .PHONY: lint-core
 # #3000: CI's Lint job runs this; the vet and secure-analyzer passes of
