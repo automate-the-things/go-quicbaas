@@ -1265,7 +1265,12 @@ install: build ## Install the binary
 # TAG_GATE_EXEMPT the package stopped compiling against go-signal unnoticed
 # (#2430); a test-only tag keeps it built and tested without putting the
 # bridge in a shipped binary.
-TEST_EXTRA_TAGS := canary otel l2_redis rest quic mcp rag tpm_simulator quicbaas_signal $(CONTAINER_LIB_TAGS)
+#
+# kubernetes compiles the CRI endpoint and the Kubernetes adapters
+# (pkg/kubernetes/, SPEC row kubernetes-build-tag) into the maximal pass; the
+# minimal pass, built from BUILD_TAGS, compiles their !kubernetes stubs. It is
+# off in every shipped binary by default: GO_BUILD_TAGS=kubernetes builds it in.
+TEST_EXTRA_TAGS := canary otel l2_redis rest quic mcp rag tpm_simulator quicbaas_signal kubernetes $(CONTAINER_LIB_TAGS)
 
 # Note: Go 1.25+ requires space-separated tags, not comma-separated.
 # The leading !integration is documentation: `integration` is simply absent
@@ -2023,7 +2028,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
 	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
-	workerimage
+	workerimage kubernetes-build-tag
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
 FEATURE_PATHS_agents            := test/integration/agents/
@@ -2085,6 +2090,7 @@ FEATURE_PATHS_transactions      := test/integration/transactions/
 FEATURE_PATHS_transport         := test/integration/transport/
 FEATURE_PATHS_vector            := test/integration/vector/
 FEATURE_PATHS_workerimage       := test/integration/workerimage/
+FEATURE_PATHS_kubernetes-build-tag := test/integration/kubernetes_build_tag/ pkg/kubernetes/
 # Support code every feature uses: a change here runs every feature, and its
 # own tests belong to every feature (they run in `make integration-test`).
 INTEGRATION_SHARED_PATHS := test/integration/helpers/ test/integration/certfixture/ test/integration/authzfake/
@@ -5520,6 +5526,16 @@ integration-test-attestation: ## Run attestation Verifier CLI integration tests 
 .PHONY: integration-test-account
 integration-test-account: ## Run pooled provider account CLI integration tests (all transports, in the devcontainer)
 	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestAgentAccount ./test/integration/cli/..."
+
+# SPEC row kubernetes-build-tag is a property of the build, not of a running
+# node, so its suite drives the Go toolchain on the default tag set
+# (BUILD_TAGS, without kubernetes) and on it plus kubernetes: no k8s.io module
+# in the shipped binaries, the CRI endpoint's descriptive error without the
+# tag, and no unit, key release, policy or image package behind it. No Docker.
+.PHONY: integration-test-kubernetes-build-tag
+integration-test-kubernetes-build-tag: ## Run the kubernetes build tag integration tests (default build links no k8s.io; stub error without the tag)
+	@echo "$(BLUE)Running kubernetes build tag integration tests...$(NC)"
+	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 15m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/kubernetes_build_tag/...
 
 # =============================================================================
 # KV Store Adapter Tests
