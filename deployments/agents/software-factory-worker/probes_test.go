@@ -16,14 +16,17 @@ package softwarefactoryworker
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 // untar reads an archive into name -> contents, failing on a malformed one.
@@ -142,26 +145,80 @@ func TestProbes_GitRefusesCredentialsInURLOffline(t *testing.T) {
 // runGitCredentialsInURLProbe runs the probe's script against the host's git
 // with systemConfig as git's system configuration and no global or user
 // configuration, as the image's git would read them.
+// gitProbeDeadline bounds one run of the credentials-in-URL probe on the host.
+// Every request it makes is to its own loopback fixture, so a run that needs
+// longer is hung, not slow.
+const gitProbeDeadline = 60 * time.Second
+
+// runGitCredentialsInURLProbe runs the probe's script against the host's git
+// with systemConfig as git's system configuration and no global or user
+// configuration, as the image's git would read them.
 func runGitCredentialsInURLProbe(t *testing.T, systemConfig string) (string, error) {
 	t.Helper()
-	if _, err := exec.LookPath("git"); err != nil {
+	return runGitCredentialsInURLProbeIgnoring(t, systemConfig, "")
+}
+
+// runGitCredentialsInURLProbeIgnoring runs the probe as runGitCredentialsInURLProbe
+// does, and with ignoredKey set, through a git wrapper that clears every
+// `-c <ignoredKey>=...` it is given: a git that ignores that way of
+// authenticating. The run has a deadline and no proxy from the host, so it
+// never waits on a resolver or a proxy: the probe talks only to its loopback
+// fixture.
+func runGitCredentialsInURLProbeIgnoring(t *testing.T, systemConfig, ignoredKey string) (string, error) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
 		t.Skipf("git is not on the PATH: %v", err)
+	}
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skipf("python3, the probe's loopback fixture, is not on the PATH: %v", err)
 	}
 	dir := t.TempDir()
 	system := filepath.Join(dir, "gitconfig")
 	if err := os.WriteFile(system, []byte(systemConfig), 0o600); err != nil {
 		t.Fatalf("write the system git configuration %s: %v", system, err)
 	}
-	cmd := exec.Command("sh", "-ec", gitURLUserinfoRefusalProbe)
+	path := os.Getenv("PATH")
+	if ignoredKey != "" {
+		bin := filepath.Join(dir, "bin")
+		if err := os.Mkdir(bin, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", bin, err)
+		}
+		wrapper := "#!/bin/sh\nfor a do\n  shift\n  case \"$a\" in " + ignoredKey + "=*) a=" + ignoredKey + "= ;; esac\n  set -- \"$@\" \"$a\"\ndone\nexec '" + realGit + "' \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o700); err != nil {
+			t.Fatalf("write the git wrapper: %v", err)
+		}
+		path = bin + string(os.PathListSeparator) + path
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gitProbeDeadline)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-ec", gitURLUserinfoRefusalProbe)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(),
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
+	var env []string
+	for _, kv := range os.Environ() {
+		key, _, _ := strings.Cut(kv, "=")
+		switch strings.ToLower(key) {
+		case "http_proxy", "https_proxy", "all_proxy", "no_proxy", "path":
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = append(env,
+		"PATH="+path,
 		"GIT_CONFIG_SYSTEM="+system,
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=",
 		"GIT_TERMINAL_PROMPT=0",
 		"HOME="+dir,
+		"TMPDIR="+dir,
 	)
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("the probe did not finish within %s: %s", gitProbeDeadline, out)
+	}
 	return string(out), err
 }
 
@@ -212,6 +269,27 @@ func TestGitCredentialsInURLProbe_FailsWhenGitAcceptsTheURL(t *testing.T) {
 	}
 	if !strings.Contains(out, "credentialed URL") && !strings.Contains(out, "accepted a remote URL") {
 		t.Fatalf("the probe failed for another reason: %v\n%s", err, out)
+	}
+}
+
+// TestGitCredentialsInURLProbe_FailsWhenAnAuthenticationMethodIsIgnored drives
+// the probe against a git that drops one way of authenticating: the loopback
+// fixture then records no authorization (or not the expected one) for that
+// method, and the probe must fail on that method alone (go-quicbaas#3605).
+func TestGitCredentialsInURLProbe_FailsWhenAnAuthenticationMethodIsIgnored(t *testing.T) {
+	for key, want := range map[string]string{
+		"credential.helper": "did not send the credential helper's answer as HTTP Basic authorization",
+		"http.extraHeader":  "did not send http.extraHeader's authorization",
+	} {
+		t.Run(key, func(t *testing.T) {
+			out, err := runGitCredentialsInURLProbeIgnoring(t, "[transfer]\n\tcredentialsInUrl = die\n", key)
+			if err == nil {
+				t.Fatalf("the probe passed against a git that ignores %s: %s", key, out)
+			}
+			if !strings.Contains(out, want) {
+				t.Fatalf("the probe failed for another reason than %s: %v\n%s", key, err, out)
+			}
+		})
 	}
 }
 
