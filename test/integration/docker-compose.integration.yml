@@ -22,7 +22,7 @@ x-node-hardening: &node-hardening
 services:
   # Ollama Embedding Service for vector/embedding tests
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.21@sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd
     hostname: ollama
     environment:
       - OLLAMA_HOST=0.0.0.0:11434
@@ -42,7 +42,7 @@ services:
 
   # Ollama model setup - pulls all-minilm model
   ollama-setup:
-    image: curlimages/curl:latest
+    image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
     hostname: ollama-setup
     depends_on:
       ollama:
@@ -63,7 +63,7 @@ services:
 
   # Floci: AWS services emulator (KMS, S3).
   floci:
-    image: floci/floci:2.2.0@sha256:e97cd0c1dc2aa14e7697fb5ef5018404c4d6345169dbd276315f0bed2c7b0520
+    image: ${IT_FLOCI_IMAGE:-floci/floci:2.2.0@sha256:e97cd0c1dc2aa14e7697fb5ef5018404c4d6345169dbd276315f0bed2c7b0520}
     hostname: floci
     environment:
       - AWS_DEFAULT_REGION=us-east-1
@@ -98,7 +98,7 @@ services:
 
   # Fake GCS Server - Google Cloud Storage emulator
   fake-gcs-server:
-    image: fsouza/fake-gcs-server:latest
+    image: ${IT_FAKE_GCS_IMAGE:-fsouza/fake-gcs-server:1.56.1@sha256:797ce226d62f947c009dc40246b30cfb456b8473d8241407f9d6f2c04e4d69ef}
     hostname: fake-gcs-server
     command: ["-scheme", "http", "-port", "4443", "-external-url", "http://fake-gcs-server:4443"]
     networks:
@@ -113,7 +113,7 @@ services:
 
   # Azurite - Azure Storage emulator (Blob, Queue, Table)
   azurite:
-    image: mcr.microsoft.com/azure-storage/azurite:latest
+    image: ${IT_AZURITE_IMAGE:-mcr.microsoft.com/azure-storage/azurite:3.38.0@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec}
     hostname: azurite
     command: "azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --loose"
     networks:
@@ -129,13 +129,9 @@ services:
 
   # certs-init: per-run mTLS and PIV material from QuicBaaS's own CA, written to a named volume, never bind-mounted.
   certs-init:
-    build:
-      context: ../..
-      dockerfile: test/integration/Dockerfile
-      args:
-        BUILD_TAGS: "${BUILD_TAGS:-local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio}"
-      secrets:
-        - gomodauth
+    # The test-runner image integration-test builds (#3002): one build, one tag.
+    image: ${IT_TEST_IMAGE:-quicbaas-integration-test:local}
+    pull_policy: never
     working_dir: /workspace/go-quicbaas
     command: ["go", "run", "./test/integration/certfixture/cmd", "/etc/quicbaas/certs"]
     volumes:
@@ -145,7 +141,7 @@ services:
 
   minio:
     # Docker Hub's minio/minio is gone and quay.io/minio/minio needs auth.
-    image: cgr.dev/chainguard/minio:latest-dev@sha256:88df627ed94cddb2a0417f6248e6024cb614128fd213e1097c283b31f4170b73
+    image: ${IT_MINIO_IMAGE:-cgr.dev/chainguard/minio:latest-dev@sha256:88df627ed94cddb2a0417f6248e6024cb614128fd213e1097c283b31f4170b73}
     user: "0"
     hostname: minio
     command: server /data --console-address ":9001"
@@ -166,9 +162,16 @@ services:
 
   # Integration Test Runner
   integration-test:
+    # Tagged so a CI shard can run the image the integration-image job built
+    # and loaded (#3002); certs-init runs the same tag.
+    image: ${IT_TEST_IMAGE:-quicbaas-integration-test:local}
     build:
       context: ../..
       dockerfile: test/integration/Dockerfile
+      # The Go build cache the test-runner build starts from (#3481): the
+      # Makefile's IT_GOCACHE_DIR, else the empty seed directory.
+      additional_contexts:
+        gocache: ${IT_GOCACHE_DIR:-../../build/docker/gocache-seed}
       args:
         BUILD_TAGS: "${BUILD_TAGS:-local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio}"
       secrets:
@@ -289,6 +292,9 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+    # SEAL_LANE_PKGS_RE drops the seal-lane packages (tenantbarrier) from this
+    # run: they need the seal-enabled harness (docker-compose.seal.yml), and
+    # nightly.yml's tenantbarrier-integration job runs them there.
     # CMD_E2E_PKGS adds the integration-tagged suites beside their binary (cmd/quicbaasd).
     command: >
       bash -c "
@@ -451,8 +457,12 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
+    # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
+    # replaces the node-hardening anchor's, so it keeps /tmp.
+    tmpfs:
+      - /tmp
+      - /data
     volumes:
-      - test-data-node1:/data
       - ${QUICBAAS_COVDATA_DIR_NODE1:-/tmp/quicbaas-covdata-disabled-node1}:/covdata
       - test-logs-node1:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -575,8 +585,12 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
+    # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
+    # replaces the node-hardening anchor's, so it keeps /tmp.
+    tmpfs:
+      - /tmp
+      - /data
     volumes:
-      - test-data-node2:/data
       - ${QUICBAAS_COVDATA_DIR_NODE2:-/tmp/quicbaas-covdata-disabled-node2}:/covdata
       - test-logs-node2:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -701,8 +715,12 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
+    # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
+    # replaces the node-hardening anchor's, so it keeps /tmp.
+    tmpfs:
+      - /tmp
+      - /data
     volumes:
-      - test-data-node3:/data
       - ${QUICBAAS_COVDATA_DIR_NODE3:-/tmp/quicbaas-covdata-disabled-node3}:/covdata
       - test-logs-node3:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -808,8 +826,12 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
+    # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
+    # replaces the node-hardening anchor's, so it keeps /tmp.
+    tmpfs:
+      - /tmp
+      - /data
     volumes:
-      - test-data-selfreg:/data
       - quicbaas-sockets:/var/run/quicbaas
       - quicbaas-certs:/etc/quicbaas/certs:ro
     expose:
@@ -925,8 +947,12 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
+    # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
+    # replaces the node-hardening anchor's, so it keeps /tmp.
+    tmpfs:
+      - /tmp
+      - /data
     volumes:
-      - test-data-node4:/data
       - ${QUICBAAS_COVDATA_DIR_NODE4:-/tmp/quicbaas-covdata-disabled-node4}:/covdata
       - test-logs-node4:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -1039,8 +1065,12 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
+    # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
+    # replaces the node-hardening anchor's, so it keeps /tmp.
+    tmpfs:
+      - /tmp
+      - /data
     volumes:
-      - test-data-node5:/data
       - ${QUICBAAS_COVDATA_DIR_NODE5:-/tmp/quicbaas-covdata-disabled-node5}:/covdata
       - test-logs-node5:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -1080,19 +1110,8 @@ volumes:
   quicbaas-certs:
     driver: local
 
-  # Data volumes for cluster nodes
-  test-data-node1:
-    driver: local
-  test-data-node2:
-    driver: local
-  test-data-node3:
-    driver: local
-  test-data-node4:
-    driver: local
-  test-data-node5:
-    driver: local
-  test-data-selfreg:
-    driver: local
+  # Node data and WAL live on tmpfs (see each node's tmpfs list), so no data volume is declared; a restarted
+  # node comes back empty. The node-restart suite uses docker-compose.cluster.yml, which keeps its data on disk.
 
   # Log volumes
   test-logs-node1:

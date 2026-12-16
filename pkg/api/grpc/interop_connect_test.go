@@ -104,7 +104,7 @@ func newGRPCInteropHarness(t *testing.T) *grpcInteropHarness {
 		UnaryRecoveryInterceptor(log),
 		UnaryTenantInterceptor(""),
 		qrdbsdk.SealedWindowUnaryInterceptor(probe, allow),
-		UnaryAuthorizationInterceptor(validator, WithSealedWindowAuthBypass(bypass)),
+		UnaryAuthorizationInterceptor(validator, WithSealedWindowAuthBypass(bypass), WithRBACAuthorizer(allowRBAC{})),
 	}
 	stream := []grpc.StreamServerInterceptor{
 		StreamTimeoutInterceptor(5 * time.Minute),
@@ -113,7 +113,7 @@ func newGRPCInteropHarness(t *testing.T) *grpcInteropHarness {
 		StreamRecoveryInterceptor(log),
 		StreamTenantInterceptor(""),
 		qrdbsdk.SealedWindowStreamInterceptor(probe, allow),
-		StreamAuthorizationInterceptor(validator, WithSealedWindowAuthBypass(bypass)),
+		StreamAuthorizationInterceptor(validator, WithSealedWindowAuthBypass(bypass), WithRBACAuthorizer(allowRBAC{})),
 	}
 
 	certFile, keyFile, caFile := generateTestCertificates(t)

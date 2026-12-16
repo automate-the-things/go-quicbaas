@@ -36,6 +36,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // FederationManager orchestrates external IdP authentication.
@@ -162,13 +163,22 @@ type DefaultFederationManager struct {
 	// write; DeleteProvider holds it exclusively. A write that passed its
 	// check therefore lands before the delete, which removes it, and a
 	// write that checks after the delete finds the provider gone or
-	// re-registered and is refused. The lock orders writes on this manager
-	// only; across managers sharing storage, each link carries the Created
-	// time of the provider it was made for and resolves only under it.
+	// re-registered and is refused. The lock orders writers on this server
+	// only: a writer on another server sharing storage can commit after the
+	// delete's link check. Such a link carries the Created time of the
+	// provider it was made for, so it resolves only under it, and the delete
+	// removes links only under the caller's roles:assign.
 	providerLinkMu sync.RWMutex
+
 	// linkGuard decides whether an existing local account may receive a
 	// federated link. When nil, every link to an existing account is refused.
 	linkGuard LinkTargetGuard
+}
+
+// orphanLinkIndexRemover is implemented by a link store whose external index
+// can outlive its link record; DeleteProvider uses it to clear such entries.
+type orphanLinkIndexRemover interface {
+	DeleteOrphanLinkIndexes(ctx context.Context, tenantID, providerID string) error
 }
 
 // FederationManagerOption configures the federation manager.
@@ -452,6 +462,8 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 	if !read.matches(provider) {
 		return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.update", Err: &ProviderChangedError{ProviderID: provider.ID}}
 	}
+	// Only DeleteProvider sets or clears the deletion marker.
+	provider.DeletePending = existing.DeletePending
 	provider.Updated = time.Now()
 
 	var werr error
@@ -482,8 +494,7 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 // provider with linked accounts, whose link store cannot say it has none, or
 // that can gain links concurrently (AllowLinking or AutoProvision set) also
 // takes roles:assign, decided by the CallerGrantDecider bound in ctx; a
-// context with none bound is refused (see WithCallerGrantDecider and
-// WithInProcessCaller).
+// context with none bound is refused (see WithCallerGrantDecider).
 func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID, providerID string) error {
 	if tenantID == "" || providerID == "" {
 		return NewIAMError(ErrProviderInvalid, "iam.federation.delete",
@@ -491,8 +502,9 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 	}
 
 	// No link write runs from here through the removal of the provider
-	// record: a write that passed its provider check finishes first and its
-	// link is removed below, and a later write finds the provider gone.
+	// record on this server: a write that passed its provider check finishes
+	// first and its link takes the grant below, and a later write finds the
+	// provider marked or gone.
 	m.providerLinkMu.Lock()
 	defer m.providerLinkMu.Unlock()
 
@@ -504,60 +516,112 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 		return NewIAMError(ErrProviderInvalid, "iam.federation.delete",
 			"failed to get provider", err)
 	}
-	// A record of another tenant or provider is never acted on, whatever
-	// the storage answered.
+	// A record stored under another ID or tenant is not this provider: the
+	// delete acts only on the caller's own provider.
 	if provider == nil || provider.ID != providerID || provider.TenantID != tenantID {
 		return ErrProviderNotFound
 	}
 
-	// Removing linked accounts takes roles:assign from the caller, decided
-	// here so every transport that reaches this delete carries it.
-	if err := m.requireProviderDeleteGrant(ctx, provider); err != nil {
+	// A provider that can gain links takes roles:assign whatever links it
+	// has, so the grant is decided before the marker: a caller without it
+	// never marks the provider, and so never blocks its link writes and
+	// logins, even when clearing a marker would fail.
+	if provider.AllowLinking || provider.AutoProvision {
+		if err := RequireCallerGrant(ctx, providerDeleteGrantResource, providerDeleteGrantAction); err != nil {
+			err = &dberrors.QBError{
+				Code: dberrors.ErrForbidden,
+				Op:   "iam.federation.delete",
+				Err: &ProviderDeleteGrantError{
+					ProviderID: provider.ID,
+					Permission: providerDeleteGrantResource + ":" + providerDeleteGrantAction,
+					Cause:      err,
+				},
+			}
+			m.logProviderEvent(ctx, provider, "delete", false,
+				map[string]interface{}{"error": err.Error()})
+			return err
+		}
+		ctx = withCallerGrantDecided(ctx, providerDeleteGrantResource, providerDeleteGrantAction)
+	}
+
+	// The marker goes on the stored provider before the link check, so a
+	// link writer on any server whose provider check runs from here on
+	// refuses the provider.
+	if err := m.setDeletePending(ctx, provider, true); err != nil {
+		return NewIAMError(ErrProviderInvalid, "iam.federation.delete",
+			"failed to mark provider for deletion", err)
+	}
+
+	// A refused delete opens the provider to links again. A provider
+	// replaced under its ID since this delete read it is not touched: the
+	// conflict is returned as it is, and the replacement keeps its record,
+	// its marker and its links.
+	refuse := func(err error) error {
+		var changed *ProviderChangedError
+		if errors.As(err, &changed) {
+			m.logProviderEvent(ctx, provider, "delete", false,
+				map[string]interface{}{"error": err.Error()})
+			return err
+		}
+		if clearErr := m.setDeletePending(ctx, provider, false); clearErr != nil && !errors.As(clearErr, &changed) {
+			err = errors.Join(err, NewIAMError(ErrProviderInvalid, "iam.federation.delete",
+				"failed to clear the deletion marker", clearErr))
+		}
 		m.logProviderEvent(ctx, provider, "delete", false,
 			map[string]interface{}{"error": err.Error()})
 		return err
+	}
+
+	// Removing linked accounts takes roles:assign from the caller, decided
+	// here so every transport that reaches this delete carries it (a
+	// provider that can gain links had it decided before the marker, and
+	// ctx remembers that decision).
+	granted, err := m.requireProviderDeleteGrant(ctx, provider)
+	if err != nil {
+		return refuse(err)
+	}
+	if !granted {
+		// A link writer on another server may have passed its provider
+		// check before the marker landed and committed since: links that
+		// appeared take the grant now.
+		if granted, err = m.requireProviderDeleteGrant(ctx, provider); err != nil {
+			return refuse(err)
+		}
 	}
 
 	// The provider's account links go with it, before the provider record,
 	// so that no later provider under this ID finds them. A delete whose
-	// links cannot be removed is refused.
-	if err := m.removeProviderLinks(ctx, provider); err != nil {
-		m.logProviderEvent(ctx, provider, "delete", false,
-			map[string]interface{}{"error": err.Error()})
-		return err
-	}
-
-	// providerLinkMu holds only this node's writers: another node can have
-	// deleted the provider and registered a replacement under its ID since
-	// the read above. The delete removes only the generation its grant was
-	// decided for (its Created), and never a replacement.
-	changed := &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.delete", Err: &ProviderChangedError{ProviderID: providerID}}
-	current, err := m.providerStorage.GetProvider(ctx, tenantID, providerID)
-	if err != nil && !dberrors.IsNotFound(err) {
-		return NewIAMError(ErrProviderInvalid, "iam.federation.delete",
-			"failed to get provider", err)
-	}
-	if err != nil || current == nil || !current.Created.Equal(provider.Created) {
-		m.logProviderEvent(ctx, provider, "delete", false,
-			map[string]interface{}{"error": changed.Error()})
-		return changed
-	}
-
-	var derr error
-	if gd, ok := m.providerStorage.(providerGenerationDeleter); ok {
-		derr = gd.deleteProviderOf(ctx, tenantID, providerID, provider.Created)
-	} else {
-		derr = m.providerStorage.DeleteProvider(ctx, tenantID, providerID)
-	}
-	if derr != nil {
-		var pc *ProviderChangedError
-		if errors.As(derr, &pc) {
-			m.logProviderEvent(ctx, provider, "delete", false,
-				map[string]interface{}{"error": derr.Error()})
-			return derr
+	// links cannot be removed is refused. Only a caller holding roles:assign
+	// removes links: an ungranted delete removes none, and a link committed
+	// after its check is stamped with the deleted incarnation, so it never
+	// resolves, and keeps the ID from being registered again.
+	if granted {
+		if err := m.removeProviderLinks(ctx, provider); err != nil {
+			return refuse(err)
 		}
-		return NewIAMError(ErrProviderInvalid, "iam.federation.delete",
-			"failed to delete provider", derr)
+	}
+
+	// A removal that failed part way can leave external index entries whose
+	// link record is gone. The link check above does not count them, so
+	// they are removed here on every delete; they name no account, so this
+	// takes no grant. A delete whose orphans cannot be removed is refused.
+	if remover, ok := m.linkStorage.(orphanLinkIndexRemover); ok {
+		if err := remover.DeleteOrphanLinkIndexes(ctx, tenantID, providerID); err != nil {
+			return refuse(NewIAMError(ErrProviderInvalid, "iam.federation.delete",
+				"failed to remove orphan link indexes", err))
+		}
+	}
+
+	// The record goes only while it is the provider this delete read: a
+	// delete delayed past a delete and re-register under the same ID
+	// refuses and leaves the new provider in place.
+	if err := m.deleteProviderRecord(ctx, provider); err != nil {
+		var changed *ProviderChangedError
+		if errors.As(err, &changed) {
+			return refuse(err)
+		}
+		return refuse(NewIAMError(ErrProviderInvalid, "iam.federation.delete",
+			"failed to delete provider", err))
 	}
 
 	// Invalidate cache
@@ -811,6 +875,13 @@ func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToke
 	return result, nil
 }
 
+// FederationCodeLinker links an account from an OAuth authorization code: it
+// exchanges the code at the provider's token endpoint and links the identity
+// the issued access token names. DefaultFederationManager implements it.
+type FederationCodeLinker interface {
+	LinkAccountWithCode(ctx context.Context, userID uint64, tenantID, providerID, authCode string) error
+}
+
 // LinkAccount links an existing user account to an external provider. Its
 // lookups and writes run in tenantID, whatever tenant the context binds.
 func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint64, tenantID, providerID, externalToken string) error {
@@ -818,6 +889,37 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
 			"user ID, tenant ID, provider ID, and external token are required", nil)
 	}
+	return m.linkAccount(ctx, userID, tenantID, providerID, func(context.Context, *ExternalProvider) (*oauth2.Token, error) {
+		return &oauth2.Token{AccessToken: externalToken}, nil
+	})
+}
+
+// LinkAccountWithCode links an existing user account to an external provider
+// from the authorization code of the provider's OAuth callback. The code is
+// exchanged for an access token only once the provider allows linking, and the
+// claims come from that token, never from the code itself.
+func (m *DefaultFederationManager) LinkAccountWithCode(ctx context.Context, userID uint64, tenantID, providerID, authCode string) error {
+	if userID == 0 || tenantID == "" || providerID == "" || authCode == "" {
+		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
+			"user ID, tenant ID, provider ID, and auth code are required", nil)
+	}
+	return m.linkAccount(ctx, userID, tenantID, providerID, func(ctx context.Context, provider *ExternalProvider) (*oauth2.Token, error) {
+		oauthConfig, err := m.getOAuthConfig(ctx, provider)
+		if err != nil {
+			return nil, err
+		}
+		token, err := oauthConfig.Exchange(context.WithValue(ctx, oauth2.HTTPClient, m.httpClient), authCode)
+		if err != nil {
+			return nil, NewIAMError(ErrOIDCTokenExchangeFailed, "iam.federation.link",
+				"token exchange failed", err)
+		}
+		return token, nil
+	})
+}
+
+// linkAccount runs the account link with the access token that token answers
+// for the resolved provider.
+func (m *DefaultFederationManager) linkAccount(ctx context.Context, userID uint64, tenantID, providerID string, token func(context.Context, *ExternalProvider) (*oauth2.Token, error)) error {
 	ctx = withTenant(ctx, tenantID)
 
 	// Verify user exists
@@ -851,8 +953,10 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 			&EmailDomainNotAllowedError{}))
 	}
 
-	// Create OAuth2 token from the external token string
-	oauthToken := &oauth2.Token{AccessToken: externalToken}
+	oauthToken, err := token(ctx, provider)
+	if err != nil {
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, "", linkRefusalCodeExchange, err)
+	}
 
 	// Extract claims. Account linking presents an access token (not an OIDC
 	// authorize result), so there is no ID-token nonce to verify; claims are
@@ -1001,11 +1105,15 @@ func (m *DefaultFederationManager) UnlinkAccount(ctx context.Context, userID uin
 	// Get provider for audit
 	provider, _ := m.providerStorage.GetProvider(ctx, tenantID, providerID)
 
-	for _, targetLink := range targetLinks {
-		if err := m.linkStorage.DeleteLink(ctx, targetLink.ID); err != nil {
-			return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.unlink",
-				"failed to delete identity link", err)
+	var deleteErr error
+	for _, link := range targetLinks {
+		if err := m.linkStorage.DeleteLink(ctx, link.ID); err != nil && deleteErr == nil {
+			deleteErr = err
 		}
+	}
+	if deleteErr != nil {
+		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.unlink",
+			"failed to delete identity link", deleteErr)
 	}
 
 	// Log audit event
@@ -1575,7 +1683,9 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 			rbErr := m.linkStorage.DeleteLink(ctx, identity.ID)
 			// coded-sentinel-ok: the CLASS is the intent; the link may never have been written.
 			if rbErr != nil && !errors.Is(rbErr, ErrLinkNotFound) && !dberrors.IsNotFound(rbErr) {
-				err = errors.Join(err, NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.process", "failed to remove the link of a refused link write", rbErr))
+				// While the link cannot be removed the user stays, so no
+				// link points at a removed user.
+				return nil, errors.Join(err, NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.process", "failed to remove the link of a refused link write", rbErr))
 			}
 		}
 		others, lerr := m.linkStorage.GetLinksByUser(ctx, user.ID)
@@ -1649,7 +1759,7 @@ func (m *DefaultFederationManager) confirmProviderCurrent(ctx context.Context, t
 			Err:  &ProviderChangedError{ProviderID: provider.ID, Cause: err},
 		}
 	}
-	if current == nil || !current.Created.Equal(provider.Created) {
+	if current == nil || current.DeletePending || !current.Created.Equal(provider.Created) {
 		return &dberrors.QBError{
 			Code: dberrors.ErrConflict,
 			Op:   op,
@@ -1674,7 +1784,7 @@ func (m *DefaultFederationManager) createLinkForCurrentProvider(ctx context.Cont
 	if err := m.confirmProviderCurrent(ctx, tenantID, provider, op); err != nil {
 		return err
 	}
-	if err := m.removeStaleIncarnationLink(ctx, provider, identity.ExternalID, op); err != nil {
+	if err := m.removeStaleIncarnationLink(ctx, tenantID, provider, identity.ExternalID, op); err != nil {
 		return err
 	}
 	identity.ProviderCreated = provider.Created
@@ -1699,20 +1809,23 @@ func (m *DefaultFederationManager) createLinkForCurrentProvider(ctx context.Cont
 // when it is stamped with another incarnation of the provider. Such a link
 // can never resolve again (linkByExternal), so it is removed before the
 // current link is written instead of holding the subject. A legacy link
-// without a stamp is kept, and CreateLink decides. A link of another tenant
-// than the provider's is never removed. A failed read or removal refuses the
-// write.
-func (m *DefaultFederationManager) removeStaleIncarnationLink(ctx context.Context, provider *ExternalProvider, externalID, op string) error {
+// without a stamp is kept, and CreateLink decides. A failed read or removal
+// refuses the write. The read and the removal run in the login's tenant, and
+// only a link of that tenant, the provider's, is removed: a link of another
+// tenant is never touched here.
+func (m *DefaultFederationManager) removeStaleIncarnationLink(ctx context.Context, tenantID string, provider *ExternalProvider, externalID, op string) error {
+	ctx = tenantctx.WithTenant(ctx, tenantID)
 	link, err := m.linkStorage.GetLinkByExternal(ctx, provider.ID, externalID)
 	// coded-sentinel-ok: the CLASS is the intent; nothing to remove.
-	if errors.Is(err, ErrLinkNotFound) {
+	if errors.Is(err, ErrLinkNotFound) || dberrors.IsNotFound(err) {
 		return nil
 	}
 	if err != nil {
 		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to read the existing identity link", err)
 	}
-	if link == nil || link.ProviderID != provider.ID || link.ExternalID != externalID ||
-		link.TenantID != provider.TenantID || link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created) {
+	if link == nil || link.TenantID != tenantID || link.TenantID != provider.TenantID ||
+		link.ProviderID != provider.ID || link.ExternalID != externalID ||
+		link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created) {
 		return nil
 	}
 	// Only a link of an OLDER generation is stale. A newer one was written
@@ -1726,7 +1839,7 @@ func (m *DefaultFederationManager) removeStaleIncarnationLink(ctx context.Contex
 		}
 	}
 	// coded-sentinel-ok: the CLASS is the intent; the delete is idempotent.
-	if err := m.linkStorage.DeleteLink(ctx, link.ID); err != nil && !errors.Is(err, ErrLinkNotFound) {
+	if err := m.linkStorage.DeleteLink(ctx, link.ID); err != nil && !errors.Is(err, ErrLinkNotFound) && !dberrors.IsNotFound(err) {
 		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to remove a link of a deleted provider", err)
 	}
 	return nil

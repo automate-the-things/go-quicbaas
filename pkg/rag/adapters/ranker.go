@@ -121,6 +121,19 @@ func NewRankerAdapter(ranker *ranking.HybridRanker, opts ...RankerOption) (*Rank
 // It ranks the provided results using the hybrid ranker and converts
 // the results back to pipeline types.
 func (a *RankerAdapter) Rank(ctx context.Context, query string, vectorResults, keywordResults []pipeline.Result) ([]pipeline.Result, error) {
+	return a.RankWeighted(ctx, query, vectorResults, keywordResults, a.config.VectorWeight, a.config.KeywordWeight)
+}
+
+// RankWeighted ranks as Rank does, fusing hybrid results with the given
+// vector and keyword weights instead of the ranker's configured ones.
+func (a *RankerAdapter) RankWeighted(ctx context.Context, query string, vectorResults, keywordResults []pipeline.Result, vectorWeight, keywordWeight float32) ([]pipeline.Result, error) {
+	return a.rank(ctx, query, vectorResults, keywordResults, func(v, k []ranking.Result, q string) ([]ranking.ScoredResult, error) {
+		return a.hybridRanker.RankHybridWeighted(v, k, q, vectorWeight, keywordWeight)
+	})
+}
+
+// rank converts, ranks and converts back; fuse performs the hybrid fusion.
+func (a *RankerAdapter) rank(ctx context.Context, query string, vectorResults, keywordResults []pipeline.Result, fuse func(vectorResults, keywordResults []ranking.Result, query string) ([]ranking.ScoredResult, error)) ([]pipeline.Result, error) {
 	// Validate inputs
 	if query == "" {
 		return nil, ErrEmptyQuery
@@ -148,7 +161,12 @@ func (a *RankerAdapter) Rank(ctx context.Context, query string, vectorResults, k
 	// Use hybrid ranking if enabled and both result sets are available
 	switch {
 	case a.config.EnableHybrid && len(rankingVectorResults) > 0 && len(rankingKeywordResults) > 0:
-		scoredResults, err = a.hybridRanker.RankHybrid(rankingVectorResults, rankingKeywordResults, query)
+		scoredResults, err = fuse(rankingVectorResults, rankingKeywordResults, query)
+	case a.config.EnableHybrid && len(rankingVectorResults) > 0:
+		// The pipeline passes no keyword list: BM25-score a copy of the
+		// vector results as the keyword list, so the vector and keyword
+		// weights both take part in the fusion.
+		scoredResults, err = fuse(rankingVectorResults, pipelineToRankingResults(vectorResults), query)
 	case len(rankingVectorResults) > 0:
 		// Fall back to simple ranking with vector results
 		scoredResults, err = a.hybridRanker.Rank(rankingVectorResults, query)
