@@ -107,14 +107,6 @@ func waitForLeader(ctx context.Context, d time.Duration) error {
 // retried attempt.
 type retryLogKey struct{}
 
-// withRetryLog returns ctx carrying logf, which retryUnavailable calls once
-// for each 503 it retries and LeaderRetryTransport once for each
-// leader-election 503 it resends, so a slow tenant setup names the call that
-// got the 503 and the server's reason. A test passes t.Logf.
-func withRetryLog(ctx context.Context, logf func(format string, args ...any)) context.Context {
-	return context.WithValue(ctx, retryLogKey{}, logf)
-}
-
 // retryLogf returns the logger withRetryLog put in ctx, or nil.
 func retryLogf(ctx context.Context) func(format string, args ...any) {
 	logf, _ := ctx.Value(retryLogKey{}).(func(format string, args ...any))

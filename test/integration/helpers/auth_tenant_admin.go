@@ -117,9 +117,6 @@ func ProvisionTestTenant(t *testing.T, baseURL, tenantID string) *ProvisionedTen
 func provisionTestTenant(t *testing.T, baseURL, tenantID string) (*ProvisionedTenant, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
-	ctx = withRetryLog(ctx, func(format string, args ...any) {
-		t.Logf("tenant %s: "+format, append([]any{tenantID}, args...)...)
-	})
 
 	tenant, err := ProvisionTenantLogged(ctx, baseURL, tenantID, t.Logf)
 	if err != nil {
@@ -502,21 +499,12 @@ func CreateTenantRole(ctx context.Context, baseURL, tenantID, roleID, name, bear
 	return err
 }
 
-// retryLogKey carries, in a context, where retryUnavailable reports each
-// retried attempt.
-type retryLogKey struct{}
-
 // withRetryLog returns ctx carrying logf, which retryUnavailable calls once
-// for each 503 it retries, so a slow tenant setup names the call that got
-// the 503 and the server's reason. A test passes t.Logf.
+// for each 503 it retries and LeaderRetryTransport once for each
+// leader-election 503 it resends, so a slow tenant setup names the call that
+// got the 503 and the server's reason. A test passes t.Logf.
 func withRetryLog(ctx context.Context, logf func(format string, args ...any)) context.Context {
 	return context.WithValue(ctx, retryLogKey{}, logf)
-}
-
-// retryLogf returns the logger withRetryLog put in ctx, or nil.
-func retryLogf(ctx context.Context) func(format string, args ...any) {
-	logf, _ := ctx.Value(retryLogKey{}).(func(format string, args ...any))
-	return logf
 }
 
 // retryUnavailable calls op and, while it fails with an *AuthBadStatusError
