@@ -226,8 +226,7 @@ func (p *publisher) FetchBase(plan publishPlan) (string, error) {
 	}
 	ref := "refs/heads/" + plan.Base
 	probe := credentialHelperArgs(p.project.Git.RepoURL)
-	probe = append(probe, "-c", "transfer.credentialsInUrl=die")
-	probe = append(probe, "ls-remote", "--exit-code", p.project.Git.RepoURL, ref)
+	probe = append(probe, "-c", "transfer.credentialsInUrl=die", "ls-remote", "--exit-code", p.project.Git.RepoURL, ref)
 	listed, err := p.gitEnv(plan, baseProbeEnv, probe...)
 	if err != nil {
 		return "", err
