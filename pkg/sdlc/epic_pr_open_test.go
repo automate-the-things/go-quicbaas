@@ -295,3 +295,181 @@ func TestSF_TR_05_EditPullRequestAdapters(t *testing.T) {
 		})
 	}
 }
+
+// prefixDraftServer is a Gitea or GitLab server holding one open pull request
+// from the epic branch. Like the real forges, it has no draft field: a pull
+// request is draft while its title starts with one of the forge's prefixes,
+// matched without regard to case, so an edit that drops the prefix marks it
+// ready.
+type prefixDraftServer struct {
+	kind   ForgeType
+	branch string
+	title  string
+	body   string
+	edits  int
+}
+
+func (s *prefixDraftServer) draft() bool {
+	prefixes := []string{"WIP:", "[WIP]"}
+	if s.kind == ForgeGitLab {
+		prefixes = []string{"Draft:", "[Draft]", "(Draft)"}
+	}
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(strings.ToUpper(s.title), strings.ToUpper(prefix)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *prefixDraftServer) pull() map[string]any {
+	if s.kind == ForgeGitLab {
+		return map[string]any{
+			"iid": 7, "title": s.title, "description": s.body, "state": "opened",
+			"source_branch": s.branch, "target_branch": "main", "draft": s.draft(),
+			"source_project_id": 1, "target_project_id": 1,
+		}
+	}
+	return map[string]any{
+		"number": 7, "title": s.title, "body": s.body, "state": "open", "draft": s.draft(),
+		"head": map[string]any{"ref": s.branch, "repo": map[string]any{"name": epicRepo.Repo, "owner": map[string]any{"login": epicRepo.Owner}}},
+		"base": map[string]any{"ref": "main"},
+	}
+}
+
+func (s *prefixDraftServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	switch r.Method {
+	case http.MethodGet:
+		_ = json.NewEncoder(w).Encode([]map[string]any{s.pull()})
+	case http.MethodPatch, http.MethodPut:
+		var in map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		s.edits++
+		s.title = in["title"]
+		if s.kind == ForgeGitLab {
+			s.body = in["description"]
+		} else {
+			s.body = in["body"]
+		}
+		_ = json.NewEncoder(w).Encode(s.pull())
+	default:
+		http.Error(w, "unexpected "+r.Method, http.StatusMethodNotAllowed)
+	}
+}
+
+// TestSF_TR_05_EpicPRRefreshKeepsDraftOnPrefixForges proves that on Gitea and
+// GitLab, which mark a draft by a title prefix, refreshing an unlabelled epic
+// PR leaves it draft (SF-TR-05, SF-D-25): the rewrite keeps the prefix, and a
+// second call with the same body sees the prefixed title as current and
+// writes nothing.
+func TestSF_TR_05_EpicPRRefreshKeepsDraftOnPrefixForges(t *testing.T) {
+	in := epicOpenInput()
+	spec, err := EpicPullRequestSpec(in)
+	if err != nil {
+		t.Fatalf("EpicPullRequestSpec: %v", err)
+	}
+	cases := []struct {
+		kind  ForgeType
+		title string // the title the forge holds, as the PR was opened
+		want  string // the title the refresh writes
+	}{
+		{ForgeGitea, "WIP: " + spec.Title, "WIP: " + spec.Title},
+		{ForgeGitea, "[wip] old title", "[wip] " + spec.Title},
+		{ForgeGitLab, "Draft: " + spec.Title, "Draft: " + spec.Title},
+		{ForgeGitLab, "(Draft) old title", "(Draft) " + spec.Title},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.kind)+"/"+tc.title, func(t *testing.T) {
+			ctx := context.Background()
+			srv := &prefixDraftServer{kind: tc.kind, branch: spec.HeadRef, title: tc.title, body: "old body"}
+			ts := httptest.NewServer(srv)
+			t.Cleanup(ts.Close)
+			var (
+				forge ForgeBackend
+				err   error
+			)
+			if tc.kind == ForgeGitLab {
+				forge, err = NewGitLabBackend(GitLabConfig{BaseURL: ts.URL, Token: "t", Waiter: &immediateWaiter{}})
+			} else {
+				forge, err = NewGiteaBackend(GiteaConfig{BaseURL: ts.URL, Token: "t", Waiter: &immediateWaiter{}})
+			}
+			if err != nil {
+				t.Fatalf("%s backend: %v", tc.kind, err)
+			}
+
+			first, err := EpicPR(ctx, forge, epicRepo, in)
+			if err != nil {
+				t.Fatalf("first EpicPR: %v", err)
+			}
+			if !first.Updated || !first.PullRequest.Draft || !srv.draft() {
+				t.Fatalf("first call: updated=%v draft=%v, forge draft=%v; want an update that stays draft",
+					first.Updated, first.PullRequest.Draft, srv.draft())
+			}
+			if srv.title != tc.want || srv.body != spec.Body {
+				t.Errorf("forge holds %q, want %q and the rendered body", srv.title, tc.want)
+			}
+
+			second, err := EpicPR(ctx, forge, epicRepo, in)
+			if err != nil {
+				t.Fatalf("second EpicPR: %v", err)
+			}
+			if second.Created || second.Updated || srv.edits != 1 || !srv.draft() {
+				t.Errorf("second call: %+v, edits=%d, forge draft=%v; want no write and the PR still draft",
+					second, srv.edits, srv.draft())
+			}
+		})
+	}
+}
+
+// TestSF_TR_05_EpicPRReportsADraftTheEditMadeReady proves EpicPR reports an
+// edit after which the forge holds the draft as ready for review.
+func TestSF_TR_05_EpicPRReportsADraftTheEditMadeReady(t *testing.T) {
+	in := epicOpenInput()
+	branch, _ := EpicBranch(in.Epic)
+	forge := &readyingEditForge{epicEditForge: &epicEditForge{epicForge: &epicForge{open: []ForgePullRequest{
+		{Number: 9, State: "open", HeadRef: branch, BaseRef: "main", HeadRepo: epicRepo, Title: "old", Body: "old", Draft: true},
+	}}}}
+	if got, err := EpicPR(context.Background(), forge, epicRepo, in); got != nil || !errors.Is(err, ErrForgeWriteNotApplied) {
+		t.Fatalf("got %+v, %v; want ErrForgeWriteNotApplied", got, err)
+	}
+}
+
+// readyingEditForge is an epicEditForge whose edit takes the PR out of draft.
+type readyingEditForge struct{ *epicEditForge }
+
+func (f *readyingEditForge) EditPullRequest(ctx context.Context, repo RepoRef, number int, title, body string) (*ForgePullRequest, error) {
+	pr, err := f.epicEditForge.EditPullRequest(ctx, repo, number, title, body)
+	if err != nil {
+		return nil, err
+	}
+	pr.Draft = false
+	return pr, nil
+}
+
+func TestKeepDraftTitle(t *testing.T) {
+	cases := []struct {
+		kind    ForgeType
+		current ForgePullRequest
+		title   string
+		want    string
+	}{
+		{ForgeGitHub, ForgePullRequest{Draft: true, Title: "WIP: old"}, "new", "new"},
+		{ForgeGitea, ForgePullRequest{Draft: false, Title: "old"}, "new", "new"},
+		{ForgeGitea, ForgePullRequest{Draft: true, Title: "WIP: old"}, "new", "WIP: new"},
+		{ForgeGitea, ForgePullRequest{Draft: true, Title: "WIP:old"}, "new", "WIP:new"},
+		{ForgeGitea, ForgePullRequest{Draft: true, Title: "[WIP] old"}, "new", "[WIP] new"},
+		{ForgeGitea, ForgePullRequest{Draft: true, Title: "Wip: old"}, "new", "Wip: new"},
+		{ForgeGitea, ForgePullRequest{Draft: true, Title: "WIP: old"}, "WIP: new", "WIP: new"},
+		{ForgeGitea, ForgePullRequest{Draft: true, Title: "custom old"}, "new", "WIP: new"},
+		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "Draft: old"}, "new", "Draft: new"},
+		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "[Draft] old"}, "new", "[Draft] new"},
+		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "old"}, "new", "Draft: new"},
+	}
+	for _, tc := range cases {
+		if got := keepDraftTitle(tc.kind, tc.current, tc.title); got != tc.want {
+			t.Errorf("keepDraftTitle(%s, %q draft=%v, %q) = %q, want %q",
+				tc.kind, tc.current.Title, tc.current.Draft, tc.title, got, tc.want)
+		}
+	}
+}
