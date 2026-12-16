@@ -370,7 +370,7 @@ func TestMemoryStorage_Configure(t *testing.T) {
 	storage := NewMemoryStorage()
 	defer storage.Close()
 
-	err := storage.Configure(map[string]string{"key": "value"}, common.Credentials{})
+	err := storage.Configure(map[string]string{"key": "value"})
 	assert.NoError(t, err)
 }
 

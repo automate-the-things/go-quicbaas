@@ -350,20 +350,22 @@ var objstoreKeyAliases = map[string][]string{
 var azureUnsupportedKeys = []string{"connection_string", "connectionString", "sas_token", "sasToken"}
 
 // objstoreSettings returns a copy of settings with each go-objstore key set
-// from its first non-empty snake_case alias, and the aliases dropped: each
-// value reaches go-objstore under one key, which its credential extraction
-// requires. An explicit go-objstore key wins; settings itself is not modified.
+// from its first non-empty snake_case alias. An explicit go-objstore key
+// wins; settings itself is not modified.
 func objstoreSettings(settings map[string]string) map[string]string {
 	out := make(map[string]string, len(settings))
 	for k, v := range settings {
 		out[k] = v
 	}
 	for key, aliases := range objstoreKeyAliases {
+		if out[key] != "" {
+			continue
+		}
 		for _, alias := range aliases {
-			if v := settings[alias]; v != "" && out[key] == "" {
+			if v := settings[alias]; v != "" {
 				out[key] = v
+				break
 			}
-			delete(out, alias)
 		}
 	}
 	return out
@@ -471,7 +473,7 @@ func NewMockStorage() *MockStorage {
 // object-store interface implementation
 
 // Configure configures the storage backend with the provided settings.
-func (s *MockStorage) Configure(settings map[string]string, _ common.Credentials) error {
+func (s *MockStorage) Configure(settings map[string]string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

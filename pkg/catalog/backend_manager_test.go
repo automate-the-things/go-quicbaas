@@ -46,7 +46,7 @@ func newTestStorage() *testStorage {
 	}
 }
 
-func (s *testStorage) Configure(_ map[string]string, _ common.Credentials) error { return nil }
+func (s *testStorage) Configure(_ map[string]string) error { return nil }
 
 func (s *testStorage) Put(key string, data io.Reader) error {
 	if s.putError != nil {
