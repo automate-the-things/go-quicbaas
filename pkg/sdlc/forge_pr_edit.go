@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 // PullRequestEditor is the optional forge capability to rewrite an open pull
@@ -26,10 +27,12 @@ import (
 // forge without it is refused with *ForgeUnsupportedError rather than opening
 // a second pull request.
 //
-// EditPullRequest never changes the head, the base, the draft flag or the
-// state. It returns the pull request as the forge holds it after the write,
-// and *ForgeWriteNotAppliedError when the forge answered but kept the old
-// text.
+// EditPullRequest never changes the head, the base or the state, and sends
+// the title as given. Gitea and GitLab have no draft field: they mark a draft
+// by a title prefix, so a title without it takes the pull request out of
+// draft. A caller that rewrites a draft's title sends keepDraftTitle's title.
+// It returns the pull request as the forge holds it after the write, and
+// *ForgeWriteNotAppliedError when the forge answered but kept the old text.
 type PullRequestEditor interface {
 	EditPullRequest(ctx context.Context, repo RepoRef, number int, title, body string) (*ForgePullRequest, error)
 }
@@ -39,6 +42,47 @@ var (
 	_ PullRequestEditor = (*GitHubBackend)(nil)
 	_ PullRequestEditor = (*GitLabBackend)(nil)
 )
+
+// draftTitlePrefixes are the title prefixes by which a forge without a draft
+// field marks a pull request draft: Gitea's shipped default
+// PULL_REQUEST_WORK_IN_PROGRESS_PREFIXES and GitLab's draft markers, matched
+// without regard to case, as the forges match them. A spaced form is listed
+// before its bare form so the space stays with the prefix; the first is the
+// one this package writes (giteaDraftPrefix, gitlabDraftPrefix).
+var draftTitlePrefixes = map[ForgeType][]string{
+	ForgeGitea:  {giteaDraftPrefix + " ", giteaDraftPrefix, "[WIP] ", "[WIP]"},
+	ForgeGitLab: {gitlabDraftPrefix, "Draft:", "[Draft] ", "[Draft]", "(Draft) ", "(Draft)"},
+}
+
+// keepDraftTitle returns the title to send when current's title is rewritten
+// to title on forge, so that the rewrite leaves a draft in draft (SF-TR-05,
+// SF-D-25). On a forge that marks a draft by a title prefix, a draft's new
+// title keeps the prefix current's title carries, or takes the forge's own
+// when it carries none; a title that already has a prefix is sent as is. A
+// pull request that is not draft, or a forge with a draft field (GitHub),
+// gets title unchanged.
+func keepDraftTitle(forge ForgeType, current ForgePullRequest, title string) string {
+	prefixes := draftTitlePrefixes[forge]
+	if !current.Draft || len(prefixes) == 0 {
+		return title
+	}
+	for _, prefix := range prefixes {
+		if hasPrefixFold(title, prefix) {
+			return title
+		}
+	}
+	for _, prefix := range prefixes {
+		if hasPrefixFold(current.Title, prefix) {
+			return current.Title[:len(prefix)] + title
+		}
+	}
+	return prefixes[0] + title
+}
+
+// hasPrefixFold reports whether s begins with prefix, ignoring case.
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
 
 // checkPullRequestEdit refuses an edit before any request is sent.
 func checkPullRequestEdit(number int, title string) error {
