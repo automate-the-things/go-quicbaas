@@ -107,7 +107,6 @@ func TestSmartTruncate(t *testing.T) {
 	}
 }
 
-
 // TestSmartTruncate_ShortFirstResultAboveOverhead: a budget above the
 // formatting overhead but below overhead plus metadata keeps a short first
 // passage whole rather than erasing it (#3526).
