@@ -60,18 +60,18 @@ func TestHandleOpenAPISpec(t *testing.T) {
 		assert.Contains(t, body, "QuicBaaS")
 	})
 
-	t.Run("returns fallback spec when file not found", func(t *testing.T) {
-		// The default spec file path likely won't exist in test environment
+	t.Run("serves the document generated from the route table", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/docs/openapi.yaml", nil)
 		w := httptest.NewRecorder()
 
 		server.HandleOpenAPISpec(w, req)
 
 		assert.Equal(t, http.StatusOK, w.Code)
-		body := w.Body.String()
-		// Should contain the fallback minimal spec
-		assert.Contains(t, body, "openapi: 3.0.3")
-		assert.Contains(t, body, "/health")
+		want, err := OpenAPIDocument(Routes())
+		require.NoError(t, err)
+		assert.Equal(t, string(want), w.Body.String())
+		// The kms key route of the table is in the served document.
+		assert.Contains(t, w.Body.String(), "/api/v1/kms/keys/{name}:")
 	})
 }
 
