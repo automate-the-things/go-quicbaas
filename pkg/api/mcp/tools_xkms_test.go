@@ -980,51 +980,9 @@ func newTestRegistryWithMockService(t *testing.T, svc service.QuicBaaS) *ToolReg
 // executeRebalanceStatus (0% coverage)
 // =============================================================================
 
-func TestMCPCoverage91Extra_RebalanceStatus_Success(t *testing.T) {
-	svc := &mockService{}
-	registry := newTestRegistryWithMockService(t, svc)
-	ctx := context.Background()
-
-	result, err := registry.executeRebalanceStatus(ctx, map[string]interface{}{
-		"operation_id": "op-123",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-}
-
-func TestMCPCoverage91Extra_RebalanceStatus_Error(t *testing.T) {
-	svc := &mockService{
-		getMigrationProgressFunc: func(_ context.Context, _ *service.GetMigrationProgressRequest) (*service.GetMigrationProgressResponse, error) {
-			return nil, errTestService
-		},
-	}
-	registry := newTestRegistryWithMockService(t, svc)
-	ctx := context.Background()
-
-	result, err := registry.executeRebalanceStatus(ctx, map[string]interface{}{
-		"operation_id": "rebalance-1",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-}
-
 // =============================================================================
 // executeRebalanceCluster error path
 // =============================================================================
-
-func TestMCPCoverage91Extra_RebalanceCluster_NilResponse(t *testing.T) {
-	svc := &mockService{} // RebalanceCluster returns nil, nil
-	registry := newTestRegistryWithMockService(t, svc)
-	ctx := context.Background()
-
-	result, err := registry.executeRebalanceCluster(ctx, map[string]interface{}{
-		"targetShardCount": float64(3),
-		"strategy":         "balanced",
-	})
-	require.NoError(t, err)
-	// nil response from service is marshaled as JSON null
-	assert.Nil(t, result)
-}
 
 // =============================================================================
 // executeBackupCreate error path (returns nil from mock)

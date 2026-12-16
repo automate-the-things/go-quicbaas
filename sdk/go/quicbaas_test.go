@@ -15,7 +15,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/batch"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cache"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/certificate"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/dynamicsecrets"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/embedding"
@@ -332,20 +331,6 @@ func TestClient_Query(t *testing.T) {
 	}
 }
 
-func TestClient_Cluster(t *testing.T) {
-	mockT := &mockTransport{}
-	c := &client{
-		transport: mockT,
-		opts:      defaultOptions(),
-	}
-
-	cluster := c.Cluster()
-	cluster2 := c.Cluster()
-	if cluster != cluster2 {
-		t.Error("expected same Cluster client instance")
-	}
-}
-
 func TestClient_Health(t *testing.T) {
 	mockT := &mockTransport{}
 	c := &client{
@@ -529,27 +514,6 @@ func (m *mockTransactionClientForCoverage) Execute(ctx context.Context, req *Txn
 type mockQueryClientForCoverage struct{}
 
 func (m *mockQueryClientForCoverage) Execute(ctx context.Context, req *QueryRequest) (*QueryResponse, error) {
-	return nil, nil
-}
-
-type mockClusterClientForCoverage struct{}
-
-func (m *mockClusterClientForCoverage) Status(ctx context.Context) (*ClusterStatus, error) {
-	return nil, nil
-}
-func (m *mockClusterClientForCoverage) Nodes(ctx context.Context) (*NodesResponse, error) {
-	return nil, nil
-}
-func (m *mockClusterClientForCoverage) AddNode(ctx context.Context, req *AddNodeRequest) error {
-	return nil
-}
-func (m *mockClusterClientForCoverage) RemoveNode(ctx context.Context, req *RemoveNodeRequest) error {
-	return nil
-}
-func (m *mockClusterClientForCoverage) RebalanceCluster(ctx context.Context, req *cluster.RebalanceClusterRequest) (*cluster.RebalanceClusterResponse, error) {
-	return nil, nil
-}
-func (m *mockClusterClientForCoverage) GetRebalanceProgress(ctx context.Context, req *cluster.GetRebalanceProgressRequest) (*cluster.GetRebalanceProgressResponse, error) {
 	return nil, nil
 }
 
@@ -956,15 +920,6 @@ func TestClient_Accessors_RLockPath(t *testing.T) {
 		result := c.Query()
 		if result != QueryClient(mock) {
 			t.Error("expected pre-populated Query client to be returned via RLock path")
-		}
-	})
-
-	t.Run("Cluster_RLockPath", func(t *testing.T) {
-		mock := &mockClusterClientForCoverage{}
-		c := &client{transport: mockT, opts: defaultOptions(), clusterClient: mock}
-		result := c.Cluster()
-		if result != ClusterClient(mock) {
-			t.Error("expected pre-populated Cluster client to be returned via RLock path")
 		}
 	})
 
@@ -1758,14 +1713,6 @@ func TestTypeAliasExports(t *testing.T) {
 	// Verify query operator constants
 	if QueryOpEqual != 0 {
 		t.Errorf("expected QueryOpEqual=0, got %d", QueryOpEqual)
-	}
-
-	// Verify node state constants
-	if NodeStateUnknown != 0 {
-		t.Errorf("expected NodeStateUnknown=0, got %d", NodeStateUnknown)
-	}
-	if NodeStateHealthy != 1 {
-		t.Errorf("expected NodeStateHealthy=1, got %d", NodeStateHealthy)
 	}
 
 	// Verify hash algorithm constants

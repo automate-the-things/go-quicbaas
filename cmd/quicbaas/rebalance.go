@@ -17,15 +17,20 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/qrdbcluster"
 )
 
 // newRebalanceCommands creates the rebalance command group.
@@ -35,13 +40,12 @@ func newRebalanceCommands() *cobra.Command {
 		Short: "Cluster rebalancing operations",
 		Long: `Commands for managing cluster data rebalancing.
 
-These commands help maintain balanced data distribution across cluster nodes
-by moving data from overloaded shards to underutilized ones.
+These commands call go-qrdb's rebalance service through the QuicBaaS SDK
+to report load imbalance and to plan and execute shard moves across nodes.
 
 Note: Use the global --address flag to specify the server address.`,
 	}
 
-	// Add subcommands
 	cmd.AddCommand(newRebalanceStartCommand())
 	cmd.AddCommand(newRebalanceStatusCommand())
 	cmd.AddCommand(newRebalancePlanCommand())
@@ -49,168 +53,217 @@ Note: Use the global --address flag to specify the server address.`,
 	return cmd
 }
 
+// rebalanceStartOutput is what rebalance start prints as JSON: the plan and,
+// unless --dry-run, the result of executing it.
+type rebalanceStartOutput struct {
+	Plan   *qrdbcluster.RebalancePlan   `json:"plan"`
+	Result *qrdbcluster.RebalanceResult `json:"result,omitempty"`
+}
+
+// qrdbRebalanceClient returns go-qrdb's rebalance client from the SDK client,
+// or a typed error when the transport has no rebalance service.
+func qrdbRebalanceClient(client quicbaas.Client) (qrdbcluster.RebalanceClient, error) {
+	mgmt := client.ClusterMgmt()
+	if mgmt == nil {
+		return nil, api.NewOperationFailedError("get rebalance client", fmt.Errorf("the client has no cluster management service"))
+	}
+	clients, err := mgmt.QRDBCluster()
+	if err != nil {
+		return nil, api.NewOperationFailedError("get rebalance client", err)
+	}
+	if clients == nil || clients.Rebalance == nil {
+		return nil, sdkerrors.NewQRDBRebalanceUnsupported("rebalance")
+	}
+	return clients.Rebalance, nil
+}
+
+// newRebalancePlanRequest builds go-qrdb's plan request. targetImbalance is
+// a fraction (0..1); go-qrdb takes a percent (0-100).
+func newRebalancePlanRequest(maxMoves int, dryRun bool, targetImbalance float64) (*qrdbcluster.RebalancePlanRequest, error) {
+	if targetImbalance < 0 || targetImbalance > 1 {
+		return nil, api.NewInvalidFormatMessageError("target imbalance (0..1)", fmt.Sprintf("%g", targetImbalance))
+	}
+	if maxMoves < 0 {
+		return nil, api.NewInvalidFormatMessageError("max moves (0 = no limit)", fmt.Sprintf("%d", maxMoves))
+	}
+	return &qrdbcluster.RebalancePlanRequest{
+		MaxMoves: maxMoves,
+		DryRun:   dryRun,
+		// go-qrdb's RebalancePlanRequest.TargetBalance is a percentage
+		// (0-100), as its own CLI's --target-balance flag is; the fraction
+		// is scaled to it.
+		TargetBalance: targetImbalance * 100,
+	}, nil
+}
+
+// errNoRebalancePlan reports a CreateRebalancePlan reply with neither a plan
+// nor an error.
+var errNoRebalancePlan = errors.New("the rebalance service returned no plan")
+
+// errNoRebalanceResult reports an ExecuteRebalance reply with neither a
+// result nor an error.
+var errNoRebalanceResult = errors.New("the rebalance service returned no result")
+
+// checkRebalanceOutput refuses an output format other than json or table.
+func checkRebalanceOutput(outputFormat string) error {
+	if outputFormat != "json" && outputFormat != "table" {
+		return NewUnsupportedOutputFormatError("rebalance", outputFormat)
+	}
+	return nil
+}
+
 // newRebalanceStartCommand creates the rebalance start command.
 func newRebalanceStartCommand() *cobra.Command {
 	var (
 		targetImbalance float64
-		maxConcurrent   int
-		minKeys         int64
+		maxMoves        int
 		dryRun          bool
-		rateLimit       int
 		outputFormat    string
-		follow          bool
 	)
 
 	cmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start cluster rebalancing",
-		Long: `Start rebalancing data across cluster shards.
+		Long: `Plan and execute a rebalance of shards across cluster nodes.
 
-This command analyzes the current data distribution and creates a rebalance
-plan to move data from overloaded shards to underutilized ones. The process
-aims to achieve a balanced distribution based on the target imbalance ratio.
+Calls go-qrdb's rebalance service: CreateRebalancePlan, then ExecuteRebalance
+on the returned plan unless --dry-run is set. It prints the planned moves,
+then the moves completed and failed, the duration and the final imbalance.
+go-qrdb executes the plan in the call; there is no operation to follow.
 
-Configuration options:
-  - Target imbalance: Maximum acceptable deviation from average (default: 10%)
-  - Max concurrent: Number of simultaneous shard transfers (default: 2)
-  - Min keys: Minimum keys per shard to trigger rebalance (default: 1000)
-  - Dry run: Plan without executing (default: false)
-  - Rate limit: Bandwidth limit in KB/s (default: 10 MB/s)
+Options:
+  - Target imbalance: tolerated imbalance as a fraction 0..1 (default: 0.1)
+  - Max moves: most shard moves in the plan (default: 0, no limit)
+  - Dry run: plan without executing (default: false)
 
 Note: Use the global --address flag to specify the server address.
 
 Examples:
-  # Start rebalancing with default settings
+  # Rebalance with default settings
   quicbaas rebalance start
 
-  # Start rebalancing with custom imbalance target
-  quicbaas rebalance start --target-imbalance 0.05
+  # Rebalance with a tighter imbalance target and at most 4 moves
+  quicbaas rebalance start --target-imbalance 0.05 --max-moves 4
 
-  # Dry run to see rebalance plan without executing
-  quicbaas rebalance start --dry-run
-
-  # Rebalance with limited concurrency and bandwidth
-  quicbaas rebalance start \
-    --max-concurrent 1 \
-    --rate-limit 5120 \
-    --follow
-
-  # Connect to a specific server address
-  quicbaas --address localhost:50051 rebalance start`,
+  # Show the plan without executing it
+  quicbaas rebalance start --dry-run`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Use global timeout from main.go
+			if err := checkRebalanceOutput(outputFormat); err != nil {
+				return err
+			}
+			req, err := newRebalancePlanRequest(maxMoves, dryRun, targetImbalance)
+			if err != nil {
+				return err
+			}
+
 			ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 			defer cancel()
 
-			// Create SDK client using global address and transport from main.go
 			sdkClient, err := createSDKClient()
 			if err != nil {
 				return api.NewOperationFailedError("create client", err)
 			}
 			defer func() { _ = closeSDKClient() }()
 
-			fmt.Println("Starting cluster rebalance...")
-			fmt.Printf("  Server:           %s\n", address)
-			fmt.Printf("  Target imbalance: %.2f%%\n", targetImbalance*100)
-			fmt.Printf("  Max concurrent:   %d\n", maxConcurrent)
-			fmt.Printf("  Min keys/shard:   %d\n", minKeys)
-			fmt.Printf("  Dry run:          %v\n", dryRun)
-			fmt.Printf("  Rate limit:       %d KB/s\n", rateLimit)
-			fmt.Println()
-
-			// Call the SDK RebalanceCluster
-			req := &cluster.RebalanceClusterRequest{
-				Strategy: "round_robin",
-			}
-
-			resp, err := sdkClient.Cluster().RebalanceCluster(ctx, req)
+			rc, err := qrdbRebalanceClient(sdkClient)
 			if err != nil {
-				return api.NewOperationFailedError("rebalance", err)
+				return err
+			}
+			plan, err := rc.CreateRebalancePlan(ctx, req)
+			if err != nil {
+				return api.NewOperationFailedError("create rebalance plan", err)
+			}
+			if plan == nil {
+				return api.NewOperationFailedError("create rebalance plan", errNoRebalancePlan)
+			}
+			out := rebalanceStartOutput{Plan: plan}
+			if !dryRun {
+				result, err := rc.ExecuteRebalance(ctx, plan)
+				if err != nil {
+					return api.NewOperationFailedError("execute rebalance", err)
+				}
+				if result == nil {
+					return api.NewOperationFailedError("execute rebalance", errNoRebalanceResult)
+				}
+				out.Result = result
 			}
 
-			fmt.Printf("Rebalance operation started: %s\n", resp.OperationID)
-			fmt.Printf("Started at: %s\n", time.Unix(0, resp.Started).Format(time.RFC3339))
-
-			// If follow mode is enabled, poll for progress
-			if follow {
-				return followRebalanceProgressSDK(ctx, sdkClient.Cluster(), resp.OperationID, outputFormat)
+			if outputFormat == "json" {
+				return printRebalanceJSON(os.Stdout, out)
 			}
-
-			return nil
+			if err := displayRebalanceReport(os.Stdout, plan); err != nil {
+				return err
+			}
+			if out.Result == nil {
+				fmt.Fprintln(os.Stdout, "Dry run: the plan was not executed.")
+				return nil
+			}
+			return displayRebalanceResult(os.Stdout, out.Result)
 		},
 	}
 
-	// Only define command-specific flags; --address and --timeout are global flags defined in main.go
-	cmd.Flags().Float64Var(&targetImbalance, "target-imbalance", 0.1, "Target imbalance ratio (0.1 = 10%)")
-	cmd.Flags().IntVar(&maxConcurrent, "max-concurrent", 2, "Max simultaneous transfers")
-	cmd.Flags().Int64Var(&minKeys, "min-keys", 1000, "Minimum keys per shard")
+	// --address and --timeout are global flags defined in main.go.
+	cmd.Flags().Float64Var(&targetImbalance, "target-imbalance", 0.1, "Tolerated imbalance as a fraction 0..1 (0.1 = 10%)")
+	cmd.Flags().IntVar(&maxMoves, "max-moves", 0, "Most shard moves in the plan (0 = no limit)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Plan without executing")
-	cmd.Flags().IntVar(&rateLimit, "rate-limit", 10240, "Rate limit in KB/s")
 	cmd.Flags().StringVar(&outputFormat, "output", "table", "Output format (json, table)")
-	cmd.Flags().BoolVar(&follow, "follow", false, "Follow rebalance progress")
 
 	return cmd
 }
 
 // newRebalanceStatusCommand creates the rebalance status command.
 func newRebalanceStatusCommand() *cobra.Command {
-	var (
-		operationID  string
-		outputFormat string
-	)
+	var outputFormat string
 
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Check rebalance progress",
-		Long: `Check the progress of an ongoing rebalance operation.
+		Short: "Check cluster load balance",
+		Long: `Check the cluster's load balance.
 
-This command displays real-time statistics about the rebalance including:
-  - Number of moves completed
-  - Keys and bytes rebalanced
-  - Current imbalance ratio
-  - Estimated completion time
+Calls go-qrdb's rebalance service: GetImbalanceReport. It shows, per node,
+the shard count, leader count, total keys and total bytes, then the
+cluster's imbalance score and its hotspot nodes.
 
 Note: Use the global --address flag to specify the server address.
 
 Examples:
-  # Check rebalance status
-  quicbaas rebalance status --operation op-123
+  # Check the cluster's balance
+  quicbaas rebalance status
 
-  # Check rebalance status with JSON output
-  quicbaas rebalance status --operation op-123 --output json
-
-  # Connect to a specific server address
-  quicbaas --address localhost:50051 rebalance status --operation op-123`,
+  # Check the cluster's balance with JSON output
+  quicbaas rebalance status --output json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Use global timeout from main.go
+			if err := checkRebalanceOutput(outputFormat); err != nil {
+				return err
+			}
+
 			ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 			defer cancel()
 
-			// Create SDK client using global address and transport from main.go
 			sdkClient, err := createSDKClient()
 			if err != nil {
 				return api.NewOperationFailedError("create client", err)
 			}
 			defer func() { _ = closeSDKClient() }()
 
-			// Get rebalance progress via SDK
-			req := &cluster.GetRebalanceProgressRequest{
-				OperationID: operationID,
-			}
-
-			resp, err := sdkClient.Cluster().GetRebalanceProgress(ctx, req)
+			rc, err := qrdbRebalanceClient(sdkClient)
 			if err != nil {
-				return api.NewOperationFailedError("get rebalance progress", err)
+				return err
+			}
+			report, err := rc.GetImbalanceReport(ctx)
+			if err != nil {
+				return api.NewOperationFailedError("get imbalance report", err)
 			}
 
-			return displayRebalanceProgressSDK(resp, outputFormat)
+			if outputFormat == "json" {
+				return printRebalanceJSON(os.Stdout, report)
+			}
+			return displayImbalanceReport(os.Stdout, report)
 		},
 	}
 
-	// Only define command-specific flags; --address and --timeout are global flags defined in main.go
-	cmd.Flags().StringVar(&operationID, "operation", "", "Operation ID to check (required)")
+	// --address and --timeout are global flags defined in main.go.
 	cmd.Flags().StringVar(&outputFormat, "output", "table", "Output format (json, table)")
-	cmd.MarkFlagRequired("operation")
 
 	return cmd
 }
@@ -219,6 +272,7 @@ Examples:
 func newRebalancePlanCommand() *cobra.Command {
 	var (
 		targetImbalance float64
+		maxMoves        int
 		outputFormat    string
 	)
 
@@ -227,15 +281,10 @@ func newRebalancePlanCommand() *cobra.Command {
 		Short: "Show rebalance plan (dry-run)",
 		Long: `Show the rebalance plan without executing it.
 
-This command analyzes the current cluster state and displays what moves
-would be performed to achieve balance. It's equivalent to running
-'quicbaas rebalance start --dry-run'.
-
-The plan includes:
-  - Source and target shards for each move
-  - Number of keys and bytes to move
-  - Estimated time for each move
-  - Overall estimated completion time
+Calls go-qrdb's rebalance service: CreateRebalancePlan with DryRun set. It
+is equivalent to 'quicbaas rebalance start --dry-run'. The plan lists each
+shard move (shard, source node, target node, estimated bytes), the
+estimated duration and the current imbalance.
 
 Note: Use the global --address flag to specify the server address.
 
@@ -246,188 +295,113 @@ Examples:
   # Show plan with JSON output
   quicbaas rebalance plan --output json
 
-  # Show plan with custom target imbalance
-  quicbaas rebalance plan --target-imbalance 0.05
-
-  # Connect to a specific server address
-  quicbaas --address localhost:50051 rebalance plan`,
+  # Show plan with custom target imbalance and at most 4 moves
+  quicbaas rebalance plan --target-imbalance 0.05 --max-moves 4`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Use global timeout from main.go
+			if err := checkRebalanceOutput(outputFormat); err != nil {
+				return err
+			}
+			req, err := newRebalancePlanRequest(maxMoves, true, targetImbalance)
+			if err != nil {
+				return err
+			}
+
 			ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 			defer cancel()
 
-			// Create SDK client using global address and transport from main.go
 			sdkClient, err := createSDKClient()
 			if err != nil {
 				return api.NewOperationFailedError("create client", err)
 			}
 			defer func() { _ = closeSDKClient() }()
 
-			fmt.Println("Generating rebalance plan (dry run)...")
-			fmt.Printf("  Server:           %s\n", address)
-			fmt.Printf("  Target imbalance: %.2f%%\n", targetImbalance*100)
-			fmt.Println()
-
-			// Call the SDK RebalanceCluster
-			req := &cluster.RebalanceClusterRequest{
-				Strategy: "round_robin",
-			}
-
-			resp, err := sdkClient.Cluster().RebalanceCluster(ctx, req)
+			rc, err := qrdbRebalanceClient(sdkClient)
 			if err != nil {
-				return api.NewOperationFailedError("generate plan", err)
+				return err
+			}
+			plan, err := rc.CreateRebalancePlan(ctx, req)
+			if err != nil {
+				return api.NewOperationFailedError("create rebalance plan", err)
 			}
 
-			fmt.Printf("Plan generated for operation: %s\n", resp.OperationID)
-			fmt.Println("Note: Use 'quicbaas rebalance start' to execute this plan")
-
-			return nil
+			if outputFormat == "json" {
+				return printRebalanceJSON(os.Stdout, plan)
+			}
+			return displayRebalanceReport(os.Stdout, plan)
 		},
 	}
 
-	// Only define command-specific flags; --address and --timeout are global flags defined in main.go
-	cmd.Flags().Float64Var(&targetImbalance, "target-imbalance", 0.1, "Target imbalance ratio (0.1 = 10%)")
+	// --address and --timeout are global flags defined in main.go.
+	cmd.Flags().Float64Var(&targetImbalance, "target-imbalance", 0.1, "Tolerated imbalance as a fraction 0..1 (0.1 = 10%)")
+	cmd.Flags().IntVar(&maxMoves, "max-moves", 0, "Most shard moves in the plan (0 = no limit)")
 	cmd.Flags().StringVar(&outputFormat, "output", "table", "Output format (json, table)")
 
 	return cmd
 }
 
-// Helper functions
-
-// displayRebalanceReport displays rebalance report.
-func displayRebalanceReport(report *RebalanceReport, outputFormat string) error {
-	switch outputFormat {
-	case "json":
-		data, err := json.MarshalIndent(report, "", "  ")
-		if err != nil {
-			return api.NewMarshalError(err)
-		}
-		fmt.Println(string(data))
-
-	case "table":
-		w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-		defer w.Flush()
-
-		fmt.Fprintln(w, "\n=== Rebalance Report ===")
-		fmt.Fprintf(w, "Start Time:\t%s\n", report.StartTime.Format(time.RFC3339))
-		fmt.Fprintf(w, "End Time:\t%s\n", report.EndTime.Format(time.RFC3339))
-		fmt.Fprintf(w, "Duration:\t%s\n", report.Duration.Round(time.Second))
-		fmt.Fprintln(w)
-
-		fmt.Fprintf(w, "Moves Completed:\t%d\n", report.MovesCompleted)
-		fmt.Fprintf(w, "Moves Failed:\t%d\n", report.MovesFailed)
-		fmt.Fprintf(w, "Keys Rebalanced:\t%d\n", report.KeysRebalanced)
-		fmt.Fprintf(w, "Bytes Rebalanced:\t%s\n", formatBytes(uint64(report.BytesRebalanced)))
-		fmt.Fprintln(w)
-
-		fmt.Fprintf(w, "Imbalance Before:\t%.2f%%\n", report.ImbalanceBefore*100)
-		fmt.Fprintf(w, "Imbalance After:\t%.2f%%\n", report.ImbalanceAfter*100)
-
-		improvement := (report.ImbalanceBefore - report.ImbalanceAfter) / report.ImbalanceBefore * 100
-		if improvement > 0 {
-			fmt.Fprintf(w, "Improvement:\t%.2f%%\n", improvement)
-		}
-
-		if len(report.Errors) > 0 {
-			fmt.Fprintf(w, "\nErrors:\t%d\n", len(report.Errors))
-			for i, err := range report.Errors {
-				if i < 5 { // Show first 5 errors
-					fmt.Fprintf(w, "  %d.\t%v\n", i+1, err)
-				}
-			}
-			if len(report.Errors) > 5 {
-				fmt.Fprintf(w, "  ...\t(%d more errors)\n", len(report.Errors)-5)
-			}
-		}
-
-		fmt.Fprintln(w)
-
-		switch {
-		case report.MovesFailed > 0:
-			fmt.Fprintf(w, "\nWarning: Rebalance completed with %d failed moves\n", report.MovesFailed)
-		case report.MovesCompleted > 0:
-			fmt.Fprintln(w, "Rebalance completed successfully!")
-		default:
-			fmt.Fprintln(w, "Cluster is already balanced - no moves required")
-		}
-
-		fmt.Fprintln(w)
-
-	default:
-		return NewUnsupportedOutputFormatError("displayRebalanceReport", outputFormat)
+// printRebalanceJSON prints v as indented JSON.
+func printRebalanceJSON(w io.Writer, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return api.NewMarshalError(err)
 	}
-
-	return nil
+	_, err = fmt.Fprintln(w, string(data))
+	return err
 }
 
-// displayRebalanceProgressSDK displays rebalance progress from SDK response.
-func displayRebalanceProgressSDK(resp *cluster.GetRebalanceProgressResponse, outputFormat string) error {
-	switch outputFormat {
-	case "json":
-		data, err := json.MarshalIndent(resp, "", "  ")
-		if err != nil {
-			return api.NewMarshalError(err)
-		}
-		fmt.Println(string(data))
-
-	case "table":
-		w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-		defer w.Flush()
-
-		fmt.Fprintln(w, "\n=== Rebalance Progress ===")
-		fmt.Fprintf(w, "Operation ID:\t%s\n", resp.OperationID)
-		fmt.Fprintf(w, "Status:\t%s\n", resp.Status)
-		fmt.Fprintf(w, "Progress:\t%.1f%%\n", resp.PercentComplete)
-		fmt.Fprintln(w)
-		fmt.Fprintf(w, "Shards Moved:\t%d/%d\n", resp.ShardsMoved, resp.TotalShards)
-		fmt.Fprintf(w, "Elapsed Time:\t%s\n", time.Duration(resp.ElapsedTime).Round(time.Second))
-		fmt.Fprintln(w)
-
-	default:
-		return NewUnsupportedOutputFormatError("displayRebalanceProgressSDK", outputFormat)
+// displayRebalanceReport prints a rebalance plan as a table.
+func displayRebalanceReport(out io.Writer, plan *qrdbcluster.RebalancePlan) error {
+	if plan == nil {
+		plan = &qrdbcluster.RebalancePlan{}
 	}
-
-	return nil
+	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w, "=== Rebalance Plan ===")
+	fmt.Fprintf(w, "Current imbalance:\t%.4f\n", plan.CurrentImbalance)
+	fmt.Fprintf(w, "Estimated duration:\t%s\n", plan.EstimatedDuration.Round(time.Millisecond))
+	fmt.Fprintf(w, "Moves:\t%d\n", len(plan.Moves))
+	if len(plan.Moves) == 0 {
+		fmt.Fprintln(w, "Cluster is already balanced - no moves required")
+		return w.Flush()
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "SHARD\tFROM\tTO\tEST. BYTES")
+	for _, m := range plan.Moves {
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", m.ShardID, m.FromNode, m.ToNode, formatBytes(m.EstimatedBytes))
+	}
+	return w.Flush()
 }
 
-// followRebalanceProgressSDK polls for rebalance progress until completion using the SDK cluster client.
-func followRebalanceProgressSDK(ctx context.Context, clusterClient cluster.Client, operationID string, outputFormat string) error {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-
-	fmt.Println("\nFollowing rebalance progress (press Ctrl+C to stop)...")
-	fmt.Println()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-			req := &cluster.GetRebalanceProgressRequest{
-				OperationID: operationID,
-			}
-
-			resp, err := clusterClient.GetRebalanceProgress(ctx, req)
-			if err != nil {
-				fmt.Printf("  Warning: failed to get progress: %v\n", err)
-				continue
-			}
-
-			// Display progress
-			fmt.Printf("\r  Progress: %.1f%% | Status: %s | Shards: %d/%d | Elapsed: %s",
-				resp.PercentComplete,
-				resp.Status,
-				resp.ShardsMoved,
-				resp.TotalShards,
-				time.Duration(resp.ElapsedTime).Round(time.Second),
-			)
-
-			// Check if complete
-			if resp.Status == "completed" || resp.Status == "failed" {
-				fmt.Println()
-				fmt.Printf("\nRebalance %s!\n", resp.Status)
-				return nil
-			}
-		}
+// displayRebalanceResult prints the outcome of an executed rebalance.
+func displayRebalanceResult(out io.Writer, result *qrdbcluster.RebalanceResult) error {
+	if result == nil {
+		result = &qrdbcluster.RebalanceResult{}
 	}
+	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "=== Rebalance Result ===")
+	fmt.Fprintf(w, "Moves completed:\t%d\n", result.MovesCompleted)
+	fmt.Fprintf(w, "Moves failed:\t%d\n", result.MovesFailed)
+	fmt.Fprintf(w, "Duration:\t%s\n", result.Duration.Round(time.Millisecond))
+	fmt.Fprintf(w, "Final imbalance:\t%.4f\n", result.FinalImbalance)
+	return w.Flush()
+}
+
+// displayImbalanceReport prints the cluster's load distribution.
+func displayImbalanceReport(out io.Writer, report *qrdbcluster.ImbalanceReport) error {
+	if report == nil {
+		report = &qrdbcluster.ImbalanceReport{}
+	}
+	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
+	fmt.Fprintln(w, "NODE\tADDRESS\tSHARDS\tLEADERS\tKEYS\tBYTES")
+	for _, n := range report.Nodes {
+		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%s\n", n.NodeID, n.Address, n.ShardCount, n.LeaderCount, n.TotalKeys, formatBytes(n.TotalBytes))
+	}
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "Imbalance score:\t%.4f\n", report.ImbalanceScore)
+	hotspots := "none"
+	if len(report.Hotspots) > 0 {
+		hotspots = strings.Join(report.Hotspots, ", ")
+	}
+	fmt.Fprintf(w, "Hotspots:\t%s\n", hotspots)
+	return w.Flush()
 }

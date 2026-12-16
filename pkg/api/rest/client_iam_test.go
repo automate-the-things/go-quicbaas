@@ -233,22 +233,6 @@ func TestClient_TSQuery_ServerError(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestClient_ClusterStatus_ServerError(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(ErrorResponse{Error: "internal error"})
-	}))
-	defer ts.Close()
-
-	log, _ := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
-	client, err := NewRESTClient(ts.URL, log)
-	require.NoError(t, err)
-	defer client.Close()
-
-	_, err = client.ClusterStatus(context.Background())
-	assert.Error(t, err)
-}
-
 func TestClient_Ping_ServerError(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)

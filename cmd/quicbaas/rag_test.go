@@ -67,7 +67,6 @@ func (m *mockRAGSDKClient) KV() quicbaas.KVClient                               
 func (m *mockRAGSDKClient) Batch() quicbaas.BatchClient                           { return nil }
 func (m *mockRAGSDKClient) Transaction() quicbaas.TransactionClient               { return nil }
 func (m *mockRAGSDKClient) Query() quicbaas.QueryClient                           { return nil }
-func (m *mockRAGSDKClient) Cluster() quicbaas.ClusterClient                       { return nil }
 func (m *mockRAGSDKClient) Health() quicbaas.HealthClient                         { return nil }
 func (m *mockRAGSDKClient) Operations() quicbaas.OperationsClient                 { return nil }
 func (m *mockRAGSDKClient) Cache() quicbaas.CacheClient                           { return nil }

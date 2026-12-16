@@ -3072,93 +3072,109 @@ export interface BootstrapBundleResponse {
 // Cluster
 // =============================================================================
 
-// ClusterShard describes one Raft shard's leadership and state. Mirrors the
-// shard entries in the daemon's GET /api/v1/cluster/status response.
+// The node's membership plane is go-qrdb's own REST surface, served on the
+// node's REST listener: GET /status, GET /peers, GET /admin/topology and
+// POST /membership/{add,remove}. The types below mirror go-qrdb's wire
+// shapes; ids are numbers and every route needs a bearer whose role holds
+// the matching admin permission (admin:status for GET /status).
+
+// ClusterShardHealth is a shard's health as go-quicraft reports it.
+export type ClusterShardHealth =
+  | 'healthy'
+  | 'no-leader'
+  | 'lagging'
+  | 'unloaded'
+  | 'error'
+  | 'recovering'
+  | 'snapshotting';
+
+// ClusterShard is one shard loaded on the node, as GET /status reports it
+// (go-quicraft ShardInfo). leader_id is 0 when no leader is known; nodes maps
+// each member's replica id to its Raft address.
 export interface ClusterShard {
   shard_id: number;
+  replica_id: number;
   leader_id: number;
-  state: string;
+  term: number;
+  is_leader: boolean;
+  is_observer: boolean;
+  is_witness: boolean;
+  state_machine_type_name?: string;
+  pending?: number;
+  nodes: Record<string, string>;
+  health: ClusterShardHealth;
+  last_applied?: number;
 }
 
-// ClusterStatusResponse is the wire shape returned by
-// GET /api/v1/cluster/status. In standalone (non-Raft) mode `shards` is empty
-// and `total_nodes` is 1. Mirrors the Go SDK cluster.ClusterStatus.
+// ClusterStatusResponse is the node's status, as go-qrdb's GET /status
+// returns it. leader_id is the primary shard's leader replica (0 when none).
+// shards is always an array (the client turns a null into []).
 export interface ClusterStatusResponse {
-  node_id: number;
-  raft_address?: string;
-  leader_id?: string;
-  total_nodes?: number;
-  shards?: ClusterShard[];
-  healthy: boolean;
-  timestamp: string;
-}
-
-/**
- * ClusterNodeInfo is one cluster member as GET /api/v1/cluster/nodes reports
- * it, and the leader inside ClusterLeaderResponse. Mirrors the Go REST
- * rest.ClusterNodeInfo.
- */
-export interface ClusterNodeInfo {
-  node_id: number;
-  address: string;
+  node_id: string;
   raft_address: string;
   is_leader: boolean;
-  health_status: string;
-  version: string;
-  uptime_seconds: number;
+  leader_id: number;
+  shard_count: number;
+  is_draining: boolean;
+  shards: ClusterShard[];
 }
 
-// ClusterLeaderResponse is the wire shape returned by
-// GET /api/v1/cluster/leader (503 when the cluster has no leader).
-export interface ClusterLeaderResponse {
-  leader: ClusterNodeInfo;
-  timestamp: string;
+// ClusterPeer is one member of a shard in GET /peers.
+export interface ClusterPeer {
+  replica_id: number;
+  address: string;
+  is_leader: boolean;
 }
 
-// ShardLeaderResponse is the wire shape returned by
-// GET /api/v1/cluster/leader/{shardID}.
-export interface ShardLeaderResponse {
+// ClusterShardPeers is one shard's members and leader in GET /peers.
+// leader_id is 0 when the shard has no leader.
+export interface ClusterShardPeers {
   shard_id: number;
   leader_id: number;
-  leader_address?: string;
-  term?: number;
-  valid: boolean;
+  peers: ClusterPeer[];
 }
 
-// RebalanceRequest is the body of POST /api/v1/cluster/rebalance/.
-export interface RebalanceRequest {
-  strategy?: string;
-  target_shard_count?: number;
+// ClusterPeersResponse is go-qrdb's GET /peers: the members of every shard
+// the node hosts.
+export interface ClusterPeersResponse {
+  shards: ClusterShardPeers[];
 }
 
-// RebalanceResponse is the 202 body of POST /api/v1/cluster/rebalance/.
-export interface RebalanceResponse {
-  operation_id: string;
-  started: boolean;
+// ClusterTopologyShard is one shard in GET /admin/topology.
+export interface ClusterTopologyShard {
+  shard_id: number;
+  replica_id: number;
+  is_leader: boolean;
+  leader_id: number;
+  nodes: Record<string, string>;
+}
+
+// ClusterTopologyResponse is go-qrdb's GET /admin/topology.
+export interface ClusterTopologyResponse {
+  node_id: string;
+  raft_address: string;
+  shard_count: number;
+  shards: ClusterTopologyShard[];
+}
+
+// ClusterAddMemberRequest is the body of go-qrdb's POST /membership/add.
+// identity is the optional member identity the operator vouches for.
+export interface ClusterAddMemberRequest {
+  shard_id: number;
+  replica_id: number;
+  address: string;
+  identity?: string;
+}
+
+// ClusterRemoveMemberRequest is the body of go-qrdb's POST /membership/remove.
+export interface ClusterRemoveMemberRequest {
+  shard_id: number;
+  replica_id: number;
+}
+
+// ClusterMembershipResponse is the 200 body of both membership routes.
+export interface ClusterMembershipResponse {
   status: string;
-  timestamp: string;
-}
-
-// RebalanceStatusResponse is the wire shape returned by
-// GET /api/v1/cluster/rebalance/status. elapsed_time is integer nanoseconds.
-export interface RebalanceStatusResponse {
-  operation_id?: string;
-  status: string;
-  shards_moved?: number;
-  total_shards?: number;
-  percent_complete: number;
-  elapsed_time: number;
-  timestamp: string;
-}
-
-// RebalancePlanResponse is the wire shape returned by
-// GET /api/v1/cluster/rebalance/plan. estimated_time is integer nanoseconds.
-export interface RebalancePlanResponse {
-  current_shards: number;
-  target_shards: number;
-  strategy: string;
-  estimated_time: number;
-  timestamp: string;
 }
 
 // MigrationRequest is the body of POST /api/v1/cluster/migrate/.
@@ -3201,9 +3217,6 @@ export interface CancelMigrationResponse {
   cancelled: boolean;
   message: string;
 }
-
-// ListClusterNodesResponse (GET /api/v1/cluster/nodes) is declared in
-// cluster_nodes.ts with the rest of the node-membership types.
 
 // =============================================================================
 // Inference Types

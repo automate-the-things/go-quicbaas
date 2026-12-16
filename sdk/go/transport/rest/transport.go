@@ -57,7 +57,6 @@ type Transport struct {
 	authHandler                  *authRESTHandler
 	iamHandler                   *iamRESTHandler
 	kvHandler                    *kvHandler
-	clusterHandler               *clusterHandler
 	vectorHandler                *vectorHandler
 	ragHandler                   *ragHandler
 	embeddingHandler             *embeddingHandler
@@ -158,9 +157,6 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 
 	// Initialize KV handler
 	t.kvHandler = newKVHandler(t)
-
-	// Initialize Cluster handler
-	t.clusterHandler = newClusterHandler(t)
 
 	// Initialize Vector handler
 	t.vectorHandler = newVectorHandler(t)
@@ -390,11 +386,6 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	// Route KV requests through the KV handler for proper response type conversion
 	if isKVService(service) {
 		return t.kvHandler.handleRequest(ctx, method, req)
-	}
-
-	// Route Cluster requests through the Cluster handler for proper response type conversion
-	if isClusterService(service) {
-		return t.clusterHandler.handleRequest(ctx, method, req)
 	}
 
 	// Route Vector requests through the Vector handler for proper response type conversion
@@ -833,8 +824,6 @@ func (t *Transport) mapToEndpoint(service, method string) (string, string) {
 		return t.mapTransactionMethod(method)
 	case "Query":
 		return t.mapQueryMethod(method)
-	case "Cluster":
-		return t.mapClusterMethod(method)
 	case "Capabilities":
 		return t.mapCapabilitiesMethod(method)
 	case "Health":
@@ -968,32 +957,6 @@ func (t *Transport) mapCapabilitiesMethod(method string) (string, string) {
 		return "/api/v1/server/capabilities", http.MethodGet
 	default:
 		return "/api/v1/server/capabilities/" + method, http.MethodPost
-	}
-}
-
-// mapClusterMethod maps Cluster service methods to REST endpoints.
-func (t *Transport) mapClusterMethod(method string) (string, string) {
-	switch method {
-	case "Status":
-		return "/api/v1/cluster/status", http.MethodGet
-	case "GetLeader":
-		return "/api/v1/cluster/leader/{shardID}", http.MethodGet
-	case "Shards":
-		return "/api/v1/cluster/shards", http.MethodGet
-	case "AddNode":
-		return "/api/v1/cluster/nodes", http.MethodPost
-	case "RemoveNode":
-		return "/api/v1/cluster/nodes/{nodeID}", http.MethodDelete
-	case "ListNodes":
-		return "/api/v1/cluster/nodes", http.MethodGet
-	case "CreateShard":
-		return "/api/v1/cluster/shards", http.MethodPost
-	case "StartRebalance", "Rebalance":
-		return "/api/v1/cluster/rebalance", http.MethodPost
-	case "RebalanceStatus", "GetRebalanceStatus", "GetRebalanceProgress":
-		return "/api/v1/cluster/rebalance/status", http.MethodGet
-	default:
-		return "/api/v1/cluster/" + strings.ToLower(method), http.MethodPost
 	}
 }
 

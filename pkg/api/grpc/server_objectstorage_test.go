@@ -1718,32 +1718,6 @@ func TestGRPCRemaining91_Client_GetUpgradeStatus_Closed(t *testing.T) {
 // Client - RebalanceCluster and GetRebalanceProgress with closed client
 // =============================================================================
 
-func TestGRPCRemaining91_Client_RebalanceCluster_Closed(t *testing.T) {
-	client := &Client{
-		conn:      nil,
-		connected: false,
-		closed:    true,
-	}
-
-	resp, err := client.RebalanceCluster(tenantctx.WithSystem(context.Background()), &pb.RebalanceClusterRequest{})
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
-func TestGRPCRemaining91_Client_GetRebalanceProgress_Closed(t *testing.T) {
-	client := &Client{
-		conn:      nil,
-		connected: false,
-		closed:    true,
-	}
-
-	resp, err := client.GetRebalanceProgress(tenantctx.WithSystem(context.Background()), &pb.GetRebalanceProgressRequest{})
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
 // =============================================================================
 // Server Vector - Enum conversion coverage (low coverage areas: 33-50%)
 // =============================================================================

@@ -235,48 +235,6 @@ func (m *MockQuicBaaS) ScanIndex(ctx context.Context, req *service.ScanRequest, 
 // Cluster Service Methods (part of service.QuicBaaS)
 // =============================================================================
 
-func (m *MockQuicBaaS) ClusterStatus(ctx context.Context, req *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error) {
-	args := m.Called(ctx, req)
-	resp, _ := args.Get(0).(*service.ClusterStatusResponse)
-	return resp, args.Error(1)
-}
-
-func (m *MockQuicBaaS) GetLeader(ctx context.Context, req *service.GetLeaderRequest) (*service.GetLeaderResponse, error) {
-	args := m.Called(ctx, req)
-	resp, _ := args.Get(0).(*service.GetLeaderResponse)
-	return resp, args.Error(1)
-}
-
-func (m *MockQuicBaaS) AddNode(ctx context.Context, req *service.AddNodeRequest) (*service.AddNodeResponse, error) {
-	args := m.Called(ctx, req)
-	resp, _ := args.Get(0).(*service.AddNodeResponse)
-	return resp, args.Error(1)
-}
-
-func (m *MockQuicBaaS) RemoveNode(ctx context.Context, req *service.RemoveNodeRequest) (*service.RemoveNodeResponse, error) {
-	args := m.Called(ctx, req)
-	resp, _ := args.Get(0).(*service.RemoveNodeResponse)
-	return resp, args.Error(1)
-}
-
-func (m *MockQuicBaaS) CreateShard(ctx context.Context, req *service.CreateShardRequest) (*service.CreateShardResponse, error) {
-	args := m.Called(ctx, req)
-	resp, _ := args.Get(0).(*service.CreateShardResponse)
-	return resp, args.Error(1)
-}
-
-func (m *MockQuicBaaS) RebalanceCluster(ctx context.Context, req *service.RebalanceClusterRequest) (*service.RebalanceClusterResponse, error) {
-	args := m.Called(ctx, req)
-	resp, _ := args.Get(0).(*service.RebalanceClusterResponse)
-	return resp, args.Error(1)
-}
-
-func (m *MockQuicBaaS) GetRebalanceProgress(ctx context.Context, req *service.GetRebalanceProgressRequest) (*service.GetRebalanceProgressResponse, error) {
-	args := m.Called(ctx, req)
-	resp, _ := args.Get(0).(*service.GetRebalanceProgressResponse)
-	return resp, args.Error(1)
-}
-
 // =============================================================================
 // Backup Service Methods (part of service.QuicBaaS)
 // =============================================================================

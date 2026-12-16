@@ -1097,42 +1097,6 @@ func TestKMSListKeys_ClientClosed(t *testing.T) {
 	assert.Contains(t, err.Error(), "closed")
 }
 
-// TestRebalanceCluster_ClientClosed tests RebalanceCluster with closed client.
-func TestRebalanceCluster_ClientClosed(t *testing.T) {
-	client := &Client{
-		conn:      nil,
-		connected: false,
-		closed:    true,
-	}
-
-	ctx := context.Background()
-	req := &pb.RebalanceClusterRequest{}
-
-	resp, err := client.RebalanceCluster(ctx, req)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
-// TestGetRebalanceProgress_ClientClosed tests GetRebalanceProgress with closed client.
-func TestGetRebalanceProgress_ClientClosed(t *testing.T) {
-	client := &Client{
-		conn:      nil,
-		connected: false,
-		closed:    true,
-	}
-
-	ctx := context.Background()
-	req := &pb.GetRebalanceProgressRequest{}
-
-	resp, err := client.GetRebalanceProgress(ctx, req)
-
-	assert.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "closed")
-}
-
 // TestKMSGenerateKey_NilRequest tests KMSGenerateKey with nil request.
 func TestKMSGenerateKey_NilRequest(t *testing.T) {
 	client := &Client{

@@ -33,13 +33,12 @@ import (
 // mockQuicBaaSServer is a mock implementation of the QuicBaaS gRPC server for testing
 type mockQuicBaaSServer struct {
 	proto.UnimplementedQuicBaaSServer
-	putFunc           func(context.Context, *proto.PutRequest) (*proto.PutResponse, error)
-	getFunc           func(context.Context, *proto.GetRequest) (*proto.GetResponse, error)
-	deleteFunc        func(context.Context, *proto.DeleteRequest) (*proto.DeleteResponse, error)
-	listFunc          func(*proto.ListRequest, grpc.ServerStreamingServer[proto.ListResponse]) error
-	queryFunc         func(*proto.QueryRequest, grpc.ServerStreamingServer[proto.QueryResponse]) error
-	clusterStatusFunc func(context.Context, *proto.ClusterStatusRequest) (*proto.ClusterStatusResponse, error)
-	healthFunc        func(context.Context, *proto.HealthRequest) (*proto.HealthResponse, error)
+	putFunc    func(context.Context, *proto.PutRequest) (*proto.PutResponse, error)
+	getFunc    func(context.Context, *proto.GetRequest) (*proto.GetResponse, error)
+	deleteFunc func(context.Context, *proto.DeleteRequest) (*proto.DeleteResponse, error)
+	listFunc   func(*proto.ListRequest, grpc.ServerStreamingServer[proto.ListResponse]) error
+	queryFunc  func(*proto.QueryRequest, grpc.ServerStreamingServer[proto.QueryResponse]) error
+	healthFunc func(context.Context, *proto.HealthRequest) (*proto.HealthResponse, error)
 }
 
 func (m *mockQuicBaaSServer) Put(ctx context.Context, req *proto.PutRequest) (*proto.PutResponse, error) {
@@ -126,35 +125,6 @@ func (m *mockQuicBaaSServer) Query(req *proto.QueryRequest, stream grpc.ServerSt
 		Entities:   entities,
 		TotalCount: 1,
 	})
-}
-
-func (m *mockQuicBaaSServer) ClusterStatus(ctx context.Context, req *proto.ClusterStatusRequest) (*proto.ClusterStatusResponse, error) {
-	if m.clusterStatusFunc != nil {
-		return m.clusterStatusFunc(ctx, req)
-	}
-	return &proto.ClusterStatusResponse{
-		ClusterId: "test-cluster",
-		Nodes: []*proto.NodeInfo{
-			{
-				NodeId:       1,
-				Address:      "localhost:50051",
-				RaftAddress:  "localhost:9000",
-				IsLeader:     true,
-				HealthStatus: proto.HealthStatus_HEALTH_STATUS_HEALTHY,
-				Version:      "1.0.0",
-			},
-		},
-		Shards: []*proto.ShardInfo{
-			{
-				ShardId:     1,
-				LeaderId:    1,
-				Replicas:    []uint64{1},
-				EntityTypes: []string{"user"},
-				Status:      proto.HealthStatus_HEALTH_STATUS_HEALTHY,
-			},
-		},
-		Timestamp: time.Now().UnixNano(),
-	}, nil
 }
 
 func (m *mockQuicBaaSServer) Health(ctx context.Context, req *proto.HealthRequest) (*proto.HealthResponse, error) {

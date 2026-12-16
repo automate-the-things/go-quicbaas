@@ -1,6 +1,6 @@
 # Cluster — API
 
-> **Status: NORMATIVE** · Last verified: 2026-11-24
+> **Status: NORMATIVE** · Last verified: 2026-12-13
 > The capability on every transport, with permissions. Feature folder: `docs/cluster/`.
 
 
@@ -31,27 +31,30 @@ Every row below is derived from source, not from prose. The columns mean:
 - **Permission** — `resource:action` from
   `pkg/api/rest/routes_permissions_generated.go`.
 
-### `quicbaas.Cluster` — SDK package `sdk/go/client/cluster`
+### Cluster membership — served by go-qrdb
 
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 7; MCP tools registered server-side: 0.
+QuicBaaS has no cluster service of its own: `sdk/go/client/cluster`, its
+transport handlers and its `/api/v1/cluster/{status,nodes,leader,shards,rebalance}`
+routes are gone. Cluster status, membership and rebalancing are go-qrdb's, and
+`sdk/go` re-exports go-qrdb's clients (see "go-qrdb re-exports" below). The
+TypeScript and JavaScript SDKs call go-qrdb's node routes directly:
 
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
-|---|---|---|---|---|---|---|
-| `AddNode` | `POST /api/v1/cluster/nodes` | yes | yes | yes | yes | `admin:add_member` |
-| `GetRebalanceStatus` | `GET /api/v1/cluster/rebalance/status` | yes | yes | yes | yes | `rebalance:report` |
-| `Nodes` | `POST /api/v1/cluster/nodes` *(default branch)* | **no** | yes | yes | MISSING | — |
-| `Rebalance` | `POST /api/v1/cluster/rebalance` | **no** | yes | yes | yes | — |
-| `RemoveNode` | `DELETE /api/v1/cluster/nodes/{nodeId}` | yes | yes | yes | yes | `admin:remove_member` |
-| `Status` | `GET /api/v1/cluster/status` | yes | yes | yes | yes | `admin:status` |
+| SDK call (TypeScript / JavaScript) | go-qrdb route | Permission |
+|---|---|---|
+| `cluster.status()` / `clusterStatus()` | `GET /status` | `admin:status` |
+| `cluster.peers()` / `getPeers()`, `getLeader(shardId)` | `GET /peers` | `admin:peers` |
+| `cluster.topology()` / `getTopology()` | `GET /admin/topology` | `admin:topology` |
+| `cluster.addMember(req)` / `addNode(...)` | `POST /membership/add` | `admin:add_member` |
+| `cluster.removeMember(req)` / `removeNode(...)` | `POST /membership/remove` | `admin:remove_member` |
+| — / `createShard(...)` | `POST /admin/shards` | `admin:start_shard` |
 
-`AddNode` takes the shard, the new replica's node ID and Raft address, and its
-Raft member `identity` (`spki:<sha256-hex>`, as `qrdbd node-identity --cert`
-prints it). The identity is optional when the cluster has already committed one
-for the replica or its host, and required for a node no committed membership
-names (go-qrdb v0.25 / go-quicraft v0.15 admit a member only with its
-identity). The same field is `identity` on REST and gRPC (`AddNodeRequest`
-field 4) and on the `quicbaas_add_node` MCP tool; node replace takes
-`replacement_identity`.
+`/membership/add` takes the shard, the new replica's ID and Raft address, and
+its Raft member `identity` (`spki:<sha256-hex>`, as `qrdbd node-identity
+--cert` prints it). The identity is optional when the cluster has already
+committed one for the replica or its host, and required for a node no
+committed membership names. Node replace (`PUT /api/v1/cluster/nodes/{nodeId}/replace`)
+keeps `replacement_identity`, refuses one that is not `spki:<sha256-hex>`, and
+replaces the node on the platform shard only, as gRPC `ReplaceNode` does.
 
 ### `quicbaas.Operations` — SDK package `sdk/go/client/operations`
 
@@ -105,9 +108,9 @@ between the caller and go-qrdb. The types are aliases declared in
 ## Route ownership on a composed node
 
 go-xkms v0.30's ServiceModule also registers `GET /api/v1/cluster/status` (and
-`GET /api/v1/cluster/members`) on the same unified server. QuicBaaS owns
-`/api/v1/cluster/status`: its handler reports every shard the node hosts in the
-flat `ClusterStatusResponse` shape the quicbaas SDK and UI decode, whereas the
-xkms handler reports a single shard wrapped as `{"status":{...}}`. The composer
-states this in `pkg/apimodule/route_precedence.go` (`XKMSRouteExclusions`);
+`GET /api/v1/cluster/members`) on the same unified server. QuicBaaS serves no
+`/api/v1/cluster/status` of its own any more, and the composer keeps the xkms
+handler unmounted there (`XKMSRouteExclusions` in
+`pkg/apimodule/route_precedence.go`) so the path does not answer in a shape no
+quicbaas client decodes; cluster status is go-qrdb's `GET /status`.
 `/api/v1/cluster/members` has no quicbaas counterpart and is served by go-xkms.

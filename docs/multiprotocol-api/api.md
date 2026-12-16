@@ -675,43 +675,40 @@ Response:
 
 ### Cluster Status
 
-`GET /api/v1/cluster/status`
+Cluster status and membership are go-qrdb's; QuicBaaS serves no
+`/api/v1/cluster/...` routes. go-qrdb answers `GET /status` on the node:
+
 ```bash
-curl http://localhost:8080/api/v1/cluster/status?include_metrics=true
+curl -H "Authorization: Bearer $TOKEN" https://localhost:8443/status
 ```
 
 Response:
 ```json
 {
-  "cluster_id": "quicbaas-cluster-1",
-  "nodes": [
-    {
-      "node_id": 1,
-      "address": "localhost:8080",
-      "raft_address": "localhost:9090",
-      "is_leader": true,
-      "health_status": "HEALTHY",
-      "version": "0.1.0-alpha",
-      "uptime_seconds": 3600,
-      "metrics": {
-        "requests_per_second": 1250.5,
-        "avg_latency_ms": 1.2,
-        "storage_size_mb": 1024.5
-      }
-    }
-  ],
+  "node_id": "1",
+  "raft_address": "127.0.0.1:7000",
+  "is_leader": true,
+  "leader_id": 1,
+  "shard_count": 1,
+  "is_draining": false,
   "shards": [
     {
       "shard_id": 1,
+      "replica_id": 1,
       "leader_id": 1,
-      "replicas": [1, 2, 3],
-      "entity_types": ["user", "session"],
-      "status": "HEALTHY"
+      "term": 2,
+      "is_leader": true,
+      "is_observer": false,
+      "is_witness": false,
+      "nodes": { "1": "127.0.0.1:7000" },
+      "health": "healthy"
     }
-  ],
-  "timestamp": 1696550400000000000
+  ]
 }
 ```
+
+`GET /peers`, `GET /admin/topology` and `POST /membership/add|remove` cover
+the members; see [../cluster/api.md](../cluster/api.md).
 
 ### Health Check
 

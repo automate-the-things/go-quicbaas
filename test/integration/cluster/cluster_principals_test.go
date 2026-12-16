@@ -25,31 +25,31 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // systemAdminRPCs is the set of cluster RPCs whose permission go-qrdb
-// registers for the system tenant only (add_member, remove_member,
-// start_shard and the rebalance verbs). The system admin calls these; every
-// other RPC of a cluster connection is called as the tenant operator, whose
-// Operator role holds the entity verbs and admin:status.
+// registers for the system tenant only, keyed by full method name: the
+// qrdb.v1 membership writes, the shard state read and the rebalance verbs.
+// The system admin performs membership writes and rebalancing. Every other
+// RPC, including qrdb.v1 Peers, which go-qrdb leaves tenant scoped and which
+// the membership reads use, is called as the tenant operator.
 var systemAdminRPCs = map[string]struct{}{
-	pb.QuicBaaS_AddNode_FullMethodName:              {},
-	pb.QuicBaaS_RemoveNode_FullMethodName:           {},
-	pb.QuicBaaS_CreateShard_FullMethodName:          {},
-	pb.QuicBaaS_RebalanceCluster_FullMethodName:     {},
-	pb.QuicBaaS_GetRebalanceProgress_FullMethodName: {},
+	"/qrdb.v1.QRDBService/AddMember":                   {},
+	"/qrdb.v1.QRDBService/RemoveMember":                {},
+	"/qrdb.v1.QRDBService/GetShardState":               {},
+	"/qrdb.v1.QRDBService/RebalanceGetShardStats":      {},
+	"/qrdb.v1.QRDBService/RebalanceCreatePlan":         {},
+	"/qrdb.v1.QRDBService/RebalanceExecute":            {},
+	"/qrdb.v1.QRDBService/RebalanceGetImbalanceReport": {},
 }
 
 // systemAdminRoutes is systemAdminRPCs for REST: the method and the first
-// four path segments of each route the system admin calls.
-var systemAdminRoutes = map[string]struct{}{
-	http.MethodPost + " /api/v1/cluster/nodes":     {},
-	http.MethodDelete + " /api/v1/cluster/nodes":   {},
-	http.MethodPost + " /api/v1/cluster/shards":    {},
-	http.MethodPost + " /api/v1/cluster/rebalance": {},
-}
+// four path segments of each route the system admin calls. No test of this
+// package calls a REST membership write: node 4 joins through go-qrdb's
+// /membership/add, called as the fixture system admin by the stack's start
+// script, so the set is empty.
+var systemAdminRoutes = map[string]struct{}{}
 
 // routeDepth is the number of path segments that name a cluster route.
 const routeDepth = 4

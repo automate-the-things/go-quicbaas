@@ -287,7 +287,6 @@ func TestServiceBuilder_Build_AllComponents(t *testing.T) {
 	assert.NotNil(t, impl.batchService)
 	assert.NotNil(t, impl.transactionService)
 	assert.NotNil(t, impl.queryService)
-	assert.NotNil(t, impl.clusterService)
 	assert.NotNil(t, impl.backupService)
 	assert.NotNil(t, impl.authService)
 	assert.NotNil(t, impl.rbacService)
@@ -335,7 +334,7 @@ func TestServiceBuilder_Build_MinimalConfig(t *testing.T) {
 	// But sub-services should still be initialized
 	assert.NotNil(t, impl.kvService)
 	assert.NotNil(t, impl.batchService)
-	assert.NotNil(t, impl.clusterService)
+	assert.NotNil(t, impl.queryService)
 }
 
 func TestServiceBuilder_DefaultConfig(t *testing.T) {

@@ -102,13 +102,8 @@ func requireStreamInvalidRequestType(t *testing.T, s recvStream) {
 // =============================================================================
 
 type mockQuicBaaS struct {
-	addNodeFunc           func(ctx context.Context, req *service.AddNodeRequest) (*service.AddNodeResponse, error)
-	clusterStatusFunc     func(ctx context.Context, req *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error)
 	writePointFunc        func(ctx context.Context, req *service.WritePointRequest) (*service.WritePointResponse, error)
 	tsQueryFunc           func(ctx context.Context, req *service.TSQueryRequest) (*service.TSQueryResponse, error)
-	removeNodeFunc        func(ctx context.Context, req *service.RemoveNodeRequest) (*service.RemoveNodeResponse, error)
-	rebalanceFunc         func(ctx context.Context, req *service.RebalanceClusterRequest) (*service.RebalanceClusterResponse, error)
-	rebalanceProgressFunc func(ctx context.Context, req *service.GetRebalanceProgressRequest) (*service.GetRebalanceProgressResponse, error)
 	putFunc               func(ctx context.Context, req *service.PutRequest) (*service.PutResponse, error)
 	getFunc               func(ctx context.Context, req *service.GetRequest) (*service.GetResponse, error)
 	deleteFunc            func(ctx context.Context, req *service.DeleteRequest) (*service.DeleteResponse, error)
@@ -247,50 +242,6 @@ func (m *mockQuicBaaS) ScanIndex(ctx context.Context, req *service.ScanRequest, 
 	stream <- &service.ScanResponse{Entities: []*service.Entity{{ID: 1}}}
 	close(stream)
 	return nil
-}
-
-// Cluster operations
-func (m *mockQuicBaaS) ClusterStatus(ctx context.Context, req *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error) {
-	if m.clusterStatusFunc != nil {
-		return m.clusterStatusFunc(ctx, req)
-	}
-	return &service.ClusterStatusResponse{ClusterID: "test"}, nil
-}
-
-func (m *mockQuicBaaS) GetLeader(ctx context.Context, req *service.GetLeaderRequest) (*service.GetLeaderResponse, error) {
-	return &service.GetLeaderResponse{LeaderID: 1}, nil
-}
-
-func (m *mockQuicBaaS) AddNode(ctx context.Context, req *service.AddNodeRequest) (*service.AddNodeResponse, error) {
-	if m.addNodeFunc != nil {
-		return m.addNodeFunc(ctx, req)
-	}
-	return &service.AddNodeResponse{Success: true}, nil
-}
-
-func (m *mockQuicBaaS) RemoveNode(ctx context.Context, req *service.RemoveNodeRequest) (*service.RemoveNodeResponse, error) {
-	if m.removeNodeFunc != nil {
-		return m.removeNodeFunc(ctx, req)
-	}
-	return &service.RemoveNodeResponse{Success: true}, nil
-}
-
-func (m *mockQuicBaaS) CreateShard(ctx context.Context, req *service.CreateShardRequest) (*service.CreateShardResponse, error) {
-	return &service.CreateShardResponse{ShardID: 1}, nil
-}
-
-func (m *mockQuicBaaS) RebalanceCluster(ctx context.Context, req *service.RebalanceClusterRequest) (*service.RebalanceClusterResponse, error) {
-	if m.rebalanceFunc != nil {
-		return m.rebalanceFunc(ctx, req)
-	}
-	return &service.RebalanceClusterResponse{JobID: "job1"}, nil
-}
-
-func (m *mockQuicBaaS) GetRebalanceProgress(ctx context.Context, req *service.GetRebalanceProgressRequest) (*service.GetRebalanceProgressResponse, error) {
-	if m.rebalanceProgressFunc != nil {
-		return m.rebalanceProgressFunc(ctx, req)
-	}
-	return &service.GetRebalanceProgressResponse{Status: "completed"}, nil
 }
 
 // Backup operations
@@ -1783,112 +1734,6 @@ func TestErrorTypes(t *testing.T) {
 		err := NewStreamNotSupportedError("service", "method")
 		assert.Contains(t, err.Error(), "service/method")
 		assert.Contains(t, err.Error(), "streaming not supported")
-	})
-}
-
-func TestTransport_AllClusterOperations(t *testing.T) {
-	mock := &mockQuicBaaS{}
-	transport, err := New(mock)
-	require.NoError(t, err)
-
-	ctx := context.Background()
-
-	t.Run("ClusterStatus", func(t *testing.T) {
-		req := &service.ClusterStatusRequest{}
-		resp, err := transport.Request(ctx, "quicbaas.Cluster", "Status", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("ClusterStatus with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.Cluster", "Status", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("GetLeader", func(t *testing.T) {
-		req := &service.GetLeaderRequest{ShardID: 1}
-		resp, err := transport.Request(ctx, "quicbaas.Cluster", "GetLeader", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("GetLeader with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.Cluster", "GetLeader", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("AddNode", func(t *testing.T) {
-		req := &service.AddNodeRequest{ShardID: 1, NodeID: 2}
-		resp, err := transport.Request(ctx, "quicbaas.Cluster", "AddNode", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("AddNode with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.Cluster", "AddNode", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("RemoveNode", func(t *testing.T) {
-		req := &service.RemoveNodeRequest{ShardID: 1, NodeID: 2}
-		resp, err := transport.Request(ctx, "quicbaas.Cluster", "RemoveNode", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("RemoveNode with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.Cluster", "RemoveNode", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("CreateShard", func(t *testing.T) {
-		req := &service.CreateShardRequest{ShardID: 1}
-		resp, err := transport.Request(ctx, "quicbaas.Cluster", "CreateShard", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("CreateShard with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.Cluster", "CreateShard", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("Rebalance", func(t *testing.T) {
-		req := &service.RebalanceClusterRequest{}
-		resp, err := transport.Request(ctx, "quicbaas.Cluster", "Rebalance", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("Rebalance with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.Cluster", "Rebalance", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
-	})
-
-	t.Run("GetRebalanceStatus", func(t *testing.T) {
-		req := &service.GetRebalanceProgressRequest{}
-		resp, err := transport.Request(ctx, "quicbaas.Cluster", "GetRebalanceStatus", req)
-		require.NoError(t, err)
-		assert.NotNil(t, resp)
-	})
-
-	t.Run("GetRebalanceStatus with wrong type", func(t *testing.T) {
-		_, err := transport.Request(ctx, "quicbaas.Cluster", "GetRebalanceStatus", "invalid")
-		require.Error(t, err)
-		var invalidReqErr *InvalidRequestTypeError
-		assert.True(t, errors.As(err, &invalidReqErr))
 	})
 }
 

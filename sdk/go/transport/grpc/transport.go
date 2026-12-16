@@ -290,14 +290,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 		return handler.handleRequest(ctx, service, method, req)
 	}
 
-	// Check if this is a Cluster service request and route through cluster handler.
-	// Cluster services use plain Go structs which don't implement proto.Message,
-	// so we need to convert them to protobuf types before calling gRPC.
-	if isClusterService(service) {
-		handler := newClusterHandler(conn)
-		return handler.handleRequest(ctx, service, method, req)
-	}
-
 	// Check if this is a Vector service request and route through vector handler.
 	// Vector services use plain Go structs which don't implement proto.Message,
 	// so we need to convert them to protobuf types before calling gRPC.

@@ -162,32 +162,6 @@ func TestServerMetrics(t *testing.T) {
 	t.Logf("Metrics endpoint working, returned %d bytes", len(metrics))
 }
 
-// TestServerClusterStatus tests that the cluster status endpoint returns a valid
-// JSON response. In embedded/standalone mode, the server has no real Raft
-// consensus, so fields like leader_id and total_nodes may be absent or zero.
-// The test validates the API is reachable and returns parseable JSON.
-func TestServerClusterStatus(t *testing.T) {
-	baseURL := getRESTEndpoint()
-	// The cluster status route requires admin:status, which the Operator
-	// role holds.
-	client := helpers.NewTenantOperatorHTTPClient(t, 30*time.Second)
-
-	resp, err := client.Get(baseURL + "/api/v1/cluster/status")
-	require.NoError(t, err)
-	defer resp.Body.Close()
-
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-
-	var status map[string]interface{}
-	err = json.Unmarshal(body, &status)
-	require.NoError(t, err, "Response must be valid JSON")
-
-	t.Logf("Cluster status: %+v", status)
-}
-
 // TestServerFullLifecycle tests complete CRUD lifecycle
 func TestServerFullLifecycle(t *testing.T) {
 	baseURL := getRESTEndpoint()

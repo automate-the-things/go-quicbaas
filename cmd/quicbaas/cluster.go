@@ -18,16 +18,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
-	"strconv"
 	"text/tabwriter"
-	"time"
 
 	"github.com/spf13/cobra"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
-	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/qrdbcluster"
 )
+
+// systemShardID is the shard the cluster commands read by default.
+const systemShardID uint64 = 1
 
 // newClusterCommands creates the cluster management command group.
 func newClusterCommands() *cobra.Command {
@@ -36,186 +39,166 @@ func newClusterCommands() *cobra.Command {
 		Short: "Cluster management commands (status)",
 		Long: `Cluster management commands for monitoring QuicBaaS cluster nodes.
 
-These commands allow you to view cluster status and health.
-All commands connect to a running QuicBaaS server via gRPC.
+These commands read go-qrdb's cluster membership service through the
+QuicBaaS SDK.
 
 Note: Use the global --address flag to specify the server address.`,
 	}
 
-	// Add subcommands
 	cmd.AddCommand(newClusterStatusCommand())
 
 	return cmd
 }
 
+// clusterMemberView is one replica of a shard as cluster status prints it.
+type clusterMemberView struct {
+	ReplicaID uint64 `json:"replica_id"`
+	Address   string `json:"address"`
+	Leader    bool   `json:"leader"`
+}
+
+// clusterStatusView is a shard's membership and leader as cluster status
+// prints it.
+type clusterStatusView struct {
+	ShardID   uint64              `json:"shard_id"`
+	LeaderID  uint64              `json:"leader_id"`
+	HasLeader bool                `json:"has_leader"`
+	Members   []clusterMemberView `json:"members"`
+}
+
+// qrdbClusterClients returns go-qrdb's cluster clients from the SDK client.
+func qrdbClusterClients(client quicbaas.Client) (*qrdbcluster.Clients, error) {
+	mgmt := client.ClusterMgmt()
+	if mgmt == nil {
+		return nil, api.NewOperationFailedError("get cluster clients", fmt.Errorf("the client has no cluster management service"))
+	}
+	clients, err := mgmt.QRDBCluster()
+	if err != nil {
+		return nil, api.NewOperationFailedError("get cluster clients", err)
+	}
+	if clients == nil || clients.Membership == nil {
+		return nil, api.NewOperationFailedError("get cluster clients", fmt.Errorf("the transport has no cluster membership service"))
+	}
+	return clients, nil
+}
+
+// readClusterStatus reads the shard's members and leader from go-qrdb's
+// membership client.
+func readClusterStatus(ctx context.Context, m qrdbcluster.Membership, shardID uint64) (*clusterStatusView, error) {
+	members, err := m.Members(ctx, shardID)
+	if err != nil {
+		return nil, api.NewOperationFailedError("get cluster members", err)
+	}
+	leaderID, hasLeader, err := m.Leader(ctx, shardID)
+	if err != nil {
+		return nil, api.NewOperationFailedError("get cluster leader", err)
+	}
+	view := &clusterStatusView{
+		ShardID:   shardID,
+		HasLeader: hasLeader,
+		Members:   make([]clusterMemberView, 0, len(members)),
+	}
+	if hasLeader {
+		view.LeaderID = leaderID
+	}
+	for _, member := range members {
+		view.Members = append(view.Members, clusterMemberView{
+			ReplicaID: member.ReplicaID,
+			Address:   member.Address,
+			Leader:    hasLeader && member.ReplicaID == leaderID,
+		})
+	}
+	return view, nil
+}
+
 // newClusterStatusCommand creates the cluster status command.
 func newClusterStatusCommand() *cobra.Command {
-	var outputFormat string
+	var (
+		outputFormat string
+		shardID      uint64
+	)
 
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show cluster status and node information",
-		Long: `Display the current status of the QuicBaaS cluster.
+		Long: `Display the replicas of a shard and its leader.
 
-Shows information about all nodes including:
-  - Node ID
+Calls go-qrdb's membership service: Members and Leader for the shard
+(--shard, default 1, the system shard). For each replica it shows:
+  - Replica ID
   - Address
   - Role (leader/follower)
-  - Health status
-  - Last heartbeat time
 
 Note: Use the global --address flag to specify the server address.
 
 Example:
-  quicbaas cluster status --address localhost:50051`,
+  quicbaas cluster status --address localhost:50051
+  quicbaas cluster status --shard 2 --output json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Use global timeout from main.go
+			if outputFormat != "json" && outputFormat != "table" {
+				return api.NewInvalidFormatMessageError("output format", outputFormat)
+			}
+
 			ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 			defer cancel()
 
-			// Create SDK client using global configuration from main.go
 			client, err := createSDKClient()
 			if err != nil {
 				return api.NewOperationFailedError("create client", err)
 			}
 			defer func() { _ = closeSDKClient() }()
 
-			// Get cluster status using SDK
-			sdkStatus, err := client.Cluster().Status(ctx)
+			clients, err := qrdbClusterClients(client)
 			if err != nil {
-				return api.NewOperationFailedError("get cluster status", err)
+				return err
+			}
+			view, err := readClusterStatus(ctx, clients.Membership, shardID)
+			if err != nil {
+				return err
 			}
 
-			// Convert SDK response to CLI response for output formatting
-			cliResp := &cli.ClusterStatusResponse{
-				Healthy: sdkStatus.Healthy,
-				Nodes:   make([]cli.NodeInfo, len(sdkStatus.Members)),
+			if outputFormat == "json" {
+				return printClusterStatusJSON(os.Stdout, view)
 			}
-
-			// Parse LeaderID from string to uint64
-			if sdkStatus.LeaderID != "" {
-				if leaderID, err := strconv.ParseUint(sdkStatus.LeaderID, 10, 64); err == nil {
-					cliResp.LeaderID = leaderID
-				}
-			}
-
-			// Convert members to nodes
-			for i, member := range sdkStatus.Members {
-				var nodeID uint64
-				if member.ID != "" {
-					nodeID, _ = strconv.ParseUint(member.ID, 10, 64)
-				}
-				cliResp.Nodes[i] = cli.NodeInfo{
-					NodeID:    nodeID,
-					Address:   member.Address,
-					IsLeader:  member.IsLeader,
-					IsHealthy: member.Healthy,
-				}
-			}
-			cliResp.NodeCount = len(sdkStatus.Members)
-			cliResp.ReadyNodes = len(sdkStatus.Members) // Assume all members are ready
-
-			// Display output based on format
-			switch outputFormat {
-			case "json":
-				return printClusterStatusJSON(cliResp)
-			case "table":
-				return printClusterStatusTableCLI(cliResp)
-			default:
-				return api.NewInvalidFormatMessageError("output format", outputFormat)
-			}
+			return printClusterStatusTable(os.Stdout, view)
 		},
 	}
 
-	// Only define command-specific flags; --address and --timeout are global flags defined in main.go
+	// --address and --timeout are global flags defined in main.go.
 	cmd.Flags().StringVar(&outputFormat, "output", "table", "Output format (json, table)")
+	cmd.Flags().Uint64Var(&shardID, "shard", systemShardID, "Shard to show (1 is the system shard)")
 
 	return cmd
 }
 
-// printClusterStatusJSON prints cluster status in JSON format.
-func printClusterStatusJSON(status interface{}) error {
-	data, err := json.MarshalIndent(status, "", "  ")
+// printClusterStatusJSON prints the shard view as JSON.
+func printClusterStatusJSON(w io.Writer, view *clusterStatusView) error {
+	data, err := json.MarshalIndent(view, "", "  ")
 	if err != nil {
 		return api.NewMarshalError(err)
 	}
-	fmt.Println(string(data))
-	return nil
+	_, err = fmt.Fprintln(w, string(data))
+	return err
 }
 
-// printClusterStatusTableCLI prints CLI cluster status in table format.
-func printClusterStatusTableCLI(status interface{}) error {
-	// Type assertion to get the actual CLI response
-	cliResp, ok := status.(*cli.ClusterStatusResponse)
-	if !ok {
-		// Fallback to generic printing
-		return printClusterStatusJSON(status)
-	}
+// printClusterStatusTable prints the shard view as a table.
+func printClusterStatusTable(out io.Writer, view *clusterStatusView) error {
+	w := tabwriter.NewWriter(out, 0, 0, 3, ' ', 0)
 
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-	defer w.Flush()
-
-	// Print cluster summary
-	fmt.Fprintln(w, "CLUSTER STATUS")
-	fmt.Fprintln(w, "--------------")
-	healthStatus := "Healthy"
-	if !cliResp.Healthy {
-		healthStatus = "Unhealthy"
+	fmt.Fprintf(w, "Shard:\t%d\n", view.ShardID)
+	if view.HasLeader {
+		fmt.Fprintf(w, "Leader:\t%d\n", view.LeaderID)
+	} else {
+		fmt.Fprintln(w, "Leader:\tnone")
 	}
-	fmt.Fprintf(w, "Health:\t%s\n", healthStatus)
-	fmt.Fprintf(w, "Leader ID:\t%d\n", cliResp.LeaderID)
-	fmt.Fprintf(w, "Total Nodes:\t%d\n", cliResp.NodeCount)
-	fmt.Fprintf(w, "Ready Nodes:\t%d\n", cliResp.ReadyNodes)
 	fmt.Fprintln(w)
-
-	// Print node details if available
-	if len(cliResp.Nodes) > 0 {
-		fmt.Fprintln(w, "NODE ID\tADDRESS\tROLE\tHEALTH\tLAST SEEN")
-		fmt.Fprintln(w, "-------\t-------\t----\t------\t---------")
-
-		for _, node := range cliResp.Nodes {
-			role := "Follower"
-			if node.IsLeader {
-				role = "Leader"
-			}
-
-			health := "Healthy"
-			if !node.IsHealthy {
-				health = "Unhealthy"
-			}
-
-			lastSeen := "-"
-			if !node.LastSeen.IsZero() {
-				lastSeen = time.Since(node.LastSeen).Round(time.Second).String() + " ago"
-			}
-
-			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n",
-				node.NodeID,
-				node.Address,
-				role,
-				health,
-				lastSeen,
-			)
+	fmt.Fprintln(w, "REPLICA\tADDRESS\tROLE")
+	for _, m := range view.Members {
+		role := "follower"
+		if m.Leader {
+			role = "leader"
 		}
-		fmt.Fprintln(w)
+		fmt.Fprintf(w, "%d\t%s\t%s\n", m.ReplicaID, m.Address, role)
 	}
-
-	// Print Raft group information if available
-	if len(cliResp.RaftGroupInfo) > 0 {
-		fmt.Fprintln(w, "RAFT GROUPS")
-		fmt.Fprintln(w, "-----------")
-		fmt.Fprintln(w, "GROUP ID\tLEADER ID\tMEMBERS")
-		fmt.Fprintln(w, "--------\t---------\t-------")
-
-		for groupID, groupInfo := range cliResp.RaftGroupInfo {
-			fmt.Fprintf(w, "%d\t%d\t%d\n",
-				groupID,
-				groupInfo.LeaderID,
-				groupInfo.MemberCount,
-			)
-		}
-		fmt.Fprintln(w)
-	}
-
-	return nil
+	return w.Flush()
 }

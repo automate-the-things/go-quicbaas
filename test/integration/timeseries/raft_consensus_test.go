@@ -35,7 +35,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -262,47 +261,26 @@ func waitForReplication(ctx context.Context, t *testing.T, metric string, expect
 	return false
 }
 
-// getLeaderNode identifies the current leader node using gRPC.
-func getLeaderNode(ctx context.Context, t *testing.T) (string, uint64) {
+// getLeaderNode identifies the platform shard's leader through go-qrdb's
+// membership service.
+func getLeaderNode(ctx context.Context, t *testing.T) (string, string) {
 	t.Helper()
 
-	endpoints := helpers.GetClusterEndpoints()
-
-	tlsCfg, err := helpers.IntegrationTLSConfig()
-	require.NoError(t, err, "load integration TLS config")
-
-	// ClusterStatus requires admin:status, which the Operator role holds.
-	operatorCreds := helpers.TenantOperatorGRPCCredentials(t)
-
-	for _, endpoint := range endpoints {
-		connCtx, connCancel := context.WithTimeout(ctx, 10*time.Second)
-		conn, err := grpc.DialContext(connCtx, endpoint,
-			grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
-			grpc.WithBlock(),
-			grpc.WithPerRPCCredentials(operatorCreds),
-		)
-		connCancel()
-
+	// Membership reads require admin:status, which the Operator role holds.
+	for _, endpoint := range helpers.GetClusterEndpoints() {
+		view, err := helpers.ShardView(ctx, helpers.OperatorClient(t, endpoint), 1)
 		if err != nil {
 			continue
 		}
-		defer conn.Close()
-
-		client := pb.NewQuicBaaSClient(conn)
-		statusResp, err := client.ClusterStatus(ctx, &pb.ClusterStatusRequest{})
-		if err != nil {
-			continue
-		}
-
-		for _, node := range statusResp.Nodes {
-			if node.IsLeader {
-				return node.Address, node.NodeId
+		for _, member := range view.Members {
+			if member.IsLeader {
+				return member.Address, member.ID
 			}
 		}
 	}
 
 	t.Fatal("No leader found in cluster")
-	return "", 0
+	return "", ""
 }
 
 // getLeaderRESTEndpoint discovers the Raft leader via gRPC and returns the
@@ -312,7 +290,7 @@ func getLeaderRESTEndpoint(ctx context.Context, t *testing.T) string {
 	t.Helper()
 
 	leaderAddr, leaderID := getLeaderNode(ctx, t)
-	t.Logf("Leader discovered: NodeID=%d, Address=%s", leaderID, leaderAddr)
+	t.Logf("Leader discovered: NodeID=%s, Address=%s", leaderID, leaderAddr)
 
 	// Extract hostname from the leader's gRPC address (host:port format)
 	leaderHost, _, err := net.SplitHostPort(leaderAddr)
@@ -492,7 +470,7 @@ func TestTimeSeriesRaft_LeaderFailover(t *testing.T) {
 
 	// Identify current leader
 	leaderAddr, leaderID := getLeaderNode(ctx, t)
-	t.Logf("Current leader: NodeID=%d, Address=%s", leaderID, leaderAddr)
+	t.Logf("Current leader: NodeID=%s, Address=%s", leaderID, leaderAddr)
 
 	// Write data to cluster before failover
 	preFailoverMetric := fmt.Sprintf("test.failover.pre.%d", time.Now().UnixNano())

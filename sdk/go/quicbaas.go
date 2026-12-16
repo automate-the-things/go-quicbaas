@@ -31,7 +31,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cache"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/capabilities"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/certificate"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/dynamicsecrets"
@@ -98,8 +97,7 @@ type Client interface {
 	Transaction() TransactionClient
 	Query() QueryClient
 
-	// Cluster operations (backward compatible)
-	Cluster() ClusterClient
+	// Health and operations
 	Health() HealthClient
 	Operations() OperationsClient
 	Cache() CacheClient
@@ -399,53 +397,6 @@ type CapabilitiesProvider interface {
 
 // NewCapabilitiesClient returns a capabilities client over t.
 func NewCapabilitiesClient(t Transport) CapabilitiesClient { return capabilities.NewClient(t) }
-
-// ClusterClient is an alias for the cluster.Client interface.
-type ClusterClient = cluster.Client
-
-// ClusterStatus is an alias for cluster.ClusterStatus.
-type ClusterStatus = cluster.ClusterStatus
-
-// ClusterMember is an alias for cluster.ClusterMember.
-type ClusterMember = cluster.ClusterMember
-
-// NodesResponse is an alias for cluster.NodesResponse.
-type NodesResponse = cluster.NodesResponse
-
-// NodeInfo is an alias for cluster.NodeInfo.
-type NodeInfo = cluster.NodeInfo
-
-// NodeState is an alias for cluster.NodeState.
-type NodeState = cluster.NodeState
-
-// AddNodeRequest is an alias for cluster.AddNodeRequest.
-type AddNodeRequest = cluster.AddNodeRequest
-
-// RemoveNodeRequest is an alias for cluster.RemoveNodeRequest.
-type RemoveNodeRequest = cluster.RemoveNodeRequest
-
-// ClusterShard is an alias for cluster.ClusterShard.
-type ClusterShard = cluster.ClusterShard
-
-// RebalanceClusterRequest is an alias for cluster.RebalanceClusterRequest.
-type RebalanceClusterRequest = cluster.RebalanceClusterRequest
-
-// RebalanceClusterResponse is an alias for cluster.RebalanceClusterResponse.
-type RebalanceClusterResponse = cluster.RebalanceClusterResponse
-
-// GetRebalanceProgressRequest is an alias for cluster.GetRebalanceProgressRequest.
-type GetRebalanceProgressRequest = cluster.GetRebalanceProgressRequest
-
-// GetRebalanceProgressResponse is an alias for cluster.GetRebalanceProgressResponse.
-type GetRebalanceProgressResponse = cluster.GetRebalanceProgressResponse
-
-// Node state constants
-const (
-	NodeStateUnknown   = cluster.NodeStateUnknown
-	NodeStateHealthy   = cluster.NodeStateHealthy
-	NodeStateUnhealthy = cluster.NodeStateUnhealthy
-	NodeStateLeaving   = cluster.NodeStateLeaving
-)
 
 // HealthClient is an alias for the health.Client interface.
 type HealthClient = health.Client
@@ -1766,7 +1717,6 @@ type client struct {
 	batchClient              BatchClient
 	txnClient                TransactionClient
 	queryClient              QueryClient
-	clusterClient            ClusterClient
 	healthClient             HealthClient
 	authClient               AuthClient
 	kmsClient                KMSClient
@@ -2213,24 +2163,6 @@ func (c *client) Capabilities() CapabilitiesClient {
 }
 
 var _ CapabilitiesProvider = (*client)(nil)
-
-// Cluster returns the Cluster client.
-func (c *client) Cluster() ClusterClient {
-	c.mu.RLock()
-	if c.clusterClient != nil {
-		c.mu.RUnlock()
-		return c.clusterClient
-	}
-	c.mu.RUnlock()
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if c.clusterClient == nil {
-		c.clusterClient = newClusterClient(c.transport)
-	}
-	return c.clusterClient
-}
 
 // Health returns the Health client.
 func (c *client) Health() HealthClient {
@@ -2833,7 +2765,6 @@ func newKVClient(t Transport) KVClient                         { return kv.NewCl
 func newBatchClient(t Transport) BatchClient                   { return batch.NewClient(t) }
 func newTransactionClient(t Transport) TransactionClient       { return transaction.NewClient(t) }
 func newQueryClient(t Transport) QueryClient                   { return query.NewClient(t) }
-func newClusterClient(t Transport) ClusterClient               { return cluster.NewClient(t) }
 func newHealthClient(t Transport) HealthClient                 { return health.NewClient(t) }
 func newAuthClient(t Transport) AuthClient                     { return auth.NewClient(t) }
 func newKMSClient(t Transport) KMSClient                       { return kms.NewClient(t) }

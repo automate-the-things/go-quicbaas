@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -111,6 +113,23 @@ func containerGRPCClients(t *testing.T, containers []string) []pb.QuicBaaSClient
 	return clients
 }
 
+// containerSDKClients opens an SDK client on the gRPC port of each container
+// for go-qrdb's membership reads, with each bearer logged in at the
+// container's REST port, as containerGRPCClients does. Each client is retried
+// until within has passed, so a container that is still starting can be named.
+func containerSDKClients(t *testing.T, containers []string, within time.Duration) []quicbaas.Client {
+	t.Helper()
+	rest, err := url.Parse(helpers.GetRESTEndpoints()[0])
+	require.NoError(t, err, "parse the first REST endpoint")
+	clients := make([]quicbaas.Client, len(containers))
+	for i, name := range containers {
+		port := containerHostPort(t, name, "50051/tcp")
+		loginURL := rest.Scheme + "://localhost:" + containerHostPort(t, name, "8080/tcp")
+		clients[i] = helpers.OperatorClientAtWithin(t, "localhost:"+port, loginURL, within)
+	}
+	return clients
+}
+
 // containerRESTURLs returns each container's REST URL on its current published
 // 8080/tcp host port, in the scheme of the suite's first REST endpoint.
 func containerRESTURLs(t *testing.T, containers []string) []string {
@@ -147,20 +166,21 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	require.GreaterOrEqual(t, len(containers), sigkillClusterVoters, "%s must name every joined node container", clusterContainersEnv)
 
 	clients := containerGRPCClients(t, containers)
+	members := containerSDKClients(t, containers, clusterSettleTimeout)
 
 	// Writes go to the first container, which serves them through the Raft leader; a Put
 	// that returns nil is a write the cluster acknowledged.
 	pollUntil(t, clusterSettleTimeout, "cluster has a leader before the writes",
-		func(ctx context.Context) (bool, error) { return grpcClusterHasLeader(clients[0])(ctx) == nil, nil })
+		func(ctx context.Context) (bool, error) { return shardHasLeader(members[0])(ctx) == nil, nil })
 	// Every cluster member must be a container this test crashes: a member it
 	// leaves running keeps a live copy and would mask lost writes on the others.
 	pollUntil(t, clusterSettleTimeout, "every cluster member is a named container",
 		func(ctx context.Context) (bool, error) {
-			resp, err := clients[0].ClusterStatus(ctx, &pb.ClusterStatusRequest{})
+			view, err := helpers.ShardView(ctx, members[0], 1)
 			if err != nil {
 				return false, err
 			}
-			return len(resp.Nodes) == len(containers), nil
+			return len(view.Members) == len(containers), nil
 		})
 
 	// The containers to SIGKILL must be exactly the voting replicas: each
@@ -168,13 +188,13 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	// and that set must equal the cluster's member set.
 	pollUntil(t, clusterSettleTimeout, "the named containers are exactly the voting replicas",
 		func(ctx context.Context) (bool, error) {
-			resp, err := clients[0].ClusterStatus(ctx, &pb.ClusterStatusRequest{})
+			view, err := helpers.ShardView(ctx, members[0], 1)
 			if err != nil {
 				return false, err
 			}
-			voters := make(map[uint64]bool, len(resp.Nodes))
-			for _, node := range resp.Nodes {
-				voters[node.GetNodeId()] = true
+			voters := make(map[string]bool, len(view.Members))
+			for _, member := range view.Members {
+				voters[member.ID] = true
 			}
 			named := make(map[uint64]string, len(clients))
 			for i, client := range clients {
@@ -187,8 +207,8 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 					return false, fmt.Errorf("containers %s and %s both report replica %d", prev, containers[i], id)
 				}
 				named[id] = containers[i]
-				if !voters[id] {
-					t.Logf("container %s reports replica %d, not a voting member %v", containers[i], id, resp.Nodes)
+				if !voters[strconv.FormatUint(id, 10)] {
+					t.Logf("container %s reports replica %d, not a voting member %v", containers[i], id, view.Members)
 					return false, nil
 				}
 			}
@@ -215,15 +235,16 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	runDocker(t, append([]string{"kill", "-s", "KILL"}, containers...)...)
 	runDocker(t, append([]string{"start"}, containers...)...)
 	clients = containerGRPCClients(t, containers)
+	members = containerSDKClients(t, containers, sigkillRecoveryTimeout)
 	// docker start can publish new host ports: point the suite's node URLs
 	// at the restarted containers so later tests do not dial the old ports.
 	urlsAfter := containerRESTURLs(t, containers)
 	require.NoError(t, helpers.RebindNodeURLs(urlsBefore, urlsAfter),
 		"rebind the suite's node URLs to the restarted containers")
 
-	for n, client := range clients {
+	for n, member := range members {
 		pollUntil(t, sigkillRecoveryTimeout, fmt.Sprintf("node %d sees a leader after SIGKILL", n+1),
-			func(ctx context.Context) (bool, error) { return grpcClusterHasLeader(client)(ctx) == nil, nil })
+			func(ctx context.Context) (bool, error) { return shardHasLeader(member)(ctx) == nil, nil })
 	}
 
 	for n, client := range clients {

@@ -54,6 +54,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	schedulerhandlers "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
@@ -154,7 +155,6 @@ type quicBaaS struct {
 	batchService       *batchService
 	transactionService *transactionService
 	queryService       *queryService
-	clusterService     *clusterService
 	backupService      *backupService
 	authService        *authService
 	rbacService        *rbacService
@@ -440,7 +440,6 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	svc.batchService = &batchService{svc: svc}
 	svc.transactionService = &transactionService{svc: svc}
 	svc.queryService = &queryService{svc: svc}
-	svc.clusterService = &clusterService{svc: svc}
 	svc.backupService = &backupService{svc: svc}
 	svc.authService = &authService{svc: svc}
 	svc.rbacService = &rbacService{svc: svc}
@@ -2734,320 +2733,6 @@ func (q *queryService) ScanIndex(ctx context.Context, req *ScanRequest, stream c
 	}
 }
 
-type clusterService struct{ svc *quicBaaS }
-
-func (c *clusterService) ClusterStatus(ctx context.Context, req *ClusterStatusRequest) (*ClusterStatusResponse, error) {
-	_ = req
-
-	resp := &ClusterStatusResponse{
-		ClusterID: "quicbaas-cluster",
-		Nodes:     []*NodeInfo{},
-		Shards:    []*ShardInfo{},
-		Timestamp: time.Now().UnixNano(),
-	}
-
-	// Use SDK client to get topology
-	client, err := c.svc.qrdbForShard(1) // Use shard 1 for admin ops
-	if err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.ClusterStatus",
-			Err:  err,
-		}
-	}
-	topology, err := client.Admin().GetTopology(ctx)
-	if err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.ClusterStatus",
-			Err:  err,
-		}
-	}
-
-	if topology != nil {
-		// Track unique nodes and their leader status across all shards
-		nodeMap := make(map[uint64]*NodeInfo)
-		leaderNodes := make(map[uint64]bool)
-
-		for _, shardInfo := range topology.Shards {
-			replicas := make([]uint64, 0, len(shardInfo.Nodes))
-			for nodeID, address := range shardInfo.Nodes {
-				replicas = append(replicas, nodeID)
-
-				// Add node to map if not already present
-				if _, exists := nodeMap[nodeID]; !exists {
-					nodeMap[nodeID] = &NodeInfo{
-						NodeID:       nodeID,
-						Address:      address,
-						IsLeader:     false,
-						HealthStatus: HealthStatusHealthy,
-					}
-				}
-			}
-
-			// Track if this shard's leader exists
-			if shardInfo.LeaderID > 0 {
-				leaderNodes[shardInfo.LeaderID] = true
-			}
-
-			resp.Shards = append(resp.Shards, &ShardInfo{
-				ShardID:  shardInfo.ShardID,
-				LeaderID: shardInfo.LeaderID,
-				Replicas: replicas,
-				Status:   HealthStatusHealthy,
-			})
-		}
-
-		// Mark leader nodes
-		for nodeID := range leaderNodes {
-			if node, exists := nodeMap[nodeID]; exists {
-				node.IsLeader = true
-			}
-		}
-
-		// Convert map to slice
-		for _, node := range nodeMap {
-			resp.Nodes = append(resp.Nodes, node)
-		}
-	}
-
-	return resp, nil
-}
-
-func (c *clusterService) GetLeader(ctx context.Context, req *GetLeaderRequest) (*GetLeaderResponse, error) {
-	client, err := c.svc.qrdbForShard(req.ShardID)
-	if err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.GetLeader",
-			Err:  err,
-		}
-	}
-	state, err := client.Admin().GetShardState(ctx, req.ShardID)
-	if err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.GetLeader",
-			Err:  err,
-		}
-	}
-	return &GetLeaderResponse{
-		ShardID:  req.ShardID,
-		LeaderID: state.LeaderID,
-	}, nil
-}
-
-func (c *clusterService) AddNode(ctx context.Context, req *AddNodeRequest) (*AddNodeResponse, error) {
-	// Validate request
-	if req == nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.AddNode",
-			Err:  &api.NilInputError{Name: "request"},
-		}
-	}
-	if req.ShardID == 0 {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.AddNode",
-			Err:  &api.InvalidInputError{Message: "shard_id must be greater than 0"},
-		}
-	}
-	if req.NodeID == 0 {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.AddNode",
-			Err:  &api.InvalidInputError{Message: "node_id must be greater than 0"},
-		}
-	}
-	if req.Address == "" {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.AddNode",
-			Err:  &api.EmptyCollectionError{Field: "address"},
-		}
-	}
-
-	// Use SDK to add member
-	client, err := c.svc.qrdbForShard(req.ShardID)
-	if err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.AddNode",
-			Err:  err,
-		}
-	}
-	if err := client.Admin().AddMember(ctx, req.ShardID, req.NodeID, req.Address, req.Identity); err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.AddNode",
-			Err:  &api.OperationFailedError{Operation: "add node to shard", Cause: err},
-		}
-	}
-
-	return &AddNodeResponse{
-		Success: true,
-		Message: "node added to shard",
-	}, nil
-}
-
-func (c *clusterService) RemoveNode(ctx context.Context, req *RemoveNodeRequest) (*RemoveNodeResponse, error) {
-	// Validate request
-	if req == nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.RemoveNode",
-			Err:  &api.NilInputError{Name: "request"},
-		}
-	}
-	if req.ShardID == 0 {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.RemoveNode",
-			Err:  &api.InvalidInputError{Message: "shard_id must be greater than 0"},
-		}
-	}
-	if req.NodeID == 0 {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.RemoveNode",
-			Err:  &api.InvalidInputError{Message: "node_id must be greater than 0"},
-		}
-	}
-
-	// Use SDK to remove member
-	client, err := c.svc.qrdbForShard(req.ShardID)
-	if err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.RemoveNode",
-			Err:  err,
-		}
-	}
-	if err := client.Admin().RemoveMember(ctx, req.ShardID, req.NodeID); err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.RemoveNode",
-			Err:  &api.OperationFailedError{Operation: "remove node from shard", Cause: err},
-		}
-	}
-
-	return &RemoveNodeResponse{
-		Success: true,
-		Message: "node removed from shard",
-	}, nil
-}
-
-func (c *clusterService) CreateShard(ctx context.Context, req *CreateShardRequest) (*CreateShardResponse, error) {
-	// Validate request
-	if req == nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.CreateShard",
-			Err:  &api.NilInputError{Name: "request"},
-		}
-	}
-	if req.ShardID == 0 {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.CreateShard",
-			Err:  &api.InvalidInputError{Message: "shard_id must be greater than 0"},
-		}
-	}
-	if len(req.InitialMembers) == 0 {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.CreateShard",
-			Err:  &api.EmptyCollectionError{Field: "initial_members"},
-		}
-	}
-
-	// Check if SDK client is available
-	if c.svc.qrdbClient == nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "service.CreateShard",
-			Err:  &api.ServiceNotConfiguredError{Service: "qrdb client"},
-		}
-	}
-
-	// CreateShard is currently not fully implemented
-	// The full implementation would require:
-	// 1. Creating a RaftGroupConfig with the shard ID and initial members
-	// 2. Creating a state machine factory for the new shard
-	// 3. Calling raftNode.StartShard() with the config and factory
-	//
-	// For now, return an error indicating this needs to be implemented
-	// with the proper state machine setup
-	return nil, &errors.QBError{
-		Code: errors.ErrNotImplemented,
-		Op:   "service.CreateShard",
-		Err:  &api.NotImplementedError{Feature: "CreateShard (requires state machine factory setup)"},
-	}
-}
-
-func (c *clusterService) RebalanceCluster(ctx context.Context, req *RebalanceClusterRequest) (*RebalanceClusterResponse, error) {
-	// Validate request
-	if req == nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.RebalanceCluster",
-			Err:  &api.NilInputError{Name: "request"},
-		}
-	}
-
-	// Check if SDK client is available
-	if c.svc.qrdbClient == nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "service.RebalanceCluster",
-			Err:  &api.ServiceNotConfiguredError{Service: "qrdb client"},
-		}
-	}
-
-	// Generate operation ID
-	operationID := fmt.Sprintf("rebalance-%d", time.Now().UnixNano())
-
-	// Log the rebalance request
-	if c.svc.logger != nil {
-		c.svc.logger.WithFields(map[string]interface{}{
-			"operation_id":       operationID,
-			"target_shard_count": req.TargetShardCount,
-			"strategy":           req.Strategy,
-		}).Info("Cluster rebalance initiated")
-	}
-
-	return &RebalanceClusterResponse{
-		JobID:               operationID,
-		Progress:            0.0,
-		EstimatedCompletion: time.Now().Add(5 * time.Minute).UnixNano(),
-	}, nil
-}
-
-func (c *clusterService) GetRebalanceProgress(ctx context.Context, req *GetRebalanceProgressRequest) (*GetRebalanceProgressResponse, error) {
-	// Validate request
-	if req == nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.GetRebalanceProgress",
-			Err:  &api.NilInputError{Name: "request"},
-		}
-	}
-	if req.OperationID == "" {
-		return nil, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "service.GetRebalanceProgress",
-			Err:  &api.RequiredFieldError{Field: "operation_id"},
-		}
-	}
-
-	return nil, &errors.QBError{
-		Code: errors.ErrNotFound,
-		Op:   "service.GetRebalanceProgress",
-		Err:  &api.NotFoundError{Resource: "operation", ID: req.OperationID},
-	}
-}
-
 type backupService struct{ svc *quicBaaS }
 
 func (b *backupService) CreateBackup(ctx context.Context, req *CreateBackupRequest) (*CreateBackupResponse, error) {
@@ -4884,6 +4569,7 @@ func (o *operationsService) ReplaceNode(ctx context.Context, req *ReplaceNodeReq
 			"old_node_id": req.OldNodeID,
 			"new_node_id": req.NewNodeID,
 			"new_address": req.NewAddress,
+			"identity":    req.Identity,
 		}).Info("Node replacement initiated")
 	}
 
@@ -5046,34 +4732,6 @@ func (s *quicBaaS) ScanIndex(ctx context.Context, req *ScanRequest, stream chan<
 	return s.queryService.ScanIndex(ctx, req, stream)
 }
 
-func (s *quicBaaS) ClusterStatus(ctx context.Context, req *ClusterStatusRequest) (*ClusterStatusResponse, error) {
-	return s.clusterService.ClusterStatus(ctx, req)
-}
-
-func (s *quicBaaS) GetLeader(ctx context.Context, req *GetLeaderRequest) (*GetLeaderResponse, error) {
-	return s.clusterService.GetLeader(ctx, req)
-}
-
-func (s *quicBaaS) AddNode(ctx context.Context, req *AddNodeRequest) (*AddNodeResponse, error) {
-	return s.clusterService.AddNode(ctx, req)
-}
-
-func (s *quicBaaS) RemoveNode(ctx context.Context, req *RemoveNodeRequest) (*RemoveNodeResponse, error) {
-	return s.clusterService.RemoveNode(ctx, req)
-}
-
-func (s *quicBaaS) CreateShard(ctx context.Context, req *CreateShardRequest) (*CreateShardResponse, error) {
-	return s.clusterService.CreateShard(ctx, req)
-}
-
-func (s *quicBaaS) RebalanceCluster(ctx context.Context, req *RebalanceClusterRequest) (*RebalanceClusterResponse, error) {
-	return s.clusterService.RebalanceCluster(ctx, req)
-}
-
-func (s *quicBaaS) GetRebalanceProgress(ctx context.Context, req *GetRebalanceProgressRequest) (*GetRebalanceProgressResponse, error) {
-	return s.clusterService.GetRebalanceProgress(ctx, req)
-}
-
 func (s *quicBaaS) CreateBackup(ctx context.Context, req *CreateBackupRequest) (*CreateBackupResponse, error) {
 	return s.backupService.CreateBackup(ctx, req)
 }
@@ -5208,6 +4866,54 @@ func (s *quicBaaS) GetMigrationProgress(ctx context.Context, req *GetMigrationPr
 
 func (s *quicBaaS) ReplaceNode(ctx context.Context, req *ReplaceNodeRequest) (*ReplaceNodeResponse, error) {
 	return s.operationsService.ReplaceNode(ctx, req)
+}
+
+// ClusterMembers returns the platform shard's replicas, replica ID to Raft
+// address, as go-qrdb's Peers reports them. It returns nil and no error on a
+// node without a qrdb client (local or memory mode), which is a cluster of
+// one.
+func (s *quicBaaS) ClusterMembers(ctx context.Context) (map[uint64]string, error) {
+	if s.qrdbClient == nil {
+		return nil, nil
+	}
+	client, err := s.qrdbForShard(shards.PlatformShardID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Admin().Peers(ctx)
+	if err != nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "service.ClusterMembers",
+			Err:  &api.OperationFailedError{Operation: "read platform shard peers", Cause: err},
+		}
+	}
+	if resp != nil {
+		for _, sp := range resp.Shards {
+			if sp.ShardID != shards.PlatformShardID {
+				continue
+			}
+			members := make(map[uint64]string, len(sp.Peers))
+			for _, p := range sp.Peers {
+				members[p.ReplicaID] = p.Address
+			}
+			return members, nil
+		}
+	}
+	return nil, &errors.QBError{
+		Code: errors.ErrNotFound,
+		Op:   "service.ClusterMembers",
+		Err:  &api.OperationFailedError{Operation: "read platform shard peers", Cause: &PlatformShardNotInPeersError{}},
+	}
+}
+
+// PlatformShardNotInPeersError reports a Peers answer that does not list the
+// platform shard.
+type PlatformShardNotInPeersError struct{}
+
+// Error implements the error interface.
+func (e *PlatformShardNotInPeersError) Error() string {
+	return "the platform shard is not in the peers answer"
 }
 
 func (s *quicBaaS) UpgradeNode(ctx context.Context, req *UpgradeNodeRequest) (*UpgradeNodeResponse, error) {

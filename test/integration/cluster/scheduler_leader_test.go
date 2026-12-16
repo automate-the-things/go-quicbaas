@@ -36,9 +36,7 @@ package cluster
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -89,12 +87,14 @@ const (
 	stateKeyLeaderURL    = "SCHEDULER_PROOF_LEADER_URL"
 )
 
-// schedulerNode is one cluster node: its REST URL, its Raft node ID as the
-// node itself reports it, and an SDK client bound to it.
+// schedulerNode is one cluster node: its REST URL, its Raft node ID, an SDK
+// client bound to it over REST, and a tenant-operator SDK client bound to it
+// for go-qrdb's membership reads, which need admin:status.
 type schedulerNode struct {
-	url    string
-	nodeID uint64
-	client quicbaas.Client
+	url     string
+	nodeID  uint64
+	client  quicbaas.Client
+	members quicbaas.Client
 }
 
 // schedulerProofState is what the steady-state run hands to the leader-stop
@@ -103,26 +103,6 @@ type schedulerProofState struct {
 	jobID        uint64
 	leaderNodeID uint64
 	leaderURL    string
-}
-
-// clusterStatusView is the part of GET /api/v1/cluster/status these tests read.
-type clusterStatusView struct {
-	NodeID uint64 `json:"node_id"`
-	Shards []struct {
-		ShardID  uint64 `json:"shard_id"`
-		LeaderID uint64 `json:"leader_id"`
-	} `json:"shards"`
-}
-
-// clusterStatusHTTPError is a cluster status read a node answered with a
-// non-OK status.
-type clusterStatusHTTPError struct {
-	url        string
-	statusCode int
-}
-
-func (e *clusterStatusHTTPError) Error() string {
-	return fmt.Sprintf("cluster status of %s: HTTP %d", e.url, e.statusCode)
 }
 
 // historyTruncatedError is a run history longer than one page; comparing a
@@ -272,8 +252,11 @@ func clusterNodeURLs(t *testing.T) []string {
 	return urls
 }
 
-// connectSchedulerNodes waits for each node to be ready, learns its node ID
-// from the node itself, and opens an SDK client over REST to it.
+// connectSchedulerNodes waits for each node to be ready and opens its SDK
+// clients. Node N's URL is QUICBAAS_NODE<N>_URL, and
+// test/integration/docker-compose.cluster.yml runs quicbaas-node<N> with
+// QUICBAAS_RAFT_NODE_ID=N, so the node ID and the Nth of
+// helpers.GetClusterEndpoints follow from the URL's place in clusterNodeURLs.
 func connectSchedulerNodes(t *testing.T, urls []string) []schedulerNode {
 	t.Helper()
 	opts := []quicbaas.Option{quicbaas.WithREST(), quicbaas.WithTimeout(schedulerRequestTimeout)}
@@ -281,11 +264,14 @@ func connectSchedulerNodes(t *testing.T, urls []string) []schedulerNode {
 		opts = append(opts, quicbaas.WithTLSConfig(tlsCfg))
 	}
 
+	all := clusterNodeURLs(t)
+	endpoints := helpers.GetClusterEndpoints()
 	nodes := make([]schedulerNode, 0, len(urls))
 	for _, url := range urls {
+		index := slices.Index(all, url)
+		require.GreaterOrEqual(t, index, 0, "node %s is not one of %v", url, all)
+		require.Less(t, index, len(endpoints), "no SDK endpoint for node %s", url)
 		require.True(t, waitReady(t, url, 120*time.Second), "node %s must become ready", url)
-		status, err := clusterStatus(t.Context(), url)
-		require.NoError(t, err, "cluster status of %s", url)
 
 		client, err := quicbaas.NewClient(url, opts...)
 		require.NoError(t, err, "SDK client for %s", url)
@@ -294,30 +280,27 @@ func connectSchedulerNodes(t *testing.T, urls []string) []schedulerNode {
 				t.Logf("closing SDK client for %s: %v", url, err)
 			}
 		})
-		nodes = append(nodes, schedulerNode{url: url, nodeID: status.NodeID, client: client})
+		nodes = append(nodes, schedulerNode{
+			url:     url,
+			nodeID:  uint64(index + 1),
+			client:  client,
+			members: helpers.OperatorClientAt(t, endpoints[index], url),
+		})
 	}
 	return nodes
 }
 
-// clusterStatus reads GET /api/v1/cluster/status from one node.
-func clusterStatus(ctx context.Context, url string) (*clusterStatusView, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/api/v1/cluster/status", nil)
+// platformLeader reads the platform shard's leader (0 for none) from one
+// node through go-qrdb's membership service.
+func platformLeader(ctx context.Context, node schedulerNode) (uint64, error) {
+	view, err := helpers.ShardView(ctx, node.members, shards.PlatformShardID)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	resp, err := newInsecureHTTPClient(schedulerRequestTimeout).Do(req)
-	if err != nil {
-		return nil, err
+	if view.LeaderID == "" {
+		return 0, nil
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, &clusterStatusHTTPError{url: url, statusCode: resp.StatusCode}
-	}
-	var status clusterStatusView
-	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
-		return nil, err
-	}
-	return &status, nil
+	return strconv.ParseUint(view.LeaderID, 10, 64)
 }
 
 // waitForPlatformLeader waits until every node names the same platform-shard
@@ -329,15 +312,9 @@ func waitForPlatformLeader(t *testing.T, nodes []schedulerNode, formerLeader uin
 	pollUntil(t, 90*time.Second, "agreed platform-shard leader", func(ctx context.Context) (bool, error) {
 		var agreed uint64
 		for _, node := range nodes {
-			status, err := clusterStatus(ctx, node.url)
+			id, err := platformLeader(ctx, node)
 			if err != nil {
 				return false, err
-			}
-			var id uint64
-			for _, shard := range status.Shards {
-				if shard.ShardID == shards.PlatformShardID {
-					id = shard.LeaderID
-				}
 			}
 			if id == 0 || id == formerLeader || (agreed != 0 && id != agreed) {
 				return false, nil

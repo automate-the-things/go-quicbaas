@@ -94,41 +94,6 @@ func (s *Server) GetMigrationProgress(ctx context.Context, req *pb.GetMigrationP
 	}, nil
 }
 
-// GetRebalanceProgress returns the current rebalance progress.
-func (s *Server) GetRebalanceProgress(ctx context.Context, req *pb.GetRebalanceProgressRequest) (*pb.GetRebalanceProgressResponse, error) {
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is nil")
-	}
-
-	if req.OperationId == "" {
-		return nil, status.Error(codes.InvalidArgument, "operation_id is required")
-	}
-
-	// Query service layer for rebalance progress
-	serviceReq := &service.GetRebalanceProgressRequest{
-		OperationID: req.OperationId,
-	}
-
-	serviceResp, err := s.service.GetRebalanceProgress(ctx, serviceReq)
-	if err != nil {
-		return nil, toProtoError(err)
-	}
-
-	var narrow responseNarrower
-	out := &pb.GetRebalanceProgressResponse{
-		OperationId:     serviceResp.OperationID,
-		ShardsMoved:     narrow.int32("shards_moved", serviceResp.ShardsMoved),
-		TotalShards:     narrow.int32("total_shards", serviceResp.TotalShards),
-		PercentComplete: serviceResp.Progress,
-		ElapsedTime:     int64(serviceResp.ElapsedSeconds),
-		Status:          serviceResp.Status,
-	}
-	if err := narrow.err(); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // ReplaceNode replaces a failed node in the cluster.
 func (s *Server) ReplaceNode(ctx context.Context, req *pb.ReplaceNodeRequest) (*pb.ReplaceNodeResponse, error) {
 	if req == nil {

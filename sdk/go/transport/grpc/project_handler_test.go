@@ -207,7 +207,6 @@ func TestIsProjectServiceGRPC(t *testing.T) {
 		"kv":           isKVService,
 		"query":        isQueryService,
 		"health":       isHealthService,
-		"cluster":      isClusterService,
 		"vector":       isVectorService,
 		"rag":          isRAGService,
 		"embedding":    isEmbeddingService,

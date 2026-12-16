@@ -14,283 +14,232 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/qrdbcluster"
 )
+
+// fakeQRDBClusterSDKClient is an SDK client whose ClusterMgmt().QRDBCluster()
+// returns the fake go-qrdb cluster clients. Any other method panics.
+type fakeQRDBClusterSDKClient struct {
+	quicbaas.Client
+	mgmt *fakeQRDBClusterMgmt
+}
+
+func (c *fakeQRDBClusterSDKClient) ClusterMgmt() quicbaas.ClusterManagementService { return c.mgmt }
+func (c *fakeQRDBClusterSDKClient) Close() error                                   { return nil }
+
+type fakeQRDBClusterMgmt struct {
+	quicbaas.ClusterManagementService
+	clients *qrdbcluster.Clients
+	err     error
+}
+
+func (m *fakeQRDBClusterMgmt) QRDBCluster() (*qrdbcluster.Clients, error) { return m.clients, m.err }
+
+// fakeQRDBMembership answers Members and Leader with fixed values.
+type fakeQRDBMembership struct {
+	qrdbcluster.Membership
+	members    []qrdbcluster.Member
+	leaderID   uint64
+	hasLeader  bool
+	membersErr error
+	leaderErr  error
+	shards     []uint64
+}
+
+func (m *fakeQRDBMembership) Members(_ context.Context, shardID uint64) ([]qrdbcluster.Member, error) {
+	m.shards = append(m.shards, shardID)
+	return m.members, m.membersErr
+}
+
+func (m *fakeQRDBMembership) Leader(_ context.Context, shardID uint64) (uint64, bool, error) {
+	return m.leaderID, m.hasLeader, m.leaderErr
+}
+
+// useFakeQRDBCluster installs an SDK client serving clients for the
+// duration of the test.
+func useFakeQRDBCluster(t *testing.T, clients *qrdbcluster.Clients, err error) {
+	t.Helper()
+	origTimeout := globalTimeout
+	globalTimeout = 5 * time.Second
+	resetSDKClient()
+	var client quicbaas.Client = &fakeQRDBClusterSDKClient{mgmt: &fakeQRDBClusterMgmt{clients: clients, err: err}}
+	sdkClientHolder.Store(&client)
+	t.Cleanup(func() {
+		resetSDKClient()
+		globalTimeout = origTimeout
+	})
+}
+
+func threeReplicaMembership() *fakeQRDBMembership {
+	return &fakeQRDBMembership{
+		members: []qrdbcluster.Member{
+			{ReplicaID: 1, Address: "node-1:7000"},
+			{ReplicaID: 2, Address: "node-2:7000"},
+			{ReplicaID: 3, Address: "node-3:7000"},
+		},
+		leaderID:  2,
+		hasLeader: true,
+	}
+}
+
+func runClusterStatus(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	cmd := newClusterStatusCommand()
+	cmd.SetArgs(args)
+	return captureRoleStdout(t, cmd.Execute)
+}
 
 // TestNewClusterCommands tests the cluster commands creation.
 func TestNewClusterCommands(t *testing.T) {
-	// Initialize test logger
-	testLog := createTestLoggerForCluster(t)
-	log = testLog
+	log = createTestLoggerForCluster(t)
 
-	t.Run("ClusterCommandsExist", func(t *testing.T) {
-		cmd := newClusterCommands()
-		assert.NotNil(t, cmd)
-		assert.Equal(t, "cluster", cmd.Use)
-		assert.NotEmpty(t, cmd.Short)
-		assert.NotEmpty(t, cmd.Long)
+	cmd := newClusterCommands()
+	require.NotNil(t, cmd)
+	assert.Equal(t, "cluster", cmd.Use)
+	assert.Contains(t, cmd.Long, "go-qrdb")
 
-		// Check subcommands
-		commands := cmd.Commands()
-		assert.GreaterOrEqual(t, len(commands), 1)
-
-		var foundStatus bool
-		for _, c := range commands {
-			if c.Use == "status" {
-				foundStatus = true
-			}
+	var foundStatus bool
+	for _, c := range cmd.Commands() {
+		if c.Use == "status" {
+			foundStatus = true
 		}
-
-		assert.True(t, foundStatus, "cluster status command should exist")
-	})
+	}
+	assert.True(t, foundStatus, "cluster status command should exist")
 }
 
-// TestNewClusterStatusCommand tests the cluster status command creation.
-func TestNewClusterStatusCommand(t *testing.T) {
-	testLog := createTestLoggerForCluster(t)
-	log = testLog
+// TestClusterStatusFlags checks the status command's flags and help text.
+func TestClusterStatusFlags(t *testing.T) {
+	cmd := newClusterStatusCommand()
+	require.NotNil(t, cmd)
+	assert.Equal(t, "status", cmd.Use)
 
-	t.Run("StatusCommandCreated", func(t *testing.T) {
-		cmd := newClusterStatusCommand()
-		assert.NotNil(t, cmd)
-		assert.Equal(t, "status", cmd.Use)
-		assert.NotEmpty(t, cmd.Short)
-		assert.NotEmpty(t, cmd.Long)
+	output := cmd.Flags().Lookup("output")
+	require.NotNil(t, output)
+	assert.Equal(t, "table", output.DefValue)
 
-		// Check local flags (output is the only local flag; address and timeout are global)
-		assert.NotNil(t, cmd.Flags().Lookup("output"))
-		// Note: --address and --timeout are global flags defined in main.go
-		// They are not local to this command, so we don't check for them here
-	})
+	shard := cmd.Flags().Lookup("shard")
+	require.NotNil(t, shard)
+	assert.Equal(t, "1", shard.DefValue)
 
-	t.Run("InvalidOutputFormat", func(t *testing.T) {
-		// Set global address for test
-		address = "localhost:50051"
-		globalTimeout = 10 * time.Second
-
-		cmd := newClusterStatusCommand()
-		cmd.SetArgs([]string{"--output", "invalid"})
-
-		// This will fail trying to connect, but that's expected in unit tests
-		err := cmd.Execute()
-		// We expect an error because we can't connect to a real server
-		// or because of invalid format
-		assert.Error(t, err)
-	})
+	assert.Contains(t, cmd.Long, "Members")
+	assert.Contains(t, cmd.Long, "Leader")
+	assert.NotContains(t, cmd.Long, "heartbeat")
+	assert.NotContains(t, cmd.Long, "Health")
 }
 
-// TestPrintClusterStatusJSON tests JSON output formatting.
-func TestPrintClusterStatusJSON(t *testing.T) {
-	testLog := createTestLoggerForCluster(t)
-	log = testLog
+// TestClusterStatusTable prints the shard's replicas with the leader marked.
+func TestClusterStatusTable(t *testing.T) {
+	log = createTestLoggerForCluster(t)
+	m := threeReplicaMembership()
+	useFakeQRDBCluster(t, &qrdbcluster.Clients{Membership: m}, nil)
 
-	t.Run("ValidCLIResponse", func(t *testing.T) {
-		status := &cli.ClusterStatusResponse{
-			Healthy:    true,
-			LeaderID:   1,
-			NodeCount:  3,
-			ReadyNodes: 3,
-			Nodes: []cli.NodeInfo{
-				{
-					NodeID:    1,
-					Address:   "localhost:50051",
-					IsLeader:  true,
-					IsHealthy: true,
-					LastSeen:  time.Now(),
-				},
-			},
-			RaftGroupInfo: []cli.RaftGroupInfo{
-				{
-					GroupID:     1,
-					LeaderID:    1,
-					MemberCount: 3,
-				},
-			},
-		}
-
-		err := printClusterStatusJSON(status)
-		assert.NoError(t, err)
-	})
-
-	t.Run("EmptyStatus", func(t *testing.T) {
-		status := &cli.ClusterStatusResponse{}
-		err := printClusterStatusJSON(status)
-		assert.NoError(t, err)
-	})
-
-	t.Run("GenericInterface", func(t *testing.T) {
-		// Test with a generic map
-		status := map[string]interface{}{
-			"healthy":     true,
-			"leader_id":   1,
-			"node_count":  3,
-			"ready_nodes": 3,
-		}
-
-		err := printClusterStatusJSON(status)
-		assert.NoError(t, err)
-	})
-
-	t.Run("InvalidJSON", func(t *testing.T) {
-		// Channel types cannot be marshaled to JSON
-		status := make(chan int)
-		err := printClusterStatusJSON(status)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "failed to marshal result")
-	})
+	out, err := runClusterStatus(t)
+	require.NoError(t, err)
+	assert.Equal(t, []uint64{1}, m.shards, "the system shard is the default")
+	assert.Contains(t, out, "REPLICA")
+	assert.Contains(t, out, "ADDRESS")
+	assert.Contains(t, out, "ROLE")
+	assert.Regexp(t, `2\s+node-2:7000\s+leader`, out)
+	assert.Regexp(t, `1\s+node-1:7000\s+follower`, out)
+	assert.Regexp(t, `Leader:\s+2`, out)
 }
 
-// TestPrintClusterStatusTableCLI tests table output formatting.
-func TestPrintClusterStatusTableCLI(t *testing.T) {
-	testLog := createTestLoggerForCluster(t)
-	log = testLog
+// TestClusterStatusJSON prints the shard view as JSON for the --shard given.
+func TestClusterStatusJSON(t *testing.T) {
+	log = createTestLoggerForCluster(t)
+	m := threeReplicaMembership()
+	useFakeQRDBCluster(t, &qrdbcluster.Clients{Membership: m}, nil)
 
-	t.Run("HealthyCluster", func(t *testing.T) {
-		now := time.Now()
-		status := &cli.ClusterStatusResponse{
-			Healthy:    true,
-			LeaderID:   1,
-			NodeCount:  3,
-			ReadyNodes: 3,
-			Nodes: []cli.NodeInfo{
-				{
-					NodeID:    1,
-					Address:   "localhost:50051",
-					IsLeader:  true,
-					IsHealthy: true,
-					LastSeen:  now,
-				},
-				{
-					NodeID:    2,
-					Address:   "localhost:50052",
-					IsLeader:  false,
-					IsHealthy: true,
-					LastSeen:  now,
-				},
-			},
-			RaftGroupInfo: []cli.RaftGroupInfo{
-				{
-					GroupID:     1,
-					LeaderID:    1,
-					MemberCount: 3,
-				},
-			},
-		}
+	out, err := runClusterStatus(t, "--output", "json", "--shard", "7")
+	require.NoError(t, err)
+	assert.Equal(t, []uint64{7}, m.shards)
 
-		err := printClusterStatusTableCLI(status)
-		assert.NoError(t, err)
-	})
+	var view struct {
+		ShardID   uint64 `json:"shard_id"`
+		LeaderID  uint64 `json:"leader_id"`
+		HasLeader bool   `json:"has_leader"`
+		Members   []struct {
+			ReplicaID uint64 `json:"replica_id"`
+			Address   string `json:"address"`
+			Leader    bool   `json:"leader"`
+		} `json:"members"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &view))
+	assert.Equal(t, uint64(7), view.ShardID)
+	assert.Equal(t, uint64(2), view.LeaderID)
+	assert.True(t, view.HasLeader)
+	require.Len(t, view.Members, 3)
+	assert.Equal(t, "node-3:7000", view.Members[2].Address)
+	assert.False(t, view.Members[0].Leader)
+	assert.True(t, view.Members[1].Leader)
+}
 
-	t.Run("UnhealthyCluster", func(t *testing.T) {
-		now := time.Now()
-		status := &cli.ClusterStatusResponse{
-			Healthy:    false,
-			LeaderID:   0,
-			NodeCount:  3,
-			ReadyNodes: 1,
-			Nodes: []cli.NodeInfo{
-				{
-					NodeID:    1,
-					Address:   "localhost:50051",
-					IsLeader:  false,
-					IsHealthy: false,
-					LastSeen:  now.Add(-5 * time.Minute),
-				},
-			},
-		}
+// TestClusterStatusNoLeader marks no replica as leader.
+func TestClusterStatusNoLeader(t *testing.T) {
+	log = createTestLoggerForCluster(t)
+	m := threeReplicaMembership()
+	m.leaderID, m.hasLeader = 2, false
+	useFakeQRDBCluster(t, &qrdbcluster.Clients{Membership: m}, nil)
 
-		err := printClusterStatusTableCLI(status)
-		assert.NoError(t, err)
-	})
+	out, err := runClusterStatus(t)
+	require.NoError(t, err)
+	assert.Regexp(t, `Leader:\s+none`, out)
+	assert.NotContains(t, out, "leader\n")
+}
 
-	t.Run("EmptyNodes", func(t *testing.T) {
-		status := &cli.ClusterStatusResponse{
-			Healthy:    true,
-			LeaderID:   1,
-			NodeCount:  0,
-			ReadyNodes: 0,
-			Nodes:      []cli.NodeInfo{},
-		}
+// TestClusterStatusMembersError returns the Members error.
+func TestClusterStatusMembersError(t *testing.T) {
+	log = createTestLoggerForCluster(t)
+	m := threeReplicaMembership()
+	m.membersErr = errors.New("shard 1 not found")
+	useFakeQRDBCluster(t, &qrdbcluster.Clients{Membership: m}, nil)
 
-		err := printClusterStatusTableCLI(status)
-		assert.NoError(t, err)
-	})
+	_, err := runClusterStatus(t)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "shard 1 not found")
+}
 
-	t.Run("EmptyRaftGroups", func(t *testing.T) {
-		status := &cli.ClusterStatusResponse{
-			Healthy:       true,
-			LeaderID:      1,
-			NodeCount:     1,
-			ReadyNodes:    1,
-			RaftGroupInfo: []cli.RaftGroupInfo{},
-		}
+// TestClusterStatusLeaderError returns the Leader error.
+func TestClusterStatusLeaderError(t *testing.T) {
+	log = createTestLoggerForCluster(t)
+	m := threeReplicaMembership()
+	m.leaderErr = errors.New("leader lookup failed")
+	useFakeQRDBCluster(t, &qrdbcluster.Clients{Membership: m}, nil)
 
-		err := printClusterStatusTableCLI(status)
-		assert.NoError(t, err)
-	})
+	_, err := runClusterStatus(t)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "leader lookup failed")
+}
 
-	t.Run("ZeroTimestampLastSeen", func(t *testing.T) {
-		status := &cli.ClusterStatusResponse{
-			Healthy:    true,
-			LeaderID:   1,
-			NodeCount:  1,
-			ReadyNodes: 1,
-			Nodes: []cli.NodeInfo{
-				{
-					NodeID:    1,
-					Address:   "localhost:50051",
-					IsLeader:  true,
-					IsHealthy: true,
-					LastSeen:  time.Time{}, // Zero value
-				},
-			},
-		}
+// TestClusterStatusClientsError returns the QRDBCluster error.
+func TestClusterStatusClientsError(t *testing.T) {
+	log = createTestLoggerForCluster(t)
+	useFakeQRDBCluster(t, nil, errors.New("cluster clients unavailable"))
 
-		err := printClusterStatusTableCLI(status)
-		assert.NoError(t, err)
-	})
+	_, err := runClusterStatus(t)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cluster clients unavailable")
+}
 
-	t.Run("FallbackToJSON", func(t *testing.T) {
-		// Pass a non-CLI response type to trigger fallback
-		status := map[string]interface{}{
-			"healthy":    true,
-			"leader_id":  1,
-			"node_count": 3,
-		}
+// TestClusterStatusInvalidOutput refuses an unknown output format before
+// it dials.
+func TestClusterStatusInvalidOutput(t *testing.T) {
+	log = createTestLoggerForCluster(t)
+	useFakeQRDBCluster(t, &qrdbcluster.Clients{Membership: threeReplicaMembership()}, nil)
 
-		err := printClusterStatusTableCLI(status)
-		assert.NoError(t, err)
-	})
-
-	t.Run("MultipleRaftGroups", func(t *testing.T) {
-		status := &cli.ClusterStatusResponse{
-			Healthy:    true,
-			LeaderID:   1,
-			NodeCount:  6,
-			ReadyNodes: 6,
-			RaftGroupInfo: []cli.RaftGroupInfo{
-				{
-					GroupID:     1,
-					LeaderID:    1,
-					MemberCount: 3,
-				},
-				2: {
-					GroupID:     2,
-					LeaderID:    4,
-					MemberCount: 3,
-				},
-			},
-		}
-
-		err := printClusterStatusTableCLI(status)
-		assert.NoError(t, err)
-	})
+	_, err := runClusterStatus(t, "--output", "xml")
+	require.Error(t, err)
 }
 
 // createTestLoggerForCluster creates a logger for cluster tests.

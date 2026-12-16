@@ -126,16 +126,6 @@ var unaryHandlers = map[string]handlerFunc{
 	// Query operations (Query and ScanIndex are streams)
 	"quicbaas.Query/Execute": handleQueryExecute,
 
-	// Cluster operations
-	"quicbaas.Cluster/Status":             handleClusterStatus,
-	"quicbaas.Cluster/GetLeader":          handleGetLeader,
-	"quicbaas.Cluster/Nodes":              handleClusterNodes,
-	"quicbaas.Cluster/AddNode":            handleAddNode,
-	"quicbaas.Cluster/RemoveNode":         handleRemoveNode,
-	"quicbaas.Cluster/CreateShard":        handleCreateShard,
-	"quicbaas.Cluster/Rebalance":          handleRebalanceCluster,
-	"quicbaas.Cluster/GetRebalanceStatus": handleGetRebalanceProgress,
-
 	// Backup operations
 	"quicbaas.Backup/Create":  handleCreateBackup,
 	"quicbaas.Backup/List":    handleListBackups,

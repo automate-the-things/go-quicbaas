@@ -26,7 +26,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
-	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
@@ -229,81 +228,6 @@ func TestGetMigrationProgress(t *testing.T) {
 		}
 
 		resp, err := srv.GetMigrationProgress(context.Background(), req)
-		assert.Error(t, err)
-		assert.Nil(t, resp)
-		mockSvc.AssertExpectations(t)
-	})
-}
-
-// TestGetRebalanceProgress tests the GetRebalanceProgress operation.
-func TestGetRebalanceProgress(t *testing.T) {
-	t.Run("Success", func(t *testing.T) {
-		srv, mockSvc := createTestServerForOperations(t)
-
-		mockSvc.On("GetRebalanceProgress", mock.Anything, mock.MatchedBy(func(req *service.GetRebalanceProgressRequest) bool {
-			return req.OperationID == "rebalance-123"
-		})).Return(&service.GetRebalanceProgressResponse{
-			OperationID:    "rebalance-123",
-			Status:         "in_progress",
-			Progress:       50.0,
-			ShardsMoved:    1,
-			TotalShards:    3,
-			ElapsedSeconds: 10.5,
-		}, nil).Once()
-
-		req := &pb.GetRebalanceProgressRequest{
-			OperationId: "rebalance-123",
-		}
-
-		resp, err := srv.GetRebalanceProgress(context.Background(), req)
-		assert.NoError(t, err)
-		assert.NotNil(t, resp)
-		assert.Equal(t, "rebalance-123", resp.OperationId)
-		assert.Equal(t, int32(3), resp.TotalShards)
-		assert.Equal(t, int32(1), resp.ShardsMoved)
-		assert.Equal(t, 50.0, resp.PercentComplete)
-		assert.Equal(t, "in_progress", resp.Status)
-		mockSvc.AssertExpectations(t)
-	})
-
-	t.Run("NilRequest", func(t *testing.T) {
-		srv, _ := createTestServerForOperations(t)
-
-		resp, err := srv.GetRebalanceProgress(context.Background(), nil)
-		assert.Error(t, err)
-		assert.Nil(t, resp)
-		st, ok := status.FromError(err)
-		assert.True(t, ok)
-		assert.Equal(t, codes.InvalidArgument, st.Code())
-	})
-
-	t.Run("EmptyOperationId", func(t *testing.T) {
-		srv, _ := createTestServerForOperations(t)
-
-		req := &pb.GetRebalanceProgressRequest{
-			OperationId: "",
-		}
-
-		resp, err := srv.GetRebalanceProgress(context.Background(), req)
-		assert.Error(t, err)
-		assert.Nil(t, resp)
-		st, ok := status.FromError(err)
-		assert.True(t, ok)
-		assert.Equal(t, codes.InvalidArgument, st.Code())
-	})
-
-	t.Run("ServiceError", func(t *testing.T) {
-		srv, mockSvc := createTestServerForOperations(t)
-
-		mockSvc.On("GetRebalanceProgress", mock.Anything, mock.Anything).Return(
-			nil, &qberrors.QBError{Code: qberrors.ErrNotFound, Op: "test", Err: &qberrors.MessageError{Message: "operation not found"}},
-		).Once()
-
-		req := &pb.GetRebalanceProgressRequest{
-			OperationId: "nonexistent-123",
-		}
-
-		resp, err := srv.GetRebalanceProgress(context.Background(), req)
 		assert.Error(t, err)
 		assert.Nil(t, resp)
 		mockSvc.AssertExpectations(t)
@@ -1120,20 +1044,6 @@ func TestTransaction_WithFailureBranch(t *testing.T) {
 // GetLeader Additional Tests
 // =============================================================================
 
-func TestGetLeader_ServiceError(t *testing.T) {
-	srv, mockSvc := createTestServerWithMockService(t)
-
-	mockSvc.On("GetLeader", mock.Anything, mock.Anything).
-		Return(nil, assert.AnError).Once()
-
-	_, err := srv.GetLeader(context.Background(), &pb.GetLeaderRequest{
-		ShardId: 1,
-	})
-
-	require.Error(t, err)
-	mockSvc.AssertExpectations(t)
-}
-
 // =============================================================================
 // ListEntityTypes Tests
 // =============================================================================
@@ -1436,40 +1346,6 @@ func TestHealth_Cases(t *testing.T) {
 // =============================================================================
 // ClusterStatus Additional Tests
 // =============================================================================
-
-func TestClusterStatus_Success(t *testing.T) {
-	srv, mockSvc := createTestServerWithMockService(t)
-
-	mockSvc.On("ClusterStatus", mock.Anything, mock.Anything).
-		Return(&service.ClusterStatusResponse{
-			ClusterID: "test-cluster",
-			Nodes: []*service.NodeInfo{
-				{NodeID: 1, Address: "10.0.0.1:5000", IsLeader: true},
-				{NodeID: 2, Address: "10.0.0.2:5000", IsLeader: false},
-				{NodeID: 3, Address: "10.0.0.3:5000", IsLeader: false},
-			},
-			Timestamp: time.Now().UnixNano(),
-		}, nil).Once()
-
-	resp, err := srv.ClusterStatus(context.Background(), &pb.ClusterStatusRequest{})
-
-	require.NoError(t, err)
-	assert.Equal(t, "test-cluster", resp.ClusterId)
-	assert.Len(t, resp.Nodes, 3)
-	mockSvc.AssertExpectations(t)
-}
-
-func TestClusterStatus_ServiceError(t *testing.T) {
-	srv, mockSvc := createTestServerWithMockService(t)
-
-	mockSvc.On("ClusterStatus", mock.Anything, mock.Anything).
-		Return(nil, assert.AnError).Once()
-
-	_, err := srv.ClusterStatus(context.Background(), &pb.ClusterStatusRequest{})
-
-	require.Error(t, err)
-	mockSvc.AssertExpectations(t)
-}
 
 // =============================================================================
 // Put Additional Tests
