@@ -115,7 +115,6 @@ func TestAgentCatalogStore_RefusesBadAgentWrites(t *testing.T) {
 	}
 }
 
-
 // TestAgentCatalogStore_OwnershipIsNotTheCallers proves #3592's first finding:
 // an ordinary catalog create refuses a caller-supplied project_id, and an
 // update or modification keeps the stored owner, so no catalog write assigns,
