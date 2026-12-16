@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -206,12 +207,22 @@ func TestSF_TR_01_EpicPRRefusals(t *testing.T) {
 // title and body, with the forge's own method and field names, and reports a
 // write the forge did not apply.
 func TestSF_TR_05_EditPullRequestAdapters(t *testing.T) {
+	// seen is what the handler received; the handler writes it on the
+	// server's goroutine, so it is guarded and read through snapshot.
 	type seen struct {
+		mu           sync.Mutex
 		method, path string
 		body         map[string]any
 	}
+	snapshot := func(got *seen) (method, path string, body map[string]any) {
+		got.mu.Lock()
+		defer got.mu.Unlock()
+		return got.method, got.path, got.body
+	}
 	newServer := func(t *testing.T, gitlab, stale bool, got *seen) *httptest.Server {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got.mu.Lock()
+			defer got.mu.Unlock()
 			got.method, got.path = r.Method, r.URL.Path
 			got.body = map[string]any{}
 			_ = json.NewDecoder(r.Body).Decode(&got.body)
@@ -273,11 +284,12 @@ func TestSF_TR_05_EditPullRequestAdapters(t *testing.T) {
 			if pr.Title != "Epic #1: x" || pr.Body != "new body" {
 				t.Errorf("returned %q / %q", pr.Title, pr.Body)
 			}
-			if got.method != tc.method || !strings.HasSuffix(got.path, tc.pathSuffix) {
-				t.Errorf("request %s %s, want %s ...%s", got.method, got.path, tc.method, tc.pathSuffix)
+			method, path, body := snapshot(&got)
+			if method != tc.method || !strings.HasSuffix(path, tc.pathSuffix) {
+				t.Errorf("request %s %s, want %s ...%s", method, path, tc.method, tc.pathSuffix)
 			}
-			if len(got.body) != 2 || got.body["title"] != "Epic #1: x" || got.body[tc.bodyField] != "new body" {
-				t.Errorf("request body %v, want only title and %s", got.body, tc.bodyField)
+			if len(body) != 2 || body["title"] != "Epic #1: x" || body[tc.bodyField] != "new body" {
+				t.Errorf("request body %v, want only title and %s", body, tc.bodyField)
 			}
 
 			if _, err := ed.EditPullRequest(ctx, epicRepo, 0, "t", "b"); !errors.Is(err, ErrInvalidInput) {
@@ -301,14 +313,35 @@ func TestSF_TR_05_EditPullRequestAdapters(t *testing.T) {
 // request is draft while its title starts with one of the forge's prefixes,
 // matched without regard to case, so an edit that drops the prefix marks it
 // ready.
+//
+// The handler runs on the server's goroutines, so its state is guarded by mu
+// and a test reads it through state.
 type prefixDraftServer struct {
 	kind   ForgeType
 	branch string
-	title  string
-	body   string
-	edits  int
+
+	mu    sync.Mutex
+	title string
+	body  string
+	edits int
 }
 
+// prefixDraftState is a locked snapshot of a prefixDraftServer.
+type prefixDraftState struct {
+	title, body string
+	edits       int
+	draft       bool
+}
+
+// state returns a snapshot of the server's pull request, taken under mu.
+func (s *prefixDraftServer) state() prefixDraftState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return prefixDraftState{title: s.title, body: s.body, edits: s.edits, draft: s.draft()}
+}
+
+// draft reports whether the title marks the pull request draft; the caller
+// holds mu.
 func (s *prefixDraftServer) draft() bool {
 	prefixes := []string{"WIP:", "[WIP]"}
 	if s.kind == ForgeGitLab {
@@ -338,6 +371,8 @@ func (s *prefixDraftServer) pull() map[string]any {
 }
 
 func (s *prefixDraftServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	switch r.Method {
 	case http.MethodGet:
@@ -402,21 +437,23 @@ func TestSF_TR_05_EpicPRRefreshKeepsDraftOnPrefixForges(t *testing.T) {
 			if err != nil {
 				t.Fatalf("first EpicPR: %v", err)
 			}
-			if !first.Updated || !first.PullRequest.Draft || !srv.draft() {
+			got := srv.state()
+			if !first.Updated || !first.PullRequest.Draft || !got.draft {
 				t.Fatalf("first call: updated=%v draft=%v, forge draft=%v; want an update that stays draft",
-					first.Updated, first.PullRequest.Draft, srv.draft())
+					first.Updated, first.PullRequest.Draft, got.draft)
 			}
-			if srv.title != tc.want || srv.body != spec.Body {
-				t.Errorf("forge holds %q, want %q and the rendered body", srv.title, tc.want)
+			if got.title != tc.want || got.body != spec.Body {
+				t.Errorf("forge holds %q, want %q and the rendered body", got.title, tc.want)
 			}
 
 			second, err := EpicPR(ctx, forge, epicRepo, in)
 			if err != nil {
 				t.Fatalf("second EpicPR: %v", err)
 			}
-			if second.Created || second.Updated || srv.edits != 1 || !srv.draft() {
+			got = srv.state()
+			if second.Created || second.Updated || got.edits != 1 || !got.draft {
 				t.Errorf("second call: %+v, edits=%d, forge draft=%v; want no write and the PR still draft",
-					second, srv.edits, srv.draft())
+					second, got.edits, got.draft)
 			}
 		})
 	}
