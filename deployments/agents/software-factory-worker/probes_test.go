@@ -185,7 +185,7 @@ func runGitCredentialsInURLProbeIgnoring(t *testing.T, systemConfig, ignoredKey 
 			t.Fatalf("mkdir %s: %v", bin, err)
 		}
 		wrapper := "#!/bin/sh\nfor a do\n  shift\n  case \"$a\" in " + ignoredKey + "=*) a=" + ignoredKey + "= ;; esac\n  set -- \"$@\" \"$a\"\ndone\nexec '" + realGit + "' \"$@\"\n"
-		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o700); err != nil { //nolint:gosec // G306: the wrapper must be executable
+		if err := os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o700); err != nil {
 			t.Fatalf("write the git wrapper: %v", err)
 		}
 		path = bin + string(os.PathListSeparator) + path
