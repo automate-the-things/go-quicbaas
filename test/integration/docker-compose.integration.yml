@@ -200,7 +200,7 @@ services:
       - QUICBAAS_LOG_FORMAT=text
       - CGO_ENABLED=0
       # SPEC row kubernetes-build-tag: the suite checks the default build
-      # tags, which make hands over (DEVCONTAINER_COMPOSE).
+      # tags, which the Makefile exports to every compose run.
       - QUICBAAS_BUILD_TAGS=${QUICBAAS_BUILD_TAGS:-}
 
       # Cluster configuration

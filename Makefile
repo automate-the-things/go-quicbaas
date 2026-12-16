@@ -398,6 +398,11 @@ FIPS_BUILD_TAGS := $(strip $(BUILD_TAGS))
 FIPS_BUILD_TAGS_ARG := -tags '$(strip $(FIPS_BUILD_TAGS))'
 # Integration tests need Raft (cluster mode), vector, and cloud object storage backends
 INTEGRATION_BUILD_TAGS := $(strip $(BUILD_TAGS)) raft vector qrdb_vector rag awss3 gcpstorage azureblob minio
+# The integration stack's test runner reads the default build tags from
+# QUICBAAS_BUILD_TAGS (test/integration/kubernetes_build_tag). Exporting it
+# hands it to every recipe, so each compose run, the generic integration-test
+# shard run included, passes it to the container.
+export QUICBAAS_BUILD_TAGS = $(strip $(BUILD_TAGS))
 
 # Docker - detect V2 vs V1
 DOCKER := docker
