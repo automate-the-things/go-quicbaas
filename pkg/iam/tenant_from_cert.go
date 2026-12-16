@@ -71,7 +71,7 @@ func TenantFromPeerCert(ctx context.Context, cert *x509.Certificate, trustDomain
 		id, err := qrdbsdk.TenantFromCert(cert, trustDomain)
 		switch {
 		case err == nil:
-			return id.TenantID, nil
+			return id, nil
 		case errors.Is(err, qrdbsdk.ErrSpiffeNoTenantID):
 			// No SPIFFE SAN on this cert: fall through to HRD (covers external
 			// PIV/CAC and browser/WebAuthn flows).

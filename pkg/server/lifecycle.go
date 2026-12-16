@@ -41,6 +41,7 @@ import (
 
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -425,9 +426,12 @@ func (s *Server) initializeCA() error {
 	}
 
 	// Create certificate store
-	certAdapter := xkmssdk.NewStorageCertAdapter(certFileStorage)
+	certDAOs, err := xkmssdk.NewBackendDAOFactory(certFileStorage)
+	if err != nil {
+		return api.NewOperationFailedError("create cert store", err)
+	}
 	cs, err := xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{
-		CertStorage: certAdapter,
+		DAOs: certDAOs,
 	})
 	if err != nil {
 		return api.NewOperationFailedError("create cert store", err)
@@ -523,7 +527,7 @@ func (s *Server) initializeCA() error {
 
 	// Create CA - derive KeyAttributes and CAConfig from the identity
 	issuingIdentity := caConfig.IssuingIdentity()
-	keyAttrs, err := issuingIdentity.ToKeyAttributes()
+	keyAttrs, err := issuingIdentity.ToKeyAttributes(context.Background())
 	if err != nil {
 		return api.NewOperationFailedError("derive CA key attributes", err)
 	}
@@ -2451,9 +2455,9 @@ func (s *Server) grpcServerInterceptors() ([]ggrpc.UnaryServerInterceptor, []ggr
 	sealedProbe := s.SealedWindowProbe()
 	sealedAllow := qbsealedwindow.GRPCFullMethodAllowlist()
 	unaryInterceptors = append(unaryInterceptors,
-		qrdbsdk.SealedWindowUnaryInterceptor(sealedProbe, sealedAllow))
+		qrdbsdkserver.SealedWindowUnaryInterceptor(sealedProbe, sealedAllow))
 	streamInterceptors = append(streamInterceptors,
-		qrdbsdk.SealedWindowStreamInterceptor(sealedProbe, sealedAllow))
+		qrdbsdkserver.SealedWindowStreamInterceptor(sealedProbe, sealedAllow))
 
 	// Gate the canonical qrdb.v1 BarrierSeal on the SO PIN, as the
 	// BarrierService facade gates REST, MCP and quicbaas.v1 seal (#946).

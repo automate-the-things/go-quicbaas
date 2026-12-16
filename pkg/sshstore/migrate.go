@@ -29,7 +29,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	sshscope "github.com/jeremyhahn/go-xkms/pkg/ssh/scope"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -100,34 +102,35 @@ func LegacyPresent(legacyDir string) (bool, error) {
 }
 
 // MigrateLegacy moves every record of the legacy file store at legacyDir into
-// sealed, then destroys the legacy files.
+// the DAO-backed SSH stores daos serves, then destroys the legacy files.
 //
-// Each record is copied byte for byte and read back. Each key must then prove
-// that its sealed copy holds the same key pair: the public key and fingerprint
-// must match, and a signature over a random challenge made by the sealed
-// signer must verify against the legacy public key. The legacy tree is
-// destroyed only after every record passes. Each file is overwritten with
-// random bytes and synced before it is unlinked.
+// The records are imported by go-xkms's own legacy migration
+// (xkmsssh.MigrateLegacyStores). Before anything moves, the legacy records are
+// decoded in a scratch store so every key record is known to parse; a record
+// that does not is an *UnparsedKeysError and nothing is moved. After the
+// import, each key must prove that its sealed copy holds the same key pair:
+// the public key and fingerprint must match, and a signature over a random
+// challenge made by the sealed signer must verify against the legacy public
+// key. The legacy tree is destroyed only after every key passes. Each file is
+// overwritten with random bytes and synced before it is unlinked.
 //
-// Any failure leaves the legacy store in place and returns a typed error. The
-// run is idempotent: a record already present in sealed with identical bytes
-// is accepted, so a boot that failed part-way can simply retry. A record
-// present with different bytes is a *RecordConflictError, and nothing is
-// overwritten.
+// Any failure leaves the legacy tree in place and returns a typed error. The
+// run is idempotent: the import deletes each legacy record only once it has
+// been imported, so a boot that failed part-way can simply retry.
 //
 // provider is the backend provider the sealed store serves with. It is needed
 // only to verify backend-backed keys, and may be nil when there are none.
-// sealed stays owned by the caller and is not closed.
+// daos stays owned by the caller.
 //
 // When neither legacyDir nor an interrupted wipe of it exists, MigrateLegacy
 // returns a Report with Found false and does nothing.
-func MigrateLegacy(ctx context.Context, legacyDir string, sealed xkmssdk.StorageBackend, provider xkmsssh.BackendProvider) (Report, error) {
+func MigrateLegacy(ctx context.Context, legacyDir string, daos *qrdbsdk.DAOFactory, provider xkmsssh.BackendProvider) (Report, error) {
 	report := Report{LegacyDir: legacyDir}
 	if legacyDir == "" {
 		return report, &NilInputError{Field: "legacyDir"}
 	}
-	if sealed == nil {
-		return report, &NilInputError{Field: "sealed"}
+	if daos == nil {
+		return report, &NilInputError{Field: "daos"}
 	}
 
 	tombstone := legacyDir + wipingSuffix
@@ -149,7 +152,7 @@ func MigrateLegacy(ctx context.Context, legacyDir string, sealed xkmssdk.Storage
 	}
 	report.Found = true
 
-	if err := migrate(ctx, legacyDir, sealed, provider, &report); err != nil {
+	if err := migrate(ctx, legacyDir, daos, provider, &report); err != nil {
 		return report, err
 	}
 
@@ -167,16 +170,12 @@ type record struct {
 	value []byte
 }
 
-// migrate copies and verifies every legacy record. The legacy store is closed
+// migrate imports and verifies every legacy record. The legacy store is closed
 // before it returns, so the caller can safely destroy its files.
-func migrate(ctx context.Context, legacyDir string, sealed xkmssdk.StorageBackend, provider xkmsssh.BackendProvider, report *Report) (err error) {
-	legacyBackend, err := xkmsssh.NewFileStorage(legacyDir)
+func migrate(ctx context.Context, legacyDir string, daos *qrdbsdk.DAOFactory, provider xkmsssh.BackendProvider, report *Report) (err error) {
+	legacy, err := xkmssdk.NewFileStorageBackend(legacyDir)
 	if err != nil {
 		return &LegacyStoreError{Op: "open", Path: legacyDir, Err: err}
-	}
-	legacy, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Backend: legacyBackend})
-	if err != nil {
-		return &LegacyStoreError{Op: "open", Path: legacyDir, Err: errors.Join(err, legacyBackend.Close())}
 	}
 	defer func() {
 		if cerr := legacy.Close(); cerr != nil {
@@ -184,7 +183,7 @@ func migrate(ctx context.Context, legacyDir string, sealed xkmssdk.StorageBacken
 		}
 	}()
 
-	records, err := readRecords(ctx, legacyBackend, legacyDir)
+	records, err := readRecords(ctx, legacy, legacyDir)
 	defer func() {
 		for _, r := range records {
 			clear(r.value)
@@ -193,24 +192,31 @@ func migrate(ctx context.Context, legacyDir string, sealed xkmssdk.StorageBacken
 	if err != nil {
 		return err
 	}
-
 	for _, r := range records {
-		if err := copyRecord(ctx, sealed, r); err != nil {
-			return err
-		}
-		switch {
-		case sshscope.KindKeys.Match(r.key):
+		switch recordKind(r.key) {
+		case sshscope.KindKeys:
 			report.Keys++
-		case sshscope.KindKnownHosts.Match(r.key):
+		case sshscope.KindKnownHosts:
 			report.KnownHosts++
-		case sshscope.KindAuthorizedKeys.Match(r.key):
+		case sshscope.KindAuthorizedKeys:
 			report.AuthorizedKeys++
 		default:
 			report.Other++
 		}
 	}
 
-	return verifyKeys(ctx, legacy, sealed, provider, report.Keys)
+	legacyKeys, err := decodeLegacyKeys(ctx, records)
+	if err != nil {
+		return err
+	}
+	if len(legacyKeys) != report.Keys {
+		return &UnparsedKeysError{Records: report.Keys, Parsed: len(legacyKeys)}
+	}
+
+	if _, err := xkmsssh.MigrateLegacyStores(ctx, legacy, daos); err != nil {
+		return &SealedStoreError{Op: "import", Key: recordPrefix, Err: err}
+	}
+	return verifyKeys(ctx, legacyKeys, daos, provider)
 }
 
 // readRecords returns every record under the SSH namespace, sorted by key.
@@ -227,52 +233,85 @@ func readRecords(ctx context.Context, backend xkmssdk.StorageBackend, legacyDir 
 	return records, nil
 }
 
-// copyRecord writes r into sealed and reads it back. A record already present
-// with identical bytes is accepted, so a partial run can be retried.
-func copyRecord(ctx context.Context, sealed xkmssdk.StorageBackend, r record) error {
-	exists, err := sealed.Exists(ctx, r.key)
-	if err != nil {
-		return &SealedStoreError{Op: "exists", Key: r.key, Err: err}
+// recordKind returns the store kind of a record key, or "" when the key is
+// not a record of a known kind. The key is matched against the paths go-xkms's
+// scope layout builds, so the layout is never re-derived here.
+func recordKind(key string) sshscope.Kind {
+	parts := strings.Split(key, "/")
+	if len(parts) < 4 {
+		return ""
 	}
-	if !exists {
-		if err := sealed.Put(ctx, r.key, r.value); err != nil {
-			return &SealedStoreError{Op: "put", Key: r.key, Err: err}
+	name, owner := parts[len(parts)-1], parts[2]
+	for _, kind := range []sshscope.Kind{sshscope.KindKeys, sshscope.KindKnownHosts, sshscope.KindAuthorizedKeys} {
+		for _, sc := range []sshscope.Scope{sshscope.Tenant, sshscope.User, sshscope.Service} {
+			o := owner
+			if sc == sshscope.Tenant {
+				o = ""
+			}
+			if path, err := kind.RecordPath(sc, o, name); err == nil && path == key {
+				return kind
+			}
 		}
 	}
-
-	stored, err := sealed.Get(ctx, r.key)
-	if err != nil {
-		return &SealedStoreError{Op: "get", Key: r.key, Err: err}
-	}
-	defer clear(stored)
-	if bytes.Equal(stored, r.value) {
-		return nil
-	}
-	if exists {
-		return &RecordConflictError{Key: r.key}
-	}
-	return &RecordMismatchError{Key: r.key}
+	return ""
 }
 
-// verifyKeys proves every legacy key is usable from sealed. keyRecords is the
-// number of raw key records copied; every one must parse as a key, because a
-// record that does not parse cannot be verified.
-func verifyKeys(ctx context.Context, legacy xkmsssh.Client, sealed xkmssdk.StorageBackend, provider xkmsssh.BackendProvider, keyRecords int) error {
-	keys, err := legacy.Keys().List(ctx, xkmsssh.ListKeysRequest{})
+// decodeLegacyKeys decodes the legacy key records by importing a copy of
+// records into a scratch in-memory store, and lists the keys it holds. A
+// record that fails to decode is left out, which the caller's count check
+// reports.
+func decodeLegacyKeys(ctx context.Context, records []record) (keys []*xkmsssh.Key, err error) {
+	src := xkmssdk.NewStorageMemory()
+	scratch := xkmssdk.NewStorageMemory()
+	defer func() {
+		err = errors.Join(err, src.Close(), scratch.Close())
+	}()
+	for _, r := range records {
+		if err := src.Put(ctx, r.key, r.value); err != nil {
+			return nil, &KeyVerificationError{Key: r.key, Reason: "stage legacy record", Err: err}
+		}
+	}
+	daos, err := xkmssdk.NewBackendDAOFactory(scratch)
 	if err != nil {
-		return &KeyVerificationError{Key: string(sshscope.KindKeys), Reason: "list legacy keys", Err: err}
+		return nil, &KeyVerificationError{Key: string(sshscope.KindKeys), Reason: "open scratch store", Err: err}
 	}
-	if len(keys) != keyRecords {
-		return &UnparsedKeysError{Records: keyRecords, Parsed: len(keys)}
+	var failed *xkmsssh.MigrateRecordsFailedError
+	if _, err := xkmsssh.MigrateLegacyStores(ctx, src, daos); err != nil && !errors.As(err, &failed) {
+		return nil, &KeyVerificationError{Key: string(sshscope.KindKeys), Reason: "decode legacy records", Err: err}
 	}
+	view, err := openClient(daos, nil)
+	if err != nil {
+		return nil, &KeyVerificationError{Key: string(sshscope.KindKeys), Reason: "open scratch store", Err: err}
+	}
+	defer func() {
+		err = errors.Join(err, view.Close())
+	}()
+	keys, err = view.Keys().List(ctx, xkmsssh.ListKeysRequest{})
+	if err != nil {
+		return nil, &KeyVerificationError{Key: string(sshscope.KindKeys), Reason: "list legacy keys", Err: err}
+	}
+	return keys, nil
+}
 
-	// The verifying client is not closed: closing it would close sealed,
-	// which the caller owns.
-	verifier, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Backend: sealed, BackendProvider: provider})
+// openClient returns an embedded client over the stores daos serves.
+func openClient(daos *qrdbsdk.DAOFactory, provider xkmsssh.BackendProvider) (xkmsssh.Client, error) {
+	stores, err := xkmsssh.NewStores(daos)
+	if err != nil {
+		return nil, err
+	}
+	return xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Stores: stores, BackendProvider: provider})
+}
+
+// verifyKeys proves every legacy key is usable from the sealed stores.
+func verifyKeys(ctx context.Context, legacyKeys []*xkmsssh.Key, daos *qrdbsdk.DAOFactory, provider xkmsssh.BackendProvider) (err error) {
+	verifier, err := openClient(daos, provider)
 	if err != nil {
 		return &KeyVerificationError{Key: string(sshscope.KindKeys), Reason: "open sealed store", Err: err}
 	}
-	for _, k := range keys {
+	defer func() {
+		err = errors.Join(err, verifier.Close())
+	}()
+	for _, k := range legacyKeys {
 		if err := verifyKey(ctx, verifier.Keys(), k); err != nil {
 			return err
 		}
