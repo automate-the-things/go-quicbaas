@@ -201,19 +201,63 @@ git verify-commit HEAD`
 // gitURLUserinfoRefusalProbe proves the image's git refuses a remote URL that
 // carries a credential (go-quicbaas#3467): the system configuration holds
 // transfer.credentialsInUrl=die, `git ls-remote` of a credentialed URL fails
-// with git's plaintext-credentials error and does not echo the token, and the
-// supported ways to authenticate, a credential helper and an http.extraHeader,
-// are not refused by it. It runs with no network: the refusal comes before any
-// connection, and the uncredentialed URL may fail only on the network.
+// with git's plaintext-credentials error, does not echo the token and sends no
+// request, and the supported ways to authenticate still do (go-quicbaas#3605):
+// against a loopback HTTP fixture that answers 401 to a request with no
+// Authorization and records the one it then gets, a credential helper's answer
+// arrives as HTTP Basic and an http.extraHeader as itself, each checked on its
+// own with the other cleared. It runs with no network (loopback only), with no
+// proxy from the environment, so every outcome is local and deterministic.
 const gitURLUserinfoRefusalProbe = `[ "$(git config --system --get transfer.credentialsInUrl)" = die ] || { echo "git's system configuration does not set transfer.credentialsInUrl=die: '$(git config --system --get transfer.credentialsInUrl)'"; exit 1; }
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
+export no_proxy='*' NO_PROXY='*' GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= SSH_ASKPASS=
+fixture=$(mktemp -d)
+server=
+trap 'if [ -n "$server" ]; then kill "$server" 2>/dev/null || true; fi; rm -rf "$fixture"' EXIT
+python3 -c '
+import http.server, os, sys
+d = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        auth = self.headers.get("Authorization")
+        if auth is None:
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", "Basic realm=probe")
+        else:
+            with open(os.path.join(d, "auth"), "a") as f:
+                f.write(auth + "\n")
+            self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+with open(os.path.join(d, "port.tmp"), "w") as f:
+    f.write(str(s.server_address[1]))
+os.rename(os.path.join(d, "port.tmp"), os.path.join(d, "port"))
+s.serve_forever()
+' "$fixture" >/dev/null 2>&1 &
+server=$!
+waited=0
+while [ ! -s "$fixture/port" ]; do
+  waited=$((waited + 1))
+  [ "$waited" -le 100 ] || { echo "the loopback HTTP fixture did not start"; exit 1; }
+  sleep 0.1
+done
+repo="127.0.0.1:$(cat "$fixture/port")/repo.git"
 userinfo=worker:probe-secret-token
-if out=$(git ls-remote "https://$userinfo@example.invalid/repo.git" 2>&1); then echo "git accepted a remote URL that carries a credential"; exit 1; fi
+if out=$(git ls-remote "http://$userinfo@$repo" 2>&1); then echo "git accepted a remote URL that carries a credential"; exit 1; fi
 case "$out" in *"uses plaintext credentials"*) ;; *) echo "git did not refuse the credentialed URL with its credentials-in-URL error: $out"; exit 1;; esac
 case "$out" in *probe-secret-token*) echo "git's refusal shows the credential: $out"; exit 1;; esac
-helped=$(printf 'protocol=https\nhost=example.invalid\n\n' | git -c credential.helper='!f() { echo username=worker; echo password=probe-helper-token; }; f' credential fill)
-case "$helped" in *password=probe-helper-token*) ;; *) echo "the credential helper's answer did not reach git: $helped"; exit 1;; esac
-out=$(git -c credential.helper='!f() { echo username=worker; echo password=probe-helper-token; }; f' -c http.extraHeader='Authorization: Bearer probe-header-token' ls-remote https://example.invalid/repo.git 2>&1) || true
-case "$out" in *"plaintext credentials"*) echo "git refused a credential helper or an http.extraHeader: $out"; exit 1;; esac
+[ ! -e "$fixture/auth" ] || { echo "git sent the credentialed URL's request before refusing it"; exit 1; }
+want="Basic $(printf '%s' worker:probe-helper-token | base64)"
+git -c credential.helper= -c credential.helper='!f() { echo username=worker; echo password=probe-helper-token; }; f' ls-remote "http://$repo" >/dev/null 2>&1 || true
+got=$(cat "$fixture/auth" 2>/dev/null || true)
+[ "$got" = "$want" ] || { echo "git did not send the credential helper's answer as HTTP Basic authorization: got '$got'"; exit 1; }
+rm -f "$fixture/auth"
+git -c credential.helper= -c http.extraHeader='Authorization: Bearer probe-header-token' ls-remote "http://$repo" >/dev/null 2>&1 || true
+got=$(cat "$fixture/auth" 2>/dev/null || true)
+[ "$got" = "Bearer probe-header-token" ] || { echo "git did not send http.extraHeader's authorization: got '$got'"; exit 1; }
 echo "git refuses credentials in URLs; helpers and headers authenticate"`
 
 // devcacheEnvProbe proves the image carries an executable devcache-env
