@@ -23,32 +23,29 @@ The frontend auto-detects its shell via `@quicbaas/sdk` and selects the matching
 make build-cli WITH_GUI=1
 ```
 
-This installs `npm` dependencies under `cmd/quicbaas/frontend/`, builds the Svelte bundle, copies it to `pkg/api/rest/ui/dist`, and links Wails into the `quicbaas` binary. CGO is required.
+This links Wails into the `quicbaas` binary and embeds whatever is in `cmd/quicbaas/frontend/dist`. CGO is required. The build does not compile the console: see [Where the console lives](#where-the-console-lives).
 
 ### Web-only
 
 ```bash
-# Build the frontend bundle and embed it in the daemon.
-make build-frontend
+# Embed pkg/api/rest/ui/dist in the daemon.
 make build
 ```
 
 The daemon exposes the UI at `GET /ui/` once REST is enabled.
 
-### Frontend build and tests
+### Where the console lives
 
-`make build-frontend` installs dependencies with `npm ci` from the tracked
-`cmd/quicbaas/frontend/package-lock.json`, which it never rewrites. It builds
-outside the checkout, because Node.js worker threads hit EPERM on NFS, in
-`/tmp/fe-build-<user>-<hash of the checkout path>` (override with
-`FE_BUILD_ROOT`). That root mirrors the repository layout, with `sdk/` linked
-to the checkout's `sdk/`, so the lock's `file:../../../sdk/typescript`
-dependencies resolve. Each checkout gets its own build root. The bundle is
-copied back to `pkg/api/rest/ui/dist` and `cmd/quicbaas/frontend/dist`. The
-build is reproducible: rebuilding unchanged sources leaves `git status` clean.
+The console's sources, its build and its tests live in
+[automate-the-things/quicbaas-console](https://github.com/automate-the-things/quicbaas-console).
+This repository keeps only the Go side: the embedding and serving code
+(`cmd/quicbaas/gui_desktop.go` and `pkg/api/rest/ui/embed.go`), the
+`desktop`, `production`, `webkit2_41` and `rest` build tags, and a placeholder
+`index.html` in each embed directory (`cmd/quicbaas/frontend/dist` and
+`pkg/api/rest/ui/dist`) so the binaries compile without the console.
 
-`make test-frontend` runs `make install-frontend` (`npm ci` in
-`cmd/quicbaas/frontend`) first, so it works in a fresh checkout.
+A release build copies the console's `dist/` into both embed directories
+first, then runs `make build-cli` and `make build`.
 
 ## Transport Selection
 
@@ -114,17 +111,10 @@ clears the token and reloads the login view.
 
 ## Development
 
-```bash
-# Frontend dev server with hot reload, proxying to a running daemon.
-cd cmd/quicbaas/frontend
-npm run dev
-```
-
-Tests run under vitest:
-
-```bash
-cd cmd/quicbaas/frontend && npm test
-```
+The console's dev server and its tests run in
+[automate-the-things/quicbaas-console](https://github.com/automate-the-things/quicbaas-console);
+see that repository's README. This repository tests only the Go side
+(`make test-desktop` for the desktop-tagged client).
 
 
 ---
@@ -152,14 +142,13 @@ The seal/barrier system is the foundation - nothing else works without it. We im
 6. **SDK gaps** - Add recovery key + root token operations to Go SDK seal client
 
 #### What Already Exists (keep, extend):
-- `pkg/seal/barrier_seal_manager.go` - delegates to go-qrdb BarrierClient
 - `pkg/service/seal_service.go` - service layer with request/response types
 - `pkg/api/rest/handlers_seal.go` - REST handlers
 - `pkg/api/grpc/server_seal_methods.go` - gRPC handlers
 - `Security().Barrier()` - the go-qrdb `BarrierClient` re-export; the SDK seal client was removed (#1559)
 - `cmd/quicbaas/barrier.go` - barrier CLI commands; the CLI seal command was removed (#1559)
 - `pkg/config/config.go` - SealConfig struct
-- `pkg/server/lifecycle.go` - initBarrier() server integration
+- The barrier is go-qrdb's, served through `Security().Barrier()`; go-quicbaas has no seal manager of its own (#1650)
 
 #### Reference Files (go-qrdb):
 - `<go-qrdb-checkout>/cmd/qrdb/bindings_seal.go` - GUI seal bindings pattern
@@ -172,7 +161,7 @@ The seal/barrier system is the foundation - nothing else works without it. We im
 ```
 ┌─────────────────────────────────────────────────────┐
 │  Svelte 5 Frontend (single codebase)                │
-│  cmd/quicbaas/frontend/src/                         │
+│  automate-the-things/quicbaas-console               │
 │  ┌──────────────────┐  ┌────────────────────────┐   │
 │  │ TypeScript SDK    │  │ @quicbaas/sdk           │   │
 │  │ ┌──────────────┐ │  │ sdk/typescript/          │   │
@@ -228,8 +217,7 @@ cmd/quicbaas/
   bindings_cache.go            # NEW: cache management
   bindings_crypto.go           # NEW: sign/verify/encrypt/decrypt
   bindings_auth.go             # NEW: authentication
-  wails.json                   # NEW: Wails config
-  frontend/                    # NEW: Svelte 5 + Vite 6 + Tailwind 4 + daisyUI 5
+  frontend/                    # NEW: Svelte 5 + Vite 6 + Tailwind 4 + daisyUI 5 (since moved to automate-the-things/quicbaas-console; dist/ stays as the embed directory)
     package.json
     vite.config.ts
     svelte.config.js
@@ -274,7 +262,7 @@ sdk/typescript/                # NEW: @quicbaas/sdk
 cmd/quicbaasd/
   webui.go                     # NEW: //go:build !quicbaasd_webui - nil handler
   webui_embed.go               # NEW: //go:build quicbaasd_webui - embed dist/
-  webui_dist/                  # STAGED: copied from frontend/dist by Makefile
+  webui_dist/                  # STAGED: copied from the console's dist/
 
 pkg/api/rest/
   webui.go                     # NEW: SPA handler with API path exclusion
@@ -287,7 +275,7 @@ pkg/api/rest/
 #### 1.1 Makefile Additions
 - `DESKTOP_TAGS := desktop production webkit2_41 $(BUILD_TAGS)`
 - `WITH_WEBUI ?= 0` feature flag
-- Targets: `install-sdk`, `build-sdk`, `install-frontend`, `build-frontend`, `build-desktop`, `dev-gui`, `_stage-webui`, `build-server-webui`
+- Targets: `install-sdk`, `build-sdk`, `build-desktop`, `_stage-webui`, `build-server-webui` (the console's own build and dev targets live in automate-the-things/quicbaas-console)
 
 #### 1.2 Display Detection (3 files)
 - `display_linux.go` - checks `DISPLAY`/`WAYLAND_DISPLAY` env vars
@@ -309,7 +297,6 @@ pkg/api/rest/
 - `bindings.go` - `ConnectionBinding` with `atomic.Pointer` for SDK client, `Connect()`, `Disconnect()`, `IsConnected()`
 - `bindings_server.go` - `EmbeddedServerBinding` wrapping existing `embedded.go`
 - `bindings_types.go` - `EmbeddedConfig`, `ConnectionConfig`, `SealConfig` structs
-- `wails.json` - Wails project config
 
 #### 1.6 TypeScript SDK (`sdk/typescript/`)
 - `interfaces.ts` - `Client` interface with sub-interfaces matching Go SDK grouping
@@ -406,7 +393,8 @@ pkg/api/rest/
 - Modify `cmd/quicbaasd/main.go` to register webui handler on REST mux
 
 #### 6.2 Build
-- `make build-server-webui` chains: build-frontend → _stage-webui → build with `quicbaasd_webui` tag
+- The console's `dist/` is built in automate-the-things/quicbaas-console and copied into `cmd/quicbaas/frontend/dist/` first
+- `make build-server-webui` chains: _stage-webui → build with `quicbaasd_webui` tag
 - `_stage-webui` copies `cmd/quicbaas/frontend/dist/` to `cmd/quicbaasd/webui_dist/`
 
 ### Phase Dependencies
@@ -431,13 +419,12 @@ Phase 1 (Foundation)
 
 ### Verification
 
-1. `make dev-gui` launches Wails dev mode with hot reload
-2. `make build-desktop` produces `quicbaas` binary with GUI support
-3. Running `./quicbaas` with display → opens GUI window
-4. Running `./quicbaas get key` → processes CLI command
-5. Running `./quicbaas` without display (SSH) → falls through to CLI help
-6. `make build-server-webui` produces `quicbaasd` with embedded web dashboard
-7. TypeScript SDK tests verify both WailsClient and RestClient parity
+1. `make build-desktop` produces `quicbaas` binary with GUI support
+2. Running `./quicbaas` with display → opens GUI window
+3. Running `./quicbaas get key` → processes CLI command
+4. Running `./quicbaas` without display (SSH) → falls through to CLI help
+5. `make build-server-webui` produces `quicbaasd` with embedded web dashboard
+6. TypeScript SDK tests verify both WailsClient and RestClient parity
 ---
 
 ## Part 2: UI/UX Design Specification

@@ -179,6 +179,21 @@ func IsUserNotPending(err error) bool {
 	return errors.As(err, &target)
 }
 
+// GracePeriodActiveError reports that a deletion request's grace window has
+// not ended. It is the inner error of ErrGracePeriodActive.
+type GracePeriodActiveError struct{}
+
+// Error implements the error interface.
+func (e *GracePeriodActiveError) Error() string { return "grace period still active" }
+
+// IsGracePeriodActive reports whether err is (or wraps) ErrGracePeriodActive.
+// It matches only that condition, not every Forbidden error:
+// ErrDeletionCancelled shares the code.
+func IsGracePeriodActive(err error) bool {
+	var target *GracePeriodActiveError
+	return errors.As(err, &target)
+}
+
 // PIVCertRejectedError reports that a presented PIV certificate failed chain
 // verification or did not satisfy the required key usage. It is the inner
 // error of ErrPIVCertRejected.

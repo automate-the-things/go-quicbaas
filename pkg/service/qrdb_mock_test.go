@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -41,6 +42,9 @@ type svcBoostMockTransport struct {
 	shardStateErr    error
 	addMemberErr     error
 	removeMemberErr  error
+	// scanByPrefix makes Scan return only the scanResult keys under the
+	// requested prefix, like the real store. Off by default.
+	scanByPrefix bool
 
 	// Key capture fields for verifying key construction in tests.
 	mu            sync.Mutex
@@ -50,6 +54,11 @@ type svcBoostMockTransport struct {
 	lastScanKey   string
 	// batchCalls records the ops passed to each ExecuteBatch invocation.
 	batchCalls [][]transport.Op
+	// txCalls records each ExecuteTransaction request; txResult and txErr
+	// are its outcome (a nil txResult commits the Success branch).
+	txCalls  []*transport.TransactionRequest
+	txResult *transport.TransactionResponse
+	txErr    error
 }
 
 func (t *svcBoostMockTransport) Connect(_ context.Context) error { return nil }
@@ -89,6 +98,15 @@ func (t *svcBoostMockTransport) Scan(_ context.Context, prefix string, _ ...tran
 	t.mu.Unlock()
 	if t.scanErr != nil {
 		return nil, t.scanErr
+	}
+	if t.scanByPrefix {
+		filtered := make(map[string][]byte)
+		for k, v := range t.scanResult {
+			if strings.HasPrefix(k, prefix) {
+				filtered[k] = v
+			}
+		}
+		return filtered, nil
 	}
 	return t.scanResult, nil
 }
@@ -158,6 +176,28 @@ func (t *svcBoostMockTransport) ExecuteBatch(_ context.Context, ops []transport.
 		Responses: make([]transport.OpResponse, len(ops)),
 	}
 	for i := range ops {
+		resp.Responses[i] = transport.OpResponse{Succeeded: true}
+	}
+	return resp, nil
+}
+
+// TransactionClient methods.
+
+func (t *svcBoostMockTransport) ExecuteTransaction(_ context.Context, req *transport.TransactionRequest, _ ...transport.WriteOption) (*transport.TransactionResponse, error) {
+	t.mu.Lock()
+	t.txCalls = append(t.txCalls, req)
+	t.mu.Unlock()
+	if t.txErr != nil {
+		return nil, t.txErr
+	}
+	if t.txResult != nil {
+		return t.txResult, nil
+	}
+	resp := &transport.TransactionResponse{
+		Succeeded: true,
+		Responses: make([]transport.OpResponse, len(req.SuccessOps)),
+	}
+	for i := range req.SuccessOps {
 		resp.Responses[i] = transport.OpResponse{Succeeded: true}
 	}
 	return resp, nil
@@ -311,8 +351,6 @@ func (p *svcBoostMockQRDBProvider) capturedShardCalls() []uint64 {
 func (p *svcBoostMockQRDBProvider) Close() error {
 	return p.client.Close()
 }
-
-func (p *svcBoostMockQRDBProvider) IsEmbedded() bool { return true }
 
 // capturedPutKey returns the last key passed to the Put method.
 func (p *svcBoostMockQRDBProvider) capturedPutKey() string {
