@@ -79,7 +79,6 @@ func transformClusterResponse(method string, result interface{}) (interface{}, e
 	}
 }
 
-
 // mcpClusterStatus is the quicbaas_cluster_status tool's result: the
 // daemon's service.ClusterStatusResponse in its JSON form.
 type mcpClusterStatus struct {
