@@ -260,7 +260,9 @@ func goListPackages(t *testing.T, tags string, patterns ...string) []string {
 	t.Helper()
 	cmd := exec.Command("go", append([]string{"list", "-tags", tags}, patterns...)...)
 	cmd.Dir = repoRoot
-	cmd.Env = cleanMakeEnv()
+	// GOWORK=off as the Makefile exports it for the shard commands, so both
+	// enumerations use the repository's own module graph.
+	cmd.Env = cleanMakeEnv("GOWORK=off")
 	var errb strings.Builder
 	cmd.Stderr = &errb
 	out, err := cmd.Output()
@@ -275,4 +277,23 @@ func goListPackages(t *testing.T, tags string, patterns ...string) []string {
 	}
 	slices.Sort(pkgs)
 	return pkgs
+}
+
+// TestGoListPackagesIgnoresWorkspace: the reference list the shard tests
+// compare against uses the module graph the Makefile's shard commands use
+// (GOWORK=off), not a go.work the environment names (#3582).
+func TestGoListPackagesIgnoresWorkspace(t *testing.T) {
+	t.Setenv("GOWORK", filepath.Join(t.TempDir(), "missing", "go.work"))
+	got := goListPackages(t, "", "./scripts/...")
+	if len(got) == 0 {
+		t.Fatal("go list found no package under ./scripts/...")
+	}
+	want, stderr, ok := shardPackages(t, "SHARD=0", "SHARDS=1", "SHARD_PKGS=./scripts/...", "SHARD_TAGS=")
+	if !ok {
+		t.Fatalf("shard-packages under GOWORK=%s: %s", os.Getenv("GOWORK"), stderr)
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("go list finds %q; the shard command %q", got, want)
+	}
 }
