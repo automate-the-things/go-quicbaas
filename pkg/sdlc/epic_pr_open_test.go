@@ -42,6 +42,15 @@ func (f *epicForge) ListOpenPullRequests(context.Context, RepoRef) ([]ForgePullR
 	return append([]ForgePullRequest(nil), f.open...), nil
 }
 
+func (f *epicForge) GetPullRequest(_ context.Context, _ RepoRef, number int) (*ForgePullRequest, error) {
+	for _, pr := range f.open {
+		if pr.Number == number {
+			return &pr, nil
+		}
+	}
+	return nil, &NotFoundError{Entity: "pull request"}
+}
+
 func (f *epicForge) CreatePullRequest(_ context.Context, repo RepoRef, spec PullRequestSpec) (*ForgePullRequest, error) {
 	f.created = append(f.created, spec)
 	f.next++
@@ -63,7 +72,10 @@ func (f *epicEditForge) EditPullRequest(_ context.Context, _ RepoRef, number int
 	f.edits = append(f.edits, number)
 	for i := range f.open {
 		if f.open[i].Number == number {
-			f.open[i].Title, f.open[i].Body = title, body
+			if title != "" {
+				f.open[i].Title = title
+			}
+			f.open[i].Body = body
 			pr := f.open[i]
 			return &pr, nil
 		}
@@ -295,8 +307,12 @@ func TestSF_TR_05_EditPullRequestAdapters(t *testing.T) {
 			if _, err := ed.EditPullRequest(ctx, epicRepo, 0, "t", "b"); !errors.Is(err, ErrInvalidInput) {
 				t.Errorf("number 0: err = %v, want ErrInvalidInput", err)
 			}
-			if _, err := ed.EditPullRequest(ctx, epicRepo, 7, "", "b"); !errors.Is(err, ErrInvalidInput) {
-				t.Errorf("empty title: err = %v, want ErrInvalidInput", err)
+			// An empty title is a body-only edit: the title is left out.
+			if _, err := ed.EditPullRequest(ctx, epicRepo, 7, "", "b"); err != nil {
+				t.Errorf("body-only edit: %v", err)
+			}
+			if _, _, body := snapshot(&got); len(body) != 1 || body[tc.bodyField] != "b" {
+				t.Errorf("body-only request body %v, want only %s", body, tc.bodyField)
 			}
 
 			var staleSeen seen
@@ -327,6 +343,11 @@ type prefixDraftServer struct {
 	title string
 	body  string
 	edits int
+	// afterList, when set, runs under mu once a listing has been served: it
+	// stands for someone changing the pull request before the refresh writes.
+	afterList func(s *prefixDraftServer)
+	// sent are the request bodies of the edits.
+	sent []map[string]string
 }
 
 // prefixDraftState is a locked snapshot of a prefixDraftServer.
@@ -382,12 +403,23 @@ func (s *prefixDraftServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch r.Method {
 	case http.MethodGet:
+		if strings.HasSuffix(r.URL.Path, "/7") {
+			_ = json.NewEncoder(w).Encode(s.pull())
+			return
+		}
 		_ = json.NewEncoder(w).Encode([]map[string]any{s.pull()})
+		if s.afterList != nil {
+			s.afterList(s)
+			s.afterList = nil
+		}
 	case http.MethodPatch, http.MethodPut:
 		var in map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		s.edits++
-		s.title = in["title"]
+		s.sent = append(s.sent, in)
+		if title, ok := in["title"]; ok {
+			s.title = title
+		}
 		if s.kind == ForgeGitLab {
 			s.body = in["description"]
 		} else {
@@ -498,6 +530,73 @@ func TestSF_TR_05_EpicPRRefreshKeepsACustomPrefixDraft(t *testing.T) {
 	}
 	if state.title != title || state.body != spec.Body {
 		t.Errorf("forge holds %q, want the title untouched (%q) and the rendered body", state.title, title)
+	}
+}
+
+// TestSF_TR_05_EpicPRRefreshKeepsAPRMarkedReadySinceTheListing proves that a
+// refresh does not return to draft a Gitea or GitLab PR someone marked ready
+// after EpicPR listed it (SF-TR-05): a body-only edit sends no title, and a
+// title change reads the PR again and takes the title from its state then.
+func TestSF_TR_05_EpicPRRefreshKeepsAPRMarkedReadySinceTheListing(t *testing.T) {
+	in := epicOpenInput()
+	spec, err := EpicPullRequestSpec(in)
+	if err != nil {
+		t.Fatalf("EpicPullRequestSpec: %v", err)
+	}
+	cases := []struct {
+		name   string
+		kind   ForgeType
+		listed string // the title the listing shows, draft
+		ready  string // the title once marked ready, before the write
+		want   string // the title the forge holds after the refresh
+		titled bool   // whether the edit sends a title
+	}{
+		{"gitea/body-only", ForgeGitea, "WIP: " + spec.Title, spec.Title, spec.Title, false},
+		{"gitea/title", ForgeGitea, "WIP: old title", "old title", spec.Title, true},
+		{"gitlab/body-only", ForgeGitLab, "Draft: " + spec.Title, spec.Title, spec.Title, false},
+		{"gitlab/title", ForgeGitLab, "Draft: old title", "old title", spec.Title, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ready := tc.ready
+			srv := &prefixDraftServer{
+				kind: tc.kind, branch: spec.HeadRef, title: tc.listed, body: "old body",
+				afterList: func(s *prefixDraftServer) { s.title = ready },
+			}
+			ts := httptest.NewServer(srv)
+			t.Cleanup(ts.Close)
+			var forge ForgeBackend
+			if tc.kind == ForgeGitLab {
+				forge, err = NewGitLabBackend(GitLabConfig{BaseURL: ts.URL, Token: "t", Waiter: &immediateWaiter{}})
+			} else {
+				forge, err = NewGiteaBackend(GiteaConfig{BaseURL: ts.URL, Token: "t", Waiter: &immediateWaiter{}})
+			}
+			if err != nil {
+				t.Fatalf("%s backend: %v", tc.kind, err)
+			}
+
+			got, err := EpicPR(context.Background(), forge, epicRepo, in)
+			if err != nil {
+				t.Fatalf("EpicPR: %v", err)
+			}
+			srv.mu.Lock()
+			sent := append([]map[string]string(nil), srv.sent...)
+			srv.mu.Unlock()
+			state := srv.state()
+			if !got.Updated || state.draft || got.PullRequest.Draft {
+				t.Fatalf("updated=%v draft=%v, forge draft=%v; want an update that leaves the PR ready",
+					got.Updated, got.PullRequest.Draft, state.draft)
+			}
+			if state.title != tc.want || state.body != spec.Body {
+				t.Errorf("forge holds %q, want %q and the rendered body", state.title, tc.want)
+			}
+			if len(sent) != 1 {
+				t.Fatalf("%d edits, want 1", len(sent))
+			}
+			if _, titled := sent[0]["title"]; titled != tc.titled {
+				t.Errorf("edit %v: sends a title = %v, want %v", sent[0], titled, tc.titled)
+			}
+		})
 	}
 }
 
