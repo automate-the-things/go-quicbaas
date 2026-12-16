@@ -41,7 +41,12 @@ spec `EpicPullRequestSpec` builds:
 
 A second `EpicPR` call for the same epic rewrites the body of the open pull
 request and opens nothing. It never changes that pull request's head, base,
-draft flag or labels. It refuses, without a write, an open pull request from
+draft flag or labels. On Gitea and GitLab, which mark a draft by a title
+prefix, a draft's title keeps its prefix; a draft whose title carries a prefix
+only the server knows (a custom `PULL_REQUEST_WORK_IN_PROGRESS_PREFIXES`) keeps
+its title untouched. An edit that changes only the body sends no title, and
+one that changes the title first reads the pull request again, so a pull
+request marked ready since the listing is not returned to draft. It refuses, without a write, an open pull request from
 the epic branch into another base and more than one open pull request from the
 epic branch.
 
