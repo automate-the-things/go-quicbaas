@@ -3432,7 +3432,7 @@ func TestMockStorage_Delete(t *testing.T) {
 func TestMockStorage_Configure_94(t *testing.T) {
 	mock := NewMockStorage()
 
-	err := mock.Configure(map[string]string{"key": "value"}, common.Credentials{})
+	err := mock.Configure(map[string]string{"key": "value"})
 	require.NoError(t, err)
 }
 

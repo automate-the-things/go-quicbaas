@@ -124,7 +124,7 @@ func NewMemoryStorage() *MemoryStorage {
 }
 
 // Configure configures the storage backend.
-func (m *MemoryStorage) Configure(_ map[string]string, _ common.Credentials) error {
+func (m *MemoryStorage) Configure(_ map[string]string) error {
 	return nil
 }
 
