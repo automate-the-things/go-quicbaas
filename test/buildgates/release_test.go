@@ -310,7 +310,7 @@ func TestReleaseProblemsCatchesRegressions(t *testing.T) {
 		{"approval environment", "  build-sdk:\n", "  build-sdk:\n    environment: release\n", "names an environment"},
 		{"extra permission", "  packages: write\n", "  packages: write\n  id-token: write\n", "grants id-token"},
 		{"job write-all", "  build-sdk:\n", "  build-sdk:\n    permissions: write-all\n", "not a contents/packages map"},
-		{"unpinned action", "uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0", "uses: docker/login-action@v3", "not pinned"},
+		{"unpinned action", "uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0", "uses: docker/login-action@v4", "not pinned"},
 		{"old image namespace", "IMAGE_NAME_DAEMON: quicbaasd", "IMAGE_NAME_DAEMON: jeremyhahn/quicbaasd", "outside this repository"},
 		{"no SDK integrity", "            go-quicbaas-sdk-${{ needs.create-release.outputs.version }}.tgz.integrity\n", "", ".tgz.integrity"},
 		{"no SDK check", "go run ./scripts/release/sdkpack", "true", "scripts/release/sdkpack"},
