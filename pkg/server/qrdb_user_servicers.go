@@ -276,6 +276,23 @@ func (p *qrdbUserAuthFactorServicerProxy) List(ctx context.Context, userID uint6
 	return svc.List(ctx, userID)
 }
 
+// ListStrict implements iam.StrictUserAuthFactorLister by delegating to the
+// node auth-factor service when that service offers a strict enumeration.
+// go-qrdb's service does not yet (its List skips unreadable factors), so the
+// call fails closed with iam.ErrStrictFactorListingUnavailable rather than
+// falling back to List.
+func (p *qrdbUserAuthFactorServicerProxy) ListStrict(ctx context.Context, userID uint64) ([]*qrdbsdk.AuthFactor, error) {
+	svc, err := p.servicer()
+	if err != nil {
+		return nil, err
+	}
+	strict, ok := svc.(iam.StrictUserAuthFactorLister)
+	if !ok {
+		return nil, iam.ErrStrictFactorListingUnavailable
+	}
+	return strict.ListStrict(ctx, userID)
+}
+
 // Get delegates to the node auth-factor service.
 func (p *qrdbUserAuthFactorServicerProxy) Get(ctx context.Context, factorID string) (*qrdbsdk.AuthFactor, error) {
 	svc, err := p.servicer()

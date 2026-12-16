@@ -20,6 +20,9 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
 // recordingUserServicer records which delegate methods were invoked so the
@@ -211,6 +214,9 @@ func TestQRDBUserAuthFactorServicerProxy_UnavailableFailsClosed(t *testing.T) {
 	if _, err := p.List(ctx, 1); !errors.As(err, &unavailable) {
 		t.Fatalf("List: expected unavailability error, got %v", err)
 	}
+	if _, err := p.ListStrict(ctx, 1); !errors.As(err, &unavailable) {
+		t.Fatalf("ListStrict: expected unavailability error, got %v", err)
+	}
 	if _, err := p.Get(ctx, "f1"); !errors.As(err, &unavailable) {
 		t.Fatalf("Get: expected unavailability error, got %v", err)
 	}
@@ -228,6 +234,30 @@ func TestQRDBUserAuthFactorServicerProxy_UnavailableFailsClosed(t *testing.T) {
 	}
 	if err := p.MarkUsed(ctx, "f1", time.Now()); !errors.As(err, &unavailable) {
 		t.Fatalf("MarkUsed: expected unavailability error, got %v", err)
+	}
+}
+
+
+// TestQRDBUserAuthFactorServicerProxy_ListStrict pins go-quicbaas#2992: the
+// proxy forwards a strict enumeration when the node service offers one and
+// otherwise refuses, never falling back to the lenient List.
+func TestQRDBUserAuthFactorServicerProxy_ListStrict(t *testing.T) {
+	ctx := context.Background()
+
+	lenient := &recordingUserAuthFactorServicer{factor: &qrdbsdk.AuthFactor{ID: "f1", UserID: 42}}
+	p := &qrdbUserAuthFactorServicerProxy{resolve: func() qrdbsdk.UserAuthFactorServicer { return lenient }}
+	if got, err := p.ListStrict(ctx, 42); !errors.Is(err, iam.ErrStrictFactorListingUnavailable) || got != nil {
+		t.Fatalf("ListStrict over a lenient service = (%v, %v), want ErrStrictFactorListingUnavailable", got, err)
+	}
+
+	strict := testutil.NewMemoryUserAuthFactors()
+	if err := strict.Add(ctx, 42, &qrdbsdk.AuthFactor{Type: qrdbsdk.AuthFactorMTLS, Credential: []byte("cred")}); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	p = &qrdbUserAuthFactorServicerProxy{resolve: func() qrdbsdk.UserAuthFactorServicer { return strict }}
+	got, err := p.ListStrict(ctx, 42)
+	if err != nil || len(got) != 1 || got[0].UserID != 42 {
+		t.Fatalf("ListStrict over a strict service = (%+v, %v), want the one factor", got, err)
 	}
 }
 

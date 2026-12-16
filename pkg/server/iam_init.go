@@ -1604,8 +1604,14 @@ func (s *Server) enrollFirstBootAdminCert(
 	}
 	// A re-entered bootstrap reissued the credential: the factor an earlier
 	// boot enrolled for the previous certificate must not keep logging in.
-	if err := c.certLoginFactors.RevokeSupersededCertFactors(qrdbsdk.ContextWithTenant(ctx, tenantID), userID, cert, adminCertBindingSourceFirstBoot); err != nil {
-		return &FirstBootBootstrapError{Op: "revoke superseded admin login factors", Cause: err}
+	// The sweep enumerates the admin's factors strictly and fails closed when
+	// it cannot (go-quicbaas#2992), stopping the boot before the grant. A boot
+	// that created the admin skips it: a user this run created has no factor
+	// an earlier boot enrolled.
+	if !result.AdminCreated {
+		if err := c.certLoginFactors.RevokeSupersededCertFactors(qrdbsdk.ContextWithTenant(ctx, tenantID), userID, cert, adminCertBindingSourceFirstBoot); err != nil {
+			return &FirstBootBootstrapError{Op: "revoke superseded admin login factors", Cause: err}
+		}
 	}
 	// go-quicbaas#2132: the issued cert logs in only if mtls is a permitted method.
 	if _, err := c.identityStore.PermitCertificateLogin(ctx, tenantID, userID); err != nil {

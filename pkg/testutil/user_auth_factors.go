@@ -177,6 +177,12 @@ func (m *MemoryUserAuthFactors) List(_ context.Context, userID uint64) ([]*qrdbs
 	return out, nil
 }
 
+// ListStrict implements iam.StrictUserAuthFactorLister. The in-memory store
+// reads every record, so it answers exactly as List does.
+func (m *MemoryUserAuthFactors) ListStrict(ctx context.Context, userID uint64) ([]*qrdbsdk.AuthFactor, error) {
+	return m.List(ctx, userID)
+}
+
 // HasActiveFactor reports whether userID owns a non-revoked factor. It
 // answers from the canonical records, as qrdb's ActiveFactorChecker requires.
 func (m *MemoryUserAuthFactors) HasActiveFactor(_ context.Context, userID uint64) (bool, error) {

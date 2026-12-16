@@ -934,6 +934,107 @@ func TestFirstBootBootstrap_ReEntryStopsWhenTheBoundFactorCannotBeRead(t *testin
 	assert.Len(t, active, 1)
 }
 
+
+// strictListFailingServicer is a factor store whose strict enumeration hits
+// an unreadable factor, while its List (like the pinned qrdb List) skips the
+// factor and answers with a nil error.
+type strictListFailingServicer struct {
+	*testutil.MemoryUserAuthFactors
+}
+
+var errStrictListUnreadable = errors.New("injected unreadable old factor")
+
+func (strictListFailingServicer) ListStrict(context.Context, uint64) ([]*qrdbsdk.AuthFactor, error) {
+	return nil, errStrictListUnreadable
+}
+
+// lenientOnlyFactorServicer has no strict enumeration, as go-qrdb's
+// UserAuthFactor service does not today.
+type lenientOnlyFactorServicer struct {
+	qrdbsdk.UserAuthFactorServicer
+}
+
+// TestFirstBootBootstrap_ReEntryStopsWhenFactorEnumerationIsIncomplete is the
+// go-quicbaas#2992 regression: a re-entered first boot whose superseded-factor
+// sweep cannot enumerate every factor of the admin stops before the
+// super-admin grant, and the next boot, with a complete enumeration, finishes.
+func TestFirstBootBootstrap_ReEntryStopsWhenFactorEnumerationIsIncomplete(t *testing.T) {
+	cases := []struct {
+		name  string
+		wrap  func(*testutil.MemoryUserAuthFactors) qrdbsdk.UserAuthFactorServicer
+		cause error
+	}{
+		{
+			name:  "an unreadable old factor",
+			wrap:  func(f *testutil.MemoryUserAuthFactors) qrdbsdk.UserAuthFactorServicer { return strictListFailingServicer{f} },
+			cause: errStrictListUnreadable,
+		},
+		{
+			name:  "no strict enumeration",
+			wrap:  func(f *testutil.MemoryUserAuthFactors) qrdbsdk.UserAuthFactorServicer { return lenientOnlyFactorServicer{f} },
+			cause: iam.ErrStrictFactorListingUnavailable,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, c, factors, _ := bootOnceAndDropTheGrant(t)
+			ctx := context.Background()
+
+			normal := c.certLoginFactors
+			incomplete, err := iam.NewCertLoginFactorEnroller(tc.wrap(factors))
+			require.NoError(t, err)
+			c.certLoginFactors = incomplete
+
+			err = srv.firstBootBootstrap(ctx, c)
+			var bootErr *FirstBootBootstrapError
+			require.ErrorAs(t, err, &bootErr)
+			assert.Equal(t, "revoke superseded admin login factors", bootErr.Op)
+			require.ErrorAs(t, err, new(*iam.CertLoginFactorEnumerationError))
+			require.ErrorIs(t, err, tc.cause)
+			active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+			require.NoError(t, err)
+			assert.Empty(t, active, "an incomplete factor enumeration must stop the boot before the grant")
+
+			c.certLoginFactors = normal
+			require.NoError(t, srv.firstBootBootstrap(ctx, c), "the next boot retries the sweep")
+			active, err = c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+			require.NoError(t, err)
+			assert.Len(t, active, 1)
+		})
+	}
+}
+
+// TestFirstBootBootstrap_CreatingBootSkipsTheSupersededSweep pins that the
+// boot which creates the admin does not need a strict enumeration: the user
+// it just created has no factor an earlier boot enrolled.
+func TestFirstBootBootstrap_CreatingBootSkipsTheSupersededSweep(t *testing.T) {
+	srv := withTempServer(t)
+	srv.config.Auth.AllowPasswordAuth = false
+	srv.config.Auth.InsecureDevMode = false
+	srv.xkmsCA = newFakeTrustedCA(t)
+	srv.config.IAM.SPIFFETrustDomain = testTrustDomain
+	c, factors := buildTestIAMComponentsWithFactors(t)
+	lenient, err := iam.NewCertLoginFactorEnroller(lenientOnlyFactorServicer{factors})
+	require.NoError(t, err)
+	c.certLoginFactors = lenient
+	ctx := context.Background()
+
+	var banner adminEnrollmentBanner
+	restore := captureFirstBootBanner(t, &banner)
+	defer restore()
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	require.NotEmpty(t, banner.CertPath)
+	pemBytes, err := os.ReadFile(banner.CertPath)
+	require.NoError(t, err)
+	cert, err := parseCertLoginPEM(pemBytes)
+	require.NoError(t, err)
+	requireActiveCertFactor(t, factors, cert)
+	active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Len(t, active, 1)
+}
+
 // TestFirstBootBootstrap_ReEntryResolvesTheAdminByUsernameNotEmail pins that a
 // re-entered first boot resolves the bootstrap administrator by the username
 // go-qrdb's first boot verified, not by the configured email: the email is
