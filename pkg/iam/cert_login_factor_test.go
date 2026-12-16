@@ -636,7 +636,6 @@ func TestCertLoginFactorEnroller_RevokeSupersededCertFactors_FailsClosed(t *test
 	})
 }
 
-
 // unreadableOldFactorStore behaves as go-qrdb's UserAuthFactor service does
 // when one of the user's factors cannot be read: List skips it and answers
 // with a nil error, and the strict enumeration reports the failed read.
