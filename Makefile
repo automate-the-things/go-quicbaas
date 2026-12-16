@@ -1600,19 +1600,6 @@ openapi: ## Regenerate api/openapi/quicbaas-v1.yaml from the REST route table
 check-openapi: ## Fail if api/openapi/quicbaas-v1.yaml differs from the REST route table
 	@$(GOTEST) $(OPENAPI_TEST) -count=1
 
-.PHONY: openapi check-openapi
-# SPEC row openapi-generated: api/openapi/quicbaas-v1.yaml is generated from
-# the REST route table (pkg/api/rest Routes(), the base build's routes) and is
-# never edited by hand. TestOpenAPIDocument_MatchesRouteTable, which the unit
-# test stage runs under the rest tag, fails CI when the file and the table
-# differ; check-openapi runs that test alone, and openapi rewrites the file.
-OPENAPI_TEST := -tags 'rest' -run '^TestOpenAPIDocument_MatchesRouteTable$$' ./pkg/api/rest/
-openapi: ## Regenerate api/openapi/quicbaas-v1.yaml from the REST route table
-	@$(GOTEST) $(OPENAPI_TEST) -count=1 -update-openapi
-	@echo "$(GREEN)Wrote api/openapi/quicbaas-v1.yaml$(NC)"
-check-openapi: ## Fail if api/openapi/quicbaas-v1.yaml differs from the REST route table
-	@$(GOTEST) $(OPENAPI_TEST) -count=1
-
 .PHONY: check-ci-image-cache
 # scripts/ci-image-cache_test.sh drives scripts/ci-image-cache.sh v6 against
 # stub make, docker and curl binaries, without a daemon, a registry or the
