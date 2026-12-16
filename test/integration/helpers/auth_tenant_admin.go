@@ -473,23 +473,6 @@ func CreateTenantRole(ctx context.Context, baseURL, tenantID, roleID, name, bear
 	return err
 }
 
-// retryLogKey carries, in a context, where retryUnavailable reports each
-// retried attempt.
-type retryLogKey struct{}
-
-// withRetryLog returns ctx carrying logf, which retryUnavailable calls once
-// for each 503 it retries, so a slow tenant setup names the call that got
-// the 503 and the server's reason. A test passes t.Logf.
-func withRetryLog(ctx context.Context, logf func(format string, args ...any)) context.Context {
-	return context.WithValue(ctx, retryLogKey{}, logf)
-}
-
-// retryLogf returns the logger withRetryLog put in ctx, or nil.
-func retryLogf(ctx context.Context) func(format string, args ...any) {
-	logf, _ := ctx.Value(retryLogKey{}).(func(format string, args ...any))
-	return logf
-}
-
 // retryUnavailable calls op and, while it fails with an *AuthBadStatusError
 // carrying 503, waits and calls it again. A 503 is the server's retryable
 // "store unavailable" answer: a check that could not reach the store (for

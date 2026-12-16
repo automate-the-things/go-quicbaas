@@ -103,10 +103,30 @@ func waitForLeader(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// retryLogKey carries, in a context, where the retry loops report each
+// retried attempt.
+type retryLogKey struct{}
+
+// withRetryLog returns ctx carrying logf, which retryUnavailable calls once
+// for each 503 it retries and LeaderRetryTransport once for each
+// leader-election 503 it resends, so a slow tenant setup names the call that
+// got the 503 and the server's reason. A test passes t.Logf.
+func withRetryLog(ctx context.Context, logf func(format string, args ...any)) context.Context {
+	return context.WithValue(ctx, retryLogKey{}, logf)
+}
+
+// retryLogf returns the logger withRetryLog put in ctx, or nil.
+func retryLogf(ctx context.Context) func(format string, args ...any) {
+	logf, _ := ctx.Value(retryLogKey{}).(func(format string, args ...any))
+	return logf
+}
+
 // LeaderRetryTransport resends a request, at most Retries times with Wait
 // between attempts, while the answer is IsLeaderNotAvailable. Every other
 // answer, and the last one once the retries run out, is returned with its
-// status, headers and body as they stand. A request whose body cannot be
+// status, headers and body as they stand. Each resend is reported through
+// the logger withRetryLog put in the request's context, so a caller's retry
+// log shows the POSTs this transport made below its own retry loop. A request whose body cannot be
 // rebuilt (no GetBody) is never resent.
 type LeaderRetryTransport struct {
 	Base    http.RoundTripper
@@ -143,6 +163,10 @@ func (t *LeaderRetryTransport) RoundTrip(req *http.Request) (*http.Response, err
 		resp.Body = io.NopCloser(bytes.NewReader(body))
 		if i >= t.Retries || !canResend || !IsLeaderNotAvailable(resp.StatusCode, body) {
 			return resp, nil
+		}
+		if logf := retryLogf(req.Context()); logf != nil {
+			logf("%s %s: leader retry %d got %d, retrying in %s: %s",
+				req.Method, req.URL.Path, i+1, resp.StatusCode, t.Wait, strings.TrimSpace(string(body)))
 		}
 		if waitForLeader(req.Context(), t.Wait) != nil {
 			return resp, nil
