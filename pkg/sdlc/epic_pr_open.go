@@ -40,7 +40,10 @@ type EpicPRResult struct {
 // changes an existing pull request's head, base, draft flag or labels: on
 // Gitea and GitLab, which mark a draft by a title prefix, a draft's title
 // keeps its prefix (keepDraftTitle), and an edit that leaves it ready for
-// review is reported as *ForgeWriteNotAppliedError. It
+// review is reported as *ForgeWriteNotAppliedError. An edit that changes only
+// the body sends no title; one that changes the title first reads the pull
+// request again and takes the title from the draft state the forge holds
+// then, so a PR marked ready since the listing is not returned to draft. It
 // refuses, without a write: an input EpicPullRequestSpec refuses (no backup
 // ref among them, SF-TR-03); an open pull request from the epic branch into
 // another base; more than one open pull request from the epic branch; and a
@@ -100,11 +103,37 @@ func EpicPR(ctx context.Context, forge ForgeBackend, repo RepoRef, in EpicPRInpu
 	if !ok {
 		return nil, &ForgeUnsupportedError{Type: forge.Type(), Capability: "EditPullRequest"}
 	}
-	edited, err := editor.EditPullRequest(ctx, repo, current.Number, title, spec.Body)
+	if title != current.Title {
+		// The listing may be stale: someone may have marked the PR ready
+		// since, by dropping its prefix. Neither forge's edit API takes a
+		// condition on the current title, so the PR is read again and the
+		// title follows the draft state the forge holds now.
+		fresh, err := forge.GetPullRequest(ctx, repo, current.Number)
+		if err != nil {
+			return nil, err
+		}
+		if !isEpicPull(repo, spec.HeadRef, *fresh) || fresh.BaseRef != spec.BaseRef {
+			return nil, &InvalidInputError{
+				Field:   "pull_request",
+				Message: fmt.Sprintf("pull request #%d is no longer open from %s into %s", current.Number, spec.HeadRef, spec.BaseRef),
+			}
+		}
+		current = *fresh
+		title = keepDraftTitle(forge.Type(), current, spec.Title)
+		if current.Title == title && current.Body == spec.Body {
+			return &EpicPRResult{PullRequest: &current}, nil
+		}
+	}
+	// A body-only edit sends no title, so it cannot write back a stale one.
+	sendTitle := title
+	if title == current.Title {
+		sendTitle = ""
+	}
+	edited, err := editor.EditPullRequest(ctx, repo, current.Number, sendTitle, spec.Body)
 	if err != nil {
 		return nil, err
 	}
-	if current.Draft && !edited.Draft {
+	if sendTitle != "" && current.Draft && !edited.Draft {
 		return nil, &ForgeWriteNotAppliedError{
 			Type:      forge.Type(),
 			Operation: "EpicPR",
