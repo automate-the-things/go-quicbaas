@@ -862,6 +862,10 @@ type Server struct {
 	// Each shard gets its own embedded-transport SDK client on first access.
 	qrdbClient *ShardedClient
 
+	// clusterClientCAs caches the cluster members' published platform CA
+	// bundles the listeners trust as client CAs (cluster_client_cas.go).
+	clusterClientCAs clusterClientCACache
+
 	// Embedded agent state — non-nil when the in-process agent runtime is
 	// running. Initialized by startEmbeddedFleetNode; cleaned up by
 	// stopEmbeddedFleetNode during graceful shutdown.
