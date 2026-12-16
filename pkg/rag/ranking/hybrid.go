@@ -29,7 +29,7 @@ type HybridRanker struct {
 func NewHybridRanker(config Config, reranker Reranker) *HybridRanker {
 	return &HybridRanker{
 		bm25:     NewBM25(config.BM25K1, config.BM25B),
-		rrf:      NewRRF(config.RRFK),
+		rrf:      NewWeightedRRF(config.RRFK, config.VectorWeight, config.KeywordWeight),
 		reranker: reranker,
 		config:   config,
 	}
@@ -99,6 +99,12 @@ func (h *HybridRanker) RankWithMetadata(results []Result, query string, metadata
 
 // RankHybrid performs hybrid ranking combining vector and keyword results.
 func (h *HybridRanker) RankHybrid(vectorResults, keywordResults []Result, query string) ([]ScoredResult, error) {
+	return h.RankHybridWeighted(vectorResults, keywordResults, query, h.config.VectorWeight, h.config.KeywordWeight)
+}
+
+// RankHybridWeighted is RankHybrid with the vector and keyword fusion
+// weights given per call instead of the ranker's configured ones.
+func (h *HybridRanker) RankHybridWeighted(vectorResults, keywordResults []Result, query string, vectorWeight, keywordWeight float32) ([]ScoredResult, error) {
 	if query == "" {
 		return nil, ErrEmptyQuery
 	}
@@ -127,8 +133,16 @@ func (h *HybridRanker) RankHybrid(vectorResults, keywordResults []Result, query 
 		}
 	}
 
+	// RRF ranks by list position, so the keyword list must be in BM25 order,
+	// not the order the caller passed it in.
+	keywordRanked := make([]Result, len(keywordResults))
+	copy(keywordRanked, keywordResults)
+	sort.SliceStable(keywordRanked, func(i, j int) bool {
+		return keywordRanked[i].KeywordScore > keywordRanked[j].KeywordScore
+	})
+
 	// Fuse results using RRF
-	fusedResults := h.rrf.Fuse(vectorResults, keywordResults)
+	fusedResults := NewWeightedRRF(h.config.RRFK, vectorWeight, keywordWeight).Fuse(vectorResults, keywordRanked)
 
 	// Apply reranking if enabled
 	if h.config.EnableRerank && h.reranker != nil {

@@ -642,6 +642,10 @@ func (h *IAMHandler) RequestDeletion(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The GDPR manager decides tenants:delete itself for an erasure of any
+	// account but the caller's own, in the request's tenant, with the
+	// decider bound here.
+	ctx = iam.WithCallerGrantDecider(ctx, h.server.tenantGrantDecider(tenantID))
 
 	// Request deletion
 	deletionReq, err := manager.RequestDeletion(ctx, tenantID, userID, requestedBy, req.Reason, req.DeleteCategories, req.PreserveCategories, req.GracePeriodDays)

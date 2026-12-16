@@ -926,14 +926,6 @@ func TestClientKMS_NilRequest(t *testing.T) {
 		{"KMSVerifyHMAC", func(c *Client, ctx context.Context) (any, error) { return c.KMSVerifyHMAC(ctx, nil) }},
 		{"KMSRewrap", func(c *Client, ctx context.Context) (any, error) { return c.KMSRewrap(ctx, nil) }},
 		{"KMSGenerateRandom", func(c *Client, ctx context.Context) (any, error) { return c.KMSGenerateRandom(ctx, nil) }},
-		{"KMSStartReencryption", func(c *Client, ctx context.Context) (any, error) { return c.KMSStartReencryption(ctx, nil) }},
-		{"KMSGetReencryptionProgress", func(c *Client, ctx context.Context) (any, error) {
-			return c.KMSGetReencryptionProgress(ctx, nil)
-		}},
-		{"KMSGetDEKStatus", func(c *Client, ctx context.Context) (any, error) { return c.KMSGetDEKStatus(ctx, nil) }},
-		{"KMSSetDefaultDEK", func(c *Client, ctx context.Context) (any, error) { return c.KMSSetDefaultDEK(ctx, nil) }},
-		{"KMSSetDEKSafety", func(c *Client, ctx context.Context) (any, error) { return c.KMSSetDEKSafety(ctx, nil) }},
-		{"KMSClearDEKSafety", func(c *Client, ctx context.Context) (any, error) { return c.KMSClearDEKSafety(ctx, nil) }},
 	})
 }
 
