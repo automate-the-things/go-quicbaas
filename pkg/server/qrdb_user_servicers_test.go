@@ -237,7 +237,6 @@ func TestQRDBUserAuthFactorServicerProxy_UnavailableFailsClosed(t *testing.T) {
 	}
 }
 
-
 // TestQRDBUserAuthFactorServicerProxy_ListStrict pins go-quicbaas#2992: the
 // proxy forwards a strict enumeration when the node service offers one and
 // otherwise refuses, never falling back to the lenient List.

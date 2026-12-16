@@ -934,7 +934,6 @@ func TestFirstBootBootstrap_ReEntryStopsWhenTheBoundFactorCannotBeRead(t *testin
 	assert.Len(t, active, 1)
 }
 
-
 // strictListFailingServicer is a factor store whose strict enumeration hits
 // an unreadable factor, while its List (like the pinned qrdb List) skips the
 // factor and answers with a nil error.
@@ -965,13 +964,17 @@ func TestFirstBootBootstrap_ReEntryStopsWhenFactorEnumerationIsIncomplete(t *tes
 		cause error
 	}{
 		{
-			name:  "an unreadable old factor",
-			wrap:  func(f *testutil.MemoryUserAuthFactors) qrdbsdk.UserAuthFactorServicer { return strictListFailingServicer{f} },
+			name: "an unreadable old factor",
+			wrap: func(f *testutil.MemoryUserAuthFactors) qrdbsdk.UserAuthFactorServicer {
+				return strictListFailingServicer{f}
+			},
 			cause: errStrictListUnreadable,
 		},
 		{
-			name:  "no strict enumeration",
-			wrap:  func(f *testutil.MemoryUserAuthFactors) qrdbsdk.UserAuthFactorServicer { return lenientOnlyFactorServicer{f} },
+			name: "no strict enumeration",
+			wrap: func(f *testutil.MemoryUserAuthFactors) qrdbsdk.UserAuthFactorServicer {
+				return lenientOnlyFactorServicer{f}
+			},
 			cause: iam.ErrStrictFactorListingUnavailable,
 		},
 	}
