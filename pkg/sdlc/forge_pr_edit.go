@@ -57,26 +57,29 @@ var draftTitlePrefixes = map[ForgeType][]string{
 // keepDraftTitle returns the title to send when current's title is rewritten
 // to title on forge, so that the rewrite leaves a draft in draft (SF-TR-05,
 // SF-D-25). On a forge that marks a draft by a title prefix, a draft's new
-// title keeps the prefix current's title carries, or takes the forge's own
-// when it carries none; a title that already has a prefix is sent as is. A
-// pull request that is not draft, or a forge with a draft field (GitHub),
-// gets title unchanged.
+// title keeps the prefix current's title carries; a title that already has a
+// known prefix is sent as is. A draft whose title carries none of the known
+// prefixes is marked by one the server was configured with (Gitea's
+// PULL_REQUEST_WORK_IN_PROGRESS_PREFIXES): its marker is unknown here, so its
+// title is returned untouched rather than given a default prefix the server
+// may not recognise, which would take it out of draft. A pull request that is
+// not draft, or a forge with a draft field (GitHub), gets title unchanged.
 func keepDraftTitle(forge ForgeType, current ForgePullRequest, title string) string {
 	prefixes := draftTitlePrefixes[forge]
 	if !current.Draft || len(prefixes) == 0 {
 		return title
 	}
 	for _, prefix := range prefixes {
-		if hasPrefixFold(title, prefix) {
-			return title
-		}
-	}
-	for _, prefix := range prefixes {
 		if hasPrefixFold(current.Title, prefix) {
+			for _, own := range prefixes {
+				if hasPrefixFold(title, own) {
+					return title
+				}
+			}
 			return current.Title[:len(prefix)] + title
 		}
 	}
-	return prefixes[0] + title
+	return current.Title
 }
 
 // hasPrefixFold reports whether s begins with prefix, ignoring case.

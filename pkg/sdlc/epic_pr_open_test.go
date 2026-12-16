@@ -319,6 +319,9 @@ func TestSF_TR_05_EditPullRequestAdapters(t *testing.T) {
 type prefixDraftServer struct {
 	kind   ForgeType
 	branch string
+	// prefixes, when set, are the only draft prefixes the server recognises
+	// (an operator's PULL_REQUEST_WORK_IN_PROGRESS_PREFIXES).
+	prefixes []string
 
 	mu    sync.Mutex
 	title string
@@ -346,6 +349,9 @@ func (s *prefixDraftServer) draft() bool {
 	prefixes := []string{"WIP:", "[WIP]"}
 	if s.kind == ForgeGitLab {
 		prefixes = []string{"Draft:", "[Draft]", "(Draft)"}
+	}
+	if s.prefixes != nil {
+		prefixes = s.prefixes
 	}
 	for _, prefix := range prefixes {
 		if strings.HasPrefix(strings.ToUpper(s.title), strings.ToUpper(prefix)) {
@@ -459,6 +465,42 @@ func TestSF_TR_05_EpicPRRefreshKeepsDraftOnPrefixForges(t *testing.T) {
 	}
 }
 
+// TestSF_TR_05_EpicPRRefreshKeepsACustomPrefixDraft proves that on a Gitea
+// server configured to recognise only a custom draft prefix, a refresh leaves
+// the draft's title as it is and so leaves it draft (SF-TR-05, SF-D-25): the
+// marker is unknown, and the shipped default would not keep it draft.
+func TestSF_TR_05_EpicPRRefreshKeepsACustomPrefixDraft(t *testing.T) {
+	in := epicOpenInput()
+	spec, err := EpicPullRequestSpec(in)
+	if err != nil {
+		t.Fatalf("EpicPullRequestSpec: %v", err)
+	}
+	const title = "[DO NOT MERGE] old title"
+	srv := &prefixDraftServer{
+		kind: ForgeGitea, branch: spec.HeadRef, prefixes: []string{"[DO NOT MERGE]"},
+		title: title, body: "old body",
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	forge, err := NewGiteaBackend(GiteaConfig{BaseURL: ts.URL, Token: "t", Waiter: &immediateWaiter{}})
+	if err != nil {
+		t.Fatalf("gitea backend: %v", err)
+	}
+
+	got, err := EpicPR(context.Background(), forge, epicRepo, in)
+	if err != nil {
+		t.Fatalf("EpicPR: %v", err)
+	}
+	state := srv.state()
+	if !got.Updated || !got.PullRequest.Draft || !state.draft {
+		t.Fatalf("updated=%v draft=%v, forge draft=%v; want an update that stays draft",
+			got.Updated, got.PullRequest.Draft, state.draft)
+	}
+	if state.title != title || state.body != spec.Body {
+		t.Errorf("forge holds %q, want the title untouched (%q) and the rendered body", state.title, title)
+	}
+}
+
 // TestSF_TR_05_EpicPRReportsADraftTheEditMadeReady proves EpicPR reports an
 // edit after which the forge holds the draft as ready for review.
 func TestSF_TR_05_EpicPRReportsADraftTheEditMadeReady(t *testing.T) {
@@ -498,10 +540,11 @@ func TestKeepDraftTitle(t *testing.T) {
 		{ForgeGitea, ForgePullRequest{Draft: true, Title: "[WIP] old"}, "new", "[WIP] new"},
 		{ForgeGitea, ForgePullRequest{Draft: true, Title: "Wip: old"}, "new", "Wip: new"},
 		{ForgeGitea, ForgePullRequest{Draft: true, Title: "WIP: old"}, "WIP: new", "WIP: new"},
-		{ForgeGitea, ForgePullRequest{Draft: true, Title: "custom old"}, "new", "WIP: new"},
+		{ForgeGitea, ForgePullRequest{Draft: true, Title: "custom old"}, "new", "custom old"},
+		{ForgeGitea, ForgePullRequest{Draft: true, Title: "custom old"}, "WIP: new", "custom old"},
 		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "Draft: old"}, "new", "Draft: new"},
 		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "[Draft] old"}, "new", "[Draft] new"},
-		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "old"}, "new", "Draft: new"},
+		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "old"}, "new", "old"},
 	}
 	for _, tc := range cases {
 		if got := keepDraftTitle(tc.kind, tc.current, tc.title); got != tc.want {
