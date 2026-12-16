@@ -37,7 +37,10 @@ type EpicPRResult struct {
 // so the per-tick pass (#1694) may call it every tick.
 //
 // EpicPR opens no `train/` branch or pull request, pushes nothing and never
-// changes an existing pull request's head, base, draft flag or labels. It
+// changes an existing pull request's head, base, draft flag or labels: on
+// Gitea and GitLab, which mark a draft by a title prefix, a draft's title
+// keeps its prefix (keepDraftTitle), and an edit that leaves it ready for
+// review is reported as *ForgeWriteNotAppliedError. It
 // refuses, without a write: an input EpicPullRequestSpec refuses (no backup
 // ref among them, SF-TR-03); an open pull request from the epic branch into
 // another base; more than one open pull request from the epic branch; and a
@@ -87,16 +90,28 @@ func EpicPR(ctx context.Context, forge ForgeBackend, repo RepoRef, in EpicPRInpu
 				current.Number, spec.HeadRef, current.BaseRef, spec.BaseRef),
 		}
 	}
-	if current.Title == spec.Title && current.Body == spec.Body {
+	// A draft's title keeps the prefix that makes it a draft on Gitea and
+	// GitLab: without it the rewrite would mark an unlabelled PR ready.
+	title := keepDraftTitle(forge.Type(), current, spec.Title)
+	if current.Title == title && current.Body == spec.Body {
 		return &EpicPRResult{PullRequest: &current}, nil
 	}
 	editor, ok := forge.(PullRequestEditor)
 	if !ok {
 		return nil, &ForgeUnsupportedError{Type: forge.Type(), Capability: "EditPullRequest"}
 	}
-	edited, err := editor.EditPullRequest(ctx, repo, current.Number, spec.Title, spec.Body)
+	edited, err := editor.EditPullRequest(ctx, repo, current.Number, title, spec.Body)
 	if err != nil {
 		return nil, err
+	}
+	if current.Draft && !edited.Draft {
+		return nil, &ForgeWriteNotAppliedError{
+			Type:      forge.Type(),
+			Operation: "EpicPR",
+			Subject:   fmt.Sprintf("%s#%d", repo, current.Number),
+			Want:      "draft",
+			Got:       "ready for review",
+		}
 	}
 	return &EpicPRResult{PullRequest: edited, Updated: true}, nil
 }
