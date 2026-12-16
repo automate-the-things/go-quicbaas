@@ -109,6 +109,12 @@ func TestServer_SDKCreateIfAbsent_LostReplyLeavesTheOutcomeUnknown(t *testing.T)
 	var hold atomic.Bool
 	hold.Store(true)
 	committed := make(chan error, 1)
+	// release opens only once the caller's QRDBCreateIfAbsent has returned.
+	// The server's request context is not used: its deadline comes from the
+	// propagated grpc-timeout and nothing orders it before the caller's own.
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseReply := func() { releaseOnce.Do(func() { close(release) }) }
 	holdReply := func(ctx context.Context, req any, info *ggrpc.UnaryServerInfo, handler ggrpc.UnaryHandler) (any, error) {
 		if info.FullMethod != "/qrdb.v1.QRDBService/PutIfAbsent" || !hold.CompareAndSwap(true, false) {
 			return handler(ctx, req)
@@ -118,10 +124,13 @@ func TestServer_SDKCreateIfAbsent_LostReplyLeavesTheOutcomeUnknown(t *testing.T)
 		// caller has given up on it.
 		resp, err := handler(context.WithoutCancel(ctx), req)
 		committed <- err
-		<-ctx.Done()
+		<-release
 		return resp, err
 	}
 	ctx, emb, addr, clientTLS := server.QRDBGRPCDataNodeWith(t, holdReply)
+	// Registered after the node, so it runs before the node stops: a test
+	// that fails before the release never leaves the handler held.
+	t.Cleanup(releaseReply)
 	c, err := quicbaassdk.NewClient(addr, quicbaassdk.WithTLSConfig(clientTLS))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
@@ -131,6 +140,7 @@ func TestServer_SDKCreateIfAbsent_LostReplyLeavesTheOutcomeUnknown(t *testing.T)
 	callCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	created, err := quicbaassdk.QRDBCreateIfAbsent(callCtx, data.KV(), key, []byte("first"))
+	releaseReply()
 	require.Error(t, err, "the caller's deadline ends the call before the reply")
 	require.False(t, created, "a call that failed acknowledges nothing")
 	select {

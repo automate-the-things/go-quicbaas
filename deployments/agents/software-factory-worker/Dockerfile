@@ -269,6 +269,16 @@ FROM debian:trixie-slim
 # (go-quicbaas#1746). gcovr is the coverage report trusted-firmware's
 # `make test` runs (go-quicbaas#1829).
 # file, cpio and wget are what go-trusted-platform's netboot and iso tests run (go-quicbaas#3117).
+#
+# git refuses a remote URL that carries a credential (go-quicbaas#3467):
+# transfer.credentialsInUrl=die at system scope, so a clone, fetch or push of
+# `https://user:token@host/...` fails before any network call instead of
+# storing the token in .git/config or showing it in output and process
+# listings. Credential helpers and header-based authentication
+# (http.extraHeader) are untouched. A git that drops the system config
+# (GIT_CONFIG_NOSYSTEM, as the merge-result base lookup in pkg/sdlc does) does
+# not see this setting, so that lookup refuses a credentialed URL itself
+# before any git runs (go-quicbaas#3605).
 ARG OPENJDK_MAJOR
 RUN set -eux; \
     if [ -z "${OPENJDK_MAJOR}" ]; then \
@@ -311,6 +321,7 @@ RUN set -eux; \
         wget \
         jq; \
     rm -rf /var/lib/apt/lists/*; \
+    git config --system transfer.credentialsInUrl die; \
     java -version 2>&1 | head -1 | grep -qF "\"${OPENJDK_MAJOR}."
 
 # DEVCACHE-ENV, the dev caches' client (../handbook/software/conventions/
@@ -1370,6 +1381,7 @@ RUN set -eux; \
 # leaks anything nor breaks an air-gapped build.
 RUN set -eux; \
     git --version; \
+    test "$(git config --system --get transfer.credentialsInUrl)" = die; \
     ssh -V; \
     golangci-lint --version; \
     gosec -version; \

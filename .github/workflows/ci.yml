@@ -5754,7 +5754,12 @@ jobs:
           # pull_request run of the same tree.
           mqproven() {
             [ "${QUEUE}" = true ] && [ -n "${MQ_PROOF}" ] || return 1
-            case "${MQ_SKIP}" in *",$1,"*) return 0;; esac
+            # go-quicbaas (#3507): integration-test-image has no proof key of
+            # its own; its if: skips it on integration-image's (with
+            # integration's), so the gate reads that key for it.
+            local key=$1
+            [ "$key" = integration-test-image ] && key=integration-image
+            case "${MQ_SKIP}" in *",$key,"*) return 0;; esac
             return 1
           }
           # v1.85.2: a skipped `once` job passes only where the toolchain
