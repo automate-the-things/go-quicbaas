@@ -409,6 +409,8 @@ When a tenant ID is present in the request context, key operations are automatic
 - **Single-tenant**: keys stored as `{keyID}`
 - **Multi-tenant**: keys stored as `tenant/{tenantID}/{keyID}`
 
+The go-xkms backend (`pkg/kms`) refuses `/` in a key name, so it stores a tenant-scoped key under `tenant.{tenantID}.{keyID}` and maps the name back to `tenant/{tenantID}/{keyID}` when it lists keys. A tenant ID never contains `.`, so the mapping is exact. System-tenant key names are unchanged. Creating or importing a key that isn't tenant-scoped but whose name starts with `tenant.` is refused (`ErrReservedKeyName`), because it would share a backend name with a tenant's key.
+
 At the storage layer, the full path includes the KMS prefix:
 
 - **Single-tenant**: `kms/keys/{keyID}`
