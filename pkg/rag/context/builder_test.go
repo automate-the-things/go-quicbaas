@@ -608,7 +608,6 @@ func TestBuilder_HardTruncationKeepsAPassageThatFits(t *testing.T) {
 	}
 }
 
-
 // TestBuilder_SmartTruncationKeepsAShortPassage: with a budget between 201
 // and 250 tokens the fixed overhead estimate leaves no room for the passage,
 // yet a short passage fits the rendered context. Smart truncation keeps it
