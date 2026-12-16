@@ -155,7 +155,7 @@ func Probes() []Probe {
 	return []Probe{
 		{Name: "toolchain, signing and every agent", Script: toolchainProbe},
 		{Name: "git refuses a remote URL that carries a credential, and helpers and headers still work",
-			Script: gitCredentialsInURLProbe, NetworkNone: true},
+			Script: gitURLUserinfoRefusalProbe, NetworkNone: true},
 		{Name: "devcache-env changes nothing when unconfigured", Script: devcacheEnvProbe, NetworkNone: true},
 		{Name: "serena answers an MCP initialize", Script: serenaHandshakeProbe, NetworkNone: true},
 		{Name: "serena reads every baked-in language by symbol, offline from an empty HOME",
@@ -198,15 +198,16 @@ git config gpg.ssh.allowedSignersFile /tmp/allowed
 printf "worker@invalid %s" "$(cat /tmp/signing-key.pub)" > /tmp/allowed
 git verify-commit HEAD`
 
-// gitCredentialsInURLProbe proves the image's git refuses a remote URL that
+// gitURLUserinfoRefusalProbe proves the image's git refuses a remote URL that
 // carries a credential (go-quicbaas#3467): the system configuration holds
 // transfer.credentialsInUrl=die, `git ls-remote` of a credentialed URL fails
 // with git's plaintext-credentials error and does not echo the token, and the
 // supported ways to authenticate, a credential helper and an http.extraHeader,
 // are not refused by it. It runs with no network: the refusal comes before any
 // connection, and the uncredentialed URL may fail only on the network.
-const gitCredentialsInURLProbe = `[ "$(git config --system --get transfer.credentialsInUrl)" = die ] || { echo "git's system configuration does not set transfer.credentialsInUrl=die: '$(git config --system --get transfer.credentialsInUrl)'"; exit 1; }
-if out=$(git ls-remote https://worker:probe-secret-token@example.invalid/repo.git 2>&1); then echo "git accepted a remote URL that carries a credential"; exit 1; fi
+const gitURLUserinfoRefusalProbe = `[ "$(git config --system --get transfer.credentialsInUrl)" = die ] || { echo "git's system configuration does not set transfer.credentialsInUrl=die: '$(git config --system --get transfer.credentialsInUrl)'"; exit 1; }
+userinfo=worker:probe-secret-token
+if out=$(git ls-remote "https://$userinfo@example.invalid/repo.git" 2>&1); then echo "git accepted a remote URL that carries a credential"; exit 1; fi
 case "$out" in *"uses plaintext credentials"*) ;; *) echo "git did not refuse the credentialed URL with its credentials-in-URL error: $out"; exit 1;; esac
 case "$out" in *probe-secret-token*) echo "git's refusal shows the credential: $out"; exit 1;; esac
 helped=$(printf 'protocol=https\nhost=example.invalid\n\n' | git -c credential.helper='!f() { echo username=worker; echo password=probe-helper-token; }; f' credential fill)

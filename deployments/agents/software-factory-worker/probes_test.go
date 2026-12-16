@@ -128,7 +128,7 @@ func TestProbes_SerenaLanguageServersRunAsALaneDoes(t *testing.T) {
 // before any connection is attempted.
 func TestProbes_GitRefusesCredentialsInURLOffline(t *testing.T) {
 	for _, p := range Probes() {
-		if p.Script != gitCredentialsInURLProbe {
+		if p.Script != gitURLUserinfoRefusalProbe {
 			continue
 		}
 		if !p.NetworkNone {
@@ -152,7 +152,7 @@ func runGitCredentialsInURLProbe(t *testing.T, systemConfig string) (string, err
 	if err := os.WriteFile(system, []byte(systemConfig), 0o600); err != nil {
 		t.Fatalf("write the system git configuration %s: %v", system, err)
 	}
-	cmd := exec.Command("sh", "-ec", gitCredentialsInURLProbe)
+	cmd := exec.Command("sh", "-ec", gitURLUserinfoRefusalProbe)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"GIT_CONFIG_SYSTEM="+system,
