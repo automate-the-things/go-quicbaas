@@ -57,7 +57,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "sdkpack:", err)
 		os.Exit(1)
 	}
-	fmt.Println("sdkpack: staged", *out)
+	fmt.Fprintln(os.Stdout, "sdkpack: staged", *out)
 }
 
 func run(npmJSON, dir, out string) error {
@@ -84,10 +84,10 @@ func run(npmJSON, dir, out string) error {
 		return fmt.Errorf("stage tarball: %w", err)
 	}
 	sum := sha256.Sum256(tarball)
-	if err := os.WriteFile(out+".sha256", []byte(hex.EncodeToString(sum[:])+"  "+filepath.Base(out)+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(out+".sha256", []byte(hex.EncodeToString(sum[:])+"  "+filepath.Base(out)+"\n"), 0o600); err != nil {
 		return fmt.Errorf("write checksum of %s: %w", out, err)
 	}
-	if err := os.WriteFile(out+".integrity", []byte(Integrity(tarball)+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(out+".integrity", []byte(Integrity(tarball)+"\n"), 0o600); err != nil {
 		return fmt.Errorf("write integrity of %s: %w", out, err)
 	}
 	return nil
