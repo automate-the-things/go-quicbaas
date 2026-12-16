@@ -109,6 +109,18 @@ where wiping and re-bootstrapping is the remedy. A CA-less deployment is
 unaffected — there was never a certificate to deliver, and that is its
 completed state.
 
+Before the grant, the re-entry revokes every login factor an earlier first boot
+enrolled for a superseded admin certificate. It must see all of the admin's
+factors to do so: an old factor it could not read would stay active and log in
+again once the read recovered. The sweep therefore enumerates strictly
+(`iam.StrictUserAuthFactorLister`), and when the enumeration fails or the
+factor store has none, the boot stops before the grant with
+`CertLoginFactorEnumerationError` (op `revoke superseded admin login factors`).
+go-qrdb's UserAuthFactor service has no strict enumeration yet (its `List`
+skips a factor it cannot read), so until it ships one a CA-backed re-entry on
+the embedded node stops there (go-quicbaas#2992). The boot that creates the
+admin skips the sweep: a user it just created has no earlier factor.
+
 ### How the refusal is tested
 
 Each guarantee above has a unit test that fails when the guarantee is
@@ -128,6 +140,7 @@ reverted. They run against the fresh-install fixture in
 | A failure inside qrdb's first-boot resumes through the role-name resolver (`RoleAdapter.GetRoleByName`) | `TestFirstBootBootstrap_ResumesAfterAFailureInsideQRDBFirstBoot` |
 | A CA-backed re-entry reissues, binds and delivers the admin credential before the grant | `TestFirstBootBootstrap_ReEntryReissuesTheAdminCredential` |
 | A CA-less re-entry completes without a bundle | `TestFirstBootBootstrap_CALessReEntryStillCompletes` |
+| A re-entry that cannot enumerate every admin factor stops before the grant | `TestFirstBootBootstrap_ReEntryStopsWhenFactorEnumerationIsIncomplete` |
 
 The `startService` tests stub the IAM seam. They prove the caller refuses a
 `*NoAdministratorError`, not that one is produced; producing one is the first

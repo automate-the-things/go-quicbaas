@@ -636,6 +636,95 @@ func TestCertLoginFactorEnroller_RevokeSupersededCertFactors_FailsClosed(t *test
 	})
 }
 
+
+// unreadableOldFactorStore behaves as go-qrdb's UserAuthFactor service does
+// when one of the user's factors cannot be read: List skips it and answers
+// with a nil error, and the strict enumeration reports the failed read.
+type unreadableOldFactorStore struct {
+	*testutil.MemoryUserAuthFactors
+	unreadableID string
+}
+
+var errUnreadableFactor = errors.New("injected unreadable factor")
+
+func (s unreadableOldFactorStore) List(ctx context.Context, userID uint64) ([]*qrdbsdk.AuthFactor, error) {
+	all, err := s.MemoryUserAuthFactors.List(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := all[:0]
+	for _, f := range all {
+		if f.ID != s.unreadableID {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+func (s unreadableOldFactorStore) ListStrict(ctx context.Context, userID uint64) ([]*qrdbsdk.AuthFactor, error) {
+	return nil, errUnreadableFactor
+}
+
+// TestCertLoginFactorEnroller_RevokeSupersededCertFactors_StopsWhenAnOldFactorIsUnreadable
+// is the go-quicbaas#2992 regression: an old factor the listing cannot read
+// must fail the sweep, not be left out of it and survive.
+func TestCertLoginFactorEnroller_RevokeSupersededCertFactors_StopsWhenAnOldFactorIsUnreadable(t *testing.T) {
+	enroller, factors := newTestEnroller(t)
+	ctx := context.Background()
+	unreadableCert := newTestCert(t, "admin", nil)
+	readableCert := newTestCert(t, "admin", nil)
+	newCert := newTestCert(t, "admin", nil)
+	unreadableID := enrollWithSource(t, enroller, testAdminQRDBUserID, unreadableCert, "first_boot_admin_cert")
+	enrollWithSource(t, enroller, testAdminQRDBUserID, readableCert, "first_boot_admin_cert")
+	enrollWithSource(t, enroller, testAdminQRDBUserID, newCert, "first_boot_admin_cert")
+
+	store := unreadableOldFactorStore{MemoryUserAuthFactors: factors, unreadableID: unreadableID}
+	sweeper, err := iam.NewCertLoginFactorEnroller(store)
+	if err != nil {
+		t.Fatalf("NewCertLoginFactorEnroller: %v", err)
+	}
+	err = sweeper.RevokeSupersededCertFactors(ctx, testAdminQRDBUserID, newCert, "first_boot_admin_cert")
+	var enumErr *iam.CertLoginFactorEnumerationError
+	if !errors.As(err, &enumErr) {
+		t.Fatalf("RevokeSupersededCertFactors error = %v, want *CertLoginFactorEnumerationError", err)
+	}
+	if enumErr.UserID != testAdminQRDBUserID {
+		t.Fatalf("UserID = %d, want %d", enumErr.UserID, testAdminQRDBUserID)
+	}
+	if !errors.Is(err, errUnreadableFactor) {
+		t.Fatalf("error = %v, want it to wrap the failed read", err)
+	}
+	// Nothing is revoked from a partial view: the caller retries the sweep.
+	mustResolve(t, factors, iam.MTLSCredentialKey(unreadableCert), "the unreadable old factor")
+	mustResolve(t, factors, iam.MTLSCredentialKey(readableCert), "the readable old factor")
+	mustResolve(t, factors, iam.MTLSCredentialKey(newCert), "current cert")
+}
+
+// listOnlyFactors exposes only qrdbsdk.UserAuthFactorServicer, as go-qrdb's
+// service does today: it has no strict enumeration.
+type listOnlyFactors struct {
+	qrdbsdk.UserAuthFactorServicer
+}
+
+func TestCertLoginFactorEnroller_RevokeSupersededCertFactors_RefusesWithoutAStrictListing(t *testing.T) {
+	enroller, factors := newTestEnroller(t)
+	ctx := context.Background()
+	oldCert := newTestCert(t, "admin", nil)
+	newCert := newTestCert(t, "admin", nil)
+	enrollWithSource(t, enroller, testAdminQRDBUserID, oldCert, "first_boot_admin_cert")
+	enrollWithSource(t, enroller, testAdminQRDBUserID, newCert, "first_boot_admin_cert")
+
+	lenient, err := iam.NewCertLoginFactorEnroller(listOnlyFactors{factors})
+	if err != nil {
+		t.Fatalf("NewCertLoginFactorEnroller: %v", err)
+	}
+	err = lenient.RevokeSupersededCertFactors(ctx, testAdminQRDBUserID, newCert, "first_boot_admin_cert")
+	if !errors.As(err, new(*iam.CertLoginFactorEnumerationError)) || !errors.Is(err, iam.ErrStrictFactorListingUnavailable) {
+		t.Fatalf("RevokeSupersededCertFactors error = %v, want *CertLoginFactorEnumerationError wrapping ErrStrictFactorListingUnavailable", err)
+	}
+	mustResolve(t, factors, iam.MTLSCredentialKey(oldCert), "old cert when the listing cannot be trusted")
+}
+
 // lookupFailingFactors is a factor store whose credential-key lookups always
 // fail, as a store that cannot read the indexed factor does.
 type lookupFailingFactors struct {
