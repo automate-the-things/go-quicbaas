@@ -195,6 +195,9 @@ services:
       - QUICBAAS_LOG_LEVEL=debug
       - QUICBAAS_LOG_FORMAT=text
       - CGO_ENABLED=0
+      # SPEC row kubernetes-build-tag: the suite checks the default build
+      # tags, which make hands over (DEVCONTAINER_COMPOSE).
+      - QUICBAAS_BUILD_TAGS=${QUICBAAS_BUILD_TAGS:-}
 
       # Cluster configuration
       - QUICBAAS_NODES=test-node1:8080,test-node2:8080,test-node3:8080
