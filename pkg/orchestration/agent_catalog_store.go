@@ -202,6 +202,13 @@ func (s *agentCatalogStore) writeAgent(ctx context.Context, tenantID string, age
 	if err := agent.Validate(); err != nil {
 		return err
 	}
+	// OWNERSHIP IS NEVER THE CALLER'S. A project-specific Agent is defined
+	// only by the create of its project (#2472), never by an ordinary catalog
+	// create, and an update keeps the stored owner below: no catalog write
+	// assigns, moves or clears Agent.ProjectID.
+	if create && strings.TrimSpace(agent.ProjectID) != "" {
+		return &InputValidationError{Field: "project_id", Message: "is set only by the create of the project the agent serves; leave it empty"}
+	}
 	key, err := agentDefinitionKey(tenantID, agent.ID)
 	if err != nil {
 		return err
@@ -222,6 +229,7 @@ func (s *agentCatalogStore) writeAgent(ctx context.Context, tenantID string, age
 	agent.CreatedAt = now
 	if held != nil {
 		agent.CreatedAt = held.CreatedAt
+		agent.ProjectID = held.ProjectID
 	}
 	data, err := json.Marshal(agent)
 	if err != nil {
@@ -343,10 +351,12 @@ func (s *agentCatalogStore) modifyAgent(ctx context.Context, tenantID, id string
 	if err != nil {
 		return false, err
 	}
+	owner := agent.ProjectID
 	if !modify(agent) {
 		return false, nil
 	}
 	agent.ID = id
+	agent.ProjectID = owner // a modification never moves the Agent's owner
 	if err := agent.Validate(); err != nil {
 		return false, err
 	}

@@ -145,28 +145,18 @@ func TestPolicyDocumentTools_ExactNumbers(t *testing.T) {
 			}
 		})
 	}
-	fake := &mcpPolicyDocs{}
-	r := policyDocsRegistry(t, fake)
+	r := policyDocsRegistry(t, &mcpPolicyDocs{})
 	ctx := tenantctx.WithTenant(context.Background(), "acme")
-	// The largest integer a float64 tells apart from its neighbours is kept.
-	_, err := r.executePolicyDocumentTool(ctx, policyDocumentsPutTool, map[string]interface{}{
-		"kind": "spend", "name": "edge", "version": float64(1<<53 - 1),
-		"spec": map[string]interface{}{"limit": float64(1<<53 - 1), "nested": []interface{}{1.5}},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, uint64(1<<53-1), fake.docs["spend/edge"].Version)
-	assert.JSONEq(t, `{"limit":9007199254740991,"nested":[1.5]}`, string(fake.docs["spend/edge"].Spec))
 	for name, args := range map[string]map[string]interface{}{
-		"float above 2^53":                {"version": float64(1 << 60)},
-		"float at 2^53":                   {"version": float64(1 << 53)},
-		"spec object integer past 2^53-1": {"spec": map[string]interface{}{"limit": float64(9007199254740992)}},
-		"nested spec integer past 2^53-1": {"spec": map[string]interface{}{"windows": []interface{}{
-			map[string]interface{}{"max": float64(-9007199254740993)},
-		}}},
-		"version overflow":     {"version": "18446744073709551616"},
-		"version not decimal":  {"version": "1e3"},
-		"spec text not object": {"spec": `[1]`},
-		"spec text invalid":    {"spec": `{"a":`},
+		"float above 2^53": {"version": float64(1 << 60)},
+		// 9007199254740993 decodes to exactly 2^53: as ambiguous as above.
+		"float at 2^53":               {"version": float64(1 << 53)},
+		"spec object integer at 2^53": {"spec": map[string]interface{}{"limit": float64(9007199254740993)}},
+		"spec object nested integer":  {"spec": map[string]interface{}{"windows": []interface{}{map[string]interface{}{"max": float64(-(1 << 60))}}}},
+		"version overflow":            {"version": "18446744073709551616"},
+		"version not decimal":         {"version": "1e3"},
+		"spec text not object":        {"spec": `[1]`},
+		"spec text invalid":           {"spec": `{"a":`},
 	} {
 		args["kind"], args["name"] = "spend", "cap"
 		if _, ok := args["spec"]; !ok {
@@ -175,6 +165,28 @@ func TestPolicyDocumentTools_ExactNumbers(t *testing.T) {
 		_, err := r.executePolicyDocumentTool(ctx, policyDocumentsPutTool, args)
 		assert.True(t, errors.Is(err, policy.ErrInvalidDoc) || errors.Is(err, policy.ErrInvalidSpec), "%s: %v", name, err)
 	}
+}
+
+// TestPolicyDocumentTools_ObjectSpecSafeNumbersPass pins that the object form
+// still signs numbers a float64 holds exactly, nested ones included, and a
+// json.Number literal unchanged.
+func TestPolicyDocumentTools_ObjectSpecSafeNumbersPass(t *testing.T) {
+	fake := &mcpPolicyDocs{}
+	r := policyDocsRegistry(t, fake)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	_, err := r.executePolicyDocumentTool(ctx, policyDocumentsPutTool, map[string]interface{}{
+		"kind": "spend", "name": "cap", "version": float64(1<<53 - 1),
+		"spec": map[string]interface{}{
+			"limit":   float64(1<<53 - 1),
+			"ratio":   0.25,
+			"exact":   json.Number("9007199254740993"),
+			"windows": []interface{}{map[string]interface{}{"max": float64(7)}},
+		},
+	})
+	require.NoError(t, err)
+	stored := fake.docs["spend/cap"]
+	assert.Equal(t, uint64(1<<53-1), stored.Version)
+	assert.JSONEq(t, `{"limit":9007199254740991,"ratio":0.25,"exact":9007199254740993,"windows":[{"max":7}]}`, string(stored.Spec))
 }
 
 func TestPolicyDocumentTools_ArgumentRefusals(t *testing.T) {
