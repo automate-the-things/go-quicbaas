@@ -799,20 +799,17 @@ func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToke
 			"state token and auth code are required", nil)
 	}
 
-	// Retrieve and validate state
-	state, err := m.stateStorage.GetState(ctx, stateToken)
+	// Take the state (one-time use): of concurrent callbacks with one state
+	// exactly one takes it. An expired state is consumed as well, and a
+	// failed take refuses the callback.
+	state, err := m.stateStorage.TakeState(ctx, stateToken)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return nil, ErrFederationStateNotFound
 		}
 		return nil, NewIAMError(ErrFederationStateInvalid, "iam.federation.callback",
-			"failed to get state", err)
+			"failed to take state", err)
 	}
-
-	// Delete state (one-time use)
-	defer func() {
-		_ = m.stateStorage.DeleteState(ctx, stateToken)
-	}()
 
 	// Check expiry (5-minute window) against the manager clock so freshness is
 	// deterministic in tests and consistent with state creation in BeginLogin.
