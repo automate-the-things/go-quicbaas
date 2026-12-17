@@ -262,7 +262,6 @@ func TestNewRegistry_LeavesCallerClientUnchanged(t *testing.T) {
 	}
 }
 
-
 // The registry client carries credentials on every request, so it refuses
 // any base URL that is not absolute https.
 func TestNewRegistry_RefusesANonHTTPSBaseURL(t *testing.T) {
