@@ -304,10 +304,13 @@ sdlc:
 ```
 
 `npm_registry_url` must be an absolute `https` URL. The versions it answers
-become image tags and build arguments, so the registry client refuses an `http`
-URL (and any other scheme) with an invalid-configuration error naming
-`npm_registry_url`, and the refresher is not built; no configuration value
-allows plaintext.
+become image tags and build arguments, so no configuration value allows
+plaintext. Configuration validation refuses an
+`sdlc.worker_image.npm_registry_url` that is not an absolute `https` URL (an
+`http` one included), so the daemon does not start until the key is corrected;
+the refusal names the key, not the URL. The registry client refuses such a URL
+too, and it refuses a redirect to any URL that is not `https`, checking the URL
+again after the caller's own redirect check, before the redirect is sent.
 
 Every key is also `QUICBAAS_SDLC_WORKER_IMAGE_*`. The loop starts only on a node
 with the SDLC module and a container engine; the boot log says which is missing.

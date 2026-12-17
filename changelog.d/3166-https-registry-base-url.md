@@ -9,8 +9,9 @@
   scheme with an error wrapping `provenance.ErrInvalidConfig`. No configuration
   value allows plaintext (#3166).
 - Both registry clients refuse a redirect to a URL that is not `https` before
-  the redirected request is sent; the caller's HTTP client is not modified
-  (#3166).
+  the redirected request is sent, checking the URL again after the caller's
+  own redirect check; the caller's HTTP client is not modified, and no refusal
+  names the redirect target or the configured registry URL (#3166).
 - Configuration validation refuses an `sdlc.worker_image.npm_registry_url`
   that is not an absolute `https` URL, so the setting is refused at load
   rather than at the first refresh (#3166).
