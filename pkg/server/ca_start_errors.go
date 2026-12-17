@@ -59,6 +59,12 @@ type caStore struct {
 	// hierarchy elsewhere (the cluster CA): a store that holds none of it is
 	// refused, under ErrCAStoreUnloadable, instead of initialized.
 	staged bool
+	// localKeys is the node-local CA keystore start-up opened (the PKCS#8
+	// store under the data directory), scanned for CA keys whatever backend
+	// the configured identities name now: a CA key left there by a previous
+	// signing backend (software before a switch to hardware) still occupies
+	// the store. Nil when there is none to scan.
+	localKeys xkmssdk.ServiceBackend
 }
 
 // caStoreItem is one thing of a CA that start-up looks for: the certificate
@@ -262,7 +268,7 @@ func (st caStore) strayCerts(ctx context.Context, configured map[string]bool) ([
 }
 
 // strayKeys returns every CA key kept in the backend of any configured
-// identity, whatever its name or algorithm: a CA key whose certificate was
+// identity, or in the node-local CA keystore, whatever its name or algorithm: a CA key whose certificate was
 // lost is still a trust anchor clients may have pinned.
 func (st caStore) strayKeys(ctx context.Context, configured map[string]bool) ([]caStoreItem, error) {
 	if st.keys == nil {
@@ -278,11 +284,19 @@ func (st caStore) strayKeys(ctx context.Context, configured map[string]bool) ([]
 		caKeyTypes[attrs.KeyType] = true
 		backends[attrs.StoreType] = backend
 	}
-	var others []caStoreItem
+	scans := make([]keyScan, 0, len(backends)+1)
 	for storeType, backend := range backends {
-		listed, err := backend.ListKeys(ctx)
+		scans = append(scans, keyScan{name: string(storeType), backend: backend})
+	}
+	if st.localKeys != nil {
+		scans = append(scans, keyScan{name: "node-local", backend: st.localKeys})
+	}
+	var others []caStoreItem
+	seen := make(map[caStoreItem]bool)
+	for _, scan := range scans {
+		listed, err := scan.backend.ListKeys(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("list the %s keys of the CA store: %w", storeType, err)
+			return nil, fmt.Errorf("list the %s keys of the CA store: %w", scan.name, err)
 		}
 		for _, attrs := range listed {
 			if attrs == nil || !caKeyTypes[attrs.KeyType] {
@@ -298,10 +312,21 @@ func (st caStore) strayKeys(ctx context.Context, configured map[string]bool) ([]
 			if configured[name] {
 				kind = "CA key"
 			}
-			others = append(others, caStoreItem{kind: kind, identity: name})
+			item := caStoreItem{kind: kind, identity: name}
+			if seen[item] {
+				continue // the same key listed by two scans of one backend
+			}
+			seen[item] = true
+			others = append(others, item)
 		}
 	}
 	return others, nil
+}
+
+// keyScan is one keystore strayKeys lists, named for the refusal.
+type keyScan struct {
+	name    string
+	backend xkmssdk.ServiceBackend
 }
 
 // unescapeStoreID returns the name behind an id the file storage lists: it
