@@ -9,8 +9,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
-func intp(n int) *int { return &n }
-
 func TestManifest_ScaleDefaults(t *testing.T) {
 	base := validManifest()
 	payload, err := signingPayload(base)
