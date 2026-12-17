@@ -342,8 +342,9 @@ func initConfig() {
 		os.Exit(1)
 	}
 
-	// Unmarshal config into struct.
-	if err := viper.Unmarshal(cfg); err != nil {
+	// Unmarshal config into struct, through the decode the Loader shares, so
+	// a bare bootstrap.seed or seed_trust key stays present and is refused.
+	if err := config.Decode(viper.GetViper(), cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to unmarshal configuration: %v\n", err)
 		os.Exit(1)
 	}

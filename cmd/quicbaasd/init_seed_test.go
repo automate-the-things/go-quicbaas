@@ -18,10 +18,12 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -102,4 +104,60 @@ func TestBuildInitConfig_CarriesBootstrap(t *testing.T) {
 	got := buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
 	require.Equal(t, operator.Bootstrap, got.Bootstrap)
 	require.Error(t, seedguard.CheckStartup(got.Bootstrap.Seed, got.Bootstrap.SeedTrust))
+}
+
+// withDaemonConfigFile points quicbaasd's config entry point at a file
+// holding content and runs initConfig, restoring the globals afterwards.
+func withDaemonConfigFile(t *testing.T, content string) {
+	t.Helper()
+	origCfg, origLog, origCfgFile := cfg, log, cfgFile
+	t.Cleanup(func() {
+		cfg, log, cfgFile = origCfg, origLog, origCfgFile
+		viper.Reset()
+	})
+	path := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	cfgFile = path
+	viper.Reset()
+	initConfig()
+}
+
+// TestInitConfig_BareBootstrapKeyIsRefused proves quicbaasd's own config
+// decode keeps a bare bootstrap.seed or seed_trust key present, as the
+// Loader does (#3739), so `start` and `init` refuse it: Shamir init writes
+// no init-done marker and no data dir.
+func TestInitConfig_BareBootstrapKeyIsRefused(t *testing.T) {
+	for name, block := range map[string]string{
+		"bare seed":  "bootstrap:\n  seed:\n",
+		"bare trust": "bootstrap:\n  seed_trust:\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			withDaemonConfigFile(t, "iam:\n  spiffe_trust_domain: quicbaas.example.test\n"+block)
+			if name == "bare seed" {
+				require.NotNil(t, cfg.Bootstrap.Seed, "a bare seed key is not an omitted seed")
+				require.Empty(t, *cfg.Bootstrap.Seed)
+			} else {
+				require.NotNil(t, cfg.Bootstrap.SeedTrust, "a bare seed_trust key is not an omitted pin")
+			}
+			require.Error(t, config.Validate(cfg))
+
+			dataDir := filepath.Join(t.TempDir(), "not-yet-created")
+			err := runInlineInit(&cobra.Command{Use: "init"}, &inlineInitFlags{
+				barrierStrategy:    barrierStrategyShamir,
+				credentialStrategy: "barrier",
+				dataDir:            dataDir,
+				shares:             3,
+				threshold:          2,
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "bootstrap")
+			assert.NoDirExists(t, dataDir)
+		})
+	}
+
+	t.Run("omitted", func(t *testing.T) {
+		withDaemonConfigFile(t, "logging:\n  level: info\n")
+		require.Nil(t, cfg.Bootstrap.Seed)
+		require.Nil(t, cfg.Bootstrap.SeedTrust)
+	})
 }
