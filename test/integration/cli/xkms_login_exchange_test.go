@@ -117,44 +117,7 @@ func TestXKMSLoginExchangePasskey(t *testing.T) {
 			t.Fatalf("[%s] %s: %v\nstdout: %s\nstderr: %s", runner.transport, create.Name, err, stdout, stderr)
 		}
 
-		passkey, err := helpers.NewSoftwarePasskey(xkxPasskeyRPID, xkxPasskeyOrigin)
-		if err != nil {
-			t.Fatalf("software passkey: %v", err)
-		}
-
-		// Enroll the account's first passkey.
-		options, session := xkxCeremony(t, client, rest, "/api/v1/webauthn/registration/begin", "", map[string]any{"email": email})
-		encoded, err := json.Marshal(options)
-		if err != nil {
-			t.Fatalf("encode creation options: %v", err)
-		}
-		attestation, err := passkey.Register(encoded)
-		if err != nil {
-			t.Fatalf("passkey register: %v", err)
-		}
-		_, _ = xkxCeremony(t, client, rest, "/api/v1/webauthn/registration/finish", session, attestation)
-
-		// Log in with it.
-		options, session = xkxCeremony(t, client, rest, "/api/v1/webauthn/login/begin", "", map[string]any{"email": email})
-		encoded, err = json.Marshal(options)
-		if err != nil {
-			t.Fatalf("encode request options: %v", err)
-		}
-		assertionJSON, err := passkey.Assert(string(encoded))
-		if err != nil {
-			t.Fatalf("passkey assert: %v", err)
-		}
-		var assertion map[string]any
-		if err := json.Unmarshal([]byte(assertionJSON), &assertion); err != nil {
-			t.Fatalf("decode assertion: %v", err)
-		}
-		answer, _ := xkxCeremony(t, client, rest, "/api/v1/webauthn/login/finish", session, assertion)
-
-		access := xkxStringField(t, answer, "access_token")
-		if token := xkxStringField(t, answer, "token"); token != access {
-			t.Fatalf("the passkey login's token is not its access_token")
-		}
-		refresh := xkxStringField(t, answer, "refresh_token")
+		access, refresh := xkxPasskeyLogin(t, client, rest, email)
 
 		xkxRequireKidInJWKS(t, client, rest, access)
 		xkxRequireUserinfo(t, client, rest, access, true)
@@ -165,6 +128,115 @@ func TestXKMSLoginExchangePasskey(t *testing.T) {
 		xkxRequireUserinfo(t, client, rest, renewedAccess, false)
 		xkxRequireRefreshRefused(t, client, rest, renewedRefresh, "a refresh token revoked by logout")
 	})
+}
+
+// TestXKMSLoginExchangePasskeyTenantBearer pins that a passkey login by a
+// tenant user yields a bearer bound to that user's tenant: its kid is
+// published, it reaches the user's own tenant, it is refused another tenant,
+// and logout revokes it.
+func TestXKMSLoginExchangePasskeyTenantBearer(t *testing.T) {
+	rest := xkxRESTEndpoint(t)
+	tenantA := helpers.TenantAdmin(t, rest, UniqueKey("xkx-pa")).Tenant()
+	tenantB := helpers.TenantAdmin(t, rest, UniqueKey("xkx-pb")).Tenant()
+
+	RunForTransports(t, "XKMSPasskeyTenantExchange", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+		client := helpers.NewHTTPClient(xkxRequestTimeout)
+		email := UniqueKey("xkx-tenant-passkey") + "@example.com"
+		xkxCreateTenantUser(t, client, rest, tenantA, email)
+
+		access, refresh := xkxPasskeyLogin(t, client, rest, email)
+
+		xkxRequireKidInJWKS(t, client, rest, access)
+		xkxRequireTenantREST(t, client, rest, access, tenantA.TenantID, true)
+		xkxRequireTenantREST(t, client, rest, access, tenantB.TenantID, false)
+
+		xkxRequireLogout(t, client, rest, access, refresh)
+		xkxRequireTenantREST(t, client, rest, access, tenantA.TenantID, false)
+		xkxRequireRefreshRefused(t, client, rest, refresh, "a refresh token revoked by logout")
+	})
+}
+
+// xkxCreateTenantUser creates the user email in tenant through REST as the
+// tenant's admin and binds it to a fresh role holding users:list, so the
+// tenant's user list is a route the user's own bearer may reach.
+func xkxCreateTenantUser(t *testing.T, client *http.Client, rest string, tenant *helpers.ProvisionedTenant, email string) {
+	t.Helper()
+	headers := map[string]string{"Authorization": "Bearer " + tenant.AdminBearer}
+	base := rest + "/api/v1/tenants/" + tenant.TenantID
+
+	status, _, raw := xkxDo(t, client, http.MethodPost, base+"/users", headers, map[string]any{
+		"email":   email,
+		"name":    "XKMS Tenant Passkey",
+		"enabled": true,
+	})
+	if status != http.StatusOK && status != http.StatusCreated {
+		t.Fatalf("POST %s/users: status %d: %s", base, status, raw)
+	}
+	var user map[string]any
+	if err := json.Unmarshal(raw, &user); err != nil {
+		t.Fatalf("decode user create answer: %v: %s", err, raw)
+	}
+	userID := xkxStringField(t, user, "id")
+
+	roleID := UniqueKey("xkx-users-list")
+	status, _, raw = xkxDo(t, client, http.MethodPost, base+"/roles", headers, map[string]any{
+		"id":          roleID,
+		"name":        roleID,
+		"permissions": []string{"users:list"},
+	})
+	if status != http.StatusOK && status != http.StatusCreated {
+		t.Fatalf("POST %s/roles: status %d: %s", base, status, raw)
+	}
+
+	status, _, raw = xkxDo(t, client, http.MethodPost, base+"/users/"+userID+"/role-bindings", headers, map[string]any{"role_id": roleID})
+	if status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
+		t.Fatalf("POST %s/users/%s/role-bindings: status %d: %s", base, userID, status, raw)
+	}
+}
+
+// xkxPasskeyLogin enrols a software passkey for the account email and logs
+// in with it at the passkey route, returning the exchanged access and refresh
+// tokens. The answer's token must be its access_token.
+func xkxPasskeyLogin(t *testing.T, client *http.Client, rest, email string) (access, refresh string) {
+	t.Helper()
+	passkey, err := helpers.NewSoftwarePasskey(xkxPasskeyRPID, xkxPasskeyOrigin)
+	if err != nil {
+		t.Fatalf("software passkey: %v", err)
+	}
+
+	// Enroll the account's first passkey.
+	options, session := xkxCeremony(t, client, rest, "/api/v1/webauthn/registration/begin", "", map[string]any{"email": email})
+	encoded, err := json.Marshal(options)
+	if err != nil {
+		t.Fatalf("encode creation options: %v", err)
+	}
+	attestation, err := passkey.Register(encoded)
+	if err != nil {
+		t.Fatalf("passkey register: %v", err)
+	}
+	_, _ = xkxCeremony(t, client, rest, "/api/v1/webauthn/registration/finish", session, attestation)
+
+	// Log in with it.
+	options, session = xkxCeremony(t, client, rest, "/api/v1/webauthn/login/begin", "", map[string]any{"email": email})
+	encoded, err = json.Marshal(options)
+	if err != nil {
+		t.Fatalf("encode request options: %v", err)
+	}
+	assertionJSON, err := passkey.Assert(string(encoded))
+	if err != nil {
+		t.Fatalf("passkey assert: %v", err)
+	}
+	var assertion map[string]any
+	if err := json.Unmarshal([]byte(assertionJSON), &assertion); err != nil {
+		t.Fatalf("decode assertion: %v", err)
+	}
+	answer, _ := xkxCeremony(t, client, rest, "/api/v1/webauthn/login/finish", session, assertion)
+
+	access = xkxStringField(t, answer, "access_token")
+	if token := xkxStringField(t, answer, "token"); token != access {
+		t.Fatalf("the passkey login's token is not its access_token")
+	}
+	return access, xkxStringField(t, answer, "refresh_token")
 }
 
 func xkxRESTEndpoint(t *testing.T) string {
