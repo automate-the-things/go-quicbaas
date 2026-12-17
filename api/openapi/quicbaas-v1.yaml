@@ -1438,18 +1438,6 @@ paths:
           description: Response of POST /api/v1/barrier/seal
       x-quicbaas-auth: permission
       x-quicbaas-permission: tenant_barrier:seal
-  /api/v1/barrier/shamir/initialize:
-    post:
-      operationId: post_api_v1_barrier_shamir_initialize
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/barrier/shamir/initialize
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: seal:initialize_shamir
   /api/v1/barrier/shamir/unseal-share:
     post:
       operationId: post_api_v1_barrier_shamir_unseal_share
@@ -10813,18 +10801,6 @@ paths:
           description: Response of POST /v1/barrier/seal
       x-quicbaas-auth: permission
       x-quicbaas-permission: tenant_barrier:seal
-  /v1/barrier/shamir/initialize:
-    post:
-      operationId: post_v1_barrier_shamir_initialize
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /v1/barrier/shamir/initialize
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: seal:initialize_shamir
   /v1/barrier/shamir/unseal-share:
     post:
       operationId: post_v1_barrier_shamir_unseal_share
