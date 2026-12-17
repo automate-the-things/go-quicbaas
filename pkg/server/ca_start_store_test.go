@@ -345,6 +345,7 @@ func newCAStartHierarchy(t *testing.T) *caStartHierarchy {
 			certs:       certs,
 			certIDs:     certAdapter.ListCerts,
 			keys:        backend,
+			leafKeys:    backend,
 			serials:     newStorage("serials"),
 			revocations: newStorage("revocations"),
 		},
@@ -417,8 +418,9 @@ func TestInitializeCA_RootPresentIntermediateMissingRefused(t *testing.T) {
 }
 
 // TestInitializeCA_ClusterJoinerWithSharedKeyRefused: a joining node has
-// nothing staged and an empty certificate store, while the cluster's root
-// key already exists in the shared runtime keystore. Start-up refuses with
+// nothing staged, nothing published to import, and an empty certificate
+// store, while the cluster's root key already exists in the shared runtime
+// keystore. Start-up refuses with
 // ErrCAStoreUnloadable naming the shared key, and never runs Init, which
 // would fork the cluster's trust anchor.
 func TestInitializeCA_ClusterJoinerWithSharedKeyRefused(t *testing.T) {

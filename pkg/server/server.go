@@ -782,6 +782,19 @@ type Server struct {
 	// nil except when cluster ACME enrollment provisioned the cluster mTLS.
 	clusterCAKeyStrategy clustercasdk.ClusterCAKeyStrategy
 
+	// clusterEnrollment is this node's cluster enrollment material: the
+	// transport credentials its enrollment issued, which the sealed-phase
+	// listeners serve until unseal opens the cluster CA, and the trust
+	// anchors it enrolled against, which authenticate the cluster CA
+	// hierarchy a joining node imports. nil except when cluster ACME
+	// enrollment provisioned the cluster mTLS.
+	clusterEnrollment *clusterEnrollmentMaterial
+
+	// clusterCADeferred is set while the cluster CA waits for the unseal: a
+	// sealed node cannot open the replicated CA shard, so initialize runs
+	// initializeCA again once runSealedWindow has unsealed the node.
+	clusterCADeferred bool
+
 	// secretRegistry is the unified secret resolver registry built during
 	// server initialization after the qrdb node is online. It dispatches
 	// credential://, kms://, and remote-kms:// resolution. Nil
@@ -1238,6 +1251,13 @@ func (s *Server) initialize() error {
 		if err := s.runSealedWindow(); err != nil {
 			return err
 		}
+	}
+
+	// A sealed cluster node deferred its CA to the unseal (the replicated CA
+	// shard needs the node's client): open it now the node is unsealed, and
+	// bind the ceremony CA to it.
+	if err := s.initializeDeferredClusterCA(); err != nil {
+		return err
 	}
 
 	if err := s.startIndexes(); err != nil {
