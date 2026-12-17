@@ -211,6 +211,18 @@ type AppStorage interface {
 	ValidateClientSecret(ctx context.Context, clientID, clientSecret string) (bool, error)
 }
 
+// GuardedDeleteUnsupportedError reports a store that cannot delete a key only
+// while it holds an expected value. A one-time record is never taken from such
+// a store: a read followed by a plain delete cannot decide which caller took it.
+type GuardedDeleteUnsupportedError struct {
+	Op string
+}
+
+// Error implements the error interface.
+func (e *GuardedDeleteUnsupportedError) Error() string {
+	return e.Op + ": the store has no guarded delete"
+}
+
 // TokenStorage defines the interface for OAuth2 token persistence.
 type TokenStorage interface {
 	// StoreAuthCode stores an authorization code.
@@ -221,6 +233,11 @@ type TokenStorage interface {
 
 	// DeleteAuthCode removes an authorization code (one-time use).
 	DeleteAuthCode(ctx context.Context, code string) error
+
+	// TakeAuthCode removes an authorization code and returns it, in one
+	// guarded operation: of concurrent takes of one code exactly one gets
+	// it, and every other gets a not-found error.
+	TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error)
 
 	// StoreToken stores an access or refresh token.
 	StoreToken(ctx context.Context, token *Token) error
