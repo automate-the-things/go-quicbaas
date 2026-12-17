@@ -1220,7 +1220,7 @@ func (s *BackendStorage) StoreAuthCode(ctx context.Context, code *AuthCodeData) 
 	// for good, so the store refuses the issuance before writing anything.
 	if s.deleter == nil {
 		const op = "iam.authcode.store"
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &GuardedDeleteUnsupportedError{Op: op}}
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &guardedDeleteUnsupportedError{op: op}}
 	}
 	data, err := json.Marshal(code)
 	if err != nil {
@@ -1257,7 +1257,7 @@ func (s *BackendStorage) DeleteAuthCode(ctx context.Context, code string) error 
 func (s *BackendStorage) TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
 	const op = "iam.authcode.take"
 	if s.deleter == nil {
-		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &GuardedDeleteUnsupportedError{Op: op}}
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &guardedDeleteUnsupportedError{op: op}}
 	}
 	key := authCodeKey(code)
 	data, err := s.get(ctx, key)
