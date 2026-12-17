@@ -1,0 +1,257 @@
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package catalog
+
+import (
+	"context"
+	"crypto/sha256"
+	"testing"
+)
+
+// updateIndexEntry builds an entry for key with the given tenant, status,
+// tag value, checksum seed, store and encryption key.
+func updateIndexEntry(key, tenant string, status EntryStatus, tagValue, seed, store, keyID string) *CatalogEntry {
+	sum := sha256.Sum256([]byte(seed))
+	entry := NewCatalogEntry(key, 1024, sum[:])
+	entry.PrimaryStore = StoreLocation{Store: store, ObjectRef: "/data/" + key, Status: LocationStatusActive}
+	entry.TenantID = tenant
+	entry.Status = status
+	entry.Tags = map[string]string{"k": tagValue}
+	entry.Encryption = &ObjectEncryption{Enabled: true, KeyID: keyID, Algorithm: "AES-256-GCM"}
+	return entry
+}
+
+func newUpdateIndexStorage(t *testing.T) Storage {
+	t.Helper()
+	st, err := NewKVStorage(NewMemoryKV())
+	if err != nil {
+		t.Fatalf("NewKVStorage() error = %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func checksumOf(seed string) []byte {
+	sum := sha256.Sum256([]byte(seed))
+	return sum[:]
+}
+
+// assertIndexKeys checks that a listing returns exactly the wanted keys.
+func assertIndexKeys(t *testing.T, what string, res *ListResult, err error, want ...string) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s: error = %v", what, err)
+	}
+	if len(res.Keys) != len(want) {
+		t.Errorf("%s: got keys %v, want %v", what, res.Keys, want)
+		return
+	}
+	for i, k := range want {
+		if res.Keys[i] != k {
+			t.Errorf("%s: got keys %v, want %v", what, res.Keys, want)
+			return
+		}
+	}
+}
+
+func assertIndexCount(t *testing.T, what string, got int64, err error, want int64) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s: error = %v", what, err)
+	}
+	if got != want {
+		t.Errorf("%s: got %d, want %d", what, got, want)
+	}
+}
+
+// assertOnlyNewIndexes checks that every index of the stored entry for key
+// reflects the second write (tenant-b, archived, k=v2, checksum "new",
+// store-b, key-b) and none of the first (tenant-a, active, k=v1, checksum
+// "old", store-a, key-a).
+func assertOnlyNewIndexes(t *testing.T, idx IndexManager, key string) {
+	t.Helper()
+	ctx := context.Background()
+
+	res, err := idx.ListByTenant(ctx, "tenant-a", nil)
+	assertIndexKeys(t, "ListByTenant(old)", res, err)
+	res, err = idx.ListByStatus(ctx, StatusActive, nil)
+	assertIndexKeys(t, "ListByStatus(old)", res, err)
+	res, err = idx.ListByTag(ctx, "k", "v1", nil)
+	assertIndexKeys(t, "ListByTag(old)", res, err)
+	res, err = idx.ListByChecksum(ctx, checksumOf("old"), nil)
+	assertIndexKeys(t, "ListByChecksum(old)", res, err)
+	res, err = idx.ListByStore(ctx, "store-a", nil)
+	assertIndexKeys(t, "ListByStore(old)", res, err)
+	res, err = idx.ListByEncryptionKey(ctx, "key-a", nil)
+	assertIndexKeys(t, "ListByEncryptionKey(old)", res, err)
+
+	n, err := idx.CountByTenant(ctx, "tenant-a")
+	assertIndexCount(t, "CountByTenant(old)", n, err, 0)
+	n, err = idx.CountByStatus(ctx, StatusActive)
+	assertIndexCount(t, "CountByStatus(old)", n, err, 0)
+	n, err = idx.CountByStore(ctx, "store-a")
+	assertIndexCount(t, "CountByStore(old)", n, err, 0)
+
+	res, err = idx.ListByTenant(ctx, "tenant-b", nil)
+	assertIndexKeys(t, "ListByTenant(new)", res, err, key)
+	res, err = idx.ListByStatus(ctx, StatusArchived, nil)
+	assertIndexKeys(t, "ListByStatus(new)", res, err, key)
+	res, err = idx.ListByTag(ctx, "k", "v2", nil)
+	assertIndexKeys(t, "ListByTag(new)", res, err, key)
+	res, err = idx.ListByChecksum(ctx, checksumOf("new"), nil)
+	assertIndexKeys(t, "ListByChecksum(new)", res, err, key)
+	res, err = idx.ListByStore(ctx, "store-b", nil)
+	assertIndexKeys(t, "ListByStore(new)", res, err, key)
+	res, err = idx.ListByEncryptionKey(ctx, "key-b", nil)
+	assertIndexKeys(t, "ListByEncryptionKey(new)", res, err, key)
+
+	n, err = idx.CountByTenant(ctx, "tenant-b")
+	assertIndexCount(t, "CountByTenant(new)", n, err, 1)
+	n, err = idx.CountByStatus(ctx, StatusArchived)
+	assertIndexCount(t, "CountByStatus(new)", n, err, 1)
+	n, err = idx.CountByStore(ctx, "store-b")
+	assertIndexCount(t, "CountByStore(new)", n, err, 1)
+}
+
+const updateIndexKey = "ns:docs/report.txt"
+
+func oldUpdateIndexEntry() *CatalogEntry {
+	return updateIndexEntry(updateIndexKey, "tenant-a", StatusActive, "v1", "old", "store-a", "key-a")
+}
+
+func newUpdateIndexEntry() *CatalogEntry {
+	return updateIndexEntry(updateIndexKey, "tenant-b", StatusArchived, "v2", "new", "store-b", "key-b")
+}
+
+func TestCatalogUpdateIndex_PutEntryReplacesIndexes(t *testing.T) {
+	st := newUpdateIndexStorage(t)
+	ctx := context.Background()
+
+	if err := st.PutEntry(ctx, oldUpdateIndexEntry()); err != nil {
+		t.Fatalf("PutEntry(first) error = %v", err)
+	}
+	if err := st.PutEntry(ctx, newUpdateIndexEntry()); err != nil {
+		t.Fatalf("PutEntry(second) error = %v", err)
+	}
+	assertOnlyNewIndexes(t, st.Indexes(), updateIndexKey)
+}
+
+func TestCatalogUpdateIndex_PutEntrySameValuesKeepsIndexes(t *testing.T) {
+	st := newUpdateIndexStorage(t)
+	ctx := context.Background()
+
+	for i := 0; i < 2; i++ {
+		if err := st.PutEntry(ctx, newUpdateIndexEntry()); err != nil {
+			t.Fatalf("PutEntry(%d) error = %v", i, err)
+		}
+	}
+	res, err := st.Indexes().ListByTenant(ctx, "tenant-b", nil)
+	assertIndexKeys(t, "ListByTenant", res, err, updateIndexKey)
+	res, err = st.Indexes().ListByTag(ctx, "k", "v2", nil)
+	assertIndexKeys(t, "ListByTag", res, err, updateIndexKey)
+}
+
+func TestCatalogUpdateIndex_PutEntriesReplacesStoredIndexes(t *testing.T) {
+	st := newUpdateIndexStorage(t)
+	ctx := context.Background()
+
+	if err := st.PutEntries(ctx, []*CatalogEntry{oldUpdateIndexEntry()}); err != nil {
+		t.Fatalf("PutEntries(first) error = %v", err)
+	}
+	if err := st.PutEntries(ctx, []*CatalogEntry{newUpdateIndexEntry()}); err != nil {
+		t.Fatalf("PutEntries(second) error = %v", err)
+	}
+	assertOnlyNewIndexes(t, st.Indexes(), updateIndexKey)
+}
+
+func TestCatalogUpdateIndex_PutEntriesSameKeyLastWins(t *testing.T) {
+	st := newUpdateIndexStorage(t)
+	ctx := context.Background()
+
+	batch := []*CatalogEntry{oldUpdateIndexEntry(), newUpdateIndexEntry()}
+	if err := st.PutEntries(ctx, batch); err != nil {
+		t.Fatalf("PutEntries() error = %v", err)
+	}
+	got, err := st.GetEntry(ctx, updateIndexKey)
+	if err != nil {
+		t.Fatalf("GetEntry() error = %v", err)
+	}
+	if got.TenantID != "tenant-b" {
+		t.Errorf("stored tenant = %q, want %q", got.TenantID, "tenant-b")
+	}
+	assertOnlyNewIndexes(t, st.Indexes(), updateIndexKey)
+}
+
+func TestCatalogUpdateIndex_PutEntriesSameKeyOverStoredEntry(t *testing.T) {
+	st := newUpdateIndexStorage(t)
+	ctx := context.Background()
+
+	stored := updateIndexEntry(updateIndexKey, "tenant-c", StatusPending, "v0", "older", "store-c", "key-c")
+	if err := st.PutEntry(ctx, stored); err != nil {
+		t.Fatalf("PutEntry() error = %v", err)
+	}
+	batch := []*CatalogEntry{oldUpdateIndexEntry(), newUpdateIndexEntry()}
+	if err := st.PutEntries(ctx, batch); err != nil {
+		t.Fatalf("PutEntries() error = %v", err)
+	}
+	assertOnlyNewIndexes(t, st.Indexes(), updateIndexKey)
+
+	res, err := st.Indexes().ListByTenant(ctx, "tenant-c", nil)
+	assertIndexKeys(t, "ListByTenant(stored)", res, err)
+	res, err = st.Indexes().ListByTag(ctx, "k", "v0", nil)
+	assertIndexKeys(t, "ListByTag(stored)", res, err)
+}
+
+func TestCatalogUpdateIndex_ManagerUpdateReplacesIndexes(t *testing.T) {
+	st := newUpdateIndexStorage(t)
+	mgr, err := NewCatalogManager(&ManagerConfig{Storage: st})
+	if err != nil {
+		t.Fatalf("NewCatalogManager() error = %v", err)
+	}
+	ctx := context.Background()
+
+	if err := mgr.Put(ctx, oldUpdateIndexEntry()); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	next := newUpdateIndexEntry()
+	err = mgr.Update(ctx, updateIndexKey, func(e *CatalogEntry) error {
+		e.TenantID = next.TenantID
+		e.Status = next.Status
+		e.Tags = next.Tags
+		e.Checksum = next.Checksum
+		e.PrimaryStore = next.PrimaryStore
+		e.Encryption = next.Encryption
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Update() error = %v", err)
+	}
+	assertOnlyNewIndexes(t, st.Indexes(), updateIndexKey)
+}
+
+func TestCatalogUpdateIndex_ManagerPutReplacesIndexes(t *testing.T) {
+	st := newUpdateIndexStorage(t)
+	mgr, err := NewCatalogManager(&ManagerConfig{Storage: st})
+	if err != nil {
+		t.Fatalf("NewCatalogManager() error = %v", err)
+	}
+	ctx := context.Background()
+
+	if err := mgr.Put(ctx, oldUpdateIndexEntry()); err != nil {
+		t.Fatalf("Put(first) error = %v", err)
+	}
+	if err := mgr.Put(ctx, newUpdateIndexEntry()); err != nil {
+		t.Fatalf("Put(second) error = %v", err)
+	}
+	assertOnlyNewIndexes(t, st.Indexes(), updateIndexKey)
+}
