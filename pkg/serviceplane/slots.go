@@ -78,6 +78,9 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 	if err := p.classAllowed("fill", m); err != nil {
 		return err
 	}
+	if err := scaleServed(m); err != nil {
+		return &ServiceError{Op: "fill", Tenant: m.Tenant, Name: m.Name, Sentinel: ErrInvalidManifest, Cause: err}
+	}
 	cur, prior, err := p.slotClaim(ctx, "fill", m.Tenant, m.Name, epoch)
 	if err != nil {
 		return err

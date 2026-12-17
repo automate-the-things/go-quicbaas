@@ -854,8 +854,14 @@ func (p *Plane) verify(verb Verb, tenant string, sm *SignedManifest) (*Manifest,
 	return m, nil
 }
 
-// scaleServed refuses the scale and rollout fields the plane does not serve
-// yet: it runs exactly one instance and rolls out by ab-switch.
+// ScaleServed refuses, with a ManifestError, the scale and rollout fields
+// of m the plane does not serve yet: it runs exactly one instance and rolls
+// out by ab-switch. Deploy and replace check it on the verified manifest;
+// the rollout controller checks it on a verified release before it records
+// or launches the rollout, and FillSlot before it launches a slot.
+func ScaleServed(m *Manifest) error { return scaleServed(m) }
+
+// scaleServed is ScaleServed.
 func scaleServed(m *Manifest) error {
 	switch {
 	case m.perNode():

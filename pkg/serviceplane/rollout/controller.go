@@ -113,6 +113,12 @@ func (c *Controller) Roll(ctx context.Context, tenant string, sr *serviceplane.S
 	if target.Kind != serviceplane.ReleaseService {
 		return nil, fmt.Errorf("%w: a %s release is staged by the node, not rolled out here", ErrRelease, target.Kind)
 	}
+	// The scale and rollout fields the plane does not serve yet are refused
+	// before the rollout is recorded or any slot launched.
+	if err := serviceplane.ScaleServed(&target.Manifest); err != nil {
+		return nil, &serviceplane.ServiceError{Op: "redeploy", Tenant: tenant, Name: target.Manifest.Name,
+			Sentinel: serviceplane.ErrInvalidManifest, Cause: err}
+	}
 	release, err := c.claim(tenant, target.Manifest.Name)
 	if err != nil {
 		return nil, err

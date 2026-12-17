@@ -293,6 +293,19 @@ func TestFillSlot_RefusesANodeRelease(t *testing.T) {
 	wantErr(t, f.plane.FillSlot(context.Background(), 1, "a", rel), ErrInvalidManifest)
 }
 
+// FillSlot launches one instance: a release asking for another scale or a
+// rolling rollout is refused before the slot is claimed or launched (#3731).
+func TestFillSlot_RefusesScaleNotYetServed(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	rel := fillRelease("a")
+	rel.Manifest.Scale = &Scale{Replicas: intp(3)}
+	wantErr(t, f.plane.FillSlot(context.Background(), 1, "a", rel), ErrInvalidManifest)
+	if got := f.launcher.running(); len(got) != 1 {
+		t.Fatalf("running %v after a refused fill, want the deployed instance only", got)
+	}
+}
+
 func TestFillSlot_ClaimRefusals(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)

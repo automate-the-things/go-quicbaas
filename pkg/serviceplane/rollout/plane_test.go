@@ -113,6 +113,47 @@ func TestPlaneRoller_RollsAReleaseIntoTheInactiveSlot(t *testing.T) {
 	}
 }
 
+// A signed release whose manifest asks for scale or rollout the plane does
+// not serve yet is refused by the public Redeploy after it verifies and
+// before any rollout is recorded or slot launched (#3731).
+func TestPlaneRoller_RedeployRefusesScaleNotYetServed(t *testing.T) {
+	two, zero := 2, 0
+	for _, tc := range []struct {
+		name  string
+		edit  func(m *serviceplane.Manifest)
+		field string
+	}{
+		{"replicas 2", func(m *serviceplane.Manifest) { m.Scale = &serviceplane.Scale{Replicas: &two} }, "scale.replicas"},
+		{"replicas 0", func(m *serviceplane.Manifest) { m.Scale = &serviceplane.Scale{Replicas: &zero} }, "scale.replicas"},
+		{"rolling", func(m *serviceplane.Manifest) { m.Rollout = &serviceplane.RolloutSpec{Strategy: "rolling"} }, "rollout.strategy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			r := newPlaneRig(t, appraisal{})
+			m := serviceplanetest.Manifest("acme", "web")
+			tc.edit(m)
+			_, err := r.plane.Redeploy(ctx, "acme", r.w.rt.ReleaseOf(t, m))
+			if !errors.Is(err, serviceplane.ErrInvalidManifest) {
+				t.Fatalf("Redeploy = %v, want ErrInvalidManifest", err)
+			}
+			var me *serviceplane.ManifestError
+			if !errors.As(err, &me) || me.Field != tc.field {
+				t.Fatalf("Redeploy = %v, want a ManifestError on %s", err, tc.field)
+			}
+			slots, err := r.c.Slots(ctx, "acme", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slots.Rollout != nil {
+				t.Fatalf("a refused release recorded rollout %+v", slots.Rollout)
+			}
+			if got := r.w.rt.Launcher.Launched(); len(got) != 1 {
+				t.Fatalf("launched = %v, want only the deployed instance", got)
+			}
+		})
+	}
+}
+
 // A release signed by a key other than the deploy manifest's is reported
 // under its own key once a rollout switches the service to it, and the
 // record keeps the signed envelope through a reload.
