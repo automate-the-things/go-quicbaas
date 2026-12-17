@@ -112,17 +112,18 @@ type unitState struct {
 	CgroupPath string `json:"cgroup_path"`
 
 	// StdoutLog and StderrLog are the files in the bundle the init's
-	// output is appended to. Both are empty for an attached start, whose
-	// output goes to the caller.
+	// output is appended to. Each is recorded on its own: it is empty when
+	// that stream goes elsewhere, as an attached start's stdout goes to
+	// the caller while its stderr stays on the bundle's log.
 	StdoutLog string `json:"stdout_log"`
 	StderrLog string `json:"stderr_log"`
 }
 
 // newUnitState records the running init process pid of container id, whose
 // bundle is bundleDir. It reads the process's start time and cgroup from
-// the proc filesystem. Only a file-backed start, whose output goes to the
-// bundle's logs, records their paths.
-func newUnitState(id, bundleDir string, pid int, fileBacked bool) (*unitState, error) {
+// the proc filesystem. It records the path of each of the bundle's logs
+// that the init's stream still writes to: stdoutToLog and stderrToLog.
+func newUnitState(id, bundleDir string, pid int, stdoutToLog, stderrToLog bool) (*unitState, error) {
 	startTime, err := procStartTime(pid)
 	if err != nil {
 		return nil, err
@@ -142,8 +143,10 @@ func newUnitState(id, bundleDir string, pid int, fileBacked bool) (*unitState, e
 		InitStartTime: startTime,
 		CgroupPath:    cgroup,
 	}
-	if fileBacked {
+	if stdoutToLog {
 		state.StdoutLog = filepath.Join(bundleDir, stdoutLogName)
+	}
+	if stderrToLog {
 		state.StderrLog = filepath.Join(bundleDir, stderrLogName)
 	}
 	return state, nil
@@ -276,11 +279,11 @@ func readUnitState(bundleDir, id string) (*unitState, error) {
 		return nil, invalid("no init start time")
 	case !cgroupInHierarchy(state.CgroupPath):
 		return nil, invalid("cgroup path %q outside %s", state.CgroupPath, cgroupRoot)
-	case state.StdoutLog == "" && state.StderrLog == "":
-		// An attached start: its output goes to the caller.
-	case state.StdoutLog != filepath.Join(bundleDir, stdoutLogName):
+	// Each stream's log is validated on its own: empty when the stream
+	// goes elsewhere, else the bundle's log for it.
+	case state.StdoutLog != "" && state.StdoutLog != filepath.Join(bundleDir, stdoutLogName):
 		return nil, invalid("stdout log %q", state.StdoutLog)
-	case state.StderrLog != filepath.Join(bundleDir, stderrLogName):
+	case state.StderrLog != "" && state.StderrLog != filepath.Join(bundleDir, stderrLogName):
 		return nil, invalid("stderr log %q", state.StderrLog)
 	}
 	for _, log := range []string{state.StdoutLog, state.StderrLog} {
