@@ -17,6 +17,7 @@ import (
 	"context"
 	"strings"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -417,11 +418,19 @@ func (d *HomeRealmDirectory) lookup(ctx context.Context, key string) (string, bo
 
 // registerOwner binds key to tenantID with one guarded create. When the key
 // is already bound, the call succeeds only if a guarded swap confirms tenantID
-// is the owner; any other tenant gets an *HRDConflictError naming the owner.
-// When the binding keeps changing under it, the registration gives up with an
-// *HRDRegistrationContendedError rather than report an outcome it never saw.
+// is the owner. Any other tenant gets an *HRDConflictError: it names the
+// owner once a read names a tenant whose binding a guarded swap confirms,
+// and names none when the name stayed bound to another tenant through every
+// round but no read named the holder. A read failure other than not-found is
+// returned as is. Only when the binding keeps changing under it (a round
+// finds the name unbound after its create was refused) does the registration
+// give up with an *HRDRegistrationContendedError.
 func (d *HomeRealmDirectory) registerOwner(ctx context.Context, key, tenantID string) error {
 	value := []byte(tenantID)
+	// moved records a round that found the name unbound after its create
+	// was refused: the binding changed under the registration. Without one,
+	// every round found the name held by a tenant other than tenantID.
+	moved := false
 	for attempt := 0; attempt < hrdRegisterAttempts; attempt++ {
 		stored, err := d.binder.PutIfAbsent(ctx, key, value)
 		if err != nil {
@@ -442,12 +451,44 @@ func (d *HomeRealmDirectory) registerOwner(ctx context.Context, key, tenantID st
 			return nil
 		}
 		// Another tenant holds the name, or it was unbound since the create.
-		// The read only names the owner for the conflict; a miss, or a read
-		// naming tenantID (which the swap just refuted), means the binding
-		// moved, so the guarded create runs again.
-		if owner, ok := d.lookup(ctx, key); ok && owner != tenantID {
+		// The read only names the owner for the conflict; a confirmed miss
+		// means the binding moved, so the guarded create runs again. Any
+		// other read failure is the store's, and is returned as is.
+		data, err := d.shared.Get(ctx, key)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				moved = true
+				continue
+			}
+			return err
+		}
+		owner := string(data)
+		if owner == "" {
+			moved = true
+			continue
+		}
+		if owner == tenantID {
+			// The swap just refuted this read: it is stale. Read again.
+			continue
+		}
+		// A read may come from a lagging replica and name a former owner, so
+		// the conflict names owner only once a guarded swap of the binding
+		// onto itself confirms the store holds it for owner. A refused swap
+		// means the read was stale or the binding moved: another round.
+		held, err := d.binder.CompareAndSwap(ctx, key, data, data)
+		if err != nil {
+			return err
+		}
+		if held {
 			return &HRDConflictError{Owner: owner}
 		}
+	}
+	if !moved {
+		// Every round's create and self-swap were refused: the name stayed
+		// bound to another tenant throughout, a conflict however stale the
+		// reads were. No read named an owner the store confirmed, so the
+		// conflict names none.
+		return &HRDConflictError{}
 	}
 	return &HRDRegistrationContendedError{Attempts: hrdRegisterAttempts}
 }
