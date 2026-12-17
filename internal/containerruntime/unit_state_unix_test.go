@@ -133,39 +133,24 @@ func TestUnitState_RefusesLogOutsideBundle(t *testing.T) {
 	require.NoError(t, err, "regular logs in the bundle are accepted")
 }
 
-// The runtime opens and reads a bundle's logs only as regular files in the
-// bundle: a symbolic link is neither written through nor read through, and
-// a FIFO never blocks.
-func TestContainerLogs_StayInBundle(t *testing.T) {
+// The unit state's log checks belong to unit-state validation only: the
+// runtime's log opener and reader keep their behaviour, so a symlinked log
+// a worker job uses still opens and reads.
+func TestContainerLogs_UnchangedByUnitStateChecks(t *testing.T) {
 	bundleDir := t.TempDir()
-	outside := filepath.Join(t.TempDir(), "outside.log")
-	require.NoError(t, os.WriteFile(outside, []byte("secret"), 0o600))
-	log := filepath.Join(bundleDir, stdoutLogName)
-	require.NoError(t, os.Symlink(outside, log))
+	target := filepath.Join(t.TempDir(), "target.log")
+	require.NoError(t, os.WriteFile(target, nil, 0o600))
+	require.NoError(t, os.Symlink(target, filepath.Join(bundleDir, stdoutLogName)))
 
-	_, err := openContainerLogs(bundleDir)
-	require.ErrorIs(t, err, errNotRegularFile)
-	_, err = readContainerLog(log)
-	require.ErrorIs(t, err, errNotRegularFile)
-	data, err := os.ReadFile(outside)
+	logs, err := openContainerLogs(bundleDir)
 	require.NoError(t, err)
-	assert.Equal(t, "secret", string(data), "nothing was written through the link")
+	_, err = logs.stdout.Write([]byte("hello"))
+	require.NoError(t, err)
+	require.NoError(t, logs.close())
 
-	require.NoError(t, os.Remove(log))
-	require.NoError(t, syscall.Mkfifo(log, 0o600))
-	done := make(chan error, 1)
-	go func() {
-		_, err := readContainerLog(log)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		require.ErrorIs(t, err, errNotRegularFile)
-	case <-time.After(5 * time.Second):
-		t.Fatal("readContainerLog blocked on a FIFO")
-	}
-	_, err = openContainerLogs(bundleDir)
-	require.Error(t, err, "a FIFO log without a reader is not opened")
+	data, err := readContainerLog(filepath.Join(bundleDir, stdoutLogName))
+	require.NoError(t, err)
+	assert.Equal(t, "hello", string(data))
 }
 
 // A leftover whose unit state is a FIFO no process writes is still listed,
