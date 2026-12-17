@@ -365,6 +365,33 @@ func TestCatalogKV_ConditionsGuardApply(t *testing.T) {
 				}
 			}
 
+			// An expected empty value needs the key to exist: a missing
+			// key does not hold it, a present empty one does.
+			empty := &KVBatch{}
+			empty.Set([]byte("e"), nil)
+			if err := kv.Apply(ctx, empty); err != nil {
+				t.Fatalf("Apply(empty value) error = %v", err)
+			}
+			for _, tc := range []struct {
+				key  string
+				want bool
+			}{{"missing-empty", false}, {"e", true}} {
+				batch := &KVBatch{}
+				batch.expectValue([]byte(tc.key), nil)
+				batch.Set([]byte("w-"+tc.key), []byte("w"))
+				err := kv.Apply(ctx, batch)
+				if tc.want && err != nil {
+					t.Fatalf("expect empty on %s: Apply() error = %v", tc.key, err)
+				}
+				if !tc.want && !isKVConflict(err) {
+					t.Fatalf("expect empty on %s: Apply() error = %v, want *KVConflictError", tc.key, err)
+				}
+				_, err = kv.Get(ctx, []byte("w-"+tc.key))
+				if tc.want != (err == nil) {
+					t.Fatalf("expect empty on %s: write landed = %v, want %v", tc.key, err == nil, tc.want)
+				}
+			}
+
 			condOnly := &KVBatch{}
 			condOnly.expectAbsent([]byte("x"))
 			if err := kv.Apply(ctx, condOnly); !isKVConflict(err) {

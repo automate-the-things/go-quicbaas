@@ -120,6 +120,12 @@ func absentCompare(key string) transport.Compare {
 	return transport.Compare{Key: []byte(key), Target: transport.CompareVersion, Result: transport.CompareEqual, Version: 0}
 }
 
+// existsCompare is the guard the catalog's go-qrdb adapter adds to an
+// expected empty value: the key's version is greater than 0.
+func existsCompare(key string) transport.Compare {
+	return transport.Compare{Key: []byte(key), Target: transport.CompareVersion, Result: transport.CompareGreater, Version: 0}
+}
+
 func valueCompare(key, value string) transport.Compare {
 	return transport.Compare{Key: []byte(key), Target: transport.CompareValue, Result: transport.CompareEqual, Value: []byte(value)}
 }
@@ -128,7 +134,7 @@ func valueCompare(key, value string) transport.Compare {
 // batch only when every compare holds, and otherwise reports the
 // transaction not succeeded without writing.
 func TestCatalogBatchTransactor_ComparesGuardTheBatch(t *testing.T) {
-	reader := &mapReader{values: map[string][]byte{"cat/a": []byte("v1")}}
+	reader := &mapReader{values: map[string][]byte{"cat/a": []byte("v1"), "cat/e": {}}}
 	for name, tc := range map[string]struct {
 		compares []transport.Compare
 		want     bool
@@ -137,6 +143,9 @@ func TestCatalogBatchTransactor_ComparesGuardTheBatch(t *testing.T) {
 		"value differs":              {[]transport.Compare{valueCompare("cat/a", "v0")}, false},
 		"value expected, key absent": {[]transport.Compare{valueCompare("cat/b", "v1")}, false},
 		"absence expected, present":  {[]transport.Compare{absentCompare("cat/a")}, false},
+		"empty value, present empty": {[]transport.Compare{valueCompare("cat/e", ""), existsCompare("cat/e")}, true},
+		"empty value, key absent":    {[]transport.Compare{valueCompare("cat/m", ""), existsCompare("cat/m")}, false},
+		"existence expected, absent": {[]transport.Compare{existsCompare("cat/m")}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := &recordingBatch{}

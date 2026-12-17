@@ -49,9 +49,10 @@ var catalogBatchMu sync.Mutex
 // not succeeded and writes nothing. Only this transactor writes the catalog
 // of a standalone node, so holding the lock across the check and the batch
 // makes them atomic for every catalog writer. The compares the catalog sends
-// are supported: a value equal to the bytes read, and version 0 for a key
-// that must be absent. Any other compare, and any failure branch, is refused
-// rather than applied without its guard.
+// are supported: a value equal to the bytes read, version 0 for a key that
+// must be absent, and version greater than 0 for a key that must exist (the
+// guard of an expected empty value). Any other compare, and any failure
+// branch, is refused rather than applied without its guard.
 type catalogBatchTransactor struct {
 	batch transport.BatchClient
 	kv    catalogKeyReader
@@ -101,16 +102,14 @@ func (c *catalogBatchTransactor) ExecuteTransaction(ctx context.Context, req *tr
 }
 
 // catalogBatchCompareSupported reports whether the fallback can check cmp:
-// an equal value, or an equal version of 0 (the key is absent).
+// an equal value, a version equal to 0 (the key is absent), or a version
+// greater than 0 (the key exists: the guard an expected empty value carries).
 func catalogBatchCompareSupported(cmp transport.Compare) bool {
-	if cmp.Result != transport.CompareEqual {
-		return false
-	}
 	switch cmp.Target {
 	case transport.CompareValue:
-		return true
+		return cmp.Result == transport.CompareEqual
 	case transport.CompareVersion:
-		return cmp.Version == 0
+		return cmp.Version == 0 && (cmp.Result == transport.CompareEqual || cmp.Result == transport.CompareGreater)
 	default:
 		return false
 	}
@@ -129,6 +128,9 @@ func (c *catalogBatchTransactor) compareHolds(ctx context.Context, cmp transport
 		present = false
 	}
 	if cmp.Target == transport.CompareVersion {
+		if cmp.Result == transport.CompareGreater {
+			return present, nil
+		}
 		return !present, nil
 	}
 	return present && bytes.Equal(value, cmp.Value), nil

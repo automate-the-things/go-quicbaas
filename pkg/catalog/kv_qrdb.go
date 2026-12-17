@@ -135,7 +135,8 @@ func pageSortedKeys(keys []string, after []byte, limit int) ([][]byte, bool) {
 // conditions become the transaction's compares: an expected value compares
 // the stored value, an expected absence compares the key's version with 0
 // (a missing key has version 0), and a failed compare is a
-// *KVConflictError.
+// *KVConflictError. go-qrdb compares a missing key's value as empty, so an
+// expected empty value also gets an existence guard: version greater than 0.
 func (q *qrdbKV) Apply(ctx context.Context, batch *KVBatch) error {
 	if batch.empty() {
 		return nil
@@ -158,6 +159,11 @@ func (q *qrdbKV) Apply(ctx context.Context, batch *KVBatch) error {
 			continue
 		}
 		compares = append(compares, transport.Compare{Key: key, Target: transport.CompareValue, Result: transport.CompareEqual, Value: c.Value})
+		if len(c.Value) == 0 {
+			// go-qrdb compares a missing key's value as empty, so an
+			// expected empty value also needs the key to exist.
+			compares = append(compares, transport.Compare{Key: key, Target: transport.CompareVersion, Result: transport.CompareGreater, Version: 0})
+		}
 	}
 	resp, err := q.txn.ExecuteTransaction(ctx, &transport.TransactionRequest{Compares: compares, SuccessOps: ops})
 	if err != nil {
