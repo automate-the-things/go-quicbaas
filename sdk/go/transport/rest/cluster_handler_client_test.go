@@ -97,6 +97,25 @@ func TestClusterClient_SingleNodeNodes(t *testing.T) {
 	}
 }
 
+// TestConvertRESTClusterStatus_MembersFromEveryShard checks the members are
+// the replicas of every shard, each once, not only the first shard's, which
+// is all the daemon puts in its top-level members.
+func TestConvertRESTClusterStatus_MembersFromEveryShard(t *testing.T) {
+	var body restClusterStatus
+	if err := json.Unmarshal([]byte(`{"node_id":1,"leader_id":"1","total_nodes":4,"members":[1,2],"healthy":true,`+
+		`"shards":[{"shard_id":1,"leader_id":1,"members":[1,2]},{"shard_id":2,"leader_id":3,"members":[2,3,4]}]}`), &body); err != nil {
+		t.Fatal(err)
+	}
+	status := convertRESTClusterStatus(&body)
+	var ids []string
+	for _, m := range status.Members {
+		ids = append(ids, m.ID)
+	}
+	if want := []string{"1", "2", "3", "4"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("member IDs = %v, want %v", ids, want)
+	}
+}
+
 // TestRESTNodeState maps every health string the daemon sends.
 func TestRESTNodeState(t *testing.T) {
 	cases := map[string]cluster.NodeState{

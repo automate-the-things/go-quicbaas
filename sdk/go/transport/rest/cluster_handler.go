@@ -120,13 +120,28 @@ func convertRESTClusterStatus(body *restClusterStatus) *cluster.ClusterStatus {
 		Healthy:  body.Healthy,
 		Shards:   make([]cluster.ClusterShard, 0, len(body.Shards)),
 	}
-	for _, id := range body.Members {
+	// The daemon fills members from the first shard only, so the members
+	// are every replica of every shard, each once, in the order first seen.
+	seen := make(map[uint64]bool, len(body.Members))
+	addMember := func(id uint64) {
+		if seen[id] {
+			return
+		}
+		seen[id] = true
 		memberID := strconv.FormatUint(id, 10)
 		status.Members = append(status.Members, cluster.ClusterMember{
 			ID:       memberID,
 			IsLeader: memberID == body.LeaderID,
 			Healthy:  body.Healthy,
 		})
+	}
+	for _, id := range body.Members {
+		addMember(id)
+	}
+	for _, shard := range body.Shards {
+		for _, id := range shard.Members {
+			addMember(id)
+		}
 	}
 	for _, shard := range body.Shards {
 		status.Shards = append(status.Shards, cluster.ClusterShard{
