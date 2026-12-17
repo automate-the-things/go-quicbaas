@@ -51,7 +51,7 @@ func TestSecretsAtRestEncrypted(t *testing.T) {
 }
 
 func TestStartSecrets_WithoutSealRefuses(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 	srv.config.Seal.Enabled = false
 	require.NoError(t, srv.startSecrets())
 
@@ -64,7 +64,7 @@ func TestStartSecrets_WithoutSealRefuses(t *testing.T) {
 }
 
 func TestStartSecrets_WithSealStores(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 	srv.config.Seal.Enabled = true
 	srv.config.Seal.Strategy = "passphrase"
 	require.NoError(t, srv.startSecrets())
