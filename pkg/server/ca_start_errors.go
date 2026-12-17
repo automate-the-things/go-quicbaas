@@ -34,11 +34,11 @@ import (
 // failure is wrapped as the cause.
 var ErrCAStoreUnloadable = errors.New("the CA store holds a certificate authority that could not be loaded; start refused")
 
-// ErrCAHierarchyNotStaged is returned when the cluster CA's stores hold none
-// of it. The cluster CA is created only by the first node's pre-stage of its
+// errCAHierarchyNotStaged is the cause start-up gives, under
+// ErrCAStoreUnloadable, when the cluster CA's stores hold none of it. The cluster CA is created only by the first node's pre-stage of its
 // whole hierarchy (root and cluster intermediate); start-up never creates it,
 // because the runtime CA would write the root alone.
-var ErrCAHierarchyNotStaged = errors.New("the cluster CA hierarchy is not staged in its stores; start refused")
+var errCAHierarchyNotStaged = errors.New("the cluster CA hierarchy is not staged in its stores; start refused")
 
 // caStore is where a CA keeps what start-up looks for before it adopts or
 // creates a CA: a certificate and a key for each identity the CA
@@ -57,7 +57,7 @@ type caStore struct {
 	certIDs func(context.Context) ([]string, error)
 	// staged is set when the CA is created only by staging its whole
 	// hierarchy elsewhere (the cluster CA): a store that holds none of it is
-	// refused with ErrCAHierarchyNotStaged instead of initialized.
+	// refused, under ErrCAStoreUnloadable, instead of initialized.
 	staged bool
 }
 
@@ -333,7 +333,7 @@ func isCertNotFound(err error) bool {
 // A CA is created only when Load reports no certificate and the stores hold
 // no certificate or key of a configured identity, and no CA certificate or CA
 // key under another name; a staged CA (the cluster CA) is never created here
-// and is refused with ErrCAHierarchyNotStaged. Anything else is refused with
+// and is refused with ErrCAStoreUnloadable too. Anything else is refused with
 // ErrCAStoreUnloadable naming what the store holds and lacks. It reports
 // whether a new CA was created.
 func loadOrCreateCA(ctx context.Context, ca xkmssdk.TrustedCA, store caStore) (bool, error) {
@@ -371,8 +371,8 @@ func loadOrCreateCA(ctx context.Context, ca xkmssdk.TrustedCA, store caStore) (b
 		return false, refusePartialCAStore(look.found, look.missing, loadErr)
 	}
 	if store.staged {
-		return false, fmt.Errorf("%w: the stores hold none of %s: %w",
-			ErrCAHierarchyNotStaged, joinCAStoreItems(look.missing), loadErr)
+		return false, fmt.Errorf("%w: %w: the stores hold none of %s: %w",
+			ErrCAStoreUnloadable, errCAHierarchyNotStaged, joinCAStoreItems(look.missing), loadErr)
 	}
 	if initErr := ca.Init(ctx); initErr != nil {
 		return false, api.NewOperationFailedError("initialize certificate authority", initErr)
