@@ -310,6 +310,7 @@ RUN set -eux; \
         unzip \
         python3 \
         python3-pip \
+        python3-yaml \
         ruby \
         ruby-dev \
         ruby-bundler \
@@ -322,7 +323,8 @@ RUN set -eux; \
         jq; \
     rm -rf /var/lib/apt/lists/*; \
     git config --system transfer.credentialsInUrl die; \
-    java -version 2>&1 | head -1 | grep -qF "\"${OPENJDK_MAJOR}."
+    java -version 2>&1 | head -1 | grep -qF "\"${OPENJDK_MAJOR}."; \
+    python3 -c 'import yaml'
 
 # DEVCACHE-ENV, the dev caches' client (../handbook/software/conventions/
 # devops.md section 2a). Embedded byte-for-byte via a BuildKit heredoc so it
