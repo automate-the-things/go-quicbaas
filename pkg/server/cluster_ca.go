@@ -17,6 +17,8 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -140,11 +142,10 @@ func (s *Server) clusterStrategyDeps(replicatedKey, replicatedCert xkmssdk.Stora
 // bootstrap key is promoted into the replicated store and every node loads it,
 // so any node can issue.
 func (s *Server) resolveClusterCARuntimeBackend() (xkmssdk.ServiceBackend, error) {
-	shardClient, err := s.qrdbClient.ForShard(clusterCAShardID)
+	kvBackend, err := s.clusterCAShardStorage()
 	if err != nil {
 		return nil, err
 	}
-	kvBackend := xkmssdk.NewQRDBStorageBackend(shardClient.KV())
 	replicatedKey, err := xkmssdk.NewStoragePrefixBackend(kvBackend, "cluster-ca-keys/")
 	if err != nil {
 		return nil, err
@@ -165,11 +166,11 @@ func (s *Server) resolveClusterCARuntimeBackend() (xkmssdk.ServiceBackend, error
 // certificates. Any node can issue, so any node can revoke, and every node's
 // CRL must reflect every revocation — which a node-local store cannot give.
 func (s *Server) clusterCARevocationStore() (xkmssdk.StorageBackend, error) {
-	shardClient, err := s.qrdbClient.ForShard(clusterCAShardID)
+	kvBackend, err := s.clusterCAShardStorage()
 	if err != nil {
 		return nil, err
 	}
-	return xkmssdk.NewStoragePrefixBackend(xkmssdk.NewQRDBStorageBackend(shardClient.KV()), "cluster-ca-revocations/")
+	return xkmssdk.NewStoragePrefixBackend(kvBackend, "cluster-ca-revocations/")
 }
 
 // clusterCASerialsPrefix keys the cluster CA's used serial numbers in the
@@ -181,11 +182,35 @@ const clusterCASerialsPrefix = "cluster-ca-serials/"
 // collision check behind each new serial must see every node's serials, and
 // they must outlive a replaced node: a node-local file store gives neither.
 func (s *Server) clusterCASerialStore() (xkmssdk.StorageBackend, error) {
-	shardClient, err := s.qrdbClient.ForShard(clusterCAShardID)
+	kvBackend, err := s.clusterCAShardStorage()
 	if err != nil {
 		return nil, err
 	}
-	return xkmssdk.NewStoragePrefixBackend(xkmssdk.NewQRDBStorageBackend(shardClient.KV()), clusterCASerialsPrefix)
+	return xkmssdk.NewStoragePrefixBackend(kvBackend, clusterCASerialsPrefix)
+}
+
+// errClusterCANoQRDBNode refuses the cluster CA stores when the qrdb node they
+// live on is not running.
+var errClusterCANoQRDBNode = errors.New("the cluster CA stores need the qrdb node, which is not running")
+
+// clusterCAShardStorage returns the replicated KV store of the cluster CA's
+// shard. initializeCA runs once the qrdb node is online but before
+// startService builds s.qrdbClient, so the store is reached through the
+// running node's own client when there is no sharded client yet.
+func (s *Server) clusterCAShardStorage() (xkmssdk.StorageBackend, error) {
+	sharded := s.qrdbClient
+	if sharded == nil {
+		node := s.getQRDBNode()
+		if node == nil {
+			return nil, errClusterCANoQRDBNode
+		}
+		sharded = newNodeBackedShardedClient(node)
+	}
+	shardClient, err := sharded.ForShard(clusterCAShardID)
+	if err != nil {
+		return nil, fmt.Errorf("reach the cluster CA shard %d: %w", clusterCAShardID, err)
+	}
+	return xkmssdk.NewQRDBStorageBackend(shardClient.KV()), nil
 }
 
 // ClusterSecretDeliveryService builds the post-enrollment secret-delivery

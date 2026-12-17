@@ -16,16 +16,22 @@ package server
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
+	"math/big"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,6 +39,7 @@ import (
 	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
+	clustercasdk "github.com/jeremyhahn/go-xkms/sdk/go/clusterca"
 )
 
 // caStartStoreCA wraps the CA the server builds so a test can choose what
@@ -402,6 +409,252 @@ func TestInitializeCA_ClusterJoinerWithSharedKeyRefused(t *testing.T) {
 	assert.Equal(t, int32(0), joiner.initCalls.Load(), "no new CA may be created")
 	_, err = h.stores.certs.GetCertificate(h.rootCN)
 	assert.Error(t, err, "no root certificate is written on the joiner")
+}
+
+
+// TestInitializeCA_ClusterStoresFromRunningNode drives the cluster CA through
+// initializeCA as a real boot reaches it: the qrdb node is running but
+// startService has not built the sharded client yet. The cluster CA stores
+// are reached through the running node, so start-up gets to the store check
+// instead of dereferencing the missing client; with nothing staged the
+// production cluster constructor's empty store is refused, not initialized
+// with the root alone.
+func TestInitializeCA_ClusterStoresFromRunningNode(t *testing.T) {
+	srv := withTempServer(t)
+	srv.config.Security.TLSEnabled = true
+	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init")
+	t.Cleanup(func() { assert.NoError(t, srv.stopQRDBNode(), "stopping the qrdb node") })
+	require.Nil(t, srv.qrdbClient, "the sharded client is built by startService, after initializeCA")
+
+	srv.config.Raft.RaftEnrollment.CAKeyProtection = string(clustercasdk.KeyProtectNone)
+	srv.clusterCAConfig = srv.buildClusterCAMultiIdentityConfig(xkmssdk.StoreSoftware)
+	strategy, err := clustercasdk.NewClusterCAKeyStrategy("barrier")
+	require.NoError(t, err)
+	srv.clusterCAKeyStrategy = strategy
+
+	var startErr error
+	require.NotPanics(t, func() { startErr = srv.initializeCA() })
+	require.Error(t, startErr, "an unstaged cluster CA is refused")
+	assert.ErrorIs(t, startErr, ErrCAHierarchyNotStaged)
+	assert.NotErrorIs(t, startErr, errClusterCANoQRDBNode)
+	assert.Nil(t, srv.xkmsCA, "no CA is adopted")
+}
+
+// TestClusterCAShardStorage_NoNodeRefused: with neither the sharded client
+// nor the qrdb node, the cluster CA stores are refused with an error, not a
+// nil dereference.
+func TestClusterCAShardStorage_NoNodeRefused(t *testing.T) {
+	srv := withTempServer(t)
+	_, err := srv.clusterCAShardStorage()
+	assert.ErrorIs(t, err, errClusterCANoQRDBNode)
+	_, err = srv.clusterCASerialStore()
+	assert.ErrorIs(t, err, errClusterCANoQRDBNode)
+	_, err = srv.clusterCARevocationStore()
+	assert.ErrorIs(t, err, errClusterCANoQRDBNode)
+}
+
+// TestInitializeCA_ClusterEmptyStoreNotInitialized: the cluster CA built by
+// the production constructor over empty stores is refused with
+// ErrCAHierarchyNotStaged. Its Init would write the root alone, a CA the next
+// boot refuses for the missing intermediate, so it never runs.
+func TestInitializeCA_ClusterEmptyStoreNotInitialized(t *testing.T) {
+	h := newCAStartHierarchy(t)
+	ca := h.newCA(t)
+	created, err := loadOrCreateCA(context.Background(), ca, h.store)
+	require.Error(t, err)
+	assert.False(t, created)
+	assert.ErrorIs(t, err, ErrCAHierarchyNotStaged)
+	assert.Equal(t, int32(0), ca.initCalls.Load(), "no root-only CA may be created")
+	_, certErr := h.stores.certs.GetCertificate(h.rootCN)
+	assert.True(t, isCertNotFound(certErr), "no root certificate is written: %v", certErr)
+}
+
+// identityKeyAttrs returns the key attributes of the hierarchy's identity cn.
+func (h *caStartHierarchy) identityKeyAttrs(t *testing.T, cn string) *xkmssdk.KeyAttributes {
+	t.Helper()
+	for i := range h.cfg.Identity {
+		if h.cfg.Identity[i].Subject.CommonName == cn {
+			attrs, err := h.cfg.Identity[i].ToKeyAttributes()
+			require.NoError(t, err)
+			return attrs
+		}
+	}
+	t.Fatalf("no identity %q", cn)
+	return nil
+}
+
+// TestInitializeCA_ClusterIntermediateKeyMissingRefused: with every
+// certificate and the root key present, a staged cluster CA whose
+// intermediate signing key is gone loads, but start-up refuses it and names
+// the intermediate key: enrollment could not sign.
+func TestInitializeCA_ClusterIntermediateKeyMissingRefused(t *testing.T) {
+	ctx := context.Background()
+	h := newCAStartHierarchy(t)
+	h.stage(t)
+	require.NoError(t, h.stores.keys.DeleteKey(ctx, h.identityKeyAttrs(t, h.interCN)))
+
+	ca := h.newCA(t)
+	created, err := loadOrCreateCA(ctx, ca, h.store)
+	require.Error(t, err)
+	assert.False(t, created)
+	assert.ErrorIs(t, err, ErrCAStoreUnloadable)
+	assert.ErrorContains(t, err, fmt.Sprintf("key of %q", h.interCN))
+	assert.Equal(t, int32(0), ca.initCalls.Load())
+}
+
+// TestInitializeCA_RenamedHierarchyWithOnlyKeysRefused: the certificate
+// store is lost and both identities are renamed, so no configured
+// certificate or key is found; the old root key survives. Start-up names the
+// CA key under its old name and creates no replacement trust anchor.
+func TestInitializeCA_RenamedHierarchyWithOnlyKeysRefused(t *testing.T) {
+	ctx := context.Background()
+	h := newCAStartHierarchy(t)
+	h.stage(t)
+	oldRoot := h.rootCN
+
+	emptyStorage, err := xkmssdk.NewFileStorageBackend(filepath.Join(t.TempDir(), "lost-certs"))
+	require.NoError(t, err)
+	emptyAdapter := xkmssdk.NewStorageCertAdapter(emptyStorage)
+	h.stores.certs, err = xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{CertStorage: emptyAdapter})
+	require.NoError(t, err)
+	h.stores.certIDs = emptyAdapter.ListCerts
+
+	renamed := *h.cfg
+	renamed.Identity = append([]xkmssdk.TrustedCAIdentity(nil), h.cfg.Identity...)
+	renamed.Identity[0].Subject.CommonName = "Renamed Root CA"
+	renamed.Identity[1].Subject.CommonName = "Renamed Cluster CA"
+	if renamed.Identity[1].ParentCA != "" {
+		renamed.Identity[1].ParentCA = "Renamed Root CA"
+	}
+	h.cfg = &renamed
+
+	ca := h.newCA(t)
+	created, startErr := loadOrCreateCA(ctx, ca, h.store)
+	require.Error(t, startErr, "a surviving CA key under its old name refuses the start")
+	assert.False(t, created)
+	assert.ErrorIs(t, startErr, ErrCAStoreUnloadable)
+	assert.ErrorContains(t, startErr, fmt.Sprintf("CA key under another name of %q", oldRoot))
+	assert.Equal(t, int32(0), ca.initCalls.Load(), "no replacement trust anchor may be created")
+}
+
+// caStartLeafNamed returns a self-signed leaf (not a CA) certificate with
+// the common name cn.
+func caStartLeafNamed(t *testing.T, cn string) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(7),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		BasicConstraintsValid: true,
+		IsCA:                  false,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
+}
+
+// TestInitializeCA_IntermediateNotFromItsRootRefused: a certificate stored
+// under the intermediate's name that is a leaf, or an intermediate of
+// another hierarchy, does not pass: the CA loads from its root, but start-up
+// refuses to adopt a hierarchy that cannot issue a valid chain.
+func TestInitializeCA_IntermediateNotFromItsRootRefused(t *testing.T) {
+	cases := map[string]struct {
+		replacement func(t *testing.T, h *caStartHierarchy) *x509.Certificate
+		reason      string
+	}{
+		"leaf_under_the_name": {
+			replacement: func(t *testing.T, h *caStartHierarchy) *x509.Certificate {
+				return caStartLeafNamed(t, h.interCN)
+			},
+			reason: "is not a CA certificate",
+		},
+		"intermediate_of_another_root": {
+			replacement: func(t *testing.T, h *caStartHierarchy) *x509.Certificate {
+				other := newCAStartHierarchy(t)
+				other.stage(t)
+				cert, err := other.stores.certs.GetCertificate(h.interCN)
+				require.NoError(t, err)
+				return cert
+			},
+			reason: "is not signed by",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			h := newCAStartHierarchy(t)
+			h.stage(t)
+			replacement := tc.replacement(t, h)
+			require.Equal(t, h.interCN, replacement.Subject.CommonName)
+			require.NoError(t, h.stores.certs.DeleteCertificate(h.interCN))
+			require.NoError(t, h.stores.certs.StoreCertificate(replacement))
+
+			ca := h.newCA(t)
+			created, err := loadOrCreateCA(ctx, ca, h.store)
+			require.Error(t, err)
+			assert.False(t, created)
+			assert.ErrorIs(t, err, ErrCAStoreUnloadable)
+			assert.ErrorContains(t, err, fmt.Sprintf("the certificate of %q %s", h.interCN, tc.reason))
+			assert.Equal(t, int32(0), ca.initCalls.Load())
+		})
+	}
+}
+
+// caStartDamagedLeafCerts is a certificate store that also lists a damaged
+// issued certificate, whose read fails.
+type caStartDamagedLeafCerts struct {
+	xkmssdk.CertStore
+	name string
+	err  error
+}
+
+func (c caStartDamagedLeafCerts) GetCertificate(cn string) (*x509.Certificate, error) {
+	if cn == c.name {
+		return nil, c.err
+	}
+	return c.CertStore.GetCertificate(cn)
+}
+
+// TestInitializeCA_DamagedLeafDoesNotBlockLoadedCA: a CA that loads with its
+// whole hierarchy and keys healthy is adopted even when the store also holds
+// an issued certificate that cannot be read. The store-wide search is kept for
+// the decision to create a new trust anchor.
+func TestInitializeCA_DamagedLeafDoesNotBlockLoadedCA(t *testing.T) {
+	ctx := context.Background()
+	h := newCAStartHierarchy(t)
+	h.stage(t)
+
+	const leaf = "agent-7.example"
+	damaged := errors.New("asn1: structure error: damaged certificate")
+	h.stores.certs = caStartDamagedLeafCerts{CertStore: h.stores.certs, name: leaf, err: damaged}
+	listAll := h.stores.certIDs
+	h.stores.certIDs = func(ctx context.Context) ([]string, error) {
+		ids, err := listAll(ctx)
+		return append(ids, leaf), err
+	}
+
+	ca := h.newCA(t)
+	created, err := loadOrCreateCA(ctx, ca, h.store)
+	require.NoError(t, err, "a damaged issued certificate does not block a healthy CA")
+	assert.False(t, created)
+
+	// The same damaged certificate still refuses the creation of a new CA:
+	// start-up cannot tell whether it is a CA.
+	empty := newCAStartHierarchy(t)
+	empty.stores.certs = caStartDamagedLeafCerts{CertStore: empty.stores.certs, name: leaf, err: damaged}
+	empty.stores.certIDs = func(context.Context) ([]string, error) { return []string{leaf}, nil }
+	fresh := empty.newCA(t)
+	created, err = loadOrCreateCA(ctx, fresh, empty.store)
+	require.Error(t, err)
+	assert.False(t, created)
+	assert.ErrorIs(t, err, ErrCAStoreUnloadable)
+	assert.ErrorIs(t, err, damaged)
+	assert.Equal(t, int32(0), fresh.initCalls.Load())
 }
 
 // caStartFailingCerts is a certificate store whose GetCertificate fails.
