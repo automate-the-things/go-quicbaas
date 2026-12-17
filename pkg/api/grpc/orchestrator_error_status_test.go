@@ -84,3 +84,26 @@ func TestConvertOrchestratorError_AFleetCapacityRefusalIsResourceExhausted(t *te
 		t.Fatalf("an exhausted pool = %s, want the same ResourceExhausted", got)
 	}
 }
+
+// A task-bound start naming another project than the task's is the caller's
+// to correct: InvalidArgument, not Internal (gRPC and Unix share this path).
+func TestConvertOrchestratorError_ATaskProjectMismatchIsInvalidArgument(t *testing.T) {
+	err := convertOrchestratorError(&orchestration.AgentServiceError{Sentinel: orchestration.ErrTaskProjectMismatch, Message: "job project p2 differs"})
+	if got := status.Code(err); got != codes.InvalidArgument {
+		t.Fatalf("code = %s (%v), want InvalidArgument", got, err)
+	}
+}
+
+// A closed intake policy and a parked project are deliberate refusals:
+// FailedPrecondition, which a client can tell apart from a server fault.
+func TestConvertOrchestratorError_AClosedIntakeIsFailedPrecondition(t *testing.T) {
+	for name, err := range map[string]error{
+		"intake policy": &admission.RefusedError{TenantID: "t1", ProjectID: "p1", Reason: "intake closed"},
+		"parked":        &orchestration.ProjectParkedError{ProjectID: "p1"},
+		"wrapped":       &orchestration.AgentServiceError{Sentinel: orchestration.ErrProjectParked, Message: "p1"},
+	} {
+		if got := status.Code(convertOrchestratorError(err)); got != codes.FailedPrecondition {
+			t.Errorf("%s: code = %s, want FailedPrecondition", name, got)
+		}
+	}
+}

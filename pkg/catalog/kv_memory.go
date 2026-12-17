@@ -14,6 +14,7 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sort"
@@ -125,6 +126,12 @@ func (m *memoryKV) Apply(ctx context.Context, batch *KVBatch) error {
 	}
 	if batch == nil {
 		return nil
+	}
+	for _, c := range batch.Conditions() {
+		v, ok := m.data[string(c.Key)]
+		if c.Absent == ok || (ok && !bytes.Equal(v, c.Value)) {
+			return &KVConflictError{Key: string(c.Key)}
+		}
 	}
 	for _, op := range batch.Ops() {
 		if op.Delete {

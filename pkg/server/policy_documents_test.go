@@ -234,6 +234,29 @@ func TestPolicyDocuments_ServiceIsMemoized(t *testing.T) {
 	assert.Same(t, first, second)
 }
 
+// TestPolicyDocuments_WorkloadNetworkRoundTrip pins that the documents
+// service the server builds signs, stores, verifies and serves the
+// workload-network kind (docs/SPEC.md service-policy row), and still refuses
+// a spec outside its model.
+func TestPolicyDocuments_WorkloadNetworkRoundTrip(t *testing.T) {
+	svc, err := newPolicyDocumentService(policyDocsKMSForTest(t), oneStoreResolver{kv: qrdbsdk.NewMemoryKVStore()}, false)
+	require.NoError(t, err)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	spec := `{"selector":{"matchLabels":{"app":"api"},"namespace":"default"},` +
+		`"ingress":[{"peers":[{"selector":{"matchLabels":{"app":"web"}}}],"ports":[{"protocol":"TCP","port":8443}]}],` +
+		`"egress":[{"peers":[{"identity":"spiffe://acme/svc/db.default"}],"ports":[{"port":5432}]}]}`
+	sd, err := svc.Put(ctx, "acme", policy.Document{Kind: policy.KindWorkloadNetwork, Name: "api", Tenant: "acme", Version: 1, Spec: json.RawMessage(spec)})
+	require.NoError(t, err)
+	assert.NotEmpty(t, sd.Signature)
+	got, err := svc.Get(ctx, "acme", policy.KindWorkloadNetwork, "api")
+	require.NoError(t, err)
+	assert.JSONEq(t, spec, string(got.Spec))
+
+	_, err = svc.Put(ctx, "acme", policy.Document{Kind: policy.KindWorkloadNetwork, Name: "bad", Tenant: "acme", Version: 1,
+		Spec: json.RawMessage(`{"selector":{},"ingress":[{"peers":[]}]}`)})
+	assert.ErrorIs(t, err, policy.ErrInvalidSpec)
+}
+
 // policyDocumentsSetterFacade is a facade that accepts the documents service.
 type policyDocumentsSetterFacade struct {
 	service.QuicBaaS

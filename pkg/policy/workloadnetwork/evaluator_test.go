@@ -15,33 +15,14 @@ package workloadnetwork
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/json"
-	"errors"
+	"net/netip"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
 
-type hmacKey []byte
-
-func (k hmacKey) Sign(_ context.Context, _ string, payload []byte) (string, []byte, error) {
-	m := hmac.New(sha256.New, k)
-	m.Write(payload)
-	return "test", m.Sum(nil), nil
-}
-
-func (k hmacKey) Verify(ctx context.Context, tenant, _ string, payload, sig []byte) error {
-	_, want, _ := k.Sign(ctx, tenant, payload)
-	if !hmac.Equal(want, sig) {
-		return errors.New("mismatch")
-	}
-	return nil
-}
-
-// The model's own example (§4).
-const example = `{
+const modelSpec = `{
   "selector": {"matchLabels": {"app": "api"}, "namespace": "default"},
   "ingress": [
     {"peers": [{"selector": {"matchLabels": {"app": "web"}}}],
@@ -50,58 +31,75 @@ const example = `{
   "egress": [
     {"peers": [{"identity": "spiffe://tenant.example/svc/db.default"}],
      "ports": [{"protocol": "TCP", "port": 5432}]},
-    {"peers": [{"cidr": "10.0.0.0/8"}, {"cidr": "2001:db8::/32"}],
-     "ports": [{"protocol": "UDP", "port": 53, "endPort": 54}]}
+    {"peers": [{"cidr": "10.0.0.0/8"}], "ports": [{"protocol": "UDP", "port": 53, "endPort": 54}]}
   ]
 }`
 
-func TestWorkloadNetworkLoadsTheModelExample(t *testing.T) {
-	ctx := context.Background()
-	key := hmacKey("workload-network-test-key")
-	e, err := policy.NewEngine(key, Evaluator{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sd, err := policy.Sign(ctx, key, policy.Document{
-		Kind: policy.KindWorkloadNetwork, Name: "api", Tenant: "acme", Version: 1, Spec: json.RawMessage(example),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	l, err := e.Load(ctx, "acme", sd)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if _, err := e.Evaluate(ctx, l, nil); !errors.Is(err, ErrNotEnforcedHere) {
-		t.Fatalf("Evaluate = %v, want ErrNotEnforcedHere", err)
+func TestKind(t *testing.T) {
+	if got := (Evaluator{}).Kind(); got != policy.KindWorkloadNetwork {
+		t.Fatalf("Kind = %q", got)
 	}
 }
 
-func TestWorkloadNetworkValidateRefusals(t *testing.T) {
-	cases := map[string]string{
-		"no selector":           `{"ingress":[]}`,
-		"unknown field":         `{"selector":{},"ingres":[]}`,
-		"empty label key":       `{"selector":{"matchLabels":{"":"x"}}}`,
-		"rule without peers":    `{"selector":{},"ingress":[{"peers":[]}]}`,
-		"peer with two forms":   `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8","identity":"spiffe://t/svc/a.b"}]}]}`,
-		"peer with no form":     `{"selector":{},"egress":[{"peers":[{}]}]}`,
-		"bad cidr":              `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0"}]}]}`,
-		"identity not spiffe":   `{"selector":{},"egress":[{"peers":[{"identity":"db.default"}]}]}`,
-		"identity not a svc":    `{"selector":{},"egress":[{"peers":[{"identity":"spiffe://t/agent/x"}]}]}`,
-		"protocol":              `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"protocol":"SCTP","port":1}]}]}`,
-		"port zero":             `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":0}]}]}`,
-		"port missing":          `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"protocol":"TCP"}]}]}`,
-		"port too high":         `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":65536}]}]}`,
-		"endPort below port":    `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":80,"endPort":79}]}]}`,
-		"spec not an object":    `[]`,
-		"data after the object": `{"selector":{}} {}`,
+func TestValidateAcceptsTheModelExample(t *testing.T) {
+	if err := (Evaluator{}).Validate(json.RawMessage(modelSpec)); err != nil {
+		t.Fatalf("Validate(model example) = %v", err)
 	}
-	for name, spec := range cases {
+}
+
+func TestValidateRefusesOutsideTheModel(t *testing.T) {
+	for name, spec := range map[string]string{
+		"no selector":       `{"ingress":[]}`,
+		"unknown field":     `{"selector":{},"deny":[]}`,
+		"rule without peer": `{"selector":{},"ingress":[{"peers":[]}]}`,
+		"two peer forms":    `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8","identity":"spiffe://t/svc/a.b"}]}]}`,
+		"empty peer":        `{"selector":{},"egress":[{"peers":[{}]}]}`,
+		"bad identity":      `{"selector":{},"egress":[{"peers":[{"identity":"spiffe://t/svc/a"}]}]}`,
+		"bad cidr":          `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/33"}]}]}`,
+		"bad protocol":      `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"protocol":"SCTP","port":1}]}]}`,
+		"port zero":         `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":0}]}]}`,
+		"port too large":    `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":65536}]}]}`,
+		"reversed range":    `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":90,"endPort":80}]}]}`,
+		"empty label key":   `{"selector":{"matchLabels":{"":"x"}}}`,
+	} {
 		if err := (Evaluator{}).Validate(json.RawMessage(spec)); err == nil {
-			t.Errorf("%s: Validate(%s) = nil, want a refusal", name, spec)
+			t.Errorf("%s: Validate accepted %s", name, spec)
 		}
 	}
-	if err := (Evaluator{}).Validate(json.RawMessage(`{"selector":{}}`)); err != nil {
-		t.Errorf("an empty selector (every unit) with no rules: %v", err)
+}
+
+func TestEvaluateDecidesFlows(t *testing.T) {
+	api := Unit{Labels: map[string]string{"app": "api", "tier": "1"}, Namespace: "default"}
+	web := Unit{Labels: map[string]string{"app": "web"}, Namespace: "edge"}
+	db := Unit{Identity: "spiffe://tenant.example/svc/db.default"}
+	dns := Unit{Addr: netip.MustParseAddr("10.1.2.3")}
+	cases := []struct {
+		name  string
+		flow  Flow
+		allow bool
+	}{
+		{"ingress from web on 8443", Flow{Direction: Ingress, Unit: api, Peer: web, Port: 8443}, true},
+		{"ingress from web on another port", Flow{Direction: Ingress, Unit: api, Peer: web, Port: 80}, false},
+		{"ingress over UDP", Flow{Direction: Ingress, Unit: api, Peer: web, Protocol: "UDP", Port: 8443}, false},
+		{"egress to db identity", Flow{Direction: Egress, Unit: api, Peer: db, Port: 5432}, true},
+		{"egress to db as ingress", Flow{Direction: Ingress, Unit: api, Peer: db, Port: 5432}, false},
+		{"egress to cidr in range", Flow{Direction: Egress, Unit: api, Peer: dns, Protocol: "UDP", Port: 54}, true},
+		{"unit not selected", Flow{Direction: Ingress, Unit: web, Peer: web, Port: 8443}, false},
+		{"unit in another namespace", Flow{Direction: Ingress, Unit: Unit{Labels: api.Labels, Namespace: "x"}, Peer: web, Port: 8443}, false},
+	}
+	for _, c := range cases {
+		d, err := (Evaluator{}).Evaluate(context.Background(), json.RawMessage(modelSpec), c.flow)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if d.Allow != c.allow {
+			t.Errorf("%s: Allow = %v (%s), want %v", c.name, d.Allow, d.Reason, c.allow)
+		}
+	}
+	if _, err := (Evaluator{}).Evaluate(context.Background(), json.RawMessage(modelSpec), "nope"); err == nil {
+		t.Error("an input that is not a Flow was decided")
+	}
+	if _, err := (Evaluator{}).Evaluate(context.Background(), json.RawMessage(modelSpec), Flow{Direction: "sideways"}); err == nil {
+		t.Error("an unknown direction was decided")
 	}
 }

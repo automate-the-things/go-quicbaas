@@ -517,9 +517,10 @@ func TestHandleOrchestratorStartJob_IntakeRefusal(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "intake closed")
 }
 
-// A task-bound start naming another project than the task's is the caller's
-// to correct: 400, not 500.
-func TestHandleOrchestratorStartJob_TaskProjectMismatch(t *testing.T) {
+// TestHandleOrchestratorStartJob_TaskProjectMismatchIsBadRequest pins that a
+// task-bound start naming another project than the task's answers 400: the
+// caller can correct it, so it is never a 500.
+func TestHandleOrchestratorStartJob_TaskProjectMismatchIsBadRequest(t *testing.T) {
 	server, agentSvc, cleanup := setupOrchestratorMockServer(t)
 	defer cleanup()
 	agentSvc.startJobFunc = func(context.Context, *orchestration.StartJobRequest) (*orchestration.StartJobResponse, error) {

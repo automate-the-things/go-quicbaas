@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"reflect"
 	"strings"
@@ -140,33 +141,37 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 }
 
 // sameContents reports whether two verified documents carry the same
-// contents: the same identity and version and the same spec as JSON values
-// (member order aside; the signature is excluded: a re-signed identical
-// document is the same decision).
+// contents, comparing their canonical JSON (the signature is excluded: a
+// re-signed identical document is the same decision).
 func sameContents(a, b Document) (bool, error) {
 	if a.Kind != b.Kind || a.Name != b.Name || a.Tenant != b.Tenant || a.Version != b.Version {
 		return false, nil
 	}
-	sa, err := canonicalSpec(a.Spec)
+	ca, err := canonicalSpec(a.Spec)
 	if err != nil {
 		return false, err
 	}
-	sb, err := canonicalSpec(b.Spec)
+	cb, err := canonicalSpec(b.Spec)
 	if err != nil {
 		return false, err
 	}
-	return reflect.DeepEqual(sa, sb), nil
+	return reflect.DeepEqual(ca, cb), nil
 }
 
-// canonicalSpec decodes a spec for comparison: object member order does not
-// count, and numbers stay the exact tokens written (json.Number), so two
-// integers that differ past float64 precision are not the same.
-func canonicalSpec(raw json.RawMessage) (any, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
+// canonicalSpec decodes a spec for comparison: object member order and
+// whitespace do not count, and every number stays the literal it was written
+// as (json.Number), so no two distinct integers compare equal by rounding. A
+// spec read back through a transport that re-encodes objects (MCP's maps sort
+// their keys) is the same contents as the bytes that were signed.
+func canonicalSpec(spec json.RawMessage) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(spec))
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidSpec, err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%w: trailing data after the spec", ErrInvalidSpec)
 	}
 	return v, nil
 }

@@ -199,6 +199,16 @@ func (p policyEvaluator) Evaluate(ctx context.Context, tenant string, kind polic
 	return svc.Evaluate(ctx, tenant, kind, name, input)
 }
 
+// Present reports whether tenant's store holds a document of kind and name,
+// without verifying it (the intake gate's check for a retired kind).
+func (p policyEvaluator) Present(ctx context.Context, tenant string, kind policy.Kind, name string) (bool, error) {
+	stores := p.stores
+	if stores == nil {
+		stores = p.s.liveTenantStoreResolver()
+	}
+	return policy.Present(ctx, stores, tenant, kind, name)
+}
+
 func (s *Server) policyDocuments() documents.Servicer {
 	return policyDocumentsProxy{s: s}
 }
@@ -213,7 +223,21 @@ func (s *Server) policyDocumentService() (*documents.Service, error) {
 	if s.kmsManager == nil {
 		return nil, documents.ErrUnavailable
 	}
-	adapter, err := xkmssign.New(policyKeyOps{MemoryCryptoManager: crypto.NewMemoryCryptoManager(s.kmsManager), kms: s.kmsManager}, nil)
+	nodeLocalInCluster := s.config != nil && kmsBackendNodeLocal(s.config.KMS.Backend) && s.isClusterMode()
+	svc, err := newPolicyDocumentService(s.kmsManager, s.liveTenantStoreResolver(), nodeLocalInCluster)
+	if err != nil {
+		return nil, err
+	}
+	if !s.policyDocs.CompareAndSwap(nil, svc) {
+		return s.policyDocs.Load(), nil
+	}
+	return svc, nil
+}
+
+// newPolicyDocumentService builds the documents service over the KMS manager
+// and the tenant stores: the engine holds every kind kinds.Evaluators names.
+func newPolicyDocumentService(km *kms.KMSService, stores qrdbsdk.TenantStoreResolver, nodeLocalInCluster bool) (*documents.Service, error) {
+	adapter, err := xkmssign.New(policyKeyOps{MemoryCryptoManager: crypto.NewMemoryCryptoManager(km), kms: km}, nil)
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}
@@ -221,20 +245,13 @@ func (s *Server) policyDocumentService() (*documents.Service, error) {
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}
-	store, err := policy.NewStore(s.liveTenantStoreResolver(), engine)
+	store, err := policy.NewStore(stores, engine)
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}
-	provisioner := kmsKeyProvisioner{
-		kms:                s.kmsManager,
-		nodeLocalInCluster: s.config != nil && kmsBackendNodeLocal(s.config.KMS.Backend) && s.isClusterMode(),
-	}
-	svc, err := documents.New(store, adapter, provisioner)
+	svc, err := documents.New(store, adapter, kmsKeyProvisioner{kms: km, nodeLocalInCluster: nodeLocalInCluster})
 	if err != nil {
 		return nil, documents.ErrUnavailable
-	}
-	if !s.policyDocs.CompareAndSwap(nil, svc) {
-		return s.policyDocs.Load(), nil
 	}
 	return svc, nil
 }
