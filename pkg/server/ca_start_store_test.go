@@ -380,6 +380,35 @@ func TestInitializeCA_RootPresentIntermediateMissingRefused(t *testing.T) {
 }
 
 
+// TestInitializeCA_ClusterJoinerWithSharedKeyRefused: a joining node has
+// nothing staged and an empty certificate store, while the cluster's root
+// key already exists in the shared runtime keystore. Start-up refuses with
+// ErrCAStoreUnloadable naming the shared key, and never runs Init, which
+// would fork the cluster's trust anchor.
+func TestInitializeCA_ClusterJoinerWithSharedKeyRefused(t *testing.T) {
+	ctx := context.Background()
+	h := newCAStartHierarchy(t)
+	h.stage(t)
+
+	joinerStorage, err := xkmssdk.NewFileStorageBackend(filepath.Join(t.TempDir(), "joiner-certs"))
+	require.NoError(t, err)
+	joinerAdapter := xkmssdk.NewStorageCertAdapter(joinerStorage)
+	h.stores.certs, err = xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{CertStorage: joinerAdapter})
+	require.NoError(t, err)
+	h.stores.certIDs = joinerAdapter.ListCerts
+
+	joiner := h.newCA(t)
+	created, startErr := loadOrCreateCA(ctx, joiner, h.store)
+	require.Error(t, startErr, "a joiner must not create a CA over the cluster's shared key")
+	assert.False(t, created)
+	assert.ErrorIs(t, startErr, ErrCAStoreUnloadable)
+	assert.ErrorContains(t, startErr, fmt.Sprintf("key of %q", h.rootCN))
+	assert.Equal(t, int32(0), joiner.initCalls.Load(), "no new CA may be created")
+	_, err = h.stores.certs.GetCertificate(h.rootCN)
+	assert.Error(t, err, "no root certificate is written on the joiner")
+}
+
+
 // caStartFailingCerts is a certificate store whose GetCertificate fails.
 type caStartFailingCerts struct {
 	xkmssdk.CertStore
