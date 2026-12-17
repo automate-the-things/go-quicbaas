@@ -25,11 +25,12 @@ import (
 // attestationTestUser is the principal used across these tests.
 func attestationTestUser() *User {
 	return &User{
-		ID:       10001,
-		TenantID: "tenant-1",
-		Email:    "admin@example.com",
-		Name:     "Admin",
-		Roles:    []string{"Admin"},
+		Lifecycle: LifecycleActive,
+		ID:        10001,
+		TenantID:  "tenant-1",
+		Email:     "admin@example.com",
+		Name:      "Admin",
+		Roles:     []string{"Admin"},
 	}
 }
 

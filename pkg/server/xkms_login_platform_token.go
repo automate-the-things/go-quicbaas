@@ -97,6 +97,9 @@ type xkmsLoginExchange struct {
 	resolve func(r *http.Request, buffered *bufferedResponseWriter, store *iam.IdentityStore) *iam.User
 	// amr is the authentication methods the platform tokens claim.
 	amr []string
+	// attestation, when set, is the login's attestation result; its level
+	// is carried on the tokens and frozen into the renewed session.
+	attestation func() *iam.AttestationResult
 	// replaceToken also replaces the body's token field, which go-xkms's
 	// passkey clients read the session token from.
 	replaceToken bool
@@ -162,11 +165,13 @@ func (m *xkmsLoginPlatformTokenModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistr
 			if _, ok := m.certRoutes[pattern]; ok {
 				// The module route exists only under allow_unattested, so
 				// these are the unattested claims of the quicbaas PIV login:
-				// amr mtls, no acr and no attestation.
+				// amr mtls, no acr, and the explicit software attestation
+				// level of an admitted unattested certificate.
 				h = m.exchangeLoginTokens(h, xkmsLoginExchange{
-					precheck: hasPeerCertificate,
-					resolve:  resolveCertUser,
-					amr:      []string{"mtls"},
+					precheck:    hasPeerCertificate,
+					resolve:     resolveCertUser,
+					amr:         []string{"mtls"},
+					attestation: iam.UnattestedPIVCredential,
 				})
 			} else if _, ok := m.passkeyRoutes[pattern]; ok {
 				// The exchange sees no attestation evidence, so a passkey
@@ -505,10 +510,16 @@ func (m *xkmsLoginPlatformTokenModule) exchangeLoginTokens(next http.HandlerFunc
 			return
 		}
 
-		tokens, err := provider.IssueHardwareTokens(r.Context(), iam.HardwareTokenOptions{
-			User: user,
-			AMR:  ex.amr,
-		})
+		opts := iam.HardwareTokenOptions{User: user, AMR: ex.amr}
+		if ex.attestation != nil {
+			opts.Attestation = ex.attestation()
+		}
+		tokens, err := provider.IssueHardwareTokens(r.Context(), opts)
+		var disabled *iam.SessionPrincipalDisabledError
+		if errors.As(err, &disabled) {
+			http.Error(w, "authentication failed", http.StatusUnauthorized)
+			return
+		}
 		if err != nil || tokens == nil {
 			http.Error(w, "token issuance failed", http.StatusInternalServerError)
 			return
