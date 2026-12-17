@@ -320,12 +320,13 @@ const FleetNodePrincipalMetadataKey = "cert_cn"
 // (qrdbsdk.ComputeSPKIThumbprint), the same identifier #674 binds onto the
 // enrolled user record.
 //
-// It is REFRESHED on every re-registration and never compared, because a
-// re-keyed certificate renewal legitimately changes it and
-// EnrollFleetNodeCertIdentity re-pins the binding for exactly that reason.
-// Comparing it would lock a re-keyed daemon out of its own record with no
-// operator remedy short of deleting it. It is recorded so an operator reading
-// the fleet can see which key a record is currently bound to.
+// It is REFRESHED on every re-registration, because a re-keyed certificate
+// renewal legitimately changes it and EnrollFleetNodeCertIdentity re-pins the
+// binding for exactly that reason; registration therefore does not compare
+// it. The control plane's dial does: the node link accepts a node only when
+// its verified certificate carries the key recorded here, and refuses a
+// record that names a principal but no key (RemoteBackendNodeKeyError). A
+// re-keyed daemon enrols again, which refreshes the key before it is dialed.
 const FleetNodePrincipalKeyMetadataKey = "cert_spki"
 
 // FleetNodePrincipal returns the identity a fleet record belongs to, or "" when

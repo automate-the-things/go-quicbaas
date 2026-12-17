@@ -26,6 +26,7 @@ package server
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -258,11 +259,81 @@ func TestBackendFor_StaleEvictionOnNewRegistration(t *testing.T) {
 	pool.mu.Lock()
 	entry := pool.entries[host]
 	pool.mu.Unlock()
-	if entry == nil || entry.registrationID != replacement.ID {
-		t.Fatalf("cache must hold the replacement registration id, got %+v", entry)
+	if entry == nil || entry.binding != pool.backendBinding(replacement) {
+		t.Fatalf("cache must hold the replacement registration's binding, got %+v", entry)
 	}
 	if len(entry.backends) != 2 {
 		t.Fatalf("cache must hold both rebuilt backends, got %d", len(entry.backends))
+	}
+}
+
+// A daemon that enrols again under a new key keeps its registration id, but
+// the backends dialed before pin the old key: every one is rebuilt.
+func TestBackendFor_ReEnrolmentUnderANewKeyRebuilds(t *testing.T) {
+	t.Parallel()
+
+	const host = "10.0.0.15:9090"
+	reg := remoteDaemonReg("daemon-rekeyed", host, "claude", "codex")
+	reg.Metadata = map[string]string{
+		orchestration.FleetNodePrincipalMetadataKey:    "agent-rekeyed",
+		orchestration.FleetNodePrincipalKeyMetadataKey: "key-before",
+	}
+	pool := cachePool(reg)
+	before := remoteBackendOrFail(t, pool, reg, "claude")
+	beforeCodex := remoteBackendOrFail(t, pool, reg, "codex")
+	if again := remoteBackendOrFail(t, pool, reg, "claude"); again != before {
+		t.Fatal("an unchanged registration must reuse its backend")
+	}
+
+	rekeyed := *reg
+	rekeyed.Metadata = map[string]string{
+		orchestration.FleetNodePrincipalMetadataKey:    "agent-rekeyed",
+		orchestration.FleetNodePrincipalKeyMetadataKey: "key-after",
+	}
+	after := remoteBackendOrFail(t, pool, &rekeyed, "claude")
+	if after == before {
+		t.Fatal("a re-enrolment under a new key must rebuild the backend that pins the old key")
+	}
+	if after.Registration().Metadata[orchestration.FleetNodePrincipalKeyMetadataKey] != "key-after" {
+		t.Fatal("the rebuilt backend must be bound to the new key")
+	}
+	if codex := remoteBackendOrFail(t, pool, &rekeyed, "codex"); codex == beforeCodex {
+		t.Fatal("every backend of the re-enrolled daemon must be rebuilt")
+	}
+
+	renamed := rekeyed
+	renamed.Metadata = map[string]string{
+		orchestration.FleetNodePrincipalMetadataKey:    "agent-renamed",
+		orchestration.FleetNodePrincipalKeyMetadataKey: "key-after",
+	}
+	if got := remoteBackendOrFail(t, pool, &renamed, "claude"); got == after {
+		t.Fatal("a registration under another principal must rebuild the backend")
+	}
+}
+
+// A change of the CAs fleet nodes verify under retires the backends dialed
+// under the old trust.
+func TestBackendFor_TrustChangeRebuilds(t *testing.T) {
+	t.Parallel()
+
+	reg := remoteDaemonReg("daemon-trust", "10.0.0.16:9090", "claude")
+	pool := cachePool(reg)
+	var mu sync.Mutex
+	generation := "trust-1"
+	pool.trustGeneration = func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return generation
+	}
+	before := remoteBackendOrFail(t, pool, reg, "claude")
+	if again := remoteBackendOrFail(t, pool, reg, "claude"); again != before {
+		t.Fatal("unchanged trust must reuse the backend")
+	}
+	mu.Lock()
+	generation = "trust-2"
+	mu.Unlock()
+	if after := remoteBackendOrFail(t, pool, reg, "claude"); after == before {
+		t.Fatal("a backend dialed under the old trust must be rebuilt")
 	}
 }
 
@@ -338,7 +409,7 @@ func TestStoreBackend_StaleEntryIsReplaced(t *testing.T) {
 	pool.mu.Lock()
 	entry := pool.entries[host]
 	pool.mu.Unlock()
-	if entry == nil || entry.registrationID != replacement.ID {
+	if entry == nil || entry.binding != pool.backendBinding(replacement) {
 		t.Fatalf("entry must be rebuilt for the replacement, got %+v", entry)
 	}
 	if len(entry.backends) != 1 {

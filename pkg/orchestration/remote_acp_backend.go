@@ -32,6 +32,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	grpcstatus "google.golang.org/grpc/status"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
@@ -1196,14 +1198,43 @@ func (e *RemoteBackendNodeIdentityError) Error() string {
 		strconv.Quote(e.Got) + "; its registration names " + strconv.Quote(e.Want)
 }
 
+// RemoteBackendNodeKeyError reports a fleet node whose verified certificate
+// names the identity its registration records but carries a different key
+// than the one recorded at enrolment (FleetNodePrincipalKeyMetadataKey), or
+// a registration that records an identity but no key. The handshake fails
+// with it, so the node receives no call.
+type RemoteBackendNodeKeyError struct {
+	// Host is the fleet node's address.
+	Host string
+	// Identity is the identity the registration records.
+	Identity string
+	// Want is the key thumbprint the registration records, or "" when it
+	// records none.
+	Want string
+	// Got is the key thumbprint of the certificate the node presented.
+	Got string
+}
+
+func (e *RemoteBackendNodeKeyError) Error() string {
+	if e.Want == "" {
+		return "remote_acp_backend: the registration of " + strconv.Quote(e.Identity) + " at " + e.Host +
+			" records no certificate key; the node must enrol again"
+	}
+	return "remote_acp_backend: the node at " + e.Host + " presented a certificate for " +
+		strconv.Quote(e.Identity) + " with key " + strconv.Quote(e.Got) +
+		"; its registration records key " + strconv.Quote(e.Want)
+}
+
 // nodeLinkClientTLS returns the TLS configuration the control plane dials
 // reg's fleet node with: a copy of base over TLS 1.3 that presents base's
 // certificate and verifies the node's chain against base's root CAs under the
 // identity reg records (FleetNodePrincipal) as the server name, so the address
 // is only where the dial goes and a node registered by its IP address verifies
-// by its identity. The verified certificate must then name that identity. A
-// registration that records no identity (one an operator created) is checked
-// by the address it records.
+// by its identity. The verified certificate must then name that identity and
+// carry the key the registration recorded at enrolment
+// (FleetNodePrincipalKeyMetadataKey); a registration that records an identity
+// but no key is refused. A registration that records no identity (one an
+// operator created) is checked by the address it records.
 func nodeLinkClientTLS(reg *FleetNode, base *tls.Config) (*tls.Config, error) {
 	host := reg.Host
 	if base == nil {
@@ -1223,6 +1254,10 @@ func nodeLinkClientTLS(reg *FleetNode, base *tls.Config) (*tls.Config, error) {
 	if want != "" {
 		cfg.ServerName = want
 	}
+	wantKey := ""
+	if reg != nil && reg.Metadata != nil {
+		wantKey = strings.TrimSpace(reg.Metadata[FleetNodePrincipalKeyMetadataKey])
+	}
 	prior := base.VerifyConnection
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
 		if prior != nil {
@@ -1239,6 +1274,10 @@ func nodeLinkClientTLS(reg *FleetNode, base *tls.Config) (*tls.Config, error) {
 		leaf := cs.VerifiedChains[0][0]
 		if !certificateNamesIdentity(leaf, want) {
 			return &RemoteBackendNodeIdentityError{Host: host, Want: want, Got: leaf.Subject.CommonName}
+		}
+		got := qrdbsdk.ComputeSPKIThumbprint(leaf)
+		if wantKey == "" || got != wantKey {
+			return &RemoteBackendNodeKeyError{Host: host, Identity: want, Want: wantKey, Got: got}
 		}
 		return nil
 	}

@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/oauth2"
 )
 
@@ -64,7 +65,8 @@ func mintNameOnlyLeaf(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKe
 func TestRemoteBackend_NodeRegisteredByAddressVerifiesByIdentity(t *testing.T) {
 	ca, caKey, pool := mintLinkCA(t)
 	controlPlane := mintLinkLeaf(t, ca, caKey, "control-plane.quicbaas.test", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
-	node, addr := serveRecordingNode(t, mintNameOnlyLeaf(t, ca, caKey, "agent-node-b"), pool)
+	served := mintNameOnlyLeaf(t, ca, caKey, "agent-node-b")
+	node, addr := serveRecordingNode(t, served, pool)
 
 	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
 		Registration: &FleetNode{
@@ -74,7 +76,10 @@ func TestRemoteBackend_NodeRegisteredByAddressVerifiesByIdentity(t *testing.T) {
 			Host:     addr,
 			Backend:  "acp",
 			Kind:     FleetNodeKindDaemon,
-			Metadata: map[string]string{FleetNodePrincipalMetadataKey: "agent-node-b"},
+			Metadata: map[string]string{
+				FleetNodePrincipalMetadataKey:    "agent-node-b",
+				FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(served.Leaf),
+			},
 		},
 		Backend:     "acp",
 		Logger:      &peerTestLogger{},

@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"hash"
 	"sort"
 	"strconv"
 	"strings"
@@ -250,6 +251,39 @@ func (s *Server) nodeLinkRootCAs() *x509.CertPool {
 		pool.AppendCertsFromPEM(b)
 	}
 	return pool
+}
+
+// nodeLinkTrustGeneration names the trust the node link verifies fleet nodes
+// against: a SHA-256 over the platform CA bundle and, in cluster mode, every
+// member's bundle in the order nodeLinkRootCAs appends them. It changes when
+// any of them does, which retires the backends dialed under the old trust
+// (remoteBackendPool). "" while the platform CA is not ready.
+func (s *Server) nodeLinkTrustGeneration() string {
+	if s.xkmsCA == nil {
+		return ""
+	}
+	bundle, err := s.xkmsCA.CABundle()
+	if err != nil || len(bundle) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	writeTrustPart(h, bundle)
+	if s.isClusterMode() {
+		c := &s.clusterClientCAs
+		c.mu.Lock()
+		for _, b := range c.bundles {
+			writeTrustPart(h, b)
+		}
+		c.mu.Unlock()
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+// writeTrustPart writes one length-prefixed bundle into a trust hash, so two
+// bundle lists hash alike only when they are the same list.
+func writeTrustPart(h hash.Hash, b []byte) {
+	_, _ = fmt.Fprintf(h, "%d:", len(b))
+	_, _ = h.Write(b)
 }
 
 // clusterClientCACache holds the member bundles the last good refresh

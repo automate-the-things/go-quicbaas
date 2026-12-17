@@ -107,6 +107,7 @@ func (s *Server) installRemoteBackendResolver(agentSvc orchestration.AgentServic
 	// credential, read at each handshake so a renewed one is presented, and
 	// the CAs that sign fleet node certificates.
 	pool.nodeLinkTLS = s.nodeLinkClientTLS
+	pool.trustGeneration = s.nodeLinkTrustGeneration
 
 	// The embedded agent heartbeats nothing, so placement samples this host
 	// for it. Without a sampler it stays unmeasured and admission refuses it.
@@ -330,6 +331,11 @@ type remoteBackendPool struct {
 	// orchestration.NewRemoteACPBackend refuses a dial without TLS.
 	nodeLinkTLS func() *tls.Config
 
+	// trustGeneration names the CAs nodeLinkTLS verifies nodes against
+	// (Server.nodeLinkTrustGeneration). A change retires every pooled
+	// backend dialed under the old trust. Nil is a trust that never changes.
+	trustGeneration func() string
+
 	// embeddedMetrics samples this host for the embedded agent, which
 	// heartbeats nothing. Nil leaves the embedded agent unmeasured, which
 	// admission refuses.
@@ -353,12 +359,14 @@ type remoteBackendPool struct {
 // pooledDaemon holds every backend instance constructed for one daemon host.
 //
 // THE HOST IS THE INVALIDATION UNIT, THE BACKEND NAME IS THE CACHE AXIS. A
-// daemon replaced at the same address (new registration id) invalidates all of
-// its backends at once, which a flat map keyed by host+backend could only do by
+// daemon replaced at the same address, re-enrolled under another principal or
+// key, or verified under another trust (a new binding) invalidates all of its
+// backends at once, which a flat map keyed by host+backend could only do by
 // scanning; a lookup for a second backend on a live daemon adds an instance
 // beside the first rather than replacing it.
 type pooledDaemon struct {
-	registrationID string
+	// binding is what the backends were dialed against (backendBinding).
+	binding string
 	// backends maps the REQUESTED backend name -> the instance that serves it.
 	backends map[string]*orchestration.RemoteACPBackend
 }
@@ -1093,10 +1101,29 @@ func (p *remoteBackendPool) backendFor(
 	return stored, true
 }
 
+// backendBinding names what a backend for reg is dialed against: the
+// registration id, the principal and key it records (which the dial's TLS
+// check pins) and the trust generation the node's chain verifies under. A
+// re-enrolment that changes the key, or a change of trust, makes a new
+// binding, so a backend whose TLS check pins the old key or roots is never
+// reused.
+func (p *remoteBackendPool) backendBinding(reg *orchestration.FleetNode) string {
+	key := ""
+	if reg.Metadata != nil {
+		key = reg.Metadata[orchestration.FleetNodePrincipalKeyMetadataKey]
+	}
+	trust := ""
+	if p.trustGeneration != nil {
+		trust = p.trustGeneration()
+	}
+	return strings.Join([]string{reg.ID, orchestration.FleetNodePrincipal(reg), key, trust}, "\x00")
+}
+
 // cachedBackend returns the pooled instance for the (daemon, backend) pair.
-// A registration id that no longer matches means the daemon at this host was
-// replaced, so EVERY backend cached for the host is dropped — invalidation is
-// per daemon even though lookup is per backend.
+// A binding that no longer matches (backendBinding) means the daemon at this
+// host was replaced, re-enrolled or is verified under other trust, so EVERY
+// backend cached for the host is dropped — invalidation is per daemon even
+// though lookup is per backend.
 //
 // The dropped instances are not closed here: a session spawned before the
 // replacement still holds its instance and its conn, and closing the pool
@@ -1112,7 +1139,7 @@ func (p *remoteBackendPool) cachedBackend(
 	if !ok {
 		return nil, false
 	}
-	if entry.registrationID != reg.ID {
+	if entry.binding != p.backendBinding(reg) {
 		delete(p.entries, reg.Host)
 		return nil, false
 	}
@@ -1131,10 +1158,11 @@ func (p *remoteBackendPool) storeBackend(
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	entry, ok := p.entries[reg.Host]
-	if !ok || entry.registrationID != reg.ID {
+	binding := p.backendBinding(reg)
+	if !ok || entry.binding != binding {
 		entry = &pooledDaemon{
-			registrationID: reg.ID,
-			backends:       map[string]*orchestration.RemoteACPBackend{},
+			binding:  binding,
+			backends: map[string]*orchestration.RemoteACPBackend{},
 		}
 		p.entries[reg.Host] = entry
 	}

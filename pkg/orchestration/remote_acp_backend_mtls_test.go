@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -238,6 +239,117 @@ func TestRemoteBackend_WrongNodeIdentityGetsNoToken(t *testing.T) {
 	}
 }
 
+// spawnAgainstKeyedNode dials a node that presents served under a
+// registration naming "node-a" with recordedKey, and reports what reached it.
+func spawnAgainstKeyedNode(t *testing.T, served tls.Certificate, ca *x509.Certificate, caKey *ecdsa.PrivateKey, pool *x509.CertPool, recordedKey string) (*recordingNode, error) {
+	t.Helper()
+	controlPlane := mintLinkLeaf(t, ca, caKey, "control-plane.quicbaas.test", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+	node, addr := serveRecordingNode(t, served, pool)
+	meta := map[string]string{FleetNodePrincipalMetadataKey: "node-a"}
+	if recordedKey != "" {
+		meta[FleetNodePrincipalKeyMetadataKey] = recordedKey
+	}
+	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
+		Registration: &FleetNode{
+			ID:       "node-a",
+			TenantID: "tenant-a",
+			Name:     "node-a",
+			Host:     addr,
+			Backend:  "acp",
+			Kind:     FleetNodeKindDaemon,
+			Metadata: meta,
+		},
+		Backend:     "acp",
+		Logger:      &peerTestLogger{},
+		TokenSource: &stubTokenSource{token: &oauth2.Token{AccessToken: "node-link-bearer"}},
+		ClientTLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{controlPlane},
+			RootCAs:      pool,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteACPBackend: %v", err)
+	}
+	t.Cleanup(func() { _ = b.CloseAll() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, spawnErr := b.Spawn(ctx, &SpawnRequest{
+		ProjectID: "project-1",
+		Env:       map[string]string{"SESSION_SECRET": "spawn-environment"},
+	})
+	return node, spawnErr
+}
+
+func assertNodeGotNothing(t *testing.T, node *recordingNode) {
+	t.Helper()
+	calls, auth, envs := node.snapshot()
+	if len(calls) != 0 {
+		t.Errorf("calls reached the node = %v, want none", calls)
+	}
+	if len(auth) != 0 {
+		t.Errorf("bearer tokens sent to the node = %d, want none", len(auth))
+	}
+	if len(envs) != 0 {
+		t.Errorf("spawn environments sent to the node = %d, want none", len(envs))
+	}
+}
+
+// A certificate that names the registered identity but carries another key
+// than the one recorded at enrolment is refused before any call.
+func TestRemoteBackend_SameNameDifferentKeyGetsNothing(t *testing.T) {
+	ca, caKey, pool := mintLinkCA(t)
+	enrolled := mintLinkLeaf(t, ca, caKey, "node-a", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+	impostor := mintLinkLeaf(t, ca, caKey, "node-a", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+	node, spawnErr := spawnAgainstKeyedNode(t, impostor, ca, caKey, pool, qrdbsdk.ComputeSPKIThumbprint(enrolled.Leaf))
+	if spawnErr == nil {
+		t.Fatal("Spawn against a certificate with another key succeeded; want it refused")
+	}
+	assertNodeGotNothing(t, node)
+	keyErr := verifyKeyedLeaf(t, impostor.Leaf, pool, qrdbsdk.ComputeSPKIThumbprint(enrolled.Leaf))
+	if keyErr.Got != qrdbsdk.ComputeSPKIThumbprint(impostor.Leaf) {
+		t.Errorf("reported key = %q, want the presented certificate's", keyErr.Got)
+	}
+}
+
+// A registration that names a principal but records no key is refused: the
+// dial does not fall back to the name alone.
+func TestRemoteBackend_RegistrationWithoutKeyGetsNothing(t *testing.T) {
+	ca, caKey, pool := mintLinkCA(t)
+	nodeA := mintLinkLeaf(t, ca, caKey, "node-a", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+	node, spawnErr := spawnAgainstKeyedNode(t, nodeA, ca, caKey, pool, "")
+	if spawnErr == nil {
+		t.Fatal("Spawn under a registration with no key succeeded; want it refused")
+	}
+	assertNodeGotNothing(t, node)
+	keyErr := verifyKeyedLeaf(t, nodeA.Leaf, pool, "")
+	if keyErr.Want != "" {
+		t.Errorf("reported recorded key = %q, want none", keyErr.Want)
+	}
+}
+
+// verifyKeyedLeaf runs the dial's connection check on leaf under a
+// registration naming "node-a" with recordedKey and returns the key error it
+// must report. (A real dial reports it through gRPC as text.)
+func verifyKeyedLeaf(t *testing.T, leaf *x509.Certificate, pool *x509.CertPool, recordedKey string) *RemoteBackendNodeKeyError {
+	t.Helper()
+	meta := map[string]string{FleetNodePrincipalMetadataKey: "node-a"}
+	if recordedKey != "" {
+		meta[FleetNodePrincipalKeyMetadataKey] = recordedKey
+	}
+	base := &tls.Config{GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &tls.Certificate{}, nil }, RootCAs: pool}
+	cfg, err := nodeLinkClientTLS(&FleetNode{Host: "127.0.0.1:9443", Metadata: meta}, base)
+	if err != nil {
+		t.Fatalf("nodeLinkClientTLS: %v", err)
+	}
+	err = cfg.VerifyConnection(tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{leaf}}})
+	var keyErr *RemoteBackendNodeKeyError
+	if !errors.As(err, &keyErr) {
+		t.Fatalf("connection check = %v, want *RemoteBackendNodeKeyError", err)
+	}
+	return keyErr
+}
+
 func TestRemoteBackend_TLSConfigWithoutControlPlaneCertificateRefused(t *testing.T) {
 	_, _, pool := mintLinkCA(t)
 	_, err := NewRemoteACPBackend(RemoteACPBackendDeps{
@@ -273,7 +385,10 @@ func TestRemoteBackend_RegisteredNodeIdentityReceivesTheCall(t *testing.T) {
 			Host:     addr,
 			Backend:  "acp",
 			Kind:     FleetNodeKindDaemon,
-			Metadata: map[string]string{FleetNodePrincipalMetadataKey: "node-a"},
+			Metadata: map[string]string{
+				FleetNodePrincipalMetadataKey:    "node-a",
+				FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(nodeA.Leaf),
+			},
 		},
 		Backend:     "acp",
 		Logger:      &peerTestLogger{},
