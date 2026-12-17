@@ -161,6 +161,14 @@ const (
 	AgentsRead  qrdbsdk.Permission = "agents:read"
 	AgentsWrite qrdbsdk.Permission = "agents:write"
 
+	// PolicyDocumentsRead and PolicyDocumentsWrite govern a tenant's signed
+	// policy documents: reading one back verified, and signing and storing
+	// one with the tenant's own policy key. Their family is policy_documents,
+	// not policy, which go-qrdb owns outright
+	// (TestAll_DoesNotShadowAQRDBPermission).
+	PolicyDocumentsRead  qrdbsdk.Permission = "policy_documents:read"
+	PolicyDocumentsWrite qrdbsdk.Permission = "policy_documents:write"
+
 	// The prompt store (pkg/orchestration/prompts): a tenant's own and its
 	// projects' edits to the prompt sets every factory job resolves at launch
 	// (go-quicbaas#804). Reading and writing are Admin and Operator — tuning
@@ -348,6 +356,25 @@ const (
 	// ServiceRegistryRead ("service_registry:read") authorizes resolving a
 	// service's instances and watching its changes. It mutates nothing.
 	ServiceRegistryRead qrdbsdk.Permission = "service_registry:read"
+)
+
+// Service plane permissions (#1687).
+//
+// A service is a signed manifest the plane launches in the caller's tenant.
+// The family is split by what a verb does to the tenant: deploy, redeploy and
+// undeploy change which signed code runs and which grants it holds; start,
+// stop, resume and restart only move a deployed service between its states;
+// get and list only read. Every transport encodes the same split
+// (pkg/api/grpc/authz_mapping.go, the REST frozen route table,
+// pkg/api/mcp/authz_qrdb.go).
+const (
+	// ServicesDeploy ("services:deploy") authorizes deploy, redeploy and
+	// undeploy of a signed manifest in the caller's tenant.
+	ServicesDeploy qrdbsdk.Permission = "services:deploy"
+
+	// ServicesControl ("services:control") authorizes start, stop, resume
+	// and restart of a deployed service in the caller's tenant.
+	ServicesControl qrdbsdk.Permission = "services:control"
 )
 
 // duty states which of FIPS 140-3 AS10.03's separated duties a contributed
@@ -681,6 +708,10 @@ var contributions = []contribution{
 	// module governance.
 	{permission: AgentsRead, roles: []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	{permission: AgentsWrite, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	// Signed policy documents: Admin and Operator read their own tenant's;
+	// only Admin signs and stores one. No cross-tenant or system reach.
+	{permission: PolicyDocumentsRead, roles: []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: PolicyDocumentsWrite, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	// The prompt store. Tenant-scoped: a tenant edits its own prompts and
 	// never another's. Revision history is oversight evidence, so the Auditor
 	// reads it beside Admin and Operator. No key material, no module
@@ -778,6 +809,24 @@ var contributions = []contribution{
 			qrdbsdk.PermissionRoleAuditor,
 		},
 		duty: dutyOutsideSecurityOfficer,
+	},
+	{
+		// services:deploy changes which signed code runs in the caller's
+		// tenant and which grants it holds. The plane verifies the manifest's
+		// signature against the node's keyring, so the permission adds no
+		// key duty; it is an operational write, Admin and Operator only.
+		permission: ServicesDeploy,
+		scope:      scopeSelf,
+		roles:      []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator},
+		duty:       dutyOutsideSecurityOfficer,
+	},
+	{
+		// services:control moves a deployed service between its states and
+		// never changes what runs: Admin and Operator.
+		permission: ServicesControl,
+		scope:      scopeSelf,
+		roles:      []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator},
+		duty:       dutyOutsideSecurityOfficer,
 	},
 	{
 		permission: AgentAccountList,

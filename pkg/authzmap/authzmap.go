@@ -226,6 +226,10 @@ var restRoutes = map[string]Operation{
 	"POST " + tenantPrefix + "/users/{user_id}/roles":          UserRoleAssign,
 	"DELETE " + tenantPrefix + "/users/{user_id}/roles/{role}": UserRoleUnassign,
 
+	"GET " + tenantPrefix + "/users/{user_id}/role-bindings":           UserRead,
+	"POST " + tenantPrefix + "/users/{user_id}/role-bindings":          UserRoleAssign,
+	"DELETE " + tenantPrefix + "/users/{user_id}/role-bindings/{role}": UserRoleUnassign,
+
 	"GET " + tenantPrefix + "/users/{user_id}/sessions/":    SessionRead,
 	"POST " + tenantPrefix + "/users/{user_id}/sessions/":   SessionCreate,
 	"DELETE " + tenantPrefix + "/users/{user_id}/sessions/": SessionRevoke,
@@ -304,6 +308,9 @@ var grpcMethods = map[string]Operation{
 	iamSvc + "DeleteWebAuthnCredential":  WebAuthnCredentialDelete,
 	iamSvc + "DeleteWebAuthnCredentials": WebAuthnCredentialDelete,
 	iamSvc + "ReconcileRoles":            RoleReconcile,
+	iamSvc + "ListUserRoleBindings":      UserRead,
+	iamSvc + "AddUserRoleBinding":        UserRoleAssign,
+	iamSvc + "RemoveUserRoleBinding":     UserRoleUnassign,
 
 	quicbaasSvc + "CreateRole": RoleCreate,
 	quicbaasSvc + "DeleteRole": RoleDelete,

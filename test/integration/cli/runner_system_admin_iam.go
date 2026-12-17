@@ -42,3 +42,19 @@ func isTenantDataRead(args []string) bool {
 	}
 	return false
 }
+
+// systemAdminVerbs holds the commands, keyed by their first three args joined
+// with " ", that run as the system admin although their group stays with the
+// tenant admin. The REST route POST .../users/{user_id}/links/ and gRPC
+// FederationService/LinkAccount take tenants:create, which go-qrdb registers
+// cross-scope (system tenant only) and a tenant admin must not hold, so the
+// link runs as the system admin. The other identity verbs stay with the
+// tenant admin.
+var systemAdminVerbs = map[string]bool{
+	"iam identity link": true,
+}
+
+// isSystemAdminVerb reports whether args start with a systemAdminVerbs key.
+func isSystemAdminVerb(args []string) bool {
+	return len(args) >= 3 && systemAdminVerbs[strings.Join(args[:3], " ")]
+}

@@ -147,9 +147,112 @@ func TestIAMHandler_CreateUserWithRolesRequiresRolesAssign(t *testing.T) {
 	})
 }
 
-// roleAssignUpdateRequest builds a tenant1 user update of userID carrying
+// roleAssignUpdateRequest builds a tenant1 update of user 11 carrying body,
+// made by a tenant1 identity.
+func roleAssignUpdateRequest(body string) *http.Request {
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant1/users/11", bytes.NewReader([]byte(body)))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(qrdbsdk.WithIdentity(req.Context(),
+		&qrdbsdk.Identity{Subject: "updater", TenantID: "tenant1"}))
+	return withChiParams(req, map[string]string{"tenant_id": "tenant1", "user_id": "11"})
+}
+
+func TestIAMHandler_UpdateUserRolesRequiresRolesAssign(t *testing.T) {
+	const withRoles = `{"roles":["role-auditor"]}`
+
+	setup := func(t *testing.T, roles []string) (*Server, *iam.MemoryStorage, *IAMHandler) {
+		t.Helper()
+		server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+		t.Cleanup(cleanup)
+		ctx := context.Background()
+		_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "Tenant 1"})
+		require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-auditor", TenantID: "tenant1", Name: "auditor"}))
+		require.NoError(t, memStorage.CreateUser(ctx, &iam.User{
+			ID: 11, TenantID: "tenant1", Email: "user1@example.com",
+			Username: "user1", Name: "User 1", Lifecycle: iam.LifecycleActive, Roles: roles,
+		}))
+		return server, memStorage, handler
+	}
+	storedRoles := func(t *testing.T, memStorage *iam.MemoryStorage) []string {
+		t.Helper()
+		u, err := memStorage.GetUser(context.Background(), "tenant1", 11)
+		require.NoError(t, err)
+		return u.Roles
+	}
+	rolesAssign := roleAssignDecision{resource: "roles", action: "assign", tenant: "tenant1"}
+
+	t.Run("roles:assign denied", func(t *testing.T) {
+		server, memStorage, handler := setup(t, nil)
+		authz := &roleAssignAuthorizer{}
+		server.SetBarrierScopeAuthorizer(authz)
+		w := httptest.NewRecorder()
+
+		handler.UpdateUser(w, roleAssignUpdateRequest(withRoles))
+
+		assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+		assert.Empty(t, storedRoles(t, memStorage), "no role may be set without roles:assign")
+		assert.Contains(t, authz.made(), rolesAssign)
+	})
+
+	t.Run("roles cleared, roles:assign denied", func(t *testing.T) {
+		server, memStorage, handler := setup(t, []string{"role-auditor"})
+		authz := &roleAssignAuthorizer{}
+		server.SetBarrierScopeAuthorizer(authz)
+		w := httptest.NewRecorder()
+
+		handler.UpdateUser(w, roleAssignUpdateRequest(`{"roles":[]}`))
+
+		assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+		assert.Equal(t, []string{"role-auditor"}, storedRoles(t, memStorage),
+			"clearing roles is a roles change and needs roles:assign")
+		assert.Contains(t, authz.made(), rolesAssign)
+	})
+
+	t.Run("roles:assign granted", func(t *testing.T) {
+		server, memStorage, handler := setup(t, nil)
+		authz := &roleAssignAuthorizer{grantRolesAssign: true}
+		server.SetBarrierScopeAuthorizer(authz)
+		w := httptest.NewRecorder()
+
+		handler.UpdateUser(w, roleAssignUpdateRequest(withRoles))
+
+		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+		assert.Equal(t, []string{"role-auditor"}, storedRoles(t, memStorage))
+		assert.Contains(t, authz.made(), rolesAssign)
+	})
+
+	t.Run("no authorizer wired", func(t *testing.T) {
+		_, memStorage, handler := setup(t, nil)
+		w := httptest.NewRecorder()
+
+		handler.UpdateUser(w, roleAssignUpdateRequest(withRoles))
+
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
+		assert.Empty(t, storedRoles(t, memStorage), "no role may be set when roles:assign cannot be decided")
+	})
+
+	t.Run("no roles named", func(t *testing.T) {
+		server, memStorage, handler := setup(t, nil)
+		authz := &roleAssignAuthorizer{}
+		server.SetBarrierScopeAuthorizer(authz)
+		w := httptest.NewRecorder()
+
+		handler.UpdateUser(w, roleAssignUpdateRequest(`{"name":"Renamed"}`))
+
+		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+		u, err := memStorage.GetUser(context.Background(), "tenant1", 11)
+		require.NoError(t, err)
+		assert.Equal(t, "Renamed", u.Name)
+		for _, d := range authz.made() {
+			assert.False(t, d.resource == "roles" && d.action == "assign",
+				"an update naming no roles must not ask roles:assign")
+		}
+	})
+}
+
+// roleAssignUserUpdateRequest builds a tenant1 user update of userID carrying
 // body, made by an authenticated tenant1 caller.
-func roleAssignUpdateRequest(userID uint64, body string) *http.Request {
+func roleAssignUserUpdateRequest(userID uint64, body string) *http.Request {
 	id := strconv.FormatUint(userID, 10)
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant1/users/"+id, bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
@@ -191,7 +294,7 @@ func TestIAMHandler_UpdateUserWithRolesRequiresRolesAssign(t *testing.T) {
 		server.SetBarrierScopeAuthorizer(authz)
 		w := httptest.NewRecorder()
 
-		handler.UpdateUser(w, roleAssignUpdateRequest(userID, `{"name": "Escalated", "roles": ["role-admin"]}`))
+		handler.UpdateUser(w, roleAssignUserUpdateRequest(userID, `{"name": "Escalated", "roles": ["role-admin"]}`))
 
 		assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
 		stored, err := memStorage.GetUserByEmail(context.Background(), "tenant1", email)
@@ -207,7 +310,7 @@ func TestIAMHandler_UpdateUserWithRolesRequiresRolesAssign(t *testing.T) {
 		server.SetBarrierScopeAuthorizer(authz)
 		w := httptest.NewRecorder()
 
-		handler.UpdateUser(w, roleAssignUpdateRequest(userID, `{"name": "Renamed"}`))
+		handler.UpdateUser(w, roleAssignUserUpdateRequest(userID, `{"name": "Renamed"}`))
 
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 		stored, err := memStorage.GetUserByEmail(context.Background(), "tenant1", email)
@@ -226,7 +329,7 @@ func TestIAMHandler_UpdateUserWithRolesRequiresRolesAssign(t *testing.T) {
 		server.SetBarrierScopeAuthorizer(authz)
 		w := httptest.NewRecorder()
 
-		handler.UpdateUser(w, roleAssignUpdateRequest(userID, `{"roles": ["role-admin"]}`))
+		handler.UpdateUser(w, roleAssignUserUpdateRequest(userID, `{"roles": ["role-admin"]}`))
 
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 		stored, err := memStorage.GetUserByEmail(context.Background(), "tenant1", email)

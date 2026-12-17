@@ -48,6 +48,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/operations"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/project"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
@@ -57,6 +58,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+	servicesclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/timeseries"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/transaction"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/vector"
@@ -87,6 +89,7 @@ type Client interface {
 	TenantMgmtService() TenantService
 
 	// Compute operations: the OCI image registry (Compute().Images())
+	// and the service plane (Compute().Services())
 	Compute() ComputeService
 
 	// Core data operations (backward compatible)
@@ -142,6 +145,9 @@ type Client interface {
 	// scopes)
 	Prompts() PromptsClient
 
+	// PolicyDocuments returns the client for a tenant's signed policy documents.
+	PolicyDocuments() PolicyDocumentsClient
+
 	// Agents operations: the tenant's AI agent catalog — the named Agents
 	// (runtime + model + provider) every role slot references, and the
 	// ordered pools a slot fails over along. Not the fleet of daemons.
@@ -174,6 +180,11 @@ type Client interface {
 	// watch), served by the server on every transport and scoped to the
 	// caller's authenticated tenant.
 	Registry() RegistryClient
+
+	// Services returns the service plane client: the seven lifecycle verbs
+	// (deploy, undeploy, redeploy, start, stop, resume, restart) over the
+	// caller tenant's signed service manifests, and reads.
+	Services() ServicesClient
 
 	// DataStore returns a KVStore suitable for constructing DAOs.
 	// Uses the QRDB transport layer.
@@ -1209,6 +1220,16 @@ type (
 // RegistryClient is the service registry client (client/registry.Client).
 type RegistryClient = registry.Client
 
+// ServicesClient is the service plane client (client/services.Client).
+type ServicesClient = servicesclient.Client
+
+// Service plane request and record aliases.
+type (
+	SignedServiceManifest = servicesclient.SignedManifest
+	SignedServiceRelease  = servicesclient.SignedRelease
+	ServiceRecord         = servicesclient.Record
+)
+
 // Service registry request, response and event aliases, so consumers never
 // import the leaf client package.
 type (
@@ -1583,6 +1604,9 @@ type SDLCClient = sdlc.Client
 // PromptsClient is an alias for the prompt.Client interface.
 type PromptsClient = prompt.Client
 
+// PolicyDocumentsClient is an alias for the policydocuments.Client interface.
+type PolicyDocumentsClient = policydocuments.Client
+
 // AgentsClient is an alias for the agents.Client interface.
 type AgentsClient = agents.Client
 
@@ -1764,6 +1788,7 @@ type client struct {
 	parameterStoreClient     ParameterStoreClient
 	schedulerClient          SchedulerClient
 	registryClient           RegistryClient
+	servicesClient           ServicesClient
 	messagingClient          MessagingClient
 	embeddingClient          EmbeddingClient
 	ollamaClient             OllamaClient
@@ -1772,6 +1797,7 @@ type client struct {
 	projectClient            ProjectClient
 	sdlcClient               SDLCClient
 	promptsClient            PromptsClient
+	policyDocumentsClient    PolicyDocumentsClient
 	agentsClient             AgentsClient
 	accountClient            AccountClient
 	qrdb                     qrdbState
@@ -1974,6 +2000,9 @@ func createRESTTransport(address string, opts *clientOptions) (Transport, error)
 	if opts.tenantID != "" {
 		restOpts = append(restOpts, rest.WithDefaultTenant(opts.tenantID))
 	}
+	if opts.insecurePlaintextCredentials {
+		restOpts = append(restOpts, rest.WithInsecurePlaintextCredentials())
+	}
 
 	return rest.New(cfg, restOpts...)
 }
@@ -2066,6 +2095,9 @@ func createMCPTransport(address string, opts *clientOptions) (Transport, error) 
 	} else if opts.mcpUsername != "" && opts.mcpPassword != "" {
 		// Use credentials for auto-authentication
 		mcpOpts = append(mcpOpts, mcp.WithCredentials(opts.mcpUsername, opts.mcpPassword))
+	}
+	if opts.insecurePlaintextCredentials {
+		mcpOpts = append(mcpOpts, mcp.WithInsecurePlaintextCredentials())
 	}
 
 	return mcp.New(cfg, mcpOpts...)
@@ -2579,6 +2611,24 @@ func (c *client) Registry() RegistryClient {
 	return c.registryClient
 }
 
+// Services returns the service plane client.
+func (c *client) Services() ServicesClient {
+	c.mu.RLock()
+	if c.servicesClient != nil {
+		c.mu.RUnlock()
+		return c.servicesClient
+	}
+	c.mu.RUnlock()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.servicesClient == nil {
+		c.servicesClient = servicesclient.NewClient(c.transport)
+	}
+	return c.servicesClient
+}
+
 // Messaging returns the Messaging client for pub/sub and push notifications.
 func (c *client) Messaging() MessagingClient {
 	c.mu.RLock()
@@ -2723,6 +2773,24 @@ func (c *client) Prompts() PromptsClient {
 	return c.promptsClient
 }
 
+// PolicyDocuments returns the client for a tenant's signed policy documents.
+func (c *client) PolicyDocuments() PolicyDocumentsClient {
+	c.mu.RLock()
+	if c.policyDocumentsClient != nil {
+		c.mu.RUnlock()
+		return c.policyDocumentsClient
+	}
+	c.mu.RUnlock()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.policyDocumentsClient == nil {
+		c.policyDocumentsClient = newPolicyDocumentsClient(c.transport)
+	}
+	return c.policyDocumentsClient
+}
+
 // Agents returns the client for the tenant AI agent catalog: Agents and the
 // pools role slots fail over along.
 func (c *client) Agents() AgentsClient {
@@ -2797,5 +2865,8 @@ func newOrchestratorClient(t Transport) OrchestratorClient     { return orchestr
 func newProjectClient(t Transport) ProjectClient               { return project.NewClient(t) }
 func newSDLCClient(t Transport) SDLCClient                     { return sdlc.NewClient(t) }
 func newPromptsClient(t Transport) PromptsClient               { return prompt.NewClient(t) }
-func newAgentsClient(t Transport) AgentsClient                 { return agents.NewClient(t) }
-func newAccountClient(t Transport) AccountClient               { return account.NewClient(t) }
+func newPolicyDocumentsClient(t Transport) PolicyDocumentsClient {
+	return policydocuments.NewClient(t)
+}
+func newAgentsClient(t Transport) AgentsClient   { return agents.NewClient(t) }
+func newAccountClient(t Transport) AccountClient { return account.NewClient(t) }

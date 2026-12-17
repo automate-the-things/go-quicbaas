@@ -154,6 +154,9 @@ import (
 // PLUS 8 for the prompt store's verbs (/api/v1/prompts/{set}[/{name}...],
 // handlers_prompt.go, go-quicbaas#805) under prompts:read, prompts:history
 // and prompts:write.
+// PLUS 7 for the service plane (/api/v1/services, handlers_services.go,
+// #1687): deploy, redeploy, undeploy, start, stop, resume and restart
+// under services:deploy and services:control.
 // PLUS 5 for the fleet placement specs (/api/v1/fleet/placements[/{name}
 // [/drift]], handlers_fleet_placement.go, go-quicbaas#1681) under
 // placement:read and placement:manage.
@@ -171,7 +174,14 @@ import (
 // public because the registry authenticates each request itself.
 // PLUS 1 for the namespace-less vector index progress poll
 // (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
-const baseRouteTableSize = 692
+// PLUS 3 for a user's role bindings (GET/POST .../users/{user_id}/role-bindings,
+// DELETE .../role-bindings/{role}, iam_user_role_bindings.go, go-quicbaas#1689)
+// under users:read, roles:assign and roles:unassign.
+// PLUS 2 for signed policy documents put and get
+// (PUT and GET /api/v1/policy-documents/{kind}/{name}).
+// PLUS 1 for the placement actuation list
+// (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
+const baseRouteTableSize = 705
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
