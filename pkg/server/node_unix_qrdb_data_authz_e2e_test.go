@@ -26,7 +26,8 @@ import (
 // is refused Unauthenticated; a user with no role is refused PermissionDenied
 // on every one; a user whose only role grants the method's declared
 // permission is authorized for it, which the node's audit sink records as a
-// success decision for that user and permission; and every user whose only
+// success decision for that user and permission, and gets the result the
+// method's handler gives the request (never Unimplemented); and every user whose only
 // role grants a different permission is refused the method.
 func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T) {
 	socket := shortTTUnixSocketPath(t)
@@ -144,8 +145,7 @@ func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T)
 		g := granted[want]
 		before := authorized(g.actor, want)
 		err := qrdbInvoke(g.as, t, conn, m)
-		require.NotContains(t, []codes.Code{codes.PermissionDenied, codes.Unauthenticated, codes.Unavailable}, status.Code(err),
-			"%s for a user granted only %s: %v", m, want, err)
+		requireQRDBHandlerResult(t, m, err)
 		require.Greater(t, authorized(g.actor, want), before,
 			"the node records a success decision for %s on %s", g.actor, want)
 	}

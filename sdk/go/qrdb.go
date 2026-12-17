@@ -75,7 +75,12 @@ type QRDBGuardedKVClient = qrdbtransport.GuardedKVClient
 // with or without an auth token, all carry the store-decided call. On REST,
 // QUIC and MCP the go-quicbaas server does not serve the call yet (issue
 // #3064). A kv without the store-decided call yields an Unimplemented error;
-// a nil kv or an empty key yields an InvalidInput error.
+// a nil kv or an empty key yields an InvalidInput error. On the embedded
+// client, a context that binds conflicting tenants, or a tenant the embedded
+// data service does not serve, yields a Forbidden error. All three are
+// returned before any request is sent, so the call wrote nothing; only
+// another error (a deadline, a cancellation, a transport failure) leaves the
+// outcome unknown, and then a read of the key tells whether it holds value.
 func QRDBCreateIfAbsent(ctx context.Context, kv QRDBKVClient, key string, value []byte) (created bool, err error) {
 	if kv == nil {
 		return false, sdkerrors.NewInvalidInput("QRDBCreateIfAbsent", "kv client is nil")

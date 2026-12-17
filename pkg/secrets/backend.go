@@ -254,6 +254,10 @@ var (
 	// versions of a secret (see VersionPruner).
 	ErrPruneUnsupported = errors.New("secrets: backend cannot prune old versions")
 
+	// ErrVersionConflict is returned by Manager.StoreVersionIfCurrent when the
+	// secret's current version is no longer the one the caller read.
+	ErrVersionConflict = errors.New("secrets: the current version changed since it was read")
+
 	// ErrVersionNotFound indicates the requested version does not exist.
 	ErrVersionNotFound = errors.New("secrets: version not found")
 

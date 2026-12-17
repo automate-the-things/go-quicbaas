@@ -323,19 +323,10 @@ func (s *sharedTenant) provision(baseURL string) (*helpers.ProvisionedTenant, er
 	ctx, cancel := context.WithTimeout(context.Background(), sharedTenantSetupTimeout)
 	defer cancel()
 
-	start := time.Now()
-	systemBearer, err := helpers.AuthSystemAdminContext(ctx, baseURL)
-	if err != nil {
-		return nil, &TenantAdminModeError{Step: "system admin login", TenantID: s.tenantID, Cause: err}
-	}
-	s.owner.Logf("tenant %s: system admin login took %s", s.tenantID, time.Since(start))
-
-	start = time.Now()
-	tenant, err := helpers.ProvisionTenant(ctx, baseURL, s.tenantID, systemBearer)
+	tenant, err := helpers.ProvisionTenantLogged(ctx, baseURL, s.tenantID, s.owner.Logf)
 	if err != nil {
 		return nil, &TenantAdminModeError{Step: "provision shared tenant", TenantID: s.tenantID, Cause: err}
 	}
-	s.owner.Logf("tenant %s: provision and first admin login took %s", s.tenantID, time.Since(start))
 
 	recordFixtureTenant(baseURL, s.tenantID)
 	s.tenant = tenant
