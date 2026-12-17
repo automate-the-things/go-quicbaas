@@ -34,6 +34,8 @@ import (
 	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	clustercasdk "github.com/jeremyhahn/go-xkms/sdk/go/clusterca"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
 
 // newTestCertStore returns a certificate store over a new directory.
@@ -219,7 +221,16 @@ func TestInitializeCA_ClusterStagedBootServesTLS(t *testing.T) {
 // CA shard. Start-up serves the unseal listeners with the enrollment
 // credentials and defers the cluster CA to the unseal instead of exiting.
 func TestInitializeCA_SealedClusterNodeDefersCA(t *testing.T) {
-	cfg := NewSealedBootTestConfig(t)
+	cfg := config.Default()
+	cfg.Server.Embedded = false
+	cfg.Server.Mode = config.ServerModeStandalone
+	cfg.Server.Host = "127.0.0.1"
+	cfg.Storage.Backend = config.StorageBackendPebble
+	cfg.Storage.DataDir = t.TempDir()
+	// A passphrase seal with no auto-unseal material: the node boots sealed.
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "passphrase"
+	cfg.Logging.Level = "error"
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init")
