@@ -2598,7 +2598,11 @@ func (b BootstrapConfig) validate() error {
 // before it, so that is checked here.
 func (b BootstrapConfig) seedTrustKey() ([]byte, error) {
 	trust := strings.TrimSpace(b.SeedTrust)
-	if !strings.HasPrefix(trust, "-----BEGIN "+seedTrustPEMType+"-----") {
+	// pem.Decode passes over a BEGIN/END pair it cannot decode and returns
+	// the next block, so a broken first block would be skipped. Exactly one
+	// BEGIN line, at the first byte, means the decoded block is that one.
+	if !strings.HasPrefix(trust, "-----BEGIN "+seedTrustPEMType+"-----") ||
+		strings.Count(trust, "-----BEGIN") != 1 {
 		return nil, errSeedTrustNotPublicKey
 	}
 	block, rest := pem.Decode([]byte(trust))

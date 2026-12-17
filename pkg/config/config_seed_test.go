@@ -259,3 +259,23 @@ func TestBootstrap_RefusesContentBeforeKey(t *testing.T) {
 	require.NoError(t, err, "surrounding whitespace is still accepted")
 	require.Equal(t, der, got)
 }
+
+// TestBootstrap_RefusesMalformedLeadingBlock checks that a broken PUBLIC KEY
+// block ahead of a valid one is refused, not skipped over to the next block.
+func TestBootstrap_RefusesMalformedLeadingBlock(t *testing.T) {
+	keyPEM, _ := seedTrustPEM(t)
+	refused := map[string]string{
+		"undecodable body before the key":   "-----BEGIN PUBLIC KEY-----\n!!not base64!!\n-----END PUBLIC KEY-----\n" + keyPEM,
+		"mismatched end before the key":     "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END CERTIFICATE-----\n" + keyPEM,
+		"unterminated block before the key": "-----BEGIN PUBLIC KEY-----\nAAAA\n" + keyPEM,
+		"two valid keys":                    keyPEM + keyPEM,
+	}
+	for name, trust := range refused {
+		t.Run(name, func(t *testing.T) {
+			b := BootstrapConfig{Seed: "/etc/quicbaas/seed.json", SeedTrust: trust}
+			require.ErrorIs(t, b.validate(), errSeedTrustNotPublicKey)
+			_, err := b.seedTrustKey()
+			require.ErrorIs(t, err, errSeedTrustNotPublicKey)
+		})
+	}
+}
