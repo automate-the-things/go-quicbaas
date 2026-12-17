@@ -37,9 +37,7 @@ var ErrCAStoreUnloadable = errors.New("the CA store holds a certificate authorit
 // root identity's key.
 //
 // keys resolves the key backend for a store type. When it is nil the root
-// key is not looked for: the cluster CA's custody strategy shares one root
-// key among all nodes, so a node that holds none of the CA's certificates
-// still finds that key.
+// key is not looked for.
 type caStore struct {
 	identities []xkmssdk.TrustedCAIdentity
 	certs      xkmssdk.CertStore

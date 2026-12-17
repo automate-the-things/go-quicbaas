@@ -883,9 +883,12 @@ func newClusterCA(cfg *xkmssdk.TrustedCAMultiIdentityConfig, stores clusterCASto
 		BackendForStore: clusterKeys,
 		RevocationStore: stores.revocations,
 	})
-	// No root key lookup: the custody strategy shares the root key with
-	// every node, so a node without the CA's certificates finds it.
-	return ca, caStore{identities: cfg.Identity, certs: stores.certs, certIDs: stores.certIDs}, err
+	// The root key is looked up in the shared runtime keystore: a node whose
+	// certificate store is empty (a joiner with nothing staged) finds the
+	// cluster's established key there, and start-up refuses rather than
+	// creating a second root over it. The chain is recovered only from the
+	// staged certificate set (adoptStagedClusterCACerts).
+	return ca, caStore{identities: cfg.Identity, certs: stores.certs, certIDs: stores.certIDs, keys: clusterKeys}, err
 }
 
 // adoptCA makes ca the node's certificate authority. The CA adapter built
