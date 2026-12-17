@@ -600,7 +600,9 @@ func (s *Server) initializeCA() error {
 			BackendForStore: clusterKeys,
 			RevocationStore: clusterRevocations,
 		})
-		store = caStore{identities: s.clusterCAConfig.Identity, certs: cs, keys: clusterKeys}
+		// No root key lookup: the custody strategy shares the root key with
+		// every node, so a node without the CA's certificates finds it.
+		store = caStore{identities: s.clusterCAConfig.Identity, certs: cs}
 	} else {
 		xkmsCA, err = newCAFn(params)
 		store = caStore{
