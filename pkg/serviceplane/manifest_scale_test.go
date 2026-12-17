@@ -82,7 +82,9 @@ func TestManifest_ScaleValidation(t *testing.T) {
 		{name: "minAvailable above replicas", scale: &Scale{Replicas: intp(2), MinAvailable: 3}, field: "scale.minAvailable"},
 		{name: "minAvailable above default replicas", scale: &Scale{MinAvailable: 2}, field: "scale.minAvailable"},
 		{name: "minAvailable negative", scale: &Scale{MinAvailable: -1}, field: "scale.minAvailable"},
-		{name: "minAvailable with perNode", scale: &Scale{PerNode: zone, MinAvailable: 2}},
+		{name: "minAvailable with perNode", scale: &Scale{PerNode: zone, MinAvailable: 2}, field: "scale.minAvailable"},
+		{name: "minAvailable 0 with perNode", scale: &Scale{PerNode: zone}},
+		{name: "perNode empty", scale: &Scale{PerNode: []placement.Constraint{}}, field: "scale.perNode"},
 		{name: "stableIdentity", scale: &Scale{Replicas: intp(2), StableIdentity: true}},
 		{name: "strategy ab-switch", ro: &RolloutSpec{Strategy: "ab-switch"}},
 		{name: "strategy rolling", ro: &RolloutSpec{Strategy: "rolling"}},
@@ -175,7 +177,7 @@ func TestPlane_VerifyRefusesScaleNotYetServed(t *testing.T) {
 		scale *Scale
 		ro    *RolloutSpec
 	}{
-		{name: "replicas 1", scale: &Scale{Replicas: intp(1), MinAvailable: 1, StableIdentity: true}},
+		{name: "replicas 1", scale: &Scale{Replicas: intp(1)}},
 		{name: "ab-switch", ro: &RolloutSpec{Strategy: "ab-switch", MaxSurge: intp(2)}},
 	}
 	for _, tc := range served {

@@ -848,10 +848,24 @@ func (p *Plane) verify(verb Verb, tenant string, sm *SignedManifest) (*Manifest,
 	if err := p.classAllowed(string(verb), m); err != nil {
 		return nil, err
 	}
-	if err := scaleServed(m); err != nil {
-		return nil, &ServiceError{Op: string(verb), Tenant: tenant, Name: m.Name, Sentinel: ErrInvalidManifest, Cause: err}
+	if err := admitScale(string(verb), tenant, m); err != nil {
+		return nil, err
 	}
 	return m, nil
+}
+
+// admitScale is the scale and rollout admission every path that admits a
+// manifest runs (deploy, replace, and a signed release filled into a slot):
+// the fields must be valid and served by the plane.
+func admitScale(op, tenant string, m *Manifest) error {
+	err := m.validateScale()
+	if err == nil {
+		err = scaleServed(m)
+	}
+	if err != nil {
+		return &ServiceError{Op: op, Tenant: tenant, Name: m.Name, Sentinel: ErrInvalidManifest, Cause: err}
+	}
+	return nil
 }
 
 // scaleServed refuses the scale and rollout fields the plane does not serve
@@ -862,6 +876,10 @@ func scaleServed(m *Manifest) error {
 		return &ManifestError{Field: "scale.perNode", Reason: "is not served yet: a service runs one instance"}
 	case m.replicas() != 1:
 		return &ManifestError{Field: "scale.replicas", Reason: "is not served yet: a service runs exactly one instance"}
+	case m.Scale != nil && m.Scale.StableIdentity:
+		return &ManifestError{Field: "scale.stableIdentity", Reason: "is not served yet: a service runs one instance"}
+	case m.minAvailable() != 0:
+		return &ManifestError{Field: "scale.minAvailable", Reason: "is not served yet: a service runs one instance"}
 	case m.strategy() == strategyRolling:
 		return &ManifestError{Field: "rollout.strategy", Reason: "rolling is not served yet: a release rolls out by ab-switch"}
 	}

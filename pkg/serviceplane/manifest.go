@@ -215,11 +215,16 @@ func (m *Manifest) validateScale() error {
 		switch {
 		case sc.Replicas != nil && len(sc.PerNode) > 0:
 			return &ManifestError{Field: "scale", Reason: "replicas and perNode are mutually exclusive"}
+		case sc.PerNode != nil && len(sc.PerNode) == 0:
+			// Given but empty is not "no perNode": it would run one replica.
+			return &ManifestError{Field: "scale.perNode", Reason: "is empty: omit it, or give the node constraints"}
 		case sc.Replicas != nil && *sc.Replicas < 0:
 			return &ManifestError{Field: "scale.replicas", Reason: "must be 0 or more"}
 		case sc.MinAvailable < 0:
 			return &ManifestError{Field: "scale.minAvailable", Reason: "must be 0 or more"}
-		case !m.perNode() && m.minAvailable() > m.replicas():
+		case m.minAvailable() > m.replicas():
+			// A perNode scale has no count of its own (replicas answers
+			// 0), so its minAvailable is bounded at 0 as the plan reads.
 			return &ManifestError{Field: "scale.minAvailable", Reason: "exceeds replicas"}
 		}
 		if len(sc.PerNode) > 0 {

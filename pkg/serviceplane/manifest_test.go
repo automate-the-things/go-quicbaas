@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
 func TestManifest_Validate(t *testing.T) {
@@ -177,5 +179,39 @@ func TestKeyring_RefusesTrailingData(t *testing.T) {
 	var me *ManifestError
 	if !errors.As(err, &me) || !strings.Contains(me.Reason, "trailing data") {
 		t.Fatalf("trailing data = %v", err)
+	}
+}
+
+func TestManifestValidate_RefusesEmptyPerNode(t *testing.T) {
+	m := validManifest()
+	m.Scale = &Scale{PerNode: []placement.Constraint{}}
+	var me *ManifestError
+	if err := m.Validate(); !errors.As(err, &me) || me.Field != "scale.perNode" {
+		t.Fatalf("Validate = %v, want a ManifestError on scale.perNode", err)
+	}
+
+	// A manifest that writes "perNode": [] decodes to the same refusal.
+	decoded := validManifest()
+	if err := json.Unmarshal([]byte(`{"scale":{"perNode":[]}}`), decoded); err != nil {
+		t.Fatal(err)
+	}
+	if err := decoded.Validate(); !errors.As(err, &me) || me.Field != "scale.perNode" {
+		t.Fatalf("Validate of a decoded empty perNode = %v, want a ManifestError on scale.perNode", err)
+	}
+}
+
+func TestManifestValidate_PerNodeBoundsMinAvailable(t *testing.T) {
+	zone := []placement.Constraint{{Key: "zone", Operator: placement.OperatorIn, Values: []string{"a"}}}
+	m := validManifest()
+	m.Scale = &Scale{PerNode: zone}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("Validate of a perNode manifest: %v", err)
+	}
+	for _, n := range []int{1, 1000} {
+		m.Scale.MinAvailable = n
+		var me *ManifestError
+		if err := m.Validate(); !errors.As(err, &me) || me.Field != "scale.minAvailable" {
+			t.Fatalf("Validate with perNode and minAvailable %d = %v, want a ManifestError on scale.minAvailable", n, err)
+		}
 	}
 }
