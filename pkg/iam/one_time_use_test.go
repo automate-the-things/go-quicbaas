@@ -213,6 +213,10 @@ func TestOneTimeUse_LoginState_FailedTakeRefusesCallback(t *testing.T) {
 	if !errors.Is(err, deleteErr) {
 		t.Fatalf("HandleCallback with a state that cannot be consumed: got %v, want the refused delete", err)
 	}
+	var qbErr *dberrors.QBError
+	if !errors.As(err, &qbErr) || dberrors.DescribesRequest(qbErr.Code) {
+		t.Fatalf("HandleCallback with a state that cannot be consumed: got %v, want a server-class error", err)
+	}
 	if n := providers.lookups.Load(); n != 0 {
 		t.Fatalf("HandleCallback went on to the provider %d times after the state could not be consumed, want 0", n)
 	}
