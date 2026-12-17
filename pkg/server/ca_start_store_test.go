@@ -231,6 +231,32 @@ func TestInitializeCA_RootCertMissingRootKeyPresentRefused(t *testing.T) {
 	assert.Error(t, err, "no root certificate is written")
 }
 
+
+// TestInitializeCA_RenamedRootRefused: the root's configured name changes
+// between boots while the previous root certificate and key stay in the
+// store. Lookups by the new name miss, but the store is not empty: start-up
+// refuses, names the root it holds, and creates no new root.
+func TestInitializeCA_RenamedRootRefused(t *testing.T) {
+	srv, seam := newCAStartServer(t)
+	require.NoError(t, srv.initializeCA())
+	oldCN := srv.config.CA.RootCommonName
+	oldRoot, err := seam.params.CertStore.GetCertificate(oldCN)
+	require.NoError(t, err)
+
+	srv.config.CA.RootCommonName = "QuicBaaS Renamed Root CA"
+	startErr := srv.initializeCA()
+	require.Error(t, startErr, "start-up must refuse a store that holds a root under its old name")
+	assert.ErrorIs(t, startErr, ErrCAStoreUnloadable)
+	assert.ErrorContains(t, startErr, fmt.Sprintf("CA certificate under another name of %q", oldCN))
+	assert.Equal(t, int32(0), seam.ca.initCalls.Load(), "no new root may be created")
+
+	_, err = seam.params.CertStore.GetCertificate("QuicBaaS Renamed Root CA")
+	assert.Error(t, err, "no certificate is written under the new name")
+	kept, err := seam.params.CertStore.GetCertificate(oldCN)
+	require.NoError(t, err)
+	assert.Equal(t, oldRoot.Raw, kept.Raw, "the old root is left as it was")
+}
+
 // caStartHierarchy is a CA with a root and one intermediate over stores in
 // a test directory.
 type caStartHierarchy struct {
@@ -249,8 +275,9 @@ func newCAStartHierarchy(t *testing.T) *caStartHierarchy {
 		return st
 	}
 	certStorage := newStorage("certs")
+	certAdapter := xkmssdk.NewStorageCertAdapter(certStorage)
 	certs, err := xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{
-		CertStorage: xkmssdk.NewStorageCertAdapter(certStorage),
+		CertStorage: certAdapter,
 	})
 	require.NoError(t, err)
 	pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
@@ -303,7 +330,7 @@ func newCAStartHierarchy(t *testing.T) *caStartHierarchy {
 			BackendForStore: keys,
 			RevocationStore: newStorage("revocations"),
 		},
-		store:   caStore{identities: cfg.Identity, certs: certs, keys: keys},
+		store:   caStore{identities: cfg.Identity, certs: certs, keys: keys, certIDs: certAdapter.ListCerts},
 		rootCN:  rootCN,
 		interCN: interCN,
 	}
