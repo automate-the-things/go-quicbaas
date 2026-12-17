@@ -6,3 +6,5 @@
   and is refused another tenant's, `/api/v1/auth/refresh` rotates the pair
   and refuses the spent refresh token, and `/api/v1/auth/logout` revokes
   both (#1665).
+- A passkey login by a tenant user is tested end to end: its bearer reaches
+  the user's own tenant and is refused another tenant's (#1665).
