@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
@@ -224,5 +226,50 @@ func TestNodeLinkClientCredential_CAChangeRacingIssuance(t *testing.T) {
 		if err := cred.Leaf.CheckSignatureFrom(nextCert); err != nil {
 			t.Fatalf("round %d: the credential after the change is not the new CA's: %v", round, err)
 		}
+	}
+}
+
+// TestClientCASnapshot_ReadersRacingUpdateCA reads the client-CA state through
+// every reader while UpdateCA replaces the platform CA. Run under -race it
+// checks that each reader reads the state only through clientCASnapshot.
+func TestClientCASnapshot_ReadersRacingUpdateCA(t *testing.T) {
+	s := newClientCATestServer(t, true)
+	if s.caAdapter == nil {
+		t.Fatal("the test server has no CA adapter")
+	}
+	// startService marks the adapter wired; this server is not started.
+	s.caWired.Store(true)
+	cas := make([]xkmssdk.TrustedCA, 4)
+	for i := range cas {
+		cas[i] = xkmsca.New(t, fmt.Sprintf("client CA snapshot %d %s", i, t.Name()))
+	}
+	if err := s.UpdateCA(cas[0]); err != nil {
+		t.Fatalf("UpdateCA: %v", err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range cas {
+				_ = s.nodeLinkRootCAs()
+				_ = s.NodeLinkTrustBundle()
+				_ = s.nodeLinkTrustGeneration()
+				_ = s.clientCASnapshot()
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for _, ca := range cas[1:] {
+			if err := s.UpdateCA(ca); err != nil {
+				t.Errorf("UpdateCA: %v", err)
+			}
+		}
+	}()
+	wg.Wait()
+	if got := s.clientCASnapshot().ca; got != cas[len(cas)-1] {
+		t.Fatal("the snapshot after the last UpdateCA does not hold the last CA")
 	}
 }

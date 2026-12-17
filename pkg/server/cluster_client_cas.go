@@ -152,7 +152,7 @@ func (s *Server) isClusterMode() bool {
 // replicated store so every other member trusts certificates it issued. It
 // retries with backoff until written or ctx is done.
 func (s *Server) publishClusterClientCA(ctx context.Context) error {
-	if !s.isClusterMode() || s.xkmsCA == nil || s.qrdbClient == nil {
+	if !s.isClusterMode() || s.clientCASnapshot().ca == nil || s.qrdbClient == nil {
 		return nil
 	}
 	key := clusterClientCAKey(s.config.Raft.NodeID)
@@ -207,7 +207,11 @@ func (s *Server) runClusterClientCAPublisher() {
 }
 
 func (s *Server) writeClusterClientCA(ctx context.Context, key string) error {
-	bundle, err := s.xkmsCA.CABundle()
+	ca := s.clientCASnapshot().ca
+	if ca == nil {
+		return fmt.Errorf("the platform CA is not ready")
+	}
+	bundle, err := ca.CABundle()
 	if err != nil {
 		return fmt.Errorf("read platform CA bundle: %w", err)
 	}
@@ -221,6 +225,33 @@ func (s *Server) writeClusterClientCA(ctx context.Context, key string) error {
 	return kv.Put(ctx, key, bundle)
 }
 
+// clientCAState is a copy of the CA state the node link and the cluster
+// client trust read: the platform CA and, in cluster mode, the member bundles
+// the last good refresh trusted.
+type clientCAState struct {
+	ca      xkmssdk.TrustedCA
+	members [][]byte
+}
+
+// clientCASnapshot returns a copy of the CA state, the platform CA read under
+// the lock UpdateCA replaces it under and the member bundles under the lock
+// the refresh replaces them under. Every reader of that state reads this copy.
+func (s *Server) clientCASnapshot() clientCAState {
+	var state clientCAState
+	link := &s.nodeLinkCredential
+	link.mu.Lock()
+	state.ca = s.xkmsCA
+	link.mu.Unlock()
+	if state.ca == nil || !s.isClusterMode() {
+		return state
+	}
+	c := &s.clusterClientCAs
+	c.mu.Lock()
+	state.members = append([][]byte(nil), c.bundles...)
+	c.mu.Unlock()
+	return state
+}
+
 // nodeLinkRootCAs returns the CAs a fleet node's certificate is verified
 // against when this server dials the node link: the platform CA bundle, which
 // signs fleet node certificates, and in cluster mode every member's published
@@ -229,10 +260,14 @@ func (s *Server) writeClusterClientCA(ctx context.Context, key string) error {
 // the operator tls_client_auth CA): those sign people and operator clients,
 // not fleet nodes. Nil when the platform bundle cannot be read.
 func (s *Server) nodeLinkRootCAs() *x509.CertPool {
-	if s.xkmsCA == nil {
+	state := s.clientCASnapshot()
+	if state.ca == nil {
 		return nil
 	}
-	bundle, err := s.xkmsCA.CABundle()
+	if s.isClusterMode() {
+		s.startClusterClientCARefresh()
+	}
+	bundle, err := state.ca.CABundle()
 	if err != nil || len(bundle) == 0 {
 		return nil
 	}
@@ -240,14 +275,7 @@ func (s *Server) nodeLinkRootCAs() *x509.CertPool {
 	if !pool.AppendCertsFromPEM(bundle) {
 		return nil
 	}
-	if !s.isClusterMode() {
-		return pool
-	}
-	s.startClusterClientCARefresh()
-	c := &s.clusterClientCAs
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, b := range c.bundles {
+	for _, b := range state.members {
 		// Every cached bundle parsed when the refresh admitted it.
 		pool.AppendCertsFromPEM(b)
 	}
@@ -261,21 +289,18 @@ func (s *Server) nodeLinkRootCAs() *x509.CertPool {
 // dials it. Each certificate appears once. Nil while the platform CA is not
 // ready.
 func (s *Server) NodeLinkTrustBundle() []byte {
-	if s.xkmsCA == nil {
+	state := s.clientCASnapshot()
+	if state.ca == nil {
 		return nil
 	}
-	bundle, err := s.xkmsCA.CABundle()
+	if s.isClusterMode() {
+		s.startClusterClientCARefresh()
+	}
+	bundle, err := state.ca.CABundle()
 	if err != nil || len(bundle) == 0 {
 		return nil
 	}
-	parts := [][]byte{bundle}
-	if s.isClusterMode() {
-		s.startClusterClientCARefresh()
-		c := &s.clusterClientCAs
-		c.mu.Lock()
-		parts = append(parts, c.bundles...)
-		c.mu.Unlock()
-	}
+	parts := append([][]byte{bundle}, state.members...)
 	return service.MergeCertificatePEM(parts...)
 }
 
@@ -285,22 +310,18 @@ func (s *Server) NodeLinkTrustBundle() []byte {
 // any of them does, which retires the backends dialed under the old trust
 // (remoteBackendPool). "" while the platform CA is not ready.
 func (s *Server) nodeLinkTrustGeneration() string {
-	if s.xkmsCA == nil {
+	state := s.clientCASnapshot()
+	if state.ca == nil {
 		return ""
 	}
-	bundle, err := s.xkmsCA.CABundle()
+	bundle, err := state.ca.CABundle()
 	if err != nil || len(bundle) == 0 {
 		return ""
 	}
 	h := sha256.New()
 	writeTrustPart(h, bundle)
-	if s.isClusterMode() {
-		c := &s.clusterClientCAs
-		c.mu.Lock()
-		for _, b := range c.bundles {
-			writeTrustPart(h, b)
-		}
-		c.mu.Unlock()
+	for _, b := range state.members {
+		writeTrustPart(h, b)
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
