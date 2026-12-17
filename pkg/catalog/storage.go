@@ -131,15 +131,47 @@ func (s *kvStorage) PutEntry(ctx context.Context, entry *CatalogEntry) error {
 		return NewEncodingError(entry.Key, err)
 	}
 
+	existing, err := s.storedEntry(ctx, objKey, "put")
+	if err != nil {
+		return err
+	}
+
 	batch := &KVBatch{}
 	batch.Set(objKey.CatalogKey(), data)
-	if err := s.indexManager.WriteIndexes(batch, entry); err != nil {
+	if err := s.writeEntryIndexes(batch, existing, entry); err != nil {
 		return err
 	}
 	if err := s.kv.Apply(ctx, batch); err != nil {
 		return NewStorageError("put", err)
 	}
 	return nil
+}
+
+// storedEntry returns the entry stored under objKey, or nil when there is
+// none. The caller holds the storage gate.
+func (s *kvStorage) storedEntry(ctx context.Context, objKey *ObjectKey, op string) (*CatalogEntry, error) {
+	data, err := s.kv.Get(ctx, objKey.CatalogKey())
+	if err != nil {
+		if isKVKeyNotFound(err) {
+			return nil, nil
+		}
+		return nil, NewStorageError(op, err)
+	}
+	entry, err := DecodeCatalogEntry(data)
+	if err != nil {
+		return nil, NewDecodingError(objKey.String(), err)
+	}
+	return entry, nil
+}
+
+// writeEntryIndexes adds entry's index rows to batch. When existing is not
+// nil, its index rows are deleted first in the same batch, so the indexes
+// match the entry that the batch stores.
+func (s *kvStorage) writeEntryIndexes(batch *KVBatch, existing, entry *CatalogEntry) error {
+	if existing == nil {
+		return s.indexManager.WriteIndexes(batch, entry)
+	}
+	return s.indexManager.UpdateIndexes(batch, existing, entry)
 }
 
 func (s *kvStorage) DeleteEntry(ctx context.Context, key string) error {
@@ -211,6 +243,9 @@ func (s *kvStorage) PutEntries(ctx context.Context, entries []*CatalogEntry) err
 	}
 
 	batch := &KVBatch{}
+	// written holds the entry this batch last wrote for each catalog key, so
+	// a later entry with the same key replaces that entry's index rows.
+	written := make(map[string]*CatalogEntry, len(entries))
 	for _, entry := range entries {
 		if entry == nil {
 			continue
@@ -227,10 +262,19 @@ func (s *kvStorage) PutEntries(ctx context.Context, entries []*CatalogEntry) err
 		if err != nil {
 			return NewEncodingError(entry.Key, err)
 		}
+		catalogKey := string(objKey.CatalogKey())
+		existing, inBatch := written[catalogKey]
+		if !inBatch {
+			existing, err = s.storedEntry(ctx, objKey, "put_entries")
+			if err != nil {
+				return err
+			}
+		}
 		batch.Set(objKey.CatalogKey(), data)
-		if err := s.indexManager.WriteIndexes(batch, entry); err != nil {
+		if err := s.writeEntryIndexes(batch, existing, entry); err != nil {
 			return err
 		}
+		written[catalogKey] = entry
 	}
 
 	if err := s.kv.Apply(ctx, batch); err != nil {

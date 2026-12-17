@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -155,6 +156,67 @@ func qrdbProtoPermission(t *testing.T, method string) string {
 	return perm
 }
 
+// qrdbHandlerResult is what a data RPC's handler answers the empty request
+// qrdbInvoke sends: the status code and a part of the message that only the
+// backing service gives.
+type qrdbHandlerResult struct {
+	code codes.Code
+	msg  string
+}
+
+// qrdbEmptyRequestResults is, for every data RPC in qrdbUnixDataMethods, the
+// result its handler gives the empty request once the call is past the
+// authorization gate. A registered RPC whose backing service is missing
+// answers Unimplemented, which matches none of them.
+var qrdbEmptyRequestResults = map[string]qrdbHandlerResult{
+	"Put":               {codes.OK, ""},
+	"PutIfAbsent":       {codes.OK, ""},
+	"CompareAndSwap":    {codes.OK, ""},
+	"Get":               {codes.OK, ""},
+	"Delete":            {codes.OK, ""},
+	"CompareAndDelete":  {codes.OK, ""},
+	"List":              {codes.OK, ""},
+	"Scan":              {codes.OK, ""},
+	"PutWithLease":      {codes.OK, ""},
+	"GetRevision":       {codes.OK, ""},
+	"GetAtRevision":     {codes.NotFound, "revision not found"},
+	"Range":             {codes.InvalidArgument, "start is required"},
+	"Compact":           {codes.OK, ""},
+	"CurrentRevision":   {codes.OK, ""},
+	"RestoreToRevision": {codes.InvalidArgument, "target revision must be greater than zero"},
+	"Transaction":       {codes.OK, ""},
+	"Batch":             {codes.OK, ""},
+	"BatchImport":       {codes.InvalidArgument, "import keyField is required"},
+	"IndexCreate":       {codes.OK, ""},
+	"IndexDrop":         {codes.OK, ""},
+	"IndexQuery":        {codes.Internal, "index not found"},
+	"IndexScan":         {codes.Internal, "index not found"},
+	"IndexList":         {codes.OK, ""},
+	"CreateCollection":  {codes.InvalidArgument, "database name must not be empty"},
+	"GetCollectionInfo": {codes.InvalidArgument, "database name must not be empty"},
+	"ListCollections":   {codes.InvalidArgument, "database name must not be empty"},
+	"DropCollection":    {codes.InvalidArgument, "database name must not be empty"},
+	"InsertDocument":    {codes.InvalidArgument, "failed to unmarshal document"},
+	"GetDocument":       {codes.InvalidArgument, "database name must not be empty"},
+	"UpdateDocument":    {codes.InvalidArgument, "failed to unmarshal document"},
+	"DeleteDocument":    {codes.InvalidArgument, "database name must not be empty"},
+	"ListDocuments":     {codes.InvalidArgument, "database name must not be empty"},
+}
+
+// requireQRDBHandlerResult requires err, the result of qrdbInvoke for method
+// by a caller the gate authorizes, to be the result the method's handler
+// gives the empty request: proof that the backing service served the call,
+// and that it was not answered Unimplemented.
+func requireQRDBHandlerResult(t *testing.T, method string, err error) {
+	t.Helper()
+	want, ok := qrdbEmptyRequestResults[method]
+	require.True(t, ok, "%s has no expected handler result", method)
+	got := status.Convert(err)
+	require.NotEqual(t, codes.Unimplemented, got.Code(), "%s is registered but not served: %v", method, err)
+	require.Equal(t, want.code, got.Code(), "%s handler result: %v", method, err)
+	require.Contains(t, got.Message(), want.msg, "%s handler result: %v", method, err)
+}
+
 // TestServer_QRDBServiceOnUnixSocket_GrantsOnlyTheProtoPermission proves the
 // Unix socket's qrdb data RPCs are under the platform's authorization gate,
 // each with the permission go-qrdb declares for it in its proto: the gate
@@ -228,7 +290,8 @@ func TestServer_QRDBServiceOnUnixSocket_GrantsOnlyTheProtoPermission(t *testing.
 // permission names a data resource is either unsupported and refused, or in
 // qrdbUnixDataMethods and refused to a token without the permission after the
 // gate asks for exactly that permission; a token holding only that permission
-// gets past the gate.
+// gets past the gate and the result the method's handler gives the request,
+// so a registered RPC whose backing service is missing (Unimplemented) fails.
 func TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC(t *testing.T) {
 	authz := &qrdbScopedAuthorizer{grants: map[string]map[string]bool{"tok-none": {}}, tenants: map[string]string{}}
 	ctx, _, sock := qrdbUnixAuthedDataSocket(t, authz, "acme")
@@ -278,6 +341,9 @@ func TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC(t *testing.T) {
 	listed := slices.Clone(qrdbUnixDataMethods)
 	slices.Sort(listed)
 	require.Equal(t, listed, expected, "the data RPCs the Unix socket serves under the gate")
+	handled := slices.Collect(maps.Keys(qrdbEmptyRequestResults))
+	slices.Sort(handled)
+	require.Equal(t, listed, handled, "every served data RPC has the handler result its empty request gets")
 
 	for _, m := range qrdbUnixDataMethods {
 		t.Run(m, func(t *testing.T) {
@@ -298,8 +364,7 @@ func TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC(t *testing.T) {
 			}
 			authz.mu.Unlock()
 			err = qrdbInvoke(as(tok), t, conn, m)
-			require.NotContains(t, []codes.Code{codes.PermissionDenied, codes.Unauthenticated}, status.Code(err),
-				"a token holding only %s: %v", want, err)
+			requireQRDBHandlerResult(t, m, err)
 			require.Equal(t, []string{want}, authz.take(), "the permission the gate asks for %s", m)
 		})
 	}

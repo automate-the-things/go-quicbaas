@@ -2057,7 +2057,8 @@ func (s *Server) startService() error {
 		s.logger.Info("qrdb ShardedClient backed by real qrdb engine node")
 
 		// Cluster members trust each other's platform CA as a client CA:
-		// publish this node's bundle for the other members' listeners.
+		// publish this node's bundle for the other members' listeners, then
+		// keep the trusted set to the current members' bundles.
 		if s.isClusterMode() {
 			go s.runClusterClientCAPublisher()
 		}
