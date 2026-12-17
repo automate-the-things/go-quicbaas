@@ -16,11 +16,21 @@ package server
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/pem"
+	"errors"
+	"net"
+	"strings"
 	"testing"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -64,4 +74,83 @@ func TestFleetNodeProfile_RegisterTwice(t *testing.T) {
 	if err := s.registerFleetNodeProfile(); err != nil {
 		t.Fatalf("second registration: %v", err)
 	}
+}
+
+// The CA refuses to sign, under the fleet node profile, a certificate that
+// names the control plane, whether the name is the common name or a DNS name.
+// The reserved names come from the server's own TLS certificate.
+func TestFleetNodeProfile_RefusesControlPlaneNames(t *testing.T) {
+	s := newClientCATestServer(t, true)
+	reserved, err := s.controlPlaneCertNames()
+	if err != nil {
+		t.Fatalf("controlPlaneCertNames: %v", err)
+	}
+	if len(reserved) == 0 {
+		t.Fatal("the test server serves no certificate names")
+	}
+	adapter, err := newCAServiceAdapter(s.xkmsCA)
+	if err != nil {
+		t.Fatalf("newCAServiceAdapter: %v", err)
+	}
+	for _, name := range reserved {
+		for label, csr := range map[string][]byte{
+			"common name": fleetNodeTestCSR(t, name, nil),
+			"dns name":    fleetNodeTestCSR(t, "agent-node-profile", []string{"node.example", strings.ToUpper(name)}),
+		} {
+			_, err := adapter.SignCSR(context.Background(), &xkmstransport.SignCSRRequest{
+				CSRPEM:       csr,
+				Profile:      service.FleetNodeCertProfile,
+				ValidityDays: 30,
+			})
+			if err == nil {
+				t.Errorf("the CA signed a fleet node certificate whose %s is the control-plane name %q", label, name)
+			}
+		}
+	}
+}
+
+// The check covers a subject alternative name extension handed to the CA
+// pre-encoded, and refuses when the reserved names can not be read.
+func TestFleetNodeProfile_ValidateTemplate(t *testing.T) {
+	ext, err := asn1.Marshal([]asn1.RawValue{
+		{Class: asn1.ClassContextSpecific, Tag: 2, Bytes: []byte("node.example")},
+		{Class: asn1.ClassContextSpecific, Tag: 7, Bytes: net.ParseIP("10.0.0.9").To4()},
+	})
+	if err != nil {
+		t.Fatalf("marshal SAN: %v", err)
+	}
+	tmpl := &x509.Certificate{ExtraExtensions: []pkix.Extension{{Id: oidSubjectAltName, Value: ext}}}
+
+	p := &fleetNodeProfile{reserved: func() ([]string, error) { return []string{"10.0.0.9"}, nil }}
+	var taken *orchestration.FleetNodeNameTakenError
+	if err := p.ValidateTemplate(tmpl); !errors.As(err, &taken) || taken.Name != "10.0.0.9" {
+		t.Fatalf("pre-encoded IP SAN: got %v, want the name taken by the control plane", err)
+	}
+
+	p.reserved = func() ([]string, error) { return []string{"control.example"}, nil }
+	if err := p.ValidateTemplate(tmpl); err != nil {
+		t.Fatalf("a template naming no control-plane name: %v", err)
+	}
+
+	lookup := errors.New("names unavailable")
+	p.reserved = func() ([]string, error) { return nil, lookup }
+	if err := p.ValidateTemplate(tmpl); !errors.Is(err, lookup) {
+		t.Fatalf("unreadable reserved names: got %v, want the lookup error", err)
+	}
+}
+
+func fleetNodeTestCSR(t *testing.T, cn string, dnsNames []string) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject:  pkix.Name{CommonName: cn},
+		DNSNames: dnsNames,
+	}, key)
+	if err != nil {
+		t.Fatalf("create CSR: %v", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
 }

@@ -15,10 +15,14 @@ package server
 
 import (
 	"crypto/x509"
+	"encoding/asn1"
+	"net"
+	"strings"
 	"sync"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -121,8 +125,9 @@ func (s *Server) registerCeremonyProfiles() error {
 // registerFleetNodeProfile installs the fleet node profile
 // (service.FleetNodeCertProfile) onto the CA's profile registry, so a node
 // certificate requested by name through the CA service carries both the
-// clientAuth and the serverAuth usage. Called when the CA is adopted. A CA
-// that exposes no profile registry is left untouched.
+// clientAuth and the serverAuth usage and never a name the control plane's
+// own certificate carries. Called when the CA is adopted. A CA that exposes no
+// profile registry is left untouched.
 func (s *Server) registerFleetNodeProfile() error {
 	if s == nil || s.xkmsCA == nil {
 		return nil
@@ -135,7 +140,122 @@ func (s *Server) registerFleetNodeProfile() error {
 	if registry == nil {
 		return nil
 	}
-	return registerProfileSpecs(registry, "register fleet node profile ", []ceremonyProfileSpec{fleetNodeProfileSpec})
+	spec := fleetNodeProfileSpec
+	ceremonyProfileMu.Lock()
+	defer ceremonyProfileMu.Unlock()
+	profile := &fleetNodeProfile{
+		ProfileProvider: xkmssdk.NewProfileBuilder(spec.name).
+			WithKeyUsage(spec.keyUsage).
+			WithExtKeyUsage(spec.extKeyUsage...).
+			WithDefaultValidity(spec.validityDays).
+			Build(),
+		reserved: s.controlPlaneCertNames,
+	}
+	if err := registry.Register(spec.name, profile); err != nil {
+		return &CeremonyWiringError{Stage: "register fleet node profile " + spec.name, Cause: err}
+	}
+	return nil
+}
+
+// fleetNodeProfile is the fleet-node certificate profile. Before the CA signs
+// a template under it, ValidateTemplate refuses a template that names the
+// control plane: its common name, DNS names and IP addresses, including those
+// in a pre-encoded subject alternative name extension, are checked against the
+// names on the certificate the control plane serves. reserved reads those names
+// from the server's own TLS configuration; a lookup failure refuses.
+type fleetNodeProfile struct {
+	xkmssdk.ProfileProvider
+	reserved func() ([]string, error)
+}
+
+// ValidateTemplate refuses a template carrying a control-plane name.
+func (p *fleetNodeProfile) ValidateTemplate(template *x509.Certificate) error {
+	if template == nil {
+		return &orchestration.FleetNodeNameTakenError{Holder: orchestration.FleetNodeNameHolderControlPlane}
+	}
+	reserved, err := p.reserved()
+	if err != nil {
+		return err
+	}
+	if len(reserved) == 0 {
+		return nil
+	}
+	taken := make(map[string]struct{}, len(reserved))
+	for _, name := range reserved {
+		if key := fleetNodeNameKey(name); key != "" {
+			taken[key] = struct{}{}
+		}
+	}
+	names, err := fleetNodeTemplateNames(template)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if _, hit := taken[fleetNodeNameKey(name)]; hit {
+			return &orchestration.FleetNodeNameTakenError{Name: name, Holder: orchestration.FleetNodeNameHolderControlPlane}
+		}
+	}
+	return nil
+}
+
+// fleetNodeNameKey is the comparison form of a certificate name.
+func fleetNodeNameKey(name string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
+}
+
+// fleetNodeTemplateNames returns the common name, DNS names and IP addresses a
+// template carries, including those in a subject alternative name extension
+// supplied among its extra extensions.
+func fleetNodeTemplateNames(template *x509.Certificate) ([]string, error) {
+	names := service.CertificateNames(template)
+	for _, ext := range template.ExtraExtensions {
+		if !ext.Id.Equal(oidSubjectAltName) {
+			continue
+		}
+		extra, err := subjectAltNameExtensionNames(ext.Value)
+		if err != nil {
+			return nil, &ServerCauseError{Message: "parse the subject alternative names of a fleet node certificate", Cause: err}
+		}
+		names = append(names, extra...)
+	}
+	return names, nil
+}
+
+// oidSubjectAltName identifies the subject alternative name extension.
+var oidSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
+
+// subjectAltNameExtensionNames returns the DNS names and IP addresses in an
+// encoded subject alternative name extension value.
+func subjectAltNameExtensionNames(value []byte) ([]string, error) {
+	var seq asn1.RawValue
+	rest, err := asn1.Unmarshal(value, &seq)
+	if err != nil {
+		return nil, err
+	}
+	if len(rest) != 0 || seq.Class != asn1.ClassUniversal || seq.Tag != asn1.TagSequence || !seq.IsCompound {
+		return nil, asn1.StructuralError{Msg: "subject alternative names are not a sequence"}
+	}
+	var names []string
+	body := seq.Bytes
+	for len(body) > 0 {
+		var gn asn1.RawValue
+		body, err = asn1.Unmarshal(body, &gn)
+		if err != nil {
+			return nil, err
+		}
+		if gn.Class != asn1.ClassContextSpecific {
+			continue
+		}
+		switch gn.Tag {
+		case 2: // dNSName
+			names = append(names, string(gn.Bytes))
+		case 7: // iPAddress
+			if len(gn.Bytes) == net.IPv4len || len(gn.Bytes) == net.IPv6len {
+				names = append(names, net.IP(gn.Bytes).String())
+			}
+		}
+	}
+	return names, nil
 }
 
 // registerProfileSpecs registers every spec on registry; Register replaces
