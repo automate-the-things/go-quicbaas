@@ -132,7 +132,9 @@ type composeMount struct {
 
 // composeDataDirMounts maps each service of a compose file whose environment
 // sets QUICBAAS_STORAGE_DATA_DIR to its data directory and to the mounts of
-// that directory, from its tmpfs list (type "tmpfs") and its volumes.
+// that directory, from its tmpfs list (type "tmpfs") and its volumes. A named
+// volume the file declares with driver_opts type tmpfs is a mount of type
+// "tmpfs" too: its data lives in memory, and other services can mount it.
 func composeDataDirMounts(t *testing.T, path string) map[string][]composeMount {
 	t.Helper()
 	var doc struct {
@@ -141,6 +143,9 @@ func composeDataDirMounts(t *testing.T, path string) map[string][]composeMount {
 			Tmpfs       yaml.Node   `yaml:"tmpfs"`
 			Volumes     []yaml.Node `yaml:"volumes"`
 		} `yaml:"services"`
+		Volumes map[string]*struct {
+			DriverOpts map[string]string `yaml:"driver_opts"`
+		} `yaml:"volumes"`
 	}
 	if err := yaml.Unmarshal([]byte(readFile(t, path)), &doc); err != nil {
 		t.Fatalf("parse %s: %v", path, err)
@@ -163,12 +168,53 @@ func composeDataDirMounts(t *testing.T, path string) map[string][]composeMount {
 				t.Fatalf("%s: service %s: %v", path, name, err)
 			}
 			if m.Target == dataDir {
+				if decl := doc.Volumes[m.Source]; m.Type == "volume" && decl != nil && decl.DriverOpts["type"] == "tmpfs" {
+					m.Type = "tmpfs"
+				}
 				mounts = append(mounts, m)
 			}
 		}
 		found[name+" ("+dataDir+")"] = mounts
 	}
 	return found
+}
+
+
+// TestComposeDataDirMountsTmpfsVolume checks that a data directory on a named
+// volume declared with driver_opts type tmpfs counts as tmpfs, and that a plain
+// named volume does not.
+func TestComposeDataDirMountsTmpfsVolume(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "compose.yml")
+	compose := `services:
+  mem:
+    environment:
+      - QUICBAAS_STORAGE_DATA_DIR=/data
+    volumes:
+      - mem-data:/data
+  disk:
+    environment:
+      - QUICBAAS_STORAGE_DATA_DIR=/data
+    volumes:
+      - disk-data:/data
+volumes:
+  mem-data:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+  disk-data:
+    driver: local
+`
+	if err := os.WriteFile(path, []byte(compose), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	got := composeDataDirMounts(t, path)
+	if m := got["mem (/data)"]; len(m) != 1 || m[0].Type != "tmpfs" {
+		t.Errorf("mem: mounts %+v, want one mount of type tmpfs", m)
+	}
+	if m := got["disk (/data)"]; len(m) != 1 || m[0].Type != "volume" {
+		t.Errorf("disk: mounts %+v, want one mount of type volume", m)
+	}
 }
 
 // composeEnvValue returns the value of key in a compose environment, given as
