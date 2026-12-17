@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"crypto"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -76,13 +77,19 @@ type caStoreLookup struct {
 	found, missing []caStoreItem
 	// certs holds the certificate of each configured identity found, by name.
 	certs map[string]*x509.Certificate
+	// publics holds the public key of the backend signer of each configured
+	// identity whose key was found, by name.
+	publics map[string]crypto.PublicKey
 }
 
 // configured looks up the certificate and the key of each identity the CA
 // configuration names. A lookup that fails other than with not-found returns
 // an error: start-up cannot tell what the store holds.
 func (st caStore) configured(ctx context.Context) (caStoreLookup, error) {
-	look := caStoreLookup{certs: make(map[string]*x509.Certificate, len(st.identities))}
+	look := caStoreLookup{
+		certs:   make(map[string]*x509.Certificate, len(st.identities)),
+		publics: make(map[string]crypto.PublicKey, len(st.identities)),
+	}
 	record := func(item caStoreItem, lookupErr error, notFound bool) error {
 		switch {
 		case lookupErr == nil:
@@ -116,6 +123,14 @@ func (st caStore) configured(ctx context.Context) (caStoreLookup, error) {
 		if recErr := record(item, keyErr, errors.Is(keyErr, xkmssdk.ErrBackendKeyNotFound)); recErr != nil {
 			return caStoreLookup{}, recErr
 		}
+		if keyErr != nil {
+			continue
+		}
+		signer, err := backend.Signer(ctx, attrs)
+		if err != nil {
+			return caStoreLookup{}, fmt.Errorf("open the signer of the %s: %w", item, err)
+		}
+		look.publics[cn] = signer.Public()
 	}
 	return look, nil
 }
@@ -176,6 +191,31 @@ func (st caStore) verifyHierarchy(certs map[string]*x509.Certificate) error {
 // boots (a renamed root): a store that holds a CA, or only its key, under its
 // old name is not empty, and creating a new root over it would break the trust
 // of every client that pinned the old one.
+// verifyKeys checks that the signing key the backend holds for each
+// configured identity is the key its certificate certifies. A key restored
+// from another backup under the same key id passes every lookup, yet the CA
+// could not issue a chain that verifies with it, so the CA is not adopted.
+func (st caStore) verifyKeys(look caStoreLookup) error {
+	if st.keys == nil {
+		return nil
+	}
+	for i := range st.identities {
+		cn := st.identities[i].Subject.CommonName
+		cert := look.certs[cn]
+		if cert == nil {
+			return fmt.Errorf("the certificate of %q is not in the store", cn)
+		}
+		public, ok := look.publics[cn].(interface{ Equal(crypto.PublicKey) bool })
+		if !ok {
+			return fmt.Errorf("the signing key of %q has no comparable public key", cn)
+		}
+		if !public.Equal(cert.PublicKey) {
+			return fmt.Errorf("the signing key of %q does not match its certificate", cn)
+		}
+	}
+	return nil
+}
+
 func (st caStore) strays(ctx context.Context) ([]caStoreItem, error) {
 	configured := make(map[string]bool, len(st.identities))
 	for _, id := range st.identities {
@@ -285,8 +325,9 @@ func isCertNotFound(err error) bool {
 // the stores hold none of it.
 //
 // A CA that loads is adopted only when the store holds the certificate and
-// the key of every identity the configuration names, and each certificate is
-// a CA certificate signed by its parent. Nothing else in the store is read on
+// the key of every identity the configuration names, each certificate is a CA
+// certificate signed by its parent, and each signing key is the one its
+// certificate certifies. Nothing else in the store is read on
 // that path: a damaged issued certificate does not block a healthy CA.
 //
 // A CA is created only when Load reports no certificate and the stores hold
@@ -307,6 +348,9 @@ func loadOrCreateCA(ctx context.Context, ca xkmssdk.TrustedCA, store caStore) (b
 				ErrCAStoreUnloadable, joinCAStoreItems(look.missing))
 		}
 		if err := store.verifyHierarchy(look.certs); err != nil {
+			return false, fmt.Errorf("%w: the certificate authority loaded, but %w", ErrCAStoreUnloadable, err)
+		}
+		if err := store.verifyKeys(look); err != nil {
 			return false, fmt.Errorf("%w: the certificate authority loaded, but %w", ErrCAStoreUnloadable, err)
 		}
 		return false, nil

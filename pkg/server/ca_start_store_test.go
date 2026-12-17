@@ -534,6 +534,29 @@ func TestInitializeCA_ClusterIntermediateKeyMissingRefused(t *testing.T) {
 	assert.Equal(t, int32(0), ca.initCalls.Load())
 }
 
+// TestInitializeCA_ClusterIntermediateKeyReplacedRefused: the intermediate
+// signing key is replaced, under the same key id, by another key (a restore
+// from a different backup). Every certificate and key is found and the
+// certificates chain, but the intermediate key is not the one its
+// certificate certifies: start-up refuses before adoption, names it, and
+// creates nothing.
+func TestInitializeCA_ClusterIntermediateKeyReplacedRefused(t *testing.T) {
+	ctx := context.Background()
+	h := newCAStartHierarchy(t)
+	h.stage(t)
+	interAttrs := h.identityKeyAttrs(t, h.interCN)
+	_, err := h.stores.keys.RotateKey(ctx, interAttrs)
+	require.NoError(t, err, "replace the intermediate key under its key id")
+
+	ca := h.newCA(t)
+	created, startErr := loadOrCreateCA(ctx, ca, h.store)
+	require.Error(t, startErr, "a CA whose intermediate key does not match its certificate is not adopted")
+	assert.False(t, created)
+	assert.ErrorIs(t, startErr, ErrCAStoreUnloadable)
+	assert.ErrorContains(t, startErr, fmt.Sprintf("signing key of %q does not match its certificate", h.interCN))
+	assert.Equal(t, int32(0), ca.initCalls.Load(), "no new CA may be created")
+}
+
 // TestInitializeCA_RenamedHierarchyWithOnlyKeysRefused: the certificate
 // store is lost and both identities are renamed, so no configured
 // certificate or key is found; the old root key survives. Start-up names the
