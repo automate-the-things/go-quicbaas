@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # The project's devcontainer: the one image every CI stage runs in.
 
 ARG GO_VERSION
@@ -76,8 +74,19 @@ RUN --mount=type=secret,id=goproxy \
         if go list -m "${floor%@*}" >/dev/null 2>&1; then go get "$floor"; fi; \
     done; \
     go build -ldflags "-X main.Version=${gosec_version}" -o "${GOBIN}/gosec" github.com/securego/gosec/v2/cmd/gosec; \
-    cd /; rm -rf /tmp/gosec /tmp/tools-mod; \
-    "${GOBIN}/gosec" -version
+    cd /; rm -rf /tmp/gosec; \
+    "${GOBIN}/gosec" -version; \
+    # trivy from source with the image's Go and the floors: the release binary links Go 1.27.4 and x/net v0.62.0.
+    trivy_version="$(pin TRIVY_VERSION)"; \
+    mkdir /tmp/trivy; cd /tmp/trivy; \
+    go mod init build.local/trivy; \
+    go get "github.com/aquasecurity/trivy/cmd/trivy@${trivy_version}"; \
+    for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
+        if go list -m "${floor%@*}" >/dev/null 2>&1; then go get "$floor"; fi; \
+    done; \
+    go build -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${trivy_version#v}" -o "${GOBIN}/trivy" github.com/aquasecurity/trivy/cmd/trivy; \
+    cd /; rm -rf /tmp/trivy /tmp/tools-mod; \
+    "${GOBIN}/trivy" --version
 
 # The release binaries, each checked against the SHA-256 pinned beside its version.
 RUN set -eu; \
@@ -85,15 +94,10 @@ RUN set -eu; \
         [ -n "$v" ] || { echo "$1 missing from pkg/version/toolchain.mk" >&2; exit 1; }; \
         printf '%s' "$v"; }; \
     case "$(uname -m)" in \
-        x86_64) arch=X86_64; trivy_asset=Linux-64bit; shellcheck_arch=x86_64 ;; \
-        aarch64) arch=AARCH64; trivy_asset=Linux-ARM64; shellcheck_arch=aarch64 ;; \
+        x86_64) arch=X86_64; shellcheck_arch=x86_64 ;; \
+        aarch64) arch=AARCH64; shellcheck_arch=aarch64 ;; \
         *) echo "no tool pins for $(uname -m)" >&2; exit 1 ;; \
     esac; \
-    trivy_version="$(pin TRIVY_VERSION)"; \
-    trivy_tarball="trivy_${trivy_version#v}_${trivy_asset}.tar.gz"; \
-    curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${trivy_tarball}" "https://github.com/aquasecurity/trivy/releases/download/${trivy_version}/${trivy_tarball}"; \
-    echo "$(pin TRIVY_SHA256_${arch})  /tmp/${trivy_tarball}" | sha256sum -c -; \
-    tar -xzf "/tmp/${trivy_tarball}" -C "${GOBIN}" trivy; \
     shellcheck_version="$(pin SHELLCHECK_VERSION)"; \
     shellcheck_tarball="shellcheck-${shellcheck_version}.linux.${shellcheck_arch}.tar.xz"; \
     curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${shellcheck_tarball}" "https://github.com/koalaman/shellcheck/releases/download/${shellcheck_version}/${shellcheck_tarball}"; \
@@ -101,7 +105,6 @@ RUN set -eu; \
     tar -xJf "/tmp/${shellcheck_tarball}" -C /tmp; \
     install -m 0755 "/tmp/shellcheck-${shellcheck_version}/shellcheck" "${GOBIN}/shellcheck"; \
     rm -rf /tmp/*.tar.* "/tmp/shellcheck-${shellcheck_version}"; \
-    "${GOBIN}/trivy" --version; \
     "${GOBIN}/shellcheck" --version
 
 FROM base AS toolchain
@@ -119,12 +122,10 @@ COPY --from=tools /opt/tools/bin/ /opt/go/bin/
 # The npm cache, filled from the tracked lock files so every `npm ci` runs offline in CI.
 COPY sdk/typescript/package.json sdk/typescript/package-lock.json /tmp/npm-seed/sdk/typescript/
 COPY sdk/typescript/svelte-security/package.json /tmp/npm-seed/sdk/typescript/svelte-security/
-COPY cmd/quicbaas/frontend/package.json cmd/quicbaas/frontend/package-lock.json /tmp/npm-seed/cmd/quicbaas/frontend/
 COPY sdk/javascript/package.json sdk/javascript/package-lock.json /tmp/npm-seed/sdk/javascript/
 RUN set -eu; \
     export npm_config_cache=/opt/npm-cache; \
     (cd /tmp/npm-seed/sdk/typescript && npm ci --ignore-scripts --no-audit --no-fund); \
-    (cd /tmp/npm-seed/cmd/quicbaas/frontend && npm ci --ignore-scripts --no-audit --no-fund); \
     (cd /tmp/npm-seed/sdk/javascript && npm ci --ignore-scripts --no-audit --no-fund); \
     rm -rf /tmp/npm-seed /opt/npm-cache/_logs; \
     chmod -R a+rwX /opt/npm-cache
@@ -144,16 +145,25 @@ ENV GOPROXY=off HOME=/tmp GOCACHE=/tmp/go-build \
 USER dev
 WORKDIR /src
 
+# The Go build cache the integration builds start from (#3481): empty here;
+# the Makefile passes IT_GOCACHE_DIR in its place as the `gocache` build
+# context (CI restores it from the hosted Go cache main saved). It holds
+# compile results only: the binaries are built from this build's sources.
+FROM scratch AS gocache
+
 FROM base AS integration-build
 
 # The node binaries, built with the tags and flags test/integration/Dockerfile.node uses.
 ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
 ARG COVER=""
 
-ENV GOPROXY=off CGO_ENABLED=0 GOOS=linux
+ENV GOPROXY=off CGO_ENABLED=0 GOOS=linux GOCACHE=/root/.cache/go-build
 
 COPY . /src
-RUN set -eu; \
+RUN --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    set -eu; \
+    mkdir -p "$GOCACHE"; \
+    cp -a /tmp/gocache-seed/. "$GOCACHE"/; \
     if [ "${COVER}" = "1" ]; then \
         go build -cover -covermode=atomic \
             -coverpkg=github.com/jeremyhahn/go-quicbaas/pkg/server,github.com/jeremyhahn/go-quicbaas/cmd/quicbaasd \
@@ -162,6 +172,11 @@ RUN set -eu; \
         go build -tags "${BUILD_TAGS}" -ldflags "-w -s" -o /out/quicbaasd ./cmd/quicbaasd; \
     fi; \
     go build -tags "${BUILD_TAGS}" -ldflags "-w -s" -o /out/quicbaas ./cmd/quicbaas
+
+# The Go build cache integration-build left (#3481), which `make
+# it-image-gocache` exports for CI to save; it reaches no image.
+FROM scratch AS integration-gocache
+COPY --from=integration-build /root/.cache/go-build/ /
 
 # The integration image: base plus the node binaries, entrypoint and config.
 FROM base AS integration

@@ -231,8 +231,9 @@ func (e *DeleteInProgressError) Error() string {
 // Unwrap returns the sentinel for errors.Is support.
 func (e *DeleteInProgressError) Unwrap() error { return ErrVersionConflict }
 
-// BindInProgressError refuses a bind or unbind while another bind or unbind
-// of the same project holds a live bind lease (go-quicbaas#1679). It is a
+// BindInProgressError refuses a bind, unbind or onboard while another bind,
+// unbind or onboard of the same project holds a live bind lease
+// (go-quicbaas#1679, #3146). It is a
 // version conflict: the caller retries once the other settles.
 type BindInProgressError struct {
 	TenantID  string
@@ -297,6 +298,24 @@ func (e *ProfileConflictError) Error() string {
 
 // Unwrap returns the sentinel for errors.Is support.
 func (e *ProfileConflictError) Unwrap() error { return ErrInvalidInput }
+
+// ProfileStrategyRefusedError reports a branching strategy the binding's
+// profile does not admit (owner decision F4: the ai-native profile admits
+// github-flow and trunk-based).
+type ProfileStrategyRefusedError struct {
+	Profile  SDLCProfile
+	Strategy string
+	Admitted []string
+}
+
+// Error implements the error interface.
+func (e *ProfileStrategyRefusedError) Error() string {
+	return "sdlc: invalid strategy: the " + string(e.Profile) + " profile does not admit strategy " +
+		strconv.Quote(e.Strategy) + "; it admits " + strings.Join(e.Admitted, " and ")
+}
+
+// Unwrap returns the sentinel for errors.Is support.
+func (e *ProfileStrategyRefusedError) Unwrap() error { return ErrInvalidInput }
 
 // RepoURLRefusedError reports a repository URL outside the operator's
 // allowlist of forge hosts.

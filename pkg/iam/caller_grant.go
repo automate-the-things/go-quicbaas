@@ -38,18 +38,6 @@ func WithCallerGrantDecider(ctx context.Context, decide CallerGrantDecider) cont
 	return context.WithValue(ctx, callerGrantDeciderKey{}, decide)
 }
 
-// WithInProcessCaller marks ctx as a call made by the host process itself
-// through the embedded SDK transport, which is not an authorization
-// boundary: every further grant a manager operation asks for is held. Only
-// that transport binds it. A network transport binds WithCallerGrantDecider
-// instead, and a context with neither is refused.
-func WithInProcessCaller(ctx context.Context) context.Context {
-	return context.WithValue(ctx, callerGrantDeciderKey{}, CallerGrantDecider(holdsEveryGrant))
-}
-
-// holdsEveryGrant is the decider of an in-process caller.
-func holdsEveryGrant(context.Context, string, string) error { return nil }
-
 // CallerGrantUndecidableError reports that a further permission was needed
 // for the caller but the context carries no decider for it.
 type CallerGrantUndecidableError struct {
@@ -69,4 +57,21 @@ func RequireCallerGrant(ctx context.Context, resource, action string) error {
 		return &CallerGrantUndecidableError{Permission: resource + ":" + action}
 	}
 	return decide(ctx, resource, action)
+}
+
+// withCallerGrantDecided returns ctx with resource:action recorded as already
+// granted to the caller, so a later RequireCallerGrant for it in the same
+// operation does not ask the decider again. Every other permission is still
+// decided by the decider bound in ctx, failing closed when none is bound.
+func withCallerGrantDecided(ctx context.Context, resource, action string) context.Context {
+	decide, _ := ctx.Value(callerGrantDeciderKey{}).(CallerGrantDecider)
+	return context.WithValue(ctx, callerGrantDeciderKey{}, CallerGrantDecider(func(ctx context.Context, r, a string) error {
+		if r == resource && a == action {
+			return nil
+		}
+		if decide == nil {
+			return &CallerGrantUndecidableError{Permission: r + ":" + a}
+		}
+		return decide(ctx, r, a)
+	}))
 }
