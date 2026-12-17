@@ -1700,7 +1700,7 @@ paths:
         default:
           description: Response of POST /api/v1/certificate/chain
       x-quicbaas-auth: permission
-      x-quicbaas-permission: certs:generate
+      x-quicbaas-permission: trust:write
   /api/v1/certificate/cross-sign:
     post:
       operationId: post_api_v1_certificate_cross_sign
@@ -9595,6 +9595,54 @@ paths:
       responses:
         default:
           description: Response of POST /api/v1/xkms/ca/sign
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: certs:generate
+  /api/v1/xkms/ca/tcg/ak:
+    post:
+      operationId: post_api_v1_xkms_ca_tcg_ak
+      tags:
+        - xkms
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of POST /api/v1/xkms/ca/tcg/ak
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: certs:generate
+  /api/v1/xkms/ca/tcg/ek:
+    post:
+      operationId: post_api_v1_xkms_ca_tcg_ek
+      tags:
+        - xkms
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of POST /api/v1/xkms/ca/tcg/ek
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: certs:generate
+  /api/v1/xkms/ca/tcg/enroll:
+    post:
+      operationId: post_api_v1_xkms_ca_tcg_enroll
+      tags:
+        - xkms
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of POST /api/v1/xkms/ca/tcg/enroll
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: certs:generate
+  /api/v1/xkms/ca/tcg/sign-csr:
+    post:
+      operationId: post_api_v1_xkms_ca_tcg_sign_csr
+      tags:
+        - xkms
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of POST /api/v1/xkms/ca/tcg/sign-csr
       x-quicbaas-auth: permission
       x-quicbaas-permission: certs:generate
   /api/v1/xkms/certs:
