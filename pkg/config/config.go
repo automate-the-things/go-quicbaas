@@ -5,6 +5,7 @@ package config
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -2557,7 +2558,7 @@ type BootstrapConfig struct {
 }
 
 // validate checks the bootstrap block. A seed without a pinned public key
-// $1errSeedWithoutTrust; a seed_trust that is not exactly one PEM
+// returns errSeedWithoutTrust; a seed_trust that is not exactly one PEM
 // "PUBLIC KEY" block returns errSeedTrustNotPublicKey. An empty block is
 // valid: the node starts without a seed.
 func (b BootstrapConfig) validate() error {
@@ -2576,12 +2577,15 @@ func (b BootstrapConfig) validate() error {
 }
 
 // seedTrustKey returns the DER bytes of the pinned public key, or
-// $1errSeedTrustNotPublicKey when seed_trust is not exactly one PEM
-// "PUBLIC KEY" block.
+// errSeedTrustNotPublicKey when seed_trust is not exactly one PEM
+// "PUBLIC KEY" block whose bytes parse as one PKIX public key.
 func (b BootstrapConfig) seedTrustKey() ([]byte, error) {
 	block, rest := pem.Decode([]byte(strings.TrimSpace(b.SeedTrust)))
 	if block == nil || block.Type != seedTrustPEMType || len(block.Bytes) == 0 ||
 		len(block.Headers) != 0 || len(strings.TrimSpace(string(rest))) != 0 {
+		return nil, errSeedTrustNotPublicKey
+	}
+	if _, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil {
 		return nil, errSeedTrustNotPublicKey
 	}
 	return block.Bytes, nil
@@ -3044,6 +3048,7 @@ func (c *Config) Clone() *Config {
 		CA:         c.CA,
 		Crypto:     c.Crypto,
 		Databases:  c.Databases,
+		Bootstrap:  c.Bootstrap,
 	}
 
 	// Deep copy DatabasesConfig slices

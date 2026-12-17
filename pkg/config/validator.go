@@ -141,6 +141,7 @@ func (v *Validator) Validate(cfg *Config) error {
 	v.validateOrchestration(&cfg.Orchestration)
 	v.validateSDLC(&cfg.SDLC)
 	v.validateTrust(cfg.Trust)
+	v.validateBootstrap(cfg.Bootstrap)
 	v.validateIAM(&cfg.IAM)
 	v.validateAddressBindings(cfg)
 
@@ -606,6 +607,19 @@ func (v *Validator) validateTrust(cfg *xkmsresolver.Config) {
 	}
 	if err := cfg.Validate(); err != nil {
 		v.addError("trust", err.Error())
+	}
+}
+
+// validateBootstrap checks the bootstrap block, so a node refuses to start
+// with a seed that has no pinned public key or with a seed_trust that is
+// not one. The typed error stays reachable through errors.Is.
+func (v *Validator) validateBootstrap(cfg BootstrapConfig) {
+	if err := cfg.validate(); err != nil {
+		v.errors = append(v.errors, ValidationError{
+			Field:   "bootstrap",
+			Message: err.Error(),
+			Cause:   err,
+		})
 	}
 }
 
