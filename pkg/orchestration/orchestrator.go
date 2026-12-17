@@ -5262,6 +5262,12 @@ func (s *agentServiceImpl) resolveBackendForSpawn(ctx context.Context, name, pro
 		if errors.As(ResolveErrorHolderFromContext(ctx).Err(), &refused) {
 			return nil, false, refused
 		}
+		// The node the spawn was placed on could not be used: the spawn
+		// fails rather than run somewhere it was not placed.
+		var unusable *RemoteNodeUnusableError
+		if errors.As(ResolveErrorHolderFromContext(ctx).Err(), &unusable) {
+			return nil, false, unusable
+		}
 		if err := strictAffinityRefusal(ctx, name); err != nil {
 			return nil, false, err
 		}

@@ -1039,10 +1039,63 @@ func (p *remoteBackendPool) backendFor(
 	reg *orchestration.FleetNode,
 	backend string,
 ) (orchestration.AgentBackend, bool) {
-	if cached, ok := p.cachedBackend(reg, backend); ok {
-		return cached, true
+	// The binding a backend is built for and the pool entry it is filed
+	// under are read together (cachedBackend) and checked together
+	// (storeBackend): a re-binding in between, such as a change of trust,
+	// discards the instance built for the old binding and builds again.
+	for attempt := 0; attempt < remoteBackendBindAttempts; attempt++ {
+		cached, binding, ok := p.cachedBackend(reg, backend)
+		if ok {
+			return cached, true
+		}
+		built, err := p.buildBackend(reg, backend)
+		if err != nil {
+			p.logger.Warnf("remote resolver: build RemoteACPBackend failed: host=%s backend=%s err=%v",
+				reg.Host, backend, err)
+			// A refusal the caller can act on travels as it is. Any other
+			// failure towards the node the spawn was placed on (its link
+			// TLS, its credential, the construction) ends the spawn: it
+			// never falls through to a local backend.
+			var noMatch *orchestration.NoMatchingFleetNodeError
+			if errors.As(err, &noMatch) {
+				orchestration.StashResolveError(ctx, noMatch)
+			} else {
+				orchestration.StashResolveError(ctx, &orchestration.RemoteNodeUnusableError{
+					NodeID: reg.ID, Host: reg.Host, Backend: backend, Cause: err,
+				})
+			}
+			return nil, false
+		}
+		stored, ok := p.storeBackend(reg, backend, binding, built)
+		if !ok {
+			_ = built.CloseAll()
+			continue
+		}
+		p.logger.Infof("remote resolver: routed backend=%q tenant=%s → daemon=%s host=%s primary=%q",
+			backend, reg.TenantID, reg.Name, reg.Host, reg.Backend)
+		return stored, true
 	}
+	p.logger.Warnf("remote resolver: binding kept changing: host=%s backend=%s", reg.Host, backend)
+	orchestration.StashResolveError(ctx, &orchestration.RemoteNodeUnusableError{
+		NodeID: reg.ID, Host: reg.Host, Backend: backend, Cause: errRemoteBindingChanged,
+	})
+	return nil, false
+}
 
+// remoteBackendBindAttempts bounds how often backendFor rebuilds a backend
+// because the node's binding changed while it was being built.
+const remoteBackendBindAttempts = 3
+
+// errRemoteBindingChanged is the cause recorded when a node's binding kept
+// changing while its backend was being built.
+var errRemoteBindingChanged = errors.New("the node's binding changed while its backend was being built")
+
+// buildBackend constructs the *RemoteACPBackend for the (daemon, backend)
+// pair.
+func (p *remoteBackendPool) buildBackend(
+	reg *orchestration.FleetNode,
+	backend string,
+) (*orchestration.RemoteACPBackend, error) {
 	// For embedded agents, use the bufconn dialer so RPCs stay in-process.
 	// The dialer is keyed by Host, which is the logical agent name set at
 	// registration time (e.g. the hostname or host-affinity tag) — the backend
@@ -1072,7 +1125,7 @@ func (p *remoteBackendPool) backendFor(
 		}
 	}
 
-	built, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
+	return orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
 		Registration:    reg,
 		Backend:         backend,
 		TokenSource:     tokenSource,
@@ -1083,22 +1136,6 @@ func (p *remoteBackendPool) backendFor(
 		SigningTrait:    p.localSigningTrait,
 		SigningAudit:    p.signingAudit,
 	})
-	if err != nil {
-		p.logger.Warnf("remote resolver: build RemoteACPBackend failed: host=%s backend=%s err=%v",
-			reg.Host, backend, err)
-		// A refusal the caller can act on travels; a construction fault does
-		// not become a silent fall-through to some other backend.
-		var noMatch *orchestration.NoMatchingFleetNodeError
-		if errors.As(err, &noMatch) {
-			orchestration.StashResolveError(ctx, noMatch)
-		}
-		return nil, false
-	}
-
-	stored := p.storeBackend(reg, backend, built)
-	p.logger.Infof("remote resolver: routed backend=%q tenant=%s → daemon=%s host=%s primary=%q",
-		backend, reg.TenantID, reg.Name, reg.Host, reg.Backend)
-	return stored, true
 }
 
 // backendBinding names what a backend for reg is dialed against: the
@@ -1132,33 +1169,42 @@ func (p *remoteBackendPool) backendBinding(reg *orchestration.FleetNode) string 
 func (p *remoteBackendPool) cachedBackend(
 	reg *orchestration.FleetNode,
 	backend string,
-) (*orchestration.RemoteACPBackend, bool) {
+) (*orchestration.RemoteACPBackend, string, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	binding := p.backendBinding(reg)
 	entry, ok := p.entries[reg.Host]
 	if !ok {
-		return nil, false
+		return nil, binding, false
 	}
-	if entry.binding != p.backendBinding(reg) {
+	if entry.binding != binding {
 		delete(p.entries, reg.Host)
-		return nil, false
+		return nil, binding, false
 	}
 	cached, ok := entry.backends[backend]
-	return cached, ok
+	return cached, binding, ok
 }
 
-// storeBackend records a freshly constructed instance and returns the one the
-// pool now holds. A concurrent caller that constructed the same pair first
-// wins, so every caller for one (daemon, backend) shares a single conn pool.
+// storeBackend records a freshly constructed instance, built for binding
+// (the binding cachedBackend read), and returns the one the pool now holds. A
+// concurrent caller that constructed the same pair first wins, so every
+// caller for one (daemon, backend) shares a single conn pool.
+//
+// The binding is read again under the same lock as the pool entry: when it
+// is no longer the node's binding, built was made for the old one and is
+// neither stored nor returned (false), and the caller builds again.
 func (p *remoteBackendPool) storeBackend(
 	reg *orchestration.FleetNode,
 	backend string,
+	binding string,
 	built *orchestration.RemoteACPBackend,
-) *orchestration.RemoteACPBackend {
+) (*orchestration.RemoteACPBackend, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.backendBinding(reg) != binding {
+		return nil, false
+	}
 	entry, ok := p.entries[reg.Host]
-	binding := p.backendBinding(reg)
 	if !ok || entry.binding != binding {
 		entry = &pooledDaemon{
 			binding:  binding,
@@ -1167,10 +1213,10 @@ func (p *remoteBackendPool) storeBackend(
 		p.entries[reg.Host] = entry
 	}
 	if existing, ok := entry.backends[backend]; ok {
-		return existing
+		return existing, true
 	}
 	entry.backends[backend] = built
-	return built
+	return built, true
 }
 
 // =============================================================================

@@ -373,13 +373,13 @@ func TestStoreBackend_FirstWriterWinsForOnePair(t *testing.T) {
 	first := remoteBackendOrFail(t, pool, reg, "claude")
 	loser := newPooledRemoteBackend(t, reg, "claude")
 
-	if got := pool.storeBackend(reg, "claude", loser); got != first {
+	if got, ok := pool.storeBackend(reg, "claude", pool.backendBinding(reg), loser); !ok || got != first {
 		t.Fatal("storeBackend must return the instance already cached for the pair")
 	}
 
 	// A different backend on the same host is stored BESIDE it, not over it.
 	codex := newPooledRemoteBackend(t, reg, "codex")
-	if got := pool.storeBackend(reg, "codex", codex); got != codex {
+	if got, ok := pool.storeBackend(reg, "codex", pool.backendBinding(reg), codex); !ok || got != codex {
 		t.Fatal("a second backend on one host must be stored, not collapsed onto the first")
 	}
 	if cached := remoteBackendOrFail(t, pool, reg, "claude"); cached != first {
@@ -402,7 +402,7 @@ func TestStoreBackend_StaleEntryIsReplaced(t *testing.T) {
 	stale := remoteBackendOrFail(t, pool, old, "claude")
 
 	fresh := newPooledRemoteBackend(t, replacement, "claude")
-	if got := pool.storeBackend(replacement, "claude", fresh); got != fresh {
+	if got, ok := pool.storeBackend(replacement, "claude", pool.backendBinding(replacement), fresh); !ok || got != fresh {
 		t.Fatal("a store under a new registration id must not return the stale instance")
 	}
 
