@@ -413,3 +413,71 @@ func TestAssignmentForCaller_UserOfCallerTenantOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, stored, "a grant with no resolver must store nothing")
 }
+
+func TestUpdateAssignmentForCaller_PartialUpdateKeepsReservedGrantRefused(t *testing.T) {
+	m := newTenantScopeTestManager(t)
+	ctx := tenantCtx("tenant-1")
+	sys := tenantctx.WithSystem(context.Background())
+	inactive := false
+	active := true
+
+	// The system grants a permission only super_admin may grant, then
+	// deactivates the assignment. A tenant caller's update that names no
+	// permission must not bring it back into force.
+	reserved, err := m.CreateAssignmentForCaller(sys, CreateAdminAssignmentOptions{
+		UserID: 50001, AdminRole: AdminRoleUserAdmin, TenantIDs: []string{"tenant-1"},
+		Permissions: []AdminPermission{PermTenantCreate}, GrantedBy: "sys",
+	})
+	require.NoError(t, err)
+	_, err = m.UpdateAssignmentForCaller(sys, reserved.ID, UpdateAdminAssignmentOptions{Active: &inactive})
+	require.NoError(t, err)
+	_, err = m.UpdateAssignmentForCaller(ctx, reserved.ID, UpdateAdminAssignmentOptions{Active: &active})
+	requireForbidden(t, err)
+	after, err := m.GetAssignment(sys, reserved.ID)
+	require.NoError(t, err)
+	assert.False(t, after.Active, "a refused update must change nothing")
+
+	// The same holds for a stored super_admin role.
+	super, err := m.CreateAssignmentForCaller(sys, CreateAdminAssignmentOptions{
+		UserID: 50001, AdminRole: AdminRoleSuperAdmin, TenantIDs: []string{"tenant-1"}, GrantedBy: "sys",
+	})
+	require.NoError(t, err)
+	_, err = m.UpdateAssignmentForCaller(ctx, super.ID, UpdateAdminAssignmentOptions{Metadata: map[string]string{"k": "v"}})
+	requireForbidden(t, err)
+	after, err = m.GetAssignment(sys, super.ID)
+	require.NoError(t, err)
+	assert.Empty(t, after.Metadata, "a refused update must change nothing")
+
+	// Replacing the reserved grants with grantable ones is allowed.
+	userAdmin := AdminRoleUserAdmin
+	_, err = m.UpdateAssignmentForCaller(ctx, super.ID, UpdateAdminAssignmentOptions{AdminRole: &userAdmin})
+	require.NoError(t, err)
+	_, err = m.UpdateAssignmentForCaller(ctx, reserved.ID, UpdateAdminAssignmentOptions{
+		Permissions: []AdminPermission{}, Active: &active,
+	})
+	require.NoError(t, err)
+}
+
+func TestUpdateAssignmentForCaller_RefusesForeignUser(t *testing.T) {
+	m := newTenantScopeTestManager(t)
+	ctx := tenantCtx("tenant-1")
+	sys := tenantctx.WithSystem(context.Background())
+
+	// 50002 is a user of the system tenant, not of tenant-1, though the
+	// system placed an assignment for it in tenant-1.
+	a := seedAssignment(t, m, 50002, []string{"tenant-1"})
+	_, err := m.UpdateAssignmentForCaller(ctx, a.ID, UpdateAdminAssignmentOptions{
+		Permissions: []AdminPermission{PermUserRead},
+	})
+	require.Error(t, err)
+	assert.Equal(t, dberrors.ErrNotFound, dberrors.Code(err), "want ErrNotFound, got %v", err)
+	after, err := m.GetAssignment(sys, a.ID)
+	require.NoError(t, err)
+	assert.Empty(t, after.Permissions, "a refused update must change nothing")
+
+	own := seedAssignment(t, m, 50001, []string{"tenant-1"})
+	_, err = m.UpdateAssignmentForCaller(ctx, own.ID, UpdateAdminAssignmentOptions{
+		Permissions: []AdminPermission{PermUserRead},
+	})
+	require.NoError(t, err)
+}
