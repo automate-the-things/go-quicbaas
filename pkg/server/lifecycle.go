@@ -657,6 +657,7 @@ func (s *Server) initializeCA() error {
 			certs:      cs,
 			keys:       params.BackendForStore,
 			certIDs:    certAdapter.ListCerts,
+			localKeys:  xkmsBackend,
 		}
 	}
 	if err != nil {

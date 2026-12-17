@@ -538,6 +538,46 @@ func TestInitializeCA_ClusterIntermediateKeyMissingRefused(t *testing.T) {
 	assert.Equal(t, int32(0), ca.initCalls.Load())
 }
 
+
+// TestInitializeCA_BackendChangeStillSeesLocalCAKey: the CA certificates are
+// lost and the configured signing backend changes (software to hardware), so
+// the configured identities name a backend that holds nothing. The old root
+// key is still in the node-local CA keystore start-up opened: the store is
+// occupied, start-up refuses, and no new trust anchor is created (#3737).
+func TestInitializeCA_BackendChangeStillSeesLocalCAKey(t *testing.T) {
+	ctx := context.Background()
+	h := newCAStartHierarchy(t)
+	h.stage(t)
+	require.NoError(t, h.stores.certs.DeleteCertificate(h.interCN))
+	require.NoError(t, h.stores.certs.DeleteCertificate(h.rootCN))
+
+	dir := t.TempDir()
+	keyStorage, err := xkmssdk.NewFileStorageBackend(filepath.Join(dir, "keys"))
+	require.NoError(t, err)
+	certStorage, err := xkmssdk.NewFileStorageBackend(filepath.Join(dir, "certs"))
+	require.NoError(t, err)
+	pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{KeyStorage: keyStorage, AllowPlaintextKeys: true})
+	require.NoError(t, err)
+	hardware, err := xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{Backend: pkcs8, CertStorage: certStorage})
+	require.NoError(t, err)
+
+	ca := h.newCA(t)
+	store := h.store
+	store.staged = false
+	store.keys = func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) { return hardware, nil }
+	store.localKeys = h.stores.keys
+
+	created, err := loadOrCreateCA(ctx, ca, store)
+	require.Error(t, err, "the old root key in the node-local keystore occupies the store")
+	assert.False(t, created)
+	assert.ErrorIs(t, err, ErrCAStoreUnloadable)
+	assert.ErrorContains(t, err, fmt.Sprintf("CA key of %q", h.rootCN))
+	assert.Equal(t, int32(0), ca.initCalls.Load(), "no replacement trust anchor may be created")
+	listed, err := hardware.ListKeys(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, listed, "nothing is created in the new backend")
+}
+
 // TestInitializeCA_ClusterIntermediateKeyReplacedRefused: the intermediate
 // signing key is replaced, under the same key id, by another key (a restore
 // from a different backup). Every certificate and key is found and the
