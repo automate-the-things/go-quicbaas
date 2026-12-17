@@ -251,7 +251,7 @@ func TestSupervisor_ReadyNotifyIsRecorded(t *testing.T) {
 
 func TestSupervisor_UnknownUnitIsRefused(t *testing.T) {
 	s := newSupervisor(t, Config{})
-	var unknown *ErrUnknownUnit
+	var unknown *UnknownUnitError
 	require.ErrorAs(t, s.Start(testCtx(t), "x"), &unknown)
 	_, err := s.Status("x")
 	require.ErrorAs(t, err, &unknown)
@@ -262,7 +262,7 @@ func TestSupervisor_ADependencyCycleRefusesEveryStart(t *testing.T) {
 	a, b := helperUnit("a", "ready"), helperUnit("b", "ready")
 	a.After, b.After = []string{"b"}, []string{"a"}
 	s := newSupervisor(t, Config{Units: []Definition{a, b}})
-	var cycle *ErrDependencyCycle
+	var cycle *DependencyCycleError
 	require.ErrorAs(t, s.Start(testCtx(t), "a"), &cycle)
 }
 
@@ -387,12 +387,12 @@ func TestCrashLoop_StopsAtTheRestartBudget(t *testing.T) {
 		RestartBudget: 2,
 	})
 	err := s.Start(testCtx(t), "a")
-	var exhausted *ErrRestartBudgetExhausted
+	var exhausted *RestartBudgetExhaustedError
 	require.ErrorAs(t, err, &exhausted)
 	assert.Equal(t, "a", exhausted.Unit)
 	assert.Equal(t, 3, exhausted.Restarts)
 	assert.Equal(t, DefaultRestartWindow, exhausted.Window)
-	var exited *ErrUnitExited
+	var exited *UnitExitedError
 	assert.ErrorAs(t, err, &exited, "the budget error unwraps to the last crash")
 	state, err := s.Status("a")
 	assert.Equal(t, Exhausted, state)
@@ -458,7 +458,7 @@ func TestLongUptime_ClearsTheCrashHistory(t *testing.T) {
 	require.True(t, exhausted)
 	state, err := s.Status("a")
 	assert.Equal(t, Exhausted, state)
-	var spent *ErrRestartBudgetExhausted
+	var spent *RestartBudgetExhaustedError
 	require.ErrorAs(t, err, &spent)
 	assert.Equal(t, 2, spent.Restarts)
 	assert.ErrorIs(t, err, crash)
@@ -585,6 +585,6 @@ func TestShutdown_StopsEveryUnitAndRefusesLaterStarts(t *testing.T) {
 	require.NoError(t, s.Shutdown(testCtx(t)))
 	assert.True(t, processGone(pa))
 	assert.True(t, processGone(pb))
-	var stopped *ErrSupervisorStopped
+	var stopped *SupervisorStoppedError
 	require.ErrorAs(t, s.Start(testCtx(t), "a"), &stopped)
 }

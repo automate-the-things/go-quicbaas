@@ -49,8 +49,8 @@ type NotifyMessage struct {
 
 // ParseNotify parses one sd_notify(3) datagram: newline-separated KEY=value
 // assignments. Blank lines are skipped; a datagram with no assignment is
-// ErrNotifyEmpty, and a line that is not a valid assignment, or a known key
-// with a value the wire format does not allow, is ErrNotifyMalformed.
+// NotifyEmptyError, and a line that is not a valid assignment, or a known key
+// with a value the wire format does not allow, is NotifyMalformedError.
 func ParseNotify(datagram []byte) (NotifyMessage, error) {
 	var m NotifyMessage
 	assignments := 0
@@ -60,30 +60,30 @@ func ParseNotify(datagram []byte) (NotifyMessage, error) {
 		}
 		line := string(raw)
 		if bytes.IndexByte(raw, 0) >= 0 {
-			return NotifyMessage{}, &ErrNotifyMalformed{Line: line, Reason: "contains a NUL byte"}
+			return NotifyMessage{}, &NotifyMalformedError{Line: line, Reason: "contains a NUL byte"}
 		}
 		eq := bytes.IndexByte(raw, '=')
 		if eq < 0 {
-			return NotifyMessage{}, &ErrNotifyMalformed{Line: line, Reason: "no '='"}
+			return NotifyMessage{}, &NotifyMalformedError{Line: line, Reason: "no '='"}
 		}
 		key, value := line[:eq], line[eq+1:]
 		if !validNotifyKey(key) {
-			return NotifyMessage{}, &ErrNotifyMalformed{Line: line, Reason: "key is not [A-Z0-9_]+"}
+			return NotifyMessage{}, &NotifyMalformedError{Line: line, Reason: "key is not [A-Z0-9_]+"}
 		}
 		switch key {
 		case "READY":
 			if value != "1" {
-				return NotifyMessage{}, &ErrNotifyMalformed{Line: line, Reason: "READY must be 1"}
+				return NotifyMessage{}, &NotifyMalformedError{Line: line, Reason: "READY must be 1"}
 			}
 			m.Ready = true
 		case "WATCHDOG":
 			if value != "1" {
-				return NotifyMessage{}, &ErrNotifyMalformed{Line: line, Reason: "WATCHDOG must be 1"}
+				return NotifyMessage{}, &NotifyMalformedError{Line: line, Reason: "WATCHDOG must be 1"}
 			}
 			m.Watchdog = true
 		case "STOPPING":
 			if value != "1" {
-				return NotifyMessage{}, &ErrNotifyMalformed{Line: line, Reason: "STOPPING must be 1"}
+				return NotifyMessage{}, &NotifyMalformedError{Line: line, Reason: "STOPPING must be 1"}
 			}
 			m.Stopping = true
 		case "STATUS":
@@ -91,7 +91,7 @@ func ParseNotify(datagram []byte) (NotifyMessage, error) {
 		case "ERRNO":
 			n, err := strconv.Atoi(value)
 			if err != nil || n < 0 || value[0] == '+' {
-				return NotifyMessage{}, &ErrNotifyMalformed{Line: line, Reason: "ERRNO must be a non-negative decimal"}
+				return NotifyMessage{}, &NotifyMalformedError{Line: line, Reason: "ERRNO must be a non-negative decimal"}
 			}
 			m.Errno, m.HasErrno = n, true
 		default:
@@ -100,7 +100,7 @@ func ParseNotify(datagram []byte) (NotifyMessage, error) {
 		assignments++
 	}
 	if assignments == 0 {
-		return NotifyMessage{}, &ErrNotifyEmpty{}
+		return NotifyMessage{}, &NotifyEmptyError{}
 	}
 	return m, nil
 }
@@ -144,12 +144,12 @@ type NotifySocket struct {
 func ListenNotify(path string, pid, gid int) (*NotifySocket, error) {
 	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
 	if err != nil {
-		return nil, &ErrNotifySocket{Path: path, Op: "bind", Cause: err}
+		return nil, &NotifySocketError{Path: path, Op: "bind", Cause: err}
 	}
 	fail := func(op string, err error) (*NotifySocket, error) {
 		_ = conn.Close()
 		_ = os.Remove(path)
-		return nil, &ErrNotifySocket{Path: path, Op: op, Cause: err}
+		return nil, &NotifySocketError{Path: path, Op: op, Cause: err}
 	}
 	if gid >= 0 {
 		if err := os.Lchown(path, -1, gid); err != nil {
@@ -196,19 +196,19 @@ func (s *NotifySocket) Dropped() uint64 { return s.dropped.Load() }
 
 // Receive returns the next datagram from the expected process, parsed, with
 // its Pid set. Datagrams from any other sender are dropped. A deadline that
-// passes first is an ErrNotifySocket wrapping os.ErrDeadlineExceeded; a zero
+// passes first is an NotifySocketError wrapping os.ErrDeadlineExceeded; a zero
 // deadline waits without limit. A datagram from the process that does not
 // parse is returned as the parser's error.
 func (s *NotifySocket) Receive(deadline time.Time) (NotifyMessage, error) {
 	if err := s.conn.SetReadDeadline(deadline); err != nil {
-		return NotifyMessage{}, &ErrNotifySocket{Path: s.path, Op: "set deadline", Cause: err}
+		return NotifyMessage{}, &NotifySocketError{Path: s.path, Op: "set deadline", Cause: err}
 	}
 	buf := make([]byte, notifyMaxDatagram)
 	oob := make([]byte, unix.CmsgSpace(unix.SizeofUcred))
 	for {
 		n, oobn, flags, _, err := s.conn.ReadMsgUnix(buf, oob)
 		if err != nil {
-			return NotifyMessage{}, &ErrNotifySocket{Path: s.path, Op: "receive", Cause: err}
+			return NotifyMessage{}, &NotifySocketError{Path: s.path, Op: "receive", Cause: err}
 		}
 		if flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
 			s.dropped.Add(1)
@@ -255,7 +255,7 @@ func (s *NotifySocket) Close() error {
 		err = rmErr
 	}
 	if err != nil {
-		return &ErrNotifySocket{Path: s.path, Op: "close", Cause: err}
+		return &NotifySocketError{Path: s.path, Op: "close", Cause: err}
 	}
 	return nil
 }
@@ -278,18 +278,18 @@ func Notify(state string) error {
 		return nil
 	}
 	if state == "" {
-		return &ErrNotifySend{Socket: path, Cause: &ErrNotifyEmpty{}}
+		return &NotifySendError{Socket: path, Cause: &NotifyEmptyError{}}
 	}
 	conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: path, Net: "unixgram"})
 	if err != nil {
-		return &ErrNotifySend{Socket: path, Cause: err}
+		return &NotifySendError{Socket: path, Cause: err}
 	}
 	defer func() { _ = conn.Close() }()
 	if err := conn.SetWriteDeadline(time.Now().Add(notifySendTimeout)); err != nil {
-		return &ErrNotifySend{Socket: path, Cause: err}
+		return &NotifySendError{Socket: path, Cause: err}
 	}
 	if _, err := conn.Write([]byte(state)); err != nil {
-		return &ErrNotifySend{Socket: path, Cause: err}
+		return &NotifySendError{Socket: path, Cause: err}
 	}
 	return nil
 }

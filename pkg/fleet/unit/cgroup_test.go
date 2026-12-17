@@ -93,7 +93,7 @@ func TestCgroupManager_ReportsAnUnwritableTree(t *testing.T) {
 
 	manager := &CgroupManager{Root: root, Parent: "blocked"}
 	_, err := manager.Prepare("datapath", Limits{MemoryMax: 1})
-	var cgroupErr *ErrCgroup
+	var cgroupErr *CgroupError
 	require.ErrorAs(t, err, &cgroupErr)
 	assert.Equal(t, "create", cgroupErr.Op)
 }
@@ -133,7 +133,7 @@ func TestCgroupManager_ReportsAControllerItCannotDelegate(t *testing.T) {
 
 	manager := &CgroupManager{Root: root, Parent: "units"}
 	_, err := manager.Prepare("routing", Limits{MemoryMax: 1 << 20})
-	var cgroupErr *ErrCgroup
+	var cgroupErr *CgroupError
 	require.ErrorAs(t, err, &cgroupErr)
 	assert.Equal(t, "write", cgroupErr.Op)
 	assert.Equal(t, control, cgroupErr.Path)
@@ -186,7 +186,7 @@ func TestCgroupManager_RemoveRefusesALeafThatStaysPopulated(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	err := manager.Remove(ctx, "routing")
-	var cgroupErr *ErrCgroup
+	var cgroupErr *CgroupError
 	require.ErrorAs(t, err, &cgroupErr)
 	assert.Equal(t, "await empty", cgroupErr.Op)
 	assert.ErrorIs(t, err, context.Canceled)
@@ -201,7 +201,7 @@ func TestCgroupManager_RemoveReportsAnUnreadableEventsFile(t *testing.T) {
 	require.NoError(t, os.MkdirAll(leaf, 0o750))
 
 	writeLeafFile(t, leaf, "cgroup.events", "populated yes\n")
-	var format *ErrCgroupFormat
+	var format *CgroupFormatError
 	require.ErrorAs(t, manager.Remove(context.Background(), "routing"), &format)
 	assert.Equal(t, "populated yes", format.Line)
 
@@ -241,14 +241,14 @@ func TestCgroupManager_MemoryReportsMissingAndMalformedFiles(t *testing.T) {
 	leaf := filepath.Join(root, "units", "routing")
 	require.NoError(t, os.MkdirAll(leaf, 0o750))
 
-	var cgroupErr *ErrCgroup
+	var cgroupErr *CgroupError
 	_, err := manager.Memory("routing")
 	require.ErrorAs(t, err, &cgroupErr)
 	assert.Equal(t, "read", cgroupErr.Op)
 	assert.Equal(t, filepath.Join(leaf, "memory.current"), cgroupErr.Path)
 
 	writeLeafFile(t, leaf, "memory.current", "lots\n")
-	var format *ErrCgroupFormat
+	var format *CgroupFormatError
 	_, err = manager.Memory("routing")
 	require.ErrorAs(t, err, &format)
 	assert.Equal(t, "lots", format.Line)

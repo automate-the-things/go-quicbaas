@@ -72,9 +72,9 @@ func TestExecLauncher_StartsTheUnitWithItsNotifySocket(t *testing.T) {
 
 func TestExecLauncher_RefusesAUnitWithoutACommand(t *testing.T) {
 	_, err := (&ExecLauncher{}).Launch(context.Background(), Spec{Definition: Definition{Name: "a"}, CgroupFD: -1})
-	var want *ErrUnitLaunch
+	var want *UnitLaunchError
 	if !errors.As(err, &want) || want.Unit != "a" {
-		t.Fatalf("Launch error = %v, want *ErrUnitLaunch for a", err)
+		t.Fatalf("Launch error = %v, want *UnitLaunchError for a", err)
 	}
 }
 
@@ -88,8 +88,8 @@ func TestExecLauncher_ACgroupFDThatIsNotACgroupFailsTheLaunch(t *testing.T) {
 		Definition: Definition{Name: "a", Command: os.Args[0], Args: []string{"-test.run=^$"}},
 		CgroupFD:   int(dir.Fd()),
 	})
-	var want *ErrUnitLaunch
+	var want *UnitLaunchError
 	if !errors.As(err, &want) {
-		t.Fatalf("Launch error = %v, want *ErrUnitLaunch: the unit must not run outside its leaf", err)
+		t.Fatalf("Launch error = %v, want *UnitLaunchError: the unit must not run outside its leaf", err)
 	}
 }

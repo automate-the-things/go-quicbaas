@@ -43,9 +43,9 @@ func TestOrder_ACycleIsRefusedAndNamed(t *testing.T) {
 		"b": {"c"},
 		"c": {"a"},
 	}, "x", "a", "b", "c"))
-	var cycle *ErrDependencyCycle
+	var cycle *DependencyCycleError
 	if !errors.As(err, &cycle) {
-		t.Fatalf("Order error = %v, want *ErrDependencyCycle", err)
+		t.Fatalf("Order error = %v, want *DependencyCycleError", err)
 	}
 	if want := []string{"a", "b", "c", "a"}; !slices.Equal(cycle.Units, want) {
 		t.Fatalf("cycle = %q, want %q", cycle.Units, want)
@@ -54,7 +54,7 @@ func TestOrder_ACycleIsRefusedAndNamed(t *testing.T) {
 
 func TestOrder_ASelfDependencyIsACycle(t *testing.T) {
 	_, err := Order(defs(map[string][]string{"a": {"a"}}, "a"))
-	var cycle *ErrDependencyCycle
+	var cycle *DependencyCycleError
 	if !errors.As(err, &cycle) || !slices.Equal(cycle.Units, []string{"a", "a"}) {
 		t.Fatalf("Order error = %v, want a cycle a -> a", err)
 	}
@@ -62,8 +62,8 @@ func TestOrder_ASelfDependencyIsACycle(t *testing.T) {
 
 func TestOrder_AnUnknownDependencyIsRefused(t *testing.T) {
 	_, err := Order(defs(map[string][]string{"a": {"missing"}}, "a"))
-	var unknown *ErrUnknownUnit
+	var unknown *UnknownUnitError
 	if !errors.As(err, &unknown) || unknown.Unit != "missing" {
-		t.Fatalf("Order error = %v, want *ErrUnknownUnit for missing", err)
+		t.Fatalf("Order error = %v, want *UnknownUnitError for missing", err)
 	}
 }
