@@ -35,7 +35,7 @@ type Plan struct {
 	Changes []Change `json:"changes"`
 
 	puts    []*Object
-	deletes []Ref
+	deletes []*Object
 }
 
 // Applier stores signed descriptor sets as tenants' desired state. Parse,
@@ -106,9 +106,9 @@ func (a *Applier) Apply(ctx context.Context, tenant string, set []*provenance.En
 			return nil, fmt.Errorf("%w: store %s of tenant %q: %w", ErrStore, o.Ref, tenant, err)
 		}
 	}
-	for _, ref := range p.deletes {
-		if err := a.Store.Delete(ctx, tenant, ref); err != nil && !errors.Is(err, ErrNotFound) {
-			return nil, fmt.Errorf("%w: prune %s of tenant %q: %w", ErrStore, ref, tenant, err)
+	for _, o := range p.deletes {
+		if err := a.Store.Delete(ctx, tenant, o); err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, fmt.Errorf("%w: prune %s of tenant %q: %w", ErrStore, o.Ref, tenant, err)
 		}
 	}
 	return p, nil
@@ -156,7 +156,11 @@ func (a *Applier) plan(ctx context.Context, tenant string, set []*provenance.Env
 		}
 		p.Changes = append(p.Changes, Change{Op: op, Ref: ref})
 		if op != OpUnchanged {
-			p.puts = append(p.puts, &Object{Ref: ref, Writer: Writer{Class: ClassDescriptor}, Document: body, Envelope: env})
+			next := &Object{Ref: ref, Writer: Writer{Class: ClassDescriptor}, Document: body, Envelope: env}
+			if cur != nil {
+				next.revision = cur.revision
+			}
+			p.puts = append(p.puts, next)
 		}
 	}
 	if !prune {
@@ -174,7 +178,7 @@ func (a *Applier) plan(ctx context.Context, tenant string, set []*provenance.Env
 			continue // a kind not registered now is not dispatched, so not pruned
 		}
 		p.Changes = append(p.Changes, Change{Op: OpPrune, Ref: o.Ref})
-		p.deletes = append(p.deletes, o.Ref)
+		p.deletes = append(p.deletes, o)
 	}
 	return p, nil
 }
