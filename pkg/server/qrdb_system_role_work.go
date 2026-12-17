@@ -45,9 +45,14 @@ import (
 // systemRoleWorkKey marks a context as system role work.
 type systemRoleWorkKey struct{}
 
-// withSystemRoleWork marks ctx as system role work.
+// withSystemRoleWork marks ctx as system role work and drops the caller's
+// principal from it. System role work runs with no principal (see above): a
+// tenant provisioned through the API carries its administrator's identity,
+// and left in place that identity would send the seeding to the service
+// principal, which go-qrdb refuses any role outside the system tenant. The
+// API has already authorized the caller for the work that seeds the roles.
 func withSystemRoleWork(ctx context.Context) context.Context {
-	return context.WithValue(ctx, systemRoleWorkKey{}, true)
+	return auth.WithIdentity(context.WithValue(ctx, systemRoleWorkKey{}, true), nil)
 }
 
 // systemRoleWorkIn marks ctx as system role work in tenantID: go-qrdb acts
