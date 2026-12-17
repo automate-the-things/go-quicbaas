@@ -286,7 +286,7 @@ func handleIAMAdminCreateAssignment(ctx context.Context, svc service.QuicBaaS, r
 	if err != nil {
 		return nil, err
 	}
-	assignment, err := mgr.CreateAssignment(mctx, opts)
+	assignment, err := mgr.CreateAssignmentForCaller(mctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +310,7 @@ func handleIAMAdminGetAssignment(ctx context.Context, svc service.QuicBaaS, req 
 	if err != nil {
 		return nil, err
 	}
-	assignment, err := mgr.GetAssignment(mctx, id)
+	assignment, err := mgr.GetAssignmentForCaller(mctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +361,7 @@ func handleIAMAdminUpdateAssignment(ctx context.Context, svc service.QuicBaaS, r
 	if err != nil {
 		return nil, err
 	}
-	assignment, err := mgr.UpdateAssignment(mctx, id, opts)
+	assignment, err := mgr.UpdateAssignmentForCaller(mctx, id, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -385,7 +385,7 @@ func handleIAMAdminDeleteAssignment(ctx context.Context, svc service.QuicBaaS, r
 	if err != nil {
 		return nil, err
 	}
-	if err := mgr.DeleteAssignment(mctx, id); err != nil {
+	if err := mgr.DeleteAssignmentForCaller(mctx, id); err != nil {
 		return nil, err
 	}
 	return nil, nil

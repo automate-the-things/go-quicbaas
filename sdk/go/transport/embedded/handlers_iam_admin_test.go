@@ -1093,7 +1093,7 @@ func TestHandleIAMAdminCreateAssignment_GrantedByBoundToSubject(t *testing.T) {
 	_, err := handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{
 		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
 			AdminID: "30021", TenantID: "t-1",
-			RoleID: string(iam.AdminRoleSuperAdmin), GrantedBy: "someone-else",
+			RoleID: string(iam.AdminRoleUserAdmin), GrantedBy: "someone-else",
 		},
 	})
 	if err == nil {
@@ -1106,7 +1106,7 @@ func TestHandleIAMAdminCreateAssignment_GrantedByBoundToSubject(t *testing.T) {
 	// Omitted, it is filled from the subject rather than left blank.
 	out, err := handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{
 		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
-			AdminID: "30021", TenantID: "t-1", RoleID: string(iam.AdminRoleSuperAdmin),
+			AdminID: "30021", TenantID: "t-1", RoleID: string(iam.AdminRoleUserAdmin),
 		},
 	})
 	if err != nil {
@@ -1215,6 +1215,56 @@ func seedAssignmentIn(t *testing.T, svc service.QuicBaaS, adminID, tenantID stri
 		},
 	}); err != nil {
 		t.Fatalf("seeding an assignment in %s failed: %v", tenantID, err)
+	}
+}
+
+// A tenant-scoped embedded caller goes through the same delegated-grant
+// checks as REST, gRPC and MCP: it is refused a grant over another tenant,
+// the super_admin role and a permission only super_admin may grant, and a
+// refused call stores nothing.
+func TestHandleIAMAdminAssignments_TenantCallerRefusedReservedGrants(t *testing.T) {
+	svc := newAuthorizedAdminTestService(t)
+	sys := tenantctx.WithSystem(context.Background())
+	ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "t-1"), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"})
+
+	for name, req := range map[string]*iamsdk.CreateAdminAssignmentRequest{
+		"cross-tenant":        {AdminID: "30071", TenantID: "t-2", RoleID: string(iam.AdminRoleUserAdmin)},
+		"super_admin":         {AdminID: "30072", TenantID: "t-1", RoleID: string(iam.AdminRoleSuperAdmin)},
+		"reserved permission": {AdminID: "30073", TenantID: "t-1", RoleID: string(iam.AdminRoleUserAdmin), Permissions: []string{string(iam.PermTenantCreate)}},
+	} {
+		if _, err := handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{CreateAdminAssignmentRequest: req}); err == nil {
+			t.Errorf("%s: a tenant caller's create must be refused", name)
+		}
+	}
+	stored, err := svc.admin.ListAssignments(sys, iam.ListAdminAssignmentsOptions{})
+	if err != nil {
+		t.Fatalf("ListAssignments failed: %v", err)
+	}
+	if len(stored) != 0 {
+		t.Fatalf("a refused create must store nothing, got %d assignments", len(stored))
+	}
+
+	out, err := handleIAMAdminCreateAssignment(ctx, svc, &embeddedCreateAssignmentEnvelope{
+		CreateAdminAssignmentRequest: &iamsdk.CreateAdminAssignmentRequest{
+			AdminID: "30074", TenantID: "t-1", RoleID: string(iam.AdminRoleUserAdmin),
+		},
+	})
+	if err != nil {
+		t.Fatalf("a tenant caller's in-tenant grant must succeed: %v", err)
+	}
+	id := out.(*iamsdk.AdminAssignment).ID
+	if _, err := handleIAMAdminUpdateAssignment(ctx, svc, &embeddedUpdateAssignmentEnvelope{
+		AssignmentID: id,
+		Update:       &iamsdk.UpdateAdminAssignmentRequest{Permissions: []string{string(iam.PermTenantCreate)}},
+	}); err == nil {
+		t.Error("a tenant caller's update granting a super_admin-only permission must be refused")
+	}
+	after, err := svc.admin.GetAssignment(sys, id)
+	if err != nil {
+		t.Fatalf("GetAssignment failed: %v", err)
+	}
+	if len(after.Permissions) != 0 {
+		t.Errorf("a refused update must change nothing, got permissions %v", after.Permissions)
 	}
 }
 
