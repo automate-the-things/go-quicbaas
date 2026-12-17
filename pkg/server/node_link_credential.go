@@ -14,6 +14,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -27,6 +28,8 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -60,6 +63,9 @@ type nodeLinkCredentialCache struct {
 	cert *tls.Certificate
 	// renewAt is when the credential is replaced by a new one.
 	renewAt time.Time
+	// issuer is the DER of the CA certificate that issued cert. A platform
+	// CA with another certificate replaces the credential at once.
+	issuer []byte
 }
 
 // nodeLinkCredentialCommonName names this member's credential. The name is
@@ -73,42 +79,71 @@ func (s *Server) nodeLinkCredentialCommonName() string {
 	return "quicbaas-control-plane-node-link-" + strconv.FormatUint(id, 10)
 }
 
-// NodeLinkClientCredential returns the client certificate this server dials a
-// fleet node's runtime link with (see nodeLinkClientCredential), so a caller
-// that dials a node on the server's behalf presents the same credential.
-func (s *Server) NodeLinkClientCredential(ctx context.Context) (*tls.Certificate, error) {
-	return s.nodeLinkClientCredential(ctx)
-}
-
 // nodeLinkClientCredential returns the client certificate this server dials
 // a fleet node's runtime link with: a certificate the platform CA issues to
 // this server itself, for client authentication only, carrying the
 // control-plane marker (fleet.NodeLinkControlPlaneExtension) no certificate
 // signing request can carry. It is issued on first use and renewed once two
-// thirds of its lifetime has passed.
+// thirds of its lifetime has passed, or at once when the platform CA's
+// certificate is no longer the one that issued it.
 func (s *Server) nodeLinkClientCredential(ctx context.Context) (*tls.Certificate, error) {
 	if s.xkmsCA == nil {
 		return nil, &NodeLinkCredentialError{Op: "issue", Cause: errors.New("the platform CA is not ready")}
+	}
+	issuer, err := s.xkmsCA.CACertificate()
+	if err != nil {
+		return nil, &NodeLinkCredentialError{Op: "read CA certificate", Cause: err}
+	}
+	if issuer == nil {
+		return nil, &NodeLinkCredentialError{Op: "read CA certificate", Cause: errors.New("the platform CA has no certificate")}
 	}
 	c := &s.nodeLinkCredential
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
-	if c.cert != nil && now.Before(c.renewAt) {
+	if c.cert != nil && now.Before(c.renewAt) && bytes.Equal(c.issuer, issuer.Raw) {
 		return c.cert, nil
 	}
 	cert, err := s.issueNodeLinkClientCredential(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if err := cert.Leaf.CheckSignatureFrom(issuer); err != nil {
+		return nil, &NodeLinkCredentialError{Op: "sign", Cause: fmt.Errorf("the issued certificate is not signed by the platform CA: %w", err)}
+	}
 	lifetime := cert.Leaf.NotAfter.Sub(cert.Leaf.NotBefore)
 	c.cert = cert
 	c.renewAt = cert.Leaf.NotBefore.Add(lifetime * 2 / 3)
+	c.issuer = append([]byte(nil), issuer.Raw...)
 	return cert, nil
 }
 
 // issueNodeLinkClientCredential has the platform CA sign a fresh key for the
 // node link.
+// DialFleetNode builds the runtime link to the fleet node reg records for
+// backend the way the remote backend resolver does: mutual TLS with this
+// server's node-link client credential (nodeLinkClientTLS), verified against
+// the CAs that sign fleet node certificates and pinned to the identity and
+// key the registration records. tokens supplies the bearer the node checks.
+// The credential stays inside the server; the caller closes the returned
+// backend with CloseAll.
+func (s *Server) DialFleetNode(reg *orchestration.FleetNode, backend string, tokens orchestration.RemoteTokenSource) (*orchestration.RemoteACPBackend, error) {
+	linkTLS := s.nodeLinkClientTLS()
+	if linkTLS == nil {
+		return nil, &NodeLinkCredentialError{Op: "dial", Cause: errors.New("the node-link TLS is not available")}
+	}
+	deps := orchestration.RemoteACPBackendDeps{
+		Registration:    reg,
+		Backend:         backend,
+		TokenSource:     tokens,
+		ClientTLSConfig: linkTLS,
+	}
+	if s.logger != nil {
+		deps.Logger = logger.NewAdapter(s.logger)
+	}
+	return orchestration.NewRemoteACPBackend(deps)
+}
+
 func (s *Server) issueNodeLinkClientCredential(ctx context.Context) (*tls.Certificate, error) {
 	ctx, cancel := context.WithTimeout(ctx, nodeLinkCredentialIssueTimeout)
 	defer cancel()

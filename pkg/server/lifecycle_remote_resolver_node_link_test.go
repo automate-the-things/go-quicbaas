@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
 func TestNodeLinkClientTLS_NotComposedIsNil(t *testing.T) {
@@ -137,5 +138,45 @@ func TestNodeLinkClientCredential_CachedThenRenewed(t *testing.T) {
 	}
 	if !fleet.IsNodeLinkControlPlaneCertificate(renewed.Leaf) {
 		t.Error("the renewed credential is not a node-link credential")
+	}
+}
+
+
+// TestNodeLinkClientCredential_ReissuedWhenTheCAChanges checks that a cached
+// credential is replaced, before its renewal time, once the platform CA is
+// another CA, and that the replacement is issued by the new CA.
+func TestNodeLinkClientCredential_ReissuedWhenTheCAChanges(t *testing.T) {
+	s := newClientCATestServer(t, true)
+	first, err := s.nodeLinkClientCredential(context.Background())
+	if err != nil {
+		t.Fatalf("nodeLinkClientCredential: %v", err)
+	}
+	s.xkmsCA = xkmsca.New(t, "node link replacement CA "+t.Name())
+	newCA, err := s.xkmsCA.CACertificate()
+	if err != nil {
+		t.Fatalf("CACertificate: %v", err)
+	}
+	if first.Leaf.CheckSignatureFrom(newCA) == nil {
+		t.Fatal("the replacement CA verifies the first credential; the test needs two distinct CAs")
+	}
+	next, err := s.nodeLinkClientCredential(context.Background())
+	if err != nil {
+		t.Fatalf("nodeLinkClientCredential after the CA changed: %v", err)
+	}
+	if next == first || next.Leaf.Equal(first.Leaf) {
+		t.Fatal("the cached credential was returned after the platform CA changed")
+	}
+	if err := next.Leaf.CheckSignatureFrom(newCA); err != nil {
+		t.Fatalf("the credential after the CA changed is not issued by the new CA: %v", err)
+	}
+	if !fleet.IsNodeLinkControlPlaneCertificate(next.Leaf) {
+		t.Error("the reissued credential is not a node-link credential")
+	}
+	again, err := s.nodeLinkClientCredential(context.Background())
+	if err != nil {
+		t.Fatalf("nodeLinkClientCredential again: %v", err)
+	}
+	if again != next {
+		t.Error("a second call under the same CA issued a new credential")
 	}
 }

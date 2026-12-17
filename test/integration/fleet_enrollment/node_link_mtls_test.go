@@ -651,21 +651,10 @@ func TestNodeLinkMTLS_EnrolThroughTheIssuerAndSpawn(t *testing.T) {
 	registration := enrolOverMTLS(t, controlPlane, roots, cfg.Server.Host, nodeCert, addr)
 	require.Equal(t, addr, registration.Host, "the registration does not record the advertised address")
 
-	// The control plane dials with the node-link credential its platform CA
-	// issues it, not with its listener certificate.
-	credential, err := srv.NodeLinkClientCredential(context.Background())
-	require.NoError(t, err)
-	b, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: registration,
-		Backend:      nodeLinkBackend,
-		Logger:       newTestLogger(t),
-		TokenSource:  nodeLinkBearer{},
-		ClientTLSConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS13,
-			Certificates: []tls.Certificate{*credential},
-			RootCAs:      roots,
-		},
-	})
+	// The control plane dials through the node-link TLS its remote backend
+	// resolver uses: the credential its platform CA issues it, not its
+	// listener certificate, and only the CAs that sign fleet node certificates.
+	b, err := srv.DialFleetNode(registration, nodeLinkBackend, nodeLinkBearer{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = b.CloseAll() })
 	spawnPromptStop(t, b)
