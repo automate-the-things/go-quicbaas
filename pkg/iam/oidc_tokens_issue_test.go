@@ -40,7 +40,7 @@ func TestTokenService_IssueHardwareTokens(t *testing.T) {
 			Roles:     []string{"admin"},
 		},
 		AMR:         []string{"webauthn", "hwk"},
-		ACR:         "phr",
+		ACR:         ACRHardwareAttested,
 		Attestation: testHardwareAttestation("aaguid-1"),
 		ClientID:    "client-1",
 	})

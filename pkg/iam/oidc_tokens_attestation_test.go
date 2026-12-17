@@ -220,7 +220,6 @@ func TestIssueHardwareTokens_AllowsCeremonyAMRWithoutProof(t *testing.T) {
 		{"webauthn"},
 		{"smartcard"},
 		{"pwd", "mfa"},
-		nil,
 	} {
 		if _, err := service.IssueHardwareTokens(context.Background(), HardwareTokenOptions{
 			User: attestationTestUser(),

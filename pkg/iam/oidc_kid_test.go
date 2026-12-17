@@ -194,6 +194,7 @@ func TestTokenServiceTokensAlwaysCarryKIDInJWKS(t *testing.T) {
 	}
 	set, err := svc.IssueHardwareTokens(ctx, HardwareTokenOptions{
 		User: &User{ID: 7, Lifecycle: LifecycleActive, TenantID: "tenant-1", Email: "kid@example.com"},
+		AMR:  []string{"webauthn"},
 	})
 	if err != nil {
 		t.Fatalf("IssueHardwareTokens: %v", err)

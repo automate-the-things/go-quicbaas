@@ -410,6 +410,7 @@ func TestIssueHardwareTokens_NoRolesFallsBackToScope(t *testing.T) {
 			Name:      "Nobody",
 			// no roles
 		},
+		AMR: []string{"webauthn"},
 	})
 	if err != nil {
 		t.Fatalf("IssueHardwareTokens: %v", err)

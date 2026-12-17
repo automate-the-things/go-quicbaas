@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -231,6 +232,13 @@ func (h *IAMHandler) PIVLogin(w http.ResponseWriter, r *http.Request) {
 		ACR:         acr,
 		Attestation: attestation,
 	})
+	var disabled *iam.SessionPrincipalDisabledError
+	if errors.As(err, &disabled) {
+		h.logPIVLoginFailureAudit(ctx, user.TenantID, thumbprint, ErrUnauthorized,
+			"account cannot authenticate: "+err.Error(), r)
+		RespondIAMError(w, r, http.StatusUnauthorized, NewIAMAPIError(ErrUnauthorized, "authentication failed"))
+		return
+	}
 	if err != nil {
 		h.logPIVLoginFailureAudit(ctx, user.TenantID, thumbprint, ErrInternalError,
 			"token issuance failed: "+err.Error(), r)
