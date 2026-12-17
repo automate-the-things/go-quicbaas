@@ -758,3 +758,28 @@ func TestXKMSLoginPlatformToken_PasskeyOtherTenantRefused(t *testing.T) {
 
 	assertPasskeyRefused(t, rec)
 }
+
+
+// TestXKMSLoginPlatformToken_PasskeyPublicRouteRefusesTenantUser proves the
+// public passkey finish, which binds no tenant, still issues no bearer to a
+// tenant user: only the tenant-scoped finish does.
+func TestXKMSLoginPlatformToken_PasskeyPublicRouteRefusesTenantUser(t *testing.T) {
+	srv, components, _ := newPasskeyLoginNode(t)
+	tenantUser, err := components.GetIdentityStore().CreateUser(context.Background(), "tenant-test", iam.CreateUserOptions{
+		Email:    "passkey-tenant-user-test@example.com",
+		Username: "passkey-tenant-user",
+	})
+	require.NoError(t, err)
+	identity := passkeyModuleIdentity(tenantUser.ID, "user_handle")
+	identity.TenantID = "tenant-test"
+	router := passkeyRouter(t, srv, &passkeyStubModule{
+		platformTokenStubModule: platformTokenStubModule{status: http.StatusOK, body: passkeyLoginBody},
+		identity:                identity,
+	})
+
+	req := httptest.NewRequest(http.MethodPost, passkeyLoginFinishRoute, nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	assertPasskeyRefused(t, rec)
+}
