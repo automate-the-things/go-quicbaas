@@ -131,37 +131,88 @@ func (s *kvStorage) PutEntry(ctx context.Context, entry *CatalogEntry) error {
 		return NewEncodingError(entry.Key, err)
 	}
 
-	existing, err := s.storedEntry(ctx, objKey, "put")
-	if err != nil {
-		return err
-	}
+	return s.commitConditional(ctx, "put", func() (*KVBatch, error) {
+		existing, raw, err := s.storedEntry(ctx, objKey, "put")
+		if err != nil {
+			return nil, err
+		}
+		batch := &KVBatch{}
+		expectStored(batch, objKey, raw)
+		batch.Set(objKey.CatalogKey(), data)
+		if err := s.writeEntryIndexes(batch, existing, entry); err != nil {
+			return nil, err
+		}
+		return batch, nil
+	})
+}
 
-	batch := &KVBatch{}
-	batch.Set(objKey.CatalogKey(), data)
-	if err := s.writeEntryIndexes(batch, existing, entry); err != nil {
-		return err
+// maxCommitAttempts bounds how often a write re-reads and rebuilds its batch
+// after a concurrent writer changed an entry it read.
+const maxCommitAttempts = 32
+
+// commitConditional builds a batch with build and applies it. Every batch is
+// conditional on the stored entries build read, so a concurrent writer that
+// changed one of them between the read and the commit makes Apply commit
+// nothing; the batch is then rebuilt from a fresh read and applied again, so
+// the index rows deleted are always those of the entry actually replaced.
+// The caller holds the storage gate.
+func (s *kvStorage) commitConditional(ctx context.Context, op string, build func() (*KVBatch, error)) error {
+	var lastConflict error
+	for attempt := 0; attempt < maxCommitAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return NewStorageError(op, err)
+		}
+		batch, err := build()
+		if err != nil {
+			return err
+		}
+		if batch == nil || batch.Len() == 0 {
+			return nil
+		}
+		err = s.kv.Apply(ctx, batch)
+		if err == nil {
+			return nil
+		}
+		if !isKVConflict(err) {
+			return NewStorageError(op, err)
+		}
+		lastConflict = err
 	}
-	if err := s.kv.Apply(ctx, batch); err != nil {
-		return NewStorageError("put", err)
+	return NewStorageError(op, lastConflict)
+}
+
+// expectStored makes batch conditional on the catalog key of objKey still
+// holding raw, the stored bytes a read returned, or still being absent when
+// raw is nil.
+func expectStored(batch *KVBatch, objKey *ObjectKey, raw []byte) {
+	if raw == nil {
+		batch.ExpectAbsent(objKey.CatalogKey())
+		return
 	}
-	return nil
+	batch.ExpectValue(objKey.CatalogKey(), raw)
 }
 
 // storedEntry returns the entry stored under objKey, or nil when there is
 // none. The caller holds the storage gate.
-func (s *kvStorage) storedEntry(ctx context.Context, objKey *ObjectKey, op string) (*CatalogEntry, error) {
+// storedEntry returns the entry stored under objKey and its stored bytes, or
+// nil and nil when there is none. A read error other than not found is
+// returned, never taken for absence. The caller holds the storage gate.
+func (s *kvStorage) storedEntry(ctx context.Context, objKey *ObjectKey, op string) (*CatalogEntry, []byte, error) {
 	data, err := s.kv.Get(ctx, objKey.CatalogKey())
 	if err != nil {
 		if isKVKeyNotFound(err) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, NewStorageError(op, err)
+		return nil, nil, NewStorageError(op, err)
+	}
+	if data == nil {
+		data = []byte{}
 	}
 	entry, err := DecodeCatalogEntry(data)
 	if err != nil {
-		return nil, NewDecodingError(objKey.String(), err)
+		return nil, nil, NewDecodingError(objKey.String(), err)
 	}
-	return entry, nil
+	return entry, data, nil
 }
 
 // writeEntryIndexes adds entry's index rows to batch. When existing is not
@@ -188,23 +239,19 @@ func (s *kvStorage) DeleteEntry(ctx context.Context, key string) error {
 		return err
 	}
 
-	existing, err := s.GetEntry(ctx, key)
-	if err != nil {
-		if IsNotFound(err) {
-			return nil
+	return s.commitConditional(ctx, "delete", func() (*KVBatch, error) {
+		existing, raw, err := s.storedEntry(ctx, objKey, "delete")
+		if err != nil || existing == nil {
+			return nil, err
 		}
-		return err
-	}
-
-	batch := &KVBatch{}
-	batch.Delete(objKey.CatalogKey())
-	if err := s.indexManager.DeleteIndexes(batch, existing); err != nil {
-		return err
-	}
-	if err := s.kv.Apply(ctx, batch); err != nil {
-		return NewStorageError("delete", err)
-	}
-	return nil
+		batch := &KVBatch{}
+		expectStored(batch, objKey, raw)
+		batch.Delete(objKey.CatalogKey())
+		if err := s.indexManager.DeleteIndexes(batch, existing); err != nil {
+			return nil, err
+		}
+		return batch, nil
+	})
 }
 
 func (s *kvStorage) GetEntries(ctx context.Context, keys []string) ([]*CatalogEntry, error) {
@@ -242,10 +289,12 @@ func (s *kvStorage) PutEntries(ctx context.Context, entries []*CatalogEntry) err
 		return nil
 	}
 
-	batch := &KVBatch{}
-	// written holds the entry this batch last wrote for each catalog key, so
-	// a later entry with the same key replaces that entry's index rows.
-	written := make(map[string]*CatalogEntry, len(entries))
+	type encoded struct {
+		entry  *CatalogEntry
+		objKey *ObjectKey
+		data   []byte
+	}
+	items := make([]encoded, 0, len(entries))
 	for _, entry := range entries {
 		if entry == nil {
 			continue
@@ -253,7 +302,6 @@ func (s *kvStorage) PutEntries(ctx context.Context, entries []*CatalogEntry) err
 		if entry.Key == "" {
 			return NewKeyEmptyError()
 		}
-
 		objKey, err := ParseKey(entry.Key)
 		if err != nil {
 			return err
@@ -262,25 +310,36 @@ func (s *kvStorage) PutEntries(ctx context.Context, entries []*CatalogEntry) err
 		if err != nil {
 			return NewEncodingError(entry.Key, err)
 		}
-		catalogKey := string(objKey.CatalogKey())
-		existing, inBatch := written[catalogKey]
-		if !inBatch {
-			existing, err = s.storedEntry(ctx, objKey, "put_entries")
-			if err != nil {
-				return err
-			}
-		}
-		batch.Set(objKey.CatalogKey(), data)
-		if err := s.writeEntryIndexes(batch, existing, entry); err != nil {
-			return err
-		}
-		written[catalogKey] = entry
+		items = append(items, encoded{entry: entry, objKey: objKey, data: data})
 	}
 
-	if err := s.kv.Apply(ctx, batch); err != nil {
-		return NewStorageError("put_entries", err)
-	}
-	return nil
+	return s.commitConditional(ctx, "put_entries", func() (*KVBatch, error) {
+		batch := &KVBatch{}
+		// written holds the entry this batch last wrote for each catalog
+		// key, so a later entry with the same key replaces that entry's
+		// index rows; the batch is conditional on what was stored before
+		// its first write of the key.
+		written := make(map[string]*CatalogEntry, len(items))
+		for _, it := range items {
+			catalogKey := string(it.objKey.CatalogKey())
+			existing, inBatch := written[catalogKey]
+			if !inBatch {
+				var raw []byte
+				var err error
+				existing, raw, err = s.storedEntry(ctx, it.objKey, "put_entries")
+				if err != nil {
+					return nil, err
+				}
+				expectStored(batch, it.objKey, raw)
+			}
+			batch.Set(it.objKey.CatalogKey(), it.data)
+			if err := s.writeEntryIndexes(batch, existing, it.entry); err != nil {
+				return nil, err
+			}
+			written[catalogKey] = it.entry
+		}
+		return batch, nil
+	})
 }
 
 func (s *kvStorage) DeleteEntries(ctx context.Context, keys []string) error {
@@ -295,34 +354,39 @@ func (s *kvStorage) DeleteEntries(ctx context.Context, keys []string) error {
 		return nil
 	}
 
-	existingEntries := make([]*CatalogEntry, 0, len(keys))
+	objKeys := make([]*ObjectKey, 0, len(keys))
 	for _, key := range keys {
-		entry, err := s.GetEntry(ctx, key)
+		objKey, err := ParseKey(key)
 		if err != nil {
-			if IsNotFound(err) {
+			return err
+		}
+		objKeys = append(objKeys, objKey)
+	}
+
+	return s.commitConditional(ctx, "delete_entries", func() (*KVBatch, error) {
+		batch := &KVBatch{}
+		seen := make(map[string]bool, len(objKeys))
+		for _, objKey := range objKeys {
+			catalogKey := string(objKey.CatalogKey())
+			if seen[catalogKey] {
 				continue
 			}
-			return err
+			seen[catalogKey] = true
+			existing, raw, err := s.storedEntry(ctx, objKey, "delete_entries")
+			if err != nil {
+				return nil, err
+			}
+			if existing == nil {
+				continue
+			}
+			expectStored(batch, objKey, raw)
+			batch.Delete(objKey.CatalogKey())
+			if err := s.indexManager.DeleteIndexes(batch, existing); err != nil {
+				return nil, err
+			}
 		}
-		existingEntries = append(existingEntries, entry)
-	}
-
-	batch := &KVBatch{}
-	for _, entry := range existingEntries {
-		objKey, err := ParseKey(entry.Key)
-		if err != nil {
-			continue
-		}
-		batch.Delete(objKey.CatalogKey())
-		if err := s.indexManager.DeleteIndexes(batch, entry); err != nil {
-			return err
-		}
-	}
-
-	if err := s.kv.Apply(ctx, batch); err != nil {
-		return NewStorageError("delete_entries", err)
-	}
-	return nil
+		return batch, nil
+	})
 }
 
 func (s *kvStorage) Iterate(ctx context.Context, prefix string, fn func(*CatalogEntry) bool) error {
