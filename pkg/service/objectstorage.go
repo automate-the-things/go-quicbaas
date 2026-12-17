@@ -691,8 +691,16 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 	defer s.mu.RUnlock()
 
 	// Get catalog entry
+	// Only a confirmed catalog miss is a missing object; any other lookup
+	// failure is the catalog's, and a caller must not read it as absence.
 	entry, err := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if err != nil {
+		if !catalog.IsNotFound(err) {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("get_object", "storage_error").Inc()
+			}
+			return nil, api.NewStorageOperationError("objectstorage.GetObject", "read catalog entry", err)
+		}
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("get_object", "not_found").Inc()
 		}
@@ -836,8 +844,16 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	defer s.mu.Unlock()
 
 	// Get catalog entry
+	// Only a confirmed catalog miss is a missing object: a caller that
+	// treats NotFound as already deleted must not see a failed lookup so.
 	entry, err := s.catalogMgr.Get(ctx, osTenantScopedKey(req.TenantID, req.Key))
 	if err != nil {
+		if !catalog.IsNotFound(err) {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("delete_object", "storage_error").Inc()
+			}
+			return nil, api.NewStorageOperationError("objectstorage.DeleteObject", "read catalog entry", err)
+		}
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("delete_object", "not_found").Inc()
 		}
