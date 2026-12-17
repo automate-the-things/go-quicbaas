@@ -732,12 +732,7 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 				assignment.LastUsedAt = &now
 				_ = m.adminStorage.UpdateAssignment(ctx, assignment)
 
-				return &AdminCheckResponse{
-					Allowed:      true,
-					AssignmentID: assignment.ID,
-					AdminRole:    assignment.AdminRole,
-					Reason:       fmt.Sprintf("granted by assignment %s", assignment.ID),
-				}, nil
+				return grantedCheckResponse(ctx, assignment, req.Permission), nil
 			}
 		}
 	}
@@ -751,6 +746,28 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 		Allowed: false,
 		Reason:  reason,
 	}, nil
+}
+
+// grantedCheckResponse answers a check that assignment grants. A caller of
+// a tenant other than the system tenant is told only that permission is
+// granted unless assignment is wholly in its tenant: the id and role of an
+// assignment shared with, or belonging to, another tenant are not
+// disclosed. A system caller, or an internal call with no tenant bound,
+// gets the granting assignment.
+func grantedCheckResponse(ctx context.Context, assignment *AdminAssignment, permission AdminPermission) *AdminCheckResponse {
+	if caller, err := tenantctx.FromContext(ctx, assignmentScopeOp); err == nil &&
+		!tenantctx.IsSystem(caller) && !assignmentWithinTenant(assignment, caller) {
+		return &AdminCheckResponse{
+			Allowed: true,
+			Reason:  fmt.Sprintf("permission %s granted", permission),
+		}
+	}
+	return &AdminCheckResponse{
+		Allowed:      true,
+		AssignmentID: assignment.ID,
+		AdminRole:    assignment.AdminRole,
+		Reason:       fmt.Sprintf("granted by assignment %s", assignment.ID),
+	}
 }
 
 // StartImpersonation starts an impersonation session. The acting admin is
