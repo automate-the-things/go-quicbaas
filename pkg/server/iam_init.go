@@ -498,6 +498,9 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 				// node client is constructed later in lifecycle, so the resolver
 				// is consulted per token-issue via GetQRDBNodeClient().RBAC().
 				PermissionResolver: &serverPermissionResolver{server: s},
+				// The scp read at issuance is the platform's task: it runs
+				// as the running node's service principal.
+				PermissionServiceContext: s.runningNodeServiceContext,
 			},
 		)
 		if err != nil {

@@ -137,7 +137,7 @@ func TestServerBackup_WorkDirLayoutSurvivesUpgrade(t *testing.T) {
 	require.NoError(t, kv.Put(ctx, "backup-test/k1", []byte("v1")))
 
 	// Seed the old layout: storage path = work dir.
-	oldStore := newBackupLiveStorage(srv.backupLiveStore, srv.backupServiceContext)
+	oldStore := newBackupLiveStorage(srv.backupLiveStore, srv.runningNodeServiceContext)
 	oldMgr, err := backup.NewBackupManager(&backup.Config{
 		StorageBackend:     "local",
 		StorageConfig:      map[string]string{"path": workDir, "prefix": "backups"},
