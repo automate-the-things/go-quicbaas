@@ -14,10 +14,14 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 )
 
 // ErrCAStoreUnloadable is returned when start-up finds a CA store that holds a
@@ -36,4 +40,29 @@ func caStoreHoldsNoCA(loadErr error) bool {
 // holds a CA which could not be loaded.
 func refuseUnloadableCAStore(loadErr error) error {
 	return fmt.Errorf("%w: %w", ErrCAStoreUnloadable, loadErr)
+}
+
+// caStore is where a CA keeps what start-up looks for before it creates a
+// CA: a certificate for each identity the CA configuration names and the
+// root identity's key.
+type caStore struct {
+	identities []xkmssdk.TrustedCAIdentity
+	certs      xkmssdk.CertStore
+	keys       xkmssdk.TrustedCABackendForStoreFunc
+}
+
+// loadOrCreateCA loads the CA from its store and creates a new one only when
+// the store holds none of it. It reports whether a new CA was created.
+func loadOrCreateCA(ctx context.Context, ca xkmssdk.TrustedCA, _ caStore) (bool, error) {
+	loadErr := ca.Load(ctx)
+	if loadErr == nil {
+		return false, nil
+	}
+	if !caStoreHoldsNoCA(loadErr) {
+		return false, refuseUnloadableCAStore(loadErr)
+	}
+	if initErr := ca.Init(ctx); initErr != nil {
+		return false, api.NewOperationFailedError("initialize certificate authority", initErr)
+	}
+	return true, nil
 }

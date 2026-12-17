@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -117,4 +118,209 @@ func TestCAStart_InitialisesEmptyStore(t *testing.T) {
 		require.NoError(t, startErr)
 		assert.Equal(t, int32(1), ca.initCalls.Load())
 	})
+}
+
+// caStartSeam routes the server's CA constructor through the real one and
+// keeps the constructor's params and the wrapping CA of the latest call, so a
+// test can reach the stores start-up used and count Init calls.
+type caStartSeam struct {
+	params *xkmssdk.TrustedCAParams
+	ca     *caStartStoreCA
+}
+
+// newCAStartServer returns a server with TLS enabled whose CA constructor
+// is recorded by the returned seam.
+func newCAStartServer(t *testing.T) (*Server, *caStartSeam) {
+	t.Helper()
+	cfg := createTestConfig(t)
+	t.Cleanup(func() { cleanupTestData(t, cfg) })
+	cfg.Security.TLSEnabled = true
+
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+
+	seam := &caStartSeam{}
+	seamMu.Lock()
+	origFn := newCAFn
+	newCAFn = func(p *xkmssdk.TrustedCAParams) (xkmssdk.TrustedCA, error) {
+		inner, err := origFn(p)
+		if err != nil {
+			return nil, err
+		}
+		seam.params = p
+		seam.ca = &caStartStoreCA{TrustedCA: inner}
+		return seam.ca, nil
+	}
+	seamMu.Unlock()
+	t.Cleanup(func() {
+		seamMu.Lock()
+		newCAFn = origFn
+		seamMu.Unlock()
+	})
+	return srv, seam
+}
+
+// TestInitializeCA_EmptyStoreInitializes: with nothing of the CA in either
+// store, start-up creates the CA once, and a CA built over the same stores
+// then loads it.
+func TestInitializeCA_EmptyStoreInitializes(t *testing.T) {
+	srv, seam := newCAStartServer(t)
+	require.NoError(t, srv.initializeCA())
+	assert.Equal(t, int32(1), seam.ca.initCalls.Load(), "an empty store gets a new CA")
+
+	reloaded, err := xkmssdk.NewTrustedCA(seam.params)
+	require.NoError(t, err)
+	require.NoError(t, reloaded.Load(context.Background()), "the created CA loads from its store")
+}
+
+// TestInitializeCA_RootCertMissingRootKeyPresentRefused: the root key is in
+// the key backend but the root certificate is not in the certificate store.
+// Start-up refuses, names the root certificate, and creates neither a key
+// nor a certificate.
+func TestInitializeCA_RootCertMissingRootKeyPresentRefused(t *testing.T) {
+	ctx := context.Background()
+	srv, seam := newCAStartServer(t)
+	require.NoError(t, srv.initializeCA())
+
+	root, err := seam.ca.TrustedRoot()
+	require.NoError(t, err)
+	rootCN := root.Subject.CommonName
+	keyAttrs, err := seam.ca.CAKeyAttributes("")
+	require.NoError(t, err)
+	keys, err := seam.params.BackendForStore(rootCN, keyAttrs.StoreType)
+	require.NoError(t, err)
+	keyBefore, err := keys.GetKey(ctx, keyAttrs)
+	require.NoError(t, err)
+
+	require.NoError(t, seam.params.CertStore.DeleteCertificate(rootCN))
+
+	startErr := srv.initializeCA()
+	require.Error(t, startErr, "start-up must refuse a store that holds the root key without its certificate")
+	assert.ErrorIs(t, startErr, ErrCAStoreUnloadable)
+	assert.ErrorContains(t, startErr, fmt.Sprintf("certificate of %q", rootCN))
+	assert.Equal(t, int32(0), seam.ca.initCalls.Load(), "no new CA may be created")
+
+	keyAfter, err := keys.GetKey(ctx, keyAttrs)
+	require.NoError(t, err)
+	assert.Equal(t, keyBefore, keyAfter, "the root key is left as it was")
+	_, err = seam.params.CertStore.GetCertificate(rootCN)
+	assert.Error(t, err, "no root certificate is written")
+}
+
+// caStartHierarchy is a CA with a root and one intermediate over stores in
+// a test directory.
+type caStartHierarchy struct {
+	params  *xkmssdk.TrustedCAMultiIdentityParams
+	store   caStore
+	rootCN  string
+	interCN string
+}
+
+func newCAStartHierarchy(t *testing.T) *caStartHierarchy {
+	t.Helper()
+	dir := t.TempDir()
+	newStorage := func(name string) xkmssdk.StorageBackend {
+		st, err := xkmssdk.NewFileStorageBackend(filepath.Join(dir, name))
+		require.NoError(t, err)
+		return st
+	}
+	certStorage := newStorage("certs")
+	certs, err := xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{
+		CertStorage: xkmssdk.NewStorageCertAdapter(certStorage),
+	})
+	require.NoError(t, err)
+	pkcs8, err := xkmssdk.NewPKCS8Backend(&xkmssdk.PKCS8BackendConfig{
+		KeyStorage:         newStorage("keys"),
+		AllowPlaintextKeys: true,
+	})
+	require.NoError(t, err)
+	backend, err := xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{
+		Backend:     pkcs8,
+		CertStorage: certStorage,
+	})
+	require.NoError(t, err)
+	keys := func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) { return backend, nil }
+
+	keyConfig := func() *xkmssdk.KeyConfig {
+		return &xkmssdk.KeyConfig{
+			KeyAlgorithm:       xkmssdk.AlgorithmECDSA,
+			KeyType:            xkmssdk.KeyTypeStringCA,
+			Hash:               xkmssdk.HashSHA256,
+			SignatureAlgorithm: xkmssdk.SigECDSAWithSHA256,
+			StoreType:          xkmssdk.StoreSoftware,
+			ECCConfig:          &xkmssdk.KeyECCConfig{Curve: xkmssdk.CurveP256},
+		}
+	}
+	rootCN, interCN := "Start Test Root CA", "Start Test Intermediate CA"
+	cfg := &xkmssdk.TrustedCAMultiIdentityConfig{
+		Identity: []xkmssdk.TrustedCAIdentity{
+			{
+				Subject: xkmssdk.TrustedCASubject{CommonName: rootCN},
+				Valid:   10,
+				Keys:    []*xkmssdk.KeyConfig{keyConfig()},
+				IsRoot:  true,
+			},
+			{
+				Subject:  xkmssdk.TrustedCASubject{CommonName: interCN},
+				Valid:    5,
+				Keys:     []*xkmssdk.KeyConfig{keyConfig()},
+				ParentCA: rootCN,
+			},
+		},
+		DefaultValidityDays: 30,
+		HomeDir:             dir,
+	}
+	return &caStartHierarchy{
+		params: &xkmssdk.TrustedCAMultiIdentityParams{
+			Config:          cfg,
+			KeyStore:        backend,
+			CertStore:       certs,
+			SerialGen:       xkmssdk.NewSerialGenerator(xkmssdk.NewBackendStorage(newStorage("serials"))),
+			BackendForStore: keys,
+			RevocationStore: newStorage("revocations"),
+		},
+		store:   caStore{identities: cfg.Identity, certs: certs, keys: keys},
+		rootCN:  rootCN,
+		interCN: interCN,
+	}
+}
+
+// newCA builds a CA that keeps the whole hierarchy over the hierarchy's
+// stores, so Init creates and Load reads every intermediate, and wraps it to
+// count Init.
+func (h *caStartHierarchy) newCA(t *testing.T) *caStartStoreCA {
+	t.Helper()
+	inner, err := xkmsca.NewHierarchicalCA(h.params)
+	require.NoError(t, err)
+	return &caStartStoreCA{TrustedCA: inner}
+}
+
+// TestInitializeCA_RootPresentIntermediateMissingRefused: the root
+// certificate and key are present and the intermediate certificate is not.
+// Start-up refuses, names the intermediate, and leaves the root certificate
+// as it was.
+func TestInitializeCA_RootPresentIntermediateMissingRefused(t *testing.T) {
+	ctx := context.Background()
+	h := newCAStartHierarchy(t)
+
+	first := h.newCA(t)
+	created, err := loadOrCreateCA(ctx, first, h.store)
+	require.NoError(t, err)
+	require.True(t, created, "an empty store gets a new CA")
+
+	rootBefore, err := h.store.certs.GetCertificate(h.rootCN)
+	require.NoError(t, err)
+	require.NoError(t, h.store.certs.DeleteCertificate(h.interCN))
+
+	again := h.newCA(t)
+	created, startErr := loadOrCreateCA(ctx, again, h.store)
+	require.Error(t, startErr, "start-up must refuse a store that holds the root without its intermediate")
+	assert.False(t, created)
+	assert.ErrorIs(t, startErr, ErrCAStoreUnloadable)
+	assert.ErrorContains(t, startErr, fmt.Sprintf("certificate of %q", h.interCN))
+	assert.Equal(t, int32(0), again.initCalls.Load(), "no new CA may be created")
+
+	rootAfter, err := h.store.certs.GetCertificate(h.rootCN)
+	require.NoError(t, err)
+	assert.Equal(t, rootBefore.Raw, rootAfter.Raw, "the root certificate is left as it was")
 }
