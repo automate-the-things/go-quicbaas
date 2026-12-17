@@ -73,12 +73,20 @@ func (m *memObjects) DeleteObject(_ context.Context, req *service.DeleteObjectRe
 
 const tenantHeader = "X-Test-Tenant"
 
+// nameHeader carries the state name in tests, as the {name} path parameter
+// does behind the route.
+const nameHeader = "X-Test-State"
+
 func headerTenant(r *http.Request) (string, error) {
 	return r.Header.Get(tenantHeader), nil
 }
 
+func headerName(r *http.Request) string {
+	return r.Header.Get(nameHeader)
+}
+
 type fixture struct {
-	h       *Handler
+	h       http.Handler
 	objects *memObjects
 	locks   *memLockStore
 }
@@ -86,7 +94,7 @@ type fixture struct {
 func newFixture(t *testing.T, maxState int64) *fixture {
 	t.Helper()
 	f := &fixture{objects: newMemObjects(), locks: newMemLockStore()}
-	h, err := NewHandler(Config{Objects: f.objects, Locks: f.locks, Tenant: headerTenant, MaxStateBytes: maxState})
+	h, err := NewHandler(Config{Objects: f.objects, Locks: f.locks, Tenant: headerTenant, Name: headerName, MaxStateBytes: maxState})
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}
@@ -109,7 +117,8 @@ func (f *fixture) do(t *testing.T, tenant, method, name, query string, body []by
 		req.Header.Set(tenantHeader, tenant)
 	}
 	rec := httptest.NewRecorder()
-	f.h.Serve(rec, req, name)
+	req.Header.Set(nameHeader, name)
+	f.h.ServeHTTP(rec, req)
 	return rec
 }
 
@@ -158,8 +167,8 @@ func TestHandler_GetPostDelete(t *testing.T) {
 	}
 
 	put := f.objects.puts[0]
-	if put.Key != StateNamespace+":prod" || put.TenantID != "t1" {
-		t.Fatalf("PutObject key %q tenant %q, want %q t1", put.Key, put.TenantID, StateNamespace+":prod")
+	if put.Key != stateNamespace+":prod" || put.TenantID != "t1" {
+		t.Fatalf("PutObject key %q tenant %q, want %q t1", put.Key, put.TenantID, stateNamespace+":prod")
 	}
 
 	wantStatus(t, f.do(t, "t2", http.MethodGet, "prod", "", nil), http.StatusNotFound, "GET as other tenant")
@@ -171,9 +180,9 @@ func TestHandler_GetPostDelete(t *testing.T) {
 
 func TestHandler_PostUnderOwnLock(t *testing.T) {
 	f := newFixture(t, 0)
-	wantStatus(t, f.do(t, "t1", MethodLock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "LOCK")
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "LOCK")
 	wantStatus(t, f.do(t, "t1", http.MethodPost, "prod", "ID=a", []byte(`{}`)), http.StatusOK, "POST with own lock")
-	wantStatus(t, f.do(t, "t1", MethodUnlock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "UNLOCK")
+	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "UNLOCK")
 	wantStatus(t, f.do(t, "t1", http.MethodPost, "prod", "ID=a", []byte(`{}`)), http.StatusConflict, "POST with released lock")
 	wantStatus(t, f.do(t, "t1", http.MethodPost, "prod", "", []byte(`{}`)), http.StatusOK, "POST unlocked without id")
 }
@@ -181,9 +190,9 @@ func TestHandler_PostUnderOwnLock(t *testing.T) {
 func TestHandler_LockHeldAnswers423WithHolder(t *testing.T) {
 	f := newFixture(t, 0)
 	holder := LockInfo{ID: "a", Operation: "OperationTypeApply", Who: "alice@host", Version: "1.9.0", Created: "2026-01-01T00:00:00Z", Path: "prod"}
-	wantStatus(t, f.do(t, "t1", MethodLock, "prod", "", lockBody(t, holder)), http.StatusOK, "first LOCK")
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, holder)), http.StatusOK, "first LOCK")
 
-	rec := f.do(t, "t1", MethodLock, "prod", "", lockBody(t, LockInfo{ID: "b", Who: "bob"}))
+	rec := f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "b", Who: "bob"}))
 	wantHolder(t, rec, "a")
 	var got LockInfo
 	_ = json.Unmarshal(rec.Body.Bytes(), &got)
@@ -192,18 +201,18 @@ func TestHandler_LockHeldAnswers423WithHolder(t *testing.T) {
 	}
 
 	// Another tenant's state of the same name is a different lock.
-	wantStatus(t, f.do(t, "t2", MethodLock, "prod", "", lockBody(t, LockInfo{ID: "c"})), http.StatusOK, "LOCK as other tenant")
+	wantStatus(t, f.do(t, "t2", methodLock, "prod", "", lockBody(t, LockInfo{ID: "c"})), http.StatusOK, "LOCK as other tenant")
 
-	wantHolder(t, f.do(t, "t1", MethodUnlock, "prod", "", lockBody(t, LockInfo{ID: "b"})), "a")
-	wantStatus(t, f.do(t, "t1", MethodUnlock, "prod", "", nil), http.StatusOK, "force UNLOCK")
-	wantStatus(t, f.do(t, "t1", MethodUnlock, "prod", "", nil), http.StatusConflict, "UNLOCK of no lock")
-	wantStatus(t, f.do(t, "t1", MethodLock, "prod", "", lockBody(t, LockInfo{ID: "b"})), http.StatusOK, "LOCK after release")
+	wantHolder(t, f.do(t, "t1", methodUnlock, "prod", "", lockBody(t, LockInfo{ID: "b"})), "a")
+	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", nil), http.StatusOK, "force UNLOCK")
+	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", nil), http.StatusConflict, "UNLOCK of no lock")
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "b"})), http.StatusOK, "LOCK after release")
 }
 
 func TestHandler_PostAndDeleteUnderAnotherLock423(t *testing.T) {
 	f := newFixture(t, 0)
 	wantStatus(t, f.do(t, "t1", http.MethodPost, "prod", "", []byte(`{"serial":1}`)), http.StatusOK, "seed POST")
-	wantStatus(t, f.do(t, "t1", MethodLock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "LOCK")
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "LOCK")
 
 	wantHolder(t, f.do(t, "t1", http.MethodPost, "prod", "ID=b", []byte(`{"serial":2}`)), "a")
 	wantHolder(t, f.do(t, "t1", http.MethodPost, "prod", "", []byte(`{"serial":2}`)), "a")
@@ -226,27 +235,27 @@ func TestHandler_RefusesBadRequests(t *testing.T) {
 	wantStatus(t, f.do(t, "", http.MethodGet, "prod", "", nil), http.StatusForbidden, "no tenant")
 	wantStatus(t, f.do(t, "t1", http.MethodPut, "prod", "", nil), http.StatusMethodNotAllowed, "PUT")
 	wantStatus(t, f.do(t, "t1", http.MethodPost, "prod", "", []byte("123456789")), http.StatusRequestEntityTooLarge, "oversized state")
-	wantStatus(t, f.do(t, "t1", MethodLock, "prod", "", []byte(`{"Who":"x"}`)), http.StatusBadRequest, "LOCK without ID")
-	wantStatus(t, f.do(t, "t1", MethodLock, "prod", "", nil), http.StatusBadRequest, "LOCK without body")
-	wantStatus(t, f.do(t, "t1", MethodUnlock, "prod", "", []byte(`nope`)), http.StatusBadRequest, "UNLOCK bad body")
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", []byte(`{"Who":"x"}`)), http.StatusBadRequest, "LOCK without ID")
+	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", nil), http.StatusBadRequest, "LOCK without body")
+	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", []byte(`nope`)), http.StatusBadRequest, "UNLOCK bad body")
 }
 
 func TestHandler_TenantErrorRefused(t *testing.T) {
 	h, err := NewHandler(Config{Objects: newMemObjects(), Locks: newMemLockStore(), Tenant: func(*http.Request) (string, error) {
 		return "t1", errors.New("no identity")
-	}})
+	}, Name: func(*http.Request) string { return "prod" }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	h.Serve(rec, httptest.NewRequest(http.MethodGet, "/", nil), "prod")
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	wantStatus(t, rec, http.StatusForbidden, "tenant error")
 }
 
 func TestHandler_StoreErrorsAreInternal(t *testing.T) {
 	f := newFixture(t, 0)
 	f.locks.err = errors.New("store down: secret detail")
-	rec := f.do(t, "t1", MethodLock, "prod", "", lockBody(t, LockInfo{ID: "a"}))
+	rec := f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "a"}))
 	wantStatus(t, rec, http.StatusInternalServerError, "LOCK on failing store")
 	if strings.Contains(rec.Body.String(), "secret detail") {
 		t.Fatalf("error body leaks the store error: %q", rec.Body.String())
@@ -256,9 +265,10 @@ func TestHandler_StoreErrorsAreInternal(t *testing.T) {
 func TestHandler_NewHandlerNeedsEachDependency(t *testing.T) {
 	objs, locks := newMemObjects(), newMemLockStore()
 	for name, cfg := range map[string]Config{
-		"objects": {Locks: locks, Tenant: headerTenant},
-		"locks":   {Objects: objs, Tenant: headerTenant},
-		"tenant":  {Objects: objs, Locks: locks},
+		"objects": {Locks: locks, Tenant: headerTenant, Name: headerName},
+		"locks":   {Objects: objs, Tenant: headerTenant, Name: headerName},
+		"tenant":  {Objects: objs, Locks: locks, Name: headerName},
+		"name":    {Objects: objs, Locks: locks, Tenant: headerTenant},
 	} {
 		if _, err := NewHandler(cfg); err == nil {
 			t.Errorf("NewHandler without %s: no error", name)

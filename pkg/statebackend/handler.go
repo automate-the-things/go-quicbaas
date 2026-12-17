@@ -31,16 +31,16 @@ import (
 )
 
 const (
-	// MethodLock is the HTTP method that takes a state's lock.
-	MethodLock = "LOCK"
-	// MethodUnlock is the HTTP method that releases a state's lock.
-	MethodUnlock = "UNLOCK"
+	// methodLock is the HTTP method that takes a state's lock.
+	methodLock = "LOCK"
+	// methodUnlock is the HTTP method that releases a state's lock.
+	methodUnlock = "UNLOCK"
 
-	// StateNamespace is the object-storage namespace that holds states.
-	StateNamespace = "tfstate"
+	// stateNamespace is the object-storage namespace that holds states.
+	stateNamespace = "tfstate"
 
-	// DefaultMaxStateBytes is the state size limit when Config sets none.
-	DefaultMaxStateBytes int64 = 64 << 20
+	// defaultMaxStateBytes is the state size limit when Config sets none.
+	defaultMaxStateBytes int64 = 64 << 20
 
 	// maxLockInfoBytes bounds a LOCK or UNLOCK body.
 	maxLockInfoBytes = 64 << 10
@@ -54,9 +54,9 @@ const (
 // validName is the shape of a state name.
 var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
-// TenantFunc returns the authenticated tenant of a request, or an error (or
+// tenantFunc returns the authenticated tenant of a request, or an error (or
 // an empty tenant) when it carries none.
-type TenantFunc func(r *http.Request) (string, error)
+type tenantFunc func(r *http.Request) (string, error)
 
 // Config is what NewHandler needs.
 type Config struct {
@@ -65,21 +65,26 @@ type Config struct {
 	// Locks arbitrates the state locks.
 	Locks LockStore
 	// Tenant returns the authenticated tenant of a request.
-	Tenant TenantFunc
+	Tenant tenantFunc
+	// Name returns the state name a request addresses, such as the {name}
+	// path parameter of its route.
+	Name func(r *http.Request) string
 	// MaxStateBytes bounds a POST body; zero means DefaultMaxStateBytes.
 	MaxStateBytes int64
 }
 
-// Handler serves the OpenTofu http state backend protocol for one state.
-type Handler struct {
+// handler serves the OpenTofu http state backend protocol for one state.
+type handler struct {
 	objects  service.ObjectStorageService
 	locks    *locker
-	tenant   TenantFunc
+	tenant   tenantFunc
+	name     func(r *http.Request) string
 	maxState int64
 }
 
-// NewHandler returns a Handler over cfg's object store and lock store.
-func NewHandler(cfg Config) (*Handler, error) {
+// NewHandler returns the http.Handler of the OpenTofu http state backend
+// protocol over cfg's object store and lock store.
+func NewHandler(cfg Config) (http.Handler, error) {
 	if cfg.Objects == nil {
 		return nil, errors.New("statebackend: no object storage service")
 	}
@@ -89,14 +94,18 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.Tenant == nil {
 		return nil, errors.New("statebackend: no tenant function")
 	}
+	if cfg.Name == nil {
+		return nil, errors.New("statebackend: no state name function")
+	}
 	maxState := cfg.MaxStateBytes
 	if maxState <= 0 {
-		maxState = DefaultMaxStateBytes
+		maxState = defaultMaxStateBytes
 	}
-	return &Handler{
+	return &handler{
 		objects:  cfg.Objects,
 		locks:    &locker{store: cfg.Locks},
 		tenant:   cfg.Tenant,
+		name:     cfg.Name,
 		maxState: maxState,
 	}, nil
 }
@@ -104,18 +113,19 @@ func NewHandler(cfg Config) (*Handler, error) {
 // objectKey is the object-storage key of a state. The object-storage
 // service scopes it by the request's tenant.
 func objectKey(name string) string {
-	return StateNamespace + ":" + name
+	return stateNamespace + ":" + name
 }
 
-// Serve answers one request on the state called name.
-func (h *Handler) Serve(w http.ResponseWriter, r *http.Request, name string) {
+// ServeHTTP answers one request on the state its Name function returns.
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	name := h.name(r)
 	if !validName.MatchString(name) {
-		writeError(w, ErrInvalidName)
+		writeError(w, errInvalidName)
 		return
 	}
 	tenant, err := h.tenant(r)
 	if err != nil || tenant == "" {
-		writeError(w, ErrNoTenant)
+		writeError(w, errNoTenant)
 		return
 	}
 	switch r.Method {
@@ -125,9 +135,9 @@ func (h *Handler) Serve(w http.ResponseWriter, r *http.Request, name string) {
 		h.post(w, r, tenant, name)
 	case http.MethodDelete:
 		h.delete(w, r, tenant, name)
-	case MethodLock:
+	case methodLock:
 		h.lock(w, r, tenant, name)
-	case MethodUnlock:
+	case methodUnlock:
 		h.unlock(w, r, tenant, name)
 	default:
 		w.Header().Set("Allow", "GET, POST, DELETE, LOCK, UNLOCK")
@@ -135,7 +145,7 @@ func (h *Handler) Serve(w http.ResponseWriter, r *http.Request, name string) {
 	}
 }
 
-func (h *Handler) get(w http.ResponseWriter, r *http.Request, tenant, name string) {
+func (h *handler) get(w http.ResponseWriter, r *http.Request, tenant, name string) {
 	resp, err := h.objects.GetObject(r.Context(), &service.GetObjectRequest{
 		Key:      objectKey(name),
 		TenantID: tenant,
@@ -149,13 +159,13 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request, tenant, name strin
 	_, _ = w.Write(resp.Value)
 }
 
-func (h *Handler) post(w http.ResponseWriter, r *http.Request, tenant, name string) {
+func (h *handler) post(w http.ResponseWriter, r *http.Request, tenant, name string) {
 	ctx := r.Context()
 	if err := h.locks.admits(ctx, tenant, name, r.URL.Query().Get(lockIDParam)); err != nil {
 		writeError(w, err)
 		return
 	}
-	body, err := readLimited(r.Body, h.maxState, ErrStateTooLarge)
+	body, err := readLimited(r.Body, h.maxState, errStateTooLarge)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -172,7 +182,7 @@ func (h *Handler) post(w http.ResponseWriter, r *http.Request, tenant, name stri
 	w.WriteHeader(http.StatusOK)
 }
 
-func (h *Handler) delete(w http.ResponseWriter, r *http.Request, tenant, name string) {
+func (h *handler) delete(w http.ResponseWriter, r *http.Request, tenant, name string) {
 	ctx := r.Context()
 	if err := h.locks.admits(ctx, tenant, name, r.URL.Query().Get(lockIDParam)); err != nil {
 		writeError(w, err)
@@ -189,13 +199,13 @@ func (h *Handler) delete(w http.ResponseWriter, r *http.Request, tenant, name st
 	w.WriteHeader(http.StatusOK)
 }
 
-func (h *Handler) lock(w http.ResponseWriter, r *http.Request, tenant, name string) {
-	body, err := readLimited(r.Body, maxLockInfoBytes, ErrInvalidLockInfo)
+func (h *handler) lock(w http.ResponseWriter, r *http.Request, tenant, name string) {
+	body, err := readLimited(r.Body, maxLockInfoBytes, errInvalidLockInfo)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	info, err := ParseLockInfo(body)
+	info, err := parseLockInfo(body)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -209,15 +219,15 @@ func (h *Handler) lock(w http.ResponseWriter, r *http.Request, tenant, name stri
 
 // unlock releases the lock. A body naming lock info releases only that
 // lock; an empty body, which a force-unlock sends, releases the held one.
-func (h *Handler) unlock(w http.ResponseWriter, r *http.Request, tenant, name string) {
-	body, err := readLimited(r.Body, maxLockInfoBytes, ErrInvalidLockInfo)
+func (h *handler) unlock(w http.ResponseWriter, r *http.Request, tenant, name string) {
+	body, err := readLimited(r.Body, maxLockInfoBytes, errInvalidLockInfo)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	id := ""
 	if len(body) > 0 {
-		info, err := ParseLockInfo(body)
+		info, err := parseLockInfo(body)
 		if err != nil {
 			writeError(w, err)
 			return
@@ -250,7 +260,7 @@ func readLimited(body io.Reader, limit int64, tooLarge error) ([]byte, error) {
 // writeError answers err with its status: 423 with the holder's lock info
 // for a held lock, and a status without internal detail for the rest.
 func writeError(w http.ResponseWriter, err error) {
-	var locked *LockedError
+	var locked *lockedError
 	if errors.As(err, &locked) {
 		holder := locked.Holder
 		if holder == nil {
@@ -261,25 +271,25 @@ func writeError(w http.ResponseWriter, err error) {
 		_ = json.NewEncoder(w).Encode(holder)
 		return
 	}
-	status := StatusOf(err)
+	status := statusOf(err)
 	http.Error(w, http.StatusText(status), status)
 }
 
-// StatusOf returns the HTTP status of a handler error.
-func StatusOf(err error) int {
-	var locked *LockedError
+// statusOf returns the HTTP status of a handler error.
+func statusOf(err error) int {
+	var locked *lockedError
 	switch {
 	case err == nil:
 		return http.StatusOK
 	case errors.As(err, &locked):
 		return http.StatusLocked
-	case errors.Is(err, ErrInvalidName), errors.Is(err, ErrInvalidLockInfo):
+	case errors.Is(err, errInvalidName), errors.Is(err, errInvalidLockInfo):
 		return http.StatusBadRequest
-	case errors.Is(err, ErrNoTenant):
+	case errors.Is(err, errNoTenant):
 		return http.StatusForbidden
-	case errors.Is(err, ErrLockNotHeld):
+	case errors.Is(err, errLockNotHeld):
 		return http.StatusConflict
-	case errors.Is(err, ErrStateTooLarge):
+	case errors.Is(err, errStateTooLarge):
 		return http.StatusRequestEntityTooLarge
 	case service.IsNotFound(err):
 		return http.StatusNotFound

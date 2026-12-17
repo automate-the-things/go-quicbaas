@@ -92,24 +92,24 @@ func TestLock_ReleaseNeedsHeldRecord(t *testing.T) {
 	ctx := context.Background()
 	l := &locker{store: newMemLockStore()}
 
-	if err := l.release(ctx, "t1", "s", "a"); !errors.Is(err, ErrLockNotHeld) {
+	if err := l.release(ctx, "t1", "s", "a"); !errors.Is(err, errLockNotHeld) {
 		t.Fatalf("release of no lock: got %v, want ErrLockNotHeld", err)
 	}
-	if err := l.release(ctx, "t1", "s", ""); !errors.Is(err, ErrLockNotHeld) {
+	if err := l.release(ctx, "t1", "s", ""); !errors.Is(err, errLockNotHeld) {
 		t.Fatalf("force release of no lock: got %v, want ErrLockNotHeld", err)
 	}
 
 	if err := l.acquire(ctx, "t1", "s", &LockInfo{ID: "a", Who: "alice"}); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
-	var locked *LockedError
+	var locked *lockedError
 	if err := l.release(ctx, "t1", "s", "b"); !errors.As(err, &locked) || locked.Holder == nil || locked.Holder.ID != "a" {
 		t.Fatalf("release by another id: got %v, want LockedError naming a", err)
 	}
 	if err := l.release(ctx, "t1", "s", "a"); err != nil {
 		t.Fatalf("release by holder: %v", err)
 	}
-	if err := l.release(ctx, "t1", "s", "a"); !errors.Is(err, ErrLockNotHeld) {
+	if err := l.release(ctx, "t1", "s", "a"); !errors.Is(err, errLockNotHeld) {
 		t.Fatalf("second release: got %v, want ErrLockNotHeld", err)
 	}
 }
@@ -135,7 +135,7 @@ func TestLock_HeldAnswersHolder(t *testing.T) {
 		t.Fatalf("acquire: %v", err)
 	}
 	err := l.acquire(ctx, "t1", "s", &LockInfo{ID: "b", Who: "bob"})
-	var locked *LockedError
+	var locked *lockedError
 	if !errors.As(err, &locked) || locked.Holder == nil {
 		t.Fatalf("second acquire: got %v, want LockedError with holder", err)
 	}
@@ -156,7 +156,7 @@ func TestLock_ConcurrentAcquireOneHolds(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			err := l.acquire(ctx, "t1", "s", &LockInfo{ID: fmt.Sprintf("id-%d", i)})
-			var locked *LockedError
+			var locked *lockedError
 			switch {
 			case err == nil:
 				wins.Add(1)
@@ -204,7 +204,7 @@ func TestLock_ReleaseRaceReportsCurrentHolder(t *testing.T) {
 		m.set(key, []byte(`{"ID":"b"}`))
 	}
 	err := l.release(ctx, "t1", "s", "")
-	var locked *LockedError
+	var locked *lockedError
 	if !errors.As(err, &locked) || locked.Holder == nil || locked.Holder.ID != "b" {
 		t.Fatalf("release across a swap: got %v, want LockedError naming b", err)
 	}
@@ -215,22 +215,22 @@ func TestLock_StoreErrorPropagates(t *testing.T) {
 	store := newMemLockStore()
 	store.err = errors.New("store down")
 	l := &locker{store: store}
-	if err := l.acquire(ctx, "t1", "s", &LockInfo{ID: "a"}); err == nil || errors.Is(err, ErrLockNotHeld) {
+	if err := l.acquire(ctx, "t1", "s", &LockInfo{ID: "a"}); err == nil || errors.Is(err, errLockNotHeld) {
 		t.Fatalf("acquire on failing store: got %v, want store error", err)
 	}
-	if err := l.release(ctx, "t1", "s", "a"); err == nil || errors.Is(err, ErrLockNotHeld) {
+	if err := l.release(ctx, "t1", "s", "a"); err == nil || errors.Is(err, errLockNotHeld) {
 		t.Fatalf("release on failing store: got %v, want store error", err)
 	}
 }
 
 func TestLock_ParseLockInfo(t *testing.T) {
-	if _, err := ParseLockInfo([]byte(`not json`)); !errors.Is(err, ErrInvalidLockInfo) {
+	if _, err := parseLockInfo([]byte(`not json`)); !errors.Is(err, errInvalidLockInfo) {
 		t.Fatalf("bad json: got %v", err)
 	}
-	if _, err := ParseLockInfo([]byte(`{"Who":"x"}`)); !errors.Is(err, ErrInvalidLockInfo) {
+	if _, err := parseLockInfo([]byte(`{"Who":"x"}`)); !errors.Is(err, errInvalidLockInfo) {
 		t.Fatalf("no ID: got %v", err)
 	}
-	info, err := ParseLockInfo([]byte(`{"ID":"a","Operation":"op","Info":"i","Who":"w","Version":"1.9.0","Created":"2026-01-01T00:00:00Z","Path":"p"}`))
+	info, err := parseLockInfo([]byte(`{"ID":"a","Operation":"op","Info":"i","Who":"w","Version":"1.9.0","Created":"2026-01-01T00:00:00Z","Path":"p"}`))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

@@ -19,36 +19,36 @@ import (
 )
 
 var (
-	// ErrInvalidName is returned when a state name is empty, too long or
+	// errInvalidName is returned when a state name is empty, too long or
 	// carries characters outside [A-Za-z0-9._-].
-	ErrInvalidName = errors.New("statebackend: invalid state name")
+	errInvalidName = errors.New("statebackend: invalid state name")
 
-	// ErrNoTenant is returned when the request carries no authenticated
+	// errNoTenant is returned when the request carries no authenticated
 	// tenant.
-	ErrNoTenant = errors.New("statebackend: no authenticated tenant")
+	errNoTenant = errors.New("statebackend: no authenticated tenant")
 
-	// ErrInvalidLockInfo is returned when a LOCK body is not lock info
+	// errInvalidLockInfo is returned when a LOCK body is not lock info
 	// with an ID.
-	ErrInvalidLockInfo = errors.New("statebackend: invalid lock info")
+	errInvalidLockInfo = errors.New("statebackend: invalid lock info")
 
-	// ErrLockNotHeld is returned when a lock is released, or a write names
+	// errLockNotHeld is returned when a lock is released, or a write names
 	// a lock id, while no lock is held on the state.
-	ErrLockNotHeld = errors.New("statebackend: lock not held")
+	errLockNotHeld = errors.New("statebackend: lock not held")
 
-	// ErrStateTooLarge is returned when a POST body exceeds the handler's
+	// errStateTooLarge is returned when a POST body exceeds the handler's
 	// state size limit.
-	ErrStateTooLarge = errors.New("statebackend: state too large")
+	errStateTooLarge = errors.New("statebackend: state too large")
 )
 
-// LockedError reports that another lock holds the state. Holder is the
+// lockedError reports that another lock holds the state. Holder is the
 // holder's lock info, or nil when the record vanished between the attempt
 // and the read.
-type LockedError struct {
+type lockedError struct {
 	Holder *LockInfo
 }
 
 // Error implements error.
-func (e *LockedError) Error() string {
+func (e *lockedError) Error() string {
 	if e.Holder == nil {
 		return "statebackend: state is locked"
 	}
