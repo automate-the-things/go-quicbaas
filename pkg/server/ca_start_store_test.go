@@ -15,6 +15,8 @@ package server
 
 import (
 	"context"
+	"crypto"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"go/parser"
@@ -345,4 +347,66 @@ func TestInitializeCA_RootPresentIntermediateMissingRefused(t *testing.T) {
 	rootAfter, err := h.store.certs.GetCertificate(h.rootCN)
 	require.NoError(t, err)
 	assert.Equal(t, rootBefore.Raw, rootAfter.Raw, "the root certificate is left as it was")
+}
+
+
+// caStartFailingCerts is a certificate store whose GetCertificate fails.
+type caStartFailingCerts struct {
+	xkmssdk.CertStore
+	err error
+}
+
+func (c caStartFailingCerts) GetCertificate(string) (*x509.Certificate, error) { return nil, c.err }
+
+// caStartFailingKeys is a key backend whose GetKey fails.
+type caStartFailingKeys struct {
+	xkmssdk.ServiceBackend
+	err error
+}
+
+func (k caStartFailingKeys) GetKey(context.Context, *xkmssdk.KeyAttributes) (crypto.PrivateKey, error) {
+	return nil, k.err
+}
+
+// TestInitializeCA_StoreLookupFailureRefused: Load reports the CA's
+// certificate not found, so start-up looks in the stores to decide whether
+// to create a CA. A certificate or key lookup that fails other than with
+// not-found refuses the start: it is never taken for a missing item, and no
+// CA is created.
+func TestInitializeCA_StoreLookupFailureRefused(t *testing.T) {
+	notFound := fmt.Errorf("root certificate: %w", xkmsacme.CAErrCertificateNotFound)
+	cases := map[string]func(h *caStartHierarchy, lookupErr error) caStore{
+		"certificate_lookup": func(h *caStartHierarchy, lookupErr error) caStore {
+			st := h.store
+			st.certs = caStartFailingCerts{CertStore: st.certs, err: lookupErr}
+			return st
+		},
+		"key_lookup": func(h *caStartHierarchy, lookupErr error) caStore {
+			st := h.store
+			keys := st.keys
+			st.keys = func(cn string, storeType xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
+				backend, err := keys(cn, storeType)
+				if err != nil {
+					return nil, err
+				}
+				return caStartFailingKeys{ServiceBackend: backend, err: lookupErr}, nil
+			}
+			return st
+		},
+	}
+	for name, failing := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newCAStartHierarchy(t)
+			lookupErr := errors.New("store read failed: input/output error")
+			ca := h.newCA(t)
+			ca.loadErr = notFound
+
+			created, startErr := loadOrCreateCA(context.Background(), ca, failing(h, lookupErr))
+			require.Error(t, startErr, "a failed store lookup must refuse the start")
+			assert.False(t, created)
+			assert.ErrorIs(t, startErr, ErrCAStoreUnloadable)
+			assert.ErrorIs(t, startErr, lookupErr, "the lookup failure is kept as the cause")
+			assert.Equal(t, int32(0), ca.initCalls.Load(), "no new CA may be created")
+		})
+	}
 }
