@@ -50,7 +50,8 @@ func testPins() Pins {
 		Actionlint: "v1.7.12", Shellcheck: "v0.11.0", ShellcheckSHA256X86_64: "8c3b", ShellcheckSHA256Aarch64: "12b3",
 		Opencode: "v1.18.35", OpencodeSHA256X86_64: "1ce4", OpencodeSHA256Aarch64: "abf3",
 		GH: "v2.103.3", GHSHA256X86_64: "9a9a", GHSHA256Aarch64: "8b8b",
-		Protoc: "36.2", ProtocSHA256X86_64: "aaaa", ProtocSHA256Aarch64: "bbbb",
+		Gitleaks: "v8.30.1",
+		Protoc:   "36.2", ProtocSHA256X86_64: "aaaa", ProtocSHA256Aarch64: "bbbb",
 		ProtocGenGo: "v1.36.12", ProtocGenGoGRPC: "v1.6.2",
 		ToolDependencyFloors: "golang.org/x/mod@v0.41.0", SerenaDependencyFloors: "urllib3>=2.8.0",
 		Node: "v26.10.0", NodeSHA256X86_64: "cccc", NodeSHA256Aarch64: "dddd", Npm: "12.2.0",
@@ -121,7 +122,8 @@ func TestBuild_BuildArgsCarryEveryInput(t *testing.T) {
 		"SHELLCHECK_SHA256_X86_64": "8c3b", "SHELLCHECK_SHA256_AARCH64": "12b3",
 		"OPENCODE_VERSION": "v1.18.35", "OPENCODE_SHA256_X86_64": "1ce4", "OPENCODE_SHA256_AARCH64": "abf3",
 		"GH_VERSION": "v2.103.3", "GH_SHA256_X86_64": "9a9a", "GH_SHA256_AARCH64": "8b8b",
-		"PROTOC_VERSION": "36.2", "PROTOC_SHA256_X86_64": "aaaa", "PROTOC_SHA256_AARCH64": "bbbb",
+		"GITLEAKS_VERSION": "v8.30.1",
+		"PROTOC_VERSION":   "36.2", "PROTOC_SHA256_X86_64": "aaaa", "PROTOC_SHA256_AARCH64": "bbbb",
 		"PROTOC_GEN_GO_VERSION": "v1.36.12", "PROTOC_GEN_GO_GRPC_VERSION": "v1.6.2",
 		"NODE_VERSION": "v26.10.0", "NODE_SHA256_X86_64": "cccc", "NODE_SHA256_AARCH64": "dddd", "NPM_VERSION": "12.2.0",
 		"UV_VERSION": "0.12.23", "UV_SHA256_X86_64": "eeee", "UV_SHA256_AARCH64": "ffff",
@@ -167,29 +169,30 @@ func TestDockerfile_DeclaresEveryBuildArgAndLabel(t *testing.T) {
 		t.Error("the agent CLIs must be installed at their pinned versions, never @latest")
 	}
 
-	// Every ARG the Dockerfile declares is either one of the content-tag
-	// inputs in Build.BuildArgs(), or named on this allow-list: a build-host
-	// property (the dev caches, go-quicbaas#1159) that never changes the
-	// image's content tag. An ARG that is neither is a hole: nobody reviewed
+	// Every ARG the Dockerfile declares is one of the content-tag inputs in
+	// Build.BuildArgs(). An ARG that is not is a hole: nobody reviewed
 	// whether it belongs on the tag.
-	optionalBuildEnvArgs := map[string]bool{
-		"DEVCACHE_GOPROXY":      true,
-		"DEVCACHE_NPM_REGISTRY": true,
-	}
 	for _, arg := range dockerfileArgNames(dockerfile) {
-		if _, ok := buildArgs[arg]; ok {
-			continue
-		}
-		if !optionalBuildEnvArgs[arg] {
-			t.Errorf("ARG %s is declared but is neither a Build.BuildArgs() input nor on the optional build-environment allow-list", arg)
+		if _, ok := buildArgs[arg]; !ok {
+			t.Errorf("ARG %s is declared but is not a Build.BuildArgs() input", arg)
 		}
 	}
-	for arg := range optionalBuildEnvArgs {
-		if !strings.Contains(dockerfile, "ARG "+arg) {
-			t.Errorf("the Dockerfile does not declare ARG %s", arg)
+	// The dev caches (go-quicbaas#1159) are build-host properties that the
+	// image history must never record: each reaches the build only as a
+	// BuildKit secret, never as an ARG (recorded with its value in front of
+	// every RUN that uses it) or an ENV (kept in the image config).
+	for arg, id := range map[string]string{
+		"DEVCACHE_GOPROXY":      "devcache_goproxy",
+		"DEVCACHE_NPM_REGISTRY": "devcache_npm_registry",
+	} {
+		if strings.Contains(dockerfile, "ARG "+arg) {
+			t.Errorf("the Dockerfile must never declare ARG %s: a build arg is recorded in the image history", arg)
 		}
 		if strings.Contains(dockerfile, "ENV "+arg) {
-			t.Errorf("ARG %s must never become an ENV: it would outlive the RUN that needs it", arg)
+			t.Errorf("the Dockerfile must never ENV %s: it would be kept in the image config", arg)
+		}
+		if !strings.Contains(dockerfile, "--mount=type=secret,id="+id) {
+			t.Errorf("the Dockerfile does not read %s from the build secret %s", arg, id)
 		}
 	}
 	for _, name := range []string{"GOPROXY", "npm_config_registry"} {
@@ -264,17 +267,87 @@ func TestDockerfile_EmbedsDevcacheEnvAtThePinnedDigest(t *testing.T) {
 	}
 }
 
+// dockerfileRuns returns every RUN instruction in the Dockerfile, with its
+// backslash-continued lines joined by newlines.
+func dockerfileRuns(dockerfile string) []string {
+	var runs []string
+	var current []string
+	for _, line := range strings.Split(dockerfile, "\n") {
+		if current == nil && !strings.HasPrefix(line, "RUN ") {
+			continue
+		}
+		current = append(current, line)
+		if !strings.HasSuffix(strings.TrimRight(line, " \t"), `\`) {
+			runs = append(runs, strings.Join(current, "\n"))
+			current = nil
+		}
+	}
+	if current != nil {
+		runs = append(runs, strings.Join(current, "\n"))
+	}
+	return runs
+}
+
+// devcacheSecretPath is where a BuildKit secret mount places secret id.
+func devcacheSecretPath(id string) string { return "/run/secrets/" + id }
+
+// TestDockerfile_EveryDevcacheSecretReadIsMounted proves no RUN reads a
+// dev-cache secret it did not mount, and none mounts one it does not read:
+// an unmounted read is silently "no cache".
+func TestDockerfile_EveryDevcacheSecretReadIsMounted(t *testing.T) {
+	for _, id := range []string{"devcache_goproxy", "devcache_npm_registry"} {
+		mount := "RUN --mount=type=secret,id=" + id + " "
+		for _, run := range dockerfileRuns(string(Dockerfile)) {
+			reads := strings.Contains(run, devcacheSecretPath(id))
+			mounts := strings.HasPrefix(run, mount)
+			if reads != mounts {
+				t.Errorf("a RUN reads %s = %v but mounts secret %s = %v: %.120q", devcacheSecretPath(id), reads, id, mounts, run)
+			}
+		}
+	}
+}
+
 // TestDockerfile_GoInstallUsesDevcacheProxyChain proves the toolchain stage's
-// `go install` / `go get` / `go build` RUN feeds DEVCACHE_GOPROXY through
-// Go's `|` fallback chain -- never `,`, which fails a build outright on a
-// cache outage -- and sets none of GOPRIVATE, GONOPROXY or GONOSUMDB, so
-// every module, first-party included, resolves through the proxy and is
-// checked against the checksum database
+// `go install` / `go get` / `go build` RUN mounts the devcache_goproxy secret
+// (#3168: never an ARG, whose value the image history records), reads it,
+// and feeds it through Go's `|` fallback chain -- never `,`, which fails a
+// build outright on a cache outage -- and that the Dockerfile sets none of
+// GOPRIVATE, GONOPROXY or GONOSUMDB, so every module, first-party included,
+// resolves through the proxy and is checked against the checksum database
 // (../handbook/software/conventions/devops.md section 2a).
 func TestDockerfile_GoInstallUsesDevcacheProxyChain(t *testing.T) {
 	dockerfile := string(Dockerfile)
-	if !strings.Contains(dockerfile, `GOPROXY="${DEVCACHE_GOPROXY:+${DEVCACHE_GOPROXY%/}|https://proxy.golang.org|direct}"`) {
-		t.Error("the Go install RUN does not build GOPROXY from DEVCACHE_GOPROXY with the | fallback chain")
+	var goRuns []string
+	for _, run := range dockerfileRuns(dockerfile) {
+		if strings.Contains(run, "devcache_goproxy") {
+			goRuns = append(goRuns, run)
+		}
+	}
+	if len(goRuns) != 1 {
+		t.Fatalf("%d RUNs use the devcache_goproxy secret, want exactly the one Go install RUN", len(goRuns))
+	}
+	run := goRuns[0]
+	readSecret := `DEVCACHE_GOPROXY="$(cat ` + devcacheSecretPath("devcache_goproxy") + ` 2>/dev/null || :)"`
+	chain := `GOPROXY="${DEVCACHE_GOPROXY:+${DEVCACHE_GOPROXY%/}|https://proxy.golang.org|direct}"`
+	checks := []struct{ want, why string }{
+		{"RUN --mount=type=secret,id=devcache_goproxy ", "does not start by mounting the devcache_goproxy secret"},
+		{readSecret, "does not read the devcache_goproxy secret, tolerating its absence"},
+		{chain, "does not build GOPROXY from the secret's value with the | fallback chain"},
+		{"go install ", "is not the RUN that runs go install"},
+	}
+	for _, c := range checks {
+		if !strings.Contains(run, c.want) {
+			t.Errorf("the Go install RUN %s (want %q)", c.why, c.want)
+		}
+	}
+	if !strings.HasPrefix(run, checks[0].want) {
+		t.Error("the devcache_goproxy mount must be the RUN's own first flag")
+	}
+	if strings.Index(run, readSecret) > strings.Index(run, chain) || strings.Index(run, chain) > strings.Index(run, "go install ") {
+		t.Error("the Go install RUN must read the secret, then build GOPROXY, then go install")
+	}
+	if strings.Contains(run, "|https://proxy.golang.org,") || strings.Contains(run, ",https://proxy.golang.org") {
+		t.Error("the Go install RUN chains GOPROXY with ',': a cache outage would fail the build")
 	}
 	for _, name := range []string{"GOPRIVATE=", "GONOPROXY=", "GONOSUMDB="} {
 		if strings.Contains(dockerfile, name) {
@@ -310,6 +383,36 @@ func TestDockerfile_NpmInstallEvalsDevcacheEnvFirst(t *testing.T) {
 	}
 	if !(heredocAt < evalAt && evalAt < installAt) {
 		t.Errorf("expected devcache-env embedded, then eval'd, then npm install -g; got offsets %d, %d, %d", heredocAt, evalAt, installAt)
+	}
+}
+
+// TestDockerfile_NpmInstallsMountTheRegistrySecret proves both npm RUNs (the
+// npm/language-server install and the agent-CLI install) mount the
+// devcache_npm_registry secret (#3168: never an ARG) and read it into
+// DEVCACHE_NPM_REGISTRY before devcache-env turns it into npm's registry.
+func TestDockerfile_NpmInstallsMountTheRegistrySecret(t *testing.T) {
+	readSecret := `DEVCACHE_NPM_REGISTRY="$(cat ` + devcacheSecretPath("devcache_npm_registry") + ` 2>/dev/null || :)"`
+	var npmRuns []string
+	for _, run := range dockerfileRuns(string(Dockerfile)) {
+		if strings.Contains(run, `eval "$(devcache-env)"`) {
+			npmRuns = append(npmRuns, run)
+		}
+	}
+	if len(npmRuns) != 2 {
+		t.Fatalf("%d RUNs eval devcache-env, want the two npm install RUNs", len(npmRuns))
+	}
+	for _, run := range npmRuns {
+		if !strings.HasPrefix(run, "RUN --mount=type=secret,id=devcache_npm_registry ") {
+			t.Errorf("an npm RUN does not start by mounting the devcache_npm_registry secret: %.120q", run)
+		}
+		readAt := strings.Index(run, readSecret)
+		exportAt := strings.Index(run, "export DEVCACHE_NPM_REGISTRY;")
+		evalAt := strings.Index(run, `eval "$(devcache-env)"`)
+		installAt := strings.Index(run, "npm install -g ")
+		if readAt == -1 || exportAt == -1 || installAt == -1 || !(readAt < exportAt && exportAt < evalAt && evalAt < installAt) {
+			t.Errorf("an npm RUN must read the secret, export it, eval devcache-env, then npm install -g; got offsets %d, %d, %d, %d: %.120q",
+				readAt, exportAt, evalAt, installAt, run)
+		}
 	}
 }
 
@@ -403,7 +506,7 @@ func TestToolchainPins_AreTheRepositorysPins(t *testing.T) {
 func TestPins_ValidateNamesWhatIsMissing(t *testing.T) {
 	var missing *PinsMissingError
 	err := Pins{}.Validate()
-	if !errors.As(err, &missing) || len(missing.Missing) != 45 ||
+	if !errors.As(err, &missing) || len(missing.Missing) != 46 ||
 		!strings.Contains(err.Error(), "GOPLS_VERSION") || !strings.Contains(err.Error(), "SHELLCHECK_SHA256_AARCH64") ||
 		!strings.Contains(err.Error(), "OPENCODE_SHA256_AARCH64") || !strings.Contains(err.Error(), "GH_SHA256_AARCH64") || !strings.Contains(err.Error(), "GO_TOOL_DEPENDENCY_FLOORS") ||
 		!strings.Contains(err.Error(), "SERENA_DEPENDENCY_FLOORS") || !strings.Contains(err.Error(), "PROTOC_VERSION") ||
@@ -616,6 +719,55 @@ func TestDockerfile_RemovesNpmAfterTheLastGlobalInstall(t *testing.T) {
 	}
 }
 
+// TestDockerfile_SerenaTypeScriptIsInstalledWhereSerenaPinsIt proves the image
+// carries serena's own TypeScript installation, where serena pins tsserver for
+// an untrusted project, under a SERENA_HOME that does not follow the spawn's
+// HOME, and that the build proves serena starts the TypeScript server from it.
+func TestDockerfile_SerenaTypeScriptIsInstalledWhereSerenaPinsIt(t *testing.T) {
+	dockerfile := string(Dockerfile)
+	useradd := strings.Index(dockerfile, "useradd ")
+	user := strings.Index(dockerfile, "\nUSER ${AGENT_UID}:${AGENT_GID}")
+	if useradd == -1 || user == -1 {
+		t.Fatalf("want the agent user's useradd and USER lines; got offsets %d, %d", useradd, user)
+	}
+	env := strings.Index(dockerfile, "\nENV SERENA_HOME=/home/agent/.serena\n")
+	if env == -1 || env < useradd {
+		t.Fatalf("want ENV SERENA_HOME=/home/agent/.serena declared after the useradd; got offsets %d, %d", env, useradd)
+	}
+	const tsLsp = "$SERENA_HOME/language_servers/static/TypeScriptLanguageServer/ts-lsp"
+	afterEnv := dockerfile[env:]
+	for _, piece := range []struct{ what, text string }{
+		{"the ts-lsp install directory", `ts_lsp="` + tsLsp + `"`},
+		{"the typescript and typescript-language-server copy into ts-lsp/node_modules", `cp -a /opt/serena/language-servers/lib/node_modules/typescript /opt/serena/language-servers/lib/node_modules/typescript-language-server "$ts_lsp/node_modules/"`},
+		{"the typescript-language-server bin link", `"$ts_lsp/node_modules/.bin/typescript-language-server"`},
+		{"the TypeScript version assertion", `= "${TYPESCRIPT_VERSION}"`},
+		{"the typescript-language-server version assertion", `= "${TYPESCRIPT_LANGUAGE_SERVER_VERSION}"`},
+		{"serena's own install-dir assertion", "from solidlsp.language_servers.typescript_language_server import _get_install_dir, DEFAULT_TYPESCRIPT_VERSION, DEFAULT_TYPESCRIPT_LANGUAGE_SERVER_VERSION"},
+		{"the SERENA_HOME ownership", `chown -R "${AGENT_UID}:${AGENT_GID}" "$SERENA_HOME"`},
+	} {
+		at := strings.Index(afterEnv, piece.text)
+		if at == -1 || env+at > user {
+			t.Errorf("%s is missing between ENV SERENA_HOME and USER: want %q", piece.what, piece.text)
+		}
+	}
+	afterUser := dockerfile[user:]
+	for _, piece := range []struct{ what, text string }{
+		{"the temporary SERENA_HOME linked to the image's language servers", `ln -s "$SERENA_HOME/language_servers" "$t/serena/language_servers"`},
+		{"the start check's project create", `SERENA_HOME="$t/serena" serena project create "$t/project" --language typescript`},
+		{"the start check's index-file on a .ts file", `SERENA_HOME="$t/serena" timeout 300 serena project index-file "$t/project/greeter.ts" "$t/project" -v`},
+		{"the start check's symbol assertion", `grep -qF -- '- greet at line' "$t/index.log"`},
+		{"the start check's download check", `find -L "$SERENA_HOME/language_servers" -type f -newer "$t/marker"`},
+		{"the start check's clean SERENA_HOME assertion", `test "$(ls -A "$SERENA_HOME")" = "language_servers"`},
+	} {
+		if !strings.Contains(afterUser, piece.text) {
+			t.Errorf("%s does not run after USER: want %q", piece.what, piece.text)
+		}
+	}
+	if strings.Contains(dockerfile, "trusted_project_path_patterns") {
+		t.Error("the image must not mark any project trusted: serena pins tsserver only for an untrusted one")
+	}
+}
+
 // TestProbes_AssertNpmIsAbsent pins the offline probe that holds the image
 // without npm, and that no probe still runs npm.
 func TestProbes_AssertNpmIsAbsent(t *testing.T) {
@@ -633,5 +785,35 @@ func TestProbes_AssertNpmIsAbsent(t *testing.T) {
 	}
 	if len(absent) != 1 || !absent[0].NetworkNone {
 		t.Fatalf("want exactly one offline npm-absent probe, got %+v", absent)
+	}
+}
+
+// TestDockerfile_GitRefusesCredentialsInURL pins that the image's git refuses
+// a remote URL that carries a credential (go-quicbaas#3467): the setting is
+// made at system scope in the layer that installs git, after git is installed,
+// and the image's tool check asserts it.
+func TestDockerfile_GitRefusesCredentialsInURL(t *testing.T) {
+	dockerfile := string(Dockerfile)
+	const (
+		gitPackage = "        git \\\n"
+		setConfig  = "git config --system transfer.credentialsInUrl die; \\\n"
+		assertConf = `test "$(git config --system --get transfer.credentialsInUrl)" = die; \`
+	)
+	pkg := strings.Index(dockerfile, gitPackage)
+	if pkg < 0 {
+		t.Fatalf("the Dockerfile has no %q package line", gitPackage)
+	}
+	set := strings.Index(dockerfile, setConfig)
+	if set < 0 {
+		t.Fatalf("the Dockerfile does not run %q; git would accept a remote URL that carries a credential", setConfig)
+	}
+	if set <= pkg {
+		t.Fatalf("%q runs before git is installed (offset %d, git package at %d)", setConfig, set, pkg)
+	}
+	if next := strings.Index(dockerfile[pkg:], "\nRUN "); next >= 0 && set > pkg+next {
+		t.Fatalf("%q is not in the RUN that installs git", setConfig)
+	}
+	if !strings.Contains(dockerfile, assertConf) {
+		t.Fatalf("the Dockerfile's tool check does not assert %q", assertConf)
 	}
 }

@@ -19,10 +19,11 @@ import (
 	"context"
 	"fmt"
 
-	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
-	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
 // =============================================================================
@@ -71,6 +72,12 @@ type CallerGrantDeniedError struct {
 	Resource string
 	Action   string
 	Reason   string
+}
+
+// ErrorCode classifies the refusal as forbidden, so a tool call answers
+// permission denied rather than an internal error.
+func (e *CallerGrantDeniedError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrForbidden
 }
 
 // Error returns the error message.
@@ -607,9 +614,17 @@ func (r *ToolRegistry) executeIAMFederationUpdateProvider(ctx context.Context, a
 		updated.AllowLinking = getBool(args, "allow_linking")
 	}
 
-	// Setting provisioning or linking grants role membership, as the gRPC
-	// update decides for the request's settings.
-	if iam.ProviderGrantsRoles(&iam.ExternalProvider{AutoProvision: getBool(args, "auto_provision"), AllowLinking: getBool(args, "allow_linking")}) {
+	// Turning provisioning or linking on, or naming default roles, grants
+	// role membership, as the gRPC update decides for the request's
+	// settings. This tool does not apply default_roles, but arguments that
+	// name them are still refused without roles:assign, so the check reads
+	// every setting the gRPC update gates.
+	settings := &iam.ExternalProvider{
+		AutoProvision: getBool(args, "auto_provision"),
+		AllowLinking:  getBool(args, "allow_linking"),
+		DefaultRoles:  getStringSlice(args, "default_roles"),
+	}
+	if iam.ProviderGrantsRoles(settings) {
 		if err := r.requireTenantGrant(ctx, existing.TenantID, "roles", "assign"); err != nil {
 			return nil, err
 		}

@@ -19,7 +19,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,12 +59,17 @@ func (e *PrincipalAuthError) Error() string {
 func (e *PrincipalAuthError) Unwrap() error { return e.Cause }
 
 // enrolledPrincipal is a suite principal enrolled in one cluster: its tenant,
-// the client cert it logs in with and its current bearer.
+// the client cert it logs in with and its bearer at each node.
 type enrolledPrincipal struct {
 	tenantID string
 	certPEM  []byte
 	keyPEM   []byte
-	token    pivCachedToken
+	// tokens holds the principal's bearer per REST endpoint it logged in at.
+	// All nodes sign and verify with one replicated key
+	// (pkg/server/iam_init.go), so a bearer is good at every node of its
+	// cluster, not only at the node that issued it (TestClusterCrossNodeToken
+	// in test/integration/cluster covers it).
+	tokens map[string]pivCachedToken
 	// loginURL, when set, is where the principal logs in instead of at the
 	// registry key it is stored under.
 	loginURL string
@@ -115,36 +122,130 @@ func loginWithPIVCA(ctx context.Context, baseURL string, certPEM, keyPEM []byte)
 
 // bearer returns the principal's bearer for the cluster at baseURL, enrolling
 // the principal on first use and logging in again once the bearer nears
-// expiry. A failed enrollment is not remembered, so the next call retries it.
+// expiry.
 func (r *principalRegistry) bearer(ctx context.Context, baseURL string) (string, error) {
-	baseURL = strings.TrimRight(baseURL, "/")
+	return r.bearerAt(ctx, baseURL, baseURL)
+}
+
+// bearerAt returns the principal's bearer issued by the node at loginURL,
+// enrolling the principal in the cluster at clusterURL on first use and
+// logging in at loginURL again once that node's bearer nears expiry. A failed
+// enrollment is not remembered, so the next call retries it. The login happens
+// at loginURL itself: every cluster member trusts every member's issuing CA as
+// a client CA, and a node still loading that trust is covered by the bounded
+// wait in loginWithPIVCA (retryUntilNodeTrusts).
+func (r *principalRegistry) bearerAt(ctx context.Context, clusterURL, loginURL string) (string, error) {
+	clusterURL = strings.TrimRight(clusterURL, "/")
+	loginURL = strings.TrimRight(loginURL, "/")
 
 	r.Lock()
 	defer r.Unlock()
 
-	principal, ok := r.principals[baseURL]
+	principal, ok := r.principals[clusterURL]
 	if !ok {
-		enrolled, err := r.enroll(ctx, baseURL)
+		enrolled, err := r.enroll(ctx, clusterURL)
 		if err != nil {
 			return "", err
 		}
 		principal = enrolled
-		r.principals[baseURL] = principal
+		r.principals[clusterURL] = principal
 	}
-	if pivCachedTokenUsable(principal.token, time.Now()) {
-		return principal.token.Bearer, nil
-	}
-
-	loginURL := baseURL
 	if principal.loginURL != "" {
 		loginURL = principal.loginURL
 	}
+	if principal.tokens == nil {
+		principal.tokens = make(map[string]pivCachedToken)
+	}
+	if token, ok := principal.tokens[loginURL]; ok && pivCachedTokenUsable(token, time.Now()) {
+		return token.Bearer, nil
+	}
+
 	bearer, expiresIn, err := r.login(ctx, loginURL, principal.certPEM, principal.keyPEM)
 	if err != nil {
 		return "", &PrincipalAuthError{Principal: r.name, Step: "PIV login", TenantID: principal.tenantID, Cause: err}
 	}
-	principal.token = pivCachedToken{Bearer: bearer, ExpiresAt: bearerExpiry(expiresIn)}
+	principal.tokens[loginURL] = pivCachedToken{Bearer: bearer, ExpiresAt: bearerExpiry(expiresIn)}
 	return bearer, nil
+}
+
+// loginURLFor returns the REST endpoint on the host target names, so a call
+// carries a bearer the called node signed. A target on no listed node (a
+// Unix socket, an unknown host, none) gets clusterURL.
+func loginURLFor(clusterURL, target string) string {
+	authority := targetAuthority(target)
+	if authority == "" {
+		return clusterURL
+	}
+	rest := GetRESTEndpoints()
+	// A REST target names its node by authority: nodes that share a host
+	// differ only by port.
+	for _, endpoint := range rest {
+		if targetAuthority(endpoint) == authority {
+			return endpoint
+		}
+	}
+	// Another transport's endpoint names its node by its place in that
+	// transport's configured node list, which matches the REST list.
+	for _, endpoints := range [][]string{GetClusterEndpoints(), GetQUICEndpoints(), GetMCPEndpoints()} {
+		for i, endpoint := range endpoints {
+			if i < len(rest) && targetAuthority(endpoint) == authority {
+				return rest[i]
+			}
+		}
+	}
+	// A target no list names is matched by host only when one node alone
+	// has that host; a shared host cannot say which node it is.
+	host := targetHostname(target)
+	match := ""
+	for _, endpoint := range rest {
+		if targetHostname(endpoint) != host {
+			continue
+		}
+		if match != "" {
+			return clusterURL
+		}
+		match = endpoint
+	}
+	if match != "" {
+		return match
+	}
+	return clusterURL
+}
+
+// targetAuthority returns target's host:port, with the host lower-cased and
+// the scheme's default port filled in for a URL that names none, or "".
+func targetAuthority(target string) string {
+	if u, err := url.Parse(target); err == nil && u.Host != "" {
+		port := u.Port()
+		if port == "" {
+			switch u.Scheme {
+			case "https":
+				port = "443"
+			case "http":
+				port = "80"
+			}
+		}
+		if port == "" {
+			return strings.ToLower(u.Hostname())
+		}
+		return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+	}
+	if host, port, err := net.SplitHostPort(target); err == nil && host != "" {
+		return net.JoinHostPort(strings.ToLower(host), port)
+	}
+	return ""
+}
+
+// targetHostname returns the hostname of target: a URL such as gRPC's
+// "https://test-node2:50051/pkg.Service", or a bare "host:port".
+func targetHostname(target string) string {
+	if u, err := url.Parse(target); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	if host, _, err := net.SplitHostPort(target); err == nil {
+		return host
+	}
+	return target
 }
 
 // tenantID returns the tenant of the principal enrolled for baseURL, or ""
@@ -215,14 +316,15 @@ func (r *principalRegistry) mustBearer(t *testing.T, baseURL string) string {
 
 // newTokenSource enrolls the principal of the first REST endpoint's cluster
 // up front, so a provisioning failure surfaces with its cause rather than
-// later as a refused call, and then refreshes the bearer on demand.
+// later as a refused call, and then returns, per call, the bearer of the node
+// the call goes to.
 func (r *principalRegistry) newTokenSource(ctx context.Context) (dataplane.TokenSource, error) {
 	baseURL := GetRESTEndpoints()[0]
 	if _, err := r.bearer(ctx, baseURL); err != nil {
 		return nil, err
 	}
 	return func(ctx context.Context) (string, error) {
-		return r.bearer(ctx, baseURL)
+		return r.bearerAt(ctx, baseURL, loginURLFor(baseURL, dataplane.Target(ctx)))
 	}, nil
 }
 
@@ -260,6 +362,20 @@ func (r *principalRegistry) newGRPCCredentials(ctx context.Context) (credentials
 		return nil, err
 	}
 	return creds, nil
+}
+
+// newGRPCCredentialsAt is newGRPCCredentials with every bearer logged in at
+// loginURL, for a client that dials a node by an address no listed REST
+// endpoint names, such as a container's published port: the bearer is the
+// one that node issued.
+func (r *principalRegistry) newGRPCCredentialsAt(ctx context.Context, loginURL string) (credentials.PerRPCCredentials, error) {
+	baseURL := GetRESTEndpoints()[0]
+	if _, err := r.bearer(ctx, baseURL); err != nil {
+		return nil, err
+	}
+	return dataplane.NewBearerCredentials(func(ctx context.Context) (string, error) {
+		return r.bearerAt(ctx, baseURL, loginURL)
+	})
 }
 
 // newHTTPClient returns NewHTTPClient's client with every request carrying

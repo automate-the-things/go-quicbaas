@@ -549,36 +549,16 @@ func TestDiscoveryLabel_NamesTheDefault(t *testing.T) {
 	}
 }
 
-// TestMergeTrainLabel_SaysWhyATrainIsOff keeps a train that is on in the
-// binding but cannot run from reading as running: a train's pull request lands
-// only on a verdict from a reviewer profile that counts toward merge, so a
-// project with none cannot run one.
-func TestMergeTrainLabel_SaysWhyATrainIsOff(t *testing.T) {
-	no, yes := false, true
-	reviewer := sdlcSDK.ReviewerConfig{Agent: "codex-reviewer", Login: "codex"}
-	advisory := sdlcSDK.ReviewerConfig{Agent: "codex-reviewer", Login: "codex", CountsTowardMerge: &no}
-	counting := sdlcSDK.ReviewerConfig{Name: "qwen", Agent: "vllm-reviewer", Login: "qwen", CountsTowardMerge: &yes}
-	const off = "off (no reviewer profile that counts toward merge to review a train)"
-	cases := []struct {
-		name       string
-		policy     sdlcSDK.MergeTrainPolicy
-		reviewer   sdlcSDK.ReviewerConfig
-		alternates []sdlcSDK.ReviewerConfig
-		want       string
-	}{
-		{"default size", sdlcSDK.MergeTrainPolicy{}, reviewer, nil, "on, default size"},
-		{"bounded", sdlcSDK.MergeTrainPolicy{MaxSize: 3}, reviewer, nil, "on, up to 3 change(s)"},
-		{"disabled", sdlcSDK.MergeTrainPolicy{Disabled: true}, reviewer, nil, "off"},
-		{"no reviewer", sdlcSDK.MergeTrainPolicy{}, sdlcSDK.ReviewerConfig{}, nil, off},
-		{"advisory only", sdlcSDK.MergeTrainPolicy{}, advisory, []sdlcSDK.ReviewerConfig{{Name: "other", Agent: "vllm-reviewer"}}, off},
-		{"counting alternate", sdlcSDK.MergeTrainPolicy{}, advisory, []sdlcSDK.ReviewerConfig{counting}, "on, default size"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := mergeTrainLabel(tc.policy, tc.reviewer, tc.alternates); got != tc.want {
-				t.Fatalf("mergeTrainLabel(%+v) = %q, want %q", tc.policy, got, tc.want)
-			}
-		})
+// TestFormatSDLCBinding_NoMergeTrainRow proves the binding view no longer
+// shows a merge-train row: the train is retired with its setting (SF-TR-01),
+// and every verified lane lands on its epic's one pull request.
+func TestFormatSDLCBinding_NoMergeTrainRow(t *testing.T) {
+	binding := &sdlcSDK.ProjectBinding{ProjectID: "proj-1", Reviewer: sdlcSDK.ReviewerConfig{Agent: "codex-reviewer", Login: "codex"}}
+	for _, format := range []string{"table", "json", "yaml"} {
+		var out bytes.Buffer
+		require.NoError(t, formatSDLCBinding(binding, format, &out), format)
+		assert.NotContains(t, strings.ToLower(out.String()), "merge train", format)
+		assert.NotContains(t, out.String(), "merge_train", format)
 	}
 }
 
