@@ -2527,15 +2527,15 @@ type RaftBootstrapConfig struct {
 	DirectURL string `mapstructure:"direct_url"`
 }
 
-// Typed errors returned by BootstrapConfig.Validate.
+// Typed errors returned by BootstrapConfig.validate.
 var (
-	// ErrSeedWithoutTrust is returned when bootstrap.seed names a seed and
+	// errSeedWithoutTrust is returned when bootstrap.seed names a seed and
 	// bootstrap.seed_trust pins no public key to check its signature against.
-	ErrSeedWithoutTrust = errors.New("config: bootstrap.seed is set without bootstrap.seed_trust")
+	errSeedWithoutTrust = errors.New("config: bootstrap.seed is set without bootstrap.seed_trust")
 
-	// ErrSeedTrustNotPublicKey is returned when bootstrap.seed_trust is not a
+	// errSeedTrustNotPublicKey is returned when bootstrap.seed_trust is not a
 	// single PEM "PUBLIC KEY" block. A private key there is refused.
-	ErrSeedTrustNotPublicKey = errors.New("config: bootstrap.seed_trust is not a PEM public key")
+	errSeedTrustNotPublicKey = errors.New("config: bootstrap.seed_trust is not a PEM public key")
 )
 
 // seedTrustPEMType is the PEM block type of a PKIX SubjectPublicKeyInfo.
@@ -2556,33 +2556,33 @@ type BootstrapConfig struct {
 	SeedTrust string `mapstructure:"seed_trust" json:"seed_trust,omitempty" yaml:"seed_trust,omitempty"`
 }
 
-// Validate checks the bootstrap block. A seed without a pinned public key
-// returns ErrSeedWithoutTrust; a seed_trust that is not exactly one PEM
-// "PUBLIC KEY" block returns ErrSeedTrustNotPublicKey. An empty block is
+// validate checks the bootstrap block. A seed without a pinned public key
+// $1errSeedWithoutTrust; a seed_trust that is not exactly one PEM
+// "PUBLIC KEY" block returns errSeedTrustNotPublicKey. An empty block is
 // valid: the node starts without a seed.
-func (b BootstrapConfig) Validate() error {
+func (b BootstrapConfig) validate() error {
 	seed := strings.TrimSpace(b.Seed)
 	trust := strings.TrimSpace(b.SeedTrust)
 	if trust == "" {
 		if seed != "" {
-			return ErrSeedWithoutTrust
+			return errSeedWithoutTrust
 		}
 		return nil
 	}
-	if _, err := b.SeedTrustKey(); err != nil {
+	if _, err := b.seedTrustKey(); err != nil {
 		return err
 	}
 	return nil
 }
 
-// SeedTrustKey returns the DER bytes of the pinned public key, or
-// ErrSeedTrustNotPublicKey when seed_trust is not exactly one PEM
+// seedTrustKey returns the DER bytes of the pinned public key, or
+// $1errSeedTrustNotPublicKey when seed_trust is not exactly one PEM
 // "PUBLIC KEY" block.
-func (b BootstrapConfig) SeedTrustKey() ([]byte, error) {
+func (b BootstrapConfig) seedTrustKey() ([]byte, error) {
 	block, rest := pem.Decode([]byte(strings.TrimSpace(b.SeedTrust)))
 	if block == nil || block.Type != seedTrustPEMType || len(block.Bytes) == 0 ||
 		len(block.Headers) != 0 || len(strings.TrimSpace(string(rest))) != 0 {
-		return nil, ErrSeedTrustNotPublicKey
+		return nil, errSeedTrustNotPublicKey
 	}
 	return block.Bytes, nil
 }
