@@ -189,10 +189,6 @@ func (e *CertLoginFactorRemoveError) Unwrap() error {
 	return e.Cause
 }
 
-// CertLoginFactorOwnerMismatchError reports that the certificate being bound is
-// already enrolled as a login factor for a DIFFERENT user. Accepting the binding
-// would advertise a credential that authenticates somebody else, so enrollment
-// fails closed.
 // StrictUserAuthFactorLister is the fail-closed per-user factor
 // enumeration. Unlike UserAuthFactorServicer.List, which skips a factor it
 // cannot read and still answers with a nil error, ListStrict returns every
@@ -242,6 +238,10 @@ func (e *CertLoginFactorEnumerationError) Unwrap() error {
 	return e.Cause
 }
 
+// CertLoginFactorOwnerMismatchError reports that the certificate being bound is
+// already enrolled as a login factor for a DIFFERENT user. Accepting the binding
+// would advertise a credential that authenticates somebody else, so enrollment
+// fails closed.
 type CertLoginFactorOwnerMismatchError struct {
 	// RequestedUserID is the user the binding was requested for.
 	RequestedUserID uint64
