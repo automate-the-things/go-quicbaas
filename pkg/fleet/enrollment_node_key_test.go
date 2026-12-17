@@ -124,7 +124,6 @@ func TestProductionEnroller_NewNodeKeyEnrolsAgain(t *testing.T) {
 	}
 }
 
-
 // The key stored with the credentials is the key of the certificate the
 // enrolment handshake presented, not the key the node certificate file
 // holds when the two differ.

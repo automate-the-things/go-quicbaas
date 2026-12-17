@@ -805,7 +805,6 @@ func nodeKeyThumbprint(cfg *Config) (string, error) {
 	return qrdbsdk.ComputeSPKIThumbprint(cert), nil
 }
 
-
 // presentedClientCert records the client certificate a TLS handshake
 // presented.
 type presentedClientCert struct {
