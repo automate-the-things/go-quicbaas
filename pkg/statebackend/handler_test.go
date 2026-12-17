@@ -263,7 +263,6 @@ func TestHandler_StoreErrorsAreInternal(t *testing.T) {
 	}
 }
 
-
 // lookupFailObjects fails GET and DELETE as the object-storage service does
 // when its catalog lookup fails for a reason other than a miss.
 type lookupFailObjects struct {
