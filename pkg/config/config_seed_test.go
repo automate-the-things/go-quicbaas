@@ -65,18 +65,18 @@ func TestBootstrapConfig_SeedTrust(t *testing.T) {
 			indentYAML(keyPEM, "    ")+"\n")
 		require.Equal(t, "/etc/quicbaas/seed.json", cfg.Bootstrap.Seed)
 		require.Equal(t, strings.TrimSpace(keyPEM), strings.TrimSpace(cfg.Bootstrap.SeedTrust))
-		require.NoError(t, cfg.Bootstrap.Validate())
-		got, err := cfg.Bootstrap.SeedTrustKey()
+		require.NoError(t, cfg.Bootstrap.validate())
+		got, err := cfg.Bootstrap.seedTrustKey()
 		require.NoError(t, err)
 		require.Equal(t, der, got)
 	})
 
 	t.Run("an empty block is valid", func(t *testing.T) {
-		require.NoError(t, BootstrapConfig{}.Validate())
+		require.NoError(t, BootstrapConfig{}.validate())
 	})
 
 	t.Run("trust pinned with no seed is valid", func(t *testing.T) {
-		require.NoError(t, BootstrapConfig{SeedTrust: keyPEM}.Validate())
+		require.NoError(t, BootstrapConfig{SeedTrust: keyPEM}.validate())
 	})
 
 	privDER := []byte{0x30, 0x03, 0x02, 0x01, 0x00}
@@ -94,9 +94,9 @@ func TestBootstrapConfig_SeedTrust(t *testing.T) {
 	for name, trust := range refused {
 		t.Run("refuses "+name, func(t *testing.T) {
 			b := BootstrapConfig{Seed: "/etc/quicbaas/seed.json", SeedTrust: trust}
-			require.ErrorIs(t, b.Validate(), ErrSeedTrustNotPublicKey)
-			_, err := b.SeedTrustKey()
-			require.ErrorIs(t, err, ErrSeedTrustNotPublicKey)
+			require.ErrorIs(t, b.validate(), errSeedTrustNotPublicKey)
+			_, err := b.seedTrustKey()
+			require.ErrorIs(t, err, errSeedTrustNotPublicKey)
 		})
 	}
 }
@@ -106,11 +106,11 @@ func TestBootstrapConfig_SeedWithoutTrustRefused(t *testing.T) {
 		cfg := loadSeedYAML(t, "bootstrap:\n  seed: /etc/quicbaas/seed.json\n")
 		require.Equal(t, "/etc/quicbaas/seed.json", cfg.Bootstrap.Seed)
 		require.Empty(t, cfg.Bootstrap.SeedTrust)
-		require.ErrorIs(t, cfg.Bootstrap.Validate(), ErrSeedWithoutTrust)
+		require.ErrorIs(t, cfg.Bootstrap.validate(), errSeedWithoutTrust)
 	})
 
 	t.Run("blank trust", func(t *testing.T) {
 		b := BootstrapConfig{Seed: "/etc/quicbaas/seed.json", SeedTrust: "  \n"}
-		require.ErrorIs(t, b.Validate(), ErrSeedWithoutTrust)
+		require.ErrorIs(t, b.validate(), errSeedWithoutTrust)
 	})
 }
