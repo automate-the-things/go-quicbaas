@@ -171,8 +171,8 @@ func (st caStore) verifyHierarchy(certs map[string]*x509.Certificate) error {
 	return nil
 }
 
-// strays returns the CA certificates and CA keys the stores hold under a name
-// the CA configuration does not give. The configured names can change between
+// strays returns the CA certificates the stores hold under a name the CA
+// configuration does not give, and every CA key they hold. The configured names can change between
 // boots (a renamed root): a store that holds a CA, or only its key, under its
 // old name is not empty, and creating a new root over it would break the trust
 // of every client that pinned the old one.
@@ -221,9 +221,9 @@ func (st caStore) strayCerts(ctx context.Context, configured map[string]bool) ([
 	return others, nil
 }
 
-// strayKeys returns the CA keys kept, in the backend of any configured
-// identity, under a name not configured: a CA key whose certificate was lost
-// is still a trust anchor clients may have pinned.
+// strayKeys returns every CA key kept in the backend of any configured
+// identity, whatever its name or algorithm: a CA key whose certificate was
+// lost is still a trust anchor clients may have pinned.
 func (st caStore) strayKeys(ctx context.Context, configured map[string]bool) ([]caStoreItem, error) {
 	if st.keys == nil {
 		return nil, nil
@@ -248,11 +248,17 @@ func (st caStore) strayKeys(ctx context.Context, configured map[string]bool) ([]
 			if attrs == nil || !caKeyTypes[attrs.KeyType] {
 				continue
 			}
+			// Every CA key listed is evidence the store is occupied, a
+			// configured name too: a CA key kept under the configured name
+			// with another algorithm (the configured algorithm changed) is
+			// missed by the lookup of the configured identity, yet it is the
+			// trust anchor clients pinned.
 			name := unescapeStoreID(attrs.CN)
+			kind := "CA key under another name"
 			if configured[name] {
-				continue
+				kind = "CA key"
 			}
-			others = append(others, caStoreItem{kind: "CA key under another name", identity: name})
+			others = append(others, caStoreItem{kind: kind, identity: name})
 		}
 	}
 	return others, nil
