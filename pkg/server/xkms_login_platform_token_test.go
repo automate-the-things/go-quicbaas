@@ -759,7 +759,6 @@ func TestXKMSLoginPlatformToken_PasskeyOtherTenantRefused(t *testing.T) {
 	assertPasskeyRefused(t, rec)
 }
 
-
 // TestXKMSLoginPlatformToken_PasskeyPublicRouteRefusesTenantUser proves the
 // public passkey finish, which binds no tenant, still issues no bearer to a
 // tenant user: only the tenant-scoped finish does.
