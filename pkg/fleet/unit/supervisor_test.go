@@ -266,6 +266,25 @@ func TestSupervisor_ADependencyCycleRefusesEveryStart(t *testing.T) {
 	require.ErrorAs(t, s.Start(testCtx(t), "a"), &cycle)
 }
 
+
+// Every unit name is one path component of its own, used as is for its
+// notify socket and its cgroup leaf, so two units never share either: a name
+// that is not one, or one listed twice, refuses every Start (#3689).
+func TestSupervisor_ANameThatCannotOwnItsSocketAndLeafRefusesEveryStart(t *testing.T) {
+	for _, units := range [][]Definition{
+		{helperUnit("a/proxy", "ready"), helperUnit("b/proxy", "ready")},
+		{helperUnit("..", "ready")},
+		{helperUnit("proxy", "ready"), helperUnit("proxy", "ready")},
+	} {
+		s := newSupervisor(t, Config{Units: units})
+		var invalid *InvalidUnitNameError
+		require.ErrorAs(t, s.Start(testCtx(t), units[0].Name), &invalid)
+		pid, err := s.PID(units[0].Name)
+		require.NoError(t, err)
+		require.Zero(t, pid, "a refused unit was launched")
+	}
+}
+
 func TestSupervisor_StartStartsTheUnitsInAfterFirst(t *testing.T) {
 	db := helperUnit("db", "ready")
 	web := helperUnit("web", "ready")

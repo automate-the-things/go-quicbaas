@@ -15,6 +15,17 @@ func (e *UnknownUnitError) Error() string {
 	return fmt.Sprintf("unit: unknown unit %q", e.Unit)
 }
 
+// InvalidUnitNameError is a unit name that cannot name the unit's own notify
+// socket and cgroup leaf, or that another unit of the node already uses.
+type InvalidUnitNameError struct {
+	Unit   string
+	Reason string
+}
+
+func (e *InvalidUnitNameError) Error() string {
+	return fmt.Sprintf("unit: invalid unit name %q: %s", e.Unit, e.Reason)
+}
+
 // UnitLaunchError is a unit whose process could not be started.
 type UnitLaunchError struct {
 	Unit  string

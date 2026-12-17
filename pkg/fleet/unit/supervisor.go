@@ -192,12 +192,15 @@ type Supervisor struct {
 	dirErr  error
 }
 
-// New returns a supervisor for cfg.Units. A dependency cycle or an unknown
-// dependency is reported by every Start.
+// New returns a supervisor for cfg.Units. An invalid or repeated unit name
+// (ValidateName), a dependency cycle or an unknown dependency is reported by
+// every Start.
 func New(cfg Config) *Supervisor {
 	cfg = cfg.withDefaults()
 	s := &Supervisor{cfg: cfg, units: make(map[string]*supervised, len(cfg.Units))}
-	s.order, s.orderErr = Order(cfg.Units)
+	if s.orderErr = validateUnits(cfg.Units); s.orderErr == nil {
+		s.order, s.orderErr = Order(cfg.Units)
+	}
 	for _, def := range cfg.Units {
 		if _, dup := s.units[def.Name]; !dup {
 			s.units[def.Name] = &supervised{def: cfg.resolve(def)}
@@ -495,7 +498,7 @@ func (s *Supervisor) listen(name string) (*NotifySocket, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, filepath.Base(name)+".sock")
+	path := filepath.Join(dir, name+".sock")
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return nil, &NotifySocketError{Path: path, Op: "remove stale", Cause: err}
 	}

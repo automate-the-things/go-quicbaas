@@ -50,10 +50,14 @@ func (m *CgroupManager) root() string {
 	return DefaultCgroupRoot
 }
 
-// leafPath is where one unit's leaf lives. filepath.Base keeps a unit name
-// from escaping the parent directory.
-func (m *CgroupManager) leafPath(name string) string {
-	return filepath.Join(m.root(), m.Parent, filepath.Base(name))
+// leafPath is where one unit's leaf lives. A name ValidateName refuses is
+// an error, so no name escapes the parent directory and two distinct names
+// never share a leaf.
+func (m *CgroupManager) leafPath(name string) (string, error) {
+	if err := ValidateName(name); err != nil {
+		return "", err
+	}
+	return filepath.Join(m.root(), m.Parent, name), nil
 }
 
 // Prepare creates the leaf for a unit, delegates the memory and cpu
@@ -70,7 +74,10 @@ func (m *CgroupManager) Prepare(name string, limits Limits) (*os.File, error) {
 	if !m.Enabled() {
 		return nil, nil
 	}
-	path := m.leafPath(name)
+	path, err := m.leafPath(name)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(path, 0o750); err != nil {
 		return nil, &CgroupError{Path: path, Op: "create", Cause: err}
 	}
@@ -155,7 +162,10 @@ func (m *CgroupManager) Remove(ctx context.Context, name string) error {
 	if !m.Enabled() {
 		return nil
 	}
-	path := m.leafPath(name)
+	path, err := m.leafPath(name)
+	if err != nil {
+		return err
+	}
 	if err := awaitEmpty(ctx, path); err != nil {
 		return err
 	}
