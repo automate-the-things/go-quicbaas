@@ -656,6 +656,7 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 	// decision would depend on which assignment happened to be visited
 	// first.
 	applicable := make([]*AdminAssignment, 0, len(assignments))
+	denied, deniedVisibly := false, false
 	for _, assignment := range assignments {
 		// Check tenant scope on a tenant-scoped request
 		// (assignmentMatchesTenant, the single statement of the rule): an
@@ -718,18 +719,33 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 			}
 		}
 
-		// Check if permission is explicitly denied
+		// Check if permission is explicitly denied. Every record is
+		// visited before the answer is given (#3738): the decision is
+		// taken across all of them, and its explanation from the
+		// disclosable ones alone, so neither storage order nor a hidden
+		// record changes what the caller is told.
 		if permissionDenied(assignment.DeniedPermissions, req.Permission) {
-			reason := fmt.Sprintf("permission %s is explicitly denied", req.Permission)
-			if !disclosable {
-				reason = fmt.Sprintf("permission %s not granted", req.Permission)
+			denied = true
+			if disclosable {
+				deniedVisibly = true
 			}
-			return &AdminCheckResponse{
-				Allowed: false,
-				Reason:  reason,
-			}, nil
+			continue
 		}
 		applicable = append(applicable, assignment)
+	}
+
+	if denied {
+		reason := fmt.Sprintf("permission %s not granted", req.Permission)
+		switch {
+		case deniedVisibly:
+			reason = fmt.Sprintf("permission %s is explicitly denied", req.Permission)
+		case hasExpiredAssignments:
+			reason = fmt.Sprintf("permission %s not granted (some assignments expired)", req.Permission)
+		}
+		return &AdminCheckResponse{
+			Allowed: false,
+			Reason:  reason,
+		}, nil
 	}
 
 	// Second pass: no applicable assignment denies; grant if one grants.
@@ -766,6 +782,16 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 	}, nil
 }
 
+
+// checkAssignments returns the user's assignments a permission check
+// weighs, each with the context naming the store it was read from (#3738).
+// A tenant-routed AdminStorage keeps an assignment in the store of the
+// tenant that created it: a shared one the system created lives in the
+// system store, a tenant's own in that tenant's store. The check reads the
+// system store, the store of the tenant the check names and the store bound
+// to ctx, so neither a shared grant nor a shared denial drops out of the
+// decision because of the caller's binding. An assignment found in more
+// than one (a store that is not tenant-routed) is counted once.
 // grantedCheckResponse answers a check that assignment grants. A caller of
 // a tenant other than the system tenant is told only that permission is
 // granted unless assignment is wholly in its tenant: the id and role of an

@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -149,5 +150,89 @@ func TestAdminManager_CheckPermission_DenialWinsAcrossAssignments(t *testing.T) 
 			require.NoError(t, err)
 			assert.False(t, resp.Allowed, "a denial on one applicable assignment must win over a grant on another")
 		})
+	}
+}
+
+
+// idOrderedAdminStorage returns a user's assignments sorted by ID, ascending
+// or descending, so a test fixes which record storage yields first.
+type idOrderedAdminStorage struct {
+	AdminStorage
+	reverse bool
+}
+
+func (s *idOrderedAdminStorage) GetUserAssignments(ctx context.Context, userID uint64) ([]*AdminAssignment, error) {
+	out, err := s.AdminStorage.GetUserAssignments(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if s.reverse {
+			return out[i].ID > out[j].ID
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+// TestAdminManager_CheckPermission_HiddenDenialKeepsVisibleExplanation: the
+// decision is taken across every applicable record, and its explanation
+// from the caller's visible ones alone (#3738). A tenant-local denial beside
+// a shared one answers "explicitly denied" in either storage order, and a
+// shared denial does not suppress the expiry note of a visible assignment.
+func TestAdminManager_CheckPermission_HiddenDenialKeepsVisibleExplanation(t *testing.T) {
+	const user = uint64(30123)
+	past := time.Now().UTC().Add(-time.Hour)
+	shared := &AdminAssignment{
+		ID: "a-shared", UserID: user, AdminRole: AdminRoleTenantAdmin, Active: true,
+		TenantIDs:         []string{"tenant-1", "tenant-2"},
+		DeniedPermissions: []AdminPermission{PermUserImpersonate},
+	}
+	for _, tc := range []struct {
+		name   string
+		local  *AdminAssignment
+		reason string
+	}{
+		{
+			name: "visible denial",
+			local: &AdminAssignment{
+				ID: "b-local", UserID: user, AdminRole: AdminRoleTenantAdmin, Active: true,
+				TenantIDs:         []string{"tenant-1"},
+				DeniedPermissions: []AdminPermission{PermUserImpersonate},
+			},
+			reason: "permission user:impersonate is explicitly denied",
+		},
+		{
+			name: "visible expiry",
+			local: &AdminAssignment{
+				ID: "b-local", UserID: user, AdminRole: AdminRoleTenantAdmin, Active: true,
+				TenantIDs:   []string{"tenant-1"},
+				Permissions: []AdminPermission{PermUserImpersonate},
+				ExpiresAt:   &past,
+			},
+			reason: "permission user:impersonate not granted (some assignments expired)",
+		},
+	} {
+		for _, reverse := range []bool{false, true} {
+			t.Run(tc.name, func(t *testing.T) {
+				storage := NewMemoryAdminStorage()
+				sys := tenantctx.WithSystem(context.Background())
+				sharedCopy, localCopy := *shared, *tc.local
+				require.NoError(t, storage.CreateAssignment(sys, &sharedCopy))
+				require.NoError(t, storage.CreateAssignment(sys, &localCopy))
+				manager, err := NewAdminManager(AdminManagerOptions{
+					AdminStorage:         &idOrderedAdminStorage{AdminStorage: storage, reverse: reverse},
+					ImpersonationStorage: NewMemoryImpersonationStorage(),
+				})
+				require.NoError(t, err)
+
+				resp, err := manager.CheckPermission(tenantctx.WithTenant(context.Background(), "tenant-1"),
+					&AdminCheckRequest{UserID: user, Permission: PermUserImpersonate, TenantID: "tenant-1"})
+				require.NoError(t, err)
+				assert.False(t, resp.Allowed)
+				assert.Equal(t, tc.reason, resp.Reason, "reverse=%v", reverse)
+				assert.Empty(t, resp.AssignmentID)
+			})
+		}
 	}
 }
