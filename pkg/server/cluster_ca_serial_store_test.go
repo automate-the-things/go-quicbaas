@@ -33,7 +33,10 @@ import (
 func TestClusterCASerialStore_IsTheOneEmbeddedNode(t *testing.T) {
 	srv := newBackupTestServer(t)
 	startBackupTestNode(t, srv)
-	ctx := context.Background()
+	// The test reads the shard as the platform task under test: the serial
+	// store's own calls bind the service principal themselves.
+	ctx, err := nodeServiceContext(srv.getQRDBNode())(context.Background())
+	require.NoError(t, err)
 
 	store, err := srv.clusterCASerialStore()
 	require.NoError(t, err)

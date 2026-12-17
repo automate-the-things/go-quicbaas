@@ -2192,6 +2192,11 @@ func (s *Server) startService() error {
 		s.logger.Info("Clustered scheduler wiring attached to service builder",
 			"node_id", clustering.NodeID)
 	}
+	// The scheduler's start and sweeps are platform work: the engine binds
+	// the service principal itself.
+	if bind := nodeServiceContext(s.getQRDBNode()); bind != nil {
+		builder = builder.WithSchedulerServiceContext(bind)
+	}
 	if notice := s.standaloneRegistryNotice(); notice != "" {
 		s.logger.Info(notice, "mode", s.getEffectiveMode())
 	}

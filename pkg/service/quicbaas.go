@@ -577,7 +577,10 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			// The error stays non-fatal, as it was when this ran in a
 			// goroutine: a scheduler that will not start must not fail the
 			// construction of every other service on the facade.
-			if err := svc.schedulerEngine.Start(context.Background()); err != nil {
+			//
+			// The engine's work -- the counter load and the sweeps -- is
+			// platform work: it runs as the service principal the owner bound.
+			if err := startSchedulerEngine(svc.schedulerEngine, b.schedulerServiceContext); err != nil {
 				if logger != nil {
 					logger.Errorf("Scheduler failed to start: %v", err)
 				}

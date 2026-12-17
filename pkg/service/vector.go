@@ -50,6 +50,8 @@ type vectorService struct {
 	shardID        uint64
 	indexes        map[string]interfaces.VectorIndex // Map namespace -> vector index
 	indexFactory   interfaces.VectorIndexFactory     // Factory for creating vector indexes
+	// serviceContext binds the service principal for the boot load.
+	serviceContext func(context.Context) (context.Context, error)
 	logger         interfaces.Logger
 	metrics        *vectorServiceMetrics
 	mu             sync.RWMutex
@@ -380,6 +382,16 @@ func (v *vectorService) SetSDKProvider(provider QRDBClientProvider) {
 	v.sdkProvider = provider
 }
 
+// WithVectorServiceContext sets the binder the boot load of the namespaces
+// runs under: the load is platform work, so it runs as the service principal
+// the binder names. Without one the load runs with the context's own
+// identity.
+func WithVectorServiceContext(bind func(context.Context) (context.Context, error)) VectorServiceOption {
+	return func(v *vectorService) {
+		v.serviceContext = bind
+	}
+}
+
 // NewVectorService creates a new vector service implementation.
 func NewVectorService(
 	storage interfaces.VectorStorage,
@@ -511,7 +523,17 @@ func (v *vectorService) loadNamespaces() error {
 	// Startup loads the system tenant's namespaces (the index key below is
 	// the system scope), so the reads run as the system tenant: tenant-scoped
 	// storage refuses a context that binds none.
+	//
+	// The load is platform work no caller is behind: it runs as the service
+	// principal its owner bound with WithVectorServiceContext.
 	ctx := tenantctx.WithSystem(context.Background())
+	if v.serviceContext != nil {
+		bound, err := v.serviceContext(ctx)
+		if err != nil {
+			return err
+		}
+		ctx = bound
+	}
 
 	namespaces, err := v.storage.ListNamespaces(ctx)
 	if err != nil {
