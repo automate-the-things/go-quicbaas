@@ -152,12 +152,28 @@ func (m *AdminManager) GetAssignmentForCaller(ctx context.Context, id string) (*
 	return assignment, nil
 }
 
+// mergedAssignmentGrants returns the role and explicit permissions a will
+// carry once opts is merged into it (the merge updateAssignment applies).
+func mergedAssignmentGrants(a *AdminAssignment, opts UpdateAdminAssignmentOptions) (AdminRole, []AdminPermission) {
+	role, perms := a.AdminRole, a.Permissions
+	if opts.AdminRole != nil {
+		role = *opts.AdminRole
+	}
+	if opts.Permissions != nil {
+		perms = opts.Permissions
+	}
+	return role, perms
+}
+
 // UpdateAssignmentForCaller updates an assignment on behalf of the caller
 // bound to ctx. A non-system caller may only change an assignment wholly in
 // its tenant (any other is reported as ErrAdminAssignmentNotFound), and new
 // TenantIDs, when given, must be non-empty and all name its tenant
 // (otherwise ErrForbidden); a new role or explicit permissions are checked
-// as on create. The check runs under the same lock as the write.
+// as on create. Under the same lock as the write, the assignment as it
+// will stand after the merge is checked again: its role and permissions
+// must be grantable by the caller and its user must be of the caller's
+// tenant (a stored grant is refused even when the update names no field).
 func (m *AdminManager) UpdateAssignmentForCaller(ctx context.Context, id string, opts UpdateAdminAssignmentOptions) (*AdminAssignment, error) {
 	tenant, system, err := assignmentCaller(ctx)
 	if err != nil {
@@ -182,7 +198,18 @@ func (m *AdminManager) UpdateAssignmentForCaller(ctx context.Context, id string,
 			if !assignmentWithinTenant(a, tenant) {
 				return ErrAdminAssignmentNotFound
 			}
-			return nil
+			// Judge the assignment as it will stand after the merge: a
+			// partial update must not leave, or bring back into force, a
+			// stored role or permission only the system may grant, nor
+			// grant to a user outside the caller's tenant.
+			role, perms := mergedAssignmentGrants(a, opts)
+			if err := AuthorizeAdminAssignmentRole(ctx, assignmentScopeOp, role); err != nil {
+				return err
+			}
+			if err := AuthorizeAdminAssignmentPermissions(ctx, assignmentScopeOp, perms); err != nil {
+				return err
+			}
+			return m.checkAssignmentUserInTenant(ctx, tenant, a.UserID)
 		}
 	}
 	m.mu.Lock()
