@@ -21,8 +21,8 @@ import (
 	"testing"
 )
 
-func owner(kind, name string) *OwnerReference {
-	return &OwnerReference{Kind: kind, Name: name}
+func owner(kind, name string) OwnerReference {
+	return OwnerReference{Kind: kind, Name: name}
 }
 
 func TestRecord_Validate(t *testing.T) {
@@ -205,5 +205,27 @@ func TestWithWriter(t *testing.T) {
 	got, ok := WriterFrom(WithWriter(context.Background(), rec))
 	if !ok || !got.Same(rec) {
 		t.Fatalf("WriterFrom = %+v, %v; want %+v, true", got, ok, rec)
+	}
+}
+
+// TestWithWriter_BindsCopy: a caller that changes its record after
+// WithWriter, or the record WriterFrom returned, cannot change the bound
+// writer.
+func TestWithWriter_BindsCopy(t *testing.T) {
+	rec := Record{Class: ClassController, Owner: owner("service", "web")}
+	ctx := WithWriter(context.Background(), rec)
+
+	rec.Class = ClassAPI
+	rec.Owner.Kind, rec.Owner.Name = "tenant", "db"
+	got, ok := WriterFrom(ctx)
+	want := Record{Class: ClassController, Owner: owner("service", "web")}
+	if !ok || got != want {
+		t.Fatalf("WriterFrom after the caller changed its record = %+v, %v; want %+v, true", got, ok, want)
+	}
+
+	got.Owner.Name = "db"
+	again, _ := WriterFrom(ctx)
+	if again != want {
+		t.Fatalf("WriterFrom after the caller changed the returned record = %+v; want %+v", again, want)
 	}
 }
