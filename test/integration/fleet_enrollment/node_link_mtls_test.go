@@ -16,6 +16,7 @@
 package fleet_enrollment_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -23,14 +24,18 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -41,9 +46,15 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/server"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
 )
 
 // The node link between the control plane and a fleet node is mutual TLS: the
@@ -62,9 +73,14 @@ const (
 	nodeLinkSessionID    = "sess-node-link"
 
 	// nodeLinkChildEnv carries, to the re-executed test binary, the directory
-	// holding the node's certificate, key and cluster CA. Its presence is what
-	// makes TestNodeLinkMTLS_FleetNodeProcess serve a node.
+	// holding the node's certificate, key and cluster CA, the control plane's
+	// name and the node's tenant. Its presence is what makes
+	// TestNodeLinkMTLS_FleetNodeProcess serve a node.
 	nodeLinkChildEnv = "QUICBAAS_NODE_LINK_TEST_DIR"
+
+	// nodeLinkTrustDomain is the SPIFFE trust domain of the control plane
+	// the issued-certificate test boots.
+	nodeLinkTrustDomain = "node-link.quicbaas.test"
 )
 
 // nodeLinkPKI is a cluster CA and the certificates it issued for one test.
@@ -180,6 +196,10 @@ func TestNodeLinkMTLS_FleetNodeProcess(t *testing.T) {
 	require.NoError(t, err)
 	pool := x509.NewCertPool()
 	require.True(t, pool.AppendCertsFromPEM(caPEM))
+	controlPlane, err := os.ReadFile(filepath.Join(dir, "control-plane"))
+	require.NoError(t, err)
+	tenant, err := os.ReadFile(filepath.Join(dir, "tenant"))
+	require.NoError(t, err)
 
 	rt, err := fleet.NewRuntime(fleet.RuntimeConfig{
 		Backends:      map[string]orchestration.AgentBackend{nodeLinkBackend: &nodeLinkBackendStub{}},
@@ -192,12 +212,12 @@ func TestNodeLinkMTLS_FleetNodeProcess(t *testing.T) {
 		BindAddr:             "127.0.0.1:0",
 		Logger:               newTestLogger(t),
 		ServerTLSConfig:      fleet.NodeLinkServerTLSConfig(cert, pool),
-		ControlPlaneIdentity: nodeLinkControlPlane,
+		ControlPlaneIdentity: string(controlPlane),
 	})
 	require.NoError(t, err)
 	srv.SetIdentity(&orchestration.AgentIdentity{
 		AgentID:  nodeLinkNodeName,
-		TenantID: nodeLinkTenant,
+		TenantID: string(tenant),
 		Role:     "worker",
 		Scopes: []string{
 			orchestration.AgentScopeRuntimeSpawn,
@@ -235,11 +255,41 @@ func startNodeLinkProcess(t *testing.T) *nodeLinkNode {
 	pki := newNodeLinkPKI(t)
 	_, nodeCert, nodeKey := pki.issue(t, nodeLinkNodeName)
 	controlPlane, _, _ := pki.issue(t, nodeLinkControlPlane)
+	addr := startFleetNodeProcess(t, nodeLinkFiles{
+		nodeCert:     nodeCert,
+		nodeKey:      nodeKey,
+		caBundle:     pki.caPEM(),
+		controlPlane: nodeLinkControlPlane,
+		tenant:       nodeLinkTenant,
+	})
+	return &nodeLinkNode{addr: addr, pki: pki, controlPlane: controlPlane}
+}
 
+// nodeLinkFiles is what the fleet node process is started with: its
+// certificate and key, the CA bundle it trusts, the name the control plane's
+// certificate carries and the tenant it serves.
+type nodeLinkFiles struct {
+	nodeCert     []byte
+	nodeKey      []byte
+	caBundle     []byte
+	controlPlane string
+	tenant       string
+}
+
+// startFleetNodeProcess starts the fleet node as a separate process serving
+// the node link with files and returns its address once it listens.
+func startFleetNodeProcess(t *testing.T, files nodeLinkFiles) string {
+	t.Helper()
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "node.crt"), nodeCert, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "node.key"), nodeKey, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "ca.crt"), pki.caPEM(), 0o600))
+	for name, content := range map[string][]byte{
+		"node.crt":      files.nodeCert,
+		"node.key":      files.nodeKey,
+		"ca.crt":        files.caBundle,
+		"control-plane": []byte(files.controlPlane),
+		"tenant":        []byte(files.tenant),
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), content, 0o600))
+	}
 
 	cmd := exec.Command(os.Args[0], "-test.run=^TestNodeLinkMTLS_FleetNodeProcess$", "-test.count=1")
 	cmd.Env = append(os.Environ(), nodeLinkChildEnv+"="+dir)
@@ -269,7 +319,7 @@ func startNodeLinkProcess(t *testing.T) *nodeLinkNode {
 	for {
 		addr, readErr := os.ReadFile(filepath.Join(dir, "addr"))
 		if readErr == nil && len(addr) > 0 {
-			return &nodeLinkNode{addr: string(addr), pki: pki, controlPlane: controlPlane}
+			return string(addr)
 		}
 		select {
 		case err := <-exited:
@@ -321,8 +371,12 @@ func (n *nodeLinkNode) remoteBackend(t *testing.T, principal string) *orchestrat
 // node in another process, prompts it and stops it, over the mutual-TLS link.
 func TestNodeLinkMTLS_SpawnPromptStopAcrossProcesses(t *testing.T) {
 	node := startNodeLinkProcess(t)
-	b := node.remoteBackend(t, nodeLinkNodeName)
+	spawnPromptStop(t, node.remoteBackend(t, nodeLinkNodeName))
+}
 
+// spawnPromptStop spawns a session through b, prompts it and stops it.
+func spawnPromptStop(t *testing.T, b *orchestration.RemoteACPBackend) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -393,4 +447,181 @@ func TestNodeLinkMTLS_NodeOfAnotherIdentityGetsNothing(t *testing.T) {
 	var identityErr *orchestration.RemoteBackendNodeIdentityError
 	require.True(t, errors.As(err, &identityErr) || strings.Contains(err.Error(), "its registration names"),
 		"spawn error = %v, want the node identity refusal", err)
+}
+
+// startNodeLinkControlPlane boots a control plane with its own certificate
+// authority, the way a plain install boots: the server creates its CA and
+// issues its own TLS certificate.
+func startNodeLinkControlPlane(t *testing.T) (*server.Server, *config.Config) {
+	t.Helper()
+	ports, err := netport.Reserve(1)
+	require.NoError(t, err)
+	dir := t.TempDir()
+
+	cfg := config.DefaultConfig()
+	cfg.IAM.SPIFFETrustDomain = nodeLinkTrustDomain
+	cfg.Storage.DataDir = filepath.Join(dir, "data")
+	cfg.Storage.WALDir = filepath.Join(dir, "wal")
+	cfg.Raft.NodeID = 1
+	cfg.Raft.RaftAddress = net.JoinHostPort("127.0.0.1", strconv.Itoa(ports[0]))
+	cfg.Raft.ListenAddress = cfg.Raft.RaftAddress
+	cfg.Server.REST.Port = 0
+	cfg.Security.TLSEnabled = true
+	cfg.KMS.Enabled = false
+	cfg.Secrets.Enabled = false
+	cfg.Vector.Enabled = false
+	cfg.TimeSeries.Enabled = false
+	cfg.Logging.Level = "error"
+	cfg.Server.Embedded = true
+
+	srv, err := server.NewServer(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	})
+	require.NoError(t, srv.Start())
+	require.NotNil(t, srv.CA(), "the control plane has no certificate authority")
+	return srv, cfg
+}
+
+// controlPlaneCertificate returns the TLS certificate the control plane
+// serves, as its certificate authority holds it, and checks it is the one the
+// server wrote beside its CA chain at boot.
+func controlPlaneCertificate(t *testing.T, ca xkmssdk.TrustedCA, cfg *config.Config) (*tls.Certificate, *x509.Certificate) {
+	t.Helper()
+	attrs, err := xkmssdk.KeyAttributesFromConfig(&xkmssdk.KeyConfig{
+		KeyAlgorithm:       xkmssdk.AlgorithmECDSA,
+		KeyType:            xkmssdk.KeyTypeStringTLS,
+		Hash:               xkmssdk.HashSHA256,
+		SignatureAlgorithm: xkmssdk.SigECDSAWithSHA256,
+		StoreType:          xkmssdk.StoreSoftware,
+		ECCConfig:          &xkmssdk.KeyECCConfig{Curve: xkmssdk.CurveP256},
+	})
+	require.NoError(t, err)
+	attrs.CN = cfg.Server.Host
+	served, err := ca.ServerTLSConfig(context.Background(), attrs, false)
+	require.NoError(t, err)
+
+	var cert *tls.Certificate
+	switch {
+	case len(served.Certificates) > 0:
+		cert = &served.Certificates[0]
+	case served.GetCertificate != nil:
+		cert, err = served.GetCertificate(&tls.ClientHelloInfo{})
+		require.NoError(t, err)
+	}
+	require.NotNil(t, cert, "the control plane serves no certificate")
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	require.NoError(t, err)
+
+	onDisk, err := os.ReadFile(cfg.Security.TLSCertFile)
+	require.NoError(t, err)
+	block, _ := pem.Decode(onDisk)
+	require.NotNil(t, block, "the server certificate file holds no PEM block")
+	require.True(t, bytes.Equal(block.Bytes, leaf.Raw),
+		"the certificate the CA holds for the server is not the one the server serves")
+	return cert, leaf
+}
+
+// enrolOverMTLS enrols a fleet node through the register endpoint, served
+// over TLS with the control plane's certificate and reached with the node's
+// issued certificate, and returns the registration it wrote.
+func enrolOverMTLS(t *testing.T, controlPlane *tls.Certificate, roots *x509.CertPool, serverName string,
+	node tls.Certificate, advertise string,
+) *orchestration.FleetNode {
+	t.Helper()
+	f := newEnrollmentFixture(t)
+	endpoint := httptest.NewUnstartedServer(http.HandlerFunc(f.server.HandleFleetEnroll))
+	endpoint.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{*controlPlane},
+		ClientCAs:    roots,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+	}
+	endpoint.StartTLS()
+	t.Cleanup(endpoint.Close)
+
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			RootCAs:      roots,
+			ServerName:   serverName,
+			Certificates: []tls.Certificate{node},
+		}},
+	}
+	body, err := json.Marshal(map[string]any{
+		"tenant_id":      enrollTenant,
+		"hostname":       nodeLinkNodeName,
+		"advertise_addr": advertise,
+		"metadata":       map[string]string{"backends": nodeLinkBackend},
+	})
+	require.NoError(t, err)
+	resp, err := client.Post(endpoint.URL+"/api/v1/fleet/enroll", "application/json", bytes.NewReader(body))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	answer, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, "enrol body: %s", answer)
+
+	nodes, err := f.registry.ListFleetNodes(context.Background(), enrollTenant, &orchestration.FleetNodeFilter{})
+	require.NoError(t, err)
+	require.Len(t, nodes, 1, "the enrolment wrote no registration")
+	return nodes[0]
+}
+
+// TestNodeLinkMTLS_EnrolThroughTheIssuerAndSpawn runs the node link on the
+// certificates a control plane really holds: the node's certificate comes
+// from the control plane's fleet node issuer, the node enrols with it over
+// mutual TLS, and the control plane dials the registration the enrolment
+// wrote with the certificate it serves; the spawn, prompt and stop then cross
+// the link to the node's process.
+func TestNodeLinkMTLS_EnrolThroughTheIssuerAndSpawn(t *testing.T) {
+	srv, cfg := startNodeLinkControlPlane(t)
+	ca := srv.CA()
+	controlPlane, controlPlaneLeaf := controlPlaneCertificate(t, ca, cfg)
+	bundle, err := ca.CABundle()
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(bundle))
+
+	issuer, err := service.NewXKMSFleetNodeCertIssuer(ca)
+	require.NoError(t, err)
+	issued, err := issuer.IssueFleetNodeCertificate(context.Background(), &service.FleetNodeCertificateRequest{
+		TenantID:          enrollTenant,
+		Hostname:          nodeLinkNodeName,
+		SPIFFETrustDomain: nodeLinkTrustDomain,
+	})
+	require.NoError(t, err)
+	t.Cleanup(issued.PrivateKey.Destroy)
+	nodeKey := append([]byte(nil), issued.PrivateKey.Bytes()...)
+	nodeCert, err := tls.X509KeyPair(issued.CertPEM, nodeKey)
+	require.NoError(t, err)
+
+	addr := startFleetNodeProcess(t, nodeLinkFiles{
+		nodeCert:     issued.CertPEM,
+		nodeKey:      nodeKey,
+		caBundle:     issued.CAPEM,
+		controlPlane: controlPlaneLeaf.Subject.CommonName,
+		tenant:       enrollTenant,
+	})
+	registration := enrolOverMTLS(t, controlPlane, roots, cfg.Server.Host, nodeCert, addr)
+	require.Equal(t, addr, registration.Host, "the registration does not record the advertised address")
+
+	b, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
+		Registration: registration,
+		Backend:      nodeLinkBackend,
+		Logger:       newTestLogger(t),
+		TokenSource:  nodeLinkBearer{},
+		ClientTLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{*controlPlane},
+			RootCAs:      roots,
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.CloseAll() })
+	spawnPromptStop(t, b)
 }
