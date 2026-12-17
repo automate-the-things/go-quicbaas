@@ -23,6 +23,7 @@ import (
 	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"math/big"
 	"net/http"
 	"testing"
@@ -35,23 +36,93 @@ import (
 )
 
 // reservingRegistrar refuses every name reservation with reserveErr and
-// counts the reservations and registrations it was asked for.
+// every registration with registerErr, and counts the reservations,
+// releases and registrations it was asked for.
 type reservingRegistrar struct {
 	reserveErr    error
+	registerErr   error
 	reservations  int
+	releases      int
 	registrations int
 }
 
 // ReserveFleetNodeNames implements fleetNameReserver.
-func (r *reservingRegistrar) ReserveFleetNodeNames(_ context.Context, _ *iam.FleetRegistrarRequest) error {
+func (r *reservingRegistrar) ReserveFleetNodeNames(_ context.Context, _ *iam.FleetRegistrarRequest) (func(context.Context) error, error) {
 	r.reservations++
-	return r.reserveErr
+	if r.reserveErr != nil {
+		return nil, r.reserveErr
+	}
+	return func(context.Context) error {
+		r.releases++
+		return nil
+	}, nil
 }
 
 // RegisterFleetNode implements iam.FleetRegistrar.
 func (r *reservingRegistrar) RegisterFleetNode(_ context.Context, _ *iam.FleetRegistrarRequest) error {
 	r.registrations++
-	return nil
+	return r.registerErr
+}
+
+// requireNothingEnrolled asserts the enrolment left no application, mTLS
+// client, certificate identity or grant in the tenant.
+func requireNothingEnrolled(t *testing.T, f *agentOAuthFixture) {
+	t.Helper()
+	ctx := context.Background()
+	apps, err := f.storage.ListApps(ctx, agentOAuthTestTenant, iam.ListOptions{})
+	require.NoError(t, err)
+	require.Empty(t, apps, "a refused enrolment must create no application or mTLS client")
+
+	users, err := f.identity.ListUsers(ctx, agentOAuthTestTenant, iam.ListOptions{})
+	require.NoError(t, err)
+	require.Empty(t, users, "a refused enrolment must enroll or re-pin no certificate identity")
+
+	_, err = f.identity.GetRole(ctx, agentOAuthTestTenant, iam.FleetRuntimeRoleID(agentOAuthTestTenant))
+	require.Error(t, err, "a refused enrolment must confer no grant")
+}
+
+// TestHandleFleetEnroll_UncheckedReservationWritesNothing enrols a node while
+// the name reservation can not be checked. The enrolment is refused and
+// writes nothing.
+func TestHandleFleetEnroll_UncheckedReservationWritesNothing(t *testing.T) {
+	f := newAgentOAuthFixture(t)
+	registrar := &reservingRegistrar{reserveErr: errors.New("reservation store unavailable")}
+	f.server.SetFleetRegistrar(registrar)
+
+	cert := agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-07")
+	w := f.postRegister(t, cert)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "register body: %s", w.Body.String())
+	require.Equal(t, 1, registrar.reservations)
+	require.Zero(t, registrar.registrations, "a refused enrolment must not reach the registration")
+	requireNothingEnrolled(t, f)
+}
+
+// TestHandleFleetEnroll_FailureAfterReservationReleasesNames enrols a node
+// whose registration is refused after its names were reserved. The names
+// the enrolment reserved are released; a successful enrolment keeps them.
+func TestHandleFleetEnroll_FailureAfterReservationReleasesNames(t *testing.T) {
+	f := newAgentOAuthFixture(t)
+	registrar := &reservingRegistrar{
+		registerErr: &orchestration.FleetNodeNameTakenError{
+			TenantID: agentOAuthTestTenant,
+			NodeID:   "agent-agent-08",
+			Name:     "shared.fleet.test",
+			Holder:   "agent-agent-04",
+		},
+	}
+	f.server.SetFleetRegistrar(registrar)
+
+	cert := agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-08")
+	w := f.postRegister(t, cert)
+	require.Equal(t, http.StatusConflict, w.Code, "register body: %s", w.Body.String())
+	require.Equal(t, 1, registrar.reservations)
+	require.Equal(t, 1, registrar.registrations)
+	require.Equal(t, 1, registrar.releases, "a failed enrolment must release the names it reserved")
+
+	registrar.registerErr = nil
+	w = f.postRegister(t, cert)
+	require.Equal(t, http.StatusCreated, w.Code, "register body: %s", w.Body.String())
+	require.Equal(t, 1, registrar.releases, "a successful enrolment keeps the names it reserved")
 }
 
 // TestHandleFleetEnroll_TakenNameWritesNothing enrols a node whose
@@ -75,18 +146,7 @@ func TestHandleFleetEnroll_TakenNameWritesNothing(t *testing.T) {
 	require.Contains(t, w.Body.String(), "agent_name_conflict")
 	require.Equal(t, 1, registrar.reservations)
 	require.Zero(t, registrar.registrations, "a refused enrolment must not reach the registration")
-
-	ctx := context.Background()
-	apps, err := f.storage.ListApps(ctx, agentOAuthTestTenant, iam.ListOptions{})
-	require.NoError(t, err)
-	require.Empty(t, apps, "a refused enrolment must create no application or mTLS client")
-
-	users, err := f.identity.ListUsers(ctx, agentOAuthTestTenant, iam.ListOptions{})
-	require.NoError(t, err)
-	require.Empty(t, users, "a refused enrolment must enroll or re-pin no certificate identity")
-
-	_, err = f.identity.GetRole(ctx, agentOAuthTestTenant, iam.FleetRuntimeRoleID(agentOAuthTestTenant))
-	require.Error(t, err, "a refused enrolment must confer no grant")
+	requireNothingEnrolled(t, f)
 }
 
 // TestMergeRegisterMetadata_DropsBodyCertKeys sets every cert_ key in the

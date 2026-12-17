@@ -222,6 +222,8 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 	registrar, hasRegistrar := s.fleetRegistrar.(iam.FleetRegistrar)
 	hasRegistrar = hasRegistrar && registrar != nil
 	var regReq *iam.FleetRegistrarRequest
+	var release func(context.Context) error
+	enrolled := false
 	if hasRegistrar {
 		regReq = &iam.FleetRegistrarRequest{
 			NodeID:   appName,
@@ -237,17 +239,32 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 			Metadata:          mergeRegisterMetadata(&req, peer),
 		}
 		if reserver, ok := registrar.(fleetNameReserver); ok {
-			if err := reserver.ReserveFleetNodeNames(ctx, regReq); err != nil {
+			reserved, err := reserver.ReserveFleetNodeNames(ctx, regReq)
+			if err != nil {
 				if status, code, refused := fleetRegistrarRefusal(err); refused {
 					respondFleetEnrollError(w, r, status, code, err.Error())
 					return
 				}
-				// An operational fault stays non-fatal here as it does for
-				// the registration, which reserves the names again.
+				// A reservation that could not be checked refuses the
+				// enrolment before anything is written: the names may be
+				// another node's or the control plane's.
 				s.logger.Warnf("agent register: name reservation failed for agent_id=%s: %v", appName, err)
+				respondFleetEnrollError(w, r, http.StatusServiceUnavailable, "server_error", "the names on the certificate could not be reserved")
+				return
 			}
+			release = reserved
 		}
 	}
+	// An enrolment that fails after the reservation frees the names it
+	// reserved, so they stay free for the next enrolment.
+	defer func() {
+		if enrolled || release == nil {
+			return
+		}
+		if err := release(context.WithoutCancel(ctx)); err != nil {
+			s.logger.Warnf("agent register: releasing the names reserved for agent_id=%s: %v", appName, err)
+		}
+	}()
 
 	accessor, ok := s.service.(fleetAppManagerAccessor)
 	if !ok {
@@ -359,6 +376,7 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 	// dialable target from the fleet node's perspective).
 	ingestAddr := dialableEventIngestAddr(s.eventIngestAddr(), r)
 
+	enrolled = true
 	RespondJSON(w, r, http.StatusCreated, &fleetEnrollResponse{
 		ClientID:         app.ClientID,
 		ClientSecret:     app.ClientSecret, // plaintext — only returned here
@@ -530,9 +548,11 @@ func fleetRegistrarRefusal(err error) (status int, code string, refused bool) {
 // fleetNameReserver is a registrar that reserves the names on an enrolling
 // node's certificate ahead of its registration (pkg/server
 // fleetRegistrarAdapter), so HandleFleetEnroll refuses a taken name before
-// it writes anything to IAM.
+// it writes anything to IAM. The release it returns frees the names the
+// call reserved; HandleFleetEnroll runs it when the enrolment fails after
+// the reservation.
 type fleetNameReserver interface {
-	ReserveFleetNodeNames(ctx context.Context, req *iam.FleetRegistrarRequest) error
+	ReserveFleetNodeNames(ctx context.Context, req *iam.FleetRegistrarRequest) (release func(context.Context) error, err error)
 }
 
 func fleetNodeCertAltNames(cert *x509.Certificate) string {

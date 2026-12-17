@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -291,9 +292,10 @@ const fleetNodeNameReserveAttempts = 3
 // FleetNodeNameReserver is implemented by a registry that reserves the names
 // on a fleet node's certificate ahead of its registration
 // (ReserveFleetNodeNames), so an enrolment can be refused before it writes
-// anything else.
+// anything else. The release it returns frees the names that call reserved,
+// for an enrolment that fails after reserving them.
 type FleetNodeNameReserver interface {
-	ReserveFleetNodeNames(ctx context.Context, agent *FleetNode) error
+	ReserveFleetNodeNames(ctx context.Context, agent *FleetNode) (release func(context.Context) error, err error)
 }
 
 // fleetNodeNameKey returns the key reserving name within tenantID. Names are
@@ -314,22 +316,37 @@ func fleetNodeNameKey(tenantID, name string) (string, error) {
 // a node re-registering succeeds. RegisterFleetNode makes the same
 // reservation; calling this first lets a caller refuse an enrolment before it
 // writes anything else.
-func (r *fleetRegistry) ReserveFleetNodeNames(ctx context.Context, agent *FleetNode) error {
+//
+// On success it returns a release that frees the names this call reserved
+// (not names agent.ID held before it), for a caller whose enrolment fails
+// after the reservation. Release is a no-op once it has run.
+func (r *fleetRegistry) ReserveFleetNodeNames(ctx context.Context, agent *FleetNode) (func(context.Context) error, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.checkStore(); err != nil {
-		return err
+		return nil, err
 	}
 	if agent == nil {
-		return &FleetRegistryError{
+		return nil, &FleetRegistryError{
 			Sentinel: ErrFleetRegistryInvalidInput,
 			Message:  "agent must not be nil",
 		}
 	}
-	ctx = fleetTenantContext(ctx, agent.TenantID)
-	_, err := r.reserveNames(ctx, agent)
-	return err
+	tenantID, nodeID := agent.TenantID, agent.ID
+	created, err := r.reserveNames(fleetTenantContext(ctx, tenantID), agent)
+	if err != nil {
+		return nil, err
+	}
+	var once sync.Once
+	release := func(releaseCtx context.Context) error {
+		var releaseErr error
+		once.Do(func() {
+			releaseErr = r.releaseNameKeys(fleetTenantContext(releaseCtx, tenantID), created, nodeID)
+		})
+		return releaseErr
+	}
+	return release, nil
 }
 
 // reserveNames reserves agent's certificate names for agent.ID, each by one

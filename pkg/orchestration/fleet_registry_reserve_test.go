@@ -106,7 +106,7 @@ func TestRegisterFleetNode_ConcurrentSharedNameOneWins(t *testing.T) {
 	if !errors.As(err, &exists) {
 		t.Fatalf("re-registration of %s: err = %v, want *FleetNodeAlreadyExistsError", ids[winner], err)
 	}
-	if err := registry.(FleetNodeNameReserver).ReserveFleetNodeNames(ctx, reserveTestNode(ids[winner], shared)); err != nil {
+	if _, err := registry.(FleetNodeNameReserver).ReserveFleetNodeNames(ctx, reserveTestNode(ids[winner], shared)); err != nil {
 		t.Fatalf("re-reservation of %s: %v", ids[winner], err)
 	}
 
@@ -135,7 +135,7 @@ func TestReserveFleetNodeNames_RefusedReservationWritesNothing(t *testing.T) {
 		t.Fatalf("RegisterFleetNode: %v", err)
 	}
 	// node-two's principal is reserved first and is free; its second name is taken.
-	err := registry.(FleetNodeNameReserver).ReserveFleetNodeNames(ctx, reserveTestNode("node-two", "shared.fleet.test"))
+	_, err := registry.(FleetNodeNameReserver).ReserveFleetNodeNames(ctx, reserveTestNode("node-two", "shared.fleet.test"))
 	if !errors.Is(err, ErrFleetNodeNameTaken) {
 		t.Fatalf("err = %v, want ErrFleetNodeNameTaken", err)
 	}
@@ -145,6 +145,45 @@ func TestReserveFleetNodeNames_RefusedReservationWritesNothing(t *testing.T) {
 	}
 	if held, _ := store.Get(ctx, principalKey); len(held) != 0 {
 		t.Fatalf("refused reservation left %q holding its principal", held)
+	}
+}
+
+
+// TestReserveFleetNodeNames_ReleaseFreesTheNames pins that an enrolment
+// failing after its reservation, which runs the release the reservation
+// returned, leaves the names free for the next enrolment, and that the
+// release frees only the names that reservation made.
+func TestReserveFleetNodeNames_ReleaseFreesTheNames(t *testing.T) {
+	ctx := context.Background()
+	registry := NewFleetRegistry(NewMemoryTaskKV())
+	reserver := registry.(FleetNodeNameReserver)
+
+	release, err := reserver.ReserveFleetNodeNames(ctx, reserveTestNode("node-one", "shared.fleet.test"))
+	if err != nil {
+		t.Fatalf("reservation of node-one: %v", err)
+	}
+	if _, err := reserver.ReserveFleetNodeNames(ctx, reserveTestNode("node-two", "shared.fleet.test")); !errors.Is(err, ErrFleetNodeNameTaken) {
+		t.Fatalf("node-two while node-one holds the name: err = %v, want ErrFleetNodeNameTaken", err)
+	}
+
+	// node-one's enrolment fails after the reservation.
+	if err := release(ctx); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if err := registry.RegisterFleetNode(ctx, reserveTestNode("node-two", "shared.fleet.test")); err != nil {
+		t.Fatalf("registration of node-two after node-one released the name: %v", err)
+	}
+
+	// A reservation of names the node already holds releases none of them.
+	again, err := reserver.ReserveFleetNodeNames(ctx, reserveTestNode("node-two", "shared.fleet.test"))
+	if err != nil {
+		t.Fatalf("re-reservation of node-two: %v", err)
+	}
+	if err := again(ctx); err != nil {
+		t.Fatalf("release of the re-reservation: %v", err)
+	}
+	if _, err := reserver.ReserveFleetNodeNames(ctx, reserveTestNode("node-three", "shared.fleet.test")); !errors.Is(err, ErrFleetNodeNameTaken) {
+		t.Fatalf("node-three after node-two re-reserved: err = %v, want ErrFleetNodeNameTaken", err)
 	}
 }
 

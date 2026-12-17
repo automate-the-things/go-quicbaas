@@ -101,11 +101,13 @@ func (a *fleetRegistrarAdapter) RegisterFleetNode(ctx context.Context, req *iam.
 // for req.NodeID (orchestration.FleetNodeNameReserver), refusing a name the
 // control plane or another node holds with
 // *orchestration.FleetNodeNameTakenError. The enrolment handler calls it
-// before it writes to IAM. A registry that reserves no names accepts.
-func (a *fleetRegistrarAdapter) ReserveFleetNodeNames(ctx context.Context, req *iam.FleetRegistrarRequest) error {
+// before it writes to IAM, and the release it returns when the enrolment
+// fails after the reservation. A registry that reserves no names accepts,
+// with a release that does nothing.
+func (a *fleetRegistrarAdapter) ReserveFleetNodeNames(ctx context.Context, req *iam.FleetRegistrarRequest) (func(context.Context) error, error) {
 	reserver, ok := a.registry.(orchestration.FleetNodeNameReserver)
 	if !ok || reserver == nil {
-		return nil
+		return func(context.Context) error { return nil }, nil
 	}
 	return reserver.ReserveFleetNodeNames(ctx, fleetNodeFromRegistrarRequest(req))
 }
