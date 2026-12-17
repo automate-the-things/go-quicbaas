@@ -8,5 +8,6 @@
   first-boot apply lands. Start-up also refuses a malformed block: a blank
   `bootstrap.seed`, a `bootstrap.seed` with no `bootstrap.seed_trust`, or a
   `seed_trust` that is not exactly one PEM `PUBLIC KEY` block, with nothing
-  before it, holding one parseable public key. A configuration without a seed
+  before it and no other block (even a broken one) beside it, holding one
+  parseable public key. A configuration without a seed
   starts as before (#3523).
