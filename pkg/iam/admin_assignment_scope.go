@@ -85,7 +85,8 @@ func assignmentCrossTenant(op, caller, target string) error {
 
 // checkAssignmentUserInTenant refuses a tenant caller's grant to a user who
 // is not a user of the caller's tenant, resolved through the identity store
-// (the TargetResolver StartImpersonation uses). With no resolver wired the
+// (the TargetResolver StartImpersonation uses); the user returned must carry
+// the caller's tenant. With no resolver wired the
 // grant is refused: an unverified user is never granted. A user ID of 0 is
 // left to CreateAssignment, which refuses it as a missing field.
 func (m *AdminManager) checkAssignmentUserInTenant(ctx context.Context, tenant string, userID uint64) error {
@@ -95,11 +96,17 @@ func (m *AdminManager) checkAssignmentUserInTenant(ctx context.Context, tenant s
 	if m.targetResolver == nil {
 		return api.NewServiceNotConfiguredError("admin assignment user resolver")
 	}
-	if _, err := m.targetResolver.GetUser(ctx, tenant, userID); err != nil {
+	user, err := m.targetResolver.GetUser(ctx, tenant, userID)
+	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return api.NewUserNotFoundError(assignmentScopeOp, strconv.FormatUint(userID, 10))
 		}
 		return api.NewOperationFailedError("resolve admin assignment user "+strconv.FormatUint(userID, 10)+" in tenant "+tenant, err)
+	}
+	// The lookup succeeding is not enough: the user it returns must be of
+	// the caller's tenant.
+	if user == nil || user.TenantID != tenant {
+		return api.NewUserNotFoundError(assignmentScopeOp, strconv.FormatUint(userID, 10))
 	}
 	return nil
 }
