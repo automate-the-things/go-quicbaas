@@ -236,7 +236,8 @@ func TestFleetPlacementToolsListedAndAuthorized(t *testing.T) {
 	}
 	for _, name := range []string{"quicbaas_fleet_placement_declare", "quicbaas_fleet_placement_get",
 		"quicbaas_fleet_placement_list", "quicbaas_fleet_placement_withdraw", "quicbaas_fleet_placement_drift",
-		"quicbaas_fleet_placement_consent_list", "quicbaas_fleet_placement_consent_answer"} {
+		"quicbaas_fleet_placement_consent_list", "quicbaas_fleet_placement_consent_answer",
+		"quicbaas_fleet_placement_actuation_list"} {
 		if !listed[name] || !isFleetPlacementTool(name) {
 			t.Errorf("%s: listed %v, dispatched %v", name, listed[name], isFleetPlacementTool(name))
 		}
@@ -244,11 +245,78 @@ func TestFleetPlacementToolsListedAndAuthorized(t *testing.T) {
 	for name, want := range map[string][2]string{
 		"quicbaas_fleet_placement_consent_list":   {"placement", "read"},
 		"quicbaas_fleet_placement_consent_answer": {"placement", "consent"},
+		"quicbaas_fleet_placement_actuation_list": {"placement", "read"},
 	} {
 		resource, action, ok := getToolQRDBPermission(name)
 		if !ok || resource != want[0] || action != want[1] {
 			t.Errorf("%s: permission %s:%s (mapped %v), want %s:%s", name, resource, action, ok, want[0], want[1])
 		}
+	}
+}
+
+// TestFleetPlacementActuationListTool lists the tenant's actuation records,
+// all of them or one spec's, and refuses another tenant's and an unbound
+// ledger.
+func TestFleetPlacementActuationListTool(t *testing.T) {
+	reg := newFleetPlacementRegistry(t)
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	const tool = "quicbaas_fleet_placement_actuation_list"
+	if _, err := reg.executeFleetPlacementTool(acme, tool, nil); err == nil {
+		t.Fatal("list before an actuation ledger is bound: want unavailable")
+	}
+	ledger, err := orchestration.NewActuationLedger(orchestration.NewMemoryTaskKV())
+	if err != nil {
+		t.Fatalf("NewActuationLedger: %v", err)
+	}
+	reg.service.(*fleetPlacementMockQuicBaaS).svc.(service.FleetPlacementActuationBinder).BindFleetPlacementActuations(ledger)
+	for _, m := range []struct{ tenant, spec, work string }{
+		{"acme", "reviews", "s1"}, {"acme", "builds", "s2"}, {"globex", "reviews", "s9"},
+	} {
+		if _, _, err := ledger.Record(orchestration.ContextWithTenant(context.Background(), m.tenant), orchestration.ActuationRecord{
+			TenantID: m.tenant, SpecName: m.spec, SpecGeneration: 1, Role: "review", WorkID: m.work,
+			FromHost: "h2", ToHost: "h1", FindingKind: orchestration.DriftHostNotAdmitted,
+			Outcome: orchestration.ActuationFailed, Detail: "spawn refused",
+		}); err != nil {
+			t.Fatalf("Record(%v): %v", m, err)
+		}
+	}
+	out, err := reg.executeFleetPlacementTool(acme, tool, nil)
+	if err != nil || out.(map[string]interface{})["count"] != 2 {
+		t.Fatalf("list all = %v, %v; want acme's two records", out, err)
+	}
+	out, err = reg.executeFleetPlacementTool(acme, tool, map[string]interface{}{"tenant_id": "acme", "spec": "reviews"})
+	if err != nil {
+		t.Fatalf("list reviews: %v", err)
+	}
+	records := out.(map[string]interface{})["actuations"].([]*orchestration.ActuationRecord)
+	if len(records) != 1 || records[0].WorkID != "s1" || records[0].Outcome != orchestration.ActuationFailed ||
+		records[0].Detail != "spawn refused" {
+		t.Fatalf("list reviews = %+v, want the failed move of s1", records)
+	}
+	if _, err := reg.executeFleetPlacementTool(acme, tool, map[string]interface{}{"tenant_id": "globex"}); err == nil {
+		t.Fatal("list another tenant's actuations: want an error")
+	}
+
+	// Paged like every MCP list tool: the schema offers the paging
+	// arguments and the result carries the envelope.
+	props := schemaProperties(t, toolByName(t, reg, tool))
+	for _, key := range []string{"limit", "offset", "sort", "q"} {
+		if _, ok := props[key]; !ok {
+			t.Errorf("actuation list schema has no %q property", key)
+		}
+	}
+	out, err = reg.executeFleetPlacementTool(acme, tool, map[string]interface{}{"limit": float64(1)})
+	page, _ := out.(map[string]interface{})
+	if err != nil || page["count"] != 1 || page["total"] != 2 || page["limit"] != 1 || page["next_offset"] != 1 {
+		t.Fatalf("first page = %v, %v; want one of two records and next_offset 1", out, err)
+	}
+	out, err = reg.executeFleetPlacementTool(acme, tool, map[string]interface{}{"limit": float64(1), "offset": float64(1)})
+	page, _ = out.(map[string]interface{})
+	if _, more := page["next_offset"]; err != nil || page["count"] != 1 || page["offset"] != 1 || more {
+		t.Fatalf("last page = %v, %v; want the other record and no next_offset", out, err)
+	}
+	if _, err := reg.executeFleetPlacementTool(acme, tool, map[string]interface{}{"sort": "detail"}); err == nil {
+		t.Fatal("list sorted by an unknown field: want an error")
 	}
 }
 

@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
 	"sort"
 	"testing"
 
@@ -492,6 +493,80 @@ func TestFleetPlacementService_ListActuations(t *testing.T) {
 	var missing *tenantctx.MissingTenantError
 	if !stderrors.As(err, &missing) {
 		t.Fatalf("list with no tenant = %v, want *tenantctx.MissingTenantError", err)
+	}
+}
+
+// The paged list cuts the tenant's records to one page: the default page
+// for none asked, the cap for too large a limit, offset and next_offset to
+// walk on, an unknown sort refused as invalid input, and still never
+// another tenant's records.
+func TestFleetPlacementService_ListActuationsPage(t *testing.T) {
+	t.Parallel()
+	svc, _ := newBoundFleetPlacement(t)
+	ledger, err := orchestration.NewActuationLedger(orchestration.NewMemoryTaskKV())
+	if err != nil {
+		t.Fatalf("NewActuationLedger: %v", err)
+	}
+	svc.(FleetPlacementActuationBinder).BindFleetPlacementActuations(ledger)
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+
+	const records = orchestration.DefaultPageLimit + 5
+	for i := 0; i < records; i++ {
+		recordFleetPlacementActuation(t, ledger, "acme", "reviews", fmt.Sprintf("s%02d", i))
+	}
+	recordFleetPlacementActuation(t, ledger, "acme", "builds", "build-only")
+	recordFleetPlacementActuation(t, ledger, "globex", "reviews", "g1")
+	all, err := svc.ListActuations(acme, "", "reviews")
+	if err != nil || len(all) != records {
+		t.Fatalf("ListActuations = %d records, %v; want %d", len(all), err, records)
+	}
+
+	first, err := svc.ListActuationsPage(acme, "", "reviews", nil)
+	if err != nil {
+		t.Fatalf("default page: %v", err)
+	}
+	if len(first.Items) != orchestration.DefaultPageLimit || first.Total != records ||
+		first.Limit != orchestration.DefaultPageLimit || first.Offset != 0 || first.NextOffset != orchestration.DefaultPageLimit {
+		t.Fatalf("default page = %d items, total %d, limit %d, offset %d, next %d",
+			len(first.Items), first.Total, first.Limit, first.Offset, first.NextOffset)
+	}
+	if !sameActuationIDs(first.Items, actuationIDs(all[:orchestration.DefaultPageLimit])) {
+		t.Fatalf("default page = %v, want the first %d in id order", actuationIDs(first.Items), orchestration.DefaultPageLimit)
+	}
+
+	last, err := svc.ListActuationsPage(acme, "", "reviews", &orchestration.Page{Limit: 10, Offset: first.NextOffset})
+	if err != nil {
+		t.Fatalf("last page: %v", err)
+	}
+	if !sameActuationIDs(last.Items, actuationIDs(all[orchestration.DefaultPageLimit:])) || last.NextOffset != 0 || last.Offset != first.NextOffset {
+		t.Fatalf("last page = %v, offset %d, next %d", actuationIDs(last.Items), last.Offset, last.NextOffset)
+	}
+
+	capped, err := svc.ListActuationsPage(acme, "", "", &orchestration.Page{Limit: orchestration.MaxPageLimit * 10})
+	if err != nil || capped.Limit != orchestration.MaxPageLimit || len(capped.Items) != records+1 || capped.Total != records+1 {
+		t.Fatalf("capped page = %+v, %v; want limit %d and every acme record", capped, err, orchestration.MaxPageLimit)
+	}
+	for _, rec := range capped.Items {
+		if rec.TenantID != "acme" {
+			t.Fatalf("record %s tenant = %q, want acme", rec.ID, rec.TenantID)
+		}
+	}
+
+	found, err := svc.ListActuationsPage(acme, "", "", &orchestration.Page{Query: "build-only"})
+	if err != nil || len(found.Items) != 1 || found.Items[0].WorkID != "build-only" {
+		t.Fatalf("search build-only = %+v, %v", found, err)
+	}
+
+	_, err = svc.ListActuationsPage(acme, "", "", &orchestration.Page{Sort: "detail"})
+	wantFleetPlacementCode(t, "unknown sort", err, errors.ErrInvalidInput)
+	if !stderrors.Is(err, orchestration.ErrPageSortFieldUnknown) {
+		t.Fatalf("unknown sort = %v, want ErrPageSortFieldUnknown", err)
+	}
+
+	got, err := svc.ListActuationsPage(acme, "globex", "", nil)
+	wantFleetPlacementCode(t, "paged list naming another tenant", err, errors.ErrForbidden)
+	if got != nil {
+		t.Fatalf("paged list naming another tenant returned %v", actuationIDs(got.Items))
 	}
 }
 
