@@ -230,16 +230,36 @@ func (s *Server) resolveCASigningSpec() BackendSpec {
 // other StoreType delegates to the central BackendResolver, which constructs
 // the configured backend (e.g. tpm2) or surfaces a typed BackendNotCompiledError
 // for an uncompiled one — never a silent software downgrade.
+//
+// The non-software backend is resolved once and the instance is shared by
+// every caller of the closure: the CA, and start-up's root key lookup. A
+// hardware backend (TPM2, PKCS#11) opened twice could hang on a
+// single-session device or leave a second context and its PIN behind. A
+// failed resolution is not kept, so a later call tries again.
 func (s *Server) caBackendForStore(
 	softwareBackend xkmssdk.ServiceBackend,
 	caSpec BackendSpec,
-	resolver *BackendResolver,
+	resolve func(BackendSpec) (xkmssdk.ServiceBackend, error),
 ) xkmssdk.TrustedCABackendForStoreFunc {
+	var (
+		mu       sync.Mutex
+		resolved xkmssdk.ServiceBackend
+	)
 	return func(cn string, storeType xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
 		if storeType == xkmssdk.StoreSoftware {
 			return softwareBackend, nil
 		}
-		return resolver.ServiceBackend(caSpec)
+		mu.Lock()
+		defer mu.Unlock()
+		if resolved != nil {
+			return resolved, nil
+		}
+		backend, err := resolve(caSpec)
+		if err != nil {
+			return nil, err
+		}
+		resolved = backend
+		return resolved, nil
 	}
 }
 
@@ -558,7 +578,7 @@ func (s *Server) initializeCA() error {
 		KeyStore:      xkmsBackend,
 		CertStore:     cs,
 		BackendForStore: s.caBackendForStore(
-			xkmsBackend, s.resolveCASigningSpec(), NewBackendResolver(s.config)),
+			xkmsBackend, s.resolveCASigningSpec(), NewBackendResolver(s.config).ServiceBackend),
 		RevocationStore: revocationStorage,
 	}
 

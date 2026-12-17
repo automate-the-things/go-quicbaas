@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -234,7 +235,7 @@ func TestCABackendForStore_SoftwareReturnsProvidedBackend(t *testing.T) {
 	swBackend, err := resolver.ServiceBackend(BackendSpec{Backend: config.BackendTypeSoftware})
 	require.NoError(t, err)
 
-	bfs := srv.caBackendForStore(swBackend, BackendSpec{Backend: config.BackendTypeSoftware}, resolver)
+	bfs := srv.caBackendForStore(swBackend, BackendSpec{Backend: config.BackendTypeSoftware}, resolver.ServiceBackend)
 	got, err := bfs("QuicBaaS Root CA", xkmssdk.StoreSoftware)
 	require.NoError(t, err)
 	require.True(t, got == swBackend, "software StoreType must return the provided software backend unchanged")
@@ -254,11 +255,56 @@ func TestCABackendForStore_NonSoftwareDelegatesToResolver(t *testing.T) {
 	swBackend, err := resolver.ServiceBackend(BackendSpec{Backend: config.BackendTypeSoftware})
 	require.NoError(t, err)
 
-	bfs := srv.caBackendForStore(swBackend, BackendSpec{Backend: config.BackendTypePKCS11}, resolver)
+	bfs := srv.caBackendForStore(swBackend, BackendSpec{Backend: config.BackendTypePKCS11}, resolver.ServiceBackend)
 	_, err = bfs("QuicBaaS Root CA", xkmssdk.StoreTPM2)
 	require.Error(t, err)
 	var notCompiled *BackendNotCompiledError
 	require.True(t, errors.As(err, &notCompiled),
 		"non-software CA store must delegate to the resolver and surface BackendNotCompiledError, got %T: %v", err, err)
 	require.Equal(t, config.BackendTypePKCS11, notCompiled.Backend)
+}
+
+
+// TestCABackendForStore_ResolvesSigningBackendOnce: the non-software signing
+// backend is resolved once and every caller (the CA and start-up's root key
+// lookup) gets that same instance, so a hardware backend is never opened a
+// second time. A failed resolution is not kept.
+func TestCABackendForStore_ResolvesSigningBackendOnce(t *testing.T) {
+	cfg := createTestConfig(t)
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+
+	resolver := NewBackendResolver(cfg)
+	swBackend, err := resolver.ServiceBackend(BackendSpec{Backend: config.BackendTypeSoftware})
+	require.NoError(t, err)
+
+	opened := 0
+	failNext := true
+	resolve := func(spec BackendSpec) (xkmssdk.ServiceBackend, error) {
+		opened++
+		if failNext {
+			failNext = false
+			return nil, errors.New("device busy")
+		}
+		// A fresh instance per call, as the TPM2 and PKCS#11 backends are.
+		return resolver.ServiceBackend(BackendSpec{Backend: config.BackendTypeSoftware})
+	}
+	bfs := srv.caBackendForStore(swBackend, BackendSpec{Backend: config.BackendTypeTPM2}, resolve)
+
+	_, err = bfs("QuicBaaS Root CA", xkmssdk.StoreTPM2)
+	require.Error(t, err, "the failed resolution is returned")
+
+	first, err := bfs("QuicBaaS Root CA", xkmssdk.StoreTPM2)
+	require.NoError(t, err)
+	again, err := bfs("QuicBaaS Root CA", xkmssdk.StoreTPM2)
+	require.NoError(t, err)
+	other, err := bfs("QuicBaaS Intermediate CA", xkmssdk.StorePKCS11)
+	require.NoError(t, err)
+	assert.True(t, first == again && first == other, "every caller shares the one signing backend")
+	assert.Equal(t, 2, opened, "the backend is opened once after the failed attempt")
+
+	sw, err := bfs("QuicBaaS Root CA", xkmssdk.StoreSoftware)
+	require.NoError(t, err)
+	assert.True(t, sw == swBackend)
+	assert.Equal(t, 2, opened, "the software store type opens nothing")
 }
