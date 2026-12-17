@@ -11,7 +11,7 @@ ARG CLAUDE_CODE_VERSION=2.1.336
 ARG GOPLS_VERSION=v0.24.0
 ARG SERENA_VERSION=v2.1.0
 ARG UV_VERSION=0.13.13
-ARG GO_TOOL_DEPENDENCY_FLOORS="github.com/klauspost/compress@v1.20.5 golang.org/x/crypto@v0.60.0 golang.org/x/mod@v0.43.0 golang.org/x/net@v0.63.0 golang.org/x/text@v0.44.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0"
+ARG GO_TOOL_DEPENDENCY_FLOORS="github.com/klauspost/compress@v1.20.5 golang.org/x/crypto@v0.61.0 golang.org/x/mod@v0.43.0 golang.org/x/net@v0.65.0 golang.org/x/text@v0.45.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0"
 ARG SERENA_DEPENDENCY_FLOORS="filelock>=4.2.1"
 
 FROM golang:1.27.5-alpine AS gopls-builder
