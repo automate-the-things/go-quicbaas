@@ -36,11 +36,16 @@ type Registry struct {
 // shallow copy of client whose CheckRedirect refuses (with ErrLeavesRegistry)
 // any redirect to another host:port or scheme than baseURL's, then defers to
 // client's own CheckRedirect (nil is net/http's default of 10 hops). client
-// itself is never modified.
+// itself is never modified. baseURL must be an absolute https URL: the
+// credentials never cross the network in plaintext, so any other scheme is
+// refused with an error wrapping ErrInvalidConfig.
 func NewRegistry(baseURL string, client *http.Client) (*Registry, error) {
 	base, err := url.Parse(strings.TrimSuffix(baseURL, "/"))
-	if err != nil || base.Scheme == "" || base.Host == "" {
-		return nil, fmt.Errorf("provenance: registry URL %q is not absolute", baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("%w: registry base URL is not a URL", ErrInvalidConfig)
+	}
+	if base.Scheme != "https" || base.Host == "" {
+		return nil, fmt.Errorf("%w: registry base URL %q must be an absolute https URL", ErrInvalidConfig, base.Redacted())
 	}
 	if client == nil {
 		client = http.DefaultClient
@@ -63,6 +68,10 @@ func NewRegistry(baseURL string, client *http.Client) (*Registry, error) {
 	r.client = &c
 	return r, nil
 }
+
+// ErrInvalidConfig is the error of a registry client configured with
+// something it cannot use, such as a base URL that is not absolute https.
+var ErrInvalidConfig = errors.New("provenance: invalid registry configuration")
 
 // ErrLeavesRegistry is the error of a request, redirect or server-given URL
 // that would leave the registry origin: the registry client refuses a URL on
