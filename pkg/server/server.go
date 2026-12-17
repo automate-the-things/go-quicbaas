@@ -945,6 +945,18 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 	// list of contributed permissions.
 	quicbaaspermission.Register()
 
+	// The bootstrap guard runs here, not only in the daemon's start-up
+	// validation: a host that loads a config and builds the server directly
+	// must not reach first boot with a configured seed that is refused
+	// (#3736). The block is empty unless the operator configured it.
+	if err := cfg.Bootstrap.CheckStartup(); err != nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "server.NewServer",
+			Err:  err,
+		}
+	}
+
 	// Apply functional options
 	var options serverOptions
 	for _, opt := range opts {
