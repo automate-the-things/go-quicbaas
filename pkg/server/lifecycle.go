@@ -886,8 +886,9 @@ func newClusterCA(cfg *xkmssdk.TrustedCAMultiIdentityConfig, stores clusterCASto
 	// certificate store is empty (a joiner with nothing staged) finds the
 	// cluster's established key there, and start-up refuses rather than
 	// creating a second root over it. The chain is recovered only from the
-	// staged certificate set (adoptStagedClusterCACerts).
-	return ca, caStore{identities: cfg.Identity, certs: stores.certs, certIDs: stores.certIDs, keys: clusterKeys}, err
+	// staged certificate set (adoptStagedClusterCACerts); a store that holds
+	// none of the hierarchy is refused, never initialized with the root alone.
+	return ca, caStore{identities: cfg.Identity, certs: stores.certs, certIDs: stores.certIDs, keys: clusterKeys, staged: true}, err
 }
 
 // adoptCA makes ca the node's certificate authority. The CA adapter built
