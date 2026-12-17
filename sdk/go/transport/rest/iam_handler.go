@@ -192,6 +192,9 @@ func (h *iamRESTHandler) handleUserRequest(ctx context.Context, method string, r
 		}
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/users/"+userID+"/roles/"+roleID, nil)
 
+	case "ListRoleBindings", "AddRoleBinding", "RemoveRoleBinding":
+		return h.handleUserRoleBindingRequest(ctx, method, tenantID, reqMap)
+
 	case "Approve", "Reject":
 		// POST /api/v1/iam/users/{user_id}/approve?tenant_id={tenant_id}
 		// POST /api/v1/iam/users/{user_id}/reject?tenant_id={tenant_id}, body {"reason": ...}
@@ -221,6 +224,49 @@ func (h *iamRESTHandler) handleUserRequest(ctx context.Context, method string, r
 
 	default:
 		return nil, errors.NewUnimplemented("iamRESTHandler.handleUserRequest", "unsupported method: "+method)
+	}
+}
+
+// handleUserRoleBindingRequest maps the user role-binding verbs onto
+// /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings:
+//
+//	ListRoleBindings  GET    .../role-bindings
+//	AddRoleBinding    POST   .../role-bindings, body {"role_id", "binding_tenant_id"}
+//	RemoveRoleBinding DELETE .../role-bindings/{role}?binding_tenant_id=...
+//
+// A blank binding tenant is left off the body and the query, so the server
+// scopes the binding to the user's own tenant.
+func (h *iamRESTHandler) handleUserRoleBindingRequest(ctx context.Context, method, tenantID string, reqMap map[string]interface{}) (interface{}, error) {
+	const op = "iamRESTHandler.handleUserRoleBindingRequest"
+	userID := getString(reqMap, "user_id")
+	if userID == "" {
+		return nil, errors.NewInvalidInput(op, "user_id is required")
+	}
+	path := "/api/v1/tenants/" + url.PathEscape(tenantID) + "/users/" + url.PathEscape(userID) + "/role-bindings"
+	roleID := getString(reqMap, "role_id")
+	bindingTenantID := getString(reqMap, "binding_tenant_id")
+
+	switch method {
+	case "ListRoleBindings":
+		return h.doRequest(ctx, http.MethodGet, path, nil)
+	case "AddRoleBinding":
+		if roleID == "" {
+			return nil, errors.NewInvalidInput(op, "role_id is required")
+		}
+		body := map[string]interface{}{"role_id": roleID}
+		if bindingTenantID != "" {
+			body["binding_tenant_id"] = bindingTenantID
+		}
+		return h.doRequest(ctx, http.MethodPost, path, body)
+	default: // RemoveRoleBinding
+		if roleID == "" {
+			return nil, errors.NewInvalidInput(op, "role_id is required")
+		}
+		path += "/" + url.PathEscape(roleID)
+		if bindingTenantID != "" {
+			path += "?binding_tenant_id=" + url.QueryEscape(bindingTenantID)
+		}
+		return h.doRequest(ctx, http.MethodDelete, path, nil)
 	}
 }
 
@@ -1403,19 +1449,18 @@ func (h *iamRESTHandler) handleIdentityRequest(ctx context.Context, method strin
 	switch method {
 	case "LinkIdentity":
 		// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links
-		// Server expects LinkAccountOptions: {"provider_id": "...", "external_id": "...", "access_token": "..."};
-		// access_token may come from auth_code.
+		// Server expects LinkAccountOptions: {"provider_id": "...", "external_id": "...",
+		// "access_token": "...", "auth_code": "..."}. The CLI's auth code is the
+		// OAuth callback code, not a bearer token: it travels as auth_code and the
+		// server exchanges it at the provider's token endpoint before fetching claims.
 		linkBody := map[string]interface{}{
 			"provider_id": getString(reqMap, "provider_id"),
 			"external_id": getString(reqMap, "external_id"),
 		}
-		token := getString(reqMap, "access_token")
-		if token == "" {
-			// The CLI's auth code is the external token, as gRPC and the embedded transport pass it.
-			token = getString(reqMap, "auth_code")
-		}
-		if token != "" {
+		if token := getString(reqMap, "access_token"); token != "" {
 			linkBody["access_token"] = token
+		} else if code := getString(reqMap, "auth_code"); code != "" {
+			linkBody["auth_code"] = code
 		}
 		return h.doRequest(ctx, http.MethodPost, basePath, linkBody)
 

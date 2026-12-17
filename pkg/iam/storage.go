@@ -211,6 +211,18 @@ type AppStorage interface {
 	ValidateClientSecret(ctx context.Context, clientID, clientSecret string) (bool, error)
 }
 
+// guardedDeleteUnsupportedError reports a store that cannot delete a key only
+// while it holds an expected value. A one-time record is never taken from such
+// a store: a read followed by a plain delete cannot decide which caller took it.
+type guardedDeleteUnsupportedError struct {
+	op string
+}
+
+// Error implements the error interface.
+func (e *guardedDeleteUnsupportedError) Error() string {
+	return e.op + ": the store has no guarded delete"
+}
+
 // TokenStorage defines the interface for OAuth2 token persistence.
 type TokenStorage interface {
 	// StoreAuthCode stores an authorization code.
@@ -221,6 +233,11 @@ type TokenStorage interface {
 
 	// DeleteAuthCode removes an authorization code (one-time use).
 	DeleteAuthCode(ctx context.Context, code string) error
+
+	// TakeAuthCode removes an authorization code and returns it, in one
+	// guarded operation: of concurrent takes of one code exactly one gets
+	// it, and every other gets a not-found error.
+	TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error)
 
 	// StoreToken stores an access or refresh token.
 	StoreToken(ctx context.Context, token *Token) error
@@ -441,6 +458,21 @@ type UpdateUserOptions struct {
 	// Roles is the list of role IDs assigned to the user
 	Roles *[]string
 
+	// RoleBindings, when non-nil, replaces the user's go-qrdb tenant-scoped
+	// role bindings; an empty slice clears them. A binding with a blank
+	// TenantID is bound in the user's own tenant; a binding into any other
+	// tenant is refused with ErrRoleBindingCrossTenant. Every binding's role
+	// must exist in the user's tenant.
+	//
+	// Setting it grants roles, so it must only be set from a path that has
+	// authorized roles:assign (and roles:unassign, since it also removes
+	// bindings) in the user's tenant, never from a plain user update that
+	// users:update alone authorizes. No transport sets it today: the
+	// role-binding verbs go through AddUserRoleBinding and
+	// RemoveUserRoleBinding, which the transports authorize with those
+	// grants.
+	RoleBindings *[]qrdbsdk.RoleBinding
+
 	// Lifecycle, when non-empty, transitions the account to that state. The
 	// move is checked against qrdb's transition table, so an illegal one is
 	// refused by the store rather than written.
@@ -511,6 +543,16 @@ type PartialUserUpdater interface {
 // back the role the revoke removed.
 type UserRolesSwapper interface {
 	SwapUserRoles(ctx context.Context, tenantID string, userID uint64, prev, next []string) (swapped bool, err error)
+}
+
+// UserRoleBindingsSwapper is implemented by user stores that can write a
+// user's role bindings conditionally: SwapUserRoleBindings replaces the stored
+// bindings with next only when they still equal prev (same bindings, same
+// order), and reports whether it did. A false result with a nil error means
+// another writer changed them since prev was read; the caller re-reads and
+// decides again.
+type UserRoleBindingsSwapper interface {
+	SwapUserRoleBindings(ctx context.Context, tenantID string, userID uint64, prev, next []qrdbsdk.RoleBinding) (swapped bool, err error)
 }
 
 // CreateRoleOptions contains options for creating a role.
