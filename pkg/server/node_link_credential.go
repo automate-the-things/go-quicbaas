@@ -68,6 +68,18 @@ type nodeLinkCredentialCache struct {
 	issuer []byte
 }
 
+// adoptCA sets *slot to ca under c's lock and drops the cached credential,
+// so an issuance in progress either finishes, and is dropped, before the
+// change, or starts after it with ca.
+func (c *nodeLinkCredentialCache) adoptCA(slot *xkmssdk.TrustedCA, ca xkmssdk.TrustedCA) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	*slot = ca
+	c.cert = nil
+	c.renewAt = time.Time{}
+	c.issuer = nil
+}
+
 // nodeLinkCredentialCommonName names this member's credential. The name is
 // informational: a fleet node accepts the credential for the control-plane
 // marker its CA wrote into it, not for its name.
@@ -86,25 +98,30 @@ func (s *Server) nodeLinkCredentialCommonName() string {
 // signing request can carry. It is issued on first use and renewed once two
 // thirds of its lifetime has passed, or at once when the platform CA's
 // certificate is no longer the one that issued it.
+//
+// The CA is read, the credential issued and the cache written under one
+// lock, the lock adoptCA changes the CA under, so a credential issued by a
+// CA that has since been replaced is never stored.
 func (s *Server) nodeLinkClientCredential(ctx context.Context) (*tls.Certificate, error) {
-	if s.xkmsCA == nil {
+	c := &s.nodeLinkCredential
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ca := s.xkmsCA
+	if ca == nil {
 		return nil, &NodeLinkCredentialError{Op: "issue", Cause: errors.New("the platform CA is not ready")}
 	}
-	issuer, err := s.xkmsCA.CACertificate()
+	issuer, err := ca.CACertificate()
 	if err != nil {
 		return nil, &NodeLinkCredentialError{Op: "read CA certificate", Cause: err}
 	}
 	if issuer == nil {
 		return nil, &NodeLinkCredentialError{Op: "read CA certificate", Cause: errors.New("the platform CA has no certificate")}
 	}
-	c := &s.nodeLinkCredential
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	now := time.Now()
 	if c.cert != nil && now.Before(c.renewAt) && bytes.Equal(c.issuer, issuer.Raw) {
 		return c.cert, nil
 	}
-	cert, err := s.issueNodeLinkClientCredential(ctx)
+	cert, err := s.issueNodeLinkClientCredential(ctx, ca)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +161,7 @@ func (s *Server) DialFleetNode(reg *orchestration.FleetNode, backend string, tok
 	return orchestration.NewRemoteACPBackend(deps)
 }
 
-func (s *Server) issueNodeLinkClientCredential(ctx context.Context) (*tls.Certificate, error) {
+func (s *Server) issueNodeLinkClientCredential(ctx context.Context, ca xkmssdk.TrustedCA) (*tls.Certificate, error) {
 	ctx, cancel := context.WithTimeout(ctx, nodeLinkCredentialIssueTimeout)
 	defer cancel()
 	signer, _, err := dbxkms.GenerateRequesterKey(dbxkms.KeyAlgorithmECDSAP256)
@@ -157,7 +174,7 @@ func (s *Server) issueNodeLinkClientCredential(ctx context.Context) (*tls.Certif
 	if err != nil {
 		return nil, &NodeLinkCredentialError{Op: "build certificate request", Cause: err}
 	}
-	leaf, err := s.xkmsCA.SignCSR(ctx, csrPEM, &xkmssdk.TrustedCASignOptions{
+	leaf, err := ca.SignCSR(ctx, csrPEM, &xkmssdk.TrustedCASignOptions{
 		ValidityDays:    nodeLinkCredentialValidityDays,
 		KeyUsage:        x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},

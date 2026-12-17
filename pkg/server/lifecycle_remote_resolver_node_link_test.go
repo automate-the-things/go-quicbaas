@@ -19,6 +19,8 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -177,5 +179,50 @@ func TestNodeLinkClientCredential_ReissuedWhenTheCAChanges(t *testing.T) {
 	}
 	if again != next {
 		t.Error("a second call under the same CA issued a new credential")
+	}
+}
+
+// TestNodeLinkClientCredential_CAChangeRacingIssuance changes the platform
+// CA while credentials are being issued. Once the change has returned, no
+// credential the previous CA issued is cached, and the next credential is
+// the new CA's. Run under -race it also checks that the CA is read and
+// changed under one lock.
+func TestNodeLinkClientCredential_CAChangeRacingIssuance(t *testing.T) {
+	s := newClientCATestServer(t, true)
+	ctx := context.Background()
+	for round := 0; round < 4; round++ {
+		next := xkmsca.New(t, fmt.Sprintf("node link racing CA %d %s", round, t.Name()))
+		nextCert, err := next.CACertificate()
+		if err != nil {
+			t.Fatalf("CACertificate: %v", err)
+		}
+		var wg sync.WaitGroup
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, _ = s.nodeLinkClientCredential(ctx)
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.adoptCA(next)
+		}()
+		wg.Wait()
+
+		s.nodeLinkCredential.mu.Lock()
+		cached := s.nodeLinkCredential.cert
+		s.nodeLinkCredential.mu.Unlock()
+		if cached != nil && cached.Leaf.CheckSignatureFrom(nextCert) != nil {
+			t.Fatalf("round %d: a credential of the previous CA is cached after the CA changed", round)
+		}
+		cred, err := s.nodeLinkClientCredential(ctx)
+		if err != nil {
+			t.Fatalf("round %d: nodeLinkClientCredential after the change: %v", round, err)
+		}
+		if err := cred.Leaf.CheckSignatureFrom(nextCert); err != nil {
+			t.Fatalf("round %d: the credential after the change is not the new CA's: %v", round, err)
+		}
 	}
 }
