@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 )
 
 // catalogKeyReader reads one key; transport.KVClient satisfies it.
@@ -35,6 +36,23 @@ type catalogKeyReader interface {
 // other catalog writer.
 var catalogBatchMu sync.Mutex
 
+// catalogKeyPrefix is the object catalog's keyspace on the platform shard.
+var catalogKeyPrefix = []byte(catalog.DefaultQRDBNamespace)
+
+// lockCatalogKeys holds catalogBatchMu when any of keys is in the object
+// catalog's keyspace and returns its release. Every raw write to catalog
+// keys outside catalogBatchTransactor (live restore) takes it, so no such
+// write lands between the fallback's compares and its batch.
+func lockCatalogKeys(keys ...[]byte) (unlock func()) {
+	for _, key := range keys {
+		if bytes.HasPrefix(key, catalogKeyPrefix) {
+			catalogBatchMu.Lock()
+			return catalogBatchMu.Unlock
+		}
+	}
+	return func() {}
+}
+
 // catalogBatchTransactor commits the object catalog's batches through the
 // qrdb batch plane.
 //
@@ -46,12 +64,14 @@ var catalogBatchMu sync.Mutex
 // The batch plane checks no compares, so this single-node fallback checks
 // them itself: under catalogBatchMu it reads each compared key, and applies
 // the batch only if every compare holds, else it reports the transaction
-// not succeeded and writes nothing. Only this transactor writes the catalog
-// of a standalone node, so holding the lock across the check and the batch
-// makes them atomic for every catalog writer. The compares the catalog sends
-// are supported: a value equal to the bytes read, and version 0 for a key
-// that must be absent. Any other compare, and any failure branch, is refused
-// rather than applied without its guard.
+// not succeeded and writes nothing. Every other raw write to the catalog
+// keyspace of a standalone node, live restore through backupLiveStorage,
+// takes the same lock (lockCatalogKeys), so holding it across the check and
+// the batch makes them atomic for every catalog writer. The compares the catalog sends
+// are supported: a value equal to the bytes read, version 0 for a key that
+// must be absent, and version greater than 0 for a key that must exist (the
+// guard of an expected empty value). Any other compare, and any failure
+// branch, is refused rather than applied without its guard.
 type catalogBatchTransactor struct {
 	batch transport.BatchClient
 	kv    catalogKeyReader
@@ -101,16 +121,14 @@ func (c *catalogBatchTransactor) ExecuteTransaction(ctx context.Context, req *tr
 }
 
 // catalogBatchCompareSupported reports whether the fallback can check cmp:
-// an equal value, or an equal version of 0 (the key is absent).
+// an equal value, a version equal to 0 (the key is absent), or a version
+// greater than 0 (the key exists: the guard an expected empty value carries).
 func catalogBatchCompareSupported(cmp transport.Compare) bool {
-	if cmp.Result != transport.CompareEqual {
-		return false
-	}
 	switch cmp.Target {
 	case transport.CompareValue:
-		return true
+		return cmp.Result == transport.CompareEqual
 	case transport.CompareVersion:
-		return cmp.Version == 0
+		return cmp.Version == 0 && (cmp.Result == transport.CompareEqual || cmp.Result == transport.CompareGreater)
 	default:
 		return false
 	}
@@ -129,6 +147,9 @@ func (c *catalogBatchTransactor) compareHolds(ctx context.Context, cmp transport
 		present = false
 	}
 	if cmp.Target == transport.CompareVersion {
+		if cmp.Result == transport.CompareGreater {
+			return present, nil
+		}
 		return !present, nil
 	}
 	return present && bytes.Equal(value, cmp.Value), nil
