@@ -1019,7 +1019,7 @@ func (s *BackendStateStorage) DeleteState(ctx context.Context, token string) err
 func (s *BackendStateStorage) TakeState(ctx context.Context, token string) (*LoginState, error) {
 	const op = "iam.federation.state.take"
 	if s.deleter == nil {
-		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &GuardedDeleteUnsupportedError{Op: op}}
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &guardedDeleteUnsupportedError{op: op}}
 	}
 	tenantID, fullToken := decodeTenantID(token)
 	ctx = withTenant(ctx, tenantID)
