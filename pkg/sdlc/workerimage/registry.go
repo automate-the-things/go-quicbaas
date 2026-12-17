@@ -59,9 +59,10 @@ type NPMRegistry struct {
 // absolute https URL: the versions it reads become image tags and build
 // arguments, so they are never read over plaintext. A nil client takes one
 // with a bounded timeout. The registry uses a shallow copy of client whose
-// CheckRedirect refuses, with an *InsecureRedirectError, any redirect to a URL
+// CheckRedirect refuses, with an error wrapping errInsecureRedirect, any redirect to a URL
 // that is not https before it is sent, then defers to client's own
-// CheckRedirect (nil is net/http's default of 10 hops). client itself is never
+// CheckRedirect (nil is net/http's default of 10 hops) and checks the URL
+// again after it, since that callback may change it. client itself is never
 // modified.
 func NewNPMRegistry(baseURL string, client *http.Client) (*NPMRegistry, error) {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
@@ -74,15 +75,15 @@ func NewNPMRegistry(baseURL string, client *http.Client) (*NPMRegistry, error) {
 	c := *client
 	previous := client.CheckRedirect
 	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if req.URL == nil || req.URL.Scheme != "https" {
-			shown := "<nil>"
-			if req.URL != nil {
-				shown = req.URL.Redacted()
-			}
-			return &InsecureRedirectError{URL: shown}
+		if err := checkHTTPS(req.URL); err != nil {
+			return err
 		}
 		if previous != nil {
-			return previous(req, via)
+			if err := previous(req, via); err != nil {
+				return err
+			}
+			// The caller's callback may change req.URL: check the URL that is sent.
+			return checkHTTPS(req.URL)
 		}
 		if len(via) >= maxRegistryRedirects {
 			return errTooManyRedirects
@@ -90,6 +91,28 @@ func NewNPMRegistry(baseURL string, client *http.Client) (*NPMRegistry, error) {
 		return nil
 	}
 	return &NPMRegistry{baseURL: strings.TrimRight(parsed.String(), "/"), client: &c}, nil
+}
+
+// checkHTTPS refuses a redirect URL that is not https. The error keeps only
+// the scheme, never the URL.
+func checkHTTPS(u *url.URL) error {
+	if u == nil {
+		return &insecureRedirectError{}
+	}
+	if u.Scheme != "https" {
+		return &insecureRedirectError{Scheme: u.Scheme}
+	}
+	return nil
+}
+
+// withoutURL drops the *url.Error net/http wraps around a request error,
+// whose text carries the request or redirect URL, and keeps its cause.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }
 
 // npmLatestDocument is the part of GET /<package>/latest this reads.
@@ -108,12 +131,12 @@ func (r *NPMRegistry) Latest(ctx context.Context, pkg string) (string, error) {
 	endpoint := r.baseURL + "/" + escapePackage(pkg) + "/latest"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", &RegistryError{Package: pkg, Cause: err}
+		return "", &RegistryError{Package: pkg, Cause: withoutURL(err)}
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return "", &RegistryError{Package: pkg, Cause: err}
+		return "", &RegistryError{Package: pkg, Cause: withoutURL(err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {

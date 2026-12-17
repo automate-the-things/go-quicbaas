@@ -107,6 +107,17 @@ func TestValidateSDLCWorkerImage_NPMRegistryURLMustBeAbsoluteHTTPS(t *testing.T)
 	}
 }
 
+func TestValidateSDLCWorkerImage_NPMRegistryURLNoURLInError(t *testing.T) {
+	cfg := sdlcWorkerImageConfig()
+	cfg.SDLC.WorkerImage.NPMRegistryURL = "http://registry.invalid.test:4873/npm"
+	v := NewValidator()
+	v.validateSDLCWorkerImage(&cfg.SDLC.WorkerImage)
+	err := v.Errors()
+	if err == nil || strings.Contains(err.Error(), "registry.invalid.test") {
+		t.Fatalf("err = %v, want a refusal that does not name the URL", err)
+	}
+}
+
 func TestValidateSDLCWorkerImage_AcceptsASecretBackedCredential(t *testing.T) {
 	cfg := sdlcWorkerImageConfig()
 	withSecretCredential(&cfg.SDLC.WorkerImage)
