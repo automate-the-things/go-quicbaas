@@ -221,6 +221,19 @@ func (e *errorStateStorage) DeleteState(ctx context.Context, token string) error
 	return e.deleteErr
 }
 
+func (e *errorStateStorage) TakeState(ctx context.Context, token string) (*LoginState, error) {
+	if e.getErr != nil {
+		return nil, e.getErr
+	}
+	if e.deleteErr != nil {
+		return nil, e.deleteErr
+	}
+	if e.state != nil {
+		return e.state, nil
+	}
+	return nil, ErrStateNotFound
+}
+
 func (e *errorStateStorage) CleanupExpired(ctx context.Context) (int, error) {
 	return 0, e.cleanupErr
 }
