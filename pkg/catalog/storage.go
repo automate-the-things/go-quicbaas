@@ -166,7 +166,7 @@ func (s *kvStorage) commitConditional(ctx context.Context, op string, build func
 		if err != nil {
 			return err
 		}
-		if batch == nil || batch.Len() == 0 {
+		if batch.empty() {
 			return nil
 		}
 		err = s.kv.Apply(ctx, batch)

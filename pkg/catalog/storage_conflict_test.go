@@ -303,6 +303,18 @@ func TestCatalogKV_ConditionsGuardApply(t *testing.T) {
 				}
 			}
 
+			condOnly := &KVBatch{}
+			condOnly.expectAbsent([]byte("x"))
+			if err := kv.Apply(ctx, condOnly); !isKVConflict(err) {
+				t.Fatalf("Apply(condition only, fails) error = %v, want *KVConflictError", err)
+			}
+			condOnly = &KVBatch{}
+			condOnly.expectValue([]byte("x"), []byte("v1"))
+			condOnly.expectAbsent([]byte("z"))
+			if err := kv.Apply(ctx, condOnly); err != nil {
+				t.Fatalf("Apply(condition only, holds) error = %v", err)
+			}
+
 			ok := &KVBatch{}
 			ok.expectValue([]byte("x"), []byte("v1"))
 			ok.expectAbsent([]byte("z"))

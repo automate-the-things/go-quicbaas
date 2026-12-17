@@ -103,8 +103,13 @@ func (b *KVBatch) Delete(key []byte) {
 	b.ops = append(b.ops, KVOp{Key: cloneBytes(key), Delete: true})
 }
 
-// Len returns the number of operations in the batch.
+// Len returns the number of operations in the batch; conditions are not
+// counted.
 func (b *KVBatch) Len() int { return len(b.ops) }
+
+// empty reports whether the batch has neither operations nor conditions. A
+// batch of conditions only is not empty: applying it checks them.
+func (b *KVBatch) empty() bool { return b == nil || (len(b.ops) == 0 && len(b.conds) == 0) }
 
 // Ops returns the batch's operations in the order they were recorded.
 func (b *KVBatch) Ops() []KVOp { return b.ops }

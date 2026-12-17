@@ -137,7 +137,7 @@ func pageSortedKeys(keys []string, after []byte, limit int) ([][]byte, bool) {
 // (a missing key has version 0), and a failed compare is a
 // *KVConflictError.
 func (q *qrdbKV) Apply(ctx context.Context, batch *KVBatch) error {
-	if batch == nil || batch.Len() == 0 {
+	if batch.empty() {
 		return nil
 	}
 	ops := make([]transport.Op, 0, batch.Len())
