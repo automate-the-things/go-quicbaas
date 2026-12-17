@@ -376,10 +376,12 @@ func (s *kvStorage) DeleteEntries(ctx context.Context, keys []string) error {
 			if err != nil {
 				return nil, err
 			}
+			// A key read as absent still guards the batch: a writer that
+			// creates it before the commit makes the whole delete re-read.
+			expectStored(batch, objKey, raw)
 			if existing == nil {
 				continue
 			}
-			expectStored(batch, objKey, raw)
 			batch.Delete(objKey.CatalogKey())
 			if err := s.indexManager.DeleteIndexes(batch, existing); err != nil {
 				return nil, err
