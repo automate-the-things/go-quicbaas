@@ -10,8 +10,8 @@ import (
 
 // QRDBReader adapts a go-qrdb KV client to the store's Reader, for the
 // service, job and job run records alike. A key the client reports as not
-// found reads as absent, so the store answers ErrNotFound (ErrJobNotFound,
-// ErrRunNotFound) for it rather than ErrStore.
+// found reads as absent, so the store answers ErrNotFound (or its job and run
+// counterparts) for it rather than ErrStore.
 func QRDBReader(kv transport.KVClient) Reader {
 	if kv == nil {
 		return nil

@@ -45,14 +45,19 @@ var (
 	// settled: the grant is dropped from the record, or the renewed
 	// credential kept, and the prior one runs out on its own.
 	ErrLeftToExpire = errors.New("serviceplane: the credential's issuer is not reachable from this node; it is not revoked anywhere and is left to expire")
-	// ErrJobNotFound marks a job that is not deployed.
-	ErrJobNotFound = errors.New("serviceplane: job not found")
-	// ErrJobExists marks a deploy of a job name that is already deployed.
-	ErrJobExists = errors.New("serviceplane: job already deployed")
-	// ErrRunNotFound marks a run the job has no record of.
-	ErrRunNotFound = errors.New("serviceplane: job run not found")
-	// ErrRunExists marks the opening of a run whose id is already taken.
-	ErrRunExists = errors.New("serviceplane: job run already exists")
+)
+
+// The job sentinels classify a jobError inside the package; the plane
+// answers its callers with them translated.
+var (
+	// errJobNotFound marks a job that is not deployed.
+	errJobNotFound = errors.New("serviceplane: job not found")
+	// errJobExists marks a deploy of a job name that is already deployed.
+	errJobExists = errors.New("serviceplane: job already deployed")
+	// errRunNotFound marks a run the job has no record of.
+	errRunNotFound = errors.New("serviceplane: job run not found")
+	// errRunExists marks the opening of a run whose id is already taken.
+	errRunExists = errors.New("serviceplane: job run already exists")
 )
 
 // ManifestError names the manifest field that failed validation.
@@ -120,10 +125,10 @@ func (e *ServiceError) Unwrap() []error {
 	return []error{e.Sentinel, e.Cause}
 }
 
-// JobError carries the tenant, job and run a job verb or store call acted
+// jobError carries the tenant, job and run a job verb or store call acted
 // on, the sentinel that classifies the failure and the cause below it. Run
 // is empty for a call on the job itself.
-type JobError struct {
+type jobError struct {
 	Op       string
 	Tenant   string
 	Name     string
@@ -132,7 +137,7 @@ type JobError struct {
 	Cause    error
 }
 
-func (e *JobError) Error() string {
+func (e *jobError) Error() string {
 	msg := fmt.Sprintf("%s: %s job %s/%s", e.Sentinel, e.Op, e.Tenant, e.Name)
 	if e.Run != "" {
 		msg += " run " + e.Run
@@ -144,7 +149,7 @@ func (e *JobError) Error() string {
 }
 
 // Unwrap returns the sentinel and the cause, so errors.Is matches either.
-func (e *JobError) Unwrap() []error {
+func (e *jobError) Unwrap() []error {
 	if e.Cause == nil {
 		return []error{e.Sentinel}
 	}

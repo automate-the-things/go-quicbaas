@@ -31,9 +31,9 @@ const (
 	RestartAlways RestartPolicy = "Always"
 )
 
-// DefaultBackoffLimit is the number of failed instances a run tolerates
+// defaultBackoffLimit is the number of failed instances a run tolerates
 // when the manifest does not set one.
-const DefaultBackoffLimit = 6
+const defaultBackoffLimit = 6
 
 // jobDomain separates a job manifest's signatures from a service
 // manifest's: a signed service manifest never verifies as a job, nor the
@@ -57,7 +57,7 @@ type JobManifest struct {
 	// Completions; 0 is 1.
 	Parallelism int `json:"parallelism,omitempty"`
 	// BackoffLimit is the number of failed instances after which a run
-	// fails; nil is DefaultBackoffLimit, 0 fails the run at the first.
+	// fails; nil is defaultBackoffLimit, 0 fails the run at the first.
 	BackoffLimit *int `json:"backoff_limit,omitempty"`
 	// ActiveDeadlineSeconds bounds a run's duration from its start; a run
 	// still going at the deadline fails. 0 sets no deadline.
@@ -69,32 +69,32 @@ type JobManifest struct {
 	RestartPolicy RestartPolicy `json:"restart_policy,omitempty"`
 }
 
-// CompletionsOrDefault is the completions a run needs.
-func (j *JobManifest) CompletionsOrDefault() int {
+// completionsOrDefault is the completions a run needs.
+func (j *JobManifest) completionsOrDefault() int {
 	if j.Completions == 0 {
 		return 1
 	}
 	return j.Completions
 }
 
-// ParallelismOrDefault is the number of instances a run runs at once.
-func (j *JobManifest) ParallelismOrDefault() int {
+// parallelismOrDefault is the number of instances a run runs at once.
+func (j *JobManifest) parallelismOrDefault() int {
 	if j.Parallelism == 0 {
 		return 1
 	}
 	return j.Parallelism
 }
 
-// BackoffLimitOrDefault is the number of failed instances a run tolerates.
-func (j *JobManifest) BackoffLimitOrDefault() int {
+// backoffLimitOrDefault is the number of failed instances a run tolerates.
+func (j *JobManifest) backoffLimitOrDefault() int {
 	if j.BackoffLimit == nil {
-		return DefaultBackoffLimit
+		return defaultBackoffLimit
 	}
 	return *j.BackoffLimit
 }
 
-// RestartPolicyOrDefault is the job's restart policy.
-func (j *JobManifest) RestartPolicyOrDefault() RestartPolicy {
+// restartPolicyOrDefault is the job's restart policy.
+func (j *JobManifest) restartPolicyOrDefault() RestartPolicy {
 	if j.RestartPolicy == "" {
 		return RestartOnFailure
 	}
@@ -120,7 +120,7 @@ func (j *JobManifest) Validate() error {
 	if err := j.Manifest.Validate(); err != nil {
 		return err
 	}
-	completions := j.CompletionsOrDefault()
+	completions := j.completionsOrDefault()
 	switch {
 	case j.Class == ClassBroker:
 		return &ManifestError{Field: "class", Reason: "a job runs in the standard class"}
@@ -128,14 +128,14 @@ func (j *JobManifest) Validate() error {
 		return &ManifestError{Field: "completions", Reason: "must be 1 or more"}
 	case j.Parallelism < 0:
 		return &ManifestError{Field: "parallelism", Reason: "must be 1 or more"}
-	case j.ParallelismOrDefault() > completions:
+	case j.parallelismOrDefault() > completions:
 		return &ManifestError{Field: "parallelism", Reason: fmt.Sprintf("must not exceed completions (%d)", completions)}
 	case j.BackoffLimit != nil && *j.BackoffLimit < 0:
 		return &ManifestError{Field: "backoff_limit", Reason: "must be 0 or more"}
 	case j.ActiveDeadlineSeconds < 0:
 		return &ManifestError{Field: "active_deadline_seconds", Reason: "must be 1 or more"}
 	}
-	switch j.RestartPolicyOrDefault() {
+	switch j.restartPolicyOrDefault() {
 	case RestartOnFailure, RestartNever:
 	case RestartAlways:
 		return &ManifestError{Field: "restart_policy", Reason: "Always never completes; a job takes OnFailure or Never"}
@@ -249,35 +249,35 @@ type Job struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// RunPhase is where a run is: running until its completions succeed, its
+// runPhase is where a run is: running until its completions succeed, its
 // backoff limit is spent or its deadline passes.
-type RunPhase string
+type runPhase string
 
 const (
-	RunRunning   RunPhase = "running"
-	RunSucceeded RunPhase = "succeeded"
-	RunFailed    RunPhase = "failed"
+	runRunning   runPhase = "running"
+	runSucceeded runPhase = "succeeded"
+	runFailed    runPhase = "failed"
 )
 
-// Done reports whether the run has concluded.
-func (p RunPhase) Done() bool { return p == RunSucceeded || p == RunFailed }
+// done reports whether the run has concluded.
+func (p runPhase) done() bool { return p == runSucceeded || p == runFailed }
 
-// InstancePhase is where one instance of a run is.
-type InstancePhase string
+// instancePhase is where one instance of a run is.
+type instancePhase string
 
 const (
-	// InstancePlaced: placed on Node, not yet launched there.
-	InstancePlaced InstancePhase = "placed"
-	// InstanceRunning: launched on Node.
-	InstanceRunning InstancePhase = "running"
-	// InstanceSucceeded: exited zero.
-	InstanceSucceeded InstancePhase = "succeeded"
-	// InstanceFailed: exited non-zero, or could not be launched.
-	InstanceFailed InstancePhase = "failed"
+	// instancePlaced: placed on Node, not yet launched there.
+	instancePlaced instancePhase = "placed"
+	// instanceRunning: launched on Node.
+	instanceRunning instancePhase = "running"
+	// instanceSucceeded: exited zero.
+	instanceSucceeded instancePhase = "succeeded"
+	// instanceFailed: exited non-zero, or could not be launched.
+	instanceFailed instancePhase = "failed"
 )
 
-// Done reports whether the instance has exited.
-func (p InstancePhase) Done() bool { return p == InstanceSucceeded || p == InstanceFailed }
+// done reports whether the instance has exited.
+func (p instancePhase) done() bool { return p == instanceSucceeded || p == instanceFailed }
 
 // JobInstance is one attempt at one completion of a run.
 type JobInstance struct {
@@ -288,7 +288,7 @@ type JobInstance struct {
 	Index   int           `json:"index"`
 	Attempt int           `json:"attempt"`
 	Node    string        `json:"node,omitempty"`
-	Phase   InstancePhase `json:"phase"`
+	Phase   instancePhase `json:"phase"`
 	// ExitCode is the instance's exit status once it has exited.
 	ExitCode   *int       `json:"exit_code,omitempty"`
 	Reason     string     `json:"reason,omitempty"`
@@ -304,7 +304,7 @@ type JobRun struct {
 	ID string `json:"id"`
 	// Generation is the job's generation the run began under.
 	Generation string   `json:"generation"`
-	Phase      RunPhase `json:"phase"`
+	Phase      runPhase `json:"phase"`
 	// Succeeded and Failed count the instances that exited zero and those
 	// that failed.
 	Succeeded  int           `json:"succeeded"`
