@@ -27,48 +27,11 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-// A scheduled rotation replaces every value with a fresh one of the same
-// length and shape, never the value it replaces.
-func TestRotatedSecretMaterial_KeepsLengthAndShape(t *testing.T) {
-	t.Parallel()
-	cases := map[string]struct {
-		old      []byte
-		alphabet string
-	}{
-		"pin":       {[]byte("1234"), rotationDigits},
-		"hex lower": {[]byte("deadbeef0123"), rotationHexLower},
-		"hex upper": {[]byte("DEADBEEF0123"), rotationHexUpper},
-		"token":     {[]byte("abcXYZ0123456789"), rotationAlnum},
-		"password":  {[]byte("p@ss-w0rd!"), rotationPrintables},
-		"empty":     {nil, rotationAlnum},
-	}
-	data := map[string][]byte{}
-	for name, tc := range cases {
-		data[name] = tc.old
-	}
-	data["binary"] = []byte{0x00, 0xff, 0x10, 0x80, 0x7f, 0x01, 0x02, 0x03}
-
-	rotated, err := rotatedSecretMaterial(data)
-	require.NoError(t, err)
-	require.Len(t, rotated, len(data))
-	for name, tc := range cases {
-		got := rotated[name]
-		assert.NotEqual(t, tc.old, got, "%s is replaced", name)
-		want := len(tc.old)
-		if want == 0 {
-			want = rotatedValueLength
-		}
-		assert.Len(t, got, want, "%s keeps its length", name)
-		assert.True(t, onlyFrom(got, tc.alphabet), "%s keeps its alphabet: %q", name, got)
-	}
-	assert.Len(t, rotated["binary"], len(data["binary"]))
-	assert.NotEqual(t, data["binary"], rotated["binary"])
-}
-
-// A due rotation writes new material: the value read before the rotation is
-// not the value after it, and the previous version still holds the old
-// value for rollback.
-func TestSecretsService_ScheduledRotationReplacesTheValue(t *testing.T) {
+// TestSecretsRotation_KeepsStoredValue: a scheduled rotation writes the
+// stored value as a new version (encrypted afresh, rotation_reason=scheduled)
+// and never replaces it: the docs promise the job keeps the secret's value,
+// and a new value comes only from RotateSecret.
+func TestSecretsRotation_KeepsStoredValue(t *testing.T) {
 	t.Parallel()
 	svc, mgr := newRotationTestService(t)
 	acme := tenantctx.WithTenant(context.Background(), "acme")
@@ -82,14 +45,16 @@ func TestSecretsService_ScheduledRotationReplacesTheValue(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, result.Rotated)
 
-	after, _, err := mgr.Get(context.Background(), path)
+	after, afterMeta, err := mgr.Get(context.Background(), path)
 	require.NoError(t, err)
-	assert.NotEqual(t, before, after, "the disclosed value is no longer the secret")
+	assert.Equal(t, before, after, "a scheduled rotation destroyed the stored value")
 	v, err := strconv.Atoi(beforeMeta["version"])
 	require.NoError(t, err)
+	assert.Equal(t, strconv.Itoa(v+1), afterMeta["version"], "the rotation writes a new version")
+	assert.Equal(t, "scheduled", afterMeta["rotation_reason"])
 	previous, _, err := mgr.GetVersion(context.Background(), path, v)
 	require.NoError(t, err)
-	assert.Equal(t, before, previous, "the replaced value stays the rollback target")
+	assert.Equal(t, before, previous, "the earlier version stays the rollback target")
 }
 
 // The prune after a rotation carries the record the rotation wrote into the

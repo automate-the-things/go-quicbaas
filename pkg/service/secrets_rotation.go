@@ -240,13 +240,10 @@ func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data 
 	// recreation that lands between the read and the write wins, and the
 	// rotation stores nothing.
 	expected := secrets.ReadVersion{Version: read, Data: data, Metadata: metadata}
-	// A rotation replaces the material: every value is regenerated, so a
-	// value disclosed before the rotation is no longer the secret after it.
-	rotated, err := rotatedSecretMaterial(data)
-	if err != nil {
-		return &SecretRotationMaterialError{Path: path, Cause: err}
-	}
-	newVersion, err := storer.StoreVersionIfCurrent(ctx, path, expected, rotated, newMetadata)
+	// A rotation keeps the secret's value: it writes the value read as a new
+	// version, which the backend encrypts afresh. A new value comes only from
+	// RotateSecret, so a scheduled rotation never destroys a stored value.
+	newVersion, err := storer.StoreVersionIfCurrent(ctx, path, expected, data, newMetadata)
 	if err != nil {
 		return err
 	}
@@ -258,7 +255,7 @@ func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data 
 	// has landed since, that writer's version and retention stand, and the
 	// rotation prunes nothing. The write already holds, so a failed prune
 	// is logged and the next rotation retries it.
-	s.pruneAfterRotation(ctx, path, secrets.ReadVersion{Version: newVersion, Data: rotated, Metadata: newMetadata})
+	s.pruneAfterRotation(ctx, path, secrets.ReadVersion{Version: newVersion, Data: data, Metadata: newMetadata})
 	if s.logger != nil {
 		s.logger.WithFields(map[string]interface{}{
 			"secret_id":     path,
