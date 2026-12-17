@@ -68,7 +68,7 @@ func TestIAMHandler_UpdateUserAccountStateRequiresItsPermission(t *testing.T) {
 			server.SetBarrierScopeAuthorizer(authz)
 			w := httptest.NewRecorder()
 
-			handler.UpdateUser(w, roleAssignUpdateRequest(userID, tc.body))
+			handler.UpdateUser(w, roleAssignUserUpdateRequest(userID, tc.body))
 
 			assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
 			assert.Equal(t, tc.from, lifecycleOf(t, memStorage), "a refused update leaves the account state as it was")
@@ -85,7 +85,7 @@ func TestIAMHandler_UpdateUserAccountStateRequiresItsPermission(t *testing.T) {
 			granted: map[string]bool{"users:update": true, "users:enable": true}})
 		w := httptest.NewRecorder()
 
-		handler.UpdateUser(w, roleAssignUpdateRequest(userID, `{"lifecycle": "active"}`))
+		handler.UpdateUser(w, roleAssignUserUpdateRequest(userID, `{"lifecycle": "active"}`))
 
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 		assert.Equal(t, iam.LifecycleActive, lifecycleOf(t, memStorage))
@@ -97,7 +97,7 @@ func TestIAMHandler_UpdateUserAccountStateRequiresItsPermission(t *testing.T) {
 			granted: map[string]bool{"users:update": true, "users:disable": true}})
 		w := httptest.NewRecorder()
 
-		handler.UpdateUser(w, roleAssignUpdateRequest(userID, `{"enabled": false}`))
+		handler.UpdateUser(w, roleAssignUserUpdateRequest(userID, `{"enabled": false}`))
 
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 		assert.NotEqual(t, iam.LifecycleActive, lifecycleOf(t, memStorage))
@@ -109,7 +109,7 @@ func TestIAMHandler_UpdateUserAccountStateRequiresItsPermission(t *testing.T) {
 		server.SetBarrierScopeAuthorizer(authz)
 		w := httptest.NewRecorder()
 
-		handler.UpdateUser(w, roleAssignUpdateRequest(userID, `{"name": "Renamed"}`))
+		handler.UpdateUser(w, roleAssignUserUpdateRequest(userID, `{"name": "Renamed"}`))
 
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 		for _, d := range authz.decisions() {

@@ -679,8 +679,7 @@ const issueClosedMarker = "quicbaas-sdlc:issue-closed"
 // for a non-default target branch, under a project setting, or when it drops
 // the squash body that carried them. The issue is read back after the merge,
 // and one still open is closed with a comment saying where its change landed.
-// pr is the pull request that landed the change (the train's for a train
-// landing), and mergeSHA the commit on the target, empty when unknown.
+// pr is the pull request that landed the change, and mergeSHA the commit on the target, empty when unknown.
 //
 // IDEMPOTENT: a closed issue is skipped, and the comment is posted once per
 // pull request, so a retried Complete neither comments nor closes twice.

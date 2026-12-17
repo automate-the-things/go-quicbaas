@@ -24,6 +24,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -651,5 +653,70 @@ func TestIAMIdentityUnlinkNonExistent(t *testing.T) {
 				"error should indicate identity/provider not found, got: stdout=%s stderr=%s", stdout, stderr)
 		}
 
+	})
+}
+
+// TestIAMIdentityLinkRefusedWhenLinkingDisabled links an identity through a
+// provider created without --allow-linking. Provider create and the link take
+// tenants:create, which only the system tenant's admin holds, and tenants are
+// isolated, so the fixture lives in the caller's own tenant: the system admin
+// creates the provider and the user in the system tenant, and every transport
+// that serves the link reaches the manager, which refuses it before any IdP
+// call, so the auth code need not be real. MCP refuses the identity tools by
+// design (no permission registration): there the link command itself must
+// answer that refusal.
+func TestIAMIdentityLinkRefusedWhenLinkingDisabled(t *testing.T) {
+	RunForTransports(t, "IAMIdentityLinkRefusedWhenLinkingDisabled", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+		if !runner.RequireIAMAvailable() {
+			return
+		}
+
+		tenantID := tenantctx.SystemTenantID
+		providerID := UniqueKey("fed-linkoff-p")
+
+		link := func(userID string) CommandDef {
+			return CommandDef{
+				Name: fmt.Sprintf("iam identity link %s via %s (linking off)", userID, providerID),
+				Args: []string{
+					"iam", "identity", "link",
+					"--tenant", tenantID,
+					"--user-id", userID,
+					"--provider-id", providerID,
+					"--auth-code", "not-a-real-code",
+				},
+				ExpectSuccess:  false,
+				Timeout:        10 * time.Second,
+				SkipTransports: iamTransportsToSkip,
+			}
+		}
+
+		if runner.transport == TransportMCP {
+			// The tool is refused before any lookup, so no fixture is needed.
+			cmd := link("1")
+			stdout, stderr, err := runner.Run(cmd)
+			if !runner.IsSkipped(cmd) {
+				require.True(t, refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr))
+			}
+			return
+		}
+
+		createProvider := IAMProviderCreateCustomCommand(tenantID, providerID, "Link Off Provider", "oidc",
+			"linkoff-client-id", "linkoff-client-secret", "https://idp.linkoff.example.com")
+		runner.RunAndAssert(createProvider)
+		t.Cleanup(func() { runner.Run(IAMProviderDeleteCommand(tenantID, providerID)) })
+
+		userID := createTenantUserID(t, runner, tenantID, "fed-linkoff-u")
+		if userID != "" {
+			t.Cleanup(func() { runner.Run(IAMUserDeleteCommand(tenantID, userID)) })
+		}
+
+		cmd := link(userID)
+		stdout, stderr, err := runner.Run(cmd)
+		if !runner.IsSkipped(cmd) {
+			require.Error(t, err, "link through a provider with linking off should fail")
+			combined := strings.ToLower(stdout + stderr)
+			assert.Contains(t, combined, "account linking is disabled",
+				"error should name the refusal, got: stdout=%s stderr=%s", stdout, stderr)
+		}
 	})
 }
