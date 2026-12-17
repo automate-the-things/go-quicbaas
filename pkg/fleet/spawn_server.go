@@ -19,6 +19,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,8 +27,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -74,13 +75,23 @@ type GRPCSpawnServerDeps struct {
 	// Logger is used for lifecycle and handler-level diagnostics. Required.
 	Logger interfaces.Logger
 
-	// ServerTLSConfig configures mTLS for the daemon-side gRPC server. When
-	// nil the server runs plaintext — only safe for tests.
+	// ServerTLSConfig is the node link's TLS: the node's enrollment
+	// certificate and the cluster CA as ClientCAs (NodeLinkServerTLSConfig).
+	// The server always requires and verifies a client certificate over TLS
+	// 1.3. Required unless InProcessListener is set; without it the server
+	// does not start (SpawnServerTLSRequiredError).
 	ServerTLSConfig *tls.Config
 
-	// ListenerOverride, when non-nil, short-circuits the net.Listen call.
-	// Exposed for bufconn-backed tests; production callers leave it nil.
-	ListenerOverride net.Listener
+	// ControlPlaneIdentity is the name the control plane's certificate
+	// carries (subject common name, DNS name, IP address or URI). Every call
+	// over TLS is accepted only from a certificate naming it. Required with
+	// ServerTLSConfig.
+	ControlPlaneIdentity string
+
+	// InProcessListener, when non-nil, is served instead of BindAddr. It is
+	// an in-process listener nothing outside the process can reach, so the
+	// link over it is plain text: the embedded node's path, and tests'.
+	InProcessListener *bufconn.Listener
 
 	// Audit is an optional sink for per-RPC security audit events. When nil
 	// the server still serves RPCs but emits no audit trail — acceptable for
@@ -100,6 +111,12 @@ type GRPCSpawnServer struct {
 	tlsConfig        *tls.Config
 	listenerOverride net.Listener
 	logger           interfaces.Logger
+
+	// inProcess is set when the server serves an in-process listener, the
+	// one path without TLS. controlPlaneIdentity is the only identity a TLS
+	// caller is accepted under (checkCaller).
+	inProcess            bool
+	controlPlaneIdentity string
 
 	audit AuditSink
 
@@ -134,18 +151,28 @@ func NewGRPCSpawnServer(deps GRPCSpawnServerDeps) (*GRPCSpawnServer, error) {
 	if deps.Logger == nil {
 		return nil, ErrSpawnServerNoLogger
 	}
-	if deps.ListenerOverride == nil && deps.BindAddr == "" {
+	if deps.InProcessListener == nil && deps.BindAddr == "" {
 		return nil, ErrSpawnServerNoBindAddr
 	}
-	return &GRPCSpawnServer{
-		runtime:          deps.Runtime,
-		bindAddr:         deps.BindAddr,
-		tlsConfig:        deps.ServerTLSConfig,
-		listenerOverride: deps.ListenerOverride,
-		logger:           deps.Logger,
-		audit:            deps.Audit,
-		drainStarted:     make(chan struct{}),
-	}, nil
+	srv := &GRPCSpawnServer{
+		runtime:      deps.Runtime,
+		bindAddr:     deps.BindAddr,
+		logger:       deps.Logger,
+		audit:        deps.Audit,
+		drainStarted: make(chan struct{}),
+	}
+	if deps.InProcessListener != nil {
+		srv.listenerOverride = deps.InProcessListener
+		srv.inProcess = true
+		return srv, nil
+	}
+	tlsConfig, err := nodeLinkTLS(deps.BindAddr, deps.ServerTLSConfig, deps.ControlPlaneIdentity)
+	if err != nil {
+		return nil, err
+	}
+	srv.tlsConfig = tlsConfig
+	srv.controlPlaneIdentity = strings.TrimSpace(deps.ControlPlaneIdentity)
+	return srv, nil
 }
 
 // SetIdentity installs the enrolled AgentIdentity. Must be called after
@@ -212,13 +239,19 @@ func (s *GRPCSpawnServer) Start(ctx context.Context) error {
 	listener := s.listener
 
 	var opts []grpc.ServerOption
-	if s.tlsConfig != nil {
+	switch {
+	case s.tlsConfig != nil:
 		opts = append(opts, grpc.Creds(credentials.NewTLS(s.tlsConfig)))
-	} else {
-		// Explicit plaintext for test harnesses. Production daemons always
-		// configure TLS via the DaemonDeps wiring.
-		opts = append(opts, grpc.Creds(insecure.NewCredentials()))
+	case s.inProcess:
+		// The in-process listener: no credentials, nothing outside the
+		// process can dial it.
+	default:
+		return &SpawnServerTLSRequiredError{Addr: s.bindAddr, Missing: "a server TLS configuration"}
 	}
+	opts = append(opts,
+		grpc.ChainUnaryInterceptor(s.unaryCallerInterceptor),
+		grpc.ChainStreamInterceptor(s.streamCallerInterceptor),
+	)
 	// The same bound the daemon dials with (orchestration.RemoteACPMaxMessageBytes):
 	// a worker's reply is text plus quoted tool output and has measured 16.9 MB.
 	opts = append(opts,
@@ -1006,7 +1039,7 @@ func (s *GRPCSpawnServer) ListModels(ctx context.Context, req *proto.ListModelsR
 func (s *GRPCSpawnServer) Heartbeat(stream grpc.BidiStreamingServer[proto.HeartbeatBeat, proto.HeartbeatAck]) error {
 	begin := time.Now()
 	ctx := stream.Context()
-	identity, authErr := s.authorize("", orchestration.AgentScopeRuntimeStatus)
+	identity, authErr := s.authorizeIdentity("", orchestration.AgentScopeRuntimeStatus)
 	if authErr != nil {
 		s.auditRPC(ctx, "heartbeat", "", "", "", authErr)
 		observeRPC("heartbeat", authErr, begin)
@@ -1047,10 +1080,20 @@ func (s *GRPCSpawnServer) Heartbeat(stream grpc.BidiStreamingServer[proto.Heartb
 // Auth + translation helpers
 // -----------------------------------------------------------------------------
 
-// authorize loads the current identity and validates it against the required
-// tenant and scope. Returns a gRPC status error suitable for returning
+// authorize refuses a request that names no tenant, then loads the current
+// identity and validates it against the required tenant and scope. Returns a gRPC status error suitable for returning
 // directly from an RPC handler.
 func (s *GRPCSpawnServer) authorize(tenantID, requiredScope string) (*orchestration.AgentIdentity, error) {
+	if tenantID == "" {
+		return nil, status.Error(codes.PermissionDenied, "the request names no tenant")
+	}
+	return s.authorizeIdentity(tenantID, requiredScope)
+}
+
+// authorizeIdentity validates the enrolled identity against tenantID, when a
+// call carries one, and the scope. Only the heartbeat, whose frames carry no
+// tenant, calls it directly; every other call goes through authorize.
+func (s *GRPCSpawnServer) authorizeIdentity(tenantID, requiredScope string) (*orchestration.AgentIdentity, error) {
 	identity := s.Identity()
 	if identity == nil {
 		return nil, status.Error(codes.Unauthenticated, "fleet node daemon has not completed enrollment")

@@ -141,10 +141,11 @@ func startNodeLink(t *testing.T) *nodeLink {
 		t.Fatalf("runtime: %v", err)
 	}
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:         rt,
-		BindAddr:        "127.0.0.1:0",
-		Logger:          &testLogger{t: t},
-		ServerTLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{nodeCert}, ClientCAs: ca.pool},
+		Runtime:              rt,
+		BindAddr:             "127.0.0.1:0",
+		Logger:               &testLogger{t: t},
+		ServerTLSConfig:      NodeLinkServerTLSConfig(nodeCert, ca.pool),
+		ControlPlaneIdentity: linkControlPlaneName,
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
@@ -164,6 +165,14 @@ func startNodeLink(t *testing.T) *nodeLink {
 		controlPlane: ca.issue(t, linkControlPlaneName, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth),
 		otherNode:    ca.issue(t, linkOtherNodeName, x509.ExtKeyUsageClientAuth),
 	}
+}
+
+// testNodeLinkTLS is a node link TLS configuration from a CA minted for the
+// test, for tests of the server that make no call over it.
+func testNodeLinkTLS(t *testing.T) *tls.Config {
+	t.Helper()
+	ca := newLinkCA(t, "cluster CA")
+	return NodeLinkServerTLSConfig(ca.issue(t, linkNodeName, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth), ca.pool)
 }
 
 // callerTLS is the TLS a caller dials the node with: it trusts the cluster
@@ -294,6 +303,10 @@ func TestSpawnServer_NoTLSConfigRefusesToStart(t *testing.T) {
 	}
 	if err == nil {
 		t.Fatal("a node server without a TLS configuration started; want it refused")
+	}
+	var tlsErr *SpawnServerTLSRequiredError
+	if !errors.As(err, &tlsErr) {
+		t.Fatalf("err = %T %v, want *SpawnServerTLSRequiredError", err, err)
 	}
 }
 

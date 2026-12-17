@@ -94,9 +94,11 @@ func TestDaemon_BindsTheSpawnServerBeforeEnrolling(t *testing.T) {
 	t.Parallel()
 	cfg := newTestConfig(t)
 	server, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:  newTestRuntime(t),
-		BindAddr: "127.0.0.1:0",
-		Logger:   &testLogger{t: t},
+		Runtime:              newTestRuntime(t),
+		BindAddr:             "127.0.0.1:0",
+		Logger:               &testLogger{t: t},
+		ServerTLSConfig:      testNodeLinkTLS(t),
+		ControlPlaneIdentity: linkControlPlaneName,
 	})
 	require.NoError(t, err)
 	enroller := &dialingEnroller{server: server}
@@ -149,9 +151,11 @@ func TestDaemon_BindFailureFailsStartBeforeEnrolling(t *testing.T) {
 func TestGRPCSpawnServer_StopClosesABoundListener(t *testing.T) {
 	t.Parallel()
 	server, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:  newTestRuntime(t),
-		BindAddr: "127.0.0.1:0",
-		Logger:   &testLogger{t: t},
+		Runtime:              newTestRuntime(t),
+		BindAddr:             "127.0.0.1:0",
+		Logger:               &testLogger{t: t},
+		ServerTLSConfig:      testNodeLinkTLS(t),
+		ControlPlaneIdentity: linkControlPlaneName,
 	})
 	require.NoError(t, err)
 	require.NoError(t, server.Bind(context.Background()))
