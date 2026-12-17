@@ -189,10 +189,6 @@ func (e *CertLoginFactorRemoveError) Unwrap() error {
 	return e.Cause
 }
 
-// CertLoginFactorOwnerMismatchError reports that the certificate being bound is
-// already enrolled as a login factor for a DIFFERENT user. Accepting the binding
-// would advertise a credential that authenticates somebody else, so enrollment
-// fails closed.
 // StrictUserAuthFactorLister is the fail-closed per-user factor
 // enumeration. Unlike UserAuthFactorServicer.List, which skips a factor it
 // cannot read and still answers with a nil error, ListStrict returns every
@@ -242,6 +238,10 @@ func (e *CertLoginFactorEnumerationError) Unwrap() error {
 	return e.Cause
 }
 
+// CertLoginFactorOwnerMismatchError reports that the certificate being bound is
+// already enrolled as a login factor for a DIFFERENT user. Accepting the binding
+// would advertise a credential that authenticates somebody else, so enrollment
+// fails closed.
 type CertLoginFactorOwnerMismatchError struct {
 	// RequestedUserID is the user the binding was requested for.
 	RequestedUserID uint64
@@ -422,13 +422,9 @@ func (e *CertLoginFactorEnroller) RevokeSupersededCertFactors(ctx context.Contex
 	}
 	spkiKey := MTLSSPKICredentialKey(current)
 
-	strict, ok := e.factors.(StrictUserAuthFactorLister)
-	if !ok {
-		return &CertLoginFactorEnumerationError{UserID: userID, Cause: ErrStrictFactorListingUnavailable}
-	}
-	factors, err := strict.ListStrict(ctx, userID)
+	factors, err := e.ListStrict(ctx, userID)
 	if err != nil {
-		return &CertLoginFactorEnumerationError{UserID: userID, Cause: err}
+		return err
 	}
 	for _, f := range factors {
 		if f == nil || !f.IsActive() || f.Type != qrdbsdk.AuthFactorMTLS || f.UserID != userID || f.Metadata["binding_source"] != bindingSource {
@@ -444,6 +440,30 @@ func (e *CertLoginFactorEnroller) RevokeSupersededCertFactors(ctx context.Contex
 		}
 	}
 	return nil
+}
+
+// ListStrict implements StrictUserAuthFactorLister over the enroller's
+// servicer: every factor (active and revoked) of userID, or a
+// *CertLoginFactorEnumerationError. A servicer without a strict enumeration
+// fails with ErrStrictFactorListingUnavailable as the cause; it never falls
+// back to the lenient List. A caller that must not change a credential it
+// cannot later sweep enumerates with this first.
+func (e *CertLoginFactorEnroller) ListStrict(ctx context.Context, userID uint64) ([]*qrdbsdk.AuthFactor, error) {
+	if e == nil || e.factors == nil {
+		return nil, &CertLoginFactorConfigError{Field: "UserAuthFactorServicer"}
+	}
+	if userID == 0 {
+		return nil, &CertLoginFactorConfigError{Field: "UserID"}
+	}
+	strict, ok := e.factors.(StrictUserAuthFactorLister)
+	if !ok {
+		return nil, &CertLoginFactorEnumerationError{UserID: userID, Cause: ErrStrictFactorListingUnavailable}
+	}
+	factors, err := strict.ListStrict(ctx, userID)
+	if err != nil {
+		return nil, &CertLoginFactorEnumerationError{UserID: userID, Cause: err}
+	}
+	return factors, nil
 }
 
 // RevokeBoundCertFactor revokes the mtls login factor indexed under the SPKI
