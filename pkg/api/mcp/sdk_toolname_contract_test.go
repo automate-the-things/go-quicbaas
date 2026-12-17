@@ -120,11 +120,6 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.Certificate", "GenerateCRL"}:      gapAmbiguous + "xkms.ca.generateCRL",
 	{"quicbaas.Certificate", "GetCABundle"}:      gapAmbiguous + "quicbaas_certificate_chain",
 
-	// --- Cluster -----------------------------------------------------------
-	{"quicbaas.Cluster", "AddNode"}:    gapNameDrift + "quicbaas_add_node",
-	{"quicbaas.Cluster", "RemoveNode"}: gapNameDrift + "quicbaas_remove_node",
-	{"quicbaas.Cluster", "Nodes"}:      gapNoTool,
-
 	// --- Crypto ------------------------------------------------------------
 	{"quicbaas.Crypto", "GenerateDataKey"}:        gapNameDrift + "quicbaas_crypto_datakey",
 	{"quicbaas.Crypto", "GenerateWrappedDataKey"}: gapNameDrift + "quicbaas_crypto_datakey_wrapped",
@@ -154,6 +149,12 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	// The whole admin surface is registered under quicbaas_object_admin_*; the
 	// SDK collapses ObjectStorageAdmin to the quicbaas_object_ prefix.
 	{"quicbaas.ObjectTransfer", "FetchObject"}: gapNameDrift + "quicbaas_object_transfer_fetch",
+
+	// --- OCI registry --------------------------------------------------------
+	// The /v2 distribution exchange carries raw blob and manifest bytes. It is
+	// served over REST, QUIC and gRPC (and Unix through gRPC); MCP tool results
+	// are text, so no MCP tool exists for it.
+	{"quicbaas.ociregistry.v1.OCIRegistryService", "Exchange"}: gapNoTool,
 
 	// --- Ollama ------------------------------------------------------------
 	{"quicbaas.Ollama", "EmbedWithModel"}: gapAmbiguous + "quicbaas_ollama_embed",

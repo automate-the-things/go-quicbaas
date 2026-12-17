@@ -3,7 +3,12 @@ import type { AccountPageParams, PageResult } from './page.js';
 /** AccountProvider identifies which CLI/backend a pooled account authenticates. */
 export type AccountProvider = 'claude' | 'codex' | 'opencode';
 /** AccountStatus is the lifecycle state of a pooled account. */
-export type AccountStatus = 'active' | 'revoked' | 'error';
+/**
+ * AccountStatus is an account's lifecycle state. `awaiting_credential` is a
+ * default account the install created with no credential yet: the user sets
+ * it at first login, and the account turns `active`.
+ */
+export type AccountStatus = 'active' | 'revoked' | 'error' | 'awaiting_credential';
 /**
  * AccountRefreshPolicy selects how a pooled account's credential is kept
  * usable. "oauth_refresh" is renewed via an RFC 6749 refresh_token grant;
