@@ -119,6 +119,46 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+// A document signed before the key moved under the tenant's KMS scope names
+// the bare key ID; it still verifies, a new signature uses the scoped ID, and
+// another tenant's bare key ID is still refused.
+func TestXKMSSign_VerifiesDocumentSignedWithPreviousKeyID(t *testing.T) {
+	ctx := context.Background()
+	ops := newFakeOps(t, KeyName("acme"), DefaultKeyFor("acme"), KeyName("other"))
+	before, err := New(ops, KeyName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := policy.Sign(ctx, before, sandboxDoc("acme"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sd.KeyID != KeyName("acme") {
+		t.Fatalf("pre-change keyID = %q, want %q", sd.KeyID, KeyName("acme"))
+	}
+	a := newAdapter(t, ops)
+	if _, err := newEngine(t, a).Load(ctx, "acme", sd); err != nil {
+		t.Fatalf("load of a document signed with the previous key ID: %v", err)
+	}
+	resigned, err := policy.Sign(ctx, a, sandboxDoc("acme"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resigned.KeyID != DefaultKeyFor("acme") {
+		t.Fatalf("new keyID = %q, want %q", resigned.KeyID, DefaultKeyFor("acme"))
+	}
+	if err := a.Verify(ctx, "acme", KeyName("other"), []byte("p"), []byte("s")); !errors.Is(err, policy.ErrWrongTenant) {
+		t.Fatalf("another tenant's previous key ID: err = %v, want ErrWrongTenant", err)
+	}
+	custom, err := New(ops, DefaultKeyFor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := custom.Verify(ctx, "acme", KeyName("acme"), []byte("p"), []byte("s")); !errors.Is(err, policy.ErrWrongTenant) {
+		t.Fatalf("an explicit key mapping accepted the previous key ID: err = %v", err)
+	}
+}
+
 func TestTamperedPayloadRefused(t *testing.T) {
 	ctx := context.Background()
 	a := newAdapter(t, newFakeOps(t, DefaultKeyFor("acme")))

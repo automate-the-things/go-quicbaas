@@ -97,6 +97,11 @@ func ParseVersionedKeyID(envelopeKeyID string) (string, int, error) {
 type Adapter struct {
 	ops    KeyOps
 	keyFor func(tenant string) string
+	// previousKeyFor maps a tenant to the key ID its documents were signed
+	// with before DefaultKeyFor scoped the key under the tenant (KeyName).
+	// Verify still accepts it, so those documents verify without a re-sign;
+	// Sign never uses it. It is nil when New is given an explicit keyFor.
+	previousKeyFor func(tenant string) string
 }
 
 var (
@@ -105,13 +110,14 @@ var (
 )
 
 // New returns an Adapter over ops. keyFor maps a tenant to its signing key
-// ID; nil means DefaultKeyFor.
+// ID; nil means DefaultKeyFor, and then Verify also accepts a document signed
+// with the tenant's previous key ID (KeyName).
 func New(ops KeyOps, keyFor func(tenant string) string) (*Adapter, error) {
 	if ops == nil {
 		return nil, ErrNilKeyOps
 	}
 	if keyFor == nil {
-		keyFor = DefaultKeyFor
+		return &Adapter{ops: ops, keyFor: DefaultKeyFor, previousKeyFor: KeyName}, nil
 	}
 	return &Adapter{ops: ops, keyFor: keyFor}, nil
 }
@@ -146,14 +152,15 @@ func (a *Adapter) Sign(ctx context.Context, tenant string, payload []byte) (stri
 
 // Verify checks signature over payload with the tenant's key. A keyID other
 // than the tenant's own is refused: a document signed with another tenant's
-// key never verifies.
+// key never verifies. The tenant's previous key ID is accepted too (see
+// Adapter.previousKeyFor).
 func (a *Adapter) Verify(ctx context.Context, tenant, keyID string, payload, signature []byte) error {
 	if tenant == "" {
 		return policy.ErrTenantRequired
 	}
 	want := a.keyFor(tenant)
 	base, version, err := ParseVersionedKeyID(keyID)
-	if err != nil || base != want {
+	if err != nil || (base != want && !a.isPreviousKey(tenant, base)) {
 		return fmt.Errorf("%w: key %q is not tenant %q's key", policy.ErrWrongTenant, keyID, tenant)
 	}
 	var ok bool
@@ -171,4 +178,10 @@ func (a *Adapter) Verify(ctx context.Context, tenant, keyID string, payload, sig
 		return fmt.Errorf("%w: key %s", policy.ErrBadSignature, keyID)
 	}
 	return nil
+}
+
+// isPreviousKey reports whether keyID is the key ID the tenant's documents
+// were signed with before the current one.
+func (a *Adapter) isPreviousKey(tenant, keyID string) bool {
+	return a.previousKeyFor != nil && keyID == a.previousKeyFor(tenant)
 }
