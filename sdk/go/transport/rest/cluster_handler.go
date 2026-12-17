@@ -105,7 +105,7 @@ type restMembershipResult struct {
 // and its health is the node's reported health.
 func (h *clusterHandler) handleStatus(ctx context.Context, _ interface{}) (interface{}, error) {
 	var body restClusterStatus
-	if err := h.transport.doJSONRequest(ctx, http.MethodGet, "/api/v1/cluster/status", nil, &body); err != nil {
+	if err := h.transport.doJSONRequestWithRetry(ctx, http.MethodGet, "/api/v1/cluster/status", nil, &body); err != nil {
 		return nil, err
 	}
 	return convertRESTClusterStatus(&body), nil
@@ -157,7 +157,7 @@ func convertRESTClusterStatus(body *restClusterStatus) *cluster.ClusterStatus {
 // node list into *cluster.NodesResponse, as the gRPC transport returns it.
 func (h *clusterHandler) handleNodes(ctx context.Context, _ interface{}) (interface{}, error) {
 	var body restNodeList
-	if err := h.transport.doJSONRequest(ctx, http.MethodGet, "/api/v1/cluster/nodes/", nil, &body); err != nil {
+	if err := h.transport.doJSONRequestWithRetry(ctx, http.MethodGet, "/api/v1/cluster/nodes/", nil, &body); err != nil {
 		return nil, err
 	}
 	resp := &cluster.NodesResponse{Nodes: make([]cluster.NodeInfo, 0, len(body.Nodes))}
@@ -197,7 +197,7 @@ func (h *clusterHandler) handleAddNode(ctx context.Context, req interface{}) (in
 		return nil, errors.NewInvalidInput("rest.cluster.handleAddNode", "add node request is required")
 	}
 	var body restMembershipResult
-	if err := h.transport.doJSONRequest(ctx, http.MethodPost, "/api/v1/cluster/nodes/", sdkReq, &body); err != nil {
+	if err := h.transport.doJSONRequestWithRetry(ctx, http.MethodPost, "/api/v1/cluster/nodes/", sdkReq, &body); err != nil {
 		return nil, err
 	}
 	return nil, membershipResultError("rest.cluster.handleAddNode", "add node", &body)
@@ -222,7 +222,7 @@ func (h *clusterHandler) handleRemoveNode(ctx context.Context, req interface{}) 
 	endpoint := "/api/v1/cluster/nodes/" + strconv.FormatUint(nodeID, 10) +
 		"?shard_id=" + strconv.FormatUint(sdkReq.ShardID, 10)
 	var body restMembershipResult
-	if err := h.transport.doJSONRequest(ctx, http.MethodDelete, endpoint, nil, &body); err != nil {
+	if err := h.transport.doJSONRequestWithRetry(ctx, http.MethodDelete, endpoint, nil, &body); err != nil {
 		return nil, err
 	}
 	return nil, membershipResultError("rest.cluster.handleRemoveNode", "remove node", &body)
@@ -253,7 +253,7 @@ func (h *clusterHandler) handleRebalance(ctx context.Context, req interface{}) (
 	}
 
 	var respMap map[string]interface{}
-	if err := h.transport.doJSONRequest(ctx, http.MethodPost, "/api/v1/cluster/rebalance", restReq, &respMap); err != nil {
+	if err := h.transport.doJSONRequestWithRetry(ctx, http.MethodPost, "/api/v1/cluster/rebalance", restReq, &respMap); err != nil {
 		return nil, err
 	}
 
@@ -271,7 +271,7 @@ func (h *clusterHandler) handleGetRebalanceStatus(ctx context.Context, req inter
 	endpoint := "/api/v1/cluster/rebalance/status?operation_id=" + url.QueryEscape(sdkReq.OperationID)
 
 	var respMap map[string]interface{}
-	if err := h.transport.doJSONRequest(ctx, http.MethodGet, endpoint, nil, &respMap); err != nil {
+	if err := h.transport.doJSONRequestWithRetry(ctx, http.MethodGet, endpoint, nil, &respMap); err != nil {
 		return nil, err
 	}
 

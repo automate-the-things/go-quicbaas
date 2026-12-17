@@ -14,8 +14,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // singleNodeDaemon answers the cluster routes with the bodies a single-node
@@ -113,6 +115,36 @@ func TestConvertRESTClusterStatus_MembersFromEveryShard(t *testing.T) {
 	}
 	if want := []string{"1", "2", "3", "4"}; !reflect.DeepEqual(ids, want) {
 		t.Fatalf("member IDs = %v, want %v", ids, want)
+	}
+}
+
+// TestClusterClient_StatusRetriesUnavailable checks a status read takes
+// the transport's retry policy: a 503 followed by a valid reply succeeds.
+func TestClusterClient_StatusRetriesUnavailable(t *testing.T) {
+	d := &singleNodeDaemon{}
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"leader election in progress"}`))
+			return
+		}
+		d.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	tr, err := New(&transport.Config{Address: server.URL, MaxRetries: 2, RetryBackoff: time.Millisecond, MaxRetryBackoff: time.Millisecond},
+		WithInsecurePlaintextCredentials())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	status, err := cluster.NewClient(tr).Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status after a 503: %v", err)
+	}
+	if attempts != 2 || len(status.Members) != 1 || status.Members[0].ID != "1" || !status.Healthy {
+		t.Fatalf("attempts = %d, status = %+v", attempts, status)
 	}
 }
 

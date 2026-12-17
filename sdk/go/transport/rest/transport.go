@@ -571,6 +571,32 @@ func isKVService(service string) bool {
 
 // requestWithRetry executes a request with retry logic.
 func (t *Transport) requestWithRetry(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+	var resp interface{}
+	err := t.withRetry(ctx, func() error {
+		r, err := t.doRequest(ctx, service, method, req)
+		resp = r
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// doJSONRequestWithRetry is doJSONRequest under the transport's retry
+// policy, as requestWithRetry applies it: a retryable failure (a 429 or
+// 503, say) is tried again with backoff.
+func (t *Transport) doJSONRequestWithRetry(ctx context.Context, httpMethod, endpoint string, reqBody interface{}, result interface{}) error {
+	return t.withRetry(ctx, func() error {
+		return t.doJSONRequest(ctx, httpMethod, endpoint, reqBody, result)
+	})
+}
+
+// withRetry runs attempt until it succeeds, fails with an error that is not
+// retryable, or has been retried MaxRetries times (3 when unset), waiting
+// RetryBackoff (100ms when unset) before the first retry and doubling the
+// wait, up to MaxRetryBackoff, before each later one.
+func (t *Transport) withRetry(ctx context.Context, attempt func() error) error {
 	var lastErr error
 	backoff := t.cfg.RetryBackoff
 	if backoff == 0 {
@@ -582,32 +608,32 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 		maxRetries = 3
 	}
 
-	for attempt := 0; attempt <= maxRetries; attempt++ {
-		if attempt > 0 {
+	for i := 0; i <= maxRetries; i++ {
+		if i > 0 {
 			select {
 			case <-ctx.Done():
 				// Name the attempt that led to this wait: without it the
 				// caller sees only the cancellation, not why it retried.
-				return nil, errors.Wrap(ctx.Err(), errors.CodeCanceled, "rest.Request",
+				return errors.Wrap(ctx.Err(), errors.CodeCanceled, "rest.Request",
 					canceledDuringRetryMessage(lastErr))
 			case <-time.After(backoff):
 				backoff = minDuration(backoff*2, t.cfg.MaxRetryBackoff)
 			}
 		}
 
-		resp, err := t.doRequest(ctx, service, method, req)
+		err := attempt()
 		if err == nil {
-			return resp, nil
+			return nil
 		}
 
 		lastErr = err
 
 		if !errors.IsRetryable(err) {
-			return nil, err
+			return err
 		}
 	}
 
-	return nil, lastErr
+	return lastErr
 }
 
 // canceledDuringRetryMessage is the message of the error returned when the
