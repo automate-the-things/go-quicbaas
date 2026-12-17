@@ -19,11 +19,8 @@ import (
 	"fmt"
 	"strings"
 
-	xkmsbackend "github.com/jeremyhahn/go-xkms/pkg/backend"
-	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
-	xkmscertstore "github.com/jeremyhahn/go-xkms/pkg/certstore"
-	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 )
@@ -82,7 +79,7 @@ func (st caStore) contents(ctx context.Context) (found, missing []caStoreItem, e
 			root = id
 		}
 		_, certErr := st.certs.GetCertificate(id.Subject.CommonName)
-		notFound := errors.Is(certErr, xkmsstorage.ErrNotFound) || errors.Is(certErr, xkmscertstore.ErrCertNotFound)
+		notFound := errors.Is(certErr, xkmssdk.ErrStorageNotFound) || errors.Is(certErr, xkmssdk.ErrCertNotFound)
 		if recErr := record(caStoreItem{kind: "certificate", identity: id.Subject.CommonName}, certErr, notFound); recErr != nil {
 			return nil, nil, recErr
 		}
@@ -104,7 +101,7 @@ func (st caStore) contents(ctx context.Context) (found, missing []caStoreItem, e
 		return nil, nil, fmt.Errorf("look up the %s: %w", item, backendErr)
 	}
 	_, keyErr := backend.GetKey(ctx, attrs)
-	if recErr := record(item, keyErr, errors.Is(keyErr, xkmsbackend.ErrKeyNotFound)); recErr != nil {
+	if recErr := record(item, keyErr, errors.Is(keyErr, xkmssdk.ErrBackendKeyNotFound)); recErr != nil {
 		return nil, nil, recErr
 	}
 	return found, missing, nil
@@ -121,7 +118,7 @@ func loadOrCreateCA(ctx context.Context, ca xkmssdk.TrustedCA, store caStore) (b
 	if loadErr == nil {
 		return false, nil
 	}
-	if !errors.Is(loadErr, xkmsca.ErrCertificateNotFound) {
+	if !errors.Is(loadErr, xkmsacme.CAErrCertificateNotFound) {
 		return false, refuseUnloadableCAStore(loadErr)
 	}
 	found, missing, err := store.contents(ctx)
