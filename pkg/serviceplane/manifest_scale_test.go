@@ -180,6 +180,9 @@ func TestPlane_VerifyRefusesScaleNotYetServed(t *testing.T) {
 		{name: "perNode", scale: &Scale{PerNode: &zone}, field: "scale.perNode"},
 		{name: "perNode empty", scale: &Scale{PerNode: &[]placement.Constraint{}}, field: "scale.perNode"},
 		{name: "rolling", ro: &RolloutSpec{Strategy: "rolling"}, field: "rollout.strategy"},
+		{name: "stableIdentity", scale: &Scale{Replicas: intp(1), StableIdentity: true}, field: "scale.stableIdentity"},
+		{name: "minAvailable 1", scale: &Scale{Replicas: intp(1), MinAvailable: 1}, field: "scale.minAvailable"},
+		{name: "minAvailable 1 default replicas", scale: &Scale{MinAvailable: 1}, field: "scale.minAvailable"},
 	}
 	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
@@ -214,7 +217,7 @@ func TestPlane_VerifyRefusesScaleNotYetServed(t *testing.T) {
 		scale *Scale
 		ro    *RolloutSpec
 	}{
-		{name: "replicas 1", scale: &Scale{Replicas: intp(1), MinAvailable: 1, StableIdentity: true}},
+		{name: "replicas 1", scale: &Scale{Replicas: intp(1), MinAvailable: 0, StableIdentity: false}},
 		{name: "ab-switch", ro: &RolloutSpec{Strategy: "ab-switch", MaxSurge: intp(2)}},
 	}
 	for _, tc := range served {

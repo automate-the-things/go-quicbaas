@@ -126,6 +126,8 @@ func TestPlaneRoller_RedeployRefusesScaleNotYetServed(t *testing.T) {
 		{"replicas 2", func(m *serviceplane.Manifest) { m.Scale = &serviceplane.Scale{Replicas: &two} }, "scale.replicas"},
 		{"replicas 0", func(m *serviceplane.Manifest) { m.Scale = &serviceplane.Scale{Replicas: &zero} }, "scale.replicas"},
 		{"rolling", func(m *serviceplane.Manifest) { m.Rollout = &serviceplane.RolloutSpec{Strategy: "rolling"} }, "rollout.strategy"},
+		{"stableIdentity", func(m *serviceplane.Manifest) { m.Scale = &serviceplane.Scale{StableIdentity: true} }, "scale.stableIdentity"},
+		{"minAvailable 1", func(m *serviceplane.Manifest) { m.Scale = &serviceplane.Scale{MinAvailable: 1} }, "scale.minAvailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

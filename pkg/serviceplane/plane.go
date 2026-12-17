@@ -855,8 +855,10 @@ func (p *Plane) verify(verb Verb, tenant string, sm *SignedManifest) (*Manifest,
 }
 
 // ScaleServed refuses, with a ManifestError, the scale and rollout fields
-// of m the plane does not serve yet: it runs exactly one instance and rolls
-// out by ab-switch. Deploy and replace check it on the verified manifest;
+// of m the plane does not serve yet: it runs exactly one instance, under
+// its live and A/B slot identities with the manifest's own volume names,
+// rolls out by ab-switch, and halts that instance during a switch, so it
+// honours neither stable identity nor a minimum available. Deploy and replace check it on the verified manifest;
 // the rollout controller checks it on a verified release before it records
 // or launches the rollout, and FillSlot before it launches a slot.
 func ScaleServed(m *Manifest) error { return scaleServed(m) }
@@ -870,6 +872,10 @@ func scaleServed(m *Manifest) error {
 		return &ManifestError{Field: "scale.replicas", Reason: "is not served yet: a service runs exactly one instance"}
 	case m.strategy() == strategyRolling:
 		return &ManifestError{Field: "rollout.strategy", Reason: "rolling is not served yet: a release rolls out by ab-switch"}
+	case m.Scale != nil && m.Scale.StableIdentity:
+		return &ManifestError{Field: "scale.stableIdentity", Reason: "is not served yet: instances have no ordinal names or per-instance volumes"}
+	case m.minAvailable() > 0:
+		return &ManifestError{Field: "scale.minAvailable", Reason: "is not served yet: an A/B switch halts the one instance it replaces"}
 	}
 	return nil
 }
