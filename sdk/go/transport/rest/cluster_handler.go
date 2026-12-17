@@ -15,6 +15,7 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -104,11 +105,42 @@ type restMembershipResult struct {
 // The REST body names members by ID only, so a member's address is empty
 // and its health is the node's reported health.
 func (h *clusterHandler) handleStatus(ctx context.Context, _ interface{}) (interface{}, error) {
+	var raw json.RawMessage
+	if err := h.transport.doJSONRequestWithRetry(ctx, http.MethodGet, "/api/v1/cluster/status", nil, &raw); err != nil {
+		return nil, err
+	}
 	var body restClusterStatus
-	if err := h.transport.doJSONRequestWithRetry(ctx, http.MethodGet, "/api/v1/cluster/status", nil, &body); err != nil {
+	if err := decodeClusterReply("rest.cluster.handleStatus", raw, &body, "healthy", "shards"); err != nil {
 		return nil, err
 	}
 	return convertRESTClusterStatus(&body), nil
+}
+
+// decodeClusterReply decodes a cluster reply into out after checking it is
+// a JSON object carrying every required field, which the daemon always
+// sends. A field may hold an empty list or null (a node with no shards), but
+// an empty body, null, {} or an object of another shape is an error: it is
+// not the daemon's reply, and read as one it would be an empty cluster.
+func decodeClusterReply(op string, raw json.RawMessage, out interface{}, required ...string) error {
+	var fields map[string]json.RawMessage
+	if len(raw) == 0 {
+		return errors.NewInternal(op, "empty cluster reply")
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return errors.Wrap(err, errors.CodeInternal, op, "cluster reply is not a JSON object")
+	}
+	if fields == nil {
+		return errors.NewInternal(op, "cluster reply is null")
+	}
+	for _, name := range required {
+		if _, ok := fields[name]; !ok {
+			return errors.NewInternal(op, "cluster reply has no "+name+" field")
+		}
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return errors.Wrap(err, errors.CodeInternal, op, "failed to decode cluster reply")
+	}
+	return nil
 }
 
 // convertRESTClusterStatus converts the daemon's REST status body to the SDK
@@ -156,8 +188,12 @@ func convertRESTClusterStatus(body *restClusterStatus) *cluster.ClusterStatus {
 // handleNodes serves the cluster client's Nodes: it decodes the daemon's
 // node list into *cluster.NodesResponse, as the gRPC transport returns it.
 func (h *clusterHandler) handleNodes(ctx context.Context, _ interface{}) (interface{}, error) {
+	var raw json.RawMessage
+	if err := h.transport.doJSONRequestWithRetry(ctx, http.MethodGet, "/api/v1/cluster/nodes/", nil, &raw); err != nil {
+		return nil, err
+	}
 	var body restNodeList
-	if err := h.transport.doJSONRequestWithRetry(ctx, http.MethodGet, "/api/v1/cluster/nodes/", nil, &body); err != nil {
+	if err := decodeClusterReply("rest.cluster.handleNodes", raw, &body, "nodes"); err != nil {
 		return nil, err
 	}
 	resp := &cluster.NodesResponse{Nodes: make([]cluster.NodeInfo, 0, len(body.Nodes))}

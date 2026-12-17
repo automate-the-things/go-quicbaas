@@ -102,6 +102,10 @@ func TestDaemon_ClusterStatusOnEveryTransport(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(stdout[start:]), &got), "[%s] cluster status JSON: %s", tr, stdout)
 			require.NotNil(t, got.Healthy, "[%s] cluster status JSON has no healthy: %s", tr, stdout)
 			require.NotNil(t, got.NodeCount, "[%s] cluster status JSON has no node_count: %s", tr, stdout)
+			// The CLI prints these even for a zero-value status, so assert
+			// the single-node daemon's topology: one healthy member.
+			require.True(t, *got.Healthy, "[%s] single-node daemon is not healthy: %s", tr, stdout)
+			require.Equal(t, 1, *got.NodeCount, "[%s] single-node daemon's node_count: %s", tr, stdout)
 		})
 	}
 }

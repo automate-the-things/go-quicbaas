@@ -148,6 +148,45 @@ func TestClusterClient_StatusRetriesUnavailable(t *testing.T) {
 	}
 }
 
+// TestClusterClient_RefusesUnrecognizedReply checks Status and Nodes refuse
+// a reply that is not the daemon's (empty, null, {} or another shape)
+// instead of reading it as an empty cluster, and accept a genuinely empty
+// topology.
+func TestClusterClient_RefusesUnrecognizedReply(t *testing.T) {
+	var reply string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(reply))
+	}))
+	defer server.Close()
+	client := cluster.NewClient(newTestTransport(t, server))
+	ctx := context.Background()
+
+	for _, bad := range []string{"", "null", "{}", `{"status":"ok"}`, `{"healthy":true}`, "[]"} {
+		reply = bad
+		if status, err := client.Status(ctx); err == nil {
+			t.Errorf("Status accepted %q as %+v", bad, status)
+		}
+		if nodes, err := client.Nodes(ctx); err == nil {
+			t.Errorf("Nodes accepted %q as %+v", bad, nodes)
+		}
+	}
+
+	reply = `{"node_id":1,"healthy":false,"shards":null,"timestamp":"2026-12-16T00:00:00Z"}`
+	status, err := client.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status of an empty topology: %v", err)
+	}
+	if len(status.Members) != 0 || len(status.Shards) != 0 || status.Healthy {
+		t.Fatalf("Status of an empty topology = %+v", status)
+	}
+	reply = `{"nodes":[],"total_count":0}`
+	nodes, err := client.Nodes(ctx)
+	if err != nil || len(nodes.Nodes) != 0 {
+		t.Fatalf("Nodes of an empty topology = %+v, %v", nodes, err)
+	}
+}
+
 // TestRESTNodeState maps every health string the daemon sends.
 func TestRESTNodeState(t *testing.T) {
 	cases := map[string]cluster.NodeState{

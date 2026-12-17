@@ -139,6 +139,30 @@ func TestTransformClusterResponse_StatusRefusesNonObject(t *testing.T) {
 	}
 }
 
+// TestTransformClusterResponse_StatusRequiresFields checks Status and Nodes
+// refuse an object without the status tool's fields instead of reading it
+// as an empty cluster, and accept a genuinely empty topology.
+func TestTransformClusterResponse_StatusRequiresFields(t *testing.T) {
+	for _, method := range []string{"Status", "Nodes"} {
+		for _, bad := range []map[string]interface{}{{}, {"status": "ok"}, {"nodes": []interface{}{}}, {"shards": nil}} {
+			if resp, err := transformClusterResponse(method, bad); err == nil {
+				t.Errorf("%s accepted %v as %+v", method, bad, resp)
+			}
+		}
+	}
+	empty := map[string]interface{}{"cluster_id": "c1", "nodes": nil, "shards": []interface{}{}}
+	status, err := transformClusterResponse("Status", empty)
+	if err != nil {
+		t.Fatalf("Status of an empty topology: %v", err)
+	}
+	if s := status.(*cluster.ClusterStatus); len(s.Members) != 0 || s.Healthy {
+		t.Fatalf("Status of an empty topology = %+v", s)
+	}
+	if _, err := transformClusterResponse("Nodes", empty); err != nil {
+		t.Fatalf("Nodes of an empty topology: %v", err)
+	}
+}
+
 // TestConvertMCPClusterNodes_HealthStates maps every daemon health status.
 func TestConvertMCPClusterNodes_HealthStates(t *testing.T) {
 	result := map[string]interface{}{"nodes": []interface{}{
@@ -146,7 +170,7 @@ func TestConvertMCPClusterNodes_HealthStates(t *testing.T) {
 		map[string]interface{}{"node_id": 2, "health_status": 1},
 		map[string]interface{}{"node_id": 3, "health_status": 2},
 		map[string]interface{}{"node_id": 4, "health_status": 3},
-	}}
+	}, "shards": nil}
 	resp, err := transformClusterResponse("Nodes", result)
 	if err != nil {
 		t.Fatalf("Nodes: %v", err)

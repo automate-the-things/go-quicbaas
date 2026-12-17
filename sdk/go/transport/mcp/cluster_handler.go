@@ -37,13 +37,13 @@ func transformClusterResponse(method string, result interface{}) (interface{}, e
 	switch method {
 	case "Status":
 		var body mcpClusterStatus
-		if err := decodeClusterResult("mcp.cluster.Status", result, &body); err != nil {
+		if err := decodeClusterResult("mcp.cluster.Status", result, &body, mcpClusterStatusFields...); err != nil {
 			return nil, err
 		}
 		return convertMCPClusterStatus(&body), nil
 	case "Nodes":
 		var body mcpClusterStatus
-		if err := decodeClusterResult("mcp.cluster.Nodes", result, &body); err != nil {
+		if err := decodeClusterResult("mcp.cluster.Nodes", result, &body, mcpClusterStatusFields...); err != nil {
 			return nil, err
 		}
 		return convertMCPClusterNodes(&body), nil
@@ -111,12 +111,24 @@ const (
 	mcpHealthUnhealthy = 3
 )
 
+// mcpClusterStatusFields are the fields the status tool's result always
+// carries (service.ClusterStatusResponse has no omitempty). Either may be
+// null or empty, a genuinely empty topology; a result without them is not
+// the status tool's.
+var mcpClusterStatusFields = []string{"nodes", "shards"}
+
 // decodeClusterResult decodes a tool result into out. A result that is not
-// a JSON object, or does not decode into out, is an error: the client never
-// gets a reply it cannot read as success.
-func decodeClusterResult(op string, result interface{}, out interface{}) error {
-	if _, ok := result.(map[string]interface{}); !ok {
+// a JSON object, lacks a required field, or does not decode into out, is an
+// error: the client never gets a reply it cannot read as success.
+func decodeClusterResult(op string, result interface{}, out interface{}, required ...string) error {
+	fields, ok := result.(map[string]interface{})
+	if !ok {
 		return errors.NewInternal(op, fmt.Sprintf("unexpected tool result type %T", result))
+	}
+	for _, name := range required {
+		if _, ok := fields[name]; !ok {
+			return errors.NewInternal(op, "tool result has no "+name+" field")
+		}
 	}
 	data, err := json.Marshal(result)
 	if err != nil {
