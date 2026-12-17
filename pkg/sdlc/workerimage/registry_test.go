@@ -25,7 +25,7 @@ import (
 // npmServer answers GET /<escaped package>/latest from a table.
 func npmServer(t *testing.T, answers map[string]string) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, ok := answers[r.URL.EscapedPath()]
 		if !ok {
 			http.NotFound(w, r)
@@ -97,10 +97,20 @@ func TestNPMRegistry_Errors(t *testing.T) {
 	}
 }
 
-func TestNewNPMRegistry_RefusesANonHTTPURL(t *testing.T) {
-	for _, u := range []string{"", "registry.npmjs.org", "ftp://x", "https://"} {
-		if _, err := NewNPMRegistry(u, nil); !errors.Is(err, ErrInvalidConfig) {
-			t.Errorf("NewNPMRegistry(%q) = %v, want ErrInvalidConfig", u, err)
+func TestNewNPMRegistry_RefusesANonHTTPSURL(t *testing.T) {
+	for _, u := range []string{"", "registry.npmjs.org", "ftp://x", "https://", "http://registry.npmjs.org", "HTTP://registry.npmjs.org", "http://127.0.0.1:4873"} {
+		_, err := NewNPMRegistry(u, nil)
+		var cfgErr *InvalidConfigError
+		if !errors.Is(err, ErrInvalidConfig) || !errors.As(err, &cfgErr) || cfgErr.Field != "npm_registry_url" {
+			t.Errorf("NewNPMRegistry(%q) = %v, want ErrInvalidConfig naming npm_registry_url", u, err)
+		}
+	}
+}
+
+func TestNewNPMRegistry_AcceptsAnHTTPSURL(t *testing.T) {
+	for _, u := range []string{DefaultNPMRegistryURL, "https://registry.example.com/npm/", " https://127.0.0.1:4873 "} {
+		if _, err := NewNPMRegistry(u, nil); err != nil {
+			t.Errorf("NewNPMRegistry(%q) = %v, want accepted", u, err)
 		}
 	}
 }

@@ -97,7 +97,7 @@ func TestRegistryOrigin_SameHostLocationCarriesCredential(t *testing.T) {
 	fake := provenancetest.NewRegistry()
 	image := fake.AddImage("app")
 	rec := &recorder{next: fake}
-	srv := httptest.NewServer(rec)
+	srv := httptest.NewTLSServer(rec)
 	defer srv.Close()
 	reg, err := NewRegistry(srv.URL, credentialClient(srv))
 	if err != nil {
@@ -123,7 +123,7 @@ func TestRegistryOrigin_RelativeLocationResolvesUnderUploadURL(t *testing.T) {
 	fake := provenancetest.NewRegistry()
 	image := fake.AddImage("app")
 	rec := &recorder{next: uploadLocation(fake, func(*http.Request) string { return "up-1" })}
-	srv := httptest.NewServer(rec)
+	srv := httptest.NewTLSServer(rec)
 	defer srv.Close()
 	reg, err := NewRegistry(srv.URL, credentialClient(srv))
 	if err != nil {
@@ -151,12 +151,12 @@ func TestRegistryOrigin_RelativeLocationResolvesUnderUploadURL(t *testing.T) {
 
 func TestRegistryOrigin_CrossHostLocationRefused(t *testing.T) {
 	other := &recorder{}
-	otherSrv := httptest.NewServer(other)
+	otherSrv := httptest.NewTLSServer(other)
 	defer otherSrv.Close()
 
 	fake := provenancetest.NewRegistry()
 	image := fake.AddImage("app")
-	srv := httptest.NewServer(uploadLocation(fake, func(*http.Request) string {
+	srv := httptest.NewTLSServer(uploadLocation(fake, func(*http.Request) string {
 		return otherSrv.URL + "/v2/team/app/blobs/uploads/steal"
 	}))
 	defer srv.Close()
@@ -197,14 +197,14 @@ func TestRegistryOrigin_HTTPSDowngradeLocationRefused(t *testing.T) {
 
 func TestRegistryOrigin_FetchRedirect(t *testing.T) {
 	other := &recorder{}
-	otherSrv := httptest.NewServer(other)
+	otherSrv := httptest.NewTLSServer(other)
 	defer otherSrv.Close()
 
 	fake := provenancetest.NewRegistry()
 	image := fake.AddImage("app")
 	var mu sync.Mutex
 	redirectTo := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		mu.Lock()
 		target := redirectTo
 		mu.Unlock()
@@ -259,5 +259,29 @@ func TestNewRegistry_LeavesCallerClientUnchanged(t *testing.T) {
 	}
 	if http.DefaultClient.CheckRedirect != nil {
 		t.Fatal("NewRegistry must not set http.DefaultClient's CheckRedirect")
+	}
+}
+
+
+// The registry client carries credentials on every request, so it refuses
+// any base URL that is not absolute https.
+func TestNewRegistry_RefusesANonHTTPSBaseURL(t *testing.T) {
+	for _, u := range []string{"http://registry.example.com", "HTTP://registry.example.com", "http://user:secret@127.0.0.1:5000", "ftp://registry.example.com", "registry.example.com", "https://", "://bad"} {
+		_, err := NewRegistry(u, nil)
+		if !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("NewRegistry(%q) = %v, want ErrInvalidConfig", u, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret") {
+			t.Errorf("NewRegistry(%q) error %q shows the URL's password", u, err)
+		}
+	}
+}
+
+func TestNewRegistry_AcceptsAnHTTPSBaseURL(t *testing.T) {
+	for _, u := range []string{"https://registry.example.com", "https://registry.example.com/", "https://127.0.0.1:5000"} {
+		if _, err := NewRegistry(u, nil); err != nil {
+			t.Errorf("NewRegistry(%q) = %v, want accepted", u, err)
+		}
 	}
 }
