@@ -629,8 +629,10 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 		return nil, api.NewRequiredFieldError("permission")
 	}
 
-	// Get user's active assignments
-	assignments, err := m.adminStorage.GetUserAssignments(ctx, req.UserID)
+	// Get user's active assignments, from every store one may live in
+	// (checkAssignments): the caller's binding decides what the answer
+	// discloses, never which records decide it.
+	assignments, sources, err := m.checkAssignments(ctx, req)
 	if err != nil {
 		return nil, api.NewOperationFailedError("get user assignments", err)
 	}
@@ -764,7 +766,7 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 			if perm == req.Permission {
 				// Update last used timestamp
 				assignment.LastUsedAt = &now
-				_ = m.adminStorage.UpdateAssignment(ctx, assignment)
+				_ = m.adminStorage.UpdateAssignment(sources[assignment.ID], assignment)
 
 				return grantedCheckResponse(ctx, assignment, req.Permission), nil
 			}
@@ -782,7 +784,6 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 	}, nil
 }
 
-
 // checkAssignments returns the user's assignments a permission check
 // weighs, each with the context naming the store it was read from (#3738).
 // A tenant-routed AdminStorage keeps an assignment in the store of the
@@ -792,6 +793,42 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 // to ctx, so neither a shared grant nor a shared denial drops out of the
 // decision because of the caller's binding. An assignment found in more
 // than one (a store that is not tenant-routed) is counted once.
+func (m *AdminManager) checkAssignments(ctx context.Context, req *AdminCheckRequest) ([]*AdminAssignment, map[string]context.Context, error) {
+	stores := []context.Context{tenantctx.WithSystem(ctx)}
+	seenTenant := map[string]bool{tenantctx.SystemTenantID: true}
+	addTenant := func(tenant string) {
+		if tenant == "" || tenantctx.IsSystem(tenant) || seenTenant[tenant] {
+			return
+		}
+		seenTenant[tenant] = true
+		stores = append(stores, tenantctx.WithTenant(ctx, tenant))
+	}
+	addTenant(req.TenantID)
+	if bound, err := tenantctx.FromContext(ctx, assignmentScopeOp); err == nil {
+		addTenant(bound)
+	}
+
+	var out []*AdminAssignment
+	sources := make(map[string]context.Context)
+	for _, store := range stores {
+		assignments, err := m.adminStorage.GetUserAssignments(store, req.UserID)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, assignment := range assignments {
+			if assignment == nil {
+				continue
+			}
+			if _, dup := sources[assignment.ID]; dup {
+				continue
+			}
+			sources[assignment.ID] = store
+			out = append(out, assignment)
+		}
+	}
+	return out, sources, nil
+}
+
 // grantedCheckResponse answers a check that assignment grants. A caller of
 // a tenant other than the system tenant is told only that permission is
 // granted unless assignment is wholly in its tenant: the id and role of an
