@@ -169,7 +169,7 @@ func TestInitializeCA_InitError_NotAlreadyInitialized(t *testing.T) {
 	origFn := newCAFn
 	newCAFn = func(_ *xkmsca.Params) (xkmsca.TrustedCA, error) {
 		return &mockCertificateAuthority{
-			loadErr: &dberrors.MessageError{Message: "load failed"},
+			loadErr: xkmsca.ErrCertificateNotFound, // an empty store: Init runs
 			initErr: &dberrors.MessageError{Message: "some other init error"},
 		}, nil
 	}
@@ -197,7 +197,7 @@ func TestInitializeCA_LoadError_InitAlsoFails(t *testing.T) {
 	origFn := newCAFn
 	newCAFn = func(_ *xkmsca.Params) (xkmsca.TrustedCA, error) {
 		return &mockCertificateAuthority{
-			loadErr: &dberrors.MessageError{Message: "load failed"},
+			loadErr: xkmsca.ErrCertificateNotFound, // an empty store: Init runs
 			initErr: &dberrors.MessageError{Message: "init also failed"},
 		}, nil
 	}
