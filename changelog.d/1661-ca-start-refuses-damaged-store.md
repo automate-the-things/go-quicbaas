@@ -16,3 +16,9 @@
   at start-up instead of crashing, and is never created at start-up: a node
   whose stores hold none of the staged hierarchy refuses to start with
   `server.ErrCAStoreUnloadable`, naming the hierarchy not staged (#1661).
+- A cluster node that joins after the first one imports the cluster CA
+  hierarchy the cluster published, authenticated by the trust anchor it
+  enrolled against, and loads the original root; the server's TLS serving
+  key is created and exported in the node-local keystore; and a sealed
+  cluster node serves its unseal listeners with its enrollment credentials,
+  opening the cluster CA once it is unsealed (#1661).

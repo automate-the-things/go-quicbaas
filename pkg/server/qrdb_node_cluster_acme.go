@@ -91,6 +91,15 @@ func (s *Server) provisionRaftClusterACME(ctx context.Context, members map[uint6
 	if err != nil {
 		return nil, nil, err
 	}
+	// Keep the enrollment material: the sealed-phase listeners serve its
+	// credentials until unseal opens the cluster CA, and its trust anchors
+	// authenticate the cluster CA hierarchy a joining node imports.
+	enrollment, err := newClusterEnrollmentMaterial(
+		result.MTLS.CACert, result.MTLS.Cert, result.MTLS.Key, result.MTLS.Certificate)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.clusterEnrollment = enrollment
 
 	// Joining node: after enrollment, fetch any wrapped provisioning material the
 	// cluster CA key strategy delivers (the tpm-kek cluster seed) and hand it to

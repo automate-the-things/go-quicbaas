@@ -584,17 +584,43 @@ func (s *Server) initializeCA() error {
 
 	var xkmsCA xkmssdk.TrustedCA
 	var store caStore
+	// publishTo is the replicated store the cluster CA's hierarchy is
+	// published in once it loads; nil outside the cluster CA.
+	var publishTo xkmssdk.CertStore
 	if s.clusterCAConfig != nil && s.clusterCAKeyStrategy != nil {
 		// Cluster-ACME mode: build the CA from the full hierarchy (root +
 		// dedicated cluster intermediate). The cluster CA key custody strategy
 		// resolves this node's runtime keystore — for the barrier strategy the
 		// first node's bootstrap key is promoted into the replicated
 		// barrier-encrypted store and every node loads it, so any node can issue.
+		// A sealed node has no client to reach the replicated CA shard: its
+		// unseal listeners serve the enrollment credentials, and the cluster
+		// CA opens once the node is unsealed.
+		if node := s.getQRDBNode(); node != nil && node.IsSealed() {
+			return s.deferClusterCAUntilUnseal()
+		}
 		// Adopt the pre-staged certificate set first so Load finds the whole
 		// hierarchy without re-running Init (which would fork a second root).
 		if adoptErr := s.adoptStagedClusterCACerts(cs); adoptErr != nil {
 			return api.NewOperationFailedError("adopt staged cluster CA certificates", adoptErr)
 		}
+		// A node that joined after the first one has nothing staged: it
+		// imports the hierarchy the cluster published, authenticated by the
+		// trust anchors it enrolled against.
+		hierarchy, hierErr := s.clusterCAHierarchyStore()
+		if hierErr != nil {
+			return api.NewOperationFailedError("resolve the published cluster CA hierarchy", hierErr)
+		}
+		var anchors []*x509.Certificate
+		if s.clusterEnrollment != nil {
+			anchors = s.clusterEnrollment.anchors
+		}
+		if imported, importErr := importClusterCAHierarchy(s.clusterCAConfig.Identity, hierarchy, cs, anchors); importErr != nil {
+			return fmt.Errorf("%w: import the published cluster CA hierarchy: %w", ErrCAStoreUnloadable, importErr)
+		} else if imported {
+			s.logger.Info("Imported the published cluster CA hierarchy into the node's certificate store")
+		}
+		publishTo = hierarchy
 		clusterBackend, resolveErr := s.resolveClusterCARuntimeBackend()
 		if resolveErr != nil {
 			return api.NewOperationFailedError("resolve cluster CA keystore", resolveErr)
@@ -611,6 +637,7 @@ func (s *Server) initializeCA() error {
 			certs:       cs,
 			certIDs:     certAdapter.ListCerts,
 			keys:        clusterBackend,
+			leafKeys:    xkmsBackend,
 			serials:     serialStorage,
 			revocations: clusterRevocations,
 		})
@@ -632,6 +659,11 @@ func (s *Server) initializeCA() error {
 	created, err := loadOrCreateCA(context.Background(), xkmsCA, store)
 	if err != nil {
 		return err
+	}
+	if publishTo != nil {
+		if pubErr := publishClusterCAHierarchy(store.identities, cs, publishTo); pubErr != nil {
+			return api.NewOperationFailedError("publish the cluster CA hierarchy", pubErr)
+		}
 	}
 	if created {
 		s.logger.Info("Certificate authority initialized with new keys and certificates")
@@ -856,11 +888,16 @@ func (s *Server) initializeCA() error {
 
 // clusterCAStores are the stores the cluster CA is built over: this node's
 // certificate store, the runtime keystore the cluster CA key custody
-// strategy resolved, and the replicated serial and revocation stores.
+// strategy resolved for the CA keys, the node-local keystore for leaf keys,
+// and the replicated serial and revocation stores.
 type clusterCAStores struct {
 	certs       xkmssdk.CertStore
 	certIDs     func(context.Context) ([]string, error)
 	keys        xkmssdk.ServiceBackend
+	// leafKeys is the node-local software keystore the CA creates leaf keys
+	// in (the server's TLS serving key), the same one start-up exports the
+	// serving key from.
+	leafKeys    xkmssdk.ServiceBackend
 	serials     xkmssdk.StorageBackend
 	revocations xkmssdk.StorageBackend
 }
@@ -869,14 +906,15 @@ type clusterCAStores struct {
 // cluster intermediate) over its stores, and the caStore start-up inspects
 // before it loads or creates that CA.
 func newClusterCA(cfg *xkmssdk.TrustedCAMultiIdentityConfig, stores clusterCAStores) (xkmssdk.TrustedCA, caStore, error) {
-	// The cluster CA keeps every key in the one runtime keystore its custody
-	// strategy resolved, whatever StoreType a key names.
+	// The cluster CA keeps every CA key in the one runtime keystore its
+	// custody strategy resolved, whatever StoreType a key names; leaf keys
+	// (the TLS serving key) are created in the node-local leaf keystore.
 	clusterKeys := func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
 		return stores.keys, nil
 	}
 	ca, err := xkmssdk.NewTrustedCAFromMultiIdentityConfig(&xkmssdk.TrustedCAMultiIdentityParams{
 		Config:          cfg,
-		KeyStore:        stores.keys,
+		KeyStore:        stores.leafKeys,
 		CertStore:       stores.certs,
 		SerialGen:       xkmssdk.NewSerialGenerator(xkmssdk.NewBackendStorage(stores.serials)),
 		BackendForStore: clusterKeys,
@@ -886,8 +924,9 @@ func newClusterCA(cfg *xkmssdk.TrustedCAMultiIdentityConfig, stores clusterCASto
 	// certificate store is empty (a joiner with nothing staged) finds the
 	// cluster's established key there, and start-up refuses rather than
 	// creating a second root over it. The chain is recovered only from the
-	// staged certificate set (adoptStagedClusterCACerts); a store that holds
-	// none of the hierarchy is refused, never initialized with the root alone.
+	// staged certificate set (adoptStagedClusterCACerts) or the hierarchy the
+	// cluster published (importClusterCAHierarchy); a store that holds none
+	// of the hierarchy is refused, never initialized with the root alone.
 	return ca, caStore{identities: cfg.Identity, certs: stores.certs, certIDs: stores.certIDs, keys: clusterKeys, staged: true}, err
 }
 
