@@ -17,37 +17,21 @@ package rest
 
 import (
 	"net/http"
-	"os"
-	"path/filepath"
 )
 
-// HandleOpenAPISpec serves the OpenAPI specification.
+// HandleOpenAPISpec serves the OpenAPI document generated from Routes().
 // CORS headers are handled by the central CORSMiddleware rather than
 // being set per-handler, ensuring consistent cross-origin policy.
 func (s *Server) HandleOpenAPISpec(w http.ResponseWriter, r *http.Request) {
-	// Try to load the OpenAPI spec from the expected location
-	// This works both in development and when properly deployed
-	specPath := filepath.Join("api", "openapi", "quicbaas-v1.yaml")
-
-	spec, err := os.ReadFile(specPath)
+	// The document is generated from the route table this server serves
+	// (SPEC row openapi-generated), so it cannot drift from the routes; the
+	// checked-in copy (OpenAPIDocumentPath) is the same generation, held
+	// equal to the table by TestOpenAPIDocument_MatchesRouteTable.
+	spec, err := OpenAPIDocument(Routes())
 	if err != nil {
-		// Fallback to a minimal spec if file not found
-		spec = []byte(`openapi: 3.0.3
-info:
-  title: QuicBaaS REST API
-  description: High-performance distributed key-value database with Raft consensus
-  version: 1.0.0
-servers:
-  - url: /v1
-paths:
-  /health:
-    get:
-      summary: Health check
-      responses:
-        '200':
-          description: Server is healthy
-`)
-		s.logger.Warnf("Could not load OpenAPI spec from %s: %v (using fallback)", specPath, err)
+		s.logger.Errorf("generate OpenAPI document from the route table: %v", err)
+		http.Error(w, "OpenAPI document unavailable", http.StatusInternalServerError)
+		return
 	}
 
 	w.Header().Set("Content-Type", "application/x-yaml")

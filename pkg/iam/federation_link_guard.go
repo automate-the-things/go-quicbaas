@@ -354,6 +354,7 @@ const (
 	linkRefusalAdminRoleGrant      = "role_sync_grants_administrative_permission"
 	linkRefusalDisabled            = "linking_disabled"
 	linkRefusalClaims              = "claims_unavailable"
+	linkRefusalCodeExchange        = "code_exchange_failed"
 	linkRefusalMissingSubject      = "subject_missing"
 	linkRefusalLookup              = "link_lookup_failed"
 	linkRefusalUserNotFound        = "user_not_found"

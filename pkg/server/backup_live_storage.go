@@ -128,6 +128,7 @@ func (a *backupLiveStorage) Delete(key []byte) error {
 	if err != nil {
 		return err
 	}
+	defer lockCatalogKeys(key)()
 	return kv.Delete(ctx, string(key))
 }
 
@@ -146,6 +147,7 @@ func (a *backupLiveStorage) SetWithContext(ctx context.Context, key, value []byt
 	if err != nil {
 		return err
 	}
+	defer lockCatalogKeys(key)()
 	return kv.Put(ctx, string(key), value)
 }
 
@@ -171,12 +173,18 @@ var _ backup.BatchWriter = (*backupLiveStorage)(nil)
 // WriteBatch writes kvs to the live keyspace. When the kv store can execute
 // qrdb batches it sends them in size-bounded chunks, one proposal each;
 // otherwise it puts them one by one. It stops at the first error or when
-// ctx is done.
+// ctx is done. A write that touches the object catalog's keyspace holds
+// catalogBatchMu throughout, so no live catalog mutation interleaves with it.
 func (a *backupLiveStorage) WriteBatch(ctx context.Context, kvs []backup.KeyValue) error {
 	kv, ctx, err := a.open(ctx)
 	if err != nil {
 		return err
 	}
+	keys := make([][]byte, len(kvs))
+	for i, k := range kvs {
+		keys[i] = k.Key
+	}
+	defer lockCatalogKeys(keys...)()
 
 	exec, ok := kv.(backupBatchExecutor)
 	if !ok {

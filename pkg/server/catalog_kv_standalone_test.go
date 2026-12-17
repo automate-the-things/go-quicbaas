@@ -133,7 +133,7 @@ func TestCatalogTransactor_StandaloneWithoutPlaneCommitsThroughBatch(t *testing.
 	client := node.Client()
 
 	dead := &deadTransactor{}
-	txn, err := s.catalogTransactor(context.Background(), dead, client.Batch())
+	txn, err := s.catalogTransactor(context.Background(), dead, client.Batch(), client.KV())
 	if err != nil {
 		t.Fatalf("catalogTransactor() error = %v", err)
 	}
@@ -152,6 +152,85 @@ func TestCatalogTransactor_StandaloneWithoutPlaneCommitsThroughBatch(t *testing.
 	}
 }
 
+// TestCatalogTransactor_StandaloneFallbackSerializesReplacements: on a real
+// standalone node with no transaction plane, writers on separate catalog
+// storages replace the same entry concurrently. The fallback checks each
+// batch's conditions and commits it as one step, so the stored entry is
+// indexed exactly once, under its own tenant, and no earlier writer's
+// index rows remain.
+func TestCatalogTransactor_StandaloneFallbackSerializesReplacements(t *testing.T) {
+	node := buildMemoryStandaloneNode(t)
+	t.Cleanup(func() { closeBindingTestNode(t, node) })
+	s := standaloneServer(t, node, config.ServerModeStandalone)
+	client := node.Client()
+	ctx := context.Background()
+
+	txn, err := s.catalogTransactor(ctx, &deadTransactor{}, client.Batch(), client.KV())
+	if err != nil {
+		t.Fatalf("catalogTransactor() error = %v", err)
+	}
+	const writers = 8
+	const rounds = 5
+	const key = "ns:race/object"
+	tenants := make([]string, writers)
+	stores := make([]catalog.Storage, writers)
+	for i := range stores {
+		kv, err := catalog.NewQRDBKV(client.KV(), txn, "__sys:catalog-race/")
+		if err != nil {
+			t.Fatalf("NewQRDBKV() error = %v", err)
+		}
+		st, err := catalog.NewKVStorage(kv)
+		if err != nil {
+			t.Fatalf("NewKVStorage() error = %v", err)
+		}
+		stores[i] = st
+		tenants[i] = "tenant-" + string(rune('a'+i))
+	}
+
+	errs := make(chan error, writers)
+	for i := range stores {
+		go func(i int) {
+			var err error
+			for r := 0; r < rounds && err == nil; r++ {
+				sum := sha256.Sum256([]byte(tenants[i]))
+				e := catalog.NewCatalogEntry(key, 1, sum[:])
+				e.TenantID = tenants[i]
+				e.PrimaryStore = catalog.StoreLocation{Store: "store-" + tenants[i], ObjectRef: "/o", Status: catalog.LocationStatusActive}
+				err = stores[i].PutEntry(ctx, e)
+			}
+			errs <- err
+		}(i)
+	}
+	for range stores {
+		if err := <-errs; err != nil {
+			t.Fatalf("PutEntry() error = %v", err)
+		}
+	}
+
+	got, err := stores[0].GetEntry(ctx, key)
+	if err != nil {
+		t.Fatalf("GetEntry() error = %v", err)
+	}
+	var total int64
+	for _, tenant := range tenants {
+		n, err := stores[0].Indexes().CountByTenant(ctx, tenant)
+		if err != nil {
+			t.Fatalf("CountByTenant(%s) error = %v", tenant, err)
+		}
+		want := int64(0)
+		if tenant == got.TenantID {
+			want = 1
+		}
+		if n != want {
+			t.Errorf("CountByTenant(%s) = %d, want %d (stored tenant %s)", tenant, n, want, got.TenantID)
+		}
+		total += n
+	}
+	if total != 1 {
+		t.Fatalf("tenant index rows = %d, want 1", total)
+	}
+}
+
 // TestCatalogTransactor_LivePlaneIsUsed: when the plane answers, the catalog
 // commits atomically through it.
 func TestCatalogTransactor_LivePlaneIsUsed(t *testing.T) {
@@ -159,7 +238,7 @@ func TestCatalogTransactor_LivePlaneIsUsed(t *testing.T) {
 	t.Cleanup(func() { closeBindingTestNode(t, node) })
 	s := standaloneServer(t, node, config.ServerModeStandalone)
 	tx := node.Client().Transaction()
-	txn, err := s.catalogTransactor(context.Background(), tx, node.Client().Batch())
+	txn, err := s.catalogTransactor(context.Background(), tx, node.Client().Batch(), node.Client().KV())
 	if err != nil {
 		t.Fatalf("catalogTransactor() error = %v", err)
 	}
@@ -174,11 +253,11 @@ func TestCatalogTransactor_ClusterWithoutPlaneRefuses(t *testing.T) {
 	node := buildMemoryStandaloneNode(t)
 	t.Cleanup(func() { closeBindingTestNode(t, node) })
 	s := standaloneServer(t, node, config.ServerModeCluster)
-	_, err := s.catalogTransactor(context.Background(), &deadTransactor{}, node.Client().Batch())
+	_, err := s.catalogTransactor(context.Background(), &deadTransactor{}, node.Client().Batch(), node.Client().KV())
 	if !errors.Is(err, errNoTransactionPlane) {
 		t.Fatalf("catalogTransactor() error = %v, want the plane's error", err)
 	}
-	if _, err := s.catalogTransactor(context.Background(), nil, node.Client().Batch()); !errors.Is(err, ErrCatalogNeedsQRDB) {
+	if _, err := s.catalogTransactor(context.Background(), nil, node.Client().Batch(), node.Client().KV()); !errors.Is(err, ErrCatalogNeedsQRDB) {
 		t.Fatalf("catalogTransactor(nil) error = %v, want ErrCatalogNeedsQRDB", err)
 	}
 }
@@ -192,7 +271,7 @@ func TestCatalogTransactor_StandaloneBatchIsAllOrNothing(t *testing.T) {
 	client := node.Client()
 	ctx := context.Background()
 
-	txn, err := s.catalogTransactor(ctx, &deadTransactor{}, client.Batch())
+	txn, err := s.catalogTransactor(ctx, &deadTransactor{}, client.Batch(), client.KV())
 	if err != nil {
 		t.Fatalf("catalogTransactor() error = %v", err)
 	}
