@@ -148,7 +148,6 @@ func TestReserveFleetNodeNames_RefusedReservationWritesNothing(t *testing.T) {
 	}
 }
 
-
 // TestReserveFleetNodeNames_ReleaseFreesTheNames pins that an enrolment
 // failing after its reservation, which runs the release the reservation
 // returned, leaves the names free for the next enrolment, and that the
