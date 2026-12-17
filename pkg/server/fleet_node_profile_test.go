@@ -139,6 +139,33 @@ func TestFleetNodeProfile_ValidateTemplate(t *testing.T) {
 	}
 }
 
+// The fleet node profile refuses a template naming a wildcard, whether the
+// name is in the subject, the template's SANs or a pre-encoded SAN extension,
+// with or without reserved names.
+func TestFleetNodeProfile_RefusesWildcardNames(t *testing.T) {
+	ext, err := asn1.Marshal([]asn1.RawValue{
+		{Class: asn1.ClassContextSpecific, Tag: 2, Bytes: []byte("node.example")},
+		{Class: asn1.ClassContextSpecific, Tag: 2, Bytes: []byte("*.example")},
+	})
+	if err != nil {
+		t.Fatalf("marshal SAN: %v", err)
+	}
+	cases := map[string]*x509.Certificate{
+		"subject":          {Subject: pkix.Name{CommonName: "*.nodes.example"}},
+		"template SANs":    {Subject: pkix.Name{CommonName: "agent-node"}, DNSNames: []string{"node.example", "*.example"}},
+		"extra extensions": {Subject: pkix.Name{CommonName: "agent-node"}, ExtraExtensions: []pkix.Extension{{Id: oidSubjectAltName, Value: ext}}},
+	}
+	for label, tmpl := range cases {
+		for _, reserved := range [][]string{nil, {"control.example"}} {
+			p := &fleetNodeProfile{reserved: func() ([]string, error) { return reserved, nil }}
+			var wildcard *fleetNodeWildcardNameError
+			if err := p.ValidateTemplate(tmpl); !errors.As(err, &wildcard) {
+				t.Errorf("%s with reserved %v: got %v, want the wildcard refused", label, reserved, err)
+			}
+		}
+	}
+}
+
 func fleetNodeTestCSR(t *testing.T, cn string, dnsNames []string) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

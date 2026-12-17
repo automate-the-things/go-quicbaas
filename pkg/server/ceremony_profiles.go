@@ -17,6 +17,7 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -168,10 +169,20 @@ type fleetNodeProfile struct {
 	reserved func() ([]string, error)
 }
 
-// ValidateTemplate refuses a template carrying a control-plane name.
+// ValidateTemplate refuses a template carrying a wildcard name or a
+// control-plane name.
 func (p *fleetNodeProfile) ValidateTemplate(template *x509.Certificate) error {
 	if template == nil {
 		return &orchestration.FleetNodeNameTakenError{Holder: orchestration.FleetNodeNameHolderControlPlane}
+	}
+	names, err := fleetNodeTemplateNames(template)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if strings.Contains(name, "*") {
+			return &fleetNodeWildcardNameError{Name: name}
+		}
 	}
 	reserved, err := p.reserved()
 	if err != nil {
@@ -186,16 +197,23 @@ func (p *fleetNodeProfile) ValidateTemplate(template *x509.Certificate) error {
 			taken[key] = struct{}{}
 		}
 	}
-	names, err := fleetNodeTemplateNames(template)
-	if err != nil {
-		return err
-	}
 	for _, name := range names {
 		if _, hit := taken[fleetNodeNameKey(name)]; hit {
 			return &orchestration.FleetNodeNameTakenError{Name: name, Holder: orchestration.FleetNodeNameHolderControlPlane}
 		}
 	}
 	return nil
+}
+
+// fleetNodeWildcardNameError refuses a fleet node certificate template that
+// names a wildcard: a node certificate answers for exactly the names it holds.
+type fleetNodeWildcardNameError struct {
+	Name string
+}
+
+// Error implements the error interface.
+func (e *fleetNodeWildcardNameError) Error() string {
+	return "fleet node profile: a fleet node certificate carries no wildcard name: " + strconv.Quote(e.Name)
 }
 
 // fleetNodeNameKey is the comparison form of a certificate name.

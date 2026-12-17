@@ -26,6 +26,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmssecure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -195,6 +197,13 @@ func (i *sdkFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	// A fleet node certificate answers for exactly the names it holds: the
+	// fleet node profile signs no wildcard, so none is requested.
+	for _, name := range append([]string{cn}, dnsNames...) {
+		if strings.Contains(name, "*") {
+			return nil, &fleetNodeWildcardNameError{Name: name}
+		}
+	}
 
 	signer, keyAlgorithm, err := dbxkms.GenerateRequesterKey(dbxkms.KeyAlgorithmECDSAP256)
 	if err != nil {
@@ -259,6 +268,17 @@ func (i *sdkFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 
 // decodeFirstPEMBlock returns the DER bytes of the first PEM block in p,
 // or nil when no block is present.
+// fleetNodeWildcardNameError refuses a fleet node certificate request that
+// names a wildcard.
+type fleetNodeWildcardNameError struct {
+	Name string
+}
+
+// Error implements the error interface.
+func (e *fleetNodeWildcardNameError) Error() string {
+	return "agent deploy: a fleet node certificate carries no wildcard name: " + strconv.Quote(e.Name)
+}
+
 func decodeFirstPEMBlock(p []byte) []byte {
 	block, _ := pem.Decode(p)
 	if block == nil {
