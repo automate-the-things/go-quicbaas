@@ -18,7 +18,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,4 +115,80 @@ func TestBootstrapConfig_SeedWithoutTrustRefused(t *testing.T) {
 		b := BootstrapConfig{Seed: "/etc/quicbaas/seed.json", SeedTrust: "  \n"}
 		require.ErrorIs(t, b.validate(), errSeedWithoutTrust)
 	})
+}
+
+func TestConfigClone_KeepsBootstrap(t *testing.T) {
+	keyPEM, _ := seedTrustPEM(t)
+	cfg := DefaultConfig()
+	cfg.Bootstrap = BootstrapConfig{Seed: "/etc/quicbaas/seed.json", SeedTrust: keyPEM}
+
+	clone := cfg.Clone()
+	require.Equal(t, cfg.Bootstrap, clone.Bootstrap)
+
+	clone.Bootstrap.Seed = "/elsewhere/seed.json"
+	require.Equal(t, "/etc/quicbaas/seed.json", cfg.Bootstrap.Seed, "the clone must not share the original's block")
+}
+
+// validatableConfig returns a default config that passes Validate, with its
+// storage under a temporary directory.
+func validatableConfig(t *testing.T) *Config {
+	t.Helper()
+	cfg := DefaultConfig()
+	dir := t.TempDir()
+	cfg.Storage.DataDir = dir
+	cfg.Storage.WALDir = filepath.Join(dir, "wal")
+	require.NoError(t, Validate(cfg))
+	return cfg
+}
+
+func TestConfigValidate_RefusesSeedWithoutTrust(t *testing.T) {
+	cfg := validatableConfig(t)
+	cfg.Bootstrap = BootstrapConfig{Seed: "/etc/quicbaas/seed.json"}
+	require.ErrorIs(t, Validate(cfg), errSeedWithoutTrust)
+
+	keyPEM, _ := seedTrustPEM(t)
+	cfg.Bootstrap.SeedTrust = keyPEM
+	require.NoError(t, Validate(cfg), "a seed with a pinned public key validates")
+}
+
+func TestConfigValidate_RefusesBadSeedTrust(t *testing.T) {
+	cfg := validatableConfig(t)
+	cfg.Bootstrap = BootstrapConfig{Seed: "/etc/quicbaas/seed.json", SeedTrust: "not a key"}
+	require.ErrorIs(t, Validate(cfg), errSeedTrustNotPublicKey)
+
+	cfg.Bootstrap = BootstrapConfig{SeedTrust: "not a key"}
+	require.ErrorIs(t, Validate(cfg), errSeedTrustNotPublicKey, "a bad seed_trust is refused without a seed too")
+}
+
+func TestBootstrap_RefusesNonKeyPublicKeyBlock(t *testing.T) {
+	keyPEM, der := seedTrustPEM(t)
+	otherPEM, _ := seedTrustPEM(t)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "seed"}}
+	certDER, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+
+	publicKeyBlock := func(b []byte) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: b}))
+	}
+	refused := map[string]string{
+		"garbage bytes":             publicKeyBlock([]byte("this is not a SubjectPublicKeyInfo")),
+		"certificate as public key": publicKeyBlock(certDER),
+		"two keys in one block":     publicKeyBlock(append(append([]byte{}, der...), der...)),
+		"two public key blocks":     keyPEM + otherPEM,
+	}
+	for name, trust := range refused {
+		t.Run(name, func(t *testing.T) {
+			b := BootstrapConfig{Seed: "/etc/quicbaas/seed.json", SeedTrust: trust}
+			require.ErrorIs(t, b.validate(), errSeedTrustNotPublicKey)
+			_, err := b.seedTrustKey()
+			require.ErrorIs(t, err, errSeedTrustNotPublicKey)
+		})
+	}
+
+	got, err := BootstrapConfig{SeedTrust: keyPEM}.seedTrustKey()
+	require.NoError(t, err)
+	require.Equal(t, der, got)
 }
