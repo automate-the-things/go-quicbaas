@@ -605,9 +605,12 @@ func (s *Server) initializeCA() error {
 		return api.NewOperationFailedError("create certificate authority", err)
 	}
 
-	// Try Load first; if not initialized, Init instead
+	// Load the CA from the store. A new CA is created only when the store
+	// holds none; any other load failure refuses the start.
 	if loadErr := xkmsCA.Load(context.Background()); loadErr != nil {
-		// Load failed - try initializing from scratch
+		if !caStoreHoldsNoCA(loadErr) {
+			return refuseUnloadableCAStore(loadErr)
+		}
 		if initErr := xkmsCA.Init(context.Background()); initErr != nil {
 			return api.NewOperationFailedError("initialize certificate authority", initErr)
 		}
