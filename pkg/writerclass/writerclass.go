@@ -44,8 +44,8 @@ const (
 	ClassController Class = "controller"
 )
 
-// Valid reports whether c is one of the four writer classes.
-func (c Class) Valid() bool {
+// valid reports whether c is one of the four writer classes.
+func (c Class) valid() bool {
 	switch c {
 	case ClassSeed, ClassAPI, ClassDescriptor, ClassController:
 		return true
@@ -60,16 +60,6 @@ type OwnerReference struct {
 	Name string `json:"name"`
 }
 
-// IsZero reports whether the reference names no owner.
-func (o OwnerReference) IsZero() bool {
-	return o.Kind == "" && o.Name == ""
-}
-
-// String renders the reference as kind/name.
-func (o OwnerReference) String() string {
-	return o.Kind + "/" + o.Name
-}
-
 // Record is the writer-class record stored with an object: its class and,
 // for class controller, its owner.
 type Record struct {
@@ -77,17 +67,12 @@ type Record struct {
 	Owner OwnerReference `json:"owner,omitzero"`
 }
 
-// IsZero reports whether the record carries no class and no owner.
-func (r Record) IsZero() bool {
-	return r == Record{}
-}
-
-// String renders the record as class, or class(kind/name) with an owner.
-func (r Record) String() string {
-	if r.Owner.IsZero() {
+// text renders the record as class, or class(kind/name) with an owner.
+func (r Record) text() string {
+	if r.Owner == (OwnerReference{}) {
 		return string(r.Class)
 	}
-	return fmt.Sprintf("%s(%s)", r.Class, r.Owner)
+	return fmt.Sprintf("%s(%s/%s)", r.Class, r.Owner.Kind, r.Owner.Name)
 }
 
 // Validate reports whether the record is well formed: a known class; an
@@ -97,7 +82,7 @@ func (r Record) Validate() error {
 	if r.Class == "" {
 		return fmt.Errorf("writer class: no class")
 	}
-	if !r.Class.Valid() {
+	if !r.Class.valid() {
 		return fmt.Errorf("writer class: unknown class %q", r.Class)
 	}
 	if r.Class == ClassController {
@@ -106,16 +91,10 @@ func (r Record) Validate() error {
 		}
 		return nil
 	}
-	if !r.Owner.IsZero() {
+	if r.Owner != (OwnerReference{}) {
 		return fmt.Errorf("writer class: class %s takes no owner", r.Class)
 	}
 	return nil
-}
-
-// Same reports whether r and other name the same manager: the same class
-// and the same owner.
-func (r Record) Same(other Record) bool {
-	return r == other
 }
 
 // Op is a class write: a create, a change of declared state, a delete or
@@ -133,8 +112,8 @@ const (
 	OpPrune Op = "prune"
 )
 
-// Valid reports whether op is one of the four class writes.
-func (op Op) Valid() bool {
+// valid reports whether op is one of the four class writes.
+func (op Op) valid() bool {
 	switch op {
 	case OpCreate, OpUpdate, OpDelete, OpPrune:
 		return true
@@ -153,16 +132,16 @@ func (op Op) Valid() bool {
 // and Name to the object it was writing.
 func Check(held, writer Record, op Op) error {
 	refused := &RefusedError{Op: op, Held: held, Writer: writer}
-	if !op.Valid() || writer.Validate() != nil {
+	if !op.valid() || writer.Validate() != nil {
 		return refused
 	}
-	if held.IsZero() {
+	if held == (Record{}) {
 		if op == OpCreate {
 			return nil
 		}
 		return refused
 	}
-	if held.Validate() != nil || !held.Same(writer) {
+	if held.Validate() != nil || held != writer {
 		return refused
 	}
 	return nil
