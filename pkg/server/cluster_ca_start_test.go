@@ -253,10 +253,16 @@ func TestInitializeCA_SealedClusterNodeDefersCA(t *testing.T) {
 	require.NoError(t, srv.initializeCA(), "a sealed cluster node reaches the unseal phase")
 	assert.True(t, srv.clusterCADeferred, "the cluster CA waits for the unseal")
 	assert.Nil(t, srv.xkmsCA, "no CA is adopted while sealed")
-	require.NotNil(t, srv.tlsConfig)
-	require.Len(t, srv.tlsConfig.Certificates, 1)
-	assert.Equal(t, anchor.Raw, srv.tlsConfig.Certificates[0].Certificate[0], "the unseal listeners serve the enrollment certificate")
-	assert.Equal(t, uint16(tls.VersionTLS13), srv.tlsConfig.MinVersion)
+	require.NotNil(t, srv.sealedTLSConfig)
+	require.Len(t, srv.sealedTLSConfig.Certificates, 1)
+	assert.Equal(t, anchor.Raw, srv.sealedTLSConfig.Certificates[0].Certificate[0], "the unseal listeners serve the enrollment certificate")
+	assert.Equal(t, uint16(tls.VersionTLS13), srv.sealedTLSConfig.MinVersion)
+	// The full listeners the unseal starts read the runtime configuration,
+	// never the sealed one: they refuse handshakes until the CA is checked.
+	assert.Nil(t, srv.serverTLSConfigRef(), "the sealed credentials are not the runtime TLS configuration")
+	_, unifiedErr := srv.unifiedServerTLSConfig().GetConfigForClient(&tls.ClientHelloInfo{})
+	var notReady *UnifiedTLSNotReadyError
+	assert.ErrorAs(t, unifiedErr, &notReady, "the full API refuses handshakes while the CA is deferred")
 
 	assert.ErrorIs(t, srv.initializeDeferredClusterCA(), errClusterCANoQRDBNode,
 		"the deferred CA opens only once the node is unsealed")
@@ -367,11 +373,11 @@ func TestSealedListener_MandatoryMTLSRefusesCertlessClient(t *testing.T) {
 			require.NoError(t, err)
 			tc.set(srv.config)
 			require.NoError(t, srv.deferClusterCAUntilUnseal())
-			require.NotNil(t, srv.tlsConfig)
-			assert.Equal(t, tls.RequireAndVerifyClientCert, srv.tlsConfig.ClientAuth)
-			assert.Error(t, sealedHandshake(t, srv.tlsConfig, anchor, nil),
+			require.NotNil(t, srv.sealedTLSConfig)
+			assert.Equal(t, tls.RequireAndVerifyClientCert, srv.sealedTLSConfig.ClientAuth)
+			assert.Error(t, sealedHandshake(t, srv.sealedTLSConfig, anchor, nil),
 				"a client without a certificate does not reach the sealed allowlist")
-			assert.NoError(t, sealedHandshake(t, srv.tlsConfig, anchor, &enrolled),
+			assert.NoError(t, sealedHandshake(t, srv.sealedTLSConfig, anchor, &enrolled),
 				"a client with an enrolled certificate is served")
 		})
 	}
@@ -380,7 +386,7 @@ func TestSealedListener_MandatoryMTLSRefusesCertlessClient(t *testing.T) {
 	anchor, err := x509.ParseCertificate(enrolled.Certificate[0])
 	require.NoError(t, err)
 	require.NoError(t, srv.deferClusterCAUntilUnseal())
-	assert.NoError(t, sealedHandshake(t, srv.tlsConfig, anchor, nil),
+	assert.NoError(t, sealedHandshake(t, srv.sealedTLSConfig, anchor, nil),
 		"without mandatory mutual TLS a client certificate stays optional")
 }
 
@@ -399,13 +405,13 @@ func TestSealedListener_UsesConfiguredAPICertificate(t *testing.T) {
 	srv.config.Security.RequireMTLS = true
 
 	require.NoError(t, srv.deferClusterCAUntilUnseal())
-	require.NotNil(t, srv.tlsConfig)
-	require.Len(t, srv.tlsConfig.Certificates, 1)
-	assert.Equal(t, apiCert.Raw, srv.tlsConfig.Certificates[0].Certificate[0],
+	require.NotNil(t, srv.sealedTLSConfig)
+	require.Len(t, srv.sealedTLSConfig.Certificates, 1)
+	assert.Equal(t, apiCert.Raw, srv.sealedTLSConfig.Certificates[0].Certificate[0],
 		"the sealed window serves the operator's API certificate")
-	assert.NoError(t, sealedHandshake(t, srv.tlsConfig, apiCert, &clientPair),
+	assert.NoError(t, sealedHandshake(t, srv.sealedTLSConfig, apiCert, &clientPair),
 		"a client of the configured client CA is served")
-	assert.Error(t, sealedHandshake(t, srv.tlsConfig, apiCert, nil))
+	assert.Error(t, sealedHandshake(t, srv.sealedTLSConfig, apiCert, nil))
 
 	missing, _ := newSealedListenerTestServer(t)
 	missing.config.Security.TLSCertFile = filepath.Join(dir, "absent.crt")
@@ -486,6 +492,27 @@ func TestDeferredClusterCA_KeepsCAUnsettledUntilBound(t *testing.T) {
 	require.NoError(t, srv.initializeDeferredClusterCA())
 	assert.False(t, settledInside, "the CA stays unsettled while the deferred start runs")
 	assert.True(t, srv.caSettled.Load(), "the CA is settled once the deferred start has bound it")
+}
+
+// TestDeferredClusterCA_RefusedCAPublishesNoRuntimeTLS: when the deferred
+// cluster CA fails its start-up checks after the unseal, the full listeners
+// never get a TLS configuration: they keep refusing handshakes, and the
+// sealed credentials never become the runtime configuration (#3737).
+func TestDeferredClusterCA_RefusedCAPublishesNoRuntimeTLS(t *testing.T) {
+	srv := newSealedClusterTestServer(t)
+	require.NoError(t, srv.initializeCA())
+	require.True(t, srv.clusterCADeferred)
+	require.NotNil(t, srv.sealedTLSConfig)
+
+	unsealTestNode(t, srv)
+	orig := initializeCAFn
+	t.Cleanup(func() { initializeCAFn = orig })
+	initializeCAFn = func(*Server) error { return ErrCAStoreUnloadable }
+	require.ErrorIs(t, srv.initializeDeferredClusterCA(), ErrCAStoreUnloadable)
+	assert.Nil(t, srv.serverTLSConfigRef(), "a refused CA publishes no runtime TLS configuration")
+	_, err := srv.unifiedServerTLSConfig().GetConfigForClient(&tls.ClientHelloInfo{})
+	var notReady *UnifiedTLSNotReadyError
+	assert.ErrorAs(t, err, &notReady)
 }
 
 // TestSealedClusterStart_CredentialBackedPasswordDefersResolution: a sealed

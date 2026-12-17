@@ -593,6 +593,14 @@ type Server struct {
 	// Created by initializeCA() and used by all transport layers.
 	tlsConfig *tls.Config
 
+	// sealedTLSConfig is the TLS configuration the sealed-window listeners
+	// of a sealed cluster node serve with (its enrollment or operator
+	// credentials) while the cluster CA waits for the unseal. It is never
+	// the runtime configuration: the full listeners the unseal starts read
+	// tlsConfig, which stays unset until the deferred CA has passed every
+	// start-up check.
+	sealedTLSConfig *tls.Config
+
 	// operatorListenerCert is set by initializeCA when the listener serves an
 	// operator-provided certificate.
 	operatorListenerCert bool
