@@ -66,6 +66,21 @@
   control plane's node-link marker, also when the request asks for it
   (#3666).
 
+- The CA refuses to sign a certificate under the fleet-node profile that
+  carries a name on the control plane's own certificate, whichever caller
+  asks for it (#3666).
+- Enrolment is refused before anything is written when the node's
+  certificate names can not be checked (#3666).
+- A failed enrolment releases the certificate names it reserved (#3666).
+- The control plane issues its node-link client credential and adopts a new
+  CA under one lock (#3666).
+- The key a node enrolled with is recorded from the certificate the node
+  presented to the enrolment endpoint (#3666).
+- The node-link tests check that a node link receives a foreign CA's
+  certificate and refuses it for its issuer (#3666).
+- BREAKING: nodes enrolled by an earlier alpha build must be redeployed with
+  `quicbaas fleet deploy` (#3666).
+
 ### Removed
 
 - The fleet node setting `control_plane_names` is removed: the node accepts
