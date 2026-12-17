@@ -222,6 +222,29 @@ func (st caStore) verifyKeys(look caStoreLookup) error {
 	return nil
 }
 
+// verifySigners checks, before certificates are written to the store, that
+// the signing key the backend holds for each configured identity is the key
+// the candidate certificate for it certifies. A candidate that names a key
+// the runtime keystore does not hold (an older rotation's certificate) is
+// refused while the store is still untouched.
+func (st caStore) verifySigners(ctx context.Context, certs map[string]*x509.Certificate) error {
+	look := caStoreLookup{certs: certs, publics: make(map[string]crypto.PublicKey, len(st.identities))}
+	for i := range st.identities {
+		id := &st.identities[i]
+		cn := id.Subject.CommonName
+		attrs, backend, err := st.keyBackend(id)
+		if err != nil {
+			return fmt.Errorf("look up the key backend of %q: %w", cn, err)
+		}
+		signer, err := backend.Signer(ctx, attrs)
+		if err != nil {
+			return fmt.Errorf("open the signing key of %q: %w", cn, err)
+		}
+		look.publics[cn] = signer.Public()
+	}
+	return st.verifyKeys(look)
+}
+
 func (st caStore) strays(ctx context.Context) ([]caStoreItem, error) {
 	configured := make(map[string]bool, len(st.identities))
 	for _, id := range st.identities {

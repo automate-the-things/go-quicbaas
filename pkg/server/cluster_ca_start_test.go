@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -51,12 +52,14 @@ func newTestCertStore(t *testing.T, name string) xkmssdk.CertStore {
 	return certs
 }
 
-// TestInitializeCA_ClusterJoinerImportsPublishedHierarchy: the first node
-// loads the staged cluster CA and publishes its hierarchy; a second node,
-// with the cluster's keys in the shared keystore and nothing in its own
-// certificate store, imports the published hierarchy authenticated by the
-// root it enrolled against, and loads the original root without any Init.
-func TestInitializeCA_ClusterJoinerImportsPublishedHierarchy(t *testing.T) {
+// TestInitializeCA_ClusterJoinerAdoptsEnrolledHierarchy: the first node
+// loads the staged cluster CA. A second node, with the cluster's keys in the
+// shared keystore and nothing in its own certificate store, adopts the
+// hierarchy its enrollment delivered (the anchor and the chain's
+// intermediate), checked against the root it enrolled against and the
+// runtime signing keys, and loads the original root without any Init. No
+// node writes the hierarchy to the cluster (#3737).
+func TestInitializeCA_ClusterJoinerAdoptsEnrolledHierarchy(t *testing.T) {
 	ctx := context.Background()
 	h := newCAStartHierarchy(t)
 	h.stage(t)
@@ -64,22 +67,12 @@ func TestInitializeCA_ClusterJoinerImportsPublishedHierarchy(t *testing.T) {
 	created, err := loadOrCreateCA(ctx, first, h.store)
 	require.NoError(t, err)
 	require.False(t, created)
-	root, err := h.stores.certs.GetCertificate(h.rootCN)
-	require.NoError(t, err)
+	root, inter := h.stagedCerts(t)
 
-	published := newTestCertStore(t, "published")
-	require.NoError(t, publishClusterCAHierarchy(h.cfg.Identity, h.stores.certs, published))
-
-	joinerStorage, err := xkmssdk.NewFileStorageBackend(filepath.Join(t.TempDir(), "joiner-certs"))
+	h.useFreshCertStore(t)
+	imported, err := adoptEnrolledClusterCAHierarchy(h.cfg.Identity, []*x509.Certificate{root, inter}, h.stores.certs, []*x509.Certificate{root}, h.verifySigners())
 	require.NoError(t, err)
-	joinerAdapter := xkmssdk.NewStorageCertAdapter(joinerStorage)
-	h.stores.certs, err = xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{CertStorage: joinerAdapter})
-	require.NoError(t, err)
-	h.stores.certIDs = joinerAdapter.ListCerts
-
-	imported, err := importClusterCAHierarchy(h.cfg.Identity, published, h.stores.certs, []*x509.Certificate{root})
-	require.NoError(t, err)
-	require.True(t, imported, "the joiner imports the published hierarchy")
+	require.True(t, imported, "the joiner adopts the enrolled hierarchy")
 
 	joiner := h.newCA(t)
 	created, err = loadOrCreateCA(ctx, joiner, h.store)
@@ -90,32 +83,137 @@ func TestInitializeCA_ClusterJoinerImportsPublishedHierarchy(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, root.Raw, joinerRoot.Raw, "the joiner serves the original root")
 
-	again, err := importClusterCAHierarchy(h.cfg.Identity, published, h.stores.certs, []*x509.Certificate{root})
+	again, err := adoptEnrolledClusterCAHierarchy(h.cfg.Identity, []*x509.Certificate{root, inter}, h.stores.certs, []*x509.Certificate{root}, h.verifySigners())
 	require.NoError(t, err)
-	assert.False(t, again, "a store that holds the hierarchy imports nothing")
+	assert.False(t, again, "a store that holds the hierarchy adopts nothing")
 }
 
-// TestImportClusterCAHierarchy_UnauthenticatedRefused: a published hierarchy
-// that does not hold the trust anchor the node enrolled against is refused,
-// and nothing is written to the node's certificate store.
-func TestImportClusterCAHierarchy_UnauthenticatedRefused(t *testing.T) {
+// TestAdoptEnrolledClusterCAHierarchy_UnauthenticatedRefused: an enrolled
+// hierarchy that does not hold the trust anchor the node enrolled against is
+// refused, and nothing is written; an enrollment that lacks a certificate of
+// the hierarchy adopts nothing and leaves the refusal to the store guard.
+func TestAdoptEnrolledClusterCAHierarchy_UnauthenticatedRefused(t *testing.T) {
 	h := newCAStartHierarchy(t)
 	h.stage(t)
-	published := newTestCertStore(t, "published")
-	require.NoError(t, publishClusterCAHierarchy(h.cfg.Identity, h.stores.certs, published))
+	root, inter := h.stagedCerts(t)
 
 	other, _ := newTestSelfSigned(t, "Another Root")
 	local := newTestCertStore(t, "joiner")
-	imported, err := importClusterCAHierarchy(h.cfg.Identity, published, local, []*x509.Certificate{other})
+	imported, err := adoptEnrolledClusterCAHierarchy(h.cfg.Identity, []*x509.Certificate{root, inter}, local, []*x509.Certificate{other}, h.verifySigners())
 	require.ErrorIs(t, err, errClusterCAHierarchyNotAuthenticated)
 	assert.False(t, imported)
 	_, err = local.GetCertificate(h.rootCN)
-	assert.True(t, isCertNotFound(err), "nothing is imported: %v", err)
+	assert.True(t, isCertNotFound(err), "nothing is adopted: %v", err)
 
-	nothing := newTestCertStore(t, "nothing-published")
-	imported, err = importClusterCAHierarchy(h.cfg.Identity, nothing, local, nil)
-	require.NoError(t, err, "nothing published leaves the refusal to the store guard")
+	imported, err = adoptEnrolledClusterCAHierarchy(h.cfg.Identity, []*x509.Certificate{root}, local, []*x509.Certificate{root}, h.verifySigners())
+	require.NoError(t, err, "an incomplete enrollment leaves the refusal to the store guard")
 	assert.False(t, imported)
+	_, err = local.GetCertificate(h.rootCN)
+	assert.True(t, isCertNotFound(err), "nothing is adopted: %v", err)
+}
+
+// TestAdoptEnrolledClusterCAHierarchy_StaleIntermediateNotCommitted: the
+// enrollment delivers an intermediate from an older rotation, which chains to
+// the enrolled root but certifies a key the runtime keystore does not hold.
+// It is refused before anything is written, so the retry with the corrected
+// intermediate adopts the hierarchy (#3737).
+func TestAdoptEnrolledClusterCAHierarchy_StaleIntermediateNotCommitted(t *testing.T) {
+	h := newCAStartHierarchy(t)
+	h.stage(t)
+	root, inter := h.stagedCerts(t)
+	stale := h.reissueIntermediate(t, root)
+
+	h.useFreshCertStore(t)
+	imported, err := adoptEnrolledClusterCAHierarchy(h.cfg.Identity, []*x509.Certificate{root, stale}, h.stores.certs, []*x509.Certificate{root}, h.verifySigners())
+	require.Error(t, err, "the stale intermediate does not certify the runtime signing key")
+	assert.ErrorContains(t, err, fmt.Sprintf("signing key of %q does not match", h.interCN))
+	assert.False(t, imported)
+	for _, cn := range []string{h.rootCN, h.interCN} {
+		_, getErr := h.stores.certs.GetCertificate(cn)
+		assert.True(t, isCertNotFound(getErr), "nothing of %q is written: %v", cn, getErr)
+	}
+
+	imported, err = adoptEnrolledClusterCAHierarchy(h.cfg.Identity, []*x509.Certificate{root, inter}, h.stores.certs, []*x509.Certificate{root}, h.verifySigners())
+	require.NoError(t, err, "the corrected retry is not blocked")
+	assert.True(t, imported)
+}
+
+// TestCheckClusterCAAnchors_RestoredForeignHierarchyRefused: a node whose
+// store holds a whole, coherent hierarchy (restored from a backup) that does
+// not hold the anchor the node enrolled against is refused on the
+// already-present path; the cluster's own hierarchy, or a node that did not
+// enroll, passes (#3737).
+func TestCheckClusterCAAnchors_RestoredForeignHierarchyRefused(t *testing.T) {
+	h := newCAStartHierarchy(t)
+	h.stage(t)
+	root, _ := h.stagedCerts(t)
+	other, _ := newTestSelfSigned(t, "Another Cluster Root")
+
+	assert.ErrorIs(t, checkClusterCAAnchors(h.cfg.Identity, h.stores.certs, []*x509.Certificate{other}),
+		errClusterCAHierarchyNotAuthenticated)
+	assert.NoError(t, checkClusterCAAnchors(h.cfg.Identity, h.stores.certs, []*x509.Certificate{root}))
+	assert.NoError(t, checkClusterCAAnchors(h.cfg.Identity, h.stores.certs, nil), "a node that did not enroll has no anchor")
+	assert.NoError(t, checkClusterCAAnchors(h.cfg.Identity, newTestCertStore(t, "empty"), []*x509.Certificate{other}),
+		"an empty store is left to the store guard")
+}
+
+// stagedCerts returns the staged root and intermediate certificates.
+func (h *caStartHierarchy) stagedCerts(t *testing.T) (*x509.Certificate, *x509.Certificate) {
+	t.Helper()
+	root, err := h.stores.certs.GetCertificate(h.rootCN)
+	require.NoError(t, err)
+	inter, err := h.stores.certs.GetCertificate(h.interCN)
+	require.NoError(t, err)
+	return root, inter
+}
+
+// useFreshCertStore gives the hierarchy an empty certificate store, as a
+// node that joins with the cluster's keys and none of its certificates.
+func (h *caStartHierarchy) useFreshCertStore(t *testing.T) {
+	t.Helper()
+	storage, err := xkmssdk.NewFileStorageBackend(filepath.Join(t.TempDir(), "joiner-certs"))
+	require.NoError(t, err)
+	adapter := xkmssdk.NewStorageCertAdapter(storage)
+	h.stores.certs, err = xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{CertStorage: adapter})
+	require.NoError(t, err)
+	h.stores.certIDs = adapter.ListCerts
+}
+
+// verifySigners checks candidate certificates against the hierarchy's
+// runtime signing keys, as initializeCA does before it stores them.
+func (h *caStartHierarchy) verifySigners() func(map[string]*x509.Certificate) error {
+	signers := caStore{identities: h.cfg.Identity, keys: h.keys}
+	return func(certs map[string]*x509.Certificate) error {
+		return signers.verifySigners(context.Background(), certs)
+	}
+}
+
+// reissueIntermediate returns an intermediate certificate under the
+// configured intermediate name, signed by the root's key, over a key the
+// runtime keystore does not hold: an older rotation's intermediate.
+func (h *caStartHierarchy) reissueIntermediate(t *testing.T, root *x509.Certificate) *x509.Certificate {
+	t.Helper()
+	ctx := context.Background()
+	backend, err := h.keys(h.rootCN, xkmssdk.StoreSoftware)
+	require.NoError(t, err)
+	rootSigner, err := backend.Signer(ctx, h.identityKeyAttrs(t, h.rootCN))
+	require.NoError(t, err)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: h.interCN},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, root, &key.PublicKey, rootSigner)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
 }
 
 // newTestSelfSigned returns a self-signed CA certificate and its key in PEM.
@@ -210,13 +308,6 @@ func TestInitializeCA_ClusterStagedBootServesTLS(t *testing.T) {
 	pair, err := tls.LoadX509KeyPair(srv.config.Security.TLSCertFile, srv.config.Security.TLSKeyFile)
 	require.NoError(t, err, "the exported serving key matches the serving certificate")
 	assert.NotEmpty(t, pair.Certificate)
-
-	hierarchy, err := srv.clusterCAHierarchyStore()
-	require.NoError(t, err)
-	for _, id := range srv.clusterCAConfig.Identity {
-		_, err := hierarchy.GetCertificate(id.Subject.CommonName)
-		assert.NoError(t, err, "the hierarchy is published: %s", id.Subject.CommonName)
-	}
 }
 
 // TestInitializeCA_SealedClusterNodeDefersCA: a passphrase-sealed cluster
@@ -565,35 +656,65 @@ func TestSealedClusterStart_SecretRegistryBuiltAfterUnsealOnEveryPath(t *testing
 	}
 }
 
-// TestClusterCAHierarchy_RefusesConflictingPublishedChain: a published
-// hierarchy whose certificates differ from the node's own is refused, both
-// when publishing (before any missing entry is written) and when importing
-// into a store that already holds the whole hierarchy.
-func TestClusterCAHierarchy_RefusesConflictingPublishedChain(t *testing.T) {
+// TestAdoptEnrolledClusterCAHierarchy_RefusesConflictingChain: an enrolled
+// hierarchy whose certificates differ from those the node already holds is
+// refused, and the held certificates are left as they were.
+func TestAdoptEnrolledClusterCAHierarchy_RefusesConflictingChain(t *testing.T) {
 	ours := newCAStartHierarchy(t)
 	ours.stage(t)
 	theirs := newCAStartHierarchy(t)
 	theirs.stage(t)
 	require.Equal(t, ours.rootCN, theirs.rootCN)
-	theirRoot, err := theirs.stores.certs.GetCertificate(theirs.rootCN)
-	require.NoError(t, err)
-	ourRoot, err := ours.stores.certs.GetCertificate(ours.rootCN)
-	require.NoError(t, err)
+	theirRoot, theirInter := theirs.stagedCerts(t)
+	ourRoot, _ := ours.stagedCerts(t)
 	require.NotEqual(t, ourRoot.Raw, theirRoot.Raw)
 
-	published := newTestCertStore(t, "published")
-	require.NoError(t, published.StoreCertificate(theirRoot))
-	err = publishClusterCAHierarchy(ours.cfg.Identity, ours.stores.certs, published)
+	partial := newTestCertStore(t, "partial")
+	require.NoError(t, partial.StoreCertificate(ourRoot))
+	imported, err := adoptEnrolledClusterCAHierarchy(ours.cfg.Identity, []*x509.Certificate{theirRoot, theirInter}, partial, []*x509.Certificate{theirRoot}, theirs.verifySigners())
 	require.ErrorIs(t, err, errClusterCAHierarchyConflict)
-	_, err = published.GetCertificate(ours.interCN)
-	assert.True(t, isCertNotFound(err), "nothing is published past a conflict: %v", err)
-
-	whole := newTestCertStore(t, "theirs")
-	require.NoError(t, publishClusterCAHierarchy(theirs.cfg.Identity, theirs.stores.certs, whole))
-	imported, err := importClusterCAHierarchy(ours.cfg.Identity, whole, ours.stores.certs, []*x509.Certificate{ourRoot})
-	require.ErrorIs(t, err, errClusterCAHierarchyConflict,
-		"a complete local hierarchy is still compared with the published one")
 	assert.False(t, imported)
+	held, err := partial.GetCertificate(ours.rootCN)
+	require.NoError(t, err)
+	assert.Equal(t, ourRoot.Raw, held.Raw, "the held root is kept")
+	_, err = partial.GetCertificate(ours.interCN)
+	assert.True(t, isCertNotFound(err), "nothing is adopted past a conflict: %v", err)
+}
+
+// TestAdoptStagedClusterCACerts_UnrelatedAnchorRefused: a staged certificate
+// set that does not hold the anchor the node enrolled against is refused
+// before any certificate is written (#3737).
+func TestAdoptStagedClusterCACerts_UnrelatedAnchorRefused(t *testing.T) {
+	h := newCAStartHierarchy(t)
+	h.stage(t)
+	root, inter := h.stagedCerts(t)
+	other, _ := newTestSelfSigned(t, "Another Cluster Root")
+	srv := withTempServer(t)
+	srv.clusterCAConfig = h.cfg
+	stagedPath := clustercasdk.StagedCACertsPath(srv.clusterCACacheDir())
+	require.NoError(t, os.MkdirAll(filepath.Dir(stagedPath), 0o700))
+	require.NoError(t, os.WriteFile(stagedPath, append(certPEM(root), certPEM(inter)...), 0o600))
+
+	local := newTestCertStore(t, "node")
+	err := srv.adoptStagedClusterCACerts(local, []*x509.Certificate{other})
+	require.ErrorIs(t, err, errClusterCAHierarchyNotAuthenticated)
+	for _, cn := range []string{h.rootCN, h.interCN} {
+		_, getErr := local.GetCertificate(cn)
+		assert.True(t, isCertNotFound(getErr), "nothing of %q is written: %v", cn, getErr)
+	}
+}
+
+// TestNewClusterEnrollmentMaterial_KeepsChainCAs: the enrollment material
+// keeps the CA certificates of the enrollment certificate's chain, which a
+// joiner adopts with the anchors.
+func TestNewClusterEnrollmentMaterial_KeepsChainCAs(t *testing.T) {
+	anchor, pair := newTestSelfSigned(t, "Cluster Enrollment Anchor")
+	pair.Certificate = append(pair.Certificate, anchor.Raw)
+	m, err := newClusterEnrollmentMaterial(certPEM(anchor), nil, nil, &pair)
+	require.NoError(t, err)
+	got := m.caCertificates()
+	require.Len(t, got, 2, "the anchor and the chain's CA")
+	assert.Equal(t, anchor.Raw, got[1].Raw)
 }
 
 // dialSealedListener dials the sealed listener at addr until it serves TLS
@@ -664,6 +785,10 @@ func TestSealedClusterStart_UnsealAdoptsOriginalCA(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(stagedPath), 0o700))
 	require.NoError(t, os.WriteFile(stagedPath, staged, 0o600))
 	stagedRoot, err := staging.GetCertificate(srv.clusterCAConfig.Identity[0].Subject.CommonName)
+	require.NoError(t, err)
+	// The node enrolled against the cluster root it staged.
+	enrolled := srv.clusterEnrollment.certificate
+	srv.clusterEnrollment, err = newClusterEnrollmentMaterial(certPEM(stagedRoot), nil, nil, &enrolled)
 	require.NoError(t, err)
 
 	// The operator: reach the sealed gRPC listener, then unseal.

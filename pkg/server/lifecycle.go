@@ -606,40 +606,45 @@ func (s *Server) initializeCA() error {
 
 	var xkmsCA xkmssdk.TrustedCA
 	var store caStore
-	// publishTo is the replicated store the cluster CA's hierarchy is
-	// published in once it loads; nil outside the cluster CA.
-	var publishTo xkmssdk.CertStore
 	if s.clusterCAConfig != nil && s.clusterCAKeyStrategy != nil {
 		// Cluster-ACME mode: build the CA from the full hierarchy (root +
 		// dedicated cluster intermediate). The cluster CA key custody strategy
 		// resolves this node's runtime keystore — for the barrier strategy the
 		// first node's bootstrap key is promoted into the replicated
 		// barrier-encrypted store and every node loads it, so any node can issue.
-		// Adopt the pre-staged certificate set first so Load finds the whole
-		// hierarchy without re-running Init (which would fork a second root).
-		if adoptErr := s.adoptStagedClusterCACerts(cs); adoptErr != nil {
-			return api.NewOperationFailedError("adopt staged cluster CA certificates", adoptErr)
-		}
-		// A node that joined after the first one has nothing staged: it
-		// imports the hierarchy the cluster published, authenticated by the
-		// trust anchors it enrolled against.
-		hierarchy, hierErr := s.clusterCAHierarchyStore()
-		if hierErr != nil {
-			return api.NewOperationFailedError("resolve the published cluster CA hierarchy", hierErr)
-		}
-		var anchors []*x509.Certificate
-		if s.clusterEnrollment != nil {
-			anchors = s.clusterEnrollment.anchors
-		}
-		if imported, importErr := importClusterCAHierarchy(s.clusterCAConfig.Identity, hierarchy, cs, anchors); importErr != nil {
-			return fmt.Errorf("%w: import the published cluster CA hierarchy: %w", ErrCAStoreUnloadable, importErr)
-		} else if imported {
-			s.logger.Info("Imported the published cluster CA hierarchy into the node's certificate store")
-		}
-		publishTo = hierarchy
 		clusterBackend, resolveErr := s.resolveClusterCARuntimeBackend()
 		if resolveErr != nil {
 			return api.NewOperationFailedError("resolve cluster CA keystore", resolveErr)
+		}
+		identities := s.clusterCAConfig.Identity
+		anchors := s.enrollmentAnchors()
+		// Adopt the pre-staged certificate set first so Load finds the whole
+		// hierarchy without re-running Init (which would fork a second root).
+		if adoptErr := s.adoptStagedClusterCACerts(cs, anchors); adoptErr != nil {
+			if errors.Is(adoptErr, errClusterCAHierarchyNotAuthenticated) {
+				return fmt.Errorf("%w: the staged cluster CA hierarchy: %w", ErrCAStoreUnloadable, adoptErr)
+			}
+			return api.NewOperationFailedError("adopt staged cluster CA certificates", adoptErr)
+		}
+		// A node that joined after the first one has nothing staged: it
+		// adopts the hierarchy its go-xkms enrollment delivered, checked
+		// against its anchors and the runtime signing keys before it is
+		// stored.
+		signers := caStore{identities: identities, keys: func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
+			return clusterBackend, nil
+		}}
+		verify := func(certs map[string]*x509.Certificate) error {
+			return signers.verifySigners(context.Background(), certs)
+		}
+		if adopted, adoptErr := adoptEnrolledClusterCAHierarchy(identities, s.clusterEnrollment.caCertificates(), cs, anchors, verify); adoptErr != nil {
+			return fmt.Errorf("%w: adopt the enrolled cluster CA hierarchy: %w", ErrCAStoreUnloadable, adoptErr)
+		} else if adopted {
+			s.logger.Info("Adopted the enrolled cluster CA hierarchy into the node's certificate store")
+		}
+		// Whatever the store holds now, staged, enrolled or kept from an
+		// earlier boot, is the cluster's only if it holds an enrolled anchor.
+		if anchorErr := checkClusterCAAnchors(identities, cs, anchors); anchorErr != nil {
+			return fmt.Errorf("%w: %w", ErrCAStoreUnloadable, anchorErr)
 		}
 		clusterRevocations, revErr := s.clusterCARevocationStore()
 		if revErr != nil {
@@ -676,11 +681,6 @@ func (s *Server) initializeCA() error {
 	created, err := loadOrCreateCA(context.Background(), xkmsCA, store)
 	if err != nil {
 		return err
-	}
-	if publishTo != nil {
-		if pubErr := publishClusterCAHierarchy(store.identities, cs, publishTo); pubErr != nil {
-			return api.NewOperationFailedError("publish the cluster CA hierarchy", pubErr)
-		}
 	}
 	if created {
 		s.logger.Info("Certificate authority initialized with new keys and certificates")
