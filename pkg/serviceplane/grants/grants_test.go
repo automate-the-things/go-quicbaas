@@ -88,7 +88,7 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	require.NoError(t, err)
 	e := &env{
 		ca:      xkmsca.New(t, "serviceplane grants "+t.Name()),
