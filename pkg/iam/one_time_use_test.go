@@ -226,16 +226,16 @@ func TestOneTimeUse_AuthCode_StoreWithoutGuardedDeleteRefusesIssuance(t *testing
 	ctx := context.Background()
 	kv := newMemStore()
 	storage := NewBackendStorage(plainKV{kv})
-	var unsupported *GuardedDeleteUnsupportedError
+	var unsupported *guardedDeleteUnsupportedError
 	if err := storage.StoreAuthCode(ctx, newAuthCode("code-refused")); !errors.As(err, &unsupported) {
-		t.Fatalf("StoreAuthCode on a store without a guarded delete: got %v, want *GuardedDeleteUnsupportedError", err)
+		t.Fatalf("StoreAuthCode on a store without a guarded delete: got %v, want *guardedDeleteUnsupportedError", err)
 	}
 	if _, err := kv.Get(ctx, authCodeKey("code-refused")); !dberrors.IsNotFound(err) {
 		t.Fatalf("a refused authorization code was written: %v", err)
 	}
 	svc := &TokenService{storage: storage, config: &OIDCConfig{AuthCodeTTL: time.Minute}}
 	if _, err := svc.GenerateAuthCode(ctx, &AuthorizeRequest{ClientID: "client-1"}, 1); !errors.As(err, &unsupported) {
-		t.Fatalf("GenerateAuthCode on a store without a guarded delete: got %v, want *GuardedDeleteUnsupportedError", err)
+		t.Fatalf("GenerateAuthCode on a store without a guarded delete: got %v, want *guardedDeleteUnsupportedError", err)
 	}
 	if keys, err := kv.List(ctx, authCodeKey("")); err != nil || len(keys) != 0 {
 		t.Fatalf("GenerateAuthCode left authorization codes behind on refusal: %v, %v", keys, err)
@@ -255,9 +255,9 @@ func TestOneTimeUse_AuthCode_StoreWithoutGuardedDeleteRefusesTake(t *testing.T) 
 	if _, err := svc.ValidateAuthCode(ctx, "code-unguarded"); err == nil {
 		t.Fatal("ValidateAuthCode succeeded on a store without a guarded delete, want a refusal")
 	}
-	var unsupported *GuardedDeleteUnsupportedError
+	var unsupported *guardedDeleteUnsupportedError
 	if _, err := storage.TakeAuthCode(ctx, "code-unguarded"); !errors.As(err, &unsupported) {
-		t.Fatalf("TakeAuthCode on a store without a guarded delete: got %v, want *GuardedDeleteUnsupportedError", err)
+		t.Fatalf("TakeAuthCode on a store without a guarded delete: got %v, want *guardedDeleteUnsupportedError", err)
 	}
 }
 
@@ -358,8 +358,8 @@ func TestOneTimeUse_LoginState_FailedTakeRefusesCallback(t *testing.T) {
 func TestOneTimeUse_LoginState_StoreWithoutGuardedDeleteRefuses(t *testing.T) {
 	states := NewBackendStateStorage(plainKV{newMemStore()}, nil)
 	token := saveOneTimeUseState(t, states)
-	var unsupported *GuardedDeleteUnsupportedError
+	var unsupported *guardedDeleteUnsupportedError
 	if _, err := states.TakeState(context.Background(), token); !errors.As(err, &unsupported) {
-		t.Fatalf("TakeState on a store without a guarded delete: got %v, want *GuardedDeleteUnsupportedError", err)
+		t.Fatalf("TakeState on a store without a guarded delete: got %v, want *guardedDeleteUnsupportedError", err)
 	}
 }
