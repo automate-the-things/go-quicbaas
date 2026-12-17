@@ -82,6 +82,36 @@ func TestJobManifest_Validate(t *testing.T) {
 	wantErr(t, negParallel.Validate(), ErrInvalidManifest)
 }
 
+// TestJobManifest_RefusesPorts proves a job with a well-formed service port
+// is refused on signing and on verification (#3724): a job has no ports.
+func TestJobManifest_RefusesPorts(t *testing.T) {
+	j := validJob()
+	j.Ports = []Port{{Name: "https", Port: 8443, Protocol: "tcp"}}
+	if err := j.Manifest.Validate(); err != nil {
+		t.Fatalf("the port is not well formed: %v", err)
+	}
+	var me *ManifestError
+	if err := j.Validate(); !errors.As(err, &me) || me.Field != "ports" {
+		t.Fatalf("Validate = %v, want field ports", err)
+	}
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SignJob(j, "k1", key); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("SignJob = %v, want ErrInvalidManifest", err)
+	}
+	payload, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(key, append([]byte(jobDomain), payload...))
+	_, err = Keyring{"k1": pub}.VerifyJob(&SignedJob{Payload: payload, KeyID: "k1", Signature: sig})
+	if !errors.As(err, &me) || me.Field != "ports" {
+		t.Fatalf("VerifyJob = %v, want field ports", err)
+	}
+}
+
 // TestJobManifest_ExplicitZeroLimits proves an explicit zero is refused,
 // not read as omitted (#3724): signing refuses it and the signed decoder
 // refuses it, so a zero deadline never becomes an unbounded run.

@@ -125,6 +125,8 @@ func (j *JobManifest) Validate() error {
 	switch {
 	case j.Class == ClassBroker:
 		return &ManifestError{Field: "class", Reason: "a job runs in the standard class"}
+	case len(j.Ports) > 0:
+		return &ManifestError{Field: "ports", Reason: "a job declares no ports"}
 	case j.Completions != nil && *j.Completions < 1:
 		return &ManifestError{Field: "completions", Reason: "must be 1 or more"}
 	case j.Parallelism != nil && *j.Parallelism < 1:
