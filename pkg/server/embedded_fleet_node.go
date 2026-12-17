@@ -386,14 +386,13 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// the conn dialer registered below dials it without going through the OS.
 	bufListener := bufconn.Listen(embeddedFleetNodeBufConnSize)
 
-	// Construct the GRPCSpawnServer backed by the bufconn listener. No TLS
-	// is needed — the bufconn itself is in-process and not reachable from
-	// outside the process. The registered mTLS identity is recorded in the
-	// fleet entry metadata for auditability, not for transport-layer auth.
+	// Construct the GRPCSpawnServer backed by the bufconn listener: the one
+	// node link without TLS, because the in-process listener is not
+	// reachable from outside the process.
 	spawnServer, ssErr := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
-		Runtime:          runtime,
-		ListenerOverride: bufListener,
-		Logger:           log,
+		Runtime:           runtime,
+		InProcessListener: bufListener,
+		Logger:            log,
 		// No TLS config on the server side: bufconn is in-process only.
 		// The embedded fleet node's mTLS identity is carried in registration
 		// metadata for auditability; transport security is provided by
