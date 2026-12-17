@@ -103,9 +103,9 @@ func (s *Server) installRemoteBackendResolver(agentSvc orchestration.AgentServic
 	}
 	pool.embeddedDialers = s.embeddedDialerRegistry
 
-	// A fleet node is dialed with mutual TLS: this server's certificate and
-	// the cluster CA, read at each backend's construction so a rotated
-	// certificate is the one presented.
+	// A fleet node is dialed with mutual TLS: this server's node-link client
+	// credential, read at each handshake so a renewed one is presented, and
+	// the CAs that sign fleet node certificates.
 	pool.nodeLinkTLS = s.nodeLinkClientTLS
 
 	// The embedded agent heartbeats nothing, so placement samples this host
@@ -180,35 +180,34 @@ func ownListenHost(cfg *config.ServerConfig) (host string, wildcard bool) {
 }
 
 // nodeLinkClientTLS returns the mutual TLS this server dials a fleet node's
-// runtime link with: its own certificate, which the node accepts as the
-// control plane's identity, and only the CAs that sign fleet node
-// certificates (nodeLinkRootCAs): the platform CA, with every member's in
-// cluster mode. Nil while the CA-backed configuration is not yet composed or
-// the platform CA bundle cannot be read; orchestration.NewRemoteACPBackend
-// then refuses the dial.
+// runtime link with: its node-link client credential
+// (nodeLinkClientCredential), which the node accepts as the control
+// plane's, and only the CAs that sign fleet node certificates
+// (nodeLinkRootCAs): the platform CA, with every member's in cluster mode.
+// The listener's certificate is never presented: it may serve TLS only, and
+// what it names does not make it the control plane's. Nil while the platform
+// CA is not ready, its bundle cannot be read or the credential cannot be
+// issued; orchestration.NewRemoteACPBackend then refuses the dial.
 func (s *Server) nodeLinkClientTLS() *tls.Config {
-	base := s.serverTLSConfigRef()
-	if base == nil {
-		return nil
-	}
 	roots := s.nodeLinkRootCAs()
 	if roots == nil {
 		return nil
 	}
-	cfg := &tls.Config{
+	if _, err := s.nodeLinkClientCredential(context.Background()); err != nil {
+		if s.logger != nil {
+			s.logger.Warnf("Fleet node link unavailable: %v", err)
+		}
+		return nil
+	}
+	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		RootCAs:    roots,
+		// Read at each handshake, so a renewed credential is the one
+		// presented by a backend built before the renewal.
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return s.nodeLinkClientCredential(context.Background())
+		},
 	}
-	switch {
-	case len(base.Certificates) > 0:
-		cfg.Certificates = base.Certificates
-	case base.GetCertificate != nil:
-		getCertificate := base.GetCertificate
-		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			return getCertificate(&tls.ClientHelloInfo{})
-		}
-	}
-	return cfg
 }
 
 // newTokenSource builds the central token source for a remote backend. When

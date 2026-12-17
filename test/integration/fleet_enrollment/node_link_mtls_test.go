@@ -196,8 +196,6 @@ func TestNodeLinkMTLS_FleetNodeProcess(t *testing.T) {
 	require.NoError(t, err)
 	pool := x509.NewCertPool()
 	require.True(t, pool.AppendCertsFromPEM(caPEM))
-	controlPlane, err := os.ReadFile(filepath.Join(dir, "control-plane"))
-	require.NoError(t, err)
 	tenant, err := os.ReadFile(filepath.Join(dir, "tenant"))
 	require.NoError(t, err)
 
@@ -208,11 +206,10 @@ func TestNodeLinkMTLS_FleetNodeProcess(t *testing.T) {
 	})
 	require.NoError(t, err)
 	srv, err := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
-		Runtime:              rt,
-		BindAddr:             "127.0.0.1:0",
-		Logger:               newTestLogger(t),
-		ServerTLSConfig:      fleet.NodeLinkServerTLSConfig(cert, pool),
-		ControlPlaneIdentity: string(controlPlane),
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          newTestLogger(t),
+		ServerTLSConfig: fleet.NodeLinkServerTLSConfig(cert, pool),
 	})
 	require.NoError(t, err)
 	srv.SetIdentity(&orchestration.AgentIdentity{

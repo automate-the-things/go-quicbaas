@@ -17,9 +17,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"net"
-	"slices"
-	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -30,8 +27,8 @@ import (
 
 // THE NODE LINK IS MUTUAL TLS. The fleet node serves its runtime service only
 // over TLS 1.3 with a client certificate the cluster CA verified, and every
-// call -- unary or stream -- is accepted only from a certificate that names
-// the control plane. The one plain-text path is the embedded node's
+// call -- unary or stream -- is accepted only from a cluster member's
+// node-link client credential (NodeLinkControlPlaneExtension). The one plain-text path is the embedded node's
 // in-process listener (GRPCSpawnServerDeps.InProcessListener), which nothing
 // outside the process can reach.
 
@@ -62,19 +59,21 @@ func NodeLinkServerTLSConfig(cert tls.Certificate, clusterCAs *x509.CertPool) *t
 
 // nodeLinkTLS validates a caller's server TLS configuration and returns a
 // copy that requires and verifies a client certificate over TLS 1.3, whatever
-// the caller set.
-func nodeLinkTLS(addr string, base *tls.Config, controlPlane []string) (*tls.Config, error) {
+// the caller set. A configuration that picks its own per-connection settings
+// (GetConfigForClient) is refused: that callback could replace the client
+// verification this link depends on.
+func nodeLinkTLS(addr string, base *tls.Config) (*tls.Config, error) {
 	if base == nil {
 		return nil, &SpawnServerTLSRequiredError{Addr: addr, Missing: "a server TLS configuration"}
 	}
-	if len(base.Certificates) == 0 && base.GetCertificate == nil && base.GetConfigForClient == nil {
+	if base.GetConfigForClient != nil {
+		return nil, &SpawnServerTLSRequiredError{Addr: addr, Missing: "a server TLS configuration without GetConfigForClient"}
+	}
+	if len(base.Certificates) == 0 && base.GetCertificate == nil {
 		return nil, &SpawnServerTLSRequiredError{Addr: addr, Missing: "the node's certificate"}
 	}
 	if base.ClientCAs == nil {
 		return nil, &SpawnServerTLSRequiredError{Addr: addr, Missing: "the cluster CA (client CAs)"}
-	}
-	if len(controlPlane) == 0 {
-		return nil, &SpawnServerTLSRequiredError{Addr: addr, Missing: "the control plane's identity"}
 	}
 	cfg := base.Clone()
 	cfg.ClientAuth = tls.RequireAndVerifyClientCert
@@ -84,53 +83,11 @@ func nodeLinkTLS(addr string, base *tls.Config, controlPlane []string) (*tls.Con
 	return cfg, nil
 }
 
-// controlPlaneIdentities is the set of names a caller is accepted under: one
-// and more, trimmed, without blanks or case-insensitive repeats.
-func controlPlaneIdentities(one string, more []string) []string {
-	var out []string
-	for _, name := range append([]string{one}, more...) {
-		name = strings.TrimSpace(name)
-		if name == "" || slices.ContainsFunc(out, func(have string) bool { return strings.EqualFold(have, name) }) {
-			continue
-		}
-		out = append(out, name)
-	}
-	return out
-}
-
-// certificateNames reports whether a verified certificate names identity:
-// as its subject common name, a DNS name, an IP address or a URI.
-func certificateNames(leaf *x509.Certificate, identity string) bool {
-	identity = strings.TrimSpace(identity)
-	if leaf == nil || identity == "" {
-		return false
-	}
-	if leaf.Subject.CommonName == identity {
-		return true
-	}
-	for _, name := range leaf.DNSNames {
-		if strings.EqualFold(name, identity) {
-			return true
-		}
-	}
-	if ip := net.ParseIP(identity); ip != nil {
-		for _, addr := range leaf.IPAddresses {
-			if addr.Equal(ip) {
-				return true
-			}
-		}
-	}
-	for _, uri := range leaf.URIs {
-		if uri != nil && uri.String() == identity {
-			return true
-		}
-	}
-	return false
-}
-
 // checkCaller accepts a call only from the control plane: a TLS peer whose
 // certificate chain the handshake verified against the cluster CA and whose
-// leaf names a cluster member (controlPlaneIdentities). The in-process listener has no peer
+// leaf is a cluster member's node-link client credential
+// (IsNodeLinkControlPlaneCertificate). The names a certificate carries do not
+// make it the control plane's. The in-process listener has no peer
 // certificate and needs none.
 func (s *GRPCSpawnServer) checkCaller(ctx context.Context) error {
 	if s.inProcess {
@@ -148,25 +105,30 @@ func (s *GRPCSpawnServer) checkCaller(ctx context.Context) error {
 	if len(chains) == 0 || len(chains[0]) == 0 {
 		return status.Error(codes.Unauthenticated, "node link: the caller presented no verified certificate")
 	}
-	leaf := chains[0][0]
-	if !slices.ContainsFunc(s.controlPlaneIdentities, func(name string) bool { return certificateNames(leaf, name) }) {
+	if !IsNodeLinkControlPlaneCertificate(chains[0][0]) {
 		return status.Error(codes.Unauthenticated, "node link: the caller is not the control plane")
 	}
 	return nil
 }
 
 // unaryCallerInterceptor checks the caller of every unary call.
-func (s *GRPCSpawnServer) unaryCallerInterceptor(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+func (s *GRPCSpawnServer) unaryCallerInterceptor(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 	if err := s.checkCaller(ctx); err != nil {
 		return nil, err
+	}
+	if s.onCallAccepted != nil && info != nil {
+		s.onCallAccepted(info.FullMethod)
 	}
 	return handler(ctx, req)
 }
 
 // streamCallerInterceptor checks the caller of every stream.
-func (s *GRPCSpawnServer) streamCallerInterceptor(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+func (s *GRPCSpawnServer) streamCallerInterceptor(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 	if err := s.checkCaller(ss.Context()); err != nil {
 		return err
+	}
+	if s.onCallAccepted != nil && info != nil {
+		s.onCallAccepted(info.FullMethod)
 	}
 	return handler(srv, ss)
 }

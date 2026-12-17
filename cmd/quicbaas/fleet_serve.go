@@ -19,7 +19,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -294,17 +293,15 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 		return formatError(hbErr)
 	}
 
-	linkTLS, controlPlane, linkErr := buildNodeLinkServerTLS(cfg)
+	linkTLS, linkErr := buildNodeLinkServerTLS(cfg)
 	if linkErr != nil {
 		return formatError(linkErr)
 	}
 	spawnServer, ssErr := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
-		Runtime:                runtime,
-		BindAddr:               cfg.BindAddr,
-		Logger:                 logger,
-		ServerTLSConfig:        linkTLS,
-		ControlPlaneIdentity:   controlPlane,
-		ControlPlaneIdentities: cfg.ControlPlaneNames,
+		Runtime:         runtime,
+		BindAddr:        cfg.BindAddr,
+		Logger:          logger,
+		ServerTLSConfig: linkTLS,
 	})
 	if ssErr != nil {
 		return formatError(ssErr)
@@ -573,42 +570,24 @@ func buildFleetTLSConfig(cfg *fleet.Config) *tls.Config {
 }
 
 // buildNodeLinkServerTLS returns the TLS the node serves its runtime link
-// with -- its enrollment certificate and key, client certificates verified
-// against the server CA -- and the control plane's identity: the host name of
-// the server the node enrolled with, which the control plane's certificate
-// carries. A file that cannot be read is an error; the link has no plain-text
-// fallback.
-func buildNodeLinkServerTLS(cfg *fleet.Config) (*tls.Config, string, error) {
+// with: its enrollment certificate and key, and client certificates verified
+// against the cluster members' CAs in ServerCAFile. The spawn server accepts
+// only a member's node-link client credential among those certificates. A
+// file that cannot be read is an error; the link has no plain-text fallback.
+func buildNodeLinkServerTLS(cfg *fleet.Config) (*tls.Config, error) {
 	cert, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile)
 	if err != nil {
-		return nil, "", fmt.Errorf("fleet serve: load the node certificate for the node link: %w", err)
+		return nil, fmt.Errorf("fleet serve: load the node certificate for the node link: %w", err)
 	}
 	pemBytes, err := os.ReadFile(cfg.ServerCAFile)
 	if err != nil {
-		return nil, "", fmt.Errorf("fleet serve: read the server CA for the node link: %w", err)
+		return nil, fmt.Errorf("fleet serve: read the server CA for the node link: %w", err)
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(pemBytes) {
-		return nil, "", fmt.Errorf("fleet serve: the server CA file %s holds no certificate", cfg.ServerCAFile)
+		return nil, fmt.Errorf("fleet serve: the server CA file %s holds no certificate", cfg.ServerCAFile)
 	}
-	controlPlane := controlPlaneHost(cfg.ServerAddr)
-	if controlPlane == "" {
-		return nil, "", fmt.Errorf("fleet serve: the server address %q names no host for the node link", cfg.ServerAddr)
-	}
-	return fleet.NodeLinkServerTLSConfig(cert, pool), controlPlane, nil
-}
-
-// controlPlaneHost is the host part of the server address, without scheme,
-// port or path.
-func controlPlaneHost(serverAddr string) string {
-	addr := stripURLScheme(serverAddr)
-	if i := strings.IndexByte(addr, '/'); i >= 0 {
-		addr = addr[:i]
-	}
-	if host, _, err := net.SplitHostPort(addr); err == nil {
-		return strings.Trim(host, "[]")
-	}
-	return strings.Trim(addr, "[]")
+	return fleet.NodeLinkServerTLSConfig(cert, pool), nil
 }
 
 // oauth2TokenAdapter bridges pkg/fleet.TokenSource to

@@ -16,7 +16,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 	"testing"
 	"time"
 
@@ -36,13 +35,15 @@ const (
 type clusterNodeLink struct {
 	addr      string
 	nodeCA    *linkCA
+	accepted  *acceptedCalls
 	memberOne tls.Certificate
 	memberTwo tls.Certificate
-	outsider  tls.Certificate
+	// outsider is a certificate from the second member's CA that carries
+	// that member's name but is not its node-link credential.
+	outsider tls.Certificate
 }
 
-// startClusterNodeLink starts a node that trusts both members' CAs and
-// accepts both members' names.
+// startClusterNodeLink starts a node that trusts both members' CAs.
 func startClusterNodeLink(t *testing.T) *clusterNodeLink {
 	t.Helper()
 	caOne := newLinkCA(t, "member 1 CA")
@@ -61,16 +62,16 @@ func startClusterNodeLink(t *testing.T) *clusterNodeLink {
 		t.Fatalf("runtime: %v", err)
 	}
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:                rt,
-		BindAddr:               "127.0.0.1:0",
-		Logger:                 &testLogger{t: t},
-		ServerTLSConfig:        NodeLinkServerTLSConfig(nodeCert, clientCAs),
-		ControlPlaneIdentity:   memberOneName,
-		ControlPlaneIdentities: []string{memberTwoName},
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          &testLogger{t: t},
+		ServerTLSConfig: NodeLinkServerTLSConfig(nodeCert, clientCAs),
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
 	}
+	accepted := &acceptedCalls{}
+	srv.onCallAccepted = accepted.record
 	srv.SetIdentity(newTestIdentity())
 	if err := srv.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -83,9 +84,10 @@ func startClusterNodeLink(t *testing.T) *clusterNodeLink {
 	return &clusterNodeLink{
 		addr:      srv.Addr(),
 		nodeCA:    caOne,
-		memberOne: caOne.issue(t, memberOneName, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth),
-		memberTwo: caTwo.issue(t, memberTwoName, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth),
-		outsider:  caTwo.issue(t, linkOtherNodeName, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth),
+		accepted:  accepted,
+		memberOne: caOne.controlPlaneCredential(t, memberOneName),
+		memberTwo: caTwo.controlPlaneCredential(t, memberTwoName),
+		outsider:  caTwo.issue(t, memberTwoName, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth),
 	}
 }
 
@@ -98,8 +100,9 @@ func (l *clusterNodeLink) callerTLS(cert tls.Certificate) credentials.TransportC
 	})
 }
 
-// Every member of the cluster dials the same node and is served; a
-// certificate from a member's CA that names no member is refused.
+// Every member of the cluster dials the same node with its own credential
+// and reaches the handler; a certificate from a member's CA that carries the
+// member's name but is not its credential is refused before any handler.
 func TestSpawnServer_EveryClusterMemberIsServed(t *testing.T) {
 	l := startClusterNodeLink(t)
 	link := &nodeLink{addr: l.addr}
@@ -107,47 +110,17 @@ func TestSpawnServer_EveryClusterMemberIsServed(t *testing.T) {
 	two := link.dial(t, l.callerTLS(l.memberTwo))
 	outsider := link.dial(t, l.callerTLS(l.outsider))
 	for _, md := range fleetRuntimeMethods(t) {
-		if err := invokeMethod(one, md); refusedOnLink(err) {
-			t.Errorf("%s: the first member was refused: %v", md.Name(), err)
-		}
-		if err := invokeMethod(two, md); refusedOnLink(err) {
-			t.Errorf("%s: the second member was refused: %v", md.Name(), err)
-		}
+		full := "/" + string(md.Parent().FullName()) + "/" + string(md.Name())
 		if err := invokeMethod(outsider, md); !refusedOnLink(err) {
-			t.Errorf("%s: a certificate naming no member was served (err=%v), want refused", md.Name(), err)
+			t.Errorf("%s: a certificate that is no member's credential got err=%v, want refused", md.Name(), err)
 		}
-	}
-}
-
-// The accepted names may be given only as the list.
-func TestSpawnServer_ControlPlaneIdentitiesAlone(t *testing.T) {
-	rt, err := NewRuntime(RuntimeConfig{
-		Backends:      map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
-		SandboxPolicy: orchestration.SandboxPolicyOptIn,
-		Logger:        &testLogger{t: t},
-	})
-	if err != nil {
-		t.Fatalf("runtime: %v", err)
-	}
-	_, err = NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:                rt,
-		BindAddr:               "127.0.0.1:0",
-		Logger:                 &testLogger{t: t},
-		ServerTLSConfig:        testNodeLinkTLS(t),
-		ControlPlaneIdentities: []string{" ", memberOneName},
-	})
-	if err != nil {
-		t.Fatalf("NewGRPCSpawnServer with only the list: %v", err)
-	}
-	_, err = NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:                rt,
-		BindAddr:               "127.0.0.1:0",
-		Logger:                 &testLogger{t: t},
-		ServerTLSConfig:        testNodeLinkTLS(t),
-		ControlPlaneIdentities: []string{" "},
-	})
-	var tlsErr *SpawnServerTLSRequiredError
-	if !errors.As(err, &tlsErr) {
-		t.Fatalf("NewGRPCSpawnServer with no name: err = %T %v, want *SpawnServerTLSRequiredError", err, err)
+		if got := l.accepted.of(full); got != 0 {
+			t.Errorf("%s: the handler was entered %d times for the outsider", md.Name(), got)
+		}
+		_ = invokeMethod(one, md)
+		_ = invokeMethod(two, md)
+		if got := l.accepted.of(full); got != 2 {
+			t.Errorf("%s: the handler was entered %d times for the two members, want 2", md.Name(), got)
+		}
 	}
 }

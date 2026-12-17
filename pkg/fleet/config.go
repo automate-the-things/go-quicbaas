@@ -149,13 +149,6 @@ type Config struct {
 	// quicbaasd installations).
 	ServerCAFile string `json:"server_ca_file" yaml:"server_ca_file"`
 
-	// ControlPlaneNames are the names the certificates of the other control
-	// plane cluster members carry, when more than one member dials this
-	// node. The node link accepts a caller whose certificate the CAs in
-	// ServerCAFile verify and that names the ServerAddr host or one of
-	// these. ServerCAFile then holds every member's CA. Optional.
-	ControlPlaneNames []string `json:"control_plane_names,omitempty" yaml:"control_plane_names,omitempty"`
-
 	// HeartbeatInterval is how often the daemon heartbeats into the control plane
 	// fleet registry. Zero means 30 seconds.
 	HeartbeatInterval time.Duration `json:"heartbeat_interval,omitempty" yaml:"heartbeat_interval,omitempty"`

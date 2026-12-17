@@ -81,18 +81,6 @@ type GRPCSpawnServerDeps struct {
 	// does not start (SpawnServerTLSRequiredError).
 	ServerTLSConfig *tls.Config
 
-	// ControlPlaneIdentity is the name the control plane's certificate
-	// carries (subject common name, DNS name, IP address or URI). Every call
-	// over TLS is accepted only from a certificate naming it or one of
-	// ControlPlaneIdentities. One name in the two is required with
-	// ServerTLSConfig.
-	ControlPlaneIdentity string
-
-	// ControlPlaneIdentities are the names of the other cluster members that
-	// dial this node, each verified as ControlPlaneIdentity is. Blank
-	// entries are ignored.
-	ControlPlaneIdentities []string
-
 	// InProcessListener, when non-nil, is served instead of BindAddr. It is
 	// an in-process listener nothing outside the process can reach, so the
 	// link over it is plain text: the embedded node's path, and tests'.
@@ -118,10 +106,13 @@ type GRPCSpawnServer struct {
 	logger           interfaces.Logger
 
 	// inProcess is set when the server serves an in-process listener, the
-	// one path without TLS. controlPlaneIdentities are the only identities a
-	// TLS caller is accepted under (checkCaller).
-	inProcess              bool
-	controlPlaneIdentities []string
+	// one path without TLS. A TLS caller is accepted only with the control
+	// plane's node-link credential (checkCaller).
+	inProcess bool
+
+	// onCallAccepted, when set (by tests), is called with the full method
+	// name of every call the link accepted, just before its handler runs.
+	onCallAccepted func(fullMethod string)
 
 	audit AuditSink
 
@@ -171,13 +162,11 @@ func NewGRPCSpawnServer(deps GRPCSpawnServerDeps) (*GRPCSpawnServer, error) {
 		srv.inProcess = true
 		return srv, nil
 	}
-	identities := controlPlaneIdentities(deps.ControlPlaneIdentity, deps.ControlPlaneIdentities)
-	tlsConfig, err := nodeLinkTLS(deps.BindAddr, deps.ServerTLSConfig, identities)
+	tlsConfig, err := nodeLinkTLS(deps.BindAddr, deps.ServerTLSConfig)
 	if err != nil {
 		return nil, err
 	}
 	srv.tlsConfig = tlsConfig
-	srv.controlPlaneIdentities = identities
 	return srv, nil
 }
 

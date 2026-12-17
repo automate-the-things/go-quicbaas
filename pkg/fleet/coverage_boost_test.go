@@ -262,11 +262,10 @@ func TestGRPCSpawnServer_Stop_WhenNotStarted(t *testing.T) {
 	t.Parallel()
 	rt := newTestRuntime(t)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:              rt,
-		BindAddr:             "127.0.0.1:0",
-		Logger:               &testLogger{t: t},
-		ServerTLSConfig:      testNodeLinkTLS(t),
-		ControlPlaneIdentity: linkControlPlaneName,
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          &testLogger{t: t},
+		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)

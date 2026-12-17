@@ -183,10 +183,9 @@ func newTestIdentity() *orchestration.AgentIdentity {
 func TestNewGRPCSpawnServer_RequiresRuntime(t *testing.T) {
 	t.Parallel()
 	_, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		BindAddr:             "127.0.0.1:0",
-		Logger:               &testLogger{t: t},
-		ServerTLSConfig:      testNodeLinkTLS(t),
-		ControlPlaneIdentity: linkControlPlaneName,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          &testLogger{t: t},
+		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if !errors.Is(err, ErrSpawnServerNoRuntime) {
 		t.Fatalf("expected ErrSpawnServerNoRuntime, got %v", err)
@@ -618,11 +617,10 @@ func TestGRPCSpawnServer_AddrBeforeStart(t *testing.T) {
 		t.Fatalf("runtime: %v", err)
 	}
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:              rt,
-		BindAddr:             "127.0.0.1:0",
-		Logger:               &testLogger{t: t},
-		ServerTLSConfig:      testNodeLinkTLS(t),
-		ControlPlaneIdentity: linkControlPlaneName,
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          &testLogger{t: t},
+		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
 		t.Fatalf("spawn server: %v", err)

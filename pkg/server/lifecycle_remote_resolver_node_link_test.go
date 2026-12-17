@@ -16,11 +16,14 @@
 package server
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 )
 
 func TestNodeLinkClientTLS_NotComposedIsNil(t *testing.T) {
@@ -30,14 +33,31 @@ func TestNodeLinkClientTLS_NotComposedIsNil(t *testing.T) {
 	}
 }
 
-func TestNodeLinkClientTLS_PresentsTheServerCertificate(t *testing.T) {
-	cert := tls.Certificate{Certificate: [][]byte{{0x01}}}
-	s := newClientCATestServer(t, true)
-	s.tlsConfig = &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		ClientCAs:    x509.NewCertPool(),
+// serverAuthOnlyListener replaces the server's listener certificate with one
+// that may serve TLS only, as an operator-supplied listener certificate may.
+func serverAuthOnlyListener(t *testing.T, s *Server) *x509.Certificate {
+	t.Helper()
+	cert := newTestCA(t, "operator listener CA").issue(t, "control.quicbaas.test", x509.ExtKeyUsageServerAuth)
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse the listener certificate: %v", err)
 	}
+	cert.Leaf = leaf
+	s.tlsConfig = &tls.Config{
+		MinVersion:     tls.VersionTLS13,
+		Certificates:   []tls.Certificate{cert},
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &cert, nil },
+		ClientCAs:      x509.NewCertPool(),
+	}
+	return cert.Leaf
+}
+
+// With a listener certificate that may serve TLS only, the node link
+// presents the control plane's own client credential: clientAuth, the
+// control-plane marker, issued by the platform CA -- never the listener's.
+func TestNodeLinkClientTLS_PresentsTheControlPlaneCredential(t *testing.T) {
+	s := newClientCATestServer(t, true)
+	listener := serverAuthOnlyListener(t, s)
 	got := s.nodeLinkClientTLS()
 	if got == nil {
 		t.Fatal("nodeLinkClientTLS = nil, want the node link's TLS")
@@ -45,11 +65,31 @@ func TestNodeLinkClientTLS_PresentsTheServerCertificate(t *testing.T) {
 	if got.MinVersion != tls.VersionTLS13 {
 		t.Errorf("MinVersion = %x, want TLS 1.3", got.MinVersion)
 	}
-	if len(got.Certificates) != 1 || &got.Certificates[0].Certificate[0][0] != &cert.Certificate[0][0] {
-		t.Errorf("Certificates = %v, want the server's certificate", got.Certificates)
+	if len(got.Certificates) != 0 {
+		t.Errorf("Certificates = %d, want the credential presented through GetClientCertificate only", len(got.Certificates))
 	}
-	if got.RootCAs == nil {
-		t.Error("RootCAs is nil, want the platform CA")
+	if got.GetClientCertificate == nil {
+		t.Fatal("nodeLinkClientTLS presents no client certificate")
+	}
+	presented, err := got.GetClientCertificate(&tls.CertificateRequestInfo{})
+	if err != nil {
+		t.Fatalf("GetClientCertificate: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(presented.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse the presented certificate: %v", err)
+	}
+	if leaf.Equal(listener) {
+		t.Fatal("the node link presents the listener's certificate")
+	}
+	if !fleet.IsNodeLinkControlPlaneCertificate(leaf) {
+		t.Errorf("the presented certificate (EKU %v) is not the control plane's node-link credential", leaf.ExtKeyUsage)
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots:     got.RootCAs,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err != nil {
+		t.Errorf("the credential does not verify as a client against the platform CA: %v", err)
 	}
 }
 
@@ -62,25 +102,40 @@ func TestNodeLinkClientTLS_NoPlatformCAIsNil(t *testing.T) {
 	if got := s.nodeLinkClientTLS(); got != nil {
 		t.Fatalf("nodeLinkClientTLS without the platform CA = %+v, want nil", got)
 	}
+	if _, err := s.nodeLinkClientCredential(context.Background()); err == nil {
+		t.Fatal("nodeLinkClientCredential without the platform CA returned no error")
+	}
 }
 
-func TestNodeLinkClientTLS_GetCertificateIsPresentedAsTheClientCertificate(t *testing.T) {
-	cert := &tls.Certificate{Certificate: [][]byte{{0x02}}}
+// The credential is issued once and reused until its renewal time, then
+// replaced by a fresh one with a new key.
+func TestNodeLinkClientCredential_CachedThenRenewed(t *testing.T) {
 	s := newClientCATestServer(t, true)
-	s.tlsConfig = &tls.Config{
-		MinVersion:     tls.VersionTLS13,
-		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return cert, nil },
-		ClientCAs:      x509.NewCertPool(),
-	}
-	got := s.nodeLinkClientTLS()
-	if got == nil || got.GetClientCertificate == nil {
-		t.Fatal("nodeLinkClientTLS presents no client certificate for a GetCertificate-backed server")
-	}
-	presented, err := got.GetClientCertificate(&tls.CertificateRequestInfo{})
+	first, err := s.nodeLinkClientCredential(context.Background())
 	if err != nil {
-		t.Fatalf("GetClientCertificate: %v", err)
+		t.Fatalf("nodeLinkClientCredential: %v", err)
 	}
-	if presented != cert {
-		t.Error("the presented client certificate is not the server's certificate")
+	again, err := s.nodeLinkClientCredential(context.Background())
+	if err != nil {
+		t.Fatalf("nodeLinkClientCredential again: %v", err)
+	}
+	if again != first {
+		t.Error("a second call before the renewal time issued a new credential")
+	}
+	if !first.Leaf.NotAfter.After(time.Now().Add(20 * 24 * time.Hour)) {
+		t.Errorf("credential expires at %v, want about %d days", first.Leaf.NotAfter, nodeLinkCredentialValidityDays)
+	}
+	s.nodeLinkCredential.mu.Lock()
+	s.nodeLinkCredential.renewAt = time.Now().Add(-time.Second)
+	s.nodeLinkCredential.mu.Unlock()
+	renewed, err := s.nodeLinkClientCredential(context.Background())
+	if err != nil {
+		t.Fatalf("nodeLinkClientCredential after the renewal time: %v", err)
+	}
+	if renewed == first || renewed.Leaf.Equal(first.Leaf) {
+		t.Fatal("the credential was not renewed after its renewal time")
+	}
+	if !fleet.IsNodeLinkControlPlaneCertificate(renewed.Leaf) {
+		t.Error("the renewed credential is not a node-link credential")
 	}
 }

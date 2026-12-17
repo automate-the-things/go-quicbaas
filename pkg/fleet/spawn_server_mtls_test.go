@@ -25,6 +25,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -87,6 +88,20 @@ func newLinkCA(t *testing.T, name string) *linkCA {
 // issue mints a leaf named cn (also its DNS name) for loopback.
 func (ca *linkCA) issue(t *testing.T, cn string, usages ...x509.ExtKeyUsage) tls.Certificate {
 	t.Helper()
+	return ca.issueWith(t, cn, nil, usages...)
+}
+
+// controlPlaneCredential mints the node-link client credential a cluster
+// member's CA issues itself: clientAuth and the control-plane marker.
+func (ca *linkCA) controlPlaneCredential(t *testing.T, cn string) tls.Certificate {
+	t.Helper()
+	return ca.issueWith(t, cn, []pkix.Extension{NodeLinkControlPlaneExtension()}, x509.ExtKeyUsageClientAuth)
+}
+
+// issueWith mints a leaf named cn (also its DNS name) for loopback, carrying
+// the given extra extensions.
+func (ca *linkCA) issueWith(t *testing.T, cn string, exts []pkix.Extension, usages ...x509.ExtKeyUsage) tls.Certificate {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("leaf key: %v", err)
@@ -96,14 +111,15 @@ func (ca *linkCA) issue(t *testing.T, cn string, usages ...x509.ExtKeyUsage) tls
 		t.Fatalf("serial: %v", err)
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: cn},
-		DNSNames:     []string{cn},
-		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  usages,
+		SerialNumber:    serial,
+		Subject:         pkix.Name{CommonName: cn},
+		DNSNames:        []string{cn},
+		IPAddresses:     []net.IP{net.IPv4(127, 0, 0, 1)},
+		NotBefore:       time.Now().Add(-time.Hour),
+		NotAfter:        time.Now().Add(time.Hour),
+		KeyUsage:        x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:     usages,
+		ExtraExtensions: exts,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
 	if err != nil {
@@ -116,17 +132,45 @@ func (ca *linkCA) issue(t *testing.T, cn string, usages ...x509.ExtKeyUsage) tls
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 }
 
+// acceptedCalls records the full method name of every call the node link
+// accepted and handed to its handler.
+type acceptedCalls struct {
+	mu    sync.Mutex
+	count map[string]int
+}
+
+func (a *acceptedCalls) record(fullMethod string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.count == nil {
+		a.count = map[string]int{}
+	}
+	a.count[fullMethod]++
+}
+
+func (a *acceptedCalls) of(fullMethod string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.count[fullMethod]
+}
+
 // nodeLink is a fleet node serving its runtime link over loopback TCP, and
 // the certificates of the parties that may or may not call it.
 type nodeLink struct {
-	addr         string
-	ca           *linkCA
+	addr     string
+	ca       *linkCA
+	accepted *acceptedCalls
+	// controlPlane is the control plane's node-link client credential.
 	controlPlane tls.Certificate
-	otherNode    tls.Certificate
+	// otherNode is another enrolled node's certificate.
+	otherNode tls.Certificate
+	// namedLikeControlPlane is an agent certificate from the cluster CA that
+	// carries the control plane's name, without the control-plane marker.
+	namedLikeControlPlane tls.Certificate
 }
 
 // startNodeLink starts a node the way the fleet node daemon does: its
-// enrollment certificate, the cluster CA and the control plane's name.
+// enrollment certificate and the cluster CA.
 func startNodeLink(t *testing.T) *nodeLink {
 	t.Helper()
 	ca := newLinkCA(t, "cluster CA")
@@ -141,15 +185,16 @@ func startNodeLink(t *testing.T) *nodeLink {
 		t.Fatalf("runtime: %v", err)
 	}
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:              rt,
-		BindAddr:             "127.0.0.1:0",
-		Logger:               &testLogger{t: t},
-		ServerTLSConfig:      NodeLinkServerTLSConfig(nodeCert, ca.pool),
-		ControlPlaneIdentity: linkControlPlaneName,
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          &testLogger{t: t},
+		ServerTLSConfig: NodeLinkServerTLSConfig(nodeCert, ca.pool),
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
 	}
+	accepted := &acceptedCalls{}
+	srv.onCallAccepted = accepted.record
 	srv.SetIdentity(newTestIdentity())
 	if err := srv.Start(context.Background()); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -160,10 +205,12 @@ func startNodeLink(t *testing.T) *nodeLink {
 		_ = srv.Stop(ctx)
 	})
 	return &nodeLink{
-		addr:         srv.Addr(),
-		ca:           ca,
-		controlPlane: ca.issue(t, linkControlPlaneName, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth),
-		otherNode:    ca.issue(t, linkOtherNodeName, x509.ExtKeyUsageClientAuth),
+		addr:                  srv.Addr(),
+		ca:                    ca,
+		accepted:              accepted,
+		controlPlane:          ca.controlPlaneCredential(t, linkControlPlaneName),
+		otherNode:             ca.issue(t, linkOtherNodeName, x509.ExtKeyUsageClientAuth),
+		namedLikeControlPlane: ca.issue(t, linkControlPlaneName, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth),
 	}
 }
 
@@ -263,18 +310,24 @@ func refusedOnLink(err error) bool {
 	}
 }
 
-// assertEveryMethodRefused calls every method as the control plane (served)
-// and then as the given caller (refused on the link).
+// assertEveryMethodRefused calls every method of the service's descriptor
+// as the given caller, which must be refused on the link with no handler
+// entered, and then as the control plane, whose call must reach the handler.
 func assertEveryMethodRefused(t *testing.T, l *nodeLink, caller credentials.TransportCredentials) {
 	t.Helper()
-	served := l.dial(t, l.callerTLS(l.controlPlane))
 	refused := l.dial(t, caller)
+	served := l.dial(t, l.callerTLS(l.controlPlane))
 	for _, md := range fleetRuntimeMethods(t) {
-		if err := invokeMethod(served, md); refusedOnLink(err) {
-			t.Errorf("%s: the control plane was refused: %v", md.Name(), err)
-		}
+		full := "/" + string(md.Parent().FullName()) + "/" + string(md.Name())
 		if err := invokeMethod(refused, md); !refusedOnLink(err) {
-			t.Errorf("%s: caller was served (err=%v), want refused on the link", md.Name(), err)
+			t.Errorf("%s: caller got err=%v, want refused on the link", md.Name(), err)
+		}
+		if got := l.accepted.of(full); got != 0 {
+			t.Errorf("%s: the handler was entered %d times for a refused caller", md.Name(), got)
+		}
+		_ = invokeMethod(served, md)
+		if got := l.accepted.of(full); got != 1 {
+			t.Errorf("%s: the handler was entered %d times for the control plane, want 1", md.Name(), got)
 		}
 	}
 }
@@ -328,8 +381,108 @@ func TestSpawnServer_AnotherNodesCertificateRefused(t *testing.T) {
 func TestSpawnServer_ForeignCARefused(t *testing.T) {
 	l := startNodeLink(t)
 	foreign := newLinkCA(t, "foreign CA")
-	impostor := foreign.issue(t, linkControlPlaneName, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+	impostor := foreign.controlPlaneCredential(t, linkControlPlaneName)
 	assertEveryMethodRefused(t, l, l.callerTLS(impostor))
+}
+
+// An agent or session certificate the cluster CA issued that carries the
+// control plane's name is not the control plane's credential.
+func TestSpawnServer_CertificateNamedLikeTheControlPlaneRefused(t *testing.T) {
+	l := startNodeLink(t)
+	assertEveryMethodRefused(t, l, l.callerTLS(l.namedLikeControlPlane))
+}
+
+// A second cluster member's credential, from that member's own CA, is
+// accepted once the node trusts that CA, whatever name it carries.
+func TestSpawnServer_SecondMemberCredentialServed(t *testing.T) {
+	second := newLinkCA(t, "second member CA")
+	nodeCA := newLinkCA(t, "cluster CA")
+	pool := x509.NewCertPool()
+	pool.AddCert(nodeCA.cert)
+	pool.AddCert(second.cert)
+	nodeCert := nodeCA.issue(t, linkNodeName, x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+	rt, err := NewRuntime(RuntimeConfig{
+		Backends:      map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
+		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		Logger:        &testLogger{t: t},
+	})
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          &testLogger{t: t},
+		ServerTLSConfig: NodeLinkServerTLSConfig(nodeCert, pool),
+	})
+	if err != nil {
+		t.Fatalf("NewGRPCSpawnServer: %v", err)
+	}
+	accepted := &acceptedCalls{}
+	srv.onCallAccepted = accepted.record
+	srv.SetIdentity(newTestIdentity())
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Stop(ctx)
+	})
+	l := &nodeLink{
+		addr:         srv.Addr(),
+		ca:           nodeCA,
+		accepted:     accepted,
+		controlPlane: second.controlPlaneCredential(t, "member-2"),
+	}
+	assertEveryMethodRefused(t, l, l.callerTLS(second.issue(t, linkControlPlaneName, x509.ExtKeyUsageClientAuth)))
+}
+
+// A server TLS configuration that chooses its own per-connection settings
+// could drop client verification, so the server refuses it.
+func TestSpawnServer_GetConfigForClientRefused(t *testing.T) {
+	rt, err := NewRuntime(RuntimeConfig{
+		Backends:      map[string]orchestration.AgentBackend{"acp": &spawnBackend{}},
+		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		Logger:        &testLogger{t: t},
+	})
+	if err != nil {
+		t.Fatalf("runtime: %v", err)
+	}
+	base := testNodeLinkTLS(t)
+	base.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		return &tls.Config{Certificates: base.Certificates, ClientAuth: tls.NoClientCert}, nil
+	}
+	_, err = NewGRPCSpawnServer(GRPCSpawnServerDeps{
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          &testLogger{t: t},
+		ServerTLSConfig: base,
+	})
+	var tlsErr *SpawnServerTLSRequiredError
+	if !errors.As(err, &tlsErr) {
+		t.Fatalf("err = %T %v, want *SpawnServerTLSRequiredError", err, err)
+	}
+}
+
+func TestIsNodeLinkControlPlaneCertificate(t *testing.T) {
+	ca := newLinkCA(t, "cluster CA")
+	marker := []pkix.Extension{NodeLinkControlPlaneExtension()}
+	cases := []struct {
+		name string
+		leaf *x509.Certificate
+		want bool
+	}{
+		{"nil", nil, false},
+		{"credential", ca.controlPlaneCredential(t, "cp").Leaf, true},
+		{"no marker", ca.issue(t, "cp", x509.ExtKeyUsageClientAuth).Leaf, false},
+		{"marker without clientAuth", ca.issueWith(t, "cp", marker, x509.ExtKeyUsageServerAuth).Leaf, false},
+	}
+	for _, tc := range cases {
+		if got := IsNodeLinkControlPlaneCertificate(tc.leaf); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }
 
 func TestSpawnServer_EmptyTenantRefused(t *testing.T) {
