@@ -67,18 +67,30 @@ func TestCatalogBatchTransactor_FailureIsNotSuccess(t *testing.T) {
 	}
 }
 
+// TestCatalogBatchTransactor_RefusesConditionalRequests gives the fallback a
+// working key reader, as production does, holding every compared key, so a
+// refusal can only come from the request check: an unsupported compare is
+// refused before any key is read or any batch written.
 func TestCatalogBatchTransactor_RefusesConditionalRequests(t *testing.T) {
 	for name, req := range map[string]*transport.TransactionRequest{
-		"mod revision compare": {Compares: []transport.Compare{{Key: []byte("a"), Target: transport.CompareModRevision}}, SuccessOps: putOps()},
-		"greater compare":      {Compares: []transport.Compare{{Key: []byte("a"), Target: transport.CompareValue, Result: transport.CompareGreater}}, SuccessOps: putOps()},
-		"failure ops":          {SuccessOps: putOps(), FailureOps: putOps()},
-		"nil request":          nil,
+		"mod revision compare":       {Compares: []transport.Compare{{Key: []byte("a"), Target: transport.CompareModRevision}}, SuccessOps: putOps()},
+		"greater value compare":      {Compares: []transport.Compare{{Key: []byte("a"), Target: transport.CompareValue, Result: transport.CompareGreater}}, SuccessOps: putOps()},
+		"version equal non-zero":     {Compares: []transport.Compare{{Key: []byte("a"), Target: transport.CompareVersion, Result: transport.CompareEqual, Version: 3}}, SuccessOps: putOps()},
+		"version greater than 1":     {Compares: []transport.Compare{{Key: []byte("a"), Target: transport.CompareVersion, Result: transport.CompareGreater, Version: 1}}, SuccessOps: putOps()},
+		"version less compare":       {Compares: []transport.Compare{{Key: []byte("a"), Target: transport.CompareVersion, Result: transport.CompareLess, Version: 0}}, SuccessOps: putOps()},
+		"supported then unsupported": {Compares: []transport.Compare{valueCompare("a", "1"), {Key: []byte("a"), Target: transport.CompareModRevision}}, SuccessOps: putOps()},
+		"failure ops":                {SuccessOps: putOps(), FailureOps: putOps()},
+		"nil request":                nil,
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := &recordingBatch{}
-			txn := &catalogBatchTransactor{batch: fake}
+			reader := &mapReader{values: map[string][]byte{"a": []byte("1")}}
+			txn := &catalogBatchTransactor{batch: fake, kv: reader}
 			if _, err := txn.ExecuteTransaction(context.Background(), req); err == nil {
 				t.Fatal("ExecuteTransaction() error = nil, want a refusal")
+			}
+			if len(reader.reads) != 0 {
+				t.Fatalf("keys read %v, want none before the refusal", reader.reads)
 			}
 			if len(fake.calls) != 0 {
 				t.Fatalf("ExecuteBatch called %d times, want 0", len(fake.calls))
@@ -100,12 +112,15 @@ func TestCatalogBatchTransactor_EmptyRequestDoesNotWrite(t *testing.T) {
 }
 
 // mapReader is a catalogKeyReader over a map that fails with err when set.
+// It records every key read.
 type mapReader struct {
 	values map[string][]byte
 	err    error
+	reads  []string
 }
 
 func (m *mapReader) Get(_ context.Context, key string, _ ...transport.ReadOption) ([]byte, error) {
+	m.reads = append(m.reads, key)
 	if m.err != nil {
 		return nil, m.err
 	}
