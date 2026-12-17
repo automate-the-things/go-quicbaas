@@ -19,7 +19,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -84,9 +83,15 @@ type GRPCSpawnServerDeps struct {
 
 	// ControlPlaneIdentity is the name the control plane's certificate
 	// carries (subject common name, DNS name, IP address or URI). Every call
-	// over TLS is accepted only from a certificate naming it. Required with
+	// over TLS is accepted only from a certificate naming it or one of
+	// ControlPlaneIdentities. One name in the two is required with
 	// ServerTLSConfig.
 	ControlPlaneIdentity string
+
+	// ControlPlaneIdentities are the names of the other cluster members that
+	// dial this node, each verified as ControlPlaneIdentity is. Blank
+	// entries are ignored.
+	ControlPlaneIdentities []string
 
 	// InProcessListener, when non-nil, is served instead of BindAddr. It is
 	// an in-process listener nothing outside the process can reach, so the
@@ -113,10 +118,10 @@ type GRPCSpawnServer struct {
 	logger           interfaces.Logger
 
 	// inProcess is set when the server serves an in-process listener, the
-	// one path without TLS. controlPlaneIdentity is the only identity a TLS
-	// caller is accepted under (checkCaller).
-	inProcess            bool
-	controlPlaneIdentity string
+	// one path without TLS. controlPlaneIdentities are the only identities a
+	// TLS caller is accepted under (checkCaller).
+	inProcess              bool
+	controlPlaneIdentities []string
 
 	audit AuditSink
 
@@ -166,12 +171,13 @@ func NewGRPCSpawnServer(deps GRPCSpawnServerDeps) (*GRPCSpawnServer, error) {
 		srv.inProcess = true
 		return srv, nil
 	}
-	tlsConfig, err := nodeLinkTLS(deps.BindAddr, deps.ServerTLSConfig, deps.ControlPlaneIdentity)
+	identities := controlPlaneIdentities(deps.ControlPlaneIdentity, deps.ControlPlaneIdentities)
+	tlsConfig, err := nodeLinkTLS(deps.BindAddr, deps.ServerTLSConfig, identities)
 	if err != nil {
 		return nil, err
 	}
 	srv.tlsConfig = tlsConfig
-	srv.controlPlaneIdentity = strings.TrimSpace(deps.ControlPlaneIdentity)
+	srv.controlPlaneIdentities = identities
 	return srv, nil
 }
 

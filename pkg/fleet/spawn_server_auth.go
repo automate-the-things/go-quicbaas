@@ -18,6 +18,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"net"
+	"slices"
 	"strings"
 
 	"google.golang.org/grpc"
@@ -62,7 +63,7 @@ func NodeLinkServerTLSConfig(cert tls.Certificate, clusterCAs *x509.CertPool) *t
 // nodeLinkTLS validates a caller's server TLS configuration and returns a
 // copy that requires and verifies a client certificate over TLS 1.3, whatever
 // the caller set.
-func nodeLinkTLS(addr string, base *tls.Config, controlPlane string) (*tls.Config, error) {
+func nodeLinkTLS(addr string, base *tls.Config, controlPlane []string) (*tls.Config, error) {
 	if base == nil {
 		return nil, &SpawnServerTLSRequiredError{Addr: addr, Missing: "a server TLS configuration"}
 	}
@@ -72,7 +73,7 @@ func nodeLinkTLS(addr string, base *tls.Config, controlPlane string) (*tls.Confi
 	if base.ClientCAs == nil {
 		return nil, &SpawnServerTLSRequiredError{Addr: addr, Missing: "the cluster CA (client CAs)"}
 	}
-	if strings.TrimSpace(controlPlane) == "" {
+	if len(controlPlane) == 0 {
 		return nil, &SpawnServerTLSRequiredError{Addr: addr, Missing: "the control plane's identity"}
 	}
 	cfg := base.Clone()
@@ -81,6 +82,20 @@ func nodeLinkTLS(addr string, base *tls.Config, controlPlane string) (*tls.Confi
 		cfg.MinVersion = tls.VersionTLS13
 	}
 	return cfg, nil
+}
+
+// controlPlaneIdentities is the set of names a caller is accepted under: one
+// and more, trimmed, without blanks or case-insensitive repeats.
+func controlPlaneIdentities(one string, more []string) []string {
+	var out []string
+	for _, name := range append([]string{one}, more...) {
+		name = strings.TrimSpace(name)
+		if name == "" || slices.ContainsFunc(out, func(have string) bool { return strings.EqualFold(have, name) }) {
+			continue
+		}
+		out = append(out, name)
+	}
+	return out
 }
 
 // certificateNames reports whether a verified certificate names identity:
@@ -115,7 +130,7 @@ func certificateNames(leaf *x509.Certificate, identity string) bool {
 
 // checkCaller accepts a call only from the control plane: a TLS peer whose
 // certificate chain the handshake verified against the cluster CA and whose
-// leaf names the control plane. The in-process listener has no peer
+// leaf names a cluster member (controlPlaneIdentities). The in-process listener has no peer
 // certificate and needs none.
 func (s *GRPCSpawnServer) checkCaller(ctx context.Context) error {
 	if s.inProcess {
@@ -133,7 +148,8 @@ func (s *GRPCSpawnServer) checkCaller(ctx context.Context) error {
 	if len(chains) == 0 || len(chains[0]) == 0 {
 		return status.Error(codes.Unauthenticated, "node link: the caller presented no verified certificate")
 	}
-	if !certificateNames(chains[0][0], s.controlPlaneIdentity) {
+	leaf := chains[0][0]
+	if !slices.ContainsFunc(s.controlPlaneIdentities, func(name string) bool { return certificateNames(leaf, name) }) {
 		return status.Error(codes.Unauthenticated, "node link: the caller is not the control plane")
 	}
 	return nil

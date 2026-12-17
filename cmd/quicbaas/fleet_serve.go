@@ -299,11 +299,12 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 		return formatError(linkErr)
 	}
 	spawnServer, ssErr := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
-		Runtime:              runtime,
-		BindAddr:             cfg.BindAddr,
-		Logger:               logger,
-		ServerTLSConfig:      linkTLS,
-		ControlPlaneIdentity: controlPlane,
+		Runtime:                runtime,
+		BindAddr:               cfg.BindAddr,
+		Logger:                 logger,
+		ServerTLSConfig:        linkTLS,
+		ControlPlaneIdentity:   controlPlane,
+		ControlPlaneIdentities: cfg.ControlPlaneNames,
 	})
 	if ssErr != nil {
 		return formatError(ssErr)
