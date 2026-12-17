@@ -86,21 +86,35 @@ func TestCheck_OneManager(t *testing.T) {
 		}
 	})
 
-	t.Run("another class is refused", func(t *testing.T) {
-		pairs := [][2]Record{
-			{api, desc}, {desc, api}, {api, seed}, {seed, api},
-			{ctlWeb, api}, {api, ctlWeb}, {desc, ctlWeb}, {ctlWeb, desc},
+	t.Run("every ordered pair of classes", func(t *testing.T) {
+		managers := []Record{seed, api, desc, ctlWeb}
+		for _, held := range managers {
+			for _, writer := range managers {
+				for _, op := range append([]Op{OpCreate}, writes...) {
+					err := Check(held, writer, op)
+					if held.Class == writer.Class {
+						if err != nil {
+							t.Fatalf("Check(%s held by %s, writer %s) = %v, want nil", op, held, writer, err)
+						}
+						continue
+					}
+					var re *RefusedError
+					if !errors.As(err, &re) || !errors.Is(err, ErrRefused) {
+						t.Fatalf("Check(%s held by %s, writer %s) = %v, want *RefusedError", op, held, writer, err)
+					}
+					if re.Op != op || re.Held != held || re.Writer != writer {
+						t.Fatalf("RefusedError = %+v, want op %s held %s writer %s", re, op, held, writer)
+					}
+				}
+			}
 		}
-		for _, p := range pairs {
-			for _, op := range append([]Op{OpCreate}, writes...) {
-				err := Check(p[0], p[1], op)
-				var re *RefusedError
-				if !errors.As(err, &re) {
-					t.Fatalf("Check(%s held by %s, writer %s) = %v, want *RefusedError", op, p[0], p[1], err)
-				}
-				if re.Op != op || !re.Held.Same(p[0]) || !re.Writer.Same(p[1]) {
-					t.Fatalf("RefusedError = %+v, want op %s held %s writer %s", re, op, p[0], p[1])
-				}
+	})
+
+	t.Run("a controller of the same owner name but another kind is refused", func(t *testing.T) {
+		ctlTenantWeb := Record{Class: ClassController, Owner: owner("tenant", "web")}
+		for _, op := range append([]Op{OpCreate}, writes...) {
+			if err := Check(ctlWeb, ctlTenantWeb, op); !errors.Is(err, ErrRefused) {
+				t.Fatalf("Check(%s held by %s, writer %s) = %v, want ErrRefused", op, ctlWeb, ctlTenantWeb, err)
 			}
 		}
 	})
