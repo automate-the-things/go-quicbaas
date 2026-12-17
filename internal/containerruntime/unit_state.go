@@ -119,7 +119,7 @@ func procStartTime(pid int) (uint64, error) {
 
 // writeUnitState writes state into bundleDir atomically: a reader finds the
 // previous file or the whole new one, never a part.
-func writeUnitState(bundleDir string, state *unitState) (err error) {
+func writeUnitState(bundleDir string, state *unitState) error {
 	data, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -128,24 +128,20 @@ func writeUnitState(bundleDir string, state *unitState) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if _, err = tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
+	discard := func(cause error) error {
+		return errors.Join(cause, tmp.Close(), os.Remove(tmp.Name()))
 	}
-	if err = tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
+	if _, err := tmp.Write(data); err != nil {
+		return discard(err)
 	}
-	if err = tmp.Close(); err != nil {
-		return err
+	if err := tmp.Sync(); err != nil {
+		return discard(err)
 	}
-	if err = os.Rename(tmp.Name(), filepath.Join(bundleDir, unitStateFile)); err != nil {
-		return err
+	if err := tmp.Close(); err != nil {
+		return errors.Join(err, os.Remove(tmp.Name()))
+	}
+	if err := os.Rename(tmp.Name(), filepath.Join(bundleDir, unitStateFile)); err != nil {
+		return errors.Join(err, os.Remove(tmp.Name()))
 	}
 	dir, err := os.Open(bundleDir) // #nosec G304 -- the runtime's own bundle directory.
 	if err != nil {
