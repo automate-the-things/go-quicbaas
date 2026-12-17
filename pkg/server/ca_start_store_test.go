@@ -467,7 +467,8 @@ func TestInitializeCA_ClusterStoresFromRunningNode(t *testing.T) {
 	var startErr error
 	require.NotPanics(t, func() { startErr = srv.initializeCA() })
 	require.Error(t, startErr, "an unstaged cluster CA is refused")
-	assert.ErrorIs(t, startErr, ErrCAHierarchyNotStaged)
+	assert.ErrorIs(t, startErr, ErrCAStoreUnloadable, "the documented refusal")
+	assert.ErrorIs(t, startErr, errCAHierarchyNotStaged)
 	assert.NotErrorIs(t, startErr, errClusterCANoQRDBNode)
 	assert.Nil(t, srv.xkmsCA, "no CA is adopted")
 }
@@ -487,7 +488,7 @@ func TestClusterCAShardStorage_NoNodeRefused(t *testing.T) {
 
 // TestInitializeCA_ClusterEmptyStoreNotInitialized: the cluster CA built by
 // the production constructor over empty stores is refused with
-// ErrCAHierarchyNotStaged. Its Init would write the root alone, a CA the next
+// ErrCAStoreUnloadable, for the hierarchy not staged. Its Init would write the root alone, a CA the next
 // boot refuses for the missing intermediate, so it never runs.
 func TestInitializeCA_ClusterEmptyStoreNotInitialized(t *testing.T) {
 	h := newCAStartHierarchy(t)
@@ -495,7 +496,8 @@ func TestInitializeCA_ClusterEmptyStoreNotInitialized(t *testing.T) {
 	created, err := loadOrCreateCA(context.Background(), ca, h.store)
 	require.Error(t, err)
 	assert.False(t, created)
-	assert.ErrorIs(t, err, ErrCAHierarchyNotStaged)
+	assert.ErrorIs(t, err, ErrCAStoreUnloadable, "the documented refusal")
+	assert.ErrorIs(t, err, errCAHierarchyNotStaged)
 	assert.Equal(t, int32(0), ca.initCalls.Load(), "no root-only CA may be created")
 	_, certErr := h.stores.certs.GetCertificate(h.rootCN)
 	assert.True(t, isCertNotFound(certErr), "no root certificate is written: %v", certErr)
