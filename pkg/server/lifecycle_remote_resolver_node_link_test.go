@@ -28,14 +28,14 @@ func TestNodeLinkClientTLS_NotComposedIsNil(t *testing.T) {
 	}
 }
 
-func TestNodeLinkClientTLS_PresentsTheServerCertificateAndTrustsItsClientCAs(t *testing.T) {
+func TestNodeLinkClientTLS_PresentsTheServerCertificate(t *testing.T) {
 	cert := tls.Certificate{Certificate: [][]byte{{0x01}}}
-	pool := x509.NewCertPool()
-	s := &Server{config: &config.Config{}, tlsConfig: &tls.Config{
+	s := newClientCATestServer(t, true)
+	s.tlsConfig = &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{cert},
-		ClientCAs:    pool,
-	}}
+		ClientCAs:    x509.NewCertPool(),
+	}
 	got := s.nodeLinkClientTLS()
 	if got == nil {
 		t.Fatal("nodeLinkClientTLS = nil, want the node link's TLS")
@@ -46,18 +46,30 @@ func TestNodeLinkClientTLS_PresentsTheServerCertificateAndTrustsItsClientCAs(t *
 	if len(got.Certificates) != 1 || &got.Certificates[0].Certificate[0][0] != &cert.Certificate[0][0] {
 		t.Errorf("Certificates = %v, want the server's certificate", got.Certificates)
 	}
-	if got.RootCAs != pool {
-		t.Error("RootCAs is not the server's client CA pool")
+	if got.RootCAs == nil {
+		t.Error("RootCAs is nil, want the platform CA")
+	}
+}
+
+func TestNodeLinkClientTLS_NoPlatformCAIsNil(t *testing.T) {
+	s := &Server{config: &config.Config{}, tlsConfig: &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{{Certificate: [][]byte{{0x01}}}},
+		ClientCAs:    x509.NewCertPool(),
+	}}
+	if got := s.nodeLinkClientTLS(); got != nil {
+		t.Fatalf("nodeLinkClientTLS without the platform CA = %+v, want nil", got)
 	}
 }
 
 func TestNodeLinkClientTLS_GetCertificateIsPresentedAsTheClientCertificate(t *testing.T) {
 	cert := &tls.Certificate{Certificate: [][]byte{{0x02}}}
-	s := &Server{config: &config.Config{}, tlsConfig: &tls.Config{
+	s := newClientCATestServer(t, true)
+	s.tlsConfig = &tls.Config{
 		MinVersion:     tls.VersionTLS13,
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return cert, nil },
 		ClientCAs:      x509.NewCertPool(),
-	}}
+	}
 	got := s.nodeLinkClientTLS()
 	if got == nil || got.GetClientCertificate == nil {
 		t.Fatal("nodeLinkClientTLS presents no client certificate for a GetCertificate-backed server")

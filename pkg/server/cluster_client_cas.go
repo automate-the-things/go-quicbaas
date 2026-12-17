@@ -219,6 +219,39 @@ func (s *Server) writeClusterClientCA(ctx context.Context, key string) error {
 	return kv.Put(ctx, key, bundle)
 }
 
+// nodeLinkRootCAs returns the CAs a fleet node's certificate is verified
+// against when this server dials the node link: the platform CA bundle, which
+// signs fleet node certificates, and in cluster mode every member's published
+// bundle, so a node another member enrolled verifies too. It never holds the
+// other CAs the listener accepts client certificates from (the PIV login CA,
+// the operator tls_client_auth CA): those sign people and operator clients,
+// not fleet nodes. Nil when the platform bundle cannot be read.
+func (s *Server) nodeLinkRootCAs() *x509.CertPool {
+	if s.xkmsCA == nil {
+		return nil
+	}
+	bundle, err := s.xkmsCA.CABundle()
+	if err != nil || len(bundle) == 0 {
+		return nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(bundle) {
+		return nil
+	}
+	if !s.isClusterMode() {
+		return pool
+	}
+	s.startClusterClientCARefresh()
+	c := &s.clusterClientCAs
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, b := range c.bundles {
+		// Every cached bundle parsed when the refresh admitted it.
+		pool.AppendCertsFromPEM(b)
+	}
+	return pool
+}
+
 // clusterClientCACache holds the member bundles the last good refresh
 // trusted and the listener config built from them. It is a field of Server;
 // its zero value is ready to use.

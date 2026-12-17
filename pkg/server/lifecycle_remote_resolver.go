@@ -181,25 +181,29 @@ func ownListenHost(cfg *config.ServerConfig) (host string, wildcard bool) {
 
 // nodeLinkClientTLS returns the mutual TLS this server dials a fleet node's
 // runtime link with: its own certificate, which the node accepts as the
-// control plane's identity, and the CAs it verifies client certificates
-// against (the cluster CA, with every member's in cluster mode), which signed
-// the node's certificate. Nil while the CA-backed configuration is not yet
-// composed; orchestration.NewRemoteACPBackend then refuses the dial.
+// control plane's identity, and only the CAs that sign fleet node
+// certificates (nodeLinkRootCAs): the platform CA, with every member's in
+// cluster mode. Nil while the CA-backed configuration is not yet composed or
+// the platform CA bundle cannot be read; orchestration.NewRemoteACPBackend
+// then refuses the dial.
 func (s *Server) nodeLinkClientTLS() *tls.Config {
 	base := s.serverTLSConfigRef()
 	if base == nil {
 		return nil
 	}
-	composed := s.clusterClientCAConfig(base)
+	roots := s.nodeLinkRootCAs()
+	if roots == nil {
+		return nil
+	}
 	cfg := &tls.Config{
 		MinVersion: tls.VersionTLS13,
-		RootCAs:    composed.ClientCAs,
+		RootCAs:    roots,
 	}
 	switch {
-	case len(composed.Certificates) > 0:
-		cfg.Certificates = composed.Certificates
-	case composed.GetCertificate != nil:
-		getCertificate := composed.GetCertificate
+	case len(base.Certificates) > 0:
+		cfg.Certificates = base.Certificates
+	case base.GetCertificate != nil:
+		getCertificate := base.GetCertificate
 		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			return getCertificate(&tls.ClientHelloInfo{})
 		}

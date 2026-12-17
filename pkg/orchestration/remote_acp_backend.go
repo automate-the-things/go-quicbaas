@@ -1198,10 +1198,12 @@ func (e *RemoteBackendNodeIdentityError) Error() string {
 
 // nodeLinkClientTLS returns the TLS configuration the control plane dials
 // reg's fleet node with: a copy of base over TLS 1.3 that presents base's
-// certificate, verifies the node's chain against base's root CAs and its
-// address as usual, and then requires the verified certificate to name the
-// identity reg records (FleetNodePrincipal). A registration that records no
-// identity (one an operator created) is checked by the address it records.
+// certificate and verifies the node's chain against base's root CAs under the
+// identity reg records (FleetNodePrincipal) as the server name, so the address
+// is only where the dial goes and a node registered by its IP address verifies
+// by its identity. The verified certificate must then name that identity. A
+// registration that records no identity (one an operator created) is checked
+// by the address it records.
 func nodeLinkClientTLS(reg *FleetNode, base *tls.Config) (*tls.Config, error) {
 	host := reg.Host
 	if base == nil {
@@ -1218,6 +1220,9 @@ func nodeLinkClientTLS(reg *FleetNode, base *tls.Config) (*tls.Config, error) {
 		cfg.MinVersion = tls.VersionTLS13
 	}
 	want := strings.TrimSpace(FleetNodePrincipal(reg))
+	if want != "" {
+		cfg.ServerName = want
+	}
 	prior := base.VerifyConnection
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
 		if prior != nil {
