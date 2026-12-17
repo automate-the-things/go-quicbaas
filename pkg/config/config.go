@@ -5,9 +5,7 @@ package config
 
 import (
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,6 +16,7 @@ import (
 
 	"github.com/spf13/viper"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	xkmsresolver "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/resolver"
 )
 
@@ -2528,32 +2527,14 @@ type RaftBootstrapConfig struct {
 	DirectURL string `mapstructure:"direct_url"`
 }
 
-// Typed errors returned by BootstrapConfig.validate.
+// Typed errors of the bootstrap block. They are seedguard's, so a caller
+// matches them with errors.Is whichever path refused the block.
 var (
-	// errSeedWithoutTrust is returned when bootstrap.seed names a seed and
-	// bootstrap.seed_trust pins no public key to check its signature against.
-	errSeedWithoutTrust = errors.New("config: bootstrap.seed is set without bootstrap.seed_trust")
-
-	// errSeedTrustNotPublicKey is returned when bootstrap.seed_trust is not a
-	// single PEM "PUBLIC KEY" block. A private key there is refused.
-	errSeedTrustNotPublicKey = errors.New("config: bootstrap.seed_trust is not a PEM public key")
-
-	// errSeedBlank is returned when bootstrap.seed is present but empty or
-	// only whitespace: it names no seed, so it is refused rather than read as
-	// "no seed".
-	errSeedBlank = errors.New("config: bootstrap.seed is blank")
-
-	// errSeedNotApplied is returned by start-up validation for any
-	// configured bootstrap.seed: this build checks the seed's pinned key but
-	// does not apply a seed at first boot yet, so it refuses to start rather
-	// than initialise a cluster without the seed.
-	errSeedNotApplied = errors.New("config: bootstrap.seed is set, but this build does not apply a seed at first boot yet")
+	errSeedWithoutTrust      = seedguard.ErrSeedWithoutTrust
+	errSeedTrustNotPublicKey = seedguard.ErrSeedTrustNotPublicKey
+	errSeedBlank             = seedguard.ErrSeedBlank
+	errSeedNotApplied        = seedguard.ErrSeedNotApplied
 )
-
-// seedTrustPEMType is the PEM block type of a PKIX SubjectPublicKeyInfo.
-// The key's algorithm is not checked here: the seed's signature scheme is
-// identified inside its signed envelope, and verification resolves it.
-const seedTrustPEMType = "PUBLIC KEY"
 
 // BootstrapConfig is the top-level `bootstrap` block of a node's
 // configuration: the signed seed a new cluster starts from and the public
@@ -2571,72 +2552,31 @@ type BootstrapConfig struct {
 	SeedTrust string `mapstructure:"seed_trust" json:"seed_trust,omitempty" yaml:"seed_trust,omitempty"`
 }
 
-// validate checks the bootstrap block. A seed without a pinned public key
-// returns errSeedWithoutTrust; a seed_trust that is not exactly one PEM
-// "PUBLIC KEY" block returns errSeedTrustNotPublicKey; a seed that is set
-// but empty or blank returns errSeedBlank. A block without a seed key is
-// valid: the node starts without a seed.
-func (b BootstrapConfig) validate() error {
-	seed := ""
-	if b.Seed != nil {
-		seed = strings.TrimSpace(*b.Seed)
-		if seed == "" {
-			return errSeedBlank
-		}
-	}
-	trust := strings.TrimSpace(b.SeedTrust)
-	if trust == "" {
-		if seed != "" {
-			return errSeedWithoutTrust
-		}
+// trust returns SeedTrust as seedguard reads it: nil when no key is pinned.
+func (b BootstrapConfig) trust() *string {
+	if strings.TrimSpace(b.SeedTrust) == "" {
 		return nil
 	}
-	if _, err := b.seedTrustKey(); err != nil {
-		return err
-	}
-	return nil
+	return &b.SeedTrust
 }
 
-// CheckStartup is the bootstrap guard every path that can initialise a node
-// runs before it writes state: the daemon's start-up validation, `quicbaasd
-// init` and server construction. It returns validate's typed errors, and
-// errSeedNotApplied for any configured seed: this build checks the seed's
-// pinned key but does not apply a seed at first boot yet, so it refuses
-// rather than initialise a cluster that silently ignores the seed. The
-// typed errors stay reachable through errors.Is.
-func (b BootstrapConfig) CheckStartup() error {
-	if err := b.validate(); err != nil {
-		return err
-	}
-	if b.Seed != nil {
-		return errSeedNotApplied
-	}
-	return nil
+// validate checks the bootstrap block (seedguard.Validate). A block without
+// a seed key is valid: the node starts without a seed.
+func (b BootstrapConfig) validate() error {
+	return seedguard.Validate(b.Seed, b.trust())
+}
+
+// checkStartup is the start-up guard on the block (seedguard.CheckStartup):
+// validate's errors, and errSeedNotApplied for any configured seed.
+func (b BootstrapConfig) checkStartup() error {
+	return seedguard.CheckStartup(b.Seed, b.trust())
 }
 
 // seedTrustKey returns the DER bytes of the pinned public key, or
 // errSeedTrustNotPublicKey when seed_trust is not exactly one PEM
-// "PUBLIC KEY" block whose bytes parse as one PKIX public key. Nothing but
-// whitespace may precede the block's BEGIN line: pem.Decode skips any text
-// before it, so that is checked here.
+// "PUBLIC KEY" block (seedguard.TrustKey).
 func (b BootstrapConfig) seedTrustKey() ([]byte, error) {
-	trust := strings.TrimSpace(b.SeedTrust)
-	// pem.Decode passes over a BEGIN/END pair it cannot decode and returns
-	// the next block, so a broken first block would be skipped. Exactly one
-	// BEGIN line, at the first byte, means the decoded block is that one.
-	if !strings.HasPrefix(trust, "-----BEGIN "+seedTrustPEMType+"-----") ||
-		strings.Count(trust, "-----BEGIN") != 1 {
-		return nil, errSeedTrustNotPublicKey
-	}
-	block, rest := pem.Decode([]byte(trust))
-	if block == nil || block.Type != seedTrustPEMType || len(block.Bytes) == 0 ||
-		len(block.Headers) != 0 || len(strings.TrimSpace(string(rest))) != 0 {
-		return nil, errSeedTrustNotPublicKey
-	}
-	if _, err := x509.ParsePKIXPublicKey(block.Bytes); err != nil {
-		return nil, errSeedTrustNotPublicKey
-	}
-	return block.Bytes, nil
+	return seedguard.TrustKey(b.SeedTrust)
 }
 
 // StorageConfig contains storage engine configuration.

@@ -32,6 +32,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/initmarker"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
@@ -201,6 +202,15 @@ const initDoneMarkerName = initmarker.FileName
 // (alias of the shared pkg/initmarker.Marker).
 type initDoneMarker = initmarker.Marker
 
+// bootstrapTrust returns the pinned key as seedguard reads it: nil when
+// bootstrap.seed_trust pins nothing.
+func bootstrapTrust(b config.BootstrapConfig) *string {
+	if b.SeedTrust == "" {
+		return nil
+	}
+	return &b.SeedTrust
+}
+
 // runInlineInit is the canonical "quicbaasd init" entry point. The flow:
 //
 //  1. Validate flags (including reject PINs under none; reject hardware
@@ -235,7 +245,7 @@ func runInlineInit(cmd *cobra.Command, f *inlineInitFlags) error {
 	// directory or writes state, on every strategy: shamir starts no server
 	// but still writes the init-done marker (#3736).
 	if cfg != nil {
-		if err := cfg.Bootstrap.CheckStartup(); err != nil {
+		if err := seedguard.CheckStartup(cfg.Bootstrap.Seed, bootstrapTrust(cfg.Bootstrap)); err != nil {
 			return &OpError{Op: "init: check bootstrap", Cause: err}
 		}
 	}
