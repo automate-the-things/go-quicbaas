@@ -51,15 +51,15 @@ type LockInfo struct {
 	Path      string `json:"Path"`
 }
 
-// ParseLockInfo decodes a lock info body. It returns ErrInvalidLockInfo
+// parseLockInfo decodes a lock info body. It returns ErrInvalidLockInfo
 // when the body is not a JSON object or carries no ID.
-func ParseLockInfo(body []byte) (*LockInfo, error) {
+func parseLockInfo(body []byte) (*LockInfo, error) {
 	var info LockInfo
 	if err := json.Unmarshal(body, &info); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidLockInfo, err)
+		return nil, fmt.Errorf("%w: %w", errInvalidLockInfo, err)
 	}
 	if info.ID == "" {
-		return nil, fmt.Errorf("%w: no ID", ErrInvalidLockInfo)
+		return nil, fmt.Errorf("%w: no ID", errInvalidLockInfo)
 	}
 	return &info, nil
 }
@@ -113,10 +113,10 @@ func (l *locker) acquire(ctx context.Context, tenant, name string, info *LockInf
 			return err
 		}
 		if held != nil {
-			return &LockedError{Holder: held}
+			return &lockedError{Holder: held}
 		}
 	}
-	return &LockedError{}
+	return &lockedError{}
 }
 
 // release frees the lock of a state. An empty id releases whatever lock is
@@ -129,10 +129,10 @@ func (l *locker) release(ctx context.Context, tenant, name, id string) error {
 		return err
 	}
 	if held == nil {
-		return ErrLockNotHeld
+		return errLockNotHeld
 	}
 	if id != "" && id != held.ID {
-		return &LockedError{Holder: held}
+		return &lockedError{Holder: held}
 	}
 	ok, err := l.store.CompareAndDelete(ctx, lockKey(tenant, name), raw)
 	if err != nil {
@@ -145,9 +145,9 @@ func (l *locker) release(ctx context.Context, tenant, name, id string) error {
 			return err
 		}
 		if now == nil {
-			return ErrLockNotHeld
+			return errLockNotHeld
 		}
-		return &LockedError{Holder: now}
+		return &lockedError{Holder: now}
 	}
 	return nil
 }
@@ -163,12 +163,12 @@ func (l *locker) admits(ctx context.Context, tenant, name, id string) error {
 	}
 	if held == nil {
 		if id != "" {
-			return ErrLockNotHeld
+			return errLockNotHeld
 		}
 		return nil
 	}
 	if id != held.ID {
-		return &LockedError{Holder: held}
+		return &lockedError{Holder: held}
 	}
 	return nil
 }
