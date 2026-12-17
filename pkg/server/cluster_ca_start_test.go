@@ -297,6 +297,7 @@ func newSealedListenerTestServer(t *testing.T) (*Server, tls.Certificate) {
 	cfg := config.Default()
 	cfg.Storage.DataDir = t.TempDir()
 	cfg.Logging.Level = "error"
+	cfg.Server.Unix.Socket = ""
 	cfg.Security.TLSCertFile = ""
 	cfg.Security.TLSKeyFile = ""
 	cfg.Security.TLSCAFile = ""
@@ -436,6 +437,9 @@ func newSealedClusterTestServer(t *testing.T) *Server {
 	cfg.Server.GRPC.Enabled = true
 	cfg.Server.GRPC.Port = ports[1]
 	cfg.Server.MCP.Enabled = false
+	// TCP only: config.Default() names the user's quicbaas.sock, which the
+	// sealed gRPC listener would unlink before binding (#3737).
+	cfg.Server.Unix.Socket = ""
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init")
@@ -559,6 +563,7 @@ func dialSealedListener(addr string, wait time.Duration, serverCA *x509.Certific
 func TestSealedClusterStart_UnsealAdoptsOriginalCA(t *testing.T) {
 	ctx := context.Background()
 	srv := newSealedClusterTestServer(t)
+	require.Empty(t, srv.config.Server.Unix.Socket, "a TCP-only test never binds, nor unlinks, the user's Unix socket")
 	dir := t.TempDir()
 	apiCert, apiPair := newTestSelfSigned(t, "Operator API")
 	srv.config.Security.TLSCertFile, srv.config.Security.TLSKeyFile = writeTestPair(t, dir, "api", apiCert, apiPair)
