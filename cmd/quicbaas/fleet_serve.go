@@ -15,6 +15,7 @@ package main
 
 import (
 	"context"
+	"crypto"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -81,6 +82,8 @@ var (
 	serveShutdownGrace    time.Duration
 	serveMaxJobs          int
 	serveMCPEndpoint      string
+	serveMCPCertFile      string
+	serveMCPKeyFile       string
 	serveEnrollRetry      time.Duration
 	serveEnrollRetryMax   time.Duration
 	serveConfigFile       string
@@ -162,6 +165,8 @@ Examples:
 	cmd.Flags().DurationVar(&serveEnrollRetryMax, "enroll-retry-max", time.Minute, "Upper bound on a single enrollment backoff wait")
 	cmd.Flags().StringSliceVar(&serveAllowedMounts, "allowed-mount-root", nil, "Absolute host directory a sandboxed spawn may bind-mount from; repeatable. Every requested work_dir and extra mount must resolve under one of these. Omitting the flag denies all host mounts.")
 	cmd.Flags().StringVar(&serveMCPEndpoint, "mcp-endpoint", "", "Fully-qualified https://host:port/mcp address spawned agents dial for the \"quicbaas\" MCP preset. Empty leaves the preset unresolved.")
+	cmd.Flags().StringVar(&serveMCPCertFile, "mcp-cert", "", "Path to the PEM-encoded client certificate spawned agents present to --mcp-endpoint: a client-auth-only certificate of their own, never the node certificate")
+	cmd.Flags().StringVar(&serveMCPKeyFile, "mcp-key", "", "Path to the PEM-encoded private key of --mcp-cert")
 
 	for _, flag := range serveRequiredFlags {
 		if err := cmd.MarkFlagRequired(flag); err != nil {
@@ -470,21 +475,62 @@ func buildFleetRuntime(cfg *fleet.Config, backends map[string]orchestration.Agen
 // buildFleetServeMCPResolver constructs the QuicBaaS MCP preset resolver for a
 // remotely deployed fleet node daemon, or returns nil when no MCP endpoint was
 // configured (cfg.MCPEndpoint empty) so the preset stays unresolved and current
-// behavior is preserved. The resolver reuses the long-lived fleet node.crt/agent.key/
-// server-ca.crt the deploy flow already uploaded — it mints nothing. A
+// behavior is preserved. Spawned agents present the workers' own client-only
+// credential (cfg.MCPCertFile, cfg.MCPKeyFile, checked by
+// checkWorkerMCPCredential), never the node's enrollment key; without one the
+// preset stays unresolved. The resolver mints nothing. A
 // construction failure is logged and degrades to nil rather than aborting the
 // daemon, matching the embedded fleet node's graceful behavior.
 func buildFleetServeMCPResolver(cfg *fleet.Config, logger interfaces.Logger) orchestration.MCPPresetResolver {
 	if strings.TrimSpace(cfg.MCPEndpoint) == "" {
 		return nil
 	}
-	resolver, err := fleet.NewFileMCPPresetResolver(cfg.MCPEndpoint, cfg.NodeCertFile, cfg.NodeKeyFile, cfg.ServerCAFile)
+	if err := checkWorkerMCPCredential(cfg); err != nil {
+		logger.Warnf("fleet node daemon: quicbaas MCP preset resolver disabled: %v", err)
+		return nil
+	}
+	resolver, err := fleet.NewFileMCPPresetResolver(cfg.MCPEndpoint, cfg.MCPCertFile, cfg.MCPKeyFile, cfg.ServerCAFile)
 	if err != nil {
 		logger.Warnf("fleet node daemon: quicbaas MCP preset resolver disabled: %v", err)
 		return nil
 	}
 	logger.Infof("fleet node daemon: quicbaas MCP preset resolver wired; endpoint=%s", cfg.MCPEndpoint)
 	return resolver
+}
+
+// checkWorkerMCPCredential accepts the credential spawned agents present to
+// the MCP endpoint (cfg.MCPCertFile, cfg.MCPKeyFile) only when it is the
+// workers' own and for client authentication only: its certificate's sole
+// extended key usage is clientAuth, and its key is not the node's enrollment
+// key, which also serves the node link.
+func checkWorkerMCPCredential(cfg *fleet.Config) error {
+	if strings.TrimSpace(cfg.MCPCertFile) == "" || strings.TrimSpace(cfg.MCPKeyFile) == "" {
+		return errors.New("no worker MCP credential is configured (--mcp-cert, --mcp-key)")
+	}
+	worker, err := tls.LoadX509KeyPair(cfg.MCPCertFile, cfg.MCPKeyFile)
+	if err != nil {
+		return fmt.Errorf("load the worker MCP credential: %w", err)
+	}
+	leaf, err := x509.ParseCertificate(worker.Certificate[0])
+	if err != nil {
+		return fmt.Errorf("parse the worker MCP certificate: %w", err)
+	}
+	if len(leaf.ExtKeyUsage) != 1 || leaf.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth || len(leaf.UnknownExtKeyUsage) != 0 {
+		return fmt.Errorf("the worker MCP certificate %q is not for client authentication only", leaf.Subject.CommonName)
+	}
+	node, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile)
+	if err != nil {
+		return fmt.Errorf("load the node certificate to compare keys: %w", err)
+	}
+	nodeLeaf, err := x509.ParseCertificate(node.Certificate[0])
+	if err != nil {
+		return fmt.Errorf("parse the node certificate: %w", err)
+	}
+	type comparableKey interface{ Equal(crypto.PublicKey) bool }
+	if k, ok := leaf.PublicKey.(comparableKey); !ok || k.Equal(nodeLeaf.PublicKey) {
+		return errors.New("the worker MCP credential holds the node's key")
+	}
+	return nil
 }
 
 // cliLoggerForFleetServe returns a minimal interfaces.Logger writing to the
@@ -708,6 +754,8 @@ func buildServeConfig() (*fleet.Config, error) {
 		EnrollRetryBase:          serveEnrollRetry,
 		EnrollRetryMax:           serveEnrollRetryMax,
 		MCPEndpoint:              serveMCPEndpoint,
+		MCPCertFile:              serveMCPCertFile,
+		MCPKeyFile:               serveMCPKeyFile,
 	}
 	return cfg, nil
 }

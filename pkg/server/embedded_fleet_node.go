@@ -713,7 +713,6 @@ func (s *Server) buildEmbeddedFleetNodeMCPResolver(hostname string, log interfac
 		Hostname:          hostname,
 		DefaultTenant:     embeddedFleetNodeTenantID,
 		SPIFFETrustDomain: s.config.IAM.SPIFFETrustDomain,
-		ReservedNames:     s.nodeCertReservedNames,
 		Logger:            log,
 	})
 	if err != nil {

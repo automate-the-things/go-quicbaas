@@ -113,13 +113,8 @@ type AgentMCPPresetResolver struct {
 	hostname          string
 	defaultTenant     string
 	spiffeTrustDomain string
-	reservedNames     FleetNodeReservedNamesSource
 	logger            interfaces.Logger
 }
-
-// FleetNodeReservedNamesSource returns the names a certificate issued in
-// tenant for the identity self must not carry.
-type FleetNodeReservedNamesSource func(ctx context.Context, tenant, self string) ([]string, error)
 
 // Compile-time interface check.
 var _ orchestration.MCPPresetResolver = (*AgentMCPPresetResolver)(nil)
@@ -160,10 +155,6 @@ type AgentMCPPresetResolverConfig struct {
 	// deployment.
 	SPIFFETrustDomain string
 
-	// ReservedNames lists the names a session certificate must not carry:
-	// the control plane's and every registered node's.
-	ReservedNames FleetNodeReservedNamesSource
-
 	// Logger receives the per-spawn diagnostics. Optional.
 	Logger interfaces.Logger
 }
@@ -185,9 +176,6 @@ func NewAgentMCPPresetResolver(cfg AgentMCPPresetResolverConfig) (*AgentMCPPrese
 	if strings.TrimSpace(cfg.SPIFFETrustDomain) == "" {
 		return nil, ErrMCPPresetResolverNoTrustDomain
 	}
-	if cfg.ReservedNames == nil {
-		return nil, ErrMCPPresetResolverNoReservedNames
-	}
 	return &AgentMCPPresetResolver{
 		issuer:            cfg.Issuer,
 		identities:        cfg.Identities,
@@ -195,7 +183,6 @@ func NewAgentMCPPresetResolver(cfg AgentMCPPresetResolverConfig) (*AgentMCPPrese
 		hostname:          cfg.Hostname,
 		defaultTenant:     strings.TrimSpace(cfg.DefaultTenant),
 		spiffeTrustDomain: strings.TrimSpace(cfg.SPIFFETrustDomain),
-		reservedNames:     cfg.ReservedNames,
 		logger:            cfg.Logger,
 	}, nil
 }
@@ -236,13 +223,9 @@ func (r *AgentMCPPresetResolver) Resolve(ctx context.Context, sessionID, tenantI
 		return "", nil, nil, &MCPPresetResolveError{Op: "resolve identity store", Cause: ErrMCPPresetResolverNoIdentityStore}
 	}
 
-	// The session is never dialed at an address, so its certificate names
-	// only its identity and never a name the control plane or a registered
-	// node answers to.
-	reserved, err := r.reservedNames(ctx, tenant, cn)
-	if err != nil {
-		return "", nil, nil, &MCPPresetResolveError{Op: "list reserved certificate names", Cause: err}
-	}
+	// The session certificate is for client authentication only: it carries
+	// no DNS name and cannot serve TLS, so it never answers for a name the
+	// control plane or a registered node answers to.
 	issued, err := r.issuer.IssueFleetNodeCertificate(ctx, &service.FleetNodeCertificateRequest{
 		TenantID: tenant,
 		Hostname: cn,
@@ -253,7 +236,7 @@ func (r *AgentMCPPresetResolver) Resolve(ctx context.Context, sessionID, tenantI
 		},
 		ValidityDays:      ephemeralAgentCertValidityDays,
 		SPIFFETrustDomain: r.spiffeTrustDomain,
-		ReservedNames:     reserved,
+		ClientAuthOnly:    true,
 	})
 	if err != nil {
 		return "", nil, nil, &MCPPresetResolveError{Op: "issue ephemeral agent certificate", Cause: err}
@@ -463,12 +446,6 @@ var ErrMCPPresetResolverNilIdentities = errors.New("mcp preset resolver: identit
 // tenant named by its OU, where no enrollment can reach it.
 var ErrMCPPresetResolverNoTrustDomain = errors.New(
 	"mcp preset resolver: iam.spiffe_trust_domain is required to bind an agent session certificate to its tenant")
-
-// ErrMCPPresetResolverNoReservedNames is returned by NewAgentMCPPresetResolver
-// when no reserved-names source is wired. A session certificate also serves
-// as a server certificate, so it must never carry the control plane's names
-// or a registered node's.
-var ErrMCPPresetResolverNoReservedNames = errors.New("mcp preset resolver: a reserved names source is required")
 
 // ErrMCPPresetResolverNoIdentityStore is returned by Resolve when the identity
 // store resolver reports no store — the IAM provider is not up, so no session

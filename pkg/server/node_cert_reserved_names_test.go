@@ -169,50 +169,11 @@ func TestServer_NodeCertReservedNames_TakenHostnameLeftOut(t *testing.T) {
 	}
 }
 
-// A session certificate names only the session: the control plane's names,
-// which the resolver's host shares, are reserved and never requested.
-func TestAgentMCPPresetResolver_ReservedNamesAreNeverRequested(t *testing.T) {
-	issuer := &fakeFleetNodeCertIssuer{}
-	store, _ := newSessionIdentityStore(t)
-	reserved := []string{"host-1", "localhost", "agent-other"}
-	r, err := NewAgentMCPPresetResolver(AgentMCPPresetResolverConfig{
-		Issuer:            issuer,
-		Identities:        staticIdentityStore(store),
-		EndpointURL:       "https://127.0.0.1:11443/mcp",
-		Hostname:          "host-1",
-		DefaultTenant:     "system",
-		SPIFFETrustDomain: testTrustDomain,
-		ReservedNames: func(_ context.Context, tenant, self string) ([]string, error) {
-			if tenant != "tenant-7" || self != "agent-ses-1" {
-				t.Errorf("reserved names asked for tenant %q self %q", tenant, self)
-			}
-			return reserved, nil
-		},
-		Logger: makeNoopLogger(),
-	})
-	if err != nil {
-		t.Fatalf("NewAgentMCPPresetResolver: %v", err)
-	}
-	_, _, cleanup, err := r.Resolve(context.Background(), "ses-1", "tenant-7")
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	defer cleanup()
-	issuer.mu.Lock()
-	req := issuer.reqs[0]
-	issuer.mu.Unlock()
-	if !slices.Equal(req.ReservedNames, reserved) {
-		t.Errorf("ReservedNames = %q, want %q", req.ReservedNames, reserved)
-	}
-	for _, name := range append([]string{req.Hostname}, req.ExtraDNSNames...) {
-		if slices.Contains(reserved, name) {
-			t.Errorf("the request names the reserved name %q", name)
-		}
-	}
-}
-
-func TestAgentMCPPresetResolver_NameTakenIsRefused(t *testing.T) {
-	issuer, err := service.NewXKMSFleetNodeCertIssuer(xkmsca.New(t, "Session Reserved Names Root CA"))
+// A session certificate is for client authentication only: it carries
+// clientAuth alone and no DNS name, so it can never serve TLS or answer for a
+// name the control plane or a registered node answers to.
+func TestAgentMCPPresetResolver_SessionCertificateIsClientOnly(t *testing.T) {
+	issuer, err := service.NewXKMSFleetNodeCertIssuer(xkmsca.New(t, "Session Client Only Root CA"))
 	if err != nil {
 		t.Fatalf("NewXKMSFleetNodeCertIssuer: %v", err)
 	}
@@ -224,49 +185,27 @@ func TestAgentMCPPresetResolver_NameTakenIsRefused(t *testing.T) {
 		Hostname:          "host-1",
 		DefaultTenant:     "system",
 		SPIFFETrustDomain: testTrustDomain,
-		ReservedNames: func(context.Context, string, string) ([]string, error) {
-			return []string{"agent-ses-1"}, nil
-		},
-		Logger: makeNoopLogger(),
+		Logger:            makeNoopLogger(),
 	})
 	if err != nil {
 		t.Fatalf("NewAgentMCPPresetResolver: %v", err)
 	}
-	_, _, cleanup, err := r.Resolve(context.Background(), "ses-1", "tenant-7")
-	if cleanup != nil {
-		cleanup()
-	}
-	var taken *service.FleetNodeCertNameTakenError
-	if !errors.As(err, &taken) {
-		t.Fatalf("err = %v, want *FleetNodeCertNameTakenError", err)
-	}
-}
-
-func TestAgentMCPPresetResolver_ReservedNamesFailureIssuesNothing(t *testing.T) {
-	issuer := &fakeFleetNodeCertIssuer{}
-	store, _ := newSessionIdentityStore(t)
-	cause := errors.New("registry unavailable")
-	r, err := NewAgentMCPPresetResolver(AgentMCPPresetResolverConfig{
-		Issuer:            issuer,
-		Identities:        staticIdentityStore(store),
-		EndpointURL:       "https://127.0.0.1:11443/mcp",
-		Hostname:          "host-1",
-		DefaultTenant:     "system",
-		SPIFFETrustDomain: testTrustDomain,
-		ReservedNames: func(context.Context, string, string) ([]string, error) {
-			return nil, cause
-		},
-		Logger: makeNoopLogger(),
-	})
+	_, env, cleanup, err := r.Resolve(context.Background(), "ses-1", "tenant-7")
 	if err != nil {
-		t.Fatalf("NewAgentMCPPresetResolver: %v", err)
+		t.Fatalf("Resolve: %v", err)
 	}
-	if _, _, _, err := r.Resolve(context.Background(), "ses-1", "tenant-7"); !errors.Is(err, cause) {
-		t.Fatalf("err = %v, want the reserved names error", err)
+	defer cleanup()
+	cert := parseCertFile(t, env[mcpCertEnvVar])
+	if !slices.Equal(cert.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}) {
+		t.Errorf("ExtKeyUsage = %v, want client auth only", cert.ExtKeyUsage)
 	}
-	issuer.mu.Lock()
-	defer issuer.mu.Unlock()
-	if len(issuer.reqs) != 0 {
-		t.Errorf("%d certificates requested, want none", len(issuer.reqs))
+	if len(cert.UnknownExtKeyUsage) != 0 {
+		t.Errorf("UnknownExtKeyUsage = %v, want none", cert.UnknownExtKeyUsage)
+	}
+	if len(cert.DNSNames) != 0 || len(cert.IPAddresses) != 0 {
+		t.Errorf("the session certificate names %q %v, want no DNS or IP name", cert.DNSNames, cert.IPAddresses)
+	}
+	if cert.Subject.CommonName != "agent-ses-1" {
+		t.Errorf("CommonName = %q, want agent-ses-1", cert.Subject.CommonName)
 	}
 }

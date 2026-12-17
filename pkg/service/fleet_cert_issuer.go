@@ -118,6 +118,12 @@ type FleetNodeCertificateRequest struct {
 	// could answer for it. Matching is case-insensitive; a request naming one
 	// of these is refused with *FleetNodeCertNameTakenError.
 	ReservedNames []string
+
+	// ClientAuthOnly issues a certificate for client authentication only:
+	// its extended key usage is clientAuth alone and it carries no DNS
+	// names, so it never serves TLS and never answers for a name. An agent
+	// session's MCP credential is issued this way.
+	ClientAuthOnly bool
 }
 
 // Validate checks that the request carries the minimum required fields.
@@ -290,7 +296,7 @@ func (i *XKMSFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context,
 	// what the SAN SAYS to whoever reads it.
 	signOpts := &xkmssdk.TrustedCASignOptions{
 		ValidityDays: validity,
-		ExtKeyUsage:  FleetNodeCertExtKeyUsages(),
+		ExtKeyUsage:  req.extKeyUsages(),
 	}
 	if trustDomain := strings.TrimSpace(req.SPIFFETrustDomain); trustDomain != "" {
 		signOpts.SPIFFETrustDomain = trustDomain
@@ -423,6 +429,11 @@ func NewSDKFleetNodeCertIssuer(ca xkmstransport.CAService) (*SDKFleetNodeCertIss
 func (i *SDKFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, req *FleetNodeCertificateRequest) (*IssuedFleetNodeCertificate, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
+	}
+	if req.ClientAuthOnly {
+		// The CA service signs under the fleet node profile, which also
+		// allows serving TLS; a client-only certificate is not issued here.
+		return nil, &FleetNodeCertIssueError{Op: "issue agent certificate", Cause: errors.New("a client-only certificate is not issued through the CA service")}
 	}
 
 	cn := strings.TrimSpace(req.Subject.CommonName)
@@ -590,6 +601,16 @@ func FleetNodeCertExtKeyUsages() []x509.ExtKeyUsage {
 	return []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
 }
 
+// extKeyUsages returns the extended key usages the requested certificate
+// carries: clientAuth alone for a ClientAuthOnly request, otherwise those of
+// a fleet node certificate (FleetNodeCertExtKeyUsages).
+func (req *FleetNodeCertificateRequest) extKeyUsages() []x509.ExtKeyUsage {
+	if req.ClientAuthOnly {
+		return []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	}
+	return FleetNodeCertExtKeyUsages()
+}
+
 // FleetNodeDNSNames returns the DNS names a fleet node certificate carries:
 // the hostname, every extra name, and the node's identity cn, which the
 // control plane verifies the node by when it dials the node link (whatever
@@ -599,6 +620,10 @@ func FleetNodeCertExtKeyUsages() []x509.ExtKeyUsage {
 // hostname. An extra name or cn in req.ReservedNames is refused
 // (FleetNodeCertNameTakenError): the request asked for it by name.
 func FleetNodeDNSNames(req *FleetNodeCertificateRequest, cn string) ([]string, error) {
+	if req.ClientAuthOnly {
+		// A client-only certificate is never dialed at a name.
+		return nil, nil
+	}
 	reserved := make(map[string]string, len(req.ReservedNames))
 	for _, name := range req.ReservedNames {
 		if trimmed := strings.TrimSpace(name); trimmed != "" {

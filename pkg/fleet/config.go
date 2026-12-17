@@ -310,6 +310,15 @@ type Config struct {
 	// (current behavior, no regression).
 	MCPEndpoint string `json:"mcp_endpoint,omitempty" yaml:"mcp_endpoint,omitempty"`
 
+	// MCPCertFile and MCPKeyFile are the PEM-encoded client certificate and
+	// private key spawned agents present to MCPEndpoint. They are the
+	// workers' own credential, issued for client authentication only, never
+	// the node's enrollment certificate and key (NodeCertFile, NodeKeyFile),
+	// which also serve the node link. Without them the "quicbaas" preset is
+	// left unresolved.
+	MCPCertFile string `json:"mcp_cert_file,omitempty" yaml:"mcp_cert_file,omitempty"`
+	MCPKeyFile  string `json:"mcp_key_file,omitempty" yaml:"mcp_key_file,omitempty"`
+
 	// LegacyContainerOwners are owner label values an earlier quicbaasd on
 	// this host stamped on the sandbox containers it ran itself: its
 	// orchestration service's "orchestrator:<absolute storage.data_dir>" and

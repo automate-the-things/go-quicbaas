@@ -74,6 +74,8 @@ var serveFlagFields = map[string]string{
 	"enroll-retry-max":            "EnrollRetryMax",
 	"allowed-mount-root":          "AllowedMountRoots",
 	"mcp-endpoint":                "MCPEndpoint",
+	"mcp-cert":                    "MCPCertFile",
+	"mcp-key":                     "MCPKeyFile",
 	"max-concurrent-jobs":         "MaxConcurrentJobs",
 }
 
