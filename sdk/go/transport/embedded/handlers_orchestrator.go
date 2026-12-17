@@ -1103,6 +1103,15 @@ func handleOrchestratorStartJob(ctx context.Context, svc service.QuicBaaS, req i
 		return nil, NewInvalidRequestTypeError("quicbaas.Orchestrator", "StartJob",
 			"*orchestrator.StartJobRequest", typeNameOf(req))
 	}
+	// A workflow file is a path on the daemon's own filesystem, and loading
+	// it registers a workflow for the tenant. No transport takes one: the CLI
+	// reads the file itself, registers the workflow and passes workflow_name.
+	if r.WorkflowFile != "" {
+		return nil, &orchestration.AgentServiceError{
+			Sentinel: orchestration.ErrInvalidInput,
+			Message:  "workflow_file is not accepted over the embedded transport; register the workflow with CreateWorkflow and pass workflow_name",
+		}
+	}
 	agentSvc := svc.Agent()
 	if agentSvc == nil {
 		return nil, NewUnknownMethodError("quicbaas.Orchestrator", "StartJob")
@@ -1118,7 +1127,6 @@ func handleOrchestratorStartJob(ctx context.Context, svc service.QuicBaaS, req i
 		LeadAgentID:   r.LeadAgentID,
 		ProjectID:     r.ProjectID,
 		WorkflowName:  r.WorkflowName,
-		WorkflowFile:  r.WorkflowFile,
 		Runner:        r.Runner,
 		MaxIterations: r.MaxIterations,
 		PollInterval:  r.PollInterval,
