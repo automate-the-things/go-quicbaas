@@ -17,6 +17,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -558,6 +559,35 @@ func TestExecuteMembership_ExactIDs(t *testing.T) {
 	}
 	assert.Nil(t, added, "add_node reached the service with an invalid ID")
 	assert.Nil(t, removed, "remove_node reached the service with an invalid ID")
+}
+
+// TestExecuteClusterStatus_ExactIDs checks the status tool keeps two
+// adjacent uint64 IDs above 2^53 distinct: a float64 decode would make them
+// one value.
+func TestExecuteClusterStatus_ExactIDs(t *testing.T) {
+	const a, b = uint64(9007199254740993), uint64(9007199254740994)
+	mock := &mockService{
+		clusterStatusFunc: func(context.Context, *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error) {
+			return &service.ClusterStatusResponse{
+				Nodes:  []*service.NodeInfo{{NodeID: a, IsLeader: true}, {NodeID: b}},
+				Shards: []*service.ShardInfo{{ShardID: b, LeaderID: a, Replicas: []uint64{a, b}}},
+			}, nil
+		},
+	}
+	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
+	result, err := NewToolRegistry(mock, log).executeClusterStatus(context.Background(), map[string]interface{}{"includeDetails": true})
+	require.NoError(t, err)
+	data, err := json.Marshal(result)
+	require.NoError(t, err)
+	var got service.ClusterStatusResponse
+	require.NoError(t, json.Unmarshal(data, &got))
+	require.Len(t, got.Nodes, 2)
+	require.Len(t, got.Shards, 1)
+	assert.Equal(t, a, got.Nodes[0].NodeID)
+	assert.Equal(t, b, got.Nodes[1].NodeID)
+	assert.Equal(t, b, got.Shards[0].ShardID)
+	assert.Equal(t, a, got.Shards[0].LeaderID)
+	assert.Equal(t, []uint64{a, b}, got.Shards[0].Replicas)
 }
 
 // TestExecuteBackupOperations tests backup-related tool handlers.

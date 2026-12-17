@@ -80,6 +80,48 @@ func TestClusterClient_MCPSingleNodeStatusAndNodes(t *testing.T) {
 	}
 }
 
+// TestClusterClient_MCPStatusExactIDs round-trips two adjacent uint64 IDs
+// above 2^53 through Status and Nodes: decoded through float64 they would
+// be the same ID.
+func TestClusterClient_MCPStatusExactIDs(t *testing.T) {
+	const a, b = uint64(9007199254740993), uint64(9007199254740994)
+	tr, _, done := newMultiToolMCPServer(t, clusterToolNames, func(_ *testing.T, _ string, _ map[string]interface{}) map[string]interface{} {
+		return map[string]interface{}{
+			"cluster_id": "c1",
+			"nodes": []interface{}{
+				map[string]interface{}{"node_id": a, "address": "n1:1", "is_leader": true, "health_status": 1},
+				map[string]interface{}{"node_id": b, "address": "n2:1", "health_status": 1},
+			},
+			"shards": []interface{}{map[string]interface{}{"shard_id": b, "leader_id": a, "replicas": []interface{}{a, b}}},
+		}
+	})
+	defer done()
+	client := cluster.NewClient(tr)
+
+	status, err := client.Status(context.Background())
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if len(status.Members) != 2 || status.Members[0].ID != "9007199254740993" || status.Members[1].ID != "9007199254740994" {
+		t.Fatalf("Status members = %+v", status.Members)
+	}
+	if status.LeaderID != "9007199254740993" {
+		t.Fatalf("Status leader = %q", status.LeaderID)
+	}
+	wantShards := []cluster.ClusterShard{{ShardID: b, LeaderID: a, Replicas: []uint64{a, b}}}
+	if !reflect.DeepEqual(status.Shards, wantShards) {
+		t.Fatalf("Status shards = %+v, want %+v", status.Shards, wantShards)
+	}
+
+	nodes, err := client.Nodes(context.Background())
+	if err != nil {
+		t.Fatalf("Nodes: %v", err)
+	}
+	if len(nodes.Nodes) != 2 || nodes.Nodes[0].ID != "9007199254740993" || nodes.Nodes[1].ID != "9007199254740994" {
+		t.Fatalf("Nodes = %+v", nodes.Nodes)
+	}
+}
+
 // TestTransformClusterResponse_StatusRefusesNonObject checks a status or
 // nodes result that is not a JSON object is an error, not a raw value the
 // client cannot read.

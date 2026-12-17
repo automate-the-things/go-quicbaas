@@ -1865,6 +1865,12 @@ func marshalEntityResult(v interface{}) (interface{}, error) {
 	return marshalResultNumbers(v, true)
 }
 
+// marshalExactResult is marshalResult with numbers decoded as json.Number,
+// for any tool whose result carries uint64 IDs above 2^53.
+func marshalExactResult(v interface{}) (interface{}, error) {
+	return marshalResultNumbers(v, true)
+}
+
 func marshalResultNumbers(v interface{}, exact bool) (interface{}, error) {
 	// Convert to JSON and back to get JSON-compatible types
 	data, err := json.Marshal(v)
@@ -2695,7 +2701,9 @@ func (r *ToolRegistry) executeClusterStatus(ctx context.Context, args map[string
 	if err != nil {
 		return nil, err
 	}
-	return marshalResult(resp)
+	// Node, shard, leader and replica IDs are uint64: keep their exact
+	// tokens, as the entity tools do.
+	return marshalExactResult(resp)
 }
 
 func (r *ToolRegistry) executeGetLeader(ctx context.Context, args map[string]interface{}) (interface{}, error) {
