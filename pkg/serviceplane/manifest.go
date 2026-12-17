@@ -222,7 +222,11 @@ func (m *Manifest) validateScale() error {
 			return &ManifestError{Field: "scale.replicas", Reason: "must be 0 or more"}
 		case sc.MinAvailable < 0:
 			return &ManifestError{Field: "scale.minAvailable", Reason: "must be 0 or more"}
-		case !m.perNode() && m.minAvailable() > m.replicas():
+		case m.perNode() && m.minAvailable() > 0:
+			// The schema bounds minAvailable by replicas and a perNode scale
+			// declares none, so the only floor it can be held to is 0.
+			return &ManifestError{Field: "scale.minAvailable", Reason: "must be 0 with perNode: a per-node scale declares no replica count to bound it"}
+		case m.minAvailable() > m.replicas():
 			return &ManifestError{Field: "scale.minAvailable", Reason: "exceeds replicas"}
 		}
 		if sc.PerNode != nil {
