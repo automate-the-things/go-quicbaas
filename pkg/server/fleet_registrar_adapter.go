@@ -82,13 +82,44 @@ func (a *fleetRegistrarAdapter) RegisterFleetNode(ctx context.Context, req *iam.
 		return nil // No-op when the central is running without orchestration
 	}
 
+	reg := fleetNodeFromRegistrarRequest(req)
+	err := a.registry.RegisterFleetNode(ctx, reg)
+	var exists *orchestration.FleetNodeAlreadyExistsError
+	if !errors.As(err, &exists) {
+		return err
+	}
+
+	// The record the create lost to may be removed by an operator between the
+	// two calls, in which case the refresh reports not-found. That is
+	// reported, not retried: a removal is a deliberate act and a registrar
+	// that raced it back into existence would undo it. The daemon's next
+	// enrollment registers cleanly.
+	return a.registry.RefreshFleetNode(ctx, reg)
+}
+
+// ReserveFleetNodeNames reserves the names on the certificate req registers
+// for req.NodeID (orchestration.FleetNodeNameReserver), refusing a name the
+// control plane or another node holds with
+// *orchestration.FleetNodeNameTakenError. The enrolment handler calls it
+// before it writes to IAM. A registry that reserves no names accepts.
+func (a *fleetRegistrarAdapter) ReserveFleetNodeNames(ctx context.Context, req *iam.FleetRegistrarRequest) error {
+	reserver, ok := a.registry.(orchestration.FleetNodeNameReserver)
+	if !ok || reserver == nil {
+		return nil
+	}
+	return reserver.ReserveFleetNodeNames(ctx, fleetNodeFromRegistrarRequest(req))
+}
+
+// fleetNodeFromRegistrarRequest is the fleet record a registrar request
+// describes.
+func fleetNodeFromRegistrarRequest(req *iam.FleetRegistrarRequest) *orchestration.FleetNode {
 	now := time.Now().UnixNano()
 	primary := ""
 	if len(req.Backends) > 0 {
 		primary = req.Backends[0]
 	}
 
-	reg := &orchestration.FleetNode{
+	return &orchestration.FleetNode{
 		ID:                req.NodeID,
 		TenantID:          req.TenantID,
 		Name:              req.Name,
@@ -104,17 +135,4 @@ func (a *fleetRegistrarAdapter) RegisterFleetNode(ctx context.Context, req *iam.
 		RegisteredAt:      now,
 		Metadata:          req.Metadata,
 	}
-
-	err := a.registry.RegisterFleetNode(ctx, reg)
-	var exists *orchestration.FleetNodeAlreadyExistsError
-	if !errors.As(err, &exists) {
-		return err
-	}
-
-	// The record the create lost to may be removed by an operator between the
-	// two calls, in which case the refresh reports not-found. That is
-	// reported, not retried: a removal is a deliberate act and a registrar
-	// that raced it back into existence would undo it. The daemon's next
-	// enrollment registers cleanly.
-	return a.registry.RefreshFleetNode(ctx, reg)
 }

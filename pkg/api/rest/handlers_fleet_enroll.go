@@ -213,6 +213,42 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The registration is described before anything is written, and the
+	// names on the certificate are reserved first: an enrolment refused for a
+	// name the control plane or another node holds writes no application,
+	// grant, client or certificate identity.
+	commonName := peer.Subject.CommonName
+	appName := iam.FleetNodeAppName(req.TenantID, commonName)
+	registrar, hasRegistrar := s.fleetRegistrar.(iam.FleetRegistrar)
+	hasRegistrar = hasRegistrar && registrar != nil
+	var regReq *iam.FleetRegistrarRequest
+	if hasRegistrar {
+		regReq = &iam.FleetRegistrarRequest{
+			NodeID:   appName,
+			TenantID: req.TenantID,
+			Name:     appName,
+			Host:     dialHost,
+			// Set only when the node declared it; Host is then the same.
+			AdvertisedAddress: strings.TrimSpace(req.AdvertiseAddr),
+			Reachability:      string(reachability),
+			Backends:          backendsFromRegisterMetadata(req.Metadata),
+			NodeType:          "agent-runtime",
+			Kind:              "daemon",
+			Metadata:          mergeRegisterMetadata(&req, peer),
+		}
+		if reserver, ok := registrar.(fleetNameReserver); ok {
+			if err := reserver.ReserveFleetNodeNames(ctx, regReq); err != nil {
+				if status, code, refused := fleetRegistrarRefusal(err); refused {
+					respondFleetEnrollError(w, r, status, code, err.Error())
+					return
+				}
+				// An operational fault stays non-fatal here as it does for
+				// the registration, which reserves the names again.
+				s.logger.Warnf("agent register: name reservation failed for agent_id=%s: %v", appName, err)
+			}
+		}
+	}
+
 	accessor, ok := s.service.(fleetAppManagerAccessor)
 	if !ok {
 		respondFleetEnrollError(w, r, http.StatusInternalServerError, "server_error", "agent registrar service not available")
@@ -243,8 +279,6 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 	// register response advertised these entitlements long before anything
 	// conferred them, so an enrolled fleet node authenticated fine and was then
 	// refused 403 on every heartbeat (go-quicbaas#653).
-	commonName := peer.Subject.CommonName
-	appName := iam.FleetNodeAppName(req.TenantID, commonName)
 	app, err := appManager.RegisterAgentApp(ctx, req.TenantID, commonName, iam.RegisterAppOptions{
 		Name:           appName,
 		GrantTypes:     []string{iam.GrantTypeClientCredentials},
@@ -289,26 +323,13 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 	// are logged but do NOT roll back the OAuth2 app — the daemon
 	// already has credentials it will use, and a failed register can
 	// recover on the next heartbeat.
-	if registrar, ok := s.fleetRegistrar.(iam.FleetRegistrar); ok && registrar != nil {
-		regMeta := mergeRegisterMetadata(&req, peer)
+	if hasRegistrar {
+		regMeta := regReq.Metadata
 		// Stamp OAuth2 client IDs into the registration record so that
 		// DisableFleetNode can revoke them at the IAM layer without a separate lookup.
 		regMeta["oauth2_client_id"] = app.ClientID
 		if mtlsClientID != "" {
 			regMeta["mtls_client_id"] = mtlsClientID
-		}
-		regReq := &iam.FleetRegistrarRequest{
-			NodeID:   appName,
-			TenantID: req.TenantID,
-			Name:     appName,
-			Host:     dialHost,
-			// Set only when the node declared it; Host is then the same.
-			AdvertisedAddress: strings.TrimSpace(req.AdvertiseAddr),
-			Reachability:      string(reachability),
-			Backends:          backendsFromRegisterMetadata(req.Metadata),
-			NodeType:          "agent-runtime",
-			Kind:              "daemon",
-			Metadata:          regMeta,
 		}
 		// A daemon already in the registry is REFRESHED by this call rather
 		// than refused (pkg/server fleetRegistrarAdapter), so the failures
@@ -506,6 +527,14 @@ func fleetRegistrarRefusal(err error) (status int, code string, refused bool) {
 
 // fleetNodeCertAltNames returns the DNS names and IP addresses of cert,
 // joined by commas.
+// fleetNameReserver is a registrar that reserves the names on an enrolling
+// node's certificate ahead of its registration (pkg/server
+// fleetRegistrarAdapter), so HandleFleetEnroll refuses a taken name before
+// it writes anything to IAM.
+type fleetNameReserver interface {
+	ReserveFleetNodeNames(ctx context.Context, req *iam.FleetRegistrarRequest) error
+}
+
 func fleetNodeCertAltNames(cert *x509.Certificate) string {
 	names := make([]string, 0, len(cert.DNSNames)+len(cert.IPAddresses))
 	for _, name := range cert.DNSNames {
@@ -555,12 +584,22 @@ func mergeRegisterMetadata(req *fleetEnrollRequest, cert *x509.Certificate) map[
 		}
 	}
 	for k, v := range req.Metadata {
+		// The cert_ keys are the certificate's to fill: a body never sets
+		// one, also when the certificate has no value for it.
+		if strings.HasPrefix(k, fleetCertMetadataPrefix) {
+			continue
+		}
 		if _, exists := out[k]; !exists {
 			out[k] = v
 		}
 	}
 	return out
 }
+
+// fleetCertMetadataPrefix prefixes the registration metadata keys the
+// enrolling certificate fills (cert_serial, cert_cn, cert_names and the key
+// thumbprint).
+const fleetCertMetadataPrefix = "cert_"
 
 // registerMTLSApp creates a secondary OAuth2 application pinned to the fleet node's
 // mTLS peer certificate using self_signed_tls_client_auth (RFC 8705 §2.2).
