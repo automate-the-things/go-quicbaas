@@ -68,15 +68,23 @@ func NewQRDBRoleStorage(resolver RoleClientResolver) *QRDBRoleStorage {
 	return &QRDBRoleStorage{resolver: resolver}
 }
 
+// EmptyRoleTenantError reports a role call that names no tenant. An empty
+// tenant is never read as the system tenant.
+type EmptyRoleTenantError struct{}
+
+func (e *EmptyRoleTenantError) Error() string {
+	return "iam: a role call names no tenant"
+}
+
 // roleTenantContext binds tenantID as the target tenant of a role call:
-// go-qrdb acts on a role in the tenant the context binds (an unbound context
-// is the system tenant) and refuses a role of any other tenant. An empty
-// tenantID leaves ctx unchanged.
-func roleTenantContext(ctx context.Context, tenantID string) context.Context {
+// go-qrdb acts on a role in the tenant the context binds and refuses a role
+// of any other tenant. An empty tenantID is refused with
+// *EmptyRoleTenantError.
+func roleTenantContext(ctx context.Context, tenantID string) (context.Context, error) {
 	if tenantID == "" {
-		return ctx
+		return nil, &EmptyRoleTenantError{}
 	}
-	return qrdbsdk.ContextWithTenant(ctx, tenantID)
+	return qrdbsdk.ContextWithTenant(ctx, tenantID), nil
 }
 
 // client resolves the qrdb RoleClient or returns a typed configuration error.
@@ -106,11 +114,15 @@ func (s *QRDBRoleStorage) client(ctx context.Context) (qrdbtransport.RoleClient,
 // ID through is what keeps the two stores on a single ID space; qrdb honours a
 // non-empty CreateRoleRequest.ID instead of minting its own UUID.
 func (s *QRDBRoleStorage) CreateRole(ctx context.Context, r *Role) error {
+	tctx, err := roleTenantContext(ctx, r.TenantID)
+	if err != nil {
+		return err
+	}
 	rc, err := s.client(ctx)
 	if err != nil {
 		return err
 	}
-	if _, err := rc.CreateRole(roleTenantContext(ctx, r.TenantID), &qrdbtransport.CreateRoleRequest{
+	if _, err := rc.CreateRole(tctx, &qrdbtransport.CreateRoleRequest{
 		ID:          r.ID,
 		Name:        r.Name,
 		TenantID:    r.TenantID,
@@ -124,11 +136,15 @@ func (s *QRDBRoleStorage) CreateRole(ctx context.Context, r *Role) error {
 // GetRole retrieves a role by its globally unique ID from qrdb and projects it
 // back into the broker model via the C1-B converter.
 func (s *QRDBRoleStorage) GetRole(ctx context.Context, tenantID, roleID string) (*Role, error) {
+	tctx, err := roleTenantContext(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	rc, err := s.client(ctx)
 	if err != nil {
 		return nil, err
 	}
-	tr, err := rc.GetRole(roleTenantContext(ctx, tenantID), roleID)
+	tr, err := rc.GetRole(tctx, roleID)
 	if err != nil {
 		return nil, mapQRDBRoleError("get", err)
 	}
@@ -144,11 +160,15 @@ func (s *QRDBRoleStorage) GetRole(ctx context.Context, tenantID, roleID string) 
 // ErrRoleNotFound (mapQRDBRoleError), so a caller branching on
 // IsRoleNotFound tells "no such role" apart from "could not ask".
 func (s *QRDBRoleStorage) GetRoleByName(ctx context.Context, tenantID, name string) (*Role, error) {
+	tctx, err := roleTenantContext(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	rc, err := s.client(ctx)
 	if err != nil {
 		return nil, err
 	}
-	tr, err := rc.GetRoleByName(roleTenantContext(ctx, tenantID), &qrdbtransport.GetRoleByNameRequest{
+	tr, err := rc.GetRoleByName(tctx, &qrdbtransport.GetRoleByNameRequest{
 		TenantID: tenantID,
 		Name:     name,
 	})
@@ -175,11 +195,15 @@ func (s *QRDBRoleStorage) GetRoleByName(ctx context.Context, tenantID, name stri
 // but the IdentityStore always passes the fully-merged role, so sending both
 // fields reproduces the broker's replace semantics.
 func (s *QRDBRoleStorage) UpdateRole(ctx context.Context, r *Role) error {
+	tctx, err := roleTenantContext(ctx, r.TenantID)
+	if err != nil {
+		return err
+	}
 	rc, err := s.client(ctx)
 	if err != nil {
 		return err
 	}
-	if _, err := rc.UpdateRole(roleTenantContext(ctx, r.TenantID), &qrdbtransport.UpdateRoleRequest{
+	if _, err := rc.UpdateRole(tctx, &qrdbtransport.UpdateRoleRequest{
 		ID:          r.ID,
 		Name:        r.Name,
 		Permissions: r.Permissions,
@@ -192,11 +216,15 @@ func (s *QRDBRoleStorage) UpdateRole(ctx context.Context, r *Role) error {
 // DeleteRole removes the qrdb role by ID. qrdb rejects deletion of System
 // (built-in) roles; that rejection is surfaced verbatim as a typed error.
 func (s *QRDBRoleStorage) DeleteRole(ctx context.Context, tenantID, roleID string) error {
+	tctx, err := roleTenantContext(ctx, tenantID)
+	if err != nil {
+		return err
+	}
 	rc, err := s.client(ctx)
 	if err != nil {
 		return err
 	}
-	if err := rc.DeleteRole(roleTenantContext(ctx, tenantID), roleID); err != nil {
+	if err := rc.DeleteRole(tctx, roleID); err != nil {
 		return mapQRDBRoleError("delete", err)
 	}
 	return nil
@@ -206,12 +234,16 @@ func (s *QRDBRoleStorage) DeleteRole(ctx context.Context, tenantID, roleID strin
 // model. qrdb lists by page/pageSize, so OffsetWindow reads the page or two
 // that hold the broker's exact offset/limit window.
 func (s *QRDBRoleStorage) ListRoles(ctx context.Context, tenantID string, opts ListOptions) ([]*Role, error) {
+	tctx, err := roleTenantContext(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
 	rc, err := s.client(ctx)
 	if err != nil {
 		return nil, err
 	}
 	transportRoles, err := OffsetWindow(opts.Offset, opts.Limit, func(page, size int) ([]*qrdbtransport.Role, error) {
-		resp, err := rc.ListRoles(roleTenantContext(ctx, tenantID), &qrdbtransport.ListRolesRequest{
+		resp, err := rc.ListRoles(tctx, &qrdbtransport.ListRolesRequest{
 			TenantID: tenantID,
 			Page:     page,
 			PageSize: size,
