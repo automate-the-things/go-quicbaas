@@ -18,6 +18,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -62,15 +64,17 @@ type unitState struct {
 	CgroupPath string `json:"cgroup_path"`
 
 	// StdoutLog and StderrLog are the files in the bundle the init's
-	// output is appended to.
+	// output is appended to. Both are empty for an attached start, whose
+	// output goes to the caller.
 	StdoutLog string `json:"stdout_log"`
 	StderrLog string `json:"stderr_log"`
 }
 
 // newUnitState records the running init process pid of container id, whose
 // bundle is bundleDir. It reads the process's start time and cgroup from
-// the proc filesystem.
-func newUnitState(id, bundleDir string, pid int) (*unitState, error) {
+// the proc filesystem. Only a file-backed start, whose output goes to the
+// bundle's logs, records their paths.
+func newUnitState(id, bundleDir string, pid int, fileBacked bool) (*unitState, error) {
 	startTime, err := procStartTime(pid)
 	if err != nil {
 		return nil, err
@@ -79,16 +83,19 @@ func newUnitState(id, bundleDir string, pid int) (*unitState, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &unitState{
+	state := &unitState{
 		Kind:          unitStateKind,
 		Version:       unitStateVersion,
 		ContainerID:   id,
 		InitPID:       pid,
 		InitStartTime: startTime,
 		CgroupPath:    cgroup,
-		StdoutLog:     filepath.Join(bundleDir, stdoutLogName),
-		StderrLog:     filepath.Join(bundleDir, stderrLogName),
-	}, nil
+	}
+	if fileBacked {
+		state.StdoutLog = filepath.Join(bundleDir, stdoutLogName)
+		state.StderrLog = filepath.Join(bundleDir, stderrLogName)
+	}
+	return state, nil
 }
 
 // procStartTime returns a process's start time in clock ticks since boot.
@@ -140,9 +147,33 @@ func writeUnitState(bundleDir string, state *unitState) error {
 	if err := tmp.Close(); err != nil {
 		return errors.Join(err, os.Remove(tmp.Name()))
 	}
-	if err := os.Rename(tmp.Name(), filepath.Join(bundleDir, unitStateFile)); err != nil {
+	path := filepath.Join(bundleDir, unitStateFile)
+	if err := os.Rename(tmp.Name(), path); err != nil {
 		return errors.Join(err, os.Remove(tmp.Name()))
 	}
+	if err := syncUnitStateDir(bundleDir); err != nil {
+		return errors.Join(err, withdrawUnitState(path))
+	}
+	return nil
+}
+
+// withdrawUnitState takes back a unit state file whose write failed after
+// it was published, so no later process adopts by it. When it cannot be
+// removed it is emptied, which readUnitState refuses.
+func withdrawUnitState(path string) error {
+	err := os.Remove(path)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if truncErr := os.Truncate(path, 0); truncErr != nil {
+		return fmt.Errorf("unit state %s left in place: remove: %w; empty: %w", path, err, truncErr)
+	}
+	return fmt.Errorf("unit state %s emptied, not removed: %w", path, err)
+}
+
+// syncUnitStateDir makes a rename in the bundle directory durable. Tests
+// replace it to fail the step after the rename.
+var syncUnitStateDir = func(bundleDir string) error {
 	dir, err := os.Open(bundleDir) // #nosec G304 -- the runtime's own bundle directory.
 	if err != nil {
 		return err
@@ -170,7 +201,10 @@ func readUnitState(bundleDir, id string) (*unitState, error) {
 	if err := decoder.Decode(&state); err != nil {
 		return nil, invalid("%v", err)
 	}
-	if decoder.More() {
+	// Only the end of the file may follow the state: More would also
+	// accept a stray closing brace or bracket.
+	var extra json.RawMessage
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, invalid("data after the state")
 	}
 	switch {
@@ -186,6 +220,8 @@ func readUnitState(bundleDir, id string) (*unitState, error) {
 		return nil, invalid("no init start time")
 	case !filepath.IsAbs(state.CgroupPath):
 		return nil, invalid("cgroup path %q", state.CgroupPath)
+	case state.StdoutLog == "" && state.StderrLog == "":
+		// An attached start: its output goes to the caller.
 	case state.StdoutLog != filepath.Join(bundleDir, stdoutLogName):
 		return nil, invalid("stdout log %q", state.StdoutLog)
 	case state.StderrLog != filepath.Join(bundleDir, stderrLogName):

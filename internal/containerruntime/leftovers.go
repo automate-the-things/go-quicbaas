@@ -44,6 +44,11 @@ type LeftoverContainer struct {
 	// for a container never started or whose start recorded none. It is
 	// a file of its own beside the record, not part of the record.
 	Unit *unitState `json:"-"`
+
+	// unitErr is why the container's unit state file was refused: it is
+	// corrupt, foreign or unreadable. Unit is nil then, so the container
+	// is never adopted, but it is still listed for its clean-up.
+	unitErr error
 }
 
 // bundlesDir is the directory holding one bundle per container.
@@ -62,7 +67,8 @@ func writeContainerRecord(bundleDir string, record LeftoverContainer) error {
 
 // ListLeftovers enumerates the containers an earlier process of this runtime
 // left under its root, oldest first, each with its unit state file when its
-// start wrote one. A bundle without a record is one whose
+// start wrote one. A unit state file that is corrupt, foreign or unreadable
+// leaves its container listed without one. A bundle without a record is one whose
 // create never finished; nothing of it runs and nothing can claim it, so it
 // is skipped. A bundle directory or record that cannot be read is an error:
 // a sweep that skipped it would report itself exact when it is not.
@@ -99,11 +105,13 @@ func (r *Runtime) ListLeftovers() ([]LeftoverContainer, error) {
 			return nil, &RuntimeError{Operation: "list leftover containers",
 				Err: fmt.Errorf("bundle %s records container %q", id, record.ID)}
 		}
+		// A unit state file that cannot be used costs the container its
+		// adoption, not its clean-up: it stays listed, with the error.
 		unit, err := readUnitState(filepath.Join(r.bundlesDir(), id), id)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 		case err != nil:
-			return nil, &RuntimeError{Operation: "list leftover containers", Err: err}
+			record.unitErr = err
 		default:
 			record.Unit = unit
 		}

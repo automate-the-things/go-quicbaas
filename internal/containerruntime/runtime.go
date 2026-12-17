@@ -939,6 +939,9 @@ func (r *Runtime) startInit(id string, attach func(init *processSpec)) error {
 	if attach != nil {
 		attach(&init)
 	}
+	// The start is file-backed when attach left both log files on the
+	// init's output; only then does the unit state name them.
+	fileBacked := init.Stdout == logs.stdout && init.Stderr == logs.stderr
 
 	process, err := r.backends.engine.Start(state.ID, init)
 	if err != nil {
@@ -960,7 +963,7 @@ func (r *Runtime) startInit(id string, attach func(init *processSpec)) error {
 	// init from a process that reused its pid. Without it that process
 	// reclaims the container instead of adopting it, so a failure here
 	// costs the container its handover, not its start.
-	if unit, err := newUnitState(state.ID, state.BundleDir, state.PID); err != nil {
+	if unit, err := newUnitState(state.ID, state.BundleDir, state.PID, fileBacked); err != nil {
 		r.logger.Warn("container has no unit state: its init is not readable", "id", id, "error", err)
 	} else if err := writeUnitState(state.BundleDir, unit); err != nil {
 		r.logger.Warn("container has no unit state: write failed", "id", id, "error", err)
