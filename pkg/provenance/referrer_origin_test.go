@@ -195,6 +195,33 @@ func TestRegistryOrigin_HTTPSDowngradeLocationRefused(t *testing.T) {
 	}
 }
 
+// A redirect from the https registry to an http server is refused by the
+// client's CheckRedirect before the redirected request is sent.
+func TestRegistryOrigin_HTTPRedirectRefusedBeforeItIsSent(t *testing.T) {
+	plain := &recorder{}
+	plainSrv := httptest.NewServer(plain)
+	defer plainSrv.Close()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, plainSrv.URL+req.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	client := credentialClient(srv)
+	reg, err := NewRegistry(srv.URL, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = reg.Fetch(context.Background(), "team/app", "sha256:"+strings.Repeat("a", 64))
+	if !errors.Is(err, ErrLeavesRegistry) {
+		t.Fatalf("Fetch redirected to http://: got %v, want ErrLeavesRegistry", err)
+	}
+	if got := plain.requests(); len(got) != 0 {
+		t.Fatalf("the http server received %d requests, want none: %+v", len(got), got)
+	}
+	if client.CheckRedirect != nil {
+		t.Fatal("NewRegistry modified the caller's client")
+	}
+}
+
 func TestRegistryOrigin_FetchRedirect(t *testing.T) {
 	other := &recorder{}
 	otherSrv := httptest.NewTLSServer(other)
