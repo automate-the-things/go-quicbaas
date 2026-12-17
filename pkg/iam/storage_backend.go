@@ -1227,22 +1227,38 @@ func (s *BackendStorage) warnClientAuthTenantMismatch(clientID, ctxTenant, appTe
 // TokenStorage implementation
 // -----------------------------------------------------------------------------
 
-// StoreAuthCode stores an authorization code. A store without a guarded
-// delete refuses it: a code it holds could never be consumed.
+// StoreAuthCode stores an authorization code with a guarded create when the
+// store has one. A store without a guarded delete refuses it, and so does a
+// router whose resolved store lacks guarded writes: a code it holds could
+// never be consumed.
 func (s *BackendStorage) StoreAuthCode(ctx context.Context, code *AuthCodeData) error {
+	const op = "iam.authcode.store"
 	// A code is issued only where it can be consumed: without a guarded
 	// delete every exchange refuses the take and leaves the record behind
 	// for good, so the store refuses the issuance before writing anything.
 	if s.deleter == nil {
-		const op = "iam.authcode.store"
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &guardedDeleteUnsupportedError{op: op}}
 	}
 	data, err := json.Marshal(code)
 	if err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.authcode.store", Err: err}
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 	}
-
-	return s.put(ctx, authCodeKey(code.Code), data)
+	if s.creator == nil {
+		return s.put(ctx, authCodeKey(code.Code), data)
+	}
+	// The issuance is itself a guarded write. A tenant router has the guarded
+	// verbs whatever store it resolves, so the outer capability proves
+	// nothing about the tenant's store; its guarded create resolves that
+	// store and refuses one without guarded writes, so a code the exchange
+	// could not take is never handed out (#3671).
+	stored, err := s.creator.PutIfAbsent(ctx, authCodeKey(code.Code), data)
+	if err != nil {
+		return &dberrors.QBError{Code: dberrors.ErrStorage, Op: op, Err: err}
+	}
+	if !stored {
+		return &dberrors.QBError{Code: dberrors.ErrAlreadyExists, Op: op}
+	}
+	return nil
 }
 
 // GetAuthCode retrieves an authorization code.
