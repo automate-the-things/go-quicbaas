@@ -246,7 +246,10 @@ type Job struct {
 	// began under, so one left by an undeploy is never resumed against a
 	// job deployed again under the same name.
 	Generation string `json:"generation"`
-	// Runs counts the runs opened; the next run's sequence is Runs+1.
+	// Runs counts the runs opened under Generation; the next run's ID is
+	// runID(Generation, Runs+1), so a job deployed again under the same
+	// name starts at sequence one without meeting the runs an undeploy
+	// left behind.
 	Runs      int64     `json:"runs"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -303,7 +306,8 @@ type JobInstance struct {
 type JobRun struct {
 	Tenant string `json:"tenant"`
 	Name   string `json:"name"`
-	// ID names the run within the job.
+	// ID names the run within the job: runID of its generation and its
+	// sequence within that generation.
 	ID string `json:"id"`
 	// Generation is the job's generation the run began under.
 	Generation string   `json:"generation"`
@@ -317,3 +321,11 @@ type JobRun struct {
 	StartedAt  time.Time     `json:"started_at"`
 	FinishedAt *time.Time    `json:"finished_at,omitempty"`
 }
+
+// runID names the seq'th run of a job's deployment generation gen. The
+// generation is part of the run's identity, so the run records an undeploy
+// leaves behind never take the IDs of a later deployment's runs (#3724).
+func runID(gen string, seq int64) string { return fmt.Sprintf("%s-%010d", gen, seq) }
+
+// runIDOf reports whether id names a run of generation gen.
+func runIDOf(id, gen string) bool { return gen != "" && strings.HasPrefix(id, gen+"-") }

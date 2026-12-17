@@ -460,6 +460,10 @@ func (s *Store) createRun(ctx context.Context, run *JobRun) (*storedRun, error) 
 	if !keyPart(run.Tenant) || !keyPart(run.Name) || !keyPart(run.ID) {
 		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, errRunNotFound, nil)
 	}
+	if !keyPart(run.Generation) || !runIDOf(run.ID, run.Generation) {
+		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, errRunNotFound,
+			fmt.Errorf("run id %q is not of generation %q", run.ID, run.Generation))
+	}
 	raw, err := json.Marshal(run)
 	if err != nil {
 		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, ErrStore, err)

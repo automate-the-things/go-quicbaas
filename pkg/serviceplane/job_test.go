@@ -316,7 +316,7 @@ func TestStore_JobRunRoundTrip(t *testing.T) {
 
 	exit0, exit1 := 0, 1
 	run := &JobRun{
-		Tenant: "acme", Name: "nightly", ID: "0000000001", Generation: "g1", Phase: runRunning, StartedAt: now,
+		Tenant: "acme", Name: "nightly", ID: runID("g1", next.Runs), Generation: "g1", Phase: runRunning, StartedAt: now,
 		Instances: []JobInstance{
 			{ID: "nightly.default-1-0-0", Index: 0, Node: "n1", Phase: instanceSucceeded, ExitCode: &exit0},
 			{ID: "nightly.default-1-1-0", Index: 1, Node: "n2", Phase: instancePlaced},
@@ -345,7 +345,7 @@ func TestStore_JobRunRoundTrip(t *testing.T) {
 	_, err = store.swapRun(ctx, "reconcile", rcur, &done)
 	wantErr(t, err, ErrConflict)
 
-	back, err := store.jobRun(ctx, "acme", "nightly", "0000000001")
+	back, err := store.jobRun(ctx, "acme", "nightly", runID("g1", 1))
 	if err != nil {
 		t.Fatalf("JobRun: %v", err)
 	}
@@ -357,12 +357,12 @@ func TestStore_JobRunRoundTrip(t *testing.T) {
 	if runRunning.done() || instancePlaced.done() || instanceRunning.done() {
 		t.Fatal("a running run or a placed or running instance reads as done")
 	}
-	_, err = store.jobRun(ctx, "acme", "nightly", "0000000009")
+	_, err = store.jobRun(ctx, "acme", "nightly", runID("g1", 9))
 	wantErr(t, err, errRunNotFound)
 
 	// A second job's run and a service record never appear in this job's
 	// runs or the tenant's jobs.
-	other := &JobRun{Tenant: "acme", Name: "nightly-2", ID: "0000000001", Generation: "g9", Phase: runRunning, StartedAt: now}
+	other := &JobRun{Tenant: "acme", Name: "nightly-2", ID: runID("g9", 1), Generation: "g9", Phase: runRunning, StartedAt: now}
 	if _, err := store.createRun(ctx, other); err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestStore_JobRunRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs, err := store.jobRuns(ctx, "acme", "nightly")
-	if err != nil || len(runs) != 1 || runs[0].ID != "0000000001" || runs[0].Phase != runFailed {
+	if err != nil || len(runs) != 1 || runs[0].ID != runID("g1", 1) || runs[0].Phase != runFailed {
 		t.Fatalf("JobRuns = %+v, %v", runs, err)
 	}
 	all, err := store.listAllRuns(ctx)
@@ -393,4 +393,25 @@ func TestStore_JobRunRoundTrip(t *testing.T) {
 	}
 	_, err = store.job(ctx, "acme", "nightly")
 	wantErr(t, err, errJobNotFound)
+
+	// The job deployed again under the same name is a new generation: its
+	// first run opens beside the run the undeploy left (#3724).
+	again := &Job{Tenant: "acme", Name: "nightly", Signed: *sj, Manifest: *m, Generation: "g2", CreatedAt: now, UpdatedAt: now}
+	if _, err := store.createJob(ctx, again); err != nil {
+		t.Fatalf("createJob of the new generation: %v", err)
+	}
+	first := &JobRun{Tenant: "acme", Name: "nightly", ID: runID(again.Generation, again.Runs+1), Generation: "g2", Phase: runRunning, StartedAt: now}
+	if _, err := store.createRun(ctx, first); err != nil {
+		t.Fatalf("createRun of the new generation's first run: %v", err)
+	}
+	if old, err := store.jobRun(ctx, "acme", "nightly", runID("g1", 1)); err != nil || old.Generation != "g1" || old.Phase != runFailed {
+		t.Fatalf("the old generation's run = %+v, %v", old, err)
+	}
+	// A run whose ID is not of its generation is refused.
+	stray := &JobRun{Tenant: "acme", Name: "nightly", ID: runID("g1", 2), Generation: "g2", Phase: runRunning, StartedAt: now}
+	_, err = store.createRun(ctx, stray)
+	wantErr(t, err, errRunNotFound)
+	stray.ID, stray.Generation = "0000000002", ""
+	_, err = store.createRun(ctx, stray)
+	wantErr(t, err, errRunNotFound)
 }
