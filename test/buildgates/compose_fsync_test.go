@@ -132,7 +132,9 @@ type composeMount struct {
 
 // composeDataDirMounts maps each service of a compose file whose environment
 // sets QUICBAAS_STORAGE_DATA_DIR to its data directory and to the mounts of
-// that directory, from its tmpfs list (type "tmpfs") and its volumes.
+// that directory, from its tmpfs list (type "tmpfs") and its volumes. A named
+// volume the file declares with driver_opts type tmpfs is a mount of type
+// "tmpfs" too: its data lives in memory, never on the runner's disk.
 func composeDataDirMounts(t *testing.T, path string) map[string][]composeMount {
 	t.Helper()
 	var doc struct {
@@ -141,6 +143,9 @@ func composeDataDirMounts(t *testing.T, path string) map[string][]composeMount {
 			Tmpfs       yaml.Node   `yaml:"tmpfs"`
 			Volumes     []yaml.Node `yaml:"volumes"`
 		} `yaml:"services"`
+		Volumes map[string]struct {
+			DriverOpts map[string]string `yaml:"driver_opts"`
+		} `yaml:"volumes"`
 	}
 	if err := yaml.Unmarshal([]byte(readFile(t, path)), &doc); err != nil {
 		t.Fatalf("parse %s: %v", path, err)
@@ -161,6 +166,9 @@ func composeDataDirMounts(t *testing.T, path string) map[string][]composeMount {
 			m, err := parseComposeMount(v)
 			if err != nil {
 				t.Fatalf("%s: service %s: %v", path, name, err)
+			}
+			if vol, ok := doc.Volumes[m.Source]; m.Type == "volume" && ok && vol.DriverOpts["type"] == "tmpfs" {
+				m.Type = "tmpfs"
 			}
 			if m.Target == dataDir {
 				mounts = append(mounts, m)
@@ -258,6 +266,45 @@ func TestIntegrationComposeNodeDataOnTmpfs(t *testing.T) {
 	for node, mounts := range nodes {
 		if len(mounts) != 1 || (mounts[0].Type != "volume" && mounts[0].Type != "bind") {
 			t.Errorf("%s: service %s mounts its data directory as %+v, want one volume or bind mount that survives a restart", cluster, node, mounts)
+		}
+	}
+}
+
+
+// TestComposeDataDirMountsTmpfsVolume shows a data directory on a named volume
+// counts as tmpfs only when the file declares that volume with driver_opts type
+// tmpfs; a plain named volume stays a volume on disk.
+func TestComposeDataDirMountsTmpfsVolume(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "compose.yml")
+	compose := `services:
+  mem:
+    environment:
+      - ` + storageDataDirVar + `=/data
+    volumes:
+      - mem-data:/data
+  disk:
+    environment:
+      - ` + storageDataDirVar + `=/data
+    volumes:
+      - disk-data:/data
+volumes:
+  mem-data:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+  disk-data:
+    driver: local
+`
+	if err := os.WriteFile(path, []byte(compose), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	got := composeDataDirMounts(t, path)
+	want := map[string]string{"mem (/data)": "tmpfs", "disk (/data)": "volume"}
+	for node, typ := range want {
+		mounts := got[node]
+		if len(mounts) != 1 || mounts[0].Type != typ {
+			t.Errorf("service %s mounts its data directory as %+v, want one mount of type %s", node, mounts, typ)
 		}
 	}
 }
