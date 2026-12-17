@@ -42,6 +42,54 @@ const (
 // runtime wrote for the container whose bundle holds it.
 var errUnitStateInvalid = errors.New("invalid unit state")
 
+// errNotRegularFile is returned for a file in a bundle that is a symbolic
+// link, a FIFO, a device or a directory: the runtime only ever writes
+// regular files there, and following or opening anything else could read
+// outside the bundle or block.
+var errNotRegularFile = errors.New("not a regular file")
+
+// maxUnitStateSize bounds a unit state file read: the runtime writes a few
+// hundred bytes.
+const maxUnitStateSize = 64 << 10
+
+// openBundleFile opens path, a file in a bundle, with flag. It never follows
+// a symbolic link, never blocks on a FIFO or device and keeps only a regular
+// file: anything else is refused with errNotRegularFile.
+func openBundleFile(path string, flag int, perm fs.FileMode) (*os.File, error) {
+	file, err := openNoFollow(path, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.Join(fmt.Errorf("%s: %w: mode %s", path, errNotRegularFile, info.Mode().Type()), file.Close())
+	}
+	return file, nil
+}
+
+// readUnitStateFile reads the unit state file at path through
+// openBundleFile, refusing one larger than maxUnitStateSize.
+func readUnitStateFile(path string) ([]byte, error) {
+	file, err := openBundleFile(path, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxUnitStateSize+1))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxUnitStateSize {
+		return nil, fmt.Errorf("%w: %s: larger than %d bytes", errUnitStateInvalid, path, maxUnitStateSize)
+	}
+	return data, nil
+}
+
 // unitState is what a later process of the agent needs to take a running
 // container back under supervision: which process is its init, the cgroup
 // holding its workload and the files its output goes to.
@@ -64,17 +112,18 @@ type unitState struct {
 	CgroupPath string `json:"cgroup_path"`
 
 	// StdoutLog and StderrLog are the files in the bundle the init's
-	// output is appended to. Both are empty for an attached start, whose
-	// output goes to the caller.
+	// output is appended to. Each is recorded on its own: it is empty when
+	// that stream goes elsewhere, as an attached start's stdout goes to
+	// the caller while its stderr stays on the bundle's log.
 	StdoutLog string `json:"stdout_log"`
 	StderrLog string `json:"stderr_log"`
 }
 
 // newUnitState records the running init process pid of container id, whose
 // bundle is bundleDir. It reads the process's start time and cgroup from
-// the proc filesystem. Only a file-backed start, whose output goes to the
-// bundle's logs, records their paths.
-func newUnitState(id, bundleDir string, pid int, fileBacked bool) (*unitState, error) {
+// the proc filesystem. It records the path of each of the bundle's logs
+// that the init's stream still writes to: stdoutToLog and stderrToLog.
+func newUnitState(id, bundleDir string, pid int, stdoutToLog, stderrToLog bool) (*unitState, error) {
 	startTime, err := procStartTime(pid)
 	if err != nil {
 		return nil, err
@@ -82,6 +131,9 @@ func newUnitState(id, bundleDir string, pid int, fileBacked bool) (*unitState, e
 	cgroup, err := cgroupDirForPID(pid)
 	if err != nil {
 		return nil, err
+	}
+	if !cgroupInHierarchy(cgroup) {
+		return nil, fmt.Errorf("init %d: cgroup %q is not below %s", pid, cgroup, cgroupRoot)
 	}
 	state := &unitState{
 		Kind:          unitStateKind,
@@ -91,8 +143,10 @@ func newUnitState(id, bundleDir string, pid int, fileBacked bool) (*unitState, e
 		InitStartTime: startTime,
 		CgroupPath:    cgroup,
 	}
-	if fileBacked {
+	if stdoutToLog {
 		state.StdoutLog = filepath.Join(bundleDir, stdoutLogName)
+	}
+	if stderrToLog {
 		state.StderrLog = filepath.Join(bundleDir, stderrLogName)
 	}
 	return state, nil
@@ -185,14 +239,19 @@ var syncUnitStateDir = func(bundleDir string) error {
 // A missing file is returned as is (fs.ErrNotExist). A file that does not
 // parse, or that is not one this runtime wrote for this container in this
 // bundle, is refused with errUnitStateInvalid: adopting by it could
-// supervise a foreign process.
+// supervise a foreign process. So is a unit state that is not a regular
+// file: it is opened without following a symbolic link or blocking on a
+// FIFO, so a planted one never holds up the sweep that lists leftovers.
 func readUnitState(bundleDir, id string) (*unitState, error) {
-	data, err := os.ReadFile(filepath.Join(bundleDir, unitStateFile)) // #nosec G304 -- the runtime's own bundle directory.
-	if err != nil {
-		return nil, err
-	}
 	invalid := func(format string, args ...any) error {
 		return fmt.Errorf("%w: bundle %s: %s", errUnitStateInvalid, filepath.Base(bundleDir), fmt.Sprintf(format, args...))
+	}
+	data, err := readUnitStateFile(filepath.Join(bundleDir, unitStateFile))
+	if errors.Is(err, errNotRegularFile) {
+		return nil, fmt.Errorf("%w: bundle %s: %w", errUnitStateInvalid, filepath.Base(bundleDir), err)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	var state unitState
@@ -218,14 +277,51 @@ func readUnitState(bundleDir, id string) (*unitState, error) {
 		return nil, invalid("init pid %d", state.InitPID)
 	case state.InitStartTime == 0:
 		return nil, invalid("no init start time")
-	case !filepath.IsAbs(state.CgroupPath):
-		return nil, invalid("cgroup path %q", state.CgroupPath)
-	case state.StdoutLog == "" && state.StderrLog == "":
-		// An attached start: its output goes to the caller.
-	case state.StdoutLog != filepath.Join(bundleDir, stdoutLogName):
+	case !cgroupInHierarchy(state.CgroupPath):
+		return nil, invalid("cgroup path %q outside %s", state.CgroupPath, cgroupRoot)
+	// Each stream's log is validated on its own: empty when the stream
+	// goes elsewhere, else the bundle's log for it.
+	case state.StdoutLog != "" && state.StdoutLog != filepath.Join(bundleDir, stdoutLogName):
 		return nil, invalid("stdout log %q", state.StdoutLog)
-	case state.StderrLog != filepath.Join(bundleDir, stderrLogName):
+	case state.StderrLog != "" && state.StderrLog != filepath.Join(bundleDir, stderrLogName):
 		return nil, invalid("stderr log %q", state.StderrLog)
 	}
+	for _, log := range []string{state.StdoutLog, state.StderrLog} {
+		if log == "" {
+			continue
+		}
+		if err := checkBundleLog(log); err != nil {
+			return nil, fmt.Errorf("%w: bundle %s: %w", errUnitStateInvalid, filepath.Base(bundleDir), err)
+		}
+	}
 	return &state, nil
+}
+
+// cgroupInHierarchy reports whether path is a cgroup directory inside the
+// runtime's cgroup v2 hierarchy, below its root: a clean absolute path that
+// does not leave cgroupRoot. The root itself holds every process on the
+// host, so no container's init is supervised by it.
+func cgroupInHierarchy(path string) bool {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return false
+	}
+	rel, err := filepath.Rel(cgroupRoot, path)
+	return err == nil && rel != "." && filepath.IsLocal(rel)
+}
+
+// checkBundleLog refuses a log path in a bundle that is not a regular file
+// there: a symbolic link would take the log outside the bundle. A log that
+// is missing confines nothing away and is accepted; openContainerLog
+// creates it again, without following a link.
+func checkBundleLog(path string) error {
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("%s: %w: mode %s", path, errNotRegularFile, info.Mode().Type())
+	}
+	return nil
 }
