@@ -1,0 +1,129 @@
+//go:build !integration
+
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"io"
+	"net/http"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+)
+
+// startedLoginNode is a server booted the way the daemon boots: Start runs
+// the whole lifecycle, the node serves REST on a loopback listener with the
+// operator's TLS, and authorization is enforced. Requests go to that
+// listener, so they reach the routes unifiedModuleServerOptions composes,
+// behind the node's guard and route exclusions.
+type startedLoginNode struct {
+	srv    *Server
+	root   *x509.Certificate
+	client *http.Client
+	base   string
+}
+
+// startLoginNode boots a server in the production posture. configure edits
+// the configuration before Start, as an operator's config file would.
+func startLoginNode(t *testing.T, configure ...func(*config.Config)) *startedLoginNode {
+	t.Helper()
+	cfg := createTestConfig(t)
+	certFile, keyFile := writeOperatorPair(t, t.TempDir())
+	cfg.Security.TLSEnabled = true
+	cfg.Security.TLSClientAuth = false
+	cfg.Security.TLSCertFile = certFile
+	cfg.Security.TLSKeyFile = keyFile
+	cfg.Security.TLSCAFile = certFile
+	cfg.Security.RequireAuthz = true
+	cfg.CA.KeysDir = filepath.Join(t.TempDir(), "ca-keys")
+	cfg.Server.Embedded = false
+	cfg.Server.REST.Enabled = true
+	cfg.Server.REST.BindAddress = "127.0.0.1"
+	cfg.Server.REST.Port = getFreePort(t)
+	cfg.Server.GRPC.Enabled = false
+	cfg.Server.MCP.Enabled = false
+	for _, fn := range configure {
+		fn(cfg)
+	}
+
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+	startErr := make(chan error, 1)
+	go func() { startErr <- srv.Start() }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		require.NoError(t, srv.Shutdown(ctx), "shutting the node down")
+	})
+	awaitCond(t, "the node to serve REST with IAM attached", func() bool {
+		select {
+		case bootErr := <-startErr:
+			t.Fatalf("Start returned before the node served: %v", bootErr)
+		default:
+		}
+		return srv.IsStarted() && srv.iamReady.Load() && srv.RESTAddr() != nil
+	})
+
+	root := diskLeaf(t, certFile)
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{
+			RootCAs:    roots,
+			ServerName: "localhost",
+			MinVersion: tls.VersionTLS13,
+		}},
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	return &startedLoginNode{srv: srv, root: root, client: client, base: "https://" + srv.RESTAddr().String()}
+}
+
+// postJSON posts body (nil for none) to path on the node's REST listener
+// with the given headers and returns the status and the response body.
+func (n *startedLoginNode) postJSON(t *testing.T, path string, body any, header http.Header) (int, []byte) {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		require.NoError(t, err)
+		reader = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, n.base+path, reader)
+	require.NoError(t, err)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, vs := range header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	resp, err := n.client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, data
+}
