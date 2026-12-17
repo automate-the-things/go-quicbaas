@@ -69,8 +69,16 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 		l.v.AddConfigPath("/etc/quicbaas")
 		l.v.AddConfigPath("$HOME/.quicbaas")
 
-		// Ignore error if no config file found in default locations
-		_ = l.v.ReadInConfig()
+		// No config file in the default locations means defaults. A file
+		// that was found but cannot be read or parsed is an error: skipping
+		// it would drop every setting it holds, the bootstrap block included,
+		// and start the node from defaults.
+		if err := l.v.ReadInConfig(); err != nil {
+			var notFound viper.ConfigFileNotFoundError
+			if !errors.As(err, &notFound) {
+				return nil, api.NewConfigFileReadError("config.Loader.Load", err)
+			}
+		}
 	} else {
 		// Check if file exists before trying to load
 		if _, err := os.Stat(configFile); os.IsNotExist(err) {

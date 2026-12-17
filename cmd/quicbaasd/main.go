@@ -299,16 +299,16 @@ func initConfig() {
 			viper.AddConfigPath(p)
 		}
 
-		found := false
-		for _, name := range configNames {
-			viper.SetConfigName(name)
-			if err := viper.ReadInConfig(); err == nil {
-				fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
-				found = true
-				break
-			}
+		// Config file is optional; defaults are used if none is found. One
+		// that is found but cannot be parsed refuses the boot.
+		found, err := discoverConfigFile(viper.GetViper(), configNames)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error reading config file: %v\n", err)
+			os.Exit(1)
 		}
-		_ = found // Config file is optional; defaults used if not found.
+		if found {
+			fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
+		}
 	}
 
 	// Environment variables.
@@ -388,6 +388,26 @@ func initConfig() {
 		fmt.Fprintf(os.Stderr, "Failed to initialize logger: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// discoverConfigFile reads the first config file found under names in v's
+// config paths. Only a missing file moves the search on: a file that was
+// found but cannot be read or parsed returns its error, so a broken file
+// (a mis-indented seed_trust, say) cannot be skipped and its settings,
+// the bootstrap block included, silently replaced by defaults.
+func discoverConfigFile(v *viper.Viper, names []string) (bool, error) {
+	for _, name := range names {
+		v.SetConfigName(name)
+		err := v.ReadInConfig()
+		if err == nil {
+			return true, nil
+		}
+		var notFound viper.ConfigFileNotFoundError
+		if !errors.As(err, &notFound) {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 // bindEnvVars binds environment variables to config keys.

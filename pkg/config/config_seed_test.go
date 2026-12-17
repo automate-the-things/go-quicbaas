@@ -303,6 +303,40 @@ func TestBootstrap_BlankTrustIsNotOmitted(t *testing.T) {
 	})
 }
 
+// TestLoader_DiscoveredConfigParseErrorIsReturned proves a config file found
+// by its default name, with no explicit path, is not skipped when it fails to
+// parse (#3739): a mis-indented bootstrap block would otherwise be dropped and
+// the node loaded from defaults. A missing file still means defaults.
+func TestLoader_DiscoveredConfigParseErrorIsReturned(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	t.Run("parse error", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "quicbaas.yaml"), []byte("bootstrap:\n  seed: /etc/quicbaas/seed.json\n   seed_trust: not indented right\n"), 0o600))
+		t.Chdir(dir)
+		cfg, err := NewLoader().Load("")
+		require.Error(t, err, "a found file that does not parse is an error")
+		require.Nil(t, cfg)
+	})
+
+	t.Run("no file", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		cfg, err := NewLoader().Load("")
+		require.NoError(t, err)
+		require.Nil(t, cfg.Bootstrap.Seed)
+	})
+
+	t.Run("found file", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "quicbaas.yaml"),
+			[]byte("bootstrap:\n  seed: /etc/quicbaas/seed.json\n"), 0o600))
+		t.Chdir(dir)
+		cfg, err := NewLoader().Load("")
+		require.NoError(t, err)
+		require.Equal(t, seedPath("/etc/quicbaas/seed.json"), cfg.Bootstrap.Seed)
+	})
+}
+
 func TestConfigValidate_RefusesSeedUntilApplied(t *testing.T) {
 	keyPEM, _ := seedTrustPEM(t)
 
