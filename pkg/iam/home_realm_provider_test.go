@@ -407,6 +407,11 @@ func (getErrorKVStore) Get(context.Context, string) ([]byte, error) {
 	return nil, errors.New("shared store unavailable")
 }
 
+// PutIfAbsent forwards the guarded create the directory requires.
+func (s getErrorKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return s.KVStore.(tenantCreator).PutIfAbsent(ctx, key, value)
+}
+
 // A shared-store Get error during resolution is a clean miss -> fail closed,
 // never a silent route to a wrong tenant.
 func TestResolve_SharedStoreErrorFailsClosed(t *testing.T) {
