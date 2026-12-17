@@ -344,8 +344,7 @@ itself; an unrelated issue is admitted regardless.
   somebody triggered by hand is not adopted on its own — its work is the
   anchor's task.
 - **The delivery's** pull request body, commit message and merge message close
-  every issue in the cluster; the merge train carries all of them; and when it
-  lands each member is labelled with the anchor's ending.
+  every issue in the cluster, and when it lands each member is labelled with the anchor's ending.
 - **Triage** does not judge a member while its anchor is open. A member still
   open after its anchor closed was left behind — the change was abandoned, or
   the anchor closed by hand — so the cluster is dissolved and the member is
@@ -539,7 +538,6 @@ no inheritance mechanism of its own to unpick.
 | `sdlc.triage_sweep_interval` | `15m` | how often the backstop visits every bound project |
 | `sdlc.review_sweep_interval` | `5m` | how often the REVIEW floor visits every bound project — the same goroutine, its own ticker (see `docs/sdlc/review.md`) |
 | `sdlc.unblock_sweep_interval` | `10m` | how often the UNBLOCK sweep re-examines every blocked task — the same goroutine, its own ticker (see `docs/software-factory/admission-and-readiness.md`) |
-| `sdlc.train_sweep_interval` | `5m` | how often the MERGE TRAIN backstop visits every trained project — the same goroutine, its own ticker (see `docs/sdlc/merge-train.md`) |
 | `sdlc.issue_page_limit` | `50` | also bounds one triage job's issue listing |
 | `sdlc.checkout_root` | `/workspace` | where the read-only checkout is mounted in the container |
 
