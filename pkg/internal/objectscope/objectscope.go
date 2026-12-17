@@ -59,3 +59,33 @@ const RegistryKeyspace = RegistryScope + ":"
 func IsRegistryKey(key string) bool {
 	return strings.HasPrefix(key, RegistryKeyspace)
 }
+
+// StateNamespace is the catalog namespace of OpenTofu states, which the
+// state backend (pkg/statebackend) stores. Like RegistryScope it starts with
+// an underscore, which no ordinary namespace may, so no tenant object can
+// predate it or collide with a state.
+const StateNamespace = "_tfstate"
+
+// StateKeyspace prefixes every object key of a state.
+const StateKeyspace = StateNamespace + ":"
+
+// IsStateKey reports whether key lies in the state keyspace, which only a
+// request marked by WithStateScope may write.
+func IsStateKey(key string) bool {
+	return strings.HasPrefix(key, StateKeyspace)
+}
+
+type stateKey struct{}
+
+// WithStateScope marks ctx as a request of the state backend, the one
+// writer of the state keyspace. The tenant's object API still reads a state
+// back; it cannot overwrite, delete or otherwise change one.
+func WithStateScope(ctx context.Context) context.Context {
+	return context.WithValue(ctx, stateKey{}, true)
+}
+
+// IsStateScope reports whether ctx carries the state backend's marker.
+func IsStateScope(ctx context.Context) bool {
+	v, _ := ctx.Value(stateKey{}).(bool)
+	return v
+}

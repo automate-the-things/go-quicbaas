@@ -182,11 +182,13 @@ func IsValidNamespace(ns string) bool {
 	if ns == "" {
 		return false
 	}
-	// The OCI registry's namespace is the one name allowed to start with an
-	// underscore. Every other namespace starts with a letter or digit, so no
-	// ordinary object could ever be stored under it; the object service
-	// refuses it to every caller but the registry.
-	if ns == objectscope.RegistryScope {
+	// The OCI registry's namespace and the OpenTofu state namespace are the
+	// names allowed to start with an underscore. Every other namespace starts
+	// with a letter or digit, so no ordinary object could ever be stored
+	// under them; the object service refuses the registry's to every caller
+	// but the registry, and writes to the state namespace to every caller
+	// but the state backend.
+	if ns == objectscope.RegistryScope || ns == objectscope.StateNamespace {
 		return true
 	}
 

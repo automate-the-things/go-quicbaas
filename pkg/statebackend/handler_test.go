@@ -27,6 +27,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -289,6 +290,49 @@ func TestHandler_CatalogLookupFailureIsNotAbsence(t *testing.T) {
 	f := &fixture{h: h, objects: objects.memObjects}
 	wantStatus(t, f.do(t, "t1", http.MethodGet, "prod", "", nil), http.StatusInternalServerError, "GET on failed lookup")
 	wantStatus(t, f.do(t, "t1", http.MethodDelete, "prod", "", nil), http.StatusInternalServerError, "DELETE on failed lookup")
+}
+
+// scopeCheckObjects fails a write that does not carry the state backend's
+// scope, as the object-storage service refuses one under the state keyspace.
+type scopeCheckObjects struct {
+	*memObjects
+}
+
+func (o *scopeCheckObjects) PutObject(ctx context.Context, req *service.PutObjectRequest) (*service.PutObjectResponse, error) {
+	if !objectscope.IsStateScope(ctx) {
+		return nil, service.ErrForbidden
+	}
+	return o.memObjects.PutObject(ctx, req)
+}
+
+func (o *scopeCheckObjects) DeleteObject(ctx context.Context, req *service.DeleteObjectRequest) (*service.DeleteObjectResponse, error) {
+	if !objectscope.IsStateScope(ctx) {
+		return nil, service.ErrForbidden
+	}
+	return o.memObjects.DeleteObject(ctx, req)
+}
+
+// TestHandler_StateInReservedKeyspace: states live in the reserved keyspace
+// and are written under the state backend's scope; an ordinary object named
+// like a state is neither read as one nor overwritten (#3728).
+func TestHandler_StateInReservedKeyspace(t *testing.T) {
+	objects := &scopeCheckObjects{memObjects: newMemObjects()}
+	h, err := NewHandler(Config{Objects: objects, Locks: newMemLockStore(), Tenant: headerTenant, Name: headerName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{h: h, objects: objects.memObjects}
+	objects.data["t1|tfstate:prod"] = []byte("ordinary object")
+
+	if !objectscope.IsStateKey(objectKey("prod")) {
+		t.Fatalf("state key %q is outside the reserved keyspace", objectKey("prod"))
+	}
+	wantStatus(t, f.do(t, "t1", http.MethodGet, "prod", "", nil), http.StatusNotFound, "GET with only an ordinary object")
+	wantStatus(t, f.do(t, "t1", http.MethodPost, "prod", "", []byte(`{}`)), http.StatusOK, "POST")
+	wantStatus(t, f.do(t, "t1", http.MethodDelete, "prod", "", nil), http.StatusOK, "DELETE")
+	if got := string(objects.data["t1|tfstate:prod"]); got != "ordinary object" {
+		t.Fatalf("the ordinary object became %q", got)
+	}
 }
 
 func TestHandler_NewHandlerNeedsEachDependency(t *testing.T) {
