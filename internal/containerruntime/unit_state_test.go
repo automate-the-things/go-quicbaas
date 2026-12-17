@@ -48,7 +48,7 @@ func validUnitState(bundleDir string) *unitState {
 		ContainerID:   filepath.Base(bundleDir),
 		InitPID:       4242,
 		InitStartTime: 123456,
-		CgroupPath:    "/sys/fs/cgroup/quicbaas/unit",
+		CgroupPath:    filepath.Join(cgroupRoot, "quicbaas", "unit"),
 		StdoutLog:     filepath.Join(bundleDir, stdoutLogName),
 		StderrLog:     filepath.Join(bundleDir, stderrLogName),
 	}
@@ -115,6 +115,10 @@ func TestUnitState_RefusesCorruptOrForeignFile(t *testing.T) {
 		"negative pid":           marshal(func(s *unitState) { s.InitPID = -1 }),
 		"no start time":          marshal(func(s *unitState) { s.InitStartTime = 0 }),
 		"relative cgroup":        marshal(func(s *unitState) { s.CgroupPath = "quicbaas/unit" }),
+		"cgroup outside root":    marshal(func(s *unitState) { s.CgroupPath = "/etc/quicbaas" }),
+		"cgroup root itself":     marshal(func(s *unitState) { s.CgroupPath = cgroupRoot }),
+		"cgroup escapes root":    marshal(func(s *unitState) { s.CgroupPath = cgroupRoot + "/a/../../etc" }),
+		"cgroup sibling of root": marshal(func(s *unitState) { s.CgroupPath = cgroupRoot + "x/unit" }),
 		"stdout outside bundle":  marshal(func(s *unitState) { s.StdoutLog = "/etc/shadow" }),
 		"stderr in other bundle": marshal(func(s *unitState) { s.StderrLog = filepath.Join(other, stderrLogName) }),
 	}

@@ -131,6 +131,9 @@ func newUnitState(id, bundleDir string, pid int, fileBacked bool) (*unitState, e
 	if err != nil {
 		return nil, err
 	}
+	if !cgroupInHierarchy(cgroup) {
+		return nil, fmt.Errorf("init %d: cgroup %q is not below %s", pid, cgroup, cgroupRoot)
+	}
 	state := &unitState{
 		Kind:          unitStateKind,
 		Version:       unitStateVersion,
@@ -271,8 +274,8 @@ func readUnitState(bundleDir, id string) (*unitState, error) {
 		return nil, invalid("init pid %d", state.InitPID)
 	case state.InitStartTime == 0:
 		return nil, invalid("no init start time")
-	case !filepath.IsAbs(state.CgroupPath):
-		return nil, invalid("cgroup path %q", state.CgroupPath)
+	case !cgroupInHierarchy(state.CgroupPath):
+		return nil, invalid("cgroup path %q outside %s", state.CgroupPath, cgroupRoot)
 	case state.StdoutLog == "" && state.StderrLog == "":
 		// An attached start: its output goes to the caller.
 	case state.StdoutLog != filepath.Join(bundleDir, stdoutLogName):
@@ -280,5 +283,42 @@ func readUnitState(bundleDir, id string) (*unitState, error) {
 	case state.StderrLog != filepath.Join(bundleDir, stderrLogName):
 		return nil, invalid("stderr log %q", state.StderrLog)
 	}
+	for _, log := range []string{state.StdoutLog, state.StderrLog} {
+		if log == "" {
+			continue
+		}
+		if err := checkBundleLog(log); err != nil {
+			return nil, fmt.Errorf("%w: bundle %s: %w", errUnitStateInvalid, filepath.Base(bundleDir), err)
+		}
+	}
 	return &state, nil
+}
+
+// cgroupInHierarchy reports whether path is a cgroup directory inside the
+// runtime's cgroup v2 hierarchy, below its root: a clean absolute path that
+// does not leave cgroupRoot. The root itself holds every process on the
+// host, so no container's init is supervised by it.
+func cgroupInHierarchy(path string) bool {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return false
+	}
+	rel, err := filepath.Rel(cgroupRoot, path)
+	return err == nil && rel != "." && filepath.IsLocal(rel)
+}
+
+// checkBundleLog refuses a log path in a bundle that is not a regular file
+// there: a symbolic link would take the log outside the bundle. A log that
+// is missing confines nothing away and is accepted; openContainerLog
+// creates it again, without following a link.
+func checkBundleLog(path string) error {
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("%s: %w: mode %s", path, errNotRegularFile, info.Mode().Type())
+	}
+	return nil
 }
