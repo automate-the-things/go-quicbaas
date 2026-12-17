@@ -90,10 +90,9 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 			if err := RefuseRemovedKeys(l.v); err != nil {
 				return nil, err
 			}
-			if err := l.v.Unmarshal(cfg); err != nil {
+			if err := Decode(l.v, cfg); err != nil {
 				return nil, api.NewConfigUnmarshalError("config.Loader.Load", err)
 			}
-			keepBootstrapPresence(l.v, cfg)
 			// Same defence in depth as the loaded path: no decoding route may
 			// turn TLS off.
 			cfg.Security.TLSEnabled = true
@@ -117,10 +116,9 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 	}
 
 	// Unmarshal into config struct
-	if err := l.v.Unmarshal(cfg); err != nil {
+	if err := Decode(l.v, cfg); err != nil {
 		return nil, api.NewConfigUnmarshalError("config.Loader.Load", err)
 	}
-	keepBootstrapPresence(l.v, cfg)
 
 	// TLS is required for EVERYTHING: no config file or environment value
 	// may disable it. The mapstructure binding for security.tls_enabled was
@@ -155,6 +153,19 @@ func BindStorageDirEnv(v *viper.Viper) {
 // value) as an empty value. The decoder leaves a nil value as an absent key,
 // which would read as "no seed" or "no pin"; an empty value is refused by
 // the bootstrap guard. `seed: ""` already decodes to a non-nil empty value.
+// Decode unmarshals every source v holds into cfg and keeps the presence of
+// a bare bootstrap.seed or bootstrap.seed_trust key, which the decoder alone
+// would read as absent. Every path that decodes a node configuration uses
+// it, the Loader and quicbaasd's own viper decode alike, so a bare `seed:`
+// is refused on both.
+func Decode(v *viper.Viper, cfg *Config) error {
+	if err := v.Unmarshal(cfg); err != nil {
+		return err
+	}
+	keepBootstrapPresence(v, cfg)
+	return nil
+}
+
 func keepBootstrapPresence(v *viper.Viper, cfg *Config) {
 	block, ok := v.Get("bootstrap").(map[string]any)
 	if !ok {
