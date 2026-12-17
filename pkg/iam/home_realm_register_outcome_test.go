@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // unbindAfterCreateKV removes key right after a guarded create finds it
@@ -39,15 +41,34 @@ func (k *unbindAfterCreateKV) PutIfAbsent(ctx context.Context, key string, value
 
 // staleOwnerReadKV answers Get for key with a former owner, the way a read
 // from a lagging replica does, while the guarded verbs see the current one.
+// With catchUpAfter > 0 the replica catches up: reads of key after that many
+// stale answers return the stored owner; with 0 it never catches up.
 type staleOwnerReadKV struct {
 	*hrdTestStore
-	key   string
-	stale string
+	key          string
+	stale        string
+	catchUpAfter int
+	staleReads   int
 }
 
 func (k *staleOwnerReadKV) Get(ctx context.Context, key string) ([]byte, error) {
-	if key == k.key {
+	if key == k.key && (k.catchUpAfter == 0 || k.staleReads < k.catchUpAfter) {
+		k.staleReads++
 		return []byte(k.stale), nil
+	}
+	return k.hrdTestStore.Get(ctx, key)
+}
+
+// missReadKV answers Get for key with not-found, the way a replica that has
+// not seen the binding does, while the guarded verbs see it bound.
+type missReadKV struct {
+	*hrdTestStore
+	key string
+}
+
+func (k *missReadKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == k.key {
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "test.get"}
 	}
 	return k.hrdTestStore.Get(ctx, key)
 }
@@ -80,10 +101,13 @@ func TestHomeRealmRegister_BindingRemovedAfterCreate(t *testing.T) {
 
 // A read naming a former owner never gives that former owner success while
 // another tenant holds the name.
+// A read naming a former owner never gives that former owner success while
+// another tenant holds the name: the registration is a conflict naming the
+// owner the store confirms once the lagging replica catches up.
 func TestHomeRealmRegister_StaleOwnerReadIsNotSuccess(t *testing.T) {
 	ctx := context.Background()
 	key := hrdHostKey("login.held.example")
-	store := &staleOwnerReadKV{hrdTestStore: newHRDStore().(*hrdTestStore), key: key, stale: "tenant-former"}
+	store := &staleOwnerReadKV{hrdTestStore: newHRDStore().(*hrdTestStore), key: key, stale: "tenant-former", catchUpAfter: 3}
 	dir, err := NewHomeRealmDirectory(store)
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
@@ -96,9 +120,12 @@ func TestHomeRealmRegister_StaleOwnerReadIsNotSuccess(t *testing.T) {
 	if err == nil {
 		t.Fatal("RegisterHost(tenant-former) succeeded on a stale read while tenant-current holds the name")
 	}
-	var contended *HRDRegistrationContendedError
-	if !errors.As(err, &contended) {
-		t.Fatalf("RegisterHost(tenant-former) = %v, want *HRDRegistrationContendedError", err)
+	var conflict *HRDConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("RegisterHost(tenant-former) = %v, want *HRDConflictError", err)
+	}
+	if conflict.Owner != "tenant-current" {
+		t.Fatalf("conflict Owner = %q, want tenant-current", conflict.Owner)
 	}
 	if got := string(store.data[key]); got != "tenant-current" {
 		t.Fatalf("stored owner = %q, want tenant-current", got)
@@ -107,6 +134,52 @@ func TestHomeRealmRegister_StaleOwnerReadIsNotSuccess(t *testing.T) {
 	// The current owner re-registering is confirmed by the guarded swap.
 	if err := dir.RegisterHost(ctx, "tenant-current", "login.held.example"); err != nil {
 		t.Fatalf("RegisterHost(tenant-current) again: %v, want nil", err)
+	}
+}
+
+// A name that stays bound to another tenant is a conflict even when no read
+// ever names the holder: the client matching *HRDConflictError sees the
+// permanent conflict, with no owner the store did not confirm.
+func TestHomeRealmRegister_StableBindingUnreadableOwnerIsConflict(t *testing.T) {
+	ctx := context.Background()
+	key := hrdHostKey("login.stuck.example")
+	store := &staleOwnerReadKV{hrdTestStore: newHRDStore().(*hrdTestStore), key: key, stale: "tenant-former"}
+	dir, err := NewHomeRealmDirectory(store)
+	if err != nil {
+		t.Fatalf("NewHomeRealmDirectory: %v", err)
+	}
+	if err := dir.RegisterHost(ctx, "tenant-current", "login.stuck.example"); err != nil {
+		t.Fatalf("RegisterHost(tenant-current): %v", err)
+	}
+
+	err = dir.RegisterHost(ctx, "tenant-former", "login.stuck.example")
+	var conflict *HRDConflictError
+	if !errors.As(err, &conflict) {
+		t.Fatalf("RegisterHost(tenant-former) = %v, want *HRDConflictError", err)
+	}
+	if conflict.Owner != "" {
+		t.Fatalf("conflict Owner = %q, want none: no read named the holder", conflict.Owner)
+	}
+}
+
+// A binding the reads never see while the guarded verbs find it bound is
+// unsettled: the registration gives up as contended.
+func TestHomeRealmRegister_UnsettledBindingIsContended(t *testing.T) {
+	ctx := context.Background()
+	key := hrdDomainKey("unsettled.example")
+	store := &missReadKV{hrdTestStore: newHRDStore().(*hrdTestStore), key: key}
+	dir, err := NewHomeRealmDirectory(store)
+	if err != nil {
+		t.Fatalf("NewHomeRealmDirectory: %v", err)
+	}
+	if err := dir.RegisterDomain(ctx, "tenant-a", "unsettled.example"); err != nil {
+		t.Fatalf("RegisterDomain(tenant-a): %v", err)
+	}
+
+	err = dir.RegisterDomain(ctx, "tenant-b", "unsettled.example")
+	var contended *HRDRegistrationContendedError
+	if !errors.As(err, &contended) {
+		t.Fatalf("RegisterDomain(tenant-b) = %v, want *HRDRegistrationContendedError", err)
 	}
 }
 
@@ -142,10 +215,13 @@ func TestHomeRealmRegister_ReadErrorOnBoundNameIsReturned(t *testing.T) {
 // A read naming a former owner never becomes the owner of a conflict: with
 // tenant-b holding the name and a replica still naming tenant-a, tenant-c's
 // registration fails without naming tenant-a.
+// A read naming a former owner never becomes the owner of a conflict: with
+// tenant-b holding the name and a replica still naming tenant-a, tenant-c's
+// registration is a conflict naming tenant-b, the owner the store confirms.
 func TestHomeRealmRegister_ConflictNeverNamesFormerOwner(t *testing.T) {
 	ctx := context.Background()
 	key := hrdDomainKey("three.example")
-	store := &staleOwnerReadKV{hrdTestStore: newHRDStore().(*hrdTestStore), key: key, stale: "tenant-a"}
+	store := &staleOwnerReadKV{hrdTestStore: newHRDStore().(*hrdTestStore), key: key, stale: "tenant-a", catchUpAfter: 2}
 	dir, err := NewHomeRealmDirectory(store)
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
@@ -155,11 +231,11 @@ func TestHomeRealmRegister_ConflictNeverNamesFormerOwner(t *testing.T) {
 	}
 
 	err = dir.RegisterDomain(ctx, "tenant-c", "three.example")
-	if err == nil {
-		t.Fatal("RegisterDomain(tenant-c) succeeded on a name tenant-b holds")
-	}
 	var conflict *HRDConflictError
-	if errors.As(err, &conflict) && conflict.Owner != "tenant-b" {
+	if !errors.As(err, &conflict) {
+		t.Fatalf("RegisterDomain(tenant-c) = %v, want *HRDConflictError", err)
+	}
+	if conflict.Owner != "tenant-b" {
 		t.Fatalf("conflict Owner = %q, want tenant-b, never the former owner", conflict.Owner)
 	}
 	if got := string(store.data[key]); got != "tenant-b" {
