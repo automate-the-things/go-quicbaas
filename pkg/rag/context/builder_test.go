@@ -18,6 +18,7 @@ package context
 import (
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -242,6 +243,33 @@ func TestBuilder_Build_MaxResultsPerChunk(t *testing.T) {
 
 	if len(context.Results) > 3 {
 		t.Errorf("Got %d results, want at most 3", len(context.Results))
+	}
+	// Dropping results past MaxResultsPerChunk is a truncation, whatever
+	// the truncation strategy: the caller must learn results were left out.
+	if !context.Truncated {
+		t.Error("Truncated = false after 7 of 10 results were dropped")
+	}
+
+	for _, strategy := range []TruncationStrategy{TruncationHard, TruncationNone} {
+		cfg := DefaultConfig()
+		cfg.MaxResultsPerChunk = 3
+		cfg.TruncationStrategy = strategy
+		got, err := NewBuilderWithConfig(cfg).Build(results, 8000)
+		if err != nil {
+			t.Fatalf("%s: Build() returned error: %v", strategy, err)
+		}
+		if len(got.Results) != 3 || !got.Truncated {
+			t.Errorf("%s: got %d results, Truncated=%v; want 3, true", strategy, len(got.Results), got.Truncated)
+		}
+	}
+
+	// At or under the cap nothing is dropped and nothing is reported.
+	got, err := builder.Build(results[:3], 8000)
+	if err != nil {
+		t.Fatalf("Build() returned error: %v", err)
+	}
+	if got.Truncated {
+		t.Error("Truncated = true with no result dropped")
 	}
 }
 
@@ -497,6 +525,176 @@ func TestBuilder_Build_Truncated(t *testing.T) {
 	// Verify token limit respected
 	if context.Tokens > 1200 { // Allow some variance
 		t.Errorf("Context has %d tokens, exceeds limit", context.Tokens)
+	}
+}
+
+// TestBuilder_HardTruncation_SingleOversizedResult builds hard-truncated
+// context from one result far larger than the budget: the result is
+// shortened to fit and the context reports the truncation.
+func TestBuilder_HardTruncation_SingleOversizedResult(t *testing.T) {
+	builder := NewBuilderWithConfig(DefaultConfig().WithTruncationStrategy(TruncationHard))
+	results := []Result{{Content: strings.Repeat("word ", 5000), FusionScore: 0.9, Metadata: Metadata{FilePath: "big.go"}}}
+
+	got, err := builder.Build(results, 400)
+	if err != nil {
+		t.Fatalf("Build() returned error: %v", err)
+	}
+	if !got.Truncated {
+		t.Error("Truncated = false after an oversized result was cut to the budget")
+	}
+	if got.Tokens > 400 {
+		t.Errorf("Tokens = %d, exceeds the budget of 400", got.Tokens)
+	}
+	if results[0].Content != strings.Repeat("word ", 5000) {
+		t.Error("the caller's result was modified")
+	}
+}
+
+// TestBuilder_HardTruncationSmallBudget: at a budget of 250 tokens or fewer
+// an oversize first result is still cut, to no more than the budget.
+func TestBuilder_HardTruncationSmallBudget(t *testing.T) {
+	config := DefaultConfig().WithTruncationStrategy(TruncationHard)
+	tokenizer := NewSimpleTokenizerWithMultiplier(config.TokenMultiplier)
+	content := strings.Repeat("word ", 5000)
+	for tokenizer.Count(content) < 2000 {
+		content += content
+	}
+	for _, maxTokens := range []int{100, 250} {
+		builder := NewBuilderWithConfig(config)
+		results := []Result{{Content: content, FusionScore: 0.9, Metadata: Metadata{FilePath: "big.go"}}}
+
+		got, err := builder.Build(results, maxTokens)
+		if err != nil {
+			t.Fatalf("maxTokens %d: Build() returned error: %v", maxTokens, err)
+		}
+		if !got.Truncated {
+			t.Errorf("maxTokens %d: Truncated = false for a first result of %d tokens", maxTokens, tokenizer.Count(content))
+		}
+		if len(got.Results) == 0 {
+			t.Fatalf("maxTokens %d: the first result was dropped", maxTokens)
+		}
+		if n := tokenizer.Count(got.Results[0].Content); n > maxTokens {
+			t.Errorf("maxTokens %d: first result content counts %d tokens", maxTokens, n)
+		}
+	}
+}
+
+// TestBuilder_HardTruncationKeepsAPassageThatFits: just above 250 tokens, a
+// short Markdown passage that fits the budget with its header and metadata
+// is rendered whole, not cut to the budget left after a fixed overhead.
+func TestBuilder_HardTruncationKeepsAPassageThatFits(t *testing.T) {
+	config := DefaultConfig().WithTruncationStrategy(TruncationHard)
+	passage := "Hybrid search fuses vector and keyword scores with reciprocal rank fusion, so a passage that matches both ranks first."
+	for _, maxTokens := range []int{251, 260, 300} {
+		builder := NewBuilderWithConfig(config)
+		results := []Result{{Content: passage, FusionScore: 0.9, Metadata: Metadata{FilePath: "docs/rag.md"}}}
+
+		got, err := builder.BuildWithTemplate(results, TemplateMarkdown, maxTokens)
+		if err != nil {
+			t.Fatalf("maxTokens %d: BuildWithTemplate() returned error: %v", maxTokens, err)
+		}
+		if len(got.Results) != 1 || got.Results[0].Content != passage {
+			t.Fatalf("maxTokens %d: the passage was not kept whole: %+v", maxTokens, got.Results)
+		}
+		if got.Truncated {
+			t.Errorf("maxTokens %d: Truncated = true for a passage that fits", maxTokens)
+		}
+		if !strings.Contains(got.Content, passage) {
+			t.Errorf("maxTokens %d: the rendered context lacks the passage", maxTokens)
+		}
+		if got.Tokens > maxTokens {
+			t.Errorf("maxTokens %d: Tokens = %d exceeds the budget", maxTokens, got.Tokens)
+		}
+	}
+}
+
+// TestBuilder_SmartTruncationKeepsAShortPassage: with a budget between 201
+// and 250 tokens the fixed overhead estimate leaves no room for the passage,
+// yet a short passage fits the rendered context. Smart truncation keeps it
+// whole instead of reporting a retained result with its passage erased
+// (#3526).
+func TestBuilder_SmartTruncationKeepsAShortPassage(t *testing.T) {
+	config := DefaultConfig().WithTruncationStrategy(TruncationSmart)
+	passage := "Hybrid search fuses vector and keyword scores with reciprocal rank fusion, so a passage that matches both ranks first."
+	for _, tmpl := range []Template{config.DefaultTemplate, TemplateMarkdown} {
+		for maxTokens := 201; maxTokens <= 250; maxTokens++ {
+			builder := NewBuilderWithConfig(config)
+			results := []Result{{Content: passage, FusionScore: 0.9, Metadata: Metadata{FilePath: "docs/rag.md"}}}
+
+			got, err := builder.BuildWithTemplate(results, tmpl, maxTokens)
+			if err != nil {
+				t.Fatalf("%s/%d: BuildWithTemplate() returned error: %v", tmpl, maxTokens, err)
+			}
+			if len(got.Results) != 1 || got.Results[0].Content != passage {
+				t.Fatalf("%s/%d: the passage was not kept whole: %+v", tmpl, maxTokens, got.Results)
+			}
+			if got.Truncated {
+				t.Errorf("%s/%d: Truncated = true for a passage that fits", tmpl, maxTokens)
+			}
+			if !strings.Contains(got.Content, passage) {
+				t.Errorf("%s/%d: the rendered context lacks the passage", tmpl, maxTokens)
+			}
+			if got.Tokens > maxTokens {
+				t.Errorf("%s/%d: Tokens = %d exceeds the budget", tmpl, maxTokens, got.Tokens)
+			}
+		}
+	}
+}
+
+// TestBuilder_SmartTruncation_ShortenedContentIsReported builds smart-truncated
+// context whose only result is shortened to fit: no result is dropped, yet the
+// context still reports the truncation.
+func TestBuilder_SmartTruncation_ShortenedContentIsReported(t *testing.T) {
+	builder := NewBuilderWithConfig(DefaultConfig().WithTruncationStrategy(TruncationSmart))
+	results := []Result{{Content: strings.Repeat("word ", 5000), FusionScore: 0.9, Metadata: Metadata{FilePath: "big.go"}}}
+
+	got, err := builder.Build(results, 400)
+	if err != nil {
+		t.Fatalf("Build() returned error: %v", err)
+	}
+	if len(got.Results) != 1 {
+		t.Fatalf("got %d results, want 1", len(got.Results))
+	}
+	if !got.Truncated {
+		t.Error("Truncated = false after the only result was shortened")
+	}
+	if got.Tokens > 400 {
+		t.Errorf("Tokens = %d, exceeds the budget of 400", got.Tokens)
+	}
+}
+
+// TestBuilder_RenderedContextHonoursBudget checks that the rendered context,
+// metadata and citations included, fits the budget, or that the builder
+// refuses with a ContextBudgetError, and that the caller's results are not
+// modified.
+func TestBuilder_RenderedContextHonoursBudget(t *testing.T) {
+	content := strings.Repeat("word ", 5000)
+	path := strings.Repeat("p", 200)
+	for _, strategy := range []TruncationStrategy{TruncationSmart, TruncationHard} {
+		for _, maxTokens := range []int{100, 250, 400} {
+			config := DefaultConfig().WithTruncationStrategy(strategy)
+			config.IncludeCitations = true
+			builder := NewBuilderWithConfig(config)
+			results := []Result{{Content: content, FusionScore: 0.9, Metadata: Metadata{FilePath: path}}}
+
+			got, err := builder.Build(results, maxTokens)
+			if results[0].Content != content {
+				t.Fatalf("%v/%d: the caller's result was modified", strategy, maxTokens)
+			}
+			if err != nil {
+				var budgetErr *ContextBudgetError
+				if !errors.As(err, &budgetErr) {
+					t.Fatalf("%v/%d: Build() returned error %v, want a ContextBudgetError", strategy, maxTokens, err)
+				}
+				continue
+			}
+			if got.Tokens > maxTokens {
+				t.Errorf("%v/%d: Tokens = %d, exceeds the budget", strategy, maxTokens, got.Tokens)
+			}
+			if !got.Truncated {
+				t.Errorf("%v/%d: Truncated = false", strategy, maxTokens)
+			}
+		}
 	}
 }
 

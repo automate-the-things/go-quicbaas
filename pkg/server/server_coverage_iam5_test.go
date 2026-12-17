@@ -57,7 +57,6 @@ func TestServer_StartService_WithKMSAndSecrets(t *testing.T) {
 	srv.config.KMS.Enabled = true
 	srv.config.KMS.Backend = config.BackendTypeSoftware
 	require.NoError(t, srv.startKMS())
-	require.NoError(t, srv.startSecrets())
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 
@@ -186,7 +185,6 @@ func TestServer_Shutdown_DrivesCleanupBranches(t *testing.T) {
 	srv.config.KMS.Enabled = true
 	srv.config.KMS.Backend = config.BackendTypeSoftware
 	require.NoError(t, srv.startKMS())
-	require.NoError(t, srv.startSecrets())
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	require.NoError(t, srv.startService())
 

@@ -559,6 +559,13 @@ var (
 	// ErrTaskIDRequired indicates a task ID is required.
 	ErrTaskIDRequired = errors.New("agent: task ID is required")
 
+	// ErrTaskProjectMismatch indicates a task-bound job request named a
+	// project other than the bound task's: the job runs in the task's
+	// project, and the intake policy consulted is that project's. It is the
+	// caller's to correct, so it unwraps to ErrInvalidInput: REST answers 400
+	// and gRPC InvalidArgument, never a server fault.
+	ErrTaskProjectMismatch = &taskProjectMismatchError{}
+
 	// ErrJobIDRequired indicates a job ID is required.
 	ErrJobIDRequired = errors.New("agent: job ID is required")
 
@@ -1978,3 +1985,14 @@ func jobPersistencePrefix(tenantID string) string {
 	}
 	return "job:" + tenantID + ":"
 }
+
+// taskProjectMismatchError is ErrTaskProjectMismatch's type: a distinct
+// sentinel that is also ErrInvalidInput, so every transport answers it as a
+// request the caller can correct.
+type taskProjectMismatchError struct{}
+
+func (*taskProjectMismatchError) Error() string {
+	return "agent: job project differs from the bound task's project"
+}
+
+func (*taskProjectMismatchError) Unwrap() error { return ErrInvalidInput }

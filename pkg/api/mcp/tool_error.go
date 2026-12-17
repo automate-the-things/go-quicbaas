@@ -132,6 +132,9 @@ func toolErrorCode(err error) int {
 	if fault, ok := service.ClassifyPromptError(err); ok {
 		return toolErrorCodeOf(promptClasses[fault])
 	}
+	if code, ok := policyDocumentErrorClass(err); ok {
+		return toolErrorCodeOf(code)
+	}
 	if code, ok := domainErrorClass(err); ok {
 		return toolErrorCodeOf(code)
 	}

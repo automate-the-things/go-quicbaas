@@ -95,7 +95,13 @@ type Result struct {
 	FilePath  string
 	StartLine int
 	EndLine   int
-	Score     float32
+	// Score is the result's own vector similarity, on the 0-1 scale that
+	// MinScore filters. Results are ordered by RankScore, so Score may rise
+	// down a ranked list.
+	Score float32
+	// RankScore is the ranker's score (a fused RRF score for hybrid
+	// ranking): the ranked results are in descending RankScore order.
+	RankScore float32
 }
 
 // HealthStatus represents pipeline health.
@@ -141,6 +147,13 @@ type SearchOptions struct {
 type Ranker interface {
 	Rank(ctx context.Context, query string, vectorResults, keywordResults []Result) ([]Result, error)
 	Close() error
+}
+
+// WeightedRanker is a Ranker that can fuse hybrid results with per-query
+// vector and keyword weights instead of its configured ones.
+type WeightedRanker interface {
+	Ranker
+	RankWeighted(ctx context.Context, query string, vectorResults, keywordResults []Result, vectorWeight, keywordWeight float32) ([]Result, error)
 }
 
 // ContextBuilder builds context from results.

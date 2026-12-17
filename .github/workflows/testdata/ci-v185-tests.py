@@ -7,10 +7,11 @@ and run under bash with their inputs set.
 
   T1  preflight resolves the toolchain image once, read-only (packages: read),
       and exports toolchain_ref and toolchain_hit.
-  T2  a hit builds nothing: the toolchain job runs only on toolchain_hit
-      false, and every consumer's build step runs only when its pull step
-      missed; the pull with the resolved IMAGE_REF pulls by digest, with no
-      lookup and no build.
+  T2  a hit builds nothing: the toolchain job runs on a hit and a miss,
+      takes main's image with one pull on a hit (IMAGE_REF, the resolved
+      digest) and builds only when that pull missed, and every consumer's
+      build step runs only when its pull step missed; the pull with the
+      resolved IMAGE_REF pulls by digest, with no lookup and no build.
   T3  a miss builds exactly once: the toolchain job builds once and hands
       the image over as an artifact with its id; every consumer (lint, image,
       lint-gates, integration-image, publish-integration-image) needs the
@@ -24,7 +25,8 @@ and run under bash with their inputs set.
   T5  no fork pull request, pull request or merge_group run pushes: publish
       refuses every event but a push or dispatch on main; packages: write is
       on publish-integration-image alone in ci.yml, and its if: admits a push
-      or dispatch on main only; the toolchain job has no packages permission.
+      or dispatch on main only; the toolchain job has packages: read (its
+      one pull on a hit) and no packages: write.
   T6  the integration family follows the same rules: resolve `ci-it:<hash>-
       main` read-only, build once in integration-image, hand it to
       integration and soak (with the package index sum the build hashed),
@@ -341,7 +343,17 @@ if CACHE:   # v1.86.0: data script_paths (a recipe repository tests its recipes 
 
 # ---- T2 a hit builds nothing ------------------------------------------------
 tc_if = job_if("toolchain")
-check("needs.preflight.outputs.toolchain_hit == 'false'" in tc_if, "T2 the toolchain job runs only on a miss")
+tc_main = step(job_block("toolchain"), "Take main's toolchain image (one pull per run)")
+tc_build = re.search(r"\n      - name: Build the toolchain image once\n        if: \$\{\{ (.*?) \}\}", job_block("toolchain"))
+check("toolchain_hit" not in tc_if and "needs.preflight.outputs.verdict == 'run'" in tc_if,
+      "T2 the toolchain job runs on a hit and a miss (its if: does not depend on toolchain_hit)")
+check("id: mainimg" in tc_main and "if: ${{ needs.preflight.outputs.toolchain_hit == 'true' }}" in tc_main
+      and "IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}" in tc_main
+      and "IMAGE_TAR" not in tc_main and "scripts/ci-image-cache.sh pull" in tc_main
+      and 'echo "hit=true" >> "$GITHUB_OUTPUT"' in tc_main,
+      "T2 on a hit the toolchain job takes main's image with one pull by the resolved digest")
+check(tc_build is not None and tc_build.group(1) == "steps.mainimg.outputs.hit != 'true'",
+      "T2 the toolchain job builds only when its pull of main's image missed")
 for name in BUILD_STEP_JOBS:
     b = job_block(name)
     m = re.search(r"\n      - name: Build the toolchain image\n        if: \$\{\{ (.*?) \}\}", b)
@@ -462,7 +474,9 @@ if IT_FAMILY:   # v1.86.0: data it_family
     pi = job_if("publish-integration-image")
     check("github.ref == 'refs/heads/main'" in pi and "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')" in pi
           and "pull_request" not in pi and "merge_group" not in pi, "T5 publish-integration-image runs on a push or dispatch on main only")
-check("packages" not in re.search(r"    permissions:\n((?:      .*\n)+)", tc).group(1), "T5 the toolchain job has no packages permission")
+tc_perms = re.search(r"    permissions:\n((?:      .*\n)+)", tc).group(1)
+check("packages: read\n" in tc_perms and "packages: write" not in tc_perms,
+      "T5 the toolchain job has packages: read and no packages: write")
 
 # ---- T6 the integration family ----------------------------------------------
 if IT_FAMILY:   # v1.86.0: data it_family

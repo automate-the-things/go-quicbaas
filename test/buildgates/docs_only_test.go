@@ -355,7 +355,7 @@ func TestLintBuildsTheToolchainImageAlone(t *testing.T) {
 // integrationNeedsSucceeded is the integration job's status function
 // (ci-template v1.85.2): it names the success of each need, so the shards
 // never skip silently on Actions' implicit success() up the needs chain.
-const integrationNeedsSucceeded = "!cancelled() && needs.preflight.result == 'success' && needs.integration-image.result == 'success'"
+const integrationNeedsSucceeded = "!cancelled() && needs.preflight.result == 'success' && needs.integration-image.result == 'success' && needs.integration-test-image.result == 'success'"
 
 func TestIntegrationRunsOnTheFullTierOnly(t *testing.T) {
 	_, jobs := ciJobs(t, readFile(t, ciWorkflowPath))

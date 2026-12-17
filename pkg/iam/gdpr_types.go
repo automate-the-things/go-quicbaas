@@ -267,6 +267,31 @@ type DataDeletionRequest struct {
 
 	// Metadata contains additional context.
 	Metadata map[string]string `json:"metadata,omitempty" yaml:"metadata,omitempty"`
+
+	// Authorization records the check the request passed when it was
+	// filed. It is written with the request, in the same store write; the
+	// deletion worker refuses a request without it.
+	Authorization *DeletionAuthorization `json:"authorization,omitempty" yaml:"authorization,omitempty"`
+}
+
+// Deletion authorization grants: the subject asked for its own erasure, or
+// another user asked under the tenants:delete grant.
+const (
+	DeletionGrantSelf          = "self"
+	DeletionGrantTenantsDelete = "tenants:delete"
+)
+
+// DeletionAuthorization records who asked for an erasure, for whom, in
+// which tenant and under which grant. It is written only by
+// GDPRManager.RequestDeletion, after the transport has decided the grant;
+// the deletion worker refuses a request without it, or with one that does
+// not match the request.
+type DeletionAuthorization struct {
+	SubjectUserID uint64    `json:"subject_user_id,string" yaml:"subject_user_id"`
+	TenantID      string    `json:"tenant_id" yaml:"tenant_id"`
+	RequestedBy   uint64    `json:"requested_by,string" yaml:"requested_by"`
+	Grant         string    `json:"grant" yaml:"grant"`
+	RecordedAt    time.Time `json:"recorded_at" yaml:"recorded_at"`
 }
 
 // DeletionSummary summarizes what data was deleted.
@@ -458,6 +483,8 @@ type CreateDeletionRequestOptions struct {
 	PreserveCategories []string          `json:"preserve_categories,omitempty"`
 	GracePeriodDays    int               `json:"grace_period_days,omitempty"`
 	Metadata           map[string]string `json:"metadata,omitempty"`
+	// Authorization is stored with the request; only RequestDeletion sets it.
+	Authorization *DeletionAuthorization `json:"authorization,omitempty"`
 }
 
 // ListConsentsOptions contains options for listing consent records.

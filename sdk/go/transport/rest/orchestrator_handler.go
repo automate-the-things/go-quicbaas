@@ -104,13 +104,14 @@ func (h *orchestratorHandler) handleRequest(ctx context.Context, service, method
 		"GetCostSettings":        h.handleGetCostSettings,
 		"SetCostSettings":        h.handleSetCostSettings,
 
-		"DeclareFleetPlacementSpec":   h.handleDeclareFleetPlacementSpec,
-		"GetFleetPlacementSpec":       h.handleGetFleetPlacementSpec,
-		"ListFleetPlacementSpecs":     h.handleListFleetPlacementSpecs,
-		"WithdrawFleetPlacementSpec":  h.handleWithdrawFleetPlacementSpec,
-		"GetFleetPlacementDrift":      h.handleGetFleetPlacementDrift,
-		"ListFleetPlacementConsents":  h.handleListFleetPlacementConsents,
-		"AnswerFleetPlacementConsent": h.handleAnswerFleetPlacementConsent,
+		"DeclareFleetPlacementSpec":    h.handleDeclareFleetPlacementSpec,
+		"GetFleetPlacementSpec":        h.handleGetFleetPlacementSpec,
+		"ListFleetPlacementSpecs":      h.handleListFleetPlacementSpecs,
+		"WithdrawFleetPlacementSpec":   h.handleWithdrawFleetPlacementSpec,
+		"GetFleetPlacementDrift":       h.handleGetFleetPlacementDrift,
+		"ListFleetPlacementConsents":   h.handleListFleetPlacementConsents,
+		"AnswerFleetPlacementConsent":  h.handleAnswerFleetPlacementConsent,
+		"ListFleetPlacementActuations": h.handleListFleetPlacementActuations,
 	}
 
 	handler, ok := handlers[method]

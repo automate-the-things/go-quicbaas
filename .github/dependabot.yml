@@ -12,7 +12,6 @@ version: 2
 updates:
   - package-ecosystem: npm
     directories:
-      - /cmd/quicbaas/frontend
       - /sdk/javascript
       - /sdk/typescript
       - /sdk/typescript/svelte-security
@@ -67,7 +66,6 @@ updates:
       - /deployments/agents/software-factory-worker
       - /deployments/fleet-node
       - /deployments/inference/openvino-npu
-      - /test/e2e
       - /test/integration
       - /test/integration/containerruntime
       - /test/integration/containers/claude-code

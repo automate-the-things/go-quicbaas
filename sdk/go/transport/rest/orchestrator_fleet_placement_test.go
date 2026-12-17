@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
@@ -123,5 +124,49 @@ func TestOrchestratorREST_FleetPlacementRoutes(t *testing.T) {
 	if err := json.Unmarshal([]byte(got[len(want)-1].body), &answer); err != nil || answer["state"] != "granted" ||
 		answer["reason"] != "fine" || len(answer) != 2 {
 		t.Fatalf("answer body = %s (%v), want only state and reason", got[len(want)-1].body, err)
+	}
+}
+
+// TestOrchestratorREST_FleetPlacementActuations lists actuation records on
+// GET /api/v1/fleet/placement-actuations with the tenant and spec as query
+// parameters, and decodes them.
+func TestOrchestratorREST_FleetPlacementActuations(t *testing.T) {
+	var uris []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uris = append(uris, r.Method+" "+r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("spec") == "" {
+			_, _ = io.WriteString(w, `{"count":0}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"actuations":[{"id":"a1","tenant_id":"acme","spec_name":"reviews","spec_generation":3,"role":"review","work_id":"s1","from_host":"h2","to_host":"h1","finding_kind":"host_not_admitted","outcome":"admission_refused","detail":"full","ordered_at":"2026-12-14T09:00:00Z"}],"count":1,"total":12,"limit":5,"offset":10,"next_offset":0}`)
+	}))
+	defer server.Close()
+	client := orchestrator.NewClient(newTestTransport(t, server))
+	ctx := context.Background()
+
+	got, err := client.ListFleetPlacementActuations(ctx, &orchestrator.ListFleetPlacementActuationsRequest{
+		TenantID: "acme", Spec: "reviews", Params: page.Params{Limit: 5, Offset: 10, Sort: "ordered_at:desc", Query: "s1"},
+	})
+	if err != nil || got.Count != 1 || len(got.Actuations) != 1 {
+		t.Fatalf("ListActuations = %+v, %v", got, err)
+	}
+	if got.Total != 12 || got.Limit != 5 || got.Offset != 10 || got.HasMore() {
+		t.Fatalf("envelope = %+v, want the served page", got.Envelope)
+	}
+	if a := got.Actuations[0]; a.ID != "a1" || a.SpecGeneration != 3 || a.WorkID != "s1" || a.ToHost != "h1" ||
+		a.Outcome != "admission_refused" || a.Detail != "full" || a.OrderedAt.IsZero() {
+		t.Fatalf("actuation = %+v", a)
+	}
+	empty, err := client.ListFleetPlacementActuations(ctx, nil)
+	if err != nil || empty.Actuations == nil || len(empty.Actuations) != 0 {
+		t.Fatalf("ListActuations nil = %+v, %v; want an empty, non-nil list", empty, err)
+	}
+	want := []string{
+		"GET /api/v1/fleet/placement-actuations?limit=5&offset=10&q=s1&sort=ordered_at%3Adesc&spec=reviews&tenant_id=acme",
+		"GET /api/v1/fleet/placement-actuations",
+	}
+	if len(uris) != len(want) || uris[0] != want[0] || uris[1] != want[1] {
+		t.Fatalf("requests = %v, want %v", uris, want)
 	}
 }

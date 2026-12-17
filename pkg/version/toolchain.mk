@@ -21,8 +21,9 @@ GOVULNCHECK_VERSION := v1.10.0
 SERENA_VERSION := v2.1.0
 GOPLS_VERSION := v0.24.0
 # Dependency floors for the Go tools the worker image ships, so `trivy image` finds no fixable CVE in them.
-GO_TOOL_DEPENDENCY_FLOORS := github.com/klauspost/compress@v1.20.5 golang.org/x/crypto@v0.60.0 golang.org/x/mod@v0.43.0 golang.org/x/net@v0.63.0 golang.org/x/text@v0.44.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0
+GO_TOOL_DEPENDENCY_FLOORS := github.com/klauspost/compress@v1.20.5 golang.org/x/crypto@v0.61.0 golang.org/x/mod@v0.43.0 golang.org/x/net@v0.65.0 golang.org/x/text@v0.45.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0
 # trivy, which `make security` ends with.
+# The toolchain image builds trivy from source with its Go and the floors: the release binary carries Go 1.27.4 and x/net v0.62.0; the checksums stay for `make install-trivy` and the trusted-firmware variant.
 TRIVY_VERSION := v0.77.0
 TRIVY_SHA256_X86_64 := c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
 TRIVY_SHA256_AARCH64 := fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
@@ -43,9 +44,9 @@ OPENCODE_VERSION := v2.4.4
 OPENCODE_SHA256_X86_64 := c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c
 OPENCODE_SHA256_AARCH64 := dabc62db332545a43a8fa176fefd99294527ddf44d882772a6a9b527430a2e9a
 # gh, the GitHub CLI the worker image carries.
-GH_VERSION := v2.106.1
-GH_SHA256_X86_64 := 1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
-GH_SHA256_AARCH64 := b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024
+GH_VERSION := v2.108.0
+GH_SHA256_X86_64 := 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+GH_SHA256_AARCH64 := 46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02
 # gitleaks, the credential scanner the worker image carries for the ai-native diff guard; the version CI runs.
 # The image builds it from source with GO_TOOL_DEPENDENCY_FLOORS: the release binaries link vulnerable modules.
 GITLEAKS_VERSION := v8.30.1

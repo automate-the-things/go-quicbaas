@@ -52,12 +52,15 @@ var iamUnaryHandlers = map[string]handlerFunc{
 
 	// User lookup, role and approval verbs. Suspend and Unsuspend are absent:
 	// no other transport serves them either.
-	"quicbaas.IAM.User/GetByEmail":     handleIAMUserGetByEmail,
-	"quicbaas.IAM.User/FindByUsername": handleIAMUserFindByUsername,
-	"quicbaas.IAM.User/AssignRole":     handleIAMUserAssignRole,
-	"quicbaas.IAM.User/RevokeRole":     handleIAMUserRevokeRole,
-	"quicbaas.IAM.User/Approve":        handleIAMUserApprove,
-	"quicbaas.IAM.User/Reject":         handleIAMUserReject,
+	"quicbaas.IAM.User/GetByEmail":        handleIAMUserGetByEmail,
+	"quicbaas.IAM.User/FindByUsername":    handleIAMUserFindByUsername,
+	"quicbaas.IAM.User/AssignRole":        handleIAMUserAssignRole,
+	"quicbaas.IAM.User/RevokeRole":        handleIAMUserRevokeRole,
+	"quicbaas.IAM.User/Approve":           handleIAMUserApprove,
+	"quicbaas.IAM.User/Reject":            handleIAMUserReject,
+	"quicbaas.IAM.User/ListRoleBindings":  handleIAMUserListRoleBindings,
+	"quicbaas.IAM.User/AddRoleBinding":    handleIAMUserAddRoleBinding,
+	"quicbaas.IAM.User/RemoveRoleBinding": handleIAMUserRemoveRoleBinding,
 
 	// Role
 	"quicbaas.IAM.Role/Create": handleIAMRoleCreate,

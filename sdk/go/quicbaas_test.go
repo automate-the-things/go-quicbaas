@@ -857,8 +857,11 @@ func (m *mockBackupClientForCoverage) List(ctx context.Context) (*backup.ListBac
 
 type mockIAMClientForCoverage struct{}
 
-func (m *mockIAMClientForCoverage) Tenant() iam.TenantClient   { return nil }
-func (m *mockIAMClientForCoverage) User() iam.UserClient       { return nil }
+func (m *mockIAMClientForCoverage) Tenant() iam.TenantClient { return nil }
+func (m *mockIAMClientForCoverage) User() iam.UserClient     { return nil }
+func (m *mockIAMClientForCoverage) UserRoleBindings() iam.UserRoleBindingClient {
+	return nil
+}
 func (m *mockIAMClientForCoverage) Role() iam.RoleClient       { return nil }
 func (m *mockIAMClientForCoverage) Policy() iam.PolicyClient   { return nil }
 func (m *mockIAMClientForCoverage) PEP() iam.PEPClient         { return nil }

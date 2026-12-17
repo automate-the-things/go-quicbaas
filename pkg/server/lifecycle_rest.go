@@ -306,6 +306,8 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 	// use, keeping barrier/ceremony behaviour symmetric across every
 	// transport.
 	barrierSvc, ceremonySvc := s.buildBarrierCeremonyServices()
+	// Signed policy documents: the same service gRPC and MCP serve.
+	restServer.SetPolicyDocumentService(s.policyDocuments())
 	restServer.SetBarrierService(barrierSvc)
 	restServer.SetCeremonyService(ceremonySvc)
 	restServer.SetTenantBarrierService(s.buildTenantBarrierService())
@@ -322,6 +324,10 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 	// needs no CA handle, so it is always wired.
 	restServer.SetBootstrapService(service.NewBootstrapService(nil))
 	s.logger.Info("Bootstrap service wired into REST server")
+
+	// Serve the OCI distribution registry at /v2 over the object-storage
+	// service (503 until it can be built).
+	s.wireOCIRegistry(restServer)
 
 	// Keep the module's qrdb ModuleAuthFallback seam wired for compatibility
 	// with qrdb's module extension contract. The node-level authenticator is the

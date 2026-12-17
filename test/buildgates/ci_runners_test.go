@@ -456,23 +456,24 @@ func replaceJobRunner(t *testing.T, body, job, runsOn string) string {
 // images (the Docker overflow class; since #2427 the unit shards, coverage and
 // the unit-pass legs too) and CI Gate.
 var jobRunners = map[string]string{
-	"preflight":            preflightRunner,
-	"publish-images":       hostedRunner,
-	"toolchain":            hostedRunner,
-	"unit":                 overflowRunnerDocker,
-	"coverage":             overflowRunnerDocker,
-	"unit-pass":            overflowRunnerDocker,
-	"unit-passes":          hostedRunner,
-	"lint":                 overflowRunnerDocker,
-	"lint-secure-analyzer": overflowRunnerDocker,
-	"lint-vet":             overflowRunnerDocker,
-	"image":                overflowRunnerDocker,
-	"integration-image":    overflowRunnerDocker,
-	"lint-gates":           overflowRunnerDocker,
-	"integration":          overflowRunnerDocker,
-	"gitleaks":             hostedRunner,
-	"ci-gate":              overflowRunnerGate,
-	"queue-sweep":          hostedRunner, // ci-template v1.86.0: API calls only
+	"preflight":              preflightRunner,
+	"publish-images":         hostedRunner,
+	"toolchain":              hostedRunner,
+	"unit":                   overflowRunnerDocker,
+	"coverage":               overflowRunnerDocker,
+	"unit-pass":              overflowRunnerDocker,
+	"unit-passes":            hostedRunner,
+	"lint":                   overflowRunnerDocker,
+	"lint-secure-analyzer":   overflowRunnerDocker,
+	"lint-vet":               overflowRunnerDocker,
+	"image":                  overflowRunnerDocker,
+	"integration-image":      overflowRunnerDocker,
+	"integration-test-image": overflowRunnerDocker,
+	"lint-gates":             overflowRunnerDocker,
+	"integration":            overflowRunnerDocker,
+	"gitleaks":               hostedRunner,
+	"ci-gate":                overflowRunnerGate,
+	"queue-sweep":            hostedRunner, // ci-template v1.86.0: API calls only
 }
 
 // jobRunnerProblems lists each ci.yml job whose runs-on is not its jobRunners
@@ -1734,10 +1735,92 @@ func TestRunnerSelect_DellsFull(t *testing.T) {
 }
 
 // TestCIHeaderNamesTemplateVersion: ci.yml's first line names the
-// ci-template version its rules follow, v1.86.0.
+// ci-template version its rules follow, v1.86.3.
 func TestCIHeaderNamesTemplateVersion(t *testing.T) {
 	first, _, _ := strings.Cut(string(readCI(t)), "\n")
-	if !strings.HasPrefix(first, "# ci-template: v1.86.0 ") {
-		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.86.0 ")
+	if !strings.HasPrefix(first, "# ci-template: v1.86.3 ") {
+		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.86.3 ")
+	}
+}
+
+// ciDownloadStep is one actions/download-artifact step of ci.yml: its first
+// line number (1-based) and its lines.
+type ciDownloadStep struct {
+	line  int
+	lines []string
+}
+
+// key returns the trimmed value of the step's top-level key k ("" if absent),
+// with any trailing comment cut.
+func (s ciDownloadStep) key(k string) string {
+	for _, l := range s.lines {
+		v, ok := strings.CutPrefix(strings.TrimPrefix(strings.TrimSpace(l), "- "), k+":")
+		if ok {
+			v, _, _ = strings.Cut(v, " #")
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// ciDownloadSteps returns ci.yml's actions/download-artifact steps in order.
+func ciDownloadSteps(t *testing.T) []ciDownloadStep {
+	t.Helper()
+	lines := strings.Split(string(readCI(t)), "\n")
+	indent := func(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
+	var steps []ciDownloadStep
+	for i, l := range lines {
+		if !strings.Contains(l, "uses: actions/download-artifact@") {
+			continue
+		}
+		start := i
+		for start > 0 && !strings.HasPrefix(strings.TrimSpace(lines[start]), "- ") {
+			start--
+		}
+		d := indent(lines[start])
+		end := i + 1
+		for end < len(lines) && (strings.TrimSpace(lines[end]) == "" || indent(lines[end]) > d) {
+			end++
+		}
+		steps = append(steps, ciDownloadStep{line: start + 1, lines: lines[start:end]})
+	}
+	return steps
+}
+
+// TestCIDownloadStepsTimeOutAndRetryOnce: ci-template v1.86.2 gives every
+// actions/download-artifact step timeout-minutes: 10, and v1.86.3 retries a
+// failed or stalled first try once: the first try carries an id and
+// continue-on-error: true, and the next download step is <id>_retry, run only
+// when the first try did not succeed.
+func TestCIDownloadStepsTimeOutAndRetryOnce(t *testing.T) {
+	steps := ciDownloadSteps(t)
+	if len(steps) == 0 {
+		t.Fatal("ci.yml has no actions/download-artifact step")
+	}
+	for i, s := range steps {
+		if got := s.key("timeout-minutes"); got != "10" {
+			t.Errorf("ci.yml:%d: download step has timeout-minutes %q; want 10 (v1.86.2)", s.line, got)
+		}
+		id := s.key("id")
+		if id == "" {
+			t.Errorf("ci.yml:%d: download step has no id; its retry cannot test its outcome (v1.86.3)", s.line)
+			continue
+		}
+		if strings.HasSuffix(id, "_retry") {
+			if i == 0 || steps[i-1].key("id")+"_retry" != id {
+				t.Errorf("ci.yml:%d: retry step %s does not follow its first try", s.line, id)
+			}
+			continue
+		}
+		if got := s.key("continue-on-error"); got != "true" {
+			t.Errorf("ci.yml:%d: first try %s has continue-on-error %q; want true so it is retried (v1.86.3)", s.line, id, got)
+		}
+		if i+1 >= len(steps) || steps[i+1].key("id") != id+"_retry" {
+			t.Errorf("ci.yml:%d: first try %s is not followed by its retry step %s_retry (v1.86.3)", s.line, id, id)
+			continue
+		}
+		if cond := steps[i+1].key("if"); !strings.Contains(cond, "steps."+id+".outcome != 'success'") {
+			t.Errorf("ci.yml:%d: retry %s_retry runs on %q; want it only when steps.%s.outcome != 'success'", steps[i+1].line, id, cond, id)
+		}
 	}
 }

@@ -25,61 +25,62 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	OrchestratorService_SpawnSession_FullMethodName                = "/quicbaas.orchestrator.v1.OrchestratorService/SpawnSession"
-	OrchestratorService_PromptSession_FullMethodName               = "/quicbaas.orchestrator.v1.OrchestratorService/PromptSession"
-	OrchestratorService_SessionStatus_FullMethodName               = "/quicbaas.orchestrator.v1.OrchestratorService/SessionStatus"
-	OrchestratorService_CloseSession_FullMethodName                = "/quicbaas.orchestrator.v1.OrchestratorService/CloseSession"
-	OrchestratorService_ListSessions_FullMethodName                = "/quicbaas.orchestrator.v1.OrchestratorService/ListSessions"
-	OrchestratorService_RotateSessionAccount_FullMethodName        = "/quicbaas.orchestrator.v1.OrchestratorService/RotateSessionAccount"
-	OrchestratorService_CreateTask_FullMethodName                  = "/quicbaas.orchestrator.v1.OrchestratorService/CreateTask"
-	OrchestratorService_GetTask_FullMethodName                     = "/quicbaas.orchestrator.v1.OrchestratorService/GetTask"
-	OrchestratorService_ListTasks_FullMethodName                   = "/quicbaas.orchestrator.v1.OrchestratorService/ListTasks"
-	OrchestratorService_ClaimTask_FullMethodName                   = "/quicbaas.orchestrator.v1.OrchestratorService/ClaimTask"
-	OrchestratorService_CompleteTask_FullMethodName                = "/quicbaas.orchestrator.v1.OrchestratorService/CompleteTask"
-	OrchestratorService_BlockTask_FullMethodName                   = "/quicbaas.orchestrator.v1.OrchestratorService/BlockTask"
-	OrchestratorService_ReadmitTask_FullMethodName                 = "/quicbaas.orchestrator.v1.OrchestratorService/ReadmitTask"
-	OrchestratorService_DeleteTask_FullMethodName                  = "/quicbaas.orchestrator.v1.OrchestratorService/DeleteTask"
-	OrchestratorService_DecomposeTask_FullMethodName               = "/quicbaas.orchestrator.v1.OrchestratorService/DecomposeTask"
-	OrchestratorService_StartJob_FullMethodName                    = "/quicbaas.orchestrator.v1.OrchestratorService/StartJob"
-	OrchestratorService_GetJobStatus_FullMethodName                = "/quicbaas.orchestrator.v1.OrchestratorService/GetJobStatus"
-	OrchestratorService_CancelJob_FullMethodName                   = "/quicbaas.orchestrator.v1.OrchestratorService/CancelJob"
-	OrchestratorService_ListJobs_FullMethodName                    = "/quicbaas.orchestrator.v1.OrchestratorService/ListJobs"
-	OrchestratorService_SubscribeJobEvents_FullMethodName          = "/quicbaas.orchestrator.v1.OrchestratorService/SubscribeJobEvents"
-	OrchestratorService_ListBackends_FullMethodName                = "/quicbaas.orchestrator.v1.OrchestratorService/ListBackends"
-	OrchestratorService_ListRunners_FullMethodName                 = "/quicbaas.orchestrator.v1.OrchestratorService/ListRunners"
-	OrchestratorService_ListWorkflows_FullMethodName               = "/quicbaas.orchestrator.v1.OrchestratorService/ListWorkflows"
-	OrchestratorService_CreateWorkflow_FullMethodName              = "/quicbaas.orchestrator.v1.OrchestratorService/CreateWorkflow"
-	OrchestratorService_GetWorkflow_FullMethodName                 = "/quicbaas.orchestrator.v1.OrchestratorService/GetWorkflow"
-	OrchestratorService_UpdateWorkflow_FullMethodName              = "/quicbaas.orchestrator.v1.OrchestratorService/UpdateWorkflow"
-	OrchestratorService_DeleteWorkflow_FullMethodName              = "/quicbaas.orchestrator.v1.OrchestratorService/DeleteWorkflow"
-	OrchestratorService_Health_FullMethodName                      = "/quicbaas.orchestrator.v1.OrchestratorService/Health"
-	OrchestratorService_RegisterFleetNode_FullMethodName           = "/quicbaas.orchestrator.v1.OrchestratorService/RegisterFleetNode"
-	OrchestratorService_GetFleetNode_FullMethodName                = "/quicbaas.orchestrator.v1.OrchestratorService/GetFleetNode"
-	OrchestratorService_ListFleetNodes_FullMethodName              = "/quicbaas.orchestrator.v1.OrchestratorService/ListFleetNodes"
-	OrchestratorService_RemoveFleetNode_FullMethodName             = "/quicbaas.orchestrator.v1.OrchestratorService/RemoveFleetNode"
-	OrchestratorService_FleetNodeHeartbeat_FullMethodName          = "/quicbaas.orchestrator.v1.OrchestratorService/FleetNodeHeartbeat"
-	OrchestratorService_ListBackendModels_FullMethodName           = "/quicbaas.orchestrator.v1.OrchestratorService/ListBackendModels"
-	OrchestratorService_PushEvents_FullMethodName                  = "/quicbaas.orchestrator.v1.OrchestratorService/PushEvents"
-	OrchestratorService_SubscribeSessionEvents_FullMethodName      = "/quicbaas.orchestrator.v1.OrchestratorService/SubscribeSessionEvents"
-	OrchestratorService_GetSessionConversation_FullMethodName      = "/quicbaas.orchestrator.v1.OrchestratorService/GetSessionConversation"
-	OrchestratorService_GetSpendReport_FullMethodName              = "/quicbaas.orchestrator.v1.OrchestratorService/GetSpendReport"
-	OrchestratorService_GetTenantSpendPolicy_FullMethodName        = "/quicbaas.orchestrator.v1.OrchestratorService/GetTenantSpendPolicy"
-	OrchestratorService_SetTenantSpendPolicy_FullMethodName        = "/quicbaas.orchestrator.v1.OrchestratorService/SetTenantSpendPolicy"
-	OrchestratorService_Inference_FullMethodName                   = "/quicbaas.orchestrator.v1.OrchestratorService/Inference"
-	OrchestratorService_InferenceStream_FullMethodName             = "/quicbaas.orchestrator.v1.OrchestratorService/InferenceStream"
-	OrchestratorService_SpawnChildJob_FullMethodName               = "/quicbaas.orchestrator.v1.OrchestratorService/SpawnChildJob"
-	OrchestratorService_SubmitTaskArtifacts_FullMethodName         = "/quicbaas.orchestrator.v1.OrchestratorService/SubmitTaskArtifacts"
-	OrchestratorService_ListTaskArtifacts_FullMethodName           = "/quicbaas.orchestrator.v1.OrchestratorService/ListTaskArtifacts"
-	OrchestratorService_GetTaskArtifact_FullMethodName             = "/quicbaas.orchestrator.v1.OrchestratorService/GetTaskArtifact"
-	OrchestratorService_GetCostSettings_FullMethodName             = "/quicbaas.orchestrator.v1.OrchestratorService/GetCostSettings"
-	OrchestratorService_SetCostSettings_FullMethodName             = "/quicbaas.orchestrator.v1.OrchestratorService/SetCostSettings"
-	OrchestratorService_DeclareFleetPlacementSpec_FullMethodName   = "/quicbaas.orchestrator.v1.OrchestratorService/DeclareFleetPlacementSpec"
-	OrchestratorService_GetFleetPlacementSpec_FullMethodName       = "/quicbaas.orchestrator.v1.OrchestratorService/GetFleetPlacementSpec"
-	OrchestratorService_ListFleetPlacementSpecs_FullMethodName     = "/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementSpecs"
-	OrchestratorService_WithdrawFleetPlacementSpec_FullMethodName  = "/quicbaas.orchestrator.v1.OrchestratorService/WithdrawFleetPlacementSpec"
-	OrchestratorService_GetFleetPlacementDrift_FullMethodName      = "/quicbaas.orchestrator.v1.OrchestratorService/GetFleetPlacementDrift"
-	OrchestratorService_ListFleetPlacementConsents_FullMethodName  = "/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementConsents"
-	OrchestratorService_AnswerFleetPlacementConsent_FullMethodName = "/quicbaas.orchestrator.v1.OrchestratorService/AnswerFleetPlacementConsent"
+	OrchestratorService_SpawnSession_FullMethodName                 = "/quicbaas.orchestrator.v1.OrchestratorService/SpawnSession"
+	OrchestratorService_PromptSession_FullMethodName                = "/quicbaas.orchestrator.v1.OrchestratorService/PromptSession"
+	OrchestratorService_SessionStatus_FullMethodName                = "/quicbaas.orchestrator.v1.OrchestratorService/SessionStatus"
+	OrchestratorService_CloseSession_FullMethodName                 = "/quicbaas.orchestrator.v1.OrchestratorService/CloseSession"
+	OrchestratorService_ListSessions_FullMethodName                 = "/quicbaas.orchestrator.v1.OrchestratorService/ListSessions"
+	OrchestratorService_RotateSessionAccount_FullMethodName         = "/quicbaas.orchestrator.v1.OrchestratorService/RotateSessionAccount"
+	OrchestratorService_CreateTask_FullMethodName                   = "/quicbaas.orchestrator.v1.OrchestratorService/CreateTask"
+	OrchestratorService_GetTask_FullMethodName                      = "/quicbaas.orchestrator.v1.OrchestratorService/GetTask"
+	OrchestratorService_ListTasks_FullMethodName                    = "/quicbaas.orchestrator.v1.OrchestratorService/ListTasks"
+	OrchestratorService_ClaimTask_FullMethodName                    = "/quicbaas.orchestrator.v1.OrchestratorService/ClaimTask"
+	OrchestratorService_CompleteTask_FullMethodName                 = "/quicbaas.orchestrator.v1.OrchestratorService/CompleteTask"
+	OrchestratorService_BlockTask_FullMethodName                    = "/quicbaas.orchestrator.v1.OrchestratorService/BlockTask"
+	OrchestratorService_ReadmitTask_FullMethodName                  = "/quicbaas.orchestrator.v1.OrchestratorService/ReadmitTask"
+	OrchestratorService_DeleteTask_FullMethodName                   = "/quicbaas.orchestrator.v1.OrchestratorService/DeleteTask"
+	OrchestratorService_DecomposeTask_FullMethodName                = "/quicbaas.orchestrator.v1.OrchestratorService/DecomposeTask"
+	OrchestratorService_StartJob_FullMethodName                     = "/quicbaas.orchestrator.v1.OrchestratorService/StartJob"
+	OrchestratorService_GetJobStatus_FullMethodName                 = "/quicbaas.orchestrator.v1.OrchestratorService/GetJobStatus"
+	OrchestratorService_CancelJob_FullMethodName                    = "/quicbaas.orchestrator.v1.OrchestratorService/CancelJob"
+	OrchestratorService_ListJobs_FullMethodName                     = "/quicbaas.orchestrator.v1.OrchestratorService/ListJobs"
+	OrchestratorService_SubscribeJobEvents_FullMethodName           = "/quicbaas.orchestrator.v1.OrchestratorService/SubscribeJobEvents"
+	OrchestratorService_ListBackends_FullMethodName                 = "/quicbaas.orchestrator.v1.OrchestratorService/ListBackends"
+	OrchestratorService_ListRunners_FullMethodName                  = "/quicbaas.orchestrator.v1.OrchestratorService/ListRunners"
+	OrchestratorService_ListWorkflows_FullMethodName                = "/quicbaas.orchestrator.v1.OrchestratorService/ListWorkflows"
+	OrchestratorService_CreateWorkflow_FullMethodName               = "/quicbaas.orchestrator.v1.OrchestratorService/CreateWorkflow"
+	OrchestratorService_GetWorkflow_FullMethodName                  = "/quicbaas.orchestrator.v1.OrchestratorService/GetWorkflow"
+	OrchestratorService_UpdateWorkflow_FullMethodName               = "/quicbaas.orchestrator.v1.OrchestratorService/UpdateWorkflow"
+	OrchestratorService_DeleteWorkflow_FullMethodName               = "/quicbaas.orchestrator.v1.OrchestratorService/DeleteWorkflow"
+	OrchestratorService_Health_FullMethodName                       = "/quicbaas.orchestrator.v1.OrchestratorService/Health"
+	OrchestratorService_RegisterFleetNode_FullMethodName            = "/quicbaas.orchestrator.v1.OrchestratorService/RegisterFleetNode"
+	OrchestratorService_GetFleetNode_FullMethodName                 = "/quicbaas.orchestrator.v1.OrchestratorService/GetFleetNode"
+	OrchestratorService_ListFleetNodes_FullMethodName               = "/quicbaas.orchestrator.v1.OrchestratorService/ListFleetNodes"
+	OrchestratorService_RemoveFleetNode_FullMethodName              = "/quicbaas.orchestrator.v1.OrchestratorService/RemoveFleetNode"
+	OrchestratorService_FleetNodeHeartbeat_FullMethodName           = "/quicbaas.orchestrator.v1.OrchestratorService/FleetNodeHeartbeat"
+	OrchestratorService_ListBackendModels_FullMethodName            = "/quicbaas.orchestrator.v1.OrchestratorService/ListBackendModels"
+	OrchestratorService_PushEvents_FullMethodName                   = "/quicbaas.orchestrator.v1.OrchestratorService/PushEvents"
+	OrchestratorService_SubscribeSessionEvents_FullMethodName       = "/quicbaas.orchestrator.v1.OrchestratorService/SubscribeSessionEvents"
+	OrchestratorService_GetSessionConversation_FullMethodName       = "/quicbaas.orchestrator.v1.OrchestratorService/GetSessionConversation"
+	OrchestratorService_GetSpendReport_FullMethodName               = "/quicbaas.orchestrator.v1.OrchestratorService/GetSpendReport"
+	OrchestratorService_GetTenantSpendPolicy_FullMethodName         = "/quicbaas.orchestrator.v1.OrchestratorService/GetTenantSpendPolicy"
+	OrchestratorService_SetTenantSpendPolicy_FullMethodName         = "/quicbaas.orchestrator.v1.OrchestratorService/SetTenantSpendPolicy"
+	OrchestratorService_Inference_FullMethodName                    = "/quicbaas.orchestrator.v1.OrchestratorService/Inference"
+	OrchestratorService_InferenceStream_FullMethodName              = "/quicbaas.orchestrator.v1.OrchestratorService/InferenceStream"
+	OrchestratorService_SpawnChildJob_FullMethodName                = "/quicbaas.orchestrator.v1.OrchestratorService/SpawnChildJob"
+	OrchestratorService_SubmitTaskArtifacts_FullMethodName          = "/quicbaas.orchestrator.v1.OrchestratorService/SubmitTaskArtifacts"
+	OrchestratorService_ListTaskArtifacts_FullMethodName            = "/quicbaas.orchestrator.v1.OrchestratorService/ListTaskArtifacts"
+	OrchestratorService_GetTaskArtifact_FullMethodName              = "/quicbaas.orchestrator.v1.OrchestratorService/GetTaskArtifact"
+	OrchestratorService_GetCostSettings_FullMethodName              = "/quicbaas.orchestrator.v1.OrchestratorService/GetCostSettings"
+	OrchestratorService_SetCostSettings_FullMethodName              = "/quicbaas.orchestrator.v1.OrchestratorService/SetCostSettings"
+	OrchestratorService_DeclareFleetPlacementSpec_FullMethodName    = "/quicbaas.orchestrator.v1.OrchestratorService/DeclareFleetPlacementSpec"
+	OrchestratorService_GetFleetPlacementSpec_FullMethodName        = "/quicbaas.orchestrator.v1.OrchestratorService/GetFleetPlacementSpec"
+	OrchestratorService_ListFleetPlacementSpecs_FullMethodName      = "/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementSpecs"
+	OrchestratorService_WithdrawFleetPlacementSpec_FullMethodName   = "/quicbaas.orchestrator.v1.OrchestratorService/WithdrawFleetPlacementSpec"
+	OrchestratorService_GetFleetPlacementDrift_FullMethodName       = "/quicbaas.orchestrator.v1.OrchestratorService/GetFleetPlacementDrift"
+	OrchestratorService_ListFleetPlacementConsents_FullMethodName   = "/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementConsents"
+	OrchestratorService_AnswerFleetPlacementConsent_FullMethodName  = "/quicbaas.orchestrator.v1.OrchestratorService/AnswerFleetPlacementConsent"
+	OrchestratorService_ListFleetPlacementActuations_FullMethodName = "/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementActuations"
 )
 
 // OrchestratorServiceClient is the client API for OrchestratorService service.
@@ -238,6 +239,9 @@ type OrchestratorServiceClient interface {
 	// request as the authenticated subject. An answered request is
 	// ALREADY_EXISTS: an answer is final.
 	AnswerFleetPlacementConsent(ctx context.Context, in *AnswerFleetPlacementConsentRequest, opts ...grpc.CallOption) (*FleetPlacementConsentRequest, error)
+	// ListFleetPlacementActuations lists the tenant's actuation records: one
+	// per move the actuator ordered and outcome, failures included.
+	ListFleetPlacementActuations(ctx context.Context, in *ListFleetPlacementActuationsRequest, opts ...grpc.CallOption) (*ListFleetPlacementActuationsResponse, error)
 }
 
 type orchestratorServiceClient struct {
@@ -828,6 +832,16 @@ func (c *orchestratorServiceClient) AnswerFleetPlacementConsent(ctx context.Cont
 	return out, nil
 }
 
+func (c *orchestratorServiceClient) ListFleetPlacementActuations(ctx context.Context, in *ListFleetPlacementActuationsRequest, opts ...grpc.CallOption) (*ListFleetPlacementActuationsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListFleetPlacementActuationsResponse)
+	err := c.cc.Invoke(ctx, OrchestratorService_ListFleetPlacementActuations_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // OrchestratorServiceServer is the server API for OrchestratorService service.
 // All implementations should embed UnimplementedOrchestratorServiceServer
 // for forward compatibility.
@@ -984,6 +998,9 @@ type OrchestratorServiceServer interface {
 	// request as the authenticated subject. An answered request is
 	// ALREADY_EXISTS: an answer is final.
 	AnswerFleetPlacementConsent(context.Context, *AnswerFleetPlacementConsentRequest) (*FleetPlacementConsentRequest, error)
+	// ListFleetPlacementActuations lists the tenant's actuation records: one
+	// per move the actuator ordered and outcome, failures included.
+	ListFleetPlacementActuations(context.Context, *ListFleetPlacementActuationsRequest) (*ListFleetPlacementActuationsResponse, error)
 }
 
 // UnimplementedOrchestratorServiceServer should be embedded to have
@@ -1157,6 +1174,9 @@ func (UnimplementedOrchestratorServiceServer) ListFleetPlacementConsents(context
 }
 func (UnimplementedOrchestratorServiceServer) AnswerFleetPlacementConsent(context.Context, *AnswerFleetPlacementConsentRequest) (*FleetPlacementConsentRequest, error) {
 	return nil, status.Error(codes.Unimplemented, "method AnswerFleetPlacementConsent not implemented")
+}
+func (UnimplementedOrchestratorServiceServer) ListFleetPlacementActuations(context.Context, *ListFleetPlacementActuationsRequest) (*ListFleetPlacementActuationsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListFleetPlacementActuations not implemented")
 }
 func (UnimplementedOrchestratorServiceServer) testEmbeddedByValue() {}
 
@@ -2136,6 +2156,24 @@ func _OrchestratorService_AnswerFleetPlacementConsent_Handler(srv interface{}, c
 	return interceptor(ctx, in, info, handler)
 }
 
+func _OrchestratorService_ListFleetPlacementActuations_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListFleetPlacementActuationsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(OrchestratorServiceServer).ListFleetPlacementActuations(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: OrchestratorService_ListFleetPlacementActuations_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(OrchestratorServiceServer).ListFleetPlacementActuations(ctx, req.(*ListFleetPlacementActuationsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // OrchestratorService_ServiceDesc is the grpc.ServiceDesc for OrchestratorService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -2346,6 +2384,10 @@ var OrchestratorService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "AnswerFleetPlacementConsent",
 			Handler:    _OrchestratorService_AnswerFleetPlacementConsent_Handler,
+		},
+		{
+			MethodName: "ListFleetPlacementActuations",
+			Handler:    _OrchestratorService_ListFleetPlacementActuations_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

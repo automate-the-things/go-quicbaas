@@ -11,8 +11,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 )
 
 func TestGetAllRAGTools(t *testing.T) {
@@ -133,134 +135,6 @@ func TestRAGBuildContextTool_Schema(t *testing.T) {
 	}
 }
 
-func TestGetStringFromMetadata(t *testing.T) {
-	tests := []struct {
-		name     string
-		metadata map[string]string
-		key      string
-		expected string
-	}{
-		{"nil metadata", nil, "key", ""},
-		{"empty metadata", map[string]string{}, "key", ""},
-		{"key not found", map[string]string{"other": "value"}, "key", ""},
-		{"key found", map[string]string{"key": "value"}, "key", "value"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := getStringFromMetadata(tt.metadata, tt.key)
-			if result != tt.expected {
-				t.Errorf("getStringFromMetadata() = %v, want %v", result, tt.expected)
-			}
-		})
-	}
-}
-
-func TestGetIntFromMetadata(t *testing.T) {
-	tests := []struct {
-		name     string
-		metadata map[string]string
-		key      string
-		expected int
-	}{
-		{"nil metadata", nil, "key", 0},
-		{"empty metadata", map[string]string{}, "key", 0},
-		{"key not found", map[string]string{"other": "123"}, "key", 0},
-		{"key found with valid int", map[string]string{"key": "42"}, "key", 42},
-		{"key found with invalid int", map[string]string{"key": "invalid"}, "key", 0},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := getIntFromMetadata(tt.metadata, tt.key)
-			if result != tt.expected {
-				t.Errorf("getIntFromMetadata() = %v, want %v", result, tt.expected)
-			}
-		})
-	}
-}
-
-func TestGetIntFromStringMap(t *testing.T) {
-	tests := []struct {
-		name     string
-		m        map[string]string
-		key      string
-		expected int
-	}{
-		{"nil map", nil, "key", 0},
-		{"empty map", map[string]string{}, "key", 0},
-		{"key not found", map[string]string{"other": "123"}, "key", 0},
-		{"key found with valid int", map[string]string{"key": "42"}, "key", 42},
-		{"key found with invalid int", map[string]string{"key": "invalid"}, "key", 0},
-		{"negative int", map[string]string{"key": "-10"}, "key", -10},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := getIntFromStringMap(tt.m, tt.key)
-			if result != tt.expected {
-				t.Errorf("getIntFromStringMap() = %v, want %v", result, tt.expected)
-			}
-		})
-	}
-}
-
-func TestGetStringFromInterfaceMetadata(t *testing.T) {
-	tests := []struct {
-		name     string
-		metadata map[string]interface{}
-		key      string
-		expected string
-	}{
-		{"nil metadata", nil, "key", ""},
-		{"empty metadata", map[string]interface{}{}, "key", ""},
-		{"key not found", map[string]interface{}{"other": "value"}, "key", ""},
-		{"key found with string", map[string]interface{}{"key": "value"}, "key", "value"},
-		{"key found with non-string", map[string]interface{}{"key": 123}, "key", ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := getStringFromInterfaceMetadata(tt.metadata, tt.key)
-			if result != tt.expected {
-				t.Errorf("getStringFromInterfaceMetadata() = %v, want %v", result, tt.expected)
-			}
-		})
-	}
-}
-
-func TestGetIntFromInterfaceMetadata(t *testing.T) {
-	tests := []struct {
-		name     string
-		metadata map[string]interface{}
-		key      string
-		expected int
-	}{
-		{"nil metadata", nil, "key", 0},
-		{"empty metadata", map[string]interface{}{}, "key", 0},
-		{"key not found", map[string]interface{}{"other": 123}, "key", 0},
-		{"key found with int", map[string]interface{}{"key": 42}, "key", 42},
-		{"key found with int64", map[string]interface{}{"key": int64(100)}, "key", 100},
-		{"key found with float64", map[string]interface{}{"key": float64(75.0)}, "key", 75},
-		{"key found with string int", map[string]interface{}{"key": "50"}, "key", 50},
-		{"key found with invalid string", map[string]interface{}{"key": "invalid"}, "key", 0},
-		{"key found with unsupported type", map[string]interface{}{"key": []int{1, 2, 3}}, "key", 0},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := getIntFromInterfaceMetadata(tt.metadata, tt.key)
-			if result != tt.expected {
-				t.Errorf("getIntFromInterfaceMetadata() = %v, want %v", result, tt.expected)
-			}
-		})
-	}
-}
-
-// =============================================================================
-// RAG Tool Error Path Tests
-// =============================================================================
-
 func TestHandleRAGQuery_MissingQueryParam(t *testing.T) {
 	svc := &extendedMockService{
 		ollamaSvc: &mockOllamaService{},
@@ -306,6 +180,96 @@ func TestHandleRAGQuery_OllamaServiceNotConfigured(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, result)
 	assert.Contains(t, err.Error(), "ollama service not configured")
+}
+
+// ragSearchMockService serves an Ollama that embeds every query and a vector
+// store that records the search it is asked for.
+type ragSearchMockService struct {
+	extendedMockService
+	vectorSvc service.VectorService
+}
+
+func (m *ragSearchMockService) Vector() service.VectorService { return m.vectorSvc }
+
+// TestHandleRAGQuery_ExplicitZeroMinScoreReachesSearch proves min_score "0"
+// disables the similarity filter, as quicbaas_rag_query did before #1611:
+// only an omitted min_score takes the 0.7 default. The search returns one
+// cosine hit of similarity 0.5, which an explicit "0" keeps and an omitted
+// min_score drops.
+func TestHandleRAGQuery_ExplicitZeroMinScoreReachesSearch(t *testing.T) {
+	var searched *service.SearchSimilarRequest
+	svc := &ragSearchMockService{
+		extendedMockService: extendedMockService{ollamaSvc: &mocks.MockOllamaService{
+			EmbedFunc: func(context.Context, *service.OllamaEmbedRequest) (*service.OllamaEmbedResponse, error) {
+				return &service.OllamaEmbedResponse{Embedding: []float32{0.1, 0.2}}, nil
+			},
+		}},
+		vectorSvc: &mocks.MockVectorService{
+			GetNamespaceInfoFunc: func(context.Context, *service.GetNamespaceInfoRequest) (*service.GetNamespaceInfoResponse, error) {
+				return &service.GetNamespaceInfoResponse{DistanceMetric: "COSINE"}, nil
+			},
+			SearchSimilarFunc: func(_ context.Context, r *service.SearchSimilarRequest) (*service.SearchSimilarResponse, error) {
+				searched = r
+				// Cosine distance 0.5 is similarity 0.5: below the 0.7 default.
+				return &service.SearchSimilarResponse{Results: []*service.VectorSearchResult{{
+					ID: 1, Distance: 0.5, Score: 0.5,
+					Metadata: map[string]interface{}{"content": "chunk one", "file_path": "one.go"},
+				}}}, nil
+			},
+		},
+	}
+	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
+	registry := NewToolRegistry(svc, log)
+
+	query := func(args map[string]interface{}) map[string]interface{} {
+		t.Helper()
+		out, err := registry.ExecuteTool(context.Background(), "quicbaas_rag_query", args)
+		require.NoError(t, err)
+		require.NotNil(t, searched)
+		resp, ok := out.(map[string]interface{})
+		require.True(t, ok, "response is %T", out)
+		return resp
+	}
+
+	explicitZero := query(map[string]interface{}{"query": "test query", "namespace": "test", "min_score": "0"})
+	assert.Equal(t, 1, explicitZero["result_count"], "an explicit min_score 0 keeps the 0.5 hit")
+	citations, ok := explicitZero["citations"].([]map[string]interface{})
+	require.True(t, ok)
+	require.Len(t, citations, 1)
+	assert.InDelta(t, 0.5, citations[0]["score"], 1e-6)
+
+	omitted := query(map[string]interface{}{"query": "test query", "namespace": "test"})
+	assert.Equal(t, 0, omitted["result_count"], "an omitted min_score takes the 0.7 default and drops the 0.5 hit")
+}
+
+// TestHandleRAGQuery_MalformedMinScoreIsRefused checks that a min_score that
+// does not parse is refused as invalid input instead of running the query
+// with the default threshold.
+func TestHandleRAGQuery_MalformedMinScoreIsRefused(t *testing.T) {
+	searched := false
+	svc := &ragSearchMockService{
+		extendedMockService: extendedMockService{ollamaSvc: &mocks.MockOllamaService{
+			EmbedFunc: func(context.Context, *service.OllamaEmbedRequest) (*service.OllamaEmbedResponse, error) {
+				return &service.OllamaEmbedResponse{Embedding: []float32{0.1, 0.2}}, nil
+			},
+		}},
+		vectorSvc: &mocks.MockVectorService{
+			SearchSimilarFunc: func(context.Context, *service.SearchSimilarRequest) (*service.SearchSimilarResponse, error) {
+				searched = true
+				return &service.SearchSimilarResponse{}, nil
+			},
+		},
+	}
+	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
+	registry := NewToolRegistry(svc, log)
+
+	_, err := registry.ExecuteTool(context.Background(), "quicbaas_rag_query",
+		map[string]interface{}{"query": "test query", "namespace": "test", "min_score": "abc"})
+	require.Error(t, err)
+	var qbErr *qberrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, qberrors.ErrInvalidInput, qbErr.Code)
+	assert.False(t, searched, "the search must not run")
 }
 
 func TestExecuteRAGTool_UnknownRAGTool(t *testing.T) {

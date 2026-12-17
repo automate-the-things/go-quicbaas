@@ -212,7 +212,7 @@ func TestServer_StartKMS_TT_BackendConstructFailurePropagates(t *testing.T) {
 // a secrets-manager construction failure as an operation-failed error.
 func TestServer_StartSecrets_TT_ManagerFailurePropagates(t *testing.T) {
 	saveAndRestoreSeams(t)
-	srv := withTempServer(t)
+	srv := withSecretsTestNode(t, withTempServer(t))
 
 	sentinel := errors.New("secrets manager init failed")
 	newSecretsMgr = func(_ *secrets.ManagerOptions) (*secrets.Manager, error) {

@@ -63,6 +63,11 @@ type ActuationResult struct {
 	// Unactionable are findings with nothing to move: no candidate host, an
 	// operator decision, or a relocation that names no work.
 	Unactionable []DriftFinding `json:"unactionable,omitempty"`
+	// Causes holds, by record id, the raw error behind each Failed and
+	// AdmissionRefused record, for the in-process caller to log. It is never
+	// stored or served: a record's Detail carries only actuationDetail's
+	// tenant-safe reason.
+	Causes map[string]error `json:"-"`
 }
 
 // PlacementActuator turns a drift report into moves. It consumes the report
@@ -176,16 +181,24 @@ func (a *PlacementActuator) order(ctx context.Context, result *ActuationResult, 
 		Role: move.Role, WorkID: move.WorkID, FromHost: move.FromHost, ToHost: move.ToHost,
 		FindingKind: kind, OrderedAt: a.now(),
 	}
+	var cause error
 	if err := a.admission.AdmitPlacement(ctx, move.TenantID, move.ToHost); err != nil {
-		rec.Outcome, rec.Detail = ActuationAdmissionRefused, err.Error()
+		rec.Outcome, cause = ActuationAdmissionRefused, err
 	} else if err := a.relocator.Relocate(ctx, move); err != nil {
-		rec.Outcome, rec.Detail = ActuationFailed, err.Error()
+		rec.Outcome, cause = ActuationFailed, err
 	} else {
 		rec.Outcome = ActuationRelocated
 	}
+	rec.Detail = actuationDetail(rec.Outcome, cause)
 	stored, _, err := a.ledger.Record(ctx, rec)
 	if err != nil {
-		return fmt.Errorf("placement actuation: move %s was %s but its record was not written: %w", move, rec.Outcome, err)
+		return fmt.Errorf("placement actuation: move %s was %s but its record was not written: %w", move, rec.Outcome, errors.Join(err, cause))
+	}
+	if cause != nil {
+		if result.Causes == nil {
+			result.Causes = make(map[string]error)
+		}
+		result.Causes[stored.ID] = cause
 	}
 	switch stored.Outcome {
 	case ActuationRelocated:
@@ -196,4 +209,26 @@ func (a *PlacementActuator) order(ctx context.Context, result *ActuationResult, 
 		result.AdmissionRefused = append(result.AdmissionRefused, stored)
 	}
 	return nil
+}
+
+// actuationDetail is the Detail stored for a move's outcome. It is served to
+// every placement:read caller of the tenant, so it never carries raw error
+// text, which can name internal hosts, keys or paths: an admission refusal
+// keeps the destination's own refusal reasons (its nodes and their limits,
+// never the registry's cause), and any other failure is a fixed reason. The
+// raw error stays in ActuationResult.Causes.
+func actuationDetail(outcome ActuationOutcome, cause error) string {
+	if cause == nil {
+		return ""
+	}
+	if outcome == ActuationAdmissionRefused {
+		var refused *PlacementAdmissionRefusedError
+		if errors.As(cause, &refused) {
+			public := *refused
+			public.Cause = nil
+			return public.Error()
+		}
+		return "placement admission refused the destination"
+	}
+	return "relocation failed"
 }

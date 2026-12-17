@@ -38,7 +38,7 @@ graph TD
     SecuritySvc --> ACME[ACME: ACMEService]
     SecuritySvc --> Trust[Trust: TrustService]
     SecuritySvc --> SSH[SSH: SSHService]
-    SecuritySvc --> ClusterDEK[ClusterDEK: ClusterDEKClient]
+    SecuritySvc --> TenantDEK[TenantDEK: QRDBDEKClient]
     SecuritySvc --> DEK[DEK: DEKClient]
     SecuritySvc --> DynamicSecrets[DynamicSecrets: DynamicSecretsClient]
     SecuritySvc --> RBAC[RBAC: RBACClient]
@@ -77,8 +77,8 @@ type SecurityService interface {
     Crypto() CryptoClient
     Certificate() CertificateClient
     CertificateExt() CertificateExtensions
-    ClusterDEK() ClusterDEKClient
     DEK() DEKClient
+    TenantDEK() (QRDBDEKClient, error)
     DynamicSecrets() DynamicSecretsClient
     RBAC() RBACClient
     SealStore() (QRDBSealStoreClient, error)
@@ -616,15 +616,15 @@ the operations matrix and the per-protocol routes.
 | `Security().Secrets()` | Static secret store (key-value). Supports per-tenant isolation. |
 | `Security().DynamicSecrets()` | Time-bounded credentials for downstream systems (PostgreSQL, MySQL, etc.). TTL-based lease lifecycle. |
 
-## DEK, ClusterDEK
+## DEK, TenantDEK
 
 | Accessor | Purpose |
 |----------|---------|
-| `Security().DEK()` | Per-database / per-tenant Data Encryption Keys. Wrapped by the KMS master key. |
-| `Security().ClusterDEK()` | Cluster-wide DEK distribution for Raft-replicated encryption. |
+| `Security().TenantDEK()` | go-qrdb's per-tenant DEK keyring, re-exported as `QRDBDEKClient`: status, rotate, retire, encrypt, decrypt, rewrap. |
+| `Security().DEK()` | QuicBaaS's own path-addressed DEK store, a parallel implementation removed on the owner's word. |
 
-Background: [`docs/security/cluster-dek.md`](../data-encryption-keys/architecture.md)
-and `docs/security/per-database-encryption.md`.
+There is no cluster-wide DEK. Background:
+[`docs/data-encryption-keys/`](../data-encryption-keys/architecture.md).
 
 ## Crypto
 

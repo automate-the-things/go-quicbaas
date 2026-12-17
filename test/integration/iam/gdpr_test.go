@@ -1250,10 +1250,10 @@ func TestGDPR_CancelDeletion_DuringGracePeriod(t *testing.T) {
 	assert.NotNil(t, cancelResult.CancelledAt, "CancelledAt should be set")
 }
 
-// TestGDPR_CancelDeletion_AfterProcessing tests that a deletion request is
+// TestGDPR_CancelDeletion_RecordsCallerAndRefusesSecondCancel tests that a deletion request is
 // not processed on submission, that cancelling it records the authenticated
 // caller, and that a request no longer pending cannot be cancelled again.
-func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
+func TestGDPR_CancelDeletion_RecordsCallerAndRefusesSecondCancel(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
@@ -1366,8 +1366,10 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, resp.StatusCode, "Should not be able to cancel a request that is no longer pending")
 }
 
-// TestGDPR_ProcessDeletion_Success tests successful data deletion processing.
-func TestGDPR_ProcessDeletion_Success(t *testing.T) {
+// TestGDPR_RequestDeletion_StaysPendingDuringGracePeriod files a deletion
+// request with a zero grace period: the request takes the default window and
+// stays pending, so the user and their consent stay in place.
+func TestGDPR_RequestDeletion_StaysPendingDuringGracePeriod(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
@@ -1463,12 +1465,12 @@ func TestGDPR_ProcessDeletion_Success(t *testing.T) {
 	assert.Equal(t, "granted", consentResult.Status)
 }
 
-// TestGDPR_ProcessDeletion_PartialCategories files a deletion of one category
+// TestGDPR_RequestDeletion_PartialCategoriesStayPending files a deletion of one category
 // with a zero grace period: the request takes the default window, records the
 // category asked for, and stays pending, so the user and their consents stay
 // in place. Processing after the window is covered by the pkg/iam
 // ProcessDeletion tests.
-func TestGDPR_ProcessDeletion_PartialCategories(t *testing.T) {
+func TestGDPR_RequestDeletion_PartialCategoriesStayPending(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 
@@ -1522,12 +1524,12 @@ func TestGDPR_ProcessDeletion_PartialCategories(t *testing.T) {
 	assert.NotEmpty(t, consents, "Consents should exist during the grace period")
 }
 
-// TestGDPR_ProcessDeletion_PreserveCategories files a deletion that preserves
+// TestGDPR_RequestDeletion_PreserveCategoriesStayPending files a deletion that preserves
 // two categories with a zero grace period: the request takes the default
 // window, records the preserved categories, and stays pending, so the user's
 // consents stay in place. Processing after the window is covered by the
 // pkg/iam ProcessDeletion tests.
-func TestGDPR_ProcessDeletion_PreserveCategories(t *testing.T) {
+func TestGDPR_RequestDeletion_PreserveCategoriesStayPending(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
 

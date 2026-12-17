@@ -64,13 +64,26 @@ func cleanUpTableRows(spec, heading string) (rows []string, found bool) {
 }
 
 // TestCompositionCleanUpSectionStays: the composition row links to the
-// Composition clean-up section, so it stays in docs/SPEC.md when its table
-// empties. TestCompositionCleanUpTableIsEmpty (the row's last acceptance
-// item) lands with the docs/SPEC.md edit that removes row C1.
+// Composition clean-up section, so it stays in docs/SPEC.md with its table
+// empty. TestCompositionCleanUpTableIsEmpty holds that table empty.
 func TestCompositionCleanUpSectionStays(t *testing.T) {
 	spec := readFile(t, filepath.Join(repoRoot, "docs", "SPEC.md"))
 	if _, found := cleanUpTableRows(spec, compositionCleanUpHeading); !found {
 		t.Fatalf("docs/SPEC.md has no %q section; the composition row links to it", compositionCleanUpHeading)
+	}
+}
+
+// TestCompositionCleanUpTableIsEmpty: the Composition clean-up table in
+// docs/SPEC.md lists no departure. A listed departure means the composition
+// row is not done.
+func TestCompositionCleanUpTableIsEmpty(t *testing.T) {
+	spec := readFile(t, filepath.Join(repoRoot, "docs", "SPEC.md"))
+	rows, found := cleanUpTableRows(spec, compositionCleanUpHeading)
+	if !found {
+		t.Fatalf("docs/SPEC.md has no %q section; the composition row links to it", compositionCleanUpHeading)
+	}
+	for _, row := range rows {
+		t.Errorf("docs/SPEC.md %s lists a departure, so the composition row is not done: %s", compositionCleanUpHeading, row)
 	}
 }
 

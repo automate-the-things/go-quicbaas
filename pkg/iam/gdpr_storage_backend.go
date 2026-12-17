@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"time"
 
@@ -500,11 +501,21 @@ func paginateExports(in []*DataExportRequest, opts ListExportRequestsOptions) []
 type BackendDeletionStorage struct {
 	kv      interfaces.KVStore
 	tenants tenantLister
+	swapper deletionSwapper
+}
+
+// deletionSwapper is the store's compare-and-swap, which decides a
+// conditional deletion-request write across servers.
+type deletionSwapper interface {
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
 }
 
 // NewBackendDeletionStorage constructs a persistent, per-tenant deletion store.
 func NewBackendDeletionStorage(kv interfaces.KVStore, tenants tenantLister) *BackendDeletionStorage {
-	return &BackendDeletionStorage{kv: kv, tenants: tenants}
+	// The conditional write is a capability of the store, asserted once here
+	// and never emulated: a read followed by a write cannot decide a claim.
+	swapper, _ := kv.(deletionSwapper)
+	return &BackendDeletionStorage{kv: kv, tenants: tenants, swapper: swapper}
 }
 
 var _ DeletionStorage = (*BackendDeletionStorage)(nil)
@@ -545,6 +556,7 @@ func (s *BackendDeletionStorage) CreateDeletionRequest(ctx context.Context, opts
 		RequestedAt:        now,
 		DeleteCategories:   append([]string(nil), opts.DeleteCategories...),
 		PreserveCategories: append([]string(nil), opts.PreserveCategories...),
+		Authorization:      copyDeletionAuthorization(opts.Authorization),
 	}
 	if opts.GracePeriodDays > 0 {
 		gracePeriodEnd := now.Add(time.Duration(opts.GracePeriodDays) * 24 * time.Hour)
@@ -560,11 +572,23 @@ func (s *BackendDeletionStorage) CreateDeletionRequest(ctx context.Context, opts
 	if err != nil {
 		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.deletion.create", Err: err}
 	}
-	if err := s.kv.Put(ctx, deletionRecKey(id), data); err != nil {
+	// The user index is written first and the record second, so a request
+	// is never stored without its index. Every reader works from the
+	// records (ListDeletionRequests scans them), so an index whose record
+	// is missing, left by a crash between the writes, reads as absent.
+	idxKey := deletionUserIdxKey(opts.UserID, id)
+	if err := s.kv.Put(ctx, idxKey, []byte(id)); err != nil {
 		return nil, err
 	}
-	if err := s.kv.Put(ctx, deletionUserIdxKey(opts.UserID, id), []byte(id)); err != nil {
-		return nil, err
+	if err := s.kv.Put(ctx, deletionRecKey(id), data); err != nil {
+		errs := []error{err}
+		if derr := s.kv.Delete(ctx, deletionRecKey(id)); derr != nil && !dberrors.IsNotFound(derr) {
+			errs = append(errs, derr)
+		}
+		if derr := s.kv.Delete(ctx, idxKey); derr != nil && !dberrors.IsNotFound(derr) {
+			errs = append(errs, derr)
+		}
+		return nil, errors.Join(errs...)
 	}
 	return copyDataDeletionRequest(request), nil
 }
@@ -603,6 +627,52 @@ func (s *BackendDeletionStorage) UpdateDeletionRequest(ctx context.Context, req 
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.deletion.update", Err: err}
 	}
 	return s.kv.Put(ctx, deletionRecKey(fullID), data)
+}
+
+// DeletionTenants returns the tenants a sweep lists one at a time.
+func (s *BackendDeletionStorage) DeletionTenants(ctx context.Context) ([]string, error) {
+	ids, err := sweepTenantIDs(ctx, s.tenants)
+	if err != nil || s.tenants == nil {
+		return ids, err
+	}
+	// The tenant catalog does not list the system tenant, whose accounts
+	// can also ask for erasure: the worker sweeps it too.
+	for _, id := range ids {
+		if id == SystemTenantID {
+			return ids, nil
+		}
+	}
+	return append(ids, SystemTenantID), nil
+}
+
+// UpdateDeletionRequestIf writes req only when cond holds for the stored
+// record and the record is unchanged at the write, decided by the store's
+// compare-and-swap. A store without one refuses the write.
+func (s *BackendDeletionStorage) UpdateDeletionRequestIf(ctx context.Context, req *DataDeletionRequest, cond func(current *DataDeletionRequest) bool) (bool, error) {
+	tenantID, fullID := decodeTenantID(req.ID)
+	ctx = withTenant(ctx, tenantID)
+	if s.swapper == nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.deletion.update", Err: &IAMMessageError{Message: "deletion update needs a store that can decide a conditional write"}}
+	}
+	raw, err := s.kv.Get(ctx, deletionRecKey(fullID))
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return false, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.deletion.update"}
+		}
+		return false, err
+	}
+	var current DataDeletionRequest
+	if err := json.Unmarshal(raw, &current); err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.deletion.update", Err: err}
+	}
+	if !cond(&current) {
+		return false, nil
+	}
+	data, err := json.Marshal(req)
+	if err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.deletion.update", Err: err}
+	}
+	return s.swapper.CompareAndSwap(ctx, deletionRecKey(fullID), raw, data)
 }
 
 // ListDeletionRequests routes by opts.TenantID when set; otherwise iterates the

@@ -429,23 +429,20 @@ func (s *TokenService) GenerateAuthCode(ctx context.Context, req *AuthorizeReque
 }
 
 // ValidateAuthCode validates an authorization code and returns its data.
-// The code is deleted after successful validation (one-time use).
+// The code is taken by one guarded operation (one-time use): of concurrent
+// validations of one code exactly one succeeds. An expired code is consumed
+// as well, and a failed take refuses the code.
 func (s *TokenService) ValidateAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
-	// Get authorization code
-	authCode, err := s.storage.GetAuthCode(ctx, code)
+	authCode, err := s.storage.TakeAuthCode(ctx, code)
 	if err != nil {
-		return nil, dberrors.NotFound("iam.TokenService.ValidateAuthCode", "authorization code")
-	}
-
-	// Check if expired
-	if authCode.IsExpired() {
-		_ = s.storage.DeleteAuthCode(ctx, code)
-		return nil, dberrors.New(dberrors.ErrForbidden, "iam.TokenService.ValidateAuthCode", "authorization code expired")
-	}
-
-	// Delete code (one-time use)
-	if err := s.storage.DeleteAuthCode(ctx, code); err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, dberrors.NotFound("iam.TokenService.ValidateAuthCode", "authorization code")
+		}
 		return nil, dberrors.Wrapf(err, dberrors.ErrInternal, "iam.TokenService.ValidateAuthCode", "failed to consume authorization code")
+	}
+
+	if authCode.IsExpired() {
+		return nil, dberrors.New(dberrors.ErrForbidden, "iam.TokenService.ValidateAuthCode", "authorization code expired")
 	}
 
 	return authCode, nil
@@ -705,7 +702,7 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 		JTI:       accessJTI,
 		TenantID:  opts.User.TenantID,
 		UserID:    opts.User.ID,
-		Roles:     opts.User.Roles,
+		Roles:     EffectiveRoleIDs(opts.User),
 		Groups:    opts.groups,
 		Email:     opts.User.Email,
 		Name:      opts.User.Name,
@@ -741,7 +738,7 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 		EmailVerified: true,
 		Name:          opts.User.Name,
 		TenantID:      opts.User.TenantID,
-		Roles:         opts.User.Roles,
+		Roles:         EffectiveRoleIDs(opts.User),
 		Groups:        opts.groups,
 		MFAVerified:   mfaVerified,
 		AMR:           opts.AMR,
@@ -783,7 +780,7 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 			// session identifier the login handed out.
 			SessionID: accessClaims.SessionID,
 			UserID:    opts.User.ID,
-			Roles:     opts.User.Roles,
+			Roles:     EffectiveRoleIDs(opts.User),
 			Groups:    opts.groups,
 			Audience:  []string{issuer},
 			Email:     opts.User.Email,

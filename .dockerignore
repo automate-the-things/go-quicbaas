@@ -47,10 +47,6 @@ coverage/
 # Local .log files (CI/test logs from prior runs)
 *.log
 
-# Frontend Node dependencies (rebuilt inside image when frontend is needed)
-cmd/quicbaas/frontend/node_modules/
-cmd/quicbaas/frontend/dist/
-
 # Loose binaries left at project root from prior dev sessions
 quicbaas
 quicbaasd

@@ -1155,13 +1155,15 @@ Sessions in `active` or `idle` state are considered healthy. Sessions in `error`
 
 Build tag: `mcp && rag`
 
+Both index tools read only below the configured ingest root, `rag.ingest_root` (env `QUICBAAS_RAG_INGEST_ROOT`). The setting has no default: while it is unset, both tools refuse every call with an error naming the setting. Paths are cleaned and resolved through symlinks and must stay inside the root; a project scan skips any match that resolves outside it.
+
 ### quicbaas_rag_index_file
 
 Index a single file: read, chunk by language, generate embeddings, and upsert into the specified vector namespace.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `file_path` | string | Yes | Absolute path to the file to index |
+| `file_path` | string | Yes | Absolute path to the file to index; must be inside the configured ingest root (`rag.ingest_root`) |
 | `namespace` | string | Yes | Vector namespace to store embeddings in |
 | `model` | string | No | Embedding model to use (uses default if not specified) |
 
@@ -1194,7 +1196,7 @@ Index all matching files in a project directory: scan files, chunk by language, 
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `project_path` | string | Yes | Absolute path to the project directory to index |
+| `project_path` | string | Yes | Absolute path to the project directory to index; must be inside the configured ingest root (`rag.ingest_root`) |
 | `namespace` | string | Yes | Vector namespace to store embeddings in |
 | `file_pattern` | string | No | Glob pattern for matching files (default: `*.go`) |
 | `model` | string | No | Embedding model to use (uses default if not specified) |

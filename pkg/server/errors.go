@@ -26,6 +26,11 @@ var (
 	// ErrDataDirRequired indicates a data directory path is required but was not provided.
 	ErrDataDirRequired = errors.New("data directory is required")
 
+	// ErrSecretsNeedNode indicates the secrets manager was started before the
+	// embedded qrdb node's client exists. Secrets live only on the node: there
+	// is no in-memory fallback store beside it.
+	ErrSecretsNeedNode = errors.New("secrets manager needs the embedded qrdb node")
+
 	// ErrEmbeddingNotCompiled is returned when embedding operations are attempted
 	// but the binary was not compiled with the vector build tag.
 	ErrEmbeddingNotCompiled = errors.New("embedding support not compiled - build with -tags 'vector qrdb_vector'")
@@ -176,6 +181,27 @@ type NonTenantWebAuthnVerifyError struct{}
 func (e *NonTenantWebAuthnVerifyError) Error() string {
 	return "quicbaas/server: webauthn login verification requires a tenant; use the tenant-scoped login ceremony"
 }
+
+// FIDO2CredentialEncodingError is returned by the tenant-aware WebAuthn login
+// verifier when the fido2 factor's stored Credential is not the base64url
+// (unpadded, URL alphabet) text of a non-empty credential ID. The factor is
+// refused before any relying-party verifier sees it.
+type FIDO2CredentialEncodingError struct {
+	// Cause is the decode failure; nil when the text decoded to zero bytes.
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *FIDO2CredentialEncodingError) Error() string {
+	msg := "quicbaas/server: the fido2 factor's credential is not a base64url credential id"
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the decode failure.
+func (e *FIDO2CredentialEncodingError) Unwrap() error { return e.Cause }
 
 // UnboundPIVVerifierError is returned by the PIV login verifier when a
 // verification runs before the xkms PIV verifier has been built from the CA

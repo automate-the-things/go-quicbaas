@@ -57,6 +57,12 @@ type Project struct {
 	// declare the lead role.
 	DefaultLeadAgent AgentRef `json:"default_lead_agent,omitempty" yaml:"default_lead_agent,omitempty"`
 
+	// Agents are the agents chosen for this project at create, each with the
+	// accounts it uses for the project and the strategy that rotates between
+	// them; see project_agents.go. A project-specific Agent is named here by
+	// its ID. Empty leaves the project on the tenant's catalog as before.
+	Agents []ProjectAgent `json:"agents,omitempty" yaml:"agents,omitempty"`
+
 	// DefaultWorkflow names the tenant-scoped workflow a Task created under
 	// this project is auto-spawned into. Empty means a Task is never
 	// auto-spawned. A set-but-unknown name is refused on create and update.

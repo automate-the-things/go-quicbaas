@@ -52,6 +52,11 @@ func TestQRDBPEPRBACAuthorizer_Authorize_NoNode(t *testing.T) {
 	assert.Equal(t, "pep: qrdb node client is not yet available (server still composing)", err.Error())
 }
 
+func TestQRDBPEPRBACAuthorizer_ConstructorLeavesNoHook(t *testing.T) {
+	// The test seam is the RBAC client double; production leaves it nil.
+	assert.Nil(t, newQRDBPEPRBACAuthorizer(&Server{}).rbac)
+}
+
 // TestQRDBPEPRBACAuthorizer_Authorize_DelegatesToQRDB proves the decision is
 // qrdb's: the node's composed authorizer grants alice through a reloaded
 // allow policy, and denies everyone it does not grant.

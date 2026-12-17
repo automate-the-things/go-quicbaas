@@ -20,7 +20,6 @@ package mcp
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -40,7 +39,7 @@ func (r *ToolRegistry) registerRAGIndexTools() {
 			"properties": map[string]interface{}{
 				"file_path": map[string]interface{}{
 					"type":        "string",
-					"description": "Absolute path to the file to index",
+					"description": "Absolute path to the file to index; it must be inside the configured ingest root (rag.ingest_root)",
 				},
 				"namespace": map[string]interface{}{
 					"type":        "string",
@@ -63,7 +62,7 @@ func (r *ToolRegistry) registerRAGIndexTools() {
 			"properties": map[string]interface{}{
 				"project_path": map[string]interface{}{
 					"type":        "string",
-					"description": "Absolute path to the project directory to index",
+					"description": "Absolute path to the project directory to index; it must be inside the configured ingest root (rag.ingest_root)",
 				},
 				"namespace": map[string]interface{}{
 					"type":        "string",
@@ -145,6 +144,11 @@ func (r *ToolRegistry) executeRAGIndexFile(ctx context.Context, args map[string]
 		return nil, api.NewRequiredFieldError("namespace")
 	}
 
+	readPath, err := confineToIngestRoot(r.ragIngestRoot, filePath)
+	if err != nil {
+		return nil, err
+	}
+
 	embeddingSvc := r.service.Embedding()
 	if embeddingSvc == nil {
 		return nil, api.NewServiceUnavailableError("embedding")
@@ -155,7 +159,7 @@ func (r *ToolRegistry) executeRAGIndexFile(ctx context.Context, args map[string]
 		return nil, api.NewServiceUnavailableError("vector")
 	}
 
-	content, err := os.ReadFile(filePath)
+	content, err := readInIngestRoot(r.ragIngestRoot, readPath)
 	if err != nil {
 		return nil, &RAGIndexFileReadError{Path: filePath, Cause: err}
 	}
@@ -220,6 +224,11 @@ func (r *ToolRegistry) executeRAGIndexProject(ctx context.Context, args map[stri
 		filePattern = "*.go"
 	}
 
+	projectRoot, err := confineToIngestRoot(r.ragIngestRoot, projectPath)
+	if err != nil {
+		return nil, err
+	}
+
 	embeddingSvc := r.service.Embedding()
 	if embeddingSvc == nil {
 		return nil, api.NewServiceUnavailableError("embedding")
@@ -230,34 +239,52 @@ func (r *ToolRegistry) executeRAGIndexProject(ctx context.Context, args map[stri
 		return nil, api.NewServiceUnavailableError("vector")
 	}
 
-	pattern := filepath.Join(projectPath, "**", filePattern)
+	pattern := filepath.Join(projectRoot, "**", filePattern)
 	matches, err := filepath.Glob(pattern)
 	if err != nil {
 		// Fallback to single-level glob if double-star not supported
-		matches, err = filepath.Glob(filepath.Join(projectPath, filePattern))
+		matches, err = filepath.Glob(filepath.Join(projectRoot, filePattern))
 		if err != nil {
 			return nil, &RAGIndexGlobError{Pattern: pattern, Cause: err}
 		}
 	}
 
-	// If double-star returned nothing, try single-level
+	// Every match must itself resolve inside the ingest root: a pattern may
+	// name parent elements and a match may be a symlink. Matches that do not
+	// are skipped; readPaths holds the resolved path of each kept match.
+	confine := func(paths []string) (kept, readPaths []string) {
+		for _, p := range paths {
+			readPath, confineErr := confineToIngestRoot(r.ragIngestRoot, p)
+			if confineErr != nil {
+				continue
+			}
+			kept = append(kept, p)
+			readPaths = append(readPaths, readPath)
+		}
+		return kept, readPaths
+	}
+	matches, readPaths := confine(matches)
+
+	// If double-star returned nothing inside the root, try single-level
 	if len(matches) == 0 {
-		singleMatches, _ := filepath.Glob(filepath.Join(projectPath, filePattern))
+		singleMatches, _ := filepath.Glob(filepath.Join(projectRoot, filePattern))
 		if len(singleMatches) > 0 {
-			matches = singleMatches
+			matches, readPaths = confine(singleMatches)
 		}
 	}
 
 	fileCount := 0
 	totalChunkCount := 0
 
-	for _, filePath := range matches {
-		info, statErr := os.Stat(filePath)
+	for i, filePath := range matches {
+		readPath := readPaths[i]
+
+		info, statErr := statInIngestRoot(r.ragIngestRoot, readPath)
 		if statErr != nil || info.IsDir() {
 			continue
 		}
 
-		content, readErr := os.ReadFile(filePath)
+		content, readErr := readInIngestRoot(r.ragIngestRoot, readPath)
 		if readErr != nil {
 			continue
 		}

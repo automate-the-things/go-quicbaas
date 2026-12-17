@@ -60,7 +60,7 @@ func TestAuthRESTHandler_Logout(t *testing.T) {
 
 	tr, err := New(&transport.Config{
 		Address: server.URL,
-	})
+	}, WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestAuthRESTHandler_ValidateToken(t *testing.T) {
 
 	tr, err := New(&transport.Config{
 		Address: server.URL,
-	})
+	}, WithInsecurePlaintextCredentials())
 	if err != nil {
 		t.Fatalf("failed to create transport: %v", err)
 	}

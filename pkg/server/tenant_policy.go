@@ -26,11 +26,19 @@ import (
 // tenantPolicyProvider builds the tenant sandbox and trust override provider:
 // documents signed with the tenant's key (xkmssign over the KMS), verified
 // through the nine-kind engine and read from the tenant's go-qrdb store. It is
-// nil, nil when the daemon has no KMS or no tenant store resolver, and the
-// orchestrator then uses the server policies alone.
+// nil, nil when the daemon has no tenant store resolver, and the orchestrator
+// then uses the server policies alone. Without a KMS it is an Unverified
+// provider: a tenant with a stored sandbox or trust document has its spawn
+// refused.
 func (s *Server) tenantPolicyProvider() (*tenantpolicy.Provider, error) {
-	if s.kmsManager == nil || s.currentStoreResolver() == nil {
+	if s.currentStoreResolver() == nil {
 		return nil, nil
+	}
+	if s.kmsManager == nil {
+		// A node without KMS cannot verify a document, but a peer (or this
+		// node before a configuration change) may have stored one: only a
+		// confirmed absence defers to the server policies.
+		return tenantpolicy.NewUnverified(s.liveTenantStoreResolver())
 	}
 	adapter, err := xkmssign.New(crypto.NewMemoryCryptoManager(s.kmsManager), nil)
 	if err != nil {

@@ -58,6 +58,7 @@ func (r *ToolRegistry) registerIAMTools() {
 	// Register all IAM subsystem tools
 	r.registerTenantTools()
 	r.registerUserTools()
+	r.registerUserRoleBindingTools()
 	r.registerRoleTools()
 	r.registerPolicyTools()
 	r.registerAppTools()
