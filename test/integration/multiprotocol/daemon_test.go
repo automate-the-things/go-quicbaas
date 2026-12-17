@@ -85,6 +85,21 @@ func TestDaemon_ClusterStatusOnEveryTransport(t *testing.T) {
 		ExpectSuccess: true,
 		Timeout:       30 * time.Second,
 	}
+	// clusterStatusJSON is what the CLI prints. It prints every field even
+	// for a zero-value status, so presence alone proves nothing: each
+	// transport's topology must equal the gRPC transport's, whose typed
+	// protobuf reply is the reference decoding of the same daemon.
+	type clusterStatusJSON struct {
+		Healthy    *bool  `json:"healthy"`
+		LeaderID   uint64 `json:"leader_id"`
+		NodeCount  *int   `json:"node_count"`
+		ReadyNodes int    `json:"ready_nodes"`
+		Nodes      []struct {
+			NodeID   uint64 `json:"node_id"`
+			IsLeader bool   `json:"is_leader"`
+		} `json:"nodes"`
+	}
+	got := make(map[cli.Transport]clusterStatusJSON, len(everyTransport))
 	for _, tr := range everyTransport {
 		cfg := configs[tr]
 		t.Run(string(tr), func(t *testing.T) {
@@ -95,17 +110,19 @@ func TestDaemon_ClusterStatusOnEveryTransport(t *testing.T) {
 			require.NotContains(t, stdout+stderr, "invalid response type", "[%s] cluster status", tr)
 			start := strings.Index(stdout, "{")
 			require.GreaterOrEqual(t, start, 0, "[%s] cluster status printed no JSON: %s", tr, stdout)
-			var got struct {
-				Healthy   *bool `json:"healthy"`
-				NodeCount *int  `json:"node_count"`
-			}
-			require.NoError(t, json.Unmarshal([]byte(stdout[start:]), &got), "[%s] cluster status JSON: %s", tr, stdout)
-			require.NotNil(t, got.Healthy, "[%s] cluster status JSON has no healthy: %s", tr, stdout)
-			require.NotNil(t, got.NodeCount, "[%s] cluster status JSON has no node_count: %s", tr, stdout)
-			// The CLI prints these even for a zero-value status, so assert
-			// the single-node daemon's topology: one healthy member.
-			require.True(t, *got.Healthy, "[%s] single-node daemon is not healthy: %s", tr, stdout)
-			require.Equal(t, 1, *got.NodeCount, "[%s] single-node daemon's node_count: %s", tr, stdout)
+			var s clusterStatusJSON
+			require.NoError(t, json.Unmarshal([]byte(stdout[start:]), &s), "[%s] cluster status JSON: %s", tr, stdout)
+			require.NotNil(t, s.Healthy, "[%s] cluster status JSON has no healthy: %s", tr, stdout)
+			require.NotNil(t, s.NodeCount, "[%s] cluster status JSON has no node_count: %s", tr, stdout)
+			got[tr] = s
 		})
+	}
+	ref, ok := got[cli.TransportGRPC]
+	require.True(t, ok, "no gRPC cluster status to compare against")
+	for tr, s := range got {
+		require.Equal(t, *ref.Healthy, *s.Healthy, "[%s] healthy differs from gRPC", tr)
+		require.Equal(t, *ref.NodeCount, *s.NodeCount, "[%s] node_count differs from gRPC", tr)
+		require.Equal(t, ref.LeaderID, s.LeaderID, "[%s] leader_id differs from gRPC", tr)
+		require.ElementsMatch(t, ref.Nodes, s.Nodes, "[%s] nodes differ from gRPC", tr)
 	}
 }
