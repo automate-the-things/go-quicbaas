@@ -1133,6 +1133,18 @@ func (s *Server) validateServerMode() error {
 // All components are started synchronously in the following order:
 // Storage -> Barrier -> TimeSeriesStorage -> Indexes -> KMS -> Secrets -> Vector -> TimeSeries -> RAG -> Embedding -> Catalog -> Backup -> Service -> Messaging -> gRPC -> REST -> MCP.
 func (s *Server) initialize() error {
+	// The effective bootstrap block is checked again here, before storage
+	// or first boot: NewServer checked the block it was given, but the
+	// config stays mutable through GetConfig, so a seed a host set after
+	// construction must be refused too.
+	if err := seedguard.CheckStartup(s.config.Bootstrap.Seed, s.config.Bootstrap.SeedTrust); err != nil {
+		return &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "server.initialize",
+			Err:  err,
+		}
+	}
+
 	s.mu.Lock()
 	if s.started {
 		s.mu.Unlock()

@@ -25,6 +25,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
@@ -90,4 +91,34 @@ func TestNewServer_NoSeedConstructs(t *testing.T) {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	require.NotNil(t, srv)
+}
+
+// TestServerStart_RefusesSeedSetAfterConstruction proves Start checks the
+// effective bootstrap block before storage starts (#3739): a seed a host sets
+// through GetConfig after NewServer is refused, and nothing is written under
+// the data dir.
+func TestServerStart_RefusesSeedSetAfterConstruction(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	configFile := filepath.Join(dir, "quicbaas.yaml")
+	content := "server:\n  embedded: true\nstorage:\n  data_dir: " + dataDir + "\n"
+	require.NoError(t, os.WriteFile(configFile, []byte(content), 0o600))
+	cfg, err := config.LoadFromFile(configFile)
+	require.NoError(t, err)
+
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+	require.NoDirExists(t, dataDir, "construction writes nothing")
+
+	srv.GetConfig().Bootstrap = config.BootstrapConfig{
+		Seed:      serverSeedPtr("/etc/quicbaas/seed.json"),
+		SeedTrust: serverSeedPtr(serverSeedTrustPEM(t)),
+	}
+	err = srv.Start()
+	require.Error(t, err)
+	var qbErr *errors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	require.Equal(t, errors.ErrInvalidInput, qbErr.Code)
+	require.ErrorIs(t, err, seedguard.ErrSeedNotApplied)
+	require.NoDirExists(t, dataDir, "the refusal comes before storage starts")
 }
