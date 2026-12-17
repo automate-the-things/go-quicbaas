@@ -1,0 +1,396 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build integration && rest
+
+package fleet_enrollment_test
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"io"
+	"math/big"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/oauth2"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+
+	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+)
+
+// The node link between the control plane and a fleet node is mutual TLS: the
+// node serves its runtime service only to a client certificate that names the
+// control plane, and the control plane dials only with its certificate and
+// sends nothing to a node whose certificate does not name the identity its
+// registration records. The tests below run the fleet node as its own process
+// (this test binary, re-executed) over a real TCP listener, so the link is
+// exercised as it is deployed rather than through an in-process listener.
+
+const (
+	nodeLinkControlPlane = "control-plane.quicbaas.test"
+	nodeLinkNodeName     = "node-link-a"
+	nodeLinkTenant       = "tenant-node-link"
+	nodeLinkBackend      = "acp"
+	nodeLinkSessionID    = "sess-node-link"
+
+	// nodeLinkChildEnv carries, to the re-executed test binary, the directory
+	// holding the node's certificate, key and cluster CA. Its presence is what
+	// makes TestNodeLinkMTLS_FleetNodeProcess serve a node.
+	nodeLinkChildEnv = "QUICBAAS_NODE_LINK_TEST_DIR"
+)
+
+// nodeLinkPKI is a cluster CA and the certificates it issued for one test.
+type nodeLinkPKI struct {
+	ca    *x509.Certificate
+	caKey *ecdsa.PrivateKey
+	pool  *x509.CertPool
+}
+
+func newNodeLinkPKI(t *testing.T) *nodeLinkPKI {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "node link test CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	ca, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+	return &nodeLinkPKI{ca: ca, caKey: key, pool: pool}
+}
+
+// issue returns a loopback certificate named cn, for both TLS roles, and its
+// PEM encodings.
+func (p *nodeLinkPKI) issue(t *testing.T, cn string) (tls.Certificate, []byte, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: cn},
+		DNSNames:     []string{cn},
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, p.ca, &key.PublicKey, p.caKey)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	require.NoError(t, err)
+	return pair, certPEM, keyPEM
+}
+
+func (p *nodeLinkPKI) caPEM() []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: p.ca.Raw})
+}
+
+// nodeLinkBackendStub is the agent backend the fleet node process serves: it
+// claims one session and answers a prompt with the prompt's own words.
+type nodeLinkBackendStub struct {
+	mu     sync.Mutex
+	closed bool
+}
+
+func (b *nodeLinkBackendStub) Spawn(_ context.Context, req *orchestration.SpawnRequest) (*orchestration.Session, error) {
+	return &orchestration.Session{ID: nodeLinkSessionID, WorkDir: req.WorkDir}, nil
+}
+
+func (b *nodeLinkBackendStub) Prompt(_ context.Context, req *orchestration.PromptRequest) (*orchestration.PromptResponse, error) {
+	return &orchestration.PromptResponse{
+		SessionID:  req.SessionID,
+		Content:    []orchestration.ContentBlock{{Type: "text", Text: "node answered: " + req.Prompt}},
+		StopReason: "end_turn",
+	}, nil
+}
+
+func (b *nodeLinkBackendStub) Status(_ context.Context, id string) (*orchestration.SessionStatus, error) {
+	return &orchestration.SessionStatus{SessionID: id}, nil
+}
+
+func (b *nodeLinkBackendStub) Close(context.Context, string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = true
+	return nil
+}
+
+func (b *nodeLinkBackendStub) Capabilities() orchestration.BackendCapabilities {
+	return orchestration.BackendCapabilities{Kind: orchestration.BackendKindAgent}
+}
+
+func (b *nodeLinkBackendStub) Type() string         { return nodeLinkBackend }
+func (b *nodeLinkBackendStub) ToolGuidance() string { return "" }
+
+// TestNodeLinkMTLS_FleetNodeProcess is the fleet node process of the tests
+// below. Run by `go test` directly it has no node to serve and returns; the
+// tests re-execute this binary with nodeLinkChildEnv set to run it.
+func TestNodeLinkMTLS_FleetNodeProcess(t *testing.T) {
+	dir := os.Getenv(nodeLinkChildEnv)
+	if dir == "" {
+		return
+	}
+	cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "node.crt"), filepath.Join(dir, "node.key"))
+	require.NoError(t, err)
+	caPEM, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
+	require.NoError(t, err)
+	pool := x509.NewCertPool()
+	require.True(t, pool.AppendCertsFromPEM(caPEM))
+
+	rt, err := fleet.NewRuntime(fleet.RuntimeConfig{
+		Backends:      map[string]orchestration.AgentBackend{nodeLinkBackend: &nodeLinkBackendStub{}},
+		SandboxPolicy: orchestration.SandboxPolicyOptIn,
+		Logger:        newTestLogger(t),
+	})
+	require.NoError(t, err)
+	srv, err := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
+		Runtime:              rt,
+		BindAddr:             "127.0.0.1:0",
+		Logger:               newTestLogger(t),
+		ServerTLSConfig:      fleet.NodeLinkServerTLSConfig(cert, pool),
+		ControlPlaneIdentity: nodeLinkControlPlane,
+	})
+	require.NoError(t, err)
+	srv.SetIdentity(&orchestration.AgentIdentity{
+		AgentID:  nodeLinkNodeName,
+		TenantID: nodeLinkTenant,
+		Role:     "worker",
+		Scopes: []string{
+			orchestration.AgentScopeRuntimeSpawn,
+			orchestration.AgentScopeRuntimePrompt,
+			orchestration.AgentScopeRuntimeStatus,
+		},
+	})
+	require.NoError(t, srv.Start(context.Background()))
+
+	// The address is published by rename, so the parent never reads half of it.
+	tmp := filepath.Join(dir, "addr.tmp")
+	require.NoError(t, os.WriteFile(tmp, []byte(srv.Addr()), 0o600))
+	require.NoError(t, os.Rename(tmp, filepath.Join(dir, "addr")))
+
+	// The node serves until the control plane's test closes its stdin.
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, srv.Stop(ctx))
+}
+
+// nodeLinkNode is a fleet node process and what the control plane needs to
+// reach it.
+type nodeLinkNode struct {
+	addr         string
+	pki          *nodeLinkPKI
+	controlPlane tls.Certificate
+}
+
+// startNodeLinkProcess mints the cluster CA, the node's and the control
+// plane's certificates, starts the fleet node as a separate process and
+// returns once it listens.
+func startNodeLinkProcess(t *testing.T) *nodeLinkNode {
+	t.Helper()
+	pki := newNodeLinkPKI(t)
+	_, nodeCert, nodeKey := pki.issue(t, nodeLinkNodeName)
+	controlPlane, _, _ := pki.issue(t, nodeLinkControlPlane)
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "node.crt"), nodeCert, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "node.key"), nodeKey, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ca.crt"), pki.caPEM(), 0o600))
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestNodeLinkMTLS_FleetNodeProcess$", "-test.count=1")
+	cmd.Env = append(os.Environ(), nodeLinkChildEnv+"="+dir)
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	var output strings.Builder
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	require.NoError(t, cmd.Start())
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		select {
+		case err := <-exited:
+			if err != nil {
+				t.Errorf("fleet node process: %v\n%s", err, output.String())
+			}
+		case <-time.After(15 * time.Second):
+			_ = cmd.Process.Kill()
+			<-exited
+			t.Errorf("fleet node process did not stop when its stdin closed\n%s", output.String())
+		}
+	})
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		addr, readErr := os.ReadFile(filepath.Join(dir, "addr"))
+		if readErr == nil && len(addr) > 0 {
+			return &nodeLinkNode{addr: string(addr), pki: pki, controlPlane: controlPlane}
+		}
+		select {
+		case err := <-exited:
+			t.Fatalf("fleet node process exited before it listened: %v\n%s", err, output.String())
+		case <-time.After(50 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("fleet node process did not listen within 30s\n%s", output.String())
+		}
+	}
+}
+
+// nodeLinkBearer is the control plane's bearer token source for the node.
+type nodeLinkBearer struct{}
+
+func (nodeLinkBearer) Token(context.Context) (*oauth2.Token, error) {
+	return &oauth2.Token{AccessToken: "node-link-bearer"}, nil
+}
+
+// remoteBackend is the control plane's backend for the node, registered as
+// principal and dialed with the control plane's certificate.
+func (n *nodeLinkNode) remoteBackend(t *testing.T, principal string) *orchestration.RemoteACPBackend {
+	t.Helper()
+	b, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
+		Registration: &orchestration.FleetNode{
+			ID:       principal,
+			TenantID: nodeLinkTenant,
+			Name:     principal,
+			Host:     n.addr,
+			Backend:  nodeLinkBackend,
+			Kind:     orchestration.FleetNodeKindDaemon,
+			Metadata: map[string]string{orchestration.FleetNodePrincipalMetadataKey: principal},
+		},
+		Backend:     nodeLinkBackend,
+		Logger:      newTestLogger(t),
+		TokenSource: nodeLinkBearer{},
+		ClientTLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{n.controlPlane},
+			RootCAs:      n.pki.pool,
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.CloseAll() })
+	return b
+}
+
+// TestNodeLinkMTLS_SpawnPromptStopAcrossProcesses spawns a session on a fleet
+// node in another process, prompts it and stops it, over the mutual-TLS link.
+func TestNodeLinkMTLS_SpawnPromptStopAcrossProcesses(t *testing.T) {
+	node := startNodeLinkProcess(t)
+	b := node.remoteBackend(t, nodeLinkNodeName)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	session, err := b.Spawn(ctx, &orchestration.SpawnRequest{ProjectID: "project-node-link"})
+	require.NoError(t, err)
+	require.Equal(t, nodeLinkSessionID, session.ID)
+
+	resp, err := b.Prompt(ctx, &orchestration.PromptRequest{
+		SessionID: session.ID,
+		ProjectID: "project-node-link",
+		Prompt:    "hello over the node link",
+	})
+	require.NoError(t, err)
+	var text strings.Builder
+	for _, block := range resp.Content {
+		text.WriteString(block.Text)
+	}
+	require.Equal(t, "node answered: hello over the node link", text.String())
+
+	require.NoError(t, b.Close(ctx, session.ID))
+}
+
+// TestNodeLinkMTLS_CallerWithoutControlPlaneCertificateRefused shows the node
+// accepts no call from a caller that does not present the control plane's
+// certificate: one with no certificate, and one with another certificate the
+// same cluster CA issued.
+func TestNodeLinkMTLS_CallerWithoutControlPlaneCertificateRefused(t *testing.T) {
+	node := startNodeLinkProcess(t)
+	otherNode, _, _ := node.pki.issue(t, "node-link-b")
+
+	callers := map[string][]tls.Certificate{
+		"no certificate":             nil,
+		"another node's certificate": {otherNode},
+	}
+	for name, certs := range callers {
+		t.Run(name, func(t *testing.T) {
+			conn, err := grpc.NewClient("passthrough:///"+node.addr, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+				MinVersion:   tls.VersionTLS13,
+				RootCAs:      node.pki.pool,
+				ServerName:   nodeLinkNodeName,
+				Certificates: certs,
+			})))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = conn.Close() })
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, callErr := proto.NewFleetRuntimeClient(conn).Spawn(ctx, &proto.SpawnSessionRequest{
+				Backend:  nodeLinkBackend,
+				TenantId: nodeLinkTenant,
+			})
+			require.Error(t, callErr, "the node accepted a spawn from a caller that is not the control plane")
+		})
+	}
+}
+
+// TestNodeLinkMTLS_NodeOfAnotherIdentityGetsNothing shows the control plane
+// refuses a node whose certificate does not name the registration's identity:
+// the spawn fails before it reaches the node.
+func TestNodeLinkMTLS_NodeOfAnotherIdentityGetsNothing(t *testing.T) {
+	node := startNodeLinkProcess(t)
+	b := node.remoteBackend(t, "node-link-registered-elsewhere")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := b.Spawn(ctx, &orchestration.SpawnRequest{ProjectID: "project-node-link"})
+	require.Error(t, err)
+	var identityErr *orchestration.RemoteBackendNodeIdentityError
+	require.True(t, errors.As(err, &identityErr) || strings.Contains(err.Error(), "its registration names"),
+		"spawn error = %v, want the node identity refusal", err)
+}
