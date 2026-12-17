@@ -141,7 +141,6 @@ func TestNodeLinkClientCredential_CachedThenRenewed(t *testing.T) {
 	}
 }
 
-
 // TestNodeLinkClientCredential_ReissuedWhenTheCAChanges checks that a cached
 // credential is replaced, before its renewal time, once the platform CA is
 // another CA, and that the replacement is issued by the new CA.

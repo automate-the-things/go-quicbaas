@@ -489,7 +489,6 @@ func TestIsNodeLinkControlPlaneCertificate(t *testing.T) {
 	}
 }
 
-
 // The served signing path signs a certificate request on an ordinary profile
 // without the control plane's node-link marker, also when the request asks
 // for it: no node, session or agent certificate becomes the control plane's

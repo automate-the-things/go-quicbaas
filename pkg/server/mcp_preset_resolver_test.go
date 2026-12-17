@@ -238,7 +238,6 @@ func newTestResolver(t *testing.T, issuer service.FleetNodeCertIssuer, defaultTe
 	return r, memory
 }
 
-
 // staticIdentityStore adapts an already-constructed store to the per-spawn
 // resolver seam.
 func staticIdentityStore(store AgentSessionIdentityStore) AgentSessionIdentityStoreResolver {

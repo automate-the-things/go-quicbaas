@@ -186,7 +186,6 @@ func (h *IAMHeartbeatRecoverer) Recover(ctx context.Context, r *http.Request, te
 	return true
 }
 
-
 // recoveredNodeMetadata returns the metadata a node re-published from a
 // heartbeat is registered with: what enrolment records for the peer
 // certificate (mergeRegisterMetadata: principal, key thumbprint, serial and
