@@ -88,6 +88,10 @@ type BackendStorage struct {
 	// conditional create. Tenant creation needs it and refuses without it.
 	creator tenantCreator
 
+	// deleter is kv's guarded delete, or nil when kv has none. Taking a
+	// one-time record needs it and refuses without it.
+	deleter linkIndexConditionalDeleter
+
 	// logger receives operator-facing events; nil means they are dropped.
 	logger storageLogger
 }
@@ -106,9 +110,13 @@ func NewBackendStorage(kv interfaces.KVStore, opts ...StorageOption) *BackendSto
 	// The guarded create is a capability of the store, asserted once here
 	// and never emulated: a read followed by a write cannot decide a create.
 	creator, _ := kv.(tenantCreator)
+	// The guarded delete is asserted the same way: a read followed by a
+	// plain delete cannot decide which caller took a one-time record.
+	deleter, _ := kv.(linkIndexConditionalDeleter)
 	return &BackendStorage{
 		kv:      kv,
 		creator: creator,
+		deleter: deleter,
 		logger:  o.logger,
 	}
 }
@@ -1204,8 +1212,16 @@ func (s *BackendStorage) warnClientAuthTenantMismatch(clientID, ctxTenant, appTe
 // TokenStorage implementation
 // -----------------------------------------------------------------------------
 
-// StoreAuthCode stores an authorization code.
+// StoreAuthCode stores an authorization code. A store without a guarded
+// delete refuses it: a code it holds could never be consumed.
 func (s *BackendStorage) StoreAuthCode(ctx context.Context, code *AuthCodeData) error {
+	// A code is issued only where it can be consumed: without a guarded
+	// delete every exchange refuses the take and leaves the record behind
+	// for good, so the store refuses the issuance before writing anything.
+	if s.deleter == nil {
+		const op = "iam.authcode.store"
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &guardedDeleteUnsupportedError{op: op}}
+	}
 	data, err := json.Marshal(code)
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.authcode.store", Err: err}
@@ -1232,6 +1248,35 @@ func (s *BackendStorage) GetAuthCode(ctx context.Context, code string) (*AuthCod
 // DeleteAuthCode removes an authorization code.
 func (s *BackendStorage) DeleteAuthCode(ctx context.Context, code string) error {
 	return s.delete(ctx, authCodeKey(code))
+}
+
+// TakeAuthCode reads an authorization code and removes it with a guarded
+// delete of the bytes it read. Only the caller whose delete removes the code
+// gets it; every other caller gets a not-found error. A store without a
+// guarded delete refuses the take.
+func (s *BackendStorage) TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
+	const op = "iam.authcode.take"
+	if s.deleter == nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &guardedDeleteUnsupportedError{op: op}}
+	}
+	key := authCodeKey(code)
+	data, err := s.get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	deleted, err := s.deleter.CompareAndDelete(ctx, key, data)
+	if err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrStorage, Op: op, Err: err}
+	}
+	if !deleted {
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: op}
+	}
+
+	var authCode AuthCodeData
+	if err := json.Unmarshal(data, &authCode); err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	return &authCode, nil
 }
 
 // StoreToken stores a token.

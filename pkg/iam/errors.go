@@ -1570,6 +1570,19 @@ func (e *HRDConflictError) Error() string {
 	return "home-realm directory: routing entry owned by another tenant"
 }
 
+// HRDRegistrationContendedError is returned when a domain/host registration
+// could not settle who owns the name: every round found the name bound, yet
+// the guarded swap never confirmed the registering tenant and no other owner
+// could be read, because the binding kept changing between the two.
+type HRDRegistrationContendedError struct {
+	Attempts int
+}
+
+// Error implements the error interface.
+func (e *HRDRegistrationContendedError) Error() string {
+	return "home-realm directory: registration contended: ownership unsettled after " + strconv.Itoa(e.Attempts) + " attempts"
+}
+
 // SyncInProgressError is returned when a sync is already in progress.
 type SyncInProgressError struct{}
 

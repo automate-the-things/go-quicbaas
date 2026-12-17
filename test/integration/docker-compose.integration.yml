@@ -227,6 +227,9 @@ services:
       - QUICBAAS_UNIX_SOCKET=/var/run/quicbaas/node1.sock
       # The node image tag, for tests that drive this compose file through the Docker socket.
       - QUICBAAS_INTEGRATION_IMAGE=${QUICBAAS_INTEGRATION_IMAGE:-${IT_IMAGE}}
+      # This runner's own image tag: the SSH checkout test runs its fixture
+      # forge on it, as it carries sshd, ssh and git already (#3575).
+      - QUICBAAS_SSH_FORGE_IMAGE=${IT_TEST_IMAGE:-quicbaas-integration-test:local}
       - QUICBAAS_QUIC_ENABLED=true
       - QUICBAAS_QUIC_ADDRESS=test-node1:8080
       - QUICBAAS_MCP_ENABLED=true
