@@ -144,7 +144,7 @@ func TestXKMSLoginExchangePasskeyTenantBearer(t *testing.T) {
 		email := UniqueKey("xkx-tenant-passkey") + "@example.com"
 		xkxCreateTenantUser(t, client, rest, tenantA, email)
 
-		access, refresh := xkxPasskeyLogin(t, client, rest, email)
+		access, refresh := xkxPasskeyLoginAt(t, client, rest, email, "/api/v1/iam/"+tenantA.TenantID+"/webauthn", tenantA.AdminBearer)
 
 		xkxRequireKidInJWKS(t, client, rest, access)
 		xkxRequireTenantREST(t, client, rest, access, tenantA.TenantID, true)
@@ -199,13 +199,21 @@ func xkxCreateTenantUser(t *testing.T, client *http.Client, rest string, tenant 
 // tokens. The answer's token must be its access_token.
 func xkxPasskeyLogin(t *testing.T, client *http.Client, rest, email string) (access, refresh string) {
 	t.Helper()
+	return xkxPasskeyLoginAt(t, client, rest, email, "/api/v1/webauthn", "")
+}
+
+// xkxPasskeyLoginAt enrolls a software passkey for email and logs in with it
+// on the ceremony routes under base. bearer, when set, authorizes the
+// enrollment: the tenant-scoped registration routes are not public.
+func xkxPasskeyLoginAt(t *testing.T, client *http.Client, rest, email, base, bearer string) (access, refresh string) {
+	t.Helper()
 	passkey, err := helpers.NewSoftwarePasskey(xkxPasskeyRPID, xkxPasskeyOrigin)
 	if err != nil {
 		t.Fatalf("software passkey: %v", err)
 	}
 
 	// Enroll the account's first passkey.
-	options, session := xkxCeremony(t, client, rest, "/api/v1/webauthn/registration/begin", "", map[string]any{"email": email})
+	options, session := xkxCeremonyAs(t, client, rest, base+"/registration/begin", "", bearer, map[string]any{"email": email})
 	encoded, err := json.Marshal(options)
 	if err != nil {
 		t.Fatalf("encode creation options: %v", err)
@@ -214,10 +222,10 @@ func xkxPasskeyLogin(t *testing.T, client *http.Client, rest, email string) (acc
 	if err != nil {
 		t.Fatalf("passkey register: %v", err)
 	}
-	_, _ = xkxCeremony(t, client, rest, "/api/v1/webauthn/registration/finish", session, attestation)
+	_, _ = xkxCeremonyAs(t, client, rest, base+"/registration/finish", session, bearer, attestation)
 
 	// Log in with it.
-	options, session = xkxCeremony(t, client, rest, "/api/v1/webauthn/login/begin", "", map[string]any{"email": email})
+	options, session = xkxCeremony(t, client, rest, base+"/login/begin", "", map[string]any{"email": email})
 	encoded, err = json.Marshal(options)
 	if err != nil {
 		t.Fatalf("encode request options: %v", err)
@@ -230,7 +238,7 @@ func xkxPasskeyLogin(t *testing.T, client *http.Client, rest, email string) (acc
 	if err := json.Unmarshal([]byte(assertionJSON), &assertion); err != nil {
 		t.Fatalf("decode assertion: %v", err)
 	}
-	answer, _ := xkxCeremony(t, client, rest, "/api/v1/webauthn/login/finish", session, assertion)
+	answer, _ := xkxCeremony(t, client, rest, base+"/login/finish", session, assertion)
 
 	access = xkxStringField(t, answer, "access_token")
 	if token := xkxStringField(t, answer, "token"); token != access {
@@ -330,7 +338,16 @@ func xkxDo(t *testing.T, client *http.Client, method, url string, headers map[st
 // the session the server names for the next step.
 func xkxCeremony(t *testing.T, client *http.Client, rest, route, session string, body any) (map[string]any, string) {
 	t.Helper()
+	return xkxCeremonyAs(t, client, rest, route, session, "", body)
+}
+
+// xkxCeremonyAs is xkxCeremony with bearer, when set, as the Authorization.
+func xkxCeremonyAs(t *testing.T, client *http.Client, rest, route, session, bearer string, body any) (map[string]any, string) {
+	t.Helper()
 	headers := map[string]string{"Origin": xkxPasskeyOrigin}
+	if bearer != "" {
+		headers["Authorization"] = "Bearer " + bearer
+	}
 	if session != "" {
 		headers["X-Session-Id"] = session
 	}
