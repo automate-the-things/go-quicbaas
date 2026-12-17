@@ -302,3 +302,53 @@ func TestIAMRoleAssignment_StoredCallerRecheckDenies(t *testing.T) {
 		assert.Equal(t, []string{"viewer"}, storedRoles(t, memStorage))
 	})
 }
+
+// homeTenantAuthorizer grants every permission in the caller's own tenant and
+// refuses it in any other, as a delegated tenant admin's grants decide.
+type homeTenantAuthorizer struct {
+	roleAssignAuthorizer
+}
+
+func (a *homeTenantAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	_ = a.roleAssignAuthorizer.Authorize(ctx, identity, resource, action)
+	tenant, _ := qrdbsdk.TenantFromContext(ctx)
+	if identity == nil || tenant != identity.TenantID {
+		return errors.New(resource + ":" + action + " is not held in " + tenant)
+	}
+	return nil
+}
+
+// TestIAMHandler_UpdateUserRolesConfinedToCallerTenant pins that a delegated
+// admin holding roles:assign in its own tenant cannot assign roles to a user
+// of another tenant over REST: roles:assign is decided in the target tenant,
+// the write is refused 403 and the user's roles are unchanged.
+func TestIAMHandler_UpdateUserRolesConfinedToCallerTenant(t *testing.T) {
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	t.Cleanup(cleanup)
+	ctx := context.Background()
+	_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "Tenant 1"})
+	_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant2", Name: "Tenant 2"})
+	require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-admin2", TenantID: "tenant2", Name: "admin"}))
+	require.NoError(t, memStorage.CreateUser(ctx, &iam.User{
+		ID: 21, TenantID: "tenant2", Email: "user2@example.com",
+		Username: "user2", Name: "User 2", Lifecycle: iam.LifecycleActive,
+	}))
+	authz := &homeTenantAuthorizer{}
+	server.SetBarrierScopeAuthorizer(authz)
+
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant2/users/21",
+		bytes.NewReader([]byte(`{"roles":["role-admin2"]}`)))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(qrdbsdk.WithIdentity(req.Context(),
+		&qrdbsdk.Identity{Subject: "delegated-admin", TenantID: "tenant1"}))
+	req = withChiParams(req, map[string]string{"tenant_id": "tenant2", "user_id": "21"})
+	w := httptest.NewRecorder()
+
+	handler.UpdateUser(w, req)
+
+	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+	u, err := memStorage.GetUser(ctx, "tenant2", 21)
+	require.NoError(t, err)
+	assert.Empty(t, u.Roles, "a tenant1 admin assigned a role in tenant2")
+	assert.Contains(t, authz.made(), roleAssignDecision{resource: "roles", action: "assign", tenant: "tenant2"})
+}
