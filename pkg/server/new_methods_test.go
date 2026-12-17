@@ -265,7 +265,6 @@ func TestInitializeCA_IssueCertificateError(t *testing.T) {
 	assert.Contains(t, err.Error(), "issue server TLS certificate")
 }
 
-
 // issueFailingCA is a CA whose certificate issuance fails.
 type issueFailingCA struct {
 	xkmsca.TrustedCA

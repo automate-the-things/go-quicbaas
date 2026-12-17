@@ -116,7 +116,6 @@ func (st caStore) contents(ctx context.Context) (found, missing []caStoreItem, e
 	return found, missing, nil
 }
 
-
 // otherCAs returns the CA certificates the certificate store holds under a
 // name the CA configuration does not give. The configured names can change
 // between boots (a renamed root): a store that holds a CA under its old name

@@ -127,7 +127,6 @@ func TestCAStart_InitialisesEmptyStore(t *testing.T) {
 	})
 }
 
-
 // TestCAStartGuard_ConsumesXKMSThroughItsSDK: the start-up guard consumes
 // go-xkms through its SDK only (docs/certificate-authority/architecture.md):
 // it imports no go-xkms implementation package.
@@ -231,7 +230,6 @@ func TestInitializeCA_RootCertMissingRootKeyPresentRefused(t *testing.T) {
 	assert.Error(t, err, "no root certificate is written")
 }
 
-
 // TestInitializeCA_RenamedRootRefused: the root's configured name changes
 // between boots while the previous root certificate and key stay in the
 // store. Lookups by the new name miss, but the store is not empty: start-up
@@ -327,7 +325,6 @@ func (h *caStartHierarchy) newCA(t *testing.T) *caStartStoreCA {
 	return &caStartStoreCA{TrustedCA: inner}
 }
 
-
 // stage creates the whole hierarchy in the stores, root and intermediate,
 // as the cluster's first node pre-stages it before the runtime CA loads.
 func (h *caStartHierarchy) stage(t *testing.T) {
@@ -379,7 +376,6 @@ func TestInitializeCA_RootPresentIntermediateMissingRefused(t *testing.T) {
 	assert.Equal(t, rootBefore.Raw, rootAfter.Raw, "the root certificate is left as it was")
 }
 
-
 // TestInitializeCA_ClusterJoinerWithSharedKeyRefused: a joining node has
 // nothing staged and an empty certificate store, while the cluster's root
 // key already exists in the shared runtime keystore. Start-up refuses with
@@ -407,7 +403,6 @@ func TestInitializeCA_ClusterJoinerWithSharedKeyRefused(t *testing.T) {
 	_, err = h.stores.certs.GetCertificate(h.rootCN)
 	assert.Error(t, err, "no root certificate is written on the joiner")
 }
-
 
 // caStartFailingCerts is a certificate store whose GetCertificate fails.
 type caStartFailingCerts struct {
