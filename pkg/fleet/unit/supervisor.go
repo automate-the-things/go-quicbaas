@@ -168,10 +168,12 @@ type supervised struct {
 	backoff  time.Duration
 	// upSince is when the current process reported ready; zero when down.
 	upSince time.Time
-	// ready is closed when the current run reports ready or ends; a run is
-	// one Start until the next Stop or exhaustion.
-	ready  chan struct{}
-	cancel context.CancelFunc
+	// changed is closed and replaced on every state change, so a Start can
+	// wait for the current launch to report ready across the run's
+	// automatic restarts; a run is one Start until the next Stop or
+	// exhaustion.
+	changed chan struct{}
+	cancel  context.CancelFunc
 	done   chan struct{}
 	// stopping is set by Stop on the current run: a Start waits for that run
 	// to end and launches a new one instead of joining it.
@@ -206,7 +208,7 @@ func New(cfg Config) *Supervisor {
 	}
 	for _, def := range cfg.Units {
 		if _, dup := s.units[def.Name]; !dup {
-			s.units[def.Name] = &supervised{def: cfg.resolve(def)}
+			s.units[def.Name] = &supervised{def: cfg.resolve(def), changed: make(chan struct{})}
 		}
 	}
 	return s
@@ -301,26 +303,51 @@ func (s *Supervisor) Start(ctx context.Context, name string) error {
 	}
 	if u.cancel == nil {
 		runCtx, cancel := context.WithCancel(context.Background())
-		u.cancel, u.done, u.ready = cancel, make(chan struct{}), make(chan struct{})
-		u.state, u.failure, u.restarts, u.backoff = Starting, nil, nil, 0
-		go s.run(runCtx, u, u.ready, u.done)
+		u.cancel, u.done = cancel, make(chan struct{})
+		u.failure, u.restarts, u.backoff = nil, nil, 0
+		s.setState(u, Starting)
+		go s.run(runCtx, u, u.done)
 	}
-	ready := u.ready
+	done := u.done
 	s.mu.Unlock()
+	return s.awaitRunning(ctx, u, done)
+}
 
-	select {
-	case <-ready:
-	case <-ctx.Done():
-		return ctx.Err()
+// awaitRunning waits until the current launch of the run done belongs to
+// reports ready. A launch that crashes or misses its readiness is not the
+// end: the wait goes on through the run's backoff and its next launch, and
+// fails only when the run ends (Stop or an exhausted budget) or ctx does.
+func (s *Supervisor) awaitRunning(ctx context.Context, u *supervised, done chan struct{}) error {
+	for {
+		s.mu.Lock()
+		if u.done != done {
+			state, failure := u.state, u.failure
+			s.mu.Unlock()
+			if state == Exhausted && failure != nil {
+				return failure
+			}
+			return &UnitLaunchError{Unit: u.def.Name, Cause: errors.New("unit is " + state.String())}
+		}
+		if u.state == Running {
+			s.mu.Unlock()
+			return nil
+		}
+		changed := u.changed
+		s.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	state, err := s.Status(name)
-	if err != nil {
-		return err
-	}
-	if state != Running {
-		return &UnitLaunchError{Unit: name, Cause: errors.New("unit is " + state.String())}
-	}
-	return nil
+}
+
+// setState records a unit's new state and wakes every awaitRunning; the
+// caller holds s.mu.
+func (s *Supervisor) setState(u *supervised, state State) {
+	u.state = state
+	close(u.changed)
+	u.changed = make(chan struct{})
 }
 
 // Stop stops one unit: SIGTERM, then SIGKILL after StopTimeout; its cgroup
@@ -385,14 +412,11 @@ func (s *Supervisor) Shutdown(ctx context.Context) error {
 // is spent. It owns the unit's process: every launch, signal and wait of it
 // happens here, so a Stop that races a launch or a crash never leaves a
 // process behind.
-func (s *Supervisor) run(ctx context.Context, u *supervised, ready, done chan struct{}) {
+func (s *Supervisor) run(ctx context.Context, u *supervised, done chan struct{}) {
 	defer close(done)
 	defer s.ended(u, done)
-	var readyOnce sync.Once
-	markReady := func() { readyOnce.Do(func() { close(ready) }) }
-	defer markReady()
 	for {
-		cause := s.runOnce(ctx, u, markReady)
+		cause := s.runOnce(ctx, u)
 		if ctx.Err() != nil {
 			return
 		}
@@ -422,13 +446,15 @@ func (s *Supervisor) ended(u *supervised, done chan struct{}) {
 	u.cancel, u.done, u.stopping = nil, nil, false
 	u.pid, u.upSince = 0, time.Time{}
 	if u.state != Exhausted {
-		u.state = Stopped
+		s.setState(u, Stopped)
+	} else {
+		s.setState(u, Exhausted)
 	}
 }
 
 // runOnce launches the unit once and watches it until it exits, misses its
 // readiness or watchdog, or ctx ends; it returns why the run ended.
-func (s *Supervisor) runOnce(ctx context.Context, u *supervised, markReady func()) error {
+func (s *Supervisor) runOnce(ctx context.Context, u *supervised) error {
 	def := u.def
 	sock, err := s.listen(def.Name)
 	if err != nil {
@@ -457,7 +483,8 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised, markReady func(
 	go func() { exited <- child.Wait() }()
 
 	s.mu.Lock()
-	u.pid, u.state, u.socket = child.PID(), Starting, sock
+	u.pid, u.socket = child.PID(), sock
+	s.setState(u, Starting)
 	s.mu.Unlock()
 	if ctx.Err() != nil {
 		// A Stop arrived while the launch was in flight: the process is
@@ -483,10 +510,9 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised, markReady func(
 			if m.Ready && readyTimer != nil {
 				readyTimer = nil
 				s.mu.Lock()
-				u.state = Running
 				u.upSince = s.cfg.Clock.Now()
+				s.setState(u, Running)
 				s.mu.Unlock()
-				markReady()
 				if def.Watchdog > 0 {
 					watchdog = s.cfg.Clock.After(def.Watchdog)
 				}
@@ -598,7 +624,7 @@ func (s *Supervisor) noteRestart(u *supervised, cause error) (time.Duration, boo
 	u.upSince = time.Time{}
 	u.restarts = append(withinWindow(u.restarts, now, def.RestartWindow), now)
 	if len(u.restarts) > def.RestartBudget {
-		u.state = Exhausted
+		s.setState(u, Exhausted)
 		u.failure = &RestartBudgetExhaustedError{
 			Unit:     def.Name,
 			Restarts: len(u.restarts),
@@ -613,8 +639,8 @@ func (s *Supervisor) noteRestart(u *supervised, cause error) (time.Duration, boo
 	} else if u.backoff < def.RestartBackoffMax {
 		u.backoff = min(u.backoff*2, def.RestartBackoffMax)
 	}
-	u.state = Backoff
 	u.failure = cause
+	s.setState(u, Backoff)
 	s.cfg.Logger.Warn("unit supervisor: unit crashed, restarting", slog.String("unit", def.Name),
 		slog.Duration("backoff", u.backoff), slog.Any("error", cause))
 	return u.backoff, false
