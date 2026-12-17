@@ -17,7 +17,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -26,6 +30,7 @@ import (
 
 	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 )
 
 // caStartStoreCA wraps the CA the server builds so a test can choose what
@@ -91,7 +96,7 @@ func TestCAStart_RefusesStoreItCannotLoad(t *testing.T) {
 	cases := map[string]error{
 		"read_failure": fmt.Errorf("failed to load root certificate: %w",
 			errors.New("certificate store read failed")),
-		"key_missing": fmt.Errorf("root key not found: %w", xkmsca.ErrKeyStoreRequired),
+		"key_missing": fmt.Errorf("root key not found: %w", xkmsacme.CAErrKeyStoreRequired),
 	}
 	for name, loadErr := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -113,11 +118,28 @@ func TestCAStart_InitialisesEmptyStore(t *testing.T) {
 		assert.Equal(t, int32(1), ca.initCalls.Load())
 	})
 	t.Run("wrapped_not_found", func(t *testing.T) {
-		notFound := fmt.Errorf("root certificate: %w", xkmsca.ErrCertificateNotFound)
+		notFound := fmt.Errorf("root certificate: %w", xkmsacme.CAErrCertificateNotFound)
 		startErr, ca := startCAWithLoadErr(t, notFound)
 		require.NoError(t, startErr)
 		assert.Equal(t, int32(1), ca.initCalls.Load())
 	})
+}
+
+
+// TestCAStartGuard_ConsumesXKMSThroughItsSDK: the start-up guard consumes
+// go-xkms through its SDK only (docs/certificate-authority/architecture.md):
+// it imports no go-xkms implementation package.
+func TestCAStartGuard_ConsumesXKMSThroughItsSDK(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "ca_start_errors.go", nil, parser.ImportsOnly)
+	require.NoError(t, err)
+	for _, imp := range file.Imports {
+		path, err := strconv.Unquote(imp.Path.Value)
+		require.NoError(t, err)
+		if strings.HasPrefix(path, "github.com/jeremyhahn/go-xkms/") {
+			assert.True(t, strings.HasPrefix(path, "github.com/jeremyhahn/go-xkms/sdk/go"),
+				"ca_start_errors.go imports the go-xkms implementation package %q", path)
+		}
+	}
 }
 
 // caStartSeam routes the server's CA constructor through the real one and
