@@ -795,6 +795,12 @@ type Server struct {
 	// initializeCA again once runSealedWindow has unsealed the node.
 	clusterCADeferred bool
 
+	// secretRegistryDeferred is set when a sealed cluster node left the
+	// secret registry unbuilt (its credential resolver needs the node's
+	// barrier registry): initialize builds it once the node is unsealed,
+	// whether or not the internal cluster CA was deferred too.
+	secretRegistryDeferred bool
+
 	// secretRegistry is the unified secret resolver registry built during
 	// server initialization after the qrdb node is online. It dispatches
 	// credential://, kms://, and remote-kms:// resolution. Nil
@@ -1373,6 +1379,11 @@ func (s *Server) startCAAcrossSeal() error {
 			return err
 		}
 	}
+
+	// A sealed cluster node deferred its secret registry to the unseal,
+	// whatever CA it runs (internal, external, or none with TLS off): build
+	// it now the node is unsealed.
+	s.initializeDeferredSecretRegistry()
 
 	// A sealed cluster node deferred its CA to the unseal (the replicated CA
 	// shard needs the node's client): open it now the node is unsealed, and
