@@ -15,6 +15,7 @@ package writerclass
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -241,5 +242,59 @@ func TestWithWriter_BindsCopy(t *testing.T) {
 	again, _ := WriterFrom(ctx)
 	if again != want {
 		t.Fatalf("WriterFrom after the caller changed the returned record = %+v; want %+v", again, want)
+	}
+}
+
+
+// TestRecord_JSONRoundTrip stores each record as JSON and reads it back: a
+// controller's owner kind and name survive, Check accepts the decoded record
+// for the original manager and refuses another owner, and a record of an
+// ownerless class carries no owner field.
+func TestRecord_JSONRoundTrip(t *testing.T) {
+	ctrl := Record{Class: ClassController, Owner: owner("service", "web")}
+	data, err := json.Marshal(ctrl)
+	if err != nil {
+		t.Fatalf("marshal %+v: %v", ctrl, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatalf("unmarshal %s into fields: %v", data, err)
+	}
+	if got, want := string(fields["owner"]), `{"kind":"service","name":"web"}`; got != want {
+		t.Fatalf("stored owner = %s; want %s (record %s)", got, want, data)
+	}
+	var decoded Record
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("unmarshal %s: %v", data, err)
+	}
+	if decoded != ctrl {
+		t.Fatalf("decoded %s = %+v; want %+v", data, decoded, ctrl)
+	}
+	for _, op := range []Op{OpUpdate, OpDelete, OpPrune} {
+		if err := Check(decoded, ctrl, op); err != nil {
+			t.Fatalf("Check(decoded, original manager, %s) = %v; want nil", op, err)
+		}
+		other := Record{Class: ClassController, Owner: owner("service", "db")}
+		if err := Check(decoded, other, op); !errors.Is(err, ErrRefused) {
+			t.Fatalf("Check(decoded, %+v, %s) = %v; want ErrRefused", other, op, err)
+		}
+	}
+
+	for _, c := range []Class{ClassSeed, ClassAPI, ClassDescriptor} {
+		rec := Record{Class: c}
+		data, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatalf("marshal %+v: %v", rec, err)
+		}
+		if got, want := string(data), fmt.Sprintf(`{"class":%q}`, c); got != want {
+			t.Fatalf("stored %s record = %s; want %s", c, got, want)
+		}
+		var back Record
+		if err := json.Unmarshal(data, &back); err != nil {
+			t.Fatalf("unmarshal %s: %v", data, err)
+		}
+		if err := Check(back, rec, OpUpdate); err != nil {
+			t.Fatalf("Check(decoded %s, %s, update) = %v; want nil", c, c, err)
+		}
 	}
 }
