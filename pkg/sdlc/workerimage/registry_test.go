@@ -233,7 +233,6 @@ func TestNPMRegistry_NoURLInErrorOfARefusedRedirect(t *testing.T) {
 	}
 }
 
-
 // A redirect whose Location does not parse is refused with an error that does
 // not quote the header, which may carry a signed query string or credentials.
 func TestNPMRegistry_MalformedRedirectKeepsLocationOutOfError(t *testing.T) {
