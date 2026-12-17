@@ -13,3 +13,11 @@
 - An admin permission check by a tenant caller no longer returns the id,
   role or reason of a granting assignment that is not wholly in the
   caller's tenant; the allowed/denied answer is unchanged (#2745).
+- A tenant caller's denied admin permission check reflects only
+  assignments wholly in the caller's tenant: another tenant's expired
+  assignment is not noted, and a denial from a shared assignment is
+  reported as not granted (#2745).
+- A tenant caller's assignment create or update is refused unless the
+  resolved user belongs to the caller's tenant (#2745).
+- The embedded admin permission check gives a tenant caller the same
+  tenant-confined answer as REST and gRPC (#2745).
