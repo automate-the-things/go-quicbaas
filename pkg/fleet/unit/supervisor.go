@@ -140,6 +140,10 @@ const (
 	// Exhausted is a unit that crashed more often than its restart budget
 	// allows and is left down.
 	Exhausted
+	// Failed is a unit whose teardown failed: part of it may still run, so
+	// it is left down and not reported stopped. Its next Start clears the
+	// leaf first.
+	Failed
 )
 
 func (s State) String() string {
@@ -154,9 +158,16 @@ func (s State) String() string {
 		return "backoff"
 	case Exhausted:
 		return "exhausted"
+	case Failed:
+		return "failed"
 	}
 	return "unknown"
 }
+
+
+// leftDown reports a state the supervisor leaves a unit in after a failure,
+// with the failure recorded.
+func (s State) leftDown() bool { return s == Exhausted || s == Failed }
 
 // supervised is one unit's supervision state, guarded by Supervisor.mu.
 type supervised struct {
@@ -231,7 +242,8 @@ func (s *Supervisor) runtimeDir() (string, error) {
 }
 
 // Status returns a unit's state. An exhausted unit's state comes with the
-// RestartBudgetExhaustedError that left it down.
+// RestartBudgetExhaustedError that left it down, a failed one's with the
+// UnitTeardownError.
 func (s *Supervisor) Status(name string) (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -239,7 +251,7 @@ func (s *Supervisor) Status(name string) (State, error) {
 	if !ok {
 		return Stopped, &UnknownUnitError{Unit: name}
 	}
-	if u.state == Exhausted {
+	if u.state.leftDown() {
 		return u.state, u.failure
 	}
 	return u.state, nil
@@ -371,7 +383,7 @@ func (s *Supervisor) awaitRunning(ctx context.Context, u *supervised, done chan 
 		if u.done != done {
 			state, failure := u.state, u.failure
 			s.mu.Unlock()
-			if state == Exhausted && failure != nil {
+			if state.leftDown() && failure != nil {
 				return failure
 			}
 			return &UnitLaunchError{Unit: u.def.Name, Cause: errors.New("unit is " + state.String())}
@@ -398,8 +410,11 @@ func (s *Supervisor) setState(u *supervised, state State) {
 	u.changed = make(chan struct{})
 }
 
-// Stop stops one unit: SIGTERM, then SIGKILL after StopTimeout; its cgroup
-// leaf is removed and its notify socket closed. Stop never acts on another
+// Stop stops one unit: SIGTERM to its process group, then SIGKILL after
+// StopTimeout; every process left in the group and the cgroup leaf is
+// killed, the leaf removed and the notify socket closed. Stop reports
+// success only once all of it is gone; a teardown that fails is returned as
+// a UnitTeardownError and leaves the unit Failed. Stop never acts on another
 // unit, including the units that depend on this one.
 func (s *Supervisor) Stop(ctx context.Context, name string) error {
 	s.mu.Lock()
@@ -421,10 +436,15 @@ func (s *Supervisor) Stop(ctx context.Context, name string) error {
 	// here leaves nothing stale behind.
 	select {
 	case <-done:
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u.state == Failed && u.done == nil {
+		return u.failure
+	}
+	return nil
 }
 
 // Restart stops one unit and starts it again. It acts on that unit alone: a
@@ -478,7 +498,17 @@ func (s *Supervisor) run(ctx context.Context, u *supervised, done chan struct{})
 	defer close(done)
 	defer s.ended(u, done)
 	for {
-		cause := s.runOnce(ctx, u)
+		cause, teardownErr := s.runOnce(ctx, u)
+		if teardownErr != nil {
+			// Part of the unit may still run: it is neither relaunched nor
+			// reported stopped.
+			s.mu.Lock()
+			u.failure = &UnitTeardownError{Unit: u.def.Name, Cause: teardownErr}
+			s.setState(u, Failed)
+			s.mu.Unlock()
+			s.cfg.Logger.Error("unit supervisor: unit teardown failed, unit left down", slog.Any("error", u.failure))
+			return
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -507,25 +537,30 @@ func (s *Supervisor) ended(u *supervised, done chan struct{}) {
 	}
 	u.cancel, u.done, u.stopping = nil, nil, false
 	u.pid, u.upSince = 0, time.Time{}
-	if u.state != Exhausted {
-		s.setState(u, Stopped)
+	if u.state.leftDown() {
+		s.setState(u, u.state)
 	} else {
-		s.setState(u, Exhausted)
+		s.setState(u, Stopped)
 	}
 }
 
 // runOnce launches the unit once and watches it until it exits, misses its
 // readiness or watchdog, or ctx ends; it returns why the run ended.
-func (s *Supervisor) runOnce(ctx context.Context, u *supervised) error {
+func (s *Supervisor) runOnce(ctx context.Context, u *supervised) (cause, teardownErr error) {
 	def := u.def
+	// Whatever a previous launch left in the leaf is gone before the next
+	// launch: a unit never runs twice side by side.
+	if err := s.clearLeaf(def.Name); err != nil {
+		return err, err
+	}
 	sock, err := s.listen(def.Name)
 	if err != nil {
-		return err
+		return err, nil
 	}
 	defer s.closeSocket(u, sock)
 	leaf, err := s.cfg.Cgroups.Prepare(def.Name, def.Limits)
 	if err != nil {
-		return err
+		return err, nil
 	}
 	cgroupFD := -1
 	if leaf != nil {
@@ -536,10 +571,18 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised) error {
 		_ = leaf.Close()
 	}
 	if err != nil {
-		s.removeCgroup(def.Name)
-		return err
+		return err, s.clearLeaf(def.Name)
 	}
-	defer s.removeCgroup(def.Name)
+	cause = s.watch(ctx, u, sock, child)
+	s.clearPid(u)
+	return cause, s.teardown(def.Name, child)
+}
+
+// watch publishes a launched process and watches it until it exits, misses
+// its readiness or watchdog, or ctx ends; it returns why the launch ended,
+// once the process is reaped.
+func (s *Supervisor) watch(ctx context.Context, u *supervised, sock *NotifySocket, child Child) error {
+	def := u.def
 	sock.SetPid(child.PID())
 	exited := make(chan error, 1)
 	go func() { exited <- child.Wait() }()
@@ -567,7 +610,6 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised) error {
 			s.terminate(child, exited)
 			return ctx.Err()
 		case err := <-exited:
-			s.clearPid(u)
 			return &UnitExitedError{Unit: def.Name, Cause: err}
 		case <-readySignal:
 			readySignal, readyTimer = nil, nil
@@ -680,13 +722,41 @@ func (s *Supervisor) terminate(child Child, exited <-chan error) {
 	<-exited
 }
 
-// removeCgroup removes the unit's leaf, bounded by StopTimeout.
-func (s *Supervisor) removeCgroup(name string) {
+// teardown ends what is left of a launch once its leader is reaped: it
+// kills the leader's process group and waits for it to be gone, then clears
+// the cgroup leaf. An error means part of the unit may still run.
+func (s *Supervisor) teardown(name string, child Child) error {
+	// The leader is reaped; whatever it left in its process group goes too.
+	if err := child.Signal(syscall.SIGKILL); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	deadline := time.Now().Add(s.cfg.StopTimeout)
+	for {
+		err := child.Signal(syscall.Signal(0))
+		if errors.Is(err, os.ErrProcessDone) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return errors.New("processes of the unit outlived SIGKILL for " + s.cfg.StopTimeout.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return s.clearLeaf(name)
+}
+
+// clearLeaf kills every process left in the unit's cgroup leaf, including
+// one that left the process group, and removes the leaf once the kernel
+// reports it empty, bounded by StopTimeout.
+func (s *Supervisor) clearLeaf(name string) error {
+	if err := s.cfg.Cgroups.Kill(name); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.StopTimeout)
 	defer cancel()
-	if err := s.cfg.Cgroups.Remove(ctx, name); err != nil {
-		s.cfg.Logger.Warn("unit supervisor: removing a cgroup leaf", slog.String("unit", name), slog.Any("error", err))
-	}
+	return s.cfg.Cgroups.Remove(ctx, name)
 }
 
 // noteRestart records a crash and returns the delay before the next launch,

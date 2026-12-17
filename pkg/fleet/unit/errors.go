@@ -15,6 +15,20 @@ func (e *UnknownUnitError) Error() string {
 	return fmt.Sprintf("unit: unknown unit %q", e.Unit)
 }
 
+// UnitTeardownError is a unit whose processes could not all be ended: a
+// process outlived SIGKILL of its group, or its cgroup leaf would not empty
+// or be removed. Part of the unit may still run.
+type UnitTeardownError struct {
+	Unit  string
+	Cause error
+}
+
+func (e *UnitTeardownError) Error() string {
+	return fmt.Sprintf("unit: teardown of %q: %v", e.Unit, e.Cause)
+}
+
+func (e *UnitTeardownError) Unwrap() error { return e.Cause }
+
 // DependencyNotReadyError is a unit that was not started because a unit in
 // its After is not running: single-unit operations never start another
 // unit, so the dependency has to be started on its own first (StartAll
