@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -33,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 const (
@@ -536,7 +538,18 @@ func TestXKMSLoginPlatformToken_LogoutRefreshLookupFailureIsNot204(t *testing.T)
 	_, logoutCalls := stub.calls()
 	assert.Zero(t, logoutCalls, "the module's logout handler must not run")
 	_, err = components.GetOIDCProvider().ValidateAccessToken(context.Background(), login.AccessToken)
-	assert.Error(t, err, "the access token was revoked before the refresh revocation failed")
+	require.NoError(t, err, "the bearer stays live while its refresh credential could not be revoked")
+
+	// The same logout, retried once the store answers, revokes both.
+	module.revokeToken = nil
+	retry := postLifecycleRoute(router, "/api/v1/auth/logout", login.AccessToken, refreshBody(login.RefreshToken))
+	require.Equal(t, http.StatusNoContent, retry.Code, retry.Body.String())
+	_, err = components.GetOIDCProvider().ValidateAccessToken(context.Background(), login.AccessToken)
+	assert.Error(t, err, "the retried logout revokes the access token")
+	refresh := postLifecycleRoute(router, "/api/v1/auth/refresh", "", refreshBody(login.RefreshToken))
+	assert.Equal(t, http.StatusUnauthorized, refresh.Code, refresh.Body.String())
+	_, logoutCalls = stub.calls()
+	assert.Zero(t, logoutCalls, "the module's logout handler must not run")
 }
 
 // TestXKMSLoginPlatformToken_LogoutWithPeerCertificateRevokesProviderBearer
@@ -565,6 +578,73 @@ func TestXKMSLoginPlatformToken_LogoutWithPeerCertificateRevokesProviderBearer(t
 	assert.Error(t, err, "logout revokes the platform access token")
 	refresh := postLifecycleRoute(router, "/api/v1/auth/refresh", "", refreshBody(login.RefreshToken))
 	assert.Equal(t, http.StatusUnauthorized, refresh.Code, refresh.Body.String())
+}
+
+
+// TestXKMSLoginPlatformToken_LogoutRefusesBearerBoundToAnotherCertificate:
+// a cnf.x5t#S256 bearer presented with another client certificate, or with
+// none, is refused and revokes nothing; with its own certificate it logs out.
+func TestXKMSLoginPlatformToken_LogoutRefusesBearerBoundToAnotherCertificate(t *testing.T) {
+	srv, _, user := newActivePasskeyLoginNode(t)
+	stub := newLifecycleStub(user.ID)
+	hosted, err := newXKMSLoginPlatformTokenModule(srv, stub, []string{platformTokenLoginRoute}, xkmsPasskeyLoginRoutes)
+	require.NoError(t, err)
+	module, ok := hosted.(*xkmsLoginPlatformTokenModule)
+	require.True(t, ok, "hosted module is %T", hosted)
+
+	now := time.Now()
+	issuer := newPlatformBearerTestIssuer(t, "logout-kid")
+	validator, err := platformtoken.NewValidator(platformtoken.Options{
+		Issuer:       "https://issuer.example",
+		Audience:     "https://quicbaas.example",
+		JWKS:         issuer.jwks(),
+		ModeResolver: func(string) platformtoken.AuthzMode { return platformtoken.AuthzModeOffline },
+	})
+	require.NoError(t, err)
+	module.bearer = &platformBearerAuthenticator{validator: validator}
+	var revoked []string
+	module.revokeToken = func(_ context.Context, _ *iam.OIDCProvider, token string) error {
+		revoked = append(revoked, token)
+		return nil
+	}
+	router := moduleRouter(hosted)
+
+	boundCert := buildSelfSignedRoot(t, "logout-bound")
+	otherCert := buildSelfSignedRoot(t, "logout-other")
+	token := issuer.sign(t, platformBearerTestClaims{
+		issuer:   "https://issuer.example",
+		audience: []string{"https://quicbaas.example"},
+		subject:  "bound-user",
+		tenant:   "tenant-a",
+		x5tS256:  iam.CertThumbprintS256(boundCert),
+		expires:  now.Add(10 * time.Minute),
+		issued:   now,
+	})
+	logout := func(cert *x509.Certificate) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		if cert != nil {
+			state := &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}}
+			req.TLS = state
+			req = req.WithContext(qrdbsdk.WithTLSState(req.Context(), state))
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for name, cert := range map[string]*x509.Certificate{"other certificate": otherCert, "no certificate": nil} {
+		rec := logout(cert)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, "%s: %s", name, rec.Body.String())
+		assert.Empty(t, revoked, "%s: a refused logout revokes nothing", name)
+	}
+	_, logoutCalls := stub.calls()
+	assert.Zero(t, logoutCalls, "a refused platform bearer is never handed to the module")
+
+	rec := logout(boundCert)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{token}, revoked)
 }
 
 func TestXKMSLoginPlatformToken_ModuleRefreshAndLogoutPassThrough(t *testing.T) {

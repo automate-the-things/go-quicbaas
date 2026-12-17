@@ -23,6 +23,7 @@ import (
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 // xkmsPasskeyLoginRoutes are the go-xkms passkey (FIDO2) login routes whose
@@ -72,6 +73,9 @@ type xkmsLoginPlatformTokenModule struct {
 	// revokeToken, when set, replaces the provider's RevokeSessionToken;
 	// tests use it to fail one revocation.
 	revokeToken func(ctx context.Context, provider *iam.OIDCProvider, token string) error
+	// bearer authorizes the platform bearer a logout presents; its
+	// validator is built on first use.
+	bearer *platformBearerAuthenticator
 }
 
 // XKMSLoginPlatformTokenNilServerError is returned when the exchange is built
@@ -128,6 +132,7 @@ func newXKMSLoginPlatformTokenModule(s *Server, mod qrdbsdk.ServiceModule, certR
 		ModuleGRPCPublicMethodLister: publicGRPC,
 		inner:                        authFallback,
 		server:                       s,
+		bearer:                       &platformBearerAuthenticator{server: s},
 		certRoutes:                   routeSet(certRoutes),
 		passkeyRoutes:                routeSet(passkeyRoutes),
 	}, nil
@@ -327,40 +332,64 @@ func (m *xkmsLoginPlatformTokenModule) platformLogout(next http.HandlerFunc) htt
 			next(w, r)
 			return
 		}
-		authn, ok := newPlatformBearerAuthenticator(m.server).(*platformBearerAuthenticator)
-		if !ok {
-			next(w, r)
+		identity, err := m.authorizeLogoutBearer(r)
+		var binding *platformtoken.CertificateBindingError
+		switch {
+		case errors.As(err, &binding):
+			// A platform bearer bound to another client certificate is
+			// refused outright, never handed to the module.
+			http.Error(w, "invalid token", http.StatusUnauthorized)
 			return
-		}
-		// The logout route is the module's own, not a qrdb-native one: a
-		// client certificate on the connection does not make the bearer
-		// any less the provider's to revoke.
-		identity, err := authn.authenticateBearer(r.Context(), r.Header.Get("Authorization"))
-		if err != nil || identity == nil {
+		case err != nil && platformBearerStoreUnavailable(err):
+			http.Error(w, "identity service unavailable", http.StatusServiceUnavailable)
+			return
+		case err != nil || identity == nil:
 			next(w, r)
 			return
 		}
 
-		ctx := r.Context()
-		if identity.TenantID != "" {
-			ctx = tenantctx.WithTenant(ctx, identity.TenantID)
-		}
-		bearer := strings.Fields(r.Header.Get("Authorization"))[1]
-		failed := m.revokeSessionToken(ctx, provider, bearer) != nil
+		ctx := tenantctx.WithTenant(r.Context(), identity.TenantID)
+		// The refresh credential is revoked first: while it fails, the
+		// bearer stays live, so the client can retry the same logout. Once
+		// it is revoked, a retry revokes it again harmlessly.
 		if refresh := lifecycleRefreshToken(raw); refresh != "" {
 			// A refresh credential the provider never issued is not its to
 			// revoke; RevokeSessionToken reports that as not found, and a
 			// lookup that failed as that failure.
 			if err := m.revokeSessionToken(ctx, provider, refresh); err != nil && !dberrors.IsNotFound(err) {
-				failed = true
+				http.Error(w, "logout failed", http.StatusInternalServerError)
+				return
 			}
 		}
-		if failed {
+		bearer := strings.Fields(r.Header.Get("Authorization"))[1]
+		if err := m.revokeSessionToken(ctx, provider, bearer); err != nil {
 			http.Error(w, "logout failed", http.StatusInternalServerError)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// authorizeLogoutBearer validates the request's platform bearer the way the
+// request-aware guard does: signature, DPoP proof, liveness, and a
+// cnf.x5t#S256 binding compared with the request's client certificate.
+func (m *xkmsLoginPlatformTokenModule) authorizeLogoutBearer(r *http.Request) (*platformtoken.AuthorizedContext, error) {
+	authn := m.bearer
+	if authn == nil {
+		authn = &platformBearerAuthenticator{server: m.server}
+	}
+	validator, err := authn.resolveValidator(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	ac, err := validator.AuthorizeRequest(r, "")
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(ac.TenantID) == "" {
+		return nil, &PlatformBearerTenantRequiredError{}
+	}
+	return ac, nil
 }
 
 // hasPeerCertificate reports whether the request presented a client
