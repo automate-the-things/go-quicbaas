@@ -188,7 +188,7 @@ func convertMCPClusterNodes(body *mcpClusterStatus) *cluster.NodesResponse {
 
 // clusterArguments builds the tool arguments for a cluster method. Status and
 // Nodes ask the status tool for details; AddNode and RemoveNode use the
-// membership tools' camelCase names. Any other method takes the generic
+// membership tools' camelCase names, with IDs as exact decimal strings. Any other method takes the generic
 // conversion.
 func clusterArguments(method string, req interface{}, generic func(interface{}) map[string]interface{}) (map[string]interface{}, error) {
 	switch method {
@@ -200,9 +200,11 @@ func clusterArguments(method string, req interface{}, generic func(interface{}) 
 			return nil, errors.NewInvalidInput("mcp.cluster.AddNode",
 				"invalid request type, expected *cluster.AddNodeRequest")
 		}
+		// IDs go as decimal strings: the daemon decodes a JSON number as
+		// float64, which changes an ID above 2^53.
 		args := map[string]interface{}{
-			"shardID": r.ShardID,
-			"nodeID":  r.NodeID,
+			"shardID": strconv.FormatUint(r.ShardID, 10),
+			"nodeID":  strconv.FormatUint(r.NodeID, 10),
 			"address": r.Address,
 		}
 		if r.Identity != "" {
@@ -220,7 +222,10 @@ func clusterArguments(method string, req interface{}, generic func(interface{}) 
 			return nil, errors.Wrap(err, errors.CodeInvalidInput, "mcp.cluster.RemoveNode",
 				"invalid node ID format: "+r.NodeID)
 		}
-		return map[string]interface{}{"shardID": r.ShardID, "nodeID": nodeID}, nil
+		return map[string]interface{}{
+			"shardID": strconv.FormatUint(r.ShardID, 10),
+			"nodeID":  strconv.FormatUint(nodeID, 10),
+		}, nil
 	default:
 		return generic(req), nil
 	}

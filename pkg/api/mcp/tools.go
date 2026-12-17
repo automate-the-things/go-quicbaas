@@ -561,8 +561,8 @@ func (r *ToolRegistry) registerTools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"shardID": map[string]interface{}{"type": "integer"},
-				"nodeID":  map[string]interface{}{"type": "integer"},
+				"shardID": map[string]interface{}{"type": []string{"integer", "string"}, "description": "Shard ID; a decimal string carries an ID above 2^53 exactly"},
+				"nodeID":  map[string]interface{}{"type": []string{"integer", "string"}, "description": "Node ID; a decimal string carries an ID above 2^53 exactly"},
 				"address": map[string]interface{}{"type": "string"},
 				"identity": map[string]interface{}{
 					"type":        "string",
@@ -579,8 +579,8 @@ func (r *ToolRegistry) registerTools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"shardID": map[string]interface{}{"type": "integer"},
-				"nodeID":  map[string]interface{}{"type": "integer"},
+				"shardID": map[string]interface{}{"type": []string{"integer", "string"}, "description": "Shard ID; a decimal string carries an ID above 2^53 exactly"},
+				"nodeID":  map[string]interface{}{"type": []string{"integer", "string"}, "description": "Node ID; a decimal string carries an ID above 2^53 exactly"},
 			},
 			"required": []string{"shardID", "nodeID"},
 		},
@@ -2709,10 +2709,27 @@ func (r *ToolRegistry) executeGetLeader(ctx context.Context, args map[string]int
 	return marshalResult(resp)
 }
 
+// membershipIDArgs reads the shardID and nodeID of a membership tool call.
+// Each is a decimal string, which keeps an ID above 2^53 exact, or a
+// whole number; a value with no uint64 form is refused, never read as 0.
+func membershipIDArgs(args map[string]interface{}) (shardID, nodeID uint64, err error) {
+	if shardID, err = uint64Arg(args, "shardID"); err != nil {
+		return 0, 0, newIntArgError("shardID", err)
+	}
+	if nodeID, err = uint64Arg(args, "nodeID"); err != nil {
+		return 0, 0, newIntArgError("nodeID", err)
+	}
+	return shardID, nodeID, nil
+}
+
 func (r *ToolRegistry) executeAddNode(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	shardID, nodeID, err := membershipIDArgs(args)
+	if err != nil {
+		return nil, err
+	}
 	req := &service.AddNodeRequest{
-		ShardID:  getUint64(args, "shardID"),
-		NodeID:   getUint64(args, "nodeID"),
+		ShardID:  shardID,
+		NodeID:   nodeID,
 		Address:  getString(args, "address"),
 		Identity: getString(args, "identity"),
 	}
@@ -2724,9 +2741,13 @@ func (r *ToolRegistry) executeAddNode(ctx context.Context, args map[string]inter
 }
 
 func (r *ToolRegistry) executeRemoveNode(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	shardID, nodeID, err := membershipIDArgs(args)
+	if err != nil {
+		return nil, err
+	}
 	req := &service.RemoveNodeRequest{
-		ShardID: getUint64(args, "shardID"),
-		NodeID:  getUint64(args, "nodeID"),
+		ShardID: shardID,
+		NodeID:  nodeID,
 	}
 	resp, err := r.service.RemoveNode(ctx, req)
 	if err != nil {

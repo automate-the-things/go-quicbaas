@@ -149,11 +149,11 @@ func TestClusterClient_MCPMembership(t *testing.T) {
 	if got := *called; !reflect.DeepEqual(got, []string{"quicbaas_add_node", "quicbaas_remove_node"}) {
 		t.Fatalf("tools called = %v", got)
 	}
-	wantAdd := map[string]interface{}{"shardID": float64(1), "nodeID": float64(4), "address": "node-4:63001", "identity": "spki:ab"}
+	wantAdd := map[string]interface{}{"shardID": "1", "nodeID": "4", "address": "node-4:63001", "identity": "spki:ab"}
 	if !reflect.DeepEqual(args[0], wantAdd) {
 		t.Fatalf("add_node arguments = %v, want %v", args[0], wantAdd)
 	}
-	wantRemove := map[string]interface{}{"shardID": float64(3), "nodeID": float64(4)}
+	wantRemove := map[string]interface{}{"shardID": "3", "nodeID": "4"}
 	if !reflect.DeepEqual(args[1], wantRemove) {
 		t.Fatalf("remove_node arguments = %v, want %v", args[1], wantRemove)
 	}
@@ -182,5 +182,26 @@ func TestClusterArguments_RejectsWrongRequestType(t *testing.T) {
 		if _, err := clusterArguments(method, "wrong", func(interface{}) map[string]interface{} { return nil }); err == nil {
 			t.Errorf("%s accepted a wrong request type", method)
 		}
+	}
+}
+
+// TestClusterArguments_MembershipIDsExact checks the membership tools get
+// shard and node IDs above 2^53 as their exact decimal strings: as JSON
+// numbers the daemon would read them as float64 and target another ID.
+func TestClusterArguments_MembershipIDsExact(t *testing.T) {
+	generic := func(interface{}) map[string]interface{} { return nil }
+	add, err := clusterArguments("AddNode", &cluster.AddNodeRequest{ShardID: 9007199254740993, NodeID: 9007199254740995, Address: "a:1"}, generic)
+	if err != nil {
+		t.Fatalf("AddNode arguments: %v", err)
+	}
+	if add["shardID"] != "9007199254740993" || add["nodeID"] != "9007199254740995" {
+		t.Fatalf("AddNode arguments = %v", add)
+	}
+	remove, err := clusterArguments("RemoveNode", &cluster.RemoveNodeRequest{ShardID: 9007199254740993, NodeID: "18446744073709551615"}, generic)
+	if err != nil {
+		t.Fatalf("RemoveNode arguments: %v", err)
+	}
+	if remove["shardID"] != "9007199254740993" || remove["nodeID"] != "18446744073709551615" {
+		t.Fatalf("RemoveNode arguments = %v", remove)
 	}
 }

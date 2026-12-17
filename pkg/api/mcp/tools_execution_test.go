@@ -510,6 +510,56 @@ func TestExecuteRemoveNode(t *testing.T) {
 	}
 }
 
+// TestExecuteMembership_ExactIDs checks the membership tools pass shard and
+// node IDs above 2^53, sent as decimal strings, to the service unchanged,
+// and refuse an ID with no uint64 form instead of reading it as 0.
+func TestExecuteMembership_ExactIDs(t *testing.T) {
+	const shardID, nodeID = uint64(9007199254740993), uint64(9007199254740995)
+	args := map[string]interface{}{"shardID": "9007199254740993", "nodeID": "9007199254740995", "address": "node-4:63001"}
+
+	var added *service.AddNodeRequest
+	var removed *service.RemoveNodeRequest
+	mock := &mockService{
+		addNodeFunc: func(_ context.Context, req *service.AddNodeRequest) (*service.AddNodeResponse, error) {
+			added = req
+			return &service.AddNodeResponse{Success: true}, nil
+		},
+		removeNodeFunc: func(_ context.Context, req *service.RemoveNodeRequest) (*service.RemoveNodeResponse, error) {
+			removed = req
+			return &service.RemoveNodeResponse{Success: true}, nil
+		},
+	}
+	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
+	registry := NewToolRegistry(mock, log)
+	ctx := context.Background()
+
+	_, err := registry.executeAddNode(ctx, args)
+	require.NoError(t, err)
+	require.NotNil(t, added)
+	assert.Equal(t, shardID, added.ShardID)
+	assert.Equal(t, nodeID, added.NodeID)
+
+	_, err = registry.executeRemoveNode(ctx, args)
+	require.NoError(t, err)
+	require.NotNil(t, removed)
+	assert.Equal(t, shardID, removed.ShardID)
+	assert.Equal(t, nodeID, removed.NodeID)
+
+	added, removed = nil, nil
+	for _, bad := range []map[string]interface{}{
+		{"shardID": "abc", "nodeID": "4"},
+		{"shardID": "1", "nodeID": "18446744073709551616"},
+		{"shardID": "1", "nodeID": float64(-4)},
+	} {
+		_, err = registry.executeAddNode(ctx, bad)
+		assert.Error(t, err, "add_node %v", bad)
+		_, err = registry.executeRemoveNode(ctx, bad)
+		assert.Error(t, err, "remove_node %v", bad)
+	}
+	assert.Nil(t, added, "add_node reached the service with an invalid ID")
+	assert.Nil(t, removed, "remove_node reached the service with an invalid ID")
+}
+
 // TestExecuteBackupOperations tests backup-related tool handlers.
 func TestExecuteBackupList(t *testing.T) {
 	tests := []struct {
