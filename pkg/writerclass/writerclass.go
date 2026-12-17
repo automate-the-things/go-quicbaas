@@ -73,18 +73,18 @@ func (o OwnerReference) String() string {
 // Record is the writer-class record stored with an object: its class and,
 // for class controller, its owner.
 type Record struct {
-	Class Class           `json:"class"`
-	Owner *OwnerReference `json:"owner,omitempty"`
+	Class Class          `json:"class"`
+	Owner OwnerReference `json:"owner,omitzero"`
 }
 
 // IsZero reports whether the record carries no class and no owner.
 func (r Record) IsZero() bool {
-	return r.Class == "" && r.Owner == nil
+	return r == Record{}
 }
 
 // String renders the record as class, or class(kind/name) with an owner.
 func (r Record) String() string {
-	if r.Owner == nil {
+	if r.Owner.IsZero() {
 		return string(r.Class)
 	}
 	return fmt.Sprintf("%s(%s)", r.Class, r.Owner)
@@ -101,12 +101,12 @@ func (r Record) Validate() error {
 		return fmt.Errorf("writer class: unknown class %q", r.Class)
 	}
 	if r.Class == ClassController {
-		if r.Owner == nil || r.Owner.Kind == "" || r.Owner.Name == "" {
+		if r.Owner.Kind == "" || r.Owner.Name == "" {
 			return fmt.Errorf("writer class: class %s needs an owner kind and name", r.Class)
 		}
 		return nil
 	}
-	if r.Owner != nil {
+	if !r.Owner.IsZero() {
 		return fmt.Errorf("writer class: class %s takes no owner", r.Class)
 	}
 	return nil
@@ -115,16 +115,7 @@ func (r Record) Validate() error {
 // Same reports whether r and other name the same manager: the same class
 // and the same owner.
 func (r Record) Same(other Record) bool {
-	if r.Class != other.Class {
-		return false
-	}
-	switch {
-	case r.Owner == nil && other.Owner == nil:
-		return true
-	case r.Owner == nil || other.Owner == nil:
-		return false
-	}
-	return *r.Owner == *other.Owner
+	return r == other
 }
 
 // Op is a class write: a create, a change of declared state, a delete or
