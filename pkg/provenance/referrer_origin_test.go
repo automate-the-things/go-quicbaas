@@ -222,6 +222,64 @@ func TestRegistryOrigin_HTTPRedirectRefusedBeforeItIsSent(t *testing.T) {
 	}
 }
 
+// A caller CheckRedirect that rewrites a same-origin redirect to another
+// origin is refused: the URL actually sent is checked after the callback.
+func TestRegistryOrigin_CallbackRewriteToAnotherOriginRefused(t *testing.T) {
+	other := &recorder{}
+	otherSrv := httptest.NewTLSServer(other)
+	defer otherSrv.Close()
+	var srv *httptest.Server
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, srv.URL+"/moved"+req.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	client := credentialClient(srv)
+	client.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
+		req.URL.Host = otherSrv.Listener.Addr().String()
+		return nil
+	}
+	reg, err := NewRegistry(srv.URL, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = reg.Fetch(context.Background(), "team/app", "sha256:"+strings.Repeat("a", 64))
+	if !errors.Is(err, ErrLeavesRegistry) {
+		t.Fatalf("Fetch with a callback that rewrites the origin: got %v, want ErrLeavesRegistry", err)
+	}
+	if got := other.requests(); len(got) != 0 {
+		t.Fatalf("the other origin received %d requests, want none: %+v", len(got), got)
+	}
+}
+
+// A refused redirect names neither the redirect target nor the configured
+// base URL, and neither does a refused base URL.
+func TestRegistryOrigin_NoURLInErrorOfARefusedRedirect(t *testing.T) {
+	plain := &recorder{}
+	plainSrv := httptest.NewServer(plain)
+	defer plainSrv.Close()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, plainSrv.URL+req.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	reg, err := NewRegistry(srv.URL, credentialClient(srv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = reg.Fetch(context.Background(), "team/app", "sha256:"+strings.Repeat("a", 64))
+	if !errors.Is(err, ErrLeavesRegistry) {
+		t.Fatalf("Fetch redirected to http://: got %v, want ErrLeavesRegistry", err)
+	}
+	for _, leaked := range []string{plainSrv.Listener.Addr().String(), srv.Listener.Addr().String()} {
+		if strings.Contains(err.Error(), leaked) {
+			t.Fatalf("error %q names the URL %s", err, leaked)
+		}
+	}
+	_, err = NewRegistry("http://registry.invalid.test:5000/v2", nil)
+	if !errors.Is(err, ErrInvalidConfig) || strings.Contains(err.Error(), "registry.invalid.test") {
+		t.Fatalf("NewRegistry(http) = %v, want ErrInvalidConfig that does not name the URL", err)
+	}
+}
+
 func TestRegistryOrigin_FetchRedirect(t *testing.T) {
 	other := &recorder{}
 	otherSrv := httptest.NewTLSServer(other)
