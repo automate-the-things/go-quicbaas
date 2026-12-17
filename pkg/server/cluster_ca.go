@@ -369,7 +369,7 @@ func (s *Server) buildClusterCAMultiIdentityConfig(caStoreType xkmssdk.StoreType
 // second root). It is a no-op when no staged material is present (non-cluster
 // deployments, joining nodes, or a subsequent boot after adoption), so it is
 // safe to call unconditionally before Load.
-func (s *Server) adoptStagedClusterCACerts(cs xkmssdk.CertStore) error {
+func (s *Server) adoptStagedClusterCACerts(cs xkmssdk.CertStore, anchors []*x509.Certificate) error {
 	path := clustercasdk.StagedCACertsPath(s.clusterCACacheDir())
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -379,6 +379,7 @@ func (s *Server) adoptStagedClusterCACerts(cs xkmssdk.CertStore) error {
 		return err
 	}
 
+	var staged []*x509.Certificate
 	rest := data
 	for {
 		var block *pem.Block
@@ -393,6 +394,21 @@ func (s *Server) adoptStagedClusterCACerts(cs xkmssdk.CertStore) error {
 		if parseErr != nil {
 			return parseErr
 		}
+		staged = append(staged, cert)
+	}
+	// The staged set is checked against the trust anchors this node
+	// enrolled against before anything is stored: a staged hierarchy from
+	// another cluster is never adopted.
+	if len(anchors) > 0 && len(staged) > 0 {
+		byIndex := make(map[string]*x509.Certificate, len(staged))
+		for i, cert := range staged {
+			byIndex[fmt.Sprint(i)] = cert
+		}
+		if !holdsAnchor(byIndex, anchors) {
+			return errClusterCAHierarchyNotAuthenticated
+		}
+	}
+	for _, cert := range staged {
 		// Idempotent: a certificate already present from a prior boot's adoption
 		// is harmless. Log-and-continue so a duplicate never fails startup.
 		if storeErr := cs.StoreCertificate(cert); storeErr != nil {
@@ -410,6 +426,9 @@ func (s *Server) adoptStagedClusterCACerts(cs xkmssdk.CertStore) error {
 type clusterEnrollmentMaterial struct {
 	certificate tls.Certificate
 	anchors     []*x509.Certificate
+	// chain holds the CA certificates of the enrollment certificate's
+	// chain (the cluster intermediate that issued it).
+	chain []*x509.Certificate
 }
 
 // errClusterEnrollmentNoAnchor refuses enrollment material without a trust
@@ -442,13 +461,25 @@ func newClusterEnrollmentMaterial(caPEM, certPEM, keyPEM []byte, prebuilt *tls.C
 	material := &clusterEnrollmentMaterial{anchors: anchors}
 	if prebuilt != nil {
 		material.certificate = *prebuilt
-		return material, nil
+	} else {
+		pair, err := tls.X509KeyPair(certPEM, keyPEM)
+		if err != nil {
+			return nil, fmt.Errorf("load the cluster enrollment certificate: %w", err)
+		}
+		material.certificate = pair
 	}
-	pair, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		return nil, fmt.Errorf("load the cluster enrollment certificate: %w", err)
+	for i, der := range material.certificate.Certificate {
+		if i == 0 {
+			continue // the node's own certificate
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, fmt.Errorf("parse the cluster enrollment certificate chain: %w", err)
+		}
+		if cert.IsCA {
+			material.chain = append(material.chain, cert)
+		}
 	}
-	material.certificate = pair
 	return material, nil
 }
 
@@ -607,85 +638,100 @@ func (s *Server) initializeDeferredSecretRegistry() {
 	}
 }
 
-// clusterCAHierarchyPrefix keys the cluster CA hierarchy (the certificate of
-// each identity, root and cluster intermediate) in the control-plane shard,
-// where a node that loaded it publishes it for the nodes that join later.
-const clusterCAHierarchyPrefix = "cluster-ca-hierarchy/"
+// errClusterCAHierarchyNotAuthenticated refuses a cluster CA hierarchy that
+// holds none of the trust anchors this node enrolled against: its root is not
+// the cluster's.
+var errClusterCAHierarchyNotAuthenticated = errors.New("the cluster CA hierarchy does not hold the trust anchor this node enrolled against")
 
-// clusterCAHierarchyStore returns the certificate store over the published
-// cluster CA hierarchy in the replicated control-plane shard.
-func (s *Server) clusterCAHierarchyStore() (xkmssdk.CertStore, error) {
-	kvBackend, err := s.clusterCAShardStorage()
-	if err != nil {
-		return nil, err
+// errClusterCAHierarchyConflict refuses an enrolled cluster CA certificate
+// that differs from the one this node holds for the same identity.
+var errClusterCAHierarchyConflict = errors.New("the enrolled cluster CA hierarchy differs from the certificates this node holds")
+
+// caCertificates returns the CA certificates the cluster enrollment
+// delivered: its trust anchors and the CA certificates of the enrollment
+// certificate's chain (the cluster intermediate). The go-xkms cluster
+// enrollment is their only source: QuicBaaS keeps no replicated copy of the
+// hierarchy, so no node writes to the cluster before it serves enrollment.
+func (m *clusterEnrollmentMaterial) caCertificates() []*x509.Certificate {
+	if m == nil {
+		return nil
 	}
-	prefixed, err := xkmssdk.NewStoragePrefixBackend(kvBackend, clusterCAHierarchyPrefix)
-	if err != nil {
-		return nil, err
-	}
-	return xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{CertStorage: xkmssdk.NewStorageCertAdapter(prefixed)})
+	out := append([]*x509.Certificate(nil), m.anchors...)
+	return append(out, m.chain...)
 }
 
-// errClusterCAHierarchyNotAuthenticated refuses a published cluster CA
-// hierarchy that does not chain to the trust anchors this node enrolled
-// against.
-var errClusterCAHierarchyNotAuthenticated = errors.New("the published cluster CA hierarchy does not chain to the trust anchor this node enrolled against")
+// enrollmentAnchors returns the trust anchors this node enrolled against, or
+// nil when it did not enroll through the cluster CA.
+func (s *Server) enrollmentAnchors() []*x509.Certificate {
+	if s.clusterEnrollment == nil {
+		return nil
+	}
+	return s.clusterEnrollment.anchors
+}
 
-// errClusterCAHierarchyConflict refuses a published cluster CA hierarchy
-// whose certificate for an identity differs from the one this node holds.
-var errClusterCAHierarchyConflict = errors.New("the published cluster CA hierarchy differs from the certificates this node holds")
-
-// importClusterCAHierarchy puts the cluster CA hierarchy published in the
-// replicated shard into this node's certificate store, so a node that joined
-// after the first one (which alone pre-staged the hierarchy) loads the
-// established CA instead of refusing. It imports only into a store that
-// lacks a configured certificate, only a hierarchy published whole, and only
-// one whose certificates are CA certificates signed by their parents and
-// include a trust anchor the node enrolled against: the root is then the
-// cluster's own. A certificate the store already holds is left as it is, and
-// a published certificate that differs from it is refused. It
-// does nothing when the hierarchy is not published: start-up then refuses the
-// store as before.
-func importClusterCAHierarchy(identities []xkmssdk.TrustedCAIdentity, published, local xkmssdk.CertStore, anchors []*x509.Certificate) (bool, error) {
-	present := make(map[string]bool, len(identities))
-	certs := make(map[string]*x509.Certificate, len(identities))
-	whole := true
+// adoptEnrolledClusterCAHierarchy puts the cluster CA hierarchy the node's
+// enrollment delivered (candidates) into its certificate store, so a node
+// that joined after the first one, which alone pre-staged the hierarchy,
+// loads the established CA instead of refusing. It does nothing when the
+// store already holds every configured certificate, or when the candidates
+// lack one the store does not hold: start-up then decides on the store as it
+// is.
+//
+// Every check runs before anything is written: a certificate the store
+// already holds must be the candidate for its identity, the hierarchy must
+// chain, hold a trust anchor the node enrolled against, and certify the
+// signing keys the runtime keystore holds (verifySigners). A candidate that
+// fails leaves the store as it was, so a corrected retry is not blocked by a
+// certificate this node imported.
+func adoptEnrolledClusterCAHierarchy(identities []xkmssdk.TrustedCAIdentity, candidates []*x509.Certificate, local xkmssdk.CertStore, anchors []*x509.Certificate, verifySigners func(map[string]*x509.Certificate) error) (bool, error) {
+	held := make(map[string]*x509.Certificate, len(identities))
 	for i := range identities {
 		cn := identities[i].Subject.CommonName
-		held, err := local.GetCertificate(cn)
+		cert, err := local.GetCertificate(cn)
 		switch {
 		case err == nil:
-			present[cn] = true
+			held[cn] = cert
 		case !isCertNotFound(err):
 			return false, fmt.Errorf("look up the certificate of %q: %w", cn, err)
 		}
-		cert, err := published.GetCertificate(cn)
-		if isCertNotFound(err) {
-			whole = false
-			continue
-		}
-		if err != nil {
-			return false, fmt.Errorf("read the published certificate of %q: %w", cn, err)
-		}
-		// A published certificate that differs from the one this node holds
-		// is refused, even when this node holds the whole hierarchy.
-		if held != nil && !bytes.Equal(held.Raw, cert.Raw) {
-			return false, fmt.Errorf("%w: %q", errClusterCAHierarchyConflict, cn)
-		}
-		certs[cn] = cert
 	}
-	if !whole || len(present) == len(identities) {
+	if len(held) == len(identities) {
 		return false, nil
 	}
+	byCN := make(map[string]*x509.Certificate, len(candidates))
+	for _, cert := range candidates {
+		if cert.IsCA {
+			if _, dup := byCN[cert.Subject.CommonName]; !dup {
+				byCN[cert.Subject.CommonName] = cert
+			}
+		}
+	}
+	certs := make(map[string]*x509.Certificate, len(identities))
+	for i := range identities {
+		cn := identities[i].Subject.CommonName
+		cand := byCN[cn]
+		if cand == nil {
+			return false, nil
+		}
+		if h := held[cn]; h != nil && !bytes.Equal(h.Raw, cand.Raw) {
+			return false, fmt.Errorf("%w: %q", errClusterCAHierarchyConflict, cn)
+		}
+		certs[cn] = cand
+	}
 	if err := (caStore{identities: identities}).verifyHierarchy(certs); err != nil {
-		return false, fmt.Errorf("the published cluster CA hierarchy: %w", err)
+		return false, fmt.Errorf("the enrolled cluster CA hierarchy: %w", err)
 	}
 	if !holdsAnchor(certs, anchors) {
 		return false, errClusterCAHierarchyNotAuthenticated
 	}
+	if verifySigners != nil {
+		if err := verifySigners(certs); err != nil {
+			return false, fmt.Errorf("the enrolled cluster CA hierarchy: %w", err)
+		}
+	}
 	for i := range identities {
 		cn := identities[i].Subject.CommonName
-		if present[cn] {
+		if held[cn] != nil {
 			continue
 		}
 		if err := local.StoreCertificate(certs[cn]); err != nil {
@@ -693,6 +739,33 @@ func importClusterCAHierarchy(identities []xkmssdk.TrustedCAIdentity, published,
 		}
 	}
 	return true, nil
+}
+
+// checkClusterCAAnchors checks the cluster CA hierarchy the node's store
+// holds, however it got there (staged, enrolled, or kept from an earlier
+// boot), against the trust anchors the node enrolled against: a coherent
+// hierarchy restored from another cluster's backup is refused rather than
+// adopted. A node that did not enroll (no anchors), or a store that holds
+// none of the hierarchy, is left to loadOrCreateCA.
+func checkClusterCAAnchors(identities []xkmssdk.TrustedCAIdentity, local xkmssdk.CertStore, anchors []*x509.Certificate) error {
+	if len(anchors) == 0 {
+		return nil
+	}
+	certs := make(map[string]*x509.Certificate, len(identities))
+	for i := range identities {
+		cn := identities[i].Subject.CommonName
+		cert, err := local.GetCertificate(cn)
+		switch {
+		case err == nil:
+			certs[cn] = cert
+		case !isCertNotFound(err):
+			return fmt.Errorf("look up the certificate of %q: %w", cn, err)
+		}
+	}
+	if len(certs) == 0 || holdsAnchor(certs, anchors) {
+		return nil
+	}
+	return errClusterCAHierarchyNotAuthenticated
 }
 
 // holdsAnchor reports whether one of the certificates is a trust anchor.
@@ -705,43 +778,4 @@ func holdsAnchor(certs map[string]*x509.Certificate, anchors []*x509.Certificate
 		}
 	}
 	return false
-}
-
-// publishClusterCAHierarchy publishes the certificate of each identity of
-// the loaded cluster CA in the replicated shard, for the nodes that join
-// later (importClusterCAHierarchy). A certificate already published is left
-// as it is when it is the one this node holds, and refused otherwise.
-func publishClusterCAHierarchy(identities []xkmssdk.TrustedCAIdentity, local, published xkmssdk.CertStore) error {
-	// Every certificate already published must be the one this node holds,
-	// checked before anything missing is published: a node never completes a
-	// hierarchy that differs from its own.
-	var missing []string
-	for i := range identities {
-		cn := identities[i].Subject.CommonName
-		cert, err := local.GetCertificate(cn)
-		if err != nil {
-			return fmt.Errorf("read the certificate of %q: %w", cn, err)
-		}
-		pub, err := published.GetCertificate(cn)
-		switch {
-		case err == nil:
-			if !bytes.Equal(pub.Raw, cert.Raw) {
-				return fmt.Errorf("%w: %q", errClusterCAHierarchyConflict, cn)
-			}
-		case isCertNotFound(err):
-			missing = append(missing, cn)
-		default:
-			return fmt.Errorf("look up the published certificate of %q: %w", cn, err)
-		}
-	}
-	for _, cn := range missing {
-		cert, err := local.GetCertificate(cn)
-		if err != nil {
-			return fmt.Errorf("read the certificate of %q: %w", cn, err)
-		}
-		if err := published.StoreCertificate(cert); err != nil {
-			return fmt.Errorf("publish the certificate of %q: %w", cn, err)
-		}
-	}
-	return nil
 }
