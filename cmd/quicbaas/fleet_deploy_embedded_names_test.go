@@ -15,6 +15,7 @@
 package main
 
 import (
+	"bytes"
 	"slices"
 	"testing"
 )
@@ -33,6 +34,26 @@ func TestEmbeddedControlPlaneNames_ReservedForDeploy(t *testing.T) {
 	}
 	uninstallEmbeddedControlPlaneNames()
 	if got := resolveDeployControlPlaneNames(); got != nil {
+		t.Fatalf("after Stop = %q, want none", got)
+	}
+}
+
+// The embedded server's node-link trust reaches the deploy factory, read at
+// deploy time, and is cleared when the server stops.
+func TestEmbeddedNodeLinkTrust_ReachesDeploy(t *testing.T) {
+	t.Cleanup(uninstallEmbeddedNodeLinkTrust)
+	bundle := []byte("member bundle")
+	installEmbeddedNodeLinkTrust(func() []byte { return bundle })
+
+	if got := resolveDeployNodeLinkTrust(); !bytes.Equal(got, bundle) {
+		t.Fatalf("resolveDeployNodeLinkTrust = %q, want %q", got, bundle)
+	}
+	bundle = []byte("refreshed bundle")
+	if got := resolveDeployNodeLinkTrust(); !bytes.Equal(got, bundle) {
+		t.Fatalf("resolveDeployNodeLinkTrust after refresh = %q, want %q", got, bundle)
+	}
+	uninstallEmbeddedNodeLinkTrust()
+	if got := resolveDeployNodeLinkTrust(); got != nil {
 		t.Fatalf("after Stop = %q, want none", got)
 	}
 }

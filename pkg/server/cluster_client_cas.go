@@ -18,6 +18,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
 
@@ -251,6 +252,31 @@ func (s *Server) nodeLinkRootCAs() *x509.CertPool {
 		pool.AppendCertsFromPEM(b)
 	}
 	return pool
+}
+
+// NodeLinkTrustBundle returns, as PEM, the CAs a deployed fleet node must
+// trust for the control plane that dials its node link: this server's
+// platform CA bundle and, in cluster mode, every current member's published
+// bundle, so the node accepts the node-link credential of whichever member
+// dials it. Each certificate appears once. Nil while the platform CA is not
+// ready.
+func (s *Server) NodeLinkTrustBundle() []byte {
+	if s.xkmsCA == nil {
+		return nil
+	}
+	bundle, err := s.xkmsCA.CABundle()
+	if err != nil || len(bundle) == 0 {
+		return nil
+	}
+	parts := [][]byte{bundle}
+	if s.isClusterMode() {
+		s.startClusterClientCARefresh()
+		c := &s.clusterClientCAs
+		c.mu.Lock()
+		parts = append(parts, c.bundles...)
+		c.mu.Unlock()
+	}
+	return service.MergeCertificatePEM(parts...)
 }
 
 // nodeLinkTrustGeneration names the trust the node link verifies fleet nodes

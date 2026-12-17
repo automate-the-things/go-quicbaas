@@ -140,6 +140,10 @@ func createFleetDeployService() (service.FleetDeployService, error) {
 	// certificate may carry one.
 	deps.ControlPlaneNames = resolveDeployControlPlaneNames()
 
+	// The CAs of every control-plane member that may dial the node link:
+	// deploy writes them to the node's server-ca.crt.
+	deps.NodeLinkTrust = resolveDeployNodeLinkTrust
+
 	return service.NewFleetDeployService(deps), nil
 }
 
@@ -482,6 +486,14 @@ var resolveDeployMCPEndpoint = func() string { return "" }
 // them from. The desktop build overrides this seam to read the names the
 // embedded server published.
 var resolveDeployControlPlaneNames = func() []string { return nil }
+
+// resolveDeployNodeLinkTrust returns the CA certificates (PEM) of every
+// control-plane member that may dial a deployed node's link: the platform CA
+// and every cluster member's published CA. The default returns none: the
+// CLI-only build has no in-process server, and the node then trusts the
+// issuing CA's chain only. The desktop build overrides this seam to read the
+// bundle of the embedded server.
+var resolveDeployNodeLinkTrust = func() []byte { return nil }
 
 // defaultResolveFleetNodeCertIssuer falls back to the SDK-backed issuer,
 // which calls the running daemon's /api/v1/xkms/ca/* surface over

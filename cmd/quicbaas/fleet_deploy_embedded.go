@@ -48,6 +48,12 @@ var embeddedMCPEndpointRef atomic.Pointer[string]
 // so no deployed node's certificate carries one.
 var embeddedControlPlaneNamesRef atomic.Pointer[[]string]
 
+// embeddedNodeLinkTrustRef holds the embedded server's node-link trust
+// source, published when the server starts and cleared on Stop. The
+// agent-deploy factory reads it via the resolveDeployNodeLinkTrust seam so
+// each deployed node trusts every control-plane member that may dial it.
+var embeddedNodeLinkTrustRef atomic.Pointer[func() []byte]
+
 // init installs the embedded cert-issuer resolver so `quicbaas fleet
 // deploy` talks to the in-process CA when the desktop build is active.
 // The CLI-only build preserves its default resolver (which returns a
@@ -56,6 +62,7 @@ func init() {
 	resolveFleetNodeCertIssuer = resolveEmbeddedFleetNodeCertIssuer
 	resolveDeployMCPEndpoint = resolveEmbeddedDeployMCPEndpoint
 	resolveDeployControlPlaneNames = resolveEmbeddedControlPlaneNames
+	resolveDeployNodeLinkTrust = resolveEmbeddedNodeLinkTrust
 }
 
 // installEmbeddedFleetCA publishes the running server's CA into the
@@ -116,6 +123,31 @@ func uninstallEmbeddedControlPlaneNames() {
 func resolveEmbeddedControlPlaneNames() []string {
 	if p := embeddedControlPlaneNamesRef.Load(); p != nil {
 		return append([]string(nil), (*p)...)
+	}
+	return nil
+}
+
+// installEmbeddedNodeLinkTrust publishes the embedded server's node-link
+// trust source into the process-wide seam. A nil source clears it.
+func installEmbeddedNodeLinkTrust(trust func() []byte) {
+	if trust == nil {
+		embeddedNodeLinkTrustRef.Store(nil)
+		return
+	}
+	embeddedNodeLinkTrustRef.Store(&trust)
+}
+
+// uninstallEmbeddedNodeLinkTrust clears the node-link trust seam on server
+// Stop.
+func uninstallEmbeddedNodeLinkTrust() {
+	embeddedNodeLinkTrustRef.Store(nil)
+}
+
+// resolveEmbeddedNodeLinkTrust returns the embedded server's current
+// node-link trust bundle, or none when no server published a source.
+func resolveEmbeddedNodeLinkTrust() []byte {
+	if p := embeddedNodeLinkTrustRef.Load(); p != nil && *p != nil {
+		return (*p)()
 	}
 	return nil
 }

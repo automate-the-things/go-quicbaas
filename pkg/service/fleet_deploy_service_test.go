@@ -14,8 +14,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"math/big"
 	"net"
@@ -510,6 +512,63 @@ func TestDeploy_UploadsIdentityFiles(t *testing.T) {
 		t.Fatalf("expected CA upload at %q", caPath)
 	} else if ca.mode != 0o644 {
 		t.Fatalf("ca mode=%o want 0644", ca.mode)
+	}
+}
+
+// nodeLinkTrustIssuer issues a node whose CA chain is a real PEM bundle, so
+// the merge into server-ca.crt can be asserted.
+type nodeLinkTrustIssuer struct {
+	fakeCertIssuer
+	caPEM []byte
+}
+
+func (f *nodeLinkTrustIssuer) IssueFleetNodeCertificate(ctx context.Context, req *FleetNodeCertificateRequest) (*IssuedFleetNodeCertificate, error) {
+	issued, err := f.fakeCertIssuer.IssueFleetNodeCertificate(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	issued.CAPEM = f.caPEM
+	return issued, nil
+}
+
+func testCertPEM(b string) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte(b)})
+}
+
+// Deploy writes every control-plane member's CA into server-ca.crt next to
+// the issuing CA's chain, each certificate once.
+func TestDeploy_ServerCAHoldsEveryMember(t *testing.T) {
+	spec := validSpec()
+	on := true
+	spec.Systemd = &on
+	issuing, second := testCertPEM("issuing-ca"), testCertPEM("second-member-ca")
+	files := newFakeFileUploader()
+	svc := &fleetDeployService{
+		ssh:         &fakeDialer{},
+		upload:      &fakeUploader{},
+		files:       files,
+		systemd:     &fakeSystemd{},
+		nohup:       &fakeNohup{},
+		renderer:    fakeRenderer{},
+		node:        &fakeNode{},
+		certIssuer:  &nodeLinkTrustIssuer{caPEM: issuing},
+		now:         time.Now,
+		sleep:       func(ctx context.Context, d time.Duration) error { return nil },
+		resolveHome: func(ctx context.Context, sess sshSession) (string, error) { return "/home/deploy", nil },
+		// The member trust repeats the issuing CA, as a cluster's own
+		// published bundle does.
+		nodeLinkTrust: func() []byte { return append(append([]byte(nil), issuing...), second...) },
+	}
+
+	if _, err := svc.Deploy(acmeCtx, spec); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	ca, ok := files.get("/home/deploy/.quicbaas/agent/" + deploy.ServerCAFilename)
+	if !ok {
+		t.Fatalf("server-ca.crt not written")
+	}
+	if want := append(append([]byte(nil), issuing...), second...); !bytes.Equal(ca.content, want) {
+		t.Fatalf("server-ca.crt = %q, want %q", ca.content, want)
 	}
 }
 

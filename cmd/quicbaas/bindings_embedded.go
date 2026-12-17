@@ -159,6 +159,7 @@ func (b *EmbeddedServerBinding) Start(opts EmbeddedStartOptions) error {
 	// `quicbaas fleet deploy` can start deployed daemons with --mcp-endpoint.
 	installEmbeddedMCPEndpoint(embeddedMCPEndpoint(cfg))
 	installEmbeddedControlPlaneNames(controlPlaneNames)
+	installEmbeddedNodeLinkTrust(srv.NodeLinkTrustBundle)
 
 	b.logger.Infof("embedded quicbaasd started at %s", b.bindAddr)
 	return nil
@@ -192,6 +193,7 @@ func (b *EmbeddedServerBinding) Stop() error {
 	uninstallEmbeddedFleetCA()
 	uninstallEmbeddedMCPEndpoint()
 	uninstallEmbeddedControlPlaneNames()
+	uninstallEmbeddedNodeLinkTrust()
 	b.server = nil
 	b.tempDir = ""
 	b.bindAddr = ""
