@@ -72,11 +72,13 @@ func pivLoginSession(t *testing.T, cluster *testCluster) *helpers.PIVSession {
 	return session
 }
 
-// postRefresh redeems a refresh credential at quicbaas's public renewal
-// endpoint, POST /api/v1/iam/refresh. These tests use quicbaas's own route;
-// the xkms /api/v1/auth/refresh route also redeems these provider-issued
-// credentials (covered by the CLI suite's
-// TestXKMSLoginExchangePIVTenantBearer).
+// postRefresh redeems a refresh credential from quicbaas's own PIV login
+// (/api/v1/iam/login/piv) at quicbaas's renewal endpoint, POST
+// /api/v1/iam/refresh. The xkms login exchange (login at
+// /api/v1/auth/login/piv and the webauthn login routes, renewal at
+// /api/v1/auth/refresh, revocation at /api/v1/auth/logout) is a separate
+// path, covered end to end by the CLI suite's
+// TestXKMSLoginExchangePIVTenantBearer and TestXKMSLoginExchangePasskey.
 func postRefresh(t *testing.T, cluster *testCluster, refreshToken string) (int, sessionTokens, string) {
 	t.Helper()
 
