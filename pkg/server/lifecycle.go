@@ -622,13 +622,14 @@ func (s *Server) initializeCA() error {
 		})
 		// No root key lookup: the custody strategy shares the root key with
 		// every node, so a node without the CA's certificates finds it.
-		store = caStore{identities: s.clusterCAConfig.Identity, certs: cs}
+		store = caStore{identities: s.clusterCAConfig.Identity, certs: cs, certIDs: certAdapter.ListCerts}
 	} else {
 		xkmsCA, err = newCAFn(params)
 		store = caStore{
 			identities: []xkmssdk.TrustedCAIdentity{*issuingIdentity},
 			certs:      cs,
 			keys:       params.BackendForStore,
+			certIDs:    certAdapter.ListCerts,
 		}
 	}
 	if err != nil {
