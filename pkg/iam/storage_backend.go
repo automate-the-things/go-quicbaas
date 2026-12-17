@@ -1212,8 +1212,16 @@ func (s *BackendStorage) warnClientAuthTenantMismatch(clientID, ctxTenant, appTe
 // TokenStorage implementation
 // -----------------------------------------------------------------------------
 
-// StoreAuthCode stores an authorization code.
+// StoreAuthCode stores an authorization code. A store without a guarded
+// delete refuses it: a code it holds could never be consumed.
 func (s *BackendStorage) StoreAuthCode(ctx context.Context, code *AuthCodeData) error {
+	// A code is issued only where it can be consumed: without a guarded
+	// delete every exchange refuses the take and leaves the record behind
+	// for good, so the store refuses the issuance before writing anything.
+	if s.deleter == nil {
+		const op = "iam.authcode.store"
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &GuardedDeleteUnsupportedError{Op: op}}
+	}
 	data, err := json.Marshal(code)
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.authcode.store", Err: err}

@@ -112,12 +112,35 @@ func TestOneTimeUse_AuthCode_ExpiredCodeIsConsumed(t *testing.T) {
 	}
 }
 
-func TestOneTimeUse_AuthCode_StoreWithoutGuardedDeleteRefuses(t *testing.T) {
+func TestOneTimeUse_AuthCode_StoreWithoutGuardedDeleteRefusesIssuance(t *testing.T) {
 	ctx := context.Background()
-	storage := NewBackendStorage(plainKV{newMemStore()})
-	if err := storage.StoreAuthCode(ctx, newAuthCode("code-unguarded")); err != nil {
+	kv := newMemStore()
+	storage := NewBackendStorage(plainKV{kv})
+	var unsupported *GuardedDeleteUnsupportedError
+	if err := storage.StoreAuthCode(ctx, newAuthCode("code-refused")); !errors.As(err, &unsupported) {
+		t.Fatalf("StoreAuthCode on a store without a guarded delete: got %v, want *GuardedDeleteUnsupportedError", err)
+	}
+	if _, err := kv.Get(ctx, authCodeKey("code-refused")); !dberrors.IsNotFound(err) {
+		t.Fatalf("a refused authorization code was written: %v", err)
+	}
+	svc := &TokenService{storage: storage, config: &OIDCConfig{AuthCodeTTL: time.Minute}}
+	if _, err := svc.GenerateAuthCode(ctx, &AuthorizeRequest{ClientID: "client-1"}, 1); !errors.As(err, &unsupported) {
+		t.Fatalf("GenerateAuthCode on a store without a guarded delete: got %v, want *GuardedDeleteUnsupportedError", err)
+	}
+	if keys, err := kv.List(ctx, authCodeKey("")); err != nil || len(keys) != 0 {
+		t.Fatalf("GenerateAuthCode left authorization codes behind on refusal: %v, %v", keys, err)
+	}
+}
+
+// A code stored before the store lost its guarded delete (or by another
+// writer) is still refused at the take.
+func TestOneTimeUse_AuthCode_StoreWithoutGuardedDeleteRefusesTake(t *testing.T) {
+	ctx := context.Background()
+	kv := newMemStore()
+	if err := NewBackendStorage(kv).StoreAuthCode(ctx, newAuthCode("code-unguarded")); err != nil {
 		t.Fatalf("StoreAuthCode: %v", err)
 	}
+	storage := NewBackendStorage(plainKV{kv})
 	svc := &TokenService{storage: storage}
 	if _, err := svc.ValidateAuthCode(ctx, "code-unguarded"); err == nil {
 		t.Fatal("ValidateAuthCode succeeded on a store without a guarded delete, want a refusal")
