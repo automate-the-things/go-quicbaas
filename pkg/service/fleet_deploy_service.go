@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
@@ -352,6 +353,11 @@ func (s *fleetDeployService) Deploy(ctx context.Context, spec *deploy.Spec) (*de
 	// runs via defer regardless of how the function exits.
 	defer issued.PrivateKey.Destroy()
 
+	// Nothing is installed from a certificate the node link cannot use.
+	if err := checkNodeCert(spec, issued); err != nil {
+		return nil, err
+	}
+
 	result, err := s.install(ctx, spec, issued)
 	if err != nil {
 		return nil, err
@@ -532,7 +538,7 @@ func sshAuthConflict(spec *deploy.Spec) error {
 // every exit path. Deploy() does this via defer.
 func (s *fleetDeployService) issueNodeCert(ctx context.Context, spec *deploy.Spec) (*IssuedFleetNodeCertificate, error) {
 	hostname := hostnameForCert(spec.Host)
-	reserved, err := s.reservedNodeCertNames(ctx, spec.Tenant, "agent-"+hostname)
+	reserved, err := s.reservedNodeCertNames(ctx, spec.Tenant, nodeCertIdentity(spec))
 	if err != nil {
 		return nil, err
 	}
@@ -542,6 +548,56 @@ func (s *fleetDeployService) issueNodeCert(ctx context.Context, spec *deploy.Spe
 		ReservedNames: reserved,
 	}
 	return s.certIssuer.IssueFleetNodeCertificate(ctx, req)
+}
+
+
+// nodeCertIdentity returns the identity the certificate of the node spec
+// deploys must carry as its common name: "agent-" and the spec's hostname,
+// the name the issuer gives a request without a subject.
+func nodeCertIdentity(spec *deploy.Spec) string {
+	return "agent-" + hostnameForCert(spec.Host)
+}
+
+// checkNodeCert checks the issued certificate before deploy installs it: its
+// extended key usages carry clientAuth (the node enrols with it) and
+// serverAuth (the node serves the node link with it), and its common name is
+// the node identity of spec, the name the control plane verifies the node by
+// when it dials. A miss returns *FleetNodeCertCheckError naming each missing
+// item.
+func checkNodeCert(spec *deploy.Spec, issued *IssuedFleetNodeCertificate) error {
+	identity := nodeCertIdentity(spec)
+	var cert *x509.Certificate
+	if issued != nil {
+		cert = issued.ParsedCert
+	}
+	if cert == nil {
+		return &FleetNodeCertCheckError{Identity: identity, Missing: []string{"clientAuth", "serverAuth", "node identity " + identity}}
+	}
+	var client, server bool
+	for _, usage := range cert.ExtKeyUsage {
+		switch usage {
+		case x509.ExtKeyUsageClientAuth:
+			client = true
+		case x509.ExtKeyUsageServerAuth:
+			server = true
+		case x509.ExtKeyUsageAny:
+			client, server = true, true
+		}
+	}
+	var missing []string
+	if !client {
+		missing = append(missing, "clientAuth")
+	}
+	if !server {
+		missing = append(missing, "serverAuth")
+	}
+	if !strings.EqualFold(strings.TrimSpace(cert.Subject.CommonName), identity) {
+		missing = append(missing, "node identity "+identity)
+	}
+	if len(missing) > 0 {
+		return &FleetNodeCertCheckError{Identity: identity, Missing: missing}
+	}
+	return nil
 }
 
 // reservedNodeCertNames returns the names the certificate of the node
@@ -1038,6 +1094,23 @@ func (e *FleetNodeIdentityUploadError) Error() string {
 
 // Unwrap returns the wrapped cause.
 func (e *FleetNodeIdentityUploadError) Unwrap() error { return e.Cause }
+
+// FleetNodeCertCheckError reports an issued node certificate deploy refuses
+// to install: it lacks the clientAuth or serverAuth extended key usage, or
+// its common name is not the node identity the spec asks for. Nothing is
+// installed on the node.
+type FleetNodeCertCheckError struct {
+	// Identity is the node identity the certificate must carry.
+	Identity string
+	// Missing names each item the certificate lacks: "clientAuth",
+	// "serverAuth", or "node identity <identity>".
+	Missing []string
+}
+
+// Error implements the error interface.
+func (e *FleetNodeCertCheckError) Error() string {
+	return "agent deploy: the issued node certificate lacks " + strings.Join(e.Missing, ", ")
+}
 
 // FleetNodeConfigUploadError wraps a failure while writing the rendered daemon
 // config file onto the node.

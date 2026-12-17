@@ -33,6 +33,7 @@ import (
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
@@ -166,8 +167,26 @@ func (f *fakeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, req *Fle
 		CertPEM:    []byte("-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n"),
 		PrivateKey: buf,
 		CAPEM:      []byte("-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n"),
-		ParsedCert: &x509.Certificate{SerialNumber: big.NewInt(0xdeadbeef)},
+		ParsedCert: nodeLinkTestCert(big.NewInt(0xdeadbeef), "agent-"+req.Hostname),
 	}, nil
+}
+
+// deployedNodeID returns the ID a node deployed from spec comes online
+// under: the one its certificate's CN, the node identity, derives.
+func deployedNodeID(spec *deploy.Spec) string {
+	return iam.FleetNodeAppName(spec.Tenant, nodeCertIdentity(spec))
+}
+
+// nodeLinkTestCert returns a parsed node certificate deploy accepts: common
+// name cn, and the clientAuth and serverAuth extended key usages.
+func nodeLinkTestCert(serial *big.Int, cn string) *x509.Certificate {
+	cert := &x509.Certificate{
+		SerialNumber: serial,
+		DNSNames:     []string{cn},
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+	}
+	cert.Subject.CommonName = cn
+	return cert
 }
 
 // FleetCABundle lets the fake issuer serve preflight's control-plane check.
@@ -687,9 +706,12 @@ func TestDeploy_WaitOnline_Success(t *testing.T) {
 
 	now := time.Unix(1_700_000_000, 0)
 	lastSeen := time.Unix(1_700_000_010, 0).UnixNano()
+	// Deploy installs only a certificate whose CN is the node identity, so
+	// the node comes online under the ID that identity derives.
+	nodeID := deployedNodeID(spec)
 	resp := &orchestratorSDK.ListFleetNodesResponse{
 		Nodes: []*orchestratorSDK.FleetNode{
-			{ID: "a-1", Host: "0.0.0.0:9091", Status: "running", LastSeen: lastSeen},
+			{ID: nodeID, Host: "0.0.0.0:9091", Status: "running", LastSeen: lastSeen},
 		},
 		Count: 1,
 	}
@@ -700,7 +722,7 @@ func TestDeploy_WaitOnline_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Deploy: %v", err)
 	}
-	if result.NodeID != "a-1" {
+	if result.NodeID != nodeID {
 		t.Fatalf("agent id=%q", result.NodeID)
 	}
 	if result.OnlineAt == "" {
@@ -753,7 +775,7 @@ func TestDeploy_WaitOnline_ProbesAfterSessionClosed(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	resp := &orchestratorSDK.ListFleetNodesResponse{
 		Nodes: []*orchestratorSDK.FleetNode{
-			{ID: "a-1", Host: "0.0.0.0:9091", Status: "running", LastSeen: now.UnixNano()},
+			{ID: deployedNodeID(spec), Host: "0.0.0.0:9091", Status: "running", LastSeen: now.UnixNano()},
 		},
 		Count: 1,
 	}
@@ -784,7 +806,7 @@ func TestDeploy_WaitOnline_ProbesAfterSessionClosed(t *testing.T) {
 	if want := "remote.example.com:9091"; probedAddr != want {
 		t.Fatalf("probed %q want %q", probedAddr, want)
 	}
-	if result.NodeID != "a-1" {
+	if result.NodeID != deployedNodeID(spec) {
 		t.Fatalf("agent id=%q", result.NodeID)
 	}
 }
@@ -802,7 +824,7 @@ func TestDeploy_WaitOnline_RejectsUnreachableAgent(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	registered := &orchestratorSDK.ListFleetNodesResponse{
 		Nodes: []*orchestratorSDK.FleetNode{
-			{ID: "a-1", Host: "0.0.0.0:9091", Status: "running", LastSeen: now.UnixNano()},
+			{ID: deployedNodeID(spec), Host: "0.0.0.0:9091", Status: "running", LastSeen: now.UnixNano()},
 		},
 		Count: 1,
 	}
@@ -1323,10 +1345,7 @@ func (i *cnCertIssuer) IssueFleetNodeCertificate(ctx context.Context, req *Fleet
 	if err != nil {
 		return nil, err
 	}
-	parsed := &x509.Certificate{
-		SerialNumber: big.NewInt(0xfeedface),
-	}
-	parsed.Subject.CommonName = i.cn
+	parsed := nodeLinkTestCert(big.NewInt(0xfeedface), i.cn)
 	return &IssuedFleetNodeCertificate{
 		CertPEM:    []byte("-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n"),
 		PrivateKey: buf,
@@ -1440,7 +1459,9 @@ func TestDeploy_WaitOnline_MatchesByExpectedID(t *testing.T) {
 	off := false
 	spec.Systemd = &off
 	spec.WaitOnline = 10 * time.Second
-	// Drive the cert issuer to mint a CN that the test can predict.
+	// Drive the cert issuer to mint a CN that the test can predict: the
+	// node identity of the spec's host, which deploy checks the CN against.
+	spec.Host = "cloud-host-1:22"
 	cn := "agent-cloud-host-1"
 	expectedID := "agent-" + spec.Tenant + "-" + cn
 
@@ -1481,6 +1502,7 @@ func TestDeploy_WaitOnline_ScopedToTenantOnly(t *testing.T) {
 
 	// Fail the first poll so the test inspects the ListFleetNodes request
 	// shape via the recording lister.
+	spec.Host = "only:22"
 	cn := "agent-only"
 	expectedID := "agent-" + spec.Tenant + "-" + cn
 	resp := &orchestratorSDK.ListFleetNodesResponse{
