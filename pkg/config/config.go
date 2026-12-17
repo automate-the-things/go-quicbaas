@@ -6,6 +6,7 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
@@ -496,6 +497,11 @@ type Config struct {
 	Databases     DatabasesConfig     `mapstructure:"databases"`
 	XKMS          XKMSConfig          `mapstructure:"xkms"`
 	Crypto        CryptoConfig        `mapstructure:"crypto"`
+	// Bootstrap names the signed seed a new cluster starts from and the
+	// public key its signature is checked against. It is the top-level
+	// `bootstrap` block, distinct from the join-side bootstrap block
+	// (RaftBootstrapConfig), which a joining node uses to fetch its bundle.
+	Bootstrap BootstrapConfig `mapstructure:"bootstrap"`
 	// Trust configures quicbaasd's outbound trust resolver used when dialing
 	// upstream TLS endpoints during bootstrap and inter-node communication.
 	// When non-nil, the config is validated at startup via Trust.Validate().
@@ -2519,6 +2525,66 @@ type RaftBootstrapConfig struct {
 	// DirectURL fetches the bundle over plain HTTPS with the system trust
 	// store. Last-resort fallback for trusted networks.
 	DirectURL string `mapstructure:"direct_url"`
+}
+
+// Typed errors returned by BootstrapConfig.Validate.
+var (
+	// ErrSeedWithoutTrust is returned when bootstrap.seed names a seed and
+	// bootstrap.seed_trust pins no public key to check its signature against.
+	ErrSeedWithoutTrust = errors.New("config: bootstrap.seed is set without bootstrap.seed_trust")
+
+	// ErrSeedTrustNotPublicKey is returned when bootstrap.seed_trust is not a
+	// single PEM "PUBLIC KEY" block. A private key there is refused.
+	ErrSeedTrustNotPublicKey = errors.New("config: bootstrap.seed_trust is not a PEM public key")
+)
+
+// seedTrustPEMType is the PEM block type of a PKIX SubjectPublicKeyInfo.
+// The key's algorithm is not checked here: the seed's signature scheme is
+// identified inside its signed envelope, and verification resolves it.
+const seedTrustPEMType = "PUBLIC KEY"
+
+// BootstrapConfig is the top-level `bootstrap` block of a node's
+// configuration: the signed seed a new cluster starts from and the public
+// key pinned to verify it.
+type BootstrapConfig struct {
+	// Seed is the path of the signed seed applied at first boot. Empty
+	// means the node starts without a seed.
+	Seed string `mapstructure:"seed" json:"seed,omitempty" yaml:"seed,omitempty"`
+
+	// SeedTrust is the PEM-encoded public key ("PUBLIC KEY" block) the
+	// seed's signature is checked against. It is required when Seed is set.
+	SeedTrust string `mapstructure:"seed_trust" json:"seed_trust,omitempty" yaml:"seed_trust,omitempty"`
+}
+
+// Validate checks the bootstrap block. A seed without a pinned public key
+// returns ErrSeedWithoutTrust; a seed_trust that is not exactly one PEM
+// "PUBLIC KEY" block returns ErrSeedTrustNotPublicKey. An empty block is
+// valid: the node starts without a seed.
+func (b BootstrapConfig) Validate() error {
+	seed := strings.TrimSpace(b.Seed)
+	trust := strings.TrimSpace(b.SeedTrust)
+	if trust == "" {
+		if seed != "" {
+			return ErrSeedWithoutTrust
+		}
+		return nil
+	}
+	if _, err := b.SeedTrustKey(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// SeedTrustKey returns the DER bytes of the pinned public key, or
+// ErrSeedTrustNotPublicKey when seed_trust is not exactly one PEM
+// "PUBLIC KEY" block.
+func (b BootstrapConfig) SeedTrustKey() ([]byte, error) {
+	block, rest := pem.Decode([]byte(strings.TrimSpace(b.SeedTrust)))
+	if block == nil || block.Type != seedTrustPEMType || len(block.Bytes) == 0 ||
+		len(block.Headers) != 0 || len(strings.TrimSpace(string(rest))) != 0 {
+		return nil, ErrSeedTrustNotPublicKey
+	}
+	return block.Bytes, nil
 }
 
 // StorageConfig contains storage engine configuration.
