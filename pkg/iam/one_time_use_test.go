@@ -1,0 +1,228 @@
+package iam
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+)
+
+// oneTimeUseCallers is how many goroutines race for one record.
+const oneTimeUseCallers = 16
+
+// raceTogether starts n calls of fn behind one barrier and returns each
+// call's error.
+func raceTogether(n int, fn func() error) []error {
+	errs := make([]error, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errs[i] = fn()
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	return errs
+}
+
+// failingDeleteKV refuses every delete, guarded or not.
+type failingDeleteKV struct {
+	*memStore
+	err error
+}
+
+func (k *failingDeleteKV) Delete(context.Context, string) error { return k.err }
+
+func (k *failingDeleteKV) CompareAndDelete(context.Context, string, []byte) (bool, error) {
+	return false, k.err
+}
+
+func newAuthCode(code string) *AuthCodeData {
+	return &AuthCodeData{
+		Code:      code,
+		ClientID:  "client-1",
+		ExpiresAt: time.Now().Add(5 * time.Minute),
+	}
+}
+
+// checkOneAuthCodeWinner runs ValidateAuthCode concurrently on one stored
+// code and requires exactly one success; every other caller is refused as
+// not found.
+func checkOneAuthCodeWinner(t *testing.T, storage TokenStorage) {
+	t.Helper()
+	ctx := context.Background()
+	if err := storage.StoreAuthCode(ctx, newAuthCode("code-once")); err != nil {
+		t.Fatalf("StoreAuthCode: %v", err)
+	}
+	svc := &TokenService{storage: storage}
+
+	errs := raceTogether(oneTimeUseCallers, func() error {
+		_, err := svc.ValidateAuthCode(ctx, "code-once")
+		return err
+	})
+
+	winners := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			winners++
+		case dberrors.IsNotFound(err):
+		default:
+			t.Errorf("a refused caller got %v, want a not-found error", err)
+		}
+	}
+	if winners != 1 {
+		t.Fatalf("ValidateAuthCode succeeded %d times for one code, want exactly 1", winners)
+	}
+	if _, err := svc.ValidateAuthCode(ctx, "code-once"); !dberrors.IsNotFound(err) {
+		t.Fatalf("ValidateAuthCode after use: got %v, want a not-found error", err)
+	}
+}
+
+func TestOneTimeUse_AuthCode_BackendStorage(t *testing.T) {
+	checkOneAuthCodeWinner(t, NewBackendStorage(newMemStore()))
+}
+
+func TestOneTimeUse_AuthCode_MemoryStorage(t *testing.T) {
+	checkOneAuthCodeWinner(t, NewMemoryStorage())
+}
+
+func TestOneTimeUse_AuthCode_ExpiredCodeIsConsumed(t *testing.T) {
+	ctx := context.Background()
+	storage := NewBackendStorage(newMemStore())
+	code := newAuthCode("code-expired")
+	code.ExpiresAt = time.Now().Add(-time.Minute)
+	if err := storage.StoreAuthCode(ctx, code); err != nil {
+		t.Fatalf("StoreAuthCode: %v", err)
+	}
+	svc := &TokenService{storage: storage}
+	if _, err := svc.ValidateAuthCode(ctx, "code-expired"); err == nil || dberrors.IsNotFound(err) {
+		t.Fatalf("ValidateAuthCode on an expired code: got %v, want an expired error", err)
+	}
+	if _, err := storage.GetAuthCode(ctx, "code-expired"); !dberrors.IsNotFound(err) {
+		t.Fatalf("an expired code is still stored after validation: %v", err)
+	}
+}
+
+func TestOneTimeUse_AuthCode_StoreWithoutGuardedDeleteRefuses(t *testing.T) {
+	ctx := context.Background()
+	storage := NewBackendStorage(plainKV{newMemStore()})
+	if err := storage.StoreAuthCode(ctx, newAuthCode("code-unguarded")); err != nil {
+		t.Fatalf("StoreAuthCode: %v", err)
+	}
+	svc := &TokenService{storage: storage}
+	if _, err := svc.ValidateAuthCode(ctx, "code-unguarded"); err == nil {
+		t.Fatal("ValidateAuthCode succeeded on a store without a guarded delete, want a refusal")
+	}
+	var unsupported *GuardedDeleteUnsupportedError
+	if _, err := storage.TakeAuthCode(ctx, "code-unguarded"); !errors.As(err, &unsupported) {
+		t.Fatalf("TakeAuthCode on a store without a guarded delete: got %v, want *GuardedDeleteUnsupportedError", err)
+	}
+}
+
+// countingProviderStorage counts provider lookups: HandleCallback looks the
+// provider up only after it has taken the login state.
+type countingProviderStorage struct {
+	*MemoryProviderStorage
+	lookups atomic.Int32
+}
+
+func (p *countingProviderStorage) GetProvider(ctx context.Context, tenantID, providerID string) (*ExternalProvider, error) {
+	p.lookups.Add(1)
+	return p.MemoryProviderStorage.GetProvider(ctx, tenantID, providerID)
+}
+
+func newOneTimeUseFederationManager(t *testing.T, states StateStorage) (*DefaultFederationManager, *countingProviderStorage) {
+	t.Helper()
+	providers := &countingProviderStorage{MemoryProviderStorage: NewMemoryProviderStorage()}
+	manager, err := NewFederationManager(
+		WithProviderStorage(providers),
+		WithLinkStorage(NewMemoryFederationStorage()),
+		WithStateStorage(states),
+		WithFederationIdentityStore(newTestIdentityStore()),
+		WithFederationAuditLogger(newFederationTestAuditLogger()),
+	)
+	if err != nil {
+		t.Fatalf("NewFederationManager: %v", err)
+	}
+	return manager, providers
+}
+
+func saveOneTimeUseState(t *testing.T, states StateStorage) string {
+	t.Helper()
+	state := &LoginState{
+		Nonce:      "state-once",
+		TenantID:   "acme",
+		ProviderID: "provider-1",
+		ExpiresAt:  time.Now().Add(5 * time.Minute),
+	}
+	if err := states.SaveState(context.Background(), state); err != nil {
+		t.Fatalf("SaveState: %v", err)
+	}
+	return state.Nonce
+}
+
+// checkOneStateWinner runs HandleCallback concurrently on one login state.
+// No provider is registered, so the one caller that takes the state fails
+// later at the provider lookup; every other caller must be refused because
+// the state is gone.
+func checkOneStateWinner(t *testing.T, states StateStorage) {
+	t.Helper()
+	manager, providers := newOneTimeUseFederationManager(t, states)
+	token := saveOneTimeUseState(t, states)
+
+	errs := raceTogether(oneTimeUseCallers, func() error {
+		_, err := manager.HandleCallback(context.Background(), token, "auth-code")
+		return err
+	})
+
+	for _, err := range errs {
+		if err == nil {
+			t.Errorf("HandleCallback succeeded without a registered provider")
+		}
+	}
+	if takers := providers.lookups.Load(); takers != 1 {
+		t.Fatalf("HandleCallback took one login state %d times, want exactly 1", takers)
+	}
+}
+
+func TestOneTimeUse_LoginState_MemoryStateStorage(t *testing.T) {
+	checkOneStateWinner(t, NewMemoryStateStorage())
+}
+
+func TestOneTimeUse_LoginState_BackendStateStorage(t *testing.T) {
+	checkOneStateWinner(t, NewBackendStateStorage(newRoutingTestKV(), nil))
+}
+
+func TestOneTimeUse_LoginState_FailedTakeRefusesCallback(t *testing.T) {
+	deleteErr := errors.New("delete refused")
+	kv := &failingDeleteKV{memStore: newMemStore(), err: deleteErr}
+	states := NewBackendStateStorage(kv, nil)
+	manager, providers := newOneTimeUseFederationManager(t, states)
+	token := saveOneTimeUseState(t, states)
+
+	_, err := manager.HandleCallback(context.Background(), token, "auth-code")
+	if !errors.Is(err, deleteErr) {
+		t.Fatalf("HandleCallback with a state that cannot be consumed: got %v, want the refused delete", err)
+	}
+	if n := providers.lookups.Load(); n != 0 {
+		t.Fatalf("HandleCallback went on to the provider %d times after the state could not be consumed, want 0", n)
+	}
+}
+
+func TestOneTimeUse_LoginState_StoreWithoutGuardedDeleteRefuses(t *testing.T) {
+	states := NewBackendStateStorage(plainKV{newMemStore()}, nil)
+	token := saveOneTimeUseState(t, states)
+	var unsupported *GuardedDeleteUnsupportedError
+	if _, err := states.TakeState(context.Background(), token); !errors.As(err, &unsupported) {
+		t.Fatalf("TakeState on a store without a guarded delete: got %v, want *GuardedDeleteUnsupportedError", err)
+	}
+}
