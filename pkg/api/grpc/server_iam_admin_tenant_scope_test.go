@@ -207,6 +207,9 @@ func TestIAMServiceAdapter_AdminAssignmentTenantScope(t *testing.T) {
 	writes := 0
 	storage := &adapter91MockAdminStorage{
 		getAssignmentFunc: func(_ context.Context, id string) (*iam.AdminAssignment, error) {
+			if id == "a1" {
+				return &iam.AdminAssignment{ID: id, UserID: 30001, AdminRole: iam.AdminRoleTenantAdmin, TenantIDs: []string{"t1"}}, nil
+			}
 			return &iam.AdminAssignment{ID: id, UserID: 30002, AdminRole: iam.AdminRoleTenantAdmin, TenantIDs: []string{"t2"}}, nil
 		},
 		createAssignmentFunc: func(context.Context, *iam.AdminAssignment) error { writes++; return nil },
@@ -233,6 +236,18 @@ func TestIAMServiceAdapter_AdminAssignmentTenantScope(t *testing.T) {
 	assert.Equal(t, codes.PermissionDenied, status.Code(convertIAMError(err)))
 	_, err = adapter.GetAdminAssignment(context.Background(), "a2")
 	require.Error(t, err, "a context with no tenant is refused")
+
+	// Within the caller's own tenant, only the caller-scoped methods refuse
+	// a role only the system may grant, on create and on update alike.
+	_, err = adapter.CreateAdminAssignment(t1, iam.CreateAdminAssignmentOptions{
+		UserID: 30001, AdminRole: iam.AdminRoleSuperAdmin, GrantedBy: "admin1", TenantIDs: []string{"t1"},
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(convertIAMError(err)))
+	superAdmin := iam.AdminRoleSuperAdmin
+	_, err = adapter.UpdateAdminAssignment(t1, "a1", iam.UpdateAdminAssignmentOptions{AdminRole: &superAdmin})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(convertIAMError(err)))
 	assert.Zero(t, writes)
 
 	t2 := callerContext("t2")
