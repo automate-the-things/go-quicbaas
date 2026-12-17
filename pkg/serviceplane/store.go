@@ -341,7 +341,7 @@ type storedRun struct {
 }
 
 func (s *Store) failJob(op, tenant, name, run string, sentinel, cause error) error {
-	return &JobError{Op: op, Tenant: tenant, Name: name, Run: run, Sentinel: sentinel, Cause: cause}
+	return &jobError{Op: op, Tenant: tenant, Name: name, Run: run, Sentinel: sentinel, Cause: cause}
 }
 
 // readKey reads key; absent is (nil, nil).
@@ -358,7 +358,7 @@ func (s *Store) readKey(ctx context.Context, key string) ([]byte, error) {
 
 func (s *Store) createJob(ctx context.Context, job *Job) (*storedJob, error) {
 	if !keyPart(job.Tenant) || !keyPart(job.Name) {
-		return nil, s.failJob("deploy", job.Tenant, job.Name, "", ErrJobNotFound, nil)
+		return nil, s.failJob("deploy", job.Tenant, job.Name, "", errJobNotFound, nil)
 	}
 	raw, err := json.Marshal(job)
 	if err != nil {
@@ -369,21 +369,21 @@ func (s *Store) createJob(ctx context.Context, job *Job) (*storedJob, error) {
 		return nil, s.failJob("deploy", job.Tenant, job.Name, "", ErrStore, err)
 	}
 	if !ok {
-		return nil, s.failJob("deploy", job.Tenant, job.Name, "", ErrJobExists, nil)
+		return nil, s.failJob("deploy", job.Tenant, job.Name, "", errJobExists, nil)
 	}
 	return &storedJob{job: job, raw: raw}, nil
 }
 
 func (s *Store) loadJob(ctx context.Context, op, tenant, name string) (*storedJob, error) {
 	if !keyPart(tenant) || !keyPart(name) {
-		return nil, s.failJob(op, tenant, name, "", ErrJobNotFound, nil)
+		return nil, s.failJob(op, tenant, name, "", errJobNotFound, nil)
 	}
 	raw, err := s.readKey(ctx, jobKey(tenant, name))
 	if err != nil {
 		return nil, s.failJob(op, tenant, name, "", ErrStore, err)
 	}
 	if raw == nil {
-		return nil, s.failJob(op, tenant, name, "", ErrJobNotFound, nil)
+		return nil, s.failJob(op, tenant, name, "", errJobNotFound, nil)
 	}
 	job, err := decodeJob(raw)
 	if err != nil {
@@ -419,7 +419,7 @@ func (s *Store) removeJob(ctx context.Context, op string, cur *storedJob) error 
 	if ok {
 		return nil
 	}
-	if _, err := s.loadJob(ctx, op, job.Tenant, job.Name); errors.Is(err, ErrJobNotFound) {
+	if _, err := s.loadJob(ctx, op, job.Tenant, job.Name); errors.Is(err, errJobNotFound) {
 		return nil
 	} else if err != nil {
 		return err
@@ -427,8 +427,8 @@ func (s *Store) removeJob(ctx context.Context, op string, cur *storedJob) error 
 	return s.failJob(op, job.Tenant, job.Name, "", ErrConflict, nil)
 }
 
-// Job returns the tenant's job name.
-func (s *Store) Job(ctx context.Context, tenant, name string) (*Job, error) {
+// job returns the tenant's job name.
+func (s *Store) job(ctx context.Context, tenant, name string) (*Job, error) {
 	st, err := s.loadJob(ctx, "get", tenant, name)
 	if err != nil {
 		return nil, err
@@ -436,10 +436,10 @@ func (s *Store) Job(ctx context.Context, tenant, name string) (*Job, error) {
 	return st.job, nil
 }
 
-// Jobs returns the tenant's jobs in name order.
-func (s *Store) Jobs(ctx context.Context, tenant string) ([]*Job, error) {
+// jobs returns the tenant's jobs in name order.
+func (s *Store) jobs(ctx context.Context, tenant string) ([]*Job, error) {
 	if !keyPart(tenant) {
-		return nil, s.failJob("list", tenant, "", "", ErrJobNotFound, nil)
+		return nil, s.failJob("list", tenant, "", "", errJobNotFound, nil)
 	}
 	var out []*Job
 	err := s.kv.Scan(ctx, jobKeyPrefix+tenant+"/", func(_ string, value []byte) error {
@@ -458,7 +458,7 @@ func (s *Store) Jobs(ctx context.Context, tenant string) ([]*Job, error) {
 
 func (s *Store) createRun(ctx context.Context, run *JobRun) (*storedRun, error) {
 	if !keyPart(run.Tenant) || !keyPart(run.Name) || !keyPart(run.ID) {
-		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, ErrRunNotFound, nil)
+		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, errRunNotFound, nil)
 	}
 	raw, err := json.Marshal(run)
 	if err != nil {
@@ -469,21 +469,21 @@ func (s *Store) createRun(ctx context.Context, run *JobRun) (*storedRun, error) 
 		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, ErrStore, err)
 	}
 	if !ok {
-		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, ErrRunExists, nil)
+		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, errRunExists, nil)
 	}
 	return &storedRun{run: run, raw: raw}, nil
 }
 
 func (s *Store) loadRun(ctx context.Context, op, tenant, name, id string) (*storedRun, error) {
 	if !keyPart(tenant) || !keyPart(name) || !keyPart(id) {
-		return nil, s.failJob(op, tenant, name, id, ErrRunNotFound, nil)
+		return nil, s.failJob(op, tenant, name, id, errRunNotFound, nil)
 	}
 	raw, err := s.readKey(ctx, jobRunKey(tenant, name, id))
 	if err != nil {
 		return nil, s.failJob(op, tenant, name, id, ErrStore, err)
 	}
 	if raw == nil {
-		return nil, s.failJob(op, tenant, name, id, ErrRunNotFound, nil)
+		return nil, s.failJob(op, tenant, name, id, errRunNotFound, nil)
 	}
 	var run JobRun
 	if err := json.Unmarshal(raw, &run); err != nil {
@@ -508,8 +508,8 @@ func (s *Store) swapRun(ctx context.Context, op string, cur *storedRun, next *Jo
 	return &storedRun{run: next, raw: raw}, nil
 }
 
-// JobRun returns run id of the tenant's job name.
-func (s *Store) JobRun(ctx context.Context, tenant, name, id string) (*JobRun, error) {
+// jobRun returns run id of the tenant's job name.
+func (s *Store) jobRun(ctx context.Context, tenant, name, id string) (*JobRun, error) {
 	st, err := s.loadRun(ctx, "get", tenant, name, id)
 	if err != nil {
 		return nil, err
@@ -517,10 +517,10 @@ func (s *Store) JobRun(ctx context.Context, tenant, name, id string) (*JobRun, e
 	return st.run, nil
 }
 
-// JobRuns returns the runs of the tenant's job name in id order.
-func (s *Store) JobRuns(ctx context.Context, tenant, name string) ([]*JobRun, error) {
+// jobRuns returns the runs of the tenant's job name in id order.
+func (s *Store) jobRuns(ctx context.Context, tenant, name string) ([]*JobRun, error) {
 	if !keyPart(tenant) || !keyPart(name) {
-		return nil, s.failJob("list", tenant, name, "", ErrJobNotFound, nil)
+		return nil, s.failJob("list", tenant, name, "", errJobNotFound, nil)
 	}
 	out, err := s.scanRuns(ctx, jobRunsPrefix(tenant, name))
 	if err != nil {

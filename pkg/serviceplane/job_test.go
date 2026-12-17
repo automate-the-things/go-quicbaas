@@ -31,10 +31,10 @@ func TestJobManifest_Validate(t *testing.T) {
 	if err := defaults.Validate(); err != nil {
 		t.Fatalf("job with defaults refused: %v", err)
 	}
-	if defaults.CompletionsOrDefault() != 1 || defaults.ParallelismOrDefault() != 1 ||
-		defaults.BackoffLimitOrDefault() != DefaultBackoffLimit || defaults.RestartPolicyOrDefault() != RestartOnFailure {
-		t.Fatalf("defaults = %d %d %d %s", defaults.CompletionsOrDefault(), defaults.ParallelismOrDefault(),
-			defaults.BackoffLimitOrDefault(), defaults.RestartPolicyOrDefault())
+	if defaults.completionsOrDefault() != 1 || defaults.parallelismOrDefault() != 1 ||
+		defaults.backoffLimitOrDefault() != defaultBackoffLimit || defaults.restartPolicyOrDefault() != RestartOnFailure {
+		t.Fatalf("defaults = %d %d %d %s", defaults.completionsOrDefault(), defaults.parallelismOrDefault(),
+			defaults.backoffLimitOrDefault(), defaults.restartPolicyOrDefault())
 	}
 	ok := []func(*JobManifest){
 		func(j *JobManifest) { j.BackoffLimit = intp(0) },
@@ -202,19 +202,19 @@ func TestStore_JobRunRoundTrip(t *testing.T) {
 		t.Fatalf("createJob: %v", err)
 	}
 	_, err = store.createJob(ctx, job)
-	wantErr(t, err, ErrJobExists)
+	wantErr(t, err, errJobExists)
 
-	got, err := store.Job(ctx, "acme", "nightly")
+	got, err := store.job(ctx, "acme", "nightly")
 	if err != nil {
 		t.Fatalf("Job: %v", err)
 	}
-	if got.Generation != "g1" || got.Manifest.FullName() != "nightly.default" || got.Manifest.BackoffLimitOrDefault() != 0 {
+	if got.Generation != "g1" || got.Manifest.FullName() != "nightly.default" || got.Manifest.backoffLimitOrDefault() != 0 {
 		t.Fatalf("job = %+v", got)
 	}
-	_, err = store.Job(ctx, "acme", "absent")
-	wantErr(t, err, ErrJobNotFound)
-	_, err = store.Job(ctx, "acme", "a/b")
-	wantErr(t, err, ErrJobNotFound)
+	_, err = store.job(ctx, "acme", "absent")
+	wantErr(t, err, errJobNotFound)
+	_, err = store.job(ctx, "acme", "a/b")
+	wantErr(t, err, errJobNotFound)
 
 	next := *cur.job
 	next.Runs = 1
@@ -227,10 +227,10 @@ func TestStore_JobRunRoundTrip(t *testing.T) {
 
 	exit0, exit1 := 0, 1
 	run := &JobRun{
-		Tenant: "acme", Name: "nightly", ID: "0000000001", Generation: "g1", Phase: RunRunning, StartedAt: now,
+		Tenant: "acme", Name: "nightly", ID: "0000000001", Generation: "g1", Phase: runRunning, StartedAt: now,
 		Instances: []JobInstance{
-			{ID: "nightly.default-1-0-0", Index: 0, Node: "n1", Phase: InstanceSucceeded, ExitCode: &exit0},
-			{ID: "nightly.default-1-1-0", Index: 1, Node: "n2", Phase: InstancePlaced},
+			{ID: "nightly.default-1-0-0", Index: 0, Node: "n1", Phase: instanceSucceeded, ExitCode: &exit0},
+			{ID: "nightly.default-1-1-0", Index: 1, Node: "n2", Phase: instancePlaced},
 		},
 		Succeeded: 1,
 	}
@@ -239,14 +239,14 @@ func TestStore_JobRunRoundTrip(t *testing.T) {
 		t.Fatalf("createRun: %v", err)
 	}
 	_, err = store.createRun(ctx, run)
-	wantErr(t, err, ErrRunExists)
+	wantErr(t, err, errRunExists)
 
 	done := *rcur.run
 	done.Instances = append([]JobInstance(nil), rcur.run.Instances...)
-	done.Instances[1].Phase = InstanceFailed
+	done.Instances[1].Phase = instanceFailed
 	done.Instances[1].ExitCode = &exit1
 	done.Failed = 1
-	done.Phase = RunFailed
+	done.Phase = runFailed
 	finished := now.Add(time.Minute)
 	done.FinishedAt = &finished
 	done.Reason = "backoff limit reached"
@@ -256,36 +256,36 @@ func TestStore_JobRunRoundTrip(t *testing.T) {
 	_, err = store.swapRun(ctx, "reconcile", rcur, &done)
 	wantErr(t, err, ErrConflict)
 
-	back, err := store.JobRun(ctx, "acme", "nightly", "0000000001")
+	back, err := store.jobRun(ctx, "acme", "nightly", "0000000001")
 	if err != nil {
 		t.Fatalf("JobRun: %v", err)
 	}
-	if !back.Phase.Done() || back.Phase != RunFailed || back.Failed != 1 || back.Succeeded != 1 ||
+	if !back.Phase.done() || back.Phase != runFailed || back.Failed != 1 || back.Succeeded != 1 ||
 		len(back.Instances) != 2 || *back.Instances[0].ExitCode != 0 || *back.Instances[1].ExitCode != 1 ||
-		!back.Instances[1].Phase.Done() || back.Instances[1].Node != "n2" || !back.FinishedAt.Equal(finished) {
+		!back.Instances[1].Phase.done() || back.Instances[1].Node != "n2" || !back.FinishedAt.Equal(finished) {
 		t.Fatalf("run read back = %+v", back)
 	}
-	_, err = store.JobRun(ctx, "acme", "nightly", "0000000009")
-	wantErr(t, err, ErrRunNotFound)
+	_, err = store.jobRun(ctx, "acme", "nightly", "0000000009")
+	wantErr(t, err, errRunNotFound)
 
 	// A second job's run and a service record never appear in this job's
 	// runs or the tenant's jobs.
-	other := &JobRun{Tenant: "acme", Name: "nightly-2", ID: "0000000001", Generation: "g9", Phase: RunRunning, StartedAt: now}
+	other := &JobRun{Tenant: "acme", Name: "nightly-2", ID: "0000000001", Generation: "g9", Phase: runRunning, StartedAt: now}
 	if _, err := store.createRun(ctx, other); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.create(ctx, &Service{Tenant: "acme", Name: "nightly", State: StateRunning}); err != nil {
 		t.Fatal(err)
 	}
-	runs, err := store.JobRuns(ctx, "acme", "nightly")
-	if err != nil || len(runs) != 1 || runs[0].ID != "0000000001" || runs[0].Phase != RunFailed {
+	runs, err := store.jobRuns(ctx, "acme", "nightly")
+	if err != nil || len(runs) != 1 || runs[0].ID != "0000000001" || runs[0].Phase != runFailed {
 		t.Fatalf("JobRuns = %+v, %v", runs, err)
 	}
 	all, err := store.listAllRuns(ctx)
 	if err != nil || len(all) != 2 {
 		t.Fatalf("listAllRuns = %d, %v", len(all), err)
 	}
-	jobs, err := store.Jobs(ctx, "acme")
+	jobs, err := store.jobs(ctx, "acme")
 	if err != nil || len(jobs) != 1 || jobs[0].Runs != 1 {
 		t.Fatalf("Jobs = %+v, %v", jobs, err)
 	}
@@ -299,6 +299,6 @@ func TestStore_JobRunRoundTrip(t *testing.T) {
 	if err := store.removeJob(ctx, "undeploy", cur2); err != nil {
 		t.Fatalf("removeJob of a removed job: %v", err)
 	}
-	_, err = store.Job(ctx, "acme", "nightly")
-	wantErr(t, err, ErrJobNotFound)
+	_, err = store.job(ctx, "acme", "nightly")
+	wantErr(t, err, errJobNotFound)
 }
