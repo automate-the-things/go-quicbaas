@@ -99,44 +99,35 @@ func nodeServiceContext(node *qrdbnode.Node) serviceContextFunc {
 	return node.ServiceContext
 }
 
-// AnonymousTenantCallError reports an embedded go-qrdb call that carries no
-// identity but binds a tenant other than the system tenant. Such a call is
-// refused rather than run as the service principal.
-type AnonymousTenantCallError struct {
-	// TenantID is the tenant the call bound.
+// AnonymousCallError reports an embedded go-qrdb call that carries no
+// identity. Such a call is refused whatever tenant it binds: platform work
+// binds the service principal itself (nodeServiceContext) at its entry
+// point, and tenant work runs as its caller or under a tenant delegation.
+type AnonymousCallError struct {
+	// TenantID is the tenant the call bound, empty when it bound none.
 	TenantID string
 }
 
 // Error implements the error interface.
-func (e *AnonymousTenantCallError) Error() string {
-	return "server: an anonymous call bound to tenant " + e.TenantID + " carries no caller identity"
+func (e *AnonymousCallError) Error() string {
+	if e.TenantID == "" {
+		return "server: an embedded call with no tenant bound carries no caller identity"
+	}
+	return "server: an embedded call bound to tenant " + e.TenantID + " carries no caller identity"
 }
 
-// bindServicePrincipalWhenAnonymous is the context binder of the node's
-// embedded client (qrdbnode.WithContextBinder). A call that already carries
-// an identity -- an end user's, a delegation's, the service principal's --
-// keeps it. A call that carries none is quicbaas's own in-process work
-// (the scheduler's sweeps, the OIDC signing-key store, boot-time loads):
-// go-qrdb refuses an embedded call with no identity, so it runs as the
-// service principal, holding exactly quicbaasServicePrincipalPermissions.
-// Before the node is published (no node yet) the context passes unchanged.
-//
-// An anonymous call that binds a tenant other than the system tenant is
-// refused with an AnonymousTenantCallError: the service principal lives in
-// the system tenant, and tenant work runs as its caller or under a tenant
-// delegation, never as the platform.
-func (s *Server) bindServicePrincipalWhenAnonymous(ctx context.Context) (context.Context, error) {
+// refuseAnonymousCall is the context binder of the node's embedded client
+// (qrdbnode.WithContextBinder). A call that carries an identity -- an end
+// user's, a delegation's, the service principal's -- keeps it unchanged. A
+// call that carries none is refused with an AnonymousCallError: no call runs
+// as the platform unless a platform task binds the service principal by
+// name.
+func refuseAnonymousCall(ctx context.Context) (context.Context, error) {
 	if qrdbsdk.IdentityFromContext(ctx) != nil {
 		return ctx, nil
 	}
-	if tenantID, bound := qrdbsdk.TenantFromContext(ctx); bound && tenantID != qrdbsdk.SystemTenantID {
-		return nil, &AnonymousTenantCallError{TenantID: tenantID}
-	}
-	node := s.getQRDBNode()
-	if node == nil {
-		return ctx, nil
-	}
-	return node.ServiceContext(ctx)
+	tenantID, _ := qrdbsdk.TenantFromContext(ctx)
+	return nil, &AnonymousCallError{TenantID: tenantID}
 }
 
 // serviceRoleClient runs every call of the wrapped RoleClient as the
