@@ -38,6 +38,10 @@ var (
 	// errStateTooLarge is returned when a POST body exceeds the handler's
 	// state size limit.
 	errStateTooLarge = errors.New("statebackend: state too large")
+
+	// errGuardBusy is returned when another request held the state's write
+	// guard for the whole wait.
+	errGuardBusy = errors.New("statebackend: state is busy")
 )
 
 // lockedError reports that another lock holds the state. Holder is the

@@ -15,9 +15,12 @@ package statebackend
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -64,9 +67,119 @@ func parseLockInfo(body []byte) (*LockInfo, error) {
 	return &info, nil
 }
 
-// locker takes, reads and releases state locks in a LockStore.
+// Write guard timings. A guard holder's work runs under guardWorkLimit, half
+// of guardTTL, so it ends long before another handler may clear the guard as
+// expired; the margin absorbs clock skew between nodes.
+const (
+	// guardKeyPrefix is the KV namespace of state write guards.
+	guardKeyPrefix = "statebackend/guard/"
+	// defaultGuardTTL is how long a write guard stands before another
+	// handler may clear it as abandoned.
+	defaultGuardTTL = 2 * time.Minute
+	// defaultGuardWait bounds how long a request waits for a busy guard.
+	defaultGuardWait = 30 * time.Second
+	// defaultGuardPoll is the pause between attempts on a busy guard.
+	defaultGuardPoll = 25 * time.Millisecond
+)
+
+// locker takes, reads and releases state locks in a LockStore, and orders a
+// state's mutations against its lock transitions with a write guard in the
+// same store.
 type locker struct {
 	store LockStore
+	now   func() time.Time
+	ttl   time.Duration
+	wait  time.Duration
+	poll  time.Duration
+}
+
+// newLocker returns a locker over store with the default guard timings.
+func newLocker(store LockStore) *locker {
+	return &locker{store: store, now: time.Now, ttl: defaultGuardTTL, wait: defaultGuardWait, poll: defaultGuardPoll}
+}
+
+// guardRecord is the value of a write guard: the holder's random token, so
+// that only the holder releases it, and when it may be cleared as abandoned.
+type guardRecord struct {
+	Token   string `json:"Token"`
+	Expires int64  `json:"Expires"`
+}
+
+// guardKey is the record key of a state's write guard.
+func guardKey(tenant, name string) string {
+	return guardKeyPrefix + url.PathEscape(tenant) + "/" + url.PathEscape(name)
+}
+
+// serialize runs fn while it holds the state's write guard. Every mutation
+// of a state (POST, DELETE) and every lock transition (LOCK, UNLOCK) runs
+// under it, on whichever node serves it, so a write's lock check and its
+// commit are one step that no lock transition can fall between: a LOCK that
+// returns has seen every write admitted before it. fn runs under a deadline
+// of half the guard's TTL; the guard is released when fn returns, even when
+// the request is canceled.
+func (l *locker) serialize(ctx context.Context, tenant, name string, fn func(ctx context.Context) error) error {
+	key := guardKey(tenant, name)
+	record, err := l.takeGuard(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// A failed release leaves the guard to expire.
+		_, _ = l.store.CompareAndDelete(context.WithoutCancel(ctx), key, record)
+	}()
+	workCtx, cancel := context.WithTimeout(ctx, l.ttl/2)
+	defer cancel()
+	return fn(workCtx)
+}
+
+// takeGuard takes the write guard at key, waiting up to l.wait while another
+// request holds it, and returns the record it stored. A guard past its
+// expiry, or one that does not decode, is cleared and taken.
+func (l *locker) takeGuard(ctx context.Context, key string) ([]byte, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, fmt.Errorf("statebackend: guard token: %w", err)
+	}
+	token := hex.EncodeToString(nonce[:])
+	deadline := l.now().Add(l.wait)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		record, err := json.Marshal(guardRecord{Token: token, Expires: l.now().Add(l.ttl).UnixNano()})
+		if err != nil {
+			return nil, fmt.Errorf("statebackend: encode write guard: %w", err)
+		}
+		ok, err := l.store.PutIfAbsent(ctx, key, record)
+		if err != nil {
+			return nil, fmt.Errorf("statebackend: take write guard: %w", err)
+		}
+		if ok {
+			return record, nil
+		}
+		held, err := l.store.Get(ctx, key)
+		if err != nil {
+			if service.IsNotFound(err) {
+				continue // released since the insert failed: try again
+			}
+			return nil, fmt.Errorf("statebackend: read write guard: %w", err)
+		}
+		var cur guardRecord
+		if json.Unmarshal(held, &cur) != nil || l.now().UnixNano() >= cur.Expires {
+			if _, err := l.store.CompareAndDelete(ctx, key, held); err != nil {
+				return nil, fmt.Errorf("statebackend: clear write guard: %w", err)
+			}
+			continue
+		}
+		if !l.now().Before(deadline) {
+			return nil, errGuardBusy
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(l.poll):
+		}
+	}
 }
 
 // lockKey is the record key of a state's lock: it carries the tenant and the
