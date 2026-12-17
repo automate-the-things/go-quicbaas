@@ -22,7 +22,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
 // recordingUserServicer records which delegate methods were invoked so the
@@ -249,15 +248,38 @@ func TestQRDBUserAuthFactorServicerProxy_ListStrict(t *testing.T) {
 		t.Fatalf("ListStrict over a lenient service = (%v, %v), want ErrStrictFactorListingUnavailable", got, err)
 	}
 
-	strict := testutil.NewMemoryUserAuthFactors()
-	if err := strict.Add(ctx, 42, &qrdbsdk.AuthFactor{Type: qrdbsdk.AuthFactorMTLS, Credential: []byte("cred")}); err != nil {
-		t.Fatalf("Add: %v", err)
+	// The delegate's List answers a partial list with a nil error, as a
+	// lenient List does over an unreadable factor; only its ListStrict
+	// reports the failure. A proxy that called List would return the partial
+	// list instead of the sentinel.
+	strict := &divergentStrictFactorServicer{
+		recordingUserAuthFactorServicer: &recordingUserAuthFactorServicer{factor: &qrdbsdk.AuthFactor{ID: "f1", UserID: 42}},
 	}
 	p = &qrdbUserAuthFactorServicerProxy{resolve: func() qrdbsdk.UserAuthFactorServicer { return strict }}
 	got, err := p.ListStrict(ctx, 42)
-	if err != nil || len(got) != 1 || got[0].UserID != 42 {
-		t.Fatalf("ListStrict over a strict service = (%+v, %v), want the one factor", got, err)
+	if !errors.Is(err, errDivergentStrictList) || got != nil {
+		t.Fatalf("ListStrict over a strict service = (%+v, %v), want the delegate's strict error", got, err)
 	}
+	if strict.strictCalls != 1 {
+		t.Fatalf("delegate ListStrict calls = %d, want 1", strict.strictCalls)
+	}
+}
+
+// errDivergentStrictList is the sentinel divergentStrictFactorServicer's
+// ListStrict returns.
+var errDivergentStrictList = errors.New("strict enumeration found an unreadable factor")
+
+// divergentStrictFactorServicer is a delegate whose lenient List and strict
+// ListStrict disagree: List answers a partial list with a nil error, and
+// ListStrict fails with errDivergentStrictList.
+type divergentStrictFactorServicer struct {
+	*recordingUserAuthFactorServicer
+	strictCalls int
+}
+
+func (d *divergentStrictFactorServicer) ListStrict(context.Context, uint64) ([]*qrdbsdk.AuthFactor, error) {
+	d.strictCalls++
+	return nil, errDivergentStrictList
 }
 
 // TestQRDBUserAuthFactorServicerProxy_ResolvesPerCall proves the auth-factor
