@@ -20,6 +20,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -200,4 +201,29 @@ func TestDiscoverConfigFile_ParseErrorIsReturned(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, found)
 	})
+}
+
+// TestRunDaemon_RefusesSeedBeforeAnyWrite proves `quicbaasd start` checks the
+// bootstrap block before it prepares the daemon (#3739): a refused seed leaves
+// no data or socket directory behind.
+func TestRunDaemon_RefusesSeedBeforeAnyWrite(t *testing.T) {
+	withDaemonConfigFile(t, "bootstrap:\n  seed: /etc/quicbaas/seed.json\n  seed_trust: |\n"+
+		indentInitYAML(initSeedTrustPEM(t), "    ")+"\n")
+	require.NotNil(t, cfg.Bootstrap.Seed)
+
+	dir := t.TempDir()
+	cfg.Storage.DataDir = filepath.Join(dir, "data")
+	cfg.Server.Unix.Enabled = true
+	cfg.Server.Unix.Socket = filepath.Join(dir, "sock", "quicbaas.sock")
+
+	err := runDaemon("node")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "bootstrap")
+	assert.NoDirExists(t, cfg.Storage.DataDir, "the refusal comes before the data dir is created")
+	assert.NoDirExists(t, filepath.Join(dir, "sock"), "the refusal comes before the socket dir is created")
+}
+
+// indentInitYAML indents every line of s by prefix, for a YAML block scalar.
+func indentInitYAML(s, prefix string) string {
+	return prefix + strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", "\n"+prefix)
 }

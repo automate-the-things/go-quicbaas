@@ -30,6 +30,7 @@ import (
 
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -915,6 +916,15 @@ func prepareDaemon(modeName string) error {
 
 // runDaemon runs the daemon with the configured storage backend.
 func runDaemon(modeName string) error {
+	// The bootstrap block is checked before anything else, before
+	// prepareDaemon creates the data and socket directories and before
+	// config.Validate probes storage: a node refusing its configured seed
+	// writes nothing (docs/SPEC.md, bootstrap.seed).
+	if err := seedguard.CheckStartup(cfg.Bootstrap.Seed, cfg.Bootstrap.SeedTrust); err != nil {
+		log.WithError(err).Error("Invalid configuration")
+		return &OpError{Op: "start: check bootstrap", Cause: err}
+	}
+
 	// Install the process-wide locked-memory budget first, before anything
 	// below can allocate protected memory and lazily install a default.
 	budget, err := installSecureMemoryBudget(cfg.Server.SecureMemoryBudgetMiB)

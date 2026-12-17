@@ -127,6 +127,15 @@ func (v *Validator) Validate(cfg *Config) error {
 		return api.NewNilConfigError("config.Validator.Validate")
 	}
 
+	// The bootstrap block is checked first, and a refusal returns before
+	// any other section: validateStorage creates directories and probes
+	// them with a write, and a node refusing its seed writes nothing
+	// (docs/SPEC.md, bootstrap.seed).
+	v.validateBootstrap(cfg.Bootstrap)
+	if len(v.errors) > 0 {
+		return v.errors
+	}
+
 	// Validate each section
 	v.validateServer(&cfg.Server)
 	v.validateStorage(&cfg.Storage)
@@ -141,7 +150,6 @@ func (v *Validator) Validate(cfg *Config) error {
 	v.validateOrchestration(&cfg.Orchestration)
 	v.validateSDLC(&cfg.SDLC)
 	v.validateTrust(cfg.Trust)
-	v.validateBootstrap(cfg.Bootstrap)
 	v.validateIAM(&cfg.IAM)
 	v.validateAddressBindings(cfg)
 
