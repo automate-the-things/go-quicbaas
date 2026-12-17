@@ -264,7 +264,6 @@ func TestCABackendForStore_NonSoftwareDelegatesToResolver(t *testing.T) {
 	require.Equal(t, config.BackendTypePKCS11, notCompiled.Backend)
 }
 
-
 // TestCABackendForStore_ResolvesSigningBackendOnce: the non-software signing
 // backend is resolved once and every caller (the CA and start-up's root key
 // lookup) gets that same instance, so a hardware backend is never opened a

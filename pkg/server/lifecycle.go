@@ -854,7 +854,6 @@ func (s *Server) initializeCA() error {
 	return nil
 }
 
-
 // clusterCAStores are the stores the cluster CA is built over: this node's
 // certificate store, the runtime keystore the cluster CA key custody
 // strategy resolved, and the replicated serial and revocation stores.
