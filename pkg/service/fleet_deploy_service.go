@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -201,6 +202,13 @@ type fleetDeployService struct {
 	// host or identity of another registered node.
 	controlPlaneNames []string
 
+	// nodeLinkTrust returns the CA certificates (PEM) of every control-plane
+	// member that may dial the node link. Deploy writes them to
+	// server-ca.crt beside the issuing CA's chain, so the node accepts a
+	// member other than the one that issued its certificate. Nil trusts the
+	// issuing CA's chain only.
+	nodeLinkTrust func() []byte
+
 	// registered lists the registered nodes whose hosts and identities a
 	// node certificate is refused. NewFleetDeployService wires the fleet
 	// node lister; nil reserves the control plane's names only.
@@ -264,6 +272,14 @@ type FleetDeployServiceDeps struct {
 	// the other nodes FleetNodeLister lists, so no node can answer the node
 	// link, or the control plane's address, as another party.
 	ControlPlaneNames []string
+
+	// NodeLinkTrust returns the CA certificates (PEM) of every control-plane
+	// member that may dial the node link: the platform CA and the client
+	// CAs the cluster's members published. Deploy writes them to
+	// server-ca.crt with the issuing CA's chain. Optional: when nil the node
+	// trusts the issuing CA's chain only, which serves a single-member
+	// control plane.
+	NodeLinkTrust func() []byte
 }
 
 // NewFleetDeployService wires the default SSH/SFTP/systemd primitives
@@ -290,6 +306,7 @@ func NewFleetDeployService(deps FleetDeployServiceDeps) FleetDeployService {
 		localTarget: newLocalTarget,
 
 		controlPlaneNames: deps.ControlPlaneNames,
+		nodeLinkTrust:     deps.NodeLinkTrust,
 		registered:        deps.FleetNodeLister,
 	}
 }
@@ -567,7 +584,10 @@ func (s *fleetDeployService) reservedNodeCertNames(ctx context.Context, tenant, 
 //
 //	fleet node.crt     0644 - public certificate, safe for world-readable
 //	fleet node.key     0600 - private key, owner-only
-//	server-ca.crt 0644 - trust anchor, safe for world-readable
+//	server-ca.crt 0644 - trust anchors, safe for world-readable: the
+//	                    issuing CA's chain and every control-plane
+//	                    member's CA (nodeLinkTrust), since the node
+//	                    verifies the member that dials it against this file
 //
 // The caller retains ownership of issued.PrivateKey; this function
 // only reads its bytes. Destruction happens in Deploy via defer.
@@ -587,10 +607,39 @@ func (s *fleetDeployService) uploadNodeIdentity(
 		return &FleetNodeIdentityUploadError{File: deploy.NodeKeyFilename, Cause: err}
 	}
 
-	if err := s.files.WriteRemoteFile(ctx, sess, path.Join(dataDir, deploy.ServerCAFilename), issued.CAPEM, 0o644); err != nil {
+	var memberTrust []byte
+	if s.nodeLinkTrust != nil {
+		memberTrust = s.nodeLinkTrust()
+	}
+	trust := MergeCertificatePEM(issued.CAPEM, memberTrust)
+	if err := s.files.WriteRemoteFile(ctx, sess, path.Join(dataDir, deploy.ServerCAFilename), trust, 0o644); err != nil {
 		return &FleetNodeIdentityUploadError{File: deploy.ServerCAFilename, Cause: err}
 	}
 	return nil
+}
+
+// MergeCertificatePEM joins the CERTIFICATE blocks of the bundles in order,
+// each certificate once. Blocks of any other type, and text between blocks,
+// are dropped.
+func MergeCertificatePEM(bundles ...[]byte) []byte {
+	var out []byte
+	seen := map[string]bool{}
+	for _, bundle := range bundles {
+		rest := bundle
+		for {
+			var block *pem.Block
+			block, rest = pem.Decode(rest)
+			if block == nil {
+				break
+			}
+			if block.Type != "CERTIFICATE" || seen[string(block.Bytes)] {
+				continue
+			}
+			seen[string(block.Bytes)] = true
+			out = append(out, pem.EncodeToMemory(&pem.Block{Type: block.Type, Bytes: block.Bytes})...)
+		}
+	}
+	return out
 }
 
 // startDaemon installs and starts the daemon. It prefers systemd when
