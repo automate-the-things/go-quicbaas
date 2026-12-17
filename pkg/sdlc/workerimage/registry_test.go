@@ -100,7 +100,7 @@ func TestNPMRegistry_Errors(t *testing.T) {
 }
 
 func TestNewNPMRegistry_RefusesANonHTTPSURL(t *testing.T) {
-	for _, u := range []string{"", "registry.npmjs.org", "ftp://x", "https://", "http://registry.npmjs.org", "HTTP://registry.npmjs.org", "http://127.0.0.1:4873"} {
+	for _, u := range []string{"", "registry.npmjs.org", "ftp://x", "https://", "https://:443", "https://:4873/npm", "http://registry.npmjs.org", "HTTP://registry.npmjs.org", "http://127.0.0.1:4873"} {
 		_, err := NewNPMRegistry(u, nil)
 		var cfgErr *InvalidConfigError
 		if !errors.Is(err, ErrInvalidConfig) || !errors.As(err, &cfgErr) || cfgErr.Field != "npm_registry_url" {

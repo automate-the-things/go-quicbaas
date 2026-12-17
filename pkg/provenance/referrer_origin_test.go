@@ -350,7 +350,7 @@ func TestNewRegistry_LeavesCallerClientUnchanged(t *testing.T) {
 // The registry client carries credentials on every request, so it refuses
 // any base URL that is not absolute https.
 func TestNewRegistry_RefusesANonHTTPSBaseURL(t *testing.T) {
-	for _, u := range []string{"http://registry.example.com", "HTTP://registry.example.com", "http://user:secret@127.0.0.1:5000", "ftp://registry.example.com", "registry.example.com", "https://", "://bad"} {
+	for _, u := range []string{"http://registry.example.com", "HTTP://registry.example.com", "http://user:secret@127.0.0.1:5000", "ftp://registry.example.com", "registry.example.com", "https://", "https://:443", "https://:5000/v2", "://bad"} {
 		_, err := NewRegistry(u, nil)
 		if !errors.Is(err, ErrInvalidConfig) {
 			t.Errorf("NewRegistry(%q) = %v, want ErrInvalidConfig", u, err)

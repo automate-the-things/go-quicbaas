@@ -45,7 +45,7 @@ func NewRegistry(baseURL string, client *http.Client) (*Registry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: registry base URL is not a URL", ErrInvalidConfig)
 	}
-	if base.Scheme != "https" || base.Host == "" {
+	if base.Scheme != "https" || base.Hostname() == "" {
 		return nil, fmt.Errorf("%w: registry base URL must be an absolute https URL", ErrInvalidConfig)
 	}
 	if client == nil {

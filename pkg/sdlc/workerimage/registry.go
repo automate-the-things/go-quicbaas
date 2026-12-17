@@ -66,7 +66,7 @@ type NPMRegistry struct {
 // modified.
 func NewNPMRegistry(baseURL string, client *http.Client) (*NPMRegistry, error) {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
 		return nil, &InvalidConfigError{Field: "npm_registry_url", Message: "must be an absolute https URL"}
 	}
 	if client == nil {
