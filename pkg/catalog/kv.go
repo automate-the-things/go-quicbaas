@@ -39,6 +39,9 @@ type KV interface {
 	ScanKeys(ctx context.Context, prefix, after []byte, limit int) (keys [][]byte, more bool, err error)
 
 	// Apply commits every operation in batch, in order, or none of them.
+	// When the batch carries conditions, Apply first checks them atomically
+	// with the commit: if any does not hold it commits nothing and returns a
+	// *KVConflictError.
 	Apply(ctx context.Context, batch *KVBatch) error
 
 	// Close releases the store.
@@ -52,11 +55,41 @@ type KVOp struct {
 	Delete bool
 }
 
-// KVBatch is an ordered list of puts and deletes applied atomically by
-// KV.Apply. The zero value is an empty batch ready for use.
-type KVBatch struct {
-	ops []KVOp
+// KVCondition is a precondition of a KVBatch: the value stored under Key is
+// Value, or, when Absent is set, no value is stored under Key. Exported for
+// KV adapters.
+type KVCondition struct {
+	Key    []byte
+	Value  []byte
+	Absent bool
 }
+
+// KVBatch is an ordered list of puts and deletes applied atomically by
+// KV.Apply, guarded by its conditions. The zero value is an empty batch
+// ready for use.
+type KVBatch struct {
+	ops   []KVOp
+	conds []KVCondition
+}
+
+// ExpectValue makes the batch conditional on key holding value when it is
+// applied. Both slices are copied.
+func (b *KVBatch) ExpectValue(key, value []byte) {
+	v := cloneBytes(value)
+	if v == nil {
+		v = []byte{}
+	}
+	b.conds = append(b.conds, KVCondition{Key: cloneBytes(key), Value: v})
+}
+
+// ExpectAbsent makes the batch conditional on no value being stored under
+// key when it is applied. The slice is copied.
+func (b *KVBatch) ExpectAbsent(key []byte) {
+	b.conds = append(b.conds, KVCondition{Key: cloneBytes(key), Absent: true})
+}
+
+// Conditions returns the batch's conditions in the order they were recorded.
+func (b *KVBatch) Conditions() []KVCondition { return b.conds }
 
 // Set records a put of value under key. Both slices are copied.
 func (b *KVBatch) Set(key, value []byte) {
@@ -82,6 +115,24 @@ type KVKeyNotFoundError struct {
 // Error implements the error interface.
 func (e *KVKeyNotFoundError) Error() string {
 	return "catalog kv: key not found: " + e.Key
+}
+
+// KVConflictError is returned by KV.Apply when a condition of the batch does
+// not hold: the store changed since the caller read it, and nothing of the
+// batch was committed.
+type KVConflictError struct {
+	Key string
+}
+
+// Error implements the error interface.
+func (e *KVConflictError) Error() string {
+	return "catalog kv: condition failed: " + e.Key
+}
+
+// isKVConflict reports whether err is a failed-condition error from a KV.
+func isKVConflict(err error) bool {
+	var conflict *KVConflictError
+	return errors.As(err, &conflict)
 }
 
 // isKVKeyNotFound reports whether err is a missing-key error from a KV.
