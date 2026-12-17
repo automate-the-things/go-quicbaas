@@ -17,7 +17,7 @@ import (
 
 // buildPebbleStandaloneNode is buildMemoryStandaloneNode on the Pebble
 // engine, the backend a standalone deployment runs on.
-func buildPebbleStandaloneNode(t *testing.T) *qrdbnode.Node {
+func buildPebbleStandaloneNode(t *testing.T, nodeOpts ...qrdbnode.NodeOption) *qrdbnode.Node {
 	t.Helper()
 	cfg := &config.Config{}
 	cfg.Storage.Backend = config.StorageBackendPebble
@@ -32,7 +32,7 @@ func buildPebbleStandaloneNode(t *testing.T) *qrdbnode.Node {
 	if err != nil {
 		t.Fatalf("buildXKMSCryptoOptions() error = %v", err)
 	}
-	node, err := qrdbnode.NewStandaloneNode(context.Background(), qcfg, serverOpts)
+	node, err := qrdbnode.NewStandaloneNode(context.Background(), qcfg, serverOpts, nodeOpts...)
 	if err != nil {
 		t.Fatalf("NewStandaloneNode() error = %v", err)
 	}
@@ -47,10 +47,9 @@ func standaloneServer(t *testing.T, node *qrdbnode.Node, mode string) *Server {
 }
 
 // catalogRoundTrip puts, reads back and deletes one tenant-scoped catalog
-// entry through kv.
-func catalogRoundTrip(t *testing.T, kv catalog.KV) {
+// entry through kv on ctx.
+func catalogRoundTrip(t *testing.T, ctx context.Context, kv catalog.KV) {
 	t.Helper()
-	ctx := context.Background()
 	store, err := catalog.NewKVStorage(kv)
 	if err != nil {
 		t.Fatalf("NewKVStorage() error = %v", err)
@@ -85,18 +84,31 @@ func catalogRoundTrip(t *testing.T, kv catalog.KV) {
 // TestDefaultCatalogKV_StandalonePutGet boots real standalone qrdb nodes and
 // commits catalog entries through the KV the server builds for them.
 func TestDefaultCatalogKV_StandalonePutGet(t *testing.T) {
-	for name, build := range map[string]func(*testing.T) *qrdbnode.Node{
-		"memory": func(t *testing.T) *qrdbnode.Node { return buildMemoryStandaloneNode(t) },
+	// The nodes carry the service principal and refuse an anonymous call, as
+	// production builds them.
+	registerQuicbaasServicePrincipalGrant()
+	opts := []qrdbnode.NodeOption{
+		qrdbnode.WithServicePrincipal(quicbaasServicePrincipal),
+		qrdbnode.WithContextBinder(refuseAnonymousCall),
+	}
+	for name, build := range map[string]func(*testing.T, ...qrdbnode.NodeOption) *qrdbnode.Node{
+		"memory": buildMemoryStandaloneNode,
 		"pebble": buildPebbleStandaloneNode,
 	} {
 		t.Run(name, func(t *testing.T) {
-			node := build(t)
+			node := build(t, opts...)
 			t.Cleanup(func() { closeBindingTestNode(t, node) })
 			kv, err := defaultCatalogKV(standaloneServer(t, node, config.ServerModeStandalone))
 			if err != nil {
 				t.Fatalf("defaultCatalogKV() error = %v", err)
 			}
-			catalogRoundTrip(t, kv)
+			// The round trip stands in for the catalog task, which runs as
+			// the service principal.
+			ctx, err := node.ServiceContext(context.Background())
+			if err != nil {
+				t.Fatalf("ServiceContext() error = %v", err)
+			}
+			catalogRoundTrip(t, ctx, kv)
 		})
 	}
 }
@@ -134,7 +146,7 @@ func TestCatalogTransactor_StandaloneWithoutPlaneCommitsThroughBatch(t *testing.
 	if err != nil {
 		t.Fatalf("NewQRDBKV() error = %v", err)
 	}
-	catalogRoundTrip(t, kv)
+	catalogRoundTrip(t, context.Background(), kv)
 	if dead.calls != callsAfterProbe {
 		t.Fatalf("catalog writes reached the dead transaction handle (%d calls after the probe)", dead.calls-callsAfterProbe)
 	}
