@@ -206,8 +206,12 @@ func TestHandler_LockHeldAnswers423WithHolder(t *testing.T) {
 	wantStatus(t, f.do(t, "t2", methodLock, "prod", "", lockBody(t, LockInfo{ID: "c"})), http.StatusOK, "LOCK as other tenant")
 
 	wantHolder(t, f.do(t, "t1", methodUnlock, "prod", "", lockBody(t, LockInfo{ID: "b"})), "a")
-	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", nil), http.StatusOK, "force UNLOCK")
-	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", nil), http.StatusConflict, "UNLOCK of no lock")
+	// An empty UNLOCK (force-unlock) is refused and the holder keeps the
+	// lock (#3728, owner question 3 open).
+	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", nil), http.StatusBadRequest, "force UNLOCK")
+	wantHolder(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "b"})), "a")
+	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusOK, "UNLOCK by the holder")
+	wantStatus(t, f.do(t, "t1", methodUnlock, "prod", "", lockBody(t, LockInfo{ID: "a"})), http.StatusConflict, "UNLOCK of no lock")
 	wantStatus(t, f.do(t, "t1", methodLock, "prod", "", lockBody(t, LockInfo{ID: "b"})), http.StatusOK, "LOCK after release")
 }
 

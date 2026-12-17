@@ -232,11 +232,15 @@ func (l *locker) acquire(ctx context.Context, tenant, name string, info *LockInf
 	return &lockedError{}
 }
 
-// release frees the lock of a state. An empty id releases whatever lock is
-// held, which is what a force-unlock sends; otherwise id must be the
-// holder's, or release returns a *LockedError naming the holder. It returns
-// ErrLockNotHeld when no lock is held.
+// release frees the lock of a state. id must be the holder's, or release
+// returns a *LockedError naming the holder; an empty id is invalid lock
+// info, since a release without the holder's id (a force-unlock) is not
+// enabled (docs/plans/3548.md, owner question 3). It returns ErrLockNotHeld
+// when no lock is held.
 func (l *locker) release(ctx context.Context, tenant, name, id string) error {
+	if id == "" {
+		return fmt.Errorf("%w: no ID", errInvalidLockInfo)
+	}
 	held, raw, err := l.holder(ctx, tenant, name)
 	if err != nil {
 		return err
@@ -244,7 +248,7 @@ func (l *locker) release(ctx context.Context, tenant, name, id string) error {
 	if held == nil {
 		return errLockNotHeld
 	}
-	if id != "" && id != held.ID {
+	if id != held.ID {
 		return &lockedError{Holder: held}
 	}
 	ok, err := l.store.CompareAndDelete(ctx, lockKey(tenant, name), raw)
