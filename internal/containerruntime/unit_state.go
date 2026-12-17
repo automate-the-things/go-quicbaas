@@ -42,6 +42,54 @@ const (
 // runtime wrote for the container whose bundle holds it.
 var errUnitStateInvalid = errors.New("invalid unit state")
 
+// errNotRegularFile is returned for a file in a bundle that is a symbolic
+// link, a FIFO, a device or a directory: the runtime only ever writes
+// regular files there, and following or opening anything else could read
+// outside the bundle or block.
+var errNotRegularFile = errors.New("not a regular file")
+
+// maxUnitStateSize bounds a unit state file read: the runtime writes a few
+// hundred bytes.
+const maxUnitStateSize = 64 << 10
+
+// openBundleFile opens path, a file in a bundle, with flag. It never follows
+// a symbolic link, never blocks on a FIFO or device and keeps only a regular
+// file: anything else is refused with errNotRegularFile.
+func openBundleFile(path string, flag int, perm fs.FileMode) (*os.File, error) {
+	file, err := openNoFollow(path, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.Join(fmt.Errorf("%s: %w: mode %s", path, errNotRegularFile, info.Mode().Type()), file.Close())
+	}
+	return file, nil
+}
+
+// readUnitStateFile reads the unit state file at path through
+// openBundleFile, refusing one larger than maxUnitStateSize.
+func readUnitStateFile(path string) ([]byte, error) {
+	file, err := openBundleFile(path, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxUnitStateSize+1))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxUnitStateSize {
+		return nil, fmt.Errorf("%w: %s: larger than %d bytes", errUnitStateInvalid, path, maxUnitStateSize)
+	}
+	return data, nil
+}
+
 // unitState is what a later process of the agent needs to take a running
 // container back under supervision: which process is its init, the cgroup
 // holding its workload and the files its output goes to.
@@ -185,14 +233,19 @@ var syncUnitStateDir = func(bundleDir string) error {
 // A missing file is returned as is (fs.ErrNotExist). A file that does not
 // parse, or that is not one this runtime wrote for this container in this
 // bundle, is refused with errUnitStateInvalid: adopting by it could
-// supervise a foreign process.
+// supervise a foreign process. So is a unit state that is not a regular
+// file: it is opened without following a symbolic link or blocking on a
+// FIFO, so a planted one never holds up the sweep that lists leftovers.
 func readUnitState(bundleDir, id string) (*unitState, error) {
-	data, err := os.ReadFile(filepath.Join(bundleDir, unitStateFile)) // #nosec G304 -- the runtime's own bundle directory.
-	if err != nil {
-		return nil, err
-	}
 	invalid := func(format string, args ...any) error {
 		return fmt.Errorf("%w: bundle %s: %s", errUnitStateInvalid, filepath.Base(bundleDir), fmt.Sprintf(format, args...))
+	}
+	data, err := readUnitStateFile(filepath.Join(bundleDir, unitStateFile))
+	if errors.Is(err, errNotRegularFile) {
+		return nil, fmt.Errorf("%w: bundle %s: %w", errUnitStateInvalid, filepath.Base(bundleDir), err)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	var state unitState
