@@ -17,6 +17,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	softwarefactoryworker "github.com/jeremyhahn/go-quicbaas/deployments/agents/software-factory-worker"
@@ -112,6 +113,59 @@ func TestNewNPMRegistry_AcceptsAnHTTPSURL(t *testing.T) {
 		if _, err := NewNPMRegistry(u, nil); err != nil {
 			t.Errorf("NewNPMRegistry(%q) = %v, want accepted", u, err)
 		}
+	}
+}
+
+func TestNPMRegistry_RefusesARedirectToHTTPBeforeItIsSent(t *testing.T) {
+	var plainRequests atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		plainRequests.Add(1)
+		_, _ = w.Write([]byte(`{"version":"6.6.6"}`))
+	}))
+	t.Cleanup(plain.Close)
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+r.URL.EscapedPath(), http.StatusFound)
+	}))
+	t.Cleanup(secure.Close)
+	client := secure.Client()
+	registry, err := NewNPMRegistry(secure.URL, client)
+	if err != nil {
+		t.Fatalf("NewNPMRegistry: %v", err)
+	}
+	_, err = registry.Latest(t.Context(), softwarefactoryworker.ClaudeCodePackage)
+	var redirectErr *InsecureRedirectError
+	if !errors.Is(err, ErrInsecureRedirect) || !errors.As(err, &redirectErr) || !errors.Is(err, ErrRegistry) {
+		t.Fatalf("err = %v, want an InsecureRedirectError inside a RegistryError", err)
+	}
+	if n := plainRequests.Load(); n != 0 {
+		t.Fatalf("the http double received %d requests, want none", n)
+	}
+	if client.CheckRedirect != nil {
+		t.Fatal("NewNPMRegistry modified the caller's client")
+	}
+}
+
+func TestNPMRegistry_FollowsAnHTTPSRedirectThroughTheCallersCheck(t *testing.T) {
+	target := npmServer(t, map[string]string{"/pkg/latest": `{"version":"1.2.3"}`})
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.EscapedPath(), http.StatusFound)
+	}))
+	t.Cleanup(secure.Close)
+	client := secure.Client()
+	checked := 0
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		checked++
+		return nil
+	}
+	registry, err := NewNPMRegistry(secure.URL, client)
+	if err != nil {
+		t.Fatalf("NewNPMRegistry: %v", err)
+	}
+	if v, err := registry.Latest(t.Context(), "pkg"); err != nil || v != "1.2.3" {
+		t.Fatalf("Latest = %q, %v; want 1.2.3", v, err)
+	}
+	if checked != 1 {
+		t.Fatalf("the caller's CheckRedirect ran %d times, want 1", checked)
 	}
 }
 

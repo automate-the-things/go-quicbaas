@@ -16,6 +16,7 @@ package workerimage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -36,6 +37,13 @@ const maxRegistryResponse = 1 << 20
 // context carries no deadline of its own.
 const defaultRegistryTimeout = 30 * time.Second
 
+// maxRegistryRedirects is net/http's default redirect limit, kept when the
+// caller's client has no CheckRedirect of its own.
+const maxRegistryRedirects = 10
+
+// errTooManyRedirects stops a redirect chain at maxRegistryRedirects hops.
+var errTooManyRedirects = errors.New("stopped after 10 redirects")
+
 // VersionSource answers what the latest published version of a package is.
 type VersionSource interface {
 	Latest(ctx context.Context, pkg string) (string, error)
@@ -50,7 +58,11 @@ type NPMRegistry struct {
 // NewNPMRegistry returns a registry client for baseURL, which must be an
 // absolute https URL: the versions it reads become image tags and build
 // arguments, so they are never read over plaintext. A nil client takes one
-// with a bounded timeout.
+// with a bounded timeout. The registry uses a shallow copy of client whose
+// CheckRedirect refuses, with an *InsecureRedirectError, any redirect to a URL
+// that is not https before it is sent, then defers to client's own
+// CheckRedirect (nil is net/http's default of 10 hops). client itself is never
+// modified.
 func NewNPMRegistry(baseURL string, client *http.Client) (*NPMRegistry, error) {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
@@ -59,7 +71,25 @@ func NewNPMRegistry(baseURL string, client *http.Client) (*NPMRegistry, error) {
 	if client == nil {
 		client = &http.Client{Timeout: defaultRegistryTimeout}
 	}
-	return &NPMRegistry{baseURL: strings.TrimRight(parsed.String(), "/"), client: client}, nil
+	c := *client
+	previous := client.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL == nil || req.URL.Scheme != "https" {
+			shown := "<nil>"
+			if req.URL != nil {
+				shown = req.URL.Redacted()
+			}
+			return &InsecureRedirectError{URL: shown}
+		}
+		if previous != nil {
+			return previous(req, via)
+		}
+		if len(via) >= maxRegistryRedirects {
+			return errTooManyRedirects
+		}
+		return nil
+	}
+	return &NPMRegistry{baseURL: strings.TrimRight(parsed.String(), "/"), client: &c}, nil
 }
 
 // npmLatestDocument is the part of GET /<package>/latest this reads.
