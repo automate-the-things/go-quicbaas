@@ -188,9 +188,9 @@ func (h *clusterHandler) handleAddNode(ctx context.Context, req interface{}) (in
 	return nil, membershipResultError("rest.cluster.handleAddNode", "add node", &body)
 }
 
-// handleRemoveNode serves the cluster client's RemoveNode. The SDK request
-// names no shard, so shard_id is zero, as the gRPC transport sends it. A
-// request that is not the cluster client's takes the generic REST request.
+// handleRemoveNode serves the cluster client's RemoveNode: it deletes the
+// node's route with the request's shard as shard_id. A request that is not
+// the cluster client's takes the generic REST request.
 func (h *clusterHandler) handleRemoveNode(ctx context.Context, req interface{}) (interface{}, error) {
 	sdkReq, ok := req.(*cluster.RemoveNodeRequest)
 	if !ok {
@@ -204,7 +204,8 @@ func (h *clusterHandler) handleRemoveNode(ctx context.Context, req interface{}) 
 		return nil, errors.Wrap(err, errors.CodeInvalidInput, "rest.cluster.handleRemoveNode",
 			"invalid node ID format: "+sdkReq.NodeID)
 	}
-	endpoint := "/api/v1/cluster/nodes/" + strconv.FormatUint(nodeID, 10) + "?shard_id=0"
+	endpoint := "/api/v1/cluster/nodes/" + strconv.FormatUint(nodeID, 10) +
+		"?shard_id=" + strconv.FormatUint(sdkReq.ShardID, 10)
 	var body restMembershipResult
 	if err := h.transport.doJSONRequest(ctx, http.MethodDelete, endpoint, nil, &body); err != nil {
 		return nil, err

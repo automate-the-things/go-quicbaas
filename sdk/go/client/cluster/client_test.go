@@ -409,12 +409,17 @@ func TestClient_RemoveNode_Validation(t *testing.T) {
 		},
 		{
 			name:    "empty node ID",
-			req:     &RemoveNodeRequest{},
+			req:     &RemoveNodeRequest{ShardID: 1},
+			wantErr: true,
+		},
+		{
+			name:    "no shard ID",
+			req:     &RemoveNodeRequest{NodeID: "3"},
 			wantErr: true,
 		},
 		{
 			name:    "valid request",
-			req:     &RemoveNodeRequest{NodeID: "node-3"},
+			req:     &RemoveNodeRequest{ShardID: 2, NodeID: "node-3"},
 			wantErr: false,
 		},
 	}
@@ -499,7 +504,7 @@ func TestClient_RemoveNode(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := NewClient(tt.transport)
-			err := client.RemoveNode(tt.ctx, &RemoveNodeRequest{NodeID: "node-3"})
+			err := client.RemoveNode(tt.ctx, &RemoveNodeRequest{ShardID: 2, NodeID: "node-3"})
 			if (err != nil) != tt.wantErr {
 				t.Errorf("RemoveNode() error = %v, wantErr %v", err, tt.wantErr)
 			}

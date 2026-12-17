@@ -989,7 +989,8 @@ func (c *embeddedClusterClient) RemoveNode(ctx context.Context, shardID, nodeID 
 	// Use the Cluster() sub-client to remove a node
 	// The SDK RemoveNodeRequest uses NodeID as string, not uint64
 	err := c.client.Cluster().RemoveNode(ctx, &quicbaas.RemoveNodeRequest{
-		NodeID: strconv.FormatUint(nodeID, 10),
+		ShardID: shardID,
+		NodeID:  strconv.FormatUint(nodeID, 10),
 	})
 	if err != nil {
 		return &RemoveNodeResult{

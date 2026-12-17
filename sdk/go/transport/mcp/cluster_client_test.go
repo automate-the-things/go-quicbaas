@@ -143,7 +143,7 @@ func TestClusterClient_MCPMembership(t *testing.T) {
 	if err := client.AddNode(context.Background(), &cluster.AddNodeRequest{ShardID: 1, NodeID: 4, Address: "node-4:63001", Identity: "spki:ab"}); err != nil {
 		t.Fatalf("AddNode: %v", err)
 	}
-	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{NodeID: "4"}); err != nil {
+	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{ShardID: 3, NodeID: "4"}); err != nil {
 		t.Fatalf("RemoveNode: %v", err)
 	}
 	if got := *called; !reflect.DeepEqual(got, []string{"quicbaas_add_node", "quicbaas_remove_node"}) {
@@ -153,7 +153,7 @@ func TestClusterClient_MCPMembership(t *testing.T) {
 	if !reflect.DeepEqual(args[0], wantAdd) {
 		t.Fatalf("add_node arguments = %v, want %v", args[0], wantAdd)
 	}
-	wantRemove := map[string]interface{}{"shardID": float64(0), "nodeID": float64(4)}
+	wantRemove := map[string]interface{}{"shardID": float64(3), "nodeID": float64(4)}
 	if !reflect.DeepEqual(args[1], wantRemove) {
 		t.Fatalf("remove_node arguments = %v, want %v", args[1], wantRemove)
 	}
@@ -162,12 +162,12 @@ func TestClusterClient_MCPMembership(t *testing.T) {
 	if err := client.AddNode(context.Background(), &cluster.AddNodeRequest{ShardID: 1, NodeID: 4, Address: "a:1"}); err == nil || !strings.Contains(err.Error(), "membership refused") {
 		t.Fatalf("AddNode on a failure result: err = %v", err)
 	}
-	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{NodeID: "4"}); err == nil || !strings.Contains(err.Error(), "membership refused") {
+	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{ShardID: 3, NodeID: "4"}); err == nil || !strings.Contains(err.Error(), "membership refused") {
 		t.Fatalf("RemoveNode on a failure result: err = %v", err)
 	}
 
 	before := len(*called)
-	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{NodeID: "node-4"}); err == nil {
+	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{ShardID: 3, NodeID: "node-4"}); err == nil {
 		t.Fatal("RemoveNode accepted a node ID that is not a number")
 	}
 	if len(*called) != before {

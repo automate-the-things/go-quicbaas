@@ -1123,7 +1123,8 @@ func TestClusterClient_RemoveNode(t *testing.T) {
 
 	ctx := context.Background()
 	req := &cluster.RemoveNodeRequest{
-		NodeID: "node-3",
+		ShardID: 2,
+		NodeID:  "node-3",
 	}
 
 	err := client.RemoveNode(ctx, req)
@@ -1140,8 +1141,8 @@ func TestClusterClient_RemoveNode(t *testing.T) {
 	if !ok {
 		t.Fatal("expected RemoveNodeRequest payload")
 	}
-	if payload.NodeID != req.NodeID {
-		t.Errorf("expected node ID %q, got %q", req.NodeID, payload.NodeID)
+	if payload.NodeID != req.NodeID || payload.ShardID != req.ShardID {
+		t.Errorf("expected shard %d node %q, got shard %d node %q", req.ShardID, req.NodeID, payload.ShardID, payload.NodeID)
 	}
 }
 
@@ -1200,8 +1201,13 @@ func TestClusterClient_RemoveNodeValidationErrors(t *testing.T) {
 			wantErr: "request is required",
 		},
 		{
+			name:    "no shard ID",
+			req:     &cluster.RemoveNodeRequest{NodeID: "3"},
+			wantErr: "shard ID is required",
+		},
+		{
 			name:    "empty node ID",
-			req:     &cluster.RemoveNodeRequest{},
+			req:     &cluster.RemoveNodeRequest{ShardID: 1},
 			wantErr: "node ID is required",
 		},
 	}

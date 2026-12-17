@@ -18,6 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 )
@@ -158,6 +161,31 @@ func TestClusterHandler_RemoveNode_InvalidNodeID(t *testing.T) {
 	h := newClusterHandler(newQuicBaaSConn(t, false))
 	if _, err := h.handleRequest(context.Background(), "quicbaas.Cluster", "RemoveNode", &cluster.RemoveNodeRequest{NodeID: "not-a-number"}); err == nil {
 		t.Fatal("expected invalid node ID error")
+	}
+}
+
+// removeNodeRecorder records the RemoveNode request the daemon receives.
+type removeNodeRecorder struct {
+	fakeQuicBaaSServer
+	got *pb.RemoveNodeRequest
+}
+
+func (r *removeNodeRecorder) RemoveNode(_ context.Context, req *pb.RemoveNodeRequest) (*pb.RemoveNodeResponse, error) {
+	r.got = req
+	return &pb.RemoveNodeResponse{Success: true}, nil
+}
+
+// TestClusterHandler_RemoveNode_CarriesShard checks RemoveNode sends the
+// caller's shard, not shard 0, which the daemon refuses.
+func TestClusterHandler_RemoveNode_CarriesShard(t *testing.T) {
+	rec := &removeNodeRecorder{}
+	srv := newHandlerServer(t, func(s *grpc.Server) { pb.RegisterQuicBaaSServer(s, rec) })
+	h := newClusterHandler(srv.dial(t))
+	if _, err := h.handleRequest(context.Background(), "quicbaas.Cluster", "RemoveNode", &cluster.RemoveNodeRequest{ShardID: 3, NodeID: "5"}); err != nil {
+		t.Fatalf("RemoveNode: %v", err)
+	}
+	if rec.got == nil || rec.got.ShardId != 3 || rec.got.NodeId != 5 {
+		t.Fatalf("daemon received %v, want shard 3 node 5", rec.got)
 	}
 }
 

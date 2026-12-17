@@ -125,9 +125,13 @@ type AddNodeRequest struct {
 	Identity string `json:"identity,omitempty"`
 }
 
-// RemoveNodeRequest is a request to remove a node.
+// RemoveNodeRequest is a request to remove a replica from a Raft shard.
 type RemoveNodeRequest struct {
-	NodeID string
+	// ShardID is the shard the replica leaves. The daemon refuses shard 0.
+	ShardID uint64 `json:"shard_id"`
+
+	// NodeID is the replica's ID, in decimal.
+	NodeID string `json:"node_id"`
 }
 
 // RebalanceClusterRequest is a request to start cluster rebalancing.
@@ -358,6 +362,9 @@ func validateAddNodeRequest(req *AddNodeRequest) error {
 func validateRemoveNodeRequest(req *RemoveNodeRequest) error {
 	if req == nil {
 		return errors.NewInvalidInput("cluster.RemoveNode", "request is required")
+	}
+	if req.ShardID == 0 {
+		return errors.NewInvalidInput("cluster.RemoveNode", "shard ID is required")
 	}
 	if req.NodeID == "" {
 		return errors.NewInvalidInput("cluster.RemoveNode", "node ID is required")

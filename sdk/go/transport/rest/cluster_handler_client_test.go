@@ -142,25 +142,25 @@ func TestClusterClient_AddNode(t *testing.T) {
 }
 
 // TestClusterClient_RemoveNode checks RemoveNode deletes the node's route
-// with shard 0, takes the success reply as success and a failure reply, or
+// with the request's shard, takes the success reply as success and a failure reply, or
 // a node ID that is not a number, as an error.
 func TestClusterClient_RemoveNode(t *testing.T) {
-	d := &singleNodeDaemon{memberResp: `{"success":true,"shard_id":0,"node_id":4}`}
+	d := &singleNodeDaemon{memberResp: `{"success":true,"shard_id":3,"node_id":4}`}
 	client := newSingleNodeClusterClient(t, d)
-	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{NodeID: "4"}); err != nil {
+	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{ShardID: 3, NodeID: "4"}); err != nil {
 		t.Fatalf("RemoveNode: %v", err)
 	}
-	if got := d.requests; len(got) != 1 || got[0] != "DELETE /api/v1/cluster/nodes/4?shard_id=0" {
+	if got := d.requests; len(got) != 1 || got[0] != "DELETE /api/v1/cluster/nodes/4?shard_id=3" {
 		t.Fatalf("requests = %v", got)
 	}
 
 	d.memberResp = `{"success":false}`
-	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{NodeID: "4"}); err == nil || !strings.Contains(err.Error(), "remove node failed") {
+	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{ShardID: 3, NodeID: "4"}); err == nil || !strings.Contains(err.Error(), "remove node failed") {
 		t.Fatalf("RemoveNode on a failure reply: err = %v", err)
 	}
 
 	before := len(d.requests)
-	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{NodeID: "node-4"}); err == nil {
+	if err := client.RemoveNode(context.Background(), &cluster.RemoveNodeRequest{ShardID: 3, NodeID: "node-4"}); err == nil {
 		t.Fatal("RemoveNode accepted a node ID that is not a number")
 	}
 	if len(d.requests) != before {
