@@ -5,13 +5,21 @@
   key its signature is to be checked against. This build does not apply a
   seed at first boot yet, so start-up refuses any configured `bootstrap.seed`
   rather than initialise a cluster without it; the refusal stays until the
-  first-boot apply lands. The same check runs in `quicbaasd init`, before it
-  creates the data dir or writes the init-done marker on any barrier
-  strategy, and in server construction, so a host that loads a configuration
-  and builds the server directly is refused too. Start-up also refuses a
-  malformed block: an empty or blank `bootstrap.seed` (`seed: ""` and a bare
-  `seed:` are refused, not read as "no seed"), a `bootstrap.seed` with no `bootstrap.seed_trust`, or a
-  `seed_trust` that is not exactly one PEM `PUBLIC KEY` block, with nothing
-  before it and no other block (even a broken one) beside it, holding one
-  parseable public key. A configuration without a seed
-  starts as before (#3523).
+  first-boot apply lands. `quicbaasd start` refuses before it creates the data
+  or socket directory or probes storage. The same check runs in `quicbaasd
+  init`, before it creates the data dir or writes the init-done marker on any
+  barrier strategy, and in server construction and start, so a host that
+  loads a configuration and builds the server directly, or sets a seed after
+  construction, is refused too. Start-up also refuses a malformed block: an
+  empty or blank `bootstrap.seed` (`seed: ""` and a bare `seed:` are refused,
+  not read as "no seed"), a `bootstrap.seed` with no `bootstrap.seed_trust`,
+  or a supplied `seed_trust` (a blank or bare one included) that is not
+  exactly one PEM `PUBLIC KEY` block, with nothing before it and no other
+  block (even a broken one) beside it, holding one parseable public key. A
+  configuration without a seed starts as before (#3523).
+
+### Fixed
+
+- A configuration file found by its default name (no `--config` path) that
+  fails to read or parse is now an error, in `quicbaasd` and in the config
+  loader, instead of being skipped for defaults (#3739).
