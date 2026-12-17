@@ -1612,6 +1612,7 @@ func workflowDefinitionFromProto(definition *pb.OrchestratorWorkflowDefinition) 
 	return &orchestrator.WorkflowDefinition{
 		Name:        definition.GetName(),
 		Description: definition.GetDescription(),
+		ProjectID:   definition.GetProjectId(),
 		Mode:        orchestrator.WorkflowMode(definition.GetMode()),
 		Agents:      agents,
 		Settings: orchestrator.WorkflowSettings{
@@ -1791,6 +1792,7 @@ func workflowDefinitionToProto(op string, definition *orchestrator.WorkflowDefin
 	proto := &pb.OrchestratorWorkflowDefinition{
 		Name:        definition.Name,
 		Description: definition.Description,
+		ProjectId:   definition.ProjectID,
 		Mode:        string(definition.Mode),
 		Agents:      agents,
 		Settings: &pb.OrchestratorWorkflowSettings{

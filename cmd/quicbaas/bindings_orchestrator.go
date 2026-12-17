@@ -18,8 +18,6 @@ package main
 import (
 	"context"
 
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
-
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -548,6 +546,10 @@ func (b *OrchestratorBinding) SubscribeJobEvents(req *orchestratorSDK.SubscribeJ
 		return NewGUITransportError("OrchestratorBinding.SubscribeJobEvents", err)
 	}
 
+	// Events go out on the job's own topic, and a stream failure on
+	// "<topic>:error", the same convention the session binding uses, so the
+	// desktop client's per-job listeners receive both.
+	topic := "job-event:" + req.JobID
 	go func() {
 		for {
 			select {
@@ -557,7 +559,11 @@ func (b *OrchestratorBinding) SubscribeJobEvents(req *orchestratorSDK.SubscribeJ
 				if !ok {
 					return
 				}
-				wailsRuntime.EventsEmit(b.ctx, "job-event", map[string]interface{}{
+				if event.Err != nil {
+					emitGUIEvent(b.ctx, topic+":error", map[string]interface{}{"job_id": event.JobID, "error": event.Err.Error()})
+					return
+				}
+				emitGUIEvent(b.ctx, topic, map[string]interface{}{
 					"job_id":    event.JobID,
 					"type":      event.Type,
 					"state":     event.State,

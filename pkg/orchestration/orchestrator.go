@@ -3019,6 +3019,15 @@ func (s *agentServiceImpl) CloseSession(ctx context.Context, req *CloseSessionRe
 			return nil, err
 		}
 		if record.Status == SessionStateClosed {
+			// Satisfied only once the log agrees: a closed record over a log
+			// that never ended is finished here rather than reported as done
+			// (#201).
+			if record.TenantID == "" {
+				record.TenantID = tenantID
+			}
+			if repairErr := s.repairConcludedLog(ctx, record); repairErr != nil {
+				return nil, repairErr
+			}
 			return &CloseSessionResponse{
 				SessionID: req.SessionID,
 				Timestamp: time.Now().UnixNano(),
@@ -5849,17 +5858,28 @@ func (s *agentServiceImpl) startJob(ctx context.Context, req *StartJobRequest, j
 
 	// A workflow file is a request-level convenience: it registers the
 	// definition with the loader so the envelope's name-based resolution
-	// finds it.
-	if req.WorkflowFile != "" && s.workflowLoader != nil {
-		wf, wfErr := s.workflowLoader.LoadFromFile(tenantID, req.WorkflowFile)
-		if wfErr == nil {
-			if req.WorkflowName == "" {
-				req.WorkflowName = wf.Name
-			}
-			s.logger.Infof("orchestration: loaded workflow from file %q (name=%s)", req.WorkflowFile, wf.Name)
-		} else {
-			s.logger.Warnf("orchestration: failed to load workflow file %q: %s", req.WorkflowFile, wfErr.Error())
+	// finds it. A file the loader rejects (a removed mode such as canned, a
+	// missing role) refuses the job before anything starts: running on with
+	// another inferred workflow would drop the requested definition's role
+	// restrictions.
+	if req.WorkflowFile != "" && s.workflowLoader == nil {
+		return nil, &AgentServiceError{
+			Sentinel: ErrInvalidInput,
+			Message:  fmt.Sprintf("workflow file %q: this service has no workflow loader", req.WorkflowFile),
 		}
+	}
+	if req.WorkflowFile != "" {
+		wf, wfErr := s.workflowLoader.LoadFromFile(tenantID, req.WorkflowFile)
+		if wfErr != nil {
+			return nil, fmt.Errorf("%w: %w", &AgentServiceError{
+				Sentinel: ErrInvalidInput,
+				Message:  fmt.Sprintf("workflow file %q", req.WorkflowFile),
+			}, wfErr)
+		}
+		if req.WorkflowName == "" {
+			req.WorkflowName = wf.Name
+		}
+		s.logger.Infof("orchestration: loaded workflow from file %q (name=%s)", req.WorkflowFile, wf.Name)
 	}
 
 	lead, err := s.jobLead(ctx, tenantID, req)

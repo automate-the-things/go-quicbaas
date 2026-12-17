@@ -15,8 +15,10 @@ package orchestration
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -83,6 +85,83 @@ func TestStartJob_LoadsWorkflowFromFile(t *testing.T) {
 	}
 	if got.Agents[0].Backend != "mock" {
 		t.Fatalf("expected lead backend mock, got %q", got.Agents[0].Backend)
+	}
+}
+
+// TestStartJob_RejectedWorkflowFileRefusesTheJob pins that a workflow file
+// the loader rejects (here a canned-mode file, a mode that no longer exists)
+// refuses the job: StartJob must not run on with a usable lead and another
+// inferred workflow, without the requested definition's role restrictions.
+func TestStartJob_RejectedWorkflowFileRefusesTheJob(t *testing.T) {
+	svc := newMockBackendService(t)
+	loader := NewWorkflowLoader()
+	svc.SetWorkflowLoader(loader)
+
+	// A usable workflow is registered, so the job has a lead without the
+	// rejected file: only the refusal can stop it.
+	dir := t.TempDir()
+	usable := filepath.Join(dir, "usable.yaml")
+	if err := os.WriteFile(usable, []byte(startJobTestWorkflowYAML), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := loader.LoadFromFile("tenant-1", usable); err != nil {
+		t.Fatalf("LoadFromFile(usable): %v", err)
+	}
+
+	path := filepath.Join(dir, "canned.yaml")
+	canned := strings.Replace(startJobTestWorkflowYAML, "mode: autonomous", "mode: canned", 1)
+	canned = strings.Replace(canned, "name: file-workflow", "name: canned-workflow", 1)
+	if err := os.WriteFile(path, []byte(canned), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	resp, err := svc.StartJob(context.Background(), &StartJobRequest{
+		TenantID:     "tenant-1",
+		Description:  "build via a canned file",
+		WorkflowFile: path,
+		WorkflowName: "file-workflow",
+	})
+	defer cancelAllJobs(svc)
+	if err == nil {
+		t.Fatalf("StartJob ran a job (%+v) from a rejected workflow file", resp)
+	}
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("StartJob error = %v, want ErrInvalidInput", err)
+	}
+	started := 0
+	svc.jobs.Range(func(_, _ interface{}) bool { started++; return true })
+	if started != 0 {
+		t.Fatalf("%d job(s) started from a rejected workflow file", started)
+	}
+}
+
+// TestStartJob_WorkflowFileWithoutALoaderRefusesTheJob pins that a service
+// with no workflow loader refuses a job that names a workflow file, rather
+// than running it without the requested definition's role restrictions.
+func TestStartJob_WorkflowFileWithoutALoaderRefusesTheJob(t *testing.T) {
+	svc := newMockBackendService(t)
+	svc.SetWorkflowLoader(nil)
+
+	path := filepath.Join(t.TempDir(), "wf.yaml")
+	if err := os.WriteFile(path, []byte(startJobTestWorkflowYAML), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	resp, err := svc.StartJob(context.Background(), &StartJobRequest{
+		TenantID:     "tenant-1",
+		Description:  "build via a file nobody loads",
+		WorkflowFile: path,
+	})
+	defer cancelAllJobs(svc)
+	if err == nil {
+		t.Fatalf("StartJob ran a job (%+v) from a workflow file with no loader", resp)
+	}
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("StartJob error = %v, want ErrInvalidInput", err)
+	}
+	started := 0
+	svc.jobs.Range(func(_, _ interface{}) bool { started++; return true })
+	if started != 0 {
+		t.Fatalf("%d job(s) started from an unloaded workflow file", started)
 	}
 }
 

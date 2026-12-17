@@ -18,6 +18,8 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // =============================================================================
@@ -62,6 +65,9 @@ type mockOrchestratorClient struct {
 	removeAgentFn        func(ctx context.Context, req *orchestratorSDK.RemoveFleetNodeRequest) (*orchestratorSDK.RemoveFleetNodeResponse, error)
 	agentHeartFn         func(ctx context.Context, req *orchestratorSDK.FleetNodeHeartbeatRequest) (*orchestratorSDK.FleetNodeHeartbeatResponse, error)
 	decomposeTaskFn      func(ctx context.Context, req *orchestratorSDK.DecomposeTaskRequest) (*orchestratorSDK.DecomposeTaskResponse, error)
+	createWorkflowFn     func(ctx context.Context, req *orchestratorSDK.CreateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error)
+	updateWorkflowFn     func(ctx context.Context, req *orchestratorSDK.UpdateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error)
+	getWorkflowFn        func(ctx context.Context, req *orchestratorSDK.GetWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error)
 	startJobFn           func(ctx context.Context, req *orchestratorSDK.StartJobRequest) (*orchestratorSDK.StartJobResponse, error)
 	getJobStatusFn       func(ctx context.Context, req *orchestratorSDK.GetJobStatusRequest) (*orchestratorSDK.JobStatus, error)
 	cancelJobFn          func(ctx context.Context, req *orchestratorSDK.CancelJobRequest) (*orchestratorSDK.CancelJobResponse, error)
@@ -1761,6 +1767,17 @@ func TestFormatWorkflowShowResponse(t *testing.T) {
 // Run Command Workflow Integration Tests
 // =============================================================================
 
+// cliWorkflowFileYAML is a workflow file the CLI reads and registers itself.
+const cliWorkflowFileYAML = `name: custom-flow
+description: a workflow read from the CLI's own disk
+mode: iterative
+agents:
+  - role: lead
+    backend: ollama
+settings:
+  max_iterations: 3
+`
+
 func TestRunOrchRunWithWorkflowFlags(t *testing.T) {
 	saveAndRestoreOrchestratorState(t)
 
@@ -1785,11 +1802,20 @@ func TestRunOrchRunWithWorkflowFlags(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
-	t.Run("WorkflowFilePassedToRequest", func(t *testing.T) {
+	// The CLI reads --workflow-file on its own machine and registers the
+	// definition; the daemon is sent only the workflow's name, never a path.
+	t.Run("WorkflowFileRegisteredLocallyAndStartedByName", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "custom.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(cliWorkflowFileYAML), 0o600))
+		var created *orchestratorSDK.WorkflowDefinition
 		mock := &mockOrchestratorClient{
+			createWorkflowFn: func(_ context.Context, req *orchestratorSDK.CreateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+				created = req.Definition
+				return req.Definition, nil
+			},
 			startJobFn: func(ctx context.Context, req *orchestratorSDK.StartJobRequest) (*orchestratorSDK.StartJobResponse, error) {
-				assert.Equal(t, "", req.WorkflowName)
-				assert.Equal(t, "./custom.yaml", req.WorkflowFile)
+				assert.Equal(t, "custom-flow", req.WorkflowName)
+				assert.Empty(t, req.WorkflowFile)
 				return &orchestratorSDK.StartJobResponse{JobID: "job_custom", Timestamp: 0}, nil
 			},
 			getJobStatusFn: func(ctx context.Context, req *orchestratorSDK.GetJobStatusRequest) (*orchestratorSDK.JobStatus, error) {
@@ -1799,11 +1825,167 @@ func TestRunOrchRunWithWorkflowFlags(t *testing.T) {
 		setMockOrchestratorFactory(mock)
 		cmd := newOrchRunCommand()
 		orchWorkflowName = ""
-		orchWorkflowFile = "./custom.yaml"
+		orchWorkflowFile = path
+		orchJobPollInterval = "100ms"
+
+		require.NoError(t, cmd.RunE(cmd, []string{"Custom task"}))
+		require.NotNil(t, created)
+		assert.Equal(t, "custom-flow", created.Name)
+		assert.Equal(t, orchestratorSDK.WorkflowMode("iterative"), created.Mode)
+		require.Len(t, created.Agents, 1)
+		assert.Equal(t, "lead", created.Agents[0].Role)
+		assert.Equal(t, 3, created.Settings.MaxIterations)
+	})
+
+	// A file never replaces a registered workflow of its name: a different
+	// registered definition refuses the run and nothing is updated.
+	t.Run("WorkflowFileOfAnExistingNameWithADifferentDefinitionIsRefused", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "custom.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(cliWorkflowFileYAML), 0o600))
+		mock := &mockOrchestratorClient{
+			createWorkflowFn: func(context.Context, *orchestratorSDK.CreateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+				return nil, sdkerrors.NewAlreadyExists("CreateWorkflow", "workflow: already exists")
+			},
+			getWorkflowFn: func(_ context.Context, req *orchestratorSDK.GetWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+				return &orchestratorSDK.WorkflowDefinition{Name: req.Name, Mode: "iterative",
+					Agents: []orchestratorSDK.AgentRoleSpec{{Role: "lead", Backend: "claude"}}}, nil
+			},
+			updateWorkflowFn: func(context.Context, *orchestratorSDK.UpdateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+				t.Fatal("running a workflow file replaced a registered workflow")
+				return nil, nil
+			},
+			startJobFn: func(context.Context, *orchestratorSDK.StartJobRequest) (*orchestratorSDK.StartJobResponse, error) {
+				t.Fatal("a job started on a workflow the file does not describe")
+				return nil, nil
+			},
+		}
+		setMockOrchestratorFactory(mock)
+		cmd := newOrchRunCommand()
+		orchWorkflowName = ""
+		orchWorkflowFile = path
 		orchJobPollInterval = "100ms"
 
 		err := cmd.RunE(cmd, []string{"Custom task"})
-		assert.NoError(t, err)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "different definition")
+	})
+
+	t.Run("WorkflowFileOfAnExistingIdenticalDefinitionIsReused", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "custom.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(cliWorkflowFileYAML), 0o600))
+		mock := &mockOrchestratorClient{
+			createWorkflowFn: func(context.Context, *orchestratorSDK.CreateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+				return nil, sdkerrors.NewAlreadyExists("CreateWorkflow", "workflow: already exists")
+			},
+			getWorkflowFn: func(_ context.Context, req *orchestratorSDK.GetWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+				return &orchestratorSDK.WorkflowDefinition{Name: req.Name,
+					Description: "a workflow read from the CLI's own disk", Mode: "iterative",
+					Agents:   []orchestratorSDK.AgentRoleSpec{{Role: "lead", Backend: "ollama", Capabilities: []string{}}},
+					Settings: orchestratorSDK.WorkflowSettings{MaxIterations: 3}}, nil
+			},
+			updateWorkflowFn: func(context.Context, *orchestratorSDK.UpdateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+				t.Fatal("running a workflow file replaced a registered workflow")
+				return nil, nil
+			},
+			startJobFn: func(_ context.Context, req *orchestratorSDK.StartJobRequest) (*orchestratorSDK.StartJobResponse, error) {
+				assert.Equal(t, "custom-flow", req.WorkflowName)
+				return &orchestratorSDK.StartJobResponse{JobID: "job_custom"}, nil
+			},
+			getJobStatusFn: func(ctx context.Context, req *orchestratorSDK.GetJobStatusRequest) (*orchestratorSDK.JobStatus, error) {
+				return &orchestratorSDK.JobStatus{JobID: req.JobID, State: "completed"}, nil
+			},
+		}
+		setMockOrchestratorFactory(mock)
+		cmd := newOrchRunCommand()
+		orchWorkflowName = ""
+		orchWorkflowFile = path
+		orchJobPollInterval = "100ms"
+
+		require.NoError(t, cmd.RunE(cmd, []string{"Custom task"}))
+	})
+
+	// A project-scoped file registers its project scope.
+	t.Run("WorkflowFileKeepsItsProjectScope", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "custom.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(cliWorkflowFileYAML+"project_id: proj-7\n"), 0o600))
+		var created *orchestratorSDK.WorkflowDefinition
+		mock := &mockOrchestratorClient{
+			createWorkflowFn: func(_ context.Context, req *orchestratorSDK.CreateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+				created = req.Definition
+				return req.Definition, nil
+			},
+			getJobStatusFn: func(ctx context.Context, req *orchestratorSDK.GetJobStatusRequest) (*orchestratorSDK.JobStatus, error) {
+				return &orchestratorSDK.JobStatus{JobID: req.JobID, State: "completed"}, nil
+			},
+		}
+		setMockOrchestratorFactory(mock)
+		cmd := newOrchRunCommand()
+		orchWorkflowName = ""
+		orchWorkflowFile = path
+		orchJobPollInterval = "100ms"
+
+		require.NoError(t, cmd.RunE(cmd, []string{"Custom task"}))
+		require.NotNil(t, created)
+		assert.Equal(t, "proj-7", created.ProjectID)
+	})
+
+	// A retired field is refused by name, never silently dropped.
+	t.Run("WorkflowFileWithARetiredFieldIsRefused", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "custom.yaml")
+		retired := strings.Replace(cliWorkflowFileYAML, "    backend: ollama\n", "    backend: ollama\n    system_prompt: be terse\n", 1)
+		require.NoError(t, os.WriteFile(path, []byte(retired), 0o600))
+		mock := &mockOrchestratorClient{
+			createWorkflowFn: func(context.Context, *orchestratorSDK.CreateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+				t.Fatal("a workflow with a retired field was registered")
+				return nil, nil
+			},
+		}
+		setMockOrchestratorFactory(mock)
+		cmd := newOrchRunCommand()
+		orchWorkflowName = ""
+		orchWorkflowFile = path
+		orchJobPollInterval = "100ms"
+
+		err := cmd.RunE(cmd, []string{"Custom task"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "system_prompt")
+	})
+
+	// A field the definition has no place for is refused, never dropped.
+	t.Run("WorkflowFileWithAnUnknownFieldIsRefused", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "custom.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(cliWorkflowFileYAML+"retention: forever\n"), 0o600))
+		mock := &mockOrchestratorClient{
+			createWorkflowFn: func(context.Context, *orchestratorSDK.CreateWorkflowRequest) (*orchestratorSDK.WorkflowDefinition, error) {
+				t.Fatal("a workflow with an unknown field was registered")
+				return nil, nil
+			},
+		}
+		setMockOrchestratorFactory(mock)
+		cmd := newOrchRunCommand()
+		orchWorkflowName = ""
+		orchWorkflowFile = path
+		orchJobPollInterval = "100ms"
+
+		err := cmd.RunE(cmd, []string{"Custom task"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "retention")
+	})
+
+	t.Run("UnreadableWorkflowFileStartsNoJob", func(t *testing.T) {
+		mock := &mockOrchestratorClient{
+			startJobFn: func(context.Context, *orchestratorSDK.StartJobRequest) (*orchestratorSDK.StartJobResponse, error) {
+				t.Fatal("a job started without its workflow file")
+				return nil, nil
+			},
+		}
+		setMockOrchestratorFactory(mock)
+		cmd := newOrchRunCommand()
+		orchWorkflowName = ""
+		orchWorkflowFile = filepath.Join(t.TempDir(), "absent.yaml")
+		orchJobPollInterval = "100ms"
+
+		assert.Error(t, cmd.RunE(cmd, []string{"Custom task"}))
 	})
 }
 
@@ -1907,6 +2089,41 @@ func TestRunOrchRunWithEventStreaming(t *testing.T) {
 		err := cmd.RunE(cmd, []string{"test event streaming"})
 		assert.NoError(t, err)
 		assert.Greater(t, pollCount, 0)
+	})
+
+	t.Run("EventStreamErrorFallsBackToPolling", func(t *testing.T) {
+		// The channel stays open: the Err value alone must end the stream.
+		eventCh := make(chan *orchestratorSDK.JobEvent, 1)
+		eventCh <- &orchestratorSDK.JobEvent{
+			JobID: "job_evt_err",
+			Err:   errors.New(errors.ErrUnavailable, "stream", "stream reset"),
+		}
+
+		mock := &mockOrchestratorClient{
+			startJobFn: func(ctx context.Context, req *orchestratorSDK.StartJobRequest) (*orchestratorSDK.StartJobResponse, error) {
+				return &orchestratorSDK.StartJobResponse{JobID: "job_evt_err"}, nil
+			},
+			subscribeJobEventsFn: func(ctx context.Context, req *orchestratorSDK.SubscribeJobEventsRequest) (<-chan *orchestratorSDK.JobEvent, error) {
+				return eventCh, nil
+			},
+			getJobStatusFn: func(ctx context.Context, req *orchestratorSDK.GetJobStatusRequest) (*orchestratorSDK.JobStatus, error) {
+				return &orchestratorSDK.JobStatus{
+					JobID:     "job_evt_err",
+					State:     "completed",
+					TaskCount: 1,
+					Completed: 1,
+				}, nil
+			},
+		}
+		setMockOrchestratorFactory(mock)
+		cmd := newOrchRunCommand()
+		require.NoError(t, cmd.Flags().Set("poll-interval", "50ms"))
+		var err error
+		stderr := captureStderr(t, func() {
+			err = cmd.RunE(cmd, []string{"test event stream error"})
+		})
+		assert.NoError(t, err)
+		assert.Contains(t, stderr, "stream reset")
 	})
 
 	t.Run("EventStreamingUnavailableFallsBackToPolling", func(t *testing.T) {

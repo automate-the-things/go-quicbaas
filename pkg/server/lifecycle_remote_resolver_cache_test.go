@@ -25,9 +25,22 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/pem"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
+
+	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -101,6 +114,94 @@ func TestBackendFor_CacheHit(t *testing.T) {
 	second := remoteBackendOrFail(t, pool, reg, "ollama")
 	if first != second {
 		t.Fatal("backendFor must return the cached backend on a repeat lookup")
+	}
+}
+
+// authWitnessDaemon is a daemon that records the authorization metadata its
+// ListModels RPC arrives with.
+type authWitnessDaemon struct {
+	proto.UnimplementedFleetRuntimeServer
+
+	mu   sync.Mutex
+	auth []string
+}
+
+func (d *authWitnessDaemon) ListModels(ctx context.Context, req *proto.ListModelsRequest) (*proto.ListModelsResponse, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	d.mu.Lock()
+	d.auth = append([]string(nil), md.Get("authorization")...)
+	d.mu.Unlock()
+	return &proto.ListModelsResponse{Backend: req.GetBackend(), Models: []string{"m"}}, nil
+}
+
+func (d *authWitnessDaemon) authorization() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.auth
+}
+
+// TestRemoteBackendPool_NetworkBackendSendsTheBearerToken: no RPC goes out
+// unauthenticated. A daemon reached over the network (no embedded listener)
+// receives the central's bearer token on the RPC itself.
+func TestRemoteBackendPool_NetworkBackendSendsTheBearerTokenOnlyOverVerifiedTLS(t *testing.T) {
+	t.Parallel()
+
+	tokenSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"central.jwt","token_type":"Bearer","expires_in":3600}`))
+	}))
+	t.Cleanup(tokenSrv.Close)
+	// The CA chain the pool trusts holds the certificate the TLS daemon below
+	// serves (httptest's, valid for 127.0.0.1).
+	caPath := filepath.Join(t.TempDir(), "ca-chain.crt")
+	if err := os.WriteFile(caPath,
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tokenSrv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	serve := func(opts ...grpc.ServerOption) (*authWitnessDaemon, string) {
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		daemon := &authWitnessDaemon{}
+		grpcSrv := grpc.NewServer(opts...)
+		proto.RegisterFleetRuntimeServer(grpcSrv, daemon)
+		go func() { _ = grpcSrv.Serve(lis) }()
+		t.Cleanup(grpcSrv.Stop)
+		return daemon, lis.Addr().String()
+	}
+	call := func(addr string) error {
+		reg := remoteDaemonReg("daemon-"+addr, addr)
+		pool := cachePool(reg)
+		pool.tokenURL = tokenSrv.URL + "/oauth2/token"
+		pool.caCertPath = caPath
+		remote := remoteBackendOrFail(t, pool, reg, "ollama")
+		t.Cleanup(func() { _ = remote.CloseAll() })
+		_, err := remote.ListModels(cacheCtx())
+		return err
+	}
+
+	// A plaintext daemon never sees the central bearer token: the pool dials
+	// TLS, so the handshake fails before any request is written.
+	plain, plainAddr := serve()
+	if err := call(plainAddr); err == nil {
+		t.Fatal("a remote backend completed an RPC against a plaintext daemon")
+	}
+	if got := plain.authorization(); len(got) != 0 {
+		t.Fatalf("the plaintext daemon received authorization %q", got)
+	}
+
+	// A daemon whose certificate verifies against the CA chain receives it.
+	secure, secureAddr := serve(grpc.Creds(credentials.NewTLS(&tls.Config{
+		Certificates: tokenSrv.TLS.Certificates,
+		MinVersion:   tls.VersionTLS12,
+	})))
+	if err := call(secureAddr); err != nil {
+		t.Fatalf("ListModels over verified TLS: %v", err)
+	}
+	if got := secure.authorization(); len(got) != 1 || got[0] != "Bearer central.jwt" {
+		t.Fatalf("the daemon RPC must carry the central bearer token, got authorization %q", got)
 	}
 }
 
@@ -276,9 +377,11 @@ func newPooledRemoteBackend(
 	t.Helper()
 
 	built, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: reg,
-		Backend:      backend,
-		Logger:       strictNoopLogger{},
+		Registration:    reg,
+		Backend:         backend,
+		Logger:          strictNoopLogger{},
+		TokenSource:     cachePool().newTokenSource(),
+		ClientTLSConfig: cachePool().daemonTLSConfig(),
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend(backend=%q): %v", backend, err)

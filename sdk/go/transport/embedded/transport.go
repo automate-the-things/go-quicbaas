@@ -58,24 +58,36 @@ func WithDefaultTenant(tenantID string) Option {
 }
 
 // callTenant resolves the tenant an embedded call acts for from the go-qrdb
-// binding, the SDK's tenant metadata and the authenticated identity. An
-// identity that carries no tenant is refused, as is any pair of named tenants
-// that differ. An identity-only call acts for the identity's tenant; a call
-// with no source at all falls back to the transport's default tenant, before
-// inProcessTenant binds it.
+// binding, the SDK's tenant metadata, the authenticated go-qrdb identity and
+// the authenticated subject. An identity that carries no tenant is refused, as
+// is any pair of named tenants that differ. An identity-only or subject-only
+// call acts for that tenant; only a call with no tenant source at all falls
+// back to the transport's default tenant, before inProcessTenant binds it.
 func (t *Transport) callTenant(ctx context.Context, op string) (context.Context, error) {
 	bound, boundOK := tenantctx.Lookup(ctx)
 	named := transport.TenantFromContext(ctx)
 	identity := qrdbsdk.IdentityFromContext(ctx)
+	subjectTenant := ""
+	subject, subjectOK := auth.SubjectFromContext(ctx)
+	if subjectOK {
+		subjectTenant = subject.TenantID
+	}
 
-	if identity != nil && identity.TenantID == "" {
+	// An authenticated caller with no tenant is refused unless the call itself
+	// binds one: neither the transport's default tenant nor the platform
+	// delegation inProcessTenant grants an unbound context may stand in for
+	// the tenant its credential does not name.
+	if (identity != nil && identity.TenantID == "") || (subjectOK && subjectTenant == "" && !boundOK && named == "") {
 		return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
 			Err: &tenantctx.MissingTenantError{Operation: op}}
 	}
 
-	sources := make([]string, 0, 3)
+	sources := make([]string, 0, 4)
 	if identity != nil {
 		sources = append(sources, identity.TenantID)
+	}
+	if subjectTenant != "" {
+		sources = append(sources, subjectTenant)
 	}
 	if bound != "" {
 		sources = append(sources, bound)
@@ -95,6 +107,8 @@ func (t *Transport) callTenant(ctx context.Context, op string) (context.Context,
 		return ctx, nil
 	case identity != nil:
 		return tenantctx.WithTenant(ctx, identity.TenantID), nil
+	case subjectTenant != "":
+		return tenantctx.WithTenant(ctx, subjectTenant), nil
 	case t.defaultTenant != "":
 		return transport.ContextWithTenant(ctx, t.defaultTenant), nil
 	default:
@@ -714,9 +728,12 @@ func (t *Transport) Request(ctx context.Context, svcName, method string, req int
 // The embedded transport is the in-process path: there is no wire and no
 // authenticator, and the caller is the program that composed the service
 // facade. It acts for the tenant it named with transport.ContextWithTenant,
-// for a tenant it already bound, and otherwise for the platform itself — the
+// for a tenant it already bound, and for the tenant of the identity it
+// carries. Only a caller with none of these acts for the platform itself — the
 // reach it has always had, now stated as an explicit system binding because
 // the services no longer read an absent tenant as system (go-quicbaas#1150).
+// An identity-only caller never falls through to that system binding: a
+// tenant user would otherwise reach every tenant.
 func inProcessTenant(ctx context.Context) context.Context {
 	if _, ok := tenantctx.Lookup(ctx); ok {
 		return ctx
@@ -724,7 +741,40 @@ func inProcessTenant(ctx context.Context) context.Context {
 	if tenantID := transport.TenantFromContext(ctx); tenantID != "" {
 		return tenantctx.WithTenant(ctx, tenantID)
 	}
-	return tenantctx.WithSystem(ctx)
+	if subject, ok := auth.SubjectFromContext(ctx); ok {
+		if subject.TenantID == "" {
+			// An authenticated subject without a tenant is never the
+			// platform caller (callTenant refuses it first).
+			return ctx
+		}
+		return tenantctx.WithTenant(ctx, subject.TenantID)
+	}
+	// A caller that carries only a go-qrdb identity (qrdbsdk.WithIdentity)
+	// is bound to the identity's tenant, the same second source
+	// tenantctx.FromContext reads; it never falls through to system.
+	if identity := qrdbsdk.IdentityFromContext(ctx); identity != nil && identity.TenantID != "" {
+		return tenantctx.WithTenant(ctx, identity.TenantID)
+	}
+	return withPlatformCaller(tenantctx.WithSystem(ctx))
+}
+
+// platformCallerKey marks the context of the in-process platform caller: the
+// program that composed the service facade and called with no tenant, no
+// identity and no subject at all. It is set only by inProcessTenant's
+// fall-through, never from a request, so an authenticated system-tenant
+// caller (a bound system tenant, a system identity or a system subject) never
+// carries it.
+type platformCallerKey struct{}
+
+func withPlatformCaller(ctx context.Context) context.Context {
+	return context.WithValue(ctx, platformCallerKey{}, true)
+}
+
+// isPlatformCaller reports whether ctx is the in-process platform caller's,
+// the one trusted delegation a handler may honour a request-named tenant for.
+func isPlatformCaller(ctx context.Context) bool {
+	marked, _ := ctx.Value(platformCallerKey{}).(bool)
+	return marked
 }
 
 // inProcessPrincipalID names the trusted in-process caller to the services'

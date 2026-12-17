@@ -34,7 +34,7 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
-	"google.golang.org/grpc"
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
@@ -971,6 +971,34 @@ func capabilityContains(caps []string, backend string) bool {
 	return false
 }
 
+// daemonTLSConfig is the TLS a remote backend dials its daemon with: the
+// daemon's certificate must verify against this server's CA chain (the CA
+// that enrolls fleet daemons), or, when that file cannot be read, against the
+// system roots. It never skips verification, so the bearer token a remote
+// backend carries goes only to a daemon whose certificate verified.
+func (p *remoteBackendPool) daemonTLSConfig() *tls.Config {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if p.caCertPath == "" {
+		return cfg
+	}
+	pemBytes, err := os.ReadFile(p.caCertPath)
+	if err != nil {
+		if p.logger != nil {
+			p.logger.Warnf("remote resolver: daemon CA chain %s unreadable, verifying daemons against the system roots: %v", p.caCertPath, err)
+		}
+		return cfg
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pemBytes) {
+		if p.logger != nil {
+			p.logger.Warnf("remote resolver: daemon CA chain %s holds no certificate, verifying daemons against the system roots", p.caCertPath)
+		}
+		return cfg
+	}
+	cfg.RootCAs = roots
+	return cfg
+}
+
 // backendFor returns a cached *RemoteACPBackend for the (daemon, backend)
 // pair, or constructs one on first use.
 //
@@ -993,16 +1021,17 @@ func (p *remoteBackendPool) backendFor(
 		return cached, true
 	}
 
-	// For embedded agents, use the bufconn dialer so RPCs stay in-process.
-	// The dialer is keyed by Host, which is the logical agent name set at
-	// registration time (e.g. the hostname or host-affinity tag) — the backend
-	// axis of the cache key above does not reach this lookup, so an embedded
-	// daemon serving several backends resolves the same dialer for each.
-	var connDialer func(ctx context.Context, target string) (*grpc.ClientConn, error)
+	// For embedded agents, use the in-memory listener so RPCs stay
+	// in-process. The listener is keyed by Host, which is the logical agent
+	// name set at registration time (e.g. the hostname or host-affinity tag) —
+	// the backend axis of the cache key above does not reach this lookup, so
+	// an embedded daemon serving several backends resolves the same listener
+	// for each.
+	var inProcess *bufconn.Listener
 	isEmbedded := false
 	if p.embeddedDialers != nil {
-		if d, ok := p.embeddedDialers.Lookup(reg.Host); ok {
-			connDialer = d
+		if lis, ok := p.embeddedDialers.Lookup(reg.Host); ok && lis != nil {
+			inProcess = lis
 			isEmbedded = true
 		}
 	}
@@ -1014,19 +1043,24 @@ func (p *remoteBackendPool) backendFor(
 	// client tries to hit /oauth2/token. Skip the token source for embedded
 	// agents; only remote daemon backends need OAuth2 bearer tokens.
 	var tokenSource orchestration.RemoteTokenSource
+	var daemonTLS *tls.Config
 	if !isEmbedded {
 		tokenSource = p.newTokenSource()
+		daemonTLS = p.daemonTLSConfig()
 	}
 
 	built, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
 		Registration: reg,
 		Backend:      backend,
 		TokenSource:  tokenSource,
-		ConnDialer:   connDialer,
 		Logger:       p.logger,
 		Auditor:      p.auditor,
-		SigningTrait: p.localSigningTrait,
-		SigningAudit: p.signingAudit,
+
+		ClientTLSConfig: daemonTLS,
+		SigningTrait:    p.localSigningTrait,
+		SigningAudit:    p.signingAudit,
+
+		InProcessListener: inProcess,
 	})
 	if err != nil {
 		p.logger.Warnf("remote resolver: build RemoteACPBackend failed: host=%s backend=%s err=%v",

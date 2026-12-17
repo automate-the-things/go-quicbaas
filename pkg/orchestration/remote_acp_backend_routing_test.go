@@ -64,10 +64,10 @@ func routedBackend(t *testing.T, reg *FleetNode, backend string) (*RemoteACPBack
 
 	daemon := startBufconnDaemon(t, &fakeDaemonServer{})
 	remote, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: reg,
-		Backend:      backend,
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      reg,
+		Backend:           backend,
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend(backend=%q): %v", backend, err)
@@ -106,6 +106,9 @@ func TestNewRemoteACPBackend_RequiresServedBackend(t *testing.T) {
 				Registration: multiBackendRegistration(),
 				Backend:      tc.backend,
 				Logger:       &agentTestLogger{},
+				TokenSource:  &stubTokenSource{},
+
+				ClientTLSConfig: testDaemonTLS(t),
 			})
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
@@ -305,10 +308,10 @@ func TestSpawnSession_RecordedBackendEqualsTheBackendOnItsRPCs(t *testing.T) {
 		spawnResp: &proto.SpawnSessionResponse{SessionId: "sess-codex-1"},
 	})
 	remote, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: multiBackendRegistration(),
-		Backend:      wantBackend,
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      multiBackendRegistration(),
+		Backend:           wantBackend,
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)

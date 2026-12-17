@@ -122,6 +122,21 @@ func TestHandleOrchestratorStartJob_BadJSON(t *testing.T) {
 	}
 }
 
+// A workflow_file names a path on the daemon's own disk: REST refuses it
+// before the service reads it, so no daemon-local file diagnostic reaches the
+// caller.
+func TestHandleOrchestratorStartJob_RefusesAWorkflowFile(t *testing.T) {
+	s, _, cleanup := setupOrchestratorMockServer(t)
+	defer cleanup()
+	w := doOrchReq(t, s, http.MethodPost, "/api/v1/orchestrator/jobs", `{"description":"build the thing","workflow_file":"/etc/passwd"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", w.Code)
+	}
+	if strings.Contains(w.Body.String(), "/etc/passwd") {
+		t.Fatalf("the refusal echoes the daemon path: %s", w.Body.String())
+	}
+}
+
 func TestHandleOrchestratorListJobs_OK(t *testing.T) {
 	s, _, cleanup := setupOrchestratorMockServer(t)
 	defer cleanup()

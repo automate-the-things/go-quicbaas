@@ -16,7 +16,6 @@ package orchestration
 import (
 	"context"
 	"errors"
-	"net"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,9 +23,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
-	"google.golang.org/grpc/test/bufconn"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
@@ -81,10 +78,10 @@ func promptThroughDaemon(t *testing.T, promptErr error) error {
 	t.Helper()
 	daemon := startBufconnDaemon(t, &fakeDaemonServer{promptErr: promptErr})
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
-		Registration: newDaemonRegistration(),
-		Backend:      "acp",
-		Logger:       &agentTestLogger{},
-		ConnDialer:   daemon.dialer(),
+		Registration:      newDaemonRegistration(),
+		Backend:           "acp",
+		Logger:            &agentTestLogger{},
+		InProcessListener: daemon.lis,
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
@@ -244,21 +241,15 @@ func TestAgentTransportLoss_MidPromptIsAnInterruption(t *testing.T) {
 	t.Parallel()
 
 	svc := &blockingPromptServer{entered: make(chan struct{})}
-	lis := bufconn.Listen(remoteBackendBufSize)
-	server := grpc.NewServer()
-	proto.RegisterFleetRuntimeServer(server, svc)
-	go func() { _ = server.Serve(lis) }()
-	t.Cleanup(server.Stop)
+	daemon := startTLSBufconnDaemon(t, svc)
+	server := daemon.server
 
 	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
 		Registration: newDaemonRegistration(),
 		Backend:      "acp",
 		Logger:       &agentTestLogger{},
-		ConnDialer: func(_ context.Context, target string) (*grpc.ClientConn, error) {
-			return grpc.NewClient("passthrough:///"+target,
-				grpc.WithTransportCredentials(insecure.NewCredentials()),
-				grpc.WithContextDialer(func(_ context.Context, _ string) (net.Conn, error) { return lis.Dial() }))
-		},
+		TokenSource:  testBearerTokenSource(),
+		ConnDialer:   daemon.dialer(),
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend: %v", err)
