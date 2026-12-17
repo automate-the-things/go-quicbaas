@@ -24,6 +24,15 @@
   is refused on the node link. Enrol each existing node again, or deploy it
   again with `quicbaas fleet deploy`, to receive a certificate and
   registration the control plane dials (#3666).
+- `quicbaas fleet deploy` checks the issued node certificate before it
+  installs anything: a certificate without the client or server
+  authentication extended key usage, or whose common name is not the node's
+  identity, stops the deploy with `FleetNodeCertCheckError` naming what is
+  missing, and nothing is written to the node (#3666).
+- Enrolment refuses a node whose certificate names the control plane or a
+  name another registered node of the tenant holds, with
+  `409 agent_name_conflict`; the same node enrolling again is accepted
+  (#3666).
 
 ### Removed
 
