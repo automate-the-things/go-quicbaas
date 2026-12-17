@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"sort"
 	"strings"
 	"time"
@@ -88,6 +89,10 @@ type fleetRegistry struct {
 	// that: a mutex is process-local, so two nodes each hold their own. The
 	// registration below is decided by the store instead.
 	locks keyedMutex
+
+	// controlPlaneNames lists the names on the control plane's certificate
+	// (WithFleetControlPlaneNames); nil when none were given.
+	controlPlaneNames func() ([]string, error)
 }
 
 // Compile-time interface satisfaction check.
@@ -96,7 +101,7 @@ var _ FleetRegistry = (*fleetRegistry)(nil)
 // NewFleetRegistry returns a FleetRegistry backed by kv.
 func NewFleetRegistry(kv interfaces.KVStore, opts ...StoreOption) FleetRegistry {
 	cfg := newStoreConfig(opts...)
-	registry := &fleetRegistry{kv: kv, auditor: cfg.auditor}
+	registry := &fleetRegistry{kv: kv, auditor: cfg.auditor, controlPlaneNames: cfg.controlPlaneNames}
 	// Asserted once: the capability is a static property of the injected store,
 	// so probing it per registration would ask the same question forever.
 	if creator, ok := kv.(guardedCreator); ok {
@@ -205,6 +210,11 @@ func (r *fleetRegistry) RegisterFleetNode(ctx context.Context, agent *FleetNode)
 		return err
 	}
 
+	if err := r.refuseTakenName(ctx, agent); err != nil {
+		r.audit(ctx, agent.TenantID, agent.ID, AuditActionCreate, false)
+		return err
+	}
+
 	now := time.Now().UnixNano()
 	agent.RegisteredAt = now
 	agent.LastSeen = now
@@ -253,6 +263,74 @@ func (r *fleetRegistry) RegisterFleetNode(ctx context.Context, agent *FleetNode)
 
 	r.audit(ctx, agent.TenantID, agent.ID, AuditActionCreate, true)
 	return nil
+}
+
+// refuseTakenName refuses, with *FleetNodeNameTakenError, a registration
+// whose certificate (FleetNodeCertNames) names the control plane or a name
+// another fleet node registered in the same tenant holds: its certificate's
+// names or the host it is dialed at. The record with the same fleet node ID
+// is the node re-registering, so its names stay free. A record no
+// certificate registered names nothing and is not checked.
+func (r *fleetRegistry) refuseTakenName(ctx context.Context, agent *FleetNode) error {
+	names := FleetNodeCertNames(agent)
+	if len(names) == 0 {
+		return nil
+	}
+	taken := func(name, holder string) error {
+		return &FleetNodeNameTakenError{TenantID: agent.TenantID, NodeID: agent.ID, Name: name, Holder: holder}
+	}
+	if r.controlPlaneNames != nil {
+		controlPlane, err := r.controlPlaneNames()
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			if fleetNameIn(name, controlPlane) {
+				return taken(name, FleetNodeNameHolderControlPlane)
+			}
+		}
+	}
+	nodes, err := r.ListFleetNodes(ctx, agent.TenantID, nil)
+	if err != nil {
+		return err
+	}
+	for _, node := range nodes {
+		if node == nil || node.ID == agent.ID {
+			continue
+		}
+		held := append(FleetNodeCertNames(node), fleetNodeHostName(node.Host))
+		for _, name := range names {
+			if fleetNameIn(name, held) {
+				return taken(name, node.ID)
+			}
+		}
+	}
+	return nil
+}
+
+// fleetNameIn reports whether name is one of names, ignoring case and
+// surrounding space. An empty name is in nothing.
+func fleetNameIn(name string, names []string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	for _, candidate := range names {
+		if strings.EqualFold(name, strings.TrimSpace(candidate)) {
+			return true
+		}
+	}
+	return false
+}
+
+// fleetNodeHostName returns the host part of a registered host, without its
+// port or the brackets of an IPv6 literal.
+func fleetNodeHostName(host string) string {
+	host = strings.TrimSpace(host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 }
 
 // GetFleetNode retrieves a fleet node by ID within a tenant namespace.

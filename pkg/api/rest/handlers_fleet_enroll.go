@@ -485,17 +485,40 @@ func backendsFromRegisterMetadata(meta map[string]string) []string {
 // certificate CommonName (iam.SanitizeAppName folds space, slash, colon and
 // backslash to "-"), so two distinct subjects can address one record -- and an
 // fleet node an operator disabled must not re-enroll its way back into service.
+// A certificate naming the control plane or a name another registered node
+// holds is refused too (orchestration.ErrFleetNodeNameTaken): the node link
+// verifies a dialed node by name, so a colliding name would let one node
+// answer for another.
 //
 // Everything else is operational and stays non-fatal to the registration.
 func fleetRegistrarRefusal(err error) (status int, code string, refused bool) {
 	switch {
 	case errors.Is(err, orchestration.ErrFleetNodePrincipalMismatch):
 		return http.StatusConflict, "agent_id_conflict", true
+	case errors.Is(err, orchestration.ErrFleetNodeNameTaken):
+		return http.StatusConflict, "agent_name_conflict", true
 	case errors.Is(err, orchestration.ErrFleetNodeDisabled):
 		return http.StatusForbidden, "agent_disabled", true
 	default:
 		return 0, "", false
 	}
+}
+
+// fleetNodeCertAltNames returns the DNS names and IP addresses of cert,
+// joined by commas.
+func fleetNodeCertAltNames(cert *x509.Certificate) string {
+	names := make([]string, 0, len(cert.DNSNames)+len(cert.IPAddresses))
+	for _, name := range cert.DNSNames {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			names = append(names, trimmed)
+		}
+	}
+	for _, ip := range cert.IPAddresses {
+		if ip != nil {
+			names = append(names, ip.String())
+		}
+	}
+	return strings.Join(names, ",")
 }
 
 // mergeRegisterMetadata produces the registry metadata we stamp on the
@@ -524,6 +547,12 @@ func mergeRegisterMetadata(req *fleetEnrollRequest, cert *x509.Certificate) map[
 		// exactly why EnrollFleetNodeCertIdentity re-pins the binding instead of
 		// checking it.
 		out[orchestration.FleetNodePrincipalKeyMetadataKey] = qrdbsdk.ComputeSPKIThumbprint(cert)
+		// The other names the certificate answers to. Registration refuses a
+		// certificate naming the control plane or another node
+		// (orchestration.ErrFleetNodeNameTaken).
+		if names := fleetNodeCertAltNames(cert); names != "" {
+			out[orchestration.FleetNodeCertNamesMetadataKey] = names
+		}
 	}
 	for k, v := range req.Metadata {
 		if _, exists := out[k]; !exists {
