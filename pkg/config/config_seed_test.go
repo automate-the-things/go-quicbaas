@@ -357,6 +357,23 @@ func TestConfigValidate_RefusesSeedUntilApplied(t *testing.T) {
 	})
 }
 
+// TestConfigValidate_RefusesSeedBeforeStorage proves Validate checks the
+// bootstrap block before validateStorage, which creates directories and probes
+// them with a write (#3739): a refused seed returns its error alone and the
+// data dir is not created.
+func TestConfigValidate_RefusesSeedBeforeStorage(t *testing.T) {
+	keyPEM, _ := seedTrustPEM(t)
+	cfg := validatableConfig(t)
+	cfg.Bootstrap = BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: seedPath(keyPEM)}
+	cfg.Storage.DataDir = filepath.Join(t.TempDir(), "not-yet-created")
+	cfg.Server.Mode = "not-a-mode"
+
+	err := Validate(cfg)
+	require.ErrorIs(t, err, errSeedNotApplied)
+	require.NotContains(t, err.Error(), "server.mode", "no other section runs after the refusal")
+	require.NoDirExists(t, cfg.Storage.DataDir, "the refusal comes before storage validation writes")
+}
+
 func TestBootstrap_RefusesContentBeforeKey(t *testing.T) {
 	keyPEM, der := seedTrustPEM(t)
 	refused := map[string]string{
