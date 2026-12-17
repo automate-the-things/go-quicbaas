@@ -50,6 +50,7 @@ func newEmbeddedTSClient(t *testing.T) *qrdbsdk.Client {
 	require.NoError(t, srv.startIndexes())
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	rememberPlatformTask(t, srv)
 
 	client := srv.qrdbNode.Client()
 	require.NotNil(t, client, "embedded node must expose a non-nil SDK client")
@@ -64,7 +65,7 @@ func newEmbeddedTSClient(t *testing.T) *qrdbsdk.Client {
 func TestNodeTimeSeriesStorage_E2E(t *testing.T) {
 	client := newEmbeddedTSClient(t)
 	ts := newNodeTimeSeriesStorage(client)
-	ctx := context.Background()
+	ctx := platformTaskContext(t)
 
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
@@ -77,7 +78,7 @@ func TestNodeTimeSeriesStorage_E2E(t *testing.T) {
 	}))
 
 	// WriteBatch stores multiple data points atomically.
-	require.NoError(t, ts.WriteBatch(context.Background(), []interfaces.DataPoint{
+	require.NoError(t, ts.WriteBatch(ctx, []interfaces.DataPoint{
 		{Metric: "cpu.usage", Value: 0.60, Timestamp: base.Add(1 * time.Minute), Tags: map[string]string{"host": "n1"}},
 		{Metric: "cpu.usage", Value: 0.70, Timestamp: base.Add(2 * time.Minute), Tags: map[string]string{"host": "n1"}},
 		{Metric: "mem.used", Value: 1024, Timestamp: base.Add(1 * time.Minute), Tags: map[string]string{"host": "n1"}},
@@ -110,24 +111,24 @@ func TestNodeTimeSeriesStorage_E2E(t *testing.T) {
 	require.NotNil(t, aggRes)
 
 	// ListMetrics returns the written metric names.
-	metrics, err := ts.ListMetrics(context.Background(), "", 100)
+	metrics, err := ts.ListMetrics(ctx, "", 100)
 	require.NoError(t, err)
 	assert.Contains(t, metrics, "cpu.usage")
 
 	// ListMetrics with a prefix filter.
-	prefixed, err := ts.ListMetrics(context.Background(), "cpu", 100)
+	prefixed, err := ts.ListMetrics(ctx, "cpu", 100)
 	require.NoError(t, err)
 	for _, m := range prefixed {
 		assert.Contains(t, m, "cpu")
 	}
 
 	// SetRetentionPolicy followed by GetRetentionPolicy round-trips.
-	require.NoError(t, ts.SetRetentionPolicy(context.Background(), "cpu.usage", &interfaces.RetentionPolicy{
+	require.NoError(t, ts.SetRetentionPolicy(ctx, "cpu.usage", &interfaces.RetentionPolicy{
 		Duration:    24 * time.Hour,
 		Resolution:  time.Minute,
 		Aggregation: interfaces.AggAvg,
 	}))
-	policy, err := ts.GetRetentionPolicy(context.Background(), "cpu.usage")
+	policy, err := ts.GetRetentionPolicy(ctx, "cpu.usage")
 	require.NoError(t, err)
 	if policy != nil {
 		assert.Equal(t, 24*time.Hour, policy.Duration)
@@ -153,7 +154,7 @@ func TestNodeTimeSeriesStorage_GetRetention_Missing(t *testing.T) {
 
 	// qrdb returns a zero-valued policy (not an error) for a metric that has
 	// never had a policy set; the adapter reports it as no policy.
-	policy, err := ts.GetRetentionPolicy(context.Background(), "never.written")
+	policy, err := ts.GetRetentionPolicy(platformTaskContext(t), "never.written")
 	require.NoError(t, err)
 	require.Nil(t, policy)
 }
@@ -162,10 +163,10 @@ func TestNodeTimeSeriesStorage_GetRetention_SetThenGet(t *testing.T) {
 	client := newEmbeddedTSClient(t)
 	ts := newNodeTimeSeriesStorage(client)
 
-	require.NoError(t, ts.SetRetentionPolicy(context.Background(), "duration.only", &interfaces.RetentionPolicy{
+	require.NoError(t, ts.SetRetentionPolicy(platformTaskContext(t), "duration.only", &interfaces.RetentionPolicy{
 		Duration: time.Hour,
 	}))
-	policy, err := ts.GetRetentionPolicy(context.Background(), "duration.only")
+	policy, err := ts.GetRetentionPolicy(platformTaskContext(t), "duration.only")
 	require.NoError(t, err)
 	require.NotNil(t, policy)
 	assert.Equal(t, time.Hour, policy.Duration)

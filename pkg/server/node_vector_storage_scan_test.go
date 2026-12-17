@@ -196,7 +196,7 @@ func TestListAllVectors_StopsOnCancel(t *testing.T) {
 func TestNodeVectorStorage_ScanAllVectors(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := context.Background()
+	ctx := platformTaskContext(t)
 
 	const ns, total = "full-scan", 2500
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
@@ -238,7 +238,7 @@ func TestNodeVectorStorage_ScanAllVectors(t *testing.T) {
 func TestNodeVectorStorage_ScanAllVectors_Reupserted(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := tenantctx.WithSystem(context.Background())
+	ctx := platformTaskContext(t)
 
 	const ns, total, updated = "versioned", 1500, 40
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
