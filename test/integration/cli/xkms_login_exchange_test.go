@@ -57,7 +57,8 @@ const (
 // TestXKMSLoginExchangePIVTenantBearer logs a tenant admin in at the xkms
 // PIV route with its client certificate and checks the platform bearer the
 // exchange answers: its kid is in the JWKS, the CLI reaches the admin's
-// tenant with it and is refused another tenant, refresh rotates both tokens
+// tenant with it and is refused another tenant (through the CLI and on the
+// tenant REST route directly), refresh rotates both tokens
 // and logout revokes them. grpc and unix bind the call's tenant by the
 // runner's admin client certificate, not the bearer, and iam commands skip
 // QUIC, so the bearer-only identity is observed on rest and mcp.
@@ -82,15 +83,19 @@ func TestXKMSLoginExchangePIVTenantBearer(t *testing.T) {
 		xkxWriteToken(t, home, access)
 		xkxRequireUserList(t, runner, home, tenantA.TenantID)
 		xkxRequireUserListRefused(t, runner, home, tenantB.TenantID)
+		xkxRequireTenantREST(t, client, rest, access, tenantA.TenantID, true)
+		xkxRequireTenantREST(t, client, rest, access, tenantB.TenantID, false)
 
 		// d. Refresh rotates both tokens; the old refresh token is spent.
 		renewedAccess, renewedRefresh := xkxRequireRefreshRotates(t, client, rest, access, refresh)
 		xkxWriteToken(t, home, renewedAccess)
 		xkxRequireUserList(t, runner, home, tenantA.TenantID)
+		xkxRequireTenantREST(t, client, rest, renewedAccess, tenantA.TenantID, true)
 
 		// e. Logout revokes the renewed pair.
 		xkxRequireLogout(t, client, rest, renewedAccess, renewedRefresh)
 		xkxRequireUserListRefused(t, runner, home, tenantA.TenantID)
+		xkxRequireTenantREST(t, client, rest, renewedAccess, tenantA.TenantID, false)
 		xkxRequireRefreshRefused(t, client, rest, renewedRefresh, "a refresh token revoked by logout")
 	})
 }
@@ -362,6 +367,25 @@ func xkxRequireUserListRefused(t *testing.T, runner *TestRunner, home, tenantID 
 		}
 	}
 	t.Fatalf("[%s] %s failed without an authorization refusal: %v\nstdout: %s\nstderr: %s", runner.transport, cmd.Name, err, stdout, stderr)
+}
+
+// xkxRequireTenantREST calls the tenant's REST user list,
+// GET /api/v1/tenants/{tenant_id}/users/, with the bearer alone. When accept
+// is true it requires 200; otherwise it requires a refusal, 401 or 403.
+func xkxRequireTenantREST(t *testing.T, client *http.Client, rest, access, tenantID string, accept bool) {
+	t.Helper()
+	url := rest + "/api/v1/tenants/" + tenantID + "/users/"
+	headers := map[string]string{"Authorization": "Bearer " + access}
+	status, _, raw := xkxDo(t, client, http.MethodGet, url, headers, nil)
+	if accept {
+		if status != http.StatusOK {
+			t.Fatalf("GET %s: status %d, want 200: %s", url, status, raw)
+		}
+		return
+	}
+	if status != http.StatusUnauthorized && status != http.StatusForbidden {
+		t.Fatalf("GET %s: status %d, want 401 or 403: %s", url, status, raw)
+	}
 }
 
 // xkxRefresh posts refreshToken to the xkms refresh route.
